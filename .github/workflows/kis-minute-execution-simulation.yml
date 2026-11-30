@@ -62,4 +62,31 @@ jobs:
             --end "$KIS_END" \
             --rsi-ceiling 45 --dip-pct 2 \
             --stop-pct 3 --take-pct 5 --max-hold-days 3 \
-            --fee-bps 10 --sell-tax-bps 20 --slippage-bps 10
+            --fee-bps 10 --sell-tax-bps 20 --slippage-bps 10 \
+          > minute-execution-result.json
+          python - <<'PY'
+          import json
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+
+          path = "minute-execution-result.json"
+          with open(path, encoding="utf-8") as source:
+              result = json.load(source)
+          if result.get("scenario") != "FIXED_POLICY_MINUTE_EXECUTION_SENSITIVITY_RESEARCH_ONLY":
+              raise SystemExit("Unexpected simulation result")
+          if result.get("portfolio_return_reported") is not False or not isinstance(result.get("results"), list):
+              raise SystemExit("Unsafe or incomplete simulation result")
+          result["generated_at_kst"] = datetime.now(ZoneInfo("Asia/Seoul")).isoformat(timespec="seconds")
+          result["raw_minute_bars_persisted"] = False
+          with open(path, "w", encoding="utf-8") as output:
+              json.dump(result, output, ensure_ascii=False, allow_nan=False, indent=2)
+          PY
+          cat minute-execution-result.json
+
+      - name: Upload summarized result for the dashboard
+        uses: actions/upload-artifact@v7
+        with:
+          name: minute-execution-${{ inputs.ticker }}-${{ inputs.start }}-${{ inputs.end }}
+          path: minute-execution-result.json
+          if-no-files-found: error
+          retention-days: 7
