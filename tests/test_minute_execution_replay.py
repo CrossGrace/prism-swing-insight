@@ -286,3 +286,24 @@ def test_minute_strict_coverage_uses_special_session_end():
     with pytest.raises(MinuteDataUnavailable, match="INCOMPLETE_MINUTE_SESSION"):
         normalize_minute_session([row("100000"), row("153000")], day, opening="100000",
                                  closing="163000", strict_coverage=True)
+
+
+def test_kis_minute_retries_rate_limit_delivered_as_http_500():
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    def opener(request, **_):
+        if not attempts:
+            attempts.append(request)
+            raise HTTPError(request.full_url, 500, "", None,
+                            BytesIO(b'{"msg_cd":"EGW00201","msg1":"omitted"}'))
+        return BytesIO(b'{"rt_cd":"0","output2":[]}')
+
+    attempts, sleeps = [], []
+    client = KISMinuteClient(
+        app_key="key", app_secret="secret", access_token="token",
+        opener=opener, sleeper=sleeps.append, request_interval=0,
+    )
+    assert client._minute_page("010060", "20260928", "153000")["rt_cd"] == "0"
+    assert client.minute_page_calls == 2
+    assert sleeps == [61]
