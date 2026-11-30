@@ -29,9 +29,10 @@ def _safe_code(payload: object) -> str:
     """Return only a short, validated KIS code suitable for a log."""
     if not isinstance(payload, dict):
         return "UNKNOWN"
-    code = payload.get("msg_cd")
-    if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,32}", code):
-        return code
+    for field in ("msg_cd", "error_code"):
+        code = payload.get(field)
+        if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,32}", code):
+            return code
     return "UNKNOWN"
 
 
@@ -88,7 +89,7 @@ def _get_access_token(app_key: str, app_secret: str) -> str:
         raise SystemExit(1) from None
 
     token = payload.get("access_token")
-    if payload.get("rt_cd") != "0" or not isinstance(token, str) or not token:
+    if not isinstance(token, str) or not token:
         print(f"TOKEN_REJECTED code={_safe_code(payload)}")
         raise SystemExit(1)
     return token
