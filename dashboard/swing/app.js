@@ -26,6 +26,8 @@ let dataset;
 let fills = [];
 let prices = [];
 let selected = null;
+let minuteResult = null;
+let chartZoom = 1;
 
 function node(tag, text, className) {
   const result = document.createElement(tag);
@@ -38,6 +40,39 @@ function metric(id, value) {
   const target = el(id);
   target.textContent = percent(value);
   target.className = value > 0 ? "positive" : value < 0 ? "negative" : "";
+}
+
+function setZoom(value, clientX) {
+  const scroller = el("chart-scroll");
+  const plot = el("plot");
+  const oldWidth = plot.getBoundingClientRect().width || Math.max(480, scroller.clientWidth - 24);
+  const rect = scroller.getBoundingClientRect();
+  const anchor = Number.isFinite(clientX)
+    ? Math.min(scroller.clientWidth, Math.max(0, clientX - rect.left))
+    : scroller.clientWidth / 2;
+  const ratio = (scroller.scrollLeft + anchor) / oldWidth;
+  chartZoom = Math.min(4, Math.max(0.6, value));
+  const width = Math.max(480, scroller.clientWidth - 24) * chartZoom;
+  plot.style.width = `${width}px`;
+  plot.style.minWidth = `${width}px`;
+  el("zoom-level").textContent = `${Math.round(chartZoom * 100)}%`;
+  el("zoom-in").disabled = chartZoom >= 4;
+  el("zoom-out").disabled = chartZoom <= 0.6;
+  requestAnimationFrame(() => {
+    scroller.scrollLeft = Math.max(0, ratio * width - anchor);
+    draw();
+  });
+}
+
+function resizeChart() {
+  const scroller = el("chart-scroll");
+  const plot = el("plot");
+  if (!scroller.clientWidth) return;
+  const width = Math.max(480, scroller.clientWidth - 24) * chartZoom;
+  plot.style.width = `${width}px`;
+  plot.style.minWidth = `${width}px`;
+  if (chartZoom === 1) scroller.scrollLeft = 0;
+  requestAnimationFrame(draw);
 }
 
 function selectFill(fill, reveal = false) {
@@ -217,6 +252,68 @@ function renderRules(scenario) {
     node("li", `${row.date} · ${marketReasons[row.reason] ?? row.reason}`)));
 }
 
+
+function renderMinute() {
+  const empty = el("minute-empty");
+  const content = el("minute-content");
+  const row = minuteResult?.results?.find((item) => item.ticker === el("ticker").value);
+  if (!minuteResult || !row) {
+    empty.textContent = minuteResult
+      ? "선택한 종목의 분봉 실행 결과가 없습니다. 해당 종목으로 워크플로를 실행하면 여기에 표시됩니다."
+      : "분봉 실행 결과가 아직 게시되지 않았습니다. GitHub Actions에서 KIS minute execution simulation을 실행한 뒤 요약 결과를 게시하면 거래별 비교가 표시됩니다.";
+    empty.hidden = false;
+    content.hidden = true;
+    el("minute-status").textContent = "분봉 결과 대기";
+    return;
+  }
+  empty.hidden = true;
+  content.hidden = false;
+  const daily = row.daily_execution_metrics || {};
+  const minute = row.minute_execution_metrics || {};
+  const paired = row.paired_execution_delta || {};
+  const showWin = (value) => value == null ? "—" : `${Number(value).toFixed(1)}%`;
+  el("minute-status").textContent = row.status === "COMPLETE_EXECUTION_SENSITIVITY"
+    ? "분봉 재생 완료 · 연구용"
+    : "비교 가능한 거래 없음";
+  el("minute-period").textContent =
+    `${minuteResult.requested_start} – ${minuteResult.requested_end} · ${minuteResult.generated_at_kst ?? "실행 시각 미기록"} KST`;
+  el("minute-daily-count").textContent = `${daily.count ?? 0}건 · 승률 ${showWin(daily.win_rate_pct)}`;
+  el("minute-minute-count").textContent = `${minute.count ?? 0}건 · 승률 ${showWin(minute.win_rate_pct)}`;
+  el("minute-improved").textContent = `${paired.improved_trade_count ?? 0}건`;
+  el("minute-worse").textContent = `${paired.worse_trade_count ?? 0}건`;
+  el("minute-meta").textContent =
+    `조회 세션 ${row.queried_minute_sessions ?? 0}개 · 확인한 분봉 ${row.minute_bars_received ?? 0}개 · API 페이지 ${row.minute_page_calls ?? 0}회 · 원시 분봉 미보관`;
+  const body = el("minute-trades");
+  body.replaceChildren();
+  const trades = Array.isArray(row.trades) ? row.trades : [];
+  if (!trades.length) {
+    const tr = node("tr");
+    const td = node("td", "표시할 비교 거래가 없습니다.", "empty");
+    td.colSpan = 9;
+    tr.append(td);
+    body.append(tr);
+    return;
+  }
+  for (const trade of trades) {
+    const tr = node("tr");
+    const delta = Number(trade.delta_percentage_points);
+    const deltaCell = node("td", percent(delta), delta > 0 ? "positive" : delta < 0 ? "negative" : "");
+    const minuteTime = trade.minute_exit_time ? ` ${trade.minute_exit_time.slice(0, 2)}:${trade.minute_exit_time.slice(2, 4)}` : "";
+    tr.append(
+      node("td", trade.signal_date ?? "—"),
+      node("td", trade.entry_date ?? "—"),
+      node("td", currency.format(trade.entry_price)),
+      node("td", `${trade.daily_exit_date ?? "—"} · ${exits[trade.daily_exit_reason] ?? trade.daily_exit_reason ?? "—"}`),
+      node("td", percent(trade.daily_net_return_pct), trade.daily_net_return_pct > 0 ? "positive" : trade.daily_net_return_pct < 0 ? "negative" : ""),
+      node("td", `${trade.minute_exit_date ?? "—"}${minuteTime}`),
+      node("td", exits[trade.minute_exit_reason] ?? trade.minute_exit_reason ?? "—"),
+      node("td", percent(trade.minute_net_return_pct), trade.minute_net_return_pct > 0 ? "positive" : trade.minute_net_return_pct < 0 ? "negative" : ""),
+      deltaCell,
+    );
+    body.append(tr);
+  }
+}
+
 function render() {
   const instrument = dataset.instruments.find((item) => item.ticker === el("ticker").value);
   const variants = {
@@ -259,6 +356,7 @@ function render() {
   renderTable();
   selectFill(null);
   renderRules(scenario);
+  renderMinute();
   draw();
 }
 
@@ -268,24 +366,64 @@ for (const tab of tabs) {
     tab.setAttribute("aria-current", "page");
     el("overview").hidden = tab.dataset.tab !== "overview";
     el("policy").hidden = tab.dataset.tab !== "policy";
-    draw();
+    el("minute").hidden = tab.dataset.tab !== "minute";
+    if (tab.dataset.tab === "minute") renderMinute();
+    if (tab.dataset.tab === "overview") resizeChart();
   });
 }
 el("ticker").addEventListener("change", render);
 el("mode").addEventListener("change", render);
 el("strategy").addEventListener("change", render);
-new ResizeObserver(draw).observe(el("plot"));
+el("zoom-in").addEventListener("click", () => setZoom(chartZoom * 1.25));
+el("zoom-out").addEventListener("click", () => setZoom(chartZoom / 1.25));
+el("zoom-reset").addEventListener("click", () => setZoom(1));
+const chartScroll = el("chart-scroll");
+chartScroll.addEventListener("wheel", (event) => {
+  if (!event.ctrlKey && !event.metaKey) return;
+  event.preventDefault();
+  setZoom(chartZoom * (event.deltaY < 0 ? 1.2 : 1 / 1.2), event.clientX);
+}, {passive: false});
+let panStart = null;
+chartScroll.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0 || event.pointerType === "touch" || event.target.closest("button")) return;
+  panStart = {x: event.clientX, left: chartScroll.scrollLeft, moved: false};
+  chartScroll.setPointerCapture(event.pointerId);
+});
+chartScroll.addEventListener("pointermove", (event) => {
+  if (!panStart) return;
+  const distance = event.clientX - panStart.x;
+  if (Math.abs(distance) > 4) {
+    panStart.moved = true;
+    chartScroll.classList.add("is-panning");
+    chartScroll.scrollLeft = panStart.left - distance;
+    event.preventDefault();
+  }
+});
+for (const eventName of ["pointerup", "pointercancel", "lostpointercapture"]) {
+  chartScroll.addEventListener(eventName, () => {
+    panStart = null;
+    chartScroll.classList.remove("is-panning");
+  });
+}
+new ResizeObserver(resizeChart).observe(chartScroll);
 
 async function init() {
   try {
     const response = await fetch("./replay.json");
     if (!response.ok) throw new Error("replay load failed");
     dataset = await response.json();
+    try {
+      const minuteResponse = await fetch("./minute-execution.json", {cache: "no-store"});
+      if (minuteResponse.ok) minuteResult = await minuteResponse.json();
+    } catch {
+      minuteResult = null;
+    }
     for (const instrument of dataset.instruments) {
       el("ticker").add(new Option(`${instrument.name} · ${instrument.ticker}`, instrument.ticker));
     }
     el("period").textContent = `${dataset.start} – ${dataset.end}`;
     el("workspace").hidden = false;
+    resizeChart();
     render();
   } catch {
     el("error").textContent = "일봉 재생 데이터를 불러오지 못했습니다.";
