@@ -41,7 +41,7 @@ KIS 공식 예제는 과거 분봉 조회에 날짜·시간 커서를 쓰며 한
 
 ## 실행
 
-GitHub Actions의 KIS minute execution simulation을 수동 실행합니다. 기본값은 OCI홀딩스(010060), 2026-06-17~2026-11-27이며 policy 값은 위 고정 기준입니다.
+GitHub Actions의 KIS minute execution simulation을 수동 실행합니다. 기본값은 OCI홀딩스(010060), 2026-06-17~2026-11-27이며 policy 값은 위 고정 기준입니다. 성공 실행은 원시 분봉 없이 요약 JSON artifact만 7일 보관합니다. 대시보드는 게시된 요약 파일(`dashboard/swing/minute-execution.json`)이 있을 때 종목별 비교 표를 표시합니다. 실행 결과를 게시할 때는 요약 파일만 별도 PR로 반영합니다.
 
 로컬에서 실행할 때는 KIS_APP_KEY, KIS_APP_SECRET을 환경 변수로 제공하고 다음과 같이 호출합니다.
 
