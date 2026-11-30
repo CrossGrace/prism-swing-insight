@@ -262,11 +262,53 @@ function render() {
   draw();
 }
 
+async function loadMinuteReplay() {
+  if (!el("minute-summary").hidden) return;
+  const status = el("minute-status");
+  status.textContent = "분봉 비교 결과를 불러오는 중입니다.";
+  try {
+    const response = await fetch("./minute-replay.json");
+    if (!response.ok) throw new Error("minute replay load failed");
+    const snapshot = await response.json();
+    const [result] = snapshot.results;
+    el("minute-period").textContent = `${snapshot.requested_start} – ${snapshot.requested_end} · 실제 코스피 필터`;
+    status.textContent = result.minute_bars_received
+      ? "한투 1분봉으로 가상 청산을 비교한 결과입니다."
+      : "분봉과 비교할 완료 거래가 없어 한투 분봉 조회가 실행되지 않았습니다.";
+    const rows = [
+      ["일봉 완료 거래", `${result.daily_baseline_trade_count}건`],
+      ["비교 거래", `${result.compared_trade_count}건`],
+      ["한투 조회", result.minute_page_calls ? `${result.minute_page_calls}회 · ${result.queried_minute_sessions}거래일` : "미실행"],
+      ["수신 1분봉", `${result.minute_bars_received}개`],
+      ["분봉 승률", percent(result.minute_execution_metrics.win_rate_pct)],
+      ["순수익률 차이 중앙값", result.paired_execution_delta.median_delta_percentage_points == null
+        ? "—" : `${result.paired_execution_delta.median_delta_percentage_points.toFixed(2)}%p`],
+    ];
+    el("minute-metrics").replaceChildren(...rows.flatMap(([label, value]) =>
+      [node("dt", label), node("dd", value)]));
+    el("minute-trades").replaceChildren(...result.trades.map((trade) => {
+      const row = node("tr");
+      row.append(...[trade.entry_date, trade.daily_exit_date,
+        `${trade.minute_exit_date} ${trade.minute_exit_time}`,
+        percent(trade.daily_net_return_pct), percent(trade.minute_net_return_pct),
+      ].map((value) => node("td", value)));
+      return row;
+    }));
+    el("minute-details").hidden = result.trades.length === 0;
+    el("minute-summary").hidden = false;
+  } catch {
+    status.textContent = "분봉 비교 결과를 불러오지 못했습니다. 탭을 다시 선택하면 재시도합니다.";
+  }
+}
+
 for (const tab of tabs) {
   tab.addEventListener("click", () => {
     for (const other of tabs) other.removeAttribute("aria-current");
     tab.setAttribute("aria-current", "page");
+    el("replay-toolbar").hidden = tab.dataset.tab === "minute";
     el("overview").hidden = tab.dataset.tab !== "overview";
+    el("minute").hidden = tab.dataset.tab !== "minute";
+    if (tab.dataset.tab === "minute") void loadMinuteReplay();
     el("policy").hidden = tab.dataset.tab !== "policy";
     draw();
   });
