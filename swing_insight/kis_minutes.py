@@ -41,12 +41,24 @@ def _safe_code(payload: Any) -> str:
     return "UNKNOWN"
 
 
+class KISHTTPError(ValueError):
+    def __init__(self, status: int, code: str) -> None:
+        self.status = status
+        self.code = code
+        super().__init__(f"KIS_HTTP_FAILED_{status}_{code}")
+
+
 def _json_body(request: Request, opener: Callable[..., Any]) -> dict[str, Any]:
     try:
         with opener(request, timeout=TIMEOUT_SECONDS) as response:
             raw = response.read()
     except HTTPError as exc:
-        raise ValueError(f"KIS_HTTP_FAILED_{exc.code}") from None
+        with exc:
+            try:
+                code = _safe_code(json.loads(exc.read(4096)))
+            except (OSError, ValueError):
+                code = "UNKNOWN"
+        raise KISHTTPError(exc.code, code) from None
     except (URLError, TimeoutError, OSError):
         raise ValueError("KIS_TRANSPORT_FAILED") from None
     try:
@@ -135,7 +147,15 @@ class KISMinuteClient:
         )
         for attempt in range(MAX_RATE_LIMIT_RETRIES + 1):
             self.minute_page_calls += 1
-            payload = self._get_json(request)
+            try:
+                payload = self._get_json(request)
+            except KISHTTPError as exc:
+                rate_limited = exc.code == "EGW00201" or exc.status == 429
+                transient = exc.status in {500, 502, 503, 504}
+                if attempt == MAX_RATE_LIMIT_RETRIES or not (rate_limited or transient):
+                    raise ValueError(f"{exc}_CURSOR_{cursor}") from None
+                self._sleep(RATE_LIMIT_WAIT_SECONDS if rate_limited else 2 ** (attempt + 1))
+                continue
             if payload.get("rt_cd") == "0":
                 return payload
             code = _safe_code(payload)
