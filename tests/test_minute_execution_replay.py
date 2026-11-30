@@ -249,6 +249,7 @@ def test_minute_replay_does_not_treat_open_position_as_closed_profit():
 
 def test_minute_cli_reads_all_sessions_with_no_daily_provider(monkeypatch):
     from swing_insight import __main__ as cli
+    from swing_insight.minute_simulator import continuous_session_last_minute
 
     schedule = [("2026-11-19", "100000", "163000"), ("2026-11-27", "090000", "153000")]
     calls = []
@@ -262,13 +263,16 @@ def test_minute_cli_reads_all_sessions_with_no_daily_provider(monkeypatch):
         def fetch_session_minute_bars(self, ticker, day, *, opening, closing, strict_coverage):
             calls.append((ticker, day, opening, closing, strict_coverage))
             self.minute_page_calls += 1
-            return [minute(day, opening), minute(day, closing)]
+            return [minute(day, opening), minute(day, continuous_session_last_minute(closing)),
+                    minute(day, closing)]
 
     monkeypatch.setattr(cli, "KISMinuteClient", Feed)
     monkeypatch.setattr(cli, "_krx_minute_sessions", lambda *_: schedule)
     result, = cli._run_minute_simulate(cli._parser().parse_args(["simulate-minutes"]))["results"]
     assert calls == ["token", *(("010060", *session, True) for session in schedule)]
-    assert result["minute_bars_received"] == 4
+    assert result["minute_bars_received"] == 6
+    assert result["continuous_minute_bars_replayed"] == 4
+    assert result["missing_close_auction_dates"] == []
     assert result["queried_minute_sessions"] == 2
     assert result["signals"] == 0
     assert result["status"] == "MINUTE_REPLAY_NO_CLOSED_TRADES"
@@ -280,11 +284,11 @@ def test_minute_strict_coverage_uses_special_session_end():
         return {"time": stamp, "open": 100, "high": 101, "low": 99, "close": 100, "volume": 1}
 
     assert len(normalize_minute_session(
-        [row("100000"), row("163000")], day, opening="100000", closing="163000",
+        [row("100000"), row("161900")], day, opening="100000", closing="163000",
         strict_coverage=True,
     )) == 2
-    with pytest.raises(MinuteDataUnavailable, match="INCOMPLETE_MINUTE_SESSION"):
-        normalize_minute_session([row("100000"), row("153000")], day, opening="100000",
+    with pytest.raises(MinuteDataUnavailable, match="INCOMPLETE_CONTINUOUS_MINUTE_SESSION"):
+        normalize_minute_session([row("100000"), row("163000")], day, opening="100000",
                                  closing="163000", strict_coverage=True)
 
 

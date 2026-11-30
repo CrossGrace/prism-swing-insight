@@ -15,7 +15,7 @@ from swing_insight.blind import BlindPolicy, BlindStudy
 from swing_insight.journal import PaperPolicy, SwingJournal
 from swing_insight.kis_minutes import KISMinuteClient
 from swing_insight.market import evaluate_market
-from swing_insight.minute_simulator import replay_minutes
+from swing_insight.minute_simulator import continuous_session_last_minute, replay_minutes
 from swing_insight.simulator import ReplayPolicy, replay_ticker
 from swing_insight.sources import (get_financial_evidence, get_market_snapshots,
                                    get_public_research_ohlcv, get_public_research_kospi)
@@ -212,13 +212,20 @@ def _run_minute_simulate(args) -> dict:
     client = KISMinuteClient()
     client.ensure_token()
     bars = []
+    received = 0
+    missing_close_auction_dates = []
     for day, opening, closing in schedule:
         try:
-            bars.append(client.fetch_session_minute_bars(
+            session = client.fetch_session_minute_bars(
                 item.ticker, day, opening=opening, closing=closing, strict_coverage=True,
-            ))
+            )
         except ValueError as exc:
             raise ValueError(f"{day}: {exc}") from None
+        received += len(session)
+        if session[-1].time != closing:
+            missing_close_auction_dates.append(day)
+        last_minute = continuous_session_last_minute(closing)
+        bars.append([bar for bar in session if bar.time <= last_minute])
     policy_output = asdict(policy)
     policy_output["three_minute_dip_pct"] = policy_output.pop("three_day_dip_pct")
     return {
@@ -231,7 +238,9 @@ def _run_minute_simulate(args) -> dict:
             "ticker": item.ticker,
             "company": item.company,
             "queried_minute_sessions": len(bars),
-            "minute_bars_received": sum(map(len, bars)),
+            "minute_bars_received": received,
+            "continuous_minute_bars_replayed": sum(map(len, bars)),
+            "missing_close_auction_dates": missing_close_auction_dates,
             "minute_page_calls": client.minute_page_calls,
             **replay_minutes(bars, policy),
         }],
