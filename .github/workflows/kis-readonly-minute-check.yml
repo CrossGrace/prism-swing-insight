@@ -1,0 +1,44 @@
+name: KIS read-only minute check
+
+on:
+  workflow_dispatch:
+    inputs:
+      symbol:
+        description: Korean stock ticker (six digits)
+        required: true
+        type: string
+        default: "010060"
+      date:
+        description: Trading date in YYYYMMDD format (within the last year)
+        required: true
+        type: string
+        default: "20261127"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kis-readonly-minute-check
+  cancel-in-progress: false
+
+jobs:
+  read-only-check:
+    name: Token and minute-data read check
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Call KIS token and read-only minute endpoint
+        env:
+          KIS_APP_KEY: ${{ secrets.KIS_APP_KEY }}
+          KIS_APP_SECRET: ${{ secrets.KIS_APP_SECRET }}
+          KIS_SYMBOL: ${{ inputs.symbol }}
+          KIS_DATE: ${{ inputs.date }}
+        run: python tools/kis_readonly_connectivity_check.py
