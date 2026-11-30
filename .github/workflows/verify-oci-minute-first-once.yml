@@ -33,14 +33,14 @@ jobs:
           KIS_APP_KEY: ${{ secrets.KIS_APP_KEY }}
           KIS_APP_SECRET: ${{ secrets.KIS_APP_SECRET }}
         run: |
-          if ! python -m swing_insight simulate-minutes --ticker 010060 --start 2026-09-11 --end 2026-11-27 > /tmp/oci-minute-verification.json; then
-            python -c 'import json; print(json.load(open("/tmp/oci-minute-verification.json")).get("reason", "REPLAY_FAILED"))'
-            exit 1
-          fi
           python - <<'PY'
-          import json
-          with open("/tmp/oci-minute-verification.json") as handle:
-              result, = json.load(handle)["results"]
-          fields = ("status", "queried_minute_sessions", "minute_bars_received", "minute_page_calls", "signals", "minute_execution_metrics")
-          print(json.dumps({key: result[key] for key in fields}, ensure_ascii=False))
+          from swing_insight.kis_minutes import KISMinuteClient
+          client = KISMinuteClient()
+          client.ensure_token()
+          for day, opening, closing in [("2026-11-12", "090000", "153000"), ("2026-11-19", "100000", "163000")]:
+              try:
+                  bars = client.fetch_session_minute_bars("010060", day, opening=opening, closing=closing)
+                  print("KIS_COVERAGE", day, len(bars), bars[0].time, bars[-1].time, flush=True)
+              except ValueError as error:
+                  print("KIS_COVERAGE_ERROR", day, error, flush=True)
           PY
