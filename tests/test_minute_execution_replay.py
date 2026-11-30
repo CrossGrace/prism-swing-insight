@@ -197,3 +197,14 @@ def test_kis_minute_client_pages_back_and_deduplicates_without_network():
     assert len(bars) == 240
     assert bars[0].time == "090000"
     assert bars[-1].time == "153000"
+
+
+def test_minute_simulation_cli_exposes_frozen_defaults():
+    from swing_insight.__main__ import _parser
+
+    args = _parser().parse_args(["simulate-minutes"])
+    assert args.command == "simulate-minutes"
+    assert args.ticker == "010060"
+    assert (args.start, args.end) == ("2026-06-17", "2026-11-27")
+    assert (args.rsi_ceiling, args.dip_pct, args.stop_pct, args.take_pct) == (45, 2, 3, 5)
+    assert (args.max_hold_days, args.fee_bps, args.sell_tax_bps, args.slippage_bps) == (3, 10, 20, 10)
