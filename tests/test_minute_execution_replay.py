@@ -108,16 +108,17 @@ def test_minute_replay_uses_open_for_stop_gap_and_last_bar_for_time_exit():
     day = "2026-11-27"
     gap = replay_minute_execution(
         daily_trade=sample_trade(day),
-        daily_stock={day: {"Open": 95}},
+        daily_stock={day: {"Open": 100}},
         session_dates=[day],
         minute_bars_by_date={day: [
-            minute(day, "090000", open_price=95, high=96, low=94, close=95),
+            minute(day, "090000"),
+            minute(day, "090100", open_price=95, high=96, low=94, close=95),
             minute(day, "150000"),
         ]},
         policy=policy(),
     )
     assert gap["minute_exit_reason"] == "STOP_GAP"
-    assert gap["minute_exit_time"] == "090000"
+    assert gap["minute_exit_time"] == "090100"
 
     timed = replay_minute_execution(
         daily_trade=sample_trade(day),
