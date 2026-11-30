@@ -1,0 +1,66 @@
+{
+  "scenario": "FIXED_POLICY_MINUTE_EXECUTION_SENSITIVITY_RESEARCH_ONLY",
+  "signal_source": "existing daily RSI14/dip reversal; no signal or parameter changes",
+  "daily_source": "public-research daily OHLC; non-commercial research adapter",
+  "minute_source": "KIS production quote endpoint; read-only; no account or order endpoint",
+  "entry_rule": "same daily next-session open and same modeled costs for both paths",
+  "minute_rule": "chronological minute OHLC; stop-first on same-minute stop/take collision",
+  "market_assumption": "PRISM_MARKET_PULSE_STRICT",
+  "universe_selection_bias": "manual ticker selected with current knowledge",
+  "policy": {
+    "rsi_ceiling": 45.0,
+    "three_day_dip_pct": 2.0,
+    "stop_loss_pct": 3.0,
+    "take_profit_pct": 5.0,
+    "max_hold_days": 3,
+    "fee_bps": 10.0,
+    "sell_tax_bps": 20.0,
+    "slippage_bps": 10.0
+  },
+  "requested_start": "2026-09-11",
+  "requested_end": "2026-11-26",
+  "portfolio_return_reported": false,
+  "results": [
+    {
+      "ticker": "010060",
+      "company": "OCI홀딩스",
+      "daily_signal": "RSI14_DIP_REVERSAL",
+      "price_only_replay": true,
+      "daily_baseline_trade_count": 0,
+      "compared_trade_count": 0,
+      "excluded_for_incomplete_max_hold_window": 0,
+      "baseline_open_position_omitted": false,
+      "daily_execution_metrics": {
+        "count": 0,
+        "win_rate_pct": null,
+        "average_win_pct": null,
+        "average_loss_pct": null,
+        "payoff_ratio": null,
+        "median_net_pct": null,
+        "best_net_pct": null,
+        "worst_net_pct": null
+      },
+      "minute_execution_metrics": {
+        "count": 0,
+        "win_rate_pct": null,
+        "average_win_pct": null,
+        "average_loss_pct": null,
+        "payoff_ratio": null,
+        "median_net_pct": null,
+        "best_net_pct": null,
+        "worst_net_pct": null
+      },
+      "paired_execution_delta": {
+        "improved_trade_count": 0,
+        "worse_trade_count": 0,
+        "unchanged_trade_count": 0,
+        "median_delta_percentage_points": null
+      },
+      "queried_minute_sessions": 0,
+      "minute_bars_received": 0,
+      "minute_page_calls": 0,
+      "trades": [],
+      "status": "NO_MATURE_BASELINE_TRADES; KIS_NOT_QUERIED"
+    }
+  ]
+}
