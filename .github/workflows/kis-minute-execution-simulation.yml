@@ -1,0 +1,65 @@
+name: KIS minute execution simulation
+
+on:
+  workflow_dispatch:
+    inputs:
+      ticker:
+        description: Ticker from the fixed OCI/LS watchlist
+        required: true
+        type: choice
+        options:
+          - "010060"
+          - "010120"
+        default: "010060"
+      start:
+        description: First signal date (YYYY-MM-DD)
+        required: true
+        type: string
+        default: "2026-06-17"
+      end:
+        description: Last confirmed daily signal date (YYYY-MM-DD; before today)
+        required: true
+        type: string
+        default: "2026-11-27"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kis-minute-execution-simulation
+  cancel-in-progress: false
+
+jobs:
+  replay:
+    name: Fixed-policy minute execution sensitivity
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install project dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Run read-only historical simulation
+        env:
+          KIS_APP_KEY: ${{ secrets.KIS_APP_KEY }}
+          KIS_APP_SECRET: ${{ secrets.KIS_APP_SECRET }}
+          KIS_SYMBOL: ${{ inputs.ticker }}
+          KIS_START: ${{ inputs.start }}
+          KIS_END: ${{ inputs.end }}
+        run: |
+          python -m swing_insight simulate-minutes \
+            --watchlist examples/swing_watchlist_oci_ls.json \
+            --ticker "$KIS_SYMBOL" \
+            --start "$KIS_START" \
+            --end "$KIS_END" \
+            --rsi-ceiling 45 --dip-pct 2 \
+            --stop-pct 3 --take-pct 5 --max-hold-days 3 \
+            --fee-bps 10 --sell-tax-bps 20 --slippage-bps 10

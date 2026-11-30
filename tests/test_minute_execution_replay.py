@@ -1,0 +1,210 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+import pytest
+
+from swing_insight.kis_minutes import KISMinuteClient
+from swing_insight.minute_simulator import (
+    MinuteBar,
+    MinuteDataUnavailable,
+    normalize_minute_session,
+    replay_minute_execution,
+    summarize_returns,
+)
+from swing_insight.simulator import ReplayPolicy
+
+
+def policy(max_hold_days: int = 0) -> ReplayPolicy:
+    return ReplayPolicy(45, 2, 3, 5, max_hold_days, 10, 20, 10)
+
+
+def minute(day: str, time_text: str, *, open_price: float = 100,
+           high: float = 101, low: float = 99, close: float = 100) -> MinuteBar:
+    return MinuteBar(day, time_text, open_price, high, low, close, 100)
+
+
+def sample_trade(day: str = "2026-11-27") -> dict:
+    return {
+        "signal_date": "2026-11-26",
+        "entry_date": day,
+        "exit_date": day,
+        "exit_reason": "STOP_FIRST_OR_COLLISION",
+        "net_return_pct": -3.2,
+    }
+
+
+def test_normalize_minute_session_sorts_and_deduplicates_identical_rows():
+    day = "2026-11-27"
+    rows = [
+        {"date": day, "time": "150000", "open": 100, "high": 101,
+         "low": 99, "close": 100, "volume": 1},
+        {"date": day, "time": "090000", "open": 100, "high": 101,
+         "low": 99, "close": 100, "volume": 1},
+        {"date": day, "time": "090000", "open": 100, "high": 101,
+         "low": 99, "close": 100, "volume": 1},
+    ]
+    bars = normalize_minute_session(rows, day)
+    assert [bar.time for bar in bars] == ["090000", "150000"]
+
+
+def test_normalize_minute_session_rejects_conflicting_duplicate_or_partial_day():
+    day = "2026-11-27"
+    conflict = [
+        {"date": day, "time": "090000", "open": 100, "high": 101,
+         "low": 99, "close": 100, "volume": 1},
+        {"date": day, "time": "090000", "open": 100, "high": 102,
+         "low": 99, "close": 100, "volume": 1},
+        {"date": day, "time": "150000", "open": 100, "high": 101,
+         "low": 99, "close": 100, "volume": 1},
+    ]
+    with pytest.raises(MinuteDataUnavailable, match="CONFLICTING_DUPLICATE"):
+        normalize_minute_session(conflict, day)
+    partial = [
+        {"date": day, "time": "093000", "open": 100, "high": 101,
+         "low": 99, "close": 100, "volume": 1},
+        {"date": day, "time": "150000", "open": 100, "high": 101,
+         "low": 99, "close": 100, "volume": 1},
+    ]
+    with pytest.raises(MinuteDataUnavailable, match="INCOMPLETE_MINUTE_SESSION"):
+        normalize_minute_session(partial, day)
+
+
+def test_minute_replay_uses_stop_first_inside_one_minute_and_same_daily_entry():
+    day = "2026-11-27"
+    bars = [
+        minute(day, "090000", high=106, low=96, close=102),
+        minute(day, "150000"),
+    ]
+    result = replay_minute_execution(
+        daily_trade=sample_trade(day),
+        daily_stock={day: {"Open": 100, "High": 106, "Low": 96, "Close": 102}},
+        session_dates=[day], minute_bars_by_date={day: bars}, policy=policy(),
+    )
+    assert result["entry_price"] == pytest.approx(100.1)
+    assert result["minute_exit_reason"] == "STOP_FIRST_OR_COLLISION"
+    assert result["minute_exit_time"] == "090000"
+    assert result["minute_exit_price"] < 97.1
+    assert result["minute_net_return_pct"] < result["daily_net_return_pct"]
+
+
+def test_minute_replay_respects_event_order_between_minutes():
+    day = "2026-11-27"
+    bars = [
+        minute(day, "090000", high=106, low=99, close=104),
+        minute(day, "090100", high=107, low=96, close=101),
+        minute(day, "150000"),
+    ]
+    result = replay_minute_execution(
+        daily_trade=sample_trade(day),
+        daily_stock={day: {"Open": 100}},
+        session_dates=[day], minute_bars_by_date={day: bars}, policy=policy(),
+    )
+    assert result["minute_exit_time"] == "090000"
+    assert result["minute_exit_reason"] == "TAKE"
+
+
+def test_minute_replay_uses_open_for_stop_gap_and_last_bar_for_time_exit():
+    day = "2026-11-27"
+    gap = replay_minute_execution(
+        daily_trade=sample_trade(day),
+        daily_stock={day: {"Open": 100}},
+        session_dates=[day],
+        minute_bars_by_date={day: [
+            minute(day, "090000"),
+            minute(day, "090100", open_price=95, high=96, low=94, close=95),
+            minute(day, "150000"),
+        ]},
+        policy=policy(),
+    )
+    assert gap["minute_exit_reason"] == "STOP_GAP"
+    assert gap["minute_exit_time"] == "090100"
+
+    timed = replay_minute_execution(
+        daily_trade=sample_trade(day),
+        daily_stock={day: {"Open": 100}},
+        session_dates=[day],
+        minute_bars_by_date={day: [
+            minute(day, "090000"),
+            minute(day, "150000", open_price=100, high=102, low=99, close=101),
+        ]},
+        policy=policy(),
+    )
+    assert timed["minute_exit_reason"] == "TIME_EXIT"
+    assert timed["minute_exit_time"] == "150000"
+    assert timed["minute_net_return_pct"] > 0
+
+
+def test_minute_replay_requires_a_complete_max_hold_window():
+    start = datetime.fromisoformat("2026-11-25")
+    sessions = [(start + timedelta(days=offset)).date().isoformat()
+                for offset in (0, 1, 2)]
+    with pytest.raises(MinuteDataUnavailable, match="HORIZON_AFTER_END_DATE"):
+        replay_minute_execution(
+            daily_trade=sample_trade(sessions[0]),
+            daily_stock={sessions[0]: {"Open": 100}},
+            session_dates=sessions,
+            minute_bars_by_date={}, policy=policy(max_hold_days=3),
+        )
+
+
+def test_metrics_split_wins_losses_and_report_payoff_ratio():
+    result = summarize_returns([10, 5, -5, -10])
+    assert result["count"] == 4
+    assert result["win_rate_pct"] == 50
+    assert result["average_win_pct"] == 7.5
+    assert result["average_loss_pct"] == -7.5
+    assert result["payoff_ratio"] == 1
+
+
+def test_kis_minute_client_pages_back_and_deduplicates_without_network():
+    client = KISMinuteClient(
+        app_key="key", app_secret="secret", access_token="token",
+        sleeper=lambda _: None, request_interval=0,
+    )
+    day = "2026-11-27"
+    calls = []
+
+    def row(time_text: str) -> dict:
+        return {
+            "stck_bsop_date": "20261127",
+            "stck_cntg_hour": time_text,
+            "stck_oprc": "100",
+            "stck_hgpr": "101",
+            "stck_lwpr": "99",
+            "stck_prpr": "100",
+            "cntg_vol": "10",
+        }
+
+    def times_from(end: str, count: int) -> list[str]:
+        value = datetime.strptime(end, "%H%M%S")
+        return [(value - timedelta(minutes=i)).strftime("%H%M%S")
+                for i in range(count)]
+
+    pages = [
+        {"rt_cd": "0", "output2": [row(value) for value in times_from("153000", 120)]},
+        {"rt_cd": "0", "output2": [row("133100")] +
+         [row(value) for value in times_from("105900", 120)]},
+    ]
+
+    def fake_page(symbol: str, date_text: str, cursor: str) -> dict:
+        calls.append(cursor)
+        return pages.pop(0)
+
+    client._minute_page = fake_page
+    bars = client.fetch_session_minute_bars("010060", day)
+    assert calls == ["153000", "133100"]
+    assert len(bars) == 240
+    assert bars[0].time == "090000"
+    assert bars[-1].time == "153000"
+
+
+def test_minute_simulation_cli_exposes_frozen_defaults():
+    from swing_insight.__main__ import _parser
+
+    args = _parser().parse_args(["simulate-minutes"])
+    assert args.command == "simulate-minutes"
+    assert args.ticker == "010060"
+    assert (args.start, args.end) == ("2026-06-17", "2026-11-27")
+    assert (args.rsi_ceiling, args.dip_pct, args.stop_pct, args.take_pct) == (45, 2, 3, 5)
+    assert (args.max_hold_days, args.fee_bps, args.sell_tax_bps, args.slippage_bps) == (3, 10, 20, 10)
