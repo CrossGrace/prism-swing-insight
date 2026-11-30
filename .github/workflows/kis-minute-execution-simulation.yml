@@ -52,12 +52,14 @@ jobs:
           KIS_APP_KEY: ${{ secrets.KIS_APP_KEY }}
           KIS_APP_SECRET: ${{ secrets.KIS_APP_SECRET }}
           KIS_SYMBOL: ${{ inputs.ticker }}
+          KIS_START: ${{ inputs.start }}
+          KIS_END: ${{ inputs.end }}
         run: |
           python -m swing_insight simulate-minutes \
             --watchlist examples/swing_watchlist_oci_ls.json \
             --ticker "$KIS_SYMBOL" \
-            --start "${{ inputs.start }}" \
-            --end "${{ inputs.end }}" \
+            --start "$KIS_START" \
+            --end "$KIS_END" \
             --rsi-ceiling 45 --dip-pct 2 \
             --stop-pct 3 --take-pct 5 --max-hold-days 3 \
             --fee-bps 10 --sell-tax-bps 20 --slippage-bps 10
