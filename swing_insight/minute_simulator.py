@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from statistics import median
 from typing import Any, Mapping, Sequence
 
@@ -83,8 +83,10 @@ def normalize_minute_session(rows: Sequence[Mapping[str, Any]], expected_date: s
 
     result = [by_time[key] for key in sorted(by_time)]
     if strict_coverage:
-        if _minute_number(result[0].time) - _minute_number(opening) > 1 or result[-1].time != closing:
-            raise MinuteDataUnavailable("INCOMPLETE_MINUTE_SESSION")
+        continuous_close = continuous_session_last_minute(closing)
+        if (_minute_number(result[0].time) - _minute_number(opening) > 1
+                or not any(bar.time == continuous_close for bar in result)):
+            raise MinuteDataUnavailable("INCOMPLETE_CONTINUOUS_MINUTE_SESSION")
     elif (_minute_number(result[0].time) - _minute_number(opening) > 10
           or _minute_number(closing) - _minute_number(result[-1].time) > 30):
         raise MinuteDataUnavailable("INCOMPLETE_MINUTE_SESSION")
@@ -225,6 +227,12 @@ def summarize_returns(values: Sequence[float]) -> dict[str, Any]:
         "best_net_pct": round(max(returns), 4),
         "worst_net_pct": round(min(returns), 4),
     }
+
+
+def continuous_session_last_minute(closing: str) -> str:
+    """KRX close call starts 10 minutes before close; use minute-start labels."""
+    close_time = datetime.strptime(closing, "%H%M%S")
+    return (close_time - timedelta(minutes=11)).strftime("%H%M%S")
 
 
 def _minute_number(value: str) -> int:
