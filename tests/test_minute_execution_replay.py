@@ -205,6 +205,109 @@ def test_minute_simulation_cli_exposes_frozen_defaults():
     args = _parser().parse_args(["simulate-minutes"])
     assert args.command == "simulate-minutes"
     assert args.ticker == "010060"
-    assert (args.start, args.end) == ("2026-06-17", "2026-11-27")
+    assert (args.start, args.end) == ("2026-09-11", "2026-11-27")
     assert (args.rsi_ceiling, args.dip_pct, args.stop_pct, args.take_pct) == (45, 2, 3, 5)
     assert (args.max_hold_days, args.fee_bps, args.sell_tax_bps, args.slippage_bps) == (3, 10, 20, 10)
+
+
+def minute_reversal(day: str, *, winning_high: float = 108) -> list[MinuteBar]:
+    from datetime import datetime
+
+    opening = datetime.strptime("090000", "%H%M%S")
+    result = [minute(day, (opening + timedelta(minutes=i)).strftime("%H%M%S"),
+                     open_price=price, high=price, low=price, close=price)
+              for i, price in enumerate([110] * 12 + [106, 100, 101])]
+    result.append(minute(day, "091500", open_price=102, high=winning_high, low=101, close=102))
+    return result
+
+
+def test_minute_signal_uses_next_open_and_needs_no_daily_trade():
+    from swing_insight.minute_simulator import replay_minutes
+
+    day = "2026-11-27"
+    bars = minute_reversal(day)
+    result = replay_minutes([bars], policy())
+    trade, = result["trades"]
+    assert result["signals"] == 1
+    assert trade["signal_time"] == "091400"
+    assert trade["entry_time"] == trade["exit_time"] == "091500"
+    assert trade["entry_price"] == pytest.approx(102.102)
+    assert trade["exit_reason"] == "TAKE"
+    assert trade["net_return_pct"] > 0
+    assert replay_minutes([bars[:-1]], policy())["trades"] == []
+
+
+def test_minute_replay_does_not_treat_open_position_as_closed_profit():
+    from swing_insight.minute_simulator import replay_minutes
+
+    result = replay_minutes([minute_reversal("2026-11-27", winning_high=103)], policy(3))
+    assert result["signals"] == 1
+    assert result["open_position"]["entry_time"] == "091500"
+    assert result["trades"] == []
+    assert result["minute_execution_metrics"]["win_rate_pct"] is None
+
+
+def test_minute_cli_reads_all_sessions_with_no_daily_provider(monkeypatch):
+    from swing_insight import __main__ as cli
+    from swing_insight.minute_simulator import continuous_session_last_minute
+
+    schedule = [("2026-11-19", "100000", "163000"), ("2026-11-27", "090000", "153000")]
+    calls = []
+
+    class Feed:
+        minute_page_calls = 0
+
+        def ensure_token(self):
+            calls.append("token")
+
+        def fetch_session_minute_bars(self, ticker, day, *, opening, closing, strict_coverage):
+            calls.append((ticker, day, opening, closing, strict_coverage))
+            self.minute_page_calls += 1
+            return [minute(day, opening), minute(day, continuous_session_last_minute(closing)),
+                    minute(day, closing)]
+
+    monkeypatch.setattr(cli, "KISMinuteClient", Feed)
+    monkeypatch.setattr(cli, "_krx_minute_sessions", lambda *_: schedule)
+    result, = cli._run_minute_simulate(cli._parser().parse_args(["simulate-minutes"]))["results"]
+    assert calls == ["token", *(("010060", *session, True) for session in schedule)]
+    assert result["minute_bars_received"] == 6
+    assert result["continuous_minute_bars_replayed"] == 4
+    assert result["missing_close_auction_dates"] == []
+    assert result["queried_minute_sessions"] == 2
+    assert result["signals"] == 0
+    assert result["status"] == "MINUTE_REPLAY_NO_CLOSED_TRADES"
+
+
+def test_minute_strict_coverage_uses_special_session_end():
+    day = "2026-11-19"
+    def row(stamp):
+        return {"time": stamp, "open": 100, "high": 101, "low": 99, "close": 100, "volume": 1}
+
+    assert len(normalize_minute_session(
+        [row("100000"), row("161900")], day, opening="100000", closing="163000",
+        strict_coverage=True,
+    )) == 2
+    with pytest.raises(MinuteDataUnavailable, match="INCOMPLETE_CONTINUOUS_MINUTE_SESSION"):
+        normalize_minute_session([row("100000"), row("163000")], day, opening="100000",
+                                 closing="163000", strict_coverage=True)
+
+
+def test_kis_minute_retries_rate_limit_delivered_as_http_500():
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    def opener(request, **_):
+        if not attempts:
+            attempts.append(request)
+            raise HTTPError(request.full_url, 500, "", None,
+                            BytesIO(b'{"msg_cd":"EGW00201","msg1":"omitted"}'))
+        return BytesIO(b'{"rt_cd":"0","output2":[]}')
+
+    attempts, sleeps = [], []
+    client = KISMinuteClient(
+        app_key="key", app_secret="secret", access_token="token",
+        opener=opener, sleeper=sleeps.append, request_interval=0,
+    )
+    assert client._minute_page("010060", "20260928", "153000")["rt_cd"] == "0"
+    assert client.minute_page_calls == 2
+    assert sleeps == [61]

@@ -41,12 +41,24 @@ def _safe_code(payload: Any) -> str:
     return "UNKNOWN"
 
 
+class KISHTTPError(ValueError):
+    def __init__(self, status: int, code: str) -> None:
+        self.status = status
+        self.code = code
+        super().__init__(f"KIS_HTTP_FAILED_{status}_{code}")
+
+
 def _json_body(request: Request, opener: Callable[..., Any]) -> dict[str, Any]:
     try:
         with opener(request, timeout=TIMEOUT_SECONDS) as response:
             raw = response.read()
     except HTTPError as exc:
-        raise ValueError(f"KIS_HTTP_FAILED_{exc.code}") from None
+        with exc:
+            try:
+                code = _safe_code(json.loads(exc.read(4096)))
+            except (OSError, ValueError):
+                code = "UNKNOWN"
+        raise KISHTTPError(exc.code, code) from None
     except (URLError, TimeoutError, OSError):
         raise ValueError("KIS_TRANSPORT_FAILED") from None
     try:
@@ -118,7 +130,7 @@ class KISMinuteClient:
             "FID_INPUT_ISCD": symbol,
             "FID_INPUT_HOUR_1": cursor,
             "FID_INPUT_DATE_1": date_text,
-            "FID_PW_DATA_INCU_YN": "Y",
+            "FID_PW_DATA_INCU_YN": "N",
             "FID_FAKE_TICK_INCU_YN": "",
         })
         request = Request(
@@ -135,7 +147,15 @@ class KISMinuteClient:
         )
         for attempt in range(MAX_RATE_LIMIT_RETRIES + 1):
             self.minute_page_calls += 1
-            payload = self._get_json(request)
+            try:
+                payload = self._get_json(request)
+            except KISHTTPError as exc:
+                rate_limited = exc.code == "EGW00201" or exc.status == 429
+                transient = exc.status in {500, 502, 503, 504}
+                if attempt == MAX_RATE_LIMIT_RETRIES or not (rate_limited or transient):
+                    raise ValueError(f"{exc}_CURSOR_{cursor}") from None
+                self._sleep(RATE_LIMIT_WAIT_SECONDS if rate_limited else 2 ** (attempt + 1))
+                continue
             if payload.get("rt_cd") == "0":
                 return payload
             code = _safe_code(payload)
@@ -145,7 +165,10 @@ class KISMinuteClient:
             raise ValueError(f"KIS_MINUTE_QUERY_REJECTED_{code}")
         raise ValueError("KIS_MINUTE_QUERY_RETRY_EXHAUSTED")
 
-    def fetch_session_minute_bars(self, symbol: str, target_date: str) -> list[MinuteBar]:
+    def fetch_session_minute_bars(
+        self, symbol: str, target_date: str, *, opening: str = "090000",
+        closing: str = "153000", strict_coverage: bool = False,
+    ) -> list[MinuteBar]:
         """Fetch and validate all available regular-session bars for one date."""
         if not re.fullmatch(r"\d{6}", symbol or ""):
             raise ValueError("KIS_SYMBOL_MUST_BE_SIX_DIGITS")
@@ -160,7 +183,7 @@ class KISMinuteClient:
             self.ensure_token()
 
         date_text = session_date.strftime("%Y%m%d")
-        cursor = "153000"
+        cursor = closing
         all_rows: list[dict[str, Any]] = []
         finished = False
         for _ in range(MAX_PAGES):
@@ -181,7 +204,7 @@ class KISMinuteClient:
             if not times:
                 raise ValueError("KIS_MINUTE_PAGE_HAS_NO_VALID_TIMES")
             min_time = min(times)
-            if min_time <= "090000" or len(rows) < PAGE_SIZE:
+            if min_time <= opening or len(rows) < PAGE_SIZE:
                 finished = True
                 break
             if min_time >= cursor:
@@ -207,4 +230,7 @@ class KISMinuteClient:
                 "close": row.get("stck_prpr"),
                 "volume": row.get("cntg_vol"),
             })
-        return normalize_minute_session(normalized_rows, session_date.isoformat())
+        return normalize_minute_session(
+            normalized_rows, session_date.isoformat(), opening=opening, closing=closing,
+            strict_coverage=strict_coverage,
+        )
