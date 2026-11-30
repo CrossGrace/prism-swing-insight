@@ -12,7 +12,7 @@ from datetime import date, datetime
 from statistics import median
 from typing import Any, Mapping, Sequence
 
-from swing_insight.simulator import ReplayPolicy
+from swing_insight.simulator import ReplayPolicy, _rsi
 
 
 class MinuteDataUnavailable(ValueError):
@@ -40,8 +40,9 @@ def _number(value: Any, *, field: str, allow_zero: bool = False) -> float:
     return result
 
 
-def normalize_minute_session(rows: Sequence[Mapping[str, Any]], expected_date: str
-                             ) -> list[MinuteBar]:
+def normalize_minute_session(rows: Sequence[Mapping[str, Any]], expected_date: str,
+                             *, opening: str = "090000", closing: str = "153000",
+                             strict_coverage: bool = False) -> list[MinuteBar]:
     """Validate one KIS session and return de-duplicated bars in time order."""
     try:
         day = date.fromisoformat(expected_date).isoformat()
@@ -64,7 +65,7 @@ def normalize_minute_session(rows: Sequence[Mapping[str, Any]], expected_date: s
             datetime.strptime(time_text, "%H%M%S")
         except ValueError as exc:
             raise MinuteDataUnavailable("INVALID_MINUTE_TIME") from exc
-        if not "090000" <= time_text <= "153000":
+        if not opening <= time_text <= closing:
             raise MinuteDataUnavailable("MINUTE_OUTSIDE_REGULAR_SESSION")
 
         o = _number(row.get("open"), field="open")
@@ -81,7 +82,11 @@ def normalize_minute_session(rows: Sequence[Mapping[str, Any]], expected_date: s
         by_time[time_text] = bar
 
     result = [by_time[key] for key in sorted(by_time)]
-    if result[0].time > "091000" or result[-1].time < "150000":
+    if strict_coverage:
+        if _minute_number(result[0].time) - _minute_number(opening) > 1 or result[-1].time != closing:
+            raise MinuteDataUnavailable("INCOMPLETE_MINUTE_SESSION")
+    elif (_minute_number(result[0].time) - _minute_number(opening) > 10
+          or _minute_number(closing) - _minute_number(result[-1].time) > 30):
         raise MinuteDataUnavailable("INCOMPLETE_MINUTE_SESSION")
     return result
 
@@ -219,4 +224,94 @@ def summarize_returns(values: Sequence[float]) -> dict[str, Any]:
         "median_net_pct": round(median(returns), 4),
         "best_net_pct": round(max(returns), 4),
         "worst_net_pct": round(min(returns), 4),
+    }
+
+
+def _minute_number(value: str) -> int:
+    return int(value[:2]) * 60 + int(value[2:4])
+
+
+def replay_minutes(
+    sessions: Sequence[Sequence[MinuteBar]], policy: ReplayPolicy,
+) -> dict[str, Any]:
+    """Scan completed 1-minute bars and simulate one position at a time."""
+    if not sessions or any(not session for session in sessions):
+        raise MinuteDataUnavailable("MINUTE_REPLAY_REQUIRES_ALL_SESSIONS")
+    days = [session[0].date for session in sessions]
+    if days != sorted(set(days)):
+        raise MinuteDataUnavailable("MINUTE_SESSIONS_NOT_IN_ORDER")
+    fee = policy.fee_bps / 10_000
+    tax = policy.sell_tax_bps / 10_000
+    slip = policy.slippage_bps / 10_000
+    trades: list[dict[str, Any]] = []
+    position = None
+    signals = 0
+
+    for session_index, bars in enumerate(sessions):
+        timestamps = [bar.time for bar in bars]
+        if timestamps != sorted(set(timestamps)) or any(bar.date != days[session_index] for bar in bars):
+            raise MinuteDataUnavailable("MINUTE_BARS_NOT_IN_SESSION_ORDER")
+        tradable = [bar for bar in bars if bar.volume > 0]
+        if not tradable:
+            raise MinuteDataUnavailable(f"MINUTE_SESSION_WITHOUT_TRADES_{days[session_index]}")
+        closes: list[float] = []
+        pending = None
+
+        for i, bar in enumerate(tradable):
+            closes.append(bar.close)
+            if pending is not None:
+                position = {
+                    "signal_date": pending.date,
+                    "signal_time": pending.time,
+                    "entry_date": bar.date,
+                    "entry_time": bar.time,
+                    "entry_price": bar.open * (1 + slip),
+                    "entry_session": session_index,
+                }
+                pending = None
+
+            if position is not None:
+                exit_fill = _minute_exit(bar, position["entry_price"], policy)
+                if (exit_fill is None and i == len(tradable) - 1
+                        and session_index - position["entry_session"] == policy.max_hold_days):
+                    exit_fill = bar.close, "TIME_EXIT"
+                if exit_fill is not None:
+                    reference, reason = exit_fill
+                    sell = reference * (1 - slip)
+                    paid = position["entry_price"] * (1 + fee)
+                    trades.append({
+                        **{key: value for key, value in position.items() if key != "entry_session"},
+                        "exit_date": bar.date,
+                        "exit_time": bar.time,
+                        "exit_price": sell,
+                        "exit_reason": reason,
+                        "net_return_pct": (sell * (1 - fee - tax) / paid - 1) * 100,
+                    })
+                    position = None
+                continue
+
+            # The first eligible fill is the next traded minute of this session.
+            if (i < 14 or i == len(tradable) - 1 or bar.close <= closes[-2]
+                    or bar.close / closes[-4] - 1 > -policy.three_day_dip_pct / 100):
+                continue
+            if any(
+                _minute_number(tradable[j].time) - _minute_number(tradable[j - 1].time) != 1
+                for j in range(i - 2, i + 1)
+            ):
+                continue
+            rsi = _rsi(closes)
+            if rsi is not None and rsi <= policy.rsi_ceiling:
+                signals += 1
+                pending = bar
+
+    metrics = summarize_returns([trade["net_return_pct"] for trade in trades])
+    return {
+        "signals": signals,
+        "trades": trades,
+        "open_position": (
+            {key: value for key, value in position.items() if key != "entry_session"}
+            if position else None
+        ),
+        "minute_execution_metrics": metrics,
+        "status": "COMPLETE_MINUTE_REPLAY" if trades else "MINUTE_REPLAY_NO_CLOSED_TRADES",
     }

@@ -15,7 +15,7 @@ from swing_insight.blind import BlindPolicy, BlindStudy
 from swing_insight.journal import PaperPolicy, SwingJournal
 from swing_insight.kis_minutes import KISMinuteClient
 from swing_insight.market import evaluate_market
-from swing_insight.minute_simulator import replay_minute_execution, summarize_returns
+from swing_insight.minute_simulator import replay_minutes
 from swing_insight.simulator import ReplayPolicy, replay_ticker
 from swing_insight.sources import (get_financial_evidence, get_market_snapshots,
                                    get_public_research_ohlcv, get_public_research_kospi)
@@ -59,12 +59,12 @@ def _parser() -> argparse.ArgumentParser:
 
     minute_replay = subs.add_parser(
         "simulate-minutes",
-        help="Fixed daily signals with read-only KIS minute exit sensitivity; research only",
+        help="Use read-only KIS 1-minute OHLC for signals and simulated fills",
     )
     minute_replay.add_argument("--watchlist", default="examples/swing_watchlist_oci_ls.json")
     minute_replay.add_argument("--ticker", default="010060", help="Six-digit ticker from the watchlist")
-    minute_replay.add_argument("--start", default="2026-06-17")
-    minute_replay.add_argument("--end", default="2026-11-27", help="Last confirmed daily session; must be before today")
+    minute_replay.add_argument("--start", default="2026-09-11")
+    minute_replay.add_argument("--end", default="2026-11-27", help="Last completed KRX session; must be before today")
     minute_replay.add_argument("--rsi-ceiling", type=float, default=45)
     minute_replay.add_argument("--dip-pct", type=float, default=2)
     minute_replay.add_argument("--stop-pct", type=float, default=3)
@@ -73,8 +73,6 @@ def _parser() -> argparse.ArgumentParser:
     minute_replay.add_argument("--fee-bps", type=float, default=10)
     minute_replay.add_argument("--sell-tax-bps", type=float, default=20)
     minute_replay.add_argument("--slippage-bps", type=float, default=10)
-    minute_replay.add_argument("--market-mode", choices=("strict", "tactical"), default="strict")
-    minute_replay.add_argument("--assume-uptrend", action="store_true")
 
     setup = subs.add_parser("paper-init", help="One-time, explicit paper risk and cost budget")
     setup.add_argument("--capital", required=True, type=float)
@@ -181,121 +179,62 @@ async def _run_simulate(args) -> dict:
 
 
 
-async def _run_minute_simulate(args) -> dict:
-    from datetime import datetime, timedelta
+def _krx_minute_sessions(start: date, end: date) -> list[tuple[str, str, str]]:
+    import pandas_market_calendars as calendars
 
-    end = date.fromisoformat(args.end)
-    start = date.fromisoformat(args.start)
-    last_safe = datetime.now(ZoneInfo("Asia/Seoul")).date() - timedelta(days=1)
-    if end > last_safe:
-        raise ValueError("Backtest end must be before today (KST); minute bars are unconfirmed")
-    if start > end:
-        raise ValueError("Replay start is after its end")
-    policy = ReplayPolicy(args.rsi_ceiling, args.dip_pct, args.stop_pct,
-                          args.take_pct, args.max_hold_days, args.fee_bps,
-                          args.sell_tax_bps, args.slippage_bps)
-    if args.assume_uptrend and args.market_mode != "strict":
-        raise ValueError("--assume-uptrend conflicts with --market-mode tactical")
+    schedule = calendars.get_calendar("XKRX").schedule(start, end)
+    return [
+        (day.date().isoformat(), "100000", "163000")
+        if day.date() == date(2026, 11, 19)
+        else (
+            day.date().isoformat(),
+            row.market_open.tz_convert("Asia/Seoul").strftime("%H%M%S"),
+            row.market_close.tz_convert("Asia/Seoul").strftime("%H%M%S"),
+        )
+        for day, row in schedule.iterrows()
+    ]
 
-    watchlist = load_watchlist(args.watchlist)
-    selected = [item for item in watchlist if item.ticker == args.ticker]
-    if not selected:
+
+def _run_minute_simulate(args) -> dict:
+    from datetime import datetime
+
+    start, end = date.fromisoformat(args.start), date.fromisoformat(args.end)
+    if not start <= end < datetime.now(ZoneInfo("Asia/Seoul")).date():
+        raise ValueError("MINUTE_REPLAY_REQUIRES_PAST_DATE_RANGE")
+    policy = ReplayPolicy(args.rsi_ceiling, args.dip_pct, args.stop_pct, args.take_pct,
+                          args.max_hold_days, args.fee_bps, args.sell_tax_bps, args.slippage_bps)
+    item = next((item for item in load_watchlist(args.watchlist) if item.ticker == args.ticker), None)
+    if item is None:
         raise ValueError("Ticker is not present in the selected watchlist")
-    public_index = None if args.assume_uptrend else await get_public_research_kospi(args.end)
-    client = None
-    results = []
-
-    for item in selected:
-        stock = await get_public_research_ohlcv(item.ticker, args.end, start=args.start)
-        baseline = replay_ticker(
-            item=item, stock=stock, index=public_index, start=args.start, end=args.end,
-            policy=policy, price_only=True, assume_uptrend=args.assume_uptrend,
-            market_mode=args.market_mode,
-        )
-        sessions = sorted(
-            key for key in stock
-            if isinstance(key, str) and len(key) == 10 and key[4] == "-"
-            and date.fromisoformat(key) <= end
-        )
-        session_index = {day: index for index, day in enumerate(sessions)}
-        eligible = []
-        excluded_for_horizon = 0
-        for trade in baseline["trades"]:
-            index = session_index.get(trade.get("entry_date"))
-            if index is None:
-                raise ValueError("Daily entry date is missing from the price calendar")
-            if index + policy.max_hold_days >= len(sessions):
-                excluded_for_horizon += 1
-                continue
-            eligible.append((trade, index))
-
-        bars_by_date = {}
-        calls_before = 0
-        if eligible:
-            if client is None:
-                client = KISMinuteClient()
-                client.ensure_token()
-            calls_before = client.minute_page_calls
-            requested_dates = sorted({
-                sessions[index + offset]
-                for _, index in eligible
-                for offset in range(policy.max_hold_days + 1)
-            })
-            for day in requested_dates:
-                bars_by_date[day] = client.fetch_session_minute_bars(item.ticker, day)
-
-        minute_trades = [
-            replay_minute_execution(
-                daily_trade=trade, daily_stock=stock, session_dates=sessions,
-                minute_bars_by_date=bars_by_date, policy=policy,
-            )
-            for trade, _ in eligible
-        ]
-        daily_returns = [float(trade["net_return_pct"]) for trade, _ in eligible]
-        minute_returns = [float(trade["minute_net_return_pct"]) for trade in minute_trades]
-        deltas = [minute - daily for minute, daily in zip(minute_returns, daily_returns)]
-        delta_metrics = summarize_returns(deltas)
-        results.append({
-            "ticker": item.ticker,
-            "company": item.company,
-            "daily_signal": "RSI14_DIP_REVERSAL",
-            "price_only_replay": True,
-            "daily_baseline_trade_count": len(baseline["trades"]),
-            "compared_trade_count": len(eligible),
-            "excluded_for_incomplete_max_hold_window": excluded_for_horizon,
-            "baseline_open_position_omitted": baseline["open_position"] is not None,
-            "daily_execution_metrics": summarize_returns(daily_returns),
-            "minute_execution_metrics": summarize_returns(minute_returns),
-            "paired_execution_delta": {
-                "improved_trade_count": sum(delta > 0.00005 for delta in deltas),
-                "worse_trade_count": sum(delta < -0.00005 for delta in deltas),
-                "unchanged_trade_count": sum(abs(delta) <= 0.00005 for delta in deltas),
-                "median_delta_percentage_points": delta_metrics["median_net_pct"],
-            },
-            "queried_minute_sessions": len(bars_by_date),
-            "minute_bars_received": sum(len(rows) for rows in bars_by_date.values()),
-            "minute_page_calls": (client.minute_page_calls - calls_before) if eligible else 0,
-            "trades": minute_trades,
-            "status": "COMPLETE_EXECUTION_SENSITIVITY" if eligible
-                      else "NO_MATURE_BASELINE_TRADES; KIS_NOT_QUERIED",
-        })
-
+    schedule = _krx_minute_sessions(start, end)
+    if not schedule:
+        raise ValueError("MINUTE_REPLAY_HAS_NO_KRX_SESSIONS")
+    client = KISMinuteClient()
+    client.ensure_token()
+    bars = []
+    for day, opening, closing in schedule:
+        try:
+            bars.append(client.fetch_session_minute_bars(
+                item.ticker, day, opening=opening, closing=closing, strict_coverage=True,
+            ))
+        except ValueError as exc:
+            raise ValueError(f"{day}: {exc}") from None
+    policy_output = asdict(policy)
+    policy_output["three_minute_dip_pct"] = policy_output.pop("three_day_dip_pct")
     return {
-        "scenario": "FIXED_POLICY_MINUTE_EXECUTION_SENSITIVITY_RESEARCH_ONLY",
-        "signal_source": "existing daily RSI14/dip reversal; no signal or parameter changes",
-        "daily_source": "public-research daily OHLC; non-commercial research adapter",
-        "minute_source": "KIS production quote endpoint; read-only; no account or order endpoint",
-        "entry_rule": "same daily next-session open and same modeled costs for both paths",
-        "minute_rule": "chronological minute OHLC; stop-first on same-minute stop/take collision",
-        "market_assumption": ("FORCED_UPTREND" if args.assume_uptrend else
-                              "PRISM_MARKET_PULSE_TACTICAL" if args.market_mode == "tactical"
-                              else "PRISM_MARKET_PULSE_STRICT"),
-        "universe_selection_bias": "manual ticker selected with current knowledge",
-        "policy": asdict(policy),
+        "scenario": "MINUTE_ONLY_HISTORICAL_REPLAY",
+        "minute_source": "KIS KRX quote endpoint",
         "requested_start": args.start,
         "requested_end": args.end,
-        "portfolio_return_reported": False,
-        "results": results,
+        "policy": policy_output,
+        "results": [{
+            "ticker": item.ticker,
+            "company": item.company,
+            "queried_minute_sessions": len(bars),
+            "minute_bars_received": sum(map(len, bars)),
+            "minute_page_calls": client.minute_page_calls,
+            **replay_minutes(bars, policy),
+        }],
     }
 
 
@@ -306,7 +245,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "simulate":
             result = asyncio.run(_run_simulate(args))
         elif args.command == "simulate-minutes":
-            result = asyncio.run(_run_minute_simulate(args))
+            result = _run_minute_simulate(args)
         elif args.command == "review":
             journal = SwingJournal(Path(args.db))
             result = asyncio.run(_run_review(args, journal))

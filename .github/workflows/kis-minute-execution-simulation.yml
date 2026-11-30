@@ -12,12 +12,12 @@ on:
           - "010120"
         default: "010060"
       start:
-        description: First signal date (YYYY-MM-DD)
+        description: First replay date (YYYY-MM-DD)
         required: true
         type: string
-        default: "2026-06-17"
+        default: "2026-09-11"
       end:
-        description: Last confirmed daily signal date (YYYY-MM-DD; before today)
+        description: Last completed KRX session (YYYY-MM-DD; before today)
         required: true
         type: string
         default: "2026-11-27"
@@ -31,7 +31,7 @@ concurrency:
 
 jobs:
   replay:
-    name: Fixed-policy minute execution sensitivity
+    name: Minute signals and simulated fills
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:

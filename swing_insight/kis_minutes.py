@@ -118,7 +118,7 @@ class KISMinuteClient:
             "FID_INPUT_ISCD": symbol,
             "FID_INPUT_HOUR_1": cursor,
             "FID_INPUT_DATE_1": date_text,
-            "FID_PW_DATA_INCU_YN": "Y",
+            "FID_PW_DATA_INCU_YN": "N",
             "FID_FAKE_TICK_INCU_YN": "",
         })
         request = Request(
@@ -145,7 +145,10 @@ class KISMinuteClient:
             raise ValueError(f"KIS_MINUTE_QUERY_REJECTED_{code}")
         raise ValueError("KIS_MINUTE_QUERY_RETRY_EXHAUSTED")
 
-    def fetch_session_minute_bars(self, symbol: str, target_date: str) -> list[MinuteBar]:
+    def fetch_session_minute_bars(
+        self, symbol: str, target_date: str, *, opening: str = "090000",
+        closing: str = "153000", strict_coverage: bool = False,
+    ) -> list[MinuteBar]:
         """Fetch and validate all available regular-session bars for one date."""
         if not re.fullmatch(r"\d{6}", symbol or ""):
             raise ValueError("KIS_SYMBOL_MUST_BE_SIX_DIGITS")
@@ -160,7 +163,7 @@ class KISMinuteClient:
             self.ensure_token()
 
         date_text = session_date.strftime("%Y%m%d")
-        cursor = "153000"
+        cursor = closing
         all_rows: list[dict[str, Any]] = []
         finished = False
         for _ in range(MAX_PAGES):
@@ -181,7 +184,7 @@ class KISMinuteClient:
             if not times:
                 raise ValueError("KIS_MINUTE_PAGE_HAS_NO_VALID_TIMES")
             min_time = min(times)
-            if min_time <= "090000" or len(rows) < PAGE_SIZE:
+            if min_time <= opening or len(rows) < PAGE_SIZE:
                 finished = True
                 break
             if min_time >= cursor:
@@ -207,4 +210,7 @@ class KISMinuteClient:
                 "close": row.get("stck_prpr"),
                 "volume": row.get("cntg_vol"),
             })
-        return normalize_minute_session(normalized_rows, session_date.isoformat())
+        return normalize_minute_session(
+            normalized_rows, session_date.isoformat(), opening=opening, closing=closing,
+            strict_coverage=strict_coverage,
+        )
