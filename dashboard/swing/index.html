@@ -4,19 +4,20 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
-  <title>PRISM Swing · 일봉 모니터</title>
+  <title>PRISM Swing · 일봉·분봉 연구 대시보드</title>
   <link rel="stylesheet" href="./style.css">
   <script src="./app.js" defer></script>
 </head>
 <body>
 <main>
   <header class="mast">
-    <div><div class="brand">PRISM <span>SWING</span></div><h1>일봉 모니터</h1></div>
-    <span class="status">과거 일봉 재생</span>
+    <div><div class="brand">PRISM <span>SWING</span></div><h1>매매 재생 대시보드</h1></div>
+    <span class="status">과거 데이터 · 주문 없음</span>
   </header>
   <nav class="tabs" aria-label="화면">
     <button type="button" data-tab="overview" aria-current="page">거래 타임라인</button>
     <button type="button" data-tab="policy">적용 정책</button>
+    <button type="button" data-tab="minute">분봉 실행 비교</button>
   </nav>
   <p id="error" role="alert" hidden></p>
   <div id="workspace" hidden>
@@ -43,9 +44,17 @@
       <section class="panel">
         <div class="panel-title">
           <div><h2 id="chart-title">일봉 가격 흐름</h2><p>일봉 종가와 모의 체결가 · 원</p></div>
-          <div class="legend"><span class="buy">↑ 매수</span><span class="sell">↓ 매도</span></div>
+          <div class="chart-toolbar">
+            <div class="chart-zoom" role="group" aria-label="차트 확대 축소">
+              <button id="zoom-out" type="button" aria-label="차트 축소" title="축소">−</button>
+              <span id="zoom-level" aria-live="polite">100%</span>
+              <button id="zoom-in" type="button" aria-label="차트 확대" title="확대">+</button>
+              <button id="zoom-reset" type="button" aria-label="차트 확대 초기화" title="초기화">초기화</button>
+            </div>
+            <div class="legend"><span class="buy">↑ 매수</span><span class="sell">↓ 매도</span></div>
+          </div>
         </div>
-        <div class="chart-scroll" tabindex="0" aria-label="시간순 가격 차트. 작은 화면에서는 가로로 스크롤하세요.">
+        <div id="chart-scroll" class="chart-scroll" tabindex="0" aria-label="시간순 가격 차트. Ctrl 또는 Command와 휠로 확대·축소하고, 드래그나 가로 스크롤로 이동하세요.">
           <div id="plot"><canvas id="chart" role="img" aria-label="일봉 종가 추이"></canvas><div id="markers"></div></div>
         </div>
         <div id="detail" class="detail" aria-live="polite"></div>
@@ -67,6 +76,30 @@
         <h3>시장 필터로 차단된 신호</h3>
         <ul id="rejection-list"></ul>
       </section>
+    </section>
+
+    <section id="minute" class="panel minute-panel" hidden>
+      <div class="panel-title">
+        <div><h2>분봉 청산 민감도 비교</h2><p id="minute-period">고정된 일봉 신호와 같은 진입을 분봉으로 재생</p></div>
+        <span id="minute-status" class="status">분봉 결과 대기</span>
+      </div>
+      <p id="minute-empty" class="empty-state">분봉 실행 결과가 아직 게시되지 않았습니다.</p>
+      <div id="minute-content" hidden>
+        <div class="metrics minute-metrics" aria-label="일봉과 분봉 실행 비교">
+          <div><span>같은 거래 · 일봉 기준</span><strong id="minute-daily-count"></strong></div>
+          <div><span>같은 거래 · 분봉 기준</span><strong id="minute-minute-count"></strong></div>
+          <div><span>분봉 경로에서 개선</span><strong id="minute-improved"></strong></div>
+          <div><span>분봉 경로에서 악화</span><strong id="minute-worse"></strong></div>
+        </div>
+        <p id="minute-meta" class="minute-meta"></p>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th scope="col">신호일</th><th scope="col">진입일</th><th scope="col">매수가</th><th scope="col">일봉 청산</th><th scope="col">일봉 순수익</th><th scope="col">분봉 청산</th><th scope="col">분봉 사유</th><th scope="col">분봉 순수익</th><th scope="col">차이(%p)</th></tr></thead>
+            <tbody id="minute-trades"></tbody>
+          </table>
+        </div>
+        <p class="minute-note">진입 시점·가격과 비용은 일봉 기준과 같고, 분봉은 청산 순서만 구분합니다. 같은 1분봉에서 손절·익절이 모두 닿으면 손절 우선입니다. 실제 체결·복리 성과가 아니며 정책 승격 근거로 사용하지 않습니다.</p>
+      </div>
     </section>
     <footer>종목 일봉 <a href="https://aikstockdata.com/downloads/history">한국주식데이터</a> (원천 금융위원회 공공데이터) · 코스피 일봉 네이버 금융 · 11/23~11/26 종목 시세는 장마감 자료 대조 · 연구용</footer>
   </div>
