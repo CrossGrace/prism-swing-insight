@@ -85,3 +85,57 @@ test('ingest once, require team login, and replay the stored dataset', async t =
   assert.deepEqual(replay(prepareReplay(data).search, policy), replay(prepareReplay(file()).search, policy));
   assert.deepEqual(replay(prepareReplay(data).validation, policy), replay(prepareReplay(file()).validation, policy));
 });
+
+test('save the selected date range and immutable policy, then reload account-private history', async t => {
+  const {default: simulationRuns} = await import('../netlify/functions/simulation-runs.mjs');
+  const endpoint = 'https://dashboard.test/.netlify/functions/simulation-runs';
+  const owner = {user: {id: 'owner'}};
+  const other = {user: {id: 'other'}};
+  const id = 'f684230d-5662-4743-bb77-204b8e6e4001';
+  const datasetId = 'a'.repeat(64);
+  const source = file();
+  const runs = new Map();
+  globalThis.Netlify = {env: new Map([['SUPABASE_URL', 'https://example.supabase.co'], ['SUPABASE_SECRET_KEY', 'sb_secret_fixture']])};
+  t.after(() => Reflect.deleteProperty(globalThis, 'Netlify'));
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.pathname.endsWith('/prism_minute_datasets')) {
+      assert.equal(url.searchParams.get('id'), 'eq.' + datasetId);
+      return Response.json([{dataset: source}]);
+    }
+    assert.ok(url.pathname.endsWith('/prism_simulation_runs'));
+    if (options.method === 'POST') {
+      const row = JSON.parse(options.body);
+      assert.equal(row.owner_id, 'owner');
+      if (runs.has(row.id)) return Response.json([]);
+      const saved = {...row, created_at: '2026-12-01T08:40:00.000001+00:00'};
+      runs.set(row.id, saved);
+      return Response.json([{id: row.id, created_at: saved.created_at, summary: row.summary}]);
+    }
+    const rows = [...runs.values()].filter(row => url.searchParams.get('owner_id') === 'eq.' + row.owner_id
+      && (!url.searchParams.has('id') || url.searchParams.get('id') === 'eq.' + row.id));
+    return Response.json(rows);
+  });
+  const input = {id, ticker: source.ticker, datasetId, policy, scope: 'all', start: '2026-11-05', end: '2026-11-05'};
+  const post = values => new Request(endpoint, {method: 'POST', body: JSON.stringify({...input, ...values})});
+  assert.equal((await simulationRuns(post(), {})).status, 401);
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal((await simulationRuns(post({scope: 'validation'}), owner)).status, 400);
+  assert.equal(runs.size, 0);
+
+  const saved = await simulationRuns(post(), owner);
+  assert.equal(saved.status, 201);
+  assert.equal((await saved.json()).summary.start, input.start);
+  assert.equal((await simulationRuns(post(), owner)).status, 200);
+  assert.equal(runs.size, 1);
+  const list = await simulationRuns(new Request(endpoint), owner);
+  assert.equal((await list.json()).items.length, 1);
+  const detailRequest = new Request(endpoint + '?id=' + id);
+  assert.equal((await simulationRuns(detailRequest, other)).status, 404);
+  const detail = await simulationRuns(detailRequest, owner);
+  const {result, summary} = await detail.json();
+  assert.equal(summary.end, input.end);
+  assert.deepEqual(result.policy, policy);
+  assert.deepEqual(result.trades, replay(prepareReplay(source).search, policy).trades);
+  assert.deepEqual(result.series.map(([date]) => date), [input.start]);
+  assert.deepEqual(result.series[0][1][15], ['091500', 97]);
+});

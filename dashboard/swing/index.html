@@ -2,75 +2,134 @@
 <html lang="ko">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
-  <title>PRISM Swing · 일봉 모니터</title>
-  <link rel="stylesheet" href="./style.css">
-  <script src="./app.js" defer></script>
+  <title>PRISM Swing</title>
+  <link rel="stylesheet" href="./policy-lab/lab.css">
+  <script type="module" src="./policy-lab/lab.mjs"></script>
 </head>
 <body>
-<main>
-  <header class="mast">
-    <div><div class="brand">PRISM <span>SWING</span></div><h1>일봉 모니터</h1></div>
-    <span class="status">과거 일봉 재생</span>
-  </header>
-  <nav class="tabs" aria-label="화면">
-    <button type="button" data-tab="overview" aria-current="page">거래 타임라인</button>
-    <button type="button" data-tab="policy">적용 정책</button>
-    <a href="./policy-lab/">분봉 적용 Policy</a>
-  </nav>
-  <p id="error" role="alert" hidden></p>
-  <div id="workspace" hidden>
-    <div class="toolbar">
-      <label>종목 <select id="ticker"></select></label>
-      <label>정책 <select id="strategy">
-        <option value="baseline">기존 종가 반등</option>
-        <option value="recovery">급락 후 돌파 · 분할 익절</option>
-        <option value="gap">급락 후 갭 진입 또는 돌파 · 분할 익절</option>
-      </select></label>
-      <label>시장 조건 <select id="mode">
-        <option value="assumed">코스피 상승장 가정</option>
-        <option value="strict">실제 코스피 필터</option>
-      </select></label>
-      <span id="period"></span>
-    </div>
-    <section id="overview">
-      <div class="metrics" aria-label="거래 요약">
-        <div><span>모의 수익률 · 종료일 평가 포함</span><strong id="result"></strong></div>
-        <div><span>완료 거래</span><strong id="count"></strong></div>
-        <div><span>승률</span><strong id="win"></strong></div>
-        <div><span>동기간 단순 보유</span><strong id="benchmark"></strong></div>
-      </div>
-      <section class="panel">
-        <div class="panel-title">
-          <div><h2 id="chart-title">일봉 가격 흐름</h2><p>일봉 종가와 모의 체결가 · 원</p></div>
-          <div class="legend"><span class="buy">↑ 매수</span><span class="sell">↓ 매도</span></div>
-        </div>
-        <div class="chart-scroll" tabindex="0" aria-label="시간순 가격 차트. 작은 화면에서는 가로로 스크롤하세요.">
-          <div id="plot"><canvas id="chart" role="img" aria-label="일봉 종가 추이"></canvas><div id="markers"></div></div>
-        </div>
-        <div id="detail" class="detail" aria-live="polite"></div>
-      </section>
-      <section class="panel">
-        <div class="panel-title"><h2>모의 거래 내역</h2><span id="row-count"></span></div>
-        <div class="table-scroll">
-          <table>
-            <thead><tr><th scope="col">거래일</th><th scope="col">구분</th><th scope="col">주당 모의 가격</th><th scope="col">체결 사유</th><th scope="col">청산분 순수익률</th></tr></thead>
-            <tbody id="trades"></tbody>
-          </table>
-        </div>
-      </section>
-    </section>
-    <section id="policy" class="panel policy" hidden>
-      <div class="panel-title"><div><h2>적용 정책</h2><p id="policy-mode"></p></div></div>
-      <dl id="rules"></dl>
-      <section id="rejections" hidden>
-        <h3>시장 필터로 차단된 신호</h3>
-        <ul id="rejection-list"></ul>
-      </section>
-    </section>
-    <footer>종목 일봉 <a href="https://aikstockdata.com/downloads/history">한국주식데이터</a> (원천 금융위원회 공공데이터) · 코스피 일봉 네이버 금융 · 11/23~11/26 종목 시세는 장마감 자료 대조 · 연구용</footer>
+<header class="site-header">
+  <div class="shell">
+    <a class="brand" href="#dashboard"><span class="brand-icon" aria-hidden="true">P</span> PRISM <span>SWING</span></a>
+    <nav class="nav" aria-label="메인 메뉴">
+      <a href="#dashboard" data-main="dashboard" aria-current="page">대시보드</a>
+      <a href="#applied" data-main="applied">적용 정책</a>
+      <a href="#results" data-main="simulation">Policy 수정 및 시뮬레이션</a>
+    </nav>
   </div>
+</header>
+<main class="shell">
+  <section id="dashboard">
+    <header class="page-heading"><h1>실전 투자 대시보드</h1><span class="badge">계좌 미연결</span></header>
+    <div class="panel">
+      <label class="field account">투자 계좌
+        <select disabled aria-describedby="account-status"><option>연결된 계좌 없음</option></select>
+      </label>
+      <div class="empty" id="account-status"><h2>계좌를 연결하면 실전 매매 내역을 볼 수 있습니다</h2>
+        <p>계좌별 체결 내역과 분봉 차트가 이곳에 표시됩니다.</p>
+      </div>
+    </div>
+  </section>
+  <section id="applied" hidden>
+    <header class="page-heading"><h1>적용 정책</h1><span class="badge">계좌 미연결</span></header>
+    <div class="panel empty"><h2>실전 계좌에 적용된 정책이 없습니다</h2>
+      <p>계좌 연결 후 시뮬레이션 히스토리에서 적용할 정책을 선택할 수 있습니다.</p>
+      <a class="button" href="#results">시뮬레이션 히스토리 보기</a>
+    </div>
+  </section>
+  <section id="simulation" hidden>
+    <header class="page-heading"><h1>Policy 수정 및 시뮬레이션</h1></header>
+    <nav class="nav subnav" aria-label="시뮬레이션 메뉴">
+      <a href="#results">시뮬레이션 결과</a>
+      <a href="#editor">Policy 수정</a>
+    </nav>
+    <div id="results" hidden>
+      <div class="results-layout">
+        <aside class="panel history" aria-labelledby="history-title">
+          <h2 id="history-title">실행 히스토리</h2>
+          <p id="history-status" role="status"></p>
+          <ul id="history-list"></ul>
+          <button id="more-history" type="button" hidden>이전 기록 더 보기</button>
+          <button id="retry-history" type="button" hidden>다시 불러오기</button>
+        </aside>
+        <div class="result-column">
+          <section id="result-empty" class="panel empty"><h2>시뮬레이션 결과</h2>
+            <p>히스토리에서 실행을 선택하거나 새 시뮬레이션을 실행하세요.</p>
+            <a class="button" href="#editor">Policy 수정 열기</a>
+          </section>
+          <p id="result-status" role="status"></p>
+          <div id="result-detail" hidden>
+            <section class="panel">
+              <div class="section-heading">
+                <div><h2 id="result-title"></h2><p id="result-meta"></p></div>
+                <div class="apply"><button type="button" disabled aria-describedby="apply-status">실전 투자로 적용</button>
+                  <small id="apply-status">실전 계좌 연결 후 이용 가능</small></div>
+              </div>
+              <dl class="metrics" id="metrics"></dl>
+              <details><summary>실행 당시 정책 설정</summary><dl class="params" id="parameters"></dl></details>
+            </section>
+            <section class="panel">
+              <div class="section-heading">
+                <h2>분봉 차트</h2>
+                <div class="chart-controls">
+                  <button id="zoom-out" type="button" aria-label="차트 축소">−</button>
+                  <button id="zoom-in" type="button" aria-label="차트 확대">+</button>
+                  <button id="zoom-reset" type="button">전체</button>
+                </div>
+              </div>
+              <div class="chart-legend"><span class="buy">▲ 매수</span><span class="sell">▼ 매도</span><span id="chart-period"></span></div>
+              <svg id="chart" aria-label="1분봉 종가와 매수·매도 지점" viewBox="0 0 900 300" preserveAspectRatio="none"></svg>
+              <label class="pan">차트 위치 <input id="chart-pan" type="range" min="0" max="0" value="0"></label>
+              <p id="chart-selection" role="status">매수·매도 표시를 선택하면 체결 내역이 표시됩니다.</p>
+            </section>
+            <section class="panel">
+              <div class="section-heading"><h2>매매 일지</h2><span id="trade-count"></span></div>
+              <p id="trade-empty" hidden>선택한 기간에 체결된 거래가 없습니다.</p>
+              <div class="table-wrap" id="trade-table">
+                <table aria-label="시뮬레이션 매매 일지">
+                  <thead><tr><th scope="col">거래일</th><th scope="col">매수 시각</th><th scope="col">매수가</th><th scope="col">매도 시각</th><th scope="col">매도가</th><th scope="col">청산 사유</th><th scope="col">순수익률</th></tr></thead>
+                  <tbody id="trades"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div id="editor" hidden>
+      <section class="panel" aria-labelledby="data-title">
+        <h2 id="data-title">분봉 데이터</h2>
+        <div class="controls">
+          <label class="field">종목 <select id="dataset-ticker"><option value="010060">OCI홀딩스</option><option value="010120">LS ELECTRIC</option></select></label>
+          <button id="load-supabase" type="button">Supabase에서 불러오기</button>
+          <label class="field">분봉 파일 <input id="replay-file" type="file" accept=".json,application/json"></label>
+        </div>
+        <p id="coverage" role="status">Supabase에서 불러오거나 1분봉 파일을 선택하세요.</p>
+        <div id="date-controls" class="controls" hidden>
+          <label class="field">구간 <select id="scope"><option value="all">전체</option><option value="search">탐색</option><option value="validation">후반 검증</option></select></label>
+          <label class="field">시작일 <select id="start-day"></select></label>
+          <label class="field">종료일 <select id="end-day"></select></label>
+        </div>
+      </section>
+      <section class="panel" aria-labelledby="edit-title">
+        <h2 id="edit-title">정책 설정</h2>
+        <div class="controls">
+          <label class="field">정책 <select id="policy-select"></select></label>
+          <button id="add-policy" type="button">선택 정책 복제</button>
+        </div>
+        <form id="policy-form">
+          <div class="fields"><label class="field">정책 이름 <input name="name" required maxlength="56"></label></div>
+          <button type="submit">정책 저장</button>
+        </form>
+        <p id="save-status" role="status">정책 편집본은 이 브라우저에 저장됩니다.</p>
+      </section>
+      <section class="panel run-panel">
+        <div><h2>시뮬레이션</h2><p id="run-status" role="status">현재 입력값으로 실행하고 결과를 히스토리에 저장합니다.</p></div>
+        <button id="run-simulation" type="button" class="primary" disabled>시뮬레이션 실행</button>
+      </section>
+    </div>
+  </section>
 </main>
 </body>
 </html>

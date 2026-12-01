@@ -1,75 +1,9 @@
 <!doctype html>
 <html lang="ko">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>적용 Policy · PRISM 스윙</title>
-<link rel="stylesheet" href="./lab.css">
-<script type="module" src="./lab.mjs"></script>
+  <meta charset="utf-8">
+  <meta http-equiv="refresh" content="0; url=/#editor">
+  <title>PRISM Swing · Policy 수정</title>
 </head>
-<body>
-<main>
-<nav aria-label="분봉 대시보드">
-  <a href="/fast-trades/">매매 포인트</a>
-  <a href="/policy-lab/" aria-current="page">적용 Policy</a>
-</nav>
-<header>
-  <h1>1분봉 적용 Policy</h1>
-  <p>1분봉으로 진입·청산 조건과 거래비용을 바꿔 모의 성과를 비교합니다.</p>
-</header>
-<section aria-labelledby="data-title">
-  <h2 id="data-title">재생 데이터</h2>
-  <div class="controls">
-    <label>종목
-      <select id="dataset-ticker">
-        <option value="010060">OCI홀딩스</option>
-        <option value="010120">LS ELECTRIC</option>
-      </select>
-    </label>
-    <button id="load-supabase" type="button">Supabase에서 최신 데이터 불러오기</button>
-  </div>
-  <label for="replay-file">1분봉 데이터 파일</label>
-  <input id="replay-file" type="file" accept=".json,application/json">
-  <p id="coverage" role="status">Supabase에서 불러오거나 1분봉 파일을 선택하세요.</p>
-</section>
-<section aria-labelledby="edit-title">
-  <h2 id="edit-title">정책 설정</h2>
-  <div class="controls">
-    <label>정책 <select id="policy-select"></select></label>
-    <button id="add-policy" type="button">선택 정책 복제 후 추가</button>
-  </div>
-  <form id="policy-form">
-    <div class="fields">
-      <label>정책 이름 <input name="name" required maxlength="56"></label>
-    </div>
-    <button type="submit">정책 저장</button>
-  </form>
-  <p id="save-status" role="status">정책은 이 브라우저에 저장됩니다.</p>
-</section>
-<section aria-labelledby="run-title">
-  <h2 id="run-title">시뮬레이션</h2>
-  <div class="controls">
-    <button id="run-search" type="button" class="primary" disabled>탐색 구간 비교</button>
-    <button id="run-validation" type="button" disabled>선택 정책 후반 검증</button>
-  </div>
-  <p>탐색 비교는 저장된 정책과 현재 입력값을 사용합니다. 후반 검증은 선택한 정책을 다음 기간에 따로 재생합니다. 반복 열람한 후반 결과는 블라인드 성과로 해석할 수 없습니다.</p>
-  <p id="run-status" role="status"></p>
-  <div class="table-wrap" id="results" hidden>
-    <table aria-label="정책 비교 결과">
-      <thead><tr><th scope="col">정책</th><th scope="col">거래 건수</th><th scope="col">거래 발생일</th><th scope="col">승률</th><th scope="col">비용 후 누적수익</th><th scope="col">최대 낙폭</th></tr></thead>
-      <tbody></tbody>
-    </table>
-  </div>
-  <details id="trade-detail" hidden>
-    <summary id="trade-title"></summary>
-    <div class="table-wrap">
-      <table aria-label="선택 정책 매매 내역">
-        <thead><tr><th scope="col">거래일</th><th scope="col">매수 시각</th><th scope="col">매수가 (원)</th><th scope="col">매도 시각</th><th scope="col">매도가 (원)</th><th scope="col">비용 후 수익률</th></tr></thead>
-        <tbody></tbody>
-      </table>
-    </div>
-  </details>
-</section>
-</main>
-</body>
+<body><a href="/#editor">Policy 수정 열기</a></body>
 </html>

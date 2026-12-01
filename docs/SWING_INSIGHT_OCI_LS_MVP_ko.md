@@ -122,13 +122,17 @@ python -m swing_insight simulate \
 
 ### OCI·LS ELECTRIC 1분봉 정책 편집 화면
 
-분봉 화면의 **적용 Policy**에서 정책 추가·수정·저장과 탐색 구간 비교,
-선택한 정책의 후반 검증을 실행한다. 현재 입력값은 저장 전에도 실행할 수 있다.
-파라미터와 분봉 파일은 현재 브라우저에 보관한다. 후반 구간을 반복 확인한 결과는
-미관측 검증으로 간주하지 않는다.
+**Policy 수정 및 시뮬레이션 → Policy 수정**에서 분봉과 날짜를 선택하고 정책을 수정합니다.
+화면 하단의 **시뮬레이션 실행**은 현재 입력값을 사용합니다. 실행이 끝나면 **시뮬레이션 결과**에서
+분봉 차트, 매매 일지, 실행 당시 파라미터를 확인할 수 있습니다. 실행 기록은 Netlify 로그인 사용자별로
+Supabase에 보관합니다. 편집본과 선택한 분봉 파일은 현재 브라우저에 보관합니다.
+후반 구간을 반복 열람한 뒤 다시 실행한 성과는 미관측 검증 성과로 집계하지 않습니다.
+
+**대시보드**의 계좌 선택과 히스토리 상세의 **실전 투자로 적용**은 실전 계좌와 실행기가
+연결되기 전까지 비활성화합니다.
 
 KIS 시세 조회가 가능한 환경에서 로그인 정보를 환경 변수로 설정하고 아래 명령으로
-분봉을 로컬 파일에 한 번 내보낸다. 파일을 정책 화면의 **1분봉 데이터 파일**에서
+분봉을 로컬 파일에 한 번 내보낸다. 파일을 정책 화면의 **분봉 파일**에서
 선택하면 같은 데이터를 반복 재생한다.
 
 ```bash
@@ -137,14 +141,14 @@ python -m swing_insight.export_oci_minutes --out OCI-policy-replay.json
 
 #### Supabase 적재 및 재생
 
-1. PRISM용 Supabase 프로젝트의 SQL Editor에서 [분봉 저장 테이블](../supabase/minute_replay.sql)을 생성합니다.
+1. PRISM용 Supabase 프로젝트의 SQL Editor에서 [분봉 저장 테이블](../supabase/minute_replay.sql)과 [시뮬레이션 기록 테이블](../supabase/simulation_runs.sql)을 생성합니다.
 2. GitHub Actions에 `SUPABASE_URL` 변수와 `SUPABASE_SECRET_KEY` 시크릿을 등록합니다.
    KIS 시세 조회용 `KIS_APP_KEY`와 `KIS_APP_SECRET`은 기존 설정을 사용합니다.
    Netlify에는 같은 URL과 키를 Functions 범위에 설정하고 배포합니다. Netlify 팀 로그인으로 분봉 조회를 제한합니다.
 3. GitHub Actions에서 **Ingest KIS minute bars into Supabase**를 실행합니다. 종목, 시작일, 후반 검증 시작일,
    종료일을 지정합니다. 완료된 KRX 세션을 최대 150거래일까지 수집하며, 같은 분봉과 구간을 다시 적재하면 기존 데이터 ID를 재사용합니다.
-4. **적용 Policy**에서 종목을 고르고 **Supabase에서 최신 데이터 불러오기**를 누릅니다.
-   화면에 표시된 종목, 분봉 수, 탐색·후반 기간을 확인한 뒤 정책을 실행합니다.
+4. **Policy 수정**에서 종목을 고르고 **Supabase에서 불러오기**를 누릅니다.
+   전체·탐색·후반 검증 구간에서 거래일 범위를 고른 뒤 정책을 실행합니다.
 
 보유한 정책 재생용 JSON은 KIS를 다시 호출하지 않고 적재할 수 있습니다.
 환경에 `SUPABASE_URL`과 `SUPABASE_SECRET_KEY`를 설정한 후 Node.js 22에서 실행합니다.
@@ -154,5 +158,5 @@ node tools/upload_minute_dataset.mjs OCI-policy-replay.json
 ```
 
 Supabase는 적재할 때 정한 분봉 구간과 탐색·후반 경계를 한 묶음으로 저장합니다.
-다른 시작일이나 후반 경계로 실행하려면 해당 범위로 새 데이터 묶음을 적재합니다.
-이전 분봉 JSON은 **1분봉 데이터 파일**에서 계속 사용할 수 있습니다.
+적재 범위 밖의 날짜를 쓰거나 탐색·후반 경계를 변경하려면 새 데이터 묶음을 적재합니다.
+이전 분봉 JSON은 **분봉 파일**에서 계속 사용할 수 있습니다.
