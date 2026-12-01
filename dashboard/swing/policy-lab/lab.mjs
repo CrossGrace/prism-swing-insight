@@ -1,23 +1,48 @@
-import {BASELINE, FIELDS, MAX_DATASET_BYTES, TICKERS, prepareReplay, replay, validatePolicy} from './replay.mjs';
+import {BASELINE, FIELDS, MAX_DATASET_BYTES, TICKERS, prepareReplay, validatePolicy} from './replay.mjs';
+import {showChart} from './chart.mjs';
 
 const key = 'prism-oci-policies-v1';
 const dataKey = 'prism-oci-minute-bars-v1';
-const find = (selector) => document.querySelector(selector);
+const find = selector => document.querySelector(selector);
 const form = find('#policy-form');
 const select = find('#policy-select');
-const searchButton = find('#run-search');
-const validationButton = find('#run-validation');
 const coverage = find('#coverage');
 const ticker = find('#dataset-ticker');
 const remoteButton = find('#load-supabase');
 const fileInput = find('#replay-file');
+const scope = find('#scope');
+const startDay = find('#start-day');
+const endDay = find('#end-day');
 const saveStatus = find('#save-status');
-const status = find('#run-status');
-const results = find('#results');
-const detail = find('#trade-detail');
+const runButton = find('#run-simulation');
+const runStatus = find('#run-status');
+const historyStatus = find('#history-status');
+const resultStatus = find('#result-status');
+const historyList = find('#history-list');
+const more = find('#more-history');
+const retry = find('#retry-history');
+const details = find('#result-detail');
+const empty = find('#result-empty');
 const price = new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 2});
-let data;
-let dataSummary;
+const timestamp = new Intl.DateTimeFormat('ko-KR', {
+  dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul',
+});
+const percentage = value => value === null ? '—' : value.toFixed(2) + '%';
+const formatTime = value => value.slice(0, 2) + ':' + value.slice(2, 4);
+const names = {all: '전체', search: '탐색', validation: '후반 검증'};
+const reasons = {
+  MINUTE_TIME_EXIT: '최대 보유 시간', STOP_GAP: '갭 하락 손절', TAKE_GAP_CAPPED: '갭 상승 익절',
+  STOP_FIRST_OR_COLLISION: '손절 우선', STOP: '손절', TAKE: '익절', SESSION_END_EXIT: '장 종료',
+};
+let dataset;
+let loadingData = false;
+let running = false;
+let retryRun;
+let historyLoaded = false;
+let historyRequest;
+let moreBefore;
+let currentRun;
+let detailRequest;
 
 for (const [field, label, min, max, step] of FIELDS) {
   const wrapper = document.createElement('label');
@@ -60,7 +85,7 @@ function showPolicies(id) {
   for (const field of ['name', ...FIELDS.map(([field]) => field)]) {
     form.elements.namedItem(field).value = policy[field];
   }
-  saveStatus.textContent = '정책은 이 브라우저에 저장됩니다.';
+  saveStatus.textContent = '정책 편집본은 이 브라우저에 저장됩니다.';
 }
 
 function draftPolicy() {
@@ -71,17 +96,6 @@ function draftPolicy() {
   });
 }
 
-function clearResults() {
-  results.hidden = true;
-  detail.hidden = true;
-  status.textContent = '';
-}
-
-function selectPolicy() {
-  showPolicies(select.value);
-  clearResults();
-}
-
 form.addEventListener('submit', event => {
   event.preventDefault();
   try {
@@ -89,16 +103,14 @@ form.addEventListener('submit', event => {
     policies = policies.map(entry => entry.id === policy.id ? policy : entry);
     showPolicies(policy.id);
     save('정책을 저장했습니다.');
-    clearResults();
   } catch (error) {
     saveStatus.textContent = error.message;
   }
 });
 form.addEventListener('input', () => {
-  clearResults();
   saveStatus.textContent = '현재 입력값으로 실행할 수 있습니다. 보관하려면 정책을 저장하세요.';
 });
-select.addEventListener('change', selectPolicy);
+select.addEventListener('change', () => showPolicies(select.value));
 find('#add-policy').addEventListener('click', () => {
   if (!form.reportValidity()) return;
   try {
@@ -108,49 +120,73 @@ find('#add-policy').addEventListener('click', () => {
     policies.push(policy);
     showPolicies(policy.id);
     save('현재 입력값을 새 정책으로 추가했습니다.');
-    clearResults();
     form.elements.namedItem('name').focus();
   } catch (error) {
     saveStatus.textContent = error.message;
   }
 });
 
-const period = sessions => sessions[0].date + ' ~ ' + sessions.at(-1).date;
-function loadData(raw, label) {
-  if (raw.length > MAX_DATASET_BYTES) throw new Error('최대 4 MB의 분봉 데이터를 사용할 수 있습니다.');
+function updateRunButton() {
+  runButton.disabled = !dataset || loadingData || running || dataset.ticker !== ticker.value;
+}
+
+function updateDates() {
+  const {search, validation} = dataset.data;
+  const sessions = scope.value === 'search' ? search : scope.value === 'validation' ? validation : [...search, ...validation];
+  const dates = sessions.map(({date}) => date);
+  startDay.replaceChildren(...dates.map(date => new Option(date, date)));
+  endDay.replaceChildren(...dates.map(date => new Option(date, date)));
+  endDay.value = dates.at(-1);
+}
+
+function loadData(raw, id = null) {
+  if (new Blob([raw]).size > MAX_DATASET_BYTES) throw new Error('최대 4 MB의 분봉 데이터를 사용할 수 있습니다.');
   const source = JSON.parse(raw);
-  data = prepareReplay(source);
+  const data = prepareReplay(source);
+  dataset = {id, data, ticker: source.ticker, file: id ? null : source};
   ticker.value = source.ticker;
-  clearResults();
-  searchButton.disabled = false;
-  validationButton.disabled = false;
-  dataSummary = TICKERS.get(source.ticker) + ' · ' + label + ' · '
-    + data.barCount.toLocaleString('ko-KR') + '봉 · 탐색 ' + period(data.search) + ' · 후반 ' + period(data.validation);
-  coverage.textContent = dataSummary;
+  updateDates();
+  find('#date-controls').hidden = false;
+  coverage.textContent = TICKERS.get(source.ticker) + ' · ' + (id ? 'Supabase' : '분봉 파일') + ' · '
+    + data.barCount.toLocaleString('ko-KR') + '봉 · ' + data.search[0].date + ' ~ ' + data.validation.at(-1).date;
+  updateRunButton();
 }
 
 async function loadDataset(read) {
+  loadingData = true;
+  updateRunButton();
   for (const input of [ticker, remoteButton, fileInput]) input.disabled = true;
+  const previous = coverage.textContent;
   coverage.textContent = '분봉을 불러오는 중입니다.';
   try {
     await read();
   } catch (error) {
     const message = error instanceof SyntaxError ? '분봉 데이터 형식을 확인하세요.' : error.message;
-    coverage.textContent = dataSummary ? dataSummary + ' · 불러오기 실패. ' + message : message;
+    coverage.textContent = dataset && dataset.ticker === ticker.value
+      ? previous + ' · 새 데이터 불러오기 실패. ' + message : message;
   } finally {
     for (const input of [ticker, remoteButton, fileInput]) input.disabled = false;
+    loadingData = false;
+    updateRunButton();
   }
 }
 
-remoteButton.addEventListener('click', () => loadDataset(async () => {
-  const response = await fetch('/.netlify/functions/minute-dataset?' + new URLSearchParams({ticker: ticker.value}),
-    {cache: 'no-store', signal: AbortSignal.timeout(15000)});
+async function getResponse(path, options) {
+  const response = await fetch('/.netlify/functions/' + path, {
+    cache: 'no-store', signal: AbortSignal.timeout(20000), ...options,
+  });
   if (!response.ok) {
     const problem = await response.json().catch(() => null);
-    throw new Error(problem?.message ?? 'Supabase 분봉을 불러오지 못했습니다.');
+    throw new Error(problem?.message ?? '요청을 처리하지 못했습니다.');
   }
+  return response;
+}
+
+remoteButton.addEventListener('click', () => loadDataset(async () => {
+  const response = await getResponse('minute-dataset?' + new URLSearchParams({ticker: ticker.value}));
   const id = response.headers.get('X-Dataset-Id');
-  loadData(await response.text(), id ? 'Supabase ' + id.slice(0, 12) : 'Supabase');
+  if (!id || !/^[0-9a-f]{64}$/.test(id)) throw new Error('Supabase 분봉 데이터 번호를 확인할 수 없습니다.');
+  loadData(await response.text(), id);
 }));
 
 fileInput.addEventListener('change', () => {
@@ -160,55 +196,231 @@ fileInput.addEventListener('change', () => {
   void loadDataset(async () => {
     if (file.size > MAX_DATASET_BYTES) throw new Error('최대 4 MB의 분봉 파일을 사용할 수 있습니다.');
     const raw = await file.text();
-    loadData(raw, '로컬 파일');
+    loadData(raw);
     try {
       localStorage.setItem(dataKey, raw);
     } catch {
-      coverage.textContent = dataSummary + ' · 현재 탭에서 사용 중';
+      coverage.textContent += ' · 현재 탭에서 사용 중';
     }
   });
 });
 
-const percentage = number => number === null ? '—' : number.toFixed(2) + '%';
-const time = stamp => stamp.slice(0, 2) + ':' + stamp.slice(2, 4);
-function row(values) {
-  const tr = document.createElement('tr');
-  for (const value of values) tr.insertCell().textContent = value;
-  return tr;
+ticker.addEventListener('change', () => {
+  const loaded = dataset?.ticker === ticker.value;
+  find('#date-controls').hidden = !loaded;
+  coverage.textContent = loaded
+    ? TICKERS.get(ticker.value) + ' · ' + dataset.data.barCount.toLocaleString('ko-KR') + '봉'
+    : '이 종목의 분봉 데이터를 불러오세요.';
+  updateRunButton();
+});
+scope.addEventListener('change', updateDates);
+startDay.addEventListener('change', () => {
+  if (endDay.value < startDay.value) endDay.value = startDay.value;
+});
+endDay.addEventListener('change', () => {
+  if (endDay.value < startDay.value) startDay.value = endDay.value;
+});
+
+function describeList(list, entries) {
+  list.replaceChildren(...entries.map(([label, value]) => {
+    const group = document.createElement('div');
+    const term = document.createElement('dt');
+    const description = document.createElement('dd');
+    term.textContent = label;
+    description.textContent = value;
+    group.append(term, description);
+    return group;
+  }));
 }
 
-function execute(validation) {
-  if (!data || !form.reportValidity()) return;
-  try {
-    const selected = draftPolicy();
-    const sessions = validation ? data.validation : data.search;
-    const comparisons = validation ? [selected] : policies.map(item => item.id === selected.id ? selected : item);
-    const started = performance.now();
-    const records = comparisons.map(policy => [policy, replay(sessions, policy)]);
-    const elapsed = (performance.now() - started).toFixed(1);
-    results.querySelector('tbody').replaceChildren(...records.map(([policy, result]) => row([
-      policy.name, result.trades.length, result.sessions, percentage(result.win),
-      percentage(result.net), percentage(result.drawdown),
-    ])));
-    const selectedResult = records.find(([policy]) => policy.id === selected.id)[1];
-    detail.querySelector('summary').textContent = selected.name+' 매매 내역 · '+selectedResult.trades.length+'건';
-    detail.querySelector('tbody').replaceChildren(...selectedResult.trades.map(trade => row([
-      trade.date, time(trade.entry), price.format(trade.buy), time(trade.exit), price.format(trade.sell), percentage(trade.net),
-    ])));
-    results.hidden = false;
-    detail.hidden = false;
-    status.textContent = (validation ? '후반 검증' : '탐색 비교')+' · '+period(sessions)+' · '+records.length+'개 정책 · '+elapsed+' ms';
-  } catch (error) {
-    status.textContent = error.message;
+function renderResult({summary, result, created_at}) {
+  const {metrics, policy, trades, series} = result;
+  find('#result-title').textContent = summary.name;
+  find('#result-meta').textContent = TICKERS.get(summary.ticker) + ' · ' + summary.start + ' ~ ' + summary.end
+    + ' · ' + names[summary.scope] + ' · 실행 ' + timestamp.format(new Date(created_at));
+  describeList(find('#metrics'), [
+    ['비용 후 누적수익', percentage(metrics.net)], ['최대 낙폭', percentage(metrics.drawdown)],
+    ['완료 거래', trades.length + '건'], ['거래 발생일', metrics.sessions + '일'], ['승률', percentage(metrics.win)],
+  ]);
+  describeList(find('#parameters'), FIELDS.map(([field, label]) => [label, policy[field]]));
+  details.querySelector('details').open = false;
+  find('#trade-count').textContent = trades.length + '건 · 한국시간';
+  find('#trade-table').hidden = !trades.length;
+  find('#trade-empty').hidden = Boolean(trades.length);
+  const rows = trades.map(trade => {
+    const row = document.createElement('tr');
+    const values = [trade.date, formatTime(trade.entry), price.format(trade.buy), formatTime(trade.exit),
+      price.format(trade.sell), reasons[trade.reason] ?? trade.reason, percentage(trade.net)];
+    for (const value of values) row.insertCell().textContent = value;
+    return row;
+  });
+  find('#trades').replaceChildren(...rows);
+  find('#chart-selection').textContent = '매수·매도 표시를 선택하면 체결 내역이 표시됩니다.';
+  let selectedRow;
+  showChart(series, trades, ({index, side, trade, time, fill}) => {
+    selectedRow?.classList.remove('selected');
+    selectedRow = rows[index];
+    selectedRow.classList.add('selected');
+    const journal = find('#trade-table');
+    const top = selectedRow.offsetTop - journal.querySelector('thead').offsetHeight;
+    if (top < journal.scrollTop || top + selectedRow.offsetHeight > journal.scrollTop + journal.clientHeight) {
+      journal.scrollTop = top;
+    }
+    find('#chart-selection').textContent = trade.date + ' ' + formatTime(time) + ' · '
+      + (side === 'buy' ? '매수' : '매도') + ' ' + price.format(fill) + '원 · 거래 순수익률 ' + percentage(trade.net);
+  });
+  empty.hidden = true;
+  details.hidden = false;
+}
+
+function highlightHistory() {
+  for (const link of historyList.querySelectorAll('a')) {
+    if (link.dataset.id === currentRun) link.setAttribute('aria-current', 'true');
+    else link.removeAttribute('aria-current');
   }
 }
 
-searchButton.addEventListener('click', () => execute(false));
-validationButton.addEventListener('click', () => execute(true));
+function refreshHistory() {
+  historyRequest?.abort();
+  historyLoaded = false;
+  void loadHistory();
+}
+
+async function loadHistory(before) {
+  if (before && historyRequest) return;
+  const request = new AbortController();
+  historyRequest = request;
+  retry.hidden = true;
+  more.disabled = true;
+  historyStatus.textContent = '히스토리를 불러오는 중입니다.';
+  try {
+    const query = before ? '?' + new URLSearchParams({before}) : '';
+    const response = await getResponse('simulation-runs' + query, {
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(20000)]),
+    });
+    const {items, next} = await response.json();
+    if (request.signal.aborted) return;
+    if (!before) historyList.replaceChildren();
+    historyList.append(...items.map(({id, created_at, summary}) => {
+      const item = document.createElement('li');
+      const link = document.createElement('a');
+      link.href = '#results/' + id;
+      link.dataset.id = id;
+      const name = document.createElement('strong');
+      const period = document.createElement('small');
+      const outcome = document.createElement('small');
+      name.textContent = summary.name;
+      period.textContent = TICKERS.get(summary.ticker) + ' · ' + summary.start + ' ~ ' + summary.end;
+      outcome.textContent = timestamp.format(new Date(created_at)) + ' · ' + percentage(summary.net);
+      link.append(name, period, outcome);
+      item.append(link);
+      return item;
+    }));
+    historyLoaded = true;
+    moreBefore = next;
+    more.hidden = !next;
+    historyStatus.textContent = historyList.children.length ? '' : '저장된 실행 기록이 없습니다.';
+    highlightHistory();
+  } catch (error) {
+    if (!request.signal.aborted) {
+      historyStatus.textContent = error.message;
+      retry.hidden = false;
+    }
+  } finally {
+    if (historyRequest === request) {
+      historyRequest = null;
+      more.disabled = false;
+    }
+  }
+}
+
+async function openRun(id) {
+  if (currentRun === id) return;
+  detailRequest?.abort();
+  currentRun = id;
+  highlightHistory();
+  details.hidden = true;
+  empty.hidden = Boolean(id);
+  resultStatus.textContent = id ? '시뮬레이션 기록을 불러오는 중입니다.' : '';
+  if (!id) return;
+  const request = new AbortController();
+  detailRequest = request;
+  try {
+    const response = await getResponse('simulation-runs?' + new URLSearchParams({id}), {
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(20000)]),
+    });
+    const run = await response.json();
+    if (request.signal.aborted) return;
+    renderResult(run);
+    resultStatus.textContent = '';
+  } catch (error) {
+    if (!request.signal.aborted) {
+      currentRun = undefined;
+      resultStatus.replaceChildren(document.createTextNode(error.message + ' '));
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = '다시 불러오기';
+      button.addEventListener('click', () => openRun(id));
+      resultStatus.append(button);
+    }
+  }
+}
+
+function route() {
+  const [part, id] = location.hash.slice(1).split('/');
+  const tab = ['applied', 'editor', 'results'].includes(part) ? part : 'dashboard';
+  const main = ['editor', 'results'].includes(tab) ? 'simulation' : tab;
+  for (const page of ['dashboard', 'applied', 'simulation']) find('#' + page).hidden = page !== main;
+  for (const page of ['editor', 'results']) find('#' + page).hidden = page !== tab;
+  for (const link of document.querySelectorAll('.nav a')) {
+    if (link.dataset.main === main || (!link.dataset.main && link.hash === '#' + tab)) {
+      link.setAttribute('aria-current', 'page');
+    } else link.removeAttribute('aria-current');
+  }
+  if (tab === 'results') {
+    if (!historyLoaded && !historyRequest) void loadHistory();
+    void openRun(id && /^[0-9a-f-]{36}$/i.test(id) ? id : null);
+  }
+}
+
+runButton.addEventListener('click', async () => {
+  if (runButton.disabled || !form.reportValidity()) return;
+  running = true;
+  updateRunButton();
+  runStatus.textContent = '시뮬레이션을 실행하고 결과를 저장하는 중입니다.';
+  try {
+    const payload = {
+      ticker: dataset.ticker, datasetId: dataset.id, dataset: dataset.file,
+      start: startDay.value, end: endDay.value, scope: scope.value, policy: draftPolicy(),
+    };
+    const serialized = JSON.stringify(payload);
+    if (retryRun?.serialized !== serialized) retryRun = {serialized, id: crypto.randomUUID()};
+    const response = await getResponse('simulation-runs', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({id: retryRun.id, ...payload}),
+    });
+    const {id} = await response.json();
+    retryRun = null;
+    runStatus.textContent = '시뮬레이션 결과를 저장했습니다.';
+    location.hash = 'results/' + id;
+    refreshHistory();
+  } catch (error) {
+    runStatus.textContent = error.message;
+  } finally {
+    running = false;
+    updateRunButton();
+  }
+});
+
+more.addEventListener('click', () => loadHistory(moreBefore));
+retry.addEventListener('click', refreshHistory);
+window.addEventListener('hashchange', route);
+
 showPolicies(policies[0].id);
 try {
   const cached = localStorage.getItem(dataKey);
-  if (cached) loadData(cached, '로컬 파일');
+  if (cached) loadData(cached);
 } catch {
   coverage.textContent = '1분봉 데이터 파일을 다시 선택하세요.';
 }
+route();

@@ -1,25 +1,85 @@
-:root{color-scheme:light dark;--paper:light-dark(#f5f8fa,#101c29);--ink:light-dark(#182937,#e1edf3);--quiet:light-dark(#476271,#acc3d0);--line:light-dark(#ccd9e1,#374e60);--panel:light-dark(#fff,#152535);--accent:light-dark(#096851,#73dbbe)}
-*{box-sizing:border-box}
-body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.55 system-ui,sans-serif}
-main{max-width:960px;margin:auto;padding:22px clamp(12px,4vw,34px) 42px}
-nav,.controls{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
-nav a{color:inherit;text-decoration:none;border-bottom:2px solid transparent;padding:6px 10px}
-nav a[aria-current]{border-color:var(--accent);color:var(--accent)}
-header{margin:26px 0 18px}
-h1{font-size:clamp(1.5rem,4vw,2.2rem);line-height:1.25;margin:0}
-h2{font-size:1.04rem;margin:0 0 10px}
-p{margin:8px 0 0;color:var(--quiet)}
-section{border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:16px;margin:12px 0}
-input,select,button{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:5px;padding:6px 9px;max-width:100%}
-button{cursor:pointer}button:disabled{opacity:.5;cursor:default}
-button.primary{border-color:var(--accent);color:var(--accent);font-weight:650}
-:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:12px;margin:14px 0}
-.fields label{display:grid;gap:4px}.fields input{width:100%;min-width:0}
-.fields label:first-child{grid-column:1/-1;max-width:26rem}
-.table-wrap{overflow:auto;max-height:26rem;margin-top:12px}
-table{width:100%;border-collapse:collapse;white-space:nowrap;font-variant-numeric:tabular-nums}
-th,td{text-align:right;padding:7px 10px;border-bottom:1px solid var(--line)}
-th:first-child,td:first-child{text-align:left}
-thead{background:var(--panel);position:sticky;top:0}
-details{margin-top:12px}summary{cursor:pointer;color:var(--accent)}
+:root {
+  color-scheme: light;
+  --paper: #f4f6fa;
+  --panel: #fff;
+  --text: #18243a;
+  --muted: #56647b;
+  --line: #dbe2ed;
+  --accent: #234cc4;
+  --accent-tint: #eef3ff;
+  --buy: #b82c4c;
+  --sell: #2254bd;
+  font: 15px/1.55 Inter, system-ui, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+}
+* {box-sizing: border-box}
+[hidden] {display: none !important}
+body {margin: 0; background: var(--paper); color: var(--text)}
+.shell {max-width: 1220px; margin: auto; padding-inline: clamp(14px, 4vw, 40px)}
+.site-header {background: var(--panel); border-bottom: 1px solid var(--line)}
+.site-header .shell {display: flex; align-items: center; gap: clamp(16px, 5vw, 60px)}
+.brand {display: inline-flex; gap: 7px; align-items: center; color: var(--text); font-weight: 850; text-decoration: none}
+.brand span:last-child {color: var(--muted); font-weight: 650}
+.brand-icon {display: grid; place-items: center; background: var(--accent); color: white; width: 28px; height: 28px; border-radius: 8px}
+.nav {display: flex; flex-wrap: wrap; gap: clamp(12px, 3vw, 30px)}
+.nav a {padding: 17px 0 14px; border-bottom: 3px solid transparent; color: var(--muted); font-weight: 650; text-decoration: none}
+.nav a[aria-current] {border-color: var(--accent); color: var(--accent)}
+.subnav {border-bottom: 1px solid var(--line); margin-bottom: 18px}
+main {padding-bottom: 48px}
+.page-heading, .section-heading {display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px}
+.page-heading {padding-block: 30px 18px}
+h1 {font-size: clamp(1.5rem, 4vw, 2.15rem); letter-spacing: -.035em; line-height: 1.2; margin: 0}
+h2 {font-size: 1.08rem; margin: 0}
+p {margin: 6px 0 0; color: var(--muted)}
+.badge {padding: 3px 10px; border: 1px solid var(--line); border-radius: 20px; color: var(--muted); font-size: .85rem; background: var(--panel)}
+.panel {min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: clamp(14px, 3vw, 22px); margin-bottom: 14px}
+.empty {text-align: center; padding-block: 44px}
+.empty .button {margin-top: 16px}
+.account {max-width: 280px}
+.controls {display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-block: 12px}
+.field {display: grid; gap: 5px; min-width: 0; color: var(--muted); font-size: .9rem; font-weight: 650}
+input, select, button, .button {color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 11px; font: inherit; max-width: 100%}
+button, .button {display: inline-block; cursor: pointer; text-decoration: none; font-weight: 650}
+button:hover:not(:disabled), .button:hover {border-color: var(--accent); color: var(--accent)}
+button:disabled, select:disabled {cursor: default; color: var(--muted); background: var(--paper)}
+button.primary:not(:disabled) {background: var(--accent); color: white; border-color: var(--accent)}
+:focus-visible {outline: 2px solid var(--accent); outline-offset: 2px}
+.fields {display: grid; grid-template-columns: repeat(auto-fit, minmax(148px, 1fr)); gap: 12px; margin: 14px 0}
+.fields label:first-child {grid-column: 1/-1; max-width: 32rem}
+.run-panel {display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px}
+.results-layout {display: grid; grid-template-columns: minmax(215px, 1fr) minmax(0, 3fr); gap: 16px; align-items: start}
+.history ul {list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 8px; max-height: 540px; overflow: auto}
+.history a {display: grid; gap: 2px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; text-decoration: none; color: var(--text)}
+.history a[aria-current] {border-color: var(--accent); background: var(--accent-tint)}
+.history small, .apply small {display: block; color: var(--muted)}
+.apply {display: grid; gap: 4px}
+.metrics, .params {display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); gap: 9px; margin: 15px 0}
+.metrics div {background: var(--paper); border-radius: 9px; padding: 10px}
+dt {color: var(--muted); font-size: .83rem}
+dd {margin: 2px 0 0; font-weight: 700; font-variant-numeric: tabular-nums}
+summary {cursor: pointer; color: var(--accent); font-weight: 650}
+#result-status:empty {display: none}
+.chart-controls, .chart-legend, .pan {display: flex; align-items: center; flex-wrap: wrap; gap: 9px}
+.chart-legend, .pan {margin-block: 7px; color: var(--muted); font-size: .85rem}
+#chart-period {margin-left: auto}
+#chart {display: block; width: 100%; height: clamp(220px, 36vw, 300px); background: var(--paper); border-radius: 10px}
+#chart .axis {fill: var(--muted); font-size: 13px}
+#chart .grid {stroke: var(--line); vector-effect: non-scaling-stroke}
+#chart .line {stroke: var(--accent); fill: none; stroke-width: 1.5; vector-effect: non-scaling-stroke}
+#chart [role=button] {cursor: pointer; stroke: var(--panel); stroke-width: 1; vector-effect: non-scaling-stroke}
+#chart [aria-pressed=true] {stroke: var(--text); stroke-width: 2.5}
+.buy {color: var(--buy); fill: var(--buy)}
+.sell {color: var(--sell); fill: var(--sell)}
+.pan input {flex: 1; padding: 0; accent-color: var(--accent)}
+.table-wrap {overflow: auto; max-height: 380px; margin-top: 10px}
+table {width: 100%; border-collapse: collapse; white-space: nowrap; font-variant-numeric: tabular-nums}
+th, td {padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: right}
+th:first-child, td:first-child {text-align: left}
+thead {position: sticky; top: 0; background: var(--panel)}
+tr.selected {background: var(--accent-tint)}
+@media (max-width: 730px) {
+  .site-header .shell {display: block; padding-top: 11px}
+  .nav a {font-size: .88rem; padding-block: 12px 9px}
+  .results-layout {grid-template-columns: minmax(0, 1fr)}
+  .history ul {max-height: 160px}
+  .history {margin-bottom: 0}
+}
