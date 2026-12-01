@@ -1,0 +1,75 @@
+name: Refresh OCI paper replay data
+
+on:
+  push:
+    branches: ['ops/oci-paper-observation-20261202']
+    paths: ['ops/oci-paper-requests/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kis-minute-execution-simulation
+  cancel-in-progress: false
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check Supabase configuration
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+        run: |
+          if [ "$SUPABASE_URL" != "https://vnjkwljkxrgdplchnyjq.supabase.co" ] || [ -z "$SUPABASE_SECRET_KEY" ]; then
+            echo "::error::Set SUPABASE_URL and SUPABASE_SECRET_KEY before ingesting."
+            exit 1
+          fi
+      - name: Install the KRX calendar
+        run: python -m pip install pandas-market-calendars==5.3.1.2
+      - name: Collect complete KRX sessions
+        env:
+          KIS_APP_KEY: ${{ secrets.KIS_APP_KEY }}
+          KIS_APP_SECRET: ${{ secrets.KIS_APP_SECRET }}
+          TICKER: '010060'
+          START: '2026-11-30'
+          SPLIT: '2026-12-01'
+        run: |
+          export TZ=Asia/Seoul
+          if [ "$(date +%u)" = 1 ]; then END=$(date -d '3 days ago' +%F); else END=$(date -d yesterday +%F); fi
+          if [[ "$END" > "2026-12-15" ]]; then exit 1; fi
+          python -m swing_insight.export_oci_minutes --ticker "$TICKER" --start "$START" \
+            --validation-start "$SPLIT" --end "$END" --out "$RUNNER_TEMP/prism-minute-dataset.json"
+      - name: Store the validated dataset
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {readFile, writeFile} from 'node:fs/promises';
+          import {requestDatasets} from './tools/supabase_minute_store.mjs';
+          import {upload} from './tools/upload_minute_dataset.mjs';
+          const {SUPABASE_URL: url, SUPABASE_SECRET_KEY: key, RUNNER_TEMP: folder} = process.env;
+          const archived = await requestDatasets(url, key, {
+            id: 'eq.a3ec982832b865d4ac48355320530cdd41da38debbfa9f397964d31659c28ff2', select: 'dataset'
+          });
+          const [{dataset}] = await archived.json();
+          const delta = JSON.parse(await readFile(folder + '/prism-minute-dataset.json'));
+          assert.equal(dataset.ticker, delta.ticker);
+          assert.equal(dataset.sessions.length, 54);
+          assert.equal(dataset.sessions.at(-1)[0], '2026-12-01');
+          assert.deepEqual(delta.sessions.slice(0, 2).map(([date]) => date), ['2026-11-30', '2026-12-01']);
+          dataset.sessions.push(...delta.sessions.slice(2));
+          const target = folder + '/prism-minute-updated.json';
+          await writeFile(target, JSON.stringify(dataset));
+          console.log(JSON.stringify(await upload(target, url, key)));
+          JS
