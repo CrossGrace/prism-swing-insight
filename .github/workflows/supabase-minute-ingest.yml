@@ -1,6 +1,8 @@
 name: Ingest KIS minute bars into Supabase
 
 on:
+  push:
+    branches: ["ops/oci-minute-through-20261201"]
   workflow_dispatch:
     inputs:
       ticker:
@@ -34,6 +36,7 @@ concurrency:
 
 jobs:
   ingest:
+    if: ${{ github.event_name == 'push' && github.event.before == '5e4b5d7ed72be76b5fbe2741c8b3baa25e1a52d8' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -49,7 +52,7 @@ jobs:
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
         run: |
-          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_SECRET_KEY" ]; then
+          if [ "$SUPABASE_URL" != "https://vnjkwljkxrgdplchnyjq.supabase.co" ] || [ -z "$SUPABASE_SECRET_KEY" ]; then
             echo "::error::Set SUPABASE_URL and SUPABASE_SECRET_KEY before ingesting."
             exit 1
           fi
@@ -59,10 +62,10 @@ jobs:
         env:
           KIS_APP_KEY: ${{ secrets.KIS_APP_KEY }}
           KIS_APP_SECRET: ${{ secrets.KIS_APP_SECRET }}
-          TICKER: ${{ inputs.ticker }}
-          START: ${{ inputs.start }}
-          SPLIT: ${{ inputs.validation_start }}
-          END: ${{ inputs.end }}
+          TICKER: 010060
+          START: '2026-11-30'
+          SPLIT: '2026-12-01'
+          END: '2026-12-01'
         run: |
           python -m swing_insight.export_oci_minutes --ticker "$TICKER" --start "$START" \
             --validation-start "$SPLIT" --end "$END" --out "$RUNNER_TEMP/prism-minute-dataset.json"
@@ -70,4 +73,24 @@ jobs:
         env:
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
-        run: node tools/upload_minute_dataset.mjs "$RUNNER_TEMP/prism-minute-dataset.json"
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {readFile, writeFile} from 'node:fs/promises';
+          import {requestDatasets} from './tools/supabase_minute_store.mjs';
+          import {upload} from './tools/upload_minute_dataset.mjs';
+          const {SUPABASE_URL: url, SUPABASE_SECRET_KEY: key, RUNNER_TEMP: folder} = process.env;
+          const archived = await requestDatasets(url, key, {
+            id: 'eq.c19d2a7fd21272f98624583107145e7ac1d115c64c3335e465e8059ee213c363', select: 'dataset'
+          });
+          const [{dataset}] = await archived.json();
+          const delta = JSON.parse(await readFile(folder + '/prism-minute-dataset.json'));
+          assert.equal(dataset.ticker, delta.ticker);
+          assert.equal(dataset.sessions.length, 52);
+          assert.equal(dataset.sessions.at(-1)[0], '2026-11-27');
+          assert.deepEqual(delta.sessions.map(([date]) => date), ['2026-11-30', '2026-12-01']);
+          dataset.sessions.push(...delta.sessions);
+          const target = folder + '/prism-minute-updated.json';
+          await writeFile(target, JSON.stringify(dataset));
+          console.log(JSON.stringify(await upload(target, url, key)));
+          JS
