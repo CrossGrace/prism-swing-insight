@@ -1,4 +1,4 @@
-"""Export read-only KIS minute bars to a local Policy Lab file."""
+"""Export read-only KIS minute bars to a Policy Lab file."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from swing_insight.minute_simulator import continuous_session_last_minute
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ticker", choices=("010060", "010120"), default="010060")
     parser.add_argument("--start", type=date.fromisoformat, default=date(2026, 9, 11))
     parser.add_argument("--end", type=date.fromisoformat, default=date(2026, 11, 27))
     parser.add_argument("--validation-start", type=date.fromisoformat, default=date(2026, 11, 6))
@@ -37,14 +38,14 @@ def main() -> int:
         sessions = []
         for day, opening, closing in schedule:
             bars = client.fetch_session_minute_bars(
-                "010060", day, opening=opening, closing=closing, strict_coverage=True,
+                args.ticker, day, opening=opening, closing=closing, strict_coverage=True,
             )
             last = continuous_session_last_minute(closing)
             sessions.append([day, [
                 [bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume]
                 for bar in bars if bar.time <= last
             ]])
-        source = {"version": 1, "ticker": "010060", "validationStart": split, "sessions": sessions}
+        source = {"version": 1, "ticker": args.ticker, "validationStart": split, "sessions": sessions}
         encoded = json.dumps(source, separators=(",", ":"), allow_nan=False)
         with args.out.open("x", encoding="utf-8") as stream:
             stream.write(encoded)

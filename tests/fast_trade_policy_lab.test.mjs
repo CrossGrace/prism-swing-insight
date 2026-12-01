@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import {mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {test} from 'node:test';
 import {BASELINE, prepareReplay, replay} from '../dashboard/swing/policy-lab/replay.mjs';
+import minuteDataset from '../netlify/functions/minute-dataset.mjs';
+import {upload} from '../tools/upload_minute_dataset.mjs';
 
 const prices = [100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 102, 97, 95, 96, 97, 98, 99, 99, 99, 103, 98];
 const dayBars = prices.map((price, i) => [
@@ -34,4 +39,49 @@ test('reject malformed, unordered or unsplit inputs', () => {
   assert.throws(() => prepareReplay(file([...dayBars, dayBars[0]])), /시각/);
   assert.throws(() => prepareReplay({...file(), validationStart: '2026-11-01'}), /양쪽/);
   assert.throws(() => replay(prepareReplay(file()).search, {...policy, hold: 1.5}), /최대 보유/);
+});
+
+test('ingest once, require team login, and replay the stored dataset', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'prism-minute-'));
+  t.after(() => rm(folder, {recursive: true, force: true}));
+  const path = join(folder, 'data.json');
+  const source = {...file(), ticker: '010120'};
+  await writeFile(path, JSON.stringify(source));
+  const url = 'https://example.supabase.co';
+  const key = 'sb_secret_fixture';
+  t.mock.method(globalThis, 'fetch', async (endpoint, options) => {
+    assert.equal(endpoint.origin + endpoint.pathname, url + '/rest/v1/prism_minute_datasets');
+    assert.equal(options.headers.apikey, key);
+    assert.equal(options.headers.Authorization, undefined);
+    if (options.method === 'POST') {
+      assert.equal(endpoint.searchParams.get('on_conflict'), 'id');
+      assert.equal(options.headers.Prefer, 'resolution=ignore-duplicates,return=minimal');
+      const row = JSON.parse(options.body);
+      if (!rows.has(row.id)) rows.set(row.id, row);
+      return new Response(null, {status: 201});
+    }
+    assert.equal(endpoint.searchParams.get('limit'), '1');
+    assert.equal(endpoint.searchParams.get('order'), 'created_at.desc,id.desc');
+    return Response.json([...rows.values()].filter(row => 'eq.' + row.ticker === endpoint.searchParams.get('ticker')));
+  });
+  const rows = new Map();
+  globalThis.Netlify = {env: new Map([['SUPABASE_URL', url], ['SUPABASE_SECRET_KEY', key]])};
+  t.after(() => Reflect.deleteProperty(globalThis, 'Netlify'));
+  const request = new Request('https://dashboard.test/.netlify/functions/minute-dataset?ticker=010120');
+  assert.equal((await minuteDataset(request, {})).status, 401);
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal((await minuteDataset(request, {user: {id: 'team-user'}})).status, 404);
+
+  const stored = await upload(path, url, key);
+  assert.deepEqual(await upload(path, url, key), stored);
+  assert.equal(rows.size, 1);
+  assert.equal(stored.bars, 44);
+  const response = await minuteDataset(request, {user: {id: 'team-user'}});
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
+  assert.equal(response.headers.get('X-Dataset-Id'), stored.id);
+  const data = await response.json();
+  assert.deepEqual(data, source);
+  assert.deepEqual(replay(prepareReplay(data).search, policy), replay(prepareReplay(file()).search, policy));
+  assert.deepEqual(replay(prepareReplay(data).validation, policy), replay(prepareReplay(file()).validation, policy));
 });

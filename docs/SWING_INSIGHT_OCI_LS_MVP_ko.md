@@ -120,7 +120,7 @@ python -m swing_insight simulate \
 
 확장할 때는 실제 코스피 MarketPulse에 적용한 결과와 2026년 11월 급락 구간을 우선 대조하고, RSI 숫자·보유 기간 등 변수를 사후 최적화한 결과를 이 최초 고정 모형의 눈가림 성적으로 재분류하지 않는다.
 
-### OCI 1분봉 정책 편집 화면
+### OCI·LS ELECTRIC 1분봉 정책 편집 화면
 
 분봉 화면의 **적용 Policy**에서 정책 추가·수정·저장과 탐색 구간 비교,
 선택한 정책의 후반 검증을 실행한다. 현재 입력값은 저장 전에도 실행할 수 있다.
@@ -134,3 +134,25 @@ KIS 시세 조회가 가능한 환경에서 로그인 정보를 환경 변수로
 ```bash
 python -m swing_insight.export_oci_minutes --out OCI-policy-replay.json
 ```
+
+#### Supabase 적재 및 재생
+
+1. PRISM용 Supabase 프로젝트의 SQL Editor에서 [분봉 저장 테이블](../supabase/minute_replay.sql)을 생성합니다.
+2. GitHub Actions에 `SUPABASE_URL` 변수와 `SUPABASE_SECRET_KEY` 시크릿을 등록합니다.
+   KIS 시세 조회용 `KIS_APP_KEY`와 `KIS_APP_SECRET`은 기존 설정을 사용합니다.
+   Netlify에는 같은 URL과 키를 Functions 범위에 설정하고 배포합니다. Netlify 팀 로그인으로 분봉 조회를 제한합니다.
+3. GitHub Actions에서 **Ingest KIS minute bars into Supabase**를 실행합니다. 종목, 시작일, 후반 검증 시작일,
+   종료일을 지정합니다. 완료된 KRX 세션을 최대 150거래일까지 수집하며, 같은 분봉과 구간을 다시 적재하면 기존 데이터 ID를 재사용합니다.
+4. **적용 Policy**에서 종목을 고르고 **Supabase에서 최신 데이터 불러오기**를 누릅니다.
+   화면에 표시된 종목, 분봉 수, 탐색·후반 기간을 확인한 뒤 정책을 실행합니다.
+
+보유한 정책 재생용 JSON은 KIS를 다시 호출하지 않고 적재할 수 있습니다.
+환경에 `SUPABASE_URL`과 `SUPABASE_SECRET_KEY`를 설정한 후 Node.js 22에서 실행합니다.
+
+```bash
+node tools/upload_minute_dataset.mjs OCI-policy-replay.json
+```
+
+Supabase는 적재할 때 정한 분봉 구간과 탐색·후반 경계를 한 묶음으로 저장합니다.
+다른 시작일이나 후반 경계로 실행하려면 해당 범위로 새 데이터 묶음을 적재합니다.
+이전 분봉 JSON은 **1분봉 데이터 파일**에서 계속 사용할 수 있습니다.

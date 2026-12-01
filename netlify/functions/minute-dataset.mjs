@@ -1,0 +1,33 @@
+import {MAX_DATASET_BYTES, TICKERS} from '../../dashboard/swing/policy-lab/replay.mjs';
+import {requestDatasets} from '../../tools/supabase_minute_store.mjs';
+
+const headers = {'Cache-Control': 'private, no-store'};
+const fail = (message, status) => Response.json({message}, {status, headers});
+
+export default async function handler(request, context) {
+  if (request.method !== 'GET') {
+    return Response.json({message: 'GET 요청만 지원합니다.'}, {status: 405, headers: {...headers, Allow: 'GET'}});
+  }
+  if (!context?.user?.id) return fail('Netlify 팀 로그인이 필요합니다.', 401);
+  const ticker = new URL(request.url).searchParams.get('ticker');
+  if (!TICKERS.has(ticker)) return fail('종목코드를 확인하세요.', 400);
+  const url = Netlify.env.get('SUPABASE_URL');
+  const key = Netlify.env.get('SUPABASE_SECRET_KEY');
+  if (!url || !key) return fail('Supabase 연결이 설정되지 않았습니다.', 503);
+  try {
+    const response = await requestDatasets(url, key, {
+      ticker: 'eq.' + ticker, select: 'id,dataset', order: 'created_at.desc,id.desc', limit: 1,
+    });
+    const [entry] = await response.json();
+    if (!entry) return fail('이 종목에 적재된 분봉 데이터가 없습니다.', 404);
+    const body = JSON.stringify(entry.dataset);
+    if (entry.dataset?.ticker !== ticker || Buffer.byteLength(body) > MAX_DATASET_BYTES) {
+      throw new Error('Invalid stored dataset.');
+    }
+    return new Response(body, {
+      headers: {...headers, 'Content-Type': 'application/json', 'X-Dataset-Id': entry.id},
+    });
+  } catch {
+    return fail('Supabase 분봉을 불러오지 못했습니다.', 502);
+  }
+}
