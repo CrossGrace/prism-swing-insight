@@ -228,6 +228,9 @@ jobs:
           cache: npm
           cache-dependency-path: examples/dashboard/package-lock.json
 
+      - name: Verify browser minute policy replay
+        run: node --test tests/fast_trade_policy_lab.test.mjs
+
       - name: Install dashboard dependencies
         working-directory: examples/dashboard
         run: npm ci --legacy-peer-deps
