@@ -22,6 +22,33 @@ on:
         type: string
         default: "2026-11-27"
 
+      mode:
+        description: Run the baseline or compare entry policies
+        required: true
+        type: choice
+        options:
+          - baseline
+          - sweep
+          - fast
+        default: baseline
+      dip_grid:
+        description: Sweep/fast - comma-separated three-minute dip percentages (optional)
+        type: string
+      rsi_grid:
+        description: Sweep/fast - comma-separated RSI ceilings (optional)
+        type: string
+      hold_grid:
+        description: Fast only - comma-separated hold limits in minutes
+        type: string
+        default: "5,15,30"
+      validation_start:
+        description: Sweep/fast - first validation date (optional YYYY-MM-DD)
+        type: string
+      min_trades:
+        description: Sweep/fast - minimum completed search trades
+        type: number
+        default: 5
+
 permissions:
   contents: read
 
@@ -54,8 +81,32 @@ jobs:
           KIS_SYMBOL: ${{ inputs.ticker }}
           KIS_START: ${{ inputs.start }}
           KIS_END: ${{ inputs.end }}
+          MODE: ${{ inputs.mode }}
+          DIP_GRID: ${{ inputs.dip_grid }}
+          RSI_GRID: ${{ inputs.rsi_grid }}
+          HOLD_GRID: ${{ inputs.hold_grid }}
+          VALIDATION_START: ${{ inputs.validation_start }}
+          MIN_TRADES: ${{ inputs.min_trades }}
         run: |
-          python -m swing_insight simulate-minutes \
+          command=simulate-minutes
+          options=()
+          if [[ "$MODE" == sweep || "$MODE" == fast ]]; then
+            command=sweep-minutes
+            options+=(--min-trades "$MIN_TRADES")
+            if [[ -n "$DIP_GRID" ]]; then
+              options+=(--dip-grid "$DIP_GRID")
+            fi
+            if [[ -n "$RSI_GRID" ]]; then
+              options+=(--rsi-grid "$RSI_GRID")
+            fi
+            if [[ "$MODE" == fast ]]; then
+              options+=(--hold-grid "$HOLD_GRID")
+            fi
+            if [[ -n "$VALIDATION_START" ]]; then
+              options+=(--validation-start "$VALIDATION_START")
+            fi
+          fi
+          python -m swing_insight "$command" "${options[@]}" \
             --watchlist examples/swing_watchlist_oci_ls.json \
             --ticker "$KIS_SYMBOL" \
             --start "$KIS_START" \
