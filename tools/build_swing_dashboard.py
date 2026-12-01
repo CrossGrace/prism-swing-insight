@@ -63,10 +63,16 @@ async def get_stock_for_replay(ticker: str) -> tuple[dict, str]:
 
 
 def render_fast_trade_chart(output: Path) -> None:
-    """Render the OCI snapshot from a Netlify build variable."""
-    encoded = os.environ.get("PRISM_FAST_TRADES_20261127_ZLIB")
+    """Render the OCI snapshot from Netlify build variables."""
+    key = "PRISM_FAST_TRADES_20261127_ZLIB"
+    encoded = os.environ.get(key)
     if not encoded:
-        return
+        chunks = [os.environ.get(f"{key}_{i}", "") for i in range(1, 4)]
+        if not any(chunks):
+            return
+        if not all(chunks):
+            raise ValueError("Incomplete Netlify OCI chart snapshot.")
+        encoded = "".join(chunks)
     rows = json.loads(decompress(b64decode(encoded, validate=True)))
     if len(rows) != 52 or sum(len(trades) for _, trades in rows) != 426:
         raise ValueError("Unexpected coverage for the OCI fast-trade chart.")
