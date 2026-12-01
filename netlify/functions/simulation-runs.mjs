@@ -14,6 +14,8 @@ function createRun(source, input) {
   const policy = validatePolicy(Object.fromEntries(
     ['id', 'name', ...FIELDS.map(([field]) => field)].map(field => [field, input.policy?.[field]]),
   ));
+  policy.strategies = Array.isArray(input.policy?.strategies) ? input.policy.strategies : policy.strategies;
+  validatePolicy(policy);
   if (typeof policy.id !== 'string' || !policy.id || policy.id.length > 64) {
     throw new Error('정책을 다시 선택하세요.');
   }
@@ -24,12 +26,13 @@ function createRun(source, input) {
   const endIndex = available.findIndex(session => session.date === input.end);
   if (startIndex < 0 || endIndex < startIndex) throw new Error('선택한 기간에 해당하는 거래일을 확인하세요.');
   const sessions = available.slice(startIndex, endIndex + 1);
-  const {trades, ...metrics} = replay(sessions, policy);
+  const {trades, events, ...metrics} = replay(sessions, policy, input.initialCapital);
   return {
     summary: {ticker: source.ticker, name: policy.name, start: input.start, end: input.end,
       scope: input.scope, count: trades.length, net: metrics.net},
-    result: {version: 1, policy, datasetId: input.datasetId ?? null, metrics, trades,
-      series: sessions.map(({date, bars}) => [date, bars.map(({time, close}) => [time, close])])},
+    result: {version: 2, policy, datasetId: input.datasetId ?? null, metrics, trades, events,
+      series: sessions.map(({date, bars}) => [date, bars.map(({time, open, high, low, close, volume, vwap, ema20}) =>
+        [time, open, high, low, close, volume, vwap, ema20])])},
   };
 }
 
@@ -81,7 +84,8 @@ export default async function handler(request, context) {
     if (!uuid.test(input?.id ?? '') || !TICKERS.has(input.ticker)
         || !['all', 'search', 'validation'].includes(input.scope)
         || !day.test(input.start) || !day.test(input.end)
-        || (input.datasetId != null && !/^[0-9a-f]{64}$/.test(input.datasetId))) {
+        || (input.datasetId != null && !/^[0-9a-f]{64}$/.test(input.datasetId))
+        || !Number.isSafeInteger(input.initialCapital) || input.initialCapital <= 0) {
       return problem('종목, 정책, 시뮬레이션 기간을 확인하세요.', 400);
     }
 

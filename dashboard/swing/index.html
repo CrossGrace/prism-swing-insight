@@ -78,8 +78,8 @@
                   <button id="zoom-reset" type="button">전체</button>
                 </div>
               </div>
-              <div class="chart-legend"><span class="buy">▲ 매수</span><span class="sell">▼ 매도</span><span id="chart-period"></span></div>
-              <svg id="chart" aria-label="1분봉 종가와 매수·매도 지점" viewBox="0 0 900 300" preserveAspectRatio="none"></svg>
+              <div class="chart-legend"><span class="buy">▲ 매수</span><span class="sell">▼ 매도</span><span class="chart-ema">EMA 20</span><span class="chart-vwap">VWAP</span><span id="chart-period"></span></div>
+              <svg id="chart" aria-label="1분봉 가격, 이동평균, VWAP, 매수·매도 지점" viewBox="0 0 900 300" preserveAspectRatio="none"></svg>
               <label class="pan">차트 위치 <input id="chart-pan" type="range" min="0" max="0" value="0"></label>
               <p id="chart-selection" role="status">매수·매도 표시를 선택하면 체결 내역이 표시됩니다.</p>
             </section>
@@ -88,7 +88,7 @@
               <p id="trade-empty" hidden>선택한 기간에 체결된 거래가 없습니다.</p>
               <div class="table-wrap" id="trade-table">
                 <table aria-label="시뮬레이션 매매 일지">
-                  <thead><tr><th scope="col">거래일</th><th scope="col">매수 시각</th><th scope="col">매수가</th><th scope="col">매도 시각</th><th scope="col">매도가</th><th scope="col">청산 사유</th><th scope="col">순수익률</th></tr></thead>
+                  <thead><tr><th scope="col">거래일</th><th scope="col">시각</th><th scope="col">구분</th><th scope="col">신호·사유</th><th scope="col">체결가</th><th scope="col">체결 수량</th><th scope="col">현금 잔액</th><th scope="col">보유 수량</th><th scope="col">주식 평가액</th><th scope="col">계좌 평가액</th><th scope="col">실현 손익</th></tr></thead>
                   <tbody id="trades"></tbody>
                 </table>
               </div>
@@ -120,12 +120,24 @@
         </div>
         <form id="policy-form">
           <div class="fields"><label class="field">정책 이름 <input name="name" required maxlength="56"></label></div>
+          <p class="hint">최대 보유 1일은 당일 정책입니다. 2~3일은 매수일을 포함해 거래일 수를 세며, 당일 보유 분 입력은 1일 정책에서만 씁니다.</p>
+          <fieldset class="strategy-options">
+            <legend>매수 신호 (선택한 신호는 OR로 결합)</legend>
+            <div id="strategy-options"></div>
+          </fieldset>
+          <p class="hint">분할매수는 가격이 유리하게 움직일 때만 증액합니다. 분할매도는 진입 단계별로 목표수익 구간을 나눠 청산합니다.</p>
           <button type="submit">정책 저장</button>
         </form>
         <p id="save-status" role="status">정책 편집본은 이 브라우저에 저장됩니다.</p>
       </section>
       <section class="panel run-panel">
-        <div><h2>시뮬레이션</h2><p id="run-status" role="status">현재 입력값으로 실행하고 결과를 히스토리에 저장합니다.</p></div>
+        <div>
+          <h2>시뮬레이션</h2><p id="run-status" role="status">현재 입력값으로 실행하고 결과를 히스토리에 저장합니다.</p>
+          <label class="field capital-field">초기 현금(원)
+            <input id="initial-capital" type="number" min="1" step="10000" value="10000000" required>
+          </label>
+          <small class="hint">표시용 시뮬레이션 자금입니다. 보유 주식은 정수 단위로 계산합니다.</small>
+        </div>
         <button id="run-simulation" type="button" class="primary" disabled>시뮬레이션 실행</button>
       </section>
     </div>
