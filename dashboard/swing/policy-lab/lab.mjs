@@ -1,4 +1,4 @@
-import {BASELINE, FIELDS, MAX_DATASET_BYTES, TICKERS, prepareReplay, validatePolicy} from './replay.mjs';
+import {BASELINE, FIELDS, MAX_DATASET_BYTES, STRATEGIES, TICKERS, prepareReplay, validatePolicy} from './replay.mjs';
 import {showChart} from './chart.mjs';
 
 const key = 'prism-oci-policies-v1';
@@ -15,6 +15,7 @@ const startDay = find('#start-day');
 const endDay = find('#end-day');
 const saveStatus = find('#save-status');
 const runButton = find('#run-simulation');
+const initialCapital = find('#initial-capital');
 const runStatus = find('#run-status');
 const historyStatus = find('#history-status');
 const resultStatus = find('#result-status');
@@ -27,12 +28,14 @@ const price = new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 2});
 const timestamp = new Intl.DateTimeFormat('ko-KR', {
   dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul',
 });
-const percentage = value => value === null ? '—' : value.toFixed(2) + '%';
+const percentage = value => !Number.isFinite(value) ? '—' : value.toFixed(2) + '%';
+const moneyLabel = value => Number.isFinite(value) ? price.format(value) + '원' : '—';
 const formatTime = value => value.slice(0, 2) + ':' + value.slice(2, 4);
 const names = {all: '전체', search: '탐색', validation: '후반 검증'};
 const reasons = {
   MINUTE_TIME_EXIT: '최대 보유 시간', STOP_GAP: '갭 하락 손절', TAKE_GAP_CAPPED: '갭 상승 익절',
-  STOP_FIRST_OR_COLLISION: '손절 우선', STOP: '손절', TAKE: '익절', SESSION_END_EXIT: '장 종료',
+  STOP_FIRST_OR_COLLISION: '손절 우선', STOP: '손절', TAKE: '익절', TAKE_STAGE: '분할 익절',
+  SESSION_END_EXIT: '장 종료', TIME_EXIT: '최대 보유일', POLICY_SIGNAL: '정책 신호', PYRAMID_ADD: '추세 증액',
 };
 let dataset;
 let loadingData = false;
@@ -51,6 +54,21 @@ for (const [field, label, min, max, step] of FIELDS) {
   Object.assign(input, {name: field, type: 'number', min, max, step, required: true});
   wrapper.append(input);
   form.querySelector('.fields').append(wrapper);
+}
+
+for (const strategy of STRATEGIES) {
+  const label = document.createElement('label');
+  label.className = 'strategy-option';
+  const checkbox = document.createElement('input');
+  Object.assign(checkbox, {type: 'checkbox', name: 'strategies', value: strategy.id});
+  const copy = document.createElement('span');
+  const name = document.createElement('strong');
+  const detail = document.createElement('small');
+  name.textContent = strategy.name;
+  detail.textContent = strategy.detail;
+  copy.append(name, detail);
+  label.append(checkbox, copy);
+  find('#strategy-options').append(label);
 }
 
 function storedPolicies() {
@@ -85,6 +103,10 @@ function showPolicies(id) {
   for (const field of ['name', ...FIELDS.map(([field]) => field)]) {
     form.elements.namedItem(field).value = policy[field];
   }
+  for (const checkbox of form.querySelectorAll('input[name="strategies"]')) {
+    checkbox.checked = policy.strategies.includes(checkbox.value);
+  }
+  form.elements.namedItem('hold').disabled = policy.maxHoldDays > 1;
   saveStatus.textContent = '정책 편집본은 이 브라우저에 저장됩니다.';
 }
 
@@ -93,6 +115,7 @@ function draftPolicy() {
   return validatePolicy({
     id: select.value, name: values.get('name').trim(),
     ...Object.fromEntries(FIELDS.map(([field]) => [field, form.elements.namedItem(field).valueAsNumber])),
+    strategies: values.getAll('strategies'),
   });
 }
 
@@ -108,6 +131,7 @@ form.addEventListener('submit', event => {
   }
 });
 form.addEventListener('input', () => {
+  form.elements.namedItem('hold').disabled = form.elements.namedItem('maxHoldDays').valueAsNumber > 1;
   saveStatus.textContent = '현재 입력값으로 실행할 수 있습니다. 보관하려면 정책을 저장하세요.';
 });
 select.addEventListener('change', () => showPolicies(select.value));
@@ -125,9 +149,11 @@ find('#add-policy').addEventListener('click', () => {
     saveStatus.textContent = error.message;
   }
 });
+initialCapital.addEventListener('input', updateRunButton);
 
 function updateRunButton() {
-  runButton.disabled = !dataset || loadingData || running || dataset.ticker !== ticker.value;
+  runButton.disabled = !dataset || loadingData || running || dataset.ticker !== ticker.value
+    || !Number.isSafeInteger(Number(initialCapital.value)) || Number(initialCapital.value) <= 0;
 }
 
 function updateDates() {
@@ -234,40 +260,69 @@ function describeList(list, entries) {
 }
 
 function renderResult({summary, result, created_at}) {
-  const {metrics, policy, trades, series} = result;
+  const {metrics, policy, trades = [], events = [], series} = result;
+  const history = events.length ? events : trades.flatMap((trade, index) => [
+    {id: `${index}-buy`, campaignId: trade.id ?? String(index + 1), date: trade.date, time: trade.entry,
+      side: 'buy', reason: 'POLICY_SIGNAL', price: trade.buy, shares: null},
+    {id: `${index}-sell`, campaignId: trade.id ?? String(index + 1), date: trade.exitDate ?? trade.date,
+      time: trade.exit, side: 'sell', reason: trade.reason, price: trade.sell, shares: null},
+  ]);
   find('#result-title').textContent = summary.name;
   find('#result-meta').textContent = TICKERS.get(summary.ticker) + ' · ' + summary.start + ' ~ ' + summary.end
     + ' · ' + names[summary.scope] + ' · 실행 ' + timestamp.format(new Date(created_at));
   describeList(find('#metrics'), [
     ['비용 후 누적수익', percentage(metrics.net)], ['최대 낙폭', percentage(metrics.drawdown)],
-    ['완료 거래', trades.length + '건'], ['거래 발생일', metrics.sessions + '일'], ['승률', percentage(metrics.win)],
+    ['완료 거래', trades.length + '건'], ['열린 포지션', Number.isFinite(metrics.shares) && metrics.shares ? price.format(metrics.shares) + '주' : '없음'],
+    ['현금 잔액', moneyLabel(metrics.cash)], ['보유 주식 평가액', moneyLabel(metrics.stockValue)],
+    ['최종 평가액', moneyLabel(metrics.endingEquity)], ['실현 손익', moneyLabel(metrics.realizedPnl)],
+    ['미실현 손익', moneyLabel(metrics.unrealizedPnl)], ['승률', percentage(metrics.win)],
+    ['이긴 거래 평균', percentage(metrics.averageWin)], ['진 거래 평균', percentage(metrics.averageLoss)],
+    ['손익비', metrics.payoffRatio === null ? '—' : metrics.payoffRatio.toFixed(2)],
   ]);
-  describeList(find('#parameters'), FIELDS.map(([field, label]) => [label, policy[field]]));
+  describeList(find('#parameters'), [
+    ...FIELDS.map(([field, label]) => [label, policy[field] ?? '—']),
+    ['적용 매수 신호', policy.strategies
+      ? policy.strategies.map(id => STRATEGIES.find(item => item.id === id)?.name ?? id).join(', ') || '없음'
+      : '기존 실행 기록'],
+    ['시뮬레이션 초기 현금', moneyLabel(metrics.initialCapital)],
+  ]);
   details.querySelector('details').open = false;
-  find('#trade-count').textContent = trades.length + '건 · 한국시간';
-  find('#trade-table').hidden = !trades.length;
-  find('#trade-empty').hidden = Boolean(trades.length);
-  const rows = trades.map(trade => {
+  find('#trade-count').textContent = history.length + '회 체결 · 한국시간';
+  find('#trade-table').hidden = !history.length;
+  find('#trade-empty').hidden = Boolean(history.length);
+  const rows = history.map(event => {
     const row = document.createElement('tr');
-    const values = [trade.date, formatTime(trade.entry), price.format(trade.buy), formatTime(trade.exit),
-      price.format(trade.sell), reasons[trade.reason] ?? trade.reason, percentage(trade.net)];
+    const strategyName = STRATEGIES.find(item => item.id === event.strategy)?.name;
+    const actionName = reasons[event.reason] ?? event.reason ?? '—';
+    const signalName = event.side === 'buy' && strategyName ? strategyName + ' · ' + actionName : actionName;
+    const values = [event.date, formatTime(event.time), event.side === 'buy' ? '매수' : '매도',
+      signalName, price.format(event.price),
+      event.shares === null || event.shares === undefined ? '—' : price.format(event.shares) + '주',
+      event.cash === undefined ? '—' : price.format(event.cash) + '원',
+      event.sharesHeld === undefined ? '—' : price.format(event.sharesHeld) + '주',
+      event.stockValue === undefined ? '—' : price.format(event.stockValue) + '원',
+      event.equity === undefined ? '—' : price.format(event.equity) + '원',
+      event.realizedPnl === undefined ? '—' : price.format(event.realizedPnl) + '원'];
     for (const value of values) row.insertCell().textContent = value;
     return row;
   });
   find('#trades').replaceChildren(...rows);
-  find('#chart-selection').textContent = '매수·매도 표시를 선택하면 체결 내역이 표시됩니다.';
+  find('#chart-selection').textContent = '매수·매도 표시를 선택하면 체결 당시 잔고가 표시됩니다.';
   let selectedRow;
-  showChart(series, trades, ({index, side, trade, time, fill}) => {
+  showChart(series, history, ({index, side, event, time, fill}) => {
     selectedRow?.classList.remove('selected');
     selectedRow = rows[index];
-    selectedRow.classList.add('selected');
+    selectedRow?.classList.add('selected');
+    if (!selectedRow) return;
     const journal = find('#trade-table');
     const top = selectedRow.offsetTop - journal.querySelector('thead').offsetHeight;
     if (top < journal.scrollTop || top + selectedRow.offsetHeight > journal.scrollTop + journal.clientHeight) {
       journal.scrollTop = top;
     }
-    find('#chart-selection').textContent = trade.date + ' ' + formatTime(time) + ' · '
-      + (side === 'buy' ? '매수' : '매도') + ' ' + price.format(fill) + '원 · 거래 순수익률 ' + percentage(trade.net);
+    find('#chart-selection').textContent = event.date + ' ' + formatTime(time) + ' · '
+      + (side === 'buy' ? '매수' : '매도') + ' ' + price.format(fill) + '원 · 현금 '
+      + (event.cash === undefined ? '미기록' : price.format(event.cash) + '원') + ' · 보유 '
+      + (event.sharesHeld === undefined ? '미기록' : price.format(event.sharesHeld) + '주');
   });
   empty.hidden = true;
   details.hidden = false;
@@ -392,6 +447,7 @@ runButton.addEventListener('click', async () => {
     const payload = {
       ticker: dataset.ticker, datasetId: dataset.id, dataset: dataset.file,
       start: startDay.value, end: endDay.value, scope: scope.value, policy: draftPolicy(),
+      initialCapital: Number(initialCapital.value),
     };
     const serialized = JSON.stringify(payload);
     if (retryRun?.serialized !== serialized) retryRun = {serialized, id: crypto.randomUUID()};

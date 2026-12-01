@@ -20,12 +20,20 @@ function shortTime(time) {
 }
 
 export function showChart(series, trades, selectMarker) {
-  const points = series.flatMap(([date, bars]) => bars.map(([time, close]) => ({date, time, close})));
+  const points = series.flatMap(([date, bars]) => bars.map(bar => {
+    if (bar.length === 2) return {date, time: bar[0], close: bar[1], high: bar[1], low: bar[1]};
+    const [time, open, high, low, close, volume, vwap, ema20] = bar;
+    return {date, time, open, high, low, close, volume, vwap, ema20};
+  }));
   const indexByTime = new Map(points.map(({date, time}, index) => [date + time, index]));
-  const tradesByPoint = trades.flatMap((trade, index) => [
-    {trade, index, side: 'buy', time: trade.entry, fill: trade.buy},
-    {trade, index, side: 'sell', time: trade.exit, fill: trade.sell},
-  ]).map(marker => ({...marker, point: indexByTime.get(marker.trade.date + marker.time)}));
+  const markers = trades.every(event => event.side === 'buy' || event.side === 'sell')
+    ? trades.map((event, index) => ({event, index, side: event.side, time: event.time, fill: event.price}))
+    : trades.flatMap((trade, index) => [
+      {event: {...trade, side: 'buy', time: trade.entry, price: trade.buy}, index, side: 'buy', time: trade.entry, fill: trade.buy},
+      {event: {...trade, side: 'sell', time: trade.exit, price: trade.sell, date: trade.exitDate ?? trade.date}, index, side: 'sell', time: trade.exit, fill: trade.sell},
+    ]);
+  const tradesByPoint = markers.map(marker => ({...marker,
+    point: indexByTime.get((marker.event.date ?? '') + marker.time)})).filter(marker => Number.isInteger(marker.point));
   const minSize = Math.min(15, points.length);
   let size = Math.min(points.length, 390);
   let start = points.length - size;
@@ -44,7 +52,10 @@ export function showChart(series, trades, selectMarker) {
     const visibleTrades = tradesByPoint.filter(({point}) => point >= start && point < end);
     let low = Infinity;
     let high = -Infinity;
-    for (const value of [...sample.map(({close}) => close), ...visibleTrades.map(({fill}) => fill)]) {
+    for (const value of [
+      ...sample.flatMap(point => [point.low, point.high, point.vwap, point.ema20].filter(Number.isFinite)),
+      ...visibleTrades.map(({fill}) => fill),
+    ]) {
       low = Math.min(low, value);
       high = Math.max(high, value);
     }
@@ -65,12 +76,24 @@ export function showChart(series, trades, selectMarker) {
     path.push(x(size - 1) + ',' + y(sample.at(-1).close));
     nodes.push(glyph('polyline', {points: path.join(' '), class: 'line'}));
 
+    for (const [field, className] of [['ema20', 'ema'], ['vwap', 'vwap']]) {
+      const line = [];
+      for (let i = 0; i < size; i += stride) {
+        const value = sample[i][field];
+        if (Number.isFinite(value)) line.push(x(i) + ',' + y(value));
+      }
+      const lastValue = sample.at(-1)[field];
+      if (Number.isFinite(lastValue)) line.push(x(size - 1) + ',' + y(lastValue));
+      if (line.length > 1) nodes.push(glyph('polyline', {points: line.join(' '), class: className}));
+    }
+
     for (const marker of visibleTrades) {
-      const {side, trade, time, fill, point} = marker;
+      const {side, event, time, fill, point} = marker;
       const px = x(point - start);
       const py = y(fill);
       const delta = side === 'buy' ? 10 : -10;
-      const label = trade.date + ' ' + shortTime(time) + ' ' + (side === 'buy' ? '매수 ' : '매도 ') + price.format(fill) + '원';
+      const label = event.date + ' ' + shortTime(time) + ' ' + (side === 'buy' ? '매수 ' : '매도 ')
+        + price.format(fill) + '원' + (event.shares ? ' · ' + event.shares + '주' : '');
       const element = glyph('polygon', {
         points: [px + ',' + py, (px - 6) + ',' + (py + delta), (px + 6) + ',' + (py + delta)].join(' '),
         role: 'button', tabindex: '0', 'aria-label': label, 'aria-pressed': String(active === marker), class: side,
@@ -80,7 +103,7 @@ export function showChart(series, trades, selectMarker) {
         chart.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed', 'false');
         active = marker;
         element.setAttribute('aria-pressed', 'true');
-        selectMarker(marker);
+        selectMarker({index: marker.index, side, event, time, fill});
       };
       element.addEventListener('click', activate);
       element.addEventListener('keydown', event => {

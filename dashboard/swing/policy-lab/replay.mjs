@@ -1,31 +1,56 @@
 export const FIELDS = [
   ['dip', '3분 하락폭 (%)', 0.01, 99, 0.01],
   ['rsi', 'RSI 상한', 1, 99, 0.1],
-  ['hold', '최대 보유 (분)', 1, 390, 1],
+  ['maxHoldDays', '최대 보유 거래일', 1, 3, 1],
+  ['hold', '당일 최대 보유 (분)', 1, 390, 1],
   ['stop', '손절 (%)', 0.01, 99, 0.01],
-  ['take', '익절 (%)', 0.01, 99, 0.01],
+  ['take', '최종 익절 목표 (%)', 0.01, 99, 0.01],
+  ['maxExposurePct', '최대 투자 비중 (%)', 1, 100, 1],
+  ['buyTranches', '분할매수 단계 (최대 7)', 1, 7, 1],
+  ['addStepPct', '추가매수 간격 (%)', 0.01, 20, 0.01],
+  ['sellTranches', '분할매도 단계 (최대 7)', 1, 7, 1],
   ['fee', '편도 수수료 (bp)', 0, 999, 0.1],
   ['tax', '매도세 (bp)', 0, 999, 0.1],
   ['slip', '편도 슬리피지 (bp)', 0, 999, 0.1],
 ];
 
+export const STRATEGIES = [
+  {id: 'dipReversal', name: '하락 후 RSI 반등', detail: '기존 신호: 3분 하락폭과 RSI 상한을 함께 확인합니다.'},
+  {id: 'openingRangeBreakout', name: '30분 시초 범위 돌파', detail: '첫 30분 고점을 넘고 20분 EMA 위에서 마감합니다.'},
+  {id: 'priorFiveDayBreakout', name: '직전 5일 고가 돌파', detail: '완료된 이전 5거래일의 최고가를 처음 돌파합니다.'},
+  {id: 'trendPullbackReclaim', name: '상승 추세 눌림 회복', detail: '이전 일봉 추세가 상승이고, 장중 20분 EMA를 다시 회복합니다.'},
+  {id: 'volumeBreakout', name: '거래량 동반 시초 범위 돌파', detail: '시초 범위 돌파에 같은 분 시각대 평균 대비 거래량 1.5배를 요구합니다.'},
+];
+
 export const BASELINE = {
-  id: 'baseline', name: '기존 5분 정책', dip: 0.2, rsi: 50, hold: 5, stop: 3,
-  take: 5, fee: 10, tax: 20, slip: 10,
+  id: 'baseline', name: '기존 분봉 정책', dip: 0.2, rsi: 50, maxHoldDays: 1, hold: 5,
+  stop: 3, take: 5, maxExposurePct: 100, buyTranches: 1, addStepPct: 1,
+  sellTranches: 1, fee: 10, tax: 20, slip: 10, strategies: ['dipReversal'],
 };
 
 export const TICKERS = new Map([['010060', 'OCI홀딩스'], ['010120', 'LS ELECTRIC']]);
 export const MAX_DATASET_BYTES = 4_000_000;
+const STRATEGY_IDS = new Set(STRATEGIES.map(({id}) => id));
 
-export function validatePolicy(policy) {
+export function validatePolicy(input) {
+  const policy = {
+    ...BASELINE,
+    ...input,
+    strategies: Array.isArray(input?.strategies) ? [...input.strategies] : [...BASELINE.strategies],
+  };
   if (typeof policy.name !== 'string' || !policy.name.trim() || policy.name.length > 56) {
     throw new Error('정책 이름을 1~56자로 입력하세요.');
   }
   for (const [key, label, min, max] of FIELDS) {
     const value = policy[key];
-    if (!Number.isFinite(value) || value < min || value > max || (key === 'hold' && !Number.isInteger(value))) {
+    if (!Number.isFinite(value) || value < min || value > max
+        || (['maxHoldDays', 'hold', 'buyTranches', 'sellTranches'].includes(key) && !Number.isInteger(value))) {
       throw new Error(label + ' 입력 범위를 확인하세요.');
     }
+  }
+  if (!Array.isArray(policy.strategies) || policy.strategies.some(id => !STRATEGY_IDS.has(id))
+      || new Set(policy.strategies).size !== policy.strategies.length) {
+    throw new Error('매수 신호 선택을 확인하세요.');
   }
   return policy;
 }
@@ -35,12 +60,24 @@ function validDate(day) {
     && !Number.isNaN(Date.parse(day)) && new Date(day).toISOString().slice(0, 10) === day;
 }
 
-function prepareSession(date, bars) {
+function median(values) {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+function prepareSession(date, bars, context, volumeHistory) {
   if (!Array.isArray(bars) || !bars.length || bars.length > 390) throw new Error(date + ' 분봉 수를 확인하세요.');
   const result = [];
   let last = '';
   let gain = 0;
   let loss = 0;
+  let ema20 = null;
+  let vwapNumerator = 0;
+  let vwapDenominator = 0;
+  let openingRangeHigh = null;
+
   for (const bar of bars) {
     if (!Array.isArray(bar) || bar.length !== 6) throw new Error(date + ' 분봉 형식이 다릅니다.');
     const [time, open, high, low, close, volume] = bar;
@@ -51,6 +88,7 @@ function prepareSession(date, bars) {
     }
     last = time;
     if (volume === 0) continue;
+
     const minute = Number(time.slice(0, 2)) * 60 + Number(time.slice(2, 4));
     const i = result.length;
     const previous = result.at(-1);
@@ -62,10 +100,24 @@ function prepareSession(date, bars) {
       loss /= 14;
     }
     const reversal = i >= 14 && change > 0 && minute - result[i - 3].minute === 3;
+    const averageVolume = median((volumeHistory.get(time) ?? []).slice(-20));
+    ema20 = ema20 === null ? close : close * (2 / 21) + ema20 * (19 / 21);
+    const typical = (high + low + close) / 3;
+    vwapNumerator += typical * volume;
+    vwapDenominator += volume;
+    const priorOpeningRangeHigh = openingRangeHigh;
+    if (minute < 570) openingRangeHigh = Math.max(openingRangeHigh ?? -Infinity, high);
+
     result.push({
-      time, minute, open, high, low, close,
+      time, minute, open, high, low, close, volume,
       dip: reversal ? (1 - close / result[i - 3].close) * 100 : 0,
       rsi: !loss ? (gain ? 100 : 50) : 100 - 100 / (1 + gain / loss),
+      ema20, vwap: vwapDenominator ? vwapNumerator / vwapDenominator : null,
+      relativeVolume: averageVolume ? volume / averageVolume : null,
+      openingRangeHigh: minute >= 570 ? priorOpeningRangeHigh : null,
+      prevSessionHigh: context.prevSessionHigh,
+      priorFiveSessionHigh: context.priorFiveSessionHigh,
+      dailyTrend: context.dailyTrend,
     });
   }
   if (!result.length) throw new Error(date + '에 거래량이 있는 분봉이 없습니다.');
@@ -79,68 +131,322 @@ export function prepareReplay(source) {
   }
   let previous = '';
   let barCount = 0;
+  const daily = [];
+  const volumeHistory = new Map();
   const sessions = source.sessions.map((session) => {
     if (!Array.isArray(session) || session.length !== 2) throw new Error('거래일 형식이 다릅니다.');
-    const [date, bars] = session;
+    const [date, rawBars] = session;
     if (!validDate(date) || date <= previous) throw new Error('거래일을 중복 없이 시간순으로 입력하세요.');
     previous = date;
-    const prepared = prepareSession(date, bars);
-    barCount += bars.length;
-    return {date, bars: prepared};
+    const recentCloses = daily.slice(-20).map(item => item.close);
+    const priorFive = daily.slice(-5);
+    const sma5 = priorFive.length === 5 ? priorFive.reduce((sum, item) => sum + item.close, 0) / 5 : null;
+    const sma20 = recentCloses.length === 20 ? recentCloses.reduce((sum, value) => sum + value, 0) / 20 : null;
+    const previousClose = daily.at(-1)?.close ?? null;
+    const context = {
+      prevSessionHigh: daily.at(-1)?.high ?? null,
+      priorFiveSessionHigh: priorFive.length === 5 ? Math.max(...priorFive.map(item => item.high)) : null,
+      dailyTrend: sma5 !== null && sma20 !== null && previousClose > sma20 && sma5 > sma20,
+    };
+    const bars = prepareSession(date, rawBars, context, volumeHistory);
+    for (const bar of bars) {
+      const values = volumeHistory.get(bar.time) ?? [];
+      values.push(bar.volume);
+      if (values.length > 20) values.shift();
+      volumeHistory.set(bar.time, values);
+    }
+    const day = {
+      date, bars,
+      high: Math.max(...bars.map(bar => bar.high)),
+      low: Math.min(...bars.map(bar => bar.low)),
+      close: bars.at(-1).close,
+    };
+    daily.push(day);
+    barCount += rawBars.length;
+    return day;
   });
   const split = sessions.findIndex(({date}) => date >= source.validationStart);
   if (split < 1) throw new Error('탐색과 후반 구간 양쪽에 거래일이 필요합니다.');
   return {search: sessions.slice(0, split), validation: sessions.slice(split), barCount};
 }
 
-// Matches the intraday ordering in swing_insight.minute_simulator.replay_minutes.
-function exitFill(bar, position, policy, last) {
-  if (bar.minute - position.minute >= policy.hold) return [bar.open, 'MINUTE_TIME_EXIT'];
-  const {stop, take} = position;
-  if (bar.open <= stop) return [bar.open, 'STOP_GAP'];
-  if (bar.open >= take) return [take, 'TAKE_GAP_CAPPED'];
-  if (bar.low <= stop) return [stop, bar.high >= take ? 'STOP_FIRST_OR_COLLISION' : 'STOP'];
-  if (bar.high >= take) return [take, 'TAKE'];
-  return last ? [bar.close, 'SESSION_END_EXIT'] : null;
+function strategySignal(id, bar, previous, policy) {
+  switch (id) {
+    case 'dipReversal':
+      return bar.dip >= policy.dip && bar.rsi <= policy.rsi;
+    case 'openingRangeBreakout':
+      return bar.openingRangeHigh !== null && bar.close > bar.openingRangeHigh
+        && (previous?.close ?? bar.open) <= bar.openingRangeHigh && bar.ema20 !== null && bar.close > bar.ema20;
+    case 'priorFiveDayBreakout':
+      return bar.priorFiveSessionHigh !== null && bar.close > bar.priorFiveSessionHigh
+        && (previous?.close ?? bar.open) <= bar.priorFiveSessionHigh;
+    case 'trendPullbackReclaim':
+      return bar.dailyTrend && bar.ema20 !== null && bar.close > bar.ema20
+        && previous?.close <= previous?.ema20;
+    case 'volumeBreakout':
+      return bar.openingRangeHigh !== null && bar.close > bar.openingRangeHigh
+        && (previous?.close ?? bar.open) <= bar.openingRangeHigh && bar.ema20 !== null
+        && bar.close > bar.ema20 && bar.relativeVolume !== null && bar.relativeVolume >= 1.5;
+    default:
+      return false;
+  }
 }
 
-export function replay(sessions, policy) {
-  validatePolicy(policy);
-  const fee = policy.fee / 10_000, tax = policy.tax / 10_000, slip = policy.slip / 10_000;
-  const trades = [];
-  let equity = 1, peak = 1, drawdown = 0, wins = 0;
-  for (const {date, bars} of sessions) {
-    let pending = false;
-    let position = null;
-    for (const [i, bar] of bars.entries()) {
-      const last = i === bars.length - 1;
-      if (pending) {
-        const price = bar.open * (1 + slip);
-        position = {time: bar.time, minute: bar.minute, price,
-          stop: price * (1 - policy.stop / 100), take: price * (1 + policy.take / 100)};
-        pending = false;
-      }
-      if (position) {
-        const fill = exitFill(bar, position, policy, last);
-        if (fill) {
-          const [exitPrice, reason] = fill;
-          const sell = exitPrice * (1 - slip);
-          const net = (sell * (1 - fee - tax) / (position.price * (1 + fee)) - 1) * 100;
-          trades.push({date, entry: position.time, buy: position.price, exit: bar.time, sell, net, reason});
-          equity *= 1 + net / 100;
-          peak = Math.max(peak, equity);
-          drawdown = Math.max(drawdown, 1 - equity / peak);
-          wins += Number(net > 0);
-          position = null;
-        }
-        continue;
-      }
-      pending = !last && bar.dip >= policy.dip && bar.rsi <= policy.rsi;
+function signalAt(sessions, sessionIndex, barIndex, policy) {
+  const bars = sessions[sessionIndex].bars;
+  const bar = bars[barIndex];
+  const previous = bars[barIndex - 1];
+  for (const strategy of STRATEGIES) {
+    if (policy.strategies.includes(strategy.id) && strategySignal(strategy.id, bar, previous, policy)) {
+      return strategy.id;
     }
   }
+  return null;
+}
+
+const money = value => Math.round(value * 100) / 100;
+
+export function replay(sessions, inputPolicy, initialCapital) {
+  const policy = validatePolicy(inputPolicy);
+  if (!Number.isSafeInteger(initialCapital) || initialCapital <= 0) {
+    throw new Error('초기 현금을 1원 이상의 정수로 입력하세요.');
+  }
+  if (!Array.isArray(sessions) || !sessions.length || sessions.some(session => !session.bars?.length)) {
+    throw new Error('시뮬레이션 거래일을 확인하세요.');
+  }
+  const feeRate = policy.fee / 10_000;
+  const taxRate = policy.tax / 10_000;
+  const slipRate = policy.slip / 10_000;
+  const trades = [];
+  const events = [];
+  const dailyEquity = [];
+  let cash = initialCapital;
+  let position = null;
+  let pendingEntry = null;
+  let pendingAdd = false;
+  let signals = 0;
+  let peak = initialCapital;
+  let maxDrawdown = 0;
+  let totalRealized = 0;
+  let nextCampaignId = 1;
+
+  const sharesHeld = () => position?.lots.reduce((sum, lot) => sum + lot.shares, 0) ?? 0;
+  const basisHeld = () => position?.lots.reduce((sum, lot) => sum + lot.shares * lot.basisPerShare, 0) ?? 0;
+  const markValue = price => sharesHeld() * price;
+  const recordEvent = ({date, bar, side, reason, strategy, shares, fillPrice, fee, tax = 0,
+    realizedPnl = 0, campaignId}) => {
+    const held = sharesHeld();
+    const value = held * bar.close;
+    events.push({
+      id: String(events.length + 1), campaignId, date, time: bar.time, side, reason, strategy: strategy ?? null,
+      price: money(fillPrice), shares, amount: money(fillPrice * shares), fee: money(fee), tax: money(tax),
+      cash: money(cash), sharesHeld: held, stockValue: money(value), equity: money(cash + value),
+      realizedPnl: money(realizedPnl), unrealizedPnl: money(value - basisHeld()),
+    });
+  };
+
+  const startCampaign = (date, bar, strategy) => {
+    const equity = cash + markValue(bar.close);
+    position = {
+      id: String(nextCampaignId++), entryDate: date, entryTime: bar.time, entrySession: null,
+      strategy, budget: equity * policy.maxExposurePct / 100,
+      trancheBudget: equity * policy.maxExposurePct / 100 / policy.buyTranches,
+      buyStages: 0, lots: [], buyValue: 0, buyCost: 0, buyShares: 0,
+      sellValue: 0, sellProceeds: 0, sellShares: 0, realizedPnl: 0, hasSold: false,
+      exitDate: null, exitTime: null, lastReason: null,
+    };
+  };
+
+  const buyTranche = (date, bar, sessionIndex, strategy, isAdd) => {
+    const fillPrice = bar.open * (1 + slipRate);
+    if (isAdd) {
+      const lastLot = position?.lots.at(-1);
+      if (!lastLot || fillPrice < lastLot.entryPrice * (1 + policy.addStepPct / 100)) return false;
+    }
+    if (!position) {
+      startCampaign(date, bar, strategy);
+      position.entrySession = sessionIndex;
+    }
+    if (position.buyStages >= policy.buyTranches) return false;
+    const maxSpend = Math.min(position.trancheBudget, cash);
+    const shares = Math.floor(maxSpend / (fillPrice * (1 + feeRate)));
+    if (shares < 1) {
+      if (!position.buyStages) position = null;
+      return false;
+    }
+    const gross = fillPrice * shares;
+    const fee = gross * feeRate;
+    cash -= gross + fee;
+    position.lots.push({
+      entryPrice: fillPrice, basisPerShare: fillPrice * (1 + feeRate), shares,
+      takeStage: 0, entryDate: date, entryTime: bar.time,
+    });
+    position.buyStages += 1;
+    position.buyValue += gross;
+    position.buyCost += gross + fee;
+    position.buyShares += shares;
+    recordEvent({date, bar, side: 'buy', reason: isAdd ? 'PYRAMID_ADD' : 'POLICY_SIGNAL',
+      strategy: isAdd ? position.strategy : strategy, shares, fillPrice, fee, campaignId: position.id});
+    return true;
+  };
+
+  const sellLot = (date, bar, lot, shares, referencePrice, reason) => {
+    const fillPrice = referencePrice * (1 - slipRate);
+    const gross = fillPrice * shares;
+    const fee = gross * feeRate;
+    const tax = gross * taxRate;
+    const proceeds = gross - fee - tax;
+    const basis = lot.basisPerShare * shares;
+    const realizedPnl = proceeds - basis;
+    cash += proceeds;
+    totalRealized += realizedPnl;
+    position.realizedPnl += realizedPnl;
+    position.sellValue += gross;
+    position.sellProceeds += proceeds;
+    position.sellShares += shares;
+    position.hasSold = true;
+    position.exitDate = date;
+    position.exitTime = bar.time;
+    position.lastReason = reason;
+    lot.shares -= shares;
+    recordEvent({date, bar, side: 'sell', reason, strategy: position.strategy,
+      shares, fillPrice, fee, tax, realizedPnl, campaignId: position.id});
+  };
+
+  const closeCampaign = () => {
+    if (!position || position.lots.length) return;
+    const net = position.buyCost ? position.realizedPnl / position.buyCost * 100 : 0;
+    trades.push({
+      id: position.id, date: position.entryDate, entry: position.entryTime,
+      buy: position.buyShares ? position.buyValue / position.buyShares : null,
+      exitDate: position.exitDate, exit: position.exitTime,
+      sell: position.sellShares ? position.sellValue / position.sellShares : null,
+      shares: position.buyShares, net, reason: position.lastReason,
+      strategy: position.strategy, buyStages: position.buyStages,
+    });
+    position = null;
+    pendingAdd = false;
+  };
+
+  const exitPosition = (date, bar, referencePrice, reason) => {
+    if (!position) return;
+    for (const lot of [...position.lots]) sellLot(date, bar, lot, lot.shares, referencePrice, reason);
+    position.lots = [];
+    closeCampaign();
+  };
+
+  const checkBarExits = (date, bar, sessionIndex, lastBar) => {
+    if (!position) return;
+    if (policy.maxHoldDays === 1 && bar.minute - position.entryMinute >= policy.hold) {
+      exitPosition(date, bar, bar.open, 'MINUTE_TIME_EXIT');
+      return;
+    }
+
+    for (const lot of [...position.lots]) {
+      if (!lot.shares) continue;
+      const stop = lot.entryPrice * (1 - policy.stop / 100);
+      if (bar.open <= stop) {
+        sellLot(date, bar, lot, lot.shares, bar.open, 'STOP_GAP');
+        continue;
+      }
+      if (bar.low <= stop) {
+        sellLot(date, bar, lot, lot.shares, stop,
+          bar.high >= lot.entryPrice * (1 + policy.take / 100 / policy.sellTranches)
+            ? 'STOP_FIRST_OR_COLLISION' : 'STOP');
+        continue;
+      }
+      while (lot.shares && lot.takeStage < policy.sellTranches) {
+        const target = lot.entryPrice * (1 + policy.take * (lot.takeStage + 1) / policy.sellTranches / 100);
+        if (bar.high < target) break;
+        const remainingStages = policy.sellTranches - lot.takeStage;
+        const shares = lot.takeStage === policy.sellTranches - 1
+          ? lot.shares : Math.ceil(lot.shares / remainingStages);
+        const gap = bar.open >= target;
+        sellLot(date, bar, lot, Math.min(shares, lot.shares), target, gap ? 'TAKE_GAP_CAPPED' : 'TAKE_STAGE');
+        lot.takeStage += 1;
+      }
+    }
+    position.lots = position.lots.filter(lot => lot.shares > 0);
+    closeCampaign();
+    if (!position || !lastBar) return;
+
+    const age = sessionIndex - position.entrySession;
+    if (policy.maxHoldDays === 1) {
+      exitPosition(date, bar, bar.close, 'SESSION_END_EXIT');
+    } else if (age >= policy.maxHoldDays - 1) {
+      exitPosition(date, bar, bar.close, 'TIME_EXIT');
+    }
+  };
+
+  for (const [sessionIndex, session] of sessions.entries()) {
+    const {date, bars} = session;
+    for (const [barIndex, bar] of bars.entries()) {
+      if (pendingEntry) {
+        const pending = pendingEntry;
+        pendingEntry = null;
+        buyTranche(date, bar, sessionIndex, pending.strategy, false);
+        if (position) position.entryMinute = bar.minute;
+      } else if (pendingAdd && position) {
+        pendingAdd = false;
+        buyTranche(date, bar, sessionIndex, position.strategy, true);
+      }
+
+      checkBarExits(date, bar, sessionIndex, barIndex === bars.length - 1);
+
+      // Apply opening, stop and target fills first, then measure the remaining position's
+      // high-to-low excursion. This avoids marking a closed lot after its fill.
+      const highEquity = cash + markValue(bar.high);
+      peak = Math.max(peak, highEquity);
+      const lowEquity = cash + markValue(bar.low);
+      maxDrawdown = Math.max(maxDrawdown, peak > 0 ? 1 - lowEquity / peak : 0);
+
+      if (position && !position.hasSold && position.buyStages < policy.buyTranches) {
+        const lastLot = position.lots.at(-1);
+        if (barIndex < bars.length - 1 && lastLot
+            && bar.close >= lastLot.entryPrice * (1 + policy.addStepPct / 100)) pendingAdd = true;
+      }
+      if (!position && !pendingEntry && barIndex < bars.length - 1) {
+        const strategy = signalAt(sessions, sessionIndex, barIndex, policy);
+        if (strategy) {
+          signals += 1;
+          pendingEntry = {strategy};
+        }
+      }
+
+      const equity = cash + markValue(bar.close);
+      peak = Math.max(peak, equity);
+      maxDrawdown = Math.max(maxDrawdown, peak > 0 ? 1 - equity / peak : 0);
+    }
+    const close = bars.at(-1).close;
+    const stock = markValue(close);
+    dailyEquity.push({date, cash: money(cash), shares: sharesHeld(), stockValue: money(stock), equity: money(cash + stock)});
+  }
+
+  const finalPrice = sessions.at(-1).bars.at(-1).close;
+  const stockValue = markValue(finalPrice);
+  const endingEquity = cash + stockValue;
+  const unrealizedPnl = stockValue - basisHeld();
+  const winning = trades.filter(trade => trade.net > 0).map(trade => trade.net);
+  const losing = trades.filter(trade => trade.net <= 0).map(trade => trade.net);
+  const averageWin = winning.length ? winning.reduce((sum, value) => sum + value, 0) / winning.length : null;
+  const averageLoss = losing.length ? losing.reduce((sum, value) => sum + value, 0) / losing.length : null;
+  const payoffRatio = averageWin !== null && averageLoss !== null && averageLoss !== 0
+    ? averageWin / Math.abs(averageLoss) : null;
+  const openPosition = position ? {
+    id: position.id, entryDate: position.entryDate, entryTime: position.entryTime,
+    strategy: position.strategy, shares: sharesHeld(), averageBuy: position.buyShares ? position.buyValue / position.buyShares : null,
+    stockValue, unrealizedPnl,
+  } : null;
+
   return {
-    trades, sessions: new Set(trades.map(trade => trade.date)).size,
-    net: (equity - 1) * 100, drawdown: drawdown * 100,
-    win: trades.length ? wins / trades.length * 100 : null,
+    trades, events, signals,
+    dailyEquity,
+    sessions: new Set(events.map(event => event.date)).size,
+    net: (endingEquity / initialCapital - 1) * 100,
+    drawdown: maxDrawdown * 100,
+    win: trades.length ? winning.length / trades.length * 100 : null,
+    averageWin, averageLoss, payoffRatio,
+    initialCapital, cash, shares: sharesHeld(), stockValue, endingEquity,
+    realizedPnl: totalRealized, unrealizedPnl, openPosition,
   };
 }

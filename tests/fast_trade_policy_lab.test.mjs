@@ -21,18 +21,86 @@ test('split sessions, fill on next open, and prioritize minute hold at open', ()
   const data = prepareReplay(file());
   assert.equal(data.search[0].date, '2026-11-05');
   assert.equal(data.validation[0].date, '2026-11-06');
-  const [trade] = replay(data.search, policy).trades;
+  const [trade] = replay(data.search, policy, 1_000_000).trades;
   assert.deepEqual([trade.entry, trade.buy, trade.exit, trade.sell, trade.reason],
     ['091500', 97, '092000', 103, 'MINUTE_TIME_EXIT']);
-  assert.equal(replay(data.validation, {...policy, dip: 30}).trades.length, 0);
+  assert.equal(replay(data.validation, {...policy, dip: 30}, 1_000_000).trades.length, 0);
 });
 
-test('count net after costs and settle open trades before switching sessions', () => {
+test('count costs in the cash ledger and settle the day trade at the session close', () => {
   const data = prepareReplay(file());
-  const withCosts = replay(data.search, {...BASELINE, hold: 390, take: 20, stop: 20});
+  const withCosts = replay(data.search, {...BASELINE, hold: 390, take: 20, stop: 20}, 1_000_000);
   const [trade] = withCosts.trades;
   assert.equal(trade.reason, 'SESSION_END_EXIT');
-  assert.ok(Math.abs(trade.net - ((98 * 0.999 * 0.997) / (97 * 1.001 * 1.001) - 1) * 100) < 1e-10);
+  assert.equal(withCosts.shares, 0);
+  assert.equal(withCosts.stockValue, 0);
+  assert.equal(withCosts.endingEquity, withCosts.cash);
+  assert.ok(Math.abs(withCosts.cash - (1_000_000 + withCosts.realizedPnl)) < 0.01);
+  assert.ok(withCosts.events.every(event => Math.abs(event.equity - event.cash - event.stockValue) < 0.02));
+});
+
+test('hold across sessions and exit at the selected maximum trading-day age', () => {
+  const data = prepareReplay(file());
+  const result = replay([...data.search, ...data.validation], {
+    ...policy, maxHoldDays: 2, hold: 5, stop: 20, take: 20,
+  }, 10_000);
+  assert.equal(result.trades.length, 1);
+  assert.deepEqual([result.trades[0].date, result.trades[0].exitDate, result.trades[0].reason],
+    ['2026-11-05', '2026-11-06', 'TIME_EXIT']);
+  assert.equal(result.events[0].side, 'buy');
+  assert.equal(result.events[0].sharesHeld, 103);
+  assert.equal(result.events.at(-1).sharesHeld, 0);
+  assert.equal(result.shares, 0);
+});
+
+test('pyramid only after favorable movement and record staged sells with balances', () => {
+  const data = prepareReplay(file());
+  const result = replay([...data.search, ...data.validation], {
+    ...BASELINE, hold: 390, maxHoldDays: 2, stop: 20, take: 10,
+    buyTranches: 2, addStepPct: 1, sellTranches: 2, fee: 0, tax: 0, slip: 0,
+  }, 10_000);
+  const buys = result.events.filter(event => event.side === 'buy');
+  const sells = result.events.filter(event => event.side === 'sell');
+  assert.equal(buys.length, 2);
+  assert.equal(buys[0].reason, 'POLICY_SIGNAL');
+  assert.equal(buys[1].reason, 'PYRAMID_ADD');
+  assert.ok(sells.some(event => ['TAKE_STAGE', 'TAKE_GAP_CAPPED'].includes(event.reason) && event.sharesHeld > 0));
+  assert.equal(result.events.at(-1).sharesHeld, 0);
+  assert.equal(result.endingEquity, result.cash);
+});
+
+test('skip a pyramid add when the next open gives back the required advance', () => {
+  const gapBars = dayBars.map(bar => [...bar]);
+  gapBars[17] = ['091700', 95, 99, 95, 99, 10];
+  const data = prepareReplay(file(gapBars));
+  const result = replay(data.search, {
+    ...BASELINE, hold: 390, maxHoldDays: 2, stop: 20, take: 20,
+    buyTranches: 2, addStepPct: 1, fee: 0, tax: 0, slip: 0,
+  }, 10_000);
+  const buys = result.events.filter(event => event.side === 'buy');
+  assert.equal(buys.length, 2);
+  assert.equal(buys[1].time, '091800');
+});
+
+test('turning every entry strategy off keeps the account in cash', () => {
+  const data = prepareReplay(file());
+  const result = replay(data.search, {...policy, strategies: []}, 1_000_000);
+  assert.equal(result.trades.length, 0);
+  assert.equal(result.events.length, 0);
+  assert.equal(result.signals, 0);
+  assert.equal(result.cash, 1_000_000);
+  assert.equal(result.shares, 0);
+});
+
+test('intrabar drawdown stops at the stop-gap fill before later prices in the bar', () => {
+  const gapBars = dayBars.map(bar => [...bar]);
+  gapBars[17] = ['091700', 75, 150, 50, 70, 10];
+  const data = prepareReplay(file(gapBars));
+  const result = replay(data.search, {
+    ...BASELINE, hold: 390, stop: 20, take: 20, fee: 0, tax: 0, slip: 0,
+  }, 10_000);
+  assert.equal(result.trades[0].reason, 'STOP_GAP');
+  assert.ok(result.drawdown > 20 && result.drawdown < 30);
 });
 
 test('reject malformed, unordered or unsplit inputs', () => {
@@ -82,8 +150,8 @@ test('ingest once, require team login, and replay the stored dataset', async t =
   assert.equal(response.headers.get('X-Dataset-Id'), stored.id);
   const data = await response.json();
   assert.deepEqual(data, source);
-  assert.deepEqual(replay(prepareReplay(data).search, policy), replay(prepareReplay(file()).search, policy));
-  assert.deepEqual(replay(prepareReplay(data).validation, policy), replay(prepareReplay(file()).validation, policy));
+  assert.deepEqual(replay(prepareReplay(data).search, policy, 1_000_000), replay(prepareReplay(file()).search, policy, 1_000_000));
+  assert.deepEqual(replay(prepareReplay(data).validation, policy, 1_000_000), replay(prepareReplay(file()).validation, policy, 1_000_000));
 });
 
 test('save the selected date range and immutable policy, then reload account-private history', async t => {
@@ -115,7 +183,7 @@ test('save the selected date range and immutable policy, then reload account-pri
       && (!url.searchParams.has('id') || url.searchParams.get('id') === 'eq.' + row.id));
     return Response.json(rows);
   });
-  const input = {id, ticker: source.ticker, datasetId, policy, scope: 'all', start: '2026-11-05', end: '2026-11-05'};
+  const input = {id, ticker: source.ticker, datasetId, policy, scope: 'all', start: '2026-11-05', end: '2026-11-05', initialCapital: 1_000_000};
   const post = values => new Request(endpoint, {method: 'POST', body: JSON.stringify({...input, ...values})});
   assert.equal((await simulationRuns(post(), {})).status, 401);
   assert.equal(fetch.mock.callCount(), 0);
@@ -135,7 +203,8 @@ test('save the selected date range and immutable policy, then reload account-pri
   const {result, summary} = await detail.json();
   assert.equal(summary.end, input.end);
   assert.deepEqual(result.policy, policy);
-  assert.deepEqual(result.trades, replay(prepareReplay(source).search, policy).trades);
+  assert.deepEqual(result.trades, replay(prepareReplay(source).search, policy, 1_000_000).trades);
+  assert.deepEqual(result.events, replay(prepareReplay(source).search, policy, 1_000_000).events);
   assert.deepEqual(result.series.map(([date]) => date), [input.start]);
-  assert.deepEqual(result.series[0][1][15], ['091500', 97]);
+  assert.deepEqual(result.series[0][1][15].slice(0, 2), ['091500', 97]);
 });
