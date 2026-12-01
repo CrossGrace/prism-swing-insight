@@ -20,7 +20,7 @@ a{color:inherit;text-underline-offset:3px}
 <a href="/">PRISM Swing 대시보드</a>
 <h1>OCI홀딩스 1분봉 매매 포인트</h1>
 <p>2026.09.11~11.27 · 3분 하락 0.20% · RSI 상한 50 · 최대 보유 5분</p>
-<p>날짜를 선택한 뒤 화살표나 표를 누르면 모의 체결 내역을 볼 수 있습니다.</p>
+<p>▲ 매수에서 ▼ 매도까지 한 거래의 모의 체결가를 연결합니다. 화살표나 표를 누르면 수익률과 비용을 볼 수 있습니다.</p>
 </header>
 <section id="oci-trade-chart">
 <style>
@@ -57,8 +57,11 @@ a{color:inherit;text-underline-offset:3px}
 <div class="controls"><button type="button" data-prev>이전</button><label>거래일 <select aria-label="거래일"></select></label><button type="button" data-next>다음</button></div>
 <h3 data-count></h3>
 <svg data-detail role="group" aria-label="거래일 장중 매수와 매도 포인트"></svg>
-<p data-readout aria-live="polite"></p>
-<div class="table-wrap"><table aria-label="선택한 거래일의 모의 매매 내역"><thead><tr><th scope="col">매수 시각</th><th scope="col">매수가 (원)</th><th scope="col">매도 시각</th><th scope="col">매도가 (원)</th><th scope="col">비용 후 손익</th></tr></thead><tbody></tbody></table></div>
+<div aria-live="polite">
+  <p data-readout></p>
+  <p data-return-breakdown></p>
+</div>
+<div class="table-wrap"><table aria-label="선택한 거래일의 모의 매매 내역"><thead><tr><th scope="col">매수 시각</th><th scope="col">매수가 (원)</th><th scope="col">매도 시각</th><th scope="col">매도가 (원)</th><th scope="col">체결가 수익률</th><th scope="col">비용 후 수익률</th></tr></thead><tbody></tbody></table></div>
 <script type="application/json">__PRISM_FAST_TRADES_DATA__</script>
 <script>
 (() => {
@@ -69,6 +72,7 @@ a{color:inherit;text-underline-offset:3px}
   const overview = find('[data-overview]');
   const detail = find('[data-detail]');
   const tradeReadout = find('[data-readout]');
+  const returnBreakdown = find('[data-return-breakdown]');
   const table = find('tbody');
   const previous = find('[data-prev]');
   const next = find('[data-next]');
@@ -81,6 +85,7 @@ a{color:inherit;text-underline-offset:3px}
   const minute = (stamp) => +stamp.slice(0, 2) * 60 + +stamp.slice(2);
   const clock = (value) => String(Math.floor(value / 60)).padStart(2, '0') + ':' + String(value % 60).padStart(2, '0');
   const pct = (value) => (value > 0 ? '+' : '') + value.toFixed(2) + '%';
+  const fillReturn = ([, buyPrice, , sellPrice]) => (sellPrice / buyPrice - 1) * 100;
   let dayIndex = days.length - 1;
   let tradeIndex = 0;
   days.forEach(([day, rows], index) => {
@@ -179,11 +184,16 @@ a{color:inherit;text-underline-offset:3px}
     const [,rows] = days[dayIndex];
     table.innerHTML = rows.map((row,i) => '<tr data-row="'+i+'"'+(i===tradeIndex?' class="active-row"':'')+'>'+
       '<td><button type="button" aria-pressed="'+(i===tradeIndex)+'">'+hhmm(row[0])+'</button></td><td>'+krw.format(row[1])+
-      '</td><td>'+hhmm(row[2])+'</td><td>'+krw.format(row[3])+'</td><td>'+pct(row[4])+'</td></tr>').join('');
+      '</td><td>'+hhmm(row[2])+'</td><td>'+krw.format(row[3])+'</td><td>'+pct(fillReturn(row))+'</td><td>'+pct(row[4])+'</td></tr>').join('');
     table.querySelectorAll('[data-row]').forEach(button => button.addEventListener('click',()=>setTrade(+button.dataset.row)));
     const row=rows[tradeIndex];
-    tradeReadout.textContent='거래 '+(tradeIndex+1)+' · 매수 '+hhmm(row[0])+' '+krw.format(row[1])+'원 → 매도 '+
-      hhmm(row[2])+' '+krw.format(row[3])+'원 · 비용 후 '+pct(row[4])+' · '+(reasons[row[5]] || row[5]);
+    const [buyTime, buyPrice, sellTime, sellPrice, netReturn, exitReason] = row;
+    const grossReturn = fillReturn(row);
+    const costEffect = (netReturn - grossReturn).toFixed(2);
+    tradeReadout.textContent = '거래 '+(tradeIndex+1)+' · ▲ 매수 '+hhmm(buyTime)+' '+krw.format(buyPrice)+
+      '원 → ▼ 매도 '+hhmm(sellTime)+' '+krw.format(sellPrice)+'원 · '+(reasons[exitReason] || exitReason);
+    returnBreakdown.textContent = '체결가 수익률 '+pct(grossReturn)+' · 수수료·세금 영향 '+costEffect+
+      '%p · 비용 후 수익률 '+pct(netReturn);
   }
   function setTrade(index) {
     tradeIndex=index;
