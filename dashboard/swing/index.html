@@ -54,6 +54,21 @@
           <button id="retry-history" type="button" hidden>다시 불러오기</button>
         </aside>
         <div class="result-column">
+          <section class="panel research-results" aria-labelledby="study-title">
+            <h2 id="study-title">OCI홀딩스 스윙 정책 · 3회 실험</h2>
+            <p id="study-status" role="status">연구 결과 JSON을 선택하면 회차별 수익과 후반 검증 결과를 확인할 수 있습니다.</p>
+            <label>연구 결과 열기 <input type="file" id="study-file" accept=".json,application/json"></label>
+            <div id="study-content" hidden>
+              <div class="table-wrap research-table">
+                <table aria-label="회차별 선정 정책과 같은 기간 비교 결과">
+                  <thead><tr><th scope="col">구간</th><th scope="col">정책</th><th scope="col">청산 비용 반영 수익률</th><th scope="col">최대 낙폭</th><th scope="col">완료 거래</th></tr></thead>
+                  <tbody id="study-rows"></tbody>
+                </table>
+              </div>
+              <p id="study-verdict"></p>
+              <button type="button" id="load-study-policy">선정 후보를 정책 편집기로 복사</button>
+            </div>
+          </section>
           <section class="panel research-results" aria-labelledby="research-results-title">
             <div class="section-heading">
               <h2 id="research-results-title">앞서 실행한 전략 탐색 결과</h2>

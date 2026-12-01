@@ -19,6 +19,9 @@ export const STRATEGIES = [
   {id: 'openingRangeBreakout', name: '30분 시초 범위 돌파', detail: '첫 30분 고점을 넘고 20분 EMA 위에서 마감합니다.'},
   {id: 'priorFiveDayBreakout', name: '직전 5일 고가 돌파', detail: '완료된 이전 5거래일의 최고가를 처음 돌파합니다.'},
   {id: 'trendPullbackReclaim', name: '상승 추세 눌림 회복', detail: '이전 일봉 추세가 상승이고, 장중 20분 EMA를 다시 회복합니다.'},
+  {id: 'connorsRsi2', name: '코너스 RSI(2) 눌림', detail: '15분봉 종가가 200봉 평균 위이고 RSI(2)가 10 미만일 때 진입, 5봉 평균 위에서 청산합니다.'},
+  {id: 'donchianBreakout', name: '돈치안 채널 돌파', detail: '완성된 15분봉 종가가 직전 20봉 고점을 넘으면 진입, 직전 10봉 저점을 밑돌면 청산합니다.'},
+  {id: 'crabelNr7', name: '크레이블 NR7 돌파', detail: '전일 연속매매장 가격 범위가 직전 7일 중 최소일 때 전일 고가 돌파로 진입하고 전일 저가 이탈로 청산합니다.'},
   {id: 'volumeBreakout', name: '거래량 동반 시초 범위 돌파', detail: '시초 범위 돌파에 같은 분 시각대 평균 대비 거래량 1.5배를 요구합니다.'},
 ];
 
@@ -124,6 +127,54 @@ function prepareSession(date, bars, context, volumeHistory) {
   return result;
 }
 
+// Keep indicator history across sessions and split boundaries. Only a complete
+// clock-aligned 15-minute group can emit a signal on its final minute.
+function annotateSwingBars(bars, history) {
+  let group = [];
+  for (const bar of bars) {
+    if (bar.minute % 15 === 0 || group.at(-1)?.minute !== bar.minute - 1) group = [];
+    group.push(bar);
+    if (bar.minute % 15 !== 14 || group.length !== 15) continue;
+    const high = Math.max(...group.map(item => item.high));
+    const low = Math.min(...group.map(item => item.low));
+    const prior = history.candles;
+    if (prior.length >= 20) {
+      bar.channelEntry = bar.close > Math.max(...prior.slice(-20).map(item => item.high));
+      bar.channelExit = bar.close < Math.min(...prior.slice(-10).map(item => item.low));
+    }
+    if (prior.length) {
+      const change = bar.close - prior.at(-1).close;
+      const gain = Math.max(change, 0);
+      const loss = Math.max(-change, 0);
+      if (prior.length === 1) {
+        history.gain = gain;
+        history.loss = loss;
+      } else {
+        history.gain = (history.gain + gain) / 2;
+        history.loss = (history.loss + loss) / 2;
+      }
+    }
+    prior.push({high, low, close: bar.close});
+    if (prior.length > 200) prior.shift();
+    if (prior.length === 200) {
+      const sma200 = prior.reduce((sum, item) => sum + item.close, 0) / 200;
+      const rsi2 = history.loss ? 100 - 100 / (1 + history.gain / history.loss) : history.gain ? 100 : 50;
+      bar.connorsEntry = bar.close > sma200 && rsi2 < 10;
+      bar.connorsExit = bar.close > prior.slice(-5).reduce((sum, item) => sum + item.close, 0) / 5;
+    }
+  }
+}
+
+function coversContinuousSession(rawBars) {
+  // Support the ordinary session and the delayed opening on the exam day.
+  return ['09', '10'].some(hour => {
+    const first = rawBars[0][0];
+    const last = String(Number(hour) + 6) + '1900';
+    return (first === hour + '0000' || first === hour + '0100')
+      && rawBars.some(row => row[0] === last);
+  });
+}
+
 export function prepareReplay(source) {
   if (source?.version !== 1 || !TICKERS.has(source.ticker) || !validDate(source.validationStart)
       || !Array.isArray(source.sessions) || source.sessions.length < 2 || source.sessions.length > 150) {
@@ -132,6 +183,7 @@ export function prepareReplay(source) {
   let previous = '';
   let barCount = 0;
   const daily = [];
+  const swingHistory = {candles: [], gain: 0, loss: 0};
   const volumeHistory = new Map();
   const sessions = source.sessions.map((session) => {
     if (!Array.isArray(session) || session.length !== 2) throw new Error('거래일 형식이 다릅니다.');
@@ -143,20 +195,29 @@ export function prepareReplay(source) {
     const sma5 = priorFive.length === 5 ? priorFive.reduce((sum, item) => sum + item.close, 0) / 5 : null;
     const sma20 = recentCloses.length === 20 ? recentCloses.reduce((sum, value) => sum + value, 0) / 20 : null;
     const previousClose = daily.at(-1)?.close ?? null;
+    const priorSeven = daily.slice(-7);
+    const priorDay = daily.at(-1);
+    const priorNr7 = priorSeven.length === 7 && priorSeven.every(day => day.complete)
+      && priorSeven.every(day => day.high - day.low >= priorDay.high - priorDay.low);
     const context = {
       prevSessionHigh: daily.at(-1)?.high ?? null,
       priorFiveSessionHigh: priorFive.length === 5 ? Math.max(...priorFive.map(item => item.high)) : null,
       dailyTrend: sma5 !== null && sma20 !== null && previousClose > sma20 && sma5 > sma20,
     };
     const bars = prepareSession(date, rawBars, context, volumeHistory);
+    annotateSwingBars(bars, swingHistory);
     for (const bar of bars) {
+      if (priorNr7) {
+        bar.nr7High = priorDay.high;
+        bar.nr7Low = priorDay.low;
+      }
       const values = volumeHistory.get(bar.time) ?? [];
       values.push(bar.volume);
       if (values.length > 20) values.shift();
       volumeHistory.set(bar.time, values);
     }
     const day = {
-      date, bars,
+      date, bars, complete: coversContinuousSession(rawBars),
       high: Math.max(...bars.map(bar => bar.high)),
       low: Math.min(...bars.map(bar => bar.low)),
       close: bars.at(-1).close,
@@ -183,6 +244,12 @@ function strategySignal(id, bar, previous, policy) {
     case 'trendPullbackReclaim':
       return bar.dailyTrend && bar.ema20 !== null && bar.close > bar.ema20
         && previous?.close <= previous?.ema20;
+    case 'connorsRsi2':
+      return bar.connorsEntry;
+    case 'donchianBreakout':
+      return bar.channelEntry;
+    case 'crabelNr7':
+      return bar.close > bar.nr7High && (previous?.close ?? bar.nr7High) <= bar.nr7High;
     case 'volumeBreakout':
       return bar.openingRangeHigh !== null && bar.close > bar.openingRangeHigh
         && (previous?.close ?? bar.open) <= bar.openingRangeHigh && bar.ema20 !== null
@@ -224,6 +291,7 @@ export function replay(sessions, inputPolicy, initialCapital) {
   let position = null;
   let pendingEntry = null;
   let pendingAdd = false;
+  let pendingExit = null;
   let signals = 0;
   let peak = initialCapital;
   let maxDrawdown = 0;
@@ -326,6 +394,7 @@ export function replay(sessions, inputPolicy, initialCapital) {
     });
     position = null;
     pendingAdd = false;
+    pendingExit = null;
   };
 
   const exitPosition = (date, bar, referencePrice, reason) => {
@@ -381,11 +450,16 @@ export function replay(sessions, inputPolicy, initialCapital) {
   for (const [sessionIndex, session] of sessions.entries()) {
     const {date, bars} = session;
     for (const [barIndex, bar] of bars.entries()) {
-      if (pendingEntry) {
+      if (pendingExit && position) {
+        exitPosition(date, bar, bar.open, pendingExit);
+      } else if (pendingEntry) {
         const pending = pendingEntry;
         pendingEntry = null;
         buyTranche(date, bar, sessionIndex, pending.strategy, false);
-        if (position) position.entryMinute = bar.minute;
+        if (position) {
+          position.entryMinute = bar.minute;
+          position.nr7Low = pending.nr7Low;
+        }
       } else if (pendingAdd && position) {
         pendingAdd = false;
         buyTranche(date, bar, sessionIndex, position.strategy, true);
@@ -400,7 +474,10 @@ export function replay(sessions, inputPolicy, initialCapital) {
       const lowEquity = cash + markValue(bar.low);
       maxDrawdown = Math.max(maxDrawdown, peak > 0 ? 1 - lowEquity / peak : 0);
 
-      if (position && !position.hasSold && position.buyStages < policy.buyTranches) {
+      if (position?.strategy === 'connorsRsi2' && bar.connorsExit) pendingExit = 'CONNORS_SMA5_EXIT';
+      if (position?.strategy === 'donchianBreakout' && bar.channelExit) pendingExit = 'DONCHIAN_LOW_EXIT';
+      if (position?.strategy === 'crabelNr7' && bar.close < position.nr7Low) pendingExit = 'NR7_LOW_EXIT';
+      if (!pendingExit && position && !position.hasSold && position.buyStages < policy.buyTranches) {
         const lastLot = position.lots.at(-1);
         if (barIndex < bars.length - 1 && lastLot
             && bar.close >= lastLot.entryPrice * (1 + policy.addStepPct / 100)) pendingAdd = true;
@@ -409,7 +486,7 @@ export function replay(sessions, inputPolicy, initialCapital) {
         const strategy = signalAt(sessions, sessionIndex, barIndex, policy);
         if (strategy) {
           signals += 1;
-          pendingEntry = {strategy};
+          pendingEntry = {strategy, nr7Low: bar.nr7Low};
         }
       }
 
