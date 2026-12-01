@@ -1,0 +1,73 @@
+name: Ingest KIS minute bars into Supabase
+
+on:
+  workflow_dispatch:
+    inputs:
+      ticker:
+        description: Ticker
+        required: true
+        type: choice
+        options: ["010060", "010120"]
+        default: "010060"
+      start:
+        description: First date (YYYY-MM-DD)
+        required: true
+        type: string
+        default: "2026-09-11"
+      validation_start:
+        description: First date of the validation period (YYYY-MM-DD)
+        required: true
+        type: string
+        default: "2026-11-06"
+      end:
+        description: Last date (YYYY-MM-DD, before today KST)
+        required: true
+        type: string
+        default: "2026-11-27"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kis-minute-execution-simulation
+  cancel-in-progress: false
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check Supabase configuration
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_SECRET_KEY" ]; then
+            echo "::error::Set SUPABASE_URL and SUPABASE_SECRET_KEY before ingesting."
+            exit 1
+          fi
+      - name: Install the KRX calendar
+        run: python -m pip install pandas-market-calendars==5.3.1.2
+      - name: Collect complete KRX sessions
+        env:
+          KIS_APP_KEY: ${{ secrets.KIS_APP_KEY }}
+          KIS_APP_SECRET: ${{ secrets.KIS_APP_SECRET }}
+          TICKER: ${{ inputs.ticker }}
+          START: ${{ inputs.start }}
+          SPLIT: ${{ inputs.validation_start }}
+          END: ${{ inputs.end }}
+        run: |
+          python -m swing_insight.export_oci_minutes --ticker "$TICKER" --start "$START" \
+            --validation-start "$SPLIT" --end "$END" --out "$RUNNER_TEMP/prism-minute-dataset.json"
+      - name: Store the validated dataset
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+        run: node tools/upload_minute_dataset.mjs "$RUNNER_TEMP/prism-minute-dataset.json"

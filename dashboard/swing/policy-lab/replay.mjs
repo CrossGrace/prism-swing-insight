@@ -14,6 +14,9 @@ export const BASELINE = {
   take: 5, fee: 10, tax: 20, slip: 10,
 };
 
+export const TICKERS = new Map([['010060', 'OCI홀딩스'], ['010120', 'LS ELECTRIC']]);
+export const MAX_DATASET_BYTES = 4_000_000;
+
 export function validatePolicy(policy) {
   if (typeof policy.name !== 'string' || !policy.name.trim() || policy.name.length > 56) {
     throw new Error('정책 이름을 1~56자로 입력하세요.');
@@ -70,9 +73,9 @@ function prepareSession(date, bars) {
 }
 
 export function prepareReplay(source) {
-  if (source?.version !== 1 || source.ticker !== '010060' || !validDate(source.validationStart)
+  if (source?.version !== 1 || !TICKERS.has(source.ticker) || !validDate(source.validationStart)
       || !Array.isArray(source.sessions) || source.sessions.length < 2 || source.sessions.length > 150) {
-    throw new Error('OCI홀딩스 1분봉 재생용 JSON 파일을 선택하세요.');
+    throw new Error('OCI홀딩스 또는 LS ELECTRIC의 1분봉 재생용 JSON 파일을 선택하세요.');
   }
   let previous = '';
   let barCount = 0;

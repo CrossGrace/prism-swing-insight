@@ -1,20 +1,23 @@
-import {BASELINE, FIELDS, prepareReplay, replay, validatePolicy} from './replay.mjs';
+import {BASELINE, FIELDS, MAX_DATASET_BYTES, TICKERS, prepareReplay, replay, validatePolicy} from './replay.mjs';
 
 const key = 'prism-oci-policies-v1';
 const dataKey = 'prism-oci-minute-bars-v1';
-const maxBytes = 2_000_000;
 const find = (selector) => document.querySelector(selector);
 const form = find('#policy-form');
 const select = find('#policy-select');
 const searchButton = find('#run-search');
 const validationButton = find('#run-validation');
 const coverage = find('#coverage');
+const ticker = find('#dataset-ticker');
+const remoteButton = find('#load-supabase');
+const fileInput = find('#replay-file');
 const saveStatus = find('#save-status');
 const status = find('#run-status');
 const results = find('#results');
 const detail = find('#trade-detail');
 const price = new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 2});
 let data;
+let dataSummary;
 
 for (const [field, label, min, max, step] of FIELDS) {
   const wrapper = document.createElement('label');
@@ -113,35 +116,57 @@ find('#add-policy').addEventListener('click', () => {
 });
 
 const period = sessions => sessions[0].date + ' ~ ' + sessions.at(-1).date;
-function loadData(raw, persist) {
-  if (raw.length > maxBytes) throw new Error('최대 2 MB의 OCI 분봉 파일을 사용할 수 있습니다.');
-  data = prepareReplay(JSON.parse(raw));
+function loadData(raw, label) {
+  if (raw.length > MAX_DATASET_BYTES) throw new Error('최대 4 MB의 분봉 데이터를 사용할 수 있습니다.');
+  const source = JSON.parse(raw);
+  data = prepareReplay(source);
+  ticker.value = source.ticker;
   clearResults();
   searchButton.disabled = false;
   validationButton.disabled = false;
-  const summary = data.barCount.toLocaleString('ko-KR')+'봉 · 탐색 '+period(data.search)+' · 후반 '+period(data.validation);
-  if (persist) {
+  dataSummary = TICKERS.get(source.ticker) + ' · ' + label + ' · '
+    + data.barCount.toLocaleString('ko-KR') + '봉 · 탐색 ' + period(data.search) + ' · 후반 ' + period(data.validation);
+  coverage.textContent = dataSummary;
+}
+
+async function loadDataset(read) {
+  for (const input of [ticker, remoteButton, fileInput]) input.disabled = true;
+  coverage.textContent = '분봉을 불러오는 중입니다.';
+  try {
+    await read();
+  } catch (error) {
+    const message = error instanceof SyntaxError ? '분봉 데이터 형식을 확인하세요.' : error.message;
+    coverage.textContent = dataSummary ? dataSummary + ' · 불러오기 실패. ' + message : message;
+  } finally {
+    for (const input of [ticker, remoteButton, fileInput]) input.disabled = false;
+  }
+}
+
+remoteButton.addEventListener('click', () => loadDataset(async () => {
+  const response = await fetch('/.netlify/functions/minute-dataset?' + new URLSearchParams({ticker: ticker.value}),
+    {cache: 'no-store', signal: AbortSignal.timeout(15000)});
+  if (!response.ok) {
+    const problem = await response.json().catch(() => null);
+    throw new Error(problem?.message ?? 'Supabase 분봉을 불러오지 못했습니다.');
+  }
+  const id = response.headers.get('X-Dataset-Id');
+  loadData(await response.text(), id ? 'Supabase ' + id.slice(0, 12) : 'Supabase');
+}));
+
+fileInput.addEventListener('change', () => {
+  const file = fileInput.files[0];
+  if (!file) return;
+  fileInput.value = '';
+  void loadDataset(async () => {
+    if (file.size > MAX_DATASET_BYTES) throw new Error('최대 4 MB의 분봉 파일을 사용할 수 있습니다.');
+    const raw = await file.text();
+    loadData(raw, '로컬 파일');
     try {
       localStorage.setItem(dataKey, raw);
     } catch {
-      coverage.textContent = summary + ' · 현재 탭에서 사용 중';
-      return;
+      coverage.textContent = dataSummary + ' · 현재 탭에서 사용 중';
     }
-  }
-  coverage.textContent = summary;
-}
-
-find('#replay-file').addEventListener('change', async event => {
-  const file = event.target.files[0];
-  if (!file) return;
-  try {
-    if (file.size > maxBytes) throw new Error('최대 2 MB의 OCI 분봉 파일을 사용할 수 있습니다.');
-    loadData(await file.text(), true);
-  } catch (error) {
-    coverage.textContent = (data ? '기존 데이터 유지 · ' : '') + error.message;
-  } finally {
-    event.target.value = '';
-  }
+  });
 });
 
 const percentage = number => number === null ? '—' : number.toFixed(2) + '%';
@@ -183,7 +208,7 @@ validationButton.addEventListener('click', () => execute(true));
 showPolicies(policies[0].id);
 try {
   const cached = localStorage.getItem(dataKey);
-  if (cached) loadData(cached, false);
+  if (cached) loadData(cached, '로컬 파일');
 } catch {
   coverage.textContent = '1분봉 데이터 파일을 다시 선택하세요.';
 }
