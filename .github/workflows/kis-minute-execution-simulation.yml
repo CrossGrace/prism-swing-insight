@@ -29,20 +29,23 @@ on:
         options:
           - baseline
           - sweep
+          - fast
         default: baseline
       dip_grid:
-        description: Sweep only - comma-separated three-minute dip percentages
+        description: Sweep/fast - comma-separated three-minute dip percentages (optional)
         type: string
-        default: "0.5,1,1.5,2"
       rsi_grid:
-        description: Sweep only - comma-separated RSI ceilings
+        description: Sweep/fast - comma-separated RSI ceilings (optional)
         type: string
-        default: "45,50"
+      hold_grid:
+        description: Fast only - comma-separated hold limits in minutes
+        type: string
+        default: "5,15,30"
       validation_start:
-        description: Sweep only - first validation date (optional YYYY-MM-DD)
+        description: Sweep/fast - first validation date (optional YYYY-MM-DD)
         type: string
       min_trades:
-        description: Sweep only - minimum completed search trades
+        description: Sweep/fast - minimum completed search trades
         type: number
         default: 5
 
@@ -81,14 +84,24 @@ jobs:
           MODE: ${{ inputs.mode }}
           DIP_GRID: ${{ inputs.dip_grid }}
           RSI_GRID: ${{ inputs.rsi_grid }}
+          HOLD_GRID: ${{ inputs.hold_grid }}
           VALIDATION_START: ${{ inputs.validation_start }}
           MIN_TRADES: ${{ inputs.min_trades }}
         run: |
           command=simulate-minutes
           options=()
-          if [[ "$MODE" == sweep ]]; then
+          if [[ "$MODE" == sweep || "$MODE" == fast ]]; then
             command=sweep-minutes
-            options+=(--dip-grid "$DIP_GRID" --rsi-grid "$RSI_GRID" --min-trades "$MIN_TRADES")
+            options+=(--min-trades "$MIN_TRADES")
+            if [[ -n "$DIP_GRID" ]]; then
+              options+=(--dip-grid "$DIP_GRID")
+            fi
+            if [[ -n "$RSI_GRID" ]]; then
+              options+=(--rsi-grid "$RSI_GRID")
+            fi
+            if [[ "$MODE" == fast ]]; then
+              options+=(--hold-grid "$HOLD_GRID")
+            fi
             if [[ -n "$VALIDATION_START" ]]; then
               options+=(--validation-start "$VALIDATION_START")
             fi

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, replace
 from itertools import product
+from statistics import median
 from typing import Sequence
 
 from swing_insight.minute_simulator import MinuteBar, replay_minutes
@@ -29,8 +30,10 @@ def entry_candidates(
     ]))
 
 
-def _metrics(sessions: Sequence[Sequence[MinuteBar]], policy: ReplayPolicy) -> dict:
-    replay = replay_minutes(sessions, policy)
+def _metrics(
+    sessions: Sequence[Sequence[MinuteBar]], policy: ReplayPolicy, hold_minutes: int | None = None,
+) -> dict:
+    replay = replay_minutes(sessions, policy, max_hold_minutes=hold_minutes)
     trades = replay["trades"]
     equity = 1.0
     peak = equity
@@ -39,10 +42,17 @@ def _metrics(sessions: Sequence[Sequence[MinuteBar]], policy: ReplayPolicy) -> d
         equity *= 1 + trade["net_return_pct"] / 100
         peak = max(peak, equity)
         max_drawdown = max(max_drawdown, (1 - equity / peak) * 100)
+    settings = minute_policy_settings(policy)
+    if hold_minutes is not None:
+        settings.update(max_hold_days=0, max_hold_minutes=hold_minutes)
+    durations = [trade["holding_minutes"] for trade in trades if trade["holding_minutes"] is not None]
     return {
-        "policy": minute_policy_settings(policy),
+        "policy": settings,
         "entry_attempts": replay["signals"],
         "completed_trades": len(trades),
+        "traded_sessions": len({trade["entry_date"] for trade in trades}),
+        "median_intraday_holding_minutes": median(durations) if durations else None,
+        "max_intraday_holding_minutes": max(durations) if durations else None,
         "unclosed_position": replay["open_position"] is not None,
         "compounded_closed_net_pct": (equity - 1) * 100,
         "closed_equity_max_drawdown_pct": max_drawdown,
@@ -53,7 +63,7 @@ def _metrics(sessions: Sequence[Sequence[MinuteBar]], policy: ReplayPolicy) -> d
 
 def compare_entry_policies(
     sessions: Sequence[Sequence[MinuteBar]], candidates: Sequence[ReplayPolicy],
-    *, validation_index: int, min_trades: int,
+    *, validation_index: int, min_trades: int, hold_grid: Sequence[int] = (),
 ) -> dict:
     """Select in the first partition and evaluate only the baseline and selection later."""
     if not 0 < validation_index < len(sessions):
@@ -63,17 +73,31 @@ def compare_entry_policies(
     search, validation = sessions[:validation_index], sessions[validation_index:]
     baseline, *alternatives = candidates
     baseline_search = _metrics(search, baseline)
-    compared = [(policy, _metrics(search, policy)) for policy in alternatives]
-    compared.sort(key=lambda entry: (-entry[1]["completed_trades"],
-                                     -entry[1]["compounded_closed_net_pct"],
-                                     entry[1]["closed_equity_max_drawdown_pct"]))
-    selected = next((
-        (policy, result) for policy, result in compared
-        if result["completed_trades"] >= min_trades
-        and result["completed_trades"] > baseline_search["completed_trades"]
-        and result["compounded_closed_net_pct"] > max(0, baseline_search["compounded_closed_net_pct"])
-    ), None)
+    if hold_grid:
+        compared = [((policy, minutes), _metrics(search, policy, minutes))
+                    for policy, minutes in product(candidates, hold_grid)]
+        compared.sort(key=lambda entry: (-entry[1]["traded_sessions"], -entry[1]["completed_trades"],
+                                         -entry[1]["compounded_closed_net_pct"]))
+        selected = next((
+            candidate for candidate in compared
+            if candidate[1]["completed_trades"] >= min_trades
+            and (candidate[1]["traded_sessions"], candidate[1]["completed_trades"])
+            > (baseline_search["traded_sessions"], baseline_search["completed_trades"])
+        ), None)
+    else:
+        compared = [((policy, None), _metrics(search, policy)) for policy in alternatives]
+        compared.sort(key=lambda entry: (-entry[1]["completed_trades"],
+                                         -entry[1]["compounded_closed_net_pct"],
+                                         entry[1]["closed_equity_max_drawdown_pct"]))
+        selected = next((
+            candidate for candidate in compared
+            if candidate[1]["completed_trades"] >= min_trades
+            and candidate[1]["completed_trades"] > baseline_search["completed_trades"]
+            and candidate[1]["compounded_closed_net_pct"] > max(0, baseline_search["compounded_closed_net_pct"])
+        ), None)
     return {
+        "selection_objective": "TRADED_SESSIONS" if hold_grid else "TRADES_WITH_POSITIVE_NET",
+        "policies_tested_in_search": 1 + len(compared),
         "selection_status": "RESEARCH_CANDIDATE" if selected else "NO_ELIGIBLE_CANDIDATE",
         "min_search_completed_trades": min_trades,
         "search": {
@@ -89,6 +113,6 @@ def compare_entry_policies(
             "last_session": validation[-1][0].date,
             "sessions": len(validation),
             "baseline": _metrics(validation, baseline),
-            "selected": _metrics(validation, selected[0]) if selected else None,
+            "selected": _metrics(validation, *selected[0]) if selected else None,
         },
     }

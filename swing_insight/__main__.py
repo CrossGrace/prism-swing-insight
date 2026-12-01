@@ -88,10 +88,12 @@ def _parser() -> argparse.ArgumentParser:
 
     sweep = subs.add_parser("sweep-minutes", help="Compare 1-minute entry policies on one read-only KIS fetch")
     _minute_options(sweep)
-    sweep.add_argument("--dip-grid", type=_float_grid, default="0.5,1,1.5,2",
+    sweep.add_argument("--dip-grid", type=_float_grid,
                        help="Comma-separated three-minute dip thresholds in percent")
-    sweep.add_argument("--rsi-grid", type=_float_grid, default="45,50",
+    sweep.add_argument("--rsi-grid", type=_float_grid,
                        help="Comma-separated RSI ceilings")
+    sweep.add_argument("--hold-grid",
+                       help="Comma-separated intraday hold limits in minutes; selects for trading frequency")
     sweep.add_argument("--validation-start", type=date.fromisoformat,
                        help="First date allowed in validation; defaults to the last ~30%% of sessions")
     sweep.add_argument("--min-trades", type=int, default=5,
@@ -287,7 +289,18 @@ def _run_minute_simulate(args) -> dict:
 
 def _run_minute_sweep(args) -> dict:
     baseline = _minute_policy(args)
-    candidates = entry_candidates(baseline, args.dip_grid, args.rsi_grid)
+    holds = ()
+    if args.hold_grid is not None:
+        try:
+            holds = tuple(dict.fromkeys(int(value) for value in args.hold_grid.split(",")))
+        except ValueError:
+            raise ValueError("MINUTE_HOLD_GRID_REQUIRES_INTEGERS") from None
+        if any(not 1 <= value <= 390 for value in holds):
+            raise ValueError("MINUTE_HOLD_LIMIT_MUST_BE_1_TO_390")
+    dips = args.dip_grid or ([0.20, 0.35, 0.50] if holds else [0.5, 1, 1.5, 2])
+    candidates = entry_candidates(baseline, dips, args.rsi_grid or [45, 50])
+    if len(candidates) * len(holds) > 64:
+        raise ValueError("MINUTE_SWEEP_REQUIRES_AT_MOST_64_INTRADAY_POLICIES")
     item, schedule = _minute_inputs(args)
     if args.validation_start is None:
         split = len(schedule) * 7 // 10
@@ -301,13 +314,12 @@ def _run_minute_sweep(args) -> dict:
     bars, coverage = _fetch_minutes(item.ticker, schedule)
     fetched = perf_counter()
     comparison = compare_entry_policies(bars, candidates, validation_index=split,
-                                        min_trades=args.min_trades)
+                                        min_trades=args.min_trades, hold_grid=holds)
     return {
         "scenario": "MINUTE_ENTRY_POLICY_HISTORICAL_SWEEP",
         "minute_source": "KIS KRX quote endpoint",
         "ticker": item.ticker,
         "company": item.company,
-        "policies_tested_in_search": len(candidates),
         "fetch_seconds": round(fetched - started, 3),
         "replay_seconds": round(perf_counter() - fetched, 3),
         **coverage,

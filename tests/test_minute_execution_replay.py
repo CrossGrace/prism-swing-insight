@@ -372,3 +372,39 @@ def test_minute_sweep_omits_selection_when_baseline_cannot_be_improved():
     assert result["search"]["baseline"]["completed_trades"] == 1
     assert result["selection_status"] == "NO_ELIGIBLE_CANDIDATE"
     assert result["validation"]["selected"] is None
+
+
+def test_fast_minute_replay_exits_at_time_limit_open_before_intra_bar_prices():
+    from swing_insight.minute_simulator import replay_minutes
+
+    day = "2026-11-27"
+    bars = [
+        *minute_reversal(day, winning_high=103),
+        minute(day, "092100", open_price=101, high=120, low=80, close=100),
+    ]
+    trade, = replay_minutes([bars], policy(3), max_hold_minutes=5)["trades"]
+    assert trade["entry_time"] == "091500"
+    assert trade["exit_time"] == "092100"
+    assert trade["exit_reason"] == "MINUTE_TIME_EXIT"
+    assert trade["exit_price"] == pytest.approx(101 * .999)
+    assert trade["holding_minutes"] == 6
+
+
+def test_activity_sweep_selects_a_losing_candidate_and_closes_same_day():
+    from swing_insight.minute_sweep import compare_entry_policies, entry_candidates
+
+    baseline = ReplayPolicy(45, 20, 3, 5, 3, 10, 20, 10)
+    days = ["2026-11-25", "2026-11-26", "2026-11-27"]
+    sessions = [minute_reversal(day, winning_high=103) for day in days]
+    # The entry candle closes at the fill reference, so costs make it a loss.
+    result = compare_entry_policies(
+        sessions, entry_candidates(baseline, [2], [45]),
+        validation_index=2, min_trades=2, hold_grid=[5],
+    )
+    assert result["search"]["baseline"]["traded_sessions"] == 0
+    candidate = result["search"]["selected"]
+    assert candidate["traded_sessions"] == candidate["completed_trades"] == 2
+    assert candidate["compounded_closed_net_pct"] < 0
+    assert candidate["unclosed_position"] is False
+    assert candidate["median_intraday_holding_minutes"] == 1
+    assert result["validation"]["selected"]["traded_sessions"] == 1

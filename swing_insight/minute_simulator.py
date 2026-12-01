@@ -241,8 +241,13 @@ def _minute_number(value: str) -> int:
 
 def replay_minutes(
     sessions: Sequence[Sequence[MinuteBar]], policy: ReplayPolicy,
+    *, max_hold_minutes: int | None = None,
 ) -> dict[str, Any]:
     """Scan completed 1-minute bars and simulate one position at a time."""
+    if max_hold_minutes is not None and not (
+        type(max_hold_minutes) is int and 1 <= max_hold_minutes <= 390
+    ):
+        raise ValueError("MINUTE_HOLD_LIMIT_MUST_BE_1_TO_390")
     if not sessions or any(not session for session in sessions):
         raise MinuteDataUnavailable("MINUTE_REPLAY_REQUIRES_ALL_SESSIONS")
     days = [session[0].date for session in sessions]
@@ -279,10 +284,15 @@ def replay_minutes(
                 pending = None
 
             if position is not None:
-                exit_fill = _minute_exit(bar, position["entry_price"], policy)
+                elapsed = _minute_number(bar.time) - _minute_number(position["entry_time"])
+                if max_hold_minutes is not None and elapsed >= max_hold_minutes:
+                    exit_fill = bar.open, "MINUTE_TIME_EXIT"
+                else:
+                    exit_fill = _minute_exit(bar, position["entry_price"], policy)
                 if (exit_fill is None and i == len(tradable) - 1
-                        and session_index - position["entry_session"] == policy.max_hold_days):
-                    exit_fill = bar.close, "TIME_EXIT"
+                        and (max_hold_minutes is not None
+                             or session_index - position["entry_session"] == policy.max_hold_days)):
+                    exit_fill = bar.close, "SESSION_END_EXIT" if max_hold_minutes is not None else "TIME_EXIT"
                 if exit_fill is not None:
                     reference, reason = exit_fill
                     sell = reference * (1 - slip)
@@ -293,6 +303,8 @@ def replay_minutes(
                         "exit_time": bar.time,
                         "exit_price": sell,
                         "exit_reason": reason,
+                        "holding_minutes": elapsed + (reason == "SESSION_END_EXIT")
+                        if bar.date == position["entry_date"] else None,
                         "net_return_pct": (sell * (1 - fee - tax) / paid - 1) * 100,
                     })
                     position = None
