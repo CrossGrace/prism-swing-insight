@@ -1,0 +1,24 @@
+name: Verify OCI minute policy sweep
+on:
+  push:
+    branches: [verify/oci-minute-policy-sweep]
+permissions:
+  contents: read
+concurrency:
+  group: kis-minute-execution-simulation
+  cancel-in-progress: false
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install pandas-market-calendars==5.3.1.2
+      - name: Run OCI historical policy comparison
+        env:
+          KIS_APP_KEY: ${{ secrets.KIS_APP_KEY }}
+          KIS_APP_SECRET: ${{ secrets.KIS_APP_SECRET }}
+        run: python -m swing_insight sweep-minutes --ticker 010060 --start 2026-09-11 --end 2026-11-27
