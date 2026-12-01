@@ -10,6 +10,22 @@ const day = /^\d{4}-\d{2}-\d{2}$/;
 const instant = /^\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|\+00:00)$/;
 const listSize = 15;
 
+const chartSeries = sessions => sessions.map(({date, bars}) => [date,
+  bars.map(({time, open, high, low, close, volume, vwap, ema20}) =>
+    [time, open, high, low, close, volume, vwap, ema20])]);
+
+async function loadRecordedChart(run, url, key) {
+  if (!run.result.historySource || !run.result.datasetId || run.result.series?.length) return;
+  const response = await requestDatasets(url, key, {
+    ticker: 'eq.' + run.summary.ticker, id: 'eq.' + run.result.datasetId, select: 'dataset', limit: 1,
+  });
+  const [entry] = await response.json();
+  if (!entry) return;
+  const data = prepareReplay(entry.dataset);
+  run.result.series = chartSeries([...data.search, ...data.validation].filter(session =>
+    session.date >= run.summary.start && session.date <= run.summary.end));
+}
+
 function createRun(source, input) {
   const policy = validatePolicy(Object.fromEntries(
     ['id', 'name', ...FIELDS.map(([field]) => field)].map(field => [field, input.policy?.[field]]),
@@ -31,8 +47,7 @@ function createRun(source, input) {
     summary: {ticker: source.ticker, name: policy.name, start: input.start, end: input.end,
       scope: input.scope, count: trades.length, net: metrics.net},
     result: {version: 2, policy, datasetId: input.datasetId ?? null, metrics, trades, events,
-      series: sessions.map(({date, bars}) => [date, bars.map(({time, open, high, low, close, volume, vwap, ema20}) =>
-        [time, open, high, low, close, volume, vwap, ema20])])},
+      series: chartSeries(sessions)},
   };
 }
 
@@ -56,7 +71,13 @@ export default async function handler(request, context) {
         const response = await requestTable(url, key, table,
           {owner_id: owner, id: 'eq.' + id, select: 'id,created_at,summary,result'});
         const [run] = await response.json();
-        return run ? json(run) : problem('시뮬레이션 기록을 찾을 수 없습니다.', 404);
+        if (!run) return problem('시뮬레이션 기록을 찾을 수 없습니다.', 404);
+        try {
+          await loadRecordedChart(run, url, key);
+        } catch {
+          // An unavailable price snapshot must not hide the saved execution ledger.
+        }
+        return json(run);
       }
       const cursor = query.get('before');
       const [before, beforeId, extra] = (cursor ?? '').split('|');

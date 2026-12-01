@@ -261,7 +261,7 @@ function describeList(list, entries) {
 }
 
 function renderResult({summary, result, created_at}) {
-  const {metrics, policy, trades = [], events = [], series} = result;
+  const {metrics, policy, trades = [], events = [], series = []} = result;
   const history = events.length ? events : trades.flatMap((trade, index) => [
     {id: `${index}-buy`, campaignId: trade.id ?? String(index + 1), date: trade.date, time: trade.entry,
       side: 'buy', reason: 'POLICY_SIGNAL', price: trade.buy, shares: null},
@@ -270,9 +270,11 @@ function renderResult({summary, result, created_at}) {
   ]);
   find('#result-title').textContent = summary.name;
   find('#result-meta').textContent = TICKERS.get(summary.ticker) + ' · ' + summary.start + ' ~ ' + summary.end
-    + ' · ' + names[summary.scope] + ' · 실행 ' + timestamp.format(new Date(created_at));
+    + ' · ' + names[summary.scope] + ' · ' + (summary.origin ?? '대시보드 실행')
+    + ' · ' + timestamp.format(new Date(created_at));
   describeList(find('#metrics'), [
-    ['비용 후 누적수익', percentage(metrics.net)], ['최대 낙폭', percentage(metrics.drawdown)],
+    ['비용 후 누적수익', percentage(metrics.net)],
+    ...(Number.isFinite(metrics.liquidatedNet) ? [['청산 비용 포함 수익', percentage(metrics.liquidatedNet)]] : []), ['최대 낙폭', percentage(metrics.drawdown)],
     ['완료 거래', trades.length + '건'], ['열린 포지션', Number.isFinite(metrics.shares) && metrics.shares ? price.format(metrics.shares) + '주' : '없음'],
     ['현금 잔액', moneyLabel(metrics.cash)], ['보유 주식 평가액', moneyLabel(metrics.stockValue)],
     ['최종 평가액', moneyLabel(metrics.endingEquity)], ['실현 손익', moneyLabel(metrics.realizedPnl)],
@@ -285,6 +287,7 @@ function renderResult({summary, result, created_at}) {
     ['적용 매수 신호', policy.strategies
       ? policy.strategies.map(id => STRATEGIES.find(item => item.id === id)?.name ?? id).join(', ') || '없음'
       : '기존 실행 기록'],
+    ...(result.historySource?.notes ? [['실행 조건', result.historySource.notes]] : []),
     ['시뮬레이션 초기 현금', moneyLabel(metrics.initialCapital)],
   ]);
   details.querySelector('details').open = false;
@@ -367,7 +370,7 @@ async function loadHistory(before) {
       const outcome = document.createElement('small');
       name.textContent = summary.name;
       period.textContent = TICKERS.get(summary.ticker) + ' · ' + summary.start + ' ~ ' + summary.end;
-      outcome.textContent = timestamp.format(new Date(created_at)) + ' · ' + percentage(summary.net);
+      outcome.textContent = [summary.origin, timestamp.format(new Date(created_at)), percentage(summary.net)].filter(Boolean).join(' · ');
       link.append(name, period, outcome);
       item.append(link);
       return item;

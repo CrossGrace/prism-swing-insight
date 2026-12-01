@@ -170,12 +170,13 @@ test('save the selected date range and immutable policy, then reload account-pri
   const datasetId = 'a'.repeat(64);
   const source = file();
   const runs = new Map();
+  let hasSource = true;
   globalThis.Netlify = {env: new Map([['SUPABASE_URL', 'https://example.supabase.co'], ['SUPABASE_SECRET_KEY', 'sb_secret_fixture']])};
   t.after(() => Reflect.deleteProperty(globalThis, 'Netlify'));
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     if (url.pathname.endsWith('/prism_minute_datasets')) {
       assert.equal(url.searchParams.get('id'), 'eq.' + datasetId);
-      return Response.json([{dataset: source}]);
+      return Response.json(hasSource ? [{dataset: source}] : []);
     }
     assert.ok(url.pathname.endsWith('/prism_simulation_runs'));
     if (options.method === 'POST') {
@@ -214,4 +215,16 @@ test('save the selected date range and immutable policy, then reload account-pri
   assert.deepEqual(result.events, replay(prepareReplay(source).search, policy, 1_000_000).events);
   assert.deepEqual(result.series.map(([date]) => date), [input.start]);
   assert.deepEqual(result.series[0][1][15].slice(0, 2), ['091500', 97]);
+
+  const archived = runs.get(id);
+  archived.result = {...archived.result, series: [], historySource: {kind: 'archive'}};
+  const restored = await (await simulationRuns(detailRequest, owner)).json();
+  assert.deepEqual(restored.result.series, result.series);
+  assert.deepEqual(restored.result.events, result.events);
+  assert.equal((await simulationRuns(detailRequest, other)).status, 404);
+
+  hasSource = false;
+  const unavailable = await (await simulationRuns(detailRequest, owner)).json();
+  assert.deepEqual(unavailable.result.series, []);
+  assert.deepEqual(unavailable.result.events, result.events);
 });
