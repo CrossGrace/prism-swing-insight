@@ -34,6 +34,7 @@ const moneyLabel = value => Number.isFinite(value) ? price.format(value) + '원'
 const formatTime = value => value.slice(0, 2) + ':' + value.slice(2, 4);
 const names = {all: '전체', search: '탐색', validation: '후반 검증'};
 const reasons = {
+  CONNORS_SMA5_EXIT: '5봉 평균 회복', DONCHIAN_LOW_EXIT: '10봉 저가 이탈', NR7_LOW_EXIT: 'NR7 저가 이탈',
   MINUTE_TIME_EXIT: '최대 보유 시간', STOP_GAP: '갭 하락 손절', TAKE_GAP_CAPPED: '갭 상승 익절',
   STOP_FIRST_OR_COLLISION: '손절 우선', STOP: '손절', TAKE: '익절', TAKE_STAGE: '분할 익절',
   SESSION_END_EXIT: '장 종료', TIME_EXIT: '최대 보유일', POLICY_SIGNAL: '정책 신호', PYRAMID_ADD: '추세 증액',
@@ -421,6 +422,54 @@ async function openRun(id) {
     }
   }
 }
+
+find('#study-file').addEventListener('change', async event => {
+  const [file] = event.target.files;
+  if (!file) return;
+  const status = find('#study-status');
+  try {
+    if (file.size > MAX_DATASET_BYTES) throw new Error();
+    const {dataset, rounds, final} = JSON.parse(await file.text());
+    if (dataset.ticker !== '010060' || !Array.isArray(rounds) || rounds.length !== 3) throw new Error();
+    const selected = final.selected;
+    validatePolicy(selected.policy);
+    const rows = find('#study-rows');
+    rows.replaceChildren();
+    const addRow = values => {
+      const row = rows.insertRow();
+      for (const value of values) row.insertCell().textContent = value;
+    };
+    for (const {number, candidates, winner} of rounds) {
+      const m = winner.metrics;
+      addRow([number + '차 · ' + candidates.length + '개', winner.policy.name,
+        percentage(m.liquidatedNet), percentage(m.drawdown), m.count + '건']);
+    }
+    for (const entry of [selected, final.previous, final.baseline]) {
+      const m = entry.metrics;
+      addRow(['후반 16일', entry.policy.name, percentage(m.liquidatedNet), percentage(m.drawdown), m.count + '건']);
+    }
+    addRow(['후반 16일', '단순 보유', percentage(final.buyAndHold.liquidatedNet), '—', '1건']);
+    status.textContent = dataset.start + ' ~ ' + dataset.end + ' · 1분봉 '
+      + dataset.bars.toLocaleString('ko-KR') + '개 · 초기자금 1,000만원. 앞 36일에서 후보를 선정하고 이전 연구에 사용한 후반 16일에서 재검증했습니다.';
+    find('#study-verdict').textContent = '선정 후보의 후반 청산 추정 잔액은 '
+      + moneyLabel(Math.round(selected.metrics.cashAfterExit)) + '입니다. 현금 보유 수익률은 0%였습니다.';
+    find('#load-study-policy').onclick = () => {
+      if (policies.length >= 24) {
+        status.textContent = '정책 편집본을 최대 24개까지 저장할 수 있습니다.';
+        return;
+      }
+      const draft = validatePolicy({...selected.policy, id: crypto.randomUUID()});
+      policies.push(draft);
+      showPolicies(draft.id);
+      save('연구 후보를 새 편집본에 복사했습니다.');
+      location.hash = 'editor';
+    };
+    find('#study-content').hidden = false;
+  } catch {
+    find('#study-content').hidden = true;
+    status.textContent = 'OCI 스윙 3회 실험 결과 JSON을 확인하세요.';
+  }
+});
 
 function route() {
   const [part, id] = location.hash.slice(1).split('/');
