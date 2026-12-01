@@ -5,9 +5,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-from dataclasses import asdict
 from datetime import date
 from pathlib import Path
+from time import perf_counter
 from zoneinfo import ZoneInfo
 
 from swing_insight.analyst import analyze_thesis
@@ -16,10 +16,33 @@ from swing_insight.journal import PaperPolicy, SwingJournal
 from swing_insight.kis_minutes import KISMinuteClient
 from swing_insight.market import evaluate_market
 from swing_insight.minute_simulator import continuous_session_last_minute, replay_minutes
+from swing_insight.minute_sweep import compare_entry_policies, entry_candidates, minute_policy_settings
 from swing_insight.simulator import ReplayPolicy, replay_ticker
 from swing_insight.sources import (get_financial_evidence, get_market_snapshots,
                                    get_public_research_ohlcv, get_public_research_kospi)
 from swing_insight.watchlist import load_watchlist
+
+
+def _float_grid(value: str) -> list[float]:
+    try:
+        return [float(part) for part in value.split(",")]
+    except ValueError:
+        raise argparse.ArgumentTypeError("Expected a comma-separated list of numbers") from None
+
+
+def _minute_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--watchlist", default="examples/swing_watchlist_oci_ls.json")
+    parser.add_argument("--ticker", default="010060", help="Six-digit ticker from the watchlist")
+    parser.add_argument("--start", default="2026-09-11")
+    parser.add_argument("--end", default="2026-11-27", help="Last completed KRX session; must be before today")
+    parser.add_argument("--rsi-ceiling", type=float, default=45)
+    parser.add_argument("--dip-pct", type=float, default=2)
+    parser.add_argument("--stop-pct", type=float, default=3)
+    parser.add_argument("--take-pct", type=float, default=5)
+    parser.add_argument("--max-hold-days", type=int, default=3)
+    parser.add_argument("--fee-bps", type=float, default=10)
+    parser.add_argument("--sell-tax-bps", type=float, default=20)
+    parser.add_argument("--slippage-bps", type=float, default=10)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -61,18 +84,18 @@ def _parser() -> argparse.ArgumentParser:
         "simulate-minutes",
         help="Use read-only KIS 1-minute OHLC for signals and simulated fills",
     )
-    minute_replay.add_argument("--watchlist", default="examples/swing_watchlist_oci_ls.json")
-    minute_replay.add_argument("--ticker", default="010060", help="Six-digit ticker from the watchlist")
-    minute_replay.add_argument("--start", default="2026-09-11")
-    minute_replay.add_argument("--end", default="2026-11-27", help="Last completed KRX session; must be before today")
-    minute_replay.add_argument("--rsi-ceiling", type=float, default=45)
-    minute_replay.add_argument("--dip-pct", type=float, default=2)
-    minute_replay.add_argument("--stop-pct", type=float, default=3)
-    minute_replay.add_argument("--take-pct", type=float, default=5)
-    minute_replay.add_argument("--max-hold-days", type=int, default=3)
-    minute_replay.add_argument("--fee-bps", type=float, default=10)
-    minute_replay.add_argument("--sell-tax-bps", type=float, default=20)
-    minute_replay.add_argument("--slippage-bps", type=float, default=10)
+    _minute_options(minute_replay)
+
+    sweep = subs.add_parser("sweep-minutes", help="Compare 1-minute entry policies on one read-only KIS fetch")
+    _minute_options(sweep)
+    sweep.add_argument("--dip-grid", type=_float_grid, default="0.5,1,1.5,2",
+                       help="Comma-separated three-minute dip thresholds in percent")
+    sweep.add_argument("--rsi-grid", type=_float_grid, default="45,50",
+                       help="Comma-separated RSI ceilings")
+    sweep.add_argument("--validation-start", type=date.fromisoformat,
+                       help="First date allowed in validation; defaults to the last ~30%% of sessions")
+    sweep.add_argument("--min-trades", type=int, default=5,
+                       help="Minimum completed search trades for a research candidate")
 
     setup = subs.add_parser("paper-init", help="One-time, explicit paper risk and cost budget")
     setup.add_argument("--capital", required=True, type=float)
@@ -195,20 +218,28 @@ def _krx_minute_sessions(start: date, end: date) -> list[tuple[str, str, str]]:
     ]
 
 
-def _run_minute_simulate(args) -> dict:
+def _minute_policy(args) -> ReplayPolicy:
+    return ReplayPolicy(args.rsi_ceiling, args.dip_pct, args.stop_pct,
+                        args.take_pct, args.max_hold_days, args.fee_bps,
+                        args.sell_tax_bps, args.slippage_bps)
+
+
+def _minute_inputs(args):
     from datetime import datetime
 
     start, end = date.fromisoformat(args.start), date.fromisoformat(args.end)
     if not start <= end < datetime.now(ZoneInfo("Asia/Seoul")).date():
         raise ValueError("MINUTE_REPLAY_REQUIRES_PAST_DATE_RANGE")
-    policy = ReplayPolicy(args.rsi_ceiling, args.dip_pct, args.stop_pct, args.take_pct,
-                          args.max_hold_days, args.fee_bps, args.sell_tax_bps, args.slippage_bps)
     item = next((item for item in load_watchlist(args.watchlist) if item.ticker == args.ticker), None)
     if item is None:
         raise ValueError("Ticker is not present in the selected watchlist")
     schedule = _krx_minute_sessions(start, end)
     if not schedule:
         raise ValueError("MINUTE_REPLAY_HAS_NO_KRX_SESSIONS")
+    return item, schedule
+
+
+def _fetch_minutes(ticker, schedule):
     client = KISMinuteClient()
     client.ensure_token()
     bars = []
@@ -217,7 +248,7 @@ def _run_minute_simulate(args) -> dict:
     for day, opening, closing in schedule:
         try:
             session = client.fetch_session_minute_bars(
-                item.ticker, day, opening=opening, closing=closing, strict_coverage=True,
+                ticker, day, opening=opening, closing=closing, strict_coverage=True,
             )
         except ValueError as exc:
             raise ValueError(f"{day}: {exc}") from None
@@ -226,24 +257,61 @@ def _run_minute_simulate(args) -> dict:
             missing_close_auction_dates.append(day)
         last_minute = continuous_session_last_minute(closing)
         bars.append([bar for bar in session if bar.time <= last_minute])
-    policy_output = asdict(policy)
-    policy_output["three_minute_dip_pct"] = policy_output.pop("three_day_dip_pct")
+    return bars, {
+        "queried_minute_sessions": len(bars),
+        "minute_bars_received": received,
+        "continuous_minute_bars_replayed": sum(map(len, bars)),
+        "missing_close_auction_dates": missing_close_auction_dates,
+        "minute_page_calls": client.minute_page_calls,
+    }
+
+
+def _run_minute_simulate(args) -> dict:
+    policy = _minute_policy(args)
+    item, schedule = _minute_inputs(args)
+    bars, coverage = _fetch_minutes(item.ticker, schedule)
     return {
         "scenario": "MINUTE_ONLY_HISTORICAL_REPLAY",
         "minute_source": "KIS KRX quote endpoint",
         "requested_start": args.start,
         "requested_end": args.end,
-        "policy": policy_output,
+        "policy": minute_policy_settings(policy),
         "results": [{
             "ticker": item.ticker,
             "company": item.company,
-            "queried_minute_sessions": len(bars),
-            "minute_bars_received": received,
-            "continuous_minute_bars_replayed": sum(map(len, bars)),
-            "missing_close_auction_dates": missing_close_auction_dates,
-            "minute_page_calls": client.minute_page_calls,
+            **coverage,
             **replay_minutes(bars, policy),
         }],
+    }
+
+
+def _run_minute_sweep(args) -> dict:
+    baseline = _minute_policy(args)
+    candidates = entry_candidates(baseline, args.dip_grid, args.rsi_grid)
+    item, schedule = _minute_inputs(args)
+    if args.validation_start is None:
+        split = len(schedule) * 7 // 10
+    else:
+        split = sum(day < args.validation_start.isoformat() for day, _, _ in schedule)
+    if not 0 < split < len(schedule):
+        raise ValueError("MINUTE_SWEEP_REQUIRES_SEARCH_AND_VALIDATION_SESSIONS")
+    if args.min_trades < 1:
+        raise ValueError("MINUTE_SWEEP_MIN_TRADES_MUST_BE_POSITIVE")
+    started = perf_counter()
+    bars, coverage = _fetch_minutes(item.ticker, schedule)
+    fetched = perf_counter()
+    comparison = compare_entry_policies(bars, candidates, validation_index=split,
+                                        min_trades=args.min_trades)
+    return {
+        "scenario": "MINUTE_ENTRY_POLICY_HISTORICAL_SWEEP",
+        "minute_source": "KIS KRX quote endpoint",
+        "ticker": item.ticker,
+        "company": item.company,
+        "policies_tested_in_search": len(candidates),
+        "fetch_seconds": round(fetched - started, 3),
+        "replay_seconds": round(perf_counter() - fetched, 3),
+        **coverage,
+        **comparison,
     }
 
 
@@ -255,6 +323,8 @@ def main(argv: list[str] | None = None) -> int:
             result = asyncio.run(_run_simulate(args))
         elif args.command == "simulate-minutes":
             result = _run_minute_simulate(args)
+        elif args.command == "sweep-minutes":
+            result = _run_minute_sweep(args)
         elif args.command == "review":
             journal = SwingJournal(Path(args.db))
             result = asyncio.run(_run_review(args, journal))

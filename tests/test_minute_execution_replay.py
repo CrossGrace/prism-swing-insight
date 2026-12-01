@@ -311,3 +311,64 @@ def test_kis_minute_retries_rate_limit_delivered_as_http_500():
     assert client._minute_page("010060", "20260928", "153000")["rt_cd"] == "0"
     assert client.minute_page_calls == 2
     assert sleeps == [61]
+
+
+def test_minute_sweep_reuses_feed_and_selects_without_validation(monkeypatch):
+    from swing_insight import __main__ as cli
+
+    days = ["2026-11-23", "2026-11-24", "2026-11-25", "2026-11-26"]
+    schedule = [(day, "090000", "153000") for day in days]
+    calls = []
+
+    class Feed:
+        minute_page_calls = 0
+
+        def ensure_token(self):
+            calls.append("token")
+
+        def fetch_session_minute_bars(self, ticker, day, *, opening, closing, strict_coverage):
+            calls.append((ticker, day, opening, closing, strict_coverage))
+            self.minute_page_calls += 1
+            prices = [110] * 12 + [109.4, 108.9, 109.1]
+            bars = [minute(day, f"09{i:02}00", open_price=price, high=price,
+                           low=price, close=price) for i, price in enumerate(prices)]
+            if day < days[2]:
+                bars.append(minute(day, "091500", open_price=110, high=116, low=109, close=110))
+            else:
+                bars.append(minute(day, "091500", open_price=110, high=110, low=105, close=105))
+            return [*bars, minute(day, "151900"), minute(day, closing)]
+
+    monkeypatch.setattr(cli, "KISMinuteClient", Feed)
+    monkeypatch.setattr(cli, "_krx_minute_sessions", lambda *_: schedule)
+    args = cli._parser().parse_args([
+        "sweep-minutes", "--validation-start", days[2], "--min-trades", "2",
+    ])
+    result = cli._run_minute_sweep(args)
+    assert calls == ["token", *(("010060", *session, True) for session in schedule)]
+    assert result["policies_tested_in_search"] == 8
+    assert result["minute_page_calls"] == len(days)
+    assert result["search"]["baseline"]["completed_trades"] == 0
+    selected = result["search"]["selected"]
+    validation = result["validation"]["selected"]
+    assert selected["policy"]["three_minute_dip_pct"] == 0.5
+    assert validation["policy"] == selected["policy"]
+    assert selected["completed_trades"] == validation["completed_trades"] == 2
+    assert selected["compounded_closed_net_pct"] > 0
+    assert validation["compounded_closed_net_pct"] < 0
+    assert validation["closed_equity_max_drawdown_pct"] == pytest.approx(
+        -validation["compounded_closed_net_pct"])
+
+
+def test_minute_sweep_omits_selection_when_baseline_cannot_be_improved():
+    from swing_insight.minute_sweep import compare_entry_policies, entry_candidates
+
+    baseline = policy()
+    candidates = entry_candidates(baseline, [2, 2, 3], [45, 45])
+    assert len(candidates) == 2
+    result = compare_entry_policies(
+        [minute_reversal("2026-11-26"), minute_reversal("2026-11-27")],
+        candidates, validation_index=1, min_trades=1,
+    )
+    assert result["search"]["baseline"]["completed_trades"] == 1
+    assert result["selection_status"] == "NO_ELIGIBLE_CANDIDATE"
+    assert result["validation"]["selected"] is None

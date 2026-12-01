@@ -22,6 +22,30 @@ on:
         type: string
         default: "2026-11-27"
 
+      mode:
+        description: Run the baseline or compare entry policies
+        required: true
+        type: choice
+        options:
+          - baseline
+          - sweep
+        default: baseline
+      dip_grid:
+        description: Sweep only - comma-separated three-minute dip percentages
+        type: string
+        default: "0.5,1,1.5,2"
+      rsi_grid:
+        description: Sweep only - comma-separated RSI ceilings
+        type: string
+        default: "45,50"
+      validation_start:
+        description: Sweep only - first validation date (optional YYYY-MM-DD)
+        type: string
+      min_trades:
+        description: Sweep only - minimum completed search trades
+        type: number
+        default: 5
+
 permissions:
   contents: read
 
@@ -54,8 +78,22 @@ jobs:
           KIS_SYMBOL: ${{ inputs.ticker }}
           KIS_START: ${{ inputs.start }}
           KIS_END: ${{ inputs.end }}
+          MODE: ${{ inputs.mode }}
+          DIP_GRID: ${{ inputs.dip_grid }}
+          RSI_GRID: ${{ inputs.rsi_grid }}
+          VALIDATION_START: ${{ inputs.validation_start }}
+          MIN_TRADES: ${{ inputs.min_trades }}
         run: |
-          python -m swing_insight simulate-minutes \
+          command=simulate-minutes
+          options=()
+          if [[ "$MODE" == sweep ]]; then
+            command=sweep-minutes
+            options+=(--dip-grid "$DIP_GRID" --rsi-grid "$RSI_GRID" --min-trades "$MIN_TRADES")
+            if [[ -n "$VALIDATION_START" ]]; then
+              options+=(--validation-start "$VALIDATION_START")
+            fi
+          fi
+          python -m swing_insight "$command" "${options[@]}" \
             --watchlist examples/swing_watchlist_oci_ls.json \
             --ticker "$KIS_SYMBOL" \
             --start "$KIS_START" \
