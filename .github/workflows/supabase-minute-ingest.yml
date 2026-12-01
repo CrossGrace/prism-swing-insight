@@ -36,7 +36,7 @@ concurrency:
 
 jobs:
   ingest:
-    if: ${{ github.event_name == 'push' && github.event.before == '5e4b5d7ed72be76b5fbe2741c8b3baa25e1a52d8' }}
+    if: ${{ github.event_name == 'push' && github.event.before == '0396d2b13146c07aaa2ad74901c7c6a9ed875746' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -62,7 +62,7 @@ jobs:
         env:
           KIS_APP_KEY: ${{ secrets.KIS_APP_KEY }}
           KIS_APP_SECRET: ${{ secrets.KIS_APP_SECRET }}
-          TICKER: 010060
+          TICKER: '010060'
           START: '2026-11-30'
           SPLIT: '2026-12-01'
           END: '2026-12-01'
