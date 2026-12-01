@@ -85,6 +85,10 @@ summary {cursor: pointer; color: var(--accent); font-weight: 650}
 .sell {color: var(--sell); fill: var(--sell)}
 .pan input {flex: 1; padding: 0; accent-color: var(--accent)}
 .table-wrap {overflow: auto; max-height: 380px; margin-top: 10px}
+.research-table {max-height: none; margin-block: 10px}
+.research-table table {min-width: 660px}
+.research-table th, .research-table td {text-align: left}
+.research-results details {margin-top: 12px}
 table {width: 100%; border-collapse: collapse; white-space: nowrap; font-variant-numeric: tabular-nums}
 th, td {padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: right}
 th:first-child, td:first-child {text-align: left}

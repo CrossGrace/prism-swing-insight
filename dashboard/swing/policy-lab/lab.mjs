@@ -1,5 +1,6 @@
 import {BASELINE, FIELDS, MAX_DATASET_BYTES, STRATEGIES, TICKERS, prepareReplay, validatePolicy} from './replay.mjs';
 import {showChart} from './chart.mjs';
+import {ratioLabel} from './formatters.mjs';
 
 const key = 'prism-oci-policies-v1';
 const dataKey = 'prism-oci-minute-bars-v1';
@@ -277,7 +278,7 @@ function renderResult({summary, result, created_at}) {
     ['최종 평가액', moneyLabel(metrics.endingEquity)], ['실현 손익', moneyLabel(metrics.realizedPnl)],
     ['미실현 손익', moneyLabel(metrics.unrealizedPnl)], ['승률', percentage(metrics.win)],
     ['이긴 거래 평균', percentage(metrics.averageWin)], ['진 거래 평균', percentage(metrics.averageLoss)],
-    ['손익비', metrics.payoffRatio === null ? '—' : metrics.payoffRatio.toFixed(2)],
+    ['손익비', ratioLabel(metrics.payoffRatio)],
   ]);
   describeList(find('#parameters'), [
     ...FIELDS.map(([field, label]) => [label, policy[field] ?? '—']),

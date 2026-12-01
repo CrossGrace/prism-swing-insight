@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {BASELINE, prepareReplay, replay} from '../dashboard/swing/policy-lab/replay.mjs';
+import {ratioLabel} from '../dashboard/swing/policy-lab/formatters.mjs';
 import minuteDataset from '../netlify/functions/minute-dataset.mjs';
 import {upload} from '../tools/upload_minute_dataset.mjs';
 
@@ -16,6 +17,12 @@ const file = (bars = dayBars) => ({
   sessions: [['2026-11-05', bars], ['2026-11-06', bars]],
 });
 const policy = {...BASELINE, stop: 20, take: 20, fee: 0, slip: 0, tax: 0};
+
+test('legacy simulation results without payoff ratio render safely', () => {
+  assert.equal(ratioLabel(undefined), '—');
+  assert.equal(ratioLabel(null), '—');
+  assert.equal(ratioLabel(1.234), '1.23');
+});
 
 test('split sessions, fill on next open, and prioritize minute hold at open', () => {
   const data = prepareReplay(file());
