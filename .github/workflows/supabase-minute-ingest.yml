@@ -1,6 +1,8 @@
 name: Ingest KIS minute bars into Supabase
 
 on:
+  push:
+    branches: ["ops/prism-oci-first-ingest-20261201"]
   workflow_dispatch:
     inputs:
       ticker:
@@ -34,6 +36,7 @@ concurrency:
 
 jobs:
   ingest:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.before == 'e941db7e94ed057b3baffa81b8ab2b03e1cccf2a' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -49,7 +52,7 @@ jobs:
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
         run: |
-          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_SECRET_KEY" ]; then
+          if [ "$SUPABASE_URL" != "https://vnjkwljkxrgdplchnyjq.supabase.co" ] || [ -z "$SUPABASE_SECRET_KEY" ]; then
             echo "::error::Set SUPABASE_URL and SUPABASE_SECRET_KEY before ingesting."
             exit 1
           fi
@@ -59,10 +62,10 @@ jobs:
         env:
           KIS_APP_KEY: ${{ secrets.KIS_APP_KEY }}
           KIS_APP_SECRET: ${{ secrets.KIS_APP_SECRET }}
-          TICKER: ${{ inputs.ticker }}
-          START: ${{ inputs.start }}
-          SPLIT: ${{ inputs.validation_start }}
-          END: ${{ inputs.end }}
+          TICKER: ${{ inputs.ticker || '010060' }}
+          START: ${{ inputs.start || '2026-09-11' }}
+          SPLIT: ${{ inputs.validation_start || '2026-11-06' }}
+          END: ${{ inputs.end || '2026-11-27' }}
         run: |
           python -m swing_insight.export_oci_minutes --ticker "$TICKER" --start "$START" \
             --validation-start "$SPLIT" --end "$END" --out "$RUNNER_TEMP/prism-minute-dataset.json"
@@ -71,3 +74,29 @@ jobs:
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
         run: node tools/upload_minute_dataset.mjs "$RUNNER_TEMP/prism-minute-dataset.json"
+      - name: Verify stored bars and replay the baseline
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {readFile} from 'node:fs/promises';
+          import {appendFile} from 'node:fs/promises';
+          import {BASELINE, prepareReplay, replay} from './dashboard/swing/policy-lab/replay.mjs';
+          import {requestDatasets} from './tools/supabase_minute_store.mjs';
+          const source = JSON.parse(await readFile(process.env.RUNNER_TEMP + '/prism-minute-dataset.json', 'utf8'));
+          const response = await requestDatasets(process.env.SUPABASE_URL, process.env.SUPABASE_SECRET_KEY, {
+            ticker: 'eq.' + source.ticker, select: 'id,dataset', order: 'created_at.desc,id.desc', limit: 1,
+          });
+          const [{id, dataset}] = await response.json();
+          assert.deepEqual(dataset, source);
+          const {search, validation, barCount} = prepareReplay(dataset);
+          const summarize = sessions => {
+            const {trades, win, net, drawdown} = replay(sessions, BASELINE);
+            return {sessions: sessions.length, trades: trades.length, win, net, drawdown};
+          };
+          const totals = JSON.stringify({id, ticker: dataset.ticker, barCount, search: summarize(search), validation: summarize(validation)});
+          console.log(totals);
+          await appendFile(process.env.GITHUB_STEP_SUMMARY, 'Baseline replay verified\n\n' + totals + '\n');
+          JS
