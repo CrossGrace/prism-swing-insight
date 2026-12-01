@@ -1,12 +1,15 @@
 """Build the read-only daily swing research dashboard."""
 
 import asyncio
+from base64 import b64decode
 from datetime import date, datetime, time
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
 from zoneinfo import ZoneInfo
+from zlib import decompress
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -59,6 +62,41 @@ async def get_stock_for_replay(ticker: str) -> tuple[dict, str]:
     return {**historical, **tail}, "한국주식데이터 · 11/23~11/26 장마감 시세 대조"
 
 
+def render_fast_trade_chart(output: Path) -> None:
+    """Render the OCI snapshot from Netlify build variables."""
+    key = "PRISM_FAST_TRADES_20261127_ZLIB"
+    encoded = os.environ.get(key)
+    if not encoded:
+        chunks = [os.environ.get(f"{key}_{i}", "") for i in range(1, 4)]
+        if not any(chunks):
+            return
+        if not all(chunks):
+            raise ValueError("Incomplete Netlify OCI chart snapshot.")
+        encoded = "".join(chunks)
+    rows = json.loads(decompress(b64decode(encoded, validate=True)))
+    if len(rows) != 52 or sum(len(trades) for _, trades in rows) != 426:
+        raise ValueError("Unexpected coverage for the OCI fast-trade chart.")
+    data = json.dumps(rows, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+    data = data.replace("<", "\\u003c")
+    template = (ROOT / "dashboard/fast-trades.html").read_text(encoding="utf-8")
+    chart = output / "fast-trades"
+    chart.mkdir(parents=True, exist_ok=True)
+    (chart / "index.html").write_text(
+        template.replace("__PRISM_FAST_TRADES_DATA__", data), encoding="utf-8",
+    )
+    dashboard = output / "index.html"
+    markup = dashboard.read_text(encoding="utf-8")
+    dashboard.write_text(
+        markup.replace(
+            '  <nav class="tabs" aria-label="화면">',
+            '  <a class="status" href="./fast-trades/">OCI 1분봉 매매 포인트</a>\n'
+            '  <nav class="tabs" aria-label="화면">',
+            1,
+        ),
+        encoding="utf-8",
+    )
+
+
 async def build():
     now = datetime.now(ZoneInfo("Asia/Seoul"))
     end_day = date.fromisoformat(END)
@@ -99,6 +137,7 @@ async def build():
 
     output = ROOT / "dist/swing-dashboard"
     shutil.copytree(ROOT / "dashboard/swing", output, dirs_exist_ok=True)
+    render_fast_trade_chart(output)
     (output / "replay.json").write_text(json.dumps({
         "start": START, "end": END, "instruments": instruments,
     }, ensure_ascii=False, allow_nan=False), encoding="utf-8")

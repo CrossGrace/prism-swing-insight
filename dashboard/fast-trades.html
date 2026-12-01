@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OCI홀딩스 1분봉 매매 포인트 · PRISM Swing</title>
+<style>
+:root{color-scheme:light dark;--foreground:light-dark(#192938,#dfe8f2);--muted:light-dark(#e9f0fa,#24384c);--border:light-dark(#c0cbd7,#415366);--viz-series-1:light-dark(#087f69,#55d8bb);--viz-series-2:light-dark(#bc4637,#ff998c)}
+body{margin:0;background:light-dark(#fafbfd,#101c29);color:var(--foreground);font:16px system-ui,sans-serif}
+main{max-width:960px;margin:auto;padding:24px clamp(12px,4vw,32px) 32px}
+header{margin:0 0 24px}
+h1{font-size:clamp(1.55rem,4vw,2.15rem);margin:12px 0 5px}
+header p{margin:5px 0}
+a{color:inherit;text-underline-offset:3px}
+</style>
+</head>
+<body>
+<main>
+<header>
+<a href="/">PRISM Swing 대시보드</a>
+<h1>OCI홀딩스 1분봉 매매 포인트</h1>
+<p>2026.09.11~11.27 · 3분 하락 0.20% · RSI 상한 50 · 최대 보유 5분</p>
+<p>날짜를 선택한 뒤 화살표나 표를 누르면 모의 체결 내역을 볼 수 있습니다.</p>
+</header>
+<section id="oci-trade-chart">
+<style>
+#oci-trade-chart{color:var(--foreground,#1d2838);display:grid;gap:14px;font:14px system-ui,sans-serif}
+#oci-trade-chart *{box-sizing:border-box}
+#oci-trade-chart h3,#oci-trade-chart p{margin:0}
+#oci-trade-chart svg{display:block;width:100%;overflow:visible}
+#oci-trade-chart svg text{fill:currentColor;font:12px system-ui,sans-serif}
+#oci-trade-chart .frame{fill:none;stroke:currentColor;opacity:.21}
+#oci-trade-chart .grid{stroke:currentColor;opacity:.12}
+#oci-trade-chart .buy{fill:var(--viz-series-1,#057d67)}
+#oci-trade-chart .sell{fill:var(--viz-series-2,#b44336)}
+#oci-trade-chart .small{opacity:.68}
+#oci-trade-chart .split{stroke:currentColor;opacity:.40;stroke-dasharray:3 4}
+#oci-trade-chart .pair{stroke:currentColor;opacity:.26;stroke-width:1.1}
+#oci-trade-chart .pair.selected{opacity:.9;stroke-width:2}
+#oci-trade-chart .mark.selected path{stroke:currentColor;stroke-width:1.25}
+#oci-trade-chart .mark:focus-visible{outline:2px solid currentColor}
+#oci-trade-chart .selected-day,#oci-trade-chart .active-row{background:var(--muted,#eaf0f8);fill:var(--muted,#eaf0f8)}
+#oci-trade-chart .controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+#oci-trade-chart button,#oci-trade-chart select{font:inherit;color:inherit;background:transparent;border:1px solid var(--border,#b8c3d0);border-radius:5px;padding:5px 9px}
+#oci-trade-chart button:disabled{opacity:.45}
+#oci-trade-chart .legend{display:flex;gap:15px;flex-wrap:wrap}
+#oci-trade-chart .legend .b{color:var(--viz-series-1,#057d67)}
+#oci-trade-chart .legend .s{color:var(--viz-series-2,#b44336)}
+#oci-trade-chart .table-wrap{overflow:auto;max-height:20em}
+#oci-trade-chart table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;white-space:nowrap}
+#oci-trade-chart th,#oci-trade-chart td{padding:5px 7px;text-align:right;border-bottom:1px solid var(--border,#dbe1e9)}
+#oci-trade-chart th:first-child,#oci-trade-chart td:first-child{text-align:left}
+</style>
+<h3>전체 거래일 · 426건</h3>
+<div class="legend"><span><span class="b">▲</span> 매수</span><span><span class="s">▼</span> 매도</span><span>점선 · 후반 검증 시작</span></div>
+<svg data-overview role="img" aria-label="전체 52거래일의 모의 매수와 매도 체결가"></svg>
+<div class="controls"><button type="button" data-prev>이전</button><label>거래일 <select aria-label="거래일"></select></label><button type="button" data-next>다음</button></div>
+<h3 data-count></h3>
+<svg data-detail role="group" aria-label="거래일 장중 매수와 매도 포인트"></svg>
+<p data-readout aria-live="polite"></p>
+<div class="table-wrap"><table aria-label="선택한 거래일의 모의 매매 내역"><thead><tr><th scope="col">매수 시각</th><th scope="col">매수가 (원)</th><th scope="col">매도 시각</th><th scope="col">매도가 (원)</th><th scope="col">비용 후 손익</th></tr></thead><tbody></tbody></table></div>
+<script type="application/json">__PRISM_FAST_TRADES_DATA__</script>
+<script>
+(() => {
+  const root = document.getElementById('oci-trade-chart');
+  const days = JSON.parse(root.querySelector('script[type="application/json"]').textContent);
+  const find = (selector) => root.querySelector(selector);
+  const select = find('select');
+  const overview = find('[data-overview]');
+  const detail = find('[data-detail]');
+  const tradeReadout = find('[data-readout]');
+  const table = find('tbody');
+  const previous = find('[data-prev]');
+  const next = find('[data-next]');
+  const count = find('[data-count]');
+  const krw = new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 2});
+  const axisKrw = new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 0});
+  const reasons = {"MINUTE_TIME_EXIT":"시간 한도","SESSION_END_EXIT":"장 종료","STOP":"손절",
+    "STOP_GAP":"갭 손절","STOP_FIRST_OR_COLLISION":"손절 우선","TAKE":"익절","TAKE_GAP":"갭 익절"};
+  const hhmm = (stamp) => stamp.slice(0, 2) + ':' + stamp.slice(2);
+  const minute = (stamp) => +stamp.slice(0, 2) * 60 + +stamp.slice(2);
+  const clock = (value) => String(Math.floor(value / 60)).padStart(2, '0') + ':' + String(value % 60).padStart(2, '0');
+  const pct = (value) => (value > 0 ? '+' : '') + value.toFixed(2) + '%';
+  let dayIndex = days.length - 1;
+  let tradeIndex = 0;
+  days.forEach(([day, rows], index) => {
+    const option = document.createElement('option');
+    option.value = index;
+    option.textContent = day + ' · ' + (day < '2026-11-06' ? '탐색' : '후반 검증') + ' · ' + rows.length + '건';
+    select.append(option);
+  });
+  const extent = (values, minPadding) => {
+    const low = Math.min(...values), high = Math.max(...values);
+    const padding = Math.max(minPadding, (high - low) * 0.09);
+    return [low - padding, high + padding];
+  };
+  function viewport(svg, svgHeight) {
+    const svgWidth = Math.max(280, Math.floor(svg.clientWidth || root.clientWidth || 720));
+    svg.setAttribute('viewBox', '0 0 '+svgWidth+' '+svgHeight);
+    svg.style.height = svgHeight + 'px';
+    return {left: 68, right: svgWidth - 16, top: 23, bottom: svgHeight - 42, width: svgWidth};
+  }
+  function axis(frame, yDomain, xTicks, xTitle) {
+    const y = (value) => frame.bottom - (value - yDomain[0]) / (yDomain[1] - yDomain[0]) * (frame.bottom - frame.top);
+    let html = '<text x="3" y="12">체결가 (원)</text>';
+    html += '<rect class="frame" x="'+frame.left+'" y="'+frame.top+'" width="'+(frame.right-frame.left)+'" height="'+(frame.bottom-frame.top)+'" />';
+    for (let i = 0; i < 4; i++) {
+      const value = yDomain[0] + (yDomain[1] - yDomain[0]) * i / 3, yy = y(value);
+      html += '<path class="grid" d="M'+frame.left+','+yy+'H'+frame.right+'" /><text text-anchor="end" x="'+(frame.left-7)+'" y="'+(yy+4)+'">'+axisKrw.format(value)+'</text>';
+    }
+    for (const [x, label, anchor] of xTicks) {
+      html += '<text text-anchor="'+anchor+'" x="'+x+'" y="'+(frame.bottom+17)+'">'+label+'</text>';
+    }
+    html += '<text text-anchor="middle" x="'+((frame.left+frame.right)/2)+'" y="'+(frame.bottom+36)+'">'+xTitle+'</text>';
+    return [html, y];
+  }
+  function triangle(x, y, size, side) {
+    const sign = side === 'buy' ? 1 : -1;
+    return 'M'+x+','+(y-sign*size)+'L'+(x-size)+','+(y+sign*size*.7)+'H'+(x+size)+'Z';
+  }
+  function drawOverview() {
+    const frame = viewport(overview, 190);
+    const step = (frame.right-frame.left)/days.length;
+    const axisDays = frame.width < 460 ? [0, 25, 51] : [0, 10, 20, 30, 40, 51];
+    const xTicks = axisDays.map(i => [frame.left+step*(i+.5), days[i][0].slice(5), i===0?'start':i===51?'end':'middle']);
+    const allPrices = days.flatMap(([, rows]) => rows.flatMap(row=>[row[1],row[3]]));
+    const [axes,y] = axis(frame, extent(allPrices, 100), xTicks, '거래일 (2026년)');
+    let marks = '<rect class="selected-day" x="'+(frame.left+step*dayIndex)+'" y="'+frame.top+'" width="'+step+'" height="'+(frame.bottom-frame.top)+'" />';
+    days.forEach(([day,rows], i) => {
+      rows.forEach(row => {
+        const xx = (time) => frame.left + (i + .18 + Math.max(0, Math.min(1, (minute(time)-540)/440))*.66)*step;
+        marks += '<path class="buy small" d="'+triangle(xx(row[0]),y(row[1]),2.1,'buy')+'" /><path class="sell small" d="'+triangle(xx(row[2]),y(row[3]),2.1,'sell')+'" />';
+      });
+    });
+    const partitionIndex = days.findIndex(([date]) => date >= '2026-11-06');
+    if (partitionIndex > 0) {
+      const splitX = frame.left+step*partitionIndex;
+      marks += '<path class="split" d="M'+splitX+','+frame.top+'V'+frame.bottom+'" />';
+    }
+    overview.innerHTML = axes + marks + '<rect data-days-hit="1" x="'+frame.left+'" y="'+frame.top+'" width="'+(frame.right-frame.left)+'" height="'+(frame.bottom-frame.top)+'" fill="transparent" />';
+    overview.querySelector('[data-days-hit]').addEventListener('click', (event) => {
+      const box = overview.getBoundingClientRect();
+      const fraction = ((event.clientX-box.left)*frame.width/box.width-frame.left)/step;
+      setDay(Math.min(days.length-1, Math.max(0, Math.floor(fraction))));
+    });
+  }
+  function drawDetail() {
+    const [,rows] = days[dayIndex];
+    const frame = viewport(detail, 250);
+    const start = days[dayIndex][0] === '2026-11-19' ? 600 : 540;
+    const end = start+380;
+    const innerLeft = frame.left + 9, innerRight = frame.right - 9;
+    const x = (m) => innerLeft+(m-start)/(end-start)*(innerRight-innerLeft);
+    const times = frame.width < 460 ? [start, start+180, end] : [start, start+120, start+240, end];
+    const [axes,y] = axis(frame, extent(rows.flatMap(row=>[row[1],row[3]]), 60),
+      times.map((m,i)=>[x(m),clock(m),i===0?'start':i===times.length-1?'end':'middle']), '시각 (한국 시간)');
+    let lines = '', points = '';
+    rows.forEach((row, i) => {
+      const pairClass = i === tradeIndex ? ' selected' : '';
+      const plotted = [['buy',row[0],row[1],'매수'],['sell',row[2],row[3],'매도']];
+      const x1=x(minute(row[0])), x2=x(minute(row[2]));
+      lines += '<path class="pair'+pairClass+'" d="M'+x1+','+y(row[1])+'L'+x2+','+y(row[3])+'" />';
+      for (const [side,stamp,price,label] of plotted) {
+        const xx=x(minute(stamp)), yy=y(price);
+        points += '<g class="mark '+side+pairClass+'" data-index="'+i+'" role="button" tabindex="0" aria-label="'+label+' '+hhmm(stamp)+' '+krw.format(price)+'원">'+
+          '<circle fill="transparent" cx="'+xx+'" cy="'+yy+'" r="13" /><path d="'+triangle(xx,yy,5.5,side)+'" /></g>';
+      }
+    });
+    detail.innerHTML = axes + lines + points;
+    detail.querySelectorAll('.mark').forEach(mark => {
+      const choose = () => setTrade(+mark.dataset.index);
+      mark.addEventListener('click',choose);
+      mark.addEventListener('keydown',event => {
+        if (event.key==='Enter' || event.key===' ') {event.preventDefault();choose();}
+      });
+    });
+  }
+  function drawTable() {
+    const [,rows] = days[dayIndex];
+    table.innerHTML = rows.map((row,i) => '<tr data-row="'+i+'"'+(i===tradeIndex?' class="active-row"':'')+'>'+
+      '<td><button type="button" aria-pressed="'+(i===tradeIndex)+'">'+hhmm(row[0])+'</button></td><td>'+krw.format(row[1])+
+      '</td><td>'+hhmm(row[2])+'</td><td>'+krw.format(row[3])+'</td><td>'+pct(row[4])+'</td></tr>').join('');
+    table.querySelectorAll('[data-row]').forEach(button => button.addEventListener('click',()=>setTrade(+button.dataset.row)));
+    const row=rows[tradeIndex];
+    tradeReadout.textContent='거래 '+(tradeIndex+1)+' · 매수 '+hhmm(row[0])+' '+krw.format(row[1])+'원 → 매도 '+
+      hhmm(row[2])+' '+krw.format(row[3])+'원 · 비용 후 '+pct(row[4])+' · '+(reasons[row[5]] || row[5]);
+  }
+  function setTrade(index) {
+    tradeIndex=index;
+    drawDetail();
+    drawTable();
+  }
+  function setDay(index) {
+    dayIndex=index;
+    tradeIndex=0;
+    select.value=index;
+    previous.disabled=index===0;
+    next.disabled=index===days.length-1;
+    const [day,rows]=days[index];
+    count.textContent=day+' · '+rows.length+'건';
+    drawOverview();
+    drawDetail();
+    drawTable();
+  }
+  select.addEventListener('change',()=>setDay(+select.value));
+  previous.addEventListener('click',()=>setDay(dayIndex-1));
+  next.addEventListener('click',()=>setDay(dayIndex+1));
+  setDay(dayIndex);
+  if (typeof ResizeObserver==='function') {
+    const observer=new ResizeObserver(()=>{drawOverview();drawDetail();});
+    observer.observe(root);
+  }
+})();
+</script>
+</section>
+</main>
+</body>
+</html>
