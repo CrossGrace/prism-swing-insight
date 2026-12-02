@@ -6,6 +6,7 @@ import {test} from 'node:test';
 import {BASELINE, prepareReplay, replay} from '../dashboard/swing/policy-lab/replay.mjs';
 import {MIXED_PRESET, rankSizing, sizingCandidates, sizingMetrics} from '../dashboard/swing/policy-lab/sizing.mjs';
 import {execFileSync} from 'node:child_process';
+import {reviewPositionIntent} from '../dashboard/swing/policy-lab/runtime/position-review.mjs';
 import {entryReviewSnapshots} from '../dashboard/swing/policy-lab/runtime/entry-review.mjs';
 import {minuteFeatureSnapshots} from '../dashboard/swing/policy-lab/runtime/features.mjs';
 import {campaignExcursions} from '../dashboard/swing/policy-lab/runtime/excursions.mjs';
@@ -531,4 +532,21 @@ test('entry shadow queue deduplicates rule and 15-minute requests and exposes co
   assert.equal(snapshot.five_minute_bars.length, 3);
   assert.equal(snapshot.daily_bars.length, 0);
   assert.deepEqual([...entryReviewSnapshots(search, policy, 1_000_000, snapshot.as_of)], snapshots);
+});
+
+test('position review gives mandatory stop priority and rejects increased risk', () => {
+  const asOf = '2026-11-05T09:15:00+09:00';
+  const state = {asOf, id: 'p1', shares: 10, buyStages: 6, maxStages: 7, mark: 100,
+    protectiveStop: 95, availableAddShares: 2, canAdd: true};
+  const intent = {asOf, validUntil: '2026-11-05T09:16:00+09:00', positionId: 'p1'};
+  assert.deepEqual(reviewPositionIntent({...state, mark: 93}, {...intent, action: 'ADD', shares: 1}),
+    {status: 'RULE_EXIT', reason: 'PROTECTIVE_STOP'});
+  assert.equal(reviewPositionIntent(state, {...intent, action: 'TIGHTEN_STOP', stop: 93}).status, 'REJECTED');
+  assert.deepEqual(reviewPositionIntent(state, {...intent, action: 'TIGHTEN_STOP', stop: 97}),
+    {status: 'REVIEW', action: 'TIGHTEN_STOP', stop: 97});
+  assert.equal(reviewPositionIntent(state, {...intent, action: 'ADD', shares: 3}).status, 'REJECTED');
+  assert.equal(reviewPositionIntent({...state, buyStages: 7}, {...intent, action: 'ADD', shares: 1}).status,
+    'REJECTED');
+  assert.equal(reviewPositionIntent(state, {...intent, action: 'TAKE_PARTIAL', shares: 10}).status, 'REJECTED');
+  assert.equal(reviewPositionIntent({...state, id: 'p2'}, {...intent, action: 'EXIT_EARLY'}).status, 'REJECTED');
 });
