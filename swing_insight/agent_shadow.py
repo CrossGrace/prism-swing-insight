@@ -240,6 +240,7 @@ def main() -> None:
     parser.add_argument("--log", type=Path, required=True)
     parser.add_argument("--fresh", action="store_true", required=True, help="Send a paid shadow observation request.")
     parser.add_argument("--compare-regime", action="store_true", help="Include the as-of Market Pulse observation.")
+    parser.add_argument("--memory-db", type=Path, help="Load completed, reviewed memories from this database.")
     parser.add_argument("--usd-per-million", type=float, nargs=3,
                         metavar=("INPUT", "CACHED_INPUT", "OUTPUT"), help="Optional pricing for a cost estimate.")
     args = parser.parse_args()
@@ -248,6 +249,13 @@ def main() -> None:
     async def run() -> dict:
         async with AsyncOpenAI(max_retries=0) as client:
             snapshot = json.loads(args.snapshot.read_text(encoding="utf-8"))
+            if args.memory_db is not None:
+                from swing_insight.agent_memory import SwingMemory
+
+                context = snapshot.get("memory_context", {})
+                snapshot["memories"] = SwingMemory(args.memory_db).similar(
+                    as_of=snapshot["as_of"], regime=context["regime"], strategy=context["strategy"],
+                )
             log = ShadowLog(args.log)
             rates = tuple(args.usd_per_million) if args.usd_per_million is not None else None
             if args.compare_regime:
