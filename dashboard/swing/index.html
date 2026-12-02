@@ -48,6 +48,13 @@
       <div class="results-layout">
         <aside class="panel history" aria-labelledby="history-title">
           <h2 id="history-title">실행 히스토리</h2>
+          <section class="history-favorites" aria-labelledby="favorites-title">
+            <h3 id="favorites-title">즐겨찾기</h3>
+            <p id="favorite-status" role="status"></p>
+            <ul id="favorites-list"></ul>
+            <button id="more-favorites" type="button" hidden>즐겨찾기 더 보기</button>
+            <button id="retry-favorites" type="button" hidden>즐겨찾기 다시 불러오기</button>
+          </section>
           <p id="history-status" role="status"></p>
           <ul id="history-list"></ul>
           <button id="more-history" type="button" hidden>이전 기록 더 보기</button>
