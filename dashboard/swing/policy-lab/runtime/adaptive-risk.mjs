@@ -2,12 +2,14 @@ const positive = value => Number.isFinite(value) && value > 0;
 const percentage = value => positive(value) && value <= 100;
 
 export function validateAdaptiveRisk(input) {
-  const {firstEntry, accountRiskPct, emergencyDrawdownPct, trailingPct, cooldownSessions} = input;
+  const {firstEntry, accountRiskPct, emergencyDrawdownPct, trailingPct, trailingAtrMultiple, addAtrMultiple, cooldownSessions} = input;
   if (!firstEntry || !['fixed', 'capitalPct', 'riskBudget'].includes(firstEntry.mode)
       || (firstEntry.mode === 'fixed' && !positive(firstEntry.amountKrw))
       || (firstEntry.mode === 'capitalPct' && !percentage(firstEntry.capitalPct))
       || !percentage(accountRiskPct) || !percentage(emergencyDrawdownPct)
       || !(trailingPct === undefined || percentage(trailingPct))
+      || (trailingAtrMultiple !== undefined && (!positive(trailingAtrMultiple) || trailingPct !== undefined))
+      || (addAtrMultiple !== undefined && !positive(addAtrMultiple))
       || !Number.isInteger(cooldownSessions) || cooldownSessions < 0) {
     throw new Error('Provide explicit sizing, risk, drawdown and cooldown parameters.');
   }
@@ -34,9 +36,13 @@ export function remainingRiskBudget(config, equity, stopPct, lanes, exitFactor) 
   return Math.max(0, equity * config.accountRiskPct / 100 - committed);
 }
 
-export function tightenTrailingStops(lots, close, trailingPct) {
-  if (trailingPct === undefined) return;
+export function tightenTrailingStops(lots, close, config, atr14) {
+  const {trailingAtrMultiple, trailingPct} = config;
+  let stop;
+  if (trailingAtrMultiple !== undefined && positive(atr14)) stop = close - trailingAtrMultiple * atr14;
+  if (trailingPct !== undefined) stop = close * (1 - trailingPct / 100);
+  if (!positive(stop)) return;
   for (const lot of lots) {
-    lot.trailingStop = Math.max(lot.trailingStop ?? 0, close * (1 - trailingPct / 100));
+    lot.trailingStop = Math.max(lot.trailingStop ?? 0, stop);
   }
 }

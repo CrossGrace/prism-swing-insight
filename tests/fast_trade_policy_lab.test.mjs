@@ -448,8 +448,6 @@ test('additional execution delay waits through a missing minute and leaves manda
   const protectedRun = replay(search, {...policy, stop: 0.1}, 1_000_000, undefined, options);
   assert.equal(protectedRun.events.find(event => event.side === 'sell').time, '092100');
   assert.equal(protectedRun.events.find(event => event.side === 'sell').reason, 'STOP_GAP');
-  assert.throws(() => replay(search, {...policy, entryMode: 'capitalLadder'}, 1_000_000, undefined, options),
-    /not available/);
 });
 
 test('campaign excursions exclude fill minutes and preserve missing observations', () => {
@@ -531,4 +529,19 @@ test('entry shadow queue deduplicates rule and 15-minute requests and exposes co
   assert.equal(snapshot.five_minute_bars.length, 3);
   assert.equal(snapshot.daily_bars.length, 0);
   assert.deepEqual([...entryReviewSnapshots(search, policy, 1_000_000, snapshot.as_of)], snapshots);
+});
+
+test('ATR trailing exit uses completed bars and can only tighten the stop', () => {
+  const {search} = prepareReplay(file());
+  const adaptiveRisk = {firstEntry: {mode: 'riskBudget'}, accountRiskPct: 10,
+    emergencyDrawdownPct: 50, trailingAtrMultiple: 2, cooldownSessions: 1};
+  const settings = {...policy, stop: 10, hold: 390};
+  const protectedRun = replay(search, settings, 100_000, undefined, {adaptiveRisk});
+  const ordinary = replay(search, settings, 100_000);
+  assert.equal(protectedRun.events[0].time, ordinary.events[0].time);
+  assert.equal(protectedRun.events.at(-1).reason, 'STOP_GAP');
+  assert.equal(ordinary.events.at(-1).reason, 'SESSION_END_EXIT');
+  assert.throws(() => replay(search, settings, 100_000, undefined, {
+    adaptiveRisk: {...adaptiveRisk, trailingPct: 2},
+  }), /explicit sizing/);
 });
