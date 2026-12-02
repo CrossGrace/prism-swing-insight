@@ -1,3 +1,4 @@
+import {LADDER_FIELDS} from '../../dashboard/swing/policy-lab/capital-ladder.mjs';
 import {FIELDS, MAX_DATASET_BYTES, TICKERS, prepareReplay, replay, validatePolicy} from '../../dashboard/swing/policy-lab/replay.mjs';
 import {requestDatasets, requestTable} from '../../tools/supabase_minute_store.mjs';
 
@@ -28,7 +29,7 @@ async function loadRecordedChart(run, url, key) {
 }
 
 function createRun(source, input) {
-  const fields = ['id', 'name', 'entryMode', 'strategies', ...FIELDS.map(([field]) => field)];
+  const fields = ['id', 'name', 'entryMode', 'strategies', ...LADDER_FIELDS, ...FIELDS.map(([field]) => field)];
   const policy = validatePolicy(Object.fromEntries(fields
     .filter(field => Object.hasOwn(input.policy ?? {}, field))
     .map(field => [field, input.policy[field]])));

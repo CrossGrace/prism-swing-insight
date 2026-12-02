@@ -297,3 +297,32 @@ test('save the selected date range and immutable policy, then reload account-pri
   assert.equal((await (await listFavorites(owner)).json()).items.length, 0);
   assert.equal((await (await simulationRuns(new Request(endpoint), owner)).json()).items.length, 1);
 });
+
+test('capital weights fund each next-open batch, including an optional seventh stage', () => {
+  const prices = [...Array(11).fill(100), 97, 97.2, 97.2, 96,96,95,95,94,94,93,93,92,92,91,91,91];
+  const raw = prices.map((x,i)=>['09'+String(i).padStart(2,'0')+'00',x,x,x,x,10]);
+  const data = prepareReplay(file(raw)).search;
+  const p = {entryMode:'capitalLadder', fee:0,tax:0,slip:0,addStepPct:0.75};
+  const first = replay(data,p,10_000_000);
+  assert.deepEqual(first.stageCounts,[1,1,1,1,1,1,0]);
+  const weights = [10,10,10,20,20,20,10];
+  const custom = replay(data,{...p,weights},10_000_000);
+  assert.deepEqual(custom.stageCounts,[1,1,1,1,1,1,1]);
+  assert.deepEqual(custom.events.map((e,i)=>e.shares),
+    custom.events.map((e,i)=>Math.floor(10_000_000*weights[i]/100/e.price)));
+  assert.throws(()=>replay(data,{...p,weights:[10,10,10,20,20,30,10]},10_000_000),/100%/);
+  assert.throws(()=>replay(data,{...p,targets:[2,1,3]},10_000_000),/오름차순/);
+});
+
+test('ladder protects the remaining average only after six fills and sells positive targets in thirds', () => {
+  const prefix=[...Array(11).fill(100),97,97.2,97.2];
+  const make=prices=>prepareReplay(file(prices.map((x,i)=>['09'+String(i).padStart(2,'0')+'00',x,x,x,x,10]))).search;
+  const p={entryMode:'capitalLadder',fee:0,tax:0,slip:0};
+  const before=replay(make([...prefix,88]),p,1e7);
+  assert.equal(before.events.filter(e=>e.side==='sell').length,0);
+  assert.ok(before.unrealizedPnl<0);
+  const gains=replay(make([...prefix,99,101,103]),p,1e7);
+  assert.deepEqual(gains.events.filter(e=>e.side==='sell').map(e=>e.reason),['분할익절 1차','분할익절 2차','분할익절 3차']);
+  const gap=replay(make([...prefix,96,96,95,95,94,94,93,93,92,92,80]),p,1e7);
+  assert.deepEqual([gap.trades[0].buyStages,gap.events.at(-1).reason,gap.events.at(-1).price,gap.shares],[6,'6차 후 손절',80,0]);
+});
