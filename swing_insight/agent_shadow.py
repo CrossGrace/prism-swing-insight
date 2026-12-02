@@ -233,6 +233,7 @@ def main() -> None:
     parser.add_argument("snapshot", type=Path)
     parser.add_argument("--log", type=Path, required=True)
     parser.add_argument("--fresh", action="store_true", required=True, help="Send a paid shadow observation request.")
+    parser.add_argument("--compare-regime", action="store_true", help="Include the as-of Market Pulse observation.")
     parser.add_argument("--usd-per-million", type=float, nargs=3,
                         metavar=("INPUT", "CACHED_INPUT", "OUTPUT"), help="Optional pricing for a cost estimate.")
     args = parser.parse_args()
@@ -241,8 +242,13 @@ def main() -> None:
     async def run() -> dict:
         async with AsyncOpenAI(max_retries=0) as client:
             snapshot = json.loads(args.snapshot.read_text(encoding="utf-8"))
+            log = ShadowLog(args.log)
             rates = tuple(args.usd_per_million) if args.usd_per_million is not None else None
-            return await observe(snapshot, client=client, log=ShadowLog(args.log), usd_per_million=rates)
+            if args.compare_regime:
+                from swing_insight.agent_regime import compare_regime
+
+                return await compare_regime(snapshot, client=client, log=log, usd_per_million=rates)
+            return await observe(snapshot, client=client, log=log, usd_per_million=rates)
 
     print(json.dumps(asyncio.run(run()), ensure_ascii=False))
 

@@ -36,7 +36,7 @@ jobs:
       - name: Isolated swing replay and minute execution tests
         env:
           PRISM_DISABLE_SIGNAL_PUBLISH: "1"
-        run: python -m pytest tests/test_swing_insight.py tests/test_minute_execution_replay.py tests/test_swing_agent_shadow.py -q
+        run: python -m pytest tests/test_swing_insight.py tests/test_minute_execution_replay.py tests/test_swing_agent_shadow.py tests/test_swing_agent_regime.py -q
 
       - name: KR/US provider-shape batch integration gate
         env:
