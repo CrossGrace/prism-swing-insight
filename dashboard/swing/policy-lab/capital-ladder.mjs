@@ -54,7 +54,7 @@ export function prepareLadder(sessions) {
     }),
   }));
 }
-export function runLadder(sessions, p, initialCapital = 10000000) {
+export function runLadder(sessions, p, initialCapital = 10000000, executionDelayMinutes = 0) {
   const weights = p.weights ?? DEFAULT_WEIGHTS;
   const stageLimit = weights[6] > 0 ? 7 : 6;
   const fee = p.fee / 10000,
@@ -181,8 +181,9 @@ export function runLadder(sessions, p, initialCapital = 10000000) {
   for (const [dayIndex, { date, bars }] of sessions.entries()) {
     let pending = null;
     for (const [i, b] of bars.entries()) {
-      const order = pending;
-      pending = null;
+      const due = pending && b.minute >= pending.minute + 1 + executionDelayMinutes;
+      const order = due ? pending : null;
+      if (due) pending = null;
       totalBars++;
       mark(b.open);
       const activeStop =
@@ -190,7 +191,7 @@ export function runLadder(sessions, p, initialCapital = 10000000) {
       if (
         b.open > activeStop &&
         order &&
-        b.minute === order.minute + 1 &&
+        (executionDelayMinutes > 0 || b.minute === order.minute + 1) &&
         b.open * (1 + slip) <= order.ceiling &&
         (!pos || pos.id === order.id) &&
         (pos?.stage ?? 0) < stageLimit
@@ -223,7 +224,8 @@ export function runLadder(sessions, p, initialCapital = 10000000) {
         }
       }
       mark(b.close);
-      if (i === bars.length - 1) continue;
+      if (pending?.id && pending.id !== pos?.id) pending = null;
+      if (pending || i === bars.length - 1) continue;
       if (!pos && b.up && b.dipFromHigh >= p.entryDip)
         pending = { minute: b.minute, ceiling: b.close * 1.005, id: null };
       if (pos && pos.stage < stageLimit && (p.addMode === 'close' || b.up)) {

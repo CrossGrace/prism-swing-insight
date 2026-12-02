@@ -1,4 +1,5 @@
 import {prepareReplay} from './market.mjs';
+import {createAtr14Tracker} from './volatility.mjs';
 
 const emaPeriods = [5, 10, 20, 60];
 const pct = (value, base) => Number.isFinite(value) && Number.isFinite(base) && base > 0
@@ -30,9 +31,8 @@ export function* minuteFeatureSnapshots(dataset, {
   const {search, validation} = prepareReplay(dataset);
   const completedSessions = [];
   const ema = emaPeriods.map(period => ({period, value: null, history: []}));
-  const ranges = [];
+  const observeVolatility = createAtr14Tracker();
   const recentBars = [];
-  let previousClose = null;
   let count = 0;
   for (const session of [...search, ...validation]) {
     const previous = completedSessions.at(-1);
@@ -46,13 +46,7 @@ export function* minuteFeatureSnapshots(dataset, {
     for (const [index, bar] of session.bars.entries()) {
       const closesAt = new Date(Date.parse(session.date) + (bar.minute + 1) * 60_000);
       const asOf = closesAt.toISOString().slice(0, 19) + '+09:00';
-      const trueRange = previousClose === null ? null
-        : Math.max(bar.high - bar.low, Math.abs(bar.high - previousClose), Math.abs(bar.low - previousClose));
-      if (trueRange !== null) {
-        ranges.push(trueRange);
-        if (ranges.length > 14) ranges.shift();
-      }
-      const atr14 = ranges.length === 14 ? ranges.reduce((sum, value) => sum + value, 0) / 14 : null;
+      const {trueRange, atr14} = observeVolatility(bar);
       count += 1;
       const trend = Object.fromEntries(ema.map(metric => {
         const {period} = metric;
@@ -95,7 +89,6 @@ export function* minuteFeatureSnapshots(dataset, {
         netFlow: knownMicro && Number.isFinite(micro.netFlow) ? micro.netFlow : null,
         orderImbalance: knownMicro && Number.isFinite(micro.orderImbalance) ? micro.orderImbalance : null,
       };
-      previousClose = bar.close;
     }
     completedSessions.push(session);
   }
