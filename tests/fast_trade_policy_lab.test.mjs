@@ -6,6 +6,7 @@ import {test} from 'node:test';
 import {BASELINE, prepareReplay, replay} from '../dashboard/swing/policy-lab/replay.mjs';
 import {MIXED_PRESET, rankSizing, sizingCandidates, sizingMetrics} from '../dashboard/swing/policy-lab/sizing.mjs';
 import {execFileSync} from 'node:child_process';
+import {assessPaperReadiness} from '../dashboard/swing/policy-lab/runtime/paper-readiness.mjs';
 import {readAgentTrace, readWalkForward} from '../dashboard/swing/policy-lab/research.mjs';
 import {reviewPositionIntent} from '../dashboard/swing/policy-lab/runtime/position-review.mjs';
 import {entryReviewSnapshots} from '../dashboard/swing/policy-lab/runtime/entry-review.mjs';
@@ -563,4 +564,19 @@ test('V2 research reader keeps prior validation separate and rejects other resul
   const trace = {mode: 'shadow', status: 'TIMEOUT', request_id: '3'.repeat(64), model: 'gpt-6-luna', latency_ms: 25};
   assert.equal(readAgentTrace(trace), trace);
   assert.throws(() => readAgentTrace({...trace, mode: 'live'}), /관찰 결과/);
+});
+
+test('paper gate distinguishes losses, missing actual evidence, and eligible review', () => {
+  const accepted = {validation: {independent: true, costsVerified: true, netPct: 1, profitFactor: 1.2,
+    drawdownPct: 10, expectancyKrw: 10, netPctAt30Bps: 0.1},
+  forward: {sessions: 20, reviewed: true}, repeats: [1, 1, 2, 0.5, 2], worstAllowedNetPct: 0,
+  incidents: {futureData: 0, duplicateOrders: 0, riskViolations: 0, orderErrors: 0}};
+  assert.equal(assessPaperReadiness(accepted).status, 'READY_FOR_REVIEW');
+  const actual = assessPaperReadiness({
+    ...accepted, validation: {...accepted.validation, netPctAt30Bps: -1}, forward: {},
+  });
+  assert.equal(actual.status, 'HOLD');
+  assert.equal(actual.checks.positiveAt30BpsSlippage, 'FAIL');
+  assert.equal(actual.checks.forwardPaperSessions, 'UNVERIFIED');
+  assert.equal(assessPaperReadiness({}).status, 'HOLD');
 });
