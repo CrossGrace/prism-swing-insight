@@ -1,3 +1,4 @@
+import {LADDER_DEFAULTS, DEFAULT_WEIGHTS} from './capital-ladder.mjs';
 import {BASELINE, ENTRY_MODES, FIELDS, MAX_DATASET_BYTES, STRATEGIES, TICKERS, prepareReplay, validatePolicy} from './replay.mjs';
 import {MIXED_PRESET, rankSizing, sizingCandidates, sizingMetrics} from './sizing.mjs';
 import {showChart} from './chart.mjs';
@@ -44,6 +45,7 @@ const moneyLabel = value => Number.isFinite(value) ? price.format(value) + '원'
 const formatTime = value => value.slice(0, 2) + ':' + value.slice(2, 4);
 const names = {all: '전체', search: '탐색', validation: '후반 검증'};
 const reasons = {
+  CONNORS_SMA5_EXIT: '5봉 평균 회복', DONCHIAN_LOW_EXIT: '10봉 저가 이탈', NR7_LOW_EXIT: 'NR7 저가 이탈',
   MINUTE_TIME_EXIT: '최대 보유 시간', STOP_GAP: '갭 하락 손절', TAKE_GAP_CAPPED: '갭 상승 익절',
   STOP_FIRST_OR_COLLISION: '손절 우선', STOP: '손절', TAKE: '익절', TAKE_STAGE: '분할 익절',
   SESSION_END_EXIT: '장 종료', TIME_EXIT: '최대 보유일', POLICY_SIGNAL: '정책 신호', PYRAMID_ADD: '추세 증액',
@@ -72,6 +74,17 @@ for (const [field, label, min, max, step] of FIELDS) {
   form.querySelector('.fields').append(wrapper);
 }
 
+const weights = DEFAULT_WEIGHTS.map((value, index) => {
+  const label = document.createElement('label');
+  label.textContent = (index + 1) + '차 자본 비중 (%)';
+  const input = document.createElement('input');
+  Object.assign(input, {type: 'number', min: index === 6 ? 0 : 0.01, max: 100, step: 0.01, value, required: true});
+  label.append(input);
+  find('#ladder-weights').append(label);
+  return input;
+});
+const ladderMode = () => entryMode.value === 'capitalLadder';
+const ladderCommon = ['addStepPct', 'stop', 'fee', 'tax', 'slip'];
 for (const strategy of STRATEGIES) {
   const label = document.createElement('label');
   label.className = 'strategy-option';
@@ -124,6 +137,9 @@ function loadPolicyFields(policy) {
   for (const field of ['name', 'entryMode', ...FIELDS.map(([field]) => field)]) {
     form.elements.namedItem(field).value = policy[field];
   }
+  weights.forEach((input, i) => {input.value = (policy.weights ?? DEFAULT_WEIGHTS)[i];});
+  form.elements.entryDip.value = policy.entryDip ?? LADDER_DEFAULTS.entryDip;
+  form.elements.targets.value = (policy.targets ?? LADDER_DEFAULTS.targets).join(', ');
   for (const checkbox of form.querySelectorAll('input[name="strategies"]')) {
     checkbox.checked = policy.strategies.includes(checkbox.value);
   }
@@ -132,6 +148,10 @@ function loadPolicyFields(policy) {
 
 function updatePolicyFields() {
   form.elements.namedItem('hold').disabled = form.elements.namedItem('maxHoldDays').valueAsNumber > 1;
+  find('#ladder-inputs').hidden = find('#ladder-inputs').disabled = !ladderMode();
+  for (const [field] of FIELDS) form.elements[field].parentElement.hidden = ladderMode() && !ladderCommon.includes(field);
+  for (const id of ['#legacy-hold','#legacy-sizing']) find(id).hidden = ladderMode();
+  sizingForm.closest('section').hidden = ladderMode();
   find('#signal-options').hidden = entryMode.value !== 'standard';
 }
 
@@ -140,6 +160,8 @@ function draftPolicy() {
   return validatePolicy({
     id: select.value, name: values.get('name').trim(),
     ...Object.fromEntries(FIELDS.map(([field]) => [field, form.elements.namedItem(field).valueAsNumber])),
+    ...(ladderMode() ? {weights: weights.map(e=>e.valueAsNumber), targets: form.elements.targets.value.split(',').map(Number),
+      entryDip: form.elements.entryDip.valueAsNumber, stopAnchor: 'average', addMode:'close'} : {}),
     entryMode: entryMode.value, strategies: values.getAll('strategies'),
   });
 }
@@ -153,6 +175,12 @@ form.addEventListener('submit', event => {
     save('정책을 저장했습니다.');
   } catch (error) {
     saveStatus.textContent = error.message;
+  }
+});
+entryMode.addEventListener('change', () => {
+  if (ladderMode()) {
+    for (const field of ladderCommon) form.elements[field].value = LADDER_DEFAULTS[field];
+    updatePolicyFields();
   }
 });
 form.addEventListener('input', () => {
@@ -174,18 +202,21 @@ find('#add-policy').addEventListener('click', () => {
     saveStatus.textContent = error.message;
   }
 });
-find('#load-mixed-policy').addEventListener('click', () => {
-  const id = 'oci-mixed-sizing';
+function loadPreset(id, preset) {
   if (!policies.some(policy => policy.id === id)) {
     if (policies.length >= 24) {
       saveStatus.textContent = '정책은 최대 24개까지 저장할 수 있습니다.';
       return;
     }
-    policies.push({...MIXED_PRESET, id});
-    save('혼합 정책을 추가했습니다.');
+    policies.push({...preset, id});
+    save('정책을 추가했습니다.');
   }
   showPolicies(id);
-});
+}
+find('#load-mixed-policy').addEventListener('click', () => loadPreset('oci-mixed-sizing', MIXED_PRESET));
+find('#load-ladder').addEventListener('click', () => loadPreset('oci-capital-ladder', {
+  ...BASELINE, ...LADDER_DEFAULTS, name: 'OCI 자본금 분할매수', entryMode: 'capitalLadder',
+}));
 
 initialCapital.addEventListener('input', updateRunButton);
 
@@ -395,7 +426,13 @@ function renderResult({summary, result, created_at}) {
     ['손익비', ratioLabel(metrics.payoffRatio)],
   ]);
   describeList(find('#parameters'), [
-    ...FIELDS.map(([field, label]) => [label, policy[field] ?? '—']),
+    ...(policy.entryMode === 'capitalLadder' ? [
+      ['단계별 자본 비중 (%)', policy.weights.join(' · ')], ['3단계 익절 (%)', policy.targets.join(' · ')],
+      ['첫 진입 하락폭 (%)', policy.entryDip], ['손절 활성 시점', '6차 체결 후'],
+      ['손절 기준', policy.stopAnchor === 'sixth' ? '6차 체결가' : '잔량 가중평단'],
+    ] : []),
+    ...FIELDS.filter(([field]) => policy.entryMode !== 'capitalLadder' || ladderCommon.includes(field))
+      .map(([field, label]) => [label, policy[field] ?? '—']),
     ['진입 방식', ENTRY_MODES[policy.entryMode] ?? '기존 실행 기록'],
     ['적용 매수 신호', policy.entryMode && policy.entryMode !== 'standard' ? ENTRY_MODES[policy.entryMode] : policy.strategies
       ? policy.strategies.map(id => STRATEGIES.find(item => item.id === id)?.name ?? id).join(', ') || '없음'
@@ -608,6 +645,54 @@ async function openRun(id) {
     }
   }
 }
+
+find('#study-file').addEventListener('change', async event => {
+  const [file] = event.target.files;
+  if (!file) return;
+  const status = find('#study-status');
+  try {
+    if (file.size > MAX_DATASET_BYTES) throw new Error();
+    const {dataset, rounds, final} = JSON.parse(await file.text());
+    if (dataset.ticker !== '010060' || !Array.isArray(rounds) || rounds.length !== 3) throw new Error();
+    const selected = final.selected;
+    validatePolicy(selected.policy);
+    const rows = find('#study-rows');
+    rows.replaceChildren();
+    const addRow = values => {
+      const row = rows.insertRow();
+      for (const value of values) row.insertCell().textContent = value;
+    };
+    for (const {number, candidates, winner} of rounds) {
+      const m = winner.metrics;
+      addRow([number + '차 · ' + candidates.length + '개', winner.policy.name,
+        percentage(m.liquidatedNet), percentage(m.drawdown), m.count + '건']);
+    }
+    for (const entry of [selected, final.previous, final.baseline]) {
+      const m = entry.metrics;
+      addRow(['후반 16일', entry.policy.name, percentage(m.liquidatedNet), percentage(m.drawdown), m.count + '건']);
+    }
+    addRow(['후반 16일', '단순 보유', percentage(final.buyAndHold.liquidatedNet), '—', '1건']);
+    status.textContent = dataset.start + ' ~ ' + dataset.end + ' · 1분봉 '
+      + dataset.bars.toLocaleString('ko-KR') + '개 · 초기자금 1,000만원. 앞 36일에서 후보를 선정하고 이전 연구에 사용한 후반 16일에서 재검증했습니다.';
+    find('#study-verdict').textContent = '선정 후보의 후반 청산 추정 잔액은 '
+      + moneyLabel(Math.round(selected.metrics.cashAfterExit)) + '입니다. 현금 보유 수익률은 0%였습니다.';
+    find('#load-study-policy').onclick = () => {
+      if (policies.length >= 24) {
+        status.textContent = '정책 편집본을 최대 24개까지 저장할 수 있습니다.';
+        return;
+      }
+      const draft = validatePolicy({...selected.policy, id: crypto.randomUUID()});
+      policies.push(draft);
+      showPolicies(draft.id);
+      save('연구 후보를 새 편집본에 복사했습니다.');
+      location.hash = 'editor';
+    };
+    find('#study-content').hidden = false;
+  } catch {
+    find('#study-content').hidden = true;
+    status.textContent = 'OCI 스윙 3회 실험 결과 JSON을 확인하세요.';
+  }
+});
 
 function route() {
   const [part, id] = location.hash.slice(1).split('/');

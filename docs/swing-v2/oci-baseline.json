@@ -1,0 +1,473 @@
+{
+  "dataset": {
+    "id": "a3ec982832b865d4ac48355320530cdd41da38debbfa9f397964d31659c28ff2",
+    "ticker": "010060",
+    "start": "2026-09-11",
+    "end": "2026-12-01",
+    "validationStart": "2026-11-06",
+    "searchSessions": 36,
+    "validationSessions": 18,
+    "barCount": 20450
+  },
+  "initialCapital": 10000000,
+  "cases": [
+    {
+      "id": "B01",
+      "name": "RSI 반등",
+      "policy": {
+        "id": "B01",
+        "name": "RSI 반등",
+        "dip": 0.2,
+        "rsi": 50,
+        "maxHoldDays": 1,
+        "hold": 5,
+        "stop": 3,
+        "take": 5,
+        "maxExposurePct": 100,
+        "buyTranches": 1,
+        "addStepPct": 1,
+        "entryMode": "standard",
+        "firstEntryKrw": 0,
+        "maxAddShares": 0,
+        "maxPositionShares": 0,
+        "sellTranches": 1,
+        "fee": 10,
+        "tax": 20,
+        "slip": 10,
+        "strategies": [
+          "dipReversal"
+        ]
+      },
+      "results": {
+        "all": {
+          "events": 904,
+          "trades": 452,
+          "cash": 856193.8985502134,
+          "shares": 0,
+          "endingEquity": 856193.8985502134,
+          "netLiquidationValue": 856193.8985502134,
+          "realizedPnl": -9143806.101449633,
+          "liquidatedNet": -91.43806101449786,
+          "drawdown": 91.49773847317725,
+          "ledgerSha256": "e16b20be009ef895f4fa1e6d364c2630434b2908170fe642b068065cb10c400e"
+        },
+        "search": {
+          "events": 582,
+          "trades": 291,
+          "cash": 2002422.1780001905,
+          "shares": 0,
+          "endingEquity": 2002422.1780001905,
+          "netLiquidationValue": 2002422.1780001905,
+          "realizedPnl": -7997577.8219996635,
+          "liquidatedNet": -79.97577821999809,
+          "drawdown": 80.13256250246765,
+          "ledgerSha256": "0560260562d025be35a7b584c7d2c69f196701633cece35f4a8b624699195abd"
+        },
+        "validation": {
+          "events": 322,
+          "trades": 161,
+          "cash": 4068796.3394001303,
+          "shares": 0,
+          "endingEquity": 4068796.3394001303,
+          "netLiquidationValue": 4068796.3394001303,
+          "realizedPnl": -5931203.660599746,
+          "liquidatedNet": -59.3120366059987,
+          "drawdown": 59.40723321850587,
+          "ledgerSha256": "2979b536be45e70fbca489ffde81dd2f6913ecfc2a00b71354055100851bbc21"
+        }
+      }
+    },
+    {
+      "id": "B02",
+      "name": "1분봉 돌파 하루 1회",
+      "policy": {
+        "id": "B02",
+        "name": "1분봉 돌파 하루 1회",
+        "dip": 0.2,
+        "rsi": 50,
+        "maxHoldDays": 2,
+        "hold": 390,
+        "stop": 3,
+        "take": 5,
+        "maxExposurePct": 50,
+        "buyTranches": 7,
+        "addStepPct": 1,
+        "entryMode": "breakout",
+        "firstEntryKrw": 0,
+        "maxAddShares": 0,
+        "maxPositionShares": 0,
+        "sellTranches": 7,
+        "fee": 10,
+        "tax": 20,
+        "slip": 10,
+        "strategies": [
+          "priorFiveDayBreakout"
+        ]
+      },
+      "results": {
+        "all": {
+          "events": 32,
+          "trades": 9,
+          "cash": 9978712.926021546,
+          "shares": 0,
+          "endingEquity": 9978712.926021546,
+          "netLiquidationValue": 9978712.926021546,
+          "realizedPnl": -21287.07397845536,
+          "liquidatedNet": -0.21287073978454307,
+          "drawdown": 0.5027397729328698,
+          "ledgerSha256": "127ccc94dcfb94be6e2cf61bdefa2333e2b6a73016822738175903ff9c417afc"
+        },
+        "search": {
+          "events": 16,
+          "trades": 5,
+          "cash": 9974213.783853311,
+          "shares": 0,
+          "endingEquity": 9974213.783853311,
+          "netLiquidationValue": 9974213.783853311,
+          "realizedPnl": -25786.216146690625,
+          "liquidatedNet": -0.257862161466893,
+          "drawdown": 0.3576589052425194,
+          "ledgerSha256": "82426b145b5bd5f5a17d9063a1eaca33a3227f6ec54c2d638c19fd0b370093bc"
+        },
+        "validation": {
+          "events": 16,
+          "trades": 4,
+          "cash": 10004499.142168235,
+          "shares": 0,
+          "endingEquity": 10004499.142168235,
+          "netLiquidationValue": 10004499.142168235,
+          "realizedPnl": 4499.142168235267,
+          "liquidatedNet": 0.04499142168234993,
+          "drawdown": 0.1811229136195025,
+          "ledgerSha256": "c1a8960426887020978856d8d9efeb5b4b35cf0b42df4494115736de8c363b68"
+        }
+      }
+    },
+    {
+      "id": "B03",
+      "name": "5분봉 돌파 후 첫 되돌림",
+      "policy": {
+        "id": "B03",
+        "name": "5분봉 돌파 후 첫 되돌림",
+        "dip": 0.2,
+        "rsi": 50,
+        "maxHoldDays": 2,
+        "hold": 390,
+        "stop": 3,
+        "take": 5,
+        "maxExposurePct": 50,
+        "buyTranches": 7,
+        "addStepPct": 1,
+        "entryMode": "retest",
+        "firstEntryKrw": 0,
+        "maxAddShares": 0,
+        "maxPositionShares": 0,
+        "sellTranches": 7,
+        "fee": 10,
+        "tax": 20,
+        "slip": 20,
+        "strategies": [
+          "priorFiveDayBreakout"
+        ]
+      },
+      "results": {
+        "all": {
+          "events": 29,
+          "trades": 8,
+          "cash": 9987689.411743265,
+          "shares": 0,
+          "endingEquity": 9987689.411743265,
+          "netLiquidationValue": 9987689.411743265,
+          "realizedPnl": -12310.58825673422,
+          "liquidatedNet": -0.12310588256735366,
+          "drawdown": 0.3468543755860587,
+          "ledgerSha256": "18535e4f94b3757dedc36e703d5d6529a09e5eb980bbf604177f5f75111e18fe"
+        },
+        "search": {
+          "events": 17,
+          "trades": 5,
+          "cash": 9989486.651592636,
+          "shares": 0,
+          "endingEquity": 9989486.651592636,
+          "netLiquidationValue": 9989486.651592636,
+          "realizedPnl": -10513.348407359881,
+          "liquidatedNet": -0.10513348407363843,
+          "drawdown": 0.2775594818040017,
+          "ledgerSha256": "02361ed06963f5dbab5209727527f5672a1fd297a1632ef766a9a47bc12ce835"
+        },
+        "validation": {
+          "events": 12,
+          "trades": 3,
+          "cash": 9998202.760150628,
+          "shares": 0,
+          "endingEquity": 9998202.760150628,
+          "netLiquidationValue": 9998202.760150628,
+          "realizedPnl": -1797.2398493743385,
+          "liquidatedNet": -0.017972398493715236,
+          "drawdown": 0.21497263962779734,
+          "ledgerSha256": "d2491b7737f7a74cc3cdb5189aa460fb071d994f129270aaa8d3f7fa2aaaeea8"
+        }
+      }
+    },
+    {
+      "id": "B04",
+      "name": "1분봉 돌파 및 5분봉 첫 되돌림 혼합",
+      "policy": {
+        "id": "B04",
+        "name": "1분봉 돌파 및 5분봉 첫 되돌림 혼합",
+        "dip": 0.2,
+        "rsi": 50,
+        "maxHoldDays": 2,
+        "hold": 390,
+        "stop": 3,
+        "take": 5,
+        "maxExposurePct": 50,
+        "buyTranches": 3,
+        "addStepPct": 0.25,
+        "entryMode": "mixed",
+        "firstEntryKrw": 500000,
+        "maxAddShares": 5,
+        "maxPositionShares": 0,
+        "sellTranches": 7,
+        "fee": 10,
+        "tax": 20,
+        "slip": 20,
+        "strategies": [
+          "dipReversal"
+        ]
+      },
+      "results": {
+        "all": {
+          "events": 64,
+          "trades": 14,
+          "cash": 9999308.359479811,
+          "shares": 0,
+          "endingEquity": 9999308.359479811,
+          "netLiquidationValue": 9999308.359479811,
+          "realizedPnl": -691.6405201942252,
+          "liquidatedNet": -0.0069164052018844124,
+          "drawdown": 0.7401648755921642,
+          "ledgerSha256": "0010dfcf1b4c2d1463070eff3bbd81b9a896a3156bc516fbdabd50be16f73c29"
+        },
+        "search": {
+          "events": 41,
+          "trades": 8,
+          "cash": 9990089.981444106,
+          "shares": 0,
+          "endingEquity": 9990089.981444106,
+          "netLiquidationValue": 9990089.981444106,
+          "realizedPnl": -9910.018555894465,
+          "liquidatedNet": -0.0991001855589424,
+          "drawdown": 0.6196646004736128,
+          "ledgerSha256": "9aa6079d0ab1be50bf06d285879e97628c23762bd056aef2e2641acda4185269"
+        },
+        "validation": {
+          "events": 23,
+          "trades": 6,
+          "cash": 10009218.378035706,
+          "shares": 0,
+          "endingEquity": 10009218.378035706,
+          "netLiquidationValue": 10009218.378035706,
+          "realizedPnl": 9218.37803570024,
+          "liquidatedNet": 0.09218378035704689,
+          "drawdown": 0.24839019861345735,
+          "ledgerSha256": "5b76b0e6ccada92a8e4373950693e28f829bf0b9ffbd739083daec8504a73a09"
+        }
+      }
+    },
+    {
+      "id": "B05",
+      "name": "자본 비중 분할매수",
+      "policy": {
+        "id": "B05",
+        "name": "자본 비중 분할매수",
+        "dip": 0.2,
+        "rsi": 50,
+        "maxHoldDays": 1,
+        "hold": 5,
+        "stop": 5,
+        "take": 5,
+        "maxExposurePct": 100,
+        "buyTranches": 7,
+        "addStepPct": 0.75,
+        "entryMode": "capitalLadder",
+        "firstEntryKrw": 0,
+        "maxAddShares": 0,
+        "maxPositionShares": 0,
+        "sellTranches": 3,
+        "fee": 10,
+        "tax": 20,
+        "slip": 20,
+        "strategies": [
+          "dipReversal"
+        ],
+        "weights": [
+          10,
+          10,
+          10,
+          20,
+          20,
+          30,
+          0
+        ],
+        "targets": [
+          1.5,
+          3,
+          5
+        ],
+        "entryDip": 2,
+        "stopAnchor": "average",
+        "addMode": "close"
+      },
+      "results": {
+        "all": {
+          "events": 225,
+          "trades": 33,
+          "cash": 11027668.264621414,
+          "shares": 0,
+          "endingEquity": 11027668.264621414,
+          "netLiquidationValue": 11027668.264621414,
+          "realizedPnl": 1027668.2646214147,
+          "liquidatedNet": 10.276682646214152,
+          "drawdown": 9.614761283317296,
+          "ledgerSha256": "6aabaac112031815ef713194a09c4a2825940402b9ddabe16e96cf2d870960f7"
+        },
+        "search": {
+          "events": 142,
+          "trades": 21,
+          "cash": 10535917.048270423,
+          "shares": 0,
+          "endingEquity": 10535917.048270423,
+          "netLiquidationValue": 10535917.048270423,
+          "realizedPnl": 535917.0482704238,
+          "liquidatedNet": 5.359170482704223,
+          "drawdown": 9.614761283317296,
+          "ledgerSha256": "3a4b8146d211e9abe0c97da6306f27543e064d7d44fba54394c682f584aaf852"
+        },
+        "validation": {
+          "events": 83,
+          "trades": 12,
+          "cash": 10491751.216350991,
+          "shares": 0,
+          "endingEquity": 10491751.216350991,
+          "netLiquidationValue": 10491751.216350991,
+          "realizedPnl": 491751.2163509908,
+          "liquidatedNet": 4.917512163509907,
+          "drawdown": 8.613723124979122,
+          "ledgerSha256": "e8a3c0dcaf59609e83e9472768f54ecf965e24b5ead6cf2a2da6a9fcbf0d5cd9"
+        }
+      }
+    },
+    {
+      "id": "B06",
+      "name": "단순 보유",
+      "policy": {
+        "fee": 10,
+        "tax": 20,
+        "slip": 20
+      },
+      "results": {
+        "all": {
+          "events": 1,
+          "trades": 0,
+          "cash": 137982.8350000009,
+          "shares": 45,
+          "endingEquity": 8809482.835,
+          "netLiquidationValue": 8766177.364,
+          "realizedPnl": 0,
+          "liquidatedNet": -12.338226360000004,
+          "drawdown": 41.81800431129755,
+          "ledgerSha256": "4af1bea08be859fef59e3c55c6898ed99ff72a8bda143c421556635a72c967bf"
+        },
+        "search": {
+          "events": 1,
+          "trades": 0,
+          "cash": 137982.8350000009,
+          "shares": 45,
+          "endingEquity": 9295482.835,
+          "netLiquidationValue": 9249750.280000001,
+          "realizedPnl": 0,
+          "liquidatedNet": -7.502497199999992,
+          "drawdown": 34.78208533496707,
+          "ledgerSha256": "9f0231988535137be95e3313315fe4543ebcd8e32e91a53f66cce84026d19cc9"
+        },
+        "validation": {
+          "events": 1,
+          "trades": 0,
+          "cash": 74693.40880000032,
+          "shares": 52,
+          "endingEquity": 10095093.4088,
+          "netLiquidationValue": 10045051.5312,
+          "realizedPnl": 0,
+          "liquidatedNet": 0.4505153119999994,
+          "drawdown": 33.587778850915306,
+          "ledgerSha256": "ec97bbf24e109f919868e5eb5eee34b1dba875ddf055e9735d1155c4af975363"
+        }
+      }
+    },
+    {
+      "id": "B07",
+      "name": "현금 보유",
+      "policy": {
+        "id": "B07",
+        "name": "현금 보유",
+        "dip": 0.2,
+        "rsi": 50,
+        "maxHoldDays": 1,
+        "hold": 5,
+        "stop": 3,
+        "take": 5,
+        "maxExposurePct": 100,
+        "buyTranches": 1,
+        "addStepPct": 1,
+        "entryMode": "standard",
+        "firstEntryKrw": 0,
+        "maxAddShares": 0,
+        "maxPositionShares": 0,
+        "sellTranches": 1,
+        "fee": 10,
+        "tax": 20,
+        "slip": 10,
+        "strategies": []
+      },
+      "results": {
+        "all": {
+          "events": 0,
+          "trades": 0,
+          "cash": 10000000,
+          "shares": 0,
+          "endingEquity": 10000000,
+          "netLiquidationValue": 10000000,
+          "realizedPnl": 0,
+          "liquidatedNet": 0,
+          "drawdown": 0,
+          "ledgerSha256": "374b7c279a6c9e2c48611983a0ad76bc695a4743a86e61e61cc52f3faa43cdda"
+        },
+        "search": {
+          "events": 0,
+          "trades": 0,
+          "cash": 10000000,
+          "shares": 0,
+          "endingEquity": 10000000,
+          "netLiquidationValue": 10000000,
+          "realizedPnl": 0,
+          "liquidatedNet": 0,
+          "drawdown": 0,
+          "ledgerSha256": "34c6f9d82b8516e66e6adf33770f8c3bed4c01a3ac9a784f5485f693d4a44285"
+        },
+        "validation": {
+          "events": 0,
+          "trades": 0,
+          "cash": 10000000,
+          "shares": 0,
+          "endingEquity": 10000000,
+          "netLiquidationValue": 10000000,
+          "realizedPnl": 0,
+          "liquidatedNet": 0,
+          "drawdown": 0,
+          "ledgerSha256": "ffb78964ae41ddbbcb57cbb31a93b775f5185911b0e4f6c350dfac970c0af9d8"
+        }
+      }
+    }
+  ]
+}
