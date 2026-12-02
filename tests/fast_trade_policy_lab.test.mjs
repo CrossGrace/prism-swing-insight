@@ -451,8 +451,6 @@ test('additional execution delay waits through a missing minute and leaves manda
   const protectedRun = replay(search, {...policy, stop: 0.1}, 1_000_000, undefined, options);
   assert.equal(protectedRun.events.find(event => event.side === 'sell').time, '092100');
   assert.equal(protectedRun.events.find(event => event.side === 'sell').reason, 'STOP_GAP');
-  assert.throws(() => replay(search, {...policy, entryMode: 'capitalLadder'}, 1_000_000, undefined, options),
-    /not available/);
 });
 
 test('campaign excursions exclude fill minutes and preserve missing observations', () => {
@@ -579,4 +577,52 @@ test('paper gate distinguishes losses, missing actual evidence, and eligible rev
   assert.equal(actual.checks.positiveAt30BpsSlippage, 'FAIL');
   assert.equal(actual.checks.forwardPaperSessions, 'UNVERIFIED');
   assert.equal(assessPaperReadiness({}).status, 'HOLD');
+});
+
+test('ATR trailing exit uses completed bars and can only tighten the stop', () => {
+  const {search} = prepareReplay(file());
+  const adaptiveRisk = {firstEntry: {mode: 'riskBudget'}, accountRiskPct: 10,
+    emergencyDrawdownPct: 50, trailingAtrMultiple: 2, cooldownSessions: 1};
+  const settings = {...policy, stop: 10, hold: 390};
+  const protectedRun = replay(search, settings, 100_000, undefined, {adaptiveRisk});
+  const ordinary = replay(search, settings, 100_000);
+  assert.equal(protectedRun.events[0].time, ordinary.events[0].time);
+  assert.equal(protectedRun.events.at(-1).reason, 'STOP_GAP');
+  assert.equal(ordinary.events.at(-1).reason, 'SESSION_END_EXIT');
+  assert.throws(() => replay(search, settings, 100_000, undefined, {
+    adaptiveRisk: {...adaptiveRisk, trailingPct: 2},
+  }), /explicit sizing/);
+});
+
+test('profit search excludes subsequent prices from selection and preserves the baseline ledger', async () => {
+  const {tuneOciLadder} = await import('../dashboard/swing/policy-lab/runtime/profit-study.mjs');
+  const data = file();
+  const first = tuneOciLadder(data);
+  assert.equal(first.ranked.length, 36);
+  assert.equal(new Set(first.ranked.map(item => item.policy.id)).size, 36);
+  assert.equal(first.selected, null);
+  const altered = structuredClone(data);
+  altered.sessions[1][1] = dayBars.map(([time, o, h, l, c, v]) => [time, o*3, h*3, l*3, c*3, v]);
+  assert.deepEqual(tuneOciLadder(altered).ranked, first.ranked);
+  const {validation} = prepareReplay(data);
+  const expected = replay(validation, {entryMode: 'capitalLadder'}, 10_000_000);
+  assert.equal(first.baseline[0].netLiquidationValue, expected.netLiquidationValue);
+  assert.equal(first.baseline[0].drawdown, expected.drawdown);
+});
+
+test('recorded entry ablation uses actual response availability at fill and rejects repeated records', async () => {
+  const {compareEntryTraces} = await import('../dashboard/swing/policy-lab/runtime/entry-comparison.mjs');
+  const cutoff = '2026-11-06T09:15:00+09:00';
+  const trace = {mode: 'shadow', status: 'OBSERVED', request_id: 'b'.repeat(64), snapshot_as_of: cutoff,
+    requested_at: cutoff, completed_at: '2026-11-06T09:15:20+09:00', opinion: {role: 'ENTRY', ticker: '010060',
+      snapshot_id: '2026-11-06T091400', as_of: cutoff, decision: 'VETO', strategy_id: 'dipReversal'}};
+  const late = compareEntryTraces(file(), policy, [trace]);
+  assert.deepEqual(late.rules, late.recordedVetoes);
+  assert.equal(late.coverage.late, 1);
+  const delayed = compareEntryTraces(file(), policy, [trace], 1);
+  assert.equal(delayed.coverage.vetoes, 1);
+  assert.equal(delayed.rules.completed, 1);
+  assert.equal(delayed.recordedVetoes.completed, 0);
+  assert.throws(() => compareEntryTraces(file(), policy, [trace, trace]), /duplicate/i);
+  assert.equal(reviewPositionIntent({shares: 2, mark: 90, protectiveStop: 95}, null).status, 'RULE_EXIT');
 });

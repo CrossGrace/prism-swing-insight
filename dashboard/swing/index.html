@@ -41,6 +41,19 @@
   </section>
   <section id="research" hidden>
     <header class="page-heading"><h1>V2 검증 및 Agent 관찰</h1></header>
+    <section class="panel" aria-labelledby="profit-heading">
+      <h2 id="profit-heading">OCI 분할매수 수익 튜닝</h2>
+      <p>초기자금 1,000만원으로 앞 구간에서 36개 조합을 비교합니다. 선정한 정책과 기존 정책을 후반 구간의 같은 비용·체결 조건에서 재생합니다.</p>
+      <button id="run-profit-study" type="button">OCI 분봉으로 비교 실행</button>
+      <p id="profit-status" role="status"></p>
+      <div id="profit-details" hidden>
+        <div class="table-wrap"><table aria-label="후반 구간 비용별 비교">
+          <thead><tr><th scope="col">정책</th><th scope="col">편도 슬리피지</th><th scope="col">추가 지연</th><th scope="col">순수익률</th><th scope="col">최대 낙폭</th><th scope="col">승 / 완료 거래</th></tr></thead>
+          <tbody id="profit-rows"></tbody>
+        </table></div>
+        <button id="edit-profit-policy" type="button" hidden>선정 후보를 정책 편집기에 복사</button>
+      </div>
+    </section>
     <section class="panel" aria-labelledby="walk-forward-heading">
       <h2 id="walk-forward-heading">순차 검증</h2>
       <label class="field">검증 결과 파일 <input id="walk-forward-file" type="file" accept=".json,application/json"></label>
