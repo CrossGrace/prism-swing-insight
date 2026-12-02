@@ -130,6 +130,70 @@ test('skip a pyramid add when the next open gives back the required advance', ()
   assert.equal(buys[1].time, '091800');
 });
 
+function minuteBar(index, price) {
+  const minute = 9 * 60 + index;
+  const time = String(Math.floor(minute / 60)).padStart(2, '0')
+    + String(minute % 60).padStart(2, '0') + '00';
+  return [time, price, price, price, price, 10];
+}
+
+function syntheticSessions(pricesByDay) {
+  const sessions = pricesByDay.map((prices, index) => [
+    '2026-09-' + String(index + 1).padStart(2, '0'),
+    prices.map((price, minute) => minuteBar(minute, price)),
+  ]);
+  return {version: 1, ticker: '010060', validationStart: sessions.at(-1)[0], sessions};
+}
+
+const swingPolicy = strategy => ({
+  ...policy, strategies: [strategy], maxHoldDays: 3, stop: 90, take: 90,
+});
+
+test('Donchian excludes current highs and executes entry and channel exit at the following open', () => {
+  const warm = Array(300).fill(100);
+  const prices = [...Array(14).fill(100), 105, ...Array(14).fill(106), 90, 89];
+  const source = syntheticSessions([warm, prices]);
+  const {validation} = prepareReplay(source);
+  const result = replay(validation, swingPolicy('donchianBreakout'), 10_000);
+  assert.deepEqual(result.events.map(event => [event.time, event.price, event.reason]), [
+    ['091500', 106, 'POLICY_SIGNAL'], ['093000', 89, 'DONCHIAN_LOW_EXIT'],
+  ]);
+  // Missing one observed minute makes the opening 15-minute candle ineligible.
+  source.sessions[1][1].splice(4, 1);
+  assert.equal(replay(prepareReplay(source).validation, swingPolicy('donchianBreakout'), 10_000).signals, 0);
+});
+
+test('Connors warms up across the split, then buys an oversold pullback and sells the SMA5 recovery', () => {
+  const warm = Array.from({length: 10}, (_, day) =>
+    Array.from({length: 300}, (_, minute) => 500 + day * 20 + Math.floor(minute / 15)));
+  const prices = [695, 690, 685, 680, 700].flatMap(price => Array(15).fill(price));
+  prices.push(703);
+  const {validation} = prepareReplay(syntheticSessions([...warm, prices]));
+  const result = replay(validation, swingPolicy('connorsRsi2'), 100_000);
+  assert.equal(result.trades.length, 1);
+  assert.equal(result.trades[0].reason, 'CONNORS_SMA5_EXIT');
+  assert.equal(result.trades[0].sell, 703);
+  const cold = prepareReplay(syntheticSessions([warm[0], prices])).validation;
+  assert.equal(replay(cold, swingPolicy('connorsRsi2'), 100_000).signals, 0);
+});
+
+test('NR7 enters on the next open and keeps the setup-session floor for overnight exits', () => {
+  const warm = Array.from({length: 7}, (_, day) => {
+    const prices = Array(380).fill(100);
+    prices[15] = day === 6 ? 101 : 105;
+    prices[20] = day === 6 ? 99 : 95;
+    return prices;
+  });
+  const source = syntheticSessions([...warm, [100, 103, 104], [98, 97]]);
+  source.validationStart = source.sessions[7][0];
+  const result = replay(prepareReplay(source).validation, swingPolicy('crabelNr7'), 10_000);
+  assert.deepEqual(result.events.map(event => [event.time, event.price, event.reason]), [
+    ['090200', 104, 'POLICY_SIGNAL'], ['090100', 97, 'NR7_LOW_EXIT'],
+  ]);
+  source.sessions[0][1].pop();
+  assert.equal(replay(prepareReplay(source).validation, swingPolicy('crabelNr7'), 10_000).signals, 0);
+});
+
 test('turning every entry strategy off keeps the account in cash', () => {
   const data = prepareReplay(file());
   const result = replay(data.search, {...policy, strategies: []}, 1_000_000);
@@ -296,4 +360,33 @@ test('save the selected date range and immutable policy, then reload account-pri
   assert.equal((await (await changeFavorite(owner, false)).json()).favorite_at, null);
   assert.equal((await (await listFavorites(owner)).json()).items.length, 0);
   assert.equal((await (await simulationRuns(new Request(endpoint), owner)).json()).items.length, 1);
+});
+
+test('capital weights fund each next-open batch, including an optional seventh stage', () => {
+  const prices = [...Array(11).fill(100), 97, 97.2, 97.2, 96,96,95,95,94,94,93,93,92,92,91,91,91];
+  const raw = prices.map((x,i)=>['09'+String(i).padStart(2,'0')+'00',x,x,x,x,10]);
+  const data = prepareReplay(file(raw)).search;
+  const p = {entryMode:'capitalLadder', fee:0,tax:0,slip:0,addStepPct:0.75};
+  const first = replay(data,p,10_000_000);
+  assert.deepEqual(first.stageCounts,[1,1,1,1,1,1,0]);
+  const weights = [10,10,10,20,20,20,10];
+  const custom = replay(data,{...p,weights},10_000_000);
+  assert.deepEqual(custom.stageCounts,[1,1,1,1,1,1,1]);
+  assert.deepEqual(custom.events.map((e,i)=>e.shares),
+    custom.events.map((e,i)=>Math.floor(10_000_000*weights[i]/100/e.price)));
+  assert.throws(()=>replay(data,{...p,weights:[10,10,10,20,20,30,10]},10_000_000),/100%/);
+  assert.throws(()=>replay(data,{...p,targets:[2,1,3]},10_000_000),/오름차순/);
+});
+
+test('ladder protects the remaining average only after six fills and sells positive targets in thirds', () => {
+  const prefix=[...Array(11).fill(100),97,97.2,97.2];
+  const make=prices=>prepareReplay(file(prices.map((x,i)=>['09'+String(i).padStart(2,'0')+'00',x,x,x,x,10]))).search;
+  const p={entryMode:'capitalLadder',fee:0,tax:0,slip:0};
+  const before=replay(make([...prefix,88]),p,1e7);
+  assert.equal(before.events.filter(e=>e.side==='sell').length,0);
+  assert.ok(before.unrealizedPnl<0);
+  const gains=replay(make([...prefix,99,101,103]),p,1e7);
+  assert.deepEqual(gains.events.filter(e=>e.side==='sell').map(e=>e.reason),['분할익절 1차','분할익절 2차','분할익절 3차']);
+  const gap=replay(make([...prefix,96,96,95,95,94,94,93,93,92,92,80]),p,1e7);
+  assert.deepEqual([gap.trades[0].buyStages,gap.events.at(-1).reason,gap.events.at(-1).price,gap.shares],[6,'6차 후 손절',80,0]);
 });

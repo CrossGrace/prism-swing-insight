@@ -61,6 +61,21 @@
           <button id="retry-history" type="button" hidden>다시 불러오기</button>
         </aside>
         <div class="result-column">
+          <section class="panel research-results" aria-labelledby="study-title">
+            <h2 id="study-title">OCI홀딩스 스윙 정책 · 3회 실험</h2>
+            <p id="study-status" role="status">연구 결과 JSON을 선택하면 회차별 수익과 후반 검증 결과를 확인할 수 있습니다.</p>
+            <label>연구 결과 열기 <input type="file" id="study-file" accept=".json,application/json"></label>
+            <div id="study-content" hidden>
+              <div class="table-wrap research-table">
+                <table aria-label="회차별 선정 정책과 같은 기간 비교 결과">
+                  <thead><tr><th scope="col">구간</th><th scope="col">정책</th><th scope="col">청산 비용 반영 수익률</th><th scope="col">최대 낙폭</th><th scope="col">완료 거래</th></tr></thead>
+                  <tbody id="study-rows"></tbody>
+                </table>
+              </div>
+              <p id="study-verdict"></p>
+              <button type="button" id="load-study-policy">선정 후보를 정책 편집기로 복사</button>
+            </div>
+          </section>
           <section id="result-empty" class="panel empty"><h2>시뮬레이션 결과</h2>
             <p>히스토리에서 실행을 선택하거나 새 시뮬레이션을 실행하세요.</p>
             <a class="button" href="#editor">Policy 수정 열기</a>
@@ -125,18 +140,27 @@
           <label class="field">정책 <select id="policy-select"></select></label>
           <button id="add-policy" type="button">선택 정책 복제</button>
           <button id="load-mixed-policy" type="button">OCI 혼합 정책 불러오기</button>
+          <button type="button" id="load-ladder">자본금 분할 정책 불러오기</button>
         </div>
         <form id="policy-form">
           <div class="fields">
             <label class="field">정책 이름 <input name="name" required maxlength="56"></label>
             <label class="field">진입 방식 <select name="entryMode"></select></label>
           </div>
-          <p class="hint">최대 보유 1일은 당일 정책입니다. 2~3일은 매수일을 포함해 거래일 수를 세며, 당일 보유 분 입력은 1일 정책에서만 씁니다.</p>
+          <fieldset id="ladder-inputs" hidden><legend>자본금 분할 정책</legend>
+            <div class="fields" id="ladder-weights"></div>
+            <div class="fields">
+              <label>첫 진입 하락폭 (%) <input name="entryDip" type="number" min="0.01" max="99" step="0.01"></label>
+              <label>3단계 익절 목표 (%) <input name="targets" value="1.5, 3, 5"></label>
+            </div>
+            <p class="hint">7개 비중의 합은 100%입니다. 7차가 0%이면 6차까지 매수합니다. 6차 체결부터 보유 평단 기준 손절을 적용합니다. 익절 시 남은 수량을 남은 단계 수로 나눠 매도하며, 보유 기한은 없습니다.</p>
+          </fieldset>
+          <p id="legacy-hold" class="hint">최대 보유 1일은 당일 정책입니다. 2~3일은 매수일을 포함해 거래일 수를 세며, 당일 보유 분 입력은 1일 정책에서만 씁니다.</p>
           <fieldset id="signal-options" class="strategy-options">
             <legend>매수 신호 (선택한 신호는 OR로 결합)</legend>
             <div id="strategy-options"></div>
           </fieldset>
-          <p class="hint">첫 매수 한도는 수수료를 포함합니다. 남은 예산은 추가매수 단계에 나눠 배정합니다. 혼합 방식은 투자 비중 한도를 두 신호에 균등 배정합니다.</p>
+          <p id="legacy-sizing" class="hint">첫 매수 한도는 수수료를 포함합니다. 남은 예산은 추가매수 단계에 나눠 배정합니다. 혼합 방식은 투자 비중 한도를 두 신호에 균등 배정합니다.</p>
           <button type="submit">정책 저장</button>
         </form>
         <p id="save-status" role="status">정책 편집본은 이 브라우저에 저장됩니다.</p>
