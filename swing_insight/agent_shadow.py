@@ -209,13 +209,19 @@ def main() -> None:
     parser.add_argument("snapshot", type=Path)
     parser.add_argument("--log", type=Path, required=True)
     parser.add_argument("--fresh", action="store_true", required=True, help="Send a paid shadow observation request.")
+    parser.add_argument("--compare-regime", action="store_true", help="Include the as-of Market Pulse observation.")
     args = parser.parse_args()
     from openai import AsyncOpenAI
 
     async def run() -> dict:
         async with AsyncOpenAI(max_retries=0) as client:
             snapshot = json.loads(args.snapshot.read_text(encoding="utf-8"))
-            return await observe(snapshot, client=client, log=ShadowLog(args.log))
+            log = ShadowLog(args.log)
+            if args.compare_regime:
+                from swing_insight.agent_regime import compare_regime
+
+                return await compare_regime(snapshot, client=client, log=log)
+            return await observe(snapshot, client=client, log=log)
 
     print(json.dumps(asyncio.run(run()), ensure_ascii=False))
 
