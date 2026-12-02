@@ -6,6 +6,7 @@ import {test} from 'node:test';
 import {BASELINE, prepareReplay, replay} from '../dashboard/swing/policy-lab/replay.mjs';
 import {MIXED_PRESET, rankSizing, sizingCandidates, sizingMetrics} from '../dashboard/swing/policy-lab/sizing.mjs';
 import {execFileSync} from 'node:child_process';
+import {readAgentTrace, readWalkForward} from '../dashboard/swing/policy-lab/research.mjs';
 import {reviewPositionIntent} from '../dashboard/swing/policy-lab/runtime/position-review.mjs';
 import {entryReviewSnapshots} from '../dashboard/swing/policy-lab/runtime/entry-review.mjs';
 import {minuteFeatureSnapshots} from '../dashboard/swing/policy-lab/runtime/features.mjs';
@@ -547,6 +548,19 @@ test('position review gives mandatory stop priority and rejects increased risk',
     'REJECTED');
   assert.equal(reviewPositionIntent(state, {...intent, action: 'TAKE_PARTIAL', shares: 10}).status, 'REJECTED');
   assert.equal(reviewPositionIntent({...state, id: 'p2'}, {...intent, action: 'EXIT_EARLY'}).status, 'REJECTED');
+});
+
+test('V2 research reader keeps prior validation separate and rejects other result formats', () => {
+  const study = {manifest: {version: 1, mode: 'walk-forward', result: 'research',
+    commit: '1'.repeat(40), datasetSha256: '2'.repeat(64)},
+  holdoutStart: '2026-11-06',
+  folds: [{training: ['2026-10-01', '2026-10-30'], testing: ['2026-11-02', '2026-11-05'],
+    selectedId: null, validation: null}]};
+  assert.equal(readWalkForward(study), study);
+  assert.throws(() => readWalkForward({...study, holdoutStart: '2026-11-05'}), /결과 파일/);
+  const trace = {mode: 'shadow', status: 'TIMEOUT', request_id: '3'.repeat(64), model: 'gpt-6-luna', latency_ms: 25};
+  assert.equal(readAgentTrace(trace), trace);
+  assert.throws(() => readAgentTrace({...trace, mode: 'live'}), /관찰 결과/);
 });
 
 test('ATR trailing exit uses completed bars and can only tighten the stop', () => {

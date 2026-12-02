@@ -16,6 +16,7 @@
       <a href="#dashboard" data-main="dashboard" aria-current="page">대시보드</a>
       <a href="#applied" data-main="applied">적용 정책</a>
       <a href="#results" data-main="simulation">Policy 수정 및 시뮬레이션</a>
+      <a href="#research" data-main="research">V2 연구</a>
     </nav>
   </div>
 </header>
@@ -37,6 +38,30 @@
       <p>계좌 연결 후 시뮬레이션 히스토리에서 적용할 정책을 선택할 수 있습니다.</p>
       <a class="button" href="#results">시뮬레이션 히스토리 보기</a>
     </div>
+  </section>
+  <section id="research" hidden>
+    <header class="page-heading"><h1>V2 검증 및 Agent 관찰</h1></header>
+    <section class="panel" aria-labelledby="walk-forward-heading">
+      <h2 id="walk-forward-heading">순차 검증</h2>
+      <label class="field">검증 결과 파일 <input id="walk-forward-file" type="file" accept=".json,application/json"></label>
+      <p id="walk-forward-status" role="status"></p>
+      <div id="walk-forward-details" hidden>
+        <div class="table-wrap">
+          <table aria-label="순차 검증 구간별 결과">
+            <thead><tr><th scope="col">학습</th><th scope="col">검증</th><th scope="col">후보</th>
+              <th scope="col">완료 거래</th><th scope="col">순수익률</th><th scope="col">최대 낙폭</th>
+              <th scope="col">손익계수</th></tr></thead>
+            <tbody id="walk-forward-rows"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+    <section class="panel" aria-labelledby="agent-trace-heading">
+      <h2 id="agent-trace-heading">Agent 관찰</h2>
+      <label class="field">관찰 결과 파일 <input id="agent-trace-file" type="file" accept=".json,application/json"></label>
+      <p id="agent-trace-status" role="status"></p>
+      <p id="agent-trace-summary"></p>
+    </section>
   </section>
   <section id="simulation" hidden>
     <header class="page-heading"><h1>Policy 수정 및 시뮬레이션</h1></header>

@@ -1,3 +1,4 @@
+import {readAgentTrace, readWalkForward} from './research.mjs';
 import {LADDER_DEFAULTS, DEFAULT_WEIGHTS} from './capital-ladder.mjs';
 import {BASELINE, ENTRY_MODES, FIELDS, MAX_DATASET_BYTES, STRATEGIES, TICKERS, prepareReplay, validatePolicy} from './replay.mjs';
 import {MIXED_PRESET, rankSizing, sizingCandidates, sizingMetrics} from './sizing.mjs';
@@ -694,11 +695,58 @@ find('#study-file').addEventListener('change', async event => {
   }
 });
 
+function bindResearchFile(selector, status, parse, render) {
+  let selected = 0;
+  find(selector).addEventListener('change', async event => {
+    const selection = ++selected;
+    const [file] = event.target.files;
+    if (!file) {
+      render(null);
+      find(status).textContent = '';
+      return;
+    }
+    try {
+      if (!file.size || file.size > MAX_DATASET_BYTES) throw new Error('결과 파일 크기를 확인하세요.');
+      const value = parse(JSON.parse(await file.text()));
+      if (selection === selected) render(value);
+    } catch {
+      if (selection !== selected) return;
+      render(null);
+      find(status).textContent = '결과 JSON의 종류와 파일 크기를 확인하세요.';
+    }
+  });
+}
+
+bindResearchFile('#walk-forward-file', '#walk-forward-status', readWalkForward, study => {
+  const rows = find('#walk-forward-rows');
+  rows.replaceChildren();
+  find('#walk-forward-details').hidden = !study;
+  if (!study) return;
+  for (const fold of study.folds) {
+    const stats = fold.validation;
+    const row = rows.insertRow();
+    for (const value of [fold.training.join(' ~ '), fold.testing.join(' ~ '), fold.selectedId ?? '—',
+      stats?.completed ?? '—', stats ? percentage(stats.liquidatedNet) : '—',
+      stats ? percentage(stats.drawdown) : '—', ratioLabel(stats?.profitFactor)]) {
+      row.insertCell().textContent = value;
+    }
+  }
+  find('#walk-forward-status').textContent =
+    study.holdoutStart + '부터 검증에서 제외 · 엔진 ' + study.manifest.commit.slice(0, 8);
+});
+
+bindResearchFile('#agent-trace-file', '#agent-trace-status', readAgentTrace, trace => {
+  find('#agent-trace-summary').textContent = trace?.opinion?.summary ?? '';
+  if (!trace) return;
+  const state = trace.opinion?.decision ?? trace.status;
+  find('#agent-trace-status').textContent = trace.model + ' · ' + state + ' · ' + trace.latency_ms + 'ms';
+});
+
 function route() {
   const [part, id] = location.hash.slice(1).split('/');
-  const tab = ['applied', 'editor', 'results'].includes(part) ? part : 'dashboard';
+  const tab = ['applied', 'editor', 'results', 'research'].includes(part) ? part : 'dashboard';
   const main = ['editor', 'results'].includes(tab) ? 'simulation' : tab;
-  for (const page of ['dashboard', 'applied', 'simulation']) find('#' + page).hidden = page !== main;
+  for (const page of ['dashboard', 'applied', 'simulation', 'research']) find('#' + page).hidden = page !== main;
   for (const page of ['editor', 'results']) find('#' + page).hidden = page !== tab;
   for (const link of document.querySelectorAll('.nav a')) {
     if (link.dataset.main === main || (!link.dataset.main && link.hash === '#' + tab)) {
