@@ -1,4 +1,5 @@
-import {BASELINE, FIELDS, MAX_DATASET_BYTES, STRATEGIES, TICKERS, prepareReplay, validatePolicy} from './replay.mjs';
+import {BASELINE, ENTRY_MODES, FIELDS, MAX_DATASET_BYTES, STRATEGIES, TICKERS, prepareReplay, validatePolicy} from './replay.mjs';
+import {MIXED_PRESET, rankSizing, sizingCandidates, sizingMetrics} from './sizing.mjs';
 import {showChart} from './chart.mjs';
 import {ratioLabel} from './formatters.mjs';
 
@@ -18,6 +19,11 @@ const saveStatus = find('#save-status');
 const runButton = find('#run-simulation');
 const initialCapital = find('#initial-capital');
 const runStatus = find('#run-status');
+const sizingForm = find('#sizing-form');
+const sizingButton = find('#search-sizing');
+const sizingStatus = find('#sizing-status');
+const entryMode = form.elements.namedItem('entryMode');
+entryMode.replaceChildren(...Object.entries(ENTRY_MODES).map(([id, label]) => new Option(label, id)));
 const historyStatus = find('#history-status');
 const resultStatus = find('#result-status');
 const historyList = find('#history-list');
@@ -45,6 +51,7 @@ const reasons = {
 let dataset;
 let loadingData = false;
 let running = false;
+let sizing = false;
 let retryRun;
 let historyLoaded = false;
 let historyRequest;
@@ -109,14 +116,23 @@ function showPolicies(id) {
   select.replaceChildren(...policies.map(policy => new Option(policy.name, policy.id)));
   select.value = id;
   const policy = policies.find(item => item.id === id);
-  for (const field of ['name', ...FIELDS.map(([field]) => field)]) {
+  loadPolicyFields(policy);
+  saveStatus.textContent = '정책 편집본은 이 브라우저에 저장됩니다.';
+}
+
+function loadPolicyFields(policy) {
+  for (const field of ['name', 'entryMode', ...FIELDS.map(([field]) => field)]) {
     form.elements.namedItem(field).value = policy[field];
   }
   for (const checkbox of form.querySelectorAll('input[name="strategies"]')) {
     checkbox.checked = policy.strategies.includes(checkbox.value);
   }
-  form.elements.namedItem('hold').disabled = policy.maxHoldDays > 1;
-  saveStatus.textContent = '정책 편집본은 이 브라우저에 저장됩니다.';
+  updatePolicyFields();
+}
+
+function updatePolicyFields() {
+  form.elements.namedItem('hold').disabled = form.elements.namedItem('maxHoldDays').valueAsNumber > 1;
+  find('#signal-options').hidden = entryMode.value !== 'standard';
 }
 
 function draftPolicy() {
@@ -124,7 +140,7 @@ function draftPolicy() {
   return validatePolicy({
     id: select.value, name: values.get('name').trim(),
     ...Object.fromEntries(FIELDS.map(([field]) => [field, form.elements.namedItem(field).valueAsNumber])),
-    strategies: values.getAll('strategies'),
+    entryMode: entryMode.value, strategies: values.getAll('strategies'),
   });
 }
 
@@ -140,7 +156,7 @@ form.addEventListener('submit', event => {
   }
 });
 form.addEventListener('input', () => {
-  form.elements.namedItem('hold').disabled = form.elements.namedItem('maxHoldDays').valueAsNumber > 1;
+  updatePolicyFields();
   saveStatus.textContent = '현재 입력값으로 실행할 수 있습니다. 보관하려면 정책을 저장하세요.';
 });
 select.addEventListener('change', () => showPolicies(select.value));
@@ -158,11 +174,26 @@ find('#add-policy').addEventListener('click', () => {
     saveStatus.textContent = error.message;
   }
 });
+find('#load-mixed-policy').addEventListener('click', () => {
+  const id = 'oci-mixed-sizing';
+  if (!policies.some(policy => policy.id === id)) {
+    if (policies.length >= 24) {
+      saveStatus.textContent = '정책은 최대 24개까지 저장할 수 있습니다.';
+      return;
+    }
+    policies.push({...MIXED_PRESET, id});
+    save('혼합 정책을 추가했습니다.');
+  }
+  showPolicies(id);
+});
+
 initialCapital.addEventListener('input', updateRunButton);
 
 function updateRunButton() {
-  runButton.disabled = !dataset || loadingData || running || dataset.ticker !== ticker.value
+  const unavailable = !dataset || loadingData || running || sizing || dataset.ticker !== ticker.value
     || !Number.isSafeInteger(Number(initialCapital.value)) || Number(initialCapital.value) <= 0;
+  runButton.disabled = unavailable;
+  sizingButton.disabled = unavailable;
 }
 
 function updateDates() {
@@ -186,6 +217,79 @@ function loadData(raw, id = null) {
     + data.barCount.toLocaleString('ko-KR') + '봉 · ' + data.search[0].date + ' ~ ' + data.validation.at(-1).date;
   updateRunButton();
 }
+
+function showSizingRows(rows) {
+  const table = find('#sizing-candidates');
+  table.replaceChildren();
+  for (const {policy, metrics} of rows.slice(0, 15)) {
+    const row = table.insertRow();
+    const values = [
+      policy.firstEntryKrw ? moneyLabel(policy.firstEntryKrw) : '균등 분할',
+      policy.buyTranches === 1 ? '—' : policy.maxAddShares || '제한 없음',
+      policy.buyTranches, policy.buyTranches === 1 ? '—' : percentage(policy.addStepPct), percentage(metrics.net), percentage(metrics.drawdown),
+      metrics.count, metrics.adds,
+    ];
+    for (const value of values) row.insertCell().textContent = value;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = '설정에 적용';
+    button.addEventListener('click', () => {
+      loadPolicyFields(policy);
+      saveStatus.textContent = '후보를 편집기에 적용했습니다. 설정을 보관하려면 정책을 저장하세요.';
+      form.elements.namedItem('firstEntryKrw').focus();
+    });
+    row.insertCell().append(button);
+  }
+  find('#sizing-results').hidden = rows.length === 0;
+}
+
+sizingForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (sizingButton.disabled || !form.reportValidity()) return;
+  const range = sessions => sessions.filter(({date}) => date >= startDay.value && date <= endDay.value);
+  const search = range(dataset.data.search);
+  const validation = range(dataset.data.validation);
+  showSizingRows([]);
+  if (!search.length || !validation.length) {
+    sizingStatus.textContent = '전체 구간을 선택하고 탐색·후반 거래일이 모두 포함되도록 기간을 지정하세요.';
+    return;
+  }
+
+  sizing = true;
+  updateRunButton();
+  try {
+    const policy = draftPolicy();
+    const capital = Number(initialCapital.value);
+    const candidates = sizingCandidates(policy, Object.fromEntries(new FormData(sizingForm)));
+    const rows = [];
+    for (const [index, candidate] of candidates.entries()) {
+      if (index % 4 === 0) {
+        sizingStatus.textContent = '탐색 구간을 비교하는 중입니다. ' + index + '/' + candidates.length;
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      rows.push({policy: candidate, metrics: sizingMetrics(search, candidate, capital)});
+    }
+    const ranked = rankSizing(rows);
+    showSizingRows(ranked);
+    if (!ranked.length) {
+      sizingStatus.textContent = '탐색 구간에서 완료 거래가 2건 이상인 후보가 없습니다.';
+      return;
+    }
+    const winner = sizingMetrics(validation, ranked[0].policy, capital);
+    const baseline = sizingMetrics(validation, policy, capital);
+    sizingStatus.textContent = candidates.length + '개 비교 · 완료 거래 2건 이상 ' + ranked.length
+      + '개 · 상위 최대 15개 표시. ' + search[0].date + ' ~ ' + search.at(-1).date
+      + ' 탐색 1위의 후반 수익률 ' + percentage(winner.net)
+      + ', 낙폭 ' + percentage(winner.drawdown) + ', 거래 ' + winner.count + '건'
+      + ' · 현재 설정의 후반 수익률 ' + percentage(baseline.net) + ' (' + validation[0].date
+      + ' ~ ' + validation.at(-1).date + ').';
+  } catch (error) {
+    sizingStatus.textContent = error.message;
+  } finally {
+    sizing = false;
+    updateRunButton();
+  }
+});
 
 async function loadDataset(read) {
   loadingData = true;
@@ -292,7 +396,8 @@ function renderResult({summary, result, created_at}) {
   ]);
   describeList(find('#parameters'), [
     ...FIELDS.map(([field, label]) => [label, policy[field] ?? '—']),
-    ['적용 매수 신호', policy.strategies
+    ['진입 방식', ENTRY_MODES[policy.entryMode] ?? '기존 실행 기록'],
+    ['적용 매수 신호', policy.entryMode && policy.entryMode !== 'standard' ? ENTRY_MODES[policy.entryMode] : policy.strategies
       ? policy.strategies.map(id => STRATEGIES.find(item => item.id === id)?.name ?? id).join(', ') || '없음'
       : '기존 실행 기록'],
     ...(result.historySource?.notes ? [['실행 조건', result.historySource.notes]] : []),
@@ -304,7 +409,7 @@ function renderResult({summary, result, created_at}) {
   find('#trade-empty').hidden = Boolean(history.length);
   const rows = history.map(event => {
     const row = document.createElement('tr');
-    const strategyName = STRATEGIES.find(item => item.id === event.strategy)?.name;
+    const strategyName = ENTRY_MODES[event.lane] ?? STRATEGIES.find(item => item.id === event.strategy)?.name;
     const actionName = reasons[event.reason] ?? event.reason ?? '—';
     const signalName = event.side === 'buy' && strategyName ? strategyName + ' · ' + actionName : actionName;
     const values = [event.date, formatTime(event.time), event.side === 'buy' ? '매수' : '매도',

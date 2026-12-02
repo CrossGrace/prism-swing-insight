@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {BASELINE, prepareReplay, replay} from '../dashboard/swing/policy-lab/replay.mjs';
+import {MIXED_PRESET, rankSizing, sizingCandidates, sizingMetrics} from '../dashboard/swing/policy-lab/sizing.mjs';
 import {ratioLabel} from '../dashboard/swing/policy-lab/formatters.mjs';
 import minuteDataset from '../netlify/functions/minute-dataset.mjs';
 import {upload} from '../tools/upload_minute_dataset.mjs';
@@ -74,6 +75,46 @@ test('pyramid only after favorable movement and record staged sells with balance
   assert.ok(sells.some(event => ['TAKE_STAGE', 'TAKE_GAP_CAPPED'].includes(event.reason) && event.sharesHeld > 0));
   assert.equal(result.events.at(-1).sharesHeld, 0);
   assert.equal(result.endingEquity, result.cash);
+});
+
+test('honor fixed first spend, the per-add share limit and aggregate holding limit', () => {
+  const {search} = prepareReplay(file());
+  const configured = {...policy, hold: 390, buyTranches: 3, firstEntryKrw: 500, maxAddShares: 2};
+  const entries = replay(search, configured, 10_000).events.filter(event => event.side === 'buy');
+  assert.deepEqual(entries.map(event => [event.reason, event.shares]), [
+    ['POLICY_SIGNAL', 5], ['PYRAMID_ADD', 2],
+  ]);
+  const capped = replay(search, {...configured, maxPositionShares: 6}, 10_000);
+  assert.deepEqual(capped.events.filter(event => event.side === 'buy').map(event => event.shares), [5, 1]);
+  assert.ok(capped.events.every(event => event.sharesHeld <= 6));
+  assert.throws(() => replay(search, {...configured, maxAddShares: 1.5}, 10_000), /최대 주수/);
+});
+
+test('mix a breakout and its first confirmed retest under a shared share cap', () => {
+  const levels = [100, 103, 104, 104, 103, 102, 103, 104, 103, 104];
+  const bars = levels.map((close, index) => ({
+    minute: 540 + index, time: `090${index}00`, open: close, high: close,
+    low: index === 5 || index === 7 ? 101 : close, close, priorFiveSessionHigh: 101,
+  }));
+  const result = replay([{date: '2026-11-05', bars}], {...MIXED_PRESET, maxHoldDays: 1,
+    maxPositionShares: 5, buyTranches: 1, firstEntryKrw: 350, stop: 20, take: 20, fee: 0, slip: 0, tax: 0,
+  }, 10_000);
+  assert.deepEqual(result.events.filter(event => event.side === 'buy')
+    .map(({lane, time, shares, sharesHeld}) => [lane, time, shares, sharesHeld]), [
+    ['breakout', '090200', 3, 3], ['retest', '090600', 2, 5],
+  ]);
+  assert.equal(result.shares, 0);
+});
+
+test('bound and deduplicate sizing candidates, excluding insufficient trades from rank', () => {
+  const candidates = sizingCandidates(policy, {entrySizes: '0, 500, 500', shareLimits: '0, 2', buyStages: '1, 3'});
+  assert.equal(candidates.length, 6);
+  assert.throws(() => sizingCandidates(policy, {entrySizes: '1,', shareLimits: '0', buyStages: '1'}), /후보/);
+  const {search} = prepareReplay(file());
+  const metrics = sizingMetrics(search, candidates[0], 10_000);
+  assert.equal(metrics.count, 1);
+  assert.deepEqual(rankSizing([{policy, metrics}, {policy, metrics: {...metrics, net: -1, count: 2}}])
+    .map(row => row.metrics.net), [-1]);
 });
 
 test('skip a pyramid add when the next open gives back the required advance', () => {
@@ -199,7 +240,8 @@ test('save the selected date range and immutable policy, then reload account-pri
     return Response.json(url.searchParams.get('favorite_at') === 'not.is.null'
       ? rows.filter(row => Boolean(row.favorite_at)) : rows);
   });
-  const input = {id, ticker: source.ticker, datasetId, policy, scope: 'all', start: '2026-11-05', end: '2026-11-05', initialCapital: 1_000_000};
+  const customPolicy = {...policy, firstEntryKrw: 500, maxAddShares: 3, maxPositionShares: 12};
+  const input = {id, ticker: source.ticker, datasetId, policy: customPolicy, scope: 'all', start: '2026-11-05', end: '2026-11-05', initialCapital: 1_000_000};
   const post = values => new Request(endpoint, {method: 'POST', body: JSON.stringify({...input, ...values})});
   assert.equal((await simulationRuns(post(), {})).status, 401);
   assert.equal(fetch.mock.callCount(), 0);
@@ -218,9 +260,9 @@ test('save the selected date range and immutable policy, then reload account-pri
   const detail = await simulationRuns(detailRequest, owner);
   const {result, summary} = await detail.json();
   assert.equal(summary.end, input.end);
-  assert.deepEqual(result.policy, policy);
-  assert.deepEqual(result.trades, replay(prepareReplay(source).search, policy, 1_000_000).trades);
-  assert.deepEqual(result.events, replay(prepareReplay(source).search, policy, 1_000_000).events);
+  assert.deepEqual(result.policy, customPolicy);
+  assert.deepEqual(result.trades, replay(prepareReplay(source).search, customPolicy, 1_000_000).trades);
+  assert.deepEqual(result.events, replay(prepareReplay(source).search, customPolicy, 1_000_000).events);
   assert.deepEqual(result.series.map(([date]) => date), [input.start]);
   assert.deepEqual(result.series[0][1][15].slice(0, 2), ['091500', 97]);
 
