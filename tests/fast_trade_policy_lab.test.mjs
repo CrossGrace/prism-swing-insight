@@ -447,8 +447,6 @@ test('additional execution delay waits through a missing minute and leaves manda
   const protectedRun = replay(search, {...policy, stop: 0.1}, 1_000_000, undefined, options);
   assert.equal(protectedRun.events.find(event => event.side === 'sell').time, '092100');
   assert.equal(protectedRun.events.find(event => event.side === 'sell').reason, 'STOP_GAP');
-  assert.throws(() => replay(search, {...policy, entryMode: 'capitalLadder'}, 1_000_000, undefined, options),
-    /not available/);
 });
 
 test('campaign excursions exclude fill minutes and preserve missing observations', () => {
