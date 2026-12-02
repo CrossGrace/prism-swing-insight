@@ -34,8 +34,7 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
     if (decisionProvider !== ruleDecisionProvider) {
       throw new Error('자본금 분할 정책은 자체 진입 및 청산 규칙을 사용합니다.');
     }
-    if (executionDelayMinutes) throw new Error('Execution delay is not available for capital ladder replay.');
-    return runLadder(prepareLadder(sessions), basePolicy, initialCapital);
+    return runLadder(prepareLadder(sessions), basePolicy, initialCapital, executionDelayMinutes);
   }
   const feeRate = policy.fee / 10_000;
   const taxRate = policy.tax / 10_000;
