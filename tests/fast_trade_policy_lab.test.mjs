@@ -490,3 +490,30 @@ test('feature snapshots ignore future sessions and match the PRISM ATR reference
   const tooLate = new Map([[asOf, {availableAt: '2026-11-05T09:02:00+09:00', netFlow: 500}]]);
   assert.equal(minuteFeatureSnapshots(source, {microstructure: tooLate}).next().value.netFlow, null);
 });
+
+test('adaptive risk sizes to a stated loss budget and retains the default replay', () => {
+  const {search} = prepareReplay(file());
+  const adaptiveRisk = {firstEntry: {mode: 'riskBudget'}, accountRiskPct: 1,
+    emergencyDrawdownPct: 50, cooldownSessions: 1};
+  const settings = {...policy, stop: 5};
+  const adaptive = replay(search, settings, 10_000_000, undefined, {adaptiveRisk});
+  const [entry] = adaptive.events;
+  assert.ok(entry.amount <= 2_000_000);
+  assert.ok(entry.amount > 1_999_800);
+  assert.ok(replay(search, settings, 10_000_000).events[0].amount > entry.amount);
+  assert.throws(() => replay(search, settings, 10_000_000, undefined, {
+    adaptiveRisk: {...adaptiveRisk, accountRiskPct: 0},
+  }), /explicit sizing/);
+});
+
+test('adaptive account stop exits a gap at the first available open and blocks further buys', () => {
+  const bars = dayBars.map(row => row[0] === '091600' ? ['091600', 50, 50, 50, 50, 10] : row);
+  const {search} = prepareReplay(file(bars));
+  const adaptiveRisk = {firstEntry: {mode: 'capitalPct', capitalPct: 100}, accountRiskPct: 5,
+    emergencyDrawdownPct: 2, trailingPct: 2, cooldownSessions: 0};
+  const result = replay(search, {...policy, stop: 10}, 100_000, undefined, {adaptiveRisk});
+  assert.deepEqual(result.events.map(({side, time, reason}) => [side, time, reason]), [
+    ['buy', '091500', 'POLICY_SIGNAL'], ['sell', '091600', 'ACCOUNT_RISK_EXIT'],
+  ]);
+  assert.equal(result.events[1].price, 50);
+});
