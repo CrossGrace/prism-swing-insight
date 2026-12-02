@@ -5,6 +5,8 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {BASELINE, prepareReplay, replay} from '../dashboard/swing/policy-lab/replay.mjs';
 import {MIXED_PRESET, rankSizing, sizingCandidates, sizingMetrics} from '../dashboard/swing/policy-lab/sizing.mjs';
+import {execFileSync} from 'node:child_process';
+import {minuteFeatureSnapshots} from '../dashboard/swing/policy-lab/runtime/features.mjs';
 import {campaignExcursions} from '../dashboard/swing/policy-lab/runtime/excursions.mjs';
 import {recordedEntryDecisionProvider} from '../dashboard/swing/policy-lab/runtime/recorded-decisions.mjs';
 import {slippageStress, walkForward} from '../dashboard/swing/policy-lab/runtime/study.mjs';
@@ -461,4 +463,30 @@ test('campaign excursions exclude fill minutes and preserve missing observations
   assert.deepEqual(campaignExcursions([{date, bars}], [buy, sell]), [{id: '1', mfePct: 10, maePct: -5}]);
   assert.deepEqual(campaignExcursions([{date, bars}], [buy, {...sell, time: '090100'}]),
     [{id: '1', mfePct: null, maePct: null}]);
+});
+
+test('feature snapshots ignore future sessions and match the PRISM ATR reference', () => {
+  const source = file();
+  const observations = [...minuteFeatureSnapshots(source)];
+  const changed = {...source, sessions: [
+    source.sessions[0], ['2026-11-06', dayBars.map(([time, open, high, low, close, volume]) =>
+      [time, open * 2, high * 2, low * 2, close * 2, volume])],
+  ]};
+  assert.deepEqual([...minuteFeatureSnapshots(changed)].slice(0, dayBars.length), observations.slice(0, dayBars.length));
+  assert.equal(observations[0].asOf, '2026-11-05T09:01:00+09:00');
+  assert.equal(observations[0].atr14, null);
+  assert.equal(observations[0].ema[5].value, null);
+  assert.equal(observations[4].ema[5].value, 100);
+  assert.equal(observations[0].netFlow, null);
+  const python = [
+    'import json, sys',
+    'from prism_core.decision_snapshot import snapshot',
+    'bars = [dict(zip(("date","open","high","low","close","volume"), row)) for row in json.load(sys.stdin)]',
+    'print(json.dumps([snapshot(bars[:i])["atr14_pct"] for i in range(1, len(bars)+1)]))',
+  ].join('\n');
+  const expected = JSON.parse(execFileSync('python3', ['-c', python], {input: JSON.stringify(dayBars)}));
+  assert.deepEqual(observations.slice(0, dayBars.length).map(({natr14Pct}) => natr14Pct), expected);
+  const asOf = observations[0].asOf;
+  const tooLate = new Map([[asOf, {availableAt: '2026-11-05T09:02:00+09:00', netFlow: 500}]]);
+  assert.equal(minuteFeatureSnapshots(source, {microstructure: tooLate}).next().value.netFlow, null);
 });
