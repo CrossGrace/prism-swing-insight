@@ -95,7 +95,8 @@ def strategy_candidates(state: RegimeState, registry: dict[str, list[str]], allo
     return list(dict.fromkeys(strategy for strategy in registry.get(state.active, []) if strategy in allowed))
 
 
-async def compare_regime(snapshot: dict, *, client: Any, log: Any) -> dict:
+async def compare_regime(snapshot: dict, *, client: Any, log: Any,
+                         usd_per_million: tuple[float, float, float] | None = None) -> dict:
     """Run rule and Agent observations for the same declared cutoff."""
     from swing_insight.agent_shadow import observe
 
@@ -113,4 +114,4 @@ async def compare_regime(snapshot: dict, *, client: Any, log: Any) -> dict:
     if features:
         observation["minute_bars"] = [*snapshot.get("minute_bars", []), features]
     return {"as_of": as_of, "market_pulse": pulse, "rule_regime": observed,
-            "agent": await observe(observation, client=client, log=log)}
+            "agent": await observe(observation, client=client, log=log, usd_per_million=usd_per_million)}
