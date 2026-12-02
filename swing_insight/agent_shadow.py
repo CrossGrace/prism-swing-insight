@@ -157,9 +157,22 @@ class ShadowLog:
                          (json.dumps(result, ensure_ascii=False, allow_nan=False), request_id))
 
 
-async def observe(snapshot: dict, *, client: Any, log: ShadowLog, timeout: float = 25) -> dict:
+def estimate_cost(usage: dict, rates: tuple[float, float, float]) -> float | None:
+    total, cached, output = (usage.get(key) for key in ("input_tokens", "cached_input_tokens", "output_tokens"))
+    if any(type(value) is not int or value < 0 for value in (total, cached, output)) or cached > total:
+        return None
+    input_rate, cached_rate, output_rate = rates
+    return round(((total - cached) * input_rate + cached * cached_rate + output * output_rate) / 1_000_000, 10)
+
+
+async def observe(snapshot: dict, *, client: Any, log: ShadowLog, timeout: float = 25,
+                  usd_per_million: tuple[float, float, float] | None = None) -> dict:
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("INVALID_TIMEOUT")
+    if usd_per_million is not None and (
+        len(usd_per_million) != 3 or not all(math.isfinite(rate) and rate >= 0 for rate in usd_per_million)
+    ):
+        raise ValueError("INVALID_TOKEN_RATES")
     now = datetime.now(tz=KST)
     try:
         packed, evidence = _pack(snapshot, now)
@@ -171,10 +184,11 @@ async def observe(snapshot: dict, *, client: Any, log: ShadowLog, timeout: float
     ).hexdigest()
     prior = log.claim(request_id, now.date().isoformat())
     if prior is not None:
-        return prior
+        return _with_estimate(prior, usd_per_million)
     result: dict = {
         "request_id": request_id, "prompt_version": PROMPT_VERSION,
         "model": MODEL, "reasoning_effort": EFFORT, "mode": "shadow",
+        "snapshot_as_of": packed["as_of"], "requested_at": now.isoformat(),
     }
     started = monotonic()
     try:
@@ -187,6 +201,8 @@ async def observe(snapshot: dict, *, client: Any, log: ShadowLog, timeout: float
         result["usage"] = {
             "input_tokens": getattr(usage, "input_tokens", None),
             "output_tokens": getattr(usage, "output_tokens", None),
+            "cached_input_tokens": getattr(getattr(usage, "input_tokens_details", None), "cached_tokens", None),
+            "reasoning_tokens": getattr(getattr(usage, "output_tokens_details", None), "reasoning_tokens", None),
         }
         if getattr(response, "status", None) != "completed" or monotonic() - started > timeout:
             result["status"] = "INCOMPLETE"
@@ -200,8 +216,16 @@ async def observe(snapshot: dict, *, client: Any, log: ShadowLog, timeout: float
     except Exception as error:  # SDK failures are classified without logging sensitive payloads.
         result["status"] = "RATE_LIMIT" if getattr(error, "status_code", None) == 429 else "API_ERROR"
     result["latency_ms"] = round((monotonic() - started) * 1000)
+    result["completed_at"] = datetime.now(tz=KST).isoformat()
     log.complete(request_id, result)
-    return result
+    return _with_estimate(result, usd_per_million)
+
+
+def _with_estimate(result: dict, rates: tuple[float, float, float] | None) -> dict:
+    if rates is None:
+        return result
+    return {**result, "estimated_cost_usd": estimate_cost(result.get("usage", {}), rates),
+            "usd_per_million": dict(zip(("input", "cached_input", "output"), rates))}
 
 
 def main() -> None:
@@ -210,6 +234,8 @@ def main() -> None:
     parser.add_argument("--log", type=Path, required=True)
     parser.add_argument("--fresh", action="store_true", required=True, help="Send a paid shadow observation request.")
     parser.add_argument("--compare-regime", action="store_true", help="Include the as-of Market Pulse observation.")
+    parser.add_argument("--usd-per-million", type=float, nargs=3,
+                        metavar=("INPUT", "CACHED_INPUT", "OUTPUT"), help="Optional pricing for a cost estimate.")
     args = parser.parse_args()
     from openai import AsyncOpenAI
 
@@ -217,11 +243,12 @@ def main() -> None:
         async with AsyncOpenAI(max_retries=0) as client:
             snapshot = json.loads(args.snapshot.read_text(encoding="utf-8"))
             log = ShadowLog(args.log)
+            rates = tuple(args.usd_per_million) if args.usd_per_million is not None else None
             if args.compare_regime:
                 from swing_insight.agent_regime import compare_regime
 
-                return await compare_regime(snapshot, client=client, log=log)
-            return await observe(snapshot, client=client, log=log)
+                return await compare_regime(snapshot, client=client, log=log, usd_per_million=rates)
+            return await observe(snapshot, client=client, log=log, usd_per_million=rates)
 
     print(json.dumps(asyncio.run(run()), ensure_ascii=False))
 

@@ -6,6 +6,7 @@ import asyncio
 import json
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -37,7 +38,9 @@ class MockResponses:
             "version": 1, "decision": "VETO", "strategy_id": "dipReversal", "score": 40,
             "allocation_delta_pct_points": 0, "reason_codes": ["UNCONFIRMED"],
             "evidence_ids": [self.evidence_id], "next_review_at": None, "summary": "관찰 기록",
-        }), usage=SimpleNamespace(input_tokens=100, output_tokens=30))
+        }), usage=SimpleNamespace(input_tokens=100, output_tokens=30,
+                                 input_tokens_details=SimpleNamespace(cached_tokens=20),
+                                 output_tokens_details=SimpleNamespace(reasoning_tokens=15)))
 
 
 class ShadowRuntimeTests(unittest.IsolatedAsyncioTestCase):
@@ -76,4 +79,21 @@ class ShadowRuntimeTests(unittest.IsolatedAsyncioTestCase):
         client = SimpleNamespace(responses=responses)
         self.assertEqual((await observe(SNAPSHOT, client=client, log=self.log, timeout=0.005))["status"], "TIMEOUT")
         self.assertEqual((await observe(SNAPSHOT, client=client, log=self.log, timeout=0.005))["status"], "TIMEOUT")
+        self.assertEqual(len(responses.calls), 1)
+
+    async def test_concurrent_claim_only_calls_once_and_reports_cost_and_timing(self):
+        responses = MockResponses(wait=0.005)
+        client = SimpleNamespace(responses=responses)
+        rates = (1.0, 0.25, 2.0)
+        first = asyncio.create_task(observe(SNAPSHOT, client=client, log=self.log, usd_per_million=rates))
+        await asyncio.sleep(0)
+        second = await observe(SNAPSHOT, client=client, log=ShadowLog(self.path))
+        self.assertEqual(second["status"], "PENDING")
+        result = await first
+        self.assertEqual(result["estimated_cost_usd"], 0.000145)
+        self.assertEqual(result["usage"]["reasoning_tokens"], 15)
+        self.assertGreater(datetime.fromisoformat(result["completed_at"]),
+                           datetime.fromisoformat(result["snapshot_as_of"]))
+        recovered = await observe(SNAPSHOT, client=client, log=self.log)
+        self.assertNotIn("estimated_cost_usd", recovered)
         self.assertEqual(len(responses.calls), 1)

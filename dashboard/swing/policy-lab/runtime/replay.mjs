@@ -1,3 +1,4 @@
+import {createAtr14Tracker} from './volatility.mjs';
 import {firstEntryBudget, remainingRiskBudget, tightenTrailingStops, validateAdaptiveRisk} from './adaptive-risk.mjs';
 import {prepareLadder, runLadder} from '../capital-ladder.mjs';
 import {validatePolicy} from './contracts.mjs';
@@ -14,6 +15,7 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
 } = {}) {
   const basePolicy = validatePolicy(inputPolicy);
   const adaptive = adaptiveRisk === undefined ? null : validateAdaptiveRisk(adaptiveRisk);
+  const observeVolatility = adaptive?.trailingAtrMultiple || adaptive?.addAtrMultiple ? createAtr14Tracker() : null;
   const mixed = basePolicy.entryMode === 'mixed';
   const modes = mixed ? ['breakout', 'retest'] : [basePolicy.entryMode];
   const lanes = modes.map(signalMode => ({
@@ -36,9 +38,8 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
     if (decisionProvider !== ruleDecisionProvider) {
       throw new Error('자본금 분할 정책은 자체 진입 및 청산 규칙을 사용합니다.');
     }
-    if (executionDelayMinutes) throw new Error('Execution delay is not available for capital ladder replay.');
     if (adaptive) throw new Error('Adaptive risk is not available for capital ladder replay.');
-    return runLadder(prepareLadder(sessions), basePolicy, initialCapital);
+    return runLadder(prepareLadder(sessions), basePolicy, initialCapital, executionDelayMinutes);
   }
   const feeRate = policy.fee / 10_000;
   const taxRate = policy.tax / 10_000;
@@ -81,12 +82,10 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
     lane.position = createPosition(String(nextCampaignId++), date, bar, strategy, sizing, equity);
   };
 
-  const buyTranche = (date, bar, sessionIndex, strategy, isAdd) => {
+  const buyTranche = (date, bar, sessionIndex, strategy, minimumFill) => {
     const fillPrice = buyPrice(bar.open, slipRate);
-    if (isAdd) {
-      const lastLot = lane.position?.lots.at(-1);
-      if (!lastLot || fillPrice < lastLot.entryPrice * (1 + policy.addStepPct / 100)) return false;
-    }
+    const isAdd = minimumFill !== undefined;
+    if (isAdd && fillPrice < minimumFill) return false;
     if (!lane.position) {
       startCampaign(date, bar, strategy);
       lane.position.entrySession = sessionIndex;
@@ -200,6 +199,7 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
     const retests = modes.includes('retest') ? firstRetestBars(session) : null;
     const dayStart = Date.parse(date) / 60_000;
     for (const [barIndex, bar] of bars.entries()) {
+      const atr14 = observeVolatility?.(bar).atr14 ?? null;
       const now = dayStart + bar.minute;
       const nextExecution = now + 1 + executionDelayMinutes;
       const isDue = intent => intent && (!executionDelayMinutes || intent.executeAt <= now);
@@ -218,14 +218,15 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
         } else if (isDue(lane.pendingEntry)) {
           const pending = lane.pendingEntry;
           lane.pendingEntry = null;
-          buyTranche(date, bar, sessionIndex, pending.strategy, false);
+          buyTranche(date, bar, sessionIndex, pending.strategy);
           if (lane.position) {
             lane.position.entryMinute = bar.minute;
             lane.position.nr7Low = pending.nr7Low;
           }
         } else if (isDue(lane.pendingAdd) && lane.position) {
+          const {minimumFill} = lane.pendingAdd;
           lane.pendingAdd = null;
-          buyTranche(date, bar, sessionIndex, lane.position.strategy, true);
+          buyTranche(date, bar, sessionIndex, lane.position.strategy, minimumFill);
         }
       }
       for (const currentLane of lanes) {
@@ -242,9 +243,11 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
         }
         if (!lane.pendingExit && !lane.pendingAdd && position && !position.hasSold && position.buyStages < policy.buyTranches) {
           const lastLot = lane.position.lots.at(-1);
-          if (barIndex < bars.length - 1 && lastLot
-              && bar.close >= lastLot.entryPrice * (1 + policy.addStepPct / 100)) {
-            lane.pendingAdd = {executeAt: nextExecution};
+          if (barIndex < bars.length - 1 && lastLot) {
+            const minimumFill = adaptive?.addAtrMultiple
+              ? atr14 > 0 ? lastLot.entryPrice + atr14 * adaptive.addAtrMultiple : Infinity
+              : lastLot.entryPrice * (1 + policy.addStepPct / 100);
+            if (bar.close >= minimumFill) lane.pendingAdd = {executeAt: nextExecution, minimumFill};
           }
         }
         const priorHigh = bar.priorFiveSessionHigh;
@@ -262,7 +265,7 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
             lane.pendingEntry = {...intent, executeAt: nextExecution};
           }
         }
-        if (adaptive && lane.position) tightenTrailingStops(lane.position.lots, bar.close, adaptive.trailingPct);
+        if (adaptive && lane.position) tightenTrailingStops(lane.position.lots, bar.close, adaptive, atr14);
       }
       const highEquity = cash + totalMark(bar.high);
       peak = Math.max(peak, highEquity);
