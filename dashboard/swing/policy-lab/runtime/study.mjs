@@ -1,6 +1,7 @@
 import {prepareReplay} from './market.mjs';
 import {replay} from './replay.mjs';
 import {validatePolicy} from './contracts.mjs';
+import {campaignExcursions} from './excursions.mjs';
 
 export function summarize(result) {
   const wins = result.trades.filter(trade => trade.net > 0);
@@ -16,8 +17,10 @@ export function summarize(result) {
   };
 }
 
-function evaluate(sessions, policy, capital) {
-  return summarize(replay(sessions, policy, capital));
+function evaluate(sessions, policy, capital, withExcursions = false) {
+  const result = replay(sessions, policy, capital);
+  const metrics = summarize(result);
+  return withExcursions ? {...metrics, excursions: campaignExcursions(sessions, result.events)} : metrics;
 }
 
 function viewOf(source, lastSession) {
@@ -77,7 +80,7 @@ export function walkForward(source, policies, {
       testing: [source.sessions[testStart][0], source.sessions[testEnd][0]],
       candidates: scores.map(({policy, metrics}) => ({id: policy.id, metrics})),
       selectedId: winner?.policy.id ?? null,
-      validation: winner ? evaluate(testing, winner.policy, initialCapital) : null,
+      validation: winner ? evaluate(testing, winner.policy, initialCapital, true) : null,
     });
   }
   return {holdoutStart, trainSessions, testSessions, minimumTrades, initialCapital, folds};
@@ -92,4 +95,11 @@ export function costStress(sessions, inputPolicy, initialCapital, scenarios) {
 
 export function slippageStress(sessions, policy, initialCapital, basisPoints = [10, 20, 30, 50]) {
   return costStress(sessions, policy, initialCapital, basisPoints.map(slip => ({slip})));
+}
+
+export function executionDelayStress(sessions, policy, initialCapital, delays = [0, 1, 2, 5]) {
+  return delays.map(executionDelayMinutes => ({
+    executionDelayMinutes,
+    metrics: summarize(replay(sessions, policy, initialCapital, undefined, {executionDelayMinutes})),
+  }));
 }

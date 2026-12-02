@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {BASELINE, prepareReplay, replay} from '../dashboard/swing/policy-lab/replay.mjs';
 import {MIXED_PRESET, rankSizing, sizingCandidates, sizingMetrics} from '../dashboard/swing/policy-lab/sizing.mjs';
+import {campaignExcursions} from '../dashboard/swing/policy-lab/runtime/excursions.mjs';
 import {recordedEntryDecisionProvider} from '../dashboard/swing/policy-lab/runtime/recorded-decisions.mjs';
 import {slippageStress, walkForward} from '../dashboard/swing/policy-lab/runtime/study.mjs';
 import {ratioLabel} from '../dashboard/swing/policy-lab/formatters.mjs';
@@ -433,4 +434,31 @@ test('slippage stress retains the same input and charges configured execution co
   assert.ok(stresses.every(({metrics}, index) =>
     !index || metrics.netLiquidationValue < stresses[index - 1].metrics.netLiquidationValue));
   assert.equal(zeroCosts.slip, 0);
+});
+
+test('additional execution delay waits through a missing minute and leaves mandatory stops immediate', () => {
+  const delayedBars = dayBars.filter(([time]) => time !== '091600');
+  const {search} = prepareReplay(file(delayedBars));
+  const options = {executionDelayMinutes: 1};
+  const delayed = replay(search, policy, 1_000_000, undefined, options);
+  assert.equal(delayed.events.find(event => event.side === 'buy').time, '091700');
+  const protectedRun = replay(search, {...policy, stop: 0.1}, 1_000_000, undefined, options);
+  assert.equal(protectedRun.events.find(event => event.side === 'sell').time, '092100');
+  assert.equal(protectedRun.events.find(event => event.side === 'sell').reason, 'STOP_GAP');
+  assert.throws(() => replay(search, {...policy, entryMode: 'capitalLadder'}, 1_000_000, undefined, options),
+    /not available/);
+});
+
+test('campaign excursions exclude fill minutes and preserve missing observations', () => {
+  const date = '2026-11-05';
+  const bars = [
+    {time: '090000', high: 200, low: 1},
+    {time: '090100', high: 110, low: 95},
+    {time: '090200', high: 200, low: 1},
+  ];
+  const buy = {side: 'buy', time: '090000', amount: 100, shares: 1, fee: 0, tax: 0, date, campaignId: '1'};
+  const sell = {...buy, side: 'sell', time: '090200'};
+  assert.deepEqual(campaignExcursions([{date, bars}], [buy, sell]), [{id: '1', mfePct: 10, maePct: -5}]);
+  assert.deepEqual(campaignExcursions([{date, bars}], [buy, {...sell, time: '090100'}]),
+    [{id: '1', mfePct: null, maePct: null}]);
 });
