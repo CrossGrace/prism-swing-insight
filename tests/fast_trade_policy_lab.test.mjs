@@ -6,6 +6,7 @@ import {test} from 'node:test';
 import {BASELINE, prepareReplay, replay} from '../dashboard/swing/policy-lab/replay.mjs';
 import {MIXED_PRESET, rankSizing, sizingCandidates, sizingMetrics} from '../dashboard/swing/policy-lab/sizing.mjs';
 import {execFileSync} from 'node:child_process';
+import {entryReviewSnapshots} from '../dashboard/swing/policy-lab/runtime/entry-review.mjs';
 import {minuteFeatureSnapshots} from '../dashboard/swing/policy-lab/runtime/features.mjs';
 import {campaignExcursions} from '../dashboard/swing/policy-lab/runtime/excursions.mjs';
 import {recordedEntryDecisionProvider} from '../dashboard/swing/policy-lab/runtime/recorded-decisions.mjs';
@@ -516,4 +517,18 @@ test('adaptive account stop exits a gap at the first available open and blocks f
     ['buy', '091500', 'POLICY_SIGNAL'], ['sell', '091600', 'ACCOUNT_RISK_EXIT'],
   ]);
   assert.equal(result.events[1].price, 50);
+});
+
+test('entry shadow queue deduplicates rule and 15-minute requests and exposes completed data only', () => {
+  const {search, validation} = prepareReplay(file());
+  const cutoff = '2026-11-05T09:16:00+09:00';
+  const snapshots = [...entryReviewSnapshots([...search, ...validation], policy, 1_000_000, cutoff)];
+  assert.equal(snapshots.length, 1);
+  const [snapshot] = snapshots;
+  assert.deepEqual(snapshot.review_triggers, ['RULE_SIGNAL', 'FIFTEEN_MINUTE']);
+  assert.equal(snapshot.as_of, '2026-11-05T09:15:00+09:00');
+  assert.ok(snapshot.minute_bars.every(bar => bar.available_at <= snapshot.as_of));
+  assert.equal(snapshot.five_minute_bars.length, 3);
+  assert.equal(snapshot.daily_bars.length, 0);
+  assert.deepEqual([...entryReviewSnapshots(search, policy, 1_000_000, snapshot.as_of)], snapshots);
 });
