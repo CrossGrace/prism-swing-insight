@@ -111,6 +111,10 @@ async def compare_regime(snapshot: dict, *, client: Any, log: Any,
         relative_strength=features.get("relative_strength"), relative_volume=features.get("relative_volume"),
     )
     observation = {**snapshot, "role": "REGIME"}
+    if pulse != "UNKNOWN":
+        pulse_evidence = {"id": f"KOSPI-pulse-{as_of}", "complete": True,
+                          "available_at": as_of, "market_pulse": pulse, "index": "KOSPI"}
+        observation["daily_bars"] = [*snapshot.get("daily_bars", []), pulse_evidence]
     if features:
         observation["minute_bars"] = [*snapshot.get("minute_bars", []), features]
     return {"as_of": as_of, "market_pulse": pulse, "rule_regime": observed,

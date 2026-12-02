@@ -218,7 +218,10 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
         } else if (isDue(lane.pendingEntry)) {
           const pending = lane.pendingEntry;
           lane.pendingEntry = null;
-          buyTranche(date, bar, sessionIndex, pending.strategy);
+          const allow = decisionProvider.allowEntryFill?.({
+            snapshotId: pending.snapshotId, strategy: pending.strategy, date, minute: bar.minute,
+          }) ?? true;
+          if (allow) buyTranche(date, bar, sessionIndex, pending.strategy);
           if (lane.position) {
             lane.position.entryMinute = bar.minute;
             lane.position.nr7Low = pending.nr7Low;
@@ -263,7 +266,7 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
           });
           if (intent && hasNextBar) {
             signals += 1;
-            lane.pendingEntry = {...intent, executeAt: nextExecution};
+            lane.pendingEntry = {...intent, snapshotId: date + 'T' + bar.time, executeAt: nextExecution};
           }
         }
         if (adaptive && lane.position) tightenTrailingStops(lane.position.lots, bar.close, adaptive, atr14);

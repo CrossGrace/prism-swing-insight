@@ -717,6 +717,71 @@ function bindResearchFile(selector, status, parse, render) {
   });
 }
 
+const profitButton = find('#run-profit-study');
+const profitStatus = find('#profit-status');
+const profitEdit = find('#edit-profit-policy');
+let profitPolicy;
+
+profitButton.addEventListener('click', async () => {
+  profitButton.disabled = true;
+  profitEdit.hidden = true;
+  profitPolicy = null;
+  find('#profit-details').hidden = true;
+  profitStatus.textContent = 'OCI 분봉을 불러와 36개 조합을 비교하고 있습니다.';
+  let worker;
+  try {
+    let source = dataset?.ticker === '010060' && dataset.file;
+    if (!source) {
+      const response = await getResponse('minute-dataset?ticker=010060');
+      const raw = await response.text();
+      if (new Blob([raw]).size > MAX_DATASET_BYTES) throw new Error('분봉 파일 크기를 확인하세요.');
+      source = JSON.parse(raw);
+    }
+    worker = new Worker(new URL('./profit-worker.mjs', import.meta.url), {type: 'module'});
+    const report = await new Promise((resolve, reject) => {
+      worker.onmessage = ({data}) => data.error ? reject(new Error(data.error)) : resolve(data.report);
+      worker.onerror = () => reject(new Error('수익 튜닝을 실행하지 못했습니다.'));
+      worker.postMessage(source);
+    });
+    const rows = find('#profit-rows');
+    rows.replaceChildren();
+    for (const [name, results] of [['기존', report.baseline], ['선정', report.candidate ?? []]]) {
+      for (const item of results) {
+        const row = rows.insertRow();
+        for (const value of [name, item.slip + 'bp', item.delay + '분', percentage(item.liquidatedNet),
+          percentage(item.drawdown), item.wins + ' / ' + item.completed]) row.insertCell().textContent = value;
+      }
+    }
+    profitPolicy = report.selected;
+    const choice = profitPolicy
+      ? '선정 조건은 진입 하락폭 ' + percentage(profitPolicy.entryDip) + ', 추가매수 간격 '
+        + percentage(profitPolicy.addStepPct) + ', 익절 ' + profitPolicy.targets.join(' / ') + '%입니다.'
+      : '앞 구간에서 수익·낙폭·거래 수 기준을 통과한 후보가 없습니다.';
+    profitStatus.textContent = '선정 ' + report.training.join(' ~ ') + ' · 후반 재생 '
+      + report.testing.join(' ~ ') + '. ' + choice;
+    profitEdit.hidden = !profitPolicy;
+    find('#profit-details').hidden = false;
+  } catch (error) {
+    profitStatus.textContent = error.message;
+  } finally {
+    worker?.terminate();
+    profitButton.disabled = false;
+  }
+});
+
+profitEdit.addEventListener('click', () => {
+  if (!profitPolicy) return;
+  if (policies.length >= 24) {
+    profitStatus.textContent = '정책 편집본을 최대 24개까지 저장할 수 있습니다.';
+    return;
+  }
+  const draft = validatePolicy({...profitPolicy, id: crypto.randomUUID()});
+  policies.push(draft);
+  showPolicies(draft.id);
+  save('수익 튜닝 후보를 새 편집본에 복사했습니다.');
+  location.hash = 'editor';
+});
+
 bindResearchFile('#walk-forward-file', '#walk-forward-status', readWalkForward, study => {
   const rows = find('#walk-forward-rows');
   rows.replaceChildren();

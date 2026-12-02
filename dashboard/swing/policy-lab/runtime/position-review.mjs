@@ -7,13 +7,15 @@ const validCount = value => Number.isSafeInteger(value) && value >= 0;
  * snapshot. Only an eligible rule add or a risk-reducing review can be accepted.
  */
 export function reviewPositionIntent(state, intent) {
-  if (!validCount(state.shares) || !validCount(state.buyStages) || !validCount(state.maxStages)
-      || state.maxStages > 7 || state.buyStages > state.maxStages || !positive(state.mark)
-      || !positive(state.protectiveStop) || !validCount(state.availableAddShares)) {
+  if (!state || !validCount(state.shares) || !positive(state.mark) || !positive(state.protectiveStop)) {
     return {status: 'REJECTED', reason: 'INVALID_POSITION'};
   }
   if (state.hardExitReason || (state.shares && state.mark <= state.protectiveStop)) {
     return {status: 'RULE_EXIT', reason: state.hardExitReason || 'PROTECTIVE_STOP'};
+  }
+  if (typeof state.id !== 'string' || !state.id || !validCount(state.buyStages) || !validCount(state.maxStages)
+      || state.maxStages > 7 || state.buyStages > state.maxStages || !validCount(state.availableAddShares)) {
+    return {status: 'REJECTED', reason: 'INVALID_POSITION'};
   }
   if (!intent || !state.shares || intent.action === 'HOLD' || intent.action === 'WAIT') return noOrder;
   const time = Date.parse(state.asOf);
