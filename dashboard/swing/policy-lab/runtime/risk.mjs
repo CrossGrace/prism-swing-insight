@@ -2,7 +2,9 @@
 export function checkLotExits(lots, bar, policy, sellLot) {
   for (const lot of [...lots]) {
     if (!lot.shares) continue;
-    const stop = lot.entryPrice * (1 - policy.stop / 100);
+    const stop = lot.trailingStop === undefined
+      ? lot.entryPrice * (1 - policy.stop / 100)
+      : Math.max(lot.trailingStop, lot.entryPrice * (1 - policy.stop / 100));
     if (bar.open <= stop) {
       sellLot(lot, lot.shares, bar.open, 'STOP_GAP');
       continue;

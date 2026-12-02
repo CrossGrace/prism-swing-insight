@@ -1,3 +1,5 @@
+import {createAtr14Tracker} from './volatility.mjs';
+import {firstEntryBudget, remainingRiskBudget, tightenTrailingStops, validateAdaptiveRisk} from './adaptive-risk.mjs';
 import {prepareLadder, runLadder} from '../capital-ladder.mjs';
 import {validatePolicy} from './contracts.mjs';
 import {performance} from './evaluation.mjs';
@@ -9,15 +11,17 @@ import {firstRetestBars, ruleDecisionProvider} from './strategy.mjs';
 /** @typedef {{strategy: string, nr7Low?: number}} OrderIntent */
 
 export function replay(sessions, inputPolicy, initialCapital, decisionProvider = ruleDecisionProvider, {
-  executionDelayMinutes = 0,
+  executionDelayMinutes = 0, adaptiveRisk,
 } = {}) {
   const basePolicy = validatePolicy(inputPolicy);
+  const adaptive = adaptiveRisk === undefined ? null : validateAdaptiveRisk(adaptiveRisk);
+  const observeVolatility = adaptive?.trailingAtrMultiple || adaptive?.addAtrMultiple ? createAtr14Tracker() : null;
   const mixed = basePolicy.entryMode === 'mixed';
   const modes = mixed ? ['breakout', 'retest'] : [basePolicy.entryMode];
   const lanes = modes.map(signalMode => ({
     name: signalMode === 'standard' ? null : signalMode,
     policy: {...basePolicy, signalMode, maxExposurePct: basePolicy.maxExposurePct / modes.length},
-    position: null, pendingEntry: null, pendingAdd: null, pendingExit: null, lastEntryDate: null,
+    position: null, pendingEntry: null, pendingAdd: null, pendingExit: null, lastEntryDate: null, stoppedSession: null,
   }));
   let lane = lanes[0];
   let policy = lane.policy;
@@ -34,12 +38,14 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
     if (decisionProvider !== ruleDecisionProvider) {
       throw new Error('자본금 분할 정책은 자체 진입 및 청산 규칙을 사용합니다.');
     }
+    if (adaptive) throw new Error('Adaptive risk is not available for capital ladder replay.');
     return runLadder(prepareLadder(sessions), basePolicy, initialCapital, executionDelayMinutes);
   }
   const feeRate = policy.fee / 10_000;
   const taxRate = policy.tax / 10_000;
   const slipRate = policy.slip / 10_000;
   const rates = {feeRate, taxRate, slipRate};
+  const protectiveExitFactor = (1 - slipRate) * (1 - feeRate - taxRate);
   const trades = [];
   const events = [];
   const dailyEquity = [];
@@ -49,6 +55,7 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
   let maxDrawdown = 0;
   let totalRealized = 0;
   let nextCampaignId = 1;
+  let accountStopped = false;
 
   const sharesHeld = () => lane.position?.lots.reduce((sum, lot) => sum + lot.shares, 0) ?? 0;
   const markValue = price => sharesHeld() * price;
@@ -71,15 +78,14 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
 
   const startCampaign = (date, bar, strategy) => {
     const equity = cash + totalMark(bar.open);
-    lane.position = createPosition(String(nextCampaignId++), date, bar, strategy, policy, equity);
+    const sizing = adaptive ? {...policy, firstEntryKrw: firstEntryBudget(adaptive, equity, policy.stop)} : policy;
+    lane.position = createPosition(String(nextCampaignId++), date, bar, strategy, sizing, equity);
   };
 
-  const buyTranche = (date, bar, sessionIndex, strategy, isAdd) => {
+  const buyTranche = (date, bar, sessionIndex, strategy, minimumFill) => {
     const fillPrice = buyPrice(bar.open, slipRate);
-    if (isAdd) {
-      const lastLot = lane.position?.lots.at(-1);
-      if (!lastLot || fillPrice < lastLot.entryPrice * (1 + policy.addStepPct / 100)) return false;
-    }
+    const isAdd = minimumFill !== undefined;
+    if (isAdd && fillPrice < minimumFill) return false;
     if (!lane.position) {
       startCampaign(date, bar, strategy);
       lane.position.entrySession = sessionIndex;
@@ -87,7 +93,7 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
     if (lane.position.buyStages >= policy.buyTranches) return false;
     const orderBudget = isAdd ? lane.position.addBudget : lane.position.firstBudget;
     let maxSpend = Math.min(orderBudget, cash);
-    if (mixed || policy.firstEntryKrw || policy.maxAddShares || policy.maxPositionShares) {
+    if (adaptive || mixed || policy.firstEntryKrw || policy.maxAddShares || policy.maxPositionShares) {
       const equity = cash + totalMark(bar.open);
       const laneRoom = equity * policy.maxExposurePct / 100 - markValue(bar.open);
       const totalRoom = equity * basePolicy.maxExposurePct / 100 - totalMark(bar.open);
@@ -95,7 +101,11 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
     }
     const addLimit = isAdd && policy.maxAddShares ? policy.maxAddShares : Infinity;
     const holdingRoom = policy.maxPositionShares ? policy.maxPositionShares - totalShares() : Infinity;
-    const shares = Math.min(addLimit, holdingRoom, Math.floor(maxSpend / (fillPrice * (1 + feeRate))));
+    const riskShares = adaptive
+      ? Math.floor(remainingRiskBudget(adaptive, cash + totalMark(bar.open), policy.stop, lanes, protectiveExitFactor)
+        / (fillPrice * (1 + feeRate - (1 - policy.stop / 100) * protectiveExitFactor)))
+      : Infinity;
+    const shares = Math.min(riskShares, addLimit, holdingRoom, Math.floor(maxSpend / (fillPrice * (1 + feeRate))));
     if (shares < 1) {
       if (!lane.position.buyStages) lane.position = null;
       return false;
@@ -107,7 +117,10 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
       entryPrice: fillPrice, basisPerShare: fillPrice * (1 + feeRate), shares,
       takeStage: 0, entryDate: date, entryTime: bar.time,
     });
-    if (!isAdd) lane.lastEntryDate = date;
+    if (!isAdd) {
+      lane.lastEntryDate = date;
+      lane.stoppedSession = null;
+    }
     lane.position.buyStages += 1;
     lane.position.buyValue += gross;
     lane.position.buyCost += gross + fee;
@@ -186,31 +199,42 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
     const retests = modes.includes('retest') ? firstRetestBars(session) : null;
     const dayStart = Date.parse(date) / 60_000;
     for (const [barIndex, bar] of bars.entries()) {
+      const atr14 = observeVolatility?.(bar).atr14 ?? null;
       const now = dayStart + bar.minute;
       const nextExecution = now + 1 + executionDelayMinutes;
       const isDue = intent => intent && (!executionDelayMinutes || intent.executeAt <= now);
+      if (adaptive && !accountStopped
+          && 1 - (cash + totalMark(bar.open)) / peak >= adaptive.emergencyDrawdownPct / 100) {
+        accountStopped = true;
+      }
       for (const currentLane of lanes) {
         lane = currentLane;
         policy = lane.policy;
-        if (lane.pendingExit && lane.position) {
+        if (accountStopped) {
+          lane.pendingEntry = null;
+          exitPosition(date, bar, bar.open, 'ACCOUNT_RISK_EXIT');
+        } else if (lane.pendingExit && lane.position) {
           if (isDue(lane.pendingExit)) exitPosition(date, bar, bar.open, lane.pendingExit.reason);
         } else if (isDue(lane.pendingEntry)) {
           const pending = lane.pendingEntry;
           lane.pendingEntry = null;
-          buyTranche(date, bar, sessionIndex, pending.strategy, false);
+          buyTranche(date, bar, sessionIndex, pending.strategy);
           if (lane.position) {
             lane.position.entryMinute = bar.minute;
             lane.position.nr7Low = pending.nr7Low;
           }
         } else if (isDue(lane.pendingAdd) && lane.position) {
+          const {minimumFill} = lane.pendingAdd;
           lane.pendingAdd = null;
-          buyTranche(date, bar, sessionIndex, lane.position.strategy, true);
+          buyTranche(date, bar, sessionIndex, lane.position.strategy, minimumFill);
         }
       }
       for (const currentLane of lanes) {
         lane = currentLane;
         policy = lane.policy;
+        const existingPosition = lane.position;
         checkBarExits(date, bar, sessionIndex, barIndex === bars.length - 1);
+        if (adaptive && existingPosition?.lastReason?.startsWith('STOP')) lane.stoppedSession = sessionIndex;
 
         const position = lane.position;
         if (position && !lane.pendingExit) {
@@ -219,12 +243,19 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
         }
         if (!lane.pendingExit && !lane.pendingAdd && position && !position.hasSold && position.buyStages < policy.buyTranches) {
           const lastLot = lane.position.lots.at(-1);
-          if (barIndex < bars.length - 1 && lastLot
-              && bar.close >= lastLot.entryPrice * (1 + policy.addStepPct / 100)) {
-            lane.pendingAdd = {executeAt: nextExecution};
+          if (barIndex < bars.length - 1 && lastLot) {
+            const minimumFill = adaptive?.addAtrMultiple
+              ? atr14 > 0 ? lastLot.entryPrice + atr14 * adaptive.addAtrMultiple : Infinity
+              : lastLot.entryPrice * (1 + policy.addStepPct / 100);
+            if (bar.close >= minimumFill) lane.pendingAdd = {executeAt: nextExecution, minimumFill};
           }
         }
-        if (!lane.position && !lane.pendingEntry && barIndex < bars.length - 1 && (policy.signalMode !== 'breakout' || date !== lane.lastEntryDate)) {
+        const priorHigh = bar.priorFiveSessionHigh;
+        const renewedBreakout = Number.isFinite(priorHigh) && bar.close > priorHigh
+          && (bars[barIndex - 1]?.close ?? bar.open) <= priorHigh;
+        if (!accountStopped && !lane.position && !lane.pendingEntry && barIndex < bars.length - 1
+            && (policy.signalMode !== 'breakout' || date !== lane.lastEntryDate)
+            && (!adaptive || lane.stoppedSession === null || (renewedBreakout && sessionIndex - lane.stoppedSession > adaptive.cooldownSessions))) {
           /** @type {OrderIntent | null} */
           const intent = decisionProvider.entry({
             date, bar, previous: bars[barIndex - 1], policy, firstRetest: retests?.has(bar) ?? false,
@@ -234,6 +265,7 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
             lane.pendingEntry = {...intent, executeAt: nextExecution};
           }
         }
+        if (adaptive && lane.position) tightenTrailingStops(lane.position.lots, bar.close, adaptive, atr14);
       }
       const highEquity = cash + totalMark(bar.high);
       peak = Math.max(peak, highEquity);
