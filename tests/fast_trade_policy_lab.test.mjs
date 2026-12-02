@@ -5,6 +5,8 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {BASELINE, prepareReplay, replay} from '../dashboard/swing/policy-lab/replay.mjs';
 import {MIXED_PRESET, rankSizing, sizingCandidates, sizingMetrics} from '../dashboard/swing/policy-lab/sizing.mjs';
+import {recordedEntryDecisionProvider} from '../dashboard/swing/policy-lab/runtime/recorded-decisions.mjs';
+import {slippageStress, walkForward} from '../dashboard/swing/policy-lab/runtime/study.mjs';
 import {ratioLabel} from '../dashboard/swing/policy-lab/formatters.mjs';
 import minuteDataset from '../netlify/functions/minute-dataset.mjs';
 import {upload} from '../tools/upload_minute_dataset.mjs';
@@ -389,4 +391,46 @@ test('ladder protects the remaining average only after six fills and sells posit
   assert.deepEqual(gains.events.filter(e=>e.side==='sell').map(e=>e.reason),['분할익절 1차','분할익절 2차','분할익절 3차']);
   const gap=replay(make([...prefix,96,96,95,95,94,94,93,93,92,92,80]),p,1e7);
   assert.deepEqual([gap.trades[0].buyStages,gap.events.at(-1).reason,gap.events.at(-1).price,gap.shares],[6,'6차 후 손절',80,0]);
+});
+
+test('walk-forward selection ignores test bars until evaluation and never reads holdout bars', () => {
+  const dates = ['2026-11-02', '2026-11-03', '2026-11-04', '2026-11-05', '2026-11-06'];
+  const source = {...file(), sessions: dates.map(date => [date, dayBars])};
+  const options = {trainSessions: 2, testSessions: 1, minimumTrades: 1};
+  const candidates = [policy, {...policy, id: 'cash', strategies: []}];
+  const first = walkForward(source, candidates, options);
+  assert.equal(first.folds.length, 2);
+  assert.equal(first.folds[0].selectedId, policy.id);
+  const changedHoldout = {...source, sessions: [...source.sessions.slice(0, -1), [dates.at(-1), null]]};
+  assert.deepEqual(walkForward(changedHoldout, candidates, options), first);
+  const changedTest = {...source, sessions: source.sessions.map(([date, bars], index) =>
+    [date, index === 2 ? bars.slice(0, 5) : bars])};
+  const changed = walkForward(changedTest, candidates, options);
+  assert.deepEqual(changed.folds[0].candidates, first.folds[0].candidates);
+  assert.notDeepEqual(changed.folds[0].validation, first.folds[0].validation);
+  assert.throws(() => walkForward({...source, validationStart: dates[3]}, candidates,
+    {...options, holdoutStart: dates[4]}), /cannot be moved later/);
+});
+
+test('recorded entry veto is deterministic and rejects future and duplicate decisions', () => {
+  const {search} = prepareReplay(file());
+  const baseline = replay(search, policy, 1_000_000);
+  assert.deepEqual(replay(search, policy, 1_000_000, recordedEntryDecisionProvider([])), baseline);
+  const decision = {date: '2026-11-05', time: '091400', availableAt: '2026-11-05T091400',
+    lane: 'standard', decision: 'VETO'};
+  const run = () => replay(search, policy, 1_000_000, recordedEntryDecisionProvider([decision]));
+  assert.deepEqual(run(), run());
+  assert.equal(run().events.some(event => event.side === 'buy' && event.time === '091500'), false);
+  assert.throws(() => recordedEntryDecisionProvider([decision, decision]), /duplicate/);
+  assert.throws(() => recordedEntryDecisionProvider([{...decision, availableAt: '2026-11-05T091500'}]), /future/);
+});
+
+test('slippage stress retains the same input and charges configured execution costs', () => {
+  const {search} = prepareReplay(file());
+  const zeroCosts = {...policy};
+  const stresses = slippageStress(search, zeroCosts, 1_000_000);
+  assert.deepEqual(stresses.map(({slip}) => slip), [10, 20, 30, 50]);
+  assert.ok(stresses.every(({metrics}, index) =>
+    !index || metrics.netLiquidationValue < stresses[index - 1].metrics.netLiquidationValue));
+  assert.equal(zeroCosts.slip, 0);
 });
