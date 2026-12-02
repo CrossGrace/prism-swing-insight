@@ -1,3 +1,4 @@
+import {LADDER_DEFAULTS, DEFAULT_WEIGHTS} from './capital-ladder.mjs';
 import {BASELINE, ENTRY_MODES, FIELDS, MAX_DATASET_BYTES, STRATEGIES, TICKERS, prepareReplay, validatePolicy} from './replay.mjs';
 import {MIXED_PRESET, rankSizing, sizingCandidates, sizingMetrics} from './sizing.mjs';
 import {showChart} from './chart.mjs';
@@ -72,6 +73,17 @@ for (const [field, label, min, max, step] of FIELDS) {
   form.querySelector('.fields').append(wrapper);
 }
 
+const weights = DEFAULT_WEIGHTS.map((value, index) => {
+  const label = document.createElement('label');
+  label.textContent = (index + 1) + '차 자본 비중 (%)';
+  const input = document.createElement('input');
+  Object.assign(input, {type: 'number', min: index === 6 ? 0 : 0.01, max: 100, step: 0.01, value, required: true});
+  label.append(input);
+  find('#ladder-weights').append(label);
+  return input;
+});
+const ladderMode = () => entryMode.value === 'capitalLadder';
+const ladderCommon = ['addStepPct', 'stop', 'fee', 'tax', 'slip'];
 for (const strategy of STRATEGIES) {
   const label = document.createElement('label');
   label.className = 'strategy-option';
@@ -124,6 +136,9 @@ function loadPolicyFields(policy) {
   for (const field of ['name', 'entryMode', ...FIELDS.map(([field]) => field)]) {
     form.elements.namedItem(field).value = policy[field];
   }
+  weights.forEach((input, i) => {input.value = (policy.weights ?? DEFAULT_WEIGHTS)[i];});
+  form.elements.entryDip.value = policy.entryDip ?? LADDER_DEFAULTS.entryDip;
+  form.elements.targets.value = (policy.targets ?? LADDER_DEFAULTS.targets).join(', ');
   for (const checkbox of form.querySelectorAll('input[name="strategies"]')) {
     checkbox.checked = policy.strategies.includes(checkbox.value);
   }
@@ -132,6 +147,10 @@ function loadPolicyFields(policy) {
 
 function updatePolicyFields() {
   form.elements.namedItem('hold').disabled = form.elements.namedItem('maxHoldDays').valueAsNumber > 1;
+  find('#ladder-inputs').hidden = find('#ladder-inputs').disabled = !ladderMode();
+  for (const [field] of FIELDS) form.elements[field].parentElement.hidden = ladderMode() && !ladderCommon.includes(field);
+  for (const id of ['#legacy-hold','#legacy-sizing']) find(id).hidden = ladderMode();
+  sizingForm.closest('section').hidden = ladderMode();
   find('#signal-options').hidden = entryMode.value !== 'standard';
 }
 
@@ -140,6 +159,8 @@ function draftPolicy() {
   return validatePolicy({
     id: select.value, name: values.get('name').trim(),
     ...Object.fromEntries(FIELDS.map(([field]) => [field, form.elements.namedItem(field).valueAsNumber])),
+    ...(ladderMode() ? {weights: weights.map(e=>e.valueAsNumber), targets: form.elements.targets.value.split(',').map(Number),
+      entryDip: form.elements.entryDip.valueAsNumber, stopAnchor: 'average', addMode:'close'} : {}),
     entryMode: entryMode.value, strategies: values.getAll('strategies'),
   });
 }
@@ -153,6 +174,12 @@ form.addEventListener('submit', event => {
     save('정책을 저장했습니다.');
   } catch (error) {
     saveStatus.textContent = error.message;
+  }
+});
+entryMode.addEventListener('change', () => {
+  if (ladderMode()) {
+    for (const field of ladderCommon) form.elements[field].value = LADDER_DEFAULTS[field];
+    updatePolicyFields();
   }
 });
 form.addEventListener('input', () => {
@@ -174,18 +201,21 @@ find('#add-policy').addEventListener('click', () => {
     saveStatus.textContent = error.message;
   }
 });
-find('#load-mixed-policy').addEventListener('click', () => {
-  const id = 'oci-mixed-sizing';
+function loadPreset(id, preset) {
   if (!policies.some(policy => policy.id === id)) {
     if (policies.length >= 24) {
       saveStatus.textContent = '정책은 최대 24개까지 저장할 수 있습니다.';
       return;
     }
-    policies.push({...MIXED_PRESET, id});
-    save('혼합 정책을 추가했습니다.');
+    policies.push({...preset, id});
+    save('정책을 추가했습니다.');
   }
   showPolicies(id);
-});
+}
+find('#load-mixed-policy').addEventListener('click', () => loadPreset('oci-mixed-sizing', MIXED_PRESET));
+find('#load-ladder').addEventListener('click', () => loadPreset('oci-capital-ladder', {
+  ...BASELINE, ...LADDER_DEFAULTS, name: 'OCI 자본금 분할매수', entryMode: 'capitalLadder',
+}));
 
 initialCapital.addEventListener('input', updateRunButton);
 
@@ -395,7 +425,13 @@ function renderResult({summary, result, created_at}) {
     ['손익비', ratioLabel(metrics.payoffRatio)],
   ]);
   describeList(find('#parameters'), [
-    ...FIELDS.map(([field, label]) => [label, policy[field] ?? '—']),
+    ...(policy.entryMode === 'capitalLadder' ? [
+      ['단계별 자본 비중 (%)', policy.weights.join(' · ')], ['3단계 익절 (%)', policy.targets.join(' · ')],
+      ['첫 진입 하락폭 (%)', policy.entryDip], ['손절 활성 시점', '6차 체결 후'],
+      ['손절 기준', policy.stopAnchor === 'sixth' ? '6차 체결가' : '잔량 가중평단'],
+    ] : []),
+    ...FIELDS.filter(([field]) => policy.entryMode !== 'capitalLadder' || ladderCommon.includes(field))
+      .map(([field, label]) => [label, policy[field] ?? '—']),
     ['진입 방식', ENTRY_MODES[policy.entryMode] ?? '기존 실행 기록'],
     ['적용 매수 신호', policy.entryMode && policy.entryMode !== 'standard' ? ENTRY_MODES[policy.entryMode] : policy.strategies
       ? policy.strategies.map(id => STRATEGIES.find(item => item.id === id)?.name ?? id).join(', ') || '없음'

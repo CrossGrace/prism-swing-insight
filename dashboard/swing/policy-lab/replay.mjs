@@ -1,3 +1,5 @@
+import {LADDER_DEFAULTS, prepareLadder, runLadder, validateLadder} from './capital-ladder.mjs';
+
 export const FIELDS = [
   ['firstEntryKrw', '첫 매수 한도 (원, 0은 균등 분할)', 0, 1000000000, 1],
   ['maxAddShares', '추가매수 1회 최대 주수 (0은 제한 없음)', 0, 1000000, 1],
@@ -18,6 +20,7 @@ export const FIELDS = [
 ];
 
 export const ENTRY_MODES = {
+  capitalLadder: '자본금 비중 분할매수 · 3단계 익절',
   standard: '선택한 매수 신호', breakout: '1분봉 돌파 하루 1회',
   retest: '5분봉 돌파 후 첫 되돌림', mixed: '1분봉 돌파 + 5분봉 첫 되돌림',
 };
@@ -44,6 +47,7 @@ const STRATEGY_IDS = new Set(STRATEGIES.map(({id}) => id));
 export function validatePolicy(input) {
   const policy = {
     ...BASELINE,
+    ...(input?.entryMode === 'capitalLadder' ? LADDER_DEFAULTS : {}),
     ...Object.fromEntries(Object.entries(input ?? {}).filter(([, value]) => value !== undefined)),
     entryMode: input?.entryMode ?? 'standard',
     firstEntryKrw: input?.firstEntryKrw ?? 0,
@@ -66,6 +70,7 @@ export function validatePolicy(input) {
       || new Set(policy.strategies).size !== policy.strategies.length) {
     throw new Error('매수 신호 선택을 확인하세요.');
   }
+  if (policy.entryMode === 'capitalLadder') validateLadder(policy);
   return policy;
 }
 
@@ -264,6 +269,7 @@ export function replay(sessions, inputPolicy, initialCapital) {
   if (!Array.isArray(sessions) || !sessions.length || sessions.some(session => !session.bars?.length)) {
     throw new Error('시뮬레이션 거래일을 확인하세요.');
   }
+  if (basePolicy.entryMode === 'capitalLadder') return runLadder(prepareLadder(sessions), basePolicy, initialCapital);
   const feeRate = policy.fee / 10_000;
   const taxRate = policy.tax / 10_000;
   const slipRate = policy.slip / 10_000;
