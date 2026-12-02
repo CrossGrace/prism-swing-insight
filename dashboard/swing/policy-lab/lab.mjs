@@ -21,6 +21,10 @@ const runStatus = find('#run-status');
 const historyStatus = find('#history-status');
 const resultStatus = find('#result-status');
 const historyList = find('#history-list');
+const favoritesList = find('#favorites-list');
+const favoriteStatus = find('#favorite-status');
+const moreFavorites = find('#more-favorites');
+const retryFavorites = find('#retry-favorites');
 const more = find('#more-history');
 const retry = find('#retry-history');
 const details = find('#result-detail');
@@ -44,6 +48,10 @@ let running = false;
 let retryRun;
 let historyLoaded = false;
 let historyRequest;
+let favoritesRequest;
+let favoritesBefore;
+let favoritesLoaded = false;
+const favoriteUpdates = new Set();
 let moreBefore;
 let currentRun;
 let detailRequest;
@@ -261,7 +269,7 @@ function describeList(list, entries) {
 }
 
 function renderResult({summary, result, created_at}) {
-  const {metrics, policy, trades = [], events = [], series} = result;
+  const {metrics, policy, trades = [], events = [], series = []} = result;
   const history = events.length ? events : trades.flatMap((trade, index) => [
     {id: `${index}-buy`, campaignId: trade.id ?? String(index + 1), date: trade.date, time: trade.entry,
       side: 'buy', reason: 'POLICY_SIGNAL', price: trade.buy, shares: null},
@@ -270,9 +278,11 @@ function renderResult({summary, result, created_at}) {
   ]);
   find('#result-title').textContent = summary.name;
   find('#result-meta').textContent = TICKERS.get(summary.ticker) + ' · ' + summary.start + ' ~ ' + summary.end
-    + ' · ' + names[summary.scope] + ' · 실행 ' + timestamp.format(new Date(created_at));
+    + ' · ' + names[summary.scope] + ' · ' + (summary.origin ?? '대시보드 실행')
+    + ' · ' + timestamp.format(new Date(created_at));
   describeList(find('#metrics'), [
-    ['비용 후 누적수익', percentage(metrics.net)], ['최대 낙폭', percentage(metrics.drawdown)],
+    ['비용 후 누적수익', percentage(metrics.net)],
+    ...(Number.isFinite(metrics.liquidatedNet) ? [['청산 비용 포함 수익', percentage(metrics.liquidatedNet)]] : []), ['최대 낙폭', percentage(metrics.drawdown)],
     ['완료 거래', trades.length + '건'], ['열린 포지션', Number.isFinite(metrics.shares) && metrics.shares ? price.format(metrics.shares) + '주' : '없음'],
     ['현금 잔액', moneyLabel(metrics.cash)], ['보유 주식 평가액', moneyLabel(metrics.stockValue)],
     ['최종 평가액', moneyLabel(metrics.endingEquity)], ['실현 손익', moneyLabel(metrics.realizedPnl)],
@@ -285,6 +295,7 @@ function renderResult({summary, result, created_at}) {
     ['적용 매수 신호', policy.strategies
       ? policy.strategies.map(id => STRATEGIES.find(item => item.id === id)?.name ?? id).join(', ') || '없음'
       : '기존 실행 기록'],
+    ...(result.historySource?.notes ? [['실행 조건', result.historySource.notes]] : []),
     ['시뮬레이션 초기 현금', moneyLabel(metrics.initialCapital)],
   ]);
   details.querySelector('details').open = false;
@@ -330,9 +341,94 @@ function renderResult({summary, result, created_at}) {
 }
 
 function highlightHistory() {
-  for (const link of historyList.querySelectorAll('a')) {
+  for (const link of document.querySelectorAll('.history a[data-id]')) {
     if (link.dataset.id === currentRun) link.setAttribute('aria-current', 'true');
     else link.removeAttribute('aria-current');
+  }
+}
+
+function setStar(button, name, favorite) {
+  button.textContent = favorite ? '★' : '☆';
+  button.setAttribute('aria-pressed', String(favorite));
+  button.setAttribute('aria-label', name + (favorite ? ' 즐겨찾기 해제' : ' 즐겨찾기 추가'));
+}
+
+function historyItem({id, created_at, summary, favorite_at}) {
+  const item = document.createElement('li');
+  const link = document.createElement('a');
+  link.href = '#results/' + id;
+  link.dataset.id = id;
+  const name = document.createElement('strong');
+  const period = document.createElement('small');
+  const outcome = document.createElement('small');
+  name.textContent = summary.name;
+  period.textContent = TICKERS.get(summary.ticker) + ' · ' + summary.start + ' ~ ' + summary.end;
+  outcome.textContent = [summary.origin, timestamp.format(new Date(created_at)), percentage(summary.net)].filter(Boolean).join(' · ');
+  link.append(name, period, outcome);
+  const star = document.createElement('button');
+  star.className = 'history-star';
+  star.type = 'button';
+  star.dataset.favoriteId = id;
+  star.disabled = favoriteUpdates.has(id);
+  setStar(star, summary.name, Boolean(favorite_at));
+  star.addEventListener('click', () => toggleFavorite(id, summary.name, star.getAttribute('aria-pressed') !== 'true'));
+  item.append(link, star);
+  return item;
+}
+
+async function loadFavorites(before) {
+  if (before && favoritesRequest) return;
+  favoritesRequest?.abort();
+  const request = new AbortController();
+  favoritesRequest = request;
+  retryFavorites.hidden = true;
+  moreFavorites.disabled = true;
+  try {
+    const query = new URLSearchParams({favorites: '1'});
+    if (before) query.set('before', before);
+    const response = await getResponse('simulation-runs?' + query, {
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(20000)]),
+    });
+    const {items, next} = await response.json();
+    if (request.signal.aborted) return;
+    if (!before) favoritesList.replaceChildren();
+    favoritesList.append(...items.map(historyItem));
+    favoritesLoaded = true;
+    favoritesBefore = next;
+    moreFavorites.hidden = !next;
+    favoriteStatus.textContent = favoritesList.children.length ? '' : '별을 눌러 실행 기록을 추가하세요.';
+    highlightHistory();
+  } catch (error) {
+    if (!request.signal.aborted) {
+      favoriteStatus.textContent = error.message;
+      retryFavorites.hidden = false;
+    }
+  } finally {
+    if (favoritesRequest === request) {
+      favoritesRequest = null;
+      moreFavorites.disabled = false;
+    }
+  }
+}
+
+async function toggleFavorite(id, name, favorite) {
+  if (favoriteUpdates.has(id)) return;
+  favoriteUpdates.add(id);
+  const buttons = () => document.querySelectorAll('.history-star[data-favorite-id="' + id + '"]');
+  for (const button of buttons()) button.disabled = true;
+  try {
+    const response = await getResponse('simulation-runs?' + new URLSearchParams({id}), {
+      method: 'PATCH', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({favorite}), signal: AbortSignal.timeout(20000),
+    });
+    const updated = await response.json();
+    for (const button of buttons()) setStar(button, name, Boolean(updated.favorite_at));
+    await loadFavorites();
+  } catch (error) {
+    favoriteStatus.textContent = error.message;
+  } finally {
+    favoriteUpdates.delete(id);
+    for (const button of buttons()) button.disabled = false;
   }
 }
 
@@ -357,21 +453,7 @@ async function loadHistory(before) {
     const {items, next} = await response.json();
     if (request.signal.aborted) return;
     if (!before) historyList.replaceChildren();
-    historyList.append(...items.map(({id, created_at, summary}) => {
-      const item = document.createElement('li');
-      const link = document.createElement('a');
-      link.href = '#results/' + id;
-      link.dataset.id = id;
-      const name = document.createElement('strong');
-      const period = document.createElement('small');
-      const outcome = document.createElement('small');
-      name.textContent = summary.name;
-      period.textContent = TICKERS.get(summary.ticker) + ' · ' + summary.start + ' ~ ' + summary.end;
-      outcome.textContent = timestamp.format(new Date(created_at)) + ' · ' + percentage(summary.net);
-      link.append(name, period, outcome);
-      item.append(link);
-      return item;
-    }));
+    historyList.append(...items.map(historyItem));
     historyLoaded = true;
     moreBefore = next;
     more.hidden = !next;
@@ -435,6 +517,7 @@ function route() {
   }
   if (tab === 'results') {
     if (!historyLoaded && !historyRequest) void loadHistory();
+    if (!favoritesLoaded && !favoritesRequest) void loadFavorites();
     void openRun(id && /^[0-9a-f-]{36}$/i.test(id) ? id : null);
   }
 }
@@ -470,6 +553,8 @@ runButton.addEventListener('click', async () => {
 });
 
 more.addEventListener('click', () => loadHistory(moreBefore));
+moreFavorites.addEventListener('click', () => loadFavorites(favoritesBefore));
+retryFavorites.addEventListener('click', () => loadFavorites());
 retry.addEventListener('click', refreshHistory);
 window.addEventListener('hashchange', route);
 

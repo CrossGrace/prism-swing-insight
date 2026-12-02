@@ -59,6 +59,12 @@ button.primary:not(:disabled) {background: var(--accent); color: white; border-c
 .results-layout {display: grid; grid-template-columns: minmax(215px, 1fr) minmax(0, 3fr); gap: 16px; align-items: start}
 .history ul {list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 8px; max-height: 540px; overflow: auto}
 .history a {display: grid; gap: 2px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; text-decoration: none; color: var(--text)}
+.history li {display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: start}
+.history-star {min-width: 40px; min-height: 40px; line-height: 1; font-size: 1.15rem}
+.history-star[aria-pressed="true"] {color: var(--accent); border-color: var(--accent)}
+.history-favorites {border-bottom: 1px solid var(--line); padding: 0 0 10px; margin-bottom: 10px}
+.history-favorites h3 {margin: 10px 0 0; font-size: .9rem}
+.history-favorites ul {max-height: 260px}
 .history a[aria-current] {border-color: var(--accent); background: var(--accent-tint)}
 .history small, .apply small {display: block; color: var(--muted)}
 .apply {display: grid; gap: 4px}

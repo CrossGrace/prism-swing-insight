@@ -9,6 +9,23 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const day = /^\d{4}-\d{2}-\d{2}$/;
 const instant = /^\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|\+00:00)$/;
 const listSize = 15;
+const summaryFields = 'id,created_at,summary,favorite_at';
+
+const chartSeries = sessions => sessions.map(({date, bars}) => [date,
+  bars.map(({time, open, high, low, close, volume, vwap, ema20}) =>
+    [time, open, high, low, close, volume, vwap, ema20])]);
+
+async function loadRecordedChart(run, url, key) {
+  if (!run.result.historySource || !run.result.datasetId || run.result.series?.length) return;
+  const response = await requestDatasets(url, key, {
+    ticker: 'eq.' + run.summary.ticker, id: 'eq.' + run.result.datasetId, select: 'dataset', limit: 1,
+  });
+  const [entry] = await response.json();
+  if (!entry) return;
+  const data = prepareReplay(entry.dataset);
+  run.result.series = chartSeries([...data.search, ...data.validation].filter(session =>
+    session.date >= run.summary.start && session.date <= run.summary.end));
+}
 
 function createRun(source, input) {
   const policy = validatePolicy(Object.fromEntries(
@@ -31,14 +48,13 @@ function createRun(source, input) {
     summary: {ticker: source.ticker, name: policy.name, start: input.start, end: input.end,
       scope: input.scope, count: trades.length, net: metrics.net},
     result: {version: 2, policy, datasetId: input.datasetId ?? null, metrics, trades, events,
-      series: sessions.map(({date, bars}) => [date, bars.map(({time, open, high, low, close, volume, vwap, ema20}) =>
-        [time, open, high, low, close, volume, vwap, ema20])])},
+      series: chartSeries(sessions)},
   };
 }
 
 export default async function handler(request, context) {
-  if (!['GET', 'POST'].includes(request.method)) {
-    return Response.json({message: 'GET과 POST 요청을 지원합니다.'}, {status: 405, headers: {...headers, Allow: 'GET, POST'}});
+  if (!['GET', 'POST', 'PATCH'].includes(request.method)) {
+    return Response.json({message: 'GET, POST, PATCH 요청을 지원합니다.'}, {status: 405, headers: {...headers, Allow: 'GET, POST, PATCH'}});
   }
   const user = context?.user?.id;
   if (!user) return problem('Netlify 팀 로그인이 필요합니다.', 401);
@@ -49,6 +65,29 @@ export default async function handler(request, context) {
   const owner = 'eq.' + user;
 
   try {
+    if (request.method === 'PATCH') {
+      const id = query.get('id');
+      if (!uuid.test(id ?? '')) return problem('실행 기록 번호를 확인하세요.', 400);
+      const raw = await request.text();
+      if (Buffer.byteLength(raw) > 128) return problem('즐겨찾기 요청 형식을 확인하세요.', 400);
+      let input;
+      try {
+        input = JSON.parse(raw);
+      } catch {
+        return problem('즐겨찾기 요청 형식을 확인하세요.', 400);
+      }
+      if (typeof input?.favorite !== 'boolean') return problem('즐겨찾기 상태를 확인하세요.', 400);
+
+      const response = await requestTable(url, key, table, {
+        owner_id: owner, id: 'eq.' + id, select: summaryFields,
+      }, {
+        method: 'PATCH', body: JSON.stringify({favorite_at: input.favorite ? new Date().toISOString() : null}),
+        prefer: 'return=representation',
+      });
+      const [run] = await response.json();
+      return run ? json(run) : problem('시뮬레이션 기록을 찾을 수 없습니다.', 404);
+    }
+
     if (request.method === 'GET') {
       const id = query.get('id');
       if (id !== null) {
@@ -56,7 +95,13 @@ export default async function handler(request, context) {
         const response = await requestTable(url, key, table,
           {owner_id: owner, id: 'eq.' + id, select: 'id,created_at,summary,result'});
         const [run] = await response.json();
-        return run ? json(run) : problem('시뮬레이션 기록을 찾을 수 없습니다.', 404);
+        if (!run) return problem('시뮬레이션 기록을 찾을 수 없습니다.', 404);
+        try {
+          await loadRecordedChart(run, url, key);
+        } catch {
+          // An unavailable price snapshot must not hide the saved execution ledger.
+        }
+        return json(run);
       }
       const cursor = query.get('before');
       const [before, beforeId, extra] = (cursor ?? '').split('|');
@@ -64,7 +109,8 @@ export default async function handler(request, context) {
         return problem('기록 조회 기준을 확인하세요.', 400);
       }
       const response = await requestTable(url, key, table, {
-        owner_id: owner, select: 'id,created_at,summary', order: 'created_at.desc,id.desc', limit: listSize + 1,
+        owner_id: owner, select: summaryFields, order: 'created_at.desc,id.desc', limit: listSize + 1,
+        ...(query.get('favorites') === '1' ? {favorite_at: 'not.is.null'} : {}),
         ...(cursor ? {or: '(created_at.lt.' + before + ',and(created_at.eq.' + before + ',id.lt.' + beforeId + '))'} : {}),
       });
       const rows = await response.json();

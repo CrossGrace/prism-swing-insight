@@ -170,12 +170,13 @@ test('save the selected date range and immutable policy, then reload account-pri
   const datasetId = 'a'.repeat(64);
   const source = file();
   const runs = new Map();
+  let hasSource = true;
   globalThis.Netlify = {env: new Map([['SUPABASE_URL', 'https://example.supabase.co'], ['SUPABASE_SECRET_KEY', 'sb_secret_fixture']])};
   t.after(() => Reflect.deleteProperty(globalThis, 'Netlify'));
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     if (url.pathname.endsWith('/prism_minute_datasets')) {
       assert.equal(url.searchParams.get('id'), 'eq.' + datasetId);
-      return Response.json([{dataset: source}]);
+      return Response.json(hasSource ? [{dataset: source}] : []);
     }
     assert.ok(url.pathname.endsWith('/prism_simulation_runs'));
     if (options.method === 'POST') {
@@ -188,7 +189,15 @@ test('save the selected date range and immutable policy, then reload account-pri
     }
     const rows = [...runs.values()].filter(row => url.searchParams.get('owner_id') === 'eq.' + row.owner_id
       && (!url.searchParams.has('id') || url.searchParams.get('id') === 'eq.' + row.id));
-    return Response.json(rows);
+    if (options.method === 'PATCH') {
+      assert.deepEqual(Object.keys(JSON.parse(options.body)), ['favorite_at']);
+      const [row] = rows;
+      if (!row) return Response.json([]);
+      Object.assign(row, JSON.parse(options.body));
+      return Response.json([row]);
+    }
+    return Response.json(url.searchParams.get('favorite_at') === 'not.is.null'
+      ? rows.filter(row => Boolean(row.favorite_at)) : rows);
   });
   const input = {id, ticker: source.ticker, datasetId, policy, scope: 'all', start: '2026-11-05', end: '2026-11-05', initialCapital: 1_000_000};
   const post = values => new Request(endpoint, {method: 'POST', body: JSON.stringify({...input, ...values})});
@@ -214,4 +223,35 @@ test('save the selected date range and immutable policy, then reload account-pri
   assert.deepEqual(result.events, replay(prepareReplay(source).search, policy, 1_000_000).events);
   assert.deepEqual(result.series.map(([date]) => date), [input.start]);
   assert.deepEqual(result.series[0][1][15].slice(0, 2), ['091500', 97]);
+
+  const archived = runs.get(id);
+  archived.result = {...archived.result, series: [], historySource: {kind: 'archive'}};
+  const restored = await (await simulationRuns(detailRequest, owner)).json();
+  assert.deepEqual(restored.result.series, result.series);
+  assert.deepEqual(restored.result.events, result.events);
+  assert.equal((await simulationRuns(detailRequest, other)).status, 404);
+
+  hasSource = false;
+  const unavailable = await (await simulationRuns(detailRequest, owner)).json();
+  assert.deepEqual(unavailable.result.series, []);
+  assert.deepEqual(unavailable.result.events, result.events);
+
+  const changeFavorite = (user, favorite) => simulationRuns(new Request(detailRequest.url, {
+    method: 'PATCH', body: JSON.stringify({favorite}),
+  }), user);
+  const listFavorites = user => simulationRuns(new Request(endpoint + '?favorites=1'), user);
+  assert.equal((await changeFavorite({}, true)).status, 401);
+  assert.equal((await changeFavorite(other, true)).status, 404);
+  assert.equal((await changeFavorite(owner, 'true')).status, 400);
+  assert.equal((await (await listFavorites(owner)).json()).items.length, 0);
+
+  const favorite = await (await changeFavorite(owner, true)).json();
+  assert.ok(favorite.favorite_at);
+  assert.equal((await (await listFavorites(owner)).json()).items[0].id, id);
+  assert.equal((await (await listFavorites(other)).json()).items.length, 0);
+  assert.ok((await (await changeFavorite(owner, true)).json()).favorite_at);
+  assert.equal(runs.size, 1);
+  assert.equal((await (await changeFavorite(owner, false)).json()).favorite_at, null);
+  assert.equal((await (await listFavorites(owner)).json()).items.length, 0);
+  assert.equal((await (await simulationRuns(new Request(endpoint), owner)).json()).items.length, 1);
 });
