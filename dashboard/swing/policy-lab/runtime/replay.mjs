@@ -8,14 +8,16 @@ import {firstRetestBars, ruleDecisionProvider} from './strategy.mjs';
 
 /** @typedef {{strategy: string, nr7Low?: number}} OrderIntent */
 
-export function replay(sessions, inputPolicy, initialCapital, decisionProvider = ruleDecisionProvider) {
+export function replay(sessions, inputPolicy, initialCapital, decisionProvider = ruleDecisionProvider, {
+  executionDelayMinutes = 0,
+} = {}) {
   const basePolicy = validatePolicy(inputPolicy);
   const mixed = basePolicy.entryMode === 'mixed';
   const modes = mixed ? ['breakout', 'retest'] : [basePolicy.entryMode];
   const lanes = modes.map(signalMode => ({
     name: signalMode === 'standard' ? null : signalMode,
     policy: {...basePolicy, signalMode, maxExposurePct: basePolicy.maxExposurePct / modes.length},
-    position: null, pendingEntry: null, pendingAdd: false, pendingExit: null, lastEntryDate: null,
+    position: null, pendingEntry: null, pendingAdd: null, pendingExit: null, lastEntryDate: null,
   }));
   let lane = lanes[0];
   let policy = lane.policy;
@@ -25,11 +27,14 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
   if (!Array.isArray(sessions) || !sessions.length || sessions.some(session => !session.bars?.length)) {
     throw new Error('시뮬레이션 거래일을 확인하세요.');
   }
+  if (!Number.isInteger(executionDelayMinutes) || executionDelayMinutes < 0 || executionDelayMinutes > 390) {
+    throw new Error('Execution delay must be an integer from 0 to 390 minutes.');
+  }
   if (basePolicy.entryMode === 'capitalLadder') {
     if (decisionProvider !== ruleDecisionProvider) {
       throw new Error('자본금 분할 정책은 자체 진입 및 청산 규칙을 사용합니다.');
     }
-    return runLadder(prepareLadder(sessions), basePolicy, initialCapital);
+    return runLadder(prepareLadder(sessions), basePolicy, initialCapital, executionDelayMinutes);
   }
   const feeRate = policy.fee / 10_000;
   const taxRate = policy.tax / 10_000;
@@ -123,6 +128,7 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
     lane.position.sellProceeds += proceeds;
     lane.position.sellShares += shares;
     lane.position.hasSold = true;
+    lane.pendingAdd = null;
     lane.position.exitDate = date;
     lane.position.exitTime = bar.time;
     lane.position.lastReason = reason;
@@ -143,7 +149,7 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
       strategy: lane.position.strategy, buyStages: lane.position.buyStages,
     });
     lane.position = null;
-    lane.pendingAdd = false;
+    lane.pendingAdd = null;
     lane.pendingExit = null;
   };
 
@@ -178,13 +184,17 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
   for (const [sessionIndex, session] of sessions.entries()) {
     const {date, bars} = session;
     const retests = modes.includes('retest') ? firstRetestBars(session) : null;
+    const dayStart = Date.parse(date) / 60_000;
     for (const [barIndex, bar] of bars.entries()) {
+      const now = dayStart + bar.minute;
+      const nextExecution = now + 1 + executionDelayMinutes;
+      const isDue = intent => intent && (!executionDelayMinutes || intent.executeAt <= now);
       for (const currentLane of lanes) {
         lane = currentLane;
         policy = lane.policy;
         if (lane.pendingExit && lane.position) {
-          exitPosition(date, bar, bar.open, lane.pendingExit);
-        } else if (lane.pendingEntry) {
+          if (isDue(lane.pendingExit)) exitPosition(date, bar, bar.open, lane.pendingExit.reason);
+        } else if (isDue(lane.pendingEntry)) {
           const pending = lane.pendingEntry;
           lane.pendingEntry = null;
           buyTranche(date, bar, sessionIndex, pending.strategy, false);
@@ -192,8 +202,8 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
             lane.position.entryMinute = bar.minute;
             lane.position.nr7Low = pending.nr7Low;
           }
-        } else if (lane.pendingAdd && lane.position) {
-          lane.pendingAdd = false;
+        } else if (isDue(lane.pendingAdd) && lane.position) {
+          lane.pendingAdd = null;
           buyTranche(date, bar, sessionIndex, lane.position.strategy, true);
         }
       }
@@ -203,13 +213,16 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
         checkBarExits(date, bar, sessionIndex, barIndex === bars.length - 1);
 
         const position = lane.position;
-        if (position) {
-          lane.pendingExit = decisionProvider.exit({date, bar, position}) ?? lane.pendingExit;
+        if (position && !lane.pendingExit) {
+          const reason = decisionProvider.exit({date, bar, position});
+          if (reason) lane.pendingExit = {reason, executeAt: nextExecution};
         }
-        if (!lane.pendingExit && position && !position.hasSold && position.buyStages < policy.buyTranches) {
+        if (!lane.pendingExit && !lane.pendingAdd && position && !position.hasSold && position.buyStages < policy.buyTranches) {
           const lastLot = lane.position.lots.at(-1);
           if (barIndex < bars.length - 1 && lastLot
-              && bar.close >= lastLot.entryPrice * (1 + policy.addStepPct / 100)) lane.pendingAdd = true;
+              && bar.close >= lastLot.entryPrice * (1 + policy.addStepPct / 100)) {
+            lane.pendingAdd = {executeAt: nextExecution};
+          }
         }
         if (!lane.position && !lane.pendingEntry && barIndex < bars.length - 1 && (policy.signalMode !== 'breakout' || date !== lane.lastEntryDate)) {
           /** @type {OrderIntent | null} */
@@ -218,7 +231,7 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
           });
           if (intent) {
             signals += 1;
-            lane.pendingEntry = intent;
+            lane.pendingEntry = {...intent, executeAt: nextExecution};
           }
         }
       }
@@ -229,6 +242,13 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
       const equity = cash + totalMark(bar.close);
       peak = Math.max(peak, equity);
       maxDrawdown = Math.max(maxDrawdown, peak > 0 ? 1 - equity / peak : 0);
+    }
+    // Intraday buy signals expire rather than opening new exposure the following day.
+    if (executionDelayMinutes) {
+      for (const item of lanes) {
+        item.pendingEntry = null;
+        item.pendingAdd = null;
+      }
     }
     const close = bars.at(-1).close;
     const stock = totalMark(close);
