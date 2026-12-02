@@ -11,7 +11,7 @@ import {firstRetestBars, ruleDecisionProvider} from './strategy.mjs';
 /** @typedef {{strategy: string, nr7Low?: number}} OrderIntent */
 
 export function replay(sessions, inputPolicy, initialCapital, decisionProvider = ruleDecisionProvider, {
-  executionDelayMinutes = 0, adaptiveRisk,
+  executionDelayMinutes = 0, adaptiveRisk, observeTerminalSignal = false,
 } = {}) {
   const basePolicy = validatePolicy(inputPolicy);
   const adaptive = adaptiveRisk === undefined ? null : validateAdaptiveRisk(adaptiveRisk);
@@ -253,14 +253,15 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
         const priorHigh = bar.priorFiveSessionHigh;
         const renewedBreakout = Number.isFinite(priorHigh) && bar.close > priorHigh
           && (bars[barIndex - 1]?.close ?? bar.open) <= priorHigh;
-        if (!accountStopped && !lane.position && !lane.pendingEntry && barIndex < bars.length - 1
+        const hasNextBar = barIndex < bars.length - 1;
+        if (!accountStopped && !lane.position && !lane.pendingEntry && (hasNextBar || observeTerminalSignal)
             && (policy.signalMode !== 'breakout' || date !== lane.lastEntryDate)
             && (!adaptive || lane.stoppedSession === null || (renewedBreakout && sessionIndex - lane.stoppedSession > adaptive.cooldownSessions))) {
           /** @type {OrderIntent | null} */
           const intent = decisionProvider.entry({
             date, bar, previous: bars[barIndex - 1], policy, firstRetest: retests?.has(bar) ?? false,
           });
-          if (intent) {
+          if (intent && hasNextBar) {
             signals += 1;
             lane.pendingEntry = {...intent, executeAt: nextExecution};
           }

@@ -73,6 +73,12 @@ def _pack(snapshot: dict[str, Any], now: datetime) -> tuple[dict, set[str]]:
         raise ValueError("INVALID_STRATEGIES")
     packed = {key: snapshot[key] for key in ("role", "ticker", "snapshot_id", "as_of")}
     packed["strategy_ids"] = strategies
+    triggers = snapshot.get("review_triggers", [])
+    if not isinstance(triggers, list) or len(triggers) > 2 or any(
+        trigger not in ("RULE_SIGNAL", "FIFTEEN_MINUTE") for trigger in triggers
+    ):
+        raise ValueError("INVALID_REVIEW_TRIGGER")
+    packed["review_triggers"] = triggers
     evidence: set[str] = set()
     for key, limit in _CONTEXT_LIMITS.items():
         rows = snapshot.get(key, [])
