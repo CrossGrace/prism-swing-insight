@@ -124,15 +124,19 @@
         <div class="controls">
           <label class="field">정책 <select id="policy-select"></select></label>
           <button id="add-policy" type="button">선택 정책 복제</button>
+          <button id="load-mixed-policy" type="button">OCI 혼합 정책 불러오기</button>
         </div>
         <form id="policy-form">
-          <div class="fields"><label class="field">정책 이름 <input name="name" required maxlength="56"></label></div>
+          <div class="fields">
+            <label class="field">정책 이름 <input name="name" required maxlength="56"></label>
+            <label class="field">진입 방식 <select name="entryMode"></select></label>
+          </div>
           <p class="hint">최대 보유 1일은 당일 정책입니다. 2~3일은 매수일을 포함해 거래일 수를 세며, 당일 보유 분 입력은 1일 정책에서만 씁니다.</p>
-          <fieldset class="strategy-options">
+          <fieldset id="signal-options" class="strategy-options">
             <legend>매수 신호 (선택한 신호는 OR로 결합)</legend>
             <div id="strategy-options"></div>
           </fieldset>
-          <p class="hint">분할매수는 가격이 유리하게 움직일 때만 증액합니다. 분할매도는 진입 단계별로 목표수익 구간을 나눠 청산합니다.</p>
+          <p class="hint">첫 매수 한도는 수수료를 포함합니다. 남은 예산은 추가매수 단계에 나눠 배정합니다. 혼합 방식은 투자 비중 한도를 두 신호에 균등 배정합니다.</p>
           <button type="submit">정책 저장</button>
         </form>
         <p id="save-status" role="status">정책 편집본은 이 브라우저에 저장됩니다.</p>
@@ -146,6 +150,29 @@
           <small class="hint">표시용 시뮬레이션 자금입니다. 보유 주식은 정수 단위로 계산합니다.</small>
         </div>
         <button id="run-simulation" type="button" class="primary" disabled>시뮬레이션 실행</button>
+      </section>
+      <section class="panel" aria-labelledby="sizing-title">
+        <h2 id="sizing-title">진입 금액·분할매수 탐색</h2>
+        <p class="hint">선택 기간의 탐색 구간에서 비용 후 수익률 순으로 비교합니다. 1위 후보만 후반 구간에서 검증합니다.</p>
+        <form id="sizing-form">
+          <div class="fields">
+            <label class="field">첫 매수 한도 후보 (원) <input name="entrySizes" value="0, 400000, 500000, 625000, 875000, 1250000" required maxlength="160"></label>
+            <label class="field">추가매수 1회 최대 주수 후보 <input name="shareLimits" value="0, 1, 2" required maxlength="80"></label>
+            <label class="field">최대 매수 단계 후보 (첫 매수 포함) <input name="buyStages" value="1, 3, 5, 7" required maxlength="80"></label>
+            <label class="field">추가매수 간격 후보 (%) <input name="addSteps" value="0.25, 0.5, 1" required maxlength="80"></label>
+          </div>
+          <p class="hint">쉼표로 후보를 구분하세요. 한도 0은 균등 분할, 최대 주수 0은 제한 없음입니다.</p>
+          <button id="search-sizing" type="submit" disabled>후보 비교</button>
+        </form>
+        <p id="sizing-status" role="status"></p>
+        <div id="sizing-results" class="table-wrap" hidden>
+          <table aria-label="진입 금액 및 분할매수 후보 비교">
+            <thead><tr><th scope="col">첫 매수 한도</th><th scope="col">추가 1회 한도</th>
+              <th scope="col">매수 단계</th><th scope="col">추가 간격</th><th scope="col">비용 후 수익률</th><th scope="col">최대 낙폭</th>
+              <th scope="col">완료 거래</th><th scope="col">추가매수</th><th scope="col">선택</th></tr></thead>
+            <tbody id="sizing-candidates"></tbody>
+          </table>
+        </div>
       </section>
     </div>
   </section>

@@ -28,11 +28,10 @@ async function loadRecordedChart(run, url, key) {
 }
 
 function createRun(source, input) {
-  const policy = validatePolicy(Object.fromEntries(
-    ['id', 'name', ...FIELDS.map(([field]) => field)].map(field => [field, input.policy?.[field]]),
-  ));
-  policy.strategies = Array.isArray(input.policy?.strategies) ? input.policy.strategies : policy.strategies;
-  validatePolicy(policy);
+  const fields = ['id', 'name', 'entryMode', 'strategies', ...FIELDS.map(([field]) => field)];
+  const policy = validatePolicy(Object.fromEntries(fields
+    .filter(field => Object.hasOwn(input.policy ?? {}, field))
+    .map(field => [field, input.policy[field]])));
   if (typeof policy.id !== 'string' || !policy.id || policy.id.length > 64) {
     throw new Error('정책을 다시 선택하세요.');
   }
