@@ -1,5 +1,6 @@
 import {LADDER_FIELDS} from '../../dashboard/swing/policy-lab/capital-ladder.mjs';
 import {FIELDS, MAX_DATASET_BYTES, TICKERS, prepareReplay, replay, validatePolicy} from '../../dashboard/swing/policy-lab/replay.mjs';
+import {importSimulationRuns} from '../../tools/import_simulation_runs.mjs';
 import {requestDatasets, requestTable} from '../../tools/supabase_minute_store.mjs';
 
 const table = 'prism_simulation_runs';
@@ -127,6 +128,22 @@ export default async function handler(request, context) {
     } catch {
       return problem('시뮬레이션 요청 형식을 확인하세요.', 400);
     }
+    if (query.get('import') === '1') {
+      let runs;
+      try {
+        runs = importSimulationRuns(input, user);
+      } catch (error) {
+        return problem(error instanceof SyntaxError ? 'JSON 파일의 형식을 확인하세요.' : error.message, 400);
+      }
+      const body = JSON.stringify(runs);
+      if (Buffer.byteLength(body) > MAX_DATASET_BYTES) return problem('저장할 결과가 너무 큽니다.', 413);
+      const response = await requestTable(url, key, table, {on_conflict: 'id', select: 'id'}, {
+        method: 'POST', body, prefer: 'resolution=ignore-duplicates,return=representation',
+      });
+      const inserted = (await response.json()).length;
+      return json({id: runs[0].id, count: runs.length, inserted}, inserted ? 201 : 200);
+    }
+
     if (!uuid.test(input?.id ?? '') || !TICKERS.has(input.ticker)
         || !['all', 'search', 'validation'].includes(input.scope)
         || !day.test(input.start) || !day.test(input.end)
