@@ -1,6 +1,7 @@
 import {createAtr14Tracker} from './volatility.mjs';
 import {firstEntryBudget, remainingRiskBudget, tightenTrailingStops, validateAdaptiveRisk} from './adaptive-risk.mjs';
-import {prepareLadder, runLadder} from '../capital-ladder.mjs';
+import {isLadderMode, prepareLadder, runLadder} from '../capital-ladder.mjs';
+import {recordedMacroOverlay} from './macro-overlay.mjs';
 import {validatePolicy} from './contracts.mjs';
 import {performance} from './evaluation.mjs';
 import {buyPrice, money, sellFill} from './execution.mjs';
@@ -11,7 +12,7 @@ import {firstRetestBars, ruleDecisionProvider} from './strategy.mjs';
 /** @typedef {{strategy: string, nr7Low?: number}} OrderIntent */
 
 export function replay(sessions, inputPolicy, initialCapital, decisionProvider = ruleDecisionProvider, {
-  executionDelayMinutes = 0, adaptiveRisk, observeTerminalSignal = false,
+  executionDelayMinutes = 0, adaptiveRisk, observeTerminalSignal = false, macroDecisions, ladderResearch,
 } = {}) {
   const basePolicy = validatePolicy(inputPolicy);
   const adaptive = adaptiveRisk === undefined ? null : validateAdaptiveRisk(adaptiveRisk);
@@ -34,12 +35,29 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
   if (!Number.isInteger(executionDelayMinutes) || executionDelayMinutes < 0 || executionDelayMinutes > 390) {
     throw new Error('Execution delay must be an integer from 0 to 390 minutes.');
   }
-  if (basePolicy.entryMode === 'capitalLadder') {
+  if (macroDecisions !== undefined && basePolicy.entryMode !== 'restingLadder') {
+    throw new Error('기록된 매크로 의견은 일일 지정가 정책에서만 사용할 수 있습니다.');
+  }
+  if (ladderResearch !== undefined) {
+    const {signalHoldDays, restingPenetrationBps} = ladderResearch ?? {};
+    if (!ladderResearch || typeof ladderResearch !== 'object' || Array.isArray(ladderResearch)
+        || Object.keys(ladderResearch).some(key => key !== 'signalHoldDays' && key !== 'restingPenetrationBps')
+        || !isLadderMode(basePolicy.entryMode)
+        || (signalHoldDays !== undefined && (basePolicy.entryMode !== 'capitalLadder'
+          || !Number.isInteger(signalHoldDays) || signalHoldDays < 1 || signalHoldDays > 3))
+        || (restingPenetrationBps !== undefined && (basePolicy.entryMode !== 'restingLadder'
+          || !Number.isInteger(restingPenetrationBps) || restingPenetrationBps < 0 || restingPenetrationBps > 100))) {
+      throw new Error('분할매수 연구의 보유일 또는 가격 통과 조건을 확인하세요.');
+    }
+  }
+  if (isLadderMode(basePolicy.entryMode)) {
     if (decisionProvider !== ruleDecisionProvider) {
       throw new Error('자본금 분할 정책은 자체 진입 및 청산 규칙을 사용합니다.');
     }
     if (adaptive) throw new Error('Adaptive risk is not available for capital ladder replay.');
-    return runLadder(prepareLadder(sessions), basePolicy, initialCapital, executionDelayMinutes);
+    const resting = basePolicy.entryMode === 'restingLadder';
+    return runLadder(resting ? sessions : prepareLadder(sessions), basePolicy, initialCapital, executionDelayMinutes,
+      macroDecisions === undefined ? undefined : recordedMacroOverlay(macroDecisions), ladderResearch);
   }
   const feeRate = policy.fee / 10_000;
   const taxRate = policy.tax / 10_000;

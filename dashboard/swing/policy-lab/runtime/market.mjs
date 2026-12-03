@@ -161,6 +161,8 @@ export function prepareReplay(source) {
     }
     const day = {
       date, bars, complete: coversContinuousSession(rawBars),
+      priorCompleteClose: priorDay?.complete ? priorDay.close : null,
+      sessionStartMinute: Number(rawBars[0][0].slice(0, 2)) * 60 + Number(rawBars[0][0].slice(2, 4)),
       high: Math.max(...bars.map(bar => bar.high)),
       low: Math.min(...bars.map(bar => bar.low)),
       close: bars.at(-1).close,

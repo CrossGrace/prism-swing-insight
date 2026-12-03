@@ -6,12 +6,12 @@ import asyncio
 import json
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from swing_insight.agent_shadow import MODEL, ShadowLog, observe
+from swing_insight.agent_shadow import MODEL, ShadowLog, export_macro_observations, observe
 
 
 SNAPSHOT = {
@@ -97,3 +97,42 @@ class ShadowRuntimeTests(unittest.IsolatedAsyncioTestCase):
         recovered = await observe(SNAPSHOT, client=client, log=self.log)
         self.assertNotIn("estimated_cost_usd", recovered)
         self.assertEqual(len(responses.calls), 1)
+
+    async def test_macro_rejects_stock_only_evidence_and_exports_point_in_time_sources(self):
+        snapshot = {
+            **SNAPSHOT, "role": "MACRO", "strategy_ids": [], "target_session": "2026-11-05",
+            "macro_evidence": [
+                {"id": "rates", "complete": True, "available_at": SNAPSHOT["as_of"], "kind": "RATE_DECISION",
+                 "source": "rate statement fixture", "summary": "unexpected rate change"},
+                {"id": "future", "complete": True, "available_at": "2026-11-05T09:16:00+09:00"},
+            ],
+        }
+
+        class MacroResponses:
+            async def create(self, **kwargs):
+                packed = json.loads(kwargs["input"])
+                assert [row["id"] for row in packed["macro_evidence"]] == ["rates"]
+                assert kwargs["text"]["format"]["schema"]["properties"]["role"]["enum"] == ["MACRO"]
+                opinion = {
+                    "version": 1, **{key: packed[key] for key in ("role", "ticker", "snapshot_id", "as_of")},
+                    "decision": "WAIT", "strategy_id": None, "score": 55, "allocation_delta_pct_points": -3,
+                    "reason_codes": ["RATE_SHOCK"], "evidence_ids": [self.evidence_id],
+                    "next_review_at": "2099-11-05T10:30:00+09:00", "summary": "macro test",
+                }
+                return SimpleNamespace(status="completed", output_text=json.dumps(opinion))
+
+        responses = MacroResponses()
+        responses.evidence_id = "observed-bar"
+        client = SimpleNamespace(responses=responses)
+        self.assertEqual((await observe(snapshot, client=client, log=self.log))["status"], "INVALID_RESPONSE")
+        responses.evidence_id = "rates"
+        result = await observe({**snapshot, "snapshot_id": "rates"}, client=client, log=self.log)
+        self.assertEqual(result["status"], "OBSERVED")
+        self.assertEqual(result["target_session"], "2026-11-05")
+        self.assertEqual(result["macro_evidence"][0]["id"], "rates")
+        self.assertNotIn("summary", result["macro_evidence"][0])
+
+        self.assertEqual(export_macro_observations(self.path, date(2026, 11, 5), date(2026, 11, 5)), [result])
+        self.assertEqual(export_macro_observations(self.path, date(2026, 11, 6), date(2026, 11, 6)), [])
+        with self.assertRaisesRegex(ValueError, "INVALID_SESSION_RANGE"):
+            export_macro_observations(self.path, date(2026, 11, 6), date(2026, 11, 5))

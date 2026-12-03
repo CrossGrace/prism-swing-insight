@@ -164,6 +164,16 @@
                 </table>
               </div>
             </section>
+            <section class="panel" id="order-panel" hidden>
+              <details><summary id="order-summary">일일 지정가 주문</summary>
+                <div class="table-wrap">
+                  <table aria-label="일일 지정가 주문">
+                    <thead><tr><th scope="col">거래일</th><th scope="col">주문 생성</th><th scope="col">차수</th><th scope="col">지정가</th><th scope="col">상태</th><th scope="col">체결 시각</th><th scope="col">매크로 조정</th></tr></thead>
+                    <tbody id="order-rows"></tbody>
+                  </table>
+                </div>
+              </details>
+            </section>
           </div>
         </div>
       </div>
@@ -190,6 +200,7 @@
           <button id="add-policy" type="button">선택 정책 복제</button>
           <button id="load-mixed-policy" type="button">OCI 혼합 정책 불러오기</button>
           <button type="button" id="load-ladder">자본금 분할 정책 불러오기</button>
+          <button type="button" id="load-resting">일일 지정가 정책 불러오기</button>
         </div>
         <form id="policy-form">
           <div class="fields">
@@ -202,7 +213,7 @@
               <label>첫 진입 하락폭 (%) <input name="entryDip" type="number" min="0.01" max="99" step="0.01"></label>
               <label>3단계 익절 목표 (%) <input name="targets" value="1.5, 3, 5"></label>
             </div>
-            <p class="hint">7개 비중의 합은 100%입니다. 7차가 0%이면 6차까지 매수합니다. 6차 체결부터 보유 평단 기준 손절을 적용합니다. 익절 시 남은 수량을 남은 단계 수로 나눠 매도하며, 보유 기한은 없습니다.</p>
+            <p class="hint">7개 비중의 합은 100%입니다. 7차가 0%이면 6차까지 매수합니다. 6차 체결부터 보유 평단 기준 손절을 적용합니다. 익절 시 남은 수량을 남은 단계 수로 나눠 매도합니다.</p>
           </fieldset>
           <p id="legacy-hold" class="hint">최대 보유 1일은 당일 정책입니다. 2~3일은 매수일을 포함해 거래일 수를 세며, 당일 보유 분 입력은 1일 정책에서만 씁니다.</p>
           <fieldset id="signal-options" class="strategy-options">
@@ -219,6 +230,9 @@
           <h2>시뮬레이션</h2><p id="run-status" role="status">현재 입력값으로 실행하고 결과를 히스토리에 저장합니다.</p>
           <label class="field capital-field">초기 현금(원)
             <input id="initial-capital" type="number" min="1" step="10000" value="10000000" required>
+          </label>
+          <label id="macro-file-field" class="field" hidden>OCI 매크로 의견 JSON (선택)
+            <input id="macro-file" type="file" accept=".json,application/json">
           </label>
           <small class="hint">표시용 시뮬레이션 자금입니다. 보유 주식은 정수 단위로 계산합니다.</small>
         </div>

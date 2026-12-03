@@ -15,6 +15,9 @@ export const LADDER_DEFAULTS = {
   buyTranches: 7,
   sellTranches: 3,
 };
+export const RESTING_DEFAULTS = {entryDip: 4, targets: [3, 6, 9], maxHoldDays: 3};
+export const isLadderMode = mode => mode === 'capitalLadder' || mode === 'restingLadder';
+
 export function validateLadder(policy) {
   const { weights, targets, entryDip, stopAnchor, addMode } = policy;
   if (
@@ -40,8 +43,9 @@ export function validateLadder(policy) {
     throw new Error('분할매수 조건을 확인하세요.');
 }
 export function prepareLadder(sessions) {
-  return sessions.map(({ date, bars }) => ({
+  return sessions.map(({ date, bars, complete }) => ({
     date,
+    complete,
     bars: bars.map((b, i) => {
       const prior = bars.slice(Math.max(0, i - 15), i).filter((v) => b.minute - v.minute <= 15);
       const high = Math.max(...prior.map((v) => v.high)),
@@ -54,7 +58,10 @@ export function prepareLadder(sessions) {
     }),
   }));
 }
-export function runLadder(sessions, p, initialCapital = 10000000, executionDelayMinutes = 0) {
+export function runLadder(sessions, p, initialCapital = 10_000_000, executionDelayMinutes = 0, overlay, research = {}) {
+  const resting = p.entryMode === 'restingLadder';
+  const holdDays = resting ? p.maxHoldDays : research.signalHoldDays;
+  const fillFactor = 1 - (research.restingPenetrationBps ?? 0) / 10_000;
   const weights = p.weights ?? DEFAULT_WEIGHTS;
   const stageLimit = weights[6] > 0 ? 7 : 6;
   const fee = p.fee / 10000,
@@ -73,6 +80,7 @@ export function runLadder(sessions, p, initialCapital = 10000000, executionDelay
     occupied = 0,
     totalBars = 0,
     maxAge = 0;
+  const orders = [];
   const events = [],
     trades = [],
     dailyEquity = [],
@@ -92,7 +100,7 @@ export function runLadder(sessions, p, initialCapital = 10000000, executionDelay
       time: b.time,
       side,
       reason,
-      strategy: '장중 눌림 반등',
+      strategy: resting ? '일일 지정가 분할매수' : '장중 눌림 반등',
       price: round(price),
       shares: n,
       amount: round(n * price),
@@ -106,12 +114,18 @@ export function runLadder(sessions, p, initialCapital = 10000000, executionDelay
       unrealizedPnl: round(shares * b.close - basis),
     });
   }
-  function buy(date, b, i) {
+  function buy(date, b, i, price, reduction = 0, sizingPrice = price) {
     const stage = pos?.stage ?? 0,
       budget = pos?.budget ?? Math.min(cash, initialCapital);
-    const price = b.open * (1 + slip);
-    const n = Math.floor(Math.min(cash, (budget * weights[stage]) / 100) / (price * (1 + fee)));
-    if (n < 1) return;
+    const allocation = weights[stage] * (1 - reduction / 100);
+    const equity = cash + shares * sizingPrice;
+    const room = resting ? equity * p.maxExposurePct / 100 - shares * sizingPrice : Infinity;
+    const n = Math.min(
+      resting && p.maxPositionShares ? p.maxPositionShares - shares : Infinity,
+      resting && stage && p.maxAddShares ? p.maxAddShares : Infinity,
+      Math.floor(Math.min(cash, room, budget * allocation / 100) / (sizingPrice * (1 + fee))),
+    );
+    if (n < 1) return false;
     if (!pos)
       pos = {
         id: String(++serial),
@@ -145,6 +159,7 @@ export function runLadder(sessions, p, initialCapital = 10000000, executionDelay
     stageCounts[stage]++;
     maxStage = Math.max(maxStage, pos.stage);
     record(date, b, 'buy', '분할매수 ' + pos.stage + '차', n, price, gross * fee, 0);
+    return true;
   }
   function sell(date, b, n, ref, reason) {
     const price = ref * (1 - slip),
@@ -178,9 +193,21 @@ export function runLadder(sessions, p, initialCapital = 10000000, executionDelay
       basis = 0;
     }
   }
-  for (const [dayIndex, { date, bars }] of sessions.entries()) {
+  for (const [dayIndex, {date, bars, complete, priorCompleteClose, sessionStartMinute}] of sessions.entries()) {
     let pending = null;
+    const openingMinute = sessionStartMinute ?? bars[0].minute;
+    const anchor = pos?.ladderAnchor ?? priorCompleteClose;
+    let stageOrder;
+    const orderLevel = stage => anchor * (1 - p.entryDip / 100) * (1 - p.addStepPct / 100) ** stage;
+    const submit = (minute, time) => {
+      const stage = pos?.stage ?? 0;
+      if (!(anchor > 0) || stage >= stageLimit || pos?.exitStage) return;
+      stageOrder = {date, time, stage: stage + 1, limit: orderLevel(stage), activeMinute: minute, status: 'EXPIRED'};
+      orders.push(stageOrder);
+    };
+    if (resting) submit(openingMinute + executionDelayMinutes, null);
     for (const [i, b] of bars.entries()) {
+      let bought = false;
       const due = pending && b.minute >= pending.minute + 1 + executionDelayMinutes;
       const order = due ? pending : null;
       if (due) pending = null;
@@ -196,11 +223,40 @@ export function runLadder(sessions, p, initialCapital = 10000000, executionDelay
         (!pos || pos.id === order.id) &&
         (pos?.stage ?? 0) < stageLimit
       )
-        buy(date, b, dayIndex);
+        buy(date, b, dayIndex, b.open * (1 + slip));
+      if (resting && stageOrder && b.minute >= stageOrder.activeMinute && b.low <= stageOrder.limit * fillFactor
+          && (!activeStop || b.low > activeStop)) {
+        const macro = overlay?.(date, b.minute);
+        if (macro?.action === 'PAUSE') {
+          stageOrder.pausedBy = macro.requestId;
+          stageOrder.pausedTouches = (stageOrder.pausedTouches ?? 0) + 1;
+          stageOrder.pauseDecisionIds ??= [];
+          if (!stageOrder.pauseDecisionIds.includes(macro.requestId)) {
+            stageOrder.pauseDecisionIds.push(macro.requestId);
+          }
+        }
+        if (macro?.action !== 'PAUSE') {
+          const ref = Math.min(b.open, stageOrder.limit);
+          const price = Math.min(stageOrder.limit, ref * (1 + slip));
+          bought = buy(date, b, dayIndex, price, macro?.reduction, stageOrder.limit);
+          if (bought) {
+            pos.ladderAnchor = anchor;
+            stageOrder.status = 'FILLED';
+            stageOrder.fillTime = b.time;
+            stageOrder.fillPrice = price;
+            if (macro) {
+              stageOrder.decisionId = macro.requestId;
+              stageOrder.reductionPct = macro.reduction;
+            }
+            stageOrder = null;
+            if (i < bars.length - 1) submit(b.minute + 1 + executionDelayMinutes, b.time);
+          }
+        }
+      }
       if (pos) {
         maxAge = Math.max(maxAge, dayIndex - pos.firstDay + 1);
         occupied++;
-        mark(b.open);
+        mark(bought ? pos.lastBuy : b.open);
         const stop =
           pos.stage >= 6 ? (p.stopAnchor === 'sixth' ? pos.sixthBuy : pos.avg) * (1 - p.stop / 100) : 0;
         if (stop && b.low <= stop) {
@@ -210,20 +266,33 @@ export function runLadder(sessions, p, initialCapital = 10000000, executionDelay
           mark(ref);
         } else {
           mark(b.low);
-          // Limit exits at the target even on an opening gap. Stops take priority on a collision.
-          while (pos && pos.exitStage < 3) {
-            const target = pos.avg * (1 + p.targets[pos.exitStage] / 100);
-            if (b.high < target) break;
-            const left = 3 - pos.exitStage;
-            const n = Math.ceil(shares / left);
-            pos.exitStage++;
-            mark(target);
-            sell(date, b, n, target, '분할익절 ' + pos.exitStage + '차');
+          // The intrabar high may have preceded a resting purchase.
+          if (!bought) {
+            // Limit exits at the target even on an opening gap. Stops take priority on a collision.
+            while (pos && pos.exitStage < 3) {
+              const target = pos.avg * (1 + p.targets[pos.exitStage] / 100);
+              if (b.high < target) break;
+              const left = 3 - pos.exitStage;
+              const n = Math.ceil(shares / left);
+              pos.exitStage++;
+              mark(target);
+              sell(date, b, n, target, '분할익절 ' + pos.exitStage + '차');
+            }
+            mark(b.high);
           }
-          mark(b.high);
         }
       }
+      if (pos && holdDays && complete && i === bars.length - 1 && dayIndex - pos.firstDay + 1 >= holdDays) {
+        sell(date, b, shares, b.close, 'TIME_EXIT');
+      }
       mark(b.close);
+      if (resting) {
+        if (stageOrder && (pos?.exitStage || (stageOrder.stage > 1 && !pos))) {
+          stageOrder.status = 'CANCELLED_EXIT';
+          stageOrder = null;
+        }
+        continue;
+      }
       if (pending?.id && pending.id !== pos?.id) pending = null;
       if (pending || i === bars.length - 1) continue;
       if (!pos && b.up && b.dipFromHigh >= p.entryDip)
@@ -254,6 +323,7 @@ export function runLadder(sessions, p, initialCapital = 10000000, executionDelay
   return {
     trades,
     events,
+    ...(resting ? {orders} : {}),
     dailyEquity,
     net: 100 * (endingEquity / initialCapital - 1),
     liquidatedNet: 100 * (liq / initialCapital - 1),

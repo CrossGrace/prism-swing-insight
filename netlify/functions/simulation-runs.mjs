@@ -1,5 +1,6 @@
 import {LADDER_FIELDS} from '../../dashboard/swing/policy-lab/capital-ladder.mjs';
 import {FIELDS, MAX_DATASET_BYTES, TICKERS, prepareReplay, replay, validatePolicy} from '../../dashboard/swing/policy-lab/replay.mjs';
+import {MAX_MACRO_BYTES} from '../../dashboard/swing/policy-lab/runtime/macro-overlay.mjs';
 import {importSimulationRuns} from '../../tools/import_simulation_runs.mjs';
 import {requestDatasets, requestTable} from '../../tools/supabase_minute_store.mjs';
 
@@ -44,12 +45,17 @@ function createRun(source, input) {
   const endIndex = available.findIndex(session => session.date === input.end);
   if (startIndex < 0 || endIndex < startIndex) throw new Error('선택한 기간에 해당하는 거래일을 확인하세요.');
   const sessions = available.slice(startIndex, endIndex + 1);
-  const {trades, events, ...metrics} = replay(sessions, policy, input.initialCapital);
+  const {macroDecisions} = input;
+  if (macroDecisions !== undefined && (source.ticker !== '010060'
+      || Buffer.byteLength(JSON.stringify(macroDecisions)) > MAX_MACRO_BYTES)) {
+    throw new Error('OCI홀딩스 매크로 의견은 최대 64 KB까지 사용할 수 있습니다.');
+  }
+  const {trades, events, orders, ...metrics} = replay(sessions, policy, input.initialCapital, undefined, {macroDecisions});
   return {
     summary: {ticker: source.ticker, name: policy.name, start: input.start, end: input.end,
       scope: input.scope, count: trades.length, net: metrics.net},
     result: {version: 2, policy, datasetId: input.datasetId ?? null, metrics, trades, events,
-      series: chartSeries(sessions)},
+      series: chartSeries(sessions), ...(orders ? {orders, macroDecisions: macroDecisions ?? []} : {})},
   };
 }
 
@@ -121,7 +127,7 @@ export default async function handler(request, context) {
     }
 
     const raw = await request.text();
-    if (Buffer.byteLength(raw) > MAX_DATASET_BYTES + 8192) return problem('최대 4 MB의 분봉 데이터를 사용할 수 있습니다.', 413);
+    if (Buffer.byteLength(raw) > MAX_DATASET_BYTES + MAX_MACRO_BYTES + 8192) return problem('최대 4 MB의 분봉 데이터를 사용할 수 있습니다.', 413);
     let input;
     try {
       input = JSON.parse(raw);
