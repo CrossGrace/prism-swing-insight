@@ -1,8 +1,9 @@
 import {readAgentTrace, readWalkForward} from './research.mjs';
-import {LADDER_DEFAULTS, DEFAULT_WEIGHTS} from './capital-ladder.mjs';
+import {LADDER_DEFAULTS, RESTING_DEFAULTS, DEFAULT_WEIGHTS, isLadderMode} from './capital-ladder.mjs';
 import {BASELINE, ENTRY_MODES, FIELDS, MAX_DATASET_BYTES, STRATEGIES, TICKERS, prepareReplay, validatePolicy} from './replay.mjs';
 import {MIXED_PRESET, rankSizing, sizingCandidates, sizingMetrics} from './sizing.mjs';
 import {showChart} from './chart.mjs';
+import {MAX_MACRO_BYTES} from './runtime/macro-overlay.mjs';
 import {ratioLabel} from './formatters.mjs';
 
 const key = 'prism-oci-policies-v1';
@@ -84,8 +85,12 @@ const weights = DEFAULT_WEIGHTS.map((value, index) => {
   find('#ladder-weights').append(label);
   return input;
 });
-const ladderMode = () => entryMode.value === 'capitalLadder';
+const restingMode = () => entryMode.value === 'restingLadder';
+const ladderMode = () => isLadderMode(entryMode.value);
 const ladderCommon = ['addStepPct', 'stop', 'fee', 'tax', 'slip'];
+const restingFields = ['maxHoldDays', 'maxExposurePct', 'maxAddShares', 'maxPositionShares'];
+const ladderFieldVisible = (mode, field) =>
+  ladderCommon.includes(field) || (mode === 'restingLadder' && restingFields.includes(field));
 for (const strategy of STRATEGIES) {
   const label = document.createElement('label');
   label.className = 'strategy-option';
@@ -150,7 +155,10 @@ function loadPolicyFields(policy) {
 function updatePolicyFields() {
   form.elements.namedItem('hold').disabled = form.elements.namedItem('maxHoldDays').valueAsNumber > 1;
   find('#ladder-inputs').hidden = find('#ladder-inputs').disabled = !ladderMode();
-  for (const [field] of FIELDS) form.elements[field].parentElement.hidden = ladderMode() && !ladderCommon.includes(field);
+  for (const [field] of FIELDS) {
+    form.elements[field].parentElement.hidden = ladderMode() && !ladderFieldVisible(entryMode.value, field);
+  }
+  find('#macro-file-field').hidden = !restingMode() || ticker.value !== '010060';
   for (const id of ['#legacy-hold','#legacy-sizing']) find(id).hidden = ladderMode();
   sizingForm.closest('section').hidden = ladderMode();
   find('#signal-options').hidden = entryMode.value !== 'standard';
@@ -181,8 +189,13 @@ form.addEventListener('submit', event => {
 entryMode.addEventListener('change', () => {
   if (ladderMode()) {
     for (const field of ladderCommon) form.elements[field].value = LADDER_DEFAULTS[field];
-    updatePolicyFields();
+    if (restingMode()) {
+      form.elements.maxHoldDays.value = RESTING_DEFAULTS.maxHoldDays;
+      form.elements.entryDip.value = RESTING_DEFAULTS.entryDip;
+      form.elements.targets.value = RESTING_DEFAULTS.targets.join(', ');
+    }
   }
+  updatePolicyFields();
 });
 form.addEventListener('input', () => {
   updatePolicyFields();
@@ -218,6 +231,10 @@ find('#load-mixed-policy').addEventListener('click', () => loadPreset('oci-mixed
 find('#load-ladder').addEventListener('click', () => loadPreset('oci-capital-ladder', {
   ...BASELINE, ...LADDER_DEFAULTS, name: 'OCI 자본금 분할매수', entryMode: 'capitalLadder',
 }));
+find('#load-resting').addEventListener('click', () => loadPreset('oci-resting-ladder', {
+  ...BASELINE, ...LADDER_DEFAULTS, ...RESTING_DEFAULTS,
+  name: 'OCI 일일 지정가 분할매수', entryMode: 'restingLadder',
+}));
 
 initialCapital.addEventListener('input', updateRunButton);
 
@@ -243,6 +260,7 @@ function loadData(raw, id = null) {
   const data = prepareReplay(source);
   dataset = {id, data, ticker: source.ticker, file: id ? null : source};
   ticker.value = source.ticker;
+  updatePolicyFields();
   updateDates();
   find('#date-controls').hidden = false;
   coverage.textContent = TICKERS.get(source.ticker) + ' · ' + (id ? 'Supabase' : '분봉 파일') + ' · '
@@ -377,6 +395,7 @@ fileInput.addEventListener('change', () => {
 });
 
 ticker.addEventListener('change', () => {
+  updatePolicyFields();
   const loaded = dataset?.ticker === ticker.value;
   find('#date-controls').hidden = !loaded;
   coverage.textContent = loaded
@@ -405,7 +424,21 @@ function describeList(list, entries) {
 }
 
 function renderResult({summary, result, created_at}) {
-  const {metrics, policy, trades = [], events = [], series = []} = result;
+  const {metrics, policy, trades = [], events = [], orders, macroDecisions = [], series = []} = result;
+  find('#order-panel').hidden = !orders;
+  if (orders) {
+    const status = {FILLED: '체결', EXPIRED: '당일 만료', CANCELLED_EXIT: '청산으로 취소'};
+    find('#order-summary').textContent = '지정가 주문 ' + orders.length + '건 · 매크로 의견 ' + macroDecisions.length + '건';
+    find('#order-rows').replaceChildren(...orders.map(order => {
+      const row = document.createElement('tr');
+      const macro = [order.pausedBy && '일시 중지', order.decisionId && '감액'].filter(Boolean).join(' · ');
+      for (const value of [order.date, order.time ? formatTime(order.time) : '장 시작 전',
+        order.stage, moneyLabel(order.limit), status[order.status], order.fillTime ? formatTime(order.fillTime) : '—', macro || '—']) {
+        row.insertCell().textContent = value;
+      }
+      return row;
+    }));
+  }
   const imported = result.historySource?.kind === 'import';
   const importedSummary = imported && !trades.length && !events.length && result.historySource.count > 0;
   const count = imported ? result.historySource.count : trades.length;
@@ -433,12 +466,12 @@ function renderResult({summary, result, created_at}) {
     ['손익비', ratioLabel(metrics.payoffRatio)],
   ]);
   describeList(find('#parameters'), [
-    ...(policy.entryMode === 'capitalLadder' ? [
+    ...(isLadderMode(policy.entryMode) ? [
       ['단계별 자본 비중 (%)', policy.weights?.join(' · ') ?? '—'], ['3단계 익절 (%)', policy.targets?.join(' · ') ?? '—'],
       ['첫 진입 하락폭 (%)', policy.entryDip], ['손절 활성 시점', '6차 체결 후'],
       ['손절 기준', policy.stopAnchor === 'sixth' ? '6차 체결가' : '잔량 가중평단'],
     ] : []),
-    ...FIELDS.filter(([field]) => policy.entryMode !== 'capitalLadder' || ladderCommon.includes(field))
+    ...FIELDS.filter(([field]) => !isLadderMode(policy.entryMode) || ladderFieldVisible(policy.entryMode, field))
       .map(([field, label]) => [label, policy[field] ?? '—']),
     ['진입 방식', ENTRY_MODES[policy.entryMode] ?? '기존 실행 기록'],
     ['적용 매수 신호', policy.entryMode && policy.entryMode !== 'standard' ? ENTRY_MODES[policy.entryMode] : policy.strategies
@@ -878,6 +911,15 @@ runButton.addEventListener('click', async () => {
       start: startDay.value, end: endDay.value, scope: scope.value, policy: draftPolicy(),
       initialCapital: Number(initialCapital.value),
     };
+    const macroFile = find('#macro-file').files[0];
+    if (macroFile && !find('#macro-file-field').hidden) {
+      if (macroFile.size > MAX_MACRO_BYTES) throw new Error('매크로 의견 JSON은 최대 64 KB입니다.');
+      try {
+        payload.macroDecisions = JSON.parse(await macroFile.text());
+      } catch {
+        throw new Error('매크로 의견 JSON의 형식을 확인하세요.');
+      }
+    }
     const serialized = JSON.stringify(payload);
     if (retryRun?.serialized !== serialized) retryRun = {serialized, id: crypto.randomUUID()};
     const response = await getResponse('simulation-runs', {

@@ -1,4 +1,4 @@
-import {LADDER_DEFAULTS, validateLadder} from '../capital-ladder.mjs';
+import {LADDER_DEFAULTS, RESTING_DEFAULTS, isLadderMode, validateLadder} from '../capital-ladder.mjs';
 import {STRATEGY_IDS} from './registry.mjs';
 
 export const FIELDS = [
@@ -21,6 +21,7 @@ export const FIELDS = [
 ];
 
 export const ENTRY_MODES = {
+  restingLadder: '일일 지정가 분할매수',
   capitalLadder: '자본금 비중 분할매수 · 3단계 익절',
   standard: '선택한 매수 신호', breakout: '1분봉 돌파 하루 1회',
   retest: '5분봉 돌파 후 첫 되돌림', mixed: '1분봉 돌파 + 5분봉 첫 되돌림',
@@ -40,7 +41,8 @@ export const MAX_DATASET_BYTES = 4_000_000;
 export function validatePolicy(input) {
   const policy = {
     ...BASELINE,
-    ...(input?.entryMode === 'capitalLadder' ? LADDER_DEFAULTS : {}),
+    ...(isLadderMode(input?.entryMode) ? LADDER_DEFAULTS : {}),
+    ...(input?.entryMode === 'restingLadder' ? RESTING_DEFAULTS : {}),
     ...Object.fromEntries(Object.entries(input ?? {}).filter(([, value]) => value !== undefined)),
     entryMode: input?.entryMode ?? 'standard',
     firstEntryKrw: input?.firstEntryKrw ?? 0,
@@ -63,6 +65,9 @@ export function validatePolicy(input) {
       || new Set(policy.strategies).size !== policy.strategies.length) {
     throw new Error('매수 신호 선택을 확인하세요.');
   }
-  if (policy.entryMode === 'capitalLadder') validateLadder(policy);
+  if (isLadderMode(policy.entryMode)) validateLadder(policy);
+  if (policy.entryMode === 'restingLadder' && policy.stopAnchor !== 'average') {
+    throw new Error('일일 지정가 정책의 손절 기준은 잔량 가중평단입니다.');
+  }
   return policy;
 }
