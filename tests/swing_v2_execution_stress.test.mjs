@@ -166,3 +166,23 @@ test('the dashboard saves resting order outcomes and immutable macro inputs per 
   assert.deepEqual(result.macroDecisions, macroDecisions);
   assert.deepEqual(result.events.map(event => event.time), ['090000', '090200']);
 });
+
+
+test('hold-matched and price-through controls leave production-style defaults intact', () => {
+  const fixture = fileForHoldComparison();
+  const result = replay(fixture, ladder, 1_000_000, undefined, {ladderResearch: {signalHoldDays: 1}});
+  assert.equal(result.events.at(-1).reason, 'TIME_EXIT');
+  assert.notEqual(replay(fixture, ladder, 1_000_000).events.at(-1).reason, 'TIME_EXIT');
+  const {validation} = restingSessions([['090000', 99, 99, 98, 99, 100]]);
+  assert.equal(replay(validation, resting, 10_000).orders[0].status, 'FILLED');
+  const stressed = replay(validation, resting, 10_000, undefined, {ladderResearch: {restingPenetrationBps: 10}});
+  assert.equal(stressed.orders[0].status, 'EXPIRED');
+  assert.throws(() => replay(validation, resting, 10_000, undefined,
+    {ladderResearch: {signalHoldDays: 3}}), /보유일/);
+});
+
+function fileForHoldComparison() {
+  const rows = [...bars, ['151900', 90, 90, 90, 90, 100]];
+  return prepareReplay({version: 1, ticker: '010060', validationStart: nextDay,
+    sessions: [[date, rows], [nextDay, rows]]}).search;
+}

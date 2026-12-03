@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs';
 import {LADDER_DEFAULTS, RESTING_DEFAULTS} from '../dashboard/swing/policy-lab/capital-ladder.mjs';
 import {prepareReplay, replay} from '../dashboard/swing/policy-lab/replay.mjs';
 import {campaignExcursions} from '../dashboard/swing/policy-lab/runtime/excursions.mjs';
+import {assessPaperReadiness} from '../dashboard/swing/policy-lab/runtime/paper-readiness.mjs';
 import {summarize} from '../dashboard/swing/policy-lab/runtime/study.mjs';
 
 const [, , datasetPath, decisionsPath] = process.argv;
@@ -19,18 +20,21 @@ const baseline = {...LADDER_DEFAULTS, entryMode: 'capitalLadder', entryDip: 4, t
 const resting = {...baseline, ...RESTING_DEFAULTS, entryMode: 'restingLadder'};
 const {search, validation} = prepareReplay(source);
 const variants = [
-  {id: 'm11', policy: baseline}, {id: 'resting', policy: resting},
+  {id: 'm11', policy: baseline},
+  {id: 'm11-hold-matched', policy: baseline, ladderResearch: {signalHoldDays: resting.maxHoldDays}},
+  {id: 'resting', policy: resting},
+  {id: 'resting-price-through', policy: resting, ladderResearch: {restingPenetrationBps: 10}},
   ...(macroDecisions === undefined ? [] : [{id: 'resting-macro', policy: resting, macroDecisions}]),
 ];
 const scenarios = [[20, 0], [30, 0], [50, 0], [20, 1]];
 const windows = Object.fromEntries(Object.entries({search, validation}).map(([name, sessions]) => [
   name, {
     dates: [sessions[0].date, sessions.at(-1).date],
-    variants: variants.map(({id, policy, macroDecisions}) => ({
-      id, policy,
+    variants: variants.map(({id, policy, macroDecisions, ladderResearch}) => ({
+      id, policy, ladderResearch,
       scenarios: scenarios.map(([slip, executionDelayMinutes]) => {
         const result = replay(sessions, {...policy, slip}, initialCapital, undefined,
-          {executionDelayMinutes, macroDecisions});
+          {executionDelayMinutes, macroDecisions, ladderResearch});
         return {
           slip, executionDelayMinutes, ...summarize(result),
           ...(result.orders ? {
@@ -48,5 +52,7 @@ const windows = Object.fromEntries(Object.entries({search, validation}).map(([na
 console.log(JSON.stringify({
   version: 1, ticker: source.ticker, initialCapital, datasetSha256: sha256(source),
   macroDecisionSha256: macroDecisions === undefined ? null : sha256(macroDecisions),
-  independentForwardSample: false, windows,
+  independentForwardSample: false,
+  readiness: assessPaperReadiness({validation: {independent: false}}),
+  windows,
 }, null, 2));

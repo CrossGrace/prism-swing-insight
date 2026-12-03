@@ -43,8 +43,9 @@ export function validateLadder(policy) {
     throw new Error('분할매수 조건을 확인하세요.');
 }
 export function prepareLadder(sessions) {
-  return sessions.map(({ date, bars }) => ({
+  return sessions.map(({ date, bars, complete }) => ({
     date,
+    complete,
     bars: bars.map((b, i) => {
       const prior = bars.slice(Math.max(0, i - 15), i).filter((v) => b.minute - v.minute <= 15);
       const high = Math.max(...prior.map((v) => v.high)),
@@ -57,8 +58,10 @@ export function prepareLadder(sessions) {
     }),
   }));
 }
-export function runLadder(sessions, p, initialCapital = 10000000, executionDelayMinutes = 0, overlay) {
+export function runLadder(sessions, p, initialCapital = 10_000_000, executionDelayMinutes = 0, overlay, research = {}) {
   const resting = p.entryMode === 'restingLadder';
+  const holdDays = resting ? p.maxHoldDays : research.signalHoldDays;
+  const fillFactor = 1 - (research.restingPenetrationBps ?? 0) / 10_000;
   const weights = p.weights ?? DEFAULT_WEIGHTS;
   const stageLimit = weights[6] > 0 ? 7 : 6;
   const fee = p.fee / 10000,
@@ -221,7 +224,7 @@ export function runLadder(sessions, p, initialCapital = 10000000, executionDelay
         (pos?.stage ?? 0) < stageLimit
       )
         buy(date, b, dayIndex, b.open * (1 + slip));
-      if (resting && stageOrder && b.minute >= stageOrder.activeMinute && b.low <= stageOrder.limit
+      if (resting && stageOrder && b.minute >= stageOrder.activeMinute && b.low <= stageOrder.limit * fillFactor
           && (!activeStop || b.low > activeStop)) {
         const macro = overlay?.(date, b.minute);
         if (macro?.action === 'PAUSE') {
@@ -279,7 +282,7 @@ export function runLadder(sessions, p, initialCapital = 10000000, executionDelay
           }
         }
       }
-      if (resting && pos && complete && i === bars.length - 1 && dayIndex - pos.firstDay + 1 >= p.maxHoldDays) {
+      if (pos && holdDays && complete && i === bars.length - 1 && dayIndex - pos.firstDay + 1 >= holdDays) {
         sell(date, b, shares, b.close, 'TIME_EXIT');
       }
       mark(b.close);
