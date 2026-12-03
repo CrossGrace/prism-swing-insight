@@ -69,6 +69,27 @@
         </div>
       </div>
     </section>
+    <section class="panel" aria-labelledby="forward-paper-heading">
+      <h2 id="forward-paper-heading">OCI 전진 검증</h2>
+      <label class="field">전진 리포트 <input id="forward-paper-file" type="file" accept=".json,application/json"></label>
+      <p id="forward-paper-status" role="status"></p>
+      <div id="forward-paper-details" hidden>
+        <p id="forward-coverage"></p>
+        <div class="table-wrap"><table aria-label="전진 검증 정책 비교">
+          <thead><tr><th scope="col">정책</th><th scope="col">비용·지연</th><th scope="col">청산 수익률</th>
+            <th scope="col">Luna 비용 포함</th><th scope="col">낙폭</th><th scope="col">승 / 완료</th></tr></thead>
+          <tbody id="forward-paper-rows"></tbody>
+        </table></div>
+        <details><summary>미충족 검토 항목</summary><ul id="forward-checks"></ul></details>
+        <details><summary>장 마감 기준 정책 간 평가액 차이 · 20bp</summary>
+          <div class="table-wrap"><table aria-label="전진 검증 일별 평가 차이">
+            <thead><tr><th scope="col">거래일</th><th scope="col">매크로 의견</th>
+              <th scope="col">지정가 − M11</th><th scope="col">Luna − 지정가</th></tr></thead>
+            <tbody id="forward-paired-rows"></tbody>
+          </table></div>
+        </details>
+      </div>
+    </section>
     <section class="panel" aria-labelledby="agent-trace-heading">
       <h2 id="agent-trace-heading">Agent 관찰</h2>
       <label class="field">관찰 결과 파일 <input id="agent-trace-file" type="file" accept=".json,application/json"></label>

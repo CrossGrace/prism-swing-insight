@@ -1,4 +1,4 @@
-import {readAgentTrace, readWalkForward} from './research.mjs';
+import {readAgentTrace, readForwardPaper, readWalkForward} from './research.mjs';
 import {LADDER_DEFAULTS, RESTING_DEFAULTS, DEFAULT_WEIGHTS, isLadderMode} from './capital-ladder.mjs';
 import {BASELINE, ENTRY_MODES, FIELDS, MAX_DATASET_BYTES, STRATEGIES, TICKERS, prepareReplay, validatePolicy} from './replay.mjs';
 import {MIXED_PRESET, rankSizing, sizingCandidates, sizingMetrics} from './sizing.mjs';
@@ -886,6 +886,56 @@ bindResearchFile('#walk-forward-file', '#walk-forward-status', readWalkForward, 
   }
   find('#walk-forward-status').textContent =
     study.holdoutStart + '부터 검증에서 제외 · 엔진 ' + study.manifest.commit.slice(0, 8);
+});
+
+bindResearchFile('#forward-paper-file', '#forward-paper-status', readForwardPaper, study => {
+  find('#forward-paper-details').hidden = !study;
+  if (!study) return;
+  const policyNames = {m11: 'M11 · 3거래일', resting: '일일 지정가', luna: '일일 지정가 + Luna'};
+  const macroStatus = {OBSERVED: '응답 기록', NO_EVENT: '이벤트 없음', MISSING: '근거 누락'};
+  const labels = {
+    independentValidation: '별도 독립 구간', netAfterTradingAndApiCosts: '검증 거래·API 비용',
+    positiveValidationReturn: '독립 검증 순수익', profitFactor: '독립 검증 손익계수',
+    maxDrawdown: '독립 검증 낙폭', positiveExpectancy: '독립 검증 거래 기대손익',
+    positiveAt30BpsSlippage: '독립 검증 30bp 순수익', fiveFreshRepeats: 'Luna 독립 재실행 5회',
+    worstRepeatWithinLimit: '최악 반복 성과 한도', forwardPaperSessions: '전진 표본 20거래일',
+    forwardEvidenceReviewed: '원장 검토', futureData: '미래 정보 사용 검사',
+    duplicateOrders: '중복 주문', riskViolations: '위험 한도 위반', orderErrors: '회계·주문 오류',
+    completeFrozenCalendar: '등록 일정 수집 완료', completeMinuteEvidence: '분봉 누락 근거', macroCoverage: '매크로 관측 이력',
+    forwardApiCostsRecorded: '전진 Luna 비용', forwardPositiveAfterApi: '전진 비용 차감 순수익',
+    forwardPositiveAt30Bp: '전진 30bp 순수익', forwardMaxDrawdown: '전진 낙폭 10% 이내',
+  };
+  find('#forward-paper-status').textContent = study.period.join(' ~ ') + ' · '
+    + (study.readiness.status === 'HOLD' ? '검토 보류' : '운영자 검토 가능');
+  find('#forward-coverage').textContent = '수집 ' + study.captured + '/' + study.planned + '거래일'
+    + ' · 응답 ' + study.observed + '일 · 이벤트 없음 ' + study.noEvent
+    + '일 · 근거 누락 ' + study.macroMissing.length + '일 · 미설명 분봉 누락 ' + study.unexplainedGaps.length + '일 · Luna 비용 ' + moneyLabel(study.apiCostKrw)
+    + (study.nextSession ? ' · 다음 수집일 ' + study.nextSession : '');
+  const results = find('#forward-paper-rows');
+  results.replaceChildren();
+  for (const {slip, delay, results: policies} of study.scenarios) {
+    for (const row of policies) {
+      const line = results.insertRow();
+      for (const value of [policyNames[row.id], slip + 'bp · ' + delay + '분', percentage(row.metrics.liquidatedNet),
+        percentage(row.netAfterApiPct), percentage(row.metrics.drawdown), row.metrics.wins + ' / ' + row.metrics.completed]) {
+        line.insertCell().textContent = value;
+      }
+    }
+  }
+  const paired = find('#forward-paired-rows');
+  paired.replaceChildren();
+  for (const item of study.scenarios.find(row => row.slip === 20 && row.delay === 0)?.paired ?? []) {
+    const row = paired.insertRow();
+    for (const value of [item.day, macroStatus[item.macroStatus], moneyLabel(item.restingVsSignalKrw), moneyLabel(item.lunaVsRestingKrw)]) {
+      row.insertCell().textContent = value;
+    }
+  }
+  find('#forward-checks').replaceChildren(...Object.entries(study.readiness.checks)
+    .filter(([, state]) => state !== 'PASS').map(([name, state]) => {
+      const item = document.createElement('li');
+      item.textContent = (Object.hasOwn(labels, name) ? labels[name] : name) + ' · ' + (state === 'FAIL' ? '미충족' : '미검증');
+      return item;
+    }));
 });
 
 bindResearchFile('#agent-trace-file', '#agent-trace-status', readAgentTrace, trace => {
