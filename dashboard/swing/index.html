@@ -99,6 +99,17 @@
           <button id="retry-history" type="button" hidden>다시 불러오기</button>
         </aside>
         <div class="result-column">
+          <section class="panel" aria-labelledby="import-title">
+            <h2 id="import-title">외부 시뮬레이션 결과 가져오기</h2>
+            <form id="import-form">
+              <div class="fields">
+                <label>결과 파일 <input id="import-file" type="file" accept=".csv,.json,text/csv,application/json" required></label>
+                <label>CSV 종목 <select id="import-ticker"></select></label>
+              </div>
+              <button type="submit">실행 히스토리에 저장</button>
+              <p id="import-status" role="status"></p>
+            </form>
+          </section>
           <section class="panel research-results" aria-labelledby="study-title">
             <h2 id="study-title">OCI홀딩스 스윙 정책 · 3회 실험</h2>
             <p id="study-status" role="status">연구 결과 JSON을 선택하면 회차별 수익과 후반 검증 결과를 확인할 수 있습니다.</p>

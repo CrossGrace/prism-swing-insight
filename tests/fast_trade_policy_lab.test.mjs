@@ -626,3 +626,73 @@ test('recorded entry ablation uses actual response availability at fill and reje
   assert.throws(() => compareEntryTraces(file(), policy, [trace, trace]), /duplicate/i);
   assert.equal(reviewPositionIntent({shares: 2, mark: 90, protectiveStop: 95}, null).status, 'RULE_EXIT');
 });
+
+test('import external JSON and quoted CSV as private history, with idempotent retries', async t => {
+  const {default: handler} = await import('../netlify/functions/simulation-runs.mjs');
+  const endpoint = 'https://dashboard.test/.netlify/functions/simulation-runs';
+  const owner = {user: {id: 'import-owner'}};
+  const other = {user: {id: 'another-user'}};
+  const runs = new Map();
+  globalThis.Netlify = {env: new Map([['SUPABASE_URL', 'https://example.supabase.co'],
+    ['SUPABASE_SECRET_KEY', 'sb_secret_fixture']])};
+  t.after(() => Reflect.deleteProperty(globalThis, 'Netlify'));
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.ok(url.pathname.endsWith('/prism_simulation_runs'));
+    if (options.method === 'POST') {
+      const inserted = [];
+      for (const row of JSON.parse(options.body)) {
+        if (runs.has(row.id)) continue;
+        runs.set(row.id, {...row, created_at: '2026-12-02T00:00:00Z'});
+        inserted.push({id: row.id});
+      }
+      return Response.json(inserted);
+    }
+    const selected = [...runs.values()].filter(row => url.searchParams.get('owner_id') === 'eq.' + row.owner_id
+      && (!url.searchParams.has('id') || url.searchParams.get('id') === 'eq.' + row.id));
+    return Response.json(selected);
+  });
+  const post = (file, content, user = owner) => handler(new Request(endpoint + '?import=1', {method: 'POST',
+    body: JSON.stringify({file, ticker: '010060', content, owner_id: 'untrusted'})}), user);
+  const report = {ticker: '010060', startDate: '2026-12-02', lastInputDate: '2026-12-02',
+    initialCapital: 10_000_000, runs: [10, 20].map(slip =>
+      ({policy: {name: '진입', firstRetest: true, slip}, net: 0, trades: [], events: []}))};
+  const raw = JSON.stringify(report);
+  assert.equal((await post('result.json', raw, {})).status, 401);
+  assert.equal((await post('result.json', JSON.stringify({...report, lastInputDate: '2026-12-32'}))).status, 400);
+  assert.equal(fetch.mock.callCount(), 0);
+  const first = await post('result.json', raw);
+  assert.equal(first.status, 201);
+  const saved = await first.json();
+  assert.equal(saved.inserted, 2);
+  const retry = await post('renamed.json', raw);
+  assert.deepEqual(await retry.json(), {...saved, inserted: 0});
+  const detail = new Request(endpoint + '?id=' + saved.id);
+  assert.equal((await handler(detail, other)).status, 404);
+  const {summary, result} = await (await handler(detail, owner)).json();
+  assert.equal(summary.origin, '외부 가져오기');
+  assert.equal(result.policy.entryMode, 'retest');
+  assert.equal(result.historySource.count, 0);
+
+  const csv = '\uFEFF전략,슬리피지(bp),매수일,매수 시각(KST),평균 매수가(원),최종 청산일,최종 청산 시각(KST),평균 매도가(원),총 매수 수량(주),비용 후 거래수익률(%),비용 후 실현손익(원)\r\n'
+    + '"돌파, 첫 되돌림",20,2026-11-05,09:15,100,2026-11-05,09:16,101,2,1,2\r\n';
+  const imported = await post('trades.csv', csv);
+  const {id} = await imported.json();
+  const ledger = await (await handler(new Request(endpoint + '?id=' + id), owner)).json();
+  assert.equal(ledger.summary.name, '돌파, 첫 되돌림 · 20bp');
+  assert.equal(ledger.result.trades[0].entry, '091500');
+  assert.equal(ledger.result.trades[0].realizedPnl, 2);
+  assert.equal(ledger.summary.net, null);
+  assert.equal((await post('trades.csv', csv + 'broken\n')).status, 400);
+  assert.equal((await (await handler(new Request(endpoint), owner)).json()).items.length, 3);
+});
+
+test('preserve summary counts and scenario metrics without inventing a trade ledger', async () => {
+  const {importSimulationRuns} = await import('../tools/import_simulation_runs.mjs');
+  const study = {version: 1, ticker: '010060', testing: ['2026-11-06', '2026-12-01'],
+    baseline: [{slip: 20, delay: 0, completed: 12, liquidatedNet: 4.5}], candidate: null};
+  const [run] = importSimulationRuns({file: 'study.json', content: JSON.stringify(study)}, 'test-owner');
+  assert.equal(run.summary.count, 12);
+  assert.equal(run.summary.net, 4.5);
+  assert.deepEqual(run.result.trades, []);
+  assert.deepEqual(run.result.events, []);
+});
