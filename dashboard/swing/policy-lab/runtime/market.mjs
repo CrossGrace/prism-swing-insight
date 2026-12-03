@@ -107,14 +107,17 @@ function annotateSwingBars(bars, history) {
   }
 }
 
-function coversContinuousSession(rawBars) {
-  // Support the ordinary session and the delayed opening on the exam day.
-  return ['09', '10'].some(hour => {
-    const first = rawBars[0][0];
-    const last = String(Number(hour) + 6) + '1900';
-    return (first === hour + '0000' || first === hour + '0100')
-      && rawBars.some(row => row[0] === last);
-  });
+export function continuousSessionBounds(rawBars) {
+  const match = /^([01]\d)(?:00|01)00$/.exec(rawBars[0]?.[0] ?? '');
+  const first = match ? Number(match[1]) * 60 : null;
+  if (first !== 540 && first !== 600) return null;
+  // KRX late-open days can keep the normal close or shift the full session.
+  for (const last of first === 600 ? [979, 919] : [919]) {
+    if (rawBars.some(row => row[0] === String(Math.floor(last / 60)) + '1900')) {
+      return {first, last};
+    }
+  }
+  return null;
 }
 
 /** Prepare completed one-minute MarketSnapshots in chronological order. */
@@ -160,7 +163,7 @@ export function prepareReplay(source) {
       volumeHistory.set(bar.time, values);
     }
     const day = {
-      date, bars, complete: coversContinuousSession(rawBars),
+      date, bars, complete: continuousSessionBounds(rawBars) !== null,
       priorCompleteClose: priorDay?.complete ? priorDay.close : null,
       sessionStartMinute: Number(rawBars[0][0].slice(0, 2)) * 60 + Number(rawBars[0][0].slice(2, 4)),
       high: Math.max(...bars.map(bar => bar.high)),

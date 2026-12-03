@@ -20,10 +20,14 @@ on:
         type: string
         default: "2026-11-06"
       end:
-        description: Last date (YYYY-MM-DD, before today KST)
+        description: Last date (YYYY-MM-DD)
         required: true
         type: string
         default: "2026-11-27"
+      completed_today:
+        description: Allow the completed current KST session after market close
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -63,11 +67,18 @@ jobs:
           START: ${{ inputs.start }}
           SPLIT: ${{ inputs.validation_start }}
           END: ${{ inputs.end }}
+          COMPLETED_TODAY: ${{ inputs.completed_today }}
         run: |
+          extra=()
+          if [ "$COMPLETED_TODAY" = "true" ]; then extra=(--completed-today); fi
           python -m swing_insight.export_oci_minutes --ticker "$TICKER" --start "$START" \
-            --validation-start "$SPLIT" --end "$END" --out "$RUNNER_TEMP/prism-minute-dataset.json"
+            --validation-start "$SPLIT" --end "$END" --out "$RUNNER_TEMP/prism-minute-dataset.json" "${extra[@]}"
       - name: Store the validated dataset
         env:
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
-        run: node tools/upload_minute_dataset.mjs "$RUNNER_TEMP/prism-minute-dataset.json"
+          COMPLETED_TODAY: ${{ inputs.completed_today }}
+        run: |
+          extra=()
+          if [ "$COMPLETED_TODAY" = "true" ]; then extra=(--completed-today); fi
+          node tools/upload_minute_dataset.mjs "$RUNNER_TEMP/prism-minute-dataset.json" "${extra[@]}"

@@ -28,3 +28,13 @@ node tools/swing_forward_paper.mjs report /private/oci-forward operator-review.j
 - `plan.json`과 거래일 JSON은 같은 경로에 새 이름으로만 게시합니다. 기존 파일 덮어쓰기는 실패합니다. 파일별 해시가 이전 거래일과 등록 계획을 참조합니다. 최초 계획 ID와 마지막 수집 ID는 검토자에게 별도로 보관합니다. 이 해시는 내부 변경·순서를 검출하며 원본 분봉 업체나 시각을 독립 인증하지는 않습니다. 거래일을 놓쳤거나 엔진이 바뀌면 해당 연구를 보류합니다. 수집되지 않은 세션을 사후에 당시 자료로 다시 등록하지 않습니다.
 - 리뷰 입력은 `planId`, `terminalId`, `reviewer`, `forwardReviewed`, `futureDataIncidents`, `validation`, `repeats`입니다. 별도의 시간상 독립 검증 `validation`에는 기존 승격 검토의 지표와 `period`, SHA-256 `evidenceId`를 넣습니다. 각 반복은 다른 실제 실행의 `evidenceId`와 `netPct`를 갖습니다. 운영자가 인용 자료와 비용을 확인합니다. 실제 증거가 확인되기 전에는 비워 둡니다.
 - **V2 연구 → OCI 전진 검증**에서 리포트를 열면 수집 일수, 결측, 비용·지연별 삼자 비교, 장 마감 평가액 차이, 미충족 항목을 확인할 수 있습니다. 순수익률에 거래 비용을 포함하며 Luna API 비용은 별도 열로 표시합니다. `READY_FOR_REVIEW`는 운영자 검토 가능 상태입니다.
+
+### KIS 마감 분봉 연결
+
+GitHub의 **Ingest KIS minute bars into Supabase**에서 조회할 OCI 날짜와 그 직전 거래일을 지정합니다. `validation_start`와 `end`에는 조회 대상일을 넣습니다. 당일 조회는 정규장 마감 뒤 `completed_today`를 선택합니다. 수집기와 업로더가 각각 마감 여부를 확인합니다. 과거 데이터 업로드 경로는 기존과 같습니다.
+
+```sh
+node tools/swing_forward_market_input.mjs oci-minute-dataset.json YYYY-MM-DD > session-input.json
+```
+
+이 명령은 대상일 분봉·해시를 당일 입력 형식으로 만듭니다. 브로커 주문 권한은 사용하지 않습니다. Luna 관측 파일과 비용, 분봉 누락 근거는 실제로 확인한 값을 입력합니다.
