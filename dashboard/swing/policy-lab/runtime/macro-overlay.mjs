@@ -1,9 +1,9 @@
-export const MAX_MACRO_DECISIONS = 32;
+export const MAX_MACRO_DECISIONS = 128;
 export const MAX_MACRO_BYTES = 64_000;
 
 export function recordedMacroOverlay(records) {
   if (!Array.isArray(records) || records.length > MAX_MACRO_DECISIONS) {
-    throw new Error('매크로 의견은 최대 32개의 JSON 배열이어야 합니다.');
+    throw new Error('매크로 의견은 최대 ' + MAX_MACRO_DECISIONS + '개의 JSON 배열이어야 합니다.');
   }
   const ids = new Set();
   const timeline = records.map(record => {
@@ -26,7 +26,7 @@ export function recordedMacroOverlay(records) {
       throw new Error('매크로 의견의 모델·시각·세션·중복 여부를 확인하세요.');
     }
     ids.add(requestId);
-    const action = {VETO: 'PAUSE', WAIT: 'REDUCE', APPROVE: 'KEEP', UNKNOWN: 'KEEP'}[opinion.decision];
+    const action = new Map([['VETO', 'PAUSE'], ['WAIT', 'REDUCE'], ['APPROVE', 'KEEP'], ['UNKNOWN', 'KEEP']]).get(opinion.decision);
     const reduction = -opinion.allocation_delta_pct_points;
     const evidence = record.macro_evidence;
     if (!['PAUSE', 'REDUCE', 'KEEP'].includes(action)

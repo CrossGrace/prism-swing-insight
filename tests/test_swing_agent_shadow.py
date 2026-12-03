@@ -6,12 +6,12 @@ import asyncio
 import json
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from swing_insight.agent_shadow import MODEL, ShadowLog, observe
+from swing_insight.agent_shadow import MODEL, ShadowLog, export_macro_observations, observe
 
 
 SNAPSHOT = {
@@ -131,3 +131,8 @@ class ShadowRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["target_session"], "2026-11-05")
         self.assertEqual(result["macro_evidence"][0]["id"], "rates")
         self.assertNotIn("summary", result["macro_evidence"][0])
+
+        self.assertEqual(export_macro_observations(self.path, date(2026, 11, 5), date(2026, 11, 5)), [result])
+        self.assertEqual(export_macro_observations(self.path, date(2026, 11, 6), date(2026, 11, 6)), [])
+        with self.assertRaisesRegex(ValueError, "INVALID_SESSION_RANGE"):
+            export_macro_observations(self.path, date(2026, 11, 6), date(2026, 11, 5))
