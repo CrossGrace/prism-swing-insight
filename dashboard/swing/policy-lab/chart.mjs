@@ -25,6 +25,15 @@ export function showChart(series, trades, selectMarker) {
     const [time, open, high, low, close, volume, vwap, ema20] = bar;
     return {date, time, open, high, low, close, volume, vwap, ema20};
   }));
+  if (!points.length) {
+    redraw = undefined;
+    chart.replaceChildren();
+    caption.textContent = '';
+    pan.max = pan.value = 0;
+    pan.disabled = zoomIn.disabled = zoomOut.disabled = reset.disabled = true;
+    chart.onwheel = pan.oninput = zoomIn.onclick = zoomOut.onclick = reset.onclick = null;
+    return;
+  }
   const indexByTime = new Map(points.map(({date, time}, index) => [date + time, index]));
   const markers = trades.every(event => event.side === 'buy' || event.side === 'sell')
     ? trades.map((event, index) => ({event, index, side: event.side, time: event.time, fill: event.price}))
