@@ -12,7 +12,7 @@ import {firstRetestBars, ruleDecisionProvider} from './strategy.mjs';
 /** @typedef {{strategy: string, nr7Low?: number}} OrderIntent */
 
 export function replay(sessions, inputPolicy, initialCapital, decisionProvider = ruleDecisionProvider, {
-  executionDelayMinutes = 0, adaptiveRisk, observeTerminalSignal = false, macroDecisions, ladderResearch,
+  executionDelayMinutes = 0, adaptiveRisk, observeTerminalSignal = false, macroDecisions, macroDecisionsBySession, ladderResearch,
 } = {}) {
   const basePolicy = validatePolicy(inputPolicy);
   const adaptive = adaptiveRisk === undefined ? null : validateAdaptiveRisk(adaptiveRisk);
@@ -35,7 +35,8 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
   if (!Number.isInteger(executionDelayMinutes) || executionDelayMinutes < 0 || executionDelayMinutes > 390) {
     throw new Error('Execution delay must be an integer from 0 to 390 minutes.');
   }
-  if (macroDecisions !== undefined && basePolicy.entryMode !== 'restingLadder') {
+  const hasMacroInput = macroDecisions !== undefined || macroDecisionsBySession !== undefined;
+  if (hasMacroInput && basePolicy.entryMode !== 'restingLadder') {
     throw new Error('기록된 매크로 의견은 일일 지정가 정책에서만 사용할 수 있습니다.');
   }
   if (ladderResearch !== undefined) {
@@ -55,9 +56,23 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
       throw new Error('자본금 분할 정책은 자체 진입 및 청산 규칙을 사용합니다.');
     }
     if (adaptive) throw new Error('Adaptive risk is not available for capital ladder replay.');
+    if (macroDecisionsBySession !== undefined && (!(macroDecisionsBySession instanceof Map) || macroDecisions !== undefined
+      || sessions.some(({date}) => !macroDecisionsBySession.has(date)))) {
+      throw new Error('거래일별 매크로 의견과 재생 일정을 확인하세요.');
+    }
+    const overlays = macroDecisionsBySession && new Map(sessions.map(({date}) => {
+      const records = macroDecisionsBySession.get(date);
+      const timeline = recordedMacroOverlay(records);
+      if (records.some(record => record.target_session !== date)) {
+        throw new Error('거래일별 매크로 의견은 대상 거래일과 일치해야 합니다.');
+      }
+      return [date, timeline];
+    }));
+    const overlay = overlays ? (date, minute) => overlays.get(date)?.(date, minute)
+      : macroDecisions === undefined ? undefined : recordedMacroOverlay(macroDecisions);
     const resting = basePolicy.entryMode === 'restingLadder';
     return runLadder(resting ? sessions : prepareLadder(sessions), basePolicy, initialCapital, executionDelayMinutes,
-      macroDecisions === undefined ? undefined : recordedMacroOverlay(macroDecisions), ladderResearch);
+      overlay, ladderResearch);
   }
   const feeRate = policy.fee / 10_000;
   const taxRate = policy.tax / 10_000;
