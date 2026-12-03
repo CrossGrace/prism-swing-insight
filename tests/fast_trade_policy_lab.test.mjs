@@ -696,3 +696,28 @@ test('preserve summary counts and scenario metrics without inventing a trade led
   assert.deepEqual(run.result.trades, []);
   assert.deepEqual(run.result.events, []);
 });
+
+test('minute upload accepts today only when opted in and the regular session has closed', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'prism-current-session-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const path = join(dir, 'data.json');
+  const source = file();
+  const last = source.sessions.at(-1);
+  const original = last[1];
+  const closed = [...original, ['151900', 100, 100, 100, 100, 100]];
+  const day = last[0];
+  const url = 'https://example.supabase.co';
+  const before = new Date(day + 'T15:29:59+09:00');
+  const after = new Date(day + 'T15:30:00+09:00');
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, {status: 201}));
+  await writeFile(path, JSON.stringify(source));
+  await assert.rejects(upload(path, url, 'fixture', {completedToday: true, now: after}), /completed continuous session/);
+  last[1] = closed;
+  await writeFile(path, JSON.stringify(source));
+  await assert.rejects(upload(path, url, 'fixture', {now: after}), /unless completed-today/);
+  await assert.rejects(upload(path, url, 'fixture', {completedToday: true, now: before}), /after the close/);
+  assert.equal(fetch.mock.callCount(), 0);
+  const stored = await upload(path, url, 'fixture', {completedToday: true, now: after});
+  assert.equal(stored.sessions, 2);
+  assert.equal(fetch.mock.callCount(), 1);
+});

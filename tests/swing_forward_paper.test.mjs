@@ -132,3 +132,17 @@ test('all evidence gates can reach operator review with profitable complete fixt
   assert.ok(report.scenarios.every(row => row.results.every(result => result.audit.accountingErrors === 0)));
   assert.equal(forwardReport(locked, captures, engine, {...review, futureDataIncidents: 1}).readiness.status, 'HOLD');
 });
+
+test('carry a completed late-open normal-close tape into the forward ledger', async () => {
+  const {forwardMarketInput} = await import('../tools/swing_forward_market_input.mjs');
+  const shifted = [['100000', 100, 100, 97, 98, 100], ['151900', 98, 99, 97, 97, 100]];
+  const source = {version: 1, ticker: '010060', validationStart: first, sessions: [anchor, [first, shifted]]};
+  const market = forwardMarketInput(source, first);
+  assert.equal(market.bars.length, 2);
+  assert.match(market.source, /SHA-256/);
+  const stored = capture(locked, null, market, at(first, '15:31:00'));
+  assert.equal(stored.body.missingMinutes, 318);
+  assert.throws(() => forwardMarketInput(source, second), /completed market session/);
+  assert.throws(() => forwardMarketInput({...source, sessions: [anchor, [first, shifted.slice(0, 1)]]}, first),
+    /completed market session/);
+});

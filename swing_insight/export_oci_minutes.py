@@ -13,20 +13,30 @@ from swing_insight.kis_minutes import KISMinuteClient
 from swing_insight.minute_simulator import continuous_session_last_minute
 
 
+def _same_day_closed(schedule: list[tuple[str, str, str]], now: datetime) -> bool:
+    day = now.date().isoformat()
+    return any(session == day and now.strftime("%H%M%S") >= closing for session, _, closing in schedule)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ticker", choices=("010060", "010120"), default="010060")
     parser.add_argument("--start", type=date.fromisoformat, default=date(2026, 9, 11))
     parser.add_argument("--end", type=date.fromisoformat, default=date(2026, 11, 27))
     parser.add_argument("--validation-start", type=date.fromisoformat, default=date(2026, 11, 6))
+    parser.add_argument("--completed-today", action="store_true", help="Allow today's actual completed KRX session.")
     parser.add_argument("--out", type=Path, required=True, help="New local JSON file")
     args = parser.parse_args()
-    if not args.start < args.validation_start <= args.end < datetime.now(ZoneInfo("Asia/Seoul")).date():
-        parser.error("Expected start < validation-start <= end, with end before today in KST.")
+    now = datetime.now(ZoneInfo("Asia/Seoul"))
+    if (not args.start < args.validation_start <= args.end <= now.date()
+        or (args.end == now.date() and not args.completed_today)):
+        parser.error("Expected start < validation-start <= end before today, or opt in to a completed session today.")
     if args.out.exists():
         parser.error("Choose a new output file.")
 
     schedule = _krx_minute_sessions(args.start, args.end)
+    if args.end == now.date() and not _same_day_closed(schedule, now):
+        parser.error("Today's scheduled KRX session must be closed before collecting it.")
     split = args.validation_start.isoformat()
     if len(schedule) > 150 or not any(day < split for day, _, _ in schedule) or not any(
         day >= split for day, _, _ in schedule

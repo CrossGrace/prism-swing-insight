@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {LADDER_DEFAULTS, RESTING_DEFAULTS} from '../../dashboard/swing/policy-lab/capital-ladder.mjs';
 import {prepareReplay, validatePolicy} from '../../dashboard/swing/policy-lab/replay.mjs';
+import {continuousSessionBounds} from '../../dashboard/swing/policy-lab/runtime/market.mjs';
 import {recordedMacroOverlay} from '../../dashboard/swing/policy-lab/runtime/macro-overlay.mjs';
 
 export const mode = 'swing-forward-paper';
@@ -75,11 +76,11 @@ function normalizeDay(study, input, expectedDay, now) {
     throw new Error('Provide the next planned session with a source, minute bars and optional nonnegative Luna cost.');
   }
   const {validation} = prepareReplay(tape([study.warmup, [day, bars]], day));
-  const opening = bars[0][0].slice(0, 2);
-  const at = opening === '09' ? '15:20:00' : '16:20:00';
-  const cutoff = localTime(day, at);
-  const endLabel = at.slice(0, 2) + '1900';
-  if (!validation[0].complete || bars.length > 380 || bars.at(-1)[0] !== endLabel
+  const bounds = continuousSessionBounds(bars);
+  const cutoff = bounds && localTime(day, '00:00:00') + (bounds.last + 1) * 60_000;
+  const closingLabel = bounds && String(Math.floor(bounds.last / 60)) + '1900';
+  if (!validation[0].complete || !bounds || bars.length > bounds.last - bounds.first + 1
+      || bars.at(-1)[0] !== closingLabel
       || !(cutoff <= now.getTime() && now.getTime() < localTime(day, '00:00:00') + 86_400_000)) {
     throw new Error('Capture a complete continuous-session tape after its last minute and on the same KST date.');
   }
@@ -90,8 +91,7 @@ function normalizeDay(study, input, expectedDay, now) {
   }
   const observedMinutes = new Set(bars.map(([label]) => label));
   let missingMinutes = 0;
-  const firstMinute = Number(opening) * 60;
-  for (let minute = firstMinute; minute < firstMinute + 380; minute++) {
+  for (let minute = bounds.first; minute <= bounds.last; minute++) {
     const label = String(Math.floor(minute / 60)).padStart(2, '0') + String(minute % 60).padStart(2, '0') + '00';
     if (!observedMinutes.has(label)) missingMinutes++;
   }

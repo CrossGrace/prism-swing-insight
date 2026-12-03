@@ -311,3 +311,16 @@ def test_kis_minute_retries_rate_limit_delivered_as_http_500():
     assert client._minute_page("010060", "20260928", "153000")["rt_cd"] == "0"
     assert client.minute_page_calls == 2
     assert sleeps == [61]
+
+
+def test_same_day_export_uses_actual_calendar_close():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from swing_insight.export_oci_minutes import _same_day_closed
+
+    schedule = [("2027-01-04", "100000", "153000"), ("2027-01-05", "090000", "153000")]
+    tz = ZoneInfo("Asia/Seoul")
+    assert not _same_day_closed(schedule, datetime(2027, 1, 4, 15, 29, 59, tzinfo=tz))
+    assert _same_day_closed(schedule, datetime(2027, 1, 4, 15, 30, tzinfo=tz))
+    assert not _same_day_closed(schedule, datetime(2027, 1, 6, 16, 30, tzinfo=tz))
