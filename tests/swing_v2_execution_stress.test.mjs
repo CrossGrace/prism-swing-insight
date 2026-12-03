@@ -118,9 +118,12 @@ test('macro decisions affect pending buys only after receipt and before expiry',
   const paused = run([macroRecord()]);
   assert.deepEqual(paused.events.map(event => event.time), ['090000', '090200']);
   assert.equal(paused.orders[1].pausedBy, 'a'.repeat(64));
+  assert.deepEqual(paused.orders[1].pauseDecisionIds, ['a'.repeat(64)]);
+  assert.equal(paused.orders[1].pausedTouches, 1);
   const reduced = run([macroRecord({decision: 'WAIT', delta: -3})]);
   assert.deepEqual(reduced.events.map(event => event.shares), [10, 9, 10]);
   assert.equal(reduced.orders[1].decisionId, 'a'.repeat(64));
+  assert.equal(reduced.orders[1].reductionPct, 3);
   assert.deepEqual(run([]), replay(validation, resting, 10_000));
   assert.throws(() => run([macroRecord(), macroRecord()]), /중복/);
   assert.throws(() => run([macroRecord({decision: 'WAIT', delta: -4})]), /감액/);

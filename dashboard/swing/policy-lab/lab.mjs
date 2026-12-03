@@ -429,9 +429,22 @@ function renderResult({summary, result, created_at}) {
   if (orders) {
     const status = {FILLED: '체결', EXPIRED: '당일 만료', CANCELLED_EXIT: '청산으로 취소'};
     find('#order-summary').textContent = '지정가 주문 ' + orders.length + '건 · 매크로 의견 ' + macroDecisions.length + '건';
+    const decisionsById = new Map(macroDecisions.map(decision => [decision.request_id, decision]));
     find('#order-rows').replaceChildren(...orders.map(order => {
       const row = document.createElement('tr');
-      const macro = [order.pausedBy && '일시 중지', order.decisionId && '감액'].filter(Boolean).join(' · ');
+      const labels = [
+        order.pausedBy && '일시 중지' + (order.pausedTouches ? ' ' + order.pausedTouches + '회' : ''),
+        order.decisionId && '감액' + (Number.isFinite(order.reductionPct) ? ' ' + order.reductionPct + '%' : ''),
+      ].filter(Boolean);
+      const decisionIds = [...(order.pauseDecisionIds ?? [order.pausedBy]), order.decisionId].filter(Boolean);
+      const sources = [...new Set(decisionIds.flatMap(id => {
+        const decision = decisionsById.get(id);
+        const cited = decision?.opinion?.evidence_ids;
+        return Array.isArray(cited) && Array.isArray(decision.macro_evidence)
+          ? decision.macro_evidence.filter(source => cited.includes(source.id)).map(source => source.source).filter(Boolean)
+          : [];
+      }))];
+      const macro = [...labels, ...sources].join(' · ');
       for (const value of [order.date, order.time ? formatTime(order.time) : '장 시작 전',
         order.stage, moneyLabel(order.limit), status[order.status], order.fillTime ? formatTime(order.fillTime) : '—', macro || '—']) {
         row.insertCell().textContent = value;

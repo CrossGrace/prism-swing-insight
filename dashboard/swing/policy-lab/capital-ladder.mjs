@@ -224,7 +224,14 @@ export function runLadder(sessions, p, initialCapital = 10000000, executionDelay
       if (resting && stageOrder && b.minute >= stageOrder.activeMinute && b.low <= stageOrder.limit
           && (!activeStop || b.low > activeStop)) {
         const macro = overlay?.(date, b.minute);
-        if (macro?.action === 'PAUSE') stageOrder.pausedBy = macro.requestId;
+        if (macro?.action === 'PAUSE') {
+          stageOrder.pausedBy = macro.requestId;
+          stageOrder.pausedTouches = (stageOrder.pausedTouches ?? 0) + 1;
+          stageOrder.pauseDecisionIds ??= [];
+          if (!stageOrder.pauseDecisionIds.includes(macro.requestId)) {
+            stageOrder.pauseDecisionIds.push(macro.requestId);
+          }
+        }
         if (macro?.action !== 'PAUSE') {
           const ref = Math.min(b.open, stageOrder.limit);
           const price = Math.min(stageOrder.limit, ref * (1 + slip));
@@ -234,7 +241,10 @@ export function runLadder(sessions, p, initialCapital = 10000000, executionDelay
             stageOrder.status = 'FILLED';
             stageOrder.fillTime = b.time;
             stageOrder.fillPrice = price;
-            if (macro) stageOrder.decisionId = macro.requestId;
+            if (macro) {
+              stageOrder.decisionId = macro.requestId;
+              stageOrder.reductionPct = macro.reduction;
+            }
             stageOrder = null;
             if (i < bars.length - 1) submit(b.minute + 1 + executionDelayMinutes, b.time);
           }
