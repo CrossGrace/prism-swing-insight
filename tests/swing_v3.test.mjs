@@ -146,7 +146,10 @@ test('historical research threads only completed bars and reports missing Luna d
   const sample = marketTimeline(inputs);
   assert.equal(sample(openTime(date, 545), ticker).evidence.STOCK_RETURN_5M, undefined);
   assert.equal(sample(openTime(date, 546), ticker).evidence.STOCK_RETURN_5M.id, inputs[0].id);
-  assert.deepEqual(scheduleHistory(sessions, 30).map(row => row.role), ['market', 'buy', 'sell']);
+  assert.deepEqual(scheduleHistory(sessions, 30, at => sample(at, ticker)).map(row => row.role), ['market', 'buy', 'sell']);
+  const gapped = [{...sessions[0], bars: bars.filter(bar => bar.minute < 544 || bar.minute > 556)}];
+  const gapSample = marketTimeline(technicalHistory(gapped, ticker));
+  assert.deepEqual(scheduleHistory(gapped, 30, at => gapSample(at, ticker)), []);
   const regular = sampleEvidence('ordinary');
   const archived = {...sampleEvidence('archived'), historicalOnly: true};
   function sampleEvidence(id) {

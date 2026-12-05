@@ -1,5 +1,5 @@
 import {prepareReplay} from './market.mjs';
-import {openTime, timestamp} from './v3-market.mjs';
+import {marketTimeline, openTime, timestamp} from './v3-market.mjs';
 import {runV3Study} from './v3-study.mjs';
 
 export const HISTORY_ARMS = [
@@ -29,14 +29,16 @@ export function technicalHistory(sessions, ticker) {
   }));
 }
 
-export function scheduleHistory(sessions, cadence) {
+export function scheduleHistory(sessions, cadence, sample) {
   if (!CADENCES.includes(cadence)) throw new Error('지원하는 판단 간격은 15, 30, 60분입니다.');
   return sessions.flatMap(({date, sessionStartMinute, bars}) => {
     const end = bars.at(-1).minute;
     const events = [];
-    // Allow enough completed stock bars for the same three roles in every arm.
+    // Compare all arms only where the same confirmed price input exists.
     for (let minute = sessionStartMinute + 15; minute < end; minute += cadence) {
-      const asOf = new Date(openTime(date, minute)).toISOString();
+      const at = openTime(date, minute);
+      if (!sample(at).evidence.STOCK_RETURN_5M) continue;
+      const asOf = new Date(at).toISOString();
       for (const [role, trigger] of [['market', 'MARKET_CHANGE'], ['buy', 'BUY_REVIEW'], ['sell', 'POSITION_REVIEW']]) {
         events.push({asOf, role, trigger, eventId: date + ':' + minute + ':' + role});
       }
@@ -56,8 +58,10 @@ function archivedFor(record, arm, schedule, evaluationEnd) {
 export function historicalStudy(source, evidence, cadence = 30) {
   const {search, validation} = prepareReplay(source);
   const evaluationEnd = openTime(validation.at(-1).date, 24 * 60);
-  const schedule = new Set(scheduleHistory(validation, cadence).map(row => timestamp(row.asOf)));
   const technical = technicalHistory([...search, ...validation], source.ticker);
+  const sampleTechnical = marketTimeline(technical);
+  const schedule = new Set(scheduleHistory(validation, cadence, at => sampleTechnical(at, source.ticker))
+    .map(row => timestamp(row.asOf)));
   const market = evidence.market ?? [];
   const archived = evidence.providerDecisions ?? [];
   const news = validation.map(({date, bars}) => {

@@ -62,7 +62,8 @@ try {
   if (values['luna-log'] && lunaStatus !== 'NOT_CONFIGURED') {
     lunaStatus = 'REQUESTED';
     const technical = technicalHistory([...search, ...validation], source.ticker);
-    const schedule = scheduleHistory(validation, cadence);
+    const sampleTechnical = marketTimeline(technical);
+    const schedule = scheduleHistory(validation, cadence, at => sampleTechnical(at, source.ticker));
     const records = new Map((evidence.providerDecisions ?? []).map(row => [row.id, row]));
     const done = new Set([...records.values()].filter(row => row.status === 'OBSERVED')
       .map(row => [row.sourceArm, timestamp(row.asOf), row.role].join(':')));
@@ -78,6 +79,7 @@ try {
           // Compare the news arm across the same schedule, including times without released news.
           if (!evidence.market.some(row => row.provider === 'TIME_MACHINE')) continue;
         }
+        if (!Object.keys(packed.evidence).length) continue;
         writeFileSync(snapshotPath, JSON.stringify(packed), {mode: 0o600});
         const args = ['-m', 'swing_insight.agent_v3_archive', snapshotPath, '--log', values['luna-log'], '--source-arm', id];
         if (rates) args.push('--rates', ...rates);
