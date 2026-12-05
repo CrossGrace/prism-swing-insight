@@ -246,7 +246,8 @@ function loadReference() {
 function currentRoute() {
   const [page, version, policyId] = location.hash.slice(1).split('/');
   return {v3: page === 'intelligence' || (page === 'research' && version === 'v3'),
-    history: page === 'results' && version === 'v3', policyId};
+    history: page === 'results' && (!version || version === 'v3'),
+    scrollToHistory: page === 'results' && version === 'v3', policyId};
 }
 
 async function show() {
@@ -261,7 +262,7 @@ async function show() {
   const current = currentRoute();
   if (current.history) {
     renderHistory();
-    if (history) element('history').scrollIntoView();
+    if (current.scrollToHistory) element('history').scrollIntoView();
   }
   if (current.v3) {
     if (report) render();
