@@ -59,3 +59,28 @@ node tools/review_swing_v3_promotion.mjs /private/forward-report.json /private/e
 수집을 실행할 GitHub 저장소의 Actions Secrets에 `PERPLEXITY_API_KEY`와 `OPENAI_API_KEY`를 설정합니다. KIS는 기존 `KIS_APP_KEY`와 `KIS_APP_SECRET`를 사용합니다. **KIS read-only minute check**에서 업종·LLM 변경이 들어 있는 브랜치를 선택하고 `check_v3_providers`를 켜면 KIS 토큰·분봉과 Perplexity·Luna 연결을 각각 확인합니다. OpenAI의 점검용 응답은 매매 판단 원장에 저장되지 않습니다.
 
 실제 Luna 수집에는 `--luna-log`가 필요합니다. 성과 비교의 API 비용까지 기록하려면 `--luna-rates`에 백만 토큰 기준 입력·캐시 입력·출력 단가(USD) 및 원/달러 환율을 쉼표로 구분해 전달합니다.
+
+## M51~M70 과거 시점 실험
+
+```sh
+node tools/run_swing_v3_history.mjs /private/dataset.json /private/context.json \
+  --collect-news --cache /private/market-cache --luna-log /private/luna.sqlite \
+  --cadence 30 --max-operations 12 --write-evidence /private/next-context.json \
+  > /private/history-report.json
+```
+
+다음 실행의 두 번째 인자로 바로 전 호출에서 저장한 증거 묶음을 사용하면 캐시와 함께 이어서 수집할 수 있습니다. 공급자·검색 결과가 없는 경우와 Luna 오류는 보고서에 표시합니다. 월·일이나 종가만 있는 파일에는 실행 시각을 부여하지 않습니다. `--releases`는 `series, ticker, observedAt, releasedAt, value, source`를 담은 업종·수급·경제 일정 관측 배열을 받습니다. 해당 날짜의 발표 시각이 있는 파일을 사용합니다. `--store`는 서비스 역할이 접근하는 `prism_v3_market_history` 스키마를 사용합니다.
+
+B01과 B02는 같은 변동성 지정가와 비용에서 시황 규칙 여부를 비교합니다. B03은 가격 근거만 사용합니다. B04는 B02의 시장 규칙을 유지하면서 Luna 판단을 허용합니다. B05는 B04의 입력에 공개 시점이 확인된 뉴스·공시를 추가합니다. 뉴스 항목만 인용한 주문 조정은 차단됩니다. 모든 지정 슬롯의 유효 응답이 갖춰진 실험만 수익률을 제공합니다. 15·30·60분마다 수신·반영·비용을 비교하되 과거 성과로 실거래 판단 주기를 선택하지 않습니다.
+
+Luna는 기본 OpenAI Responses API에 `gpt-6-luna` 및 `max`를 지정합니다. 운영자가 지정한 Responses 호환 주소는 `OPENAI_BASE_URL`로 설정합니다. 시장 시각과 실제 사후 수신 시각을 모두 기록합니다. 여전히 모델이 학습 중 기억한 과거 시장 결과를 배제할 수 없으므로 사후 모델 관측은 `RETROSPECTIVE_ONLY`입니다. API 401·403·404, 응답 제한, 시간 초과와 응답 형식 오류는 따로 확인합니다.
+
+장중 수집 파일을 확보한 뒤 아래 명령으로 동일 세션을 사전 등록 원장에 기록합니다.
+
+```sh
+node tools/capture_swing_v3_forward.mjs YYYY-MM-DD /private/kis-dataset.json /private/intraday*.json \
+  > /private/session.json
+node tools/swing_v3_forward.mjs record /private/v3-forward /private/session.json
+```
+
+이미 고정한 원장에는 같은 커밋·Node 버전을 사용합니다. 새 코드를 사용하는 연구는 새 미래 캘린더로 고정합니다.

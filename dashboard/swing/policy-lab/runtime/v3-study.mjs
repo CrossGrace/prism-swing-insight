@@ -22,11 +22,12 @@ function supervisors(ticker, sample, atr, accepted, enabled, useRules) {
     return active ? activeDecision(accepted, role, !!memory, openTime(date, minute)) : null;
   }
   function marketMode(date, minute) {
-    if (useRules) {
+    const opinion = action('market', date, minute, market);
+    if (useRules && (!opinion || opinion.action === 'KEEP')) {
       const kind = marketRules(current(date, minute));
       return {action: kind, id: 'RULE_' + kind};
     }
-    return action('market', date, minute, market);
+    return opinion;
   }
   return {
     order(date, minute) {
@@ -168,17 +169,22 @@ function windowStudy(sessions, state, arms, ledgerArm) {
   }));
   const latest = regimeAudits.at(-1).latest;
   return {period: [sessions[0].date, sessions.at(-1).date], sessions: days.size, daysWithIndex: coverage.daysWithIndex,
-    daysWithIntradayIndex: regimeAudits.filter(row => row.intraday).length, regimes, regimePerformance, latest, rows, attribution};
+    daysWithIntradayIndex: regimeAudits.filter(row => row.intraday).length,
+    timeline: regimeAudits.map(({date, opening, latest}) => ({
+      date, opening: opening.regime, closing: latest.regime, basis: latest.marketBasis,
+      evidence: Object.values(latest.evidence).map(({series, source, availableAt}) => ({series, source, availableAt})),
+    })), regimes, regimePerformance, latest, rows, attribution};
 }
 
-export function runV3Study(source, {market = [], decisions = [], experience = [], disable = [], ledgerArm} = {}) {
+export function runV3Study(source, {market = [], decisions = [], experience = [], disable = [], ledgerArm, jointRules = false} = {}) {
   const {ticker} = source;
   const {search, validation, barCount} = prepareReplay(source);
   const sample = marketTimeline(market);
   const memories = experienceTimeline(experience);
   const {accepted, audit} = decisionTimeline(decisions, ticker, sample, memories);
   const state = {ticker, sample, accepted, audit, atr: priorVolatility([...search, ...validation])};
-  const arms = ARMS.filter(arm => !['market', 'buy', 'sell', 'memory'].some(role => arm[role] && disable.includes(role)));
+  const arms = ARMS.filter(arm => !['market', 'buy', 'sell', 'memory'].some(role => arm[role] && disable.includes(role)))
+    .map(arm => jointRules && arm.id === 'V3-E05' ? {...arm, rules: true} : arm);
   const windows = {search: windowStudy(search, state, arms), validation: windowStudy(validation, state, arms, ledgerArm)};
   const candidates = [3, 4, 5].flatMap(entryDip => [0.5, 0.75, 1.25].map(addStepPct => ({
     ...FIXED, id: `fixed-${entryDip}-${addStepPct}`, entryDip, addStepPct,

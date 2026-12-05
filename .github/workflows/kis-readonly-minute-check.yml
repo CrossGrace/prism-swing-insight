@@ -4,8 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       check_v3_providers:
-        description: Also verify Perplexity and Luna with one API request each
+        description: Also verify Perplexity Fast, Time Machine and the Luna response contract
         required: false
+        type: boolean
+        default: false
+      run_v3_history:
+        description: Run the bounded OCI historical research smoke with configured providers
         type: boolean
         default: false
       symbol:
@@ -59,8 +63,57 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Responses API client
+        run: python -m pip install -r tools/swing-v3-market/requirements.txt
       - name: Check configured APIs without logging credentials or responses
         env:
           PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL || 'https://api.openai.com/v1' }}
         run: node tools/check_swing_v3_provider_auth.mjs
+
+  v3-history-smoke:
+    if: inputs.run_v3_history
+    name: OCI historical decision replay
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -r tools/swing-v3-market/requirements.txt
+      - name: Replay the frozen OCI dataset with historical providers
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL || 'https://api.openai.com/v1' }}
+        run: |
+          node tools/prepare_swing_v3_history.mjs "$RUNNER_TEMP"
+          node tools/run_swing_v3_history.mjs "$RUNNER_TEMP/minutes.json" "$RUNNER_TEMP/context.json" \
+            --collect-news --cache "$RUNNER_TEMP/market-cache" --luna-log "$RUNNER_TEMP/luna.sqlite" \
+            --max-operations 9 --store > "$RUNNER_TEMP/history-report.json"
+          node --input-type=module -e '
+            import {readFileSync} from "node:fs";
+            const r = JSON.parse(readFileSync(process.argv[1]));
+            console.log(JSON.stringify({news: r.newsStatus, luna: r.lunaStatus, stored: r.stored,
+              providerOperations: r.providerOperations, lunaOperations: r.lunaOperations,
+              newsSessions: r.comparison.newsSessions, failures: r.lunaFailures,
+              results: r.comparison.rows.map(({id,status,observations,scheduled,net}) => ({id,status,observations,scheduled,net}))}));
+            if (!r.comparison.rows.some(row => row.id === "B04" && row.observations > 0)) process.exitCode = 1;
+          ' "$RUNNER_TEMP/history-report.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: swing-v3-history-smoke
+          path: ${{ runner.temp }}/history-report.json
+          if-no-files-found: ignore
+          retention-days: 3

@@ -85,3 +85,15 @@ test('promotion requires complete passing initial and separate extended evidence
   assert.equal(promotionReview(first, {...second, range: first.range}).verdict, 'HOLD');
   assert.equal(promotionReview(first, second).verdict, 'OPERATOR_REVIEW');
 });
+
+test('historical publication cuts off future data and duplicate archive receipts', async () => {
+  const {dedupeArchivedNews, historicalSeries} = await import('../tools/swing-v3-market/history.mjs');
+  const valid = {series: 'RATE_DECISION', value: 25, source: 'Publication fixture',
+    observedAt: '2026-10-06T09:00:00Z', releasedAt: '2026-10-06T09:01:00Z'};
+  assert.equal(historicalSeries([valid])[0].availableAt, valid.releasedAt);
+  assert.throws(() => historicalSeries([{...valid, releasedAt: '2026-10-06T08:59:00Z'}]), /release timestamp/);
+  const article = {series: 'NEWS', url: 'https://example.com/news', provider: 'TIME_MACHINE', value: 'Test',
+    ticker: '010060', availableAt: valid.releasedAt};
+  const duplicate = {...article, availableAt: '2026-10-06T10:03:00Z'};
+  assert.deepEqual(dedupeArchivedNews([duplicate, article]), [article]);
+});

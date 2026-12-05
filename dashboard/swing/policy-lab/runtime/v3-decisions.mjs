@@ -34,7 +34,7 @@ export function experienceTimeline(records = []) {
 }
 
 const marketSupport = new Set(['KOSPI_MINUTE', 'KOSDAQ_MINUTE', 'KOSPI_DAILY', 'KOSDAQ_DAILY', 'STOCK_SECTOR', 'SEMICONDUCTORS',
-  'RATE_DECISION', 'SP500', 'NASDAQ', 'US10Y', 'KRWUSD', 'FOREIGN_FLOW', 'INSTITUTION_FLOW']);
+  'SECTOR_DAILY', 'CHIPS_DAILY', 'RATE_DECISION', 'SP500', 'NASDAQ', 'US10Y', 'KRWUSD', 'FOREIGN_FLOW', 'INSTITUTION_FLOW']);
 
 export function decisionTimeline(rows, ticker, snapshot, memories) {
   if (!Array.isArray(rows) || rows.length > 4096) throw new Error('Luna 판단 기록 배열을 확인하세요.');
@@ -64,7 +64,8 @@ export function decisionTimeline(rows, ticker, snapshot, memories) {
       const memory = memories(asOfMs, ticker);
       if (!Array.isArray(evidenceIds) || evidenceIds.length > 12
           || !evidenceIds.every(id => evidence.some(row => row.id === id))
-          || (action !== 'KEEP' && !evidence.some(item => marketSupport.has(item.series) && evidenceIds.includes(item.id)))
+          || (action !== 'KEEP' && !evidence.some(item => evidenceIds.includes(item.id) &&
+            (marketSupport.has(item.series) || (['REDUCE', 'TIGHTEN'].includes(action) && item.series === 'STOCK_RETURN_5M'))))
           || !Array.isArray(memoryIds) || memoryIds.length > 5 || usesMemory !== (memoryIds.length > 0)
           || !memoryIds.every(id => memory.some(row => row.id === id))) reason = 'INSUFFICIENT_OR_FUTURE_EVIDENCE';
     }
@@ -75,7 +76,8 @@ export function decisionTimeline(rows, ticker, snapshot, memories) {
     }
     audit.push({id, role, usesMemory, reportAt: requestedAt, status: reason ?? 'OBSERVED',
       apiCostKrw: Number.isFinite(apiCostKrw) && apiCostKrw >= 0 ? apiCostKrw : null,
-      action: reason ? null : action, evidenceIds: reason ? [] : evidenceIds});
+      action: reason ? null : action, evidenceIds: reason ? [] : evidenceIds,
+      ...(['ERROR', 'TIMEOUT'].includes(reason) && /^[A-Z0-9_]{1,48}$/.test(row.failure) ? {failure: row.failure} : {})});
   }
   accepted.sort((a, b) => a.completed - b.completed);
   return {accepted, audit};

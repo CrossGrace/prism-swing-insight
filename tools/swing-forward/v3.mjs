@@ -45,9 +45,9 @@ export function recordV3(locked, previous, input, now = new Date()) {
   prepareReplay({version: 1, ticker, validationStart: date, sessions: [warmup.at(-1), [date, bars]]});
   const snapshot = marketTimeline(market);
   const memory = experienceTimeline(experience);
-  if (!market.every(row => timestamp(row.availableAt) <= +now)
+  if (!market.every(row => row.historicalOnly !== true && row.provider !== 'TIME_MACHINE' && timestamp(row.availableAt) <= +now)
       || !experience.every(row => timestamp(row.availableAt) <= +now)
-      || !decisions.every(row => row.ticker === ticker && timestamp(row.asOf) >= openTime(date, 8 * 60)
+      || !decisions.every(row => row.archiveReplay !== true && row.ticker === ticker && timestamp(row.asOf) >= openTime(date, 8 * 60)
         && timestamp(row.requestedAt) >= timestamp(lockedAt) && timestamp(row.completedAt) <= cutoff)) {
     throw new Error('Evidence collection time must match the frozen session and cutoff.');
   }

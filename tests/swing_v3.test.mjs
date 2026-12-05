@@ -136,3 +136,31 @@ test('V3 forward captures use the locked engine and actual in-order same-date re
   assert.equal(report.gates.additional60Sessions, false);
   assert.throws(() => reportV3Forward(locked, [{...capture, id: 'f'.repeat(64)}], engine), /chain/);
 });
+
+test('historical research threads only completed bars and reports missing Luna distinctly', async () => {
+  const {historicalMarket, historicalStudy, scheduleHistory, technicalHistory} =
+    await import('../dashboard/swing/policy-lab/runtime/v3-history-study.mjs');
+  const bars = Array.from({length: 20}, (_, index) => ({minute: 540 + index, close: 100 + index}));
+  const sessions = [{date, sessionStartMinute: 540, bars}];
+  const inputs = technicalHistory(sessions, ticker);
+  const sample = marketTimeline(inputs);
+  assert.equal(sample(openTime(date, 545), ticker).evidence.STOCK_RETURN_5M, undefined);
+  assert.equal(sample(openTime(date, 546), ticker).evidence.STOCK_RETURN_5M.id, inputs[0].id);
+  assert.deepEqual(scheduleHistory(sessions, 30, at => sample(at, ticker)).map(row => row.role), ['market', 'buy', 'sell']);
+  const gapped = [{...sessions[0], bars: bars.filter(bar => bar.minute < 544 || bar.minute > 556)}];
+  const gapSample = marketTimeline(technicalHistory(gapped, ticker));
+  assert.deepEqual(scheduleHistory(gapped, 30, at => gapSample(at, ticker)), []);
+  const regular = sampleEvidence('ordinary');
+  const archived = {...sampleEvidence('archived'), historicalOnly: true};
+  function sampleEvidence(id) {
+    return {id, series: 'NEWS', availableAt: when(date, '08:50:00')};
+  }
+  assert.deepEqual(historicalMarket([regular, archived], [], 'B04'), []);
+  assert.deepEqual(historicalMarket([regular, archived], [], 'B05'), [archived]);
+  const report = historicalStudy(source, {market: opening});
+  assert.equal(report.rows[0].status, 'REPLAYED');
+  assert.equal(report.rows[2].net, null);
+  assert.equal(report.rows[4].status, 'INSUFFICIENT_INPUT');
+  assert.equal(report.attribution[3].deltaPct, null);
+  assert.equal(report.verdict, 'HOLD');
+});

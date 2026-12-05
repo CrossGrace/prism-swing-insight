@@ -12,7 +12,7 @@ if (!directory || extra || !['lock', 'record', 'report'].includes(operation)
 }
 const root = fileURLToPath(new URL('../', import.meta.url));
 const paths = ['dashboard/swing/policy-lab/capital-ladder.mjs', 'dashboard/swing/policy-lab/runtime',
-  'dashboard/swing/policy-lab/replay.mjs', 'swing_insight/agent_v3.py', 'tools/swing-forward',
+  'dashboard/swing/policy-lab/replay.mjs', 'swing_insight/agent_v3.py', 'swing_insight/luna_v3.py', 'tools/swing-forward',
   'tools/make_swing_v3_snapshot.mjs'];
 const files = execFileSync('git', ['ls-files', '--', ...paths], {cwd: root, encoding: 'utf8'})
   .trim().split('\n').sort();
