@@ -54,3 +54,25 @@ def test_v3_capture_never_calls_a_stale_or_future_snapshot():
     provided["evidence"]["KOSPI_DAILY"]["availableAt"] = (now + timedelta(seconds=1)).isoformat()
     with pytest.raises(ValueError, match="INVALID_EVIDENCE_TIME"):
         pack(provided, now)
+
+
+def test_v3_reports_output_budget_and_auth_failures_separately():
+    from swing_insight import luna_v3
+
+    async def incomplete(**kwargs):
+        assert kwargs["reasoning"] == {"effort": "max"}
+        assert kwargs["max_output_tokens"] == luna_v3.OUTPUT_TOKENS
+        return SimpleNamespace(status="incomplete", incomplete_details=SimpleNamespace(reason="max_output_tokens"))
+
+    class Unauthorized(Exception):
+        status_code = 401
+
+    async def unauthorized(**kwargs):
+        raise Unauthorized("Do not log upstream messages.")
+
+    for handler, failure in [(incomplete, "OUTPUT_TOKEN_LIMIT"), (unauthorized, "HTTP_401")]:
+        client = SimpleNamespace(responses=SimpleNamespace(create=handler))
+        result = asyncio.run(luna_v3.request(client, {}, set(), ["KEEP"], "fixture", timeout=1))
+        assert result["status"] == "ERROR"
+        assert result["failure"] == failure
+        assert "action" not in result

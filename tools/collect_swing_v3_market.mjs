@@ -52,7 +52,7 @@ async function cached(provider, identity, ttl, load) {
 }
 
 const rates = values['luna-rates']?.split(',');
-if (rates && (values['archive-luna'] || rates.length !== 4
+if (rates && (rates.length !== 4
     || !rates.every(rate => rate.trim() !== '' && Number.isFinite(Number(rate)) && Number(rate) > 0))) {
   throw new Error('Provide four positive Luna rates: input, cached input, output (USD per million), and KRW per USD.');
 }
@@ -88,7 +88,7 @@ if (values.naver) operations.push(cached('NAVER', 'DAILY', 15 * 60_000, async ()
 }));
 if (profile) operations.push(cached('PERPLEXITY', [ticker, profile, values['as-of']],
   profile === 'TIME_MACHINE' ? Infinity : 5 * 60_000, async () => {
-    const receipt = await perplexity({profile, ticker, asOf: values['as-of']}, {key: process.env.PERPLEXITY_API_KEY});
+    const receipt = await perplexity({profile, ticker, asOf: values['as-of']}, {key: process.env.PERPLEXITY_API_KEY?.trim()});
     const rows = receipt.events;
     return {rows, receipt};
   }));
@@ -115,7 +115,7 @@ if (values['luna-log'] && !process.env.OPENAI_API_KEY?.trim()) {
     const args = ['-m', module, snapshotPath, '--log', values['luna-log']];
     if (rates) args.push('--rates', ...rates);
     const response = JSON.parse(execFileSync(process.env.PRISM_PYTHON || 'python3', args,
-      {stdio: ['ignore', 'pipe', 'pipe'], timeout: 40_000}));
+      {stdio: ['ignore', 'pipe', 'pipe'], timeout: values['archive-luna'] ? 100_000 : 35_000}));
     if (response.id) {
       const providerDecisions = new Map((bundle.providerDecisions ?? []).map(row => [row.id, row]));
       providerDecisions.set(response.id, {...response, sourceArm: arm});
@@ -127,6 +127,7 @@ if (values['luna-log'] && !process.env.OPENAI_API_KEY?.trim()) {
       }
     }
     bundle.lunaStatus = response.status ?? 'MISSING';
+    if (response.failure) bundle.lunaFailure = response.failure;
   } catch {
     bundle.lunaStatus = 'COLLECTOR_ERROR';
   } finally {

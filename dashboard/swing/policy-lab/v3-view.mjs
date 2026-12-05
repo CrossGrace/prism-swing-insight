@@ -153,14 +153,45 @@ function render() {
   const audit = element('audit');
   audit.replaceChildren();
   for (const row of report.audit.slice(0, 100)) {
-    addRow(audit, [row.id ?? '—', row.status, row.action ?? '—', number(byId.get(row.id))]);
+    addRow(audit, [row.id ?? '—', row.failure ? row.status + ' · ' + row.failure : row.status, row.action ?? '—', number(byId.get(row.id))]);
   }
   element('audit-status').textContent = report.audit.length
     ? '판단 기록 ' + report.audit.length + '건 · 기여도 계산 ' + window.attribution.length + '건'
     : '이 기간의 Luna 판단 원장이 없습니다.';
   element('export').disabled = false;
   renderProviders();
+  renderHistory();
   draw(window, index);
+}
+
+function renderHistory() {
+  const source = report.history;
+  const rows = element('history-rows');
+  const timeline = element('timeline');
+  rows.replaceChildren();
+  timeline.replaceChildren();
+  element('history-status').textContent = source
+    ? source.period.join(' ~ ') + ' · ' + source.cadence + '분 간격 · 과거 뉴스 확인 ' + source.newsSessions + '일'
+    : '과거 시점 비교 자료를 제공하지 않은 실행입니다.';
+  for (const row of source?.rows ?? []) {
+    const tr = rows.insertRow();
+    const link = document.createElement('a');
+    link.textContent = row.id + ' · ' + row.label;
+    link.href = '#results/v3-m70-' + row.id;
+    const name = tr.insertCell();
+    if (report === reference) name.append(link);
+    else name.textContent = link.textContent;
+    for (const value of [providerStatuses[row.status] ?? row.status,
+      row.scheduled === null ? '—' : row.observations + ' / ' + row.scheduled,
+      number(row.applied), percent(row.net), percent(row.drawdown)]) tr.insertCell().textContent = value;
+  }
+  element('history-attribution').textContent = (source?.attribution ?? []).map(({target, control, deltaPct}) =>
+    target + '−' + control + ' ' + (Number.isFinite(deltaPct) ? number(deltaPct) + '%p' : '자료 부족')).join(' · ');
+  for (const day of source?.timeline ?? report.windows[element('window').value].timeline ?? []) {
+    const evidence = day.evidence.map(row => (labels[row.series] ?? row.series) + ' ' +
+      new Date(row.availableAt).toLocaleString('ko-KR', {timeZone: 'Asia/Seoul'})).join(' · ');
+    addRow(timeline, [day.date, regimes[day.opening], regimes[day.closing], evidence || '미수신']);
+  }
 }
 
 function renderProviderRows(body, rows) {
@@ -177,8 +208,10 @@ function loadReference() {
     const response = await fetch(new URL(file, import.meta.url));
     if (!response.ok) throw new Error();
     return response.json();
-  })).then(([study, providers]) => {
-    reference = {...study, providers};
+  })).then(async ([study, providers]) => {
+    const history = await fetch(new URL('./v3-history-reference.json', import.meta.url))
+      .then(response => response.ok ? response.json() : null).catch(() => null);
+    reference = {...study, providers, history};
     report ??= reference;
   }).catch(() => {
     referenceRequest = undefined;

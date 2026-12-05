@@ -1,14 +1,15 @@
 export const MARKET_SERIES = Object.freeze({
   KOSPI_MINUTE: '%', KOSDAQ_MINUTE: '%', KOSPI_DAILY: '%', KOSDAQ_DAILY: '%',
   SP500: '%', NASDAQ: '%', US10Y: 'bp', KRWUSD: '%',
-  STOCK_SECTOR: '%', SEMICONDUCTORS: '%', FOREIGN_FLOW: 'KRW', INSTITUTION_FLOW: 'KRW',
-  RATE_DECISION: 'bp', ECONOMIC_EVENT: 'text', NEWS: 'text', DART: 'text',
+  STOCK_SECTOR: '%', SEMICONDUCTORS: '%', SECTOR_DAILY: '%', CHIPS_DAILY: '%', FOREIGN_FLOW: 'KRW', INSTITUTION_FLOW: 'KRW',
+  STOCK_RETURN_5M: '%', RATE_DECISION: 'bp', ECONOMIC_EVENT: 'text', NEWS: 'text', DART: 'text',
 });
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const MAX_AGE = {
   KOSPI_MINUTE: 15 * MINUTE, KOSDAQ_MINUTE: 15 * MINUTE,
+  SECTOR_DAILY: 4 * 24 * HOUR, CHIPS_DAILY: 4 * 24 * HOUR, STOCK_RETURN_5M: 5 * MINUTE,
   STOCK_SECTOR: 30 * MINUTE, SEMICONDUCTORS: 30 * MINUTE,
   FOREIGN_FLOW: 30 * MINUTE, INSTITUTION_FLOW: 30 * MINUTE, NEWS: 12 * HOUR, DART: 24 * HOUR,
 };
@@ -54,7 +55,7 @@ export function marketTimeline(rows = []) {
     indexes.get(series).push({id, series, observedAt, availableAt, value, source, ticker, observed, available});
     ids.add(id);
   }
-  for (const samples of indexes.values()) samples.sort((a, b) => a.available - b.available);
+  for (const samples of indexes.values()) samples.sort((a, b) => a.available - b.available || a.observed - b.observed || a.id.localeCompare(b.id));
   return (asOf, ticker) => {
     const evidence = {};
     for (const [series, samples] of indexes) {
@@ -83,7 +84,8 @@ export function marketTimeline(rows = []) {
       ['KOSPI_DAILY', 'KOSDAQ_DAILY'].every(series => get(series) !== null) ? 'PRIOR_CLOSE' : 'MISSING';
     const regime = marketRegime(get(intraday ? 'KOSPI_MINUTE' : 'KOSPI_DAILY'),
       get(intraday ? 'KOSDAQ_MINUTE' : 'KOSDAQ_DAILY'), intraday ? get('KOSPI_DAILY') : null,
-      intraday ? get('KOSDAQ_DAILY') : null, get('STOCK_SECTOR'), get('SEMICONDUCTORS'));
+      intraday ? get('KOSDAQ_DAILY') : null, intraday ? get('STOCK_SECTOR') : get('SECTOR_DAILY'),
+      intraday ? get('SEMICONDUCTORS') : get('CHIPS_DAILY'));
     const cause = regime === 'CRISIS' || regime === 'BEAR' ? 'MARKET_SELL_OFF'
       : regime === 'SECTOR_ROTATION' ? 'SECTOR_ROTATION'
       : get('RATE_DECISION') >= 25 ? 'RATE_INCREASE' : regime === 'MISSING' ? 'MISSING' : 'NO_CONFIRMED_SHOCK';

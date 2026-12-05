@@ -4,6 +4,7 @@ import {naverIndexDaily} from '../normalize_swing_v3_indexes.mjs';
 
 export const PROFILES = ['FAST', 'STANDARD', 'FINANCE', 'TIME_MACHINE'];
 const ENDPOINT = 'https://api.perplexity.ai';
+export const ARCHIVE_PROFILE = 'TIME_MACHINE';
 const DAY = 86_400_000;
 const EVENT_PATTERNS = [
   ['RATE', /금리|연준|fomc|rate (?:decision|cut|hike)/i],
@@ -58,7 +59,7 @@ function extractEvents(raw, {provider, availableAt, archived, ticker}) {
     const category = disclosure ? 'DISCLOSURE' : EVENT_PATTERNS.find(([, re]) => re.test(title))?.[0] ?? 'NEWS';
     events.push({id: sha([provider, ticker, url.href, observed, at]), ticker, series: disclosure ? 'DART' : 'NEWS',
       observedAt: new Date(observed).toISOString(), availableAt, source: provider + ' · ' + url.hostname,
-      value: title + (description ? ' — ' + description : ''), url: url.href, category, provider});
+      historicalOnly: archived, value: title + (description ? ' — ' + description : ''), url: url.href, category, provider});
   }
   return events;
 }
@@ -85,7 +86,7 @@ async function jsonRequest(fetcher, url, options) {
 export async function perplexity({profile, ticker, asOf}, {key, fetcher = fetch, clock = () => Date.now()} = {}) {
   if (!PROFILES.includes(profile) || !Object.hasOwn(TICKERS, ticker)) throw new Error('프로필 또는 종목이 올바르지 않습니다.');
   const started = clock();
-  const archived = profile === 'TIME_MACHINE';
+  const archived = profile === ARCHIVE_PROFILE;
   const cutoff = timestamp(asOf);
   if (archived && !(started - 365 * DAY <= cutoff && cutoff < started)) throw new Error('Time Machine 검색은 직전 365일의 확정 시각이 필요합니다.');
   if (!archived && asOf !== undefined) throw new Error('현재 검색은 과거 시각으로 기록할 수 없습니다.');

@@ -21,13 +21,23 @@ export function providerRuns(ticker, [start, end], rows) {
   });
 }
 
-export async function loadRecordedProviderRuns() {
-  const response = await fetch(new URL('./v3-provider-reference.json', import.meta.url));
+async function loadReferenceRuns(filename, prefix) {
+  const response = await fetch(new URL(filename, import.meta.url));
   if (!response.ok) throw new Error('기존 V3 실행 기록을 불러올 수 없습니다.');
   const {rows, ticker, period, recordedAt} = await response.json();
   const saved = providerRuns(ticker, period, rows).map(run => ({
-    ...run, id: 'v3-' + run.result.provider.id, created_at: recordedAt, reference: true,
+    ...run, id: prefix + run.result.provider.id, created_at: recordedAt, reference: true,
   }));
+  return saved;
+}
+
+export async function loadRecordedProviderRuns() {
+  const saved = await loadReferenceRuns('./v3-provider-reference.json', 'v3-');
+  try {
+    saved.unshift(...await loadReferenceRuns('./v3-history-reference.json', 'v3-m70-'));
+  } catch {
+    // Existing V3 records remain available when a previous dashboard has no M70 publication.
+  }
   try {
     const legacy = JSON.parse(localStorage.getItem('prism-v3-provider-history-v1'));
     for (const entry of Array.isArray(legacy) ? legacy : []) {

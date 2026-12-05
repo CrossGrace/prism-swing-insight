@@ -1,27 +1,32 @@
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 import {perplexity} from './swing-v3-market/providers.mjs';
 
-async function checkLuna(key) {
-  if (!key?.trim()) return 'NOT_CONFIGURED';
+async function checkLuna() {
   try {
-    const res = await fetch('https://api.openai.com/v1/responses', {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(40_000),
-      headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + key},
-      body: JSON.stringify({model: 'gpt-6-luna', reasoning: {effort: 'max'}, store: false,
-        input: 'This is an API connectivity test. Reply with the word OK.', max_output_tokens: 512}),
-    });
-    if (!res.ok) return 'HTTP_' + res.status;
-    const body = await res.json();
-    return body.status === 'completed' ? 'OK' : 'INCOMPLETE';
-  } catch {
-    return 'PROVIDER_UNAVAILABLE';
+    const {stdout} = await promisify(execFile)(process.env.PRISM_PYTHON || 'python3',
+      ['-m', 'tools.check_swing_v3_luna'], {timeout: 100_000});
+    return JSON.parse(stdout);
+  } catch (error) {
+    try {
+      const status = JSON.parse(error.stdout);
+      if (/^[A-Z0-9_]{1,48}$/.test(status)) return status;
+    } catch {
+      // The child may fail before starting the API call.
+    }
+    return 'PROBE_ERROR';
   }
 }
 
-const [web, luna] = await Promise.all([
-  perplexity({profile: 'FAST', ticker: '010060'}, {key: process.env.PERPLEXITY_API_KEY?.trim()}),
-  checkLuna(process.env.OPENAI_API_KEY),
+const key = process.env.PERPLEXITY_API_KEY?.trim();
+const cutoff = new Date(Date.now() - 7 * 86_400_000).toISOString();
+const [web, archived, luna] = await Promise.all([
+  perplexity({profile: 'FAST', ticker: '010060'}, {key}),
+  perplexity({profile: 'TIME_MACHINE', ticker: '010060', asOf: cutoff}, {key}),
+  checkLuna(),
 ]);
-const status = {perplexity: web.error ?? web.status, luna};
-const json = JSON.stringify(status);
-console.log(json);
-if (!['OK', 'NO_EVIDENCE'].includes(status.perplexity) || status.luna !== 'OK') process.exitCode = 1;
+const status = {perplexity: web.error ?? web.status,
+  timeMachine: archived.error ?? archived.status, luna};
+console.log(JSON.stringify(status));
+if (![status.perplexity, status.timeMachine].every(value => ['OK', 'NO_EVIDENCE'].includes(value))
+    || luna !== 'OK') process.exitCode = 1;
