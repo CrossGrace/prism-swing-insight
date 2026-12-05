@@ -1,6 +1,7 @@
 import {SOURCE_ARMS} from './v3-provider-study.mjs';
 import {MARKET_SERIES} from './runtime/v3-market.mjs';
 import {SCENARIOS} from './runtime/v3-terms.mjs';
+import {providerRuns, providerStatuses} from './v3-runs.mjs';
 
 const element = id => document.getElementById('v3-' + id);
 const format = new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 2});
@@ -19,10 +20,6 @@ const lineColors = {'M11': '#007672', FIXED: '#bb6331', 'V3-E00': '#3a5dad', 'V3
 let report;
 let reference;
 let referenceRequest;
-const historyKey = 'prism-v3-provider-history-v1';
-const historyTime = new Intl.DateTimeFormat('ko-KR', {
-  dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul',
-});
 const policies = SOURCE_ARMS.filter(([id]) => id !== 'S00');
 const policySelect = element('policy');
 for (const [id, label] of policies) {
@@ -167,65 +164,11 @@ function render() {
 }
 
 function renderProviderRows(body, rows) {
-  const states = {REPLAYED: '재생 완료', INSUFFICIENT_INPUT: '자료 부족', HISTORICAL_CONTEXT_ONLY: '과거 시황만 확보',
-    RETROSPECTIVE_ONLY: '사후 모델 재생'};
   for (const row of rows) {
-    addRow(body, [row.id + ' · ' + row.label, states[row.status] ?? '미수신',
+    addRow(body, [row.id + ' · ' + row.label, providerStatuses[row.status] ?? '미수신',
       number(row.coverage), number(row.observations),
       row.net == null && Number.isFinite(row.beforeApiNet)
         ? percent(row.beforeApiNet) + ' (API 비용 미확인)' : percent(row.net)]);
-  }
-}
-
-function readHistory() {
-  try {
-    const entries = JSON.parse(localStorage.getItem(historyKey));
-    return Array.isArray(entries) ? entries.filter(entry => Array.isArray(entry?.rows)
-      && Array.isArray(entry.period) && Number.isFinite(entry.savedAt)) : [];
-  } catch {
-    return [];
-  }
-}
-
-function historyEntry({ticker, windows, providers}, savedAt) {
-  return {ticker, period: windows.validation.period, sessions: windows.validation.sessions, rows: providers.rows, savedAt};
-}
-
-function saveHistory(current) {
-  const entries = [historyEntry(current, Date.now()), ...readHistory()].slice(0, 20);
-  localStorage.setItem(historyKey, JSON.stringify(entries));
-}
-
-function renderHistory() {
-  const list = element('history-list');
-  list.replaceChildren();
-  const saved = readHistory();
-  const entries = reference ? [...saved, historyEntry(reference)] : saved;
-  element('history-status').textContent = reference
-    ? '기존 OCI 비교와 이 브라우저에서 실행한 최근 20건을 확인할 수 있습니다.'
-    : '기존 OCI 비교 이력을 불러올 수 없습니다.';
-  for (const [index, entry] of entries.entries()) {
-    const details = document.createElement('details');
-    details.open = index === 0;
-    const summary = document.createElement('summary');
-    const name = entry.savedAt ? historyTime.format(entry.savedAt) : '2026-12-05 · 기존 비교';
-    summary.textContent = [name, entry.ticker, entry.period.join(' ~ '), entry.sessions + '거래일',
-      SCENARIOS[0].id].join(' · ');
-    const wrap = document.createElement('div');
-    wrap.className = 'table-wrap';
-    const table = document.createElement('table');
-    table.setAttribute('aria-label', '공급자 정책 실행 기록');
-    const header = table.createTHead().insertRow();
-    for (const label of ['정책', '검증 상태', '시황 수신일', 'Luna 관측', '수익률']) {
-      const cell = document.createElement('th');
-      cell.scope = 'col';
-      cell.textContent = label;
-      header.append(cell);
-    }
-    renderProviderRows(table.createTBody(), entry.rows);
-    wrap.append(table);
-    details.append(summary, wrap);
-    list.append(details);
   }
 }
 
@@ -245,26 +188,18 @@ function loadReference() {
 
 function currentRoute() {
   const [page, version, policyId] = location.hash.slice(1).split('/');
-  return {v3: page === 'intelligence' || (page === 'research' && version === 'v3'),
-    history: page === 'results' && (!version || version === 'v3'),
-    scrollToHistory: page === 'results' && version === 'v3', policyId};
+  return {v3: page === 'intelligence' || (page === 'research' && version === 'v3'), policyId};
 }
 
 async function show() {
-  const {v3, history, policyId} = currentRoute();
-  element('history').hidden = !history;
-  if (!v3 && !history) return;
+  const {v3, policyId} = currentRoute();
+  if (!v3) return;
   if (v3 && policies.some(([id]) => id === policyId)) {
     policySelect.value = policyId;
     element('form').scrollIntoView();
   }
   await loadReference();
-  const current = currentRoute();
-  if (current.history) {
-    renderHistory();
-    if (current.scrollToHistory) element('history').scrollIntoView();
-  }
-  if (current.v3) {
+  if (currentRoute().v3) {
     if (report) render();
     else element('sample').textContent = '분봉 JSON을 불러와 정책 비교를 실행할 수 있습니다.';
   }
@@ -309,12 +244,22 @@ element('form').addEventListener('submit', async event => {
       worker.postMessage({source, evidence, policyId});
     });
     render();
-    try {
-      saveHistory(report);
-      element('run-status').textContent = '비교 결과를 시뮬레이션 히스토리에 저장했습니다.';
-    } catch {
-      element('run-status').textContent = '비교를 완료했습니다. 브라우저 저장공간에 기록할 수 없어 결과를 JSON으로 내보낼 수 있습니다.';
+    const runs = providerRuns(report.ticker, report.windows.validation.period, report.providers.rows);
+    if (policyId) runs.reverse();
+    const content = JSON.stringify({schema: 'prism-provider-runs-v1', runs});
+    const response = await fetch('/.netlify/functions/simulation-runs?import=1', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({file: 'PRISM-V3.json', content}),
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!response.ok) {
+      const problem = await response.json().catch(() => null);
+      throw new Error('비교 완료 · 기록 저장 실패. ' + (problem?.message ?? '잠시 후 다시 시도하세요.'));
     }
+    const {id} = await response.json();
+    element('run-status').textContent = '실행 히스토리에 저장했습니다.';
+    window.dispatchEvent(new Event('simulation-history-updated'));
+    location.hash = 'results/' + id;
   } catch (error) {
     element('run-status').textContent = error.message;
   } finally {

@@ -65,7 +65,7 @@ export function providerStudy(source, evidence, reference, policyId = '') {
       .map(row => new Date(timestamp(row.availableAt) + 9 * 3600000).toISOString().slice(0, 10))).size;
     if (id === 'S00') {
       const baseline = reference.windows.validation.rows.find(row => row.id === 'M11').scenarios[0];
-      return {id, label, status: 'REPLAYED', net: baseline.liquidatedNet, coverage: null};
+      return {id, label, status: 'REPLAYED', net: baseline.liquidatedNet, coverage: null, ledger: baseline.ledger};
     }
     const candidate = providerDecisions.filter(row => {
       if (row.sourceArm !== id || !observed(row, 'completedAt')) return false;
@@ -77,12 +77,23 @@ export function providerStudy(source, evidence, reference, policyId = '') {
       return {id, label, status: id === 'S06' && coverage ? 'HISTORICAL_CONTEXT_ONLY' : 'INSUFFICIENT_INPUT',
         net: null, coverage, observations: candidate.length};
     }
-    const study = runV3Study(source, {market: known, decisions: candidate, experience});
+    const study = runV3Study(source, {market: known, decisions: candidate, experience, ledgerArm: 'V3-E05'});
     const scenario = study.windows.validation.rows.find(row => row.id === 'V3-E05').scenarios[0];
     const replayed = scenario.status === 'REPLAYED';
+    const byDecision = new Map(candidate.map(row => [row.id, row]));
+    const byEvidence = new Map(known.map(row => [row.id, row]));
+    const applied = new Set(scenario.affectedDecisions);
     return {id, label, status: replayed && id === 'S06' ? 'RETROSPECTIVE_ONLY' : scenario.status,
       net: replayed ? (id === 'S06' ? scenario.liquidatedNet : scenario.afterApiNet) : null,
-      beforeApiNet: replayed ? scenario.liquidatedNet : null, coverage, observations: scenario.observed};
+      beforeApiNet: replayed ? scenario.liquidatedNet : null, coverage, observations: scenario.observed,
+      ledger: scenario.ledger, apiCostKrw: id === 'S06' ? null : scenario.apiCostKrw,
+      decisions: study.audit.map(row => {
+        const input = byDecision.get(row.id);
+        return {...row, model: input?.model, completedAt: input?.completedAt,
+          applied: applied.has(row.id), evidence: row.evidenceIds.map(id =>
+            byEvidence.get(id)).filter(Boolean).map(({id, source, series, value, availableAt}) =>
+            ({id, source, series, value, availableAt}))};
+      })};
   });
   return {rows, api: providerMetrics(marketProviderReceipts)};
 }

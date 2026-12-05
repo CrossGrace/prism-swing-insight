@@ -83,7 +83,7 @@ function metrics(result, policy, context, costKrw) {
     excursions: campaignExcursions(context, events), dailyEquity};
 }
 
-function scenarioRun(sessions, scenario, arm, state, excluded = null) {
+function scenarioRun(sessions, scenario, arm, state, excluded = null, capture = false) {
   const {ticker, sample, atr, accepted, audit, coverage} = state;
   const {slip, delay, penetration, offline = false} = scenario;
   const policy = validatePolicy({...arm.policy, slip});
@@ -113,14 +113,20 @@ function scenarioRun(sessions, scenario, arm, state, excluded = null) {
     });
   return {id: scenario.id, status: offline && armRoles.length ? 'FAILOVER' : comparable ? 'REPLAYED' : 'INSUFFICIENT_INPUT',
     missingRoles, observed: observed.length, failed: windowAudit.length - observed.length,
-    ...metrics(result, policy, sessions, offline ? null : apiCost)};
+    ...metrics(result, policy, sessions, offline ? null : apiCost),
+    ...(capture && comparable ? {ledger: {
+      policy, events: result.events, trades: result.trades, orders: result.orders,
+      metrics: Object.fromEntries(['liquidatedNet', 'drawdown', 'shares', 'cash', 'stockValue', 'endingEquity',
+        'realizedPnl', 'unrealizedPnl', 'win', 'averageWin', 'averageLoss', 'payoffRatio', 'initialCapital']
+        .map(key => [key, result[key]])),
+    }} : {})};
 }
 
 function kstDate(at) {
   return Number.isFinite(at) ? new Date(at + 9 * 3600000).toISOString().slice(0, 10) : null;
 }
 
-function windowStudy(sessions, state, arms) {
+function windowStudy(sessions, state, arms, ledgerArm) {
   const days = new Map(sessions.map(({date, bars}) => [date, [openTime(date, 8 * 60), openTime(date, bars.at(-1).minute + 1)]]));
   const regimeAudits = sessions.map(({date, bars, sessionStartMinute}) => {
     const open = openTime(date, sessionStartMinute);
@@ -133,7 +139,8 @@ function windowStudy(sessions, state, arms) {
   const coverage = {days, daysWithIndex: regimeAudits.filter(day => day.regimes.length).length};
   const local = {...state, coverage};
   const rows = arms.map(arm => ({
-    id: arm.id, label: arm.label, scenarios: SCENARIOS.map(scenario => scenarioRun(sessions, scenario, arm, local)),
+    id: arm.id, label: arm.label, scenarios: SCENARIOS.map(scenario => scenarioRun(sessions, scenario, arm, local, null,
+      arm.id === ledgerArm && scenario === SCENARIOS[0])),
   }));
   const reference = rows.find(row => row.id === 'V3-E00').scenarios[0];
   for (const row of rows) {
@@ -164,7 +171,7 @@ function windowStudy(sessions, state, arms) {
     daysWithIntradayIndex: regimeAudits.filter(row => row.intraday).length, regimes, regimePerformance, latest, rows, attribution};
 }
 
-export function runV3Study(source, {market = [], decisions = [], experience = [], disable = []} = {}) {
+export function runV3Study(source, {market = [], decisions = [], experience = [], disable = [], ledgerArm} = {}) {
   const {ticker} = source;
   const {search, validation, barCount} = prepareReplay(source);
   const sample = marketTimeline(market);
@@ -172,7 +179,7 @@ export function runV3Study(source, {market = [], decisions = [], experience = []
   const {accepted, audit} = decisionTimeline(decisions, ticker, sample, memories);
   const state = {ticker, sample, accepted, audit, atr: priorVolatility([...search, ...validation])};
   const arms = ARMS.filter(arm => !['market', 'buy', 'sell', 'memory'].some(role => arm[role] && disable.includes(role)));
-  const windows = {search: windowStudy(search, state, arms), validation: windowStudy(validation, state, arms)};
+  const windows = {search: windowStudy(search, state, arms), validation: windowStudy(validation, state, arms, ledgerArm)};
   const candidates = [3, 4, 5].flatMap(entryDip => [0.5, 0.75, 1.25].map(addStepPct => ({
     ...FIXED, id: `fixed-${entryDip}-${addStepPct}`, entryDip, addStepPct,
   })));

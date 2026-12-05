@@ -156,7 +156,7 @@
       </div>
       <section class="panel" aria-labelledby="v3-replay-title">
         <h2 id="v3-replay-title">새 실험</h2>
-        <p><a href="#results/v3">공급자 정책 시뮬레이션 히스토리</a></p>
+        <p><a href="#results">시뮬레이션 실행 히스토리</a></p>
         <form id="v3-form">
           <div class="v3-controls">
             <label class="field">공급자 정책 <select id="v3-policy"><option value="">전체 비교</option></select></label>
@@ -189,7 +189,6 @@
       <div class="results-layout">
         <aside class="panel history" aria-labelledby="history-title">
           <h2 id="history-title">실행 히스토리</h2>
-          <p><a href="#results/v3">V3 공급자 정책 히스토리</a></p>
           <section class="history-favorites" aria-labelledby="favorites-title">
             <h3 id="favorites-title">즐겨찾기</h3>
             <p id="favorite-status" role="status"></p>
@@ -203,37 +202,6 @@
           <button id="retry-history" type="button" hidden>다시 불러오기</button>
         </aside>
         <div class="result-column">
-          <section id="v3-history" class="panel" hidden aria-labelledby="v3-history-title">
-            <h2 id="v3-history-title">V3 공급자 정책 히스토리</h2>
-            <p id="v3-history-status" role="status">기존 비교 이력을 불러오는 중입니다.</p>
-            <div id="v3-history-list"></div>
-          </section>
-          <section class="panel" aria-labelledby="import-title">
-            <h2 id="import-title">외부 시뮬레이션 결과 가져오기</h2>
-            <form id="import-form">
-              <div class="fields">
-                <label>결과 파일 <input id="import-file" type="file" accept=".csv,.json,text/csv,application/json" required></label>
-                <label>CSV 종목 <select id="import-ticker"></select></label>
-              </div>
-              <button type="submit">실행 히스토리에 저장</button>
-              <p id="import-status" role="status"></p>
-            </form>
-          </section>
-          <section class="panel research-results" aria-labelledby="study-title">
-            <h2 id="study-title">OCI홀딩스 스윙 정책 · 3회 실험</h2>
-            <p id="study-status" role="status">연구 결과 JSON을 선택하면 회차별 수익과 후반 검증 결과를 확인할 수 있습니다.</p>
-            <label>연구 결과 열기 <input type="file" id="study-file" accept=".json,application/json"></label>
-            <div id="study-content" hidden>
-              <div class="table-wrap research-table">
-                <table aria-label="회차별 선정 정책과 같은 기간 비교 결과">
-                  <thead><tr><th scope="col">구간</th><th scope="col">정책</th><th scope="col">청산 비용 반영 수익률</th><th scope="col">최대 낙폭</th><th scope="col">완료 거래</th></tr></thead>
-                  <tbody id="study-rows"></tbody>
-                </table>
-              </div>
-              <p id="study-verdict"></p>
-              <button type="button" id="load-study-policy">선정 후보를 정책 편집기로 복사</button>
-            </div>
-          </section>
           <section id="result-empty" class="panel empty"><h2>시뮬레이션 결과</h2>
             <p>히스토리에서 실행을 선택하거나 새 시뮬레이션을 실행하세요.</p>
             <a class="button" href="#editor">Policy 설정 열기</a>
@@ -248,6 +216,18 @@
               </div>
               <dl class="metrics" id="metrics"></dl>
               <details><summary>실행 당시 정책 설정</summary><dl class="params" id="parameters"></dl></details>
+            </section>
+            <section id="provider-detail" class="panel" hidden>
+              <h2>적용 정책 및 Luna 판단</h2>
+              <dl class="params" id="provider-parameters"></dl>
+              <p id="provider-evidence-status"></p>
+              <div id="provider-decisions" class="table-wrap" hidden>
+                <table aria-label="Luna 판단과 주문 반영">
+                  <thead><tr><th scope="col">완료 시각</th><th scope="col">판단 구분</th>
+                    <th scope="col">판단</th><th scope="col">주문 반영</th><th scope="col">근거</th><th scope="col">판단 ID</th></tr></thead>
+                  <tbody id="provider-decision-rows"></tbody>
+                </table>
+              </div>
             </section>
             <section class="panel">
               <div class="section-heading">
@@ -284,6 +264,32 @@
               </details>
             </section>
           </div>
+          <section class="panel" aria-labelledby="import-title">
+            <h2 id="import-title">외부 시뮬레이션 결과 가져오기</h2>
+            <form id="import-form">
+              <div class="fields">
+                <label>결과 파일 <input id="import-file" type="file" accept=".csv,.json,text/csv,application/json" required></label>
+                <label>CSV 종목 <select id="import-ticker"></select></label>
+              </div>
+              <button type="submit">실행 히스토리에 저장</button>
+              <p id="import-status" role="status"></p>
+            </form>
+          </section>
+          <section class="panel research-results" aria-labelledby="study-title">
+            <h2 id="study-title">OCI홀딩스 스윙 정책 · 3회 실험</h2>
+            <p id="study-status" role="status">연구 결과 JSON을 선택하면 회차별 수익과 후반 검증 결과를 확인할 수 있습니다.</p>
+            <label>연구 결과 열기 <input type="file" id="study-file" accept=".json,application/json"></label>
+            <div id="study-content" hidden>
+              <div class="table-wrap research-table">
+                <table aria-label="회차별 선정 정책과 같은 기간 비교 결과">
+                  <thead><tr><th scope="col">구간</th><th scope="col">정책</th><th scope="col">청산 비용 반영 수익률</th><th scope="col">최대 낙폭</th><th scope="col">완료 거래</th></tr></thead>
+                  <tbody id="study-rows"></tbody>
+                </table>
+              </div>
+              <p id="study-verdict"></p>
+              <button type="button" id="load-study-policy">선정 후보를 정책 편집기로 복사</button>
+            </div>
+          </section>
         </div>
       </div>
     </div>
@@ -292,7 +298,7 @@
         <h2 id="v3-policies-title">V3 공급자 정책</h2>
         <p>정책을 선택하고 분봉과 공급자별 Luna 원장으로 과거 시뮬레이션을 실행할 수 있습니다.</p>
         <ul id="v3-policy-list"></ul>
-        <a href="#results/v3">공급자 정책 시뮬레이션 히스토리</a>
+        <a href="#results">시뮬레이션 실행 히스토리</a>
       </section>
       <section class="panel" aria-labelledby="data-title">
         <h2 id="data-title">분봉 데이터</h2>

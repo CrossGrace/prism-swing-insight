@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {marketTimeline, openTime, priorVolatility} from '../dashboard/swing/policy-lab/runtime/v3-market.mjs';
 import {activeDecision, decisionTimeline, experienceTimeline} from '../dashboard/swing/policy-lab/runtime/v3-decisions.mjs';
+import {providerStudy} from '../dashboard/swing/policy-lab/v3-provider-study.mjs';
+import {providerRuns} from '../dashboard/swing/policy-lab/v3-runs.mjs';
+import {importSimulationRuns} from '../tools/import_simulation_runs.mjs';
 import {runV3Study} from '../dashboard/swing/policy-lab/runtime/v3-study.mjs';
 import {lockV3, recordV3, reportV3Forward} from '../tools/swing-forward/v3.mjs';
 
@@ -72,6 +75,30 @@ test('V3 decision studies separate market, buy, sell, memory, rules and failover
   assert.equal(get(r, 'V3-E05', 5).status, 'FAILOVER');
   assert.ok(r.windows.validation.attribution.some(({id}) => id === 'market-1'));
   assert.equal(get(runV3Study(source, {disable: ['market']}), 'V3-E01'), undefined);
+});
+
+test('provider replays survive the shared history import with orders and time-valid Luna evidence', () => {
+  const market = opening.map(row => ({...row, provider: 'NAVER'}));
+  const decisions = [observation('market', 'WIDEN', date), observation('buy', 'REDUCE', date),
+    observation('sell', 'TIGHTEN', date)].map(row => ({...row, sourceArm: 'S02'}));
+  const report = runV3Study(source, {ledgerArm: 'M11'});
+  const providers = providerStudy(source, {market, providerDecisions: decisions}, report);
+  const runs = providerRuns(ticker, report.windows.validation.period, providers.rows);
+  const content = JSON.stringify({schema: 'prism-provider-runs-v1', runs});
+  const saved = importSimulationRuns({file: 'v3.json', content}, 'test-owner');
+  const baseline = saved[0], naver = saved[2], perplexity = saved[3];
+  assert.equal(saved.length, 7);
+  assert.equal(baseline.result.provider.hasLedger, true);
+  assert.equal(naver.result.provider.status, 'REPLAYED');
+  assert.equal(naver.result.provider.decisions.length, 3);
+  assert.equal(naver.result.provider.decisions[0].evidence[0].id, 'k1');
+  assert.equal(naver.result.provider.decisions[0].applied, true);
+  assert.ok(naver.result.orders.some(row => row.priceDecisionId === 'market-1'));
+  assert.equal(naver.summary.net, providers.rows[2].net);
+  assert.equal(perplexity.summary.count, null);
+  assert.equal(perplexity.result.provider.hasLedger, false);
+  assert.deepEqual(perplexity.result.events, []);
+  assert.deepEqual(importSimulationRuns({file: 'v3.json', content}, 'test-owner'), saved);
 });
 
 test('V3 rejects future IDs, news-only pressure, delayed responses and future memories', () => {
