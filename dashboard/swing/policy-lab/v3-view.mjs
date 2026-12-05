@@ -1,3 +1,4 @@
+import {SOURCE_ARMS} from './v3-provider-study.mjs';
 import {MARKET_SERIES} from './runtime/v3-market.mjs';
 import {SCENARIOS} from './runtime/v3-terms.mjs';
 
@@ -73,6 +74,29 @@ function draw(window, scenario) {
 
 const windowDeviceRatio = () => Math.min(devicePixelRatio || 1, 2);
 
+function renderProviders() {
+  const rows = element('provider-rows');
+  const api = element('provider-api');
+  rows.replaceChildren();
+  api.replaceChildren();
+  const baseline = report.windows.validation.rows.find(row => row.id === 'M11')?.scenarios[0];
+  const comparison = report.providers?.rows ?? SOURCE_ARMS.map(([id, label]) =>
+    id === 'S00' && baseline ? {id, label, status: 'REPLAYED', net: baseline.liquidatedNet} : {id, label});
+  const state = {REPLAYED: '재생 완료', INSUFFICIENT_INPUT: '자료 부족', HISTORICAL_CONTEXT_ONLY: '과거 시황만 확보',
+    RETROSPECTIVE_ONLY: '사후 모델 재생'};
+  for (const row of comparison) {
+    addRow(rows, [row.id + ' · ' + row.label, state[row.status] ?? '미수신',
+      number(row.coverage), number(row.observations), percent(row.net)]);
+  }
+  for (const sample of report.providers?.api ?? []) {
+    addRow(api, [sample.id, sample.calls, sample.failures + ' / ' + sample.missing, number(sample.p95Ms),
+      Number.isFinite(sample.costUsd) ? sample.costUsd.toFixed(4) + ' USD' : '미확인']);
+  }
+  element('provider-note').textContent = report.providers?.api?.length
+    ? '후반 구간 공급자별 비교입니다. 사후 모델 재생의 수익률에는 API 비용이 포함되지 않습니다.'
+    : '실제 시황 API 호출 및 비용 원장 미수신';
+}
+
 function render() {
   if (!report) return;
   const window = report.windows[element('window').value];
@@ -127,6 +151,7 @@ function render() {
     ? '판단 기록 ' + report.audit.length + '건 · 기여도 계산 ' + window.attribution.length + '건'
     : '이 기간의 Luna 판단 원장이 없습니다.';
   element('export').disabled = false;
+  renderProviders();
   draw(window, index);
 }
 

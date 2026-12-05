@@ -36,3 +36,20 @@ node tools/swing_v3_forward.mjs report /private/v3-forward > /private/forward-re
 잠금 시 `ticker`, `calendar`, `calendarSource`, `warmup`을 입력합니다. `warmup`은 직전 14개 확정 세션의 분봉 배열입니다. 세션 입력에는 `date`, `source`, `bars`와 당시 `market`, `decisions`, `experience`를 포함합니다. 초기 20세션과 추가 60세션은 진행 상태를 따로 표시합니다. 시작 전 확정한 엔진·캘린더를 사용하며 당일 증거만 기록합니다. `OPERATOR_REVIEW`는 당초 기준을 검토할 단계입니다.
 
 2026-12-07 시작의 기존 V2 계획은 엔진이 이미 고정되었습니다. V2 원본 계획을 재생할 때는 검증된 커밋 `979ea6ff8cf31d80ee274ee1c64a1651f69db101`의 별도 worktree와 Node v24.22.3을 사용합니다. V3 원장은 별도로 보관합니다.
+
+## 시황 수집과 공급자별 비교
+
+```sh
+node tools/collect_swing_v3_market.mjs 010060 --kis --naver --profile FAST --cache /private/provider-cache > /private/market-live.json
+node tools/collect_swing_v3_market.mjs 010060 --profile TIME_MACHINE --as-of 2026-10-06T09:00:00+09:00 --cache /private/provider-cache > /private/market-archive.json
+node tools/compare_swing_v3_providers.mjs /private/oci-dataset.json /private/market-live.json
+node tools/review_swing_v3_promotion.mjs /private/forward-report.json /private/extension-report.json
+```
+
+`PERPLEXITY_API_KEY`는 수집 실행 환경에서 지정합니다. Fast와 Standard는 Perplexity Agent API의 `fast`와 `low` 프로필이고, Finance는 공식 금융 검색 도구를 추가합니다. Time Machine은 별도의 Search API에서 `snapshot_as_of`를 전달합니다. 공급자 날짜만 있는 기록은 날짜가 끝난 뒤의 컷오프에서 사용합니다. 수신 실제 시각은 별도로 보존합니다. 참고 문서 [Agent API 이전](https://docs.perplexity.ai/docs/agent-api/migrate-from-sonar/how-to) · [Time Machine](https://docs.perplexity.ai/docs/search/time-machine).
+
+`--base`로 이전 증거를 이어 붙이고 `--import-kis`, `--import-naver`, `--import-gemini`로 별도 공급자 수집물을 조합합니다. KIS 장중 수집은 기존 KIS 인증 환경과 전일 지수·확정 분봉을 사용합니다. KIS와 네이버 수집물은 `receivedAt`과 정규화한 `rows`를 받습니다. Gemini는 `receivedAt`, `ticker`, 출처별 `url`, `title`, 선택적 `date`와 `snippet`을 담은 `sources` 배열을 받습니다.
+
+`--luna-log /private/luna.sqlite --source-arm S04 --role market --trigger SESSION_OPEN --event-id <event>`를 붙이면 수집이 끝난 직후 현재 스냅샷을 구성해 Luna에 전달합니다. 역사 연구는 `--source-arm S06 --archive-luna`와 `--as-of`를 사용합니다. S06은 실제 모델 응답 시각과 가정한 거래 지연을 따로 기록하고, 사전에 고정된 전진 원장에 편입하지 않습니다.
+
+배포 미리보기에서 **V3 연구 → 시황 공급자 비교**를 열어 확인합니다. JSON에 공급자별 원장이 없으면 미수신으로 표시합니다.

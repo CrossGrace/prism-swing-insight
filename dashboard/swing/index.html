@@ -57,6 +57,18 @@
       <canvas id="v3-equity" aria-label="M11과 고정·변동성 지정가의 일별 잔고 그래프" role="img"></canvas>
       <div id="v3-legend" class="v3-legend"></div>
     </section>
+    <section class="panel" aria-labelledby="v3-provider-heading">
+      <h2 id="v3-provider-heading">시황 공급자 비교</h2>
+      <p id="v3-provider-note" role="status">공급자별 호출 원장이 있으면 비교할 수 있습니다.</p>
+      <div class="table-wrap"><table aria-label="공급자별 실험">
+        <thead><tr><th scope="col">실험</th><th scope="col">검증 상태</th><th scope="col">시황 수신일</th><th scope="col">Luna 관측</th><th scope="col">수익률</th></tr></thead>
+        <tbody id="v3-provider-rows"></tbody>
+      </table></div>
+      <div class="table-wrap"><table aria-label="공급자별 API 비용과 지연">
+        <thead><tr><th scope="col">공급자·프로필</th><th scope="col">요청</th><th scope="col">실패 / 미설정</th><th scope="col">P95 지연</th><th scope="col">확인 USD</th></tr></thead>
+        <tbody id="v3-provider-api"></tbody>
+      </table></div>
+    </section>
     <div class="v3-columns">
       <section class="panel" aria-labelledby="v3-market-title">
         <h2 id="v3-market-title">시장 데이터</h2>

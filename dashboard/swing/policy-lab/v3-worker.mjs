@@ -1,8 +1,11 @@
+import {providerStudy} from './v3-provider-study.mjs';
 import {runV3Study} from './runtime/v3-study.mjs';
 
 self.onmessage = ({data}) => {
   try {
-    self.postMessage({report: runV3Study(data.source, data.evidence)});
+    const report = runV3Study(data.source, data.evidence);
+    report.providers = providerStudy(data.source, data.evidence, report);
+    self.postMessage({report});
   } catch (error) {
     self.postMessage({error: error.message});
   }
