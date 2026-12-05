@@ -947,12 +947,16 @@ bindResearchFile('#agent-trace-file', '#agent-trace-status', readAgentTrace, tra
 
 function route() {
   const [part, id] = location.hash.slice(1).split('/');
-  const tab = ['applied', 'editor', 'results', 'research', 'intelligence'].includes(part) ? part : 'dashboard';
+  const tab = ['applied', 'editor', 'results', 'research'].includes(part) ? part
+    : part === 'intelligence' ? 'research' : 'dashboard';
+  const version = part === 'intelligence' || id === 'v3' ? 'v3' : 'v2';
   const main = ['editor', 'results'].includes(tab) ? 'simulation' : tab;
-  for (const page of ['dashboard', 'applied', 'simulation', 'research', 'intelligence']) find('#' + page).hidden = page !== main;
+  for (const page of ['dashboard', 'applied', 'simulation', 'research']) find('#' + page).hidden = page !== main;
   for (const page of ['editor', 'results']) find('#' + page).hidden = page !== tab;
+  for (const panel of ['v2', 'v3']) find('#research-' + panel).hidden = tab !== 'research' || panel !== version;
+  const currentHash = tab === 'research' ? '#research/' + version : '#' + tab;
   for (const link of document.querySelectorAll('.nav a')) {
-    if (link.dataset.main === main || (!link.dataset.main && link.hash === '#' + tab)) {
+    if (link.dataset.main === main || (!link.dataset.main && link.hash === currentHash)) {
       link.setAttribute('aria-current', 'page');
     } else link.removeAttribute('aria-current');
   }

@@ -1,0 +1,88 @@
+{
+  "rows": [
+    {
+      "id": "S00",
+      "label": "KIS 가격 · 규칙",
+      "status": "REPLAYED",
+      "net": 9.57510471103522,
+      "coverage": null
+    },
+    {
+      "id": "S01",
+      "label": "KIS 가격·시황 · Luna",
+      "status": "INSUFFICIENT_INPUT",
+      "net": null,
+      "coverage": 0,
+      "observations": 0
+    },
+    {
+      "id": "S02",
+      "label": "네이버 시황 · Luna",
+      "status": "INSUFFICIENT_INPUT",
+      "net": null,
+      "coverage": 18,
+      "observations": 0
+    },
+    {
+      "id": "S03",
+      "label": "Perplexity 시황 · Luna",
+      "status": "INSUFFICIENT_INPUT",
+      "net": null,
+      "coverage": 0,
+      "observations": 0
+    },
+    {
+      "id": "S04",
+      "label": "네이버·Perplexity 시황 · Luna",
+      "status": "INSUFFICIENT_INPUT",
+      "net": null,
+      "coverage": 18,
+      "observations": 0
+    },
+    {
+      "id": "S05",
+      "label": "Gemini 시황 · Luna",
+      "status": "INSUFFICIENT_INPUT",
+      "net": null,
+      "coverage": 0,
+      "observations": 0
+    },
+    {
+      "id": "S06",
+      "label": "Time Machine 시황 · Luna",
+      "status": "INSUFFICIENT_INPUT",
+      "net": null,
+      "coverage": 0,
+      "observations": 0
+    }
+  ],
+  "api": [
+    {
+      "id": "KIS/MINUTE",
+      "calls": 0,
+      "failures": 0,
+      "costKnown": 0,
+      "missing": 1,
+      "p95Ms": null,
+      "costUsd": null
+    },
+    {
+      "id": "NAVER/DAILY",
+      "calls": 1,
+      "failures": 0,
+      "costKnown": 1,
+      "missing": 0,
+      "p95Ms": 10037,
+      "costUsd": 0
+    },
+    {
+      "id": "PERPLEXITY/FAST",
+      "calls": 0,
+      "failures": 0,
+      "costKnown": 0,
+      "missing": 1,
+      "p95Ms": null,
+      "costUsd": null
+    }
+  ]
+}

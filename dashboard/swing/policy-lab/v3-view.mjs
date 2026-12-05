@@ -17,7 +17,23 @@ const regimes = {STRONG_BULL: '강한 상승장', BULL_PULLBACK: '상승장 조�
 const lineColors = {'M11': '#007672', FIXED: '#bb6331', 'V3-E00': '#3a5dad', 'V3-E07': '#956daa'};
 
 let report;
-let loadStarted = false;
+let reference;
+let referenceRequest;
+const historyKey = 'prism-v3-provider-history-v1';
+const historyTime = new Intl.DateTimeFormat('ko-KR', {
+  dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul',
+});
+const policies = SOURCE_ARMS.filter(([id]) => id !== 'S00');
+const policySelect = element('policy');
+for (const [id, label] of policies) {
+  policySelect.add(new Option(id + ' · ' + label, id));
+  const item = document.createElement('li');
+  const link = document.createElement('a');
+  link.href = '#research/v3/' + id;
+  link.textContent = id + ' · ' + label;
+  item.append(link);
+  element('policy-list').append(item);
+}
 for (const [index, scenario] of SCENARIOS.entries()) element('case').add(new Option(scenario.id, index));
 
 function addRow(table, values) {
@@ -82,14 +98,7 @@ function renderProviders() {
   const baseline = report.windows.validation.rows.find(row => row.id === 'M11')?.scenarios[0];
   const comparison = report.providers?.rows ?? SOURCE_ARMS.map(([id, label]) =>
     id === 'S00' && baseline ? {id, label, status: 'REPLAYED', net: baseline.liquidatedNet} : {id, label});
-  const state = {REPLAYED: '재생 완료', INSUFFICIENT_INPUT: '자료 부족', HISTORICAL_CONTEXT_ONLY: '과거 시황만 확보',
-    RETROSPECTIVE_ONLY: '사후 모델 재생'};
-  for (const row of comparison) {
-    addRow(rows, [row.id + ' · ' + row.label, state[row.status] ?? '미수신',
-      number(row.coverage), number(row.observations),
-      row.net == null && Number.isFinite(row.beforeApiNet)
-        ? percent(row.beforeApiNet) + ' (API 비용 미확인)' : percent(row.net)]);
-  }
+  renderProviderRows(rows, comparison);
   for (const sample of report.providers?.api ?? []) {
     addRow(api, [sample.id, sample.calls, sample.failures + ' / ' + sample.missing, number(sample.p95Ms),
       Number.isFinite(sample.costUsd) ? sample.costUsd.toFixed(4) + ' USD' : '미확인']);
@@ -157,25 +166,112 @@ function render() {
   draw(window, index);
 }
 
-async function show() {
-  if (location.hash.split('/')[0] !== '#intelligence') return;
-  if (!loadStarted) {
-    loadStarted = true;
-    try {
-      const response = await fetch(new URL('./v3-reference.json', import.meta.url));
-      if (!response.ok) throw new Error();
-      const reference = await response.json();
-      if (!report) report = reference;
-    } catch {
-      if (!report) element('sample').textContent = '분봉 JSON을 불러와 정책 비교를 실행할 수 있습니다.';
-    }
+function renderProviderRows(body, rows) {
+  const states = {REPLAYED: '재생 완료', INSUFFICIENT_INPUT: '자료 부족', HISTORICAL_CONTEXT_ONLY: '과거 시황만 확보',
+    RETROSPECTIVE_ONLY: '사후 모델 재생'};
+  for (const row of rows) {
+    addRow(body, [row.id + ' · ' + row.label, states[row.status] ?? '미수신',
+      number(row.coverage), number(row.observations),
+      row.net == null && Number.isFinite(row.beforeApiNet)
+        ? percent(row.beforeApiNet) + ' (API 비용 미확인)' : percent(row.net)]);
   }
-  render();
+}
+
+function readHistory() {
+  try {
+    const entries = JSON.parse(localStorage.getItem(historyKey));
+    return Array.isArray(entries) ? entries.filter(entry => Array.isArray(entry?.rows)
+      && Array.isArray(entry.period) && Number.isFinite(entry.savedAt)) : [];
+  } catch {
+    return [];
+  }
+}
+
+function historyEntry({ticker, windows, providers}, savedAt) {
+  return {ticker, period: windows.validation.period, sessions: windows.validation.sessions, rows: providers.rows, savedAt};
+}
+
+function saveHistory(current) {
+  const entries = [historyEntry(current, Date.now()), ...readHistory()].slice(0, 20);
+  localStorage.setItem(historyKey, JSON.stringify(entries));
+}
+
+function renderHistory() {
+  const list = element('history-list');
+  list.replaceChildren();
+  const saved = readHistory();
+  const entries = reference ? [...saved, historyEntry(reference)] : saved;
+  element('history-status').textContent = reference
+    ? '기존 OCI 비교와 이 브라우저에서 실행한 최근 20건을 확인할 수 있습니다.'
+    : '기존 OCI 비교 이력을 불러올 수 없습니다.';
+  for (const [index, entry] of entries.entries()) {
+    const details = document.createElement('details');
+    details.open = index === 0;
+    const summary = document.createElement('summary');
+    const name = entry.savedAt ? historyTime.format(entry.savedAt) : '2026-12-05 · 기존 비교';
+    summary.textContent = [name, entry.ticker, entry.period.join(' ~ '), entry.sessions + '거래일',
+      SCENARIOS[0].id].join(' · ');
+    const wrap = document.createElement('div');
+    wrap.className = 'table-wrap';
+    const table = document.createElement('table');
+    table.setAttribute('aria-label', '공급자 정책 실행 기록');
+    const header = table.createTHead().insertRow();
+    for (const label of ['정책', '검증 상태', '시황 수신일', 'Luna 관측', '수익률']) {
+      const cell = document.createElement('th');
+      cell.scope = 'col';
+      cell.textContent = label;
+      header.append(cell);
+    }
+    renderProviderRows(table.createTBody(), entry.rows);
+    wrap.append(table);
+    details.append(summary, wrap);
+    list.append(details);
+  }
+}
+
+function loadReference() {
+  referenceRequest ??= Promise.all(['v3-reference.json', 'v3-provider-reference.json'].map(async file => {
+    const response = await fetch(new URL(file, import.meta.url));
+    if (!response.ok) throw new Error();
+    return response.json();
+  })).then(([study, providers]) => {
+    reference = {...study, providers};
+    report ??= reference;
+  }).catch(() => {
+    referenceRequest = undefined;
+  });
+  return referenceRequest;
+}
+
+function currentRoute() {
+  const [page, version, policyId] = location.hash.slice(1).split('/');
+  return {v3: page === 'intelligence' || (page === 'research' && version === 'v3'),
+    history: page === 'results' && version === 'v3', policyId};
+}
+
+async function show() {
+  const {v3, history, policyId} = currentRoute();
+  element('history').hidden = !history;
+  if (!v3 && !history) return;
+  if (v3 && policies.some(([id]) => id === policyId)) {
+    policySelect.value = policyId;
+    element('form').scrollIntoView();
+  }
+  await loadReference();
+  const current = currentRoute();
+  if (current.history) {
+    renderHistory();
+    if (history) element('history').scrollIntoView();
+  }
+  if (current.v3) {
+    if (report) render();
+    else element('sample').textContent = '분봉 JSON을 불러와 정책 비교를 실행할 수 있습니다.';
+  }
 }
 
 window.addEventListener('hashchange', show);
 window.addEventListener('resize', () => {
-  if (report && !element('equity').closest('[hidden]')) render();
+  if (report && currentRoute().v3) render();
 });
 element('window').addEventListener('change', render);
 element('case').addEventListener('change', render);
@@ -197,6 +293,7 @@ async function readInput(file, max) {
 element('form').addEventListener('submit', async event => {
   event.preventDefault();
   let worker;
+  const policyId = policySelect.value;
   element('run').disabled = true;
   element('run-status').textContent = '시점과 비용 조건을 적용해 비교 중입니다.';
   try {
@@ -208,10 +305,15 @@ element('form').addEventListener('submit', async event => {
     report = await new Promise((resolve, reject) => {
       worker.onmessage = ({data}) => data.error ? reject(new Error(data.error)) : resolve(data.report);
       worker.onerror = () => reject(new Error('비교 실행을 시작할 수 없습니다.'));
-      worker.postMessage({source, evidence});
+      worker.postMessage({source, evidence, policyId});
     });
     render();
-    element('run-status').textContent = '비교가 완료되었습니다.';
+    try {
+      saveHistory(report);
+      element('run-status').textContent = '비교 결과를 시뮬레이션 히스토리에 저장했습니다.';
+    } catch {
+      element('run-status').textContent = '비교를 완료했습니다. 브라우저 저장공간에 기록할 수 없어 결과를 JSON으로 내보낼 수 있습니다.';
+    }
   } catch (error) {
     element('run-status').textContent = error.message;
   } finally {
