@@ -170,8 +170,10 @@ function renderHistory() {
   const timeline = element('timeline');
   rows.replaceChildren();
   timeline.replaceChildren();
+  const smoke = source?.authenticatedSmoke;
+  const verified = smoke ? ' · 실제 Luna 응답 ' + smoke.observations + '건 · Time Machine ' + smoke.newsSessions + '일' : '';
   element('history-status').textContent = source
-    ? source.period.join(' ~ ') + ' · ' + source.cadence + '분 간격 · 과거 뉴스 확인 ' + source.newsSessions + '일'
+    ? source.period.join(' ~ ') + ' · ' + source.cadence + '분 간격 · 과거 뉴스 확인 ' + source.newsSessions + '일' + verified
     : '과거 시점 비교 자료를 제공하지 않은 실행입니다.';
   for (const row of source?.rows ?? []) {
     const tr = rows.insertRow();

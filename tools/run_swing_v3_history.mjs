@@ -102,6 +102,8 @@ try {
   const stored = values.store ? await storeHistoricalRows(evidence.market.filter(row =>
     row.historicalOnly === true || row.series.endsWith('_DAILY')),
   {url: process.env.SUPABASE_URL, key: process.env.SUPABASE_SECRET_KEY}) : null;
+  const coverage = Object.fromEntries([...new Set(evidence.market.map(row => row.series))]
+    .map(series => [series, evidence.market.filter(row => row.series === series).length]));
   const runs = CADENCES.map(interval => historicalStudy(source, evidence, interval));
   const ranked = runs.map(run => ({cadence: run.cadence,
     outcome: run.rows.find(row => row.id === 'B05')}))
@@ -109,7 +111,7 @@ try {
     .sort((a, b) => b.outcome.afterLunaCostNet - a.outcome.afterLunaCostNet || b.cadence - a.cadence);
   console.log(JSON.stringify({schema: 'prism-swing-v3-history', version: 1, ticker: source.ticker,
     recordedAt: new Date().toISOString(),
-    datasetSha256: createHash('sha256').update(data).digest('hex'), newsStatus, lunaStatus, lunaOperations, lunaFailures, providerOperations, stored,
+    datasetSha256: createHash('sha256').update(data).digest('hex'), newsStatus, lunaStatus, coverage, lunaOperations, lunaFailures, providerOperations, stored,
     bestObservedCadence: ranked.length === CADENCES.length ? ranked[0].cadence : null, comparison: runs.find(run => run.cadence === cadence),
     cadences: runs.map(({cadence: interval, rows}) => ({cadence: interval, rows: rows.map(({ledger, ...row}) => row)}))}));
 } finally {
