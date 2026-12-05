@@ -86,7 +86,9 @@ function renderProviders() {
     RETROSPECTIVE_ONLY: '사후 모델 재생'};
   for (const row of comparison) {
     addRow(rows, [row.id + ' · ' + row.label, state[row.status] ?? '미수신',
-      number(row.coverage), number(row.observations), percent(row.net)]);
+      number(row.coverage), number(row.observations),
+      row.net == null && Number.isFinite(row.beforeApiNet)
+        ? percent(row.beforeApiNet) + ' (API 비용 미확인)' : percent(row.net)]);
   }
   for (const sample of report.providers?.api ?? []) {
     addRow(api, [sample.id, sample.calls, sample.failures + ' / ' + sample.missing, number(sample.p95Ms),

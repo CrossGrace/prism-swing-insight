@@ -78,7 +78,7 @@ export function providerStudy(source, evidence, reference) {
     const replayed = scenario.status === 'REPLAYED';
     return {id, label, status: replayed && id === 'S06' ? 'RETROSPECTIVE_ONLY' : scenario.status,
       net: replayed ? (id === 'S06' ? scenario.liquidatedNet : scenario.afterApiNet) : null,
-      coverage, observations: scenario.observed};
+      beforeApiNet: replayed ? scenario.liquidatedNet : null, coverage, observations: scenario.observed};
   });
   return {rows, api: providerMetrics(marketProviderReceipts)};
 }

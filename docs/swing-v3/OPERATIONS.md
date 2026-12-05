@@ -53,3 +53,9 @@ node tools/review_swing_v3_promotion.mjs /private/forward-report.json /private/e
 `--luna-log /private/luna.sqlite --source-arm S04 --role market --trigger SESSION_OPEN --event-id <event>`를 붙이면 수집이 끝난 직후 현재 스냅샷을 구성해 Luna에 전달합니다. 역사 연구는 `--source-arm S06 --archive-luna`와 `--as-of`를 사용합니다. S06은 실제 모델 응답 시각과 가정한 거래 지연을 따로 기록하고, 사전에 고정된 전진 원장에 편입하지 않습니다.
 
 배포 미리보기에서 **V3 연구 → 시황 공급자 비교**를 열어 확인합니다. JSON에 공급자별 원장이 없으면 미수신으로 표시합니다.
+
+## 공급자 인증 점검
+
+수집을 실행할 GitHub 저장소의 Actions Secrets에 `PERPLEXITY_API_KEY`와 `OPENAI_API_KEY`를 설정합니다. KIS는 기존 `KIS_APP_KEY`와 `KIS_APP_SECRET`를 사용합니다. **KIS read-only minute check**에서 업종·LLM 변경이 들어 있는 브랜치를 선택하고 `check_v3_providers`를 켜면 KIS 토큰·분봉과 Perplexity·Luna 연결을 각각 확인합니다. OpenAI의 점검용 응답은 매매 판단 원장에 저장되지 않습니다.
+
+실제 Luna 수집에는 `--luna-log`가 필요합니다. 성과 비교의 API 비용까지 기록하려면 `--luna-rates`에 백만 토큰 기준 입력·캐시 입력·출력 단가(USD) 및 원/달러 환율을 쉼표로 구분해 전달합니다.

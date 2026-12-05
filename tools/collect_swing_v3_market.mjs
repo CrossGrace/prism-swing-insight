@@ -12,7 +12,7 @@ const {values, positionals} = parseArgs({
   options: {profile: {type: 'string'}, 'as-of': {type: 'string'}, base: {type: 'string'},
     naver: {type: 'boolean'}, kis: {type: 'boolean'}, cache: {type: 'string'}, 'import-kis': {type: 'string'}, 'import-naver': {type: 'string'},
     'import-gemini': {type: 'string'}, 'luna-log': {type: 'string'}, role: {type: 'string'}, trigger: {type: 'string'},
-    'event-id': {type: 'string'}, memory: {type: 'boolean'}, 'source-arm': {type: 'string'}, 'archive-luna': {type: 'boolean'}},
+    'event-id': {type: 'string'}, memory: {type: 'boolean'}, 'source-arm': {type: 'string'}, 'archive-luna': {type: 'boolean'}, 'luna-rates': {type: 'string'}},
 });
 const [ticker] = positionals;
 const profile = values.profile;
@@ -51,6 +51,11 @@ async function cached(provider, identity, ttl, load) {
   return fresh;
 }
 
+const rates = values['luna-rates']?.split(',');
+if (rates && (values['archive-luna'] || rates.length !== 4
+    || !rates.every(rate => rate.trim() !== '' && Number.isFinite(Number(rate)) && Number(rate) > 0))) {
+  throw new Error('Provide four positive Luna rates: input, cached input, output (USD per million), and KRW per USD.');
+}
 const captures = [];
 for (const provider of ['KIS', 'NAVER', 'GEMINI']) {
   const file = values['import-' + provider.toLowerCase()];
@@ -90,7 +95,9 @@ if (profile) operations.push(cached('PERPLEXITY', [ticker, profile, values['as-o
 captures.push(...await Promise.all(operations));
 
 const bundle = evidenceBundle(values.base ? read(values.base) : {}, captures);
-if (values['luna-log']) {
+if (values['luna-log'] && !process.env.OPENAI_API_KEY?.trim()) {
+  bundle.lunaStatus = 'NOT_CONFIGURED';
+} else if (values['luna-log']) {
   const temporary = mkdtempSync(join(tmpdir(), 'prism-luna-'));
   try {
     const evidencePath = join(temporary, 'evidence.json');
@@ -105,8 +112,10 @@ if (values['luna-log']) {
       evaluationTime, values.role, values.trigger, values['event-id'] + '-' + arm, values.memory ? 'memory' : 'rules']);
     writeFileSync(snapshotPath, snapshot, {mode: 0o600});
     const module = values['archive-luna'] ? 'swing_insight.agent_v3_archive' : 'swing_insight.agent_v3';
-    const response = JSON.parse(execFileSync(process.env.PRISM_PYTHON || 'python3',
-      ['-m', module, snapshotPath, '--log', values['luna-log']], {stdio: ['ignore', 'pipe', 'inherit']}));
+    const args = ['-m', module, snapshotPath, '--log', values['luna-log']];
+    if (rates) args.push('--rates', ...rates);
+    const response = JSON.parse(execFileSync(process.env.PRISM_PYTHON || 'python3', args,
+      {stdio: ['ignore', 'pipe', 'pipe'], timeout: 40_000}));
     if (response.id) {
       const providerDecisions = new Map((bundle.providerDecisions ?? []).map(row => [row.id, row]));
       providerDecisions.set(response.id, {...response, sourceArm: arm});
@@ -117,7 +126,9 @@ if (values['luna-log']) {
         bundle.decisions = [...decisions.values()];
       }
     }
-    else bundle.lunaStatus = response.status ?? 'MISSING';
+    bundle.lunaStatus = response.status ?? 'MISSING';
+  } catch {
+    bundle.lunaStatus = 'COLLECTOR_ERROR';
   } finally {
     rmSync(temporary, {recursive: true, force: true});
   }
