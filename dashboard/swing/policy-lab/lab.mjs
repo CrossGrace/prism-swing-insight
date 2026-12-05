@@ -947,9 +947,9 @@ bindResearchFile('#agent-trace-file', '#agent-trace-status', readAgentTrace, tra
 
 function route() {
   const [part, id] = location.hash.slice(1).split('/');
-  const tab = ['applied', 'editor', 'results', 'research'].includes(part) ? part : 'dashboard';
+  const tab = ['applied', 'editor', 'results', 'research', 'intelligence'].includes(part) ? part : 'dashboard';
   const main = ['editor', 'results'].includes(tab) ? 'simulation' : tab;
-  for (const page of ['dashboard', 'applied', 'simulation', 'research']) find('#' + page).hidden = page !== main;
+  for (const page of ['dashboard', 'applied', 'simulation', 'research', 'intelligence']) find('#' + page).hidden = page !== main;
   for (const page of ['editor', 'results']) find('#' + page).hidden = page !== tab;
   for (const link of document.querySelectorAll('.nav a')) {
     if (link.dataset.main === main || (!link.dataset.main && link.hash === '#' + tab)) {

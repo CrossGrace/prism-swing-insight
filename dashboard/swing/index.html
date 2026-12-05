@@ -7,6 +7,7 @@
   <title>PRISM Swing</title>
   <link rel="stylesheet" href="./policy-lab/lab.css">
   <script type="module" src="./policy-lab/lab.mjs"></script>
+  <script type="module" src="./policy-lab/v3-view.mjs"></script>
 </head>
 <body>
 <header class="site-header">
@@ -17,6 +18,7 @@
       <a href="#applied" data-main="applied">적용 정책</a>
       <a href="#results" data-main="simulation">Policy 수정 및 시뮬레이션</a>
       <a href="#research" data-main="research">V2 연구</a>
+      <a href="#intelligence" data-main="intelligence">V3 연구</a>
     </nav>
   </div>
 </header>
@@ -38,6 +40,66 @@
       <p>계좌 연결 후 시뮬레이션 히스토리에서 적용할 정책을 선택할 수 있습니다.</p>
       <a class="button" href="#results">시뮬레이션 히스토리 보기</a>
     </div>
+  </section>
+  <section id="intelligence" hidden>
+    <header class="page-heading"><h1>V3 시장 인텔리전스</h1><span id="v3-verdict" class="badge"></span></header>
+    <section class="panel" aria-labelledby="v3-compare-title">
+      <h2 id="v3-compare-title">정책 비교</h2>
+      <p id="v3-sample" role="status">비교 결과를 불러오는 중입니다.</p>
+      <div class="v3-controls">
+        <label class="field">검증 구간 <select id="v3-window"><option value="validation">후반 재생</option><option value="search">탐색 기간</option></select></label>
+        <label class="field">체결 조건 <select id="v3-case"></select></label>
+      </div>
+      <div class="table-wrap"><table aria-label="V3 정책 성과 비교">
+        <thead><tr><th scope="col">정책</th><th scope="col">비용 후 수익</th><th scope="col">최대 낙폭</th><th scope="col">승 / 완료</th><th scope="col">평균 이익 / 손실</th><th scope="col">Profit Factor</th><th scope="col">Luna 의견</th><th scope="col">API 비용</th></tr></thead>
+        <tbody id="v3-rows"></tbody>
+      </table></div>
+      <canvas id="v3-equity" aria-label="M11과 고정·변동성 지정가의 일별 잔고 그래프" role="img"></canvas>
+      <div id="v3-legend" class="v3-legend"></div>
+    </section>
+    <div class="v3-columns">
+      <section class="panel" aria-labelledby="v3-market-title">
+        <h2 id="v3-market-title">시장 데이터</h2>
+        <p id="v3-market-status"></p>
+        <dl class="v3-snapshot" id="v3-snapshot"></dl>
+      </section>
+      <section class="panel" aria-labelledby="v3-review-title">
+        <h2 id="v3-review-title">승격 심사</h2>
+        <p id="v3-review-status"></p>
+        <div class="table-wrap"><table aria-label="순차 검증 폴드">
+          <thead><tr><th scope="col">검증 기간</th><th scope="col">선정 정책</th><th scope="col">비용 후 수익</th></tr></thead>
+          <tbody id="v3-walk"></tbody>
+        </table></div>
+        <p id="v3-audit-status"></p>
+        <details><summary>판단별 증분 손익과 감사 기록</summary>
+          <div class="table-wrap"><table aria-label="Luna 판단 감사 기록">
+            <thead><tr><th scope="col">판단 ID</th><th scope="col">상태</th><th scope="col">판단</th><th scope="col">증분 손익</th></tr></thead>
+            <tbody id="v3-audit"></tbody>
+          </table></div>
+        </details>
+      </section>
+    </div>
+    <section class="panel" aria-labelledby="v3-replay-title">
+      <h2 id="v3-replay-title">새 실험</h2>
+      <form id="v3-form">
+        <div class="v3-controls">
+          <label class="field">1분봉 JSON <input id="v3-dataset" type="file" accept=".json,application/json" required></label>
+          <label class="field">시장·Luna 증거 JSON <input id="v3-evidence" type="file" accept=".json,application/json"></label>
+        </div>
+        <fieldset class="v3-flags">
+          <legend>Luna 비교 기능</legend>
+          <label><input type="checkbox" value="market" checked> 시장 판단</label>
+          <label><input type="checkbox" value="buy" checked> 매수 판단</label>
+          <label><input type="checkbox" value="sell" checked> 매도 판단</label>
+          <label><input type="checkbox" value="memory" checked> 경험 메모리</label>
+        </fieldset>
+        <div class="v3-controls">
+          <button id="v3-run" type="submit">비교 실행</button>
+          <button id="v3-export" type="button" class="secondary" disabled>결과 JSON 내보내기</button>
+        </div>
+        <p id="v3-run-status" role="status"></p>
+      </form>
+    </section>
   </section>
   <section id="research" hidden>
     <header class="page-heading"><h1>V2 검증 및 Agent 관찰</h1></header>

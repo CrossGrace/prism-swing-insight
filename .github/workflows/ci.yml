@@ -229,7 +229,7 @@ jobs:
           cache-dependency-path: examples/dashboard/package-lock.json
 
       - name: Verify browser minute policy replay
-        run: node --test tests/fast_trade_policy_lab.test.mjs tests/swing_v2_execution_stress.test.mjs tests/swing_forward_paper.test.mjs
+        run: node --test tests/fast_trade_policy_lab.test.mjs tests/swing_v2_execution_stress.test.mjs tests/swing_forward_paper.test.mjs tests/swing_v3.test.mjs
 
       - name: Install dashboard dependencies
         working-directory: examples/dashboard

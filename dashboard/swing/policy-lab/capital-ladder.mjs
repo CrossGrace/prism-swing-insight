@@ -58,7 +58,7 @@ export function prepareLadder(sessions) {
     }),
   }));
 }
-export function runLadder(sessions, p, initialCapital = 10_000_000, executionDelayMinutes = 0, overlay, research = {}) {
+export function runLadder(sessions, p, initialCapital = 10_000_000, executionDelayMinutes = 0, overlay, research = {}, supervisor) {
   const resting = p.entryMode === 'restingLadder';
   const holdDays = resting ? p.maxHoldDays : research.signalHoldDays;
   const fillFactor = 1 - (research.restingPenetrationBps ?? 0) / 10_000;
@@ -161,7 +161,7 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
     record(date, b, 'buy', '분할매수 ' + pos.stage + '차', n, price, gross * fee, 0);
     return true;
   }
-  function sell(date, b, n, ref, reason) {
+  function sell(date, b, n, ref, reason, decisionId) {
     const price = ref * (1 - slip),
       gross = n * price,
       cost = (basis * n) / shares,
@@ -175,6 +175,7 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
     shares -= n;
     cash += after;
     record(date, b, 'sell', reason, n, price, gross * fee, gross * tax, pnl);
+    if (decisionId) events.at(-1).decisionId = decisionId;
     if (!shares) {
       trades.push({
         id: pos.id,
@@ -198,11 +199,14 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
     const openingMinute = sessionStartMinute ?? bars[0].minute;
     const anchor = pos?.ladderAnchor ?? priorCompleteClose;
     let stageOrder;
-    const orderLevel = stage => anchor * (1 - p.entryDip / 100) * (1 - p.addStepPct / 100) ** stage;
     const submit = (minute, time) => {
       const stage = pos?.stage ?? 0;
       if (!(anchor > 0) || stage >= stageLimit || pos?.exitStage) return;
-      stageOrder = {date, time, stage: stage + 1, limit: orderLevel(stage), activeMinute: minute, status: 'EXPIRED'};
+      const adjustment = supervisor?.order(date, minute - executionDelayMinutes);
+      const limit = anchor * (1 - (adjustment?.entryDip ?? p.entryDip) / 100)
+        * (1 - (adjustment?.spacing ?? p.addStepPct) / 100) ** stage;
+      stageOrder = {date, time, stage: stage + 1, limit, activeMinute: minute, status: 'EXPIRED'};
+      if (adjustment?.id) stageOrder.priceDecisionId = adjustment.id;
       orders.push(stageOrder);
     };
     if (resting) submit(openingMinute + executionDelayMinutes, null);
@@ -226,7 +230,7 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
         buy(date, b, dayIndex, b.open * (1 + slip));
       if (resting && stageOrder && b.minute >= stageOrder.activeMinute && b.low <= stageOrder.limit * fillFactor
           && (!activeStop || b.low > activeStop)) {
-        const macro = overlay?.(date, b.minute);
+        const macro = supervisor?.buy(date, b.minute) ?? overlay?.(date, b.minute);
         if (macro?.action === 'PAUSE') {
           stageOrder.pausedBy = macro.requestId;
           stageOrder.pausedTouches = (stageOrder.pausedTouches ?? 0) + 1;
@@ -253,16 +257,23 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
           }
         }
       }
+      const exit = pos && supervisor?.exit(date, b.minute);
       if (pos) {
         maxAge = Math.max(maxAge, dayIndex - pos.firstDay + 1);
         occupied++;
         mark(bought ? pos.lastBuy : b.open);
         const stop =
           pos.stage >= 6 ? (p.stopAnchor === 'sixth' ? pos.sixthBuy : pos.avg) * (1 - p.stop / 100) : 0;
+        const trail = pos.tightenedStop ?? 0;
         if (stop && b.low <= stop) {
           const ref = Math.min(b.open, stop);
           mark(ref);
           sell(date, b, shares, ref, '6차 후 손절');
+          mark(ref);
+        } else if (trail && b.low <= trail) {
+          const ref = Math.min(b.open, trail);
+          mark(ref);
+          sell(date, b, shares, ref, 'V3 추적 손절', pos.tightenedBy);
           mark(ref);
         } else {
           mark(b.low);
@@ -270,16 +281,23 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
           if (!bought) {
             // Limit exits at the target even on an opening gap. Stops take priority on a collision.
             while (pos && pos.exitStage < 3) {
-              const target = pos.avg * (1 + p.targets[pos.exitStage] / 100);
+              const target = pos.avg * (1 + (exit?.targets ?? p.targets)[pos.exitStage] / 100);
               if (b.high < target) break;
               const left = 3 - pos.exitStage;
               const n = Math.ceil(shares / left);
               pos.exitStage++;
               mark(target);
-              sell(date, b, n, target, '분할익절 ' + pos.exitStage + '차');
+              sell(date, b, n, target, '분할익절 ' + pos.exitStage + '차', exit?.id);
             }
             mark(b.high);
           }
+        }
+      }
+      if (pos?.exitStage && exit?.trailingPct && !bought) {
+        const nextStop = b.close * (1 - exit.trailingPct / 100);
+        if (nextStop > (pos.tightenedStop ?? 0)) {
+          pos.tightenedStop = nextStop;
+          pos.tightenedBy = exit.id;
         }
       }
       if (pos && holdDays && complete && i === bars.length - 1 && dayIndex - pos.firstDay + 1 >= holdDays) {
