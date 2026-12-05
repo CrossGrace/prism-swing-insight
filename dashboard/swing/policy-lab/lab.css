@@ -108,3 +108,17 @@ tr.selected {background: var(--accent-tint)}
   .history {margin-bottom: 0}
   #strategy-options {grid-template-columns: minmax(0, 1fr)}
 }
+
+.v3-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
+.v3-controls { display: flex; gap: .8rem; flex-wrap: wrap; align-items: end; margin: .8rem 0; }
+.v3-controls .field { flex: 1 1 13rem; min-width: 0; }
+.v3-flags { display: flex; flex-wrap: wrap; gap: .7rem 1.2rem; }
+.v3-flags label { display: inline-flex; align-items: center; gap: .35rem; }
+.v3-snapshot { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .35rem 1rem; }
+.v3-snapshot dd { margin: 0; overflow-wrap: anywhere; text-align: right; font-variant-numeric: tabular-nums; }
+#v3-equity { width: 100%; height: 206px; margin-top: 1rem; }
+.v3-legend { display: flex; flex-wrap: wrap; gap: .5rem 1.2rem; font-size: .85rem; }
+.v3-legend span::before { display: inline-block; width: .75rem; height: .625rem; margin-right: .3rem; background: var(--line-color); content: ''; }
+@media (max-width: 720px) {
+  .v3-columns { grid-template-columns: minmax(0, 1fr); }
+}

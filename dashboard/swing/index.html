@@ -7,6 +7,7 @@
   <title>PRISM Swing</title>
   <link rel="stylesheet" href="./policy-lab/lab.css">
   <script type="module" src="./policy-lab/lab.mjs"></script>
+  <script type="module" src="./policy-lab/v3-view.mjs"></script>
 </head>
 <body>
 <header class="site-header">
@@ -15,8 +16,8 @@
     <nav class="nav" aria-label="메인 메뉴">
       <a href="#dashboard" data-main="dashboard" aria-current="page">대시보드</a>
       <a href="#applied" data-main="applied">적용 정책</a>
-      <a href="#results" data-main="simulation">Policy 수정 및 시뮬레이션</a>
-      <a href="#research" data-main="research">V2 연구</a>
+      <a href="#editor" data-main="simulation">Policy 설정</a>
+      <a href="#research/v2" data-main="research">연구일지</a>
     </nav>
   </div>
 </header>
@@ -40,68 +41,149 @@
     </div>
   </section>
   <section id="research" hidden>
-    <header class="page-heading"><h1>V2 검증 및 Agent 관찰</h1></header>
-    <section class="panel" aria-labelledby="profit-heading">
-      <h2 id="profit-heading">OCI 분할매수 수익 튜닝</h2>
-      <p>초기자금 1,000만원으로 앞 구간에서 36개 조합을 비교합니다. 선정한 정책과 기존 정책을 후반 구간의 같은 비용·체결 조건에서 재생합니다.</p>
-      <button id="run-profit-study" type="button">OCI 분봉으로 비교 실행</button>
-      <p id="profit-status" role="status"></p>
-      <div id="profit-details" hidden>
-        <div class="table-wrap"><table aria-label="후반 구간 비용별 비교">
-          <thead><tr><th scope="col">정책</th><th scope="col">편도 슬리피지</th><th scope="col">추가 지연</th><th scope="col">순수익률</th><th scope="col">최대 낙폭</th><th scope="col">승 / 완료 거래</th></tr></thead>
-          <tbody id="profit-rows"></tbody>
-        </table></div>
-        <button id="edit-profit-policy" type="button" hidden>선정 후보를 정책 편집기에 복사</button>
-      </div>
-    </section>
-    <section class="panel" aria-labelledby="walk-forward-heading">
-      <h2 id="walk-forward-heading">순차 검증</h2>
-      <label class="field">검증 결과 파일 <input id="walk-forward-file" type="file" accept=".json,application/json"></label>
-      <p id="walk-forward-status" role="status"></p>
-      <div id="walk-forward-details" hidden>
-        <div class="table-wrap">
-          <table aria-label="순차 검증 구간별 결과">
-            <thead><tr><th scope="col">학습</th><th scope="col">검증</th><th scope="col">후보</th>
-              <th scope="col">완료 거래</th><th scope="col">순수익률</th><th scope="col">최대 낙폭</th>
-              <th scope="col">손익계수</th></tr></thead>
-            <tbody id="walk-forward-rows"></tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-    <section class="panel" aria-labelledby="forward-paper-heading">
-      <h2 id="forward-paper-heading">OCI 전진 검증</h2>
-      <label class="field">전진 리포트 <input id="forward-paper-file" type="file" accept=".json,application/json"></label>
-      <p id="forward-paper-status" role="status"></p>
-      <div id="forward-paper-details" hidden>
-        <p id="forward-coverage"></p>
-        <div class="table-wrap"><table aria-label="전진 검증 정책 비교">
-          <thead><tr><th scope="col">정책</th><th scope="col">비용·지연</th><th scope="col">청산 수익률</th>
-            <th scope="col">Luna 비용 포함</th><th scope="col">낙폭</th><th scope="col">승 / 완료</th></tr></thead>
-          <tbody id="forward-paper-rows"></tbody>
-        </table></div>
-        <details><summary>미충족 검토 항목</summary><ul id="forward-checks"></ul></details>
-        <details><summary>장 마감 기준 정책 간 평가액 차이 · 20bp</summary>
-          <div class="table-wrap"><table aria-label="전진 검증 일별 평가 차이">
-            <thead><tr><th scope="col">거래일</th><th scope="col">매크로 의견</th>
-              <th scope="col">지정가 − M11</th><th scope="col">Luna − 지정가</th></tr></thead>
-            <tbody id="forward-paired-rows"></tbody>
+    <header class="page-heading"><h1>연구일지</h1></header>
+    <nav class="nav subnav" aria-label="연구일지 메뉴">
+      <a href="#research/v2">V2</a>
+      <a href="#research/v3">V3</a>
+    </nav>
+    <section id="research-v2" hidden>
+      <header class="page-heading"><h2>V2 검증 및 Agent 관찰</h2></header>
+      <section class="panel" aria-labelledby="profit-heading">
+        <h2 id="profit-heading">OCI 분할매수 수익 튜닝</h2>
+        <p>초기자금 1,000만원으로 앞 구간에서 36개 조합을 비교합니다. 선정한 정책과 기존 정책을 후반 구간의 같은 비용·체결 조건에서 재생합니다.</p>
+        <button id="run-profit-study" type="button">OCI 분봉으로 비교 실행</button>
+        <p id="profit-status" role="status"></p>
+        <div id="profit-details" hidden>
+          <div class="table-wrap"><table aria-label="후반 구간 비용별 비교">
+            <thead><tr><th scope="col">정책</th><th scope="col">편도 슬리피지</th><th scope="col">추가 지연</th><th scope="col">순수익률</th><th scope="col">최대 낙폭</th><th scope="col">승 / 완료 거래</th></tr></thead>
+            <tbody id="profit-rows"></tbody>
           </table></div>
-        </details>
-      </div>
+          <button id="edit-profit-policy" type="button" hidden>선정 후보를 정책 편집기에 복사</button>
+        </div>
+      </section>
+      <section class="panel" aria-labelledby="walk-forward-heading">
+        <h2 id="walk-forward-heading">순차 검증</h2>
+        <label class="field">검증 결과 파일 <input id="walk-forward-file" type="file" accept=".json,application/json"></label>
+        <p id="walk-forward-status" role="status"></p>
+        <div id="walk-forward-details" hidden>
+          <div class="table-wrap">
+            <table aria-label="순차 검증 구간별 결과">
+              <thead><tr><th scope="col">학습</th><th scope="col">검증</th><th scope="col">후보</th>
+                <th scope="col">완료 거래</th><th scope="col">순수익률</th><th scope="col">최대 낙폭</th>
+                <th scope="col">손익계수</th></tr></thead>
+              <tbody id="walk-forward-rows"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+      <section class="panel" aria-labelledby="forward-paper-heading">
+        <h2 id="forward-paper-heading">OCI 전진 검증</h2>
+        <label class="field">전진 리포트 <input id="forward-paper-file" type="file" accept=".json,application/json"></label>
+        <p id="forward-paper-status" role="status"></p>
+        <div id="forward-paper-details" hidden>
+          <p id="forward-coverage"></p>
+          <div class="table-wrap"><table aria-label="전진 검증 정책 비교">
+            <thead><tr><th scope="col">정책</th><th scope="col">비용·지연</th><th scope="col">청산 수익률</th>
+              <th scope="col">Luna 비용 포함</th><th scope="col">낙폭</th><th scope="col">승 / 완료</th></tr></thead>
+            <tbody id="forward-paper-rows"></tbody>
+          </table></div>
+          <details><summary>미충족 검토 항목</summary><ul id="forward-checks"></ul></details>
+          <details><summary>장 마감 기준 정책 간 평가액 차이 · 20bp</summary>
+            <div class="table-wrap"><table aria-label="전진 검증 일별 평가 차이">
+              <thead><tr><th scope="col">거래일</th><th scope="col">매크로 의견</th>
+                <th scope="col">지정가 − M11</th><th scope="col">Luna − 지정가</th></tr></thead>
+              <tbody id="forward-paired-rows"></tbody>
+            </table></div>
+          </details>
+        </div>
+      </section>
+      <section class="panel" aria-labelledby="agent-trace-heading">
+        <h2 id="agent-trace-heading">Agent 관찰</h2>
+        <label class="field">관찰 결과 파일 <input id="agent-trace-file" type="file" accept=".json,application/json"></label>
+        <p id="agent-trace-status" role="status"></p>
+        <p id="agent-trace-summary"></p>
+      </section>
     </section>
-    <section class="panel" aria-labelledby="agent-trace-heading">
-      <h2 id="agent-trace-heading">Agent 관찰</h2>
-      <label class="field">관찰 결과 파일 <input id="agent-trace-file" type="file" accept=".json,application/json"></label>
-      <p id="agent-trace-status" role="status"></p>
-      <p id="agent-trace-summary"></p>
+    <section id="research-v3" hidden>
+      <header class="page-heading"><h2>V3 시장 인텔리전스</h2><span id="v3-verdict" class="badge"></span></header>
+      <section class="panel" aria-labelledby="v3-compare-title">
+        <h2 id="v3-compare-title">정책 비교</h2>
+        <p id="v3-sample" role="status">비교 결과를 불러오는 중입니다.</p>
+        <div class="v3-controls">
+          <label class="field">검증 구간 <select id="v3-window"><option value="validation">후반 재생</option><option value="search">탐색 기간</option></select></label>
+          <label class="field">체결 조건 <select id="v3-case"></select></label>
+        </div>
+        <div class="table-wrap"><table aria-label="V3 정책 성과 비교">
+          <thead><tr><th scope="col">정책</th><th scope="col">비용 후 수익</th><th scope="col">최대 낙폭</th><th scope="col">승 / 완료</th><th scope="col">평균 이익 / 손실</th><th scope="col">Profit Factor</th><th scope="col">Luna 의견</th><th scope="col">API 비용</th></tr></thead>
+          <tbody id="v3-rows"></tbody>
+        </table></div>
+        <canvas id="v3-equity" aria-label="M11과 고정·변동성 지정가의 일별 잔고 그래프" role="img"></canvas>
+        <div id="v3-legend" class="v3-legend"></div>
+      </section>
+      <section class="panel" aria-labelledby="v3-provider-heading">
+        <h2 id="v3-provider-heading">시황 공급자 비교</h2>
+        <p id="v3-provider-note" role="status">공급자별 호출 원장이 있으면 비교할 수 있습니다.</p>
+        <div class="table-wrap"><table aria-label="공급자별 실험">
+          <thead><tr><th scope="col">실험</th><th scope="col">검증 상태</th><th scope="col">시황 수신일</th><th scope="col">Luna 관측</th><th scope="col">수익률</th></tr></thead>
+          <tbody id="v3-provider-rows"></tbody>
+        </table></div>
+        <div class="table-wrap"><table aria-label="공급자별 API 비용과 지연">
+          <thead><tr><th scope="col">공급자·프로필</th><th scope="col">요청</th><th scope="col">실패 / 미설정</th><th scope="col">P95 지연</th><th scope="col">확인 USD</th></tr></thead>
+          <tbody id="v3-provider-api"></tbody>
+        </table></div>
+      </section>
+      <div class="v3-columns">
+        <section class="panel" aria-labelledby="v3-market-title">
+          <h2 id="v3-market-title">시장 데이터</h2>
+          <p id="v3-market-status"></p>
+          <dl class="v3-snapshot" id="v3-snapshot"></dl>
+        </section>
+        <section class="panel" aria-labelledby="v3-review-title">
+          <h2 id="v3-review-title">승격 심사</h2>
+          <p id="v3-review-status"></p>
+          <div class="table-wrap"><table aria-label="순차 검증 폴드">
+            <thead><tr><th scope="col">검증 기간</th><th scope="col">선정 정책</th><th scope="col">비용 후 수익</th></tr></thead>
+            <tbody id="v3-walk"></tbody>
+          </table></div>
+          <p id="v3-audit-status"></p>
+          <details><summary>판단별 증분 손익과 감사 기록</summary>
+            <div class="table-wrap"><table aria-label="Luna 판단 감사 기록">
+              <thead><tr><th scope="col">판단 ID</th><th scope="col">상태</th><th scope="col">판단</th><th scope="col">증분 손익</th></tr></thead>
+              <tbody id="v3-audit"></tbody>
+            </table></div>
+          </details>
+        </section>
+      </div>
+      <section class="panel" aria-labelledby="v3-replay-title">
+        <h2 id="v3-replay-title">새 실험</h2>
+        <p><a href="#results">시뮬레이션 실행 히스토리</a></p>
+        <form id="v3-form">
+          <div class="v3-controls">
+            <label class="field">공급자 정책 <select id="v3-policy"><option value="">전체 비교</option></select></label>
+            <label class="field">1분봉 JSON <input id="v3-dataset" type="file" accept=".json,application/json" required></label>
+            <label class="field">시장·Luna 증거 JSON <input id="v3-evidence" type="file" accept=".json,application/json"></label>
+          </div>
+          <fieldset class="v3-flags">
+            <legend>V3 기본 정책 비교에서 사용할 Luna 기능</legend>
+            <label><input type="checkbox" value="market" checked> 시장 판단</label>
+            <label><input type="checkbox" value="buy" checked> 매수 판단</label>
+            <label><input type="checkbox" value="sell" checked> 매도 판단</label>
+            <label><input type="checkbox" value="memory" checked> 경험 메모리</label>
+          </fieldset>
+          <div class="v3-controls">
+            <button id="v3-run" type="submit">비교 실행</button>
+            <button id="v3-export" type="button" class="secondary" disabled>결과 JSON 내보내기</button>
+          </div>
+          <p id="v3-run-status" role="status"></p>
+        </form>
+      </section>
     </section>
   </section>
   <section id="simulation" hidden>
-    <header class="page-heading"><h1>Policy 수정 및 시뮬레이션</h1></header>
+    <header class="page-heading"><h1>Policy 설정</h1></header>
     <nav class="nav subnav" aria-label="시뮬레이션 메뉴">
       <a href="#results">시뮬레이션 결과</a>
-      <a href="#editor">Policy 수정</a>
+      <a href="#editor">정책 편집</a>
     </nav>
     <div id="results" hidden>
       <div class="results-layout">
@@ -120,35 +202,9 @@
           <button id="retry-history" type="button" hidden>다시 불러오기</button>
         </aside>
         <div class="result-column">
-          <section class="panel" aria-labelledby="import-title">
-            <h2 id="import-title">외부 시뮬레이션 결과 가져오기</h2>
-            <form id="import-form">
-              <div class="fields">
-                <label>결과 파일 <input id="import-file" type="file" accept=".csv,.json,text/csv,application/json" required></label>
-                <label>CSV 종목 <select id="import-ticker"></select></label>
-              </div>
-              <button type="submit">실행 히스토리에 저장</button>
-              <p id="import-status" role="status"></p>
-            </form>
-          </section>
-          <section class="panel research-results" aria-labelledby="study-title">
-            <h2 id="study-title">OCI홀딩스 스윙 정책 · 3회 실험</h2>
-            <p id="study-status" role="status">연구 결과 JSON을 선택하면 회차별 수익과 후반 검증 결과를 확인할 수 있습니다.</p>
-            <label>연구 결과 열기 <input type="file" id="study-file" accept=".json,application/json"></label>
-            <div id="study-content" hidden>
-              <div class="table-wrap research-table">
-                <table aria-label="회차별 선정 정책과 같은 기간 비교 결과">
-                  <thead><tr><th scope="col">구간</th><th scope="col">정책</th><th scope="col">청산 비용 반영 수익률</th><th scope="col">최대 낙폭</th><th scope="col">완료 거래</th></tr></thead>
-                  <tbody id="study-rows"></tbody>
-                </table>
-              </div>
-              <p id="study-verdict"></p>
-              <button type="button" id="load-study-policy">선정 후보를 정책 편집기로 복사</button>
-            </div>
-          </section>
           <section id="result-empty" class="panel empty"><h2>시뮬레이션 결과</h2>
             <p>히스토리에서 실행을 선택하거나 새 시뮬레이션을 실행하세요.</p>
-            <a class="button" href="#editor">Policy 수정 열기</a>
+            <a class="button" href="#editor">Policy 설정 열기</a>
           </section>
           <p id="result-status" role="status"></p>
           <div id="result-detail" hidden>
@@ -160,6 +216,18 @@
               </div>
               <dl class="metrics" id="metrics"></dl>
               <details><summary>실행 당시 정책 설정</summary><dl class="params" id="parameters"></dl></details>
+            </section>
+            <section id="provider-detail" class="panel" hidden>
+              <h2>적용 정책 및 Luna 판단</h2>
+              <dl class="params" id="provider-parameters"></dl>
+              <p id="provider-evidence-status"></p>
+              <div id="provider-decisions" class="table-wrap" hidden>
+                <table aria-label="Luna 판단과 주문 반영">
+                  <thead><tr><th scope="col">완료 시각</th><th scope="col">판단 구분</th>
+                    <th scope="col">판단</th><th scope="col">주문 반영</th><th scope="col">근거</th><th scope="col">판단 ID</th></tr></thead>
+                  <tbody id="provider-decision-rows"></tbody>
+                </table>
+              </div>
             </section>
             <section class="panel">
               <div class="section-heading">
@@ -196,10 +264,42 @@
               </details>
             </section>
           </div>
+          <section class="panel" aria-labelledby="import-title">
+            <h2 id="import-title">외부 시뮬레이션 결과 가져오기</h2>
+            <form id="import-form">
+              <div class="fields">
+                <label>결과 파일 <input id="import-file" type="file" accept=".csv,.json,text/csv,application/json" required></label>
+                <label>CSV 종목 <select id="import-ticker"></select></label>
+              </div>
+              <button type="submit">실행 히스토리에 저장</button>
+              <p id="import-status" role="status"></p>
+            </form>
+          </section>
+          <section class="panel research-results" aria-labelledby="study-title">
+            <h2 id="study-title">OCI홀딩스 스윙 정책 · 3회 실험</h2>
+            <p id="study-status" role="status">연구 결과 JSON을 선택하면 회차별 수익과 후반 검증 결과를 확인할 수 있습니다.</p>
+            <label>연구 결과 열기 <input type="file" id="study-file" accept=".json,application/json"></label>
+            <div id="study-content" hidden>
+              <div class="table-wrap research-table">
+                <table aria-label="회차별 선정 정책과 같은 기간 비교 결과">
+                  <thead><tr><th scope="col">구간</th><th scope="col">정책</th><th scope="col">청산 비용 반영 수익률</th><th scope="col">최대 낙폭</th><th scope="col">완료 거래</th></tr></thead>
+                  <tbody id="study-rows"></tbody>
+                </table>
+              </div>
+              <p id="study-verdict"></p>
+              <button type="button" id="load-study-policy">선정 후보를 정책 편집기로 복사</button>
+            </div>
+          </section>
         </div>
       </div>
     </div>
     <div id="editor" hidden>
+      <section class="panel" aria-labelledby="v3-policies-title">
+        <h2 id="v3-policies-title">V3 공급자 정책</h2>
+        <p>정책을 선택하고 분봉과 공급자별 Luna 원장으로 과거 시뮬레이션을 실행할 수 있습니다.</p>
+        <ul id="v3-policy-list"></ul>
+        <a href="#results">시뮬레이션 실행 히스토리</a>
+      </section>
       <section class="panel" aria-labelledby="data-title">
         <h2 id="data-title">분봉 데이터</h2>
         <div class="controls">

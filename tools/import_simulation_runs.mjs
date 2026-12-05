@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {providerRuns, providerStatuses} from '../dashboard/swing/policy-lab/v3-runs.mjs';
 import {FIELDS, TICKERS} from '../dashboard/swing/policy-lab/replay.mjs';
 
 const invalid = () => new Error('지원하는 시뮬레이션 결과 형식인지, 날짜와 숫자가 올바른지 확인하세요.');
@@ -88,15 +89,16 @@ function event(row) {
   const fields = ['cash', 'sharesHeld', 'stockValue', 'equity', 'realizedPnl', 'fee', 'tax'];
   return {id: label(String(row.id ?? '')), campaignId: label(String(row.campaignId ?? '')),
     date: date(row.date), time: time(row.time), side: row.side, price, shares,
-    reason: label(row.reason), strategy: label(row.strategy), lane: label(row.lane),
+    reason: label(row.reason), strategy: label(row.strategy), lane: label(row.lane), decisionId: label(row.decisionId),
     ...Object.fromEntries(fields.filter(key => row[key] != null).map(key => [key, number(row[key])]))};
 }
 
-function buildRun({ticker, name, start, end, policy, metrics, trades, events, count, datasetId, notes, file}) {
+function buildRun({ticker, name, start, end, policy, metrics, trades, events, count, datasetId, notes, file, provider, orders}) {
   if (!TICKERS.has(ticker) || !label(name) || date(start) > date(end)
       || trades.some(row => row.date < start || row.exitDate > end)
       || events.some(row => row.date < start || row.date > end)) throw invalid();
-  const tradeCount = count == null ? trades.length || (events.length ? null : 0) : integer(count);
+  const tradeCount = provider && count == null ? null
+    : count == null ? trades.length || (events.length ? null : 0) : integer(count);
   const metricFields = ['net', 'liquidatedNet', 'drawdown', 'shares', 'cash', 'stockValue', 'endingEquity',
     'realizedPnl', 'unrealizedPnl', 'netPnl', 'win', 'averageWin', 'averageLoss', 'payoffRatio', 'initialCapital'];
   const policyFields = ['name', 'entryMode', ...FIELDS.map(([field]) => field), 'entryDip', 'stopAnchor', 'addMode'];
@@ -110,15 +112,50 @@ function buildRun({ticker, name, start, end, policy, metrics, trades, events, co
   }
   const cleanMetrics = Object.fromEntries(metricFields.filter(key => metrics[key] != null).map(key => [key, number(metrics[key])]));
   return {
-    summary: {ticker, name: label(name), start, end, scope: 'all', count: tradeCount, net: cleanMetrics.net ?? cleanMetrics.liquidatedNet ?? null, origin: '외부 가져오기'},
+    summary: {ticker, name: label(name), start, end, scope: provider ? 'validation' : 'all', count: tradeCount,
+      net: provider ? provider.net : cleanMetrics.net ?? cleanMetrics.liquidatedNet ?? null,
+      origin: provider ? 'V3 · ' + providerStatuses[provider.status] : '외부 가져오기'},
     result: {version: 2, policy: importedPolicy, metrics: cleanMetrics, trades, events, series: [],
       datasetId: /^[a-f0-9]{64}$/.test(datasetId ?? '') ? datasetId : null,
+      ...(provider ? {provider, orders} : {}),
       historySource: {kind: 'import', notes: [label(file), label(notes)].filter(Boolean).join(' · '), count: tradeCount}},
   };
 }
 
+function providerRun({summary, result}) {
+  const provider = result?.provider;
+  if (!summary || !/^S0[0-6]$/.test(provider?.id ?? '') || !Object.hasOwn(providerStatuses, provider.status)
+      || typeof provider.hasLedger !== 'boolean') throw invalid();
+  const optional = value => value == null ? null : number(value);
+  const evidence = row => ({id: label(row.id), source: label(row.source), series: label(row.series),
+    availableAt: label(row.availableAt), value: typeof row.value === 'string' ? label(row.value) : optional(row.value)});
+  const decisions = rows(provider.decisions, 4096, row => ({
+    id: label(row.id), role: label(row.role), model: label(row.model), completedAt: label(row.completedAt),
+    status: label(row.status), action: label(row.action), applied: row.applied === true,
+    apiCostKrw: optional(row.apiCostKrw), evidence: rows(row.evidence, 12, evidence),
+  }));
+  const orders = result.orders == null ? undefined : rows(result.orders, 10000, row => ({
+    date: date(row.date), time: row.time ? time(row.time) : null, stage: integer(row.stage),
+    limit: number(row.limit), status: label(row.status), fillTime: row.fillTime ? time(row.fillTime) : null,
+    decisionId: label(row.decisionId), priceDecisionId: label(row.priceDecisionId),
+    pauseDecisionIds: rows(row.pauseDecisionIds ?? [], 4096, label), pausedBy: label(row.pausedBy),
+    pausedTouches: optional(row.pausedTouches), reductionPct: optional(row.reductionPct),
+  }));
+  return {ticker: summary.ticker, name: summary.name, start: summary.start, end: summary.end,
+    count: summary.count, policy: result.policy, metrics: result.metrics ?? {}, orders,
+    trades: rows(result.trades ?? [], 10000, trade), events: rows(result.events ?? [], 10000, event),
+    provider: {id: provider.id, status: provider.status, hasLedger: provider.hasLedger, decisions,
+      net: optional(provider.net), apiCostKrw: optional(provider.apiCostKrw),
+      coverage: optional(provider.coverage), observations: optional(provider.observations)}};
+}
+
 function fromJson(source) {
   if (!source || typeof source !== 'object') throw invalid();
+  if (source.schema === 'prism-provider-runs-v1') return rows(source.runs, 7, providerRun);
+  if (source.schema === 'prism-swing-v3' && Array.isArray(source.windows?.validation?.period)
+      && Array.isArray(source.providers?.rows) && source.providers.rows.length <= 7) {
+    return providerRuns(source.ticker, source.windows.validation.period, source.providers.rows).map(providerRun);
+  }
   if (source.summary && source.result?.version === 2) {
     const {summary, result} = source;
     return [{ticker: summary.ticker, name: summary.name, start: summary.start, end: summary.end,

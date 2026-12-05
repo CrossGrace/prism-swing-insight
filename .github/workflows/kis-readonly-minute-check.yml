@@ -3,6 +3,11 @@ name: KIS read-only minute check
 on:
   workflow_dispatch:
     inputs:
+      check_v3_providers:
+        description: Also verify Perplexity and Luna with one API request each
+        required: false
+        type: boolean
+        default: false
       symbol:
         description: Korean stock ticker (six digits)
         required: true
@@ -42,3 +47,20 @@ jobs:
           KIS_SYMBOL: ${{ inputs.symbol }}
           KIS_DATE: ${{ inputs.date }}
         run: python tools/kis_readonly_connectivity_check.py
+
+
+  v3-provider-auth:
+    if: inputs.check_v3_providers
+    name: Perplexity and Luna API check
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Check configured APIs without logging credentials or responses
+        env:
+          PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: node tools/check_swing_v3_provider_auth.mjs

@@ -5,6 +5,7 @@ import {MIXED_PRESET, rankSizing, sizingCandidates, sizingMetrics} from './sizin
 import {showChart} from './chart.mjs';
 import {MAX_MACRO_BYTES} from './runtime/macro-overlay.mjs';
 import {ratioLabel} from './formatters.mjs';
+import {loadRecordedProviderRuns, providerStatuses} from './v3-runs.mjs';
 
 const key = 'prism-oci-policies-v1';
 const dataKey = 'prism-oci-minute-bars-v1';
@@ -58,6 +59,9 @@ let running = false;
 let sizing = false;
 let retryRun;
 let historyLoaded = false;
+let historyRows = [];
+let recordedRuns = [];
+let recordedRequest;
 let historyRequest;
 let favoritesRequest;
 let favoritesBefore;
@@ -423,8 +427,39 @@ function describeList(list, entries) {
   }));
 }
 
+function renderProviderDetails(provider) {
+  find('#provider-detail').hidden = !provider;
+  if (!provider) return;
+  const {id, status, observations, coverage, apiCostKrw, net, decisions} = provider;
+  describeList(find('#provider-parameters'), [
+    ['비교 정책', id === 'S00' ? 'S00 · M11 눌림 반등' : id + ' · 변동성 지정가 및 Luna 시장·매수·매도 감독'],
+    ['검증 상태', providerStatuses[status]], ['시황 확보 거래일', coverage ?? '—'],
+    ['Luna 관측', id === 'S00' ? '규칙만 사용' : observations ?? '—'],
+    ['Luna 비용', moneyLabel(apiCostKrw)], ['비교 수익률', percentage(net)],
+  ]);
+  find('#provider-evidence-status').textContent = decisions.length ? ''
+    : id === 'S00' ? 'Luna 판단을 사용하지 않은 기준 정책입니다.'
+      : '이 실행에 연결된 Luna 판단 원장이 없습니다.';
+  find('#provider-decisions').hidden = !decisions.length;
+  const actions = {KEEP:'유지', PAUSE:'매수 일시 중지', WIDEN:'매수 간격 확대', REDUCE:'매수 3% 감액',
+    TIGHTEN:'익절·추적 조건 강화'};
+  const roles = {market:'시장', buy:'매수', sell:'매도'};
+  find('#provider-decision-rows').replaceChildren(...decisions.map(decision => {
+    const row = document.createElement('tr');
+    const completed = new Date(decision.completedAt);
+    const evidence = decision.evidence.map(item => [item.source, item.series, item.id,
+      Number.isFinite(item.value) ? price.format(item.value) : item.value, item.availableAt].filter(Boolean).join(' · '));
+    for (const value of [Number.isFinite(completed.getTime()) ? timestamp.format(completed) : '—',
+      [roles[decision.role], decision.model].filter(Boolean).join(' · '),
+      actions[decision.action] ?? decision.status, decision.applied ? '반영' : '변경 없음',
+      evidence.join(' · ') || '—', decision.id]) row.insertCell().textContent = value;
+    return row;
+  }));
+}
+
 function renderResult({summary, result, created_at}) {
-  const {metrics, policy, trades = [], events = [], orders, macroDecisions = [], series = []} = result;
+  const {metrics, policy, trades = [], events = [], orders, macroDecisions = [], series = [], provider} = result;
+  renderProviderDetails(provider);
   find('#order-panel').hidden = !orders;
   if (orders) {
     const status = {FILLED: '체결', EXPIRED: '당일 만료', CANCELLED_EXIT: '청산으로 취소'};
@@ -436,7 +471,7 @@ function renderResult({summary, result, created_at}) {
         order.pausedBy && '일시 중지' + (order.pausedTouches ? ' ' + order.pausedTouches + '회' : ''),
         order.decisionId && '감액' + (Number.isFinite(order.reductionPct) ? ' ' + order.reductionPct + '%' : ''),
       ].filter(Boolean);
-      const decisionIds = [...(order.pauseDecisionIds ?? [order.pausedBy]), order.decisionId].filter(Boolean);
+      const decisionIds = [...(order.pauseDecisionIds ?? [order.pausedBy]), order.decisionId, order.priceDecisionId].filter(Boolean);
       const sources = [...new Set(decisionIds.flatMap(id => {
         const decision = decisionsById.get(id);
         const cited = decision?.opinion?.evidence_ids;
@@ -444,7 +479,7 @@ function renderResult({summary, result, created_at}) {
           ? decision.macro_evidence.filter(source => cited.includes(source.id)).map(source => source.source).filter(Boolean)
           : [];
       }))];
-      const macro = [...labels, ...sources].join(' · ');
+      const macro = [...labels, ...sources, ...(provider ? [...new Set(decisionIds)] : [])].join(' · ');
       for (const value of [order.date, order.time ? formatTime(order.time) : '장 시작 전',
         order.stage, moneyLabel(order.limit), status[order.status], order.fillTime ? formatTime(order.fillTime) : '—', macro || '—']) {
         row.insertCell().textContent = value;
@@ -454,7 +489,7 @@ function renderResult({summary, result, created_at}) {
   }
   const imported = result.historySource?.kind === 'import';
   const importedSummary = imported && !trades.length && !events.length && result.historySource.count > 0;
-  const count = imported ? result.historySource.count : trades.length;
+  const count = provider ? summary.count : imported ? result.historySource.count : trades.length;
   const history = events.length ? events : trades.flatMap((trade, index) => [
     {id: `${index}-buy`, campaignId: trade.id ?? String(index + 1), date: trade.date, time: trade.entry,
       side: 'buy', reason: 'POLICY_SIGNAL', price: trade.buy, shares: trade.shares ?? null},
@@ -493,18 +528,22 @@ function renderResult({summary, result, created_at}) {
     ...(result.historySource?.notes ? [['실행 조건', result.historySource.notes]] : []),
     ['시뮬레이션 초기 현금', moneyLabel(metrics.initialCapital)],
   ]);
-  details.querySelector('details').open = false;
-  find('#trade-count').textContent = imported && !events.length && trades.length
+  details.querySelector('details').open = Boolean(provider);
+  find('#trade-count').textContent = provider && !provider.hasLedger ? '체결 원장 미확보'
+    : imported && !events.length && trades.length
     ? trades.length + '건 · 평균 매수·매도 · 한국시간' : history.length + '회 체결 · 한국시간';
   find('#trade-table').hidden = !history.length;
   find('#trade-empty').hidden = Boolean(history.length);
-  find('#trade-empty').textContent = importedSummary ? '파일에 거래별 체결 내역이 없습니다.'
+  find('#trade-empty').textContent = provider && !provider.hasLedger
+    ? '이 정책의 매수·매도 체결 원장을 확보하지 못했습니다.'
+    : importedSummary ? '파일에 거래별 체결 내역이 없습니다.'
     : '선택한 기간에 체결된 거래가 없습니다.';
   const rows = history.map(event => {
     const row = document.createElement('tr');
     const strategyName = ENTRY_MODES[event.lane] ?? STRATEGIES.find(item => item.id === event.strategy)?.name;
     const actionName = reasons[event.reason] ?? event.reason ?? '—';
-    const signalName = event.side === 'buy' && strategyName ? strategyName + ' · ' + actionName : actionName;
+    const signalName = [event.side === 'buy' ? strategyName : null, actionName, provider && event.decisionId]
+      .filter(Boolean).join(' · ');
     const values = [event.date, formatTime(event.time), event.side === 'buy' ? '매수' : '매도',
       signalName, price.format(event.price),
       event.shares === null || event.shares === undefined ? '—' : price.format(event.shares) + '주',
@@ -552,7 +591,7 @@ function setStar(button, name, favorite) {
   button.setAttribute('aria-label', name + (favorite ? ' 즐겨찾기 해제' : ' 즐겨찾기 추가'));
 }
 
-function historyItem({id, created_at, summary, favorite_at}) {
+function historyItem({id, created_at, summary, favorite_at, reference}) {
   const item = document.createElement('li');
   const link = document.createElement('a');
   link.href = '#results/' + id;
@@ -564,6 +603,10 @@ function historyItem({id, created_at, summary, favorite_at}) {
   period.textContent = TICKERS.get(summary.ticker) + ' · ' + summary.start + ' ~ ' + summary.end;
   outcome.textContent = [summary.origin, timestamp.format(new Date(created_at)), percentage(summary.net)].filter(Boolean).join(' · ');
   link.append(name, period, outcome);
+  if (reference) {
+    item.append(link);
+    return item;
+  }
   const star = document.createElement('button');
   star.className = 'history-star';
   star.type = 'button';
@@ -637,6 +680,25 @@ function refreshHistory() {
   void loadHistory();
 }
 
+function renderHistoryList() {
+  const rows = [...historyRows, ...recordedRuns].sort((a, b) =>
+    Date.parse(b.created_at) - Date.parse(a.created_at)
+    || (a.reference && b.reference ? a.id.localeCompare(b.id) : b.id.localeCompare(a.id)));
+  historyList.replaceChildren(...rows.map(historyItem));
+  if (rows.length && historyStatus.textContent === '저장된 실행 기록이 없습니다.') historyStatus.textContent = '';
+  highlightHistory();
+}
+
+function loadRecordedHistory() {
+  recordedRequest ??= loadRecordedProviderRuns().then(runs => {
+    recordedRuns = runs;
+    renderHistoryList();
+  }).catch(() => {
+    recordedRequest = undefined;
+  });
+  return recordedRequest;
+}
+
 async function loadHistory(before) {
   if (before && historyRequest) return;
   const request = new AbortController();
@@ -651,13 +713,12 @@ async function loadHistory(before) {
     });
     const {items, next} = await response.json();
     if (request.signal.aborted) return;
-    if (!before) historyList.replaceChildren();
-    historyList.append(...items.map(historyItem));
+    historyRows = before ? [...historyRows, ...items] : items;
+    renderHistoryList();
     historyLoaded = true;
     moreBefore = next;
     more.hidden = !next;
     historyStatus.textContent = historyList.children.length ? '' : '저장된 실행 기록이 없습니다.';
-    highlightHistory();
   } catch (error) {
     if (!request.signal.aborted) {
       historyStatus.textContent = error.message;
@@ -680,6 +741,14 @@ async function openRun(id) {
   empty.hidden = Boolean(id);
   resultStatus.textContent = id ? '시뮬레이션 기록을 불러오는 중입니다.' : '';
   if (!id) return;
+  if (id.startsWith('v3-')) {
+    await loadRecordedHistory();
+    if (currentRun !== id) return;
+    const run = recordedRuns.find(item => item.id === id);
+    if (run) renderResult(run);
+    resultStatus.textContent = run ? '' : 'V3 실행 기록을 찾을 수 없습니다.';
+    return;
+  }
   const request = new AbortController();
   detailRequest = request;
   try {
@@ -947,19 +1016,25 @@ bindResearchFile('#agent-trace-file', '#agent-trace-status', readAgentTrace, tra
 
 function route() {
   const [part, id] = location.hash.slice(1).split('/');
-  const tab = ['applied', 'editor', 'results', 'research'].includes(part) ? part : 'dashboard';
+  const tab = ['applied', 'editor', 'results', 'research'].includes(part) ? part
+    : part === 'intelligence' ? 'research' : 'dashboard';
+  const version = part === 'intelligence' || id === 'v3' ? 'v3' : 'v2';
   const main = ['editor', 'results'].includes(tab) ? 'simulation' : tab;
   for (const page of ['dashboard', 'applied', 'simulation', 'research']) find('#' + page).hidden = page !== main;
   for (const page of ['editor', 'results']) find('#' + page).hidden = page !== tab;
+  for (const panel of ['v2', 'v3']) find('#research-' + panel).hidden = tab !== 'research' || panel !== version;
+  const currentHash = tab === 'research' ? '#research/' + version : '#' + tab;
   for (const link of document.querySelectorAll('.nav a')) {
-    if (link.dataset.main === main || (!link.dataset.main && link.hash === '#' + tab)) {
+    if (link.dataset.main === main || (!link.dataset.main && link.hash === currentHash)) {
       link.setAttribute('aria-current', 'page');
     } else link.removeAttribute('aria-current');
   }
   if (tab === 'results') {
     if (!historyLoaded && !historyRequest) void loadHistory();
+    void loadRecordedHistory();
     if (!favoritesLoaded && !favoritesRequest) void loadFavorites();
-    void openRun(id && /^[0-9a-f-]{36}$/i.test(id) ? id : null);
+    const archivedId = id === 'v3' ? 'v3-S00' : id;
+    void openRun(archivedId && /^(?:[0-9a-f-]{36}|v3-(?:\d{13}-)?S0[0-6])$/i.test(archivedId) ? archivedId : null);
   }
 }
 
@@ -1007,6 +1082,7 @@ moreFavorites.addEventListener('click', () => loadFavorites(favoritesBefore));
 retryFavorites.addEventListener('click', () => loadFavorites());
 retry.addEventListener('click', refreshHistory);
 window.addEventListener('hashchange', route);
+window.addEventListener('simulation-history-updated', refreshHistory);
 
 showPolicies(policies[0].id);
 try {
