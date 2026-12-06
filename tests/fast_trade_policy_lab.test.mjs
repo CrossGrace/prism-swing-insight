@@ -598,14 +598,14 @@ test('profit search excludes subsequent prices from selection and preserves the 
   const {tuneOciLadder} = await import('../dashboard/swing/policy-lab/runtime/profit-study.mjs');
   const data = file();
   const first = tuneOciLadder(data);
-  assert.equal(first.ranked.length, 36);
-  assert.equal(new Set(first.ranked.map(item => item.policy.id)).size, 36);
+  assert.equal(first.ranked.length, 1080);
+  assert.equal(new Set(first.ranked.map(item => item.policy.id)).size, 1080);
   assert.equal(first.selected, null);
   const altered = structuredClone(data);
   altered.sessions[1][1] = dayBars.map(([time, o, h, l, c, v]) => [time, o*3, h*3, l*3, c*3, v]);
   assert.deepEqual(tuneOciLadder(altered).ranked, first.ranked);
   const {validation} = prepareReplay(data);
-  const expected = replay(validation, {entryMode: 'capitalLadder'}, 10_000_000);
+  const expected = replay(validation, {entryMode: 'capitalLadder', entryDip: 4, targets: [3, 6, 9], signalHoldDays: 3}, 10_000_000);
   assert.equal(first.baseline[0].netLiquidationValue, expected.netLiquidationValue);
   assert.equal(first.baseline[0].drawdown, expected.drawdown);
 });

@@ -186,3 +186,10 @@ function fileForHoldComparison() {
   return prepareReplay({version: 1, ticker: '010060', validationStart: nextDay,
     sessions: [[date, rows], [nextDay, rows]]}).search;
 }
+
+test('a saved signal holding limit uses the same exits as the research replay', () => {
+  const days = fileForHoldComparison();
+  const report = replay(days, ladder, 1_000_000, undefined, {ladderResearch: {signalHoldDays: 1}});
+  assert.deepEqual(replay(days, {...ladder, signalHoldDays: 1}, 1_000_000), report);
+  assert.throws(() => replay(days, {...ladder, signalHoldDays: 4}, 1_000_000), /보유일/);
+});

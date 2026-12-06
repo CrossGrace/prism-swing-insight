@@ -46,6 +46,8 @@ export function showChart(series, trades, selectMarker) {
   const minSize = Math.min(15, points.length);
   let size = Math.min(points.length, 390);
   let start = points.length - size;
+  const lastTrade = tradesByPoint.at(-1)?.point;
+  if (lastTrade < start) start = Math.max(0, lastTrade - Math.floor(size / 2));
   let active;
 
   redraw = () => {

@@ -50,7 +50,7 @@
       <header class="page-heading"><h2>V2 검증 및 Agent 관찰</h2></header>
       <section class="panel" aria-labelledby="profit-heading">
         <h2 id="profit-heading">OCI 분할매수 수익 튜닝</h2>
-        <p>초기자금 1,000만원으로 앞 구간에서 36개 조합을 비교합니다. 선정한 정책과 기존 정책을 후반 구간의 같은 비용·체결 조건에서 재생합니다.</p>
+        <p>초기자금 1,000만원으로 앞 구간에서 최대 보유 3거래일인 지정가·눌림 반등 정책을 비교합니다. 선정한 정책과 기존 정책을 후반 구간의 같은 비용·체결 조건에서 재생합니다.</p>
         <button id="run-profit-study" type="button">OCI 분봉으로 비교 실행</button>
         <p id="profit-status" role="status"></p>
         <div id="profit-details" hidden>
@@ -230,7 +230,7 @@
                   <small id="apply-status">실전 계좌 연결 후 이용 가능</small></div>
               </div>
               <dl class="metrics" id="metrics"></dl>
-              <details><summary>실행 당시 정책 설정</summary><dl class="params" id="parameters"></dl></details>
+              <details><summary>실행 당시 정책 설정</summary><dl class="params" id="parameters"></dl><button type="button" id="copy-audit-policy" hidden>이 조건으로 정책 편집</button></details>
             </section>
             <section id="provider-detail" class="panel" hidden>
               <h2>적용 정책 및 Luna 판단</h2>
@@ -346,6 +346,8 @@
           <fieldset id="ladder-inputs" hidden><legend>자본금 분할 정책</legend>
             <div class="fields" id="ladder-weights"></div>
             <div class="fields">
+              <label>눌림 반등 최대 보유 거래일 <select name="signalHoldDays"><option value="0">제한 없음</option><option>1</option><option>2</option><option>3</option></select></label>
+              <label>추가매수 조건 <select name="addMode"><option value="close">종가 하락폭</option><option value="up">하락 후 반등 확인</option></select></label>
               <label>첫 진입 하락폭 (%) <input name="entryDip" type="number" min="0.01" max="99" step="0.01"></label>
               <label>3단계 익절 목표 (%) <input name="targets" value="1.5, 3, 5"></label>
             </div>

@@ -9,14 +9,17 @@ export default async function handler(request, context) {
     return Response.json({message: 'GET 요청만 지원합니다.'}, {status: 405, headers: {...headers, Allow: 'GET'}});
   }
   if (!context?.user?.id) return fail('Netlify 팀 로그인이 필요합니다.', 401);
-  const ticker = new URL(request.url).searchParams.get('ticker');
+  const query = new URL(request.url).searchParams;
+  const ticker = query.get('ticker');
+  const id = query.get('id');
+  if (id !== null && !/^[0-9a-f]{64}$/.test(id)) return fail('분봉 데이터 번호를 확인하세요.', 400);
   if (!TICKERS.has(ticker)) return fail('종목코드를 확인하세요.', 400);
   const url = Netlify.env.get('SUPABASE_URL');
   const key = Netlify.env.get('SUPABASE_SECRET_KEY');
   if (!url || !key) return fail('Supabase 연결이 설정되지 않았습니다.', 503);
   try {
     const response = await requestDatasets(url, key, {
-      ticker: 'eq.' + ticker, select: 'id,dataset', order: 'created_at.desc,id.desc', limit: 1,
+      ticker: 'eq.' + ticker, ...(id ? {id: 'eq.' + id} : {}), select: 'id,dataset', order: 'created_at.desc,id.desc', limit: 1,
     });
     const [entry] = await response.json();
     if (!entry) return fail('이 종목에 적재된 분봉 데이터가 없습니다.', 404);
