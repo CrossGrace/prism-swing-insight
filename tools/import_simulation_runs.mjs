@@ -101,7 +101,7 @@ function buildRun({ticker, name, start, end, policy, metrics, trades, events, co
     : count == null ? trades.length || (events.length ? null : 0) : integer(count);
   const metricFields = ['net', 'liquidatedNet', 'drawdown', 'shares', 'cash', 'stockValue', 'endingEquity',
     'realizedPnl', 'unrealizedPnl', 'netPnl', 'win', 'averageWin', 'averageLoss', 'payoffRatio', 'initialCapital'];
-  const policyFields = ['name', 'entryMode', ...FIELDS.map(([field]) => field), 'entryDip', 'stopAnchor', 'addMode'];
+  const policyFields = ['name', 'entryMode', ...FIELDS.map(([field]) => field), 'entryDip', 'stopAnchor', 'addMode', 'signalHoldDays'];
   const importedPolicy = Object.fromEntries(policyFields.filter(key => typeof policy?.[key] === 'string'
     || Number.isFinite(policy?.[key])).map(key => [key, typeof policy[key] === 'string' ? label(policy[key]) : policy[key]]));
   for (const key of ['weights', 'targets', 'strategies']) {

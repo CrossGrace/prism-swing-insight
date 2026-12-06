@@ -5,7 +5,7 @@ import {MIXED_PRESET, rankSizing, sizingCandidates, sizingMetrics} from './sizin
 import {showChart} from './chart.mjs';
 import {MAX_MACRO_BYTES} from './runtime/macro-overlay.mjs';
 import {ratioLabel} from './formatters.mjs';
-import {loadRecordedProviderRuns, providerStatuses} from './v3-runs.mjs';
+import {loadRecordedProviderRuns, providerStatuses, OCI_STUDY_DATASET} from './v3-runs.mjs';
 
 const key = 'prism-oci-policies-v1';
 const dataKey = 'prism-oci-minute-bars-v1';
@@ -148,6 +148,8 @@ function loadPolicyFields(policy) {
     form.elements.namedItem(field).value = policy[field];
   }
   weights.forEach((input, i) => {input.value = (policy.weights ?? DEFAULT_WEIGHTS)[i];});
+  form.elements.signalHoldDays.value = policy.signalHoldDays ?? 0;
+  form.elements.addMode.value = policy.addMode ?? 'close';
   form.elements.entryDip.value = policy.entryDip ?? LADDER_DEFAULTS.entryDip;
   form.elements.targets.value = (policy.targets ?? LADDER_DEFAULTS.targets).join(', ');
   for (const checkbox of form.querySelectorAll('input[name="strategies"]')) {
@@ -162,6 +164,9 @@ function updatePolicyFields() {
   for (const [field] of FIELDS) {
     form.elements[field].parentElement.hidden = ladderMode() && !ladderFieldVisible(entryMode.value, field);
   }
+  for (const field of ['signalHoldDays', 'addMode']) {
+    form.elements[field].parentElement.hidden = entryMode.value !== 'capitalLadder';
+  }
   find('#macro-file-field').hidden = !restingMode() || ticker.value !== '010060';
   for (const id of ['#legacy-hold','#legacy-sizing']) find(id).hidden = ladderMode();
   sizingForm.closest('section').hidden = ladderMode();
@@ -174,7 +179,8 @@ function draftPolicy() {
     id: select.value, name: values.get('name').trim(),
     ...Object.fromEntries(FIELDS.map(([field]) => [field, form.elements.namedItem(field).valueAsNumber])),
     ...(ladderMode() ? {weights: weights.map(e=>e.valueAsNumber), targets: form.elements.targets.value.split(',').map(Number),
-      entryDip: form.elements.entryDip.valueAsNumber, stopAnchor: 'average', addMode:'close'} : {}),
+      entryDip: form.elements.entryDip.valueAsNumber, stopAnchor: 'average', addMode: restingMode() ? 'close' : form.elements.addMode.value,
+      ...(restingMode() ? {} : {signalHoldDays: Number(form.elements.signalHoldDays.value)})} : {}),
     entryMode: entryMode.value, strategies: values.getAll('strategies'),
   });
 }
@@ -432,13 +438,13 @@ function renderProviderDetails(provider) {
   if (!provider) return;
   const {id, status, observations, coverage, apiCostKrw, net, decisions} = provider;
   describeList(find('#provider-parameters'), [
-    ['비교 정책', id === 'S00' ? 'S00 · M11 눌림 반등' : id + ' · 변동성 지정가 및 Luna 시장·매수·매도 감독'],
+    ['비교 정책', id === 'S00' ? 'S00 · M11 눌림 반등' : id],
     ['검증 상태', providerStatuses[status]], ['시황 확보 거래일', coverage ?? '—'],
-    ['Luna 관측', id === 'S00' ? '규칙만 사용' : observations ?? '—'],
+    ['Luna 관측', ['S00', 'B01', 'B02'].includes(id) ? '규칙만 사용' : observations ?? '—'],
     ['Luna 비용', moneyLabel(apiCostKrw)], ['비교 수익률', percentage(net)],
   ]);
   find('#provider-evidence-status').textContent = decisions.length ? ''
-    : id === 'S00' ? 'Luna 판단을 사용하지 않은 기준 정책입니다.'
+    : ['S00', 'B01', 'B02'].includes(id) ? 'Luna 판단을 사용하지 않은 기준 정책입니다.'
       : '이 실행에 연결된 Luna 판단 원장이 없습니다.';
   find('#provider-decisions').hidden = !decisions.length;
   const actions = {KEEP:'유지', PAUSE:'매수 일시 중지', WIDEN:'매수 간격 확대', REDUCE:'매수 3% 감액',
@@ -502,7 +508,7 @@ function renderResult({summary, result, created_at}) {
     + ' · ' + timestamp.format(new Date(created_at));
   describeList(find('#metrics'), [
     ...(Number.isFinite(metrics.net) || !Number.isFinite(metrics.liquidatedNet)
-      ? [['비용 후 누적수익', percentage(metrics.net)]] : []),
+      ? [['종가 평가 수익', percentage(metrics.net)]] : []),
     ...(Number.isFinite(metrics.netPnl) ? [['비용 후 손익', moneyLabel(metrics.netPnl)]] : []),
     ...(Number.isFinite(metrics.liquidatedNet) ? [['청산 비용 포함 수익', percentage(metrics.liquidatedNet)]] : []), ['최대 낙폭', percentage(metrics.drawdown)],
     ['완료 거래', count == null ? '—' : count + '건'],
@@ -510,6 +516,8 @@ function renderResult({summary, result, created_at}) {
     ['현금 잔액', moneyLabel(metrics.cash)], ['보유 주식 평가액', moneyLabel(metrics.stockValue)],
     ['최종 평가액', moneyLabel(metrics.endingEquity)], ['실현 손익', moneyLabel(metrics.realizedPnl)],
     ['미실현 손익', moneyLabel(metrics.unrealizedPnl)], ['승률', percentage(metrics.win)],
+    ...(result.stress ?? []).map(row => [
+      '슬리피지 ' + row.slip + 'bp · 추가 지연 ' + row.delay + '분', percentage(row.net)]),
     ['이긴 거래 평균', percentage(metrics.averageWin)], ['진 거래 평균', percentage(metrics.averageLoss)],
     ['손익비', ratioLabel(metrics.payoffRatio)],
   ]);
@@ -517,6 +525,8 @@ function renderResult({summary, result, created_at}) {
     ...(isLadderMode(policy.entryMode) ? [
       ['단계별 자본 비중 (%)', policy.weights?.join(' · ') ?? '—'], ['3단계 익절 (%)', policy.targets?.join(' · ') ?? '—'],
       ['첫 진입 하락폭 (%)', policy.entryDip], ['손절 활성 시점', '6차 체결 후'],
+      ...(policy.entryMode === 'capitalLadder' ? [['최대 보유 거래일', policy.signalHoldDays || '제한 없음'],
+        ['추가매수 조건', policy.addMode === 'up' ? '반등 확인' : '종가 하락폭']] : []),
       ['손절 기준', policy.stopAnchor === 'sixth' ? '6차 체결가' : '잔량 가중평단'],
     ] : []),
     ...FIELDS.filter(([field]) => !isLadderMode(policy.entryMode) || ladderFieldVisible(policy.entryMode, field))
@@ -528,7 +538,14 @@ function renderResult({summary, result, created_at}) {
     ...(result.historySource?.notes ? [['실행 조건', result.historySource.notes]] : []),
     ['시뮬레이션 초기 현금', moneyLabel(metrics.initialCapital)],
   ]);
-  details.querySelector('details').open = Boolean(provider);
+  const copy = find('#copy-audit-policy');
+  copy.hidden = !result.stress;
+  copy.onclick = result.stress ? () => {
+    const id = 'audit-' + policy.id;
+    loadPreset(id, {...policy, name: summary.name});
+    if (select.value === id) location.hash = 'editor';
+  } : null;
+  details.querySelector('details').open = Boolean(provider || result.stress);
   find('#trade-count').textContent = provider && !provider.hasLedger ? '체결 원장 미확보'
     : imported && !events.length && trades.length
     ? trades.length + '건 · 평균 매수·매도 · 한국시간' : history.length + '회 체결 · 한국시간';
@@ -884,12 +901,12 @@ profitButton.addEventListener('click', async () => {
   profitEdit.hidden = true;
   profitPolicy = null;
   find('#profit-details').hidden = true;
-  profitStatus.textContent = 'OCI 분봉을 불러와 36개 조합을 비교하고 있습니다.';
+  profitStatus.textContent = 'OCI 분봉을 불러와 정책 조합을 비교하고 있습니다.';
   let worker;
   try {
     let source = dataset?.ticker === '010060' && dataset.file;
     if (!source) {
-      const response = await getResponse('minute-dataset?ticker=010060');
+      const response = await getResponse('minute-dataset?ticker=010060&id=' + OCI_STUDY_DATASET);
       const raw = await response.text();
       if (new Blob([raw]).size > MAX_DATASET_BYTES) throw new Error('분봉 파일 크기를 확인하세요.');
       source = JSON.parse(raw);
@@ -1034,7 +1051,7 @@ function route() {
     void loadRecordedHistory();
     if (!favoritesLoaded && !favoritesRequest) void loadFavorites();
     const archivedId = id === 'v3' ? 'v3-S00' : id;
-    void openRun(archivedId && /^(?:[0-9a-f-]{36}|v3-(?:\d{13}-)?S0[0-6])$/i.test(archivedId) ? archivedId : null);
+    void openRun(archivedId && /^(?:[0-9a-f-]{36}|v3-(?:(?:\d{13}-)?S0[0-6]|m70-B0[1-5]))$/i.test(archivedId) ? archivedId : null);
   }
 }
 

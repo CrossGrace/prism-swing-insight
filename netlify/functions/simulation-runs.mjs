@@ -53,7 +53,7 @@ function createRun(source, input) {
   const {trades, events, orders, ...metrics} = replay(sessions, policy, input.initialCapital, undefined, {macroDecisions});
   return {
     summary: {ticker: source.ticker, name: policy.name, start: input.start, end: input.end,
-      scope: input.scope, count: trades.length, net: metrics.net},
+      scope: input.scope, count: trades.length, net: metrics.liquidatedNet},
     result: {version: 2, policy, datasetId: input.datasetId ?? null, metrics, trades, events,
       series: chartSeries(sessions), ...(orders ? {orders, macroDecisions: macroDecisions ?? []} : {})},
   };
