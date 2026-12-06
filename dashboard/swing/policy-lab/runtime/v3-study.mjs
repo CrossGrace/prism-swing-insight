@@ -23,9 +23,9 @@ function supervisors(ticker, sample, atr, accepted, enabled, useRules) {
   }
   function marketMode(date, minute) {
     const opinion = action('market', date, minute, market);
-    if (useRules && (!opinion || opinion.action === 'KEEP')) {
+    if (useRules) {
       const kind = marketRules(current(date, minute));
-      return {action: kind, id: 'RULE_' + kind};
+      if (kind === 'PAUSE' || !opinion || opinion.action === 'KEEP') return {action: kind, id: 'RULE_' + kind};
     }
     return opinion;
   }

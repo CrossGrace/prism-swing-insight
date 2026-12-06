@@ -1,7 +1,7 @@
 import {LADDER_DEFAULTS, RESTING_DEFAULTS} from '../capital-ladder.mjs';
 
 export const BENCHMARK_CAPITAL = 10_000_000;
-export const M11 = {...LADDER_DEFAULTS, ...RESTING_DEFAULTS, entryMode: 'capitalLadder'};
+export const M11 = {...LADDER_DEFAULTS, ...RESTING_DEFAULTS, entryMode: 'capitalLadder', signalHoldDays: 3};
 export const FIXED = {...M11, entryMode: 'restingLadder'};
 export const SCENARIOS = [
   {id: '20bp', slip: 20, delay: 0, penetration: 0},

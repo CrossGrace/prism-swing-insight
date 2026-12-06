@@ -1,6 +1,6 @@
 // Completed-minute signals and next-minute orders. All amounts are KRW.
 export const DEFAULT_WEIGHTS = [10, 10, 10, 20, 20, 30, 0];
-export const LADDER_FIELDS = ['weights', 'targets', 'entryDip', 'stopAnchor', 'addMode'];
+export const LADDER_FIELDS = ['weights', 'targets', 'entryDip', 'stopAnchor', 'addMode', 'signalHoldDays'];
 export const LADDER_DEFAULTS = {
   weights: DEFAULT_WEIGHTS,
   targets: [1.5, 3, 5],
@@ -19,6 +19,10 @@ export const RESTING_DEFAULTS = {entryDip: 4, targets: [3, 6, 9], maxHoldDays: 3
 export const isLadderMode = mode => mode === 'capitalLadder' || mode === 'restingLadder';
 
 export function validateLadder(policy) {
+  if (policy.signalHoldDays !== undefined && (!Number.isInteger(policy.signalHoldDays)
+      || policy.signalHoldDays < 0 || policy.signalHoldDays > 3)) {
+    throw new Error('눌림 반등 보유일은 0~3 거래일이어야 합니다.');
+  }
   const { weights, targets, entryDip, stopAnchor, addMode } = policy;
   if (
     !Array.isArray(weights) ||
@@ -60,7 +64,7 @@ export function prepareLadder(sessions) {
 }
 export function runLadder(sessions, p, initialCapital = 10_000_000, executionDelayMinutes = 0, overlay, research = {}, supervisor) {
   const resting = p.entryMode === 'restingLadder';
-  const holdDays = resting ? p.maxHoldDays : research.signalHoldDays;
+  const holdDays = resting ? p.maxHoldDays : (research.signalHoldDays ?? p.signalHoldDays);
   const fillFactor = 1 - (research.restingPenetrationBps ?? 0) / 10_000;
   const weights = p.weights ?? DEFAULT_WEIGHTS;
   const stageLimit = weights[6] > 0 ? 7 : 6;
@@ -265,7 +269,7 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
         const stop =
           pos.stage >= 6 ? (p.stopAnchor === 'sixth' ? pos.sixthBuy : pos.avg) * (1 - p.stop / 100) : 0;
         const trail = pos.tightenedStop ?? 0;
-        if (stop && b.low <= stop) {
+        if (stop >= trail && stop && b.low <= stop) {
           const ref = Math.min(b.open, stop);
           mark(ref);
           sell(date, b, shares, ref, '6차 후 손절');

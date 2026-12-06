@@ -93,7 +93,7 @@ export function historicalStudy(source, evidence, cadence = 30) {
       afterLunaCostNet: ready ? result.afterApiNet : null, apiCostKrw: ready ? result.apiCostKrw : null,
       coverage: needsLuna ? coverage : id === 'B02' ? window.daysWithIndex : null,
       scheduled: needsLuna ? requested : null, observations: needsLuna ? availability.size : null,
-      applied: ready && needsLuna ? result.affectedDecisions.length : null,
+      applied: ready && needsLuna ? result.affectedDecisions.filter(id => observedIds.has(id)).length : null,
       drawdown: ready ? result.drawdown : null, riskViolations: ready ? result.violations : null,
       payoffRatio: ready ? result.payoffRatio : null, profitFactor: ready ? result.profitFactor : null,
       ...(ready && {wins: result.wins, completed: result.completed, averageWin: result.averageWin,
