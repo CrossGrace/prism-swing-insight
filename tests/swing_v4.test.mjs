@@ -129,6 +129,9 @@ test('minute refresh starts an authenticated ticker-specific workflow and verifi
       assert.deepEqual(JSON.parse(options.body), {ref: 'main', inputs: {ticker: '010060', refresh: true}});
       return Response.json({workflow_run_id: 23});
     }
+    if (url.endsWith('/runs/23/artifacts?per_page=10')) {
+      return Response.json({artifacts: [{name: 'minute-dataset-' + 'b'.repeat(64), expired: false}]});
+    }
     assert.ok(url.endsWith('/runs/23'));
     return Response.json(job);
   });
@@ -136,10 +139,22 @@ test('minute refresh starts an authenticated ticker-specific workflow and verifi
   assert.equal((await refresh(post, {})).status, 401);
   assert.equal((await refresh(new Request(endpoint, {method: 'POST'}), context)).status, 403);
   assert.deepEqual(await (await refresh(post, context)).json(), {id: 23});
-  assert.deepEqual(await (await refresh(new Request(endpoint + '&id=23'), context)).json(), {status: 'completed'});
+  assert.deepEqual(await (await refresh(new Request(endpoint + '&id=23'), context)).json(), {status: 'completed', datasetId: 'b'.repeat(64)});
   job.conclusion = 'failure';
   assert.deepEqual(await (await refresh(new Request(endpoint + '&id=23'), context)).json(), {status: 'failed'});
   job.display_title = 'Refresh KIS minute bars · 010120';
   assert.equal((await refresh(new Request(endpoint + '&id=23'), context)).status, 404);
-  assert.equal(fetch.mock.callCount(), 4);
+  assert.equal(fetch.mock.callCount(), 5);
+});
+
+test('short recent imports preserve the wider overlapping stored range', async () => {
+  const {historySources, storedHistory} = await import('../tools/minute_dataset_history.mjs');
+  const recent = {id: 'new', start: '2026-12-03', end: '2026-12-04'};
+  const long = {id: 'long', start: '2026-09-11', end: '2026-12-03'};
+  const contained = {id: 'contained', start: '2026-11-05', end: '2026-12-02'};
+  assert.deepEqual(historySources([recent, long, contained]), [recent, long]);
+  assert.equal(storedHistory([recent, long, contained]), long);
+  const merged = {id: 'merged', start: long.start, end: recent.end};
+  assert.equal(storedHistory([merged, recent, long]), merged);
+  assert.equal(storedHistory([{...merged, full: '2026-12-04'}, {...long, start: '2026-06-01'}]).id, 'merged');
 });

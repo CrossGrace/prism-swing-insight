@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -38,13 +38,13 @@ def main() -> int:
     parser.add_argument("--completed-today", action="store_true", help="Allow today's actual completed KRX session.")
     parser.add_argument("--out", type=Path, required=True, help="New local JSON file")
     parser.add_argument("--refresh-from", type=Path,
-                        help="Append completed sessions to a stored dataset, or use start dates when absent.")
+                        help="Fill missing completed sessions across the stored dataset range.")
     args = parser.parse_args()
     now = datetime.now(ZoneInfo("Asia/Seoul"))
     if args.out.exists():
         parser.error("Choose a new output file.")
 
-    sessions = []
+    by_day = {}
     split = args.validation_start.isoformat()
     if args.refresh_from is not None:
         start = args.start
@@ -52,10 +52,12 @@ def main() -> int:
             previous = json.loads(args.refresh_from.read_text(encoding="utf-8"))
             if previous.get("ticker") != args.ticker or previous.get("version") != 1:
                 parser.error("The saved dataset must match the selected ticker.")
-            sessions = previous["sessions"]
+            by_day = dict(previous["sessions"])
             split = previous["validationStart"]
-            start = date.fromisoformat(sessions[-1][0]) + timedelta(days=1)
-        schedule = _latest_schedule(start, now)[-150:]
+            if by_day:
+                start = date.fromisoformat(min(by_day))
+        target_schedule = _latest_schedule(start, now)[-150:]
+        schedule = [session for session in target_schedule if session[0] not in by_day]
     else:
         if (not args.start < args.validation_start <= args.end <= now.date()
             or (args.end == now.date() and not args.completed_today)):
@@ -76,11 +78,12 @@ def main() -> int:
                 args.ticker, day, opening=opening, closing=closing, strict_coverage=True,
             )
             last = continuous_session_last_minute(closing)
-            sessions.append([day, [
+            by_day[day] = [
                 [bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume]
                 for bar in bars if bar.time <= last
-            ]])
-        sessions = sessions[-150:]
+            ]
+        selected = target_schedule if args.refresh_from is not None else schedule
+        sessions = [[day, by_day[day]] for day, _, _ in selected]
         if len(sessions) < 2:
             parser.error("At least two completed sessions are required.")
         if not sessions[0][0] < split <= sessions[-1][0]:
