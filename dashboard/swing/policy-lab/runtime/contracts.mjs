@@ -38,6 +38,9 @@ export const BASELINE = {
 export const TICKERS = new Map([['010060', 'OCI홀딩스'], ['010120', 'LS ELECTRIC']]);
 export const MAX_DATASET_BYTES = 4_000_000;
 
+export const REPLAY_OPTIONS = ['lunaEnabled', 'marketEnabled', 'adaptivePricing', 'evidenceArm',
+  'restingDepth', 'sourceRunId'];
+
 export function validatePolicy(input) {
   const policy = {
     ...BASELINE,
@@ -64,6 +67,14 @@ export function validatePolicy(input) {
   if (!Array.isArray(policy.strategies) || policy.strategies.some(id => !STRATEGY_IDS.has(id))
       || new Set(policy.strategies).size !== policy.strategies.length) {
     throw new Error('매수 신호 선택을 확인하세요.');
+  }
+  if (['lunaEnabled', 'marketEnabled', 'adaptivePricing'].some(key =>
+    policy[key] !== undefined && typeof policy[key] !== 'boolean')
+      || (policy.evidenceArm != null && !/^(?:S0[1-6]|B0[1-5])$/.test(policy.evidenceArm))
+      || (policy.sourceRunId != null && !/^(?:[a-f0-9-]{36}|v3-(?:(?:\d{13}-)?S0[0-6]|m70-B0[1-5]))$/i.test(policy.sourceRunId))
+      || (policy.restingDepth !== undefined && (!Number.isInteger(policy.restingDepth)
+        || policy.restingDepth < 1 || policy.restingDepth > 7))) {
+    throw new Error('판단 옵션 또는 동시 지정가 주문 수를 확인하세요.');
   }
   if (isLadderMode(policy.entryMode)) validateLadder(policy);
   if (policy.entryMode === 'restingLadder' && policy.stopAnchor !== 'average') {

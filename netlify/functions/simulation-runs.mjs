@@ -1,3 +1,5 @@
+import {REPLAY_OPTIONS} from '../../dashboard/swing/policy-lab/runtime/contracts.mjs';
+import {replayWithSupervision} from '../../dashboard/swing/policy-lab/runtime/editor-replay.mjs';
 import {LADDER_FIELDS} from '../../dashboard/swing/policy-lab/capital-ladder.mjs';
 import {FIELDS, MAX_DATASET_BYTES, TICKERS, prepareReplay, replay, validatePolicy} from '../../dashboard/swing/policy-lab/replay.mjs';
 import {MAX_MACRO_BYTES} from '../../dashboard/swing/policy-lab/runtime/macro-overlay.mjs';
@@ -9,7 +11,8 @@ const headers = {'Cache-Control': 'private, no-store'};
 const json = (value, status = 200) => Response.json(value, {status, headers});
 const problem = (message, status) => json({message}, status);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const day = /^\d{4}-\d{2}-\d{2}$/;
+const day = value => /^\d{4}-\d{2}-\d{2}$/.test(value ?? '')
+  && new Date(value + 'T00:00:00Z').toJSON()?.slice(0, 10) === value;
 const instant = /^\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|\+00:00)$/;
 const listSize = 15;
 const summaryFields = 'id,created_at,summary,favorite_at';
@@ -30,8 +33,19 @@ async function loadRecordedChart(run, url, key) {
     session.date >= run.summary.start && session.date <= run.summary.end));
 }
 
-function createRun(source, input) {
-  const fields = ['id', 'name', 'entryMode', 'strategies', ...LADDER_FIELDS, ...FIELDS.map(([field]) => field)];
+async function marketHistory(url, key, {ticker, start, end}) {
+  const lookback = new Date(Date.parse(start) - 4 * 86_400_000).toISOString();
+  const response = await requestTable(url, key, 'prism_v3_market_history', {
+    select: 'payload', or: '(ticker.is.null,ticker.eq.' + ticker + ')',
+    and: '(available_at.gte.' + lookback + ',available_at.lt.' + end + 'T16:31:00+09:00)',
+    series: 'in.(KOSPI_DAILY,KOSDAQ_DAILY,SECTOR_DAILY,CHIPS_DAILY,RATE_DECISION)',
+    order: 'available_at.desc,id.desc', limit: 1000,
+  });
+  return {market: (await response.json()).map(row => row.payload)};
+}
+
+export function createRun(source, input) {
+  const fields = ['id', 'name', 'entryMode', 'strategies', ...REPLAY_OPTIONS, ...LADDER_FIELDS, ...FIELDS.map(([field]) => field)];
   const policy = validatePolicy(Object.fromEntries(fields
     .filter(field => Object.hasOwn(input.policy ?? {}, field))
     .map(field => [field, input.policy[field]])));
@@ -45,17 +59,33 @@ function createRun(source, input) {
   const endIndex = available.findIndex(session => session.date === input.end);
   if (startIndex < 0 || endIndex < startIndex) throw new Error('선택한 기간에 해당하는 거래일을 확인하세요.');
   const sessions = available.slice(startIndex, endIndex + 1);
-  const {macroDecisions} = input;
+  const {macroDecisions, evidence} = input;
+  if (evidence !== undefined && (!evidence || typeof evidence !== 'object' || Array.isArray(evidence)
+      || Buffer.byteLength(JSON.stringify(evidence)) > 1_000_000 || macroDecisions !== undefined)) {
+    throw new Error('시황·Luna 재생 기록은 최대 1 MB의 JSON 객체를 사용하세요.');
+  }
   if (macroDecisions !== undefined && (source.ticker !== '010060'
       || Buffer.byteLength(JSON.stringify(macroDecisions)) > MAX_MACRO_BYTES)) {
     throw new Error('OCI홀딩스 매크로 의견은 최대 64 KB까지 사용할 수 있습니다.');
   }
-  const {trades, events, orders, ...metrics} = replay(sessions, policy, input.initialCapital, undefined, {macroDecisions});
+  const {lunaEnabled, marketEnabled, adaptivePricing, entryMode, restingDepth} = policy;
+  if (macroDecisions !== undefined && (lunaEnabled !== undefined || marketEnabled !== undefined)) {
+    if (!lunaEnabled || !marketEnabled || !Array.isArray(macroDecisions)
+        || sessions.some(({date}) => !macroDecisions.some(row => row?.target_session === date))) {
+      throw new Error('OCI 매크로 의견을 사용하려면 두 판단 옵션을 켜고 각 거래일의 판단 기록을 불러오세요.');
+    }
+  }
+  const supervised = macroDecisions === undefined && (lunaEnabled || marketEnabled || adaptivePricing);
+  const {ledger, provider} = supervised
+    ? replayWithSupervision(source.ticker, [...data.search, ...data.validation], sessions, policy, input.initialCapital, evidence)
+    : {ledger: replay(sessions, policy, input.initialCapital, undefined, {macroDecisions,
+      ...(restingDepth !== undefined && entryMode === 'restingLadder' ? {ladderResearch: {restingDepth}} : {})})};
+  const {trades, events, orders, ...metrics} = ledger;
   return {
     summary: {ticker: source.ticker, name: policy.name, start: input.start, end: input.end,
       scope: input.scope, count: trades.length, net: metrics.liquidatedNet},
     result: {version: 2, policy, datasetId: input.datasetId ?? null, metrics, trades, events,
-      series: chartSeries(sessions), ...(orders ? {orders, macroDecisions: macroDecisions ?? []} : {})},
+      series: chartSeries(sessions), ...(provider ? {provider} : {}), ...(evidence ? {evidence} : {}), ...(orders ? {orders, macroDecisions: macroDecisions ?? []} : {})},
   };
 }
 
@@ -127,7 +157,7 @@ export default async function handler(request, context) {
     }
 
     const raw = await request.text();
-    if (Buffer.byteLength(raw) > MAX_DATASET_BYTES + MAX_MACRO_BYTES + 8192) return problem('최대 4 MB의 분봉 데이터를 사용할 수 있습니다.', 413);
+    if (Buffer.byteLength(raw) > MAX_DATASET_BYTES + 1_000_000 + 8192) return problem('최대 4 MB의 분봉 데이터를 사용할 수 있습니다.', 413);
     let input;
     try {
       input = JSON.parse(raw);
@@ -152,7 +182,7 @@ export default async function handler(request, context) {
 
     if (!uuid.test(input?.id ?? '') || !TICKERS.has(input.ticker)
         || !['all', 'search', 'validation'].includes(input.scope)
-        || !day.test(input.start) || !day.test(input.end)
+        || !day(input.start) || !day(input.end) || input.start > input.end
         || (input.datasetId != null && !/^[0-9a-f]{64}$/.test(input.datasetId))
         || !Number.isSafeInteger(input.initialCapital) || input.initialCapital <= 0) {
       return problem('종목, 정책, 시뮬레이션 기간을 확인하세요.', 400);
@@ -168,6 +198,28 @@ export default async function handler(request, context) {
     }
     if (source?.ticker !== input.ticker) return problem('선택한 종목의 분봉 데이터를 찾을 수 없습니다.', 400);
     let run;
+    if (input.evidence === undefined && input.macroDecisions === undefined
+        && (input.policy?.lunaEnabled === true || input.policy?.marketEnabled === true)
+        && uuid.test(input.policy?.sourceRunId ?? '')) {
+      const response = await requestTable(url, key, table,
+        {owner_id: owner, id: 'eq.' + input.policy.sourceRunId, select: 'summary,result', limit: 1});
+      const [parent] = await response.json();
+      if (parent?.summary?.ticker === input.ticker) {
+        input.evidence = parent.result?.evidence;
+        if (input.evidence === undefined && input.policy.lunaEnabled && input.policy.marketEnabled
+            && parent.result?.macroDecisions?.length) {
+          input.macroDecisions = parent.result.macroDecisions;
+        }
+      }
+    }
+    if (input.evidence === undefined && input.macroDecisions === undefined
+        && input.policy?.marketEnabled === true && input.policy?.lunaEnabled !== true) {
+      try {
+        input.evidence = await marketHistory(url, key, input);
+      } catch {
+        return problem('Supabase 시황을 불러오지 못했습니다. 시황 기록 파일을 사용할 수 있습니다.', 502);
+      }
+    }
     try {
       run = createRun(source, input);
     } catch (error) {

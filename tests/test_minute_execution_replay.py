@@ -324,3 +324,51 @@ def test_same_day_export_uses_actual_calendar_close():
     assert not _same_day_closed(schedule, datetime(2027, 1, 4, 15, 29, 59, tzinfo=tz))
     assert _same_day_closed(schedule, datetime(2027, 1, 4, 15, 30, tzinfo=tz))
     assert not _same_day_closed(schedule, datetime(2027, 1, 6, 16, 30, tzinfo=tz))
+
+
+def test_latest_minute_export_appends_only_completed_sessions(monkeypatch, tmp_path):
+    import json
+    import sys
+    from datetime import datetime
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+
+    from swing_insight import export_oci_minutes as exporter
+
+    previous = tmp_path / "previous.json"
+    output = tmp_path / "latest.json"
+    rows = [["090000", 100, 100, 100, 100, 1]]
+    base = {"version": 1, "ticker": "010060", "validationStart": "2026-12-02",
+            "sessions": [["2026-12-01", rows], ["2026-12-02", rows]]}
+    previous.write_text(json.dumps(base))
+    calls = []
+
+    class Clock:
+        @staticmethod
+        def now(zone):
+            assert zone == ZoneInfo("Asia/Seoul")
+            return datetime(2026, 12, 4, 14, 0, tzinfo=zone)
+
+    class Feed:
+        def ensure_token(self):
+            pass
+
+        def fetch_session_minute_bars(self, ticker, day, **options):
+            calls.append((ticker, day, options["strict_coverage"]))
+            return [SimpleNamespace(time="151900", open=100, high=100, low=100, close=100, volume=1)]
+
+    def calendar(start, end):
+        assert (start.isoformat(), end.isoformat()) == ("2026-12-03", "2026-12-04")
+        return [("2026-12-03", "090000", "153000"), ("2026-12-04", "090000", "153000")]
+
+    monkeypatch.setattr(exporter, "datetime", Clock)
+    monkeypatch.setattr(exporter, "_krx_minute_sessions", calendar)
+    monkeypatch.setattr(exporter, "KISMinuteClient", Feed)
+    monkeypatch.setattr(sys, "argv", ["export", "--refresh-from", str(previous), "--out", str(output)])
+    assert exporter.main() == 0
+    result = json.loads(output.read_text())
+    assert result["sessions"][:2] == base["sessions"]
+    assert result["sessions"][-1][0] == "2026-12-03"
+    assert result["validationStart"] == base["validationStart"]
+    assert json.loads(previous.read_text()) == base
+    assert calls == [("010060", "2026-12-03", True)]

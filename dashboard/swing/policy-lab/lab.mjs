@@ -1,3 +1,6 @@
+import {SOURCE_ARMS} from './v3-provider-study.mjs';
+import {HISTORY_ARMS} from './runtime/v3-history-study.mjs';
+import {POINT_A} from './runtime/point-a.mjs';
 import {readAgentTrace, readForwardPaper, readWalkForward} from './research.mjs';
 import {LADDER_DEFAULTS, RESTING_DEFAULTS, DEFAULT_WEIGHTS, isLadderMode} from './capital-ladder.mjs';
 import {BASELINE, ENTRY_MODES, FIELDS, MAX_DATASET_BYTES, STRATEGIES, TICKERS, prepareReplay, validatePolicy} from './replay.mjs';
@@ -16,6 +19,9 @@ const select = find('#policy-select');
 const coverage = find('#coverage');
 const ticker = find('#dataset-ticker');
 const remoteButton = find('#load-supabase');
+const refreshButton = find('#refresh-kis');
+const evidenceInput = find('#policy-evidence');
+const macroInput = find('#macro-file');
 const fileInput = find('#replay-file');
 const scope = find('#scope');
 const startDay = find('#start-day');
@@ -29,6 +35,8 @@ const sizingButton = find('#search-sizing');
 const sizingStatus = find('#sizing-status');
 const entryMode = form.elements.namedItem('entryMode');
 entryMode.replaceChildren(...Object.entries(ENTRY_MODES).map(([id, label]) => new Option(label, id)));
+form.elements.evidenceArm.append(...[...SOURCE_ARMS.slice(1), ...HISTORY_ARMS]
+  .map(([id, label]) => new Option(label, id)));
 const historyStatus = find('#history-status');
 const resultStatus = find('#result-status');
 const historyList = find('#history-list');
@@ -55,6 +63,10 @@ const reasons = {
   SESSION_END_EXIT: '장 종료', TIME_EXIT: '최대 보유일', POLICY_SIGNAL: '정책 신호', PYRAMID_ADD: '추세 증액',
 };
 let dataset;
+let editedPolicy;
+let historySeed;
+let datasetGeneration = 0;
+let refreshJob;
 let loadingData = false;
 let running = false;
 let sizing = false;
@@ -145,10 +157,19 @@ function showPolicies(id) {
 }
 
 function loadPolicyFields(policy) {
+  editedPolicy = policy;
+  evidenceInput.value = '';
+  macroInput.value = '';
+  find('#policy-source').hidden = !policy.sourceRunId;
+  find('#policy-source-link').href = '#results/' + (policy.sourceRunId ?? '');
+  form.elements.evidenceArm.value = policy.evidenceArm ?? '';
+  for (const field of ['lunaEnabled', 'marketEnabled', 'adaptivePricing']) form.elements[field].checked = policy[field] === true;
   for (const field of ['name', 'entryMode', ...FIELDS.map(([field]) => field)]) {
     form.elements.namedItem(field).value = policy[field];
   }
   weights.forEach((input, i) => {input.value = (policy.weights ?? DEFAULT_WEIGHTS)[i];});
+  form.elements.stopAnchor.value = policy.stopAnchor ?? 'average';
+  form.elements.restingDepth.value = policy.restingDepth ?? 1;
   form.elements.signalHoldDays.value = policy.signalHoldDays ?? 0;
   form.elements.addMode.value = policy.addMode ?? 'close';
   form.elements.entryDip.value = policy.entryDip ?? LADDER_DEFAULTS.entryDip;
@@ -168,7 +189,17 @@ function updatePolicyFields() {
   for (const field of ['signalHoldDays', 'addMode']) {
     form.elements[field].parentElement.hidden = entryMode.value !== 'capitalLadder';
   }
-  find('#macro-file-field').hidden = !restingMode() || ticker.value !== '010060';
+  const luna = form.elements.lunaEnabled.checked;
+  const market = form.elements.marketEnabled.checked;
+  find('#policy-supervision').disabled = !ladderMode();
+  find('#resting-depth').hidden = !restingMode();
+  find('#adaptive-pricing').hidden = !restingMode();
+  find('#evidence-arm-field').hidden = !ladderMode() || !luna && !market;
+  form.elements.stopAnchor.disabled = restingMode();
+  find('#policy-evidence-field').hidden = !ladderMode() || !luna && !market;
+  find('#macro-file-field').hidden = !restingMode() || ticker.value !== '010060' || !luna || !market;
+  find('#supervision-hint').textContent = !ladderMode() ? '분할매수 정책에서 판단 옵션을 사용할 수 있습니다.'
+    : luna || market ? '시황 판단은 Supabase 관측을 사용합니다. Luna를 켜면 선택 구간의 재생 기록이 필요합니다. 최신 분봉 수집은 가격 데이터만 갱신합니다.' : '';
   for (const id of ['#legacy-hold','#legacy-sizing']) find(id).hidden = ladderMode();
   sizingForm.closest('section').hidden = ladderMode();
   find('#signal-options').hidden = entryMode.value !== 'standard';
@@ -177,10 +208,16 @@ function updatePolicyFields() {
 function draftPolicy() {
   const values = new FormData(form);
   return validatePolicy({
-    id: select.value, name: values.get('name').trim(),
+    ...editedPolicy, id: editedPolicy.id, name: values.get('name').trim(),
+    lunaEnabled: ladderMode() && form.elements.lunaEnabled.checked,
+    marketEnabled: ladderMode() && form.elements.marketEnabled.checked,
+    adaptivePricing: restingMode() && form.elements.adaptivePricing.checked,
+    evidenceArm: ladderMode() ? form.elements.evidenceArm.value || null : null,
     ...Object.fromEntries(FIELDS.map(([field]) => [field, form.elements.namedItem(field).valueAsNumber])),
     ...(ladderMode() ? {weights: weights.map(e=>e.valueAsNumber), targets: form.elements.targets.value.split(',').map(Number),
-      entryDip: form.elements.entryDip.valueAsNumber, stopAnchor: 'average', addMode: restingMode() ? 'close' : form.elements.addMode.value,
+      entryDip: form.elements.entryDip.valueAsNumber,
+      stopAnchor: restingMode() ? 'average' : form.elements.stopAnchor.value,
+      restingDepth: restingMode() ? form.elements.restingDepth.valueAsNumber : 1, addMode: restingMode() ? 'close' : form.elements.addMode.value,
       ...(restingMode() ? {} : {signalHoldDays: Number(form.elements.signalHoldDays.value)})} : {}),
     entryMode: entryMode.value, strategies: values.getAll('strategies'),
   });
@@ -189,10 +226,13 @@ function draftPolicy() {
 form.addEventListener('submit', event => {
   event.preventDefault();
   try {
-    const policy = draftPolicy();
-    policies = policies.map(entry => entry.id === policy.id ? policy : entry);
-    showPolicies(policy.id);
-    save('정책을 저장했습니다.');
+    if (policies.length >= 24) throw new Error('정책은 최대 24개까지 저장할 수 있습니다.');
+    const policy = {...draftPolicy(), id: crypto.randomUUID()};
+    policies.push(policy);
+    editedPolicy = policy;
+    select.replaceChildren(...policies.map(entry => new Option(entry.name, entry.id)));
+    select.value = policy.id;
+    save('신규 정책으로 저장했습니다.');
   } catch (error) {
     saveStatus.textContent = error.message;
   }
@@ -202,6 +242,7 @@ entryMode.addEventListener('change', () => {
     for (const field of ladderCommon) form.elements[field].value = LADDER_DEFAULTS[field];
     if (restingMode()) {
       form.elements.maxHoldDays.value = RESTING_DEFAULTS.maxHoldDays;
+      form.elements.stopAnchor.value = 'average';
       form.elements.entryDip.value = RESTING_DEFAULTS.entryDip;
       form.elements.targets.value = RESTING_DEFAULTS.targets.join(', ');
     }
@@ -213,20 +254,6 @@ form.addEventListener('input', () => {
   saveStatus.textContent = '현재 입력값으로 실행할 수 있습니다. 보관하려면 정책을 저장하세요.';
 });
 select.addEventListener('change', () => showPolicies(select.value));
-find('#add-policy').addEventListener('click', () => {
-  if (!form.reportValidity()) return;
-  try {
-    if (policies.length >= 24) throw new Error('정책은 최대 24개까지 저장할 수 있습니다.');
-    const current = draftPolicy();
-    const policy = {...current, id: crypto.randomUUID(), name: current.name.slice(0, 46) + ' 복사본'};
-    policies.push(policy);
-    showPolicies(policy.id);
-    save('현재 입력값을 새 정책으로 추가했습니다.');
-    form.elements.namedItem('name').focus();
-  } catch (error) {
-    saveStatus.textContent = error.message;
-  }
-});
 function loadPreset(id, preset) {
   if (!policies.some(policy => policy.id === id)) {
     if (policies.length >= 24) {
@@ -256,12 +283,14 @@ function updateRunButton() {
   sizingButton.disabled = unavailable;
 }
 
-function updateDates() {
+function updateDates(preferredStart) {
+  if (!dataset) return;
   const {search, validation} = dataset.data;
   const sessions = scope.value === 'search' ? search : scope.value === 'validation' ? validation : [...search, ...validation];
   const dates = sessions.map(({date}) => date);
   startDay.replaceChildren(...dates.map(date => new Option(date, date)));
   endDay.replaceChildren(...dates.map(date => new Option(date, date)));
+  if (dates.includes(preferredStart)) startDay.value = preferredStart;
   endDay.value = dates.at(-1);
 }
 
@@ -272,7 +301,9 @@ function loadData(raw, id = null) {
   dataset = {id, data, ticker: source.ticker, file: id ? null : source};
   ticker.value = source.ticker;
   updatePolicyFields();
-  updateDates();
+  const preferredStart = datasetGeneration && historySeed?.ticker === source.ticker
+    ? (startDay.value || historySeed.start) : startDay.value;
+  updateDates(preferredStart);
   find('#date-controls').hidden = false;
   coverage.textContent = TICKERS.get(source.ticker) + ' · ' + (id ? 'Supabase' : '분봉 파일') + ' · '
     + data.barCount.toLocaleString('ko-KR') + '봉 · ' + data.search[0].date + ' ~ ' + data.validation.at(-1).date;
@@ -355,17 +386,19 @@ sizingForm.addEventListener('submit', async event => {
 async function loadDataset(read) {
   loadingData = true;
   updateRunButton();
-  for (const input of [ticker, remoteButton, fileInput]) input.disabled = true;
+  for (const input of [ticker, remoteButton, refreshButton, fileInput]) input.disabled = true;
+  const generation = datasetGeneration;
   const previous = coverage.textContent;
   coverage.textContent = '분봉을 불러오는 중입니다.';
   try {
-    await read();
+    await read(() => generation === datasetGeneration);
   } catch (error) {
     const message = error instanceof SyntaxError ? '분봉 데이터 형식을 확인하세요.' : error.message;
+    if (generation !== datasetGeneration) return;
     coverage.textContent = dataset && dataset.ticker === ticker.value
       ? previous + ' · 새 데이터 불러오기 실패. ' + message : message;
   } finally {
-    for (const input of [ticker, remoteButton, fileInput]) input.disabled = false;
+    for (const input of [ticker, remoteButton, refreshButton, fileInput]) input.disabled = false;
     loadingData = false;
     updateRunButton();
   }
@@ -382,20 +415,49 @@ async function getResponse(path, options) {
   return response;
 }
 
-remoteButton.addEventListener('click', () => loadDataset(async () => {
-  const response = await getResponse('minute-dataset?' + new URLSearchParams({ticker: ticker.value}));
+async function loadStoredMinutes(symbol, current) {
+  const response = await getResponse('minute-dataset?' + new URLSearchParams({ticker: symbol}));
   const id = response.headers.get('X-Dataset-Id');
   if (!id || !/^[0-9a-f]{64}$/.test(id)) throw new Error('Supabase 분봉 데이터 번호를 확인할 수 없습니다.');
-  loadData(await response.text(), id);
+  const raw = await response.text();
+  if (current()) loadData(raw, id);
+}
+
+remoteButton.addEventListener('click', () => loadDataset(current => loadStoredMinutes(ticker.value, current)));
+refreshButton.addEventListener('click', () => loadDataset(async current => {
+  const symbol = ticker.value;
+  const path = 'minute-refresh?' + new URLSearchParams({ticker: symbol});
+  if (refreshJob?.ticker !== symbol) {
+    const response = await getResponse(path, {method: 'POST'});
+    refreshJob = {ticker: symbol, id: (await response.json()).id};
+  }
+  const deadline = Date.now() + 40 * 60_000;
+  while (current() && Date.now() < deadline) {
+    const response = await getResponse(path + '&id=' + refreshJob.id);
+    const {status} = await response.json();
+    if (status === 'completed') {
+      refreshJob = null;
+      await loadStoredMinutes(symbol, current);
+      return;
+    }
+    if (status === 'failed') {
+      refreshJob = null;
+      throw new Error('한투 분봉 갱신에 실패했습니다. 잠시 후 다시 시도하세요.');
+    }
+    coverage.textContent = '한투 분봉을 수집하고 Supabase에 저장하는 중입니다.';
+    await new Promise(resolve => setTimeout(resolve, 5000));
+  }
+  if (current()) throw new Error('처리 시간이 길어지고 있습니다. 같은 버튼을 눌러 진행 상태를 확인하세요.');
 }));
 
 fileInput.addEventListener('change', () => {
   const file = fileInput.files[0];
   if (!file) return;
   fileInput.value = '';
-  void loadDataset(async () => {
+  void loadDataset(async current => {
     if (file.size > MAX_DATASET_BYTES) throw new Error('최대 4 MB의 분봉 파일을 사용할 수 있습니다.');
     const raw = await file.text();
+    if (!current()) return;
     loadData(raw);
     try {
       localStorage.setItem(dataKey, raw);
@@ -414,7 +476,7 @@ ticker.addEventListener('change', () => {
     : '이 종목의 분봉 데이터를 불러오세요.';
   updateRunButton();
 });
-scope.addEventListener('change', updateDates);
+scope.addEventListener('change', () => updateDates(startDay.value));
 startDay.addEventListener('change', () => {
   if (endDay.value < startDay.value) endDay.value = startDay.value;
 });
@@ -491,11 +553,11 @@ function renderProviderDetails(provider) {
   describeList(find('#provider-parameters'), [
     ['비교 정책', id === 'S00' ? 'S00 · M11 눌림 반등' : id],
     ['검증 상태', providerStatuses[status]], ['시황 확보 거래일', coverage ?? '—'],
-    ['Luna 관측', ['S00', 'B01', 'B02'].includes(id) ? '규칙만 사용' : observations ?? '—'],
+    ['Luna 관측', (provider.lunaEnabled === false || ['S00', 'B01', 'B02'].includes(id)) ? '규칙만 사용' : observations ?? '—'],
     ['Luna 비용', moneyLabel(apiCostKrw)], ['비교 수익률', percentage(net)],
   ]);
   find('#provider-evidence-status').textContent = decisions.length ? ''
-    : ['S00', 'B01', 'B02'].includes(id) ? 'Luna 판단을 사용하지 않은 기준 정책입니다.'
+    : (provider.lunaEnabled === false || ['S00', 'B01', 'B02'].includes(id)) ? 'Luna 판단을 사용하지 않은 기준 정책입니다.'
       : '이 실행에 연결된 Luna 판단 원장이 없습니다.';
   find('#provider-decisions').hidden = !decisions.length;
   const actions = {KEEP:'유지', PAUSE:'매수 일시 중지', WIDEN:'매수 간격 확대', REDUCE:'매수 3% 감액',
@@ -521,7 +583,8 @@ function renderResult({id, summary, result, created_at}) {
   find('#result-lineage-missing').hidden = Boolean(revision);
   if (revision) lineageLink.href = '#editor/' + revision;
   else lineageLink.removeAttribute('href');
-  const {metrics, policy, trades = [], events = [], orders, macroDecisions = [], series = [], provider} = result;
+  const {metrics, policy: savedPolicy = {}, trades = [], events = [], orders, macroDecisions = [], series = [], provider} = result;
+  const policy = id === POINT_A.runId ? POINT_A.policy : savedPolicy;
   renderProviderDetails(provider);
   find('#order-panel').hidden = !orders;
   if (orders) {
@@ -593,15 +656,50 @@ function renderResult({id, summary, result, created_at}) {
       ? policy.strategies.map(id => STRATEGIES.find(item => item.id === id)?.name ?? id).join(', ') || '없음'
       : '기존 실행 기록'],
     ...(result.historySource?.notes ? [['실행 조건', result.historySource.notes]] : []),
+    ...(['lunaEnabled', 'marketEnabled'].filter(field => policy[field] !== undefined)
+      .map(field => [field === 'lunaEnabled' ? 'Luna 판단' : '시황 판단', policy[field] ? '켜짐' : '꺼짐'])),
     ['시뮬레이션 초기 현금', moneyLabel(metrics.initialCapital)],
   ]);
-  const copy = find('#copy-audit-policy');
-  copy.hidden = !result.stress;
-  copy.onclick = result.stress ? () => {
-    const id = 'audit-' + policy.id;
-    loadPreset(id, {...policy, name: summary.name});
-    if (select.value === id) location.hash = 'editor';
-  } : null;
+  find('#copy-policy-status').textContent = '';
+  find('#copy-audit-policy').onclick = () => {
+    try {
+      if (!policy || !Object.keys(policy).some(key => key !== 'name' && key !== 'id')) {
+        throw new Error('이 실행 기록에는 편집할 정책 설정이 없습니다.');
+      }
+      const archivedArm = provider && /^(?:S0[1-6]|B0[1-5])$/.test(provider.id) ? provider.id : null;
+      const macroDecisions = result.macroDecisions?.length ? result.macroDecisions : undefined;
+      const draft = validatePolicy({...policy, id: crypto.randomUUID(), sourceRunId: id,
+        ...(archivedArm ? {adaptivePricing: true, evidenceArm: archivedArm} : {}),
+        lunaEnabled: policy.lunaEnabled ?? Boolean(macroDecisions || archivedArm && !['B01', 'B02'].includes(archivedArm)),
+        marketEnabled: policy.marketEnabled ?? Boolean(macroDecisions || archivedArm && !['B01', 'B03'].includes(archivedArm)),
+      });
+      historySeed = {id, ticker: summary.ticker, start: summary.start, macroDecisions, evidence: result.evidence};
+      datasetGeneration++;
+      ticker.value = summary.ticker;
+      scope.value = 'all';
+      const hasCapital = Number.isSafeInteger(metrics.initialCapital) && metrics.initialCapital > 0;
+      initialCapital.value = hasCapital ? metrics.initialCapital : initialCapital.defaultValue;
+      if (dataset?.ticker === ticker.value) updateDates(summary.start);
+      else {
+        startDay.replaceChildren();
+        endDay.replaceChildren();
+        ticker.dispatchEvent(new Event('change'));
+      }
+      select.querySelector('option[data-draft]')?.remove();
+      const option = new Option(draft.name + ' (편집 중)', draft.id);
+      option.dataset.draft = '';
+      select.add(option);
+      select.value = draft.id;
+      loadPolicyFields(draft);
+      saveStatus.textContent = '실행 당시 설정을 열었습니다. 수정한 설정은 신규 정책으로 저장할 수 있습니다.'
+        + (hasCapital ? '' : ' 원본 초기 현금 기록이 없어 기본값을 표시합니다.');
+      updateRunButton();
+      location.hash = 'editor';
+      find('#edit-title').scrollIntoView({block: 'start'});
+    } catch (error) {
+      find('#copy-policy-status').textContent = error.message;
+    }
+  };
   details.querySelector('details').open = Boolean(provider || result.stress);
   find('#trade-count').textContent = provider && !provider.hasLedger ? '체결 원장 미확보'
     : imported && !events.length && trades.length
@@ -846,86 +944,6 @@ async function openRun(id) {
   }
 }
 
-const importForm = find('#import-form');
-const importTicker = find('#import-ticker');
-importTicker.replaceChildren(...[...TICKERS].map(([code, name]) => new Option(name, code)));
-importForm.addEventListener('submit', async event => {
-  event.preventDefault();
-  const status = find('#import-status');
-  const button = importForm.querySelector('button');
-  const [file] = find('#import-file').files;
-  if (!file) return;
-  if (!file.size || file.size > 2_000_000) {
-    status.textContent = '2 MB 이하의 CSV 또는 JSON 파일을 선택하세요.';
-    return;
-  }
-  status.textContent = '실행 기록을 저장하고 있습니다.';
-  button.disabled = true;
-  try {
-    const response = await getResponse('simulation-runs?import=1', {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({file: file.name, content: await file.text(), ticker: importTicker.value}),
-    });
-    const {id, count, inserted} = await response.json();
-    status.textContent = inserted ? inserted + '건을 저장했습니다.' : '이미 저장된 실행 기록 ' + count + '건입니다.';
-    historyRequest?.abort();
-    void loadHistory();
-    location.hash = 'results/' + id;
-  } catch (error) {
-    status.textContent = error.message;
-  } finally {
-    button.disabled = false;
-  }
-});
-
-find('#study-file').addEventListener('change', async event => {
-  const [file] = event.target.files;
-  if (!file) return;
-  const status = find('#study-status');
-  try {
-    if (file.size > MAX_DATASET_BYTES) throw new Error();
-    const {dataset, rounds, final} = JSON.parse(await file.text());
-    if (dataset.ticker !== '010060' || !Array.isArray(rounds) || rounds.length !== 3) throw new Error();
-    const selected = final.selected;
-    validatePolicy(selected.policy);
-    const rows = find('#study-rows');
-    rows.replaceChildren();
-    const addRow = values => {
-      const row = rows.insertRow();
-      for (const value of values) row.insertCell().textContent = value;
-    };
-    for (const {number, candidates, winner} of rounds) {
-      const m = winner.metrics;
-      addRow([number + '차 · ' + candidates.length + '개', winner.policy.name,
-        percentage(m.liquidatedNet), percentage(m.drawdown), m.count + '건']);
-    }
-    for (const entry of [selected, final.previous, final.baseline]) {
-      const m = entry.metrics;
-      addRow(['후반 16일', entry.policy.name, percentage(m.liquidatedNet), percentage(m.drawdown), m.count + '건']);
-    }
-    addRow(['후반 16일', '단순 보유', percentage(final.buyAndHold.liquidatedNet), '—', '1건']);
-    status.textContent = dataset.start + ' ~ ' + dataset.end + ' · 1분봉 '
-      + dataset.bars.toLocaleString('ko-KR') + '개 · 초기자금 1,000만원. 앞 36일에서 후보를 선정하고 이전 연구에 사용한 후반 16일에서 재검증했습니다.';
-    find('#study-verdict').textContent = '선정 후보의 후반 청산 추정 잔액은 '
-      + moneyLabel(Math.round(selected.metrics.cashAfterExit)) + '입니다. 현금 보유 수익률은 0%였습니다.';
-    find('#load-study-policy').onclick = () => {
-      if (policies.length >= 24) {
-        status.textContent = '정책 편집본을 최대 24개까지 저장할 수 있습니다.';
-        return;
-      }
-      const draft = validatePolicy({...selected.policy, id: crypto.randomUUID()});
-      policies.push(draft);
-      showPolicies(draft.id);
-      save('연구 후보를 새 편집본에 복사했습니다.');
-      location.hash = 'editor';
-    };
-    find('#study-content').hidden = false;
-  } catch {
-    find('#study-content').hidden = true;
-    status.textContent = 'OCI 스윙 3회 실험 결과 JSON을 확인하세요.';
-  }
-});
-
 function bindResearchFile(selector, status, parse, render) {
   let selected = 0;
   find(selector).addEventListener('change', async event => {
@@ -1127,13 +1145,21 @@ runButton.addEventListener('click', async () => {
       start: startDay.value, end: endDay.value, scope: scope.value, policy: draftPolicy(),
       initialCapital: Number(initialCapital.value),
     };
-    const macroFile = find('#macro-file').files[0];
-    if (macroFile && !find('#macro-file-field').hidden) {
-      if (macroFile.size > MAX_MACRO_BYTES) throw new Error('매크로 의견 JSON은 최대 64 KB입니다.');
-      try {
+    const retained = payload.policy.sourceRunId === historySeed?.id ? historySeed : null;
+    if (payload.policy.lunaEnabled || payload.policy.marketEnabled || payload.policy.adaptivePricing) {
+      const [evidenceFile] = evidenceInput.files;
+      const [macroFile] = macroInput.files;
+      if (evidenceFile && macroFile) throw new Error('시황·Luna 기록 또는 OCI 매크로 의견 중 한 파일을 선택하세요.');
+      if (evidenceFile) {
+        if (evidenceFile.size > 1_000_000) throw new Error('시황·Luna 기록은 최대 1 MB입니다.');
+        payload.evidence = JSON.parse(await evidenceFile.text());
+      } else if (macroFile && !find('#macro-file-field').hidden) {
+        if (macroFile.size > MAX_MACRO_BYTES) throw new Error('매크로 의견 JSON은 최대 64 KB입니다.');
         payload.macroDecisions = JSON.parse(await macroFile.text());
-      } catch {
-        throw new Error('매크로 의견 JSON의 형식을 확인하세요.');
+      } else if (retained?.evidence) {
+        payload.evidence = retained.evidence;
+      } else if (retained?.macroDecisions && !find('#macro-file-field').hidden) {
+        payload.macroDecisions = retained.macroDecisions;
       }
     }
     const serialized = JSON.stringify(payload);
@@ -1148,7 +1174,7 @@ runButton.addEventListener('click', async () => {
     location.hash = 'results/' + id;
     refreshHistory();
   } catch (error) {
-    runStatus.textContent = error.message;
+    runStatus.textContent = error instanceof SyntaxError ? '판단 기록의 JSON 형식을 확인하세요.' : error.message;
   } finally {
     running = false;
     updateRunButton();

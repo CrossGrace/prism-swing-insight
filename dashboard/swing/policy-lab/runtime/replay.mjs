@@ -40,12 +40,13 @@ export function replay(sessions, inputPolicy, initialCapital, decisionProvider =
     throw new Error('기록된 매크로 의견은 일일 지정가 정책에서만 사용할 수 있습니다.');
   }
   if (ladderResearch !== undefined) {
-    const {signalHoldDays, restingPenetrationBps} = ladderResearch ?? {};
+    const {signalHoldDays, restingPenetrationBps, restingDepth} = ladderResearch ?? {};
     if (!ladderResearch || typeof ladderResearch !== 'object' || Array.isArray(ladderResearch)
-        || Object.keys(ladderResearch).some(key => key !== 'signalHoldDays' && key !== 'restingPenetrationBps')
+        || Object.keys(ladderResearch).some(key => key !== 'signalHoldDays' && key !== 'restingPenetrationBps' && key !== 'restingDepth')
         || !isLadderMode(basePolicy.entryMode)
         || (signalHoldDays !== undefined && (basePolicy.entryMode !== 'capitalLadder'
           || !Number.isInteger(signalHoldDays) || signalHoldDays < 1 || signalHoldDays > 3))
+        || (restingDepth !== undefined && basePolicy.entryMode !== 'restingLadder')
         || (restingPenetrationBps !== undefined && (basePolicy.entryMode !== 'restingLadder'
           || !Number.isInteger(restingPenetrationBps) || restingPenetrationBps < 0 || restingPenetrationBps > 100))) {
       throw new Error('분할매수 연구의 보유일 또는 가격 통과 조건을 확인하세요.');
