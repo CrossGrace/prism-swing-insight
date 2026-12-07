@@ -244,7 +244,9 @@
               </div>
               <p><a id="result-lineage-link" hidden>정책 계보 보기</a><span id="result-lineage-missing" hidden>정책 계보 미확인</span></p>
               <dl class="metrics" id="metrics"></dl>
-              <details><summary>실행 당시 정책 설정</summary><dl class="params" id="parameters"></dl><button type="button" id="copy-audit-policy" hidden>이 조건으로 정책 편집</button></details>
+              <details><summary>실행 당시 정책 설정</summary><dl class="params" id="parameters"></dl></details>
+              <button type="button" id="copy-audit-policy">정책 수정</button>
+              <p id="copy-policy-status" role="status"></p>
             </section>
             <section id="provider-detail" class="panel" hidden>
               <h2>적용 정책 및 Luna 판단</h2>
@@ -293,32 +295,6 @@
               </details>
             </section>
           </div>
-          <section class="panel" aria-labelledby="import-title">
-            <h2 id="import-title">외부 시뮬레이션 결과 가져오기</h2>
-            <form id="import-form">
-              <div class="fields">
-                <label>결과 파일 <input id="import-file" type="file" accept=".csv,.json,text/csv,application/json" required></label>
-                <label>CSV 종목 <select id="import-ticker"></select></label>
-              </div>
-              <button type="submit">실행 히스토리에 저장</button>
-              <p id="import-status" role="status"></p>
-            </form>
-          </section>
-          <section class="panel research-results" aria-labelledby="study-title">
-            <h2 id="study-title">OCI홀딩스 스윙 정책 · 3회 실험</h2>
-            <p id="study-status" role="status">연구 결과 JSON을 선택하면 회차별 수익과 후반 검증 결과를 확인할 수 있습니다.</p>
-            <label>연구 결과 열기 <input type="file" id="study-file" accept=".json,application/json"></label>
-            <div id="study-content" hidden>
-              <div class="table-wrap research-table">
-                <table aria-label="회차별 선정 정책과 같은 기간 비교 결과">
-                  <thead><tr><th scope="col">구간</th><th scope="col">정책</th><th scope="col">청산 비용 반영 수익률</th><th scope="col">최대 낙폭</th><th scope="col">완료 거래</th></tr></thead>
-                  <tbody id="study-rows"></tbody>
-                </table>
-              </div>
-              <p id="study-verdict"></p>
-              <button type="button" id="load-study-policy">선정 후보를 정책 편집기로 복사</button>
-            </div>
-          </section>
         </div>
       </div>
     </div>
@@ -327,20 +303,15 @@
         <h2 id="policy-lineage-title">정책 계보</h2>
         <div id="policy-lineage-tree"></div>
       </section>
-      <section class="panel" aria-labelledby="v3-policies-title">
-        <h2 id="v3-policies-title">V3 공급자 정책</h2>
-        <p>정책을 선택하고 분봉과 공급자별 Luna 원장으로 과거 시뮬레이션을 실행할 수 있습니다.</p>
-        <ul id="v3-policy-list"></ul>
-        <a href="#results">시뮬레이션 실행 히스토리</a>
-      </section>
       <section class="panel" aria-labelledby="data-title">
         <h2 id="data-title">분봉 데이터</h2>
         <div class="controls">
           <label class="field">종목 <select id="dataset-ticker"><option value="010060">OCI홀딩스</option><option value="010120">LS ELECTRIC</option></select></label>
-          <button id="load-supabase" type="button">Supabase에서 불러오기</button>
+          <button id="load-supabase" type="button">불러오기</button>
+          <button id="refresh-kis" type="button">최신으로 불러오기</button>
           <label class="field">분봉 파일 <input id="replay-file" type="file" accept=".json,application/json"></label>
         </div>
-        <p id="coverage" role="status">Supabase에서 불러오거나 1분봉 파일을 선택하세요.</p>
+        <p id="coverage" role="status">불러오기는 Supabase에 저장된 분봉을 사용합니다. 최신으로 불러오기는 한투에서 마감된 거래일을 수집한 뒤 불러옵니다.</p>
         <div id="date-controls" class="controls" hidden>
           <label class="field">구간 <select id="scope"><option value="all">전체</option><option value="search">탐색</option><option value="validation">후반 검증</option></select></label>
           <label class="field">시작일 <select id="start-day"></select></label>
@@ -349,9 +320,9 @@
       </section>
       <section class="panel" aria-labelledby="edit-title">
         <h2 id="edit-title">정책 설정</h2>
+        <p id="policy-source" hidden><a id="policy-source-link">원본 실행 보기</a></p>
         <div class="controls">
           <label class="field">정책 <select id="policy-select"></select></label>
-          <button id="add-policy" type="button">선택 정책 복제</button>
           <button id="load-mixed-policy" type="button">OCI 혼합 정책 불러오기</button>
           <button type="button" id="load-ladder">자본금 분할 정책 불러오기</button>
           <button type="button" id="load-resting">일일 지정가 정책 불러오기</button>
@@ -361,10 +332,25 @@
             <label class="field">정책 이름 <input name="name" required maxlength="56"></label>
             <label class="field">진입 방식 <select name="entryMode"></select></label>
           </div>
+          <fieldset id="policy-supervision">
+            <legend>판단 옵션</legend>
+            <div class="fields">
+              <label><input type="checkbox" name="lunaEnabled"> Luna 판단</label>
+              <label><input type="checkbox" name="marketEnabled"> 시황 판단</label>
+              <label id="adaptive-pricing"><input type="checkbox" name="adaptivePricing"> 변동성 기반 지정가</label>
+              <label id="evidence-arm-field" hidden>판단 기록 구분 <select name="evidenceArm"><option value="">기본</option></select></label>
+            </div>
+            <label class="field" id="policy-evidence-field" hidden>시황·Luna 재생 기록 (JSON)
+              <input id="policy-evidence" type="file" accept=".json,application/json">
+            </label>
+            <p class="hint" id="supervision-hint"></p>
+          </fieldset>
           <fieldset id="ladder-inputs" hidden><legend>자본금 분할 정책</legend>
             <div class="fields" id="ladder-weights"></div>
             <div class="fields">
               <label>눌림 반등 최대 보유 거래일 <select name="signalHoldDays"><option value="0">제한 없음</option><option>1</option><option>2</option><option>3</option></select></label>
+              <label>6차 체결 후 손절 기준 <select name="stopAnchor"><option value="average">잔량 가중평단</option><option value="sixth">6차 매수가</option></select></label>
+              <label id="resting-depth">동시 지정가 주문 수 <input name="restingDepth" type="number" min="1" max="7" step="1"></label>
               <label>추가매수 조건 <select name="addMode"><option value="close">종가 하락폭</option><option value="up">하락 후 반등 확인</option></select></label>
               <label>첫 진입 하락폭 (%) <input name="entryDip" type="number" min="0.01" max="99" step="0.01"></label>
               <label>3단계 익절 목표 (%) <input name="targets" value="1.5, 3, 5"></label>
@@ -377,7 +363,7 @@
             <div id="strategy-options"></div>
           </fieldset>
           <p id="legacy-sizing" class="hint">첫 매수 한도는 수수료를 포함합니다. 남은 예산은 추가매수 단계에 나눠 배정합니다. 혼합 방식은 투자 비중 한도를 두 신호에 균등 배정합니다.</p>
-          <button type="submit">정책 저장</button>
+          <button type="submit">신규 정책으로 저장</button>
         </form>
         <p id="save-status" role="status">정책 편집본은 이 브라우저에 저장됩니다.</p>
       </section>
@@ -387,7 +373,7 @@
           <label class="field capital-field">초기 현금(원)
             <input id="initial-capital" type="number" min="1" step="10000" value="10000000" required>
           </label>
-          <label id="macro-file-field" class="field" hidden>OCI 매크로 의견 JSON (선택)
+          <label id="macro-file-field" class="field" hidden>OCI 매크로 의견 JSON
             <input id="macro-file" type="file" accept=".json,application/json">
           </label>
           <small class="hint">표시용 시뮬레이션 자금입니다. 보유 주식은 정수 단위로 계산합니다.</small>

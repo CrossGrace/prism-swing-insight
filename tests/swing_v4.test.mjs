@@ -89,3 +89,57 @@ test('depth search evaluates stress assumptions before passing one depth to vali
   assert.deepEqual(study.validation.map(({scenario}) => scenario),
     study.ranked[0].search.map(({scenario}) => scenario));
 });
+
+test('the dashboard replays saved policy settings, applies toggles and rejects incomplete evidence', async () => {
+  const {createRun} = await import('../netlify/functions/simulation-runs.mjs');
+  const indexPair = [...evidence, {...evidence[0], id: 'index-2', series: 'KOSDAQ_DAILY'}];
+  const policy = {...POINT_A.policy, name: '편집본', entryMode: 'restingLadder', restingDepth: 2};
+  const args = {policy, start: date, end: date, scope: 'all', initialCapital: 12_000_000};
+  const baseline = createRun(source, args).result;
+  assert.equal(baseline.policy.name, '편집본');
+  assert.equal(baseline.policy.restingDepth, 2);
+  assert.equal(baseline.metrics.initialCapital, 12_000_000);
+  assert.ok(baseline.events.length > 0);
+  assert.equal(POINT_A.policy.entryMode, 'capitalLadder');
+  const market = createRun(source, {...args, policy: {...policy, marketEnabled: true},
+    evidence: {market: indexPair}}).result;
+  assert.equal(market.events.length, 0);
+  assert.equal(market.provider.lunaEnabled, false);
+  const luna = createRun(source, {...args, policy: {...policy, marketEnabled: true, lunaEnabled: true},
+    evidence: {market: indexPair.map(row => ({...row, value: 0})), decisions}}).result;
+  assert.ok(luna.provider.decisions.some(row => row.id === 'market-1' && row.applied));
+  assert.throws(() => createRun(source, {...args, policy: {...policy, lunaEnabled: true},
+    evidence: {market: indexPair, decisions}}), /Luna 판단 기록이 부족/);
+  assert.throws(() => createRun(source, {...args, policy: {...policy, marketEnabled: true},
+    evidence: {market: []}}), /시황 기록이 부족/);
+});
+
+test('minute refresh starts an authenticated ticker-specific workflow and verifies its status', async t => {
+  const {default: refresh} = await import('../netlify/functions/minute-refresh.mjs');
+  const origin = 'https://dashboard.test';
+  const endpoint = origin + '/.netlify/functions/minute-refresh?ticker=010060';
+  const context = {user: {id: 'fixture'}};
+  const job = {path: '.github/workflows/supabase-minute-ingest.yml', event: 'workflow_dispatch',
+    head_branch: 'main', display_title: 'Refresh KIS minute bars · 010060', status: 'completed', conclusion: 'success'};
+  globalThis.Netlify = {env: new Map([['PRISM_MINUTE_WORKFLOW_TOKEN', 'fixture']])};
+  t.after(() => Reflect.deleteProperty(globalThis, 'Netlify'));
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (options.method === 'POST') {
+      assert.ok(url.endsWith('/supabase-minute-ingest.yml/dispatches'));
+      assert.deepEqual(JSON.parse(options.body), {ref: 'main', inputs: {ticker: '010060', refresh: true}});
+      return Response.json({workflow_run_id: 23});
+    }
+    assert.ok(url.endsWith('/runs/23'));
+    return Response.json(job);
+  });
+  const post = new Request(endpoint, {method: 'POST', headers: {origin}});
+  assert.equal((await refresh(post, {})).status, 401);
+  assert.equal((await refresh(new Request(endpoint, {method: 'POST'}), context)).status, 403);
+  assert.deepEqual(await (await refresh(post, context)).json(), {id: 23});
+  assert.deepEqual(await (await refresh(new Request(endpoint + '&id=23'), context)).json(), {status: 'completed'});
+  job.conclusion = 'failure';
+  assert.deepEqual(await (await refresh(new Request(endpoint + '&id=23'), context)).json(), {status: 'failed'});
+  job.display_title = 'Refresh KIS minute bars · 010120';
+  assert.equal((await refresh(new Request(endpoint + '&id=23'), context)).status, 404);
+  assert.equal(fetch.mock.callCount(), 4);
+});

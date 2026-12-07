@@ -10,9 +10,9 @@ import {technicalHistory} from './v3-history-study.mjs';
 const roles = ['market', 'buy', 'sell'];
 const tradingDate = at => new Date(at + 9 * 3600000).toISOString().slice(0, 10);
 
-function supervisor(policy, decisions) {
+export function ladderSupervisor(policy, decisions, marketMode = () => null) {
   const at = (role, date, minute) => activeDecision(decisions, role, false, openTime(date, minute));
-  const entry = (date, minute) => ['market', 'buy'].map(role => at(role, date, minute));
+  const entry = (date, minute) => [marketMode(date, minute), ...['market', 'buy'].map(role => at(role, date, minute))];
   return {
     buy(date, minute) {
       const opinions = entry(date, minute);
@@ -23,7 +23,7 @@ function supervisor(policy, decisions) {
     },
     order(date, minute) {
       const widen = entry(date, minute).find(row => row?.action === 'WIDEN');
-      return widen ? {id: widen.id, entryDip: Math.min(7, policy.entryDip * 1.25),
+      return widen ? {id: widen.id, entryDip: Math.min(99, policy.entryDip * 1.25, Math.max(7, policy.entryDip)),
         spacing: policy.addStepPct * 1.25} : null;
     },
     exit(date, minute) {
@@ -79,7 +79,7 @@ export function runV4Study(source, {market = [], decisions = [], mode = 'replay'
         continue;
       }
       const ledger = runLadder(resting ? sessions : signalTape, policy, POINT_A.initialCapital, delay, undefined,
-        {restingPenetrationBps: penetration, restingDepth}, luna ? supervisor(policy, accepted) : undefined);
+        {restingPenetrationBps: penetration, restingDepth}, luna ? ladderSupervisor(policy, accepted) : undefined);
       const applied = new Set((ledger.supervisorAudit ?? []).map(row => row.decisionId));
       for (const order of ledger.orders ?? []) {
         for (const decisionId of [order.priceDecisionId, order.decisionId, ...(order.pauseDecisionIds ?? [])]) {

@@ -10,7 +10,7 @@ import {marketTimeline, openTime, priorVolatility, timestamp} from './v3-market.
 
 export {ARMS, SCENARIOS} from './v3-terms.mjs';
 
-function supervisors(ticker, sample, atr, accepted, enabled, useRules) {
+export function v3Supervisors(ticker, sample, atr, accepted, enabled, useRules, policy = FIXED) {
   const {market, buy, sell, memory} = enabled;
   const snapshotCache = new Map();
   function current(date, minute) {
@@ -32,12 +32,16 @@ function supervisors(ticker, sample, atr, accepted, enabled, useRules) {
   return {
     order(date, minute) {
       const volatility = atr.get(date) ?? null;
-      const first = volatility === null ? RESTING_DEFAULTS.entryDip : Math.max(3, Math.min(6, volatility));
-      const step = volatility === null ? LADDER_DEFAULTS.addStepPct : Math.max(0.5, Math.min(1.5, volatility / 5));
+      const first = volatility === null ? policy.entryDip : Math.max(3, Math.min(6, volatility));
+      const step = volatility === null ? policy.addStepPct : Math.max(0.5, Math.min(1.5, volatility / 5));
       const widening = [marketMode(date, minute), action('buy', date, minute, buy)]
         .find(row => row?.action === 'WIDEN');
-      return {entryDip: widening ? Math.min(7, first * 1.25) : first,
-        spacing: widening ? step * 1.25 : step, id: widening?.id};
+      const dip = first + policy.entryDip - RESTING_DEFAULTS.entryDip;
+      const spacing = step + policy.addStepPct - LADDER_DEFAULTS.addStepPct;
+      const adjustedDip = volatility === null ? first : Math.max(0.01, dip);
+      const adjustedStep = volatility === null ? step : Math.max(0.01, spacing);
+      return {entryDip: widening ? Math.min(99, adjustedDip * 1.25, Math.max(7, adjustedDip)) : adjustedDip,
+        spacing: widening ? adjustedStep * 1.25 : adjustedStep, id: widening?.id};
     },
     buy(date, minute) {
       const opinions = [marketMode(date, minute), action('buy', date, minute, buy)];
@@ -107,7 +111,7 @@ function scenarioRun(sessions, scenario, arm, state, excluded = null, capture = 
   const comparable = !missingRoles.length && (!arm.rules || coverage.daysWithIndex > 0);
   const result = arm.adaptive
     ? runLadder(sessions, policy, BENCHMARK_CAPITAL, delay, undefined, {restingPenetrationBps: penetration},
-      supervisors(ticker, sample, atr, windowDecisions, arm, arm.rules))
+      v3Supervisors(ticker, sample, atr, windowDecisions, arm, arm.rules))
     : replay(sessions, policy, BENCHMARK_CAPITAL, undefined, {
       executionDelayMinutes: delay, ladderResearch: arm.id === 'M11' ? {signalHoldDays: 3}
         : {restingPenetrationBps: penetration},
