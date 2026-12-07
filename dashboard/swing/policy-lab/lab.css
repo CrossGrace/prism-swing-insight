@@ -122,3 +122,21 @@ tr.selected {background: var(--accent-tint)}
 @media (max-width: 720px) {
   .v3-columns { grid-template-columns: minmax(0, 1fr); }
 }
+
+#policy-lineage-tree ul {
+  margin-block: .5rem;
+  padding-inline-start: 1.2rem;
+  border-inline-start: 1px solid currentColor;
+  list-style: none;
+}
+
+#policy-lineage-tree li {
+  margin-block: .6rem;
+  overflow-wrap: anywhere;
+}
+
+#policy-lineage-tree a[aria-current="true"] {
+  font-weight: 700;
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}

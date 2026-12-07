@@ -3,6 +3,7 @@ import {LADDER_DEFAULTS, RESTING_DEFAULTS, DEFAULT_WEIGHTS, isLadderMode} from '
 import {BASELINE, ENTRY_MODES, FIELDS, MAX_DATASET_BYTES, STRATEGIES, TICKERS, prepareReplay, validatePolicy} from './replay.mjs';
 import {MIXED_PRESET, rankSizing, sizingCandidates, sizingMetrics} from './sizing.mjs';
 import {showChart} from './chart.mjs';
+import {lineageForRun, renderLineage} from './lineage.mjs';
 import {MAX_MACRO_BYTES} from './runtime/macro-overlay.mjs';
 import {ratioLabel} from './formatters.mjs';
 import {loadRecordedProviderRuns, providerStatuses, OCI_STUDY_DATASET} from './v3-runs.mjs';
@@ -433,6 +434,56 @@ function describeList(list, entries) {
   }));
 }
 
+const v4Audit = find('#v4-audit');
+let v4Loaded = false;
+function renderV4Audit(report) {
+  const arms = {SIGNAL_OFF: '신호 후 주문', SIGNAL_ON: '신호 후 주문',
+    PREORDER_OFF: '지정가 선주문', PREORDER_ON: '지정가 선주문'};
+  const states = {OFF: 'OFF', ON_FAILED: '응답 미확보', ON_PARTIAL: '일부 응답',
+    ON_MOCK: '모의 응답', ON_REPLAY: '과거 판단 재생'};
+  if (report?.schema !== 'prism-swing-v4-study' || !Array.isArray(report.rows)
+      || report.rows.length !== 4 || new Set(report.rows.map(row => row?.id)).size !== 4
+      || !report.rows.every(row => Object.hasOwn(arms, row?.id) && Object.hasOwn(states, row.state))) {
+    throw new Error('V4 비교 결과 JSON을 선택하세요.');
+  }
+  const pair = (value, total) => value == null || total == null ? '—' : value + ' / ' + total;
+  const rows = report.rows.map(({id, state, responses, applied, coverage, expected, metrics}) => {
+    const row = document.createElement('tr');
+    const values = [arms[id], states[state], pair(responses, applied), pair(coverage, expected),
+      percentage(metrics?.afterApiNet), percentage(metrics?.drawdown), pair(metrics?.filled, metrics?.submitted)];
+    for (const value of values) row.insertCell().textContent = value;
+    return row;
+  });
+  find('#v4-audit-rows').replaceChildren(...rows);
+  find('#v4-audit-table').hidden = false;
+  find('#v4-audit-status').textContent = (report.period ?? []).join(' ~ ') + ' · 후보 판정 보류';
+  v4Loaded = true;
+}
+v4Audit.addEventListener('toggle', async () => {
+  if (!v4Audit.open || v4Loaded) return;
+  try {
+    const response = await fetch(new URL('./v4-reference.json', import.meta.url));
+    if (!response.ok) throw new Error();
+    const report = await response.json();
+    if (!v4Loaded) renderV4Audit(report);
+  } catch {
+    if (!v4Loaded) find('#v4-audit-status').textContent = '저장된 기록을 불러오지 못했습니다.';
+  }
+});
+find('#v4-report-file').addEventListener('change', async event => {
+  const file = event.target.files[0];
+  if (!file) return;
+  try {
+    if (file.size > MAX_DATASET_BYTES) throw new Error('결과 파일은 최대 4 MB입니다.');
+    renderV4Audit(JSON.parse(await file.text()));
+  } catch (error) {
+    find('#v4-audit-status').textContent = error instanceof SyntaxError
+      ? 'JSON 파일 형식을 확인하세요.' : error.message;
+  } finally {
+    event.target.value = '';
+  }
+});
+
 function renderProviderDetails(provider) {
   find('#provider-detail').hidden = !provider;
   if (!provider) return;
@@ -463,7 +514,13 @@ function renderProviderDetails(provider) {
   }));
 }
 
-function renderResult({summary, result, created_at}) {
+function renderResult({id, summary, result, created_at}) {
+  const revision = lineageForRun(id, result);
+  const lineageLink = find('#result-lineage-link');
+  lineageLink.hidden = !revision;
+  find('#result-lineage-missing').hidden = Boolean(revision);
+  if (revision) lineageLink.href = '#editor/' + revision;
+  else lineageLink.removeAttribute('href');
   const {metrics, policy, trades = [], events = [], orders, macroDecisions = [], series = [], provider} = result;
   renderProviderDetails(provider);
   find('#order-panel').hidden = !orders;
@@ -1045,6 +1102,10 @@ function route() {
     if (link.dataset.main === main || (!link.dataset.main && link.hash === currentHash)) {
       link.setAttribute('aria-current', 'page');
     } else link.removeAttribute('aria-current');
+  }
+  if (tab === 'editor') {
+    renderLineage(find('#policy-lineage-tree'), id);
+    if (id) find('#policy-lineage').scrollIntoView({block: 'start'});
   }
   if (tab === 'results') {
     if (!historyLoaded && !historyRequest) void loadHistory();

@@ -68,6 +68,10 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
   const fillFactor = 1 - (research.restingPenetrationBps ?? 0) / 10_000;
   const weights = p.weights ?? DEFAULT_WEIGHTS;
   const stageLimit = weights[6] > 0 ? 7 : 6;
+  const restingDepth = research.restingDepth ?? 1;
+  if (!Number.isInteger(restingDepth) || restingDepth < 1 || restingDepth > 7) {
+    throw new Error('선주문 개수는 1~7개입니다.');
+  }
   const fee = p.fee / 10000,
     tax = p.tax / 10000,
     slip = p.slip / 10000;
@@ -85,6 +89,7 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
     totalBars = 0,
     maxAge = 0;
   const orders = [];
+  const supervisorAudit = [];
   const events = [],
     trades = [],
     dailyEquity = [],
@@ -118,17 +123,18 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
       unrealizedPnl: round(shares * b.close - basis),
     });
   }
-  function buy(date, b, i, price, reduction = 0, sizingPrice = price) {
+  function buy(date, b, i, price, reduction = 0, sizingPrice = price, decisionId) {
     const stage = pos?.stage ?? 0,
       budget = pos?.budget ?? Math.min(cash, initialCapital);
-    const allocation = weights[stage] * (1 - reduction / 100);
     const equity = cash + shares * sizingPrice;
     const room = resting ? equity * p.maxExposurePct / 100 - shares * sizingPrice : Infinity;
-    const n = Math.min(
+    const quantity = allocation => Math.min(
       resting && p.maxPositionShares ? p.maxPositionShares - shares : Infinity,
       resting && stage && p.maxAddShares ? p.maxAddShares : Infinity,
       Math.floor(Math.min(cash, room, budget * allocation / 100) / (sizingPrice * (1 + fee))),
     );
+    const n = quantity(weights[stage] * (1 - reduction / 100));
+    const reduced = decisionId && reduction > 0 && n < quantity(weights[stage]);
     if (n < 1) return false;
     if (!pos)
       pos = {
@@ -163,6 +169,7 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
     stageCounts[stage]++;
     maxStage = Math.max(maxStage, pos.stage);
     record(date, b, 'buy', '분할매수 ' + pos.stage + '차', n, price, gross * fee, 0);
+    if (reduced) events.at(-1).decisionId = decisionId;
     return true;
   }
   function sell(date, b, n, ref, reason, decisionId) {
@@ -202,16 +209,20 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
     let pending = null;
     const openingMinute = sessionStartMinute ?? bars[0].minute;
     const anchor = pos?.ladderAnchor ?? priorCompleteClose;
-    let stageOrder;
+    const restingOrders = new Map();
     const submit = (minute, time) => {
-      const stage = pos?.stage ?? 0;
-      if (!(anchor > 0) || stage >= stageLimit || pos?.exitStage) return;
+      const first = pos?.stage ?? 0;
+      if (!(anchor > 0) || pos?.exitStage) return;
       const adjustment = supervisor?.order(date, minute - executionDelayMinutes);
-      const limit = anchor * (1 - (adjustment?.entryDip ?? p.entryDip) / 100)
-        * (1 - (adjustment?.spacing ?? p.addStepPct) / 100) ** stage;
-      stageOrder = {date, time, stage: stage + 1, limit, activeMinute: minute, status: 'EXPIRED'};
-      if (adjustment?.id) stageOrder.priceDecisionId = adjustment.id;
-      orders.push(stageOrder);
+      for (let stage = first; stage < Math.min(stageLimit, first + restingDepth); stage++) {
+        if (restingOrders.has(stage)) continue;
+        const limit = anchor * (1 - (adjustment?.entryDip ?? p.entryDip) / 100)
+          * (1 - (adjustment?.spacing ?? p.addStepPct) / 100) ** stage;
+        const order = {date, time, stage: stage + 1, limit, activeMinute: minute, status: 'EXPIRED'};
+        if (adjustment?.id) order.priceDecisionId = adjustment.id;
+        restingOrders.set(stage, order);
+        orders.push(order);
+      }
     };
     if (resting) submit(openingMinute + executionDelayMinutes, null);
     for (const [i, b] of bars.entries()) {
@@ -230,8 +241,17 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
         b.open * (1 + slip) <= order.ceiling &&
         (!pos || pos.id === order.id) &&
         (pos?.stage ?? 0) < stageLimit
-      )
-        buy(date, b, dayIndex, b.open * (1 + slip));
+      ) {
+        const decision = supervisor?.buy(date, b.minute);
+        if (decision?.action === 'PAUSE') {
+          supervisorAudit.push({date, time: b.time, decisionId: decision.requestId, action: 'PAUSE'});
+        } else {
+          const price = b.open * (1 + slip);
+          buy(date, b, dayIndex, price, decision?.reduction, price, decision?.requestId);
+        }
+      }
+      const stage = pos?.stage ?? 0;
+      const stageOrder = restingOrders.get(stage);
       if (resting && stageOrder && b.minute >= stageOrder.activeMinute && b.low <= stageOrder.limit * fillFactor
           && (!activeStop || b.low > activeStop)) {
         const macro = supervisor?.buy(date, b.minute) ?? overlay?.(date, b.minute);
@@ -256,7 +276,7 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
               stageOrder.decisionId = macro.requestId;
               stageOrder.reductionPct = macro.reduction;
             }
-            stageOrder = null;
+            restingOrders.delete(stage);
             if (i < bars.length - 1) submit(b.minute + 1 + executionDelayMinutes, b.time);
           }
         }
@@ -309,9 +329,9 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
       }
       mark(b.close);
       if (resting) {
-        if (stageOrder && (pos?.exitStage || (stageOrder.stage > 1 && !pos))) {
-          stageOrder.status = 'CANCELLED_EXIT';
-          stageOrder = null;
+        if (pos?.exitStage || !pos && (bought || stage > 0)) {
+          for (const outstanding of restingOrders.values()) outstanding.status = 'CANCELLED_EXIT';
+          restingOrders.clear();
         }
         continue;
       }
@@ -346,6 +366,7 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
     trades,
     events,
     ...(resting ? {orders} : {}),
+    ...(supervisorAudit.length ? {supervisorAudit} : {}),
     dailyEquity,
     net: 100 * (endingEquity / initialCapital - 1),
     liquidatedNet: 100 * (liq / initialCapital - 1),

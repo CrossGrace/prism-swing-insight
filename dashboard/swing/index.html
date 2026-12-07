@@ -201,6 +201,19 @@
       <a href="#editor">정책 편집</a>
     </nav>
     <div id="results" hidden>
+      <details class="panel" id="v4-audit">
+        <summary>V4 비교 및 Luna 감사</summary>
+        <label class="field">비교 결과 JSON <input id="v4-report-file" type="file" accept=".json,application/json"></label>
+        <p id="v4-audit-status" role="status"></p>
+        <div class="table-wrap">
+          <table aria-label="V4 비교 결과" id="v4-audit-table" hidden>
+            <thead><tr><th scope="col">전략</th><th scope="col">Luna</th><th scope="col">응답 / 반영</th>
+              <th scope="col">커버리지</th><th scope="col">순수익률</th>
+              <th scope="col">최대 낙폭</th><th scope="col">매수 체결 / 주문</th></tr></thead>
+            <tbody id="v4-audit-rows"></tbody>
+          </table>
+        </div>
+      </details>
       <div class="results-layout">
         <aside class="panel history" aria-labelledby="history-title">
           <h2 id="history-title">실행 히스토리</h2>
@@ -229,6 +242,7 @@
                 <div class="apply"><button type="button" disabled aria-describedby="apply-status">실전 투자로 적용</button>
                   <small id="apply-status">실전 계좌 연결 후 이용 가능</small></div>
               </div>
+              <p><a id="result-lineage-link" hidden>정책 계보 보기</a><span id="result-lineage-missing" hidden>정책 계보 미확인</span></p>
               <dl class="metrics" id="metrics"></dl>
               <details><summary>실행 당시 정책 설정</summary><dl class="params" id="parameters"></dl><button type="button" id="copy-audit-policy" hidden>이 조건으로 정책 편집</button></details>
             </section>
@@ -309,6 +323,10 @@
       </div>
     </div>
     <div id="editor" hidden>
+      <section class="panel" id="policy-lineage" aria-labelledby="policy-lineage-title">
+        <h2 id="policy-lineage-title">정책 계보</h2>
+        <div id="policy-lineage-tree"></div>
+      </section>
       <section class="panel" aria-labelledby="v3-policies-title">
         <h2 id="v3-policies-title">V3 공급자 정책</h2>
         <p>정책을 선택하고 분봉과 공급자별 Luna 원장으로 과거 시뮬레이션을 실행할 수 있습니다.</p>

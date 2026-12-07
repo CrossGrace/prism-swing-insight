@@ -1,0 +1,105 @@
+{
+  "schema": "prism-swing-v4-study",
+  "ticker": "010060",
+  "scope": "all",
+  "scenario": {
+    "slip": 20,
+    "delay": 0,
+    "penetration": 0
+  },
+  "restingDepth": 2,
+  "period": [
+    "2026-09-11",
+    "2026-12-01"
+  ],
+  "sessions": 54,
+  "verdict": "HOLD",
+  "reasons": [
+    "INDEPENDENT_FORWARD_REQUIRED",
+    "CROSS_SYMBOL_VALIDATION_REQUIRED"
+  ],
+  "datasetId": "a3ec982832b865d4ac48355320530cdd41da38debbfa9f397964d31659c28ff2",
+  "pointAReproduced": true,
+  "rows": [
+    {
+      "id": "SIGNAL_OFF",
+      "state": "OFF",
+      "responses": 0,
+      "applied": 0,
+      "appliedDecisionIds": [],
+      "missingRoles": [],
+      "coverage": null,
+      "expected": null,
+      "metrics": {
+        "completed": 8,
+        "wins": 8,
+        "losses": 0,
+        "averageWin": 6.351715967865019,
+        "averageLoss": null,
+        "payoffRatio": null,
+        "profitFactor": null,
+        "liquidatedNet": 40.46892027172066,
+        "drawdown": 5.224963242846603,
+        "netLiquidationValue": 14046892.027172066,
+        "apiCostKrw": 0,
+        "afterApiNet": 40.46892027172066,
+        "submitted": null,
+        "filled": null
+      }
+    },
+    {
+      "id": "SIGNAL_ON",
+      "state": "ON_FAILED",
+      "metrics": null,
+      "missingRoles": [
+        "market",
+        "buy",
+        "sell"
+      ],
+      "responses": 0,
+      "coverage": 0,
+      "expected": 162,
+      "applied": null
+    },
+    {
+      "id": "PREORDER_OFF",
+      "state": "OFF",
+      "responses": 0,
+      "applied": 0,
+      "appliedDecisionIds": [],
+      "missingRoles": [],
+      "coverage": null,
+      "expected": null,
+      "metrics": {
+        "completed": 15,
+        "wins": 8,
+        "losses": 7,
+        "averageWin": 4.065653558025341,
+        "averageLoss": -4.631865686232679,
+        "payoffRatio": 0.8777572221296714,
+        "profitFactor": 0.5805489695452285,
+        "liquidatedNet": -12.211359949969458,
+        "drawdown": 22.36106783844495,
+        "netLiquidationValue": 8778864.005003054,
+        "apiCostKrw": 0,
+        "afterApiNet": -12.211359949969458,
+        "submitted": 115,
+        "filled": 75
+      }
+    },
+    {
+      "id": "PREORDER_ON",
+      "state": "ON_FAILED",
+      "metrics": null,
+      "missingRoles": [
+        "market",
+        "buy",
+        "sell"
+      ],
+      "responses": 0,
+      "coverage": 0,
+      "expected": 162,
+      "applied": null
+    }
+  ]
+}
