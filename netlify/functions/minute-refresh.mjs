@@ -44,7 +44,12 @@ export default async function handler(request, context) {
       return fail('선택한 종목의 분봉 갱신 작업을 확인하세요.', 404);
     }
     const status = run.status !== 'completed' ? 'pending' : run.conclusion === 'success' ? 'completed' : 'failed';
-    return json({status});
+    if (status !== 'completed') return json({status});
+    const {artifacts} = await github('runs/' + id + '/artifacts?per_page=10');
+    const datasetId = artifacts?.find(artifact => !artifact.expired && /^minute-dataset-[0-9a-f]{64}$/.test(artifact.name))
+      ?.name.slice('minute-dataset-'.length);
+    // During a production rollout, a running job may still use the previous workflow.
+    return json({status, ...(datasetId ? {datasetId} : {})});
   } catch {
     return fail('분봉 갱신 작업을 확인하지 못했습니다.', 502);
   }

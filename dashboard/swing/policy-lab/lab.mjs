@@ -1,5 +1,6 @@
 import {SOURCE_ARMS} from './v3-provider-study.mjs';
 import {HISTORY_ARMS} from './runtime/v3-history-study.mjs';
+import {marketTimeline, openTime} from './runtime/v3-market.mjs';
 import {POINT_A} from './runtime/point-a.mjs';
 import {readAgentTrace, readForwardPaper, readWalkForward} from './research.mjs';
 import {LADDER_DEFAULTS, RESTING_DEFAULTS, DEFAULT_WEIGHTS, isLadderMode} from './capital-ladder.mjs';
@@ -12,7 +13,6 @@ import {ratioLabel} from './formatters.mjs';
 import {loadRecordedProviderRuns, providerStatuses, OCI_STUDY_DATASET} from './v3-runs.mjs';
 
 const key = 'prism-oci-policies-v1';
-const dataKey = 'prism-oci-minute-bars-v1';
 const find = selector => document.querySelector(selector);
 const form = find('#policy-form');
 const select = find('#policy-select');
@@ -21,8 +21,9 @@ const ticker = find('#dataset-ticker');
 const remoteButton = find('#load-supabase');
 const refreshButton = find('#refresh-kis');
 const evidenceInput = find('#policy-evidence');
+const marketButton = find('#load-market-history');
+const marketStatus = find('#market-history-status');
 const macroInput = find('#macro-file');
-const fileInput = find('#replay-file');
 const scope = find('#scope');
 const startDay = find('#start-day');
 const endDay = find('#end-day');
@@ -67,6 +68,8 @@ let editedPolicy;
 let historySeed;
 let datasetGeneration = 0;
 let refreshJob;
+let loadingMarket = false;
+let selectedMarket;
 let loadingData = false;
 let running = false;
 let sizing = false;
@@ -197,9 +200,12 @@ function updatePolicyFields() {
   find('#evidence-arm-field').hidden = !ladderMode() || !luna && !market;
   form.elements.stopAnchor.disabled = restingMode();
   find('#policy-evidence-field').hidden = !ladderMode() || !luna && !market;
+  marketButton.hidden = !ladderMode() || !market;
+  updateMarketButton();
   find('#macro-file-field').hidden = !restingMode() || ticker.value !== '010060' || !luna || !market;
   find('#supervision-hint').textContent = !ladderMode() ? '분할매수 정책에서 판단 옵션을 사용할 수 있습니다.'
-    : luna || market ? '시황 판단은 Supabase 관측을 사용합니다. Luna를 켜면 선택 구간의 재생 기록이 필요합니다. 최신 분봉 수집은 가격 데이터만 갱신합니다.' : '';
+    : luna ? 'Luna 판단에는 해당 기간의 원래 판단 기록이 필요합니다.'
+      : market ? '시황 판단만 사용하면 선택 기간의 Supabase 관측을 자동으로 불러옵니다.' : '';
   for (const id of ['#legacy-hold','#legacy-sizing']) find(id).hidden = ladderMode();
   sizingForm.closest('section').hidden = ladderMode();
   find('#signal-options').hidden = entryMode.value !== 'standard';
@@ -283,6 +289,16 @@ function updateRunButton() {
   sizingButton.disabled = unavailable;
 }
 
+function marketKey() {
+  return [dataset?.id, ticker.value, startDay.value, endDay.value].join('/');
+}
+
+function updateMarketButton() {
+  marketButton.disabled = !dataset || ticker.value !== dataset.ticker || loadingData || loadingMarket
+    || !startDay.value || !endDay.value;
+  if (selectedMarket?.key !== marketKey()) marketStatus.textContent = '';
+}
+
 function updateDates(preferredStart) {
   if (!dataset) return;
   const {search, validation} = dataset.data;
@@ -292,21 +308,22 @@ function updateDates(preferredStart) {
   endDay.replaceChildren(...dates.map(date => new Option(date, date)));
   if (dates.includes(preferredStart)) startDay.value = preferredStart;
   endDay.value = dates.at(-1);
+  updateMarketButton();
 }
 
-function loadData(raw, id = null) {
+function loadData(raw, id) {
   if (new Blob([raw]).size > MAX_DATASET_BYTES) throw new Error('최대 4 MB의 분봉 데이터를 사용할 수 있습니다.');
   const source = JSON.parse(raw);
   const data = prepareReplay(source);
-  dataset = {id, data, ticker: source.ticker, file: id ? null : source};
+  dataset = {id, data, ticker: source.ticker};
   ticker.value = source.ticker;
   updatePolicyFields();
-  const preferredStart = datasetGeneration && historySeed?.ticker === source.ticker
-    ? (startDay.value || historySeed.start) : startDay.value;
+  const preferredStart = historySeed?.ticker === source.ticker ? historySeed.start : undefined;
   updateDates(preferredStart);
   find('#date-controls').hidden = false;
-  coverage.textContent = TICKERS.get(source.ticker) + ' · ' + (id ? 'Supabase' : '분봉 파일') + ' · '
+  dataset.coverage = TICKERS.get(source.ticker) + ' · Supabase · '
     + data.barCount.toLocaleString('ko-KR') + '봉 · ' + data.search[0].date + ' ~ ' + data.validation.at(-1).date;
+  coverage.textContent = dataset.coverage;
   updateRunButton();
 }
 
@@ -386,9 +403,9 @@ sizingForm.addEventListener('submit', async event => {
 async function loadDataset(read) {
   loadingData = true;
   updateRunButton();
-  for (const input of [ticker, remoteButton, refreshButton, fileInput]) input.disabled = true;
+  updateMarketButton();
+  for (const input of [ticker, remoteButton, refreshButton]) input.disabled = true;
   const generation = datasetGeneration;
-  const previous = coverage.textContent;
   coverage.textContent = '분봉을 불러오는 중입니다.';
   try {
     await read(() => generation === datasetGeneration);
@@ -396,11 +413,12 @@ async function loadDataset(read) {
     const message = error instanceof SyntaxError ? '분봉 데이터 형식을 확인하세요.' : error.message;
     if (generation !== datasetGeneration) return;
     coverage.textContent = dataset && dataset.ticker === ticker.value
-      ? previous + ' · 새 데이터 불러오기 실패. ' + message : message;
+      ? dataset.coverage + ' · 새 데이터 불러오기 실패. ' + message : message;
   } finally {
-    for (const input of [ticker, remoteButton, refreshButton, fileInput]) input.disabled = false;
+    for (const input of [ticker, remoteButton, refreshButton]) input.disabled = false;
     loadingData = false;
     updateRunButton();
+    updateMarketButton();
   }
 }
 
@@ -410,13 +428,17 @@ async function getResponse(path, options) {
   });
   if (!response.ok) {
     const problem = await response.json().catch(() => null);
-    throw new Error(problem?.message ?? '요청을 처리하지 못했습니다.');
+    const error = new Error(problem?.message ?? '요청을 처리하지 못했습니다.');
+    error.status = response.status;
+    throw error;
   }
   return response;
 }
 
-async function loadStoredMinutes(symbol, current) {
-  const response = await getResponse('minute-dataset?' + new URLSearchParams({ticker: symbol}));
+async function loadStoredMinutes(symbol, current, datasetId) {
+  const response = await getResponse('minute-dataset?' + new URLSearchParams({
+    ticker: symbol, ...(datasetId ? {id: datasetId} : {}),
+  }));
   const id = response.headers.get('X-Dataset-Id');
   if (!id || !/^[0-9a-f]{64}$/.test(id)) throw new Error('Supabase 분봉 데이터 번호를 확인할 수 없습니다.');
   const raw = await response.text();
@@ -427,44 +449,73 @@ remoteButton.addEventListener('click', () => loadDataset(current => loadStoredMi
 refreshButton.addEventListener('click', () => loadDataset(async current => {
   const symbol = ticker.value;
   const path = 'minute-refresh?' + new URLSearchParams({ticker: symbol});
+  coverage.textContent = '한투에 마감 분봉 갱신을 요청하는 중입니다.';
   if (refreshJob?.ticker !== symbol) {
-    const response = await getResponse(path, {method: 'POST'});
-    refreshJob = {ticker: symbol, id: (await response.json()).id};
+    const start = getResponse(path, {method: 'POST'});
+    const existing = dataset?.ticker === symbol ? null : loadStoredMinutes(symbol, current).catch(() => {});
+    const [response] = await Promise.allSettled([start, existing]);
+    if (response.status === 'rejected') throw response.reason;
+    refreshJob = {ticker: symbol, id: (await response.value.json()).id};
   }
   const deadline = Date.now() + 40 * 60_000;
+  let consecutiveErrors = 0;
   while (current() && Date.now() < deadline) {
-    const response = await getResponse(path + '&id=' + refreshJob.id);
-    const {status} = await response.json();
+    let state;
+    try {
+      const response = await getResponse(path + '&id=' + refreshJob.id);
+      state = await response.json();
+      consecutiveErrors = 0;
+    } catch (error) {
+      if (![undefined, 429, 502, 503, 504].includes(error.status) || ++consecutiveErrors >= 3) throw error;
+      await new Promise(resolve => setTimeout(resolve, 5000));
+      continue;
+    }
+    const {status, datasetId} = state;
     if (status === 'completed') {
       refreshJob = null;
-      await loadStoredMinutes(symbol, current);
+      await loadStoredMinutes(symbol, current, datasetId);
       return;
     }
     if (status === 'failed') {
       refreshJob = null;
       throw new Error('한투 분봉 갱신에 실패했습니다. 잠시 후 다시 시도하세요.');
     }
-    coverage.textContent = '한투 분봉을 수집하고 Supabase에 저장하는 중입니다.';
+    const stored = dataset?.ticker === symbol ? dataset.coverage + ' · ' : '';
+    coverage.textContent = stored + '한투 마감 분봉을 수집하고 Supabase에 저장하는 중입니다.';
     await new Promise(resolve => setTimeout(resolve, 5000));
   }
   if (current()) throw new Error('처리 시간이 길어지고 있습니다. 같은 버튼을 눌러 진행 상태를 확인하세요.');
 }));
 
-fileInput.addEventListener('change', () => {
-  const file = fileInput.files[0];
-  if (!file) return;
-  fileInput.value = '';
-  void loadDataset(async current => {
-    if (file.size > MAX_DATASET_BYTES) throw new Error('최대 4 MB의 분봉 파일을 사용할 수 있습니다.');
-    const raw = await file.text();
-    if (!current()) return;
-    loadData(raw);
-    try {
-      localStorage.setItem(dataKey, raw);
-    } catch {
-      coverage.textContent += ' · 현재 탭에서 사용 중';
+marketButton.addEventListener('click', async () => {
+  const key = marketKey();
+  const symbol = ticker.value;
+  const start = startDay.value;
+  const end = endDay.value;
+  const sessions = [...dataset.data.search, ...dataset.data.validation].filter(({date}) => date >= start && date <= end);
+  loadingMarket = true;
+  updateMarketButton();
+  marketStatus.textContent = 'Supabase 시황을 불러오는 중입니다.';
+  try {
+    const response = await getResponse('simulation-runs?' + new URLSearchParams({market: '1', ticker: symbol, start, end}));
+    const {market} = await response.json();
+    if (key !== marketKey()) return;
+    const sample = marketTimeline(market);
+    const count = sessions.filter(({date, bars}) => bars.some(({minute}) =>
+      sample(openTime(date, minute), symbol).regime !== 'MISSING')).length;
+    selectedMarket = {key, market};
+    marketStatus.textContent = start + ' ~ ' + end + ' · 시황 ' + count + '/' + sessions.length + '거래일 · '
+      + (count !== sessions.length ? '일부 거래일의 지수 자료가 없습니다.'
+        : form.elements.lunaEnabled.checked ? 'Luna 판단 기록은 별도로 필요합니다.' : '시뮬레이션에 사용합니다.');
+  } catch (error) {
+    if (key === marketKey()) {
+      selectedMarket = {key};
+      marketStatus.textContent = error.message;
     }
-  });
+  } finally {
+    loadingMarket = false;
+    updateMarketButton();
+  }
 });
 
 ticker.addEventListener('change', () => {
@@ -472,16 +523,19 @@ ticker.addEventListener('change', () => {
   const loaded = dataset?.ticker === ticker.value;
   find('#date-controls').hidden = !loaded;
   coverage.textContent = loaded
-    ? TICKERS.get(ticker.value) + ' · ' + dataset.data.barCount.toLocaleString('ko-KR') + '봉'
+    ? dataset.coverage
     : '이 종목의 분봉 데이터를 불러오세요.';
   updateRunButton();
+  updateMarketButton();
 });
-scope.addEventListener('change', () => updateDates(startDay.value));
+scope.addEventListener('change', () => updateDates());
 startDay.addEventListener('change', () => {
   if (endDay.value < startDay.value) endDay.value = startDay.value;
+  updateMarketButton();
 });
 endDay.addEventListener('change', () => {
   if (endDay.value < startDay.value) startDay.value = endDay.value;
+  updateMarketButton();
 });
 
 function describeList(list, entries) {
@@ -696,6 +750,7 @@ function renderResult({id, summary, result, created_at}) {
       updateRunButton();
       location.hash = 'editor';
       find('#edit-title').scrollIntoView({block: 'start'});
+      find('#policy-name').focus({preventScroll: true});
     } catch (error) {
       find('#copy-policy-status').textContent = error.message;
     }
@@ -979,13 +1034,10 @@ profitButton.addEventListener('click', async () => {
   profitStatus.textContent = 'OCI 분봉을 불러와 정책 조합을 비교하고 있습니다.';
   let worker;
   try {
-    let source = dataset?.ticker === '010060' && dataset.file;
-    if (!source) {
-      const response = await getResponse('minute-dataset?ticker=010060&id=' + OCI_STUDY_DATASET);
-      const raw = await response.text();
-      if (new Blob([raw]).size > MAX_DATASET_BYTES) throw new Error('분봉 파일 크기를 확인하세요.');
-      source = JSON.parse(raw);
-    }
+    const response = await getResponse('minute-dataset?ticker=010060&id=' + OCI_STUDY_DATASET);
+    const raw = await response.text();
+    if (new Blob([raw]).size > MAX_DATASET_BYTES) throw new Error('분봉 데이터 크기를 확인하세요.');
+    const source = JSON.parse(raw);
     worker = new Worker(new URL('./profit-worker.mjs', import.meta.url), {type: 'module'});
     const report = await new Promise((resolve, reject) => {
       worker.onmessage = ({data}) => data.error ? reject(new Error(data.error)) : resolve(data.report);
@@ -1141,7 +1193,7 @@ runButton.addEventListener('click', async () => {
   runStatus.textContent = '시뮬레이션을 실행하고 결과를 저장하는 중입니다.';
   try {
     const payload = {
-      ticker: dataset.ticker, datasetId: dataset.id, dataset: dataset.file,
+      ticker: dataset.ticker, datasetId: dataset.id,
       start: startDay.value, end: endDay.value, scope: scope.value, policy: draftPolicy(),
       initialCapital: Number(initialCapital.value),
     };
@@ -1156,6 +1208,9 @@ runButton.addEventListener('click', async () => {
       } else if (macroFile && !find('#macro-file-field').hidden) {
         if (macroFile.size > MAX_MACRO_BYTES) throw new Error('매크로 의견 JSON은 최대 64 KB입니다.');
         payload.macroDecisions = JSON.parse(await macroFile.text());
+      } else if (payload.policy.marketEnabled && !payload.policy.lunaEnabled
+          && selectedMarket?.key === marketKey() && selectedMarket.market) {
+        payload.evidence = {market: selectedMarket.market};
       } else if (retained?.evidence) {
         payload.evidence = retained.evidence;
       } else if (retained?.macroDecisions && !find('#macro-file-field').hidden) {
@@ -1189,10 +1244,4 @@ window.addEventListener('hashchange', route);
 window.addEventListener('simulation-history-updated', refreshHistory);
 
 showPolicies(policies[0].id);
-try {
-  const cached = localStorage.getItem(dataKey);
-  if (cached) loadData(cached);
-} catch {
-  coverage.textContent = '1분봉 데이터 파일을 다시 선택하세요.';
-}
 route();

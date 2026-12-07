@@ -249,9 +249,13 @@ test('ingest once, require team login, and replay the stored dataset', async t =
       if (!rows.has(row.id)) rows.set(row.id, row);
       return new Response(null, {status: 201});
     }
+    const snapshots = [...rows.values()].filter(row => 'eq.' + row.ticker === endpoint.searchParams.get('ticker'));
+    if (endpoint.searchParams.get('select').includes('start:')) {
+      return Response.json(snapshots.map(({id, dataset}) =>
+        ({id, start: dataset.sessions[0][0], end: dataset.sessions.at(-1)[0]})));
+    }
     assert.equal(endpoint.searchParams.get('limit'), '1');
-    assert.equal(endpoint.searchParams.get('order'), 'created_at.desc,id.desc');
-    return Response.json([...rows.values()].filter(row => 'eq.' + row.ticker === endpoint.searchParams.get('ticker')));
+    return Response.json(snapshots.filter(({id}) => 'eq.' + id === endpoint.searchParams.get('id')));
   });
   const rows = new Map();
   globalThis.Netlify = {env: new Map([['SUPABASE_URL', url], ['SUPABASE_SECRET_KEY', key]])};

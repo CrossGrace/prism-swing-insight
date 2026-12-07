@@ -126,6 +126,20 @@ export default async function handler(request, context) {
     }
 
     if (request.method === 'GET') {
+      if (query.get('market') === '1') {
+        const ticker = query.get('ticker');
+        const start = query.get('start');
+        const end = query.get('end');
+        if (!TICKERS.has(ticker) || !day(start) || !day(end)
+            || start > end || Date.parse(end) - Date.parse(start) > 370 * 86_400_000) {
+          return problem('종목과 시황 조회 구간을 확인하세요.', 400);
+        }
+        try {
+          return json(await marketHistory(url, key, {ticker, start, end}));
+        } catch {
+          return problem('Supabase 시황을 불러오지 못했습니다.', 502);
+        }
+      }
       const id = query.get('id');
       if (id !== null) {
         if (!uuid.test(id)) return problem('실행 기록 번호를 확인하세요.', 400);

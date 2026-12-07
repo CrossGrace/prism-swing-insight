@@ -1,4 +1,5 @@
 import {MAX_DATASET_BYTES, TICKERS} from '../../dashboard/swing/policy-lab/replay.mjs';
+import {minuteDatasetRanges, storedHistory} from '../../tools/minute_dataset_history.mjs';
 import {requestDatasets} from '../../tools/supabase_minute_store.mjs';
 
 const headers = {'Cache-Control': 'private, no-store'};
@@ -18,8 +19,10 @@ export default async function handler(request, context) {
   const key = Netlify.env.get('SUPABASE_SECRET_KEY');
   if (!url || !key) return fail('Supabase 연결이 설정되지 않았습니다.', 503);
   try {
+    const selected = id ?? storedHistory(await minuteDatasetRanges(url, key, ticker))?.id;
+    if (!selected) return fail('이 종목에 적재된 분봉 데이터가 없습니다.', 404);
     const response = await requestDatasets(url, key, {
-      ticker: 'eq.' + ticker, ...(id ? {id: 'eq.' + id} : {}), select: 'id,dataset', order: 'created_at.desc,id.desc', limit: 1,
+      ticker: 'eq.' + ticker, id: 'eq.' + selected, select: 'id,dataset', limit: 1,
     });
     const [entry] = await response.json();
     if (!entry) return fail('이 종목에 적재된 분봉 데이터가 없습니다.', 404);

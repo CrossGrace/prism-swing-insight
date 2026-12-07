@@ -26,7 +26,7 @@ on:
         type: string
         default: "2026-11-27"
       refresh:
-        description: Extend the most recent stored dataset through the latest closed KRX session
+        description: Consolidate stored sessions and fill gaps through the latest closed KRX session
         type: boolean
         default: false
       completed_today:
@@ -88,6 +88,7 @@ jobs:
           python -m swing_insight.export_oci_minutes --ticker "$TICKER" --start "$START" \
             --validation-start "$SPLIT" --end "$END" --out "$RUNNER_TEMP/prism-minute-dataset.json" "${extra[@]}"
       - name: Store the validated dataset
+        id: store
         env:
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
@@ -96,4 +97,16 @@ jobs:
         run: |
           extra=()
           if [ "$COMPLETED_TODAY" = "true" ] || [ "$REFRESH" = "true" ]; then extra=(--completed-today); fi
-          node tools/upload_minute_dataset.mjs "$RUNNER_TEMP/prism-minute-dataset.json" "${extra[@]}"
+          result=$(node tools/upload_minute_dataset.mjs "$RUNNER_TEMP/prism-minute-dataset.json" "${extra[@]}")
+          echo "$result"
+          if [ "$REFRESH" = "true" ]; then
+            id=$(node -e 'const {id} = JSON.parse(process.argv[1]); if (!/^[0-9a-f]{64}$/.test(id)) process.exit(1); console.log(id)' "$result")
+            echo "dataset_id=$id" >> "$GITHUB_OUTPUT"
+            echo "$id" > "$RUNNER_TEMP/minute-dataset-id.txt"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: inputs.refresh
+        with:
+          name: minute-dataset-${{ steps.store.outputs.dataset_id }}
+          path: ${{ runner.temp }}/minute-dataset-id.txt
+          retention-days: 3

@@ -326,7 +326,8 @@ def test_same_day_export_uses_actual_calendar_close():
     assert not _same_day_closed(schedule, datetime(2027, 1, 6, 16, 30, tzinfo=tz))
 
 
-def test_latest_minute_export_appends_only_completed_sessions(monkeypatch, tmp_path):
+@pytest.mark.parametrize(("hour", "expected"), [(14, ["2026-12-02"]), (16, ["2026-12-02", "2026-12-04"])])
+def test_latest_minute_export_fills_gaps_and_only_adds_completed_sessions(monkeypatch, tmp_path, hour, expected):
     import json
     import sys
     from datetime import datetime
@@ -339,7 +340,7 @@ def test_latest_minute_export_appends_only_completed_sessions(monkeypatch, tmp_p
     output = tmp_path / "latest.json"
     rows = [["090000", 100, 100, 100, 100, 1]]
     base = {"version": 1, "ticker": "010060", "validationStart": "2026-12-02",
-            "sessions": [["2026-12-01", rows], ["2026-12-02", rows]]}
+            "sessions": [["2026-12-01", rows], ["2026-12-03", rows]]}
     previous.write_text(json.dumps(base))
     calls = []
 
@@ -347,7 +348,7 @@ def test_latest_minute_export_appends_only_completed_sessions(monkeypatch, tmp_p
         @staticmethod
         def now(zone):
             assert zone == ZoneInfo("Asia/Seoul")
-            return datetime(2026, 12, 4, 14, 0, tzinfo=zone)
+            return datetime(2026, 12, 4, hour, 0, tzinfo=zone)
 
     class Feed:
         def ensure_token(self):
@@ -358,8 +359,8 @@ def test_latest_minute_export_appends_only_completed_sessions(monkeypatch, tmp_p
             return [SimpleNamespace(time="151900", open=100, high=100, low=100, close=100, volume=1)]
 
     def calendar(start, end):
-        assert (start.isoformat(), end.isoformat()) == ("2026-12-03", "2026-12-04")
-        return [("2026-12-03", "090000", "153000"), ("2026-12-04", "090000", "153000")]
+        assert (start.isoformat(), end.isoformat()) == ("2026-12-01", "2026-12-04")
+        return [(f"2026-12-0{day}", "090000", "153000") for day in range(1, 5)]
 
     monkeypatch.setattr(exporter, "datetime", Clock)
     monkeypatch.setattr(exporter, "_krx_minute_sessions", calendar)
@@ -367,8 +368,9 @@ def test_latest_minute_export_appends_only_completed_sessions(monkeypatch, tmp_p
     monkeypatch.setattr(sys, "argv", ["export", "--refresh-from", str(previous), "--out", str(output)])
     assert exporter.main() == 0
     result = json.loads(output.read_text())
-    assert result["sessions"][:2] == base["sessions"]
-    assert result["sessions"][-1][0] == "2026-12-03"
+    assert result["sessions"][0] == base["sessions"][0]
+    assert result["sessions"][2] == base["sessions"][1]
+    assert result["sessions"][-1][0] == ("2026-12-04" if hour >= 15 else "2026-12-03")
     assert result["validationStart"] == base["validationStart"]
     assert json.loads(previous.read_text()) == base
-    assert calls == [("010060", "2026-12-03", True)]
+    assert calls == [("010060", day, True) for day in expected]
