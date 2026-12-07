@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 15241)
-Total output lines: 1249
-
 import {mountMarketIntelligence} from './market-intelligence-view.mjs';
 import {SOURCE_ARMS} from './v3-provider-study.mjs';
 import {HISTORY_ARMS} from './runtime/v3-history-study.mjs';
@@ -612,7 +609,80 @@ function renderProviderDetails(provider) {
     ['비교 정책', id === 'S00' ? 'S00 · M11 눌림 반등' : id],
     ['검증 상태', providerStatuses[status]], ['시황 확보 거래일', coverage ?? '—'],
     ['Luna 관측', (provider.lunaEnabled === false || ['S00', 'B01', 'B02'].includes(id)) ? '규칙만 사용' : observations ?? '—'],
-    ['Luna 비…1241 tokens truncated…liquidatedNet)
+    ['Luna 비용', moneyLabel(apiCostKrw)], ['비교 수익률', percentage(net)],
+  ]);
+  find('#provider-evidence-status').textContent = decisions.length ? ''
+    : (provider.lunaEnabled === false || ['S00', 'B01', 'B02'].includes(id)) ? 'Luna 판단을 사용하지 않은 기준 정책입니다.'
+      : '이 실행에 연결된 Luna 판단 원장이 없습니다.';
+  find('#provider-decisions').hidden = !decisions.length;
+  const actions = {KEEP:'유지', PAUSE:'매수 일시 중지', WIDEN:'매수 간격 확대', REDUCE:'매수 3% 감액',
+    TIGHTEN:'익절·추적 조건 강화'};
+  const roles = {market:'시장', buy:'매수', sell:'매도'};
+  find('#provider-decision-rows').replaceChildren(...decisions.map(decision => {
+    const row = document.createElement('tr');
+    const completed = new Date(decision.completedAt);
+    const evidence = decision.evidence.map(item => [item.source, item.series, item.id,
+      Number.isFinite(item.value) ? price.format(item.value) : item.value, item.availableAt].filter(Boolean).join(' · '));
+    for (const value of [Number.isFinite(completed.getTime()) ? timestamp.format(completed) : '—',
+      [roles[decision.role], decision.model].filter(Boolean).join(' · '),
+      actions[decision.action] ?? decision.status, decision.applied ? '반영' : '변경 없음',
+      evidence.join(' · ') || '—', decision.id]) row.insertCell().textContent = value;
+    return row;
+  }));
+}
+
+function renderResult({id, summary, result, created_at}) {
+  const revision = lineageForRun(id, result);
+  const lineageLink = find('#result-lineage-link');
+  lineageLink.hidden = !revision;
+  find('#result-lineage-missing').hidden = Boolean(revision);
+  if (revision) lineageLink.href = '#editor/' + revision;
+  else lineageLink.removeAttribute('href');
+  const {metrics, policy: savedPolicy = {}, trades = [], events = [], orders, macroDecisions = [], series = [], provider} = result;
+  const policy = id === POINT_A.runId ? POINT_A.policy : savedPolicy;
+  renderProviderDetails(provider);
+  find('#order-panel').hidden = !orders;
+  if (orders) {
+    const status = {FILLED: '체결', EXPIRED: '당일 만료', CANCELLED_EXIT: '청산으로 취소'};
+    find('#order-summary').textContent = '지정가 주문 ' + orders.length + '건 · 매크로 의견 ' + macroDecisions.length + '건';
+    const decisionsById = new Map(macroDecisions.map(decision => [decision.request_id, decision]));
+    find('#order-rows').replaceChildren(...orders.map(order => {
+      const row = document.createElement('tr');
+      const labels = [
+        order.pausedBy && '일시 중지' + (order.pausedTouches ? ' ' + order.pausedTouches + '회' : ''),
+        order.decisionId && '감액' + (Number.isFinite(order.reductionPct) ? ' ' + order.reductionPct + '%' : ''),
+      ].filter(Boolean);
+      const decisionIds = [...(order.pauseDecisionIds ?? [order.pausedBy]), order.decisionId, order.priceDecisionId].filter(Boolean);
+      const sources = [...new Set(decisionIds.flatMap(id => {
+        const decision = decisionsById.get(id);
+        const cited = decision?.opinion?.evidence_ids;
+        return Array.isArray(cited) && Array.isArray(decision.macro_evidence)
+          ? decision.macro_evidence.filter(source => cited.includes(source.id)).map(source => source.source).filter(Boolean)
+          : [];
+      }))];
+      const macro = [...labels, ...sources, ...(provider ? [...new Set(decisionIds)] : [])].join(' · ');
+      for (const value of [order.date, order.time ? formatTime(order.time) : '장 시작 전',
+        order.stage, moneyLabel(order.limit), status[order.status], order.fillTime ? formatTime(order.fillTime) : '—', macro || '—']) {
+        row.insertCell().textContent = value;
+      }
+      return row;
+    }));
+  }
+  const imported = result.historySource?.kind === 'import';
+  const importedSummary = imported && !trades.length && !events.length && result.historySource.count > 0;
+  const count = provider ? summary.count : imported ? result.historySource.count : trades.length;
+  const history = events.length ? events : trades.flatMap((trade, index) => [
+    {id: `${index}-buy`, campaignId: trade.id ?? String(index + 1), date: trade.date, time: trade.entry,
+      side: 'buy', reason: 'POLICY_SIGNAL', price: trade.buy, shares: trade.shares ?? null},
+    {id: `${index}-sell`, campaignId: trade.id ?? String(index + 1), date: trade.exitDate ?? trade.date,
+      time: trade.exit, side: 'sell', reason: trade.reason, price: trade.sell, shares: trade.shares ?? null, realizedPnl: trade.realizedPnl},
+  ]);
+  find('#result-title').textContent = summary.name;
+  find('#result-meta').textContent = TICKERS.get(summary.ticker) + ' · ' + summary.start + ' ~ ' + summary.end
+    + ' · ' + names[summary.scope] + ' · ' + (summary.origin ?? '대시보드 실행')
+    + ' · ' + timestamp.format(new Date(created_at));
+  describeList(find('#metrics'), [
+    ...(Number.isFinite(metrics.net) || !Number.isFinite(metrics.liquidatedNet)
       ? [['종가 평가 수익', percentage(metrics.net)]] : []),
     ...(Number.isFinite(metrics.netPnl) ? [['비용 후 손익', moneyLabel(metrics.netPnl)]] : []),
     ...(Number.isFinite(metrics.liquidatedNet) ? [['청산 비용 포함 수익', percentage(metrics.liquidatedNet)]] : []), ['최대 낙폭', percentage(metrics.drawdown)],
