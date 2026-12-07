@@ -1,0 +1,36 @@
+name: Market Intelligence
+
+on:
+  schedule:
+    # 07:35 KST, every calendar day.
+    - cron: '35 22 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: market-intelligence
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Collect and store briefings
+        env:
+          PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          TRIGGER: ${{ github.event_name }}
+        run: |
+          if [ "$TRIGGER" = "workflow_dispatch" ]; then
+            node tools/collect_market_intelligence.mjs --allow-late
+          else
+            node tools/collect_market_intelligence.mjs
+          fi

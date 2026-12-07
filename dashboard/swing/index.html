@@ -17,6 +17,7 @@
       <a href="#dashboard" data-main="dashboard" aria-current="page">대시보드</a>
       <a href="#applied" data-main="applied">적용 정책</a>
       <a href="#editor" data-main="simulation">Policy 설정</a>
+      <a href="#market-intelligence" data-main="market-intelligence">Market Intelligence</a>
       <a href="#research/v2" data-main="research">연구일지</a>
     </nav>
   </div>
@@ -39,6 +40,21 @@
       <p>계좌 연결 후 시뮬레이션 히스토리에서 적용할 정책을 선택할 수 있습니다.</p>
       <a class="button" href="#results">시뮬레이션 히스토리 보기</a>
     </div>
+  </section>
+  <section id="market-intelligence" hidden>
+    <header class="page-heading"><h1>Market Intelligence</h1></header>
+    <div class="panel">
+      <div class="v3-controls">
+        <label class="field">기업 <select id="mi-company"></select></label>
+        <label class="field">조회 날짜 <input id="mi-date" type="date"></label>
+        <label class="field">최근 기록 <select id="mi-recent"><option value="">최근 저장 날짜 선택</option></select></label>
+        <button id="mi-latest" type="button" class="secondary">최신 브리핑</button>
+      </div>
+      <p><label><input id="mi-enabled" type="checkbox" disabled> 이 기업의 브리핑을 매일 오전 7시 35분에 수집</label></p>
+      <p id="mi-status" role="status"></p>
+      <button id="mi-retry" type="button" hidden>다시 불러오기</button>
+    </div>
+    <div id="mi-report"></div>
   </section>
   <section id="research" hidden>
     <header class="page-heading"><h1>연구일지</h1></header>
