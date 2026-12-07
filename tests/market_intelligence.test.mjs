@@ -3,6 +3,8 @@ import {test} from 'node:test';
 import handler from '../netlify/functions/market-intelligence.mjs';
 import {dashboardSigningKey} from '../netlify/shared/dashboard-session.mjs';
 import {collectMarketIntelligence, reportSections} from '../tools/collect_market_intelligence.mjs';
+import {closeObservations, nasdaqCloses, solarCloses} from '../tools/collect_market_intelligence_closes.mjs';
+import {marketTimeline} from '../dashboard/swing/policy-lab/runtime/v3-market.mjs';
 import {REPORTS, WATCHLIST} from '../tools/market_intelligence_store.mjs';
 
 const section = {summary: '확인된 사항입니다.', source_ids: [1, 2, 3, 4]};
@@ -78,7 +80,12 @@ test('dashboard API requires its signed session and checks watchlist write origi
       assert.deepEqual(JSON.parse(options.body), {enabled: false});
       return Response.json([{enabled: false}]);
     }
-    return Response.json(url.pathname.endsWith('watchlist') ? [{enabled: true}] : []);
+    const date = url.searchParams.get('report_date');
+    if (url.pathname.endsWith('watchlist')) return Response.json([{enabled: true}]);
+    if (url.pathname.endsWith('archive')) return Response.json(!date || date === 'eq.2026-09-11'
+      ? [{report_date: '2026-09-11', observations: []}] : []);
+    if (url.pathname.endsWith('reports')) return Response.json(!date ? [{report_date: '2026-12-07', sections: []}] : []);
+    assert.fail('Unexpected table ' + url.pathname);
   });
   globalThis.Netlify = {env: new Map([
     ['PRISM_DASHBOARD_ACCESS', JSON.stringify(settings)],
@@ -93,7 +100,11 @@ test('dashboard API requires its signed session and checks watchlist write origi
     new TextEncoder().encode('session:' + expiry));
   const headers = {cookie: '__Host-prism-session=' + expiry + '.' + Buffer.from(signature).toString('base64')};
   const response = await handler(new Request(endpoint, {headers}));
-  assert.deepEqual(await response.json(), {report: null, enabled: true, recentDates: []});
+  assert.deepEqual(await response.json(), {report: {report_date: '2026-12-07', sections: []},
+    archive: null, enabled: true, recentDates: ['2026-12-07', '2026-09-11']});
+  const archived = await handler(new Request(endpoint + '&date=2026-09-11', {headers}));
+  assert.deepEqual(await archived.json(), {report: null, enabled: true,
+    archive: {report_date: '2026-09-11', observations: []}, recentDates: ['2026-12-07', '2026-09-11']});
   assert.equal((await handler(new Request(endpoint + '&date=2026-02-30', {headers}))).status, 400);
   const patch = {method: 'PATCH', body: '{"enabled":false}'};
   headers['content-type'] = 'application/json';
@@ -101,4 +112,23 @@ test('dashboard API requires its signed session and checks watchlist write origi
   const saved = await handler(new Request(endpoint, {...patch,
     headers: {...headers, origin: new URL(endpoint).origin}}));
   assert.deepEqual(await saved.json(), {enabled: false});
+});
+
+
+test('US closes keep their session dates and never backdate a live receipt', () => {
+  const fred = 'observation_date,NASDAQCOM\n2026-09-09,100\n2026-09-10,103\n2026-09-11,.';
+  const tan = '{t:"2026-09-10",o:40,h:42,l:39,c:42,v:500,a:42,ch:5},'
+    + '{a:40,c:40,h:41,l:39,o:40,t:"2026-09-09",v:500,ch:.01}';
+  const [nasdaq] = closeObservations('NASDAQ', nasdaqCloses(fred), null, '2026-09-10');
+  const [solar] = closeObservations('SOLAR_DAILY', solarCloses(tan), '2026-09-10T23:05:00.000Z', '2026-09-10');
+  assert.equal(nasdaq.marketDate, '2026-09-10');
+  assert.equal(nasdaq.availableAt, '2026-09-10T22:30:00Z');
+  assert.equal(nasdaq.availabilityBasis, 'estimated_public_close');
+  assert.equal(solar.availableAt, '2026-09-10T23:05:00.000Z');
+  assert.equal(solar.historicalOnly, false);
+  assert.equal(closeObservations('SOLAR_DAILY', solarCloses(tan), '2026-09-10T20:59:00Z', '2026-09-10').length, 0);
+  const timeline = marketTimeline([nasdaq, solar]);
+  assert.equal(timeline(Date.parse('2026-09-10T23:00:00Z'), '010060').evidence.SOLAR_DAILY, undefined);
+  assert.equal(timeline(Date.parse('2026-09-11T00:00:00Z'), '010060').evidence.SOLAR_DAILY.id, solar.id);
+  assert.equal(timeline(Date.parse('2026-09-11T00:00:00Z'), '010120').evidence.SOLAR_DAILY, undefined);
 });
