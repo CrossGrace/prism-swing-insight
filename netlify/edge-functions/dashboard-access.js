@@ -1,4 +1,4 @@
-const cookieName = "__Host-prism-session";
+import {cookieName, dashboardSigningKey, validDashboardSession} from "../shared/dashboard-session.mjs";
 const sessionSeconds = 8 * 60 * 60;
 const encoder = new TextEncoder();
 const dashboardPages = new Set(["/", "/index.html", "/policy-lab", "/policy-lab/", "/policy-lab/index.html"]);
@@ -44,13 +44,6 @@ async function authenticate(value, expected, key) {
   return crypto.subtle.verify("HMAC", key, signature, encoder.encode(value));
 }
 
-async function validSession(cookie, now, key) {
-  const match = cookie.match(/^(\d{10,12})\.([A-Za-z0-9+/]{43}=)$/);
-  if (!match || Number(match[1]) <= now) return false;
-  const signature = Uint8Array.from(atob(match[2]), (char) => char.charCodeAt(0));
-  return crypto.subtle.verify("HMAC", key, signature, encoder.encode(`session:${match[1]}`));
-}
-
 export default async function dashboardAccess(request, context) {
   const settings = Netlify.env.get("PRISM_DASHBOARD_ACCESS");
   if (!settings) {
@@ -61,13 +54,9 @@ export default async function dashboardAccess(request, context) {
   }
 
   const { password, sessionKey } = JSON.parse(settings);
-  const key = await crypto.subtle.importKey(
-    "raw", encoder.encode(sessionKey), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"],
-  );
+  const key = await dashboardSigningKey(sessionKey);
   const now = Math.floor(Date.now() / 1000);
-  const cookie = (request.headers.get("cookie") ?? "").split(/;\s*/)
-    .find((entry) => entry.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1) ?? "";
-  if (await validSession(cookie, now, key)) {
+  if (await validDashboardSession(request, key, now)) {
     const response = await context.next();
     response.headers.set("cache-control", "private, no-store");
     response.headers.set("netlify-cdn-cache-control", "no-store");

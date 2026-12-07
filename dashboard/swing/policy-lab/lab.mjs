@@ -1,3 +1,4 @@
+import {mountMarketIntelligence} from './market-intelligence-view.mjs';
 import {SOURCE_ARMS} from './v3-provider-study.mjs';
 import {HISTORY_ARMS} from './runtime/v3-history-study.mjs';
 import {marketTimeline, openTime} from './runtime/v3-market.mjs';
@@ -1160,11 +1161,11 @@ bindResearchFile('#agent-trace-file', '#agent-trace-status', readAgentTrace, tra
 
 function route() {
   const [part, id] = location.hash.slice(1).split('/');
-  const tab = ['applied', 'editor', 'results', 'research'].includes(part) ? part
+  const tab = ['applied', 'editor', 'results', 'research', 'market-intelligence'].includes(part) ? part
     : part === 'intelligence' ? 'research' : 'dashboard';
   const version = part === 'intelligence' || id === 'v3' ? 'v3' : 'v2';
   const main = ['editor', 'results'].includes(tab) ? 'simulation' : tab;
-  for (const page of ['dashboard', 'applied', 'simulation', 'research']) find('#' + page).hidden = page !== main;
+  for (const page of ['dashboard', 'applied', 'simulation', 'research', 'market-intelligence']) find('#' + page).hidden = page !== main;
   for (const page of ['editor', 'results']) find('#' + page).hidden = page !== tab;
   for (const panel of ['v2', 'v3']) find('#research-' + panel).hidden = tab !== 'research' || panel !== version;
   const currentHash = tab === 'research' ? '#research/' + version : '#' + tab;
@@ -1173,6 +1174,7 @@ function route() {
       link.setAttribute('aria-current', 'page');
     } else link.removeAttribute('aria-current');
   }
+  if (tab === 'market-intelligence') mountMarketIntelligence();
   if (tab === 'editor') {
     renderLineage(find('#policy-lineage-tree'), id);
     if (id) find('#policy-lineage').scrollIntoView({block: 'start'});
