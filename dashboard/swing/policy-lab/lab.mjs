@@ -1,4 +1,5 @@
 import {mountAgenticDecision, renderAgentComparison} from './agentic-decision-view.mjs';
+import {mountPaperTrading} from './paper-trading.mjs';
 import {mountMarketIntelligence} from './market-intelligence-view.mjs';
 import {POINT_A} from './runtime/point-a.mjs';
 import {readAgentTrace, readForwardPaper, readWalkForward} from './research.mjs';
@@ -1221,11 +1222,11 @@ bindResearchFile('#agent-trace-file', '#agent-trace-status', readAgentTrace, tra
 
 function route() {
   const [part, id] = location.hash.slice(1).split('/');
-  const tab = ['applied', 'editor', 'results', 'research', 'market-intelligence', 'agentic-decision'].includes(part) ? part
+  const tab = ['applied', 'editor', 'results', 'research', 'market-intelligence', 'agentic-decision', 'paper-trading'].includes(part) ? part
     : part === 'intelligence' ? 'research' : 'dashboard';
   const version = part === 'intelligence' || id === 'v3' ? 'v3' : 'v2';
   const main = ['editor', 'results'].includes(tab) ? 'simulation' : tab;
-  for (const page of ['dashboard', 'applied', 'simulation', 'research', 'market-intelligence', 'agentic-decision']) find('#' + page).hidden = page !== main;
+  for (const page of ['dashboard', 'applied', 'simulation', 'research', 'market-intelligence', 'agentic-decision', 'paper-trading']) find('#' + page).hidden = page !== main;
   for (const page of ['editor', 'results']) find('#' + page).hidden = page !== tab;
   for (const panel of ['v2', 'v3']) find('#research-' + panel).hidden = tab !== 'research' || panel !== version;
   const currentHash = tab === 'research' ? '#research/' + version : '#' + tab;
@@ -1236,6 +1237,7 @@ function route() {
   }
   if (tab === 'market-intelligence') mountMarketIntelligence();
   if (tab === 'agentic-decision') mountAgenticDecision(getResponse, policies);
+  if (tab === 'paper-trading') mountPaperTrading(getResponse, id);
   if (tab === 'editor') {
     renderLineage(find('#policy-lineage-tree'), id);
     if (id) find('#policy-lineage').scrollIntoView({block: 'start'});
