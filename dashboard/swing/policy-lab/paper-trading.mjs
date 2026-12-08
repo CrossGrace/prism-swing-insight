@@ -1,0 +1,568 @@
+import {agentActionLabel, AGENT_VERSION} from './runtime/agentic-decisions.mjs';
+import {kstDate} from './runtime/macro-context.mjs';
+import {adjustedLadder, PLAN_VERSION} from './runtime/order-plans.mjs';
+import {POINT_A} from './runtime/point-a.mjs';
+
+const KEY = 'prism.paper-account.v1';
+const TICKER = POINT_A.dataset.ticker;
+const find = selector => document.querySelector(selector);
+const currency = new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 0});
+const price = new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 2});
+const pct = value => Number.isFinite(value) ? (value > 0 ? '+' : '') + value.toFixed(2) + '%' : '—';
+const won = value => Number.isFinite(value) ? currency.format(value) + '원' : '—';
+const displayAction = action => agentActionLabel(action, AGENT_VERSION);
+const kstTimestamp = new Intl.DateTimeFormat('ko-KR', {
+  dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul',
+});
+const policy = {...POINT_A.policy, name: 'PointA 모의투자'};
+let getResponse;
+let initialized = false;
+let busy = false;
+let activeRunId = null;
+let account = null;
+let currentPlan = null;
+let currentDecision = null;
+let loadedData = null;
+let currentRun = null;
+
+function responseJson(response) { return response.json(); }
+
+function planAdjustment(row) {
+  if (row?.adjustment) return row.adjustment;
+  if (!row?.opinion) return null;
+  try { return adjustedLadder(POINT_A.policy, row.opinion); }
+  catch { return null; }
+}
+
+async function request(path, options) {
+  return responseJson(await getResponse(path, options));
+}
+
+function saveAccount() {
+  if (!account) return;
+  try { localStorage.setItem(KEY, JSON.stringify(account)); }
+  catch { setStatus('이 브라우저에서 계좌 설정을 저장할 수 없습니다. 현재 화면에서는 계속 사용할 수 있습니다.', 'warning'); }
+}
+
+function readAccount() {
+  try {
+    const value = JSON.parse(localStorage.getItem(KEY));
+    if (value?.ticker === TICKER && /^\d{4}-\d\d-\d\d$/.test(value.startDate)
+        && Number.isSafeInteger(value.initialCapital) && value.initialCapital > 0) return value;
+  } catch {
+    // A damaged local setting must not prevent access to saved simulation runs.
+  }
+  return null;
+}
+
+function setStatus(message, kind = '') {
+  const status = find('#paper-status');
+  status.textContent = message;
+  status.dataset.kind = kind;
+}
+
+function setBusy(value) {
+  busy = value;
+  for (const id of ['#paper-record-today', '#paper-refresh-data', '#paper-refresh-view']) {
+    find(id).disabled = value;
+  }
+  find('#paper-start-form button').disabled = value;
+}
+
+function insertMetric(label, value, note = '') {
+  const card = document.createElement('div');
+  const term = document.createElement('dt'); term.textContent = label;
+  const detail = document.createElement('dd'); detail.textContent = value;
+  card.append(term, detail);
+  if (note) { const small = document.createElement('small'); small.textContent = note; card.append(small); }
+  return card;
+}
+
+function renderMetrics(run) {
+  const target = find('#paper-metrics');
+  if (!run) {
+    target.replaceChildren(
+      insertMetric('초기자금', won(account?.initialCapital)),
+      insertMetric('평가액', '분봉 대기'),
+      insertMetric('누적 손익', '—'),
+      insertMetric('최대 낙폭', '—'),
+      insertMetric('보유 수량', '—'),
+      insertMetric('가상 체결', '0건'),
+    );
+    return;
+  }
+  const metrics = run.result?.metrics ?? {};
+  const comparison = run.result?.orderPlanComparison;
+  const finalEquity = Number.isFinite(metrics.endingEquity) ? metrics.endingEquity
+    : metrics.dailyEquity?.at(-1)?.equity;
+  const pnl = Number.isFinite(finalEquity) ? finalEquity - metrics.initialCapital : null;
+  target.replaceChildren(
+    insertMetric('초기자금', won(metrics.initialCapital)),
+    insertMetric('현재 평가액', won(finalEquity), run.summary?.end ? run.summary.end + ' 저장 분봉 기준' : ''),
+    insertMetric('누적 손익', won(pnl), pct(metrics.net)),
+    insertMetric('최대 낙폭', pct(metrics.drawdown)),
+    insertMetric('보유 수량', Number.isFinite(metrics.shares) ? currency.format(metrics.shares) + '주' : '—',
+      '현금 ' + won(metrics.cash)),
+    insertMetric('가상 체결 이벤트', (run.result?.events?.length ?? 0) + '건',
+      '실현 손익 ' + won(metrics.realizedPnl)),
+  );
+  const actions = comparison?.records?.length ?? 0;
+  find('#paper-account-meta').textContent = '시작 ' + run.summary.start + ' · 반영 거래일 ' + actions + '일 · 최근 데이터 ' + run.summary.end;
+}
+
+function svgNode(name, attrs = {}, text) {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', name);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function renderChart(run) {
+  const svg = find('#paper-equity-chart');
+  svg.replaceChildren();
+  if (!run) {
+    svg.append(svgNode('text', {x: 480, y: 150, class: 'paper-chart-empty', 'text-anchor': 'middle'},
+      '첫 1분봉 실행 결과가 아직 없습니다.'));
+    return;
+  }
+  const metrics = run.result?.metrics ?? {};
+  const initial = metrics.initialCapital ?? account?.initialCapital ?? 10_000_000;
+  const daily = metrics.dailyEquity ?? run.result?.orderPlanComparison?.equity?.agentic ?? [];
+  const points = [{date: run.summary.start, equity: initial}, ...daily.map(row => ({date: row.date, equity: row.equity}))]
+    .filter(row => Number.isFinite(row.equity));
+  if (points.length < 2) {
+    svg.append(svgNode('text', {x: 480, y: 150, class: 'paper-chart-empty', 'text-anchor': 'middle'},
+      '평가액을 표시할 거래일 데이터가 없습니다.'));
+    return;
+  }
+  const width = 960, left = 76, right = 900, top = 28, bottom = 238;
+  const values = points.map(item => item.equity).concat(initial);
+  let low = Math.min(...values), high = Math.max(...values);
+  const padding = Math.max((high - low) * .22, initial * .003);
+  low -= padding; high += padding;
+  const x = index => left + (right - left) * index / Math.max(1, points.length - 1);
+  const y = value => bottom - (bottom - top) * (value - low) / (high - low);
+  for (let i = 0; i <= 4; i++) {
+    const amount = low + (high - low) * i / 4;
+    svg.append(svgNode('line', {x1: left, x2: right, y1: y(amount), y2: y(amount), class: 'paper-grid'}));
+    svg.append(svgNode('text', {x: left - 10, y: y(amount) + 4, class: 'paper-axis', 'text-anchor': 'end'},
+      (amount / 1_000_000).toFixed(2) + 'M'));
+  }
+  svg.append(svgNode('line', {x1: left, x2: right, y1: y(initial), y2: y(initial), class: 'paper-baseline'}));
+  const coords = points.map((item, index) => x(index) + ',' + y(item.equity)).join(' ');
+  svg.append(svgNode('polyline', {points: coords, class: 'paper-equity-line'}));
+  points.forEach((item, index) => {
+    svg.append(svgNode('circle', {cx: x(index), cy: y(item.equity), r: index === points.length - 1 ? 5 : 3, class: 'paper-equity-point'}));
+  });
+  for (const index of [...new Set([0, points.length - 1])]) {
+    svg.append(svgNode('text', {x: x(index), y: bottom + 28, class: 'paper-axis', 'text-anchor': index === 0 ? 'start' : 'end'},
+      points[index].date));
+  }
+  const final = points.at(-1);
+  svg.append(svgNode('text', {x: right, y: 17, class: 'paper-chart-label', 'text-anchor': 'end'}, won(final.equity)));
+}
+
+function renderDecision(decision, planRow, updateCurrent = true) {
+  if (updateCurrent) {
+    currentDecision = decision;
+    currentPlan = planRow;
+  }
+  const action = decision?.opinion?.action ?? planRow?.opinion?.a1Action;
+  const l4 = planRow?.opinion?.action;
+  find('#paper-a1-action').textContent = action ? displayAction(action) : '—';
+  find('#paper-l4-action').textContent = l4 ? displayAction(l4) : '—';
+  find('#paper-a1-rationale').textContent = decision?.opinion?.rationale ?? '저장된 A1 설명이 없습니다.';
+  find('#paper-l4-rationale').textContent = planRow?.opinion?.rationale ?? '저장된 Agentic 주문 계획이 없습니다.';
+  const asOf = planRow?.as_of ?? decision?.as_of;
+  const completed = planRow?.completed_at ?? decision?.completed_at;
+  const date = planRow?.target_date ?? decision?.target_date ?? kstDate(Date.now());
+  find('#paper-decision-meta').textContent = [date, AGENT_VERSION + ' · ' + PLAN_VERSION,
+    asOf ? '자료 기준 ' + kstTimestamp.format(new Date(asOf)) : null,
+    completed ? '판단 완료 ' + kstTimestamp.format(new Date(completed)) : null].filter(Boolean).join(' · ');
+  const badge = find('#paper-decision-badge');
+  badge.textContent = planRow ? displayAction(l4) : '기록 대기';
+  badge.dataset.action = l4 ?? '';
+  const evidence = planRow?.evidence ?? [];
+  find('#paper-evidence').replaceChildren(...evidence.map(item => {
+    const li = document.createElement('li');
+    li.textContent = [item.label ?? item.kind, item.text ?? [item.value, item.unit].filter(Boolean).join(' '),
+      item.availableAt ? kstTimestamp.format(new Date(item.availableAt)) : null].filter(Boolean).join(' · ');
+    for (const source of item.sources ?? [{url: item.url, title: item.source}]) {
+      if (!source?.url?.startsWith('https://')) continue;
+      const link = document.createElement('a'); link.href = source.url; link.target = '_blank';
+      link.rel = 'noopener noreferrer'; link.textContent = source.title ?? '출처';
+      li.append(' · ', link);
+    }
+    return li;
+  }));
+  find('#paper-evidence-details').hidden = !evidence.length;
+  renderPolicy(planAdjustment(planRow));
+}
+
+function renderPolicy(adjustment) {
+  const baseWeights = POINT_A.policy.weights;
+  const finalWeights = adjustment?.weights ?? baseWeights;
+  const baseTargets = POINT_A.policy.targets;
+  const finalTargets = adjustment?.targets ?? baseTargets;
+  const rows = [
+    ['첫 진입 하락폭', POINT_A.policy.entryDip, adjustment?.entryDip],
+    ['추가매수 간격', POINT_A.policy.addStepPct, adjustment?.spacing],
+    ...baseWeights.map((value, index) => ['매수 ' + (index + 1) + '차 비중', value, finalWeights[index]]),
+    ...baseTargets.map((value, index) => ['분할익절 ' + (index + 1) + '차', value, finalTargets[index]]),
+    ['손절 (6차 체결 이후)', '−' + POINT_A.policy.stop + '%', '기준 유지'],
+  ];
+  find('#paper-policy-rows').replaceChildren(...rows.map(([label, base, adjusted]) => {
+    const row = document.createElement('tr');
+    row.insertCell().textContent = label;
+    const value = item => typeof item === 'number' ? item.toFixed(2).replace(/\.00$/, '') + '%' : String(item ?? '—');
+    row.insertCell().textContent = value(base);
+    row.insertCell().textContent = value(adjusted ?? base);
+    return row;
+  }));
+}
+
+function renderOrders(run) {
+  const orders = run?.result?.orders ?? [];
+  const labels = {FILLED: '가상 체결', EXPIRED: '현재 데이터까지 미체결', CANCELLED_EXIT: '청산으로 취소'};
+  find('#paper-order-summary').textContent = orders.length ? orders.length + '건 · 저장 분봉 기준' : '기록 없음';
+  find('#paper-order-rows').replaceChildren(...(orders.length ? orders.map(order => {
+    const row = document.createElement('tr');
+    for (const value of [order.date, order.stage + '차', order.weight + '%', won(order.limit),
+      labels[order.status] ?? order.status, order.fillTime ?? '—']) row.insertCell().textContent = value;
+    return row;
+  }) : [emptyRow(6, '실행된 가상 주문이 없습니다.') ]));
+}
+
+function renderPlanLog(records, decisions = []) {
+  const byDate = new Map(decisions.map(row => [row.target_date, row]));
+  const rows = [...records];
+  const today = currentPlan;
+  if (today && !rows.some(row => row.target_date === today.target_date)) rows.push(today);
+  rows.sort((a, b) => a.target_date.localeCompare(b.target_date));
+  find('#paper-log-rows').replaceChildren(...(rows.length ? rows.map(row => {
+    const a1 = byDate.get(row.target_date)?.opinion ?? {};
+    const opinion = row.opinion ?? {};
+    const adjustment = planAdjustment(row);
+    const values = [row.target_date, displayAction(a1.action ?? opinion.a1Action), displayAction(opinion.action),
+      '−' + (adjustment?.entryDip ?? POINT_A.policy.entryDip) + '%',
+      (adjustment?.weights ?? POINT_A.policy.weights).map(value => value + '%').join(' / '),
+      (adjustment?.targets ?? POINT_A.policy.targets).map(value => '+' + value + '%').join(' / '),
+      opinion.rationale ?? a1.rationale ?? '—'];
+    const tr = document.createElement('tr');
+    values.forEach((value, index) => {
+      const cell = tr.insertCell(); cell.textContent = value;
+      if (index === 6) cell.className = 'paper-rationale';
+    });
+    return tr;
+  }) : [emptyRow(7, '모의투자를 시작하면 거래일별 판단 로그가 표시됩니다.') ]));
+}
+
+function emptyRow(columns, message) {
+  const row = document.createElement('tr');
+  const cell = row.insertCell(); cell.colSpan = columns; cell.textContent = message;
+  return row;
+}
+
+function renderTrades(run) {
+  const events = run?.result?.events ?? [];
+  const orders = run?.result?.orders ?? [];
+  find('#paper-trade-summary').textContent = events.length ? events.length + '건' : '체결 없음';
+  const orderStage = new Map(orders.map(order => [order.date + ':' + order.fillTime, order.stage]));
+  find('#paper-trade-rows').replaceChildren(...(events.length ? [...events].reverse().map(event => {
+    const row = document.createElement('tr');
+    const side = event.side === 'buy' ? '매수' : '매도';
+    const stage = event.reason?.match(/(\d+)차/)?.[1] ?? orderStage.get(event.date + ':' + event.time) ?? '—';
+    for (const value of [event.date, event.time, side, stage === '—' ? stage : stage + '차',
+      won(event.price), currency.format(event.shares) + '주', event.side === 'sell' ? won(event.realizedPnl) : '—', event.reason ?? '—']) {
+      row.insertCell().textContent = value;
+    }
+    return row;
+  }) : [emptyRow(8, '선택된 1분봉 구간에 가상 체결이 없습니다.') ]));
+}
+
+function renderRun(run) {
+  currentRun = run;
+  activeRunId = run.id;
+  find('#paper-setup').hidden = true;
+  find('#paper-workspace').hidden = false;
+  find('#paper-account-title').textContent = (run.summary?.ticker === TICKER ? 'OCI홀딩스' : run.summary?.ticker) + ' 모의 계좌';
+  find('#paper-account-meta').textContent = '시작 ' + run.summary.start + ' · 최근 데이터 ' + run.summary.end;
+  renderMetrics(run);
+  renderChart(run);
+  renderOrders(run);
+  renderTrades(run);
+  renderPlanLog(run.result?.orderPlanComparison?.records ?? []);
+  const records = run.result?.orderPlanComparison?.records ?? [];
+  const latestFromRun = records.at(-1);
+  const latest = currentPlan?.target_date > latestFromRun?.target_date ? currentPlan : latestFromRun;
+  const a1 = currentDecision?.target_date === latest?.target_date ? currentDecision : null;
+  if (latest) renderDecision(a1, latest, false);
+  if (account) {
+    account.runId = run.id;
+    account.runDatasetId = run.result?.datasetId ?? account.runDatasetId;
+    account.lastRunEnd = run.summary.end;
+    saveAccount();
+  }
+}
+
+async function loadRun(id) {
+  const run = await request('simulation-runs?' + new URLSearchParams({id}));
+  if (!run?.id || !run.result?.orderPlanComparison) throw new Error('Agentic 모의투자 기록을 확인할 수 없습니다.');
+  renderRun(run);
+  const records = run.result.orderPlanComparison.records ?? [];
+  if (records.length) {
+    try {
+      const decisions = await request('agent-decisions?' + new URLSearchParams({ticker: TICKER,
+        start: run.summary.start, end: run.summary.end, mode: 'observed'}));
+      renderPlanLog(records, decisions);
+      const latest = records.at(-1);
+      const displayPlan = currentPlan?.target_date > latest.target_date ? currentPlan : latest;
+      renderDecision(decisions.find(row => row.target_date === displayPlan.target_date)
+        ?? (currentDecision?.target_date === displayPlan.target_date ? currentDecision : null), displayPlan, false);
+    } catch {
+      // The saved order plan still contains its applied A1 action and L4 rationale.
+    }
+  }
+  return run;
+}
+
+async function getOrCreateTodayPlan(date) {
+  const params = new URLSearchParams({ticker: TICKER, date, mode: 'observed'});
+  const decisions = await request('agent-decisions?' + params);
+  let decision = decisions.find(row => row.version === AGENT_VERSION && row.target_date === date);
+  if (!decision) {
+    if (Date.now() >= Date.parse(date + 'T09:00:00+09:00')) {
+      throw new Error('오늘 09:00 전에 저장된 A1 판단이 없습니다. 사후 판단으로 모의 거래를 만들지 않았습니다.');
+    }
+    decision = await request('agent-decisions?' + params, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      signal: AbortSignal.timeout(60_000), body: '{}',
+    });
+  }
+  if (!decision?.opinion?.action) throw new Error('오늘의 A1 장전 판단을 확인할 수 없습니다.');
+  const planRow = await request('agent-order-plans', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    signal: AbortSignal.timeout(60_000),
+    body: JSON.stringify({ticker: TICKER, date, mode: 'observed', policy}),
+  });
+  if (!planRow?.opinion?.action || !planRow?.adjustment) throw new Error('오늘의 Agentic L4 주문 계획을 확인할 수 없습니다.');
+  currentDecision = decision;
+  currentPlan = planRow;
+  renderDecision(decision, planRow);
+  renderPlanLog([], [decision]);
+  return {decision, planRow};
+}
+
+async function loadSource() {
+  const response = await getResponse('minute-dataset?' + new URLSearchParams({ticker: TICKER}));
+  const datasetId = response.headers.get('X-Dataset-Id');
+  if (!datasetId) throw new Error('저장된 1분봉 데이터 번호를 확인할 수 없습니다.');
+  const source = await response.json();
+  if (source?.ticker !== TICKER || !Array.isArray(source.sessions)) throw new Error('저장된 OCI홀딩스 1분봉 형식이 올바르지 않습니다.');
+  loadedData = {source, datasetId};
+  return loadedData;
+}
+
+async function simulateCoveredRange(dataset, datasetId) {
+  const today = kstDate(Date.now());
+  const sessionDays = dataset.sessions.map(session => session[0]).filter(day =>
+    day >= account.startDate && day <= today);
+  if (!sessionDays.length) {
+    setStatus('계좌 시작일 ' + account.startDate + ' 이후의 1분봉이 아직 없습니다. 오늘 장이 열린 뒤 최신 1분봉을 갱신하세요.');
+    return null;
+  }
+  const end = sessionDays.at(-1);
+  const start = sessionDays[0];
+  const [plans, decisions] = await Promise.all([
+    request('agent-order-plans?' + new URLSearchParams({ticker: TICKER, start, end, mode: 'observed', detail: '1'})),
+    request('agent-decisions?' + new URLSearchParams({ticker: TICKER, start, end, mode: 'observed'})),
+  ]);
+  const planDays = new Set(plans.map(row => row.target_date));
+  const firstMissing = sessionDays.findIndex(day => !planDays.has(day));
+  const missingDays = firstMissing < 0 ? [] : sessionDays.slice(firstMissing);
+  const coveredDays = firstMissing < 0 ? sessionDays : sessionDays.slice(0, firstMissing);
+  if (!coveredDays.length) {
+    throw new Error('관측 장전 주문 계획이 없는 거래일이 있습니다: ' + missingDays.join(', ') + '. Point A + Agentic 모의 기록을 사후 생성하지 않았습니다.');
+  }
+  if (missingDays.length) {
+    setStatus('장전 기록이 확인된 ' + coveredDays.length + '일까지만 계산합니다. 이후 미기록 거래일: ' + missingDays.join(', '), 'warning');
+  }
+  const effectiveEnd = coveredDays.at(-1);
+  const coveredPlans = plans.filter(row => row.target_date >= start && row.target_date <= effectiveEnd);
+  const accountRange = JSON.stringify([start, effectiveEnd, datasetId, account.initialCapital]);
+  if (account.runId && account.runDatasetId === datasetId && account.lastRunEnd === effectiveEnd) {
+    try { return await loadRun(account.runId); } catch { account.runId = null; }
+  }
+  const id = crypto.randomUUID();
+  const payload = {
+    id, ticker: TICKER, datasetId, start, end: effectiveEnd, scope: 'all',
+    policy, orderPlanMode: 'observed', strictOrderPlans: true,
+    initialCapital: account.initialCapital,
+  };
+  setStatus('저장된 1분봉에서 Point A와 거래일별 Agentic 주문을 재생하고 있습니다.');
+  await request('simulation-runs', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    signal: AbortSignal.timeout(55_000), body: JSON.stringify(payload),
+  });
+  account.lastInput = accountRange;
+  account.runId = id;
+  account.runDatasetId = datasetId;
+  account.lastRunEnd = effectiveEnd;
+  saveAccount();
+  const run = await loadRun(id);
+  renderPlanLog(coveredPlans, decisions);
+  const barCount = dataset.sessions.filter(([day]) => day >= start && day <= effectiveEnd)
+    .reduce((sum, [, bars]) => sum + (Array.isArray(bars) ? bars.length : 0), 0);
+  setStatus('모의 결과를 저장했습니다. ' + start + ' ~ ' + effectiveEnd + ' · 1분봉 ' + barCount + '개 기준.'
+    + (missingDays.length ? ' 이후 장전 기록 누락: ' + missingDays.join(', ') : ''), missingDays.length ? 'warning' : 'success');
+  window.location.hash = 'paper-trading/' + id;
+  return run;
+}
+
+async function updateResults({prepareToday = true} = {}) {
+  if (!account) throw new Error('모의 계좌를 먼저 시작하세요.');
+  if (prepareToday) await getOrCreateTodayPlan(kstDate(Date.now()));
+  const {source, datasetId} = await loadSource();
+  if (account.runId && account.runDatasetId === datasetId) {
+    const existing = await loadRun(account.runId).catch(() => null);
+    if (existing) {
+      const latestSession = source.sessions.map(([day]) => day).filter(day => day >= account.startDate).at(-1);
+      if (latestSession && latestSession <= account.lastRunEnd) {
+        setStatus('저장된 분봉과 결과가 최신 상태입니다. ' + account.lastRunEnd + '까지 반영했습니다.', 'success');
+        return existing;
+      }
+    }
+  }
+  return simulateCoveredRange(source, datasetId);
+}
+
+async function refreshLatestMinutes() {
+  const {id} = await request('minute-refresh?' + new URLSearchParams({ticker: TICKER}), {method: 'POST'});
+  if (!Number.isSafeInteger(id)) throw new Error('분봉 갱신 작업 번호를 확인할 수 없습니다.');
+  setStatus('최신 1분봉 갱신 작업을 시작했습니다. 끝날 때까지 이 화면을 열어 두세요.');
+  const started = Date.now();
+  while (Date.now() - started < 240_000) {
+    await new Promise(resolve => setTimeout(resolve, 5000));
+    const job = await request('minute-refresh?' + new URLSearchParams({ticker: TICKER, id: String(id)}));
+    if (job.status === 'failed') throw new Error('분봉 갱신 작업이 실패했습니다. 잠시 후 다시 시도하세요.');
+    if (job.status === 'completed') {
+      setStatus('분봉 갱신이 끝났습니다. Agentic 계획과 새 데이터로 결과를 계산합니다.');
+      return updateResults();
+    }
+  }
+  throw new Error('분봉 갱신이 아직 진행 중입니다. 잠시 후 결과 다시 계산을 눌러 확인하세요.');
+}
+
+function showAccount() {
+  find('#paper-setup').hidden = Boolean(account);
+  find('#paper-workspace').hidden = !account;
+  if (!account) return;
+  find('#paper-account-title').textContent = 'OCI홀딩스 · 모의 계좌';
+  find('#paper-account-meta').textContent = '시작 ' + account.startDate + ' · 초기자금 ' + won(account.initialCapital);
+  if (currentRun) { renderRun(currentRun); return; }
+  renderMetrics(null);
+  renderChart(null);
+  renderOrders(null);
+  renderTrades(null);
+  renderPlanLog([]);
+}
+
+async function loadSavedTodayPlan() {
+  const date = kstDate(Date.now());
+  try {
+    const [plans, decisions] = await Promise.all([
+      request('agent-order-plans?' + new URLSearchParams({ticker: TICKER, start: date, end: date, mode: 'observed', detail: '1'})),
+      request('agent-decisions?' + new URLSearchParams({ticker: TICKER, date, mode: 'observed'})),
+    ]);
+    const planRow = plans.find(row => row.target_date === date);
+    const decision = decisions.find(row => row.version === AGENT_VERSION && row.target_date === date);
+    if (planRow || decision) {
+      currentPlan = planRow ?? null;
+      currentDecision = decision ?? null;
+      renderDecision(currentDecision, planRow);
+      renderPlanLog([], decisions);
+      setStatus(planRow ? '오늘 저장된 장전 판단과 주문 계획을 불러왔습니다.'
+        : '오늘 A1 장전 판단을 불러왔습니다. Agentic L4 주문 계획은 아직 저장되지 않았습니다.');
+    }
+  } catch {
+    // Keep the setup panel usable when no observed record exists yet.
+  }
+}
+
+function bind() {
+  const date = kstDate(Date.now());
+  const dateInput = find('#paper-start-date');
+  dateInput.value = date;
+  dateInput.min = date;
+  dateInput.max = date;
+  find('#paper-start-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    if (busy || !event.currentTarget.reportValidity()) return;
+    account = {ticker: TICKER, startDate: dateInput.value,
+      initialCapital: Number(find('#paper-capital').value), createdAt: new Date().toISOString()};
+    if (!Number.isSafeInteger(account.initialCapital) || account.initialCapital < 100_000) {
+      setStatus('초기자금은 10만원 이상 원 단위로 입력하세요.', 'error'); return;
+    }
+    currentRun = null; activeRunId = null; currentPlan = null; currentDecision = null;
+    saveAccount(); showAccount(); setBusy(true);
+    try {
+      setStatus('오늘 장전 판단과 Point A 주문 계획을 확인하고 있습니다.');
+      await updateResults();
+    } catch (error) { setStatus(error.message, 'error'); }
+    finally { setBusy(false); }
+  });
+  find('#paper-record-today').addEventListener('click', async () => {
+    if (!account || busy) return;
+    setBusy(true);
+    try {
+      await getOrCreateTodayPlan(kstDate(Date.now()));
+      setStatus('오늘의 A1 판단과 Agentic L4 계획을 저장했습니다. 1분봉이 준비되면 결과 다시 계산을 누르세요.', 'success');
+      const source = await loadSource();
+      await simulateCoveredRange(source.source, source.datasetId);
+    } catch (error) { setStatus(error.message, 'error'); }
+    finally { setBusy(false); }
+  });
+  find('#paper-refresh-view').addEventListener('click', async () => {
+    if (!account || busy) return;
+    setBusy(true);
+    try { await updateResults(); }
+    catch (error) { setStatus(error.message, 'error'); }
+    finally { setBusy(false); }
+  });
+  find('#paper-refresh-data').addEventListener('click', async () => {
+    if (!account || busy) return;
+    setBusy(true);
+    try { await refreshLatestMinutes(); }
+    catch (error) { setStatus(error.message, 'error'); }
+    finally { setBusy(false); }
+  });
+}
+
+export function mountPaperTrading(requestFunction, runId = '') {
+  getResponse = requestFunction;
+  if (!initialized) { initialized = true; bind(); }
+  account = readAccount();
+  if (runId && account?.runId !== runId) {
+    account = null; currentPlan = null; currentDecision = null; currentRun = null; activeRunId = null;
+  }
+  showAccount();
+  const requestedRun = runId || account?.runId;
+  if (requestedRun && requestedRun !== activeRunId) {
+    setBusy(true);
+    void loadRun(requestedRun).then(run => {
+      if (!account) {
+        account = {ticker: TICKER, startDate: run.summary.start,
+          initialCapital: run.result.metrics.initialCapital, runId: run.id,
+          runDatasetId: run.result.datasetId, lastRunEnd: run.summary.end};
+        saveAccount();
+      }
+      if (requestedRun === runId) find('#paper-setup').hidden = true;
+      setStatus('저장된 모의투자 실행을 불러왔습니다.', 'success');
+    }).catch(error => setStatus(error.message, 'error')).finally(() => setBusy(false));
+  } else if (account?.runId) {
+    setStatus('저장된 최근 모의투자 결과를 불러왔습니다.');
+  } else if (account) {
+    void loadSavedTodayPlan();
+  }
+}
+
