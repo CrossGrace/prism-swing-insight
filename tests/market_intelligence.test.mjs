@@ -7,7 +7,7 @@ import {closeObservations, nasdaqCloses, solarCloses} from '../tools/collect_mar
 import {marketTimeline} from '../dashboard/swing/policy-lab/runtime/v3-market.mjs';
 import {collectMacro, macroIndicator, backfillMacro} from '../tools/collect_market_intelligence_macro.mjs';
 import {macroTimeline, monthStart} from '../dashboard/swing/policy-lab/runtime/macro-context.mjs';
-import {ARCHIVE, MACRO, REPORTS, WATCHLIST} from '../tools/market_intelligence_store.mjs';
+import {ARCHIVE, MACRO, REPORTS, WATCHLIST, marketIntelligenceStore} from '../tools/market_intelligence_store.mjs';
 
 const section = {summary: '확인된 사항입니다.', source_ids: [1, 2, 3, 4]};
 const providerResponse = {
@@ -290,4 +290,14 @@ test('backfill falls back to reconstructed close history when a stock index reje
   assert.equal(byId.SP500.availableAt, null);
   assert.equal(byId.SP500.availabilityBasis, 'reconstructed_close_history');
   assert.equal(byId.CPIAUCSL.value, null);
+});
+
+test('Supabase minimal inserts accept a successful empty 201 response', async t => {
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    if (options.method === 'POST') return new Response(null, {status: 201});
+    return Response.json([{report_date: '2026-09-11'}]);
+  });
+  const store = marketIntelligenceStore('https://db.example.test', 'sb_secret_test');
+  assert.equal(await store(MACRO, {}, {method: 'POST', body: '{}', prefer: 'return=minimal'}), null);
+  assert.deepEqual(await store(MACRO, {}), [{report_date: '2026-09-11'}]);
 });
