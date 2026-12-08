@@ -208,7 +208,7 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
   for (const [dayIndex, {date, bars, complete, priorCompleteClose, sessionStartMinute}] of sessions.entries()) {
     let pending = null;
     const openingMinute = sessionStartMinute ?? bars[0].minute;
-    const fixedExit = research.fixedSessionOrders ? supervisor?.exit(date, openingMinute) : undefined;
+    const fixedExit = research.fixedSessionOrders ? supervisor?.exit?.(date, openingMinute) : undefined;
     const anchor = pos?.ladderAnchor ?? priorCompleteClose;
     const restingOrders = new Map();
     const submit = (minute, time) => {
@@ -283,7 +283,7 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
           }
         }
       }
-      const exit = pos && (research.fixedSessionOrders ? fixedExit : supervisor?.exit(date, b.minute));
+      const exit = pos && (research.fixedSessionOrders ? fixedExit : supervisor?.exit?.(date, b.minute));
       if (pos) {
         maxAge = Math.max(maxAge, dayIndex - pos.firstDay + 1);
         occupied++;
