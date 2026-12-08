@@ -1,0 +1,20 @@
+/* Agentic workbench only; existing policy and market screens are unchanged. */
+#agentic-decision {--aw-ink:#192b43;--aw-accent:#234cc4}
+.aw-eyebrow {font-size:.73rem;letter-spacing:.14em;font-weight:800;color:var(--muted);margin-bottom:7px}
+.aw-mode {font-size:.8rem;color:var(--muted);border:1px solid var(--line);padding:6px 12px;border-radius:7px}
+.aw-toolbar-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto;align-items:end;gap:12px}
+.aw-toolbar-grid input,.aw-toolbar-grid select {width:100%}
+.aw-tabs {display:flex;gap:4px;overflow-x:auto;border-bottom:1px solid var(--line);margin:8px 0 18px}
+.aw-tabs button {border:0;border-radius:0;background:transparent;color:var(--muted);padding:12px 20px;white-space:nowrap;border-bottom:3px solid transparent}
+.aw-tabs button[aria-pressed=true] {border-bottom-color:var(--aw-accent);color:var(--aw-accent)}
+.aw-layer-grid {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:24px}
+.aw-layer-grid > * {display:grid;gap:6px;border:1px solid var(--line);border-radius:10px;padding:15px;text-decoration:none;color:var(--aw-ink);min-width:0;overflow-wrap:anywhere}
+.aw-layer-grid small,.aw-layer-grid span {color:var(--muted);font-size:.8rem}
+.aw-layer-grid strong {font-size:1.15rem}
+.aw-stage h2 {font-size:1.2rem;margin-bottom:10px}
+#aw-diff {margin-top:24px}
+#aw-diff table {white-space:normal}
+.aw-coverage {border-top:1px solid var(--line);padding-top:12px;overflow-wrap:anywhere;color:var(--muted)}
+.aw-history th,.aw-history td {text-align:left}
+@media(max-width:730px){.aw-toolbar-grid,.aw-layer-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.aw-tabs button{padding:10px 12px}.aw-layer-grid > *{padding:10px}.aw-layer-grid strong{font-size:1rem}}
+@media(max-width:380px){.aw-toolbar-grid{grid-template-columns:minmax(0,1fr)}}

@@ -51,7 +51,12 @@ test('L4 calls Luna once per policy and date, with no minute bars and no future 
       const context = JSON.parse(body.input);
       assert.deepEqual(Object.keys(context).sort(), ['agentIntelligence', 'asOf', 'basePolicy', 'date', 'marketIntelligence', 'ticker']);
       assert.deepEqual(context.marketIntelligence, evidence);
-      assert.deepEqual(context.basePolicy, {entryDip: 4, spacing: 0.5, targets: [4, 8, 12]});
+      assert.equal(context.basePolicy.entryDip, 4);
+      assert.equal(context.basePolicy.addStepPct, 0.5);
+      assert.deepEqual(context.basePolicy.targets, [4, 8, 12]);
+      assert.deepEqual(context.basePolicy.weights, POINT_A.policy.weights);
+      assert.equal(context.basePolicy.stop, POINT_A.policy.stop);
+      assert.equal(context.basePolicy.maxExposurePct, POINT_A.policy.maxExposurePct);
       return reply(opinion);
     }};
   const row = await generateOrderPlan(args);
@@ -90,9 +95,11 @@ test('L4 pre-submits prices independent of that session bars and applies the adj
 
 test('L4 inherits A1 avoidance before the open and rejects late observed or wrong-policy plans', async () => {
   const avoid = {...a1, opinion: {...a1.opinion, action: 'AVOID'}};
-  const row = await generateOrderPlan({store: storeFixture(avoid), ticker, date: day, policy, mode, clock: () => now,
-    fetcher: () => assert.fail('A1 veto must not invoke a second model')});
+  const row = await generateOrderPlan({store: storeFixture(avoid), ticker, date: day, policy, mode, key: 'fixture', clock: () => now,
+    fetcher: async () => reply(opinion)});
   const result = run(row);
+  assert.equal(row.opinion.action, 'AVOID');
+  assert.equal(row.opinion.a1Action, 'AVOID');
   assert.deepEqual(result.orderPlanComparison.blockedDays, [day]);
   assert.equal(result.orders.some(order => order.date === day), false);
   assert.ok(result.orders.some(order => order.date === later));
@@ -103,4 +110,16 @@ test('L4 inherits A1 avoidance before the open and rejects late observed or wron
   const times = [Date.parse(asOf), Date.parse(asOf), Date.parse(day + 'T09:00:00+09:00')];
   await assert.rejects(generateOrderPlan({store: storeFixture(observed), key: 'fixture', ticker, date: day,
     policy, mode: 'observed', fetcher: async () => reply(opinion), clock: () => times.shift()}), /장 시작 전까지/);
+});
+
+test('strict workbench replay blocks partial coverage while legacy research remains reproducible', () => {
+  const row = {...a1, version: orderPlanVersion(policy), opinion};
+  assert.throws(() => createRun(data, {...input, strictOrderPlans: true}, undefined, [], [row]), /엄격 재생 불가/);
+  const second = {...row, target_date: later, as_of: later + 'T08:59:59+09:00', completed_at: later + 'T16:00:00+09:00'};
+  const result = createRun(data, {...input, strictOrderPlans: true}, undefined, [], [row, second]).result;
+  assert.equal(result.orderPlanComparison.strict, true);
+  assert.equal(result.orderPlanComparison.covered, 2);
+  assert.equal(result.orderPlanComparison.equity.agentic.length, 2);
+  assert.ok(Number.isFinite(result.orderPlanComparison.pure.net));
+  assert.ok(Number.isFinite(result.orderPlanComparison.a1.net));
 });

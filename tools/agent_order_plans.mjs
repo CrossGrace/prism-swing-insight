@@ -40,6 +40,9 @@ async function planWithLuna(key, input, fetcher) {
           'entryFactor는 첫 매수 하락폭, spacingFactor는 차수 간 매수 간격, targetFactors는 기존 세 익절률의 배수다.',
           '배수는 각각 0.75~1.25이며 기준 정책을 유지할 때 1을 반환한다. 조정 후 익절률은 오름차순이며 100보다 작아야 한다.',
           '시세, 미래 사건, 체결, 보유 상태를 추정하지 않는다. 정당한 근거가 없으면 기준 배수 1을 사용한다.',
+          '전체 정책을 읽고 매수 비중, 최대 노출, 손절 및 최대 보유기간과 조정의 상충관계를 설명한다.',
+          '상승·횡보·하락 가능성과 반대 근거를 비교하고 뉴스 단독으로 투자 판단을 확정하지 않는다.',
+          'A1의 WAIT 또는 AVOID는 신규 및 추가 매수 제한으로 유지하되 보유분 익절 계획은 별도로 검토한다.',
           '손절, 자금, 주문 수량, 보유일을 수정하지 않는다. 한국어 근거와 근거 ID 1~8개를 반환한다.',
         ].join(' '),
         input: JSON.stringify(input),
@@ -79,15 +82,13 @@ export async function generateOrderPlan({store, key, ticker, date, mode, policy:
     && (mode !== 'observed' || !item.reconstructed));
   let opinion;
   let usage = null;
-  if (a1.opinion.action === 'ALLOW') {
+  {
     if (!key?.trim()) throw new AgentDecisionError('서버의 Luna API 연결이 설정되지 않았습니다.', 503);
     ({opinion, usage} = await planWithLuna(key.trim(), {date, ticker, asOf: a1.as_of, marketIntelligence: evidence,
-      agentIntelligence: a1.opinion, basePolicy: {entryDip: policy.entryDip, spacing: policy.addStepPct,
-        targets: policy.targets}}, fetcher));
-  } else {
-    opinion = {action: a1.opinion.action, entryFactor: 1, spacingFactor: 1, targetFactors: [1, 1, 1],
-      rationale: a1.opinion.rationale, evidence_ids: a1.opinion.evidence_ids};
+      agentIntelligence: a1.opinion, basePolicy: policy}, fetcher));
   }
+  if (a1.opinion.action !== 'ALLOW') opinion.action = a1.opinion.action;
+  opinion.a1Action = a1.opinion.action;
   if (!validPlanOpinion(opinion, evidence)) throw new AgentDecisionError('Luna 주문 계획의 조정 범위 또는 근거를 확인하세요.', 422);
   try {
     adjustedLadder(policy, opinion);

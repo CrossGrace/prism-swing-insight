@@ -78,7 +78,7 @@ export function createRun(source, input, macroEvidence, agentRecords = [], order
   const sessions = available.slice(startIndex, endIndex + 1);
   if (input.orderPlanMode) {
     const {ledger, comparison} = runOrderPlanReplay(source.ticker, sessions, policy, input.initialCapital, input.orderPlanMode,
-      orderPlanVersion(policy), orderPlans);
+      orderPlanVersion(policy), orderPlans, {strict: input.strictOrderPlans === true});
     const {trades, events, orders, ...metrics} = ledger;
     return {
       summary: {ticker: source.ticker, name: policy.name + ' · Agentic L4', start: input.start, end: input.end,
@@ -241,6 +241,7 @@ export default async function handler(request, context) {
 
     if (!uuid.test(input?.id ?? '') || !TICKERS.has(input.ticker)
         || !['all', 'search', 'validation'].includes(input.scope)
+        || (input.strictOrderPlans !== undefined && (typeof input.strictOrderPlans !== 'boolean' || !input.orderPlanMode))
         || (input.orderPlanMode != null && (!AGENT_MODES.includes(input.orderPlanMode) || !input.datasetId))
         || !day(input.start) || !day(input.end) || input.start > input.end
         || (input.datasetId != null && !/^[0-9a-f]{64}$/.test(input.datasetId))

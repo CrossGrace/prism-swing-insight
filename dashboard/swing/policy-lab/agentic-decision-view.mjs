@@ -3,7 +3,7 @@ import {AGENT_ACTIONS} from './runtime/agentic-decisions.mjs';
 import {kstDate} from './runtime/macro-context.mjs';
 import {POINT_A} from './runtime/point-a.mjs';
 import {isLadderMode} from './capital-ladder.mjs';
-import {PLAN_VERSION} from './runtime/order-plans.mjs';
+import {PLAN_VERSION, LEGACY_PLAN_VERSION} from './runtime/order-plans.mjs';
 
 const find = selector => document.querySelector(selector);
 const modes = {observed: '장전 실측', retrospective: '과거 복원'};
@@ -13,6 +13,7 @@ let availablePolicies = [];
 
 function showDecision(row) {
   find('#a1-detail').hidden = !row;
+  find('#aw-a1-state').textContent = row ? AGENT_ACTIONS[row.opinion.action] : '미확인';
   if (!row) return;
   const opinion = row.opinion;
   const items = [['판단', AGENT_ACTIONS[opinion.action]], ['구분', modes[row.mode]],
@@ -65,6 +66,27 @@ export function mountAgenticDecision(getResponse, policies) {
   const request = (params, options) => getResponse('agent-decisions?' + new URLSearchParams(params), options)
     .then(response => response.json());
   let sequence = 0;
+  const sharedDate = find('#aw-date'), sharedMode = find('#aw-mode');
+  const setTab = name => {
+    for (const button of document.querySelectorAll('[data-aw-tab]')) button.setAttribute('aria-pressed', String(button.dataset.awTab === name));
+    for (const pane of document.querySelectorAll('[data-aw-pane]')) pane.hidden = pane.dataset.awPane !== name;
+  };
+  for (const button of document.querySelectorAll('[data-aw-tab]')) button.addEventListener('click', () => setTab(button.dataset.awTab));
+  function syncContext(day, kind) {
+    sharedDate.value = date.value = planForm.elements.date.value = day;
+    sharedMode.value = mode.value = planForm.elements.mode.value = kind;
+    find('#aw-context').textContent = day + ' · ' + modes[kind];
+    resetPlan();
+  }
+  function renderHistory(rows) {
+    find('#aw-history-rows').replaceChildren(...rows.map(row => {
+      const tr = document.createElement('tr');
+      for (const value of [row.target_date, modes[row.mode], AGENT_ACTIONS[row.opinion.action]]) tr.insertCell().textContent = value;
+      const button = document.createElement('button'); button.type = 'button'; button.textContent = '조회';
+      button.addEventListener('click', () => {history.value = row.target_date + ':' + row.mode; setTab('overview'); void openRecord();});
+      tr.insertCell().append(button); return tr;
+    }));
+  }
   const load = async (selection = '') => {
     const version = ++sequence;
     showDecision(null);
@@ -75,6 +97,7 @@ export function mountAgenticDecision(getResponse, policies) {
       if (version !== sequence) return;
       history.append(...rows.map(row => new Option(row.target_date + ' · ' + modes[row.mode] + ' · ' +
         AGENT_ACTIONS[row.opinion.action], row.target_date + ':' + row.mode)));
+      renderHistory(rows);
       status.textContent = rows.length ? rows.length + '개 판단 기록' : '저장된 A1 판단이 없습니다.';
       history.value = selection || history.options[1]?.value || '';
       if (history.value) await openRecord();
@@ -87,11 +110,7 @@ export function mountAgenticDecision(getResponse, policies) {
     showDecision(null);
     if (!history.value) return;
     const [day, kind] = history.value.split(':');
-    date.value = day;
-    mode.value = kind;
-    planForm.elements.date.value = day;
-    planForm.elements.mode.value = kind;
-    resetPlan();
+    syncContext(day, kind);
     try {
       const [row] = await request({ticker: ticker.value, date: day, mode: kind});
       if (version === sequence) showDecision(row);
@@ -100,7 +119,12 @@ export function mountAgenticDecision(getResponse, policies) {
     }
   };
   ticker.replaceChildren(...Object.entries(COMPANIES).map(([code, company]) => new Option(company.name, code)));
-  date.max = date.value = kstDate(Date.now());
+  date.max = sharedDate.max = kstDate(Date.now());
+  for (const control of [sharedDate, sharedMode]) control.addEventListener('change', () => {
+    syncContext(sharedDate.value, sharedMode.value);
+    history.value = sharedDate.value + ':' + sharedMode.value;
+    if (history.value) void openRecord(); else {++sequence; showDecision(null);}
+  });
   ticker.addEventListener('change', () => { resetPlan(); void load(); });
   find('#a1-refresh').addEventListener('click', () => load(history.value));
   history.addEventListener('change', openRecord);
@@ -139,6 +163,9 @@ export function mountAgenticDecision(getResponse, policies) {
   function resetPlan() {
     planStatus.textContent = '';
     planDetail.hidden = true;
+    find('#aw-diff').hidden = true;
+    find('#aw-plan-state').textContent = '미생성';
+    find('#aw-policy-state').textContent = selection.selectedOptions[0]?.textContent ?? '미선택';
   }
   planDate.max = planDate.value = date.value;
   planForm.addEventListener('change', resetPlan);
@@ -167,6 +194,15 @@ export function mountAgenticDecision(getResponse, policies) {
         return box;
       }));
       planDetail.hidden = false;
+      find('#aw-plan-state').textContent = AGENT_ACTIONS[row.opinion.action];
+      const diff = find('#aw-diff');
+      diff.replaceChildren();
+      const heading = document.createElement('h3'); heading.textContent = '기준 정책 / 조정 후'; diff.append(heading);
+      const table = document.createElement('table');
+      for (const values of [['항목','Base','Agentic'],['첫 진입폭',pct(input.policy.entryDip),pct(entryDip)],['추가 간격',pct(input.policy.addStepPct),pct(spacing)],...targets.map((target,index)=>['익절 '+(index+1),pct(input.policy.targets[index]),pct(target)])]) {
+        const tr = table.insertRow(); for (const value of values) tr.insertCell().textContent = value;
+      }
+      diff.append(table); diff.hidden = false;
     } catch (error) {
       if (JSON.stringify(input) === JSON.stringify(planInput())) planStatus.textContent = error.message;
     } finally {
@@ -179,7 +215,7 @@ export function mountAgenticDecision(getResponse, policies) {
     event.preventDefault();
     const button = simulate.querySelector('button');
     const runStatus = find('#a1-run-status');
-    const {start, end, capital, savedOnly} = Object.fromEntries(new FormData(simulate));
+    const {start, end, capital, runMode} = Object.fromEntries(new FormData(simulate));
     const {ticker: symbol, mode, policy} = planInput();
     button.disabled = true;
     runStatus.textContent = '저장된 분봉의 거래일을 확인하는 중입니다.';
@@ -195,7 +231,14 @@ export function mountAgenticDecision(getResponse, policies) {
       if (!days.has(start) || !days.has(end)) {
         throw new Error('분봉이 저장된 거래일을 선택하세요. ' + sessions[0][0] + ' ~ ' + sessions.at(-1)[0][0]);
       }
-      if (!savedOnly) {
+      const requiredDays = [...days].filter(day => day >= start && day <= end).sort();
+      const coverage = find('#aw-coverage'); coverage.hidden = false;
+      const recorded = await request({ticker: symbol, mode});
+      const available = new Set(recorded.map(row => row.target_date));
+      const absent = requiredDays.filter(day => !available.has(day));
+      coverage.textContent = 'A1 ' + (requiredDays.length - absent.length) + '/' + requiredDays.length + '일 · 누락 ' + (absent.join(', ') || '없음');
+      if (runMode !== 'hybrid' && absent.length) throw new Error('A1 판단 누락: ' + absent.join(', '));
+      if (runMode === 'generate') {
         const rows = await request({ticker: symbol, mode});
         const dates = rows.map(row => row.target_date).filter(day => days.has(day) && day >= start && day <= end).sort();
         for (const [index, day] of dates.entries()) {
@@ -209,7 +252,7 @@ export function mountAgenticDecision(getResponse, policies) {
       }
       runStatus.textContent = '분봉 체결을 재생하고 결과를 저장하는 중입니다.';
       const input = {ticker: symbol, datasetId, start, end, scope: 'all', policy,
-        orderPlanMode: mode, initialCapital: Number(capital)};
+        orderPlanMode: mode, strictOrderPlans: runMode !== 'hybrid', initialCapital: Number(capital)};
       const payload = JSON.stringify(input);
       if (pendingRun?.payload !== payload) pendingRun = {id: crypto.randomUUID(), payload};
       const response = await getResponse('simulation-runs', {
@@ -228,6 +271,7 @@ export function mountAgenticDecision(getResponse, policies) {
       button.disabled = false;
     }
   });
+  syncContext(date.max, mode.value);
   void load();
 }
 
@@ -235,7 +279,7 @@ const pct = value => Number(value.toFixed(3)) + '%';
 
 export function renderAgentComparison(result, percentage, ratio) {
   find('#a1-comparison').hidden = !result;
-  const orderPlan = result?.version === PLAN_VERSION;
+  const orderPlan = [PLAN_VERSION, LEGACY_PLAN_VERSION].includes(result?.version);
   find('#l4-result-plans').hidden = !orderPlan;
   if (!result) return;
   find('#a1-comparison-title').textContent = 'Agentic Simulation · ' + (orderPlan ? 'L4 장전 지정가' : 'A1');
@@ -243,7 +287,7 @@ export function renderAgentComparison(result, percentage, ratio) {
   find('#a1-comparison-coverage').textContent = modes[mode] + (orderPlan ? ' 주문 계획 ' : ' 판단 ') + covered + '/' + expected + '거래일 · ' + (orderPlan ? '신규·추가 주문 보류/회피 ' : '실제 매수 차단 ') +
     blockedDays.length + '일 · 수익률 차이 ' + (difference > 0 ? '+' : '') + difference.toFixed(2) + '%p · Luna API 비용 별도.' +
     (mode === 'retrospective' ? ' 당시 이용 가능 시각을 적용한 사후 복원 실험입니다.' : '') +
-    (missing.length ? ' 기록 누락일은 기본 조건 적용 (' + missing.join(', ') + ').' : '');
+    (missing.length ? ' 혼합 연구: 기록 누락일은 기본 조건 적용 (' + missing.join(', ') + ').' : '');
   if (orderPlan) {
     find('#a1-comparison-coverage').textContent += ' 매수 선주문 기본 ' + off.submitted + '건 / 적용 ' + on.submitted + '건.';
     if (result.noAnchor.length) {
@@ -257,7 +301,7 @@ export function renderAgentComparison(result, percentage, ratio) {
       return li;
     }));
   }
-  const rows = orderPlan ? [['기본 지정가', off], ['Agentic 지정가', on]] : [['OFF', off], ['ON', on]];
+  const rows = orderPlan ? [...(result.pure ? [['순수 Policy', result.pure]] : []), ['기본 지정가', off], ...(result.a1 ? [['A1 + 지정가', result.a1]] : []), ['Agentic 지정가', on]] : [['OFF', off], ['ON', on]];
   find('#a1-comparison-rows').replaceChildren(...rows.map(([label, values]) => {
     const tr = document.createElement('tr');
     for (const value of [label, percentage(values.net), percentage(values.drawdown), values.count,

@@ -6,6 +6,7 @@
   <meta name="robots" content="noindex,nofollow">
   <title>PRISM Swing</title>
   <link rel="stylesheet" href="./policy-lab/lab.css">
+  <link rel="stylesheet" href="./policy-lab/agentic-workbench.css">
   <script type="module" src="./policy-lab/lab.mjs"></script>
   <script type="module" src="./policy-lab/v3-view.mjs"></script>
 </head>
@@ -66,17 +67,18 @@
     </section>
   </section>
   <section id="agentic-decision" hidden>
-    <header class="page-heading"><h1>Agentic Decision</h1><span class="badge">Layer 4 · Luna Max</span></header>
-    <section class="panel" aria-labelledby="agent-record-heading">
-      <h2 id="agent-record-heading">Agent Intelligence · 일자별 장전 판단</h2>
+    <header class="page-heading"><div><p class="aw-eyebrow">PRISM / LAYER 4</p><h1>Agentic Decision</h1><p>저장 정책과 시황 판단을 결합하여 장전 주문을 검증합니다.</p></div><span class="aw-mode">연구 · 모의 재생</span></header>
+    <div class="panel aw-toolbar"><div class="aw-toolbar-grid"><label class="field">종목 <select id="a1-ticker"></select></label><label class="field">거래일 <input id="aw-date" type="date" required></label><label class="field">정보 구분 <select id="aw-mode"><option value="retrospective">과거 복원</option><option value="observed">장전 실측</option></select></label><button type="button" id="a1-refresh">기록 새로고침</button></div><p id="aw-context" role="status"></p></div>
+    <nav class="aw-tabs" aria-label="Agentic 작업 공간"><button type="button" data-aw-tab="overview" aria-pressed="true">Overview</button><button type="button" data-aw-tab="planner" aria-pressed="false">Planner</button><button type="button" data-aw-tab="simulation" aria-pressed="false">Simulation</button><button type="button" data-aw-tab="history" aria-pressed="false">History</button></nav>
+    <section class="panel aw-stage" data-aw-pane="overview" aria-labelledby="agent-record-heading">
+      <div class="aw-layer-grid"><a href="#market-intelligence"><small>L1 · Market</small><strong>시황 원장</strong><span>거시경제 / 산업 / 기업</span></a><div><small>L2 · Agent</small><strong id="aw-a1-state">미확인</strong><span>일자별 투자 적합성</span></div><a href="#editor"><small>L3 · Policy</small><strong id="aw-policy-state">PointA</strong><span>저장된 순수 정책</span></a><div><small>L4 · Planner</small><strong id="aw-plan-state">미생성</strong><span>장전 주문 계획</span></div></div>
+      <h2 id="agent-record-heading">일자별 A1 판단</h2>
       <div class="v3-controls">
-        <label class="field">종목 <select id="a1-ticker"></select></label>
-        <label class="field">기록 <select id="a1-history"><option value="">생성할 날짜 직접 선택</option></select></label>
-        <button type="button" class="secondary" id="a1-refresh">새로고침</button>
+        <label class="field" hidden>기록 <select id="a1-history"><option value="">생성할 날짜 직접 선택</option></select></label>
       </div>
       <form id="a1-generate" class="v3-controls">
-        <label class="field">거래일 <input name="date" type="date" required></label>
-        <label class="field">판단 구분 <select name="mode">
+        <label class="field" hidden>거래일 <input name="date" type="date" required></label>
+        <label class="field" hidden>판단 구분 <select name="mode">
           <option value="retrospective">과거 복원</option><option value="observed">당일 장전 실측</option>
         </select></label>
         <button type="submit">Luna 판단 생성</button>
@@ -87,33 +89,34 @@
         <details><summary>판단 근거</summary><ul id="a1-evidence"></ul></details>
       </div>
     </section>
-    <section class="panel" aria-labelledby="agent-simulation-heading">
+    <section class="panel aw-stage" data-aw-pane="planner" hidden aria-labelledby="agent-simulation-heading">
       <h2 id="agent-simulation-heading">Agentic Order Plan</h2>
       <p>장전 시황과 A1 판단을 저장 정책에 적용해 분할매수·익절 조건을 정합니다.</p>
       <form id="l4-plan" class="v3-controls">
         <label class="field">저장 정책 <select name="policy" required></select></label>
-        <label class="field">계획 거래일 <input name="date" type="date" required></label>
-        <label class="field">계획 구분 <select name="mode">
+        <label class="field" hidden>계획 거래일 <input name="date" type="date" required></label>
+        <label class="field" hidden>계획 구분 <select name="mode">
           <option value="retrospective">과거 복원</option><option value="observed">당일 장전 실측</option>
         </select></label>
         <button type="submit">장전 주문 계획 생성</button>
         <a href="#editor">정책 편집</a>
       </form>
       <p id="l4-plan-status" role="status"></p>
-      <dl id="l4-plan-detail" class="metrics" hidden></dl>
+      <dl id="l4-plan-detail" class="metrics" hidden></dl><div id="aw-diff" hidden></div>
     </section>
-    <section class="panel" aria-labelledby="l4-sim-heading">
+    <section class="panel aw-stage" data-aw-pane="simulation" hidden aria-labelledby="l4-sim-heading">
       <h2 id="l4-sim-heading">Agentic Simulation</h2>
-      <p>저장한 장전 지정가를 분봉으로 체결 검증합니다. 계획이 없는 날은 기본 지정가 조건을 적용하고 결과에 표시합니다.</p>
+      <p>분봉은 주문 체결 검증에만 사용합니다. 기본값은 모든 거래일의 주문 계획이 필요한 엄격 재생입니다.</p>
       <form id="a1-simulate" class="v3-controls">
         <label class="field">시작일 <input name="start" type="date" required value="2026-11-26"></label>
         <label class="field">종료일 <input name="end" type="date" required value="2026-11-30"></label>
         <label class="field">초기 현금 (원) <input name="capital" type="number" required min="1" step="1" value="10000000"></label>
-        <label><input name="savedOnly" type="checkbox"> 저장 계획만 재생</label>
+        <label class="field">실행 방식 <select name="runMode"><option value="strict">엄격 재생 · 누락 차단</option><option value="generate">누락 계획 생성 후 엄격 재생</option><option value="hybrid">혼합 연구 · 누락일 기본 정책</option></select></label>
         <button type="submit">Agentic Simulation 실행</button>
       </form>
-      <p id="a1-run-status" role="status"></p>
+      <p id="a1-run-status" role="status"></p><div id="aw-coverage" class="aw-coverage" hidden></div>
     </section>
+    <section class="panel aw-stage" data-aw-pane="history" hidden><div class="section-heading"><h2>일자별 판단 기록</h2><a href="#results">통합 시뮬레이션 결과</a></div><div class="table-wrap"><table class="aw-history"><thead><tr><th>거래일</th><th>구분</th><th>A1 판단</th><th>상세</th></tr></thead><tbody id="aw-history-rows"></tbody></table></div></section>
   </section>
   <section id="research" hidden>
     <header class="page-heading"><h1>연구일지</h1></header>
