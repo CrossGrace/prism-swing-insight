@@ -161,23 +161,26 @@ export function mountAgenticDecision(getResponse, policies) {
     const start = startDate.value, end = endDate.value, today = kstDate(Date.now());
     const visibleSessions = sessions.filter(day => day >= start && day <= end);
     const entries = visibleSessions.map(day => ({date: day, record: byDate.get(day)}));
-    if (today >= start && today <= end) entries.push({date: today, currentReview: reviewRow});
+    if (today >= start && today <= end) entries.push({date: today, currentReview: reviewRow, isToday: true});
     entries.sort((a, b) => a.date.localeCompare(b.date) || Number(Boolean(a.currentReview)) - Number(Boolean(b.currentReview)));
     find('#aw-journal-rows').replaceChildren(...entries.map(entry => {
       const tr = document.createElement('tr');
       const row = entry.record;
       const opinion = entry.currentReview?.opinion ?? row?.opinion;
+      const todayPending = entry.isToday && !entry.currentReview;
       const values = [entry.date,
-        entry.currentReview ? (entry.currentReview.opinion.action === 'KEEP' ? '오늘 PointA 검토 · 유지' : '오늘 PointA 검토 · 조정') : row ? '분석 완료' : '기록 생성 전',
-        opinion?.market ?? (entry.currentReview ? '오늘 최신 자료로 검토' : '—'),
+        entry.isToday ? (entry.currentReview ? '오늘 PointA 검토 · 저장됨' : '오늘 PointA 검토 · 대기')
+          : row ? '분석 완료' : '기록 생성 전',
+        opinion?.market ?? (entry.isToday ? '검토 실행 후 표시' : '—'),
         opinion?.sector ?? '—', opinion?.company ?? '—',
-        entry.currentReview ? (entry.currentReview.opinion.action === 'KEEP' ? '유지 권고' : '조정 권고')
+        entry.isToday ? (todayPending ? '검토 대기' : entry.currentReview.opinion.action === 'KEEP' ? '유지 권고' : '조정 권고')
           : row ? AGENT_ACTIONS[row.opinion.action] : '대기'];
       for (const value of values) tr.insertCell().textContent = value;
-      const button = document.createElement('button'); button.type = 'button'; button.textContent = '조회';
-      button.disabled = !row && !entry.currentReview;
+      const button = document.createElement('button'); button.type = 'button';
+      button.textContent = entry.isToday ? (entry.currentReview ? '결과' : '검토') : '조회';
+      button.disabled = !row && !entry.currentReview && !entry.isToday;
       button.addEventListener('click', () => {
-        if (entry.currentReview) {setTab('policy'); renderPolicyReview(entry.currentReview);}
+        if (entry.isToday) {setTab('policy'); if (entry.currentReview) renderPolicyReview(entry.currentReview);}
         else void openRecord(entry.date, 'retrospective');
       });
       tr.insertCell().append(button); return tr;
