@@ -58,58 +58,184 @@ export function mountAgenticDecision(getResponse, policies) {
   if (mounted) return;
   mounted = true;
   const ticker = find('#a1-ticker');
-  const history = find('#a1-history');
   const status = find('#a1-status');
-  const form = find('#a1-generate');
-  const date = form.elements.date;
-  const mode = form.elements.mode;
   const request = (params, options) => getResponse('agent-decisions?' + new URLSearchParams(params), options)
     .then(response => response.json());
   let sequence = 0;
-  const sharedDate = find('#aw-date'), sharedMode = find('#aw-mode');
+  let journalSessions = [];
+  let journalRows = [];
+  let reviewRow = null;
+  let backfillActive = false;
+  const startDate = find('#a1-start'), endDate = find('#a1-end');
+  const planDate = planForm.elements.date;
+  const planMode = planForm.elements.mode;
+  const planStatus = find('#l4-plan-status');
+  const planDetail = find('#l4-plan-detail');
+  const reviewButton = find('#aw-pointa-review');
+  const coverage = find('#a1-coverage');
   const setTab = name => {
     for (const button of document.querySelectorAll('[data-aw-tab]')) button.setAttribute('aria-pressed', String(button.dataset.awTab === name));
     for (const pane of document.querySelectorAll('[data-aw-pane]')) pane.hidden = pane.dataset.awPane !== name;
   };
   for (const button of document.querySelectorAll('[data-aw-tab]')) button.addEventListener('click', () => setTab(button.dataset.awTab));
   function syncContext(day, kind) {
-    sharedDate.value = date.value = planForm.elements.date.value = day;
-    sharedMode.value = mode.value = planForm.elements.mode.value = kind;
+    planDate.value = day;
+    planMode.value = kind;
     find('#aw-context').textContent = day + ' · ' + modes[kind];
     resetPlan();
   }
+  const now = kstDate(Date.now());
+  startDate.max = endDate.max = planDate.max = now;
+  endDate.value = now;
+  planDate.value = now;
+  ticker.replaceChildren(...Object.entries(COMPANIES).map(([code, company]) => new Option(company.name, code)));
+  if (availablePolicies.some(policy => policy.id === POINT_A.policy.id)) selection.value = POINT_A.policy.id;
+  find('#aw-policy-state').textContent = 'PointA · OCI';
   function renderHistory(rows) {
     find('#aw-history-rows').replaceChildren(...rows.map(row => {
       const tr = document.createElement('tr');
       for (const value of [row.target_date, modes[row.mode], AGENT_ACTIONS[row.opinion.action]]) tr.insertCell().textContent = value;
       const button = document.createElement('button'); button.type = 'button'; button.textContent = '조회';
-      button.addEventListener('click', () => {history.value = row.target_date + ':' + row.mode; setTab('overview'); void openRecord();});
+      button.addEventListener('click', () => {setTab('journal'); void openRecord(row.target_date, row.mode);});
       tr.insertCell().append(button); return tr;
     }));
   }
-  const load = async (selection = '') => {
+  function renderPolicyReview(row) {
+    reviewRow = row;
+    const result = find('#aw-pointa-review-result');
+    result.hidden = !row;
+    if (!row) {
+      find('#aw-plan-state').textContent = '미검토';
+      return;
+    }
+    const opinion = row.opinion;
+    const recommendation = row.recommendation;
+    const keep = opinion.action === 'KEEP';
+    find('#aw-plan-state').textContent = keep ? 'PointA 유지' : '조정 검토';
+    find('#aw-pointa-review-title').textContent = keep ? 'PointA 정책 유지 권고' : 'PointA 정책 조정 권고';
+    const lastSourceTime = Math.max(...row.evidence.filter(item => item.id.startsWith('today:'))
+      .map(item => Date.parse(item.availableAt)).filter(Number.isFinite));
+    find('#aw-pointa-review-freshness').textContent = row.review_date + ' · 검토 시각 ' + kst.format(new Date(row.as_of)) +
+      (Number.isFinite(lastSourceTime) ? ' · 당일 최신 자료 수집 ' + kst.format(new Date(lastSourceTime)) : '') +
+      ' · 확신도 ' + ({LOW: '낮음', MEDIUM: '보통', HIGH: '높음'}[opinion.confidence] ?? '미표시');
+    const marketRows = [['시장', opinion.market], ['업종', opinion.sector], ['기업', opinion.company]];
+    find('#aw-pointa-market').replaceChildren(...marketRows.map(([label, value]) => {
+      const box = document.createElement('div'); box.className = 'agent-narrative';
+      const term = document.createElement('dt'); term.textContent = label;
+      const description = document.createElement('dd'); description.textContent = value;
+      box.append(term, description); return box;
+    }));
+    const buyLabel = opinion.buyAction === 'ADJUST' ? '조정 권고' : '유지 권고';
+    const sellLabel = opinion.sellAction === 'ADJUST' ? '조정 권고' : '유지 권고';
+    const rows = [
+      ['첫 진입 하락폭', pct(POINT_A.policy.entryDip), pct(recommendation.entryDip), buyLabel],
+      ['추가매수 간격', pct(POINT_A.policy.addStepPct), pct(recommendation.addStepPct), buyLabel],
+      ...POINT_A.policy.weights.map((value, index) => ['매수 ' + (index + 1) + '차 비중', value + '%', recommendation.weights[index] + '%', buyLabel]),
+      ...POINT_A.policy.targets.map((value, index) => ['분할익절 ' + (index + 1) + '차', '+' + pct(value), '+' + pct(recommendation.targets[index]), sellLabel]),
+      ['6차 이후 손절', '가중평균 −' + pct(POINT_A.policy.stop), '변경 없음', '검토 범위 밖'],
+    ];
+    find('#aw-pointa-policy-rows').replaceChildren(...rows.map(values => {
+      const tr = document.createElement('tr');
+      for (const value of values) tr.insertCell().textContent = value;
+      return tr;
+    }));
+    find('#aw-pointa-rationale').textContent = opinion.rationale;
+    find('#aw-pointa-evidence').replaceChildren(...row.evidence.map(item => {
+      const li = document.createElement('li');
+      li.textContent = [item.date, item.label ?? item.kind,
+        item.text ?? [item.value, item.unit].filter(value => value != null).join(' '),
+        item.availableAt ? kst.format(new Date(item.availableAt)) : ''].filter(Boolean).join(' · ');
+      for (const source of item.sources ?? [{url: item.url, title: item.source}]) {
+        if (!source?.url?.startsWith('https://')) continue;
+        const link = document.createElement('a'); link.href = source.url; link.target = '_blank';
+        link.rel = 'noopener noreferrer'; link.textContent = source.title ?? '출처';
+        li.append(' · ', link);
+      }
+      return li;
+    }));
+  }
+  function renderJournal(sessions, rows) {
+    journalSessions = sessions;
+    journalRows = rows;
+    const byDate = new Map(rows.filter(row => row.mode === 'retrospective').map(row => [row.target_date, row]));
+    const start = startDate.value, end = endDate.value, today = kstDate(Date.now());
+    const visibleSessions = sessions.filter(day => day >= start && day <= end);
+    const entries = visibleSessions.map(day => ({date: day, record: byDate.get(day)}));
+    if (today >= start && today <= end) entries.push({date: today, currentReview: reviewRow});
+    entries.sort((a, b) => a.date.localeCompare(b.date) || Number(Boolean(a.currentReview)) - Number(Boolean(b.currentReview)));
+    find('#aw-journal-rows').replaceChildren(...entries.map(entry => {
+      const tr = document.createElement('tr');
+      const row = entry.record;
+      const opinion = entry.currentReview?.opinion ?? row?.opinion;
+      const values = [entry.date,
+        entry.currentReview ? (entry.currentReview.opinion.action === 'KEEP' ? '오늘 PointA 검토 · 유지' : '오늘 PointA 검토 · 조정') : row ? '분석 완료' : '기록 생성 전',
+        opinion?.market ?? (entry.currentReview ? '오늘 최신 자료로 검토' : '—'),
+        opinion?.sector ?? '—', opinion?.company ?? '—',
+        entry.currentReview ? (entry.currentReview.opinion.action === 'KEEP' ? '유지 권고' : '조정 권고')
+          : row ? AGENT_ACTIONS[row.opinion.action] : '대기'];
+      for (const value of values) tr.insertCell().textContent = value;
+      const button = document.createElement('button'); button.type = 'button'; button.textContent = '조회';
+      button.disabled = !row && !entry.currentReview;
+      button.addEventListener('click', () => {
+        if (entry.currentReview) {setTab('policy'); renderPolicyReview(entry.currentReview);}
+        else void openRecord(entry.date, 'retrospective');
+      });
+      tr.insertCell().append(button); return tr;
+    }));
+    const missing = visibleSessions.filter(day => !byDate.has(day));
+    const logged = visibleSessions.length - missing.length;
+    find('#aw-a1-state').textContent = logged + '/' + visibleSessions.length + '일';
+    coverage.hidden = false;
+    coverage.textContent = '시황 원장 ' + visibleSessions.length + '거래일 · 분석 기록 ' + logged + '/' + visibleSessions.length +
+      ' · 누락 ' + (missing.join(', ') || '없음') + (reviewRow ? ' · 오늘 PointA 검토 저장됨' : '');
+    const backfill = find('#a1-backfill');
+    backfill.disabled = backfillActive || !missing.length || !visibleSessions.length;
+    backfill.textContent = backfillActive ? '일괄 분석 진행 중…' : missing.length ? '누락 일지 일괄 생성 · ' + missing.length + '일' : '일별 시황 기록 완료';
+    const fullRange = start === '2026-11-01' && end === today;
+    const reviewMissing = sessions.filter(day => day >= '2026-11-01' && day < today && !byDate.has(day));
+    reviewButton.disabled = ticker.value !== POINT_A.dataset.ticker || !fullRange || reviewMissing.length > 0 || Boolean(reviewRow);
+    reviewButton.textContent = reviewRow ? '오늘 검토 기록 저장됨' : '오늘 PointA 조정 필요 여부 판단';
+    if (ticker.value !== POINT_A.dataset.ticker) find('#aw-pointa-review-status').textContent = 'PointA 기준 데이터는 OCI홀딩스에만 연결되어 있습니다.';
+    else if (!fullRange) find('#aw-pointa-review-status').textContent = '오늘 검토는 11월 1일부터 오늘까지 전체 기록이 선택되어야 합니다.';
+    else if (reviewMissing.length) find('#aw-pointa-review-status').textContent = '먼저 누락된 일별 시황 기록을 생성하세요.';
+    else if (!reviewRow) find('#aw-pointa-review-status').textContent = '일별 기록을 모두 만든 뒤 오늘 정책 검토를 실행할 수 있습니다.';
+  }
+  const loadHistory = async () => {
+    try { renderHistory(await request({ticker: ticker.value})); } catch { /* the journal status carries the visible error */ }
+  };
+  const loadJournal = async ({quiet = false} = {}) => {
     const version = ++sequence;
-    showDecision(null);
-    status.textContent = '장전 판단 기록을 불러오는 중입니다.';
-    history.replaceChildren(new Option('생성할 날짜 직접 선택', ''));
+    if (!quiet) showDecision(null);
+    if (!quiet) status.textContent = '시황 원장과 일별 판단 기록을 불러오는 중입니다.';
+    if (startDate.value > endDate.value) {status.textContent = '시작일과 종료일을 확인하세요.'; return;}
     try {
-      const rows = await request({ticker: ticker.value});
+      const query = new URLSearchParams({ticker: ticker.value});
+      const [marketResponse, rows, reviewResponse] = await Promise.all([
+        getResponse('market-intelligence?' + query),
+        request({ticker: ticker.value, start: startDate.value, end: endDate.value, mode: 'retrospective'}),
+        getResponse('agent-policy-reviews?' + new URLSearchParams({ticker: ticker.value, date: kstDate(Date.now())})),
+      ]);
+      const market = await marketResponse.json();
+      const savedReviews = await reviewResponse.json();
       if (version !== sequence) return;
-      history.append(...rows.map(row => new Option(row.target_date + ' · ' + modes[row.mode] + ' · ' +
-        AGENT_ACTIONS[row.opinion.action], row.target_date + ':' + row.mode)));
-      renderHistory(rows);
-      status.textContent = rows.length ? rows.length + '개 판단 기록' : '저장된 A1 판단이 없습니다.';
-      history.value = selection || history.options[1]?.value || '';
-      if (history.value) await openRecord();
+      const availability = market.recentAvailability ?? [];
+      const today = kstDate(Date.now());
+      const sessions = availability.filter(day => day.archive && day.date < today
+        && day.date >= startDate.value && day.date <= endDate.value)
+        .map(day => day.date).sort();
+      renderPolicyReview(Array.isArray(savedReviews) ? savedReviews[0] ?? null : null);
+      renderJournal(sessions, rows);
+      find('#aw-context').textContent = '시황 원장 보관일 기준 · 과거 분석은 각 날짜의 오전 9시 전 정보로 복원';
+      if (!quiet) status.textContent = sessions.length ? '일별 시장 자료가 있는 거래일 ' + sessions.length + '일을 확인했습니다.'
+        : '선택한 종목과 기간에 보관된 일별 시황 자료가 없습니다.';
+      if (!quiet) await loadHistory();
     } catch (error) {
-      if (version === sequence) status.textContent = error.message;
+      if (version === sequence) status.textContent = error.message ?? '일별 시황 기록을 불러오지 못했습니다.';
     }
   };
-  const openRecord = async () => {
+  const openRecord = async (day, kind = 'retrospective') => {
     const version = ++sequence;
     showDecision(null);
-    if (!history.value) return;
-    const [day, kind] = history.value.split(':');
     syncContext(day, kind);
     try {
       const [row] = await request({ticker: ticker.value, date: day, mode: kind});
@@ -118,35 +244,68 @@ export function mountAgenticDecision(getResponse, policies) {
       if (version === sequence) status.textContent = error.message;
     }
   };
-  ticker.replaceChildren(...Object.entries(COMPANIES).map(([code, company]) => new Option(company.name, code)));
-  date.max = sharedDate.max = kstDate(Date.now());
-  for (const control of [sharedDate, sharedMode]) control.addEventListener('change', () => {
-    syncContext(sharedDate.value, sharedMode.value);
-    history.value = sharedDate.value + ':' + sharedMode.value;
-    if (history.value) void openRecord(); else {++sequence; showDecision(null);}
-  });
-  ticker.addEventListener('change', () => { resetPlan(); void load(); });
-  find('#a1-refresh').addEventListener('click', () => load(history.value));
-  history.addEventListener('change', openRecord);
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
-    const button = form.querySelector('button');
-    const params = {ticker: ticker.value, date: date.value, mode: mode.value};
-    ticker.disabled = button.disabled = true;
-    status.textContent = 'Luna Max 장전 판단을 생성하는 중입니다.';
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+  find('#a1-refresh').addEventListener('click', () => void loadJournal());
+  ticker.addEventListener('change', () => {reviewRow = null; renderPolicyReview(null); resetPlan(); void loadJournal();});
+  for (const input of [startDate, endDate]) input.addEventListener('change', () => void loadJournal());
+  find('#a1-backfill').addEventListener('click', async () => {
+    const button = find('#a1-backfill');
+    backfillActive = true; button.disabled = true;
+    for (const control of [ticker, startDate, endDate, find('#a1-refresh')]) control.disabled = true;
+    status.textContent = '누락된 거래일의 과거 시황 판단을 생성하고 있습니다.';
     try {
-      await request(params, {method: 'POST', signal: AbortSignal.timeout(100_000)});
-      await load(params.date + ':' + params.mode);
+      const response = await getResponse('agent-market-journal', {method: 'POST',
+        headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ticker: ticker.value, start: startDate.value, end: endDate.value})});
+      if (!response.ok && response.status !== 202) {
+        const failure = await response.json().catch(() => ({}));
+        throw new Error(failure.message ?? '일괄 분석 요청을 시작하지 못했습니다.');
+      }
+      const expected = journalSessions.filter(day => day >= startDate.value && day <= endDate.value).length;
+      const began = Date.now();
+      let completed = false;
+      while (Date.now() - began < 14 * 60_000) {
+        await delay(5000);
+        await loadJournal({quiet: true});
+        const saved = journalRows.filter(row => row.mode === 'retrospective'
+          && journalSessions.includes(row.target_date) && row.target_date >= startDate.value && row.target_date <= endDate.value).length;
+        status.textContent = '일별 시황 분석 ' + Math.min(saved, expected) + '/' + expected + '일 저장됨.';
+        if (saved >= expected) {completed = true; break;}
+      }
+      await loadJournal({quiet: true});
+      const missing = journalSessions.filter(day => day >= startDate.value && day <= endDate.value
+        && !journalRows.some(row => row.mode === 'retrospective' && row.target_date === day));
+      status.textContent = completed ? '선택한 기간의 거래일 ' + expected + '일 분석 기록을 모두 저장했습니다.'
+        : '분석 기록 ' + (expected - missing.length) + '/' + expected + '일 저장됨 · 누락: ' + (missing.join(', ') || '새로고침 후 다시 확인');
     } catch (error) {
       status.textContent = error.message;
     } finally {
-      ticker.disabled = button.disabled = false;
+      backfillActive = false;
+      for (const control of [ticker, startDate, endDate, find('#a1-refresh')]) control.disabled = false;
+      await loadJournal({quiet: true});
     }
   });
-  const planDate = planForm.elements.date;
-  const planMode = planForm.elements.mode;
-  const planStatus = find('#l4-plan-status');
-  const planDetail = find('#l4-plan-detail');
+  reviewButton.addEventListener('click', async () => {
+    reviewButton.disabled = true;
+    find('#aw-pointa-review-status').textContent = '오늘 시황과 한 달간의 일별 기록을 PointA 정책과 비교하고 있습니다.';
+    try {
+      const response = await getResponse('agent-policy-reviews?' + new URLSearchParams({ticker: ticker.value}), {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ticker: ticker.value}),
+        signal: AbortSignal.timeout(60_000),
+      });
+      const row = await response.json();
+      if (!response.ok) throw new Error(row.message ?? '오늘 PointA 정책 검토를 완료하지 못했습니다.');
+      renderPolicyReview(row);
+      find('#aw-pointa-review-status').textContent = '오늘 검토를 저장했습니다. PointA 기준 정책은 그대로 유지됩니다.';
+      await loadJournal({quiet: true});
+    } catch (error) {
+      find('#aw-pointa-review-status').textContent = error.message;
+    } finally {
+      reviewButton.disabled = ticker.value !== POINT_A.dataset.ticker || startDate.value !== '2026-11-01'
+        || endDate.value !== kstDate(Date.now()) || Boolean(reviewRow) || journalSessions.some(day =>
+          day >= startDate.value && day < kstDate(Date.now()) && !journalRows.some(row => row.target_date === day && row.mode === 'retrospective'));
+    }
+  });
+  find('#aw-date').addEventListener('change', resetPlan);
   const planInput = () => ({ticker: ticker.value, date: planDate.value, mode: planMode.value,
     policy: availablePolicies.find(policy => policy.id === selection.value)});
   const planRequests = new Map();
@@ -164,10 +323,9 @@ export function mountAgenticDecision(getResponse, policies) {
     planStatus.textContent = '';
     planDetail.hidden = true;
     find('#aw-diff').hidden = true;
-    find('#aw-plan-state').textContent = '미생성';
-    find('#aw-policy-state').textContent = selection.selectedOptions[0]?.textContent ?? '미선택';
+    find('#aw-order-plan-state').textContent = '미생성';
   }
-  planDate.max = planDate.value = date.value;
+  planDate.max = endDate.value;
   planForm.addEventListener('change', resetPlan);
   planForm.addEventListener('submit', async event => {
     event.preventDefault();
@@ -194,7 +352,7 @@ export function mountAgenticDecision(getResponse, policies) {
         return box;
       }));
       planDetail.hidden = false;
-      find('#aw-plan-state').textContent = AGENT_ACTIONS[row.opinion.action];
+      find('#aw-order-plan-state').textContent = AGENT_ACTIONS[row.opinion.action];
       const diff = find('#aw-diff');
       diff.replaceChildren();
       const heading = document.createElement('h3'); heading.textContent = '기준 정책 / 조정 후'; diff.append(heading);
@@ -271,8 +429,7 @@ export function mountAgenticDecision(getResponse, policies) {
       button.disabled = false;
     }
   });
-  syncContext(date.max, mode.value);
-  void load();
+  void loadJournal();
 }
 
 const pct = value => Number(value.toFixed(3)) + '%';

@@ -16,5 +16,15 @@
 #aw-diff table {white-space:normal}
 .aw-coverage {border-top:1px solid var(--line);padding-top:12px;overflow-wrap:anywhere;color:var(--muted)}
 .aw-history th,.aw-history td {text-align:left}
+.aw-history {min-width:860px}
+.aw-history td {max-width:260px;vertical-align:top;overflow-wrap:anywhere}
+.aw-baseline {display:grid;gap:8px;border:1px solid var(--line);border-radius:10px;padding:16px;margin:18px 0}
+.aw-baseline strong {font-size:1rem;color:var(--aw-ink)}
+.aw-freshness,.aw-caveat {color:var(--muted);font-size:.86rem}
+.aw-advanced {margin:18px 0;border-top:1px solid var(--line);padding-top:14px}
+.aw-advanced summary {cursor:pointer;font-weight:700;color:var(--aw-ink)}
+#aw-pointa-review-result {margin-top:24px}
+#aw-pointa-review-result table td,#aw-pointa-review-result table th {text-align:left;white-space:normal}
+#aw-pointa-rationale {white-space:pre-wrap;line-height:1.6;padding:16px;border-radius:8px;background:#f5f7fb}
 @media(max-width:730px){.aw-toolbar-grid,.aw-layer-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.aw-tabs button{padding:10px 12px}.aw-layer-grid > *{padding:10px}.aw-layer-grid strong{font-size:1rem}}
 @media(max-width:380px){.aw-toolbar-grid{grid-template-columns:minmax(0,1fr)}}

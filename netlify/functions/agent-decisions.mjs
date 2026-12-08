@@ -11,6 +11,8 @@ export default async function handler(request) {
   const url = new URL(request.url);
   const ticker = url.searchParams.get('ticker');
   const date = url.searchParams.get('date');
+  const start = url.searchParams.get('start') ?? date;
+  const end = url.searchParams.get('end') ?? (date ?? start);
   const mode = url.searchParams.get('mode');
   try {
     const settings = JSON.parse(Netlify.env.get('PRISM_DASHBOARD_ACCESS') ?? '{}');
@@ -19,6 +21,8 @@ export default async function handler(request) {
       return reply({message: '대시보드에 다시 로그인해 주세요.'}, 401);
     }
     if (!Object.hasOwn(COMPANIES, ticker) || (date !== null && !isAgentDay(date))
+        || (start !== null && !isAgentDay(start)) || (end !== null && !isAgentDay(end))
+        || (start && end && start > end) || (date && (url.searchParams.has('start') || url.searchParams.has('end')))
         || (mode !== null && !AGENT_MODES.includes(mode))) return reply({message: '종목과 날짜를 확인하세요.'}, 400);
     const supabaseUrl = Netlify.env.get('SUPABASE_URL');
     const secret = Netlify.env.get('SUPABASE_SECRET_KEY');
@@ -29,7 +33,7 @@ export default async function handler(request) {
       const row = await generateAgentDecision({store, key: Netlify.env.get('OPENAI_API_KEY'), ticker, date, mode});
       return reply(row);
     }
-    const rows = await readAgentDecisions(store, ticker, {start: date, mode});
+    const rows = await readAgentDecisions(store, ticker, {start, end, mode});
     return reply(date ? rows : rows.map(({evidence, usage, ...row}) => row));
   } catch (error) {
     return error instanceof AgentDecisionError ? reply({message: error.message}, error.status)

@@ -103,12 +103,22 @@ export default async function handler(request) {
         macro.summaryPhase = lastSummary.phase;
       }
     }
+    const availability = new Map();
+    const mark = (rows, key) => rows.forEach(({report_date}) => {
+      if (!availability.has(report_date)) availability.set(report_date, {date: report_date, archive: false, report: false, macro: false});
+      availability.get(report_date)[key] = true;
+    });
+    mark(archiveDays, 'archive');
+    mark(reportDays, 'report');
+    mark(macroDays, 'macro');
+    const recentAvailability = [...availability.values()].sort((a, b) => b.date.localeCompare(a.date));
     return respond({
       macro, macroAvailable,
       report: reports.find(row => row.report_date === selectedDay) ?? null,
       archive: archives.find(row => row.report_date === selectedDay) ?? null,
       enabled: subscription?.enabled ?? null,
       recentDates: recentDates.slice(0, 366),
+      recentAvailability: recentAvailability.slice(0, 366),
     });
   } catch (error) {
     if (error instanceof SyntaxError && request.method === 'PATCH') return fail('수집 설정을 확인해 주세요.', 400);
