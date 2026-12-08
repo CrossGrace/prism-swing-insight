@@ -3,7 +3,7 @@ import {AGENT_ACTIONS} from './runtime/agentic-decisions.mjs';
 import {kstDate} from './runtime/macro-context.mjs';
 import {POINT_A} from './runtime/point-a.mjs';
 import {isLadderMode} from './capital-ladder.mjs';
-import {PLAN_VERSION} from './runtime/order-plans.mjs';
+import {PLAN_VERSION, LEGACY_PLAN_VERSION} from './runtime/order-plans.mjs';
 
 const find = selector => document.querySelector(selector);
 const modes = {observed: '장전 실측', retrospective: '과거 복원'};
@@ -280,7 +280,7 @@ const pct = value => Number(value.toFixed(3)) + '%';
 
 export function renderAgentComparison(result, percentage, ratio) {
   find('#a1-comparison').hidden = !result;
-  const orderPlan = result?.version === PLAN_VERSION;
+  const orderPlan = [PLAN_VERSION, LEGACY_PLAN_VERSION].includes(result?.version);
   find('#l4-result-plans').hidden = !orderPlan;
   if (!result) return;
   find('#a1-comparison-title').textContent = 'Agentic Simulation · ' + (orderPlan ? 'L4 장전 지정가' : 'A1');
@@ -288,7 +288,7 @@ export function renderAgentComparison(result, percentage, ratio) {
   find('#a1-comparison-coverage').textContent = modes[mode] + (orderPlan ? ' 주문 계획 ' : ' 판단 ') + covered + '/' + expected + '거래일 · ' + (orderPlan ? '신규·추가 주문 보류/회피 ' : '실제 매수 차단 ') +
     blockedDays.length + '일 · 수익률 차이 ' + (difference > 0 ? '+' : '') + difference.toFixed(2) + '%p · Luna API 비용 별도.' +
     (mode === 'retrospective' ? ' 당시 이용 가능 시각을 적용한 사후 복원 실험입니다.' : '') +
-    (missing.length ? ' 기록 누락일은 기본 조건 적용 (' + missing.join(', ') + ').' : '');
+    (missing.length ? ' 혼합 연구: 기록 누락일은 기본 조건 적용 (' + missing.join(', ') + ').' : '');
   if (orderPlan) {
     find('#a1-comparison-coverage').textContent += ' 매수 선주문 기본 ' + off.submitted + '건 / 적용 ' + on.submitted + '건.';
     if (result.noAnchor.length) {
@@ -302,7 +302,7 @@ export function renderAgentComparison(result, percentage, ratio) {
       return li;
     }));
   }
-  const rows = orderPlan ? [['기본 지정가', off], ['Agentic 지정가', on]] : [['OFF', off], ['ON', on]];
+  const rows = orderPlan ? [...(result.pure ? [['순수 Policy', result.pure]] : []), ['기본 지정가', off], ...(result.a1 ? [['A1 + 지정가', result.a1]] : []), ['Agentic 지정가', on]] : [['OFF', off], ['ON', on]];
   find('#a1-comparison-rows').replaceChildren(...rows.map(([label, values]) => {
     const tr = document.createElement('tr');
     for (const value of [label, percentage(values.net), percentage(values.drawdown), values.count,

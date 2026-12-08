@@ -1,14 +1,15 @@
 import {AGENT_ACTIONS} from './agentic-decisions.mjs';
 import {FIELDS, validatePolicy} from './contracts.mjs';
-import {isLadderMode, LADDER_FIELDS, runLadder} from '../capital-ladder.mjs';
+import {isLadderMode, LADDER_FIELDS, prepareLadder, runLadder} from '../capital-ladder.mjs';
 import {LUNA_EFFORT, LUNA_MODEL} from './v3-decisions.mjs';
 import {openTime, timestamp} from './v3-market.mjs';
 
-export const PLAN_VERSION = 'L4-v1';
+export const PLAN_VERSION = 'L4-v2';
+export const LEGACY_PLAN_VERSION = 'L4-v1';
 
 export function orderPlanPolicy(input) {
   if (!isLadderMode(input?.entryMode)) throw new Error('분할매수 정책을 선택하세요.');
-  const fields = ['id', 'name', 'entryMode', 'restingDepth', ...LADDER_FIELDS, ...FIELDS.map(([name]) => name)];
+  const fields = ['id', 'name', 'entryMode', 'strategies', 'restingDepth', ...LADDER_FIELDS, ...FIELDS.map(([name]) => name)];
   return validatePolicy(Object.fromEntries(fields.filter(name => Object.hasOwn(input, name))
     .map(name => [name, input[name]])));
 }
@@ -65,6 +66,10 @@ export function runOrderPlanReplay(ticker, sessions, policy, capital, mode, vers
     maxHoldDays: policy.entryMode === 'capitalLadder' ? policy.signalHoldDays ?? policy.maxHoldDays : policy.maxHoldDays};
   const research = {restingDepth: policy.restingDepth ?? 7, fixedSessionOrders: true};
   const baseline = runLadder(sessions, resting, capital, 0, undefined, research);
+  const pure = runLadder(policy.entryMode === 'capitalLadder' ? prepareLadder(sessions) : sessions, policy, capital, 0, undefined, {restingDepth: policy.restingDepth ?? 1});
+  const a1 = runLadder(sessions, resting, capital, 0, undefined, research, {
+    order(date) { const plan = plans.get(date); return plan ? {skip: (plan.row.opinion.a1Action ?? plan.row.opinion.action) !== 'ALLOW'} : undefined; },
+  });
   const ledger = runLadder(sessions, resting, capital, 0, undefined, research, {
     order(date) {
       const plan = plans.get(date);
@@ -76,11 +81,14 @@ export function runOrderPlanReplay(ticker, sessions, policy, capital, mode, vers
     },
   });
   const metrics = ({liquidatedNet: net, drawdown, win, averageWin, averageLoss, payoffRatio, trades, orders}) =>
-    ({net, drawdown, win, averageWin, averageLoss, payoffRatio, count: trades.length, submitted: orders.length});
+    ({net, drawdown, win, averageWin, averageLoss, payoffRatio, count: trades.length, submitted: orders?.length ?? 0});
   return {ledger, comparison: {
     mode, version: PLAN_VERSION, strict, covered: plans.size, expected: sessions.length, missing, noAnchor,
-    off: metrics(baseline), on: metrics(ledger), difference: ledger.liquidatedNet - baseline.liquidatedNet,
+    pure: metrics(pure), a1: metrics(a1), off: metrics(baseline), on: metrics(ledger),
+    equity: {pure: pure.dailyEquity, resting: baseline.dailyEquity, a1: a1.dailyEquity, agentic: ledger.dailyEquity},
+    difference: ledger.liquidatedNet - baseline.liquidatedNet,
     blockedDays: [...plans].filter(([, plan]) => plan.row.opinion.action !== 'ALLOW').map(([date]) => date),
     records: [...plans.values()].map(({row, adjustment}) => ({...row, adjustment})),
+    cost: {status: 'UNPRICED', inputTokens: [...plans.values()].reduce((sum, {row}) => sum + (row.usage?.input_tokens ?? 0), 0), outputTokens: [...plans.values()].reduce((sum, {row}) => sum + (row.usage?.output_tokens ?? 0), 0)},
   }};
 }
