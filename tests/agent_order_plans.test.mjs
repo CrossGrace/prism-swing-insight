@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import {POINT_A} from '../dashboard/swing/policy-lab/runtime/point-a.mjs';
 import {generateOrderPlan, orderPlanVersion, statefulPlanVersion} from '../tools/agent_order_plans.mjs';
 import {createRun} from '../netlify/functions/simulation-runs.mjs';
-import {statefulSimulation} from '../tools/agentic_stateful.mjs';
+import {statefulSimulation, researchCost} from '../tools/agentic_stateful.mjs';
 
 const ticker = '010060';
 const warmup = '2026-11-25';
@@ -149,4 +149,14 @@ test('stateful replay calls each day with prior account state and no current bar
   const second=await statefulSimulation(altered,args,{generate,generateA1:async()=>{}});
   assert.deepEqual(calls,firstCalls);
   assert.deepEqual(second.result.orders.filter(o=>o.date===later).map(o=>[o.limit,o.quantity]),result.result.orders.filter(o=>o.date===later).map(o=>[o.limit,o.quantity]));
+});
+
+test('research cost is explicitly unknown without complete usage and configured rates', () => {
+  const usage={input_tokens:1000000,output_tokens:1000000,input_tokens_details:{cached_tokens:500000}};
+  const rates={inputUsdPerMillion:2,cachedUsdPerMillion:1,outputUsdPerMillion:4,krwPerUsd:1000};
+  assert.equal(researchCost([{usage}],undefined,1000000,10).costKrw,null);
+  assert.equal(researchCost([{usage},null],rates,1000000,10).status,'MISSING_USAGE');
+  const priced=researchCost([{usage}],rates,1000000,10);
+  assert.equal(priced.costKrw,5500);
+  assert.equal(priced.netAfterApi,9.45);
 });

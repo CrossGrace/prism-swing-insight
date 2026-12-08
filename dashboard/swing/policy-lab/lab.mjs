@@ -572,7 +572,7 @@ function renderResult({id, summary, result, created_at}) {
   renderProviderDetails(provider);
   find('#order-panel').hidden = !orders;
   if (orders) {
-    const status = {FILLED: '체결', EXPIRED: '당일 만료', CANCELLED_EXIT: '청산으로 취소'};
+    const status = {FILLED: '체결', EXPIRED: '당일 만료', CANCELLED_EXIT: '청산으로 취소', PARTIAL_CANCELLED: '부분 체결 · 잔량 취소'};
     find('#order-summary').textContent = '지정가 주문 ' + orders.length + '건' + (result.orderPlanComparison ? '' : ' · 매크로 의견 ' + macroDecisions.length + '건');
     const decisionsById = new Map(macroDecisions.map(decision => [decision.request_id, decision]));
     find('#order-rows').replaceChildren(...orders.map(order => {
@@ -592,7 +592,7 @@ function renderResult({id, summary, result, created_at}) {
       }))];
       const macro = [...labels, ...sources, ...(provider ? [...new Set(decisionIds)] : [])].join(' · ');
       for (const value of [order.date, order.time ? formatTime(order.time) : '장 시작 전',
-        order.stage, moneyLabel(order.limit), status[order.status], order.fillTime ? formatTime(order.fillTime) : '—', macro || '—']) {
+        order.stage, moneyLabel(order.limit), order.quantity ?? '—', order.filledQuantity ?? '—', status[order.status] ?? order.status, order.fillTime ? formatTime(order.fillTime) : '—', macro || '—']) {
         row.insertCell().textContent = value;
       }
       return row;

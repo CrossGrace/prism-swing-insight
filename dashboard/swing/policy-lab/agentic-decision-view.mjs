@@ -307,15 +307,19 @@ export function renderAgentComparison(result, percentage, ratio) {
     (mode === 'retrospective' ? ' 당시 이용 가능 시각을 적용한 사후 복원 실험입니다.' : '') +
     (missing.length ? ' 혼합 연구: 기록 누락일은 기본 조건 적용 (' + missing.join(', ') + ').' : '');
   if (orderPlan) {
+    if (result.cost?.status === 'ESTIMATED_FULL_REPLAY') find('#a1-comparison-coverage').textContent += ' 추정 전체 API 비용 '+Math.round(result.cost.costKrw).toLocaleString('ko-KR')+'원 · 비용 차감 '+result.cost.netAfterApi.toFixed(2)+'%.';
+    else if (result.cost) find('#a1-comparison-coverage').textContent += ' API 사용량 '+result.cost.inputTokens+' / '+result.cost.outputTokens+' 토큰 · 비용 미확정.';
+    if (result.orderAudit) find('#a1-comparison-coverage').textContent += ' 부분 체결 '+result.orderAudit.partialCancelled+'건.';
     find('#a1-comparison-coverage').textContent += ' 매수 선주문 기본 ' + off.submitted + '건 / 적용 ' + on.submitted + '건.';
     if (result.noAnchor.length) {
       find('#a1-comparison-coverage').textContent += ' 전일 마감 기준가 없음 (' + result.noAnchor.join(', ') + ').';
     }
     find('#l4-result-plan-rows').replaceChildren(...result.records.map(row => {
       const li = document.createElement('li');
-      const {entryDip, spacing, targets} = row.adjustment;
+      const {entryDip, spacing, targets, sizeFactor} = row.adjustment;
+      const state = row.opinion.portfolioState;
       li.textContent = [row.target_date, AGENT_ACTIONS[row.opinion.action], '첫 진입 −' + pct(entryDip),
-        '추가 간격 ' + pct(spacing), '익절 ' + targets.map(pct).join(' / '), row.opinion.rationale].join(' · ');
+        '추가 간격 ' + pct(spacing), '익절 ' + targets.map(pct).join(' / '), ...(sizeFactor === undefined ? [] : ['수량 배율 '+sizeFactor.toFixed(2)]), ...(state ? ['장전 현금 '+Math.round(state.cash).toLocaleString('ko-KR')+'원','보유 '+state.shares+'주'] : []), row.opinion.rationale].join(' · ');
       return li;
     }));
   }

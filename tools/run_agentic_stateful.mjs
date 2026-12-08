@@ -9,7 +9,8 @@ if((await existing.json()).length) {console.log('Run already saved');process.exi
 const res=await requestDatasets(url,key,{ticker:'eq.'+input.ticker,id:'eq.'+input.datasetId,select:'dataset',limit:1});
 const [entry]=await res.json();
 if(!entry) throw Error('Dataset not found');
-const run=await statefulSimulation(entry.dataset,input,{store:marketIntelligenceStore(url,key),key:llm,progress:({date,done,total})=>console.log(date,done+'/'+total)});
+const rates=process.env.AGENTIC_COST_RATES ? JSON.parse(process.env.AGENTIC_COST_RATES) : undefined;
+const run=await statefulSimulation(entry.dataset,input,{store:marketIntelligenceStore(url,key),key:llm,rates,progress:({date,done,total})=>console.log(date,done+'/'+total)});
 const saved=await requestTable(url,key,'prism_simulation_runs',{on_conflict:'id',select:'id'},{method:'POST',body:JSON.stringify({id:input.runId,owner_id:input.owner,...run}),prefer:'resolution=ignore-duplicates,return=representation'});
 if(!(await saved.json()).length) {
  const check=await requestTable(url,key,'prism_simulation_runs',{id:'eq.'+input.runId,owner_id:'eq.'+input.owner,select:'id',limit:1});
