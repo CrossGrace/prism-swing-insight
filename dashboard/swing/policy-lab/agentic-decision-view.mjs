@@ -120,7 +120,6 @@ export function mountAgenticDecision(getResponse, policies) {
   };
   ticker.replaceChildren(...Object.entries(COMPANIES).map(([code, company]) => new Option(company.name, code)));
   date.max = sharedDate.max = kstDate(Date.now());
-  syncContext(date.max, mode.value);
   for (const control of [sharedDate, sharedMode]) control.addEventListener('change', () => {
     syncContext(sharedDate.value, sharedMode.value);
     history.value = sharedDate.value + ':' + sharedMode.value;
@@ -272,7 +271,7 @@ export function mountAgenticDecision(getResponse, policies) {
       button.disabled = false;
     }
   });
-  resetPlan();
+  syncContext(date.max, mode.value);
   void load();
 }
 
