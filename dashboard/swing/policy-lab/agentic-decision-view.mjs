@@ -282,6 +282,7 @@ export function mountAgenticDecision(getResponse, policies) {
       backfillActive = false;
       for (const control of [ticker, startDate, endDate, find('#a1-refresh')]) control.disabled = false;
       await loadJournal({quiet: true});
+      await loadHistory();
     }
   });
   reviewButton.addEventListener('click', async () => {
