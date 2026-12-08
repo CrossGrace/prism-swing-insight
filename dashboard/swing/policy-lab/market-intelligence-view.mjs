@@ -177,11 +177,11 @@ export function mountMarketIntelligence() {
   mounted = true;
   const company = lookup('company');
   const date = lookup('date');
-  const recent = lookup('recent');
   const subscription = lookup('enabled');
   const status = lookup('status');
   const retry = lookup('retry');
   let activeLoad;
+  let selectedDate = '';
   company.replaceChildren(...Object.entries(COMPANIES).map(([ticker, {name}]) => new Option(name + ' · ' + ticker, ticker)));
 
   async function load() {
@@ -192,36 +192,37 @@ export function mountMarketIntelligence() {
     subscription.checked = false;
     retry.hidden = true;
     status.textContent = '저장된 브리핑을 불러오는 중입니다.';
+    const requestedDate = selectedDate;
     renderRecords();
     try {
-      const {report, archive, macro, macroAvailable, enabled, recentDates} = await request(company.value, date.value, {signal: controller.signal});
+      const {report, archive, macro, macroAvailable, enabled, recentDates} = await request(company.value, requestedDate, {signal: controller.signal});
       if (controller.signal.aborted) return;
       subscription.checked = enabled === true;
       subscription.disabled = enabled === null;
-      recent.replaceChildren(new Option('조회 날짜 선택', ''),
-        ...recentDates.map(value => new Option(value, value)));
-      recent.value = recentDates.includes(date.value) ? date.value : '';
+      selectedDate = requestedDate || (macro ?? report ?? archive)?.report_date || '';
+      const dates = [...new Set([...recentDates, selectedDate].filter(Boolean))].sort().reverse();
+      date.replaceChildren(...(dates.length
+        ? dates.map(value => new Option(value, value))
+        : [new Option('저장된 날짜 없음', '')]));
+      date.disabled = dates.length === 0;
+      date.value = selectedDate || dates[0] || '';
       renderRecords({report, archive, macro, macroAvailable});
-      status.textContent = report || archive || macro ? '' : (date.value ? '선택한 날짜에 저장된 시황이 없습니다.' : '아직 저장된 시황이 없습니다.');
+      status.textContent = report || archive || macro ? '' : (requestedDate ? '선택한 날짜에 저장된 시황이 없습니다.' : '아직 저장된 시황이 없습니다.');
       if (macro && !report && !archive) lookup('report').append(element('p', '선택한 날짜에 이 종목의 브리핑이 없습니다.'));
     } catch (error) {
       if (controller.signal.aborted) return;
-      recent.replaceChildren(new Option('조회 날짜 선택', ''));
+      if (date.disabled) date.replaceChildren(new Option('저장된 날짜를 불러오지 못했습니다.', ''));
       status.textContent = error.message;
       retry.hidden = false;
     }
   }
-  company.addEventListener('change', () => {
-    recent.replaceChildren(new Option('조회 날짜 선택', ''));
-    void load();
-  });
-  date.addEventListener('change', load);
-  recent.addEventListener('change', () => {
-    date.value = recent.value;
+  company.addEventListener('change', load);
+  date.addEventListener('change', () => {
+    selectedDate = date.value;
     void load();
   });
   lookup('latest').addEventListener('click', () => {
-    date.value = '';
+    selectedDate = '';
     void load();
   });
   retry.addEventListener('click', load);
