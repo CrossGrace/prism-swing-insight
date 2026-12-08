@@ -36,7 +36,10 @@ export default async function handler(request) {
     const rows = await readAgentDecisions(store, ticker, {start, end, mode});
     return reply(date ? rows : rows.map(({evidence, usage, ...row}) => row));
   } catch (error) {
-    return error instanceof AgentDecisionError ? reply({message: error.message}, error.status)
-      : reply({message: 'A1 판단 기록을 처리하지 못했습니다.'}, 502);
+    if (error instanceof AgentDecisionError) {
+      if (error.diagnostic) console.error('agent decision failed', ticker, date, error.diagnostic);
+      return reply({message: error.message}, error.status);
+    }
+    return reply({message: 'A1 판단 기록을 처리하지 못했습니다.'}, 502);
   }
 }
