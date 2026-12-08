@@ -8,6 +8,11 @@ import {PLAN_VERSION, LEGACY_PLAN_VERSION} from './runtime/order-plans.mjs';
 const find = selector => document.querySelector(selector);
 const modes = {observed: '장전 실측', retrospective: '과거 복원'};
 const kst = new Intl.DateTimeFormat('ko-KR', {dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul'});
+const cleanNarrative = value => typeof value === 'string' ? value.replace(/\s*\[[^\]]*\]/g, '').trim() : value;
+const shortNarrative = value => {
+  const clean = cleanNarrative(value);
+  return typeof clean === 'string' && clean.length > 220 ? clean.slice(0, 219).trimEnd() + '…' : clean;
+};
 let mounted = false;
 let availablePolicies = [];
 
@@ -25,7 +30,7 @@ function showDecision(row) {
     const term = document.createElement('dt');
     const detail = document.createElement('dd');
     term.textContent = label;
-    detail.textContent = value;
+    detail.textContent = ['시장', '업종', '기업', '판단 사유'].includes(label) ? cleanNarrative(value) : value;
     group.append(term, detail);
     return group;
   }));
@@ -122,7 +127,7 @@ export function mountAgenticDecision(getResponse, policies) {
     find('#aw-pointa-market').replaceChildren(...marketRows.map(([label, value]) => {
       const box = document.createElement('div'); box.className = 'agent-narrative';
       const term = document.createElement('dt'); term.textContent = label;
-      const description = document.createElement('dd'); description.textContent = value;
+      const description = document.createElement('dd'); description.textContent = cleanNarrative(value);
       box.append(term, description); return box;
     }));
     const buyLabel = opinion.buyAction === 'ADJUST' ? '조정 권고' : '유지 권고';
@@ -139,7 +144,7 @@ export function mountAgenticDecision(getResponse, policies) {
       for (const value of values) tr.insertCell().textContent = value;
       return tr;
     }));
-    find('#aw-pointa-rationale').textContent = opinion.rationale;
+    find('#aw-pointa-rationale').textContent = cleanNarrative(opinion.rationale);
     find('#aw-pointa-evidence').replaceChildren(...row.evidence.map(item => {
       const li = document.createElement('li');
       li.textContent = [item.date, item.label ?? item.kind,
@@ -171,8 +176,8 @@ export function mountAgenticDecision(getResponse, policies) {
       const values = [entry.date,
         entry.isToday ? (entry.currentReview ? '오늘 PointA 검토 · 저장됨' : '오늘 PointA 검토 · 대기')
           : row ? '분석 완료' : '기록 생성 전',
-        opinion?.market ?? (entry.isToday ? '검토 실행 후 표시' : '—'),
-        opinion?.sector ?? '—', opinion?.company ?? '—',
+        shortNarrative(opinion?.market ?? (entry.isToday ? '검토 실행 후 표시' : '—')),
+        shortNarrative(opinion?.sector ?? '—'), shortNarrative(opinion?.company ?? '—'),
         entry.isToday ? (todayPending ? '검토 대기' : entry.currentReview.opinion.action === 'KEEP' ? '유지 권고' : '조정 권고')
           : row ? AGENT_ACTIONS[row.opinion.action] : '대기'];
       for (const value of values) tr.insertCell().textContent = value;
