@@ -19,10 +19,12 @@ export function readOrderPlans(store, ticker, version, {start, end = start, mode
 
 const schema = {
   type: 'object', additionalProperties: false,
-  required: ['action', 'entryFactor', 'spacingFactor', 'targetFactors', 'rationale', 'evidence_ids'],
+  required: ['action', 'entryFactor', 'spacingFactor', 'weights', 'targetFactors', 'rationale', 'evidence_ids'],
   properties: {
     action: {type: 'string', enum: Object.keys(AGENT_ACTIONS)},
     entryFactor: {type: 'number'}, spacingFactor: {type: 'number'},
+    weights: {type: 'array', minItems: 7, maxItems: 7,
+      items: {type: 'integer', minimum: 0, maximum: 100}},
     targetFactors: {type: 'array', items: {type: 'number'}},
     rationale: {type: 'string'}, evidence_ids: {type: 'array', items: {type: 'string'}},
   },
@@ -39,6 +41,7 @@ async function planWithLuna(key, input, fetcher) {
           'ALLOW는 신규·추가 선주문 허용, WAIT는 보류, AVOID는 회피다.',
           'entryFactor는 첫 매수 하락폭, spacingFactor는 차수 간 매수 간격, targetFactors는 기존 세 익절률의 배수다.',
           '배수는 각각 0.75~1.25이며 기준 정책을 유지할 때 1을 반환한다. 조정 후 익절률은 오름차순이며 100보다 작아야 한다.',
+          'weights는 7단계 최종 자금 비중 정수 배열이며 합계 100이다. 앞의 6단계는 각각 1% 이상, 7단계는 0% 이상이다. 기준 PointA 대비 각 단계 변화는 최대 8%p, 절대 변화 합계는 최대 16%p다. 근거가 약하면 기준 weights를 그대로 둔다.',
           '시세, 미래 사건, 체결, 보유 상태를 추정하지 않는다. 정당한 근거가 없으면 기준 배수 1을 사용한다.',
           '전체 정책을 읽고 매수 비중, 최대 노출, 손절 및 최대 보유기간과 조정의 상충관계를 설명한다.',
           '상승·횡보·하락 가능성과 반대 근거를 비교하고 뉴스 단독으로 투자 판단을 확정하지 않는다.',
@@ -89,7 +92,7 @@ export async function generateOrderPlan({store, key, ticker, date, mode, policy:
   }
   if (a1.opinion.action !== 'ALLOW') opinion.action = a1.opinion.action;
   opinion.a1Action = a1.opinion.action;
-  if (!validPlanOpinion(opinion, evidence)) throw new AgentDecisionError('Luna 주문 계획의 조정 범위 또는 근거를 확인하세요.', 422);
+  if (!validPlanOpinion(opinion, evidence, policy)) throw new AgentDecisionError('Luna 주문 계획의 조정 범위 또는 근거를 확인하세요.', 422);
   try {
     adjustedLadder(policy, opinion);
   } catch (error) {

@@ -70,7 +70,7 @@
     <header class="page-heading"><div><p class="aw-eyebrow">PRISM / LAYER 4</p><h1>Agentic Decision</h1><p>11월 1일부터 오늘까지 시황을 날짜별로 정리하고, 오늘 PointA 분할매수·분할매도 정책을 검토합니다.</p></div><span class="aw-mode">분석 · 모의 재생</span></header>
     <div class="aw-layer-grid"><a href="#market-intelligence"><small>L1 · Market</small><strong>시황 원장</strong><span>거시 / 업종 / 기업 근거</span></a><div><small>L2 · Daily record</small><strong id="aw-a1-state">0일</strong><span>날짜별 Luna 분석</span></div><div><small>L3 · Baseline policy</small><strong id="aw-policy-state">PointA</strong><span>기준 정책 고정</span></div><div><small>L4 · Today review</small><strong id="aw-plan-state">미검토</strong><span>매수·매도 조정 여부</span></div></div>
     <div class="panel aw-toolbar"><div class="aw-toolbar-grid"><label class="field">종목 <select id="a1-ticker"></select></label><label class="field">시작일 <input id="a1-start" type="date" value="2026-11-01" required></label><label class="field">종료일 <input id="a1-end" type="date" required></label><button type="button" id="a1-refresh">기록 새로고침</button><button type="button" id="a1-backfill">누락 일지 일괄 생성</button></div><p id="aw-context" role="status"></p><p id="a1-status" role="status"></p><div id="a1-coverage" class="aw-coverage" hidden></div></div>
-    <nav class="aw-tabs" aria-label="Agentic 작업 공간"><button type="button" data-aw-tab="journal" aria-pressed="true">시황 일지</button><button type="button" data-aw-tab="policy" aria-pressed="false">오늘 PointA 검토</button><button type="button" data-aw-tab="simulation" aria-pressed="false">시뮬레이션</button><button type="button" data-aw-tab="history" aria-pressed="false">기록 조회</button></nav>
+    <nav class="aw-tabs" aria-label="Agentic 작업 공간"><button type="button" data-aw-tab="journal" aria-pressed="true">시황 일지</button><button type="button" data-aw-tab="policy" aria-pressed="false">오늘 PointA 검토</button><button type="button" data-aw-tab="simulation" aria-pressed="false">PointA 블라인드 테스트</button><button type="button" data-aw-tab="history" aria-pressed="false">기록 조회</button></nav>
     <section class="panel aw-stage" data-aw-pane="journal" aria-labelledby="agent-record-heading">
       <div class="section-heading"><div><h2 id="agent-record-heading">일별 시황 분석</h2><p>과거 날짜는 각 거래일 오전 9시 이전에 확인 가능했던 자료만 사용합니다. 보관 자료가 있는 거래일만 생성합니다.</p></div></div>
       <div class="table-wrap"><table class="aw-history"><thead><tr><th>날짜</th><th>기록</th><th>시장</th><th>업종</th><th>종목</th><th>판단</th><th>상세</th></tr></thead><tbody id="aw-journal-rows"></tbody></table></div>
@@ -84,9 +84,10 @@
       <div id="aw-pointa-review-result" hidden><h3 id="aw-pointa-review-title"></h3><p id="aw-pointa-review-freshness" class="aw-freshness"></p><dl class="metrics" id="aw-pointa-market"></dl><div class="table-wrap"><table><thead><tr><th>정책 항목</th><th>PointA 기준</th><th>오늘 권고</th><th>판정</th></tr></thead><tbody id="aw-pointa-policy-rows"></tbody></table></div><p id="aw-pointa-rationale" class="agent-narrative"></p><details><summary>인용 근거</summary><ul id="aw-pointa-evidence"></ul></details><p class="aw-caveat">권고는 정책을 자동 변경하지 않으며, 수익 개선이나 독립 검증을 의미하지 않습니다.</p></div>
     </section>
     <section class="panel aw-stage" data-aw-pane="simulation" hidden aria-labelledby="l4-sim-heading">
-      <h2 id="l4-sim-heading">Agentic Simulation</h2>
-      <p>분봉은 주문 체결 검증에만 사용합니다. 오늘 정책 검토와 과거 장전 주문 계획은 구분해서 확인하세요.</p>
-      <details class="aw-advanced"><summary>과거 거래일 주문 계획</summary><p id="aw-order-plan-state">미생성</p><p>A1 기록을 선택한 정책에 적용해 지정가 진입폭과 익절 목표를 계산합니다.</p>
+      <h2 id="l4-sim-heading">PointA 블라인드 테스트</h2>
+      <p>각 거래일 장전 시황 판단과 당시 이용 가능했던 근거로 PointA의 매수 비중·진입 간격·3단계 익절 목표를 정하고, 해당 날짜의 1분봉으로 체결을 재생합니다. 기준 PointA와 A1만 적용한 결과, 일별 Agentic 조정 결과를 같은 구간에서 비교합니다.</p>
+      <div class="aw-baseline"><strong>테스트 기준</strong><span>시황과 정책 판단은 거래일별 장전 정보로 고정합니다.</span><span>분봉은 판단 입력이 아니라 체결 재생에만 사용합니다.</span><span>전체 A1 판단 또는 정책 계획이 없는 거래일은 기본 정책으로 대체하지 않고 중단합니다.</span><span>최신 저장 분봉의 거래일을 조회해 그 구간에 맞춰 실행합니다.</span></div>
+      <details class="aw-advanced"><summary>과거 거래일 주문 계획</summary><p id="aw-order-plan-state">미생성</p><p>A1 기록을 선택한 정책에 적용해 진입폭·7단계 매수 비중·3단계 익절 목표를 계산합니다.</p>
       <form id="l4-plan" class="v3-controls">
         <label class="field">저장 정책 <select name="policy" required></select></label>
         <label class="field">계획 거래일 <input id="aw-date" name="date" type="date" required></label>
@@ -94,16 +95,25 @@
         <button type="submit">장전 주문 계획 생성</button><a href="#editor">정책 편집</a>
       </form>
       <p id="l4-plan-status" role="status"></p><dl id="l4-plan-detail" class="metrics" hidden></dl><div id="aw-diff" hidden></div></details>
-      <hr><h3>분봉 체결 재생</h3>
-      <p>기본값은 모든 거래일의 주문 계획이 필요한 엄격 재생입니다.</p>
+      <hr><h3>Agentic 정책 비교 재생</h3>
       <form id="a1-simulate" class="v3-controls">
-        <label class="field">시작일 <input name="start" type="date" required value="2026-11-26"></label>
-        <label class="field">종료일 <input name="end" type="date" required value="2026-11-30"></label>
+        <label class="field">시작일 <input name="start" type="date" required min="2026-11-02" max="2026-12-08" value="2026-11-02"></label>
+        <label class="field">종료일 <input name="end" type="date" required min="2026-11-02" max="2026-12-08" value="2026-12-08"></label>
         <label class="field">초기 현금 (원) <input name="capital" type="number" required min="1" step="1" value="10000000"></label>
-        <label class="field">실행 방식 <select name="runMode"><option value="strict">엄격 재생 · 누락 차단</option><option value="generate">누락 계획 생성 후 엄격 재생</option><option value="hybrid">혼합 연구 · 누락일 기본 정책</option></select></label>
-        <button type="submit">Agentic Simulation 실행</button>
+        <label class="field aw-check"><input name="prepare" type="checkbox" value="true" checked> 누락된 장전 A1 판단과 PointA 정책 계획 자동 생성</label>
+        <button type="submit" id="a1-run-simulation">PointA Agentic 블라인드 테스트 실행</button>
       </form>
-      <p id="a1-run-status" role="status"></p><div id="aw-coverage" class="aw-coverage" hidden></div>
+      <p id="a1-run-status" role="status"></p><div id="aw-sim-coverage" class="aw-coverage" hidden></div>
+      <section id="aw-sim-result" class="aw-sim-result" hidden aria-labelledby="aw-sim-result-heading">
+        <div class="section-heading"><div><h3 id="aw-sim-result-heading">블라인드 재생 결과</h3><p id="aw-sim-result-meta"></p></div><a id="aw-sim-detail-link">통합 시뮬레이션 상세</a></div>
+        <p id="aw-sim-result-coverage" class="aw-coverage"></p>
+        <dl id="aw-sim-result-metrics" class="metrics"></dl>
+        <h3>같은 분봉에서 정책 비교</h3>
+        <div class="table-wrap"><table class="aw-sim-table" aria-label="PointA와 Agentic 정책 블라인드 비교"><thead><tr><th>조건</th><th>청산 수익률</th><th>최대 낙폭</th><th>완료 거래</th><th>승률</th><th>평균 이익</th><th>평균 손실</th><th>손익비</th></tr></thead><tbody id="aw-sim-comparison-rows"></tbody></table></div>
+        <details class="aw-advanced"><summary>거래일별 A1 판단과 PointA 조정 내역</summary><div class="table-wrap"><table class="aw-sim-table"><thead><tr><th>날짜</th><th>A1</th><th>첫 진입</th><th>추가 간격</th><th>매수 비중</th><th>익절 목표</th><th>조정 근거</th></tr></thead><tbody id="aw-sim-plan-rows"></tbody></table></div></details>
+        <details class="aw-advanced"><summary>체결 매매 일지</summary><div class="table-wrap"><table class="aw-sim-table"><thead><tr><th>날짜</th><th>시각</th><th>매매</th><th>차수</th><th>체결 가격</th><th>수량</th><th>실현 손익</th><th>근거</th></tr></thead><tbody id="aw-sim-trade-rows"></tbody></table></div></details>
+        <p class="aw-caveat">과거 복원 결과는 가상 체결 시뮬레이션이며, 향후 수익을 보장하지 않습니다. 결과는 기존 시뮬레이션 기록에도 저장됩니다.</p>
+      </section>
     </section>
     <section class="panel aw-stage" data-aw-pane="history" hidden><div class="section-heading"><h2>일자별 판단 기록</h2><a href="#results">통합 시뮬레이션 결과</a></div><div class="table-wrap"><table class="aw-history"><thead><tr><th>거래일</th><th>구분</th><th>A1 판단</th><th>상세</th></tr></thead><tbody id="aw-history-rows"></tbody></table></div></section>
   </section>

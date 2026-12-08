@@ -3,7 +3,7 @@ import {AGENT_ACTIONS} from './runtime/agentic-decisions.mjs';
 import {kstDate} from './runtime/macro-context.mjs';
 import {POINT_A} from './runtime/point-a.mjs';
 import {isLadderMode} from './capital-ladder.mjs';
-import {PLAN_VERSION, LEGACY_PLAN_VERSION} from './runtime/order-plans.mjs';
+import {PLAN_VERSION, LEGACY_PLAN_VERSIONS} from './runtime/order-plans.mjs';
 
 const find = selector => document.querySelector(selector);
 const modes = {observed: '장전 실측', retrospective: '과거 복원'};
@@ -65,12 +65,17 @@ export function mountAgenticDecision(getResponse, policies) {
   const ticker = find('#a1-ticker');
   const status = find('#a1-status');
   const request = (params, options) => getResponse('agent-decisions?' + new URLSearchParams(params), options)
-    .then(response => response.json());
+    .then(async response => {
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.message ?? 'A1 판단 기록을 불러오지 못했습니다.');
+      return body;
+    });
   let sequence = 0;
   let journalSessions = [];
   let journalRows = [];
   let reviewRow = null;
   let backfillActive = false;
+  const generatingDates = new Set();
   const startDate = find('#a1-start'), endDate = find('#a1-end');
   const planDate = planForm.elements.date;
   const planMode = planForm.elements.mode;
@@ -91,6 +96,9 @@ export function mountAgenticDecision(getResponse, policies) {
   }
   const now = kstDate(Date.now());
   startDate.max = endDate.max = planDate.max = now;
+  const simulationForm = find('#a1-simulate');
+  simulationForm.elements.start.max = simulationForm.elements.end.max = now;
+  simulationForm.elements.end.value = now;
   endDate.value = now;
   planDate.value = now;
   ticker.replaceChildren(...Object.entries(COMPANIES).map(([code, company]) => new Option(company.name, code)));
@@ -166,27 +174,39 @@ export function mountAgenticDecision(getResponse, policies) {
     const start = startDate.value, end = endDate.value, today = kstDate(Date.now());
     const visibleSessions = sessions.filter(day => day >= start && day <= end);
     const entries = visibleSessions.map(day => ({date: day, record: byDate.get(day)}));
-    if (today >= start && today <= end) entries.push({date: today, currentReview: reviewRow, isToday: true});
-    entries.sort((a, b) => a.date.localeCompare(b.date) || Number(Boolean(a.currentReview)) - Number(Boolean(b.currentReview)));
+    if (today >= start && today <= end) {
+      if (!entries.some(entry => entry.date === today)) entries.push({date: today, record: byDate.get(today), isToday: true});
+      entries.push({date: today, currentReview: reviewRow, isReview: true, isToday: true});
+    }
+    entries.sort((a, b) => a.date.localeCompare(b.date)
+      || Number(Boolean(a.isReview)) - Number(Boolean(b.isReview)));
     find('#aw-journal-rows').replaceChildren(...entries.map(entry => {
       const tr = document.createElement('tr');
       const row = entry.record;
       const opinion = entry.currentReview?.opinion ?? row?.opinion;
-      const todayPending = entry.isToday && !entry.currentReview;
+      const todayPending = entry.isReview && !entry.currentReview;
       const values = [entry.date,
-        entry.isToday ? (entry.currentReview ? '오늘 PointA 검토 · 저장됨' : '오늘 PointA 검토 · 대기')
+        entry.isReview ? (entry.currentReview ? '오늘 PointA 검토 · 저장됨' : '오늘 PointA 검토 · 대기')
+          : entry.isToday ? (row ? '오늘 장전 A1 · 저장됨' : '오늘 장전 A1 · 미생성')
           : row ? '분석 완료' : '기록 생성 전',
-        shortNarrative(opinion?.market ?? (entry.isToday ? '검토 실행 후 표시' : '—')),
+        shortNarrative(opinion?.market ?? (entry.isReview ? '검토 실행 후 표시' : '—')),
         shortNarrative(opinion?.sector ?? '—'), shortNarrative(opinion?.company ?? '—'),
-        entry.isToday ? (todayPending ? '검토 대기' : entry.currentReview.opinion.action === 'KEEP' ? '유지 권고' : '조정 권고')
+        entry.isReview ? (todayPending ? '검토 대기' : entry.currentReview.opinion.action === 'KEEP' ? '유지 권고' : '조정 권고')
           : row ? AGENT_ACTIONS[row.opinion.action] : '대기'];
       for (const value of values) tr.insertCell().textContent = value;
       const button = document.createElement('button'); button.type = 'button';
-      button.textContent = entry.isToday ? (entry.currentReview ? '결과' : '검토') : '조회';
-      button.disabled = !row && !entry.currentReview && !entry.isToday;
+      const isGenerating = generatingDates.has(entry.date);
+      button.textContent = entry.isReview ? (entry.currentReview ? '결과' : '검토')
+        : row ? '조회' : isGenerating ? '생성 중…' : '분석 생성';
+      button.disabled = isGenerating || (entry.isReview && reviewButton.disabled);
       button.addEventListener('click', () => {
-        if (entry.isToday) {setTab('policy'); if (entry.currentReview) renderPolicyReview(entry.currentReview);}
-        else void openRecord(entry.date, 'retrospective');
+        if (entry.isReview) {
+          setTab('policy');
+          if (entry.currentReview) renderPolicyReview(entry.currentReview);
+          else if (!reviewButton.disabled) reviewButton.click();
+        }
+        else if (row) void openRecord(entry.date, 'retrospective');
+        else void generateDay(entry.date);
       });
       tr.insertCell().append(button); return tr;
     }));
@@ -252,6 +272,28 @@ export function mountAgenticDecision(getResponse, policies) {
       if (version === sequence) status.textContent = error.message;
     }
   };
+  async function generateDay(day) {
+    if (generatingDates.has(day)) return;
+    generatingDates.add(day);
+    status.textContent = day + ' 거래일 장전 판단을 생성하고 있습니다.';
+    renderJournal(journalSessions, journalRows);
+    try {
+      const response = await getResponse('agent-decisions?' + new URLSearchParams({ticker: ticker.value, date: day, mode: 'retrospective'}), {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, signal: AbortSignal.timeout(100_000), body: '{}',
+      });
+      const row = await response.json();
+      if (!response.ok) throw new Error(row.message ?? '해당 날짜의 A1 판단을 만들지 못했습니다.');
+      status.textContent = day + ' 장전 판단을 저장했습니다.';
+      await loadJournal({quiet: true});
+      setTab('journal');
+      showDecision(row);
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      generatingDates.delete(day);
+      renderJournal(journalSessions, journalRows);
+    }
+  }
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   find('#a1-refresh').addEventListener('click', () => void loadJournal());
   ticker.addEventListener('change', () => {reviewRow = null; renderPolicyReview(null); resetPlan(); void loadJournal();});
@@ -346,9 +388,10 @@ export function mountAgenticDecision(getResponse, policies) {
     try {
       const row = await plan(input);
       if (JSON.stringify(input) !== JSON.stringify(planInput())) return;
-      const {entryDip, spacing, targets} = row.adjustment;
+      const {entryDip, spacing, weights, targets} = row.adjustment;
       planStatus.textContent = input.date + ' · ' + modes[input.mode] + ' · ' + AGENT_ACTIONS[row.opinion.action];
       const entries = [['첫 주문 하락폭', pct(entryDip)], ['추가 주문 간격', pct(spacing)],
+        ['7단계 매수 비중', weights.map(value => value + '%').join(' / ')],
         ['익절 목표', targets.map(pct).join(' / ')], ['판단 근거', row.opinion.rationale]];
       planDetail.replaceChildren(...entries.map(([label, value]) => {
         const box = document.createElement('div');
@@ -366,7 +409,9 @@ export function mountAgenticDecision(getResponse, policies) {
       diff.replaceChildren();
       const heading = document.createElement('h3'); heading.textContent = '기준 정책 / 조정 후'; diff.append(heading);
       const table = document.createElement('table');
-      for (const values of [['항목','Base','Agentic'],['첫 진입폭',pct(input.policy.entryDip),pct(entryDip)],['추가 간격',pct(input.policy.addStepPct),pct(spacing)],...targets.map((target,index)=>['익절 '+(index+1),pct(input.policy.targets[index]),pct(target)])]) {
+      for (const values of [['항목','Base','Agentic'],['첫 진입폭',pct(input.policy.entryDip),pct(entryDip)],['추가 간격',pct(input.policy.addStepPct),pct(spacing)],
+        ...input.policy.weights.map((value,index)=>['매수 '+(index+1)+'차 비중',value+'%',weights[index]+'%']),
+        ...targets.map((target,index)=>['익절 '+(index+1),pct(input.policy.targets[index]),pct(target)])]) {
         const tr = table.insertRow(); for (const value of values) tr.insertCell().textContent = value;
       }
       diff.append(table); diff.hidden = false;
@@ -382,44 +427,96 @@ export function mountAgenticDecision(getResponse, policies) {
     event.preventDefault();
     const button = simulate.querySelector('button');
     const runStatus = find('#a1-run-status');
-    const {start, end, capital, runMode} = Object.fromEntries(new FormData(simulate));
-    const {ticker: symbol, mode, policy} = planInput();
+    const {start, end, capital} = Object.fromEntries(new FormData(simulate));
+    const prepare = simulate.elements.prepare.checked;
+    const symbol = POINT_A.dataset.ticker;
+    const mode = 'retrospective';
+    const policy = {...POINT_A.policy};
     button.disabled = true;
     runStatus.textContent = '저장된 분봉의 거래일을 확인하는 중입니다.';
     try {
       if (start > end) throw new Error('시작일과 종료일을 확인하세요.');
-      const pinned = symbol === POINT_A.dataset.ticker && start >= POINT_A.period[0] && end <= POINT_A.period[1];
-      const dataResponse = await getResponse('minute-dataset?' + new URLSearchParams({ticker: symbol,
-        ...(pinned ? {id: POINT_A.dataset.id} : {})}));
+      if (ticker.value !== symbol) throw new Error('PointA 블라인드 테스트는 OCI홀딩스 기준입니다.');
+      const dataResponse = await getResponse('minute-dataset?' + new URLSearchParams({ticker: symbol}));
       const datasetId = dataResponse.headers.get('X-Dataset-Id');
       if (!datasetId) throw new Error('선택한 종목의 분봉 데이터를 확인할 수 없습니다.');
       const {sessions} = await dataResponse.json();
-      const days = new Set(sessions.map(([day]) => day));
-      if (!days.has(start) || !days.has(end)) {
-        throw new Error('분봉이 저장된 거래일을 선택하세요. ' + sessions[0][0] + ' ~ ' + sessions.at(-1)[0][0]);
-      }
-      const requiredDays = [...days].filter(day => day >= start && day <= end).sort();
-      const coverage = find('#aw-coverage'); coverage.hidden = false;
-      const recorded = await request({ticker: symbol, mode});
-      const available = new Set(recorded.map(row => row.target_date));
-      const absent = requiredDays.filter(day => !available.has(day));
-      coverage.textContent = 'A1 ' + (requiredDays.length - absent.length) + '/' + requiredDays.length + '일 · 누락 ' + (absent.join(', ') || '없음');
-      if (runMode !== 'hybrid' && absent.length) throw new Error('A1 판단 누락: ' + absent.join(', '));
-      if (runMode === 'generate') {
-        const rows = await request({ticker: symbol, mode});
-        const dates = rows.map(row => row.target_date).filter(day => days.has(day) && day >= start && day <= end).sort();
-        for (const [index, day] of dates.entries()) {
-          runStatus.textContent = '장전 계획 ' + (index + 1) + '/' + dates.length + ' · ' + day;
-          try {
-            await plan({ticker: symbol, date: day, mode, policy});
-          } catch (error) {
-            throw new Error(day + ' 계획 생성 실패. ' + error.message);
+      const requiredDays = sessions.map(([day]) => day).filter(day => day >= start && day <= end).sort();
+      if (!requiredDays.length) throw new Error('선택 구간에 분봉 거래일이 없습니다. 저장 구간은 '
+        + sessions[0][0] + ' ~ ' + sessions.at(-1)[0][0] + '입니다.');
+      const effectiveStart = requiredDays[0], effectiveEnd = requiredDays.at(-1);
+      const coverage = find('#aw-sim-coverage'); coverage.hidden = false;
+      coverage.textContent = '분봉 ' + requiredDays.length + '거래일 · ' + effectiveStart + ' ~ ' + effectiveEnd
+        + ' · dataset ' + datasetId.slice(0, 12);
+      const loadA1 = async () => {
+        const rows = await request({ticker: symbol, start: effectiveStart, end: effectiveEnd, mode});
+        if (!Array.isArray(rows)) throw new Error(rows.message ?? 'A1 판단 기록을 불러오지 못했습니다.');
+        return rows;
+      };
+      let a1Rows = await loadA1();
+      let absent = requiredDays.filter(day => !a1Rows.some(row => row.target_date === day));
+      const today = kstDate(Date.now());
+      if (absent.length && prepare) {
+        const historic = absent.filter(day => day < today);
+        if (historic.length) {
+          runStatus.textContent = '누락된 장전 A1 기록을 일괄 생성합니다 · ' + historic.length + '일';
+          const response = await getResponse('agent-market-journal', {method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ticker: symbol, start: historic[0], end: historic.at(-1)})});
+          if (!response.ok && response.status !== 202 && response.status !== 409) {
+            const failure = await response.json().catch(() => ({}));
+            throw new Error(failure.message ?? 'A1 일괄 생성 작업을 시작하지 못했습니다.');
+          }
+          const began = Date.now();
+          while (Date.now() - began < 14 * 60_000) {
+            await delay(5000);
+            a1Rows = await loadA1();
+            absent = requiredDays.filter(day => !a1Rows.some(row => row.target_date === day));
+            runStatus.textContent = '장전 A1 기록 ' + (requiredDays.length - absent.length) + '/' + requiredDays.length + '일 생성됨';
+            if (!absent.some(day => day < today)) break;
           }
         }
+        for (const day of absent.filter(date => date === today)) {
+          runStatus.textContent = '오늘 장전 A1 판단을 과거 정보 기준으로 복원합니다 · ' + day;
+          const response = await getResponse('agent-decisions?' + new URLSearchParams({ticker: symbol, date: day, mode}), {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, signal: AbortSignal.timeout(100_000), body: '{}',
+          });
+          const row = await response.json();
+          if (!response.ok) throw new Error(day + ' A1 판단 생성 실패 · ' + (row.message ?? '응답 오류'));
+        }
+        a1Rows = await loadA1();
+        absent = requiredDays.filter(day => !a1Rows.some(row => row.target_date === day));
       }
+      if (absent.length) throw new Error('장전 A1 판단이 없는 거래일은 기본 정책으로 채우지 않습니다. 누락: ' + absent.join(', '));
+      const loadPlans = async () => {
+        const response = await getResponse('agent-order-plans?' + new URLSearchParams({ticker: symbol,
+          start: effectiveStart, end: effectiveEnd, mode}));
+        const rows = await response.json();
+        if (!response.ok || !Array.isArray(rows)) throw new Error(rows.message ?? 'PointA 일별 주문 계획을 불러오지 못했습니다.');
+        return rows;
+      };
+      let planRows = await loadPlans();
+      let missingPlans = requiredDays.filter(day => !planRows.some(row => row.target_date === day));
+      if (missingPlans.length && prepare) {
+        runStatus.textContent = '거래일별 PointA 매수·매도 계획을 생성합니다 · ' + missingPlans.length + '일';
+        const response = await getResponse('agent-order-plan-journal', {method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ticker: symbol, dates: requiredDays, policy})});
+        if (!response.ok && response.status !== 202 && response.status !== 409) {
+          const failure = await response.json().catch(() => ({}));
+          throw new Error(failure.message ?? 'PointA 주문 계획 작업을 시작하지 못했습니다.');
+        }
+        const began = Date.now();
+        while (Date.now() - began < 14 * 60_000) {
+          await delay(5000);
+          planRows = await loadPlans();
+          missingPlans = requiredDays.filter(day => !planRows.some(row => row.target_date === day));
+          runStatus.textContent = 'PointA 일별 매수·매도 계획 ' + (requiredDays.length - missingPlans.length) + '/' + requiredDays.length + '일 생성됨';
+          if (!missingPlans.length) break;
+        }
+      }
+      if (missingPlans.length) throw new Error('엄격 블라인드 재생에 필요한 PointA 계획 누락: ' + missingPlans.join(', '));
       runStatus.textContent = '분봉 체결을 재생하고 결과를 저장하는 중입니다.';
-      const input = {ticker: symbol, datasetId, start, end, scope: 'all', policy,
-        orderPlanMode: mode, strictOrderPlans: runMode !== 'hybrid', initialCapital: Number(capital)};
+      const input = {ticker: symbol, datasetId, start: effectiveStart, end: effectiveEnd, scope: 'all', policy,
+        orderPlanMode: mode, strictOrderPlans: true, initialCapital: Number(capital)};
       const payload = JSON.stringify(input);
       if (pendingRun?.payload !== payload) pendingRun = {id: crypto.randomUUID(), payload};
       const response = await getResponse('simulation-runs', {
@@ -427,11 +524,17 @@ export function mountAgenticDecision(getResponse, policies) {
         signal: AbortSignal.timeout(55_000),
         body: JSON.stringify({id: pendingRun.id, ...input}),
       });
-      const {id} = await response.json();
+      const saved = await response.json();
+      if (!response.ok) throw new Error(saved.message ?? '블라인드 재생 결과를 저장하지 못했습니다.');
+      const {id} = saved;
       pendingRun = null;
-      runStatus.textContent = '비교 결과를 저장했습니다.';
+      const resultResponse = await getResponse('simulation-runs?id=' + encodeURIComponent(id));
+      const run = await resultResponse.json();
+      if (!resultResponse.ok) throw new Error(run.message ?? '저장한 결과를 다시 읽지 못했습니다.');
+      renderBlindSimulation(id, run);
+      setTab('simulation');
+      runStatus.textContent = '엄격 블라인드 재생 결과를 저장하고 아래에 표시했습니다.';
       window.dispatchEvent(new Event('simulation-history-updated'));
-      location.hash = 'results/' + id;
     } catch (error) {
       runStatus.textContent = error.message;
     } finally {
@@ -441,11 +544,63 @@ export function mountAgenticDecision(getResponse, policies) {
   void loadJournal();
 }
 
+function renderBlindSimulation(id, run) {
+  const result = run.result;
+  const comparison = result.orderPlanComparison;
+  const percent = value => value == null || !Number.isFinite(value) ? '—' : Number(value).toFixed(2) + '%';
+  const ratio = value => value == null || !Number.isFinite(value) ? '—' : Number(value).toFixed(2);
+  find('#aw-sim-result').hidden = false;
+  find('#aw-sim-detail-link').href = '#results/' + encodeURIComponent(id);
+  find('#aw-sim-result-meta').textContent = run.summary.ticker + ' · ' + run.summary.start + ' ~ ' + run.summary.end
+    + ' · dataset ' + (result.datasetId ?? '미상');
+  find('#aw-sim-result-coverage').textContent = '계획 커버리지 ' + comparison.covered + '/' + comparison.expected
+    + '일 · 엄격 모드 ' + (comparison.strict ? '통과' : '아님') + ' · 누락 ' + (comparison.missing.join(', ') || '없음')
+    + (comparison.noAnchor.length ? ' · 전일 기준가 누락 ' + comparison.noAnchor.join(', ') : '')
+    + ' · A1 매수 차단 ' + comparison.blockedDays.length + '일';
+  const metrics = [['최종 청산 손익', percent(result.metrics.liquidatedNet)], ['완료 거래', result.metrics.trades.length],
+    ['최대 낙폭', percent(result.metrics.drawdown)], ['미청산 포지션', result.metrics.openPosition ? '있음' : '없음']];
+  find('#aw-sim-result-metrics').replaceChildren(...metrics.map(([label, value]) => {
+    const box = document.createElement('div'), term = document.createElement('dt'), detail = document.createElement('dd');
+    term.textContent = label; detail.textContent = value; box.append(term, detail); return box;
+  }));
+  const candidates = [['고정 PointA 지정가', comparison.off], ['PointA + A1 매수 필터', comparison.a1],
+    ['PointA + Agentic 매수·매도 조정', comparison.on]];
+  if (comparison.pure) candidates.unshift(['PointA 원본 정책', comparison.pure]);
+  find('#aw-sim-comparison-rows').replaceChildren(...candidates.map(([label, values]) => {
+    const tr = document.createElement('tr');
+    for (const value of [label, percent(values.net), percent(values.drawdown), values.count,
+      percent(values.win), percent(values.averageWin), percent(values.averageLoss), ratio(values.payoffRatio)]) {
+      tr.insertCell().textContent = value;
+    }
+    return tr;
+  }));
+  find('#aw-sim-plan-rows').replaceChildren(...comparison.records.map(row => {
+    const tr = document.createElement('tr');
+    for (const value of [row.target_date, AGENT_ACTIONS[row.opinion.a1Action ?? row.opinion.action],
+      '−' + percent(row.adjustment.entryDip), percent(row.adjustment.spacing),
+      row.adjustment.weights.map(weight => weight + '%').join(' / '),
+      row.adjustment.targets.map(target => '+' + percent(target)).join(' / '), shortNarrative(row.opinion.rationale)]) {
+      tr.insertCell().textContent = value ?? '—';
+    }
+    return tr;
+  }));
+  const events = result.events.filter(event => event.side === 'buy' || event.side === 'sell');
+  find('#aw-sim-trade-rows').replaceChildren(...events.map(event => {
+    const tr = document.createElement('tr');
+    for (const value of [event.date, event.time, event.side === 'buy' ? '매수' : '매도', event.reason,
+      Number(event.price).toLocaleString('ko-KR') + '원', Number(event.shares).toLocaleString('ko-KR'),
+      event.side === 'sell' ? Number(event.realizedPnl).toLocaleString('ko-KR') + '원' : '—', event.decisionId ?? 'PointA 체결 규칙']) {
+      tr.insertCell().textContent = value ?? '—';
+    }
+    return tr;
+  }));
+}
+
 const pct = value => Number(value.toFixed(3)) + '%';
 
 export function renderAgentComparison(result, percentage, ratio) {
   find('#a1-comparison').hidden = !result;
-  const orderPlan = [PLAN_VERSION, LEGACY_PLAN_VERSION].includes(result?.version);
+  const orderPlan = [PLAN_VERSION, ...LEGACY_PLAN_VERSIONS].includes(result?.version);
   find('#l4-result-plans').hidden = !orderPlan;
   if (!result) return;
   find('#a1-comparison-title').textContent = 'Agentic Simulation · ' + (orderPlan ? 'L4 장전 지정가' : 'A1');
@@ -461,9 +616,10 @@ export function renderAgentComparison(result, percentage, ratio) {
     }
     find('#l4-result-plan-rows').replaceChildren(...result.records.map(row => {
       const li = document.createElement('li');
-      const {entryDip, spacing, targets} = row.adjustment;
+      const {entryDip, spacing, weights, targets} = row.adjustment;
       li.textContent = [row.target_date, AGENT_ACTIONS[row.opinion.action], '첫 진입 −' + pct(entryDip),
-        '추가 간격 ' + pct(spacing), '익절 ' + targets.map(pct).join(' / '), row.opinion.rationale].join(' · ');
+        '추가 간격 ' + pct(spacing), '매수 비중 ' + weights.map(value => value + '%').join(' / '),
+        '익절 ' + targets.map(pct).join(' / '), row.opinion.rationale].join(' · ');
       return li;
     }));
   }

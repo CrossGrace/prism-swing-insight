@@ -17,7 +17,7 @@ const a1 = {ticker, target_date: day, mode, model: 'gpt-6-luna', effort: 'max',
   version: 'A1', as_of: asOf, completed_at: day + 'T15:00:00+09:00', evidence,
   opinion: {action: 'ALLOW', rationale: '당시 시황', evidence_ids: [evidence[0].id]}};
 const opinion = {action: 'ALLOW', rationale: '보수적 매수가, 가까운 익절', evidence_ids: [evidence[0].id],
-  entryFactor: 1.25, spacingFactor: 1.2, targetFactors: [0.75, 1, 1.25]};
+  entryFactor: 1.25, spacingFactor: 1.2, weights: [14, 8, 10, 20, 18, 30, 0], targetFactors: [0.75, 1, 1.25]};
 
 function storeFixture(a1Row) {
   let saved;
@@ -64,7 +64,8 @@ test('L4 calls Luna once per policy and date, with no minute bars and no future 
   assert.equal(row.version, orderPlanVersion({...policy, name: '다른 이름', marketEnabled: true}));
   assert.notEqual(row.version, orderPlanVersion({...policy, targets: [4, 9, 12]}));
   assert.deepEqual(await generateOrderPlan({...args, key: ''}), row);
-  for (const change of [{entryFactor: 1.251}, {targetFactors: [1.25, 0.75, 0.75], evidence_ids: ['future']}]) {
+  for (const change of [{entryFactor: 1.251}, {weights: [19, 8, 10, 20, 18, 25, 0]},
+    {targetFactors: [1.25, 0.75, 0.75], evidence_ids: ['future']}]) {
     await assert.rejects(generateOrderPlan({...args, store: storeFixture(a1), fetcher: async () => reply({...opinion, ...change})}), /범위 또는 근거/);
   }
   const narrow = {...policy, targets: [4, 4.1, 4.2]};
@@ -78,6 +79,7 @@ test('L4 pre-submits prices independent of that session bars and applies the adj
   const dayOrders = result.orders.filter(order => order.date === day);
   assert.equal(dayOrders.length, 6);
   assert.equal(dayOrders[0].limit, 95000);
+  assert.equal(dayOrders[0].weight, 14);
   assert.ok(Math.abs(dayOrders[1].limit - 94430) < 1e-8);
   assert.ok(dayOrders.every(order => order.activeMinute === 540 && order.time === null));
   const changed = {...data, sessions: [[warmup, bars(100000, 100000)],
@@ -86,6 +88,7 @@ test('L4 pre-submits prices independent of that session bars and applies the adj
   assert.deepEqual(changedOrders.map(order => order.limit), dayOrders.map(order => order.limit));
   assert.equal(changedOrders[0].status, 'EXPIRED');
   assert.equal(dayOrders[0].status, 'FILLED');
+  assert.equal(result.events.find(event => event.date === day && event.side === 'buy').shares, 14);
   const firstExit = result.events.find(event => event.date === day && event.side === 'sell');
   assert.equal(firstExit.price, 97850);
   assert.equal(firstExit.reason, '분할익절 1차');

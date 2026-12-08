@@ -123,7 +123,7 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
       unrealizedPnl: round(shares * b.close - basis),
     });
   }
-  function buy(date, b, i, price, reduction = 0, sizingPrice = price, decisionId) {
+  function buy(date, b, i, price, reduction = 0, sizingPrice = price, decisionId, allocationPct = weights[pos?.stage ?? 0]) {
     const stage = pos?.stage ?? 0,
       budget = pos?.budget ?? Math.min(cash, initialCapital);
     const equity = cash + shares * sizingPrice;
@@ -133,8 +133,8 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
       resting && stage && p.maxAddShares ? p.maxAddShares : Infinity,
       Math.floor(Math.min(cash, room, budget * allocation / 100) / (sizingPrice * (1 + fee))),
     );
-    const n = quantity(weights[stage] * (1 - reduction / 100));
-    const reduced = decisionId && reduction > 0 && n < quantity(weights[stage]);
+    const n = quantity(allocationPct * (1 - reduction / 100));
+    const reduced = decisionId && reduction > 0 && n < quantity(allocationPct);
     if (n < 1) return false;
     if (!pos)
       pos = {
@@ -216,11 +216,14 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
       if (!(anchor > 0) || pos?.exitStage) return;
       const adjustment = supervisor?.order(date, minute - executionDelayMinutes);
       if (adjustment?.skip) return;
-      for (let stage = first; stage < Math.min(stageLimit, first + restingDepth); stage++) {
+      const dailyWeights = Array.isArray(adjustment?.weights) ? adjustment.weights : weights;
+      const dailyStageLimit = dailyWeights[6] > 0 ? 7 : 6;
+      for (let stage = first; stage < Math.min(dailyStageLimit, first + restingDepth); stage++) {
         if (restingOrders.has(stage)) continue;
+        if (!(dailyWeights[stage] > 0)) continue;
         const limit = anchor * (1 - (adjustment?.entryDip ?? p.entryDip) / 100)
           * (1 - (adjustment?.spacing ?? p.addStepPct) / 100) ** stage;
-        const order = {date, time, stage: stage + 1, limit, activeMinute: minute, status: 'EXPIRED'};
+        const order = {date, time, stage: stage + 1, limit, weight: dailyWeights[stage], activeMinute: minute, status: 'EXPIRED'};
         if (adjustment?.id) order.priceDecisionId = adjustment.id;
         restingOrders.set(stage, order);
         orders.push(order);
@@ -268,7 +271,7 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
         if (macro?.action !== 'PAUSE') {
           const ref = Math.min(b.open, stageOrder.limit);
           const price = Math.min(stageOrder.limit, ref * (1 + slip));
-          bought = buy(date, b, dayIndex, price, macro?.reduction, stageOrder.limit);
+          bought = buy(date, b, dayIndex, price, macro?.reduction, stageOrder.limit, macro?.requestId, stageOrder.weight);
           if (bought) {
             pos.ladderAnchor = anchor;
             stageOrder.status = 'FILLED';
