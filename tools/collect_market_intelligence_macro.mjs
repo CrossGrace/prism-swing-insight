@@ -26,7 +26,17 @@ async function fredSeries(id, apiKey, params, fetcher) {
   const url = new URL('https://api.stlouisfed.org/fred/series/observations');
   url.search = new URLSearchParams({series_id: id, api_key: apiKey, file_type: 'json', ...params});
   const response = await fetcher(url, {redirect: 'error', signal: AbortSignal.timeout(15_000)});
-  if (!response.ok) throw new Error('FRED HTTP ' + response.status);
+  if (!response.ok) {
+    const {error_message: detail} = await response.json().catch(() => ({})) ?? {};
+    const message = String(detail ?? '');
+    const reason = /api_key/i.test(message) ? 'API key rejected'
+      : /realtime_(?:start|end)|vintage_dates/i.test(message) ? 'vintage date rejected'
+      : /observation_(?:start|end)/i.test(message) ? 'observation date rejected'
+      : /series_id|series does not exist/i.test(message) ? 'series rejected'
+      : /output_type|sort_order|limit/i.test(message) ? 'request options rejected'
+      : 'reason unavailable';
+    throw new Error(`FRED HTTP ${response.status} (${id}: ${reason})`);
+  }
   const body = await response.json();
   if (!Array.isArray(body.observations) || (!params.limit && Number(body.count) > body.observations.length)) {
     throw new Error('FRED response incomplete.');
@@ -131,7 +141,7 @@ export async function collectMacro({store, session, fredKey, key, allowLate = fa
       const item = macroIndicator(id, rows, session, clock().toISOString());
       return item.value === null && existing.get(id)?.value != null ? existing.get(id) : item;
     } catch (error) {
-      log(id + ' failed: ' + (/^FRED HTTP \d+$/.test(error.message) ? error.message : error.name));
+      log(id + ' failed: ' + (/^FRED HTTP \d+ \([A-Z0-9]+: [a-zA-Z ]+\)$/.test(error.message) ? error.message : error.name));
       return existing.get(id) ?? macroIndicator(id, [], session, clock().toISOString());
     }
   }));
@@ -175,7 +185,9 @@ export async function backfillMacro({store, sessions, fredKey, fetcher = fetch, 
       .format(new Date(beforeOpen(session)));
     return shift(usDate, -1);
   });
-  const vintageParams = {output_type: '1', realtime_start: vintages[0], realtime_end: [vintages.at(-1), last.usSession].sort().at(-1),
+  const vintageParams = {output_type: '1',
+    realtime_start: [vintages[0], first.usSession].sort()[0],
+    realtime_end: [vintages.at(-1), last.usSession].sort().at(-1),
     observation_start: shift(first.date, -120), observation_end: shift(last.date, -1)};
   const all = new Map();
   for (const id of Object.keys(INDICATORS)) all.set(id, await fredSeries(id, fredKey, vintageParams, fetcher));

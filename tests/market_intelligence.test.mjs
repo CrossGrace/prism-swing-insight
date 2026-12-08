@@ -242,7 +242,7 @@ test('backfill labels reconstructed records and preserves an archived US holiday
   };
   const args = {store, sessions: [previousSession], fredKey: 'fixture', clock: () => new Date(capture), log: () => {},
     fetcher: async url => {
-      assert.equal(url.searchParams.get('realtime_start'), '2026-11-28');
+      assert.equal(url.searchParams.get('realtime_start'), '2026-11-27');
       return Response.json({observations: []});
     }};
   await backfillMacro(args);
@@ -252,4 +252,12 @@ test('backfill labels reconstructed records and preserves an archived US holiday
   assert.equal(writes[0].indicators[0].observationDate, '2026-11-27');
   assert.equal(writes[0].indicators[0].availableAt, null);
   assert.equal(writes[0].executive_summary.items[0].indicatorIds[0], 'NASDAQCOM');
+});
+
+test('FRED backfill errors identify the rejected input without exposing provider text', async () => {
+  await assert.rejects(backfillMacro({
+    store: async () => assert.fail('Failed request must not write to storage'),
+    sessions: [previousSession], fredKey: 'fixture', clock: () => new Date(capture),
+    fetcher: async () => Response.json({error_message: 'The value for variable api_key is not registered. sensitive-fixture'}, {status: 400}),
+  }), {message: 'FRED HTTP 400 (NASDAQCOM: API key rejected)'});
 });
