@@ -80,12 +80,12 @@ export function runOrderPlanReplay(ticker, sessions, policy, capital, mode, vers
   const baseline = runLadder(sessions, resting, capital, 0, undefined, research);
   const pure = runLadder(policy.entryMode === 'capitalLadder' ? prepareLadder(sessions) : sessions, policy, capital, 0, undefined, {restingDepth: policy.restingDepth ?? 1});
   const a1 = runLadder(sessions, resting, capital, 0, undefined, research, {
-    order(date) { const plan = plans.get(date); return plan ? {skip: (plan.row.opinion.a1Action ?? plan.row.opinion.action) !== 'ALLOW'} : undefined; },
+    order(date) { const plan = plans.get(date); return plan ? {skip: (plan.row.opinion.a1Action ?? plan.row.opinion.action) === 'AVOID'} : undefined; },
   });
   const ledger = runLadder(sessions, resting, capital, 0, undefined, research, {
     order(date) {
       const plan = plans.get(date);
-      if (plan) return {...plan.adjustment, id: plan.id, skip: plan.row.opinion.action !== 'ALLOW'};
+      if (plan) return {...plan.adjustment, id: plan.id, skip: plan.row.opinion.action === 'AVOID'};
     },
     exit(date) {
       const plan = plans.get(date);
@@ -99,7 +99,7 @@ export function runOrderPlanReplay(ticker, sessions, policy, capital, mode, vers
     pure: metrics(pure), a1: metrics(a1), off: metrics(baseline), on: metrics(ledger),
     equity: {pure: pure.dailyEquity, resting: baseline.dailyEquity, a1: a1.dailyEquity, agentic: ledger.dailyEquity},
     difference: ledger.liquidatedNet - baseline.liquidatedNet,
-    blockedDays: [...plans].filter(([, plan]) => plan.row.opinion.action !== 'ALLOW').map(([date]) => date),
+    blockedDays: [...plans].filter(([, plan]) => plan.row.opinion.action === 'AVOID').map(([date]) => date),
     records: [...plans.values()].map(({row, adjustment}) => ({...row, adjustment})),
     cost: {status: 'UNPRICED', inputTokens: [...plans.values()].reduce((sum, {row}) => sum + (row.usage?.input_tokens ?? 0), 0), outputTokens: [...plans.values()].reduce((sum, {row}) => sum + (row.usage?.output_tokens ?? 0), 0)},
   }};

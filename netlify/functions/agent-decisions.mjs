@@ -1,5 +1,5 @@
 import {COMPANIES} from '../../dashboard/swing/policy-lab/market-intelligence-config.mjs';
-import {AGENT_MODES, isAgentDay} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
+import {AGENT_MODES, AGENT_VERSION, AGENT_VERSIONS, isAgentDay} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
 import {marketIntelligenceStore} from '../../tools/market_intelligence_store.mjs';
 import {AgentDecisionError, generateAgentDecision, readAgentDecisions} from '../../tools/agent_daily_decisions.mjs';
 import {dashboardSigningKey, validDashboardSession} from '../shared/dashboard-session.mjs';
@@ -14,6 +14,8 @@ export default async function handler(request) {
   const start = url.searchParams.get('start') ?? date;
   const end = url.searchParams.get('end') ?? (date ?? start);
   const mode = url.searchParams.get('mode');
+  const version = url.searchParams.get('version');
+  const versions = url.searchParams.get('versions');
   try {
     const settings = JSON.parse(Netlify.env.get('PRISM_DASHBOARD_ACCESS') ?? '{}');
     if (!settings.sessionKey) return reply({message: '대시보드 접속 설정을 확인해 주세요.'}, 503);
@@ -23,7 +25,11 @@ export default async function handler(request) {
     if (!Object.hasOwn(COMPANIES, ticker) || (date !== null && !isAgentDay(date))
         || (start !== null && !isAgentDay(start)) || (end !== null && !isAgentDay(end))
         || (start && end && start > end) || (date && (url.searchParams.has('start') || url.searchParams.has('end')))
-        || (mode !== null && !AGENT_MODES.includes(mode))) return reply({message: '종목과 날짜를 확인하세요.'}, 400);
+        || (mode !== null && !AGENT_MODES.includes(mode))
+        || (version !== null && !AGENT_VERSIONS.includes(version))
+        || (versions !== null && versions !== 'all') || (version !== null && versions !== null)) {
+      return reply({message: '종목과 날짜, 판단 버전을 확인하세요.'}, 400);
+    }
     const supabaseUrl = Netlify.env.get('SUPABASE_URL');
     const secret = Netlify.env.get('SUPABASE_SECRET_KEY');
     if (!supabaseUrl || !secret) return reply({message: 'Supabase 연결이 설정되지 않았습니다.'}, 503);
@@ -33,7 +39,8 @@ export default async function handler(request) {
       const row = await generateAgentDecision({store, key: Netlify.env.get('OPENAI_API_KEY'), ticker, date, mode});
       return reply(row);
     }
-    const rows = await readAgentDecisions(store, ticker, {start, end, mode});
+    const rows = await readAgentDecisions(store, ticker, {start, end, mode,
+      version: version ?? AGENT_VERSION, versions: versions ?? 'current'});
     return reply(date ? rows : rows.map(({evidence, usage, ...row}) => row));
   } catch (error) {
     if (error instanceof AgentDecisionError) {

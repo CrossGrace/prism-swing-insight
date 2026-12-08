@@ -5,7 +5,7 @@ import {AGENT_VERSION} from '../dashboard/swing/policy-lab/runtime/agentic-decis
 import {LUNA_EFFORT, LUNA_MODEL} from '../dashboard/swing/policy-lab/runtime/v3-decisions.mjs';
 import {DECISIONS, AgentDecisionError} from '../tools/agent_daily_decisions.mjs';
 import {ARCHIVE, MACRO, REPORTS} from '../tools/market_intelligence_store.mjs';
-import {adjustedPointAPolicy, generatePointAPolicyReview, POLICY_REVIEW_VERSION, POLICY_REVIEWS,
+import {adjustedPointAPolicy, compactPointAReviewJournal, generatePointAPolicyReview, POLICY_REVIEW_VERSION, POLICY_REVIEWS,
   pointAPolicyReviewVersion, readPointAPolicyReviews} from '../tools/agent_policy_reviews.mjs';
 
 const now = Date.parse('2026-12-08T08:00:00Z');
@@ -75,10 +75,12 @@ test('today review stores current market evidence and a no-change PointA recomme
       assert.equal(url, 'https://api.openai.com/v1/responses');
       const body = JSON.parse(options.body);
       assert.equal(body.store, false);
+      assert.equal(body.max_output_tokens, 8192);
       const input = JSON.parse(body.input);
       assert.equal(input.journal.length, 2);
       assert.ok(input.currentEvidence.some(item => item.id === 'today:company:markets'));
       assert.ok(input.currentEvidence.some(item => item.id === 'today:summary:2026-12-08:0'));
+      assert.ok(input.currentEvidence.some(item => item.id === 'company:USCBP:section232:70580692'));
       return Response.json({status: 'completed', output: [{content: [{type: 'output_text', text: JSON.stringify(opinion)}]}], usage: {input_tokens: 123}});
     }});
   assert.equal(row.review_date, '2026-12-08');
@@ -88,6 +90,41 @@ test('today review stores current market evidence and a no-change PointA recomme
   assert.deepEqual(row.recommendation.targets, POINT_A.policy.targets);
   assert.equal(row.evidence.some(item => item.id.startsWith('today:')), true);
   assert.deepEqual(fake.saved, row);
+});
+
+test('today review keeps every journal date while bounding the prompt text', async () => {
+  const journal = dates.map(date => {
+    const row = decision(date);
+    row.opinion.market = '시장 흐름 '.repeat(100);
+    row.opinion.sector = '업종 흐름 '.repeat(100);
+    row.opinion.company = '기업 근거 '.repeat(100);
+    row.opinion.rationale = '판단 근거 '.repeat(150);
+    return row;
+  });
+  const fake = makeStore({journal});
+  await generatePointAPolicyReview({store: fake.store, key: 'test', ticker: '010060', clock: () => now,
+    fetcher: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      const prompt = JSON.parse(body.input);
+      assert.deepEqual(prompt.journal.map(item => item.date), dates);
+      assert.deepEqual(prompt.journal.map(item => item.action), ['ALLOW', 'ALLOW']);
+      for (const entry of prompt.journal) {
+        assert.ok(entry.market.length <= 160);
+        assert.ok(entry.sector.length <= 160);
+        assert.ok(entry.company.length <= 160);
+        assert.ok(entry.rationale.length <= 220);
+      }
+      const opinion = policyOpinion();
+      return Response.json({status: 'completed', output: [{content: [{type: 'output_text', text: JSON.stringify(opinion)}]}]});
+    }});
+  assert.equal(compactPointAReviewJournal(journal[0]).date, dates[0]);
+});
+
+test('incomplete Luna output exposes a safe retry reason', async () => {
+  const fake = makeStore();
+  await assert.rejects(generatePointAPolicyReview({store: fake.store, key: 'test', ticker: '010060', clock: () => now,
+    fetcher: async () => Response.json({status: 'incomplete', incomplete_details: {reason: 'max_output_tokens'}})}),
+  error => error instanceof AgentDecisionError && error.status === 502 && /출력 한도/.test(error.message));
 });
 
 test('PointA review accepts bounded buy and sell adjustments without touching the stop rule', async () => {

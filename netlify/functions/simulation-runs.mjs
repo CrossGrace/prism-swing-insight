@@ -122,7 +122,7 @@ export function createRun(source, input, macroEvidence, agentRecords = [], order
     agentComparison = {version: agent.version, mode: agent.mode, off: outcomes(baseline), on: outcomes(ledger),
       difference: ledger.liquidatedNet - baseline.liquidatedNet, expected: sessions.length,
       covered: agent.records.length, missing: agent.missing,
-      blockedDays: [...new Set(blocked.filter(row => row.decisionId?.startsWith('A1:')).map(row => row.date))],
+      blockedDays: [...new Set(blocked.filter(row => row.decisionId?.startsWith(agent.version + ':')).map(row => row.date))],
       records: agent.records};
   }
   const {trades, events, orders, ...metrics} = ledger;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {POINT_A} from '../dashboard/swing/policy-lab/runtime/point-a.mjs';
+import {AGENT_VERSION} from '../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
 import {generateOrderPlan, orderPlanVersion} from '../tools/agent_order_plans.mjs';
 import {createRun} from '../netlify/functions/simulation-runs.mjs';
 
@@ -14,7 +15,7 @@ const now = Date.parse(day + 'T16:00:00+09:00');
 const policy = {...POINT_A.policy, name: 'PointA 테스트'};
 const evidence = [{id: 'macro:known', availableAt: day + 'T08:40:00+09:00'}];
 const a1 = {ticker, target_date: day, mode, model: 'gpt-6-luna', effort: 'max',
-  version: 'A1', as_of: asOf, completed_at: day + 'T15:00:00+09:00', evidence,
+  version: AGENT_VERSION, as_of: asOf, completed_at: day + 'T15:00:00+09:00', evidence,
   opinion: {action: 'ALLOW', rationale: '당시 시황', evidence_ids: [evidence[0].id]}};
 const opinion = {action: 'ALLOW', rationale: '보수적 매수가, 가까운 익절', evidence_ids: [evidence[0].id],
   entryFactor: 1.25, spacingFactor: 1.2, weights: [14, 8, 10, 20, 18, 30, 0], targetFactors: [0.75, 1, 1.25]};
@@ -26,7 +27,7 @@ function storeFixture(a1Row) {
       saved = JSON.parse(options.body);
       return [saved];
     }
-    return query.version === 'eq.A1' ? [a1Row] : saved ? [saved] : [];
+    return query.version === 'eq.' + AGENT_VERSION ? [a1Row] : saved ? [saved] : [];
   };
 }
 const reply = result => Response.json({status: 'completed',
@@ -114,6 +115,13 @@ test('L4 inherits A1 avoidance before the open and rejects late observed or wron
   const times = [Date.parse(asOf), Date.parse(asOf), Date.parse(day + 'T09:00:00+09:00')];
   await assert.rejects(generateOrderPlan({store: storeFixture(observed), key: 'fixture', ticker, date: day,
     policy, mode: 'observed', fetcher: async () => reply(opinion), clock: () => times.shift()}), /장 시작 전까지/);
+});
+
+test('L4 keeps the PointA limit ladder active when A1-v2 says WAIT', () => {
+  const row = {...a1, version: orderPlanVersion(policy), opinion: {...opinion, a1Action: 'WAIT'}};
+  const result = run(row);
+  assert.ok(result.orders.some(order => order.date === day));
+  assert.deepEqual(result.orderPlanComparison.blockedDays, []);
 });
 
 test('strict workbench replay blocks partial coverage while legacy research remains reproducible', () => {
