@@ -20,12 +20,13 @@ export default async function handler(request, context) {
   const store = marketIntelligenceStore(url, key);
   if (request.method === 'GET') {
     const params = requestUrl.searchParams;
-    const ticker = params.get('ticker'), start = params.get('start'), end = params.get('end'), mode = params.get('mode');
+    const ticker = params.get('ticker'), start = params.get('start'), end = params.get('end'), mode = params.get('mode') ?? 'retrospective';
     if (ticker !== POINT_A.dataset.ticker || !TICKERS.has(ticker) || !isAgentDay(start) || !isAgentDay(end)
         || start > end || end > kstDate(Date.now()) || Date.parse(end) - Date.parse(start) > 370 * 86400000
-        || mode !== 'retrospective') return reply({message: 'PointA 주문 계획 조회 구간을 확인하세요.'}, 400);
+        || !['observed', 'retrospective'].includes(mode)) return reply({message: 'PointA 주문 계획 조회 구간을 확인하세요.'}, 400);
     try {
       const rows = await readOrderPlans(store, ticker, orderPlanVersion(POINT_A.policy), {start, end, mode});
+      if (params.get('detail') === '1') return reply(rows);
       return reply(rows.map(({target_date, opinion, completed_at}) => ({target_date,
         action: opinion?.action, completed_at})));
     } catch {
