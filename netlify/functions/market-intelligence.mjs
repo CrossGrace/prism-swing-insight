@@ -1,6 +1,9 @@
 import {COMPANIES} from '../../dashboard/swing/policy-lab/market-intelligence-config.mjs';
 import {dashboardSigningKey, validDashboardSession} from '../shared/dashboard-session.mjs';
-import {ARCHIVE, marketIntelligenceStore, REPORTS, WATCHLIST} from '../../tools/market_intelligence_store.mjs';
+import {marketIntelligenceContext, missingMacroSchema} from '../../tools/market_intelligence_context.mjs';
+import {kstDate} from '../../dashboard/swing/policy-lab/runtime/macro-context.mjs';
+import {timestamp} from '../../dashboard/swing/policy-lab/runtime/v3-market.mjs';
+import {ARCHIVE, MACRO, marketIntelligenceStore, REPORTS, WATCHLIST} from '../../tools/market_intelligence_store.mjs';
 
 const headers = {'Cache-Control': 'private, no-store'};
 const respond = (body, status = 200) => Response.json(body, {status, headers});
@@ -30,8 +33,13 @@ export default async function handler(request) {
   const url = new URL(request.url);
   const ticker = url.searchParams.get('ticker');
   const date = url.searchParams.get('date');
+  const asOf = url.searchParams.get('asOf');
+  const mode = url.searchParams.get('mode');
   if (!Object.hasOwn(COMPANIES, ticker)) return fail('종목코드를 확인해 주세요.', 400);
   if (date !== null && !validDate(date)) return fail('조회 날짜를 확인해 주세요.', 400);
+  if (asOf !== null && (request.method !== 'GET' || date || !Number.isFinite(timestamp(asOf))
+      || timestamp(asOf) > Date.now())) return fail('시황 기준 시각을 확인해 주세요.', 400);
+  if (mode !== null && (mode !== 'research' || !asOf)) return fail('시황 조회 모드를 확인해 주세요.', 400);
   const supabaseUrl = Netlify.env.get('SUPABASE_URL');
   const key = Netlify.env.get('SUPABASE_SECRET_KEY');
   if (!supabaseUrl || !key) return fail('Supabase 연결이 설정되지 않았습니다.', 503);
@@ -52,19 +60,51 @@ export default async function handler(request) {
       });
       return subscription ? respond(subscription) : fail('지원 종목 설정을 찾지 못했습니다.', 404);
     }
+    if (asOf) {
+      const at = timestamp(asOf);
+      const context = await marketIntelligenceContext(store, ticker, at);
+      if (mode !== 'research') return respond(context);
+      const [reconstructed] = await store(MACRO, {report_date: 'eq.' + kstDate(at),
+        phase: 'eq.reconstructed', limit: 1});
+      return respond({...context, reconstructed: reconstructed ?? null});
+    }
     const selected = {...filter, ...(date ? {report_date: 'eq.' + date} : {})};
     const newest = {order: 'report_date.desc', limit: 1};
     const calendar = {...filter, order: 'report_date.desc', select: 'report_date', limit: 366};
-    const [reports, archives, [subscription], reportDays, archiveDays] = await Promise.all([
+    let macroAvailable = true;
+    const readMacro = async query => {
+      try { return await store(MACRO, query); }
+      catch (error) {
+        if (!missingMacroSchema(error)) throw error;
+        macroAvailable = false;
+        return [];
+      }
+    };
+    const [reports, archives, [subscription], reportDays, archiveDays, liveMacro, reconstructed, macroDays] = await Promise.all([
       store(REPORTS, {...selected, ...newest, select: 'report_date,collected_at,phase,provider,sections'}),
       store(ARCHIVE, {...selected, ...newest, select: 'report_date,cutoff_at,reconstructed_at,observations'}),
       store(WATCHLIST, {...filter, select: 'enabled'}),
       store(REPORTS, calendar),
       store(ARCHIVE, calendar),
+      readMacro({...(date ? {report_date: 'eq.' + date} : {}), phase: 'in.(preopen,late)',
+        order: 'report_date.desc,captured_at.desc,stage.desc', limit: 1}),
+      readMacro({...(date ? {report_date: 'eq.' + date} : {}), phase: 'eq.reconstructed',
+        order: 'report_date.desc', limit: 1}),
+      readMacro({select: 'report_date', order: 'report_date.desc', limit: 732}),
     ]);
-    const selectedDay = date ?? [reports[0]?.report_date, archives[0]?.report_date].filter(Boolean).sort().at(-1);
-    const recentDates = [...new Set([...reportDays, ...archiveDays].map(row => row.report_date))].sort().reverse();
+    const selectedDay = date ?? [reports[0]?.report_date, archives[0]?.report_date, liveMacro[0]?.report_date, reconstructed[0]?.report_date].filter(Boolean).sort().at(-1);
+    const recentDates = [...new Set([...reportDays, ...archiveDays, ...macroDays].map(row => row.report_date))].sort().reverse();
+    const macro = [...liveMacro, ...reconstructed].find(row => row.report_date === selectedDay) ?? null;
+    if (macro && macro.phase !== 'reconstructed' && !macro.executive_summary) {
+      const [lastSummary] = await readMacro({report_date: 'eq.' + selectedDay, executive_summary: 'not.is.null',
+        phase: 'in.(preopen,late)', select: 'phase,executive_summary', order: 'captured_at.desc', limit: 1});
+      if (lastSummary) {
+        macro.executive_summary = lastSummary.executive_summary;
+        macro.summaryPhase = lastSummary.phase;
+      }
+    }
     return respond({
+      macro, macroAvailable,
       report: reports.find(row => row.report_date === selectedDay) ?? null,
       archive: archives.find(row => row.report_date === selectedDay) ?? null,
       enabled: subscription?.enabled ?? null,

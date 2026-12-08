@@ -4,6 +4,8 @@ import {LADDER_FIELDS} from '../../dashboard/swing/policy-lab/capital-ladder.mjs
 import {FIELDS, MAX_DATASET_BYTES, TICKERS, prepareReplay, replay, validatePolicy} from '../../dashboard/swing/policy-lab/replay.mjs';
 import {MAX_MACRO_BYTES} from '../../dashboard/swing/policy-lab/runtime/macro-overlay.mjs';
 import {importSimulationRuns} from '../../tools/import_simulation_runs.mjs';
+import {marketIntelligenceEvidence, missingMacroSchema} from '../../tools/market_intelligence_context.mjs';
+import {marketIntelligenceStore} from '../../tools/market_intelligence_store.mjs';
 import {requestDatasets, requestTable} from '../../tools/supabase_minute_store.mjs';
 
 const table = 'prism_simulation_runs';
@@ -41,10 +43,20 @@ async function marketHistory(url, key, {ticker, start, end}) {
     series: 'in.(KOSPI_DAILY,KOSDAQ_DAILY,SECTOR_DAILY,CHIPS_DAILY,RATE_DECISION,NASDAQ,SOLAR_DAILY)',
     order: 'available_at.desc,id.desc', limit: 1000,
   });
-  return {market: (await response.json()).map(row => row.payload)};
+  return {market: (await response.json()).map(row => row.payload)
+    .filter(row => row.availabilityBasis !== 'estimated_public_close')};
 }
 
-export function createRun(source, input) {
+async function macroHistory(url, key, input) {
+  try {
+    return await marketIntelligenceEvidence(marketIntelligenceStore(url, key), input);
+  } catch (error) {
+    if (!missingMacroSchema(error)) throw error;
+    return undefined;
+  }
+}
+
+export function createRun(source, input, macroEvidence) {
   const fields = ['id', 'name', 'entryMode', 'strategies', ...REPLAY_OPTIONS, ...LADDER_FIELDS, ...FIELDS.map(([field]) => field)];
   const policy = validatePolicy(Object.fromEntries(fields
     .filter(field => Object.hasOwn(input.policy ?? {}, field))
@@ -77,7 +89,7 @@ export function createRun(source, input) {
   }
   const supervised = macroDecisions === undefined && (lunaEnabled || marketEnabled || adaptivePricing);
   const {ledger, provider} = supervised
-    ? replayWithSupervision(source.ticker, [...data.search, ...data.validation], sessions, policy, input.initialCapital, evidence)
+    ? replayWithSupervision(source.ticker, [...data.search, ...data.validation], sessions, policy, input.initialCapital, evidence, macroEvidence)
     : {ledger: replay(sessions, policy, input.initialCapital, undefined, {macroDecisions,
       ...(restingDepth !== undefined && entryMode === 'restingLadder' ? {ladderResearch: {restingDepth}} : {})})};
   const {trades, events, orders, ...metrics} = ledger;
@@ -85,7 +97,7 @@ export function createRun(source, input) {
     summary: {ticker: source.ticker, name: policy.name, start: input.start, end: input.end,
       scope: input.scope, count: trades.length, net: metrics.liquidatedNet},
     result: {version: 2, policy, datasetId: input.datasetId ?? null, metrics, trades, events,
-      series: chartSeries(sessions), ...(provider ? {provider} : {}), ...(evidence ? {evidence} : {}), ...(orders ? {orders, macroDecisions: macroDecisions ?? []} : {})},
+      series: chartSeries(sessions), ...(provider ? {provider} : {}), ...(evidence ? {evidence} : {}), ...(macroEvidence ? {macroEvidence} : {}), ...(orders ? {orders, macroDecisions: macroDecisions ?? []} : {})},
   };
 }
 
@@ -212,6 +224,7 @@ export default async function handler(request, context) {
     }
     if (source?.ticker !== input.ticker) return problem('선택한 종목의 분봉 데이터를 찾을 수 없습니다.', 400);
     let run;
+    let macroEvidence;
     if (input.evidence === undefined && input.macroDecisions === undefined
         && (input.policy?.lunaEnabled === true || input.policy?.marketEnabled === true)
         && uuid.test(input.policy?.sourceRunId ?? '')) {
@@ -220,6 +233,7 @@ export default async function handler(request, context) {
       const [parent] = await response.json();
       if (parent?.summary?.ticker === input.ticker) {
         input.evidence = parent.result?.evidence;
+        macroEvidence = parent.result?.macroEvidence;
         if (input.evidence === undefined && input.policy.lunaEnabled && input.policy.marketEnabled
             && parent.result?.macroDecisions?.length) {
           input.macroDecisions = parent.result.macroDecisions;
@@ -235,7 +249,10 @@ export default async function handler(request, context) {
       }
     }
     try {
-      run = createRun(source, input);
+      if (input.policy?.marketEnabled === true && input.macroDecisions === undefined && macroEvidence === undefined) {
+        macroEvidence = await macroHistory(url, key, input);
+      }
+      run = createRun(source, input, macroEvidence);
     } catch (error) {
       return problem(error.message, 400);
     }

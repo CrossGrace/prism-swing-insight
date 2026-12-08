@@ -5,7 +5,9 @@ import {dashboardSigningKey} from '../netlify/shared/dashboard-session.mjs';
 import {collectMarketIntelligence, reportSections} from '../tools/collect_market_intelligence.mjs';
 import {closeObservations, nasdaqCloses, solarCloses} from '../tools/collect_market_intelligence_closes.mjs';
 import {marketTimeline} from '../dashboard/swing/policy-lab/runtime/v3-market.mjs';
-import {REPORTS, WATCHLIST} from '../tools/market_intelligence_store.mjs';
+import {collectMacro, macroIndicator, backfillMacro} from '../tools/collect_market_intelligence_macro.mjs';
+import {macroTimeline, monthStart} from '../dashboard/swing/policy-lab/runtime/macro-context.mjs';
+import {ARCHIVE, MACRO, REPORTS, WATCHLIST} from '../tools/market_intelligence_store.mjs';
 
 const section = {summary: '확인된 사항입니다.', source_ids: [1, 2, 3, 4]};
 const providerResponse = {
@@ -81,6 +83,7 @@ test('dashboard API requires its signed session and checks watchlist write origi
       return Response.json([{enabled: false}]);
     }
     const date = url.searchParams.get('report_date');
+    if (url.pathname.endsWith('macro')) return Response.json([]);
     if (url.pathname.endsWith('watchlist')) return Response.json([{enabled: true}]);
     if (url.pathname.endsWith('archive')) return Response.json(!date || date === 'eq.2026-09-11'
       ? [{report_date: '2026-09-11', observations: []}] : []);
@@ -100,12 +103,15 @@ test('dashboard API requires its signed session and checks watchlist write origi
     new TextEncoder().encode('session:' + expiry));
   const headers = {cookie: '__Host-prism-session=' + expiry + '.' + Buffer.from(signature).toString('base64')};
   const response = await handler(new Request(endpoint, {headers}));
-  assert.deepEqual(await response.json(), {report: {report_date: '2026-12-07', sections: []},
+  assert.deepEqual(await response.json(), {macro: null, macroAvailable: true, report: {report_date: '2026-12-07', sections: []},
     archive: null, enabled: true, recentDates: ['2026-12-07', '2026-09-11']});
   const archived = await handler(new Request(endpoint + '&date=2026-09-11', {headers}));
-  assert.deepEqual(await archived.json(), {report: null, enabled: true,
+  assert.deepEqual(await archived.json(), {macro: null, macroAvailable: true, report: null, enabled: true,
     archive: {report_date: '2026-09-11', observations: []}, recentDates: ['2026-12-07', '2026-09-11']});
   assert.equal((await handler(new Request(endpoint + '&date=2026-02-30', {headers}))).status, 400);
+  const context = await handler(new Request(endpoint + '&asOf=2026-09-11T00:00:00Z', {headers}));
+  assert.deepEqual(await context.json(), {date: '2026-09-11', ticker: '010060', asOf: '2026-09-11T00:00:00.000Z',
+    today: null, executiveSummaries: [], summaryDays: 0, company: null});
   const patch = {method: 'PATCH', body: '{"enabled":false}'};
   headers['content-type'] = 'application/json';
   assert.equal((await handler(new Request(endpoint, {...patch, headers}))).status, 403);
@@ -131,4 +137,119 @@ test('US closes keep their session dates and never backdate a live receipt', () 
   assert.equal(timeline(Date.parse('2026-09-10T23:00:00Z'), '010060').evidence.SOLAR_DAILY, undefined);
   assert.equal(timeline(Date.parse('2026-09-11T00:00:00Z'), '010060').evidence.SOLAR_DAILY.id, solar.id);
   assert.equal(timeline(Date.parse('2026-09-11T00:00:00Z'), '010120').evidence.SOLAR_DAILY, undefined);
+});
+
+const session = {
+  date: '2026-12-08', marketOpen: '2026-12-08T00:00:00Z',
+  usSession: '2026-12-07', usClose: '2026-12-07T21:00:00Z',
+};
+const previousSession = {date: '2026-11-30', marketOpen: '2026-11-30T00:00:00Z',
+  usSession: '2026-11-27', usClose: '2026-11-27T18:00:00Z'};
+const capture = '2026-12-07T22:35:00Z';
+
+test('macro FRED parsing preserves the US close and distinguishes stale, missing, and revised inputs', () => {
+  const rows = [{date: '2026-12-08', value: '200'}, {date: '2026-12-07', value: '105'},
+    {date: '2026-12-04', value: '.'}, {date: '2026-12-03', value: '100'}];
+  const current = macroIndicator('NASDAQCOM', rows, session, capture);
+  assert.equal(current.value, 105);
+  assert.ok(Math.abs(current.changePercent - 5) < 0.000001);
+  assert.equal(current.observedAt, session.usClose);
+  assert.equal(current.status, 'current');
+  assert.equal(macroIndicator('SP500', rows.slice(2), session, capture).status, 'stale');
+  assert.equal(macroIndicator('DEXKOUS', [], session, capture).status, 'missing');
+  const cpi = macroIndicator('CPIAUCSL', [
+    {date: '2026-11-01', value: '305', realtime_start: '2026-12-04', realtime_end: '2026-12-09'},
+    {date: '2026-11-01', value: '306', realtime_start: '2026-12-10', realtime_end: '9999-12-31'},
+  ], session, capture, '2026-12-06');
+  assert.equal(cpi.value, 305);
+  assert.equal(cpi.availableAt, null);
+});
+
+test('daily macro persists numbers during a Perplexity outage and retries without refetching completed indicators', async () => {
+  const saved = [];
+  let fredRequests = 0;
+  let summaryRequests = 0;
+  let outage = true;
+  const store = async (table, query, options) => {
+    assert.equal(table, MACRO);
+    if (!options) return saved.slice(-1);
+    assert.equal(query.on_conflict, 'report_date,phase,captured_at,stage');
+    const row = JSON.parse(options.body);
+    assert.equal(row.available_at, undefined);
+    saved.push({...row, available_at: row.captured_at});
+  };
+  const fetcher = async url => {
+    if (url.hostname === 'api.stlouisfed.org') {
+      fredRequests++;
+      return Response.json({count: 60, observations: [
+        {date: '2026-12-07', value: '100'}, {date: '2026-12-04', value: '98'},
+      ]});
+    }
+    summaryRequests++;
+    if (outage) return new Response('', {status: 503});
+    return Response.json({...providerResponse, output: [providerResponse.output[0], {type: 'message', content: [{
+      type: 'output_text', text: JSON.stringify({overnight: {text: '직전 정규장', source_ids: [],
+        indicator_ids: ['NASDAQCOM']}, events: {text: '확인이 필요한 일정', source_ids: [1, 3], indicator_ids: []},
+      domestic: {text: '출처 없음', source_ids: [], indicator_ids: []}}),
+    }]}]});
+  };
+  const args = {store, session, fredKey: 'fixture', key: 'fixture', fetcher, clock: () => new Date(capture), log: () => {}};
+  await assert.rejects(collectMacro(args), /503/);
+  assert.equal(saved[0].executive_summary, null);
+  outage = false;
+  await collectMacro(args);
+  assert.equal(saved[1].executive_summary.items.length, 2);
+  assert.deepEqual(saved[1].executive_summary.items[1].sources.map(source => source.url), ['https://www.example.com/news']);
+  await collectMacro(args);
+  assert.equal(saved.length, 2);
+  assert.equal(fredRequests, 9);
+  assert.equal(summaryRequests, 2);
+  await assert.rejects(collectMacro({...args, clock: () => new Date('2026-12-08T00:20:00Z')}), /outside/);
+});
+
+test('macro replay picks one available summary per day and rejects late and reconstructed inputs', () => {
+  const make = (day, time, phase, text) => ({report_date: day, phase, captured_at: time, available_at: time,
+    executive_summary: {generatedAt: time, items: [{text}]}, indicators: []});
+  const rows = [
+    make('2026-11-05', '2026-11-04T23:05:00Z', 'preopen', 'older than one month'),
+    make('2026-11-30', '2026-11-29T23:05:00Z', 'preopen', 'prior day'),
+    make('2026-12-07', '2026-12-06T23:04:00Z', 'reconstructed', 'backfill'),
+    make('2026-12-08', capture, 'preopen', 'first'),
+    make('2026-12-08', '2026-12-07T23:21:00Z', 'preopen', 'retry'),
+    make('2026-12-08', '2026-12-08T00:20:00Z', 'late', 'after open'),
+    make('2026-12-08', '2026-12-08T00:21:00Z', 'preopen', 'invalid preopen mark'),
+  ];
+  const company = {ticker: '010060', report_date: session.date, collected_at: '2026-12-07T23:00:00Z', phase: 'preopen'};
+  const lookup = macroTimeline(rows, [company]);
+  const before = lookup(Date.parse('2026-12-07T22:45:00Z'), '010060');
+  assert.equal(before.today.captured_at, capture);
+  assert.equal(before.company, null);
+  const later = lookup(Date.parse('2026-12-08T01:00:00Z'), '010060');
+  assert.equal(later.company, company);
+  assert.deepEqual(later.executiveSummaries.map(item => item.summary.items[0].text), ['prior day', 'retry']);
+  assert.equal(later.summaryDays, 2);
+  assert.equal(monthStart('2026-03-31'), '2026-02-28');
+});
+
+test('backfill labels reconstructed records and preserves an archived US holiday close', async () => {
+  const writes = [];
+  const store = async (table, query, options) => {
+    if (table === ARCHIVE) return [{report_date: previousSession.date,
+      observations: [{marketDate: '2026-11-27', series: 'NASDAQ', close: 105, value: 2, source: 'FRED', url: 'https://fred.stlouisfed.org/'}]}];
+    assert.equal(table, MACRO);
+    if (!options) return writes;
+    writes.push(JSON.parse(options.body));
+  };
+  const args = {store, sessions: [previousSession], fredKey: 'fixture', clock: () => new Date(capture), log: () => {},
+    fetcher: async url => {
+      assert.equal(url.searchParams.get('realtime_start'), '2026-11-28');
+      return Response.json({observations: []});
+    }};
+  await backfillMacro(args);
+  await backfillMacro(args);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].phase, 'reconstructed');
+  assert.equal(writes[0].indicators[0].observationDate, '2026-11-27');
+  assert.equal(writes[0].indicators[0].availableAt, null);
+  assert.equal(writes[0].executive_summary.items[0].indicatorIds[0], 'NASDAQCOM');
 });
