@@ -100,6 +100,7 @@ export function mountAgenticDecision(getResponse, policies) {
       renderHistory(rows);
       status.textContent = rows.length ? rows.length + '개 판단 기록' : '저장된 A1 판단이 없습니다.';
       history.value = selection || history.options[1]?.value || '';
+      if (selection && !history.value) {showDecision(null); status.textContent += ' · 선택 날짜의 판단 없음';}
       if (history.value) await openRecord();
     } catch (error) {
       if (version === sequence) status.textContent = error.message;
@@ -123,7 +124,7 @@ export function mountAgenticDecision(getResponse, policies) {
   for (const control of [sharedDate, sharedMode]) control.addEventListener('change', () => {
     syncContext(sharedDate.value, sharedMode.value);
     history.value = sharedDate.value + ':' + sharedMode.value;
-    if (history.value) void openRecord(); else {++sequence; showDecision(null);}
+    if (history.value) void openRecord(); else {++sequence; showDecision(null); status.textContent = '선택 날짜의 판단 없음';}
   });
   ticker.addEventListener('change', () => { resetPlan(); void load(); });
   find('#a1-refresh').addEventListener('click', () => load(history.value));

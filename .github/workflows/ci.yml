@@ -231,6 +231,16 @@ jobs:
       - name: Verify browser minute policy replay
         run: node --test tests/fast_trade_policy_lab.test.mjs tests/swing_v2_execution_stress.test.mjs tests/swing_forward_paper.test.mjs tests/swing_v3.test.mjs tests/swing_v3_providers.test.mjs tests/swing_v4.test.mjs tests/market_intelligence.test.mjs tests/agentic_decisions.test.mjs tests/agent_order_plans.test.mjs
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install isolated Chromium test runtime
+        run: |
+          python -m pip install playwright==1.58.0
+          python -m playwright install --with-deps chromium
+      - name: Agentic workbench browser E2E (mock providers)
+        run: python tools/verify_agentic_workbench.py
+
       - name: Install dashboard dependencies
         working-directory: examples/dashboard
         run: npm ci --legacy-peer-deps

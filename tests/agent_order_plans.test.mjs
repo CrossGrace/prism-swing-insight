@@ -3,6 +3,7 @@ import {test} from 'node:test';
 import {POINT_A} from '../dashboard/swing/policy-lab/runtime/point-a.mjs';
 import {generateOrderPlan, orderPlanVersion, statefulPlanVersion} from '../tools/agent_order_plans.mjs';
 import {createRun} from '../netlify/functions/simulation-runs.mjs';
+import {encodeJob, decodeJob, jobTitle} from '../tools/agentic_job_envelope.mjs';
 import {statefulSimulation, researchCost} from '../tools/agentic_stateful.mjs';
 
 const ticker = '010060';
@@ -159,4 +160,16 @@ test('research cost is explicitly unknown without complete usage and configured 
   const priced=researchCost([{usage}],rates,1000000,10);
   assert.equal(priced.costKrw,5500);
   assert.equal(priced.netAfterApi,9.45);
+});
+
+test('public workflow envelope encrypts request and rejects tampering or the wrong key',()=>{
+  const secret='fixture-key-not-a-real-secret-123456';
+  const payload={owner:'fixture-user',runId:'fixture-run',initialCapital:10000000};
+  const encoded=encodeJob(payload,secret);
+  assert.deepEqual(decodeJob(encoded,secret),payload);
+  assert.notEqual(encoded,encodeJob(payload,secret));
+  assert.throws(()=>decodeJob(encoded,'other-fixture-key-not-a-real-secret'));
+  const bytes=Buffer.from(encoded,'base64url'); bytes[bytes.length-1]^=1;
+  assert.throws(()=>decodeJob(bytes.toString('base64url'),secret));
+  assert.notEqual(jobTitle(payload.owner,payload.runId,secret),jobTitle('other',payload.runId,secret));
 });

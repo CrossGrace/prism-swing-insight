@@ -1,8 +1,9 @@
 import {statefulSimulation} from './agentic_stateful.mjs';
 import {marketIntelligenceStore} from './market_intelligence_store.mjs';
 import {requestDatasets, requestTable} from './supabase_minute_store.mjs';
-const input=JSON.parse(process.env.AGENTIC_JOB_REQUEST ?? '{}');
+import {decodeJob} from './agentic_job_envelope.mjs';
 const {SUPABASE_URL:url,SUPABASE_SECRET_KEY:key,OPENAI_API_KEY:llm}=process.env;
+const input=decodeJob(process.env.AGENTIC_JOB_REQUEST,key);
 if(!url||!key||!llm||typeof input.owner!=='string'||!input.owner||!/^[0-9a-f-]{36}$/i.test(input.runId??'')||!/^[0-9a-f]{64}$/.test(input.datasetId??'')) throw Error('Missing job configuration');
 const existing=await requestTable(url,key,'prism_simulation_runs',{id:'eq.'+input.runId,owner_id:'eq.'+input.owner,select:'id',limit:1});
 if((await existing.json()).length) {console.log('Run already saved');process.exit(0);}
