@@ -38,7 +38,8 @@ export default async function handler(request) {
   } catch (error) {
     if (error instanceof AgentDecisionError) {
       if (error.diagnostic) console.error('agent decision failed', ticker, date, error.diagnostic);
-      return reply({message: error.message}, error.status);
+      const detail = error.diagnostic ? ' (' + error.diagnostic + ')' : '';
+      return reply({message: error.message + detail}, error.status);
     }
     return reply({message: 'A1 판단 기록을 처리하지 못했습니다.'}, 502);
   }
