@@ -104,3 +104,12 @@ test('L4 inherits A1 avoidance before the open and rejects late observed or wron
   await assert.rejects(generateOrderPlan({store: storeFixture(observed), key: 'fixture', ticker, date: day,
     policy, mode: 'observed', fetcher: async () => reply(opinion), clock: () => times.shift()}), /장 시작 전까지/);
 });
+
+test('strict workbench replay blocks partial coverage while legacy research remains reproducible', () => {
+  const row = {...a1, version: orderPlanVersion(policy), opinion};
+  assert.throws(() => createRun(data, {...input, strictOrderPlans: true}, undefined, [], [row]), /엄격 재생 불가/);
+  const second = {...row, target_date: later, as_of: later + 'T08:59:59+09:00', completed_at: later + 'T16:00:00+09:00'};
+  const result = createRun(data, {...input, strictOrderPlans: true}, undefined, [], [row, second]).result;
+  assert.equal(result.orderPlanComparison.strict, true);
+  assert.equal(result.orderPlanComparison.covered, 2);
+});

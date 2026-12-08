@@ -35,7 +35,7 @@ export function adjustedLadder(policy, opinion) {
   return {entryDip, spacing, targets};
 }
 
-export function runOrderPlanReplay(ticker, sessions, policy, capital, mode, version, records) {
+export function runOrderPlanReplay(ticker, sessions, policy, capital, mode, version, records, {strict = false} = {}) {
   const plans = new Map();
   const missing = [];
   const noAnchor = [];
@@ -59,6 +59,7 @@ export function runOrderPlanReplay(ticker, sessions, policy, capital, mode, vers
     const id = [row.version, mode, date].join(':');
     plans.set(date, {row, id, adjustment});
   }
+  if (strict && (missing.length || noAnchor.length)) throw new Error('엄격 재생 불가 · 계획 누락: ' + (missing.join(', ') || '없음') + ' · 전일 기준가 누락: ' + (noAnchor.join(', ') || '없음'));
   if (!plans.size) throw new Error('선택한 기간에 저장된 L4 주문 계획이 없습니다. 장전 주문 계획을 먼저 생성하세요.');
   const resting = {...policy, entryMode: 'restingLadder',
     maxHoldDays: policy.entryMode === 'capitalLadder' ? policy.signalHoldDays ?? policy.maxHoldDays : policy.maxHoldDays};
@@ -77,7 +78,7 @@ export function runOrderPlanReplay(ticker, sessions, policy, capital, mode, vers
   const metrics = ({liquidatedNet: net, drawdown, win, averageWin, averageLoss, payoffRatio, trades, orders}) =>
     ({net, drawdown, win, averageWin, averageLoss, payoffRatio, count: trades.length, submitted: orders.length});
   return {ledger, comparison: {
-    mode, version: PLAN_VERSION, covered: plans.size, expected: sessions.length, missing, noAnchor,
+    mode, version: PLAN_VERSION, strict, covered: plans.size, expected: sessions.length, missing, noAnchor,
     off: metrics(baseline), on: metrics(ledger), difference: ledger.liquidatedNet - baseline.liquidatedNet,
     blockedDays: [...plans].filter(([, plan]) => plan.row.opinion.action !== 'ALLOW').map(([date]) => date),
     records: [...plans.values()].map(({row, adjustment}) => ({...row, adjustment})),
