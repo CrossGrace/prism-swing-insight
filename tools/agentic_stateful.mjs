@@ -1,6 +1,5 @@
 import {prepareReplay, TICKERS} from '../dashboard/swing/policy-lab/replay.mjs';
 import {orderPlanPolicy, runOrderPlanReplay} from '../dashboard/swing/policy-lab/runtime/order-plans.mjs';
-import {runLadder} from '../dashboard/swing/policy-lab/capital-ladder.mjs';
 import {generateOrderPlan, statefulPlanVersion} from './agent_order_plans.mjs';
 import {generateAgentDecision} from './agent_daily_decisions.mjs';
 
@@ -14,9 +13,7 @@ export async function statefulSimulation(source, input, {store, key, generate = 
   if (first < 0 || last < first) throw new Error('Invalid trading range');
   const sessions = all.slice(first, last + 1);
   if (sessions.some(s => !s.complete || !(s.priorCompleteClose > 0))) throw new Error('Strict replay requires complete sessions and prior close: ' + sessions.filter(s => !s.complete || !(s.priorCompleteClose > 0)).map(s => s.date).join(', '));
-  const capital = input.initialCapital, records = [], versions = new Map(), plans = new Map();
-  const resting = {...policy, entryMode: 'restingLadder', maxHoldDays: policy.entryMode === 'capitalLadder' ? policy.signalHoldDays ?? policy.maxHoldDays : policy.maxHoldDays};
-  const research = {...STATEFUL_RESEARCH, restingDepth: policy.restingDepth ?? 7};
+  const capital = input.initialCapital, records = [], versions = new Map();
   let state = {cash: capital, shares: 0, averageBuy: null, stage: 0, exitStage: 0, campaignBudget: capital, ladderAnchor: null, entryDate: null, holdingDays: 0};
   for (let i = 0; i < sessions.length; i++) {
     const {date, priorCompleteClose} = sessions[i];
@@ -30,14 +27,7 @@ export async function statefulSimulation(source, input, {store, key, generate = 
       if (row.version !== version || normalize(row.opinion.portfolioState) !== normalize(portfolioState)) throw new Error('State cache mismatch: ' + date);
     }
     versions.set(date, version); records.push(row);
-    const {ledger, comparison} = runOrderPlanReplay(input.ticker, sessions.slice(0, i + 1), policy, capital, 'retrospective', day => versions.get(day), records, {strict: true, stateful: true});
-    for (const entry of comparison.records) plans.set(entry.target_date, entry);
-    // Re-use the same engine for prefix replay. No current or later bars enter the model request.
-    runLadder(sessions.slice(0, i + 1), resting, capital, 0, undefined, research, {
-      order(day) { const p = plans.get(day); return {...p.adjustment, id: p.version, skip: p.opinion.action !== 'ALLOW'}; },
-      exit(day) { const p = plans.get(day); return {targets: p.adjustment.targets, id: p.version}; },
-      sessionClose(day, next) { if (day === date) state = next; },
-    });
+    const {ledger} = runOrderPlanReplay(input.ticker, sessions.slice(0, i + 1), policy, capital, 'retrospective', day => versions.get(day), records, {strict: true, stateful: true, onSessionClose(day, next) { if (day === date) state = next; }});
     if (Math.abs(state.cash - ledger.cash) > 1e-6 || state.shares !== ledger.shares) throw new Error('Prefix accounting mismatch: ' + date);
     await progress({date, done: i + 1, total: sessions.length});
   }

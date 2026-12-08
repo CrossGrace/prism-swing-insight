@@ -1,0 +1,34 @@
+name: Agentic stateful simulation
+run-name: ${{ inputs.job_title }}
+on:
+  workflow_dispatch:
+    inputs:
+      request:
+        description: Server validated simulation request
+        required: true
+        type: string
+      job_title:
+        description: Owner-bound run label
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: agentic-stateful-simulation
+  cancel-in-progress: false
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Generate and replay sequentially
+        env:
+          AGENTIC_JOB_REQUEST: ${{ inputs.request }}
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: node tools/run_agentic_stateful.mjs

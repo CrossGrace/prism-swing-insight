@@ -134,7 +134,7 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
       resting && stage && p.maxAddShares ? p.maxAddShares : Infinity,
       Math.floor(Math.min(cash, room, budget * allocation / 100) / (sizingPrice * (1 + fee))),
     );
-    const n = Math.min(quantity(weights[stage] * (1 - reduction / 100)), frozenQuantity ?? Infinity);
+    const n = Math.max(0, Math.min(quantity(weights[stage] * (1 - reduction / 100)), frozenQuantity ?? Infinity));
     const reduced = decisionId && reduction > 0 && n < quantity(weights[stage]);
     if (n < 1) return false;
     if (!pos)
@@ -282,7 +282,7 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
           const price = Math.min(stageOrder.limit, ref * (1 + slip));
           const cap = research.frozenQuantity ? Math.min(stageOrder.quantity, Math.floor(b.volume * research.volumeParticipation)) : undefined;
           const before = shares;
-          bought = buy(date, b, dayIndex, price, macro?.reduction, stageOrder.limit, stageOrder.priceDecisionId, cap);
+          bought = buy(date, b, dayIndex, price, macro?.reduction, stageOrder.limit, research.frozenQuantity ? stageOrder.priceDecisionId : undefined, cap);
           if (bought) {
             pos.ladderAnchor = anchor;
             stageOrder.status = 'FILLED';

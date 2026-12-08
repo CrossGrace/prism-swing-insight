@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {POINT_A} from '../dashboard/swing/policy-lab/runtime/point-a.mjs';
-import {generateOrderPlan, orderPlanVersion} from '../tools/agent_order_plans.mjs';
+import {generateOrderPlan, orderPlanVersion, statefulPlanVersion} from '../tools/agent_order_plans.mjs';
 import {createRun} from '../netlify/functions/simulation-runs.mjs';
+import {statefulSimulation} from '../tools/agentic_stateful.mjs';
 
 const ticker = '010060';
 const warmup = '2026-11-25';
@@ -122,4 +123,30 @@ test('strict workbench replay blocks partial coverage while legacy research rema
   assert.equal(result.orderPlanComparison.equity.agentic.length, 2);
   assert.ok(Number.isFinite(result.orderPlanComparison.pure.net));
   assert.ok(Number.isFinite(result.orderPlanComparison.a1.net));
+});
+
+test('stateful replay calls each day with prior account state and no current bars; freeze quantity', async () => {
+  const calls=[];
+  const datasetId='a'.repeat(64);
+  const args={...input,ticker,datasetId};
+  const generate=async ({date,portfolioState,policy,datasetId})=>{
+    calls.push({date,portfolioState});
+    return {...a1,target_date:date,as_of:date+'T08:59:59+09:00',completed_at:date+'T16:00:00+09:00',version:statefulPlanVersion(policy,datasetId,portfolioState),
+      opinion:{...opinion,sizeFactor:0.5,a1Action:'ALLOW',portfolioState},evidence:[{id:'macro:known',availableAt:date+'T08:40:00+09:00'}]};
+  };
+  const result=await statefulSimulation(data,args,{generate,generateA1:async()=>{}});
+  assert.equal(calls.length,2);
+  assert.equal(calls[0].portfolioState.cash,10000000);
+  assert.equal(calls[0].portfolioState.shares,0);
+  assert.ok(calls[1].portfolioState.shares>0);
+  assert.ok(calls[1].portfolioState.cash<10000000);
+  assert.equal(Object.hasOwn(calls[1].portfolioState,'bars'),false);
+  assert.ok(result.result.orders.every(o=>Number.isSafeInteger(o.quantity)&&o.quantity>0));
+  assert.equal(result.result.orderPlanComparison.version,'L4-v3-stateful');
+  const altered={...data,sessions:[[warmup,bars(100000,100000)],[day,bars(95000,100000)],[later,bars(99900,100000)]]};
+  const firstCalls=calls.slice();
+  calls.length=0;
+  const second=await statefulSimulation(altered,args,{generate,generateA1:async()=>{}});
+  assert.deepEqual(calls,firstCalls);
+  assert.deepEqual(second.result.orders.filter(o=>o.date===later).map(o=>[o.limit,o.quantity]),result.result.orders.filter(o=>o.date===later).map(o=>[o.limit,o.quantity]));
 });

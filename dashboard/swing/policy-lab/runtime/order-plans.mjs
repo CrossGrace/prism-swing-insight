@@ -38,7 +38,7 @@ export function adjustedLadder(policy, opinion) {
   return {entryDip, spacing, targets, ...(opinion.sizeFactor === undefined ? {} : {sizeFactor: opinion.sizeFactor})};
 }
 
-export function runOrderPlanReplay(ticker, sessions, policy, capital, mode, version, records, {strict = false, stateful = false, volumeParticipation = 0.05} = {}) {
+export function runOrderPlanReplay(ticker, sessions, policy, capital, mode, version, records, {strict = false, stateful = false, volumeParticipation = 0.05, onSessionClose} = {}) {
   const plans = new Map();
   const missing = [];
   const noAnchor = [];
@@ -73,6 +73,7 @@ export function runOrderPlanReplay(ticker, sessions, policy, capital, mode, vers
     order(date) { const plan = plans.get(date); return plan ? {skip: (plan.row.opinion.a1Action ?? plan.row.opinion.action) !== 'ALLOW'} : undefined; },
   });
   const ledger = runLadder(sessions, resting, capital, 0, undefined, research, {
+    sessionClose: onSessionClose,
     order(date) {
       const plan = plans.get(date);
       if (plan) return {...plan.adjustment, id: plan.id, skip: plan.row.opinion.action !== 'ALLOW'};
