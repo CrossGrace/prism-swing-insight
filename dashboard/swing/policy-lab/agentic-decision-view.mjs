@@ -491,14 +491,30 @@ export function mountAgenticDecision(getResponse, policies) {
       if (!datasetId) throw new Error('선택한 종목의 분봉 데이터를 확인할 수 없습니다.');
       const {sessions} = await dataResponse.json();
       if (!sessions?.length) throw new Error('저장된 분봉 거래일이 없습니다.');
-      const requiredDays = sessions.map(([day]) => day).filter(day => day >= start && day <= end);
-      if (!requiredDays.length) throw new Error('선택 구간에 분봉 거래일이 없습니다. 저장 구간은 '
+      const selectedDays = sessions.map(([day]) => day).filter(day => day >= start && day <= end);
+      if (!selectedDays.length) throw new Error('선택 구간에 분봉 거래일이 없습니다. 저장 구간은 '
         + sessions[0][0] + ' ~ ' + sessions.at(-1)[0] + '입니다.');
+      const marketResponse = await getResponse('market-intelligence?' + new URLSearchParams({ticker: symbol}));
+      const marketAvailability = await marketResponse.json();
+      if (!marketResponse.ok) throw new Error(marketAvailability.message ?? '장전 시황 원장 범위를 확인할 수 없습니다.');
+      const archivedDays = new Set((marketAvailability.recentAvailability ?? [])
+        .filter(item => item.archive && item.date < now).map(item => item.date));
+      const firstMissingArchive = selectedDays.findIndex(day => !archivedDays.has(day));
+      const coveredDays = selectedDays.slice(0, firstMissingArchive < 0 ? selectedDays.length : firstMissingArchive);
+      if (!coveredDays.length) throw new Error('선택 구간의 첫 거래일부터 장전 시황 원장이 없습니다. 블라인드 Agentic 재생을 시작할 수 없습니다.');
+      const omittedDays = selectedDays.slice(coveredDays.length);
+      const warmupDay = sessions[0][0] === coveredDays[0] ? coveredDays.shift() : null;
+      if (!coveredDays.length) throw new Error('매매 시작일 전 기준가를 만들 분봉 거래일이 없습니다.');
+      const requiredDays = coveredDays;
       const effectiveStart = requiredDays[0], effectiveEnd = requiredDays.at(-1);
       const coverage = find('#aw-sim-coverage'); coverage.hidden = false;
-      coverage.textContent = '요청 ' + start + ' ~ ' + end + ' · 저장 분봉 ' + requiredDays.length
-        + '거래일 · ' + effectiveStart + ' ~ ' + effectiveEnd + ' · dataset ' + datasetId.slice(0, 12);
-      const noAnchor = sessions.filter(([day], index) => day >= start && day <= end
+      coverage.textContent = '요청 ' + start + ' ~ ' + end + ' · 원장·분봉 보유 ' + selectedDays.length
+        + '거래일 · 실행 ' + effectiveStart + ' ~ ' + effectiveEnd
+        + (warmupDay ? ' · ' + warmupDay + '은 전일 기준가 계산용' : '')
+        + (omittedDays.length ? ' · 장전 원장 없는 이후 ' + omittedDays.slice(0, 5).join(', ')
+          + (omittedDays.length > 5 ? ' 외 ' + (omittedDays.length - 5) + '일' : '') + ' 제외' : '')
+        + ' · dataset ' + datasetId.slice(0, 12);
+      const noAnchor = sessions.filter(([day], index) => day >= effectiveStart && day <= effectiveEnd
         && (!index || !continuousSessionBounds(sessions[index - 1][1]))).map(([day]) => day);
       if (noAnchor.length) throw new Error('전일 마감 기준가가 없는 거래일 · ' + noAnchor.join(', ')
         + ' · 앞선 거래일 분봉을 보충하거나 실행 구간을 변경하세요.');
