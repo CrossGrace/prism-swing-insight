@@ -1,6 +1,6 @@
 export const MARKET_SERIES = Object.freeze({
   KOSPI_MINUTE: '%', KOSDAQ_MINUTE: '%', KOSPI_DAILY: '%', KOSDAQ_DAILY: '%',
-  SP500: '%', NASDAQ: '%', US10Y: 'bp', KRWUSD: '%',
+  SP500: '%', NASDAQ: '%', SOLAR_DAILY: '%', US10Y: 'bp', KRWUSD: '%',
   STOCK_SECTOR: '%', SEMICONDUCTORS: '%', SECTOR_DAILY: '%', CHIPS_DAILY: '%', FOREIGN_FLOW: 'KRW', INSTITUTION_FLOW: 'KRW',
   STOCK_RETURN_5M: '%', RATE_DECISION: 'bp', ECONOMIC_EVENT: 'text', NEWS: 'text', DART: 'text',
 });

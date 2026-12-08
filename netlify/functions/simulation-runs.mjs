@@ -38,7 +38,7 @@ async function marketHistory(url, key, {ticker, start, end}) {
   const response = await requestTable(url, key, 'prism_v3_market_history', {
     select: 'payload', or: '(ticker.is.null,ticker.eq.' + ticker + ')',
     and: '(available_at.gte.' + lookback + ',available_at.lt.' + end + 'T16:31:00+09:00)',
-    series: 'in.(KOSPI_DAILY,KOSDAQ_DAILY,SECTOR_DAILY,CHIPS_DAILY,RATE_DECISION)',
+    series: 'in.(KOSPI_DAILY,KOSDAQ_DAILY,SECTOR_DAILY,CHIPS_DAILY,RATE_DECISION,NASDAQ,SOLAR_DAILY)',
     order: 'available_at.desc,id.desc', limit: 1000,
   });
   return {market: (await response.json()).map(row => row.payload)};

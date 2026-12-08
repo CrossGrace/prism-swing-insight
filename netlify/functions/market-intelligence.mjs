@@ -1,6 +1,6 @@
 import {COMPANIES} from '../../dashboard/swing/policy-lab/market-intelligence-config.mjs';
 import {dashboardSigningKey, validDashboardSession} from '../shared/dashboard-session.mjs';
-import {marketIntelligenceStore, REPORTS, WATCHLIST} from '../../tools/market_intelligence_store.mjs';
+import {ARCHIVE, marketIntelligenceStore, REPORTS, WATCHLIST} from '../../tools/market_intelligence_store.mjs';
 
 const headers = {'Cache-Control': 'private, no-store'};
 const respond = (body, status = 200) => Response.json(body, {status, headers});
@@ -52,14 +52,24 @@ export default async function handler(request) {
       });
       return subscription ? respond(subscription) : fail('지원 종목 설정을 찾지 못했습니다.', 404);
     }
-    const [reports, [subscription], recent] = await Promise.all([
-      store(REPORTS, {...filter, select: 'report_date,collected_at,phase,provider,sections',
-        ...(date ? {report_date: 'eq.' + date} : {}), order: 'report_date.desc', limit: 1}),
+    const selected = {...filter, ...(date ? {report_date: 'eq.' + date} : {})};
+    const newest = {order: 'report_date.desc', limit: 1};
+    const calendar = {...filter, order: 'report_date.desc', select: 'report_date', limit: 366};
+    const [reports, archives, [subscription], reportDays, archiveDays] = await Promise.all([
+      store(REPORTS, {...selected, ...newest, select: 'report_date,collected_at,phase,provider,sections'}),
+      store(ARCHIVE, {...selected, ...newest, select: 'report_date,cutoff_at,reconstructed_at,observations'}),
       store(WATCHLIST, {...filter, select: 'enabled'}),
-      store(REPORTS, {...filter, select: 'report_date', order: 'report_date.desc', limit: 30}),
+      store(REPORTS, calendar),
+      store(ARCHIVE, calendar),
     ]);
-    return respond({report: reports[0] ?? null, enabled: subscription?.enabled ?? null,
-      recentDates: recent.map(row => row.report_date)});
+    const selectedDay = date ?? [reports[0]?.report_date, archives[0]?.report_date].filter(Boolean).sort().at(-1);
+    const recentDates = [...new Set([...reportDays, ...archiveDays].map(row => row.report_date))].sort().reverse();
+    return respond({
+      report: reports.find(row => row.report_date === selectedDay) ?? null,
+      archive: archives.find(row => row.report_date === selectedDay) ?? null,
+      enabled: subscription?.enabled ?? null,
+      recentDates: recentDates.slice(0, 366),
+    });
   } catch (error) {
     if (error instanceof SyntaxError && request.method === 'PATCH') return fail('수집 설정을 확인해 주세요.', 400);
     return fail('Supabase에서 시황을 처리하지 못했습니다.', 502);

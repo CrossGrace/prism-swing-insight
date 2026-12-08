@@ -2,8 +2,10 @@ name: Market Intelligence
 
 on:
   schedule:
-    # 07:35 KST, every calendar day.
+    # Primary, pre-open retry, and after-open catch-up (all KST, every day).
     - cron: '35 22 * * *'
+    - cron: '20 23 * * *'
+    - cron: '20 0 * * *'
   workflow_dispatch:
 
 permissions:
@@ -28,9 +30,24 @@ jobs:
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           TRIGGER: ${{ github.event_name }}
+          MARKET_CRON: ${{ github.event.schedule }}
         run: |
-          if [ "$TRIGGER" = "workflow_dispatch" ]; then
-            node tools/collect_market_intelligence.mjs --allow-late
-          else
-            node tools/collect_market_intelligence.mjs
+          set -o pipefail
+          options=()
+          if [ "$TRIGGER" = "workflow_dispatch" ] || [ "$MARKET_CRON" = "20 0 * * *" ]; then
+            options+=(--allow-late)
           fi
+          {
+            echo '### Market Intelligence'
+            echo '~~~text'
+            result=0
+            node tools/collect_market_intelligence.mjs "${options[@]}" 2>&1 || result=$?
+            echo '~~~'
+            exit "$result"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Archive structured US market closes
+        if: ${{ !cancelled() }}
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+        run: node tools/collect_market_intelligence_closes.mjs
