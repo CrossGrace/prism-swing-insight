@@ -1,5 +1,7 @@
+import {orderPlanPolicy, runOrderPlanReplay} from '../../dashboard/swing/policy-lab/runtime/order-plans.mjs';
+import {orderPlanVersion, readOrderPlans} from '../../tools/agent_order_plans.mjs';
 import {readAgentDecisions} from '../../tools/agent_daily_decisions.mjs';
-import {agentReplay} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
+import {AGENT_MODES, agentReplay} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
 import {REPLAY_OPTIONS} from '../../dashboard/swing/policy-lab/runtime/contracts.mjs';
 import {replayWithSupervision} from '../../dashboard/swing/policy-lab/runtime/editor-replay.mjs';
 import {LADDER_FIELDS} from '../../dashboard/swing/policy-lab/capital-ladder.mjs';
@@ -58,9 +60,10 @@ async function macroHistory(url, key, input) {
   }
 }
 
-export function createRun(source, input, macroEvidence, agentRecords = []) {
+export function createRun(source, input, macroEvidence, agentRecords = [], orderPlans = []) {
   const fields = ['id', 'name', 'entryMode', 'strategies', ...REPLAY_OPTIONS, ...LADDER_FIELDS, ...FIELDS.map(([field]) => field)];
-  const policy = validatePolicy(Object.fromEntries(fields
+  const validator = input.orderPlanMode ? orderPlanPolicy : validatePolicy;
+  const policy = validator(Object.fromEntries(fields
     .filter(field => Object.hasOwn(input.policy ?? {}, field))
     .map(field => [field, input.policy[field]])));
   if (typeof policy.id !== 'string' || !policy.id || policy.id.length > 64) {
@@ -73,6 +76,17 @@ export function createRun(source, input, macroEvidence, agentRecords = []) {
   const endIndex = available.findIndex(session => session.date === input.end);
   if (startIndex < 0 || endIndex < startIndex) throw new Error('선택한 기간에 해당하는 거래일을 확인하세요.');
   const sessions = available.slice(startIndex, endIndex + 1);
+  if (input.orderPlanMode) {
+    const {ledger, comparison} = runOrderPlanReplay(source.ticker, sessions, policy, input.initialCapital, input.orderPlanMode,
+      orderPlanVersion(policy), orderPlans);
+    const {trades, events, orders, ...metrics} = ledger;
+    return {
+      summary: {ticker: source.ticker, name: policy.name + ' · Agentic L4', start: input.start, end: input.end,
+        scope: input.scope, count: trades.length, net: metrics.liquidatedNet},
+      result: {version: 2, policy, datasetId: input.datasetId, metrics, trades, events, orders,
+        series: chartSeries(sessions), orderPlanComparison: comparison},
+    };
+  }
   const {macroDecisions, evidence} = input;
   if (evidence !== undefined && (!evidence || typeof evidence !== 'object' || Array.isArray(evidence)
       || Buffer.byteLength(JSON.stringify(evidence)) > 1_000_000 || macroDecisions !== undefined)) {
@@ -227,6 +241,7 @@ export default async function handler(request, context) {
 
     if (!uuid.test(input?.id ?? '') || !TICKERS.has(input.ticker)
         || !['all', 'search', 'validation'].includes(input.scope)
+        || (input.orderPlanMode != null && (!AGENT_MODES.includes(input.orderPlanMode) || !input.datasetId))
         || !day(input.start) || !day(input.end) || input.start > input.end
         || (input.datasetId != null && !/^[0-9a-f]{64}$/.test(input.datasetId))
         || !Number.isSafeInteger(input.initialCapital) || input.initialCapital <= 0) {
@@ -244,7 +259,7 @@ export default async function handler(request, context) {
     if (source?.ticker !== input.ticker) return problem('선택한 종목의 분봉 데이터를 찾을 수 없습니다.', 400);
     let run;
     let macroEvidence;
-    if (input.evidence === undefined && input.macroDecisions === undefined
+    if (!input.orderPlanMode && input.evidence === undefined && input.macroDecisions === undefined
         && (input.policy?.lunaEnabled === true || input.policy?.marketEnabled === true)
         && uuid.test(input.policy?.sourceRunId ?? '')) {
       const response = await requestTable(url, key, table,
@@ -259,7 +274,7 @@ export default async function handler(request, context) {
         }
       }
     }
-    if (input.evidence === undefined && input.macroDecisions === undefined
+    if (!input.orderPlanMode && input.evidence === undefined && input.macroDecisions === undefined
         && input.policy?.marketEnabled === true && input.policy?.lunaEnabled !== true) {
       try {
         input.evidence = await marketHistory(url, key, input);
@@ -268,13 +283,15 @@ export default async function handler(request, context) {
       }
     }
     try {
-      if (input.policy?.marketEnabled === true && input.macroDecisions === undefined && macroEvidence === undefined) {
+      if (!input.orderPlanMode && input.policy?.marketEnabled === true && input.macroDecisions === undefined && macroEvidence === undefined) {
         macroEvidence = await macroHistory(url, key, input);
       }
-      const agentRecords = ['observed', 'retrospective'].includes(input.policy?.agentMode)
+      const agentRecords = !input.orderPlanMode && AGENT_MODES.includes(input.policy?.agentMode)
         ? await readAgentDecisions(marketIntelligenceStore(url, key), input.ticker,
           {start: input.start, end: input.end, mode: input.policy.agentMode}) : [];
-      run = createRun(source, input, macroEvidence, agentRecords);
+      const orderPlans = input.orderPlanMode ? await readOrderPlans(marketIntelligenceStore(url, key), input.ticker,
+        orderPlanVersion(input.policy), {start: input.start, end: input.end, mode: input.orderPlanMode}) : [];
+      run = createRun(source, input, macroEvidence, agentRecords, orderPlans);
     } catch (error) {
       return problem(error.message, 400);
     }

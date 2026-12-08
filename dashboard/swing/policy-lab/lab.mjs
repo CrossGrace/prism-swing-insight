@@ -1,8 +1,5 @@
 import {mountAgenticDecision, renderAgentComparison} from './agentic-decision-view.mjs';
 import {mountMarketIntelligence} from './market-intelligence-view.mjs';
-import {SOURCE_ARMS} from './v3-provider-study.mjs';
-import {HISTORY_ARMS} from './runtime/v3-history-study.mjs';
-import {marketTimeline, openTime} from './runtime/v3-market.mjs';
 import {POINT_A} from './runtime/point-a.mjs';
 import {readAgentTrace, readForwardPaper, readWalkForward} from './research.mjs';
 import {LADDER_DEFAULTS, RESTING_DEFAULTS, DEFAULT_WEIGHTS, isLadderMode} from './capital-ladder.mjs';
@@ -10,7 +7,6 @@ import {BASELINE, ENTRY_MODES, FIELDS, MAX_DATASET_BYTES, STRATEGIES, TICKERS, p
 import {MIXED_PRESET, rankSizing, sizingCandidates, sizingMetrics} from './sizing.mjs';
 import {showChart} from './chart.mjs';
 import {lineageForRun, renderLineage} from './lineage.mjs';
-import {MAX_MACRO_BYTES} from './runtime/macro-overlay.mjs';
 import {ratioLabel} from './formatters.mjs';
 import {loadRecordedProviderRuns, providerStatuses, OCI_STUDY_DATASET} from './v3-runs.mjs';
 
@@ -22,10 +18,6 @@ const coverage = find('#coverage');
 const ticker = find('#dataset-ticker');
 const remoteButton = find('#load-supabase');
 const refreshButton = find('#refresh-kis');
-const evidenceInput = find('#policy-evidence');
-const marketButton = find('#load-market-history');
-const marketStatus = find('#market-history-status');
-const macroInput = find('#macro-file');
 const scope = find('#scope');
 const startDay = find('#start-day');
 const endDay = find('#end-day');
@@ -38,8 +30,6 @@ const sizingButton = find('#search-sizing');
 const sizingStatus = find('#sizing-status');
 const entryMode = form.elements.namedItem('entryMode');
 entryMode.replaceChildren(...Object.entries(ENTRY_MODES).map(([id, label]) => new Option(label, id)));
-form.elements.evidenceArm.append(...[...SOURCE_ARMS.slice(1), ...HISTORY_ARMS]
-  .map(([id, label]) => new Option(label, id)));
 const historyStatus = find('#history-status');
 const resultStatus = find('#result-status');
 const historyList = find('#history-list');
@@ -70,8 +60,6 @@ let editedPolicy;
 let historySeed;
 let datasetGeneration = 0;
 let refreshJob;
-let loadingMarket = false;
-let selectedMarket;
 let loadingData = false;
 let running = false;
 let sizing = false;
@@ -163,13 +151,8 @@ function showPolicies(id) {
 
 function loadPolicyFields(policy) {
   editedPolicy = policy;
-  evidenceInput.value = '';
-  macroInput.value = '';
   find('#policy-source').hidden = !policy.sourceRunId;
   find('#policy-source-link').href = '#results/' + (policy.sourceRunId ?? '');
-  form.elements.agentMode.value = policy.agentMode ?? '';
-  form.elements.evidenceArm.value = policy.evidenceArm ?? '';
-  for (const field of ['lunaEnabled', 'marketEnabled', 'adaptivePricing']) form.elements[field].checked = policy[field] === true;
   for (const field of ['name', 'entryMode', ...FIELDS.map(([field]) => field)]) {
     form.elements.namedItem(field).value = policy[field];
   }
@@ -195,34 +178,22 @@ function updatePolicyFields() {
   for (const field of ['signalHoldDays', 'addMode']) {
     form.elements[field].parentElement.hidden = entryMode.value !== 'capitalLadder';
   }
-  const luna = form.elements.lunaEnabled.checked;
-  const market = form.elements.marketEnabled.checked;
-  find('#policy-supervision').disabled = !ladderMode();
   find('#resting-depth').hidden = !restingMode();
-  find('#adaptive-pricing').hidden = !restingMode();
-  find('#evidence-arm-field').hidden = !ladderMode() || !luna && !market;
   form.elements.stopAnchor.disabled = restingMode();
-  find('#policy-evidence-field').hidden = !ladderMode() || !luna && !market;
-  marketButton.hidden = !ladderMode() || !market;
-  updateMarketButton();
-  find('#macro-file-field').hidden = !restingMode() || ticker.value !== '010060' || !luna || !market;
-  find('#supervision-hint').textContent = !ladderMode() ? '분할매수 정책에서 판단 옵션을 사용할 수 있습니다.'
-    : luna ? 'Luna 판단에는 해당 기간의 원래 판단 기록이 필요합니다.'
-      : market ? '시황 판단만 사용하면 선택 기간의 Supabase 관측을 자동으로 불러옵니다.' : '';
   for (const id of ['#legacy-hold','#legacy-sizing']) find(id).hidden = ladderMode();
   sizingForm.closest('section').hidden = ladderMode();
   find('#signal-options').hidden = entryMode.value !== 'standard';
 }
 
+function purePolicy(policy) {
+  return Object.fromEntries(Object.entries(policy).filter(([field]) =>
+    !['agentMode', 'lunaEnabled', 'marketEnabled', 'adaptivePricing', 'evidenceArm'].includes(field)));
+}
+
 function draftPolicy() {
   const values = new FormData(form);
   return validatePolicy({
-    ...editedPolicy, id: editedPolicy.id, name: values.get('name').trim(),
-    agentMode: ladderMode() ? form.elements.agentMode.value || null : null,
-    lunaEnabled: ladderMode() && form.elements.lunaEnabled.checked,
-    marketEnabled: ladderMode() && form.elements.marketEnabled.checked,
-    adaptivePricing: restingMode() && form.elements.adaptivePricing.checked,
-    evidenceArm: ladderMode() ? form.elements.evidenceArm.value || null : null,
+    ...purePolicy(editedPolicy), id: editedPolicy.id, name: values.get('name').trim(),
     ...Object.fromEntries(FIELDS.map(([field]) => [field, form.elements.namedItem(field).valueAsNumber])),
     ...(ladderMode() ? {weights: weights.map(e=>e.valueAsNumber), targets: form.elements.targets.value.split(',').map(Number),
       entryDip: form.elements.entryDip.valueAsNumber,
@@ -293,16 +264,6 @@ function updateRunButton() {
   sizingButton.disabled = unavailable;
 }
 
-function marketKey() {
-  return [dataset?.id, ticker.value, startDay.value, endDay.value].join('/');
-}
-
-function updateMarketButton() {
-  marketButton.disabled = !dataset || ticker.value !== dataset.ticker || loadingData || loadingMarket
-    || !startDay.value || !endDay.value;
-  if (selectedMarket?.key !== marketKey()) marketStatus.textContent = '';
-}
-
 function updateDates(preferredStart) {
   if (!dataset) return;
   const {search, validation} = dataset.data;
@@ -312,7 +273,6 @@ function updateDates(preferredStart) {
   endDay.replaceChildren(...dates.map(date => new Option(date, date)));
   if (dates.includes(preferredStart)) startDay.value = preferredStart;
   endDay.value = dates.at(-1);
-  updateMarketButton();
 }
 
 function loadData(raw, id) {
@@ -407,7 +367,6 @@ sizingForm.addEventListener('submit', async event => {
 async function loadDataset(read) {
   loadingData = true;
   updateRunButton();
-  updateMarketButton();
   for (const input of [ticker, remoteButton, refreshButton]) input.disabled = true;
   const generation = datasetGeneration;
   coverage.textContent = '분봉을 불러오는 중입니다.';
@@ -422,7 +381,6 @@ async function loadDataset(read) {
     for (const input of [ticker, remoteButton, refreshButton]) input.disabled = false;
     loadingData = false;
     updateRunButton();
-    updateMarketButton();
   }
 }
 
@@ -491,37 +449,6 @@ refreshButton.addEventListener('click', () => loadDataset(async current => {
   if (current()) throw new Error('처리 시간이 길어지고 있습니다. 같은 버튼을 눌러 진행 상태를 확인하세요.');
 }));
 
-marketButton.addEventListener('click', async () => {
-  const key = marketKey();
-  const symbol = ticker.value;
-  const start = startDay.value;
-  const end = endDay.value;
-  const sessions = [...dataset.data.search, ...dataset.data.validation].filter(({date}) => date >= start && date <= end);
-  loadingMarket = true;
-  updateMarketButton();
-  marketStatus.textContent = 'Supabase 시황을 불러오는 중입니다.';
-  try {
-    const response = await getResponse('simulation-runs?' + new URLSearchParams({market: '1', ticker: symbol, start, end}));
-    const {market} = await response.json();
-    if (key !== marketKey()) return;
-    const sample = marketTimeline(market);
-    const count = sessions.filter(({date, bars}) => bars.some(({minute}) =>
-      sample(openTime(date, minute), symbol).regime !== 'MISSING')).length;
-    selectedMarket = {key, market};
-    marketStatus.textContent = start + ' ~ ' + end + ' · 시황 ' + count + '/' + sessions.length + '거래일 · '
-      + (count !== sessions.length ? '일부 거래일의 지수 자료가 없습니다.'
-        : form.elements.lunaEnabled.checked ? 'Luna 판단 기록은 별도로 필요합니다.' : '시뮬레이션에 사용합니다.');
-  } catch (error) {
-    if (key === marketKey()) {
-      selectedMarket = {key};
-      marketStatus.textContent = error.message;
-    }
-  } finally {
-    loadingMarket = false;
-    updateMarketButton();
-  }
-});
-
 ticker.addEventListener('change', () => {
   updatePolicyFields();
   const loaded = dataset?.ticker === ticker.value;
@@ -530,16 +457,13 @@ ticker.addEventListener('change', () => {
     ? dataset.coverage
     : '이 종목의 분봉 데이터를 불러오세요.';
   updateRunButton();
-  updateMarketButton();
 });
 scope.addEventListener('change', () => updateDates());
 startDay.addEventListener('change', () => {
   if (endDay.value < startDay.value) endDay.value = startDay.value;
-  updateMarketButton();
 });
 endDay.addEventListener('change', () => {
   if (endDay.value < startDay.value) startDay.value = endDay.value;
-  updateMarketButton();
 });
 
 function describeList(list, entries) {
@@ -649,12 +573,13 @@ function renderResult({id, summary, result, created_at}) {
   find('#order-panel').hidden = !orders;
   if (orders) {
     const status = {FILLED: '체결', EXPIRED: '당일 만료', CANCELLED_EXIT: '청산으로 취소'};
-    find('#order-summary').textContent = '지정가 주문 ' + orders.length + '건 · 매크로 의견 ' + macroDecisions.length + '건';
+    find('#order-summary').textContent = '지정가 주문 ' + orders.length + '건' + (result.orderPlanComparison ? '' : ' · 매크로 의견 ' + macroDecisions.length + '건');
     const decisionsById = new Map(macroDecisions.map(decision => [decision.request_id, decision]));
     find('#order-rows').replaceChildren(...orders.map(order => {
       const row = document.createElement('tr');
       const labels = [
         order.pausedBy && '일시 중지' + (order.pausedTouches ? ' ' + order.pausedTouches + '회' : ''),
+        result.orderPlanComparison && order.priceDecisionId && '장전 계획 적용',
         order.decisionId && '감액' + (Number.isFinite(order.reductionPct) ? ' ' + order.reductionPct + '%' : ''),
       ].filter(Boolean);
       const decisionIds = [...(order.pauseDecisionIds ?? [order.pausedBy]), order.decisionId, order.priceDecisionId].filter(Boolean);
@@ -686,7 +611,7 @@ function renderResult({id, summary, result, created_at}) {
   find('#result-meta').textContent = TICKERS.get(summary.ticker) + ' · ' + summary.start + ' ~ ' + summary.end
     + ' · ' + names[summary.scope] + ' · ' + (summary.origin ?? '대시보드 실행')
     + ' · ' + timestamp.format(new Date(created_at));
-  renderAgentComparison(result.agentComparison, percentage, ratioLabel);
+  renderAgentComparison(result.orderPlanComparison ?? result.agentComparison, percentage, ratioLabel);
   describeList(find('#metrics'), [
     ...(Number.isFinite(metrics.net) || !Number.isFinite(metrics.liquidatedNet)
       ? [['종가 평가 수익', percentage(metrics.net)]] : []),
@@ -727,14 +652,8 @@ function renderResult({id, summary, result, created_at}) {
       if (!policy || !Object.keys(policy).some(key => key !== 'name' && key !== 'id')) {
         throw new Error('이 실행 기록에는 편집할 정책 설정이 없습니다.');
       }
-      const archivedArm = provider && /^(?:S0[1-6]|B0[1-5])$/.test(provider.id) ? provider.id : null;
-      const macroDecisions = result.macroDecisions?.length ? result.macroDecisions : undefined;
-      const draft = validatePolicy({...policy, id: crypto.randomUUID(), sourceRunId: id,
-        ...(archivedArm ? {adaptivePricing: true, evidenceArm: archivedArm} : {}),
-        lunaEnabled: policy.lunaEnabled ?? Boolean(macroDecisions || archivedArm && !['B01', 'B02'].includes(archivedArm)),
-        marketEnabled: policy.marketEnabled ?? Boolean(macroDecisions || archivedArm && !['B01', 'B03'].includes(archivedArm)),
-      });
-      historySeed = {id, ticker: summary.ticker, start: summary.start, macroDecisions, evidence: result.evidence};
+      const draft = validatePolicy({...purePolicy(policy), id: crypto.randomUUID(), sourceRunId: id});
+      historySeed = {ticker: summary.ticker, start: summary.start};
       datasetGeneration++;
       ticker.value = summary.ticker;
       scope.value = 'all';
@@ -1181,7 +1100,7 @@ function route() {
     } else link.removeAttribute('aria-current');
   }
   if (tab === 'market-intelligence') mountMarketIntelligence();
-  if (tab === 'agentic-decision') mountAgenticDecision(getResponse);
+  if (tab === 'agentic-decision') mountAgenticDecision(getResponse, policies);
   if (tab === 'editor') {
     renderLineage(find('#policy-lineage-tree'), id);
     if (id) find('#policy-lineage').scrollIntoView({block: 'start'});
@@ -1206,26 +1125,6 @@ runButton.addEventListener('click', async () => {
       start: startDay.value, end: endDay.value, scope: scope.value, policy: draftPolicy(),
       initialCapital: Number(initialCapital.value),
     };
-    const retained = payload.policy.sourceRunId === historySeed?.id ? historySeed : null;
-    if (payload.policy.lunaEnabled || payload.policy.marketEnabled || payload.policy.adaptivePricing) {
-      const [evidenceFile] = evidenceInput.files;
-      const [macroFile] = macroInput.files;
-      if (evidenceFile && macroFile) throw new Error('시황·Luna 기록 또는 OCI 매크로 의견 중 한 파일을 선택하세요.');
-      if (evidenceFile) {
-        if (evidenceFile.size > 1_000_000) throw new Error('시황·Luna 기록은 최대 1 MB입니다.');
-        payload.evidence = JSON.parse(await evidenceFile.text());
-      } else if (macroFile && !find('#macro-file-field').hidden) {
-        if (macroFile.size > MAX_MACRO_BYTES) throw new Error('매크로 의견 JSON은 최대 64 KB입니다.');
-        payload.macroDecisions = JSON.parse(await macroFile.text());
-      } else if (payload.policy.marketEnabled && !payload.policy.lunaEnabled
-          && selectedMarket?.key === marketKey() && selectedMarket.market) {
-        payload.evidence = {market: selectedMarket.market};
-      } else if (retained?.evidence) {
-        payload.evidence = retained.evidence;
-      } else if (retained?.macroDecisions && !find('#macro-file-field').hidden) {
-        payload.macroDecisions = retained.macroDecisions;
-      }
-    }
     const serialized = JSON.stringify(payload);
     if (retryRun?.serialized !== serialized) retryRun = {serialized, id: crypto.randomUUID()};
     const response = await getResponse('simulation-runs', {

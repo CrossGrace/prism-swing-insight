@@ -2,11 +2,14 @@ import {COMPANIES} from './market-intelligence-config.mjs';
 import {AGENT_ACTIONS} from './runtime/agentic-decisions.mjs';
 import {kstDate} from './runtime/macro-context.mjs';
 import {POINT_A} from './runtime/point-a.mjs';
+import {isLadderMode} from './capital-ladder.mjs';
+import {PLAN_VERSION} from './runtime/order-plans.mjs';
 
 const find = selector => document.querySelector(selector);
 const modes = {observed: '장전 실측', retrospective: '과거 복원'};
 const kst = new Intl.DateTimeFormat('ko-KR', {dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul'});
 let mounted = false;
+let availablePolicies = [];
 
 function showDecision(row) {
   find('#a1-detail').hidden = !row;
@@ -17,6 +20,7 @@ function showDecision(row) {
     ['정보 기준', kst.format(new Date(row.as_of))], ['판단 완료', kst.format(new Date(row.completed_at))]];
   find('#a1-opinion').replaceChildren(...items.map(([label, value]) => {
     const group = document.createElement('div');
+    if (['시장', '업종', '기업', '판단 사유'].includes(label)) group.className = 'agent-narrative';
     const term = document.createElement('dt');
     const detail = document.createElement('dd');
     term.textContent = label;
@@ -42,7 +46,14 @@ function showDecision(row) {
   }));
 }
 
-export function mountAgenticDecision(getResponse) {
+export function mountAgenticDecision(getResponse, policies) {
+  const planForm = find('#l4-plan');
+  const selection = planForm.elements.policy;
+  const selected = selection.value;
+  availablePolicies = [{...POINT_A.policy, name: 'PointA'},
+    ...policies.filter(policy => isLadderMode(policy.entryMode) && policy.id !== POINT_A.policy.id)];
+  selection.replaceChildren(...availablePolicies.map(policy => new Option(policy.name, policy.id)));
+  if (availablePolicies.some(policy => policy.id === selected)) selection.value = selected;
   if (mounted) return;
   mounted = true;
   const ticker = find('#a1-ticker');
@@ -78,6 +89,9 @@ export function mountAgenticDecision(getResponse) {
     const [day, kind] = history.value.split(':');
     date.value = day;
     mode.value = kind;
+    planForm.elements.date.value = day;
+    planForm.elements.mode.value = kind;
+    resetPlan();
     try {
       const [row] = await request({ticker: ticker.value, date: day, mode: kind});
       if (version === sequence) showDecision(row);
@@ -87,7 +101,7 @@ export function mountAgenticDecision(getResponse) {
   };
   ticker.replaceChildren(...Object.entries(COMPANIES).map(([code, company]) => new Option(company.name, code)));
   date.max = date.value = kstDate(Date.now());
-  ticker.addEventListener('change', () => load());
+  ticker.addEventListener('change', () => { resetPlan(); void load(); });
   find('#a1-refresh').addEventListener('click', () => load(history.value));
   history.addEventListener('change', openRecord);
   form.addEventListener('submit', async event => {
@@ -105,27 +119,106 @@ export function mountAgenticDecision(getResponse) {
       ticker.disabled = button.disabled = false;
     }
   });
+  const planDate = planForm.elements.date;
+  const planMode = planForm.elements.mode;
+  const planStatus = find('#l4-plan-status');
+  const planDetail = find('#l4-plan-detail');
+  const planInput = () => ({ticker: ticker.value, date: planDate.value, mode: planMode.value,
+    policy: availablePolicies.find(policy => policy.id === selection.value)});
+  const planRequests = new Map();
+  const plan = input => {
+    const body = JSON.stringify(input);
+    if (!planRequests.has(body)) {
+      const request = getResponse('agent-order-plans', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, signal: AbortSignal.timeout(55_000), body,
+      }).then(response => response.json()).finally(() => planRequests.delete(body));
+      planRequests.set(body, request);
+    }
+    return planRequests.get(body);
+  };
+  function resetPlan() {
+    planStatus.textContent = '';
+    planDetail.hidden = true;
+  }
+  planDate.max = planDate.value = date.value;
+  planForm.addEventListener('change', resetPlan);
+  planForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    const input = planInput();
+    const button = planForm.querySelector('button');
+    button.disabled = true;
+    planDetail.hidden = true;
+    planStatus.textContent = '장전 주문 계획을 생성하는 중입니다.';
+    try {
+      const row = await plan(input);
+      if (JSON.stringify(input) !== JSON.stringify(planInput())) return;
+      const {entryDip, spacing, targets} = row.adjustment;
+      planStatus.textContent = input.date + ' · ' + modes[input.mode] + ' · ' + AGENT_ACTIONS[row.opinion.action];
+      const entries = [['첫 주문 하락폭', pct(entryDip)], ['추가 주문 간격', pct(spacing)],
+        ['익절 목표', targets.map(pct).join(' / ')], ['판단 근거', row.opinion.rationale]];
+      planDetail.replaceChildren(...entries.map(([label, value]) => {
+        const box = document.createElement('div');
+        if (label === '판단 근거') box.className = 'agent-narrative';
+        const term = document.createElement('dt');
+        const description = document.createElement('dd');
+        term.textContent = label;
+        description.textContent = value;
+        box.append(term, description);
+        return box;
+      }));
+      planDetail.hidden = false;
+    } catch (error) {
+      if (JSON.stringify(input) === JSON.stringify(planInput())) planStatus.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
   const simulate = find('#a1-simulate');
+  let pendingRun;
   simulate.addEventListener('submit', async event => {
     event.preventDefault();
     const button = simulate.querySelector('button');
     const runStatus = find('#a1-run-status');
-    const {start, end, mode} = Object.fromEntries(new FormData(simulate));
+    const {start, end, capital, savedOnly} = Object.fromEntries(new FormData(simulate));
+    const {ticker: symbol, mode, policy} = planInput();
     button.disabled = true;
-    runStatus.textContent = 'OCI 분봉에서 PointA의 A1 적용 전후를 비교하는 중입니다.';
+    runStatus.textContent = '저장된 분봉의 거래일을 확인하는 중입니다.';
     try {
-      const ticker = POINT_A.dataset.ticker;
-      const pinned = start >= POINT_A.period[0] && end <= POINT_A.period[1];
-      const datasetId = pinned ? POINT_A.dataset.id : (await getResponse('minute-dataset?' +
-        new URLSearchParams({ticker}))).headers.get('X-Dataset-Id');
-      if (!datasetId) throw new Error('OCI 분봉 데이터를 확인할 수 없습니다.');
+      if (start > end) throw new Error('시작일과 종료일을 확인하세요.');
+      const pinned = symbol === POINT_A.dataset.ticker && start >= POINT_A.period[0] && end <= POINT_A.period[1];
+      const dataResponse = await getResponse('minute-dataset?' + new URLSearchParams({ticker: symbol,
+        ...(pinned ? {id: POINT_A.dataset.id} : {})}));
+      const datasetId = dataResponse.headers.get('X-Dataset-Id');
+      if (!datasetId) throw new Error('선택한 종목의 분봉 데이터를 확인할 수 없습니다.');
+      const {sessions} = await dataResponse.json();
+      const days = new Set(sessions.map(([day]) => day));
+      if (!days.has(start) || !days.has(end)) {
+        throw new Error('분봉이 저장된 거래일을 선택하세요. ' + sessions[0][0] + ' ~ ' + sessions.at(-1)[0][0]);
+      }
+      if (!savedOnly) {
+        const rows = await request({ticker: symbol, mode});
+        const dates = rows.map(row => row.target_date).filter(day => days.has(day) && day >= start && day <= end).sort();
+        for (const [index, day] of dates.entries()) {
+          runStatus.textContent = '장전 계획 ' + (index + 1) + '/' + dates.length + ' · ' + day;
+          try {
+            await plan({ticker: symbol, date: day, mode, policy});
+          } catch (error) {
+            throw new Error(day + ' 계획 생성 실패. ' + error.message);
+          }
+        }
+      }
+      runStatus.textContent = '분봉 체결을 재생하고 결과를 저장하는 중입니다.';
+      const input = {ticker: symbol, datasetId, start, end, scope: 'all', policy,
+        orderPlanMode: mode, initialCapital: Number(capital)};
+      const payload = JSON.stringify(input);
+      if (pendingRun?.payload !== payload) pendingRun = {id: crypto.randomUUID(), payload};
       const response = await getResponse('simulation-runs', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
         signal: AbortSignal.timeout(55_000),
-        body: JSON.stringify({id: crypto.randomUUID(), ticker, datasetId, start, end, scope: 'all',
-          policy: {...POINT_A.policy, name: 'PointA · Agentic A1', agentMode: mode}, initialCapital: POINT_A.initialCapital}),
+        body: JSON.stringify({id: pendingRun.id, ...input}),
       });
       const {id} = await response.json();
+      pendingRun = null;
       runStatus.textContent = '비교 결과를 저장했습니다.';
       window.dispatchEvent(new Event('simulation-history-updated'));
       location.hash = 'results/' + id;
@@ -138,15 +231,34 @@ export function mountAgenticDecision(getResponse) {
   void load();
 }
 
+const pct = value => Number(value.toFixed(3)) + '%';
+
 export function renderAgentComparison(result, percentage, ratio) {
   find('#a1-comparison').hidden = !result;
+  const orderPlan = result?.version === PLAN_VERSION;
+  find('#l4-result-plans').hidden = !orderPlan;
   if (!result) return;
+  find('#a1-comparison-title').textContent = 'Agentic Simulation · ' + (orderPlan ? 'L4 장전 지정가' : 'A1');
   const {mode, covered, expected, missing, blockedDays, difference, off, on} = result;
-  find('#a1-comparison-coverage').textContent = modes[mode] + ' 판단 ' + covered + '/' + expected + '거래일 · 실제 매수 차단 ' +
+  find('#a1-comparison-coverage').textContent = modes[mode] + (orderPlan ? ' 주문 계획 ' : ' 판단 ') + covered + '/' + expected + '거래일 · ' + (orderPlan ? '신규·추가 주문 보류/회피 ' : '실제 매수 차단 ') +
     blockedDays.length + '일 · 수익률 차이 ' + (difference > 0 ? '+' : '') + difference.toFixed(2) + '%p · Luna API 비용 별도.' +
     (mode === 'retrospective' ? ' 당시 이용 가능 시각을 적용한 사후 복원 실험입니다.' : '') +
-    (missing.length ? ' 판단 누락일은 기본 정책 적용 (' + missing.join(', ') + ').' : '');
-  find('#a1-comparison-rows').replaceChildren(...[['OFF', off], ['ON', on]].map(([label, values]) => {
+    (missing.length ? ' 기록 누락일은 기본 조건 적용 (' + missing.join(', ') + ').' : '');
+  if (orderPlan) {
+    find('#a1-comparison-coverage').textContent += ' 매수 선주문 기본 ' + off.submitted + '건 / 적용 ' + on.submitted + '건.';
+    if (result.noAnchor.length) {
+      find('#a1-comparison-coverage').textContent += ' 전일 마감 기준가 없음 (' + result.noAnchor.join(', ') + ').';
+    }
+    find('#l4-result-plan-rows').replaceChildren(...result.records.map(row => {
+      const li = document.createElement('li');
+      const {entryDip, spacing, targets} = row.adjustment;
+      li.textContent = [row.target_date, AGENT_ACTIONS[row.opinion.action], '첫 진입 −' + pct(entryDip),
+        '추가 간격 ' + pct(spacing), '익절 ' + targets.map(pct).join(' / '), row.opinion.rationale].join(' · ');
+      return li;
+    }));
+  }
+  const rows = orderPlan ? [['기본 지정가', off], ['Agentic 지정가', on]] : [['OFF', off], ['ON', on]];
+  find('#a1-comparison-rows').replaceChildren(...rows.map(([label, values]) => {
     const tr = document.createElement('tr');
     for (const value of [label, percentage(values.net), percentage(values.drawdown), values.count,
       percentage(values.win), percentage(values.averageWin), percentage(values.averageLoss), ratio(values.payoffRatio)]) {

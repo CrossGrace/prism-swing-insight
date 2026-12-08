@@ -24,12 +24,6 @@ const policies = SOURCE_ARMS.filter(([id]) => id !== 'S00');
 const policySelect = element('policy');
 for (const [id, label] of policies) {
   policySelect.add(new Option(id + ' · ' + label, id));
-  const item = document.createElement('li');
-  const link = document.createElement('a');
-  link.href = '#research/v3/' + id;
-  link.textContent = id + ' · ' + label;
-  item.append(link);
-  element('policy-list').append(item);
 }
 for (const [index, scenario] of SCENARIOS.entries()) element('case').add(new Option(scenario.id, index));
 

@@ -172,8 +172,8 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
     if (reduced) events.at(-1).decisionId = decisionId;
     return true;
   }
-  function sell(date, b, n, ref, reason, decisionId) {
-    const price = ref * (1 - slip),
+  function sell(date, b, n, ref, reason, decisionId, limitFill = false) {
+    const price = limitFill ? ref : ref * (1 - slip),
       gross = n * price,
       cost = (basis * n) / shares,
       after = gross * (1 - fee - tax),
@@ -208,12 +208,14 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
   for (const [dayIndex, {date, bars, complete, priorCompleteClose, sessionStartMinute}] of sessions.entries()) {
     let pending = null;
     const openingMinute = sessionStartMinute ?? bars[0].minute;
+    const fixedExit = research.fixedSessionOrders ? supervisor?.exit(date, openingMinute) : undefined;
     const anchor = pos?.ladderAnchor ?? priorCompleteClose;
     const restingOrders = new Map();
     const submit = (minute, time) => {
       const first = pos?.stage ?? 0;
       if (!(anchor > 0) || pos?.exitStage) return;
       const adjustment = supervisor?.order(date, minute - executionDelayMinutes);
+      if (adjustment?.skip) return;
       for (let stage = first; stage < Math.min(stageLimit, first + restingDepth); stage++) {
         if (restingOrders.has(stage)) continue;
         const limit = anchor * (1 - (adjustment?.entryDip ?? p.entryDip) / 100)
@@ -254,7 +256,7 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
       const stageOrder = restingOrders.get(stage);
       if (resting && stageOrder && b.minute >= stageOrder.activeMinute && b.low <= stageOrder.limit * fillFactor
           && (!activeStop || b.low > activeStop)) {
-        const macro = supervisor?.buy(date, b.minute) ?? overlay?.(date, b.minute);
+        const macro = research.fixedSessionOrders ? null : supervisor?.buy(date, b.minute) ?? overlay?.(date, b.minute);
         if (macro?.action === 'PAUSE') {
           stageOrder.pausedBy = macro.requestId;
           stageOrder.pausedTouches = (stageOrder.pausedTouches ?? 0) + 1;
@@ -277,11 +279,11 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
               stageOrder.reductionPct = macro.reduction;
             }
             restingOrders.delete(stage);
-            if (i < bars.length - 1) submit(b.minute + 1 + executionDelayMinutes, b.time);
+            if (!research.fixedSessionOrders && i < bars.length - 1) submit(b.minute + 1 + executionDelayMinutes, b.time);
           }
         }
       }
-      const exit = pos && supervisor?.exit(date, b.minute);
+      const exit = pos && (research.fixedSessionOrders ? fixedExit : supervisor?.exit(date, b.minute));
       if (pos) {
         maxAge = Math.max(maxAge, dayIndex - pos.firstDay + 1);
         occupied++;
@@ -306,12 +308,13 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
             // Limit exits at the target even on an opening gap. Stops take priority on a collision.
             while (pos && pos.exitStage < 3) {
               const target = pos.avg * (1 + (exit?.targets ?? p.targets)[pos.exitStage] / 100);
-              if (b.high < target) break;
+              // A fixed sell limit needs enough room for execution friction without selling below its limit.
+              if (b.high * (research.fixedSessionOrders ? (1 - slip) : 1) < target) break;
               const left = 3 - pos.exitStage;
               const n = Math.ceil(shares / left);
               pos.exitStage++;
               mark(target);
-              sell(date, b, n, target, '분할익절 ' + pos.exitStage + '차', exit?.id);
+              sell(date, b, n, target, '분할익절 ' + pos.exitStage + '차', exit?.id, research.fixedSessionOrders);
             }
             mark(b.high);
           }

@@ -66,9 +66,9 @@
     </section>
   </section>
   <section id="agentic-decision" hidden>
-    <header class="page-heading"><h1>Agentic Decision</h1><span class="badge">A1 · Luna Max</span></header>
+    <header class="page-heading"><h1>Agentic Decision</h1><span class="badge">Layer 4 · Luna Max</span></header>
     <section class="panel" aria-labelledby="agent-record-heading">
-      <h2 id="agent-record-heading">일자별 장전 판단</h2>
+      <h2 id="agent-record-heading">Agent Intelligence · 일자별 장전 판단</h2>
       <div class="v3-controls">
         <label class="field">종목 <select id="a1-ticker"></select></label>
         <label class="field">기록 <select id="a1-history"><option value="">생성할 날짜 직접 선택</option></select></label>
@@ -88,16 +88,29 @@
       </div>
     </section>
     <section class="panel" aria-labelledby="agent-simulation-heading">
-      <h2 id="agent-simulation-heading">Agentic Simulation</h2>
-      <p>같은 분봉·자금·체결 비용으로 A1 적용 전후를 비교합니다. 판단이 없는 거래일은 기본 정책으로 재생하고 결과에 표시합니다.</p>
-      <form id="a1-simulate" class="v3-controls">
-        <label class="field">시작일 <input name="start" type="date" required value="2026-09-11"></label>
-        <label class="field">종료일 <input name="end" type="date" required value="2026-12-01"></label>
-        <label class="field">재생 기록 <select name="mode">
+      <h2 id="agent-simulation-heading">Agentic Order Plan</h2>
+      <p>장전 시황과 A1 판단을 저장 정책에 적용해 분할매수·익절 조건을 정합니다.</p>
+      <form id="l4-plan" class="v3-controls">
+        <label class="field">저장 정책 <select name="policy" required></select></label>
+        <label class="field">계획 거래일 <input name="date" type="date" required></label>
+        <label class="field">계획 구분 <select name="mode">
           <option value="retrospective">과거 복원</option><option value="observed">당일 장전 실측</option>
         </select></label>
-        <button type="submit">OCI PointA 비교 실행</button>
-        <a class="button secondary" href="#editor">다른 정책으로 비교</a>
+        <button type="submit">장전 주문 계획 생성</button>
+        <a href="#editor">정책 편집</a>
+      </form>
+      <p id="l4-plan-status" role="status"></p>
+      <dl id="l4-plan-detail" class="metrics" hidden></dl>
+    </section>
+    <section class="panel" aria-labelledby="l4-sim-heading">
+      <h2 id="l4-sim-heading">Agentic Simulation</h2>
+      <p>저장한 장전 지정가를 분봉으로 체결 검증합니다. 계획이 없는 날은 기본 지정가 조건을 적용하고 결과에 표시합니다.</p>
+      <form id="a1-simulate" class="v3-controls">
+        <label class="field">시작일 <input name="start" type="date" required value="2026-11-26"></label>
+        <label class="field">종료일 <input name="end" type="date" required value="2026-11-30"></label>
+        <label class="field">초기 현금 (원) <input name="capital" type="number" required min="1" step="1" value="10000000"></label>
+        <label><input name="savedOnly" type="checkbox"> 저장 계획만 재생</label>
+        <button type="submit">Agentic Simulation 실행</button>
       </form>
       <p id="a1-run-status" role="status"></p>
     </section>
@@ -307,13 +320,17 @@
               <p><a id="result-lineage-link" hidden>정책 계보 보기</a><span id="result-lineage-missing" hidden>정책 계보 미확인</span></p>
               <dl class="metrics" id="metrics"></dl>
               <div id="a1-comparison" hidden>
-                <h3>Agentic Simulation · A1</h3>
+                <h3 id="a1-comparison-title">Agentic Simulation</h3>
                 <p id="a1-comparison-coverage"></p>
-                <div class="table-wrap"><table aria-label="A1 적용 전후 성과">
-                  <thead><tr><th scope="col">A1</th><th scope="col">순수익률</th><th scope="col">최대 낙폭</th><th scope="col">완료 거래</th><th scope="col">승률</th><th scope="col">평균 이익</th><th scope="col">평균 손실</th><th scope="col">손익비</th></tr></thead>
+                <div class="table-wrap"><table aria-label="Agentic 적용 전후 성과">
+                  <thead><tr><th scope="col">조건</th><th scope="col">순수익률</th><th scope="col">최대 낙폭</th><th scope="col">완료 거래</th><th scope="col">승률</th><th scope="col">평균 이익</th><th scope="col">평균 손실</th><th scope="col">손익비</th></tr></thead>
                   <tbody id="a1-comparison-rows"></tbody>
                 </table></div>
               </div>
+              <details id="l4-result-plans" hidden>
+                <summary>거래일별 장전 주문 계획</summary>
+                <ul id="l4-result-plan-rows"></ul>
+              </details>
               <details><summary>실행 당시 정책 설정</summary><dl class="params" id="parameters"></dl></details>
               <button type="button" id="copy-audit-policy">정책 수정</button>
               <p id="copy-policy-status" role="status"></p>
@@ -403,25 +420,6 @@
             </label>
             <label class="field">진입 방식 <select name="entryMode"></select></label>
           </div>
-          <fieldset id="policy-supervision">
-            <legend>판단 옵션</legend>
-            <div class="fields">
-              <label><input type="checkbox" name="lunaEnabled"> 기존 Luna 판단</label>
-              <label>Agentic A1 <select name="agentMode">
-                <option value="">끄기</option><option value="observed">장전 실측 재생</option><option value="retrospective">과거 복원 재생</option>
-              </select></label>
-              <label><input type="checkbox" name="marketEnabled"> 시황 판단</label>
-              <label id="adaptive-pricing"><input type="checkbox" name="adaptivePricing"> 변동성 기반 지정가</label>
-              <label id="evidence-arm-field" hidden>판단 기록 구분 <select name="evidenceArm"><option value="">기본</option></select></label>
-            </div>
-            <button id="load-market-history" type="button" hidden disabled>선택 구간 시황 불러오기</button>
-            <p id="market-history-status" role="status"></p>
-            <details id="policy-evidence-field" hidden>
-              <summary>다른 시황·Luna 기록 사용</summary>
-              <label class="field">재생 기록 JSON <input id="policy-evidence" type="file" accept=".json,application/json"></label>
-            </details>
-            <p class="hint" id="supervision-hint"></p>
-          </fieldset>
           <fieldset id="ladder-inputs" hidden><legend>자본금 분할 정책</legend>
             <div class="fields" id="ladder-weights"></div>
             <div class="fields">
@@ -450,9 +448,7 @@
           <label class="field capital-field">초기 현금(원)
             <input id="initial-capital" type="number" min="1" step="10000" value="10000000" required>
           </label>
-          <label id="macro-file-field" class="field" hidden>OCI 매크로 의견 JSON
-            <input id="macro-file" type="file" accept=".json,application/json">
-          </label>
+
           <small class="hint">표시용 시뮬레이션 자금입니다. 보유 주식은 정수 단위로 계산합니다.</small>
         </div>
         <button id="run-simulation" type="button" class="primary" disabled>시뮬레이션 실행</button>
