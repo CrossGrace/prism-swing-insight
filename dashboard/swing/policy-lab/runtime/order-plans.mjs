@@ -6,6 +6,7 @@ import {openTime, timestamp} from './v3-market.mjs';
 
 export const PLAN_VERSION = 'L4-v2';
 export const LEGACY_PLAN_VERSION = 'L4-v1';
+export const STATEFUL_PLAN_VERSION = 'L4-v3-stateful';
 
 export function orderPlanPolicy(input) {
   if (!isLadderMode(input?.entryMode)) throw new Error('분할매수 정책을 선택하세요.');
@@ -18,6 +19,7 @@ const factorValid = value => Number.isFinite(value) && value >= 0.75 && value <=
 
 export function validPlanOpinion(opinion, evidence) {
   return Object.hasOwn(AGENT_ACTIONS, opinion?.action)
+    && (opinion.sizeFactor === undefined || (Number.isFinite(opinion.sizeFactor) && opinion.sizeFactor >= 0.25 && opinion.sizeFactor <= 1))
     && factorValid(opinion.entryFactor) && factorValid(opinion.spacingFactor)
     && Array.isArray(opinion.targetFactors) && opinion.targetFactors.length === 3
     && opinion.targetFactors.every(factorValid)
@@ -33,15 +35,15 @@ export function adjustedLadder(policy, opinion) {
   if (!targets.every((target, index) => target > (targets[index - 1] ?? 0) && target < 100)) {
     throw new Error('조정된 익절 목표가 오름차순 범위를 벗어났습니다.');
   }
-  return {entryDip, spacing, targets};
+  return {entryDip, spacing, targets, ...(opinion.sizeFactor === undefined ? {} : {sizeFactor: opinion.sizeFactor})};
 }
 
-export function runOrderPlanReplay(ticker, sessions, policy, capital, mode, version, records, {strict = false} = {}) {
+export function runOrderPlanReplay(ticker, sessions, policy, capital, mode, version, records, {strict = false, stateful = false, volumeParticipation = 0.05} = {}) {
   const plans = new Map();
   const missing = [];
   const noAnchor = [];
   for (const {date, priorCompleteClose} of sessions) {
-    const row = records.find(item => item.target_date === date && item.ticker === ticker && item.version === version && item.mode === mode);
+    const row = records.find(item => item.target_date === date && item.ticker === ticker && item.version === (typeof version === 'function' ? version(date) : version) && item.mode === mode);
     const open = openTime(date, 540);
     const asOf = timestamp(row?.as_of);
     const completed = timestamp(row?.completed_at);
@@ -64,7 +66,7 @@ export function runOrderPlanReplay(ticker, sessions, policy, capital, mode, vers
   if (!plans.size) throw new Error('선택한 기간에 저장된 L4 주문 계획이 없습니다. 장전 주문 계획을 먼저 생성하세요.');
   const resting = {...policy, entryMode: 'restingLadder',
     maxHoldDays: policy.entryMode === 'capitalLadder' ? policy.signalHoldDays ?? policy.maxHoldDays : policy.maxHoldDays};
-  const research = {restingDepth: policy.restingDepth ?? 7, fixedSessionOrders: true};
+  const research = {restingDepth: policy.restingDepth ?? 7, fixedSessionOrders: true, ...(stateful ? {frozenQuantity: true, volumeParticipation} : {})};
   const baseline = runLadder(sessions, resting, capital, 0, undefined, research);
   const pure = runLadder(policy.entryMode === 'capitalLadder' ? prepareLadder(sessions) : sessions, policy, capital, 0, undefined, {restingDepth: policy.restingDepth ?? 1});
   const a1 = runLadder(sessions, resting, capital, 0, undefined, research, {
@@ -83,12 +85,13 @@ export function runOrderPlanReplay(ticker, sessions, policy, capital, mode, vers
   const metrics = ({liquidatedNet: net, drawdown, win, averageWin, averageLoss, payoffRatio, trades, orders}) =>
     ({net, drawdown, win, averageWin, averageLoss, payoffRatio, count: trades.length, submitted: orders?.length ?? 0});
   return {ledger, comparison: {
-    mode, version: PLAN_VERSION, strict, covered: plans.size, expected: sessions.length, missing, noAnchor,
+    mode, version: stateful ? STATEFUL_PLAN_VERSION : PLAN_VERSION, strict, covered: plans.size, expected: sessions.length, missing, noAnchor,
     pure: metrics(pure), a1: metrics(a1), off: metrics(baseline), on: metrics(ledger),
     equity: {pure: pure.dailyEquity, resting: baseline.dailyEquity, a1: a1.dailyEquity, agentic: ledger.dailyEquity},
     difference: ledger.liquidatedNet - baseline.liquidatedNet,
     blockedDays: [...plans].filter(([, plan]) => plan.row.opinion.action !== 'ALLOW').map(([date]) => date),
     records: [...plans.values()].map(({row, adjustment}) => ({...row, adjustment})),
+    executionModel: stateful ? {volumeParticipation, partialRemainder: 'CANCELLED', intrabar: 'STOP_FIRST_NO_SAME_BAR_PROFIT'} : undefined,
     cost: {status: 'UNPRICED', inputTokens: [...plans.values()].reduce((sum, {row}) => sum + (row.usage?.input_tokens ?? 0), 0), outputTokens: [...plans.values()].reduce((sum, {row}) => sum + (row.usage?.output_tokens ?? 0), 0)},
   }};
 }

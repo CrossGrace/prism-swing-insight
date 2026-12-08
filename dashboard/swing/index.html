@@ -111,10 +111,10 @@
         <label class="field">시작일 <input name="start" type="date" required value="2026-11-26"></label>
         <label class="field">종료일 <input name="end" type="date" required value="2026-11-30"></label>
         <label class="field">초기 현금 (원) <input name="capital" type="number" required min="1" step="1" value="10000000"></label>
-        <label class="field">실행 방식 <select name="runMode"><option value="strict">엄격 재생 · 누락 차단</option><option value="generate">누락 계획 생성 후 엄격 재생</option><option value="hybrid">혼합 연구 · 누락일 기본 정책</option></select></label>
+        <label class="field">실행 방식 <select name="runMode"><option value="stateful">계좌 상태 기반 · 서버 순차 실행</option><option value="strict" selected>엄격 재생 · 누락 차단</option><option value="generate">누락 계획 생성 후 엄격 재생</option><option value="hybrid">혼합 연구 · 누락일 기본 정책</option></select></label>
         <button type="submit">Agentic Simulation 실행</button>
       </form>
-      <p id="a1-run-status" role="status"></p><div id="aw-coverage" class="aw-coverage" hidden></div>
+      <p id="a1-run-status" role="status"></p><button type="button" id="aw-job-refresh">서버 작업 조회</button><div id="aw-coverage" class="aw-coverage" hidden></div>
     </section>
     <section class="panel aw-stage" data-aw-pane="history" hidden><div class="section-heading"><h2>일자별 판단 기록</h2><a href="#results">통합 시뮬레이션 결과</a></div><div class="table-wrap"><table class="aw-history"><thead><tr><th>거래일</th><th>구분</th><th>A1 판단</th><th>상세</th></tr></thead><tbody id="aw-history-rows"></tbody></table></div></section>
   </section>

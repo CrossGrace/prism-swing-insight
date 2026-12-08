@@ -68,6 +68,7 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
   const fillFactor = 1 - (research.restingPenetrationBps ?? 0) / 10_000;
   const weights = p.weights ?? DEFAULT_WEIGHTS;
   const stageLimit = weights[6] > 0 ? 7 : 6;
+  if (research.frozenQuantity && (!resting || !research.fixedSessionOrders || !(research.volumeParticipation > 0 && research.volumeParticipation <= 1))) throw new Error('선주문 수량/거래량 설정 오류');
   const restingDepth = research.restingDepth ?? 1;
   if (!Number.isInteger(restingDepth) || restingDepth < 1 || restingDepth > 7) {
     throw new Error('선주문 개수는 1~7개입니다.');
@@ -123,7 +124,7 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
       unrealizedPnl: round(shares * b.close - basis),
     });
   }
-  function buy(date, b, i, price, reduction = 0, sizingPrice = price, decisionId) {
+  function buy(date, b, i, price, reduction = 0, sizingPrice = price, decisionId, frozenQuantity) {
     const stage = pos?.stage ?? 0,
       budget = pos?.budget ?? Math.min(cash, initialCapital);
     const equity = cash + shares * sizingPrice;
@@ -133,7 +134,7 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
       resting && stage && p.maxAddShares ? p.maxAddShares : Infinity,
       Math.floor(Math.min(cash, room, budget * allocation / 100) / (sizingPrice * (1 + fee))),
     );
-    const n = quantity(weights[stage] * (1 - reduction / 100));
+    const n = Math.min(quantity(weights[stage] * (1 - reduction / 100)), frozenQuantity ?? Infinity);
     const reduced = decisionId && reduction > 0 && n < quantity(weights[stage]);
     if (n < 1) return false;
     if (!pos)
@@ -211,6 +212,9 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
     const fixedExit = research.fixedSessionOrders ? supervisor?.exit?.(date, openingMinute) : undefined;
     const anchor = pos?.ladderAnchor ?? priorCompleteClose;
     const restingOrders = new Map();
+    let reservedCash = cash, reservedShares = shares;
+    const planningState = {cash, shares, averageBuy: pos?.avg ?? null, stage: pos?.stage ?? 0, exitStage: pos?.exitStage ?? 0, campaignBudget: pos?.budget ?? Math.min(cash, initialCapital), ladderAnchor: anchor ?? null, entryDate: pos?.date ?? null, holdingDays: pos ? dayIndex - pos.firstDay : 0};
+    if (research.frozenQuantity) supervisor?.sessionOpen?.(date, planningState);
     const submit = (minute, time) => {
       const first = pos?.stage ?? 0;
       if (!(anchor > 0) || pos?.exitStage) return;
@@ -221,6 +225,14 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
         const limit = anchor * (1 - (adjustment?.entryDip ?? p.entryDip) / 100)
           * (1 - (adjustment?.spacing ?? p.addStepPct) / 100) ** stage;
         const order = {date, time, stage: stage + 1, limit, activeMinute: minute, status: 'EXPIRED'};
+        if (research.frozenQuantity) {
+          const budget = planningState.campaignBudget * weights[stage] / 100 * (adjustment?.sizeFactor ?? 1);
+          const room = (reservedCash + reservedShares * limit) * p.maxExposurePct / 100 - reservedShares * limit;
+          const n = Math.max(0, Math.floor(Math.min(reservedCash, room, budget) / (limit * (1 + fee))));
+          order.quantity = Math.min(n, p.maxPositionShares ? Math.max(0, p.maxPositionShares - reservedShares) : Infinity, stage && p.maxAddShares ? p.maxAddShares : Infinity);
+          if (!order.quantity) break;
+          reservedCash -= order.quantity * limit * (1 + fee); reservedShares += order.quantity;
+        }
         if (adjustment?.id) order.priceDecisionId = adjustment.id;
         restingOrders.set(stage, order);
         orders.push(order);
@@ -268,10 +280,16 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
         if (macro?.action !== 'PAUSE') {
           const ref = Math.min(b.open, stageOrder.limit);
           const price = Math.min(stageOrder.limit, ref * (1 + slip));
-          bought = buy(date, b, dayIndex, price, macro?.reduction, stageOrder.limit);
+          const cap = research.frozenQuantity ? Math.min(stageOrder.quantity, Math.floor(b.volume * research.volumeParticipation)) : undefined;
+          const before = shares;
+          bought = buy(date, b, dayIndex, price, macro?.reduction, stageOrder.limit, stageOrder.priceDecisionId, cap);
           if (bought) {
             pos.ladderAnchor = anchor;
             stageOrder.status = 'FILLED';
+            if (research.frozenQuantity) {
+              stageOrder.filledQuantity = shares - before;
+              if (stageOrder.filledQuantity < stageOrder.quantity) stageOrder.status = 'PARTIAL_CANCELLED';
+            }
             stageOrder.fillTime = b.time;
             stageOrder.fillPrice = price;
             if (macro) {
@@ -348,6 +366,7 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
       }
     }
     const close = bars.at(-1).close;
+    if (research.frozenQuantity) supervisor?.sessionClose?.(date, {cash, shares, averageBuy: pos?.avg ?? null, stage: pos?.stage ?? 0, exitStage: pos?.exitStage ?? 0, campaignBudget: pos?.budget ?? Math.min(cash, initialCapital), ladderAnchor: pos?.ladderAnchor ?? null, entryDate: pos?.date ?? null, holdingDays: pos ? dayIndex - pos.firstDay + 1 : 0});
     dailyEquity.push({
       date,
       cash: round(cash),

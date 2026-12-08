@@ -3,7 +3,7 @@ import {AGENT_ACTIONS} from './runtime/agentic-decisions.mjs';
 import {kstDate} from './runtime/macro-context.mjs';
 import {POINT_A} from './runtime/point-a.mjs';
 import {isLadderMode} from './capital-ladder.mjs';
-import {PLAN_VERSION, LEGACY_PLAN_VERSION} from './runtime/order-plans.mjs';
+import {PLAN_VERSION, LEGACY_PLAN_VERSION, STATEFUL_PLAN_VERSION} from './runtime/order-plans.mjs';
 
 const find = selector => document.querySelector(selector);
 const modes = {observed: '장전 실측', retrospective: '과거 복원'};
@@ -237,6 +237,14 @@ export function mountAgenticDecision(getResponse, policies) {
       const available = new Set(recorded.map(row => row.target_date));
       const absent = requiredDays.filter(day => !available.has(day));
       coverage.textContent = 'A1 ' + (requiredDays.length - absent.length) + '/' + requiredDays.length + '일 · 누락 ' + (absent.join(', ') || '없음');
+      if (runMode === 'stateful') {
+        if (mode !== 'retrospective') throw new Error('상태 기반 연구는 과거 복원 모드에서 실행하세요.');
+        const requestBody = {ticker: symbol, datasetId, start, end, policy, initialCapital: Number(capital)};
+        const job = await getResponse('agentic-jobs', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(requestBody)}).then(r=>r.json());
+        localStorage.setItem('prism-agentic-job', JSON.stringify(job));
+        runStatus.textContent = '서버 작업 등록 · ' + job.id + ' · 아래 작업 조회 버튼으로 확인';
+        return;
+      }
       if (runMode !== 'hybrid' && absent.length) throw new Error('A1 판단 누락: ' + absent.join(', '));
       if (runMode === 'generate') {
         const rows = await request({ticker: symbol, mode});
@@ -271,6 +279,16 @@ export function mountAgenticDecision(getResponse, policies) {
       button.disabled = false;
     }
   });
+  find('#aw-job-refresh').addEventListener('click', async () => {
+    const status = find('#a1-run-status');
+    try {
+      const job = JSON.parse(localStorage.getItem('prism-agentic-job') ?? 'null');
+      if (!job) throw new Error('저장된 서버 작업이 없습니다.');
+      const result = await getResponse('agentic-jobs?' + new URLSearchParams({id:job.id, runId:job.runId})).then(r=>r.json());
+      status.textContent = '서버 작업: ' + result.status;
+      if (result.status === 'completed') {window.dispatchEvent(new Event('simulation-history-updated')); location.hash = 'results/' + job.runId;}
+    } catch(error) {status.textContent = error.message;}
+  });
   syncContext(date.max, mode.value);
   void load();
 }
@@ -279,7 +297,7 @@ const pct = value => Number(value.toFixed(3)) + '%';
 
 export function renderAgentComparison(result, percentage, ratio) {
   find('#a1-comparison').hidden = !result;
-  const orderPlan = [PLAN_VERSION, LEGACY_PLAN_VERSION].includes(result?.version);
+  const orderPlan = [PLAN_VERSION, LEGACY_PLAN_VERSION, STATEFUL_PLAN_VERSION].includes(result?.version);
   find('#l4-result-plans').hidden = !orderPlan;
   if (!result) return;
   find('#a1-comparison-title').textContent = 'Agentic Simulation · ' + (orderPlan ? 'L4 장전 지정가' : 'A1');

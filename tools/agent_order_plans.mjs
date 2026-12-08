@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {AGENT_ACTIONS, AGENT_MODES, isAgentDay, validAgentDecision} from '../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
-import {adjustedLadder, orderPlanPolicy, PLAN_VERSION, validPlanOpinion} from '../dashboard/swing/policy-lab/runtime/order-plans.mjs';
+import {adjustedLadder, orderPlanPolicy, PLAN_VERSION, STATEFUL_PLAN_VERSION, validPlanOpinion} from '../dashboard/swing/policy-lab/runtime/order-plans.mjs';
 import {kstDate} from '../dashboard/swing/policy-lab/runtime/macro-context.mjs';
 import {LUNA_EFFORT, LUNA_MODEL} from '../dashboard/swing/policy-lab/runtime/v3-decisions.mjs';
 import {openTime, timestamp} from '../dashboard/swing/policy-lab/runtime/v3-market.mjs';
@@ -10,6 +10,10 @@ export function orderPlanVersion(policy) {
   const {id, name, ...parameters} = orderPlanPolicy(policy);
   const hash = createHash('sha256').update(JSON.stringify(Object.entries(parameters).sort())).digest('hex');
   return PLAN_VERSION + ':' + hash;
+}
+
+export function statefulPlanVersion(policy, datasetId, portfolioState) {
+  return STATEFUL_PLAN_VERSION + ':' + createHash('sha256').update(JSON.stringify([orderPlanVersion(policy), datasetId, Object.entries(portfolioState).sort()])).digest('hex');
 }
 
 export function readOrderPlans(store, ticker, version, {start, end = start, mode}) {
@@ -28,7 +32,7 @@ const schema = {
   },
 };
 
-async function planWithLuna(key, input, fetcher) {
+async function planWithLuna(key, input, fetcher, stateful = false) {
   try {
     const response = await fetcher('https://api.openai.com/v1/responses', {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(45_000),
@@ -43,10 +47,11 @@ async function planWithLuna(key, input, fetcher) {
           '전체 정책을 읽고 매수 비중, 최대 노출, 손절 및 최대 보유기간과 조정의 상충관계를 설명한다.',
           '상승·횡보·하락 가능성과 반대 근거를 비교하고 뉴스 단독으로 투자 판단을 확정하지 않는다.',
           'A1의 WAIT 또는 AVOID는 신규 및 추가 매수 제한으로 유지하되 보유분 익절 계획은 별도로 검토한다.',
-          '손절, 자금, 주문 수량, 보유일을 수정하지 않는다. 한국어 근거와 근거 ID 1~8개를 반환한다.',
+          stateful ? '전일 계좌 상태에 근거하여 sizeFactor 0.25~1로 신규/추가 주문 수량 축소를 제안한다. 손절과 최대 보유기간은 유지한다. 가격·수량 계산은 엔진이 한다.' : '손절, 자금, 주문 수량, 보유일을 수정하지 않는다.',
+          '한국어 근거와 근거 ID 1~8개를 반환한다.',
         ].join(' '),
         input: JSON.stringify(input),
-        text: {format: {type: 'json_schema', name: 'prism_agent_order_plan', strict: true, schema}},
+        text: {format: {type: 'json_schema', name: 'prism_agent_order_plan', strict: true, schema: stateful ? {...schema, required: [...schema.required, 'sizeFactor'], properties: {...schema.properties, sizeFactor: {type: 'number'}}} : schema}},
       }),
     });
     if (!response.ok) throw new Error('Luna request failed');
@@ -60,12 +65,14 @@ async function planWithLuna(key, input, fetcher) {
   }
 }
 
-export async function generateOrderPlan({store, key, ticker, date, mode, policy: inputPolicy, fetcher = fetch, clock = Date.now}) {
+export async function generateOrderPlan({store, key, ticker, date, mode, policy: inputPolicy, fetcher = fetch, clock = Date.now, portfolioState, datasetId}) {
   const policy = orderPlanPolicy(inputPolicy);
   if (!isAgentDay(date) || !AGENT_MODES.includes(mode) || date > kstDate(clock())) {
     throw new AgentDecisionError('거래일과 판단 구분을 확인하세요.', 400);
   }
-  const version = orderPlanVersion(policy);
+  const stateful = portfolioState !== undefined;
+  if (stateful && (mode !== 'retrospective' || !/^[0-9a-f]{64}$/.test(datasetId ?? '') || !Number.isFinite(portfolioState.cash) || portfolioState.cash < 0 || !Number.isSafeInteger(portfolioState.shares) || portfolioState.shares < 0 || !(portfolioState.priorClose > 0))) throw new AgentDecisionError('계좌 상태 또는 데이터셋을 확인하세요.', 400);
+  const version = stateful ? statefulPlanVersion(policy, datasetId, portfolioState) : orderPlanVersion(policy);
   const filter = {start: date, mode};
   const [existing] = await readOrderPlans(store, ticker, version, filter);
   if (existing) return existing;
@@ -85,10 +92,14 @@ export async function generateOrderPlan({store, key, ticker, date, mode, policy:
   {
     if (!key?.trim()) throw new AgentDecisionError('서버의 Luna API 연결이 설정되지 않았습니다.', 503);
     ({opinion, usage} = await planWithLuna(key.trim(), {date, ticker, asOf: a1.as_of, marketIntelligence: evidence,
-      agentIntelligence: a1.opinion, basePolicy: policy}, fetcher));
+      agentIntelligence: a1.opinion, basePolicy: policy, ...(stateful ? {portfolioState} : {})}, fetcher, stateful));
   }
   if (a1.opinion.action !== 'ALLOW') opinion.action = a1.opinion.action;
   opinion.a1Action = a1.opinion.action;
+  if (stateful) {
+    if (!Number.isFinite(opinion.sizeFactor)) throw new AgentDecisionError('수량 조정값이 없습니다.', 422);
+    opinion.portfolioState = portfolioState;
+  }
   if (!validPlanOpinion(opinion, evidence)) throw new AgentDecisionError('Luna 주문 계획의 조정 범위 또는 근거를 확인하세요.', 422);
   try {
     adjustedLadder(policy, opinion);
