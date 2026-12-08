@@ -140,3 +140,7 @@ tr.selected {background: var(--accent-tint)}
   outline: 2px solid currentColor;
   outline-offset: 3px;
 }
+
+#agentic-decision .metrics dd, #l4-result-plans {overflow-wrap: anywhere}
+#agentic-decision .agent-narrative {grid-column: 1 / -1}
+#agentic-decision .agent-narrative dd {font-weight: 500}

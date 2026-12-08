@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {POINT_A} from '../dashboard/swing/policy-lab/runtime/point-a.mjs';
+import {generateOrderPlan, orderPlanVersion} from '../tools/agent_order_plans.mjs';
+import {createRun} from '../netlify/functions/simulation-runs.mjs';
+
+const ticker = '010060';
+const warmup = '2026-11-25';
+const day = '2026-11-26';
+const later = '2026-11-27';
+const mode = 'retrospective';
+const asOf = day + 'T08:59:59+09:00';
+const now = Date.parse(day + 'T16:00:00+09:00');
+const policy = {...POINT_A.policy, name: 'PointA 테스트'};
+const evidence = [{id: 'macro:known', availableAt: day + 'T08:40:00+09:00'}];
+const a1 = {ticker, target_date: day, mode, model: 'gpt-6-luna', effort: 'max',
+  version: 'A1', as_of: asOf, completed_at: day + 'T15:00:00+09:00', evidence,
+  opinion: {action: 'ALLOW', rationale: '당시 시황', evidence_ids: [evidence[0].id]}};
+const opinion = {action: 'ALLOW', rationale: '보수적 매수가, 가까운 익절', evidence_ids: [evidence[0].id],
+  entryFactor: 1.25, spacingFactor: 1.2, targetFactors: [0.75, 1, 1.25]};
+
+function storeFixture(a1Row) {
+  let saved;
+  return async (_table, query, options) => {
+    if (options?.method === 'POST') {
+      saved = JSON.parse(options.body);
+      return [saved];
+    }
+    return query.version === 'eq.A1' ? [a1Row] : saved ? [saved] : [];
+  };
+}
+const reply = result => Response.json({status: 'completed',
+  output: [{content: [{type: 'output_text', text: JSON.stringify(result)}]}]});
+
+const bars = (low, exitHigh) => [
+  ['090000', 100000, 100000, low, 100000, 1000],
+  ['090100', 100000, exitHigh, 100000, 100000, 1000],
+  ['151900', 100000, 100000, 100000, 100000, 1000],
+];
+const data = {version: 1, ticker, validationStart: day,
+  sessions: [[warmup, bars(100000, 100000)], [day, bars(95000, 100000)], [later, bars(96000, 100000)]]};
+const input = {policy, orderPlanMode: mode, scope: 'all', start: day, end: later, initialCapital: 10_000_000};
+const run = (row, source = data) => createRun(source, input, undefined, [], [row]).result;
+
+test('L4 calls Luna once per policy and date, with no minute bars and no future evidence', async () => {
+  const store = storeFixture({...a1, evidence: [...evidence, {id: 'future', availableAt: day + 'T10:00:00+09:00'}]});
+  const args = {store, ticker, policy, mode, key: 'fixture', date: day, clock: () => now,
+    fetcher: async (_url, request) => {
+      const body = JSON.parse(request.body);
+      assert.equal(body.reasoning.effort, 'max');
+      const context = JSON.parse(body.input);
+      assert.deepEqual(Object.keys(context).sort(), ['agentIntelligence', 'asOf', 'basePolicy', 'date', 'marketIntelligence', 'ticker']);
+      assert.deepEqual(context.marketIntelligence, evidence);
+      assert.deepEqual(context.basePolicy, {entryDip: 4, spacing: 0.5, targets: [4, 8, 12]});
+      return reply(opinion);
+    }};
+  const row = await generateOrderPlan(args);
+  assert.equal(row.version, orderPlanVersion(policy));
+  assert.equal(row.version, orderPlanVersion({...policy, name: '다른 이름', marketEnabled: true}));
+  assert.notEqual(row.version, orderPlanVersion({...policy, targets: [4, 9, 12]}));
+  assert.deepEqual(await generateOrderPlan({...args, key: ''}), row);
+  for (const change of [{entryFactor: 1.251}, {targetFactors: [1.25, 0.75, 0.75], evidence_ids: ['future']}]) {
+    await assert.rejects(generateOrderPlan({...args, store: storeFixture(a1), fetcher: async () => reply({...opinion, ...change})}), /범위 또는 근거/);
+  }
+  const narrow = {...policy, targets: [4, 4.1, 4.2]};
+  await assert.rejects(generateOrderPlan({...args, policy: narrow, store: storeFixture(a1),
+    fetcher: async () => reply({...opinion, targetFactors: [1.25, 0.75, 1]})}), /오름차순/);
+});
+
+test('L4 pre-submits prices independent of that session bars and applies the adjusted sell target', () => {
+  const row = {...a1, version: orderPlanVersion(policy), opinion};
+  const result = run(row);
+  const dayOrders = result.orders.filter(order => order.date === day);
+  assert.equal(dayOrders.length, 6);
+  assert.equal(dayOrders[0].limit, 95000);
+  assert.ok(Math.abs(dayOrders[1].limit - 94430) < 1e-8);
+  assert.ok(dayOrders.every(order => order.activeMinute === 540 && order.time === null));
+  const changed = {...data, sessions: [[warmup, bars(100000, 100000)],
+    [day, bars(99900, 100000)], [later, bars(96000, 100000)]]};
+  const changedOrders = run(row, changed).orders.filter(order => order.date === day);
+  assert.deepEqual(changedOrders.map(order => order.limit), dayOrders.map(order => order.limit));
+  assert.equal(changedOrders[0].status, 'EXPIRED');
+  assert.equal(dayOrders[0].status, 'FILLED');
+  const firstExit = result.events.find(event => event.date === day && event.side === 'sell');
+  assert.equal(firstExit.price, 97850);
+  assert.equal(firstExit.reason, '분할익절 1차');
+  assert.deepEqual(result.orderPlanComparison.missing, [later]);
+  assert.equal(result.orderPlanComparison.covered, 1);
+});
+
+test('L4 inherits A1 avoidance before the open and rejects late observed or wrong-policy plans', async () => {
+  const avoid = {...a1, opinion: {...a1.opinion, action: 'AVOID'}};
+  const row = await generateOrderPlan({store: storeFixture(avoid), ticker, date: day, policy, mode, clock: () => now,
+    fetcher: () => assert.fail('A1 veto must not invoke a second model')});
+  const result = run(row);
+  assert.deepEqual(result.orderPlanComparison.blockedDays, [day]);
+  assert.equal(result.orders.some(order => order.date === day), false);
+  assert.ok(result.orders.some(order => order.date === later));
+  for (const wrong of [{version: 'L4-v1:other'}, {ticker: '010120'}, {completed_at: day + 'T08:59:59+09:00'}]) {
+    assert.throws(() => run({...row, ...wrong}), /저장된 L4 주문 계획이 없습니다/);
+  }
+  const observed = {...a1, mode: 'observed', completed_at: asOf};
+  const times = [Date.parse(asOf), Date.parse(asOf), Date.parse(day + 'T09:00:00+09:00')];
+  await assert.rejects(generateOrderPlan({store: storeFixture(observed), key: 'fixture', ticker, date: day,
+    policy, mode: 'observed', fetcher: async () => reply(opinion), clock: () => times.shift()}), /장 시작 전까지/);
+});

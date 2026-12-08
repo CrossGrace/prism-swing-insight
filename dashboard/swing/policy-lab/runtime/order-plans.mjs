@@ -1,0 +1,85 @@
+import {AGENT_ACTIONS} from './agentic-decisions.mjs';
+import {FIELDS, validatePolicy} from './contracts.mjs';
+import {isLadderMode, LADDER_FIELDS, runLadder} from '../capital-ladder.mjs';
+import {LUNA_EFFORT, LUNA_MODEL} from './v3-decisions.mjs';
+import {openTime, timestamp} from './v3-market.mjs';
+
+export const PLAN_VERSION = 'L4-v1';
+
+export function orderPlanPolicy(input) {
+  if (!isLadderMode(input?.entryMode)) throw new Error('분할매수 정책을 선택하세요.');
+  const fields = ['id', 'name', 'entryMode', 'restingDepth', ...LADDER_FIELDS, ...FIELDS.map(([name]) => name)];
+  return validatePolicy(Object.fromEntries(fields.filter(name => Object.hasOwn(input, name))
+    .map(name => [name, input[name]])));
+}
+
+const factorValid = value => Number.isFinite(value) && value >= 0.75 && value <= 1.25;
+
+export function validPlanOpinion(opinion, evidence) {
+  return Object.hasOwn(AGENT_ACTIONS, opinion?.action)
+    && factorValid(opinion.entryFactor) && factorValid(opinion.spacingFactor)
+    && Array.isArray(opinion.targetFactors) && opinion.targetFactors.length === 3
+    && opinion.targetFactors.every(factorValid)
+    && typeof opinion.rationale === 'string' && opinion.rationale.trim() && opinion.rationale.length <= 1000
+    && Array.isArray(opinion.evidence_ids) && opinion.evidence_ids.length >= 1 && opinion.evidence_ids.length <= 8
+    && opinion.evidence_ids.every(id => evidence.some(item => item.id === id));
+}
+
+export function adjustedLadder(policy, opinion) {
+  const entryDip = Math.min(99, policy.entryDip * opinion.entryFactor);
+  const spacing = Math.min(20, policy.addStepPct * opinion.spacingFactor);
+  const targets = policy.targets.map((target, index) => target * opinion.targetFactors[index]);
+  if (!targets.every((target, index) => target > (targets[index - 1] ?? 0) && target < 100)) {
+    throw new Error('조정된 익절 목표가 오름차순 범위를 벗어났습니다.');
+  }
+  return {entryDip, spacing, targets};
+}
+
+export function runOrderPlanReplay(ticker, sessions, policy, capital, mode, version, records) {
+  const plans = new Map();
+  const missing = [];
+  const noAnchor = [];
+  for (const {date, priorCompleteClose} of sessions) {
+    const row = records.find(item => item.target_date === date && item.ticker === ticker && item.version === version && item.mode === mode);
+    const open = openTime(date, 540);
+    const asOf = timestamp(row?.as_of);
+    const completed = timestamp(row?.completed_at);
+    if (!(priorCompleteClose > 0)) noAnchor.push(date);
+    if (!row || !(asOf >= openTime(date, 0) && asOf < open && completed >= asOf)
+        || (mode === 'observed' ? !(completed < open) : !(completed >= open))
+        || row.model !== LUNA_MODEL || row.effort !== LUNA_EFFORT
+        || !Array.isArray(row.evidence) || !validPlanOpinion(row.opinion, row.evidence)
+        || !row.opinion.evidence_ids.every(id => row.evidence.some(item => item.id === id
+          && timestamp(item.availableAt) <= asOf && (mode !== 'observed' || !item.reconstructed)))) {
+      missing.push(date);
+      continue;
+    }
+    const {opinion} = row;
+    const adjustment = adjustedLadder(policy, opinion);
+    const id = [row.version, mode, date].join(':');
+    plans.set(date, {row, id, adjustment});
+  }
+  if (!plans.size) throw new Error('선택한 기간에 저장된 L4 주문 계획이 없습니다. 장전 주문 계획을 먼저 생성하세요.');
+  const resting = {...policy, entryMode: 'restingLadder',
+    maxHoldDays: policy.entryMode === 'capitalLadder' ? policy.signalHoldDays ?? policy.maxHoldDays : policy.maxHoldDays};
+  const research = {restingDepth: policy.restingDepth ?? 7, fixedSessionOrders: true};
+  const baseline = runLadder(sessions, resting, capital, 0, undefined, research);
+  const ledger = runLadder(sessions, resting, capital, 0, undefined, research, {
+    order(date) {
+      const plan = plans.get(date);
+      if (plan) return {...plan.adjustment, id: plan.id, skip: plan.row.opinion.action !== 'ALLOW'};
+    },
+    exit(date) {
+      const plan = plans.get(date);
+      if (plan) return {targets: plan.adjustment.targets, id: plan.id};
+    },
+  });
+  const metrics = ({liquidatedNet: net, drawdown, win, averageWin, averageLoss, payoffRatio, trades, orders}) =>
+    ({net, drawdown, win, averageWin, averageLoss, payoffRatio, count: trades.length, submitted: orders.length});
+  return {ledger, comparison: {
+    mode, version: PLAN_VERSION, covered: plans.size, expected: sessions.length, missing, noAnchor,
+    off: metrics(baseline), on: metrics(ledger), difference: ledger.liquidatedNet - baseline.liquidatedNet,
+    blockedDays: [...plans].filter(([, plan]) => plan.row.opinion.action !== 'ALLOW').map(([date]) => date),
+    records: [...plans.values()].map(({row, adjustment}) => ({...row, adjustment})),
+  }};
+}
