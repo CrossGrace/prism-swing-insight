@@ -190,7 +190,23 @@ export async function backfillMacro({store, sessions, fredKey, fetcher = fetch, 
     realtime_end: [vintages.at(-1), last.usSession].sort().at(-1),
     observation_start: shift(first.date, -120), observation_end: shift(last.date, -1)};
   const all = new Map();
-  for (const id of Object.keys(INDICATORS)) all.set(id, await fredSeries(id, fredKey, vintageParams, fetcher));
+  for (const id of Object.keys(INDICATORS)) {
+    try {
+      const rows = await fredSeries(id, fredKey, vintageParams, fetcher);
+      all.set(id, {rows, useVintages: true});
+    } catch (error) {
+      if (error.message !== `FRED HTTP 400 (${id}: vintage date rejected)`) throw error;
+      if (!INDICATORS[id][3]) {
+        log(id + ' historical vintages unavailable');
+        all.set(id, {rows: [], useVintages: true});
+        continue;
+      }
+      const {observation_start, observation_end} = vintageParams;
+      const rows = await fredSeries(id, fredKey, {observation_start, observation_end}, fetcher);
+      all.set(id, {rows, useVintages: false});
+      log(id + ' reconstructed from the current FRED close history');
+    }
+  }
   const archived = new Map((await store(ARCHIVE, {ticker: 'eq.010060', select: 'report_date,observations',
     and: `(report_date.gte.${first.date},report_date.lte.${last.date})`})).map(row => [row.report_date, row.observations]));
   const existing = new Set((await store(MACRO, {phase: 'eq.reconstructed', select: 'report_date',
@@ -198,8 +214,12 @@ export async function backfillMacro({store, sessions, fredKey, fetcher = fetch, 
   const now = clock().toISOString();
   for (const [i, session] of sessions.entries()) {
     if (existing.has(session.date)) continue;
-    const indicators = Object.keys(INDICATORS).map(id => macroIndicator(id, all.get(id), session, now,
-      INDICATORS[id][3] ? session.usSession : vintages[i]));
+    const indicators = [...all].map(([id, {rows, useVintages}]) => {
+      const vintage = useVintages ? (INDICATORS[id][3] ? session.usSession : vintages[i]) : null;
+      const indicator = macroIndicator(id, rows, session, now, vintage);
+      return {...indicator, availableAt: null,
+        ...(useVintages ? {} : {availabilityBasis: 'reconstructed_close_history'})};
+    });
     const nasdaq = archived.get(session.date)?.find(item => item.series === 'NASDAQ'
       && item.marketDate === session.usSession && Number.isFinite(item.close) && Number.isFinite(item.value));
     const index = indicators.findIndex(item => item.id === 'NASDAQCOM');

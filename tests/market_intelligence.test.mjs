@@ -261,3 +261,33 @@ test('FRED backfill errors identify the rejected input without exposing provider
     fetcher: async () => Response.json({error_message: 'The value for variable api_key is not registered. sensitive-fixture'}, {status: 400}),
   }), {message: 'FRED HTTP 400 (NASDAQCOM: API key rejected)'});
 });
+
+test('backfill falls back to reconstructed close history when a stock index rejects vintage dates', async () => {
+  let saved;
+  let fallback = 0;
+  await backfillMacro({
+    store: async (_table, _query, options) => {
+      if (options) saved = JSON.parse(options.body);
+      return [];
+    },
+    sessions: [previousSession], fredKey: 'fixture', clock: () => new Date(capture), log: () => {},
+    fetcher: async url => {
+      const series = url.searchParams.get('series_id');
+      const vintage = url.searchParams.has('realtime_start');
+      if (['SP500', 'CPIAUCSL'].includes(series) && vintage) {
+        return Response.json({error_message: 'Bad Request. The realtime_start parameter is not supported.'}, {status: 400});
+      }
+      if (series !== 'SP500') return Response.json({observations: []});
+      fallback++;
+      return Response.json({observations: [{date: '2026-11-26', value: '100'},
+        {date: '2026-11-27', value: '101'}, {date: '2026-11-30', value: '110'}]});
+    },
+  });
+  const byId = Object.fromEntries(saved.indicators.map(row => [row.id, row]));
+  assert.equal(fallback, 1);
+  assert.equal(saved.phase, 'reconstructed');
+  assert.equal(byId.SP500.value, 101);
+  assert.equal(byId.SP500.availableAt, null);
+  assert.equal(byId.SP500.availabilityBasis, 'reconstructed_close_history');
+  assert.equal(byId.CPIAUCSL.value, null);
+});
