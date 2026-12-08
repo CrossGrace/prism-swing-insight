@@ -1,3 +1,4 @@
+import {AGENT_MODES} from './agentic-decisions.mjs';
 import {LADDER_DEFAULTS, RESTING_DEFAULTS, isLadderMode, validateLadder} from '../capital-ladder.mjs';
 import {STRATEGY_IDS} from './registry.mjs';
 
@@ -39,7 +40,7 @@ export const TICKERS = new Map([['010060', 'OCI홀딩스'], ['010120', 'LS ELECT
 export const MAX_DATASET_BYTES = 4_000_000;
 
 export const REPLAY_OPTIONS = ['lunaEnabled', 'marketEnabled', 'adaptivePricing', 'evidenceArm',
-  'restingDepth', 'sourceRunId'];
+  'restingDepth', 'sourceRunId', 'agentMode'];
 
 export function validatePolicy(input) {
   const policy = {
@@ -75,6 +76,10 @@ export function validatePolicy(input) {
       || (policy.restingDepth !== undefined && (!Number.isInteger(policy.restingDepth)
         || policy.restingDepth < 1 || policy.restingDepth > 7))) {
     throw new Error('판단 옵션 또는 동시 지정가 주문 수를 확인하세요.');
+  }
+  if (policy.agentMode != null && (!AGENT_MODES.includes(policy.agentMode)
+      || !isLadderMode(policy.entryMode) || policy.lunaEnabled)) {
+    throw new Error('A1 재생은 분할매수 정책에서 사용하며 기존 Luna 재생과 동시에 켤 수 없습니다.');
   }
   if (isLadderMode(policy.entryMode)) validateLadder(policy);
   if (policy.entryMode === 'restingLadder' && policy.stopAnchor !== 'average') {

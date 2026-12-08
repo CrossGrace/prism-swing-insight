@@ -11,7 +11,7 @@ import {macroTimeline} from './macro-context.mjs';
 const roles = ['market', 'buy', 'sell'];
 const dateAt = at => new Date(at + 9 * 3_600_000).toISOString().slice(0, 10);
 
-export function replayWithSupervision(ticker, all, sessions, policy, capital, evidence = {}, macroEvidence) {
+export function replayWithSupervision(ticker, all, sessions, policy, capital, evidence = {}, macroEvidence, agent) {
   const {lunaEnabled, marketEnabled, adaptivePricing, evidenceArm, restingDepth} = policy;
   if (!isLadderMode(policy.entryMode)) throw new Error('판단 옵션은 분할매수 정책에서만 사용할 수 있습니다.');
   const {market = [], decisions = [], providerDecisions = decisions} = evidence;
@@ -63,9 +63,14 @@ export function replayWithSupervision(ticker, all, sessions, policy, capital, ev
       const action = marketRules(sample(openTime(date, minute), ticker));
       return action === 'KEEP' ? null : {action, id: 'RULE_' + action};
     });
+  const withAgent = agent ? {...supervisor,
+    buy(date, minute) {
+      return agent.buy(date, minute) ?? supervisor.buy(date, minute);
+    },
+  } : supervisor;
   const resting = policy.entryMode === 'restingLadder';
   const ledger = runLadder(resting ? sessions : prepareLadder(sessions), policy, capital, 0, undefined,
-    {restingDepth}, supervisor);
+    {restingDepth}, withAgent);
   const applied = new Set([...ledger.events, ...(ledger.supervisorAudit ?? [])].map(row => row.decisionId));
   for (const order of ledger.orders ?? []) {
     for (const id of [order.priceDecisionId, order.decisionId, ...(order.pauseDecisionIds ?? [])]) applied.add(id);
