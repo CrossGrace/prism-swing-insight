@@ -62,6 +62,20 @@ test('retrospective generation freezes archived input and reuses the immutable d
   assert.equal(modelCalls, 1);
 });
 
+test('A1 provider failures retain a safe diagnostic without exposing provider text', async () => {
+  const store = async (table) => {
+    if (table === DECISIONS || table === MACRO || table === REPORTS) return [];
+    assert.equal(table, ARCHIVE);
+    return [{observations: [
+      {id: 'prior', series: 'SOLAR_DAILY', value: -1, availableAt: knownAt, observedAt: knownAt},
+    ]}];
+  };
+  await assert.rejects(generateAgentDecision({ticker, date: day, mode: 'retrospective', store, key: 'fixture',
+    clock: () => Date.parse(captured), fetcher: async () => Response.json({error: {message: 'private provider details'}}, {status: 401}),
+  }), error => error.status === 502 && error.diagnostic === 'luna_http_401'
+    && !error.message.includes('private provider details'));
+});
+
 test('Policy total runs A1 OFF and ON on the same bars and preserves missing dates', () => {
   const bars = Array.from({length: 17}, (_, index) => {
     const value = index < 14 ? 50000 : index === 14 ? 47200 : 47800;

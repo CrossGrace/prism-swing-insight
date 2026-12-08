@@ -47,7 +47,7 @@ export default async function handler(request, context) {
             await generateAgentDecision({store, key, ticker, date: day, mode: 'retrospective'});
           } catch (error) {
             console.error('agent market journal failed', ticker, day,
-              error instanceof AgentDecisionError ? error.status : 'internal');
+              error instanceof AgentDecisionError ? (error.diagnostic ?? 'status_' + error.status) : 'internal');
           }
         }
       };

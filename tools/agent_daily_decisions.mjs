@@ -18,9 +18,10 @@ export function readAgentDecisions(store, ticker, {start, end, mode, limit = 300
 }
 
 export class AgentDecisionError extends Error {
-  constructor(message, status) {
+  constructor(message, status, diagnostic) {
     super(message);
     this.status = status;
+    this.diagnostic = diagnostic;
   }
 }
 
@@ -85,18 +86,25 @@ async function askLuna(key, input, fetcher) {
         text: {format: {type: 'json_schema', name: 'prism_agent_a1', strict: true, schema}},
       }),
     });
-    if (!reply.ok) throw new Error('HTTP ' + reply.status);
+    if (!reply.ok) throw Object.assign(new Error('provider request failed'), {providerStatus: reply.status});
     const body = await reply.json();
-    if (body.status !== 'completed') throw new Error('incomplete');
+    if (body.status !== 'completed') throw Object.assign(new Error('incomplete'), {diagnostic: 'luna_incomplete'});
     const output = body.output.flatMap(item => item.content ?? [])
       .filter(item => item.type === 'output_text').map(item => item.text).join('');
     const opinion = JSON.parse(output);
     if (!['market', 'sector', 'company', 'rationale'].every(field =>
       typeof opinion[field] === 'string' && opinion[field].trim() && opinion[field].length <= 1000)
-        || !Array.isArray(opinion.evidence_ids) || opinion.evidence_ids.length > 8) throw new Error('invalid opinion');
+        || !Array.isArray(opinion.evidence_ids) || opinion.evidence_ids.length > 8) {
+      throw Object.assign(new Error('invalid opinion'), {diagnostic: 'luna_invalid_opinion'});
+    }
     return {opinion, usage: body.usage ?? null};
-  } catch {
-    throw new AgentDecisionError('Luna Max 판단을 받지 못했습니다. Luna API 설정과 실행 상태를 확인하세요.', 502);
+  } catch (error) {
+    if (error instanceof AgentDecisionError) throw error;
+    const diagnostic = Number.isInteger(error?.providerStatus) && error.providerStatus >= 100 && error.providerStatus <= 599
+      ? 'luna_http_' + error.providerStatus
+      : ['luna_incomplete', 'luna_invalid_opinion'].includes(error?.diagnostic) ? error.diagnostic
+        : error instanceof SyntaxError ? 'luna_invalid_json' : 'luna_transport_or_response';
+    throw new AgentDecisionError('Luna Max 판단을 받지 못했습니다. Luna API 설정과 실행 상태를 확인하세요.', 502, diagnostic);
   }
 }
 
