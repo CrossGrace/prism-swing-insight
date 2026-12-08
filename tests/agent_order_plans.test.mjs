@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {krxLimit, krxTick} from '../dashboard/swing/policy-lab/runtime/krx-ticks.mjs';
+import {runLadder} from '../dashboard/swing/policy-lab/capital-ladder.mjs';
 import {POINT_A} from '../dashboard/swing/policy-lab/runtime/point-a.mjs';
 import {generateOrderPlan, orderPlanVersion, statefulPlanVersion} from '../tools/agent_order_plans.mjs';
 import {createRun} from '../netlify/functions/simulation-runs.mjs';
@@ -172,4 +174,22 @@ test('public workflow envelope encrypts request and rejects tampering or the wro
   const bytes=Buffer.from(encoded,'base64url'); bytes[bytes.length-1]^=1;
   assert.throws(()=>decodeJob(bytes.toString('base64url'),secret));
   assert.notEqual(jobTitle(payload.owner,payload.runId,secret),jobTitle('other',payload.runId,secret));
+});
+
+test('KRX common stock ticks round buy down and take-profit up, including band boundaries',()=>{
+  for (const [price,tick] of [[1999,1],[2000,5],[5000,10],[20000,50],[50000,100],[200000,500],[500000,1000]]) assert.equal(krxTick(price),tick);
+  assert.equal(krxLimit(94430,'buy'),94400);
+  assert.equal(krxLimit(97850,'sell'),97900);
+  assert.equal(krxLimit(199999,'sell'),200000);
+});
+test('stateful profit-taking carries partial quantity without enabling additional buys',()=>{
+  const p={...POINT_A.policy,entryMode:'restingLadder',maxHoldDays:3,entryDip:5,targets:[3,8,12]};
+  const bars=[{minute:540,time:'090000',open:100000,high:100000,low:95000,close:95000,volume:1000},
+    {minute:541,time:'090100',open:98000,high:100000,low:98000,close:99000,volume:20},
+    {minute:542,time:'090200',open:98000,high:100000,low:93000,close:99000,volume:20}];
+  const result=runLadder([{date:day,bars,complete:true,priorCompleteClose:100000,sessionStartMinute:540}],p,10000000,0,undefined,{fixedSessionOrders:true,frozenQuantity:true,volumeParticipation:0.05,restingDepth:7});
+  const sells=result.events.filter(e=>e.side==='sell');
+  assert.equal(sells.length,2);
+  assert.ok(sells.every(e=>e.shares===1 && e.reason==='분할익절 1차' && e.price===97900));
+  assert.equal(result.events.filter(e=>e.side==='buy').length,1);
 });

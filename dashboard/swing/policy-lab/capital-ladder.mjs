@@ -1,4 +1,5 @@
 // Completed-minute signals and next-minute orders. All amounts are KRW.
+import {krxLimit} from './runtime/krx-ticks.mjs';
 export const DEFAULT_WEIGHTS = [10, 10, 10, 20, 20, 30, 0];
 export const LADDER_FIELDS = ['weights', 'targets', 'entryDip', 'stopAnchor', 'addMode', 'signalHoldDays'];
 export const LADDER_DEFAULTS = {
@@ -213,20 +214,23 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
     const anchor = pos?.ladderAnchor ?? priorCompleteClose;
     const restingOrders = new Map();
     let reservedCash = cash, reservedShares = shares;
-    const planningState = {cash, shares, averageBuy: pos?.avg ?? null, stage: pos?.stage ?? 0, exitStage: pos?.exitStage ?? 0, campaignBudget: pos?.budget ?? Math.min(cash, initialCapital), ladderAnchor: anchor ?? null, entryDate: pos?.date ?? null, holdingDays: pos ? dayIndex - pos.firstDay : 0};
+    const planningState = {cash, shares, averageBuy: pos?.avg ?? null, stage: pos?.stage ?? 0, exitStage: pos?.exitStage ?? 0, exitRemaining: pos?.exitRemaining ?? 0, campaignBudget: pos?.budget ?? Math.min(cash, initialCapital), ladderAnchor: anchor ?? null, entryDate: pos?.date ?? null, holdingDays: pos ? dayIndex - pos.firstDay : 0};
     if (research.frozenQuantity) supervisor?.sessionOpen?.(date, planningState);
     const submit = (minute, time) => {
       const first = pos?.stage ?? 0;
-      if (!(anchor > 0) || pos?.exitStage) return;
+      if (!(anchor > 0) || pos?.exitStage || pos?.exitRemaining) return;
       const adjustment = supervisor?.order(date, minute - executionDelayMinutes);
       if (adjustment?.skip) return;
       for (let stage = first; stage < Math.min(stageLimit, first + restingDepth); stage++) {
         if (restingOrders.has(stage)) continue;
-        const limit = anchor * (1 - (adjustment?.entryDip ?? p.entryDip) / 100)
+        const rawLimit = anchor * (1 - (adjustment?.entryDip ?? p.entryDip) / 100)
           * (1 - (adjustment?.spacing ?? p.addStepPct) / 100) ** stage;
+        if (research.frozenQuantity && rawLimit < 1) break;
+        const limit = research.frozenQuantity ? krxLimit(rawLimit, 'buy') : rawLimit;
         const order = {date, time, stage: stage + 1, limit, activeMinute: minute, status: 'EXPIRED'};
         if (research.frozenQuantity) {
-          const budget = planningState.campaignBudget * weights[stage] / 100 * (adjustment?.sizeFactor ?? 1);
+          const allocation = planningState.campaignBudget * weights[stage] / 100 * (adjustment?.sizeFactor ?? 1);
+          const budget = stage === 0 && p.firstEntryKrw ? Math.min(allocation, p.firstEntryKrw) : allocation;
           const room = (reservedCash + reservedShares * limit) * p.maxExposurePct / 100 - reservedShares * limit;
           const n = Math.max(0, Math.floor(Math.min(reservedCash, room, budget) / (limit * (1 + fee))));
           order.quantity = Math.min(n, p.maxPositionShares ? Math.max(0, p.maxPositionShares - reservedShares) : Infinity, stage && p.maxAddShares ? p.maxAddShares : Infinity);
@@ -279,7 +283,8 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
         }
         if (macro?.action !== 'PAUSE') {
           const ref = Math.min(b.open, stageOrder.limit);
-          const price = Math.min(stageOrder.limit, ref * (1 + slip));
+          const rawPrice = Math.min(stageOrder.limit, ref * (1 + slip));
+          const price = research.frozenQuantity ? Math.min(stageOrder.limit, krxLimit(rawPrice, 'sell')) : rawPrice;
           const cap = research.frozenQuantity ? Math.min(stageOrder.quantity, Math.floor(b.volume * research.volumeParticipation)) : undefined;
           const before = shares;
           bought = buy(date, b, dayIndex, price, macro?.reduction, stageOrder.limit, research.frozenQuantity ? stageOrder.priceDecisionId : undefined, cap);
@@ -324,15 +329,25 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
           // The intrabar high may have preceded a resting purchase.
           if (!bought) {
             // Limit exits at the target even on an opening gap. Stops take priority on a collision.
+            let remainingVolume = research.frozenQuantity ? Math.floor(b.volume * research.volumeParticipation) : Infinity;
             while (pos && pos.exitStage < 3) {
-              const target = pos.avg * (1 + (exit?.targets ?? p.targets)[pos.exitStage] / 100);
+              const rawTarget = pos.avg * (1 + (exit?.targets ?? p.targets)[pos.exitStage] / 100);
+              const target = research.frozenQuantity ? krxLimit(rawTarget, 'sell') : rawTarget;
               // A fixed sell limit needs enough room for execution friction without selling below its limit.
               if (b.high * (research.fixedSessionOrders ? (1 - slip) : 1) < target) break;
               const left = 3 - pos.exitStage;
-              const n = Math.ceil(shares / left);
-              pos.exitStage++;
+              const stageNumber = pos.exitStage + 1;
+              const intended = research.frozenQuantity ? (pos.exitRemaining ?? Math.ceil(shares / left)) : Math.ceil(shares / left);
+              const n = Math.min(intended, remainingVolume, shares);
+              if (n <= 0) break;
+              if (research.frozenQuantity) {
+                remainingVolume -= n;
+                pos.exitRemaining = n < intended ? intended - n : null;
+              }
+              if (!pos.exitRemaining) pos.exitStage++;
               mark(target);
-              sell(date, b, n, target, '분할익절 ' + pos.exitStage + '차', exit?.id, research.fixedSessionOrders);
+              sell(date, b, n, target, '분할익절 ' + stageNumber + '차', exit?.id, research.fixedSessionOrders);
+              if (pos?.exitRemaining) break;
             }
             mark(b.high);
           }
@@ -350,7 +365,7 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
       }
       mark(b.close);
       if (resting) {
-        if (pos?.exitStage || !pos && (bought || stage > 0)) {
+        if (pos?.exitStage || pos?.exitRemaining || !pos && (bought || stage > 0)) {
           for (const outstanding of restingOrders.values()) outstanding.status = 'CANCELLED_EXIT';
           restingOrders.clear();
         }
@@ -366,7 +381,7 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
       }
     }
     const close = bars.at(-1).close;
-    if (research.frozenQuantity) supervisor?.sessionClose?.(date, {cash, shares, averageBuy: pos?.avg ?? null, stage: pos?.stage ?? 0, exitStage: pos?.exitStage ?? 0, campaignBudget: pos?.budget ?? Math.min(cash, initialCapital), ladderAnchor: pos?.ladderAnchor ?? null, entryDate: pos?.date ?? null, holdingDays: pos ? dayIndex - pos.firstDay + 1 : 0});
+    if (research.frozenQuantity) supervisor?.sessionClose?.(date, {cash, shares, averageBuy: pos?.avg ?? null, stage: pos?.stage ?? 0, exitStage: pos?.exitStage ?? 0, exitRemaining: pos?.exitRemaining ?? 0, campaignBudget: pos?.budget ?? Math.min(cash, initialCapital), ladderAnchor: pos?.ladderAnchor ?? null, entryDate: pos?.date ?? null, holdingDays: pos ? dayIndex - pos.firstDay + 1 : 0});
     dailyEquity.push({
       date,
       cash: round(cash),

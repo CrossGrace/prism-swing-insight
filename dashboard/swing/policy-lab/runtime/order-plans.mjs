@@ -92,7 +92,7 @@ export function runOrderPlanReplay(ticker, sessions, policy, capital, mode, vers
     difference: ledger.liquidatedNet - baseline.liquidatedNet,
     blockedDays: [...plans].filter(([, plan]) => plan.row.opinion.action !== 'ALLOW').map(([date]) => date),
     records: [...plans.values()].map(({row, adjustment}) => ({...row, adjustment})),
-    executionModel: stateful ? {volumeParticipation, partialRemainder: 'CANCELLED', intrabar: 'STOP_FIRST_NO_SAME_BAR_PROFIT'} : undefined,
+    executionModel: stateful ? {volumeParticipation, partialRemainder: 'CANCELLED', profitExitRemainder: 'CARRIED', tickModel: 'KRX_COMMON_SHARE', emergencyExitVolume: 'UNCONSTRAINED', intrabar: 'STOP_FIRST_NO_SAME_BAR_PROFIT'} : undefined,
     cost: {status: 'UNPRICED', inputTokens: [...plans.values()].reduce((sum, {row}) => sum + (row.usage?.input_tokens ?? 0), 0), outputTokens: [...plans.values()].reduce((sum, {row}) => sum + (row.usage?.output_tokens ?? 0), 0)},
   }};
 }

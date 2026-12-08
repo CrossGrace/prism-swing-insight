@@ -14,7 +14,7 @@ export async function statefulSimulation(source, input, {store, key, generate = 
   const sessions = all.slice(first, last + 1);
   if (sessions.some(s => !s.complete || !(s.priorCompleteClose > 0))) throw new Error('Strict replay requires complete sessions and prior close: ' + sessions.filter(s => !s.complete || !(s.priorCompleteClose > 0)).map(s => s.date).join(', '));
   const capital = input.initialCapital, records = [], versions = new Map(), a1Records = [];
-  let state = {cash: capital, shares: 0, averageBuy: null, stage: 0, exitStage: 0, campaignBudget: capital, ladderAnchor: null, entryDate: null, holdingDays: 0};
+  let state = {cash: capital, shares: 0, averageBuy: null, stage: 0, exitStage: 0, exitRemaining: 0, campaignBudget: capital, ladderAnchor: null, entryDate: null, holdingDays: 0};
   for (let i = 0; i < sessions.length; i++) {
     const {date, priorCompleteClose} = sessions[i];
     const portfolioState = {...state, priorClose: priorCompleteClose};
