@@ -1,3 +1,4 @@
+import {mountAgenticDecision, renderAgentComparison} from './agentic-decision-view.mjs';
 import {mountMarketIntelligence} from './market-intelligence-view.mjs';
 import {SOURCE_ARMS} from './v3-provider-study.mjs';
 import {HISTORY_ARMS} from './runtime/v3-history-study.mjs';
@@ -166,6 +167,7 @@ function loadPolicyFields(policy) {
   macroInput.value = '';
   find('#policy-source').hidden = !policy.sourceRunId;
   find('#policy-source-link').href = '#results/' + (policy.sourceRunId ?? '');
+  form.elements.agentMode.value = policy.agentMode ?? '';
   form.elements.evidenceArm.value = policy.evidenceArm ?? '';
   for (const field of ['lunaEnabled', 'marketEnabled', 'adaptivePricing']) form.elements[field].checked = policy[field] === true;
   for (const field of ['name', 'entryMode', ...FIELDS.map(([field]) => field)]) {
@@ -216,6 +218,7 @@ function draftPolicy() {
   const values = new FormData(form);
   return validatePolicy({
     ...editedPolicy, id: editedPolicy.id, name: values.get('name').trim(),
+    agentMode: ladderMode() ? form.elements.agentMode.value || null : null,
     lunaEnabled: ladderMode() && form.elements.lunaEnabled.checked,
     marketEnabled: ladderMode() && form.elements.marketEnabled.checked,
     adaptivePricing: restingMode() && form.elements.adaptivePricing.checked,
@@ -683,6 +686,7 @@ function renderResult({id, summary, result, created_at}) {
   find('#result-meta').textContent = TICKERS.get(summary.ticker) + ' · ' + summary.start + ' ~ ' + summary.end
     + ' · ' + names[summary.scope] + ' · ' + (summary.origin ?? '대시보드 실행')
     + ' · ' + timestamp.format(new Date(created_at));
+  renderAgentComparison(result.agentComparison, percentage, ratioLabel);
   describeList(find('#metrics'), [
     ...(Number.isFinite(metrics.net) || !Number.isFinite(metrics.liquidatedNet)
       ? [['종가 평가 수익', percentage(metrics.net)]] : []),
@@ -1163,11 +1167,11 @@ bindResearchFile('#agent-trace-file', '#agent-trace-status', readAgentTrace, tra
 
 function route() {
   const [part, id] = location.hash.slice(1).split('/');
-  const tab = ['applied', 'editor', 'results', 'research', 'market-intelligence'].includes(part) ? part
+  const tab = ['applied', 'editor', 'results', 'research', 'market-intelligence', 'agentic-decision'].includes(part) ? part
     : part === 'intelligence' ? 'research' : 'dashboard';
   const version = part === 'intelligence' || id === 'v3' ? 'v3' : 'v2';
   const main = ['editor', 'results'].includes(tab) ? 'simulation' : tab;
-  for (const page of ['dashboard', 'applied', 'simulation', 'research', 'market-intelligence']) find('#' + page).hidden = page !== main;
+  for (const page of ['dashboard', 'applied', 'simulation', 'research', 'market-intelligence', 'agentic-decision']) find('#' + page).hidden = page !== main;
   for (const page of ['editor', 'results']) find('#' + page).hidden = page !== tab;
   for (const panel of ['v2', 'v3']) find('#research-' + panel).hidden = tab !== 'research' || panel !== version;
   const currentHash = tab === 'research' ? '#research/' + version : '#' + tab;
@@ -1177,6 +1181,7 @@ function route() {
     } else link.removeAttribute('aria-current');
   }
   if (tab === 'market-intelligence') mountMarketIntelligence();
+  if (tab === 'agentic-decision') mountAgenticDecision(getResponse);
   if (tab === 'editor') {
     renderLineage(find('#policy-lineage-tree'), id);
     if (id) find('#policy-lineage').scrollIntoView({block: 'start'});

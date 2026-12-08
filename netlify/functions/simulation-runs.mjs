@@ -1,3 +1,5 @@
+import {readAgentDecisions} from '../../tools/agent_daily_decisions.mjs';
+import {agentReplay} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
 import {REPLAY_OPTIONS} from '../../dashboard/swing/policy-lab/runtime/contracts.mjs';
 import {replayWithSupervision} from '../../dashboard/swing/policy-lab/runtime/editor-replay.mjs';
 import {LADDER_FIELDS} from '../../dashboard/swing/policy-lab/capital-ladder.mjs';
@@ -56,7 +58,7 @@ async function macroHistory(url, key, input) {
   }
 }
 
-export function createRun(source, input, macroEvidence) {
+export function createRun(source, input, macroEvidence, agentRecords = []) {
   const fields = ['id', 'name', 'entryMode', 'strategies', ...REPLAY_OPTIONS, ...LADDER_FIELDS, ...FIELDS.map(([field]) => field)];
   const policy = validatePolicy(Object.fromEntries(fields
     .filter(field => Object.hasOwn(input.policy ?? {}, field))
@@ -87,17 +89,34 @@ export function createRun(source, input, macroEvidence) {
       throw new Error('OCI 매크로 의견을 사용하려면 두 판단 옵션을 켜고 각 거래일의 판단 기록을 불러오세요.');
     }
   }
+  if (policy.agentMode && macroDecisions !== undefined) throw new Error('A1 재생과 별도 매크로 의견은 동시에 사용할 수 없습니다.');
+  const agent = policy.agentMode ? agentReplay(source.ticker, sessions, policy.agentMode, agentRecords) : null;
   const supervised = macroDecisions === undefined && (lunaEnabled || marketEnabled || adaptivePricing);
-  const {ledger, provider} = supervised
-    ? replayWithSupervision(source.ticker, [...data.search, ...data.validation], sessions, policy, input.initialCapital, evidence, macroEvidence)
+  const execute = agent => supervised || agent
+    ? replayWithSupervision(source.ticker, [...data.search, ...data.validation], sessions, policy, input.initialCapital,
+      evidence, macroEvidence, agent)
     : {ledger: replay(sessions, policy, input.initialCapital, undefined, {macroDecisions,
       ...(restingDepth !== undefined && entryMode === 'restingLadder' ? {ladderResearch: {restingDepth}} : {})})};
+  const {ledger, provider} = execute(agent);
+  let agentComparison;
+  if (agent) {
+    const baseline = execute(null).ledger;
+    const outcomes = ({liquidatedNet: net, drawdown, win, averageWin, averageLoss, payoffRatio, trades}) =>
+      ({net, drawdown, win, averageWin, averageLoss, payoffRatio, count: trades.length});
+    const blocked = [...(ledger.supervisorAudit ?? []), ...(ledger.orders ?? []).flatMap(order =>
+      (order.pauseDecisionIds ?? []).map(decisionId => ({date: order.date, decisionId})))];
+    agentComparison = {version: agent.version, mode: agent.mode, off: outcomes(baseline), on: outcomes(ledger),
+      difference: ledger.liquidatedNet - baseline.liquidatedNet, expected: sessions.length,
+      covered: agent.records.length, missing: agent.missing,
+      blockedDays: [...new Set(blocked.filter(row => row.decisionId?.startsWith('A1:')).map(row => row.date))],
+      records: agent.records};
+  }
   const {trades, events, orders, ...metrics} = ledger;
   return {
     summary: {ticker: source.ticker, name: policy.name, start: input.start, end: input.end,
       scope: input.scope, count: trades.length, net: metrics.liquidatedNet},
     result: {version: 2, policy, datasetId: input.datasetId ?? null, metrics, trades, events,
-      series: chartSeries(sessions), ...(provider ? {provider} : {}), ...(evidence ? {evidence} : {}), ...(macroEvidence ? {macroEvidence} : {}), ...(orders ? {orders, macroDecisions: macroDecisions ?? []} : {})},
+      series: chartSeries(sessions), ...(provider ? {provider} : {}), ...(agentComparison ? {agentComparison} : {}), ...(evidence ? {evidence} : {}), ...(macroEvidence ? {macroEvidence} : {}), ...(orders ? {orders, macroDecisions: macroDecisions ?? []} : {})},
   };
 }
 
@@ -252,7 +271,10 @@ export default async function handler(request, context) {
       if (input.policy?.marketEnabled === true && input.macroDecisions === undefined && macroEvidence === undefined) {
         macroEvidence = await macroHistory(url, key, input);
       }
-      run = createRun(source, input, macroEvidence);
+      const agentRecords = ['observed', 'retrospective'].includes(input.policy?.agentMode)
+        ? await readAgentDecisions(marketIntelligenceStore(url, key), input.ticker,
+          {start: input.start, end: input.end, mode: input.policy.agentMode}) : [];
+      run = createRun(source, input, macroEvidence, agentRecords);
     } catch (error) {
       return problem(error.message, 400);
     }

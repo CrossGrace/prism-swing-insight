@@ -18,6 +18,7 @@
       <a href="#applied" data-main="applied">적용 정책</a>
       <a href="#editor" data-main="simulation">Policy 설정</a>
       <a href="#market-intelligence" data-main="market-intelligence">Market Intelligence</a>
+      <a href="#agentic-decision" data-main="agentic-decision">Agentic Decision</a>
       <a href="#research/v2" data-main="research">연구일지</a>
     </nav>
   </div>
@@ -62,6 +63,43 @@
         <p><label><input id="mi-enabled" type="checkbox" disabled> 이 기업의 브리핑을 거래일 오전 7시 35분에 수집</label></p>
       </div>
       <div id="mi-report"></div>
+    </section>
+  </section>
+  <section id="agentic-decision" hidden>
+    <header class="page-heading"><h1>Agentic Decision</h1><span class="badge">A1 · Luna Max</span></header>
+    <section class="panel" aria-labelledby="agent-record-heading">
+      <h2 id="agent-record-heading">일자별 장전 판단</h2>
+      <div class="v3-controls">
+        <label class="field">종목 <select id="a1-ticker"></select></label>
+        <label class="field">기록 <select id="a1-history"><option value="">생성할 날짜 직접 선택</option></select></label>
+        <button type="button" class="secondary" id="a1-refresh">새로고침</button>
+      </div>
+      <form id="a1-generate" class="v3-controls">
+        <label class="field">거래일 <input name="date" type="date" required></label>
+        <label class="field">판단 구분 <select name="mode">
+          <option value="retrospective">과거 복원</option><option value="observed">당일 장전 실측</option>
+        </select></label>
+        <button type="submit">Luna 판단 생성</button>
+      </form>
+      <p id="a1-status" role="status"></p>
+      <div id="a1-detail" hidden>
+        <dl class="metrics" id="a1-opinion"></dl>
+        <details><summary>판단 근거</summary><ul id="a1-evidence"></ul></details>
+      </div>
+    </section>
+    <section class="panel" aria-labelledby="agent-simulation-heading">
+      <h2 id="agent-simulation-heading">Agentic Simulation</h2>
+      <p>같은 분봉·자금·체결 비용으로 A1 적용 전후를 비교합니다. 판단이 없는 거래일은 기본 정책으로 재생하고 결과에 표시합니다.</p>
+      <form id="a1-simulate" class="v3-controls">
+        <label class="field">시작일 <input name="start" type="date" required value="2026-09-11"></label>
+        <label class="field">종료일 <input name="end" type="date" required value="2026-12-01"></label>
+        <label class="field">재생 기록 <select name="mode">
+          <option value="retrospective">과거 복원</option><option value="observed">당일 장전 실측</option>
+        </select></label>
+        <button type="submit">OCI PointA 비교 실행</button>
+        <a class="button secondary" href="#editor">다른 정책으로 비교</a>
+      </form>
+      <p id="a1-run-status" role="status"></p>
     </section>
   </section>
   <section id="research" hidden>
@@ -268,6 +306,14 @@
               </div>
               <p><a id="result-lineage-link" hidden>정책 계보 보기</a><span id="result-lineage-missing" hidden>정책 계보 미확인</span></p>
               <dl class="metrics" id="metrics"></dl>
+              <div id="a1-comparison" hidden>
+                <h3>Agentic Simulation · A1</h3>
+                <p id="a1-comparison-coverage"></p>
+                <div class="table-wrap"><table aria-label="A1 적용 전후 성과">
+                  <thead><tr><th scope="col">A1</th><th scope="col">순수익률</th><th scope="col">최대 낙폭</th><th scope="col">완료 거래</th><th scope="col">승률</th><th scope="col">평균 이익</th><th scope="col">평균 손실</th><th scope="col">손익비</th></tr></thead>
+                  <tbody id="a1-comparison-rows"></tbody>
+                </table></div>
+              </div>
               <details><summary>실행 당시 정책 설정</summary><dl class="params" id="parameters"></dl></details>
               <button type="button" id="copy-audit-policy">정책 수정</button>
               <p id="copy-policy-status" role="status"></p>
@@ -360,7 +406,10 @@
           <fieldset id="policy-supervision">
             <legend>판단 옵션</legend>
             <div class="fields">
-              <label><input type="checkbox" name="lunaEnabled"> Luna 판단</label>
+              <label><input type="checkbox" name="lunaEnabled"> 기존 Luna 판단</label>
+              <label>Agentic A1 <select name="agentMode">
+                <option value="">끄기</option><option value="observed">장전 실측 재생</option><option value="retrospective">과거 복원 재생</option>
+              </select></label>
               <label><input type="checkbox" name="marketEnabled"> 시황 판단</label>
               <label id="adaptive-pricing"><input type="checkbox" name="adaptivePricing"> 변동성 기반 지정가</label>
               <label id="evidence-arm-field" hidden>판단 기록 구분 <select name="evidenceArm"><option value="">기본</option></select></label>

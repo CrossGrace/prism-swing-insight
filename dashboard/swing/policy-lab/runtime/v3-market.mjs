@@ -16,7 +16,7 @@ const MAX_AGE = {
 
 export function timestamp(value) {
   return typeof value === 'string'
-    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(value)
+    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(value)
     && new Date(value.slice(0, 10) + 'T00:00:00Z').toJSON()?.slice(0, 10) === value.slice(0, 10)
     ? Date.parse(value) : NaN;
 }

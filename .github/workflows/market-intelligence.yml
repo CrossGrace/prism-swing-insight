@@ -8,6 +8,9 @@ on:
     - cron: '20 0 * * *'
   workflow_dispatch:
     inputs:
+      agent_replay_date:
+        description: Generate one retrospective OCI A1 decision for a trading date (YYYY-MM-DD)
+        type: string
       backfill_start:
         description: Historical start (YYYY-MM-DD, leave empty for daily collection)
         type: string
@@ -37,11 +40,15 @@ jobs:
       - name: Resolve KRX and US trading sessions
         id: calendar
         env:
+          AGENT_REPLAY_DATE: ${{ inputs.agent_replay_date }}
           BACKFILL_START: ${{ inputs.backfill_start }}
           BACKFILL_END: ${{ inputs.backfill_end }}
         run: |
           python -m pip install pandas-market-calendars==5.3.1.2
-          if [ -n "$BACKFILL_START" ] || [ -n "$BACKFILL_END" ]; then
+          if [ -n "$AGENT_REPLAY_DATE" ]; then
+            python tools/market_intelligence_calendar.py --start "$AGENT_REPLAY_DATE" --end "$AGENT_REPLAY_DATE" > "$RUNNER_TEMP/market-sessions.json"
+            echo "mode=agent-replay" >> "$GITHUB_OUTPUT"
+          elif [ -n "$BACKFILL_START" ] || [ -n "$BACKFILL_END" ]; then
             python tools/market_intelligence_calendar.py --start "$BACKFILL_START" --end "$BACKFILL_END" > "$RUNNER_TEMP/market-sessions.json"
             echo "mode=backfill" >> "$GITHUB_OUTPUT"
           else
@@ -100,3 +107,21 @@ jobs:
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
         run: node tools/collect_market_intelligence_closes.mjs
+      - name: Record A1 pre-open decisions
+        if: ${{ !cancelled() && steps.calendar.outputs.mode == 'daily' && github.event_name == 'schedule' && github.event.schedule != '20 0 * * *' }}
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+        run: |
+          set -o pipefail
+          node tools/agent_daily_decisions.mjs "$RUNNER_TEMP/market-sessions.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Generate a retrospective OCI A1 decision
+        if: ${{ steps.calendar.outputs.mode == 'agent-replay' }}
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+        run: |
+          set -o pipefail
+          node tools/agent_daily_decisions.mjs "$RUNNER_TEMP/market-sessions.json" --retrospective | tee -a "$GITHUB_STEP_SUMMARY"
