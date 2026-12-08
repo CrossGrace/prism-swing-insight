@@ -135,8 +135,8 @@ export function createRun(source, input, macroEvidence, agentRecords = [], order
 }
 
 export default async function handler(request, context) {
-  if (!['GET', 'POST', 'PATCH'].includes(request.method)) {
-    return Response.json({message: 'GET, POST, PATCH 요청을 지원합니다.'}, {status: 405, headers: {...headers, Allow: 'GET, POST, PATCH'}});
+  if (!['GET', 'POST', 'PATCH', 'DELETE'].includes(request.method)) {
+    return Response.json({message: 'GET, POST, PATCH, DELETE 요청을 지원합니다.'}, {status: 405, headers: {...headers, Allow: 'GET, POST, PATCH, DELETE'}});
   }
   const user = context?.user?.id;
   if (!user) return problem('Netlify 팀 로그인이 필요합니다.', 401);
@@ -147,29 +147,61 @@ export default async function handler(request, context) {
   const owner = 'eq.' + user;
 
   try {
+    if (request.method === 'DELETE') {
+      const id = query.get('id');
+      if (!uuid.test(id ?? '')) return problem('실행 기록 번호를 확인하세요.', 400);
+      const response = await requestTable(url, key, table, {
+        owner_id: owner, id: 'eq.' + id, select: 'id',
+      }, {method: 'DELETE', prefer: 'return=representation'});
+      const [deleted] = await response.json();
+      return deleted ? json({id: deleted.id, deleted: true}) : problem('시뮬레이션 기록을 찾을 수 없습니다.', 404);
+    }
+
     if (request.method === 'PATCH') {
       const id = query.get('id');
       if (!uuid.test(id ?? '')) return problem('실행 기록 번호를 확인하세요.', 400);
       const raw = await request.text();
-      if (Buffer.byteLength(raw) > 128) return problem('즐겨찾기 요청 형식을 확인하세요.', 400);
+      if (Buffer.byteLength(raw) > 512) return problem('기록 수정 요청 형식을 확인하세요.', 400);
       let input;
       try {
         input = JSON.parse(raw);
       } catch {
-        return problem('즐겨찾기 요청 형식을 확인하세요.', 400);
+        return problem('기록 수정 요청 형식을 확인하세요.', 400);
       }
-      if (typeof input?.favorite !== 'boolean') return problem('즐겨찾기 상태를 확인하세요.', 400);
+      if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        return problem('기록 수정 요청 형식을 확인하세요.', 400);
+      }
+      const keys = Object.keys(input);
+      const hasFavorite = Object.hasOwn(input, 'favorite');
+      const hasName = Object.hasOwn(input, 'name');
+      if (!keys.length || keys.some(field => !['favorite', 'name'].includes(field))
+          || (!hasFavorite && !hasName)
+          || (hasFavorite && typeof input.favorite !== 'boolean')
+          || (hasName && (typeof input.name !== 'string' || !input.name.trim() || [...input.name.trim()].length > 80))) {
+        return problem('즐겨찾기 또는 이름을 확인하세요. 이름은 1~80자까지 사용할 수 있습니다.', 400);
+      }
 
+      const changes = {};
+      if (hasFavorite) changes.favorite_at = input.favorite ? new Date().toISOString() : null;
+      if (hasName) {
+        const current = await requestTable(url, key, table, {
+          owner_id: owner, id: 'eq.' + id, select: 'summary', limit: 1,
+        });
+        const [saved] = await current.json();
+        if (!saved) return problem('시뮬레이션 기록을 찾을 수 없습니다.', 404);
+        if (!saved.summary || typeof saved.summary !== 'object' || Array.isArray(saved.summary)) {
+          return problem('실행 기록의 이름을 수정할 수 없습니다.', 409);
+        }
+        changes.summary = {...saved.summary, name: input.name.trim()};
+      }
       const response = await requestTable(url, key, table, {
         owner_id: owner, id: 'eq.' + id, select: summaryFields,
       }, {
-        method: 'PATCH', body: JSON.stringify({favorite_at: input.favorite ? new Date().toISOString() : null}),
-        prefer: 'return=representation',
+        method: 'PATCH', body: JSON.stringify(changes), prefer: 'return=representation',
       });
       const [run] = await response.json();
       return run ? json(run) : problem('시뮬레이션 기록을 찾을 수 없습니다.', 404);
     }
-
     if (request.method === 'GET') {
       if (query.get('market') === '1') {
         const ticker = query.get('ticker');

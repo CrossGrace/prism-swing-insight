@@ -292,8 +292,11 @@
         </div>
       </details>
       <div class="results-layout">
-        <aside class="panel history" aria-labelledby="history-title">
-          <h2 id="history-title">실행 히스토리</h2>
+        <section class="panel history" aria-labelledby="history-title">
+          <div class="section-heading">
+            <div><h2 id="history-title">정책 시뮬레이션 목록</h2>
+              <p>즐겨찾기가 먼저 표시됩니다. 항목을 선택하면 아래에서 상세 결과를 확인할 수 있습니다.</p></div>
+          </div>
           <section class="history-favorites" aria-labelledby="favorites-title">
             <h3 id="favorites-title">즐겨찾기</h3>
             <p id="favorite-status" role="status"></p>
@@ -301,11 +304,14 @@
             <button id="more-favorites" type="button" hidden>즐겨찾기 더 보기</button>
             <button id="retry-favorites" type="button" hidden>즐겨찾기 다시 불러오기</button>
           </section>
-          <p id="history-status" role="status"></p>
-          <ul id="history-list"></ul>
-          <button id="more-history" type="button" hidden>이전 기록 더 보기</button>
-          <button id="retry-history" type="button" hidden>다시 불러오기</button>
-        </aside>
+          <section aria-labelledby="history-all-title">
+            <h3 id="history-all-title">전체 실행 기록</h3>
+            <p id="history-status" role="status"></p>
+            <ul id="history-list"></ul>
+            <button id="more-history" type="button" hidden>이전 기록 더 보기</button>
+            <button id="retry-history" type="button" hidden>다시 불러오기</button>
+          </section>
+        </section>
         <div class="result-column">
           <section id="result-empty" class="panel empty"><h2>시뮬레이션 결과</h2>
             <p>히스토리에서 실행을 선택하거나 새 시뮬레이션을 실행하세요.</p>
