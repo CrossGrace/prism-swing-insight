@@ -7,6 +7,7 @@
   <title>PRISM Swing</title>
   <link rel="stylesheet" href="./policy-lab/lab.css">
   <link rel="stylesheet" href="./policy-lab/agentic-workbench.css">
+  <link rel="stylesheet" href="./policy-lab/paper-trading.css">
   <script type="module" src="./policy-lab/lab.mjs"></script>
   <script type="module" src="./policy-lab/v3-view.mjs"></script>
 </head>
@@ -20,6 +21,7 @@
       <a href="#editor" data-main="simulation">Policy 설정</a>
       <a href="#market-intelligence" data-main="market-intelligence">Market Intelligence</a>
       <a href="#agentic-decision" data-main="agentic-decision">Agentic Decision</a>
+      <a href="#paper-trading" data-main="paper-trading">모의투자</a>
       <a href="#research/v2" data-main="research">연구일지</a>
     </nav>
   </div>
@@ -43,6 +45,57 @@
       <a class="button" href="#results">시뮬레이션 히스토리 보기</a>
     </div>
   </section>
+  <section id="paper-trading" hidden>
+    <header class="page-heading">
+      <div><p class="aw-eyebrow">PRISM / FORWARD PAPER</p><h1>Point A · Agentic 모의투자</h1>
+        <p>Point A 기준 정책에 거래일별 A1 판단과 Agentic L4 주문 계획을 적용하고, 저장된 1분봉으로 가상 체결을 기록합니다.</p></div>
+      <span class="paper-mode">가상 계좌 · 실제 주문 없음</span>
+    </header>
+    <section class="panel paper-setup" id="paper-setup">
+      <div class="section-heading"><div><h2>모의 계좌 시작</h2><p>초기자금은 기본 1,000만원입니다. 시작일 장전 판단부터 이 계좌의 기록으로 사용합니다.</p></div></div>
+      <form id="paper-start-form" class="paper-controls">
+        <label class="field">시작일 (한국시간)<input id="paper-start-date" type="date" required></label>
+        <label class="field">초기자금 (원)<input id="paper-capital" type="number" min="100000" step="10000" value="10000000" required></label>
+        <button class="primary" type="submit">모의투자 시작 · 오늘 판단 기록</button>
+      </form>
+      <p class="paper-note">장전 판단이 09:00 전에 저장되지 않으면 해당 거래일은 사후 복원으로 대체하지 않습니다. 주문 체결은 실제 호가가 아닌 보관된 1분봉을 기준으로 계산합니다.</p>
+    </section>
+    <section id="paper-workspace" hidden>
+      <div class="panel paper-toolbar">
+        <div><strong id="paper-account-title">OCI홀딩스 모의 계좌</strong><span id="paper-account-meta"></span></div>
+        <div class="paper-actions"><button id="paper-record-today" type="button">오늘 장전 판단 · 계획 저장</button><button id="paper-refresh-data" type="button" class="secondary">최신 1분봉 갱신</button><button id="paper-refresh-view" type="button" class="secondary">결과 다시 계산</button></div>
+      </div>
+      <p id="paper-status" class="paper-status" role="status" aria-live="polite"></p>
+      <section class="panel paper-decision" aria-labelledby="paper-decision-heading">
+        <div class="section-heading"><div><h2 id="paper-decision-heading">오늘 적용 판단</h2><p id="paper-decision-meta">오늘의 장전 판단과 주문 계획이 기록되면 이곳에 표시됩니다.</p></div><span id="paper-decision-badge" class="paper-badge">기록 대기</span></div>
+        <div class="paper-decision-grid">
+          <div><small>A1 · 하방 위험 판단</small><strong id="paper-a1-action">—</strong><p id="paper-a1-rationale">—</p></div>
+          <div><small>Agentic L4 · 주문 계획</small><strong id="paper-l4-action">—</strong><p id="paper-l4-rationale">—</p></div>
+        </div>
+        <details id="paper-evidence-details"><summary>판단 근거와 수집 시각</summary><ul id="paper-evidence"></ul></details>
+      </section>
+      <dl id="paper-metrics" class="metrics paper-metrics"></dl>
+      <div class="paper-columns">
+        <section class="panel" aria-labelledby="paper-chart-heading"><div class="section-heading"><div><h2 id="paper-chart-heading">평가액 추이</h2><p id="paper-chart-caption">1,000만원에서 시작한 가상 계좌의 일별 평가액입니다.</p></div></div>
+          <svg id="paper-equity-chart" class="paper-chart" role="img" aria-label="모의 계좌 평가액 그래프" viewBox="0 0 960 300" preserveAspectRatio="none"></svg>
+        </section>
+        <section class="panel" aria-labelledby="paper-policy-heading"><div class="section-heading"><div><h2 id="paper-policy-heading">적용 정책</h2><p>Agentic 조정 전 Point A와 오늘 계획을 나란히 확인합니다.</p></div></div>
+          <div class="table-wrap"><table class="paper-table"><thead><tr><th>항목</th><th>Point A 기준</th><th>오늘 Agentic</th></tr></thead><tbody id="paper-policy-rows"></tbody></table></div>
+        </section>
+      </div>
+      <section class="panel" aria-labelledby="paper-order-heading"><div class="section-heading"><div><h2 id="paper-order-heading">모의 지정가 주문</h2><p>주문 가격은 Point A 기준가와 일별 Agentic 조정 비율로 계산됩니다.</p></div><span id="paper-order-summary" class="paper-muted"></span></div>
+        <div class="table-wrap"><table class="paper-table"><thead><tr><th>거래일</th><th>차수</th><th>기준 비중</th><th>주문가</th><th>상태</th><th>가상 체결 시각</th></tr></thead><tbody id="paper-order-rows"></tbody></table></div>
+      </section>
+      <section class="panel" aria-labelledby="paper-log-heading"><div class="section-heading"><div><h2 id="paper-log-heading">거래일별 판단 로그</h2><p>모의 계좌 시작일부터 적용된 A1 판단, L4 주문 결정과 근거입니다.</p></div></div>
+        <div class="table-wrap"><table class="paper-table paper-log-table"><thead><tr><th>거래일</th><th>A1 판단</th><th>L4 판단</th><th>첫 진입</th><th>매수 비중</th><th>익절 목표</th><th>결정 근거</th></tr></thead><tbody id="paper-log-rows"></tbody></table></div>
+      </section>
+      <section class="panel" aria-labelledby="paper-trades-heading"><div class="section-heading"><div><h2 id="paper-trades-heading">가상 체결 로그</h2><p>미체결 주문은 매매 기록에 넣지 않습니다.</p></div><span id="paper-trade-summary" class="paper-muted"></span></div>
+        <div class="table-wrap"><table class="paper-table"><thead><tr><th>거래일</th><th>시각</th><th>구분</th><th>차수</th><th>가상 체결가</th><th>수량</th><th>실현 손익</th><th>근거</th></tr></thead><tbody id="paper-trade-rows"></tbody></table></div>
+      </section>
+      <p class="paper-disclaimer">이 결과는 저장된 1분봉을 사용한 모의 재생입니다. 실제 호가 대기열·체결 가능성·수수료의 실제 청구를 보장하지 않으며 증권사 주문은 전송하지 않습니다.</p>
+    </section>
+  </section>
+
   <section id="market-intelligence" hidden>
     <header class="page-heading"><h1>Market Intelligence</h1></header>
     <div class="panel">
