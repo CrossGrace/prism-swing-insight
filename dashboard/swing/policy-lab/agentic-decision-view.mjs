@@ -617,8 +617,9 @@ export function renderAgentComparison(result, percentage, ratio) {
     find('#l4-result-plan-rows').replaceChildren(...result.records.map(row => {
       const li = document.createElement('li');
       const {entryDip, spacing, weights, targets} = row.adjustment;
+      const shownWeights = weights ?? result.policy?.weights ?? [];
       li.textContent = [row.target_date, AGENT_ACTIONS[row.opinion.action], '첫 진입 −' + pct(entryDip),
-        '추가 간격 ' + pct(spacing), '매수 비중 ' + weights.map(value => value + '%').join(' / '),
+        '추가 간격 ' + pct(spacing), ...(shownWeights.length ? ['매수 비중 ' + shownWeights.map(value => value + '%').join(' / ')] : []),
         '익절 ' + targets.map(pct).join(' / '), row.opinion.rationale].join(' · ');
       return li;
     }));
