@@ -45,16 +45,25 @@
     <header class="page-heading"><h1>Market Intelligence</h1></header>
     <div class="panel">
       <div class="v3-controls">
-        <label class="field">기업 <select id="mi-company"></select></label>
         <label class="field">조회 날짜 <input id="mi-date" type="date"></label>
         <label class="field">일자별 기록 <select id="mi-recent"><option value="">조회 날짜 선택</option></select></label>
         <button id="mi-latest" type="button" class="secondary">최신 기록</button>
       </div>
-      <p><label><input id="mi-enabled" type="checkbox" disabled> 이 기업의 브리핑을 매일 오전 7시 35분에 수집</label></p>
       <p id="mi-status" role="status"></p>
       <button id="mi-retry" type="button" hidden>다시 불러오기</button>
     </div>
-    <div id="mi-report"></div>
+    <section aria-labelledby="mi-macro-title">
+      <h2 id="mi-macro-title">거시경제</h2>
+      <div id="mi-macro"></div>
+    </section>
+    <section aria-labelledby="mi-company-title">
+      <h2 id="mi-company-title">종목별 시황</h2>
+      <div class="panel">
+        <div class="v3-controls"><label class="field">기업 <select id="mi-company"></select></label></div>
+        <p><label><input id="mi-enabled" type="checkbox" disabled> 이 기업의 브리핑을 거래일 오전 7시 35분에 수집</label></p>
+      </div>
+      <div id="mi-report"></div>
+    </section>
   </section>
   <section id="research" hidden>
     <header class="page-heading"><h1>연구일지</h1></header>

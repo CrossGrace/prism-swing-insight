@@ -83,7 +83,79 @@ function renderArchive(container, archive) {
   container.append(panel);
 }
 
-function renderRecords({report, archive} = {}) {
+const macroPhase = {preopen: '장전 수집', late: '장전 마감 이후 수집', reconstructed: '과거 재구성'};
+const summaryLabels = {overnight: '미국장과 밤사이 변화', events: '주요 일정', domestic: '국내시장 확인 변수'};
+const macroValue = new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 2});
+
+function appendSource(parent, source, text) {
+  if (!/^https:\/\//i.test(source.url ?? '')) {
+    parent.append(text);
+    return;
+  }
+  const link = element('a', text);
+  link.href = source.url;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  parent.append(link);
+}
+
+function renderMacro(container, macro, available) {
+  container.replaceChildren();
+  if (available === undefined) return;
+  const data = element('section', '');
+  const summary = element('section', '');
+  data.className = summary.className = 'panel';
+  data.append(element('h3', (macro ? macro.report_date + ' ' : '') + '거시경제 지표'));
+  summary.append(element('h3', 'Executive Summary'));
+  if (!macro) {
+    data.append(element('p', available ? '저장된 지표가 없습니다.' : '거시경제 데이터 연결을 확인해 주세요.'));
+    summary.append(element('p', '저장된 요약이 없습니다.'));
+    container.append(data, summary);
+    return;
+  }
+  data.append(element('p', macroPhase[macro.phase] + ' · ' + dateTime.format(new Date(macro.captured_at)) + ' KST'));
+  const list = element('ul', '');
+  for (const item of macro.indicators) {
+    const row = element('li', '');
+    appendSource(row, item, item.label);
+    const value = item.value === null ? '미확인' : macroValue.format(item.value) + ' ' + item.unit;
+    const change = Number.isFinite(item.changePercent) ? ' (' + marketNumber.format(item.changePercent) + '%)' : '';
+    const observed = item.observedAt ? dateTime.format(new Date(item.observedAt)) + ' KST' : item.observationDate;
+    row.append(' · ' + value + change + (observed ? ' · ' + observed : '')
+      + (item.status === 'stale' ? ' · 갱신 대기' : '') + ' · ' + item.source);
+    list.append(row);
+  }
+  data.append(list);
+  const executive = macro.executive_summary;
+  if (!executive?.items.length) summary.append(element('p', '저장된 요약이 없습니다.'));
+  else {
+    summary.append(element('p', macroPhase[macro.summaryPhase ?? macro.phase] + ' · ' + executive.provider));
+    for (const item of executive.items) {
+      const paragraph = element('p', item.text);
+      summary.append(element('h4', summaryLabels[item.id] || item.id), paragraph);
+      const links = element('ul', '');
+      for (const source of item.sources) {
+        const link = element('li', '');
+        appendSource(link, source, source.title);
+        if (source.publishedAt) link.append(' · ' + dateTime.format(new Date(source.publishedAt)) + ' KST');
+        else if (source.date) link.append(' · ' + source.date);
+        links.append(link);
+      }
+      for (const id of item.indicatorIds) {
+        const indicator = macro.indicators.find(row => row.id === id);
+        if (!indicator) continue;
+        const link = element('li', '');
+        appendSource(link, indicator, indicator.label);
+        links.append(link);
+      }
+      if (links.childElementCount) summary.append(links);
+    }
+  }
+  container.append(data, summary);
+}
+
+function renderRecords({report, archive, macro, macroAvailable} = {}) {
+  renderMacro(lookup('macro'), macro, macroAvailable);
   const container = lookup('report');
   container.replaceChildren();
   renderArchive(container, archive);
@@ -122,15 +194,16 @@ export function mountMarketIntelligence() {
     status.textContent = '저장된 브리핑을 불러오는 중입니다.';
     renderRecords();
     try {
-      const {report, archive, enabled, recentDates} = await request(company.value, date.value, {signal: controller.signal});
+      const {report, archive, macro, macroAvailable, enabled, recentDates} = await request(company.value, date.value, {signal: controller.signal});
       if (controller.signal.aborted) return;
       subscription.checked = enabled === true;
       subscription.disabled = enabled === null;
       recent.replaceChildren(new Option('조회 날짜 선택', ''),
         ...recentDates.map(value => new Option(value, value)));
       recent.value = recentDates.includes(date.value) ? date.value : '';
-      renderRecords({report, archive});
-      status.textContent = report || archive ? '' : (date.value ? '선택한 날짜에 저장된 브리핑이 없습니다.' : '아직 저장된 브리핑이 없습니다.');
+      renderRecords({report, archive, macro, macroAvailable});
+      status.textContent = report || archive || macro ? '' : (date.value ? '선택한 날짜에 저장된 시황이 없습니다.' : '아직 저장된 시황이 없습니다.');
+      if (macro && !report && !archive) lookup('report').append(element('p', '선택한 날짜에 이 종목의 브리핑이 없습니다.'));
     } catch (error) {
       if (controller.signal.aborted) return;
       recent.replaceChildren(new Option('조회 날짜 선택', ''));
@@ -139,7 +212,6 @@ export function mountMarketIntelligence() {
     }
   }
   company.addEventListener('change', () => {
-    date.value = '';
     recent.replaceChildren(new Option('조회 날짜 선택', ''));
     void load();
   });

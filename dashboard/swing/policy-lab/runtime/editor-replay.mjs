@@ -6,10 +6,12 @@ import {marketTimeline, openTime, priorVolatility, timestamp} from './v3-market.
 import {v3Supervisors} from './v3-study.mjs';
 import {ladderSupervisor} from './v4-study.mjs';
 
+import {macroTimeline} from './macro-context.mjs';
+
 const roles = ['market', 'buy', 'sell'];
 const dateAt = at => new Date(at + 9 * 3_600_000).toISOString().slice(0, 10);
 
-export function replayWithSupervision(ticker, all, sessions, policy, capital, evidence = {}) {
+export function replayWithSupervision(ticker, all, sessions, policy, capital, evidence = {}, macroEvidence) {
   const {lunaEnabled, marketEnabled, adaptivePricing, evidenceArm, restingDepth} = policy;
   if (!isLadderMode(policy.entryMode)) throw new Error('판단 옵션은 분할매수 정책에서만 사용할 수 있습니다.');
   const {market = [], decisions = [], providerDecisions = decisions} = evidence;
@@ -33,6 +35,12 @@ export function replayWithSupervision(ticker, all, sessions, policy, capital, ev
     return row.archiveReplay !== true || (timestamp(row.responseReceivedAt) >= range[1]
       && timestamp(row.completedAt) - at === row.simulatedLatencyMs);
   }) : [];
+  const sampleMacro = macroEvidence && macroTimeline(macroEvidence.rows, macroEvidence.reports);
+  const macroCoverage = sampleMacro && sessions.map(({date}) => {
+    const context = sampleMacro(openTime(date, 9 * 60), ticker);
+    return {date, snapshotAt: context.today?.available_at ?? null, summaryDays: context.summaryDays,
+      reportAt: context.company?.collected_at ?? null};
+  });
   const {accepted, audit} = decisionTimeline(candidate, ticker, sample, experienceTimeline());
   const observed = accepted.filter(row => row.status === 'OBSERVED' && !row.usesMemory);
   const slots = new Set(observed.map(row => dateAt(row.sent) + ':' + row.role));
@@ -70,6 +78,7 @@ export function replayWithSupervision(ticker, all, sessions, policy, capital, ev
     observed.some(row => row.archiveReplay) ? 'RETROSPECTIVE_ONLY' : 'REPLAYED',
     observations: observed.length, coverage: daysWithIndex, apiCostKrw: cost, hasLedger: true,
     net: cost === null ? null : ledger.liquidatedNet - cost / capital * 100,
+    ...(macroCoverage ? {macroCoverage} : {}),
     decisions: audit.map(row => ({...row, model: byId.get(row.id)?.model,
       completedAt: byId.get(row.id)?.completedAt, applied: applied.has(row.id),
       evidence: row.evidenceIds.map(id => evidenceById.get(id)).filter(Boolean)}))}};

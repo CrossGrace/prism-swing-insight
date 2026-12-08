@@ -604,11 +604,13 @@ find('#v4-report-file').addEventListener('change', async event => {
 function renderProviderDetails(provider) {
   find('#provider-detail').hidden = !provider;
   if (!provider) return;
-  const {id, status, observations, coverage, apiCostKrw, net, decisions} = provider;
+  const {id, status, observations, coverage, apiCostKrw, net, decisions, macroCoverage} = provider;
   describeList(find('#provider-parameters'), [
     ['비교 정책', id === 'S00' ? 'S00 · M11 눌림 반등' : id],
     ['검증 상태', providerStatuses[status]], ['시황 확보 거래일', coverage ?? '—'],
     ['Luna 관측', (provider.lunaEnabled === false || ['S00', 'B01', 'B02'].includes(id)) ? '규칙만 사용' : observations ?? '—'],
+    ...(macroCoverage ? [['장전 거시경제', macroCoverage.filter(day => day.snapshotAt).length
+      + '/' + macroCoverage.length + '거래일']] : []),
     ['Luna 비용', moneyLabel(apiCostKrw)], ['비교 수익률', percentage(net)],
   ]);
   find('#provider-evidence-status').textContent = decisions.length ? ''

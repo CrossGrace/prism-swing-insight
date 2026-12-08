@@ -26,19 +26,27 @@ function sourceLink(result, reportDate) {
     const date = /^\d{4}-\d{2}-\d{2}$/.test(result.date ?? '') ? result.date : null;
     if (date && date > reportDate) return null;
     url.hash = '';
-    return {url: url.href, title: result.title.trim().slice(0, 240), date};
+    const publishedAt = typeof result.published_at === 'string'
+      && /^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(result.published_at)
+      && Number.isFinite(Date.parse(result.published_at)) ? new Date(result.published_at).toISOString() : null;
+    return {url: url.href, title: result.title.trim().slice(0, 240), date, ...(publishedAt ? {publishedAt} : {})};
   } catch {
     return null;
   }
 }
 
-export function reportSections(body, reportDate) {
+export function readMarketResearch(body, reportDate) {
   if (body.status !== 'completed' || !Array.isArray(body.output)) throw new Error('Provider response incomplete.');
   const output = body.output.filter(item => item.type === 'message').flatMap(item => item.content ?? [])
     .filter(item => item.type === 'output_text').map(item => item.text).join('');
   const summaries = JSON.parse(output);
   const links = new Map(body.output.filter(item => item.type === 'search_results')
     .flatMap(item => item.results ?? []).map(result => [result.id, sourceLink(result, reportDate)]));
+  return {summaries, links};
+}
+
+export function reportSections(body, reportDate) {
+  const {summaries, links} = readMarketResearch(body, reportDate);
   const sections = Object.keys(SECTIONS).map(id => {
     const entry = summaries[id];
     if (typeof entry?.summary !== 'string' || !Array.isArray(entry.source_ids)) {
@@ -65,15 +73,20 @@ async function fetchReport({ticker, key, startedAt, reportDate, fetcher}) {
     '기준 시각 이후 정보는 쓰지 마세요. 신규 확인 내용이 없으면 날짜가 명시된 마지막 확인 상태만 사용하세요. 확인 불가라면 summary를 빈 문자열, source_ids를 빈 배열로 두세요.',
     '항목당 최대 4문장. source_ids는 해당 내용을 직접 뒷받침하는 web_search 결과의 숫자 id만 최대 6개 적으세요. 모델 추정, 매매 권고, 출처 없는 수치는 생략하세요.',
   ].join('\n');
+  return fetchMarketResearch({key, input, fetcher, name: 'prism_market_intelligence', maxTokens: 2000, schema: {
+    type: 'object', properties: Object.fromEntries(Object.keys(SECTIONS).map(id => [id, itemSchema])),
+    required: Object.keys(SECTIONS), additionalProperties: false,
+  }});
+}
+
+export async function fetchMarketResearch({key, input, fetcher, name, schema, maxTokens}) {
+  if (!key) throw new Error('Missing Perplexity configuration.');
   const response = await fetcher('https://api.perplexity.ai/v1/agent', {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(90_000),
     headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'},
     body: JSON.stringify({
-      input, effort: 'low', max_output_tokens: 2000, tools: [{type: 'web_search'}], store: false,
-      response_format: {type: 'json_schema', json_schema: {name: 'prism_market_intelligence', schema: {
-        type: 'object', properties: Object.fromEntries(Object.keys(SECTIONS).map(id => [id, itemSchema])),
-        required: Object.keys(SECTIONS), additionalProperties: false,
-      }}},
+      input, effort: 'low', max_output_tokens: maxTokens, tools: [{type: 'web_search'}], store: false,
+      response_format: {type: 'json_schema', json_schema: {name, schema}},
     }),
   });
   if (!response.ok) throw new Error('Perplexity HTTP ' + response.status);
