@@ -274,6 +274,7 @@ export function runLadder(sessions, p, initialCapital = 10_000_000, executionDel
           bought = buy(date, b, dayIndex, price, macro?.reduction, stageOrder.limit, macro?.requestId, stageOrder.weight);
           if (bought) {
             pos.ladderAnchor = anchor;
+            if (stageOrder.priceDecisionId) events.at(-1).priceDecisionId = stageOrder.priceDecisionId;
             stageOrder.status = 'FILLED';
             stageOrder.fillTime = b.time;
             stageOrder.fillPrice = price;

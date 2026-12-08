@@ -110,12 +110,12 @@
         <dl id="aw-sim-result-metrics" class="metrics"></dl>
         <h3>같은 분봉에서 정책 비교</h3>
         <div class="table-wrap"><table class="aw-sim-table" aria-label="PointA와 Agentic 정책 블라인드 비교"><thead><tr><th>조건</th><th>청산 수익률</th><th>최대 낙폭</th><th>완료 거래</th><th>승률</th><th>평균 이익</th><th>평균 손실</th><th>손익비</th></tr></thead><tbody id="aw-sim-comparison-rows"></tbody></table></div>
-        <details class="aw-advanced"><summary>거래일별 A1 판단과 PointA 조정 내역</summary><div class="table-wrap"><table class="aw-sim-table"><thead><tr><th>날짜</th><th>A1</th><th>첫 진입</th><th>추가 간격</th><th>매수 비중</th><th>익절 목표</th><th>조정 근거</th></tr></thead><tbody id="aw-sim-plan-rows"></tbody></table></div></details>
+        <details class="aw-advanced"><summary>거래일별 A1 판단과 PointA 조정 내역</summary><div class="table-wrap"><table class="aw-sim-table"><thead><tr><th>날짜</th><th>A1 판단</th><th>최종 주문 판단</th><th>첫 진입</th><th>추가 간격</th><th>매수 비중</th><th>익절 목표</th><th>조정 근거</th></tr></thead><tbody id="aw-sim-plan-rows"></tbody></table></div></details>
         <details class="aw-advanced"><summary>체결 매매 일지</summary><div class="table-wrap"><table class="aw-sim-table"><thead><tr><th>날짜</th><th>시각</th><th>매매</th><th>차수</th><th>체결 가격</th><th>수량</th><th>실현 손익</th><th>근거</th></tr></thead><tbody id="aw-sim-trade-rows"></tbody></table></div></details>
         <p class="aw-caveat">과거 복원 결과는 가상 체결 시뮬레이션이며, 향후 수익을 보장하지 않습니다. 결과는 기존 시뮬레이션 기록에도 저장됩니다.</p>
       </section>
     </section>
-    <section class="panel aw-stage" data-aw-pane="history" hidden><div class="section-heading"><h2>일자별 판단 기록</h2><a href="#results">통합 시뮬레이션 결과</a></div><div class="table-wrap"><table class="aw-history"><thead><tr><th>거래일</th><th>구분</th><th>A1 판단</th><th>상세</th></tr></thead><tbody id="aw-history-rows"></tbody></table></div></section>
+    <section class="panel aw-stage" data-aw-pane="history" hidden><div class="section-heading"><h2>일자별 판단 기록</h2><a href="#results">통합 시뮬레이션 결과</a></div><p id="aw-history-status" role="status"></p><div class="table-wrap"><table class="aw-history"><thead><tr><th>거래일</th><th>구분</th><th>A1 판단</th><th>상세</th></tr></thead><tbody id="aw-history-rows"></tbody></table></div></section>
   </section>
   <section id="research" hidden>
     <header class="page-heading"><h1>연구일지</h1></header>

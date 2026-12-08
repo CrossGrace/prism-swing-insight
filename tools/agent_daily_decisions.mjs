@@ -25,6 +25,15 @@ export class AgentDecisionError extends Error {
   }
 }
 
+export function lunaHttpError(status) {
+  const message = ({
+    401: 'Luna API 인증이 거부되었습니다. 현재 배포 환경의 OPENAI_API_KEY를 확인하세요.',
+    403: 'Luna API 접근이 거부되었습니다. 현재 프로젝트의 모델 사용 권한을 확인하세요.',
+    429: 'Luna API 사용 한도에 도달했습니다. 요청 한도와 잔여 크레딧을 확인하세요.',
+  })[status] ?? 'Luna API 요청이 실패했습니다 (HTTP ' + status + ').';
+  return new AgentDecisionError(message, 502, 'luna_http_' + status);
+}
+
 function archiveEvidence(archive, asOf) {
   if (!Array.isArray(archive?.observations)) return [];
   return archive.observations.flatMap(item => {
@@ -86,7 +95,7 @@ async function askLuna(key, input, fetcher) {
         text: {format: {type: 'json_schema', name: 'prism_agent_a1', strict: true, schema}},
       }),
     });
-    if (!reply.ok) throw Object.assign(new Error('provider request failed'), {providerStatus: reply.status});
+    if (!reply.ok) throw lunaHttpError(reply.status);
     const body = await reply.json();
     if (body.status !== 'completed') throw Object.assign(new Error('incomplete'), {diagnostic: 'luna_incomplete'});
     const output = body.output.flatMap(item => item.content ?? [])
@@ -100,9 +109,7 @@ async function askLuna(key, input, fetcher) {
     return {opinion, usage: body.usage ?? null};
   } catch (error) {
     if (error instanceof AgentDecisionError) throw error;
-    const diagnostic = Number.isInteger(error?.providerStatus) && error.providerStatus >= 100 && error.providerStatus <= 599
-      ? 'luna_http_' + error.providerStatus
-      : ['luna_incomplete', 'luna_invalid_opinion'].includes(error?.diagnostic) ? error.diagnostic
+    const diagnostic = ['luna_incomplete', 'luna_invalid_opinion'].includes(error?.diagnostic) ? error.diagnostic
         : error instanceof SyntaxError ? 'luna_invalid_json' : 'luna_transport_or_response';
     throw new AgentDecisionError('Luna Max 판단을 받지 못했습니다. Luna API 설정과 실행 상태를 확인하세요.', 502, diagnostic);
   }

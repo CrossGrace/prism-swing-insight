@@ -4,7 +4,7 @@ import {AGENT_MODES, isAgentDay, validAgentDecision} from '../dashboard/swing/po
 import {kstDate} from '../dashboard/swing/policy-lab/runtime/macro-context.mjs';
 import {LUNA_EFFORT, LUNA_MODEL} from '../dashboard/swing/policy-lab/runtime/v3-decisions.mjs';
 import {timestamp} from '../dashboard/swing/policy-lab/runtime/v3-market.mjs';
-import {AgentDecisionError, readAgentDecisions} from './agent_daily_decisions.mjs';
+import {AgentDecisionError, lunaHttpError, readAgentDecisions} from './agent_daily_decisions.mjs';
 import {ARCHIVE, MACRO, REPORTS} from './market_intelligence_store.mjs';
 
 export const POLICY_REVIEWS = 'prism_agent_policy_reviews';
@@ -149,13 +149,14 @@ async function askPolicyReview(key, input, fetcher) {
         text: {format: {type: 'json_schema', name: 'prism_pointa_policy_review', strict: true, schema: reviewSchema}},
       }),
     });
-    if (!response.ok) throw new Error('HTTP ' + response.status);
+    if (!response.ok) throw lunaHttpError(response.status);
     const body = await response.json();
     if (body.status !== 'completed') throw new Error('incomplete');
     const output = body.output.flatMap(item => item.content ?? []).filter(item => item.type === 'output_text')
       .map(item => item.text).join('');
     return {opinion: JSON.parse(output), usage: body.usage ?? null};
-  } catch {
+  } catch (error) {
+    if (error instanceof AgentDecisionError) throw error;
     throw new AgentDecisionError('오늘 PointA 검토를 생성하지 못했습니다. Luna API 연결과 실행 상태를 확인하세요.', 502);
   }
 }

@@ -4,7 +4,7 @@ import {adjustedLadder, orderPlanPolicy, PLAN_VERSION, validPlanOpinion} from '.
 import {kstDate} from '../dashboard/swing/policy-lab/runtime/macro-context.mjs';
 import {LUNA_EFFORT, LUNA_MODEL} from '../dashboard/swing/policy-lab/runtime/v3-decisions.mjs';
 import {openTime, timestamp} from '../dashboard/swing/policy-lab/runtime/v3-market.mjs';
-import {AgentDecisionError, DECISIONS, readAgentDecisions} from './agent_daily_decisions.mjs';
+import {AgentDecisionError, lunaHttpError, DECISIONS, readAgentDecisions} from './agent_daily_decisions.mjs';
 
 export function orderPlanVersion(policy) {
   const {id, name, ...parameters} = orderPlanPolicy(policy);
@@ -52,13 +52,14 @@ async function planWithLuna(key, input, fetcher) {
         text: {format: {type: 'json_schema', name: 'prism_agent_order_plan', strict: true, schema}},
       }),
     });
-    if (!response.ok) throw new Error('Luna request failed');
+    if (!response.ok) throw lunaHttpError(response.status);
     const body = await response.json();
     if (body.status !== 'completed') throw new Error('Incomplete Luna response');
     const output = body.output.flatMap(item => item.content ?? [])
       .filter(item => item.type === 'output_text').map(item => item.text).join('');
     return {opinion: JSON.parse(output), usage: body.usage ?? null};
-  } catch {
+  } catch (error) {
+    if (error instanceof AgentDecisionError) throw error;
     throw new AgentDecisionError('Luna Max 주문 계획을 받지 못했습니다.', 502);
   }
 }

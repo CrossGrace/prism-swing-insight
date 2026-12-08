@@ -88,6 +88,7 @@ test('L4 pre-submits prices independent of that session bars and applies the adj
   assert.deepEqual(changedOrders.map(order => order.limit), dayOrders.map(order => order.limit));
   assert.equal(changedOrders[0].status, 'EXPIRED');
   assert.equal(dayOrders[0].status, 'FILLED');
+  assert.equal(result.events.find(event => event.side === 'buy').priceDecisionId, dayOrders[0].priceDecisionId);
   assert.equal(result.events.find(event => event.date === day && event.side === 'buy').shares, 14);
   const firstExit = result.events.find(event => event.date === day && event.side === 'sell');
   assert.equal(firstExit.price, 97850);

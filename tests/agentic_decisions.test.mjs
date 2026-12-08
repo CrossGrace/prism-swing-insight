@@ -73,7 +73,7 @@ test('A1 provider failures retain a safe diagnostic without exposing provider te
   await assert.rejects(generateAgentDecision({ticker, date: day, mode: 'retrospective', store, key: 'fixture',
     clock: () => Date.parse(captured), fetcher: async () => Response.json({error: {message: 'private provider details'}}, {status: 401}),
   }), error => error.status === 502 && error.diagnostic === 'luna_http_401'
-    && !error.message.includes('private provider details'));
+    && error.message.includes('OPENAI_API_KEY') && !error.message.includes('private provider details'));
 });
 
 test('Policy total runs A1 OFF and ON on the same bars and preserves missing dates', () => {
