@@ -301,3 +301,33 @@ test('Supabase minimal inserts accept a successful empty 201 response', async t 
   assert.equal(await store(MACRO, {}, {method: 'POST', body: '{}', prefer: 'return=minimal'}), null);
   assert.deepEqual(await store(MACRO, {}), [{report_date: '2026-09-11'}]);
 });
+
+test('daily collection succeeds with dated stale values and does not regenerate an unchanged summary on retry', async () => {
+  const saved = [];
+  let researchRequests = 0;
+  let indicatorRequests = 0;
+  const start = new Date('2026-12-08T00:20:00Z');
+  const args = {
+    store: async (_table, _query, options) => {
+      if (!options) return saved.slice(-1);
+      saved.push(JSON.parse(options.body));
+    },
+    session, fredKey: 'fixture', key: 'fixture', allowLate: true, clock: () => start, log: () => {},
+    fetcher: async url => {
+      if (url.hostname === 'api.stlouisfed.org') {
+        indicatorRequests++;
+        return Response.json({observations: [{date: '2026-12-04', value: '100'}]});
+      }
+      researchRequests++;
+      return Response.json({...providerResponse, output: [providerResponse.output[0], {type: 'message',
+        content: [{type: 'output_text', text: JSON.stringify({overnight: {text: '직전 확인된 수치',
+          indicator_ids: ['NASDAQCOM'], source_ids: []}})}]}]});
+    },
+  };
+  const first = await collectMacro(args);
+  assert.equal(first.indicators.filter(item => item.status === 'stale').length, 3);
+  await collectMacro({...args, clock: () => new Date(+start + 60_000)});
+  assert.equal(indicatorRequests, 12);
+  assert.equal(researchRequests, 1);
+  assert.equal(saved.length, 2);
+});

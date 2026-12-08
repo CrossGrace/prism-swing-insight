@@ -139,7 +139,10 @@ export async function collectMacro({store, session, fredKey, key, allowLate = fa
       if (!fredKey) throw new Error('Missing FRED configuration.');
       const rows = await fredSeries(id, fredKey, {sort_order: 'desc', limit: '25', observation_end: shift(session.date, -1)}, fetcher);
       const item = macroIndicator(id, rows, session, clock().toISOString());
-      return item.value === null && existing.get(id)?.value != null ? existing.get(id) : item;
+      const prior = existing.get(id);
+      if (prior && (item.value === null || (item.value === prior.value && item.observationDate === prior.observationDate
+          && item.changePercent === prior.changePercent && item.status === prior.status))) return prior;
+      return item;
     } catch (error) {
       log(id + ' failed: ' + (/^FRED HTTP \d+ \([A-Z0-9]+: [a-zA-Z ]+\)$/.test(error.message) ? error.message : error.name));
       return existing.get(id) ?? macroIndicator(id, [], session, clock().toISOString());
@@ -153,10 +156,11 @@ export async function collectMacro({store, session, fredKey, key, allowLate = fa
     executive_summary: null};
   if (seoulDate(savedAt) !== session.date || (row.phase === 'late' && !allowLate)) throw new Error('Collection completed outside its window.');
   // Preserve numeric results independently so a failed or slow search can be retried.
-  if (!previous || JSON.stringify(indicators) !== JSON.stringify(previous.indicators)) {
+  const changed = JSON.stringify(indicators) !== JSON.stringify(previous?.indicators);
+  if (changed) {
     await saveMacro(store, row);
   }
-  if (!previous?.executive_summary || JSON.stringify(indicators) !== JSON.stringify(previous.indicators)) {
+  if (!previous?.executive_summary || changed) {
     const summary = await executiveSummary({key, fetcher, session, indicators, clock});
     const done = clock();
     const phase = +done < cutoff ? 'preopen' : 'late';
@@ -166,8 +170,11 @@ export async function collectMacro({store, session, fredKey, key, allowLate = fa
   } else {
     row.executive_summary = previous.executive_summary;
   }
-  log(session.date + ' macro saved · ' + indicators.filter(item => item.status === 'current').length + '/' + indicators.length);
-  if (indicators.some(item => item.status !== 'current')) throw new Error('Macro indicators incomplete. Retry pending.');
+  const pendingUpdates = indicators.filter(item => item.status === 'stale').map(item => item.id);
+  const missing = indicators.filter(item => item.status === 'missing').map(item => item.id);
+  log(session.date + ' macro available · ' + (indicators.length - missing.length) + '/' + indicators.length);
+  if (pendingUpdates.length) log('Awaiting source updates: ' + pendingUpdates.join(', '));
+  if (missing.length) throw new Error('Macro indicators missing: ' + missing.join(', '));
   return row;
 }
 
