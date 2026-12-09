@@ -36,6 +36,7 @@ def verify(browser, url, width):
     page = browser.new_page(viewport={"width": width, "height": 844})
     page.clock.set_fixed_time("2026-12-09T11:00:00Z")
     errors, calls, a1, plans, runs = [], [], {}, set(), {}
+    plan_read_error_sent = [False]
     page.on("pageerror", lambda error: errors.append(str(error)))
 
     def api(route):
@@ -76,8 +77,12 @@ def verify(browser, url, width):
                     plans.add(day)
                     route.fulfill(json={"target_date": day, "opinion": {"action": "ALLOW"}})
             else:
-                route.fulfill(json=[{"target_date": day, "opinion": {"action": "ALLOW"}}
-                                    for day in sorted(plans)])
+                if any(stage == "L4" for stage, _ in calls) and not plan_read_error_sent[0] and not plans:
+                    plan_read_error_sent[0] = True
+                    route.fulfill(status=502, json={"message": "일시적 주문 계획 조회 실패"})
+                else:
+                    route.fulfill(json=[{"target_date": day, "opinion": {"action": "ALLOW"}}
+                                        for day in sorted(plans)])
         elif name == "simulation-runs" and method == "POST":
             data = route.request.post_data_json
             assert data["strictOrderPlans"] and data["start"] == DAYS[0] and data["end"] == DAYS[1], f"Unexpected replay input: {data!r}"
