@@ -88,13 +88,14 @@ export function mountAgenticDecision(getResponse, policies) {
     return windows;
   };
   async function postBackground(path, input, label) {
-    const response = await getResponse(path, {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
-      signal: AbortSignal.timeout(25_000), body: JSON.stringify(input),
-    });
-    if (!response.ok && response.status !== 409) {
-      const body = await response.json().catch(() => ({}));
-      throw new Error(body.message ?? label + ' 일괄 작업 요청 실패 (' + response.status + ').');
+    try {
+      await getResponse(path, {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        signal: AbortSignal.timeout(25_000), body: JSON.stringify(input),
+      });
+    } catch (error) {
+      if (error.status === 409) return;
+      throw new Error(error.message ?? label + ' 일괄 작업 요청 실패.');
     }
   }
   async function waitForDates(days, loadRows, label, onProgress) {
