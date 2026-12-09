@@ -146,49 +146,15 @@ export function mountAgenticDecision(getResponse, policies) {
   async function ensureOrderPlanDays(symbol, days, policy, onProgress) {
     const pending = [...new Set(days)].sort();
     if (!pending.length) return;
-    const failures = [];
-    let cursor = 0;
     let completed = 0;
-    const worker = async () => {
-      while (cursor < pending.length) {
-        const date = pending[cursor++];
-        try {
-          const response = await getResponse('agent-order-plans', {
-            method: 'POST', headers: {'Content-Type': 'application/json'},
-            signal: AbortSignal.timeout(100_000),
-            body: JSON.stringify({ticker: symbol, date, mode: 'retrospective', policy}),
-          });
-          const row = await response.json();
-          if (!response.ok) throw new Error(row.message ?? 'PointA 주문 계획을 생성하지 못했습니다.');
-          if (row.target_date !== date || !row.opinion?.action) {
-            throw new Error('생성 응답의 거래일 또는 판단을 확인하지 못했습니다.');
-          }
-        } catch (error) {
-          failures.push(date + ': ' + (error instanceof Error ? error.message : '예상하지 못한 응답'));
-        } finally {
-          completed++;
-          onProgress?.('PointA 주문 계획 생성 중 · ' + completed + '/' + pending.length + '일');
-        }
-      }
-    };
-    await Promise.all(Array.from({length: Math.min(3, pending.length)}, worker));
-    let rows = [];
-    let waitError = null;
-    try {
-      rows = await waitForDates(pending,
-        () => loadPlanRows(symbol, pending[0], pending.at(-1), 'retrospective'),
+    for (const window of splitDateWindows(pending, 6, 20)) {
+      await postBackground('agent-order-plan-journal', {ticker: symbol, dates: window, policy}, 'PointA');
+      await waitForDates(window,
+        () => loadPlanRows(symbol, window[0], window.at(-1), 'retrospective'),
         'PointA 주문 계획',
-        (count, total) => onProgress?.('PointA 주문 계획 저장 확인 중 · ' + count + '/' + total + '일'));
-    } catch (error) {
-      waitError = error;
-      try { rows = await loadPlanRows(symbol, pending[0], pending.at(-1), 'retrospective'); } catch {}
-    }
-    const savedDates = new Set(rows.map(row => row.target_date));
-    const missing = pending.filter(date => !savedDates.has(date));
-    if (missing.length) {
-      const details = missing.map(date => failures.find(item => item.startsWith(date + ':'))
-        ?? (date + ': ' + (waitError?.message ?? '응답 후에도 계획이 저장되지 않았습니다.')));
-      throw new Error('PointA 일별 주문 계획 실패 — ' + details.join(' / '));
+        (count, total) => onProgress?.('PointA 백그라운드 계획 저장 확인 중 · '
+          + (completed + count) + '/' + pending.length + '일'));
+      completed += window.length;
     }
   }
   let sequence = 0;
