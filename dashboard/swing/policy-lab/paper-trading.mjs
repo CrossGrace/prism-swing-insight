@@ -257,6 +257,73 @@ function renderPlanLog(records, decisions = []) {
   }) : [emptyRow(7, '모의투자를 시작하면 거래일별 판단 로그가 표시됩니다.') ]));
 }
 
+
+function historicalPolicySummary(planRow) {
+  if (!planRow) return 'L4 기록 없음';
+  const adjustment = planRow.adjustment;
+  if (!adjustment) return '정책 조정 상세 미저장';
+  const parts = [];
+  if (Number.isFinite(adjustment.entryDip)) parts.push('첫 진입 −' + adjustment.entryDip + '%');
+  if (Number.isFinite(adjustment.spacing)) parts.push('간격 ' + adjustment.spacing + '%');
+  if (Array.isArray(adjustment.weights)) parts.push('매수 ' + adjustment.weights.map(value => value + '%').join(' / '));
+  if (Array.isArray(adjustment.targets)) parts.push('익절 ' + adjustment.targets.map(value => '+' + value + '%').join(' / '));
+  return parts.length ? parts.join(' · ') : 'Point A 기준 유지';
+}
+
+function renderHistoricalLog(decisions, plans, start, end) {
+  const planByDate = new Map();
+  for (const row of plans) {
+    if (!planByDate.has(row.target_date)) planByDate.set(row.target_date, row);
+  }
+  const rows = [...decisions].sort((a, b) => a.target_date.localeCompare(b.target_date));
+  const latestDate = rows.at(-1)?.target_date;
+  find('#paper-history-summary').textContent = rows.length
+    ? 'A1 과거 복원 ' + rows.length + '건 · 조회 범위 ' + start + ' ~ ' + end
+      + (latestDate ? ' · 최근 기록 ' + latestDate : '') + ' · Agentic L4 저장 ' + plans.length + '건'
+    : '조회 범위 ' + start + ' ~ ' + end + ' · 어제까지 저장된 A1 과거 판단 기록이 없습니다.';
+  find('#paper-history-rows').replaceChildren(...(rows.length ? rows.map(decision => {
+    const planRow = planByDate.get(decision.target_date);
+    const opinion = decision.opinion ?? {};
+    const tr = document.createElement('tr');
+    const dateCell = tr.insertCell();
+    dateCell.textContent = decision.target_date;
+    const detail = document.createElement('small');
+    detail.textContent = [decision.version ?? AGENT_VERSION, '과거 복원',
+      decision.as_of ? '자료 기준 ' + kstTimestamp.format(new Date(decision.as_of)) : null,
+      decision.completed_at ? '완료 ' + kstTimestamp.format(new Date(decision.completed_at)) : null]
+      .filter(Boolean).join(' · ');
+    dateCell.append(document.createElement('br'), detail);
+    tr.insertCell().textContent = opinion.action ? displayAction(opinion.action) : 'A1 판단 없음';
+    tr.insertCell().textContent = planRow?.opinion?.action
+      ? displayAction(planRow.opinion.action) : 'L4 기록 없음';
+    tr.insertCell().textContent = historicalPolicySummary(planRow);
+    tr.insertCell().textContent = opinion.rationale
+      ?? [opinion.market, opinion.sector, opinion.company].filter(Boolean).join(' · ')
+      || 'A1 판단 근거가 저장되지 않았습니다.';
+    return tr;
+  }) : [emptyRow(5, '어제까지 조회된 과거 판단 기록이 없습니다.')]));
+}
+
+async function loadHistoricalDecisionLog() {
+  const start = '2026-09-11';
+  const end = kstDate(Date.now() - 86_400_000);
+  find('#paper-history-summary').textContent = '어제까지 저장된 과거 판단을 불러오는 중입니다.';
+  try {
+    const [decisions, plans] = await Promise.all([
+      request('agent-decisions?' + new URLSearchParams({ticker: TICKER, start, end,
+        mode: 'retrospective', version: AGENT_VERSION})),
+      request('agent-order-plans?' + new URLSearchParams({ticker: TICKER, start, end,
+        mode: 'retrospective', detail: '1'})),
+    ]);
+    renderHistoricalLog(Array.isArray(decisions) ? decisions : [],
+      Array.isArray(plans) ? plans : [], start, end);
+  } catch (error) {
+    find('#paper-history-summary').textContent = '과거 판단 기록을 불러오지 못했습니다.';
+    find('#paper-history-rows').replaceChildren(emptyRow(5,
+      '기록 조회 오류: ' + (error?.message ?? String(error))));
+  }
+}
+
 function emptyRow(columns, message) {
   const row = document.createElement('tr');
   const cell = row.insertCell(); cell.colSpan = columns; cell.textContent = message;
@@ -546,6 +613,7 @@ export function mountPaperTrading(requestFunction, runId = '') {
     account = null; currentPlan = null; currentDecision = null; currentRun = null; activeRunId = null;
   }
   showAccount();
+  void loadHistoricalDecisionLog();
   const requestedRun = runId || account?.runId;
   if (requestedRun && requestedRun !== activeRunId) {
     setBusy(true);
