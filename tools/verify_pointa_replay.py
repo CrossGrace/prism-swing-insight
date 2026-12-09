@@ -57,15 +57,6 @@ def verify(browser, url, width):
                     calls.append(("A1", day))
                     a1[day] = {"target_date": day, "mode": "retrospective", "opinion": {"action": "ALLOW"}}
                 route.fulfill(status=202 if pending else 409, json={"accepted": bool(pending)})
-        elif name == "agent-order-plan-journal":
-            if method == "POST":
-                dates = tuple(route.request.post_data_json["dates"])
-                calls.append(("L4-batch", dates))
-                if calls.count(("L4-batch", dates)) == 1:
-                    route.fulfill(status=502, json={"message": "모델 응답 지연"})
-                else:
-                    plans.update(dates)
-                    route.fulfill(status=202, json={"accepted": True})
         elif name == "agent-decisions":
             if method == "POST":
                 day = query["date"][0]
@@ -79,10 +70,14 @@ def verify(browser, url, width):
             if method == "POST":
                 day = route.request.post_data_json["date"]
                 calls.append(("L4", day))
-                plans.add(day)
-                route.fulfill(json={"target_date": day})
+                if calls.count(("L4", day)) == 1:
+                    route.fulfill(status=502, json={"message": "모델 응답 지연"})
+                else:
+                    plans.add(day)
+                    route.fulfill(json={"target_date": day, "opinion": {"action": "ALLOW"}})
             else:
-                route.fulfill(json=[{"target_date": day} for day in sorted(plans)])
+                route.fulfill(json=[{"target_date": day, "opinion": {"action": "ALLOW"}}
+                                    for day in sorted(plans)])
         elif name == "simulation-runs" and method == "POST":
             data = route.request.post_data_json
             assert data["strictOrderPlans"] and data["start"] == DAYS[0] and data["end"] == DAYS[1], f"Unexpected replay input: {data!r}"
@@ -127,7 +122,7 @@ def verify(browser, url, width):
     expect(page.locator("#aw-sim-plan-rows tr")).to_have_count(2)
     assert page.locator("#aw-sim-trade-rows tr").count() > 0
     assert [day for stage, day in calls if stage == "A1"] == DAYS
-    assert [dates for stage, dates in calls if stage == "L4-batch"] == [tuple(DAYS), tuple(DAYS)]
+    assert all(sum(stage == "L4" and day == selected for stage, day in calls) == 2 for selected in DAYS)
     assert sum(stage == "save" for stage, _ in calls) == 1
     assert not errors, errors
     page.close()
