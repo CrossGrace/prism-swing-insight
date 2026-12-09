@@ -62,7 +62,7 @@ def verify(browser, url, width):
                 dates = tuple(route.request.post_data_json["dates"])
                 calls.append(("L4-batch", dates))
                 if calls.count(("L4-batch", dates)) == 1:
-                    route.fulfill(status=502, json={})
+                    route.fulfill(status=502, json={"message": "모델 응답 지연"})
                 else:
                     plans.update(dates)
                     route.fulfill(status=202, json={"accepted": True})
@@ -112,7 +112,7 @@ def verify(browser, url, width):
     page.locator('#a1-simulate [name="start"]').fill(DAYS[0])
     submit = page.locator("#a1-run-simulation")
     submit.click()
-    expect(page.locator("#a1-run-status")).to_contain_text("PointA 주문 계획 일괄 작업 요청 실패 (502)")
+    expect(page.locator("#a1-run-status")).to_contain_text("모델 응답 지연")
     assert not runs
     submit.click()
     expect(page.locator("#a1-run-status a")).to_be_visible()
