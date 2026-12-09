@@ -1,4 +1,5 @@
 import {mountAgenticDecision, renderAgentComparison} from './agentic-decision-view.mjs';
+import {mountPaperTrading} from './paper-trading.mjs';
 import {mountMarketIntelligence} from './market-intelligence-view.mjs';
 import {POINT_A} from './runtime/point-a.mjs';
 import {readAgentTrace, readForwardPaper, readWalkForward} from './research.mjs';
@@ -73,6 +74,7 @@ let favoritesRequest;
 let favoritesBefore;
 let favoritesLoaded = false;
 const favoriteUpdates = new Set();
+const historyMutations = new Set();
 let moreBefore;
 let currentRun;
 let detailRequest;
@@ -744,7 +746,17 @@ function setStar(button, name, favorite) {
   button.setAttribute('aria-label', name + (favorite ? ' 즐겨찾기 해제' : ' 즐겨찾기 추가'));
 }
 
-function historyItem({id, created_at, summary, favorite_at, reference}) {
+function runActionButtons(id) {
+  return document.querySelectorAll('.history-action[data-run-id="' + id + '"]');
+}
+
+function setRunActionsDisabled(id) {
+  const disabled = favoriteUpdates.has(id) || historyMutations.has(id);
+  for (const button of runActionButtons(id)) button.disabled = disabled;
+}
+
+function historyItem(run) {
+  const {id, created_at, summary, favorite_at, reference} = run;
   const item = document.createElement('li');
   const link = document.createElement('a');
   link.href = '#results/' + id;
@@ -760,17 +772,139 @@ function historyItem({id, created_at, summary, favorite_at, reference}) {
     item.append(link);
     return item;
   }
+
+  const actions = document.createElement('div');
+  actions.className = 'history-actions';
   const star = document.createElement('button');
-  star.className = 'history-star';
+  star.className = 'history-star history-action';
   star.type = 'button';
   star.dataset.favoriteId = id;
-  star.disabled = favoriteUpdates.has(id);
+  star.dataset.runId = id;
   setStar(star, summary.name, Boolean(favorite_at));
   star.addEventListener('click', () => toggleFavorite(id, summary.name, star.getAttribute('aria-pressed') !== 'true'));
-  item.append(link, star);
+
+  const editButton = document.createElement('button');
+  editButton.className = 'history-action';
+  editButton.type = 'button';
+  editButton.dataset.runId = id;
+  editButton.textContent = '이름 수정';
+
+  const deleteButton = document.createElement('button');
+  deleteButton.className = 'history-action';
+  deleteButton.type = 'button';
+  deleteButton.dataset.runId = id;
+  deleteButton.textContent = '삭제';
+
+  const renameForm = document.createElement('form');
+  renameForm.className = 'history-rename';
+  renameForm.hidden = true;
+  const nameInput = document.createElement('input');
+  nameInput.type = 'text';
+  nameInput.maxLength = 80;
+  nameInput.required = true;
+  nameInput.value = summary.name;
+  nameInput.setAttribute('aria-label', '새 실행 기록 이름');
+  const saveButton = document.createElement('button');
+  saveButton.className = 'history-action';
+  saveButton.type = 'submit';
+  saveButton.dataset.runId = id;
+  saveButton.textContent = '저장';
+  const cancelButton = document.createElement('button');
+  cancelButton.className = 'history-action';
+  cancelButton.type = 'button';
+  cancelButton.dataset.runId = id;
+  cancelButton.textContent = '취소';
+  const actionStatus = document.createElement('small');
+  actionStatus.className = 'history-action-status';
+  actionStatus.setAttribute('role', 'status');
+  renameForm.append(nameInput, saveButton, cancelButton, actionStatus);
+
+  editButton.addEventListener('click', () => {
+    renameForm.hidden = false;
+    nameInput.value = summary.name;
+    actionStatus.textContent = '';
+    nameInput.focus();
+    nameInput.select();
+  });
+  cancelButton.addEventListener('click', () => {
+    renameForm.hidden = true;
+    actionStatus.textContent = '';
+  });
+  renameForm.addEventListener('submit', event => {
+    event.preventDefault();
+    void renameRun(id, nameInput.value, actionStatus);
+  });
+  deleteButton.addEventListener('click', () => void deleteRun(id, summary.name, actionStatus));
+
+  actions.append(star, editButton, deleteButton);
+  item.append(link, actions, renameForm);
+  setRunActionsDisabled(id);
   return item;
 }
 
+async function renameRun(id, value, status) {
+  const name = value.trim();
+  if (!name || [...name].length > 80) {
+    status.textContent = '이름은 1~80자로 입력하세요.';
+    return;
+  }
+  if (favoriteUpdates.has(id) || historyMutations.has(id)) return;
+  historyMutations.add(id);
+  setRunActionsDisabled(id);
+  status.textContent = '이름을 저장하는 중입니다.';
+  try {
+    const response = await getResponse('simulation-runs?' + new URLSearchParams({id}), {
+      method: 'PATCH', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({name}), signal: AbortSignal.timeout(20000),
+    });
+    const updated = await response.json();
+    historyRows = historyRows.map(row => row.id === id ? {...row, summary: updated.summary} : row);
+    recordedRuns = recordedRuns.map(row => row.id === id ? {...row, summary: updated.summary} : row);
+    if (currentRun === id) find('#result-title').textContent = updated.summary.name;
+    historyMutations.delete(id);
+    renderHistoryList();
+    await loadFavorites();
+    historyStatus.textContent = '실행 기록 이름을 변경했습니다.';
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    historyMutations.delete(id);
+    setRunActionsDisabled(id);
+  }
+}
+
+async function deleteRun(id, name, status) {
+  if (favoriteUpdates.has(id) || historyMutations.has(id)) return;
+  if (!window.confirm('"' + name + '" 실행 기록을 삭제할까요? 삭제한 기록은 복구할 수 없습니다.')) return;
+  historyMutations.add(id);
+  setRunActionsDisabled(id);
+  status.textContent = '기록을 삭제하는 중입니다.';
+  try {
+    await getResponse('simulation-runs?' + new URLSearchParams({id}), {
+      method: 'DELETE', signal: AbortSignal.timeout(20000),
+    });
+    historyRows = historyRows.filter(row => row.id !== id);
+    recordedRuns = recordedRuns.filter(row => row.id !== id);
+    if (currentRun === id) {
+      detailRequest?.abort();
+      currentRun = undefined;
+      details.hidden = true;
+      empty.hidden = false;
+      resultStatus.textContent = '';
+      if (window.location.hash === '#results/' + id) window.history.replaceState(null, '', '#results');
+    }
+    historyMutations.delete(id);
+    renderHistoryList();
+    highlightHistory();
+    await loadFavorites();
+    historyStatus.textContent = '실행 기록을 삭제했습니다.';
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    historyMutations.delete(id);
+    setRunActionsDisabled(id);
+  }
+}
 async function loadFavorites(before) {
   if (before && favoritesRequest) return;
   favoritesRequest?.abort();
@@ -809,28 +943,30 @@ async function loadFavorites(before) {
 async function toggleFavorite(id, name, favorite) {
   if (favoriteUpdates.has(id)) return;
   favoriteUpdates.add(id);
-  const buttons = () => document.querySelectorAll('.history-star[data-favorite-id="' + id + '"]');
-  for (const button of buttons()) button.disabled = true;
+  setRunActionsDisabled(id);
   try {
     const response = await getResponse('simulation-runs?' + new URLSearchParams({id}), {
       method: 'PATCH', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({favorite}), signal: AbortSignal.timeout(20000),
     });
     const updated = await response.json();
-    for (const button of buttons()) setStar(button, name, Boolean(updated.favorite_at));
+    for (const button of document.querySelectorAll('.history-star[data-favorite-id="' + id + '"]')) {
+      setStar(button, name, Boolean(updated.favorite_at));
+    }
+    historyRows = historyRows.map(row => row.id === id ? {...row, favorite_at: updated.favorite_at} : row);
     await loadFavorites();
   } catch (error) {
     favoriteStatus.textContent = error.message;
   } finally {
     favoriteUpdates.delete(id);
-    for (const button of buttons()) button.disabled = false;
+    setRunActionsDisabled(id);
   }
 }
 
 function refreshHistory() {
   historyRequest?.abort();
   historyLoaded = false;
-  void loadHistory();
+  return loadHistory();
 }
 
 function renderHistoryList() {
@@ -1086,11 +1222,11 @@ bindResearchFile('#agent-trace-file', '#agent-trace-status', readAgentTrace, tra
 
 function route() {
   const [part, id] = location.hash.slice(1).split('/');
-  const tab = ['applied', 'editor', 'results', 'research', 'market-intelligence', 'agentic-decision'].includes(part) ? part
+  const tab = ['applied', 'editor', 'results', 'research', 'market-intelligence', 'agentic-decision', 'paper-trading'].includes(part) ? part
     : part === 'intelligence' ? 'research' : 'dashboard';
   const version = part === 'intelligence' || id === 'v3' ? 'v3' : 'v2';
   const main = ['editor', 'results'].includes(tab) ? 'simulation' : tab;
-  for (const page of ['dashboard', 'applied', 'simulation', 'research', 'market-intelligence', 'agentic-decision']) find('#' + page).hidden = page !== main;
+  for (const page of ['dashboard', 'applied', 'simulation', 'research', 'market-intelligence', 'agentic-decision', 'paper-trading']) find('#' + page).hidden = page !== main;
   for (const page of ['editor', 'results']) find('#' + page).hidden = page !== tab;
   for (const panel of ['v2', 'v3']) find('#research-' + panel).hidden = tab !== 'research' || panel !== version;
   const currentHash = tab === 'research' ? '#research/' + version : '#' + tab;
@@ -1101,6 +1237,7 @@ function route() {
   }
   if (tab === 'market-intelligence') mountMarketIntelligence();
   if (tab === 'agentic-decision') mountAgenticDecision(getResponse, policies);
+  if (tab === 'paper-trading') mountPaperTrading(getResponse, id);
   if (tab === 'editor') {
     renderLineage(find('#policy-lineage-tree'), id);
     if (id) find('#policy-lineage').scrollIntoView({block: 'start'});

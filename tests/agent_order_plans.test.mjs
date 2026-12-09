@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {POINT_A} from '../dashboard/swing/policy-lab/runtime/point-a.mjs';
+import {AGENT_VERSION} from '../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
 import {generateOrderPlan, orderPlanVersion} from '../tools/agent_order_plans.mjs';
 import {createRun} from '../netlify/functions/simulation-runs.mjs';
 
@@ -14,10 +15,10 @@ const now = Date.parse(day + 'T16:00:00+09:00');
 const policy = {...POINT_A.policy, name: 'PointA 테스트'};
 const evidence = [{id: 'macro:known', availableAt: day + 'T08:40:00+09:00'}];
 const a1 = {ticker, target_date: day, mode, model: 'gpt-6-luna', effort: 'max',
-  version: 'A1', as_of: asOf, completed_at: day + 'T15:00:00+09:00', evidence,
+  version: AGENT_VERSION, as_of: asOf, completed_at: day + 'T15:00:00+09:00', evidence,
   opinion: {action: 'ALLOW', rationale: '당시 시황', evidence_ids: [evidence[0].id]}};
 const opinion = {action: 'ALLOW', rationale: '보수적 매수가, 가까운 익절', evidence_ids: [evidence[0].id],
-  entryFactor: 1.25, spacingFactor: 1.2, targetFactors: [0.75, 1, 1.25]};
+  entryFactor: 1.25, spacingFactor: 1.2, weights: [14, 8, 10, 20, 18, 30, 0], targetFactors: [0.75, 1, 1.25]};
 
 function storeFixture(a1Row) {
   let saved;
@@ -26,7 +27,7 @@ function storeFixture(a1Row) {
       saved = JSON.parse(options.body);
       return [saved];
     }
-    return query.version === 'eq.A1' ? [a1Row] : saved ? [saved] : [];
+    return query.version === 'eq.' + AGENT_VERSION ? [a1Row] : saved ? [saved] : [];
   };
 }
 const reply = result => Response.json({status: 'completed',
@@ -48,6 +49,7 @@ test('L4 calls Luna once per policy and date, with no minute bars and no future 
     fetcher: async (_url, request) => {
       const body = JSON.parse(request.body);
       assert.equal(body.reasoning.effort, 'max');
+      assert.equal(body.max_output_tokens, 8192);
       const context = JSON.parse(body.input);
       assert.deepEqual(Object.keys(context).sort(), ['agentIntelligence', 'asOf', 'basePolicy', 'date', 'marketIntelligence', 'ticker']);
       assert.deepEqual(context.marketIntelligence, evidence);
@@ -64,12 +66,35 @@ test('L4 calls Luna once per policy and date, with no minute bars and no future 
   assert.equal(row.version, orderPlanVersion({...policy, name: '다른 이름', marketEnabled: true}));
   assert.notEqual(row.version, orderPlanVersion({...policy, targets: [4, 9, 12]}));
   assert.deepEqual(await generateOrderPlan({...args, key: ''}), row);
-  for (const change of [{entryFactor: 1.251}, {targetFactors: [1.25, 0.75, 0.75], evidence_ids: ['future']}]) {
+  for (const change of [{entryFactor: 1.251}, {weights: [19, 8, 10, 20, 18, 25, 0]},
+    {targetFactors: [1.25, 0.75, 0.75], evidence_ids: ['future']}]) {
     await assert.rejects(generateOrderPlan({...args, store: storeFixture(a1), fetcher: async () => reply({...opinion, ...change})}), /범위 또는 근거/);
   }
   const narrow = {...policy, targets: [4, 4.1, 4.2]};
   await assert.rejects(generateOrderPlan({...args, policy: narrow, store: storeFixture(a1),
     fetcher: async () => reply({...opinion, targetFactors: [1.25, 0.75, 1]})}), /오름차순/);
+});
+
+test('L4 preserves the API incomplete reason and does not save an incomplete plan', async () => {
+  let writes = 0;
+  const store = async (_table, query, options) => {
+    if (options?.method === 'POST') {
+      writes++;
+      return [];
+    }
+    return query.version === 'eq.' + AGENT_VERSION ? [a1] : [];
+  };
+  let failure;
+  try {
+    await generateOrderPlan({store, ticker, date: day, policy, mode, key: 'fixture', clock: () => now,
+      fetcher: async () => Response.json({status: 'incomplete',
+        incomplete_details: {reason: 'max_output_tokens'}, output: []})});
+  } catch (error) {
+    failure = error;
+  }
+  assert.equal(failure?.status, 502);
+  assert.match(failure?.diagnostic ?? '', /max_output_tokens/);
+  assert.equal(writes, 0);
 });
 
 test('L4 pre-submits prices independent of that session bars and applies the adjusted sell target', () => {
@@ -78,6 +103,7 @@ test('L4 pre-submits prices independent of that session bars and applies the adj
   const dayOrders = result.orders.filter(order => order.date === day);
   assert.equal(dayOrders.length, 6);
   assert.equal(dayOrders[0].limit, 95000);
+  assert.equal(dayOrders[0].weight, 14);
   assert.ok(Math.abs(dayOrders[1].limit - 94430) < 1e-8);
   assert.ok(dayOrders.every(order => order.activeMinute === 540 && order.time === null));
   const changed = {...data, sessions: [[warmup, bars(100000, 100000)],
@@ -86,6 +112,8 @@ test('L4 pre-submits prices independent of that session bars and applies the adj
   assert.deepEqual(changedOrders.map(order => order.limit), dayOrders.map(order => order.limit));
   assert.equal(changedOrders[0].status, 'EXPIRED');
   assert.equal(dayOrders[0].status, 'FILLED');
+  assert.equal(result.events.find(event => event.side === 'buy').priceDecisionId, dayOrders[0].priceDecisionId);
+  assert.equal(result.events.find(event => event.date === day && event.side === 'buy').shares, 14);
   const firstExit = result.events.find(event => event.date === day && event.side === 'sell');
   assert.equal(firstExit.price, 97850);
   assert.equal(firstExit.reason, '분할익절 1차');
@@ -110,6 +138,13 @@ test('L4 inherits A1 avoidance before the open and rejects late observed or wron
   const times = [Date.parse(asOf), Date.parse(asOf), Date.parse(day + 'T09:00:00+09:00')];
   await assert.rejects(generateOrderPlan({store: storeFixture(observed), key: 'fixture', ticker, date: day,
     policy, mode: 'observed', fetcher: async () => reply(opinion), clock: () => times.shift()}), /장 시작 전까지/);
+});
+
+test('L4 keeps the PointA limit ladder active when A1-v2 says WAIT', () => {
+  const row = {...a1, version: orderPlanVersion(policy), opinion: {...opinion, a1Action: 'WAIT'}};
+  const result = run(row);
+  assert.ok(result.orders.some(order => order.date === day));
+  assert.deepEqual(result.orderPlanComparison.blockedDays, []);
 });
 
 test('strict workbench replay blocks partial coverage while legacy research remains reproducible', () => {

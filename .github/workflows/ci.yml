@@ -229,7 +229,13 @@ jobs:
           cache-dependency-path: examples/dashboard/package-lock.json
 
       - name: Verify browser minute policy replay
-        run: node --test tests/fast_trade_policy_lab.test.mjs tests/swing_v2_execution_stress.test.mjs tests/swing_forward_paper.test.mjs tests/swing_v3.test.mjs tests/swing_v3_providers.test.mjs tests/swing_v4.test.mjs tests/market_intelligence.test.mjs tests/agentic_decisions.test.mjs tests/agent_order_plans.test.mjs
+        run: node --test tests/fast_trade_policy_lab.test.mjs tests/swing_v2_execution_stress.test.mjs tests/swing_forward_paper.test.mjs tests/swing_v3.test.mjs tests/swing_v3_providers.test.mjs tests/swing_v4.test.mjs tests/market_intelligence.test.mjs tests/agentic_decisions.test.mjs tests/agent_order_plans.test.mjs tests/agent_policy_reviews.test.mjs
+
+      - name: Verify PointA replay in mobile and desktop Chromium
+        run: |
+          python -m pip install playwright
+          python -m playwright install --with-deps --only-shell chromium
+          python tools/verify_pointa_replay.py
 
       - name: Install dashboard dependencies
         working-directory: examples/dashboard

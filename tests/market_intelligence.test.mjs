@@ -104,10 +104,18 @@ test('dashboard API requires its signed session and checks watchlist write origi
   const headers = {cookie: '__Host-prism-session=' + expiry + '.' + Buffer.from(signature).toString('base64')};
   const response = await handler(new Request(endpoint, {headers}));
   assert.deepEqual(await response.json(), {macro: null, macroAvailable: true, report: {report_date: '2026-12-07', sections: []},
-    archive: null, enabled: true, recentDates: ['2026-12-07', '2026-09-11']});
+    archive: null, enabled: true, recentDates: ['2026-12-07', '2026-09-11'],
+    recentAvailability: [
+      {date: '2026-12-07', archive: false, report: true, macro: false},
+      {date: '2026-09-11', archive: true, report: false, macro: false},
+    ]});
   const archived = await handler(new Request(endpoint + '&date=2026-09-11', {headers}));
   assert.deepEqual(await archived.json(), {macro: null, macroAvailable: true, report: null, enabled: true,
-    archive: {report_date: '2026-09-11', observations: []}, recentDates: ['2026-12-07', '2026-09-11']});
+    archive: {report_date: '2026-09-11', observations: []}, recentDates: ['2026-12-07', '2026-09-11'],
+    recentAvailability: [
+      {date: '2026-12-07', archive: false, report: true, macro: false},
+      {date: '2026-09-11', archive: true, report: false, macro: false},
+    ]});
   assert.equal((await handler(new Request(endpoint + '&date=2026-02-30', {headers}))).status, 400);
   const context = await handler(new Request(endpoint + '&asOf=2026-09-11T00:00:00Z', {headers}));
   assert.deepEqual(await context.json(), {date: '2026-09-11', ticker: '010060', asOf: '2026-09-11T00:00:00.000Z',

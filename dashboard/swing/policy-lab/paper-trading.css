@@ -1,0 +1,49 @@
+#paper-trading {--paper-accent:#2550c7;--paper-ink:#172945}
+.paper-mode,.paper-badge {border:1px solid #b8d2c7;background:#eef8f2;color:#256244;border-radius:999px;padding:5px 12px;font-size:.82rem;font-weight:700}
+.paper-setup p,.paper-note,.paper-disclaimer,.paper-muted {color:var(--muted);font-size:.88rem}
+.paper-controls {display:grid;grid-template-columns:minmax(170px,220px) minmax(190px,240px) auto;align-items:end;gap:12px;margin-top:16px}
+.paper-controls input {width:100%}
+.paper-note {margin-top:14px}
+.paper-toolbar {display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap}
+.paper-toolbar > div:first-child {display:grid;gap:3px}
+.paper-toolbar strong {color:var(--paper-ink);font-size:1.05rem}
+.paper-toolbar span {color:var(--muted);font-size:.85rem}
+.paper-actions {display:flex;gap:8px;flex-wrap:wrap}
+.paper-actions button {font-size:.88rem}
+.paper-status {min-height:1.6em;margin:4px 2px 12px;overflow-wrap:anywhere}
+.paper-status[data-kind="success"] {color:#256244}
+.paper-status[data-kind="warning"] {color:#8a5b0b}
+.paper-status[data-kind="error"] {color:#a1263d}
+.paper-decision .section-heading {margin-bottom:14px}
+.paper-badge[data-action="AVOID"] {border-color:#ecc1ca;background:#fff1f4;color:#a1263d}
+.paper-badge[data-action="WAIT"] {border-color:#e8d5ac;background:#fff8e9;color:#80580d}
+.paper-decision-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.paper-decision-grid > div {min-width:0;padding:15px;border-radius:10px;background:#f5f7fb;border:1px solid var(--line)}
+.paper-decision-grid small {display:block;color:var(--muted);font-size:.82rem}
+.paper-decision-grid strong {display:block;color:var(--paper-ink);font-size:1.07rem;margin-top:5px}
+.paper-decision-grid p {white-space:pre-wrap;line-height:1.55;margin-top:8px;overflow-wrap:anywhere}
+.paper-decision details {margin-top:14px;border-top:1px solid var(--line);padding-top:12px}
+.paper-decision details ul {padding-left:20px;margin-bottom:0}
+.paper-decision details li {margin:8px 0;overflow-wrap:anywhere}
+.paper-metrics {grid-template-columns:repeat(6,minmax(0,1fr));gap:10px}
+.paper-metrics > div {background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:12px;min-width:0}
+.paper-metrics dd {font-size:clamp(.95rem,2.3vw,1.22rem);overflow-wrap:anywhere}
+.paper-metrics small {display:block;color:var(--muted);font-size:.76rem;margin-top:4px;overflow-wrap:anywhere}
+.paper-columns {display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:14px;align-items:start}
+.paper-chart {display:block;width:100%;height:300px;overflow:visible;margin-top:14px}
+.paper-grid {stroke:#e4e9f1;stroke-width:1}
+.paper-baseline {stroke:#99a8bd;stroke-width:1;stroke-dasharray:5 5}
+.paper-equity-line {fill:none;stroke:#2b56c8;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
+.paper-equity-point {fill:#fff;stroke:#2b56c8;stroke-width:2}
+.paper-axis {font-size:12px;fill:#65748a}
+.paper-chart-label {font-size:13px;font-weight:700;fill:#172945}
+.paper-chart-empty {font-size:15px;fill:#65748a}
+.paper-table {width:100%;border-collapse:collapse;font-size:.88rem}
+.paper-table th,.paper-table td {padding:9px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.paper-table th {white-space:nowrap;color:var(--muted);font-weight:700}
+.paper-table td {font-variant-numeric:tabular-nums}
+.paper-log-table {min-width:900px}
+.paper-rationale {min-width:240px;max-width:430px;white-space:pre-wrap;overflow-wrap:anywhere}
+.paper-disclaimer {margin:2px 2px 22px}
+@media(max-width:900px){.paper-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}.paper-columns{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:620px){.paper-controls{grid-template-columns:minmax(0,1fr)}.paper-controls button{width:100%}.paper-actions{width:100%}.paper-actions button{flex:1 1 100%}.paper-decision-grid{grid-template-columns:minmax(0,1fr)}.paper-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.paper-chart{height:250px}.paper-toolbar{align-items:stretch}.paper-table{min-width:580px}}

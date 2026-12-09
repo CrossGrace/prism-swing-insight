@@ -56,11 +56,16 @@ button.primary:not(:disabled) {background: var(--accent); color: white; border-c
 .capital-field {max-width: 250px; margin-top: 12px}
 .capital-field input {width: 100%}
 .run-panel {display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px}
-.results-layout {display: grid; grid-template-columns: minmax(215px, 1fr) minmax(0, 3fr); gap: 16px; align-items: start}
-.history ul {list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 8px; max-height: 540px; overflow: auto}
-.history a {display: grid; gap: 2px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; text-decoration: none; color: var(--text)}
+.results-layout {display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start}
+.history ul {list-style: none; padding: 0; margin: 12px 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr)); align-content: start; gap: 8px; max-height: min(50vh, 420px); overflow: auto}
+.history a {display: grid; min-width: 0; gap: 2px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; text-decoration: none; color: var(--text); overflow-wrap: anywhere}
 .history li {display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: start}
-.history-star {min-width: 40px; min-height: 40px; line-height: 1; font-size: 1.15rem}
+.history-actions {display: flex; align-items: flex-start; justify-content: flex-end; flex-wrap: wrap; gap: 5px}
+.history-actions button {padding: 6px 8px; min-height: 34px; font-size: .82rem}
+.history-actions .history-star {min-width: 36px; min-height: 34px; line-height: 1; font-size: 1.1rem}
+.history-rename {grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 6px}
+.history-rename input {width: 100%; min-width: 0}
+.history-action-status {grid-column: 1 / -1; color: var(--muted); font-size: .82rem}
 .history-star[aria-pressed="true"] {color: var(--accent); border-color: var(--accent)}
 .history-favorites {border-bottom: 1px solid var(--line); padding: 0 0 10px; margin-bottom: 10px}
 .history-favorites h3 {margin: 10px 0 0; font-size: .9rem}
@@ -104,7 +109,7 @@ tr.selected {background: var(--accent-tint)}
   .site-header .shell {display: block; padding-top: 11px}
   .nav a {font-size: .88rem; padding-block: 12px 9px}
   .results-layout {grid-template-columns: minmax(0, 1fr)}
-  .history ul {max-height: 160px}
+  .history ul {max-height: min(42vh, 320px)}
   .history {margin-bottom: 0}
   #strategy-options {grid-template-columns: minmax(0, 1fr)}
 }
