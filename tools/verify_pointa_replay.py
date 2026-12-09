@@ -85,7 +85,7 @@ def verify(browser, url, width):
                 route.fulfill(json=[{"target_date": day} for day in sorted(plans)])
         elif name == "simulation-runs" and method == "POST":
             data = route.request.post_data_json
-            assert data["strictOrderPlans"] and data["start"] == DAYS[0] and data["end"] == DAYS[1]
+            assert data["strictOrderPlans"] and data["start"] == DAYS[0] and data["end"] == DAYS[1], f"Unexpected replay input: {data!r}"
             run = subprocess.run(["node", "--input-type=module", "-e", ENGINE], cwd=ROOT, check=True,
                                  input=json.dumps({"data": DATA, "input": data}), capture_output=True, text=True)
             runs[data["id"]] = json.loads(run.stdout)
