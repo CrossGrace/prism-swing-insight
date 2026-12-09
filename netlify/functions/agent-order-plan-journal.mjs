@@ -58,8 +58,10 @@ export default async function handler(request, context) {
             await generateOrderPlan({store, key: Netlify.env.get('OPENAI_API_KEY'), ticker,
               date: day, mode: 'retrospective', policy});
           } catch (error) {
-            console.error('agent PointA plan failed', ticker, day,
-              error instanceof AgentDecisionError ? error.status : 'internal');
+            const detail = error instanceof AgentDecisionError
+              ? [error.status, error.diagnostic, error.message].filter(Boolean).join(' · ')
+              : (error instanceof Error ? error.name + ': ' + error.message : 'internal');
+            console.error('agent PointA plan failed', ticker, day, detail.slice(0, 240));
           }
         }
       };
