@@ -60,7 +60,8 @@ async function planWithLuna(key, input, fetcher) {
     return {opinion: JSON.parse(output), usage: body.usage ?? null};
   } catch (error) {
     if (error instanceof AgentDecisionError) throw error;
-    throw new AgentDecisionError('Luna Max 주문 계획을 받지 못했습니다.', 502);
+    const diagnostic = error instanceof Error ? error.name + ': ' + error.message : 'unknown';
+    throw new AgentDecisionError('Luna Max 주문 계획을 받지 못했습니다.', 502, diagnostic.slice(0, 200));
   }
 }
 
