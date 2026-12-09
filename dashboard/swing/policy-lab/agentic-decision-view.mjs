@@ -172,15 +172,24 @@ export function mountAgenticDecision(getResponse, policies) {
       }
     };
     await Promise.all(Array.from({length: Math.min(3, pending.length)}, worker));
-    const rows = await loadPlanRows(symbol, pending[0], pending.at(-1), 'retrospective');
+    let rows = [];
+    let waitError = null;
+    try {
+      rows = await waitForDates(pending,
+        () => loadPlanRows(symbol, pending[0], pending.at(-1), 'retrospective'),
+        'PointA 주문 계획',
+        (count, total) => onProgress?.('PointA 주문 계획 저장 확인 중 · ' + count + '/' + total + '일'));
+    } catch (error) {
+      waitError = error;
+      try { rows = await loadPlanRows(symbol, pending[0], pending.at(-1), 'retrospective'); } catch {}
+    }
     const savedDates = new Set(rows.map(row => row.target_date));
     const missing = pending.filter(date => !savedDates.has(date));
-    for (const date of missing) {
-      if (!failures.some(item => item.startsWith(date + ':'))) {
-        failures.push(date + ': 응답 후에도 계획이 저장되지 않았습니다.');
-      }
+    if (missing.length) {
+      const details = missing.map(date => failures.find(item => item.startsWith(date + ':'))
+        ?? (date + ': ' + (waitError?.message ?? '응답 후에도 계획이 저장되지 않았습니다.')));
+      throw new Error('PointA 일별 주문 계획 실패 — ' + details.join(' / '));
     }
-    if (failures.length) throw new Error('PointA 일별 주문 계획 실패 — ' + failures.join(' / '));
   }
   let sequence = 0;
   let detailSequence = 0;
