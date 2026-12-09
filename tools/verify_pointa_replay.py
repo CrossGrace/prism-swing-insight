@@ -66,15 +66,15 @@ def verify(browser, url, width):
                 route.fulfill(json=row)
             else:
                 route.fulfill(json=list(a1.values()))
-        elif name == "agent-order-plans":
-            if method == "POST":
-                day = route.request.post_data_json["date"]
+        elif name == "agent-order-plan-journal" and method == "POST":
+            pending = [day for day in route.request.post_data_json["dates"] if day not in plans]
+            for day in pending:
                 calls.append(("L4", day))
                 plans.add(day)
-                route.fulfill(json={"target_date": day, "opinion": {"action": "ALLOW"}})
-            else:
-                route.fulfill(json=[{"target_date": day, "opinion": {"action": "ALLOW"}}
-                                    for day in sorted(plans)])
+            route.fulfill(status=202 if pending else 409, json={"accepted": bool(pending)})
+        elif name == "agent-order-plans":
+            route.fulfill(json=[{"target_date": day, "opinion": {"action": "ALLOW"}}
+                                for day in sorted(plans)])
         elif name == "simulation-runs" and method == "POST":
             data = route.request.post_data_json
             assert data["strictOrderPlans"] and data["start"] == DAYS[0] and data["end"] == DAYS[1], f"Unexpected replay input: {data!r}"
