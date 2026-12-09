@@ -309,14 +309,19 @@ async function loadHistoricalDecisionLog() {
   const end = kstDate(Date.now() - 86_400_000);
   find('#paper-history-summary').textContent = '어제까지 저장된 과거 판단을 불러오는 중입니다.';
   try {
-    const [decisions, plans] = await Promise.all([
+    const [decisionResult, planResult] = await Promise.allSettled([
       request('agent-decisions?' + new URLSearchParams({ticker: TICKER, start, end,
         mode: 'retrospective', version: AGENT_VERSION})),
       request('agent-order-plans?' + new URLSearchParams({ticker: TICKER, start, end,
         mode: 'retrospective', detail: '1'})),
     ]);
-    renderHistoricalLog(Array.isArray(decisions) ? decisions : [],
-      Array.isArray(plans) ? plans : [], start, end);
+    if (decisionResult.status === 'rejected') throw decisionResult.reason;
+    const decisions = Array.isArray(decisionResult.value) ? decisionResult.value : [];
+    const plans = planResult.status === 'fulfilled' && Array.isArray(planResult.value) ? planResult.value : [];
+    renderHistoricalLog(decisions, plans, start, end);
+    if (planResult.status === 'rejected') {
+      find('#paper-history-summary').textContent += ' · L4 주문 기록 조회 실패';
+    }
   } catch (error) {
     find('#paper-history-summary').textContent = '과거 판단 기록을 불러오지 못했습니다.';
     find('#paper-history-rows').replaceChildren(emptyRow(5,
