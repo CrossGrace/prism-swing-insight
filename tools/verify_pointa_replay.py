@@ -49,6 +49,23 @@ def verify(browser, url, width):
             route.fulfill(status=503, json={"message": "검토 서버 점검 중"})
         elif name == "minute-dataset":
             route.fulfill(json=DATA, headers={"X-Dataset-Id": "a" * 64})
+        elif name == "agent-market-journal":
+            if method == "POST":
+                request = route.request.post_data_json
+                pending = [day for day in DAYS if request["start"] <= day <= request["end"] and day not in a1]
+                for day in pending:
+                    calls.append(("A1", day))
+                    a1[day] = {"target_date": day, "mode": "retrospective", "opinion": {"action": "ALLOW"}}
+                route.fulfill(status=202 if pending else 409, json={"accepted": bool(pending)})
+        elif name == "agent-order-plan-journal":
+            if method == "POST":
+                dates = tuple(route.request.post_data_json["dates"])
+                calls.append(("L4-batch", dates))
+                if calls.count(("L4-batch", dates)) == 1:
+                    route.fulfill(status=502, json={})
+                else:
+                    plans.update(dates)
+                    route.fulfill(status=202, json={"accepted": True})
         elif name == "agent-decisions":
             if method == "POST":
                 day = query["date"][0]
@@ -62,11 +79,8 @@ def verify(browser, url, width):
             if method == "POST":
                 day = route.request.post_data_json["date"]
                 calls.append(("L4", day))
-                if day == DAYS[1] and calls.count(("L4", day)) == 1:
-                    route.fulfill(status=502, json={"message": "모델 응답 지연"})
-                else:
-                    plans.add(day)
-                    route.fulfill(json={"target_date": day})
+                plans.add(day)
+                route.fulfill(json={"target_date": day})
             else:
                 route.fulfill(json=[{"target_date": day} for day in sorted(plans)])
         elif name == "simulation-runs" and method == "POST":
@@ -98,7 +112,7 @@ def verify(browser, url, width):
     page.locator('#a1-simulate [name="start"]').fill(DAYS[0])
     submit = page.locator("#a1-run-simulation")
     submit.click()
-    expect(page.locator("#a1-run-status")).to_contain_text(DAYS[1] + " PointA 주문 계획 생성 중단")
+    expect(page.locator("#a1-run-status")).to_contain_text("PointA 주문 계획 일괄 작업 요청 실패 (502)")
     assert not runs
     submit.click()
     expect(page.locator("#a1-run-status a")).to_be_visible()
@@ -110,7 +124,7 @@ def verify(browser, url, width):
     expect(page.locator("#aw-sim-plan-rows tr")).to_have_count(2)
     assert page.locator("#aw-sim-trade-rows tr").count() > 0
     assert [day for stage, day in calls if stage == "A1"] == DAYS
-    assert [day for stage, day in calls if stage == "L4"] == [*DAYS, DAYS[1]]
+    assert [dates for stage, dates in calls if stage == "L4-batch"] == [tuple(DAYS), tuple(DAYS)]
     assert sum(stage == "save" for stage, _ in calls) == 1
     assert not errors, errors
     page.close()
