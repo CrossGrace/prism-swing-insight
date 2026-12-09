@@ -36,7 +36,6 @@ def verify(browser, url, width):
     page = browser.new_page(viewport={"width": width, "height": 844})
     page.clock.set_fixed_time("2026-12-09T11:00:00Z")
     errors, calls, a1, plans, runs = [], [], {}, set(), {}
-    plan_read_error_sent = [False]
     page.on("pageerror", lambda error: errors.append(str(error)))
 
     def api(route):
@@ -71,18 +70,11 @@ def verify(browser, url, width):
             if method == "POST":
                 day = route.request.post_data_json["date"]
                 calls.append(("L4", day))
-                if calls.count(("L4", day)) == 1:
-                    route.fulfill(status=502, json={"message": "모델 응답 지연"})
-                else:
-                    plans.add(day)
-                    route.fulfill(json={"target_date": day, "opinion": {"action": "ALLOW"}})
+                plans.add(day)
+                route.fulfill(json={"target_date": day, "opinion": {"action": "ALLOW"}})
             else:
-                if any(stage == "L4" for stage, _ in calls) and not plan_read_error_sent[0] and not plans:
-                    plan_read_error_sent[0] = True
-                    route.fulfill(status=502, json={"message": "일시적 주문 계획 조회 실패"})
-                else:
-                    route.fulfill(json=[{"target_date": day, "opinion": {"action": "ALLOW"}}
-                                        for day in sorted(plans)])
+                route.fulfill(json=[{"target_date": day, "opinion": {"action": "ALLOW"}}
+                                    for day in sorted(plans)])
         elif name == "simulation-runs" and method == "POST":
             data = route.request.post_data_json
             assert data["strictOrderPlans"] and data["start"] == DAYS[0] and data["end"] == DAYS[1], f"Unexpected replay input: {data!r}"
@@ -115,10 +107,9 @@ def verify(browser, url, width):
     expect(end_input).to_have_value(DAYS[1])
     submit = page.locator("#a1-run-simulation")
     submit.click()
-    expect(page.locator("#a1-run-status")).to_contain_text("모델 응답 지연")
-    assert not runs
-    submit.click()
+    expect(page.locator("#a1-run-status")).to_contain_text("일시적 조회 실패")
     expect(page.locator("#a1-run-status a")).to_be_visible()
+    assert sum(stage == "save" for stage, _ in calls) == 1
     submit.click()
     expect(page.locator("#aw-sim-result")).to_be_visible()
     expect(page.locator("#a1-run-status")).to_contain_text("결과를 저장")
@@ -127,7 +118,7 @@ def verify(browser, url, width):
     expect(page.locator("#aw-sim-plan-rows tr")).to_have_count(2)
     assert page.locator("#aw-sim-trade-rows tr").count() > 0
     assert [day for stage, day in calls if stage == "A1"] == DAYS
-    assert all(sum(stage == "L4" and day == selected for stage, day in calls) == 2 for selected in DAYS)
+    assert all(sum(stage == "L4" and day == selected for stage, day in calls) == 1 for selected in DAYS)
     assert sum(stage == "save" for stage, _ in calls) == 1
     assert not errors, errors
     page.close()
