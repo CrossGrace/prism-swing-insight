@@ -49,7 +49,7 @@ test('L4 calls Luna once per policy and date, with no minute bars and no future 
     fetcher: async (_url, request) => {
       const body = JSON.parse(request.body);
       assert.equal(body.reasoning.effort, 'max');
-      assert.equal(body.max_output_tokens, 8192);
+      assert.equal(body.max_output_tokens, 32768);
       const context = JSON.parse(body.input);
       assert.deepEqual(Object.keys(context).sort(), ['agentIntelligence', 'asOf', 'basePolicy', 'date', 'marketIntelligence', 'ticker']);
       assert.deepEqual(context.marketIntelligence, evidence);
@@ -88,12 +88,14 @@ test('L4 preserves the API incomplete reason and does not save an incomplete pla
   try {
     await generateOrderPlan({store, ticker, date: day, policy, mode, key: 'fixture', clock: () => now,
       fetcher: async () => Response.json({status: 'incomplete',
-        incomplete_details: {reason: 'max_output_tokens'}, output: []})});
+        incomplete_details: {reason: 'max_output_tokens'},
+        usage: {output_tokens: 8192, output_tokens_details: {reasoning_tokens: 8192}}, output: []})});
   } catch (error) {
     failure = error;
   }
   assert.equal(failure?.status, 502);
-  assert.match(failure?.diagnostic ?? '', /max_output_tokens/);
+  assert.match(failure?.diagnostic ?? '', /luna_incomplete_max_output_tokens/);
+  assert.match(failure?.diagnostic ?? '', /output_tokens=8192 reasoning_tokens=8192/);
   assert.equal(writes, 0);
 });
 
