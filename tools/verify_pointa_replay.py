@@ -110,6 +110,7 @@ def verify(browser, url, width):
     expect(page.locator("#aw-pointa-review")).to_be_disabled()
     page.locator('[data-aw-tab="simulation"]').click()
     page.locator('#a1-simulate [name="start"]').fill(DAYS[0])
+    page.locator('#a1-simulate [name="end"]').fill(DAYS[1])
     submit = page.locator("#a1-run-simulation")
     submit.click()
     expect(page.locator("#a1-run-status")).to_contain_text("모델 응답 지연")
