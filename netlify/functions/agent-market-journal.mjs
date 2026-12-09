@@ -1,5 +1,5 @@
 import {TICKERS} from '../../dashboard/swing/policy-lab/runtime/contracts.mjs';
-import {AGENT_MODES, isAgentDay} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
+import {AGENT_MODES, AGENT_VERSION, isAgentDay} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
 import {kstDate} from '../../dashboard/swing/policy-lab/runtime/macro-context.mjs';
 import {AgentDecisionError, generateAgentDecision, readAgentDecisions} from '../../tools/agent_daily_decisions.mjs';
 import {ARCHIVE, marketIntelligenceStore} from '../../tools/market_intelligence_store.mjs';
@@ -33,8 +33,9 @@ export default async function handler(request, context) {
     const sessions = [...new Set(dates.map(row => row.report_date)
       .filter(day => isAgentDay(day) && day >= start && day <= end && day < today))];
     if (!sessions.length) return reply({message: '선택 종목의 기간 내 일별 시장 원장이 없습니다.'}, 422);
-    const existing = await readAgentDecisions(store, ticker, {start, end, mode: 'retrospective'});
-    const recorded = new Set((existing ?? []).filter(row => row.mode === AGENT_MODES[1]).map(row => row.target_date));
+    const existing = await readAgentDecisions(store, ticker, {start, end, mode: 'retrospective', version: AGENT_VERSION});
+    const recorded = new Set((existing ?? []).filter(row => row.mode === AGENT_MODES[1] && row.version === AGENT_VERSION)
+      .map(row => row.target_date));
     const pending = sessions.filter(day => !recorded.has(day));
     if (!pending.length) return reply({message: '생성할 누락 기록이 없습니다.'}, 409);
     const key = Netlify.env.get('OPENAI_API_KEY');
