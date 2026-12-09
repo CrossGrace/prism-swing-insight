@@ -34,7 +34,7 @@ console.log(JSON.stringify(createRun(data, input, undefined, [], plans)));
 
 def verify(browser, url, width):
     page = browser.new_page(viewport={"width": width, "height": 844})
-    page.clock.set_fixed_time("2026-12-08T11:00:00Z")
+    page.clock.set_fixed_time("2026-12-09T11:00:00Z")
     errors, calls, a1, plans, runs = [], [], {}, set(), {}
     page.on("pageerror", lambda error: errors.append(str(error)))
 
@@ -103,7 +103,7 @@ def verify(browser, url, width):
 
     page.route("**/.netlify/functions/**", api)
     page.goto(url + "/#agentic-decision")
-    expect(page.locator("#a1-coverage")).to_contain_text("시황 원장 1거래일")
+    expect(page.locator("#a1-coverage")).to_contain_text("시황 원장 2거래일")
     expect(page.locator("#aw-journal-rows tr")).to_have_count(3)
     page.locator('[data-aw-tab="policy"]').click()
     expect(page.locator("#aw-pointa-review-status")).to_contain_text("검토 서버 점검 중")
