@@ -104,7 +104,7 @@ def verify(browser, url, width):
     page.route("**/.netlify/functions/**", api)
     page.goto(url + "/#agentic-decision")
     expect(page.locator("#a1-coverage")).to_contain_text("시황 원장 2거래일")
-    expect(page.locator("#aw-journal-rows tr")).to_have_count(3)
+    expect(page.locator("#aw-journal-rows tr")).to_have_count(4)
     page.locator('[data-aw-tab="policy"]').click()
     expect(page.locator("#aw-pointa-review-status")).to_contain_text("검토 서버 점검 중")
     expect(page.locator("#aw-pointa-review")).to_be_disabled()
