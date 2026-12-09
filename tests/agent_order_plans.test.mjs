@@ -49,6 +49,7 @@ test('L4 calls Luna once per policy and date, with no minute bars and no future 
     fetcher: async (_url, request) => {
       const body = JSON.parse(request.body);
       assert.equal(body.reasoning.effort, 'max');
+      assert.equal(body.max_output_tokens, 8192);
       const context = JSON.parse(body.input);
       assert.deepEqual(Object.keys(context).sort(), ['agentIntelligence', 'asOf', 'basePolicy', 'date', 'marketIntelligence', 'ticker']);
       assert.deepEqual(context.marketIntelligence, evidence);
@@ -72,6 +73,28 @@ test('L4 calls Luna once per policy and date, with no minute bars and no future 
   const narrow = {...policy, targets: [4, 4.1, 4.2]};
   await assert.rejects(generateOrderPlan({...args, policy: narrow, store: storeFixture(a1),
     fetcher: async () => reply({...opinion, targetFactors: [1.25, 0.75, 1]})}), /오름차순/);
+});
+
+test('L4 preserves the API incomplete reason and does not save an incomplete plan', async () => {
+  let writes = 0;
+  const store = async (_table, query, options) => {
+    if (options?.method === 'POST') {
+      writes++;
+      return [];
+    }
+    return query.version === 'eq.' + AGENT_VERSION ? [a1] : [];
+  };
+  let failure;
+  try {
+    await generateOrderPlan({store, ticker, date: day, policy, mode, key: 'fixture', clock: () => now,
+      fetcher: async () => Response.json({status: 'incomplete',
+        incomplete_details: {reason: 'max_output_tokens'}, output: []})});
+  } catch (error) {
+    failure = error;
+  }
+  assert.equal(failure?.status, 502);
+  assert.match(failure?.diagnostic ?? '', /max_output_tokens/);
+  assert.equal(writes, 0);
 });
 
 test('L4 pre-submits prices independent of that session bars and applies the adjusted sell target', () => {
