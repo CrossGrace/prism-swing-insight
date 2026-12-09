@@ -298,7 +298,7 @@ function renderHistoricalLog(decisions, plans, start, end) {
       ? displayAction(planRow.opinion.action) : 'L4 기록 없음';
     tr.insertCell().textContent = historicalPolicySummary(planRow);
     tr.insertCell().textContent = opinion.rationale
-      ?? [opinion.market, opinion.sector, opinion.company].filter(Boolean).join(' · ')
+      || [opinion.market, opinion.sector, opinion.company].filter(Boolean).join(' · ')
       || 'A1 판단 근거가 저장되지 않았습니다.';
     return tr;
   }) : [emptyRow(5, '어제까지 조회된 과거 판단 기록이 없습니다.')]));
