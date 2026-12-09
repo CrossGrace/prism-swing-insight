@@ -4,7 +4,7 @@ import {AGENT_VERSION, agentActionLabel} from './runtime/agentic-decisions.mjs';
 import {kstDate} from './runtime/macro-context.mjs';
 import {POINT_A} from './runtime/point-a.mjs';
 import {isLadderMode} from './capital-ladder.mjs';
-import {PLAN_VERSION, LEGACY_PLAN_VERSIONS} from './runtime/order-plans.mjs';
+import {PLAN_VERSION, LEGACY_PLAN_VERSIONS, adjustedLadder} from './runtime/order-plans.mjs';
 
 const find = selector => document.querySelector(selector);
 const modes = {observed: '장전 실측', retrospective: '과거 복원'};
@@ -71,6 +71,86 @@ export function mountAgenticDecision(getResponse, policies) {
       if (!response.ok) throw new Error(body.message ?? 'A1-v2 판단 기록을 불러오지 못했습니다.');
       return body;
     });
+  const wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+  const splitDateWindows = (days, maxCount = Infinity, maxSpanDays = Infinity) => {
+    const sorted = [...new Set(days)].sort();
+    const windows = [];
+    let current = [];
+    for (const day of sorted) {
+      const span = current.length ? (Date.parse(day) - Date.parse(current[0])) / 86400000 : 0;
+      if (current.length && (current.length >= maxCount || span > maxSpanDays)) {
+        windows.push(current);
+        current = [];
+      }
+      current.push(day);
+    }
+    if (current.length) windows.push(current);
+    return windows;
+  };
+  async function postBackground(path, input, label) {
+    const response = await getResponse(path, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      signal: AbortSignal.timeout(25_000), body: JSON.stringify(input),
+    });
+    if (!response.ok && response.status !== 409) {
+      const body = await response.json().catch(() => ({}));
+      throw new Error(body.message ?? label + ' 일괄 작업 요청 실패 (' + response.status + ').');
+    }
+  }
+  async function waitForDates(days, loadRows, label, onProgress) {
+    const wanted = new Set(days);
+    const start = Date.now();
+    const deadline = start + 14 * 60_000;
+    let lastCount = -1;
+    let lastProgress = start;
+    while (Date.now() < deadline) {
+      const rows = await loadRows();
+      const found = new Set(rows.map(row => row.target_date).filter(day => wanted.has(day)));
+      onProgress?.(found.size, wanted.size);
+      if (found.size === wanted.size) return rows;
+      const now = Date.now();
+      if (found.size > lastCount) {
+        lastCount = found.size;
+        lastProgress = now;
+      } else if (now - lastProgress > 5 * 60_000) {
+        throw new Error(label + ' 생성이 5분 동안 진행되지 않았습니다. 누락 ' +
+          [...wanted].filter(day => !found.has(day)).join(', '));
+      }
+      await wait(3_000);
+    }
+    const rows = await loadRows();
+    const found = new Set(rows.map(row => row.target_date).filter(day => wanted.has(day)));
+    throw new Error(label + ' 백그라운드 생성 제한 시간에 도달했습니다. 누락 ' +
+      [...wanted].filter(day => !found.has(day)).join(', '));
+  }
+  async function ensureA1Days(symbol, days, onProgress) {
+    for (const window of splitDateWindows(days, Infinity, 62)) {
+      const range = {ticker: symbol, start: window[0], end: window.at(-1)};
+      await postBackground('agent-market-journal', range, 'A1-v2');
+      await waitForDates(window, () => request({...range, mode: 'retrospective'}, {
+        signal: AbortSignal.timeout(25_000),
+      }), 'A1-v2', (count, total) => onProgress?.('A1-v2 백그라운드 생성 중 · ' + count + '/' + total + '일'));
+    }
+  }
+  async function loadPlanRows(symbol, start, end, mode, detail = false) {
+    const params = {ticker: symbol, start, end, mode};
+    if (detail) params.detail = '1';
+    const response = await getResponse('agent-order-plans?' + new URLSearchParams(params), {
+      signal: AbortSignal.timeout(25_000),
+    });
+    const rows = await response.json();
+    if (!response.ok) throw new Error(rows.message ?? 'PointA 주문 계획을 불러오지 못했습니다.');
+    return rows;
+  }
+  async function ensureOrderPlanDays(symbol, days, policy, onProgress) {
+    for (const window of splitDateWindows(days, 63)) {
+      await postBackground('agent-order-plan-journal', {ticker: symbol, dates: window, policy}, 'PointA 주문 계획');
+      await waitForDates(window,
+        () => loadPlanRows(symbol, window[0], window.at(-1), 'retrospective'),
+        'PointA 주문 계획',
+        (count, total) => onProgress?.('PointA 일별 주문 계획 백그라운드 생성 중 · ' + count + '/' + total + '일'));
+    }
+  }
   let sequence = 0;
   let detailSequence = 0;
   let journalReady = false;
@@ -310,9 +390,16 @@ export function mountAgenticDecision(getResponse, policies) {
   function saveDay(symbol, day) {
     const key = symbol + ':' + day;
     if (!a1Requests.has(key)) {
-      a1Requests.set(key, request({ticker: symbol, date: day, mode: 'retrospective'}, {
-        method: 'POST', headers: {'Content-Type': 'application/json'}, signal: AbortSignal.timeout(100_000), body: '{}',
-      }).finally(() => a1Requests.delete(key)));
+      const pending = (async () => {
+        await ensureA1Days(symbol, [day], message => { status.textContent = day + ' ' + message; });
+        const rows = await request({ticker: symbol, date: day, mode: 'retrospective'}, {
+          signal: AbortSignal.timeout(25_000),
+        });
+        const row = rows.find(item => item.target_date === day);
+        if (!row) throw new Error(day + ' A1-v2 판단이 저장되지 않았습니다.');
+        return row;
+      })().finally(() => a1Requests.delete(key));
+      a1Requests.set(key, pending);
     }
     return a1Requests.get(key);
   }
@@ -358,11 +445,8 @@ export function mountAgenticDecision(getResponse, policies) {
     for (const control of controls) control.disabled = true;
     renderJournal(journalSessions, journalRows);
     try {
-      await prepareDays(pending, '장전 A1-v2', status, async day => {
-        const row = await saveDay(symbol, day);
-        journalRows = [...journalRows.filter(item => item.target_date !== day), row];
-        renderJournal(journalSessions, journalRows);
-      });
+      await ensureA1Days(symbol, pending, message => { status.textContent = message; });
+      await loadJournal({quiet: true});
       status.textContent = '선택한 기간의 일별 판단을 모두 저장했습니다.';
     } catch (error) {
       status.textContent = error.message;
@@ -406,10 +490,27 @@ export function mountAgenticDecision(getResponse, policies) {
   const plan = input => {
     const body = JSON.stringify(input);
     if (!planRequests.has(body)) {
-      const request = getResponse('agent-order-plans', {
-        method: 'POST', headers: {'Content-Type': 'application/json'}, signal: AbortSignal.timeout(55_000), body,
-      }).then(response => response.json()).finally(() => planRequests.delete(body));
-      planRequests.set(body, request);
+      const pending = (async () => {
+        if (input.mode === 'retrospective' && input.ticker === POINT_A.dataset.ticker
+            && input.policy?.id === POINT_A.policy.id) {
+          await ensureA1Days(input.ticker, [input.date],
+            message => { planStatus.textContent = input.date + ' ' + message; });
+          await ensureOrderPlanDays(input.ticker, [input.date], input.policy,
+            message => { planStatus.textContent = input.date + ' ' + message; });
+          const rows = await loadPlanRows(input.ticker, input.date, input.date, input.mode, true);
+          const row = rows.find(item => item.target_date === input.date);
+          if (!row) throw new Error(input.date + ' PointA 주문 계획이 저장되지 않았습니다.');
+          return {...row, adjustment: adjustedLadder(input.policy, row.opinion)};
+        }
+        const response = await getResponse('agent-order-plans', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          signal: AbortSignal.timeout(55_000), body,
+        });
+        const row = await response.json();
+        if (!response.ok) throw new Error(row.message ?? '장전 주문 계획을 생성하지 못했습니다.');
+        return row;
+      })().finally(() => planRequests.delete(body));
+      planRequests.set(body, pending);
     }
     return planRequests.get(body);
   };
@@ -524,13 +625,11 @@ export function mountAgenticDecision(getResponse, policies) {
       const a1Rows = await request({ticker: symbol, start: effectiveStart, end: effectiveEnd, mode});
       const missingA1 = requiredDays.filter(day => !a1Rows.some(row => row.target_date === day));
       if (missingA1.length && !prepare) throw new Error('장전 A1-v2 판단 누락 · ' + missingA1.join(', '));
-      await prepareDays(missingA1, '장전 A1-v2', runStatus, async day => {
-        await saveDay(symbol, day);
-        journalChanged = true;
-      });
+      await ensureA1Days(symbol, missingA1, message => { runStatus.textContent = message; });
+      if (missingA1.length) journalChanged = true;
       const missingPlans = requiredDays.filter(day => !planRows.some(row => row.target_date === day));
       if (missingPlans.length && !prepare) throw new Error('PointA 일별 주문 계획 누락 · ' + missingPlans.join(', '));
-      await prepareDays(missingPlans, 'PointA 주문 계획', runStatus, date => plan({ticker: symbol, date, mode, policy}));
+      await ensureOrderPlanDays(symbol, missingPlans, policy, message => { runStatus.textContent = message; });
       runStatus.textContent = '분봉 체결을 재생하고 결과를 저장하는 중입니다.';
       const input = {ticker: symbol, datasetId, start: effectiveStart, end: effectiveEnd, scope: 'all', policy,
         orderPlanMode: mode, strictOrderPlans: true, initialCapital: Number(capital)};
@@ -572,17 +671,6 @@ export function mountAgenticDecision(getResponse, policies) {
     }
   });
   void loadJournal();
-}
-
-async function prepareDays(days, label, status, generate) {
-  for (const [index, day] of days.entries()) {
-    status.textContent = label + ' 생성 중 · ' + day + ' (' + (index + 1) + '/' + days.length + ')';
-    try {
-      await generate(day);
-    } catch (error) {
-      throw new Error(day + ' ' + label + ' 생성 중단 · ' + error.message + ' · 재실행하면 저장된 날짜는 건너뜁니다.');
-    }
-  }
 }
 
 function renderBlindSimulation(id, run) {
