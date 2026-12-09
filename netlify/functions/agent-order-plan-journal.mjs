@@ -63,7 +63,7 @@ export default async function handler(request, context) {
           }
         }
       };
-      await Promise.all(Array.from({length: Math.min(2, pending.length)}, worker));
+      await Promise.all(Array.from({length: Math.min(3, pending.length)}, worker));
       console.log('agent PointA plan journal finished', ticker, {requested: pending.length});
     };
     await work();
