@@ -119,15 +119,22 @@ test('minute refresh starts an authenticated ticker-specific workflow and verifi
   const origin = 'https://dashboard.test';
   const endpoint = origin + '/.netlify/functions/minute-refresh?ticker=010060';
   const context = {user: {id: 'fixture'}};
-  const job = {path: '.github/workflows/supabase-minute-ingest.yml', event: 'workflow_dispatch',
+  const previousJob = {id: 22, path: '.github/workflows/supabase-minute-ingest.yml@refs/heads/main',
+    event: 'workflow_dispatch', head_branch: 'main', display_title: 'Refresh KIS minute bars · 010060'};
+  const job = {id: 23, created_at: new Date().toISOString(), path: '.github/workflows/supabase-minute-ingest.yml@refs/heads/main', event: 'workflow_dispatch',
     head_branch: 'main', display_title: 'Refresh KIS minute bars · 010060', status: 'completed', conclusion: 'success'};
+  let runListCalls = 0;
   globalThis.Netlify = {env: new Map([['PRISM_MINUTE_WORKFLOW_TOKEN', 'fixture']])};
   t.after(() => Reflect.deleteProperty(globalThis, 'Netlify'));
   const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.endsWith('/supabase-minute-ingest.yml/runs?branch=main&event=workflow_dispatch&per_page=20')) {
+      runListCalls++;
+      return Response.json({workflow_runs: runListCalls === 1 ? [previousJob] : [job, previousJob]});
+    }
     if (options.method === 'POST') {
       assert.ok(url.endsWith('/supabase-minute-ingest.yml/dispatches'));
       assert.deepEqual(JSON.parse(options.body), {ref: 'main', inputs: {ticker: '010060', refresh: true}});
-      return Response.json({workflow_run_id: 23});
+      return new Response(null, {status: 204});
     }
     if (url.endsWith('/runs/23/artifacts?per_page=10')) {
       return Response.json({artifacts: [{name: 'minute-dataset-' + 'b'.repeat(64), expired: false}]});
@@ -144,7 +151,7 @@ test('minute refresh starts an authenticated ticker-specific workflow and verifi
   assert.deepEqual(await (await refresh(new Request(endpoint + '&id=23'), context)).json(), {status: 'failed'});
   job.display_title = 'Refresh KIS minute bars · 010120';
   assert.equal((await refresh(new Request(endpoint + '&id=23'), context)).status, 404);
-  assert.equal(fetch.mock.callCount(), 5);
+  assert.equal(fetch.mock.callCount(), 7);
 });
 
 test('short recent imports preserve the wider overlapping stored range', async () => {

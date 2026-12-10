@@ -26,15 +26,31 @@ export default async function handler(request, context) {
         'X-GitHub-Api-Version': '2026-03-10', 'Content-Type': 'application/json'},
     });
     if (!response.ok) throw new Error('GitHub Actions request failed.');
-    return response.json();
+    const body = await response.text();
+    return body ? JSON.parse(body) : null;
   };
   try {
     if (request.method === 'POST') {
-      const {workflow_run_id: id} = await github('workflows/' + workflow + '/dispatches', {
+      const runsPath = 'workflows/' + workflow + '/runs?branch=main&event=workflow_dispatch&per_page=20';
+      const existing = await github(runsPath);
+      const existingIds = new Set((existing?.workflow_runs ?? []).map(item => item.id));
+      await github('workflows/' + workflow + '/dispatches', {
         method: 'POST', body: JSON.stringify({ref: 'main', inputs: {ticker, refresh: true}}),
       });
-      if (!Number.isSafeInteger(id) || id < 1) throw new Error('Missing refresh job.');
-      return json({id}, 202);
+      // workflow_dispatch returns HTTP 204, so resolve its run id from the
+      // new run instead of expecting a JSON body from GitHub. Excluding the
+      // pre-dispatch list prevents reusing a recent run with the same title.
+      const deadline = Date.now() + 12_000;
+      while (Date.now() < deadline) {
+        const result = await github(runsPath);
+        const run = result?.workflow_runs?.find(item => [workflowPath, workflowPath + '@refs/heads/main'].includes(item.path)
+          && item.event === 'workflow_dispatch' && item.head_branch === 'main'
+          && item.display_title === 'Refresh KIS minute bars · ' + ticker
+          && !existingIds.has(item.id));
+        if (Number.isSafeInteger(run?.id) && run.id > 0) return json({id: run.id}, 202);
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+      return fail('분봉 작업은 요청했지만 GitHub 실행 번호를 확인하지 못했습니다. Actions 실행 목록을 확인하세요.', 504);
     }
     const id = url.searchParams.get('id');
     if (!/^\d{1,16}$/.test(id ?? '')) return fail('분봉 갱신 작업 번호를 확인하세요.', 400);

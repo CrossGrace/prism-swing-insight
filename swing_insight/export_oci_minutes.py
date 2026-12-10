@@ -18,7 +18,7 @@ def _same_day_closed(schedule: list[tuple[str, str, str]], now: datetime) -> boo
     return any(session == day and now.strftime("%H%M%S") >= closing for session, _, closing in schedule)
 
 
-def _latest_schedule(start: date, now: datetime) -> list[tuple[str, str, str]]:
+def _latest_schedule(start: date, now: datetime, *, allow_partial_today: bool = False) -> list[tuple[str, str, str]]:
     if start > now.date():
         return []
     today = now.date().isoformat()
@@ -26,6 +26,7 @@ def _latest_schedule(start: date, now: datetime) -> list[tuple[str, str, str]]:
         (day, opening, closing)
         for day, opening, closing in _krx_minute_sessions(start, now.date())
         if day < today or now.strftime("%H%M%S") >= closing
+        or (allow_partial_today and day == today and now.strftime("%H%M%S") >= opening)
     ]
 
 
@@ -36,11 +37,19 @@ def main() -> int:
     parser.add_argument("--end", type=date.fromisoformat, default=date(2026, 11, 27))
     parser.add_argument("--validation-start", type=date.fromisoformat, default=date(2026, 11, 6))
     parser.add_argument("--completed-today", action="store_true", help="Allow today's actual completed KRX session.")
+    parser.add_argument("--allow-partial-today", action="store_true",
+                        help="Include today's currently available regular-session bars for mock follow-up.")
+    parser.add_argument("--archive-today", action="store_true",
+                        help="Force a full-coverage fetch of today's closed session for the durable snapshot.")
     parser.add_argument("--out", type=Path, required=True, help="New local JSON file")
     parser.add_argument("--refresh-from", type=Path,
                         help="Fill missing completed sessions across the stored dataset range.")
     args = parser.parse_args()
     now = datetime.now(ZoneInfo("Asia/Seoul"))
+    if args.allow_partial_today and args.archive_today:
+        parser.error("Choose partial-today or archive-today, not both.")
+    if args.archive_today and not _same_day_closed(_krx_minute_sessions(now.date(), now.date()), now):
+        parser.error("Today's KRX session must be closed before it can be archived.")
     if args.out.exists():
         parser.error("Choose a new output file.")
 
@@ -56,8 +65,11 @@ def main() -> int:
             split = previous["validationStart"]
             if by_day:
                 start = date.fromisoformat(min(by_day))
-        target_schedule = _latest_schedule(start, now)[-150:]
-        schedule = [session for session in target_schedule if session[0] not in by_day]
+        target_schedule = _latest_schedule(start, now, allow_partial_today=args.allow_partial_today)[-150:]
+        force_today = args.allow_partial_today or args.archive_today
+        today = now.date().isoformat()
+        schedule = [session for session in target_schedule
+                    if session[0] not in by_day or (force_today and session[0] == today)]
     else:
         if (not args.start < args.validation_start <= args.end <= now.date()
             or (args.end == now.date() and not args.completed_today)):
@@ -74,8 +86,12 @@ def main() -> int:
             client = KISMinuteClient()
             client.ensure_token()
         for day, opening, closing in schedule:
+            partial = args.allow_partial_today and day == now.date().isoformat()
+            options = {"strict_coverage": not partial}
+            if partial:
+                options["allow_partial"] = True
             bars = client.fetch_session_minute_bars(
-                args.ticker, day, opening=opening, closing=closing, strict_coverage=True,
+                args.ticker, day, opening=opening, closing=closing, **options,
             )
             last = continuous_session_last_minute(closing)
             by_day[day] = [

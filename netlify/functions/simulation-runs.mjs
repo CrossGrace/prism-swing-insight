@@ -1,4 +1,5 @@
 import {orderPlanPolicy, runOrderPlanReplay} from '../../dashboard/swing/policy-lab/runtime/order-plans.mjs';
+import {callMockTradingApi} from '../../dashboard/swing/policy-lab/runtime/mock-trading-api.mjs';
 import {orderPlanVersion, readOrderPlans} from '../../tools/agent_order_plans.mjs';
 import {readAgentDecisions} from '../../tools/agent_daily_decisions.mjs';
 import {AGENT_MODES, agentReplay} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
@@ -27,8 +28,8 @@ const PAPER_INITIAL_CAPITAL = 10_000_000;
 
 function executeMockOrderPlan(input, replay) {
   if (input.executionMode !== PAPER_EXECUTION_MODE || input.initialCapital !== PAPER_INITIAL_CAPITAL
-      || input.orderPlanMode !== 'observed' || input.strictOrderPlans !== true) {
-    throw new Error('모의 주문은 관측된 장전 계획·엄격한 1분봉 재생·초기자금 1,000만원으로만 실행할 수 있습니다.');
+      || !AGENT_MODES.includes(input.orderPlanMode) || input.strictOrderPlans !== true) {
+    throw new Error('모의 주문은 엄격한 Agentic 1분봉 재생·초기자금 1,000만원으로만 실행할 수 있습니다.');
   }
   const result = replay();
   return {...result, execution: {
@@ -92,14 +93,16 @@ export function createRun(source, input, macroEvidence, agentRecords = [], order
   const sessions = available.slice(startIndex, endIndex + 1);
   if (input.orderPlanMode) {
     const replay = () => runOrderPlanReplay(source.ticker, sessions, policy, input.initialCapital, input.orderPlanMode,
-      orderPlanVersion(policy), orderPlans, {strict: input.strictOrderPlans === true});
+      orderPlanVersion(policy), orderPlans, {strict: input.strictOrderPlans === true,
+        modesByDate: input.orderPlanModesByDate});
     const {ledger, comparison, execution} = input.executionMode === PAPER_EXECUTION_MODE
       ? executeMockOrderPlan(input, replay) : replay();
     const {trades, events, orders, ...metrics} = ledger;
     return {
       summary: {ticker: source.ticker, name: policy.name + ' · Agentic L4', start: input.start, end: input.end,
         scope: input.scope, count: trades.length, net: metrics.liquidatedNet},
-      result: {version: 2, policy, datasetId: input.datasetId, metrics, trades, events, orders,
+      result: {version: 2, policy, datasetId: input.datasetId, datasetUpdatedAt: input.datasetUpdatedAt,
+        metrics, trades, events, orders,
         series: chartSeries(sessions), orderPlanComparison: comparison, ...(execution ? {execution} : {})},
     };
   }
@@ -291,8 +294,17 @@ export default async function handler(request, context) {
         || !['all', 'search', 'validation'].includes(input.scope)
         || (input.strictOrderPlans !== undefined && (typeof input.strictOrderPlans !== 'boolean' || !input.orderPlanMode))
         || (input.executionMode !== undefined && input.executionMode !== PAPER_EXECUTION_MODE)
-        || (input.executionMode === PAPER_EXECUTION_MODE && (input.orderPlanMode !== 'observed'
-          || input.strictOrderPlans !== true || input.initialCapital !== PAPER_INITIAL_CAPITAL))
+        || (input.persistResult !== undefined && typeof input.persistResult !== 'boolean')
+        || (input.orderPlanModesByDate !== undefined && (input.executionMode !== PAPER_EXECUTION_MODE
+          || input.orderPlanMode !== 'retrospective' || input.strictOrderPlans !== true
+          || !input.orderPlanModesByDate || typeof input.orderPlanModesByDate !== 'object'
+          || Array.isArray(input.orderPlanModesByDate)
+          || Object.entries(input.orderPlanModesByDate).length > 150
+          || Object.entries(input.orderPlanModesByDate).some(([date, mode]) => !day(date)
+            || date < input.start || date > input.end || !AGENT_MODES.includes(mode))))
+        || (input.executionMode === PAPER_EXECUTION_MODE && (input.strictOrderPlans !== true
+          || input.initialCapital !== PAPER_INITIAL_CAPITAL
+          || (input.orderPlanMode !== 'observed' && input.orderPlanMode !== 'retrospective')))
         || (input.orderPlanMode != null && (!AGENT_MODES.includes(input.orderPlanMode) || !input.datasetId))
         || !day(input.start) || !day(input.end) || input.start > input.end
         || (input.datasetId != null && !/^[0-9a-f]{64}$/.test(input.datasetId))
@@ -303,9 +315,12 @@ export default async function handler(request, context) {
     let source = input.dataset;
     if (input.datasetId) {
       const response = await requestDatasets(url, key, {
-        ticker: 'eq.' + input.ticker, id: 'eq.' + input.datasetId, select: 'dataset', limit: 1,
+        ticker: 'eq.' + input.ticker, id: 'eq.' + input.datasetId, select: 'dataset,created_at', limit: 1,
       });
       const [entry] = await response.json();
+      if (input.datasetUpdatedAt && entry?.created_at !== input.datasetUpdatedAt) {
+        return problem('분봉 데이터가 새로 갱신됐습니다. 최신 구간으로 다시 실행하세요.', 409);
+      }
       source = entry?.dataset;
     }
     if (source?.ticker !== input.ticker) return problem('선택한 종목의 분봉 데이터를 찾을 수 없습니다.', 400);
@@ -341,12 +356,21 @@ export default async function handler(request, context) {
       const agentRecords = !input.orderPlanMode && AGENT_MODES.includes(input.policy?.agentMode)
         ? await readAgentDecisions(marketIntelligenceStore(url, key), input.ticker,
           {start: input.start, end: input.end, mode: input.policy.agentMode}) : [];
-      const orderPlans = input.orderPlanMode ? await readOrderPlans(marketIntelligenceStore(url, key), input.ticker,
-        orderPlanVersion(input.policy), {start: input.start, end: input.end, mode: input.orderPlanMode}) : [];
+      const store = marketIntelligenceStore(url, key);
+      const modes = input.orderPlanModesByDate ? [...new Set(Object.values(input.orderPlanModesByDate))]
+        : input.orderPlanMode ? [input.orderPlanMode] : [];
+      const orderPlans = input.orderPlanMode ? (await Promise.all(modes.map(mode => readOrderPlans(store,
+        input.ticker, orderPlanVersion(input.policy), {start: input.start, end: input.end, mode})))).flat() : [];
       run = createRun(source, input, macroEvidence, agentRecords, orderPlans);
     } catch (error) {
       return problem(error.message, 400);
     }
+    if (input.executionMode === PAPER_EXECUTION_MODE) {
+      run.result.execution.apiCalls = callMockTradingApi(run.result.events, input.id, input.ticker);
+      run.result.execution.persisted = input.persistResult !== false;
+      run.result.execution.brokerOrdersSent = 0;
+    }
+    if (input.persistResult === false) return json({id: input.id, ...run});
     const response = await requestTable(url, key, table, {on_conflict: 'id', select: 'id,created_at,summary'}, {
       method: 'POST', body: JSON.stringify({id: input.id, owner_id: user, ...run}),
       prefer: 'resolution=ignore-duplicates,return=representation',

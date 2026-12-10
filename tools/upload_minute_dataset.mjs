@@ -5,7 +5,11 @@ import {MAX_DATASET_BYTES, prepareReplay} from '../dashboard/swing/policy-lab/re
 import {continuousSessionBounds} from '../dashboard/swing/policy-lab/runtime/market.mjs';
 import {requestDatasets} from './supabase_minute_store.mjs';
 
-export async function upload(path, url, key, {completedToday = false, now = new Date()} = {}) {
+export function liveDatasetId(ticker) {
+  return createHash('sha256').update('prism-live-minute-dataset:' + ticker).digest('hex');
+}
+
+export async function upload(path, url, key, {completedToday = false, allowPartialToday = false, now = new Date()} = {}) {
   if (!path || !url || !key) {
     throw new Error('Usage: SUPABASE_URL and SUPABASE_SECRET_KEY with node tools/upload_minute_dataset.mjs <file.json>');
   }
@@ -18,10 +22,17 @@ export async function upload(path, url, key, {completedToday = false, now = new 
   const local = new Date(now.getTime() + 9 * 3_600_000).toISOString();
   const todayKst = local.slice(0, 10);
   const [lastDay, rows] = sessions.at(-1);
-  if (lastDay > todayKst || (lastDay === todayKst && !completedToday)) {
-    throw new Error('Dataset must end before today in Korea unless completed-today is enabled.');
+  if (lastDay > todayKst || (lastDay === todayKst && !completedToday && !allowPartialToday)) {
+    throw new Error('Dataset must end before today in Korea unless completed-today or partial-today is enabled.');
   }
-  if (lastDay === todayKst) {
+  if (lastDay === todayKst && allowPartialToday) {
+    const nowTime = local.slice(11, 16).replace(':', '');
+    if (rows[0]?.[0] > '090100' || rows.at(-1)?.[0] >= '153000'
+        || rows.at(-1)?.[0].slice(0, 4) > nowTime) {
+      throw new Error("Today's partial tape must contain current regular-session minutes only.");
+    }
+  } else if (lastDay === todayKst) {
+    if (!completedToday) throw new Error('Enable completed-today to upload a closed session today.');
     const bounds = continuousSessionBounds(rows);
     const close = bounds && String(Math.floor(bounds.last / 60)).padStart(2, '0');
     if (!bounds || rows.at(-1)[0] !== close + '1900' || local.slice(11, 19) < close + ':30:00') {
@@ -30,9 +41,11 @@ export async function upload(path, url, key, {completedToday = false, now = new 
   }
   const serialized = JSON.stringify(dataset);
   if (Buffer.byteLength(serialized) > MAX_DATASET_BYTES) throw new Error('Dataset exceeds 4 MB.');
-  const id = createHash('sha256').update(serialized).digest('hex');
+  const liveSnapshot = lastDay === todayKst && allowPartialToday;
+  const id = liveSnapshot ? liveDatasetId(ticker) : createHash('sha256').update(serialized).digest('hex');
   await requestDatasets(url, key, {on_conflict: 'id'}, {
-    method: 'POST', body: JSON.stringify({id, ticker, dataset}),
+    method: 'POST', body: JSON.stringify({id, ticker, dataset, ...(liveSnapshot ? {created_at: now.toISOString()} : {})}),
+    ...(liveSnapshot ? {prefer: 'resolution=merge-duplicates,return=minimal'} : {}),
   });
   return {id, ticker, sessions: sessions.length, bars: barCount};
 }
@@ -40,11 +53,12 @@ export async function upload(path, url, key, {completedToday = false, now = new 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const option = process.argv[3];
-    if (process.argv.length > 4 || (option !== undefined && option !== '--completed-today')) {
-      throw new Error('Usage: node tools/upload_minute_dataset.mjs <file.json> [--completed-today]');
+    if (process.argv.length > 4 || (option !== undefined
+        && !['--completed-today', '--allow-partial-today'].includes(option))) {
+      throw new Error('Usage: node tools/upload_minute_dataset.mjs <file.json> [--completed-today|--allow-partial-today]');
     }
     console.log(JSON.stringify(await upload(process.argv[2], process.env.SUPABASE_URL, process.env.SUPABASE_SECRET_KEY,
-      {completedToday: option === '--completed-today'})));
+      {completedToday: option === '--completed-today', allowPartialToday: option === '--allow-partial-today'})));
   } catch (error) {
     console.error(error instanceof SyntaxError ? 'Invalid dataset JSON.' : error.message);
     process.exitCode = 1;

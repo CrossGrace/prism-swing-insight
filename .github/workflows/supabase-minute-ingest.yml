@@ -1,7 +1,10 @@
 name: Ingest KIS minute bars into Supabase
-run-name: ${{ inputs.refresh && format('Refresh KIS minute bars · {0}', inputs.ticker) || format('Ingest KIS minute bars · {0}', inputs.ticker) }}
+run-name: ${{ github.event_name == 'schedule' && 'Follow up KIS minute bars · OCI' || (inputs.refresh && format('Refresh KIS minute bars · {0}', inputs.ticker) || format('Ingest KIS minute bars · {0}', inputs.ticker)) }}
 
 on:
+  schedule:
+    # Refresh the open KRX tape every five minutes; GitHub schedule timing can drift.
+    - cron: '*/5 0-6 * * 1-5'
   workflow_dispatch:
     inputs:
       ticker:
@@ -38,7 +41,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: kis-minute-execution-simulation
+  group: supabase-minute-ingest
   cancel-in-progress: false
 
 jobs:
@@ -65,26 +68,37 @@ jobs:
       - name: Install the KRX calendar
         run: python -m pip install pandas-market-calendars==5.3.1.2
       - name: Download the existing dataset
-        if: inputs.refresh
+        if: inputs.refresh || github.event_name == 'schedule'
         env:
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
-          TICKER: ${{ inputs.ticker }}
+          TICKER: ${{ inputs.ticker || '010060' }}
         run: node tools/download_minute_dataset.mjs "$TICKER" "$RUNNER_TEMP/prism-minute-base.json"
       - name: Collect complete KRX sessions
         env:
           KIS_APP_KEY: ${{ secrets.KIS_APP_KEY }}
           KIS_APP_SECRET: ${{ secrets.KIS_APP_SECRET }}
-          TICKER: ${{ inputs.ticker }}
-          START: ${{ inputs.start }}
-          SPLIT: ${{ inputs.validation_start }}
-          END: ${{ inputs.end }}
-          REFRESH: ${{ inputs.refresh }}
+          TICKER: ${{ inputs.ticker || '010060' }}
+          START: ${{ inputs.start || '2026-09-11' }}
+          SPLIT: ${{ inputs.validation_start || '2026-11-06' }}
+          END: ${{ inputs.end || '2026-11-27' }}
+          REFRESH: ${{ inputs.refresh || github.event_name == 'schedule' }}
           COMPLETED_TODAY: ${{ inputs.completed_today }}
+          TRIGGER: ${{ github.event_name }}
         run: |
           extra=()
-          if [ "$COMPLETED_TODAY" = "true" ]; then extra=(--completed-today); fi
-          if [ "$REFRESH" = "true" ]; then extra=(--refresh-from "$RUNNER_TEMP/prism-minute-base.json"); fi
+          if [ "$TRIGGER" = "schedule" ] || [ "$TRIGGER" = "workflow_dispatch" ]; then
+            hour=$(TZ=Asia/Seoul date +%H)
+            minute=$(TZ=Asia/Seoul date +%M)
+            if [ "$hour" -gt 15 ] || { [ "$hour" -eq 15 ] && [ "$minute" -ge 30 ]; }; then
+              extra=(--archive-today)
+            elif [ "$TRIGGER" = "schedule" ]; then
+              extra=(--allow-partial-today)
+            elif [ "$COMPLETED_TODAY" = "true" ]; then
+              extra=(--archive-today)
+            fi
+          fi
+          if [ "$REFRESH" = "true" ]; then extra+=(--refresh-from "$RUNNER_TEMP/prism-minute-base.json"); fi
           python -m swing_insight.export_oci_minutes --ticker "$TICKER" --start "$START" \
             --validation-start "$SPLIT" --end "$END" --out "$RUNNER_TEMP/prism-minute-dataset.json" "${extra[@]}"
       - name: Store the validated dataset
@@ -92,11 +106,22 @@ jobs:
         env:
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
-          REFRESH: ${{ inputs.refresh }}
+          REFRESH: ${{ inputs.refresh || github.event_name == 'schedule' }}
           COMPLETED_TODAY: ${{ inputs.completed_today }}
+          TRIGGER: ${{ github.event_name }}
         run: |
           extra=()
-          if [ "$COMPLETED_TODAY" = "true" ] || [ "$REFRESH" = "true" ]; then extra=(--completed-today); fi
+          if [ "$TRIGGER" = "schedule" ] || [ "$TRIGGER" = "workflow_dispatch" ]; then
+            hour=$(TZ=Asia/Seoul date +%H)
+            minute=$(TZ=Asia/Seoul date +%M)
+            if [ "$hour" -gt 15 ] || { [ "$hour" -eq 15 ] && [ "$minute" -ge 30 ]; }; then
+              extra=(--completed-today)
+            elif [ "$TRIGGER" = "schedule" ]; then
+              extra=(--allow-partial-today)
+            elif [ "$COMPLETED_TODAY" = "true" ]; then
+              extra=(--completed-today)
+            fi
+          fi
           result=$(node tools/upload_minute_dataset.mjs "$RUNNER_TEMP/prism-minute-dataset.json" "${extra[@]}")
           echo "$result"
           if [ "$REFRESH" = "true" ]; then
@@ -105,7 +130,7 @@ jobs:
             echo "$id" > "$RUNNER_TEMP/minute-dataset-id.txt"
           fi
       - uses: actions/upload-artifact@v4
-        if: inputs.refresh
+        if: inputs.refresh && github.event_name == 'workflow_dispatch'
         with:
           name: minute-dataset-${{ steps.store.outputs.dataset_id }}
           path: ${{ runner.temp }}/minute-dataset-id.txt

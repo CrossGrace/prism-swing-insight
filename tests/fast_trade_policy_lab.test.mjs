@@ -16,7 +16,7 @@ import {recordedEntryDecisionProvider} from '../dashboard/swing/policy-lab/runti
 import {slippageStress, walkForward} from '../dashboard/swing/policy-lab/runtime/study.mjs';
 import {ratioLabel} from '../dashboard/swing/policy-lab/formatters.mjs';
 import minuteDataset from '../netlify/functions/minute-dataset.mjs';
-import {upload} from '../tools/upload_minute_dataset.mjs';
+import {liveDatasetId, upload} from '../tools/upload_minute_dataset.mjs';
 
 const prices = [100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 102, 97, 95, 96, 97, 98, 99, 99, 99, 103, 98];
 const dayBars = prices.map((price, i) => [
@@ -246,13 +246,13 @@ test('ingest once, require team login, and replay the stored dataset', async t =
       assert.equal(endpoint.searchParams.get('on_conflict'), 'id');
       assert.equal(options.headers.Prefer, 'resolution=ignore-duplicates,return=minimal');
       const row = JSON.parse(options.body);
-      if (!rows.has(row.id)) rows.set(row.id, row);
+      if (!rows.has(row.id)) rows.set(row.id, {...row, created_at: '2026-12-08T00:00:00.000Z'});
       return new Response(null, {status: 201});
     }
     const snapshots = [...rows.values()].filter(row => 'eq.' + row.ticker === endpoint.searchParams.get('ticker'));
     if (endpoint.searchParams.get('select').includes('start:')) {
-      return Response.json(snapshots.map(({id, dataset}) =>
-        ({id, start: dataset.sessions[0][0], end: dataset.sessions.at(-1)[0]})));
+      return Response.json(snapshots.map(({id, dataset, created_at}) =>
+        ({id, created_at, start: dataset.sessions[0][0], end: dataset.sessions.at(-1)[0]})));
     }
     assert.equal(endpoint.searchParams.get('limit'), '1');
     return Response.json(snapshots.filter(({id}) => 'eq.' + id === endpoint.searchParams.get('id')));
@@ -273,10 +273,14 @@ test('ingest once, require team login, and replay the stored dataset', async t =
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
   assert.equal(response.headers.get('X-Dataset-Id'), stored.id);
+  assert.equal(response.headers.get('X-Dataset-Updated-At'), '2026-12-08T00:00:00.000Z');
   const data = await response.json();
   assert.deepEqual(data, source);
   assert.deepEqual(replay(prepareReplay(data).search, policy, 1_000_000), replay(prepareReplay(file()).search, policy, 1_000_000));
   assert.deepEqual(replay(prepareReplay(data).validation, policy, 1_000_000), replay(prepareReplay(file()).validation, policy, 1_000_000));
+  const status = await (await minuteDataset(new Request(request.url + '&status=1'), {user: {id: 'team-user'}})).json();
+  assert.deepEqual(status, {datasetId: stored.id, datasetUpdatedAt: '2026-12-08T00:00:00.000Z',
+    start: source.sessions[0][0], end: source.sessions.at(-1)[0]});
 });
 
 test('save the selected date range and immutable policy, then reload account-private history', async t => {
@@ -724,4 +728,37 @@ test('minute upload accepts today only when opted in and the regular session has
   const stored = await upload(path, url, 'fixture', {completedToday: true, now: after});
   assert.equal(stored.sessions, 2);
   assert.equal(fetch.mock.callCount(), 1);
+});
+
+test('intraday snapshots use one stable ticker id and replace it as new minutes arrive', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'prism-live-minute-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const path = join(dir, 'data.json');
+  const url = 'https://example.supabase.co';
+  const writes = [];
+  const rows = new Map();
+  t.mock.method(globalThis, 'fetch', async (endpoint, options) => {
+    assert.equal(endpoint.origin + endpoint.pathname, url + '/rest/v1/prism_minute_datasets');
+    assert.equal(options.headers.Prefer, 'resolution=merge-duplicates,return=minimal');
+    const row = JSON.parse(options.body);
+    writes.push(row);
+    rows.set(row.id, row);
+    return new Response(null, {status: 201});
+  });
+  const makeSource = end => ({version: 1, ticker: '010060', validationStart: '2026-11-06', sessions: [
+    ['2026-11-05', dayBars],
+    ['2026-12-10', [['090000', 100, 100, 99, 100, 10], ['090100', 100, 101, 99, 100, 10],
+      ...(end === '090500' ? [['090500', 100, 102, 99, 101, 10]] : [])]],
+  ]});
+  await writeFile(path, JSON.stringify(makeSource('090100')));
+  const first = await upload(path, url, 'fixture', {allowPartialToday: true,
+    now: new Date('2026-12-10T00:10:00.000Z')});
+  await writeFile(path, JSON.stringify(makeSource('090500')));
+  const second = await upload(path, url, 'fixture', {allowPartialToday: true,
+    now: new Date('2026-12-10T00:16:00.000Z')});
+  assert.equal(first.id, liveDatasetId('010060'));
+  assert.equal(second.id, first.id);
+  assert.equal(rows.size, 1);
+  assert.equal(rows.get(first.id).dataset.sessions.at(-1)[1].at(-1)[0], '090500');
+  assert.equal(writes.length, 2);
 });

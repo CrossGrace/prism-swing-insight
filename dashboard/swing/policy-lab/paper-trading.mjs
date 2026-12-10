@@ -26,6 +26,10 @@ let currentPlan = null;
 let currentDecision = null;
 let loadedData = null;
 let currentRun = null;
+let followUpTimer = null;
+let lastDatasetUpdatedAt = null;
+let followingUp = false;
+let followUpEventsBound = false;
 
 function responseJson(response) { return response.json(); }
 
@@ -38,6 +42,13 @@ function planAdjustment(row) {
 
 async function request(path, options) {
   return responseJson(await getResponse(path, options));
+}
+
+async function requestChecked(path, options) {
+  const response = await getResponse(path, options);
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.message ?? '요청을 완료하지 못했습니다.');
+  return body;
 }
 
 async function submitMockSimulation(payload) {
@@ -494,8 +505,11 @@ function renderRun(run) {
   renderMetrics(run);
   renderChart(run);
   renderTradeChart(run);
+  const calls = run.result?.execution?.apiCalls ?? [];
+  const buys = calls.filter(call => call.functionName === 'buy').length;
+  const sells = calls.filter(call => call.functionName === 'sell').length;
   find('#paper-execution-mode').textContent = run.result?.execution?.mode === PAPER_EXECUTION_MODE
-    ? '모의 주문 함수 · 실주문 0건' : '저장된 모의 재생 · 실주문 0건';
+    ? 'mock 매수 ' + buys + '회 · 매도 ' + sells + '회 · 실주문 0건' : '저장된 모의 재생 · 실주문 0건';
   renderOrders(run);
   renderTrades(run);
   renderPlanLog(run.result?.orderPlanComparison?.records ?? []);
@@ -504,11 +518,13 @@ function renderRun(run) {
   const latest = currentPlan?.target_date > latestFromRun?.target_date ? currentPlan : latestFromRun;
   const a1 = currentDecision?.target_date === latest?.target_date ? currentDecision : null;
   if (latest) renderDecision(a1, latest, false);
-  if (account) {
+  if (account && run.result?.execution?.persisted !== false) {
     account.runId = run.id;
     account.runDatasetId = run.result?.datasetId ?? account.runDatasetId;
+    account.runDatasetUpdatedAt = run.result?.datasetUpdatedAt ?? account.runDatasetUpdatedAt;
     account.lastRunEnd = run.summary.end;
     account.initialCapital = PAPER_INITIAL_CAPITAL;
+    lastDatasetUpdatedAt = account.runDatasetUpdatedAt;
     saveAccount();
   }
 }
@@ -536,19 +552,19 @@ async function loadRun(id) {
 
 async function getOrCreateTodayPlan(date) {
   const params = new URLSearchParams({ticker: TICKER, date, mode: 'observed'});
-  const decisions = await request('agent-decisions?' + params);
+  const decisions = await requestChecked('agent-decisions?' + params);
   let decision = decisions.find(row => row.version === AGENT_VERSION && row.target_date === date);
   if (!decision) {
     if (Date.now() >= Date.parse(date + 'T09:00:00+09:00')) {
       throw new Error('오늘 09:00 전에 저장된 A1 판단이 없습니다. 사후 판단으로 모의 거래를 만들지 않았습니다.');
     }
-    decision = await request('agent-decisions?' + params, {
+    decision = await requestChecked('agent-decisions?' + params, {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       signal: AbortSignal.timeout(60_000), body: '{}',
     });
   }
   if (!decision?.opinion?.action) throw new Error('오늘의 A1 장전 판단을 확인할 수 없습니다.');
-  const planRow = await request('agent-order-plans', {
+  const planRow = await requestChecked('agent-order-plans', {
     method: 'POST', headers: {'Content-Type': 'application/json'},
     signal: AbortSignal.timeout(60_000),
     body: JSON.stringify({ticker: TICKER, date, mode: 'observed', policy}),
@@ -564,84 +580,254 @@ async function getOrCreateTodayPlan(date) {
 async function loadSource() {
   const response = await getResponse('minute-dataset?' + new URLSearchParams({ticker: TICKER}));
   const datasetId = response.headers.get('X-Dataset-Id');
+  const datasetUpdatedAt = response.headers.get('X-Dataset-Updated-At');
   if (!datasetId) throw new Error('저장된 1분봉 데이터 번호를 확인할 수 없습니다.');
   const source = await response.json();
   if (source?.ticker !== TICKER || !Array.isArray(source.sessions)) throw new Error('저장된 OCI홀딩스 1분봉 형식이 올바르지 않습니다.');
-  loadedData = {source, datasetId};
+  loadedData = {source, datasetId, datasetUpdatedAt};
   return loadedData;
 }
 
-async function simulateCoveredRange(dataset, datasetId) {
+function batches(values, size) {
+  const result = [];
+  for (let index = 0; index < values.length; index += size) result.push(values.slice(index, index + size));
+  return result;
+}
+
+function datesQuery(start, end, mode, detail = false) {
+  return 'agent-order-plans?' + new URLSearchParams({ticker: TICKER, start, end, mode, ...(detail ? {detail: '1'} : {})});
+}
+
+async function loadAgentDecisions(start, end, mode) {
+  return requestChecked('agent-decisions?' + new URLSearchParams({ticker: TICKER, start, end, mode}), {
+    signal: AbortSignal.timeout(25_000),
+  });
+}
+
+async function loadOrderPlans(start, end, mode) {
+  return requestChecked(datesQuery(start, end, mode, true), {signal: AbortSignal.timeout(25_000)});
+}
+
+async function waitForDates(days, loadRows, label) {
+  const wanted = new Set(days);
+  const deadline = Date.now() + 14 * 60_000;
+  let lastCount = -1, lastProgress = Date.now();
+  while (Date.now() < deadline) {
+    const rows = await loadRows();
+    const found = new Set(rows.map(row => row.target_date).filter(day => wanted.has(day)));
+    setStatus(label + ' 생성 확인 중 · ' + found.size + '/' + wanted.size + '일');
+    if (found.size === wanted.size) return rows;
+    const now = Date.now();
+    if (found.size > lastCount) { lastCount = found.size; lastProgress = now; }
+    else if (now - lastProgress > 5 * 60_000) {
+      throw new Error(label + ' 생성이 5분 동안 진행되지 않았습니다. 누락: '
+        + [...wanted].filter(day => !found.has(day)).join(', '));
+    }
+    await new Promise(resolve => setTimeout(resolve, 5000));
+  }
+  throw new Error(label + ' 생성 확인 시간이 지났습니다. 다음 조회에서 이어서 실행할 수 있습니다.');
+}
+
+async function prepareHistoricalPlans(days) {
+  if (!days.length) return {decisions: [], plans: []};
+  const start = days[0], end = days.at(-1);
+  let decisions = await loadAgentDecisions(start, end, 'retrospective');
+  for (const window of batches(days, 35)) {
+    const missing = window.filter(day => !decisions.some(row => row.target_date === day));
+    if (!missing.length) continue;
+    const response = await getResponse('agent-market-journal', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      signal: AbortSignal.timeout(55_000),
+      body: JSON.stringify({ticker: TICKER, start: missing[0], end: missing.at(-1)}),
+    });
+    const result = await response.json();
+    if (!response.ok && response.status !== 409) throw new Error(result.message ?? 'A1 과거 판단 생성을 시작하지 못했습니다.');
+    await waitForDates(missing, () => loadAgentDecisions(start, end, 'retrospective'), 'A1-v2 과거 판단');
+  }
+
+  let plans = await loadOrderPlans(start, end, 'retrospective');
+  for (const window of batches(days, 6)) {
+    const missing = window.filter(day => !plans.some(row => row.target_date === day));
+    if (!missing.length) continue;
+    const response = await getResponse('agent-order-plan-journal', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      signal: AbortSignal.timeout(55_000),
+      body: JSON.stringify({ticker: TICKER, dates: missing, policy: POINT_A.policy}),
+    });
+    const result = await response.json();
+    if (!response.ok && response.status !== 409) {
+      throw new Error(result.message ?? 'PointA 과거 주문 계획 생성을 시작하지 못했습니다.');
+    }
+    await waitForDates(missing, () => loadOrderPlans(start, end, 'retrospective'), 'PointA Agentic 주문 계획');
+  }
+  decisions = await loadAgentDecisions(start, end, 'retrospective');
+  plans = await loadOrderPlans(start, end, 'retrospective');
+  return {decisions, plans};
+}
+
+async function simulateCoveredRange(dataset, datasetId, {datasetUpdatedAt, persist = true} = {}) {
   const today = kstDate(Date.now());
   const sessionDays = dataset.sessions.map(session => session[0]).filter(day =>
     day >= account.startDate && day <= today);
   if (!sessionDays.length) {
-    setStatus('계좌 시작일 ' + account.startDate + ' 이후의 1분봉이 아직 없습니다. 오늘 장이 열린 뒤 최신 1분봉을 갱신하세요.');
+    setStatus('시작일 ' + account.startDate + ' 이후의 1분봉 거래일이 없습니다. 장중 자동 수집이 시작되면 결과를 계산합니다.');
     return null;
   }
-  const end = sessionDays.at(-1);
-  const start = sessionDays[0];
-  const [plans, decisions] = await Promise.all([
-    request('agent-order-plans?' + new URLSearchParams({ticker: TICKER, start, end, mode: 'observed', detail: '1'})),
-    request('agent-decisions?' + new URLSearchParams({ticker: TICKER, start, end, mode: 'observed'})),
-  ]);
-  const planDays = new Set(plans.map(row => row.target_date));
-  const firstMissing = sessionDays.findIndex(day => !planDays.has(day));
-  const missingDays = firstMissing < 0 ? [] : sessionDays.slice(firstMissing);
-  const coveredDays = firstMissing < 0 ? sessionDays : sessionDays.slice(0, firstMissing);
-  if (!coveredDays.length) {
-    throw new Error('관측 장전 주문 계획이 없는 거래일이 있습니다: ' + missingDays.join(', ') + '. Point A + Agentic 모의 기록을 사후 생성하지 않았습니다.');
+
+  const historicalDays = sessionDays.filter(day => day < today);
+  const historical = await prepareHistoricalPlans(historicalDays);
+  const plans = [...historical.plans];
+  const decisions = [...historical.decisions];
+  const currentData = sessionDays.includes(today);
+  let currentPlan = null;
+  let currentDecision = null;
+  if (currentData) {
+    const [todayPlans, todayDecisions] = await Promise.all([
+      loadOrderPlans(today, today, 'observed'), loadAgentDecisions(today, today, 'observed'),
+    ]);
+    currentPlan = todayPlans.find(row => row.target_date === today) ?? null;
+    currentDecision = todayDecisions.find(row => row.target_date === today && row.version === AGENT_VERSION) ?? null;
+    if (currentPlan) plans.push(currentPlan);
+    if (currentDecision) decisions.push(currentDecision);
   }
-  if (missingDays.length) {
-    setStatus('장전 기록이 확인된 ' + coveredDays.length + '일까지만 계산합니다. 이후 미기록 거래일: ' + missingDays.join(', '), 'warning');
+  const days = [...historicalDays, ...(currentPlan ? [today] : [])];
+  if (!days.length) {
+    throw new Error(currentData
+      ? '오늘 09:00 전에 저장된 Agentic 주문 계획이 없습니다. 장전 계획 없이 오늘 자료를 사후 판단으로 채우지 않았습니다.'
+      : '선택 시작일 이후의 Agentic 주문 계획이 없습니다.');
   }
-  const effectiveEnd = coveredDays.at(-1);
-  const coveredPlans = plans.filter(row => row.target_date >= start && row.target_date <= effectiveEnd);
-  const accountRange = JSON.stringify([start, effectiveEnd, datasetId, account.initialCapital]);
-  if (account.runId && account.runDatasetId === datasetId && account.lastRunEnd === effectiveEnd) {
+  const start = days[0], effectiveEnd = days.at(-1);
+  const coveredPlans = plans.filter(row => days.includes(row.target_date));
+  const missingPlans = days.filter(day => !coveredPlans.some(row => row.target_date === day));
+  if (missingPlans.length) throw new Error('Agentic 주문 계획 누락: ' + missingPlans.join(', '));
+  const modesByDate = Object.fromEntries(days.map(day => [day, day === today ? 'observed' : 'retrospective']));
+  const accountRange = JSON.stringify([start, effectiveEnd, datasetId, datasetUpdatedAt, account.initialCapital]);
+  if (persist && account.runId && account.runDatasetId === datasetId
+      && account.runDatasetUpdatedAt === datasetUpdatedAt && account.lastRunEnd === effectiveEnd) {
     try { return await loadRun(account.runId); } catch { account.runId = null; }
   }
+
   const id = crypto.randomUUID();
   const payload = {
-    id, ticker: TICKER, datasetId, start, end: effectiveEnd, scope: 'all',
-    policy, orderPlanMode: 'observed', strictOrderPlans: true,
-    initialCapital: account.initialCapital,
+    id, ticker: TICKER, datasetId, datasetUpdatedAt, start, end: effectiveEnd, scope: 'all',
+    policy, orderPlanMode: historicalDays.length ? 'retrospective' : 'observed',
+    ...(currentPlan && historicalDays.length ? {orderPlanModesByDate: modesByDate} : {}),
+    strictOrderPlans: true, initialCapital: account.initialCapital,
+    executionMode: PAPER_EXECUTION_MODE, persistResult: persist,
   };
-  setStatus('저장된 1분봉에서 Point A와 거래일별 Agentic 주문을 재생하고 있습니다.');
-  await submitMockSimulation({...payload, executionMode: PAPER_EXECUTION_MODE});
-  account.lastInput = accountRange;
-  account.runId = id;
-  account.runDatasetId = datasetId;
-  account.lastRunEnd = effectiveEnd;
-  saveAccount();
-  const run = await loadRun(id);
-  if (run.result?.execution?.mode !== PAPER_EXECUTION_MODE || run.result.execution.brokerOrdersSent !== 0) {
-    throw new Error('실주문이 전송되지 않은 mock 실행 결과를 확인할 수 없습니다.');
+  setStatus('PointA + 과거 장전 Agentic 계획을 분봉에 적용하고 있습니다.');
+  const response = await submitMockSimulation(payload);
+  let run;
+  if (persist) {
+    account.lastInput = accountRange;
+    account.runId = id;
+    account.runDatasetId = datasetId;
+    account.runDatasetUpdatedAt = datasetUpdatedAt;
+    account.lastRunEnd = effectiveEnd;
+    saveAccount();
+    run = await loadRun(id);
+  } else {
+    run = response;
+    renderRun(run);
+  }
+  if (run.result?.execution?.mode !== PAPER_EXECUTION_MODE || run.result.execution.brokerOrdersSent !== 0
+      || run.result.execution.apiCalls?.some(call => call.status !== 'accepted')) {
+    throw new Error('매수·매도 mock 함수의 응답 또는 실주문 0건을 확인하지 못했습니다.');
   }
   renderPlanLog(coveredPlans, decisions);
   const barCount = dataset.sessions.filter(([day]) => day >= start && day <= effectiveEnd)
     .reduce((sum, [, bars]) => sum + (Array.isArray(bars) ? bars.length : 0), 0);
-  setStatus('모의 결과를 저장했습니다. ' + start + ' ~ ' + effectiveEnd + ' · 1분봉 ' + barCount + '개 기준.'
-    + (missingDays.length ? ' 이후 장전 기록 누락: ' + missingDays.join(', ') : ''), missingDays.length ? 'warning' : 'success');
-  window.location.hash = 'paper-trading/' + id;
+  const waitingToday = currentData && !currentPlan;
+  setStatus((persist ? '모의 결과를 저장했습니다. ' : '장중 mock 결과를 갱신했습니다. ')
+    + start + ' ~ ' + effectiveEnd + ' · 1분봉 ' + barCount + '개 · 매수·매도 함수 호출 '
+    + run.result.execution.apiCalls.length + '건 · 실주문 0건.'
+    + (waitingToday ? ' 오늘 장전 계획이 없어 오늘 분봉은 계산에서 제외했습니다.' : ''), waitingToday ? 'warning' : 'success');
+  if (persist) window.location.hash = 'paper-trading/' + id;
   return run;
 }
 
-async function updateResults({prepareToday = true} = {}) {
+async function updateResults({persist = true} = {}) {
   if (!account) throw new Error('모의 계좌를 먼저 시작하세요.');
-  if (prepareToday) await getOrCreateTodayPlan(kstDate(Date.now()));
-  const {source, datasetId} = await loadSource();
-  if (account.runId && account.runDatasetId === datasetId) {
-    const existing = await loadRun(account.runId).catch(() => null);
-    if (existing) {
-      const latestSession = source.sessions.map(([day]) => day).filter(day => day >= account.startDate).at(-1);
-      if (latestSession && latestSession <= account.lastRunEnd) {
-        setStatus('저장된 분봉과 결과가 최신 상태입니다. ' + account.lastRunEnd + '까지 반영했습니다.', 'success');
-        return existing;
-      }
-    }
+  const {source, datasetId, datasetUpdatedAt} = await loadSource();
+  lastDatasetUpdatedAt = datasetUpdatedAt;
+  return simulateCoveredRange(source, datasetId, {datasetUpdatedAt, persist});
+}
+
+function isKrxFollowUpWindow() {
+  const today = kstDate(Date.now());
+  const weekday = new Date(today + 'T00:00:00Z').getUTCDay();
+  const time = new Intl.DateTimeFormat('en-GB', {timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'})
+    .format(new Date());
+  return weekday >= 1 && weekday <= 5 && time >= '08:45' && time <= '16:00';
+}
+
+function isObservedPlanFallbackWindow() {
+  const time = new Intl.DateTimeFormat('en-GB', {timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'})
+    .format(new Date());
+  return time >= '08:57' && time < '09:00';
+}
+
+async function ensureTodayObservedPlan() {
+  const today = kstDate(Date.now());
+  if (!account || today < account.startDate || !isObservedPlanFallbackWindow()) return;
+  const [decisions, plans] = await Promise.all([
+    loadAgentDecisions(today, today, 'observed'), loadOrderPlans(today, today, 'observed'),
+  ]);
+  const decision = decisions.find(row => row.target_date === today && row.version === AGENT_VERSION);
+  const plan = plans.find(row => row.target_date === today);
+  if (plan) {
+    currentPlan = plan;
+    currentDecision = decision ?? null;
+    renderDecision(currentDecision, currentPlan);
+    return;
   }
-  return simulateCoveredRange(source, datasetId);
+  // Only repair L4 when the scheduled market-intelligence task already recorded
+  // today's observed A1. A weekday alone does not prove KRX is open.
+  if (!decision) return;
+  const result = await requestChecked('agent-order-plans', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    signal: AbortSignal.timeout(60_000),
+    body: JSON.stringify({ticker: TICKER, date: today, mode: 'observed', policy}),
+  });
+  if (!result?.opinion?.action || !result?.adjustment) throw new Error('오늘의 장전 L4 주문 계획을 확인하지 못했습니다.');
+  currentDecision = decision;
+  currentPlan = result;
+  renderDecision(decision, result);
+  renderPlanLog([], [decision]);
+  setStatus('예약 수집에서 빠진 오늘 L4 계획을 장 시작 전에 보완했습니다.', 'success');
+}
+
+async function followUpLatest() {
+  if (!account || busy || followingUp || document.hidden || find('#paper-trading').hidden || !isKrxFollowUpWindow()) return;
+  followingUp = true;
+  try {
+    await ensureTodayObservedPlan();
+    const status = await requestChecked('minute-dataset?' + new URLSearchParams({ticker: TICKER, status: '1'}), {
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!status.datasetUpdatedAt || status.datasetUpdatedAt === lastDatasetUpdatedAt) return;
+    setBusy(true);
+    setStatus('저장된 최신 1분봉 변경을 확인했습니다. PointA + Agentic 결과를 다시 계산합니다.');
+    const {source, datasetId, datasetUpdatedAt} = await loadSource();
+    lastDatasetUpdatedAt = datasetUpdatedAt;
+    await simulateCoveredRange(source, datasetId, {datasetUpdatedAt, persist: false});
+  } catch (error) {
+    setStatus('장중 자동 확인 오류 · ' + error.message, 'warning');
+  } finally {
+    setBusy(false);
+    followingUp = false;
+  }
+}
+
+function startFollowUp() {
+  if (followUpTimer) clearInterval(followUpTimer);
+  followUpTimer = setInterval(() => { void followUpLatest(); }, 60_000);
+  if (!followUpEventsBound) {
+    followUpEventsBound = true;
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) void followUpLatest(); });
+    window.addEventListener('focus', () => { void followUpLatest(); });
+  }
+  void followUpLatest();
 }
 
 async function refreshLatestMinutes() {
@@ -655,7 +841,7 @@ async function refreshLatestMinutes() {
     if (job.status === 'failed') throw new Error('분봉 갱신 작업이 실패했습니다. 잠시 후 다시 시도하세요.');
     if (job.status === 'completed') {
       setStatus('분봉 갱신이 끝났습니다. Agentic 계획과 새 데이터로 결과를 계산합니다.');
-      return updateResults();
+      return updateResults({persist: true});
     }
   }
   throw new Error('분봉 갱신이 아직 진행 중입니다. 잠시 후 결과 다시 계산을 눌러 확인하세요.');
@@ -702,8 +888,8 @@ async function loadSavedTodayPlan() {
 function bind() {
   const date = kstDate(Date.now());
   const dateInput = find('#paper-start-date');
-  dateInput.value = date;
-  dateInput.min = date;
+  dateInput.value = '2026-09-11';
+  dateInput.min = '2026-09-11';
   dateInput.max = date;
   find('#paper-start-form').addEventListener('submit', async event => {
     event.preventDefault();
@@ -713,7 +899,7 @@ function bind() {
     currentRun = null; activeRunId = null; currentPlan = null; currentDecision = null;
     saveAccount(); showAccount(); setBusy(true);
     try {
-      setStatus('오늘 장전 판단과 Point A 주문 계획을 확인하고 있습니다.');
+      setStatus('선택한 시작일부터 저장 분봉의 최근 거래일까지 과거 Agentic 계획을 확인하고 있습니다.');
       await updateResults();
     } catch (error) { setStatus(error.message, 'error'); }
     finally { setBusy(false); }
@@ -725,7 +911,7 @@ function bind() {
       await getOrCreateTodayPlan(kstDate(Date.now()));
       setStatus('오늘의 A1 판단과 Agentic L4 계획을 저장했습니다. 1분봉이 준비되면 결과 다시 계산을 누르세요.', 'success');
       const source = await loadSource();
-      await simulateCoveredRange(source.source, source.datasetId);
+      await simulateCoveredRange(source.source, source.datasetId, {datasetUpdatedAt: source.datasetUpdatedAt});
     } catch (error) { setStatus(error.message, 'error'); }
     finally { setBusy(false); }
   });
@@ -743,6 +929,7 @@ function bind() {
     catch (error) { setStatus(error.message, 'error'); }
     finally { setBusy(false); }
   });
+  startFollowUp();
 }
 
 export function mountPaperTrading(requestFunction, runId = '') {
@@ -759,9 +946,9 @@ export function mountPaperTrading(requestFunction, runId = '') {
     setBusy(true);
     void loadRun(requestedRun).then(run => {
       if (!account) {
-        account = {ticker: TICKER, startDate: run.summary.start,
+        account = {ticker: TICKER, startDate: run.result?.policy?.accountStartDate ?? run.summary.start,
           initialCapital: run.result.metrics.initialCapital, runId: run.id,
-          runDatasetId: run.result.datasetId, lastRunEnd: run.summary.end};
+          runDatasetId: run.result.datasetId, runDatasetUpdatedAt: run.result.datasetUpdatedAt, lastRunEnd: run.summary.end};
         saveAccount();
       }
       if (requestedRun === runId) find('#paper-setup').hidden = true;

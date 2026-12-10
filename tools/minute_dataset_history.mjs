@@ -7,7 +7,7 @@ const date = /^\d{4}-\d{2}-\d{2}$/;
 export async function minuteDatasetRanges(url, key, ticker) {
   const response = await requestDatasets(url, key, {
     ticker: 'eq.' + ticker,
-    select: 'id,start:' + firstDate + ',end:' + lastDate + ',full:dataset->sessions->149->>0',
+    select: 'id,created_at,start:' + firstDate + ',end:' + lastDate + ',full:dataset->sessions->149->>0',
     order: lastDate + '.desc,' + firstDate + '.asc,created_at.desc,id.desc',
   });
   const rows = await response.json();
