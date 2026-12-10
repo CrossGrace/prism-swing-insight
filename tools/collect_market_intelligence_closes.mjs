@@ -71,8 +71,14 @@ async function collectCloses(env) {
     await storeHistoricalRows(rows, {url, key});
     console.log(series + ': ' + rows.length + ' completed observations checked');
   }));
-  if (entries.some(entry => entry.status === 'rejected')) {
-    throw new Error('Unavailable close series: ' + Object.keys(feeds).filter((_, index) => entries[index].status === 'rejected').join(', '));
+  const failed = Object.keys(feeds).flatMap((series, index) => {
+    const entry = entries[index];
+    if (entry.status !== 'rejected') return [];
+    const reason = entry.reason instanceof Error ? entry.reason.message : 'Unknown provider error';
+    return [series + ' (' + reason.slice(0, 180) + ')'];
+  });
+  if (failed.length) {
+    throw new Error('Unavailable close series: ' + failed.join('; '));
   }
 }
 
