@@ -22,6 +22,20 @@ const day = value => /^\d{4}-\d{2}-\d{2}$/.test(value ?? '')
 const instant = /^\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|\+00:00)$/;
 const listSize = 15;
 const summaryFields = 'id,created_at,summary,favorite_at';
+const PAPER_EXECUTION_MODE = 'mock';
+const PAPER_INITIAL_CAPITAL = 10_000_000;
+
+function executeMockOrderPlan(input, replay) {
+  if (input.executionMode !== PAPER_EXECUTION_MODE || input.initialCapital !== PAPER_INITIAL_CAPITAL
+      || input.orderPlanMode !== 'observed' || input.strictOrderPlans !== true) {
+    throw new Error('모의 주문은 관측된 장전 계획·엄격한 1분봉 재생·초기자금 1,000만원으로만 실행할 수 있습니다.');
+  }
+  const result = replay();
+  return {...result, execution: {
+    mode: PAPER_EXECUTION_MODE, initialCapital: PAPER_INITIAL_CAPITAL,
+    brokerOrdersSent: 0, fillSource: 'stored-one-minute-bars',
+  }};
+}
 
 const chartSeries = sessions => sessions.map(({date, bars}) => [date,
   bars.map(({time, open, high, low, close, volume, vwap, ema20}) =>
@@ -77,14 +91,16 @@ export function createRun(source, input, macroEvidence, agentRecords = [], order
   if (startIndex < 0 || endIndex < startIndex) throw new Error('선택한 기간에 해당하는 거래일을 확인하세요.');
   const sessions = available.slice(startIndex, endIndex + 1);
   if (input.orderPlanMode) {
-    const {ledger, comparison} = runOrderPlanReplay(source.ticker, sessions, policy, input.initialCapital, input.orderPlanMode,
+    const replay = () => runOrderPlanReplay(source.ticker, sessions, policy, input.initialCapital, input.orderPlanMode,
       orderPlanVersion(policy), orderPlans, {strict: input.strictOrderPlans === true});
+    const {ledger, comparison, execution} = input.executionMode === PAPER_EXECUTION_MODE
+      ? executeMockOrderPlan(input, replay) : replay();
     const {trades, events, orders, ...metrics} = ledger;
     return {
       summary: {ticker: source.ticker, name: policy.name + ' · Agentic L4', start: input.start, end: input.end,
         scope: input.scope, count: trades.length, net: metrics.liquidatedNet},
       result: {version: 2, policy, datasetId: input.datasetId, metrics, trades, events, orders,
-        series: chartSeries(sessions), orderPlanComparison: comparison},
+        series: chartSeries(sessions), orderPlanComparison: comparison, ...(execution ? {execution} : {})},
     };
   }
   const {macroDecisions, evidence} = input;
@@ -274,6 +290,9 @@ export default async function handler(request, context) {
     if (!uuid.test(input?.id ?? '') || !TICKERS.has(input.ticker)
         || !['all', 'search', 'validation'].includes(input.scope)
         || (input.strictOrderPlans !== undefined && (typeof input.strictOrderPlans !== 'boolean' || !input.orderPlanMode))
+        || (input.executionMode !== undefined && input.executionMode !== PAPER_EXECUTION_MODE)
+        || (input.executionMode === PAPER_EXECUTION_MODE && (input.orderPlanMode !== 'observed'
+          || input.strictOrderPlans !== true || input.initialCapital !== PAPER_INITIAL_CAPITAL))
         || (input.orderPlanMode != null && (!AGENT_MODES.includes(input.orderPlanMode) || !input.datasetId))
         || !day(input.start) || !day(input.end) || input.start > input.end
         || (input.datasetId != null && !/^[0-9a-f]{64}$/.test(input.datasetId))

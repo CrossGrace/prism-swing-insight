@@ -46,4 +46,18 @@
 .paper-rationale {min-width:240px;max-width:430px;white-space:pre-wrap;overflow-wrap:anywhere}
 .paper-disclaimer {margin:2px 2px 22px}
 @media(max-width:900px){.paper-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}.paper-columns{grid-template-columns:minmax(0,1fr)}}
-@media(max-width:620px){.paper-controls{grid-template-columns:minmax(0,1fr)}.paper-controls button{width:100%}.paper-actions{width:100%}.paper-actions button{flex:1 1 100%}.paper-decision-grid{grid-template-columns:minmax(0,1fr)}.paper-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.paper-chart{height:250px}.paper-toolbar{align-items:stretch}.paper-table{min-width:580px}}
+@media(max-width:620px){.paper-controls{grid-template-columns:minmax(0,1fr)}.paper-controls button{width:100%}.paper-actions{width:100%}.paper-actions button{flex:1 1 100%}.paper-decision-grid{grid-template-columns:minmax(0,1fr)}.paper-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.paper-chart{height:250px}.paper-price-chart{height:280px}.paper-toolbar{align-items:stretch}.paper-table{min-width:580px}}
+.paper-price-chart-panel{margin-top:16px}
+.paper-price-chart-heading{align-items:center;gap:12px}
+.paper-chart-legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--muted);font-size:.84rem}
+.paper-chart-legend span{display:flex;align-items:center;gap:6px}
+.paper-buy-swatch,.paper-sell-swatch{display:inline-block;width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent}
+.paper-buy-swatch{border-bottom:10px solid #14804a}
+.paper-sell-swatch{border-top:10px solid #c33249}
+.paper-price-chart{display:block;width:100%;height:340px;overflow:visible;margin-top:12px}
+.paper-price-line{fill:none;stroke:var(--paper-accent);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.paper-buy-marker{fill:#14804a;stroke:#fff;stroke-width:1.5}
+.paper-sell-marker{fill:#c33249;stroke:#fff;stroke-width:1.5}
+.paper-axis-line{stroke:#cbd4e2;stroke-width:1}
+.paper-chart-footnote{margin:4px 0 0;color:var(--muted);font-size:.8rem}
+@media(max-width:620px){.paper-price-chart-heading{align-items:flex-start;flex-direction:column}.paper-price-chart{height:280px}}
