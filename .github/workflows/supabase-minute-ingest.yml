@@ -74,6 +74,13 @@ jobs:
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           TICKER: ${{ inputs.ticker || '010060' }}
         run: node tools/download_minute_dataset.mjs "$TICKER" "$RUNNER_TEMP/prism-minute-base.json"
+      - name: Reuse one encrypted KIS access token
+        env:
+          KIS_APP_KEY: ${{ secrets.KIS_APP_KEY }}
+          KIS_APP_SECRET: ${{ secrets.KIS_APP_SECRET }}
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+        run: node tools/kis_access_token_cache.mjs
       - name: Collect complete KRX sessions
         env:
           KIS_APP_KEY: ${{ secrets.KIS_APP_KEY }}
