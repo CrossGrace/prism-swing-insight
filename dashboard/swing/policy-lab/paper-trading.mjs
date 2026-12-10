@@ -4,6 +4,8 @@ import {adjustedLadder, PLAN_VERSION} from './runtime/order-plans.mjs';
 import {POINT_A} from './runtime/point-a.mjs';
 
 const KEY = 'prism.paper-account.v1';
+const PAPER_EXECUTION_MODE = 'mock';
+const PAPER_INITIAL_CAPITAL = 10_000_000;
 const TICKER = POINT_A.dataset.ticker;
 const find = selector => document.querySelector(selector);
 const currency = new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 0});
@@ -38,6 +40,20 @@ async function request(path, options) {
   return responseJson(await getResponse(path, options));
 }
 
+async function submitMockSimulation(payload) {
+  if (payload.executionMode !== PAPER_EXECUTION_MODE || payload.initialCapital !== PAPER_INITIAL_CAPITAL) {
+    throw new Error('모의 실행은 mock 모드와 초기자금 1,000만원으로만 요청할 수 있습니다.');
+  }
+  const saved = await request('simulation-runs', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    signal: AbortSignal.timeout(55_000), body: JSON.stringify(payload),
+  });
+  if (saved?.id !== payload.id) {
+    throw new Error(saved?.message ?? '모의 실행 함수에서 저장된 결과를 확인하지 못했습니다.');
+  }
+  return saved;
+}
+
 function saveAccount() {
   if (!account) return;
   try { localStorage.setItem(KEY, JSON.stringify(account)); }
@@ -48,7 +64,9 @@ function readAccount() {
   try {
     const value = JSON.parse(localStorage.getItem(KEY));
     if (value?.ticker === TICKER && /^\d{4}-\d\d-\d\d$/.test(value.startDate)
-        && Number.isSafeInteger(value.initialCapital) && value.initialCapital > 0) return value;
+        && Number.isSafeInteger(value.initialCapital) && value.initialCapital > 0) {
+      return {...value, initialCapital: PAPER_INITIAL_CAPITAL};
+    }
   } catch {
     // A damaged local setting must not prevent access to saved simulation runs.
   }
@@ -160,6 +178,120 @@ function renderChart(run) {
   }
   const final = points.at(-1);
   svg.append(svgNode('text', {x: right, y: 17, class: 'paper-chart-label', 'text-anchor': 'end'}, won(final.equity)));
+}
+
+function renderTradeChart(run) {
+  const svg = find('#paper-trade-chart');
+  const caption = find('#paper-trade-chart-caption');
+  svg.replaceChildren();
+  const bars = [];
+  for (const session of Array.isArray(run?.result?.series) ? run.result.series : []) {
+    if (!Array.isArray(session) || session.length !== 2 || !Array.isArray(session[1])) continue;
+    const [date, rows] = session;
+    for (const row of rows) {
+      if (!Array.isArray(row) || row.length < 5) continue;
+      const [time, , high, low, close] = row;
+      if (typeof time !== 'string' || ![high, low, close].every(Number.isFinite)) continue;
+      bars.push({date, time, high, low, close});
+    }
+  }
+  if (!bars.length) {
+    caption.textContent = '가격 분봉이 저장된 모의 실행을 선택하면 매수·매도 위치를 표시합니다.';
+    svg.append(svgNode('text', {x: 480, y: 160, class: 'paper-chart-empty', 'text-anchor': 'middle'},
+      '가격 분봉을 표시할 모의 실행 결과가 없습니다.'));
+    return;
+  }
+
+  const events = (run.result?.events ?? []).filter(event =>
+    (event.side === 'buy' || event.side === 'sell') && Number.isFinite(event.price));
+  let low = Infinity, high = -Infinity;
+  for (const bar of bars) {
+    low = Math.min(low, bar.low);
+    high = Math.max(high, bar.high);
+  }
+  for (const event of events) {
+    low = Math.min(low, event.price);
+    high = Math.max(high, event.price);
+  }
+  const padding = Math.max((high - low) * .08, Math.max(Math.abs(high), 1) * .001);
+  low -= padding;
+  high += padding;
+
+  const left = 84, right = 928, top = 28, bottom = 270;
+  const x = index => left + (right - left) * index / Math.max(1, bars.length - 1);
+  const y = value => bottom - (bottom - top) * (value - low) / (high - low);
+  for (let tick = 0; tick <= 4; tick++) {
+    const amount = low + (high - low) * tick / 4;
+    svg.append(svgNode('line', {x1: left, x2: right, y1: y(amount), y2: y(amount), class: 'paper-grid'}));
+    svg.append(svgNode('text', {x: left - 10, y: y(amount) + 4, class: 'paper-axis', 'text-anchor': 'end'},
+      price.format(amount)));
+  }
+
+  const indexByTime = new Map();
+  const firstIndexByDate = new Map();
+  const lastIndexByDate = new Map();
+  bars.forEach((bar, index) => {
+    indexByTime.set(bar.date + ':' + bar.time.replace(/[^0-9]/g, '').slice(0, 6), index);
+    if (!firstIndexByDate.has(bar.date)) firstIndexByDate.set(bar.date, index);
+    lastIndexByDate.set(bar.date, index);
+  });
+  const markerEvents = [];
+  const eventIndexes = new Set();
+  for (const event of events) {
+    const key = event.date + ':' + String(event.time ?? '').replace(/[^0-9]/g, '').slice(0, 6);
+    const index = indexByTime.get(key);
+    if (index !== undefined) {
+      markerEvents.push({event, index});
+      eventIndexes.add(index);
+    }
+  }
+  const sampleStep = Math.max(1, Math.ceil(bars.length / 1200));
+  const sampled = new Set([0, bars.length - 1, ...eventIndexes]);
+  for (let index = 0; index < bars.length; index += sampleStep) sampled.add(index);
+  for (const index of firstIndexByDate.values()) sampled.add(index);
+  for (const index of lastIndexByDate.values()) sampled.add(index);
+
+  const byDate = new Map();
+  for (const index of [...sampled].sort((a, b) => a - b)) {
+    const bar = bars[index];
+    if (!byDate.has(bar.date)) byDate.set(bar.date, []);
+    byDate.get(bar.date).push(index);
+  }
+  for (const indexes of byDate.values()) {
+    if (indexes.length < 2) continue;
+    const points = indexes.map(index => x(index) + ',' + y(bars[index].close)).join(' ');
+    svg.append(svgNode('polyline', {points, class: 'paper-price-line'}));
+  }
+
+  const collisionCounts = new Map();
+  for (const {event, index} of markerEvents) {
+    const collision = collisionCounts.get(index) ?? 0;
+    collisionCounts.set(index, collision + 1);
+    const offset = collision ? (collision % 2 ? 1 : -1) * Math.ceil(collision / 2) * 7 : 0;
+    const cx = Math.min(right - 1, Math.max(left + 1, x(index) + offset));
+    const cy = y(event.price);
+    const marker = event.side === 'buy'
+      ? svgNode('path', {d: `M ${cx} ${cy - 8} L ${cx - 6} ${cy + 4} L ${cx + 6} ${cy + 4} Z`, class: 'paper-buy-marker'})
+      : svgNode('path', {d: `M ${cx} ${cy + 8} L ${cx - 6} ${cy - 4} L ${cx + 6} ${cy - 4} Z`, class: 'paper-sell-marker'});
+    const side = event.side === 'buy' ? '매수' : '매도';
+    marker.append(svgNode('title', {}, `${event.date} ${event.time} · ${side} ${price.format(event.price)}원 · ${currency.format(event.shares)}주 · ${event.reason ?? ''}`));
+    svg.append(marker);
+  }
+
+  svg.append(svgNode('line', {x1: left, x2: right, y1: bottom, y2: bottom, class: 'paper-axis-line'}));
+  const dateIndexes = [...firstIndexByDate.entries()];
+  const labelIndexes = [...new Set([0, Math.floor((dateIndexes.length - 1) / 2), dateIndexes.length - 1])]
+    .map(index => dateIndexes[index]).filter(Boolean);
+  for (const [date, index] of labelIndexes) {
+    const anchor = date === dateIndexes[0]?.[0] ? 'start'
+      : date === dateIndexes.at(-1)?.[0] ? 'end' : 'middle';
+    svg.append(svgNode('text', {x: x(index), y: bottom + 24, class: 'paper-axis', 'text-anchor': anchor}, date));
+  }
+  const buys = markerEvents.filter(({event}) => event.side === 'buy').length;
+  const sells = markerEvents.filter(({event}) => event.side === 'sell').length;
+  caption.textContent = `${bars[0].date} ~ ${bars.at(-1).date} · 매수 ${buys}건 · 매도 ${sells}건 · 저장 1분봉 기준`;
+  svg.append(svgNode('text', {x: right, y: 17, class: 'paper-chart-label', 'text-anchor': 'end'},
+    '최근가 ' + price.format(bars.at(-1).close) + '원'));
 }
 
 function renderDecision(decision, planRow, updateCurrent = true) {
@@ -361,6 +493,9 @@ function renderRun(run) {
   find('#paper-account-meta').textContent = '시작 ' + run.summary.start + ' · 최근 데이터 ' + run.summary.end;
   renderMetrics(run);
   renderChart(run);
+  renderTradeChart(run);
+  find('#paper-execution-mode').textContent = run.result?.execution?.mode === PAPER_EXECUTION_MODE
+    ? '모의 주문 함수 · 실주문 0건' : '저장된 모의 재생 · 실주문 0건';
   renderOrders(run);
   renderTrades(run);
   renderPlanLog(run.result?.orderPlanComparison?.records ?? []);
@@ -373,6 +508,7 @@ function renderRun(run) {
     account.runId = run.id;
     account.runDatasetId = run.result?.datasetId ?? account.runDatasetId;
     account.lastRunEnd = run.summary.end;
+    account.initialCapital = PAPER_INITIAL_CAPITAL;
     saveAccount();
   }
 }
@@ -472,16 +608,16 @@ async function simulateCoveredRange(dataset, datasetId) {
     initialCapital: account.initialCapital,
   };
   setStatus('저장된 1분봉에서 Point A와 거래일별 Agentic 주문을 재생하고 있습니다.');
-  await request('simulation-runs', {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    signal: AbortSignal.timeout(55_000), body: JSON.stringify(payload),
-  });
+  await submitMockSimulation({...payload, executionMode: PAPER_EXECUTION_MODE});
   account.lastInput = accountRange;
   account.runId = id;
   account.runDatasetId = datasetId;
   account.lastRunEnd = effectiveEnd;
   saveAccount();
   const run = await loadRun(id);
+  if (run.result?.execution?.mode !== PAPER_EXECUTION_MODE || run.result.execution.brokerOrdersSent !== 0) {
+    throw new Error('실주문이 전송되지 않은 mock 실행 결과를 확인할 수 없습니다.');
+  }
   renderPlanLog(coveredPlans, decisions);
   const barCount = dataset.sessions.filter(([day]) => day >= start && day <= effectiveEnd)
     .reduce((sum, [, bars]) => sum + (Array.isArray(bars) ? bars.length : 0), 0);
@@ -534,6 +670,8 @@ function showAccount() {
   if (currentRun) { renderRun(currentRun); return; }
   renderMetrics(null);
   renderChart(null);
+  renderTradeChart(null);
+  find('#paper-execution-mode').textContent = '모의 주문 함수 · 실주문 0건';
   renderOrders(null);
   renderTrades(null);
   renderPlanLog([]);
@@ -571,10 +709,7 @@ function bind() {
     event.preventDefault();
     if (busy || !event.currentTarget.reportValidity()) return;
     account = {ticker: TICKER, startDate: dateInput.value,
-      initialCapital: Number(find('#paper-capital').value), createdAt: new Date().toISOString()};
-    if (!Number.isSafeInteger(account.initialCapital) || account.initialCapital < 100_000) {
-      setStatus('초기자금은 10만원 이상 원 단위로 입력하세요.', 'error'); return;
-    }
+      initialCapital: PAPER_INITIAL_CAPITAL, createdAt: new Date().toISOString()};
     currentRun = null; activeRunId = null; currentPlan = null; currentDecision = null;
     saveAccount(); showAccount(); setBusy(true);
     try {

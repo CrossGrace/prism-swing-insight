@@ -49,16 +49,16 @@
     <header class="page-heading">
       <div><p class="aw-eyebrow">PRISM / FORWARD PAPER</p><h1>Point A · Agentic 모의투자</h1>
         <p>Point A 기준 정책에 거래일별 A1 판단과 Agentic L4 주문 계획을 적용하고, 저장된 1분봉으로 가상 체결을 기록합니다.</p></div>
-      <span class="paper-mode">가상 계좌 · 실제 주문 없음</span>
+      <span class="paper-mode" id="paper-execution-mode">모의 주문 함수 · 실주문 0건</span>
     </header>
     <section class="panel paper-setup" id="paper-setup">
       <div class="section-heading"><div><h2>모의 계좌 시작</h2><p>초기자금은 기본 1,000만원입니다. 시작일 장전 판단부터 이 계좌의 기록으로 사용합니다.</p></div></div>
       <form id="paper-start-form" class="paper-controls">
         <label class="field">시작일 (한국시간)<input id="paper-start-date" type="date" required></label>
-        <label class="field">초기자금 (원)<input id="paper-capital" type="number" min="100000" step="10000" value="10000000" required></label>
+        <label class="field">초기자금 (원)<input id="paper-capital" type="number" value="10000000" readonly aria-readonly="true"></label>
         <button class="primary" type="submit">모의투자 시작 · 오늘 판단 기록</button>
       </form>
-      <p class="paper-note">장전 판단이 09:00 전에 저장되지 않으면 해당 거래일은 사후 복원으로 대체하지 않습니다. 주문 체결은 실제 호가가 아닌 보관된 1분봉을 기준으로 계산합니다.</p>
+      <p class="paper-note">모의 계좌는 1,000만원으로 시작합니다. 장전 계획이 없는 날짜를 사후 생성하지 않으며, 모의 주문 함수가 보관된 1분봉으로 가상 체결을 계산합니다. 증권사 주문 API는 호출하지 않습니다.</p>
     </section>
     <section class="panel" aria-labelledby="paper-history-heading">
       <div class="section-heading"><div><h2 id="paper-history-heading">어제까지 저장된 판단 기록</h2>
@@ -83,6 +83,19 @@
         <details id="paper-evidence-details"><summary>판단 근거와 수집 시각</summary><ul id="paper-evidence"></ul></details>
       </section>
       <dl id="paper-metrics" class="metrics paper-metrics"></dl>
+      <section class="panel paper-price-chart-panel" aria-labelledby="paper-trade-chart-heading">
+        <div class="section-heading paper-price-chart-heading">
+          <div><h2 id="paper-trade-chart-heading">주가와 매수·매도 지점</h2>
+            <p id="paper-trade-chart-caption">모의 실행 후 저장된 1분봉과 가상 체결 시점을 함께 표시합니다.</p></div>
+          <div class="paper-chart-legend" aria-label="차트 범례">
+            <span><i class="paper-buy-swatch" aria-hidden="true"></i>매수</span>
+            <span><i class="paper-sell-swatch" aria-hidden="true"></i>매도</span>
+          </div>
+        </div>
+        <svg id="paper-trade-chart" class="paper-price-chart" role="img" aria-label="주가와 모의 매수·매도 지점 그래프"
+          viewBox="0 0 960 310" preserveAspectRatio="none"></svg>
+        <p class="paper-chart-footnote">매수 ▲ · 매도 ▼ · 마커에 포인터를 올리면 체결 시각, 가격, 수량과 근거를 확인할 수 있습니다.</p>
+      </section>
       <div class="paper-columns">
         <section class="panel" aria-labelledby="paper-chart-heading"><div class="section-heading"><div><h2 id="paper-chart-heading">평가액 추이</h2><p id="paper-chart-caption">1,000만원에서 시작한 가상 계좌의 일별 평가액입니다.</p></div></div>
           <svg id="paper-equity-chart" class="paper-chart" role="img" aria-label="모의 계좌 평가액 그래프" viewBox="0 0 960 300" preserveAspectRatio="none"></svg>
@@ -100,7 +113,7 @@
       <section class="panel" aria-labelledby="paper-trades-heading"><div class="section-heading"><div><h2 id="paper-trades-heading">가상 체결 로그</h2><p>미체결 주문은 매매 기록에 넣지 않습니다.</p></div><span id="paper-trade-summary" class="paper-muted"></span></div>
         <div class="table-wrap"><table class="paper-table"><thead><tr><th>거래일</th><th>시각</th><th>구분</th><th>차수</th><th>가상 체결가</th><th>수량</th><th>실현 손익</th><th>근거</th></tr></thead><tbody id="paper-trade-rows"></tbody></table></div>
       </section>
-      <p class="paper-disclaimer">이 결과는 저장된 1분봉을 사용한 모의 재생입니다. 실제 호가 대기열·체결 가능성·수수료의 실제 청구를 보장하지 않으며 증권사 주문은 전송하지 않습니다.</p>
+      <p class="paper-disclaimer">모의 주문 실행은 Netlify 함수가 수행하며 실제 증권사 주문 API 호출은 0건입니다. 분봉 갱신은 시세 데이터 수집에만 사용합니다. 이 결과는 저장된 1분봉 재생 기준이므로 실제 호가 대기열과 체결 가능성을 보장하지 않습니다.</p>
     </section>
   </section>
 
