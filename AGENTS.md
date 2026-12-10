@@ -247,6 +247,28 @@ Troubleshooting (Playwright, fonts, KIS auth, OAuth proxy …): `docs/CLAUDE_TRO
 
 ## Git, PR, merge and deployment
 
+### Netlify dashboard release policy (user instruction, 2026-12-10)
+
+- This section overrides earlier general deployment waivers **for the Netlify dashboard only**.
+- Develop on feature branches and merge validated PRs into `main`; keep GitHub's default branch and
+  scheduled collection workflows on `main`. Do not change those schedules or deploy runtime services
+  as part of a dashboard release.
+- Netlify production target is intended to be `release`; `main` is the integration/branch-deploy target
+  and PR deploy previews remain available. Verify actual Netlify settings before relying on this separation.
+  Until the production target is verified, keep the existing published deploy locked.
+- Never push, merge, rebase, force-push, publish, unlock or otherwise advance the production dashboard
+  without explicit user release approval. Main merge approval alone is not production approval.
+- Promote the exact tested `main` commit by fast-forward only: fetch both refs, verify the current
+  `release` is an ancestor, then advance it to the approved commit (no force push).
+  Batch changes rather than publishing every PR; avoid intraday releases unless explicitly requested.
+- Check the exact candidate CI and preview before promotion; verify the published commit and a read-only
+  smoke test afterward. Never use live orders as a test. Preview/branch builds must not submit live orders.
+- Data refresh, policy/history persistence and paper-trading updates should use their existing data paths,
+  not a production deployment. Preserve existing security, runtime data and credentials.
+- Report main/release/published SHAs separately, and report incomplete Netlify configuration or verification
+  explicitly; do not claim a deployment merely because a branch or PR was created.
+
+
 - Code changes (`.py`, `.ts`, `.js` …) go through a feature branch from `origin/main` and a PR
   (`feat/`, `fix/`, `refactor/`, `test/`, `docs/`). Docs-only `.md` changes may commit to main.
   Commit prefixes: `feat:`, `fix:`, `docs:`, `refactor:`, `test:`.
