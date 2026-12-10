@@ -1224,11 +1224,11 @@ function route() {
   const [part, id] = location.hash.slice(1).split('/');
   const tab = ['applied', 'editor', 'results', 'research', 'market-intelligence', 'agentic-decision', 'paper-trading'].includes(part) ? part
     : part === 'intelligence' ? 'research' : 'dashboard';
-  const version = part === 'intelligence' || id === 'v3' ? 'v3' : 'v2';
+  const version = part === 'intelligence' ? 'v3' : ['v3', 'v4'].includes(id) ? id : 'v2';
   const main = ['editor', 'results'].includes(tab) ? 'simulation' : tab;
   for (const page of ['dashboard', 'applied', 'simulation', 'research', 'market-intelligence', 'agentic-decision', 'paper-trading']) find('#' + page).hidden = page !== main;
   for (const page of ['editor', 'results']) find('#' + page).hidden = page !== tab;
-  for (const panel of ['v2', 'v3']) find('#research-' + panel).hidden = tab !== 'research' || panel !== version;
+  for (const panel of ['v2', 'v3', 'v4']) find('#research-' + panel).hidden = tab !== 'research' || panel !== version;
   const currentHash = tab === 'research' ? '#research/' + version : '#' + tab;
   for (const link of document.querySelectorAll('.nav a')) {
     if (link.dataset.main === main || (!link.dataset.main && link.hash === currentHash)) {
