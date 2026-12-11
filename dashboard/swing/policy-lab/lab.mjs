@@ -17,8 +17,8 @@ const form = find('#policy-form');
 const select = find('#policy-select');
 const coverage = find('#coverage');
 const ticker = find('#dataset-ticker');
-const remoteButton = find('#load-supabase');
-const refreshButton = find('#refresh-kis');
+const remoteButton = find('#load-local');
+const importButton = find('#import-local-dataset');
 const scope = find('#scope');
 const startDay = find('#start-day');
 const endDay = find('#end-day');
@@ -60,7 +60,6 @@ let dataset;
 let editedPolicy;
 let historySeed;
 let datasetGeneration = 0;
-let refreshJob;
 let loadingData = false;
 let running = false;
 let sizing = false;
@@ -287,7 +286,7 @@ function loadData(raw, id) {
   const preferredStart = historySeed?.ticker === source.ticker ? historySeed.start : undefined;
   updateDates(preferredStart);
   find('#date-controls').hidden = false;
-  dataset.coverage = TICKERS.get(source.ticker) + ' · Supabase · '
+  dataset.coverage = TICKERS.get(source.ticker) + ' · 로컬 저장소 · '
     + data.barCount.toLocaleString('ko-KR') + '봉 · ' + data.search[0].date + ' ~ ' + data.validation.at(-1).date;
   coverage.textContent = dataset.coverage;
   updateRunButton();
@@ -369,7 +368,7 @@ sizingForm.addEventListener('submit', async event => {
 async function loadDataset(read) {
   loadingData = true;
   updateRunButton();
-  for (const input of [ticker, remoteButton, refreshButton]) input.disabled = true;
+  for (const input of [ticker, remoteButton, importButton]) input.disabled = true;
   const generation = datasetGeneration;
   coverage.textContent = '분봉을 불러오는 중입니다.';
   try {
@@ -380,14 +379,14 @@ async function loadDataset(read) {
     coverage.textContent = dataset && dataset.ticker === ticker.value
       ? dataset.coverage + ' · 새 데이터 불러오기 실패. ' + message : message;
   } finally {
-    for (const input of [ticker, remoteButton, refreshButton]) input.disabled = false;
+    for (const input of [ticker, remoteButton, importButton]) input.disabled = false;
     loadingData = false;
     updateRunButton();
   }
 }
 
 async function getResponse(path, options) {
-  const response = await fetch('/.netlify/functions/' + path, {
+  const response = await fetch('/api/' + path, {
     cache: 'no-store', signal: AbortSignal.timeout(20000), ...options,
   });
   if (!response.ok) {
@@ -404,51 +403,22 @@ async function loadStoredMinutes(symbol, current, datasetId) {
     ticker: symbol, ...(datasetId ? {id: datasetId} : {}),
   }));
   const id = response.headers.get('X-Dataset-Id');
-  if (!id || !/^[0-9a-f]{64}$/.test(id)) throw new Error('Supabase 분봉 데이터 번호를 확인할 수 없습니다.');
+  if (!id || !/^[0-9a-f]{64}$/.test(id)) throw new Error('로컬 분봉 데이터 번호를 확인할 수 없습니다.');
   const raw = await response.text();
   if (current()) loadData(raw, id);
 }
 
 remoteButton.addEventListener('click', () => loadDataset(current => loadStoredMinutes(ticker.value, current)));
-refreshButton.addEventListener('click', () => loadDataset(async current => {
-  const symbol = ticker.value;
-  const path = 'minute-refresh?' + new URLSearchParams({ticker: symbol});
-  coverage.textContent = '한투에 마감 분봉 갱신을 요청하는 중입니다.';
-  if (refreshJob?.ticker !== symbol) {
-    const start = getResponse(path, {method: 'POST'});
-    const existing = dataset?.ticker === symbol ? null : loadStoredMinutes(symbol, current).catch(() => {});
-    const [response] = await Promise.allSettled([start, existing]);
-    if (response.status === 'rejected') throw response.reason;
-    refreshJob = {ticker: symbol, id: (await response.value.json()).id};
-  }
-  const deadline = Date.now() + 40 * 60_000;
-  let consecutiveErrors = 0;
-  while (current() && Date.now() < deadline) {
-    let state;
-    try {
-      const response = await getResponse(path + '&id=' + refreshJob.id);
-      state = await response.json();
-      consecutiveErrors = 0;
-    } catch (error) {
-      if (![undefined, 429, 502, 503, 504].includes(error.status) || ++consecutiveErrors >= 3) throw error;
-      await new Promise(resolve => setTimeout(resolve, 5000));
-      continue;
-    }
-    const {status, datasetId} = state;
-    if (status === 'completed') {
-      refreshJob = null;
-      await loadStoredMinutes(symbol, current, datasetId);
-      return;
-    }
-    if (status === 'failed') {
-      refreshJob = null;
-      throw new Error('한투 분봉 갱신에 실패했습니다. 잠시 후 다시 시도하세요.');
-    }
-    const stored = dataset?.ticker === symbol ? dataset.coverage + ' · ' : '';
-    coverage.textContent = stored + '한투 마감 분봉을 수집하고 Supabase에 저장하는 중입니다.';
-    await new Promise(resolve => setTimeout(resolve, 5000));
-  }
-  if (current()) throw new Error('처리 시간이 길어지고 있습니다. 같은 버튼을 눌러 진행 상태를 확인하세요.');
+importButton.addEventListener('click', () => loadDataset(async current => {
+  const file = find('#local-dataset-file').files[0];
+  if (!file) throw new Error('저장할 분봉 JSON 파일을 선택하세요.');
+  const imported = await readInput(file, MAX_DATASET_BYTES);
+  const response = await getResponse('minute-dataset', {method: 'POST',
+    headers: {'Content-Type': 'application/json'}, body: JSON.stringify(imported)});
+  const saved = await response.json();
+  ticker.value = saved.ticker;
+  await loadStoredMinutes(saved.ticker, current, saved.id);
+  coverage.textContent = saved.ticker + ' · 로컬 저장 완료 · ' + saved.sessions + '개 세션';
 }));
 
 ticker.addEventListener('change', () => {

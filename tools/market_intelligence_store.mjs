@@ -1,9 +1,7 @@
 import {requestTable} from './supabase_minute_store.mjs';
+import {ARCHIVE, MACRO, REPORTS, WATCHLIST} from './market_intelligence_tables.mjs';
 
-export const ARCHIVE = 'prism_market_intelligence_archive';
-export const MACRO = 'prism_market_intelligence_macro';
-export const REPORTS = 'prism_market_intelligence_reports';
-export const WATCHLIST = 'prism_market_intelligence_watchlist';
+export {ARCHIVE, MACRO, REPORTS, WATCHLIST};
 
 export function marketIntelligenceStore(url, key) {
   return async (table, query, options) => {

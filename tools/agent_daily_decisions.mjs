@@ -6,7 +6,7 @@ import {kstDate} from '../dashboard/swing/policy-lab/runtime/macro-context.mjs';
 import {LUNA_EFFORT, LUNA_MODEL} from '../dashboard/swing/policy-lab/runtime/v3-decisions.mjs';
 import {MARKET_SERIES, openTime, timestamp} from '../dashboard/swing/policy-lab/runtime/v3-market.mjs';
 import {marketIntelligenceContext} from './market_intelligence_context.mjs';
-import {ARCHIVE, marketIntelligenceStore, WATCHLIST} from './market_intelligence_store.mjs';
+import {ARCHIVE, marketIntelligenceStore, WATCHLIST} from './local_market_intelligence_store.mjs';
 
 export const DECISIONS = 'prism_agent_daily_decisions';
 
@@ -186,7 +186,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const [session] = JSON.parse(await readFile(file, 'utf8'));
   if (mode === 'retrospective' && !session) throw new Error('The requested date is not a trading session.');
   if (session && (mode === 'retrospective' || Date.now() < openTime(session.date, 540))) {
-    const store = marketIntelligenceStore(process.env.SUPABASE_URL, process.env.SUPABASE_SECRET_KEY);
+    const store = marketIntelligenceStore();
     const enabled = mode === 'retrospective' ? [{ticker: '010060'}]
       : await store(WATCHLIST, {select: 'ticker', enabled: 'eq.true', order: 'ticker'});
     for (const {ticker} of enabled) {

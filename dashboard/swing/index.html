@@ -71,7 +71,7 @@
     <section id="paper-workspace" hidden>
       <div class="panel paper-toolbar">
         <div><strong id="paper-account-title">OCI홀딩스 모의 계좌</strong><span id="paper-account-meta"></span></div>
-        <div class="paper-actions"><button id="paper-record-today" type="button">오늘 장전 판단 · 계획 저장</button><button id="paper-refresh-data" type="button" class="secondary">최신 1분봉 갱신</button><button id="paper-refresh-view" type="button" class="secondary">결과 다시 계산</button></div>
+        <div class="paper-actions"><button id="paper-record-today" type="button">오늘 장전 판단 · 계획 저장</button><button id="paper-refresh-data" type="button" class="secondary">로컬 분봉 다시 불러오기</button><button id="paper-refresh-view" type="button" class="secondary">결과 다시 계산</button></div>
       </div>
       <p id="paper-status" class="paper-status" role="status" aria-live="polite"></p>
       <section class="panel paper-decision" aria-labelledby="paper-decision-heading">
@@ -113,7 +113,7 @@
       <section class="panel" aria-labelledby="paper-trades-heading"><div class="section-heading"><div><h2 id="paper-trades-heading">가상 체결 로그</h2><p>미체결 주문은 매매 기록에 넣지 않습니다.</p></div><span id="paper-trade-summary" class="paper-muted"></span></div>
         <div class="table-wrap"><table class="paper-table"><thead><tr><th>거래일</th><th>시각</th><th>구분</th><th>차수</th><th>가상 체결가</th><th>수량</th><th>실현 손익</th><th>근거</th></tr></thead><tbody id="paper-trade-rows"></tbody></table></div>
       </section>
-      <p class="paper-disclaimer">모의 주문 실행은 Netlify 함수가 수행하며 실제 증권사 주문 API 호출은 0건입니다. 분봉 갱신은 시세 데이터 수집에만 사용합니다. 이 결과는 저장된 1분봉 재생 기준이므로 실제 호가 대기열과 체결 가능성을 보장하지 않습니다.</p>
+      <p class="paper-disclaimer">모의 주문 계산은 로컬 서버에서 수행하며 실제 증권사 주문 API 호출은 0건입니다. 이 결과는 로컬에 저장된 1분봉 재생 기준이므로 실제 호가 대기열과 체결 가능성을 보장하지 않습니다.</p>
     </section>
   </section>
 
@@ -135,7 +135,7 @@
       <h2 id="mi-company-title">종목별 시황</h2>
       <div class="panel">
         <div class="v3-controls"><label class="field">기업 <select id="mi-company"></select></label></div>
-        <p><label><input id="mi-enabled" type="checkbox" disabled> 이 기업의 브리핑을 거래일 오전 7시 35분에 수집</label></p>
+        <p><label><input id="mi-enabled" type="checkbox" disabled> 이 기업을 로컬 브리핑 수집 대상에 포함</label></p>
       </div>
       <div id="mi-report"></div>
     </section>
@@ -479,10 +479,11 @@
         <h2 id="data-title">분봉 데이터</h2>
         <div class="controls">
           <label class="field">종목 <select id="dataset-ticker"><option value="010060">OCI홀딩스</option><option value="010120">LS ELECTRIC</option></select></label>
-          <button id="load-supabase" type="button">불러오기</button>
-          <button id="refresh-kis" type="button">최신으로 불러오기</button>
+          <button id="load-local" type="button">로컬 저장 데이터 불러오기</button>
+          <label class="field">분봉 JSON 가져오기 <input id="local-dataset-file" type="file" accept="application/json,.json"></label>
+          <button id="import-local-dataset" type="button">로컬에 저장</button>
         </div>
-        <p id="coverage" role="status">불러오기는 Supabase에 저장된 분봉을 사용합니다. 최신으로 불러오기는 한투에서 마감된 거래일을 수집한 뒤 불러옵니다.</p>
+        <p id="coverage" role="status">분봉 JSON을 로컬 데이터베이스에 저장하거나 이미 저장된 데이터를 불러오세요.</p>
         <div id="date-controls" class="controls" hidden>
           <label class="field">구간 <select id="scope"><option value="all">전체</option><option value="search">탐색</option><option value="validation">후반 검증</option></select></label>
           <label class="field">시작일 <select id="start-day"></select></label>

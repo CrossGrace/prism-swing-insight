@@ -645,20 +645,8 @@ async function updateResults({prepareToday = true} = {}) {
 }
 
 async function refreshLatestMinutes() {
-  const {id} = await request('minute-refresh?' + new URLSearchParams({ticker: TICKER}), {method: 'POST'});
-  if (!Number.isSafeInteger(id)) throw new Error('분봉 갱신 작업 번호를 확인할 수 없습니다.');
-  setStatus('최신 1분봉 갱신 작업을 시작했습니다. 끝날 때까지 이 화면을 열어 두세요.');
-  const started = Date.now();
-  while (Date.now() - started < 240_000) {
-    await new Promise(resolve => setTimeout(resolve, 5000));
-    const job = await request('minute-refresh?' + new URLSearchParams({ticker: TICKER, id: String(id)}));
-    if (job.status === 'failed') throw new Error('분봉 갱신 작업이 실패했습니다. 잠시 후 다시 시도하세요.');
-    if (job.status === 'completed') {
-      setStatus('분봉 갱신이 끝났습니다. Agentic 계획과 새 데이터로 결과를 계산합니다.');
-      return updateResults();
-    }
-  }
-  throw new Error('분봉 갱신이 아직 진행 중입니다. 잠시 후 결과 다시 계산을 눌러 확인하세요.');
+  setStatus('로컬 분봉 저장소를 다시 읽고 있습니다.');
+  return updateResults();
 }
 
 function showAccount() {

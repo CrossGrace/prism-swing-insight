@@ -1,0 +1,110 @@
+import {createServer} from 'node:http';
+import {readFile, stat} from 'node:fs/promises';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {closePrismLocalStores} from '../tools/prism_local_store.mjs';
+import agentDecisions from './handlers/agent-decisions.mjs';
+import agentMarketJournal from './handlers/agent-market-journal.mjs';
+import agentOrderPlans from './handlers/agent-order-plans.mjs';
+import agentOrderPlanJournal from './handlers/agent-order-plan-journal.mjs';
+import agentPolicyReviews from './handlers/agent-policy-reviews.mjs';
+import marketIntelligence from './handlers/market-intelligence.mjs';
+import minuteDataset from './handlers/minute-dataset.mjs';
+import simulationRuns from './handlers/simulation-runs.mjs';
+
+const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const staticRoot = path.join(projectRoot, 'dashboard', 'swing');
+const api = new Map([
+  ['agent-decisions', agentDecisions], ['agent-market-journal', agentMarketJournal],
+  ['agent-order-plans', agentOrderPlans], ['agent-order-plan-journal', agentOrderPlanJournal],
+  ['agent-policy-reviews', agentPolicyReviews], ['market-intelligence', marketIntelligence],
+  ['minute-dataset', minuteDataset], ['simulation-runs', simulationRuns],
+]);
+const mime = new Map([
+  ['.css', 'text/css; charset=utf-8'], ['.html', 'text/html; charset=utf-8'],
+  ['.js', 'text/javascript; charset=utf-8'], ['.mjs', 'text/javascript; charset=utf-8'],
+  ['.json', 'application/json; charset=utf-8'], ['.svg', 'image/svg+xml'],
+]);
+
+function json(response, status, body) {
+  response.writeHead(status, {'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store'});
+  response.end(JSON.stringify(body));
+}
+
+async function bodyOf(request, limit = 6_000_000) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > limit) throw Object.assign(new Error('요청 본문이 너무 큽니다.'), {status: 413});
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+async function serveStatic(request, response, pathname) {
+  const relative = pathname === '/' ? 'index.html' : decodeURIComponent(pathname.replace(/^\/+/, ''));
+  const target = path.resolve(staticRoot, relative);
+  if (target !== staticRoot && !target.startsWith(staticRoot + path.sep)) return json(response, 404, {message: '파일을 찾을 수 없습니다.'});
+  try {
+    const info = await stat(target);
+    if (!info.isFile()) return json(response, 404, {message: '파일을 찾을 수 없습니다.'});
+    const content = await readFile(target);
+    response.writeHead(200, {'content-type': mime.get(path.extname(target)) ?? 'application/octet-stream',
+      'x-content-type-options': 'nosniff', 'cache-control': 'no-cache'});
+    response.end(content);
+  } catch {
+    json(response, 404, {message: '파일을 찾을 수 없습니다.'});
+  }
+}
+
+export function createLocalDashboardServer() {
+  return createServer(async (incoming, outgoing) => {
+    const host = incoming.headers.host ?? '127.0.0.1';
+    let hostUrl;
+    try { hostUrl = new URL('http://' + host); } catch { return json(outgoing, 400, {message: '요청 주소를 확인하세요.'}); }
+    if (!['127.0.0.1', 'localhost', '[::1]'].includes(hostUrl.hostname)) {
+      return json(outgoing, 403, {message: '로컬 주소에서만 접근할 수 있습니다.'});
+    }
+    const url = new URL(incoming.url ?? '/', 'http://' + host);
+    if (url.pathname.startsWith('/api/')) {
+      if (['POST', 'PATCH', 'DELETE'].includes(incoming.method ?? '')
+          && (!incoming.headers.origin || incoming.headers.origin !== url.origin)) {
+        return json(outgoing, 403, {message: '요청 출처를 확인해 주세요.'});
+      }
+      const endpoint = url.pathname.slice('/api/'.length).replace(/\.json$/, '');
+      const handler = api.get(endpoint);
+      if (!handler) return json(outgoing, 404, {message: '지원하지 않는 로컬 API입니다.'});
+      try {
+        const body = ['GET', 'HEAD'].includes(incoming.method ?? 'GET') ? undefined : await bodyOf(incoming);
+        const headers = new Headers();
+        for (const [name, value] of Object.entries(incoming.headers)) {
+          if (value && !['host', 'connection', 'content-length', 'transfer-encoding'].includes(name)) {
+            headers.set(name, Array.isArray(value) ? value.join(', ') : value);
+          }
+        }
+        const request = new Request(url, {method: incoming.method, headers, body});
+        const result = await handler(request, {user: {id: 'local'}});
+        outgoing.writeHead(result.status, Object.fromEntries(result.headers));
+        outgoing.end(Buffer.from(await result.arrayBuffer()));
+      } catch (error) {
+        json(outgoing, error.status ?? 500, {message: error.status ? error.message : '로컬 API 요청을 처리하지 못했습니다.'});
+      }
+      return;
+    }
+    await serveStatic(incoming, outgoing, url.pathname);
+  });
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  const host = process.env.PRISM_LOCAL_HOST?.trim() || '127.0.0.1';
+  const port = Number.parseInt(process.env.PRISM_LOCAL_PORT ?? '8283', 10);
+  if (!['127.0.0.1', '::1', 'localhost'].includes(host)) {
+    throw new Error('로컬 대시보드는 loopback 주소에만 바인딩할 수 있습니다.');
+  }
+  const server = createLocalDashboardServer();
+  server.listen(port, host, () => console.log('PRISM local dashboard: http://' + host + ':' + port));
+  const close = () => server.close(() => { closePrismLocalStores(); process.exit(0); });
+  process.on('SIGINT', close);
+  process.on('SIGTERM', close);
+}
