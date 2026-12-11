@@ -5,7 +5,7 @@ import {DatabaseSync} from 'node:sqlite';
 
 const DEFAULT_TABLE_KEYS = {
   prism_market_intelligence_archive: ['ticker', 'report_date'],
-  prism_market_intelligence_macro: ['ticker', 'report_date', 'phase', 'stage'],
+  prism_market_intelligence_macro: ['report_date', 'phase', 'captured_at', 'stage'],
   prism_market_intelligence_reports: ['ticker', 'report_date'],
   prism_market_intelligence_watchlist: ['ticker'],
   prism_agent_daily_decisions: ['ticker', 'version', 'mode', 'target_date'],
@@ -231,6 +231,10 @@ export async function requestTable(table, query = {}, options = {}, {root = pris
         VALUES(?, ?, ?) ON CONFLICT(table_name, record_key) DO UPDATE SET value_json = excluded.value_json`);
       for (const row of body) {
         if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error('Local rows must be objects.');
+        if (table === 'prism_market_intelligence_macro') {
+          row.stage ??= row.executive_summary == null ? 0 : 1;
+          row.available_at ??= new Date().toISOString();
+        }
         const key = stableKey(table, row, conflictFields);
         if (ignoreDuplicates && find.get(table, key)) continue;
         put.run(table, key, JSON.stringify(row));

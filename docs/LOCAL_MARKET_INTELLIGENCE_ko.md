@@ -43,3 +43,26 @@ GitHub Actions의 Market Intelligence 작업도 SQLite 캐시와 실행 산출�
 ## API 및 접근 범위
 
 브라우저는 `/api/market-intelligence`, `/api/agent-decisions`, `/api/agent-order-plans`, `/api/agent-policy-reviews`, `/api/minute-dataset`, `/api/simulation-runs`를 사용합니다. API는 로컬 서버의 loopback 경계 안에서만 제공됩니다. 외부 네트워크에 공개하려면 인증을 추가한 별도 배포 구성이 필요합니다.
+
+## PC 전환 리허설과 운영 확인 순서
+
+1. PC에 Node 24, Python 가상환경, Bash와 util-linux의 flock을 준비한다. Python 환경에는 기존 워크플로와 같은 `pandas-market-calendars==5.3.1.2`를 설치한다. 서버와 예약 작업은 같은 계정과 절대경로의 저장소를 사용한다.
+2. 빈 비공개 디렉터리에서 다음 명령을 실행한다. psql 연결은 기존 읽기 계정의 libpq 서비스 설정 또는 환경변수를 사용한다. SOURCE_OWNER는 옮길 시뮬레이션 소유자 한 명의 기존 ID다. SQL은 일관된 읽기 전용 트랜잭션에서 시황·분봉·종가·시뮬레이션 7개 테이블을 JSON 배열로 내보낸다. 빈 테이블도 파일이 필요하다. psql 종료 코드가 0일 때만 다음 단계로 진행한다.
+
+   ```sh
+   umask 077
+   psql -X -v source_owner="$SOURCE_OWNER" -f "$REPO/tools/export_local_snapshot.sql"
+   export PRISM_STORAGE_ROOT="$(node "$REPO/tools/stage_local_export.mjs" "$PWD" "$STAGING_PARENT" "$SOURCE_OWNER")"
+   test -n "$PRISM_STORAGE_ROOT" && node "$REPO/server/local-dashboard.mjs"
+   ```
+
+3. 이관 도구는 새 디렉터리를 만들고 각 테이블의 행 수·복합키·전체 JSON을 대조한다. 선택한 소유자의 실행만 로컬 ID로 연결하며 즐겨찾기, 결과, 분봉 참조는 보존한다. 원본 JSON을 보관한다. PC에서 최신·과거 시황의 날짜와 내용, 시뮬레이션 목록·상세·즐겨찾기와 분봉 차트를 원본과 대조하고 서버 재시작 후 다시 조회한다.
+4. 예약 등록 전에 PC의 실제 실행 계정으로 아래 두 모드를 점검한다. PRISM_PYTHON에는 가상환경 Python 절대경로를 지정한다. 거래일에는 실행할 명령을 출력하고 휴장일에는 종료한다. 실제 수집은 FRED_API_KEY와 PERPLEXITY_API_KEY 및 공급자 연결을 사용한다.
+
+   ```sh
+   PRISM_SCHEDULE_DRY_RUN=1 tools/local_market_schedule.sh primary
+   PRISM_SCHEDULE_DRY_RUN=1 tools/local_market_schedule.sh late
+   ```
+
+5. 운영 전환 시각을 정한 뒤 마지막 원본 스냅샷으로 2~3단계를 반복한다. 기존 시황 수집의 마지막 성공 시각을 기록하고 다음 실행부터 한 곳에서만 수집한다. Linux 또는 WSL의 예약 실행 환경에서 KST 08:50에 primary, 09:10에 late를 지정한다. UTC 스케줄러에서는 각각 전날 23:50, 당일 00:10이다. 부팅 후 자동 시작, 절전 복귀, PATH, 저장 경로, 키 주입, 종료 코드와 로그를 실제 예약 계정에서 확인한다. 첫 거래일의 수집 시각·중복 여부·재시작 후 조회를 확인한다. 20시 배포는 별도 예약이다.
+6. 복구 시 로컬 예약과 쓰기를 먼저 멈추고 SQLite 온라인 백업 또는 서버 종료 후 백업을 보관한다. 전환 이후 로컬에만 생긴 기록을 식별한 뒤 기존 수집을 재개한다. WAL 사용 중인 서버에서 sqlite 파일 하나만 복사하면 최근 커밋이 누락될 수 있다.
