@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 11322)
-Total output lines: 800
-
 import assert from 'node:assert/strict';
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -369,7 +366,92 @@ test('save the selected date range and immutable policy, then reload account-pri
   const listFavorites = user => simulationRuns(new Request(endpoint + '?favorites=1'), user);
   assert.equal((await changeFavorite({}, true)).status, 401);
   assert.equal((await changeFavorite(other, true)).status, 404);
-  assert.equal((await changeFavorite(owner, 'true')).status, 4…1322 tokens truncated…ves mandatory stops immediate', () => {
+  assert.equal((await changeFavorite(owner, 'true')).status, 400);
+  assert.equal((await (await listFavorites(owner)).json()).items.length, 0);
+
+  const favorite = await (await changeFavorite(owner, true)).json();
+  assert.ok(favorite.favorite_at);
+  assert.equal((await (await listFavorites(owner)).json()).items[0].id, id);
+  assert.equal((await (await listFavorites(other)).json()).items.length, 0);
+  assert.ok((await (await changeFavorite(owner, true)).json()).favorite_at);
+  assert.equal(runs.size, 1);
+  assert.equal((await (await changeFavorite(owner, false)).json()).favorite_at, null);
+  assert.equal((await (await listFavorites(owner)).json()).items.length, 0);
+  assert.equal((await (await simulationRuns(new Request(endpoint), owner)).json()).items.length, 1);
+});
+
+test('capital weights fund each next-open batch, including an optional seventh stage', () => {
+  const prices = [...Array(11).fill(100), 97, 97.2, 97.2, 96,96,95,95,94,94,93,93,92,92,91,91,91];
+  const raw = prices.map((x,i)=>['09'+String(i).padStart(2,'0')+'00',x,x,x,x,10]);
+  const data = prepareReplay(file(raw)).search;
+  const p = {entryMode:'capitalLadder', fee:0,tax:0,slip:0,addStepPct:0.75};
+  const first = replay(data,p,10_000_000);
+  assert.deepEqual(first.stageCounts,[1,1,1,1,1,1,0]);
+  const weights = [10,10,10,20,20,20,10];
+  const custom = replay(data,{...p,weights},10_000_000);
+  assert.deepEqual(custom.stageCounts,[1,1,1,1,1,1,1]);
+  assert.deepEqual(custom.events.map((e,i)=>e.shares),
+    custom.events.map((e,i)=>Math.floor(10_000_000*weights[i]/100/e.price)));
+  assert.throws(()=>replay(data,{...p,weights:[10,10,10,20,20,30,10]},10_000_000),/100%/);
+  assert.throws(()=>replay(data,{...p,targets:[2,1,3]},10_000_000),/오름차순/);
+});
+
+test('ladder protects the remaining average only after six fills and sells positive targets in thirds', () => {
+  const prefix=[...Array(11).fill(100),97,97.2,97.2];
+  const make=prices=>prepareReplay(file(prices.map((x,i)=>['09'+String(i).padStart(2,'0')+'00',x,x,x,x,10]))).search;
+  const p={entryMode:'capitalLadder',fee:0,tax:0,slip:0};
+  const before=replay(make([...prefix,88]),p,1e7);
+  assert.equal(before.events.filter(e=>e.side==='sell').length,0);
+  assert.ok(before.unrealizedPnl<0);
+  const gains=replay(make([...prefix,99,101,103]),p,1e7);
+  assert.deepEqual(gains.events.filter(e=>e.side==='sell').map(e=>e.reason),['분할익절 1차','분할익절 2차','분할익절 3차']);
+  const gap=replay(make([...prefix,96,96,95,95,94,94,93,93,92,92,80]),p,1e7);
+  assert.deepEqual([gap.trades[0].buyStages,gap.events.at(-1).reason,gap.events.at(-1).price,gap.shares],[6,'6차 후 손절',80,0]);
+});
+
+test('walk-forward selection ignores test bars until evaluation and never reads holdout bars', () => {
+  const dates = ['2026-11-02', '2026-11-03', '2026-11-04', '2026-11-05', '2026-11-06'];
+  const source = {...file(), sessions: dates.map(date => [date, dayBars])};
+  const options = {trainSessions: 2, testSessions: 1, minimumTrades: 1};
+  const candidates = [policy, {...policy, id: 'cash', strategies: []}];
+  const first = walkForward(source, candidates, options);
+  assert.equal(first.folds.length, 2);
+  assert.equal(first.folds[0].selectedId, policy.id);
+  const changedHoldout = {...source, sessions: [...source.sessions.slice(0, -1), [dates.at(-1), null]]};
+  assert.deepEqual(walkForward(changedHoldout, candidates, options), first);
+  const changedTest = {...source, sessions: source.sessions.map(([date, bars], index) =>
+    [date, index === 2 ? bars.slice(0, 5) : bars])};
+  const changed = walkForward(changedTest, candidates, options);
+  assert.deepEqual(changed.folds[0].candidates, first.folds[0].candidates);
+  assert.notDeepEqual(changed.folds[0].validation, first.folds[0].validation);
+  assert.throws(() => walkForward({...source, validationStart: dates[3]}, candidates,
+    {...options, holdoutStart: dates[4]}), /cannot be moved later/);
+});
+
+test('recorded entry veto is deterministic and rejects future and duplicate decisions', () => {
+  const {search} = prepareReplay(file());
+  const baseline = replay(search, policy, 1_000_000);
+  assert.deepEqual(replay(search, policy, 1_000_000, recordedEntryDecisionProvider([])), baseline);
+  const decision = {date: '2026-11-05', time: '091400', availableAt: '2026-11-05T091400',
+    lane: 'standard', decision: 'VETO'};
+  const run = () => replay(search, policy, 1_000_000, recordedEntryDecisionProvider([decision]));
+  assert.deepEqual(run(), run());
+  assert.equal(run().events.some(event => event.side === 'buy' && event.time === '091500'), false);
+  assert.throws(() => recordedEntryDecisionProvider([decision, decision]), /duplicate/);
+  assert.throws(() => recordedEntryDecisionProvider([{...decision, availableAt: '2026-11-05T091500'}]), /future/);
+});
+
+test('slippage stress retains the same input and charges configured execution costs', () => {
+  const {search} = prepareReplay(file());
+  const zeroCosts = {...policy};
+  const stresses = slippageStress(search, zeroCosts, 1_000_000);
+  assert.deepEqual(stresses.map(({slip}) => slip), [10, 20, 30, 50]);
+  assert.ok(stresses.every(({metrics}, index) =>
+    !index || metrics.netLiquidationValue < stresses[index - 1].metrics.netLiquidationValue));
+  assert.equal(zeroCosts.slip, 0);
+});
+
+test('additional execution delay waits through a missing minute and leaves mandatory stops immediate', () => {
   const delayedBars = dayBars.filter(([time]) => time !== '091600');
   const {search} = prepareReplay(file(delayedBars));
   const options = {executionDelayMinutes: 1};
