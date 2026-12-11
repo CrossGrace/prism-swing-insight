@@ -33,7 +33,7 @@ console.log(JSON.stringify(createRun(data, input, undefined, [], plans)));
 
 
 def verify(browser, url, width):
-    page = browser.new_page(viewport={"width": width, "height": 844})
+    page = browser.new_page(viewport={"width": width, "height": 844}, service_workers="block")
     page.clock.set_fixed_time("2026-12-09T11:00:00Z")
     errors, calls, a1, plans, runs = [], [], {}, set(), {}
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -93,7 +93,10 @@ def verify(browser, url, width):
         else:
             route.fulfill(json={"items": [], "next": None} if name == "simulation-runs" else [])
 
-    page.route("**/.netlify/functions/**", api)
+    # Fail closed for any unexpected external browser request; only synthetic API routes below.
+    page.route("**/*", lambda route: route.continue_()
+               if route.request.url.startswith(url + "/") else route.abort())
+    page.route(url + "/.netlify/functions/**", api)
     page.goto(url + "/#agentic-decision")
     expect(page.locator("#a1-coverage")).to_contain_text("시황 원장 2거래일")
     expect(page.locator("#aw-journal-rows tr")).to_have_count(4)
