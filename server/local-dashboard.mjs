@@ -2,6 +2,7 @@ import {createServer} from 'node:http';
 import {readFile, stat} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {isAllowedRequestOrigin} from './local-origin.mjs';
 import {closePrismLocalStores} from '../tools/prism_local_store.mjs';
 import agentDecisions from './handlers/agent-decisions.mjs';
 import agentMarketJournal from './handlers/agent-market-journal.mjs';
@@ -69,7 +70,7 @@ export function createLocalDashboardServer() {
     const url = new URL(incoming.url ?? '/', 'http://' + host);
     if (url.pathname.startsWith('/api/')) {
       if (['POST', 'PATCH', 'DELETE'].includes(incoming.method ?? '')
-          && (!incoming.headers.origin || incoming.headers.origin !== url.origin)) {
+          && !isAllowedRequestOrigin(incoming.headers.origin, url.origin, process.env.PRISM_LOCAL_PUBLIC_ORIGIN)) {
         return json(outgoing, 403, {message: '요청 출처를 확인해 주세요.'});
       }
       const endpoint = url.pathname.slice('/api/'.length).replace(/\.json$/, '');
@@ -104,7 +105,21 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   }
   const server = createLocalDashboardServer();
   server.listen(port, host, () => console.log('PRISM local dashboard: http://' + host + ':' + port));
-  const close = () => server.close(() => { closePrismLocalStores(); process.exit(0); });
+  let closing = false;
+  const close = () => {
+    if (closing) return;
+    closing = true;
+    server.close(() => { closePrismLocalStores(); process.exit(0); });
+  };
   process.on('SIGINT', close);
   process.on('SIGTERM', close);
+  if (process.env.PRISM_LOCAL_CONTROL === 'stdio') {
+    let pending = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', chunk => {
+      const lines = (pending + chunk).split(/\r?\n/);
+      pending = lines.pop() ?? '';
+      if (lines.includes('shutdown')) close();
+    });
+  }
 }

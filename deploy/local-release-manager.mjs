@@ -1,0 +1,472 @@
+import {spawn, spawnSync} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import {createServer} from 'node:net';
+import {get as httpGet} from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+export const RELEASE_REF = 'refs/heads/release';
+export const REPOSITORY_URL = 'https://github.com/CrossGrace/prism-swing-insight.git';
+export const DEFAULT_POLL_MS = 15 * 60 * 1000;
+const SHA_RE = /^[a-f0-9]{40}$/i;
+const MODULE_FILE = fileURLToPath(import.meta.url);
+const REPOSITORY_ROOT = path.resolve(path.dirname(MODULE_FILE), '..');
+
+function gitEnv() {
+  const env = {};
+  for (const key of ['PATH', 'SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'HOME', 'USERPROFILE']) {
+    if (process.env[key]) env[key] = process.env[key];
+  }
+  env.GIT_TERMINAL_PROMPT = '0';
+  env.GIT_CONFIG_NOSYSTEM = '1';
+  env.GIT_CONFIG_GLOBAL = process.platform === 'win32' ? 'nul' : os.devNull;
+  return env;
+}
+
+function git(args, options = {}) {
+  const result = spawnSync('git', ['-c', 'credential.helper=', ...args], {
+    cwd: options.cwd, env: gitEnv(), encoding: 'utf8',
+    timeout: options.timeout ?? 120000, windowsHide: true,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  if (result.error || result.status !== 0) throw new Error('git_command_failed');
+  return (result.stdout ?? '').trim();
+}
+
+export function readReleaseHead(remoteUrl = REPOSITORY_URL, ref = RELEASE_REF) {
+  if (ref !== RELEASE_REF) throw new Error('unsupported_release_ref');
+  const result = git(['ls-remote', '--exit-code', '--refs', remoteUrl, RELEASE_REF], {timeout: 30000});
+  const entries = result.split(/\r?\n/).filter(Boolean);
+  const match = entries.length === 1 && entries[0].match(/^([a-f0-9]{40})\s+refs\/heads\/release$/i);
+  if (!match) throw new Error('release_sha_invalid');
+  return match[1].toLowerCase();
+}
+
+function inside(parent, target) {
+  const relative = path.relative(path.resolve(parent), path.resolve(target));
+  return relative !== '' && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+}
+
+function requireOutside(parent, target, label) {
+  if (inside(parent, target)) throw new Error(label + '_must_be_separate');
+}
+
+function requireInside(parent, target, label) {
+  if (!inside(parent, target)) throw new Error(label + '_outside_expected_root');
+}
+
+export function readActiveSha(root) {
+  const file = path.join(root, 'active-sha');
+  if (!existsSync(file)) return null;
+  const value = readFileSync(file, 'utf8').trim();
+  if (!SHA_RE.test(value)) throw new Error('active_sha_invalid');
+  return value.toLowerCase();
+}
+
+export function writeActiveSha(root, sha) {
+  if (sha !== null && !SHA_RE.test(sha)) throw new Error('active_sha_invalid');
+  mkdirSync(root, {recursive: true});
+  const file = path.join(root, 'active-sha');
+  if (sha === null) {
+    if (existsSync(file)) rmSync(file);
+    return;
+  }
+  const temporary = file + '.' + process.pid + '.' + randomUUID() + '.tmp';
+  writeFileSync(temporary, sha.toLowerCase() + '\n', {encoding: 'utf8', flag: 'wx'});
+  renameSync(temporary, file);
+}
+
+function processAlive(pid) {
+  if (!Number.isInteger(pid) || pid < 1) return false;
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return error?.code === 'EPERM'; }
+}
+
+export function acquireManagerLock(root) {
+  mkdirSync(root, {recursive: true});
+  const file = path.join(root, 'manager.lock');
+  const token = randomUUID();
+  const payload = JSON.stringify({pid: process.pid, token});
+  try {
+    writeFileSync(file, payload, {encoding: 'utf8', flag: 'wx'});
+  } catch (error) {
+    if (error?.code !== 'EEXIST') throw new Error('manager_lock_failed');
+    let record = null;
+    try { record = JSON.parse(readFileSync(file, 'utf8')); } catch {}
+    if (processAlive(Number(record?.pid))) return null;
+    try { rmSync(file); } catch { return null; }
+    try { writeFileSync(file, payload, {encoding: 'utf8', flag: 'wx'}); } catch { return null; }
+  }
+  let released = false;
+  return {
+    release() {
+      if (released) return;
+      released = true;
+      try {
+        const record = JSON.parse(readFileSync(file, 'utf8'));
+        if (record?.token === token) rmSync(file);
+      } catch {}
+    },
+  };
+}
+
+function initializeCache(root, remoteUrl) {
+  const cache = path.join(root, 'source-cache.git');
+  mkdirSync(root, {recursive: true});
+  if (!existsSync(cache)) {
+    git(['init', '--bare', cache]);
+    git(['--git-dir', cache, 'remote', 'add', 'origin', remoteUrl]);
+  }
+  if (git(['--git-dir', cache, 'remote', 'get-url', 'origin']) !== remoteUrl) {
+    throw new Error('source_cache_remote_mismatch');
+  }
+  return cache;
+}
+
+function isAncestor(cache, olderSha, newerSha) {
+  const result = spawnSync('git', ['-c', 'credential.helper=', '--git-dir', cache,
+    'merge-base', '--is-ancestor', olderSha, newerSha], {
+    env: gitEnv(), timeout: 30000, windowsHide: true,
+    stdio: ['ignore', 'ignore', 'ignore'],
+  });
+  if (result.error || (result.status !== 0 && result.status !== 1)) throw new Error('ancestry_check_failed');
+  return result.status === 0;
+}
+
+export function verifyReleaseWorktree(candidate, sha) {
+  if (!SHA_RE.test(sha ?? '')) throw new Error('release_sha_invalid');
+  const actual = git(['-C', candidate, 'rev-parse', 'HEAD']).toLowerCase();
+  if (actual !== sha.toLowerCase()) throw new Error('candidate_sha_mismatch');
+  const dirty = git(['-C', candidate, 'status', '--porcelain', '--untracked-files=all', '--ignored=matching']);
+  if (dirty) throw new Error('candidate_worktree_dirty');
+  return true;
+}
+
+export function prepareReleaseCandidate({root, remoteUrl = REPOSITORY_URL, ref = RELEASE_REF, sha, activeSha = null}) {
+  if (ref !== RELEASE_REF) throw new Error('unsupported_release_ref');
+  if (!SHA_RE.test(sha ?? '')) throw new Error('release_sha_invalid');
+  const cache = initializeCache(root, remoteUrl);
+  const fetchRef = '+' + RELEASE_REF + ':refs/remotes/origin/release';
+  git(['--git-dir', cache, 'fetch', '--no-tags', 'origin', fetchRef]);
+  const fetchedSha = git(['--git-dir', cache, 'rev-parse', 'refs/remotes/origin/release']).toLowerCase();
+  if (fetchedSha !== sha.toLowerCase()) throw new Error('release_ref_moved');
+  if (activeSha && !isAncestor(cache, activeSha, sha)) throw new Error('release_not_fast_forward');
+
+  const candidate = path.join(root, 'versions', sha.toLowerCase());
+  mkdirSync(path.dirname(candidate), {recursive: true});
+  if (!existsSync(candidate)) {
+    git(['--git-dir', cache, 'worktree', 'add', '--detach', candidate, sha.toLowerCase()]);
+  }
+  verifyReleaseWorktree(candidate, sha);
+  return candidate;
+}
+function safeEnvironment() {
+  const env = {};
+  for (const key of ['PATH', 'PATHEXT', 'SystemRoot', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP',
+    'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA']) {
+    if (process.env[key]) env[key] = process.env[key];
+  }
+  return env;
+}
+
+function runSilent(executable, args, cwd, env = safeEnvironment(), timeout = 120000) {
+  const result = spawnSync(executable, args, {
+    cwd, env, timeout, windowsHide: true, stdio: 'ignore',
+  });
+  if (result.error || result.status !== 0) throw new Error('candidate_check_failed');
+}
+
+function buildStaticSwing(candidate, root) {
+  const source = path.join(candidate, 'dashboard', 'swing');
+  const parent = path.join(root, 'build-checks');
+  mkdirSync(parent, {recursive: true});
+  const scratch = mkdtempSync(path.join(parent, 'swing-'));
+  const output = path.join(scratch, 'swing-dashboard');
+  try {
+    cpSync(source, output, {recursive: true, errorOnExist: true});
+    for (const relative of ['index.html', 'policy-lab/lab.mjs']) {
+      const file = path.join(output, relative);
+      if (!existsSync(file) || !statSync(file).isFile() || statSync(file).size === 0) {
+        throw new Error('static_build_incomplete');
+      }
+    }
+  } finally {
+    requireInside(parent, scratch, 'build_output');
+    rmSync(scratch, {recursive: true, force: true});
+  }
+}
+
+export function buildAndTestCandidate(candidate, root) {
+  runSilent(process.execPath, ['--check', 'server/local-dashboard.mjs'], candidate);
+  runSilent(process.execPath, ['--check', 'deploy/local-release-manager.mjs'], candidate);
+  buildStaticSwing(candidate, root);
+  runSilent(process.execPath, ['--test', 'tests/local-release-manager.test.mjs'], candidate, safeEnvironment(), 120000);
+}
+
+function freeLoopbackPort() {
+  return new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once('error', () => reject(new Error('health_port_unavailable')));
+    probe.listen(0, '127.0.0.1', () => {
+      const port = probe.address().port;
+      probe.close(error => error ? reject(new Error('health_port_unavailable')) : resolve(port));
+    });
+  });
+}
+
+function healthEnvironment(port, storageRoot) {
+  const env = safeEnvironment();
+  env.PRISM_LOCAL_HOST = '127.0.0.1';
+  env.PRISM_LOCAL_PORT = String(port);
+  env.PRISM_STORAGE_ROOT = storageRoot;
+  env.PRISM_LOCAL_CONTROL = 'stdio';
+  if (process.env.PRISM_LOCAL_PUBLIC_ORIGIN) env.PRISM_LOCAL_PUBLIC_ORIGIN = process.env.PRISM_LOCAL_PUBLIC_ORIGIN;
+  return env;
+}
+
+function waitForHealth(child, port, timeoutMs = 10000) {
+  return new Promise(resolve => {
+    let settled = false;
+    let ready = false;
+    let startupOutput = '';
+    let request = null;
+    const readyLine = 'PRISM local dashboard: http://127.0.0.1:' + port;
+    const finish = result => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child?.removeListener('exit', onExit);
+      if (!result) {
+        child?.stdout?.removeListener('data', onStdout);
+        request?.destroy();
+      }
+      resolve(result);
+    };
+    const onExit = () => finish(false);
+    const probe = () => {
+      if (settled) return;
+      if (!child || child.exitCode !== null) return finish(false);
+      request = httpGet({host: '127.0.0.1', port, path: '/', method: 'GET', timeout: 1000}, response => {
+        const ok = response.statusCode === 200;
+        response.resume();
+        if (ok && child.exitCode === null) return finish(true);
+        setTimeout(probe, 200);
+      });
+      request.on('error', () => setTimeout(probe, 200));
+      request.on('timeout', () => request.destroy());
+    };
+    const onStdout = chunk => {
+      if (ready) return;
+      startupOutput += chunk.toString('utf8');
+      if (startupOutput.includes(readyLine)) {
+        ready = true;
+        startupOutput = '';
+        probe();
+      }
+    };
+    child?.once('exit', onExit);
+    child?.stdout?.on('data', onStdout);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+  });
+}
+function startDashboard(candidate, port, storageRoot) {
+  const env = healthEnvironment(port, storageRoot);
+  return spawn(process.execPath, ['server/local-dashboard.mjs'], {
+    cwd: candidate, env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
+  });
+}
+
+async function stopDashboard(child, timeoutMs = 7000) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return true;
+  try { child.stdin?.write('shutdown\n'); } catch {}
+  const exited = await new Promise(resolve => {
+    let done = false;
+    const finish = value => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      child.removeListener('exit', onExit);
+      resolve(value);
+    };
+    const onExit = () => finish(true);
+    child.once('exit', onExit);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+  });
+  if (exited) return true;
+  try { child.kill(); } catch {}
+  return false;
+}
+
+export async function preflightCandidate(candidate, root) {
+  const parent = path.join(root, 'preflight');
+  mkdirSync(parent, {recursive: true});
+  const scratch = mkdtempSync(path.join(parent, 'candidate-'));
+  let child = null;
+  try {
+    const port = await freeLoopbackPort();
+    child = startDashboard(candidate, port, path.join(scratch, 'storage'));
+    return await waitForHealth(child, port);
+  } finally {
+    await stopDashboard(child);
+    requireInside(parent, scratch, 'preflight_data');
+    rmSync(scratch, {recursive: true, force: true});
+  }
+}
+export async function runReleaseUpdate({
+  root, remoteUrl = REPOSITORY_URL, ref = RELEASE_REF, lockHeld = false, adapters = {},
+} = {}) {
+  if (ref !== RELEASE_REF) return {status: 'blocked', reason: 'unsupported_release_ref'};
+  if (!root) throw new Error('release_home_required');
+  const absoluteRoot = path.resolve(root);
+  requireOutside(REPOSITORY_ROOT, absoluteRoot, 'release_home');
+  mkdirSync(absoluteRoot, {recursive: true});
+  const lock = lockHeld ? null : acquireManagerLock(absoluteRoot);
+  if (!lockHeld && !lock) return {status: 'busy'};
+  try {
+    const sha = await (adapters.readReleaseHead ?? readReleaseHead)(remoteUrl, ref);
+    const activeSha = readActiveSha(absoluteRoot);
+    if (activeSha === sha) return {status: 'unchanged', sha};
+
+    const candidate = await (adapters.prepareCandidate ?? prepareReleaseCandidate)({
+      root: absoluteRoot, remoteUrl, ref, sha, activeSha,
+    });
+    await (adapters.buildAndTest ?? buildAndTestCandidate)(candidate, absoluteRoot);
+    verifyReleaseWorktree(candidate, sha);
+    const healthy = await (adapters.preflight ?? preflightCandidate)(candidate, absoluteRoot);
+    if (!healthy) return {status: 'rejected', reason: 'preflight_failed', activeSha};
+    verifyReleaseWorktree(candidate, sha);
+
+    const rollback = await (adapters.activate ?? (async () => async () => {}))({
+      candidate, sha, activeSha, root: absoluteRoot,
+    });
+    if (rollback === false) return {status: 'rejected', reason: 'activation_failed', activeSha};
+    try {
+      writeActiveSha(absoluteRoot, sha);
+    } catch {
+      if (typeof rollback === 'function') await rollback();
+      return {status: 'rejected', reason: 'state_write_failed', activeSha};
+    }
+    return {status: 'promoted', sha};
+  } catch {
+    let activeSha = null;
+    try { activeSha = readActiveSha(absoluteRoot); } catch {}
+    return {status: 'rejected', reason: 'candidate_failed', activeSha};
+  } finally {
+    lock?.release();
+  }
+}
+
+class LocalReleaseManager {
+  constructor({root, storageRoot, port}) {
+    this.root = root;
+    this.storageRoot = storageRoot;
+    this.port = port;
+    this.child = null;
+  }
+
+  async startVersion(sha) {
+    if (!SHA_RE.test(sha ?? '')) return null;
+    const directory = path.join(this.root, 'versions', sha);
+    if (!existsSync(directory)) return null;
+    try { verifyReleaseWorktree(directory, sha); } catch { return null; }
+    const child = startDashboard(directory, this.port, this.storageRoot);
+    return await waitForHealth(child, this.port) ? child : (await stopDashboard(child), null);
+  }
+
+  async activate({candidate, activeSha}) {
+    const previous = this.child;
+    if (previous && !await stopDashboard(previous)) {
+      this.child = activeSha ? await this.startVersion(activeSha) : null;
+      return false;
+    }
+    this.child = null;
+
+    const next = await this.startVersion(path.basename(candidate));
+    if (next) {
+      this.child = next;
+      return async () => {
+        await stopDashboard(next);
+        this.child = activeSha ? await this.startVersion(activeSha) : null;
+      };
+    }
+    if (activeSha) this.child = await this.startVersion(activeSha);
+    return false;
+  }
+
+  async stop() {
+    if (this.child) await stopDashboard(this.child);
+    this.child = null;
+  }
+}
+
+function defaultPaths() {
+  const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+  const prismHome = path.join(localAppData, 'PRISM');
+  const root = path.resolve(process.env.PRISM_LOCAL_RELEASE_HOME || path.join(prismHome, 'release-deploy'));
+  const storageRoot = path.resolve(process.env.PRISM_STORAGE_ROOT || path.join(prismHome, 'data'));
+  requireOutside(REPOSITORY_ROOT, root, 'release_home');
+  requireOutside(REPOSITORY_ROOT, storageRoot, 'sqlite_root');
+  requireOutside(root, storageRoot, 'sqlite_root');
+  return {root, storageRoot};
+}
+
+function logResult(result) {
+  const record = {event: 'release_poll_complete', status: result.status};
+  if (result.sha && SHA_RE.test(result.sha)) record.sha = result.sha;
+  if (result.reason) record.reason = result.reason;
+  process.stdout.write(JSON.stringify(record) + '\n');
+}
+
+function delay(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function main() {
+  const {root, storageRoot} = defaultPaths();
+  mkdirSync(root, {recursive: true});
+  const lock = acquireManagerLock(root);
+  if (!lock) {
+    process.stdout.write('{"event":"manager_already_running"}\n');
+    return;
+  }
+  const port = Number.parseInt(process.env.PRISM_LOCAL_PORT || '8283', 10);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+    lock.release();
+    process.stdout.write('{"event":"manager_stopped","reason":"port_invalid"}\n');
+    process.exitCode = 2;
+    return;
+  }
+  const manager = new LocalReleaseManager({root, storageRoot, port});
+  let stopping = false;
+  const requestStop = () => { stopping = true; };
+  process.on('SIGINT', requestStop);
+  process.on('SIGTERM', requestStop);
+  try {
+    const activeSha = readActiveSha(root);
+    if (activeSha) manager.child = await manager.startVersion(activeSha);
+    while (!stopping) {
+      const result = await runReleaseUpdate({
+        root, remoteUrl: REPOSITORY_URL, ref: RELEASE_REF, lockHeld: true,
+        adapters: {activate: args => manager.activate(args)},
+      });
+      logResult(result);
+      if (!manager.child) {
+        const current = readActiveSha(root);
+        if (current) manager.child = await manager.startVersion(current);
+      }
+      if (!stopping) await delay(DEFAULT_POLL_MS);
+    }
+  } finally {
+    await manager.stop();
+    lock.release();
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === MODULE_FILE) {
+  main().catch(() => {
+    process.stdout.write('{"event":"manager_stopped","reason":"unexpected_error"}\n');
+    process.exitCode = 1;
+  });
+}
