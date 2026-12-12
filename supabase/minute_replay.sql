@@ -13,4 +13,4 @@ create index prism_minute_datasets_latest_idx
 
 alter table public.prism_minute_datasets enable row level security;
 revoke all on public.prism_minute_datasets from public, anon, authenticated, service_role;
-grant select, insert on public.prism_minute_datasets to service_role;
+grant select, insert, update on public.prism_minute_datasets to service_role;
