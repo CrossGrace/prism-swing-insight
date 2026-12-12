@@ -3,7 +3,8 @@ import {test} from 'node:test';
 import {POINT_A} from '../dashboard/swing/policy-lab/runtime/point-a.mjs';
 import {AGENT_VERSION} from '../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
 import {generateOrderPlan, orderPlanVersion} from '../tools/agent_order_plans.mjs';
-import {createRun} from '../netlify/functions/simulation-runs.mjs';
+import simulationRuns, {createRun} from '../netlify/functions/simulation-runs.mjs';
+import {callMockTradingApi} from '../dashboard/swing/policy-lab/runtime/mock-trading-api.mjs';
 
 const ticker = '010060';
 const warmup = '2026-11-25';
@@ -149,6 +150,7 @@ test('L4 keeps the PointA limit ladder active when A1-v2 says WAIT', () => {
   assert.deepEqual(result.orderPlanComparison.blockedDays, []);
 });
 
+
 test('strict workbench replay blocks partial coverage while legacy research remains reproducible', () => {
   const row = {...a1, version: orderPlanVersion(policy), opinion};
   assert.throws(() => createRun(data, {...input, strictOrderPlans: true}, undefined, [], [row]), /엄격 재생 불가/);
@@ -159,4 +161,73 @@ test('strict workbench replay blocks partial coverage while legacy research rema
   assert.equal(result.orderPlanComparison.equity.agentic.length, 2);
   assert.ok(Number.isFinite(result.orderPlanComparison.pure.net));
   assert.ok(Number.isFinite(result.orderPlanComparison.a1.net));
+});
+
+test('mixed replay uses retrospective plans for history and observed plans for today', () => {
+  const historical = {...a1, version: orderPlanVersion(policy), opinion};
+  const observed = {...historical, target_date: later, mode: 'observed',
+    as_of: later + 'T08:59:00+09:00', completed_at: later + 'T08:59:30+09:00',
+    evidence: [{...evidence[0], availableAt: later + 'T08:40:00+09:00'}]};
+  const mixedInput = {...input, strictOrderPlans: true, orderPlanModesByDate: {
+    [day]: 'retrospective', [later]: 'observed',
+  }};
+  const result = createRun(data, mixedInput, undefined, [], [historical, observed]).result;
+  assert.equal(result.orderPlanComparison.mode, 'mixed');
+  assert.equal(result.orderPlanComparison.covered, 2);
+  assert.equal(result.orderPlanComparison.expected, 2);
+  assert.deepEqual(result.orderPlanComparison.missing, []);
+});
+
+test('mock simulation calls buy and sell functions, stays offline, and keeps stable intent keys', async t => {
+  const fillEvents = [
+    {id: '1', campaignId: '1', date: day, time: '090100', side: 'buy', reason: '분할매수 1차', price: 95000, shares: 14},
+    {id: '2', campaignId: '1', date: day, time: '090200', side: 'sell', reason: '분할익절 1차', price: 97850, shares: 5},
+  ];
+  const invokes = [];
+  const api = {
+    buy: order => { invokes.push(['buy', order]); return {functionName: 'buy', status: 'accepted', mode: 'mock', idempotencyKey: order.idempotencyKey}; },
+    sell: order => { invokes.push(['sell', order]); return {functionName: 'sell', status: 'accepted', mode: 'mock', idempotencyKey: order.idempotencyKey}; },
+  };
+  const first = callMockTradingApi(fillEvents, 'run-a', ticker, api);
+  const second = callMockTradingApi(fillEvents, 'run-b', ticker, api);
+  assert.deepEqual(invokes.map(([side]) => side), ['buy', 'sell', 'buy', 'sell']);
+  assert.deepEqual(first.map(item => item.status), ['accepted', 'accepted']);
+  assert.equal(first[0].idempotencyKey, second[0].idempotencyKey);
+  assert.notEqual(invokes[0][1].requestId, invokes[2][1].requestId);
+  assert.equal(first[0].mode, 'mock');
+});
+
+test('simulation-runs POST invokes only mock buy/sell functions for fills', async t => {
+  const id = 'f684230d-5662-4743-bb77-204b8e6e4002';
+  const datasetId = 'c'.repeat(64);
+  const planRow = {...a1, version: orderPlanVersion(policy), opinion};
+  globalThis.Netlify = {env: new Map([['SUPABASE_URL', 'https://example.supabase.co'],
+    ['SUPABASE_SECRET_KEY', 'sb_secret_fixture']])};
+  t.after(() => Reflect.deleteProperty(globalThis, 'Netlify'));
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.pathname.endsWith('/prism_minute_datasets')) {
+      assert.equal(url.searchParams.get('id'), 'eq.' + datasetId);
+      return Response.json([{dataset: data, created_at: '2026-11-27T00:00:00.000Z'}]);
+    }
+    assert.ok(url.pathname.endsWith('/prism_agent_daily_decisions'));
+    assert.equal(url.searchParams.get('version'), 'eq.' + orderPlanVersion(policy));
+    return Response.json([planRow]);
+  });
+  const payload = {id, ticker, datasetId, datasetUpdatedAt: '2026-11-27T00:00:00.000Z',
+    policy, scope: 'all', start: day, end: day, initialCapital: 10_000_000,
+    orderPlanMode: 'retrospective', strictOrderPlans: true, executionMode: 'mock', persistResult: false};
+  const response = await simulationRuns(new Request('https://dashboard.test/.netlify/functions/simulation-runs', {
+    method: 'POST', body: JSON.stringify(payload),
+  }), {user: {id: 'fixture-user'}});
+  assert.equal(response.status, 200);
+  const run = await response.json();
+  assert.equal(run.result.execution.mode, 'mock');
+  assert.equal(run.result.execution.brokerOrdersSent, 0);
+  assert.equal(run.result.execution.persisted, false);
+  assert.ok(run.result.events.some(event => event.side === 'buy'));
+  assert.ok(run.result.events.some(event => event.side === 'sell'));
+  assert.deepEqual(run.result.execution.apiCalls.map(call => call.functionName),
+    run.result.events.map(event => event.side));
+  assert.ok(run.result.execution.apiCalls.every(call => call.status === 'accepted' && call.mode === 'mock'));
+  assert.equal(fetch.mock.callCount(), 2);
 });

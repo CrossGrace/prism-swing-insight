@@ -96,7 +96,7 @@ def verify(browser, url, width):
     # Fail closed for any unexpected external browser request; only synthetic API routes below.
     page.route("**/*", lambda route: route.continue_()
                if route.request.url.startswith(url + "/") else route.abort())
-    page.route(url + "/.netlify/functions/**", api)
+    page.route(url + "/api/**", api)
     page.goto(url + "/#agentic-decision")
     expect(page.locator("#a1-coverage")).to_contain_text("시황 원장 2거래일")
     expect(page.locator("#aw-journal-rows tr")).to_have_count(4)

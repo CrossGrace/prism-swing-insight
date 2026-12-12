@@ -1,6 +1,6 @@
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
-import {storeHistoricalRows} from './swing-v3-market/history.mjs';
+import {marketIntelligenceStore} from './local_market_intelligence_store.mjs';
 
 const DAY = 86_400_000;
 const FRED = 'https://fred.stlouisfed.org/series/NASDAQCOM';
@@ -60,15 +60,18 @@ async function fetchCloses(series, since, fetcher = fetch) {
   return (series === 'NASDAQ' ? nasdaqCloses : solarCloses)(body);
 }
 
-async function collectCloses(env) {
-  const {SUPABASE_URL: url, SUPABASE_SECRET_KEY: key} = env;
-  if (!url || !key) throw new Error('Missing Supabase configuration.');
+async function collectCloses() {
+  const store = marketIntelligenceStore();
   const dayAgo = days => new Date(Date.now() - days * DAY).toISOString().slice(0, 10);
   const entries = await Promise.allSettled(Object.keys(feeds).map(async series => {
     const closes = await fetchCloses(series, dayAgo(14));
     const rows = closeObservations(series, closes, new Date().toISOString(), dayAgo(7));
     if (!rows.length) throw new Error('No recent completed sessions for ' + series);
-    await storeHistoricalRows(rows, {url, key});
+    const records = rows.map(row => ({id: row.id, ticker: row.ticker ?? null, series: row.series,
+      observed_at: row.observedAt, available_at: row.availableAt, source: row.source, payload: row}));
+    await store('prism_v3_market_history', {on_conflict: 'id'}, {
+      method: 'POST', body: JSON.stringify(records), prefer: 'resolution=ignore-duplicates',
+    });
     console.log(series + ': ' + rows.length + ' completed observations checked');
   }));
   const failed = Object.keys(feeds).flatMap((series, index) => {
@@ -92,7 +95,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       console.log(JSON.stringify(Object.keys(feeds).flatMap((series, index) =>
         closeObservations(series, closes[index], null, '2026-09-09').filter(row => row.marketDate <= '2026-12-04'))));
     } else {
-      await collectCloses(process.env);
+      await collectCloses();
     }
   } catch (error) {
     console.error(error.message);

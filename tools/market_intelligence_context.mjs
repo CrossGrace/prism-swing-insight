@@ -1,5 +1,5 @@
 import {kstDate, macroTimeline, monthStart} from '../dashboard/swing/policy-lab/runtime/macro-context.mjs';
-import {MACRO, REPORTS} from './market_intelligence_store.mjs';
+import {MACRO, REPORTS} from './market_intelligence_tables.mjs';
 
 export async function marketIntelligenceEvidence(store, {start, end, ticker, cutoff}) {
   const range = (first, last) => '(report_date.gte.' + first + ',report_date.lte.' + last + ')';

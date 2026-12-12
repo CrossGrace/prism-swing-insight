@@ -1,6 +1,6 @@
 import {pathToFileURL} from 'node:url';
 import {COMPANIES, SECTIONS} from '../dashboard/swing/policy-lab/market-intelligence-config.mjs';
-import {marketIntelligenceStore, REPORTS, WATCHLIST} from './market_intelligence_store.mjs';
+import {marketIntelligenceStore, REPORTS, WATCHLIST} from './local_market_intelligence_store.mjs';
 
 const dateTimeKst = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -125,7 +125,7 @@ export async function collectMarketIntelligence({store, key, allowLate = false, 
       log(ticker + ' ' + reportDate + (saved.length ? ' saved' : ' already saved'));
     } catch (error) {
       log(ticker + ' ' + reportDate + ' failed: ' + error.name +
-        (/^(?:Perplexity HTTP \d+|Supabase Data API returned HTTP \d+\.|Collection completed outside its window\.|No report sections with traceable sources\.)$/.test(error.message) ? ' · ' + error.message : ''));
+        (/^(?:Perplexity HTTP \d+|Collection completed outside its window\.|No report sections with traceable sources\.)$/.test(error.message) ? ' · ' + error.message : ''));
       failed.push(ticker);
     }
   }
@@ -135,12 +135,12 @@ export async function collectMarketIntelligence({store, key, allowLate = false, 
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const {PERPLEXITY_API_KEY, SUPABASE_URL, SUPABASE_SECRET_KEY} = process.env;
-    if (!PERPLEXITY_API_KEY?.trim() || !SUPABASE_URL || !SUPABASE_SECRET_KEY) {
-      throw new Error('Set PERPLEXITY_API_KEY, SUPABASE_URL and SUPABASE_SECRET_KEY.');
+    const {PERPLEXITY_API_KEY} = process.env;
+    if (!PERPLEXITY_API_KEY?.trim()) {
+      throw new Error('Set PERPLEXITY_API_KEY.');
     }
     await collectMarketIntelligence({key: PERPLEXITY_API_KEY.trim(),
-      store: marketIntelligenceStore(SUPABASE_URL, SUPABASE_SECRET_KEY), allowLate: process.argv.includes('--allow-late')});
+      store: marketIntelligenceStore(), allowLate: process.argv.includes('--allow-late')});
   } catch (error) {
     // Log only collector-authored status or a network error class.
     console.error(error.message.startsWith('Set ') || error.message.startsWith('Market Intelligence collection failed')

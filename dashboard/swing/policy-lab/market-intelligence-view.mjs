@@ -165,7 +165,7 @@ function renderRecords({report, archive, macro, macroAvailable} = {}) {
 async function request(ticker, date, options) {
   const query = new URLSearchParams({ticker});
   if (date) query.set('date', date);
-  const response = await fetch('/.netlify/functions/market-intelligence?' + query, options);
+  const response = await fetch('/api/market-intelligence?' + query, options);
   if (response.status === 401) throw new Error('대시보드에 다시 로그인해 주세요.');
   const body = await response.json();
   if (!response.ok) throw new Error(body.message || '시황을 불러오지 못했습니다.');
@@ -234,7 +234,7 @@ export function mountMarketIntelligence() {
     try {
       await request(ticker, '', {method: 'PATCH', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({enabled})});
-      if (currentLoad === activeLoad) status.textContent = enabled ? '매일 오전 7시 35분 수집에 추가했습니다.' : '정기 수집에서 제외했습니다.';
+      if (currentLoad === activeLoad) status.textContent = enabled ? '로컬 수집 대상에 추가했습니다.' : '로컬 수집 대상에서 제외했습니다.';
       else if (company.value === ticker) void load();
     } catch (error) {
       if (currentLoad === activeLoad) {

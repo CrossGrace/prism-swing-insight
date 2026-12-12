@@ -276,7 +276,7 @@ element('form').addEventListener('submit', async event => {
     const runs = providerRuns(report.ticker, report.windows.validation.period, report.providers.rows);
     if (policyId) runs.reverse();
     const content = JSON.stringify({schema: 'prism-provider-runs-v1', runs});
-    const response = await fetch('/.netlify/functions/simulation-runs?import=1', {
+    const response = await fetch('/api/simulation-runs?import=1', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({file: 'PRISM-V3.json', content}),
       signal: AbortSignal.timeout(20000),
