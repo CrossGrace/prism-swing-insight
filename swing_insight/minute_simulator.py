@@ -42,7 +42,7 @@ def _number(value: Any, *, field: str, allow_zero: bool = False) -> float:
 
 def normalize_minute_session(rows: Sequence[Mapping[str, Any]], expected_date: str,
                              *, opening: str = "090000", closing: str = "153000",
-                             strict_coverage: bool = False) -> list[MinuteBar]:
+                             strict_coverage: bool = False, allow_partial_session: bool = False) -> list[MinuteBar]:
     """Validate one KIS session and return de-duplicated bars in time order."""
     try:
         day = date.fromisoformat(expected_date).isoformat()
@@ -87,6 +87,10 @@ def normalize_minute_session(rows: Sequence[Mapping[str, Any]], expected_date: s
         if (_minute_number(result[0].time) - _minute_number(opening) > 1
                 or not any(bar.time == continuous_close for bar in result)):
             raise MinuteDataUnavailable("INCOMPLETE_CONTINUOUS_MINUTE_SESSION")
+    elif allow_partial_session:
+        if (_minute_number(result[0].time) - _minute_number(opening) > 1
+                or _minute_number(result[-1].time) >= _minute_number(closing)):
+            raise MinuteDataUnavailable("INVALID_PARTIAL_MINUTE_SESSION_BOUNDS")
     elif (_minute_number(result[0].time) - _minute_number(opening) > 10
           or _minute_number(closing) - _minute_number(result[-1].time) > 30):
         raise MinuteDataUnavailable("INCOMPLETE_MINUTE_SESSION")

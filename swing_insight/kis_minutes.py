@@ -167,7 +167,7 @@ class KISMinuteClient:
 
     def fetch_session_minute_bars(
         self, symbol: str, target_date: str, *, opening: str = "090000",
-        closing: str = "153000", strict_coverage: bool = False,
+        closing: str = "153000", strict_coverage: bool = False, allow_partial: bool = False,
     ) -> list[MinuteBar]:
         """Fetch and validate all available regular-session bars for one date."""
         if not re.fullmatch(r"\d{6}", symbol or ""):
@@ -232,5 +232,5 @@ class KISMinuteClient:
             })
         return normalize_minute_session(
             normalized_rows, session_date.isoformat(), opening=opening, closing=closing,
-            strict_coverage=strict_coverage,
+            strict_coverage=strict_coverage, allow_partial_session=allow_partial,
         )
