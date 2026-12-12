@@ -1,3 +1,4 @@
+import { isAgentDay } from '../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
 import { createHash } from 'node:crypto';
 import { generateAgentDecision, DECISIONS } from './agent_daily_decisions.mjs';
 import { generateOrderPlan } from './agent_order_plans.mjs';
@@ -23,12 +24,58 @@ const ticker = '010060';
 const requireThat = (ok, status) => {
   if (!ok) throw Error(status);
 };
-// Offline replay only. Replies are raw JSON text from independently timestamped records.
-async function decide(date, input) {
+// Explicit one-session capture. No broker, database, retry, or background job.
+const iso = (ms) => new Date(ms).toISOString();
+const sha = (body) => createHash('sha256').update(body).digest('hex');
+
+export async function capturePreopen(
+  { source, macro, company },
+  { clock = Date.now, transport = fetch, key } = {},
+) {
+  const start = clock();
+  const date = new Date(start + 9 * 3600000).toISOString().slice(0, 10);
+  if (source !== 'observed' || !macro || !company) return { date, status: 'UNVERIFIED' };
+  if (!key?.trim()) return { date, status: 'MISSING_KEY' };
+  // Postgres exports use a space and +00. Only normalize explicit UTC offsets.
+  const stamp = (value) =>
+    typeof value === 'string'
+      ? value.replace(/^(\d{4}-\d\d-\d\d) /, '$1T').replace(/([+-]\d\d)$/, '$1:00')
+      : value;
+  const packet = {
+    source: 'observed',
+    format: 'point-b-capture-v1',
+    asOf: iso(start),
+    macro: {
+      report_date: macro.report_date,
+      phase: macro.phase,
+      reconstructed: macro.reconstructed,
+      captured_at: stamp(macro.captured_at),
+      available_at: stamp(macro.available_at),
+      indicators: Array.isArray(macro.indicators)
+        ? macro.indicators.filter((i) => i?.status === 'current')
+        : [],
+    },
+    company: {
+      ticker: company.ticker,
+      report_date: company.report_date,
+      phase: company.phase,
+      reconstructed: company.reconstructed,
+      collected_at: stamp(company.collected_at),
+      sections: company.sections,
+    },
+  };
+  const result = await decide(date, packet, { transport, clock, key });
+  if (!result.plan) return { date, status: result.status };
+  // Verify the persisted representation before accepting it.
+  const verified = await decide(date, JSON.parse(JSON.stringify(packet)));
+  return verified.plan ? { date, status: verified.status, packet } : { date, status: verified.status };
+}
+
+async function decide(date, input, capture) {
   let status = 'UNVERIFIED';
   try {
-    const { macro: m, company: c, asOf, a1, l4 } = input ?? {};
-    if (!m || !c) return { date, status };
+    const { macro: m, company: c, asOf } = input ?? {};
+    if (!isAgentDay(date) || !m || !c) return { date, status };
     const synthetic = input.source === 'synthetic';
     if (!synthetic && input.source !== 'observed') return { date, status };
     status = 'INVALID_TIME';
@@ -87,8 +134,53 @@ async function decide(date, input) {
     };
     let now = start,
       index = 0;
-    async function fetcher(_, opts) {
-      const packet = [a1, l4][index++];
+    async function fetcher(url, opts) {
+      const stage = ['a1', 'l4'][index++];
+      requireThat(stage && url === 'https://api.openai.com/v1/responses', 'INVALID_REQUEST');
+      if (input.format === 'point-b-capture-v1') {
+        const body = JSON.parse(opts.body);
+        // The upstream default interprets WAIT as permission to trade.
+        body.instructions = body.instructions
+          .split('. ')
+          .filter((sentence) => !sentence.includes('WAIT') && !sentence.includes('AVOID만'))
+          .join('. ')
+          .replaceAll('PointA', 'Point B');
+        body.instructions +=
+          ' Point B에서 ALLOW는 매수 허용, WAIT는 불확실하여 당일 신규 및 추가 매수 보류, AVOID는 중대한 하방 위험으로 매수 회피다.';
+        if (stage === 'l4')
+          body.instructions += ' 7차 비중은 반드시 0이다. A1의 WAIT 또는 AVOID를 해제하지 않는다.';
+        opts = { ...opts, body: JSON.stringify(body) };
+      }
+      if (capture) {
+        const sent = capture.clock();
+        status = 'TIMEOUT';
+        requireThat(sent >= now && sent < deadline, status);
+        const signal = AbortSignal.timeout(Math.min(45000, deadline - sent));
+        status = 'REQUEST_FAILED';
+        try {
+          const response = await capture.transport(url, { ...opts, signal, redirect: 'error' });
+          requireThat(response.ok, status);
+          status = 'INVALID_JSON';
+          const data = await response.json();
+          requireThat(data.status === 'completed', status);
+          const text = data.output
+            .flatMap((item) => item.content ?? [])
+            .filter((item) => item.type === 'output_text')
+            .map((item) => item.text)
+            .join('');
+          input[stage] = {
+            sent: iso(sent),
+            completed: iso(capture.clock()),
+            requestSha256: sha(opts.body),
+            responseSha256: sha(text),
+            text,
+          };
+        } catch (error) {
+          if (signal.aborted || error.name === 'TimeoutError') status = 'TIMEOUT';
+          throw error;
+        }
+      }
+      const packet = input[stage];
       status = 'MISSING_RESPONSE';
       requireThat(packet, status);
       const sent = timestamp(packet.sent),
@@ -101,7 +193,9 @@ async function decide(date, input) {
       status = 'INVALID_JSON';
       if (!synthetic) {
         status = 'UNVERIFIED';
-        requireThat(packet.requestSha256 === createHash('sha256').update(opts.body).digest('hex'), status);
+        requireThat(packet.requestSha256 === sha(opts.body), status);
+        if (input.format === 'point-b-capture-v1')
+          requireThat(typeof packet.text === 'string' && packet.responseSha256 === sha(packet.text), status);
       }
       status = 'INVALID_JSON';
       const obj = JSON.parse(packet.text);
@@ -121,7 +215,15 @@ async function decide(date, input) {
         output: [{ content: [{ type: 'output_text', text: packet.text }] }],
       });
     }
-    const args = { date, ticker, mode: 'observed', key: 'offline-fixture', store, clock: () => now, fetcher };
+    const args = {
+      date,
+      ticker,
+      mode: 'observed',
+      key: capture?.key ?? 'offline-fixture',
+      store,
+      clock: () => now,
+      fetcher,
+    };
     const a = await generateAgentDecision(args);
     const plan = await generateOrderPlan({ ...args, policy: p });
     const op = plan.opinion;
@@ -242,9 +344,19 @@ export async function compare(days, packets = {}, { stress = false } = {}) {
   const audit = await Promise.all(days.map(({ date }) => decide(date, packets[date])));
   const off = simulate(days, null, stress);
   const on = simulate(days, new Map(audit.map((row) => [row.date, row])), stress);
-  const complete = audit.every((row) => row.plan && !row.synthetic);
+  const observed = audit.filter((row) => row.plan && !row.synthetic).length;
+  const simulated = audit.filter((row) => row.plan && row.synthetic).length;
+  const complete = observed === days.length;
+  const coverage = {
+    expected: days.length,
+    observed,
+    simulated,
+    missing: days.length - observed - simulated,
+    status: complete ? 'ON' : observed ? 'PARTIAL' : simulated ? 'SYNTHETIC' : 'UNVERIFIED',
+  };
   return {
     audit,
+    coverage,
     off,
     on: { ...on, net: complete ? on.net : null },
     difference: complete ? on.net - off.net : null,
