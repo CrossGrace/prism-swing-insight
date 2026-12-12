@@ -70,6 +70,25 @@ def test_normalize_minute_session_rejects_conflicting_duplicate_or_partial_day()
         normalize_minute_session(partial, day)
 
 
+def test_partial_live_session_is_bounded_to_regular_minutes_and_needs_opening_data():
+    day = "2026-11-27"
+
+    def row(stamp):
+        return {"date": day, "time": stamp, "open": 100, "high": 101,
+                "low": 99, "close": 100, "volume": 1}
+
+    rows = [row("090000"), row("090100"), row("090200")]
+    assert [bar.time for bar in normalize_minute_session(rows, day, allow_partial_session=True)] == [
+        "090000", "090100", "090200",
+    ]
+    with pytest.raises(MinuteDataUnavailable, match="INCOMPLETE_CONTINUOUS_MINUTE_SESSION"):
+        normalize_minute_session(rows, day, strict_coverage=True)
+    with pytest.raises(MinuteDataUnavailable, match="INVALID_PARTIAL_MINUTE_SESSION_BOUNDS"):
+        normalize_minute_session([row("090200"), row("090300")], day, allow_partial_session=True)
+    with pytest.raises(MinuteDataUnavailable, match="INVALID_PARTIAL_MINUTE_SESSION_BOUNDS"):
+        normalize_minute_session([row("090000"), row("153000")], day, allow_partial_session=True)
+
+
 def test_minute_replay_uses_stop_first_inside_one_minute_and_same_daily_entry():
     day = "2026-11-27"
     bars = [
@@ -324,6 +343,20 @@ def test_same_day_export_uses_actual_calendar_close():
     assert not _same_day_closed(schedule, datetime(2027, 1, 4, 15, 29, 59, tzinfo=tz))
     assert _same_day_closed(schedule, datetime(2027, 1, 4, 15, 30, tzinfo=tz))
     assert not _same_day_closed(schedule, datetime(2027, 1, 6, 16, 30, tzinfo=tz))
+
+
+def test_latest_schedule_includes_current_session_only_when_live_partial_is_allowed(monkeypatch):
+    from datetime import date, datetime
+    from zoneinfo import ZoneInfo
+
+    from swing_insight import export_oci_minutes as exporter
+
+    start = date(2026, 12, 4)
+    schedule = [(start.isoformat(), '090000', '153000')]
+    monkeypatch.setattr(exporter, '_krx_minute_sessions', lambda *_: schedule)
+    now = datetime(2026, 12, 4, 9, 10, tzinfo=ZoneInfo('Asia/Seoul'))
+    assert exporter._latest_schedule(start, now) == []
+    assert exporter._latest_schedule(start, now, allow_partial_today=True) == schedule
 
 
 @pytest.mark.parametrize(("hour", "expected"), [(14, ["2026-12-02"]), (16, ["2026-12-02", "2026-12-04"])])

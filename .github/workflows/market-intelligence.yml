@@ -118,6 +118,15 @@ jobs:
         run: |
           set -o pipefail
           node tools/agent_daily_decisions.mjs "$RUNNER_TEMP/market-sessions.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Ensure PointA observed A1 and L4 before the open
+        if: ${{ !cancelled() && steps.calendar.outputs.mode == 'daily' && github.event_name == 'schedule' && github.event.schedule == '50 23 * * *' }}
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+        run: |
+          set -o pipefail
+          node tools/agent_pointa_observed.mjs "$RUNNER_TEMP/market-sessions.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Generate a retrospective OCI A1 decision
         if: ${{ steps.calendar.outputs.mode == 'agent-replay' }}
         env:

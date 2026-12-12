@@ -234,7 +234,7 @@ export function mountMarketIntelligence() {
     try {
       await request(ticker, '', {method: 'PATCH', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({enabled})});
-      if (currentLoad === activeLoad) status.textContent = enabled ? '매일 오전 7시 35분 수집에 추가했습니다.' : '정기 수집에서 제외했습니다.';
+      if (currentLoad === activeLoad) status.textContent = enabled ? '매일 오전 8시 50분 수집에 추가했습니다.' : '정기 수집에서 제외했습니다.';
       else if (company.value === ticker) void load();
     } catch (error) {
       if (currentLoad === activeLoad) {

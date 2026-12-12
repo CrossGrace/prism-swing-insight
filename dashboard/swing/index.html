@@ -48,17 +48,17 @@
   <section id="paper-trading" hidden>
     <header class="page-heading">
       <div><p class="aw-eyebrow">PRISM / FORWARD PAPER</p><h1>Point A · Agentic 모의투자</h1>
-        <p>Point A 기준 정책에 거래일별 A1 판단과 Agentic L4 주문 계획을 적용하고, 저장된 1분봉으로 가상 체결을 기록합니다.</p></div>
+        <p>선택한 시작일부터 최신 저장 분봉까지 Point A와 거래일별 Agentic 판단을 순서대로 재생합니다. 장중에는 새 분봉을 따라 모의 매수·매도 함수를 다시 실행합니다.</p></div>
       <span class="paper-mode" id="paper-execution-mode">모의 주문 함수 · 실주문 0건</span>
     </header>
     <section class="panel paper-setup" id="paper-setup">
-      <div class="section-heading"><div><h2>모의 계좌 시작</h2><p>초기자금은 기본 1,000만원입니다. 시작일 장전 판단부터 이 계좌의 기록으로 사용합니다.</p></div></div>
+      <div class="section-heading"><div><h2>모의 계좌 시작</h2><p>시작일은 2026년 9월 11일부터 선택할 수 있습니다. 초기자금은 1,000만원이며 최신 보관 데이터까지 자동 재생합니다.</p></div></div>
       <form id="paper-start-form" class="paper-controls">
         <label class="field">시작일 (한국시간)<input id="paper-start-date" type="date" required></label>
         <label class="field">초기자금 (원)<input id="paper-capital" type="number" value="10000000" readonly aria-readonly="true"></label>
-        <button class="primary" type="submit">모의투자 시작 · 오늘 판단 기록</button>
+        <button class="primary" type="submit">선택일부터 최신 데이터까지 실행</button>
       </form>
-      <p class="paper-note">모의 계좌는 1,000만원으로 시작합니다. 장전 계획이 없는 날짜를 사후 생성하지 않으며, 모의 주문 함수가 보관된 1분봉으로 가상 체결을 계산합니다. 증권사 주문 API는 호출하지 않습니다.</p>
+      <p class="paper-note">과거 날짜는 해당 거래일 자료로 재생하고, 오늘은 09:00 전에 기록된 장전 판단이 있을 때만 반영합니다. 거래일 장중 분봉은 GitHub Actions가 5분 간격으로 수집하며, 이 화면은 새 저장본을 1분 간격으로 확인합니다. 주문 함수는 mock이며 증권사 주문 API는 호출하지 않습니다.</p>
     </section>
     <section class="panel" aria-labelledby="paper-history-heading">
       <div class="section-heading"><div><h2 id="paper-history-heading">어제까지 저장된 판단 기록</h2>
@@ -71,7 +71,7 @@
     <section id="paper-workspace" hidden>
       <div class="panel paper-toolbar">
         <div><strong id="paper-account-title">OCI홀딩스 모의 계좌</strong><span id="paper-account-meta"></span></div>
-        <div class="paper-actions"><button id="paper-record-today" type="button">오늘 장전 판단 · 계획 저장</button><button id="paper-refresh-data" type="button" class="secondary">최신 1분봉 갱신</button><button id="paper-refresh-view" type="button" class="secondary">결과 다시 계산</button></div>
+        <div class="paper-actions"><button id="paper-record-today" type="button">오늘 장전 판단 · 계획 저장</button><button id="paper-refresh-data" type="button" class="secondary">분봉 수집 작업 시작</button><button id="paper-refresh-view" type="button" class="secondary">결과 다시 계산</button></div>
       </div>
       <p id="paper-status" class="paper-status" role="status" aria-live="polite"></p>
       <section class="panel paper-decision" aria-labelledby="paper-decision-heading">
@@ -135,7 +135,7 @@
       <h2 id="mi-company-title">종목별 시황</h2>
       <div class="panel">
         <div class="v3-controls"><label class="field">기업 <select id="mi-company"></select></label></div>
-        <p><label><input id="mi-enabled" type="checkbox" disabled> 이 기업의 브리핑을 거래일 오전 7시 35분에 수집</label></p>
+        <p><label><input id="mi-enabled" type="checkbox" disabled> 이 기업의 브리핑을 거래일 오전 8시 50분에 수집</label></p>
       </div>
       <div id="mi-report"></div>
     </section>
