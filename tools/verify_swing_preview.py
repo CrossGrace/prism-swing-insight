@@ -11,7 +11,7 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "dist/swing-dashboard"
-API = "/.netlify/functions/"
+API = "/api/"
 
 
 class PreviewHandler(SimpleHTTPRequestHandler):

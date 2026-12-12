@@ -1,7 +1,7 @@
 import {readFile} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
 import {fetchMarketResearch, readMarketResearch} from './collect_market_intelligence.mjs';
-import {MACRO, ARCHIVE, marketIntelligenceStore} from './market_intelligence_store.mjs';
+import {MACRO, ARCHIVE, marketIntelligenceStore} from './local_market_intelligence_store.mjs';
 
 const DAY = 86_400_000;
 const shift = (day, days) => new Date(Date.parse(day) + days * DAY).toISOString().slice(0, 10);
@@ -238,29 +238,23 @@ export async function backfillMacro({store, sessions, fredKey, fetcher = fetch, 
     const row = {report_date: session.date, phase: 'reconstructed', captured_at: now, available_at: now, indicators,
       executive_summary: overview ? {provider: 'FRED / 보관 자료', generatedAt: now,
         items: [{id: 'overnight', text: overview, sources: [], indicatorIds: present.map(item => item.id)}]} : null};
-    try {
-      await saveMacro(store, row);
-    } catch (error) {
-      if (error.message !== 'Supabase Data API returned HTTP 409.'
-          || !(await store(MACRO, {report_date: 'eq.' + session.date, phase: 'eq.reconstructed', limit: 1})).length) throw error;
-    }
+    await saveMacro(store, row);
   }
   log('Historical macro dates checked: ' + sessions.length);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const {FRED_API_KEY, PERPLEXITY_API_KEY, SUPABASE_URL, SUPABASE_SECRET_KEY} = process.env;
-    if (!SUPABASE_URL || !SUPABASE_SECRET_KEY) throw new Error('Missing Supabase configuration.');
+    const {FRED_API_KEY, PERPLEXITY_API_KEY} = process.env;
     const sessions = JSON.parse(await readFile(process.argv[2], 'utf8'));
-    const args = {store: marketIntelligenceStore(SUPABASE_URL, SUPABASE_SECRET_KEY),
+    const args = {store: marketIntelligenceStore(),
       fredKey: FRED_API_KEY?.trim(), key: PERPLEXITY_API_KEY?.trim()};
     if (process.argv.includes('--backfill')) await backfillMacro({...args, sessions});
     else if (sessions.length === 1) await collectMacro({...args, session: sessions[0], allowLate: process.argv.includes('--allow-late')});
     else if (sessions.length) throw new Error('Expected one session.');
     else console.log('No KRX trading session.');
   } catch (error) {
-    console.error(/^(?:Missing |Collection |Summary |Macro indicators |No macro summary |Perplexity HTTP |FRED HTTP |Supabase Data API returned HTTP |Historical )/.test(error.message)
+    console.error(/^(?:Collection |Summary |Macro indicators |No macro summary |Perplexity HTTP |FRED HTTP |Historical )/.test(error.message)
       ? error.message : error.name);
     process.exitCode = 1;
   }

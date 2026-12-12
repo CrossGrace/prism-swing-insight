@@ -30,7 +30,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Build exact Netlify static output (no deployment secrets)
+      - name: Build Swing static artifact (no deployment secrets)
         run: |
           python tools/build_swing_dashboard.py
           test -s dist/swing-dashboard/index.html
