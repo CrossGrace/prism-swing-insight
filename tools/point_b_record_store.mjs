@@ -7,7 +7,7 @@ import {AGENT_VERSION, isAgentDay, validAgentDecision} from '../dashboard/swing/
 import {compare} from './point_b_agentic.mjs';
 import {readOrderPlans} from './agent_order_plans.mjs';
 import {exportObservedPreopen, validatePacketV1, validateSnapshotV1} from './market_intelligence_preopen.mjs';
-import {createPrismLocalStore} from './prism_local_store.mjs';
+import {createPrismLocalReadStore} from './prism_local_store.mjs';
 
 export const POINT_B_POLICY_V2 = 'point-b-research-v2';
 export const POINT_B_BRIDGE_VERSION = 'point-b-bridge-v1';
@@ -266,7 +266,7 @@ async function verifyProof(args, readers) {
 export async function runPointBReplayRequest(input, options = {}) {
   const request = validateRequest(input);
   const root = rootPath(options.root);
-  const store = options.store ?? createPrismLocalStore({root});
+  const store = options.store ?? createPrismLocalReadStore({root});
   const records = options.recordStore ?? createPointBRecordStore({root});
   const dataset = await (options.loadDataset ?? (id => lookupDataset(store, id)))(request.datasetId);
   if (!dataset) fail('DATASET_NOT_FOUND', 404);

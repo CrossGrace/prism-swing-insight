@@ -1,13 +1,13 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {mkdir, mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname, join, relative, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
 import {createPointBReplayController} from '../dashboard/swing/policy-lab/agentic-decision-view.mjs';
-import {closePrismLocalStores, requestDatasets} from '../tools/prism_local_store.mjs';
+import {closePrismLocalStores, requestDatasets, requestTable} from '../tools/prism_local_store.mjs';
 import {
   canonicalJson, createPointBRecordStore, hasSnapshotPacketLink, POINT_B_BRIDGE_VERSION,
   POINT_B_POLICY_V2, POINT_B_PROOF_VERSION, runPointBReplayRequest, sha256, sourceProofDigest,
@@ -85,13 +85,26 @@ async function storageSnapshot(root) {
     for (const entry of await readdir(directory,{withFileTypes:true})) {
       const file = join(directory,entry.name);
       if (entry.isDirectory()) await visit(file);
-      else files.push([relative(root,file),(await readFile(file)).toString('base64')]);
+      else {
+        const info = await stat(file, {bigint: true});
+        files.push([relative(root,file), {
+          content: (await readFile(file)).toString('base64'),
+          device: info.dev.toString(), inode: info.ino.toString(), mode: info.mode.toString(),
+          size: info.size.toString(), mtimeNs: info.mtimeNs.toString(), ctimeNs: info.ctimeNs.toString(),
+        }]);
+      }
     }
   }
   await visit(root);
   return files.sort(([a],[b]) => a.localeCompare(b));
 }
 
+function changedStorageFiles(before, after) {
+  const left = new Map(before.map(([file, state]) => [file, JSON.stringify(state)]));
+  const right = new Map(after.map(([file, state]) => [file, JSON.stringify(state)]));
+  return [...new Set([...left.keys(), ...right.keys()])]
+    .filter(file => left.get(file) !== right.get(file)).sort();
+}
 test('opaque IDs reject paths and source links are required on S3 rows', () => {
   assert.equal(hasSnapshotPacketLink({
     ticker:'010060',target_date:date2,version:'A1-v2',mode:'observed',
@@ -307,6 +320,84 @@ test('CLI and local API replay the same v2 fixture through the shared engine', a
     await new Promise(resolveClose => server.close(resolveClose));
   }
 }));
+
+async function withDashboard(callback) {
+  const server = createLocalDashboardServer();
+  await new Promise((resolveListen, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolveListen);
+  });
+  const endpoint = 'http://127.0.0.1:' + server.address().port + '/api/point-b-replay';
+  try { return await callback(endpoint); }
+  finally { await new Promise(resolveClose => server.close(resolveClose)); }
+}
+
+function missingDatasetPreview(datasetId) {
+  return {
+    contractVersion: POINT_B_BRIDGE_VERSION, ticker: '010060', datasetId,
+    policyVersion: POINT_B_POLICY_V2, scope: 'validation', stress: false, artifacts: {},
+  };
+}
+
+test('missing dataset preview does not initialize an empty local database', async () => withWorkspace(async ({storage}) => {
+  const before = await storageSnapshot(storage);
+  assert.deepEqual(before, []);
+  await withDashboard(async endpoint => {
+    const response = await fetch(endpoint, {
+      method: 'POST', headers: {origin: new URL(endpoint).origin, 'content-type': 'application/json'},
+      body: JSON.stringify(missingDatasetPreview('a'.repeat(64))),
+    });
+    assert.equal(response.status, 404);
+    assert.deepEqual(await response.json(), {code: 'DATASET_NOT_FOUND'});
+  });
+  const after = await storageSnapshot(storage);
+  assert.equal(after.length, 0, 'created files: ' + after.map(([file]) => file).join(', '));
+  assert.deepEqual(await readdir(storage), []);
+}));
+
+test('corrupt local database fails closed without rewriting its file', async () => withWorkspace(async ({storage}) => {
+  const directory = join(storage, '4_local_database');
+  await mkdir(directory, {recursive: true});
+  await writeFile(join(directory, 'prism.sqlite'), 'not a sqlite database\n');
+  const before = await storageSnapshot(storage);
+  await withDashboard(async endpoint => {
+    const response = await fetch(endpoint, {
+      method: 'POST', headers: {origin: new URL(endpoint).origin, 'content-type': 'application/json'},
+      body: JSON.stringify(missingDatasetPreview('b'.repeat(64))),
+    });
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), {code: 'BRIDGE_UNAVAILABLE'});
+  });
+  assert.deepEqual(changedStorageFiles(before, await storageSnapshot(storage)), []);
+}));
+
+test('failed preview leaves existing database rows and files unchanged', async () => withWorkspace(async ({storage}) => {
+  const dataset = marketDataset();
+  const datasetId = sha256(JSON.stringify(dataset));
+  const initialized = await requestDatasets({on_conflict: 'id'}, {
+    method: 'POST', body: JSON.stringify({id: datasetId, ticker: '010060', dataset}),
+    prefer: 'resolution=ignore-duplicates',
+  }, {root: storage});
+  assert.equal(initialized.status, 201);
+  const before = await storageSnapshot(storage);
+  const missingId = 'f'.repeat(64);
+  assert.notEqual(missingId, datasetId);
+  await withDashboard(async endpoint => {
+    const response = await fetch(endpoint, {
+      method: 'POST', headers: {origin: new URL(endpoint).origin, 'content-type': 'application/json'},
+      body: JSON.stringify(missingDatasetPreview(missingId)),
+    });
+    assert.equal(response.status, 404);
+    assert.deepEqual(await response.json(), {code: 'DATASET_NOT_FOUND'});
+  });
+  const after = await storageSnapshot(storage);
+  assert.deepEqual(changedStorageFiles(before, after), []);
+  const datasets = await requestDatasets({id: 'eq.' + datasetId}, {}, {root: storage});
+  assert.deepEqual(await datasets.json(), [{id: datasetId, ticker: '010060', dataset}]);
+  const watchlist = await requestTable('prism_market_intelligence_watchlist', {}, {}, {root: storage});
+  assert.equal((await watchlist.json()).length, 2);
+}));
+
 
 function observedPacket(date) {
   const at = value => date + 'T' + value + '+09:00';

@@ -1,5 +1,5 @@
-import {chmodSync, existsSync, mkdirSync} from 'node:fs';
-import {homedir} from 'node:os';
+import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {homedir, tmpdir} from 'node:os';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 
@@ -292,6 +292,55 @@ export async function requestTable(table, query = {}, options = {}, {root = pris
 
 export function requestDatasets(query = {}, options = {}, storeOptions) {
   return requestTable('prism_minute_datasets', query, options, storeOptions);
+}
+
+function copyDatabaseSnapshot(dbPath, destination) {
+  const sources = [dbPath, dbPath + '-wal', dbPath + '-journal'];
+  const read = file => {
+    try { return readFileSync(file); }
+    catch (error) {
+      if (error?.code === 'ENOENT') return null;
+      throw error;
+    }
+  };
+  const same = (left, right) => left === null ? right === null
+    : right !== null && left.equals(right);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const snapshot = sources.map(read);
+    if (snapshot[0] === null) return false;
+    for (let index = 0; index < sources.length; index++) {
+      const target = destination + (index === 0 ? '' : sources[index].slice(dbPath.length));
+      if (snapshot[index] === null) {
+        try { rmSync(target); } catch (error) { if (error?.code !== 'ENOENT') throw error; }
+      } else {
+        writeFileSync(target, snapshot[index], {mode: 0o600});
+      }
+    }
+    const current = sources.map(read);
+    if (snapshot.every((value, index) => same(value, current[index]))) return true;
+  }
+  throw new Error('Local database changed while taking a read snapshot.');
+}
+
+export function createPrismLocalReadStore({root = prismStorageRoot()} = {}) {
+  const dbPath = path.join(path.resolve(root), '4_local_database', 'prism.sqlite');
+  return async (table, query = {}) => {
+    ensureTable(table);
+    if (!existsSync(dbPath)) return [];
+    const snapshotDirectory = mkdtempSync(path.join(tmpdir(), 'prism-local-read-'));
+    const snapshotPath = path.join(snapshotDirectory, 'prism.sqlite');
+    let db;
+    try {
+      if (!copyDatabaseSnapshot(dbPath, snapshotPath)) return [];
+      db = new DatabaseSync(snapshotPath, {readOnly: true});
+      const schema = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'prism_records'").get();
+      if (!schema) return [];
+      return selectRows(db, table, queryObject(query)).map(item => item.row);
+    } finally {
+      db?.close();
+      rmSync(snapshotDirectory, {recursive: true, force: true});
+    }
+  };
 }
 
 export function createPrismLocalStore({root = prismStorageRoot()} = {}) {
