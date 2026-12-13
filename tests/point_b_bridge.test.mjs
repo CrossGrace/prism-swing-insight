@@ -201,6 +201,26 @@ test('CLI and local API replay the same v2 fixture through the shared engine', a
     assert.equal(saved.status,200);
     assert.deepEqual(await saved.json(),apiResult);
     assert.deepEqual(await storageSnapshot(storage),beforeRead);
+
+    const noSourceInput = {...input,resultId:'result:unproven-20261208',artifacts:{}};
+    const noSourceFile = join(inputs,'request-no-source.json');
+    await writeFile(noSourceFile,JSON.stringify(noSourceInput));
+    const cliNoSource = spawnSync(process.execPath,[cli,'replay','--input-file',noSourceFile],
+      {cwd:rootDir,env:childEnv,encoding:'utf8'});
+    assert.equal(cliNoSource.status,0,cliNoSource.stderr);
+    const noSourceResponse = await fetch(url,{
+      method:'POST',headers:{origin:new URL(url).origin,'content-type':'application/json'},
+      body:JSON.stringify(noSourceInput),
+    });
+    assert.equal(noSourceResponse.status,200);
+    const noSourceResult = await noSourceResponse.json();
+    assert.deepEqual(noSourceResult,JSON.parse(cliNoSource.stdout));
+    assert.equal(noSourceResult.onEligibility,'UNVERIFIED');
+    assert.equal(noSourceResult.sourceProof[date2].status,'UNVERIFIED');
+    assert.equal(noSourceResult.sourceProof[date2].reason,'MISSING_ARTIFACT_REFERENCE');
+    assert.equal(noSourceResult.on.net,null);
+    assert.equal(noSourceResult.difference,null);
+
     const invalid = {...input,artifacts:{[date2]:{packetId:'../escape',attestationId}}};
     const rejected = await fetch(url,{
       method:'POST',headers:{origin:new URL(url).origin,'content-type':'application/json'},
