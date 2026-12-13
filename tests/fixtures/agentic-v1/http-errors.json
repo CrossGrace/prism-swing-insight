@@ -1,0 +1,79 @@
+[
+  {
+    "expectedHttp": 400,
+    "body": {
+      "contractVersion": "agentic-v1",
+      "error": {
+        "code": "INVALID_REQUEST",
+        "message": "Required field is missing.",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "expectedHttp": 404,
+    "body": {
+      "contractVersion": "agentic-v1",
+      "error": {
+        "code": "RUN_NOT_FOUND",
+        "message": "Saved run was not found.",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "expectedHttp": 409,
+    "body": {
+      "contractVersion": "agentic-v1",
+      "error": {
+        "code": "IDEMPOTENCY_CONFLICT",
+        "message": "Request key is bound to another payload.",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "expectedHttp": 422,
+    "body": {
+      "contractVersion": "agentic-v1",
+      "error": {
+        "code": "CONTRACT_VIOLATION",
+        "message": "Timestamps are out of order.",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "expectedHttp": 502,
+    "body": {
+      "contractVersion": "agentic-v1",
+      "error": {
+        "code": "RESPONSE_HASH_MISMATCH",
+        "message": "Stored response hash does not match.",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "expectedHttp": 503,
+    "body": {
+      "contractVersion": "agentic-v1",
+      "error": {
+        "code": "STORAGE_UNAVAILABLE",
+        "message": "Local storage is unavailable.",
+        "retryable": true
+      }
+    }
+  },
+  {
+    "expectedHttp": 500,
+    "body": {
+      "contractVersion": "agentic-v1",
+      "error": {
+        "code": "INTERNAL_ERROR",
+        "message": "Unexpected local failure.",
+        "retryable": false
+      }
+    }
+  }
+]

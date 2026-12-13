@@ -10,6 +10,7 @@ import agentOrderPlans from './handlers/agent-order-plans.mjs';
 import agentOrderPlanJournal from './handlers/agent-order-plan-journal.mjs';
 import agentPolicyReviews from './handlers/agent-policy-reviews.mjs';
 import marketIntelligence from './handlers/market-intelligence.mjs';
+import pointBReplay from './handlers/point-b-replay.mjs';
 import minuteDataset from './handlers/minute-dataset.mjs';
 import simulationRuns from './handlers/simulation-runs.mjs';
 
@@ -19,6 +20,7 @@ const api = new Map([
   ['agent-decisions', agentDecisions], ['agent-market-journal', agentMarketJournal],
   ['agent-order-plans', agentOrderPlans], ['agent-order-plan-journal', agentOrderPlanJournal],
   ['agent-policy-reviews', agentPolicyReviews], ['market-intelligence', marketIntelligence],
+  ['point-b-replay', pointBReplay],
   ['minute-dataset', minuteDataset], ['simulation-runs', simulationRuns],
 ]);
 const mime = new Map([

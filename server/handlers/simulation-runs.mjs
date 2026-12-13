@@ -1,4 +1,6 @@
+import {createHash} from 'node:crypto';
 import {orderPlanPolicy, runOrderPlanReplay} from '../../dashboard/swing/policy-lab/runtime/order-plans.mjs';
+import {callMockTradingApi} from '../../dashboard/swing/policy-lab/runtime/mock-trading-api.mjs';
 import {orderPlanVersion, readOrderPlans} from '../../tools/agent_order_plans.mjs';
 import {readAgentDecisions} from '../../tools/agent_daily_decisions.mjs';
 import {AGENT_MODES, agentReplay} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
@@ -29,10 +31,50 @@ const summaryFields = 'id,created_at,summary,favorite_at';
 const PAPER_EXECUTION_MODE = 'mock';
 const PAPER_INITIAL_CAPITAL = 10_000_000;
 
+const canonicalJson = value => {
+  if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
+  if (value && typeof value === 'object') return '{' + Object.keys(value).sort()
+    .map(key => JSON.stringify(key) + ':' + canonicalJson(value[key])).join(',') + '}';
+  return JSON.stringify(value);
+};
+const payloadHash = input => createHash('sha256').update(canonicalJson(input)).digest('hex');
+const safeCreatedAt = value => typeof value === 'string' && instant.test(value) && Number.isFinite(Date.parse(value))
+  ? value : null;
+
+function parseRunCursor(value) {
+  const [key, id, ...extra] = value.split('|');
+  if (extra.length || !uuid.test(id ?? '')) return null;
+  if (key === 'legacy') return {legacy: true, id};
+  if (!instant.test(key) || !Number.isFinite(Date.parse(key))) return null;
+  return {legacy: false, id, time: Date.parse(key)};
+}
+
+function compareRunRows(left, right) {
+  const leftTime = left.created_at === null ? null : Date.parse(left.created_at);
+  const rightTime = right.created_at === null ? null : Date.parse(right.created_at);
+  if (leftTime === null && rightTime !== null) return 1;
+  if (leftTime !== null && rightTime === null) return -1;
+  if (leftTime !== rightTime) return rightTime - leftTime;
+  return String(right.id).localeCompare(String(left.id));
+}
+
+function followsRunCursor(row, cursor) {
+  if (!cursor) return true;
+  if (cursor.legacy) return row.created_at === null && String(row.id).localeCompare(cursor.id) < 0;
+  if (row.created_at === null) return true;
+  const time = Date.parse(row.created_at);
+  return time < cursor.time || (time === cursor.time && String(row.id).localeCompare(cursor.id) < 0);
+}
+
+const savedRunResponse = run => ({
+  id: run.id, owner_id: run.owner_id, created_at: safeCreatedAt(run.created_at),
+  summary: run.summary, result: run.result,
+});
+
 function executeMockOrderPlan(input, replay) {
   if (input.executionMode !== PAPER_EXECUTION_MODE || input.initialCapital !== PAPER_INITIAL_CAPITAL
-      || input.orderPlanMode !== 'observed' || input.strictOrderPlans !== true) {
-    throw new Error('모의 주문은 관측된 장전 계획·엄격한 1분봉 재생·초기자금 1,000만원으로만 실행할 수 있습니다.');
+      || !AGENT_MODES.includes(input.orderPlanMode) || input.strictOrderPlans !== true) {
+    throw new Error('모의 주문은 엄격한 장전 계획·1분봉 재생·초기자금 1,000만원으로만 실행할 수 있습니다.');
   }
   const result = replay();
   return {...result, execution: {
@@ -89,9 +131,15 @@ export function createRun(source, input, macroEvidence, agentRecords = [], order
   const endIndex = available.findIndex(session => session.date === input.end);
   if (startIndex < 0 || endIndex < startIndex) throw new Error('선택한 기간에 해당하는 거래일을 확인하세요.');
   const sessions = available.slice(startIndex, endIndex + 1);
+  if (input.orderPlanModesByDate) {
+    const dates = Object.keys(input.orderPlanModesByDate);
+    if (dates.length !== sessions.length || sessions.some(({date}) => !Object.hasOwn(input.orderPlanModesByDate, date))) {
+      throw new Error('선택 기간의 모든 거래일에 장전 계획 구분을 지정하세요.');
+    }
+  }
   if (input.orderPlanMode) {
     const replay = () => runOrderPlanReplay(source.ticker, sessions, policy, input.initialCapital, input.orderPlanMode,
-      orderPlanVersion(policy), orderPlans, {strict: input.strictOrderPlans === true});
+      orderPlanVersion(policy), orderPlans, {strict: input.strictOrderPlans === true, modesByDate: input.orderPlanModesByDate});
     const {ledger, comparison, execution} = input.executionMode === PAPER_EXECUTION_MODE
       ? executeMockOrderPlan(input, replay) : replay();
     const {trades, events, orders, ...metrics} = ledger;
@@ -243,22 +291,23 @@ export default async function handler(request, context) {
         } catch {
           // An unavailable price snapshot must not hide the saved execution ledger.
         }
-        return json(run);
+        return json({...run, created_at: safeCreatedAt(run.created_at)});
       }
-      const cursor = query.get('before');
-      const [before, beforeId, extra] = (cursor ?? '').split('|');
-      if (cursor !== null && (!instant.test(before) || !uuid.test(beforeId ?? '') || extra !== undefined)) {
-        return problem('기록 조회 기준을 확인하세요.', 400);
-      }
+      const cursorText = query.get('before');
+      const cursor = cursorText === null ? null : parseRunCursor(cursorText);
+      if (cursorText !== null && !cursor) return problem('기록 조회 기준을 확인하세요.', 400);
       const response = await requestTable(url, key, table, {
-        owner_id: owner, select: summaryFields, order: 'created_at.desc,id.desc', limit: listSize + 1,
+        owner_id: owner, select: summaryFields,
         ...(query.get('favorites') === '1' ? {favorite_at: 'not.is.null'} : {}),
-        ...(cursor ? {or: '(created_at.lt.' + before + ',and(created_at.eq.' + before + ',id.lt.' + beforeId + '))'} : {}),
       });
-      const rows = await response.json();
-      const items = rows.slice(0, listSize);
+      const rows = (await response.json()).map(run => ({...run, created_at: safeCreatedAt(run.created_at)})
+        ).sort(compareRunRows);
+      const page = rows.filter(run => followsRunCursor(run, cursor));
+      const items = page.slice(0, listSize);
       const last = items.at(-1);
-      return json({items, next: rows.length > listSize ? last.created_at + '|' + last.id : null});
+      const next = page.length > listSize
+        ? (last.created_at === null ? 'legacy|' + last.id : last.created_at + '|' + last.id) : null;
+      return json({items, next});
     }
 
     const raw = await request.text();
@@ -289,13 +338,34 @@ export default async function handler(request, context) {
         || !['all', 'search', 'validation'].includes(input.scope)
         || (input.strictOrderPlans !== undefined && (typeof input.strictOrderPlans !== 'boolean' || !input.orderPlanMode))
         || (input.executionMode !== undefined && input.executionMode !== PAPER_EXECUTION_MODE)
-        || (input.executionMode === PAPER_EXECUTION_MODE && (input.orderPlanMode !== 'observed'
-          || input.strictOrderPlans !== true || input.initialCapital !== PAPER_INITIAL_CAPITAL))
+        || (input.persistResult !== undefined && typeof input.persistResult !== 'boolean')
+        || (input.orderPlanModesByDate !== undefined && (input.executionMode !== PAPER_EXECUTION_MODE
+          || input.orderPlanMode !== 'retrospective' || input.strictOrderPlans !== true
+          || !input.orderPlanModesByDate || typeof input.orderPlanModesByDate !== 'object'
+          || Array.isArray(input.orderPlanModesByDate) || Object.entries(input.orderPlanModesByDate).length > 150
+          || Object.entries(input.orderPlanModesByDate).some(([date, mode]) => !day(date)
+            || date < input.start || date > input.end || !AGENT_MODES.includes(mode))))
+        || (input.executionMode === PAPER_EXECUTION_MODE && (input.strictOrderPlans !== true
+          || input.initialCapital !== PAPER_INITIAL_CAPITAL || !AGENT_MODES.includes(input.orderPlanMode)))
         || (input.orderPlanMode != null && (!AGENT_MODES.includes(input.orderPlanMode) || !input.datasetId))
         || !day(input.start) || !day(input.end) || input.start > input.end
         || (input.datasetId != null && !/^[0-9a-f]{64}$/.test(input.datasetId))
         || !Number.isSafeInteger(input.initialCapital) || input.initialCapital <= 0) {
       return problem('종목, 정책, 시뮬레이션 기간을 확인하세요.', 400);
+    }
+
+    const requestPayloadSha256 = payloadHash(input);
+    if (input.persistResult !== false) {
+      const existingResponse = await requestTable(url, key, table, {
+        id: 'eq.' + input.id, owner_id: owner, select: 'id,created_at,owner_id,summary,result,request_payload_sha256', limit: 1,
+      });
+      const [existingRun] = await existingResponse.json();
+      if (existingRun) {
+        if (existingRun.request_payload_sha256 !== requestPayloadSha256) {
+          return problem('같은 실행 번호에 다른 요청이 이미 저장되어 있습니다.', 409);
+        }
+        return json(savedRunResponse(existingRun));
+      }
     }
 
     let source = input.dataset;
@@ -340,24 +410,53 @@ export default async function handler(request, context) {
       const agentRecords = !input.orderPlanMode && AGENT_MODES.includes(input.policy?.agentMode)
         ? await readAgentDecisions(store, input.ticker,
           {start: input.start, end: input.end, mode: input.policy.agentMode}) : [];
-      const orderPlans = input.orderPlanMode ? await readOrderPlans(store, input.ticker,
-        orderPlanVersion(input.policy), {start: input.start, end: input.end, mode: input.orderPlanMode}) : [];
+      const orderPlanModes = input.orderPlanModesByDate ? [...new Set(Object.values(input.orderPlanModesByDate))]
+        : input.orderPlanMode ? [input.orderPlanMode] : [];
+      const orderPlans = input.orderPlanMode ? (await Promise.all(orderPlanModes.map(mode => readOrderPlans(store,
+        input.ticker, orderPlanVersion(input.policy), {start: input.start, end: input.end, mode})))).flat() : [];
       run = createRun(source, input, macroEvidence, agentRecords, orderPlans);
     } catch (error) {
       return problem(error.message, 400);
     }
+    if (input.executionMode === PAPER_EXECUTION_MODE) {
+      run.result.execution.apiCalls = callMockTradingApi(run.result.events, input.id, input.ticker);
+      run.result.execution.persisted = input.persistResult !== false;
+      run.result.execution.brokerOrdersSent = 0;
+    }
+    if (input.persistResult === false) {
+      return json({id: input.id, created_at: new Date().toISOString(), ...run});
+    }
+
     const response = await requestTable(url, key, table, {on_conflict: 'id', select: 'id,created_at,summary'}, {
-      method: 'POST', body: JSON.stringify({id: input.id, owner_id: user, ...run}),
+      method: 'POST', body: JSON.stringify({id: input.id, owner_id: user,
+        request_payload_sha256: requestPayloadSha256, ...run}),
       prefer: 'resolution=ignore-duplicates,return=representation',
     });
     const [saved] = await response.json();
-    if (saved) return json(saved, 201);
+    if (saved) {
+      const readbackResponse = await requestTable(url, key, table, {
+        id: 'eq.' + input.id, owner_id: owner,
+        select: 'id,created_at,owner_id,summary,result,request_payload_sha256', limit: 1,
+      });
+      const [readback] = await readbackResponse.json();
+      const persistedFields = value => value && canonicalJson({
+        id: value.id, created_at: value.created_at, owner_id: value.owner_id,
+        summary: value.summary, result: value.result, request_payload_sha256: value.request_payload_sha256,
+      });
+      if (!readback || persistedFields(readback) !== persistedFields(saved)
+          || safeCreatedAt(readback.created_at) !== readback.created_at) {
+        return problem('저장한 시뮬레이션 결과를 재조회하지 못했습니다.', 502);
+      }
+      return json(savedRunResponse(readback), 201);
+    }
 
-    const existing = await requestTable(url, key, table, {
-      id: 'eq.' + input.id, owner_id: owner, select: 'id,created_at,summary',
+    const existingResponse = await requestTable(url, key, table, {
+      id: 'eq.' + input.id, owner_id: owner,
+      select: 'id,created_at,owner_id,summary,result,request_payload_sha256', limit: 1,
     });
-    const [sameRun] = await existing.json();
-    return sameRun ? json(sameRun) : problem('새 실행 번호로 다시 시도하세요.', 409);
+    const [sameRun] = await existingResponse.json();
+    if (sameRun?.request_payload_sha256 === requestPayloadSha256) return json(savedRunResponse(sameRun));
+    return problem('같은 실행 번호에 다른 요청이 이미 저장되어 있습니다.', 409);
   } catch {
     return problem('로컬 시뮬레이션 기록을 처리하지 못했습니다.', 502);
   }

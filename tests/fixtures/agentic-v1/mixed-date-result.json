@@ -1,0 +1,101 @@
+{
+  "contractVersion": "agentic-v1",
+  "runId": "0193c6f0-7e84-7b63-85ba-35489d6fa8e3",
+  "idempotencyKey": "0193c6f0-7e84-7b63-85ba-35489d6fa8e1",
+  "payloadSha256": "6666666666666666666666666666666666666666666666666666666666666666",
+  "ticker": "010060",
+  "createdAt": "2026-12-10T23:04:00.000Z",
+  "decisionMode": "on",
+  "replaySource": "existing_records",
+  "persistResult": false,
+  "storedAt": null,
+  "state": "previewed",
+  "classification": "mixed",
+  "coverage": {
+    "expected": 2,
+    "observed": 1,
+    "synthetic": 1,
+    "restored": 0,
+    "missing": 0,
+    "status": "mixed"
+  },
+  "executionAudit": {
+    "providerCalls": 0,
+    "decisionGenerations": 0,
+    "storageWrites": 0
+  },
+  "sessions": [
+    {
+      "tradeDate": "2026-12-10",
+      "classification": "synthetic",
+      "snapshotId": "snapshot-synthetic-20261210",
+      "packetId": "packet-synthetic-20261210",
+      "decisionIds": [
+        "decision-a1-synthetic",
+        "decision-l4-synthetic"
+      ],
+      "planId": "plan-synthetic-20261210",
+      "orders": [],
+      "fills": []
+    },
+    {
+      "tradeDate": "2026-12-11",
+      "classification": "observed",
+      "snapshotId": "snapshot-20261211",
+      "packetId": "packet-20261211",
+      "decisionIds": [
+        "decision-a1-20261211",
+        "decision-l4-20261211"
+      ],
+      "planId": "plan-20261211",
+      "orders": [],
+      "fills": []
+    }
+  ],
+  "pointBReplay": {
+    "scope": "validation",
+    "stress": false,
+    "coverage": {
+      "expected": 2,
+      "observed": 1,
+      "simulated": 1,
+      "missing": 0,
+      "status": "PARTIAL"
+    },
+    "off": {
+      "netPct": 0,
+      "orders": 4,
+      "completed": 0
+    },
+    "on": {
+      "netPct": null,
+      "orders": 0,
+      "completed": 0
+    },
+    "differencePctPoints": null,
+    "daily": [
+      {
+        "date": "2026-12-10",
+        "status": "ALLOW",
+        "synthetic": true,
+        "hasPriorClose": true,
+        "submitted": 0,
+        "fills": 0
+      },
+      {
+        "date": "2026-12-11",
+        "status": "WAIT",
+        "synthetic": false,
+        "hasPriorClose": true,
+        "submitted": 0,
+        "fills": 0
+      }
+    ]
+  },
+  "performance": {
+    "offNetPct": 0,
+    "onNetPct": null,
+    "differencePctPoints": null,
+    "eligible": false
+  }
+}

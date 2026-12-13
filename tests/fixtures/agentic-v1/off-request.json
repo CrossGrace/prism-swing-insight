@@ -1,0 +1,41 @@
+{
+  "contractVersion": "agentic-v1",
+  "idempotencyKey": "0193c6f0-7e84-7b63-85ba-35489d6fa8e5",
+  "ticker": "010060",
+  "window": {
+    "startDate": "2026-12-11",
+    "endDate": "2026-12-11",
+    "expectedTradeDates": [
+      "2026-12-11"
+    ]
+  },
+  "decisionMode": "off",
+  "replaySource": "baseline_only",
+  "persistResult": false,
+  "policy": {
+    "profile": "point-b",
+    "decisionVersion": "point-b-research-v1",
+    "policySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "costs": {
+    "feeBps": 10,
+    "sellTaxBps": 20,
+    "slippageBps": 20
+  },
+  "sessions": [
+    {
+      "tradeDate": "2026-12-11",
+      "classification": "missing",
+      "snapshotRef": null,
+      "packetRef": null,
+      "decisionRefs": [],
+      "planRef": null,
+      "marketRef": {
+        "datasetId": "oci-minutes-fixture-v1",
+        "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "priorCompleteClose": 100000,
+        "barCount": 1
+      }
+    }
+  ]
+}

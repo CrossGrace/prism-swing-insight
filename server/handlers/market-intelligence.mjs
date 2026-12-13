@@ -1,3 +1,4 @@
+import {isAllowedRequestOrigin} from '../local-origin.mjs';
 import {COMPANIES} from '../../dashboard/swing/policy-lab/market-intelligence-config.mjs';
 import {marketIntelligenceContext} from '../../tools/market_intelligence_context.mjs';
 import {kstDate} from '../../dashboard/swing/policy-lab/runtime/macro-context.mjs';
@@ -33,7 +34,7 @@ export default async function handler(request) {
   const filter = {ticker: 'eq.' + ticker};
   try {
     if (request.method === 'PATCH') {
-      if (request.headers.get('origin') !== url.origin
+      if (!isAllowedRequestOrigin(request.headers.get('origin'), url.origin, process.env.PRISM_LOCAL_PUBLIC_ORIGIN)
           || request.headers.get('content-type')?.split(';')[0] !== 'application/json') {
         return fail('요청 출처를 확인해 주세요.', 403);
       }

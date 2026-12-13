@@ -46,6 +46,15 @@ const price = new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 2});
 const timestamp = new Intl.DateTimeFormat('ko-KR', {
   dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul',
 });
+const timestampValue = value => {
+  if (value == null || value === '') return null;
+  const time = new Date(value).getTime();
+  return Number.isFinite(time) ? time : null;
+};
+const displayCreatedAt = value => {
+  const time = timestampValue(value);
+  return time === null ? '저장 시각 미기록' : timestamp.format(new Date(time));
+};
 const percentage = value => !Number.isFinite(value) ? '—' : value.toFixed(2) + '%';
 const moneyLabel = value => Number.isFinite(value) ? price.format(value) + '원' : '—';
 const formatTime = value => value.slice(0, 2) + ':' + value.slice(2, 4);
@@ -582,7 +591,7 @@ function renderResult({id, summary, result, created_at}) {
   find('#result-title').textContent = summary.name;
   find('#result-meta').textContent = TICKERS.get(summary.ticker) + ' · ' + summary.start + ' ~ ' + summary.end
     + ' · ' + names[summary.scope] + ' · ' + (summary.origin ?? '대시보드 실행')
-    + ' · ' + timestamp.format(new Date(created_at));
+    + ' · ' + displayCreatedAt(created_at);
   renderAgentComparison(result.orderPlanComparison ?? result.agentComparison, percentage, ratioLabel);
   describeList(find('#metrics'), [
     ...(Number.isFinite(metrics.net) || !Number.isFinite(metrics.liquidatedNet)
@@ -736,7 +745,7 @@ function historyItem(run) {
   const outcome = document.createElement('small');
   name.textContent = summary.name;
   period.textContent = TICKERS.get(summary.ticker) + ' · ' + summary.start + ' ~ ' + summary.end;
-  outcome.textContent = [summary.origin, timestamp.format(new Date(created_at)), percentage(summary.net)].filter(Boolean).join(' · ');
+  outcome.textContent = [summary.origin, displayCreatedAt(created_at), percentage(summary.net)].filter(Boolean).join(' · ');
   link.append(name, period, outcome);
   if (reference) {
     item.append(link);
@@ -941,7 +950,7 @@ function refreshHistory() {
 
 function renderHistoryList() {
   const rows = [...historyRows, ...recordedRuns].sort((a, b) =>
-    Date.parse(b.created_at) - Date.parse(a.created_at)
+    ((timestampValue(b.created_at) ?? -Infinity) - (timestampValue(a.created_at) ?? -Infinity))
     || (a.reference && b.reference ? a.id.localeCompare(b.id) : b.id.localeCompare(a.id)));
   historyList.replaceChildren(...rows.map(historyItem));
   if (rows.length && historyStatus.textContent === '저장된 실행 기록이 없습니다.') historyStatus.textContent = '';
@@ -1206,7 +1215,10 @@ function route() {
     } else link.removeAttribute('aria-current');
   }
   if (tab === 'market-intelligence') mountMarketIntelligence();
-  if (tab === 'agentic-decision') mountAgenticDecision(getResponse, policies);
+  if (tab === 'agentic-decision') {
+    const pane = ['journal', 'policy', 'simulation', 'history', 'point-b'].includes(id) ? id : 'journal';
+    mountAgenticDecision(getResponse, policies, pane);
+  }
   if (tab === 'paper-trading') mountPaperTrading(getResponse, id);
   if (tab === 'editor') {
     renderLineage(find('#policy-lineage-tree'), id);

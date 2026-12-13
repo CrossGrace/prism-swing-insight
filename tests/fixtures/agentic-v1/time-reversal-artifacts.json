@@ -1,0 +1,117 @@
+{
+  "expectedHttp": 422,
+  "expectedCode": "CONTRACT_VIOLATION",
+  "graph": {
+    "snapshot": {
+      "contractVersion": "agentic-v1",
+      "snapshotId": "snapshot-20261211",
+      "ticker": "010060",
+      "tradeDate": "2026-12-11",
+      "source": "observed",
+      "origin": "direct_capture",
+      "asOf": "2026-12-10T23:00:00.000Z",
+      "capturedAt": "2026-12-10T22:59:00.000Z",
+      "availableAt": "2026-12-10T23:00:00.000Z",
+      "contentSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "evidence": [
+        {
+          "id": "macro:fixture",
+          "kind": "macro",
+          "availableAt": "2026-12-10T22:58:00.000Z",
+          "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ]
+    },
+    "packet": {
+      "contractVersion": "agentic-v1",
+      "packetId": "packet-20261211",
+      "ticker": "010060",
+      "tradeDate": "2026-12-11",
+      "sourceClass": "observed",
+      "snapshotId": "snapshot-20261211",
+      "snapshotSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "asOf": "2026-12-10T23:00:00.000Z",
+      "generatedAt": "2026-12-10T23:00:01.000Z",
+      "contentSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "evidenceIds": [
+        "macro:fixture",
+        "company:fixture"
+      ]
+    },
+    "decisions": [
+      {
+        "contractVersion": "agentic-v1",
+        "decisionId": "decision-a1-20261211",
+        "ticker": "010060",
+        "tradeDate": "2026-12-11",
+        "stage": "A1",
+        "version": "A1-v2",
+        "status": "completed",
+        "action": "WAIT",
+        "packetId": "packet-20261211",
+        "packetSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "policySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "asOf": "2026-12-10T23:00:01.000Z",
+        "sentAt": "2026-12-10T23:01:00.000Z",
+        "completedAt": "2026-12-10T23:01:30.000Z",
+        "requestSha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "responseSha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "evidenceIds": [
+          "macro:fixture"
+        ]
+      },
+      {
+        "contractVersion": "agentic-v1",
+        "decisionId": "decision-l4-20261211",
+        "ticker": "010060",
+        "tradeDate": "2026-12-11",
+        "stage": "L4",
+        "version": "point-a-l4:fixture",
+        "status": "completed",
+        "action": "WAIT",
+        "packetId": "packet-20261211",
+        "packetSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "policySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "asOf": "2026-12-10T23:00:01.000Z",
+        "sentAt": "2026-12-10T23:01:20.000Z",
+        "completedAt": "2026-12-10T23:01:10.000Z",
+        "requestSha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "responseSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "evidenceIds": [
+          "company:fixture"
+        ]
+      }
+    ],
+    "plan": {
+      "contractVersion": "agentic-v1",
+      "planId": "plan-20261211",
+      "ticker": "010060",
+      "tradeDate": "2026-12-11",
+      "version": "point-b-research-v1",
+      "policySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "action": "WAIT",
+      "decisionIds": [
+        "decision-a1-20261211",
+        "decision-l4-20261211"
+      ],
+      "entryDipPct": 8,
+      "spacingPct": 0.5,
+      "weights": [
+        35,
+        25,
+        10,
+        10,
+        10,
+        10,
+        0
+      ],
+      "targetsPct": [
+        7,
+        10,
+        13
+      ],
+      "createdAt": "2026-12-10T23:03:00.000Z",
+      "inputSha256": "3333333333333333333333333333333333333333333333333333333333333333"
+    }
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "recordedResponseText": "{\"action\":\"ALLOW\",\"evidence_ids\":[\"macro:fixture\"]}",
+  "deliveredResponseText": "{\"action\":\"WAIT\",\"evidence_ids\":[\"macro:fixture\"]}",
+  "integrityRule": "sha256(exact UTF-8 response text)",
+  "expectedHttp": 502,
+  "expectedCode": "RESPONSE_HASH_MISMATCH"
+}

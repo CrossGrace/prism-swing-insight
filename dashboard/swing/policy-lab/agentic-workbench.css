@@ -37,3 +37,11 @@
 #aw-pointa-rationale {white-space:pre-wrap;line-height:1.6;padding:16px;border-radius:8px;background:#f5f7fb}
 @media(max-width:730px){.aw-toolbar-grid,.aw-layer-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.aw-tabs button{padding:10px 12px}.aw-layer-grid > *{padding:10px}.aw-layer-grid strong{font-size:1rem}.aw-check{grid-column:1/-1}}
 @media(max-width:380px){.aw-toolbar-grid{grid-template-columns:minmax(0,1fr)}}
+
+.point-b-controls {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:end;gap:12px}
+.point-b-controls select,.point-b-controls input {width:100%}
+.point-b-meta {display:flex;flex-wrap:wrap;gap:8px 16px;margin:14px 0;color:var(--muted);overflow-wrap:anywhere}
+.point-b-date-label {display:block;max-width:320px;margin:16px 0}
+.point-b-date-label input {width:100%}
+@media(max-width:730px){.point-b-controls{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:380px){.point-b-controls{grid-template-columns:minmax(0,1fr)}}

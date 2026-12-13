@@ -1,5 +1,5 @@
-import {chmodSync, existsSync, mkdirSync} from 'node:fs';
-import {homedir} from 'node:os';
+import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {homedir, tmpdir} from 'node:os';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 
@@ -34,6 +34,7 @@ function databaseFor(root = prismStorageRoot()) {
   chmodSync(directory, 0o700);
   const db = new DatabaseSync(dbPath);
   db.exec(`
+    PRAGMA busy_timeout = 5000;
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = FULL;
     CREATE TABLE IF NOT EXISTS prism_records (
@@ -123,7 +124,7 @@ function matchFilter(row, expression) {
   }
   if (operator === 'is') {
     const expected = operand === 'null' ? null : operand === 'true';
-    return value === expected;
+    return expected === null ? value === null || value === undefined : value === expected;
   }
   if (operator === 'in') {
     const members = operand.startsWith('(') && operand.endsWith(')')
@@ -223,7 +224,8 @@ export async function requestTable(table, query = {}, options = {}, {root = pris
     const body = parseBody(options.body);
     const inserted = [];
     const conflictFields = params.on_conflict;
-    const ignoreDuplicates = String(options.prefer ?? '').includes('resolution=ignore-duplicates');
+    const ignoreDuplicates = String(options.prefer ?? '').includes('resolution=ignore-duplicates')
+      || table === 'prism_simulation_runs';
     db.exec('BEGIN IMMEDIATE');
     try {
       const find = db.prepare('SELECT record_key FROM prism_records WHERE table_name = ? AND record_key = ?');
@@ -233,8 +235,10 @@ export async function requestTable(table, query = {}, options = {}, {root = pris
         if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error('Local rows must be objects.');
         const key = stableKey(table, row, conflictFields);
         if (ignoreDuplicates && find.get(table, key)) continue;
-        put.run(table, key, JSON.stringify(row));
-        inserted.push(row);
+        const storedRow = table === 'prism_simulation_runs' && row.created_at == null
+          ? {...row, created_at: new Date().toISOString()} : row;
+        put.run(table, key, JSON.stringify(storedRow));
+        inserted.push(storedRow);
       }
       db.exec('COMMIT');
     } catch (error) {
@@ -288,6 +292,55 @@ export async function requestTable(table, query = {}, options = {}, {root = pris
 
 export function requestDatasets(query = {}, options = {}, storeOptions) {
   return requestTable('prism_minute_datasets', query, options, storeOptions);
+}
+
+function copyDatabaseSnapshot(dbPath, destination) {
+  const sources = [dbPath, dbPath + '-wal', dbPath + '-journal'];
+  const read = file => {
+    try { return readFileSync(file); }
+    catch (error) {
+      if (error?.code === 'ENOENT') return null;
+      throw error;
+    }
+  };
+  const same = (left, right) => left === null ? right === null
+    : right !== null && left.equals(right);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const snapshot = sources.map(read);
+    if (snapshot[0] === null) return false;
+    for (let index = 0; index < sources.length; index++) {
+      const target = destination + (index === 0 ? '' : sources[index].slice(dbPath.length));
+      if (snapshot[index] === null) {
+        try { rmSync(target); } catch (error) { if (error?.code !== 'ENOENT') throw error; }
+      } else {
+        writeFileSync(target, snapshot[index], {mode: 0o600});
+      }
+    }
+    const current = sources.map(read);
+    if (snapshot.every((value, index) => same(value, current[index]))) return true;
+  }
+  throw new Error('Local database changed while taking a read snapshot.');
+}
+
+export function createPrismLocalReadStore({root = prismStorageRoot()} = {}) {
+  const dbPath = path.join(path.resolve(root), '4_local_database', 'prism.sqlite');
+  return async (table, query = {}) => {
+    ensureTable(table);
+    if (!existsSync(dbPath)) return [];
+    const snapshotDirectory = mkdtempSync(path.join(tmpdir(), 'prism-local-read-'));
+    const snapshotPath = path.join(snapshotDirectory, 'prism.sqlite');
+    let db;
+    try {
+      if (!copyDatabaseSnapshot(dbPath, snapshotPath)) return [];
+      db = new DatabaseSync(snapshotPath, {readOnly: true});
+      const schema = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'prism_records'").get();
+      if (!schema) return [];
+      return selectRows(db, table, queryObject(query)).map(item => item.row);
+    } finally {
+      db?.close();
+      rmSync(snapshotDirectory, {recursive: true, force: true});
+    }
+  };
 }
 
 export function createPrismLocalStore({root = prismStorageRoot()} = {}) {

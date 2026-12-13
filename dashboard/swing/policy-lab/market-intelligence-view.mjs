@@ -4,6 +4,31 @@ const lookup = id => document.getElementById('mi-' + id);
 const dateTime = new Intl.DateTimeFormat('ko-KR', {
   dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul',
 });
+const dayKst = new Intl.DateTimeFormat('en-CA', {dateStyle: 'short', timeZone: 'Asia/Seoul'});
+const safeDate = value => {
+  if (value == null || value === '') return null;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date : null;
+};
+const dateTimeLabel = value => {
+  const date = safeDate(value);
+  return date ? dateTime.format(date) : '시각 미기록';
+};
+const dayLabel = value => {
+  const date = safeDate(value);
+  return date ? dayKst.format(date) : '날짜 미기록';
+};
+const reportProvenance = report => {
+  if (report.synthetic === true || ['fixture', 'synthetic'].includes(report.sourceClass)
+      || report.origin === 'fixture') return '합성 fixture · 실측 아님';
+  if (report.sourceClass === 'restored' || report.mode === 'retrospective'
+      || report.reconstructed === true || report.phase === 'reconstructed')
+    return '과거 복원 · 실측 아님';
+  if (report.phase === 'preopen' && report.sourceClass === 'observed')
+    return '장전 실측 · 출처 확인';
+  if (report.phase === 'late') return '장전 마감 이후 수집';
+  return 'provenance 미확인';
+};
 let mounted = false;
 
 function element(tag, text) {
@@ -14,18 +39,18 @@ function element(tag, text) {
 
 function renderReport(container, report) {
   if (!report) return;
-  const timing = report.phase === 'preopen' ? '장전 수집' : '장전 마감 이후 수집';
   const heading = element('h2', report.report_date + ' 브리핑');
-  const meta = element('p', timing + ' · ' + dateTime.format(new Date(report.collected_at))
-    + ' KST · ' + report.provider);
+  const meta = element('p', reportProvenance(report) + ' · '
+    + dateTimeLabel(report.collected_at) + ' KST · ' + (report.provider ?? '제공자 미기록'));
   container.append(heading, meta);
-  for (const {id, summary, sources} of report.sections) {
+  for (const {id, summary, sources = []} of (Array.isArray(report.sections) ? report.sections : [])) {
     const section = document.createElement('section');
     section.className = 'panel';
     section.append(element('h3', SECTIONS[id]), element('p', summary || '출처와 함께 확인된 내용이 없습니다.'));
-    if (sources.length) {
+    const sourceRows = Array.isArray(sources) ? sources : [];
+    if (sourceRows.length) {
       const list = document.createElement('ul');
-      for (const {url, title, date} of sources) {
+      for (const {url, title, date} of sourceRows) {
         if (!/^https:\/\//i.test(url)) continue;
         const item = document.createElement('li');
         const link = element('a', title);
@@ -48,8 +73,6 @@ const marketNames = {
   CHIPS_DAILY: '국내 반도체 ETF', RATE_DECISION: '연준 금리 변경',
 };
 const marketNumber = new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 2, signDisplay: 'exceptZero'});
-const dayKst = new Intl.DateTimeFormat('en-CA', {dateStyle: 'short', timeZone: 'Asia/Seoul'});
-
 function renderArchive(container, archive) {
   if (!archive) return;
   const panel = document.createElement('section');
@@ -57,13 +80,14 @@ function renderArchive(container, archive) {
   panel.append(element('h2', archive.report_date + ' 장전 시황 복원'),
     element('p', '한국시간 오전 9시 이전 자료 기준 · 해외 종가의 이용 가능 시각은 당시 정규장 종료를 기준으로 추정했습니다.'));
   const rows = document.createElement('ul');
-  for (const item of archive.observations) {
+  const observations = Array.isArray(archive.observations) ? archive.observations : [];
+  for (const item of observations) {
     const row = document.createElement('li');
     const name = marketNames[item.series];
     const label = name && typeof item.value === 'number'
       ? name + ' ' + marketNumber.format(item.value) + (item.series === 'RATE_DECISION' ? 'bp' : '%')
       : item.value;
-    row.append(label + ' · ' + (item.marketDate ?? dayKst.format(new Date(item.observedAt))) + ' · ');
+    row.append(label + ' · ' + (item.marketDate ?? dayLabel(item.observedAt)) + ' · ');
     if (typeof item.url === 'string' && /^https:\/\//i.test(item.url)) {
       const link = element('a', item.source);
       link.href = item.url;
@@ -71,19 +95,18 @@ function renderArchive(container, archive) {
       link.rel = 'noopener noreferrer';
       row.append(link);
     } else {
-      row.append(item.source);
+      row.append(item.source ?? '출처 미기록');
     }
     rows.append(row);
   }
   if (rows.childElementCount) panel.append(rows);
   else panel.append(element('p', '해당 날짜 장전까지 확인된 자료가 없습니다.'));
-  if (!archive.observations.some(item => ['NEWS', 'DART', 'ECONOMIC_EVENT'].includes(item.series))) {
+  if (!observations.some(item => ['NEWS', 'DART', 'ECONOMIC_EVENT'].includes(item.series))) {
     panel.append(element('p', '이 날짜에 확인한 기업 뉴스·정책 기록이 없습니다.'));
   }
   container.append(panel);
 }
 
-const macroPhase = {preopen: '장전 수집', late: '장전 마감 이후 수집', reconstructed: '과거 재구성'};
 const summaryLabels = {overnight: '미국장과 밤사이 변화', events: '주요 일정', domestic: '국내시장 확인 변수'};
 const macroValue = new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 2});
 
@@ -113,36 +136,48 @@ function renderMacro(container, macro, available) {
     container.append(data, summary);
     return;
   }
-  data.append(element('p', macroPhase[macro.phase] + ' · ' + dateTime.format(new Date(macro.captured_at)) + ' KST'));
+  const macroProvenance = macro.synthetic === true || ['fixture', 'synthetic'].includes(macro.sourceClass)
+    ? '합성 fixture · 실측 아님'
+    : macro.sourceClass === 'restored' || macro.phase === 'reconstructed' || macro.reconstructed === true
+      ? '과거 복원 · 실측 아님'
+      : macro.phase === 'preopen' && macro.sourceClass === 'observed'
+        ? '장전 실측 · 출처 확인'
+        : macro.phase === 'late' ? '장전 마감 이후 수집' : 'provenance 미확인';
+  data.append(element('p', macroProvenance + ' · ' + dateTimeLabel(macro.captured_at) + ' KST'));
   const list = element('ul', '');
-  for (const item of macro.indicators) {
+  const indicators = Array.isArray(macro.indicators) ? macro.indicators : [];
+  for (const item of indicators) {
     const row = element('li', '');
     appendSource(row, item, item.label);
-    const value = item.value === null ? '미확인' : macroValue.format(item.value) + ' ' + item.unit;
+    const value = item.value == null ? '미확인' : macroValue.format(item.value) + ' ' + (item.unit ?? '');
     const change = Number.isFinite(item.changePercent) ? ' (' + marketNumber.format(item.changePercent) + '%)' : '';
-    const observed = item.observedAt ? dateTime.format(new Date(item.observedAt)) + ' KST' : item.observationDate;
+    const observed = item.observedAt ? dateTimeLabel(item.observedAt) + ' KST' : item.observationDate;
     row.append(' · ' + value + change + (observed ? ' · ' + observed : '')
       + (item.status === 'stale' ? ' · 갱신 대기' : '') + ' · ' + item.source);
     list.append(row);
   }
   data.append(list);
   const executive = macro.executive_summary;
-  if (!executive?.items.length) summary.append(element('p', '저장된 요약이 없습니다.'));
+  if (!Array.isArray(executive?.items) || !executive.items.length) summary.append(element('p', '저장된 요약이 없습니다.'));
   else {
-    summary.append(element('p', macroPhase[macro.summaryPhase ?? macro.phase] + ' · ' + executive.provider));
+    summary.append(element('p', reportProvenance({
+      ...macro, phase: macro.summaryPhase ?? macro.phase,
+      sourceClass: macro.summarySourceClass ?? macro.sourceClass,
+      reconstructed: macro.summaryReconstructed ?? macro.reconstructed,
+    }) + ' · ' + (executive.provider ?? '제공자 미기록')));
     for (const item of executive.items) {
       const paragraph = element('p', item.text);
       summary.append(element('h4', summaryLabels[item.id] || item.id), paragraph);
       const links = element('ul', '');
-      for (const source of item.sources) {
+      for (const source of (Array.isArray(item.sources) ? item.sources : [])) {
         const link = element('li', '');
         appendSource(link, source, source.title);
-        if (source.publishedAt) link.append(' · ' + dateTime.format(new Date(source.publishedAt)) + ' KST');
+        if (source.publishedAt) link.append(' · ' + dateTimeLabel(source.publishedAt) + ' KST');
         else if (source.date) link.append(' · ' + source.date);
         links.append(link);
       }
-      for (const id of item.indicatorIds) {
-        const indicator = macro.indicators.find(row => row.id === id);
+      for (const id of (Array.isArray(item.indicatorIds) ? item.indicatorIds : [])) {
+        const indicator = indicators.find(row => row.id === id);
         if (!indicator) continue;
         const link = element('li', '');
         appendSource(link, indicator, indicator.label);
@@ -200,7 +235,7 @@ export function mountMarketIntelligence() {
       subscription.checked = enabled === true;
       subscription.disabled = enabled === null;
       selectedDate = requestedDate || (macro ?? report ?? archive)?.report_date || '';
-      const dates = [...new Set([...recentDates, selectedDate].filter(Boolean))].sort().reverse();
+      const dates = [...new Set([...(Array.isArray(recentDates) ? recentDates : []), selectedDate].filter(Boolean))].sort().reverse();
       date.replaceChildren(...(dates.length
         ? dates.map(value => new Option(value, value))
         : [new Option('저장된 날짜 없음', '')]));

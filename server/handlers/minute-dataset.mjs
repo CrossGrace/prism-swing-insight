@@ -1,3 +1,4 @@
+import {isAllowedRequestOrigin} from '../local-origin.mjs';
 import {createHash} from 'node:crypto';
 import {MAX_DATASET_BYTES, prepareReplay, TICKERS} from '../../dashboard/swing/policy-lab/replay.mjs';
 import {requestDatasets} from '../../tools/prism_local_store.mjs';
@@ -11,7 +12,7 @@ export default async function handler(request, context) {
   }
   const url = new URL(request.url);
   if (request.method === 'POST') {
-    if (request.headers.get('origin') !== url.origin || request.headers.get('content-type')?.split(';')[0] !== 'application/json') {
+    if (!isAllowedRequestOrigin(request.headers.get('origin'), url.origin, process.env.PRISM_LOCAL_PUBLIC_ORIGIN) || request.headers.get('content-type')?.split(';')[0] !== 'application/json') {
       return fail('요청 출처를 확인해 주세요.', 403);
     }
     const raw = await request.text();
