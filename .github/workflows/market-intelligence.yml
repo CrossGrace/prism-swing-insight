@@ -7,6 +7,10 @@ on:
     - cron: '10 0 * * *'
   workflow_dispatch:
     inputs:
+      validate_only:
+        description: Initialize the temporary store path and resolve the calendar only (no collection, cache, or artifact operations)
+        type: boolean
+        default: false
       agent_replay_date:
         description: Generate one retrospective OCI A1 decision for a trading date (YYYY-MM-DD)
         type: string
@@ -30,15 +34,20 @@ jobs:
     timeout-minutes: 12
     steps:
       - name: Configure local Market Intelligence store path
-        run: echo "PRISM_STORAGE_ROOT=$RUNNER_TEMP/prism" >> "$GITHUB_ENV"
+        run: |
+          echo "PRISM_STORAGE_ROOT=$RUNNER_TEMP/prism" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/prism"
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Set up Node.js
+        if: ${{ !inputs.validate_only }}
+        uses: actions/setup-node@v4
         with:
           node-version: '22'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
       - name: Restore local Market Intelligence store
+        if: ${{ !inputs.validate_only }}
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/prism
@@ -67,8 +76,14 @@ jobs:
               echo "mode=daily" >> "$GITHUB_OUTPUT"
             fi
           fi
+      - name: Summarize validation-only calendar result
+        if: ${{ inputs.validate_only }}
+        env:
+          CALENDAR_MODE: ${{ steps.calendar.outputs.mode }}
+        run: |
+          echo "Validation-only completed; calendar mode: ${CALENDAR_MODE:-not-set}." >> "$GITHUB_STEP_SUMMARY"
       - name: Collect shared macro indicators and executive summary
-        if: ${{ steps.calendar.outputs.mode == 'daily' || steps.calendar.outputs.mode == 'backfill' }}
+        if: ${{ !inputs.validate_only && (steps.calendar.outputs.mode == 'daily' || steps.calendar.outputs.mode == 'backfill') }}
         env:
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
           PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}
@@ -85,7 +100,7 @@ jobs:
           set -o pipefail
           node tools/collect_market_intelligence_macro.mjs "$RUNNER_TEMP/market-sessions.json" "${options[@]}" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Collect and store briefings
-        if: ${{ !cancelled() && steps.calendar.outputs.mode == 'daily' }}
+        if: ${{ !inputs.validate_only && !cancelled() && steps.calendar.outputs.mode == 'daily' }}
         env:
           PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}
           TRIGGER: ${{ github.event_name }}
@@ -105,40 +120,40 @@ jobs:
             exit "$result"
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Archive structured US market closes
-        if: ${{ !cancelled() && steps.calendar.outputs.mode == 'daily' }}
+        if: ${{ !inputs.validate_only && !cancelled() && steps.calendar.outputs.mode == 'daily' }}
         continue-on-error: true
         run: |
           set -o pipefail
           node tools/collect_market_intelligence_closes.mjs 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Record A1 pre-open decisions
-        if: ${{ !cancelled() && steps.calendar.outputs.mode == 'daily' && github.event_name == 'schedule' && github.event.schedule == '50 23 * * *' }}
+        if: ${{ !inputs.validate_only && !cancelled() && steps.calendar.outputs.mode == 'daily' && github.event_name == 'schedule' && github.event.schedule == '50 23 * * *' }}
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           set -o pipefail
           node tools/agent_daily_decisions.mjs "$RUNNER_TEMP/market-sessions.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Ensure PointA observed A1 and L4 before the open
-        if: ${{ !cancelled() && steps.calendar.outputs.mode == 'daily' && github.event_name == 'schedule' && github.event.schedule == '50 23 * * *' }}
+        if: ${{ !inputs.validate_only && !cancelled() && steps.calendar.outputs.mode == 'daily' && github.event_name == 'schedule' && github.event.schedule == '50 23 * * *' }}
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           set -o pipefail
           node tools/agent_pointa_observed.mjs "$RUNNER_TEMP/market-sessions.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Generate a retrospective OCI A1 decision
-        if: ${{ steps.calendar.outputs.mode == 'agent-replay' }}
+        if: ${{ !inputs.validate_only && steps.calendar.outputs.mode == 'agent-replay' }}
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           set -o pipefail
           node tools/agent_daily_decisions.mjs "$RUNNER_TEMP/market-sessions.json" --retrospective | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Save local Market Intelligence store
-        if: ${{ always() && steps.calendar.outputs.mode != 'closed' }}
+        if: ${{ always() && !inputs.validate_only && steps.calendar.outcome == 'success' && steps.calendar.outputs.mode != '' && steps.calendar.outputs.mode != 'closed' }}
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/prism
           key: prism-market-intelligence-${{ runner.os }}-${{ github.run_id }}
       - name: Upload local database snapshot
-        if: ${{ always() && steps.calendar.outputs.mode != 'closed' }}
+        if: ${{ always() && !inputs.validate_only && steps.calendar.outcome == 'success' && steps.calendar.outputs.mode != '' && steps.calendar.outputs.mode != 'closed' }}
         uses: actions/upload-artifact@v4
         with:
           name: prism-market-intelligence-${{ github.run_id }}
