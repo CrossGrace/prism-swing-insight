@@ -1,0 +1,1316 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "agentic-v1.schema.json",
+  "title": "PRISM Agentic Decision v1",
+  "description": "Immutable local replay contract; no external calls or real orders.",
+  "$defs": {
+    "UUID": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "Sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "TradeDate": {
+      "type": "string",
+      "format": "date",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "Instant": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?(?:Z|[+-]\\d{2}:\\d{2})$"
+    },
+    "EvidenceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "availableAt",
+        "sha256"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "availableAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?(?:Z|[+-]\\d{2}:\\d{2})$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    },
+    "SnapshotV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contractVersion",
+        "snapshotId",
+        "ticker",
+        "tradeDate",
+        "source",
+        "origin",
+        "asOf",
+        "capturedAt",
+        "availableAt",
+        "contentSha256",
+        "evidence"
+      ],
+      "properties": {
+        "contractVersion": {
+          "const": "agentic-v1"
+        },
+        "snapshotId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ticker": {
+          "const": "010060"
+        },
+        "tradeDate": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "source": {
+          "enum": [
+            "observed",
+            "synthetic"
+          ]
+        },
+        "origin": {
+          "enum": [
+            "direct_capture",
+            "restored_archive",
+            "synthetic_fixture"
+          ]
+        },
+        "asOf": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?(?:Z|[+-]\\d{2}:\\d{2})$"
+        },
+        "capturedAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?(?:Z|[+-]\\d{2}:\\d{2})$"
+        },
+        "availableAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?(?:Z|[+-]\\d{2}:\\d{2})$"
+        },
+        "contentSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EvidenceRef"
+          }
+        }
+      }
+    },
+    "PacketV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contractVersion",
+        "packetId",
+        "ticker",
+        "tradeDate",
+        "sourceClass",
+        "snapshotId",
+        "snapshotSha256",
+        "asOf",
+        "generatedAt",
+        "contentSha256",
+        "evidenceIds"
+      ],
+      "properties": {
+        "contractVersion": {
+          "const": "agentic-v1"
+        },
+        "packetId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ticker": {
+          "const": "010060"
+        },
+        "tradeDate": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "sourceClass": {
+          "enum": [
+            "observed",
+            "synthetic",
+            "restored"
+          ]
+        },
+        "snapshotId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "snapshotSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "asOf": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?(?:Z|[+-]\\d{2}:\\d{2})$"
+        },
+        "generatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?(?:Z|[+-]\\d{2}:\\d{2})$"
+        },
+        "contentSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "evidenceIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "DecisionV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contractVersion",
+        "decisionId",
+        "ticker",
+        "tradeDate",
+        "stage",
+        "version",
+        "status",
+        "action",
+        "packetId",
+        "packetSha256",
+        "policySha256",
+        "asOf",
+        "sentAt",
+        "completedAt",
+        "requestSha256",
+        "responseSha256",
+        "evidenceIds"
+      ],
+      "properties": {
+        "contractVersion": {
+          "const": "agentic-v1"
+        },
+        "decisionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ticker": {
+          "const": "010060"
+        },
+        "tradeDate": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "stage": {
+          "enum": [
+            "A1",
+            "L4"
+          ]
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "completed",
+            "failed",
+            "unverified"
+          ]
+        },
+        "action": {
+          "anyOf": [
+            {
+              "enum": [
+                "ALLOW",
+                "WAIT",
+                "AVOID"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "packetId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "packetSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "policySha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "asOf": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?(?:Z|[+-]\\d{2}:\\d{2})$"
+        },
+        "sentAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?(?:Z|[+-]\\d{2}:\\d{2})$"
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?(?:Z|[+-]\\d{2}:\\d{2})$"
+        },
+        "requestSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "responseSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "evidenceIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "PlanV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contractVersion",
+        "planId",
+        "ticker",
+        "tradeDate",
+        "version",
+        "policySha256",
+        "action",
+        "decisionIds",
+        "entryDipPct",
+        "spacingPct",
+        "weights",
+        "targetsPct",
+        "createdAt",
+        "inputSha256"
+      ],
+      "properties": {
+        "contractVersion": {
+          "const": "agentic-v1"
+        },
+        "planId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ticker": {
+          "const": "010060"
+        },
+        "tradeDate": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "policySha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "action": {
+          "enum": [
+            "ALLOW",
+            "WAIT",
+            "AVOID"
+          ]
+        },
+        "decisionIds": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "entryDipPct": {
+          "type": "number",
+          "minimum": 0
+        },
+        "spacingPct": {
+          "type": "number",
+          "minimum": 0
+        },
+        "weights": {
+          "type": "array",
+          "minItems": 7,
+          "maxItems": 7,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          }
+        },
+        "targetsPct": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number",
+            "minimum": 0
+          }
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?(?:Z|[+-]\\d{2}:\\d{2})$"
+        },
+        "inputSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    },
+    "ArtifactRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "sha256"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    },
+    "DecisionRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "stage"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "stage": {
+          "enum": [
+            "A1",
+            "L4"
+          ]
+        }
+      }
+    },
+    "PlanRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "sha256"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    },
+    "MarketRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "datasetId",
+        "sha256",
+        "priorCompleteClose",
+        "barCount"
+      ],
+      "properties": {
+        "datasetId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "priorCompleteClose": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "barCount": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "SessionInputV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tradeDate",
+        "classification",
+        "snapshotRef",
+        "packetRef",
+        "decisionRefs",
+        "planRef",
+        "marketRef"
+      ],
+      "properties": {
+        "tradeDate": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "classification": {
+          "enum": [
+            "observed",
+            "synthetic",
+            "restored",
+            "missing"
+          ]
+        },
+        "snapshotRef": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "packetRef": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "decisionRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DecisionRef"
+          }
+        },
+        "planRef": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "marketRef": {
+          "$ref": "#/$defs/MarketRef"
+        }
+      }
+    },
+    "RunRequestV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contractVersion",
+        "idempotencyKey",
+        "ticker",
+        "window",
+        "decisionMode",
+        "replaySource",
+        "persistResult",
+        "policy",
+        "costs",
+        "sessions"
+      ],
+      "properties": {
+        "contractVersion": {
+          "const": "agentic-v1"
+        },
+        "idempotencyKey": {
+          "$ref": "#/$defs/UUID"
+        },
+        "ticker": {
+          "const": "010060"
+        },
+        "window": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "startDate",
+            "endDate",
+            "expectedTradeDates"
+          ],
+          "properties": {
+            "startDate": {
+              "type": "string",
+              "format": "date",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "endDate": {
+              "type": "string",
+              "format": "date",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "expectedTradeDates": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "format": "date",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              }
+            }
+          }
+        },
+        "decisionMode": {
+          "enum": [
+            "off",
+            "on"
+          ]
+        },
+        "replaySource": {
+          "enum": [
+            "baseline_only",
+            "existing_records"
+          ]
+        },
+        "persistResult": {
+          "type": "boolean"
+        },
+        "policy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "profile",
+            "decisionVersion",
+            "policySha256"
+          ],
+          "properties": {
+            "profile": {
+              "const": "point-b"
+            },
+            "decisionVersion": {
+              "type": "string",
+              "minLength": 1
+            },
+            "policySha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "costs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "feeBps",
+            "sellTaxBps",
+            "slippageBps"
+          ],
+          "properties": {
+            "feeBps": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000
+            },
+            "sellTaxBps": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000
+            },
+            "slippageBps": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000
+            }
+          }
+        },
+        "sessions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/SessionInputV1"
+          }
+        }
+      }
+    },
+    "CoverageV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "expected",
+        "observed",
+        "synthetic",
+        "restored",
+        "missing",
+        "status"
+      ],
+      "properties": {
+        "expected": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "observed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "synthetic": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "restored": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "missing": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "status": {
+          "enum": [
+            "complete",
+            "partial",
+            "synthetic",
+            "restored",
+            "mixed",
+            "unverified"
+          ]
+        }
+      }
+    },
+    "MockOrderV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "orderId",
+        "tradeDate",
+        "stage",
+        "limitPrice",
+        "weightPct",
+        "activeMinute",
+        "status"
+      ],
+      "properties": {
+        "orderId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tradeDate": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "stage": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 7
+        },
+        "limitPrice": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "weightPct": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "activeMinute": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1439
+        },
+        "status": {
+          "enum": [
+            "PROPOSED",
+            "FILLED",
+            "EXPIRED",
+            "CANCELLED_EXIT"
+          ]
+        }
+      }
+    },
+    "MockFillV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fillId",
+        "orderId",
+        "tradeDate",
+        "minute",
+        "side",
+        "price",
+        "quantity",
+        "cashAfter"
+      ],
+      "properties": {
+        "fillId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "orderId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tradeDate": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "minute": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1439
+        },
+        "side": {
+          "enum": [
+            "buy",
+            "sell"
+          ]
+        },
+        "price": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "quantity": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "cashAfter": {
+          "type": "number"
+        }
+      }
+    },
+    "SessionResultV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tradeDate",
+        "classification",
+        "snapshotId",
+        "packetId",
+        "decisionIds",
+        "planId",
+        "orders",
+        "fills"
+      ],
+      "properties": {
+        "tradeDate": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "classification": {
+          "enum": [
+            "observed",
+            "synthetic",
+            "restored",
+            "missing"
+          ]
+        },
+        "snapshotId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "packetId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "decisionIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "planId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "orders": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MockOrderV1"
+          }
+        },
+        "fills": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MockFillV1"
+          }
+        }
+      }
+    },
+    "LegacyCoverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "expected",
+        "observed",
+        "simulated",
+        "missing",
+        "status"
+      ],
+      "properties": {
+        "expected": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "observed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "simulated": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "missing": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "status": {
+          "enum": [
+            "ON",
+            "PARTIAL",
+            "SYNTHETIC",
+            "UNVERIFIED"
+          ]
+        }
+      }
+    },
+    "LegacyLedger": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "netPct",
+        "orders",
+        "completed"
+      ],
+      "properties": {
+        "netPct": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "orders": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "completed": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "LegacyDaily": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "date",
+        "status",
+        "synthetic",
+        "hasPriorClose",
+        "submitted",
+        "fills"
+      ],
+      "properties": {
+        "date": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1
+        },
+        "synthetic": {
+          "type": "boolean"
+        },
+        "hasPriorClose": {
+          "type": "boolean"
+        },
+        "submitted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fills": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "PointBReplayResultV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "stress",
+        "coverage",
+        "off",
+        "on",
+        "differencePctPoints",
+        "daily"
+      ],
+      "properties": {
+        "scope": {
+          "enum": [
+            "all",
+            "validation"
+          ]
+        },
+        "stress": {
+          "type": "boolean"
+        },
+        "coverage": {
+          "$ref": "#/$defs/LegacyCoverage"
+        },
+        "off": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "netPct",
+            "orders",
+            "completed"
+          ],
+          "properties": {
+            "netPct": {
+              "type": "number"
+            },
+            "orders": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "completed": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "on": {
+          "$ref": "#/$defs/LegacyLedger"
+        },
+        "differencePctPoints": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "daily": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/LegacyDaily"
+          }
+        }
+      }
+    },
+    "RunResultV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contractVersion",
+        "runId",
+        "idempotencyKey",
+        "payloadSha256",
+        "ticker",
+        "createdAt",
+        "decisionMode",
+        "replaySource",
+        "persistResult",
+        "storedAt",
+        "state",
+        "classification",
+        "coverage",
+        "executionAudit",
+        "sessions",
+        "pointBReplay",
+        "performance"
+      ],
+      "properties": {
+        "contractVersion": {
+          "const": "agentic-v1"
+        },
+        "runId": {
+          "$ref": "#/$defs/UUID"
+        },
+        "idempotencyKey": {
+          "$ref": "#/$defs/UUID"
+        },
+        "payloadSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "ticker": {
+          "const": "010060"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?(?:Z|[+-]\\d{2}:\\d{2})$"
+        },
+        "decisionMode": {
+          "enum": [
+            "off",
+            "on"
+          ]
+        },
+        "replaySource": {
+          "enum": [
+            "baseline_only",
+            "existing_records"
+          ]
+        },
+        "persistResult": {
+          "type": "boolean"
+        },
+        "storedAt": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?(?:Z|[+-]\\d{2}:\\d{2})$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "enum": [
+            "previewed",
+            "persisted",
+            "readback_verified",
+            "rejected",
+            "failed"
+          ]
+        },
+        "classification": {
+          "enum": [
+            "observed",
+            "synthetic",
+            "restored",
+            "mixed",
+            "unverified"
+          ]
+        },
+        "coverage": {
+          "$ref": "#/$defs/CoverageV1"
+        },
+        "executionAudit": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "providerCalls",
+            "decisionGenerations",
+            "storageWrites"
+          ],
+          "properties": {
+            "providerCalls": {
+              "const": 0
+            },
+            "decisionGenerations": {
+              "const": 0
+            },
+            "storageWrites": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1
+            }
+          }
+        },
+        "sessions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/SessionResultV1"
+          }
+        },
+        "pointBReplay": {
+          "$ref": "#/$defs/PointBReplayResultV1"
+        },
+        "performance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "offNetPct",
+            "onNetPct",
+            "differencePctPoints",
+            "eligible"
+          ],
+          "properties": {
+            "offNetPct": {
+              "type": "number"
+            },
+            "onNetPct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "differencePctPoints": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "eligible": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "ErrorEnvelopeV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contractVersion",
+        "error"
+      ],
+      "properties": {
+        "contractVersion": {
+          "const": "agentic-v1"
+        },
+        "error": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "message",
+            "retryable"
+          ],
+          "properties": {
+            "code": {
+              "enum": [
+                "INVALID_REQUEST",
+                "RUN_NOT_FOUND",
+                "IDEMPOTENCY_CONFLICT",
+                "CONTRACT_VIOLATION",
+                "RESPONSE_HASH_MISMATCH",
+                "STORAGE_UNAVAILABLE",
+                "INTERNAL_ERROR"
+              ]
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1
+            },
+            "retryable": {
+              "type": "boolean"
+            },
+            "field": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    }
+  },
+  "anyOf": [
+    {
+      "$ref": "#/$defs/RunRequestV1"
+    },
+    {
+      "$ref": "#/$defs/RunResultV1"
+    },
+    {
+      "$ref": "#/$defs/SnapshotV1"
+    },
+    {
+      "$ref": "#/$defs/PacketV1"
+    },
+    {
+      "$ref": "#/$defs/DecisionV1"
+    },
+    {
+      "$ref": "#/$defs/PlanV1"
+    },
+    {
+      "$ref": "#/$defs/ErrorEnvelopeV1"
+    }
+  ]
+}

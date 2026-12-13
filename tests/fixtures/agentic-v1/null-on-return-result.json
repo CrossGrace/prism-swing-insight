@@ -1,0 +1,77 @@
+{
+  "contractVersion": "agentic-v1",
+  "runId": "0193c6f0-7e84-7b63-85ba-35489d6fa8e4",
+  "idempotencyKey": "0193c6f0-7e84-7b63-85ba-35489d6fa8e1",
+  "payloadSha256": "7777777777777777777777777777777777777777777777777777777777777777",
+  "ticker": "010060",
+  "createdAt": "2026-12-10T23:04:00.000Z",
+  "decisionMode": "on",
+  "replaySource": "existing_records",
+  "persistResult": false,
+  "storedAt": null,
+  "state": "previewed",
+  "classification": "unverified",
+  "coverage": {
+    "expected": 1,
+    "observed": 0,
+    "synthetic": 0,
+    "restored": 0,
+    "missing": 1,
+    "status": "unverified"
+  },
+  "executionAudit": {
+    "providerCalls": 0,
+    "decisionGenerations": 0,
+    "storageWrites": 0
+  },
+  "sessions": [
+    {
+      "tradeDate": "2026-12-11",
+      "classification": "missing",
+      "snapshotId": null,
+      "packetId": null,
+      "decisionIds": [],
+      "planId": null,
+      "orders": [],
+      "fills": []
+    }
+  ],
+  "pointBReplay": {
+    "scope": "validation",
+    "stress": false,
+    "coverage": {
+      "expected": 1,
+      "observed": 0,
+      "simulated": 0,
+      "missing": 1,
+      "status": "UNVERIFIED"
+    },
+    "off": {
+      "netPct": 0,
+      "orders": 4,
+      "completed": 0
+    },
+    "on": {
+      "netPct": null,
+      "orders": 0,
+      "completed": 0
+    },
+    "differencePctPoints": null,
+    "daily": [
+      {
+        "date": "2026-12-11",
+        "status": "UNVERIFIED",
+        "synthetic": false,
+        "hasPriorClose": true,
+        "submitted": 0,
+        "fills": 0
+      }
+    ]
+  },
+  "performance": {
+    "offNetPct": 0,
+    "onNetPct": null,
+    "differencePctPoints": null,
+    "eligible": false
+  }
+}

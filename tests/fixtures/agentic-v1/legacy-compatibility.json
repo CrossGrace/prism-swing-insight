@@ -1,0 +1,100 @@
+{
+  "a1": {
+    "ticker": "010060",
+    "target_date": "2026-12-11",
+    "version": "A1-v2",
+    "mode": "observed",
+    "model": "gpt-5.1",
+    "effort": "high",
+    "as_of": "2026-12-10T23:00:00.000Z",
+    "completed_at": "2026-12-10T23:01:30.000Z",
+    "opinion": {
+      "action": "WAIT",
+      "market": "fixture",
+      "sector": "fixture",
+      "company": "fixture",
+      "rationale": "fixture",
+      "evidence_ids": [
+        "macro:fixture"
+      ]
+    },
+    "evidence": [
+      {
+        "id": "macro:fixture"
+      }
+    ],
+    "usage": null
+  },
+  "l4": {
+    "ticker": "010060",
+    "target_date": "2026-12-11",
+    "version": "point-a-l4:fixture",
+    "mode": "observed",
+    "model": "gpt-5.1",
+    "effort": "high",
+    "as_of": "2026-12-10T23:00:00.000Z",
+    "completed_at": "2026-12-10T23:02:30.000Z",
+    "opinion": {
+      "action": "WAIT",
+      "a1Action": "WAIT",
+      "entryFactor": 1,
+      "spacingFactor": 1,
+      "weights": [
+        35,
+        25,
+        10,
+        10,
+        10,
+        10,
+        0
+      ],
+      "targetFactors": [
+        1,
+        1,
+        1
+      ],
+      "rationale": "fixture",
+      "evidence_ids": [
+        "company:fixture"
+      ]
+    },
+    "evidence": [
+      {
+        "id": "company:fixture"
+      }
+    ],
+    "usage": null
+  },
+  "pointBReplay": {
+    "scope": "validation",
+    "stress": false,
+    "coverage": {
+      "expected": 1,
+      "observed": 1,
+      "simulated": 0,
+      "missing": 0,
+      "status": "ON"
+    },
+    "off": {
+      "netPct": 0,
+      "orders": 4,
+      "completed": 0
+    },
+    "on": {
+      "netPct": 0,
+      "orders": 0,
+      "completed": 0
+    },
+    "differencePctPoints": 0,
+    "daily": [
+      {
+        "date": "2026-12-11",
+        "status": "WAIT",
+        "synthetic": false,
+        "hasPriorClose": true,
+        "submitted": 0,
+        "fills": 0
+      }
+    ]
+  }
+}
