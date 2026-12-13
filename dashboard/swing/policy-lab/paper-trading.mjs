@@ -1,6 +1,6 @@
 import {agentActionLabel, AGENT_VERSION} from './runtime/agentic-decisions.mjs';
 import {kstDate} from './runtime/macro-context.mjs';
-import {adjustedLadder, PLAN_VERSION} from './runtime/order-plans.mjs';
+import {adjustedLadder} from './runtime/order-plans.mjs';
 import {POINT_A} from './runtime/point-a.mjs';
 
 const KEY = 'prism.paper-account.v1';
@@ -13,6 +13,28 @@ const price = new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 2});
 const pct = value => Number.isFinite(value) ? (value > 0 ? '+' : '') + value.toFixed(2) + '%' : '—';
 const won = value => Number.isFinite(value) ? currency.format(value) + '원' : '—';
 const displayAction = action => agentActionLabel(action, AGENT_VERSION);
+const decisionModeLabel = row => {
+  if (!row?.mode) return '모드 미확인';
+  if (row.synthetic === true || ['fixture', 'synthetic'].includes(row.sourceClass) || row.origin === 'fixture')
+    return (row.mode === 'retrospective' ? '과거 복원' : row.mode === 'observed' ? '관측 모드' : '모드 미확인')
+      + ' · 합성 fixture · 실측 아님';
+  if (row.sourceClass === 'restored' || row.mode === 'retrospective')
+    return '과거 복원 · 실측 아님';
+  if (row.mode === 'observed' && row.sourceClass === 'observed') return '장전 실측';
+  if (row.mode === 'observed') return '관측 모드 · provenance 미확인';
+  return '모드 미확인';
+};
+const savedAtLabel = row => row?.persisted === true ? '저장됨'
+  : row?.persisted === false ? '저장 안 됨' : '저장 여부 미확인';
+const timestampLabel = value => {
+  if (value == null || value === '') return '미기록';
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? kstTimestamp.format(date) : '미기록';
+};
+const recordMeta = (row, fallback) => [
+  decisionModeLabel(row), row?.version ?? fallback ?? '버전 미확인',
+  savedAtLabel(row), '저장 시각 ' + timestampLabel(row?.created_at),
+].join(' · ');
 const kstTimestamp = new Intl.DateTimeFormat('ko-KR', {
   dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul',
 });
@@ -319,9 +341,11 @@ function renderDecision(decision, planRow, updateCurrent = true) {
   const asOf = planRow?.as_of ?? decision?.as_of;
   const completed = planRow?.completed_at ?? decision?.completed_at;
   const date = planRow?.target_date ?? decision?.target_date ?? kstDate(Date.now());
-  find('#paper-decision-meta').textContent = [date, AGENT_VERSION + ' · ' + PLAN_VERSION,
-    asOf ? '자료 기준 ' + kstTimestamp.format(new Date(asOf)) : null,
-    completed ? '판단 완료 ' + kstTimestamp.format(new Date(completed)) : null].filter(Boolean).join(' · ');
+  find('#paper-decision-meta').textContent = [date,
+    'A1 ' + recordMeta(decision, null), 'L4 ' + recordMeta(planRow, null),
+    '자료 기준 시각 ' + timestampLabel(asOf),
+    '판단 완료 시각 ' + timestampLabel(completed)]
+    .filter(Boolean).join(' · ');
   const badge = find('#paper-decision-badge');
   badge.textContent = planRow ? displayAction(l4) : '기록 대기';
   badge.dataset.action = l4 ?? '';
@@ -383,21 +407,24 @@ function renderPlanLog(records, decisions = []) {
   if (today && !rows.some(row => row.target_date === today.target_date)) rows.push(today);
   rows.sort((a, b) => a.target_date.localeCompare(b.target_date));
   find('#paper-log-rows').replaceChildren(...(rows.length ? rows.map(row => {
-    const a1 = byDate.get(row.target_date)?.opinion ?? {};
+    const a1Row = byDate.get(row.target_date);
+    const a1 = a1Row?.opinion ?? {};
     const opinion = row.opinion ?? {};
     const adjustment = planAdjustment(row);
-    const values = [row.target_date, displayAction(a1.action ?? opinion.a1Action), displayAction(opinion.action),
-      '−' + (adjustment?.entryDip ?? POINT_A.policy.entryDip) + '%',
-      (adjustment?.weights ?? POINT_A.policy.weights).map(value => value + '%').join(' / '),
-      (adjustment?.targets ?? POINT_A.policy.targets).map(value => '+' + value + '%').join(' / '),
-      opinion.rationale ?? a1.rationale ?? '—'];
+    const values = [row.target_date, recordMeta(a1Row, null),
+      a1.action || opinion.a1Action ? displayAction(a1.action ?? opinion.a1Action) : 'A1 판단 미기록',
+      recordMeta(row, null), opinion.action ? displayAction(opinion.action) : 'L4 판단 미기록',
+      Number.isFinite(adjustment?.entryDip) ? '−' + adjustment.entryDip + '%' : '미기록',
+      Array.isArray(adjustment?.weights) ? adjustment.weights.map(value => value + '%').join(' / ') : '미기록',
+      Array.isArray(adjustment?.targets) ? adjustment.targets.map(value => '+' + value + '%').join(' / ') : '미기록',
+      opinion.rationale ?? a1.rationale ?? '저장된 근거가 없습니다.'];
     const tr = document.createElement('tr');
     values.forEach((value, index) => {
       const cell = tr.insertCell(); cell.textContent = value;
-      if (index === 6) cell.className = 'paper-rationale';
+      if (index === 8) cell.className = 'paper-rationale';
     });
     return tr;
-  }) : [emptyRow(7, '모의투자를 시작하면 거래일별 판단 로그가 표시됩니다.') ]));
+  }) : [emptyRow(9, '모의투자를 시작하면 거래일별 판단 로그가 표시됩니다.') ]));
 }
 
 
@@ -431,12 +458,19 @@ function renderHistoricalLog(decisions, plans, start, end) {
     const dateCell = tr.insertCell();
     dateCell.textContent = decision.target_date;
     const detail = document.createElement('small');
-    detail.textContent = [decision.version ?? AGENT_VERSION, '과거 복원',
-      decision.as_of ? '자료 기준 ' + kstTimestamp.format(new Date(decision.as_of)) : null,
-      decision.completed_at ? '완료 ' + kstTimestamp.format(new Date(decision.completed_at)) : null]
-      .filter(Boolean).join(' · ');
+    detail.textContent = ['자료 기준 시각 ' + timestampLabel(decision.as_of),
+      '판단 완료 시각 ' + timestampLabel(decision.completed_at)].join(' · ');
     dateCell.append(document.createElement('br'), detail);
+    tr.insertCell().textContent = decisionModeLabel(decision) + ' · '
+      + (decision.version ?? 'A1 버전 미확인');
+    tr.insertCell().textContent = '조회된 저장 자료 · 저장 시각 ' + timestampLabel(decision.created_at);
     tr.insertCell().textContent = opinion.action ? displayAction(opinion.action) : 'A1 판단 없음';
+    const planMode = tr.insertCell();
+    planMode.textContent = planRow ? decisionModeLabel(planRow) + ' · ' + (planRow.version ?? 'L4 버전 미확인')
+      : 'L4 저장 기록 없음';
+    tr.insertCell().textContent = planRow
+      ? '조회된 저장 자료 · ' + (timestampLabel(planRow.created_at))
+      : '저장 기록 없음';
     tr.insertCell().textContent = planRow?.opinion?.action
       ? displayAction(planRow.opinion.action) : 'L4 기록 없음';
     tr.insertCell().textContent = historicalPolicySummary(planRow);
@@ -444,7 +478,7 @@ function renderHistoricalLog(decisions, plans, start, end) {
       || [opinion.market, opinion.sector, opinion.company].filter(Boolean).join(' · ')
       || 'A1 판단 근거가 저장되지 않았습니다.';
     return tr;
-  }) : [emptyRow(5, '어제까지 조회된 과거 판단 기록이 없습니다.')]));
+  }) : [emptyRow(9, '어제까지 조회된 과거 판단 기록이 없습니다.')]));
 }
 
 async function loadHistoricalDecisionLog() {
@@ -467,7 +501,7 @@ async function loadHistoricalDecisionLog() {
     }
   } catch (error) {
     find('#paper-history-summary').textContent = '과거 판단 기록을 불러오지 못했습니다.';
-    find('#paper-history-rows').replaceChildren(emptyRow(5,
+    find('#paper-history-rows').replaceChildren(emptyRow(9,
       '기록 조회 오류: ' + (error?.message ?? String(error))));
   }
 }
@@ -761,56 +795,16 @@ function isKrxFollowUpWindow() {
   return weekday >= 1 && weekday <= 5 && time >= '08:45' && time <= '16:00';
 }
 
-function isObservedPlanFallbackWindow() {
-  const time = new Intl.DateTimeFormat('en-GB', {timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'})
-    .format(new Date());
-  return time >= '08:57' && time < '09:00';
-}
-
-async function ensureTodayObservedPlan() {
-  const today = kstDate(Date.now());
-  if (!account || today < account.startDate || !isObservedPlanFallbackWindow()) return;
-  const [decisions, plans] = await Promise.all([
-    loadAgentDecisions(today, today, 'observed'), loadOrderPlans(today, today, 'observed'),
-  ]);
-  const decision = decisions.find(row => row.target_date === today && row.version === AGENT_VERSION);
-  const plan = plans.find(row => row.target_date === today);
-  if (plan) {
-    currentPlan = plan;
-    currentDecision = decision ?? null;
-    renderDecision(currentDecision, currentPlan);
-    return;
-  }
-  // Only repair L4 when the scheduled market-intelligence task already recorded
-  // today's observed A1. A weekday alone does not prove KRX is open.
-  if (!decision) return;
-  const result = await requestChecked('agent-order-plans', {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    signal: AbortSignal.timeout(60_000),
-    body: JSON.stringify({ticker: TICKER, date: today, mode: 'observed', policy}),
-  });
-  if (!result?.opinion?.action || !result?.adjustment) throw new Error('오늘의 장전 L4 주문 계획을 확인하지 못했습니다.');
-  currentDecision = decision;
-  currentPlan = result;
-  renderDecision(decision, result);
-  renderPlanLog([], [decision]);
-  setStatus('예약 수집에서 빠진 오늘 L4 계획을 장 시작 전에 보완했습니다.', 'success');
-}
-
 async function followUpLatest() {
   if (!account || busy || followingUp || document.hidden || find('#paper-trading').hidden || !isKrxFollowUpWindow()) return;
   followingUp = true;
   try {
-    await ensureTodayObservedPlan();
     const status = await requestChecked('minute-dataset?' + new URLSearchParams({ticker: TICKER, status: '1'}), {
       signal: AbortSignal.timeout(15_000),
     });
     if (!status.datasetUpdatedAt || status.datasetUpdatedAt === lastDatasetUpdatedAt) return;
-    setBusy(true);
-    setStatus('저장된 최신 1분봉 변경을 확인했습니다. PointA + Agentic 결과를 다시 계산합니다.');
-    const {source, datasetId, datasetUpdatedAt} = await loadSource();
-    lastDatasetUpdatedAt = datasetUpdatedAt;
-    await simulateCoveredRange(source, datasetId, {datasetUpdatedAt, persist: false});
+    lastDatasetUpdatedAt = status.datasetUpdatedAt;
+    setStatus('새 저장 1분봉을 확인했습니다. 모의 결과는 “결과 다시 계산”을 눌렀을 때 갱신합니다.');
   } catch (error) {
     setStatus('장중 자동 확인 오류 · ' + error.message, 'warning');
   } finally {
