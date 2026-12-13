@@ -6,26 +6,36 @@ Thank you for contributing to the PRISM-INSIGHT project! 🎉
 
 ## Contributor License Agreement
 
-PRISM-INSIGHT is offered under the AGPL-3.0 and under separate commercial
-license terms. To keep that dual-licensing model legally clear, every pull
-request contributor must accept the [Individual Contributor License
-Agreement](CLA.md) before a pull request can be merged.
+The upstream repository, dragon1086/prism-insight, uses the AGPL-3.0 and
+separate commercial license terms. Contributors to that upstream repository
+must accept its [Individual Contributor License Agreement](https://github.com/dragon1086/prism-insight/blob/main/CLA.md)
+before an upstream pull request can be merged.
 
-The CLA does not transfer ownership of your contribution. You keep your
-copyright while granting the Project the rights needed to distribute your
-contribution under both open-source and commercial terms.
+This fork retains .github/workflows/cla.yml for upstream compatibility, but
+the workflow runs its CLA job only in dragon1086/prism-insight. For pull
+requests targeting CrossGrace/prism-swing-insight, the CLA check is skipped
+and is not a merge prerequisite. All other required checks remain in effect,
+including Third-party license compliance. This fork-specific scope does not
+change the upstream CLA or its requirements.
 
-The CLA Assistant will comment on a pull request when a signature is needed.
-After reading the CLA, post the following exact comment on the pull request:
+For pull requests to the upstream repository, the CLA does not transfer
+ownership of your contribution. You keep your copyright while granting the
+Project the rights needed to distribute your contribution under both
+open-source and commercial terms.
+
+The CLA Assistant will comment on an upstream pull request when a signature is
+needed. After reading the upstream CLA, post the following exact comment on
+that upstream pull request:
 
 ```text
 I have read the CLA Document and I hereby sign the CLA
 ```
 
-The signature is normally required once for each version of the CLA. If more
-than one person authored a pull request, every author must sign. A contributor
-must also have authority to submit the contribution; if an employer or another
-party owns relevant rights, obtain the necessary authorization before signing.
+The signature is normally required once for each version of the upstream CLA.
+If more than one person authored a pull request to upstream, every author must
+sign. A contributor must also have authority to submit the contribution; if an
+employer or another party owns relevant rights, obtain the necessary
+authorization before signing the upstream CLA.
 
 ## 📋 How to Contribute
 
@@ -48,7 +58,8 @@ Please report through GitHub Issues for:
 7. **Create Pull Request**: Create PR on GitHub
 
 #### PR Submission Checklist
-- [ ] Read and accept the [CLA](CLA.md)
+- [ ] For pull requests targeting upstream only, read and accept the
+  [upstream CLA](https://github.com/dragon1086/prism-insight/blob/main/CLA.md) and sign if requested
 - [ ] Verify code runs correctly
 - [ ] Perform simple tests for new features
 - [ ] Add appropriate code comments

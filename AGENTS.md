@@ -40,8 +40,12 @@ keep this file to "what to always know" and "where to look first".
   sleep/wait 반복 폴링과 결과 없는 반복 조회로 대기하지 않는다. CI 진행 중에는 독립 작업을 진행하고,
   이어서 실행할 수 없으면 미완료 상태와 실제 재개 경로를 명시한다. 새 증거 없이 실패한 실험을 반복하지 않는다.
 - CI 실패는 실패한 검사와 정확한 head를 확인하고 기존 main에서도 재현되는지 먼저 구분한다. 간헐 실패를
-  반복 재실행으로 넘기지 말고 원인과 재실행 횟수를 기록하며, 모든 검사가 성공하기 전에는 병합하지 않는다.
-  GitHub 자동 병합은 보호 규칙에 없는 검사를 기다리지 않을 수 있으므로, 전체 검사 성공을 직접 확인하기 전에는 사용하지 않는다.
+  반복 재실행으로 넘기지 말고 원인과 재실행 횟수를 기록하며, 모든 필수 검사가 성공하기 전에는 병합하지 않는다.
+  이 포크의 .github/workflows/cla.yml은 원본 dragon1086/prism-insight에서만 CLA 작업을 실행하므로,
+  CrossGrace/prism-swing-insight 대상 PR에서 건너뛴 CLA 체크만 병합 조건에서 제외한다. 제3자
+  라이선스 검사와 나머지 필수 CI는 계속 통과해야 하며, 원본 저장소의 CLA 요구는 그대로다. GitHub
+  자동 병합은 보호 규칙에 없는 검사를 기다리지 않을 수 있으므로, 모든 필수 검사의 성공을 직접
+  확인하기 전에는 사용하지 않는다.
 - PR은 의존 순서·최신 main·다른 세션의 변경을 먼저 확인하고 관련 수정과 검증을 모아 push한다. 대기열 정리는
   자신이 만든 PR의 대체된 커밋으로 한정한다. 후순위 Draft의 최신 검사를 중단하면 미완료로 기록하고,
   병합 전 정확한 최신 head의 모든 필수 CI를 다시 통과시킨다. 다른 세션의 작업은 취소하지 않는다.
@@ -277,7 +281,10 @@ Troubleshooting (Playwright, fonts, KIS auth, OAuth proxy …): `docs/CLAUDE_TRO
 - User instruction (2026-09-06): task-scoped, validated changes may be merged and deployed without a
   separate approval review. Main requires zero approving reviews; keep the PR requirement, CI and
   all other protections. Before merging, check the exact PR head, dependency order, relevant tests and
-  that **every** status check is SUCCESS (`gh pr view N --json statusCheckRollup`, including the license job).
+  that **every required status check except this fork's skipped `CLA` check** is SUCCESS
+  (`gh pr view N --json statusCheckRollup`), including third-party license compliance. The CLA job in
+  `.github/workflows/cla.yml` runs only in dragon1086/prism-insight; this exception does not waive any
+  other check or the upstream CLA requirement.
 - Any feature change, incident repair or deployment first applies the change-scope verification gates in
   `docs/SERVER_GIT_OPERATIONS_ko.md`: clean target, verified commit, ff-only deploy, no destructive
   reset/stash/clean, no credential or runtime-data edits. Record pre-deploy tests, post-deploy smoke,
