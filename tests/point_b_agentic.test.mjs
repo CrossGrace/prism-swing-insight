@@ -162,114 +162,112 @@ test('unverified day cannot add to holdings, risk exits retained', async () => {
   assert.equal(on.net, null);
 });
 
-import { captureFile, replayFiles } from '../tools/point_b_agentic_cli.mjs';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { main as runPointBCommand } from '../tools/point_b_agentic_cli.mjs';
+import {
+  canonicalJson, createPointBRecordStore, POINT_B_BRIDGE_VERSION,
+  POINT_B_POLICY_V2, POINT_B_PROOF_VERSION, runPointBReplayRequest,
+  sha256, sourceProofDigest,
+} from '../tools/point_b_record_store.mjs';
+import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const snapshot = {
-  version: 1,
-  ticker: '010060',
-  validationStart: day,
-  sessions: [
-    [
-      '2026-12-04',
-      [
-        ['090000', 100000, 100000, 100000, 100000, 1],
-        ['151900', 100000, 100000, 100000, 100000, 1],
-      ],
-    ],
-    [
-      day,
-      [
-        ['090000', 100000, 130000, 90000, 100000, 100],
-        ['090100', 100000, 130000, 99000, 100000, 100],
-      ],
-    ],
-  ],
-};
-async function setup(t) {
-  const folder = await mkdtemp(join(tmpdir(), 'point-b-test-'));
-  t.after(() => rm(folder, { recursive: true, force: true }));
-  const input = fixture(day);
-  const calls = [];
-  const clock = () => Date.parse(input.asOf) + calls.length * 6000;
-  const transport = async (url, opts) => {
-    const body = JSON.parse(opts.body);
-    calls.push({ url, body });
-    const reply = calls.length === 1 ? input.a1 : input.l4;
-    return Response.json({
-      status: 'completed',
-      output: [{ content: [{ type: 'output_text', text: reply.text }] }],
-    });
+function hashOnlyObservedPacket(date) {
+  const at = (time) => date + 'T' + time + '+09:00';
+  const snapshotCore = {
+    contractVersion: 'agentic-v1', snapshotId: 'preopen:010060:' + date,
+    ticker: '010060', tradeDate: date, source: 'observed', origin: 'direct_capture',
+    asOf: at('08:00:00'), capturedAt: at('07:59:00'), availableAt: at('08:00:00'),
+    evidence: [{ id: 'macro:fixture', kind: 'official_macro', availableAt: at('07:58:00'), sha256: 'c'.repeat(64) }],
   };
-  return {
-    folder,
-    input,
-    calls,
-    options: { key: 'test-only-placeholder', clock, transport },
-    file: join(folder, 'point-b-' + day + '.json'),
+  const sourceSnapshot = {
+    ...snapshotCore, contentSha256: sha256(canonicalJson(snapshotCore)),
   };
+  const packetCore = {
+    contractVersion: 'agentic-v1', packetId: 'packet:' + sourceSnapshot.snapshotId,
+    ticker: '010060', tradeDate: date, sourceClass: 'observed',
+    snapshotId: sourceSnapshot.snapshotId, snapshotSha256: sourceSnapshot.contentSha256,
+    asOf: sourceSnapshot.asOf, generatedAt: at('08:00:01'), evidenceIds: ['macro:fixture'],
+  };
+  const packetRecord = {
+    ...packetCore, contentSha256: sha256(canonicalJson(packetCore)),
+  };
+  const packet = fixture(date);
+  packet.source = 'observed';
+  packet.policyVersion = POINT_B_POLICY_V2;
+  packet.providerOrigin = 'direct_provider';
+  packet.snapshot = sourceSnapshot;
+  packet.packetRecord = packetRecord;
+  return { packet, sourceSnapshot, packetRecord };
 }
-test('mocked observed contract: capture, persist, offline ON and tamper detection', async (t) => {
-  const { folder, input, calls, options, file } = await setup(t);
-  input.macro.available_at = '2026-12-06 23:35:00+00';
-  input.macro.executive_summary = { generatedAt: 'late' };
-  input.macro.indicators.push({ id: 'missing', status: 'missing' });
-  const result = await captureFile(
-    { source: 'observed', macro: input.macro, company: input.company },
-    folder,
-    options,
-  );
-  assert.equal(result.status, 'ALLOW');
-  assert.equal(calls.length, 2);
-  assert(calls.every((r) => r.url === 'https://api.openai.com/v1/responses'));
-  assert.equal(JSON.parse(calls[1].body.input).agentIntelligence.action, 'ALLOW');
-  assert.match(calls[1].body.instructions, /7차 비중은 반드시 0/);
-  const persisted = await readFile(file, 'utf8');
-  assert(!persisted.includes(options.key));
-  const packet = JSON.parse(persisted);
-  assert.match(packet.l4.requestSha256, /^[0-9a-f]{64}$/);
-  assert.equal((await captureFile(input, folder, options)).status, 'ALREADY_RECORDED');
-  const report = await replayFiles(snapshot, folder, { scope: 'validation' });
-  assert.equal(report.coverage.status, 'ON');
-  assert.equal(report.daily[0].fills, 1);
-  assert.equal(report.on.orders, 6);
-  assert(Number.isFinite(report.on.netPct));
-  assert.notEqual(report.differencePctPoints, 0);
-  const mixed = await replayFiles(snapshot, folder);
-  assert.equal(mixed.coverage.status, 'PARTIAL');
-  assert.equal(mixed.on.netPct, null);
-  assert.equal(mixed.daily[0].status, 'UNVERIFIED');
-  assert.equal(mixed.daily[1].fills, 1);
-  const original = packet.l4.text;
-  packet.l4.text = original.replace('ALLOW', 'AVOID');
-  await writeFile(file, JSON.stringify(packet));
-  assert.equal((await replayFiles(snapshot, folder)).coverage.status, 'UNVERIFIED');
-  packet.l4.text = original;
-  packet.macro.indicators[0].value = 8;
-  await writeFile(file, JSON.stringify(packet));
-  assert.equal((await replayFiles(snapshot, folder)).on.orders, 0);
-  await writeFile(file, '{');
-  assert.equal((await replayFiles(snapshot, folder)).daily[1].status, 'INVALID_JSON');
-  assert.equal(calls.length, 2);
-});
-test('capture rejects late inputs before network and never retries failed calls', async (t) => {
-  const { folder, input, calls, options } = await setup(t);
-  assert.equal((await captureFile(input, folder, options)).status, 'UNVERIFIED');
-  input.source = 'observed';
-  input.company.phase = 'late';
-  assert.equal((await captureFile(input, folder, options)).status, 'INVALID_TIME');
-  input.company.phase = 'preopen';
-  const late = () => Date.parse(day + 'T08:50:00+09:00');
-  assert.equal((await captureFile(input, folder, { ...options, clock: late })).status, 'INVALID_TIME');
-  assert.equal(calls.length, 0);
-  let attempts = 0;
-  const transport = async () => {
-    attempts++;
-    throw new DOMException('timeout', 'TimeoutError');
+
+test('hash-matching local records cannot promote unproven observed provenance', async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), 'point-b-agentic-'));
+  const storage = join(workspace, 'storage');
+  await mkdir(storage, { recursive: true });
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+
+  const records = createPointBRecordStore({ root: storage });
+  const dataset = {
+    version: 1, ticker: '010060', validationStart: day,
+    sessions: [
+      ['2026-12-04', [
+        ['090000', 100000, 101000, 99000, 100000, 100],
+        ['151900', 100000, 101000, 99000, 100000, 100],
+      ]],
+      [day, [
+        ['090000', 100000, 101000, 99000, 100000, 100],
+        ['151900', 100000, 101000, 99000, 100000, 100],
+      ]],
+    ],
   };
-  assert.equal((await captureFile(input, folder, { ...options, transport })).status, 'TIMEOUT');
-  assert.equal(attempts, 1);
-  assert.equal((await replayFiles(snapshot, folder)).coverage.status, 'UNVERIFIED');
+  const datasetId = sha256(JSON.stringify(dataset));
+  const packetId = 'packet:hash-only-20261207';
+  const attestationId = 'proof:hash-only-20261207';
+  const { packet, sourceSnapshot, packetRecord } = hashOnlyObservedPacket(day);
+  const proof = {
+    contractVersion: POINT_B_PROOF_VERSION, classification: 'observed',
+    policyVersion: POINT_B_POLICY_V2, tradeDate: day, packetRecordId: packetId,
+    datasetId, datasetSha256: datasetId,
+    recordSha256: sha256(canonicalJson(packet)),
+    snapshotId: sourceSnapshot.snapshotId, snapshotSha256: sourceSnapshot.contentSha256,
+    packetId: packetRecord.packetId, packetSha256: packetRecord.contentSha256,
+    a1: { version: 'A1-v2', mode: 'observed', rowSha256: 'a'.repeat(64) },
+    l4: { version: 'L4-v3:' + 'd'.repeat(64), mode: 'observed', rowSha256: 'b'.repeat(64) },
+  };
+  proof.attestationSha256 = sourceProofDigest(proof);
+  assert.equal(proof.recordSha256, sha256(canonicalJson(packet)));
+  assert.equal(proof.attestationSha256, sourceProofDigest(proof));
+  await records.put('packet', packetId, packet);
+  await records.put('attestation', attestationId, proof);
+
+  const result = await runPointBReplayRequest({
+    contractVersion: POINT_B_BRIDGE_VERSION, ticker: '010060', datasetId,
+    policyVersion: POINT_B_POLICY_V2, scope: 'validation', stress: false,
+    artifacts: { [day]: { packetId, attestationId } },
+  }, {
+    root: storage, recordStore: records,
+    loadDataset: async () => dataset,
+    store: async () => [],
+  });
+  assert.equal(result.sourceProof[day].status, 'UNVERIFIED');
+  assert.equal(result.sourceProof[day].reason, 'S1_EXPORT_UNAVAILABLE');
+  assert.equal(result.onEligibility, 'UNVERIFIED');
+  assert.equal(result.on.net, null);
+  assert.equal(result.difference, null);
+
+});
+
+test('legacy CLI capture and folder replay calls fail closed', async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), 'point-b-agentic-cli-'));
+  const storage = join(workspace, 'storage');
+  await mkdir(storage, { recursive: true });
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+
+  for (const args of [
+    ['capture', 'input.json', 'folder', '--live-preopen'],
+    ['replay', 'dataset.json', 'folder'],
+  ]) {
+    await assert.rejects(runPointBCommand(args, { root: storage }), error => error.code === 'USAGE');
+  }
 });
