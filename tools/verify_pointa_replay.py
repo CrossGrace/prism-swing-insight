@@ -99,7 +99,17 @@ def verify(browser, url, width):
     page.route(url + "/api/**", api)
     page.goto(url + "/#agentic-decision")
     expect(page.locator("#a1-coverage")).to_contain_text("시황 원장 2거래일")
-    expect(page.locator("#aw-journal-rows tr")).to_have_count(4)
+    journal_rows = page.locator("#aw-journal-rows tr")
+    expect(journal_rows).to_have_count(7)
+    journal_entries = journal_rows.all()
+    today = "2026-12-09"
+    visible_dates = [*DAYS, today]
+    expected_dates = [day for day in visible_dates for _ in range(2)] + [today]
+    expected_modes = ["관측 모드", "과거 복원 모드"] * len(visible_dates) + ["PointA 검토"]
+    expected_states = ["관측 기록 없음", "복원 기록 없음"] * len(visible_dates) + ["검토 기록 없음"]
+    assert [row.locator("td").nth(0).inner_text() for row in journal_entries] == expected_dates
+    assert [row.locator("td").nth(1).inner_text() for row in journal_entries] == expected_modes
+    assert [row.locator("td").nth(2).inner_text() for row in journal_entries] == expected_states
     page.locator('[data-aw-tab="policy"]').click()
     expect(page.locator("#aw-pointa-review-status")).to_contain_text("검토 서버 점검 중")
     expect(page.locator("#aw-pointa-review")).to_be_disabled()
