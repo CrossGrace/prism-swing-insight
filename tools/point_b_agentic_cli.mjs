@@ -1,103 +1,57 @@
-// Local research only. Capture is explicit and separate from offline replay.
-import { readFile, writeFile, mkdir, open, unlink } from 'node:fs/promises';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { prepareReplay } from '../dashboard/swing/policy-lab/runtime/market.mjs';
-import { kstDate } from '../dashboard/swing/policy-lab/runtime/macro-context.mjs';
-import { capturePreopen, compare } from './point_b_agentic.mjs';
+import {pathToFileURL} from 'node:url';
+import {
+  createPointBRecordStore, isOpaqueId, PointBBridgeError, runPointBReplayRequest,
+} from './point_b_record_store.mjs';
 
-const read = async (file) => JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
-const destination = (folder, date) => join(folder, 'point-b-' + date + '.json');
-
-export async function captureFile(input, folder, options) {
-  const date = kstDate((options.clock ?? Date.now)());
-  const file = destination(folder, date);
-  await mkdir(folder, { recursive: true });
-  const lock = await open(file + '.lock', 'wx', 0o600);
-  try {
-    try {
-      await readFile(file);
-      return { date, status: 'ALREADY_RECORDED' };
-    } catch (e) {
-      if (e.code !== 'ENOENT') throw e;
-    }
-    const result = await capturePreopen(input, options);
-    if (result.date !== date) throw Error('DATE_CHANGED');
-    if (result.packet) await writeFile(file, JSON.stringify(result.packet), { flag: 'wx', mode: 0o600 });
-    return { date, status: result.status, saved: Boolean(result.packet) };
-  } finally {
-    await lock.close();
-    await unlink(file + '.lock');
-  }
+function usage() { throw new PointBBridgeError('USAGE',400); }
+function parseInput(args) {
+  if (args.length !== 2 || args[0] !== '--input-file' || !args[1]) usage();
+  return args[1];
+}
+function parseImport(args) {
+  if (args.length !== 4 || args[0] !== '--id' || args[2] !== '--input-file' || !args[1] || !args[3]) usage();
+  if (!isOpaqueId(args[1])) throw new PointBBridgeError('INVALID_ID',400);
+  return {id:args[1], file:args[3]};
+}
+function parseReplay(args) {
+  if (!['--input-file','--result-id'].includes(args[0]) || !args[1]) usage();
+  const result = {file:args[1], resultId:undefined};
+  if (args.length === 2) return result;
+  if (args.length !== 4 || args[2] !== '--result-id' || !isOpaqueId(args[3])) usage();
+  result.resultId = args[3];
+  return result;
 }
 
-export async function replayFiles(source, folder, { stress = false, scope = 'all' } = {}) {
-  if (source.ticker !== '010060' || !['all', 'validation'].includes(scope)) throw Error('INVALID_INPUT');
-  const { search, validation } = prepareReplay(source);
-  const days = scope === 'validation' ? validation : [...search, ...validation];
-  const packets = {};
-  const errors = new Set();
-  for (const { date } of days) {
-    try {
-      packets[date] = await read(destination(folder, date));
-    } catch (e) {
-      if (e instanceof SyntaxError) errors.add(date);
-      else if (e.code !== 'ENOENT') throw e;
+export async function main(args = process.argv.slice(2), options = {}) {
+  const root = options.root ?? process.env.PRISM_STORAGE_ROOT;
+  const records = options.recordStore ?? createPointBRecordStore({root});
+  const [command, ...rest] = args;
+  if (command === 'import-packet' || command === 'import-attestation') {
+    const {id, file} = parseImport(rest);
+    const payload = await records.readInputFile(file);
+    const kind = command === 'import-packet' ? 'packet' : 'attestation';
+    const stored = await records.put(kind,id,payload);
+    return {kind, id, created:stored.created};
+  }
+  if (command === 'replay') {
+    const {file, resultId} = parseReplay(rest);
+    let input = await records.readInputFile(file);
+    if (resultId) {
+      if (input?.resultId !== undefined && input.resultId !== resultId) {
+        throw new PointBBridgeError('IDEMPOTENCY_CONFLICT',409);
+      }
+      input = {...input, resultId};
     }
+    return runPointBReplayRequest(input,{...options,root,recordStore:records});
   }
-  const { audit, coverage, off, on, difference } = await compare(days, packets, { stress });
-  const summary = (ledger) => ({
-    netPct: ledger.net,
-    orders: ledger.orders.length,
-    completed: ledger.completed,
-  });
-  return {
-    scope,
-    stress,
-    coverage,
-    off: summary(off),
-    on: summary(on),
-    differencePctPoints: difference,
-    daily: audit.map(({ date, status, synthetic }, i) => ({
-      date,
-      status: errors.has(date) ? 'INVALID_JSON' : status,
-      synthetic: Boolean(synthetic),
-      hasPriorClose: days[i].priorCompleteClose > 0,
-      submitted: on.orders.filter((o) => o.date === date).length,
-      fills: on.events.filter((e) => e.date === date && e.side === 'buy').length,
-    })),
-  };
-}
-
-async function main([command, file, folder, ...flags]) {
-  if (!file || !folder) throw Error('USAGE');
-  const input = await read(file);
-  if (command === 'capture' && flags.length === 1 && flags[0] === '--live-preopen') {
-    if (input.source !== 'observed') throw Error('OBSERVED_INPUT_REQUIRED');
-    const result = await captureFile(input, folder, { key: process.env.OPENAI_API_KEY });
-    if (!result.saved && result.status !== 'ALREADY_RECORDED') process.exitCode = 2;
-    return result;
-  }
-  if (command === 'replay' && flags.every((f) => ['--stress', '--validation'].includes(f))) {
-    return replayFiles(input, folder, {
-      stress: flags.includes('--stress'),
-      scope: flags.includes('--validation') ? 'validation' : 'all',
-    });
-  }
-  throw Error('USAGE');
+  usage();
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
-    console.log(JSON.stringify(await main(process.argv.slice(2)), null, 2));
+    console.log(JSON.stringify(await main(),null,2));
   } catch (error) {
-    console.error(
-      ['OBSERVED_INPUT_REQUIRED', 'INVALID_INPUT', 'USAGE'].includes(error.message)
-        ? error.message
-        : error.code === 'EEXIST'
-          ? 'CAPTURE_LOCKED'
-          : 'INPUT_OR_STORAGE_ERROR',
-    );
+    console.error(error instanceof PointBBridgeError ? error.code : 'BRIDGE_FAILED');
     process.exitCode = 1;
   }
 }
