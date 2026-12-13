@@ -34,6 +34,7 @@ function databaseFor(root = prismStorageRoot()) {
   chmodSync(directory, 0o700);
   const db = new DatabaseSync(dbPath);
   db.exec(`
+    PRAGMA busy_timeout = 5000;
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = FULL;
     CREATE TABLE IF NOT EXISTS prism_records (
@@ -123,7 +124,7 @@ function matchFilter(row, expression) {
   }
   if (operator === 'is') {
     const expected = operand === 'null' ? null : operand === 'true';
-    return value === expected;
+    return expected === null ? value === null || value === undefined : value === expected;
   }
   if (operator === 'in') {
     const members = operand.startsWith('(') && operand.endsWith(')')
@@ -223,7 +224,8 @@ export async function requestTable(table, query = {}, options = {}, {root = pris
     const body = parseBody(options.body);
     const inserted = [];
     const conflictFields = params.on_conflict;
-    const ignoreDuplicates = String(options.prefer ?? '').includes('resolution=ignore-duplicates');
+    const ignoreDuplicates = String(options.prefer ?? '').includes('resolution=ignore-duplicates')
+      || table === 'prism_simulation_runs';
     db.exec('BEGIN IMMEDIATE');
     try {
       const find = db.prepare('SELECT record_key FROM prism_records WHERE table_name = ? AND record_key = ?');
@@ -233,8 +235,10 @@ export async function requestTable(table, query = {}, options = {}, {root = pris
         if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error('Local rows must be objects.');
         const key = stableKey(table, row, conflictFields);
         if (ignoreDuplicates && find.get(table, key)) continue;
-        put.run(table, key, JSON.stringify(row));
-        inserted.push(row);
+        const storedRow = table === 'prism_simulation_runs' && row.created_at == null
+          ? {...row, created_at: new Date().toISOString()} : row;
+        put.run(table, key, JSON.stringify(storedRow));
+        inserted.push(storedRow);
       }
       db.exec('COMMIT');
     } catch (error) {
