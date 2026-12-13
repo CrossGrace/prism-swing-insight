@@ -21,6 +21,10 @@ const p = {
   restingDepth: 6,
 };
 const ticker = '010060';
+const POINT_B_POLICY_V1 = 'point-b-research-v1';
+const POINT_B_POLICY_V2 = 'point-b-research-v2';
+const POINT_B_POLICY_VERSIONS = [POINT_B_POLICY_V1, POINT_B_POLICY_V2];
+const validSha256 = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const requireThat = (ok, status) => {
   if (!ok) throw Error(status);
 };
@@ -28,12 +32,78 @@ const requireThat = (ok, status) => {
 const iso = (ms) => new Date(ms).toISOString();
 const sha = (body) => createHash('sha256').update(body).digest('hex');
 
+function hasDirectObservedProvenance(input, date) {
+  const snapshot = input?.snapshot;
+  const packet = input?.packetRecord;
+  if (
+    snapshot?.contractVersion !== 'agentic-v1' ||
+    snapshot.ticker !== ticker ||
+    snapshot.tradeDate !== date ||
+    snapshot.source !== 'observed' ||
+    snapshot.origin !== 'direct_capture' ||
+    !snapshot.snapshotId ||
+    !validSha256(snapshot.contentSha256) ||
+    !Array.isArray(snapshot.evidence) ||
+    !snapshot.evidence.length ||
+    packet?.contractVersion !== 'agentic-v1' ||
+    packet.ticker !== ticker ||
+    packet.tradeDate !== date ||
+    packet.sourceClass !== 'observed' ||
+    !packet.packetId ||
+    !validSha256(packet.contentSha256) ||
+    packet.snapshotId !== snapshot.snapshotId ||
+    packet.snapshotSha256 !== snapshot.contentSha256 ||
+    packet.asOf !== snapshot.asOf ||
+    !Array.isArray(packet.evidenceIds) ||
+    !packet.evidenceIds.length ||
+    !packet.evidenceIds.every((id) => typeof id === 'string' && id.length > 0)
+  )
+    return false;
+
+  const snapshotAsOf = timestamp(snapshot.asOf);
+  const generatedAt = timestamp(packet.generatedAt);
+  const inputAsOf = timestamp(input.asOf);
+  return (
+    Number.isFinite(snapshotAsOf) &&
+    Number.isFinite(generatedAt) &&
+    Number.isFinite(inputAsOf) &&
+    snapshotAsOf >= openTime(date, 480) &&
+    snapshotAsOf < openTime(date, 530) &&
+    generatedAt < openTime(date, 530) &&
+    Number.isFinite(timestamp(snapshot.capturedAt)) &&
+    Number.isFinite(timestamp(snapshot.availableAt)) &&
+    timestamp(snapshot.capturedAt) <= timestamp(snapshot.availableAt) &&
+    timestamp(snapshot.availableAt) <= snapshotAsOf &&
+    snapshotAsOf <= inputAsOf &&
+    snapshot.evidence.every(
+      (item) =>
+        item &&
+        typeof item.id === 'string' &&
+        item.id.length > 0 &&
+        validSha256(item.sha256) &&
+        timestamp(item.availableAt) <= snapshotAsOf &&
+        packet.evidenceIds.includes(item.id),
+    ) &&
+    generatedAt >= snapshotAsOf &&
+    generatedAt <= inputAsOf
+  );
+}
+
 export async function capturePreopen(
-  { source, macro, company },
-  { clock = Date.now, transport = fetch, key } = {},
+  { source, macro, company, snapshot, packetRecord },
+  { clock = Date.now, transport = fetch, key, policyVersion = POINT_B_POLICY_V1 } = {},
 ) {
   const start = clock();
   const date = new Date(start + 9 * 3600000).toISOString().slice(0, 10);
+  if (!POINT_B_POLICY_VERSIONS.includes(policyVersion))
+    return { date, status: 'UNSUPPORTED_POLICY_VERSION' };
+  const observedInput = { source, asOf: iso(start), macro, company, snapshot, packetRecord };
+  if (
+    policyVersion === POINT_B_POLICY_V2 &&
+    source === 'observed' &&
+    (!hasDirectObservedProvenance(observedInput, date) || transport !== globalThis.fetch)
+  )
+    return { date, status: 'UNVERIFIED' };
   if (source !== 'observed' || !macro || !company) return { date, status: 'UNVERIFIED' };
   if (!key?.trim()) return { date, status: 'MISSING_KEY' };
   // Postgres exports use a space and +00. Only normalize explicit UTC offsets.
@@ -43,8 +113,13 @@ export async function capturePreopen(
       : value;
   const packet = {
     source: 'observed',
-    format: 'point-b-capture-v1',
+    format: policyVersion === POINT_B_POLICY_V2 ? 'point-b-capture-v2' : 'point-b-capture-v1',
     asOf: iso(start),
+    ...(snapshot ? { snapshot } : {}),
+    ...(packetRecord ? { packetRecord } : {}),
+    ...(policyVersion === POINT_B_POLICY_V2
+      ? { policyVersion, providerOrigin: 'direct_provider' }
+      : {}),
     macro: {
       report_date: macro.report_date,
       phase: macro.phase,
@@ -64,33 +139,47 @@ export async function capturePreopen(
       sections: company.sections,
     },
   };
-  const result = await decide(date, packet, { transport, clock, key });
+  const result = await decide(date, packet, { transport, clock, key }, policyVersion);
   if (!result.plan) return { date, status: result.status };
   // Verify the persisted representation before accepting it.
-  const verified = await decide(date, JSON.parse(JSON.stringify(packet)));
+  const verified = await decide(date, JSON.parse(JSON.stringify(packet)), undefined, policyVersion);
   return verified.plan ? { date, status: verified.status, packet } : { date, status: verified.status };
 }
 
-async function decide(date, input, capture) {
+async function decide(date, input, capture, policyVersion = POINT_B_POLICY_V1) {
   let status = 'UNVERIFIED';
   try {
     const { macro: m, company: c, asOf } = input ?? {};
     if (!isAgentDay(date) || !m || !c) return { date, status };
     const synthetic = input.source === 'synthetic';
     if (!synthetic && input.source !== 'observed') return { date, status };
+    if (
+      policyVersion === POINT_B_POLICY_V2 &&
+      !synthetic &&
+      (input.policyVersion !== POINT_B_POLICY_V2 ||
+        input.providerOrigin !== 'direct_provider' ||
+        !hasDirectObservedProvenance(input, date))
+    )
+      return { date, status: 'UNVERIFIED' };
     status = 'INVALID_TIME';
     const start = timestamp(asOf),
       deadline = openTime(date, 530),
       midnight = openTime(date, 0);
+    if (policyVersion === POINT_B_POLICY_V2)
+      requireThat(start >= openTime(date, 480), 'INVALID_TIME');
+    const evidenceCutoff =
+      policyVersion === POINT_B_POLICY_V2 && !synthetic
+        ? timestamp(input.snapshot.asOf)
+        : start;
     requireThat(
       [m, c].every((x) => x.phase === 'preopen' && x.report_date === date && !x.reconstructed) &&
         c.ticker === ticker &&
         !m.executive_summary &&
         midnight <= timestamp(m.captured_at) &&
         timestamp(m.captured_at) <= timestamp(m.available_at) &&
-        timestamp(m.available_at) <= start &&
+        timestamp(m.available_at) <= evidenceCutoff &&
         midnight <= timestamp(c.collected_at) &&
-        timestamp(c.collected_at) <= start &&
+        timestamp(c.collected_at) <= evidenceCutoff &&
         start < deadline &&
         m.indicators.length &&
         m.indicators.every(
@@ -132,12 +221,15 @@ async function decide(date, input, capture) {
       }
       return rows.filter((r) => q.version === 'eq.' + r.version);
     };
-    let now = start,
+    let now =
+        policyVersion === POINT_B_POLICY_V2 && !synthetic
+          ? Math.max(start, timestamp(input.packetRecord.generatedAt))
+          : start,
       index = 0;
     async function fetcher(url, opts) {
       const stage = ['a1', 'l4'][index++];
       requireThat(stage && url === 'https://api.openai.com/v1/responses', 'INVALID_REQUEST');
-      if (input.format === 'point-b-capture-v1') {
+      if (['point-b-capture-v1', 'point-b-capture-v2'].includes(input.format)) {
         const body = JSON.parse(opts.body);
         // The upstream default interprets WAIT as permission to trade.
         body.instructions = body.instructions
@@ -194,8 +286,11 @@ async function decide(date, input, capture) {
       if (!synthetic) {
         status = 'UNVERIFIED';
         requireThat(packet.requestSha256 === sha(opts.body), status);
-        if (input.format === 'point-b-capture-v1')
-          requireThat(typeof packet.text === 'string' && packet.responseSha256 === sha(packet.text), status);
+        if (policyVersion === POINT_B_POLICY_V2 || input.format === 'point-b-capture-v1')
+          requireThat(
+            typeof packet.text === 'string' && packet.responseSha256 === sha(packet.text),
+            status,
+          );
       }
       status = 'INVALID_JSON';
       const obj = JSON.parse(packet.text);
@@ -240,18 +335,20 @@ async function decide(date, input, capture) {
 }
 
 // The same Point B accounting applies on both sides. A missing decision never authorizes a buy.
-function simulate(days, plans, stress) {
+function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1) {
   const capital = POINT_A.initialCapital,
     slip = (stress ? 40 : p.slip) / 10000;
   const fee = p.fee / 10000,
     tax = p.tax / 10000,
     penetration = stress ? 0.997 : 0.999;
   const orders = [],
-    events = [];
+    events = [],
+    signals = [];
   let cash = capital,
     position = null,
     shares = 0,
-    completed = 0;
+    completed = 0,
+    pendingStop = null;
   for (const [day, { date, priorCompleteClose, bars }] of days.entries()) {
     const plan = plans?.get(date);
     const anchor = position?.anchor ?? priorCompleteClose;
@@ -271,9 +368,14 @@ function simulate(days, plans, stress) {
     const targets = plan?.targets ?? p.targets;
     for (const b of bars) {
       if (b.minute < 540) continue;
+      const liquid = Number.isFinite(b.volume) && b.volume > 0;
       const order = pending.get(position?.stage ?? 0);
       let bought = false;
-      if (order && b.volume > 0 && b.low <= order.limit * penetration) {
+      if (
+        order &&
+        (policyVersion === POINT_B_POLICY_V2 ? liquid : b.volume > 0) &&
+        b.low <= order.limit * penetration
+      ) {
         const budget = position?.budget ?? Math.min(capital, cash);
         const qty = Math.floor(
           Math.min(cash, (budget * order.weight) / 100) / (order.limit * (1 + fee + slip)),
@@ -301,6 +403,7 @@ function simulate(days, plans, stress) {
       }
       if (!position) continue;
       function sell(qty, price, reason) {
+        if (policyVersion === POINT_B_POLICY_V2) requireThat(liquid, 'INELIGIBLE_FILL_BAR');
         cash += qty * price * (1 - fee - tax - slip);
         shares -= qty;
         events.push({ date, minute: b.minute, side: 'sell', price, qty, cash, reason });
@@ -308,12 +411,51 @@ function simulate(days, plans, stress) {
         pending.clear();
         if (!shares) {
           position = null;
+          pendingStop = null;
           completed++;
         }
       }
+      if (policyVersion === POINT_B_POLICY_V2 && pendingStop && liquid) {
+        const price = Math.min(b.open, pendingStop.price);
+        pendingStop.signal.status = 'FILLED';
+        pendingStop.signal.fillMinute = b.minute;
+        pendingStop.signal.fillPrice = price;
+        sell(shares, price, 'STOP');
+        continue;
+      }
       const stop = position.avg * (1 - p.stop / 100);
-      if (position.stage === 6 && b.low <= stop) sell(shares, Math.min(b.open, stop), 'STOP');
-      else if (!bought && b.volume > 0) {
+      if (position.stage === 6 && b.low <= stop) {
+        if (policyVersion === POINT_B_POLICY_V2 && !liquid) {
+          if (!pendingStop) {
+            const signal = {
+              date,
+              minute: b.minute,
+              side: 'sell',
+              reason: 'STOP',
+              triggerPrice: stop,
+              status: 'PENDING_VOLUME',
+            };
+            signals.push(signal);
+            pendingStop = { price: stop, signal };
+          }
+          continue;
+        }
+        if (policyVersion === POINT_B_POLICY_V2) {
+          const signal = {
+            date,
+            minute: b.minute,
+            side: 'sell',
+            reason: 'STOP',
+            triggerPrice: stop,
+            status: 'FILLED',
+            fillMinute: b.minute,
+            fillPrice: Math.min(b.open, stop),
+          };
+          signals.push(signal);
+        }
+        sell(shares, Math.min(b.open, stop), 'STOP');
+        if (policyVersion === POINT_B_POLICY_V2) continue;
+      } else if (!bought && (policyVersion === POINT_B_POLICY_V2 ? liquid : b.volume > 0)) {
         while (position && position.sold < 3) {
           const price = Math.ceil((position.avg * (1 + targets[position.sold] / 100)) / 500) * 500;
           if (b.high * (1 - slip) < price) break;
@@ -327,10 +469,31 @@ function simulate(days, plans, stress) {
     }
   }
   const value = shares * days.at(-1).bars.at(-1).close;
-  return { orders, events, completed, net: 100 * ((cash + value * (1 - fee - tax - slip)) / capital - 1) };
+  const result = {
+    orders,
+    events,
+    completed,
+    net: 100 * ((cash + value * (1 - fee - tax - slip)) / capital - 1),
+  };
+  if (policyVersion === POINT_B_POLICY_V2 && signals.length) result.signals = signals;
+  return result;
 }
 
-export async function compare(days, packets = {}, { stress = false } = {}) {
+export async function compare(
+  days,
+  packets = {},
+  { stress = false, policyVersion: requestedPolicyVersion } = {},
+) {
+  const recordedVersions = [
+    ...new Set(Object.values(packets).map((packet) => packet?.policyVersion).filter(Boolean)),
+  ];
+  const policyVersion = requestedPolicyVersion ?? recordedVersions[0] ?? POINT_B_POLICY_V1;
+  requireThat(
+    recordedVersions.length <= 1 &&
+      recordedVersions.every((version) => version === policyVersion) &&
+      POINT_B_POLICY_VERSIONS.includes(policyVersion),
+    'INVALID_POLICY_VERSION',
+  );
   requireThat(
     days.length > 0 &&
       days.every(
@@ -341,9 +504,11 @@ export async function compare(days, packets = {}, { stress = false } = {}) {
       ),
     'INVALID_SESSIONS',
   );
-  const audit = await Promise.all(days.map(({ date }) => decide(date, packets[date])));
-  const off = simulate(days, null, stress);
-  const on = simulate(days, new Map(audit.map((row) => [row.date, row])), stress);
+  const audit = await Promise.all(
+    days.map(({ date }) => decide(date, packets[date], undefined, policyVersion)),
+  );
+  const off = simulate(days, null, stress, POINT_B_POLICY_V1);
+  const on = simulate(days, new Map(audit.map((row) => [row.date, row])), stress, policyVersion);
   const observed = audit.filter((row) => row.plan && !row.synthetic).length;
   const simulated = audit.filter((row) => row.plan && row.synthetic).length;
   const complete = observed === days.length;
