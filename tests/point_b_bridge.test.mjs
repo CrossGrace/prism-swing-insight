@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {mkdir, mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {dirname, join, resolve} from 'node:path';
+import {dirname, join, relative, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
 import {closePrismLocalStores, requestDatasets} from '../tools/prism_local_store.mjs';
@@ -76,6 +76,19 @@ async function withWorkspace(callback) {
     else process.env.PRISM_STORAGE_ROOT = previous;
     await rm(root,{recursive:true,force:true});
   }
+}
+
+async function storageSnapshot(root) {
+  const files = [];
+  async function visit(directory) {
+    for (const entry of await readdir(directory,{withFileTypes:true})) {
+      const file = join(directory,entry.name);
+      if (entry.isDirectory()) await visit(file);
+      else files.push([relative(root,file),(await readFile(file)).toString('base64')]);
+    }
+  }
+  await visit(root);
+  return files.sort(([a],[b]) => a.localeCompare(b));
 }
 
 test('opaque IDs reject paths and source links are required on S3 rows', () => {
@@ -166,6 +179,9 @@ test('CLI and local API replay the same v2 fixture through the shared engine', a
   const address = server.address();
   const url = 'http://127.0.0.1:' + address.port + '/api/point-b-replay';
   try {
+    const page = await fetch(new URL('/',url));
+    assert.equal(page.status,200);
+    assert.match(page.headers.get('content-type') ?? '',/text\/html/);
     const response = await fetch(url,{
       method:'POST',headers:{origin:new URL(url).origin,'content-type':'application/json'},
       body:JSON.stringify(input),
@@ -180,9 +196,11 @@ test('CLI and local API replay the same v2 fixture through the shared engine', a
     assert.equal(apiResult.onEligibility,'UNVERIFIED');
     assert.equal(apiResult.sourceProof[date2].status,'SYNTHETIC_FIXTURE');
 
+    const beforeRead = await storageSnapshot(storage);
     const saved = await fetch(url + '?resultId=' + encodeURIComponent(input.resultId));
     assert.equal(saved.status,200);
     assert.deepEqual(await saved.json(),apiResult);
+    assert.deepEqual(await storageSnapshot(storage),beforeRead);
     const invalid = {...input,artifacts:{[date2]:{packetId:'../escape',attestationId}}};
     const rejected = await fetch(url,{
       method:'POST',headers:{origin:new URL(url).origin,'content-type':'application/json'},
