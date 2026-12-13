@@ -1,5 +1,5 @@
 import {createHash, randomUUID} from 'node:crypto';
-import {chmod, link, mkdir, open, readFile, realpath, stat, unlink} from 'node:fs/promises';
+import {chmod, link, mkdir, open, readFile, readdir, realpath, stat, unlink} from 'node:fs/promises';
 import path from 'node:path';
 import {prepareReplay} from '../dashboard/swing/policy-lab/runtime/market.mjs';
 import {readAgentDecisions} from './agent_daily_decisions.mjs';
@@ -83,6 +83,37 @@ export function createPointBRecordStore({root} = {}) {
   return {
     root: base,
     async get(kind, id) { return readEnvelope(recordPath(base, kind, id).file, kind, id); },
+    async list(kind) {
+      if (!['packet', 'attestation', 'result'].includes(kind)) fail('INVALID_ID');
+      const directory = path.join(base, 'point-b-v2', kind + 's');
+      let entries;
+      try { entries = await readdir(directory, {withFileTypes: true}); }
+      catch (error) {
+        if (error.code === 'ENOENT') return [];
+        fail('RECORD_READ_FAILED', 503);
+      }
+      const files = entries.filter(entry => entry.isFile() && /^[a-f0-9]{64}\.json$/.test(entry.name));
+      if (files.length > 4096) fail('RESULT_SELECTION_TOO_LARGE', 503);
+      const records = [];
+      for (const entry of files) {
+        const file = path.join(directory, entry.name);
+        let envelope;
+        try {
+          const info = await stat(file);
+          if (!info.isFile() || info.size > MAX_RECORD_BYTES) fail('RECORD_CORRUPT', 503);
+          envelope = JSON.parse(await readFile(file, 'utf8'));
+        } catch (error) {
+          if (error instanceof PointBBridgeError) throw error;
+          fail('RECORD_CORRUPT', 503);
+        }
+        if (envelope?.kind !== kind || !isOpaqueId(envelope.id)
+            || recordPath(base, kind, envelope.id).file !== file || !envelope.payload
+            || typeof envelope.payload !== 'object' || Array.isArray(envelope.payload)
+            || envelope.contentSha256 !== sha256(canonicalJson(envelope.payload))) fail('RECORD_CORRUPT', 503);
+        records.push(envelope);
+      }
+      return records;
+    },
     async put(kind, id, value) {
       const {directory, file} = recordPath(base, kind, id);
       let serialized, payload;

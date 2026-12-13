@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {dirname, join, relative, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
+import {createPointBReplayController} from '../dashboard/swing/policy-lab/agentic-decision-view.mjs';
 import {closePrismLocalStores, requestDatasets} from '../tools/prism_local_store.mjs';
 import {
   canonicalJson, createPointBRecordStore, hasSnapshotPacketLink, POINT_B_BRIDGE_VERSION,
@@ -166,6 +167,17 @@ test('CLI and local API replay the same v2 fixture through the shared engine', a
     {cwd:rootDir,env:childEnv,encoding:'utf8'});
   assert.equal(deniedPath.status,1);
   assert.match(deniedPath.stderr.trim(),/INPUT_PATH_INVALID$/);
+  const previewInput = {...input};
+  delete previewInput.resultId;
+  const previewFile = join(inputs,'preview.json');
+  await writeFile(previewFile,JSON.stringify(previewInput));
+  const resultsBeforeCliPreview = (await records.list('result')).length;
+  const cliPreviewRun = spawnSync(process.execPath,[cli,'replay','--input-file',previewFile],
+    {cwd:rootDir,env:childEnv,encoding:'utf8'});
+  assert.equal(cliPreviewRun.status,0,cliPreviewRun.stderr);
+  const cliPreview = JSON.parse(cliPreviewRun.stdout);
+  assert.equal((await records.list('result')).length,resultsBeforeCliPreview);
+
   const cliRun = spawnSync(process.execPath,[cli,'replay','--input-file',requestFile],
     {cwd:rootDir,env:childEnv,encoding:'utf8'});
   assert.equal(cliRun.status,0,cliRun.stderr);
@@ -202,6 +214,30 @@ test('CLI and local API replay the same v2 fixture through the shared engine', a
     assert.deepEqual(await saved.json(),apiResult);
     assert.deepEqual(await storageSnapshot(storage),beforeRead);
 
+    const beforeSelectionRead = await storageSnapshot(storage);
+    const selected = await fetch(url + '?scope=validation&stress=false');
+    assert.equal(selected.status,200);
+    assert.deepEqual(await selected.json(),apiResult);
+    assert.deepEqual(await storageSnapshot(storage),beforeSelectionRead);
+
+    const apiBodies = [];
+    const controller = createPointBReplayController(async (path,options) => {
+      const headers = new Headers(options?.headers);
+      if (options?.method === 'POST') headers.set('origin',new URL(url).origin);
+      const response = await fetch(new URL('/api/' + path,new URL(url).origin),{...options,headers});
+      apiBodies.push(await response.clone().json());
+      return response;
+    });
+    const beforeControllerRead = await storageSnapshot(storage);
+    const resultsBeforeUiRead = (await records.list('result')).length;
+    const uiRead = await controller.read({scope:'validation',stress:false});
+    assert.equal(uiRead.record.status,'SYNTHETIC');
+    assert.deepEqual(await storageSnapshot(storage),beforeControllerRead);
+    const uiReplay = await controller.replay({scope:'validation',stress:false});
+    assert.equal(uiReplay.record.persisted,false);
+    assert.deepEqual(apiBodies.at(-1),cliPreview);
+    assert.equal((await records.list('result')).length,resultsBeforeUiRead);
+
     const noSourceInput = {...input,resultId:'result:unproven-20261208',artifacts:{}};
     const noSourceFile = join(inputs,'request-no-source.json');
     await writeFile(noSourceFile,JSON.stringify(noSourceInput));
@@ -220,6 +256,14 @@ test('CLI and local API replay the same v2 fixture through the shared engine', a
     assert.equal(noSourceResult.sourceProof[date2].reason,'MISSING_ARTIFACT_REFERENCE');
     assert.equal(noSourceResult.on.net,null);
     assert.equal(noSourceResult.difference,null);
+
+    const beforeAmbiguousRead = await storageSnapshot(storage);
+    const ambiguous = await fetch(url + '?scope=validation&stress=false');
+    assert.equal(ambiguous.status,409);
+    const ambiguousBody = await ambiguous.json();
+    assert.equal(ambiguousBody.code,'RESULT_SELECTION_REQUIRED');
+    assert.match(ambiguousBody.message,/여러 건/);
+    assert.deepEqual(await storageSnapshot(storage),beforeAmbiguousRead);
 
     const invalid = {...input,artifacts:{[date2]:{packetId:'../escape',attestationId}}};
     const rejected = await fetch(url,{

@@ -64,30 +64,68 @@ export function normalizePointBReplay(payload) {
   const off = result.off ?? envelope.off ?? null;
   const on = result.on ?? envelope.on ?? null;
   if (!coverage && !off && !on) return null;
-  const daily = Array.isArray(result.daily) ? result.daily : Array.isArray(envelope.daily) ? envelope.daily : [];
+  const sourceProof = result.sourceProof ?? envelope.sourceProof ?? null;
+  const directDaily = Array.isArray(result.daily) ? result.daily : Array.isArray(envelope.daily) ? envelope.daily : [];
+  const audit = Array.isArray(result.audit) ? result.audit : Array.isArray(envelope.audit) ? envelope.audit : [];
+  const dailySource = directDaily.length ? directDaily : audit.length ? audit
+    : sourceProof && typeof sourceProof === 'object' && !Array.isArray(sourceProof)
+      ? Object.entries(sourceProof).map(([date, proof]) => ({date, ...proof})) : [];
+  const daily = dailySource.map(day => {
+    const proof = typeof day?.date === 'string' ? sourceProof?.[day.date] : null;
+    if (!proof) return day;
+    const syntheticProof = proof.status === 'SYNTHETIC_FIXTURE';
+    const verifiedProof = proof.status === 'VERIFIED_OBSERVED';
+    return {
+      ...day,
+      status: syntheticProof ? 'SYNTHETIC' : verifiedProof ? 'ON' : 'UNVERIFIED',
+      mode: verifiedProof ? 'observed' : day.mode ?? null,
+      sourceClass: syntheticProof ? 'fixture' : verifiedProof ? 'observed' : null,
+      synthetic: syntheticProof,
+      packetId: proof.packetRecordId ?? day.packetId ?? null,
+      snapshotId: proof.snapshotId ?? day.snapshotId ?? null,
+      reason: proof.reason ?? null,
+    };
+  });
   const rawStatus = coverage?.status ?? 'UNVERIFIED';
-  const sourceClass = envelope.sourceClass ?? envelope.provenance?.sourceClass
-    ?? result.sourceClass ?? (daily.some(row => row.synthetic === true) ? 'fixture' : null);
-  const mode = envelope.mode ?? envelope.dataMode ?? result.mode ?? null;
   const missing = coverage?.missing;
   const simulated = coverage?.simulated;
   const expected = coverage?.expected;
   const observed = coverage?.observed;
+  const proofRows = sourceProof && typeof sourceProof === 'object' && !Array.isArray(sourceProof)
+    ? Object.values(sourceProof) : [];
+  const verifiedBridgeOutput = result.onEligibility === 'VERIFIED_OBSERVED' && rawStatus === 'ON'
+    && Number.isFinite(expected) && expected > 0 && observed === expected
+    && missing === 0 && simulated === 0 && proofRows.length === expected
+    && proofRows.every(row => row?.status === 'VERIFIED_OBSERVED')
+    && envelope.synthetic !== true && result.synthetic !== true
+    && envelope.reconstructed !== true && result.reconstructed !== true
+    && envelope.origin !== 'fixture' && result.origin !== 'fixture'
+    && !daily.some(row => row.synthetic === true);
+  const sourceClass = envelope.sourceClass ?? envelope.provenance?.sourceClass
+    ?? result.sourceClass ?? (verifiedBridgeOutput ? 'observed'
+      : daily.some(row => row.synthetic === true) ? 'fixture' : null);
+  const mode = envelope.mode ?? envelope.dataMode ?? result.mode
+    ?? (verifiedBridgeOutput ? 'observed' : null);
   const verifiedObserved = mode === 'observed' && sourceClass === 'observed'
-    && envelope.synthetic !== true && envelope.reconstructed !== true
-    && envelope.origin !== 'fixture' && !daily.some(row => row.synthetic === true);
+    && envelope.synthetic !== true && result.synthetic !== true
+    && envelope.reconstructed !== true && result.reconstructed !== true
+    && envelope.origin !== 'fixture' && result.origin !== 'fixture'
+    && !daily.some(row => row.synthetic === true);
   const complete = rawStatus === 'ON' && verifiedObserved
     && Number.isFinite(expected) && expected > 0 && observed === expected
     && missing === 0 && simulated === 0;
   const status = rawStatus === 'ON' && !complete ? 'UNVERIFIED' : rawStatus;
   const saved = envelope.persisted ?? envelope.saved;
+  const resultId = result.resultId ?? envelope.resultId;
+  const packetIds = new Set(sourceProof && typeof sourceProof === 'object' && !Array.isArray(sourceProof)
+    ? Object.values(sourceProof).map(row => row?.packetRecordId).filter(value => typeof value === 'string') : []);
   const amount = value => Number.isFinite(value) ? value : null;
   const count = value => Number.isFinite(value) ? value : Array.isArray(value) ? value.length : null;
   const pct = row => amount(row?.netPct ?? row?.net);
   return {
-    id: envelope.id ?? envelope.runId ?? null,
+    id: envelope.id ?? envelope.runId ?? resultId ?? null,
     createdAt: envelope.created_at ?? envelope.createdAt ?? null,
-    persisted: typeof saved === 'boolean' ? saved : null,
+    persisted: typeof saved === 'boolean' ? saved : typeof resultId === 'string' ? true : null,
     mode,
     sourceClass,
     rawCoverageStatus: rawStatus,
@@ -98,7 +136,7 @@ export function normalizePointBReplay(payload) {
     scope: result.scope ?? envelope.scope ?? null,
     stress: result.stress ?? envelope.stress ?? null,
     snapshotId: envelope.snapshotId ?? envelope.lineage?.snapshotId ?? null,
-    packetId: envelope.packetId ?? envelope.lineage?.packetId ?? null,
+    packetId: envelope.packetId ?? envelope.lineage?.packetId ?? (packetIds.size === 1 ? [...packetIds][0] : null),
     requestSha256: envelope.requestSha256 ?? envelope.lineage?.requestSha256 ?? null,
     responseSha256: envelope.responseSha256 ?? envelope.lineage?.responseSha256 ?? null,
     status,
@@ -115,38 +153,121 @@ export function normalizePointBReplay(payload) {
   };
 }
 
+const safePointBId = value => typeof value === 'string'
+  && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value)
+  && !value.includes('..');
+
+function resolvePointBReplayInput(payload, selection) {
+  const envelope = payload?.record ?? payload?.run ?? payload?.latest ?? payload;
+  const result = envelope?.result ?? envelope?.replay ?? envelope?.comparison ?? envelope;
+  const datasetId = result?.datasetId ?? envelope?.datasetId;
+  const ticker = result?.ticker ?? envelope?.ticker;
+  const policyVersion = result?.policyVersion ?? envelope?.policyVersion;
+  const scope = result?.scope ?? envelope?.scope;
+  const stress = result?.stress ?? envelope?.stress;
+  const sourceProof = result?.sourceProof ?? envelope?.sourceProof;
+  const expected = result?.coverage?.expected;
+  if (result?.contractVersion !== 'point-b-replay-result-v1'
+      || !/^[a-f0-9]{64}$/.test(datasetId ?? '')
+      || ticker !== POINT_A.dataset.ticker || policyVersion !== 'point-b-research-v2'
+      || scope !== selection.scope || stress !== selection.stress
+      || !safePointBId(result?.resultId ?? envelope?.id ?? '')
+      || typeof sourceProof !== 'object' || sourceProof === null || Array.isArray(sourceProof)
+      || !Number.isInteger(expected) || expected < 1) {
+    return {input: null, reason: '저장 결과에서 dataset, 범위, 비용, 재생 번호를 확인할 수 없습니다.'};
+  }
+  const dates = Object.entries(sourceProof);
+  if (dates.length !== expected) {
+    return {input: null, reason: '저장 결과의 날짜별 입력 근거가 불완전하여 재생을 차단했습니다.'};
+  }
+  const artifacts = {};
+  for (const [date, proof] of dates) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !proof || typeof proof !== 'object' || Array.isArray(proof)) {
+      return {input: null, reason: '저장 결과의 날짜별 입력 근거 형식이 올바르지 않습니다.'};
+    }
+    const hasPacket = typeof proof.packetRecordId === 'string';
+    const hasAttestation = typeof proof.attestationId === 'string';
+    if (hasPacket && hasAttestation && safePointBId(proof.packetRecordId)
+        && safePointBId(proof.attestationId)) {
+      artifacts[date] = {packetId: proof.packetRecordId, attestationId: proof.attestationId};
+    } else if (proof.reason !== 'MISSING_ARTIFACT_REFERENCE' || hasPacket || hasAttestation) {
+      return {input: null, reason: '저장 결과에서 원래 packet·attestation 참조를 확인할 수 없어 재생을 차단했습니다.'};
+    }
+  }
+  return {input: {
+    contractVersion: 'point-b-bridge-v1', ticker, datasetId, policyVersion, scope, stress, artifacts,
+  }, reason: null};
+}
+
 export function createPointBReplayController(getResponse, onState = () => {}) {
   let sequence = 0;
   let current = null;
-  async function execute(method, input) {
+  let currentReplayInput = null;
+  let currentReplayBlockReason = '저장 결과에서 재생 입력을 확인할 수 없습니다.';
+  let currentSelection = null;
+  const selectionOf = input => ({scope: input.scope ?? 'all', stress: input.stress === true});
+  const selectionKey = selection => JSON.stringify(selection);
+  async function execute(method, input, selection) {
     const requestId = ++sequence;
     onState({state: 'loading', record: current, action: method === 'POST' ? 'replay' : 'read'});
     const path = 'point-b-replay' + (method === 'GET'
-      ? '?' + new URLSearchParams({scope: input.scope, stress: String(input.stress === true)}) : '');
+      ? '?' + new URLSearchParams({scope: input.scope, stress: String(input.stress)}) : '');
     const options = method === 'GET' ? undefined : {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ticker: POINT_A.dataset.ticker, scope: input.scope, stress: input.stress === true}),
+      body: JSON.stringify(input),
     };
     try {
       const response = await getResponse(path, options);
       const body = await response.json();
-      if (!response.ok) throw new Error(body?.message ?? 'Point B 재생 결과를 불러오지 못했습니다.');
+      if (!response.ok && method === 'GET' && response.status === 404 && body?.code === 'RESULT_NOT_FOUND') {
+        if (requestId !== sequence) return {stale: true, record: null};
+        current = null;
+        currentReplayInput = null;
+        currentReplayBlockReason = '선택한 범위와 비용 설정에 맞는 저장 결과가 없습니다.';
+        onState({state: 'empty', record: null, action: 'read'});
+        return {stale: false, record: null};
+      }
+      if (!response.ok) throw new Error(body?.message ?? body?.code ?? 'Point B 재생 결과를 불러오지 못했습니다.');
       if (requestId !== sequence) return {stale: true, record: null};
       current = normalizePointBReplay(body);
+      if (method === 'GET') {
+        const resolved = resolvePointBReplayInput(body, selection);
+        currentReplayInput = resolved.input;
+        currentReplayBlockReason = resolved.reason ?? '';
+      } else if (current) current.persisted = false;
       onState({state: current ? 'loaded' : 'empty', record: current, action: method === 'POST' ? 'replay' : 'read'});
       return {stale: false, record: current};
     } catch (error) {
-      if (requestId === sequence) onState({state: 'error', record: current, error, action: method === 'POST' ? 'replay' : 'read'});
+      if (requestId === sequence) {
+        if (method === 'GET') currentReplayBlockReason = error.message;
+        onState({state: 'error', record: current, error, action: method === 'POST' ? 'replay' : 'read'});
+      }
       return {stale: requestId !== sequence, error};
     }
   }
+  function blocked(message) {
+    const error = Object.assign(new Error(message), {code: 'REPLAY_INPUT_UNAVAILABLE'});
+    onState({state: 'blocked', record: current, error, action: 'replay'});
+    return Promise.resolve({stale: false, blocked: true, error});
+  }
   return {
     read(input = {}) {
-      return execute('GET', {scope: input.scope ?? 'all', stress: input.stress === true});
+      const selection = selectionOf(input);
+      currentSelection = selectionKey(selection);
+      currentReplayInput = null;
+      currentReplayBlockReason = '저장 결과를 조회한 뒤 재생할 수 있습니다.';
+      return execute('GET', selection, selection);
     },
     replay(input = {}) {
-      return execute('POST', {scope: input.scope ?? 'all', stress: input.stress === true});
+      const selection = selectionOf(input);
+      if (currentSelection !== selectionKey(selection)) {
+        return blocked('먼저 현재 범위와 비용 설정의 저장 결과를 조회해야 합니다.');
+      }
+      if (!currentReplayInput) {
+        return blocked(currentReplayBlockReason || '재생에 필요한 dataset과 날짜별 packet·attestation 참조를 저장 결과에서 확인할 수 없습니다.');
+      }
+      return execute('POST', currentReplayInput, selection);
     },
   };
 }
@@ -1053,8 +1174,8 @@ function renderPointBResult(record) {
   } else {
     const source = pointBSourceLabel({...record, ...selected, mode: selected.mode ?? record.mode,
       status: selected.status ?? record.status});
-    const lineage = ['snapshot ' + (selected.snapshotId ?? record.snapshotId ?? '미연결'),
-      'packet ' + (selected.packetId ?? record.packetId ?? '미연결')].join(' · ');
+    const lineage = ['snapshot ' + (selected.snapshotId ?? '미연결'),
+      'packet ' + (selected.packetId ?? '미연결')].join(' · ');
     const values = [selected.date, pointBModeLabel(selected.mode ?? record.mode),
       selected.status ?? 'UNVERIFIED', source, lineage];
     const tr = document.createElement('tr');
@@ -1095,6 +1216,8 @@ function mountPointB(getResponse) {
         : '저장된 Point B 결과를 읽는 중입니다.';
     } else if (state.state === 'error') {
       status.textContent = '조회/재생 실패 · ' + state.error.message + ' · 다시 시도할 수 있습니다.';
+    } else if (state.state === 'blocked') {
+      status.textContent = '재생 차단 · ' + state.error.message;
     } else if (state.state === 'empty') {
       status.textContent = '저장된 Point B 결과가 없습니다. 조회는 입력을 생성하거나 저장하지 않습니다.';
     } else if (state.state === 'loaded') {
