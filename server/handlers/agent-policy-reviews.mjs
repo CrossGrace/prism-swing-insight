@@ -1,3 +1,4 @@
+import {isAllowedRequestOrigin} from '../local-origin.mjs';
 import {TICKERS} from '../../dashboard/swing/policy-lab/runtime/contracts.mjs';
 import {isAgentDay} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
 import {AgentDecisionError} from '../../tools/agent_daily_decisions.mjs';
@@ -17,7 +18,7 @@ export default async function handler(request, context) {
   const store = createPrismLocalStore();
   try {
     if (request.method === 'GET') return reply(await readPointAPolicyReviews(store, ticker, {date: date ?? undefined, limit: 1}));
-    if (request.headers.get('origin') !== url.origin) return reply({message: '요청 출처를 확인하세요.'}, 403);
+    if (!isAllowedRequestOrigin(request.headers.get('origin'), url.origin, process.env.PRISM_LOCAL_PUBLIC_ORIGIN)) return reply({message: '요청 출처를 확인하세요.'}, 403);
     const body = await request.text();
     if (Buffer.byteLength(body) > 4096) return reply({message: '검토 요청이 너무 큽니다.'}, 413);
     const input = body ? JSON.parse(body) : {};

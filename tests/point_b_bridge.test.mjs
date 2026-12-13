@@ -208,6 +208,38 @@ test('CLI and local API replay the same v2 fixture through the shared engine', a
     assert.equal(apiResult.onEligibility,'UNVERIFIED');
     assert.equal(apiResult.sourceProof[date2].status,'SYNTHETIC_FIXTURE');
 
+    const previousPublicOrigin = process.env.PRISM_LOCAL_PUBLIC_ORIGIN;
+    process.env.PRISM_LOCAL_PUBLIC_ORIGIN = 'https://prism.example.invalid';
+    try {
+      const beforeOriginRequests = await storageSnapshot(storage);
+      const deniedOrigin = await fetch(url, {
+        method:'POST',
+        headers:{origin:'https://attacker.example.invalid','content-type':'application/json',
+          'x-forwarded-host':'prism.example.invalid'},
+        body:JSON.stringify({...input,resultId:'result:blocked-origin'}),
+      });
+      assert.equal(deniedOrigin.status,403);
+      assert.deepEqual(await storageSnapshot(storage),beforeOriginRequests);
+
+      const publicPreviewInput = {...input};
+      delete publicPreviewInput.resultId;
+      const approvedOrigin = await fetch(url, {
+        method:'POST',
+        headers:{origin:'https://prism.example.invalid','content-type':'application/json',
+          'x-forwarded-host':'attacker.example.invalid'},
+        body:JSON.stringify(publicPreviewInput),
+      });
+      assert.equal(approvedOrigin.status,200);
+      const publicResult = await approvedOrigin.json();
+      assert.equal(publicResult.coverage.status,'SYNTHETIC');
+      assert.equal(publicResult.on.net,null);
+      assert.equal(publicResult.difference,null);
+      assert.deepEqual(await storageSnapshot(storage),beforeOriginRequests);
+    } finally {
+      if (previousPublicOrigin === undefined) delete process.env.PRISM_LOCAL_PUBLIC_ORIGIN;
+      else process.env.PRISM_LOCAL_PUBLIC_ORIGIN = previousPublicOrigin;
+    }
+
     const beforeRead = await storageSnapshot(storage);
     const saved = await fetch(url + '?resultId=' + encodeURIComponent(input.resultId));
     assert.equal(saved.status,200);

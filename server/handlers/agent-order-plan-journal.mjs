@@ -1,3 +1,4 @@
+import {isAllowedRequestOrigin} from '../local-origin.mjs';
 import {TICKERS} from '../../dashboard/swing/policy-lab/runtime/contracts.mjs';
 import {AGENT_VERSION, isAgentDay, validAgentDecision} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
 import {kstDate} from '../../dashboard/swing/policy-lab/runtime/macro-context.mjs';
@@ -44,7 +45,7 @@ export default async function handler(request, context = {}) {
     }
   }
   if (request.method !== 'POST') return reply({code: 'METHOD_NOT_ALLOWED', message: 'POST 요청 또는 jobId 조회를 지원합니다.'}, 405);
-  if (request.headers.get('origin') !== url.origin) return reply({code: 'INVALID_ORIGIN', message: '요청 출처를 확인하세요.'}, 403);
+  if (!isAllowedRequestOrigin(request.headers.get('origin'), url.origin, process.env.PRISM_LOCAL_PUBLIC_ORIGIN)) return reply({code: 'INVALID_ORIGIN', message: '요청 출처를 확인하세요.'}, 403);
   let input;
   try {
     const body = await request.text();

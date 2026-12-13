@@ -1,3 +1,4 @@
+import {isAllowedRequestOrigin} from '../local-origin.mjs';
 import {
   createPointBRecordStore, getPointBReplayResult, PointBBridgeError,
   runPointBReplayRequest, isOpaqueId,
@@ -45,7 +46,7 @@ export default async function handler(request, context = {}) {
       if (!matches.length) return fail('RESULT_NOT_FOUND',404);
       return reply(matches[0].payload);
     }
-    if (request.headers.get('origin') !== url.origin
+    if (!isAllowedRequestOrigin(request.headers.get('origin'), url.origin, process.env.PRISM_LOCAL_PUBLIC_ORIGIN)
         || request.headers.get('content-type')?.split(';')[0] !== 'application/json') {
       return fail('INVALID_ORIGIN',403);
     }

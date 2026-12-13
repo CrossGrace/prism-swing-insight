@@ -1,3 +1,4 @@
+import {isAllowedRequestOrigin} from '../local-origin.mjs';
 import {TICKERS} from '../../dashboard/swing/policy-lab/runtime/contracts.mjs';
 import {AGENT_MODES, AGENT_VERSION, isAgentDay, validAgentDecision} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
 import {openTime, timestamp} from '../../dashboard/swing/policy-lab/runtime/v3-market.mjs';
@@ -97,7 +98,7 @@ export default async function handler(request, context = {}) {
       : reply({code: 'STORAGE_UNAVAILABLE', message: '로컬 기록을 읽거나 저장하지 못했습니다.'}, 503); }
   }
 
-  if (request.headers.get('origin') !== url.origin) {
+  if (!isAllowedRequestOrigin(request.headers.get('origin'), url.origin, process.env.PRISM_LOCAL_PUBLIC_ORIGIN)) {
     return reply({code: 'INVALID_ORIGIN', message: '요청 출처를 확인하세요.'}, 403);
   }
   let input;
