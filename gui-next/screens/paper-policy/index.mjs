@@ -696,6 +696,9 @@ export function mountPaperPolicy({
       run: nextRun,
       route: {...route, timeframe},
       onSelection: selected => {
+        if (selected?.kind === 'event' || (selected?.kind === 'group' && selected.eventIds?.length)) {
+          missingRouteEventId = null;
+        }
         latestIntent.eventId = selected.kind === 'event' && selected.event?.identityState === 'source'
           ? selected.eventId : null;
         selectedEventId = selected.kind === 'event' ? selected.eventId : null;

@@ -222,6 +222,57 @@ test('S5 hands coincident S2 marker groups to explicit eventId choices', () => {
   assert.equal(selections.at(-1).event.prices.fill, '99500');
 });
 
+test('S5 valid chart selections clear a stale missing-event deep-link error before group choices render', async () => {
+  const root = new FakeRoot();
+  const {factory, state: chart} = fakeChartFactory();
+  const routeChanges = [];
+  const mounted = mountPaperPolicy({
+    root,
+    api: fixtureApi(),
+    initialRoute: parseHashRoute('#/paper-policy?symbol=SYNTH-KR-001&runId=run-synthetic-001'
+      + '&policyVersion=policy-synthetic-v1&eventId=gone&timeframe=1m&subview=runs'),
+    chartFactory: factory,
+    onRouteChange: value => routeChanges.push(value),
+    onNavigateToDecision() {},
+  });
+  await mounted.ready;
+
+  assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, /요청 eventId gone/);
+  const markerData = buildTradeMarkers(chart.events, prepareChartData(V1_FIXTURE.candleSeries));
+  const groupedMarker = [...markerData.markerIndex.values()].find(marker => marker.eventIds.includes('signal-only'));
+  assert.deepEqual(groupedMarker.eventIds, ['fill-a1', 'fill-a2', 'fill-same-price-other-order', 'signal-only']);
+
+  chart.onEventSelection(resolveMarkerSelection(
+    {hoveredInfo: {objectId: groupedMarker.markerId}}, markerData.markerIndex));
+  let detail = root.querySelector('[data-pp-role="detail"]').innerHTML;
+  assert.match(detail, /같은 차트 위치의 이벤트 선택/);
+  assert.match(detail, /기록 4건입니다/);
+  assert.match(detail, /99500/);
+  for (const eventId of groupedMarker.eventIds) assert.ok(detail.includes(eventId), `missing group choice ${eventId}`);
+  assert.doesNotMatch(detail, /요청 eventId gone/);
+
+  chart.onEventSelection({kind: 'event', origin: 'chart', eventId: 'fill-b1'});
+  assert.equal(mounted.getState().selectedEventId, 'fill-b1');
+  detail = root.querySelector('[data-pp-role="detail"]').innerHTML;
+  assert.match(detail, /합성 체결 사유 C/);
+  assert.match(detail, /체결가<\/dt><dd>99000/);
+  assert.doesNotMatch(detail, /요청 eventId gone/);
+  const chartEventRoute = parseHashRoute(serializeRoute(routeChanges.at(-1)));
+  assert.equal(chartEventRoute.eventId, 'fill-b1');
+  assert.equal(chartEventRoute.subview, 'runs');
+
+  chart.onEventSelection(resolveMarkerSelection(
+    {hoveredInfo: {objectId: groupedMarker.markerId}}, markerData.markerIndex));
+  detail = root.querySelector('[data-pp-role="detail"]').innerHTML;
+  assert.match(detail, /같은 차트 위치의 이벤트 선택/);
+  assert.ok(detail.includes('fill-a1') && detail.includes('fill-a2'));
+  assert.doesNotMatch(detail, /요청 eventId gone/);
+  root.dispatch('click', fakeEvent('fill-a2', 'group-choice'));
+  assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, /합성 체결 사유 B/);
+  assert.equal(mounted.getState().selectedEventId, 'fill-a2');
+  mounted.destroy();
+});
+
 test('S5 mounted fixture view keeps same-time fill price, quantity and reason bound to each event ID', async () => {
   const root = new FakeRoot();
   const api = fixtureApi();
