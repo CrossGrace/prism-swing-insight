@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <title>PRISM GUI Next · S0 계약 스테이징</title>
+    <link rel="stylesheet" href="/styles.css">
+    <script type="module" src="/app.mjs"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">P</span><div><strong>PRISM</strong><small>GUI NEXT · S0</small></div></div>
+      <span class="stage-badge"><span class="dot"></span> 로컬 합성 자료 전용</span>
+    </header>
+    <main>
+      <section class="intro">
+        <div>
+          <p class="eyebrow">S0 · COMMON CONTRACTS</p>
+          <h1>화면 작업 전, 데이터 연결 규칙부터 확인합니다.</h1>
+          <p class="lede">여기는 계약과 합성 수락 자료를 보는 독립 스테이징입니다. 아래 숫자·시간·사유는 모두 테스트용이며 실제 시세나 거래가 아닙니다.</p>
+        </div>
+        <aside class="status-card"><span>계약 버전</span><strong id="contract-version">불러오는 중</strong><small id="stage-status">fixture 전용 연결 확인 중</small></aside>
+      </section>
+
+      <section class="summary-grid" aria-label="스테이징 범위">
+        <article><span>수락 자료</span><strong id="vector-count">—</strong><small>F01–F26</small></article>
+        <article><span>실행 모드</span><strong>읽기 전용</strong><small>GET 허용 · 쓰기 차단</small></article>
+        <article><span>데이터 출처</span><strong>합성 자료</strong><small>DB·증권사 연결 없음</small></article>
+        <article><span>차트 의존성</span><strong>5.4.0 고정</strong><small>이번 화면에서는 미로드</small></article>
+      </section>
+
+      <section class="resource-panel" aria-labelledby="resources-title">
+        <div class="section-heading"><div><p class="eyebrow">VERSIONED READ API</p><h2 id="resources-title">계약 경로 응답</h2></div><button id="refresh-resources" type="button">합성 경로 확인</button></div>
+        <div id="resource-list" class="resource-list" aria-live="polite"><p class="muted">루프백 API 확인 중</p></div>
+      </section>
+
+      <section class="vectors-panel" aria-labelledby="vectors-title">
+        <div class="section-heading"><div><p class="eyebrow">SYNTHETIC ACCEPTANCE VECTORS</p><h2 id="vectors-title">F01–F26 경계 사례</h2></div><span class="muted">사례를 선택하면 입력과 기대 결과를 봅니다.</span></div>
+        <div class="vector-layout">
+          <nav id="vector-list" class="vector-list" aria-label="수락 fixture 목록"></nav>
+          <article id="vector-detail" class="vector-detail" aria-live="polite"><p class="muted">수락 자료를 불러오는 중</p></article>
+        </div>
+      </section>
+      <footer>기존 dashboard, API 처리기, 저장소 및 재생 엔진과 분리된 S0 로컬 스테이징입니다.</footer>
+    </main>
+  </body>
+</html>

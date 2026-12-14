@@ -1,0 +1,447 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://prism.local/contracts/gui/v1/schema.json",
+  "title": "PRISM GUI API v1",
+  "description": "Read-only GUI contract. Simulation events are simulated-only; source evidence and unknown values remain explicit.",
+  "oneOf": [
+    { "$ref": "#/$defs/ApiEnvelope" },
+    { "$ref": "#/$defs/ApiError" }
+  ],
+  "$defs": {
+    "Decimal": {
+      "type": "string",
+      "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$",
+      "description": "Exact base-10 value; no exponent or binary floating-point serialization."
+    },
+    "Instant": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?(?:Z|[+-]\\d{2}:\\d{2})$",
+      "description": "RFC 3339 timestamp with an explicit offset."
+    },
+    "TradeDate": {
+      "type": "string",
+      "format": "date",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "NullableInstant": { "anyOf": [{ "$ref": "#/$defs/Instant" }, { "type": "null" }] },
+    "NullableString": { "type": ["string", "null"] },
+    "EvidenceState": {
+      "enum": ["observed", "restored", "synthetic", "missing", "unverified", "invalid"]
+    },
+    "Provenance": {
+      "type": "object",
+      "required": ["sourceId", "sourceRecordId", "origin", "evidenceState", "publishedAt", "capturedAt", "availableAt", "asOf", "contentHash"],
+      "properties": {
+        "sourceId": { "type": "string", "minLength": 1 },
+        "sourceRecordId": { "type": ["string", "null"] },
+        "origin": { "enum": ["direct_capture", "restored_archive", "synthetic_fixture", "unknown"] },
+        "evidenceState": { "$ref": "#/$defs/EvidenceState" },
+        "publishedAt": { "$ref": "#/$defs/NullableInstant" },
+        "capturedAt": { "$ref": "#/$defs/NullableInstant" },
+        "availableAt": { "$ref": "#/$defs/NullableInstant" },
+        "asOf": { "$ref": "#/$defs/NullableInstant" },
+        "contentHash": { "type": ["string", "null"], "pattern": "^(?:[a-f0-9]{64})?$" }
+      },
+      "additionalProperties": true
+    },
+    "Venue": { "enum": ["KRX", "NASDAQ", "NYSE", "SYNTHETIC-KRX", "SYNTHETIC-US", "UNKNOWN"] },
+    "Timeframe": { "enum": ["1m", "1d", "1w"] },
+    "SourceTime": {
+      "type": "object",
+      "required": ["raw", "semantics", "sourceTimeZone", "sourceField"],
+      "properties": {
+        "raw": { "type": ["string", "null"] },
+        "semantics": { "enum": ["interval_start", "interval_end", "instant", "unknown"] },
+        "sourceTimeZone": { "type": ["string", "null"] },
+        "sourceField": { "type": ["string", "null"] }
+      },
+      "additionalProperties": true
+    },
+    "Candle": {
+      "type": "object",
+      "required": ["barId", "symbol", "venue", "sessionDate", "timeframe", "timeZone", "startAt", "endAt", "open", "high", "low", "close", "volume", "volumeState", "volumeBasis", "completeness", "adjustment", "sourceTime", "provenance"],
+      "properties": {
+        "barId": { "type": "string", "minLength": 1 },
+        "symbol": { "type": "string", "minLength": 1 },
+        "venue": { "$ref": "#/$defs/Venue" },
+        "sessionDate": { "$ref": "#/$defs/TradeDate" },
+        "timeframe": { "$ref": "#/$defs/Timeframe" },
+        "timeZone": { "type": "string", "minLength": 1 },
+        "startAt": { "$ref": "#/$defs/Instant" },
+        "endAt": { "$ref": "#/$defs/Instant" },
+        "open": { "$ref": "#/$defs/Decimal" },
+        "high": { "$ref": "#/$defs/Decimal" },
+        "low": { "$ref": "#/$defs/Decimal" },
+        "close": { "$ref": "#/$defs/Decimal" },
+        "volume": { "anyOf": [{ "$ref": "#/$defs/Decimal" }, { "type": "null" }] },
+        "volumeState": { "enum": ["known", "missing"] },
+        "volumeBasis": { "enum": ["per_bar", "cumulative", "unknown"] },
+        "completeness": { "enum": ["complete", "partial", "unknown"] },
+        "adjustment": { "enum": ["raw", "adjusted", "unknown"] },
+        "sourceTime": { "$ref": "#/$defs/SourceTime" },
+        "provenance": { "$ref": "#/$defs/Provenance" }
+      },
+      "additionalProperties": true
+    },
+    "Gap": {
+      "type": "object",
+      "required": ["fromAt", "toAt", "reason", "provenance"],
+      "properties": {
+        "fromAt": { "$ref": "#/$defs/Instant" },
+        "toAt": { "$ref": "#/$defs/Instant" },
+        "reason": { "enum": ["source_gap", "session_break", "unknown"] },
+        "provenance": { "$ref": "#/$defs/Provenance" }
+      },
+      "additionalProperties": true
+    },
+    "CandleSeries": {
+      "type": "object",
+      "required": ["symbol", "venue", "timeframe", "timeZone", "bars", "gaps", "provenance"],
+      "properties": {
+        "symbol": { "type": "string", "minLength": 1 },
+        "venue": { "$ref": "#/$defs/Venue" },
+        "timeframe": { "$ref": "#/$defs/Timeframe" },
+        "timeZone": { "type": "string", "minLength": 1 },
+        "bars": { "type": "array", "items": { "$ref": "#/$defs/Candle" } },
+        "gaps": { "type": "array", "items": { "$ref": "#/$defs/Gap" } },
+        "provenance": { "$ref": "#/$defs/Provenance" }
+      },
+      "additionalProperties": true
+    },
+    "ClosePoint": {
+      "type": "object",
+      "required": ["pointId", "sessionDate", "occurredAt", "close", "provenance"],
+      "properties": {
+        "pointId": { "type": "string", "minLength": 1 },
+        "sessionDate": { "$ref": "#/$defs/TradeDate" },
+        "occurredAt": { "$ref": "#/$defs/Instant" },
+        "close": { "$ref": "#/$defs/Decimal" },
+        "provenance": { "$ref": "#/$defs/Provenance" }
+      },
+      "additionalProperties": true
+    },
+    "CloseSeries": {
+      "type": "object",
+      "required": ["symbol", "venue", "timeframe", "points", "provenance"],
+      "properties": {
+        "symbol": { "type": "string", "minLength": 1 },
+        "venue": { "$ref": "#/$defs/Venue" },
+        "timeframe": { "enum": ["1d", "1w"] },
+        "points": { "type": "array", "items": { "$ref": "#/$defs/ClosePoint" } },
+        "provenance": { "$ref": "#/$defs/Provenance" }
+      },
+      "additionalProperties": true
+    },
+    "Reason": {
+      "type": "object",
+      "required": ["code", "text", "sourceField", "sourceRecordId", "evidenceRefs", "provenance"],
+      "properties": {
+        "code": { "type": ["string", "null"] },
+        "text": { "type": ["string", "null"] },
+        "sourceField": { "type": ["string", "null"] },
+        "sourceRecordId": { "type": ["string", "null"] },
+        "evidenceRefs": { "type": "array", "items": { "type": "string" } },
+        "provenance": { "$ref": "#/$defs/Provenance" }
+      },
+      "additionalProperties": true
+    },
+    "EventPrices": {
+      "type": "object",
+      "required": ["signal", "order", "acceptedOrder", "reference", "fill", "slippage", "fee", "tax"],
+      "properties": {
+        "signal": { "anyOf": [{ "$ref": "#/$defs/Decimal" }, { "type": "null" }] },
+        "order": { "anyOf": [{ "$ref": "#/$defs/Decimal" }, { "type": "null" }] },
+        "acceptedOrder": { "anyOf": [{ "$ref": "#/$defs/Decimal" }, { "type": "null" }] },
+        "reference": { "anyOf": [{ "$ref": "#/$defs/Decimal" }, { "type": "null" }] },
+        "fill": { "anyOf": [{ "$ref": "#/$defs/Decimal" }, { "type": "null" }] },
+        "slippage": { "anyOf": [{ "$ref": "#/$defs/Decimal" }, { "type": "null" }] },
+        "fee": { "anyOf": [{ "$ref": "#/$defs/Decimal" }, { "type": "null" }] },
+        "tax": { "anyOf": [{ "$ref": "#/$defs/Decimal" }, { "type": "null" }] }
+      },
+      "additionalProperties": true
+    },
+    "TradeEvent": {
+      "type": "object",
+      "required": ["eventId", "identityState", "runId", "policyVersion", "datasetId", "symbol", "venue", "sessionDate", "basis", "kind", "side", "executionMode", "occurredAt", "timePrecision", "signalCompletedAt", "barRef", "signalEventId", "orderId", "fillId", "decisionId", "planId", "status", "quantity", "remainingQuantity", "prices", "barEligibility", "reason", "provenance"],
+      "properties": {
+        "eventId": { "type": "string", "minLength": 1 },
+        "identityState": { "enum": ["source", "derived-display-only"] },
+        "runId": { "type": "string", "minLength": 1 },
+        "policyVersion": { "type": "string", "minLength": 1 },
+        "datasetId": { "type": ["string", "null"] },
+        "symbol": { "type": "string", "minLength": 1 },
+        "venue": { "$ref": "#/$defs/Venue" },
+        "sessionDate": { "$ref": "#/$defs/TradeDate" },
+        "basis": { "enum": ["point-a", "point-b", "unknown"] },
+        "kind": { "enum": ["signal", "submitted", "accepted", "fill", "cancelled", "expired", "rejected"] },
+        "side": { "enum": ["buy", "sell", null] },
+        "executionMode": { "const": "simulated" },
+        "occurredAt": { "$ref": "#/$defs/NullableInstant" },
+        "timePrecision": { "enum": ["minute", "second", "millisecond", "unknown"] },
+        "signalCompletedAt": { "$ref": "#/$defs/NullableInstant" },
+        "barRef": { "type": ["string", "null"] },
+        "signalEventId": { "type": ["string", "null"] },
+        "orderId": { "type": ["string", "null"] },
+        "fillId": { "type": ["string", "null"] },
+        "decisionId": { "type": ["string", "null"] },
+        "planId": { "type": ["string", "null"] },
+        "status": { "enum": ["recorded", "missing", "unknown", "invalid"] },
+        "quantity": { "anyOf": [{ "$ref": "#/$defs/Decimal" }, { "type": "null" }] },
+        "remainingQuantity": { "anyOf": [{ "$ref": "#/$defs/Decimal" }, { "type": "null" }] },
+        "prices": { "$ref": "#/$defs/EventPrices" },
+        "barEligibility": { "enum": ["eligible", "ineligible", "unknown"] },
+        "reason": { "anyOf": [{ "$ref": "#/$defs/Reason" }, { "type": "null" }] },
+        "provenance": { "$ref": "#/$defs/Provenance" }
+      },
+      "additionalProperties": true
+    },
+    "OrderPlan": {
+      "type": "object",
+      "required": ["planId", "runId", "policyVersion", "symbol", "venue", "sessionDate", "basis", "decisionId", "createdAt", "activeAt", "validUntil", "side", "action", "orderPrice", "quantity", "reason", "evidenceRefs", "provenance"],
+      "properties": {
+        "planId": { "type": "string", "minLength": 1 },
+        "runId": { "type": "string", "minLength": 1 },
+        "policyVersion": { "type": "string", "minLength": 1 },
+        "symbol": { "type": "string", "minLength": 1 },
+        "venue": { "$ref": "#/$defs/Venue" },
+        "sessionDate": { "$ref": "#/$defs/TradeDate" },
+        "basis": { "enum": ["point-a", "point-b", "unknown"] },
+        "decisionId": { "type": ["string", "null"] },
+        "createdAt": { "$ref": "#/$defs/NullableInstant" },
+        "activeAt": { "$ref": "#/$defs/NullableInstant" },
+        "validUntil": { "$ref": "#/$defs/NullableInstant" },
+        "side": { "enum": ["buy", "sell", null] },
+        "action": { "type": ["string", "null"] },
+        "orderPrice": { "anyOf": [{ "$ref": "#/$defs/Decimal" }, { "type": "null" }] },
+        "quantity": { "anyOf": [{ "$ref": "#/$defs/Decimal" }, { "type": "null" }] },
+        "reason": { "anyOf": [{ "$ref": "#/$defs/Reason" }, { "type": "null" }] },
+        "evidenceRefs": { "type": "array", "items": { "type": "string" } },
+        "provenance": { "$ref": "#/$defs/Provenance" }
+      },
+      "additionalProperties": true
+    },
+    "DecisionDifference": {
+      "type": "object",
+      "required": ["field", "unit", "before", "after", "status", "evidenceRefs", "sourceRecordIds"],
+      "properties": {
+        "field": { "type": "string", "minLength": 1 },
+        "unit": { "type": ["string", "null"] },
+        "before": { "type": ["string", "null"] },
+        "after": { "type": ["string", "null"] },
+        "status": { "enum": ["changed", "unchanged", "missing_before", "missing_after", "missing_both"] },
+        "evidenceRefs": { "type": "array", "items": { "type": "string" } },
+        "sourceRecordIds": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": true
+    },
+    "AgentDecision": {
+      "type": "object",
+      "required": ["decisionId", "runId", "policyHash", "mode", "recordState", "action", "reason", "differences", "evidenceRefs", "asOf", "sentAt", "completedAt", "planIds", "fillIds", "provenance"],
+      "properties": {
+        "decisionId": { "type": "string", "minLength": 1 },
+        "runId": { "type": "string", "minLength": 1 },
+        "policyHash": { "type": ["string", "null"] },
+        "mode": { "enum": ["on", "off", null] },
+        "recordState": { "enum": ["present", "missing", "invalid", "unverified"] },
+        "action": { "type": ["string", "null"] },
+        "reason": { "anyOf": [{ "$ref": "#/$defs/Reason" }, { "type": "null" }] },
+        "differences": { "type": "array", "items": { "$ref": "#/$defs/DecisionDifference" } },
+        "evidenceRefs": { "type": "array", "items": { "type": "string" } },
+        "asOf": { "$ref": "#/$defs/NullableInstant" },
+        "sentAt": { "$ref": "#/$defs/NullableInstant" },
+        "completedAt": { "$ref": "#/$defs/NullableInstant" },
+        "planIds": { "type": "array", "items": { "type": "string" } },
+        "fillIds": { "type": "array", "items": { "type": "string" } },
+        "provenance": { "$ref": "#/$defs/Provenance" }
+      },
+      "additionalProperties": true
+    },
+    "EvidenceRecord": {
+      "type": "object",
+      "required": ["evidenceId", "kind", "title", "text", "url", "provenance"],
+      "properties": {
+        "evidenceId": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string", "minLength": 1 },
+        "title": { "type": ["string", "null"] },
+        "text": { "type": ["string", "null"] },
+        "url": { "type": ["string", "null"], "format": "uri" },
+        "provenance": { "$ref": "#/$defs/Provenance" }
+      },
+      "additionalProperties": true
+    },
+    "AgenticCoverage": {
+      "type": "object",
+      "required": ["expectedSessions", "verifiedObservedSessions", "missingSessions", "state", "onReturnPct", "differencePctPoints", "evidenceRefs"],
+      "properties": {
+        "expectedSessions": { "type": ["integer", "null"], "minimum": 0 },
+        "verifiedObservedSessions": { "type": ["integer", "null"], "minimum": 0 },
+        "missingSessions": { "type": ["integer", "null"], "minimum": 0 },
+        "state": { "enum": ["eligible", "ineligible", "missing", "unverified"] },
+        "onReturnPct": { "anyOf": [{ "$ref": "#/$defs/Decimal" }, { "type": "null" }] },
+        "differencePctPoints": { "anyOf": [{ "$ref": "#/$defs/Decimal" }, { "type": "null" }] },
+        "evidenceRefs": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": true
+    },
+    "WatchlistItem": {
+      "type": "object",
+      "required": ["symbol", "name", "venue", "rank", "state", "provenance"],
+      "properties": {
+        "symbol": { "type": "string", "minLength": 1 },
+        "name": { "type": ["string", "null"] },
+        "venue": { "$ref": "#/$defs/Venue" },
+        "rank": { "type": ["integer", "null"], "minimum": 1 },
+        "state": { "enum": ["active", "missing", "unverified"] },
+        "provenance": { "$ref": "#/$defs/Provenance" }
+      },
+      "additionalProperties": true
+    },
+    "Watchlist": {
+      "type": "object",
+      "required": ["watchlistId", "items", "provenance"],
+      "properties": {
+        "watchlistId": { "type": "string", "minLength": 1 },
+        "items": { "type": "array", "items": { "$ref": "#/$defs/WatchlistItem" } },
+        "provenance": { "$ref": "#/$defs/Provenance" }
+      },
+      "additionalProperties": true
+    },
+    "QuoteLevel": {
+      "type": "object",
+      "required": ["price", "quantity"],
+      "properties": {
+        "price": { "$ref": "#/$defs/Decimal" },
+        "quantity": { "$ref": "#/$defs/Decimal" }
+      },
+      "additionalProperties": true
+    },
+    "QuoteSnapshot": {
+      "type": "object",
+      "required": ["symbol", "venue", "currency", "last", "change", "bids", "asks", "exchangeAt", "receivedAt", "sequence", "state", "provenance"],
+      "properties": {
+        "symbol": { "type": "string", "minLength": 1 },
+        "venue": { "$ref": "#/$defs/Venue" },
+        "currency": { "enum": ["KRW", "USD", "UNKNOWN"] },
+        "last": { "anyOf": [{ "$ref": "#/$defs/Decimal" }, { "type": "null" }] },
+        "change": { "anyOf": [{ "$ref": "#/$defs/Decimal" }, { "type": "null" }] },
+        "bids": { "type": "array", "items": { "$ref": "#/$defs/QuoteLevel" } },
+        "asks": { "type": "array", "items": { "$ref": "#/$defs/QuoteLevel" } },
+        "exchangeAt": { "$ref": "#/$defs/NullableInstant" },
+        "receivedAt": { "$ref": "#/$defs/NullableInstant" },
+        "sequence": { "type": ["integer", "null"], "minimum": 0 },
+        "state": { "enum": ["live", "delayed", "stale", "disconnected", "market_closed", "synthetic", "missing", "unverified"] },
+        "provenance": { "$ref": "#/$defs/Provenance" }
+      },
+      "additionalProperties": true
+    },
+    "FeedEvent": {
+      "type": "object",
+      "required": ["feedEventId", "symbol", "venue", "sequence", "exchangeAt", "receivedAt", "kind", "state", "provenance"],
+      "properties": {
+        "feedEventId": { "type": "string", "minLength": 1 },
+        "symbol": { "type": "string", "minLength": 1 },
+        "venue": { "$ref": "#/$defs/Venue" },
+        "sequence": { "type": ["integer", "null"], "minimum": 0 },
+        "exchangeAt": { "$ref": "#/$defs/NullableInstant" },
+        "receivedAt": { "$ref": "#/$defs/NullableInstant" },
+        "kind": { "enum": ["trade", "quote", "status"] },
+        "state": { "enum": ["live", "delayed", "stale", "out_of_order", "disconnected", "market_closed", "synthetic", "missing", "unverified"] },
+        "provenance": { "$ref": "#/$defs/Provenance" }
+      },
+      "additionalProperties": true
+    },
+    "MarketIntelligence": {
+      "type": "object",
+      "required": ["symbol", "asOf", "report", "archive", "macro", "availability", "evidence", "provenance"],
+      "properties": {
+        "symbol": { "type": "string", "minLength": 1 },
+        "asOf": { "$ref": "#/$defs/NullableInstant" },
+        "report": { "type": ["object", "null"] },
+        "archive": { "type": ["object", "null"] },
+        "macro": { "type": ["object", "null"] },
+        "availability": { "enum": ["available", "partial", "missing", "unverified"] },
+        "evidence": { "type": "array", "items": { "$ref": "#/$defs/EvidenceRecord" } },
+        "provenance": { "$ref": "#/$defs/Provenance" }
+      },
+      "additionalProperties": true
+    },
+    "RunDetail": {
+      "type": "object",
+      "required": ["runId", "symbol", "venue", "policyVersion", "datasetId", "createdAt", "state", "events", "orders", "decisions", "orderPlans", "coverage", "provenance"],
+      "properties": {
+        "runId": { "type": "string", "minLength": 1 },
+        "symbol": { "type": "string", "minLength": 1 },
+        "venue": { "$ref": "#/$defs/Venue" },
+        "policyVersion": { "type": "string", "minLength": 1 },
+        "datasetId": { "type": ["string", "null"] },
+        "createdAt": { "$ref": "#/$defs/NullableInstant" },
+        "state": { "enum": ["complete", "partial", "missing", "unverified", "synthetic"] },
+        "events": { "type": "array", "items": { "$ref": "#/$defs/TradeEvent" } },
+        "orders": { "type": "array", "items": { "type": "object" } },
+        "decisions": { "type": "array", "items": { "$ref": "#/$defs/AgentDecision" } },
+        "orderPlans": { "type": "array", "items": { "$ref": "#/$defs/OrderPlan" } },
+        "coverage": { "$ref": "#/$defs/AgenticCoverage" },
+        "provenance": { "$ref": "#/$defs/Provenance" }
+      },
+      "additionalProperties": true
+    },
+    "RouteState": {
+      "type": "object",
+      "required": ["tabId", "symbol", "policyVersion", "runId", "sessionDate", "eventId", "timeframe", "mode", "subview"],
+      "properties": {
+        "tabId": { "enum": ["live-status", "live-policy", "paper-policy", "market-intelligence", "agentic-decision"] },
+        "symbol": { "type": ["string", "null"] },
+        "policyVersion": { "type": ["string", "null"] },
+        "runId": { "type": ["string", "null"] },
+        "sessionDate": { "anyOf": [{ "$ref": "#/$defs/TradeDate" }, { "type": "null" }] },
+        "eventId": { "type": ["string", "null"] },
+        "timeframe": { "anyOf": [{ "$ref": "#/$defs/Timeframe" }, { "type": "null" }] },
+        "mode": { "enum": ["auto", "fixed", null] },
+        "subview": { "enum": ["policy", "runs", "research", null] }
+      },
+      "additionalProperties": true
+    },
+    "ApiMeta": {
+      "type": "object",
+      "required": ["sourceState", "readOnly", "asOf"],
+      "properties": {
+        "sourceState": { "$ref": "#/$defs/EvidenceState" },
+        "readOnly": { "const": true },
+        "asOf": { "$ref": "#/$defs/NullableInstant" },
+        "requestId": { "type": ["string", "null"] },
+        "limit": { "type": ["integer", "null"], "minimum": 0 }
+      },
+      "additionalProperties": true
+    },
+    "ApiEnvelope": {
+      "type": "object",
+      "required": ["contractVersion", "resource", "data", "meta"],
+      "properties": {
+        "contractVersion": { "const": "prism-gui-v1" },
+        "resource": { "enum": ["manifest", "watchlist", "candles", "runs", "run", "agent-decisions", "agent-order-plans", "point-b-replay", "market-intelligence", "quotes", "fixtures", "fixture"] },
+        "data": {},
+        "meta": { "$ref": "#/$defs/ApiMeta" }
+      },
+      "additionalProperties": true
+    },
+    "ApiError": {
+      "type": "object",
+      "required": ["contractVersion", "error"],
+      "properties": {
+        "contractVersion": { "const": "prism-gui-v1" },
+        "error": {
+          "type": "object",
+          "required": ["code", "message", "retryable"],
+          "properties": {
+            "code": { "type": "string", "minLength": 1 },
+            "message": { "type": "string", "minLength": 1 },
+            "retryable": { "type": "boolean" }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

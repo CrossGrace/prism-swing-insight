@@ -1,0 +1,97 @@
+{
+  "contractVersion": "prism-gui-adapters-v1",
+  "default": "deny",
+  "transport": {
+    "allowedMethod": "GET",
+    "sameOriginOnly": true,
+    "externalUrls": false,
+    "callerSuppliedPath": false,
+    "callerSuppliedTable": false,
+    "callerSuppliedSql": false,
+    "credentialAccess": false,
+    "accountAccess": false,
+    "brokerAccess": false,
+    "orderCapability": false,
+    "writeCapability": false
+  },
+  "limits": {
+    "maxDateRangeDays": 370,
+    "maxRows": 1200,
+    "maxResponseBytes": 4194304,
+    "maxSymbolsPerRequest": 1
+  },
+  "sources": [
+    {
+      "id": "simulation-runs",
+      "path": "/api/simulation-runs",
+      "method": "GET",
+      "queryKeys": ["id", "before", "favorites", "market", "ticker", "start", "end"],
+      "queryBounds": {"id": "uuid", "before": "rfc3339|uuid", "favorites": ["1"], "market": ["1"], "ticker": "symbol-allowlist", "start": "date", "end": "date"},
+      "maxRows": 15,
+      "maxRangeDays": 370,
+      "maxResponseBytes": 4194304,
+      "directLegacyHandler": false,
+      "note": "List/detail GET has distinct shapes; market query reads stored market history. POST/PATCH/DELETE/import are excluded."
+    },
+    {
+      "id": "minute-dataset",
+      "path": "/api/minute-dataset",
+      "method": "GET",
+      "queryKeys": ["ticker", "id", "status"],
+      "queryBounds": {"ticker": "symbol-allowlist", "id": "sha256", "status": ["1"]},
+      "maxRows": 1,
+      "maxRangeDays": 370,
+      "maxResponseBytes": 4194304,
+      "directLegacyHandler": false,
+      "note": "The tuple source has no explicit time zone/interval end. Normalize only after its source-time rule is verified; preserve known zero volume."
+    },
+    {
+      "id": "agent-decisions",
+      "path": "/api/agent-decisions",
+      "method": "GET",
+      "queryKeys": ["ticker", "date", "start", "end", "mode", "version", "versions"],
+      "queryBounds": {"ticker": "symbol-allowlist", "date": "date", "start": "date", "end": "date", "mode": ["observed", "retrospective"], "version": "known-version", "versions": ["all"]},
+      "maxRows": 1200,
+      "maxRangeDays": 370,
+      "maxResponseBytes": 1048576,
+      "directLegacyHandler": false,
+      "note": "GET only; POST generates an LLM decision and is excluded. Range response may omit evidence/usage."
+    },
+    {
+      "id": "agent-order-plans",
+      "path": "/api/agent-order-plans",
+      "method": "GET",
+      "queryKeys": ["ticker", "date", "start", "end", "mode", "version", "versions", "detail", "jobId"],
+      "queryBounds": {"ticker": "symbol-allowlist", "date": "date", "start": "date", "end": "date", "mode": ["observed", "retrospective"], "version": "known-version", "versions": ["all"], "detail": ["1"], "jobId": "opaque-id"},
+      "maxRows": 1200,
+      "maxRangeDays": 370,
+      "maxResponseBytes": 1048576,
+      "directLegacyHandler": false,
+      "note": "GET summaries and detail differ. POST can generate a plan and is excluded."
+    },
+    {
+      "id": "point-b-replay",
+      "path": "/api/point-b-replay",
+      "method": "GET",
+      "queryKeys": ["resultId", "scope", "stress"],
+      "queryBounds": {"resultId": "opaque-id", "scope": ["all", "validation"], "stress": ["true", "false"]},
+      "maxRows": 1,
+      "maxRangeDays": 370,
+      "maxResponseBytes": 1048576,
+      "directLegacyHandler": false,
+      "note": "Only saved result lookup is in scope. POST executes replay and may persist; it is excluded."
+    },
+    {
+      "id": "market-intelligence",
+      "path": "/api/market-intelligence",
+      "method": "GET",
+      "queryKeys": ["ticker", "date", "asOf", "mode"],
+      "queryBounds": {"ticker": "symbol-allowlist", "date": "date", "asOf": "rfc3339-not-future", "mode": ["research"]},
+      "maxRows": 1,
+      "maxRangeDays": 1,
+      "maxResponseBytes": 1048576,
+      "directLegacyHandler": false,
+      "note": "GET may initialize the local store. PATCH changes collection settings and is excluded. Preserve availability nulls and record times."
+    }
+  ]
+}
