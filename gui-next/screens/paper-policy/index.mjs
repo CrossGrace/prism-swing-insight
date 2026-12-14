@@ -1,4 +1,4 @@
-import {createPrismChart} from '../../chart/index.mjs';
+import {createPrismChart, PAPER_POLICY_MARKER_COLORS} from '../../chart/index.mjs';
 import {validateCandleSeries, validateTradeEvents} from '../../contracts/contract.mjs';
 
 export const PAPER_POLICY_STYLESHEET = new URL('./styles.css', import.meta.url).href;
@@ -28,6 +28,17 @@ const ORDER_STATUS_LABELS = Object.freeze({
 });
 
 const TIMEFRAMES = new Set(['1m', '1d', '1w']);
+
+export const PAPER_POLICY_CHART_OPTIONS = Object.freeze({
+  layout: {background: {type: 'solid', color: '#111820'}, textColor: '#c3ced8'},
+  grid: {vertLines: {color: '#27333e'}, horzLines: {color: '#27333e'}},
+  rightPriceScale: {borderColor: '#33414c'},
+  timeScale: {borderColor: '#33414c'},
+  crosshair: {
+    vertLine: {color: '#607485', labelBackgroundColor: '#273948'},
+    horzLine: {color: '#607485', labelBackgroundColor: '#273948'},
+  },
+});
 
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, character => ({
@@ -209,7 +220,18 @@ function shellMarkup() {
                   <option value="1m">1분</option><option value="1d">일봉</option><option value="1w">주봉</option>
                 </select>
               </label></div>
-            <div class="pp-chart-host" data-pp-role="chart" aria-label="선택한 모의 실행의 캔들 차트"></div>
+            <div class="pp-chart-frame">
+              <div class="pp-chart-host" data-pp-role="chart" aria-label="선택한 모의 실행의 캔들 차트"></div>
+              <div class="pp-chart-label-layer" data-pp-role="chart-labels" role="group"
+                aria-label="캔들에 기록된 신호와 모의 체결 선택"></div>
+            </div>
+            <ul class="pp-chart-legend" aria-label="차트 기호 안내">
+              <li><span class="pp-chart-legend-icon pp-buy-icon" aria-hidden="true">↑</span><span>매수 체결</span></li>
+              <li><span class="pp-chart-legend-icon pp-sell-icon" aria-hidden="true">↓</span><span>매도 체결</span></li>
+              <li><span class="pp-chart-legend-icon pp-signal-icon" aria-hidden="true">○</span><span>매수·매도 신호</span></li>
+              <li><span class="pp-chart-legend-icon pp-order-icon" aria-hidden="true">◇</span><span>주문 단계는 아래 원장</span></li>
+              <li><span class="pp-chart-legend-evidence">합성·복원 상태는 라벨에 표시</span></li>
+            </ul>
             <p class="pp-chart-state" data-pp-role="chart-state">캔들 자료 · unavailable</p>
           </section>
 
@@ -271,7 +293,44 @@ function renderGroupChoices(eventIds) {
   </section>`;
 }
 
-function renderSelectedEvent(event, groupEventIds) {
+function agenticEffectMarkup(event, run) {
+  if (event.identityState !== 'source') return '<p class="pp-unavailable">display-only ID · Agentic 효과 연결 불가 · unavailable</p>';
+  if (event.runId !== run?.runId) return '<p class="pp-unavailable">같은 실행의 Agentic 효과 연결 · unavailable</p>';
+  if (!Array.isArray(run?.decisions)) return '<p class="pp-unavailable">Agentic 판단 기록 · unavailable</p>';
+  const decisions = run.decisions.filter(row => row?.runId === run.runId
+    && ((typeof event.decisionId === 'string' && row.decisionId === event.decisionId)
+      || (typeof event.fillId === 'string' && Array.isArray(row.fillIds) && row.fillIds.includes(event.fillId))));
+  if (!decisions.length) return '<p class="pp-unavailable">연결된 Agentic 효과 원본 없음 · unavailable</p>';
+  return decisions.map(decision => {
+    if (decision.recordState === 'missing') return `<div class="pp-agentic-effect"><strong>${escapeHtml(decision.decisionId)}</strong><p class="pp-unavailable">Agentic 판단 원본 누락 · missing</p></div>`;
+    if (decision.recordState !== 'present') {
+      return `<div class="pp-agentic-effect"><strong>${escapeHtml(decision.decisionId)}</strong><p class="pp-unavailable">Agentic 판단 상태 · ${escapeHtml(decision.recordState ?? 'unavailable')}</p></div>`;
+    }
+    const reason = typeof decision.reason?.text === 'string' && decision.reason.text.length > 0
+      ? `<p class="pp-reason-text">${escapeHtml(decision.reason.text)}</p>`
+      : decision.reason === null
+        ? '<p class="pp-unavailable">Agentic 판단 이유 없음 · missing</p>'
+        : '<p class="pp-unavailable">Agentic 판단 이유 · unavailable</p>';
+    const differences = decision.differencesState === 'missing'
+      ? '<p class="pp-unavailable">정책 변경 기록 · missing</p>'
+      : Array.isArray(decision.differences)
+        ? decision.differences.length
+          ? `<ul class="pp-agentic-differences">${decision.differences.map(item => `<li>
+              <strong>${escapeHtml(item.field ?? '항목 unavailable')}</strong>
+              <span>${escapeHtml(item.before ?? '기록 없음')} → ${escapeHtml(item.after ?? '기록 없음')}</span>
+              <small>${escapeHtml(item.status ?? '상태 unavailable')}</small>
+            </li>`).join('')}</ul>`
+          : '<p class="pp-muted">기록된 정책 차이 없음 · 확인된 0건</p>'
+        : '<p class="pp-unavailable">정책 변경 기록 · unavailable</p>';
+    return `<div class="pp-agentic-effect">
+      <strong>${escapeHtml(decision.decisionId)}</strong>
+      <p class="pp-agentic-action">기록 동작 · <strong>${display(decision.action)}</strong> · ${escapeHtml(evidenceLabel(decision.provenance?.evidenceState))}</p>
+      ${reason}${differences}
+    </div>`;
+  }).join('');
+}
+
+function renderSelectedEvent(event, groupEventIds, run) {
   if (!event) {
     const group = renderGroupChoices(groupEventIds);
     return group || '<p class="pp-muted">거래를 선택하지 않았습니다.</p>';
@@ -313,6 +372,7 @@ function renderSelectedEvent(event, groupEventIds) {
     </dl>
     <h4>기록 가격</h4><dl class="pp-detail-list pp-price-list">${priceRows}</dl>
     <h4>기록된 판단 이유</h4>${reasonMarkup}
+    <h4>기록된 Agentic 효과</h4>${agenticEffectMarkup(event, run)}
     <h4>Agentic 판단 연결</h4>${decisionMarkup}
     ${renderGroupChoices(groupEventIds)}
   </div>`;
@@ -536,7 +596,7 @@ export function mountPaperPolicy({
       setHtml('detail', `<p class="pp-unavailable">요청 eventId ${escapeHtml(missingRouteEventId)} · 실행 기록에서 찾을 수 없음 · unavailable</p>`);
       return;
     }
-    setHtml('detail', renderSelectedEvent(event, selection?.groupEventIds ?? []));
+    setHtml('detail', renderSelectedEvent(event, selection?.groupEventIds ?? [], run));
   }
 
   function renderAll() {
@@ -575,6 +635,10 @@ export function mountPaperPolicy({
     const callbackGeneration = ++chartCallbackGeneration;
     return chartFactory({
       container: node('chart'),
+      eventLabelLayer: node('chart-labels'),
+      chartOptions: PAPER_POLICY_CHART_OPTIONS,
+      markerColors: PAPER_POLICY_MARKER_COLORS,
+      distinguishSignals: true,
       onEventSelection: chartSelection => {
         if (destroyed || callbackGeneration !== chartCallbackGeneration) return;
         if (chartSelection?.origin === 'chart') selection?.selectFromChart(chartSelection);

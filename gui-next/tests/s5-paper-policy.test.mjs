@@ -8,6 +8,7 @@ import {
 import {
   createPaperPolicySelectionController,
   mountPaperPolicy,
+  PAPER_POLICY_CHART_OPTIONS,
 } from '../screens/paper-policy/index.mjs';
 import {createLiveStatusCandleSeries} from '../screens/live-status/fixtures.mjs';
 import {parseHashRoute, serializeRoute} from '../staging/app.mjs';
@@ -110,9 +111,14 @@ function fixtureApi() {
 }
 
 function fakeChartFactory() {
-  const state = {series: null, events: null, selectedIds: [], selectedId: null, destroyed: false, onEventSelection: null};
-  const factory = ({onEventSelection}) => {
+  const state = {series: null, events: null, selectedIds: [], selectedId: null, destroyed: false, onEventSelection: null,
+    chartOptions: null, markerColors: null, eventLabelLayer: null, distinguishSignals: false};
+  const factory = ({onEventSelection, chartOptions, markerColors, eventLabelLayer, distinguishSignals}) => {
     state.onEventSelection = onEventSelection;
+    state.chartOptions = chartOptions;
+    state.markerColors = markerColors;
+    state.eventLabelLayer = eventLabelLayer;
+    state.distinguishSignals = distinguishSignals;
     return {
       setData(series, events) {
         state.series = series;
@@ -198,6 +204,12 @@ test('S5 hands coincident S2 marker groups to explicit eventId choices', () => {
 test('S5 mounted fixture view keeps same-time fill price, quantity and reason bound to each event ID', async () => {
   const root = new FakeRoot();
   const api = fixtureApi();
+  const run = fixtureRun();
+  run.decisions = [...run.decisions, {...run.decisions[0], runId: 'run-other', action: 'DENY'}];
+  api.getRun = async input => {
+    api.calls.push(['getRun', input]);
+    return envelope('run', run);
+  };
   const {factory, state: chart} = fakeChartFactory();
   const routeChanges = [];
   const navigation = [];
@@ -212,6 +224,14 @@ test('S5 mounted fixture view keeps same-time fill price, quantity and reason bo
   });
   await mounted.ready;
 
+  assert.equal(chart.chartOptions, PAPER_POLICY_CHART_OPTIONS);
+  assert.equal(chart.chartOptions.layout.background.color, '#111820');
+  assert.equal(chart.eventLabelLayer, root.querySelector('[data-pp-role="chart-labels"]'));
+  assert.equal(chart.distinguishSignals, true);
+  assert.match(chart.eventLabelLayer.attributes?.['aria-label'] ?? root.markup, /캔들에 기록된 신호와 모의 체결 선택/);
+  assert.match(root.markup, /매수 체결/);
+  assert.match(root.markup, /매도 체결/);
+  assert.match(root.markup, /주문 단계는 아래 원장/);
   assert.equal(mounted.getState().selectedEventId, 'fill-a2');
   assert.deepEqual(chart.selectedIds, ['fill-a2']);
   assert.equal(chart.events.length, fixtureRun().events.length);
@@ -220,6 +240,16 @@ test('S5 mounted fixture view keeps same-time fill price, quantity and reason bo
   assert.match(root.querySelector('[data-pp-role="trade-list"]').innerHTML, /fill-b1/);
   assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, /합성 체결 사유 B/);
   assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, /fixture:fill-a2/);
+  const initialDetail = root.querySelector('[data-pp-role="detail"]').innerHTML;
+  assert.match(initialDetail, /2026-12-14T09:11:00\+09:00/);
+  assert.match(initialDetail, /체결가<\/dt><dd>99500/);
+  assert.match(initialDetail, /수량<\/dt><dd>6/);
+  assert.match(initialDetail, /합성 체결 사유 B/);
+  assert.match(initialDetail, /기록된 Agentic 효과/);
+  assert.match(initialDetail, /ALLOW/);
+  assert.doesNotMatch(initialDetail, /DENY/);
+  assert.match(initialDetail, /entryFactor/);
+  assert.match(initialDetail, /1 → 1/);
   assert.doesNotMatch(root.querySelector('[data-pp-role="detail"]').innerHTML, /합성 체결 사유 A|합성 체결 사유 C/);
   const routeChangeCount = routeChanges.length;
   chart.onEventSelection({kind: 'group', origin: 'chart', eventIds: ['fill-a1', 'fill-a2']});
@@ -282,6 +312,31 @@ test('S5 mounted fixture view keeps same-time fill price, quantity and reason bo
   assert.equal(root.listeners.get('click').size, 0);
   assert.equal(root.listeners.get('change').size, 0);
   assert.equal(root.innerHTML, '');
+});
+
+test('S5 keeps an exact fill with a missing price in the ledger and details without borrowing a nearby price', async () => {
+  const root = new FakeRoot();
+  const api = fixtureApi();
+  const run = fixtureRun();
+  run.events = run.events.map(event => event.eventId === 'fill-a1'
+    ? {...event, prices: {...event.prices, fill: null}}
+    : event);
+  api.getRun = async () => envelope('run', run);
+  const {factory, state} = fakeChartFactory();
+  const mounted = mountPaperPolicy({root, api,
+    initialRoute: {symbol: V1_FIXTURE.symbol, runId: run.runId, policyVersion: run.policyVersion, eventId: 'fill-a1'},
+    chartFactory: factory});
+  await mounted.ready;
+
+  assert.equal(mounted.getState().selectedEventId, 'fill-a1');
+  const detail = root.querySelector('[data-pp-role="detail"]').innerHTML;
+  assert.match(detail, /eventId<\/dt><dd>fill-a1/);
+  assert.match(detail, /체결가<\/dt><dd>기록 없음/);
+  assert.match(detail, /수량<\/dt><dd>4/);
+  assert.match(detail, /합성 체결 사유 A/);
+  assert.match(root.querySelector('[data-pp-role="chart-state"]').textContent, /표식 미배치/);
+  assert.ok(!state.events.some(event => event.eventId === 'fill-a1' && event.prices.fill !== null));
+  mounted.destroy();
 });
 
 test('S5 restores the exact fill and reason in a recreated chart manager after a no-data timeframe', async () => {

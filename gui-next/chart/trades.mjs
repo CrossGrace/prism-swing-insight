@@ -22,7 +22,7 @@ function makeMarkerId(eventIds, usedIds, sourceIds) {
   return markerId;
 }
 
-export function buildTradeMarkers(events, preparedSeries) {
+export function buildTradeMarkers(events, preparedSeries, {markerColors = MARKER_COLORS, distinguishSignals = false} = {}) {
   if (!Array.isArray(events)) throw new TypeError('Trade events must be an array.');
   if (!preparedSeries?.barsById || !preparedSeries?.chartTimeByBarId) throw new TypeError('Prepared candle data is required.');
 
@@ -76,7 +76,9 @@ export function buildTradeMarkers(events, preparedSeries) {
   for (const group of groups.values()) {
     const eventIds = group.events.map(event => event.eventId);
     const sides = new Set(group.events.map(event => event.side));
+    const kinds = new Set(group.events.map(event => event.kind));
     const side = sides.size === 1 ? group.events[0].side : 'mixed';
+    const kind = kinds.size === 1 ? group.events[0].kind : 'mixed';
     const timeOrder = typeof group.time === 'number'
       ? group.time
       : typeof group.time === 'string' ? group.time
@@ -93,8 +95,10 @@ export function buildTradeMarkers(events, preparedSeries) {
       time: group.time,
       position: 'atPriceMiddle',
       price: group.price,
-      shape: side === 'buy' ? 'arrowUp' : side === 'sell' ? 'arrowDown' : 'circle',
-      color: MARKER_COLORS[side],
+      shape: distinguishSignals && kind === 'signal' ? 'circle'
+        : side === 'buy' ? 'arrowUp'
+          : side === 'sell' ? 'arrowDown' : 'circle',
+      color: markerColors[side] ?? MARKER_COLORS[side],
       size: 1.4,
       ...(eventIds.length > 1 ? {text: `${eventIds.length}건`} : {}),
     };
@@ -163,4 +167,134 @@ export function createTradeSelectionModel(events, onChange = () => {}) {
       return () => listeners.delete(listener);
     },
   };
+}
+
+const SIDE_LABELS = Object.freeze({buy: '매수', sell: '매도'});
+const EVIDENCE_LABELS = Object.freeze({
+  observed: '관측', restored: '복원', synthetic: '합성', missing: '누락',
+  unverified: '미검증', invalid: '오류',
+});
+
+function labelFor(event) {
+  const side = SIDE_LABELS[event.side] ?? '방향 미상';
+  const kind = event.kind === 'fill' ? '체결' : '신호';
+  const glyph = event.kind === 'fill' ? (event.side === 'buy' ? '▲' : '▼') : '○';
+  const evidence = EVIDENCE_LABELS[event.provenance?.evidenceState] ?? '상태 미상';
+  const quantity = typeof event.quantity === 'string' ? event.quantity : null;
+  const priceField = event.kind === 'fill' ? 'fill' : 'signal';
+  const price = event.prices?.[priceField] ?? null;
+  return {
+    eventId: event.eventId,
+    markerId: null,
+    kind: event.kind,
+    side: event.side,
+    glyph,
+    title: `${side} ${kind}`,
+    reference: event.eventId,
+    evidence,
+    evidenceState: event.provenance?.evidenceState ?? 'unavailable',
+    occurredAt: event.occurredAt ?? null,
+    price,
+    quantity,
+    ariaLabel: [
+      `${event.kind === 'fill' ? '모의 체결' : '기록 신호'} ${side}`,
+      `eventId ${event.eventId}`,
+      `시각 ${event.occurredAt ?? '기록 없음'}`,
+      `${event.kind === 'fill' ? '체결가' : '신호가'} ${price ?? '기록 없음'}`,
+      `수량 ${quantity ?? '기록 없음'}`,
+      evidence,
+    ].join(' · '),
+  };
+}
+
+/** Return one separately selectable label for each recorded event at plotted points. */
+export function buildTradeEventLabels(markerData) {
+  if (!(markerData?.markerIndex instanceof Map)) return [];
+  const labels = [];
+  for (const marker of markerData.markerIndex.values()) {
+    for (const event of marker.events) {
+      labels.push({
+        ...labelFor(event),
+        markerId: marker.markerId,
+        time: marker.time,
+        price: marker.priceText,
+        priceValue: marker.price,
+      });
+    }
+  }
+  return labels;
+}
+
+function overlaps(first, second, gap) {
+  return first.left < second.left + second.width + gap
+    && first.left + first.width + gap > second.left
+    && first.top < second.top + second.height + gap
+    && first.top + first.height + gap > second.top;
+}
+
+function clamp(value, minimum, maximum) {
+  return Math.max(minimum, Math.min(maximum, value));
+}
+
+/**
+ * Fan labels out from their exact chart coordinates. Only the pill moves;
+ * anchorX/anchorY remain the source time and price coordinates for its leader.
+ */
+export function layoutTradeEventLabels(items, {
+  width,
+  height,
+  pillWidth = 148,
+  pillHeight = 38,
+  gap = 6,
+  anchorGap = 12,
+  edge = 4,
+} = {}) {
+  if (!Array.isArray(items) || !Number.isFinite(width) || !Number.isFinite(height)
+      || width <= 0 || height <= 0) return [];
+
+  const visible = items.filter(item => Number.isFinite(item.anchorX) && Number.isFinite(item.anchorY)
+      && item.anchorX >= 0 && item.anchorX <= width && item.anchorY >= 0 && item.anchorY <= height)
+    .map(item => ({...item, width: pillWidth, height: pillHeight}))
+    .sort((first, second) => first.anchorY - second.anchorY || first.anchorX - second.anchorX
+      || first.eventId.localeCompare(second.eventId));
+  const placed = [];
+
+  for (const item of visible) {
+    const candidates = [];
+    const rows = Math.max(3, visible.length + 1);
+    for (let row = 0; row < rows; row += 1) {
+      const vertical = -pillHeight / 2 + row * (pillHeight + gap);
+      candidates.push({left: item.anchorX + anchorGap, top: item.anchorY + vertical});
+      candidates.push({left: item.anchorX - pillWidth - anchorGap, top: item.anchorY + vertical});
+      if (row > 0) {
+        const reverseVertical = -pillHeight / 2 - row * (pillHeight + gap);
+        candidates.push({left: item.anchorX + anchorGap, top: item.anchorY + reverseVertical});
+        candidates.push({left: item.anchorX - pillWidth - anchorGap, top: item.anchorY + reverseVertical});
+      }
+    }
+
+    let position = null;
+    for (const candidate of candidates) {
+      const left = clamp(candidate.left, edge, Math.max(edge, width - pillWidth - edge));
+      const top = clamp(candidate.top, edge, Math.max(edge, height - pillHeight - edge));
+      const rect = {left, top, width: pillWidth, height: pillHeight};
+      const coversAnchor = item.anchorX >= left - 2 && item.anchorX <= left + pillWidth + 2
+        && item.anchorY >= top - 2 && item.anchorY <= top + pillHeight + 2;
+      if (!coversAnchor && !placed.some(other => overlaps(rect, other, gap))) {
+        position = rect;
+        break;
+      }
+    }
+    if (!position) {
+      const candidate = candidates[0] ?? {left: item.anchorX + anchorGap, top: item.anchorY};
+      position = {
+        left: clamp(candidate.left, edge, Math.max(edge, width - pillWidth - edge)),
+        top: clamp(candidate.top, edge, Math.max(edge, height - pillHeight - edge)),
+        width: pillWidth,
+        height: pillHeight,
+      };
+    }
+    placed.push({...item, ...position});
+  }
+  return placed;
 }

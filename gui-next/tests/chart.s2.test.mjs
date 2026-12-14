@@ -5,10 +5,10 @@ import {test} from 'node:test';
 import {dirname, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {
-  CHART_ATTRIBUTION, CHART_LIBRARY_VERSION, assertPinnedChartLibrary, buildTradeMarkers,
-  createPrismChart, createTradeSelectionModel, cursorSessionDateAtCenter,
+  CHART_ATTRIBUTION, CHART_LIBRARY_VERSION, PAPER_POLICY_MARKER_COLORS, assertPinnedChartLibrary,
+  buildTradeEventLabels, buildTradeMarkers, createPrismChart, createTradeSelectionModel, cursorSessionDateAtCenter,
   formatExchangeTime, formatKstDate, formatKstTime, prepareChartData, resolveAutomaticTimeframe,
-  resolveMarkerSelection, restoreCursorSessionDate,
+  layoutTradeEventLabels, resolveMarkerSelection, restoreCursorSessionDate,
 } from '../chart/index.mjs';
 import {FIXTURE_CASES, V1_FIXTURE, findBar, findEvent} from './fixtures/synthetic-review.mjs';
 import {exchangeDate} from '../contracts/contract.mjs';
@@ -19,7 +19,10 @@ function fixtureEvents(ids) { return ids.map(findEvent); }
 
 function makeFakeLibrary() {
   const state = {options: null, click: null, candleData: null, volumeData: null, markers: null, removed: false, fitCount: 0, range: null};
-  const candleSeries = {setData(data) { state.candleData = data; }};
+  const candleSeries = {
+    setData(data) { state.candleData = data; },
+    priceToCoordinate(price) { return 150 - (Number(price) - 99500) / 100; },
+  };
   const volumeSeries = {setData(data) { state.volumeData = data; }};
   const chart = {
     addSeries(definition) { return definition === library.CandlestickSeries ? candleSeries : volumeSeries; },
@@ -32,6 +35,7 @@ function makeFakeLibrary() {
         fitContent() { state.fitCount += 1; },
         width() { return 400; },
         coordinateToTime() { return Math.floor(Date.parse('2026-12-14T09:11:00+09:00') / 1000); },
+        timeToCoordinate() { return 180; },
         setVisibleLogicalRange(range) { state.range = range; },
       };
     },
@@ -49,6 +53,41 @@ function makeFakeLibrary() {
     },
   };
   return {library, state};
+}
+
+class FakeChartNode {
+  constructor(tagName, ownerDocument) {
+    this.tagName = tagName.toUpperCase();
+    this.ownerDocument = ownerDocument;
+    this.children = [];
+    this.dataset = {};
+    this.attributes = {};
+    this.style = {};
+    this.listeners = new Map();
+    this.textContent = '';
+    this.clientWidth = 420;
+    this.clientHeight = 360;
+  }
+  setAttribute(name, value) { this.attributes[name] = String(value); }
+  append(...children) { this.children.push(...children); }
+  replaceChildren(...children) { this.children = [...children]; }
+  addEventListener(type, listener) { this.listeners.set(type, listener); }
+  removeEventListener(type, listener) { if (this.listeners.get(type) === listener) this.listeners.delete(type); }
+  closest(selector) { return selector === '[data-chart-event-id]' && this.dataset.chartEventId ? this : null; }
+  clickEvent(eventId) {
+    const button = this.children.find(child => child.dataset?.chartEventId === eventId);
+    assert.ok(button, `chart event label ${eventId} should remain reachable`);
+    this.listeners.get('click')?.({target: button, preventDefault() {}});
+    return button;
+  }
+}
+
+function fakeChartLabelLayer() {
+  const document = {
+    createElement: tagName => new FakeChartNode(tagName, document),
+    createElementNS: (namespace, tagName) => new FakeChartNode(tagName, document),
+  };
+  return new FakeChartNode('div', document);
 }
 
 test('S2 uses the exact pinned Lightweight Charts API and keeps license attribution available', () => {
@@ -90,6 +129,59 @@ test('F02 all three same-minute fills remain selectable with their own coordinat
   assert.ok(result.markers.every(marker => marker.time === prepared.chartTimeByBarId.get('bar-0911')));
 });
 
+test('paper policy dense fill labels fan out while every anchor keeps its recorded bar and price', () => {
+  const prepared = prepareChartData(V1_FIXTURE.candleSeries);
+  const source = findEvent('fill-a1');
+  const denseEvents = Array.from({length: 7}, (_, index) => ({
+    ...source,
+    eventId: `dense-fill-${index + 1}`,
+    fillId: `dense-fill-${index + 1}`,
+    quantity: String(index + 1),
+    prices: {...source.prices, fill: '99500'},
+    reason: {...source.reason, sourceRecordId: `fixture:dense-fill-${index + 1}`},
+  }));
+  const markers = buildTradeMarkers(denseEvents, prepared, {markerColors: PAPER_POLICY_MARKER_COLORS, distinguishSignals: true});
+  const labels = buildTradeEventLabels(markers);
+  const anchorTime = prepared.chartTimeByBarId.get('bar-0911');
+  assert.equal(markers.markers.length, 1);
+  assert.equal(markers.markers[0].position, 'atPriceMiddle');
+  assert.equal(markers.markers[0].time, anchorTime);
+  assert.equal(markers.markers[0].price, 99500);
+  assert.deepEqual(labels.map(label => label.eventId), denseEvents.map(event => event.eventId));
+  assert.ok(labels.every(label => label.time === anchorTime && label.priceValue === 99500));
+
+  const layout = layoutTradeEventLabels(labels.map(label => ({...label, anchorX: 210, anchorY: 155})), {
+    width: 440, height: 390,
+  });
+  assert.equal(layout.length, denseEvents.length, 'no dense fill label is silently discarded');
+  assert.deepEqual(new Set(layout.map(label => label.eventId)), new Set(denseEvents.map(event => event.eventId)));
+  assert.ok(layout.every(label => label.anchorX === 210 && label.anchorY === 155));
+  for (let first = 0; first < layout.length; first += 1) {
+    for (let second = first + 1; second < layout.length; second += 1) {
+      const a = layout[first];
+      const b = layout[second];
+      const overlaps = a.left < b.left + b.width + 6 && a.left + a.width + 6 > b.left
+        && a.top < b.top + b.height + 6 && a.top + a.height + 6 > b.top;
+      assert.equal(overlaps, false, `${a.eventId} and ${b.eventId} labels should not cover one another`);
+    }
+  }
+});
+
+test('a fill with no recorded price stays selectable by exact event ID and receives no false chart anchor', () => {
+  const prepared = prepareChartData(V1_FIXTURE.candleSeries);
+  const missingPrice = {...findEvent('fill-a2'), eventId: 'fill-missing-price', fillId: 'fill-missing-price',
+    prices: {...findEvent('fill-a2').prices, fill: null}};
+  const events = [findEvent('fill-a1'), missingPrice, findEvent('fill-b1')];
+  const markers = buildTradeMarkers(events, prepared);
+  assert.equal(markers.eventsById.get('fill-missing-price'), missingPrice);
+  assert.equal(markers.unplaced.find(row => row.eventId === 'fill-missing-price').reason, 'recorded_price_missing_or_invalid');
+  assert.ok(!buildTradeEventLabels(markers).some(label => label.eventId === 'fill-missing-price'));
+
+  const selection = createTradeSelectionModel(events).selectFromList('fill-missing-price');
+  assert.equal(selection.event, missingPrice);
+  assert.equal(selection.event.prices.fill, null);
+});
+
 test('F03 same-time, same-price orders form a chooser without merging the source records', () => {
   const prepared = prepareChartData(V1_FIXTURE.candleSeries);
   const result = buildTradeMarkers(fixtureEvents(FIXTURE_CASES.F03.events), prepared);
@@ -119,6 +211,10 @@ test('F05 a signal is marked at its exact signal price and never creates a fill'
   assert.deepEqual(result.markers[0].time, prepared.chartTimeByBarId.get('bar-0911'));
   assert.equal(result.eventsById.has('signal-only'), true);
   assert.equal(result.eventsById.has('fill-signal-only'), false);
+  assert.equal(result.markers[0].shape, 'arrowDown', 'shared chart defaults retain their existing marker language');
+  const paperPolicy = buildTradeMarkers(fixtureEvents(FIXTURE_CASES.F05.events), prepareChartData(V1_FIXTURE.candleSeries),
+    {distinguishSignals: true});
+  assert.equal(paperPolicy.markers[0].shape, 'circle');
 });
 
 test('F06 expired order stays in the event list and is not drawn as a fill', () => {
@@ -189,7 +285,8 @@ test('exchange time zone comes from the frozen bar contract when series metadata
 
 test('F11 Point A signal and later fill stay on their distinct referenced candles', () => {
   const prepared = prepareChartData(V1_FIXTURE.candleSeries);
-  const result = buildTradeMarkers(fixtureEvents([FIXTURE_CASES.F11.signal, FIXTURE_CASES.F11.fill]), prepared);
+  const result = buildTradeMarkers(fixtureEvents([FIXTURE_CASES.F11.signal, FIXTURE_CASES.F11.fill]), prepared,
+    {distinguishSignals: true});
   assert.equal(result.markers.length, 2);
   const signal = [...result.markerIndex.values()].find(item => item.eventIds[0] === 'signal-0910');
   const fill = [...result.markerIndex.values()].find(item => item.eventIds[0] === 'fill-a1');
@@ -198,6 +295,8 @@ test('F11 Point A signal and later fill stay on their distinct referenced candle
   assert.equal(fill.time, prepared.chartTimeByBarId.get('bar-0911'));
   assert.equal(fill.priceText, '99500');
   assert.ok(fill.time > signal.time);
+  assert.equal(result.markers.find(marker => marker.id === signal.markerId).shape, 'circle');
+  assert.equal(result.markers.find(marker => marker.id === fill.markerId).shape, 'arrowUp');
 });
 
 test('F12 Point B marker displays the recorded fill and leaves the preopen plan separate', () => {
@@ -335,6 +434,41 @@ test('chart engine wires real Lightweight Charts series, exact marker IDs, and l
   retiredSelectionModel.selectFromChart({kind: 'event', eventId: 'fill-b1'});
   assert.equal(selections.length, 3, 'a retained click callback must not publish a selection after destroy');
   assert.throws(() => chart.setData(V1_FIXTURE.candleSeries), /destroyed/);
+});
+
+test('paper policy label buttons separately select same-time fills and expose exact source details', () => {
+  const {library, state} = makeFakeLibrary();
+  const labelLayer = fakeChartLabelLayer();
+  const selections = [];
+  const chart = createPrismChart({container: {id: 'paper-policy-chart'}, eventLabelLayer: labelLayer, library,
+    markerColors: PAPER_POLICY_MARKER_COLORS, distinguishSignals: true,
+    onEventSelection: selection => selections.push(selection)});
+  chart.setData(V1_FIXTURE.candleSeries, fixtureEvents(FIXTURE_CASES.F02.events));
+
+  const buttons = labelLayer.children.filter(child => child.tagName === 'BUTTON');
+  assert.equal(buttons.length, 3);
+  assert.deepEqual(buttons.map(button => button.dataset.chartEventId), ['fill-a1', 'fill-a2', 'fill-b1']);
+  assert.notDeepEqual(
+    [buttons.find(button => button.dataset.chartEventId === 'fill-a1').style.left,
+      buttons.find(button => button.dataset.chartEventId === 'fill-a1').style.top],
+    [buttons.find(button => button.dataset.chartEventId === 'fill-a2').style.left,
+      buttons.find(button => button.dataset.chartEventId === 'fill-a2').style.top],
+  );
+  const secondFill = buttons.find(button => button.dataset.chartEventId === 'fill-a2');
+  assert.match(secondFill.attributes['aria-label'], /fill-a2.*99500.*6.*합성/);
+  assert.equal(state.markers.find(marker => marker.id.includes('fill-a1')).price, 99500);
+  assert.equal(state.markers.find(marker => marker.id.includes('fill-a1')).time,
+    prepareChartData(V1_FIXTURE.candleSeries).chartTimeByBarId.get('bar-0911'));
+  assert.equal(state.markers.find(marker => marker.id.includes('fill-a1')).color, PAPER_POLICY_MARKER_COLORS.buy);
+
+  labelLayer.clickEvent('fill-a2');
+  assert.equal(selections[0].eventId, 'fill-a2');
+  assert.equal(selections[0].event.prices.fill, '99500');
+  assert.equal(selections[0].event.quantity, '6');
+  assert.equal(labelLayer.children.find(button => button.dataset?.chartEventId === 'fill-a2')
+    .attributes['aria-pressed'], 'true');
+  chart.destroy();
+  assert.equal(labelLayer.children.length, 0);
 });
 
 test('the user-facing S0 staging entrypoint serves only local synthetic fixtures on a random loopback port', async () => {
