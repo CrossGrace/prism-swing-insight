@@ -9,6 +9,8 @@ import {
   createPaperPolicySelectionController,
   mountPaperPolicy,
 } from '../screens/paper-policy/index.mjs';
+import {createLiveStatusCandleSeries} from '../screens/live-status/fixtures.mjs';
+import {parseHashRoute, serializeRoute} from '../staging/app.mjs';
 import {FIXTURE_CASES, V1_FIXTURE, findEvent, fixtureRun} from './fixtures/synthetic-review.mjs';
 
 const envelope = (resource, data, sourceState = 'synthetic') => ({
@@ -108,25 +110,61 @@ function fixtureApi() {
 }
 
 function fakeChartFactory() {
-  const state = {series: null, events: null, selectedIds: [], destroyed: false, onEventSelection: null};
+  const state = {series: null, events: null, selectedIds: [], selectedId: null, destroyed: false, onEventSelection: null};
   const factory = ({onEventSelection}) => {
     state.onEventSelection = onEventSelection;
     return {
       setData(series, events) {
         state.series = series;
         state.events = events;
+        state.selectedId = null;
         return {markerCount: 2, unplacedEvents: []};
       },
       setTimeframe(series, events) {
         state.series = series;
         state.events = events;
+        state.selectedId = null;
         return {markerCount: 2, unplacedEvents: []};
       },
-      selectEventFromList(eventId) { state.selectedIds.push(eventId); return {kind: 'event', eventId}; },
+      selectEventFromList(eventId) {
+        state.selectedId = eventId;
+        state.selectedIds.push(eventId);
+        return {kind: 'event', eventId};
+      },
       destroy() { state.destroyed = true; },
     };
   };
   return {factory, state};
+}
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return {promise, resolve, reject};
+}
+
+function dispatchTimeframe(root, value) {
+  root.dispatch('change', {target: {
+    value,
+    matches(selector) { return selector === '[data-pp-role="timeframe"]'; },
+  }});
+}
+
+function nextTurn() {
+  return new Promise(resolve => setImmediate(resolve));
+}
+
+function assertSelectionUrl(routeChanges, eventId, timeframe) {
+  const route = routeChanges.at(-1);
+  assert.equal(route.eventId, eventId);
+  assert.equal(route.timeframe, timeframe);
+  const parsed = parseHashRoute(serializeRoute(route));
+  assert.equal(parsed.eventId, eventId);
+  assert.equal(parsed.timeframe, timeframe);
 }
 
 test('S5 hands coincident S2 marker groups to explicit eventId choices', () => {
@@ -320,6 +358,123 @@ test('S5 restores the exact fill and reason in a recreated chart manager after a
   }
 });
 
+test('S5 deferred timeframe successes keep the latest fill, reason, and URL from 1m to day and back', async () => {
+  const root = new FakeRoot();
+  const api = fixtureApi();
+  const requests = [];
+  let initialCandles = true;
+  api.getCandles = input => {
+    api.calls.push(['getCandles', input]);
+    if (initialCandles) {
+      initialCandles = false;
+      return Promise.resolve(envelope('candles', V1_FIXTURE.candleSeries));
+    }
+    const response = deferred();
+    requests.push({timeframe: input.timeframe, response});
+    return response.promise;
+  };
+  const routeChanges = [];
+  const {factory, state: chart} = fakeChartFactory();
+  const mounted = mountPaperPolicy({
+    root, api, initialRoute: {symbol: V1_FIXTURE.symbol}, chartFactory: factory,
+    onRouteChange: route => routeChanges.push(route),
+  });
+  await mounted.ready;
+
+  root.dispatch('click', fakeEvent('fill-a1', 'select-event'));
+  dispatchTimeframe(root, '1d');
+  assert.equal(requests[0].timeframe, '1d');
+  const delegatedClickHandler = [...root.listeners.get('click')][0];
+  root.dispatch('click', fakeEvent('fill-a2', 'select-event'));
+  assert.equal([...root.listeners.get('click')][0], delegatedClickHandler,
+    'the mount-root click handler must stay attached while async renders replace list/detail contents');
+  requests[0].response.resolve(envelope('candles', createLiveStatusCandleSeries(V1_FIXTURE.symbol, '1d')));
+  await nextTurn();
+
+  assert.equal(mounted.getState().timeframe, '1d');
+  assert.equal(mounted.getState().selectedEventId, 'fill-a2');
+  assert.equal(chart.selectedId, 'fill-a2');
+  assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, /fill-a2/);
+  assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, /합성 체결 사유 B/);
+  assert.doesNotMatch(root.querySelector('[data-pp-role="detail"]').innerHTML, /합성 체결 사유 A|합성 체결 사유 C/);
+  assertSelectionUrl(routeChanges, 'fill-a2', '1d');
+
+  dispatchTimeframe(root, '1m');
+  assert.equal(requests[1].timeframe, '1m');
+  root.dispatch('click', fakeEvent('fill-b1', 'select-event'));
+  requests[1].response.resolve(envelope('candles', V1_FIXTURE.candleSeries));
+  await nextTurn();
+
+  assert.equal(mounted.getState().timeframe, '1m');
+  assert.equal(mounted.getState().selectedEventId, 'fill-b1');
+  assert.equal(chart.selectedId, 'fill-b1');
+  assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, /fill-b1/);
+  assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, /합성 체결 사유 C/);
+  assert.doesNotMatch(root.querySelector('[data-pp-role="detail"]').innerHTML, /합성 체결 사유 A|합성 체결 사유 B/);
+  assertSelectionUrl(routeChanges, 'fill-b1', '1m');
+  mounted.destroy();
+});
+
+test('S5 deferred candle errors preserve the latest fill and a faster second timeframe request wins', async () => {
+  const root = new FakeRoot();
+  const api = fixtureApi();
+  const requests = [];
+  let initialCandles = true;
+  api.getCandles = input => {
+    api.calls.push(['getCandles', input]);
+    if (initialCandles) {
+      initialCandles = false;
+      return Promise.resolve(envelope('candles', V1_FIXTURE.candleSeries));
+    }
+    const response = deferred();
+    requests.push({timeframe: input.timeframe, response});
+    return response.promise;
+  };
+  const routeChanges = [];
+  const {factory, state: chart} = fakeChartFactory();
+  const mounted = mountPaperPolicy({
+    root, api, initialRoute: {symbol: V1_FIXTURE.symbol}, chartFactory: factory,
+    onRouteChange: route => routeChanges.push(route),
+  });
+  await mounted.ready;
+
+  root.dispatch('click', fakeEvent('fill-a1', 'select-event'));
+  dispatchTimeframe(root, '1d');
+  root.dispatch('click', fakeEvent('fill-a2', 'select-event'));
+  requests[0].response.reject(new Error('CANDLES_MISSING'));
+  await nextTurn();
+
+  assert.equal(mounted.getState().timeframe, '1d');
+  assert.equal(mounted.getState().selectedEventId, 'fill-a2');
+  assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, /fill-a2/);
+  assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, /합성 체결 사유 B/);
+  assert.doesNotMatch(root.querySelector('[data-pp-role="detail"]').innerHTML, /합성 체결 사유 A/);
+  assertSelectionUrl(routeChanges, 'fill-a2', '1d');
+
+  dispatchTimeframe(root, '1d');
+  root.dispatch('click', fakeEvent('fill-b1', 'select-event'));
+  dispatchTimeframe(root, '1m');
+  assert.deepEqual(requests.slice(1).map(item => item.timeframe), ['1d', '1m']);
+  requests[2].response.resolve(envelope('candles', V1_FIXTURE.candleSeries));
+  await nextTurn();
+
+  assert.equal(mounted.getState().timeframe, '1m');
+  assert.equal(mounted.getState().selectedEventId, 'fill-b1');
+  assert.equal(chart.selectedId, 'fill-b1');
+  assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, /합성 체결 사유 C/);
+  assertSelectionUrl(routeChanges, 'fill-b1', '1m');
+
+  requests[1].response.reject(new Error('late CANDLES_MISSING'));
+  await nextTurn();
+  assert.equal(mounted.getState().timeframe, '1m');
+  assert.equal(mounted.getState().selectedEventId, 'fill-b1');
+  assert.equal(chart.selectedId, 'fill-b1');
+  assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, /합성 체결 사유 C/);
+  assert.doesNotMatch(root.querySelector('[data-pp-role="detail"]').innerHTML, /합성 체결 사유 A|합성 체결 사유 B/);
+  assertSelectionUrl(routeChanges, 'fill-b1', '1m');
+  mounted.destroy();
+});
+
 test('S5 keeps lifecycle events distinct and styles cannot escape the mount root', async () => {
   const root = new FakeRoot();
   const {factory} = fakeChartFactory();
@@ -441,6 +596,15 @@ test('S5 keeps a missing event ledger distinct from an explicitly empty ledger i
   assert.match(empty.root.querySelector('[data-pp-role="order-event-list"]').innerHTML, /주문 단계 이벤트 없음 · 원본 목록 기준/);
   assert.doesNotMatch(empty.root.querySelector('[data-pp-role="trade-list"]').innerHTML, /원장 누락 · missing/);
   empty.mounted.destroy();
+
+  const unknownRun = fixtureRun({eventsState: 'unknown', events: []});
+  const unknown = await mountRun(unknownRun);
+  assert.equal(unknown.root.querySelector('[data-pp-role="trade-count"]').textContent, '확인 불가 · unknown');
+  assert.equal(unknown.root.querySelector('[data-pp-role="order-event-count"]').textContent, '확인 불가 · unknown');
+  assert.match(unknown.root.querySelector('[data-pp-role="trade-list"]').innerHTML, /원장 상태 확인 불가 · unknown · 건수 확인 불가/);
+  assert.match(unknown.root.querySelector('[data-pp-role="order-event-list"]').innerHTML, /원장 상태 확인 불가 · unknown · 건수 확인 불가/);
+  assert.doesNotMatch(unknown.root.querySelector('[data-pp-role="trade-list"]').innerHTML, /0건|이벤트 없음/);
+  unknown.mounted.destroy();
 });
 
 test('S5 reports missing route events and rejects duplicate event identities without substitution', () => {

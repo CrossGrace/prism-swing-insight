@@ -310,7 +310,8 @@ export function normalizeSimulationRunDetail(payload, context = {}) {
     state: context.evidenceState === 'synthetic' ? 'synthetic'
       : ['complete', 'partial', 'missing', 'unverified'].includes(result.state) ? result.state : 'unverified',
     events: eventsResult.data ?? [],
-    eventsState: Array.isArray(result.events) ? 'recorded' : 'missing',
+    eventsState: Array.isArray(result.events) ? 'recorded'
+      : Object.hasOwn(result, 'events') ? 'unknown' : 'missing',
     orders: Array.isArray(result.orders) ? result.orders.map(row => ({...row})) : [],
     decisions: [],
     orderPlans: [],
@@ -340,8 +341,13 @@ export function normalizeSimulationRunDetail(payload, context = {}) {
     sourceExecutionAudit: result.execution ?? null,
   };
 
-  if (!Array.isArray(result.events)) issues.push(issue('RUN_EVENTS_MISSING', '$.result.events',
-    'Run detail has no event ledger; trades are not converted into events by position or timestamp.', 'warning'));
+  if (!Array.isArray(result.events)) {
+    const supplied = Object.hasOwn(result, 'events');
+    issues.push(issue(supplied ? 'RUN_EVENTS_UNKNOWN' : 'RUN_EVENTS_MISSING', '$.result.events',
+      supplied
+        ? 'Run detail supplied an event-ledger value that is not an array; its event count remains unknown.'
+        : 'Run detail has no event ledger; trades are not converted into events by position or timestamp.', 'warning'));
+  }
   if (!Array.isArray(result.orders)) issues.push(issue('RUN_ORDERS_MISSING', '$.result.orders',
     'Order records are missing; an empty array does not assert that no orders existed.', 'warning'));
   if (Array.isArray(result.trades)) issues.push(issue('RUN_TRADES_UNMAPPED', '$.result.trades',

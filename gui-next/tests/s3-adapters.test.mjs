@@ -425,6 +425,7 @@ test('simulation run detail preserves a missing event ledger separately from an 
   };
   const missing = normalizeSimulationRunDetail(base, context);
   const empty = normalizeSimulationRunDetail({...base, result: {...base.result, events: []}}, context);
+  const unknown = normalizeSimulationRunDetail({...base, result: {...base.result, events: null}}, context);
 
   assert.equal(missing.ok, true, JSON.stringify(missing.issues));
   assert.deepEqual(missing.data.events, []);
@@ -434,4 +435,9 @@ test('simulation run detail preserves a missing event ledger separately from an 
   assert.deepEqual(empty.data.events, []);
   assert.equal(empty.data.eventsState, 'recorded');
   assert.equal(empty.issues.some(item => item.code === 'RUN_EVENTS_MISSING'), false);
+  assert.equal(unknown.ok, true, JSON.stringify(unknown.issues));
+  assert.deepEqual(unknown.data.events, []);
+  assert.equal(unknown.data.eventsState, 'unknown');
+  assert.ok(unknown.issues.some(item => item.code === 'RUN_EVENTS_UNKNOWN'));
+  assert.equal(unknown.issues.some(item => item.code === 'RUN_EVENTS_MISSING'), false);
 });

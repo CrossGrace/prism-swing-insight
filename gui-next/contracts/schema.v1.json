@@ -47,6 +47,10 @@
     },
     "Venue": { "enum": ["KRX", "NASDAQ", "NYSE", "SYNTHETIC-KRX", "SYNTHETIC-US", "UNKNOWN"] },
     "Timeframe": { "enum": ["1m", "1d", "1w"] },
+    "EventLedgerState": {
+      "enum": ["recorded", "missing", "unknown"],
+      "description": "recorded may contain zero events; missing means the source omitted the ledger; unknown means the source supplied a ledger value whose state cannot be determined."
+    },
     "SourceTime": {
       "type": "object",
       "required": ["raw", "semantics", "sourceTimeZone", "sourceField"],
@@ -368,7 +372,7 @@
     },
     "RunDetail": {
       "type": "object",
-      "required": ["runId", "symbol", "venue", "policyVersion", "datasetId", "createdAt", "state", "events", "orders", "decisions", "orderPlans", "coverage", "provenance"],
+      "required": ["runId", "symbol", "venue", "policyVersion", "datasetId", "createdAt", "state", "events", "eventsState", "orders", "decisions", "orderPlans", "coverage", "provenance"],
       "properties": {
         "runId": { "type": "string", "minLength": 1 },
         "symbol": { "type": "string", "minLength": 1 },
@@ -377,7 +381,8 @@
         "datasetId": { "type": ["string", "null"] },
         "createdAt": { "$ref": "#/$defs/NullableInstant" },
         "state": { "enum": ["complete", "partial", "missing", "unverified", "synthetic"] },
-        "events": { "type": "array", "items": { "$ref": "#/$defs/TradeEvent" } },
+        "events": { "type": "array", "items": { "$ref": "#/$defs/TradeEvent" }, "description": "An explicit empty array is a recorded zero only when eventsState is recorded." },
+        "eventsState": { "$ref": "#/$defs/EventLedgerState" },
         "orders": { "type": "array", "items": { "type": "object" } },
         "decisions": { "type": "array", "items": { "$ref": "#/$defs/AgentDecision" } },
         "orderPlans": { "type": "array", "items": { "$ref": "#/$defs/OrderPlan" } },

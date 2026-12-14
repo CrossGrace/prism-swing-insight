@@ -44,6 +44,8 @@ All routes are `GET` only. Query keys, date windows, row counts, IDs, and payloa
 | `GET /fixtures/live-status/candles?symbol&venue&timeframe` | S6 synthetic `1m`, `1d`, or `1w` candle fixture | S6 |
 | `GET /fixtures/market-intelligence?symbol&asOf` | S9 synthetic fixture passed through the S3 normalizer | S9 |
 
+`GET /runs/{runId}` requires `eventsState`: `recorded`, `missing`, or `unknown`. An empty `events` array counts as zero only with `recorded`; an omitted source ledger is `missing`, and a supplied non-array value is `unknown`.
+
 The staging server serves these resource shapes from bundled fixtures. Screen fixture routes are additive and exact-query allowlisted; they do not call or proxy current `/api/*` handlers. Only the Market Intelligence staging fixture passes through an S3 normalizer. A future real-source adapter must use the exact source binding and bounds in the allowlist, verify that the handler is read-only, apply the normalizers, then validate the normalized response before returning it.
 
 ## Stable routing state

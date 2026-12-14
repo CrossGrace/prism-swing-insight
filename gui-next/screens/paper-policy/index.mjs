@@ -412,6 +412,10 @@ export function mountPaperPolicy({
   let chart = null;
   let selection = null;
   let timeframe = TIMEFRAMES.has(route.timeframe) ? route.timeframe : '1m';
+  const latestIntent = {
+    eventId: typeof route.eventId === 'string' ? route.eventId : null,
+    timeframe,
+  };
 
   root.innerHTML = shellMarkup();
 
@@ -472,23 +476,28 @@ export function mountPaperPolicy({
 
   function renderLedgers() {
     const ledgerMissing = run?.eventsState === 'missing';
-    const events = !ledgerMissing && Array.isArray(run?.events) ? run.events : null;
+    const ledgerUnknown = run?.eventsState === 'unknown';
+    const events = run?.eventsState === 'recorded' && Array.isArray(run.events) ? run.events : null;
     const tradeEvents = events?.filter(event => event.kind === 'signal' || event.kind === 'fill') ?? [];
     const orderEvents = events?.filter(event => ['submitted', 'accepted', 'cancelled', 'expired', 'rejected'].includes(event.kind)) ?? [];
-    const missingCount = ledgerMissing ? '누락 · missing' : 'unavailable';
-    setText('trade-count', events === null ? missingCount : `${tradeEvents.length}건`);
-    setText('order-event-count', events === null ? missingCount : `${orderEvents.length}건`);
+    const unavailableCount = ledgerMissing ? '누락 · missing' : ledgerUnknown ? '확인 불가 · unknown' : 'unavailable';
+    setText('trade-count', events === null ? unavailableCount : `${tradeEvents.length}건`);
+    setText('order-event-count', events === null ? unavailableCount : `${orderEvents.length}건`);
     setHtml('trade-list', events === null
       ? ledgerMissing
         ? '<p class="pp-muted">신호·체결 원장 누락 · missing · 건수 확인 불가</p>'
-        : '<p class="pp-muted">신호·체결 목록 · unavailable</p>'
+        : ledgerUnknown
+          ? '<p class="pp-muted">신호·체결 원장 상태 확인 불가 · unknown · 건수 확인 불가</p>'
+          : '<p class="pp-muted">신호·체결 목록 · unavailable</p>'
       : tradeEvents.length
         ? tradeEvents.map(event => eventButton(event, selectedEventId, `decisionId ${event.decisionId ?? '기록 없음'}`)).join('')
         : '<p class="pp-muted">신호·체결 이벤트 없음 · 원본 목록 기준</p>');
     setHtml('order-event-list', events === null
       ? ledgerMissing
         ? '<p class="pp-muted">주문 단계 원장 누락 · missing · 건수 확인 불가</p>'
-        : '<p class="pp-muted">주문 단계 목록 · unavailable</p>'
+        : ledgerUnknown
+          ? '<p class="pp-muted">주문 단계 원장 상태 확인 불가 · unknown · 건수 확인 불가</p>'
+          : '<p class="pp-muted">주문 단계 목록 · unavailable</p>'
       : orderEventMarkup(orderEvents, selectedEventId));
     setHtml('plans', Array.isArray(run?.orderPlans)
       ? orderPlansMarkup(run.orderPlans, run.orderPlansState) : orderPlansMarkup(null));
@@ -558,8 +567,8 @@ export function mountPaperPolicy({
       run: nextRun,
       route: {...route, timeframe},
       onSelection: selected => {
-        if (selected.kind === 'event') selectedEventId = selected.eventId;
-        else selectedEventId = null;
+        latestIntent.eventId = selected.kind === 'event' ? selected.eventId : null;
+        selectedEventId = latestIntent.eventId;
         renderAll();
       },
       onRouteChange: nextRoute => {
@@ -568,16 +577,22 @@ export function mountPaperPolicy({
         route.runId = nextRoute.runId;
         route.policyVersion = nextRoute.policyVersion;
         route.symbol = nextRoute.symbol;
-        route.timeframe = nextRoute.timeframe;
-        onRouteChange(nextRoute);
+        // The selection controller holds its initial route snapshot; timeframe intent stays live here.
+        route.timeframe = latestIntent.timeframe;
+        onRouteChange({...nextRoute, timeframe: latestIntent.timeframe});
       },
     });
+  }
+
+  function restoreLatestEventIntent() {
+    // Read after the candle await so a newer fill click always wins.
+    if (latestIntent.eventId) selection?.selectInitial(latestIntent.eventId);
   }
 
   function validateRunData(value) {
     if (!value || typeof value.runId !== 'string' || typeof value.symbol !== 'string'
         || typeof value.venue !== 'string' || typeof value.policyVersion !== 'string'
-        || !Array.isArray(value.events) || !['recorded', 'missing'].includes(value.eventsState)
+        || !Array.isArray(value.events) || !['recorded', 'missing', 'unknown'].includes(value.eventsState)
         || !Array.isArray(value.orders) || !Array.isArray(value.orderPlans)) {
       throw new Error('NORMALIZED_RUN_SHAPE_UNAVAILABLE');
     }
@@ -698,8 +713,8 @@ export function mountPaperPolicy({
 
   async function selectTimeframe(value) {
     if (!TIMEFRAMES.has(value) || !run || destroyed) return;
-    const selectedId = selection?.selectedEventId ?? selectedEventId;
     timeframe = value;
+    latestIntent.timeframe = value;
     route.timeframe = value;
     onRouteChange(routeState(route, run, selection?.selectedEvent ?? null, timeframe));
     dataController?.abort();
@@ -709,11 +724,11 @@ export function mountPaperPolicy({
     renderAll();
     try {
       const nextSeriesResponse = await api.getCandles({
-        symbol: run.symbol, venue: run.venue, timeframe,
+        symbol: run.symbol, venue: run.venue, timeframe: latestIntent.timeframe,
         sessionDate: route.sessionDate ?? null, signal: dataController.signal,
       });
       const result = envelopeData(nextSeriesResponse, 'candles');
-      const checked = validateCandleSeries(result.data, {symbol: run.symbol, venue: run.venue, timeframe});
+      const checked = validateCandleSeries(result.data, {symbol: run.symbol, venue: run.venue, timeframe: value});
       if (!checked.valid) throw new Error('NORMALIZED_CANDLE_SERIES_INVALID');
       const tradeCheck = validateTradeEvents(run.events, result.data, run.orderPlans ?? []);
       if (!tradeCheck.valid) throw new Error('NORMALIZED_TRADE_EVENTS_INVALID');
@@ -727,11 +742,10 @@ export function mountPaperPolicy({
         }});
         plotted = chart.setData(candleSeries, run.events, {cursorSessionDate: route.sessionDate ?? null, fitContent: true});
         setSelectionController(run, chart);
-        if (selectedId) selection.selectInitial(selectedId);
       } else {
         plotted = chart.setTimeframe(candleSeries, run.events, {cursorSessionDate: route.sessionDate ?? null});
-        if (selectedId) chart.selectEventFromList?.(selectedId);
       }
+      restoreLatestEventIntent();
       chartState = `${evidenceLabel(candleSourceState)} · ${plotted?.markerCount ?? 0}개 가격 표식 · ${plotted?.unplacedEvents?.length ?? 0}개 표식 미배치`;
     } catch (error) {
       if (destroyed || generation !== dataGeneration || error?.name === 'AbortError') return;
@@ -741,7 +755,7 @@ export function mountPaperPolicy({
       chartState = `요청한 ${value} 봉 자료 · unavailable (${error instanceof Error ? error.message : 'SOURCE_ERROR'})`;
       if (run) {
         setSelectionController(run, null);
-        if (selectedId) selection.selectInitial(selectedId);
+        restoreLatestEventIntent();
       }
     }
     renderAll();
@@ -775,6 +789,8 @@ export function mountPaperPolicy({
       selectedPolicyVersion = target.value || null;
       selectedRunId = null;
       missingRouteEventId = null;
+      latestIntent.eventId = null;
+      selectedEventId = null;
       route.policyVersion = selectedPolicyVersion;
       route.runId = null;
       route.eventId = null;
@@ -789,6 +805,8 @@ export function mountPaperPolicy({
     }
     if (target?.matches?.('[data-pp-role="run-select"]') && target.value) {
       missingRouteEventId = null;
+      latestIntent.eventId = null;
+      selectedEventId = null;
       route.eventId = null;
       route.sessionDate = null;
       route.decisionId = null;

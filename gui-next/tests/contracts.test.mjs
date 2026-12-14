@@ -26,6 +26,8 @@ test('S0 freezes one v1 contract and all five future tabs without adding screen 
   assert.equal(schema.$id, 'https://prism.local/contracts/gui/v1/schema.json');
   assert.ok(schema.$defs.TradeEvent);
   assert.ok(schema.$defs.AgentDecision);
+  assert.ok(schema.$defs.RunDetail.required.includes('eventsState'));
+  assert.deepEqual(schema.$defs.EventLedgerState.enum, ['recorded', 'missing', 'unknown']);
   assert.equal(Object.keys(LEGACY_HASH_ROUTES).length, 9);
   assert.deepEqual(resolveLegacyHash('#paper-trading'), {tabId: 'paper-policy', subview: 'runs'});
   assert.deepEqual(resolveLegacyHash('#market-intelligence'), {tabId: 'market-intelligence', subview: null});
