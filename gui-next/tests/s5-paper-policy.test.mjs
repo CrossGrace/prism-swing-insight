@@ -1,0 +1,262 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {test} from 'node:test';
+import {
+  buildTradeMarkers,
+  prepareChartData,
+} from '../chart/index.mjs';
+import {
+  createPaperPolicySelectionController,
+  mountPaperPolicy,
+} from '../screens/paper-policy/index.mjs';
+import {FIXTURE_CASES, V1_FIXTURE, findEvent, fixtureRun} from './fixtures/synthetic-review.mjs';
+
+const envelope = (resource, data, sourceState = 'synthetic') => ({
+  contractVersion: 'prism-gui-v1', resource, data,
+  meta: {sourceState, readOnly: true, asOf: null},
+});
+
+function fakeEvent(eventId, action) {
+  return {
+    target: {
+      closest(selector) {
+        assert.equal(selector, '[data-pp-action]');
+        return {dataset: {ppAction: action, eventId}};
+      },
+    },
+  };
+}
+
+class FakeNode {
+  constructor(role) {
+    this.role = role;
+    this.innerHTML = '';
+    this.textContent = '';
+    this.value = '';
+    this.disabled = false;
+  }
+}
+
+class FakeRoot {
+  constructor() {
+    this.nodes = new Map();
+    this.listeners = new Map();
+    this.markup = '';
+  }
+
+  set innerHTML(value) { this.markup = value; }
+  get innerHTML() { return this.markup; }
+
+  querySelector(selector) {
+    const match = /^\[data-pp-role="([^"]+)"\]$/.exec(selector);
+    if (!match) return null;
+    const role = match[1];
+    if (!this.nodes.has(role)) this.nodes.set(role, new FakeNode(role));
+    return this.nodes.get(role);
+  }
+
+  addEventListener(type, listener) {
+    const listeners = this.listeners.get(type) ?? new Set();
+    listeners.add(listener);
+    this.listeners.set(type, listeners);
+  }
+
+  removeEventListener(type, listener) { this.listeners.get(type)?.delete(listener); }
+
+  dispatch(type, event) {
+    for (const listener of this.listeners.get(type) ?? []) listener(event);
+  }
+}
+
+function fixtureApi() {
+  const run = fixtureRun();
+  const calls = [];
+  return {
+    calls,
+    listRuns: async input => {
+      calls.push(['listRuns', input]);
+      return envelope('runs', {items: [{
+        runId: run.runId, symbol: run.symbol, venue: run.venue,
+        policyVersion: run.policyVersion, createdAt: run.createdAt, state: run.state,
+      }], next: null});
+    },
+    getRun: async input => {
+      calls.push(['getRun', input]);
+      return envelope('run', run);
+    },
+    getCandles: async input => {
+      calls.push(['getCandles', input]);
+      return envelope('candles', V1_FIXTURE.candleSeries);
+    },
+  };
+}
+
+function fakeChartFactory() {
+  const state = {series: null, events: null, selectedIds: [], destroyed: false, onEventSelection: null};
+  const factory = ({onEventSelection}) => {
+    state.onEventSelection = onEventSelection;
+    return {
+      setData(series, events) {
+        state.series = series;
+        state.events = events;
+        return {markerCount: 2, unplacedEvents: []};
+      },
+      setTimeframe(series, events) {
+        state.series = series;
+        state.events = events;
+        return {markerCount: 2, unplacedEvents: []};
+      },
+      selectEventFromList(eventId) { state.selectedIds.push(eventId); return {kind: 'event', eventId}; },
+      destroy() { state.destroyed = true; },
+    };
+  };
+  return {factory, state};
+}
+
+test('S5 hands coincident S2 marker groups to explicit eventId choices', () => {
+  const events = FIXTURE_CASES.F02.events.map(findEvent);
+  const prepared = prepareChartData(V1_FIXTURE.candleSeries);
+  const markers = buildTradeMarkers(events, prepared);
+  const grouped = [...markers.markerIndex.values()].find(marker => marker.eventIds.length > 1);
+  assert.deepEqual(grouped.eventIds, ['fill-a1', 'fill-a2']);
+
+  const selections = [];
+  const routes = [];
+  const controller = createPaperPolicySelectionController({
+    events,
+    onSelection: value => selections.push(value),
+    onRouteChange: value => routes.push(value),
+  });
+  assert.deepEqual(controller.selectFromChart({kind: 'group', ...grouped}).eventIds, ['fill-a1', 'fill-a2']);
+  assert.equal(controller.selectedEventId, null);
+  assert.deepEqual(controller.groupEventIds, ['fill-a1', 'fill-a2']);
+  assert.equal(controller.selectGroupChoice('fill-a2').event.reason.text, '합성 체결 사유 B');
+  assert.equal(controller.selectedEventId, 'fill-a2');
+  assert.equal(routes[0].eventId, 'fill-a2');
+  assert.equal(selections.at(-1).event.prices.fill, '99500');
+});
+
+test('S5 mounted fixture view keeps same-time fill price, quantity and reason bound to each event ID', async () => {
+  const root = new FakeRoot();
+  const api = fixtureApi();
+  const {factory, state: chart} = fakeChartFactory();
+  const routeChanges = [];
+  const navigation = [];
+  const mounted = mountPaperPolicy({
+    root,
+    api,
+    initialRoute: {tabId: 'paper-policy', symbol: V1_FIXTURE.symbol, runId: 'run-synthetic-001',
+      policyVersion: 'policy-synthetic-v1', sessionDate: '2026-12-14', eventId: 'fill-a2', timeframe: '1m'},
+    chartFactory: factory,
+    onRouteChange: value => routeChanges.push(value),
+    onNavigateToDecision: value => navigation.push(value),
+  });
+  await mounted.ready;
+
+  assert.equal(mounted.getState().selectedEventId, 'fill-a2');
+  assert.deepEqual(chart.selectedIds, ['fill-a2']);
+  assert.equal(chart.events.length, fixtureRun().events.length);
+  assert.match(root.querySelector('[data-pp-role="trade-list"]').innerHTML, /fill-a1/);
+  assert.match(root.querySelector('[data-pp-role="trade-list"]').innerHTML, /fill-a2/);
+  assert.match(root.querySelector('[data-pp-role="trade-list"]').innerHTML, /fill-b1/);
+  assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, /합성 체결 사유 B/);
+  assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, /fixture:fill-a2/);
+  assert.doesNotMatch(root.querySelector('[data-pp-role="detail"]').innerHTML, /합성 체결 사유 A|합성 체결 사유 C/);
+  assert.match(root.querySelector('[data-pp-role="policy-definition"]').textContent, /unavailable/);
+  const planList = root.querySelector('[data-pp-role="plans"]').innerHTML;
+  assert.match(planList, /plan-point-b-preopen/);
+  assert.match(planList, /decision-point-b/);
+  assert.match(planList, /합성 장전 주문 계획 사유/);
+  assert.doesNotMatch(planList, /fill-point-b/);
+
+  root.dispatch('click', fakeEvent('fill-b1', 'select-event'));
+  const selectedDetail = root.querySelector('[data-pp-role="detail"]').innerHTML;
+  assert.match(selectedDetail, /합성 체결 사유 C/);
+  assert.match(selectedDetail, /99000/);
+  assert.match(selectedDetail, />3</);
+  assert.match(selectedDetail, /fixture:fill-b1/);
+  assert.doesNotMatch(selectedDetail, /합성 체결 사유 B/);
+  assert.deepEqual(chart.selectedIds, ['fill-a2', 'fill-b1']);
+  assert.equal(routeChanges.at(-1).eventId, 'fill-b1');
+
+  root.dispatch('click', fakeEvent('fill-no-reason', 'select-event'));
+  assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, /기록된 판단 이유 없음 · missing/);
+  assert.doesNotMatch(root.querySelector('[data-pp-role="detail"]').innerHTML, /합성 체결 사유/);
+
+  root.dispatch('click', fakeEvent('signal-0910', 'select-event'));
+  root.dispatch('click', fakeEvent('signal-0910', 'navigate-agentic'));
+  assert.equal(navigation.at(-1).decisionId, 'decision-present');
+  assert.equal(navigation.at(-1).eventId, 'signal-0910');
+  assert.equal(navigation.at(-1).route.runId, 'run-synthetic-001');
+
+  assert.equal(api.calls.some(([name]) => name === 'listRuns'), true);
+  assert.equal(api.calls.some(([name]) => name === 'getRun'), true);
+  assert.equal(api.calls.some(([name]) => name === 'getCandles'), true);
+  assert.deepEqual(api.calls.map(([name]) => name).filter(name => !['listRuns', 'getRun', 'getCandles'].includes(name)), []);
+
+  mounted.destroy();
+  assert.equal(chart.destroyed, true);
+  assert.equal(root.listeners.get('click').size, 0);
+  assert.equal(root.listeners.get('change').size, 0);
+  assert.equal(root.innerHTML, '');
+});
+
+test('S5 keeps lifecycle events distinct and styles cannot escape the mount root', async () => {
+  const root = new FakeRoot();
+  const {factory} = fakeChartFactory();
+  const mounted = mountPaperPolicy({
+    root,
+    api: fixtureApi(),
+    initialRoute: {symbol: V1_FIXTURE.symbol},
+    chartFactory: factory,
+  });
+  await mounted.ready;
+
+  const orderEvents = root.querySelector('[data-pp-role="order-event-list"]').innerHTML;
+  assert.match(orderEvents, /order-a-submitted/);
+  assert.match(orderEvents, /order-expired/);
+  assert.doesNotMatch(orderEvents, /주문 접수/);
+  assert.match(root.querySelector('[data-pp-role="orders"]').innerHTML, /order-a/);
+
+  mounted.destroy();
+  const css = await readFile(new URL('../screens/paper-policy/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /^\.pp-screen\s*\{/);
+  assert.doesNotMatch(css, /(^|\n)\s*(?:html|body|:root|\*)\s*\{/);
+  assert.match(css, /@media \(max-width: 640px\)/);
+});
+
+test('S5 marks a policy version unavailable when the run list does not expose its canonical field', async () => {
+  const root = new FakeRoot();
+  const api = fixtureApi();
+  api.listRuns = async () => envelope('runs', {items: [{
+    runId: 'run-synthetic-001', createdAt: '2026-12-14T09:20:00+09:00', state: 'synthetic',
+  }], next: null});
+  const {factory} = fakeChartFactory();
+  const mounted = mountPaperPolicy({root, api, initialRoute: {symbol: V1_FIXTURE.symbol}, chartFactory: factory});
+  await mounted.ready;
+
+  assert.equal(mounted.getState().selectedPolicyVersion, 'policy-synthetic-v1');
+  assert.match(root.querySelector('[data-pp-role="policy-version"]').innerHTML,
+    /policy-synthetic-v1 · 목록 확인 불가 · unavailable/);
+  assert.match(root.querySelector('[data-pp-role="policy-definition"]').textContent, /unavailable/);
+  mounted.destroy();
+});
+
+test('S5 reports missing route events and rejects duplicate event identities without substitution', () => {
+  const events = FIXTURE_CASES.F04.events.map(findEvent);
+  const selected = createPaperPolicySelectionController({events});
+  assert.equal(selected.selectFromList('fill-not-in-fixture'), false);
+  assert.equal(selected.selectedEvent, null);
+  assert.throws(() => createPaperPolicySelectionController({events: [events[0], {...events[1], eventId: events[0].eventId}]}),
+    /unique source event IDs/);
+
+  const routes = [];
+  const displayOnly = {...events[0], eventId: 'derived-display-only:run:0', identityState: 'derived-display-only', decisionId: null};
+  const displayOnlySelection = createPaperPolicySelectionController({
+    events: [displayOnly], run: fixtureRun(), route: {eventId: 'old-source-id'},
+    onRouteChange: route => routes.push(route),
+  });
+  assert.equal(displayOnlySelection.selectFromList(displayOnly.eventId).event.eventId, displayOnly.eventId);
+  assert.equal(displayOnlySelection.selectedEvent.identityState, 'derived-display-only');
+  assert.equal(routes[0].eventId, null);
+});
