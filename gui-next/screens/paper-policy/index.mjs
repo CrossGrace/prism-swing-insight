@@ -79,15 +79,16 @@ function eventState(event) {
 }
 
 function routeState(route, run, event, timeframe) {
+  const routedEvent = event?.identityState === 'source' ? event : null;
   return {
     tabId: 'paper-policy',
     symbol: run?.symbol ?? route.symbol ?? null,
     policyVersion: run?.policyVersion ?? route.policyVersion ?? null,
     runId: run?.runId ?? route.runId ?? null,
-    sessionDate: event?.sessionDate ?? route.sessionDate ?? null,
-    eventId: event?.eventId ?? route.eventId ?? null,
-    decisionId: event ? event.decisionId ?? null : route.decisionId ?? null,
-    planId: event ? event.planId ?? null : route.planId ?? null,
+    sessionDate: routedEvent?.sessionDate ?? (event ? null : route.sessionDate ?? null),
+    eventId: routedEvent?.eventId ?? (event ? null : route.eventId ?? null),
+    decisionId: event ? routedEvent?.decisionId ?? null : route.decisionId ?? null,
+    planId: event ? routedEvent?.planId ?? null : route.planId ?? null,
     timeframe,
     mode: route.mode ?? null,
     subview: route.subview ?? 'runs',
@@ -163,6 +164,12 @@ export function createPaperPolicySelectionController({
       return false;
     },
     selectInitial(eventId) { return selectEvent(eventId, 'route', {emitRoute: false, moveChart: true}); },
+    clear() {
+      const hadSelection = selectedEventId !== null || groupEventIds.length > 0;
+      selectedEventId = null;
+      groupEventIds = [];
+      return hadSelection;
+    },
   };
 }
 
@@ -410,6 +417,7 @@ export function mountPaperPolicy({
   let candleSourceState = 'unavailable';
   let chartState = '캔들 자료 · unavailable';
   let chart = null;
+  let chartCallbackGeneration = 0;
   let selection = null;
   let timeframe = TIMEFRAMES.has(route.timeframe) ? route.timeframe : '1m';
   const latestIntent = {
@@ -423,6 +431,17 @@ export function mountPaperPolicy({
   const setHtml = (role, html) => { const target = node(role); if (target) target.innerHTML = html; };
   const setText = (role, value) => { const target = node(role); if (target) target.textContent = value; };
   const setDisabled = (role, disabled) => { const target = node(role); if (target) target.disabled = disabled; };
+
+  function clearEventIntent() {
+    latestIntent.eventId = null;
+    missingRouteEventId = null;
+    selectedEventId = null;
+    route.eventId = null;
+    route.sessionDate = null;
+    route.decisionId = null;
+    route.planId = null;
+    selection?.clear();
+  }
 
   function visibleRuns() {
     return runs.filter(item => selectedPolicyVersion === null || runSummaryVersion(item) === selectedPolicyVersion);
@@ -538,9 +557,21 @@ export function mountPaperPolicy({
   }
 
   function clearChart() {
+    chartCallbackGeneration += 1;
     if (chart) chart.destroy?.();
     chart = null;
     candleSeries = null;
+  }
+
+  function createScreenChart() {
+    const callbackGeneration = ++chartCallbackGeneration;
+    return chartFactory({
+      container: node('chart'),
+      onEventSelection: chartSelection => {
+        if (destroyed || callbackGeneration !== chartCallbackGeneration) return;
+        if (chartSelection?.origin === 'chart') selection?.selectFromChart(chartSelection);
+      },
+    });
   }
 
   function notifyRoute(event = selection?.selectedEvent ?? null) {
@@ -567,8 +598,9 @@ export function mountPaperPolicy({
       run: nextRun,
       route: {...route, timeframe},
       onSelection: selected => {
-        latestIntent.eventId = selected.kind === 'event' ? selected.eventId : null;
-        selectedEventId = latestIntent.eventId;
+        latestIntent.eventId = selected.kind === 'event' && selected.event?.identityState === 'source'
+          ? selected.eventId : null;
+        selectedEventId = selected.kind === 'event' ? selected.eventId : null;
         renderAll();
       },
       onRouteChange: nextRoute => {
@@ -652,27 +684,17 @@ export function mountPaperPolicy({
       }
       if (emitRoute) {
         const sameRoutedRun = route.runId === nextRun.runId;
+        if (!sameRoutedRun) clearEventIntent();
         route.runId = nextRun.runId;
         route.policyVersion = nextRun.policyVersion;
         route.symbol = nextRun.symbol;
-        if (!sameRoutedRun) {
-          route.eventId = null;
-          route.sessionDate = null;
-          route.decisionId = null;
-          route.planId = null;
-        }
         onRouteChange(routeState(route, nextRun, null, timeframe));
       }
       await loadCandlesForRun(nextRun);
       if (destroyed || generation !== dataGeneration) return;
       const checked = validateTradeEvents(nextRun.events, candleSeries, nextRun.orderPlans ?? []);
       if (!checked.valid) throw new Error('NORMALIZED_TRADE_EVENTS_INVALID');
-      chart = chartFactory({
-        container: node('chart'),
-        onEventSelection: chartSelection => {
-          if (chartSelection?.origin === 'chart') selection?.selectFromChart(chartSelection);
-        },
-      });
+      chart = createScreenChart();
       const plotted = chart.setData(candleSeries, nextRun.events, {
         cursorSessionDate: route.sessionDate ?? null,
         fitContent: true,
@@ -713,6 +735,8 @@ export function mountPaperPolicy({
 
   async function selectTimeframe(value) {
     if (!TIMEFRAMES.has(value) || !run || destroyed) return;
+    const selectedEvent = selection?.selectedEvent ?? null;
+    if (selectedEvent && selectedEvent.identityState !== 'source') clearEventIntent();
     timeframe = value;
     latestIntent.timeframe = value;
     route.timeframe = value;
@@ -737,9 +761,7 @@ export function mountPaperPolicy({
       candleSourceState = result.sourceState;
       let plotted;
       if (!chart) {
-        chart = chartFactory({container: node('chart'), onEventSelection: value => {
-          if (value?.origin === 'chart') selection?.selectFromChart(value);
-        }});
+        chart = createScreenChart();
         plotted = chart.setData(candleSeries, run.events, {cursorSessionDate: route.sessionDate ?? null, fitContent: true});
         setSelectionController(run, chart);
       } else {
@@ -788,15 +810,9 @@ export function mountPaperPolicy({
     if (target?.matches?.('[data-pp-role="policy-version"]')) {
       selectedPolicyVersion = target.value || null;
       selectedRunId = null;
-      missingRouteEventId = null;
-      latestIntent.eventId = null;
-      selectedEventId = null;
+      clearEventIntent();
       route.policyVersion = selectedPolicyVersion;
       route.runId = null;
-      route.eventId = null;
-      route.sessionDate = null;
-      route.decisionId = null;
-      route.planId = null;
       clearChart();
       selection = null;
       run = null;
@@ -804,13 +820,7 @@ export function mountPaperPolicy({
       onRouteChange(routeState(route, null, null, timeframe));
     }
     if (target?.matches?.('[data-pp-role="run-select"]') && target.value) {
-      missingRouteEventId = null;
-      latestIntent.eventId = null;
-      selectedEventId = null;
-      route.eventId = null;
-      route.sessionDate = null;
-      route.decisionId = null;
-      route.planId = null;
+      clearEventIntent();
       void loadRun(target.value, {emitRoute: true});
     }
     if (target?.matches?.('[data-pp-role="timeframe"]')) void selectTimeframe(target.value);
@@ -842,11 +852,7 @@ export function mountPaperPolicy({
         selectedRunId = route.runId ?? visible[0]?.runId ?? null;
       }
       if (selectedRunId !== route.runId) {
-        missingRouteEventId = null;
-        route.eventId = null;
-        route.sessionDate = null;
-        route.decisionId = null;
-        route.planId = null;
+        clearEventIntent();
       }
       const routeNeedsUpdate = selectedRunId !== route.runId || selectedPolicyVersion !== route.policyVersion;
       renderAll();

@@ -121,6 +121,7 @@ export function createPrismChart({
   }
 
   const handleChartClick = parameters => {
+    if (destroyed) return;
     const selection = resolveMarkerSelection(parameters, markerData?.markerIndex);
     if (!selection) return;
     const result = selectionModel?.selectFromChart(selection);
@@ -157,6 +158,7 @@ export function createPrismChart({
     prepared = nextPrepared;
     markerData = nextMarkers;
     selectionModel = createTradeSelectionModel(events, selection => {
+      if (destroyed) return;
       const marker = [...(markerData?.markerIndex.values() ?? [])]
         .find(item => item.eventIds.includes(selection.eventId));
       setSelectedMarker(marker?.markerId ?? null);

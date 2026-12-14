@@ -358,6 +358,184 @@ test('S5 restores the exact fill and reason in a recreated chart manager after a
   }
 });
 
+test('S5 loads a valid daily fixture, reports a 404, then loads a later timeframe successfully', async () => {
+  const root = new FakeRoot();
+  const api = fixtureApi();
+  api.getRun = async ({runId}) => {
+    api.calls.push(['getRun', {runId}]);
+    return envelope('run', fixtureRun({events: []}));
+  };
+  const dailySeries = createLiveStatusCandleSeries(V1_FIXTURE.symbol, '1d');
+  const managers = [];
+  const chartFactory = ({onEventSelection}) => {
+    const manager = {series: null, events: null, destroyed: false, onEventSelection};
+    managers.push(manager);
+    return {
+      setData(series, events) {
+        manager.series = series;
+        manager.events = events;
+        return {markerCount: 0, unplacedEvents: []};
+      },
+      setTimeframe(series, events) {
+        manager.series = series;
+        manager.events = events;
+        return {markerCount: 0, unplacedEvents: []};
+      },
+      destroy() { manager.destroyed = true; },
+    };
+  };
+  api.getCandles = input => {
+    api.calls.push(['getCandles', input]);
+    if (input.timeframe === '1d') return Promise.resolve(envelope('candles', dailySeries));
+    if (input.timeframe === '1w') {
+      const error = new Error('FIXTURE_QUERY_NOT_FOUND');
+      error.status = 404;
+      return Promise.reject(error);
+    }
+    return Promise.resolve(envelope('candles', V1_FIXTURE.candleSeries));
+  };
+  const mounted = mountPaperPolicy({root, api, initialRoute: {symbol: V1_FIXTURE.symbol}, chartFactory});
+  await mounted.ready;
+
+  dispatchTimeframe(root, '1d');
+  await nextTurn();
+  assert.equal(mounted.getState().candleSeries, dailySeries);
+  assert.equal(mounted.getState().candleSourceState, 'synthetic');
+  assert.equal(managers[0].series, dailySeries, 'the valid daily fixture must reach the chart');
+  assert.equal(managers[0].series.timeframe, '1d');
+  assert.match(root.querySelector('[data-pp-role="chart-state"]').textContent, /0개 가격 표식 · 0개 표식 미배치/);
+  assert.doesNotMatch(root.querySelector('[data-pp-role="chart-state"]').textContent, /자료 연결 불가|FILL_ELIGIBILITY_UNSUPPORTED/);
+
+  dispatchTimeframe(root, '1w');
+  await nextTurn();
+  assert.equal(managers[0].destroyed, true);
+  assert.equal(mounted.getState().candleSeries, null);
+  assert.match(root.querySelector('[data-pp-role="chart-state"]').textContent, /FIXTURE_QUERY_NOT_FOUND/);
+
+  dispatchTimeframe(root, '1m');
+  await nextTurn();
+  assert.equal(mounted.getState().candleSeries, V1_FIXTURE.candleSeries);
+  assert.equal(managers.length, 2);
+  assert.equal(managers[1].series, V1_FIXTURE.candleSeries);
+  assert.equal(managers[1].series.timeframe, '1m');
+  assert.doesNotMatch(root.querySelector('[data-pp-role="chart-state"]').textContent, /자료 연결 불가/);
+  mounted.destroy();
+});
+
+test('S5 drops an event intent without a routed run and ignores callbacks from destroyed charts', async () => {
+  const root = new FakeRoot();
+  const api = fixtureApi();
+  const routeChanges = [];
+  const managers = [];
+  const chartFactory = ({onEventSelection}) => {
+    const manager = {destroyed: false, onEventSelection};
+    managers.push(manager);
+    return {
+      setData() { return {markerCount: 2, unplacedEvents: []}; },
+      setTimeframe() { return {markerCount: 2, unplacedEvents: []}; },
+      destroy() { manager.destroyed = true; },
+    };
+  };
+  let initialCandles = true;
+  api.getCandles = input => {
+    api.calls.push(['getCandles', input]);
+    if (initialCandles) {
+      initialCandles = false;
+      return Promise.resolve(envelope('candles', V1_FIXTURE.candleSeries));
+    }
+    if (input.timeframe === '1d') return Promise.reject(new Error('FIXTURE_QUERY_NOT_FOUND'));
+    return Promise.resolve(envelope('candles', V1_FIXTURE.candleSeries));
+  };
+  const mounted = mountPaperPolicy({
+    root,
+    api,
+    initialRoute: {symbol: V1_FIXTURE.symbol, eventId: 'fill-a2'},
+    chartFactory,
+    onRouteChange: route => routeChanges.push(route),
+  });
+  await mounted.ready;
+
+  assert.equal(mounted.getState().selectedEventId, null);
+  assert.equal(routeChanges.at(-1).runId, 'run-synthetic-001');
+  assert.equal(routeChanges.at(-1).eventId, null);
+  assert.doesNotMatch(root.querySelector('[data-pp-role="detail"]').innerHTML, /합성 체결 사유 B/);
+
+  dispatchTimeframe(root, '1d');
+  await nextTurn();
+  assert.equal(managers[0].destroyed, true);
+  assert.equal(mounted.getState().selectedEventId, null);
+  assert.equal(routeChanges.at(-1).eventId, null);
+  const routeCountAfter404 = routeChanges.length;
+  managers[0].onEventSelection({kind: 'event', eventId: 'fill-a2', origin: 'chart'});
+  assert.equal(routeChanges.length, routeCountAfter404, 'a replaced chart callback cannot change the route');
+  assert.equal(mounted.getState().selectedEventId, null);
+
+  dispatchTimeframe(root, '1m');
+  await nextTurn();
+  assert.equal(managers.length, 2);
+  assert.equal(mounted.getState().selectedEventId, null, 'the discarded route event must not return on a later timeframe');
+  assert.equal(routeChanges.at(-1).eventId, null);
+  const routeCountBeforeDestroy = routeChanges.length;
+  mounted.destroy();
+  managers[1].onEventSelection({kind: 'event', eventId: 'fill-a2', origin: 'chart'});
+  assert.equal(routeChanges.length, routeCountBeforeDestroy, 'a destroyed screen cannot publish a retained chart callback');
+  assert.equal(mounted.getState().selectedEventId, null);
+});
+
+test('S5 never routes or restores a display-only event after timeframe changes', async () => {
+  const root = new FakeRoot();
+  const api = fixtureApi();
+  const displayOnly = {
+    ...findEvent('fill-no-reason'),
+    eventId: 'derived-display-only:run-synthetic-001:review-0',
+    identityState: 'derived-display-only',
+    occurredAt: '2026-12-14T09:17:00+09:00',
+    barRef: null,
+    signalEventId: null,
+    signalCompletedAt: null,
+    orderId: null,
+    fillId: null,
+    decisionId: null,
+    planId: null,
+  };
+  api.getRun = async ({runId}) => {
+    api.calls.push(['getRun', {runId}]);
+    return envelope('run', fixtureRun({events: [displayOnly]}));
+  };
+  const dailySeries = createLiveStatusCandleSeries(V1_FIXTURE.symbol, '1d');
+  api.getCandles = input => {
+    api.calls.push(['getCandles', input]);
+    return Promise.resolve(envelope('candles', input.timeframe === '1d' ? dailySeries : V1_FIXTURE.candleSeries));
+  };
+  const routeChanges = [];
+  const {factory, state: chart} = fakeChartFactory();
+  const mounted = mountPaperPolicy({
+    root, api, initialRoute: {symbol: V1_FIXTURE.symbol}, chartFactory: factory,
+    onRouteChange: route => routeChanges.push(route),
+  });
+  await mounted.ready;
+  root.dispatch('click', fakeEvent(displayOnly.eventId, 'select-event'));
+  assert.equal(mounted.getState().selectedEventId, displayOnly.eventId);
+  assert.equal(routeChanges.at(-1).eventId, null);
+  assert.doesNotMatch(serializeRoute(routeChanges.at(-1)), /derived-display-only/);
+
+  dispatchTimeframe(root, '1d');
+  await nextTurn();
+  assert.equal(mounted.getState().candleSeries, dailySeries);
+  assert.equal(chart.series, dailySeries);
+  assert.equal(mounted.getState().selectedEventId, null);
+  assert.equal(routeChanges.at(-1).eventId, null);
+  assert.doesNotMatch(serializeRoute(routeChanges.at(-1)), /derived-display-only/);
+  assert.doesNotMatch(root.querySelector('[data-pp-role="detail"]').innerHTML, /derived-display-only/);
+
+  dispatchTimeframe(root, '1m');
+  await nextTurn();
+  assert.equal(mounted.getState().selectedEventId, null);
+  assert.equal(routeChanges.at(-1).eventId, null);
+  assert.doesNotMatch(serializeRoute(routeChanges.at(-1)), /derived-display-only/);
+  mounted.destroy();
+});
+
 test('S5 deferred timeframe successes keep the latest fill, reason, and URL from 1m to day and back', async () => {
   const root = new FakeRoot();
   const api = fixtureApi();

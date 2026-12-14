@@ -325,10 +325,15 @@ test('chart engine wires real Lightweight Charts series, exact marker IDs, and l
   assert.equal(switched.cursorSessionDate, '2026-12-14');
   assert.equal(switched.cursorRestored, true);
   assert.deepEqual(state.range, {from: 0, to: 20});
+  const retiredClickHandler = state.click;
+  const retiredSelectionModel = chart.getSelectionModel();
   chart.destroy();
   assert.equal(state.click, null);
   assert.equal(state.removed, true);
   assert.equal(state.markerDetached, true);
+  retiredClickHandler({hoveredInfo: {objectId: singleMarker.id}});
+  retiredSelectionModel.selectFromChart({kind: 'event', eventId: 'fill-b1'});
+  assert.equal(selections.length, 3, 'a retained click callback must not publish a selection after destroy');
   assert.throws(() => chart.setData(V1_FIXTURE.candleSeries), /destroyed/);
 });
 
