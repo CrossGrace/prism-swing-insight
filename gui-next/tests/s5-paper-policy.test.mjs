@@ -160,6 +160,13 @@ function dispatchTimeframe(root, value) {
   }});
 }
 
+function dispatchPolicyVersion(root, value) {
+  root.dispatch('change', {target: {
+    value,
+    matches(selector) { return selector === '[data-pp-role="policy-version"]'; },
+  }});
+}
+
 function nextTurn() {
   return new Promise(resolve => setImmediate(resolve));
 }
@@ -783,6 +790,76 @@ test('S5 deferred candle errors preserve the latest fill and a faster second tim
   assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, /합성 체결 사유 C/);
   assert.doesNotMatch(root.querySelector('[data-pp-role="detail"]').innerHTML, /합성 체결 사유 A|합성 체결 사유 B/);
   assertSelectionUrl(routeChanges, 'fill-b1', '1m');
+  mounted.destroy();
+});
+
+test('S5 policy changes abort and invalidate an in-flight run candle response', async () => {
+  const root = new FakeRoot();
+  const api = fixtureApi();
+  const candleResponse = deferred();
+  const candleStarted = deferred();
+  let candleRequest;
+  api.getCandles = input => {
+    candleRequest = input;
+    candleStarted.resolve();
+    return candleResponse.promise;
+  };
+  let chartCreations = 0;
+  const {factory} = fakeChartFactory();
+  const mounted = mountPaperPolicy({
+    root,
+    api,
+    initialRoute: {symbol: V1_FIXTURE.symbol, policyVersion: 'policy-synthetic-v1'},
+    chartFactory: options => { chartCreations += 1; return factory(options); },
+  });
+  await candleStarted.promise;
+  assert.equal(candleRequest.signal.aborted, false);
+
+  dispatchPolicyVersion(root, 'policy-without-runs');
+  assert.equal(candleRequest.signal.aborted, true, 'changing policy must cancel the pending candle read');
+  assert.equal(mounted.getState().selectedPolicyVersion, 'policy-without-runs');
+  assert.equal(mounted.getState().run, null);
+  assert.equal(mounted.getState().candleSeries, null);
+
+  candleResponse.resolve(envelope('candles', V1_FIXTURE.candleSeries));
+  await mounted.ready;
+  assert.equal(chartCreations, 0, 'a late response for the old policy must not recreate its chart or markers');
+  assert.equal(mounted.getState().run, null);
+  assert.equal(mounted.getState().candleSeries, null);
+  assert.equal(root.querySelector('[data-pp-role="chart-state"]').textContent,
+    '실행·캔들 자료 대기 · unavailable');
+  mounted.destroy();
+});
+
+test('S5 policy change selects and loads the sole run after an unavailable policy route', async () => {
+  const root = new FakeRoot();
+  const api = fixtureApi();
+  const routeChanges = [];
+  const {factory, state: chart} = fakeChartFactory();
+  const mounted = mountPaperPolicy({
+    root,
+    api,
+    initialRoute: {
+      symbol: V1_FIXTURE.symbol,
+      policyVersion: 'policy-no-longer-listed',
+    },
+    chartFactory: factory,
+    onRouteChange: route => routeChanges.push(route),
+  });
+  await mounted.ready;
+  assert.equal(mounted.getState().selectedRunId, null);
+
+  dispatchPolicyVersion(root, 'policy-synthetic-v1');
+  await nextTurn();
+
+  assert.equal(mounted.getState().selectedRunId, 'run-synthetic-001');
+  assert.equal(mounted.getState().run?.runId, 'run-synthetic-001');
+  assert.equal(api.calls.filter(([name]) => name === 'getRun').length, 1);
+  assert.equal(chart.series, V1_FIXTURE.candleSeries);
+  assert.equal(mounted.getState().selectedEventId, null, 'a policy transition must not carry an old fill selection');
+  assert.equal(routeChanges.at(-1).policyVersion, 'policy-synthetic-v1');
+  assert.equal(routeChanges.at(-1).runId, 'run-synthetic-001');
+  assert.equal(routeChanges.at(-1).eventId, null);
   mounted.destroy();
 });
 

@@ -706,7 +706,7 @@ export function mountPaperPolicy({
     }
   }
 
-  async function loadCandlesForRun(nextRun) {
+  async function loadCandlesForRun(nextRun, generation) {
     const response = await api.getCandles({
       symbol: nextRun.symbol,
       venue: nextRun.venue,
@@ -714,6 +714,7 @@ export function mountPaperPolicy({
       sessionDate: route.sessionDate ?? null,
       signal: dataController?.signal,
     });
+    if (destroyed || generation !== dataGeneration) return false;
     const result = envelopeData(response, 'candles');
     const checked = validateCandleSeries(result.data, {
       symbol: nextRun.symbol, venue: nextRun.venue, timeframe,
@@ -723,6 +724,7 @@ export function mountPaperPolicy({
     if (!tradeCheck.valid) throw new Error('NORMALIZED_TRADE_EVENTS_INVALID');
     candleSeries = result.data;
     candleSourceState = result.sourceState;
+    return true;
   }
 
   async function loadRun(runId, {emitRoute = false} = {}) {
@@ -765,8 +767,8 @@ export function mountPaperPolicy({
       } else if (rejectedDisplayOnlyRoute) {
         onRouteChange(routeState(route, nextRun, null, timeframe));
       }
-      await loadCandlesForRun(nextRun);
-      if (destroyed || generation !== dataGeneration) return;
+      const candlesLoaded = await loadCandlesForRun(nextRun, generation);
+      if (!candlesLoaded || destroyed || generation !== dataGeneration) return;
       const checked = validateTradeEvents(nextRun.events, candleSeries, nextRun.orderPlans ?? []);
       if (!checked.valid) throw new Error('NORMALIZED_TRADE_EVENTS_INVALID');
       chart = createScreenChart();
@@ -884,15 +886,21 @@ export function mountPaperPolicy({
     const target = event.target;
     if (target?.matches?.('[data-pp-role="policy-version"]')) {
       selectedPolicyVersion = target.value || null;
-      selectedRunId = null;
       clearEventIntent();
       route.policyVersion = selectedPolicyVersion;
       route.runId = null;
+      dataController?.abort();
+      dataGeneration += 1;
       clearChart();
       selection = null;
       run = null;
+      selectedRunId = visibleRuns()[0]?.runId ?? null;
+      runSourceState = 'unavailable';
+      candleSourceState = 'unavailable';
+      chartState = '실행·캔들 자료 대기 · unavailable';
       renderAll();
       onRouteChange(routeState(route, null, null, timeframe));
+      if (selectedRunId) void loadRun(selectedRunId, {emitRoute: true});
     }
     if (target?.matches?.('[data-pp-role="run-select"]') && target.value) {
       clearEventIntent();
