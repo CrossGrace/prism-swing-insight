@@ -1,6 +1,6 @@
 # S10 Windows loopback browser handoff
 
-WSL has no Chromium, Chrome, or Firefox binary available in `PATH`. Run the browser pass on the Windows PC against this worktree's random-port loopback stage. This is a manual checklist; it is not a completed browser result.
+WSL has no Chromium, Chrome, or Firefox binary available in `PATH`. Run the browser pass on the Windows PC against this worktree's random-port loopback stage. This is a manual checklist; no browser pass has been completed for the current revision.
 
 ## Start and connect
 
@@ -36,6 +36,15 @@ It must be `true`. Check the bottom navigation remains reachable above the safe-
 8. In **Agentic Decision**, inspect `decision-present` and confirm only the stored before/after entry factor is shown. Confirm the 62-session ON return/delta remain `미검증` with no numeric result. Inspect the missing decision and verify it stays missing.
 9. In **Market Intelligence**, confirm source state, source IDs, published/captured/available/as-of times, restored provenance, and future-evidence exclusion. URLs are text, not links.
 10. In **실전투자 정책**, add a valid draft and navigate away/back. Confirm the memory-only draft is gone and no apply/save action is present.
+
+## Review-blocker regression checks
+
+1. Reload with DevTools Network open. Confirm `/contracts/contract.mjs` and every module in its import tree load from the same loopback origin with status 200. There must be no `node:` module request, missing import, or external request.
+2. In DevTools request blocking, block `/api/gui/v1/manifest`, reload, then click each of the five top-level tabs. Each selected screen must show `계약 API 연결 실패 · unavailable`; no screen should remain blank.
+3. With the `99500` grouped chart marker selected, confirm the detail pane keeps both `fill-a1` and `fill-a2` choices visible and the current route remains in place until one ID is chosen. Choose an ID and confirm only that event's detail appears.
+4. Use Tab and Enter to choose from the grouped marker, then change the paper chart timeframe and run selector. Focus must remain visible on the current or matching control after each screen update.
+5. Navigate from `fill-point-b` to **Agentic Decision**. Confirm the hash retains `run-synthetic-001`, `decision-point-b`, `plan-point-b-preopen`, and `fill-point-b`; changing a decision or plan must update the matching ID without replacing the run ID.
+6. Open a paper-policy URL with a nonexistent `runId`. The screen must keep and name that exact ID as unavailable; it must not select the first listed run. Select the **정책** subview, change an event, and confirm `subview=policy` remains in the URL.
 
 ## Input, empty/error, and origin checks
 

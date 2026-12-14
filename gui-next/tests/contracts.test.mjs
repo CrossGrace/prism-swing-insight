@@ -3,11 +3,12 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {
   CONTRACT_VERSION, LEGACY_HASH_ROUTES, TAB_IDS, canLinkRecords, exchangeDate, isCurrentSymbolResponse,
-  recordedReason, usableEvidenceForDecision, validateAdapterRequest, validateAgentDecision,
+  recordedReason, usableEvidenceForDecision, validateAgentDecision,
   validateAgenticCoverage, validateBoundedRange, validateCandleSeries, validateCloseSeries,
   validateFeedEvents, validateMarketIntelligence, validateOrderPlan, validateQuoteSnapshot,
   resolveLegacyHash, validateRouteState, validateTradeEvents, validateWatchlist,
 } from '../contracts/contract.mjs';
+import {validateAdapterRequest} from '../contracts/adapter-request.mjs';
 import vectors from './fixtures/acceptance-v1.json' with {type: 'json'};
 import {FIXTURE_CASES, V1_FIXTURE, findBar, findEvent} from './fixtures/synthetic-review.mjs';
 

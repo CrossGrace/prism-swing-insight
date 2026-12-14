@@ -6,7 +6,10 @@ import {readFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {dirname, resolve} from 'node:path';
 import {LEGACY_HASH_ROUTES, TAB_IDS, validateRouteState} from '../contracts/contract.mjs';
-import {EVIDENCE_STATE_LABELS, evidenceStateLabel, parseHashRoute, serializeRoute} from '../staging/app.mjs';
+import {
+  createCurrentHandleManager, EVIDENCE_STATE_LABELS, evidenceStateLabel, parseHashRoute,
+  routeFromDecisionNavigation, serializeRoute, shouldMountRouteForHashChange, showManifestFailureForRoute,
+} from '../staging/app.mjs';
 
 const guiRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const rootPath = resolve(guiRoot, 'staging/index.html');
@@ -74,7 +77,8 @@ test('S1 menu matches the five frozen tabs and keeps each legacy hash route', ()
 test('S1 URL state round-trips the selected policy, run, KST date, timeframe and exact event ID', () => {
   const route = {
     tabId: 'paper-policy', symbol: 'SYNTH-KR-001', policyVersion: 'paper-v3', runId: 'run-synthetic-001',
-    sessionDate: '2026-12-14', eventId: 'fill-a2', timeframe: '1m', mode: 'fixed', subview: 'runs',
+    sessionDate: '2026-12-14', eventId: 'fill-a2', decisionId: 'decision-point-b', planId: 'plan-point-b-preopen',
+    timeframe: '1m', mode: 'fixed', subview: 'runs',
   };
   const hash = serializeRoute(route, {tabIds: TAB_IDS});
   assert.deepEqual(parseHashRoute(hash, {legacyHashAliases: LEGACY_HASH_ROUTES, tabIds: TAB_IDS}), route);
@@ -82,6 +86,59 @@ test('S1 URL state round-trips the selected policy, run, KST date, timeframe and
 
   const moved = {...route, tabId: 'agentic-decision', subview: null};
   assert.deepEqual(parseHashRoute(serializeRoute(moved, {tabIds: TAB_IDS}), {tabIds: TAB_IDS}), moved);
+});
+
+test('S1 paper-to-Agentic navigation preserves the exact run, decision, plan, and event IDs', () => {
+  const route = routeFromDecisionNavigation({
+    route: {symbol: 'SYNTH-KR-001', runId: 'run-synthetic-001', eventId: 'fill-point-b', planId: 'plan-point-b-preopen'},
+    decisionId: 'decision-point-b',
+  });
+  assert.deepEqual(route, {
+    symbol: 'SYNTH-KR-001', runId: 'run-synthetic-001', eventId: 'fill-point-b',
+    planId: 'plan-point-b-preopen', decisionId: 'decision-point-b', tabId: 'agentic-decision', subview: null,
+  });
+  assert.deepEqual(parseHashRoute(serializeRoute(route, {tabIds: TAB_IDS}), {tabIds: TAB_IDS}), {
+    ...route, policyVersion: null, sessionDate: null, timeframe: null, mode: null,
+  });
+});
+
+test('S1 same-tab route updates keep the mounted screen while external routes remount it', () => {
+  assert.equal(shouldMountRouteForHashChange('paper-policy', 'paper-policy', {appInitiated: true}), false);
+  assert.equal(shouldMountRouteForHashChange('paper-policy', 'agentic-decision', {appInitiated: true}), true);
+  assert.equal(shouldMountRouteForHashChange('paper-policy', 'paper-policy'), true);
+});
+
+test('S1 stale mount cleanup cannot destroy a newer active screen handle', () => {
+  const handles = createCurrentHandleManager();
+  let oldDestroyed = 0;
+  let currentDestroyed = 0;
+  const oldHandle = {destroy() { oldDestroyed += 1; }};
+  const currentHandle = {destroy() { currentDestroyed += 1; }};
+  handles.set(oldHandle);
+  handles.set(currentHandle);
+
+  assert.equal(oldDestroyed, 1);
+  assert.equal(handles.clearIfCurrent(oldHandle), false);
+  assert.equal(handles.current, currentHandle);
+  assert.equal(currentDestroyed, 0);
+  assert.equal(handles.clearIfCurrent(currentHandle), true);
+  assert.equal(currentDestroyed, 1);
+  assert.equal(handles.current, null);
+});
+
+test('S1 contract failure is rendered for the currently navigated tab after manifest failure', () => {
+  const rendered = [];
+  const screen = {tabId: null};
+  const applied = showManifestFailureForRoute({tabId: 'market-intelligence'}, {
+    manifestReady: false,
+    manifestFailed: true,
+    screenMountRoot(tabId) { screen.tabId = tabId; return screen; },
+    setMountMessage(root, message, state) { rendered.push({root, message, state}); },
+  });
+
+  assert.equal(applied, true);
+  assert.equal(screen.tabId, 'market-intelligence');
+  assert.deepEqual(rendered, [{root: screen, message: '계약 API 연결 실패 · unavailable', state: 'error'}]);
 });
 
 test('S1 drops ambiguous or invalid route fields without inventing values', () => {

@@ -86,9 +86,11 @@ function routeState(route, run, event, timeframe) {
     runId: run?.runId ?? route.runId ?? null,
     sessionDate: event?.sessionDate ?? route.sessionDate ?? null,
     eventId: event?.eventId ?? route.eventId ?? null,
+    decisionId: event ? event.decisionId ?? null : route.decisionId ?? null,
+    planId: event ? event.planId ?? null : route.planId ?? null,
     timeframe,
     mode: route.mode ?? null,
-    subview: 'runs',
+    subview: route.subview ?? 'runs',
   };
 }
 
@@ -132,6 +134,8 @@ export function createPaperPolicySelectionController({
       if (!linkedEvent) {
         route.eventId = null;
         route.sessionDate = null;
+        route.decisionId = null;
+        route.planId = null;
       }
       onRouteChange(routeState(route, run, linkedEvent, route.timeframe ?? '1m'));
     }
@@ -313,18 +317,27 @@ function orderEventMarkup(events, selectedEventId) {
     `orderId ${event.orderId ?? '기록 없음'} · eventId 유지`)).join('');
 }
 
-function orderRowsMarkup(orders) {
+function orderRowsMarkup(orders, state) {
   if (!Array.isArray(orders)) return '<tr><td colspan="5">주문 기록 · unavailable</td></tr>';
-  if (!orders.length) return '<tr><td colspan="5">주문 기록 없음 · 원본 목록 기준</td></tr>';
-  return orders.map(order => `<tr><td>${display(order.orderId)}</td>
+  if (!orders.length && state === 'missing') return '<tr><td colspan="5">주문 자료 누락 · missing (0건으로 해석하지 않음)</td></tr>';
+  if (!orders.length && state === 'unverified') return '<tr><td colspan="5">주문 자료 미검증 · unverified (0건으로 단정하지 않음)</td></tr>';
+  if (!orders.length && state === 'recorded') return '<tr><td colspan="5">기록된 주문 없음 · 확인된 0건</td></tr>';
+  if (!orders.length) return '<tr><td colspan="5">주문 자료 상태 미확인 · unverified (0건으로 단정하지 않음)</td></tr>';
+  const stateNote = state === 'missing'
+    ? '<tr><td colspan="5">일부 주문 자료 누락 · missing</td></tr>'
+    : state === 'unverified' ? '<tr><td colspan="5">주문 자료 미검증 · unverified</td></tr>' : '';
+  return stateNote + orders.map(order => `<tr><td>${display(order.orderId)}</td>
     <td>${escapeHtml(ORDER_STATUS_LABELS[order.status] ?? order.status ?? '상태 기록 없음 · unavailable')}</td>
     <td>${display(order.submittedQuantity)}</td><td>${display(order.filledQuantity)}</td>
     <td>${display(order.remainingQuantity)}</td></tr>`).join('');
 }
 
-function orderPlansMarkup(plans) {
+function orderPlansMarkup(plans, state) {
   if (!Array.isArray(plans)) return '<p class="pp-muted">주문 계획 · unavailable</p>';
-  if (!plans.length) return '<p class="pp-muted">기록된 주문 계획 없음 · 원본 목록 기준</p>';
+  if (!plans.length && state === 'missing') return '<p class="pp-muted">주문 계획 자료 누락 · missing (0건으로 해석하지 않음)</p>';
+  if (!plans.length && state === 'unverified') return '<p class="pp-muted">주문 계획 자료 미검증 · unverified (0건으로 단정하지 않음)</p>';
+  if (!plans.length && state === 'recorded') return '<p class="pp-muted">기록된 주문 계획 없음 · 확인된 0건</p>';
+  if (!plans.length) return '<p class="pp-muted">주문 계획 자료 상태 미확인 · unverified (0건으로 단정하지 않음)</p>';
   return plans.map(plan => {
     const reason = plan.reason;
     const hasRecordedReason = typeof reason?.text === 'string' && reason.text.length > 0
@@ -435,10 +448,13 @@ export function mountPaperPolicy({
     const visible = visibleRuns();
     const runSelect = node('run-select');
     if (runSelect) {
-      runSelect.innerHTML = visible.length
-        ? visible.map(item => `<option value="${escapeHtml(item.runId)}" ${item.runId === selectedRunId ? 'selected' : ''}>${escapeHtml(item.runId)} · ${escapeHtml(item.createdAt ?? '시각 unavailable')}</option>`).join('')
+      const selectedMissing = selectedRunId && !visible.some(item => item.runId === selectedRunId);
+      const missingOption = selectedMissing
+        ? `<option value="${escapeHtml(selectedRunId)}" selected>${escapeHtml(selectedRunId)} · 목록 확인 불가 · unavailable</option>` : '';
+      runSelect.innerHTML = visible.length || selectedMissing
+        ? missingOption + visible.map(item => `<option value="${escapeHtml(item.runId)}" ${item.runId === selectedRunId ? 'selected' : ''}>${escapeHtml(item.runId)} · ${escapeHtml(item.createdAt ?? '시각 unavailable')}</option>`).join('')
         : '<option value="">실행 기록 · unavailable</option>';
-      runSelect.disabled = visible.length === 0;
+      runSelect.disabled = visible.length === 0 && !selectedMissing;
       if (selectedRunId && visible.some(item => item.runId === selectedRunId)) runSelect.value = selectedRunId;
     }
     const timeframeSelect = node('timeframe');
@@ -450,7 +466,7 @@ export function mountPaperPolicy({
     setText('run-state', run ? evidenceLabel(runSourceState) : '실행 선택 · unavailable');
     setText('run-summary', run
       ? `${run.runId} · ${run.policyVersion ?? '정책 버전 unavailable'} · 실행 결과 ${run.state ?? '상태 unavailable'}`
-      : selectedRunId ? `실행 ${selectedRunId} · 자료 unavailable` : '실행 기록을 조회하지 않았습니다.');
+      : selectedRunId ? `요청한 실행 ${selectedRunId} · 자료 unavailable` : '실행 기록을 조회하지 않았습니다.');
     setText('policy-definition', '정책 정의 · unavailable — S0/S1에는 정책 목록·정의 읽기 인터페이스가 없습니다.');
   }
 
@@ -468,8 +484,9 @@ export function mountPaperPolicy({
     setHtml('order-event-list', events === null
       ? '<p class="pp-muted">주문 단계 목록 · unavailable</p>'
       : orderEventMarkup(orderEvents, selectedEventId));
-    setHtml('plans', Array.isArray(run?.orderPlans) ? orderPlansMarkup(run.orderPlans) : orderPlansMarkup(null));
-    setHtml('orders', orderRowsMarkup(Array.isArray(run?.orders) ? run.orders : null));
+    setHtml('plans', Array.isArray(run?.orderPlans)
+      ? orderPlansMarkup(run.orderPlans, run.orderPlansState) : orderPlansMarkup(null));
+    setHtml('orders', orderRowsMarkup(Array.isArray(run?.orders) ? run.orders : null, run?.ordersState));
   }
 
   function renderDetail(event = selection?.selectedEvent ?? null) {
@@ -481,10 +498,28 @@ export function mountPaperPolicy({
   }
 
   function renderAll() {
+    const active = root.ownerDocument?.activeElement;
+    const insideRoot = active && typeof root.contains === 'function' && root.contains(active);
+    const focusIdentity = insideRoot
+      ? active.dataset?.ppRole ? {role: active.dataset.ppRole}
+        : active.dataset?.ppAction ? {action: active.dataset.ppAction, eventId: active.dataset.eventId ?? null}
+          : null
+      : null;
     renderSelectors();
     renderLedgers();
     renderDetail();
     setText('chart-state', chartState);
+    if (focusIdentity) {
+      const controls = [...root.querySelectorAll('[data-pp-role], [data-pp-action]')];
+      let target = controls.find(control => focusIdentity.role
+        ? control.dataset?.ppRole === focusIdentity.role
+        : control.dataset?.ppAction === focusIdentity.action && control.dataset?.eventId === focusIdentity.eventId);
+      if (!target && focusIdentity.action === 'group-choice') {
+        target = controls.find(control => control.dataset?.ppAction === 'select-event'
+          && control.dataset?.eventId === focusIdentity.eventId);
+      }
+      if (target && !target.disabled) target.focus?.({preventScroll: true});
+    }
   }
 
   function clearChart() {
@@ -518,11 +553,7 @@ export function mountPaperPolicy({
       route: {...route, timeframe},
       onSelection: selected => {
         if (selected.kind === 'event') selectedEventId = selected.eventId;
-        else {
-          selectedEventId = null;
-          route.eventId = null;
-          onRouteChange({...routeState(route, nextRun, null, timeframe), eventId: null});
-        }
+        else selectedEventId = null;
         renderAll();
       },
       onRouteChange: nextRoute => {
@@ -588,6 +619,7 @@ export function mountPaperPolicy({
       const result = envelopeData(response, 'run');
       const nextRun = result.data;
       validateRunData(nextRun);
+      if (nextRun.runId !== runId) throw new Error('RUN_ID_MISMATCH');
       if (destroyed || generation !== dataGeneration) return;
       run = nextRun;
       runSourceState = result.sourceState;
@@ -604,6 +636,8 @@ export function mountPaperPolicy({
         if (!sameRoutedRun) {
           route.eventId = null;
           route.sessionDate = null;
+          route.decisionId = null;
+          route.planId = null;
         }
         onRouteChange(routeState(route, nextRun, null, timeframe));
       }
@@ -631,6 +665,8 @@ export function mountPaperPolicy({
           if (exact.event.identityState !== 'source') {
             route.eventId = null;
             route.sessionDate = null;
+            route.decisionId = null;
+            route.planId = null;
             onRouteChange(routeState(route, run, null, timeframe));
           }
         }
@@ -715,7 +751,8 @@ export function mountPaperPolicy({
       onNavigateToDecision({
         route: {
           tabId: 'agentic-decision', symbol: selected.symbol, policyVersion: selected.policyVersion,
-          runId: selected.runId, eventId: selected.eventId, sessionDate: selected.sessionDate,
+          runId: selected.runId, eventId: selected.eventId, decisionId: selected.decisionId,
+          planId: selected.planId, sessionDate: selected.sessionDate,
         },
         decisionId: selected.decisionId,
         eventId: selected.eventId,
@@ -733,6 +770,8 @@ export function mountPaperPolicy({
       route.runId = null;
       route.eventId = null;
       route.sessionDate = null;
+      route.decisionId = null;
+      route.planId = null;
       clearChart();
       selection = null;
       run = null;
@@ -743,6 +782,8 @@ export function mountPaperPolicy({
       missingRouteEventId = null;
       route.eventId = null;
       route.sessionDate = null;
+      route.decisionId = null;
+      route.planId = null;
       void loadRun(target.value, {emitRoute: true});
     }
     if (target?.matches?.('[data-pp-role="timeframe"]')) void selectTimeframe(target.value);
@@ -771,12 +812,14 @@ export function mountPaperPolicy({
       if (!selectedPolicyVersion) selectedPolicyVersion = runs.map(runSummaryVersion).find(Boolean) ?? null;
       const visible = visibleRuns();
       if (!selectedRunId || !visible.some(item => item.runId === selectedRunId)) {
-        selectedRunId = route.runId && visible.some(item => item.runId === route.runId) ? route.runId : visible[0]?.runId ?? null;
+        selectedRunId = route.runId ?? visible[0]?.runId ?? null;
       }
       if (selectedRunId !== route.runId) {
         missingRouteEventId = null;
         route.eventId = null;
         route.sessionDate = null;
+        route.decisionId = null;
+        route.planId = null;
       }
       const routeNeedsUpdate = selectedRunId !== route.runId || selectedPolicyVersion !== route.policyVersion;
       renderAll();

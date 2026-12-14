@@ -1,5 +1,3 @@
-import {readFileSync} from 'node:fs';
-
 export const CONTRACT_VERSION = 'prism-gui-v1';
 export const EXCHANGE_TIME_ZONES = Object.freeze({
   KRX: 'Asia/Seoul', 'SYNTHETIC-KRX': 'Asia/Seoul',
@@ -23,8 +21,6 @@ export const EVIDENCE_STATES = Object.freeze([
   'observed', 'restored', 'synthetic', 'missing', 'unverified', 'invalid',
 ]);
 
-const adapterPolicy = JSON.parse(readFileSync(new URL('./adapter-allowlist.v1.json', import.meta.url), 'utf8'));
-const adapterById = new Map(adapterPolicy.sources.map(source => [source.id, source]));
 const instantPattern = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 const decimalPattern = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
@@ -513,7 +509,11 @@ export function validateRouteState(route) {
   if (route.timeframe !== null && !timeframes.has(route.timeframe)) issue(issues, 'ROUTE_TIMEFRAME_INVALID', '$.timeframe', 'Route timeframe must be known or null.');
   if (route.mode !== null && !['auto', 'fixed'].includes(route.mode)) issue(issues, 'ROUTE_MODE_INVALID', '$.mode', 'Route chart mode must be auto, fixed, or null.');
   if (route.subview !== null && !['policy', 'runs', 'research'].includes(route.subview)) issue(issues, 'ROUTE_SUBVIEW_INVALID', '$.subview', 'Route subview must be policy, runs, research, or null.');
-  for (const field of ['symbol', 'policyVersion', 'runId', 'eventId']) if (route[field] !== null && typeof route[field] !== 'string') issue(issues, 'ROUTE_FIELD_INVALID', `$.${field}`, 'Route context must be a string or null.');
+  for (const field of ['symbol', 'policyVersion', 'runId', 'eventId', 'decisionId', 'planId']) {
+    if (Object.hasOwn(route, field) && route[field] !== null && typeof route[field] !== 'string') {
+      issue(issues, 'ROUTE_FIELD_INVALID', `$.${field}`, 'Route context must be a string or null.');
+    }
+  }
   return result(issues);
 }
 
@@ -532,27 +532,6 @@ export function validateBoundedRange({from = null, to = null, limit = null} = {}
   if (from !== null && (!isTradeDate(from) || !isTradeDate(to) || from > to)) issue(issues, 'RANGE_INVALID', '$', 'Date range is invalid.');
   else if (from !== null && Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z') > maxDateRangeDays * 86_400_000) issue(issues, 'RANGE_TOO_LARGE', '$', 'Date range exceeds the adapter limit.');
   if (limit !== null && (!Number.isInteger(limit) || limit < 1 || limit > maxRows)) issue(issues, 'ROW_LIMIT_EXCEEDED', '$.limit', 'Requested row count exceeds the adapter limit.');
-  return result(issues);
-}
-
-export function validateAdapterRequest(adapterId, method, params = {}) {
-  const issues = [];
-  const source = adapterById.get(adapterId);
-  if (!source) return result([{code: 'ADAPTER_NOT_ALLOWLISTED', path: '$.adapterId', message: 'Adapter is not allowlisted.', severity: 'error'}]);
-  if (method !== source.method || method !== 'GET') issue(issues, 'METHOD_NOT_ALLOWED', '$.method', 'Only the exact allowlisted GET operation is available.');
-  if (!params || typeof params !== 'object' || Array.isArray(params)) return result([{code: 'QUERY_INVALID', path: '$.params', message: 'Query parameters must be a plain object.', severity: 'error'}]);
-  for (const key of Object.keys(params)) if (!source.queryKeys.includes(key)) issue(issues, 'QUERY_KEY_NOT_ALLOWLISTED', `$.params.${key}`, 'Query key is not allowlisted for this adapter.');
-  for (const [key, value] of Object.entries(params)) {
-    if (Array.isArray(value)) issue(issues, 'DUPLICATE_QUERY_VALUE', `$.params.${key}`, 'Query values must not be repeated.');
-    if (typeof value === 'string' && value.length > 2048) issue(issues, 'QUERY_VALUE_TOO_LARGE', `$.params.${key}`, 'Query value is too large.');
-  }
-  if (params.start !== undefined || params.end !== undefined) {
-    const range = validateBoundedRange({from: params.start ?? null, to: params.end ?? params.start ?? null}, {maxDateRangeDays: source.maxRangeDays, maxRows: source.maxRows});
-    issues.push(...range.issues);
-  }
-  if (params.date !== undefined && !isTradeDate(params.date)) issue(issues, 'DATE_INVALID', '$.params.date', 'Date must be valid.');
-  if (params.ticker !== undefined && !/^(?:\d{6}|[A-Z][A-Z0-9.-]{0,14})$/.test(params.ticker)) issue(issues, 'SYMBOL_INVALID', '$.params.ticker', 'Symbol is outside the supported format.');
-  if (params.limit !== undefined && (!Number.isInteger(Number(params.limit)) || Number(params.limit) < 1 || Number(params.limit) > source.maxRows)) issue(issues, 'ROW_LIMIT_EXCEEDED', '$.params.limit', 'Requested row count exceeds the adapter limit.');
   return result(issues);
 }
 

@@ -286,7 +286,9 @@ async function handle(request, response) {
   const remoteAddress = request.socket.remoteAddress ?? '';
   const isLoopbackAddress = remoteAddress === '127.0.0.1' || remoteAddress === '::1'
     || remoteAddress === '::ffff:127.0.0.1';
-  if (!/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(host) || !isLoopbackAddress) {
+  const origin = request.headers.origin;
+  const isSameOrigin = origin === undefined || origin === `http://${host}`;
+  if (!/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(host) || !isLoopbackAddress || !isSameOrigin) {
     sendJson(response, errorEnvelope('LOOPBACK_ONLY', 'This fixture stage is available only on loopback.'), 403);
     return;
   }

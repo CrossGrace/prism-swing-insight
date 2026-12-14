@@ -20,7 +20,8 @@ export const EVIDENCE_STATE_LABELS = Object.freeze({
 });
 
 const ROUTE_KEYS = Object.freeze([
-  'symbol', 'policyVersion', 'runId', 'sessionDate', 'eventId', 'timeframe', 'mode', 'subview',
+  'symbol', 'policyVersion', 'runId', 'sessionDate', 'eventId', 'decisionId', 'planId',
+  'timeframe', 'mode', 'subview',
 ]);
 const VALID_TIMEFRAMES = new Set(['1m', '1d', '1w']);
 const VALID_MODES = new Set(['auto', 'fixed']);
@@ -29,7 +30,7 @@ const VALID_SUBVIEWS = new Set(['policy', 'runs', 'research']);
 function emptyRoute(tabId = 'live-status') {
   return {
     tabId, symbol: null, policyVersion: null, runId: null, sessionDate: null,
-    eventId: null, timeframe: null, mode: null, subview: null,
+    eventId: null, decisionId: null, planId: null, timeframe: null, mode: null, subview: null,
   };
 }
 
@@ -270,9 +271,54 @@ function screenMountRoot(tabId) {
   return selector ? document.querySelector(`[data-screen="${tabId}"] ${selector}`) : null;
 }
 
+let appWrittenHash = null;
+
 function updateHash(route, routeOptions) {
   const next = serializeRoute(route, routeOptions);
-  if (window.location.hash !== next) window.location.hash = next;
+  if (window.location.hash !== next) {
+    appWrittenHash = next;
+    window.location.hash = next;
+  }
+}
+
+export function shouldMountRouteForHashChange(previousTabId, nextTabId, {appInitiated = false} = {}) {
+  return !appInitiated || previousTabId !== nextTabId;
+}
+
+export function routeFromDecisionNavigation(value) {
+  return {
+    ...value.route,
+    decisionId: value.decisionId,
+    planId: value.route?.planId ?? null,
+    tabId: 'agentic-decision',
+    subview: null,
+  };
+}
+
+export function createCurrentHandleManager() {
+  let current = null;
+  const set = handle => {
+    if (current && current !== handle) current.destroy?.();
+    current = handle;
+  };
+  const clearIfCurrent = handle => {
+    if (!handle || current !== handle) return false;
+    current = null;
+    handle.destroy?.();
+    return true;
+  };
+  return {
+    set,
+    clear() { set(null); },
+    clearIfCurrent,
+    get current() { return current; },
+  };
+}
+
+export function showManifestFailureForRoute(route, {manifestReady, manifestFailed, screenMountRoot, setMountMessage}) {
+  if (manifestReady || !manifestFailed) return false;
+  setMountMessage(screenMountRoot(route.tabId), '계약 API 연결 실패 · unavailable', 'error');
+  return true;
 }
 
 function createFixtureQuoteSource() {
@@ -293,7 +339,7 @@ function createFixtureQuoteSource() {
 }
 
 async function mountRoute(route, context) {
-  const {routeOptions, setCurrentHandle, isCurrentGeneration} = context;
+  const {routeOptions, setCurrentHandle, clearCurrentHandleIf, isCurrentGeneration} = context;
   const root = screenMountRoot(route.tabId);
   if (!root) return;
   const generation = context.nextGeneration();
@@ -351,7 +397,7 @@ async function mountRoute(route, context) {
           },
         },
         onRouteChange: notifyRoute,
-        onNavigateToDecision: value => notifyRoute({...value.route, tabId: 'agentic-decision', subview: null}),
+        onNavigateToDecision: value => notifyRoute(routeFromDecisionNavigation(value)),
       });
     } else if (route.tabId === 'market-intelligence') {
       const symbol = route.symbol ?? 'SYNTH-KR-001';
@@ -373,13 +419,14 @@ async function mountRoute(route, context) {
         readGuiV1(`/api/gui/v1/runs/${encodeURIComponent(runId)}`, 'run'),
         readGuiV1(`/api/gui/v1/agent-evidence?${new URLSearchParams({runId})}`, 'agent-evidence'),
       ]);
+      if (runBody.data?.runId !== runId) throw new Error('RUN_ID_MISMATCH');
       if (!isCurrentGeneration(generation)) return;
       handle = mountAgenticDecision({
         root,
         run: runBody.data,
         evidence: evidenceBody.data,
-        selection: {decisionId: null, eventId: route.eventId, planId: null},
-        onSelectionChange: selection => notifyRoute({...route, eventId: selection.eventId}),
+        selection: {decisionId: route.decisionId, eventId: route.eventId, planId: route.planId},
+        onSelectionChange: selection => notifyRoute({...route, ...selection}),
       });
     }
     if (!isCurrentGeneration(generation)) {
@@ -390,8 +437,7 @@ async function mountRoute(route, context) {
     if (handle?.ready && typeof handle.ready.then === 'function') {
       await handle.ready;
       if (!isCurrentGeneration(generation)) {
-        handle.destroy?.();
-        setCurrentHandle(null);
+        clearCurrentHandleIf(handle);
       }
     }
   } catch (error) {
@@ -410,19 +456,27 @@ async function startApp() {
   let legacyHashAliases = {};
   const routeOptions = () => ({legacyHashAliases, tabIds});
   let manifestReady = false;
+  let manifestFailed = false;
   let generation = 0;
-  let activeHandle = null;
+  let mountedTabId = null;
+  const handles = createCurrentHandleManager();
   const nextGeneration = () => ++generation;
   const isCurrentGeneration = value => value === generation;
-  const setCurrentHandle = handle => {
-    if (activeHandle && activeHandle !== handle) activeHandle.destroy?.();
-    activeHandle = handle;
-  };
   const applyCurrentRoute = () => {
     const route = renderRoute(parseHashRoute(window.location.hash, routeOptions()), routeOptions());
-    if (manifestReady) void mountRoute(route, {
-      routeOptions, nextGeneration, isCurrentGeneration, setCurrentHandle,
-    });
+    const appInitiated = appWrittenHash !== null && appWrittenHash === window.location.hash;
+    appWrittenHash = null;
+    if (manifestReady && shouldMountRouteForHashChange(mountedTabId, route.tabId, {appInitiated})) {
+      mountedTabId = route.tabId;
+      void mountRoute(route, {
+        routeOptions, nextGeneration, isCurrentGeneration,
+        setCurrentHandle: handles.set, clearCurrentHandleIf: handles.clearIfCurrent,
+      });
+    } else if (manifestFailed) {
+      showManifestFailureForRoute(route, {
+        manifestReady, manifestFailed, screenMountRoot, setMountMessage,
+      });
+    }
     return route;
   };
   window.addEventListener('hashchange', applyCurrentRoute);
@@ -444,14 +498,11 @@ async function startApp() {
     document.body.dataset.contractVersion = body.contractVersion;
     manifestReady = true;
   } catch {
+    manifestFailed = true;
     setText('#contract-version', '계약 API 확인 실패');
     setText('#stage-status', '합성 API를 확인할 수 없습니다 · 화면은 읽기 전용');
   }
-  const currentRoute = applyCurrentRoute();
-  if (!manifestReady) {
-    const root = screenMountRoot(currentRoute.tabId);
-    setMountMessage(root, '계약 API 연결 실패 · unavailable', 'error');
-  }
+  applyCurrentRoute();
   void loadFixtures();
 }
 

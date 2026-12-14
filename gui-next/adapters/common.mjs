@@ -1,14 +1,10 @@
-import {readFileSync} from 'node:fs';
 import {
   EXCHANGE_TIME_ZONES,
   isDecimalString,
   isExplicitInstant,
   isTradeDate,
-  validateAdapterRequest,
 } from '../contracts/contract.mjs';
-
-const adapterPolicy = JSON.parse(readFileSync(new URL('../contracts/adapter-allowlist.v1.json', import.meta.url), 'utf8'));
-const sourceById = new Map(adapterPolicy.sources.map(source => [source.id, source]));
+import {getAdapterSource, validateAdapterRequest} from '../contracts/adapter-request.mjs';
 
 const evidenceOrigins = Object.freeze({
   observed: 'direct_capture',
@@ -167,7 +163,7 @@ export function venueTimeZone(venue) {
 export function prepareReadOperation(adapterId, method, params = {}, {knownVersions = null} = {}) {
   const validation = validateAdapterRequest(adapterId, method, params);
   const issues = [...validation.issues];
-  const source = sourceById.get(adapterId);
+  const source = getAdapterSource(adapterId);
   if (!source) return adapterResult(null, issues);
   for (const [key, value] of Object.entries(params ?? {})) {
     const rule = source.queryBounds[key];
@@ -196,7 +192,7 @@ export function prepareReadOperation(adapterId, method, params = {}, {knownVersi
 }
 
 export function validateAdapterPayload(adapterId, payload) {
-  const source = sourceById.get(adapterId);
+  const source = getAdapterSource(adapterId);
   if (!source) return adapterResult(null, [issue('ADAPTER_NOT_ALLOWLISTED', '$.sourceId', 'Adapter is not allowlisted.')]);
   const issues = [];
   let serialized;

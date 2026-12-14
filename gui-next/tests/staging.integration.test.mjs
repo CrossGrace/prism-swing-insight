@@ -10,12 +10,12 @@ const guiRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 let stagingProcess;
 let baseUrl;
 
-function requestWithHost(path, host) {
+function requestWithHost(path, host, extraHeaders = {}) {
   const base = new URL(baseUrl);
   return new Promise((resolve, reject) => {
     const request = httpRequest({
       hostname: '127.0.0.1', port: Number(base.port), path,
-      method: 'GET', headers: {Host: host},
+      method: 'GET', headers: {Host: host, ...extraHeaders},
     }, response => {
       const chunks = [];
       response.on('data', chunk => chunks.push(chunk));
@@ -24,6 +24,15 @@ function requestWithHost(path, host) {
     request.once('error', reject);
     request.end();
   });
+}
+
+function browserModuleSpecifiers(source) {
+  const specifiers = [];
+  const staticImports = /\b(?:import|export)\s+(?:[^'";]*?\s+from\s*)?(['"])([^'"]+)\1/g;
+  const dynamicImports = /\bimport\s*\(\s*(['"])([^'"]+)\1\s*\)/g;
+  for (const match of source.matchAll(staticImports)) specifiers.push(match[2]);
+  for (const match of source.matchAll(dynamicImports)) specifiers.push(match[2]);
+  return [...new Set(specifiers)];
 }
 
 before(async () => {
@@ -97,6 +106,48 @@ test('the user-facing npm staging entrypoint serves a local fixture page with no
   for (const screenImport of [
     'mountLiveStatus', 'mountLivePolicy', 'mountPaperPolicy', 'mountMarketIntelligence', 'mountAgenticDecision',
   ]) assert.match(app, new RegExp(screenImport));
+});
+
+test('S10 browser module dependency closure is same-origin, served, and free of Node builtins', async () => {
+  const page = await fetch(baseUrl);
+  const html = await page.text();
+  assert.equal(page.status, 200);
+  const importMapMatch = /<script type="importmap">([^<]+)<\/script>/.exec(html);
+  assert.ok(importMapMatch, 'the page must provide its closed local import map');
+  const importMap = JSON.parse(importMapMatch[1]).imports;
+  for (const target of Object.values(importMap)) {
+    const mapped = new URL(target, baseUrl);
+    assert.equal(mapped.origin, new URL(baseUrl).origin, 'import-map targets must stay on the loopback origin');
+  }
+
+  const pending = ['/app.mjs'];
+  const visited = new Set();
+  while (pending.length) {
+    const path = pending.pop();
+    if (visited.has(path)) continue;
+    visited.add(path);
+    const response = await fetch(new URL(path, baseUrl));
+    assert.equal(response.status, 200, `browser dependency is missing or outside the static allowlist: ${path}`);
+    const contentType = response.headers.get('content-type') ?? '';
+    if (!contentType.includes('javascript')) continue;
+    const source = await response.text();
+    const moduleUrl = new URL(path, baseUrl);
+    for (const specifier of browserModuleSpecifiers(source)) {
+      assert.ok(!specifier.startsWith('node:'), `browser module ${path} imports Node builtin ${specifier}`);
+      const mapped = specifier.startsWith('.') || specifier.startsWith('/')
+        ? specifier
+        : importMap[specifier];
+      assert.ok(mapped, `browser module ${path} has an unmapped bare import ${specifier}`);
+      const dependency = new URL(mapped, moduleUrl);
+      assert.equal(dependency.origin, new URL(baseUrl).origin, `browser dependency ${specifier} must be same-origin`);
+      assert.equal(dependency.search, '', `browser dependency ${specifier} must not add a query string`);
+      assert.equal(dependency.hash, '', `browser dependency ${specifier} must not add a fragment`);
+      pending.push(dependency.pathname);
+    }
+  }
+  assert.ok(visited.has('/contracts/contract.mjs'));
+  assert.ok(visited.has('/vendor/lightweight-charts-5.4.0.standalone.production.mjs'));
+  assert.equal(visited.has('/contracts/adapter-request.mjs'), false, 'Node-only adapter I/O must stay outside the browser graph');
 });
 
 test('the S10 static allowlist serves all five screens, chart modules, pinned dependency, and notices on one origin', async () => {
@@ -235,4 +286,11 @@ test('loopback staging rejects write methods, unbounded parameters, unknown quer
   assert.equal(patchFixture.status, 405);
   const badOriginHost = await requestWithHost('/api/gui/v1/manifest', 'example.invalid');
   assert.equal(badOriginHost.status, 403);
+  const origin = new URL(baseUrl).origin;
+  const sameOrigin = await requestWithHost('/api/gui/v1/manifest', new URL(baseUrl).host, {Origin: origin});
+  assert.equal(sameOrigin.status, 200);
+  const wrongOrigin = await requestWithHost('/api/gui/v1/manifest', new URL(baseUrl).host, {Origin: 'http://example.invalid'});
+  assert.equal(wrongOrigin.status, 403);
+  const opaqueOrigin = await requestWithHost('/api/gui/v1/manifest', new URL(baseUrl).host, {Origin: 'null'});
+  assert.equal(opaqueOrigin.status, 403);
 });
