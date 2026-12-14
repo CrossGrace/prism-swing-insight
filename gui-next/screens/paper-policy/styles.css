@@ -198,6 +198,8 @@
   text-align: left;
   overflow-wrap: anywhere;
 }
+.pp-group-choice button { display: grid; gap: 2px; }
+.pp-group-choice button small { color: #58718b; font-size: 9px; }
 .pp-event-list { display: grid; gap: 7px; max-height: 390px; overflow: auto; }
 .pp-event {
   width: 100%;

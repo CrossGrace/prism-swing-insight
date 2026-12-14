@@ -1,4 +1,4 @@
-import {createPrismChart, PAPER_POLICY_MARKER_COLORS} from '../../chart/index.mjs';
+import {createPrismChart, formatExchangeTime, PAPER_POLICY_MARKER_COLORS} from '../../chart/index.mjs';
 import {validateCandleSeries, validateTradeEvents} from '../../contracts/contract.mjs';
 
 export const PAPER_POLICY_STYLESHEET = new URL('./styles.css', import.meta.url).href;
@@ -132,12 +132,14 @@ export function createPaperPolicySelectionController({
 
   let selectedEventId = null;
   let groupEventIds = [];
+  let groupChartBucket = null;
 
   function selectEvent(eventId, origin, {emitRoute = true, moveChart = false} = {}) {
     const event = eventsById.get(eventId);
     if (!event) return false;
     selectedEventId = eventId;
     groupEventIds = [];
+    groupChartBucket = null;
     if (moveChart) chart?.selectEventFromList?.(eventId);
     const selection = {kind: 'event', eventId, event, origin};
     onSelection(selection);
@@ -158,18 +160,26 @@ export function createPaperPolicySelectionController({
     get selectedEventId() { return selectedEventId; },
     get selectedEvent() { return selectedEventId === null ? null : eventsById.get(selectedEventId); },
     get groupEventIds() { return [...groupEventIds]; },
+    get groupChartBucket() { return groupChartBucket; },
     selectFromList(eventId, options = {}) { return selectEvent(eventId, 'list', {...options, moveChart: true}); },
     selectGroupChoice(eventId, options = {}) {
       if (!groupEventIds.includes(eventId)) return false;
-      return selectEvent(eventId, 'chart-group', {...options, moveChart: false});
+      return selectEvent(eventId, 'chart-group', {...options, moveChart: true});
     },
     selectFromChart(selection) {
       if (selection?.kind === 'group') {
         const knownIds = [...new Set(selection.eventIds ?? [])].filter(eventId => eventsById.has(eventId));
         selectedEventId = null;
         groupEventIds = knownIds;
-        onSelection({kind: 'group', eventIds: [...knownIds], events: knownIds.map(id => eventsById.get(id))});
-        return {kind: 'group', eventIds: [...knownIds]};
+        groupChartBucket = selection.chartBucket ? {...selection.chartBucket} : null;
+        chart?.clearSelection?.();
+        onSelection({
+          kind: 'group',
+          eventIds: [...knownIds],
+          events: knownIds.map(id => eventsById.get(id)),
+          chartBucket: groupChartBucket,
+        });
+        return {kind: 'group', eventIds: [...knownIds], chartBucket: groupChartBucket};
       }
       if (selection?.kind === 'event') return selectEvent(selection.eventId, 'chart');
       return false;
@@ -179,6 +189,8 @@ export function createPaperPolicySelectionController({
       const hadSelection = selectedEventId !== null || groupEventIds.length > 0;
       selectedEventId = null;
       groupEventIds = [];
+      groupChartBucket = null;
+      chart?.clearSelection?.();
       return hadSelection;
     },
   };
@@ -285,11 +297,25 @@ function eventButton(event, selectedEventId, label) {
     </button>`;
 }
 
-function renderGroupChoices(eventIds) {
+function renderGroupChoices(eventIds, events = [], chartBucket = null) {
   if (!eventIds.length) return '';
+  const eventsById = new Map(events.map(event => [event.eventId, event]));
+  let bucketTime = null;
+  if (chartBucket?.time !== undefined) {
+    try {
+      bucketTime = formatExchangeTime(chartBucket.time, chartBucket.timeZone);
+    } catch {
+      bucketTime = null;
+    }
+  }
+  const location = bucketTime && typeof chartBucket?.priceText === 'string'
+    ? `차트 봉 ${bucketTime} · 표시 가격 ${chartBucket.priceText}`
+    : '같은 차트 봉·표시 가격 위치';
   return `<section class="pp-group-choice" aria-label="같은 차트 위치의 이벤트 선택">
-    <p>같은 가격·시각의 기록 ${eventIds.length}건입니다. eventId를 골라 상세를 엽니다.</p>
-    <div>${eventIds.map(id => `<button type="button" data-pp-action="group-choice" data-event-id="${escapeHtml(id)}">${escapeHtml(id)}</button>`).join('')}</div>
+    <p>${escapeHtml(location)}에 놓인 기록 ${eventIds.length}건입니다. 표식 위치와 원본 발생 시각은 별도 기준입니다.</p>
+    <div>${eventIds.map(id => `<button type="button" data-pp-action="group-choice" data-event-id="${escapeHtml(id)}">
+      <span>${escapeHtml(id)}</span><small>원본 발생 시각 · ${display(eventsById.get(id)?.occurredAt ?? null)}</small>
+    </button>`).join('')}</div>
   </section>`;
 }
 
@@ -330,9 +356,9 @@ function agenticEffectMarkup(event, run) {
   }).join('');
 }
 
-function renderSelectedEvent(event, groupEventIds, run) {
+function renderSelectedEvent(event, groupEventIds, run, chartBucket = null) {
   if (!event) {
-    const group = renderGroupChoices(groupEventIds);
+    const group = renderGroupChoices(groupEventIds, run?.events ?? [], chartBucket);
     return group || '<p class="pp-muted">거래를 선택하지 않았습니다.</p>';
   }
   const reason = event.reason;
@@ -374,7 +400,7 @@ function renderSelectedEvent(event, groupEventIds, run) {
     <h4>기록된 판단 이유</h4>${reasonMarkup}
     <h4>기록된 Agentic 효과</h4>${agenticEffectMarkup(event, run)}
     <h4>Agentic 판단 연결</h4>${decisionMarkup}
-    ${renderGroupChoices(groupEventIds)}
+    ${renderGroupChoices(groupEventIds, run?.events ?? [], chartBucket)}
   </div>`;
 }
 
@@ -596,7 +622,7 @@ export function mountPaperPolicy({
       setHtml('detail', `<p class="pp-unavailable">요청 eventId ${escapeHtml(missingRouteEventId)} · 실행 기록에서 찾을 수 없음 · unavailable</p>`);
       return;
     }
-    setHtml('detail', renderSelectedEvent(event, selection?.groupEventIds ?? [], run));
+    setHtml('detail', renderSelectedEvent(event, selection?.groupEventIds ?? [], run, selection?.groupChartBucket ?? null));
   }
 
   function renderAll() {

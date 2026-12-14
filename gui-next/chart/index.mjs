@@ -120,6 +120,10 @@ export function createPrismChart({
       clearEventLabelLayer();
       return;
     }
+    const activeElement = document.activeElement;
+    const focusedEventId = eventLabelLayer.contains?.(activeElement)
+      ? activeElement?.dataset?.chartEventId ?? null
+      : null;
 
     const timeScale = chart.timeScale();
     const projected = buildTradeEventLabels(markerData).map(label => ({
@@ -190,6 +194,10 @@ export function createPrismChart({
       children.push(button);
     }
     eventLabelLayer.replaceChildren(...children);
+    if (focusedEventId) {
+      children.find(child => child.dataset?.chartEventId === focusedEventId)
+        ?.focus?.({preventScroll: true});
+    }
   }
 
   function scheduleEventLabelLayout() {
@@ -349,6 +357,11 @@ export function createPrismChart({
     return selection;
   }
 
+  function clearSelection() {
+    selectionModel?.clearSelection?.();
+    renderEventLabelLayer();
+  }
+
   function getSelectionModel() { return selectionModel; }
 
   function destroy() {
@@ -382,6 +395,7 @@ export function createPrismChart({
     setData,
     setTimeframe,
     selectEventFromList,
+    clearSelection,
     getSelectionModel,
     destroy,
     get timeframe() { return prepared?.timeframe ?? null; },

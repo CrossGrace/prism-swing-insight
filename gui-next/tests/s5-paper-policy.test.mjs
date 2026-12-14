@@ -4,6 +4,7 @@ import {test} from 'node:test';
 import {
   buildTradeMarkers,
   prepareChartData,
+  resolveMarkerSelection,
 } from '../chart/index.mjs';
 import {
   createPaperPolicySelectionController,
@@ -112,7 +113,7 @@ function fixtureApi() {
 
 function fakeChartFactory() {
   const state = {series: null, events: null, selectedIds: [], selectedId: null, destroyed: false, onEventSelection: null,
-    chartOptions: null, markerColors: null, eventLabelLayer: null, distinguishSignals: false};
+    chartOptions: null, markerColors: null, eventLabelLayer: null, distinguishSignals: false, clearSelectionCalls: 0};
   const factory = ({onEventSelection, chartOptions, markerColors, eventLabelLayer, distinguishSignals}) => {
     state.onEventSelection = onEventSelection;
     state.chartOptions = chartOptions;
@@ -136,6 +137,10 @@ function fakeChartFactory() {
         state.selectedId = eventId;
         state.selectedIds.push(eventId);
         return {kind: 'event', eventId};
+      },
+      clearSelection() {
+        state.selectedId = null;
+        state.clearSelectionCalls += 1;
       },
       destroy() { state.destroyed = true; },
     };
@@ -189,20 +194,29 @@ test('S5 hands coincident S2 marker groups to explicit eventId choices', () => {
 
   const selections = [];
   const routes = [];
+  const chartState = {
+    selectedId: 'fill-b1',
+    clearSelection() { this.selectedId = null; },
+    selectEventFromList(eventId) { this.selectedId = eventId; },
+  };
   const route = {runId: 'run-synthetic-001', eventId: 'fill-a1', timeframe: '1m', subview: 'policy'};
   const controller = createPaperPolicySelectionController({
     events,
+    chart: chartState,
     route,
     onSelection: value => selections.push(value),
     onRouteChange: value => routes.push(value),
   });
-  assert.deepEqual(controller.selectFromChart({kind: 'group', ...grouped}).eventIds, ['fill-a1', 'fill-a2']);
+  const chartGroup = resolveMarkerSelection({hoveredInfo: {objectId: grouped.markerId}}, markers.markerIndex);
+  assert.deepEqual(controller.selectFromChart(chartGroup).eventIds, ['fill-a1', 'fill-a2']);
   assert.equal(controller.selectedEventId, null);
+  assert.equal(chartState.selectedId, null, 'opening a marker group must clear a stale individual chart selection');
   assert.deepEqual(controller.groupEventIds, ['fill-a1', 'fill-a2']);
   assert.equal(route.eventId, 'fill-a1', 'pending group choice must retain the current route identity');
   assert.equal(routes.length, 0, 'opening a group must not navigate away from the pending choice');
   assert.equal(controller.selectGroupChoice('fill-a2').event.reason.text, '합성 체결 사유 B');
   assert.equal(controller.selectedEventId, 'fill-a2');
+  assert.equal(chartState.selectedId, 'fill-a2', 'choosing a group event must select the same event on the chart');
   assert.equal(routes[0].eventId, 'fill-a2');
   assert.equal(routes[0].subview, 'policy');
   assert.equal(selections.at(-1).event.prices.fill, '99500');
@@ -258,14 +272,29 @@ test('S5 mounted fixture view keeps same-time fill price, quantity and reason bo
   assert.match(initialDetail, /entryFactor/);
   assert.match(initialDetail, /1 → 1/);
   assert.doesNotMatch(root.querySelector('[data-pp-role="detail"]').innerHTML, /합성 체결 사유 A|합성 체결 사유 C/);
+  root.dispatch('click', fakeEvent('fill-b1', 'select-event'));
+  assert.equal(chart.selectedId, 'fill-b1');
+  const markerData = buildTradeMarkers(chart.events, prepareChartData(V1_FIXTURE.candleSeries));
+  const groupedMarker = [...markerData.markerIndex.values()].find(marker => marker.eventIds.includes('signal-only'));
+  assert.deepEqual(groupedMarker.eventIds, ['fill-a1', 'fill-a2', 'fill-same-price-other-order', 'signal-only']);
   const routeChangeCount = routeChanges.length;
-  chart.onEventSelection({kind: 'group', origin: 'chart', eventIds: ['fill-a1', 'fill-a2']});
+  chart.onEventSelection(resolveMarkerSelection(
+    {hoveredInfo: {objectId: groupedMarker.markerId}}, markerData.markerIndex));
   assert.equal(mounted.getState().selectedEventId, null);
-  assert.deepEqual(mounted.getState().selectionCandidates, ['fill-a1', 'fill-a2']);
-  assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, /같은 가격·시각의 기록 2건/);
-  assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, /fill-a1.*fill-a2/s);
+  assert.deepEqual(mounted.getState().selectionCandidates,
+    ['fill-a1', 'fill-a2', 'fill-same-price-other-order', 'signal-only']);
+  assert.equal(chart.selectedId, null, 'expanding a group must not leave the previous fill selected on the chart');
+  const groupDetail = root.querySelector('[data-pp-role="detail"]').innerHTML;
+  assert.match(groupDetail, /차트 봉 12\/14 09:11 · 표시 가격 99500/);
+  assert.match(groupDetail, /표식 위치와 원본 발생 시각은 별도 기준/);
+  assert.ok(groupDetail.includes('fill-a1') && groupDetail.includes('fill-same-price-other-order')
+    && groupDetail.includes('signal-only'));
+  assert.ok(groupDetail.includes('원본 발생 시각 · 2026-12-14T09:11:00+09:00'));
+  assert.ok(groupDetail.includes('원본 발생 시각 · 2026-12-14T09:12:00+09:00'));
   assert.equal(routeChanges.length, routeChangeCount, 'a pending marker group must not clear the route or remount the screen');
   root.dispatch('click', fakeEvent('fill-a2', 'group-choice'));
+  assert.equal(mounted.getState().selectedEventId, 'fill-a2');
+  assert.equal(chart.selectedId, 'fill-a2', 'the chosen group event and chart selection must remain identical');
   assert.equal(routeChanges.at(-1).eventId, 'fill-a2');
   assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, /합성 체결 사유 B/);
   assert.match(root.querySelector('[data-pp-role="policy-definition"]').textContent, /unavailable/);
@@ -282,7 +311,8 @@ test('S5 mounted fixture view keeps same-time fill price, quantity and reason bo
   assert.match(selectedDetail, />3</);
   assert.match(selectedDetail, /fixture:fill-b1/);
   assert.doesNotMatch(selectedDetail, /합성 체결 사유 B/);
-  assert.deepEqual(chart.selectedIds, ['fill-a2', 'fill-b1']);
+  assert.deepEqual(chart.selectedIds, ['fill-a2', 'fill-b1', 'fill-a2', 'fill-b1']);
+  assert.equal(chart.selectedId, 'fill-b1');
   assert.equal(routeChanges.at(-1).eventId, 'fill-b1');
   assert.equal(routeChanges.at(-1).subview, 'policy');
 
@@ -391,7 +421,8 @@ test('S5 restores the exact fill and reason in a recreated chart manager after a
       root.dispatch('click', fakeEvent(eventId, 'select-event'));
     }
     assert.equal(mounted.getState().selectedEventId, eventId);
-    assert.deepEqual(chartManagers[0].selectedIds, eventId === 'fill-a2' ? [] : [eventId]);
+    assert.deepEqual(chartManagers[0].selectedIds, [eventId],
+      'the selected group member must also be selected in its chart manager');
 
     const timeframe = root.querySelector('[data-pp-role="timeframe"]');
     const changeTimeframe = async value => {
@@ -730,6 +761,59 @@ test('S5 deferred timeframe successes keep the latest fill, reason, and URL from
   assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, /합성 체결 사유 C/);
   assert.doesNotMatch(root.querySelector('[data-pp-role="detail"]').innerHTML, /합성 체결 사유 A|합성 체결 사유 B/);
   assertSelectionUrl(routeChanges, 'fill-b1', '1m');
+  mounted.destroy();
+});
+
+test('S5 deferred timeframe response keeps an expanded group choice aligned with chart and detail', async () => {
+  const root = new FakeRoot();
+  const api = fixtureApi();
+  const groupedEventIds = ['fill-a1', 'fill-a2', 'fill-same-price-other-order', 'signal-only'];
+  const eventsWithoutMinuteBars = groupedEventIds.map(eventId => ({
+    ...findEvent(eventId),
+    barRef: null,
+    signalEventId: null,
+    signalCompletedAt: null,
+    barEligibility: 'unknown',
+  }));
+  api.getRun = async () => envelope('run', fixtureRun({events: eventsWithoutMinuteBars}));
+  const deferredCandles = deferred();
+  let initialCandles = true;
+  const dailySeries = createLiveStatusCandleSeries(V1_FIXTURE.symbol, '1d');
+  api.getCandles = input => {
+    api.calls.push(['getCandles', input]);
+    if (initialCandles) {
+      initialCandles = false;
+      return Promise.resolve(envelope('candles', V1_FIXTURE.candleSeries));
+    }
+    return deferredCandles.promise;
+  };
+  const {factory, state: chart} = fakeChartFactory();
+  const mounted = mountPaperPolicy({root, api, initialRoute: {symbol: V1_FIXTURE.symbol}, chartFactory: factory});
+  await mounted.ready;
+
+  root.dispatch('click', fakeEvent('fill-b1', 'select-event'));
+  dispatchTimeframe(root, '1d');
+  const markerData = buildTradeMarkers(groupedEventIds.map(findEvent), prepareChartData(V1_FIXTURE.candleSeries));
+  const groupedMarker = [...markerData.markerIndex.values()].find(marker => marker.eventIds.includes('signal-only'));
+  chart.onEventSelection(resolveMarkerSelection(
+    {hoveredInfo: {objectId: groupedMarker.markerId}}, markerData.markerIndex));
+  assert.equal(mounted.getState().selectedEventId, null);
+  assert.equal(chart.selectedId, null);
+  root.dispatch('click', fakeEvent('fill-a2', 'group-choice'));
+  assert.equal(mounted.getState().selectedEventId, 'fill-a2');
+  assert.equal(chart.selectedId, 'fill-a2');
+  assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, /합성 체결 사유 B/);
+
+  deferredCandles.resolve(envelope('candles', dailySeries));
+  await nextTurn();
+  assert.equal(mounted.getState().timeframe, '1d');
+  assert.equal(chart.series, dailySeries);
+  assert.equal(mounted.getState().selectedEventId, 'fill-a2');
+  assert.equal(chart.selectedId, 'fill-a2', 'the async chart reset must restore the latest group choice');
+  const detail = root.querySelector('[data-pp-role="detail"]').innerHTML;
+  assert.match(detail, /eventId<\/dt><dd>fill-a2/);
+  assert.match(detail, /합성 체결 사유 B/);
+  assert.doesNotMatch(detail, /합성 체결 사유 A|합성 체결 사유 C/);
   mounted.destroy();
 });
 

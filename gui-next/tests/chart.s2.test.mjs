@@ -67,10 +67,29 @@ class FakeChartNode {
     this.textContent = '';
     this.clientWidth = 420;
     this.clientHeight = 360;
+    this.parentNode = null;
   }
   setAttribute(name, value) { this.attributes[name] = String(value); }
-  append(...children) { this.children.push(...children); }
-  replaceChildren(...children) { this.children = [...children]; }
+  append(...children) {
+    for (const child of children) child.parentNode = this;
+    this.children.push(...children);
+  }
+  contains(node) {
+    return this === node || this.children.some(child => child === node || child.contains?.(node));
+  }
+  replaceChildren(...children) {
+    const active = this.ownerDocument.activeElement;
+    if (this.contains(active) && !children.some(child => child === active || child.contains?.(active))) {
+      this.ownerDocument.activeElement = null;
+    }
+    for (const child of this.children) child.parentNode = null;
+    for (const child of children) child.parentNode = this;
+    this.children = [...children];
+  }
+  focus(options) {
+    this.focusOptions = options;
+    this.ownerDocument.activeElement = this;
+  }
   addEventListener(type, listener) { this.listeners.set(type, listener); }
   removeEventListener(type, listener) { if (this.listeners.get(type) === listener) this.listeners.delete(type); }
   closest(selector) { return selector === '[data-chart-event-id]' && this.dataset.chartEventId ? this : null; }
@@ -84,6 +103,7 @@ class FakeChartNode {
 
 function fakeChartLabelLayer() {
   const document = {
+    activeElement: null,
     createElement: tagName => new FakeChartNode(tagName, document),
     createElementNS: (namespace, tagName) => new FakeChartNode(tagName, document),
   };
@@ -461,12 +481,17 @@ test('paper policy label buttons separately select same-time fills and expose ex
     prepareChartData(V1_FIXTURE.candleSeries).chartTimeByBarId.get('bar-0911'));
   assert.equal(state.markers.find(marker => marker.id.includes('fill-a1')).color, PAPER_POLICY_MARKER_COLORS.buy);
 
+  secondFill.focus();
   labelLayer.clickEvent('fill-a2');
   assert.equal(selections[0].eventId, 'fill-a2');
   assert.equal(selections[0].event.prices.fill, '99500');
   assert.equal(selections[0].event.quantity, '6');
-  assert.equal(labelLayer.children.find(button => button.dataset?.chartEventId === 'fill-a2')
-    .attributes['aria-pressed'], 'true');
+  const redrawnSecondFill = labelLayer.children.find(button => button.dataset?.chartEventId === 'fill-a2');
+  assert.notEqual(redrawnSecondFill, secondFill, 'the test exercises replacement of the chart control');
+  assert.equal(redrawnSecondFill.attributes['aria-pressed'], 'true');
+  assert.equal(labelLayer.ownerDocument.activeElement, redrawnSecondFill,
+    'keyboard focus must return to the same event when chart controls are redrawn');
+  assert.deepEqual(redrawnSecondFill.focusOptions, {preventScroll: true});
   chart.destroy();
   assert.equal(labelLayer.children.length, 0);
 });

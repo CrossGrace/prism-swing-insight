@@ -107,6 +107,7 @@ export function buildTradeMarkers(events, preparedSeries, {markerColors = MARKER
       priceText: group.events[0].prices[group.events[0].kind === 'fill' ? 'fill' : 'signal'],
       price: group.price,
       time: group.time,
+      timeZone: preparedSeries.timeZone,
       eventIds: Object.freeze([...eventIds]),
       events: Object.freeze([...group.events]),
       side,
@@ -127,7 +128,14 @@ export function resolveMarkerSelection(parameters, markerIndex) {
     const eventId = marker.eventIds[0];
     return {kind: 'event', eventId, event: marker.events[0], origin: 'chart'};
   }
-  return {kind: 'group', markerId: marker.markerId, eventIds: [...marker.eventIds], events: [...marker.events], origin: 'chart'};
+  return {
+    kind: 'group',
+    markerId: marker.markerId,
+    eventIds: [...marker.eventIds],
+    events: [...marker.events],
+    chartBucket: {time: marker.time, priceText: marker.priceText, timeZone: marker.timeZone},
+    origin: 'chart',
+  };
 }
 
 export function createTradeSelectionModel(events, onChange = () => {}) {
@@ -141,6 +149,12 @@ export function createTradeSelectionModel(events, onChange = () => {}) {
   }
   let selectedEventId = null;
   const listeners = new Set();
+
+  function clearSelection() {
+    const hadSelection = selectedEventId !== null;
+    selectedEventId = null;
+    return hadSelection;
+  }
 
   function select(eventId, origin) {
     const event = eventsById.get(eventId);
@@ -156,11 +170,15 @@ export function createTradeSelectionModel(events, onChange = () => {}) {
     get selectedEventId() { return selectedEventId; },
     get selectedEvent() { return selectedEventId === null ? null : eventsById.get(selectedEventId); },
     selectFromChart(selection) {
-      if (selection?.kind === 'group') return {kind: 'group', ...selection};
+      if (selection?.kind === 'group') {
+        clearSelection();
+        return {kind: 'group', ...selection};
+      }
       if (selection?.kind !== 'event') return false;
       return select(selection.eventId, 'chart');
     },
     selectFromList(eventId) { return select(eventId, 'list'); },
+    clearSelection,
     subscribe(listener) {
       if (typeof listener !== 'function') throw new TypeError('Selection listener must be a function.');
       listeners.add(listener);
