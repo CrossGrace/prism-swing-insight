@@ -293,7 +293,8 @@ export function fixtureRun() {
   return {
     runId: 'run-synthetic-001', symbol: V1_FIXTURE.symbol, venue: V1_FIXTURE.venue,
     policyVersion: 'policy-synthetic-v1', datasetId: 'dataset-synthetic-v1',
-    createdAt: fixtureAt, state: 'synthetic', events: V1_FIXTURE.events, orders: V1_FIXTURE.orders,
+    createdAt: fixtureAt, state: 'synthetic', events: V1_FIXTURE.events, eventsState: 'recorded',
+    orders: V1_FIXTURE.orders,
     decisions: V1_FIXTURE.decisions, orderPlans: V1_FIXTURE.orderPlans, coverage: V1_FIXTURE.coverage,
     provenance: p('run-synthetic-001'),
   };

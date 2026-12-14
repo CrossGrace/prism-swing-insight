@@ -246,6 +246,80 @@ test('S5 mounted fixture view keeps same-time fill price, quantity and reason bo
   assert.equal(root.innerHTML, '');
 });
 
+test('S5 restores the exact fill and reason in a recreated chart manager after a no-data timeframe', async () => {
+  for (const {eventId, expectedReason, unexpectedReason} of [
+    {eventId: 'fill-point-b', expectedReason: '기록된 판단 이유 없음 · missing', unexpectedReason: '합성 체결 사유'},
+    {eventId: 'fill-a2', expectedReason: '합성 체결 사유 B', unexpectedReason: '합성 체결 사유 A'},
+  ]) {
+    const root = new FakeRoot();
+    const api = fixtureApi();
+    api.getCandles = async ({timeframe}) => {
+      if (timeframe === '1d') throw new Error('CANDLES_MISSING');
+      return envelope('candles', V1_FIXTURE.candleSeries);
+    };
+    const chartManagers = [];
+    const chartFactory = ({onEventSelection}) => {
+      const manager = {events: [], selectedIds: [], destroyed: false, onEventSelection};
+      chartManagers.push(manager);
+      return {
+        setData(_series, events) {
+          manager.events = events;
+          return {markerCount: 2, unplacedEvents: []};
+        },
+        setTimeframe(_series, events) {
+          manager.events = events;
+          return {markerCount: 2, unplacedEvents: []};
+        },
+        selectEventFromList(id) {
+          const event = manager.events.find(item => item.eventId === id);
+          if (!event) return false;
+          manager.selectedIds.push(id);
+          return {kind: 'event', eventId: id, event};
+        },
+        destroy() { manager.destroyed = true; },
+      };
+    };
+    const mounted = mountPaperPolicy({
+      root, api, initialRoute: {symbol: V1_FIXTURE.symbol}, chartFactory,
+    });
+    await mounted.ready;
+    if (eventId === 'fill-a2') {
+      chartManagers[0].onEventSelection({kind: 'group', origin: 'chart', eventIds: ['fill-a1', 'fill-a2']});
+      assert.deepEqual(mounted.getState().selectionCandidates, ['fill-a1', 'fill-a2']);
+      root.dispatch('click', fakeEvent(eventId, 'group-choice'));
+    } else {
+      root.dispatch('click', fakeEvent(eventId, 'select-event'));
+    }
+    assert.equal(mounted.getState().selectedEventId, eventId);
+    assert.deepEqual(chartManagers[0].selectedIds, eventId === 'fill-a2' ? [] : [eventId]);
+
+    const timeframe = root.querySelector('[data-pp-role="timeframe"]');
+    const changeTimeframe = async value => {
+      root.ownerDocument.activeElement = timeframe;
+      root.dispatch('change', {target: {
+        value,
+        matches(selector) { return selector === '[data-pp-role="timeframe"]'; },
+      }});
+      await new Promise(resolve => setImmediate(resolve));
+    };
+    await changeTimeframe('1d');
+    assert.equal(chartManagers[0].destroyed, true);
+    assert.equal(mounted.getState().selectedEventId, eventId);
+    assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, new RegExp(eventId));
+    assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, new RegExp(expectedReason));
+    if (unexpectedReason) assert.doesNotMatch(root.querySelector('[data-pp-role="detail"]').innerHTML, new RegExp(unexpectedReason));
+
+    await changeTimeframe('1m');
+    assert.equal(chartManagers.length, 2);
+    assert.deepEqual(chartManagers[1].selectedIds, [eventId], 'the recreated chart manager must select only the exact source event ID');
+    assert.equal(mounted.getState().selectedEventId, eventId);
+    assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, new RegExp(eventId));
+    assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, new RegExp(expectedReason));
+    if (eventId === 'fill-a2') assert.doesNotMatch(root.querySelector('[data-pp-role="detail"]').innerHTML, /합성 체결 사유 A|합성 체결 사유 C/);
+    mounted.destroy();
+  }
+});
+
 test('S5 keeps lifecycle events distinct and styles cannot escape the mount root', async () => {
   const root = new FakeRoot();
   const {factory} = fakeChartFactory();
@@ -314,7 +388,7 @@ test('S5 keeps the exact requested run ID and rejects a different run response',
 });
 
 test('S5 distinguishes missing and unverified order data from a recorded zero count', async () => {
-  const missingRun = {...fixtureRun(), events: [], orders: [], orderPlans: [], ordersState: 'missing', orderPlansState: 'unverified'};
+  const missingRun = {...fixtureRun(), events: [], eventsState: 'recorded', orders: [], orderPlans: [], ordersState: 'missing', orderPlansState: 'unverified'};
   const missingApi = fixtureApi();
   missingApi.getRun = async () => envelope('run', missingRun);
   const missingRoot = new FakeRoot();
@@ -327,7 +401,7 @@ test('S5 distinguishes missing and unverified order data from a recorded zero co
   assert.doesNotMatch(missingRoot.querySelector('[data-pp-role="orders"]').innerHTML, /확인된 0건/);
   missingView.destroy();
 
-  const zeroRun = {...missingRun, ordersState: 'recorded', orderPlansState: 'recorded'};
+  const zeroRun = {...missingRun, eventsState: 'recorded', ordersState: 'recorded', orderPlansState: 'recorded'};
   const zeroApi = fixtureApi();
   zeroApi.getRun = async () => envelope('run', zeroRun);
   const zeroRoot = new FakeRoot();
@@ -337,6 +411,36 @@ test('S5 distinguishes missing and unverified order data from a recorded zero co
   assert.match(zeroRoot.querySelector('[data-pp-role="orders"]').innerHTML, /기록된 주문 없음 · 확인된 0건/);
   assert.match(zeroRoot.querySelector('[data-pp-role="plans"]').innerHTML, /기록된 주문 계획 없음 · 확인된 0건/);
   zeroView.destroy();
+});
+
+test('S5 keeps a missing event ledger distinct from an explicitly empty ledger in counts and lists', async () => {
+  async function mountRun(run) {
+    const root = new FakeRoot();
+    const api = fixtureApi();
+    api.getRun = async () => envelope('run', run);
+    const {factory} = fakeChartFactory();
+    const mounted = mountPaperPolicy({root, api, initialRoute: {symbol: V1_FIXTURE.symbol}, chartFactory: factory});
+    await mounted.ready;
+    return {root, mounted};
+  }
+
+  const missingRun = {...fixtureRun(), events: [], eventsState: 'missing'};
+  const missing = await mountRun(missingRun);
+  assert.equal(missing.root.querySelector('[data-pp-role="trade-count"]').textContent, '누락 · missing');
+  assert.equal(missing.root.querySelector('[data-pp-role="order-event-count"]').textContent, '누락 · missing');
+  assert.match(missing.root.querySelector('[data-pp-role="trade-list"]').innerHTML, /신호·체결 원장 누락 · missing · 건수 확인 불가/);
+  assert.match(missing.root.querySelector('[data-pp-role="order-event-list"]').innerHTML, /주문 단계 원장 누락 · missing · 건수 확인 불가/);
+  assert.doesNotMatch(missing.root.querySelector('[data-pp-role="trade-list"]').innerHTML, /0건/);
+  missing.mounted.destroy();
+
+  const emptyRun = {...fixtureRun(), events: [], eventsState: 'recorded'};
+  const empty = await mountRun(emptyRun);
+  assert.equal(empty.root.querySelector('[data-pp-role="trade-count"]').textContent, '0건');
+  assert.equal(empty.root.querySelector('[data-pp-role="order-event-count"]').textContent, '0건');
+  assert.match(empty.root.querySelector('[data-pp-role="trade-list"]').innerHTML, /신호·체결 이벤트 없음 · 원본 목록 기준/);
+  assert.match(empty.root.querySelector('[data-pp-role="order-event-list"]').innerHTML, /주문 단계 이벤트 없음 · 원본 목록 기준/);
+  assert.doesNotMatch(empty.root.querySelector('[data-pp-role="trade-list"]').innerHTML, /원장 누락 · missing/);
+  empty.mounted.destroy();
 });
 
 test('S5 reports missing route events and rejects duplicate event identities without substitution', () => {

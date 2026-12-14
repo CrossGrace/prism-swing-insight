@@ -8,7 +8,7 @@ import {dirname, resolve} from 'node:path';
 import {LEGACY_HASH_ROUTES, TAB_IDS, validateRouteState} from '../contracts/contract.mjs';
 import {
   createCurrentHandleManager, EVIDENCE_STATE_LABELS, evidenceStateLabel, parseHashRoute,
-  routeFromDecisionNavigation, serializeRoute, shouldMountRouteForHashChange, showManifestFailureForRoute,
+  routeFromDecisionNavigation, serializeRoute, shouldMountRouteForHashChange, showFixture, showManifestFailureForRoute,
 } from '../staging/app.mjs';
 
 const guiRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -163,6 +163,57 @@ test('S1 labels observed, restored, synthetic and missing evidence as distinct s
   assert.equal(evidenceStateLabel('restored'), '복원 · restored');
   assert.equal(evidenceStateLabel('synthetic'), '합성 · synthetic');
   assert.equal(evidenceStateLabel('missing'), '누락 · missing');
+});
+
+test('rapid fixture picker changes ignore an older response that arrives last', async () => {
+  const oldGlobals = new Map(['document', 'window', 'fetch'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  const nodes = new Map(['#fixture-title', '#fixture-expected', '#fixture-json'].map(selector => [selector, {textContent: ''}]));
+  const pressed = new Map();
+  const buttons = ['F01', 'F02'].map(id => ({
+    dataset: {fixtureId: id},
+    setAttribute(name, value) { if (name === 'aria-pressed') pressed.set(id, value); },
+  }));
+  const pending = new Map();
+  Object.defineProperty(globalThis, 'document', {configurable: true, writable: true, value: {
+    querySelector: selector => nodes.get(selector) ?? null,
+    querySelectorAll: selector => selector === '[data-fixture-id]' ? buttons : [],
+  }});
+  Object.defineProperty(globalThis, 'window', {configurable: true, writable: true, value: {
+    location: {href: 'http://127.0.0.1:58080/', origin: 'http://127.0.0.1:58080'},
+  }});
+  Object.defineProperty(globalThis, 'fetch', {configurable: true, writable: true, value: url => new Promise(resolve => {
+    pending.set(new URL(url).pathname.split('/').at(-1), resolve);
+  })});
+  const response = id => ({
+    ok: true,
+    async json() {
+      return {
+        contractVersion: 'prism-gui-v1', resource: 'fixture',
+        data: {vector: {id, expected: `expected ${id}`}, caseData: {id}},
+        meta: {sourceState: 'synthetic', readOnly: true, asOf: null},
+      };
+    },
+  });
+
+  try {
+    const olderRequest = showFixture('F01');
+    const newerRequest = showFixture('F02');
+    pending.get('F02')(response('F02'));
+    await newerRequest;
+    pending.get('F01')(response('F01'));
+    await olderRequest;
+
+    assert.equal(nodes.get('#fixture-title').textContent, 'F02 · 합성 fixture');
+    assert.equal(nodes.get('#fixture-expected').textContent, 'expected F02');
+    assert.deepEqual(JSON.parse(nodes.get('#fixture-json').textContent), {id: 'F02'});
+    assert.equal(pressed.get('F01'), 'false');
+    assert.equal(pressed.get('F02'), 'true');
+  } finally {
+    for (const [key, descriptor] of oldGlobals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  }
 });
 
 test('S1 user entrypoint renders exactly five top-level labels and a responsive, keyboard-ready shell', async () => {

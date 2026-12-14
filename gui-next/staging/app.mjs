@@ -195,8 +195,11 @@ function renderFixtureList(vectors) {
   list.replaceChildren(fragment);
 }
 
-async function showFixture(fixtureId) {
+let fixtureSelectionGeneration = 0;
+
+export async function showFixture(fixtureId) {
   if (!/^F\d{2}$/.test(fixtureId)) return;
+  const generation = ++fixtureSelectionGeneration;
   const title = document.querySelector('#fixture-title');
   const expected = document.querySelector('#fixture-expected');
   const detail = document.querySelector('#fixture-json');
@@ -208,7 +211,9 @@ async function showFixture(fixtureId) {
   }
   try {
     const response = await apiGet('/api/gui/v1/fixtures/' + encodeURIComponent(fixtureId));
+    if (generation !== fixtureSelectionGeneration) return;
     const body = await response.json();
+    if (generation !== fixtureSelectionGeneration) return;
     if (!response.ok || !responseIsReadOnlyEnvelope(body, 'fixture') || body.meta.sourceState !== 'synthetic') {
       throw new Error(body?.error?.code ?? 'fixture contract mismatch');
     }
@@ -216,6 +221,7 @@ async function showFixture(fixtureId) {
     if (expected) expected.textContent = body.data.vector.expected;
     if (detail) detail.textContent = JSON.stringify(body.data.caseData, null, 2);
   } catch (error) {
+    if (generation !== fixtureSelectionGeneration) return;
     if (title) title.textContent = fixtureId + ' · fixture 조회 실패';
     if (expected) expected.textContent = '합성 수락 자료를 확인할 수 없습니다.';
     if (detail) detail.textContent = error instanceof Error ? error.message : 'fixture unavailable';

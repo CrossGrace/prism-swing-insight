@@ -310,6 +310,7 @@ export function normalizeSimulationRunDetail(payload, context = {}) {
     state: context.evidenceState === 'synthetic' ? 'synthetic'
       : ['complete', 'partial', 'missing', 'unverified'].includes(result.state) ? result.state : 'unverified',
     events: eventsResult.data ?? [],
+    eventsState: Array.isArray(result.events) ? 'recorded' : 'missing',
     orders: Array.isArray(result.orders) ? result.orders.map(row => ({...row})) : [],
     decisions: [],
     orderPlans: [],

@@ -414,3 +414,24 @@ test('simulation run detail keeps trades opaque and does not turn them into a pr
   assert.equal(normalized.data.coverage.state, 'unverified');
   assert.ok(normalized.issues.some(item => item.code === 'RUN_TRADES_UNMAPPED'));
 });
+
+test('simulation run detail preserves a missing event ledger separately from an explicit empty ledger', () => {
+  const base = {
+    id: 'run-synthetic-001', created_at: '2026-12-14T09:20:00+09:00',
+    summary: {}, result: {version: 2, ticker: V1_FIXTURE.symbol, datasetId: 'dataset-synthetic-v1', orders: []},
+  };
+  const context = {
+    venue: V1_FIXTURE.venue, policyVersion: 'policy-synthetic-v1', basis: 'point-a', evidenceState: 'synthetic',
+  };
+  const missing = normalizeSimulationRunDetail(base, context);
+  const empty = normalizeSimulationRunDetail({...base, result: {...base.result, events: []}}, context);
+
+  assert.equal(missing.ok, true, JSON.stringify(missing.issues));
+  assert.deepEqual(missing.data.events, []);
+  assert.equal(missing.data.eventsState, 'missing');
+  assert.ok(missing.issues.some(item => item.code === 'RUN_EVENTS_MISSING'));
+  assert.equal(empty.ok, true, JSON.stringify(empty.issues));
+  assert.deepEqual(empty.data.events, []);
+  assert.equal(empty.data.eventsState, 'recorded');
+  assert.equal(empty.issues.some(item => item.code === 'RUN_EVENTS_MISSING'), false);
+});
