@@ -1,9 +1,16 @@
 import {createServer} from 'node:http';
+import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {dirname, join} from 'node:path';
 import vectors from '../tests/fixtures/acceptance-v1.json' with {type: 'json'};
 import {FIXTURE_CASES, V1_FIXTURE, findBar, findEvent, fixtureRun} from '../tests/fixtures/synthetic-review.mjs';
+import {normalizeMarketIntelligence} from '../adapters/market-intelligence.mjs';
+import {LIVE_STATUS_SYNTHETIC_QUOTE, createLiveStatusCandleSeries} from '../screens/live-status/fixtures.mjs';
+import {S9_SYNTHETIC_FIXTURE} from '../screens/market-intelligence/fixtures.mjs';
+import {SYNTHETIC_QUOTE_LIMITS} from '../quotes/mock-limits.fixture.mjs';
+import {MockQuoteService} from '../quotes/service.mjs';
+import {SyntheticQuoteProvider} from '../quotes/synthetic-provider.mjs';
 import {LEGACY_HASH_ROUTES, envelope, errorEnvelope, isExplicitInstant, validateAgentDecision, validateAgenticCoverage,
   validateApiEnvelope, validateBoundedRange, validateCandleSeries, validateCloseSeries,
   validateMarketIntelligence, validateOrderPlan, validateQuoteSnapshot, validateTradeEvents,
@@ -11,15 +18,42 @@ import {LEGACY_HASH_ROUTES, envelope, errorEnvelope, isExplicitInstant, validate
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = dirname(here);
+const importMapText = '{"imports":{"lightweight-charts":"/vendor/lightweight-charts-5.4.0.standalone.production.mjs"}}';
+const importMapHash = createHash('sha256').update(importMapText).digest('base64');
 const staticFiles = new Map([
-  ['/', ['index.html', 'text/html; charset=utf-8']],
-  ['/index.html', ['index.html', 'text/html; charset=utf-8']],
-  ['/app.mjs', ['app.mjs', 'text/javascript; charset=utf-8']],
-  ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
+  ['/', ['staging/index.html', 'text/html; charset=utf-8']],
+  ['/index.html', ['staging/index.html', 'text/html; charset=utf-8']],
+  ['/app.mjs', ['staging/app.mjs', 'text/javascript; charset=utf-8']],
+  ['/styles.css', ['staging/styles.css', 'text/css; charset=utf-8']],
+  ['/chart/index.mjs', ['chart/index.mjs', 'text/javascript; charset=utf-8']],
+  ['/chart/data.mjs', ['chart/data.mjs', 'text/javascript; charset=utf-8']],
+  ['/chart/trades.mjs', ['chart/trades.mjs', 'text/javascript; charset=utf-8']],
+  ['/contracts/contract.mjs', ['contracts/contract.mjs', 'text/javascript; charset=utf-8']],
+  ['/screens/live-status/index.mjs', ['screens/live-status/index.mjs', 'text/javascript; charset=utf-8']],
+  ['/screens/live-status/timeframe.mjs', ['screens/live-status/timeframe.mjs', 'text/javascript; charset=utf-8']],
+  ['/screens/live-status/live-status.css', ['screens/live-status/live-status.css', 'text/css; charset=utf-8']],
+  ['/screens/live-policy/index.mjs', ['screens/live-policy/index.mjs', 'text/javascript; charset=utf-8']],
+  ['/screens/live-policy/fixtures.mjs', ['screens/live-policy/fixtures.mjs', 'text/javascript; charset=utf-8']],
+  ['/screens/live-policy/styles.css', ['screens/live-policy/styles.css', 'text/css; charset=utf-8']],
+  ['/screens/paper-policy/index.mjs', ['screens/paper-policy/index.mjs', 'text/javascript; charset=utf-8']],
+  ['/screens/paper-policy/styles.css', ['screens/paper-policy/styles.css', 'text/css; charset=utf-8']],
+  ['/screens/market-intelligence/index.mjs', ['screens/market-intelligence/index.mjs', 'text/javascript; charset=utf-8']],
+  ['/screens/market-intelligence/styles.css', ['screens/market-intelligence/styles.css', 'text/css; charset=utf-8']],
+  ['/screens/agentic-decision/index.mjs', ['screens/agentic-decision/index.mjs', 'text/javascript; charset=utf-8']],
+  ['/screens/agentic-decision/styles.css', ['screens/agentic-decision/styles.css', 'text/css; charset=utf-8']],
+  ['/vendor/lightweight-charts-5.4.0.standalone.production.mjs', [
+    'node_modules/lightweight-charts/dist/lightweight-charts.standalone.production.mjs', 'text/javascript; charset=utf-8',
+  ]],
+  ['/third-party/lightweight-charts-LICENSE.txt', ['node_modules/lightweight-charts/LICENSE', 'text/plain; charset=utf-8']],
+  ['/third-party/NOTICES.txt', ['staging/THIRD_PARTY_NOTICES.txt', 'text/plain; charset=utf-8']],
 ]);
 const runId = 'run-synthetic-001';
 const replayId = 'result-synthetic-unverified';
 const createdAt = '2026-12-14T09:20:00+09:00';
+const quoteService = new MockQuoteService({
+  provider: new SyntheticQuoteProvider({quote: LIVE_STATUS_SYNTHETIC_QUOTE, feedEvents: []}),
+  limits: SYNTHETIC_QUOTE_LIMITS,
+});
 
 class RequestFailure extends Error {
   constructor(code, message, status = 400) {
@@ -42,7 +76,7 @@ function securityHeaders(contentType) {
   return {
     'Content-Type': contentType,
     'Cache-Control': 'no-store',
-    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    'Content-Security-Policy': `default-src 'self'; script-src 'self' 'sha256-${importMapHash}'; style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
     'X-Frame-Options': 'DENY',
@@ -102,14 +136,16 @@ async function routeApi(url) {
   if (path === '/api/gui/v1/manifest') {
     rejectQuery(url, []);
     return response('manifest', {
-      status: 's0-contract-staging', fixtureOnly: true,
+      status: 's10-integrated-staging', fixtureOnly: true,
       screens: [
-        {id: 'live-status', status: 'contract-only'}, {id: 'live-policy', status: 'contract-only'},
-        {id: 'paper-policy', status: 'contract-only'}, {id: 'market-intelligence', status: 'contract-only'},
-        {id: 'agentic-decision', status: 'contract-only'},
+        {id: 'live-status', status: 'synthetic-fixture-mounted'}, {id: 'live-policy', status: 'synthetic-fixture-mounted'},
+        {id: 'paper-policy', status: 'synthetic-fixture-mounted'}, {id: 'market-intelligence', status: 'synthetic-fixture-mounted'},
+        {id: 'agentic-decision', status: 'synthetic-fixture-mounted'},
       ],
       legacyHashAliases: LEGACY_HASH_ROUTES,
-      routes: ['watchlist', 'candles', 'runs', 'agent-decisions', 'agent-order-plans', 'point-b-replays', 'market-intelligence', 'quotes'],
+      routes: ['watchlist', 'candles', 'runs', 'agent-decisions', 'agent-order-plans', 'agent-evidence',
+        'point-b-replays', 'market-intelligence', 'quotes', 'fixtures/live-status/quote',
+        'fixtures/live-status/candles', 'fixtures/market-intelligence'],
     });
   }
   if (path === '/api/gui/v1/fixtures') {
@@ -119,6 +155,46 @@ async function routeApi(url) {
   if (path === '/api/gui/v1/fixtures/data') {
     rejectQuery(url, []);
     return response('fixture', V1_FIXTURE, 'synthetic', null);
+  }
+  if (path === '/api/gui/v1/fixtures/live-status/quote') {
+    const query = rejectQuery(url, ['symbol'], ['symbol']);
+    requireSymbol(query.symbol);
+    const quote = await quoteService.getQuote(query.symbol);
+    const checked = validateQuoteSnapshot(quote, query.symbol);
+    if (!checked.valid) throw new Error('S6 synthetic quote violates the v1 contract.');
+    return response('quotes', quote, 'synthetic', quote.exchangeAt, 1);
+  }
+  if (path === '/api/gui/v1/fixtures/live-status/candles') {
+    const query = rejectQuery(url, ['symbol', 'venue', 'timeframe'], ['symbol', 'venue', 'timeframe']);
+    requireSymbol(query.symbol);
+    if (query.venue !== V1_FIXTURE.venue || !['1m', '1d', '1w'].includes(query.timeframe)) {
+      throw new RequestFailure('FIXTURE_QUERY_NOT_FOUND', 'Only the bundled synthetic live-status series is available.', 404);
+    }
+    const series = createLiveStatusCandleSeries(query.symbol, query.timeframe);
+    const checked = validateCandleSeries(series, {symbol: query.symbol, venue: query.venue, timeframe: query.timeframe});
+    if (!checked.valid) throw new Error('S6 synthetic candles violate the v1 contract.');
+    return response('candles', series, 'synthetic', createdAt, series.bars.length);
+  }
+  if (path === '/api/gui/v1/fixtures/market-intelligence') {
+    const query = rejectQuery(url, ['symbol', 'asOf'], ['symbol']);
+    const allowedSymbols = new Set([S9_SYNTHETIC_FIXTURE.record.symbol,
+      ...(S9_SYNTHETIC_FIXTURE.record.report?.symbolImpacts ?? []).map(item => item.symbol)]);
+    if (!allowedSymbols.has(query.symbol)) {
+      throw new RequestFailure('FIXTURE_SYMBOL_NOT_FOUND', 'Only symbols named in the bundled synthetic market fixture are available.', 404);
+    }
+    if (query.asOf !== undefined && (!isExplicitInstant(query.asOf)
+        || Date.parse(query.asOf) > Date.parse(S9_SYNTHETIC_FIXTURE.record.asOf))) {
+      throw new RequestFailure('ASOF_INVALID', 'asOf must be an explicit time no later than the bundled synthetic record.');
+    }
+    const normalized = normalizeMarketIntelligence(S9_SYNTHETIC_FIXTURE.record, {
+      symbol: query.symbol,
+      evidenceState: 'synthetic',
+    });
+    if (!normalized.ok) throw new Error('S9 synthetic record failed S3 normalization.');
+    const record = {...normalized.data, asOf: query.asOf ?? normalized.data.asOf};
+    const checked = validateMarketIntelligence(record);
+    if (!checked.valid) throw new Error('S9 normalized record violates the v1 contract.');
+    return response('market-intelligence', record, 'synthetic', record.asOf, 1);
   }
   const fixturePath = /^\/api\/gui\/v1\/fixtures\/(F\d{2})$/.exec(path);
   if (fixturePath) {
@@ -174,6 +250,11 @@ async function routeApi(url) {
     if (checks.some(check => !check.valid)) throw new Error('Synthetic order plans violate the v1 contract.');
     return response('agent-order-plans', V1_FIXTURE.orderPlans, 'synthetic', createdAt, V1_FIXTURE.orderPlans.length);
   }
+  if (path === '/api/gui/v1/agent-evidence') {
+    const query = rejectQuery(url, ['runId'], ['runId']);
+    if (query.runId !== runId) throw new RequestFailure('RUN_NOT_FOUND', 'Synthetic run was not found.', 404);
+    return response('agent-evidence', V1_FIXTURE.evidence, 'synthetic', createdAt, V1_FIXTURE.evidence.length);
+  }
   if (path === `/api/gui/v1/point-b-replays/${replayId}`) {
     rejectQuery(url, []);
     const checked = validateAgenticCoverage({expectedSessions: V1_FIXTURE.pointBReplay.coverage.expected,
@@ -202,7 +283,10 @@ async function routeApi(url) {
 
 async function handle(request, response) {
   const host = request.headers.host ?? '';
-  if (!/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(host)) {
+  const remoteAddress = request.socket.remoteAddress ?? '';
+  const isLoopbackAddress = remoteAddress === '127.0.0.1' || remoteAddress === '::1'
+    || remoteAddress === '::ffff:127.0.0.1';
+  if (!/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(host) || !isLoopbackAddress) {
     sendJson(response, errorEnvelope('LOOPBACK_ONLY', 'This fixture stage is available only on loopback.'), 403);
     return;
   }
@@ -230,7 +314,7 @@ async function handle(request, response) {
       return;
     }
     try {
-      const body = await readFile(join(root, 'staging', staticFile[0]));
+      const body = await readFile(join(root, staticFile[0]));
       response.writeHead(200, securityHeaders(staticFile[1]));
       response.end(body);
     } catch {

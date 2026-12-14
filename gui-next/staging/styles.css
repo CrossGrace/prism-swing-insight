@@ -120,6 +120,9 @@ a { color: inherit; }
 [data-evidence-state="unverified"] { border-color: #ddd5c6; background: #f5f2eb; color: #655c4b; }
 
 .screen { min-width: 0; }
+[data-s5-mount], [data-s6-mount], [data-s7-mount], [data-s8-mount], [data-s9-mount] { min-width: 0; }
+.integration-state { margin: 12px 0; padding: 12px 14px; border: 1px solid #dbe3de; border-radius: 8px; background: #f8faf8; color: #526158; font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.integration-state[data-state="error"] { border-color: #ead0cc; background: #fff8f7; color: #8d403d; }
 .screen-heading { min-height: 84px; margin-bottom: 20px; display: flex; align-items: center; justify-content: space-between; gap: 20px; }
 .screen-heading h1 { margin: 0; color: var(--ink); font-size: clamp(24px, 3vw, 32px); font-weight: 730; letter-spacing: -.045em; line-height: 1.16; }
 .screen-heading p:not(.eyebrow) { margin: 8px 0 0; color: var(--muted); font-size: 12px; line-height: 1.55; }

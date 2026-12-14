@@ -1,37 +1,35 @@
-# PRISM GUI Next · S0
+# PRISM GUI Next · S10 local integration
 
-S0 establishes versioned contracts, validators, synthetic acceptance vectors, and an isolated loopback staging entrypoint. It does not replace or import the current dashboard, handlers, data stores, or trading/replay engines.
+This is an isolated GUI staging surface. It mounts the five S1–S9 screen modules in one hash-navigable shell and serves only bundled synthetic fixtures. It does not import the repository dashboard, legacy handlers, data stores, trading/replay engines, production ports, or deployment configuration.
 
-## Start the fixture staging page
+## Start an isolated fixture stage
 
-From this directory, with Node.js 22.3 or newer:
+Use Node.js 22.3 or newer. Start with an OS-assigned port so this worktree does not use the dashboard ports:
 
 ```sh
-npm run staging
+npm run staging -- --port=0
 ```
 
-The server binds only to `127.0.0.1:8283`. Open <http://127.0.0.1:8283>. To choose a different local port, use `npm run staging -- --port=0` (the server prints the assigned port). The page and every response are fixture-only and synthetic. The server has no production route, database, broker, order, or external-network adapter.
+The server prints `PRISM_GUI_STAGING_URL=http://127.0.0.1:<port>`. It binds to loopback only. All browser reads are same-origin `GET` requests with credentials omitted; redirects and non-GET methods are rejected. The S6 quote is a static synthetic snapshot, not a market stream. Screen-owned S8 and S9 fixtures are marked synthetic, and the S8 draft exists only in the mounted screen's memory.
 
-## Validate S0
+## Validate
 
 ```sh
 npm test
 ```
 
-The integration test starts the same `staging/server.mjs` entrypoint with an ephemeral loopback port and checks the page, the versioned read API, method rejection, route bounds, and security headers.
+The staging integration test starts this same entrypoint on a random loopback port. It checks screen assets, the pinned chart library and license routes, fixture envelopes, route bounds, method rejection, and security headers. No package fetch is needed when the lockfile-pinned dependency is already installed. Do not run `npm install` or `npm ci` online for this local stage.
 
-## Contract handoff
+If no WSL browser binary is available, follow [the Windows loopback browser handoff](staging/BROWSER_E2E_HANDOFF.md). Browser visual and touch checks are separate from `npm test`.
 
-- `contracts/schema.v1.json` defines the normalized objects used by S1–S9.
-- `contracts/api.v1.md` defines stable versioned routes and envelope behavior.
-- `contracts/adapter-allowlist.v1.json` fixes bounded read-only source bindings; it is a specification, not a proxy to the existing application.
-- `contracts/source-shapes.md` records the source structures inspected in the existing code and the mapping limits.
-- `contracts/chart-dependency.md` records the pinned chart candidate, official metadata, and remaining S2 validation.
-- `tests/fixtures/acceptance-v1.json` defines synthetic F01–F26 vectors; `tests/fixtures/synthetic-review.mjs` supplies the linked records.
-- `tests/coverage-v1.md` maps each F01–F26 vector to its S0 assertion and dependent later session.
+## Contract and fixture notes
 
-Breaking contract changes require `/api/gui/v2` and a new schema. V1 changes are additive only. Existing records are not rewritten to fit this contract.
+- `contracts/schema.v1.json` and `contracts/api.v1.md` define additive `prism-gui-v1` data and route behavior.
+- `contracts/adapter-allowlist.v1.json` describes bounded legacy source bindings. Staging does not call those handlers or use their sources.
+- `tests/fixtures/acceptance-v1.json` and `tests/fixtures/synthetic-review.mjs` provide synthetic run events, candle bars, reasons, decisions, evidence, and an unverified coverage record.
+- `screens/live-status/fixtures.mjs` exposes the existing S6 test fixture through exact static read routes for `1m`, `1d`, and `1w`.
+- `screens/live-policy/fixtures.mjs` supplies S8's fictional policy aliases and memory-only draft fixture.
+- `screens/market-intelligence/fixtures.mjs` supplies S9's synthetic market-provenance scenarios through the S3 normalizer.
+- `chart/README.md` records chart conversion and marker identity rules. `staging/THIRD_PARTY_NOTICES.txt` and the local license route retain Lightweight Charts attribution and license.
 
-## Chart candidate
-
-`lightweight-charts` is pinned exactly to `5.4.0` in `package.json`; its transitive package versions and integrity hashes are locked in `package-lock.json`. S0 does not install `node_modules` or load the chart library. No CDN or remote runtime asset is used.
+Breaking schema changes require `/api/gui/v2`. V1 changes remain additive. No staging fixture is a real quote, account, trade, reason, performance result, market observation, or policy.

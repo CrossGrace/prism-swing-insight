@@ -1,3 +1,11 @@
+import {validateApiEnvelope} from '../contracts/contract.mjs';
+import {mountLiveStatus} from '../screens/live-status/index.mjs';
+import {mountLivePolicy} from '../screens/live-policy/index.mjs';
+import {S8_SYNTHETIC_FIXTURE} from '../screens/live-policy/fixtures.mjs';
+import {mountPaperPolicy} from '../screens/paper-policy/index.mjs';
+import {mountMarketIntelligence} from '../screens/market-intelligence/index.mjs';
+import {mountAgenticDecision} from '../screens/agentic-decision/index.mjs';
+
 const ROUTE_TAB_IDS = Object.freeze([
   'live-status', 'live-policy', 'paper-policy', 'market-intelligence', 'agentic-decision',
 ]);
@@ -92,15 +100,32 @@ export function evidenceStateLabel(state) {
   return EVIDENCE_STATE_LABELS[state] ?? EVIDENCE_STATE_LABELS.unverified;
 }
 
-function apiGet(path) {
-  return fetch(path, {method: 'GET', cache: 'no-store', credentials: 'omit'});
+function apiGet(path, {signal} = {}) {
+  const url = new URL(path, window.location.href);
+  if (url.origin !== window.location.origin || !url.pathname.startsWith('/api/gui/v1/')) {
+    throw new TypeError('Only same-origin prism-gui-v1 reads are available in staging.');
+  }
+  return fetch(url, {
+    method: 'GET', cache: 'no-store', credentials: 'omit', mode: 'same-origin', redirect: 'error',
+    signal,
+  });
 }
 
 function responseIsReadOnlyEnvelope(body, resource) {
   return body?.contractVersion === 'prism-gui-v1'
     && body?.resource === resource
     && body?.meta?.readOnly === true
-    && Object.hasOwn(EVIDENCE_STATE_LABELS, body?.meta?.sourceState);
+    && Object.hasOwn(EVIDENCE_STATE_LABELS, body?.meta?.sourceState)
+    && validateApiEnvelope(body, resource).valid;
+}
+
+async function readGuiV1(path, resource, {signal} = {}) {
+  const response = await apiGet(path, {signal});
+  const body = await response.json();
+  if (!response.ok || !responseIsReadOnlyEnvelope(body, resource)) {
+    throw new Error(body?.error?.code ?? `GUI_V1_${resource.toUpperCase()}_UNAVAILABLE`);
+  }
+  return body;
 }
 
 function setText(selector, value) {
@@ -139,13 +164,14 @@ function renderRoute(route, {tabIds}) {
     else link.removeAttribute('aria-current');
     link.href = serializeRoute({...allowedRoute, tabId: 'paper-policy', subview: link.dataset.subview}, {tabIds});
   }
-  setText('#live-symbol', allowedRoute.symbol ?? '종목 미선택');
-  setText('#route-event-id', allowedRoute.eventId ?? '선택된 이벤트 없음');
-  setText('#route-event-reason', allowedRoute.eventId
-    ? '이벤트 상세 원본 기록을 아직 연결하지 않았습니다.'
-    : '원본 기록을 불러오지 않았습니다.');
+  const researchNotice = document.querySelector('#paper-research-unavailable');
+  const paperMount = document.querySelector('[data-s5-mount]');
+  const isResearchSubview = allowedRoute.tabId === 'paper-policy' && allowedRoute.subview === 'research';
+  if (researchNotice) researchNotice.hidden = !isResearchSubview;
+  if (paperMount) paperMount.hidden = isResearchSubview;
   setText('#route-announcement', '화면: ' + tabLabel(allowedRoute.tabId));
   document.body.dataset.activeTab = allowedRoute.tabId;
+  return allowedRoute;
 }
 
 function renderFixtureList(vectors) {
@@ -222,11 +248,183 @@ function installFixtureNavigation() {
   });
 }
 
+function setMountMessage(root, text, state = 'loading') {
+  if (!root) return;
+  const message = document.createElement('p');
+  message.className = 'integration-state';
+  message.dataset.state = state;
+  message.setAttribute('role', 'status');
+  message.textContent = text;
+  root.replaceChildren(message);
+}
+
+function screenMountRoot(tabId) {
+  const slots = {
+    'live-status': '[data-s6-mount]',
+    'live-policy': '[data-s8-mount]',
+    'paper-policy': '[data-s5-mount]',
+    'market-intelligence': '[data-s9-mount]',
+    'agentic-decision': '[data-s7-mount]',
+  };
+  const selector = slots[tabId];
+  return selector ? document.querySelector(`[data-screen="${tabId}"] ${selector}`) : null;
+}
+
+function updateHash(route, routeOptions) {
+  const next = serializeRoute(route, routeOptions);
+  if (window.location.hash !== next) window.location.hash = next;
+}
+
+function createFixtureQuoteSource() {
+  return {
+    async getQuote(symbol) {
+      const query = new URLSearchParams({symbol});
+      return (await readGuiV1(`/api/gui/v1/fixtures/live-status/quote?${query}`, 'quotes')).data;
+    },
+    subscribe({symbol, kind}, listener) {
+      if (typeof symbol !== 'string' || !['quote', 'status'].includes(kind) || typeof listener !== 'function') {
+        throw new TypeError('Synthetic snapshot subscriptions require a fixture symbol and quote/status kind.');
+      }
+      // The offline fixture is a static snapshot, so it intentionally emits no stream events.
+      let active = true;
+      return {unsubscribe() { active = false; }};
+    },
+  };
+}
+
+async function mountRoute(route, context) {
+  const {routeOptions, setCurrentHandle, isCurrentGeneration} = context;
+  const root = screenMountRoot(route.tabId);
+  if (!root) return;
+  const generation = context.nextGeneration();
+  setCurrentHandle(null);
+  if (route.tabId === 'paper-policy' && route.subview === 'research') {
+    root.replaceChildren();
+    return;
+  }
+  setMountMessage(root, '합성 fixture 불러오는 중 · loading');
+  const notifyRoute = nextRoute => updateHash(nextRoute, routeOptions());
+
+  try {
+    let handle;
+    if (route.tabId === 'live-status') {
+      const body = await readGuiV1('/api/gui/v1/watchlist', 'watchlist');
+      if (!isCurrentGeneration(generation)) return;
+      const symbols = (body.data?.items ?? []).map(item => ({
+        symbol: item.symbol, name: item.name, venue: item.venue, currency: 'KRW',
+      }));
+      const initialSymbol = route.symbol ?? symbols[0]?.symbol ?? null;
+      handle = mountLiveStatus(root, {
+        symbols,
+        quoteSource: createFixtureQuoteSource(),
+        loadCandles: async ({symbol, timeframe, signal}) => {
+          const query = new URLSearchParams({symbol, venue: symbols.find(item => item.symbol === symbol)?.venue ?? '', timeframe});
+          const response = await apiGet(`/api/gui/v1/fixtures/live-status/candles?${query}`, {signal});
+          if (signal?.aborted) return null;
+          const value = await response.json();
+          if (response.status === 404 && value?.error?.code === 'FIXTURE_QUERY_NOT_FOUND') return null;
+          if (!response.ok || !responseIsReadOnlyEnvelope(value, 'candles')) {
+            throw new Error(value?.error?.code ?? 'LIVE_STATUS_CANDLES_UNAVAILABLE');
+          }
+          return value.data;
+        },
+        initialSelection: {
+          symbol: initialSymbol,
+          timeframe: route.timeframe ?? '1d',
+          mode: route.mode ?? 'auto',
+        },
+        onSelectionChange: selection => notifyRoute({...route, ...selection}),
+      });
+    } else if (route.tabId === 'live-policy') {
+      handle = mountLivePolicy({root, fixture: S8_SYNTHETIC_FIXTURE});
+    } else if (route.tabId === 'paper-policy') {
+      const initialRoute = {...route, symbol: route.symbol ?? 'SYNTH-KR-001'};
+      handle = mountPaperPolicy({
+        root,
+        initialRoute,
+        api: {
+          listRuns: ({symbol, signal}) => readGuiV1(`/api/gui/v1/runs?${new URLSearchParams({symbol})}`, 'runs', {signal}),
+          getRun: ({runId, signal}) => readGuiV1(`/api/gui/v1/runs/${encodeURIComponent(runId)}`, 'run', {signal}),
+          getCandles: ({symbol, venue, timeframe, signal}) => {
+            const query = new URLSearchParams({symbol, venue, timeframe});
+            return readGuiV1(`/api/gui/v1/candles?${query}`, 'candles', {signal});
+          },
+        },
+        onRouteChange: notifyRoute,
+        onNavigateToDecision: value => notifyRoute({...value.route, tabId: 'agentic-decision', subview: null}),
+      });
+    } else if (route.tabId === 'market-intelligence') {
+      const symbol = route.symbol ?? 'SYNTH-KR-001';
+      const query = new URLSearchParams({symbol});
+      const body = await readGuiV1(`/api/gui/v1/fixtures/market-intelligence?${query}`, 'market-intelligence');
+      if (!isCurrentGeneration(generation)) return;
+      handle = mountMarketIntelligence({
+        root,
+        record: body.data,
+        asOf: body.data.asOf,
+        selectedSymbol: symbol,
+        onSelectionChange: selection => {
+          if (selection.symbol) notifyRoute({...route, symbol: selection.symbol});
+        },
+      });
+    } else if (route.tabId === 'agentic-decision') {
+      const runId = route.runId ?? 'run-synthetic-001';
+      const [runBody, evidenceBody] = await Promise.all([
+        readGuiV1(`/api/gui/v1/runs/${encodeURIComponent(runId)}`, 'run'),
+        readGuiV1(`/api/gui/v1/agent-evidence?${new URLSearchParams({runId})}`, 'agent-evidence'),
+      ]);
+      if (!isCurrentGeneration(generation)) return;
+      handle = mountAgenticDecision({
+        root,
+        run: runBody.data,
+        evidence: evidenceBody.data,
+        selection: {decisionId: null, eventId: route.eventId, planId: null},
+        onSelectionChange: selection => notifyRoute({...route, eventId: selection.eventId}),
+      });
+    }
+    if (!isCurrentGeneration(generation)) {
+      handle?.destroy?.();
+      return;
+    }
+    setCurrentHandle(handle ?? null);
+    if (handle?.ready && typeof handle.ready.then === 'function') {
+      await handle.ready;
+      if (!isCurrentGeneration(generation)) {
+        handle.destroy?.();
+        setCurrentHandle(null);
+      }
+    }
+  } catch (error) {
+    if (!isCurrentGeneration(generation)) return;
+    const message = document.createElement('p');
+    message.className = 'integration-state';
+    message.dataset.state = 'error';
+    message.setAttribute('role', 'alert');
+    message.textContent = `합성 자료 조회 실패 · unavailable (${error instanceof Error ? error.message : 'SOURCE_ERROR'})`;
+    root.replaceChildren(message);
+  }
+}
+
 async function startApp() {
   const tabIds = currentTabIds();
   let legacyHashAliases = {};
   const routeOptions = () => ({legacyHashAliases, tabIds});
-  const applyCurrentRoute = () => renderRoute(parseHashRoute(window.location.hash, routeOptions()), routeOptions());
+  let manifestReady = false;
+  let generation = 0;
+  let activeHandle = null;
+  const nextGeneration = () => ++generation;
+  const isCurrentGeneration = value => value === generation;
+  const setCurrentHandle = handle => {
+    if (activeHandle && activeHandle !== handle) activeHandle.destroy?.();
+    activeHandle = handle;
+  };
+  const applyCurrentRoute = () => {
+    const route = renderRoute(parseHashRoute(window.location.hash, routeOptions()), routeOptions());
+    if (manifestReady) void mountRoute(route, {
+      routeOptions, nextGeneration, isCurrentGeneration, setCurrentHandle,
+    });
+    return route;
+  };
   window.addEventListener('hashchange', applyCurrentRoute);
   applyCurrentRoute();
   installFixtureNavigation();
@@ -242,13 +440,18 @@ async function startApp() {
     }
     legacyHashAliases = manifest.legacyHashAliases ?? {};
     setText('#contract-version', body.contractVersion);
-    setText('#stage-status', '로컬 loopback · 합성 fixture · 실제 계좌와 주문 연결 없음');
+    setText('#stage-status', '임의 loopback 포트 · 정적 합성 fixture · 실시간 시세·계좌·주문 연결 없음');
     document.body.dataset.contractVersion = body.contractVersion;
+    manifestReady = true;
   } catch {
     setText('#contract-version', '계약 API 확인 실패');
     setText('#stage-status', '합성 API를 확인할 수 없습니다 · 화면은 읽기 전용');
   }
-  applyCurrentRoute();
+  const currentRoute = applyCurrentRoute();
+  if (!manifestReady) {
+    const root = screenMountRoot(currentRoute.tabId);
+    setMountMessage(root, '계약 API 연결 실패 · unavailable', 'error');
+  }
   void loadFixtures();
 }
 

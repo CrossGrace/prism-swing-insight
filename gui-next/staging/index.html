@@ -6,6 +6,12 @@
     <meta name="color-scheme" content="light">
     <title>PRISM GUI Next · 투자 관찰</title>
     <link rel="stylesheet" href="/styles.css">
+    <link rel="stylesheet" href="/screens/live-status/live-status.css">
+    <link rel="stylesheet" href="/screens/live-policy/styles.css">
+    <link rel="stylesheet" href="/screens/paper-policy/styles.css">
+    <link rel="stylesheet" href="/screens/market-intelligence/styles.css">
+    <link rel="stylesheet" href="/screens/agentic-decision/styles.css">
+    <script type="importmap">{"imports":{"lightweight-charts":"/vendor/lightweight-charts-5.4.0.standalone.production.mjs"}}</script>
     <script type="module" src="/app.mjs"></script>
   </head>
   <body>
@@ -16,7 +22,7 @@
       </a>
       <div class="header-status" aria-label="연결 상태">
         <span class="status-dot" aria-hidden="true"></span>
-        <span id="stage-status">로컬 합성 자료 전용 · 실제 계좌와 주문 연결 없음</span>
+        <span id="stage-status">임의 loopback 포트 · 합성 자료 · 실제 연결 없음</span>
       </div>
     </header>
 
@@ -39,129 +45,36 @@
       </div>
       <p id="route-announcement" class="visually-hidden" aria-live="polite"></p>
 
-      <section class="screen" data-screen="live-status" aria-labelledby="title-live-status">
-        <div class="screen-heading">
-          <div><p class="eyebrow">01 / LIVE MONITOR</p><h1 id="title-live-status">실전투자현황</h1><p>종목 움직임과 시세 상태를 한 화면에서 확인합니다.</p></div>
-          <span class="state-pill" data-state="missing">시세 미연결</span>
-        </div>
-        <div class="instrument-strip">
-          <div><span>선택 종목</span><strong id="live-symbol">종목 미선택</strong></div>
-          <div><span>현재가</span><strong>미조회</strong></div>
-          <div><span>기준 시각</span><strong>미조회</strong></div>
-          <div><span>계좌 상태</span><strong>계좌 연결 없음</strong></div>
-        </div>
-        <div class="live-grid">
-          <article class="panel watchlist-panel">
-            <div class="panel-heading"><div><p class="eyebrow">WATCHLIST</p><h2>관심종목</h2></div><span class="quiet-tag">미연결</span></div>
-            <div class="empty-state"><span class="empty-mark" aria-hidden="true">＋</span><strong>종목 목록을 불러오지 않았습니다.</strong><p>계좌 보유 종목이나 실제 관심종목은 조회하지 않습니다.</p></div>
-          </article>
-          <article class="panel chart-panel">
-            <div class="panel-heading"><div><p class="eyebrow">PRICE &amp; VOLUME</p><h2>가격 차트</h2></div><span class="quiet-tag">데이터 없음</span></div>
-            <div class="chart-placeholder" role="img" aria-label="차트 데이터 미연결. 가격과 거래 위치를 표시하지 않습니다.">
-              <span class="chart-crosshair" aria-hidden="true"></span>
-              <div><strong>차트 데이터를 연결하지 않았습니다.</strong><p>OHLC가 확인되기 전에는 선이나 봉을 그리지 않습니다.</p></div>
-            </div>
-            <div class="panel-footnote">가격·거래 위치 연결은 S2 차트 계약을 따릅니다. 누락 봉에 거래를 옮기지 않습니다.</div>
-          </article>
-          <article class="panel quote-panel">
-            <div class="panel-heading"><div><p class="eyebrow">MARKET DEPTH</p><h2>호가</h2></div><span class="quiet-tag">미연결</span></div>
-            <div class="empty-state compact"><strong>호가 자료 없음</strong><p>실시간 시세 연결 전입니다.</p></div>
-            <div class="quote-divider"></div>
-            <div class="quote-state"><span>출처</span><strong>미확인</strong><span>마지막 수신</span><strong>미확인</strong></div>
-          </article>
-        </div>
-        <p class="source-note"><span class="source-state" data-evidence-state="missing">누락 · missing</span> 현재 화면에는 실전 시세나 계좌 자료가 없습니다.</p>
+      <section class="screen" data-screen="live-status" aria-label="실전투자현황">
+        <div data-s6-mount></div>
       </section>
 
-      <section class="screen" data-screen="live-policy" aria-labelledby="title-live-policy" hidden>
-        <div class="screen-heading">
-          <div><p class="eyebrow">02 / LIVE POLICY</p><h1 id="title-live-policy">실전투자 정책</h1><p>실전 적용 후보와 정책 차이를 검토하는 화면입니다.</p></div>
-          <span class="state-pill" data-state="unverified">초안 전용</span>
-        </div>
-        <div class="policy-layout">
-          <article class="panel policy-source">
-            <p class="eyebrow">SOURCE POLICY</p><h2>모의 정책 선택</h2>
-            <div class="empty-state"><span class="empty-mark" aria-hidden="true">—</span><strong>선택된 정책이 없습니다.</strong><p>정책 이름과 버전은 원본 기록을 연결한 뒤 표시합니다.</p></div>
-          </article>
-          <article class="panel policy-preview">
-            <div class="panel-heading"><div><p class="eyebrow">DRAFT PREVIEW</p><h2>적용 조건 미리보기</h2></div><span class="quiet-tag">읽기 전용</span></div>
-            <div class="empty-table" role="table" aria-label="정책 차이 미리보기">
-              <div role="row"><strong role="columnheader">항목</strong><strong role="columnheader">기존</strong><strong role="columnheader">선택 정책</strong></div>
-              <div role="row"><span>정책 버전</span><span>미조회</span><span>미조회</span></div>
-              <div role="row"><span>위험 조건</span><span>미조회</span><span>미조회</span></div>
-              <div role="row"><span>Agentic 조정</span><span>미조회</span><span>미조회</span></div>
-            </div>
-            <p class="panel-footnote">이 스테이징에서는 정책 적용, 주문, 서버 저장을 할 수 없습니다.</p>
-          </article>
-        </div>
+      <section class="screen" data-screen="live-policy" aria-label="실전투자 정책" hidden>
+        <h1 class="visually-hidden">실전투자 정책</h1>
+        <div data-s8-mount></div>
       </section>
 
-      <section class="screen" data-screen="paper-policy" aria-labelledby="title-paper-policy" hidden>
-        <div class="screen-heading">
-          <div><p class="eyebrow">03 / PAPER POLICY</p><h1 id="title-paper-policy">모의투자 정책</h1><p>정책 버전, 실행 기록과 거래별 판단 근거를 이어서 검토합니다.</p></div>
-          <span class="state-pill" data-state="synthetic">모의 기록 미연결</span>
-        </div>
+      <section class="screen" data-screen="paper-policy" aria-label="모의투자 정책" hidden>
+        <h1 class="visually-hidden">모의투자 정책</h1>
         <nav class="subnav" aria-label="모의투자 정책 하위 화면">
           <a href="#/paper-policy?subview=policy" data-subview="policy">정책</a>
           <a href="#/paper-policy?subview=runs" data-subview="runs">실행·복기</a>
           <a href="#/paper-policy?subview=research" data-subview="research">연구 기록</a>
         </nav>
-        <div class="review-grid">
-          <article class="panel review-chart-panel">
-            <div class="panel-heading"><div><p class="eyebrow">RUN REVIEW</p><h2>가격과 거래 위치</h2></div><span class="quiet-tag">차트 대기</span></div>
-            <div class="chart-placeholder review-chart" role="img" aria-label="모의 실행 차트 대기. 연결된 봉과 이벤트가 없습니다.">
-              <div><strong>연결된 봉과 이벤트가 없습니다.</strong><p>선택한 eventId의 원본 시간과 가격만 차트에 연결합니다.</p></div>
-            </div>
-            <p class="panel-footnote">같은 봉의 복수 체결은 각각의 eventId로 선택합니다. 시간이나 가격으로 합치지 않습니다.</p>
-          </article>
-          <article class="panel trade-detail-panel">
-            <div class="panel-heading"><div><p class="eyebrow">SELECTED EVENT</p><h2>거래 상세</h2></div><span class="quiet-tag">원본 연결 대기</span></div>
-            <dl class="detail-list">
-              <div><dt>선택 이벤트</dt><dd id="route-event-id">선택된 이벤트 없음</dd></div>
-              <div><dt>체결 가격</dt><dd>미조회</dd></div>
-              <div><dt>수량</dt><dd>미조회</dd></div>
-              <div><dt>기록된 판단 이유</dt><dd id="route-event-reason">원본 기록을 불러오지 않았습니다.</dd></div>
-            </dl>
-            <p class="panel-footnote">이유가 원본에 없으면 “기록 없음”으로 남깁니다. 다른 거래의 이유를 가져오지 않습니다.</p>
-          </article>
-        </div>
-        <div class="panel event-ledger-panel">
-          <div class="panel-heading"><div><p class="eyebrow">EVENT LEDGER</p><h2>실행 이벤트</h2></div><span class="quiet-tag">미조회</span></div>
-          <p class="muted-copy">신호, 주문 제출, 접수, 체결, 취소는 각각의 원본 이벤트로 연결합니다.</p>
-        </div>
+        <p id="paper-research-unavailable" class="integration-state" role="status" hidden>
+          연구 기록 · unavailable — 이 staging fixture에는 연구 기록이 없습니다.
+        </p>
+        <div data-s5-mount></div>
       </section>
 
-      <section class="screen" data-screen="market-intelligence" aria-labelledby="title-market-intelligence" hidden>
-        <div class="screen-heading">
-          <div><p class="eyebrow">04 / MARKET INTELLIGENCE</p><h1 id="title-market-intelligence">Market Intelligence</h1><p>시장 자료의 출처와 사용 가능 시각을 판단 기준과 함께 봅니다.</p></div>
-          <span class="state-pill" data-state="missing">자료 미조회</span>
-        </div>
-        <div class="intelligence-grid">
-          <article class="panel intelligence-lead"><p class="eyebrow">TODAY'S CONTEXT</p><h2>오늘의 핵심 변화</h2><div class="empty-state"><span class="empty-mark" aria-hidden="true">—</span><strong>연결된 시장 자료가 없습니다.</strong><p>뉴스나 거시 자료를 만들어 채우지 않습니다.</p></div></article>
-          <article class="panel"><p class="eyebrow">MACRO</p><h2>거시 환경</h2><p class="empty-copy">자료 미조회</p></article>
-          <article class="panel"><p class="eyebrow">SYMBOL IMPACT</p><h2>종목 영향</h2><p class="empty-copy">종목과 근거 기록 미조회</p></article>
-        </div>
-        <div class="panel timing-panel"><div class="panel-heading"><div><p class="eyebrow">SOURCE TIMING</p><h2>자료 시점</h2></div><span class="source-state" data-evidence-state="missing">누락 · missing</span></div><div class="timing-grid"><div><span>발표 시각</span><strong>미확인</strong></div><div><span>사용 가능 시각</span><strong>미확인</strong></div><div><span>판단 기준 시각</span><strong>미확인</strong></div></div></div>
+      <section class="screen" data-screen="market-intelligence" aria-label="Market Intelligence" hidden>
+        <h1 class="visually-hidden">Market Intelligence</h1>
+        <div data-s9-mount></div>
       </section>
 
-      <section class="screen" data-screen="agentic-decision" aria-labelledby="title-agentic-decision" hidden>
-        <div class="screen-heading">
-          <div><p class="eyebrow">05 / AGENTIC DECISION</p><h1 id="title-agentic-decision">Agentic Decision</h1><p>기본 정책, 기록된 판단, 조정 결과와 모의 이벤트를 연결합니다.</p></div>
-          <span class="state-pill" data-state="unverified">판단 기록 미조회</span>
-        </div>
-        <div class="decision-flow" aria-label="판단 추적 단계">
-          <article class="panel flow-step"><span class="step-number">01</span><p class="eyebrow">BASE POLICY</p><h2>기본 정책</h2><strong>기록 미조회</strong></article>
-          <span class="flow-arrow" aria-hidden="true">→</span>
-          <article class="panel flow-step"><span class="step-number">02</span><p class="eyebrow">DECISION RECORD</p><h2>판단 기록</h2><strong>기록 미조회</strong></article>
-          <span class="flow-arrow" aria-hidden="true">→</span>
-          <article class="panel flow-step"><span class="step-number">03</span><p class="eyebrow">RECORDED CHANGE</p><h2>조정 차이</h2><strong>기록 미조회</strong></article>
-          <span class="flow-arrow" aria-hidden="true">→</span>
-          <article class="panel flow-step"><span class="step-number">04</span><p class="eyebrow">SIMULATED EVENT</p><h2>모의 주문·체결</h2><strong>기록 미조회</strong></article>
-        </div>
-        <div class="decision-lower-grid">
-          <article class="panel"><div class="panel-heading"><div><p class="eyebrow">DECISION EVIDENCE</p><h2>판단 근거</h2></div><span class="source-state" data-evidence-state="missing">누락 · missing</span></div><p class="empty-copy">기록된 판단과 근거를 불러오지 않았습니다.</p><p class="panel-footnote">설정이 ON인 것만으로 Agentic 조정이 있었다고 보지 않습니다.</p></article>
-          <article class="panel performance-panel"><div class="panel-heading"><div><p class="eyebrow">62-SESSION COVERAGE</p><h2>성과 검증 상태</h2></div><span class="state-pill" data-state="unverified">미검증</span></div><div class="performance-value">수익률·차이 표시 불가</div><p class="panel-footnote">관측 자료와 검증된 세션 범위가 확인되기 전까지 ON 성과는 미검증으로 유지합니다.</p></article>
-        </div>
+      <section class="screen" data-screen="agentic-decision" aria-label="Agentic Decision" hidden>
+        <h1 class="visually-hidden">Agentic Decision</h1>
+        <div data-s7-mount></div>
       </section>
 
       <details class="fixture-drawer" id="fixture-drawer">
@@ -197,7 +110,8 @@
 
       <footer class="app-footer">
         <span id="contract-version">GUI contract 확인 중</span>
-        <span>로컬 loopback · 합성 fixture · GET 전용 · 실제 주문 없음</span>
+        <span>로컬 loopback · GET fixture 전용 · 실제 주문 없음</span>
+        <a href="/third-party/NOTICES.txt">차트 저작권 및 라이선스 고지</a>
       </footer>
     </main>
   </body>

@@ -95,7 +95,6 @@ Summary IDs and `evidenceIds` are never matched by date, symbol, title, or row o
 
 ## Integration gaps
 
-- The current S0 staging fixture's Market Intelligence record is explicitly `missing`; it has no report or evidence. S9 does not substitute the S9 test fixture into staging.
-- S3 currently validates and preserves `report`, `archive`, and `macro` as opaque objects. S10 must use only an approved S3/mock read model and confirm that the optional report subshape above is present before passing it to S9. Missing fields remain visible as gaps.
-- S10 has not added a mount slot, route, stylesheet allowlist, or browser entrypoint in this S9 change. Screen-level tests do not claim integrated browser behavior.
+- S0's general Market Intelligence endpoint remains explicitly `missing`. The S10-only fixture route supplies `S9_SYNTHETIC_FIXTURE` and passes it through `normalizeMarketIntelligence` before mounting; it is not a source observation.
+- S10 mounts this module in the **Market Intelligence** tab and serves its stylesheet from the same-origin staging allowlist. Browser visual behavior remains pending the Windows loopback browser handoff.
 - This screen reports exact recency age but has no stale-age threshold. It does not turn a market article or macro impact into a buy, hold, or sell rule.

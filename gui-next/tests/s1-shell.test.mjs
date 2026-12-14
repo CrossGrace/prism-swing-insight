@@ -146,17 +146,27 @@ test('S1 user entrypoint renders exactly five top-level labels and a responsive,
   }]));
   assert.deepEqual(displayedRouteByHash, LEGACY_HASH_ROUTES);
   for (const id of TAB_IDS) assert.match(html, new RegExp(`data-screen="${id}"`));
-  assert.match(html, /eventId/);
-  assert.match(html, /이유가 원본에 없으면/);
-  assert.match(html, /62-SESSION COVERAGE/);
-  assert.match(html, /ON 성과는 미검증/);
+  for (const mount of ['data-s6-mount', 'data-s8-mount', 'data-s5-mount', 'data-s9-mount', 'data-s7-mount']) {
+    assert.match(html, new RegExp(mount));
+  }
 
-  const appResponse = await fetch(new URL('/app.mjs', baseUrl));
-  const app = await appResponse.text();
-  const cssResponse = await fetch(new URL('/styles.css', baseUrl));
-  const css = await cssResponse.text();
-  assert.equal(appResponse.status, 200);
-  assert.equal(cssResponse.status, 200);
+  const [appResponse, paperResponse, agenticResponse, cssResponse] = await Promise.all([
+    fetch(new URL('/app.mjs', baseUrl)),
+    fetch(new URL('/screens/paper-policy/index.mjs', baseUrl)),
+    fetch(new URL('/screens/agentic-decision/index.mjs', baseUrl)),
+    fetch(new URL('/styles.css', baseUrl)),
+  ]);
+  const [app, paper, agentic, css] = await Promise.all([
+    appResponse.text(), paperResponse.text(), agenticResponse.text(), cssResponse.text(),
+  ]);
+  for (const response of [appResponse, paperResponse, agenticResponse, cssResponse]) assert.equal(response.status, 200);
+  for (const mount of ['mountLiveStatus', 'mountLivePolicy', 'mountPaperPolicy', 'mountMarketIntelligence', 'mountAgenticDecision']) {
+    assert.match(app, new RegExp(mount));
+  }
+  assert.match(paper, /eventId/);
+  assert.match(paper, /기록된 판단 이유 없음 · missing/);
+  assert.match(agentic, /62-SESSION COVERAGE/);
+  assert.match(agentic, /미검증/);
   assert.doesNotMatch(html, /<(?:script|link)[^>]+https?:\/\//i);
   assert.doesNotMatch(app, /fetch\(\s*['"]https?:\/\//i);
   assert.match(css, /:focus-visible/);

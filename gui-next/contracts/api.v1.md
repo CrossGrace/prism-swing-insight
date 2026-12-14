@@ -1,6 +1,6 @@
 # PRISM GUI API v1
 
-Status: S0 handoff contract. The loopback server implements only the synthetic fixture surface. Future screen endpoints below are defined for S1–S9; a real-source adapter is not implemented by S0.
+Status: S10 local integration contract. The loopback server implements only the bundled synthetic fixture surface. It does not connect to legacy handlers, a database, a broker, an account, a model, or an external network.
 
 ## Version and response envelope
 
@@ -39,8 +39,12 @@ All routes are `GET` only. Query keys, date windows, row counts, IDs, and payloa
 | `GET /point-b-replays/{resultId}` | One stored Point B result with its existing eligibility state | S5, S7 |
 | `GET /market-intelligence?symbol&asOf` | Reports, archive, macro records, availability and source times | S7, S9 |
 | `GET /quotes?symbol` | Fixture or approved read-only market quote and feed state | S1, S4, S6 |
+| `GET /agent-evidence?runId` | Evidence rows attached to the selected synthetic run | S7 |
+| `GET /fixtures/live-status/quote?symbol` | Static S6 synthetic quote snapshot | S6 |
+| `GET /fixtures/live-status/candles?symbol&venue&timeframe` | S6 synthetic `1m`, `1d`, or `1w` candle fixture | S6 |
+| `GET /fixtures/market-intelligence?symbol&asOf` | S9 synthetic fixture passed through the S3 normalizer | S9 |
 
-The current staging server serves these resource shapes from the bundled synthetic fixture. It does not call or proxy the current `/api/*` handlers. A later adapter must use the exact source binding and bounds in the allowlist, apply the normalizers, then validate the normalized response before returning it.
+The staging server serves these resource shapes from bundled fixtures. Screen fixture routes are additive and exact-query allowlisted; they do not call or proxy current `/api/*` handlers. Only the Market Intelligence staging fixture passes through an S3 normalizer. A future real-source adapter must use the exact source binding and bounds in the allowlist, verify that the handler is read-only, apply the normalizers, then validate the normalized response before returning it.
 
 ## Stable routing state
 
@@ -62,4 +66,4 @@ A selected trade is keyed by `eventId`; timestamp and price are never identity k
 
 An adapter operation has a compile-time ID from the allowlist, `method: "GET"`, validated query parameters, and fixed source path. The adapter has no write method and receives no arbitrary transport URL. A future source response is not evidence of read-only behavior just because its HTTP method is GET: several current handlers initialize local stores or contact Supabase. S3 must therefore use an explicitly approved read-only source boundary and must not call the existing dashboard entrypoint or staging server.
 
-No adapter in S0 has credentials, account scope, broker scope, database access, external network access, or order capability.
+No S10 route has credentials, account scope, broker scope, database access, external network access, model access, write capability, or order capability. All browser API calls use same-origin `GET` with credentials omitted and redirects rejected.

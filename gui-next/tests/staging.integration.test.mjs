@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
+import {request as httpRequest} from 'node:http';
 import {createInterface} from 'node:readline';
 import {after, before, test} from 'node:test';
 import {fileURLToPath} from 'node:url';
@@ -8,6 +9,22 @@ import {dirname, resolve} from 'node:path';
 const guiRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 let stagingProcess;
 let baseUrl;
+
+function requestWithHost(path, host) {
+  const base = new URL(baseUrl);
+  return new Promise((resolve, reject) => {
+    const request = httpRequest({
+      hostname: '127.0.0.1', port: Number(base.port), path,
+      method: 'GET', headers: {Host: host},
+    }, response => {
+      const chunks = [];
+      response.on('data', chunk => chunks.push(chunk));
+      response.on('end', () => resolve({status: response.statusCode, body: Buffer.concat(chunks).toString('utf8')}));
+    });
+    request.once('error', reject);
+    request.end();
+  });
+}
 
 before(async () => {
   stagingProcess = spawn('npm', ['run', 'staging', '--', '--port=0'], {
@@ -64,11 +81,51 @@ test('the user-facing npm staging entrypoint serves a local fixture page with no
   assert.match(html, /모두 테스트용/);
   assert.match(response.headers.get('content-security-policy'), /connect-src 'self'/);
   assert.match(response.headers.get('content-security-policy'), /script-src 'self'/);
+  assert.match(response.headers.get('content-security-policy'), /sha256-[A-Za-z0-9+/]+=*/);
   assert.doesNotMatch(html, /<script[^>]+https?:\/\//i);
+  assert.match(html, /data-s6-mount/);
+  assert.match(html, /data-s8-mount/);
+  assert.match(html, /data-s5-mount/);
+  assert.match(html, /data-s9-mount/);
+  assert.match(html, /data-s7-mount/);
+  assert.match(html, /lightweight-charts-5\.4\.0\.standalone\.production\.mjs/);
+  assert.doesNotMatch(html, /<script[^>]+src="https?:\/\//i);
   const appResponse = await fetch(new URL('/app.mjs', baseUrl));
   const app = await appResponse.text();
   assert.equal(appResponse.status, 200);
   assert.doesNotMatch(app, /fetch\(\s*['"]https?:\/\//i);
+  for (const screenImport of [
+    'mountLiveStatus', 'mountLivePolicy', 'mountPaperPolicy', 'mountMarketIntelligence', 'mountAgenticDecision',
+  ]) assert.match(app, new RegExp(screenImport));
+});
+
+test('the S10 static allowlist serves all five screens, chart modules, pinned dependency, and notices on one origin', async () => {
+  const paths = [
+    '/screens/live-status/index.mjs', '/screens/live-status/live-status.css',
+    '/screens/live-policy/index.mjs', '/screens/live-policy/fixtures.mjs', '/screens/live-policy/styles.css',
+    '/screens/paper-policy/index.mjs', '/screens/paper-policy/styles.css',
+    '/screens/market-intelligence/index.mjs', '/screens/market-intelligence/styles.css',
+    '/screens/agentic-decision/index.mjs', '/screens/agentic-decision/styles.css',
+    '/chart/index.mjs', '/chart/data.mjs', '/chart/trades.mjs', '/contracts/contract.mjs',
+    '/vendor/lightweight-charts-5.4.0.standalone.production.mjs',
+    '/third-party/lightweight-charts-LICENSE.txt', '/third-party/NOTICES.txt',
+  ];
+  const responses = await Promise.all(paths.map(path => fetch(new URL(path, baseUrl))));
+  for (let index = 0; index < paths.length; index += 1) {
+    assert.equal(responses[index].status, 200, paths[index]);
+    assert.equal(responses[index].headers.get('cross-origin-resource-policy'), 'same-origin');
+    const body = await responses[index].text();
+    assert.ok(body.length > 0, paths[index]);
+    assert.doesNotMatch(body, /import\s*\(\s*['"]https?:\/\//i, paths[index]);
+  }
+  const chart = await fetch(new URL('/vendor/lightweight-charts-5.4.0.standalone.production.mjs', baseUrl)).then(response => response.text());
+  const license = await fetch(new URL('/third-party/lightweight-charts-LICENSE.txt', baseUrl)).then(response => response.text());
+  const notices = await fetch(new URL('/third-party/NOTICES.txt', baseUrl)).then(response => response.text());
+  assert.match(chart, /v5\.4\.0/);
+  assert.match(license, /Apache License/);
+  assert.match(notices, /TradingView Lightweight Charts/);
+  const denied = await fetch(new URL('/node_modules/lightweight-charts/package.json', baseUrl));
+  assert.equal(denied.status, 404);
 });
 
 test('all S1–S9 resource interfaces respond through the fixture-only v1 loopback API', async () => {
@@ -81,6 +138,7 @@ test('all S1–S9 resource interfaces respond through the fixture-only v1 loopba
     '/api/gui/v1/runs/run-synthetic-001',
     '/api/gui/v1/agent-decisions?runId=run-synthetic-001',
     '/api/gui/v1/agent-order-plans?runId=run-synthetic-001',
+    '/api/gui/v1/agent-evidence?runId=run-synthetic-001',
     '/api/gui/v1/point-b-replays/result-synthetic-unverified',
     '/api/gui/v1/market-intelligence?symbol=SYNTH-KR-001',
     '/api/gui/v1/quotes?symbol=SYNTH-KR-001',
@@ -100,6 +158,49 @@ test('all S1–S9 resource interfaces respond through the fixture-only v1 loopba
   assert.equal(results.find(item => item.path.includes('market-intelligence')).body.meta.sourceState, 'missing');
   assert.deepEqual(results.find(item => item.path.includes('manifest')).body.data.legacyHashAliases['paper-trading'],
     {tabId: 'paper-policy', subview: 'runs'});
+  assert.equal(results.find(item => item.path.includes('manifest')).body.data.status, 's10-integrated-staging');
+});
+
+test('S6 screen fixtures expose only exact synthetic quote and candle resolutions', async () => {
+  const quoteResponse = await fetch(new URL('/api/gui/v1/fixtures/live-status/quote?symbol=SYNTH-KR-001', baseUrl));
+  const quote = await quoteResponse.json();
+  assert.equal(quoteResponse.status, 200);
+  assert.equal(quote.resource, 'quotes');
+  assert.equal(quote.meta.sourceState, 'synthetic');
+  assert.equal(quote.data.last, '12345');
+  assert.equal(quote.data.provenance.evidenceState, 'synthetic');
+
+  for (const timeframe of ['1m', '1d', '1w']) {
+    const query = new URLSearchParams({symbol: 'SYNTH-KR-001', venue: 'SYNTHETIC-KRX', timeframe});
+    const response = await fetch(new URL(`/api/gui/v1/fixtures/live-status/candles?${query}`, baseUrl));
+    const body = await response.json();
+    assert.equal(response.status, 200, timeframe);
+    assert.equal(body.resource, 'candles');
+    assert.equal(body.meta.sourceState, 'synthetic');
+    assert.equal(body.data.timeframe, timeframe);
+    assert.equal(body.data.bars[0].provenance.evidenceState, 'synthetic');
+  }
+
+  const unknown = await fetch(new URL('/api/gui/v1/fixtures/live-status/candles?symbol=SYNTH-KR-001&venue=SYNTHETIC-KRX&timeframe=5m', baseUrl));
+  assert.equal(unknown.status, 404);
+});
+
+test('S7 and S9 load exact synthetic provenance through read-only routes', async () => {
+  const [evidenceResponse, marketResponse] = await Promise.all([
+    fetch(new URL('/api/gui/v1/agent-evidence?runId=run-synthetic-001', baseUrl)),
+    fetch(new URL('/api/gui/v1/fixtures/market-intelligence?symbol=SYNTH-KR-001', baseUrl)),
+  ]);
+  const [evidence, market] = await Promise.all([evidenceResponse.json(), marketResponse.json()]);
+  assert.equal(evidenceResponse.status, 200);
+  assert.equal(evidence.resource, 'agent-evidence');
+  assert.equal(evidence.meta.sourceState, 'synthetic');
+  assert.ok(evidence.data.some(row => row.evidenceId === 'evidence-fixture-a'));
+  assert.equal(marketResponse.status, 200);
+  assert.equal(market.resource, 'market-intelligence');
+  assert.equal(market.meta.sourceState, 'synthetic');
+  assert.equal(market.data.provenance.evidenceState, 'synthetic');
+  assert.ok(market.data.evidence.some(row => row.provenance.evidenceState === 'restored'));
+  assert.ok(market.data.evidence.every(row => row.provenance.sourceId === 'market-intelligence'));
 });
 
 test('fixture vector detail exposes synthetic F02 input and the exact expected behavior', async () => {
@@ -130,4 +231,8 @@ test('loopback staging rejects write methods, unbounded parameters, unknown quer
   assert.equal(wrongSymbol.status, 404);
   const unknown = await fetch(new URL('/api/gui/v1/orders', baseUrl));
   assert.equal(unknown.status, 404);
+  const patchFixture = await fetch(new URL('/api/gui/v1/fixtures/live-status/quote?symbol=SYNTH-KR-001', baseUrl), {method: 'PATCH'});
+  assert.equal(patchFixture.status, 405);
+  const badOriginHost = await requestWithHost('/api/gui/v1/manifest', 'example.invalid');
+  assert.equal(badOriginHost.status, 403);
 });

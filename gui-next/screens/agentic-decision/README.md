@@ -43,3 +43,7 @@ The returned handle supports `update({run, evidence, selection, onSelectionChang
 - The shared RunDetail has `policyVersion` and recorded decision differences, but no base-policy input object. The screen states this gap and does not reconstruct policy inputs from plans or other records.
 - The shared schema treats `RunDetail.orders` as opaque objects; it does not define `orderId`, `runId`, execution mode, or quantity fields. S7 only lists an order row when those exact IDs and `executionMode: 'simulated'` are present; linked fill events remain visible if the order object is missing.
 - The shared route contract has `eventId`, but not `decisionId` or `planId`. S10 may route the selected event; keep decision and plan selection local until S0 extends that contract.
+
+## S10 integration status
+
+The **Agentic Decision** tab now loads the selected synthetic run and its evidence over bounded same-origin GET fixture routes. Selection routes only the shared `eventId`; decision and plan IDs stay local. The included 62-session coverage remains `unverified`, so no ON return or delta is displayed. Browser behavior remains pending the Windows loopback browser handoff.

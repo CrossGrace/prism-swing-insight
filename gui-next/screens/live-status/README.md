@@ -49,9 +49,9 @@ quoteSource.subscribe({symbol, kind}, listener)    // {unsubscribe(): void | Pro
 
 화면 전환 또는 셸 해제 전에 `liveStatus.destroy()`를 호출합니다. 이 호출은 quote/status 구독 해제, 진행 중인 봉 요청 취소, 차트 리소스 제거, 화면 이벤트 처리기 제거, 마운트 root 비우기를 수행합니다. 별도 타이머나 브라우저 전역 이벤트는 등록하지 않습니다.
 
-## S10 통합 메모
+## S10 통합 상태
 
-현재 S4의 `MockQuoteService`는 서버 내부 객체이며 HTTP 경로는 loopback의 읽기 전용 현재가 snapshot GET뿐입니다. 브라우저용 스트림/구독 transport와 연결 종료 알림은 아직 공통 계약에 없습니다. S4에는 분·일·주 OHLC 봉 제공 경로도 없습니다. S1 셸의 화면 mount/unmount hook 역시 이 기준 커밋에는 없습니다. S10은 승인된 합성 S4 서비스에 한정해 quote client, 봉 loader, 화면 수명주기 연결을 제공해야 합니다. 그때까지 이 화면은 의존성을 주입한 합성 fixture 테스트에서만 실행합니다.
+S10은 이 모듈을 다섯 탭 셸의 **실전투자현황** 화면에 mount합니다. 고정된 합성 quote snapshot과 기존 S6 합성 candle test fixture를 loopback `GET /api/gui/v1/fixtures/live-status/*`로 읽습니다. `1m`, `1d`, `1w`는 각각 명시적 fixture series이며 서로 재표본화하지 않습니다. 별도 브라우저 스트림은 없으므로 시세는 정적 합성값으로 표시됩니다. 이 fixture는 실제 시장 시세를 검증하지 않습니다.
 
 S2 차트의 Lightweight Charts 로고와 아래 저작권 표기를 유지해야 합니다.
 

@@ -93,4 +93,4 @@ style.remove();
 - mount listener와 root 정리, stylesheet 선택자의 root 범위 제한
 - 화면 코드에 브라우저 저장소·fetch·WebSocket·XHR 호출이 없는지 확인
 
-테스트 자료는 `S8_SYNTHETIC_FIXTURE`와 테스트 내부 복사본뿐입니다. 이 화면은 기존 셸에 연결되지 않았으며, 브라우저 시각 검토, 실제 정책 record, S10 라우트 연결은 아직 확인하지 않았습니다.
+테스트와 S10 staging은 `S8_SYNTHETIC_FIXTURE`만 사용합니다. S10은 이 모듈을 **실전투자 정책** 탭에 mount합니다. 초안은 현재 mount 인스턴스의 메모리에만 기록되므로 화면을 나가면 사라집니다. 브라우저 시각 검토와 실제 정책 record는 확인하지 않았으며, 이 통합은 실제 정책 연결을 제공하지 않습니다.

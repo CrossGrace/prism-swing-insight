@@ -15,18 +15,18 @@ This folder owns the chart conversion and rendering boundary for `prism-gui-v1`.
 - The library receives one marker for each exact time/price point. When multiple records share that point, the marker opens an event group instead of discarding or silently choosing an event. `createTradeSelectionModel` synchronizes chart and event-list choices while returning the untouched original event, including its own reason and evidence state.
 - Automatic resolution follows the frozen 5/10/120/180 session thresholds. Manual mode holds its selected timeframe. Callers fetch the selected timeframe through their assigned read-only adapter and retain the exact cursor session date.
 
-## S10 integration hook
+## S10 integration status
 
-S0's user entry point (`npm run staging`) currently serves only its contract page and an explicit static-file allowlist. It cannot load `gui-next/chart/` today. S10 must:
+The random-port `npm run staging -- --port=0` entrypoint mounts the chart in **모의투자 정책** and **실전투자현황**. Its explicit static allowlist serves this folder and the installed, lockfile-pinned `lightweight-charts@5.4.0` standalone module from the same origin. The browser import map's SHA-256 is included in CSP; there is no CDN or external runtime module.
 
 1. Mount `createPrismChart` inside the S1 shell on the relevant screen while preserving the exact navigation labels `실전투자현황`, `실전투자 정책`, `모의투자 정책`, `Market Intelligence`, and `Agentic Decision`, plus existing dashboard routes.
 2. Serve or bundle this folder and the exact locked `lightweight-charts@5.4.0` distribution as same-origin assets. A browser import map may map the bare `lightweight-charts` import to the local `lightweight-charts.standalone.production.mjs`; a local bundle is also valid. Do not use a CDN. Keep the S0 loopback binding and same-origin CSP.
 3. Supply S3-normalized candle and simulated-event records only. Pass the same source event list to the accessible trade list; on a chart event, show that exact event's own recorded reason, quantity, prices, and observed/restored/synthetic/missing state. For a coincident group, present every event as a separate choice. Do not select an adjacent bar when `barRef` is absent.
 4. Connect list selection back to the chart with `selectEventFromList(eventId)`. Keep missing, restored, synthetic, and unverified evidence states explicit. Do not add account/order/write APIs or a real market feed.
 5. Connect zoom-based automatic resolution through `resolveAutomaticTimeframe`; keep the user-selected resolution fixed in manual mode. Keep the visible session date when a new timeframe is loaded; if the requested session is absent, do not substitute a nearby date.
-6. Run browser checks from the integrated S1 entry point on desktop and touch/mobile for F01–F03, F08–F12, F22, and F26: exact point coordinates, object-ID selection, duplicate-position choices, exchange-time labels in a different browser time zone, partial candles, gaps, cursor retention, zoom/pan, and 200% zoom. Browser and screen-level checks are not part of S2's current verification.
+6. Run browser checks from the integrated entry point on desktop and touch/mobile for F01–F03, F08–F12, F22, and F26: exact point coordinates, object-ID selection, duplicate-position choices, exchange-time labels in a different browser time zone, partial candles, gaps, cursor retention, zoom/pan, and 200% zoom. These checks are pending the Windows loopback browser handoff.
 
-The live root screen cannot exercise the chart until that S10 static/import hook exists. S2 tests the adapter with the frozen synthetic records and separately smoke-checks the existing local staging entry point on a random loopback port.
+S10 keeps exact `eventId` selection and group choices in S5. The S6 quote is a static synthetic snapshot; no live market feed is attached. Unit and random-port HTTP checks do not claim browser hit-testing or visual completion.
 
 ## Attribution
 
@@ -36,4 +36,4 @@ The chart keeps the library's built-in attribution logo enabled and exports a vi
 >
 > Copyright (с) 2025 TradingView, Inc. https://www.tradingview.com/
 
-The library is Apache-2.0. S10/release must carry the pinned package's license and this notice in the distributed output; this S2 adapter does not change package or lock files.
+The library is Apache-2.0. S10 serves the pinned package license at `/third-party/lightweight-charts-LICENSE.txt` and carries the attribution text in `staging/THIRD_PARTY_NOTICES.txt`. This local staging integration does not change package or lock files.

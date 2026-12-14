@@ -60,8 +60,8 @@ S10 must bundle or serve `chart/index.mjs` and the lockfile-pinned `lightweight-
 
 ## S10 integration gaps
 
-- The current S1 shell has no `[data-s5-mount]` slot or component lifecycle hook. S10 must add that wiring in its own scope.
+- S10 mounts this module in the **모의투자 정책** tab, serves the module and chart assets from the same-origin static allowlist, and destroys the instance when the route changes.
 - S0 has no policy catalog or policy-definition read resource. The screen derives version choices only from versions explicitly present in run summaries. Policy definitions stay `unavailable` until a canonical read interface exists.
-- S3's current `normalizeSimulationRunList` output does not retain summary `policyVersion`, `symbol`, or `venue`. The S10 read model must provide those fields from the canonical v1 run list or map an existing S3-normalized source without guessing.
-- Current loopback fixtures provide only a `1m` candle series. `1d` and `1w` requests remain unavailable unless an approved fixture provides those exact series; the screen does not resample or substitute bars.
-- Browser hit testing and visual behavior require the S10 integrated entry point. The existing S0 shell does not serve this module or the S2 chart assets.
+- The loopback fixture run summary includes its explicit synthetic `policyVersion`, `symbol`, and `venue`; it does not represent a stored or live run.
+- The paper run fixture provides only its exact `1m` candle series. `1d` and `1w` requests remain unavailable; the screen does not resample or substitute bars.
+- Browser marker hit testing and visual behavior are pending the Windows loopback browser handoff.

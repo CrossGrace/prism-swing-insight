@@ -66,7 +66,7 @@ function buildScreen(root) {
   header.className = 'prism-live-status__header';
   const title = appendText(document, header, 'h1', '실전투자현황', {id: `live-status-title-${instanceId}`});
   title.className = 'prism-live-status__title';
-  appendText(document, header, 'p', '합성 시세 fixture · 실제 시장 자료가 아닙니다', {
+  appendText(document, header, 'p', '정적 합성 시세 fixture · 실제 시장 자료가 아닙니다 · 실시간 연결 없음', {
     'data-live-field': 'synthetic-notice',
     class: 'prism-live-status__synthetic-notice',
   });

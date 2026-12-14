@@ -5,6 +5,7 @@ import {MockQuoteService} from '../quotes/service.mjs';
 import {SyntheticQuoteProvider} from '../quotes/synthetic-provider.mjs';
 import {SYNTHETIC_QUOTE_LIMITS} from '../quotes/mock-limits.fixture.mjs';
 import {mountLiveStatus} from '../screens/live-status/index.mjs';
+import {createLiveStatusCandleSeries} from '../screens/live-status/fixtures.mjs';
 
 const symbolA = 'SYNTH-KR-001';
 const symbolB = 'SYNTH-KR-002';
@@ -26,24 +27,6 @@ function quote(symbol, overrides = {}) {
     bids: [{price: '12300', quantity: '7'}], asks: [{price: '12400', quantity: '3'}],
     exchangeAt: '2026-12-14T09:14:00+09:00', receivedAt: '2026-12-14T09:14:00.100+09:00',
     sequence: 1, state: 'synthetic', provenance: provenance(id), ...overrides,
-  };
-}
-
-function candleSeries(symbol, timeframe = '1d', {evidenceState = 'synthetic'} = {}) {
-  const barProvenance = provenance(`${symbol}-${timeframe}-bar`, evidenceState);
-  return {
-    symbol, venue, timeframe, timeZone: 'Asia/Seoul',
-    bars: [{
-      barId: `${symbol}-${timeframe}-bar`, symbol, venue, timeframe,
-      sessionDate: '2026-12-14', timeZone: 'Asia/Seoul',
-      startAt: '2026-12-14T09:00:00+09:00', endAt: '2026-12-14T15:30:00+09:00',
-      open: '12300', high: '12500', low: '12200', close: '12345',
-      volume: '17', volumeState: 'known', volumeBasis: 'per_bar',
-      completeness: 'complete', adjustment: 'raw',
-      sourceTime: {raw: '09:00:00', semantics: 'interval_start', sourceTimeZone: 'Asia/Seoul', sourceField: 's6.fixture'},
-      provenance: barProvenance,
-    }],
-    gaps: [], provenance: provenance(`${symbol}-${timeframe}-series`, evidenceState),
   };
 }
 
@@ -209,7 +192,7 @@ function mountOptions(overrides = {}) {
     options: {
       symbols,
       quoteSource,
-      loadCandles: async ({symbol, timeframe}) => candleSeries(symbol, timeframe),
+      loadCandles: async ({symbol, timeframe}) => createLiveStatusCandleSeries(symbol, timeframe),
       createChart: makeChartFactory(chartCalls),
       ...overrides,
     },
@@ -324,7 +307,7 @@ test('S6 rejects observed/live quotes and candle series instead of showing them 
   const root = createRoot();
   const mounted = mountLiveStatus(root, {
     symbols, quoteSource: makeQuoteSource(quoteStore),
-    loadCandles: async ({symbol, timeframe}) => candleSeries(symbol, timeframe, {evidenceState: 'observed'}),
+    loadCandles: async ({symbol, timeframe}) => createLiveStatusCandleSeries(symbol, timeframe, {evidenceState: 'observed'}),
     createChart: makeChartFactory(chartCalls),
   });
   await mounted.ready;
