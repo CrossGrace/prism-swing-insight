@@ -443,6 +443,14 @@ export function mountPaperPolicy({
     selection?.clear();
   }
 
+  function rejectDisplayOnlyRouteIntent(nextRun) {
+    if (!missingRouteEventId) return false;
+    const routedEvent = nextRun.events.find(event => event.eventId === missingRouteEventId);
+    if (routedEvent?.identityState !== 'derived-display-only') return false;
+    clearEventIntent();
+    return true;
+  }
+
   function visibleRuns() {
     return runs.filter(item => selectedPolicyVersion === null || runSummaryVersion(item) === selectedPolicyVersion);
   }
@@ -682,12 +690,15 @@ export function mountPaperPolicy({
         run = null;
         throw new Error('RUN_POLICY_VERSION_MISMATCH');
       }
+      const rejectedDisplayOnlyRoute = rejectDisplayOnlyRouteIntent(nextRun);
       if (emitRoute) {
         const sameRoutedRun = route.runId === nextRun.runId;
         if (!sameRoutedRun) clearEventIntent();
         route.runId = nextRun.runId;
         route.policyVersion = nextRun.policyVersion;
         route.symbol = nextRun.symbol;
+        onRouteChange(routeState(route, nextRun, null, timeframe));
+      } else if (rejectedDisplayOnlyRoute) {
         onRouteChange(routeState(route, nextRun, null, timeframe));
       }
       await loadCandlesForRun(nextRun);

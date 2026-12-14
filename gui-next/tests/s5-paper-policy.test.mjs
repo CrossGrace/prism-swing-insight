@@ -536,11 +536,83 @@ test('S5 never routes or restores a display-only event after timeframe changes',
   mounted.destroy();
 });
 
+test('S5 rejects display-only direct route IDs before a successful or failed first candle fetch', async () => {
+  for (const candleResult of ['success', 'error']) {
+    const root = new FakeRoot();
+    const api = fixtureApi();
+    const displayOnly = {
+      ...findEvent('fill-a2'),
+      eventId: 'derived-display-only:run-synthetic-001:direct-route',
+      identityState: 'derived-display-only',
+      barRef: null,
+      signalEventId: null,
+      signalCompletedAt: null,
+      orderId: null,
+      fillId: null,
+      decisionId: null,
+      planId: null,
+      barEligibility: 'unknown',
+    };
+    api.getRun = async ({runId}) => {
+      api.calls.push(['getRun', {runId}]);
+      return envelope('run', fixtureRun({events: [displayOnly]}));
+    };
+    api.getCandles = async input => {
+      api.calls.push(['getCandles', input]);
+      if (candleResult === 'error') throw new Error('INITIAL_CANDLES_MISSING');
+      return envelope('candles', V1_FIXTURE.candleSeries);
+    };
+    const routeChanges = [];
+    const mounted = mountPaperPolicy({
+      root,
+      api,
+      initialRoute: {
+        symbol: V1_FIXTURE.symbol,
+        policyVersion: 'policy-synthetic-v1',
+        runId: 'run-synthetic-001',
+        eventId: displayOnly.eventId,
+        sessionDate: '2026-12-14',
+        decisionId: 'decision-present',
+        planId: 'plan-point-b-preopen',
+      },
+      chartFactory: fakeChartFactory().factory,
+      onRouteChange: route => routeChanges.push(route),
+    });
+    await mounted.ready;
+
+    assert.equal(mounted.getState().selectedEventId, null, `${candleResult}: display-only IDs are not selections`);
+    assert.equal(routeChanges.at(-1).eventId, null, `${candleResult}: display-only IDs are removed from the route`);
+    assert.equal(routeChanges.at(-1).sessionDate, null);
+    assert.equal(routeChanges.at(-1).decisionId, null);
+    assert.equal(routeChanges.at(-1).planId, null);
+    assert.doesNotMatch(serializeRoute(routeChanges.at(-1)), /derived-display-only/);
+    assert.doesNotMatch(root.querySelector('[data-pp-role="detail"]').innerHTML, /합성 체결 사유 B/);
+    if (candleResult === 'error') {
+      assert.match(root.querySelector('[data-pp-role="chart-state"]').textContent, /INITIAL_CANDLES_MISSING/);
+    } else {
+      assert.equal(mounted.getState().candleSeries, V1_FIXTURE.candleSeries);
+    }
+    mounted.destroy();
+  }
+});
+
 test('S5 deferred timeframe successes keep the latest fill, reason, and URL from 1m to day and back', async () => {
   const root = new FakeRoot();
   const api = fixtureApi();
+  const dailyRunEvents = ['fill-a1', 'fill-a2', 'fill-b1'].map(eventId => ({
+    ...findEvent(eventId),
+    barRef: null,
+    signalEventId: null,
+    signalCompletedAt: null,
+    barEligibility: 'unknown',
+  }));
+  api.getRun = async ({runId}) => {
+    api.calls.push(['getRun', {runId}]);
+    return envelope('run', fixtureRun({events: dailyRunEvents}));
+  };
   const requests = [];
   let initialCandles = true;
+  const dailySeries = createLiveStatusCandleSeries(V1_FIXTURE.symbol, '1d');
   api.getCandles = input => {
     api.calls.push(['getCandles', input]);
     if (initialCandles) {
@@ -566,10 +638,16 @@ test('S5 deferred timeframe successes keep the latest fill, reason, and URL from
   root.dispatch('click', fakeEvent('fill-a2', 'select-event'));
   assert.equal([...root.listeners.get('click')][0], delegatedClickHandler,
     'the mount-root click handler must stay attached while async renders replace list/detail contents');
-  requests[0].response.resolve(envelope('candles', createLiveStatusCandleSeries(V1_FIXTURE.symbol, '1d')));
+  requests[0].response.resolve(envelope('candles', dailySeries));
   await nextTurn();
 
   assert.equal(mounted.getState().timeframe, '1d');
+  assert.equal(mounted.getState().candleSeries, dailySeries);
+  assert.equal(chart.series, dailySeries, 'the successful daily response must reach the chart');
+  assert.equal(chart.series.timeframe, '1d');
+  assert.equal(chart.events.filter(event => event.kind === 'fill').length, 3);
+  assert.doesNotMatch(root.querySelector('[data-pp-role="chart-state"]').textContent,
+    /자료 연결 불가|FILL_ELIGIBILITY_UNSUPPORTED/);
   assert.equal(mounted.getState().selectedEventId, 'fill-a2');
   assert.equal(chart.selectedId, 'fill-a2');
   assert.match(root.querySelector('[data-pp-role="detail"]').innerHTML, /fill-a2/);
