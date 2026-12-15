@@ -1,0 +1,92 @@
+"""Offline invariants for the CI trigger and retained safety coverage."""
+
+from pathlib import Path
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CI_PATH = ROOT / ".github" / "workflows" / "ci.yml"
+
+
+def _steps_text(job):
+    return "\n".join(
+        f"{step.get('name', '')}\n{step.get('run', '')}" for step in job["steps"]
+    )
+
+
+def test_ci_uses_one_default_on_prs_and_full_matrix_for_main_release_and_manual():
+    workflow = yaml.load(CI_PATH.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    events = workflow["on"]
+
+    assert events["push"]["branches"] == ["main", "release"]
+    assert "pull_request" in events
+    assert "workflow_dispatch" in events
+
+    matrix = workflow["jobs"]["test"]["strategy"]["matrix"]["python-version"]
+    expected_matrix = (
+        "${{ fromJSON(github.event_name == 'pull_request' && "
+        "'[\"3.11\"]' || '[\"3.10\",\"3.11\",\"3.12\"]') }}"
+    )
+    assert matrix == expected_matrix
+
+
+def test_ci_keeps_license_browser_and_dashboard_gates():
+    workflow = yaml.load(CI_PATH.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    jobs = workflow["jobs"]
+    assert {"license-compliance", "dashboard", "test"}.issubset(jobs)
+
+    license_job = _steps_text(jobs["license-compliance"])
+    for retained in (
+        "python tools/license_compliance.py",
+        "tests/test_kr_full_batch_integration.py",
+        "tests/test_us_full_batch_integration.py",
+        "prism_inverse/tests",
+        "stance/tests/",
+        "cores/llm/tests/",
+    ):
+        assert retained in license_job
+
+    dashboard_job = _steps_text(jobs["dashboard"])
+    for retained in (
+        "Verify browser minute policy replay",
+        "Verify PointA replay in mobile and desktop Chromium",
+        "npm run build",
+    ):
+        assert retained in dashboard_job
+
+
+def test_report_data_and_offline_production_artifact_checks_remain():
+    report_data = yaml.load(
+        (ROOT / ".github" / "workflows" / "report-data.yml").read_text(encoding="utf-8"),
+        Loader=yaml.BaseLoader,
+    )
+    report_job = _steps_text(report_data["jobs"]["report-data"])
+    assert "tests/test_report_failure_privacy.py" in report_job
+    assert "tests/test_report_pdf_pairing.py" in report_job
+
+    predeploy = yaml.load(
+        (ROOT / ".github" / "workflows" / "swing-predeploy.yml").read_text(encoding="utf-8"),
+        Loader=yaml.BaseLoader,
+    )
+    predeploy_job = _steps_text(predeploy["jobs"]["predeploy"])
+    for retained in (
+        "Build Swing static artifact (no deployment secrets)",
+        "PointA replay with synthetic APIs",
+        "Offline preview safety and navigation",
+        "BUILD_COMMIT.txt",
+    ):
+        assert retained in predeploy_job
+
+
+def test_concurrency_groups_cancel_only_the_same_pr_or_push_ref():
+    workflow = yaml.load(CI_PATH.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    concurrency = workflow["concurrency"]
+
+    assert concurrency["cancel-in-progress"] == "true"
+    assert concurrency["group"] == (
+        "${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', "
+        "github.event.pull_request.number) || github.event_name == 'push' && "
+        "format('push-{0}', github.ref) || format('{0}-{1}', github.event_name, "
+        "github.run_id) }}"
+    )
