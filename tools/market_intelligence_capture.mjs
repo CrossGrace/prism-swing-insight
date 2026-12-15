@@ -1,5 +1,6 @@
 import {createHash, randomUUID} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
+import {apiUsageFetch, apiUsageProviderTransport, isApiUsageRealProviderTransport} from '../api-usage/recorder.mjs';
 import {LUNA_EFFORT, LUNA_MODEL} from '../dashboard/swing/policy-lab/runtime/v3-decisions.mjs';
 import {INDICATORS, macroIndicator} from './collect_market_intelligence_macro.mjs';
 import {
@@ -150,13 +151,16 @@ export function normalizePerplexityResults(body, {
 
 export async function fetchPerplexitySearch({
   key = process.env.PERPLEXITY_API_KEY, query, ticker = '010060', maxResults = 5,
-  searchType = 'web', fetcher = fetch, clock = () => new Date(),
+  searchType = 'web', fetcher = apiUsageProviderTransport, clock = () => new Date(),
 }) {
   if (!key?.trim()) throw new Error('missing_perplexity_key');
   if (typeof query !== 'string' || !query.trim()) throw new Error('missing_search_query');
   if (!Number.isInteger(maxResults) || maxResults < 1 || maxResults > 20) throw new Error('invalid_max_results');
   if (!['web', 'fast'].includes(searchType)) throw new Error('invalid_search_type');
-  const response = await fetcher(PERPLEXITY_SEARCH_URL, {
+  const providerFetch = apiUsageFetch(fetcher, 'perplexity', 'market_intelligence_capture', {
+    providerDispatch: isApiUsageRealProviderTransport(fetcher),
+  });
+  const response = await providerFetch(PERPLEXITY_SEARCH_URL, {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30_000),
     headers: {Authorization: 'Bearer ' + key.trim(), 'Content-Type': 'application/json'},
     body: JSON.stringify({query: query.trim(), max_results: maxResults, search_type: searchType}),
@@ -497,7 +501,7 @@ function slotKey(date, hour, source) {
 export async function runPerplexityCapture({
   store, session, slotHour, key = process.env.PERPLEXITY_API_KEY,
   query = 'OCI Holdings 010060 official filing earnings solar polysilicon policy',
-  searchType = 'web', fetcher = fetch, clock = () => new Date(),
+  searchType = 'web', fetcher = apiUsageProviderTransport, clock = () => new Date(),
 }) {
   const startedAt = iso(clock());
   const date = session?.date ?? kstDate(startedAt);
@@ -683,7 +687,7 @@ export function validateLunaSummary(value, evidenceIds) {
 }
 
 export async function summarizeWithLuna({
-  key = process.env.OPENAI_API_KEY, evidence, asOf, fetcher = fetch, clock = () => new Date(),
+  key = process.env.OPENAI_API_KEY, evidence, asOf, fetcher = apiUsageProviderTransport, clock = () => new Date(),
 }) {
   if (!key?.trim()) throw new Error('missing_openai_key');
   const asOfMs = timestamp(asOf);
@@ -709,7 +713,10 @@ export async function summarizeWithLuna({
       last_updated_raw, captured_at, available_at, value, observation_date,
     })),
   };
-  const response = await fetcher(OPENAI_RESPONSES_URL, {
+  const providerFetch = apiUsageFetch(fetcher, 'openai', 'market_intelligence_capture', {
+    providerDispatch: isApiUsageRealProviderTransport(fetcher),
+  });
+  const response = await providerFetch(OPENAI_RESPONSES_URL, {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(60_000),
     headers: {Authorization: 'Bearer ' + key.trim(), 'Content-Type': 'application/json'},
     body: JSON.stringify({
@@ -742,7 +749,7 @@ export async function summarizeWithLuna({
 
 export async function maybeSummarize({
   store, slotHour, meaningfulChanges = [], evidence, asOf, key,
-  fetcher = fetch, clock = () => new Date(), policy = 'optimized',
+  fetcher = apiUsageProviderTransport, clock = () => new Date(), policy = 'optimized',
 }) {
   if (!summaryDecision({slotHour, meaningfulChangeCount: meaningfulChanges.length, policy})) {
     return {status: 'skipped_no_change', summary: null};

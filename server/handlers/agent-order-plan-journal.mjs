@@ -5,6 +5,7 @@ import {kstDate} from '../../dashboard/swing/policy-lab/runtime/macro-context.mj
 import {POINT_A} from '../../dashboard/swing/policy-lab/runtime/point-a.mjs';
 import {orderPlanPolicy} from '../../dashboard/swing/policy-lab/runtime/order-plans.mjs';
 import {createPrismLocalStore} from '../../tools/prism_local_store.mjs';
+import {apiUsageProviderTransport} from '../../api-usage/recorder.mjs';
 import {AgentDecisionError, agentDecisionErrorPayload, hasLocalKrxSession,
   isKrxWeekday, readAgentDecisions, readAgentJournalJob, submitAgentJournalJob} from '../../tools/agent_daily_decisions.mjs';
 import {generateOrderPlan, orderPlanVersion, readOrderPlans} from '../../tools/agent_order_plans.mjs';
@@ -100,7 +101,7 @@ export default async function handler(request, context = {}) {
       retryOf: input.retryOf ?? null, clock, concurrency: 3,
       recoverArtifact: (job, day) => recoveredL4(store, job, day),
       work: day => generateOrderPlan({store, key, ticker, date: day, mode: 'retrospective', policy,
-        fetcher: context.fetcher ?? fetch, clock}),
+        fetcher: context.fetcher ?? apiUsageProviderTransport, clock}),
     });
     if (accepted.httpStatus !== 202) {
       return reply({accepted: false, code: accepted.code, message: conflictMessage(accepted.code), job: accepted.job}, 409);

@@ -1,6 +1,7 @@
 import {readFile} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
+import {apiUsageProviderTransport} from '../api-usage/recorder.mjs';
 import {marketIntelligenceStore} from './local_market_intelligence_store.mjs';
 import {INDICATORS} from './collect_market_intelligence_macro.mjs';
 import {
@@ -43,20 +44,23 @@ export async function collectMarketIntelligenceSlot({
   dartBeginDate = session?.date, dartEndDate = session?.date,
   searchKey, searchQuery = 'OCI Holdings 010060 official filing earnings solar polysilicon policy',
   searchType = 'web', summaryKey, summaryPolicy = 'optimized', indicatorIds,
-  fetcher = fetch, searchFetcher = fetcher, officialFetcher = fetcher, summaryFetcher = fetcher,
+  fetcher, searchFetcher, officialFetcher, summaryFetcher,
   clock = () => new Date(),
 }) {
   if (typeof store !== 'function') throw new Error('missing_local_store');
+  const officialTransport = officialFetcher ?? fetcher ?? fetch;
+  const searchTransport = searchFetcher ?? fetcher ?? apiUsageProviderTransport;
+  const summaryTransport = summaryFetcher ?? fetcher ?? apiUsageProviderTransport;
   const selectedIndicators = indicatorIds ?? (slotHour === 8 || slotHour >= 16
     ? Object.keys(INDICATORS) : intradayIndicatorIds);
   const [official, search] = await Promise.all([
     runOfficialCapture({
       store, session, slotHour, fredKey, dartKey, dartCorpCode,
-      dartBeginDate, dartEndDate, indicatorIds: selectedIndicators, fetcher: officialFetcher, clock,
+      dartBeginDate, dartEndDate, indicatorIds: selectedIndicators, fetcher: officialTransport, clock,
     }),
     runPerplexityCapture({
       store, session, slotHour, key: searchKey, query: searchQuery,
-      searchType, fetcher: searchFetcher, clock,
+      searchType, fetcher: searchTransport, clock,
     }),
   ]);
   const preopen = slotHour === 8
@@ -74,7 +78,7 @@ export async function collectMarketIntelligenceSlot({
     try {
       summaryResult = await maybeSummarize({
         store, slotHour, meaningfulChanges, evidence: summaryEvidence,
-        asOf: iso(clock()), key: summaryKey, fetcher: summaryFetcher, clock, policy: summaryPolicy,
+        asOf: iso(clock()), key: summaryKey, fetcher: summaryTransport, clock, policy: summaryPolicy,
       });
     } catch (error) {
       summaryError = safeSummaryError(error);

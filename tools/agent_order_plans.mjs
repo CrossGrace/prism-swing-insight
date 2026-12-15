@@ -5,6 +5,7 @@ import {kstDate} from '../dashboard/swing/policy-lab/runtime/macro-context.mjs';
 import {LUNA_EFFORT, LUNA_MODEL} from '../dashboard/swing/policy-lab/runtime/v3-decisions.mjs';
 import {openTime, timestamp} from '../dashboard/swing/policy-lab/runtime/v3-market.mjs';
 import {AgentDecisionError, isKrxWeekday, lunaHttpError, DECISIONS, readAgentDecisions} from './agent_daily_decisions.mjs';
+import {apiUsageFetch, apiUsageProviderTransport, isApiUsageRealProviderTransport} from '../api-usage/recorder.mjs';
 
 export function orderPlanVersion(policy) {
   const {id, name, ...parameters} = orderPlanPolicy(policy);
@@ -82,7 +83,10 @@ async function planWithLuna(key, input, fetcher) {
       input: requestInput,
       text: {format: {type: 'json_schema', name: 'prism_agent_order_plan', strict: true, schema}},
     });
-    const response = await fetcher('https://api.openai.com/v1/responses', {
+    const providerFetch = apiUsageFetch(fetcher, 'openai', 'agent_order_plans', {
+      providerDispatch: isApiUsageRealProviderTransport(fetcher),
+    });
+    const response = await providerFetch('https://api.openai.com/v1/responses', {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(45_000),
       headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'},
       body: requestBody,
@@ -114,7 +118,8 @@ async function planWithLuna(key, input, fetcher) {
   }
 }
 
-export async function generateOrderPlan({store, key, ticker, date, mode, policy: inputPolicy, fetcher = fetch, clock = Date.now}) {
+export async function generateOrderPlan({store, key, ticker, date, mode, policy: inputPolicy,
+  fetcher = apiUsageProviderTransport, clock = Date.now}) {
   let policy;
   try { policy = orderPlanPolicy(inputPolicy); } catch {
     throw new AgentDecisionError('주문 계획 정책을 확인하세요.', 400, undefined, 'INVALID_REQUEST');
