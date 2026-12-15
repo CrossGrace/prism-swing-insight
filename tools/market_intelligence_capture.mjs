@@ -300,6 +300,8 @@ export function matchesCapturedVersion(row) {
   } else if (row.source_id !== rebuilt?.source_id) return false;
   return !!rebuilt && ['id', 'ticker', 'source', 'source_document_id', 'evidence_id', 'content_hash',
     'title', 'excerpt', 'url', 'published_at', 'published_date', 'last_updated_at', 'last_updated_date',
+    'captured_at', 'available_at', 'captured_at_kst', 'available_at_kst',
+    'publication_precision', 'update_precision', 'text_untrusted', 'origin', 'observed', 'reconstructed',
     'availability_basis'].every(key => row[key] === rebuilt[key]);
 }
 
@@ -447,9 +449,9 @@ async function addVersionedEvidence(store, rows, {runId, providerRequestId = nul
   return {inserted, meaningful, persisted, receipts};
 }
 
-function receiptHashes(receipts) {
+function recordHashes(records) {
   // Content versions can be reused across requests with different ranks and IDs.
-  return Object.fromEntries(receipts.map(item => [item.id, sha256(canonicalJson(item))]));
+  return Object.fromEntries(records.map(item => [item.id, sha256(canonicalJson(item))]));
 }
 
 function runRow({
@@ -583,7 +585,10 @@ export async function runPerplexityCapture({
       status: meaningful.length ? 'changed' : 'no_change', requestId: result.provider_request_id,
       timing: gate.timing, receipts,
     });
-    if (dispatch) run.receipt_hashes = receiptHashes(receipts);
+    if (dispatch) {
+      run.receipt_hashes = recordHashes(receipts);
+      run.version_hashes = recordHashes(persisted);
+    }
     run.version_count = inserted.length;
     run.meaningful_change_count = meaningful.length;
     await recordRun(store, run, dispatch);
@@ -678,7 +683,10 @@ export async function runOfficialCapture({
       phase: capturePhase(capturedAt || startedAt), startedAt, capturedAt,
       status, error, timing: gate.timing, receipts,
     });
-    if (dispatch) run.receipt_hashes = receiptHashes(receipts);
+    if (dispatch) {
+      run.receipt_hashes = recordHashes(receipts);
+      run.version_hashes = recordHashes(persisted);
+    }
     run.version_count = inserted.length;
     run.meaningful_change_count = meaningful.length;
     run.dart_status = dart.status;

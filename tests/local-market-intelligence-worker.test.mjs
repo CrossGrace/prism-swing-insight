@@ -8,10 +8,11 @@ import test from 'node:test';
 import {marketIntelligenceStore} from '../tools/local_market_intelligence_store.mjs';
 import {DECISIONS, generateAgentDecision, packAgentEvidence, hasLocalKrxSession, readAgentDecisions} from '../tools/agent_daily_decisions.mjs';
 import {claimIntake, publishIntake} from '../tools/local_market_intelligence_intake.mjs';
+import {fixtureTiming} from '../tools/local_market_intelligence_verification.mjs';
 import {runWorker} from '../deploy/local-market-intelligence-worker.mjs';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
 import {createPrismLocalReadStore, createPrismLocalStore, closePrismLocalStores} from '../tools/prism_local_store.mjs';
-import {MACRO, REPORTS, MI_INTAKE, MI_LOCKS, MI_EVIDENCE, MI_RECEIPTS, MI_RUNS, MI_SNAPSHOTS, WATCHLIST} from '../tools/market_intelligence_tables.mjs';
+import {MACRO, REPORTS, MI_COMPLETIONS, MI_INTAKE, MI_LOCKS, MI_EVIDENCE, MI_RECEIPTS, MI_RUNS, MI_SNAPSHOTS, WATCHLIST} from '../tools/market_intelligence_tables.mjs';
 import handler from '../server/handlers/market-intelligence.mjs';
 import {marketIntelligenceContext, marketIntelligenceEvidence} from '../tools/market_intelligence_context.mjs';
 import {macroTimeline} from '../dashboard/swing/policy-lab/runtime/macro-context.mjs';
@@ -390,7 +391,7 @@ test('first dispatch per provider is measured, further series can follow later',
   const {run, fetcher, store, calls} = fixture(t);
   let lag = 14;
   const first = new Map();
-  const status = await run({clock: () => new Date(target + lag), fetcher(url, options) {
+  const status = await run({testTiming: fixtureTiming, clock: () => new Date(target + lag), fetcher(url, options) {
     const host = new URL(url).hostname;
     if (!first.has(host)) first.set(host, lag);
     lag = first.size === 3 ? 2000 : lag + 10;
@@ -404,7 +405,9 @@ test('first dispatch per provider is measured, further series can follow later',
   assert.equal(Date.parse(official.dart_started_at), target + first.get('opendart.fss.or.kr'));
   assert.equal((await store(MI_RUNS, {source: 'eq.perplexity_search'}))[0].slot_lag_ms,
     first.get('api.perplexity.ai'));
-  assert.equal(await fixture(t, {lag: 1000}).run(), 'published');
+  assert.equal(await fixture(t, {lag: 1000}).run({testTiming: fixtureTiming}), 'published');
+  assert.equal((await marketIntelligenceContext(store, '010060', target + 5000)).today, null);
+  assert.equal(await run(), 'conflict');
 });
 
 test('timed WSL disk dry run records actual first dispatch', {timeout: 10000}, async t => {
@@ -413,7 +416,7 @@ test('timed WSL disk dry run records actual first dispatch', {timeout: 10000}, a
     const {run, fetcher, store} = fixture(t);
     const scheduled = Date.now() + 40;
     const first = new Map();
-    const status = await run({wait: undefined, clock: () => new Date(target + (Date.now() - scheduled)),
+    const status = await run({testTiming: fixtureTiming, wait: undefined, clock: () => new Date(target + (Date.now() - scheduled)),
       fetcher(url, options) {
         const host = new URL(url).hostname;
         if (!first.has(host)) first.set(host, Date.now() - scheduled);
@@ -531,6 +534,111 @@ test('staged disk rows stay unavailable until validation and final transaction f
     } else {
       assert.equal((await lookup(lag)).company, null);
     }
+    assert.equal(calls.length, 11);
+  }
+});
+
+test('wrapped fetch does not enable fixture timing', async t => {
+  const {run, calls, fetcher} = fixture(t, {lag: 14});
+  assert.equal(await run({fetcher: fetcher.bind(globalThis)}), 'missed_slot');
+  assert.deepEqual(calls, []);
+});
+
+test('completion observed through a second connection gates both durable commits', async t => {
+  for (const [table, lag] of [[MI_SNAPSHOTS, 900001], [MI_INTAKE, 3000001], [MI_INTAKE, 1200000]]) {
+    const {run, root, store, calls} = fixture(t);
+    await store(MI_INTAKE);
+    const db = new DatabaseSync(path.join(root, '4_local_database', 'prism.sqlite'), {readOnly: true});
+    t.after(() => db.close());
+    const seen = db.prepare(`SELECT 1 FROM prism_records WHERE table_name = ?
+      AND (table_name = '${MI_SNAPSHOTS}' OR json_extract(value_json,'$.status') = 'published')`);
+    const clock = () => new Date(target + (seen.get(table) ? lag : 0));
+    const status = await run({clock});
+    const lookup = ms => marketIntelligenceContext(store, '010060', target + ms);
+    assert.ok(seen.get(table));
+    assert.equal((await lookup(5000)).today, null);
+    closePrismLocalStores();
+    if (lag === 1200000) {
+      assert.equal(status, 'published');
+      assert.equal((await lookup(lag - 1)).company, null);
+      assert.equal((await lookup(lag)).company.available_at, new Date(target + lag).toISOString());
+    } else {
+      assert.notEqual(status, 'published');
+      assert.equal((await lookup(3600000)).company, null);
+      assert.notEqual(await run(), 'already_run');
+      assert.equal((await lookup(5000)).today, null);
+    }
+    assert.equal(calls.length, 11);
+  }
+});
+
+test('source version timing and first reception identity cannot be rewritten', async t => {
+  for (const body of [{available_at: date + 'T10:00:00+09:00'}, {captured_at: 'invalid'},
+    {provider_request_id: 'other', source_id: 'perplexity:other:1'}]) {
+    const {run, store} = fixture(t);
+    assert.equal(await run(), 'published');
+    await store(MI_EVIDENCE, {kind: 'eq.perplexity_search'}, {method: 'PATCH', body});
+    assert.equal((await marketIntelligenceContext(store, '010060', target + 5000)).company, null);
+    assert.equal(await run(), 'conflict');
+  }
+});
+
+test('missing completion cannot be inferred on restart or reused by retrospective readers', async t => {
+  for (const id of ['preopen:010060:' + date, '010060:' + date + ':08']) {
+    const {run, store, calls} = fixture(t);
+    assert.equal(await run(), 'published');
+    const at = target + 5000;
+    const asOf = new Date(at).toISOString();
+    const evidence = packAgentEvidence(await marketIntelligenceContext(store, '010060', at), null, at);
+    assert.ok(evidence.length);
+    await store(DECISIONS, {}, {method: 'POST', body: {mode: 'retrospective', ticker: '010060',
+      version: 'A1-v2', target_date: date, as_of: asOf, evidence}});
+    const decisions = () => readAgentDecisions(store, '010060', {start: date, mode: 'retrospective'});
+    assert.equal((await decisions()).length, 1);
+    await store(MI_COMPLETIONS, {id: 'eq.' + id}, {method: 'DELETE'});
+    closePrismLocalStores();
+    assert.deepEqual(await decisions(), []);
+    assert.deepEqual(await marketIntelligenceEvidence(store, {start: date, end: date, ticker: '010060'}),
+      {rows: [], reports: []});
+    assert.equal((await exportObservedPreopen(store, {date, asOf})).status, 'unavailable');
+    assert.ok(['conflict', 'unconfirmed'].includes(await run()));
+    assert.equal((await store(MI_COMPLETIONS)).length, 1);
+    assert.equal(calls.length, 11);
+  }
+});
+
+test('a later receipt can reuse an older version but never a future version', async t => {
+  for (const delay of [1000, 3000]) {
+    const original = fixture(t, {delay});
+    assert.equal(await original.run(), 'published');
+    const [version] = await original.store(MI_EVIDENCE, {kind: 'eq.perplexity_search'});
+    const {run, store} = fixture(t);
+    await store(MI_EVIDENCE, {}, {method: 'POST', body: version});
+    assert.equal(await run(), delay === 1000 ? 'published' : 'failed');
+    assert.equal(!!(await marketIntelligenceContext(store, '010060', target + 5000)).company, delay === 1000);
+  }
+});
+
+test('crash between payload and completion commits never opens a recovery path', async t => {
+  for (const id of ['preopen:010060:' + date, '010060:' + date + ':08']) {
+    const {run, store, root, calls} = fixture(t);
+    await store(MI_INTAKE);
+    const db = new DatabaseSync(path.join(root, '4_local_database', 'prism.sqlite'));
+    try {
+      db.exec(`CREATE TRIGGER interrupt BEFORE INSERT ON prism_records WHEN NEW.table_name = '${MI_COMPLETIONS}'
+        AND json_extract(NEW.value_json,'$.id') = '${id}'
+        BEGIN SELECT RAISE(ABORT, 'fixture'); END;`);
+      assert.equal(await run(), 'unconfirmed');
+      db.exec('DROP TRIGGER interrupt');
+    } finally { db.close(); }
+    closePrismLocalStores();
+    assert.equal((await store(MI_SNAPSHOTS)).length, 1);
+    assert.equal((await store(MACRO)).length, Number(id.startsWith('010060:')));
+    assert.equal(await run(), 'unconfirmed');
+    assert.equal((await marketIntelligenceContext(store, '010060', target + 5000)).today, null);
+    assert.equal((await exportObservedPreopen(store, {date, asOf: new Date(target + 5000).toISOString()})).status,
+      'unavailable');
+    assert.deepEqual(await store(MI_COMPLETIONS, {id: 'eq.' + id}), []);
     assert.equal(calls.length, 11);
   }
 });

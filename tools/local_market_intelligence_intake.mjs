@@ -1,20 +1,21 @@
 import {randomUUID} from 'node:crypto';
+import {DECISIONS, packAgentEvidence} from './agent_daily_decisions.mjs';
 import {timestamp} from '../dashboard/swing/policy-lab/runtime/v3-market.mjs';
 import {verifyIntakeRows, verifyPublishedHashes, MAX_SLOT_DELAY_MS, preopenDeadline, slotStart} from './market_intelligence_preopen.mjs';
 import {hasCaptureProvenance, verifiedRead, MACRO, REPORTS, WATCHLIST,
-  MI_INTAKE, MI_LOCKS, MI_RUNS, MI_SNAPSHOTS} from './market_intelligence_tables.mjs';
+  MI_COMPLETIONS, MI_INTAKE, MI_LOCKS, MI_RUNS, MI_SNAPSHOTS} from './market_intelligence_tables.mjs';
 import {localRecordTransaction} from './prism_local_store.mjs';
-import {byId, digest, existingRows, key, PREPARE_MS, TEST_DISPATCH_MS,
-  preparePublicationHashes} from './local_market_intelligence_verification.mjs';
+import {byId, completion, dispatchWindow, digest, existingRows, key, PREPARE_MS} from './local_market_intelligence_verification.mjs';
 
-export {digest, PREPARE_MS, TEST_DISPATCH_MS};
+export {digest, PREPARE_MS};
 
 function enabled(read) {
   const rows = read(WATCHLIST, {ticker: 'eq.010060'});
   return rows.length === 1 && rows[0].enabled === true;
 }
 
-export function claimIntake(root, date, started, ready, windowMs = 0) {
+export function claimIntake(root, date, started, ready, timing) {
+  const windowMs = dispatchWindow(timing);
   return localRecordTransaction(root, ({read, insert}) => {
     const id = key(date);
     const [prior] = read(MI_INTAKE, byId(id));
@@ -24,7 +25,7 @@ export function claimIntake(root, date, started, ready, windowMs = 0) {
       || read(MI_RUNS, {report_date: 'eq.' + date, scheduled_slot_kst: 'eq.8', ticker: 'eq.010060'}).length
       || ['official_sources', 'perplexity_search'].some(source =>
         read(MI_LOCKS, {lock_key: 'eq.' + date + ':08:' + source}).length);
-    const status = conflict ? 'conflict' : ready && [0, TEST_DISPATCH_MS].includes(windowMs)
+    const status = conflict ? 'conflict' : ready
       && started >= slotStart(date) - PREPARE_MS
       && started <= slotStart(date) + windowMs && enabled(read)
       ? 'claimed' : 'missed_slot';
@@ -55,8 +56,14 @@ export async function verifiedPublications(read, cutoff) {
   ], row => row.report_date);
   for (const claim of claims) {
     if (!(Date.parse(claim.asOf) <= cutoff)) continue;
-    const hashes = await verifyPublishedHashes(read, claim, byDate.get(claim.date) ?? []);
-    if (hashes) verified.set(claim.id, hashes);
+    const rows = byDate.get(claim.date) ?? [];
+    const proof = await verifyPublishedHashes(read, claim, rows);
+    if (!proof || !(timestamp(proof.asOf) <= cutoff)) continue;
+    const [today, company] = rows.map(row => ({...row, available_at: proof.asOf}));
+    const packed = packAgentEvidence({today, company, executiveSummaries: []}, null, timestamp(proof.asOf));
+    // Compare the persisted JSON form, including provider receipt IDs and availability.
+    const evidence = new Map(JSON.parse(JSON.stringify(packed)).map(item => [item.id, digest(item)]));
+    verified.set(claim.id, {...proof, evidence});
   }
   return verified;
 }
@@ -65,23 +72,43 @@ export async function verifiedPublications(read, cutoff) {
 export async function verifiedMarketStore(read, cutoff) {
   const claims = await verifiedPublications(read, cutoff);
   const reserved = new Map(read(MI_INTAKE, {}).map(claim => [claim.date, claim]));
+  const localDates = new Set(read(MI_SNAPSHOTS, {}).filter(row => row.intake_id)
+    .map(row => row.snapshot?.tradeDate));
   function visible(table, row) {
-    if (table === 'prism_agent_daily_decisions' && row.mode === 'observed' && row.ticker === '010060') {
+    if (table === DECISIONS && row.ticker === '010060') {
       const claim = reserved.get(row.target_date);
-      return !claim || claims.has(claim.id) && timestamp(row.as_of) >= timestamp(claim.asOf);
+      const evidence = row.evidence ?? [];
+      if (!Array.isArray(evidence)) return false;
+      const captured = evidence.some(item => item?.intakeId || item?.sources?.some(source => source?.receiptId));
+      if (!claim) return !captured && !localDates.has(row.target_date);
+      // An archive-only decision is independent. A plan may cite just one
+      // archive item despite having received the full decision as input.
+      if (!captured && row.mode === 'retrospective' && row.version?.startsWith('A1')
+          && evidence.length && evidence.every(item => item?.reconstructed && item.id?.startsWith('archive:')))
+        return true;
+      const proof = claims.get(claim.id);
+      if (!proof || !(timestamp(row.as_of) >= timestamp(proof.asOf))) return false;
+      return evidence.every(item => {
+        if (!item || item.intakeId && item.intakeId !== claim.id) return false;
+        if (proof.evidence.has(item.id)) return proof.evidence.get(item.id) === digest(item);
+        return !item.id?.startsWith('macro:') && !item.sources?.some(source => source?.receiptId);
+      });
     }
     if (table !== MACRO && table !== REPORTS) return true;
     if (row.available_at != null && !(timestamp(row.available_at) <= cutoff)) return false;
     if (row.phase === 'preopen' && (table === MACRO || row.ticker === '010060')
         && reserved.has(row.report_date) && !row.intakeId) return false;
     if (!row.intakeId) return !hasCaptureProvenance(row);
-    return timestamp(row.asOf) <= cutoff
-      && claims.get(row.intakeId)?.[table === MACRO ? 0 : 1] === digest(row);
+    const proof = claims.get(row.intakeId);
+    if (proof?.hashes[table === MACRO ? 0 : 1] !== digest(row)) return false;
+    // SQL rows are fresh JSON copies. Consumers see only post-COMMIT availability.
+    row.asOf = row.available_at = proof.asOf;
+    return true;
   }
   const store = (table, query = {}) => {
     if ((table !== REPORTS && table !== MACRO) || !query.select || query.select === 'report_date')
       return read(table, query, visible);
-    const fields = 'ticker,sourceClass,origin,synthetic,reconstructed,mode,stage,available_at,asOf,snapshotAsOf,'
+    const fields = 'ticker,sourceClass,origin,synthetic,reconstructed,mode,stage,available_at,asOf,snapshotAsOf,snapshotCommittedAt,'
       + 'snapshotId,snapshotSha256,packetId,packetSha256,intakeId,runIds,dispatchAt,dartReceivedAt,search_response_received_at';
     return read(table, {...query, select: query.select + ',' + fields}, visible);
   };
@@ -90,12 +117,26 @@ export async function verifiedMarketStore(read, cutoff) {
 
 // First commit both projections with no availability. Only a fresh transaction
 // can verify that commit and publish, even after a crash or delayed flush.
-export async function publishIntake(root, date, clock) {
-  const status = await publicationStep(root, date, clock);
-  return status === 'staged' ? publicationStep(root, date, clock) : status;
+export async function publishIntake(root, date, clock, timing) {
+  const step = () => publicationStep(root, date, clock, timing);
+  let result = await step();
+  if (result === 'staged') result = await step();
+  if (typeof result === 'string') return result;
+  // This writer alone knows which exact transaction just returned successfully.
+  // A crash in this gap leaves committed but permanently invisible data.
+  const at = +clock();
+  if (!(Date.parse(result.asOf) <= at && at < preopenDeadline(date))) return 'expired';
+  return localRecordTransaction(root, async ({read, insert}) => {
+    const [claim] = read(MI_INTAKE, byId(result.id));
+    if (!claim || digest(claim) !== digest(result)) return 'conflict';
+    insert(MI_COMPLETIONS, completion(result, at));
+    if (!await verifyPublishedHashes(read, claim, existingRows(read, date), timing))
+      throw new Error('publication_unverified');
+    return 'published';
+  });
 }
 
-function publicationStep(root, date, clock) {
+function publicationStep(root, date, clock, timing) {
   const expired = new Error('expired');
   let finalize;
   return localRecordTransaction(root, async ({read, insert, update}) => {
@@ -106,11 +147,12 @@ function publicationStep(root, date, clock) {
     if (!published && +now >= preopenDeadline(date)) return 'expired';
     const existing = existingRows(read, date);
     if (published) {
-      if (await verifyPublishedHashes(read, claim, existing)) return 'already_run';
+      if (!read(MI_COMPLETIONS, byId(claim.id)).length) return 'unconfirmed';
+      if (await verifyPublishedHashes(read, claim, existing, timing)) return 'already_run';
       update(MI_INTAKE, {...claim, status: 'conflict'});
       return 'conflict';
     }
-    const rows = await verifyIntakeRows(read, claim, now.toISOString());
+    const rows = await verifyIntakeRows(read, claim, now.toISOString(), timing);
     if (!rows) return 'unconfirmed';
     if (!enabled(read)) return 'conflict';
     const pending = rows.map(row => ({...row, asOf: null, available_at: null}));
@@ -127,26 +169,18 @@ function publicationStep(root, date, clock) {
       return 'staged';
     }
     if (!(claim.stagedAt <= +now) || digest(existing) !== digest(pending)) return 'conflict';
-    const hashesAt = preparePublicationHashes(rows);
-    // The final synchronous writes can themselves be delayed. Re-stamp locally
-    // on a clock tick, with a bounded rollback instead of backdating a slow write.
+    // These timestamps identify the payload. Only its independent completion
+    // receipt establishes availability, even if the flush takes many clock ticks.
+    const publication = {...claim, status: 'published', asOf: now.toISOString(),
+      hash: digest(rows), rowHashes: rows.map(digest)};
+    update(MACRO, rows[0]);
+    update(REPORTS, rows[1]);
+    update(MI_INTAKE, publication);
     finalize = () => {
-      let stamp = +clock();
-      for (let pass = 0; pass < 8; pass++) {
-        if (!(stamp >= +now && stamp < preopenDeadline(date))) throw expired;
-        const asOf = new Date(stamp).toISOString();
-        for (const row of rows) Object.assign(row, {asOf, available_at: asOf});
-        update(MACRO, rows[0]);
-        update(REPORTS, rows[1]);
-        update(MI_INTAKE, {...claim, status: 'published', ...hashesAt(asOf), asOf});
-        const finished = +clock();
-        if (finished === stamp) return;
-        if (!(finished > stamp && finished < preopenDeadline(date))) throw expired;
-        stamp = finished;
-      }
-      throw new Error('publication_clock_unstable');
+      const end = +clock();
+      if (!(+now <= end && end < preopenDeadline(date))) throw expired;
     };
-    return 'published';
+    return publication;
   }, {beforeCommit: () => finalize?.()}).catch(error => {
     if (error === expired) return 'expired';
     throw error;

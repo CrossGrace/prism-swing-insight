@@ -1,13 +1,13 @@
 import {createHash, randomUUID} from 'node:crypto';
 import {SECTIONS} from '../dashboard/swing/policy-lab/market-intelligence-config.mjs';
 import {
-  MI_EVIDENCE, MI_INTAKE, MI_RECEIPTS, MI_SNAPSHOTS,
+  MI_COMPLETIONS, MI_EVIDENCE, MI_INTAKE, MI_RECEIPTS, MI_SNAPSHOTS,
 } from './market_intelligence_tables.mjs';
 import {canonicalJson, recordRun, validKrxSession} from './market_intelligence_capture.mjs';
-import {byId, existingRows, key, MAX_SLOT_DELAY_MS, publishedHashes, slotStart, verifiedRows} from './local_market_intelligence_verification.mjs';
+import {byId, completion, digest, existingRows, key, MAX_SLOT_DELAY_MS, preopenDeadline, publishedHashes, slotStart, verifiedRows} from './local_market_intelligence_verification.mjs';
 
 const SECTION_IDS = Object.keys(SECTIONS);
-export {MAX_SLOT_DELAY_MS, slotStart};
+export {MAX_SLOT_DELAY_MS, preopenDeadline, slotStart};
 const sha256 = value => createHash('sha256').update(String(value)).digest('hex');
 const timestamp = value => Date.parse(value);
 const iso = value => new Date(value).toISOString();
@@ -25,8 +25,6 @@ function kstDate(value) {
   const fields = Object.fromEntries(parts.map(({type, value: part}) => [type, part]));
   return fields.year + '-' + fields.month + '-' + fields.day;
 }
-
-export const preopenDeadline = date => Date.parse(date + 'T08:50:00+09:00');
 
 export const validSession = session => validKrxSession(session, 8);
 
@@ -60,6 +58,8 @@ function sourceRunReady(result, source, date, asOf) {
 }
 
 function validEvidenceAt(row, receipt, date, asOfMs) {
+  const firstCapture = timestamp(row?.captured_at);
+  const firstAvailable = timestamp(row?.available_at);
   const captured = timestamp(receipt?.captured_at);
   const available = timestamp(receipt?.available_at);
   const published = row?.published_at ? timestamp(row.published_at) : null;
@@ -68,13 +68,14 @@ function validEvidenceAt(row, receipt, date, asOfMs) {
   return row && receipt && row.reconstructed !== true && row.origin === 'direct_capture'
     && row.observed === true && receipt.availability_basis !== 'unverified'
     && Number.isFinite(captured) && Number.isFinite(available)
+    && firstCapture <= firstAvailable && firstCapture <= captured && firstAvailable <= available
     && captured <= available && available <= asOfMs
-    && (!row.published_at || Number.isFinite(published) && published <= available)
-    && (!row.last_updated_at || Number.isFinite(updated) && updated <= available)
+    && (!row.published_at || Number.isFinite(published) && published <= firstAvailable)
+    && (!row.last_updated_at || Number.isFinite(updated) && updated <= firstAvailable)
     && (!row.published_date || isDate(row.published_date) && row.published_date <= date)
     && (!row.last_updated_date || isDate(row.last_updated_date) && row.last_updated_date <= date)
     && (!row.observation_date || isDate(row.observation_date) && row.observation_date <= date)
-    && (!row.indicator?.observedAt || Number.isFinite(observed) && observed <= available)
+    && (!row.indicator?.observedAt || Number.isFinite(observed) && observed <= firstAvailable)
     && receipt.evidence_id === row.evidence_id
     && receipt.source_version_id === row.id
     && receipt.content_sha256 === row.content_hash;
@@ -187,6 +188,7 @@ export async function createObservedPreopenSnapshot({
   }
   const snapshotId = 'preopen:010060:' + date;
   const [existing] = await store(MI_SNAPSHOTS, {id: 'eq.' + snapshotId, limit: 1});
+  if (existing?.intake_id) return blocked('snapshot_already_sealed');
   if (existing?.id === snapshotId && existing.snapshot?.snapshotId === snapshotId
       && existing.snapshot.source === 'observed' && existing.snapshot.origin === 'direct_capture'
       && validateSnapshotV1(existing.snapshot) && existing.packet?.sourceClass === 'observed'
@@ -276,7 +278,8 @@ export async function createObservedPreopenSnapshot({
     return blocked('snapshot_contract_invalid');
   }
   const stored = {
-    id: snapshotId, snapshot, packet, ...(intakeId ? {intake_id: intakeId} : {}),
+    id: snapshotId, snapshot, packet,
+    ...(intakeId ? {intake_id: intakeId, runs_hash: digest([officialRun.run, searchRun.run])} : {}),
     source_version_ids: referenceRows.map(item => item.sourceVersionId),
     receipt_ids: referenceRows.map(item => item.receiptId),
     references: referenceRows,
@@ -299,8 +302,18 @@ export async function createObservedPreopenSnapshot({
     if (error === expired) return blocked(expired.message);
     throw error;
   }
+  if (inserted.length && intakeId) {
+    const at = +clock();
+    if (!(generated <= at && at <= slotStart(date) + MAX_SLOT_DELAY_MS)) return blocked(expired.message);
+    const proof = completion(stored, at);
+    const [saved] = await store(MI_COMPLETIONS, {on_conflict: 'id'}, {
+      method: 'POST', body: JSON.stringify([proof]), prefer: 'resolution=ignore-duplicates,return=representation',
+    });
+    if (!saved || canonicalJson(saved) !== canonicalJson(proof)) return blocked('snapshot_unconfirmed');
+  }
   if (inserted.length) return {status: 'created', snapshot, packet};
   const [saved] = await store(MI_SNAPSHOTS, {id: 'eq.' + snapshotId, limit: 1});
+  if (saved?.intake_id) return blocked('snapshot_already_sealed');
   if (saved?.id === snapshotId && saved.snapshot?.snapshotId === snapshotId
       && saved.snapshot.contentSha256 === snapshot.contentSha256
       && saved.snapshot.source === 'observed' && saved.snapshot.origin === 'direct_capture'
@@ -363,11 +376,11 @@ export async function exportObservedPreopen(store, {date, asOf}) {
     const [stored] = read(MI_SNAPSHOTS, byId('preopen:010060:' + date));
     if (!claim && !stored?.intake_id) return readSnapshot(read, {date, asOf});
     const rows = existingRows(read, date);
-    if (claim?.status !== 'published' || !(timestamp(claim.asOf) <= timestamp(asOf))
-        || !await publishedHashes(read, claim, rows, readSnapshot)) {
+    const proof = claim?.status === 'published' && await publishedHashes(read, claim, rows, readSnapshot);
+    if (!proof || !(timestamp(proof.asOf) <= timestamp(asOf))) {
       return {status: 'unavailable', reason: 'publication_unverified'};
     }
-    const [macro, company] = rows;
+    const [macro, company] = rows.map(row => ({...row, asOf: proof.asOf, available_at: proof.asOf}));
     return validatePointBObservedInput({source: 'observed', snapshot: stored.snapshot,
       packet: stored.packet, macro, company}, asOf).valid
       ? {status: 'ready', source: 'observed', snapshot: stored.snapshot, packet: stored.packet, macro, company}
@@ -376,8 +389,8 @@ export async function exportObservedPreopen(store, {date, asOf}) {
 }
 
 // Used only inside a transaction which validates the source and publication.
-export const verifyIntakeRows = (read, claim, asOf) => verifiedRows(read, claim, asOf, readSnapshot);
-export const verifyPublishedHashes = (read, claim, rows) => publishedHashes(read, claim, rows, readSnapshot);
+export const verifyIntakeRows = (read, claim, asOf, timing) => verifiedRows(read, claim, asOf, readSnapshot, timing);
+export const verifyPublishedHashes = (read, claim, rows, timing) => publishedHashes(read, claim, rows, readSnapshot, timing);
 
 async function readSnapshot(store, {date, asOf}, verified = true) {
   if (!isDate(date)) return {status: 'unavailable', reason: 'invalid_date'};

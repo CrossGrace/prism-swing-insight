@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {INDICATORS} from './collect_market_intelligence_macro.mjs';
 import {canonicalJson, captureConstants, matchesCapturedVersion} from './market_intelligence_capture.mjs';
-import {MACRO, REPORTS, MI_EVIDENCE, MI_RECEIPTS, MI_RUNS, MI_SNAPSHOTS} from './market_intelligence_tables.mjs';
+import {MACRO, REPORTS, MI_COMPLETIONS, MI_EVIDENCE, MI_RECEIPTS, MI_RUNS, MI_SNAPSHOTS} from './market_intelligence_tables.mjs';
 
 export const slotStart = date => Date.parse(date + 'T08:00:00+09:00');
 export const MAX_SLOT_DELAY_MS = captureConstants.maxSlotDelayMs;
@@ -10,21 +10,7 @@ export const byId = id => ({id: 'eq.' + id});
 const sha256 = text => createHash('sha256').update(text).digest('hex');
 export const digest = value => sha256(canonicalJson(value));
 
-// Canonicalize the large, immutable provider fields before sampling the clock.
-// Only the two top-level publication fields change during finalization.
-export function preparePublicationHashes(rows) {
-  const templates = rows.map(row => Object.keys(row).sort().map(field => {
-    const prefix = JSON.stringify(field) + ':';
-    return field === 'available_at' || field === 'asOf'
-      ? stamp => prefix + stamp : prefix + canonicalJson(row[field]);
-  }));
-  return asOf => {
-    const stamp = JSON.stringify(asOf);
-    const encoded = templates.map(parts => '{' + parts.map(part =>
-      typeof part === 'function' ? part(stamp) : part).join(',') + '}');
-    return {rowHashes: encoded.map(sha256), hash: sha256('[' + encoded.join(',') + ']')};
-  };
-}
+export const preopenDeadline = date => Date.parse(date + 'T08:50:00+09:00');
 
 export function existingRows(read, date) {
   const report_date = 'eq.' + date;
@@ -34,18 +20,34 @@ export function existingRows(read, date) {
   ];
 }
 
-export const TEST_DISPATCH_MS = 1000;
+// Only the writer that observed COMMIT return may issue this receipt.
+// Never infer completion from the presence of the payload on restart.
+export function completion(payload, at) {
+  const record = {id: payload.id, payloadHash: digest(payload), completedAt: new Date(at).toISOString()};
+  return {...record, hash: digest(record)};
+}
+
+export function completedAt(read, payload) {
+  const [receipt] = read(MI_COMPLETIONS, byId(payload.id));
+  const at = Date.parse(receipt?.completedAt);
+  return Number.isFinite(at) && digest(receipt) === digest(completion(payload, at)) ? at : NaN;
+}
+
+export const fixtureTiming = Symbol('isolated dispatch test');
+export const dispatchWindow = timing => timing === fixtureTiming ? 1000 : 0;
 export const PREPARE_MS = 5000;
 
-export async function verifiedRows(read, claim, asOf, readSnapshot) {
+export async function verifiedRows(read, claim, asOf, readSnapshot, timing) {
   const {date, runIds} = claim;
   if (claim.id !== key(date)) return null;
   const start = slotStart(date);
   const [stored] = read(MI_SNAPSHOTS, byId('preopen:010060:' + date));
   const snapshot = stored?.snapshot;
   const seal = Date.parse(snapshot?.asOf);
-  if (!snapshot || stored.intake_id !== claim.id || Date.parse(claim.scheduledAt) !== start
-      || ![0, TEST_DISPATCH_MS].includes(claim.windowMs)
+  const committed = stored && completedAt(read, stored);
+  if (!(seal <= committed && committed <= start + MAX_SLOT_DELAY_MS && committed <= Date.parse(asOf))
+      || !snapshot || stored.intake_id !== claim.id || Date.parse(claim.scheduledAt) !== start
+      || claim.windowMs !== dispatchWindow(timing)
       || !(Date.parse(claim.preparedAt) >= start - PREPARE_MS) || Date.parse(snapshot.capturedAt) < start
       || stored.created_at !== snapshot.asOf || seal > start + MAX_SLOT_DELAY_MS || stored.packet?.generatedAt !== snapshot.asOf
       || stored.packet?.asOf !== snapshot.asOf
@@ -62,6 +64,7 @@ export async function verifiedRows(read, claim, asOf, readSnapshot) {
     && Date.parse(run.started_at) >= Date.parse(claim.preparedAt)
     && Date.parse(run.captured_at) >= Date.parse(run.started_at) && Date.parse(run.captured_at) <= seal;
   if (!validRun(official, 'official_sources') || !validRun(search, 'perplexity_search')
+      || stored.runs_hash !== digest([official, search])
       || snapshot.capturedAt !== [official.started_at, search.started_at].sort()[0]
       || official.dart_status !== 'success' || !(Date.parse(official.dart_started_at) >= Date.parse(official.started_at)
         && Date.parse(official.dart_started_at) <= start + claim.windowMs
@@ -71,7 +74,8 @@ export async function verifiedRows(read, claim, asOf, readSnapshot) {
   const verifiedRead = (table, query) => {
     const rows = read(table, query);
     const item = rows[0];
-    if (table === MI_EVIDENCE && item && (!matchesCapturedVersion(item)
+    if (table === MI_EVIDENCE && item && ((item.kind === 'perplexity_search' ? search : official)
+        .version_hashes?.[item.id] !== digest(item) || !matchesCapturedVersion(item)
         || item.indicator?.fredRealtimeStart > date)) return [];
     if (table === MI_RECEIPTS && item) {
       const run = item.evidence_id.startsWith('PERPLEXITY_SEARCH:') ? search : official;
@@ -95,7 +99,8 @@ export async function verifiedRows(read, claim, asOf, readSnapshot) {
   const provenance = {
     sourceClass: 'observed', origin: snapshot.origin, snapshotId: snapshot.snapshotId,
     snapshotSha256: snapshot.contentSha256, packetId: packet.packetId, packetSha256: packet.contentSha256,
-    snapshotAsOf: snapshot.asOf, asOf, available_at: asOf, intakeId: claim.id, runIds,
+    snapshotCommittedAt: new Date(committed).toISOString(), snapshotAsOf: snapshot.asOf,
+    asOf, available_at: asOf, intakeId: claim.id, runIds,
     dartReceivedAt: official.dart_captured_at,
     dispatchAt: {fred: official.started_at, dart: official.dart_started_at, search: search.started_at},
   };
@@ -105,13 +110,15 @@ export async function verifiedRows(read, claim, asOf, readSnapshot) {
   ];
 }
 
-export async function publishedHashes(read, claim, existing, readSnapshot) {
+export async function publishedHashes(read, claim, existing, readSnapshot, timing) {
   try {
-    const rows = await verifiedRows(read, claim, claim.asOf, readSnapshot);
-    if (!rows || !(Date.parse(rows[0].snapshotAsOf) <= claim.stagedAt && claim.stagedAt <= Date.parse(claim.asOf))
+    const at = completedAt(read, claim);
+    if (!(Date.parse(claim.asOf) <= at && at < preopenDeadline(claim.date))) return null;
+    const rows = await verifiedRows(read, claim, claim.asOf, readSnapshot, timing);
+    if (!rows || !(Date.parse(rows[0].snapshotCommittedAt) <= claim.stagedAt && claim.stagedAt <= Date.parse(claim.asOf))
         || digest(rows) !== claim.hash || digest(existing) !== claim.hash) return null;
     const hashes = rows.map(digest);
-    return hashes.every((hash, index) => claim.rowHashes?.[index] === hash) ? hashes : null;
+    return hashes.every((hash, index) => claim.rowHashes?.[index] === hash) ? {hashes, asOf: new Date(at).toISOString()} : null;
   } catch (error) {
     if (error.code === 'ERR_SQLITE_ERROR') throw error;
     return null;

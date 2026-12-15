@@ -1,6 +1,7 @@
 import {createHash, randomUUID} from 'node:crypto';
 import {chmod, link, mkdir, open, readFile, readdir, realpath, stat, unlink} from 'node:fs/promises';
 import path from 'node:path';
+import {timestamp} from '../dashboard/swing/policy-lab/runtime/v3-market.mjs';
 import {prepareReplay} from '../dashboard/swing/policy-lab/runtime/market.mjs';
 import {readAgentDecisions} from './agent_daily_decisions.mjs';
 import {AGENT_VERSION, isAgentDay, validAgentDecision} from '../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
@@ -223,11 +224,6 @@ async function verifyObserved({packet, proof, refs, datasetId, date, store}, rea
       || !SHA256.test(proof.a1.rowSha256 ?? '') || !proof.l4
       || !L4_VERSION.test(proof.l4.version ?? '') || proof.l4.mode !== 'observed'
       || !SHA256.test(proof.l4.rowSha256 ?? '')) return {ok:false, reason:'S3_REFERENCE_INVALID'};
-  let exported;
-  try { exported = await (readers.exportObservedPreopen ?? exportObservedPreopen)(store, {date, asOf:packetRecord.generatedAt}); }
-  catch { return {ok:false, reason:'S1_EXPORT_UNAVAILABLE'}; }
-  if (exported.status !== 'ready' || canonicalJson(exported.snapshot) !== canonicalJson(snapshot)
-      || canonicalJson(exported.packet) !== canonicalJson(packetRecord)) return {ok:false, reason:'S1_EXPORT_UNAVAILABLE'};
   let a1Rows, l4Rows;
   try {
     [a1Rows, l4Rows] = await Promise.all([
@@ -247,6 +243,14 @@ async function verifyObserved({packet, proof, refs, datasetId, date, store}, rea
       || l4.mode !== 'observed' || !l4.opinion || !hasSnapshotPacketLink(l4, sourceRefs)) {
     return {ok:false, reason:'S3_SNAPSHOT_LINK_MISSING'};
   }
+  // Both linked, hash-verified records must describe the same information cutoff.
+  if (timestamp(l4.as_of) !== timestamp(a1.as_of) || !(timestamp(packet.asOf) >= timestamp(a1.as_of)))
+    return {ok:false, reason:'S3_AS_OF_INVALID'};
+  let exported;
+  try { exported = await (readers.exportObservedPreopen ?? exportObservedPreopen)(store, {date, asOf:a1.as_of}); }
+  catch { return {ok:false, reason:'S1_EXPORT_UNAVAILABLE'}; }
+  if (exported.status !== 'ready' || canonicalJson(exported.snapshot) !== canonicalJson(snapshot)
+      || canonicalJson(exported.packet) !== canonicalJson(packetRecord)) return {ok:false, reason:'S1_EXPORT_UNAVAILABLE'};
   return {ok:true, reason:null};
 }
 function verifySynthetic({packet, proof, refs, datasetId, date}) {
@@ -259,7 +263,14 @@ async function verifyProof(args, readers) {
   if (!args.packet || typeof args.packet !== 'object' || Array.isArray(args.packet)
       || !args.proof || typeof args.proof !== 'object' || Array.isArray(args.proof)) return {ok:false,reason:'MISSING_LOCAL_RECORD'};
   if (args.packet.source === 'synthetic') return verifySynthetic(args);
-  if (args.packet.source === 'observed') return verifyObserved(args, readers);
+  if (args.packet.source === 'observed') {
+    if (!args.store.localRead) return verifyObserved(args, readers);
+    // Keep the two decision lookups and publication proof on one SQLite snapshot.
+    return args.store.localRead(read => {
+      const store = Object.assign((...params) => read(...params), {localRead: operation => operation(read)});
+      return verifyObserved({...args, store}, readers);
+    });
+  }
   return {ok:false, reason:'NON_DIRECT_SOURCE'};
 }
 

@@ -432,7 +432,9 @@ function observedPacket(date) {
   return {packet,snapshot,packetRecord};
 }
 
-test('unlinked historical S3 A1/L4 rows cannot supply observed lineage', async () => withWorkspace(async ({storage}) => {
+for (const linked of [false, true]) test(linked
+  ? 'linked Point B uses verified decision time for a delayed 08:20 publication'
+  : 'unlinked historical S3 A1/L4 rows cannot supply observed lineage', async () => withWorkspace(async ({storage}) => {
   const dataset = marketDataset();
   const datasetId = sha256(JSON.stringify(dataset));
   const records = createPointBRecordStore({root:storage});
@@ -453,6 +455,13 @@ test('unlinked historical S3 A1/L4 rows cannot supply observed lineage', async (
     ticker:'010060',target_date:date2,version:l4Version,mode:'observed',
     opinion:{action:'ALLOW'},request_sha256:'1'.repeat(64),response_sha256:'2'.repeat(64),
   };
+  let requestedAt;
+  if (linked) {
+    const refs = {snapshotId:snapshot.snapshotId,packetId:packetRecord.packetId,
+      packetSha256:packetRecord.contentSha256,as_of:a1Row.as_of};
+    Object.assign(a1Row, refs);
+    Object.assign(l4Row, refs);
+  }
   const proof = {
     contractVersion:POINT_B_PROOF_VERSION,classification:'observed',policyVersion:POINT_B_POLICY_V2,
     tradeDate:date2,packetRecordId,datasetId,datasetSha256:datasetId,
@@ -474,9 +483,18 @@ test('unlinked historical S3 A1/L4 rows cannot supply observed lineage', async (
   },{
     root:storage,store,recordStore:records,loadDataset:async()=>dataset,
     sourceReaders:{
-      exportObservedPreopen:async()=>({status:'ready',snapshot,packet:packetRecord}),
+      exportObservedPreopen:async(_store, {asOf}) => {
+        requestedAt = asOf;
+        return Date.parse(asOf) >= Date.parse(date2 + 'T08:20:00+09:00')
+          ? {status:'ready',snapshot,packet:packetRecord} : {status:'unavailable'};
+      },
     },
   });
+  if (linked) {
+    assert.equal(requestedAt, a1Row.as_of);
+    assert.equal(result.sourceProof[date2].status, 'VERIFIED_OBSERVED');
+    return;
+  }
   assert.equal(hasSnapshotPacketLink(a1Row,{
     snapshotId:snapshot.snapshotId,packetId:packetRecord.packetId,packetSha256:packetRecord.contentSha256,
   }),false);

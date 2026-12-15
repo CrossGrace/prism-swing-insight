@@ -5,7 +5,8 @@ import {setImmediate, setTimeout} from 'node:timers/promises';
 import {pathToFileURL} from 'node:url';
 import {kstDate} from '../dashboard/swing/policy-lab/runtime/macro-context.mjs';
 import {collectMarketIntelligenceSlot} from '../tools/collect_market_intelligence_slot.mjs';
-import {claimIntake, publishIntake, PREPARE_MS, TEST_DISPATCH_MS} from '../tools/local_market_intelligence_intake.mjs';
+import {claimIntake, publishIntake, PREPARE_MS} from '../tools/local_market_intelligence_intake.mjs';
+import {dispatchWindow, fixtureTiming} from '../tools/local_market_intelligence_verification.mjs';
 import {captureConstants} from '../tools/market_intelligence_capture.mjs';
 import {MI_INTAKE} from '../tools/market_intelligence_tables.mjs';
 import {MAX_SLOT_DELAY_MS, slotStart, validSession} from '../tools/market_intelligence_preopen.mjs';
@@ -67,7 +68,8 @@ function localDispatch(target, windowMs, clock, fetcher, locks, intakeId) {
   };
 }
 
-async function runDay({date, env, clock, fetcher, sessions, wait, report, windowMs}) {
+async function runDay({date, env, clock, fetcher, sessions, wait, report, timing}) {
+  const windowMs = dispatchWindow(timing);
   let root;
   try { root = storageHome(env.PRISM_STORAGE_ROOT, env.PRISM_LOCAL_RELEASE_HOME); }
   catch { return 'invalid_storage'; }
@@ -85,7 +87,7 @@ async function runDay({date, env, clock, fetcher, sessions, wait, report, window
   }
   const prepared = +clock();
   if (prepared < target - PREPARE_MS) return 'early';
-  const {claim, locks, acquired} = await claimIntake(root, date, prepared, ready, windowMs);
+  const {claim, locks, acquired} = await claimIntake(root, date, prepared, ready, timing);
   if (acquired) {
     const store = createPrismLocalStore({root});
     const dispatch = localDispatch(target, windowMs, clock, fetcher, locks, claim.id);
@@ -111,12 +113,12 @@ async function runDay({date, env, clock, fetcher, sessions, wait, report, window
       return status;
     }
   }
-  return publishIntake(root, date, clock);
+  return publishIntake(root, date, clock, timing);
 }
 
 export async function runWorker({
   env = process.env, clock = () => new Date(), fetcher = fetch, sessions = calendar, wait = waitUntil,
-  report = record => console.log(JSON.stringify(record)), once = false,
+  report = record => console.log(JSON.stringify(record)), once = false, testTiming,
 } = {}) {
   if (env.PRISM_LOCAL_MI_ENABLED !== '1') return 'disabled';
   for (;;) {
@@ -124,8 +126,8 @@ export async function runWorker({
     let status;
     try {
       // The supervisor has no switch to activate the fixture tolerance.
-      const windowMs = once && fetcher !== fetch ? TEST_DISPATCH_MS : 0;
-      status = await runDay({date, env, clock, fetcher, sessions, wait, report, windowMs});
+      const timing = once && testTiming === fixtureTiming && fetcher !== fetch ? fixtureTiming : undefined;
+      status = await runDay({date, env, clock, fetcher, sessions, wait, report, timing});
     } catch {
       status = 'unconfirmed';
     }

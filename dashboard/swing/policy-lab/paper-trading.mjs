@@ -42,12 +42,8 @@ const policy = {...POINT_A.policy, name: 'PointA 모의투자'};
 let getResponse;
 let initialized = false;
 let busy = false;
-let activeRunId = null;
 let account = null;
-let currentPlan = null;
-let currentDecision = null;
 let loadedData = null;
-let currentRun = null;
 let followUpTimer = null;
 let lastDatasetUpdatedAt = null;
 let followingUp = false;
@@ -327,11 +323,7 @@ function renderTradeChart(run) {
     '최근가 ' + price.format(bars.at(-1).close) + '원'));
 }
 
-function renderDecision(decision, planRow, updateCurrent = true) {
-  if (updateCurrent) {
-    currentDecision = decision;
-    currentPlan = planRow;
-  }
+function renderDecision(decision, planRow) {
   const action = decision?.opinion?.action ?? planRow?.opinion?.a1Action;
   const l4 = planRow?.opinion?.action;
   find('#paper-a1-action').textContent = action ? displayAction(action) : '—';
@@ -401,13 +393,11 @@ function renderOrders(run) {
 }
 
 function renderPlanLog(records, decisions = []) {
-  const byDate = new Map(decisions.map(row => [row.target_date, row]));
+  const byDate = new Map(decisions.map(row => [row.target_date + row.mode, row]));
   const rows = [...records];
-  const today = currentPlan;
-  if (today && !rows.some(row => row.target_date === today.target_date)) rows.push(today);
   rows.sort((a, b) => a.target_date.localeCompare(b.target_date));
   find('#paper-log-rows').replaceChildren(...(rows.length ? rows.map(row => {
-    const a1Row = byDate.get(row.target_date);
+    const a1Row = byDate.get(row.target_date + row.mode);
     const a1 = a1Row?.opinion ?? {};
     const opinion = row.opinion ?? {};
     const adjustment = planAdjustment(row);
@@ -530,8 +520,6 @@ function renderTrades(run) {
 }
 
 function renderRun(run) {
-  currentRun = run;
-  activeRunId = run.id;
   find('#paper-setup').hidden = true;
   find('#paper-workspace').hidden = false;
   find('#paper-account-title').textContent = (run.summary?.ticker === TICKER ? 'OCI홀딩스' : run.summary?.ticker) + ' 모의 계좌';
@@ -546,12 +534,9 @@ function renderRun(run) {
     ? 'mock 매수 ' + buys + '회 · 매도 ' + sells + '회 · 실주문 0건' : '저장된 모의 재생 · 실주문 0건';
   renderOrders(run);
   renderTrades(run);
-  renderPlanLog(run.result?.orderPlanComparison?.records ?? []);
   const records = run.result?.orderPlanComparison?.records ?? [];
-  const latestFromRun = records.at(-1);
-  const latest = currentPlan?.target_date > latestFromRun?.target_date ? currentPlan : latestFromRun;
-  const a1 = currentDecision?.target_date === latest?.target_date ? currentDecision : null;
-  if (latest) renderDecision(a1, latest, false);
+  renderPlanLog(records);
+  renderDecision(null, records.at(-1));
   if (account && run.result?.execution?.persisted !== false) {
     account.runId = run.id;
     account.runDatasetId = run.result?.datasetId ?? account.runDatasetId;
@@ -574,9 +559,8 @@ async function loadRun(id) {
         start: run.summary.start, end: run.summary.end, mode: 'observed'}));
       renderPlanLog(records, decisions);
       const latest = records.at(-1);
-      const displayPlan = currentPlan?.target_date > latest.target_date ? currentPlan : latest;
-      renderDecision(decisions.find(row => row.target_date === displayPlan.target_date)
-        ?? (currentDecision?.target_date === displayPlan.target_date ? currentDecision : null), displayPlan, false);
+      renderDecision(decisions.find(row => row.target_date === latest.target_date && row.mode === latest.mode),
+        latest);
     } catch {
       // The saved order plan still contains its applied A1 action and L4 rationale.
     }
@@ -604,10 +588,8 @@ async function getOrCreateTodayPlan(date) {
     body: JSON.stringify({ticker: TICKER, date, mode: 'observed', policy}),
   });
   if (!planRow?.opinion?.action || !planRow?.adjustment) throw new Error('오늘의 Agentic L4 주문 계획을 확인할 수 없습니다.');
-  currentDecision = decision;
-  currentPlan = planRow;
   renderDecision(decision, planRow);
-  renderPlanLog([], [decision]);
+  renderPlanLog([planRow], [decision]);
   return {decision, planRow};
 }
 
@@ -768,7 +750,7 @@ async function simulateCoveredRange(dataset, datasetId, {datasetUpdatedAt, persi
       || run.result.execution.apiCalls?.some(call => call.status !== 'accepted')) {
     throw new Error('매수·매도 mock 함수의 응답 또는 실주문 0건을 확인하지 못했습니다.');
   }
-  renderPlanLog(coveredPlans, decisions);
+  renderPlanLog(run.result.orderPlanComparison.records, decisions);
   const barCount = dataset.sessions.filter(([day]) => day >= start && day <= effectiveEnd)
     .reduce((sum, [, bars]) => sum + (Array.isArray(bars) ? bars.length : 0), 0);
   const waitingToday = currentData && !currentPlan;
@@ -835,7 +817,7 @@ function showAccount() {
   if (!account) return;
   find('#paper-account-title').textContent = 'OCI홀딩스 · 모의 계좌';
   find('#paper-account-meta').textContent = '시작 ' + account.startDate + ' · 초기자금 ' + won(account.initialCapital);
-  if (currentRun) { renderRun(currentRun); return; }
+  renderDecision(null, null);
   renderMetrics(null);
   renderChart(null);
   renderTradeChart(null);
@@ -855,10 +837,8 @@ async function loadSavedTodayPlan() {
     const planRow = plans.find(row => row.target_date === date);
     const decision = decisions.find(row => row.version === AGENT_VERSION && row.target_date === date);
     if (planRow || decision) {
-      currentPlan = planRow ?? null;
-      currentDecision = decision ?? null;
-      renderDecision(currentDecision, planRow);
-      renderPlanLog([], decisions);
+      renderDecision(decision, planRow);
+      renderPlanLog(planRow ? [planRow] : [], decisions);
       setStatus(planRow ? '오늘 저장된 장전 판단과 주문 계획을 불러왔습니다.'
         : '오늘 A1 장전 판단을 불러왔습니다. Agentic L4 주문 계획은 아직 저장되지 않았습니다.');
     }
@@ -878,7 +858,6 @@ function bind() {
     if (busy || !event.currentTarget.reportValidity()) return;
     account = {ticker: TICKER, startDate: dateInput.value,
       initialCapital: PAPER_INITIAL_CAPITAL, createdAt: new Date().toISOString()};
-    currentRun = null; activeRunId = null; currentPlan = null; currentDecision = null;
     saveAccount(); showAccount(); setBusy(true);
     try {
       setStatus('선택한 시작일부터 저장 분봉의 최근 거래일까지 과거 Agentic 계획을 확인하고 있습니다.');
@@ -919,12 +898,12 @@ export function mountPaperTrading(requestFunction, runId = '') {
   if (!initialized) { initialized = true; bind(); }
   account = readAccount();
   if (runId && account?.runId !== runId) {
-    account = null; currentPlan = null; currentDecision = null; currentRun = null; activeRunId = null;
+    account = null;
   }
   showAccount();
   void loadHistoricalDecisionLog();
   const requestedRun = runId || account?.runId;
-  if (requestedRun && requestedRun !== activeRunId) {
+  if (requestedRun) {
     setBusy(true);
     void loadRun(requestedRun).then(run => {
       if (!account) {
@@ -936,8 +915,6 @@ export function mountPaperTrading(requestFunction, runId = '') {
       if (requestedRun === runId) find('#paper-setup').hidden = true;
       setStatus('저장된 모의투자 실행을 불러왔습니다.', 'success');
     }).catch(error => setStatus(error.message, 'error')).finally(() => setBusy(false));
-  } else if (account?.runId) {
-    setStatus('저장된 최근 모의투자 결과를 불러왔습니다.');
   } else if (account) {
     void loadSavedTodayPlan();
   }
