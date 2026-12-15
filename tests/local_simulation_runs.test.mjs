@@ -342,3 +342,26 @@ test('a locked SQLite store fails closed without creating a simulation run', asy
     assert.equal((await savedRunRows(root)).length, 0);
   });
 });
+
+test('local replay never reuses a parent run’s conflicting observed projections', async () => {
+  await withRoot(async root => {
+    const sourceRunId = uuidFor(41);
+    const at = observed + 'T08:00:00+09:00';
+    const stale = {report_date: observed, phase: 'preopen', ticker, sourceClass: 'observed',
+      intakeId: '010060:' + observed + ':08', collected_at: at, captured_at: at, available_at: at};
+    const market = ['KOSPI_DAILY', 'KOSDAQ_DAILY'].map(series =>
+      ({series, id: series, source: 'fixture', value: 1, observedAt: at, availableAt: at}));
+    await postRows(root, 'prism_mi_local_intake', [{id: stale.intakeId, date: observed, status: 'conflict'}]);
+    await postRows(root, 'prism_market_intelligence_reports', [stale], 'ticker,report_date');
+    await postRows(root, 'prism_simulation_runs', [{id: sourceRunId, owner_id: ownerId, summary: {ticker},
+      result: {evidence: {market}, macroEvidence: {rows: [stale], reports: [stale]}}}]);
+    const saved = await invoke('GET', null, {id: sourceRunId});
+    assert.deepEqual(saved.body.result.macroEvidence, {rows: [], reports: []});
+    const {status, body} = await invoke('POST', {id: uuidFor(42), ticker, dataset: makeDataset(),
+      start: observed, end: observed, scope: 'all', initialCapital: 10000000, persistResult: false,
+      policy: {...policy, sourceRunId, marketEnabled: true, lunaEnabled: false}});
+    assert.equal(status, 200, body.message);
+    assert.deepEqual(body.result.macroEvidence, {rows: [], reports: []});
+    assert.equal(body.result.provider.macroCoverage[0].reportAt, null);
+  });
+});

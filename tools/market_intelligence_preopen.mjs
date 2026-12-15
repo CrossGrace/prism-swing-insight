@@ -1,12 +1,13 @@
 import {createHash, randomUUID} from 'node:crypto';
 import {SECTIONS} from '../dashboard/swing/policy-lab/market-intelligence-config.mjs';
 import {
-  MI_EVIDENCE, MI_RECEIPTS, MI_SNAPSHOTS,
+  MI_EVIDENCE, MI_INTAKE, MI_RECEIPTS, MI_SNAPSHOTS,
 } from './market_intelligence_tables.mjs';
 import {canonicalJson, recordRun, validKrxSession} from './market_intelligence_capture.mjs';
+import {byId, existingRows, key, MAX_SLOT_DELAY_MS, publishedHashes, slotStart, verifiedRows} from './local_market_intelligence_verification.mjs';
 
 const SECTION_IDS = Object.keys(SECTIONS);
-export const MAX_SLOT_DELAY_MS = 15 * 60_000;
+export {MAX_SLOT_DELAY_MS, slotStart};
 const sha256 = value => createHash('sha256').update(String(value)).digest('hex');
 const timestamp = value => Date.parse(value);
 const iso = value => new Date(value).toISOString();
@@ -25,7 +26,6 @@ function kstDate(value) {
   return fields.year + '-' + fields.month + '-' + fields.day;
 }
 
-export const slotStart = date => Date.parse(date + 'T08:00:00+09:00');
 export const preopenDeadline = date => Date.parse(date + 'T08:50:00+09:00');
 
 export const validSession = session => validKrxSession(session, 8);
@@ -173,9 +173,9 @@ export function validatePacketV1(packet, snapshot) {
 }
 
 export async function createObservedPreopenSnapshot({
-  store, session, slotHour = 8, searchRun, officialRun, clock = () => new Date(),
+  store, session, slotHour = 8, searchRun, officialRun, intakeId, clock = () => new Date(),
 }) {
-  const asOf = iso(clock());
+  let asOf = iso(clock());
   const date = session?.date;
   if (!validSession(session)) {
     await logBlocked(store, isDate(date) ? date : kstDate(asOf), asOf, 'not_krx_session');
@@ -255,6 +255,10 @@ export async function createObservedPreopenSnapshot({
   })).sort((left, right) => left.evidenceId.localeCompare(right.evidenceId));
   const capturedAt = [searchRun.run.started_at, officialRun.run.started_at].sort()[0];
   const availableAt = evidence.map(item => item.availableAt).sort().at(-1);
+  const generated = +clock();
+  if (!(generated >= asOfMs && generated <= slotStart(date) + MAX_SLOT_DELAY_MS))
+    return blocked('delayed_0800_slot');
+  asOf = iso(generated);
   const core = {
     contractVersion: 'agentic-v1', snapshotId, ticker: '010060', tradeDate: date,
     source: 'observed', origin: 'direct_capture', asOf, capturedAt, availableAt, evidence,
@@ -272,17 +276,29 @@ export async function createObservedPreopenSnapshot({
     return blocked('snapshot_contract_invalid');
   }
   const stored = {
-    id: snapshotId, snapshot, packet,
+    id: snapshotId, snapshot, packet, ...(intakeId ? {intake_id: intakeId} : {}),
     source_version_ids: referenceRows.map(item => item.sourceVersionId),
     receipt_ids: referenceRows.map(item => item.receiptId),
     references: referenceRows,
     source_run_ids: [officialRun.run.id, searchRun.run.id],
     created_at: asOf,
   };
-  const inserted = await store(MI_SNAPSHOTS, {on_conflict: 'id'}, {
-    method: 'POST', body: JSON.stringify([stored]),
-    prefer: 'resolution=ignore-duplicates,return=representation',
-  });
+  const expired = new Error('delayed_0800_slot');
+  const checkCreation = () => {
+    const at = +clock();
+    if (!(at >= generated && at <= slotStart(date) + MAX_SLOT_DELAY_MS)) throw expired;
+  };
+  let inserted;
+  try {
+    checkCreation();
+    inserted = await store(MI_SNAPSHOTS, {on_conflict: 'id'}, {
+      method: 'POST', body: JSON.stringify([stored]),
+      prefer: 'resolution=ignore-duplicates,return=representation', beforeCommit: checkCreation,
+    });
+  } catch (error) {
+    if (error === expired) return blocked(expired.message);
+    throw error;
+  }
   if (inserted.length) return {status: 'created', snapshot, packet};
   const [saved] = await store(MI_SNAPSHOTS, {id: 'eq.' + snapshotId, limit: 1});
   if (saved?.id === snapshotId && saved.snapshot?.snapshotId === snapshotId
@@ -341,11 +357,35 @@ export function validatePointBObservedInput(input, asOf) {
 }
 
 export async function exportObservedPreopen(store, {date, asOf}) {
+  if (!store.localRead) return readSnapshot(store, {date, asOf}, false);
+  return store.localRead(async read => {
+    const [claim] = read(MI_INTAKE, byId(key(date)));
+    const [stored] = read(MI_SNAPSHOTS, byId('preopen:010060:' + date));
+    if (!claim && !stored?.intake_id) return readSnapshot(read, {date, asOf});
+    const rows = existingRows(read, date);
+    if (claim?.status !== 'published' || !(timestamp(claim.asOf) <= timestamp(asOf))
+        || !await publishedHashes(read, claim, rows, readSnapshot)) {
+      return {status: 'unavailable', reason: 'publication_unverified'};
+    }
+    const [macro, company] = rows;
+    return validatePointBObservedInput({source: 'observed', snapshot: stored.snapshot,
+      packet: stored.packet, macro, company}, asOf).valid
+      ? {status: 'ready', source: 'observed', snapshot: stored.snapshot, packet: stored.packet, macro, company}
+      : {status: 'unavailable', reason: 'invalid_publication_time'};
+  });
+}
+
+// Used only inside a transaction which validates the source and publication.
+export const verifyIntakeRows = (read, claim, asOf) => verifiedRows(read, claim, asOf, readSnapshot);
+export const verifyPublishedHashes = (read, claim, rows) => publishedHashes(read, claim, rows, readSnapshot);
+
+async function readSnapshot(store, {date, asOf}, verified = true) {
   if (!isDate(date)) return {status: 'unavailable', reason: 'invalid_date'};
   const start = timestamp(asOf);
   if (!Number.isFinite(start) || kstDate(start) !== date) return {status: 'unavailable', reason: 'not_same_session_date'};
   if (start >= preopenDeadline(date)) return {status: 'unavailable', reason: 'after_0850_deadline'};
   const [stored] = await store(MI_SNAPSHOTS, {id: 'eq.preopen:010060:' + date, limit: 1});
+  if (!verified && stored?.intake_id) return {status: 'unavailable', reason: 'publication_unverified'};
   const snapshot = stored?.snapshot;
   const packet = stored?.packet;
   if (!stored || stored.id !== 'preopen:010060:' + date || !snapshot || !packet
@@ -378,10 +418,9 @@ export async function exportObservedPreopen(store, {date, asOf}) {
   const indicators = macroPairs.map(({row, receipt}) => {
     const item = row.indicator;
     if (!item) return null;
-    const observedAt = item.observedAt || (isDate(item.observationDate) ? item.observationDate + 'T00:00:00+09:00' : null);
     return {
       ...item, capturedAt: receipt.captured_at, availableAt: receipt.available_at,
-      observedAt, evidenceId: row.evidence_id, sourceVersionId: row.id,
+      observedAt: item.observedAt ?? null, evidenceId: row.evidence_id, sourceVersionId: row.id,
       receiptId: receipt.id, runId: receipt.run_id, contentSha256: row.content_hash,
       lastUpdatedAt: row.last_updated_at || null, reconstructed: false,
       observedPrecision: item.observedAt ? 'timestamp' : 'date',

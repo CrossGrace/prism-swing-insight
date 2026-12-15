@@ -388,7 +388,7 @@ Full ledger (Korean): [docs/RESEARCH_LESSONS_ko.md](docs/RESEARCH_LESSONS_ko.md)
 The optional [LC04 local preopen collector](docs/LOCAL_MARKET_INTELLIGENCE_ko.md) is disabled by default.
 The service account needs Node.js 22 and an absolute path in `PRISM_MI_PYTHON` to a Python interpreter with
 `pandas-market-calendars==5.3.1.2` and `Asia/Seoul` timezone data. Check the XKRX session and prior NYSE close
-with `tools/market_intelligence_calendar.py`. Keep collection disabled pending verification of exact start timing.
+with `tools/market_intelligence_calendar.py`. Keep collection disabled. The one-second first-request window is for offline fixtures only.
 
 | Document | Description |
 |----------|-------------|

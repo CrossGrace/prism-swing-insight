@@ -1,29 +1,20 @@
-import {createHash, randomUUID} from 'node:crypto';
-import {INDICATORS} from './collect_market_intelligence_macro.mjs';
-import {canonicalJson, matchesCapturedVersion} from './market_intelligence_capture.mjs';
-import {exportObservedPreopen, MAX_SLOT_DELAY_MS, preopenDeadline, slotStart} from './market_intelligence_preopen.mjs';
-import {MACRO, REPORTS, WATCHLIST, MI_EVIDENCE, MI_INTAKE, MI_LOCKS, MI_RECEIPTS,
-  MI_RUNS, MI_SNAPSHOTS} from './market_intelligence_tables.mjs';
+import {randomUUID} from 'node:crypto';
+import {timestamp} from '../dashboard/swing/policy-lab/runtime/v3-market.mjs';
+import {verifyIntakeRows, verifyPublishedHashes, MAX_SLOT_DELAY_MS, preopenDeadline, slotStart} from './market_intelligence_preopen.mjs';
+import {hasCaptureProvenance, verifiedRead, MACRO, REPORTS, WATCHLIST,
+  MI_INTAKE, MI_LOCKS, MI_RUNS, MI_SNAPSHOTS} from './market_intelligence_tables.mjs';
 import {localRecordTransaction} from './prism_local_store.mjs';
+import {byId, digest, existingRows, key, PREPARE_MS, TEST_DISPATCH_MS,
+  preparePublicationHashes} from './local_market_intelligence_verification.mjs';
 
-const key = date => '010060:' + date + ':08';
-const byId = id => ({id: 'eq.' + id});
-export const digest = value => createHash('sha256').update(canonicalJson(value)).digest('hex');
+export {digest, PREPARE_MS, TEST_DISPATCH_MS};
 
 function enabled(read) {
   const rows = read(WATCHLIST, {ticker: 'eq.010060'});
   return rows.length === 1 && rows[0].enabled === true;
 }
 
-function existingRows(read, date) {
-  const report_date = 'eq.' + date;
-  return [
-    ...read(MACRO, {report_date, phase: 'eq.preopen'}),
-    ...read(REPORTS, {report_date, ticker: 'eq.010060'}),
-  ];
-}
-
-export function claimIntake(root, date, started, ready) {
+export function claimIntake(root, date, started, ready, windowMs = 0) {
   return localRecordTransaction(root, ({read, insert}) => {
     const id = key(date);
     const [prior] = read(MI_INTAKE, byId(id));
@@ -33,87 +24,25 @@ export function claimIntake(root, date, started, ready) {
       || read(MI_RUNS, {report_date: 'eq.' + date, scheduled_slot_kst: 'eq.8', ticker: 'eq.010060'}).length
       || ['official_sources', 'perplexity_search'].some(source =>
         read(MI_LOCKS, {lock_key: 'eq.' + date + ':08:' + source}).length);
-    const status = conflict ? 'conflict' : ready && started === slotStart(date) && enabled(read)
+    const status = conflict ? 'conflict' : ready && [0, TEST_DISPATCH_MS].includes(windowMs)
+      && started >= slotStart(date) - PREPARE_MS
+      && started <= slotStart(date) + windowMs && enabled(read)
       ? 'claimed' : 'missed_slot';
-    const claim = {id, date, status, startedAt: new Date(started).toISOString(),
+    const claim = {id, date, status, preparedAt: new Date(started).toISOString(), windowMs,
+      scheduledAt: new Date(slotStart(date)).toISOString(),
       runIds: {official: randomUUID(), search: randomUUID()}};
     insert(MI_INTAKE, claim);
-    return {claim, acquired: status === 'claimed'};
-  });
-}
-
-async function verifiedRows(read, claim, asOf) {
-  const {date, runIds} = claim;
-  if (claim.id !== key(date)) return null;
-  const start = slotStart(date);
-  const [stored] = read(MI_SNAPSHOTS, byId('preopen:010060:' + date));
-  const snapshot = stored?.snapshot;
-  const seal = Date.parse(snapshot?.asOf);
-  if (!snapshot || Date.parse(claim.startedAt) !== start || Date.parse(snapshot.capturedAt) < start
-      || seal > start + MAX_SLOT_DELAY_MS || stored.packet?.generatedAt !== snapshot.asOf
-      || stored.packet?.asOf !== snapshot.asOf
-      || stored.source_run_ids?.join() !== [runIds.official, runIds.search].join()) return null;
-
-  const [official] = read(MI_RUNS, byId(runIds.official));
-  const [search] = read(MI_RUNS, byId(runIds.search));
-  const validRun = (run, source) => run?.source === source && run.report_date === date
-    && run.ticker === '010060' && run.scheduled_slot_kst === 8 && run.lateness_status === 'on_time'
-    && run.external_retry_performed === false && run.retry_count === 0
-    && ['changed', 'no_change'].includes(run.status)
-    && run.slot_lag_ms === 0 && Date.parse(run.slot_scheduled_at) === start
-    && Date.parse(run.started_at) === start && Date.parse(run.captured_at) <= seal;
-  if (!validRun(official, 'official_sources') || !validRun(search, 'perplexity_search')
-      || snapshot.capturedAt !== [official.started_at, search.started_at].sort()[0]
-      || official.dart_status !== 'success' || !(Date.parse(official.dart_captured_at) >= Date.parse(official.started_at)
-        && Date.parse(official.dart_captured_at) <= Date.parse(official.captured_at))) return null;
-  const verifiedRead = (table, query) => {
-    const rows = read(table, query);
-    const item = rows[0];
-    if (table === MI_EVIDENCE && item && (!matchesCapturedVersion(item)
-        || item.indicator?.fredRealtimeStart > date)) return [];
-    if (table === MI_RECEIPTS && item) {
-      const run = item.evidence_id.startsWith('PERPLEXITY_SEARCH:') ? search : official;
-      if (run.receipt_hashes?.[item.id] !== digest(item)
-          || item.provider_request_id !== run.provider_request_id
-          || item.run_id !== run.id || !run.receipt_ids.includes(item.id)
-          || item.id !== createHash('sha256').update('receipt|' + run.id + '|' + item.source_version_id).digest('hex')
-          || !(Date.parse(item.captured_at) >= Date.parse(run.started_at)
-            && Date.parse(item.available_at) <= Date.parse(run.captured_at))) return [];
+    const locks = {};
+    if (status === 'claimed') {
+      for (const source of ['official_sources', 'perplexity_search']) {
+        const lock = {lock_key: date + ':08:' + source, owner: randomUUID(), acquired_at: claim.preparedAt,
+          expires_at: new Date(slotStart(date) + MAX_SLOT_DELAY_MS).toISOString()};
+        insert(MI_LOCKS, lock);
+        locks[source] = lock;
+      }
     }
-    return rows;
-  };
-  const result = await exportObservedPreopen(verifiedRead, {date, asOf});
-  if (result.status !== 'ready') return null;
-  const {macro, company, packet} = result;
-  const ids = Object.keys(INDICATORS);
-  if (macro.indicators.length !== ids.length || !ids.every(id => macro.indicators.some(item => item.id === id))
-      || !company.sections.some(section => section.sources.some(item => item.kind === 'perplexity_search')))
-    return null;
-  // The combined projection cannot exist before sealing, including empty DART responses.
-  const provenance = {
-    sourceClass: 'observed', origin: snapshot.origin, snapshotId: snapshot.snapshotId,
-    snapshotSha256: snapshot.contentSha256, packetId: packet.packetId, packetSha256: packet.contentSha256,
-    snapshotAsOf: snapshot.asOf, asOf, available_at: asOf, intakeId: claim.id, runIds,
-    dartReceivedAt: official.dart_captured_at,
-  };
-  const indicators = macro.indicators.map(item => item.observedPrecision === 'date'
-    ? {...item, observedAt: null} : item);
-  return [
-    {...macro, indicators, ticker: '010060', stage: '08', ...provenance},
-    {...company, ...provenance},
-  ];
-}
-
-async function publishedHashes(read, claim, existing) {
-  try {
-    const rows = await verifiedRows(read, claim, claim.asOf);
-    if (!rows || digest(rows) !== claim.hash || digest(existing) !== claim.hash) return null;
-    const hashes = rows.map(digest);
-    return hashes.every((hash, index) => claim.rowHashes?.[index] === hash) ? hashes : null;
-  } catch (error) {
-    if (error.code === 'ERR_SQLITE_ERROR') throw error;
-    return null;
-  }
+    return {claim, locks, acquired: status === 'claimed'};
+  });
 }
 
 export async function verifiedPublications(read, cutoff) {
@@ -126,34 +55,100 @@ export async function verifiedPublications(read, cutoff) {
   ], row => row.report_date);
   for (const claim of claims) {
     if (!(Date.parse(claim.asOf) <= cutoff)) continue;
-    const hashes = await publishedHashes(read, claim, byDate.get(claim.date) ?? []);
+    const hashes = await verifyPublishedHashes(read, claim, byDate.get(claim.date) ?? []);
     if (hashes) verified.set(claim.id, hashes);
   }
   return verified;
 }
 
-export function publishIntake(root, date, clock) {
+// Preserve local provenance without requesting local-only columns from hosted stores.
+export async function verifiedMarketStore(read, cutoff) {
+  const claims = await verifiedPublications(read, cutoff);
+  const reserved = new Map(read(MI_INTAKE, {}).map(claim => [claim.date, claim]));
+  function visible(table, row) {
+    if (table === 'prism_agent_daily_decisions' && row.mode === 'observed' && row.ticker === '010060') {
+      const claim = reserved.get(row.target_date);
+      return !claim || claims.has(claim.id) && timestamp(row.as_of) >= timestamp(claim.asOf);
+    }
+    if (table !== MACRO && table !== REPORTS) return true;
+    if (row.available_at != null && !(timestamp(row.available_at) <= cutoff)) return false;
+    if (row.phase === 'preopen' && (table === MACRO || row.ticker === '010060')
+        && reserved.has(row.report_date) && !row.intakeId) return false;
+    if (!row.intakeId) return !hasCaptureProvenance(row);
+    return timestamp(row.asOf) <= cutoff
+      && claims.get(row.intakeId)?.[table === MACRO ? 0 : 1] === digest(row);
+  }
+  const store = (table, query = {}) => {
+    if ((table !== REPORTS && table !== MACRO) || !query.select || query.select === 'report_date')
+      return read(table, query, visible);
+    const fields = 'ticker,sourceClass,origin,synthetic,reconstructed,mode,stage,available_at,asOf,snapshotAsOf,'
+      + 'snapshotId,snapshotSha256,packetId,packetSha256,intakeId,runIds,dispatchAt,dartReceivedAt,search_response_received_at';
+    return read(table, {...query, select: query.select + ',' + fields}, visible);
+  };
+  return Object.assign(store, {[verifiedRead]: true});
+}
+
+// First commit both projections with no availability. Only a fresh transaction
+// can verify that commit and publish, even after a crash or delayed flush.
+export async function publishIntake(root, date, clock) {
+  const status = await publicationStep(root, date, clock);
+  return status === 'staged' ? publicationStep(root, date, clock) : status;
+}
+
+function publicationStep(root, date, clock) {
+  const expired = new Error('expired');
+  let finalize;
   return localRecordTransaction(root, async ({read, insert, update}) => {
     const [claim] = read(MI_INTAKE, byId(key(date)));
-    if (!['claimed', 'published'].includes(claim?.status)) return claim?.status ?? 'unclaimed';
+    if (!['claimed', 'staged', 'published'].includes(claim?.status)) return claim?.status ?? 'unclaimed';
     const now = clock();
     const published = claim.status === 'published';
     if (!published && +now >= preopenDeadline(date)) return 'expired';
     const existing = existingRows(read, date);
     if (published) {
-      if (await publishedHashes(read, claim, existing)) return 'already_run';
+      if (await verifyPublishedHashes(read, claim, existing)) return 'already_run';
       update(MI_INTAKE, {...claim, status: 'conflict'});
       return 'conflict';
     }
-    const rows = await verifiedRows(read, claim, now.toISOString());
+    const rows = await verifyIntakeRows(read, claim, now.toISOString());
     if (!rows) return 'unconfirmed';
-    const hash = digest(rows);
-    if (existing.length || !enabled(read)) return 'conflict';
-    const finished = +clock();
-    if (!(finished >= +now && finished < preopenDeadline(date))) return 'expired';
-    insert(MACRO, rows[0]);
-    insert(REPORTS, rows[1]);
-    update(MI_INTAKE, {...claim, status: 'published', hash, rowHashes: rows.map(digest), asOf: rows[0].asOf});
+    if (!enabled(read)) return 'conflict';
+    const pending = rows.map(row => ({...row, asOf: null, available_at: null}));
+    if (claim.status === 'claimed') {
+      if (existing.length) return 'conflict';
+      insert(MACRO, pending[0]);
+      insert(REPORTS, pending[1]);
+      const stagedAt = +clock();
+      update(MI_INTAKE, {...claim, status: 'staged', stagedAt});
+      finalize = () => {
+        const end = +clock();
+        if (!(+now <= stagedAt && stagedAt <= end && end < preopenDeadline(date))) throw expired;
+      };
+      return 'staged';
+    }
+    if (!(claim.stagedAt <= +now) || digest(existing) !== digest(pending)) return 'conflict';
+    const hashesAt = preparePublicationHashes(rows);
+    // The final synchronous writes can themselves be delayed. Re-stamp locally
+    // on a clock tick, with a bounded rollback instead of backdating a slow write.
+    finalize = () => {
+      let stamp = +clock();
+      for (let pass = 0; pass < 8; pass++) {
+        if (!(stamp >= +now && stamp < preopenDeadline(date))) throw expired;
+        const asOf = new Date(stamp).toISOString();
+        for (const row of rows) Object.assign(row, {asOf, available_at: asOf});
+        update(MACRO, rows[0]);
+        update(REPORTS, rows[1]);
+        update(MI_INTAKE, {...claim, status: 'published', ...hashesAt(asOf), asOf});
+        const finished = +clock();
+        if (finished === stamp) return;
+        if (!(finished > stamp && finished < preopenDeadline(date))) throw expired;
+        stamp = finished;
+      }
+      throw new Error('publication_clock_unstable');
+    };
     return 'published';
+  }, {beforeCommit: () => finalize?.()}).catch(error => {
+    if (error === expired) return 'expired';
+    throw error;
   });
 }

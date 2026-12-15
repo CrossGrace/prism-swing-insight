@@ -389,7 +389,7 @@ PRISM은 규칙을 바꾸기 전에 자신의 과거 후보와 거래로 그 규
 [LC04 로컬 장전 수집기](docs/LOCAL_MARKET_INTELLIGENCE_ko.md)는 기본적으로 꺼져 있습니다.
 서비스 계정에서 Node.js 22와 서울 시간대(`Asia/Seoul`), `pandas-market-calendars==5.3.1.2`를 지원하는
 Python 실행 파일의 절대 경로(`PRISM_MI_PYTHON`)가 필요합니다. `tools/market_intelligence_calendar.py`로
-한국 거래일과 직전 미국장 마감을 확인합니다. 정시 시작 검증 전에는 비활성 상태를 유지합니다.
+한국 거래일과 직전 미국장 마감을 확인합니다. 공급자별 첫 요청의 1초 허용은 오프라인 시험에만 적용합니다. 운영은 계속 꺼 둡니다.
 
 | 문서 | 설명 |
 |-----|------|

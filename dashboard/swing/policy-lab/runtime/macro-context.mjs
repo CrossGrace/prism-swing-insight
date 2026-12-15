@@ -17,6 +17,11 @@ function acquiredBefore(row, asOf) {
   return Number.isFinite(available) && row?.phase === 'preopen' && kstDate(available) === row.report_date && captured <= available && available < open && available <= asOf;
 }
 
+export function companyAvailability(row) {
+  return Object.hasOwn(row, 'available_at') || row.intakeId || row.sourceClass === 'observed'
+    ? row.available_at : row.collected_at;
+}
+
 export function macroTimeline(rows = [], reports = []) {
   const byDay = new Map();
   for (const row of rows) {
@@ -41,8 +46,7 @@ export function macroTimeline(rows = [], reports = []) {
     });
     const company = reports.find(row => row.ticker === ticker && row.report_date === day && row.phase === 'preopen'
       && acquiredBefore({...row, captured_at: row.collected_at,
-        available_at: Object.hasOwn(row, 'available_at') || row.intakeId || row.sourceClass === 'observed'
-          ? row.available_at : row.collected_at}, asOf)) ?? null;
+        available_at: companyAvailability(row)}, asOf)) ?? null;
     return {date: day, ticker, asOf: new Date(asOf).toISOString(), today: snapshot,
       executiveSummaries: summaries, summaryDays: summaries.length, company};
   };

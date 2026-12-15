@@ -4,7 +4,7 @@ import {marketIntelligenceContext} from '../../tools/market_intelligence_context
 import {kstDate} from '../../dashboard/swing/policy-lab/runtime/macro-context.mjs';
 import {timestamp} from '../../dashboard/swing/policy-lab/runtime/v3-market.mjs';
 import {ARCHIVE, MACRO, REPORTS, WATCHLIST} from '../../tools/local_market_intelligence_store.mjs';
-import {digest, verifiedPublications} from '../../tools/local_market_intelligence_intake.mjs';
+import {verifiedMarketStore} from '../../tools/local_market_intelligence_intake.mjs';
 import {createPrismLocalStore, localRecordTransaction} from '../../tools/prism_local_store.mjs';
 
 const headers = {'Cache-Control': 'private, no-store'};
@@ -15,29 +15,6 @@ function validDate(date) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
   const timestamp = Date.parse(date);
   return Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0, 10) === date;
-}
-
-// Preserve local provenance without requesting local-only columns from hosted stores.
-async function dashboardStore(read, cutoff) {
-  const claims = await verifiedPublications(read, cutoff);
-  function visible(table, row) {
-    if (table !== MACRO && table !== REPORTS) return true;
-    if (row.available_at != null && !(timestamp(row.available_at) <= cutoff)) return false;
-    if (!row.intakeId) return row.sourceClass !== 'observed' && row.origin !== 'direct_capture'
-      && row.source !== 'observed' && row.observed !== true && row.mode !== 'observed'
-      && !row.snapshotId && !row.snapshotSha256 && !row.packetId && !row.packetSha256 && !row.runIds
-      && !row.indicators?.some(item => item?.receiptId)
-      && !row.sections?.some(section => section.sources?.some(item => item?.receiptId));
-    return timestamp(row.asOf) <= cutoff
-      && claims.get(row.intakeId)?.[table === MACRO ? 0 : 1] === digest(row);
-  }
-  return (table, query) => {
-    if ((table !== REPORTS && table !== MACRO) || !query.select || query.select === 'report_date')
-      return read(table, query, visible);
-    const fields = 'ticker,sourceClass,origin,synthetic,reconstructed,mode,stage,available_at,asOf,snapshotAsOf,'
-      + 'snapshotId,snapshotSha256,packetId,packetSha256,intakeId,runIds,dartReceivedAt,search_response_received_at';
-    return read(table, {...query, select: query.select + ',' + fields}, visible);
-  };
 }
 
 export default async function handler(request) {
@@ -72,7 +49,7 @@ export default async function handler(request) {
       return subscription ? respond(subscription) : fail('지원 종목 설정을 찾지 못했습니다.', 404);
     }
     return await localRecordTransaction(undefined, async ({read}) => {
-      const store = await dashboardStore(read, asOf ? timestamp(asOf) : Date.now());
+      const store = await verifiedMarketStore(read, asOf ? timestamp(asOf) : Date.now());
       return dashboardResponse(store, {asOf, ticker, mode, date, filter});
     }, {readOnly: true});
   } catch (error) {

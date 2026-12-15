@@ -10,6 +10,7 @@ import {LADDER_FIELDS} from '../../dashboard/swing/policy-lab/capital-ladder.mjs
 import {FIELDS, MAX_DATASET_BYTES, TICKERS, prepareReplay, replay, validatePolicy} from '../../dashboard/swing/policy-lab/replay.mjs';
 import {MAX_MACRO_BYTES} from '../../dashboard/swing/policy-lab/runtime/macro-overlay.mjs';
 import {importSimulationRuns} from '../../tools/import_simulation_runs.mjs';
+import {hasCaptureProvenance} from '../../tools/market_intelligence_tables.mjs';
 import {marketIntelligenceEvidence} from '../../tools/market_intelligence_context.mjs';
 import {createPrismLocalStore, requestDatasets as localRequestDatasets, requestTable as localRequestTable} from '../../tools/prism_local_store.mjs';
 
@@ -66,10 +67,24 @@ function followsRunCursor(row, cursor) {
   return time < cursor.time || (time === cursor.time && String(row.id).localeCompare(cursor.id) < 0);
 }
 
-const savedRunResponse = run => ({
-  id: run.id, owner_id: run.owner_id, created_at: safeCreatedAt(run.created_at),
-  summary: run.summary, result: run.result,
-});
+async function savedRunResponse(run) {
+  // Preserve the execution ledger. Never substitute newer data in a saved result.
+  const {summary, result} = run;
+  const saved = result?.macroEvidence;
+  if (saved && [saved.rows, saved.reports].some(list => list?.some(hasCaptureProvenance))) {
+    const current = summary?.start && summary.end
+      ? await marketIntelligenceEvidence(createPrismLocalStore(), summary) : {rows: [], reports: []};
+    let removed = false;
+    for (const field of ['rows', 'reports']) {
+      const valid = new Set(current[field].map(canonicalJson));
+      const records = saved[field] ?? [];
+      saved[field] = records.filter(row => !hasCaptureProvenance(row) || valid.has(canonicalJson(row)));
+      if (saved[field].length !== records.length) removed = true;
+    }
+    if (removed && result.provider) delete result.provider.macroCoverage;
+  }
+  return {id: run.id, owner_id: run.owner_id, created_at: safeCreatedAt(run.created_at), summary, result};
+}
 
 function executeMockOrderPlan(input, replay) {
   if (input.executionMode !== PAPER_EXECUTION_MODE || input.initialCapital !== PAPER_INITIAL_CAPITAL
@@ -291,7 +306,7 @@ export default async function handler(request, context) {
         } catch {
           // An unavailable price snapshot must not hide the saved execution ledger.
         }
-        return json({...run, created_at: safeCreatedAt(run.created_at)});
+        return json(await savedRunResponse(run));
       }
       const cursorText = query.get('before');
       const cursor = cursorText === null ? null : parseRunCursor(cursorText);
@@ -364,7 +379,7 @@ export default async function handler(request, context) {
         if (existingRun.request_payload_sha256 !== requestPayloadSha256) {
           return problem('같은 실행 번호에 다른 요청이 이미 저장되어 있습니다.', 409);
         }
-        return json(savedRunResponse(existingRun));
+        return json(await savedRunResponse(existingRun));
       }
     }
 
@@ -387,7 +402,7 @@ export default async function handler(request, context) {
       const [parent] = await response.json();
       if (parent?.summary?.ticker === input.ticker) {
         input.evidence = parent.result?.evidence;
-        macroEvidence = parent.result?.macroEvidence;
+        // Always rebuild local macro evidence from the current verified ledger.
         if (input.evidence === undefined && input.policy.lunaEnabled && input.policy.marketEnabled
             && parent.result?.macroDecisions?.length) {
           input.macroDecisions = parent.result.macroDecisions;
@@ -403,7 +418,7 @@ export default async function handler(request, context) {
       }
     }
     try {
-      if (!input.orderPlanMode && input.policy?.marketEnabled === true && input.macroDecisions === undefined && macroEvidence === undefined) {
+      if (!input.orderPlanMode && input.policy?.marketEnabled === true && input.macroDecisions === undefined) {
         macroEvidence = await macroHistory(url, key, input);
       }
       const store = createPrismLocalStore();
@@ -447,7 +462,7 @@ export default async function handler(request, context) {
           || safeCreatedAt(readback.created_at) !== readback.created_at) {
         return problem('저장한 시뮬레이션 결과를 재조회하지 못했습니다.', 502);
       }
-      return json(savedRunResponse(readback), 201);
+      return json(await savedRunResponse(readback), 201);
     }
 
     const existingResponse = await requestTable(url, key, table, {
@@ -455,7 +470,7 @@ export default async function handler(request, context) {
       select: 'id,created_at,owner_id,summary,result,request_payload_sha256', limit: 1,
     });
     const [sameRun] = await existingResponse.json();
-    if (sameRun?.request_payload_sha256 === requestPayloadSha256) return json(savedRunResponse(sameRun));
+    if (sameRun?.request_payload_sha256 === requestPayloadSha256) return json(await savedRunResponse(sameRun));
     return problem('같은 실행 번호에 다른 요청이 이미 저장되어 있습니다.', 409);
   } catch {
     return problem('로컬 시뮬레이션 기록을 처리하지 못했습니다.', 502);

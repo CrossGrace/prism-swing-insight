@@ -5,7 +5,7 @@ import {setImmediate, setTimeout} from 'node:timers/promises';
 import {pathToFileURL} from 'node:url';
 import {kstDate} from '../dashboard/swing/policy-lab/runtime/macro-context.mjs';
 import {collectMarketIntelligenceSlot} from '../tools/collect_market_intelligence_slot.mjs';
-import {claimIntake, publishIntake} from '../tools/local_market_intelligence_intake.mjs';
+import {claimIntake, publishIntake, PREPARE_MS, TEST_DISPATCH_MS} from '../tools/local_market_intelligence_intake.mjs';
 import {captureConstants} from '../tools/market_intelligence_capture.mjs';
 import {MI_INTAKE} from '../tools/market_intelligence_tables.mjs';
 import {MAX_SLOT_DELAY_MS, slotStart, validSession} from '../tools/market_intelligence_preopen.mjs';
@@ -37,7 +37,37 @@ export async function waitUntil(target, clock) {
   }
 }
 
-async function runDay({date, env, clock, fetcher, sessions, wait, report}) {
+// Only the first call to each provider is subject to the dispatch window.
+// Record it after URL checks, immediately before handing control to fetch.
+function localDispatch(target, windowMs, clock, fetcher, locks, intakeId) {
+  const first = new Map();
+  const requested = new Set();
+  return {
+    locks, intakeId, missed: false,
+    fetch(url, options) {
+      const endpoint = new URL(url);
+      const method = options.method ?? 'GET';
+      const path = endpoint.origin + endpoint.pathname;
+      const group = method === 'POST' && endpoint.href === captureConstants.perplexitySearchUrl ? 'search'
+        : method === 'GET' && path === captureConstants.openDartListUrl ? 'dart'
+        : method === 'GET' && path === 'https://api.stlouisfed.org/fred/series/observations' ? 'fred' : null;
+      const id = group === 'fred' ? endpoint.searchParams.get('series_id') : group;
+      if (!id || requested.has(id) || options.redirect !== 'error') throw new Error('request_blocked');
+      requested.add(id);
+      const now = +clock();
+      const limit = first.has(group) ? MAX_SLOT_DELAY_MS : windowMs;
+      if (this.missed || !(now >= target && now <= target + limit)) {
+        this.missed = true;
+        throw new Error('request_blocked');
+      }
+      if (!first.has(group)) first.set(group, now);
+      return fetcher(url, options);
+    },
+    start(group) { return first.get(group); },
+  };
+}
+
+async function runDay({date, env, clock, fetcher, sessions, wait, report, windowMs}) {
   let root;
   try { root = storageHome(env.PRISM_STORAGE_ROOT, env.PRISM_LOCAL_RELEASE_HOME); }
   catch { return 'invalid_storage'; }
@@ -51,38 +81,30 @@ async function runDay({date, env, clock, fetcher, sessions, wait, report}) {
     && /^\d{8}$/.test(env.DART_CORP_CODE_010060 ?? '');
   if (+clock() < target) {
     report({date, status: ready ? 'waiting' : 'missing_config', scheduledAt: new Date(target).toISOString()});
-    await wait(target, clock);
+    if (+clock() < target - PREPARE_MS) await wait(target - PREPARE_MS, clock);
   }
-  const started = +clock();
-  if (started < target) return 'early';
-  const {claim, acquired} = await claimIntake(root, date, started, ready);
+  const prepared = +clock();
+  if (prepared < target - PREPARE_MS) return 'early';
+  const {claim, locks, acquired} = await claimIntake(root, date, prepared, ready, windowMs);
   if (acquired) {
     const store = createPrismLocalStore({root});
-    const sourceStart = +clock();
-    if (sourceStart !== target) {
+    const dispatch = localDispatch(target, windowMs, clock, fetcher, locks, claim.id);
+    if (+clock() < target) await wait(target, clock);
+    const start = +clock();
+    if (!(start >= target && start <= target + windowMs)) {
       await store(MI_INTAKE, {id: 'eq.' + claim.id, status: 'eq.claimed'},
-        {method: 'PATCH', body: {status: 'missed_slot', sourceStartedAt: new Date(sourceStart).toISOString()}});
+        {method: 'PATCH', body: {status: 'missed_slot'}});
       return 'missed_slot';
     }
     const result = await collectMarketIntelligenceSlot({
-      store, session, slotHour: 8, exactStart: true, summarize: false, runIds: claim.runIds,
+      store, session, slotHour: 8, dispatch, summarize: false, runIds: claim.runIds,
       dartBeginDate: new Date(Date.parse(date) - 7 * day).toISOString().slice(0, 10),
       fredKey: env.FRED_API_KEY, dartKey: env.DART_API_KEY, dartCorpCode: env.DART_CORP_CODE_010060,
       searchKey: env.PERPLEXITY_API_KEY, clock,
-      fetcher(url, options) {
-        const endpoint = new URL(url);
-        const method = options.method ?? 'GET';
-        const allowed = method === 'POST' && endpoint.href === captureConstants.perplexitySearchUrl
-          || method === 'GET' && [captureConstants.openDartListUrl,
-            'https://api.stlouisfed.org/fred/series/observations'].includes(endpoint.origin + endpoint.pathname);
-        const now = +clock();
-        if (!allowed || options.redirect !== 'error' || now < target || now > target + MAX_SLOT_DELAY_MS)
-          throw new Error('request_blocked');
-        return fetcher(url, options);
-      },
+      fetcher: dispatch.fetch.bind(dispatch),
     });
     if (result.preopen.status !== 'created') {
-      const status = [result.official, result.search].some(run => run.status === 'missed_slot')
+      const status = dispatch.missed || [result.official, result.search].some(run => run.status === 'missed_slot')
         ? 'missed_slot' : 'failed';
       await store(MI_INTAKE, {id: 'eq.' + claim.id, status: 'eq.claimed'},
         {method: 'PATCH', body: {status, reason: result.preopen.reason ?? 'conflict'}});
@@ -101,7 +123,9 @@ export async function runWorker({
     const date = kstDate(+clock());
     let status;
     try {
-      status = await runDay({date, env, clock, fetcher, sessions, wait, report});
+      // The supervisor has no switch to activate the fixture tolerance.
+      const windowMs = once && fetcher !== fetch ? TEST_DISPATCH_MS : 0;
+      status = await runDay({date, env, clock, fetcher, sessions, wait, report, windowMs});
     } catch {
       status = 'unconfirmed';
     }

@@ -1,8 +1,20 @@
 import {timestamp} from '../dashboard/swing/policy-lab/runtime/v3-market.mjs';
 import {kstDate, macroTimeline, monthStart} from '../dashboard/swing/policy-lab/runtime/macro-context.mjs';
-import {MACRO, REPORTS} from './market_intelligence_tables.mjs';
+import {hasCaptureProvenance, verifiedRead, MACRO, REPORTS} from './market_intelligence_tables.mjs';
 
-export async function marketIntelligenceEvidence(store, {start, end, ticker, cutoff}) {
+// Hosted stores have their own schema. Keep SQLite out of that import path.
+export async function withVerifiedMarketRead(store, operation, cutoff = Date.now()) {
+  if (!store.localRead) return operation(store);
+  const {verifiedMarketStore} = await import('./local_market_intelligence_intake.mjs');
+  return store.localRead(async read => operation(await verifiedMarketStore(read, cutoff)));
+}
+
+export async function marketIntelligenceEvidence(store, input) {
+  return withVerifiedMarketRead(store, read => readEvidence(read, input),
+    input.cutoff == null ? Date.now() : timestamp(input.cutoff));
+}
+
+async function readEvidence(store, {start, end, ticker, cutoff}) {
   const range = (first, last) => '(report_date.gte.' + first + ',report_date.lte.' + last + ')';
   const readMacro = async () => {
     const rows = [];
@@ -21,7 +33,9 @@ export async function marketIntelligenceEvidence(store, {start, end, ticker, cut
     store(REPORTS, {ticker: 'eq.' + ticker, and: range(start, end), phase: 'eq.preopen',
       select: 'ticker,report_date,collected_at,available_at,sourceClass,intakeId,phase,provider,sections', order: 'report_date.asc', limit: 371}),
   ]);
-  return {rows, reports};
+  if (store[verifiedRead]) return {rows, reports};
+  const legacy = row => !hasCaptureProvenance(row);
+  return {rows: rows.filter(legacy), reports: reports.filter(legacy)};
 }
 
 export async function marketIntelligenceContext(store, ticker, asOf) {

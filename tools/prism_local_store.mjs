@@ -5,6 +5,7 @@ import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 
 const DEFAULT_TABLE_KEYS = {
+  prism_mi_run_locks: ['lock_key'],
   prism_market_intelligence_archive: ['ticker', 'report_date'],
   prism_market_intelligence_macro: ['ticker', 'report_date', 'phase', 'stage'],
   prism_market_intelligence_reports: ['ticker', 'report_date'],
@@ -241,6 +242,7 @@ export async function requestTable(table, query = {}, options = {}, {root = pris
         put.run(table, key, JSON.stringify(storedRow));
         inserted.push(storedRow);
       }
+      options.beforeCommit?.();
       db.exec('COMMIT');
     } catch (error) {
       db.exec('ROLLBACK');
@@ -325,31 +327,39 @@ function copyDatabaseSnapshot(dbPath, destination) {
 
 export function createPrismLocalReadStore({root = prismStorageRoot()} = {}) {
   const dbPath = path.join(storageHome(root), '4_local_database', 'prism.sqlite');
-  return async (table, query = {}) => {
-    ensureTable(table);
-    if (!existsSync(dbPath)) return [];
+  const localRead = async operation => {
+    if (!existsSync(dbPath)) return operation(() => []);
     const snapshotDirectory = mkdtempSync(path.join(tmpdir(), 'prism-local-read-'));
     const snapshotPath = path.join(snapshotDirectory, 'prism.sqlite');
     let db;
     try {
-      if (!copyDatabaseSnapshot(dbPath, snapshotPath)) return [];
+      if (!copyDatabaseSnapshot(dbPath, snapshotPath)) return operation(() => []);
       db = new DatabaseSync(snapshotPath, {readOnly: true});
       const schema = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'prism_records'").get();
-      if (!schema) return [];
-      return selectRows(db, table, queryObject(query)).map(item => item.row);
+      if (!schema) return operation(() => []);
+      return await operation((table, query = {}, visible) => {
+        ensureTable(table);
+        return selectRows(db, table, queryObject(query), visible).map(item => item.row);
+      });
     } finally {
       db?.close();
       rmSync(snapshotDirectory, {recursive: true, force: true});
     }
   };
+  const store = (table, query) => localRead(read => read(table, query));
+  return Object.assign(store, {localRead});
 }
 
 export function createPrismLocalStore({root = prismStorageRoot(), visible} = {}) {
-  return async (table, query, options) => {
+  const store = async (table, query, options) => {
     const response = await requestTable(table, query, options, {root, visible});
     const text = await response.text();
     return text ? JSON.parse(text) : [];
   };
+  store.localRead = operation => localRecordTransaction(root, ({read}) =>
+    operation(!visible ? read : (table, query = {}, filter) => read(table, query, (name, row) =>
+      (!visible || visible(name, row)) && (!filter || filter(name, row)))), {readOnly: true});
+  return store;
 }
 
 export function closePrismLocalStores() {
@@ -359,7 +369,7 @@ export function closePrismLocalStores() {
 
 // A private connection keeps unrelated requests out of the transaction while
 // local, promise-based evidence readers run. Never do provider I/O here.
-export async function localRecordTransaction(root, operation, {readOnly = false} = {}) {
+export async function localRecordTransaction(root, operation, {readOnly = false, beforeCommit} = {}) {
   const db = new DatabaseSync(databaseFor(root).dbPath, {readOnly});
   try {
     db.exec('PRAGMA busy_timeout = 5000; PRAGMA synchronous = FULL; ' + (readOnly ? 'BEGIN' : 'BEGIN IMMEDIATE'));
@@ -367,7 +377,7 @@ export async function localRecordTransaction(root, operation, {readOnly = false}
     const insert = db.prepare('INSERT INTO prism_records VALUES (?, ?, ?)');
     const update = db.prepare('UPDATE prism_records SET value_json = ? WHERE table_name = ? AND record_key = ?');
     const pending = operation({
-      read(table, query, visible) {
+      read(table, query = {}, visible) {
         if (!visible && query.id?.startsWith('eq.') && Object.keys(query).every(key => ['id', 'limit'].includes(key))) {
           const hit = find.get(table, JSON.stringify([query.id.slice(3)]));
           return hit ? [JSON.parse(hit.value_json)] : [];
@@ -383,6 +393,7 @@ export async function localRecordTransaction(root, operation, {readOnly = false}
       },
     });
     const result = pending instanceof Promise ? await pending : pending;
+    beforeCommit?.();
     db.exec('COMMIT');
     return result;
   } finally {

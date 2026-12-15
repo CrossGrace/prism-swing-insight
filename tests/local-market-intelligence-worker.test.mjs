@@ -5,15 +5,17 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
-import {claimIntake} from '../tools/local_market_intelligence_intake.mjs';
+import {marketIntelligenceStore} from '../tools/local_market_intelligence_store.mjs';
+import {DECISIONS, generateAgentDecision, packAgentEvidence, hasLocalKrxSession, readAgentDecisions} from '../tools/agent_daily_decisions.mjs';
+import {claimIntake, publishIntake} from '../tools/local_market_intelligence_intake.mjs';
 import {runWorker} from '../deploy/local-market-intelligence-worker.mjs';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
-import {createPrismLocalStore, closePrismLocalStores} from '../tools/prism_local_store.mjs';
-import {MACRO, REPORTS, MI_INTAKE, MI_EVIDENCE, MI_RECEIPTS, MI_RUNS, MI_SNAPSHOTS, WATCHLIST} from '../tools/market_intelligence_tables.mjs';
+import {createPrismLocalReadStore, createPrismLocalStore, closePrismLocalStores} from '../tools/prism_local_store.mjs';
+import {MACRO, REPORTS, MI_INTAKE, MI_LOCKS, MI_EVIDENCE, MI_RECEIPTS, MI_RUNS, MI_SNAPSHOTS, WATCHLIST} from '../tools/market_intelligence_tables.mjs';
 import handler from '../server/handlers/market-intelligence.mjs';
 import {marketIntelligenceContext, marketIntelligenceEvidence} from '../tools/market_intelligence_context.mjs';
 import {macroTimeline} from '../dashboard/swing/policy-lab/runtime/macro-context.mjs';
-import {validSession} from '../tools/market_intelligence_preopen.mjs';
+import {exportObservedPreopen, validSession} from '../tools/market_intelligence_preopen.mjs';
 import {LocalReleaseManager} from '../deploy/local-release-manager.mjs';
 
 const date = '2025-12-10';
@@ -34,6 +36,7 @@ function fixture(t, {lag = 0, delay = 2000, searchDate = date, empty = false, fa
   const fetcher = async (input, options) => {
     const url = new URL(input);
     calls.push([url.hostname, url.pathname, options.method ?? 'GET', options.redirect]);
+    await new Promise(resolve => setImmediate(resolve));
     now = target + delay;
     if (url.hostname === fail) throw new Error('fixture');
     if (url.hostname === 'api.stlouisfed.org') return Response.json({
@@ -47,7 +50,7 @@ function fixture(t, {lag = 0, delay = 2000, searchDate = date, empty = false, fa
   };
   const run = (args = {}) => runWorker({env, sessions: () => [session], clock: () => new Date(now),
     wait: async at => { assert.equal(at, target); now = target; }, once: true, report() {}, fetcher, ...args});
-  return {run, root, env, calls, store: createPrismLocalStore({root})};
+  return {run, root, env, calls, fetcher, store: createPrismLocalStore({root})};
 }
 
 test('scheduled worker, durable claim, closed/reopened SQLite and actual local API', async t => {
@@ -65,23 +68,27 @@ test('scheduled worker, durable claim, closed/reopened SQLite and actual local A
   closePrismLocalStores();
   const old = process.env.PRISM_STORAGE_ROOT;
   process.env.PRISM_STORAGE_ROOT = root;
-  const server = createLocalDashboardServer();
+  const server = process.env.LC04_IN_PROCESS ? null : createLocalDashboardServer();
   t.after(() => {
-    server.close();
+    server?.close();
     if (old == null) delete process.env.PRISM_STORAGE_ROOT;
     else process.env.PRISM_STORAGE_ROOT = old;
   });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
+  if (server) {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+  }
+  const base = server ? 'http://127.0.0.1:' + server.address().port : 'http://localhost';
+  const request = server ? fetch : (url, options) => handler(new Request(url, options));
   const read = async params => {
-    const url = new URL('http://127.0.0.1:' + server.address().port + '/api/market-intelligence');
+    const url = new URL('/api/market-intelligence', base);
     url.search = new URLSearchParams({ticker: '010060', ...params});
-    const response = await fetch(url);
+    const response = await request(url);
     assert.equal(response.status, 200);
     return response.json();
   };
   const {macro, report} = await read({date});
-  await checkDashboardView(t, server.address().port);
+  await checkDashboardView(t, base, request);
   assert.equal(macro.indicators.length, 9);
   assert.equal(macro.sourceClass, 'observed');
   assert.equal(report.sourceClass, 'observed');
@@ -100,12 +107,12 @@ test('scheduled worker, durable claim, closed/reopened SQLite and actual local A
   assert.equal(calls.length, 11);
 });
 
-test('disabled, calendar, exact start and prerequisites fail closed', async t => {
+test('disabled, calendar, dispatch limit and prerequisites fail closed', async t => {
   const {run, env, calls, store} = fixture(t);
   assert.equal(await run({env: {}}), 'disabled');
   assert.equal(await run({sessions: () => []}), 'holiday');
   assert.equal(await run({sessions: () => [{...session, usClose: date + 'T08:00:01+09:00'}]}), 'invalid_calendar');
-  assert.equal(await run({clock: () => new Date(target + 1)}), 'missed_slot');
+  assert.equal(await run({clock: () => new Date(target + 1001)}), 'missed_slot');
   assert.equal(await run(), 'missed_slot');
   assert.equal((await store(MI_INTAKE)).length, 1);
   assert.equal(calls.length, 0);
@@ -146,7 +153,9 @@ test('second write failure rolls back both rows, recovery only uses sealed evide
   db.exec('DROP TRIGGER fail_report');
   closePrismLocalStores();
   const recoveredAt = new Date(target + 20 * 60_000);
-  assert.equal(await run({clock: () => recoveredAt}), 'published');
+  let reads = 0;
+  assert.equal(await publishIntake(root, date, () => ++reads === 1 ? new Date(target + 2000)
+    : reads === 2 ? new Date(target + 3000) : recoveredAt), 'published');
   const [row] = await store(REPORTS);
   assert.equal(row.available_at, recoveredAt.toISOString());
   assert.equal(row.snapshotAsOf, new Date(target + 2000).toISOString());
@@ -155,6 +164,21 @@ test('second write failure rolls back both rows, recovery only uses sealed evide
   assert.equal((await marketIntelligenceContext(store, '010060', date + 'T08:10:00+09:00')).company, null);
   assert.equal((await marketIntelligenceContext(store, '010060', date + 'T08:20:00+09:00')).company.available_at,
     recoveredAt.toISOString());
+  const context = await marketIntelligenceContext(store, '010060', +recoveredAt);
+  const unverified = (...args) => store(...args);
+  const unsafe = await marketIntelligenceContext(unverified, '010060', +recoveredAt);
+  assert.equal(unsafe.today, null);
+  assert.equal(unsafe.company, null);
+  assert.equal((await exportObservedPreopen(unverified, {date, asOf: recoveredAt.toISOString()})).status, 'unavailable');
+  assert.ok(context.today.indicators.some(item => item.observedPrecision === 'date' && item.observedAt === null));
+  const raw = at => exportObservedPreopen(store, {date, asOf: new Date(at).toISOString()});
+  assert.equal((await raw(+recoveredAt - 1)).status, 'unavailable');
+  assert.equal((await raw(+recoveredAt)).company.available_at, recoveredAt.toISOString());
+  const packed = packAgentEvidence(context, null, +recoveredAt);
+  assert.ok(packed.some(item => item.id.startsWith('company:')));
+  assert.ok(packed.every(item => item.availableAt === recoveredAt.toISOString()));
+  assert.equal((await marketIntelligenceContext(createPrismLocalReadStore({root}), '010060',
+    +recoveredAt - 1)).company, null);
   const evidence = await marketIntelligenceEvidence(store, {start: date, end: date, ticker: '010060'});
   const replay = macroTimeline(evidence.rows, evidence.reports);
   assert.equal(replay(at, '010060').company, null);
@@ -189,6 +213,8 @@ test('a sealed snapshot cannot be newly published at 08:50', async t => {
   assert.equal(await run(), 'unconfirmed');
   db.exec('DROP TRIGGER fail_macro');
   db.close();
+  let tick = 0;
+  assert.equal(await publishIntake(root, date, () => new Date(target + 3000000 - Math.max(0, 2 - tick++))), 'expired');
   assert.equal(await run({clock: () => new Date(target + 50 * 60_000)}), 'expired');
   assert.equal((await store(MI_SNAPSHOTS)).length, 1);
   assert.deepEqual(await store(MACRO), []);
@@ -197,7 +223,7 @@ test('a sealed snapshot cannot be newly published at 08:50', async t => {
 });
 
 // Exercise the actual mount and renderer without a browser or a hosted endpoint.
-async function checkDashboardView(t, port) {
+async function checkDashboardView(t, base, request) {
   const {mountMarketIntelligence} = await import('../dashboard/swing/policy-lab/market-intelligence-view.mjs');
   const elements = new Map();
   const rendered = Promise.withResolvers();
@@ -212,10 +238,9 @@ async function checkDashboardView(t, port) {
       if (this === elements.get('mi-status') && !text) rendered.resolve();
     }
   }
-  const originalFetch = globalThis.fetch;
   t.mock.method(globalThis, 'fetch', (url, options) => {
     assert.equal(url, '/api/market-intelligence?ticker=010060');
-    return originalFetch('http://127.0.0.1:' + port + url, options);
+    return request(base + url, options);
   });
   globalThis.Option = Element;
   globalThis.document = {
@@ -238,12 +263,14 @@ async function checkDashboardView(t, port) {
   }
 }
 
-test('a delayed source start after the exact claim cannot become on_time', async t => {
-  const {run, calls, store} = fixture(t);
-  let reads = 0;
-  assert.equal(await run({clock: () => new Date(target + (++reads > 3 ? 1 : 0))}), 'missed_slot');
+test('interrupted wait after durable preparation cannot retry', async t => {
+  const {run, calls, store} = fixture(t, {lag: -20});
+  const status = await run({
+    wait: async () => { throw new Error('interrupted'); }});
+  assert.equal(status, 'unconfirmed');
+  assert.equal((await store(MI_INTAKE))[0].status, 'claimed');
+  assert.equal(await run(), 'unconfirmed');
   assert.deepEqual(calls, []);
-  assert.deepEqual(await store(MI_RUNS), []);
 });
 
 test('NYSE Sunday Dec 13, Saturday and mismatched New York dates fail before claim', async t => {
@@ -295,16 +322,37 @@ test('API rejects broken raw lineage before recheck and after conflict, includin
   };
   assert.equal(await run(), 'published');
   const [macro] = await store(MACRO);
+  await store(DECISIONS, {}, {method: 'POST', body: {mode: 'observed', ticker: '010060',
+    version: 'A1-v2', target_date: date, as_of: macro.available_at}});
+  assert.equal((await readAgentDecisions(store, '010060', {start: date, mode: 'observed'})).length, 1);
   closePrismLocalStores();
   assert.deepEqual((await read({date})).macro, macro);
   assert.equal((await read({asOf: date + 'T08:10:00+09:00'})).company.sourceClass, 'observed');
   await store(MI_EVIDENCE, {kind: 'eq.perplexity_search'}, {method: 'PATCH', body: {title: 'tampered'}});
+  const checkConsumers = async () => {
+    const asOf = new Date(target + 600000).toISOString();
+    assert.equal((await exportObservedPreopen(store, {date, asOf})).status, 'unavailable');
+    assert.equal((await marketIntelligenceContext(marketIntelligenceStore(), '010060', asOf)).today, null);
+    assert.deepEqual(await readAgentDecisions(store, '010060', {start: date, mode: 'observed'}), []);
+    assert.equal((await marketIntelligenceContext(createPrismLocalReadStore({root}), '010060',
+      target + 600000)).today, null);
+    const at = target + 600000;
+    assert.equal((await marketIntelligenceContext(store, '010060', at)).company, null);
+    assert.deepEqual(await marketIntelligenceEvidence(store, {start: date, end: date, ticker: '010060'}),
+      {rows: [], reports: []});
+    assert.equal(await hasLocalKrxSession(store, '010060', date), false);
+    await assert.rejects(generateAgentDecision({store, ticker: '010060', date, mode: 'observed',
+      clock: () => at, fetcher: assert.fail}), /장전 거시/);
+  };
+  await checkConsumers();
   assert.equal((await read({date})).report, null);
   assert.equal((await read({})).macro, null);
   assert.equal(await run(), 'conflict');
   assert.equal((await store(MI_INTAKE))[0].status, 'conflict');
+  await checkConsumers();
   await store(MACRO, {}, {method: 'POST', body: {...macro, stage: '07', sourceClass: null, intakeId: null}});
   const view = await read({asOf: date + 'T08:10:00+09:00'});
+  await checkConsumers();
   assert.equal(view.today, null);
   assert.equal(view.company, null);
   assert.deepEqual((await read({})).recentDates, []);
@@ -338,14 +386,47 @@ test('manager and worker reject overlapping roots and database redirects before 
   assert.deepEqual(calls, []);
 });
 
-test('late source clocks are recorded as missed even after the worker start check', async t => {
-  const {run, calls, store} = fixture(t);
-  let reads = 0;
-  assert.equal(await run({clock: () => new Date(target + (++reads > 4 ? 1 : 0))}), 'missed_slot');
-  const sources = (await store(MI_RUNS)).filter(row => row.source !== 'preopen_snapshot');
-  assert.equal(sources.length, 2);
-  assert.ok(sources.every(row => row.slot_lag_ms === 1 && row.lateness_status === 'missed'));
-  assert.deepEqual(calls, []);
+test('first dispatch per provider is measured, further series can follow later', async t => {
+  const {run, fetcher, store, calls} = fixture(t);
+  let lag = 14;
+  const first = new Map();
+  const status = await run({clock: () => new Date(target + lag), fetcher(url, options) {
+    const host = new URL(url).hostname;
+    if (!first.has(host)) first.set(host, lag);
+    lag = first.size === 3 ? 2000 : lag + 10;
+    return fetcher(url, options);
+  }});
+  assert.equal(status, 'published');
+  assert.equal(calls.length, 11);
+  const [official] = await store(MI_RUNS, {source: 'eq.official_sources'});
+  assert.equal(official.slot_lag_ms, 14);
+  assert.equal(Date.parse(official.started_at), target + 14);
+  assert.equal(Date.parse(official.dart_started_at), target + first.get('opendart.fss.or.kr'));
+  assert.equal((await store(MI_RUNS, {source: 'eq.perplexity_search'}))[0].slot_lag_ms,
+    first.get('api.perplexity.ai'));
+  assert.equal(await fixture(t, {lag: 1000}).run(), 'published');
+});
+
+test('timed WSL disk dry run records actual first dispatch', {timeout: 10000}, async t => {
+  const samples = [];
+  for (let i = 0; i < 30; i++) {
+    const {run, fetcher, store} = fixture(t);
+    const scheduled = Date.now() + 40;
+    const first = new Map();
+    const status = await run({wait: undefined, clock: () => new Date(target + (Date.now() - scheduled)),
+      fetcher(url, options) {
+        const host = new URL(url).hostname;
+        if (!first.has(host)) first.set(host, Date.now() - scheduled);
+        return fetcher(url, options);
+      }});
+    assert.equal(status, 'published');
+    assert.equal(first.size, 3);
+    assert.equal((await store(MI_INTAKE)).length, 1);
+    samples.push(...first.values());
+    closePrismLocalStores();
+  }
+  assert.ok(samples.every(ms => ms >= 0 && ms <= 1000));
+  t.diagnostic('dispatch ms ' + JSON.stringify({n: samples.length, min: Math.min(...samples), max: Math.max(...samples)}));
 });
 
 test('calendar Python must be absolute and documented with pinned dependencies', async t => {
@@ -378,6 +459,78 @@ test('altering a run request ID or start time invalidates both published rows', 
     await store(MI_RUNS, {source: 'eq.perplexity_search'}, {method: 'PATCH', body});
     assert.equal(await run(), 'conflict');
     assert.equal(await run(), 'conflict');
+    assert.equal(calls.length, 11);
+  }
+});
+
+test('the actual SQLite lock commit can move the clock beyond dispatch', async t => {
+  const {run, root, calls, store} = fixture(t);
+  await store(MI_INTAKE);
+  const db = new DatabaseSync(path.join(root, '4_local_database', 'prism.sqlite'), {readOnly: true});
+  t.after(() => db.close());
+  const locks = db.prepare('SELECT COUNT(*) AS n FROM prism_records WHERE table_name = ?');
+  const clock = () => new Date(target + (locks.get(MI_LOCKS).n ? 600000 : 0));
+  assert.equal(await run({clock}), 'missed_slot');
+  assert.equal(locks.get(MI_LOCKS).n, 2);
+  assert.equal(await run(), 'missed_slot');
+  assert.deepEqual(calls, []);
+});
+
+test('no early request or later first dispatch, even if other providers have started', async t => {
+  const early = fixture(t, {lag: -1});
+  assert.equal(await early.run({wait: async () => {}}), 'missed_slot');
+  assert.deepEqual(early.calls, []);
+  for (const [n, lag] of [[1, 1001], [2, 1001], [3, 900001]]) {
+    const {run, calls, store} = fixture(t);
+    const status = await run({clock: () => new Date(target + (calls.length >= n ? lag : 0))});
+    assert.equal(status, 'missed_slot');
+    assert.equal(await run(), 'missed_slot');
+    assert.equal(calls.length, n);
+    assert.deepEqual(await store(MI_SNAPSHOTS), []);
+  }
+});
+
+test('snapshot validation and insertion crossing 08:15 roll back without retry', async t => {
+  for (const after of [1, 3]) {
+    const {run, root, store, calls} = fixture(t);
+    await store(MI_INTAKE);
+    const db = new DatabaseSync(path.join(root, '4_local_database', 'prism.sqlite'), {readOnly: true});
+    t.after(() => db.close());
+    const released = db.prepare("SELECT COUNT(*) AS n FROM prism_records WHERE table_name = ? AND json_extract(value_json,'$.released_at') IS NOT NULL");
+    let ticks = 0;
+    const clock = () => new Date(target + (released.get(MI_LOCKS).n === 2 ? 900000 + Number(++ticks > after) : 0));
+    assert.equal(await run({clock}), 'failed');
+    assert.deepEqual(await store(MI_SNAPSHOTS), []);
+    assert.equal(await run(), 'failed');
+    assert.equal(calls.length, 11);
+  }
+});
+
+test('staged disk rows stay unavailable until validation and final transaction finish', async t => {
+  for (const lag of [2999999, 3000000]) {
+    const {run, root, store, calls} = fixture(t);
+    await store(MI_INTAKE);
+    const db = new DatabaseSync(path.join(root, '4_local_database', 'prism.sqlite'));
+    t.after(() => db.close());
+    db.exec(`CREATE TRIGGER interrupt BEFORE UPDATE ON prism_records WHEN NEW.table_name = '${MI_INTAKE}'
+      AND json_extract(NEW.value_json,'$.status') = 'published'
+      BEGIN SELECT RAISE(ABORT, 'fixture'); END;`);
+    assert.equal(await run(), 'unconfirmed');
+    db.exec('DROP TRIGGER interrupt');
+    closePrismLocalStores();
+    assert.equal((await store(MI_INTAKE))[0].status, 'staged');
+    const lookup = ms => marketIntelligenceContext(store, '010060', target + ms);
+    assert.equal((await lookup(lag)).company, null);
+    let reads = 0;
+    const status = await publishIntake(root, date, () => new Date(target + (++reads < 3 ? 2000 : lag)));
+    assert.equal(status, lag === 3000000 ? 'expired' : 'published');
+    assert.equal((await lookup(lag - 1)).today, null);
+    if (status === 'published') {
+      assert.equal((await lookup(lag)).company.available_at, new Date(target + lag).toISOString());
+      assert.equal(await run(), 'already_run');
+    } else {
+      assert.equal((await lookup(lag)).company, null);
+    }
     assert.equal(calls.length, 11);
   }
 });
