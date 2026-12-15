@@ -156,7 +156,7 @@ async function run() {
   const fixturePath = path.resolve(args.fixture);
   if (!inside(FIXTURE_ROOT, fixturePath) || !existsSync(fixturePath)) throw new Error('fixture_path_invalid');
   const fixture = JSON.parse(readFileSync(fixturePath, 'utf8'));
-  const schedule = evaluateSyntheticCollectionSlot({
+  let schedule = evaluateSyntheticCollectionSlot({
     mode: args.mode,
     nowKst: args.clock,
     sessionDate: fixture.sessionDate,
@@ -165,6 +165,14 @@ async function run() {
     alreadyRunPhase: fixture.alreadyRunPhase,
     inputs: fixture.inputs,
   });
+  let databaseWrites = 0;
+  let fixtureId = typeof fixture.id === 'string' ? fixture.id : 'local-fixture';
+  if (args.ledger !== undefined) {
+    if (args.ledger !== 'synthetic-test') throw new Error('fixture_ledger_invalid');
+    const {persistSyntheticSlot} = await import('./synthetic-ledger.mjs');
+    requireActiveServiceIdentity(root, args.token);
+    ({schedule, databaseWrites, fixtureId} = await persistSyntheticSlot(root, fixture, schedule, args.clock));
+  }
   const stateFile = path.join(root, 'collector-state.json');
   const initialState = {
     mode: args.mode,
@@ -174,10 +182,10 @@ async function run() {
     startedAt: nowIso(),
     clockKst: args.clock,
     schedule,
-    fixtureId: typeof fixture.id === 'string' ? fixture.id : 'local-fixture',
+    fixtureId,
     action: schedule.status === 'fixture_ready' ? 'synthetic_fixture_selected' : 'no_op',
     externalRequests: 0,
-    databaseWrites: 0,
+    databaseWrites,
   };
   await requireActiveService(root, args.token);
   atomicWrite(stateFile, initialState);

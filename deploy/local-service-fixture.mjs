@@ -107,20 +107,21 @@ function prepareFixtureRoot(rootValue) {
   return root;
 }
 
-function validateStorageRoot(root) {
+export function validateStorageRoot(root) {
   const entries = [
     [path.join(root, 'storage'), 'directory'],
     [path.join(root, 'storage', '4_local_database'), 'directory'],
     [path.join(root, 'storage', '4_local_database', 'prism.sqlite'), 'file'],
+    [path.join(root, 'storage', '4_local_database', 'prism.sqlite-journal'), 'file'],
     [path.join(root, 'storage', '4_local_database', 'prism.sqlite-wal'), 'file'],
     [path.join(root, 'storage', '4_local_database', 'prism.sqlite-shm'), 'file'],
   ];
   for (const [entry, kind] of entries) {
-    if (!existsSync(entry)) continue;
-    const info = lstatSync(entry);
+    const info = lstatSync(entry, {throwIfNoEntry: false});
+    if (!info) continue;
     if (info.isSymbolicLink()
         || (kind === 'directory' && !info.isDirectory())
-        || (kind === 'file' && !info.isFile())) fail('service_storage_path_invalid');
+        || (kind === 'file' && (!info.isFile() || info.nlink !== 1))) fail('service_storage_path_invalid');
   }
 }
 
@@ -439,7 +440,14 @@ function validateStartOptions(values, root) {
   return {mode: MODE, root, clock, fixture, port};
 }
 
+function ledgerArgs(values) {
+  if (values.ledger === undefined) return [];
+  if (values.ledger !== 'synthetic-test') fail('fixture_ledger_invalid');
+  return ['--ledger', values.ledger];
+}
+
 async function startService(values) {
+  const ledger = ledgerArgs(values);
   if (values.mode !== MODE) fail('synthetic_fixture_mode_required');
   const options = validateStartOptions(values, path.resolve(values.root ?? ''));
   const root = prepareFixtureRoot(values.root);
@@ -454,7 +462,7 @@ async function startService(values) {
 
   const {token} = lockResult;
   const scriptArgs = [MODULE_FILE, '--internal-supervise', '--root', root, '--mode', MODE,
-    '--clock', options.clock, '--fixture', options.fixture, '--port', String(options.port), '--token', token];
+    '--clock', options.clock, '--fixture', options.fixture, '--port', String(options.port), '--token', token, ...ledger];
   let supervisor;
   try {
     supervisor = spawn(process.execPath, scriptArgs, {
@@ -538,7 +546,7 @@ async function runSupervisor(values) {
     state.dashboardPid = dashboard.pid ?? null;
     saveState();
     collector = spawn(process.execPath, [COLLECTOR_SCRIPT, '--mode', MODE, '--root', root,
-      '--fixture', values.fixture, '--clock', values.clock, '--token', token], {
+      '--fixture', values.fixture, '--clock', values.clock, '--token', token, ...ledgerArgs(values)], {
       cwd: REPOSITORY_ROOT, env: safeEnvironment(), stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true,
     });
     state.collectorPid = collector.pid ?? null;

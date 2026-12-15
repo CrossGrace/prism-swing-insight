@@ -1,0 +1,17 @@
+{
+  "id": "synthetic-kst-0800-late",
+  "sessionDate": "2026-12-15",
+  "prerequisites": {
+    "serviceReady": true,
+    "storageReady": true,
+    "requiredInputsReady": true
+  },
+  "alreadyRun": false,
+  "inputs": [
+    {
+      "sessionDate": "2026-12-15",
+      "availableAt": "2026-12-15T08:00:01+09:00",
+      "phase": "preopen"
+    }
+  ]
+}

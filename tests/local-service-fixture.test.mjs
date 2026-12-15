@@ -350,3 +350,97 @@ test('actual fixture launcher starts, deduplicates, reports health, stops and re
   assert.equal(invoke('status', root).status, 'healthy');
   assert.equal(invoke('stop', root).status, 'stopped');
 });
+
+async function ledgerFixture(t) {
+  const {createPrismLocalStore, closePrismLocalStores} = await import('../tools/prism_local_store.mjs');
+  const root = mkdtempSync(path.join(os.tmpdir(), 'prism-service-ledger-'));
+  t.after(() => {
+    try {
+      if (existsSync(path.join(root, MARKER_FILE))) invoke('stop', root);
+    } finally {
+      closePrismLocalStores();
+      rmSync(root, {recursive: true, force: true});
+    }
+  });
+  const storage = path.join(root, 'storage');
+  const args = ['--clock', CLOCK, '--ledger', 'synthetic-test', '--port', '0'];
+  return {root, args, store: createPrismLocalStore({root: storage}),
+    state: () => JSON.parse(readFileSync(path.join(root, 'collector-state.json'), 'utf8'))};
+}
+
+test('launcher commits once after a failed transaction and recovers after supervisor loss', async t => {
+  const {DatabaseSync} = await import('node:sqlite');
+  const {MI_RUNS} = await import('../tools/market_intelligence_tables.mjs');
+  const {exportObservedPreopen} = await import('../tools/market_intelligence_preopen.mjs');
+  const {root, args, store, state} = await ledgerFixture(t);
+  invoke('start', root, ['--clock', CLOCK]);
+  invoke('stop', root);
+  assert.deepEqual(await store(MI_RUNS, {}), []);
+  const db = new DatabaseSync(path.join(root, 'storage', '4_local_database', 'prism.sqlite'));
+  try {
+    db.exec(`CREATE TRIGGER fail_run AFTER INSERT ON prism_records WHEN NEW.table_name = '${MI_RUNS}'
+      BEGIN SELECT RAISE(ABORT, 'fixture_write_failure'); END`);
+    const failed = runLauncher('start', root, args);
+    assert.equal(failed.status, 1);
+    assert.equal(JSON.parse(failed.stdout).reason, 'service_start_failed');
+    assert.deepEqual(await store(MI_RUNS, {}), []);
+    db.exec('DROP TRIGGER fail_run');
+  } finally { db.close(); }
+
+  const first = invoke('start', root, args);
+  assert.equal(first.status, 'started');
+  assert.equal(state().databaseWrites, 1);
+  assert.equal(state().externalRequests, 0);
+  const rows = await store(MI_RUNS, {available_at: 'lte.' + CLOCK});
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].phase, 'preopen');
+  assert.equal(rows[0].available_at, readFixture().inputs[0].availableAt);
+  assert.equal(rows[0].fixture_id, readFixture().id);
+  assert.equal(rows[0].source_class, 'synthetic_fixture');
+  assert.equal(rows[0].origin, 'test_fixture');
+  assert.equal(rows[0].observed, false);
+  process.kill(first.supervisorPid, 'SIGKILL');
+  await waitFor(() => !processCommandLine(first.supervisorPid).length);
+  const recovered = invoke('start', root, args);
+  assert.equal(recovered.collector.schedule.status, 'already_run');
+  assert.equal(state().databaseWrites, 0);
+  assert.equal(invoke('status', root).status, 'healthy');
+  assert.equal(invoke('stop', root).status, 'stopped');
+  assert.deepEqual(await store(MI_RUNS, {}), rows);
+  const result = await exportObservedPreopen(store, {date: SESSION_DATE, asOf: CLOCK});
+  assert.equal(result.reason, 'observed_snapshot_missing_or_invalid');
+});
+
+test('launcher excludes late input at cutoff and cannot replace it with a preopen retry', async t => {
+  const {MI_RUNS} = await import('../tools/market_intelligence_tables.mjs');
+  const {root, args, store, state} = await ledgerFixture(t);
+  invoke('start', root, [...args, '--fixture', path.join(path.dirname(FIXTURE), 'late.json')]);
+  assert.equal(state().schedule.status, 'blocked_late_input');
+  invoke('stop', root);
+  assert.deepEqual(await store(MI_RUNS, {available_at: 'lte.' + CLOCK}), []);
+  const rows = await store(MI_RUNS, {});
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].available_at, '2026-12-15T08:00:01+09:00');
+  assert.equal(rows[0].phase, 'late');
+  assert.equal(rows[0].observed, false);
+  invoke('start', root, args);
+  assert.equal(state().schedule.status, 'already_run');
+  assert.equal(state().schedule.phase, 'late');
+  assert.equal(state().fixtureId, rows[0].fixture_id);
+  assert.equal(state().databaseWrites, 0);
+  assert.deepEqual(await store(MI_RUNS, {}), rows);
+});
+
+test('launcher refuses a conflicting provenance without changing the existing row', async t => {
+  const {MI_RUNS} = await import('../tools/market_intelligence_tables.mjs');
+  const {root, args, store} = await ledgerFixture(t);
+  invoke('start', root, args);
+  invoke('stop', root);
+  const [row] = await store(MI_RUNS, {});
+  const conflict = {...row, origin: 'other_test_fixture'};
+  await store(MI_RUNS, {on_conflict: 'id'}, {method: 'POST', body: [conflict]});
+  const failed = runLauncher('start', root, args);
+  assert.equal(failed.status, 1);
+  assert.equal(JSON.parse(failed.stdout).reason, 'service_start_failed');
+  assert.deepEqual(await store(MI_RUNS, {}), [conflict]);
+});
