@@ -128,8 +128,8 @@ python -m swing_insight simulate \
 **선택 구간 시황 불러오기**로 Supabase에 자료가 있는 거래일 수를 확인합니다. 시황 판단만 켜면 해당 기간의 관측을 자동으로 불러옵니다.
 Luna 판단은 당시 응답이 들어 있는 실행 히스토리나 재생 기록 JSON을 사용합니다.
 화면 하단의 **시뮬레이션 실행**은 현재 입력값을 사용합니다. 실행이 끝나면 **시뮬레이션 결과**에서
-분봉 차트, 매매 일지, 실행 당시 파라미터를 확인할 수 있습니다. 실행 기록은 Netlify 로그인 사용자별로
-Supabase에 보관합니다. 편집본은 현재 브라우저에 보관합니다.
+분봉 차트, 매매 일지, 실행 당시 파라미터를 확인할 수 있습니다. 업스트림 Netlify 호환 경로에서는
+실행 기록을 로그인 사용자별로 Supabase에 보관합니다. 편집본은 현재 브라우저에 보관합니다.
 후반 구간을 반복 열람한 뒤 다시 실행한 성과는 미관측 검증 성과로 집계하지 않습니다.
 
 **대시보드**의 계좌 선택과 히스토리 상세의 **실전 투자로 적용**은 실전 계좌와 실행기가
@@ -142,10 +142,10 @@ KIS 시세 조회가 가능한 환경에서 로그인 정보를 환경 변수로
 python -m swing_insight.export_oci_minutes --out OCI-policy-replay.json
 ```
 
-#### Supabase 적재 및 재생
+#### 업스트림 Supabase/Netlify 호환 경로 (선택)
 
 1. PRISM용 Supabase 프로젝트의 SQL Editor에서 [분봉 저장 테이블](../supabase/minute_replay.sql)과 [시뮬레이션 기록 테이블](../supabase/simulation_runs.sql)을 생성합니다.
-2. GitHub Actions에 `SUPABASE_URL` 변수와 `SUPABASE_SECRET_KEY` 시크릿을 등록합니다.
+2. (업스트림 Netlify 호환 경로를 사용할 때만) GitHub Actions에 `SUPABASE_URL` 변수와 `SUPABASE_SECRET_KEY` 시크릿을 등록합니다.
    KIS 시세 조회용 `KIS_APP_KEY`와 `KIS_APP_SECRET`은 기존 설정을 사용합니다.
    Netlify에는 같은 URL과 키를 Functions 범위에 설정하고 배포합니다. Netlify 팀 로그인으로 분봉 조회를 제한합니다.
 3. GitHub Actions에서 **Ingest KIS minute bars into Supabase**를 실행합니다. 종목, 시작일, 후반 검증 시작일,

@@ -66,7 +66,7 @@ def main():
                   "-f", f"sha={args.sha}", "-F", "force=false")
     if updated["object"]["sha"] != args.sha:
         raise SystemExit("Release update response mismatch; check remote state.")
-    print("Release ref updated. Netlify deployment status is a separate verification.")
+    print("Release ref updated. Any connected site delivery is managed separately.")
 
 
 if __name__ == "__main__":
