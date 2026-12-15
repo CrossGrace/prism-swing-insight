@@ -1,3 +1,4 @@
+import {timestamp} from '../dashboard/swing/policy-lab/runtime/v3-market.mjs';
 import {kstDate, macroTimeline, monthStart} from '../dashboard/swing/policy-lab/runtime/macro-context.mjs';
 import {MACRO, REPORTS} from './market_intelligence_tables.mjs';
 
@@ -18,16 +19,17 @@ export async function marketIntelligenceEvidence(store, {start, end, ticker, cut
   const [rows, reports] = await Promise.all([
     readMacro(),
     store(REPORTS, {ticker: 'eq.' + ticker, and: range(start, end), phase: 'eq.preopen',
-      select: 'ticker,report_date,collected_at,phase,provider,sections', order: 'report_date.asc', limit: 371}),
+      select: 'ticker,report_date,collected_at,available_at,sourceClass,intakeId,phase,provider,sections', order: 'report_date.asc', limit: 371}),
   ]);
   return {rows, reports};
 }
 
 export async function marketIntelligenceContext(store, ticker, asOf) {
-  const date = kstDate(asOf);
+  const at = typeof asOf === 'string' ? timestamp(asOf) : +asOf;
+  const date = kstDate(at);
   const {rows, reports} = await marketIntelligenceEvidence(store,
-    {start: date, end: date, ticker, cutoff: new Date(asOf).toISOString()});
-  return macroTimeline(rows, reports)(asOf, ticker);
+    {start: date, end: date, ticker, cutoff: new Date(at).toISOString()});
+  return macroTimeline(rows, reports)(at, ticker);
 }
 
 export function missingMacroSchema(error) {

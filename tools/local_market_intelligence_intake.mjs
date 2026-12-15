@@ -44,6 +44,7 @@ export function claimIntake(root, date, started, ready) {
 
 async function verifiedRows(read, claim, asOf) {
   const {date, runIds} = claim;
+  if (claim.id !== key(date)) return null;
   const start = slotStart(date);
   const [stored] = read(MI_SNAPSHOTS, byId('preopen:010060:' + date));
   const snapshot = stored?.snapshot;
@@ -59,7 +60,8 @@ async function verifiedRows(read, claim, asOf) {
     && run.ticker === '010060' && run.scheduled_slot_kst === 8 && run.lateness_status === 'on_time'
     && run.external_retry_performed === false && run.retry_count === 0
     && ['changed', 'no_change'].includes(run.status)
-    && Date.parse(run.started_at) >= start && Date.parse(run.captured_at) <= seal;
+    && run.slot_lag_ms === 0 && Date.parse(run.slot_scheduled_at) === start
+    && Date.parse(run.started_at) === start && Date.parse(run.captured_at) <= seal;
   if (!validRun(official, 'official_sources') || !validRun(search, 'perplexity_search')
       || snapshot.capturedAt !== [official.started_at, search.started_at].sort()[0]
       || official.dart_status !== 'success' || !(Date.parse(official.dart_captured_at) >= Date.parse(official.started_at)
@@ -71,7 +73,9 @@ async function verifiedRows(read, claim, asOf) {
         || item.indicator?.fredRealtimeStart > date)) return [];
     if (table === MI_RECEIPTS && item) {
       const run = item.evidence_id.startsWith('PERPLEXITY_SEARCH:') ? search : official;
-      if (item.run_id !== run.id || !run.receipt_ids.includes(item.id)
+      if (run.receipt_hashes?.[item.id] !== digest(item)
+          || item.provider_request_id !== run.provider_request_id
+          || item.run_id !== run.id || !run.receipt_ids.includes(item.id)
           || item.id !== createHash('sha256').update('receipt|' + run.id + '|' + item.source_version_id).digest('hex')
           || !(Date.parse(item.captured_at) >= Date.parse(run.started_at)
             && Date.parse(item.available_at) <= Date.parse(run.captured_at))) return [];
@@ -100,6 +104,34 @@ async function verifiedRows(read, claim, asOf) {
   ];
 }
 
+async function publishedHashes(read, claim, existing) {
+  try {
+    const rows = await verifiedRows(read, claim, claim.asOf);
+    if (!rows || digest(rows) !== claim.hash || digest(existing) !== claim.hash) return null;
+    const hashes = rows.map(digest);
+    return hashes.every((hash, index) => claim.rowHashes?.[index] === hash) ? hashes : null;
+  } catch (error) {
+    if (error.code === 'ERR_SQLITE_ERROR') throw error;
+    return null;
+  }
+}
+
+export async function verifiedPublications(read, cutoff) {
+  const claims = read(MI_INTAKE, {status: 'eq.published'});
+  const verified = new Map();
+  if (!claims.length) return verified;
+  const byDate = Map.groupBy([
+    ...read(MACRO, {phase: 'eq.preopen'}),
+    ...read(REPORTS, {ticker: 'eq.010060'}),
+  ], row => row.report_date);
+  for (const claim of claims) {
+    if (!(Date.parse(claim.asOf) <= cutoff)) continue;
+    const hashes = await publishedHashes(read, claim, byDate.get(claim.date) ?? []);
+    if (hashes) verified.set(claim.id, hashes);
+  }
+  return verified;
+}
+
 export function publishIntake(root, date, clock) {
   return localRecordTransaction(root, async ({read, insert, update}) => {
     const [claim] = read(MI_INTAKE, byId(key(date)));
@@ -107,11 +139,15 @@ export function publishIntake(root, date, clock) {
     const now = clock();
     const published = claim.status === 'published';
     if (!published && +now >= preopenDeadline(date)) return 'expired';
-    const rows = await verifiedRows(read, claim, published ? claim.asOf : now.toISOString());
-    if (!rows) return published ? 'conflict' : 'unconfirmed';
     const existing = existingRows(read, date);
+    if (published) {
+      if (await publishedHashes(read, claim, existing)) return 'already_run';
+      update(MI_INTAKE, {...claim, status: 'conflict'});
+      return 'conflict';
+    }
+    const rows = await verifiedRows(read, claim, now.toISOString());
+    if (!rows) return 'unconfirmed';
     const hash = digest(rows);
-    if (published) return claim.hash === hash && digest(existing) === hash ? 'already_run' : 'conflict';
     if (existing.length || !enabled(read)) return 'conflict';
     const finished = +clock();
     if (!(finished >= +now && finished < preopenDeadline(date))) return 'expired';

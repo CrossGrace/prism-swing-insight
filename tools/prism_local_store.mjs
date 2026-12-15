@@ -1,3 +1,4 @@
+import {storageHome} from './local_storage_paths.mjs';
 import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {homedir, tmpdir} from 'node:os';
 import path from 'node:path';
@@ -20,14 +21,14 @@ const RESERVED_QUERY_KEYS = new Set(['select', 'order', 'limit', 'offset', 'on_c
 const dbByPath = new Map();
 
 export function prismStorageRoot(env = process.env) {
-  if (env.PRISM_STORAGE_ROOT?.trim()) return path.resolve(env.PRISM_STORAGE_ROOT.trim());
+  if (env.PRISM_STORAGE_ROOT != null) return storageHome(env.PRISM_STORAGE_ROOT, env.PRISM_LOCAL_RELEASE_HOME);
   return existsSync('/workspace/scratch')
       ? path.join('/workspace/scratch', 'prism')
       : path.join(homedir(), '.local', 'share', 'prism');
 }
 
 function databaseFor(root = prismStorageRoot()) {
-  const dbPath = path.join(path.resolve(root), '4_local_database', 'prism.sqlite');
+  const dbPath = path.join(storageHome(root), '4_local_database', 'prism.sqlite');
   if (dbByPath.has(dbPath)) return dbByPath.get(dbPath);
   const directory = path.dirname(dbPath);
   mkdirSync(directory, {recursive: true, mode: 0o700});
@@ -323,7 +324,7 @@ function copyDatabaseSnapshot(dbPath, destination) {
 }
 
 export function createPrismLocalReadStore({root = prismStorageRoot()} = {}) {
-  const dbPath = path.join(path.resolve(root), '4_local_database', 'prism.sqlite');
+  const dbPath = path.join(storageHome(root), '4_local_database', 'prism.sqlite');
   return async (table, query = {}) => {
     ensureTable(table);
     if (!existsSync(dbPath)) return [];
@@ -358,20 +359,20 @@ export function closePrismLocalStores() {
 
 // A private connection keeps unrelated requests out of the transaction while
 // local, promise-based evidence readers run. Never do provider I/O here.
-export async function localRecordTransaction(root, operation) {
-  const db = new DatabaseSync(databaseFor(root).dbPath);
+export async function localRecordTransaction(root, operation, {readOnly = false} = {}) {
+  const db = new DatabaseSync(databaseFor(root).dbPath, {readOnly});
   try {
-    db.exec('PRAGMA busy_timeout = 5000; PRAGMA synchronous = FULL; BEGIN IMMEDIATE');
+    db.exec('PRAGMA busy_timeout = 5000; PRAGMA synchronous = FULL; ' + (readOnly ? 'BEGIN' : 'BEGIN IMMEDIATE'));
     const find = db.prepare('SELECT value_json FROM prism_records WHERE table_name = ? AND record_key = ?');
     const insert = db.prepare('INSERT INTO prism_records VALUES (?, ?, ?)');
     const update = db.prepare('UPDATE prism_records SET value_json = ? WHERE table_name = ? AND record_key = ?');
     const pending = operation({
-      read(table, query) {
-        if (query.id?.startsWith('eq.') && Object.keys(query).every(key => ['id', 'limit'].includes(key))) {
+      read(table, query, visible) {
+        if (!visible && query.id?.startsWith('eq.') && Object.keys(query).every(key => ['id', 'limit'].includes(key))) {
           const hit = find.get(table, JSON.stringify([query.id.slice(3)]));
           return hit ? [JSON.parse(hit.value_json)] : [];
         }
-        return selectRows(db, table, query).map(item => item.row);
+        return selectRows(db, table, query, visible).map(item => item.row);
       },
       insert(table, row) {
         insert.run(table, stableKey(table, row), JSON.stringify(row));

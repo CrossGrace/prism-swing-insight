@@ -1,3 +1,4 @@
+import {storageHome} from '../tools/local_storage_paths.mjs';
 import {spawnSync} from 'node:child_process';
 import path from 'node:path';
 import {setImmediate, setTimeout} from 'node:timers/promises';
@@ -26,7 +27,7 @@ function calendar(date, env) {
   return JSON.parse(result.stdout);
 }
 
-async function waitUntil(target, clock) {
+export async function waitUntil(target, clock) {
   // Wake just ahead of the slot. Never substitute the scheduled time for a late wakeup.
   for (;;) {
     const remaining = target - +clock();
@@ -37,16 +38,15 @@ async function waitUntil(target, clock) {
 }
 
 async function runDay({date, env, clock, fetcher, sessions, wait, report}) {
-  const root = env.PRISM_STORAGE_ROOT;
-  if (!root || !path.isAbsolute(root) || root !== root.trim()) return 'invalid_storage';
+  let root;
+  try { root = storageHome(env.PRISM_STORAGE_ROOT, env.PRISM_LOCAL_RELEASE_HOME); }
+  catch { return 'invalid_storage'; }
   const rows = sessions(date, env);
   if (!Array.isArray(rows) || rows.length > 1) return 'invalid_calendar';
   if (!rows.length) return 'holiday';
   const [session] = rows;
   const target = slotStart(date);
-  if (!validSession(session) || session.date !== date || session.usSession >= date
-      || Date.parse(session.marketOpen) <= target
-      || new Date(session.usClose).toISOString().slice(0, 10) !== session.usSession) return 'invalid_calendar';
+  if (!validSession(session) || session.date !== date || Date.parse(session.marketOpen) <= target) return 'invalid_calendar';
   const ready = [env.FRED_API_KEY, env.DART_API_KEY, env.PERPLEXITY_API_KEY].every(key => key?.trim())
     && /^\d{8}$/.test(env.DART_CORP_CODE_010060 ?? '');
   if (+clock() < target) {
@@ -58,8 +58,14 @@ async function runDay({date, env, clock, fetcher, sessions, wait, report}) {
   const {claim, acquired} = await claimIntake(root, date, started, ready);
   if (acquired) {
     const store = createPrismLocalStore({root});
+    const sourceStart = +clock();
+    if (sourceStart !== target) {
+      await store(MI_INTAKE, {id: 'eq.' + claim.id, status: 'eq.claimed'},
+        {method: 'PATCH', body: {status: 'missed_slot', sourceStartedAt: new Date(sourceStart).toISOString()}});
+      return 'missed_slot';
+    }
     const result = await collectMarketIntelligenceSlot({
-      store, session, slotHour: 8, summarize: false, runIds: claim.runIds,
+      store, session, slotHour: 8, exactStart: true, summarize: false, runIds: claim.runIds,
       dartBeginDate: new Date(Date.parse(date) - 7 * day).toISOString().slice(0, 10),
       fredKey: env.FRED_API_KEY, dartKey: env.DART_API_KEY, dartCorpCode: env.DART_CORP_CODE_010060,
       searchKey: env.PERPLEXITY_API_KEY, clock,
@@ -76,9 +82,11 @@ async function runDay({date, env, clock, fetcher, sessions, wait, report}) {
       },
     });
     if (result.preopen.status !== 'created') {
+      const status = [result.official, result.search].some(run => run.status === 'missed_slot')
+        ? 'missed_slot' : 'failed';
       await store(MI_INTAKE, {id: 'eq.' + claim.id, status: 'eq.claimed'},
-        {method: 'PATCH', body: {status: 'failed', reason: result.preopen.reason ?? 'conflict'}});
-      return 'failed';
+        {method: 'PATCH', body: {status, reason: result.preopen.reason ?? 'conflict'}});
+      return status;
     }
   }
   return publishIntake(root, date, clock);

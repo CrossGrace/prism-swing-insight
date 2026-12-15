@@ -120,11 +120,13 @@ function contentRecord({
   };
 }
 
+const searchRequestId = body => typeof body.id === 'string' && body.id.trim() ? body.id.trim().slice(0, 200) : null;
+
 export function normalizePerplexityResults(body, {
   query, ticker = '010060', capturedAt,
 }) {
   if (!body || !Array.isArray(body.results)) throw new Error('perplexity_invalid_response');
-  const requestId = typeof body.id === 'string' && body.id.trim() ? body.id.trim().slice(0, 200) : null;
+  const requestId = searchRequestId(body);
   const byUrl = new Map();
   body.results.forEach((raw, index) => {
     const url = normalizeSourceUrl(raw?.url);
@@ -165,7 +167,7 @@ export async function fetchPerplexitySearch({
   const body = await response.json();
   const capturedAt = iso(clock());
   return {
-    provider_request_id: typeof body.id === 'string' ? body.id : null,
+    provider_request_id: searchRequestId(body),
     query: query.trim(), captured_at: capturedAt,
     evidence: normalizePerplexityResults(body, {query: query.trim(), ticker, capturedAt}),
   };
@@ -292,6 +294,10 @@ export function matchesCapturedVersion(row) {
       date: row.published_raw, last_updated: row.last_updated_raw,
     }]}, {capturedAt: row.captured_at});
   }
+  if (row.kind === 'perplexity_search') {
+    if (!Number.isInteger(row.rank) || row.rank < 1
+        || row.source_id !== 'perplexity:' + (row.provider_request_id ?? 'unidentified') + ':' + row.rank) return false;
+  } else if (row.source_id !== rebuilt?.source_id) return false;
   return !!rebuilt && ['id', 'ticker', 'source', 'source_document_id', 'evidence_id', 'content_hash',
     'title', 'excerpt', 'url', 'published_at', 'published_date', 'last_updated_at', 'last_updated_date',
     'availability_basis'].every(key => row[key] === rebuilt[key]);
@@ -439,6 +445,11 @@ async function addVersionedEvidence(store, rows, {runId, providerRequestId = nul
   return {inserted, meaningful, persisted, receipts};
 }
 
+function receiptHashes(receipts) {
+  // Content versions can be reused across requests with different ranks and IDs.
+  return Object.fromEntries(receipts.map(item => [item.id, sha256(canonicalJson(item))]));
+}
+
 function runRow({
   id = randomUUID(), source, sessionDate, slotHour, phase, startedAt, capturedAt = null,
   status, error = null, requestId = null, timing = {}, receipts = [],
@@ -465,18 +476,22 @@ function slotTiming(date, slotHour, startedAt) {
   };
 }
 
-function validKrxSession(session, slotHour) {
+export function validKrxSession(session, slotHour) {
   if (!session || !isDate(session.date)) return false;
   const day = new Date(session.date + 'T00:00:00.000Z').getUTCDay();
   const marketOpen = timestamp(session.marketOpen);
   const usSessionValid = isDate(session.usSession) && session.usSession <= session.date;
   const usClose = timestamp(session.usClose);
-  const priorUsCloseReady = slotHour !== 8 || usClose <= Date.parse(session.date + 'T08:00:00+09:00');
+  const priorUsCloseReady = slotHour !== 8 || (usSessionValid && session.usSession < session.date
+    && [1, 2, 3, 4, 5].includes(new Date(session.usSession).getUTCDay())
+    && Number.isFinite(usClose) && usClose <= Date.parse(session.date + 'T08:00:00+09:00')
+    && new Intl.DateTimeFormat('en-CA', {timeZone: 'America/New_York'}).format(usClose) === session.usSession
+    && new Date(usClose).toISOString().slice(0, 10) === session.usSession);
   return day >= 1 && day <= 5 && usSessionValid && Number.isFinite(usClose)
     && priorUsCloseReady && Number.isFinite(marketOpen) && kstDate(marketOpen) === session.date;
 }
 
-function slotGate(session, slotHour, startedAt) {
+function slotGate(session, slotHour, startedAt, exactStart) {
   if (!Number.isInteger(slotHour) || slotHour < SLOT_MIN || slotHour > SLOT_MAX) {
     throw new Error('invalid_slot');
   }
@@ -484,6 +499,7 @@ function slotGate(session, slotHour, startedAt) {
   if (!validKrxSession(session, slotHour)) return {status: 'invalid_session', timing: {}};
   if (kstDate(startedAt) !== session.date) return {status: 'wrong_session_date', timing: {}};
   const timing = slotTiming(session.date, slotHour, startedAt);
+  if (exactStart && timing.slot_lag_ms > 0) timing.lateness_status = 'missed';
   if (timing.lateness_status === 'early') return {status: 'before_slot', timing};
   if (timing.lateness_status === 'missed') return {status: 'missed_slot', timing};
   return {status: 'ready', timing};
@@ -518,14 +534,14 @@ function slotKey(date, hour, source) {
 }
 
 export async function runPerplexityCapture({
-  store, session, slotHour, runId = randomUUID(), key = process.env.PERPLEXITY_API_KEY,
+  store, session, slotHour, exactStart = false, runId = randomUUID(), key = process.env.PERPLEXITY_API_KEY,
   query = 'OCI Holdings 010060 official filing earnings solar polysilicon policy',
   searchType = 'web', fetcher = fetch, clock = () => new Date(),
 }) {
   const startedAt = iso(clock());
   const date = session?.date ?? kstDate(startedAt);
   const phase = capturePhase(startedAt);
-  const gate = slotGate(session, slotHour, startedAt);
+  const gate = slotGate(session, slotHour, startedAt, exactStart);
   if (gate.status !== 'ready') {
     const run = runRow({id: runId, source: 'perplexity_search', sessionDate: date, slotHour,
       phase, startedAt, status: gate.status, timing: gate.timing});
@@ -553,6 +569,7 @@ export async function runPerplexityCapture({
       status: meaningful.length ? 'changed' : 'no_change', requestId: result.provider_request_id,
       timing: gate.timing, receipts,
     });
+    if (exactStart) run.receipt_hashes = receiptHashes(receipts);
     run.version_count = inserted.length;
     run.meaningful_change_count = meaningful.length;
     await recordRun(store, run);
@@ -573,7 +590,7 @@ export async function runPerplexityCapture({
 }
 
 export async function runOfficialCapture({
-  store, session, slotHour, runId = randomUUID(), fredKey = process.env.FRED_API_KEY,
+  store, session, slotHour, exactStart = false, runId = randomUUID(), fredKey = process.env.FRED_API_KEY,
   dartKey = process.env.DART_API_KEY, dartCorpCode = process.env.DART_CORP_CODE_010060,
   dartBeginDate = session?.date, dartEndDate = session?.date,
   indicatorIds = Object.keys(INDICATORS), fetcher = fetch, clock = () => new Date(),
@@ -581,7 +598,7 @@ export async function runOfficialCapture({
   const startedAt = iso(clock());
   const date = session?.date ?? kstDate(startedAt);
   const phase = capturePhase(startedAt);
-  const gate = slotGate(session, slotHour, startedAt);
+  const gate = slotGate(session, slotHour, startedAt, exactStart);
   if (gate.status !== 'ready') {
     const run = runRow({id: runId, source: 'official_sources', sessionDate: date, slotHour,
       phase, startedAt, status: gate.status, timing: gate.timing});
@@ -642,6 +659,7 @@ export async function runOfficialCapture({
       phase: capturePhase(capturedAt || startedAt), startedAt, capturedAt,
       status, error, timing: gate.timing, receipts,
     });
+    if (exactStart) run.receipt_hashes = receiptHashes(receipts);
     run.version_count = inserted.length;
     run.meaningful_change_count = meaningful.length;
     run.dart_status = dart.status;

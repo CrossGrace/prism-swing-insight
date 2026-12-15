@@ -1,3 +1,4 @@
+import {releaseHome, storageHome} from '../tools/local_storage_paths.mjs';
 import {spawn, spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
@@ -12,7 +13,6 @@ export const REPOSITORY_URL = 'https://github.com/CrossGrace/prism-swing-insight
 export const DEFAULT_POLL_MS = 15 * 60 * 1000;
 const SHA_RE = /^[a-f0-9]{40}$/i;
 const MODULE_FILE = fileURLToPath(import.meta.url);
-const REPOSITORY_ROOT = path.resolve(path.dirname(MODULE_FILE), '..');
 
 function gitEnv() {
   const env = {};
@@ -47,10 +47,6 @@ export function readReleaseHead(remoteUrl = REPOSITORY_URL, ref = RELEASE_REF) {
 function inside(parent, target) {
   const relative = path.relative(path.resolve(parent), path.resolve(target));
   return relative !== '' && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
-}
-
-function requireOutside(parent, target, label) {
-  if (inside(parent, target)) throw new Error(label + '_must_be_separate');
 }
 
 function requireInside(parent, target, label) {
@@ -319,8 +315,7 @@ export async function runReleaseUpdate({
 } = {}) {
   if (ref !== RELEASE_REF) return {status: 'blocked', reason: 'unsupported_release_ref'};
   if (!root) throw new Error('release_home_required');
-  const absoluteRoot = path.resolve(root);
-  requireOutside(REPOSITORY_ROOT, absoluteRoot, 'release_home');
+  const absoluteRoot = releaseHome(root);
   mkdirSync(absoluteRoot, {recursive: true});
   const lock = lockHeld ? null : acquireManagerLock(absoluteRoot);
   if (!lockHeld && !lock) return {status: 'busy'};
@@ -377,8 +372,8 @@ export class LocalReleaseManager {
   constructor({root, storageRoot, port, env = process.env}) {
     this.env = env;
     this.worker = null;
-    this.root = root;
-    this.storageRoot = storageRoot;
+    this.root = releaseHome(root);
+    this.storageRoot = storageHome(storageRoot, this.root);
     this.port = port;
     this.child = null;
   }
@@ -388,6 +383,8 @@ export class LocalReleaseManager {
     const directory = path.join(this.root, 'versions', sha);
     if (!existsSync(directory)) return null;
     try { verifyReleaseWorktree(directory, sha); } catch { return null; }
+    storageHome(this.storageRoot, this.root);
+    storageHome(this.storageRoot, directory);
     const child = startDashboard(directory, this.port, this.storageRoot);
     if (!await waitForHealth(child, this.port)) {
       await stopDashboard(child);
@@ -415,7 +412,9 @@ export class LocalReleaseManager {
     const directory = path.join(this.root, 'versions', sha);
     if (!existsSync(path.join(directory, 'deploy/local-market-intelligence-worker.mjs'))) return;
     try { verifyReleaseWorktree(directory, sha); } catch { return; }
-    const worker = startWorker(directory, workerEnvironment(this.storageRoot, this.env));
+    storageHome(this.storageRoot, directory);
+    const worker = startWorker(directory, {...workerEnvironment(storageHome(this.storageRoot, this.root), this.env),
+      PRISM_LOCAL_RELEASE_HOME: this.root});
     this.worker = worker;
     worker.once('error', () => process.stdout.write('{"event":"mi_worker_error"}\n'));
     worker.once('close', () => {
@@ -463,11 +462,8 @@ export class LocalReleaseManager {
 function defaultPaths() {
   const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
   const prismHome = path.join(localAppData, 'PRISM');
-  const root = path.resolve(process.env.PRISM_LOCAL_RELEASE_HOME || path.join(prismHome, 'release-deploy'));
-  const storageRoot = path.resolve(process.env.PRISM_STORAGE_ROOT || path.join(prismHome, 'data'));
-  requireOutside(REPOSITORY_ROOT, root, 'release_home');
-  requireOutside(REPOSITORY_ROOT, storageRoot, 'sqlite_root');
-  requireOutside(root, storageRoot, 'sqlite_root');
+  const root = releaseHome(process.env.PRISM_LOCAL_RELEASE_HOME ?? path.join(prismHome, 'release-deploy'));
+  const storageRoot = storageHome(process.env.PRISM_STORAGE_ROOT ?? path.join(prismHome, 'data'), root);
   return {root, storageRoot};
 }
 

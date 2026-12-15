@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {mkdtempSync, rmSync} from 'node:fs';
+import {mkdtempSync, rmSync, symlinkSync, existsSync, mkdirSync, readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -9,7 +9,12 @@ import {claimIntake} from '../tools/local_market_intelligence_intake.mjs';
 import {runWorker} from '../deploy/local-market-intelligence-worker.mjs';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
 import {createPrismLocalStore, closePrismLocalStores} from '../tools/prism_local_store.mjs';
-import {MACRO, REPORTS, MI_INTAKE, MI_EVIDENCE, MI_RUNS, MI_SNAPSHOTS, WATCHLIST} from '../tools/market_intelligence_tables.mjs';
+import {MACRO, REPORTS, MI_INTAKE, MI_EVIDENCE, MI_RECEIPTS, MI_RUNS, MI_SNAPSHOTS, WATCHLIST} from '../tools/market_intelligence_tables.mjs';
+import handler from '../server/handlers/market-intelligence.mjs';
+import {marketIntelligenceContext, marketIntelligenceEvidence} from '../tools/market_intelligence_context.mjs';
+import {macroTimeline} from '../dashboard/swing/policy-lab/runtime/macro-context.mjs';
+import {validSession} from '../tools/market_intelligence_preopen.mjs';
+import {LocalReleaseManager} from '../deploy/local-release-manager.mjs';
 
 const date = '2025-12-10';
 const target = Date.parse(date + 'T08:00:00+09:00');
@@ -35,7 +40,7 @@ function fixture(t, {lag = 0, delay = 2000, searchDate = date, empty = false, fa
       observations: [{date: session.usSession, value: '4.2'}],
     });
     if (url.hostname === 'opendart.fss.or.kr') return Response.json({status: '013'});
-    if (url.hostname === 'api.perplexity.ai') return Response.json({results: empty ? [] : [{
+    if (url.hostname === 'api.perplexity.ai') return Response.json({id: 'req-1', results: empty ? [] : [{
       title: 'OCI Holdings update', url: 'https://example.invalid/oci', date: searchDate, snippet: 'solar',
     }]});
     throw new Error('unexpected_endpoint');
@@ -145,6 +150,15 @@ test('second write failure rolls back both rows, recovery only uses sealed evide
   const [row] = await store(REPORTS);
   assert.equal(row.available_at, recoveredAt.toISOString());
   assert.equal(row.snapshotAsOf, new Date(target + 2000).toISOString());
+  const at = Date.parse(date + 'T08:10:00+09:00');
+  assert.equal((await marketIntelligenceContext(store, '010060', at)).company, null);
+  assert.equal((await marketIntelligenceContext(store, '010060', date + 'T08:10:00+09:00')).company, null);
+  assert.equal((await marketIntelligenceContext(store, '010060', date + 'T08:20:00+09:00')).company.available_at,
+    recoveredAt.toISOString());
+  const evidence = await marketIntelligenceEvidence(store, {start: date, end: date, ticker: '010060'});
+  const replay = macroTimeline(evidence.rows, evidence.reports);
+  assert.equal(replay(at, '010060').company, null);
+  assert.equal(replay(+recoveredAt, '010060').company.available_at, row.available_at);
   await store(MI_EVIDENCE, {kind: 'eq.perplexity_search'}, {method: 'PATCH', body: {title: 'tampered'}});
   assert.equal(await run(), 'conflict');
   assert.equal(calls.length, 11);
@@ -223,3 +237,147 @@ async function checkDashboardView(t, port) {
     globalThis.fetch.mock.restore();
   }
 }
+
+test('a delayed source start after the exact claim cannot become on_time', async t => {
+  const {run, calls, store} = fixture(t);
+  let reads = 0;
+  assert.equal(await run({clock: () => new Date(target + (++reads > 3 ? 1 : 0))}), 'missed_slot');
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await store(MI_RUNS), []);
+});
+
+test('NYSE Sunday Dec 13, Saturday and mismatched New York dates fail before claim', async t => {
+  const {run, calls, store} = fixture(t);
+  const monday = '2026-12-14';
+  assert.equal(validSession({date: monday, marketOpen: monday + 'T09:00:00+09:00',
+    usSession: '2026-12-11', usClose: '2026-12-11T21:00:00Z'}), true);
+  for (const [usSession, usClose] of [['2026-12-13', '2026-12-13T21:00:00Z'],
+    ['2026-12-12', '2026-12-12T21:00:00Z'], ['2026-12-11', '2026-12-11T01:00:00Z']]) {
+    assert.equal(await run({clock: () => new Date(monday + 'T08:00:00+09:00'),
+      sessions: () => [{date: monday, marketOpen: monday + 'T09:00:00+09:00', usSession, usClose}]}),
+    'invalid_calendar');
+  }
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await store(MI_INTAKE), []);
+});
+
+test('receipt identity is bound before recovery even for plausible ranks', async t => {
+  for (const body of [{source_id: 'perplexity:other:999'}, {source_id: 'perplexity:req-1:2'},
+    {provider_request_id: 'other'}]) {
+    const {run, calls, store, root} = fixture(t);
+    await store(MI_INTAKE);
+    const db = new DatabaseSync(path.join(root, '4_local_database', 'prism.sqlite'));
+    db.exec(`CREATE TRIGGER offline BEFORE INSERT ON prism_records WHEN NEW.table_name = '${REPORTS}'
+      BEGIN SELECT RAISE(ABORT, 'fixture'); END;`);
+    assert.equal(await run(), 'unconfirmed');
+    db.exec('DROP TRIGGER offline');
+    db.close();
+    await store(MI_RECEIPTS, {source_id: 'eq.perplexity:req-1:1'}, {method: 'PATCH', body});
+    assert.equal(await run(), 'unconfirmed');
+    assert.deepEqual(await store(REPORTS), []);
+    assert.equal(calls.length, 11);
+  }
+});
+
+test('API rejects broken raw lineage before recheck and after conflict, including equivalent copies', async t => {
+  const {run, store, root} = fixture(t);
+  const old = process.env.PRISM_STORAGE_ROOT;
+  process.env.PRISM_STORAGE_ROOT = root;
+  t.after(() => {
+    if (old === undefined) delete process.env.PRISM_STORAGE_ROOT;
+    else process.env.PRISM_STORAGE_ROOT = old;
+  });
+  const read = async params => {
+    const response = await handler(new Request('http://localhost/api/market-intelligence?' +
+      new URLSearchParams({ticker: '010060', ...params})));
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  assert.equal(await run(), 'published');
+  const [macro] = await store(MACRO);
+  closePrismLocalStores();
+  assert.deepEqual((await read({date})).macro, macro);
+  assert.equal((await read({asOf: date + 'T08:10:00+09:00'})).company.sourceClass, 'observed');
+  await store(MI_EVIDENCE, {kind: 'eq.perplexity_search'}, {method: 'PATCH', body: {title: 'tampered'}});
+  assert.equal((await read({date})).report, null);
+  assert.equal((await read({})).macro, null);
+  assert.equal(await run(), 'conflict');
+  assert.equal((await store(MI_INTAKE))[0].status, 'conflict');
+  await store(MACRO, {}, {method: 'POST', body: {...macro, stage: '07', sourceClass: null, intakeId: null}});
+  const view = await read({asOf: date + 'T08:10:00+09:00'});
+  assert.equal(view.today, null);
+  assert.equal(view.company, null);
+  assert.deepEqual((await read({})).recentDates, []);
+  await store(REPORTS, {}, {method: 'POST', body: {ticker: '010060', report_date: session.usSession,
+    phase: 'preopen', collected_at: session.usSession + 'T08:00:00+09:00', sections: []}});
+  assert.equal((await read({})).report.report_date, session.usSession);
+  assert.equal((await read({date})).report, null);
+});
+
+test('manager and worker reject overlapping roots and database redirects before initialization', async t => {
+  const {root, run, env, calls} = fixture(t);
+  const release = fixture(t).root;
+  const alias = path.join(root, 'alias');
+  symlinkSync(release, alias, 'dir');
+  for (const storageRoot of ['relative', release, path.dirname(release), path.join(alias, 'missing')])
+    assert.throws(() => new LocalReleaseManager({root: release, storageRoot, env}), /sqlite_root/);
+  assert.equal(await run({env: {...env, PRISM_LOCAL_RELEASE_HOME: release, PRISM_STORAGE_ROOT: alias}}),
+    'invalid_storage');
+  assert.equal(await run({env: {...env, PRISM_STORAGE_ROOT: 'relative'}}), 'invalid_storage');
+  symlinkSync(release, path.join(root, '4_local_database'), 'dir');
+  assert.equal(await run(), 'invalid_storage');
+  await assert.rejects(createPrismLocalStore({root})(MI_INTAKE), /sqlite_root_redirect/);
+  assert.equal(existsSync(path.join(release, 'prism.sqlite')), false);
+  const other = fixture(t);
+  const dir = path.join(other.root, '4_local_database');
+  mkdirSync(dir);
+  const destination = path.join(release, 'missing.sqlite');
+  symlinkSync(destination, path.join(dir, 'prism.sqlite'));
+  assert.equal(await other.run(), 'invalid_storage');
+  assert.equal(existsSync(destination), false);
+  assert.deepEqual(calls, []);
+});
+
+test('late source clocks are recorded as missed even after the worker start check', async t => {
+  const {run, calls, store} = fixture(t);
+  let reads = 0;
+  assert.equal(await run({clock: () => new Date(target + (++reads > 4 ? 1 : 0))}), 'missed_slot');
+  const sources = (await store(MI_RUNS)).filter(row => row.source !== 'preopen_snapshot');
+  assert.equal(sources.length, 2);
+  assert.ok(sources.every(row => row.slot_lag_ms === 1 && row.lateness_status === 'missed'));
+  assert.deepEqual(calls, []);
+});
+
+test('calendar Python must be absolute and documented with pinned dependencies', async t => {
+  const {run, calls, env, store} = fixture(t);
+  for (const python of ['', 'relative/python']) {
+    assert.equal(await run({env: {...env, PRISM_MI_PYTHON: python}, sessions: undefined}), 'unconfirmed');
+  }
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await store(MI_INTAKE), []);
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  for (const text of ['PRISM_MI_PYTHON', 'absolute path', 'pandas-market-calendars==5.3.1.2', 'Asia/Seoul'])
+    assert.ok(readme.includes(text));
+});
+
+test('observed company reports require a valid publication time and legacy reports retain collection time', () => {
+  const legacy = {ticker: '010060', report_date: date, phase: 'preopen', collected_at: date + 'T08:00:02+09:00'};
+  const at = target + 30 * 60_000;
+  const lookup = row => macroTimeline([], [row])(at, legacy.ticker).company;
+  assert.equal(lookup(legacy), legacy);
+  for (const fields of [{}, {available_at: null}, {available_at: 'invalid'},
+    {available_at: date + 'T08:00:01+09:00'}, {available_at: date + 'T09:00:00+09:00'}])
+    assert.equal(lookup({...legacy, sourceClass: 'observed', ...fields}), null);
+});
+
+test('altering a run request ID or start time invalidates both published rows', async t => {
+  for (const body of [{provider_request_id: 'other'}, {started_at: new Date(target + 1).toISOString()},
+    {slot_lag_ms: 1}]) {
+    const {run, store, calls} = fixture(t);
+    assert.equal(await run(), 'published');
+    await store(MI_RUNS, {source: 'eq.perplexity_search'}, {method: 'PATCH', body});
+    assert.equal(await run(), 'conflict');
+    assert.equal(await run(), 'conflict');
+    assert.equal(calls.length, 11);
+  }
+});

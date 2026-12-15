@@ -40,7 +40,9 @@ export function macroTimeline(rows = [], reports = []) {
       return entry ? [{date, availableAt: entry.available_at, summary: entry.executive_summary}] : [];
     });
     const company = reports.find(row => row.ticker === ticker && row.report_date === day && row.phase === 'preopen'
-      && timestamp(row.collected_at) <= asOf && timestamp(row.collected_at) < Date.parse(day + 'T09:00:00+09:00')) ?? null;
+      && acquiredBefore({...row, captured_at: row.collected_at,
+        available_at: Object.hasOwn(row, 'available_at') || row.intakeId || row.sourceClass === 'observed'
+          ? row.available_at : row.collected_at}, asOf)) ?? null;
     return {date: day, ticker, asOf: new Date(asOf).toISOString(), today: snapshot,
       executiveSummaries: summaries, summaryDays: summaries.length, company};
   };

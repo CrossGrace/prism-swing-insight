@@ -44,18 +44,18 @@ export async function collectMarketIntelligenceSlot({
   searchKey, searchQuery = 'OCI Holdings 010060 official filing earnings solar polysilicon policy',
   searchType = 'web', summaryKey, summaryPolicy = 'optimized', indicatorIds,
   fetcher = fetch, searchFetcher = fetcher, officialFetcher = fetcher, summaryFetcher = fetcher,
-  clock = () => new Date(), summarize = true, runIds,
+  clock = () => new Date(), summarize = true, runIds, exactStart = false,
 }) {
   if (typeof store !== 'function') throw new Error('missing_local_store');
   const selectedIndicators = indicatorIds ?? (slotHour === 8 || slotHour >= 16
     ? Object.keys(INDICATORS) : intradayIndicatorIds);
   const [official, search] = await Promise.all([
     runOfficialCapture({
-      store, session, slotHour, fredKey, dartKey, dartCorpCode,
+      store, session, slotHour, exactStart, fredKey, dartKey, dartCorpCode,
       dartBeginDate, dartEndDate, indicatorIds: selectedIndicators, runId: runIds?.official, fetcher: officialFetcher, clock,
     }),
     runPerplexityCapture({
-      store, session, slotHour, key: searchKey, query: searchQuery,
+      store, session, slotHour, exactStart, key: searchKey, query: searchQuery,
       searchType, runId: runIds?.search, fetcher: searchFetcher, clock,
     }),
   ]);

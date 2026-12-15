@@ -3,7 +3,7 @@ import {SECTIONS} from '../dashboard/swing/policy-lab/market-intelligence-config
 import {
   MI_EVIDENCE, MI_RECEIPTS, MI_SNAPSHOTS,
 } from './market_intelligence_tables.mjs';
-import {canonicalJson, recordRun} from './market_intelligence_capture.mjs';
+import {canonicalJson, recordRun, validKrxSession} from './market_intelligence_capture.mjs';
 
 const SECTION_IDS = Object.keys(SECTIONS);
 export const MAX_SLOT_DELAY_MS = 15 * 60_000;
@@ -28,16 +28,7 @@ function kstDate(value) {
 export const slotStart = date => Date.parse(date + 'T08:00:00+09:00');
 export const preopenDeadline = date => Date.parse(date + 'T08:50:00+09:00');
 
-export function validSession(session) {
-  if (!session || !isDate(session.date)) return false;
-  const weekday = new Date(session.date + 'T00:00:00.000Z').getUTCDay();
-  const marketOpen = timestamp(session.marketOpen);
-  const usSessionValid = isDate(session.usSession) && session.usSession <= session.date;
-  const usClose = timestamp(session.usClose);
-  return weekday >= 1 && weekday <= 5 && usSessionValid && Number.isFinite(usClose)
-    && usClose <= slotStart(session.date)
-    && Number.isFinite(marketOpen) && kstDate(marketOpen) === session.date;
-}
+export const validSession = session => validKrxSession(session, 8);
 
 function blocked(reason) {
   return {status: 'blocked', reason, snapshot: null};
