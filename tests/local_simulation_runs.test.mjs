@@ -342,3 +342,73 @@ test('a locked SQLite store fails closed without creating a simulation run', asy
     assert.equal((await savedRunRows(root)).length, 0);
   });
 });
+
+test('local replay never reuses a parent run’s conflicting observed projections', async () => {
+  await withRoot(async root => {
+    const sourceRunId = uuidFor(41);
+    const at = observed + 'T08:00:00+09:00';
+    const stale = {report_date: observed, phase: 'preopen', ticker, sourceClass: 'observed',
+      intakeId: '010060:' + observed + ':08', collected_at: at, captured_at: at, available_at: at};
+    const market = ['KOSPI_DAILY', 'KOSDAQ_DAILY'].map(series =>
+      ({series, id: series, source: 'fixture', value: 1, observedAt: at, availableAt: at}));
+    await postRows(root, 'prism_mi_local_intake', [{id: stale.intakeId, date: observed, status: 'conflict'}]);
+    await postRows(root, 'prism_market_intelligence_reports', [stale], 'ticker,report_date');
+    await postRows(root, 'prism_simulation_runs', [{id: sourceRunId, owner_id: ownerId, summary: {ticker},
+      result: {evidence: {market}, macroEvidence: {rows: [stale], reports: [stale]}}}]);
+    const saved = await invoke('GET', null, {id: sourceRunId});
+    assert.deepEqual(saved.body.result.macroEvidence, {rows: [], reports: []});
+    const {status, body} = await invoke('POST', {id: uuidFor(42), ticker, dataset: makeDataset(),
+      start: observed, end: observed, scope: 'all', initialCapital: 10000000, persistResult: false,
+      policy: {...policy, sourceRunId, marketEnabled: true, lunaEnabled: false}});
+    assert.equal(status, 200, body.message);
+    assert.deepEqual(body.result.macroEvidence, {rows: [], reports: []});
+    assert.equal(body.result.provider.macroCoverage[0].reportAt, null);
+  });
+});
+
+test('saved decisions and plans lose conflicting evidence without rewriting fills', async () => {
+  await withRoot(async root => {
+    const id = uuidFor(43);
+    const plan = planRow(observed, 'observed');
+    const decision = {...plan, version: 'A1-v2', mode: 'retrospective',
+      evidence: [{id: 'macro:X', availableAt: plan.as_of}]};
+    const comparison = row => ({records: [row], expected: 1, covered: 1, missing: []});
+    const result = {orders: [{id: 'order'}], events: [{id: 'fill'}], trades: [{id: 'trade'}],
+      agentComparison: comparison(decision), orderPlanComparison: comparison(plan)};
+    await postRows(root, 'prism_agent_daily_decisions', [plan, decision], 'ticker,version,mode,target_date');
+    await postRows(root, 'prism_simulation_runs', [{id, owner_id: ownerId,
+      summary: {ticker, start: observed, end: observed}, result}]);
+    assert.deepEqual((await invoke('GET', null, {id})).body.result, result);
+    await postRows(root, 'prism_mi_local_intake', [{id: ticker + ':' + observed + ':08',
+      date: observed, status: 'conflict'}]);
+    const saved = await invoke('GET', null, {id});
+    assert.equal(saved.status, 200);
+    for (const key of ['agentComparison', 'orderPlanComparison']) {
+      assert.deepEqual(saved.body.result[key], {records: [], expected: 1, covered: 0, missing: [observed]});
+    }
+    for (const key of ['orders', 'events', 'trades']) assert.deepEqual(saved.body.result[key], result[key]);
+    assert.deepEqual((await savedRunRows(root))[0].result, result);
+  });
+});
+
+test('saved mixed plan retry keeps only matching records and the original execution ledger', async () => {
+  await withRoot(async root => {
+    await seedScenario(root);
+    const input = requestInput({id: uuidFor(44)});
+    const saved = await invoke('POST', input);
+    assert.equal(saved.status, 201);
+    const result = saved.body.result;
+    assert.equal(result.orderPlanComparison.records.length, 2);
+    assert.ok(result.orderPlanComparison.records.every(row => row.adjustment));
+    await postRows(root, 'prism_mi_local_intake', [{id: ticker + ':' + observed + ':08',
+      date: observed, status: 'conflict'}]);
+    const retry = await invoke('POST', input);
+    assert.equal(retry.status, 200);
+    const {orderPlanComparison, ...ledger} = retry.body.result;
+    assert.deepEqual(orderPlanComparison.records.map(row => row.target_date), [historical]);
+    assert.deepEqual(orderPlanComparison.missing, [observed]);
+    assert.equal(orderPlanComparison.covered, 1);
+    assert.deepEqual({...ledger, orderPlanComparison: result.orderPlanComparison}, result);
+    assert.deepEqual((await savedRunRows(root))[0].result, result);
+  });
+});

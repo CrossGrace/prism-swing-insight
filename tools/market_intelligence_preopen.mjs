@@ -1,14 +1,15 @@
 import {createHash, randomUUID} from 'node:crypto';
 import {SECTIONS} from '../dashboard/swing/policy-lab/market-intelligence-config.mjs';
 import {
-  MI_EVIDENCE, MI_RECEIPTS, MI_SNAPSHOTS,
+  MI_COMPLETIONS, MI_EVIDENCE, MI_INTAKE, MI_RECEIPTS, MI_SNAPSHOTS,
 } from './market_intelligence_tables.mjs';
-import {canonicalJson, recordRun} from './market_intelligence_capture.mjs';
+import {canonicalJson, recordRun, unsupportedPrecision, validKrxSession} from './market_intelligence_capture.mjs';
+import {byId, completion, digest, existingRows, key, MAX_SLOT_DELAY_MS, preopenDeadline, committedHashes, publishedHashes, slotStart, verifiedRows} from './local_market_intelligence_verification.mjs';
 
 const SECTION_IDS = Object.keys(SECTIONS);
-const MAX_SLOT_DELAY_MS = 15 * 60_000;
+export {MAX_SLOT_DELAY_MS, preopenDeadline, slotStart};
 const sha256 = value => createHash('sha256').update(String(value)).digest('hex');
-const timestamp = value => Date.parse(value);
+const timestamp = value => unsupportedPrecision(value) ? NaN : Date.parse(value);
 const iso = value => new Date(value).toISOString();
 const kstIso = value => new Date(+new Date(value) + 9 * 3_600_000).toISOString().replace(/Z$/, '+09:00');
 const isDate = value => {
@@ -25,19 +26,7 @@ function kstDate(value) {
   return fields.year + '-' + fields.month + '-' + fields.day;
 }
 
-const slotStart = date => Date.parse(date + 'T08:00:00+09:00');
-const preopenDeadline = date => Date.parse(date + 'T08:50:00+09:00');
-
-function validSession(session) {
-  if (!session || !isDate(session.date)) return false;
-  const weekday = new Date(session.date + 'T00:00:00.000Z').getUTCDay();
-  const marketOpen = timestamp(session.marketOpen);
-  const usSessionValid = isDate(session.usSession) && session.usSession <= session.date;
-  const usClose = timestamp(session.usClose);
-  return weekday >= 1 && weekday <= 5 && usSessionValid && Number.isFinite(usClose)
-    && usClose <= slotStart(session.date)
-    && Number.isFinite(marketOpen) && kstDate(marketOpen) === session.date;
-}
+export const validSession = session => validKrxSession(session, 8);
 
 function blocked(reason) {
   return {status: 'blocked', reason, snapshot: null};
@@ -69,21 +58,25 @@ function sourceRunReady(result, source, date, asOf) {
 }
 
 function validEvidenceAt(row, receipt, date, asOfMs) {
+  const firstCapture = timestamp(row?.captured_at);
+  const firstAvailable = timestamp(row?.available_at);
   const captured = timestamp(receipt?.captured_at);
   const available = timestamp(receipt?.available_at);
   const published = row?.published_at ? timestamp(row.published_at) : null;
   const updated = row?.last_updated_at ? timestamp(row.last_updated_at) : null;
   const observed = row?.indicator?.observedAt ? timestamp(row.indicator.observedAt) : null;
-  return row && receipt && row.reconstructed !== true && row.origin === 'direct_capture'
+  return row && receipt && ![row.published_raw, row.last_updated_raw].some(unsupportedPrecision)
+    && row.reconstructed !== true && row.origin === 'direct_capture'
     && row.observed === true && receipt.availability_basis !== 'unverified'
     && Number.isFinite(captured) && Number.isFinite(available)
+    && firstCapture <= firstAvailable && firstCapture <= captured && firstAvailable <= available
     && captured <= available && available <= asOfMs
-    && (!row.published_at || Number.isFinite(published) && published <= available)
-    && (!row.last_updated_at || Number.isFinite(updated) && updated <= available)
+    && (!row.published_at || Number.isFinite(published) && published <= firstAvailable)
+    && (!row.last_updated_at || Number.isFinite(updated) && updated <= firstAvailable)
     && (!row.published_date || isDate(row.published_date) && row.published_date <= date)
     && (!row.last_updated_date || isDate(row.last_updated_date) && row.last_updated_date <= date)
     && (!row.observation_date || isDate(row.observation_date) && row.observation_date <= date)
-    && (!row.indicator?.observedAt || Number.isFinite(observed) && observed <= available)
+    && (!row.indicator?.observedAt || Number.isFinite(observed) && observed <= firstAvailable)
     && receipt.evidence_id === row.evidence_id
     && receipt.source_version_id === row.id
     && receipt.content_sha256 === row.content_hash;
@@ -91,7 +84,8 @@ function validEvidenceAt(row, receipt, date, asOfMs) {
 
 function sourceForPointB(row, receipt) {
   return {
-    id: row.evidence_id, sourceVersionId: row.id, sourceId: row.source_id,
+    id: row.evidence_id, sourceVersionId: row.id, sourceId: receipt.source_id, receiptId: receipt.id, runId: receipt.run_id,
+    contentSha256: row.content_hash,
     kind: row.kind, source: row.source, title: row.title, url: row.url, excerpt: row.excerpt,
     date: row.published_date || row.observation_date || null,
     publishedAt: row.published_at || null, lastUpdatedAt: row.last_updated_at || null,
@@ -181,9 +175,9 @@ export function validatePacketV1(packet, snapshot) {
 }
 
 export async function createObservedPreopenSnapshot({
-  store, session, slotHour = 8, searchRun, officialRun, clock = () => new Date(),
+  store, session, slotHour = 8, searchRun, officialRun, intakeId, clock = () => new Date(),
 }) {
-  const asOf = iso(clock());
+  let asOf = iso(clock());
   const date = session?.date;
   if (!validSession(session)) {
     await logBlocked(store, isDate(date) ? date : kstDate(asOf), asOf, 'not_krx_session');
@@ -195,6 +189,7 @@ export async function createObservedPreopenSnapshot({
   }
   const snapshotId = 'preopen:010060:' + date;
   const [existing] = await store(MI_SNAPSHOTS, {id: 'eq.' + snapshotId, limit: 1});
+  if (existing?.intake_id) return blocked('snapshot_already_sealed');
   if (existing?.id === snapshotId && existing.snapshot?.snapshotId === snapshotId
       && existing.snapshot.source === 'observed' && existing.snapshot.origin === 'direct_capture'
       && validateSnapshotV1(existing.snapshot) && existing.packet?.sourceClass === 'observed'
@@ -263,6 +258,10 @@ export async function createObservedPreopenSnapshot({
   })).sort((left, right) => left.evidenceId.localeCompare(right.evidenceId));
   const capturedAt = [searchRun.run.started_at, officialRun.run.started_at].sort()[0];
   const availableAt = evidence.map(item => item.availableAt).sort().at(-1);
+  const generated = +clock();
+  if (!(generated >= asOfMs && generated <= slotStart(date) + MAX_SLOT_DELAY_MS))
+    return blocked('delayed_0800_slot');
+  asOf = iso(generated);
   const core = {
     contractVersion: 'agentic-v1', snapshotId, ticker: '010060', tradeDate: date,
     source: 'observed', origin: 'direct_capture', asOf, capturedAt, availableAt, evidence,
@@ -281,18 +280,41 @@ export async function createObservedPreopenSnapshot({
   }
   const stored = {
     id: snapshotId, snapshot, packet,
+    ...(intakeId ? {intake_id: intakeId, runs_hash: digest([officialRun.run, searchRun.run])} : {}),
     source_version_ids: referenceRows.map(item => item.sourceVersionId),
     receipt_ids: referenceRows.map(item => item.receiptId),
     references: referenceRows,
     source_run_ids: [officialRun.run.id, searchRun.run.id],
     created_at: asOf,
   };
-  const inserted = await store(MI_SNAPSHOTS, {on_conflict: 'id'}, {
-    method: 'POST', body: JSON.stringify([stored]),
-    prefer: 'resolution=ignore-duplicates,return=representation',
-  });
+  const expired = new Error('delayed_0800_slot');
+  const checkCreation = () => {
+    const at = +clock();
+    if (!(at >= generated && at <= slotStart(date) + MAX_SLOT_DELAY_MS)) throw expired;
+  };
+  let inserted;
+  try {
+    checkCreation();
+    inserted = await store(MI_SNAPSHOTS, {on_conflict: 'id'}, {
+      method: 'POST', body: JSON.stringify([stored]),
+      prefer: 'resolution=ignore-duplicates,return=representation', beforeCommit: checkCreation,
+    });
+  } catch (error) {
+    if (error === expired) return blocked(expired.message);
+    throw error;
+  }
+  if (inserted.length && intakeId) {
+    const at = +clock();
+    if (!(generated <= at && at <= slotStart(date) + MAX_SLOT_DELAY_MS)) return blocked(expired.message);
+    const proof = completion(stored, at);
+    const [saved] = await store(MI_COMPLETIONS, {on_conflict: 'id'}, {
+      method: 'POST', body: JSON.stringify([proof]), prefer: 'resolution=ignore-duplicates,return=representation',
+    });
+    if (!saved || canonicalJson(saved) !== canonicalJson(proof)) return blocked('snapshot_unconfirmed');
+  }
   if (inserted.length) return {status: 'created', snapshot, packet};
   const [saved] = await store(MI_SNAPSHOTS, {id: 'eq.' + snapshotId, limit: 1});
+  if (saved?.intake_id) return blocked('snapshot_already_sealed');
   if (saved?.id === snapshotId && saved.snapshot?.snapshotId === snapshotId
       && saved.snapshot.contentSha256 === snapshot.contentSha256
       && saved.snapshot.source === 'observed' && saved.snapshot.origin === 'direct_capture'
@@ -314,17 +336,22 @@ export function validatePointBObservedInput(input, asOf) {
     return {valid: false, reason: 'invalid_snapshot_contract'};
   }
   const deadline = preopenDeadline(date);
+  const seal = timestamp(input.snapshot.asOf);
   const macro = input.macro;
   const company = input.company;
   if (macro.phase !== 'preopen' || company.phase !== 'preopen'
       || macro.report_date !== date || company.report_date !== date
       || macro.reconstructed || company.reconstructed || Object.hasOwn(macro, 'executive_summary')
       || !Number.isFinite(start) || start < timestamp(input.snapshot.asOf) || !(start < deadline)
+      || !(timestamp(macro.captured_at) <= seal && timestamp(macro.available_at) <= start
+        && timestamp(macro.captured_at) <= timestamp(macro.available_at) && timestamp(company.collected_at) <= seal)
+      || Object.hasOwn(company, 'available_at') && !(timestamp(company.collected_at) <= timestamp(company.available_at)
+        && timestamp(company.available_at) <= start)
       || !Array.isArray(macro.indicators) || !macro.indicators.length
       || !macro.indicators.every(item => item && item.status === 'current'
         && Number.isFinite(item.value) && Number.isFinite(timestamp(item.capturedAt))
         && Number.isFinite(timestamp(item.availableAt)) && timestamp(item.capturedAt) <= timestamp(item.availableAt)
-        && timestamp(item.availableAt) <= start
+        && timestamp(item.availableAt) <= seal
         && (!item.publishedAt || Number.isFinite(timestamp(item.publishedAt)) && timestamp(item.publishedAt) <= timestamp(item.availableAt))
         && (!item.lastUpdatedAt || Number.isFinite(timestamp(item.lastUpdatedAt)) && timestamp(item.lastUpdatedAt) <= timestamp(item.availableAt))
         && (!item.observationDate || item.observationDate <= date)
@@ -334,13 +361,14 @@ export function validatePointBObservedInput(input, asOf) {
   }
   if (!Array.isArray(company.sections) || !company.sections.length || !company.sections.every(section =>
     section && typeof section.summary === 'string' && section.summary.trim()
-      && (!section.availableAt || timestamp(section.availableAt) <= start)
+      && (!section.availableAt || timestamp(section.availableAt) <= timestamp(company.collected_at))
       && Array.isArray(section.sources)
       && section.sources.every(source => !source.reconstructed
-        && (!source.publishedAt || timestamp(source.publishedAt) <= start)
-        && (!source.lastUpdatedAt || timestamp(source.lastUpdatedAt) <= start)
+        && (!source.publishedAt || timestamp(source.publishedAt) <= timestamp(company.collected_at))
+        && (!source.lastUpdatedAt || timestamp(source.lastUpdatedAt) <= timestamp(company.collected_at))
+        && (!source.capturedAt || timestamp(source.capturedAt) <= timestamp(source.availableAt))
         && (!source.date || source.date <= date)
-        && (!source.availableAt || timestamp(source.availableAt) <= start)
+        && (!source.availableAt || timestamp(source.availableAt) <= timestamp(company.collected_at))
         && (!source.publishedAt || !source.availableAt || timestamp(source.publishedAt) <= timestamp(source.availableAt))
         && (!source.lastUpdatedAt || !source.availableAt || timestamp(source.lastUpdatedAt) <= timestamp(source.availableAt))))) {
     return {valid: false, reason: 'invalid_company_evidence'};
@@ -349,11 +377,36 @@ export function validatePointBObservedInput(input, asOf) {
 }
 
 export async function exportObservedPreopen(store, {date, asOf}) {
+  if (!store.localRead) return readSnapshot(store, {date, asOf}, false);
+  return store.localRead(async read => {
+    const [claim] = read(MI_INTAKE, byId(key(date)));
+    const [stored] = read(MI_SNAPSHOTS, byId('preopen:010060:' + date));
+    if (!claim && !stored?.intake_id) return readSnapshot(read, {date, asOf});
+    const rows = existingRows(read, date);
+    const proof = claim?.status === 'published' && await publishedHashes(read, claim, rows, readSnapshot);
+    if (!proof || !(timestamp(proof.asOf) <= timestamp(asOf))) {
+      return {status: 'unavailable', reason: 'publication_unverified'};
+    }
+    const [macro, company] = rows.map(row => ({...row, asOf: proof.asOf, available_at: proof.asOf}));
+    return validatePointBObservedInput({source: 'observed', snapshot: stored.snapshot,
+      packet: stored.packet, macro, company}, asOf).valid
+      ? {status: 'ready', source: 'observed', snapshot: stored.snapshot, packet: stored.packet, macro, company}
+      : {status: 'unavailable', reason: 'invalid_publication_time'};
+  });
+}
+
+// Used only inside a transaction which validates the source and publication.
+export const verifyIntakeRows = (read, claim, asOf, timing) => verifiedRows(read, claim, asOf, readSnapshot, timing);
+export const verifyCommittedHashes = (read, claim, rows, timing) => committedHashes(read, claim, rows, readSnapshot, timing);
+export const verifyPublishedHashes = (read, claim, rows, timing) => publishedHashes(read, claim, rows, readSnapshot, timing);
+
+async function readSnapshot(store, {date, asOf}, verified = true) {
   if (!isDate(date)) return {status: 'unavailable', reason: 'invalid_date'};
   const start = timestamp(asOf);
   if (!Number.isFinite(start) || kstDate(start) !== date) return {status: 'unavailable', reason: 'not_same_session_date'};
   if (start >= preopenDeadline(date)) return {status: 'unavailable', reason: 'after_0850_deadline'};
   const [stored] = await store(MI_SNAPSHOTS, {id: 'eq.preopen:010060:' + date, limit: 1});
+  if (!verified && stored?.intake_id) return {status: 'unavailable', reason: 'publication_unverified'};
   const snapshot = stored?.snapshot;
   const packet = stored?.packet;
   if (!stored || stored.id !== 'preopen:010060:' + date || !snapshot || !packet
@@ -386,10 +439,10 @@ export async function exportObservedPreopen(store, {date, asOf}) {
   const indicators = macroPairs.map(({row, receipt}) => {
     const item = row.indicator;
     if (!item) return null;
-    const observedAt = item.observedAt || (isDate(item.observationDate) ? item.observationDate + 'T00:00:00+09:00' : null);
     return {
       ...item, capturedAt: receipt.captured_at, availableAt: receipt.available_at,
-      observedAt, evidenceId: row.evidence_id, sourceVersionId: row.id,
+      observedAt: item.observedAt ?? null, evidenceId: row.evidence_id, sourceVersionId: row.id,
+      receiptId: receipt.id, runId: receipt.run_id, contentSha256: row.content_hash,
       lastUpdatedAt: row.last_updated_at || null, reconstructed: false,
       observedPrecision: item.observedAt ? 'timestamp' : 'date',
     };

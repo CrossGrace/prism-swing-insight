@@ -6,7 +6,7 @@ import {marketTimeline, openTime, priorVolatility, timestamp} from './v3-market.
 import {v3Supervisors} from './v3-study.mjs';
 import {ladderSupervisor} from './v4-study.mjs';
 
-import {macroTimeline} from './macro-context.mjs';
+import {macroTimeline, companyAvailability} from './macro-context.mjs';
 
 const roles = ['market', 'buy', 'sell'];
 const dateAt = at => new Date(at + 9 * 3_600_000).toISOString().slice(0, 10);
@@ -39,7 +39,7 @@ export function replayWithSupervision(ticker, all, sessions, policy, capital, ev
   const macroCoverage = sampleMacro && sessions.map(({date}) => {
     const context = sampleMacro(openTime(date, 9 * 60), ticker);
     return {date, snapshotAt: context.today?.available_at ?? null, summaryDays: context.summaryDays,
-      reportAt: context.company?.collected_at ?? null};
+      reportAt: context.company ? companyAvailability(context.company) : null};
   });
   const {accepted, audit} = decisionTimeline(candidate, ticker, sample, experienceTimeline());
   const observed = accepted.filter(row => row.status === 'OBSERVED' && !row.usesMemory);

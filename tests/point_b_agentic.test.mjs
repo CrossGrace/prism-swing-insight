@@ -251,7 +251,8 @@ test('hash-matching local records cannot promote unproven observed provenance', 
     store: async () => [],
   });
   assert.equal(result.sourceProof[day].status, 'UNVERIFIED');
-  assert.equal(result.sourceProof[day].reason, 'S1_EXPORT_UNAVAILABLE');
+  // Without an attested decision there is no verified cutoff for export.
+  assert.equal(result.sourceProof[day].reason, 'S3_RECORD_MISSING');
   assert.equal(result.onEligibility, 'UNVERIFIED');
   assert.equal(result.on.net, null);
   assert.equal(result.difference, null);

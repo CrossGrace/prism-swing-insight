@@ -3,10 +3,10 @@ import {readFile} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
 import {COMPANIES} from '../dashboard/swing/policy-lab/market-intelligence-config.mjs';
 import {AGENT_ACTIONS, AGENT_MODES, AGENT_VERSION, AGENT_VERSIONS, isAgentDay, validAgentDecision} from '../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
-import {kstDate} from '../dashboard/swing/policy-lab/runtime/macro-context.mjs';
+import {kstDate, companyAvailability} from '../dashboard/swing/policy-lab/runtime/macro-context.mjs';
 import {LUNA_EFFORT, LUNA_MODEL} from '../dashboard/swing/policy-lab/runtime/v3-decisions.mjs';
 import {MARKET_SERIES, openTime, timestamp} from '../dashboard/swing/policy-lab/runtime/v3-market.mjs';
-import {marketIntelligenceContext} from './market_intelligence_context.mjs';
+import {marketIntelligenceContext, withVerifiedMarketRead} from './market_intelligence_context.mjs';
 import {ARCHIVE, MACRO, REPORTS, marketIntelligenceStore, WATCHLIST} from './local_market_intelligence_store.mjs';
 
 export const DECISIONS = 'prism_agent_daily_decisions';
@@ -17,6 +17,8 @@ const AGENT_READ_PAGE_SIZE = 150;
 
 export async function readAgentDecisions(store, ticker, {start, end, mode, limit = MAX_AGENT_READ_ROWS,
   version = AGENT_VERSION, versions = 'current'} = {}) {
+  if (store.localRead) return withVerifiedMarketRead(store, read =>
+    readAgentDecisions(read, ticker, {start, end, mode, limit, version, versions}));
   const selected = versions === 'all' ? AGENT_VERSIONS : [version];
   if (selected.some(item => !AGENT_VERSIONS.includes(item))
       || !['current', 'all'].includes(versions)
@@ -78,6 +80,7 @@ export const isKrxWeekday = day => isAgentDay(day)
 
 export async function hasLocalKrxSession(store, ticker, day) {
   if (!isKrxWeekday(day)) return false;
+  if (store.localRead) return withVerifiedMarketRead(store, read => hasLocalKrxSession(read, ticker, day));
   const [archive, macro, reports] = await Promise.all([
     store(ARCHIVE, {ticker: 'eq.' + ticker, report_date: 'eq.' + day, select: 'report_date', limit: 1}),
     store(MACRO, {ticker: 'eq.' + ticker, report_date: 'eq.' + day, phase: 'eq.preopen',
@@ -278,7 +281,7 @@ export function packAgentEvidence(context, archive, asOf) {
     })));
   const briefing = (company?.sections ?? []).flatMap(section => section.summary ? [{
     id: 'company:' + section.id, kind: section.id, text: section.summary.slice(0, 1200),
-    availableAt: company.collected_at, sources: section.sources,
+    availableAt: companyAvailability(company), sources: section.sources,
   }] : []);
   return [...new Map([...indicators, ...summaries, ...briefing, ...archiveEvidence(archive, asOf)]
     .filter(item => timestamp(item.availableAt) <= asOf).map(item => [item.id, item])).values()];
@@ -363,6 +366,11 @@ async function askLuna(key, input, fetcher) {
   }
 }
 
+export function localSourceLink(row) {
+  if (!row?.snapshotId || !row.packetId || !row.packetSha256) return {};
+  return {snapshotId: row.snapshotId, packetId: row.packetId, packetSha256: row.packetSha256};
+}
+
 export async function generateAgentDecision({store, key, ticker, date, mode, fetcher = fetch, clock = Date.now}) {
   if (!Object.hasOwn(COMPANIES, ticker) || !isKrxWeekday(date) || !AGENT_MODES.includes(mode)
       || date > kstDate(clock())) {
@@ -420,6 +428,8 @@ export async function generateAgentDecision({store, key, ticker, date, mode, fet
       409, 'a1_preopen_deadline', 'PREOPEN_DEADLINE');
   }
   const row = {ticker, target_date: date, version: AGENT_VERSION, mode, model: LUNA_MODEL, effort: LUNA_EFFORT,
+    ...(store.localRead && mode === 'observed' && context.today?.intakeId
+      && context.today.intakeId === context.company?.intakeId ? localSourceLink(context.today) : {}),
     as_of: new Date(asOf).toISOString(), sent_at: new Date(sent).toISOString(),
     completed_at: new Date(completed).toISOString(), request_sha256: requestSha256,
     response_sha256: responseSha256, opinion, evidence, usage};

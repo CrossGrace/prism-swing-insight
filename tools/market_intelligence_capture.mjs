@@ -49,8 +49,11 @@ export function canonicalJson(value) {
   return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonicalJson(value[key])).join(',') + '}';
 }
 
+export const unsupportedPrecision = value => /[.,]\d{4}/.test(value);
+
 function safeDate(value) {
   const raw = typeof value === 'string' ? value.trim() : '';
+  if (unsupportedPrecision(raw)) throw new Error('unsupported_timestamp_precision');
   if (/^\d{4}-\d{2}-\d{2}$/.test(raw) && isDate(raw)) {
     return {date: raw, at: null, precision: 'date'};
   }
@@ -120,11 +123,13 @@ function contentRecord({
   };
 }
 
+const searchRequestId = body => typeof body.id === 'string' && body.id.trim() ? body.id.trim().slice(0, 200) : null;
+
 export function normalizePerplexityResults(body, {
   query, ticker = '010060', capturedAt,
 }) {
   if (!body || !Array.isArray(body.results)) throw new Error('perplexity_invalid_response');
-  const requestId = typeof body.id === 'string' && body.id.trim() ? body.id.trim().slice(0, 200) : null;
+  const requestId = searchRequestId(body);
   const byUrl = new Map();
   body.results.forEach((raw, index) => {
     const url = normalizeSourceUrl(raw?.url);
@@ -165,7 +170,7 @@ export async function fetchPerplexitySearch({
   const body = await response.json();
   const capturedAt = iso(clock());
   return {
-    provider_request_id: typeof body.id === 'string' ? body.id : null,
+    provider_request_id: searchRequestId(body),
     query: query.trim(), captured_at: capturedAt,
     evidence: normalizePerplexityResults(body, {query: query.trim(), ticker, capturedAt}),
   };
@@ -274,6 +279,35 @@ export function fredEvidence(indicator, {ticker = '010060'} = {}) {
   return row;
 }
 
+// Rebuild the version from its stored fields before projecting it locally.
+// A matching hash column alone does not authenticate the displayed content.
+export function matchesCapturedVersion(row) {
+  let rebuilt;
+  if (row.kind === 'official_macro') {
+    rebuilt = fredEvidence(row.indicator);
+    if (row.series_id !== row.indicator.id || row.observation_date !== row.indicator.observationDate)
+      return false;
+  } else if (row.kind === 'official_filing') {
+    [rebuilt] = normalizeOpenDartList({status: '000', list: [{
+      rcept_no: row.source_id?.split(':')[1], report_nm: row.title, rcept_dt: row.published_raw,
+    }]}, {capturedAt: row.captured_at});
+  } else if (row.kind === 'perplexity_search') {
+    [rebuilt] = normalizePerplexityResults({results: [{
+      url: row.url, title: row.title, snippet: row.excerpt,
+      date: row.published_raw, last_updated: row.last_updated_raw,
+    }]}, {capturedAt: row.captured_at});
+  }
+  if (row.kind === 'perplexity_search') {
+    if (!Number.isInteger(row.rank) || row.rank < 1
+        || row.source_id !== 'perplexity:' + (row.provider_request_id ?? 'unidentified') + ':' + row.rank) return false;
+  } else if (row.source_id !== rebuilt?.source_id) return false;
+  return !!rebuilt && ['id', 'ticker', 'source', 'source_document_id', 'evidence_id', 'content_hash',
+    'title', 'excerpt', 'url', 'published_at', 'published_date', 'last_updated_at', 'last_updated_date',
+    'captured_at', 'available_at', 'captured_at_kst', 'available_at_kst',
+    'publication_precision', 'update_precision', 'text_untrusted', 'origin', 'observed', 'reconstructed',
+    'availability_basis'].every(key => row[key] === rebuilt[key]);
+}
+
 export async function collectFredIndicators({
   session, apiKey = process.env.FRED_API_KEY, indicatorIds = Object.keys(INDICATORS),
   fetcher = fetch, clock = () => new Date(),
@@ -282,7 +316,9 @@ export async function collectFredIndicators({
   if (!Array.isArray(indicatorIds) || !indicatorIds.length
       || indicatorIds.some(id => !Object.hasOwn(INDICATORS, id))) throw new Error('invalid_fred_series');
   const endDate = new Date(Date.parse(session.date + 'T00:00:00Z') - DAY_MS).toISOString().slice(0, 10);
-  const settled = await Promise.allSettled(indicatorIds.map(async id => {
+  const settled = await Promise.allSettled(indicatorIds.map(async (id, index) => {
+    // Let the other providers start before the remaining series.
+    if (index) await Promise.resolve();
     const observations = await requestFredSeries(id, apiKey.trim(), {
       sort_order: 'desc', limit: '25', observation_end: endDate,
     }, fetcher);
@@ -416,6 +452,11 @@ async function addVersionedEvidence(store, rows, {runId, providerRequestId = nul
   return {inserted, meaningful, persisted, receipts};
 }
 
+function recordHashes(records) {
+  // Content versions can be reused across requests with different ranks and IDs.
+  return Object.fromEntries(records.map(item => [item.id, sha256(canonicalJson(item))]));
+}
+
 function runRow({
   id = randomUUID(), source, sessionDate, slotHour, phase, startedAt, capturedAt = null,
   status, error = null, requestId = null, timing = {}, receipts = [],
@@ -442,13 +483,17 @@ function slotTiming(date, slotHour, startedAt) {
   };
 }
 
-function validKrxSession(session, slotHour) {
+export function validKrxSession(session, slotHour) {
   if (!session || !isDate(session.date)) return false;
   const day = new Date(session.date + 'T00:00:00.000Z').getUTCDay();
   const marketOpen = timestamp(session.marketOpen);
   const usSessionValid = isDate(session.usSession) && session.usSession <= session.date;
   const usClose = timestamp(session.usClose);
-  const priorUsCloseReady = slotHour !== 8 || usClose <= Date.parse(session.date + 'T08:00:00+09:00');
+  const priorUsCloseReady = slotHour !== 8 || (usSessionValid && session.usSession < session.date
+    && [1, 2, 3, 4, 5].includes(new Date(session.usSession).getUTCDay())
+    && Number.isFinite(usClose) && usClose <= Date.parse(session.date + 'T08:00:00+09:00')
+    && new Intl.DateTimeFormat('en-CA', {timeZone: 'America/New_York'}).format(usClose) === session.usSession
+    && new Date(usClose).toISOString().slice(0, 10) === session.usSession);
   return day >= 1 && day <= 5 && usSessionValid && Number.isFinite(usClose)
     && priorUsCloseReady && Number.isFinite(marketOpen) && kstDate(marketOpen) === session.date;
 }
@@ -466,7 +511,20 @@ function slotGate(session, slotHour, startedAt) {
   return {status: 'ready', timing};
 }
 
-export async function recordRun(store, row) {
+export async function recordRun(store, row, dispatch) {
+  if (dispatch) {
+    const official = row.source === 'official_sources';
+    const at = dispatch.start(official ? 'fred' : 'search');
+    row.started_at = at == null ? null : iso(at);
+    row.started_at_kst = at == null ? null : kstIso(at);
+    if (at != null) Object.assign(row, slotTiming(row.report_date, row.scheduled_slot_kst, row.started_at));
+    else Object.assign(row, {slot_lag_ms: null, lateness_status: 'missed'});
+    if (official) {
+      const dart = dispatch.start('dart');
+      row.dart_started_at = dart == null ? null : iso(dart);
+      row.dart_lag_ms = dart == null ? null : dart - timestamp(row.slot_scheduled_at);
+    }
+  }
   await insertIgnore(store, MI_RUNS, [row]);
   return row;
 }
@@ -495,7 +553,7 @@ function slotKey(date, hour, source) {
 }
 
 export async function runPerplexityCapture({
-  store, session, slotHour, key = process.env.PERPLEXITY_API_KEY,
+  store, session, slotHour, dispatch, runId = randomUUID(), key = process.env.PERPLEXITY_API_KEY,
   query = 'OCI Holdings 010060 official filing earnings solar polysilicon policy',
   searchType = 'web', fetcher = fetch, clock = () => new Date(),
 }) {
@@ -504,24 +562,23 @@ export async function runPerplexityCapture({
   const phase = capturePhase(startedAt);
   const gate = slotGate(session, slotHour, startedAt);
   if (gate.status !== 'ready') {
-    const run = runRow({source: 'perplexity_search', sessionDate: date, slotHour,
+    const run = runRow({id: runId, source: 'perplexity_search', sessionDate: date, slotHour,
       phase, startedAt, status: gate.status, timing: gate.timing});
-    await recordRun(store, run);
+    await recordRun(store, run, dispatch);
     return {status: run.status, run, evidence: [], receipts: []};
   }
   const owner = randomUUID();
-  const lockResult = await acquireLock(store, {
+  const lockResult = dispatch ? {acquired: true, lock: dispatch.locks.perplexity_search} : await acquireLock(store, {
     key: slotKey(date, slotHour, 'perplexity_search'), owner, now: startedAt,
   });
   if (!lockResult.acquired) {
-    const run = runRow({source: 'perplexity_search', sessionDate: date, slotHour,
+    const run = runRow({id: runId, source: 'perplexity_search', sessionDate: date, slotHour,
       phase, startedAt, status: 'skipped_locked', timing: gate.timing});
-    await recordRun(store, run);
+    await recordRun(store, run, dispatch);
     return {status: run.status, run, evidence: [], receipts: []};
   }
   try {
     const result = await fetchPerplexitySearch({key, query, searchType, fetcher, clock});
-    const runId = randomUUID();
     const {inserted, meaningful, persisted, receipts} = await addVersionedEvidence(store, result.evidence, {
       runId, providerRequestId: result.provider_request_id,
     });
@@ -531,19 +588,23 @@ export async function runPerplexityCapture({
       status: meaningful.length ? 'changed' : 'no_change', requestId: result.provider_request_id,
       timing: gate.timing, receipts,
     });
+    if (dispatch) {
+      run.receipt_hashes = recordHashes(receipts);
+      run.version_hashes = recordHashes(persisted);
+    }
     run.version_count = inserted.length;
     run.meaningful_change_count = meaningful.length;
-    await recordRun(store, run);
+    await recordRun(store, run, dispatch);
     return {
       ...result, evidence: persisted, receipts, status: run.status, run,
       inserted_version_ids: inserted.map(item => item.id), meaningful_changes: meaningful,
     };
   } catch (error) {
     const run = runRow({
-      source: 'perplexity_search', sessionDate: date, slotHour, phase, startedAt,
+      id: runId, source: 'perplexity_search', sessionDate: date, slotHour, phase, startedAt,
       status: 'failed', error: safeErrorCode(error), timing: gate.timing,
     });
-    await recordRun(store, run);
+    await recordRun(store, run, dispatch);
     return {status: 'failed', run, evidence: [], receipts: [], error_code: run.error_code};
   } finally {
     await releaseLock(store, lockResult.lock, clock());
@@ -551,7 +612,7 @@ export async function runPerplexityCapture({
 }
 
 export async function runOfficialCapture({
-  store, session, slotHour, fredKey = process.env.FRED_API_KEY,
+  store, session, slotHour, dispatch, runId = randomUUID(), fredKey = process.env.FRED_API_KEY,
   dartKey = process.env.DART_API_KEY, dartCorpCode = process.env.DART_CORP_CODE_010060,
   dartBeginDate = session?.date, dartEndDate = session?.date,
   indicatorIds = Object.keys(INDICATORS), fetcher = fetch, clock = () => new Date(),
@@ -561,51 +622,55 @@ export async function runOfficialCapture({
   const phase = capturePhase(startedAt);
   const gate = slotGate(session, slotHour, startedAt);
   if (gate.status !== 'ready') {
-    const run = runRow({source: 'official_sources', sessionDate: date, slotHour,
+    const run = runRow({id: runId, source: 'official_sources', sessionDate: date, slotHour,
       phase, startedAt, status: gate.status, timing: gate.timing});
-    await recordRun(store, run);
+    await recordRun(store, run, dispatch);
     return {status: run.status, run, indicators: [], evidence: [], receipts: [], complete: false, all_current: false};
   }
   const owner = randomUUID();
-  const lockResult = await acquireLock(store, {
+  const lockResult = dispatch ? {acquired: true, lock: dispatch.locks.official_sources} : await acquireLock(store, {
     key: slotKey(date, slotHour, 'official_sources'), owner, now: startedAt,
   });
   if (!lockResult.acquired) {
-    const run = runRow({source: 'official_sources', sessionDate: date, slotHour,
+    const run = runRow({id: runId, source: 'official_sources', sessionDate: date, slotHour,
       phase, startedAt, status: 'skipped_locked', timing: gate.timing});
-    await recordRun(store, run);
+    await recordRun(store, run, dispatch);
     return {status: run.status, run, indicators: [], evidence: [], receipts: [], complete: false, all_current: false};
   }
 
   let fred = {indicators: [], evidence: [], failed_series: [], status: 'failed'};
   let dart = {captured_at: null, evidence: [], status: 'unconfigured'};
   let dartError = null;
-  try {
-    if (fredKey?.trim()) fred = await collectFredIndicators({session, apiKey: fredKey, indicatorIds, fetcher, clock});
-    else fred.failed_series = [{series: null, error: 'missing_fred_config'}];
-  } catch (error) {
-    fred.failed_series = [{series: null, error: safeErrorCode(error)}];
-  }
-  if (dartKey?.trim() && /^\d{8}$/.test(dartCorpCode ?? '')) {
+  async function readFred() {
     try {
-      dart = await fetchOpenDartFilings({
-        apiKey: dartKey, corpCode: dartCorpCode, beginDate: dartBeginDate, endDate: dartEndDate,
-        fetcher, clock,
-      });
-      dart.status = 'success';
+      if (fredKey?.trim()) fred = await collectFredIndicators({session, apiKey: fredKey, indicatorIds, fetcher, clock});
+      else fred.failed_series = [{series: null, error: 'missing_fred_config'}];
     } catch (error) {
-      dart.status = 'failed';
-      dart.error_code = safeErrorCode(error);
-      dartError = dart.error_code;
+      fred.failed_series = [{series: null, error: safeErrorCode(error)}];
     }
-  } else {
-    dart.status = 'unconfigured';
-    dartError = 'missing_opendart_config';
   }
+  async function readDart() {
+    if (dartKey?.trim() && /^\d{8}$/.test(dartCorpCode ?? '')) {
+      try {
+        dart = await fetchOpenDartFilings({
+          apiKey: dartKey, corpCode: dartCorpCode, beginDate: dartBeginDate, endDate: dartEndDate,
+          fetcher, clock,
+        });
+        dart.status = 'success';
+      } catch (error) {
+        dart.status = 'failed';
+        dart.error_code = safeErrorCode(error);
+        dartError = dart.error_code;
+      }
+    } else {
+      dart.status = 'unconfigured';
+      dartError = 'missing_opendart_config';
+    }
+  }
+  await Promise.all([readFred(), readDart()]);
 
   try {
     const rawEvidence = [...fred.evidence, ...dart.evidence];
-    const runId = randomUUID();
     const {inserted, meaningful, persisted, receipts} = await addVersionedEvidence(store, rawEvidence, {runId});
     const allCurrent = fred.status === 'success'
       && fred.indicators.length === indicatorIds.length
@@ -621,9 +686,15 @@ export async function runOfficialCapture({
       phase: capturePhase(capturedAt || startedAt), startedAt, capturedAt,
       status, error, timing: gate.timing, receipts,
     });
+    if (dispatch) {
+      run.receipt_hashes = recordHashes(receipts);
+      run.version_hashes = recordHashes(persisted);
+    }
     run.version_count = inserted.length;
     run.meaningful_change_count = meaningful.length;
-    await recordRun(store, run);
+    run.dart_status = dart.status;
+    run.dart_captured_at = dart.captured_at;
+    await recordRun(store, run, dispatch);
     return {
       status, run, indicators: fred.indicators, failed_series: fred.failed_series,
       dart_status: dart.status, dart_captured_at: dart.captured_at,
@@ -633,10 +704,10 @@ export async function runOfficialCapture({
     };
   } catch (error) {
     const run = runRow({
-      source: 'official_sources', sessionDate: date, slotHour, phase, startedAt,
+      id: runId, source: 'official_sources', sessionDate: date, slotHour, phase, startedAt,
       status: 'failed', error: safeErrorCode(error), timing: gate.timing,
     });
-    await recordRun(store, run);
+    await recordRun(store, run, dispatch);
     return {status: 'failed', run, indicators: fred.indicators, evidence: [], receipts: [], complete: false, all_current: false};
   } finally {
     await releaseLock(store, lockResult.lock, clock());
