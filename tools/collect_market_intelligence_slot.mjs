@@ -44,7 +44,7 @@ export async function collectMarketIntelligenceSlot({
   searchKey, searchQuery = 'OCI Holdings 010060 official filing earnings solar polysilicon policy',
   searchType = 'web', summaryKey, summaryPolicy = 'optimized', indicatorIds,
   fetcher = fetch, searchFetcher = fetcher, officialFetcher = fetcher, summaryFetcher = fetcher,
-  clock = () => new Date(),
+  clock = () => new Date(), summarize = true, runIds,
 }) {
   if (typeof store !== 'function') throw new Error('missing_local_store');
   const selectedIndicators = indicatorIds ?? (slotHour === 8 || slotHour >= 16
@@ -52,16 +52,21 @@ export async function collectMarketIntelligenceSlot({
   const [official, search] = await Promise.all([
     runOfficialCapture({
       store, session, slotHour, fredKey, dartKey, dartCorpCode,
-      dartBeginDate, dartEndDate, indicatorIds: selectedIndicators, fetcher: officialFetcher, clock,
+      dartBeginDate, dartEndDate, indicatorIds: selectedIndicators, runId: runIds?.official, fetcher: officialFetcher, clock,
     }),
     runPerplexityCapture({
       store, session, slotHour, key: searchKey, query: searchQuery,
-      searchType, fetcher: searchFetcher, clock,
+      searchType, runId: runIds?.search, fetcher: searchFetcher, clock,
     }),
   ]);
   const preopen = slotHour === 8
     ? await createObservedPreopenSnapshot({store, session, slotHour, searchRun: search, officialRun: official, clock})
     : null;
+
+  if (!summarize) return {
+    session_date: session?.date ?? null, slot_hour_kst: slotHour,
+    official, search, preopen, summary: {status: 'disabled', summary: null},
+  };
 
   const meaningfulChanges = [...(official.meaningful_changes ?? []), ...(search.meaningful_changes ?? [])];
   const summaryEvidence = [...evidenceAtLatestReceipt(official), ...evidenceAtLatestReceipt(search)];

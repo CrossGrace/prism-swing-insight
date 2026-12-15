@@ -274,6 +274,29 @@ export function fredEvidence(indicator, {ticker = '010060'} = {}) {
   return row;
 }
 
+// Rebuild the version from its stored fields before projecting it locally.
+// A matching hash column alone does not authenticate the displayed content.
+export function matchesCapturedVersion(row) {
+  let rebuilt;
+  if (row.kind === 'official_macro') {
+    rebuilt = fredEvidence(row.indicator);
+    if (row.series_id !== row.indicator.id || row.observation_date !== row.indicator.observationDate)
+      return false;
+  } else if (row.kind === 'official_filing') {
+    [rebuilt] = normalizeOpenDartList({status: '000', list: [{
+      rcept_no: row.source_id?.split(':')[1], report_nm: row.title, rcept_dt: row.published_raw,
+    }]}, {capturedAt: row.captured_at});
+  } else if (row.kind === 'perplexity_search') {
+    [rebuilt] = normalizePerplexityResults({results: [{
+      url: row.url, title: row.title, snippet: row.excerpt,
+      date: row.published_raw, last_updated: row.last_updated_raw,
+    }]}, {capturedAt: row.captured_at});
+  }
+  return !!rebuilt && ['id', 'ticker', 'source', 'source_document_id', 'evidence_id', 'content_hash',
+    'title', 'excerpt', 'url', 'published_at', 'published_date', 'last_updated_at', 'last_updated_date',
+    'availability_basis'].every(key => row[key] === rebuilt[key]);
+}
+
 export async function collectFredIndicators({
   session, apiKey = process.env.FRED_API_KEY, indicatorIds = Object.keys(INDICATORS),
   fetcher = fetch, clock = () => new Date(),
@@ -495,7 +518,7 @@ function slotKey(date, hour, source) {
 }
 
 export async function runPerplexityCapture({
-  store, session, slotHour, key = process.env.PERPLEXITY_API_KEY,
+  store, session, slotHour, runId = randomUUID(), key = process.env.PERPLEXITY_API_KEY,
   query = 'OCI Holdings 010060 official filing earnings solar polysilicon policy',
   searchType = 'web', fetcher = fetch, clock = () => new Date(),
 }) {
@@ -504,7 +527,7 @@ export async function runPerplexityCapture({
   const phase = capturePhase(startedAt);
   const gate = slotGate(session, slotHour, startedAt);
   if (gate.status !== 'ready') {
-    const run = runRow({source: 'perplexity_search', sessionDate: date, slotHour,
+    const run = runRow({id: runId, source: 'perplexity_search', sessionDate: date, slotHour,
       phase, startedAt, status: gate.status, timing: gate.timing});
     await recordRun(store, run);
     return {status: run.status, run, evidence: [], receipts: []};
@@ -514,14 +537,13 @@ export async function runPerplexityCapture({
     key: slotKey(date, slotHour, 'perplexity_search'), owner, now: startedAt,
   });
   if (!lockResult.acquired) {
-    const run = runRow({source: 'perplexity_search', sessionDate: date, slotHour,
+    const run = runRow({id: runId, source: 'perplexity_search', sessionDate: date, slotHour,
       phase, startedAt, status: 'skipped_locked', timing: gate.timing});
     await recordRun(store, run);
     return {status: run.status, run, evidence: [], receipts: []};
   }
   try {
     const result = await fetchPerplexitySearch({key, query, searchType, fetcher, clock});
-    const runId = randomUUID();
     const {inserted, meaningful, persisted, receipts} = await addVersionedEvidence(store, result.evidence, {
       runId, providerRequestId: result.provider_request_id,
     });
@@ -540,7 +562,7 @@ export async function runPerplexityCapture({
     };
   } catch (error) {
     const run = runRow({
-      source: 'perplexity_search', sessionDate: date, slotHour, phase, startedAt,
+      id: runId, source: 'perplexity_search', sessionDate: date, slotHour, phase, startedAt,
       status: 'failed', error: safeErrorCode(error), timing: gate.timing,
     });
     await recordRun(store, run);
@@ -551,7 +573,7 @@ export async function runPerplexityCapture({
 }
 
 export async function runOfficialCapture({
-  store, session, slotHour, fredKey = process.env.FRED_API_KEY,
+  store, session, slotHour, runId = randomUUID(), fredKey = process.env.FRED_API_KEY,
   dartKey = process.env.DART_API_KEY, dartCorpCode = process.env.DART_CORP_CODE_010060,
   dartBeginDate = session?.date, dartEndDate = session?.date,
   indicatorIds = Object.keys(INDICATORS), fetcher = fetch, clock = () => new Date(),
@@ -561,7 +583,7 @@ export async function runOfficialCapture({
   const phase = capturePhase(startedAt);
   const gate = slotGate(session, slotHour, startedAt);
   if (gate.status !== 'ready') {
-    const run = runRow({source: 'official_sources', sessionDate: date, slotHour,
+    const run = runRow({id: runId, source: 'official_sources', sessionDate: date, slotHour,
       phase, startedAt, status: gate.status, timing: gate.timing});
     await recordRun(store, run);
     return {status: run.status, run, indicators: [], evidence: [], receipts: [], complete: false, all_current: false};
@@ -571,7 +593,7 @@ export async function runOfficialCapture({
     key: slotKey(date, slotHour, 'official_sources'), owner, now: startedAt,
   });
   if (!lockResult.acquired) {
-    const run = runRow({source: 'official_sources', sessionDate: date, slotHour,
+    const run = runRow({id: runId, source: 'official_sources', sessionDate: date, slotHour,
       phase, startedAt, status: 'skipped_locked', timing: gate.timing});
     await recordRun(store, run);
     return {status: run.status, run, indicators: [], evidence: [], receipts: [], complete: false, all_current: false};
@@ -605,7 +627,6 @@ export async function runOfficialCapture({
 
   try {
     const rawEvidence = [...fred.evidence, ...dart.evidence];
-    const runId = randomUUID();
     const {inserted, meaningful, persisted, receipts} = await addVersionedEvidence(store, rawEvidence, {runId});
     const allCurrent = fred.status === 'success'
       && fred.indicators.length === indicatorIds.length
@@ -623,6 +644,8 @@ export async function runOfficialCapture({
     });
     run.version_count = inserted.length;
     run.meaningful_change_count = meaningful.length;
+    run.dart_status = dart.status;
+    run.dart_captured_at = dart.captured_at;
     await recordRun(store, run);
     return {
       status, run, indicators: fred.indicators, failed_series: fred.failed_series,
@@ -633,7 +656,7 @@ export async function runOfficialCapture({
     };
   } catch (error) {
     const run = runRow({
-      source: 'official_sources', sessionDate: date, slotHour, phase, startedAt,
+      id: runId, source: 'official_sources', sessionDate: date, slotHour, phase, startedAt,
       status: 'failed', error: safeErrorCode(error), timing: gate.timing,
     });
     await recordRun(store, run);

@@ -235,6 +235,9 @@ jobs:
       - name: Verify isolated synthetic service lifecycle and recovery
         run: node --max-old-space-size=512 --test --test-concurrency=1 tests/local-service-fixture.test.mjs tests/local_service_persistence_recovery.test.mjs
 
+      - name: Verify offline local market intake and release supervision
+        run: node --max-old-space-size=256 --test --test-concurrency=1 tests/local-release-manager.test.mjs tests/local-market-intelligence-service.test.mjs tests/local-market-intelligence-worker.test.mjs tests/mi_snapshot.test.mjs
+
       - name: Verify browser minute policy replay
         run: node --test tests/fast_trade_policy_lab.test.mjs tests/swing_v2_execution_stress.test.mjs tests/swing_forward_paper.test.mjs tests/swing_v3.test.mjs tests/swing_v3_providers.test.mjs tests/swing_v4.test.mjs tests/market_intelligence.test.mjs tests/agentic_decisions.test.mjs tests/agent_order_plans.test.mjs tests/agent_policy_reviews.test.mjs
 

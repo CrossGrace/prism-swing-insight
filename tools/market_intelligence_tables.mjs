@@ -9,3 +9,4 @@ export const MI_RUNS = 'prism_mi_run_logs';
 export const MI_SUMMARIES = 'prism_mi_summary_versions';
 export const MI_SNAPSHOTS = 'prism_mi_preopen_snapshots';
 export const MI_LOCKS = 'prism_mi_run_locks';
+export const MI_INTAKE = 'prism_mi_local_intake';

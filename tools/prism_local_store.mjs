@@ -176,10 +176,10 @@ function project(row, select) {
     .map(field => [field, scalar(row, field)]).filter(([, value]) => value !== undefined));
 }
 
-function selectRows(db, table, query) {
+function selectRows(db, table, query, visible) {
   let rows = db.prepare('SELECT record_key, value_json FROM prism_records WHERE table_name = ?')
     .all(table).map(item => ({recordKey: item.record_key, row: JSON.parse(item.value_json)}))
-    .filter(item => matches(item.row, query));
+    .filter(item => matches(item.row, query) && (!visible || visible(table, item.row)));
   if (query.order) {
     const ordering = String(query.order).split(',').map(entry => {
       const [field, direction = 'asc'] = entry.trim().split('.');
@@ -214,12 +214,12 @@ function ensureTable(table) {
   if (!/^[a-z][a-z0-9_]{0,63}$/i.test(table)) throw new Error('Invalid local table name.');
 }
 
-export async function requestTable(table, query = {}, options = {}, {root = prismStorageRoot()} = {}) {
+export async function requestTable(table, query = {}, options = {}, {root = prismStorageRoot(), visible} = {}) {
   ensureTable(table);
   const params = queryObject(query);
   const {db} = databaseFor(root);
   const method = options.method ?? 'GET';
-  if (method === 'GET') return recordResponse(selectRows(db, table, params).map(item => item.row));
+  if (method === 'GET') return recordResponse(selectRows(db, table, params, visible).map(item => item.row));
   if (method === 'POST') {
     const body = parseBody(options.body);
     const inserted = [];
@@ -343,9 +343,9 @@ export function createPrismLocalReadStore({root = prismStorageRoot()} = {}) {
   };
 }
 
-export function createPrismLocalStore({root = prismStorageRoot()} = {}) {
+export function createPrismLocalStore({root = prismStorageRoot(), visible} = {}) {
   return async (table, query, options) => {
-    const response = await requestTable(table, query, options, {root});
+    const response = await requestTable(table, query, options, {root, visible});
     const text = await response.text();
     return text ? JSON.parse(text) : [];
   };
@@ -354,4 +354,38 @@ export function createPrismLocalStore({root = prismStorageRoot()} = {}) {
 export function closePrismLocalStores() {
   for (const {db} of dbByPath.values()) db.close();
   dbByPath.clear();
+}
+
+// A private connection keeps unrelated requests out of the transaction while
+// local, promise-based evidence readers run. Never do provider I/O here.
+export async function localRecordTransaction(root, operation) {
+  const db = new DatabaseSync(databaseFor(root).dbPath);
+  try {
+    db.exec('PRAGMA busy_timeout = 5000; PRAGMA synchronous = FULL; BEGIN IMMEDIATE');
+    const find = db.prepare('SELECT value_json FROM prism_records WHERE table_name = ? AND record_key = ?');
+    const insert = db.prepare('INSERT INTO prism_records VALUES (?, ?, ?)');
+    const update = db.prepare('UPDATE prism_records SET value_json = ? WHERE table_name = ? AND record_key = ?');
+    const pending = operation({
+      read(table, query) {
+        if (query.id?.startsWith('eq.') && Object.keys(query).every(key => ['id', 'limit'].includes(key))) {
+          const hit = find.get(table, JSON.stringify([query.id.slice(3)]));
+          return hit ? [JSON.parse(hit.value_json)] : [];
+        }
+        return selectRows(db, table, query).map(item => item.row);
+      },
+      insert(table, row) {
+        insert.run(table, stableKey(table, row), JSON.stringify(row));
+      },
+      update(table, row) {
+        if (update.run(JSON.stringify(row), table, stableKey(table, row)).changes !== 1)
+          throw new Error('local_record_missing');
+      },
+    });
+    const result = pending instanceof Promise ? await pending : pending;
+    db.exec('COMMIT');
+    return result;
+  } finally {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    db.close();
+  }
 }

@@ -116,6 +116,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   process.on('SIGINT', close);
   process.on('SIGTERM', close);
   if (process.env.PRISM_LOCAL_CONTROL === 'stdio') {
+    if (process.connected) process.once('disconnect', close);
     let pending = '';
     process.stdin.setEncoding('utf8');
     process.stdin.on('data', chunk => {

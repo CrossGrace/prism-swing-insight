@@ -6,7 +6,7 @@ import {
 import {canonicalJson, recordRun} from './market_intelligence_capture.mjs';
 
 const SECTION_IDS = Object.keys(SECTIONS);
-const MAX_SLOT_DELAY_MS = 15 * 60_000;
+export const MAX_SLOT_DELAY_MS = 15 * 60_000;
 const sha256 = value => createHash('sha256').update(String(value)).digest('hex');
 const timestamp = value => Date.parse(value);
 const iso = value => new Date(value).toISOString();
@@ -25,10 +25,10 @@ function kstDate(value) {
   return fields.year + '-' + fields.month + '-' + fields.day;
 }
 
-const slotStart = date => Date.parse(date + 'T08:00:00+09:00');
-const preopenDeadline = date => Date.parse(date + 'T08:50:00+09:00');
+export const slotStart = date => Date.parse(date + 'T08:00:00+09:00');
+export const preopenDeadline = date => Date.parse(date + 'T08:50:00+09:00');
 
-function validSession(session) {
+export function validSession(session) {
   if (!session || !isDate(session.date)) return false;
   const weekday = new Date(session.date + 'T00:00:00.000Z').getUTCDay();
   const marketOpen = timestamp(session.marketOpen);
@@ -91,7 +91,8 @@ function validEvidenceAt(row, receipt, date, asOfMs) {
 
 function sourceForPointB(row, receipt) {
   return {
-    id: row.evidence_id, sourceVersionId: row.id, sourceId: row.source_id,
+    id: row.evidence_id, sourceVersionId: row.id, sourceId: receipt.source_id, receiptId: receipt.id, runId: receipt.run_id,
+    contentSha256: row.content_hash,
     kind: row.kind, source: row.source, title: row.title, url: row.url, excerpt: row.excerpt,
     date: row.published_date || row.observation_date || null,
     publishedAt: row.published_at || null, lastUpdatedAt: row.last_updated_at || null,
@@ -390,6 +391,7 @@ export async function exportObservedPreopen(store, {date, asOf}) {
     return {
       ...item, capturedAt: receipt.captured_at, availableAt: receipt.available_at,
       observedAt, evidenceId: row.evidence_id, sourceVersionId: row.id,
+      receiptId: receipt.id, runId: receipt.run_id, contentSha256: row.content_hash,
       lastUpdatedAt: row.last_updated_at || null, reconstructed: false,
       observedPrecision: item.observedAt ? 'timestamp' : 'date',
     };

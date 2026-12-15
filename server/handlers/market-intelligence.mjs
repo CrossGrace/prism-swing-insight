@@ -4,6 +4,8 @@ import {marketIntelligenceContext} from '../../tools/market_intelligence_context
 import {kstDate} from '../../dashboard/swing/policy-lab/runtime/macro-context.mjs';
 import {timestamp} from '../../dashboard/swing/policy-lab/runtime/v3-market.mjs';
 import {ARCHIVE, MACRO, REPORTS, WATCHLIST} from '../../tools/local_market_intelligence_store.mjs';
+import {MI_INTAKE} from '../../tools/market_intelligence_tables.mjs';
+import {digest} from '../../tools/local_market_intelligence_intake.mjs';
 import {createPrismLocalStore} from '../../tools/prism_local_store.mjs';
 
 const headers = {'Cache-Control': 'private, no-store'};
@@ -14,6 +16,26 @@ function validDate(date) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
   const timestamp = Date.parse(date);
   return Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0, 10) === date;
+}
+
+// Preserve local provenance without requesting local-only columns from hosted stores.
+async function dashboardStore(cutoff) {
+  const records = await createPrismLocalStore()(MI_INTAKE, {status: 'eq.published', select: 'id,rowHashes'});
+  const claims = new Map(records.map(row => [row.id, row.rowHashes]));
+  const store = createPrismLocalStore({visible(table, row) {
+    if (table !== MACRO && table !== REPORTS) return true;
+    if (row.available_at != null && !(timestamp(row.available_at) <= cutoff)) return false;
+    if (!row.intakeId) return row.sourceClass !== 'observed';
+    return timestamp(row.asOf) <= cutoff
+      && claims.get(row.intakeId)?.[table === MACRO ? 0 : 1] === digest(row);
+  }});
+  return (table, query, options) => {
+    if ((table !== REPORTS && table !== MACRO) || !query.select || query.select === 'report_date')
+      return store(table, query, options);
+    const fields = 'ticker,sourceClass,origin,synthetic,reconstructed,mode,stage,available_at,asOf,snapshotAsOf,'
+      + 'snapshotId,snapshotSha256,packetId,packetSha256,intakeId,runIds,dartReceivedAt,search_response_received_at';
+    return store(table, {...query, select: query.select + ',' + fields}, options);
+  };
 }
 
 export default async function handler(request) {
@@ -30,9 +52,10 @@ export default async function handler(request) {
   if (asOf !== null && (request.method !== 'GET' || date || !Number.isFinite(timestamp(asOf))
       || timestamp(asOf) > Date.now())) return fail('시황 기준 시각을 확인해 주세요.', 400);
   if (mode !== null && (mode !== 'research' || !asOf)) return fail('시황 조회 모드를 확인해 주세요.', 400);
-  const store = createPrismLocalStore();
   const filter = {ticker: 'eq.' + ticker};
   try {
+    const store = request.method === 'PATCH' ? createPrismLocalStore()
+      : await dashboardStore(asOf ? timestamp(asOf) : Date.now());
     if (request.method === 'PATCH') {
       if (!isAllowedRequestOrigin(request.headers.get('origin'), url.origin, process.env.PRISM_LOCAL_PUBLIC_ORIGIN)
           || request.headers.get('content-type')?.split(';')[0] !== 'application/json') {
@@ -74,7 +97,7 @@ export default async function handler(request) {
     const selectedDay = date ?? [reports[0]?.report_date, archives[0]?.report_date, liveMacro[0]?.report_date, reconstructed[0]?.report_date].filter(Boolean).sort().at(-1);
     const recentDates = [...new Set([...reportDays, ...archiveDays, ...macroDays].map(row => row.report_date))].sort().reverse();
     const macro = [...liveMacro, ...reconstructed].find(row => row.report_date === selectedDay) ?? null;
-    if (macro && macro.phase !== 'reconstructed' && !macro.executive_summary) {
+    if (macro && !macro.intakeId && macro.phase !== 'reconstructed' && !macro.executive_summary) {
       const [lastSummary] = await readMacro({report_date: 'eq.' + selectedDay, executive_summary: 'not.is.null',
         phase: 'in.(preopen,late)', select: 'phase,executive_summary', order: 'captured_at.desc', limit: 1});
       if (lastSummary) {

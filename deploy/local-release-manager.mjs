@@ -205,7 +205,7 @@ export function buildAndTestCandidate(candidate, root) {
   runSilent(process.execPath, ['--test', 'tests/local-release-manager.test.mjs'], candidate, safeEnvironment(), 120000);
 }
 
-function freeLoopbackPort() {
+export function freeLoopbackPort() {
   return new Promise((resolve, reject) => {
     const probe = createServer();
     probe.once('error', () => reject(new Error('health_port_unavailable')));
@@ -274,7 +274,7 @@ function waitForHealth(child, port, timeoutMs = 10000) {
 function startDashboard(candidate, port, storageRoot) {
   const env = healthEnvironment(port, storageRoot);
   return spawn(process.execPath, ['server/local-dashboard.mjs'], {
-    cwd: candidate, env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
+    cwd: candidate, env, stdio: ['pipe', 'pipe', 'ignore', 'ipc'], windowsHide: true,
   });
 }
 
@@ -358,8 +358,25 @@ export async function runReleaseUpdate({
   }
 }
 
-class LocalReleaseManager {
-  constructor({root, storageRoot, port}) {
+export function workerEnvironment(storageRoot, source = process.env) {
+  const env = {...safeEnvironment(), PRISM_STORAGE_ROOT: storageRoot};
+  for (const name of ['PRISM_LOCAL_MI_ENABLED', 'PRISM_MI_PYTHON', 'FRED_API_KEY', 'DART_API_KEY',
+    'DART_CORP_CODE_010060', 'PERPLEXITY_API_KEY']) {
+    if (source[name]) env[name] = source[name];
+  }
+  return env;
+}
+
+function startWorker(directory, env) {
+  return spawn(process.execPath, ['deploy/local-market-intelligence-worker.mjs'], {
+    cwd: directory, env, windowsHide: true, stdio: ['ignore', 'inherit', 'ignore', 'ipc'],
+  });
+}
+
+export class LocalReleaseManager {
+  constructor({root, storageRoot, port, env = process.env}) {
+    this.env = env;
+    this.worker = null;
     this.root = root;
     this.storageRoot = storageRoot;
     this.port = port;
@@ -372,10 +389,51 @@ class LocalReleaseManager {
     if (!existsSync(directory)) return null;
     try { verifyReleaseWorktree(directory, sha); } catch { return null; }
     const child = startDashboard(directory, this.port, this.storageRoot);
-    return await waitForHealth(child, this.port) ? child : (await stopDashboard(child), null);
+    if (!await waitForHealth(child, this.port)) {
+      await stopDashboard(child);
+      return null;
+    }
+    child.releaseSha = sha;
+    child.once('exit', () => {
+      if (this.child !== child) return;
+      this.child = null;
+      this.worker?.kill();
+    });
+    return child;
+  }
+
+  async reconcile() {
+    const sha = readActiveSha(this.root);
+    if (!sha) return;
+    if (this.child && (this.child.exitCode !== null || this.child.signalCode !== null)) {
+      await this.stopWorker();
+      this.child = null;
+    }
+    if (!this.child) this.child = await this.startVersion(sha);
+    if (this.env.PRISM_LOCAL_MI_ENABLED !== '1' || this.worker || this.child?.releaseSha !== sha
+        || this.child.exitCode !== null || this.child.signalCode !== null) return;
+    const directory = path.join(this.root, 'versions', sha);
+    if (!existsSync(path.join(directory, 'deploy/local-market-intelligence-worker.mjs'))) return;
+    try { verifyReleaseWorktree(directory, sha); } catch { return; }
+    const worker = startWorker(directory, workerEnvironment(this.storageRoot, this.env));
+    this.worker = worker;
+    worker.once('error', () => process.stdout.write('{"event":"mi_worker_error"}\n'));
+    worker.once('close', () => {
+      if (this.worker === worker) this.worker = null;
+    });
+  }
+
+  async stopWorker() {
+    const worker = this.worker;
+    if (!worker) return;
+    await new Promise(resolve => {
+      worker.once('close', resolve);
+      worker.kill();
+    });
   }
 
   async activate({candidate, activeSha}) {
+    await this.stopWorker();
     const previous = this.child;
     if (previous && !await stopDashboard(previous)) {
       this.child = activeSha ? await this.startVersion(activeSha) : null;
@@ -396,6 +454,7 @@ class LocalReleaseManager {
   }
 
   async stop() {
+    await this.stopWorker();
     if (this.child) await stopDashboard(this.child);
     this.child = null;
   }
@@ -419,11 +478,7 @@ function logResult(result) {
   process.stdout.write(JSON.stringify(record) + '\n');
 }
 
-function delay(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
-
-async function main() {
+export async function main({readHead = readReleaseHead} = {}) {
   const {root, storageRoot} = defaultPaths();
   mkdirSync(root, {recursive: true});
   const lock = acquireManagerLock(root);
@@ -440,23 +495,34 @@ async function main() {
   }
   const manager = new LocalReleaseManager({root, storageRoot, port});
   let stopping = false;
-  const requestStop = () => { stopping = true; };
+  let wake;
+  const requestStop = () => {
+    stopping = true;
+    manager.worker?.kill();
+    wake?.();
+  };
   process.on('SIGINT', requestStop);
   process.on('SIGTERM', requestStop);
   try {
-    const activeSha = readActiveSha(root);
-    if (activeSha) manager.child = await manager.startVersion(activeSha);
+    await manager.reconcile();
     while (!stopping) {
       const result = await runReleaseUpdate({
         root, remoteUrl: REPOSITORY_URL, ref: RELEASE_REF, lockHeld: true,
-        adapters: {activate: args => manager.activate(args)},
+        adapters: {readReleaseHead: readHead, activate: args => manager.activate(args)},
       });
       logResult(result);
-      if (!manager.child) {
-        const current = readActiveSha(root);
-        if (current) manager.child = await manager.startVersion(current);
+      // Only a committed active release may start intake, including after rollback.
+      const nextPoll = Date.now() + DEFAULT_POLL_MS;
+      while (!stopping && Date.now() < nextPoll) {
+        await manager.reconcile();
+        if (stopping) break;
+        await new Promise(resolve => {
+          const recoveryMs = manager.env.PRISM_LOCAL_MI_ENABLED === '1' ? 30_000 : DEFAULT_POLL_MS;
+          const timer = setTimeout(resolve, Math.min(recoveryMs, nextPoll - Date.now()));
+          wake = () => { clearTimeout(timer); resolve(); };
+        });
+        wake = null;
       }
-      if (!stopping) await delay(DEFAULT_POLL_MS);
     }
   } finally {
     await manager.stop();
