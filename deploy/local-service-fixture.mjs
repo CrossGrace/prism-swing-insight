@@ -1,6 +1,6 @@
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import {existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {get as httpGet} from 'node:http';
 import {createServer} from 'node:net';
 import os from 'node:os';
@@ -46,22 +46,36 @@ function inside(parent, target) {
   return relative !== '' && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
+function checkEntry(file, directory = false) {
+  const info = lstatSync(file, {throwIfNoEntry: false});
+  if (!info) return false;
+  if ((directory ? !info.isDirectory() : !info.isFile() || info.nlink !== 1)
+      || info.uid !== process.getuid() || (info.mode & 0o022)) fail('service_storage_path_invalid');
+  return true;
+}
+
 function readJson(file) {
-  try { return JSON.parse(readFileSync(file, 'utf8')); }
-  catch (error) {
+  if (!checkEntry(file)) return null;
+  try {
+    const value = JSON.parse(readFileSync(file, 'utf8'));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) fail('service_state_invalid');
+    return value;
+  } catch (error) {
     if (error?.code === 'ENOENT') return null;
     fail('service_state_invalid');
   }
 }
 
 function atomicWrite(file, value) {
+  requireFixtureRoot(path.dirname(file));
+  checkEntry(file);
   const temporary = file + '.' + process.pid + '.' + randomUUID() + '.tmp';
   writeFileSync(temporary, JSON.stringify(value) + '\n', {encoding: 'utf8', flag: 'wx', mode: 0o600});
   renameSync(temporary, file);
 }
 
 function safeEnvironment() {
-  const env = {};
+  const env = {NODE_OPTIONS: '--max-old-space-size=512'};
   for (const key of ['PATH', 'PATHEXT', 'SystemRoot', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP', 'TMPDIR',
     'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH']) {
     if (process.env[key]) env[key] = process.env[key];
@@ -74,15 +88,21 @@ function validateRoot(rootValue, {create = false} = {}) {
   const root = path.resolve(rootValue);
   const tempRoot = realpathSync(os.tmpdir());
   if (!inside(tempRoot, root)) fail('service_root_must_be_under_tmp');
-  if (inside(REPOSITORY_ROOT, root) || inside(root, REPOSITORY_ROOT)) fail('service_root_overlaps_repository');
-  if (create) mkdirSync(root, {recursive: true, mode: 0o700});
-  if (!existsSync(root)) fail('service_root_missing');
-  const actual = realpathSync(root);
-  if (actual !== root || !inside(tempRoot, actual)) fail('service_root_symlink_not_allowed');
-  if (create) {
-    const permissionCheck = path.join(root, '.permission-check.' + process.pid + '.' + randomUUID());
-    try { writeFileSync(permissionCheck, '', {flag: 'wx', mode: 0o600}); rmSync(permissionCheck); }
-    catch { fail('service_root_not_writable'); }
+  if (root === REPOSITORY_ROOT || inside(REPOSITORY_ROOT, root) || inside(root, REPOSITORY_ROOT)) {
+    fail('service_root_overlaps_repository');
+  }
+  let current = tempRoot;
+  for (const part of path.relative(tempRoot, root).split(path.sep)) {
+    current = path.join(current, part);
+    if (!lstatSync(current, {throwIfNoEntry: false})) {
+      if (!create) fail('service_root_missing');
+      try { mkdirSync(current, {mode: 0o700}); }
+      catch (error) { if (error.code !== 'EEXIST') throw error; }
+    }
+    const info = lstatSync(current);
+    if (info.isSymbolicLink() || realpathSync(current) !== current) fail('service_root_symlink_not_allowed');
+    if (!info.isDirectory() || (info.mode & 0o022)
+        || (info.uid !== process.getuid() && (current === root || info.uid !== 0))) fail('service_root_not_owned');
   }
   return root;
 }
@@ -90,7 +110,7 @@ function validateRoot(rootValue, {create = false} = {}) {
 function prepareFixtureRoot(rootValue) {
   const root = validateRoot(rootValue, {create: true});
   const markerPath = path.join(root, MARKER_FILE);
-  if (existsSync(markerPath)) {
+  if (checkEntry(markerPath)) {
     const marker = readJson(markerPath);
     if (marker?.schema !== 1 || marker?.mode !== MODE) fail('service_root_marker_invalid');
   } else {
@@ -108,24 +128,16 @@ function prepareFixtureRoot(rootValue) {
 }
 
 export function validateStorageRoot(root) {
-  const entries = [
-    [path.join(root, 'storage'), 'directory'],
-    [path.join(root, 'storage', '4_local_database'), 'directory'],
-    [path.join(root, 'storage', '4_local_database', 'prism.sqlite'), 'file'],
-    [path.join(root, 'storage', '4_local_database', 'prism.sqlite-journal'), 'file'],
-    [path.join(root, 'storage', '4_local_database', 'prism.sqlite-wal'), 'file'],
-    [path.join(root, 'storage', '4_local_database', 'prism.sqlite-shm'), 'file'],
-  ];
-  for (const [entry, kind] of entries) {
-    const info = lstatSync(entry, {throwIfNoEntry: false});
-    if (!info) continue;
-    if (info.isSymbolicLink()
-        || (kind === 'directory' && !info.isDirectory())
-        || (kind === 'file' && (!info.isFile() || info.nlink !== 1))) fail('service_storage_path_invalid');
-  }
+  requireFixtureRoot(root);
+  const storage = path.join(root, 'storage');
+  const directory = path.join(storage, '4_local_database');
+  checkEntry(storage, true);
+  checkEntry(directory, true);
+  for (const suffix of ['', '-journal', '-wal', '-shm']) checkEntry(path.join(directory, 'prism.sqlite' + suffix));
+  for (const file of [LOCK_FILE, STATE_FILE, 'collector-state.json']) checkEntry(path.join(root, file));
 }
 
-function requireFixtureRoot(rootValue) {
+export function requireFixtureRoot(rootValue) {
   const root = validateRoot(rootValue);
   const marker = readJson(path.join(root, MARKER_FILE));
   if (marker?.schema !== 1 || marker?.mode !== MODE) fail('service_root_marker_invalid');
@@ -153,14 +165,33 @@ function processCommandLine(pid) {
   catch { return []; }
 }
 
-function isManagedProcess(pid, script, token, internal = false) {
-  if (!processRunning(pid)) return false;
-  const args = processCommandLine(pid);
-  if (!args.length || !args.includes(script) || !args.includes(token)) return false;
-  return !internal || args.includes('--internal-supervise');
+function validToken(token) {
+  return typeof token === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(token);
 }
 
-function findManagedChildren(token) {
+export function isManagedProcess(pid, script, token, root) {
+  if (![MODULE_FILE, DASHBOARD_SCRIPT, COLLECTOR_SCRIPT].includes(script)
+      || !validToken(token) || !processRunning(pid)) return false;
+  const [node, entry, ...args] = processCommandLine(pid);
+  if (node !== process.execPath || entry !== script) return false;
+  try {
+    if (realpathSync('/proc/' + pid + '/exe') !== process.execPath) return false;
+  } catch { return false; }
+  if (script === DASHBOARD_SCRIPT) {
+    return args.length === 4 && args[0] === '--service-token' && args[1] === token
+      && args[2] === '--root' && args[3] === root;
+  }
+  if (script === MODULE_FILE && args.shift() !== '--internal-supervise') return false;
+  const options = new Map();
+  for (let i = 0; i < args.length; i += 2) {
+    if (!args[i].startsWith('--') || !args[i + 1] || args[i + 1].startsWith('--')
+        || args[i].includes('=') || options.has(args[i])) return false;
+    options.set(args[i], args[i + 1]);
+  }
+  return options.get('--token') === token && options.get('--root') === root && options.get('--mode') === MODE;
+}
+
+function findManagedChildren(token, root) {
   let entries;
   try { entries = readdirSync('/proc'); }
   catch { fail('managed_process_scan_failed'); }
@@ -168,32 +199,71 @@ function findManagedChildren(token) {
   for (const entry of entries) {
     if (!/^\d+$/.test(entry)) continue;
     const pid = Number(entry);
-    if (isManagedProcess(pid, DASHBOARD_SCRIPT, token)) children.push({pid, script: DASHBOARD_SCRIPT});
-    else if (isManagedProcess(pid, COLLECTOR_SCRIPT, token)) children.push({pid, script: COLLECTOR_SCRIPT});
+    if (isManagedProcess(pid, DASHBOARD_SCRIPT, token, root)) children.push({pid, script: DASHBOARD_SCRIPT});
+    else if (isManagedProcess(pid, COLLECTOR_SCRIPT, token, root)) children.push({pid, script: COLLECTOR_SCRIPT});
   }
   return children;
 }
 
-function readLock(root) { return readJson(path.join(root, LOCK_FILE)); }
-function readState(root) { return readJson(path.join(root, STATE_FILE)); }
+function validPid(pid) {
+  return Number.isInteger(pid) && pid > 0 && pid <= 0x7fffffff;
+}
 
-function requireRecoverableIdentity(lock, state) {
-  if (lock && (typeof lock.token !== 'string' || !lock.token || !Number.isInteger(lock.pid) || lock.pid < 1)) {
-    fail('service_lock_invalid');
-  }
-  if (state && (state.mode !== MODE || typeof state.token !== 'string' || !state.token
-      || !Number.isInteger(state.supervisorPid) || state.supervisorPid < 1)) {
+function readLock(root) {
+  const lock = readJson(path.join(root, LOCK_FILE));
+  if (lock && (!validToken(lock.token) || !validPid(lock.pid)
+      || !['starting', 'running', 'failed'].includes(lock.phase))) fail('service_lock_invalid');
+  return lock;
+}
+
+function readState(root) {
+  const state = readJson(path.join(root, STATE_FILE));
+  if (state && (state.mode !== MODE || !validToken(state.token) || !validPid(state.supervisorPid)
+      || !['starting', 'ready', 'stopping', 'stopped', 'failed'].includes(state.status)
+      || [state.dashboardPid, state.collectorPid].some(pid => pid !== null && !validPid(pid)))) {
     fail('service_identity_invalid');
   }
+  return state;
+}
+
+function terminal(state) {
+  return ['stopped', 'failed'].includes(state?.status) && state.dashboardPid === null && state.collectorPid === null;
+}
+
+function readIdentity(root) {
+  requireFixtureRoot(root);
+  const lock = readLock(root);
+  const state = readState(root);
   if (lock && state && (lock.token !== state.token || lock.pid !== state.supervisorPid)) {
+    // Only this startup's recorded, fully stopped predecessor can still occupy the state file.
+    if (lock.phase === 'starting' && terminal(state) && lock.token !== state.token
+        && lock.previousToken === state.token && lock.previousPid === state.supervisorPid) {
+      return {lock, state: null};
+    }
     fail('service_identity_mismatch');
   }
-  if (lock) return lock.token;
-  if (state?.mode !== MODE || typeof state.token !== 'string' || !state.token
-      || !Number.isInteger(state.supervisorPid) || state.supervisorPid < 1) {
-    fail('service_identity_invalid');
+  return {lock, state};
+}
+
+export function requireActiveServiceIdentity(root, token) {
+  const {lock, state} = readIdentity(root);
+  if (!lock || !state) fail('service_identity_missing');
+  if (lock.token !== token || lock.pid !== process.ppid) fail('service_identity_mismatch');
+  if (!Number.isInteger(state.collectorPid) || state.collectorPid < 1) {
+    fail('service_identity_pending');
   }
-  return state.token;
+  if (state.collectorPid !== process.pid) fail('service_identity_mismatch');
+  if (!['running', 'failed'].includes(lock.phase)
+      || !['starting', 'ready', 'stopping', 'failed'].includes(state.status)) {
+    fail('service_not_active');
+  }
+  if (!isManagedProcess(lock.pid, MODULE_FILE, token, root)
+      || !isManagedProcess(process.pid, COLLECTOR_SCRIPT, token, root)) fail('service_owner_unverified');
+}
+
+export function writeCollectorState(root, value) {
+  requireActiveServiceIdentity(root, value.token);
+  atomicWrite(path.join(root, 'collector-state.json'), value);
 }
 
 function removeLock(root, token) {
@@ -204,26 +274,32 @@ function removeLock(root, token) {
   }
 }
 
-function acquireLock(root) {
+export function acquireLock(root) {
+  validateStorageRoot(root);
+  const {lock, state} = readIdentity(root);
+  if (lock) return {token: lock.token, acquired: false};
+  if (state && !terminal(state)) fail('service_identity_invalid');
+  const previous = state ? {previousToken: state.token, previousPid: state.supervisorPid} : {};
   const token = randomUUID();
   const file = path.join(root, LOCK_FILE);
   try {
-    writeFileSync(file, JSON.stringify({pid: process.pid, token, phase: 'starting'}) + '\n',
+    writeFileSync(file, JSON.stringify({pid: process.pid, token, phase: 'starting', ...previous}) + '\n',
       {encoding: 'utf8', flag: 'wx', mode: 0o600});
     return {token, acquired: true};
   } catch (error) {
     if (error?.code !== 'EEXIST') fail('service_lock_failed');
   }
   const current = readLock(root);
-  if (!current?.token || !Number.isInteger(current.pid)) fail('service_lock_invalid');
+  if (!current) fail('service_lock_invalid');
   return {token: current.token, acquired: false};
 }
 
 function updateLock(root, token, pid, phase) {
   const file = path.join(root, LOCK_FILE);
-  const lock = readLock(root);
-  if (lock?.token !== token) fail('service_lock_lost');
-  atomicWrite(file, {pid, token, phase});
+  const {lock} = readIdentity(root);
+  const owner = phase === 'starting' ? process.ppid : process.pid;
+  if (lock?.token !== token || lock.pid !== owner) fail('service_lock_lost');
+  atomicWrite(file, phase === 'starting' ? {...lock, pid} : {pid, token, phase});
 }
 
 function loopbackGet(port, pathname = '/') {
@@ -332,22 +408,20 @@ function publicStatus(state, status, health = {}) {
 }
 
 async function inspectService(root) {
-  const lock = readLock(root);
-  const state = readState(root);
+  const {lock, state} = readIdentity(root);
   const lockAlive = lock && processRunning(lock.pid);
-  if (lock && (!lockAlive || lock.phase !== 'starting')) requireRecoverableIdentity(lock, state);
   if (!lock || !lockAlive) {
-    const managerAlive = isManagedProcess(state?.supervisorPid, MODULE_FILE, state?.token, true);
+    const managerAlive = isManagedProcess(state?.supervisorPid, MODULE_FILE, state?.token, root);
     const token = state?.token ?? lock?.token;
-    const managedChildren = token ? findManagedChildren(token) : [];
+    const managedChildren = token ? findManagedChildren(token, root) : [];
     const dashboardPresent = processRunning(state?.dashboardPid)
       || managedChildren.some(child => child.script === DASHBOARD_SCRIPT);
     const collectorPresent = processRunning(state?.collectorPid)
       || managedChildren.some(child => child.script === COLLECTOR_SCRIPT);
     const dashboardAlive = managedChildren.some(child => child.script === DASHBOARD_SCRIPT)
-      || isManagedProcess(state?.dashboardPid, DASHBOARD_SCRIPT, token);
+      || isManagedProcess(state?.dashboardPid, DASHBOARD_SCRIPT, token, root);
     const collectorAlive = managedChildren.some(child => child.script === COLLECTOR_SCRIPT)
-      || isManagedProcess(state?.collectorPid, COLLECTOR_SCRIPT, token);
+      || isManagedProcess(state?.collectorPid, COLLECTOR_SCRIPT, token, root);
     const dashboardHealthy = dashboardAlive && Number.isInteger(state?.port) && await loopbackGet(state.port);
     const status = state?.status === 'failed' ? 'failed'
       : managerAlive || dashboardPresent || collectorPresent ? 'unhealthy' : 'stopped';
@@ -355,74 +429,71 @@ async function inspectService(root) {
   }
   if (!state || state.status === 'starting' || lock.phase === 'starting') return publicStatus(state, 'starting');
   if (state.status === 'stopping') return publicStatus(state, 'stopping');
-  const managerAlive = isManagedProcess(state.supervisorPid, MODULE_FILE, state.token, true);
-  const dashboardAlive = isManagedProcess(state.dashboardPid, DASHBOARD_SCRIPT, state.token);
-  const collectorAlive = isManagedProcess(state.collectorPid, COLLECTOR_SCRIPT, state.token);
+  const managerAlive = isManagedProcess(state.supervisorPid, MODULE_FILE, state.token, root);
+  const dashboardAlive = isManagedProcess(state.dashboardPid, DASHBOARD_SCRIPT, state.token, root);
+  const collectorAlive = isManagedProcess(state.collectorPid, COLLECTOR_SCRIPT, state.token, root);
   const collectorState = readJson(path.join(root, 'collector-state.json'));
   const dashboardHealthy = managerAlive && dashboardAlive && await loopbackGet(state.port);
   const collectorHealthy = managerAlive && collectorAlive
-    && collectorState?.status === 'healthy' && collectorState?.token === state.token;
+    && collectorState?.status === 'healthy' && collectorState.token === state.token && collectorState.pid === state.collectorPid;
   return publicStatus(state, dashboardHealthy && collectorHealthy ? 'healthy' : 'unhealthy',
     {dashboard: dashboardHealthy, collector: collectorHealthy});
 }
 
-async function terminateOwnedProcess(pid, script, token) {
+async function terminateOwnedProcess(pid, script, token, root) {
   if (!processRunning(pid)) return true;
-  if (!isManagedProcess(pid, script, token, script === MODULE_FILE)) return false;
+  if (!isManagedProcess(pid, script, token, root)) return false;
   try { process.kill(pid, 'SIGTERM'); } catch { return !processRunning(pid); }
   const deadline = Date.now() + 4000;
   while (Date.now() < deadline) {
-    if (!isManagedProcess(pid, script, token, script === MODULE_FILE)) return true;
+    if (!isManagedProcess(pid, script, token, root)) return !processRunning(pid);
     await delay(100);
   }
+  if (!isManagedProcess(pid, script, token, root)) return !processRunning(pid);
   try { process.kill(pid, 'SIGKILL'); } catch {}
   await delay(100);
-  return !isManagedProcess(pid, script, token, script === MODULE_FILE);
+  return !processRunning(pid);
 }
 
 async function recoverStaleService(root, lock, state) {
-  const token = requireRecoverableIdentity(lock, state);
+  const token = lock?.token ?? state.token;
+  const supervisorPid = lock?.pid ?? state.supervisorPid;
+  if (processRunning(supervisorPid)) fail('service_owner_unverified');
   if (state?.dashboardPid && processRunning(state.dashboardPid)
-      && !isManagedProcess(state.dashboardPid, DASHBOARD_SCRIPT, token)) fail('stale_dashboard_unverified');
+      && !isManagedProcess(state.dashboardPid, DASHBOARD_SCRIPT, token, root)) fail('stale_dashboard_unverified');
   if (state?.collectorPid && processRunning(state.collectorPid)
-      && !isManagedProcess(state.collectorPid, COLLECTOR_SCRIPT, token)) fail('stale_collector_unverified');
-  const managedChildren = findManagedChildren(token);
+      && !isManagedProcess(state.collectorPid, COLLECTOR_SCRIPT, token, root)) fail('stale_collector_unverified');
+  const managedChildren = findManagedChildren(token, root);
   const candidates = new Map(managedChildren.map(child => [child.pid, child.script]));
   if (Number.isInteger(state?.dashboardPid)) candidates.set(state.dashboardPid, DASHBOARD_SCRIPT);
   if (Number.isInteger(state?.collectorPid)) candidates.set(state.collectorPid, COLLECTOR_SCRIPT);
   for (const [pid, script] of candidates) {
-    if (!await terminateOwnedProcess(pid, script, token)) fail('stale_process_stop_failed');
+    if (!await terminateOwnedProcess(pid, script, token, root)) fail('stale_process_stop_failed');
   }
-  if (findManagedChildren(token).length) fail('stale_process_stop_failed');
+  if (findManagedChildren(token, root).length) fail('stale_process_stop_failed');
+  const latest = readIdentity(root);
+  if (latest.lock?.token !== lock?.token || latest.lock?.pid !== lock?.pid
+      || latest.state?.token !== state?.token || latest.state?.supervisorPid !== state?.supervisorPid) {
+    fail('service_identity_mismatch');
+  }
   atomicWrite(path.join(root, STATE_FILE), {...(state ?? {}), mode: MODE, status: 'stopped',
-    token, dashboardPid: null, collectorPid: null, stoppedAt: new Date().toISOString()});
+    token, supervisorPid, dashboardPid: null, collectorPid: null, stoppedAt: new Date().toISOString()});
   removeLock(root, token);
 }
 
 async function clearPriorService(root) {
-  const lock = readLock(root);
-  const state = readState(root);
-  if (!lock && (!state || state.status === 'stopped' || state.status === 'failed')) {
-    const dashboardAlive = isManagedProcess(state?.dashboardPid, DASHBOARD_SCRIPT, state?.token);
-    const collectorAlive = isManagedProcess(state?.collectorPid, COLLECTOR_SCRIPT, state?.token);
-    const managedChildren = state?.token ? findManagedChildren(state.token) : [];
-    if (!dashboardAlive && !collectorAlive && !managedChildren.length) return null;
-  }
+  const {lock, state} = readIdentity(root);
+  if (!lock && (!state || (terminal(state) && !findManagedChildren(state.token, root).length))) return null;
 
   const current = await inspectService(root);
   if (current.status === 'healthy') return {...current, status: 'already_running'};
   if (lock && processRunning(lock.pid)) {
     if (current.status === 'starting') return current;
-    if (state && isManagedProcess(state.supervisorPid, MODULE_FILE, state.token, true)) return current;
+    if (state && isManagedProcess(state.supervisorPid, MODULE_FILE, state.token, root)) return current;
     fail('service_owner_unverified');
   }
-  if (state && isManagedProcess(state.supervisorPid, MODULE_FILE, state.token, true)) return current;
-  const dashboardAlive = isManagedProcess(state?.dashboardPid, DASHBOARD_SCRIPT, state?.token);
-  const collectorAlive = isManagedProcess(state?.collectorPid, COLLECTOR_SCRIPT, state?.token);
-  const managedChildren = state?.token ? findManagedChildren(state.token) : [];
-  if (dashboardAlive || collectorAlive || managedChildren.length || lock) {
-    await recoverStaleService(root, lock, state);
-  }
+  if (state && isManagedProcess(state.supervisorPid, MODULE_FILE, state.token, root)) return current;
+  await recoverStaleService(root, lock, state);
   return null;
 }
 
@@ -482,15 +553,15 @@ async function startService(values) {
       if (current.status === 'healthy') return {...current, status: 'started'};
       break;
     }
-    if (state?.token === token && state.status === 'failed') break;
+    if ((state?.token === token && state.status === 'failed') || supervisor.exitCode !== null || supervisor.signalCode !== null) break;
     await delay(100);
   }
-  const state = readState(root);
-  if (isManagedProcess(state?.supervisorPid, MODULE_FILE, token, true)) {
-    try { process.kill(state.supervisorPid, 'SIGTERM'); } catch {}
-    await delay(250);
+  const {lock, state} = readIdentity(root);
+  if (lock?.token === token && lock.pid === supervisor.pid && isManagedProcess(supervisor.pid, MODULE_FILE, token, root)) {
+    try { supervisor.kill('SIGTERM'); } catch {}
+    await waitForExit(supervisor, 1000);
   }
-  if (!state || !processRunning(state.supervisorPid)) removeLock(root, token);
+  if (!state && !processRunning(supervisor.pid)) removeLock(root, token);
   fail('service_start_failed');
 }
 
@@ -498,13 +569,13 @@ async function runSupervisor(values) {
   if (values.mode !== MODE || !values.root || !values.token || !values.clock || !values.fixture) fail('supervisor_arguments_invalid');
   const root = requireFixtureRoot(values.root);
   const token = values.token;
-  const lock = readLock(root);
-  if (lock?.token !== token) fail('service_lock_lost');
-  updateLock(root, token, process.pid, 'running');
-  const requestedPort = Number(values.port);
-  if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65535) fail('loopback_port_invalid');
+  const {port: requestedPort} = validateStartOptions(values, root);
+  ledgerArgs(values);
+  const {lock} = readIdentity(root);
+  if (!validToken(token) || lock?.token !== token || lock.phase !== 'starting' || lock.pid !== process.ppid
+      || !isManagedProcess(process.pid, MODULE_FILE, token, root)) fail('service_lock_lost');
+  updateLock(root, token, process.pid, 'starting');
   const port = requestedPort || await freeLoopbackPort();
-  const storageRoot = path.join(root, 'storage');
   validateStorageRoot(root);
 
   const state = {
@@ -512,7 +583,11 @@ async function runSupervisor(values) {
     dashboardPid: null, collectorPid: null, port,
     clockKst: values.clock, startedAt: new Date().toISOString(), schedule: null,
   };
-  const saveState = () => atomicWrite(path.join(root, STATE_FILE), state);
+  const saveState = () => {
+    const {lock: current} = readIdentity(root);
+    if (current?.token !== token || current.pid !== process.pid) fail('service_lock_lost');
+    atomicWrite(path.join(root, STATE_FILE), state);
+  };
   let dashboard = null;
   let collector = null;
   let stopping = false;
@@ -540,7 +615,8 @@ async function runSupervisor(values) {
 
   try {
     saveState();
-    dashboard = spawn(process.execPath, [DASHBOARD_SCRIPT, '--service-token', token], {
+    updateLock(root, token, process.pid, 'running');
+    dashboard = spawn(process.execPath, [DASHBOARD_SCRIPT, '--service-token', token, '--root', root], {
       cwd: REPOSITORY_ROOT, env: childEnvironment(root, port), stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true,
     });
     state.dashboardPid = dashboard.pid ?? null;
@@ -589,11 +665,10 @@ async function runSupervisor(values) {
 }
 
 async function stopService(root) {
-  const lock = readLock(root);
-  const state = readState(root);
+  const {lock, state} = readIdentity(root);
   if (!lock) {
-    const managerAlive = isManagedProcess(state?.supervisorPid, MODULE_FILE, state?.token, true);
-    const managedChildren = state?.token ? findManagedChildren(state.token) : [];
+    const managerAlive = isManagedProcess(state?.supervisorPid, MODULE_FILE, state?.token, root);
+    const managedChildren = state?.token ? findManagedChildren(state.token, root) : [];
     const dashboardAlive = processRunning(state?.dashboardPid)
       || managedChildren.some(child => child.script === DASHBOARD_SCRIPT);
     const collectorAlive = processRunning(state?.collectorPid)
@@ -607,13 +682,12 @@ async function stopService(root) {
     }
     return publicStatus(state, state?.status === 'failed' ? 'failed' : 'stopped');
   }
-  if (!processRunning(lock.pid) || lock.phase !== 'starting') requireRecoverableIdentity(lock, state);
   if (!processRunning(lock.pid)) {
     await recoverStaleService(root, lock, state);
     return publicStatus(readState(root), 'stopped');
   }
   const pid = state?.supervisorPid;
-  if (!isManagedProcess(pid, MODULE_FILE, state?.token, true)) {
+  if (!isManagedProcess(pid, MODULE_FILE, state?.token, root)) {
     if (state?.status === 'starting') return publicStatus(state, 'starting');
     fail('service_owner_unverified');
   }
@@ -623,32 +697,19 @@ async function stopService(root) {
     if (!readLock(root)) return publicStatus(readState(root), 'stopped');
     await delay(100);
   }
-  if (isManagedProcess(pid, MODULE_FILE, state.token, true)) {
+  if (isManagedProcess(pid, MODULE_FILE, state.token, root)) {
     try { process.kill(pid, 'SIGKILL'); } catch {}
   }
   await delay(200);
-  await recoverStaleService(root, readLock(root) ?? lock, readState(root) ?? state);
+  const latest = readIdentity(root);
+  if (latest.lock?.token !== lock.token) fail('service_lock_lost');
+  await recoverStaleService(root, latest.lock, latest.state);
   return publicStatus(readState(root), 'stopped');
 }
 
 async function main() {
   const {values, positionals} = parseArgs(process.argv.slice(2));
-  if (values['internal-supervise']) {
-    try { return await runSupervisor(values); }
-    catch (error) {
-      try {
-        const root = path.resolve(values.root);
-        const lock = readLock(root);
-        if (lock?.token === values.token) {
-          const state = readState(root) ?? {};
-          atomicWrite(path.join(root, STATE_FILE), {...state, mode: MODE, token: values.token,
-            supervisorPid: process.pid, status: 'failed', failure: error?.code ?? 'supervisor_failed'});
-          removeLock(root, values.token);
-        }
-      } catch {}
-      throw error;
-    }
-  }
+  if (values['internal-supervise']) return runSupervisor(values);
   if (values.mode !== MODE) fail('synthetic_fixture_mode_required');
   const command = positionals[0];
   if (command === 'start') return startService(values);

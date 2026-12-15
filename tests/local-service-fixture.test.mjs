@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import {spawn, spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {existsSync, readFileSync, rmSync, mkdtempSync, unlinkSync, writeFileSync} from 'node:fs';
+import {existsSync, readFileSync, rmSync, mkdtempSync, readlinkSync, symlinkSync, unlinkSync, writeFileSync} from 'node:fs';
 import {get as httpGet} from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {test} from 'node:test';
+import {isManagedProcess} from '../deploy/local-service-fixture.mjs';
 import {evaluateSyntheticCollectionSlot} from '../deploy/local-service-fixture/schedule.mjs';
 
 const REPOSITORY_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -211,10 +212,10 @@ test('recovery rejects lock and state identity mismatch before signaling a live 
     rmSync(root, {recursive: true, force: true});
   });
   await waitFor(() => otherProcess.pid > 0);
-  writeFileSync(path.join(root, LOCK_FILE), JSON.stringify({pid: otherProcess.pid, token: 'lock-token', phase: 'running'}) + '\n',
+  writeFileSync(path.join(root, LOCK_FILE), JSON.stringify({pid: otherProcess.pid, token: randomUUID(), phase: 'running'}) + '\n',
     {encoding: 'utf8', mode: 0o600});
   writeFileSync(path.join(root, STATE_FILE), JSON.stringify({
-    mode: 'synthetic-fixture', token: 'state-token', status: 'ready', supervisorPid: otherProcess.pid,
+    mode: 'synthetic-fixture', token: randomUUID(), status: 'ready', supervisorPid: otherProcess.pid,
     dashboardPid: null, collectorPid: null,
   }) + '\n', {encoding: 'utf8', mode: 0o600});
 
@@ -224,11 +225,12 @@ test('recovery rejects lock and state identity mismatch before signaling a live 
   assert.equal(otherProcess.exitCode, null);
   assert.equal(otherProcess.signalCode, null);
 
+  const staleToken = randomUUID();
   const stalePid = 2 ** 30;
-  writeFileSync(path.join(root, LOCK_FILE), JSON.stringify({pid: stalePid, token: 'same-token', phase: 'failed'}) + '\n',
+  writeFileSync(path.join(root, LOCK_FILE), JSON.stringify({pid: stalePid, token: staleToken, phase: 'failed'}) + '\n',
     {encoding: 'utf8', mode: 0o600});
   writeFileSync(path.join(root, STATE_FILE), JSON.stringify({
-    mode: 'synthetic-fixture', token: 'same-token', status: 'failed', supervisorPid: stalePid,
+    mode: 'synthetic-fixture', token: staleToken, status: 'failed', supervisorPid: stalePid,
     dashboardPid: null, collectorPid: otherProcess.pid,
   }) + '\n', {encoding: 'utf8', mode: 0o600});
   const unverified = runLauncher('stop', root);
@@ -443,4 +445,85 @@ test('launcher refuses a conflicting provenance without changing the existing ro
   assert.equal(failed.status, 1);
   assert.equal(JSON.parse(failed.stdout).reason, 'service_start_failed');
   assert.deepEqual(await store(MI_RUNS, {}), [conflict]);
+});
+
+test('launcher rejects linked ancestors before creation and unsafe state or storage entries', t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'prism-path-check-'));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  markOwnedRoot(root);
+  const link = path.join(root, 'alias');
+  symlinkSync(root, link);
+  const reject = (target, reason) => {
+    const result = runLauncher('start', target, ['--clock', CLOCK]);
+    assert.equal(result.status, 1);
+    assert.equal(JSON.parse(result.stdout).reason, reason);
+  };
+  reject(path.join(link, 'new'), 'service_root_symlink_not_allowed');
+  assert.equal(existsSync(path.join(root, 'new')), false);
+  for (const entry of ['storage', STATE_FILE, 'collector-state.json', LOCK_FILE]) {
+    const file = path.join(root, entry);
+    symlinkSync(root, file);
+    reject(root, 'service_storage_path_invalid');
+    assert.equal(readlinkSync(file), root);
+    unlinkSync(file);
+    assert.equal(existsSync(path.join(root, LOCK_FILE)), false);
+  }
+});
+
+test('invalid lock identity and unowned supervisor startup leave state untouched', t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'prism-owner-check-'));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  markOwnedRoot(root);
+  const lock = path.join(root, LOCK_FILE);
+  writeFileSync(lock, JSON.stringify({pid: 2 ** 30, token: 'invalid', phase: 'starting'}), {mode: 0o600});
+  const rejected = runLauncher('stop', root);
+  assert.equal(rejected.status, 1, rejected.stderr);
+  assert.ok(rejected.stdout, rejected.stderr);
+  assert.equal(JSON.parse(rejected.stdout).reason, 'service_lock_invalid');
+  unlinkSync(lock);
+  const result = runLauncher('--internal-supervise', root, ['--clock', CLOCK, '--fixture', FIXTURE,
+    '--port', '0', '--token', randomUUID()]);
+  assert.equal(result.status, 1);
+  assert.equal(JSON.parse(result.stdout).reason, 'service_lock_lost');
+  assert.equal(existsSync(path.join(root, STATE_FILE)), false);
+});
+
+test('interrupted restart recovers only its recorded terminal predecessor and leaves a peer healthy', async t => {
+  const {root, args} = await ledgerFixture(t);
+  const peer = await ledgerFixture(t);
+  const running = invoke('start', peer.root, peer.args);
+  const {token} = JSON.parse(readFileSync(path.join(peer.root, STATE_FILE)));
+  for (const [pid, script] of [[running.supervisorPid, LAUNCHER], [running.dashboard.pid, DASHBOARD_SCRIPT],
+    [running.collector.pid, COLLECTOR_SCRIPT]]) {
+    assert.equal(isManagedProcess(pid, script, token, peer.root), true);
+    assert.equal(isManagedProcess(pid, script, token, root), false);
+    assert.equal(isManagedProcess(pid, script, randomUUID(), peer.root), false);
+  }
+  invoke('start', root, args);
+  invoke('stop', root);
+  const previous = JSON.parse(readFileSync(path.join(root, STATE_FILE)));
+  // Interrupt only this test child after lock acquisition, before supervisor handoff.
+  const attempt = spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import {acquireLock} from './deploy/local-service-fixture.mjs';
+     if (acquireLock(process.argv[1]).acquired) process.kill(process.pid, 'SIGKILL');`, root],
+    {cwd: REPOSITORY_ROOT, encoding: 'utf8'});
+  assert.equal(attempt.signal, 'SIGKILL', attempt.stderr);
+  const file = path.join(root, LOCK_FILE);
+  const lock = JSON.parse(readFileSync(file));
+  assert.notEqual(lock.token, previous.token);
+  for (const change of [{previousToken: randomUUID()}, {previousPid: lock.previousPid + 1}, {phase: 'running'}]) {
+    writeFileSync(file, JSON.stringify({...lock, ...change}));
+    const rejected = runLauncher('stop', root);
+    assert.equal(rejected.status, 1);
+    assert.equal(JSON.parse(rejected.stdout).reason, 'service_identity_mismatch');
+  }
+  writeFileSync(file, JSON.stringify(lock));
+  const restarted = invoke('start', root, args);
+  assert.equal(restarted.status, 'started');
+  assert.equal(restarted.collector.schedule.status, 'already_run');
+  const current = invoke('status', peer.root);
+  assert.equal(current.status, 'healthy');
+  assert.equal(current.supervisorPid, running.supervisorPid);
+  assert.deepEqual(current.dashboard, running.dashboard);
+  assert.deepEqual(current.collector, running.collector);
 });
