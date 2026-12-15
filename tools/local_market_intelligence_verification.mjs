@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {INDICATORS} from './collect_market_intelligence_macro.mjs';
 import {canonicalJson, captureConstants, matchesCapturedVersion} from './market_intelligence_capture.mjs';
-import {MACRO, REPORTS, MI_COMPLETIONS, MI_EVIDENCE, MI_RECEIPTS, MI_RUNS, MI_SNAPSHOTS} from './market_intelligence_tables.mjs';
+import {MACRO, REPORTS, MI_READS, MI_COMPLETIONS, MI_EVIDENCE, MI_RECEIPTS, MI_RUNS, MI_SNAPSHOTS} from './market_intelligence_tables.mjs';
 
 export const slotStart = date => Date.parse(date + 'T08:00:00+09:00');
 export const MAX_SLOT_DELAY_MS = captureConstants.maxSlotDelayMs;
@@ -34,8 +34,14 @@ export function completedAt(read, payload) {
 }
 
 export const fixtureTiming = Symbol('isolated dispatch test');
-export const dispatchWindow = timing => timing === fixtureTiming ? 1000 : 0;
+export const dispatchWindow = timing => timing === fixtureTiming || timing === 1000 ? 1000 : 0;
 export const PREPARE_MS = 5000;
+
+function validDispatch(claim, timing) {
+  if (claim.dispatchMode === 'fixture') return timing === fixtureTiming && claim.windowMs === 1000;
+  return claim.dispatchMode === 'local' && [0, 1000].includes(claim.windowMs)
+    && (timing === undefined || timing !== fixtureTiming && claim.windowMs === dispatchWindow(timing));
+}
 
 export async function verifiedRows(read, claim, asOf, readSnapshot, timing) {
   const {date, runIds} = claim;
@@ -47,7 +53,7 @@ export async function verifiedRows(read, claim, asOf, readSnapshot, timing) {
   const committed = stored && completedAt(read, stored);
   if (!(seal <= committed && committed <= start + MAX_SLOT_DELAY_MS && committed <= Date.parse(asOf))
       || !snapshot || stored.intake_id !== claim.id || Date.parse(claim.scheduledAt) !== start
-      || claim.windowMs !== dispatchWindow(timing)
+      || !validDispatch(claim, timing)
       || !(Date.parse(claim.preparedAt) >= start - PREPARE_MS) || Date.parse(snapshot.capturedAt) < start
       || stored.created_at !== snapshot.asOf || seal > start + MAX_SLOT_DELAY_MS || stored.packet?.generatedAt !== snapshot.asOf
       || stored.packet?.asOf !== snapshot.asOf
@@ -110,7 +116,7 @@ export async function verifiedRows(read, claim, asOf, readSnapshot, timing) {
   ];
 }
 
-export async function publishedHashes(read, claim, existing, readSnapshot, timing) {
+export async function committedHashes(read, claim, existing, readSnapshot, timing) {
   try {
     const at = completedAt(read, claim);
     if (!(Date.parse(claim.asOf) <= at && at < preopenDeadline(claim.date))) return null;
@@ -123,4 +129,20 @@ export async function publishedHashes(read, claim, existing, readSnapshot, timin
     if (error.code === 'ERR_SQLITE_ERROR') throw error;
     return null;
   }
+}
+
+// A historical query cannot manufacture a live observation from a stored payload.
+export function readReceipt(claim, proof, observedAt) {
+  const record = {id: claim.id, publication: digest(claim), completedAt: proof.asOf, observedAt};
+  return {...record, hash: digest(record)};
+}
+
+export async function publishedHashes(read, claim, existing, readSnapshot, timing) {
+  const proof = await committedHashes(read, claim, existing, readSnapshot, timing);
+  if (!proof) return null;
+  const [receipt] = read(MI_READS, byId(claim.id));
+  const at = Date.parse(receipt?.observedAt);
+  if (!(Date.parse(proof.asOf) <= at && at < preopenDeadline(claim.date))) return null;
+  const asOf = new Date(at).toISOString();
+  return digest(receipt) === digest(readReceipt(claim, proof, asOf)) ? {...proof, asOf} : null;
 }

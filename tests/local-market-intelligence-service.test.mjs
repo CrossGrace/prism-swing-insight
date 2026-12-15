@@ -22,7 +22,7 @@ test('active service starts one isolated worker, recovers exits and rolls back b
   const root = path.join(temporary, 'release');
   const storageRoot = path.join(temporary, 'storage');
   const port = await freeLoopbackPort();
-  const env = {OPENAI_API_KEY: 'excluded', NODE_OPTIONS: 'excluded', FRED_API_KEY: 'fixture',
+  const env = {PRISM_MI_DISPATCH_TOLERANCE_MS: '1000', OPENAI_API_KEY: 'excluded', NODE_OPTIONS: 'excluded', FRED_API_KEY: 'fixture',
     DART_API_KEY: 'fixture', DART_CORP_CODE_010060: '00000000', PERPLEXITY_API_KEY: 'fixture'};
   const manager = new LocalReleaseManager({root, storageRoot, port, env});
   t.after(async () => {
@@ -42,7 +42,7 @@ test('active service starts one isolated worker, recovers exits and rolls back b
     import {runWorker} from './worker.mjs';
     process.on('disconnect', () => process.exit(0));
     const status = await runWorker({
-      once: true, report() {}, clock: () => new Date('2025-12-10T08:00:00+09:00'),
+      once: true, report() {}, clock: () => new Date('2025-12-10T08:00:00.500+09:00'),
       sessions: () => [{date: '2025-12-10', marketOpen: '2025-12-10T09:00:00+09:00',
         usSession: '2025-12-09', usClose: '2025-12-09T21:00:00Z'}],
       fetcher: async url => Response.json(new URL(url).hostname === 'api.stlouisfed.org'

@@ -5,7 +5,7 @@ import {withVerifiedMarketRead} from './market_intelligence_context.mjs';
 import {kstDate} from '../dashboard/swing/policy-lab/runtime/macro-context.mjs';
 import {LUNA_EFFORT, LUNA_MODEL} from '../dashboard/swing/policy-lab/runtime/v3-decisions.mjs';
 import {openTime, timestamp} from '../dashboard/swing/policy-lab/runtime/v3-market.mjs';
-import {AgentDecisionError, isKrxWeekday, lunaHttpError, DECISIONS, readAgentDecisions} from './agent_daily_decisions.mjs';
+import {AgentDecisionError, isKrxWeekday, lunaHttpError, DECISIONS, localSourceLink, readAgentDecisions} from './agent_daily_decisions.mjs';
 
 export function orderPlanVersion(policy) {
   const {id, name, ...parameters} = orderPlanPolicy(policy);
@@ -184,6 +184,7 @@ export async function generateOrderPlan({store, key, ticker, date, mode, policy:
       409, 'l4_preopen_deadline', 'PREOPEN_DEADLINE');
   }
   const row = {ticker, target_date: date, version, mode, as_of: a1.as_of,
+    ...(store.localRead && mode === 'observed' ? localSourceLink(a1) : {}),
     sent_at: new Date(sent).toISOString(), completed_at: new Date(completed).toISOString(),
     request_sha256: requestSha256, response_sha256: responseSha256, input_sha256: inputSha256,
     model: LUNA_MODEL, effort: LUNA_EFFORT, opinion,

@@ -49,8 +49,11 @@ export function canonicalJson(value) {
   return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonicalJson(value[key])).join(',') + '}';
 }
 
+export const unsupportedPrecision = value => /[.,]\d{4}/.test(value);
+
 function safeDate(value) {
   const raw = typeof value === 'string' ? value.trim() : '';
+  if (unsupportedPrecision(raw)) throw new Error('unsupported_timestamp_precision');
   if (/^\d{4}-\d{2}-\d{2}$/.test(raw) && isDate(raw)) {
     return {date: raw, at: null, precision: 'date'};
   }

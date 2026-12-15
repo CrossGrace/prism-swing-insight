@@ -366,6 +366,11 @@ async function askLuna(key, input, fetcher) {
   }
 }
 
+export function localSourceLink(row) {
+  if (!row?.snapshotId || !row.packetId || !row.packetSha256) return {};
+  return {snapshotId: row.snapshotId, packetId: row.packetId, packetSha256: row.packetSha256};
+}
+
 export async function generateAgentDecision({store, key, ticker, date, mode, fetcher = fetch, clock = Date.now}) {
   if (!Object.hasOwn(COMPANIES, ticker) || !isKrxWeekday(date) || !AGENT_MODES.includes(mode)
       || date > kstDate(clock())) {
@@ -423,6 +428,8 @@ export async function generateAgentDecision({store, key, ticker, date, mode, fet
       409, 'a1_preopen_deadline', 'PREOPEN_DEADLINE');
   }
   const row = {ticker, target_date: date, version: AGENT_VERSION, mode, model: LUNA_MODEL, effort: LUNA_EFFORT,
+    ...(store.localRead && mode === 'observed' && context.today?.intakeId
+      && context.today.intakeId === context.company?.intakeId ? localSourceLink(context.today) : {}),
     as_of: new Date(asOf).toISOString(), sent_at: new Date(sent).toISOString(),
     completed_at: new Date(completed).toISOString(), request_sha256: requestSha256,
     response_sha256: responseSha256, opinion, evidence, usage};

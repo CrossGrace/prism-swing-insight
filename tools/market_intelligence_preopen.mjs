@@ -3,13 +3,13 @@ import {SECTIONS} from '../dashboard/swing/policy-lab/market-intelligence-config
 import {
   MI_COMPLETIONS, MI_EVIDENCE, MI_INTAKE, MI_RECEIPTS, MI_SNAPSHOTS,
 } from './market_intelligence_tables.mjs';
-import {canonicalJson, recordRun, validKrxSession} from './market_intelligence_capture.mjs';
-import {byId, completion, digest, existingRows, key, MAX_SLOT_DELAY_MS, preopenDeadline, publishedHashes, slotStart, verifiedRows} from './local_market_intelligence_verification.mjs';
+import {canonicalJson, recordRun, unsupportedPrecision, validKrxSession} from './market_intelligence_capture.mjs';
+import {byId, completion, digest, existingRows, key, MAX_SLOT_DELAY_MS, preopenDeadline, committedHashes, publishedHashes, slotStart, verifiedRows} from './local_market_intelligence_verification.mjs';
 
 const SECTION_IDS = Object.keys(SECTIONS);
 export {MAX_SLOT_DELAY_MS, preopenDeadline, slotStart};
 const sha256 = value => createHash('sha256').update(String(value)).digest('hex');
-const timestamp = value => Date.parse(value);
+const timestamp = value => unsupportedPrecision(value) ? NaN : Date.parse(value);
 const iso = value => new Date(value).toISOString();
 const kstIso = value => new Date(+new Date(value) + 9 * 3_600_000).toISOString().replace(/Z$/, '+09:00');
 const isDate = value => {
@@ -65,7 +65,8 @@ function validEvidenceAt(row, receipt, date, asOfMs) {
   const published = row?.published_at ? timestamp(row.published_at) : null;
   const updated = row?.last_updated_at ? timestamp(row.last_updated_at) : null;
   const observed = row?.indicator?.observedAt ? timestamp(row.indicator.observedAt) : null;
-  return row && receipt && row.reconstructed !== true && row.origin === 'direct_capture'
+  return row && receipt && ![row.published_raw, row.last_updated_raw].some(unsupportedPrecision)
+    && row.reconstructed !== true && row.origin === 'direct_capture'
     && row.observed === true && receipt.availability_basis !== 'unverified'
     && Number.isFinite(captured) && Number.isFinite(available)
     && firstCapture <= firstAvailable && firstCapture <= captured && firstAvailable <= available
@@ -335,17 +336,22 @@ export function validatePointBObservedInput(input, asOf) {
     return {valid: false, reason: 'invalid_snapshot_contract'};
   }
   const deadline = preopenDeadline(date);
+  const seal = timestamp(input.snapshot.asOf);
   const macro = input.macro;
   const company = input.company;
   if (macro.phase !== 'preopen' || company.phase !== 'preopen'
       || macro.report_date !== date || company.report_date !== date
       || macro.reconstructed || company.reconstructed || Object.hasOwn(macro, 'executive_summary')
       || !Number.isFinite(start) || start < timestamp(input.snapshot.asOf) || !(start < deadline)
+      || !(timestamp(macro.captured_at) <= seal && timestamp(macro.available_at) <= start
+        && timestamp(macro.captured_at) <= timestamp(macro.available_at) && timestamp(company.collected_at) <= seal)
+      || Object.hasOwn(company, 'available_at') && !(timestamp(company.collected_at) <= timestamp(company.available_at)
+        && timestamp(company.available_at) <= start)
       || !Array.isArray(macro.indicators) || !macro.indicators.length
       || !macro.indicators.every(item => item && item.status === 'current'
         && Number.isFinite(item.value) && Number.isFinite(timestamp(item.capturedAt))
         && Number.isFinite(timestamp(item.availableAt)) && timestamp(item.capturedAt) <= timestamp(item.availableAt)
-        && timestamp(item.availableAt) <= start
+        && timestamp(item.availableAt) <= seal
         && (!item.publishedAt || Number.isFinite(timestamp(item.publishedAt)) && timestamp(item.publishedAt) <= timestamp(item.availableAt))
         && (!item.lastUpdatedAt || Number.isFinite(timestamp(item.lastUpdatedAt)) && timestamp(item.lastUpdatedAt) <= timestamp(item.availableAt))
         && (!item.observationDate || item.observationDate <= date)
@@ -355,13 +361,14 @@ export function validatePointBObservedInput(input, asOf) {
   }
   if (!Array.isArray(company.sections) || !company.sections.length || !company.sections.every(section =>
     section && typeof section.summary === 'string' && section.summary.trim()
-      && (!section.availableAt || timestamp(section.availableAt) <= start)
+      && (!section.availableAt || timestamp(section.availableAt) <= timestamp(company.collected_at))
       && Array.isArray(section.sources)
       && section.sources.every(source => !source.reconstructed
-        && (!source.publishedAt || timestamp(source.publishedAt) <= start)
-        && (!source.lastUpdatedAt || timestamp(source.lastUpdatedAt) <= start)
+        && (!source.publishedAt || timestamp(source.publishedAt) <= timestamp(company.collected_at))
+        && (!source.lastUpdatedAt || timestamp(source.lastUpdatedAt) <= timestamp(company.collected_at))
+        && (!source.capturedAt || timestamp(source.capturedAt) <= timestamp(source.availableAt))
         && (!source.date || source.date <= date)
-        && (!source.availableAt || timestamp(source.availableAt) <= start)
+        && (!source.availableAt || timestamp(source.availableAt) <= timestamp(company.collected_at))
         && (!source.publishedAt || !source.availableAt || timestamp(source.publishedAt) <= timestamp(source.availableAt))
         && (!source.lastUpdatedAt || !source.availableAt || timestamp(source.lastUpdatedAt) <= timestamp(source.availableAt))))) {
     return {valid: false, reason: 'invalid_company_evidence'};
@@ -390,6 +397,7 @@ export async function exportObservedPreopen(store, {date, asOf}) {
 
 // Used only inside a transaction which validates the source and publication.
 export const verifyIntakeRows = (read, claim, asOf, timing) => verifiedRows(read, claim, asOf, readSnapshot, timing);
+export const verifyCommittedHashes = (read, claim, rows, timing) => committedHashes(read, claim, rows, readSnapshot, timing);
 export const verifyPublishedHashes = (read, claim, rows, timing) => publishedHashes(read, claim, rows, readSnapshot, timing);
 
 async function readSnapshot(store, {date, asOf}, verified = true) {

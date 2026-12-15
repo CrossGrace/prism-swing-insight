@@ -251,6 +251,16 @@ async function verifyObserved({packet, proof, refs, datasetId, date, store}, rea
   catch { return {ok:false, reason:'S1_EXPORT_UNAVAILABLE'}; }
   if (exported.status !== 'ready' || canonicalJson(exported.snapshot) !== canonicalJson(snapshot)
       || canonicalJson(exported.packet) !== canonicalJson(packetRecord)) return {ok:false, reason:'S1_EXPORT_UNAVAILABLE'};
+  if (exported.macro?.intakeId) {
+    if (timestamp(packet.asOf) !== timestamp(a1.as_of)) return {ok:false, reason:'S3_AS_OF_INVALID'};
+    for (const [actual, expected, fields] of [
+      [packet.macro, exported.macro, ['report_date','phase','reconstructed','captured_at','available_at','indicators']],
+      [packet.company, exported.company, ['ticker','report_date','phase','reconstructed','collected_at','available_at','sections']],
+    ]) {
+      if (fields.some(field => canonicalJson(actual?.[field]) !== canonicalJson(expected[field])))
+        return {ok:false, reason:'S1_EXPORT_UNAVAILABLE'};
+    }
+  }
   return {ok:true, reason:null};
 }
 function verifySynthetic({packet, proof, refs, datasetId, date}) {

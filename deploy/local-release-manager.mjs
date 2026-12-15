@@ -355,7 +355,7 @@ export async function runReleaseUpdate({
 
 export function workerEnvironment(storageRoot, source = process.env) {
   const env = {...safeEnvironment(), PRISM_STORAGE_ROOT: storageRoot};
-  for (const name of ['PRISM_LOCAL_MI_ENABLED', 'PRISM_MI_PYTHON', 'FRED_API_KEY', 'DART_API_KEY',
+  for (const name of ['PRISM_LOCAL_MI_ENABLED', 'PRISM_MI_DISPATCH_TOLERANCE_MS', 'PRISM_MI_PYTHON', 'FRED_API_KEY', 'DART_API_KEY',
     'DART_CORP_CODE_010060', 'PERPLEXITY_API_KEY']) {
     if (source[name]) env[name] = source[name];
   }

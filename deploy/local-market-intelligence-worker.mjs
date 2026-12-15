@@ -121,12 +121,14 @@ export async function runWorker({
   report = record => console.log(JSON.stringify(record)), once = false, testTiming,
 } = {}) {
   if (env.PRISM_LOCAL_MI_ENABLED !== '1') return 'disabled';
+  const configured = env.PRISM_MI_DISPATCH_TOLERANCE_MS ?? '0';
+  if (!['0', '1000'].includes(configured)) return 'invalid_timing';
   for (;;) {
     const date = kstDate(+clock());
     let status;
     try {
       // The supervisor has no switch to activate the fixture tolerance.
-      const timing = once && testTiming === fixtureTiming && fetcher !== fetch ? fixtureTiming : undefined;
+      const timing = once && testTiming === fixtureTiming && fetcher !== fetch ? fixtureTiming : Number(configured);
       status = await runDay({date, env, clock, fetcher, sessions, wait, report, timing});
     } catch {
       status = 'unconfirmed';

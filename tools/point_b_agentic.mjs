@@ -1,12 +1,17 @@
+import { verifiedRead } from './market_intelligence_tables.mjs';
+import { validatePacketV1, validateSnapshotV1 } from './market_intelligence_preopen.mjs';
 import { isAgentDay } from '../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
 import { createHash } from 'node:crypto';
 import { generateAgentDecision, DECISIONS } from './agent_daily_decisions.mjs';
 import { generateOrderPlan } from './agent_order_plans.mjs';
 import { MACRO, REPORTS } from './market_intelligence_store.mjs';
-import { timestamp, openTime } from '../dashboard/swing/policy-lab/runtime/v3-market.mjs';
+import { unsupportedPrecision } from './market_intelligence_capture.mjs';
+import { timestamp as marketTimestamp, openTime } from '../dashboard/swing/policy-lab/runtime/v3-market.mjs';
 import { adjustedLadder } from '../dashboard/swing/policy-lab/runtime/order-plans.mjs';
 import { validateLadder } from '../dashboard/swing/policy-lab/capital-ladder.mjs';
 import { POINT_A } from '../dashboard/swing/policy-lab/runtime/point-a.mjs';
+
+const timestamp = value => unsupportedPrecision(value) ? NaN : marketTimestamp(value);
 
 const p = {
   ...POINT_A.policy,
@@ -136,6 +141,7 @@ export async function capturePreopen(
       phase: company.phase,
       reconstructed: company.reconstructed,
       collected_at: stamp(company.collected_at),
+      ...(Object.hasOwn(company, 'available_at') ? { available_at: stamp(company.available_at) } : {}),
       sections: company.sections,
     },
   };
@@ -167,29 +173,32 @@ async function decide(date, input, capture, policyVersion = POINT_B_POLICY_V1) {
       midnight = openTime(date, 0);
     if (policyVersion === POINT_B_POLICY_V2)
       requireThat(start >= openTime(date, 480), 'INVALID_TIME');
-    const evidenceCutoff =
-      policyVersion === POINT_B_POLICY_V2 && !synthetic
-        ? timestamp(input.snapshot.asOf)
-        : start;
+    const direct = policyVersion === POINT_B_POLICY_V2 && !synthetic;
+    const evidenceCutoff = direct ? timestamp(input.snapshot.asOf) : start;
+    const rawLimit = Math.min(evidenceCutoff, timestamp(m.available_at));
     requireThat(
       [m, c].every((x) => x.phase === 'preopen' && x.report_date === date && !x.reconstructed) &&
         c.ticker === ticker &&
         !m.executive_summary &&
         midnight <= timestamp(m.captured_at) &&
         timestamp(m.captured_at) <= timestamp(m.available_at) &&
-        timestamp(m.available_at) <= evidenceCutoff &&
+        timestamp(m.captured_at) <= evidenceCutoff && timestamp(m.available_at) <= start &&
         midnight <= timestamp(c.collected_at) &&
         timestamp(c.collected_at) <= evidenceCutoff &&
+        (!Object.hasOwn(c, 'available_at') ||
+          (timestamp(c.collected_at) <= timestamp(c.available_at) && timestamp(c.available_at) <= start)) &&
         start < deadline &&
         m.indicators.length &&
         m.indicators.every(
           (i) =>
             !i.reconstructed &&
-            (!i.capturedAt || timestamp(i.capturedAt) <= timestamp(m.available_at)) &&
+            (!i.capturedAt || timestamp(i.capturedAt) <= timestamp(i.availableAt)) &&
             i.status === 'current' &&
             Number.isFinite(i.value) &&
-            timestamp(i.observedAt) <= timestamp(i.availableAt) &&
-            timestamp(i.availableAt) <= timestamp(m.available_at) &&
+            (direct && i.observedAt === null && i.observedPrecision === 'date' && isAgentDay(i.observationDate)
+              || timestamp(i.observedAt) <= timestamp(i.availableAt)) &&
+            timestamp(i.availableAt) <= rawLimit &&
+            (!i.lastUpdatedAt || timestamp(i.lastUpdatedAt) <= timestamp(i.availableAt)) &&
             (!i.publishedAt || timestamp(i.publishedAt) <= timestamp(i.availableAt)) &&
             (!i.observationDate || i.observationDate <= date),
         ) &&
@@ -202,7 +211,9 @@ async function decide(date, input, capture, policyVersion = POINT_B_POLICY_V1) {
             (s.sources ?? []).every(
               (x) =>
                 !x.reconstructed &&
-                (!x.publishedAt || timestamp(x.publishedAt) <= timestamp(c.collected_at)) &&
+                (!x.capturedAt || timestamp(x.capturedAt) <= timestamp(x.availableAt)) &&
+                (!x.publishedAt || timestamp(x.publishedAt) <= timestamp(x.availableAt ?? c.collected_at)) &&
+                (!x.lastUpdatedAt || timestamp(x.lastUpdatedAt) <= timestamp(x.availableAt ?? c.collected_at)) &&
                 (!x.date || x.date <= date) &&
                 (!x.availableAt || timestamp(x.availableAt) <= timestamp(c.collected_at)),
             ),
@@ -221,11 +232,15 @@ async function decide(date, input, capture, policyVersion = POINT_B_POLICY_V1) {
       }
       return rows.filter((r) => q.version === 'eq.' + r.version);
     };
-    let now =
-        policyVersion === POINT_B_POLICY_V2 && !synthetic
-          ? Math.max(start, timestamp(input.packetRecord.generatedAt))
-          : start,
-      index = 0;
+    // Only the validated direct packet may supply receipt-bearing rows to the in-memory replay.
+    if (direct && validateSnapshotV1(input.snapshot) && validatePacketV1(input.packetRecord, input.snapshot)) {
+      const refs = input.snapshot.evidence;
+      const matches = (item, id) => refs.some(ref => ref.id === id && ref.sha256 === item.contentSha256
+        && ref.availableAt === item.availableAt);
+      if (m.indicators.every(i => matches(i, i.evidenceId)) &&
+          c.sections.every(s => s.sources?.every(x => matches(x, x.id)))) store[verifiedRead] = true;
+    }
+    let now = start, index = 0;
     async function fetcher(url, opts) {
       const stage = ['a1', 'l4'][index++];
       requireThat(stage && url === 'https://api.openai.com/v1/responses', 'INVALID_REQUEST');

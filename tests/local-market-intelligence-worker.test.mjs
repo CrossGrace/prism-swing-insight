@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {once} from 'node:events';
 import {mkdtempSync, rmSync, symlinkSync, existsSync, mkdirSync, readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -7,12 +8,12 @@ import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
 import {marketIntelligenceStore} from '../tools/local_market_intelligence_store.mjs';
 import {DECISIONS, generateAgentDecision, packAgentEvidence, hasLocalKrxSession, readAgentDecisions} from '../tools/agent_daily_decisions.mjs';
-import {claimIntake, publishIntake} from '../tools/local_market_intelligence_intake.mjs';
+import {claimIntake, publishIntake, readLiveEvidence} from '../tools/local_market_intelligence_intake.mjs';
 import {fixtureTiming} from '../tools/local_market_intelligence_verification.mjs';
 import {runWorker} from '../deploy/local-market-intelligence-worker.mjs';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
 import {createPrismLocalReadStore, createPrismLocalStore, closePrismLocalStores} from '../tools/prism_local_store.mjs';
-import {MACRO, REPORTS, MI_COMPLETIONS, MI_INTAKE, MI_LOCKS, MI_EVIDENCE, MI_RECEIPTS, MI_RUNS, MI_SNAPSHOTS, WATCHLIST} from '../tools/market_intelligence_tables.mjs';
+import {MACRO, REPORTS, MI_READS, MI_COMPLETIONS, MI_INTAKE, MI_LOCKS, MI_EVIDENCE, MI_RECEIPTS, MI_RUNS, MI_SNAPSHOTS, WATCHLIST} from '../tools/market_intelligence_tables.mjs';
 import handler from '../server/handlers/market-intelligence.mjs';
 import {marketIntelligenceContext, marketIntelligenceEvidence} from '../tools/market_intelligence_context.mjs';
 import {macroTimeline} from '../dashboard/swing/policy-lab/runtime/macro-context.mjs';
@@ -24,7 +25,7 @@ const target = Date.parse(date + 'T08:00:00+09:00');
 const session = {date, marketOpen: date + 'T09:00:00+09:00', usSession: '2025-12-09',
   usClose: '2025-12-09T21:00:00Z'};
 
-function fixture(t, {lag = 0, delay = 2000, searchDate = date, empty = false, fail = ''} = {}) {
+function fixture(t, {lag = 0, delay = 2000, searchDate = date, lastUpdated, empty = false, fail = ''} = {}) {
   const root = mkdtempSync(path.join(tmpdir(), 'prism-mi-worker-'));
   t.after(() => {
     closePrismLocalStores();
@@ -45,7 +46,7 @@ function fixture(t, {lag = 0, delay = 2000, searchDate = date, empty = false, fa
     });
     if (url.hostname === 'opendart.fss.or.kr') return Response.json({status: '013'});
     if (url.hostname === 'api.perplexity.ai') return Response.json({id: 'req-1', results: empty ? [] : [{
-      title: 'OCI Holdings update', url: 'https://example.invalid/oci', date: searchDate, snippet: 'solar',
+      title: 'OCI Holdings update', url: 'https://example.invalid/oci', date: searchDate, last_updated: lastUpdated, snippet: 'solar',
     }]});
     throw new Error('unexpected_endpoint');
   };
@@ -410,13 +411,13 @@ test('first dispatch per provider is measured, further series can follow later',
   assert.equal(await run(), 'conflict');
 });
 
-test('timed WSL disk dry run records actual first dispatch', {timeout: 10000}, async t => {
+test('timed offline disk dry run uses explicit operational dispatch tolerance', {timeout: 10000}, async t => {
   const samples = [];
   for (let i = 0; i < 30; i++) {
-    const {run, fetcher, store} = fixture(t);
+    const {run, fetcher, store, env} = fixture(t);
     const scheduled = Date.now() + 40;
     const first = new Map();
-    const status = await run({testTiming: fixtureTiming, wait: undefined, clock: () => new Date(target + (Date.now() - scheduled)),
+    const status = await run({env: {...env, PRISM_MI_DISPATCH_TOLERANCE_MS: '1000'}, wait: undefined, clock: () => new Date(target + (Date.now() - scheduled)),
       fetcher(url, options) {
         const host = new URL(url).hostname;
         if (!first.has(host)) first.set(host, Date.now() - scheduled);
@@ -641,4 +642,214 @@ test('crash between payload and completion commits never opens a recovery path',
     assert.deepEqual(await store(MI_COMPLETIONS, {id: 'eq.' + id}), []);
     assert.equal(calls.length, 11);
   }
+});
+
+test('unsupported vendor precision is rejected before normalization', async t => {
+  for (const field of ['searchDate', 'lastUpdated']) {
+    const {run, store} = fixture(t, {[field]: date + 'T08:00:02.000999+09:00'});
+    assert.equal(await run(), 'failed');
+    assert.deepEqual(await store(MI_SNAPSHOTS), []);
+  }
+});
+
+test('last confirmation visibility, deadline and disappearance before consumer read', async t => {
+  for (const lag of [1200000, 3000000, 3000001, null]) {
+    const {run, root, store, calls} = fixture(t);
+    await store(MI_INTAKE);
+    const db = new DatabaseSync(path.join(root, '4_local_database', 'prism.sqlite'), {readOnly: true});
+    t.after(() => db.close());
+    const seen = db.prepare('SELECT COUNT(*) AS n FROM prism_records WHERE table_name = ?');
+    const status = await run({clock() {
+      if (seen.get(MI_COMPLETIONS).n < 2) return new Date(target);
+      if (lag === null) throw Error('process disappeared');
+      return new Date(target + lag);
+    }});
+    assert.equal(seen.get(MI_COMPLETIONS).n, 2);
+    closePrismLocalStores();
+    const lookup = ms => marketIntelligenceContext(store, '010060', target + ms);
+    assert.equal((await lookup(5000)).today, null);
+    if (lag === 1200000) {
+      assert.equal(status, 'published');
+      assert.equal((await lookup(lag - 1)).company, null);
+      assert.equal((await lookup(lag)).today.available_at, new Date(target + lag).toISOString());
+      assert.equal(await run(), 'already_run');
+    } else {
+      assert.equal(status, lag === null ? 'unconfirmed' : 'expired');
+      assert.equal(await run(), 'unconfirmed');
+      assert.equal((await lookup(3600000)).company, null);
+      assert.equal((await exportObservedPreopen(store, {date, asOf: date + 'T08:45:00+09:00'})).status, 'unavailable');
+    }
+    assert.equal(calls.length, 11);
+  }
+});
+
+test('operational dispatch gate is explicit, bounded and independent of capture deadline', async t => {
+  const {workerEnvironment} = await import('../deploy/local-release-manager.mjs');
+  for (const [lag, value, expected] of [[1, '0', 'missed_slot'], [1000, '1000', 'published'],
+    [1001, '1000', 'missed_slot'], [0, '1001', 'invalid_timing'], [0, '-1', 'invalid_timing']]) {
+    const f = fixture(t, {lag});
+    const env = workerEnvironment(f.root, {...f.env, PRISM_MI_DISPATCH_TOLERANCE_MS: value});
+    assert.equal(env.PRISM_MI_DISPATCH_TOLERANCE_MS, value);
+    assert.equal(await f.run({env: {...env, PRISM_LOCAL_MI_ENABLED: '0'}}), 'disabled');
+    assert.equal(await f.run({env}), expected);
+    if (expected === 'published') {
+      closePrismLocalStores();
+      assert.equal(await f.run(), 'timing_mismatch');
+      assert.equal(await f.run({env}), 'already_run');
+      assert.equal((await f.store(MI_INTAKE))[0].windowMs, 1000);
+      assert.ok((await marketIntelligenceContext(f.store, '010060', target + 5000)).today);
+      assert.equal(f.calls.length, 11);
+    } else assert.deepEqual(f.calls, []);
+  }
+  const early = fixture(t, {lag: -1});
+  assert.equal(await early.run({env: {...early.env, PRISM_MI_DISPATCH_TOLERANCE_MS: '1000'},
+    wait: async () => {}}), 'missed_slot');
+  assert.deepEqual(early.calls, []);
+  const partial = fixture(t);
+  const env = {...partial.env, PRISM_MI_DISPATCH_TOLERANCE_MS: '1000'};
+  assert.equal(await partial.run({env, clock: () => new Date(target + (partial.calls.length >= 2 ? 1001 : 500))}),
+    'missed_slot');
+  assert.equal(await partial.run({env}), 'missed_slot');
+  assert.equal(partial.calls.length, 2);
+  const late = fixture(t, {lag: 500, delay: 900001});
+  assert.equal(await late.run({env: {...late.env, PRISM_MI_DISPATCH_TOLERANCE_MS: '1000'}}), 'failed');
+});
+
+test('delayed publication through SQLite, decision, plan and actual Point B capture and replay', async t => {
+  const {store, root, run} = fixture(t);
+  const lag = 1200000;
+  await store(MI_INTAKE);
+  const db = new DatabaseSync(path.join(root, '4_local_database', 'prism.sqlite'), {readOnly: true});
+  t.after(() => db.close());
+  const confirmed = db.prepare('SELECT COUNT(*) AS n FROM prism_records WHERE table_name = ?');
+  assert.equal(await run({clock: () => new Date(target + (confirmed.get(MI_COMPLETIONS).n === 2 ? lag : 0))}),
+    'published');
+  const {capturePreopen, compare} = await import('../tools/point_b_agentic.mjs');
+  const {generateOrderPlan} = await import('../tools/agent_order_plans.mjs');
+  const {POINT_A} = await import('../dashboard/swing/policy-lab/runtime/point-a.mjs');
+  const {canonicalJson, createPointBRecordStore, POINT_B_BRIDGE_VERSION, POINT_B_POLICY_V2,
+    POINT_B_PROOF_VERSION, runPointBReplayRequest, sha256, sourceProofDigest} =
+    await import('../tools/point_b_record_store.mjs');
+  const now = target + lag + 100000;
+  const asOf = new Date(now).toISOString();
+  const ticker = '010060';
+  const source = await exportObservedPreopen(store, {date, asOf});
+  assert.equal(source.status, 'ready');
+  assert.equal(Date.parse(source.snapshot.asOf), target);
+  assert.equal(Date.parse(source.macro.available_at), target + lag);
+  const clock = () => now;
+  const key = 'fixture';
+  const fetcher = async (_, options) => {
+    const schema = JSON.parse(options.body).text.format.schema;
+    const opinion = {action: 'WAIT', rationale: 'fixture', evidence_ids: ['company:company']};
+    const text = JSON.stringify({...opinion, ...(!schema.required.includes('weights')
+      ? {market: 'fixture', sector: 'fixture', company: 'fixture'}
+      : {weights: [35,25,10,10,10,10,0], entryFactor: 1, spacingFactor: 1, targetFactors: [1,1,1]})});
+    return Response.json({status: 'completed', output: [{content: [{type: 'output_text', text}]}]});
+  };
+  const policyVersion = POINT_B_POLICY_V2;
+  const original = globalThis.fetch;
+  let capture;
+  try {
+    globalThis.fetch = fetcher;
+    capture = await capturePreopen({...source, packetRecord: source.packet}, {clock, key, policyVersion});
+  } finally { globalThis.fetch = original; }
+  assert.equal(capture.status, 'WAIT');
+  const {packet} = capture;
+  for (const change of [
+    input => { input.macro.indicators[0].availableAt = asOf; },
+    input => { input.company.collected_at = asOf; },
+    input => { input.company.sections.find(s => s.sources.length).sources[0].publishedAt =
+      date + 'T08:00:00.000999+09:00'; },
+    input => { input.macro.available_at = new Date(now + 1).toISOString(); },
+    input => { input.company.available_at = new Date(now + 1).toISOString(); },
+  ]) {
+    const input = structuredClone(packet);
+    change(input);
+    const result = await compare([{date, bars: [{minute: 540}]}], {[date]: input}, {policyVersion});
+    assert.equal(result.audit[0].status, 'INVALID_TIME');
+  }
+  const args = {store, key, ticker, date, mode: 'observed', fetcher, clock};
+  const a1 = await generateAgentDecision(args);
+  const l4 = await generateOrderPlan({...args, policy: {...POINT_A.policy, weights: [35,25,10,10,10,10,0]}});
+  // Source linkage is shared. Point B has its own prompt and request hashes.
+  assert.notEqual(a1.request_sha256, packet.a1.requestSha256);
+  const {snapshot, packet: record} = source;
+  for (const row of [a1, l4]) {
+    assert.equal(row.as_of, asOf);
+    assert.equal(row.snapshotId, snapshot.snapshotId);
+    assert.equal(row.packetId, record.packetId);
+    assert.equal(row.packetSha256, record.contentSha256);
+  }
+  const bars = [['090000',100000,101000,99000,100000,100], ['151900',100000,101000,99000,100000,100]];
+  const dataset = {version: 1, ticker, validationStart: date, sessions: [[session.usSession, bars], [date, bars]]};
+  const datasetId = sha256(JSON.stringify(dataset));
+  await store('prism_minute_datasets', {}, {method: 'POST', body: {id: datasetId, ticker, dataset}});
+  const records = createPointBRecordStore({root});
+  const packetId = 'packet:fixture', attestationId = 'proof:fixture';
+  const link = row => ({version: row.version, mode: row.mode, rowSha256: sha256(canonicalJson(row))});
+  const proof = {contractVersion: POINT_B_PROOF_VERSION, classification: 'observed', policyVersion,
+    tradeDate: date, datasetId, datasetSha256: datasetId, packetRecordId: packetId,
+    recordSha256: sha256(canonicalJson(packet)), snapshotId: snapshot.snapshotId,
+    snapshotSha256: snapshot.contentSha256, packetId: record.packetId, packetSha256: record.contentSha256,
+    a1: link(a1), l4: link(l4)};
+  await records.put('packet', packetId, packet);
+  await records.put('attestation', attestationId, {...proof, attestationSha256: sourceProofDigest(proof)});
+  closePrismLocalStores();
+  const replay = () => runPointBReplayRequest({contractVersion: POINT_B_BRIDGE_VERSION, ticker, policyVersion,
+    datasetId, scope: 'validation', stress: false, artifacts: {[date]: {packetId, attestationId}}}, {root});
+  const result = await replay();
+  assert.equal(result.audit[0].status, 'WAIT', JSON.stringify(result.sourceProof));
+  await store(MI_READS, {}, {method: 'DELETE'});
+  assert.equal((await replay()).audit[0].status, 'UNVERIFIED');
+});
+
+test('live consumer can read final confirmation independently of history audit, restart cannot backfill', async t => {
+  const {store, root, run, calls} = fixture(t);
+  await store(MI_INTAKE);
+  const db = new DatabaseSync(path.join(root, '4_local_database', 'prism.sqlite'));
+  t.after(() => db.close());
+  db.exec(`CREATE TRIGGER interrupt BEFORE INSERT ON prism_records WHEN NEW.table_name = '${MI_READS}'
+    BEGIN SELECT RAISE(ABORT, 'fixture'); END;`);
+  assert.equal(await run(), 'unconfirmed');
+  db.exec('DROP TRIGGER interrupt');
+  const at = target + 10000;
+  const live = await readLiveEvidence(root, date, () => at);
+  assert.equal(live.status, 'ready');
+  assert.ok(live.evidence.every(row => Date.parse(row.availableAt) === at));
+  assert.equal((await readLiveEvidence(root, date, () => target + 3000000)).status, 'expired');
+  closePrismLocalStores();
+  assert.equal(await run(), 'unconfirmed');
+  assert.deepEqual(await store(MI_READS), []);
+  assert.equal((await marketIntelligenceContext(store, '010060', at)).today, null);
+  assert.equal(calls.length, 11);
+});
+
+test('publisher process exit after confirmation commit never creates a historical observation', async t => {
+  const {run, root, store, calls} = fixture(t);
+  await store(MI_INTAKE);
+  const file = path.join(root, '4_local_database', 'prism.sqlite');
+  const db = new DatabaseSync(file);
+  db.exec(`CREATE TRIGGER stop BEFORE INSERT ON prism_records WHEN NEW.table_name = '${MACRO}'
+    BEGIN SELECT RAISE(ABORT, 'fixture'); END;`);
+  assert.equal(await run(), 'unconfirmed');
+  db.exec('DROP TRIGGER stop');
+  db.close();
+  closePrismLocalStores();
+  const child = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', `
+    import {DatabaseSync} from 'node:sqlite';
+    import {publishIntake} from './tools/local_market_intelligence_intake.mjs';
+    const db = new DatabaseSync(process.argv[2], {readOnly: true});
+    const count = db.prepare('SELECT COUNT(*) AS n FROM prism_records WHERE table_name = ?');
+    await publishIntake(process.argv[1], '${date}', () => {
+      if (count.get('${MI_COMPLETIONS}').n === 2) process.exit(39);
+      return new Date(${target + 5000});
+    });
+  `, root, file], {env: {}, timeout: 10000, stdio: 'ignore'});
+  assert.equal(child.status, 39, child.error?.message);
+  assert.equal((await store(MI_COMPLETIONS)).length, 2);
+  assert.equal(await run(), 'unconfirmed');
+  assert.deepEqual(await store(MI_READS), []);
+  assert.equal((await marketIntelligenceContext(store, '010060', target + 60000)).today, null);
+  assert.equal(calls.length, 11);
 });
