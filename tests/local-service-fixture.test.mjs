@@ -1,0 +1,352 @@
+import assert from 'node:assert/strict';
+import {spawn, spawnSync} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {existsSync, readFileSync, rmSync, mkdtempSync, unlinkSync, writeFileSync} from 'node:fs';
+import {get as httpGet} from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {test} from 'node:test';
+import {evaluateSyntheticCollectionSlot} from '../deploy/local-service-fixture/schedule.mjs';
+
+const REPOSITORY_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const LAUNCHER = path.join(REPOSITORY_ROOT, 'deploy', 'local-service-fixture.mjs');
+const FIXTURE = path.join(REPOSITORY_ROOT, 'tests', 'fixtures', 'local-service-fixture', 'on-time.json');
+const DASHBOARD_SCRIPT = path.join(REPOSITORY_ROOT, 'server', 'local-dashboard.mjs');
+const COLLECTOR_SCRIPT = path.join(REPOSITORY_ROOT, 'deploy', 'local-service-fixture', 'collector-worker.mjs');
+const MARKER_FILE = '.prism-local-service-fixture.json';
+const STATE_FILE = '.prism-local-service-fixture.state.json';
+const LOCK_FILE = '.prism-local-service-fixture.lock';
+const CLOCK = '2026-12-15T08:00:00+09:00';
+const SESSION_DATE = '2026-12-15';
+
+function readFixture() { return JSON.parse(readFileSync(FIXTURE, 'utf8')); }
+
+function invoke(command, root, extra = []) {
+  const result = runLauncher(command, root, extra);
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  return JSON.parse(result.stdout.trim());
+}
+
+function runLauncher(command, root, extra = []) {
+  return spawnSync(process.execPath, [LAUNCHER, command, '--mode', 'synthetic-fixture', '--root', root,
+    ...extra], {cwd: REPOSITORY_ROOT, encoding: 'utf8', timeout: 20000, windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe']});
+}
+
+function runWorker(root, token = randomUUID()) {
+  return spawnSync(process.execPath, [COLLECTOR_SCRIPT, '--mode', 'synthetic-fixture', '--root', root,
+    '--fixture', FIXTURE, '--clock', CLOCK, '--token', token], {
+    cwd: REPOSITORY_ROOT, encoding: 'utf8', timeout: 10000, windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+function markOwnedRoot(root) {
+  writeFileSync(path.join(root, MARKER_FILE), JSON.stringify({schema: 1, mode: 'synthetic-fixture'}) + '\n',
+    {encoding: 'utf8', mode: 0o600, flag: 'wx'});
+}
+
+async function waitFor(predicate, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.fail('timed out waiting for synthetic fixture process');
+}
+
+function waitForExit(child, timeoutMs = 5000) {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      child.removeListener('exit', onExit);
+      reject(new Error('synthetic fixture process did not exit'));
+    }, timeoutMs);
+    const onExit = () => { clearTimeout(timer); resolve(); };
+    child.once('exit', onExit);
+    if (child.exitCode !== null || child.signalCode !== null) onExit();
+  });
+}
+
+function getLocal(port, pathname) {
+  return new Promise((resolve, reject) => {
+    const request = httpGet({host: '127.0.0.1', port, path: pathname, timeout: 3000}, response => {
+      const chunks = [];
+      response.on('data', chunk => chunks.push(chunk));
+      response.on('end', () => resolve({status: response.statusCode, body: Buffer.concat(chunks).toString('utf8')}));
+    });
+    request.on('error', reject);
+    request.on('timeout', () => request.destroy(new Error('local_request_timeout')));
+  });
+}
+
+function processCommandLine(pid) {
+  try { return readFileSync('/proc/' + pid + '/cmdline').toString('utf8').split('\0').filter(Boolean); }
+  catch { return []; }
+}
+
+function managedProcess(pid, script, token) {
+  const args = processCommandLine(pid);
+  return args.includes(script) && args.includes(token);
+}
+
+test('08:00 KST fixture slot is idempotent and never labels late input preopen', () => {
+  const fixture = readFixture();
+  const input = {
+    mode: 'synthetic-fixture', nowKst: CLOCK, sessionDate: SESSION_DATE,
+    prerequisites: fixture.prerequisites, inputs: fixture.inputs,
+  };
+  assert.deepEqual(evaluateSyntheticCollectionSlot(input), {
+    status: 'fixture_ready', sessionDate: SESSION_DATE,
+    scheduledAt: '2026-12-15T08:00:00+09:00', phase: 'preopen',
+  });
+  assert.equal(evaluateSyntheticCollectionSlot({...input, nowKst: '2026-12-15T07:59:00+09:00'}).status, 'waiting');
+  assert.equal(evaluateSyntheticCollectionSlot({...input, nowKst: '2026-12-15T08:01:00+09:00'}).status, 'missed_slot');
+  assert.equal(evaluateSyntheticCollectionSlot({...input, prerequisites: {...fixture.prerequisites, storageReady: false}}).status,
+    'missed_slot');
+  assert.equal(evaluateSyntheticCollectionSlot({...input, alreadyRun: true}).status, 'already_run');
+
+  const late = evaluateSyntheticCollectionSlot({...input, inputs: [{
+    sessionDate: SESSION_DATE, availableAt: '2026-12-15T08:01:00+09:00', phase: 'late',
+  }]});
+  assert.equal(late.status, 'blocked_late_input');
+  assert.equal(late.phase, 'late');
+  assert.notEqual(late.phase, 'preopen');
+  const lateDuplicate = evaluateSyntheticCollectionSlot({...input, alreadyRun: true, inputs: [{
+    sessionDate: SESSION_DATE, availableAt: '2026-12-15T08:01:00+09:00', phase: 'late',
+  }]});
+  assert.equal(lateDuplicate.status, 'already_run');
+  assert.equal(lateDuplicate.phase, 'late');
+  assert.throws(() => evaluateSyntheticCollectionSlot({...input, mode: undefined}), /synthetic_fixture_mode_required/);
+});
+
+test('stale lock without state reports unhealthy and stops verified managed children', async t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'prism-local-service-missing-state-'));
+  markOwnedRoot(root);
+  t.after(() => {
+    if (existsSync(path.join(root, MARKER_FILE))) {
+      try { invoke('stop', root); } catch {}
+    }
+    rmSync(root, {recursive: true, force: true});
+  });
+
+  const started = invoke('start', root, ['--clock', CLOCK, '--fixture', FIXTURE, '--port', '0']);
+  const state = JSON.parse(readFileSync(path.join(root, STATE_FILE), 'utf8'));
+  process.kill(state.supervisorPid, 'SIGKILL');
+  await waitFor(() => !managedProcess(state.supervisorPid, LAUNCHER, state.token));
+  unlinkSync(path.join(root, STATE_FILE));
+
+  assert.equal(managedProcess(started.dashboard.pid, DASHBOARD_SCRIPT, state.token), true);
+  const status = runLauncher('status', root);
+  assert.equal(status.status, 0, status.stdout + status.stderr);
+  assert.equal(JSON.parse(status.stdout).status, 'unhealthy');
+  assert.equal(invoke('stop', root).status, 'stopped');
+  assert.equal(managedProcess(started.dashboard.pid, DASHBOARD_SCRIPT, state.token), false);
+  assert.equal(existsSync(path.join(root, LOCK_FILE)), false);
+});
+
+test('missing lock recovers only from complete persisted service identity', async t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'prism-local-service-missing-lock-'));
+  markOwnedRoot(root);
+  t.after(() => {
+    if (existsSync(path.join(root, MARKER_FILE))) {
+      try { invoke('stop', root); } catch {}
+    }
+    rmSync(root, {recursive: true, force: true});
+  });
+
+  const first = invoke('start', root, ['--clock', CLOCK, '--fixture', FIXTURE, '--port', '0']);
+  const firstState = JSON.parse(readFileSync(path.join(root, STATE_FILE), 'utf8'));
+  process.kill(firstState.supervisorPid, 'SIGKILL');
+  await waitFor(() => !managedProcess(firstState.supervisorPid, LAUNCHER, firstState.token));
+  assert.equal(managedProcess(first.dashboard.pid, DASHBOARD_SCRIPT, firstState.token), true);
+  unlinkSync(path.join(root, LOCK_FILE));
+  assert.equal(firstState.mode, 'synthetic-fixture');
+  assert.ok(Number.isInteger(firstState.supervisorPid));
+
+  const recovered = invoke('start', root, ['--clock', CLOCK, '--fixture', FIXTURE, '--port', '0']);
+  assert.equal(recovered.status, 'started');
+  const recoveredState = JSON.parse(readFileSync(path.join(root, STATE_FILE), 'utf8'));
+  assert.notEqual(recoveredState.token, firstState.token);
+  assert.equal(managedProcess(first.dashboard.pid, DASHBOARD_SCRIPT, firstState.token), false);
+  assert.equal(invoke('stop', root).status, 'stopped');
+});
+
+test('missing lock with incomplete owner identity leaves an unknown process untouched', async t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'prism-local-service-owner-missing-'));
+  markOwnedRoot(root);
+  const otherProcess = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    windowsHide: true, stdio: 'ignore',
+  });
+  t.after(async () => {
+    if (otherProcess.exitCode === null && otherProcess.signalCode === null) otherProcess.kill('SIGKILL');
+    try { await waitForExit(otherProcess); } catch {}
+    rmSync(root, {recursive: true, force: true});
+  });
+  await waitFor(() => otherProcess.pid > 0);
+  const token = randomUUID();
+  writeFileSync(path.join(root, STATE_FILE), JSON.stringify({
+    mode: 'synthetic-fixture', token, status: 'ready', supervisorPid: null,
+    dashboardPid: null, collectorPid: otherProcess.pid,
+  }) + '\n', {encoding: 'utf8', mode: 0o600});
+
+  const result = runLauncher('stop', root);
+  assert.equal(result.status, 1);
+  assert.equal(JSON.parse(result.stdout).reason, 'service_identity_invalid');
+  assert.equal(otherProcess.exitCode, null);
+  assert.equal(otherProcess.signalCode, null);
+});
+
+test('recovery rejects lock and state identity mismatch before signaling a live process', async t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'prism-local-service-identity-'));
+  markOwnedRoot(root);
+  const otherProcess = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    windowsHide: true, stdio: 'ignore',
+  });
+  t.after(async () => {
+    if (otherProcess.exitCode === null && otherProcess.signalCode === null) otherProcess.kill('SIGKILL');
+    try { await waitForExit(otherProcess); } catch {}
+    rmSync(root, {recursive: true, force: true});
+  });
+  await waitFor(() => otherProcess.pid > 0);
+  writeFileSync(path.join(root, LOCK_FILE), JSON.stringify({pid: otherProcess.pid, token: 'lock-token', phase: 'running'}) + '\n',
+    {encoding: 'utf8', mode: 0o600});
+  writeFileSync(path.join(root, STATE_FILE), JSON.stringify({
+    mode: 'synthetic-fixture', token: 'state-token', status: 'ready', supervisorPid: otherProcess.pid,
+    dashboardPid: null, collectorPid: null,
+  }) + '\n', {encoding: 'utf8', mode: 0o600});
+
+  const result = runLauncher('stop', root);
+  assert.equal(result.status, 1);
+  assert.equal(JSON.parse(result.stdout).reason, 'service_identity_mismatch');
+  assert.equal(otherProcess.exitCode, null);
+  assert.equal(otherProcess.signalCode, null);
+
+  const stalePid = 2 ** 30;
+  writeFileSync(path.join(root, LOCK_FILE), JSON.stringify({pid: stalePid, token: 'same-token', phase: 'failed'}) + '\n',
+    {encoding: 'utf8', mode: 0o600});
+  writeFileSync(path.join(root, STATE_FILE), JSON.stringify({
+    mode: 'synthetic-fixture', token: 'same-token', status: 'failed', supervisorPid: stalePid,
+    dashboardPid: null, collectorPid: otherProcess.pid,
+  }) + '\n', {encoding: 'utf8', mode: 0o600});
+  const unverified = runLauncher('stop', root);
+  assert.equal(unverified.status, 1);
+  assert.equal(JSON.parse(unverified.stdout).reason, 'stale_collector_unverified');
+  assert.equal(otherProcess.exitCode, null);
+  assert.equal(otherProcess.signalCode, null);
+  otherProcess.kill('SIGTERM');
+  await waitForExit(otherProcess);
+});
+
+test('direct collector worker requires active matching service identity before writing', () => {
+  const ownedRoot = mkdtempSync(path.join(os.tmpdir(), 'prism-local-worker-owned-'));
+  try {
+    markOwnedRoot(ownedRoot);
+    const token = randomUUID();
+    const unregistered = runWorker(ownedRoot, token);
+    assert.equal(unregistered.status, 1);
+    assert.equal(existsSync(path.join(ownedRoot, 'collector-state.json')), false);
+
+    writeFileSync(path.join(ownedRoot, LOCK_FILE), JSON.stringify({pid: 2 ** 30, token, phase: 'running'}) + '\n',
+      {encoding: 'utf8', mode: 0o600});
+    writeFileSync(path.join(ownedRoot, STATE_FILE), JSON.stringify({
+      mode: 'synthetic-fixture', token, status: 'ready', supervisorPid: 2 ** 30,
+      dashboardPid: null, collectorPid: 2 ** 30,
+    }) + '\n', {encoding: 'utf8', mode: 0o600});
+    const mismatchedOwner = runWorker(ownedRoot, token);
+    assert.equal(mismatchedOwner.status, 1);
+    assert.equal(existsSync(path.join(ownedRoot, 'collector-state.json')), false);
+  } finally {
+    rmSync(ownedRoot, {recursive: true, force: true});
+  }
+
+  const unownedRoot = mkdtempSync(path.join(os.tmpdir(), 'prism-local-worker-unowned-'));
+  try {
+    const unowned = runWorker(unownedRoot);
+    assert.equal(unowned.status, 1);
+    assert.equal(existsSync(path.join(unownedRoot, 'collector-state.json')), false);
+  } finally {
+    rmSync(unownedRoot, {recursive: true, force: true});
+  }
+
+  const unsafe = runWorker(REPOSITORY_ROOT);
+  assert.equal(unsafe.status, 1);
+});
+
+test('actual fixture launcher starts, deduplicates, reports health, stops and restarts both isolated processes', async t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'prism-local-service-fixture-'));
+  let latestToken = null;
+  t.after(() => {
+    if (existsSync(path.join(root, '.prism-local-service-fixture.json'))) {
+      try { invoke('stop', root); } catch {}
+    }
+    rmSync(root, {recursive: true, force: true});
+  });
+
+  const startArgs = ['--clock', CLOCK, '--fixture', FIXTURE, '--port', '0'];
+  const first = invoke('start', root, startArgs);
+  assert.equal(first.status, 'started');
+  assert.equal(first.mode, 'synthetic-fixture');
+  assert.ok(Number.isInteger(first.port) && first.port > 0);
+  assert.ok(first.dashboard.pid > 0);
+  assert.ok(first.collector.pid > 0);
+
+  const statePath = path.join(root, '.prism-local-service-fixture.state.json');
+  const firstState = JSON.parse(readFileSync(statePath, 'utf8'));
+  latestToken = firstState.token;
+  assert.ok(managedProcess(first.dashboard.pid, DASHBOARD_SCRIPT, firstState.token));
+  assert.ok(managedProcess(first.collector.pid, COLLECTOR_SCRIPT, firstState.token));
+  const collectorStatePath = path.join(root, 'collector-state.json');
+  const collectorState = JSON.parse(readFileSync(collectorStatePath, 'utf8'));
+  assert.deepEqual(collectorState.schedule, {
+    status: 'fixture_ready', sessionDate: SESSION_DATE,
+    scheduledAt: '2026-12-15T08:00:00+09:00', phase: 'preopen',
+  });
+  assert.equal(collectorState.externalRequests, 0);
+  assert.equal(collectorState.databaseWrites, 0);
+
+  const duplicate = invoke('start', root, startArgs);
+  assert.equal(duplicate.status, 'already_running');
+  assert.equal(duplicate.dashboard.pid, first.dashboard.pid);
+  assert.equal(duplicate.collector.pid, first.collector.pid);
+  assert.deepEqual(invoke('status', root).status, 'healthy');
+
+  const dashboard = await getLocal(first.port, '/');
+  assert.equal(dashboard.status, 200);
+  assert.match(dashboard.body, /<!doctype html/i);
+  const databaseRead = await getLocal(first.port, '/api/simulation-runs');
+  assert.equal(databaseRead.status, 200);
+  assert.deepEqual(JSON.parse(databaseRead.body), {items: [], next: null});
+  const isolatedDatabase = path.join(root, 'storage', '4_local_database', 'prism.sqlite');
+  assert.equal(existsSync(isolatedDatabase), true);
+  assert.ok(isolatedDatabase.startsWith(root + path.sep));
+
+  process.kill(firstState.supervisorPid, 'SIGKILL');
+  await new Promise(resolve => setTimeout(resolve, 150));
+  const recovered = invoke('start', root, startArgs);
+  assert.equal(recovered.status, 'started');
+  const recoveredState = JSON.parse(readFileSync(statePath, 'utf8'));
+  assert.notEqual(recoveredState.token, firstState.token);
+  assert.equal(managedProcess(first.dashboard.pid, DASHBOARD_SCRIPT, firstState.token), false);
+  assert.equal(managedProcess(first.collector.pid, COLLECTOR_SCRIPT, firstState.token), false);
+  assert.equal(invoke('status', root).status, 'healthy');
+
+  assert.equal(invoke('stop', root).status, 'stopped');
+  assert.equal(managedProcess(recovered.dashboard.pid, DASHBOARD_SCRIPT, recoveredState.token), false);
+  assert.equal(managedProcess(recovered.collector.pid, COLLECTOR_SCRIPT, recoveredState.token), false);
+  assert.equal(JSON.parse(readFileSync(collectorStatePath, 'utf8')).status, 'stopped');
+
+  const restarted = invoke('start', root, startArgs);
+  assert.equal(restarted.status, 'started');
+  const secondState = JSON.parse(readFileSync(statePath, 'utf8'));
+  assert.notEqual(secondState.token, recoveredState.token);
+  assert.notEqual(secondState.token, latestToken);
+  assert.equal(managedProcess(recovered.dashboard.pid, DASHBOARD_SCRIPT, recoveredState.token), false);
+  assert.equal(managedProcess(recovered.collector.pid, COLLECTOR_SCRIPT, recoveredState.token), false);
+  assert.equal(managedProcess(first.dashboard.pid, DASHBOARD_SCRIPT, firstState.token), false);
+  assert.equal(managedProcess(first.collector.pid, COLLECTOR_SCRIPT, firstState.token), false);
+  assert.equal(invoke('status', root).status, 'healthy');
+  assert.equal(invoke('stop', root).status, 'stopped');
+});
