@@ -7,6 +7,7 @@ import { timestamp, openTime } from '../dashboard/swing/policy-lab/runtime/v3-ma
 import { adjustedLadder } from '../dashboard/swing/policy-lab/runtime/order-plans.mjs';
 import { validateLadder } from '../dashboard/swing/policy-lab/capital-ladder.mjs';
 import { POINT_A } from '../dashboard/swing/policy-lab/runtime/point-a.mjs';
+import { apiUsageFetch, apiUsageProviderTransport, isApiUsageRealProviderTransport } from '../api-usage/recorder.mjs';
 
 const p = {
   ...POINT_A.policy,
@@ -91,7 +92,7 @@ function hasDirectObservedProvenance(input, date) {
 
 export async function capturePreopen(
   { source, macro, company, snapshot, packetRecord },
-  { clock = Date.now, transport = fetch, key, policyVersion = POINT_B_POLICY_V1 } = {},
+  { clock = Date.now, transport = apiUsageProviderTransport, key, policyVersion = POINT_B_POLICY_V1 } = {},
 ) {
   const start = clock();
   const date = new Date(start + 9 * 3600000).toISOString().slice(0, 10);
@@ -101,7 +102,7 @@ export async function capturePreopen(
   if (
     policyVersion === POINT_B_POLICY_V2 &&
     source === 'observed' &&
-    (!hasDirectObservedProvenance(observedInput, date) || transport !== globalThis.fetch)
+    (!hasDirectObservedProvenance(observedInput, date) || !isApiUsageRealProviderTransport(transport))
   )
     return { date, status: 'UNVERIFIED' };
   if (source !== 'observed' || !macro || !company) return { date, status: 'UNVERIFIED' };
@@ -250,7 +251,10 @@ async function decide(date, input, capture, policyVersion = POINT_B_POLICY_V1) {
         const signal = AbortSignal.timeout(Math.min(45000, deadline - sent));
         status = 'REQUEST_FAILED';
         try {
-          const response = await capture.transport(url, { ...opts, signal, redirect: 'error' });
+          const response = await apiUsageFetch(capture.transport, 'openai', 'point_b_agentic', {
+            providerDispatch: isApiUsageRealProviderTransport(capture.transport),
+          })(
+            url, { ...opts, signal, redirect: 'error' });
           requireThat(response.ok, status);
           status = 'INVALID_JSON';
           const data = await response.json();

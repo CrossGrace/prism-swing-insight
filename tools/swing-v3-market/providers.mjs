@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {marketTimeline, timestamp} from '../../dashboard/swing/policy-lab/runtime/v3-market.mjs';
 import {naverIndexDaily} from '../normalize_swing_v3_indexes.mjs';
+import {apiUsageFetch, apiUsageProviderTransport, isApiUsageRealProviderTransport} from '../../api-usage/recorder.mjs';
 
 export const PROFILES = ['FAST', 'STANDARD', 'FINANCE', 'TIME_MACHINE'];
 const ENDPOINT = 'https://api.perplexity.ai';
@@ -83,7 +84,9 @@ async function jsonRequest(fetcher, url, options) {
   return response.json();
 }
 
-export async function perplexity({profile, ticker, asOf}, {key, fetcher = fetch, clock = () => Date.now()} = {}) {
+export async function perplexity({profile, ticker, asOf}, {
+  key, fetcher = apiUsageProviderTransport, clock = () => Date.now(),
+} = {}) {
   if (!PROFILES.includes(profile) || !Object.hasOwn(TICKERS, ticker)) throw new Error('프로필 또는 종목이 올바르지 않습니다.');
   const started = clock();
   const archived = profile === ARCHIVE_PROFILE;
@@ -100,7 +103,10 @@ export async function perplexity({profile, ticker, asOf}, {key, fetcher = fetch,
       effort: profile === 'FAST' ? 'fast' : 'low', max_output_tokens: profile === 'FAST' ? 400 : 900,
       tools: [{type: 'web_search'}, ...(profile === 'FINANCE' ? [{type: 'finance_search'}] : [])], store: false};
   try {
-    const data = await jsonRequest(fetcher, ENDPOINT + (archived ? '/search' : '/v1/agent'), {
+    const providerFetch = apiUsageFetch(fetcher, 'perplexity', 'swing_v3_market_providers', {
+      providerDispatch: isApiUsageRealProviderTransport(fetcher),
+    });
+    const data = await jsonRequest(providerFetch, ENDPOINT + (archived ? '/search' : '/v1/agent'), {
       method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + key},
       body: JSON.stringify(request),
     });

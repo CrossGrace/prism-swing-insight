@@ -6,6 +6,7 @@ import {LUNA_EFFORT, LUNA_MODEL} from '../dashboard/swing/policy-lab/runtime/v3-
 import {timestamp} from '../dashboard/swing/policy-lab/runtime/v3-market.mjs';
 import {AgentDecisionError, lunaHttpError, publishedCompanyPolicyEvidence, readAgentDecisions} from './agent_daily_decisions.mjs';
 import {ARCHIVE, MACRO, REPORTS} from './market_intelligence_store.mjs';
+import {apiUsageFetch, apiUsageProviderTransport, isApiUsageRealProviderTransport} from '../api-usage/recorder.mjs';
 
 export const POLICY_REVIEWS = 'prism_agent_policy_reviews';
 export const POLICY_REVIEW_VERSION = 'PointA-review-v1';
@@ -147,7 +148,10 @@ const reviewSchema = {
 
 async function askPolicyReview(key, input, fetcher) {
   try {
-    const response = await fetcher('https://api.openai.com/v1/responses', {
+    const providerFetch = apiUsageFetch(fetcher, 'openai', 'agent_policy_reviews', {
+      providerDispatch: isApiUsageRealProviderTransport(fetcher),
+    });
+    const response = await providerFetch('https://api.openai.com/v1/responses', {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(50_000),
       headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'},
       body: JSON.stringify({model: LUNA_MODEL, reasoning: {effort: LUNA_EFFORT}, store: false, max_output_tokens: 8192,
@@ -190,7 +194,7 @@ async function askPolicyReview(key, input, fetcher) {
 }
 
 export async function generatePointAPolicyReview({store, key, ticker = POINT_A.dataset.ticker,
-  fetcher = fetch, clock = Date.now}) {
+  fetcher = apiUsageProviderTransport, clock = Date.now}) {
   if (ticker !== POINT_A.dataset.ticker) throw new AgentDecisionError('PointA 기준 정책은 OCI홀딩스에만 연결되어 있습니다.', 400);
   const now = Number(clock());
   const date = kstDate(now);

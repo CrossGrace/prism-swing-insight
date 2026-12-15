@@ -2,6 +2,7 @@ import {readFile} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
 import {fetchMarketResearch, readMarketResearch} from './collect_market_intelligence.mjs';
 import {MACRO, ARCHIVE, marketIntelligenceStore} from './local_market_intelligence_store.mjs';
+import {apiUsageProviderTransport} from '../api-usage/recorder.mjs';
 
 const DAY = 86_400_000;
 const shift = (day, days) => new Date(Date.parse(day) + days * DAY).toISOString().slice(0, 10);
@@ -119,8 +120,10 @@ async function saveMacro(store, row) {
   });
 }
 
-export async function collectMacro({store, session, fredKey, key, allowLate = false, fetcher = fetch,
+export async function collectMacro({store, session, fredKey, key, allowLate = false, fetcher,
   clock = () => new Date(), log = console.log}) {
+  const officialFetcher = fetcher ?? fetch;
+  const providerFetcher = fetcher ?? apiUsageProviderTransport;
   const start = clock();
   const cutoff = beforeOpen(session);
   if (seoulDate(start) !== session.date || !Number.isFinite(cutoff) || (+start >= cutoff && !allowLate)) {
@@ -137,7 +140,7 @@ export async function collectMacro({store, session, fredKey, key, allowLate = fa
   const values = await Promise.all(pending.map(async id => {
     try {
       if (!fredKey) throw new Error('Missing FRED configuration.');
-      const rows = await fredSeries(id, fredKey, {sort_order: 'desc', limit: '25', observation_end: shift(session.date, -1)}, fetcher);
+      const rows = await fredSeries(id, fredKey, {sort_order: 'desc', limit: '25', observation_end: shift(session.date, -1)}, officialFetcher);
       const item = macroIndicator(id, rows, session, clock().toISOString());
       const prior = existing.get(id);
       if (prior && (item.value === null || (item.value === prior.value && item.observationDate === prior.observationDate
@@ -161,7 +164,7 @@ export async function collectMacro({store, session, fredKey, key, allowLate = fa
     await saveMacro(store, row);
   }
   if (!previous?.executive_summary || changed) {
-    const summary = await executiveSummary({key, fetcher, session, indicators, clock});
+    const summary = await executiveSummary({key, fetcher: providerFetcher, session, indicators, clock});
     const done = clock();
     const phase = +done < cutoff ? 'preopen' : 'late';
     if (seoulDate(done) !== session.date || (phase === 'late' && !allowLate)) throw new Error('Summary completed outside its window.');

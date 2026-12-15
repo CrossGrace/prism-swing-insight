@@ -1,6 +1,7 @@
 import {pathToFileURL} from 'node:url';
 import {COMPANIES, SECTIONS} from '../dashboard/swing/policy-lab/market-intelligence-config.mjs';
 import {marketIntelligenceStore, REPORTS, WATCHLIST} from './local_market_intelligence_store.mjs';
+import {apiUsageFetch, apiUsageProviderTransport, isApiUsageRealProviderTransport} from '../api-usage/recorder.mjs';
 
 const dateTimeKst = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -81,7 +82,10 @@ async function fetchReport({ticker, key, startedAt, reportDate, fetcher}) {
 
 export async function fetchMarketResearch({key, input, fetcher, name, schema, maxTokens}) {
   if (!key) throw new Error('Missing Perplexity configuration.');
-  const response = await fetcher('https://api.perplexity.ai/v1/agent', {
+  const providerFetch = apiUsageFetch(fetcher, 'perplexity', 'collect_market_intelligence', {
+    providerDispatch: isApiUsageRealProviderTransport(fetcher),
+  });
+  const response = await providerFetch('https://api.perplexity.ai/v1/agent', {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(90_000),
     headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'},
     body: JSON.stringify({
@@ -93,7 +97,7 @@ export async function fetchMarketResearch({key, input, fetcher, name, schema, ma
   return response.json();
 }
 
-export async function collectMarketIntelligence({store, key, allowLate = false, fetcher = fetch,
+export async function collectMarketIntelligence({store, key, allowLate = false, fetcher = apiUsageProviderTransport,
   clock = () => new Date(), log = console.log}) {
   const start = clock();
   const {year, month, day, hour} = koreanDateTime(start);

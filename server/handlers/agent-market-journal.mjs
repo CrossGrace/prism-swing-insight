@@ -3,6 +3,7 @@ import {TICKERS} from '../../dashboard/swing/policy-lab/runtime/contracts.mjs';
 import {AGENT_VERSION, isAgentDay, validAgentDecision} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
 import {kstDate} from '../../dashboard/swing/policy-lab/runtime/macro-context.mjs';
 import {createPrismLocalStore} from '../../tools/prism_local_store.mjs';
+import {apiUsageProviderTransport} from '../../api-usage/recorder.mjs';
 import {AgentDecisionError, agentDecisionErrorPayload, generateAgentDecision, hasLocalKrxSession,
   isKrxWeekday, readAgentDecisions, readAgentJournalJob, submitAgentJournalJob} from '../../tools/agent_daily_decisions.mjs';
 import {ARCHIVE} from '../../tools/local_market_intelligence_store.mjs';
@@ -90,7 +91,7 @@ export default async function handler(request, context = {}) {
       retryOf: input.retryOf ?? null, clock, concurrency: 3,
       recoverArtifact: (job, day) => recoveredA1(store, job, day),
       work: day => generateAgentDecision({store, key, ticker, date: day, mode: 'retrospective',
-        fetcher: context.fetcher ?? fetch, clock}),
+        fetcher: context.fetcher ?? apiUsageProviderTransport, clock}),
     });
     if (accepted.httpStatus !== 202) {
       return reply({accepted: false, code: accepted.code, message: conflictMessage(accepted.code), job: accepted.job}, 409);

@@ -8,6 +8,7 @@ import {LUNA_EFFORT, LUNA_MODEL} from '../dashboard/swing/policy-lab/runtime/v3-
 import {MARKET_SERIES, openTime, timestamp} from '../dashboard/swing/policy-lab/runtime/v3-market.mjs';
 import {marketIntelligenceContext} from './market_intelligence_context.mjs';
 import {ARCHIVE, MACRO, REPORTS, marketIntelligenceStore, WATCHLIST} from './local_market_intelligence_store.mjs';
+import {apiUsageFetch, apiUsageProviderTransport, isApiUsageRealProviderTransport} from '../api-usage/recorder.mjs';
 
 export const DECISIONS = 'prism_agent_daily_decisions';
 
@@ -335,7 +336,10 @@ async function askLuna(key, input, fetcher) {
       input: JSON.stringify(input),
       text: {format: {type: 'json_schema', name: 'prism_agent_a1', strict: true, schema}},
     });
-    const reply = await fetcher('https://api.openai.com/v1/responses', {
+    const providerFetch = apiUsageFetch(fetcher, 'openai', 'agent_daily_decisions', {
+      providerDispatch: isApiUsageRealProviderTransport(fetcher),
+    });
+    const reply = await providerFetch('https://api.openai.com/v1/responses', {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(45_000),
       headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'},
       body: requestBody,
@@ -363,7 +367,7 @@ async function askLuna(key, input, fetcher) {
   }
 }
 
-export async function generateAgentDecision({store, key, ticker, date, mode, fetcher = fetch, clock = Date.now}) {
+export async function generateAgentDecision({store, key, ticker, date, mode, fetcher = apiUsageProviderTransport, clock = Date.now}) {
   if (!Object.hasOwn(COMPANIES, ticker) || !isKrxWeekday(date) || !AGENT_MODES.includes(mode)
       || date > kstDate(clock())) {
     throw new AgentDecisionError('종목, 거래일 또는 판단 구분을 확인하세요.',
