@@ -1,0 +1,220 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {plot} from '../dashboard/swing/gui/mi-chart.mjs';
+
+class Element {
+  constructor(tag) { this.tag = tag; }
+  children = [];
+  append(el) { this.children.push(el); }
+  replaceChildren() { this.children = []; }
+  setAttribute(k,v) { this[k] = String(v); }
+  all() { return [this,...this.children.flatMap(el => el.all())]; }
+  getBoundingClientRect() { return {width:this.clientWidth,left:12}; }
+}
+
+const prior = {document:globalThis.document,ResizeObserver:globalThis.ResizeObserver};
+function render(t, series, chart, viewport = 390) {
+  const box = new Element('section');
+  // 390 - 24px page margin - 26px panel padding/border, or the 1200px desktop cap.
+  let width = viewport === 390 ? 340 : 1150;
+  let resize;
+  function add(parent,tag,text,cls) {
+    const el = new Element(tag);
+    el.textContent = text;
+    el.className = cls;
+    el.clientWidth = width;
+    parent.append(el);
+    return el;
+  }
+  t.after(()=>Object.assign(globalThis,prior));
+  globalThis.document = {createElementNS:(_,tag)=>Object.assign(new Element(tag),{clientWidth:width})};
+  globalThis.ResizeObserver = class {
+    constructor(draw) { resize = draw; }
+    observe() {}
+  };
+  plot(add,box,{chart,series,date:'2026-12-16'},r=>r.entity);
+  const all = tag => box.all().filter(el => el.tag === tag);
+  const attr = key => box.all().filter(el => el[key] !== undefined);
+  const svg = all('svg')[0];
+  return {box,all,attr,svg,resize(w) {
+    width = w;
+    box.all().forEach(el=>{el.clientWidth=w;});
+    resize();
+  }};
+}
+const bar = (day,slot,close) => ({day,slot,entity:'KR.010060',
+  payload:{open:close-50,high:close+50,low:close-100,close,volume:close-70000}});
+const minute = Array.from({length:100},(_,i)=>bar('2026-12-15',
+  '1m:'+(i<60?'09':'10')+String(i%60).padStart(2,'0')+'00',70000+i*10)).reverse();
+
+function axes(ui,width) {
+  const labels = ui.attr('data-time');
+  assert.ok(labels.length >= 4);
+  for (const [i,node] of labels.entries()) {
+    assert.ok(+node.x >= 20 && +node.x <= width-20);
+    if (i) assert.ok(+node.x - labels[i-1].x >= 50);
+  }
+  assert.equal(labels[0].textContent,'09:00');
+  assert.equal(labels.at(-1).textContent,'10:39');
+  assert.ok(ui.all('text').some(el=>/^7\d,\d{3}$/.test(el.textContent)));
+  assert.ok(+ui.svg.height >= 300);
+  for (const rect of ui.all('rect')) {
+    assert.ok(+rect.x >= 0 && +rect.x + +rect.width <= width);
+    assert.ok(+rect.y >= 0 && +rect.y + +rect.height <= +ui.svg.height);
+  }
+}
+
+for (const viewport of [1280,390]) test('minute OHLCV, time and value axes, pointer and keyboard at '+viewport,t=>{
+  const ui = render(t,'1m',minute,viewport);
+  assert.equal(ui.attr('data-point').length,100);
+  assert.equal(ui.attr('data-volume').length,100);
+  assert.equal(ui.attr('data-volume')[0].height,'0');
+  assert.equal(ui.all('tr').length,101);
+  axes(ui,viewport===390?340:1150);
+  const svg = ui.svg;
+  svg.onpointerdown({clientX:12});
+  assert.match(svg['aria-valuetext'],/09:00.*시가 69,950.*종가 70,000.*거래량 0/);
+  svg.onkeydown({key:'ArrowRight',preventDefault(){}});
+  assert.match(svg['aria-valuetext'],/09:01/);
+  ui.resize(viewport===390?1150:340);
+  axes(ui,viewport===390?1150:340);
+  assert.equal(svg['aria-valuenow'],'2');
+  svg.onpointermove({clientX:12+svg.clientWidth});
+  assert.match(svg['aria-valuetext'],/10:39/);
+  svg.onkeydown({key:'Home',preventDefault(){}});
+  assert.equal(svg['aria-valuenow'],'1');
+});
+
+test('NASDAQ weekend keeps calendar spacing and connects real points without invented bars or volume',t=>{
+  const chart = ['2026-12-15','2026-12-14','2026-12-11'].map((day,i)=>({
+    day,slot:'1d',entity:'FRED.NASDAQCOM',payload:{value:i*0.25}}));
+  const ui = render(t,'FRED.NASDAQCOM',chart);
+  const [a,b,c] = ui.attr('data-point');
+  assert.equal(b.cx-a.cx,3*(c.cx-b.cx));
+  assert.equal(ui.attr('data-segment').length,2);
+  assert.equal(ui.attr('data-gap').length,0);
+  assert.equal(ui.all('rect').length,0);
+  assert.equal(ui.all('tr').length,4);
+  assert.match(ui.svg['aria-valuetext'],/KST 0 /);
+  assert.ok(ui.all('td').some(el=>el.textContent==='0.25'));
+});
+
+test('daily candle and partial input fallback without fabricated OHLCV',t=>{
+  const daily = bar('2026-12-15','1d',75000);
+  const full = render(t,'1d',[daily]);
+  assert.equal(full.attr('data-point')[0].tag,'rect');
+  assert.equal(full.attr('data-volume').length,1);
+  delete daily.payload.volume;
+  const partial = render(t,'1d',[daily]);
+  assert.equal(partial.attr('data-point')[0].tag,'circle');
+  assert.equal(partial.all('rect').length,0);
+  assert.ok(partial.all('td').some(el=>el.textContent==='미확인'));
+});
+
+test('no chart for missing ticker or failed upstream',t=>{
+  for (const [data,reason] of [[[],/자료가 없습니다/],[null,/읽지 못했습니다/]]) {
+    const ui = render(t,'1d',data);
+    assert.equal(ui.svg,undefined);
+    assert.match(ui.all('p')[0].textContent,reason);
+  }
+});
+
+test('stale index observations retain their values and are identified individually',t=>{
+  const ui = render(t,'FRED.NASDAQCOM',[
+    {day:'2026-12-09',slot:'1d',entity:'FRED.NASDAQCOM',quality:'complete',payload:{value:10,status:'stale'}},
+    {day:'2026-12-08',slot:'1d',entity:'FRED.NASDAQCOM',quality:'complete',payload:{value:9,status:'current'}},
+  ]);
+  assert.ok(ui.all('p').some(el=>el.textContent.includes('원본 지연 1건')));
+  assert.ok(ui.all('p').some(el=>el.textContent.includes('7일 전')));
+  const [prior,latest] = ui.attr('data-point');
+  assert.notEqual(prior.fill,latest.fill);
+  assert.match(ui.svg['aria-valuetext'],/KST 10 /);
+});
+
+function observations(t,series,days,viewport) {
+  const items = days.map((day,i)=>({day,slot:'1d',entity:series,payload:{value:i+1}}));
+  const ui = render(t,series,items.reverse(),viewport);
+  assert.equal(ui.attr('data-point').length,days.length);
+  assert.equal(ui.all('tr').length,days.length+1);
+  assert.equal(ui.attr('data-volume').length,0);
+  const segments = ui.attr('data-segment');
+  assert.equal(segments.length,days.length-1);
+  assert.equal(ui.attr('data-gap').length,0);
+  for (const line of segments) assert.equal(line['stroke-dasharray'],undefined);
+  return ui;
+}
+
+for (const width of [390,1280]) test('DGS10 uses Treasury sessions, retains missing weekdays and exact abrupt moves at '+width,t=>{
+  const days = ['2026-09-11','2026-09-14','2026-09-16','2026-09-24','2026-10-09','2026-10-13',
+    '2026-11-09','2026-11-12','2026-11-19','2026-11-20','2026-11-25','2026-11-27'];
+  const rows = days.map((day,i)=>({day,slot:'1d',entity:'FRED.DGS10',
+    payload:{value:i===9 ? 1.25 : 5,status:i===8 ? 'stale' : 'current'}}));
+  const ui = render(t,'FRED.DGS10',rows.reverse(),width);
+  assert.equal(ui.attr('data-segment').length,days.length-1);
+  assert.equal(ui.attr('data-gap').length,0);
+  assert.equal(ui.all('td').filter(el=>el.textContent.includes('중간 관측값 없음')).length,7);
+  const pts = ui.attr('data-point');
+  assert.equal(pts.length,days.length);
+  assert.notEqual(pts[8].fill,pts[9].fill);
+  assert.ok(+pts[9].cy > +pts[8].cy);
+  const drop = ui.attr('data-segment')[8];
+  assert.equal(drop.y1,pts[8].cy);
+  assert.equal(drop.y2,pts[9].cy);
+  ui.svg.onpointerdown({clientX:12+Number(pts[9].cx)});
+  assert.match(ui.svg['aria-valuetext'],/2026-11-20 KST 1.25 /);
+  ui.svg.onkeydown({key:'ArrowLeft',preventDefault(){}});
+  assert.match(ui.svg['aria-valuetext'],/2026-11-19 KST 5 /);
+  assert.equal(ui.all('tr').length,days.length+1);
+});
+
+test('currency gap joins only observed endpoints and keeps the note with the later row',t=>{
+  const ui = observations(t,'FRED.DEXKOUS',['2026-09-04','2026-12-04']);
+  const [a,b] = ui.attr('data-point');
+  const [line] = ui.attr('data-segment');
+  assert.deepEqual([line.x1,line.y1,line.x2,line.y2],[a.cx,a.cy,b.cx,b.cy]);
+  const note = /2026-09-04 이후 중간 관측값 없음/;
+  const [,latest,earliest] = ui.all('tr');
+  assert.match(latest.children.at(-1).textContent,note);
+  assert.doesNotMatch(earliest.children.at(-1).textContent,note);
+  ui.svg.onpointerdown({clientX:12+Number(b.cx)});
+  assert.match(ui.svg['aria-valuetext'],note);
+  ui.svg.onkeydown({key:'ArrowLeft',preventDefault(){}});
+  assert.doesNotMatch(ui.svg['aria-valuetext'],note);
+  assert.match(ui.svg['aria-valuetext'],/2026-09-04 KST 1 /);
+});
+
+test('bond, currency, equity and calendar-day series use separate rules',t=>{
+  for (const id of ['DGS2','DGS10','DEXKOUS','SP500','NASDAQCOM','VIXCLS','DFEDTARU']) {
+    const series = 'FRED.'+id;
+    const equity = ['SP500','NASDAQCOM','VIXCLS'].includes(id);
+    const calendar = id==='DFEDTARU';
+    for (const [days,adjacent] of [
+      [['2026-10-09','2026-10-13'],!equity && !calendar],
+      [['2026-11-10','2026-11-12'],!equity && !calendar],
+      [['2026-11-25','2026-11-27'],!calendar],
+      [['2026-11-27','2026-11-30'],!calendar],
+      [['2026-04-02','2026-04-06'],equity],
+      [['2026-10-01','2026-10-05'],false],
+      [['2026-11-25','2026-11-30'],false],
+      [['2027-11-24','2027-11-26'],false],
+    ]) {
+      const ui = observations(t,series,days);
+      assert.equal(ui.svg['aria-valuetext'].includes('중간 관측값 없음'),!adjacent,series+' '+days);
+    }
+  }
+});
+
+test('monthly series require consecutive observation months, including across years',t=>{
+  for (const id of ['CPIAUCSL','UNRATE']) {
+    const ui = observations(t,'FRED.'+id,['2025-12-01','2026-01-01','2026-02-01','2026-03-01','2026-05-01']);
+    assert.match(ui.svg['aria-valuetext'],/2026-03-01 이후 중간 관측값 없음/);
+  }
+});
+
+test('stock close-only fallback never bridges missing minutes or separate sessions',t=>{
+  const rows = [['2026-11-27','151900'],['2026-11-30','090000'],['2026-11-30','090100'],['2026-11-30','090300']]
+    .map(([day,time])=>({day,slot:'1m:'+time,entity:'KR.010060',payload:{close:5000}}));
+  const ui = render(t,'1m',rows.reverse());
+  assert.deepEqual(ui.attr('data-segment').map(e=>+e['data-segment']),[2]);
+  assert.equal(ui.attr('data-gap').length,0);
+});
