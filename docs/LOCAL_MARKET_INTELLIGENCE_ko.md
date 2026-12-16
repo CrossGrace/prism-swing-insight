@@ -2,6 +2,12 @@
 
 Market Intelligence, Agent Decision, 주문 계획, 분봉 데이터, 시뮬레이션 기록은 로컬 Node 서버와 SQLite를 사용합니다. 이 화면은 Netlify 함수나 Supabase에 요청하지 않습니다.
 
+## 독립 시황 화면의 관리 실행
+
+공용 시황 리더가 포함된 버전에서만 사용합니다. 두 대시보드의 서비스 환경 파일과 별도 릴리스 관리자 실행 환경에 같은 `PRISM_MI_PORT`와 `PRISM_MI_LANE=archive`를 함께 지정합니다. 포트는 실제 확인한 127.0.0.1 서비스의 1~65535 사이 십진수이며 앞자리 0, 공백, 대시보드 자체 포트를 허용하지 않습니다. 자정 실행도 같은 설정을 새 대시보드에 전달합니다. 수집기 설정과 키는 공유하지 않습니다.
+
+두 변수 모두 없으면 관리 실행기는 기존 실행 방식을 유지합니다. 독립 리더 화면은 미설정 시 이용 불가입니다. 한쪽만 있거나 값이 잘못되면 관리 실행을 거부합니다. 시황 연결 확인은 일반 상태 점검과 별도로 `/api/gui/v1/snapshot?view=market-intelligence&ticker=010060&series=1d` 응답의 archive, pit, 날짜, 출처와 차트를 대조합니다. 아래 저장 위치는 기존 앱 데이터용입니다.
+
 ## 저장 위치
 
 기본 저장 위치는 `/workspace/scratch/prism/4_local_database/prism.sqlite`입니다. `PRISM_STORAGE_ROOT`로 다른 저장소를 지정할 수 있습니다. SQLite 파일은 사용자 전용 권한으로 생성됩니다.

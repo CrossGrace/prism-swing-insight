@@ -225,8 +225,18 @@ export function freeLoopbackPort() {
   });
 }
 
-function healthEnvironment(port, storageRoot) {
+function archiveEnvironment(source, port) {
+  if (!('PRISM_MI_PORT' in source || 'PRISM_MI_LANE' in source)) return {};
+  const apiPort = source.PRISM_MI_PORT;
+  if (source.PRISM_MI_LANE !== 'archive' || typeof apiPort !== 'string' ||
+      !/^[1-9]\d{0,4}$/.test(apiPort) || Number(apiPort) > 65535 || apiPort === String(port))
+    throw Error('mi_archive_config');
+  return {PRISM_MI_PORT: apiPort, PRISM_MI_LANE: 'archive'};
+}
+
+function healthEnvironment(port, storageRoot, source) {
   const env = safeEnvironment();
+  Object.assign(env, archiveEnvironment(source, port));
   env.PRISM_LOCAL_HOST = '127.0.0.1';
   env.PRISM_LOCAL_PORT = String(port);
   env.PRISM_STORAGE_ROOT = storageRoot;
@@ -280,8 +290,10 @@ export function waitForHealth(child, port, timeoutMs = 10000) {
     const timer = setTimeout(() => finish(false), timeoutMs);
   });
 }
-export function startDashboard(candidate, port, storageRoot, attest = false) {
-  const env = healthEnvironment(port, storageRoot);
+export function startDashboard(candidate, port, storageRoot, attest = false, source = process.env) {
+  const env = healthEnvironment(port, storageRoot, source);
+  if (env.PRISM_MI_PORT && !statSync(path.join(candidate, 'server/handlers/mi-reader.mjs'),
+    {throwIfNoEntry: false})?.isFile()) throw Error('mi_reader_required');
   if (attest) env.PRISM_LOCAL_ATTEST = '1';
   return spawn(process.execPath, ['server/local-dashboard.mjs'], {
     cwd: candidate, env, stdio: ['pipe', 'pipe', 'ignore', 'ipc'], windowsHide: true,
@@ -384,6 +396,7 @@ function startWorker(directory, env) {
 
 export class LocalReleaseManager {
   constructor({root, storageRoot, port, env = process.env}) {
+    archiveEnvironment(env, port);
     this.env = env;
     this.worker = null;
     this.root = releaseHome(root);
@@ -399,7 +412,7 @@ export class LocalReleaseManager {
     try { verifyReleaseWorktree(directory, sha); } catch { return null; }
     storageHome(this.storageRoot, this.root);
     storageHome(this.storageRoot, directory);
-    const child = startDashboard(directory, this.port, this.storageRoot);
+    const child = startDashboard(directory, this.port, this.storageRoot, false, this.env);
     if (!await waitForHealth(child, this.port)) {
       await stopDashboard(child);
       return null;
