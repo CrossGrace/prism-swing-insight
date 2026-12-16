@@ -53,8 +53,11 @@ function rows(items, max, data, matches) {
 }
 
 export async function miSnapshot(query, env = process.env) {
-  const port = env.PRISM_MI_PORT, lane = env.PRISM_MI_LANE ?? 'archive';
-  if (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535 || lane !== 'archive') return unavailable;
+  const port = env.PRISM_MI_PORT, lane = env.PRISM_MI_LANE;
+  if (!('PRISM_MI_PORT' in env || 'PRISM_MI_LANE' in env)) return unavailable;
+  if (typeof port !== 'string' || !/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535 ||
+      port === env.PRISM_LOCAL_PORT || lane !== 'archive')
+    return {status: 503, body: {state:'unavailable', reason:'mi_archive_config'}};
   const {view, ticker, date, series = '1d', offset = '0', currentOffset = '0', chartOffset = '0', asOf} = Object.fromEntries(query);
   if (query.size > 8 || [...query.keys()].some(k => query.getAll(k).length !== 1 ||
       !['view','ticker','date','series','offset','currentOffset','chartOffset','asOf'].includes(k)) ||

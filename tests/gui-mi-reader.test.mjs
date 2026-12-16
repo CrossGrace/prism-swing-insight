@@ -22,7 +22,7 @@ const today = {...common, current:[
 issues:[{target:'GLOBAL',status:'blocked',reason:'quota'}], previousNext:20, currentNext:null};
 const chart = {...common,items:[{...row,kind:'series', day:'2025-12-09',slot:'1d',
   payload:{open:2,high:4,low:1,close:3,volume:0,provider:'source-test'}}]};
-const env = {PRISM_MI_PORT:'18765'};
+const env = {PRISM_MI_PORT:'18765',PRISM_MI_LANE:'archive'};
 const base = 'view=market-intelligence&ticker=010060';
 const snapshot = (extra='',config=env) => miSnapshot(new URLSearchParams(base+extra),config);
 
@@ -43,7 +43,7 @@ function stub(t, respond = path => path.startsWith('/v1/today?') ? today : chart
 test('strict opt-in, fixed endpoints, credentials stripped, cutoff pinned across calls', async t => {
   const calls = stub(t);
   for (const port of ['', '0','65536','123abc','http://localhost','123/','-1'])
-    assert.equal((await snapshot('',{PRISM_MI_PORT:port})).status,503);
+    assert.equal((await snapshot('',{...env,PRISM_MI_PORT:port})).status,503);
   for (const extra of ['&url=https://invalid','&ticker=010120','&offset=1000001','&series=../','&date=2025-02-29','&date=2999-01-01'])
     assert.equal((await snapshot(extra)).status,400);
   assert.equal(calls.length,0);
@@ -86,8 +86,10 @@ test('no fallback on unavailable, oversize, future, cross-stock, mock or inconsi
 test('archive-only config refuses fixture data even when one endpoint switches lanes', async t => {
   let result = {...chart,lane:'fixture'};
   const calls = stub(t, path => path.startsWith('/v1/today?') ? today : result);
-  for (const config of [{},{...env,PRISM_MI_LANE:'fixture'},{...env,PRISM_MI_LANE:'mock'}])
-    assert.equal((await snapshot('',config)).status,503);
+  assert.deepEqual(await snapshot('',{}), {status:503,body:{state:'unavailable'}});
+  for (const config of [{PRISM_MI_PORT:env.PRISM_MI_PORT}, {PRISM_MI_LANE:'archive'},
+    {...env,PRISM_LOCAL_PORT:env.PRISM_MI_PORT}, {...env,PRISM_MI_LANE:'fixture'}, {...env,PRISM_MI_LANE:'mock'}])
+    assert.deepEqual(await snapshot('',config), {status:503,body:{state:'unavailable',reason:'mi_archive_config'}});
   assert.equal(calls.length,0);
   for (const bad of [result,{...chart,items:[{...chart.items[0],origin:'fixture'}]},
       {...chart,items:[{...chart.items[0],payload:{close:123,provider:'MOCK'}}]}]) {
@@ -129,6 +131,9 @@ test('isolated preview needs a separate application fixture for both tickers', a
   const root = await preview(t);
   const server = createLocalDashboardServer();
   const original = process.env.PRISM_MI_PORT;
+  const originalLane = process.env.PRISM_MI_LANE;
+  process.env.PRISM_MI_LANE = env.PRISM_MI_LANE;
+  t.after(()=>{ if (originalLane === undefined) delete process.env.PRISM_MI_LANE; else process.env.PRISM_MI_LANE = originalLane; });
   process.env.PRISM_MI_PORT = env.PRISM_MI_PORT;
   t.after(()=>{ if (original === undefined) delete process.env.PRISM_MI_PORT; else process.env.PRISM_MI_PORT = original; });
   const calls = stub(t);
@@ -166,6 +171,9 @@ test('root navigation through actual GUI module and local request handler', asyn
   process.env.PRISM_STORAGE_ROOT = await preview(t);
   const server = createLocalDashboardServer();
   const original = process.env.PRISM_MI_PORT;
+  const originalLane = process.env.PRISM_MI_LANE;
+  process.env.PRISM_MI_LANE = env.PRISM_MI_LANE;
+  t.after(()=>{ if (originalLane === undefined) delete process.env.PRISM_MI_LANE; else process.env.PRISM_MI_LANE = originalLane; });
   process.env.PRISM_MI_PORT = env.PRISM_MI_PORT;
   t.after(()=>{ if (original === undefined) delete process.env.PRISM_MI_PORT; else process.env.PRISM_MI_PORT = original; });
   let mode = 'full';
