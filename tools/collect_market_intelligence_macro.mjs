@@ -179,9 +179,13 @@ export async function collectMacro({store, session, fredKey, key, allowLate = fa
 }
 
 export async function backfillMacro({store, sessions, fredKey, fetcher = fetch, clock = () => new Date(), log = console.log}) {
+  if (!sessions.length) return;
+  const existing = new Set((await store(MACRO, {phase: 'eq.reconstructed', select: 'report_date',
+    and: `(report_date.gte.${sessions[0].date},report_date.lte.${sessions.at(-1).date})`})).map(row => row.report_date));
+  sessions = sessions.filter(session => !existing.has(session.date));
+  if (!sessions.length) return;
   if (!fredKey) throw new Error('Missing FRED configuration.');
   const [first] = sessions;
-  if (!first) return;
   const last = sessions.at(-1);
   const startAt = +clock();
   if (sessions.some(session => beforeOpen(session) >= startAt)) throw new Error('Historical sessions must have opened.');
@@ -216,11 +220,8 @@ export async function backfillMacro({store, sessions, fredKey, fetcher = fetch, 
   }
   const archived = new Map((await store(ARCHIVE, {ticker: 'eq.010060', select: 'report_date,observations',
     and: `(report_date.gte.${first.date},report_date.lte.${last.date})`})).map(row => [row.report_date, row.observations]));
-  const existing = new Set((await store(MACRO, {phase: 'eq.reconstructed', select: 'report_date',
-    and: `(report_date.gte.${first.date},report_date.lte.${last.date})`})).map(row => row.report_date));
   const now = clock().toISOString();
   for (const [i, session] of sessions.entries()) {
-    if (existing.has(session.date)) continue;
     const indicators = [...all].map(([id, {rows, useVintages}]) => {
       const vintage = useVintages ? (INDICATORS[id][3] ? session.usSession : vintages[i]) : null;
       const indicator = macroIndicator(id, rows, session, now, vintage);

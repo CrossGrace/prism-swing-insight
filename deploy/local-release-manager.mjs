@@ -26,8 +26,10 @@ function gitEnv() {
 }
 
 function git(args, options = {}) {
-  const result = spawnSync('git', ['-c', 'credential.helper=', ...args], {
-    cwd: options.cwd, env: gitEnv(), encoding: 'utf8',
+  const env = gitEnv();
+  if (options.github && process.env.PRISM_MI_GIT_ASKPASS) env.GIT_ASKPASS = process.env.PRISM_MI_GIT_ASKPASS;
+  const result = spawnSync('git', ['-c', 'credential.helper=', '-c', 'http.followRedirects=false', ...args], {
+    cwd: options.cwd, env, encoding: 'utf8',
     timeout: options.timeout ?? 120000, windowsHide: true,
     stdio: ['ignore', 'pipe', 'ignore'],
   });
@@ -37,7 +39,7 @@ function git(args, options = {}) {
 
 export function readReleaseHead(remoteUrl = REPOSITORY_URL, ref = RELEASE_REF) {
   if (ref !== RELEASE_REF) throw new Error('unsupported_release_ref');
-  const result = git(['ls-remote', '--exit-code', '--refs', remoteUrl, RELEASE_REF], {timeout: 30000});
+  const result = git(['ls-remote', '--exit-code', '--refs', remoteUrl, RELEASE_REF], {timeout: 30000, github: remoteUrl === REPOSITORY_URL});
   const entries = result.split(/\r?\n/).filter(Boolean);
   const match = entries.length === 1 && entries[0].match(/^([a-f0-9]{40})\s+refs\/heads\/release$/i);
   if (!match) throw new Error('release_sha_invalid');
@@ -140,12 +142,12 @@ export function verifyReleaseWorktree(candidate, sha) {
   return true;
 }
 
-export function prepareReleaseCandidate({root, remoteUrl = REPOSITORY_URL, ref = RELEASE_REF, sha, activeSha = null}) {
+export function prepareReleaseCandidate({branchCheckout = false, root, remoteUrl = REPOSITORY_URL, ref = RELEASE_REF, sha, activeSha = null}) {
   if (ref !== RELEASE_REF) throw new Error('unsupported_release_ref');
   if (!SHA_RE.test(sha ?? '')) throw new Error('release_sha_invalid');
   const cache = initializeCache(root, remoteUrl);
   const fetchRef = '+' + RELEASE_REF + ':refs/remotes/origin/release';
-  git(['--git-dir', cache, 'fetch', '--no-tags', 'origin', fetchRef]);
+  git(['--git-dir', cache, 'fetch', '--no-tags', 'origin', fetchRef], {github: remoteUrl === REPOSITORY_URL});
   const fetchedSha = git(['--git-dir', cache, 'rev-parse', 'refs/remotes/origin/release']).toLowerCase();
   if (fetchedSha !== sha.toLowerCase()) throw new Error('release_ref_moved');
   if (activeSha && !isAncestor(cache, activeSha, sha)) throw new Error('release_not_fast_forward');
@@ -153,11 +155,22 @@ export function prepareReleaseCandidate({root, remoteUrl = REPOSITORY_URL, ref =
   const candidate = path.join(root, 'versions', sha.toLowerCase());
   mkdirSync(path.dirname(candidate), {recursive: true});
   if (!existsSync(candidate)) {
-    git(['--git-dir', cache, 'worktree', 'add', '--detach', candidate, sha.toLowerCase()]);
+    if (branchCheckout) {
+      git(['init', '--initial-branch=release', candidate]);
+      git(['-C', candidate, 'fetch', '--no-tags', cache, 'refs/remotes/origin/release:refs/remotes/origin/release']);
+      git(['-C', candidate, 'checkout', '-b', 'release', 'refs/remotes/origin/release']);
+    } else git(['--git-dir', cache, 'worktree', 'add', '--detach', candidate, sha.toLowerCase()]);
   }
   verifyReleaseWorktree(candidate, sha);
   return candidate;
 }
+export function verifyReleaseBranch(directory, sha) {
+  verifyReleaseWorktree(directory, sha);
+  if (git(['-C', directory, 'symbolic-ref', 'HEAD']) !== RELEASE_REF
+      || git(['-C', directory, 'rev-parse', 'refs/remotes/origin/release']) !== sha)
+    throw new Error('release_branch_mismatch');
+}
+
 function safeEnvironment() {
   const env = {};
   for (const key of ['PATH', 'PATHEXT', 'SystemRoot', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP',
@@ -222,7 +235,7 @@ function healthEnvironment(port, storageRoot) {
   return env;
 }
 
-function waitForHealth(child, port, timeoutMs = 10000) {
+export function waitForHealth(child, port, timeoutMs = 10000) {
   return new Promise(resolve => {
     let settled = false;
     let ready = false;
@@ -267,14 +280,14 @@ function waitForHealth(child, port, timeoutMs = 10000) {
     const timer = setTimeout(() => finish(false), timeoutMs);
   });
 }
-function startDashboard(candidate, port, storageRoot) {
+export function startDashboard(candidate, port, storageRoot) {
   const env = healthEnvironment(port, storageRoot);
   return spawn(process.execPath, ['server/local-dashboard.mjs'], {
     cwd: candidate, env, stdio: ['pipe', 'pipe', 'ignore', 'ipc'], windowsHide: true,
   });
 }
 
-async function stopDashboard(child, timeoutMs = 7000) {
+export async function stopDashboard(child, timeoutMs = 7000) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return true;
   try { child.stdin?.write('shutdown\n'); } catch {}
   const exited = await new Promise(resolve => {

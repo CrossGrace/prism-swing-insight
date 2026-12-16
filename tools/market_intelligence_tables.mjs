@@ -23,3 +23,7 @@ export function hasCaptureProvenance(row) {
     || row.dispatchAt || row.indicators?.some(item => item?.receiptId)
     || row.sections?.some(section => section.sources?.some(item => item?.receiptId)));
 }
+
+// Editorial output must never become part of the sealed 08:00 pair.
+export const DAILY_MACRO = 'prism_mi_daily_macro';
+export const DAILY_REPORTS = 'prism_mi_daily_reports';

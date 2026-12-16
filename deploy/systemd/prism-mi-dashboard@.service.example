@@ -1,0 +1,15 @@
+[Unit]
+Description=PRISM local dashboard (%i)
+
+[Service]
+Type=exec
+WorkingDirectory=%h/prism-mi/%i
+EnvironmentFile=%h/.config/prism-mi/%i.env
+ExecStart=/usr/bin/python3 -B deploy/local-mi.py ${PRISM_MI_ROLE} ${PRISM_MI_PROGRAM}
+UMask=0077
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

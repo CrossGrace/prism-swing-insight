@@ -254,7 +254,7 @@ test('backfill labels reconstructed records and preserves an archived US holiday
       return Response.json({observations: []});
     }};
   await backfillMacro(args);
-  await backfillMacro(args);
+  await backfillMacro({...args, fetcher: async () => assert.fail('already archived')});
   assert.equal(writes.length, 1);
   assert.equal(writes[0].phase, 'reconstructed');
   assert.equal(writes[0].indicators[0].observationDate, '2026-11-27');
@@ -264,7 +264,7 @@ test('backfill labels reconstructed records and preserves an archived US holiday
 
 test('FRED backfill errors identify the rejected input without exposing provider text', async () => {
   await assert.rejects(backfillMacro({
-    store: async () => assert.fail('Failed request must not write to storage'),
+    store: async (_table, _query, options) => { assert.equal(options, undefined); return []; },
     sessions: [previousSession], fredKey: 'fixture', clock: () => new Date(capture),
     fetcher: async () => Response.json({error_message: 'The value for variable api_key is not registered. sensitive-fixture'}, {status: 400}),
   }), {message: 'FRED HTTP 400 (NASDAQCOM: API key rejected)'});

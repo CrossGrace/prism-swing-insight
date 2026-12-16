@@ -1,3 +1,4 @@
+import {bounds} from './krx_sessions_2026.mjs';
 import {createHash, randomUUID} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {LUNA_EFFORT, LUNA_MODEL} from '../dashboard/swing/policy-lab/runtime/v3-decisions.mjs';
@@ -69,8 +70,8 @@ const textValue = (value, limit = 2400) => typeof value === 'string'
 export function capturePhase(value) {
   const {hour, minute} = kstParts(value);
   const clockMinutes = Number(hour) * 60 + Number(minute);
-  return clockMinutes < 9 * 60 ? 'preopen'
-    : clockMinutes < 15 * 60 + 30 ? 'intraday' : 'postclose';
+  const {open, close} = bounds(kstDate(value));
+  return clockMinutes < open ? 'preopen' : clockMinutes < close ? 'intraday' : 'postclose';
 }
 
 export function normalizeSourceUrl(raw) {
@@ -812,16 +813,17 @@ export async function summarizeWithLuna({
 }
 
 export async function maybeSummarize({
-  store, slotHour, meaningfulChanges = [], evidence, asOf, key,
+  store, slotHour, sourceRunIds, meaningfulChanges = [], meaningfulChangeCount = meaningfulChanges.length, evidence, asOf, key,
   fetcher = fetch, clock = () => new Date(), policy = 'optimized',
 }) {
-  if (!summaryDecision({slotHour, meaningfulChangeCount: meaningfulChanges.length, policy})) {
+  if (!summaryDecision({slotHour, meaningfulChangeCount, policy})) {
     return {status: 'skipped_no_change', summary: null};
   }
   const result = await summarizeWithLuna({key, evidence, asOf, fetcher, clock});
   const stable = canonicalJson(result.summary);
   const row = {
-    id: sha256('summary|' + result.evidence_ids.slice().sort().join('|') + '|' + stable),
+    ...(sourceRunIds && {source_run_ids: sourceRunIds}),
+    id: sha256('summary|' + (sourceRunIds?.join('|') ?? '') + result.evidence_ids.slice().sort().join('|') + '|' + stable),
     ticker: '010060', as_of: asOf, generated_at: result.generated_at,
     as_of_kst: kstIso(asOf), generated_at_kst: kstIso(result.generated_at),
     model: result.model, effort: result.effort, evidence_ids: result.evidence_ids,
