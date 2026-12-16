@@ -5,7 +5,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
 
-from .store import VERSION, TABLES, connect, day, encode, instant, lane, local_day, now, require, token
+from .store import VERSION, TABLES, connect, day, encode, instant, lane, local_day, now, require, token, unsigned
 
 
 def query(db, route, params):
@@ -29,8 +29,8 @@ def query(db, route, params):
             "SELECT * FROM receipts WHERE at<=? ORDER BY seq DESC LIMIT 1", (cut,))), None)
         return result
 
-    limit = int(params.pop("limit", "30"))
-    offset = int(params.pop("offset", "0"))
+    limit = unsigned(params.pop("limit", "30"))
+    offset = unsigned(params.pop("offset", "0"))
     require(1 <= limit <= 100 and 0 <= offset <= 1000000)
 
     def page(sql, bindings, name="items", start=offset, size=limit):
@@ -59,7 +59,7 @@ def query(db, route, params):
 
     if route == "today":
         entity = token(params.pop("entity"))
-        current_offset = int(params.pop("currentOffset", "0"))
+        current_offset = unsigned(params.pop("currentOffset", "0"))
         require(not params and 0 <= current_offset <= 1000000)
         latest("kind='summary' AND day<? AND entity IN ('GLOBAL',?) AND quality IN ('complete','partial')",
                [today, entity], name="previous")

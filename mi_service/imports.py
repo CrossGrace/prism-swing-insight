@@ -1,10 +1,9 @@
 """Read only unsealed editorial exports and KR local session arrays."""
 import json
 import re
-from datetime import datetime
 from urllib.parse import urlsplit
 
-from .store import bar, day, digest, instant, lane, local_day, now, put, require, token
+from .store import bar, day, digest, instant, lane, local_day, minute_event, now, put, require, token
 
 FRED = {"NASDAQCOM", "SP500", "DEXKOUS", "DGS2", "DGS10", "VIXCLS",
         "CPIAUCSL", "UNRATE", "DFEDTARU"}
@@ -33,27 +32,35 @@ def check_tree(value, fixture, times):
             require(url.scheme == "https" and url.hostname and not url.username and not url.password)
             require(len(item) <= 2048 and not re.search(
                 r"(?i)(?:key|token|secret|signature|authorization)=", url.query))
-        if item and name in {"availableat", "generatedat", "publishedat", "lastupdatedat",
-                             "observedat", "capturedat", "collectedat"}:
+        if item is not None and name in {"availableat", "generatedat", "publishedat", "lastupdatedat",
+                                         "observedat", "capturedat", "collectedat"}:
             times.append(instant(item))
-        if item and name in {"date", "observationdate", "publisheddate", "lastupdated"}:
+        if name == "observationdate" and item is not None and value.get("observedAt"):
+            require(day(item) <= local_day(instant(value["observedAt"])))
+        elif item is not None and name in {"date", "observationdate", "publisheddate", "lastupdated"}:
             times.append(instant(day(item) + "T23:59:59.999999+00:00"))
         check_tree(item, fixture, times)
+
+
+def reconstructed(row):
+    if isinstance(row, list):
+        return any(map(reconstructed, row))
+    if not isinstance(row, dict):
+        return False
+    return (row.get("reconstructed") or row.get("backfilled") or row.get("historicalOnly")
+            or row.get("availabilityBasis") == "reconstructed_close_history"
+            or any(row.get(key) in ("restored", "backfill", "reconstructed")
+                   for key in ("sourceClass", "source_class", "origin"))
+            or row.get("mode") in ("retrospective", "backfill")
+            or any(map(reconstructed, row.values())))
 
 
 def editorial(db, row, fixture):
     phase = row["phase"]
     require(phase in ("late", "reconstructed", "preopen"))
-    restored = (row.get("reconstructed") or row.get("backfilled") or row.get("historicalOnly")
-                or row.get("sourceClass") in ("restored", "backfill", "reconstructed")
-                or row.get("mode") in ("retrospective", "backfill"))
-    origin = "late" if phase == "late" and not restored else "reconstructed"
-    if fixture:
-        origin = "fixture"
     stamp = instant(row.get("collected_at") or row["captured_at"])
     times = [stamp]
     check_tree(row, fixture, times)
-    available = max(times)
     date_key = day(row["report_date"])
     version = digest(row)
     stock = "ticker" in row
@@ -62,18 +69,35 @@ def editorial(db, row, fixture):
     entity = "KR." + token(row["ticker"]) if stock else "GLOBAL"
     data = row["sections" if stock else "indicators"]
     require(isinstance(data, list))
+    if not stock:
+        require(len({token(item["id"]) for item in data}) == len(data))
+        for item in data:
+            if item.get("observationDate") is not None:
+                require(day(item["observationDate"]) <= date_key)
+            # DAILY FRED vintages only specify a calendar date.
+            if item.get("id") in FRED and item.get("vintage") is not None:
+                times.append(instant(day(item["vintage"]) + "T23:59:59.999999+00:00"))
+    available = max(times)
+
+    def provenance(value):
+        if fixture:
+            return "fixture"
+        return "late" if phase == "late" and not reconstructed(value) else "reconstructed"
+
+    combined = provenance(row)
+    metadata = {k: v for k, v in row.items() if k not in ("indicators", "executive_summary")}
     summary = data if stock else row.get("executive_summary")
     quality = "complete"
-    if row.get("failed") or row.get("status") == "failed":
+    if row.get("failed") or row.get("status") in ("failed", "error"):
         quality = "error"
-    elif not data:
+    elif not data or row.get("status") == "missing":
         quality = "missing"
     elif row.get("partial") or row.get("status") == "partial" or any(
             (not i.get("summary") or not i.get("sources")) if stock else
             (i.get("value") is None or i.get("status") in ("missing", "error")) for i in data):
         quality = "partial"
 
-    def save(kind, target, payload, when=date_key, slot="daily"):
+    def save(kind, target, payload, when=date_key, slot="daily", origin=combined):
         return put(db, kind, target, when, "DAILY", version, origin, stamp,
                    available, payload, slot, quality)
 
@@ -82,11 +106,13 @@ def editorial(db, row, fixture):
                   "stage": row.get("stage"), "sections" if stock else "indicators": data})
     if summary:
         count += save("summary", entity, {"phase": phase, "content": summary})
-    if not stock and quality != "error":
+    if not stock and quality in ("complete", "partial"):
         for item in data:
             if (item["id"] in FRED and "FRED" in item.get("source", "")
+                    and item.get("status") not in ("missing", "error")
                     and type(item.get("value")) in (float, int) and item.get("observationDate")):
-                count += save("series", "FRED." + item["id"], item, day(item["observationDate"]), "1d")
+                count += save("series", "FRED." + item["id"], item, day(item["observationDate"]),
+                              "1d", provenance([metadata, item]))
     return count
 
 
@@ -97,13 +123,14 @@ def sessions(db, obj, fixture):
     origin = "fixture" if fixture else "reconstructed"
     stamp = now()
     count = 0
+    seen = set()
     for date_key, rows in obj["sessions"]:
+        require(date_key not in seen)
+        seen.add(date_key)
         require(day(date_key) <= local_day(stamp) and len(rows) <= 1440)
         values = {}
         for t, *ohlcv in rows:
-            require(re.fullmatch("[0-9]{4}00", t) and t not in values)
-            datetime.strptime(t, "%H%M%S")
-            require(instant(f"{date_key}T{t[:2]}:{t[2:4]}:00+09:00") <= stamp)
+            require(t not in values and minute_event(date_key, "1m:" + t) <= stamp)
             values[t] = bar(ohlcv)
         for t, value in sorted(values.items()):
             count += put(db, "series", entity, date_key, "sessions.v1", digest(value),

@@ -31,6 +31,8 @@ API 버전과 SQLite user_version은 독립입니다. 최초 빈 디렉터리에
 - 기본 fixture와 별도 archive는 서로 다른 root입니다. archive는 별도 검증 후에만 init --lane archive로 만들며 import --archive만 허용합니다. fixture-update는 archive에 쓸 수 없습니다. 무표식 자료의 생산자를 자동 판별할 수 없으므로 신뢰가 확인된 내보내기만 수동으로 취급합니다. Stage·Prod DB 또는 시뮬레이션 결과를 입력하지 않습니다.
 - entity는 GLOBAL, KR.010060, SECTOR.<id>, THEME.<id>, FRED.NASDAQCOM 등입니다. day는 자료 기준일이며 slot은 daily, 지표 ID, 1d, 1m:HHMM00입니다. id는 종류·키·품질·내용의 SHA-256입니다. 동일 키(entity,day,slot,source,vintage,origin)에 다른 내용을 쓰면 충돌합니다. 변경본은 새 vintage로 추가합니다.
 - captured는 수집 시각, available은 조회 가능한 최초 시각, inserted는 이 DB의 저장 시각입니다. 시간대가 있는 입력을 UTC로 정규화합니다. DAILY의 하위 자료 시각도 합산하며 날짜만 있는 출처는 보수적으로 해당 UTC 일말까지 기다립니다. 과거 조회는 자료의 공개 시각 기준입니다. 당시 로컬 DB 존재나 실제 판단을 입증하지 않습니다.
+- DAILY의 observationDate는 보고일을 넘을 수 없습니다. observedAt이 있으면 관측일보다 이른 서울 날짜를 거부하고 실제 관측·수집·공개 중 가장 늦은 시각을 적용합니다. 날짜만 있는 FRED vintage는 해당 UTC 일말까지 공개를 보류합니다. 분봉은 서울 시각의 해당 슬롯보다 일찍 수집할 수 없습니다.
+- 하위 출처에 복원 표시가 있으면 합본도 복원으로 표시합니다. 차트의 개별 지표는 각자 출처를 따릅니다. 오류·결측 행은 이력에 남기고 정상 차트와 지난 요약을 대체하지 않습니다.
 - #83의 DAILY와 봉인된 장전 자료를 구분합니다. intake·snapshot·packet·receipt·관측 표시가 있는 가져오기는 거부합니다. 원래 장전 실행·완료·읽기 증거는 이관하거나 발급하지 않습니다. pit은 항상 false입니다. 일반 preopen과 복원 자료는 reconstructed, 사후 자료는 late입니다. observed는 당일 직접 수신 분류이며 장전 판단 증명이 아닙니다. fixture는 시험 전용입니다.
 - quality는 complete, partial, missing, error입니다. 누락된 값과 빈 목록을 0으로 채우지 않습니다. 차트는 같은 시점에서 observed, late, reconstructed 순으로 선택하고 같은 등급에서 최신 공개본을 선택합니다. 이력은 모든 버전을 보존합니다. 공급자 분류가 다른 자료는 출처별로 표시합니다.
 
@@ -50,6 +52,8 @@ sessions는 서울 시간, 시가·고가·저가·종가·거래량 순서입�
   {"report_date":"2026-01-05","captured_at":"2026-01-05T10:00:00+09:00","phase":"reconstructed","indicators":[{"id":"NASDAQCOM","source":"FRED","value":1,"observationDate":"2026-01-02"}],"executive_summary":{"items":[{"text":"시험 자료입니다."}]}}
 ]
 ```
+
+같은 파일의 중복 JSON 키, 중복 거래일, 한 보고서 안의 중복 지표 ID, 같은 회차의 중복 작업은 거부합니다. 별도 회차에서 같은 자료를 다시 가져올 때는 최초 저장본을 유지합니다. 모의 응답의 작업·상태 코드·본문 형식은 예약 전에 검사합니다. 요청 이후 공급자 본문 검증이 실패하면 해당 작업에 오류 영수증을 남깁니다.
 
 DAILY의 sections와 executive_summary를 버전별로 보관합니다. 숫자만 있는 행으로 요약을 지우지 않습니다. 새 AI 요약을 생성하지 않습니다.
 

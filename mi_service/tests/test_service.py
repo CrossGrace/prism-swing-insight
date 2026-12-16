@@ -188,6 +188,7 @@ def test_real_cli_loopback(tmp_path):
     with service(root) as port:
         assert not http(port)[1]["coverage"]
         command(root, "import", data)
+        assert http(port, "today?entity=" + ENTITY + "&asOf=2026-01-06T00%3A00%3A00Z")[1]["previous"]
         data.write_text(json.dumps(dict(items=[dict(job=vars(FRED), code=200, body=BODY)],
                                         max_requests=1, costs={"fred": 1}, budget=1)))
         assert json.loads(command(root, "fixture-update", data)) == ["complete"]
@@ -265,6 +266,8 @@ def test_cli_and_http_without_socket(tmp_path):
     assert handle("GET", "status?asOf=2026-01-01")[0] == 400
     assert handle("GET", "chart?entity=x&limit=999")[0] == 400
     assert len(handle("GET", "status")[1]["coverage"]) == 4
+    assert handle("GET", "today?entity=" + ENTITY + "&asOf=2026-01-06T00%3A00%3A00Z")[1]["previous"]
+    assert handle("GET", "chart?entity=FRED.NASDAQCOM")[1]["items"][0]["day"] == D
     command(root, "backup", tmp_path / "restored")
     with connect(tmp_path / "restored") as copy:
         assert query(copy, "chart", dict(entity="FRED.NASDAQCOM"))["items"]
@@ -390,3 +393,176 @@ def test_reject_secret_and_newer_schema(tmp_path):
     with pytest.raises(ValueError):
         with connect(root):
             pass
+
+
+def test_precise_observation_cutoff(writer):
+    point = dict(MACRO["indicators"][0], observationDate=D, observedAt=T)
+    ingest(writer, [dict(MACRO, indicators=[point])])
+    params = dict(entity="FRED.NASDAQCOM", asOf=T)
+    assert not query(writer, "chart", params)["items"]
+    params["asOf"] = U
+    assert query(writer, "chart", params)["items"][0]["day"] == D
+    assert len(query(writer, "today", dict(entity=ENTITY, asOf=U))["current"]) == 2
+    assert query(writer, "history", dict(params, kind="series"))["items"][0]["day"] == D
+
+
+def test_future_release_is_not_visible_in_early_snapshot(writer):
+    point = dict(MACRO["indicators"][0], vintage="2026-01-07")
+    ingest(writer, [dict(MACRO, indicators=[point])])
+    assert not query(writer, "chart", dict(entity="FRED.NASDAQCOM", asOf=NEXT))["items"]
+    assert not query(writer, "today", dict(entity=ENTITY, asOf=NEXT))["previous"]
+
+
+def test_future_observation_cannot_enter_earlier_report(writer):
+    point = dict(MACRO["indicators"][0], observationDate="2026-01-06", observedAt=T)
+    with pytest.raises(ValueError):
+        ingest(writer, [REPORT, dict(MACRO, indicators=[point])])
+    assert not query(writer, "status", {})["coverage"]
+
+
+def test_nested_restoration_and_missing_value(tmp_path):
+    with connect(tmp_path / "archive", init="archive", write=True) as db:
+        point = dict(MACRO["indicators"][0], availabilityBasis="reconstructed_close_history")
+        ingest(db, [dict(MACRO, phase="late", indicators=[point])], False)
+        params = dict(entity="FRED.NASDAQCOM")
+        assert query(db, "chart", params)["items"][0]["origin"] == "reconstructed"
+        invalid = dict(point, status="missing", observationDate="2026-01-03")
+        ingest(db, [dict(MACRO, indicators=[invalid])], False)
+        assert len(query(db, "chart", params)["items"]) == 1
+
+
+def test_duplicate_session_is_atomic(writer):
+    rows = [["090000", 1, 1, 1, 1, 1]]
+    with pytest.raises(ValueError):
+        ingest(writer, dict(ticker="010060", version=1, sessions=[[D, rows], [D, rows]]))
+    assert not query(writer, "status", {})["coverage"]
+
+
+@pytest.mark.parametrize("variant", ["duplicate", "missing_body", "duplicate_key", "bad_code"])
+def test_cli_rejects_invalid_batch_before_claim(tmp_path, variant):
+    root = tmp_path / "db"
+    command(root, "init")
+    first = dict(job=vars(FRED), code=200, body=BODY)
+    second = dict(first, job=dict(vars(FRED), vintage="revision"))
+    if variant == "duplicate":
+        second = dict(first, body=dict(count=0, observations=[]))
+    elif variant == "missing_body":
+        del second["body"]
+    elif variant == "bad_code":
+        second["code"] = 200.0
+    raw = json.dumps(dict(items=[first, second], max_requests=2, budget=2, costs={"fred": 1}))
+    if variant == "duplicate_key":
+        raw = '{"budget":0,' + raw[1:]
+    path = tmp_path / "pass.json"
+    path.write_text(raw)
+    result = subprocess.run(cli(root, "fixture-update", path), capture_output=True, timeout=5)
+    assert result.returncode != 0
+    with connect(root) as db:
+        assert not query(db, "receipts", {})["items"]
+        assert not query(db, "status", {})["coverage"]
+
+
+@pytest.mark.parametrize("field,value", [("limit", "1_0"), ("offset", " 1"),
+                                         ("asOf", D + "T09:00:00+08:60")])
+def test_invalid_read_arguments(writer, field, value):
+    with pytest.raises(ValueError):
+        query(writer, "chart", {"entity": ENTITY, field: value})
+
+
+def test_bad_correction_retains_original(writer):
+    def fetch(job, **kwargs):
+        payload = BODY if job == FRED else dict(BODY, count=1.5)
+        return 200, json.dumps(payload).encode()
+
+    revision = Job("fred", "NASDAQCOM", D, "revision")
+    assert run(writer, [FRED, revision], fetch) == ["complete", "error"]
+    assert query(writer, "chart", dict(entity="FRED.NASDAQCOM"))["items"][0]["vintage"] == "initial"
+    assert query(writer, "receipts", {})["items"][0]["reason"] == "invalid_response"
+
+
+def test_budget_at_kst_midnight(writer, monkeypatch):
+    from mi_service import providers
+    from mi_service.store import instant
+    monkeypatch.setattr(providers, "now", lambda: instant("2026-01-05T23:59:59.999999+09:00"))
+
+    def fetch(*args, **kw):
+        return 200, json.dumps(BODY).encode()
+
+    assert run(writer, [FRED], fetch, budget=1) == ["complete"]
+    monkeypatch.setattr(providers, "now", lambda: instant("2026-01-06T00:00:00+09:00"))
+    revision = Job("fred", "NASDAQCOM", D, "revision")
+    assert run(writer, [revision], fetch, budget=1) == ["complete"]
+    assert run(writer, [Job("fred", "NASDAQCOM", D, "v3")], fetch, budget=1) == ["blocked"]
+
+
+def test_minute_slot_must_have_elapsed(writer):
+    with pytest.raises(ValueError):
+        with writer:
+            put(writer, "series", ENTITY, D, "ohlcv", "initial", "fixture", T, T,
+                {"close": 1}, "1m:090000")
+    assert not query(writer, "chart", dict(entity=ENTITY, asOf=T, interval="1m"))["items"]
+
+
+@pytest.mark.parametrize("bad", [
+    dict(value="1_0"),
+    dict(value=".", date="2026-01-06"),
+    dict(realtime_end="2026-01-04"),
+])
+def test_malformed_fred_revision(writer, bad):
+    def fetch(job, **kwargs):
+        observation = dict(BODY["observations"][0])
+        if job != FRED:
+            observation.update(bad)
+        return 200, json.dumps(dict(count=1, observations=[observation])).encode()
+
+    revision = Job("fred", "NASDAQCOM", D, "revision")
+    assert run(writer, [FRED, revision], fetch) == ["complete", "error"]
+    assert query(writer, "chart", dict(entity="FRED.NASDAQCOM"))["items"][0]["vintage"] == "initial"
+
+
+def test_failed_daily_does_not_replace_valid_summary(writer):
+    ingest(writer, [MACRO, dict(MACRO, status="error", captured_at=D + "T10:00:00+09:00")])
+    params = dict(entity="GLOBAL", asOf=NEXT)
+    rows = query(writer, "history", dict(params, kind="summary"))["items"]
+    assert [r["quality"] for r in rows] == ["error", "complete"]
+    assert query(writer, "today", params)["previous"][0]["id"] == rows[1]["id"]
+
+
+def test_restored_source_does_not_upgrade_stock(tmp_path):
+    with connect(tmp_path / "archive", init="archive", write=True) as db:
+        section = dict(summary="example", sources=[dict(sourceClass="reconstructed")])
+        ingest(db, [dict(REPORT, provider="DAILY", sections=[section])], False)
+        rows = query(db, "today", dict(entity=ENTITY, asOf=NEXT))["previous"]
+        assert rows[0]["origin"] == "reconstructed"
+
+
+def test_duplicate_indicator_rollback(writer):
+    point = MACRO["indicators"][0]
+    with pytest.raises(ValueError):
+        ingest(writer, [REPORT, dict(MACRO, indicators=[point, point])])
+    assert not query(writer, "status", {})["coverage"]
+
+
+def test_documented_cli_examples(tmp_path):
+    import re
+    from pathlib import Path
+
+    doc = (Path(__file__).parents[1] / "README.md").read_text()
+    minutes, daily, batch = re.findall(r"```json\n(.*?)\n```", doc, re.S)
+    root = tmp_path / "db"
+    command(root, "init")
+    path = tmp_path / "example.json"
+    for raw, action in [(minutes, "import"), (daily, "import"), (batch, "fixture-update")]:
+        path.write_text(raw)
+        result = json.loads(command(root, action, path))
+        if action == "fixture-update":
+            assert result == ["complete", "complete"]
+    with connect(root) as db:
+        assert query(db, "status", {})["coverage"]
+        params = dict(entity=ENTITY, asOf="2026-01-06T00:00:00Z")
+        assert {r["day"] for r in query(db, "today", params)["previous"]} == {D}
+        assert query(db, "history", dict(params, kind="stock"))["items"][0]["day"] == D
+        assert query(db, "chart", dict(entity=ENTITY, interval="1m"))["items"][0]["slot"] == "1m:090000"
+        assert query(db, "chart", dict(entity=ENTITY))["items"][0]["quality"] == "complete"
+        chart = query(db, "chart", dict(entity="FRED.NASDAQCOM", asOf=NEXT))
+        assert [r["day"] for r in chart["items"]] == ["2026-01-02"]

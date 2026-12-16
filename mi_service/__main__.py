@@ -1,5 +1,4 @@
 import argparse
-import json
 import os
 import sqlite3
 from pathlib import Path
@@ -7,7 +6,7 @@ from pathlib import Path
 from .api import Server
 from .imports import ingest
 from .providers import Job, update
-from .store import backup, connect, encode, lane, require
+from .store import backup, connect, decode, encode, lane, require
 
 
 def main():
@@ -36,21 +35,26 @@ def main():
             pass
     else:
         require(args.file.is_file() and args.file.stat().st_size <= 8 * 1024 * 1024)
-        data = json.loads(args.file.read_bytes())
+        data = decode(args.file.read_bytes())
         with connect(args.root, write=True) as db:
             if args.command == "import":
                 print(encode(dict(inserted=ingest(db, data, not args.archive))))
             else:
-                jobs = [Job(**item["job"]) for item in data["items"]]
-                responses = dict(zip(jobs, data["items"]))
+                items = data["items"]
+                require(isinstance(items, list) and len(items) <= 1000)
+                responses = {}
+                for item in items:
+                    job = Job(**item["job"])
+                    code = item["code"]
+                    require(job not in responses and type(code) is int and 100 <= code <= 599)
+                    responses[job] = code, encode(item["body"]).encode()
 
                 def fetch(job, **limits):
-                    response = responses[job]
-                    return response["code"], encode(response["body"]).encode()
+                    return responses[job]
 
-                print(encode(update(db, jobs, fetch, max_requests=data["max_requests"],
+                print(encode(update(db, list(responses), fetch, max_requests=data["max_requests"],
                                     budget=data["budget"], costs=data["costs"],
-                                    retry=data.get("retry") is True)))
+                                    retry=data.get("retry", False))))
 
 
 if __name__ == "__main__":

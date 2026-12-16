@@ -27,7 +27,7 @@ def day(value):
 
 
 def instant(value):
-    require(re.fullmatch(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d(?::\d\d)?)", value))
+    require(re.fullmatch(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d(?::[0-5]\d)?)", value))
     dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
     return dt.astimezone(timezone.utc).isoformat(timespec="microseconds")
 
@@ -47,6 +47,24 @@ def token(value):
 
 def encode(obj):
     return json.dumps(obj, allow_nan=False, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def decode(raw):
+    def unique(pairs):
+        obj = dict(pairs)
+        require(len(obj) == len(pairs))
+        return obj
+
+    def invalid(_):
+        raise ValueError("non-finite number")
+
+    return json.loads(raw, object_pairs_hook=unique, parse_constant=invalid)
+
+
+def unsigned(value):
+    require(type(value) is int or (isinstance(value, str) and value.isascii() and value.isdecimal()))
+    require(int(value) >= 0)
+    return int(value)
 
 
 def digest(obj):
@@ -116,6 +134,11 @@ def backup(root, destination):
             require(copy.execute("PRAGMA integrity_check").fetchone()[0] == "ok")
 
 
+def minute_event(date_key, slot):
+    require(re.fullmatch(r"1m:[0-9]{4}00", slot))
+    return instant(f"{date_key}T{slot[3:5]}:{slot[5:7]}:00+09:00")
+
+
 def bar(values):
     require(len(values) == 5 and all(type(v) in (int, float) and math.isfinite(v) for v in values))
     o, h, low, c, volume = values
@@ -131,6 +154,8 @@ def put(db, kind, entity, date_key, source, vintage, origin, captured, available
     key = (token(entity), day(date_key), token(slot), token(source), token(vintage), origin)
     captured, available = instant(captured), instant(available)
     require(captured <= available and date_key <= local_day(available))
+    if kind == "series" and slot.startswith("1m"):
+        require(minute_event(date_key, slot) <= captured)
     body = encode(payload)
     require(len(body.encode()) <= 32768)
     ident = digest([kind, key, quality, payload])

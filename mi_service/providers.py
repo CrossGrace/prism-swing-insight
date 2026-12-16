@@ -1,5 +1,4 @@
 """One bounded update pass. No scheduler, credential discovery or network default."""
-import json
 import math
 import re
 from dataclasses import dataclass
@@ -7,8 +6,8 @@ from http.client import HTTPSConnection, HTTPException
 from urllib.parse import urlencode, urlsplit
 
 from .imports import FRED
-from .store import (bar, day, digest, encode, instant, lane, local_day, now, put, require,
-                    token)
+from .store import (bar, day, decode, digest, encode, instant, lane, local_day, minute_event,
+                    now, put, require, token, unsigned)
 
 
 @dataclass(frozen=True)
@@ -25,9 +24,8 @@ class Job:
         require(day(self.date) <= local_day(now()))
         if self.source == "ohlcv":
             require(re.fullmatch(r"KR\.[0-9]{6}", self.target))
-            require(re.fullmatch(r"1d|1m:(?:[01]\d|2[0-3])[0-5]\d00", self.slot))
             if self.slot != "1d":
-                require(instant(f"{self.date}T{self.slot[3:5]}:{self.slot[5:7]}:00+09:00") <= now())
+                require(minute_event(self.date, self.slot) <= now())
         else:
             require(self.slot == "daily")
             if self.source == "fred":
@@ -87,22 +85,26 @@ def normalize(job, body):
         return "series", job.target, job.slot, dict(bar(body["ohlcv"]), provider=token(body["provider"]))
     if job.source == "fred":
         rows = body["observations"]
-        require(isinstance(rows, list) and len(rows) == int(body["count"]) <= 1)
-        if not rows or rows[0]["value"] == ".":
+        require(isinstance(rows, list) and len(rows) == unsigned(body["count"]) <= 1)
+        if not rows:
             return None
         row = rows[0]
         require(row["date"] == job.date)
-        require(isinstance(row["value"], str) and row["value"].strip())
-        value = float(row["value"])
-        require(math.isfinite(value))
         vintage = day(row["realtime_start"])
         require(vintage <= local_day(now()))
+        if "realtime_end" in row:
+            require(vintage <= day(row["realtime_end"]))
+        if row["value"] == ".":
+            return None
+        require(re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", row["value"]))
+        value = float(row["value"])
+        require(math.isfinite(value))
         return "series", "FRED." + job.target, "1d", dict(value=value, realtime_start=vintage)
     if job.source == "dart":
         if body["status"] == "013":
             return "stock", job.target, "daily", {"filings": []}
-        require(body["status"] == "000" and int(body["total_page"]) == 1
-                and int(body["total_count"]) == len(body["list"]) <= 100)
+        require(body["status"] == "000" and unsigned(body["total_page"]) == 1
+                and unsigned(body["total_count"]) == len(body["list"]) <= 100)
         items = []
         for row in body["list"]:
             require(row["rcept_dt"] == job.date.replace("-", "") and
@@ -128,11 +130,11 @@ def normalize(job, body):
     return kind, job.target, "daily", dict(results=list(items.values()))
 
 
-def receipt(db, job, status, reason="", units=0):
+def receipt(db, job, status, reason="", units=0, at=None):
     db.execute("""INSERT INTO receipts(job,source,target,day,vintage,at,status,reason,units)
                   VALUES (?,?,?,?,?,?,?,?,?)""",
                (job.key, job.source, job.target + "/" + job.slot, job.date,
-                job.vintage, now(), status, reason, units))
+                job.vintage, at or now(), status, reason, units))
     return status
 
 
@@ -148,13 +150,14 @@ def covered(db, job):
 def update(db, jobs, fetch, *, max_requests, budget, costs, fixture=True, retry=False):
     """Reserve before I/O. An uncertain dispatch never automatically repeats."""
     require((lane(db) == "fixture") == fixture)
+    require(type(retry) is bool and len(set(jobs)) == len(jobs))
     require(type(max_requests) is int and type(budget) is int)
     require(len(jobs) <= 1000 and 0 <= max_requests <= 1000 and 0 <= budget <= 10**12)
     for job in jobs:
         job.validate()
         require(type(costs[job.source]) is int and costs[job.source] >= 1)
     results = []
-    for job in dict.fromkeys(jobs):
+    for job in jobs:
         previous = db.execute("SELECT status FROM receipts WHERE job=? ORDER BY seq DESC LIMIT 1",
                               (job.key,)).fetchone()
         if previous and (previous[0] in ("complete", "claimed") or
@@ -166,14 +169,17 @@ def update(db, jobs, fetch, *, max_requests, budget, costs, fixture=True, retry=
                 results.append(receipt(db, job, "complete", "existing_point"))
             continue
         cost = costs[job.source]
-        since = local_day(now()) + "T00:00:00+09:00"
+        # Stored UTC timestamps are canonical to microseconds. Julian days
+        # round the final fraction of a second into the next budget day.
+        claimed = now()
+        since = instant(local_day(claimed) + "T00:00:00+09:00")
         used, spent = db.execute("""SELECT count(*),coalesce(sum(units),0) FROM receipts
-            WHERE status='claimed' AND julianday(at)>=julianday(?)""", (since,)).fetchone()
+            WHERE status='claimed' AND at>=?""", (since,)).fetchone()
         with db:
             if used >= max_requests or spent + cost > budget:
                 results.append(receipt(db, job, "blocked", "daily_limit"))
                 break
-            receipt(db, job, "claimed", units=cost)
+            receipt(db, job, "claimed", units=cost, at=claimed)
         try:
             code, raw = fetch(job, timeout=10, max_bytes=262144)
             if code != 200:
@@ -181,7 +187,7 @@ def update(db, jobs, fetch, *, max_requests, budget, costs, fixture=True, retry=
                           else "upstream" if 500 <= code < 600 else "http")
             else:
                 require(isinstance(raw, bytes) and len(raw) <= 262144)
-                normalized = normalize(job, json.loads(raw))
+                normalized = normalize(job, decode(raw))
                 if normalized:
                     require(len(encode(normalized[-1]).encode()) <= 32768)
                 reason = "" if normalized else "no_data"
