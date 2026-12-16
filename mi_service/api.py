@@ -39,6 +39,12 @@ def query(db, route, params):
         for item in items:
             if "payload" in item:
                 item["payload"] = json.loads(item["payload"])
+        if name == "issues" or route == "receipts":
+            for item in items:
+                if item["source"] == "delivery.v1":
+                    item["delivery"] = dict(db.execute("""SELECT kind,entity,due_state,due_at,
+                        announced_at,received_at FROM receipt_delivery_v1 WHERE seq=?""",
+                        (item["seq"],)).fetchone())
         result[name] = items
         result[name + "Next"] = start + size if len(rows) > size else None
 
@@ -66,7 +72,8 @@ def query(db, route, params):
         latest("day=? AND (kind IN ('market','sector') OR (entity IN ('GLOBAL',?) AND kind IN ('stock','summary')))",
                [today, entity], name="current", start=current_offset, size=100)
         page("""SELECT * FROM receipts WHERE day=? AND at<=? AND seq IN (
-                    SELECT max(seq) FROM receipts WHERE day=? AND at<=? GROUP BY job)
+                    SELECT max(seq) FROM receipts WHERE day=? AND at<=?
+                    AND NOT (source='delivery.v1' AND status='not_due') GROUP BY job)
                     AND status<>'complete' ORDER BY seq DESC""",
              [today, cut, today, cut], name="issues", start=0, size=30)
         return result
