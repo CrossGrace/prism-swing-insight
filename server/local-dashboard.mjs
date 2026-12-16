@@ -57,7 +57,7 @@ async function serveStatic(request, response, pathname) {
     const content = await readFile(target);
     response.writeHead(200, {'content-type': mime.get(path.extname(target)) ?? 'application/octet-stream',
       'x-content-type-options': 'nosniff', 'cache-control': 'no-cache'});
-    if (process.env.PRISM_MI_PORT !== undefined && target === path.join(staticRoot, 'index.html')) {
+    if (target === path.join(staticRoot, 'index.html')) {
       return response.end(content.toString().replace('<head>', '<head><meta name="prism-mi-reader" content="1">'));
     }
     response.end(content);
@@ -90,6 +90,8 @@ export function createLocalDashboardServer() {
         return json(outgoing, 403, {message: '요청 출처를 확인해 주세요.'});
       }
       const endpoint = url.pathname.slice('/api/'.length).replace(/\.json$/, '');
+      if (endpoint === 'market-intelligence' && incoming.method !== 'GET')
+        return json(outgoing, 405, {state: 'read-only'});
       const handler = api.get(endpoint);
       if (!handler) return json(outgoing, 404, {message: '지원하지 않는 로컬 API입니다.'});
       try {

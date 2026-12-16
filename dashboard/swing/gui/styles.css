@@ -133,3 +133,20 @@ strong { color:var(--green); }
 .mi h3 { font-size:15px; margin:14px 0 4px; }
 .mi input { font:inherit; padding:8px; border:1px solid var(--line); border-radius:9px; }
 .mi-warning { color:var(--amber); background:var(--amber-soft); border-radius:8px; padding:8px; }
+
+.mi-quote { display:flex; align-items:baseline; gap:6px 14px; flex-wrap:wrap; margin:14px 0 4px; }
+.mi-quote strong { font-size:clamp(24px, 3vw, 32px); color:var(--ink); letter-spacing:-.03em; }
+.mi-quote span, .mi-values { color:#42574f; font-size:14px; }
+.mi-quote, .mi-values, .mi-table, .mi-plot { font-variant-numeric:tabular-nums; }
+.mi-values { white-space:pre-wrap; line-height:1.7; word-break:keep-all; }
+.mi-plot svg { cursor:crosshair; margin:12px 0 0; user-select:none; }
+.mi-plot text { font-size:12px; font-variant-numeric:tabular-nums; }
+.mi .mi-source { padding:10px; background:#f3f7f5; border-radius:8px; }
+.mi-empty { padding:40px 16px; text-align:center; background:#f4f7f6; border-radius:12px; }
+.mi-table { overflow:auto; max-height:360px; }
+.mi-table table { width:100%; border-collapse:collapse; font-size:13px; }
+.mi-table :is(th,td) { white-space:nowrap; padding:10px; border-bottom:1px solid var(--line); text-align:right; }
+.mi-table thead { position:sticky; top:0; background:var(--green-soft); }
+.mi-table tr > :last-child { min-width:260px; white-space:normal; text-align:left; }
+.mi-plot svg:focus-visible { outline-offset:1px; }
+.mi-table th:first-child { text-align:left; }

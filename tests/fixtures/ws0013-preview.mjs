@@ -1,5 +1,5 @@
 // One disposable application store per invocation. Never open an inherited storage root.
-import {mkdtempSync} from 'node:fs';
+import {mkdtempSync, writeFileSync} from 'node:fs';
 import {closePrismLocalStores, localRecordTransaction} from '../../tools/prism_local_store.mjs';
 import {createRun} from '../../server/handlers/simulation-runs.mjs';
 import {POINT_A} from '../../dashboard/swing/policy-lab/runtime/point-a.mjs';
@@ -26,7 +26,43 @@ export async function createPreview() {
   } finally {
     closePrismLocalStores();
   }
+  writeMarketFixture(work);
   return work;
 }
 
-if (import.meta.main) console.log(await createPreview());
+// Deterministic mock weekdays, not exchange calendar evidence. Each day is a partial session.
+function writeMarketFixture(work) {
+  const clock = new Date(Date.now() + 9 * 3600000);
+  const today = clock.toISOString().slice(0,10);
+  const dates = [];
+  while (dates.length < 24) {
+    clock.setUTCDate(clock.getUTCDate() - 1);
+    if (![0,6].includes(clock.getUTCDay())) dates.unshift(clock.toISOString().slice(0,10));
+  }
+  const reports = [], sessions = [];
+  let close = 71000;
+  for (const [i,day] of [...dates,today].entries()) {
+    const captured_at = day + 'T00:00:00+09:00';
+    const base = {report_date: day, captured_at, phase: 'reconstructed', provider: 'MOCK'};
+    reports.push({...base, indicators: [{id: 'NASDAQCOM', source: 'FRED', observationDate: day,
+      observedAt: captured_at, value: Math.round(15000 + 280*Math.sin(i/2) + 20*i)}],
+      executive_summary: {items: [{text: '모의 시장 요약 ' + day}]}});
+    reports.push({...base, ticker: '010060', sections: [{id: 'company', summary: '모의 기업 자료 ' + day,
+      sources: [{url: 'https://example.invalid/', title: '모의 출처'}]}]});
+    if (day === today) break;
+    const bars = [];
+    for (let m = 0; m < 100; m++) {
+      const time = (m < 60 ? '09' : '10') + String(m % 60).padStart(2,'0') + '00';
+      const open = close;
+      close = 71000 + 100 * Math.round(14*Math.sin((i + m/100)*0.7) + 3*Math.sin(m/9) + 1.5*Math.cos(m/2) + i/2);
+      bars.push([time,open,Math.max(open,close)+100,Math.min(open,close)-100,close,200+((m*173+i*31)%900)]);
+    }
+    sessions.push([day,bars]);
+  }
+  const job = {source: 'perplexity', target: 'SECTOR.solar', date: today};
+  const body = {results: [{title: '모의 업종', snippet: '태양광 시험 자료', url: 'https://example.invalid/'}]};
+  const sector = {max_requests: 1, budget: 1, costs: {perplexity: 1}, items: [{job, code: 200, body}]};
+  const files = {daily: reports, bars: {ticker: '010060', version: 1, sessions}, sector};
+  for (const [name, value] of Object.entries(files))
+    writeFileSync(work + '/' + name, JSON.stringify(value), {flag:'wx',mode:0o600});
+}

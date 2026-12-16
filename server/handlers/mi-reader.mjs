@@ -1,6 +1,6 @@
 import http from 'node:http';
 import {TICKERS} from '../../dashboard/swing/policy-lab/runtime/contracts.mjs';
-import {seriesOptions} from '../../dashboard/swing/gui/mi-options.mjs';
+import {archiveOnly, seriesOptions} from '../../dashboard/swing/gui/mi-options.mjs';
 
 const invalid = {status: 400, body: {state: 'invalid'}};
 const unavailable = {status: 503, body: {state: 'unavailable'}};
@@ -13,7 +13,7 @@ const validDay = value => /^\d{4}-\d\d-\d\d$/.test(value) && new Date(value).toJ
 let active = 0;
 
 // Never inherit browser headers, proxy settings or redirects.
-async function read(port, route, params, lane) {
+async function read(port, route, params) {
   const response = await new Promise((resolve, reject) => {
     const req = http.get({hostname: '127.0.0.1', port, headers: {Host: '127.0.0.1:' + port},
       path: '/v1/' + route + '?' + new URLSearchParams(params),
@@ -35,7 +35,7 @@ async function read(port, route, params, lane) {
     if (key !== 'url') return value;
     try { return new URL(value).hostname; } catch { return undefined; }
   });
-  if (data.api !== 1 || data.schema !== 1 || data.pit !== false || data.lane !== lane ||
+  if (data.api !== 1 || data.schema !== 1 || !archiveOnly(data) ||
       !instant(data.asOf) || day(data.asOf) !== data.date || Date.parse(data.asOf) > Date.now() ||
       (params.asOf && utc(data.asOf) !== utc(params.asOf))) throw Error('contract');
   return data;
@@ -44,8 +44,9 @@ async function read(port, route, params, lane) {
 function rows(items, max, data, matches) {
   if (!Array.isArray(items) || items.length > max || !items.every(r =>
     validDay(r.day) && r.day <= data.date && instant(r.captured) && instant(r.available) &&
+    (r.inserted === undefined || instant(r.inserted)) &&
     utc(r.captured) <= utc(r.available) && utc(r.available) <= utc(data.asOf) &&
-    (data.lane === 'fixture' ? r.origin === 'fixture' : ['observed','late','reconstructed'].includes(r.origin)) &&
+    ['observed','late','reconstructed'].includes(r.origin) &&
     ['complete','partial','error','missing'].includes(r.quality) && r.source && r.vintage && r.payload && matches(r)))
     throw Error('rows');
   return items;
@@ -53,12 +54,13 @@ function rows(items, max, data, matches) {
 
 export async function miSnapshot(query, env = process.env) {
   const port = env.PRISM_MI_PORT, lane = env.PRISM_MI_LANE ?? 'archive';
-  if (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535 || !['fixture','archive'].includes(lane)) return unavailable;
-  const {view, ticker, date, series = '1d', offset = '0', currentOffset = '0', asOf} = Object.fromEntries(query);
-  if (query.size > 7 || [...query.keys()].some(k => query.getAll(k).length !== 1 ||
-      !['view','ticker','date','series','offset','currentOffset','asOf'].includes(k)) ||
+  if (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535 || lane !== 'archive') return unavailable;
+  const {view, ticker, date, series = '1d', offset = '0', currentOffset = '0', chartOffset = '0', asOf} = Object.fromEntries(query);
+  if (query.size > 8 || [...query.keys()].some(k => query.getAll(k).length !== 1 ||
+      !['view','ticker','date','series','offset','currentOffset','chartOffset','asOf'].includes(k)) ||
       view !== 'market-intelligence' || !TICKERS.has(ticker) || !Object.hasOwn(seriesOptions, series) ||
-      ![offset,currentOffset].every(n => /^(0|[1-9]\d{0,5}|1000000)$/.test(n)) ||
+      Number(chartOffset) % 100 !== 0 ||
+      ![offset,currentOffset,chartOffset].every(n => /^(0|[1-9]\d{0,5}|1000000)$/.test(n)) ||
       (date !== undefined && (!validDay(date) || date > day(Date.now()))) ||
       (asOf !== undefined && (!instant(asOf) || Date.parse(asOf) > Date.now() || date && day(asOf) !== date))) return invalid;
   if (active >= 3) return unavailable;
@@ -66,7 +68,7 @@ export async function miSnapshot(query, env = process.env) {
   try {
     const entity = 'KR.' + ticker;
     const cutoff = asOf ?? (date && date < day(Date.now()) ? date + 'T14:59:59.999999+00:00' : null);
-    const data = await read(port, 'today', {entity, limit: 20, offset, currentOffset, ...(cutoff && {asOf: cutoff})}, lane);
+    const data = await read(port, 'today', {entity, limit: 20, offset, currentOffset, ...(cutoff && {asOf: cutoff})});
     const related = r => [entity, 'GLOBAL'].includes(r.entity);
     rows(data.current, 100, data, r => r.day === data.date && (['sector','market'].includes(r.kind) ||
       (r.kind === 'stock' && r.entity === entity) || (r.kind === 'summary' && related(r))));
@@ -75,16 +77,18 @@ export async function miSnapshot(query, env = process.env) {
         !data.issues.every(issue => issue && typeof issue.status === 'string')) return unavailable;
     const macro = series.startsWith('FRED.');
     const target = macro ? series : entity, interval = macro ? '1d' : series;
-    let chart = null;
+    let chart = null, chartNext = null;
     try {
-      const result = await read(port, 'chart', {entity: target, interval, asOf: data.asOf, limit: 100}, lane);
+      const result = await read(port, 'chart', {entity: target, interval, asOf: data.asOf, offset: chartOffset, limit: 100});
       chart = rows(result.items, 100, result, r => r.entity === target && r.kind === 'series' &&
-        ['complete','partial'].includes(r.quality) && (interval === '1d' ? r.slot === '1d' : /^1m:\d{6}$/.test(r.slot)) &&
+        ['complete','partial'].includes(r.quality) && (interval === '1d' ? r.slot === '1d' : /^1m:(?:[01]\d|2[0-3])[0-5]\d00$/.test(r.slot)) &&
         Number.isFinite(macro ? r.payload.value : r.payload.close));
+      if (result.itemsNext === Number(chartOffset) + 100 && result.itemsNext <= 1000000)
+        chartNext = result.itemsNext;
     } catch { /* Keep valid reports visible on an independent chart failure. */ }
     return {status: 200, body: {view, ticker, mi: {date: data.date, asOf: data.asOf, lane, pit: false,
       current: data.current, previous: data.previous, issues: data.issues, previousNext: data.previousNext,
-      currentNext: data.currentNext, series, chart}}};
+      currentNext: data.currentNext, series, chart, chartNext}}};
   } catch {
     return unavailable;
   } finally {

@@ -1,90 +1,70 @@
 # WS0013 독립 시황 화면 후보
 
 기준 커밋은 5b4dab5e입니다. 독립 서비스 #85의 5a954691d6837091670c018db4f102c55b36eb0c와 HTTP로만 연결합니다.
-PRISM_MI_PORT를 지정하지 않으면 기존 화면과 저장소를 사용합니다. 지정하면 서버가 127.0.0.1에서만
-/v1/today와 /v1/chart를 순서대로 읽습니다. 기본 허용 자료는 archive이고 모의 시험 전용 설정은 PRISM_MI_LANE=fixture입니다.
+두 대시보드는 같은 호스트에 있는 독립 서비스 하나의 포트를 PRISM_MI_PORT로 지정합니다.
+WS0012가 제안한 포트는 18785이며 실제 바인딩이 확인된 포트만 사용합니다.
+PRISM_MI_LANE은 생략하거나 archive로 지정합니다. 포트 미설정, fixture, 모의 표시가 섞인 응답,
+서비스 장애 시 해당 자료를 표시하지 않습니다. 앱 DB에 저장된 예전 시황이나 모의 재생으로 대체하지 않습니다.
+서버는 127.0.0.1에서 /v1/today와 /v1/chart를 순서대로 GET합니다. 대시보드가 원본 파일이나
+독립 DB를 열거나 시황을 생성하지 않습니다. 브라우저는 같은 출처의 /api/gui/v1/snapshot만 사용합니다.
+다른 탭과 기존 상태 점검용 API는 독립 시황 화면의 입력으로 사용하지 않습니다.
 요청당 3초, 응답당 2 MiB, 동시 화면 조회 3건까지입니다. 오류 때 기존 저장소로 우회하지 않습니다.
 
 오늘은 서비스 시각, 과거 날짜는 한국 시간 해당 일말까지 공개된 자료입니다. 이전 요약은 시장과 선택 종목을
 합쳐 20건씩, 기준일은 전체 100건씩 표시합니다. 페이지와 차트는 같은 공개 기준 시각을 사용합니다.
-뒤늦게 추가된 자료는 다시 조회해 확인합니다. 당시 DB 존재나 매매 판단을 입증하지 않습니다.
+sessions.v1은 원본 수신 시각이 없어 가져온 시각을 표시합니다.
+조회 기준일, 관측일, 가져온 시각과 DB 저장 시각을 구분합니다. 뒤늦게 추가된 자료는 다시 조회해 확인합니다. 당시 DB 존재나 매매 판단을 입증하지 않습니다.
 업종과 테마는 기준일 전체 자료이며 종목별 연결 정보는 제공되지 않습니다.
-차트는 최근 유효 관측값 최대 100건입니다. 수집 후 경과 일수와 마지막 관측일을 표시합니다.
-휴장일이나 지표별 갱신 주기를 추정하지 않습니다.
+차트는 유효 관측값을 최신순 100건씩 읽습니다. 이전 구간은 itemsNext를 별도 chartOffset으로 전달합니다.
+분봉의 장내 시간과 일봉의 날짜 간격을 유지합니다. 여러 날의 분봉은 날짜 경계를 축약해 점선으로 표시합니다.
+시가·고가·저가·종가와 거래량이 모두 확인된 구간에서만 캔들과 거래량을 표시합니다.
+지표는 한 날짜 이상 건너뛰면 선을 끊습니다. 월별 실업률과 소비자물가는 35일 초과 시 끊습니다.
+원본이 stale로 표시한 지표는 품질이 complete여도 주황색으로 구분하고 표에도 지연으로 표시합니다.
+휴장·결측의 원인을 추정하거나 빈 값을 채우지 않습니다. 분봉 가져오기는 가져온 때부터 공개되므로
+과거 기준일에는 해당 자료가 없을 수 있습니다. 오늘 화면의 이전 구간에서 확인합니다.
 
-## 격리 미리보기 절차
+## 실자료 미리보기 절차
 
-후보 작업 트리 루트에서 Bash로 실행합니다. 신뢰하는 단일 호스트에서만 사용합니다.
-8285가 사용 중이면 중단합니다. 기존 서비스, 프록시, 운영 설정 파일을 사용하지 않습니다.
-매번 새 임시 루트에 모의 자료만 넣습니다. 앱 저장소($work/dashboard)에는 010060의 모의 시세와 모의 재생을,
-독립 시황 저장소($work/db)에는 시황 자료를 준비합니다. 앱 저장소가 빠지면 시황 외 탭은 503을 반환합니다. 아래 첫 블록은 로컬 파일 준비만 수행합니다.
-
-```bash
-set -eu
-umask 077
-work=$(node --max-old-space-size=160 tests/fixtures/ws0013-preview.mjs)
-[[ "$work" =~ ^/tmp/prism-ws0013-[a-zA-Z0-9]{6}$ ]]
-test -s "$work/dashboard/4_local_database/prism.sqlite"
-ref="$HOME/prism_swing/.worktrees/mi-independent-service-20261216"
-test "$(git -C "$ref" rev-parse HEAD)" = 5a954691d6837091670c018db4f102c55b36eb0c
-export PYTHONDONTWRITEBYTECODE=1
-python3 - "$work" <<'PY'
-import datetime as dt, json, pathlib, sys
-root = pathlib.Path(sys.argv[1])
-now = dt.datetime.now(dt.timezone(dt.timedelta(hours=9)))
-today = now.date().isoformat()
-rows, sessions = [], []
-for n in range(3):
-    d = (now - dt.timedelta(days=n)).date().isoformat()
-    base = dict(report_date=d, captured_at=d+'T00:00:00+09:00', phase='reconstructed')
-    rows.append(dict(base, indicators=[dict(id='NASDAQCOM', source='FRED', value=100+n,
-        observationDate=d, observedAt=base['captured_at'])],
-        executive_summary=dict(items=[dict(text='모의 시장 요약 '+d)])))
-    rows.append(dict(base, ticker='010060', sections=[dict(id='company', summary='모의 기업 자료 '+d,
-        sources=[dict(url='https://example.invalid/', title='모의 출처')])]))
-    if n:
-        sessions.append([d,[['090000',2,4,1,2+n,10],['090100',3,4,1,3,15]]])
-job = dict(source='perplexity', target='SECTOR.solar', date=today)
-body = dict(results=[dict(title='모의 업종', snippet='태양광 시험 자료', url='https://example.invalid/')])
-for name, obj in [('daily',rows),('bars',dict(ticker='010060',version=1,sessions=sessions)),
-        ('sector',dict(max_requests=1,budget=1,costs=dict(perplexity=1),items=[dict(job=job,code=200,body=body)]))]:
-    (root/name).write_text(json.dumps(obj))
-PY
-mi_fixture() (cd "$ref" && python3 -B -m mi_service --root "$work/db" "$@")
-mi_fixture init
-mi_fixture import "$work/daily"
-mi_fixture import "$work/bars"
-mi_fixture fixture-update "$work/sector"
-```
-
-같은 셸에서 실행합니다. 두 프로세스 모두 이 미리보기 전용입니다. Ctrl-C로 종료합니다.
+부모 세션에서 WS0012가 확인한 실제 원본과 독립 서비스의 archive 상태, 포트를 먼저 대조합니다.
+서비스가 준비되지 않았으면 실행하지 않습니다. 직접 수집하거나 모의 자료를 올리지 않습니다.
+아래 명령은 부모 세션이 8285를 비운 후에만 실행합니다. 이미 실행 중인 공유 API의 숫자 포트만 전달합니다.
+기존 Stage 또는 Prod의 포트, DB, 계정 설정을 사용하지 않습니다. 테스트용 생성기는 자동 테스트에서만 사용합니다.
 
 ```bash
-python3 - "$ref" "$work" <<'PY'
-import json, os, socket, subprocess, sys
-ref, root = sys.argv[1:]
-with socket.socket() as s:
-    s.bind(('127.0.0.1',8285))
-api = subprocess.Popen([sys.executable,'-B','-m','mi_service','--root',root+'/db','serve','--port','0'],
-                       cwd=ref, stdout=subprocess.PIPE, text=True)
-try:
-    info = json.loads(api.stdout.readline())
-    assert info['lane']=='fixture'
-    env = dict(PATH=os.environ['PATH'], HOME=root, PRISM_STORAGE_ROOT=root+'/dashboard',
-               PRISM_LOCAL_HOST='127.0.0.1', PRISM_LOCAL_PORT='8285',
-               PRISM_MI_PORT=str(info['port']), PRISM_MI_LANE='fixture')
-    subprocess.run(['node','--max-old-space-size=160','server/local-dashboard.mjs'], env=env, check=True)
-finally:
-    api.terminate()
-    api.wait(timeout=5)
-PY
+state="$HOME/.local/state/prism-mi-dashboard-ws0013"
+bash -n "$state/preview.sh"
+bash "$state/preview.sh" "${PRISM_MI_PORT:?WS0012 archive port required}"
 ```
 
-http://127.0.0.1:8285/#/market-intelligence 에서 모의 표시, 거시·업종·기업, 이전 요약, 일봉·분봉과
-나스닥 차트를 확인합니다. 010120으로 바꾸면 기업·종목 차트는 비고 시장 자료는 유지됩니다.
-실전투자현황에서도 두 종목 모두 HTTP 200을 확인합니다. 010060은 2026-12-15~16 모의 시세,
-010120은 저장 가격 없음으로 표시됩니다. 정책 탭은 010060에서 [MOCK] 재생을 표시합니다.
-이 미리보기의 모든 가격과 체결은 시험용입니다. 다른 탭과 모바일 화면을 확인하고 종료 후 임시 경로만 폐기합니다. 미리보기 확인 후 독립 검토를 진행합니다.
+이 스크립트는 두 종목의 일봉·분봉과 시황을 같은 읽기 경로로 사전 검사합니다. 검증된 응답이 없으면
+시작하지 않습니다. 다른 탭에는 새 임시 경로의 빈 앱 스키마만 제공합니다. 독립 서비스를 실행하거나
+중지하지 않습니다. http://127.0.0.1:8285/#/market-intelligence 에서 사용자 확인을 받습니다.
+
+## 화면 확인 기준
+
+1280px와 390px에서 각각 다음을 확인합니다. 표를 펼쳐도
+`document.documentElement.scrollWidth <= innerWidth`가 참이어야 합니다.
+
+- 원본 확인 기록과 표시 날짜·종목·자료 출처·단계를 대조합니다. 복원, 일부 합산, 지연, 미확인을 숨기지 않습니다.
+  거시·업종·종목·이전 요약에 없는 항목은 비어 있어야 합니다. 과거 시점에 사용할 수 없던 자료를 소급하지 않습니다.
+- 같은 공개 기준 시각에서 독립 API의 items, 화면 응답의 mi.chart, 화면의 `.mi-plot [data-point]`,
+  표의 `.mi-table tbody tr` 수를 대조합니다. 캔들과 거래량은 완전한 가격·거래량 필드가 있을 때만 그립니다.
+  일봉·분봉의 이전 구간, 다음 구간과 최신 복귀를 확인합니다. 지표는 제공된 값만 선으로 표시합니다.
+- 가로·세로축 글자가 겹치지 않아야 합니다. 마우스·터치·좌우 방향키로 관측 시각과 값을 대조하고
+  Home과 End로 첫 값과 끝 값을 확인합니다. 표는 표 내부에서 스크롤합니다.
+- 010120과 나스닥을 선택해 원본에 없는 시계열이 빈 상태로 표시되는지 확인합니다. 연결 오류와 빈 결과를
+  구분합니다. 빠르게 전환해도 이전 응답이 선택한 종목과 차트를 덮어쓰지 않아야 합니다.
+
+### 2026-12-16 보관 후보의 대조 기준
+
+고정된 WS0012 입력을 메모리에서 검증한 기준입니다. 이후 추가된 자료가 있다면 같은 공개 시각으로 다시 비교합니다.
+
+- 010060은 9월 11일~12월 11일 62일의 분봉 23,489개입니다. 100개씩 마지막 구간은 89개입니다.
+  일봉 62개는 모두 부분 합산입니다. 선택한 일봉의 첫 분·끝 분·분봉 수·미확인 범위를 확인합니다.
+- 나스닥은 관측일 기준 60점이며 원본 지연 2건이 있습니다. 업종, 12월 14일 종목 가격, 당일 시황은 없습니다.
+  이전 요약은 시장과 010060이 합계 67건, 010120을 선택하면 시장만 62건입니다.
+  010120의 일봉·분봉은 빈 결과이고 나스닥 지표는 유지됩니다.
+- 이 검증은 실제 서비스 기동, 동일 서비스에 대한 두 앱의 연결, 브라우저 표시 확인을 대신하지 않습니다.
 
 ## 로컬 검증
 
@@ -93,6 +73,7 @@ Node 22.24.0에서 아래 순서로 실행합니다. 각 파일은 별도 프로
 실제 소켓과 브라우저 확인은 위 미리보기에서 별도로 수행합니다.
 
 ```bash
+node --max-old-space-size=160 --experimental-test-isolation=none --test --test-concurrency=1 tests/gui-mi-chart.test.mjs
 node --max-old-space-size=160 --experimental-test-isolation=none --test --test-concurrency=1 tests/gui-mi-reader.test.mjs
 node --max-old-space-size=160 --experimental-test-isolation=none --test --test-concurrency=1 tests/gui-snapshot.test.mjs
 LC04_IN_PROCESS=1 node --max-old-space-size=160 --test-name-pattern='^scheduled worker, durable claim' tests/local-market-intelligence-worker.test.mjs

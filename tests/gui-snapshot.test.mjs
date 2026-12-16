@@ -5,7 +5,6 @@ import {test} from 'node:test';
 import {mkdtempSync, rmSync, existsSync, readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import * as marketTables from '../tools/market_intelligence_tables.mjs';
 import {marketPresentation} from '../server/handlers/gui-snapshot.mjs';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
 import {createRun} from '../server/handlers/simulation-runs.mjs';
@@ -24,16 +23,19 @@ const base = '/api/gui/v1/snapshot?ticker=' + ticker + '&view=';
 function setup(t) {
   const root = mkdtempSync(path.join(tmpdir(), 'gui-test-'));
   const prior = process.env.PRISM_STORAGE_ROOT;
+  const port = process.env.PRISM_MI_PORT;
+  delete process.env.PRISM_MI_PORT;
   process.env.PRISM_STORAGE_ROOT = root;
   t.after(() => {
     closePrismLocalStores();
+    if (port !== undefined) process.env.PRISM_MI_PORT = port;
     if (prior == null) delete process.env.PRISM_STORAGE_ROOT;
     else process.env.PRISM_STORAGE_ROOT = prior;
     rmSync(root, {recursive:true, force:true});
   });
   const server = createLocalDashboardServer();
   const request = (url, method = 'GET', host = '127.0.0.1') => new Promise(resolve => {
-    server.emit('request', {url, method, headers:{host}}, {
+    server.emit('request', {url, method, headers:{host,origin:'http://'+host}}, {
       writeHead(status, headers) { Object.assign(this, {status, headers}); },
       end(body) { resolve({status:this.status, headers:this.headers, text:String(body),
         data:this.headers['content-type'].includes('json') ? JSON.parse(body) : null}); },
@@ -84,7 +86,7 @@ test('actual createRun through isolated SQLite and GET preserves independent ord
   assert.equal((await request((base+'paper-policy&run='+id).replace(ticker,'010120'))).status,404);
   assert.equal((await request(base+'live-policy')).data.policy.name,run.result.policy.name);
   assert.equal((await request(base+'live-status')).data.series.length,2);
-  assert.deepEqual((await request(base+'market-intelligence')).data,{view:'market-intelligence',ticker});
+  assert.equal((await request(base+'market-intelligence')).status,503);
   assert.deepEqual((await request(base+'agentic-decision')).data.decisions,[]);
   assert.deepEqual(readFileSync(db),before);
 });
@@ -153,14 +155,16 @@ test('archived V3 reference via the supported provider import keeps unavailable 
   }
 });
 
-test('MI publication filter hides unverified captures and preserves restored provenance', async t => {
+test('unconfigured GUI does not fall back to old local archives or captures', async t => {
   const {request,save} = setup(t);
   await save('prism_market_intelligence_reports',{ticker,report_date:day,phase:'preopen',intakeId:'unverified',
     sections:[{summary:'hidden'}]});
   await save('prism_market_intelligence_archive',{ticker,report_date:day,reconstructed_at:day+'T12:00:00Z'});
-  const {data} = await request(base+'market-intelligence');
-  assert.equal(data.report,undefined);
-  assert.equal(data.archive.report_date,day);
+  const {status,data} = await request(base+'market-intelligence');
+  assert.equal(status,503);
+  assert.deepEqual(data,{state:'unavailable'});
+  assert.match((await request('/index.html')).text,/prism-mi-reader/);
+  assert.equal((await request('/api/market-intelligence?ticker=010060','PATCH')).status,405);
 });
 
 test('GUI mount, bar and marker interaction at mobile and desktop container widths', async t => {
@@ -234,29 +238,16 @@ test('GUI mount, bar and marker interaction at mobile and desktop container widt
   for (const tab of tabs.slice(1)) {
     location.hash = tab.hash;
     await change();
-    assert.doesNotMatch(content.textContent,/읽지 못했습니다/);
     if (tab.dataset.tabId === 'market-intelligence') {
-      assert.match(content.textContent,/기업 공시·뉴스/);
-      assert.match(content.textContent,/출처 · 공시 원문 · DART · example.org/);
-      marketResponse = await marketFixture(save);
-      await change();
-      assert.match(content.textContent,/장전 실측 · 봉인 확인 · 시장 요약/);
-      assert.match(content.textContent,/장전 실측 · 봉인 확인 · 종목 보고서/);
-      assert.match(content.textContent,/DAILY · 편집 자료 · 시장 요약/);
-      assert.match(content.textContent,/일일 해설/);
-      assert.match(content.textContent,/일일 종목 요약/);
-      assert.match(content.textContent,/Agentic 판단 근거에 포함되지 않습니다/);
-      assert.match(content.textContent,/수집 2025-12-10T01:00:00.000Z/);
-      assert.match(content.textContent,/사용 가능 2025-12-10T01:01:00.000Z/);
-      marketResponse = await marketFixture(save,true);
-      await change();
-      assert.match(content.textContent,/보고일 2025-12-11/);
-      assert.match(content.textContent,/확인된 장전 관측 자료가 없습니다/);
-      assert.match(content.textContent,/장전 마감 이후/);
-      assert.match(content.textContent,/일일 종목 요약/);
-      assert.doesNotMatch(content.textContent,/장전 실측|봉인 확인|봉인 원문|2025-12-10|https?:/);
+      for (const response of [undefined, await marketFixture(save), await marketFixture(save,true),
+        {mi:{lane:'fixture',pit:false,current:[],previous:[],issues:[],chart:[]}}]) {
+        marketResponse = response;
+        await change();
+        assert.match(content.textContent,/시황을 읽지 못했습니다/);
+        assert.doesNotMatch(content.textContent,/일일 해설|일일 종목 요약|봉인 원문|공시 요약|보관 자료/);
+      }
       marketResponse = undefined;
-    }
+    } else assert.doesNotMatch(content.textContent,/읽지 못했습니다/);
   }
   assert.match(content.textContent,/실전 적용 정책은 미확인/);
   elements['#ticker'].value = '010120';
@@ -291,10 +282,11 @@ const report = {ticker, report_date:day, phase:'preopen', collected_at:day+'T08:
     {title:'별도 자료',url:'javascript:alert(1)'},
   ]}]};
 
-test('visible report maps stored section IDs and projects only source attribution', async t => {
-  const {request,save} = setup(t);
+test('legacy report projection maps section IDs and projects only source attribution', async t => {
+  const {save} = setup(t);
   await save('prism_market_intelligence_reports',report);
-  const {data,text} = await request(base+'market-intelligence');
+  const data = await readDashboardSnapshot((_db,read)=>marketPresentation(read,ticker,Date.now()));
+  const text = JSON.stringify(data);
   const [section] = data.report.sections;
   assert.equal(section.title,'기업 공시·뉴스');
   assert.equal(section.summary,'공시 요약');
@@ -475,7 +467,7 @@ test('daily-only date does not inherit prior sealed publications or claim observ
   assert.doesNotMatch(JSON.stringify(data),/observed"|봉인 원문/);
 });
 
-test('root GET reads editorial tables only with the local DAILY capability', async t => {
+test('root MI refuses local editorial tables even when populated', async t => {
   const {request,save} = setup(t);
   const available_at = '2025-12-10T03:00:00.000Z';
   const row = {id:'editorial',phase:'late',report_date:'2025-12-10',available_at};
@@ -485,12 +477,8 @@ test('root GET reads editorial tables only with the local DAILY capability', asy
   }});
   await save('prism_mi_daily_reports',{...row,ticker,stage:'briefing',provider:'Perplexity',collected_at:available_at,
     sections:[{id:'company',summary:'일일 자료',sources}]});
-  const {status,data,text} = await request(base+'market-intelligence');
-  assert.equal(status,200);
-  assert.equal(data.macro,undefined);
-  assert.equal(data.report,undefined);
-  assert.equal(data.dailyMacro?.items[0].text,marketTables.DAILY_MACRO ? '해설' : undefined);
-  assert.equal(data.dailyReport?.sections[0].summary,marketTables.DAILY_REPORTS ? '일일 자료' : undefined);
-  assert.doesNotMatch(text,/hidden|https?:/);
+  const {status,data} = await request(base+'market-intelligence');
+  assert.equal(status,503);
+  assert.deepEqual(data,{state:'unavailable'});
   assert.deepEqual((await request(base+'agentic-decision')).data.decisions,[]);
 });

@@ -209,69 +209,19 @@ function chart(data) {
   }
 }
 
-function sourceLines(root, item) {
-  for (const source of item.sources ?? []) {
-    const fields = [source.title, source.source, source.host, source.publishedAt ?? source.date].filter(Boolean);
-    add(root, 'p', '출처 · ' + (fields.join(' · ') || missing));
-  }
-}
-
-function phaseLabel(phase) {
-  return phase === 'late' ? '장전 마감 이후' : phase === 'preopen' ? '장전' : fmt(phase);
-}
-
-function renderMarket({macro, report, dailyMacro, dailyReport, archive}) {
-  if ((dailyMacro || dailyReport) && !macro && !report)
-    add(content, 'p', '해당 보고일에 확인된 장전 관측 자료가 없습니다.');
-  const labels = {overnight:'미국장과 밤사이 변화', events:'주요 일정', domestic:'국내시장 확인 변수'};
-  for (const row of [macro, report, dailyMacro, dailyReport]) {
-    if (!row) continue;
-    const editorial = row === dailyMacro || row === dailyReport;
-    const label = editorial ? 'DAILY · 편집 자료' : row.sourceClass === 'observed' ? '장전 실측 · 봉인 확인'
-      : row.sourceClass === 'restored' ? '과거 복원' : '출처 미검증';
-    const box = panel(label + (row.sections ? ' · 종목 보고서' : ' · 시장 요약'));
-    add(box, 'strong', '보고일 ' + fmt(row.report_date));
-    add(box, 'p', [phaseLabel(row.phase), row.stage, row.provider,
-      '수집 ' + fmt(row.captured_at ?? row.collected_at), '사용 가능 ' + fmt(row.available_at)].filter(Boolean).join(' · '));
-    if (editorial) add(box, 'p', '참고용입니다. Agentic 판단 근거에 포함되지 않습니다.');
-    for (const item of row.indicators ?? []) {
-      add(box, 'p', [item.label ?? item.id, fmt(item.value) + ' ' + (item.unit ?? ''),
-        item.observedAt ?? item.observationDate, item.source, item.status === 'stale' ? '갱신 대기' : null]
-        .filter(Boolean).join(' · '));
-    }
-    if (row.summary) {
-      const summary = row.summary;
-      add(box, 'p', ['요약', phaseLabel(summary.phase), summary.provider, '작성 ' + fmt(summary.generatedAt),
-        '수집 ' + fmt(summary.captured_at), '사용 가능 ' + fmt(summary.available_at)].filter(Boolean).join(' · '));
-    }
-    for (const item of row.items ?? []) {
-      if (item.id) add(box, 'h3', Object.hasOwn(labels, item.id) ? labels[item.id] : item.id);
-      add(box, 'p', fmt(item.text));
-      if (item.indicatorIds?.length) add(box, 'p', '참조 지표 · ' + item.indicatorIds.join(', '));
-      sourceLines(box, item);
-    }
-    for (const item of row.sections ?? []) {
-      add(box, 'h3', fmt(item.title));
-      add(box, 'p', fmt(item.summary));
-      sourceLines(box, item);
-    }
-  }
-  if (!macro && !dailyMacro) add(content, 'p', '시장 자료가 없습니다.');
-  if (!report && !dailyReport) add(content, 'p', '종목 보고서가 없습니다.');
-  if (archive) add(content, 'p', '복원 자료 ' + fmt(archive.report_date) + ' · 복원 시각 ' + fmt(archive.reconstructed_at));
-}
-
 function render(data) {
   content.replaceChildren();
   if (data.view === 'live-status') {
     add(content, 'p', '실계좌 잔고·주문·체결은 연결되지 않았습니다.');
     return chart(data);
   }
-  if (data.mi) return renderMi(data.mi, selection, params => {
-    selection = params;
-    return refresh();
-  }, {add, panel, button});
-  if (data.view === 'market-intelligence') return renderMarket(data);
+  if (data.view === 'market-intelligence') {
+    observer = renderMi(data.mi, selection, params => {
+      selection = params;
+      return refresh();
+    }, {add, panel, button});
+    return;
+  }
   if (data.view === 'agentic-decision') {
     add(content, 'p', '최근 판단 최대 30건 · retrospective는 사후 재구성입니다. 적용 여부는 모의 재생에서 확인하십시오.');
     add(content, 'p', '검증된 Agentic ON 순손익과 이익 기여도는 확인할 수 없습니다.');
@@ -296,7 +246,7 @@ let selection = {};
 const load = selectionLoader(render, reason => {
   if (location.hash === '#/market-intelligence' && reason !== 'auth') {
     selection = {};
-    content.textContent = '시황을 읽지 못했습니다. 연결과 자료 설정을 확인하고 다시 조회하십시오.';
+    content.textContent = '시황을 읽지 못했습니다. 독립 보관 서비스의 연결과 자료 유형을 확인하십시오.';
     return;
   }
   content.textContent = reason === 'auth' ? '접근 권한과 로그인을 확인하십시오.' : '자료를 읽지 못했습니다. 저장소 준비 상태를 확인하십시오.';
@@ -316,7 +266,7 @@ function refresh(run) {
   return load({...selection, ticker: $('#ticker').value, view: tab.dataset.tabId, ...(run ? {run} : {})});
 }
 $('#refresh').onclick = $('#ticker').onchange = () => {
-  const {offset, currentOffset, asOf, ...filters} = selection;
+  const {offset, currentOffset, chartOffset, asOf, ...filters} = selection;
   selection = filters;
   return refresh();
 };
