@@ -49,7 +49,7 @@ test('local release-only fetch builds a clean branch and preserves prior routing
   }
   assert.equal(await refresh(state,{...adapters,start:async()=>{throw Error('activation')}}),'retained');
   assert.equal(await refresh(state,{...adapters,commit:()=>{throw Error('commit')}}),'retained');
-  assert.equal(await refresh(state,{...adapters,confirm:async()=>{throw Error('after swap')}}),'retained');
+  assert.equal(await refresh(state,{...adapters,confirm:async()=>{throw Error('bad candidate')}}),'retained');
   assert.equal(state.current,first);
   assert.equal(readActiveSha(root),initial);
   assert.ok(!stopped.includes(first.child));
@@ -66,4 +66,38 @@ test('local release-only fetch builds a clean branch and preserves prior routing
   options.head=()=>{called=true;return second;};
   assert.equal(await refresh(state,adapters),'retained');
   assert.equal(called,false);
+});
+
+test('old traffic continues for the whole candidate check, including failed activation', async () => {
+  const child = () => ({exitCode:null,signalCode:null});
+  const first = {sha:'a'.repeat(40),child:child()};
+  const second = {sha:'b'.repeat(40),child:child()};
+  const state = {current:first};
+  const seen = [];
+  const status = await refresh(state, {prepareNext:async()=>second,start:async()=>second,
+    confirm:async version=>{seen.push([state.current.sha,version.sha]);throw Error('bad_api');},
+    stop:async()=>{},commit:assert.fail});
+  assert.equal(status,'retained');
+  assert.deepEqual(seen,[[first.sha,second.sha]]);
+  assert.equal(state.current,first);
+});
+
+test('direct HTML and API probes require the actual child PID and revision', async () => {
+  const {confirmServing} = await import('../deploy/local-midnight.mjs');
+  const sha = 'd'.repeat(40);
+  for (const wrong of ['sha','pid']) {
+    const paths = [];
+    await assert.rejects(confirmServing({port:39001,child:{pid:77},sha},async url=>{
+      const parsed = new URL(url);
+      assert.equal(parsed.host,'127.0.0.1:39001');
+      paths.push(parsed.pathname);
+      const api = paths.length === 2;
+      return new Response(api ? '{"recentAvailability":[]}' : 'ready',{headers:{
+        'content-type':api?'application/json':'text/html',
+        'x-prism-serving-sha':api && wrong==='sha'?'a'.repeat(40):sha,
+        'x-prism-process-id':api && wrong==='pid'?'78':'77',
+      }});
+    }), /wrong_child/);
+    assert.deepEqual(paths,['/','/api/market-intelligence']);
+  }
 });

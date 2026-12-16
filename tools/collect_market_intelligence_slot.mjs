@@ -6,7 +6,7 @@ import {INDICATORS} from './collect_market_intelligence_macro.mjs';
 import {
   maybeSummarize, recordRun, runOfficialCapture, runPerplexityCapture,
 } from './market_intelligence_capture.mjs';
-import {createObservedPreopenSnapshot} from './market_intelligence_preopen.mjs';
+import {createObservedPreopenSnapshot, validEvidenceAt} from './market_intelligence_preopen.mjs';
 
 export const intradayIndicatorIds = ['NASDAQCOM', 'SP500', 'DEXKOUS', 'DGS2', 'DGS10', 'VIXCLS', 'DFEDTARU'];
 const iso = value => new Date(value).toISOString();
@@ -52,7 +52,7 @@ export async function collectMarketIntelligenceSlot({
     ? Object.keys(INDICATORS) : intradayIndicatorIds);
   const [official, search] = await Promise.all([
     resume.official ?? runOfficialCapture({
-      store, session, slotHour, dispatch, fredKey, dartKey, dartCorpCode,
+      store, session, slotHour, dispatch, fredKey, dartKey, dartCorpCode, partial:resume.partial,
       dartBeginDate, dartEndDate, indicatorIds: selectedIndicators, runId: runIds?.official, fetcher: officialFetcher, clock,
     }),
     resume.search ?? runPerplexityCapture({
@@ -75,7 +75,10 @@ export async function collectMarketIntelligenceSlot({
   let summaryResult = {status: 'skipped_no_change', summary: null};
   let summaryError = null;
   const sourcesSucceeded = ['changed', 'no_change'].includes(official.status)
-    && ['changed', 'no_change'].includes(search.status) && search.receipts?.length;
+    && ['changed', 'no_change'].includes(search.status) && search.receipts?.length
+    && [official, search].every(result => result.receipts.length === result.evidence.length
+      && result.receipts.every((receipt, index) => validEvidenceAt(result.evidence[index], receipt,
+        session.date, Date.parse(summaryStartedAt))));
   if (sourcesSucceeded) {
     try {
       summaryResult = await maybeSummarize({

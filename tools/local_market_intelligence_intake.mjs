@@ -1,9 +1,10 @@
+import {validBriefing, validExecutive} from './local_mi_daily.mjs';
 import {macroTimeline} from '../dashboard/swing/policy-lab/runtime/macro-context.mjs';
 import {randomUUID} from 'node:crypto';
 import {DECISIONS, packAgentEvidence} from './agent_daily_decisions.mjs';
 import {timestamp} from '../dashboard/swing/policy-lab/runtime/v3-market.mjs';
 import {verifyIntakeRows, verifyCommittedHashes, verifyPublishedHashes, MAX_SLOT_DELAY_MS, preopenDeadline, slotStart} from './market_intelligence_preopen.mjs';
-import {hasCaptureProvenance, verifiedRead, MACRO, REPORTS, WATCHLIST,
+import {hasCaptureProvenance, verifiedRead, MACRO, REPORTS, DAILY_MACRO, DAILY_REPORTS, WATCHLIST,
   MI_READS, MI_COMPLETIONS, MI_INTAKE, MI_LOCKS, MI_RUNS, MI_SNAPSHOTS} from './market_intelligence_tables.mjs';
 import {localRecordTransaction} from './prism_local_store.mjs';
 import {byId, completion, fixtureTiming, dispatchWindow, digest, existingRows, key, PREPARE_MS, readReceipt} from './local_market_intelligence_verification.mjs';
@@ -77,7 +78,7 @@ export async function verifiedMarketStore(read, cutoff) {
   const reserved = new Map(read(MI_INTAKE, {}).map(claim => [claim.date, claim]));
   const localDates = new Set(read(MI_SNAPSHOTS, {}).filter(row => row.intake_id)
     .map(row => row.snapshot?.tradeDate));
-  function visible(table, row) {
+  function visible(table, row, querySummaryOnly = false) {
     if (table === DECISIONS && row.ticker === '010060') {
       const claim = reserved.get(row.target_date);
       const evidence = row.evidence ?? [];
@@ -99,6 +100,16 @@ export async function verifiedMarketStore(read, cutoff) {
         return !item.id?.startsWith('macro:') && !item.sources?.some(source => source?.receiptId);
       });
     }
+    // Quarantine invalid editorial text on the read projection only. Keep numeric rows usable.
+    if (!row.intakeId && (table === DAILY_MACRO || table === MACRO && row.phase !== 'reconstructed')
+        && row.executive_summary && !validExecutive(row)) {
+      if (querySummaryOnly) return false;
+      row.executive_summary = null;
+    }
+    if (table === DAILY_REPORTS || table === REPORTS && !row.intakeId && row.provider === 'Perplexity') {
+      if (!validBriefing(row) || !(timestamp(row.collected_at) <= cutoff)
+          || row.available_at != null && !(timestamp(row.available_at) <= cutoff)) return false;
+    }
     if (table !== MACRO && table !== REPORTS) return true;
     if (row.available_at != null && !(timestamp(row.available_at) <= cutoff)) return false;
     if (row.phase === 'preopen' && (table === MACRO || row.ticker === '010060')
@@ -111,11 +122,12 @@ export async function verifiedMarketStore(read, cutoff) {
     return true;
   }
   const store = (table, query = {}) => {
+    const filter = query.executive_summary === 'not.is.null' ? (name,row) => visible(name,row,true) : visible;
     if ((table !== REPORTS && table !== MACRO) || !query.select || query.select === 'report_date')
-      return read(table, query, visible);
+      return read(table, query, filter);
     const fields = 'ticker,sourceClass,origin,synthetic,reconstructed,mode,stage,available_at,asOf,snapshotAsOf,snapshotCommittedAt,'
       + 'snapshotId,snapshotSha256,packetId,packetSha256,intakeId,runIds,dispatchAt,dartReceivedAt,search_response_received_at';
-    return read(table, {...query, select: query.select + ',' + fields}, visible);
+    return read(table, {...query, select: query.select + ',' + fields}, filter);
   };
   return Object.assign(store, {[verifiedRead]: true});
 }

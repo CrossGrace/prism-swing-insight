@@ -81,7 +81,7 @@ const summarySchema = {
   }])),
 };
 
-async function executiveSummary({key, fetcher, session, indicators, clock}) {
+async function executiveSummary({key, fetcher, session, indicators, clock, validateSource}) {
   const started = clock();
   const body = await fetchMarketResearch({key, fetcher, name: 'prism_macro_summary', maxTokens: 1200,
     schema: summarySchema, input: [
@@ -95,11 +95,16 @@ async function executiveSummary({key, fetcher, session, indicators, clock}) {
         ({id, value, unit, changePercent, observationDate, status}))),
     ].join('\n'),
   });
-  const {summaries, links} = readMarketResearch(body, session.date);
+  const {summaries, links} = readMarketResearch(body, session.date, validateSource?.(started));
   const supplied = new Set(indicators.filter(row => row.value !== null).map(row => row.id));
   const items = summaryItems.flatMap(id => {
     const item = summaries[id];
     if (typeof item?.text !== 'string' || !Array.isArray(item.source_ids) || !Array.isArray(item.indicator_ids)) return [];
+    if (validateSource && item.text.trim() && (item.source_ids.some(key => !links.get(key)?.date)
+        || item.indicator_ids.some(key => !supplied.has(key))
+        || (!item.source_ids.length && !(id === 'overnight' && item.indicator_ids.length)))) {
+      throw Error('ineligible_summary');
+    }
     const sources = [...new Map(item.source_ids.map(key => links.get(key)).filter(source => source?.date)
       .filter(source => !source.publishedAt || Date.parse(source.publishedAt) <= +started)
       .map(source => [source.url, source])).values()].slice(0, 5);
@@ -119,7 +124,7 @@ async function saveMacro(store, row) {
   });
 }
 
-export async function collectMacro({store, session, fredKey, key, allowLate = false, fetcher = fetch,
+export async function collectMacro({store, session, fredKey, key, validateSource, allowLate = false, fetcher = fetch,
   clock = () => new Date(), log = console.log}) {
   const start = clock();
   const cutoff = beforeOpen(session);
@@ -161,7 +166,7 @@ export async function collectMacro({store, session, fredKey, key, allowLate = fa
     await saveMacro(store, row);
   }
   if (!previous?.executive_summary || changed) {
-    const summary = await executiveSummary({key, fetcher, session, indicators, clock});
+    const summary = await executiveSummary({key, fetcher, session, indicators, clock, validateSource});
     const done = clock();
     const phase = +done < cutoff ? 'preopen' : 'late';
     if (seoulDate(done) !== session.date || (phase === 'late' && !allowLate)) throw new Error('Summary completed outside its window.');

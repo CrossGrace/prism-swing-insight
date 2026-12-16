@@ -615,7 +615,7 @@ export async function runPerplexityCapture({
 export async function runOfficialCapture({
   store, session, slotHour, dispatch, runId = randomUUID(), fredKey = process.env.FRED_API_KEY,
   dartKey = process.env.DART_API_KEY, dartCorpCode = process.env.DART_CORP_CODE_010060,
-  dartBeginDate = session?.date, dartEndDate = session?.date,
+  dartBeginDate = session?.date, dartEndDate = session?.date, partial,
   indicatorIds = Object.keys(INDICATORS), fetcher = fetch, clock = () => new Date(),
 }) {
   const startedAt = iso(clock());
@@ -642,15 +642,24 @@ export async function runOfficialCapture({
   let fred = {indicators: [], evidence: [], failed_series: [], status: 'failed'};
   let dart = {captured_at: null, evidence: [], status: 'unconfigured'};
   let dartError = null;
+  // Keep the original receipts. Never stamp a cached observation with the retry time.
+  const prior = partial?.evidence ?? [];
+  const cached = prior.filter(item => item.kind === 'official_macro').map(row => row.indicator);
+  const pending = indicatorIds.filter(id => !cached.some(item => item.id === id));
   async function readFred() {
+    if (!pending.length) { fred.status = 'success'; return; }
     try {
-      if (fredKey?.trim()) fred = await collectFredIndicators({session, apiKey: fredKey, indicatorIds, fetcher, clock});
+      if (fredKey?.trim()) fred = await collectFredIndicators({session, apiKey: fredKey, indicatorIds: pending, fetcher, clock});
       else fred.failed_series = [{series: null, error: 'missing_fred_config'}];
     } catch (error) {
       fred.failed_series = [{series: null, error: safeErrorCode(error)}];
     }
   }
   async function readDart() {
+    if (partial?.run.dart_status === 'success') {
+      dart = {status:'success', evidence:[], captured_at:partial.run.dart_captured_at};
+      return;
+    }
     if (dartKey?.trim() && /^\d{8}$/.test(dartCorpCode ?? '')) {
       try {
         dart = await fetchOpenDartFilings({
@@ -673,13 +682,15 @@ export async function runOfficialCapture({
   try {
     const rawEvidence = [...fred.evidence, ...dart.evidence];
     const {inserted, meaningful, persisted, receipts} = await addVersionedEvidence(store, rawEvidence, {runId});
+    fred.indicators.push(...cached);
+    const changeCount = meaningful.length + (partial?.run.meaningful_change_count ?? 0);
     const allCurrent = fred.status === 'success'
       && fred.indicators.length === indicatorIds.length
       && fred.indicators.every(item => item.status === 'current' && Number.isFinite(item.value));
     const complete = allCurrent && dart.status === 'success';
     const sourceTimes = [fred.captured_at, dart.captured_at].filter(value => Number.isFinite(timestamp(value)));
     const capturedAt = sourceTimes.sort().at(-1) ?? null;
-    const status = complete ? meaningful.length ? 'changed' : 'no_change'
+    const status = complete ? changeCount ? 'changed' : 'no_change'
       : persisted.length ? 'partial' : 'failed';
     const error = fred.failed_series.length ? 'fred_source_incomplete' : dartError;
     const run = runRow({
@@ -692,7 +703,13 @@ export async function runOfficialCapture({
       run.version_hashes = recordHashes(persisted);
     }
     run.version_count = inserted.length;
-    run.meaningful_change_count = meaningful.length;
+    if (partial) {
+      run.reused_receipt_ids = partial.receipts.map(item => item.id);
+      if (partial.run.dart_status === 'success') run.dart_run_id = partial.run.dart_run_id ?? partial.run.id;
+      persisted.push(...prior);
+      receipts.push(...partial.receipts);
+    }
+    run.meaningful_change_count = changeCount;
     run.dart_status = dart.status;
     run.dart_captured_at = dart.captured_at;
     await recordRun(store, run, dispatch);

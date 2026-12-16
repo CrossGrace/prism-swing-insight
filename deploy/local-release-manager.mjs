@@ -280,8 +280,9 @@ export function waitForHealth(child, port, timeoutMs = 10000) {
     const timer = setTimeout(() => finish(false), timeoutMs);
   });
 }
-export function startDashboard(candidate, port, storageRoot) {
+export function startDashboard(candidate, port, storageRoot, attest = false) {
   const env = healthEnvironment(port, storageRoot);
+  if (attest) env.PRISM_LOCAL_ATTEST = '1';
   return spawn(process.execPath, ['server/local-dashboard.mjs'], {
     cwd: candidate, env, stdio: ['pipe', 'pipe', 'ignore', 'ipc'], windowsHide: true,
   });

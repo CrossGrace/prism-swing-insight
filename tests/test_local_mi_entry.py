@@ -192,3 +192,29 @@ console.log = line => {
     (tmp_path / "listen.mjs").write_text(listener)
     result = subprocess.run(**command(lane, "prod"), timeout=8, check=True)
     assert json.loads(result.stdout.splitlines()[-1]) == ["127.0.0.1", 8283, 200, "Perplexity Search API + OpenDART"]
+
+
+def test_child_attests_own_revision_and_pid(lanes, tmp_path):
+    cwd, env = lanes["prod"]
+    probe = tmp_path / "identity.mjs"
+    probe.write_text("""
+import {Server} from 'node:http';
+Server.prototype.listen = function(port, host) {
+  const headers = {};
+  this.emit('request', {method:'GET',headers:{host},url:'/api/market-intelligence?ticker=010060'},
+    {setHeader(k,v){headers[k]=v},writeHead(status){this.status=status},end(){
+      console.log(JSON.stringify([this.status,headers['x-prism-serving-sha'],headers['x-prism-process-id']]));
+    }});
+};
+""")
+    child_env = dict(PATH=os.environ["PATH"], PRISM_STORAGE_ROOT=env["PRISM_MI_PROD_ROOT"],
+                     PRISM_LOCAL_ATTEST="1", PRISM_MI_SHA="0" * 40)
+    with subprocess.Popen([shutil.which("node"), "--import", str(probe), "server/local-dashboard.mjs"],
+                          cwd=cwd, env=child_env, text=True, stdout=subprocess.PIPE) as child:
+        try:
+            out, _ = child.communicate(timeout=7)
+        finally:
+            if child.poll() is None:
+                child.kill()
+        assert child.returncode == 0
+        assert json.loads(out) == [200, env["PRISM_MI_SHA"], str(child.pid)]

@@ -1,3 +1,4 @@
+import {execFileSync} from 'node:child_process';
 import {createServer} from 'node:http';
 import {readFile, stat} from 'node:fs/promises';
 import path from 'node:path';
@@ -106,6 +107,17 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     throw new Error('로컬 대시보드는 loopback 주소에만 바인딩할 수 있습니다.');
   }
   const server = createLocalDashboardServer();
+  if (process.env.PRISM_LOCAL_ATTEST === '1') {
+    // Resolve the checked-out code here. The manager supplies no expected digest.
+    const sha = execFileSync('git', ['rev-parse','--verify','HEAD'], {
+      cwd: projectRoot, encoding: 'utf8', timeout: 5000, stdio: ['ignore','pipe','ignore'],
+    }).trim();
+    if (!/^[0-9a-f]{40}$/.test(sha)) throw Error('dashboard_revision');
+    server.prependListener('request', (_, response) => {
+      response.setHeader('x-prism-serving-sha', sha);
+      response.setHeader('x-prism-process-id', String(process.pid));
+    });
+  }
   server.listen(port, host, () => console.log('PRISM local dashboard: http://' + host + ':' + port));
   let closing = false;
   const close = () => {

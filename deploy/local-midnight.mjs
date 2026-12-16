@@ -43,7 +43,7 @@ function prepared(data) {
 async function warm(version, root) {
   verifyReleaseBranch(version.directory, version.sha);
   const port = await freeLoopbackPort();
-  const child = startDashboard(version.directory, port, storageHome(process.env.PRISM_STORAGE_ROOT,root));
+  const child = startDashboard(version.directory, port, storageHome(process.env.PRISM_STORAGE_ROOT,root), true);
   try {
     if (!await waitForHealth(child, port)) throw Error('health');
     verifyReleaseBranch(version.directory, version.sha);
@@ -54,16 +54,26 @@ async function warm(version, root) {
   }
 }
 
-async function confirmServing(version) {
-  const response = await fetch('http://127.0.0.1:8283/?health='+randomUUID(),
-    {cache:'no-store', redirect:'error', signal:AbortSignal.timeout(5000)});
-  if (!response.ok || response.headers.get('x-prism-serving-sha') !== version.sha
-      || !response.headers.get('content-type')?.startsWith('text/html') || !(await response.text()).trim())
+function matchesChild(headers, version) {
+  return headers['x-prism-serving-sha'] === version.sha
+    && headers['x-prism-process-id'] === String(version.child.pid);
+}
+
+export async function confirmServing(version, fetcher = fetch) {
+  if (!Number.isInteger(version.child.pid) || !Number.isInteger(version.port) || version.port === 8283)
+    throw Error('candidate_identity');
+  const probe = async route => {
+    const response = await fetcher('http://' + loopback + ':' + version.port + route + randomUUID(),
+      {cache:'no-store', redirect:'error', signal:AbortSignal.timeout(5000)});
+    if (!response.ok || !matchesChild(Object.fromEntries(response.headers),version)) throw Error('wrong_child');
+    return response;
+  };
+  const response = await probe('/?health=');
+  if (!response.headers.get('content-type')?.startsWith('text/html') || !(await response.text()).trim())
     throw Error('serving_check');
-  const api = await fetch('http://127.0.0.1:8283/api/market-intelligence?ticker=010060&probe='+randomUUID(),
-    {cache:'no-store', redirect:'error', signal:AbortSignal.timeout(5000)});
-  if (!api.ok || api.headers.get('x-prism-serving-sha') !== version.sha
-      || !Array.isArray((await api.json()).recentAvailability)) throw Error('api_check');
+  const api = await probe('/api/market-intelligence?ticker=010060&probe=');
+  if (!Array.isArray((await api.json()).recentAvailability)) throw Error('api_check');
+  verifyReleaseBranch(version.directory, version.sha);
 }
 
 export async function refresh(state, {prepareNext=prepared, start=warm, stop=stopDashboard,
@@ -77,15 +87,14 @@ export async function refresh(state, {prepareNext=prepared, start=warm, stop=sto
     if (!version) return 'unchanged';
     next = await start(version, state.root);
     if (state.stopping || next.child.exitCode !== null || next.child.signalCode !== null) throw Error('activation');
-    // Keep the durable pointer on the last confirmed version across a crash.
-    state.current = next;
+    if (next.sha !== version.sha || next.directory !== version.directory) throw Error('candidate_mismatch');
     await confirm(next);
-    if (next.child.exitCode !== null || next.child.signalCode !== null) throw Error('activation');
+    if (state.stopping || next.child.exitCode !== null || next.child.signalCode !== null) throw Error('activation');
     commit(state.root, next.sha);
+    state.current = next;
     await stop(prior.child).catch(() => {});
     return 'activated';
   } catch {
-    if (next && state.current === next) state.current = prior;
     if (next) await stop(next.child);
     return 'retained';
   } finally { state.busy = false; }
@@ -97,7 +106,13 @@ export function gateway(state) {
     if (target.child.exitCode !== null || target.child.signalCode !== null) return res.writeHead(503).end();
     const upstream = request({host:loopback, port:target.port, method:req.method, path:req.url,
       headers:req.headers, agent:false}, response => {
-      res.writeHead(response.statusCode, {...response.headers, 'x-prism-serving-sha':target.sha,'cache-control':'no-store'});
+      if (!matchesChild(response.headers,target)) {
+        response.destroy();
+        return res.writeHead(502).end();
+      }
+      const headers = {...response.headers, 'cache-control':'no-store'};
+      delete headers['x-prism-process-id'];
+      res.writeHead(response.statusCode, headers);
       response.on('error', () => res.destroy());
       response.pipe(res);
     });
@@ -124,9 +139,9 @@ async function main() {
   process.on('SIGTERM',shutdown);
   process.on('SIGINT',shutdown);
   try {
+    await confirmServing(state.current);
     server.listen(8283,loopback);
     await once(server,'listening');
-    await confirmServing(state.current);
     writeActiveSha(root,sha);
     log('serving',sha);
     let checked;

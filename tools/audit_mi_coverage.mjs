@@ -5,12 +5,13 @@ import {DatabaseSync} from 'node:sqlite';
 import {calendarVersion, sessions, closures, bounds} from './krx_sessions_2026.mjs';
 import {createPrismLocalReadStore} from './prism_local_store.mjs';
 import {verifiedMarketStore} from './local_market_intelligence_intake.mjs';
-import {MACRO, REPORTS, DAILY_MACRO, DAILY_REPORTS, MI_RUNS, MI_SUMMARIES,
+import {MACRO, REPORTS, DAILY_MACRO, DAILY_REPORTS, MI_RUNS,
   MI_INTAKE, ARCHIVE} from './market_intelligence_tables.mjs';
 import {INDICATORS} from './collect_market_intelligence_macro.mjs';
 import {validLocalClose} from './collect_market_intelligence_closes.mjs';
 import {intradayIndicatorIds} from './collect_market_intelligence_slot.mjs';
-import {previousSource} from './local_mi_hourly.mjs';
+import {dailyCoverage} from './local_mi_daily.mjs';
+import {hourlyCoverage} from './local_mi_hourly.mjs';
 import {storageHome} from './local_storage_paths.mjs';
 
 const [root, minuteFile] = process.argv.slice(2);
@@ -78,31 +79,21 @@ await source.localRead(async read => {
       const attempted = intake.some(row => row.status !== 'missed_slot') || runs.some(row => row.scheduled_slot_kst === 8);
       mark(scope+'.08',date,480,530,sealed ? 'complete' : attempted ? 'partial' : 'missing');
       const items = [...verified.filter(row => !row.intakeId), ...read(daily,filter)];
-      const covers = (row, start, end, only) => {
-        const at = row.captured_at ?? row.collected_at;
-        if (!onDay(at,start,end) || row.synthetic || row.reconstructed || row.backfilled || row.partial
-            || ['failed','partial'].includes(row.status) || ['restored','fixture','synthetic'].includes(row.sourceClass)
-            || row.available_at && !(onDay(row.available_at,start,end) && Date.parse(row.available_at) >= Date.parse(at))) return false;
-        if (scope === 'oci') return row.provider === 'Perplexity' && row.sections?.some(s => s.summary?.trim()
-          && s.sources?.some(x => x.url?.startsWith('https://') && (!x.publishedAt || Date.parse(x.publishedAt) <= Date.parse(at))));
-        const summary = row.executive_summary;
-        const summaryOK = summary?.provider === 'Perplexity' && onDay(summary.generatedAt,start,end)
-          && Date.parse(summary.generatedAt) <= Date.parse(at)
-          && summary.items?.some(x => x.text && (x.indicatorIds?.length || x.sources?.length));
-        const numbersOK = Object.keys(INDICATORS).every(id => row.indicators?.some(i => i.id === id && i.status === 'current'
-            && !i.vintage && !i.reconstructed && i.source === 'FRED' && Number.isFinite(i.value)
-            && (!INDICATORS[id][3] || i.observationDate === marketDate) && onDay(i.capturedAt,0,end)
-            && Date.parse(i.capturedAt) <= Date.parse(at)));
-        return only === 'indicators' ? numbersOK : only === 'executive' ? summaryOK : numbersOK && summaryOK;
-      };
-      for (const part of scope === 'macro' ? [scope,'indicators','executive'] : [scope]) {
-      let covered = false;
+      const session = {date,usSession:marketDate,marketOpen:date+'T09:00:00+09:00'};
+      const covered = new Set();
       for (const [phase,start,end] of [['preopen',530,540],['late',550,565]]) {
         const rows = items.filter(row => row.phase === phase);
-        const found = rows.some(row => covers(row,start,end,part));
-        mark(part+'.'+phase,date,start,end, found ? 'complete' : covered ? 'conditional' : rows.length ? 'partial' : 'missing');
-        covered ||= found;
-      }
+        const valid = dailyCoverage(rows,session,Math.min(now,time(date,end)-1),phase === 'late',scope === 'macro');
+        const result = {};
+        if (scope === 'macro') {
+          result.indicators = valid[0].indicators.filter(item => item.status === 'current').length === Object.keys(INDICATORS).length;
+          result.executive = !!valid[0].executive_summary;
+          result.macro = result.indicators && result.executive;
+        } else result.oci = valid.length > 0;
+        for (const [part,found] of Object.entries(result)) {
+          mark(part+'.'+phase,date,start,end,found?'complete':covered.has(part)?'conditional':rows.length?'partial':'missing');
+          if (found) covered.add(part);
+        }
       }
       if (restored[scope]) mark(scope+'.archive',date,0,0,'restored');
     }
@@ -110,18 +101,13 @@ await source.localRead(async read => {
       const start=h*60;
       const group=runs.filter(row=>row.scheduled_slot_kst===h);
       const ids = h>=16 ? Object.keys(INDICATORS) : intradayIndicatorIds;
-      const pair = ['official_sources','perplexity_search'].map(name => {
-        const found = previousSource(read,group,name,time(date,start),Math.min(now,time(date,start+15)),ids);
+      const {official,search,saved,skipped} = hourlyCoverage(read,group,time(date,start),Math.min(now,time(date,start+15)),ids);
+      for (const [name,found] of [['official_sources',official],['perplexity_search',search]]) {
         mark(name+'.'+h,date,start,start+15,found?'complete':group.some(r=>r.source===name)?'partial':'missing');
-        return found?.run;
-      });
-      const summary=group.find(r=>r.source==='luna_summary' && pair.every((run,i)=>run && r.source_run_ids?.[i]===run.id));
-      const saved = summary?.status==='saved' && summary.summary_id && read(MI_SUMMARIES,{id:'eq.'+summary.summary_id})
-        .some(row=>row.evidence_ids?.length && row.source_run_ids?.join() === summary.source_run_ids.join()
-          && pair.every(run => Date.parse(run.captured_at) <= Date.parse(row.as_of))
-          && Date.parse(row.as_of) <= Date.parse(row.generated_at) && onDay(row.generated_at,start,start+15));
-      mark('summary.'+h,date,start,start+15,saved?'complete':summary?.status==='skipped_no_change' && h<16
-        ?'conditional':summary?'partial':h<16 && !pair.every(Boolean)?'conditional':'missing');
+      }
+      const attempted = group.some(r => r.source === 'luna_summary' && r.status !== 'skipped_source_failure');
+      mark('summary.'+h,date,start,start+15,saved?'complete':skipped?'conditional'
+        :attempted?'partial':h<16 && !(official && search)?'conditional':'missing');
     }
   }
 });
