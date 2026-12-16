@@ -83,7 +83,9 @@ await source.localRead(async read => {
       const covered = new Set();
       for (const [phase,start,end] of [['preopen',530,540],['late',550,565]]) {
         const rows = items.filter(row => row.phase === phase);
-        const valid = dailyCoverage(rows,session,Math.min(now,time(date,end)-1),phase === 'late',scope === 'macro');
+        // The collector can reuse earlier work without claiming another observed window.
+        const valid = dailyCoverage(rows,session,Math.min(now,time(date,end)-1),
+          phase === 'late',scope === 'macro',time(date,start));
         const result = {};
         if (scope === 'macro') {
           result.indicators = valid[0].indicators.filter(item => item.status === 'current').length === Object.keys(INDICATORS).length;

@@ -51,7 +51,10 @@ export function readMarketResearch(body, reportDate, validate) {
     }
     for (const item of Object.values(summaries)) {
       for (const id of item.source_ids ?? []) {
-        if (!links.get(id) || !validate(raw.get(id))) throw Error('ineligible_source');
+        const link = links.get(id);
+        const metadata = link && validate(raw.get(id));
+        if (!metadata) throw Error('ineligible_source');
+        Object.assign(link,metadata);
       }
     }
   }

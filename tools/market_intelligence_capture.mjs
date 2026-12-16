@@ -1,3 +1,4 @@
+import {sourceTimes, sourceInstant} from './market_intelligence_source_time.mjs';
 import {bounds} from './krx_sessions_2026.mjs';
 import {createHash, randomUUID} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
@@ -58,8 +59,10 @@ function safeDate(value) {
   if (/^\d{4}-\d{2}-\d{2}$/.test(raw) && isDate(raw)) {
     return {date: raw, at: null, precision: 'date'};
   }
-  if (/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw) && Number.isFinite(Date.parse(raw))) {
-    return {date: raw.slice(0, 10), at: new Date(raw).toISOString(), precision: 'timestamp'};
+  if (/^\d{4}-\d{2}-\d{2}[ T]/i.test(raw)) {
+    const ms = sourceInstant(raw);
+    if (!Number.isFinite(ms)) throw new Error('invalid_source_time');
+    return {date: raw.slice(0, 10), at: iso(ms), precision: 'timestamp'};
   }
   return {date: null, at: null, precision: 'unknown'};
 }
@@ -137,10 +140,9 @@ export function normalizePerplexityResults(body, {
     const title = textValue(raw?.title, 240);
     const excerpt = textValue(raw?.snippet ?? raw?.excerpt, 2400);
     if (!url || !title) return;
-    const publishedRaw = typeof raw.date === 'string' ? raw.date.slice(0, 80) : null;
-    const updatedRaw = typeof raw.last_updated === 'string' ? raw.last_updated.slice(0, 80) : null;
-    const published = safeDate(publishedRaw).at;
-    const updated = safeDate(updatedRaw).at;
+    const times = sourceTimes(raw,sourceInstant(capturedAt));
+    if (!times) throw new Error('invalid_source_time');
+    const {published:{raw:publishedRaw,at:published}, updated:{raw:updatedRaw,at:updated}} = times;
     const documentId = 'perplexity-url:' + sha256(url);
     const result = contentRecord({
       kind: 'perplexity_search', ticker, source: 'Perplexity Search API',
@@ -293,6 +295,7 @@ export function matchesCapturedVersion(row) {
       rcept_no: row.source_id?.split(':')[1], report_nm: row.title, rcept_dt: row.published_raw,
     }]}, {capturedAt: row.captured_at});
   } else if (row.kind === 'perplexity_search') {
+    if (!sourceTimes({date:row.published_raw,last_updated:row.last_updated_raw}, sourceInstant(row.captured_at))) return false;
     [rebuilt] = normalizePerplexityResults({results: [{
       url: row.url, title: row.title, snippet: row.excerpt,
       date: row.published_raw, last_updated: row.last_updated_raw,

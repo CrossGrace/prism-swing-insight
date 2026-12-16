@@ -4,6 +4,8 @@ import {execFileSync} from 'node:child_process';
 import {mkdtempSync, rmSync, writeFileSync, openSync, closeSync, readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
+import {validEvidenceAt} from '../tools/market_intelligence_preopen.mjs';
+import {normalizePerplexityResults} from '../tools/market_intelligence_capture.mjs';
 import {scheduleDay} from '../deploy/local-mi-schedule.mjs';
 import {createPrismLocalStore, closePrismLocalStores} from '../tools/prism_local_store.mjs';
 import {DAILY_MACRO, DAILY_REPORTS, MACRO, REPORTS, MI_RUNS, MI_SUMMARIES, WATCHLIST} from '../tools/market_intelligence_tables.mjs';
@@ -14,7 +16,7 @@ const defaultSession = {date, marketOpen: date + 'T09:00:00+09:00', usSession: '
 const time = minutes => Date.parse(date + 'T00:00:00+09:00') + minutes * 60000;
 const read = async () => (await handler(new Request('http://localhost/api/market-intelligence?ticker=010060&date=' + date))).json();
 
-function fixture(t, {mixed = false, rising = false, audit = false, futureSearch = false} = {}) {
+function fixture(t, {mixed = false, rising = false, audit = false, futureSearch = false, metadata} = {}) {
   const session = audit ? {date:'2026-09-11', marketOpen:'2026-09-11T09:00:00+09:00',
     usSession:'2026-09-10', usClose:'2026-09-10T20:00:00Z'} : defaultSession;
   const time = minutes => Date.parse(session.date + 'T00:00:00+09:00') + minutes * 60000;
@@ -39,15 +41,17 @@ function fixture(t, {mixed = false, rising = false, audit = false, futureSearch 
     if (id === '/fred/series/observations') return Response.json({observations: [{date: session.usSession, value: rising && now < time(600) ? '95' : '100'}]});
     if (id === '/api/list.json') return Response.json({status: '013'});
     const link = {id: 1, title: 'OCI Holdings', date: session.usSession, snippet: 'solar', url: 'https://example.invalid/oci'};
+    const results = metadata ? [link,{...link,id:2,url:'https://example.invalid/second',...metadata}] : null;
+    if (id === '/search' && results) return Response.json({id:'fixture',results});
     if (id === '/search') return Response.json({id:'fixture', results:futureSearch
       ? [link,{...link,url:'https://example.invalid/later',date:new Date(now+60000).toISOString()}] : [link]});
     if (id === '/graph/fredgraph.csv') return new Response('observation_date,NASDAQCOM\n2025-12-08,95\n2025-12-09,100');
     if (id === '/etf/tan/history/') return new Response('{t:"2025-12-08",c:95,v:9,h:95},{t:"2025-12-09",c:100,v:9,h:100}');
-    const message = body => Response.json({status: 'completed', output: [{type: 'search_results', results: mixed ? [link, {...link,id:2,url:'https://example.invalid/later',published_at:new Date(time(570)).toISOString()}] : [link]},
+    const message = body => Response.json({status: 'completed', output: [{type: 'search_results', results: results ?? (mixed ? [link, {...link,id:2,url:'https://example.invalid/later',published_at:new Date(time(570)).toISOString()}] : [link])},
       {type: 'message', content: [{type: 'output_text', text: JSON.stringify(body)}]}]});
     if (id === '/v1/agent') {
       const keys = JSON.parse(options.body).response_format.json_schema.schema.required;
-      return message(Object.fromEntries(keys.map((key,i) => [key, {text: 'dated', summary: 'brief', source_ids: mixed && i ? [2] : [1], indicator_ids: []}])));
+      return message(Object.fromEntries(keys.map((key,i) => [key, {text: 'dated', summary: 'brief', source_ids: (mixed || metadata) && i ? [2] : [1], indicator_ids: []}])));
     }
     if (id === '/v1/responses') return message({facts: [], inferences: [], unknowns: []});
     throw new Error('unexpected endpoint');
@@ -236,6 +240,20 @@ test('stored future-backed text cannot suppress retry while valid numbers remain
   assert.deepEqual(calls.map(c=>c[1]), ['/v1/agent']);
 });
 
+function auditFixture(env) {
+  const file = path.join(env.PRISM_STORAGE_ROOT,'minutes.json');
+  writeFileSync(file,JSON.stringify({version:1,ticker:'010060',sessions:[]}));
+  return () => {
+    const output = file + '.audit';
+    const fd = openSync(output,'w');
+    try {
+      execFileSync(process.execPath,['--max-old-space-size=128','tools/audit_mi_coverage.mjs',env.PRISM_STORAGE_ROOT,file],
+        {stdio:['ignore',fd,'ignore'],timeout:8000});
+    } finally { closeSync(fd); }
+    return JSON.parse(readFileSync(output)).scopes;
+  };
+}
+
 test('date audit and restart agree after a failed summary followed by success', async t => {
   const {run, failures, env, calls, store} = fixture(t,{audit:true});
   failures.add('/v1/responses');
@@ -245,27 +263,17 @@ test('date audit and restart agree after a failed summary followed by success', 
   const query = {source:'eq.luna_summary'};
   const rows = await store(MI_RUNS,query);
   assert.equal(rows.length,2);
-  const file = path.join(env.PRISM_STORAGE_ROOT,'minutes.json');
-  writeFileSync(file,JSON.stringify({version:1,ticker:'010060',sessions:[]}));
-  const audit = () => {
-    const output = file + '.audit';
-    const fd = openSync(output,'w');
-    try {
-      execFileSync(process.execPath,['--max-old-space-size=128','tools/audit_mi_coverage.mjs',env.PRISM_STORAGE_ROOT,file],
-        {stdio:['ignore',fd,'ignore'],timeout:8000});
-    } finally { closeSync(fd); }
-    return JSON.parse(readFileSync(output)).scopes['summary.16'];
-  };
+  const audit = auditFixture(env);
   for (const order of [rows,[...rows].reverse()]) {
     await store(MI_RUNS,query,{method:'DELETE'});
     for (const row of order) await store(MI_RUNS,{}, {method:'POST',body:row});
-    assert.deepEqual(audit().complete,['2026-09-11']);
+    assert.deepEqual(audit()['summary.16'].complete,['2026-09-11']);
     calls.length = 0;
     assert.equal((await run(960)).status,'already_run');
     assert.deepEqual(calls,[]);
   }
   await store(MI_SUMMARIES,{}, {method:'PATCH',body:{evidence_ids:['unlinked']}});
-  assert.deepEqual(audit().partial,['2026-09-11']);
+  assert.deepEqual(audit()['summary.16'].partial,['2026-09-11']);
 });
 
 
@@ -275,4 +283,81 @@ test('one future search citation blocks the observed pair and hourly summary', a
   assert.deepEqual(await store(REPORTS),[]);
   assert.equal((await run(960)).status,'incomplete');
   assert.equal(calls.filter(c=>c[1]==='/v1/responses').length,0);
+});
+
+for (const [name,metadata] of [
+  ['zone-less next day',{date:'2025-12-11T01:00:00'}],
+  ['ambiguous date',{date:date+'T07:00:00'}],
+  ['unqualified update',{last_updated:date+'T07:00:00'}],
+  ['future instant',{date,published_at:date+'T16:02:00+09:00'}],
+  ['conflicting day',{date,published_at:'2025-12-09T07:00:00+09:00'}],
+  ['conflicting times',{date:date+'T07:00:00+09:00',published_at:date+'T07:01:00+09:00'}],
+]) test('mixed good and bad source metadata blocks all phases: '+name, async t => {
+  const {run,store,calls} = fixture(t,{metadata});
+  const sealed = await run(480);
+  const editorial = await run(530);
+  const hourly = await run(960);
+  assert.deepEqual([sealed.status,editorial.reports,editorial.macro,hourly.status],
+    ['failed','failed','failed','incomplete']);
+  assert.deepEqual(await store(REPORTS),[]);
+  assert.deepEqual(await store(DAILY_REPORTS),[]);
+  assert.equal((await store(DAILY_MACRO)).some(row => row.executive_summary),false);
+  assert.equal(calls.filter(c=>c[1]==='/v1/responses').length,0);
+});
+
+test('date precision survives capture and ambiguous persisted metadata fails ingestion', () => {
+  const capturedAt = new Date(time(480)).toISOString();
+  const link = {title:'OCI',url:'https://example.invalid/oci',date,last_updated:date};
+  const capture = fields => normalizePerplexityResults({results:[{...link,...fields}]},{capturedAt})[0];
+  const row = capture({});
+  const receipt = {...row,source_version_id:row.id,content_sha256:row.content_hash};
+  const valid = (source,proof=receipt) => validEvidenceAt(source,proof,date,time(480));
+  assert.equal(row.published_at,null);
+  assert.equal(row.publication_precision,'date');
+  assert.equal(valid(row),true);
+  assert.equal(valid({...row,published_raw:date+'T07:00:00'}),false);
+  assert.equal(valid(row,{...receipt,published_at:date+'T07:00:00'}),false);
+  assert.equal(valid({...row,published_at:'2025-12-09T01:00:00Z'}),false);
+  const instant = '2025-12-09T22:30:00.000Z';
+  assert.equal(capture({published_at:date+'T07:30:00+09:00'}).published_at,instant);
+  assert.equal(capture({date:date+'T07:30:00+09:00',published_at:instant}).published_at,instant);
+  assert.equal(valid({...row,published_date:'2025-12-09'},{...receipt,published_date:'2025-12-09'}),false);
+});
+
+test('same-day date and update without times remain editorial at 08:50', async t => {
+  const {run,store} = fixture(t,{metadata:{date,last_updated:date}});
+  const editorial = await run(530);
+  assert.deepEqual([editorial.reports,editorial.macro],['covered','covered']);
+  assert.equal((await store(DAILY_REPORTS)).length,1);
+  assert.deepEqual(await store(REPORTS),[]);
+  assert.deepEqual(await store(MACRO),[]);
+});
+
+for (const [phase,early,start,end] of [
+  ['preopen','08:05','08:50','09:00'], ['late','09:05','09:10','09:25'],
+]) test('audit bounds each capture, receipt and summary for '+phase, async t => {
+  const {run,env,store} = fixture(t,{audit:true});
+  const audit = auditFixture(env);
+  const day = '2026-09-11';
+  await run(530);
+  const [report] = await store(DAILY_REPORTS);
+  const [macro] = await store(DAILY_MACRO,{stage:'eq.summary'});
+  const iso = hhmm => new Date(day+'T'+hhmm+':00+09:00').toISOString();
+  for (const [capture,receipt,inner,expected] of [
+    [early,early,early,false],[early,start,early,false],[start,end,start,false],
+    [start,start,early,false],[start,start,start,true],
+  ]) {
+    await store(DAILY_REPORTS,{}, {method:'DELETE'});
+    await store(DAILY_MACRO,{}, {method:'DELETE'});
+    const sections = report.sections.map(section=>({...section,sources:section.sources.map(source=>
+      ({...source,capturedAt:iso(inner),availableAt:iso(inner)}))}));
+    await store(DAILY_REPORTS,{on_conflict:'ticker,report_date,phase,collected_at'}, {method:'POST',body:{...report,phase,sections,
+      collected_at:iso(capture),available_at:iso(receipt)}});
+    await store(DAILY_MACRO,{on_conflict:'report_date,phase,captured_at,stage'}, {method:'POST',body:{...macro,phase,captured_at:iso(capture),available_at:iso(receipt),
+      executive_summary:{...macro.executive_summary,generatedAt:iso(inner)},
+      indicators:macro.indicators.map(item=>({...item,capturedAt:iso(inner),availableAt:iso(inner)}))}});
+    const scopes = audit();
+    for (const scope of ['oci','macro','indicators','executive'])
+      assert.equal(scopes[scope+'.'+phase].complete.includes(day),expected,[scope,phase,capture,receipt,inner].join(' '));
+  }
 });

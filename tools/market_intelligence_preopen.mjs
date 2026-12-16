@@ -1,3 +1,4 @@
+import {sourceTimes, sourceInstant} from './market_intelligence_source_time.mjs';
 import {createHash, randomUUID} from 'node:crypto';
 import {SECTIONS} from '../dashboard/swing/policy-lab/market-intelligence-config.mjs';
 import {
@@ -58,10 +59,19 @@ function sourceRunReady(result, source, date, asOf) {
 }
 
 export function validEvidenceAt(row, receipt, date, asOfMs) {
-  const firstCapture = timestamp(row?.captured_at);
-  const firstAvailable = timestamp(row?.available_at);
-  const captured = timestamp(receipt?.captured_at);
-  const available = timestamp(receipt?.available_at);
+  const firstCapture = sourceInstant(row?.captured_at);
+  const firstAvailable = sourceInstant(row?.available_at);
+  const captured = sourceInstant(receipt?.captured_at);
+  const available = sourceInstant(receipt?.available_at);
+  if (row?.kind === 'perplexity_search') {
+    const times = sourceTimes({date:row.published_raw,last_updated:row.last_updated_raw},firstAvailable);
+    if (!times || !receipt || times.published.at !== row.published_at || times.updated.at !== row.last_updated_at
+        || (times.published.raw?.slice(0,10) ?? null) !== row.published_date
+        || (times.updated.raw?.slice(0,10) ?? null) !== row.last_updated_date
+        || ['published_at','published_date','last_updated_at','last_updated_date'].some(key => receipt[key] !== row[key])) {
+      return false;
+    }
+  }
   const published = row?.published_at ? timestamp(row.published_at) : null;
   const updated = row?.last_updated_at ? timestamp(row.last_updated_at) : null;
   const observed = row?.indicator?.observedAt ? timestamp(row.indicator.observedAt) : null;
@@ -222,8 +232,10 @@ export async function createObservedPreopenSnapshot({
       || officialRun.complete !== true || officialRun.all_current !== true
       || !Array.isArray(officialRun.indicators) || !officialRun.indicators.length
       || !officialRun.indicators.every(item => item.status === 'current' && Number.isFinite(item.value))) {
-    await logBlocked(store, date, asOf, 'source_failure_or_incomplete');
-    return blocked('source_failure_or_incomplete');
+    const reason = searchRun?.error_code === 'invalid_source_time' && sourceRunReady(officialRun, 'official_sources', date, asOfMs)
+      ? 'search_evidence_unavailable_asof' : 'source_failure_or_incomplete';
+    await logBlocked(store, date, asOf, reason);
+    return blocked(reason);
   }
 
   const pairs = [];

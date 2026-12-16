@@ -1,4 +1,4 @@
-import {timestamp as parseTimestamp} from '../dashboard/swing/policy-lab/runtime/v3-market.mjs';
+import {sourceTimes, sourceInstant as timestamp} from './market_intelligence_source_time.mjs';
 import {kstDate} from '../dashboard/swing/policy-lab/runtime/macro-context.mjs';
 import {collectMacro, INDICATORS} from './collect_market_intelligence_macro.mjs';
 import {collectMarketIntelligence} from './collect_market_intelligence.mjs';
@@ -6,64 +6,69 @@ import {collectCloses} from './collect_market_intelligence_closes.mjs';
 import {withVerifiedMarketRead} from './market_intelligence_context.mjs';
 import {MACRO, REPORTS, DAILY_MACRO, DAILY_REPORTS, hasCaptureProvenance} from './market_intelligence_tables.mjs';
 
-// Local receipts have millisecond precision. Do not floor a later citation into the cutoff.
-const timestamp = value => /[.,]\d{4}/.test(value) ? NaN : parseTimestamp(value);
 const quiet = () => {};
 const supported = row => row && !row.synthetic && !row.reconstructed && !row.historicalOnly
   && !row.failed && !row.partial && !row.backfilled
   && !['failed', 'partial', 'backfilled'].includes(row.status) && !['retrospective', 'backfill'].includes(row.mode)
   && !['fixture', 'synthetic', 'restored', 'backfill'].includes(row.sourceClass);
-function eligible(item, limit) {
+function eligible(item, limit, since = -Infinity) {
   if (!supported(item) || !Number.isFinite(limit)) return false;
   const available = item.availableAt == null ? limit : timestamp(item.availableAt);
-  return available <= limit && ['publishedAt','lastUpdatedAt','capturedAt','observedAt','generatedAt']
+  // Publication/observation may predate the slot. Acquisition and delivery may not.
+  return available >= since && available <= limit
+    && ['capturedAt','generatedAt'].every(key => item[key] == null || timestamp(item[key]) >= since)
+    && ['publishedAt','lastUpdatedAt','capturedAt','observedAt','generatedAt']
     .every(key => item[key] == null || timestamp(item[key]) <= available);
 }
 
-function validSource(source, at) {
-  if (!eligible(source, at)) return false;
+function validatedSource(source, at, since) {
+  if (!eligible(source, at, since)) return null;
   try {
     const url = new URL(source.url);
-    return url.protocol === 'https:' && !url.username && !url.password
-      && (source.date == null || (/^\d{4}-\d{2}-\d{2}$/.test(source.date)
-        && new Date(source.date).toJSON()?.slice(0,10) === source.date && source.date <= kstDate(at)));
-  } catch { return false; }
+    if (url.protocol !== 'https:' || url.username || url.password) return null;
+    return sourceTimes(source, source.availableAt == null ? at : timestamp(source.availableAt));
+  } catch { return null; }
 }
 
-const validateSource = started => raw => validSource({...raw,
-  publishedAt:raw.published_at ?? raw.publishedAt, lastUpdatedAt:raw.last_updated ?? raw.lastUpdatedAt,
-  capturedAt:raw.captured_at ?? raw.capturedAt, availableAt:raw.available_at ?? raw.availableAt}, +started);
+const validateSource = started => raw => {
+  const times = validatedSource({...raw, capturedAt:raw.captured_at ?? raw.capturedAt,
+    availableAt:raw.available_at ?? raw.availableAt}, +started);
+  if (!times) return false;
+  const {published,updated} = times;
+  return {date:published.date, ...(published.at && {publishedAt:published.at}),
+    ...(updated.at && {lastUpdatedAt:updated.at})};
+};
 
-export function validBriefing(row) {
+export function validBriefing(row, since) {
   const at = timestamp(row.collected_at);
   return row.provider === 'Perplexity' && !hasCaptureProvenance(row) && supported(row)
     && Array.isArray(row.sections) && row.sections.some(section => section?.summary?.trim())
-    && row.sections.every(section => eligible(section, at) && Array.isArray(section.sources)
+    && row.sections.every(section => eligible(section, at, since) && Array.isArray(section.sources)
       && (section.summary?.trim() ? section.sources.length > 0 : !section.sources.length)
-      && section.sources.every(source => validSource(source, timestamp(section.availableAt ?? row.collected_at))));
+      && section.sources.every(source => validatedSource(source, timestamp(section.availableAt ?? row.collected_at), since)));
 }
 
-export function validExecutive(row) {
+export function validExecutive(row, since) {
   const summary = row.executive_summary;
   const at = timestamp(summary?.generatedAt);
-  return supported(row) && summary?.provider === 'Perplexity' && eligible(summary, timestamp(row.captured_at))
+  return supported(row) && summary?.provider === 'Perplexity' && eligible(summary, timestamp(row.captured_at), since)
     && Number.isFinite(at) && kstDate(at) === row.report_date
     && Array.isArray(summary.items) && summary.items.length > 0 && summary.items.every(item => {
       const sources = item?.sources ?? [], ids = item?.indicatorIds ?? [];
-      return eligible(item, at) && item.text?.trim() && Array.isArray(sources) && Array.isArray(ids)
+      return eligible(item, at, since) && item.text?.trim() && Array.isArray(sources) && Array.isArray(ids)
         && (sources.length || ids.length)
-        && sources.every(source => validSource(source, timestamp(item.availableAt ?? summary.generatedAt)))
+        && sources.every(source => validatedSource(source, timestamp(item.availableAt ?? summary.generatedAt), since))
         && ids.every(id => Object.hasOwn(INDICATORS,id) && row.indicators?.some(i =>
           i.id === id && i.source === 'FRED' && !i.vintage && Number.isFinite(i.value)
           && ['current','stale'].includes(i.status) && i.observationDate < row.report_date
-          && timestamp(i.capturedAt) <= at && eligible(i, timestamp(item.availableAt ?? summary.generatedAt))));
+          && timestamp(i.capturedAt) <= at && eligible(i, timestamp(item.availableAt ?? summary.generatedAt), since)));
     });
 }
 
 // Shared by the local skip decision and the read-only date/phase audit.
-export function dailyCoverage(rows, session, now, allowLate, macro) {
+export function dailyCoverage(rows, session, now, allowLate, macro, since = -Infinity) {
   const cutoff = Math.min(Date.parse(session.marketOpen), Date.parse(session.date + 'T09:00:00+09:00'));
-  const validTime = at => timestamp(at) <= now && kstDate(timestamp(at)) === session.date;
+  const validTime = at => timestamp(at) >= since && timestamp(at) <= now && kstDate(timestamp(at)) === session.date;
   const candidates = rows.filter(row => {
     const at = macro ? row.captured_at : row.collected_at;
     return row.report_date === session.date && supported(row) && validTime(at)
@@ -71,20 +76,20 @@ export function dailyCoverage(rows, session, now, allowLate, macro) {
         && (row.phase !== 'preopen' || timestamp(row.available_at) < cutoff))
       && (row.phase === 'preopen' ? timestamp(at) < cutoff : allowLate && row.phase === 'late' && timestamp(at) >= cutoff);
   });
-  if (!macro) return candidates.filter(validBriefing);
+  if (!macro) return candidates.filter(row => validBriefing(row, since));
   const indicators = new Map();
   let summary;
   for (const row of candidates.sort((a,b) => timestamp(a.captured_at) - timestamp(b.captured_at))) {
     for (const item of row.indicators ?? []) {
       if (!Object.hasOwn(INDICATORS, item.id) || item.source !== 'FRED' || item.vintage
           || !Number.isFinite(item.value) || !validTime(item.capturedAt)
-          || !eligible(item, timestamp(row.captured_at)) || !['current', 'stale'].includes(item.status)
+          || !eligible(item, timestamp(row.captured_at), since) || !['current', 'stale'].includes(item.status)
           || !/^\d{4}-\d{2}-\d{2}$/.test(item.observationDate) || item.observationDate >= session.date
           || (item.status === 'current' && INDICATORS[item.id][3] && item.observationDate !== session.usSession)
           || (item.status === 'stale' && indicators.get(item.id)?.status === 'current')) continue;
       indicators.set(item.id, item);
     }
-    if (validExecutive(row)) summary = row.executive_summary;
+    if (validExecutive(row, since)) summary = row.executive_summary;
   }
   return [{indicators: Object.keys(INDICATORS).flatMap(id => indicators.get(id) ?? []), executive_summary: summary}];
 }
