@@ -13,6 +13,7 @@ import marketIntelligence from './handlers/market-intelligence.mjs';
 import pointBReplay from './handlers/point-b-replay.mjs';
 import minuteDataset from './handlers/minute-dataset.mjs';
 import simulationRuns from './handlers/simulation-runs.mjs';
+import {guiSnapshot} from './handlers/gui-snapshot.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const staticRoot = path.join(projectRoot, 'dashboard', 'swing');
@@ -46,7 +47,7 @@ async function bodyOf(request, limit = 6_000_000) {
 }
 
 async function serveStatic(request, response, pathname) {
-  const relative = pathname === '/' ? 'index.html' : decodeURIComponent(pathname.replace(/^\/+/, ''));
+  const relative = pathname === '/' ? 'gui/index.html' : decodeURIComponent(pathname.replace(/^\/+/, ''));
   const target = path.resolve(staticRoot, relative);
   if (target !== staticRoot && !target.startsWith(staticRoot + path.sep)) return json(response, 404, {message: '파일을 찾을 수 없습니다.'});
   try {
@@ -70,6 +71,15 @@ export function createLocalDashboardServer() {
       return json(outgoing, 403, {message: '로컬 주소에서만 접근할 수 있습니다.'});
     }
     const url = new URL(incoming.url ?? '/', 'http://' + host);
+    if (url.pathname === '/api/gui/v1/snapshot') {
+      if (incoming.method !== 'GET') return json(outgoing, 405, {state: 'read-only'});
+      try {
+        const result = await guiSnapshot(url.searchParams);
+        return json(outgoing, result.status, result.body);
+      } catch {
+        return json(outgoing, 503, {state: 'not-ready'});
+      }
+    }
     if (url.pathname.startsWith('/api/')) {
       if (['POST', 'PATCH', 'DELETE'].includes(incoming.method ?? '')
           && !isAllowedRequestOrigin(incoming.headers.origin, url.origin, process.env.PRISM_LOCAL_PUBLIC_ORIGIN)) {

@@ -80,7 +80,7 @@ async function savedRunResponse(run) {
   return {id: run.id, owner_id: run.owner_id, created_at: safeCreatedAt(run.created_at), summary, result};
 }
 
-function filterSavedDecisions(read, summary, result) {
+export function filterSavedDecisions(read, summary, result) {
   const current = new Set(read(DECISIONS, {ticker: 'eq.' + summary.ticker,
     and: '(target_date.gte.' + summary.start + ',target_date.lte.' + summary.end + ')'}).map(canonicalJson));
   for (const comparison of [result.agentComparison, result.orderPlanComparison]) {

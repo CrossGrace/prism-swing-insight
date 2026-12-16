@@ -325,6 +325,19 @@ function copyDatabaseSnapshot(dbPath, destination) {
   throw new Error('Local database changed while taking a read snapshot.');
 }
 
+// Unlike databaseFor, a GUI read must never bootstrap or seed a missing store.
+export async function readDashboardSnapshot(operation, root = prismStorageRoot()) {
+  const db = new DatabaseSync(path.join(storageHome(root), '4_local_database', 'prism.sqlite'), {readOnly: true});
+  try {
+    db.exec('PRAGMA query_only = ON; BEGIN');
+    const read = (table, query = {}, visible) =>
+      selectRows(db, table, query, visible).map(item => item.row);
+    return await operation(db, read);
+  } finally {
+    db.close();
+  }
+}
+
 export function createPrismLocalReadStore({root = prismStorageRoot()} = {}) {
   const dbPath = path.join(storageHome(root), '4_local_database', 'prism.sqlite');
   const localRead = async operation => {
