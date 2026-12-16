@@ -326,3 +326,74 @@ test('native capitalLadder plan uses resting buy orders without assigning import
   const external = await request(base+'paper-policy&run='+imported);
   assert.ok(external.data.orders.every(order=>order.side===null));
 });
+
+test('V3 imports distinguish absent, populated and explicitly empty trade and event ledgers', async t => {
+  const {request,save} = setup(t);
+  const trades = [{id:'1',date:day,entry:'090000',exit:'090100',buy:100,sell:110,net:10}];
+  const events = [{id:'1',date:day,time:'090000',side:'buy',price:100,shares:1}];
+  const cases = [
+    [{trades}, 1, null],
+    [{events}, null, 1],
+    [{trades:[]}, 0, null],
+    [{events:[]}, null, 0],
+    [{trades:[],events:[]}, 0, 0],
+    [{}, null, null],
+  ];
+  const rows = cases.map(([ledger],i) => ({id:'S0'+i,label:'reference',status:'REPLAYED',ledger}));
+  const period = [day,day];
+  const runs = providerRuns(ticker,period,rows);
+  for (const [index,{result}] of runs.entries()) {
+    const [,exits,fills] = cases[index];
+    assert.equal(result.provider.hasTrades,exits !== null);
+    assert.equal(result.provider.hasEvents,fills !== null);
+  }
+  for (const source of [
+    {schema:'prism-swing-v3',ticker,windows:{validation:{period}},providers:{rows}},
+    {schema:'prism-provider-runs-v1',runs},
+  ]) {
+    const saved = importSimulationRuns({file:'v3.json',content:JSON.stringify(source)},'local');
+    for (const [index,run] of saved.entries()) {
+      const [,exits,fills] = cases[index];
+      await save('prism_simulation_runs',run);
+      const {data} = await request(base+'paper-policy&run='+run.id);
+      assert.equal(data.exits?.length ?? null,exits);
+      assert.equal(data.fills?.length ?? null,fills);
+    }
+  }
+});
+
+test('legacy V3 imports cannot prove empty sub-ledgers from hasLedger alone', async t => {
+  const {request,save} = setup(t);
+  const event = {date:day,time:'090000',side:'buy',price:100,shares:1};
+  const trade = {date:day,entry:'090000',exit:'090100',buy:100,sell:110,net:10};
+  const rows = [{events:[event]}, {trades:[trade]}, {trades:[],events:[]}];
+  for (const [index,ledger] of rows.entries()) {
+    const result = {version:2,trades:[],events:[],...ledger,orders:[],
+      provider:{id:'S00',status:'REPLAYED',hasLedger:true,decisions:[]}};
+    const summary = {ticker,name:'legacy',start:day,end:day};
+    const imported = importSimulationRuns({file:'legacy.json',content:JSON.stringify({
+      schema:'prism-provider-runs-v1',runs:[{summary,result}],
+    })},'local')[0];
+    const stored = {id:id.replace('1',String(index+4)),owner_id:'local',summary,
+      result:{...result,historySource:{kind:'import'}}};
+    for (const run of [stored,imported]) {
+      await save('prism_simulation_runs',run);
+      const {data} = await request(base+'paper-policy&run='+run.id);
+      assert.equal(data.fills?.length ?? null,index === 0 ? 1 : null);
+      assert.equal(data.exits?.length ?? null,index === 1 ? 1 : null);
+      assert.deepEqual(data.orders,[]);
+    }
+  }
+});
+
+test('native supervised replay without import flags keeps genuine zero counts', async t => {
+  const {request,save} = setup(t);
+  const run = createRun({...dataset,sessions:[[warmup,bars(100000)],[day,bars(100000)]]},
+    {policy:{...POINT_A.policy,entryMode:'restingLadder',adaptivePricing:true},
+      scope:'all',start:day,end:day,initialCapital:10000000});
+  assert.equal(run.result.provider.hasLedger,true);
+  await save('prism_simulation_runs',{id,owner_id:'local',...run});
+  const {data} = await request(base+'paper-policy&run='+id);
+  assert.deepEqual(data.fills,[]);
+  assert.deepEqual(data.exits,[]);
+});

@@ -16,6 +16,7 @@ export function providerRuns(ticker, [start, end], rows) {
       result: {version: 2, policy, metrics: ledger?.metrics ?? {initialCapital: BENCHMARK_CAPITAL},
         trades: ledger?.trades ?? [], events: ledger?.events ?? [], orders: ledger?.orders,
         provider: {id, status, coverage, observations, apiCostKrw, net, hasLedger: Boolean(ledger),
+          hasTrades: Array.isArray(ledger?.trades), hasEvents: Array.isArray(ledger?.events),
           decisions: decisions ?? []}},
     };
   });

@@ -134,6 +134,9 @@ function providerRun({summary, result}) {
     status: label(row.status), action: label(row.action), applied: row.applied === true,
     apiCostKrw: optional(row.apiCostKrw), evidence: rows(row.evidence, 12, evidence),
   }));
+  // Older V3 exports filled both missing arrays with []. Only populated rows prove presence there.
+  const trades = rows(result.trades ?? [], 10000, trade);
+  const events = rows(result.events ?? [], 10000, event);
   const orders = result.orders == null ? undefined : rows(result.orders, 10000, row => ({
     date: date(row.date), time: row.time ? time(row.time) : null, stage: integer(row.stage),
     limit: number(row.limit), status: label(row.status), fillTime: row.fillTime ? time(row.fillTime) : null,
@@ -143,8 +146,10 @@ function providerRun({summary, result}) {
   }));
   return {ticker: summary.ticker, name: summary.name, start: summary.start, end: summary.end,
     count: summary.count, policy: result.policy, metrics: result.metrics ?? {}, orders,
-    trades: rows(result.trades ?? [], 10000, trade), events: rows(result.events ?? [], 10000, event),
+    trades, events,
     provider: {id: provider.id, status: provider.status, hasLedger: provider.hasLedger, decisions,
+      hasTrades: trades.length > 0 || (provider.hasTrades === true && Array.isArray(result.trades)),
+      hasEvents: events.length > 0 || (provider.hasEvents === true && Array.isArray(result.events)),
       net: optional(provider.net), apiCostKrw: optional(provider.apiCostKrw),
       coverage: optional(provider.coverage), observations: optional(provider.observations)}};
 }

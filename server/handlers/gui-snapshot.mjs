@@ -67,8 +67,14 @@ function replay(result, summary, store) {
   }
   function rows(source, fields, kind) {
     if (missingLedger || !Array.isArray(source)) return null;
-    // The importer normalizes omitted ledgers to []. Keep each supplied ledger independently.
-    if (!source.length && imported && result.provider?.hasLedger !== true) return null;
+    // Native replays retain real arrays. Older imports may have synthesized either empty list.
+    if (!source.length && imported) {
+      const provider = result.provider;
+      if (provider?.hasLedger !== true) return null;
+      const native = !result.historySource;
+      if (kind === 'fill' && (provider.hasEvents ?? native) !== true) return null;
+      if (kind === 'exit' && (provider.hasTrades ?? native) !== true) return null;
+    }
     return source.map(row => {
       const item = {...pick(row, fields), kind, links: links(row)};
       // runOrderPlanReplay executes a resting ladder even for a capitalLadder policy.
