@@ -211,6 +211,7 @@ async function request(ticker, date, options) {
 }
 
 export function mountMarketIntelligence() {
+  if (document.querySelector?.('meta[name="prism-mi-reader"]')) return location.replace('/#/market-intelligence');
   if (mounted) return;
   mounted = true;
   const company = lookup('company');

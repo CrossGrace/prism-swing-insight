@@ -66,13 +66,15 @@ export async function paperDecision(paper, ticker, date) {
   active.add(id);
   try {
     const evidence = await paperEvidence(paper, {ticker, date, asOf});
+    // v1 has no sealed contemporaneous receipt, even for a complete archive.
+    check(!paper.requireObserved && policy !== 'point-b-research-v2', 'MI_UNSEALED');
     const request = {mode: 'paper', pit: false, api: 1, lane: 'archive',
       version: AGENT_VERSION, policy, ticker, date, asOf, evidence};
     const requestHash = digest(request);
     const read = async key => (await store(table, {id: 'eq.' + key, limit: 1}))[0];
     function fresh() {
       const now = current();
-      check(evidence.every(e => now - Date.parse(e.captured) <= maxAgeMs), 'MI_STALE');
+      check(evidence.every(e => e.kind === 'summary' || now - Date.parse(e.captured) <= maxAgeMs), 'MI_STALE');
       return now;
     }
     const sent = fresh();

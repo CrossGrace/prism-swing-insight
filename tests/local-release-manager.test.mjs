@@ -128,3 +128,35 @@ test('allows only loopback or one exact configured HTTPS origin for write reques
   assert.equal(isAllowedRequestOrigin(publicOrigin, localOrigin, publicOrigin + '/other'), false);
   assert.equal(isAllowedRequestOrigin(undefined, localOrigin, publicOrigin), false);
 });
+
+test('archive pair reaches normal and midnight dashboard children only when explicit', async t => {
+  const {startDashboard, workerEnvironment} = await import('../deploy/local-release-manager.mjs');
+  const {mkdirSync} = await import('node:fs');
+  const {once} = await import('node:events');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'mi-handoff-'));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  mkdirSync(path.join(dir, 'server/handlers'), {recursive:true});
+  writeFileSync(path.join(dir, 'server/local-dashboard.mjs'), `
+    const {PRISM_MI_PORT, PRISM_MI_LANE, PRISM_LOCAL_ATTEST, FRED_API_KEY} = process.env;
+    const {writeFileSync} = await import('node:fs');
+    writeFileSync('received.json', JSON.stringify([PRISM_MI_PORT, PRISM_MI_LANE, PRISM_LOCAL_ATTEST, FRED_API_KEY]));
+  `);
+  const pair = {PRISM_MI_PORT:'18785', PRISM_MI_LANE:'archive', FRED_API_KEY:'dummy'};
+  const run = (env, attest = false) => startDashboard(dir, 18333, dir, attest, env);
+  assert.throws(() => run(pair), /mi_reader_required/);
+  writeFileSync(path.join(dir, 'server/handlers/mi-reader.mjs'), '');
+  for (const bad of [{PRISM_MI_PORT:'18785'}, {PRISM_MI_LANE:'archive'},
+    {...pair, PRISM_MI_LANE:'fixture'}, {...pair, PRISM_MI_LANE:''},
+    ...['','0','01','18333','65536','1x','１２','12\n'].map(PRISM_MI_PORT => ({...pair, PRISM_MI_PORT}))])
+    assert.throws(() => run(bad), /mi_archive_config/);
+  for (const [env, attest] of [[{}, false], [pair, false], [pair, true]]) {
+    const child = run(env, attest);
+    assert.deepEqual(await once(child, 'exit'), [0, null]);
+    const output = readFileSync(path.join(dir, 'received.json'), 'utf8');
+    assert.deepEqual(JSON.parse(output), [env.PRISM_MI_PORT ?? null, env.PRISM_MI_LANE ?? null,
+      attest ? '1' : null, null]);
+  }
+  const worker = workerEnvironment(dir, pair);
+  assert.equal(worker.PRISM_MI_LANE, undefined);
+  assert.equal(worker.PRISM_MI_PORT, undefined);
+});

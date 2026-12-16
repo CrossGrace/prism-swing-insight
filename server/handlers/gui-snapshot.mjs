@@ -1,3 +1,4 @@
+import {miSnapshot} from './mi-reader.mjs';
 import {readDashboardSnapshot} from '../../tools/prism_local_store.mjs';
 import {verifiedMarketStore} from '../../tools/local_market_intelligence_intake.mjs';
 import * as marketTables from '../../tools/market_intelligence_tables.mjs';
@@ -185,8 +186,9 @@ function dataset(db, ticker, id) {
 
 export async function guiSnapshot(query, root) {
   const ticker = query.get('ticker'), view = query.get('view'), id = query.get('run');
+  if (view === 'market-intelligence') return miSnapshot(query);
   const review = ['live-policy', 'paper-policy'].includes(view);
-  if (!TICKERS.has(ticker) || !review && !['live-status', 'market-intelligence', 'agentic-decision'].includes(view)
+  if (!TICKERS.has(ticker) || !review && !['live-status', 'agentic-decision'].includes(view)
       || id !== null && (!review || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id))
       || query.size !== (id === null ? 2 : 3)) return {status: 400, body: {state: 'invalid'}};
   return readDashboardSnapshot(async (db, read) => {
@@ -195,7 +197,6 @@ export async function guiSnapshot(query, root) {
     if (!review) {
       const cutoff = Date.now();
       const store = await verifiedMarketStore(read, cutoff);
-      if (view === 'market-intelligence') return ok(marketPresentation(store, ticker, cutoff));
       return ok({decisions: store(DECISIONS, {ticker: 'eq.' + ticker, order: 'target_date.desc', limit: 30}).filter(row => !row.synthetic).map(decision)});
     }
     // Project summaries in SQLite. Never materialize the entire replay archive in JS.

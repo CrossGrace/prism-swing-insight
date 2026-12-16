@@ -497,14 +497,15 @@ function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1) {
 export async function compare(
   days,
   packets = {},
-  { stress = false, policyVersion: requestedPolicyVersion } = {},
+  { stress = false, policyVersion: requestedPolicyVersion, onOnly = false } = {},
 ) {
   const recordedVersions = [
     ...new Set(Object.values(packets).map((packet) => packet?.policyVersion).filter(Boolean)),
   ];
-  const policyVersion = requestedPolicyVersion ?? recordedVersions[0] ?? POINT_B_POLICY_V1;
+  const policyVersion = requestedPolicyVersion ?? recordedVersions[0] ?? (onOnly ? POINT_B_POLICY_V2 : POINT_B_POLICY_V1);
   requireThat(
-    recordedVersions.length <= 1 &&
+    (!onOnly || policyVersion === POINT_B_POLICY_V2) &&
+      recordedVersions.length <= 1 &&
       recordedVersions.every((version) => version === policyVersion) &&
       POINT_B_POLICY_VERSIONS.includes(policyVersion),
     'INVALID_POLICY_VERSION',
@@ -520,9 +521,12 @@ export async function compare(
     'INVALID_SESSIONS',
   );
   const audit = await Promise.all(
-    days.map(({ date }) => decide(date, packets[date], undefined, policyVersion)),
+    days.map(({ date }) => {
+      const packet = packets[date];
+      return decide(date, onOnly && packet?.pit === false ? undefined : packet, undefined, policyVersion);
+    }),
   );
-  const off = simulate(days, null, stress, POINT_B_POLICY_V1);
+  const off = onOnly ? null : simulate(days, null, stress, POINT_B_POLICY_V1);
   const on = simulate(days, new Map(audit.map((row) => [row.date, row])), stress, policyVersion);
   const observed = audit.filter((row) => row.plan && !row.synthetic).length;
   const simulated = audit.filter((row) => row.plan && row.synthetic).length;
@@ -538,7 +542,7 @@ export async function compare(
     audit,
     coverage,
     off,
-    on: { ...on, net: complete ? on.net : null },
-    difference: complete ? on.net - off.net : null,
+    on: { ...on, net: complete && (!onOnly || on.events.length > 0) ? on.net : null },
+    difference: complete && off ? on.net - off.net : null,
   };
 }
