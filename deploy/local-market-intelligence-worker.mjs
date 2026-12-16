@@ -15,7 +15,7 @@ import {createPrismLocalStore} from '../tools/prism_local_store.mjs';
 const day = 86_400_000;
 const nextDate = date => new Date(Date.parse(date) + day).toISOString().slice(0, 10);
 
-function calendar(date, env) {
+export function calendar(date, env) {
   const python = env.PRISM_MI_PYTHON;
   if (!python || !path.isAbsolute(python)) throw new Error('calendar_python_required');
   const result = spawnSync(python, ['-B', 'tools/market_intelligence_calendar.py',

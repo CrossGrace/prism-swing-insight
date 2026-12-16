@@ -26,6 +26,7 @@ const reportProvenance = report => {
     return '과거 복원 · 실측 아님';
   if (report.phase === 'preopen' && report.sourceClass === 'observed')
     return '장전 실측 · 출처 확인';
+  if (report.stage === 'summary' && report.phase === 'preopen') return '장전 일일 요약';
   if (report.phase === 'late') return '장전 마감 이후 수집';
   return 'provenance 미확인';
 };
@@ -122,7 +123,7 @@ function appendSource(parent, source, text) {
   parent.append(link);
 }
 
-function renderMacro(container, macro, available) {
+function renderMacro(container, macro, available, dailyMacro) {
   container.replaceChildren();
   if (available === undefined) return;
   const data = element('section', '');
@@ -157,13 +158,14 @@ function renderMacro(container, macro, available) {
     list.append(row);
   }
   data.append(list);
-  const executive = macro.executive_summary;
+  const editorial = dailyMacro?.executive_summary ? dailyMacro : macro;
+  const executive = editorial.executive_summary;
   if (!Array.isArray(executive?.items) || !executive.items.length) summary.append(element('p', '저장된 요약이 없습니다.'));
   else {
     summary.append(element('p', reportProvenance({
-      ...macro, phase: macro.summaryPhase ?? macro.phase,
-      sourceClass: macro.summarySourceClass ?? macro.sourceClass,
-      reconstructed: macro.summaryReconstructed ?? macro.reconstructed,
+      ...editorial, phase: editorial.summaryPhase ?? editorial.phase,
+      sourceClass: editorial.summarySourceClass ?? editorial.sourceClass,
+      reconstructed: editorial.summaryReconstructed ?? editorial.reconstructed,
     }) + ' · ' + (executive.provider ?? '제공자 미기록')));
     for (const item of executive.items) {
       const paragraph = element('p', item.text);
@@ -189,12 +191,13 @@ function renderMacro(container, macro, available) {
   container.append(data, summary);
 }
 
-function renderRecords({report, archive, macro, macroAvailable} = {}) {
-  renderMacro(lookup('macro'), macro, macroAvailable);
+function renderRecords({report, archive, macro, dailyReport, dailyMacro, macroAvailable} = {}) {
+  renderMacro(lookup('macro'), macro, macroAvailable, dailyMacro);
   const container = lookup('report');
   container.replaceChildren();
   renderArchive(container, archive);
   renderReport(container, report);
+  if (dailyReport && report?.intakeId) renderReport(container, dailyReport);
 }
 
 async function request(ticker, date, options) {
@@ -230,7 +233,7 @@ export function mountMarketIntelligence() {
     const requestedDate = selectedDate;
     renderRecords();
     try {
-      const {report, archive, macro, macroAvailable, enabled, recentDates} = await request(company.value, requestedDate, {signal: controller.signal});
+      const {report, archive, macro, dailyReport, dailyMacro, macroAvailable, enabled, recentDates} = await request(company.value, requestedDate, {signal: controller.signal});
       if (controller.signal.aborted) return;
       subscription.checked = enabled === true;
       subscription.disabled = enabled === null;
@@ -241,7 +244,7 @@ export function mountMarketIntelligence() {
         : [new Option('저장된 날짜 없음', '')]));
       date.disabled = dates.length === 0;
       date.value = selectedDate || dates[0] || '';
-      renderRecords({report, archive, macro, macroAvailable});
+      renderRecords({report, archive, macro, dailyReport, dailyMacro, macroAvailable});
       status.textContent = report || archive || macro ? '' : (requestedDate ? '선택한 날짜에 저장된 시황이 없습니다.' : '아직 저장된 시황이 없습니다.');
       if (macro && !report && !archive) lookup('report').append(element('p', '선택한 날짜에 이 종목의 브리핑이 없습니다.'));
     } catch (error) {

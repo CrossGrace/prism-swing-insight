@@ -1,3 +1,5 @@
+import {sourceTimes, sourceInstant} from './market_intelligence_source_time.mjs';
+import {bounds} from './krx_sessions_2026.mjs';
 import {createHash, randomUUID} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {LUNA_EFFORT, LUNA_MODEL} from '../dashboard/swing/policy-lab/runtime/v3-decisions.mjs';
@@ -57,8 +59,10 @@ function safeDate(value) {
   if (/^\d{4}-\d{2}-\d{2}$/.test(raw) && isDate(raw)) {
     return {date: raw, at: null, precision: 'date'};
   }
-  if (/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw) && Number.isFinite(Date.parse(raw))) {
-    return {date: raw.slice(0, 10), at: new Date(raw).toISOString(), precision: 'timestamp'};
+  if (/^\d{4}-\d{2}-\d{2}[ T]/i.test(raw)) {
+    const ms = sourceInstant(raw);
+    if (!Number.isFinite(ms)) throw new Error('invalid_source_time');
+    return {date: raw.slice(0, 10), at: iso(ms), precision: 'timestamp'};
   }
   return {date: null, at: null, precision: 'unknown'};
 }
@@ -69,8 +73,8 @@ const textValue = (value, limit = 2400) => typeof value === 'string'
 export function capturePhase(value) {
   const {hour, minute} = kstParts(value);
   const clockMinutes = Number(hour) * 60 + Number(minute);
-  return clockMinutes < 9 * 60 ? 'preopen'
-    : clockMinutes < 15 * 60 + 30 ? 'intraday' : 'postclose';
+  const {open, close} = bounds(kstDate(value));
+  return clockMinutes < open ? 'preopen' : clockMinutes < close ? 'intraday' : 'postclose';
 }
 
 export function normalizeSourceUrl(raw) {
@@ -136,10 +140,9 @@ export function normalizePerplexityResults(body, {
     const title = textValue(raw?.title, 240);
     const excerpt = textValue(raw?.snippet ?? raw?.excerpt, 2400);
     if (!url || !title) return;
-    const publishedRaw = typeof raw.date === 'string' ? raw.date.slice(0, 80) : null;
-    const updatedRaw = typeof raw.last_updated === 'string' ? raw.last_updated.slice(0, 80) : null;
-    const published = safeDate(publishedRaw).at;
-    const updated = safeDate(updatedRaw).at;
+    const times = sourceTimes(raw,sourceInstant(capturedAt));
+    if (!times) throw new Error('invalid_source_time');
+    const {published:{raw:publishedRaw,at:published}, updated:{raw:updatedRaw,at:updated}} = times;
     const documentId = 'perplexity-url:' + sha256(url);
     const result = contentRecord({
       kind: 'perplexity_search', ticker, source: 'Perplexity Search API',
@@ -292,6 +295,7 @@ export function matchesCapturedVersion(row) {
       rcept_no: row.source_id?.split(':')[1], report_nm: row.title, rcept_dt: row.published_raw,
     }]}, {capturedAt: row.captured_at});
   } else if (row.kind === 'perplexity_search') {
+    if (!sourceTimes({date:row.published_raw,last_updated:row.last_updated_raw}, sourceInstant(row.captured_at))) return false;
     [rebuilt] = normalizePerplexityResults({results: [{
       url: row.url, title: row.title, snippet: row.excerpt,
       date: row.published_raw, last_updated: row.last_updated_raw,
@@ -614,7 +618,7 @@ export async function runPerplexityCapture({
 export async function runOfficialCapture({
   store, session, slotHour, dispatch, runId = randomUUID(), fredKey = process.env.FRED_API_KEY,
   dartKey = process.env.DART_API_KEY, dartCorpCode = process.env.DART_CORP_CODE_010060,
-  dartBeginDate = session?.date, dartEndDate = session?.date,
+  dartBeginDate = session?.date, dartEndDate = session?.date, partial,
   indicatorIds = Object.keys(INDICATORS), fetcher = fetch, clock = () => new Date(),
 }) {
   const startedAt = iso(clock());
@@ -641,15 +645,24 @@ export async function runOfficialCapture({
   let fred = {indicators: [], evidence: [], failed_series: [], status: 'failed'};
   let dart = {captured_at: null, evidence: [], status: 'unconfigured'};
   let dartError = null;
+  // Keep the original receipts. Never stamp a cached observation with the retry time.
+  const prior = partial?.evidence ?? [];
+  const cached = prior.filter(item => item.kind === 'official_macro').map(row => row.indicator);
+  const pending = indicatorIds.filter(id => !cached.some(item => item.id === id));
   async function readFred() {
+    if (!pending.length) { fred.status = 'success'; return; }
     try {
-      if (fredKey?.trim()) fred = await collectFredIndicators({session, apiKey: fredKey, indicatorIds, fetcher, clock});
+      if (fredKey?.trim()) fred = await collectFredIndicators({session, apiKey: fredKey, indicatorIds: pending, fetcher, clock});
       else fred.failed_series = [{series: null, error: 'missing_fred_config'}];
     } catch (error) {
       fred.failed_series = [{series: null, error: safeErrorCode(error)}];
     }
   }
   async function readDart() {
+    if (partial?.run.dart_status === 'success') {
+      dart = {status:'success', evidence:[], captured_at:partial.run.dart_captured_at};
+      return;
+    }
     if (dartKey?.trim() && /^\d{8}$/.test(dartCorpCode ?? '')) {
       try {
         dart = await fetchOpenDartFilings({
@@ -672,13 +685,15 @@ export async function runOfficialCapture({
   try {
     const rawEvidence = [...fred.evidence, ...dart.evidence];
     const {inserted, meaningful, persisted, receipts} = await addVersionedEvidence(store, rawEvidence, {runId});
+    fred.indicators.push(...cached);
+    const changeCount = meaningful.length + (partial?.run.meaningful_change_count ?? 0);
     const allCurrent = fred.status === 'success'
       && fred.indicators.length === indicatorIds.length
       && fred.indicators.every(item => item.status === 'current' && Number.isFinite(item.value));
     const complete = allCurrent && dart.status === 'success';
     const sourceTimes = [fred.captured_at, dart.captured_at].filter(value => Number.isFinite(timestamp(value)));
     const capturedAt = sourceTimes.sort().at(-1) ?? null;
-    const status = complete ? meaningful.length ? 'changed' : 'no_change'
+    const status = complete ? changeCount ? 'changed' : 'no_change'
       : persisted.length ? 'partial' : 'failed';
     const error = fred.failed_series.length ? 'fred_source_incomplete' : dartError;
     const run = runRow({
@@ -691,7 +706,13 @@ export async function runOfficialCapture({
       run.version_hashes = recordHashes(persisted);
     }
     run.version_count = inserted.length;
-    run.meaningful_change_count = meaningful.length;
+    if (partial) {
+      run.reused_receipt_ids = partial.receipts.map(item => item.id);
+      if (partial.run.dart_status === 'success') run.dart_run_id = partial.run.dart_run_id ?? partial.run.id;
+      persisted.push(...prior);
+      receipts.push(...partial.receipts);
+    }
+    run.meaningful_change_count = changeCount;
     run.dart_status = dart.status;
     run.dart_captured_at = dart.captured_at;
     await recordRun(store, run, dispatch);
@@ -812,16 +833,17 @@ export async function summarizeWithLuna({
 }
 
 export async function maybeSummarize({
-  store, slotHour, meaningfulChanges = [], evidence, asOf, key,
+  store, slotHour, sourceRunIds, meaningfulChanges = [], meaningfulChangeCount = meaningfulChanges.length, evidence, asOf, key,
   fetcher = fetch, clock = () => new Date(), policy = 'optimized',
 }) {
-  if (!summaryDecision({slotHour, meaningfulChangeCount: meaningfulChanges.length, policy})) {
+  if (!summaryDecision({slotHour, meaningfulChangeCount, policy})) {
     return {status: 'skipped_no_change', summary: null};
   }
   const result = await summarizeWithLuna({key, evidence, asOf, fetcher, clock});
   const stable = canonicalJson(result.summary);
   const row = {
-    id: sha256('summary|' + result.evidence_ids.slice().sort().join('|') + '|' + stable),
+    ...(sourceRunIds && {source_run_ids: sourceRunIds}),
+    id: sha256('summary|' + (sourceRunIds?.join('|') ?? '') + result.evidence_ids.slice().sort().join('|') + '|' + stable),
     ticker: '010060', as_of: asOf, generated_at: result.generated_at,
     as_of_kst: kstIso(asOf), generated_at_kst: kstIso(result.generated_at),
     model: result.model, effort: result.effort, evidence_ids: result.evidence_ids,

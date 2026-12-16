@@ -54,25 +54,46 @@ async function fetchCloses(series, since, fetcher = fetch) {
   const url = series === 'NASDAQ'
     ? 'https://fred.stlouisfed.org/graph/fredgraph.csv?id=NASDAQCOM&cosd=' + since
     : TAN;
-  const response = await fetcher(url, {signal: AbortSignal.timeout(20_000)});
+  const response = await fetcher(url, {redirect: 'error', signal: AbortSignal.timeout(20_000)});
   if (!response.ok) throw new Error('Close provider HTTP ' + response.status);
   const body = await response.text();
   return (series === 'NASDAQ' ? nasdaqCloses : solarCloses)(body);
 }
 
-async function collectCloses() {
-  const store = marketIntelligenceStore();
-  const dayAgo = days => new Date(Date.now() - days * DAY).toISOString().slice(0, 10);
+export function validLocalClose(record, series, marketDate, cutoff) {
+  const row = record?.payload;
+  return row?.id === 'MI-close:' + series + ':' + marketDate && record.id === row.id
+    && row.marketDate === marketDate && row.series === series && record.series === series
+    && row.source === feeds[series].source && row.url === feeds[series].url && record.source === row.source
+    && row.historicalOnly === false && row.availabilityBasis === 'captured'
+    && !row.reconstructed && !row.synthetic && !row.partial && !row.backfilled
+    && Number.isFinite(row.close) && row.close > 0 && Number.isFinite(row.value)
+    && row.availableAt === record.available_at && row.observedAt === record.observed_at
+    && row.observedAt === marketDate + 'T21:00:00Z'
+    && Date.parse(row.availableAt) >= Date.parse(row.observedAt) && Date.parse(row.availableAt) <= cutoff;
+}
+
+export async function collectCloses({store = marketIntelligenceStore(), session, fetcher = fetch, clock = () => new Date(), log = console.log} = {}) {
+  const dayAgo = days => new Date(+clock() - days * DAY).toISOString().slice(0, 10);
   const entries = await Promise.allSettled(Object.keys(feeds).map(async series => {
-    const closes = await fetchCloses(series, dayAgo(14));
-    const rows = closeObservations(series, closes, new Date().toISOString(), dayAgo(7));
+    if (session) {
+      const id = 'MI-close:' + series + ':' + session.usSession;
+      const [prior] = await store('prism_v3_market_history', {id: 'eq.' + id});
+      if (prior) {
+        if (validLocalClose(prior, series, session.usSession, +clock())) return;
+        throw new Error('close_conflict');
+      }
+    }
+    const closes = await fetchCloses(series, dayAgo(14), fetcher);
+    const rows = closeObservations(series, closes, clock().toISOString(), dayAgo(7));
+    if (session && !rows.some(row => row.marketDate === session.usSession)) throw new Error('missing_close');
     if (!rows.length) throw new Error('No recent completed sessions for ' + series);
     const records = rows.map(row => ({id: row.id, ticker: row.ticker ?? null, series: row.series,
       observed_at: row.observedAt, available_at: row.availableAt, source: row.source, payload: row}));
     await store('prism_v3_market_history', {on_conflict: 'id'}, {
       method: 'POST', body: JSON.stringify(records), prefer: 'resolution=ignore-duplicates',
     });
-    console.log(series + ': ' + rows.length + ' completed observations checked');
+    log(series + ': ' + rows.length + ' completed observations checked');
   }));
   const failed = Object.keys(feeds).flatMap((series, index) => {
     const entry = entries[index];

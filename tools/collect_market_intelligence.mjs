@@ -35,18 +35,34 @@ function sourceLink(result, reportDate) {
   }
 }
 
-export function readMarketResearch(body, reportDate) {
+export function readMarketResearch(body, reportDate, validate) {
   if (body.status !== 'completed' || !Array.isArray(body.output)) throw new Error('Provider response incomplete.');
   const output = body.output.filter(item => item.type === 'message').flatMap(item => item.content ?? [])
     .filter(item => item.type === 'output_text').map(item => item.text).join('');
   const summaries = JSON.parse(output);
   const links = new Map(body.output.filter(item => item.type === 'search_results')
     .flatMap(item => item.results ?? []).map(result => [result.id, sourceLink(result, reportDate)]));
+  // Check raw references before URL normalization, de-duplication or dropping unknown IDs.
+  if (validate) {
+    const raw = new Map();
+    for (const result of body.output.filter(item => item.type === 'search_results').flatMap(item => item.results ?? [])) {
+      if (raw.has(result.id)) throw Error('ambiguous_source');
+      raw.set(result.id, result);
+    }
+    for (const item of Object.values(summaries)) {
+      for (const id of item.source_ids ?? []) {
+        const link = links.get(id);
+        const metadata = link && validate(raw.get(id));
+        if (!metadata) throw Error('ineligible_source');
+        Object.assign(link,metadata);
+      }
+    }
+  }
   return {summaries, links};
 }
 
-export function reportSections(body, reportDate) {
-  const {summaries, links} = readMarketResearch(body, reportDate);
+export function reportSections(body, reportDate, validate) {
+  const {summaries, links} = readMarketResearch(body, reportDate, validate);
   const sections = Object.keys(SECTIONS).map(id => {
     const entry = summaries[id];
     if (typeof entry?.summary !== 'string' || !Array.isArray(entry.source_ids)) {
@@ -55,6 +71,7 @@ export function reportSections(body, reportDate) {
     const sources = [...new Map(entry.source_ids.map(key => links.get(key)).filter(Boolean)
       .map(source => [source.url, source])).values()].slice(0, 6);
     const summary = entry.summary.trim().slice(0, 1600);
+    if (validate && summary && !sources.length) throw Error('missing_sources');
     return {id, summary: sources.length && summary ? summary : null, sources: summary ? sources : []};
   });
   if (!sections.some(section => section.summary)) throw new Error('No report sections with traceable sources.');
@@ -93,7 +110,7 @@ export async function fetchMarketResearch({key, input, fetcher, name, schema, ma
   return response.json();
 }
 
-export async function collectMarketIntelligence({store, key, allowLate = false, fetcher = fetch,
+export async function collectMarketIntelligence({store, key, validateSource, allowLate = false, fetcher = fetch,
   clock = () => new Date(), log = console.log}) {
   const start = clock();
   const {year, month, day, hour} = koreanDateTime(start);
@@ -120,7 +137,7 @@ export async function collectMarketIntelligence({store, key, allowLate = false, 
         method: 'POST', prefer: 'resolution=ignore-duplicates,return=representation',
         body: JSON.stringify({ticker, report_date: reportDate, collected_at: collected.toISOString(),
           provider: 'Perplexity', phase: Number(finished.hour) < 9 ? 'preopen' : 'late',
-          sections: reportSections(body, reportDate), cost_usd: Number.isFinite(total) && total >= 0 ? total : null}),
+          sections: reportSections(body, reportDate, validateSource?.(startedAt)), cost_usd: Number.isFinite(total) && total >= 0 ? total : null}),
       });
       log(ticker + ' ' + reportDate + (saved.length ? ' saved' : ' already saved'));
     } catch (error) {

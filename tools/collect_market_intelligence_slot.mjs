@@ -6,9 +6,9 @@ import {INDICATORS} from './collect_market_intelligence_macro.mjs';
 import {
   maybeSummarize, recordRun, runOfficialCapture, runPerplexityCapture,
 } from './market_intelligence_capture.mjs';
-import {createObservedPreopenSnapshot} from './market_intelligence_preopen.mjs';
+import {createObservedPreopenSnapshot, validEvidenceAt} from './market_intelligence_preopen.mjs';
 
-const intradayIndicatorIds = ['NASDAQCOM', 'SP500', 'DEXKOUS', 'DGS2', 'DGS10', 'VIXCLS', 'DFEDTARU'];
+export const intradayIndicatorIds = ['NASDAQCOM', 'SP500', 'DEXKOUS', 'DGS2', 'DGS10', 'VIXCLS', 'DFEDTARU'];
 const iso = value => new Date(value).toISOString();
 const kstDate = value => {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -44,17 +44,18 @@ export async function collectMarketIntelligenceSlot({
   searchKey, searchQuery = 'OCI Holdings 010060 official filing earnings solar polysilicon policy',
   searchType = 'web', summaryKey, summaryPolicy = 'optimized', indicatorIds,
   fetcher = fetch, searchFetcher = fetcher, officialFetcher = fetcher, summaryFetcher = fetcher,
-  clock = () => new Date(), summarize = true, runIds, dispatch,
+  clock = () => new Date(), summarize = true, runIds, dispatch, resume = {},
 }) {
   if (typeof store !== 'function') throw new Error('missing_local_store');
+  if (slotHour === 8 && Object.keys(resume).length) throw new Error('invalid_resume');
   const selectedIndicators = indicatorIds ?? (slotHour === 8 || slotHour >= 16
     ? Object.keys(INDICATORS) : intradayIndicatorIds);
   const [official, search] = await Promise.all([
-    runOfficialCapture({
-      store, session, slotHour, dispatch, fredKey, dartKey, dartCorpCode,
+    resume.official ?? runOfficialCapture({
+      store, session, slotHour, dispatch, fredKey, dartKey, dartCorpCode, partial:resume.partial,
       dartBeginDate, dartEndDate, indicatorIds: selectedIndicators, runId: runIds?.official, fetcher: officialFetcher, clock,
     }),
-    runPerplexityCapture({
+    resume.search ?? runPerplexityCapture({
       store, session, slotHour, dispatch, key: searchKey, query: searchQuery,
       searchType, runId: runIds?.search, fetcher: searchFetcher, clock,
     }),
@@ -68,17 +69,20 @@ export async function collectMarketIntelligenceSlot({
     official, search, preopen, summary: {status: 'disabled', summary: null},
   };
 
-  const meaningfulChanges = [...(official.meaningful_changes ?? []), ...(search.meaningful_changes ?? [])];
+  const meaningfulChangeCount = (official.run?.meaningful_change_count ?? 0) + (search.run?.meaningful_change_count ?? 0);
   const summaryEvidence = [...evidenceAtLatestReceipt(official), ...evidenceAtLatestReceipt(search)];
   const summaryStartedAt = iso(clock());
   let summaryResult = {status: 'skipped_no_change', summary: null};
   let summaryError = null;
   const sourcesSucceeded = ['changed', 'no_change'].includes(official.status)
-    && ['changed', 'no_change'].includes(search.status);
+    && ['changed', 'no_change'].includes(search.status) && search.receipts?.length
+    && [official, search].every(result => result.receipts.length === result.evidence.length
+      && result.receipts.every((receipt, index) => validEvidenceAt(result.evidence[index], receipt,
+        session.date, Date.parse(summaryStartedAt))));
   if (sourcesSucceeded) {
     try {
       summaryResult = await maybeSummarize({
-        store, slotHour, meaningfulChanges, evidence: summaryEvidence,
+        sourceRunIds: [official.run.id, search.run.id], store, slotHour, meaningfulChangeCount, evidence: summaryEvidence,
         asOf: iso(clock()), key: summaryKey, fetcher: summaryFetcher, clock, policy: summaryPolicy,
       });
     } catch (error) {
@@ -98,9 +102,10 @@ export async function collectMarketIntelligenceSlot({
     captured_at: summaryCapturedAt,
     captured_at_kst: summaryCapturedAt
       ? new Date(Date.parse(summaryCapturedAt) + 9 * 3_600_000).toISOString().replace(/Z$/, '+09:00') : null,
+    source_run_ids: [official.run?.id, search.run?.id], summary_id: summaryResult.summary?.id,
     status: summaryError ? 'failed' : summaryResult.status,
     error_code: summaryError, version_count: summaryResult.summary ? 1 : 0,
-    meaningful_change_count: meaningfulChanges.length, retry_count: 0,
+    meaningful_change_count: meaningfulChangeCount, retry_count: 0,
     external_retry_performed: false,
   };
   await recordRun(store, summaryRun);

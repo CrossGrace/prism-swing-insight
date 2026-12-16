@@ -1,0 +1,19 @@
+[Unit]
+Description=PRISM local Market Intelligence collector
+Requires=prism-mi-dashboard@release.service
+After=prism-mi-dashboard@release.service
+PartOf=prism-mi-dashboard@release.service
+
+[Service]
+Type=exec
+WorkingDirectory=%h/prism-mi/release
+EnvironmentFile=%h/.config/prism-mi/release.env
+EnvironmentFile=%h/.config/prism-mi/collector.env
+ExecStart=/usr/bin/python3 -B deploy/local-mi.py prod collect
+UMask=0077
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

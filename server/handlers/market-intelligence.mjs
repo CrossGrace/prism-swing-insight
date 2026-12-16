@@ -4,6 +4,7 @@ import {marketIntelligenceContext} from '../../tools/market_intelligence_context
 import {kstDate} from '../../dashboard/swing/policy-lab/runtime/macro-context.mjs';
 import {timestamp} from '../../dashboard/swing/policy-lab/runtime/v3-market.mjs';
 import {ARCHIVE, MACRO, REPORTS, WATCHLIST} from '../../tools/local_market_intelligence_store.mjs';
+import {DAILY_MACRO, DAILY_REPORTS} from '../../tools/market_intelligence_tables.mjs';
 import {verifiedMarketStore} from '../../tools/local_market_intelligence_intake.mjs';
 import {createPrismLocalStore, localRecordTransaction} from '../../tools/prism_local_store.mjs';
 
@@ -84,8 +85,25 @@ async function dashboardResponse(store, {asOf, ticker, mode, date, filter}) {
       order: 'report_date.desc', limit: 1}),
     readMacro({select: 'report_date', order: 'report_date.desc', limit: 732}),
   ]);
-  const selectedDay = date ?? [reports[0]?.report_date, archives[0]?.report_date, liveMacro[0]?.report_date, reconstructed[0]?.report_date].filter(Boolean).sort().at(-1);
+  const dailyQuery = {available_at: 'lte.' + new Date().toISOString(), order: 'available_at.desc,stage.desc'};
+  const dailyReports = store(DAILY_REPORTS, {...dailyQuery, ...filter, select: 'report_date'});
+  const dailyMacros = store(DAILY_MACRO, {...dailyQuery, select: 'report_date'});
+  reportDays.push(...dailyReports);
+  macroDays.push(...dailyMacros);
+  const selectedDay = date ?? [dailyReports, dailyMacros, reports, archives, liveMacro, reconstructed]
+    .map(rows => rows[0]?.report_date).filter(Boolean).sort().at(-1);
   const recentDates = [...new Set([...reportDays, ...archiveDays, ...macroDays].map(row => row.report_date))].sort().reverse();
+  const query = {...dailyQuery, report_date: 'eq.' + selectedDay, limit: 1};
+  const [dailyReport] = store(DAILY_REPORTS, {...query, ...filter});
+  const [dailyMacro] = store(DAILY_MACRO, query);
+  const report = reports.find(row => row.report_date === selectedDay);
+  if (dailyMacro && !dailyMacro.executive_summary) {
+    const [previous] = store(DAILY_MACRO, {...query, executive_summary: 'not.is.null'});
+    if (previous) {
+      dailyMacro.executive_summary = previous.executive_summary;
+      dailyMacro.summaryPhase = previous.phase;
+    }
+  }
   const macro = [...liveMacro, ...reconstructed].find(row => row.report_date === selectedDay) ?? null;
   if (macro && !macro.intakeId && macro.phase !== 'reconstructed' && !macro.executive_summary) {
     const [lastSummary] = await readMacro({report_date: 'eq.' + selectedDay, executive_summary: 'not.is.null',
@@ -105,8 +123,9 @@ async function dashboardResponse(store, {asOf, ticker, mode, date, filter}) {
   mark(macroDays, 'macro');
   const recentAvailability = [...availability.values()].sort((a, b) => b.date.localeCompare(a.date));
   return respond({
-    macro, macroAvailable: true,
-    report: reports.find(row => row.report_date === selectedDay) ?? null,
+    macro: liveMacro[0]?.report_date === selectedDay ? macro : dailyMacro ?? macro, macroAvailable: true,
+    ...(dailyMacro && {dailyMacro}), ...(dailyReport && {dailyReport}),
+    report: report?.intakeId ? report : dailyReport ?? report ?? null,
     archive: archives.find(row => row.report_date === selectedDay) ?? null,
     enabled: subscription?.enabled ?? null,
     recentDates: recentDates.slice(0, 366),

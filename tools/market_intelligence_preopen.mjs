@@ -1,3 +1,4 @@
+import {sourceTimes, sourceInstant} from './market_intelligence_source_time.mjs';
 import {createHash, randomUUID} from 'node:crypto';
 import {SECTIONS} from '../dashboard/swing/policy-lab/market-intelligence-config.mjs';
 import {
@@ -57,15 +58,25 @@ function sourceRunReady(result, source, date, asOf) {
     && result.receipts.every(item => item.run_id === run.id && run.receipt_ids.includes(item.id));
 }
 
-function validEvidenceAt(row, receipt, date, asOfMs) {
-  const firstCapture = timestamp(row?.captured_at);
-  const firstAvailable = timestamp(row?.available_at);
-  const captured = timestamp(receipt?.captured_at);
-  const available = timestamp(receipt?.available_at);
+export function validEvidenceAt(row, receipt, date, asOfMs) {
+  const firstCapture = sourceInstant(row?.captured_at);
+  const firstAvailable = sourceInstant(row?.available_at);
+  const captured = sourceInstant(receipt?.captured_at);
+  const available = sourceInstant(receipt?.available_at);
+  if (row?.kind === 'perplexity_search') {
+    const times = sourceTimes({date:row.published_raw,last_updated:row.last_updated_raw},firstAvailable);
+    if (!times || !receipt || times.published.at !== row.published_at || times.updated.at !== row.last_updated_at
+        || (times.published.raw?.slice(0,10) ?? null) !== row.published_date
+        || (times.updated.raw?.slice(0,10) ?? null) !== row.last_updated_date
+        || ['published_at','published_date','last_updated_at','last_updated_date'].some(key => receipt[key] !== row[key])) {
+      return false;
+    }
+  }
   const published = row?.published_at ? timestamp(row.published_at) : null;
   const updated = row?.last_updated_at ? timestamp(row.last_updated_at) : null;
   const observed = row?.indicator?.observedAt ? timestamp(row.indicator.observedAt) : null;
-  return row && receipt && ![row.published_raw, row.last_updated_raw].some(unsupportedPrecision)
+  return row && receipt && !row.synthetic && !row.backfilled && !receipt.reconstructed
+    && !receipt.synthetic && !receipt.backfilled && ![row.published_raw, row.last_updated_raw].some(unsupportedPrecision)
     && row.reconstructed !== true && row.origin === 'direct_capture'
     && row.observed === true && receipt.availability_basis !== 'unverified'
     && Number.isFinite(captured) && Number.isFinite(available)
@@ -77,6 +88,8 @@ function validEvidenceAt(row, receipt, date, asOfMs) {
     && (!row.last_updated_date || isDate(row.last_updated_date) && row.last_updated_date <= date)
     && (!row.observation_date || isDate(row.observation_date) && row.observation_date <= date)
     && (!row.indicator?.observedAt || Number.isFinite(observed) && observed <= firstAvailable)
+    && (!receipt.published_at || timestamp(receipt.published_at) <= available)
+    && (!receipt.last_updated_at || timestamp(receipt.last_updated_at) <= available)
     && receipt.evidence_id === row.evidence_id
     && receipt.source_version_id === row.id
     && receipt.content_sha256 === row.content_hash;
@@ -219,19 +232,20 @@ export async function createObservedPreopenSnapshot({
       || officialRun.complete !== true || officialRun.all_current !== true
       || !Array.isArray(officialRun.indicators) || !officialRun.indicators.length
       || !officialRun.indicators.every(item => item.status === 'current' && Number.isFinite(item.value))) {
-    await logBlocked(store, date, asOf, 'source_failure_or_incomplete');
-    return blocked('source_failure_or_incomplete');
+    const reason = searchRun?.error_code === 'invalid_source_time' && sourceRunReady(officialRun, 'official_sources', date, asOfMs)
+      ? 'search_evidence_unavailable_asof' : 'source_failure_or_incomplete';
+    await logBlocked(store, date, asOf, reason);
+    return blocked(reason);
   }
 
   const pairs = [];
   for (const receipt of [...officialRun.receipts, ...searchRun.receipts]) {
     const [row] = await store(MI_EVIDENCE, {id: 'eq.' + receipt.source_version_id, limit: 1});
     if (!row || !validEvidenceAt(row, receipt, date, asOfMs)) {
-      if (!row || receipt.run_id === officialRun.run.id && row.kind === 'official_macro') {
-        await logBlocked(store, date, asOf, 'source_reference_missing_or_invalid');
-        return blocked('source_reference_missing_or_invalid');
-      }
-      continue;
+      const reason = row?.kind === 'perplexity_search'
+        ? 'search_evidence_unavailable_asof' : 'source_reference_missing_or_invalid';
+      await logBlocked(store, date, asOf, reason);
+      return blocked(reason);
     }
     pairs.push({row, receipt});
   }
