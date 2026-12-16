@@ -3,6 +3,8 @@ import {verifiedMarketStore} from '../../tools/local_market_intelligence_intake.
 import {MACRO, REPORTS, ARCHIVE} from '../../tools/market_intelligence_tables.mjs';
 import {DECISIONS} from '../../tools/agent_daily_decisions.mjs';
 import {agentDecisionId} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
+import {SECTIONS} from '../../dashboard/swing/policy-lab/market-intelligence-config.mjs';
+import {PLAN_VERSION, LEGACY_PLAN_VERSIONS} from '../../dashboard/swing/policy-lab/runtime/order-plans.mjs';
 import {TICKERS} from '../../dashboard/swing/policy-lab/runtime/contracts.mjs';
 import {filterSavedDecisions} from './simulation-runs.mjs';
 
@@ -16,6 +18,18 @@ const policy = row => ({...pick(row, 'name entryMode entryDip addStepPct spacing
 const decision = row => ({...pick(row, 'target_date mode version as_of completed_at'),
   ...pick(row.opinion, 'action rationale'), adjustment: row.adjustment ? policy(row.adjustment) : null});
 
+function reportSection(row) {
+  const section = pick(row, 'title summary');
+  if (Object.hasOwn(SECTIONS, row.id)) section.title = SECTIONS[row.id];
+  section.sources = list(row.sources).slice(0, 6).map(source => {
+    // Display attribution without sending a request or exposing URL parameters.
+    const url = URL.parse(source?.url);
+    const host = url?.protocol === 'https:' && !url.username && !url.password ? url.hostname : null;
+    return {...pick(source, 'title source date'), host};
+  });
+  return section;
+}
+
 function intelligence(store, ticker) {
   const latest = {order: 'report_date.desc,captured_at.desc,stage.desc', limit: 1};
   const [report] = store(REPORTS, {...latest, ticker: 'eq.' + ticker});
@@ -23,7 +37,7 @@ function intelligence(store, ticker) {
   const [macro] = store(MACRO, {...latest, phase: 'in.(preopen,late,reconstructed)'});
   return {
     report: report && !report.synthetic ? {...pick(report, 'report_date collected_at available_at phase provider'),
-      sections: list(report.sections).slice(0, 16).map(row => pick(row, 'title summary'))} : undefined,
+      sections: list(report.sections).slice(0, 16).map(reportSection)} : undefined,
     macro: macro && !macro.synthetic ? {...pick(macro, 'report_date captured_at available_at phase'),
       items: list(macro.executive_summary?.items).slice(0, 16).map(row => pick(row, 'text'))} : undefined,
     archive: archive && !archive.synthetic ? pick(archive, 'report_date cutoff_at reconstructed_at') : undefined,
@@ -35,6 +49,10 @@ function replay(result, summary, store) {
   const missingLedger = result.provider?.hasLedger === false;
   const plans = result.orderPlanComparison;
   const comparison = plans ?? result.agentComparison;
+  const imported = Boolean(result.historySource || result.provider);
+  const planReplay = result.policy?.entryMode === 'capitalLadder'
+    && [PLAN_VERSION, ...LEGACY_PLAN_VERSIONS].includes(plans?.version);
+  const resting = !imported && (result.policy?.entryMode === 'restingLadder' || planReplay);
   if (comparison) filterSavedDecisions(store, summary, result);
   const records = list(comparison?.records).filter(row => !row.synthetic && row.ticker === summary.ticker);
   const byId = Map.groupBy(records, record => plans
@@ -47,18 +65,23 @@ function replay(result, summary, store) {
       return {role, decisionIndex: matches?.length === 1 ? records.indexOf(matches[0]) : null};
     });
   }
-  const rows = (source, fields, kind) => !missingLedger && Array.isArray(source) ? source.map(row => {
-    const item = {...pick(row, fields), kind, links: links(row)};
-    // Native restingLadder orders are entry bids only. Imports have no such guarantee.
-    if (kind === 'order' && row.side == null && !result.historySource && !result.provider
-        && result.policy?.entryMode === 'restingLadder' && Number.isInteger(row.activeMinute)
-        && Number.isFinite(row.limit) && Number.isInteger(row.stage)) {
-      item.side = 'buy';
-      item.sideSource = 'restingLadder';
-    }
-    return item;
-  }) : null;
+  function rows(source, fields, kind) {
+    if (missingLedger || !Array.isArray(source)) return null;
+    // The importer normalizes omitted ledgers to []. Keep each supplied ledger independently.
+    if (!source.length && imported && result.provider?.hasLedger !== true) return null;
+    return source.map(row => {
+      const item = {...pick(row, fields), kind, links: links(row)};
+      // runOrderPlanReplay executes a resting ladder even for a capitalLadder policy.
+      if (kind === 'order' && row.side == null && resting && Number.isInteger(row.activeMinute)
+          && Number.isFinite(row.limit) && Number.isInteger(row.stage)) {
+        item.side = 'buy';
+        item.sideSource = 'restingLadder';
+      }
+      return item;
+    });
+  }
   return {
+    completedCount: Number.isSafeInteger(summary.count) && summary.count > 0 ? summary.count : null,
     policy: policy(result.policy),
     orders: rows(result.orders, 'id date time activeMinute side stage limit weight status reason fillTime reductionPct', 'order'),
     fills: rows(result.events, 'id campaignId date time side price shares reason strategy sharesHeld', 'fill'),

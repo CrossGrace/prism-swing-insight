@@ -172,7 +172,7 @@ function chart(data) {
   }
   function showRows(items) {
     ledger.replaceChildren();
-    if (!items) return add(ledger, 'p', '기록 제공 여부 미확인');
+    if (!items) return add(ledger, 'p', '상세 원장 미확인');
     if (!items.length) return add(ledger, 'p', '해당 기록이 없습니다.');
     let offset = 0;
     function page() {
@@ -187,11 +187,13 @@ function chart(data) {
   if (paper) {
     add(card, 'p', '주 주문(시각 누락 시 활성 기준) · 매 매수 체결 · 도 매도 체결 · 청 청산 · ? 방향 미확인 · + 복수 기록');
     const log = panel('주문과 체결 내역');
+    if (data.completedCount != null && (!data.fills || !data.exits))
+      add(log, 'p', '요약 기준 완료 거래 ' + fmt(data.completedCount) + '건 · 일부 상세 원장 미확인');
     const filters = add(log, 'div', null, 'controls');
     explanation = add(log, 'p', '차트 표시나 아래 기록을 선택하십시오.', 'detail');
     ledger = add(log, 'div', null, 'ledger');
     for (const [kind, items] of Object.entries(groups)) {
-      button(filters, kinds[kind] + ' ' + (items?.length ?? '—'), () => {
+      button(filters, kinds[kind] + ' ' + (items?.length ?? missing), () => {
         selected = null;
         explanation.textContent = kinds[kind] + ' 기록을 선택하십시오.';
         showRows(items);
@@ -221,7 +223,14 @@ function render(data) {
     const company = panel('종목 보고서');
     add(company, 'p', report ? [report.report_date, report.phase, report.provider, report.collected_at].map(fmt).join(' · ')
       : '종목 보고서가 없습니다.');
-    for (const item of report?.sections ?? []) add(company, 'p', fmt(item.title) + '\n' + fmt(item.summary));
+    for (const item of report?.sections ?? []) {
+      add(company, 'h3', fmt(item.title));
+      add(company, 'p', fmt(item.summary));
+      for (const source of item.sources) {
+        const fields = [source.title, source.source, source.host, source.date].filter(Boolean);
+        add(company, 'p', '출처 · ' + (fields.join(' · ') || missing));
+      }
+    }
     add(company, 'p', archive ? '복원 자료 ' + fmt(archive.report_date) + ' · 복원 시각 ' + fmt(archive.reconstructed_at)
       : '복원 자료가 없습니다.');
     return;
@@ -251,6 +260,10 @@ const load = selectionLoader(render, reason => {
 });
 function refresh(run) {
   observer?.disconnect();
+  // Fragments are invisible to the HTTP server. Keep the original bookmark verbatim.
+  if (/^#(?:dashboard|applied|editor|results|research|intelligence|market-intelligence|agentic-decision|paper-trading)(?:\/|$)/.test(location.hash)) {
+    return location.replace('/index.html' + location.hash);
+  }
   const links = [...document.querySelectorAll('[data-tab-id]')];
   const tab = links.find(link => link.hash === location.hash) ?? links[0];
   for (const link of links) link.setAttribute('aria-current', link === tab ? 'page' : 'false');

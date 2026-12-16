@@ -7,6 +7,8 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
 import {createRun} from '../server/handlers/simulation-runs.mjs';
+import {orderPlanVersion} from '../tools/agent_order_plans.mjs';
+import {LUNA_MODEL, LUNA_EFFORT} from '../dashboard/swing/policy-lab/runtime/v3-decisions.mjs';
 import {POINT_A} from '../dashboard/swing/policy-lab/runtime/point-a.mjs';
 import {createPrismLocalStore, closePrismLocalStores} from '../tools/prism_local_store.mjs';
 import {candles, eventKey, groupBars, selectionLoader} from '../dashboard/swing/gui/model.mjs';
@@ -165,6 +167,7 @@ test('GUI mount, bar and marker interaction at mobile and desktop container widt
   const run = createRun(dataset,{policy:{...POINT_A.policy,entryMode:'restingLadder'},scope:'all',
     start:day,end:day,initialCapital:10000000});
   await save('prism_simulation_runs',{id,owner_id:'local',...run});
+  await save('prism_market_intelligence_reports', report);
   let width = 320, resize, change;
   class Element {
     constructor(tag) {
@@ -185,7 +188,8 @@ test('GUI mount, bar and marker interaction at mobile and desktop container widt
   elements['#ticker'].value = ticker;
   const tabs = ['paper-policy','live-status','agentic-decision','market-intelligence','live-policy']
     .map(tabId=>Object.assign(new Element('a'),{hash:'#/'+tabId,dataset:{tabId}}));
-  const location = {hash:tabs[0].hash};
+  const redirects = [];
+  const location = {hash:tabs[0].hash, replace:target=>redirects.push(target)};
   const globals = {
     location, window:{addEventListener(name,fn) { change = fn; }},
     document:{querySelector:key=>elements[key],querySelectorAll:()=>tabs,
@@ -211,7 +215,14 @@ test('GUI mount, bar and marker interaction at mobile and desktop container widt
   assert.match(content.textContent,/09:00|15:19/);
   width = 1200;
   resize();
-  find('g')[0].onclick();
+  const combined = find('g').find(marker => marker.textContent === '+'
+    && marker.children[0].attrs.cy === 232);
+  assert.ok(combined);
+  combined.onclick();
+  const first = content.textContent;
+  assert.match(first,/매도 체결/);
+  combined.onclick();
+  assert.notEqual(content.textContent,first);
   assert.match(content.textContent,/기록 번호/);
   click('주봉');
   assert.match(content.textContent,/2026-11-23 주/);
@@ -219,9 +230,99 @@ test('GUI mount, bar and marker interaction at mobile and desktop container widt
     location.hash = tab.hash;
     await change();
     assert.doesNotMatch(content.textContent,/읽지 못했습니다/);
+    if (tab.dataset.tabId === 'market-intelligence') {
+      assert.match(content.textContent,/기업 공시·뉴스/);
+      assert.match(content.textContent,/출처 · 공시 원문 · DART · example.org/);
+    }
   }
   assert.match(content.textContent,/실전 적용 정책은 미확인/);
   elements['#ticker'].value = '010120';
   await elements['#ticker'].onchange();
   assert.match(content.textContent,/저장된 모의 실행이 없습니다/);
+  const [summary] = importSimulationRuns({file:'summary.json',content:JSON.stringify({
+    summary:{ticker:'010120',name:'summary',start:day,end:day,count:5},result:{version:2},
+  })},'local');
+  await save('prism_simulation_runs',summary);
+  location.hash = '#/paper-policy';
+  await change();
+  assert.match(content.textContent,/요약 기준 완료 거래 5건/);
+  assert.match(content.textContent,/체결 미확인/);
+  assert.match(content.textContent,/청산 미확인/);
+  assert.doesNotMatch(content.textContent,/(체결|청산) 0/);
+  const hashes = ['#dashboard','#results','#results/'+id,'#results/v3-S00','#editor','#editor/'+id,
+    '#research/v3','#research/v3/policy','#paper-trading/history','#agentic-decision/point-b',
+    '#applied','#intelligence','#market-intelligence'];
+  for (const hash of hashes) {
+    location.hash = hash;
+    await change();
+  }
+  assert.deepEqual(redirects,hashes.map(hash=>'/index.html'+hash));
+  assert.match((await request('/policy-lab/index.html')).text,/url=\/index.html#editor/);
+  assert.match((await request('/index.html')).text,/id="result-detail"/);
+});
+
+const report = {ticker, report_date:day, phase:'preopen', collected_at:day+'T08:25:00+09:00',
+  available_at:day+'T08:30:00+09:00', provider:'archive-test',
+  sections:[{id:'company',summary:'공시 요약',sources:[
+    {title:'공시 원문',source:'DART',date:day,url:'https://example.org/article?private=omitted'},
+    {title:'별도 자료',url:'javascript:alert(1)'},
+  ]}]};
+
+test('visible report maps stored section IDs and projects only source attribution', async t => {
+  const {request,save} = setup(t);
+  await save('prism_market_intelligence_reports',report);
+  const {data,text} = await request(base+'market-intelligence');
+  const [section] = data.report.sections;
+  assert.equal(section.title,'기업 공시·뉴스');
+  assert.equal(section.summary,'공시 요약');
+  assert.deepEqual(section.sources[0],{title:'공시 원문',source:'DART',date:day,host:'example.org'});
+  assert.equal(section.sources[1].host,null);
+  assert.doesNotMatch(text,/javascript:|private=omitted/);
+});
+
+test('standard summary-only and partial imports keep missing ledgers distinct from native zero trades', async t => {
+  const {request,save} = setup(t);
+  const summary = {ticker,name:'summary',start:day,end:day,count:5};
+  const trade = {id:'1',date:day,entry:'090000',exitDate:day,exit:'090100',buy:100,sell:110,net:10};
+  for (const trades of [undefined,[trade]]) {
+    const content = JSON.stringify({summary,result:{version:2,trades}});
+    const [run] = importSimulationRuns({file:'summary.json',content},'local');
+    await save('prism_simulation_runs',run);
+    const {data} = await request(base+'paper-policy&run='+run.id);
+    assert.equal(data.completedCount,5);
+    assert.equal(data.fills,null);
+    assert.equal(data.exits?.length ?? null,trades ? 1 : null);
+  }
+  const native = createRun({...dataset,sessions:[[warmup,bars(100000)],[day,bars(100000)]]},
+    {policy:{...POINT_A.policy,entryMode:'restingLadder'},scope:'all',start:day,end:day,initialCapital:10000000});
+  await save('prism_simulation_runs',{id,owner_id:'local',...native});
+  const {data} = await request(base+'paper-policy&run='+id);
+  assert.deepEqual(data.fills,[]);
+  assert.deepEqual(data.exits,[]);
+});
+
+test('native capitalLadder plan uses resting buy orders without assigning imported directions', async t => {
+  const {request,save} = setup(t);
+  const policy = POINT_A.policy;
+  const plan = {ticker,target_date:day,mode:'retrospective',version:orderPlanVersion(policy),
+    model:LUNA_MODEL,effort:LUNA_EFFORT,as_of:day+'T08:59:59+09:00',completed_at:day+'T15:00:00+09:00',
+    evidence:[{id:'macro:known',availableAt:day+'T08:40:00+09:00'}],
+    opinion:{action:'ALLOW',rationale:'계획 근거',evidence_ids:['macro:known'],entryFactor:1,
+      spacingFactor:1.2,weights:[14,8,10,20,18,30,0],targetFactors:[0.75,1,1.25]}};
+  const run = createRun(dataset,{policy,orderPlanMode:plan.mode,scope:'all',start:day,end:day,
+    initialCapital:10000000},undefined,[],[plan]);
+  await save('prism_agent_daily_decisions',plan);
+  await save('prism_simulation_runs',{id,owner_id:'local',...run});
+  const {data} = await request(base+'paper-policy&run='+id);
+  assert.equal(data.policy.entryMode,'capitalLadder');
+  assert.equal(data.orders.length,6);
+  assert.equal(data.orders[0].limit,96000);
+  assert.ok(data.orders.every(order=>order.side==='buy' && order.sideSource==='restingLadder'));
+  assert.equal(data.fills[0].shares,14);
+  assert.equal(data.orders[0].links[0].decisionIndex,0);
+  const imported = id.replace('1','3');
+  await save('prism_simulation_runs',{id:imported,owner_id:'local',summary:run.summary,
+    result:{...run.result,historySource:{kind:'import'}}});
+  const external = await request(base+'paper-policy&run='+imported);
+  assert.ok(external.data.orders.every(order=>order.side===null));
 });

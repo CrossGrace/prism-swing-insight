@@ -12,7 +12,7 @@
 
 ## 확인한 범위
 
-Node 22.24.0에서 아래 세 명령을 순서대로 실행하여 8건, 2건, 2건이 통과했습니다. 첫 파일은 CI의 Dashboard production build에도 추가했습니다. 구문과 git diff --check도 확인했습니다.
+Node 22.24.0에서 아래 세 명령을 순서대로 실행하여 11건, 2건, 2건이 통과했습니다. 첫 파일은 CI의 Dashboard production build에도 추가했습니다. 구문과 git diff --check도 확인했습니다.
 
 ```sh
 node --max-old-space-size=128 tests/gui-snapshot.test.mjs
@@ -29,6 +29,13 @@ PRISM_LOCAL_HOST=127.0.0.1 PRISM_LOCAL_PORT=18283 PRISM_STORAGE_ROOT="$(mktemp -
 ```
 
 확인 주소는 http://127.0.0.1:18283/#/paper-policy 및 http://127.0.0.1:18283/api/gui/v1/snapshot?ticker=010060&view=paper-policy 입니다. 빈 저장소에서는 API 503이 정상입니다. 별도 격리 표본을 준비한 뒤 데스크톱·모바일에서 가로 넘침, 탭 줄바꿈, 터치 선택, 겹친 기록, 시각·종목 전환, 인증 만료 및 GET 전용 통신을 확인합니다. 실제 렌더링과 터치 검사는 미완료입니다.
+
+## PR #82 검토 후 추가 확인
+
+- 기존 /#dashboard, /#results, /#editor, /#results/실행ID, /#research/v3 등은 같은 해시의 /index.html로 이동합니다. 새 탭은 #/로 시작합니다.
+- 가져온 실행에서 원장 누락을 빈 배열로 바꾼 경우에는 상세 건수를 미확인으로 둡니다. 원본 모의 실행에서 확인된 빈 체결·청산 목록은 0건입니다. 주문 계획 재생이 분할매수 지정가 방식으로 실행됐음을 확인한 내부 주문만 매수로 분류합니다.
+- 종목 보고서의 항목 ID는 기존 SECTIONS 제목을 쓰고 출처 제목·제공처·HTTPS 도메인·날짜를 표시합니다. 원본 URL과 매개변수는 보내지 않습니다.
+- 브라우저가 있는 환경에서 `python3 tools/verify_gui_bookmarks.py`로 임시 SQLite와 임의 루프백 포트에서 Chromium 320px 터치·1280px 클릭, 과거 주소·저장 실행·V3 보고서, 겹친 매도 체결 선택과 GET 전용 통신을 확인합니다. 이 세션은 Playwright 미설치 및 포트 권한 제한으로 브라우저 검사가 미실행입니다.
 
 ## 승격과 복구
 
