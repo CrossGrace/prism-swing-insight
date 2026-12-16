@@ -1,0 +1,99 @@
+# 독립 Market Intelligence 서비스 v1
+
+Python 3.12와 Linux 표준 라이브러리만 사용합니다. 앱 경로·환경 파일·계좌·거래 모듈을 읽지 않습니다. HTTP 서버와 일괄 갱신은 각각 독립 프로세스입니다. 서비스 계정이 관리하는 로컬 Linux 파일시스템에만 DB를 두고, 두 앱 서버에는 루프백 주소만 전달합니다. Windows 절전·종료·WSL 재시작 동안 실행을 보장하지 않습니다.
+
+## 격리 실행과 복구
+
+저장소 루트에서 아래 명령을 실행합니다. 새 디렉터리만 초기화합니다. 예시는 모의 전용입니다.
+
+```bash
+umask 077
+work=$(mktemp -d)
+python3 -m mi_service --root "$work/db" init
+python3 -m mi_service --root "$work/db" serve --port 0
+```
+
+출력 JSON의 port를 같은 호스트에서 사용합니다. Ctrl-C로 종료하고 같은 root에서 serve를 다시 실행합니다. init은 반복하지 않습니다. 다른 터미널에서 같은 work 값을 사용하면 실행 중에도 아래 명령으로 백업할 수 있습니다.
+
+```bash
+python3 -m mi_service --root "$work/db" backup "$work/snapshot"
+python3 -m mi_service --root "$work/snapshot" serve --port 0
+```
+
+SQLite 온라인 백업 후 integrity_check를 확인합니다. 복구 시험은 새 포트에서 상태·최근 영수증·대표 이력을 원본과 대조합니다. 실제 복구 시에는 독립 writer와 API를 중단하고 백업에서 다시 새 디렉터리로 backup한 뒤 두 프로세스의 root를 함께 교체합니다. 기존 root 및 WAL을 보존합니다. 문제가 있으면 두 프로세스를 멈추고 이전 코드와 이전 root로 되돌립니다. WAL 파일을 개별 복사하거나 삭제하지 않습니다. 실수로 중단된 요청은 아래 영수증 규칙을 따릅니다.
+
+API 버전과 SQLite user_version은 독립입니다. 최초 빈 디렉터리에서만 application_id 0x4D493031과 스키마 0→1을 한 트랜잭션으로 기록합니다. 미지원 버전은 열지 않습니다. 이후 변경은 백업 사본에 순차 마이그레이션을 구현하고 검증한 뒤 전환합니다. 앱의 스키마 이전과 연동하지 않습니다.
+
+## 저장 계약
+
+물리 DB 하나에서 market(거시), sector(업종·테마), stock(기업), summary(일별 요약), series(차트), receipts(요청·가져오기)를 분리합니다. 한 트랜잭션에서 모든 표를 같은 시점으로 읽으며, 거시 자료를 종목마다 복사하지 않습니다. 전용 디렉터리는 0700입니다. writer는 비차단 flock 하나, SQLite 잠금 대기는 350ms입니다. HTTP는 연결마다 mode=ro와 query_only를 사용합니다.
+
+- 기본 fixture와 별도 archive는 서로 다른 root입니다. archive는 별도 검증 후에만 init --lane archive로 만들며 import --archive만 허용합니다. fixture-update는 archive에 쓸 수 없습니다. 무표식 자료의 생산자를 자동 판별할 수 없으므로 신뢰가 확인된 내보내기만 수동으로 취급합니다. Stage·Prod DB 또는 시뮬레이션 결과를 입력하지 않습니다.
+- entity는 GLOBAL, KR.010060, SECTOR.<id>, THEME.<id>, FRED.NASDAQCOM 등입니다. day는 자료 기준일이며 slot은 daily, 지표 ID, 1d, 1m:HHMM00입니다. id는 종류·키·품질·내용의 SHA-256입니다. 동일 키(entity,day,slot,source,vintage,origin)에 다른 내용을 쓰면 충돌합니다. 변경본은 새 vintage로 추가합니다.
+- captured는 수집 시각, available은 조회 가능한 최초 시각, inserted는 이 DB의 저장 시각입니다. 시간대가 있는 입력을 UTC로 정규화합니다. DAILY의 하위 자료 시각도 합산하며 날짜만 있는 출처는 보수적으로 해당 UTC 일말까지 기다립니다. 과거 조회는 자료의 공개 시각 기준입니다. 당시 로컬 DB 존재나 실제 판단을 입증하지 않습니다.
+- #83의 DAILY와 봉인된 장전 자료를 구분합니다. intake·snapshot·packet·receipt·관측 표시가 있는 가져오기는 거부합니다. 원래 장전 실행·완료·읽기 증거는 이관하거나 발급하지 않습니다. pit은 항상 false입니다. 일반 preopen과 복원 자료는 reconstructed, 사후 자료는 late입니다. observed는 당일 직접 수신 분류이며 장전 판단 증명이 아닙니다. fixture는 시험 전용입니다.
+- quality는 complete, partial, missing, error입니다. 누락된 값과 빈 목록을 0으로 채우지 않습니다. 차트는 같은 시점에서 observed, late, reconstructed 순으로 선택하고 같은 등급에서 최신 공개본을 선택합니다. 이력은 모든 버전을 보존합니다. 공급자 분류가 다른 자료는 출처별로 표시합니다.
+
+## 입력과 점진 갱신
+
+`python3 -m mi_service --root "$work/db" import "$work/input.json"`으로 8MiB 이하 JSON을 원자적으로 읽습니다. 다음은 서로 다른 두 입력 형식입니다. 수치는 형식 검증용 모의 값입니다.
+
+```json
+{"ticker":"010060","version":1,"sessions":[["2026-01-05",[["090000",2,3,1,2,10]]]]}
+```
+
+sessions는 서울 시간, 시가·고가·저가·종가·거래량 순서입니다. 최초 수신 시각이 없으므로 가져온 시각부터 공개합니다. 분봉을 합쳐 일봉을 다시 만들고 최초·최종 분과 개수를 남깁니다. 거래 달력과 대조하지 않은 합산 일봉은 항상 partial입니다. 공급사 공식 일봉은 별도 1d 입력입니다.
+
+```json
+[
+  {"ticker":"010060","report_date":"2026-01-05","collected_at":"2026-01-05T10:00:00+09:00","phase":"late","sections":[{"summary":"시험 자료입니다.","sources":[{"url":"https://example.org/"}]}]},
+  {"report_date":"2026-01-05","captured_at":"2026-01-05T10:00:00+09:00","phase":"reconstructed","indicators":[{"id":"NASDAQCOM","source":"FRED","value":1,"observationDate":"2026-01-02"}],"executive_summary":{"items":[{"text":"시험 자료입니다."}]}}
+]
+```
+
+DAILY의 sections와 executive_summary를 버전별로 보관합니다. 숫자만 있는 행으로 요약을 지우지 않습니다. 새 AI 요약을 생성하지 않습니다.
+
+`python3 -m mi_service --root "$work/db" fixture-update "$work/pass.json"`의 입력 예시는 아래와 같습니다.
+
+```json
+{"max_requests":2,"budget":2,"costs":{"fred":1,"ohlcv":1},"items":[
+  {"job":{"source":"fred","target":"NASDAQCOM","date":"2026-01-05"},"code":200,"body":{"count":1,"observations":[{"date":"2026-01-05","realtime_start":"2026-01-06","value":"1"}]}},
+  {"job":{"source":"ohlcv","target":"KR.010060","date":"2026-01-05","slot":"1d"},"code":200,"body":{"entity":"KR.010060","day":"2026-01-05","slot":"1d","provider":"demo","ohlcv":[2,3,1,2,10]}}
+]}
+```
+
+## WS0013 조회 계약
+
+두 앱의 서버에서만 `http://127.0.0.1:<port>`에 GET합니다. Host는 주소·포트와 일치해야 합니다. Origin, 요청 본문, 중복·미지원 매개변수는 거부합니다. 브라우저에 직접 공개하지 않습니다. 로컬 사용자 인증은 제공하지 않으므로 신뢰된 단일 호스트에 한정합니다. 동시 연결 8개, 소켓 대기 4초, 경로 2048자, 매개변수 10개까지입니다. 400은 요청 오류, 404는 미지원 경로, 405는 쓰기 등 미지원 메서드, 503은 저장소 오류입니다.
+
+```text
+/v1/status
+/v1/receipts?limit=20
+/v1/history?kind=summary&entity=GLOBAL
+/v1/history?kind=stock&entity=KR.010060&from=2026-01-01&to=2026-01-06
+/v1/chart?entity=KR.010060&interval=1m&limit=100
+/v1/chart?entity=FRED.NASDAQCOM&interval=1d
+/v1/today?entity=KR.010060&asOf=2026-01-06T00%3A00%3A00Z
+```
+
+공통 응답은 api, schema, lane, asOf, date(서울), pit과 아래 결과를 포함합니다. asOf를 생략하면 현재 시각이며 미래는 거부합니다. 모든 목록은 최신순입니다. 한도는 기본 30개, 최대 100개이며 offset은 0부터입니다. 다음 요청에 같은 asOf를 사용합니다. 후속 가져오기로 과거 자료가 추가되면 첫 페이지부터 다시 읽습니다.
+
+- status의 coverage는 출처·종류·품질·간격별 최근 100개 그룹의 first, last, days, lastCapture, lastAvailable, ageSeconds입니다. lastReceipt는 없으면 null입니다. 기간 내 거래일 완전성을 의미하지 않습니다.
+- history와 chart 및 receipts는 items와 itemsNext를 반환합니다. 다음 offset이 없으면 null입니다. history의 kind는 위 다섯 자료 표입니다. chart는 날짜 범위와 1m 또는 1d를 받습니다. payload의 OHLCV 또는 value와 source, provider(있을 때), captured, available, vintage, quality를 함께 표시합니다. 출처 텍스트는 신뢰하지 말고 이스케이프합니다.
+- today의 previous는 기준일 이전 GLOBAL과 요청 종목의 유효 요약이고 current는 기준일 시장·업종·종목·요약입니다. previousNext는 offset에, currentNext는 currentOffset에 넣습니다. current는 페이지당 100개입니다. issues는 기준일 미완료 요청 최근 30건입니다. 상세 이력은 receipts를 사용합니다. 빈 배열은 자료 없음입니다. 연결 실패 시 앱이 직접 수집하거나 DB로 우회하지 않습니다. 운영 소비자는 fixture 응답을 거부해야 합니다.
+
+## WS0014 검증 경계
+
+예약·설치·실제 호출은 비활성입니다. CLI에는 네트워크 수집 명령이 없습니다. 별도 검증할 실행기가 providers.update에 검증된 거래 달력·발표 내역으로 만든 Job 목록과 전송 함수를 주입하는 구조입니다. 일정과 키는 앱과 분리합니다. 독립 실행기에서만 종류별 다음 슬롯과 이전 누락 슬롯을 합쳐 회당 1,000개 이하로 나눕니다. 날짜·종목·공급사·슬롯·vintage가 같으면 완료 요청을 반복하지 않습니다. 최초 채우기는 이미 완전한 차트 지점도 건너뜁니다. 확인된 정정·신규 발표만 별도 vintage로 전달합니다. 최신 FRED 응답을 과거 시각에 소급하지 않습니다.
+
+- 기존 tools/market_intelligence_capture.mjs 및 tools/collect_market_intelligence_macro.mjs의 Perplexity Search, OpenDART 목록, FRED 관측값 계약을 사용합니다. 검색 링크는 열지 않습니다. DART 013은 정상 빈 목록이며 다중 페이지는 불완전으로 거부합니다. FRED 9개 지표 중 Nasdaq Composite는 NASDAQCOM입니다. 미확인 국내 지수 기호·분봉 공급사·HTML 가격 추정은 제외했습니다. ohlcv는 검증된 로컬 전달 형식만 받습니다.
+- HTTPS 어댑터는 고정 호스트, 리디렉션 없음, 소켓 제한 10초, 최대 256KiB입니다. 실제 실행기에서는 전체 실행 시간도 제한해야 합니다. 비용은 설정한 보수적 정수 단위이며 실제 청구액을 입증하지 않습니다. 한국 날짜 기준 DB 전체의 요청 수와 예산을 호출 전 예약합니다. 오류에도 예약량을 돌려주지 않습니다.
+- claimed만 남으면 전송 여부가 불명확하므로 자동 재요청하지 않습니다. 공급자 영수증과 원본을 대조합니다. complete는 종료, blocked는 한도 확인 후 재검토, missing과 error는 원인 확인 후 retry=true인 경우만 재시도합니다. quota, auth, timeout, transport, upstream은 해당 회차를 중단합니다. 상태·사유만 보관합니다. 실제 비용·키 관리·시각·장 운영일·절전 후 재개·동일 슬롯 중복 예약을 검증할 때까지 스케줄을 등록하지 않습니다.
+
+## 검증
+
+```bash
+(ulimit -v 393216; PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 timeout 30s python3 -m pytest -q --confcutdir=mi_service mi_service/tests)
+```
+
+실제 루프백 검사는 임시 디렉터리와 자동 배정 포트로 CLI를 시작하고 두 독립 연결과 쓰기 거부, 강제 종료·재시작, 백업을 확인합니다. 소켓이 금지된 환경에서만 `-k 'not real_cli'`로 나머지를 분리합니다. 처리기 시험은 실제 TCP 검증을 대체하지 않습니다. 배포, 공급자 실응답, 첫 정기 실행, 장전 판단 증거는 별도 검증 대상입니다.
