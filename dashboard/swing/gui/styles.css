@@ -126,3 +126,10 @@ strong { color:var(--green); }
   button, select { padding: 6px 9px; }
 }
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+
+.mi small { display:block; margin:6px 0; color:#52685c; line-height:1.5; }
+.mi details, .mi article { border-top:1px solid var(--line); margin-top:12px; padding-top:12px; }
+.mi summary { cursor:pointer; padding:6px 0; font-weight:600; }
+.mi h3 { font-size:15px; margin:14px 0 4px; }
+.mi input { font:inherit; padding:8px; border:1px solid var(--line); border-radius:9px; }
+.mi-warning { color:var(--amber); background:var(--amber-soft); border-radius:8px; padding:8px; }

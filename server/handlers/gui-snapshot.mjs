@@ -1,3 +1,4 @@
+import {miSnapshot} from './mi-reader.mjs';
 import {readDashboardSnapshot} from '../../tools/prism_local_store.mjs';
 import {verifiedMarketStore} from '../../tools/local_market_intelligence_intake.mjs';
 import * as marketTables from '../../tools/market_intelligence_tables.mjs';
@@ -185,6 +186,7 @@ function dataset(db, ticker, id) {
 
 export async function guiSnapshot(query, root) {
   const ticker = query.get('ticker'), view = query.get('view'), id = query.get('run');
+  if (view === 'market-intelligence' && process.env.PRISM_MI_PORT !== undefined) return miSnapshot(query);
   const review = ['live-policy', 'paper-policy'].includes(view);
   if (!TICKERS.has(ticker) || !review && !['live-status', 'market-intelligence', 'agentic-decision'].includes(view)
       || id !== null && (!review || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id))

@@ -1,3 +1,4 @@
+import {renderMi} from './mi-view.mjs';
 import {candles, groupBars, eventKey, selectionLoader} from './model.mjs';
 
 const $ = selector => document.querySelector(selector);
@@ -266,6 +267,10 @@ function render(data) {
     add(content, 'p', '실계좌 잔고·주문·체결은 연결되지 않았습니다.');
     return chart(data);
   }
+  if (data.mi) return renderMi(data.mi, selection, params => {
+    selection = params;
+    return refresh();
+  }, {add, panel, button});
   if (data.view === 'market-intelligence') return renderMarket(data);
   if (data.view === 'agentic-decision') {
     add(content, 'p', '최근 판단 최대 30건 · retrospective는 사후 재구성입니다. 적용 여부는 모의 재생에서 확인하십시오.');
@@ -287,7 +292,13 @@ function render(data) {
   if (data.view === 'paper-policy') chart(data);
 }
 
+let selection = {};
 const load = selectionLoader(render, reason => {
+  if (location.hash === '#/market-intelligence' && reason !== 'auth') {
+    selection = {};
+    content.textContent = '시황을 읽지 못했습니다. 연결과 자료 설정을 확인하고 다시 조회하십시오.';
+    return;
+  }
   content.textContent = reason === 'auth' ? '접근 권한과 로그인을 확인하십시오.' : '자료를 읽지 못했습니다. 저장소 준비 상태를 확인하십시오.';
 });
 function refresh(run) {
@@ -301,8 +312,13 @@ function refresh(run) {
   for (const link of links) link.setAttribute('aria-current', link === tab ? 'page' : 'false');
   $('h1').textContent = tab.textContent;
   content.textContent = '저장 자료를 읽고 있습니다.';
-  return load({ticker: $('#ticker').value, view: tab.dataset.tabId, ...(run ? {run} : {})});
+  if (tab.dataset.tabId !== 'market-intelligence') selection = {};
+  return load({...selection, ticker: $('#ticker').value, view: tab.dataset.tabId, ...(run ? {run} : {})});
 }
-$('#refresh').onclick = $('#ticker').onchange = () => refresh();
+$('#refresh').onclick = $('#ticker').onchange = () => {
+  const {offset, currentOffset, asOf, ...filters} = selection;
+  selection = filters;
+  return refresh();
+};
 window.addEventListener('hashchange', () => refresh());
 refresh();

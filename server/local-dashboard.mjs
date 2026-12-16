@@ -57,6 +57,9 @@ async function serveStatic(request, response, pathname) {
     const content = await readFile(target);
     response.writeHead(200, {'content-type': mime.get(path.extname(target)) ?? 'application/octet-stream',
       'x-content-type-options': 'nosniff', 'cache-control': 'no-cache'});
+    if (process.env.PRISM_MI_PORT !== undefined && target === path.join(staticRoot, 'index.html')) {
+      return response.end(content.toString().replace('<head>', '<head><meta name="prism-mi-reader" content="1">'));
+    }
     response.end(content);
   } catch {
     json(response, 404, {message: '파일을 찾을 수 없습니다.'});
