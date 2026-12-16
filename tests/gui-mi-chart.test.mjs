@@ -12,6 +12,7 @@ class Element {
   getBoundingClientRect() { return {width:this.clientWidth,left:12}; }
 }
 
+const prior = {document:globalThis.document,ResizeObserver:globalThis.ResizeObserver};
 function render(t, series, chart, viewport = 390) {
   const box = new Element('section');
   // 390 - 24px page margin - 26px panel padding/border, or the 1200px desktop cap.
@@ -25,7 +26,6 @@ function render(t, series, chart, viewport = 390) {
     parent.append(el);
     return el;
   }
-  const prior = {document:globalThis.document,ResizeObserver:globalThis.ResizeObserver};
   t.after(()=>Object.assign(globalThis,prior));
   globalThis.document = {createElementNS:(_,tag)=>Object.assign(new Element(tag),{clientWidth:width})};
   globalThis.ResizeObserver = class {
@@ -85,13 +85,14 @@ for (const viewport of [1280,390]) test('minute OHLCV, time and value axes, poin
   assert.equal(svg['aria-valuenow'],'1');
 });
 
-test('calendar spacing, unfilled gaps, index zero, no invented bars or volume',t=>{
+test('NASDAQ weekend keeps calendar spacing and connects real points without invented bars or volume',t=>{
   const chart = ['2026-12-15','2026-12-14','2026-12-11'].map((day,i)=>({
     day,slot:'1d',entity:'FRED.NASDAQCOM',payload:{value:i*0.25}}));
   const ui = render(t,'FRED.NASDAQCOM',chart);
   const [a,b,c] = ui.attr('data-point');
   assert.equal(b.cx-a.cx,3*(c.cx-b.cx));
-  assert.equal(ui.attr('data-segment').length,1);
+  assert.equal(ui.attr('data-segment').length,2);
+  assert.equal(ui.attr('data-gap').length,0);
   assert.equal(ui.all('rect').length,0);
   assert.equal(ui.all('tr').length,4);
   assert.match(ui.svg['aria-valuetext'],/KST 0 /);
@@ -128,4 +129,75 @@ test('stale index observations retain their values and are identified individual
   const [prior,latest] = ui.attr('data-point');
   assert.notEqual(prior.fill,latest.fill);
   assert.match(ui.svg['aria-valuetext'],/KST 10 /);
+});
+
+function observations(t,series,days,viewport) {
+  const items = days.map((day,i)=>({day,slot:'1d',entity:series,payload:{value:i+1}}));
+  const ui = render(t,series,items.reverse(),viewport);
+  assert.equal(ui.attr('data-point').length,days.length);
+  assert.equal(ui.all('tr').length,days.length+1);
+  assert.equal(ui.attr('data-volume').length,0);
+  assert.equal(ui.attr('data-segment').length+ui.attr('data-gap').length,days.length-1);
+  for (const gap of ui.attr('data-gap')) assert.ok(gap['stroke-dasharray']);
+  return ui;
+}
+
+for (const width of [390,1280]) test('DGS10 uses Treasury sessions, retains missing weekdays and exact abrupt moves at '+width,t=>{
+  const days = ['2026-09-11','2026-09-14','2026-09-16','2026-09-24','2026-10-09','2026-10-13',
+    '2026-11-09','2026-11-12','2026-11-19','2026-11-20','2026-11-25','2026-11-27'];
+  const rows = days.map((day,i)=>({day,slot:'1d',entity:'FRED.DGS10',
+    payload:{value:i===9 ? 1.25 : 5,status:i===8 ? 'stale' : 'current'}}));
+  const ui = render(t,'FRED.DGS10',rows.reverse(),width);
+  assert.deepEqual(ui.attr('data-segment').map(e=>+e['data-segment']),[1,5,9,11]);
+  assert.deepEqual(ui.attr('data-gap').map(e=>+e['data-gap']),[2,3,4,6,7,8,10]);
+  assert.ok(ui.all('small').some(el=>el.textContent.includes('점선 7개 구간')));
+  const pts = ui.attr('data-point');
+  assert.equal(pts.length,days.length);
+  assert.notEqual(pts[8].fill,pts[9].fill);
+  assert.ok(+pts[9].cy > +pts[8].cy);
+  const drop = ui.attr('data-segment')[2];
+  assert.equal(drop.y1,pts[8].cy);
+  assert.equal(drop.y2,pts[9].cy);
+  ui.svg.onpointerdown({clientX:12+Number(pts[9].cx)});
+  assert.match(ui.svg['aria-valuetext'],/2026-11-20 KST 1.25 /);
+  ui.svg.onkeydown({key:'ArrowLeft',preventDefault(){}});
+  assert.match(ui.svg['aria-valuetext'],/2026-11-19 KST 5 /);
+  assert.equal(ui.all('tr').length,days.length+1);
+});
+
+test('bond, currency, equity and calendar-day series use separate rules',t=>{
+  for (const id of ['DGS2','DGS10','DEXKOUS','SP500','NASDAQCOM','VIXCLS','DFEDTARU']) {
+    const series = 'FRED.'+id;
+    const equity = ['SP500','NASDAQCOM','VIXCLS'].includes(id);
+    const calendar = id==='DFEDTARU';
+    for (const [days,solid] of [
+      [['2026-10-09','2026-10-13'],!equity && !calendar],
+      [['2026-11-10','2026-11-12'],!equity && !calendar],
+      [['2026-11-25','2026-11-27'],!calendar],
+      [['2026-11-27','2026-11-30'],!calendar],
+      [['2026-04-02','2026-04-06'],equity],
+      [['2026-10-01','2026-10-05'],false],
+      [['2026-11-25','2026-11-30'],false],
+      [['2027-11-24','2027-11-26'],false],
+    ]) {
+      const ui = observations(t,series,days);
+      assert.equal(ui.attr('data-segment').length,Number(solid),series+' '+days);
+    }
+  }
+});
+
+test('monthly series require consecutive observation months, including across years',t=>{
+  for (const id of ['CPIAUCSL','UNRATE']) {
+    const ui = observations(t,'FRED.'+id,['2025-12-01','2026-01-01','2026-02-01','2026-03-01','2026-05-01']);
+    assert.deepEqual(ui.attr('data-segment').map(e=>+e['data-segment']),[1,2,3]);
+    assert.equal(ui.attr('data-gap')[0]['data-gap'],'4');
+  }
+});
+
+test('stock close-only fallback never bridges missing minutes or separate sessions',t=>{
+  const rows = [['2026-11-27','151900'],['2026-11-30','090000'],['2026-11-30','090100'],['2026-11-30','090300']]
+    .map(([day,time])=>({day,slot:'1m:'+time,entity:'KR.010060',payload:{close:5000}}));
+  const ui = render(t,'1m',rows.reverse());
+  assert.deepEqual(ui.attr('data-segment').map(e=>+e['data-segment']),[2]);
+  assert.equal(ui.attr('data-gap').length,0);
 });

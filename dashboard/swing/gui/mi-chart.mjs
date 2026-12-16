@@ -8,6 +8,38 @@ const names = ['시가','고가','저가','종가','거래량'];
 const fullBar = ({payload:p}) => fields.every(key => Number.isFinite(p[key])) &&
   p.low <= Math.min(p.open,p.close) && p.high >= Math.max(p.open,p.close) && p.volume >= 0;
 
+// Full closures only. Offline 2026 cross-check: pandas_market_calendars 5.3.1.2
+// SIFMA_US (H.15), NASDAQ and CBOE_Index_Options; pandas 3.1.2
+// USFederalHolidayCalendar for H.10, excluding uncertain Saturday observance.
+// Outside this verified set, never infer a weekday closure from the gap length.
+const commonClosures = ['2026-01-01','2026-01-19','2026-02-16','2026-05-25',
+  '2026-06-19','2026-09-07','2026-11-26','2026-12-25'];
+const federal = new Set([...commonClosures,'2026-10-12','2026-11-11']);
+const treasury = new Set([...federal,'2026-07-03']);
+const equities = new Set([...commonClosures,'2026-04-03','2026-07-03']);
+const closures = new Map([
+  ['FRED.DGS10',treasury], ['FRED.DGS2',treasury], ['FRED.DEXKOUS',federal],
+  ['FRED.NASDAQCOM',equities], ['FRED.SP500',equities], ['FRED.VIXCLS',equities],
+]);
+
+function adjacent(series, a, b) {
+  if (series === '1m') return a.day === b.day && minutes(b) === minutes(a)+1;
+  if (series === 'FRED.UNRATE' || series === 'FRED.CPIAUCSL') {
+    const month = day => Number(day.slice(0,4))*12 + Number(day.slice(5,7));
+    return month(b.day) === month(a.day)+1;
+  }
+  // DFEDTARU has calendar-day observations. Stock close-only fallback
+  // and unknown series also retain breaks across unverified days.
+  const holidays = closures.get(series);
+  const end = Date.parse(b.day);
+  for (let t = Date.parse(a.day)+86400000; t < end; t += 86400000) {
+    if (!holidays) return false;
+    const day = new Date(t);
+    if (![0,6].includes(day.getUTCDay()) && !holidays.has(day.toISOString().slice(0,10))) return false;
+  }
+  return true;
+}
+
 // Day labels are calendar dates. Minute slots are already in Seoul time.
 function positions(rows, minute) {
   const offsets = [0];
@@ -46,6 +78,7 @@ export function plot(add, box, mi, info, page = 0) {
   const value = row => index ? row.payload.value : row.payload.close;
   const days = rows[0].day !== last.day;
   const offsets = positions(rows, minute);
+  const gaps = rows.map((row,i) => !bars && i > 0 && !adjacent(mi.series,rows[i-1],row));
   const lows = rows.map(r => bars ? r.payload.low : value(r));
   const highs = rows.map(r => bars ? r.payload.high : value(r));
   const maxVolume = bars ? Math.max(...rows.map(r => r.payload.volume)) : 0;
@@ -79,7 +112,9 @@ export function plot(add, box, mi, info, page = 0) {
   if (bars && !minute && rows.some(r => r.payload.coverage === 'calendar_unverified'))
     add(box,'small','분봉을 합산한 일봉입니다. 하루 전체 거래를 포함하는지는 미확인입니다.');
   if (bars) add(box,'small','빨강 상승 · 파랑 하락 · 회색 보합  /  아래 막대는 거래량입니다.');
-  if (index) add(box,'small','관측 간격이 긴 구간은 선을 끊어 표시합니다.');
+  const gapCount = gaps.filter(Boolean).length;
+  if (index && gapCount)
+    add(box,'small','점선 ' + gapCount + '개 구간은 중간 관측값이 없거나 휴장 여부를 확인하지 못했습니다. 점은 실제 관측값입니다.');
   if (minute) add(box,'small','분봉이 있어도 하루 전체 거래가 수록됐다는 뜻은 아닙니다.');
   if (minute && days) add(box,'small','날짜가 바뀌는 구간은 축약하고 점선으로 표시합니다.');
   add(box,'small','차트를 터치하거나 마우스와 좌우 방향키로 관측값을 확인하십시오.');
@@ -149,12 +184,14 @@ export function plot(add, box, mi, info, page = 0) {
       shape('text',{x:center,y:base+24,'text-anchor':'middle','data-time':i},text);
     });
     const bodyWidth = Math.min(18,step*0.72);
-    const gap = ['FRED.UNRATE','FRED.CPIAUCSL'].includes(mi.series) ? 35 : 1;
     rows.forEach((row,i) => {
       const x = xs[i], p = row.payload;
       if (!bars) {
-        if (i && offsets[i]-offsets[i-1] <= gap)
+        if (i && !gaps[i])
           line(xs[i-1],y(value(rows[i-1])),x,y(value(row)),'#137352',{'stroke-width':2.2,'data-segment':i});
+        else if (index && gaps[i])
+          line(xs[i-1],y(value(rows[i-1])),x,y(value(row)),'#697b76',
+            {'stroke-width':1.5,'stroke-dasharray':'3 3','data-gap':i});
         shape('circle',{cx:x,cy:y(value(row)),r:p.status === 'stale' ? 3.5 : 2.6,
           fill:p.status === 'stale' ? '#bd6000' : '#137352','data-point':i});
         return;
