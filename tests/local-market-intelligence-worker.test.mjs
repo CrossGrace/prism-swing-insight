@@ -25,7 +25,7 @@ const target = Date.parse(date + 'T08:00:00+09:00');
 const session = {date, marketOpen: date + 'T09:00:00+09:00', usSession: '2025-12-09',
   usClose: '2025-12-09T21:00:00Z'};
 
-function fixture(t, {lag = 0, delay = 2000, searchDate = date, lastUpdated, empty = false, fail = ''} = {}) {
+function fixture(t, {lag = 0, delay = 2000, searchDate = date, lastUpdated, empty = false, fail = '', title = 'OCI Holdings update'} = {}) {
   const root = mkdtempSync(path.join(tmpdir(), 'prism-mi-worker-'));
   t.after(() => {
     closePrismLocalStores();
@@ -46,7 +46,7 @@ function fixture(t, {lag = 0, delay = 2000, searchDate = date, lastUpdated, empt
     });
     if (url.hostname === 'opendart.fss.or.kr') return Response.json({status: '013'});
     if (url.hostname === 'api.perplexity.ai') return Response.json({id: 'req-1', results: empty ? [] : [{
-      title: 'OCI Holdings update', url: 'https://example.invalid/oci', date: searchDate, last_updated: lastUpdated, snippet: 'solar',
+      title, url: 'https://example.invalid/oci', date: searchDate, last_updated: lastUpdated, snippet: 'solar',
     }]});
     throw new Error('unexpected_endpoint');
   };
@@ -731,13 +731,16 @@ test('delayed publication through SQLite, decision, plan and actual Point B capt
     POINT_B_PROOF_VERSION, runPointBReplayRequest, sha256, sourceProofDigest} =
     await import('../tools/point_b_record_store.mjs');
   const now = target + lag + 100000;
-  const asOf = new Date(now).toISOString();
+  const asOf = new Date(now).toISOString().replace('.000Z', '.000123Z');
+  const {freezePointBCutoff} = await import('../tools/point_b_cutoff.mjs');
+  const cutoff = freezePointBCutoff(date, () => asOf);
   const ticker = '010060';
   const source = await exportObservedPreopen(store, {date, asOf});
   assert.equal(source.status, 'ready');
   assert.equal(Date.parse(source.snapshot.asOf), target);
   assert.equal(Date.parse(source.macro.available_at), target + lag);
-  const clock = () => now;
+  let wall = now;
+  const clock = () => ++wall;
   const key = 'fixture';
   const fetcher = async (_, options) => {
     const schema = JSON.parse(options.body).text.format.schema;
@@ -751,14 +754,48 @@ test('delayed publication through SQLite, decision, plan and actual Point B capt
   const original = globalThis.fetch;
   let capture;
   try {
+    let attempts = 0;
+    globalThis.fetch = async () => { attempts++; throw Error('invalid fixture reached transport'); };
+    for (const mutate of [
+      input => { input.macro.indicators[0].value = 999; },
+      input => { input.macro.indicators[0].source = 'fixture'; },
+      input => { input.company.provider = 'fixture'; },
+      input => { input.company.sections[0].sources = []; },
+      input => { input.company.sections[0].summary = 'tampered'; },
+      input => { input.providerOrigin = 'fixture'; },
+      input => { input.snapshot = {...input.snapshot, contentSha256:'0'.repeat(64)}; },
+      input => { input.sourceClass = 'synthetic'; },
+      input => { input.mode = 'retrospective'; },
+      input => { input.snapshot = structuredClone(input.snapshot); },
+      input => { input.packetRecord.contentSha256 = '0'.repeat(64); },
+      input => { input.packetRecord.extra = true; },
+      input => { input.macro.indicators[0].contentSha256 = '0'.repeat(64); },
+    ]) {
+      const input = structuredClone({...source, packetRecord: source.packet, providerOrigin:'direct_provider'});
+      input.snapshot = source.snapshot;
+      mutate(input);
+      assert.deepEqual(await capturePreopen(input, {clock, key, policyVersion, cutoff}),
+        {date, status:'UNVERIFIED'});
+      assert.equal(attempts, 0);
+    }
     globalThis.fetch = fetcher;
-    capture = await capturePreopen({...source, packetRecord: source.packet}, {clock, key, policyVersion});
+    capture = await capturePreopen({...source, packetRecord: source.packet}, {clock, key, policyVersion, cutoff});
   } finally { globalThis.fetch = original; }
   assert.equal(capture.status, 'WAIT');
   const {packet} = capture;
+  for (const mutate of [
+    input => { input.macro.indicators[0].value = 999; },
+    input => { input.company.sections[0].sources = []; },
+    input => { input.providerOrigin = 'fixture'; },
+  ]) {
+    const input = {...structuredClone(packet), snapshot: packet.snapshot};
+    mutate(input);
+    const replayed = await compare([{date, bars:[{minute:540}]}], {[date]:input}, {policyVersion});
+    assert.equal(replayed.coverage.status, 'UNVERIFIED');
+  }
   for (const change of [
-    input => { input.macro.indicators[0].availableAt = asOf; },
-    input => { input.company.collected_at = asOf; },
+    input => { input.macro.indicators[0].availableAt = new Date(now).toISOString(); },
+    input => { input.company.collected_at = new Date(now).toISOString(); },
     input => { input.company.sections.find(s => s.sources.length).sources[0].publishedAt =
       date + 'T08:00:00.000999+09:00'; },
     input => { input.macro.available_at = new Date(now + 1).toISOString(); },
@@ -769,9 +806,16 @@ test('delayed publication through SQLite, decision, plan and actual Point B capt
     const result = await compare([{date, bars: [{minute: 540}]}], {[date]: input}, {policyVersion});
     assert.equal(result.audit[0].status, 'INVALID_TIME');
   }
-  const args = {store, key, ticker, date, mode: 'observed', fetcher, clock};
+  const equivalent = date + 'T08:21:40.000123+09:00';
+  const args = {store, key, ticker, date, mode: 'observed', fetcher, clock, cutoff};
   const a1 = await generateAgentDecision(args);
   const l4 = await generateOrderPlan({...args, policy: {...POINT_A.policy, weights: [35,25,10,10,10,10,0]}});
+  assert.equal(packet.asOf, asOf);
+  assert.ok(Date.parse(a1.sent_at) - Date.parse(packet.l4.completed) >= 1);
+  assert.deepEqual(await generateAgentDecision({...args,
+    cutoff: freezePointBCutoff(date, () => equivalent)}), a1);
+  await assert.rejects(generateAgentDecision({...args,
+    cutoff: freezePointBCutoff(date, () => equivalent.replace('123', '124'))}), /INVALID_POINT_B_CUTOFF/);
   // Source linkage is shared. Point B has its own prompt and request hashes.
   assert.notEqual(a1.request_sha256, packet.a1.requestSha256);
   const {snapshot, packet: record} = source;
@@ -800,6 +844,21 @@ test('delayed publication through SQLite, decision, plan and actual Point B capt
     datasetId, scope: 'validation', stress: false, artifacts: {[date]: {packetId, attestationId}}}, {root});
   const result = await replay();
   assert.equal(result.audit[0].status, 'WAIT', JSON.stringify(result.sourceProof));
+  assert.equal(result.freeze.expected, 63);
+  assert.equal(result.freeze.status, 'UNVERIFIED');
+  assert.equal(result.freeze.net, null);
+  assert.equal(result.freeze.equity, null);
+  async function replayAt(time, suffix) {
+    const packetId = 'packet:' + suffix, attestationId = 'proof:' + suffix;
+    const altered = {...packet, asOf: time};
+    const linked = {...proof, packetRecordId: packetId, recordSha256: sha256(canonicalJson(altered))};
+    await records.put('packet', packetId, altered);
+    await records.put('attestation', attestationId, {...linked, attestationSha256: sourceProofDigest(linked)});
+    return runPointBReplayRequest({contractVersion: POINT_B_BRIDGE_VERSION, ticker, policyVersion,
+      datasetId, scope: 'validation', stress: false, artifacts: {[date]: {packetId, attestationId}}}, {root});
+  }
+  assert.equal((await replayAt(equivalent, 'offset')).sourceProof[date].status, 'VERIFIED_OBSERVED');
+  assert.equal((await replayAt(equivalent.replace('123', '124'), 'later')).audit[0].status, 'UNVERIFIED');
   await store(MI_READS, {}, {method: 'DELETE'});
   assert.equal((await replay()).audit[0].status, 'UNVERIFIED');
 });
@@ -852,4 +911,121 @@ test('publisher process exit after confirmation commit never creates a historica
   assert.deepEqual(await store(MI_READS), []);
   assert.equal((await marketIntelligenceContext(store, '010060', target + 60000)).today, null);
   assert.equal(calls.length, 11);
+});
+
+test('Point B paper requires authorization, frozen publication, typed receipts and an open commit window', async t => {
+  const {runLocalPointBPaper} = await import('../tools/point_b_agentic.mjs');
+  const {sha256, canonicalJson} = await import('../tools/point_b_record_store.mjs');
+  const {freezePointBCutoff, micros} = await import('../tools/point_b_cutoff.mjs');
+  const asOf = date + 'T08:30:00.000123+09:00';
+  const ms = Date.parse(asOf);
+  const equivalent = new Date(ms).toISOString().replace('.000Z', '.000123Z');
+  assert.equal(freezePointBCutoff(date, () => equivalent).us, micros(asOf));
+  assert.equal(micros(asOf.replace('123', '124')) - micros(asOf), 1);
+  const quote = {ticker: '010060', date, type: 'point-b-preopen-quote-fixture-v1', price: 99000,
+    priorCompleteClose: 100000, observedAt: asOf, availableAt: equivalent};
+  const deadline = target + 50 * 60000;
+  for (const scenario of ['allow', 'wait', 'missing', 'untyped', 'mismatch', 'hash', 'duplicate', 'late', 'commit', 'lost', 'changed']) {
+    const {store, root, run} = fixture(t);
+    assert.equal(await run(), 'published');
+    let wall = ms, calls = 0, after = 0;
+    const options = {root, date, quote, cutoff: freezePointBCutoff(date, () => asOf), authorize: () => true,
+      clock: () => {
+        if (scenario === 'commit' && calls === 2 && ++after === 4) return deadline;
+        return ++wall;
+      },
+      fixture: async request => {
+        calls++;
+        const {stage, requestId, body} = request;
+        assert.equal(request.type, 'point-b-paper-request-v1');
+        assert.equal(JSON.parse(JSON.parse(body).input).asOf, asOf);
+        if (scenario === 'lost') throw Error('uncertain');
+        if (scenario === 'missing') return null;
+        if (scenario === 'late') wall = deadline;
+        if (scenario === 'changed' && calls === 2) await store(MI_READS, {}, {method: 'DELETE'});
+        const text = '  ' + JSON.stringify({action: scenario === 'wait' && calls === 1 ? 'WAIT' : 'ALLOW',
+          rationale: 'fixture', evidence_ids: ['company:company'], ...(stage === 'a1'
+            ? {market: 'fixture', sector: 'fixture', company: 'fixture'}
+            : {weights: [35,25,10,10,10,10,0], entryFactor: 1, spacingFactor: 1, targetFactors: [1,1,1]})}) + '\n';
+        return {type: scenario === 'untyped' ? undefined : 'point-b-paper-response-v1', stage, text,
+          requestId: scenario === 'mismatch' ? 'wrong' : requestId,
+          receiptId: scenario === 'duplicate' ? 'same' : stage,
+          responseSha256: sha256(scenario === 'hash' ? text.trim() : text)};
+      }};
+    const execute = (overrides = {}) => {
+      wall = ms;
+      return runLocalPointBPaper({...options, enabled: true, ...overrides});
+    };
+    if (scenario === 'allow') {
+      assert.equal((await runLocalPointBPaper(options)).status, 'DISABLED');
+      await assert.rejects(execute({authorize: () => false}), /NOT_AUTHORIZED/);
+      await assert.rejects(execute({quote: {...quote, availableAt: new Date(deadline).toISOString()}}), /QUOTE_REQUIRED/);
+      await assert.rejects(execute({quote: null}), /QUOTE_REQUIRED/);
+      await assert.rejects(execute({quote: {...quote, availableAt: asOf.replace('123', '124')}}), /QUOTE_REQUIRED/);
+      await assert.rejects(execute({cutoff: undefined, clock: () => target, quote: {...quote, observedAt: new Date(target).toISOString(),
+        availableAt: new Date(target).toISOString()}}), /PUBLICATION_REQUIRED/);
+      assert.equal(calls, 0);
+    }
+    if (scenario === 'allow' || scenario === 'wait') {
+      const result = await execute();
+      assert.equal(result.status, scenario.toUpperCase());
+      assert.equal(calls, 2);
+      const [row] = await store('prism_point_b_paper_journal');
+      const {id, attestationSha256, ...proof} = row;
+      assert.equal(sha256(canonicalJson(proof)), attestationSha256);
+      assert.equal(proof.claim.asOf, asOf);
+      assert.equal(proof.claim.classification, 'synthetic');
+      const receipts = await store('prism_point_b_paper_receipts');
+      assert.equal(receipts.length, 2);
+      for (const item of receipts) {
+        assert.equal(sha256(canonicalJson(item)), proof[item.stage]);
+        assert.equal(sha256(item.text), item.responseSha256);
+        assert.notEqual(sha256(item.text.trim()), item.responseSha256);
+        assert.equal(sha256(item.body), item.requestSha256);
+      }
+      if (scenario === 'allow') {
+        assert.equal(result.plan.orders.length, 6);
+        assert.equal(result.plan.orders[0].limit, 92000);
+      } else assert.equal(result.plan, null);
+      const bars = [['090000',100000,101000,99000,100000,100],['151900',100000,101000,99000,100000,100]];
+      const dataset = {ticker:'010060',version:1,validationStart:date,
+        sessions:[[session.usSession,bars],[date,[['090000',92000,93000,90000,92000,100],
+        ['090100',115000,121000,99000,110000,100],bars[1]]]]};
+      const datasetId = sha256(JSON.stringify(dataset));
+      await store('prism_minute_datasets',{}, {method:'POST', body:{id:datasetId,ticker:'010060',dataset}});
+      const {default: handler} = await import('../server/handlers/point-b-replay.mjs');
+      const request = new Request('http://localhost/api/point-b-replay?paperDate='+date+'&datasetId='+datasetId);
+      closePrismLocalStores();
+      const response = await handler(request,{root});
+      const view = await response.json();
+      assert.equal(response.status,200,JSON.stringify(view));
+      assert.equal(view.status,result.status);
+      assert.equal(view.classification,'synthetic');
+      assert.equal(view.net,null);
+      assert.equal(view.brokerOrdersSent,0);
+      assert.equal(view.orders.length,scenario === 'wait' ? 0 : 6);
+      assert.equal(view.completed,scenario === 'wait' ? 0 : 1);
+      assert.deepEqual(view.fills.map(f=>f.side),scenario === 'wait' ? [] : ['buy','sell','sell','sell']);
+      await store('prism_point_b_paper_receipts',{stage:'eq.a1'},{method:'PATCH',body:{body:'changed'}});
+      assert.equal((await handler(request,{root})).status,422);
+    } else {
+      await assert.rejects(execute(), undefined, scenario);
+      assert.equal((await store('prism_point_b_paper_receipts')).length, 0);
+    }
+    assert.equal((await store('prism_point_b_paper_plans')).length, scenario === 'allow' ? 1 : 0);
+    assert.equal((await store(DECISIONS)).length, 0);
+    const before = calls;
+    await assert.rejects(execute(), /ALREADY_CLAIMED/);
+    assert.equal(calls, before);
+  }
+});
+
+
+test('generic earnings news cannot attest OCI even with a valid publication digest', async t => {
+  const {run, store} = fixture(t,{title:'Other company earnings'});
+  assert.equal(await run(), 'published');
+  const {verifiedProjection} = await import('../tools/market_intelligence_preopen.mjs');
+  const source = await exportObservedPreopen(store,{date,asOf:new Date(target+60000).toISOString()});
+  assert.equal(source.status,'ready');
+  assert.equal(verifiedProjection({...source,packetRecord:source.packet}),false);
 });

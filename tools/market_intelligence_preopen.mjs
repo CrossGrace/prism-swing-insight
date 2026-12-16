@@ -1,4 +1,5 @@
 import {sourceTimes, sourceInstant} from './market_intelligence_source_time.mjs';
+import {micros} from './point_b_cutoff.mjs';
 import {createHash, randomUUID} from 'node:crypto';
 import {SECTIONS} from '../dashboard/swing/policy-lab/market-intelligence-config.mjs';
 import {
@@ -342,7 +343,7 @@ export async function createObservedPreopenSnapshot({
 
 export function validatePointBObservedInput(input, asOf) {
   const date = input?.snapshot?.tradeDate;
-  const start = timestamp(asOf);
+  const start = Math.floor(micros(asOf) / 1000);
   if (input?.source !== 'observed' || !input.snapshot || !input.packet
       || !input.macro || !input.company || !isDate(date)) return {valid: false, reason: 'missing_observed_inputs'};
   if (input.snapshot.source !== 'observed' || input.snapshot.origin !== 'direct_capture'
@@ -390,6 +391,25 @@ export function validatePointBObservedInput(input, asOf) {
   return {valid: true, reason: null};
 }
 
+// Only a verified local publication can attest the projected request. JSON alone
+// cannot carry this capability. A restarted replay must re-read the ledger.
+const publications = new WeakMap();
+function payloadHash(value) {
+  return sha256(canonicalJson(JSON.parse(JSON.stringify(value))));
+}
+
+export function verifiedProjection({snapshot, packetRecord, macro, company}, projected = false) {
+  const proof = publications.get(snapshot);
+  if (!proof || !macro?.indicators?.length || !macro.indicators.every(item =>
+    item.source === 'FRED' && item.receiptId && item.evidenceId && item.sourceVersionId)
+    || !company?.sections?.some(section => section.id === 'company' && section.sources?.some(source =>
+      source.receiptId && source.sourceVersionId && source.url?.startsWith('https://')
+      && (source.kind === 'official_filing' || source.kind === 'perplexity_search'
+        && /\b010060\b|\bOCI\s*Holdings\b|오씨아이홀딩스|OCI홀딩스/i.test(source.title + ' ' + source.excerpt)))))
+    return false;
+  return payloadHash({snapshot, packetRecord, macro, company}) === (projected ? proof.projected : proof.full);
+}
+
 export async function exportObservedPreopen(store, {date, asOf}) {
   if (!store.localRead) return readSnapshot(store, {date, asOf}, false);
   return store.localRead(async read => {
@@ -398,14 +418,21 @@ export async function exportObservedPreopen(store, {date, asOf}) {
     if (!claim && !stored?.intake_id) return readSnapshot(read, {date, asOf});
     const rows = existingRows(read, date);
     const proof = claim?.status === 'published' && await publishedHashes(read, claim, rows, readSnapshot);
-    if (!proof || !(timestamp(proof.asOf) <= timestamp(asOf))) {
+    if (!proof || !(micros(proof.asOf) <= micros(asOf))) {
       return {status: 'unavailable', reason: 'publication_unverified'};
     }
     const [macro, company] = rows.map(row => ({...row, asOf: proof.asOf, available_at: proof.asOf}));
-    return validatePointBObservedInput({source: 'observed', snapshot: stored.snapshot,
-      packet: stored.packet, macro, company}, asOf).valid
-      ? {status: 'ready', source: 'observed', snapshot: stored.snapshot, packet: stored.packet, macro, company}
-      : {status: 'unavailable', reason: 'invalid_publication_time'};
+    const snapshot = stored.snapshot, packetRecord = stored.packet;
+    const result = {source: 'observed', snapshot, packet: packetRecord, macro, company};
+    if (!validatePointBObservedInput(result, asOf).valid) return {status: 'unavailable', reason: 'invalid_publication_time'};
+    const pick = (row, fields) => Object.fromEntries(fields.map(field => [field, row[field]]));
+    publications.set(snapshot, {
+      full: payloadHash({snapshot, packetRecord, macro, company}),
+      projected: payloadHash({snapshot, packetRecord,
+        macro: pick(macro, ['report_date','phase','reconstructed','captured_at','available_at','indicators']),
+        company: pick(company, ['ticker','report_date','phase','reconstructed','collected_at','available_at','sections'])}),
+    });
+    return {status: 'ready', ...result};
   });
 }
 
