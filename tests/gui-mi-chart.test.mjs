@@ -137,8 +137,10 @@ function observations(t,series,days,viewport) {
   assert.equal(ui.attr('data-point').length,days.length);
   assert.equal(ui.all('tr').length,days.length+1);
   assert.equal(ui.attr('data-volume').length,0);
-  assert.equal(ui.attr('data-segment').length+ui.attr('data-gap').length,days.length-1);
-  for (const gap of ui.attr('data-gap')) assert.ok(gap['stroke-dasharray']);
+  const segments = ui.attr('data-segment');
+  assert.equal(segments.length,days.length-1);
+  assert.equal(ui.attr('data-gap').length,0);
+  for (const line of segments) assert.equal(line['stroke-dasharray'],undefined);
   return ui;
 }
 
@@ -148,14 +150,14 @@ for (const width of [390,1280]) test('DGS10 uses Treasury sessions, retains miss
   const rows = days.map((day,i)=>({day,slot:'1d',entity:'FRED.DGS10',
     payload:{value:i===9 ? 1.25 : 5,status:i===8 ? 'stale' : 'current'}}));
   const ui = render(t,'FRED.DGS10',rows.reverse(),width);
-  assert.deepEqual(ui.attr('data-segment').map(e=>+e['data-segment']),[1,5,9,11]);
-  assert.deepEqual(ui.attr('data-gap').map(e=>+e['data-gap']),[2,3,4,6,7,8,10]);
-  assert.ok(ui.all('small').some(el=>el.textContent.includes('점선 7개 구간')));
+  assert.equal(ui.attr('data-segment').length,days.length-1);
+  assert.equal(ui.attr('data-gap').length,0);
+  assert.equal(ui.all('td').filter(el=>el.textContent.includes('중간 관측값 없음')).length,7);
   const pts = ui.attr('data-point');
   assert.equal(pts.length,days.length);
   assert.notEqual(pts[8].fill,pts[9].fill);
   assert.ok(+pts[9].cy > +pts[8].cy);
-  const drop = ui.attr('data-segment')[2];
+  const drop = ui.attr('data-segment')[8];
   assert.equal(drop.y1,pts[8].cy);
   assert.equal(drop.y2,pts[9].cy);
   ui.svg.onpointerdown({clientX:12+Number(pts[9].cx)});
@@ -165,12 +167,28 @@ for (const width of [390,1280]) test('DGS10 uses Treasury sessions, retains miss
   assert.equal(ui.all('tr').length,days.length+1);
 });
 
+test('currency gap joins only observed endpoints and keeps the note with the later row',t=>{
+  const ui = observations(t,'FRED.DEXKOUS',['2026-09-04','2026-12-04']);
+  const [a,b] = ui.attr('data-point');
+  const [line] = ui.attr('data-segment');
+  assert.deepEqual([line.x1,line.y1,line.x2,line.y2],[a.cx,a.cy,b.cx,b.cy]);
+  const note = /2026-09-04 이후 중간 관측값 없음/;
+  const [,latest,earliest] = ui.all('tr');
+  assert.match(latest.children.at(-1).textContent,note);
+  assert.doesNotMatch(earliest.children.at(-1).textContent,note);
+  ui.svg.onpointerdown({clientX:12+Number(b.cx)});
+  assert.match(ui.svg['aria-valuetext'],note);
+  ui.svg.onkeydown({key:'ArrowLeft',preventDefault(){}});
+  assert.doesNotMatch(ui.svg['aria-valuetext'],note);
+  assert.match(ui.svg['aria-valuetext'],/2026-09-04 KST 1 /);
+});
+
 test('bond, currency, equity and calendar-day series use separate rules',t=>{
   for (const id of ['DGS2','DGS10','DEXKOUS','SP500','NASDAQCOM','VIXCLS','DFEDTARU']) {
     const series = 'FRED.'+id;
     const equity = ['SP500','NASDAQCOM','VIXCLS'].includes(id);
     const calendar = id==='DFEDTARU';
-    for (const [days,solid] of [
+    for (const [days,adjacent] of [
       [['2026-10-09','2026-10-13'],!equity && !calendar],
       [['2026-11-10','2026-11-12'],!equity && !calendar],
       [['2026-11-25','2026-11-27'],!calendar],
@@ -181,7 +199,7 @@ test('bond, currency, equity and calendar-day series use separate rules',t=>{
       [['2027-11-24','2027-11-26'],false],
     ]) {
       const ui = observations(t,series,days);
-      assert.equal(ui.attr('data-segment').length,Number(solid),series+' '+days);
+      assert.equal(ui.svg['aria-valuetext'].includes('중간 관측값 없음'),!adjacent,series+' '+days);
     }
   }
 });
@@ -189,8 +207,7 @@ test('bond, currency, equity and calendar-day series use separate rules',t=>{
 test('monthly series require consecutive observation months, including across years',t=>{
   for (const id of ['CPIAUCSL','UNRATE']) {
     const ui = observations(t,'FRED.'+id,['2025-12-01','2026-01-01','2026-02-01','2026-03-01','2026-05-01']);
-    assert.deepEqual(ui.attr('data-segment').map(e=>+e['data-segment']),[1,2,3]);
-    assert.equal(ui.attr('data-gap')[0]['data-gap'],'4');
+    assert.match(ui.svg['aria-valuetext'],/2026-03-01 이후 중간 관측값 없음/);
   }
 });
 

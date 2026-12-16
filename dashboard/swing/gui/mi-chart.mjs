@@ -112,9 +112,9 @@ export function plot(add, box, mi, info, page = 0) {
   if (bars && !minute && rows.some(r => r.payload.coverage === 'calendar_unverified'))
     add(box,'small','분봉을 합산한 일봉입니다. 하루 전체 거래를 포함하는지는 미확인입니다.');
   if (bars) add(box,'small','빨강 상승 · 파랑 하락 · 회색 보합  /  아래 막대는 거래량입니다.');
-  const gapCount = gaps.filter(Boolean).length;
-  if (index && gapCount)
-    add(box,'small','점선 ' + gapCount + '개 구간은 중간 관측값이 없거나 휴장 여부를 확인하지 못했습니다. 점은 실제 관측값입니다.');
+  function gapNote(i) {
+    return index && gaps[i] ? ' · ' + rows[i-1].day + ' 이후 중간 관측값 없음' : '';
+  }
   if (minute) add(box,'small','분봉이 있어도 하루 전체 거래가 수록됐다는 뜻은 아닙니다.');
   if (minute && days) add(box,'small','날짜가 바뀌는 구간은 축약하고 점선으로 표시합니다.');
   add(box,'small','차트를 터치하거나 마우스와 좌우 방향키로 관측값을 확인하십시오.');
@@ -128,11 +128,11 @@ export function plot(add, box, mi, info, page = 0) {
     when.textContent = label(row) + ' KST';
     values.textContent = bars ? fields.map((key,j) => names[j] + ' ' + fmt(row.payload[key])).join('   ')
       : '구간 최저 ' + fmt(Math.min(...lows)) + '   최고 ' + fmt(Math.max(...highs));
-    source.textContent = info(row);
+    source.textContent = info(row) + gapNote(selected);
     source.className = row.payload.status === 'stale' ? 'mi-warning' : 'mi-source';
     attrs(cursor,{x1:xs[selected],x2:xs[selected]});
     attrs(marker,{cx:xs[selected],cy:y(value(row)),stroke:row.payload.status === 'stale' ? '#bd6000' : '#174b3d'});
-    attrs(svg,{'aria-valuenow':selected+1,'aria-valuetext':when.textContent+' '+quote.textContent+' '+values.textContent});
+    attrs(svg,{'aria-valuenow':selected+1,'aria-valuetext':when.textContent+' '+quote.textContent+' '+values.textContent+gapNote(selected)});
   }
   function draw() {
     const w = Math.max(240,frame.clientWidth);
@@ -187,11 +187,8 @@ export function plot(add, box, mi, info, page = 0) {
     rows.forEach((row,i) => {
       const x = xs[i], p = row.payload;
       if (!bars) {
-        if (i && !gaps[i])
+        if (i && (index || !gaps[i]))
           line(xs[i-1],y(value(rows[i-1])),x,y(value(row)),'#137352',{'stroke-width':2.2,'data-segment':i});
-        else if (index && gaps[i])
-          line(xs[i-1],y(value(rows[i-1])),x,y(value(row)),'#697b76',
-            {'stroke-width':1.5,'stroke-dasharray':'3 3','data-gap':i});
         shape('circle',{cx:x,cy:y(value(row)),r:p.status === 'stale' ? 3.5 : 2.6,
           fill:p.status === 'stale' ? '#bd6000' : '#137352','data-point':i});
         return;
@@ -226,11 +223,11 @@ export function plot(add, box, mi, info, page = 0) {
   const head = add(add(table,'thead'),'tr');
   for (const title of ['한국 시각',...(index ? ['지표'] : names),'출처와 공개 시각']) add(head,'th',title);
   const body = add(table,'tbody');
-  for (const row of mi.chart) {
+  for (const [i,row] of mi.chart.entries()) {
     const tr = add(body,'tr');
     add(tr,'th',label(row));
     for (const v of index ? [value(row)] : fields.map(key=>row.payload[key])) add(tr,'td',fmt(v));
-    add(tr,'td',info(row));
+    add(tr,'td',info(row) + gapNote(rows.length-1-i));
   }
   const observer = new ResizeObserver(draw);
   observer.observe(frame);
