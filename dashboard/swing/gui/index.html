@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="color-scheme" content="light">
+    <title>PRISM GUI Next · 투자 관찰</title>
+    <meta name="robots" content="noindex,nofollow">
+    <link rel="stylesheet" href="/gui/styles.css">
+    <script type="module" src="/gui/app.mjs"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="#/live-status" aria-label="PRISM 실전투자현황">
+        <span class="brand-mark" aria-hidden="true">P</span>
+        <span class="brand-copy"><strong>PRISM</strong><small>INVESTMENT OBSERVATORY</small></span>
+      </a>
+      <div class="header-status" aria-label="연결 상태">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="stage-status">저장 기록 · 읽기 전용</span>
+      </div>
+    </header>
+
+    <nav id="primary-navigation" class="primary-nav" aria-label="주 메뉴">
+      <a href="#/live-status" data-tab-id="live-status">실전투자현황</a>
+      <a href="#/live-policy" data-tab-id="live-policy">실전투자 정책</a>
+      <a href="#/paper-policy" data-tab-id="paper-policy">모의투자 정책</a>
+      <a href="#/market-intelligence" data-tab-id="market-intelligence">Market Intelligence</a>
+      <a href="#/agentic-decision" data-tab-id="agentic-decision">Agentic Decision</a>
+    </nav>
+
+    <main id="app-main" class="app-main">
+      <div class="controls">
+        <label>종목 <select id="ticker"><option value="010060">OCI홀딩스 · 010060</option><option value="010120">LS ELECTRIC · 010120</option></select></label>
+        <button id="refresh">다시 조회</button>
+      </div>
+      <h1></h1>
+      <div id="content" aria-live="polite"></div>
+    </main>
+  </body>
+</html>
