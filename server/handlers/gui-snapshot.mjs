@@ -1,6 +1,7 @@
 import {readDashboardSnapshot} from '../../tools/prism_local_store.mjs';
 import {verifiedMarketStore} from '../../tools/local_market_intelligence_intake.mjs';
-import {MACRO, REPORTS, ARCHIVE} from '../../tools/market_intelligence_tables.mjs';
+import * as marketTables from '../../tools/market_intelligence_tables.mjs';
+import {timestamp} from '../../dashboard/swing/policy-lab/runtime/v3-market.mjs';
 import {DECISIONS} from '../../tools/agent_daily_decisions.mjs';
 import {agentDecisionId} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
 import {SECTIONS} from '../../dashboard/swing/policy-lab/market-intelligence-config.mjs';
@@ -18,29 +19,90 @@ const policy = row => ({...pick(row, 'name entryMode entryDip addStepPct spacing
 const decision = row => ({...pick(row, 'target_date mode version as_of completed_at'),
   ...pick(row.opinion, 'action rationale'), adjustment: row.adjustment ? policy(row.adjustment) : null});
 
-function reportSection(row) {
-  const section = pick(row, 'title summary');
-  if (Object.hasOwn(SECTIONS, row.id)) section.title = SECTIONS[row.id];
-  section.sources = list(row.sources).slice(0, 6).map(source => {
+function marketFields(row, fields) {
+  const projected = pick(row, fields);
+  for (const [key, value] of Object.entries(projected)) {
+    if (typeof value === 'string') projected[key] = value.replace(/https?:\/\/\S+/gi, '[링크 생략]');
+  }
+  return projected;
+}
+
+function sources(row) {
+  return list(row.sources).slice(0, 6).map(source => {
     // Display attribution without sending a request or exposing URL parameters.
     const url = URL.parse(source?.url);
     const host = url?.protocol === 'https:' && !url.username && !url.password ? url.hostname : null;
-    return {...pick(source, 'title source date'), host};
+    const attribution = {...marketFields(source, 'title source date'), host};
+    for (const key of ['publishedAt', 'capturedAt', 'availableAt']) {
+      if (Number.isFinite(timestamp(source?.[key]))) attribution[key] = source[key];
+    }
+    return attribution;
   });
-  return section;
 }
 
-function intelligence(store, ticker) {
-  const latest = {order: 'report_date.desc,captured_at.desc,stage.desc', limit: 1};
-  const [report] = store(REPORTS, {...latest, ticker: 'eq.' + ticker});
-  const [archive] = store(ARCHIVE, {...latest, ticker: 'eq.' + ticker});
-  const [macro] = store(MACRO, {...latest, phase: 'in.(preopen,late,reconstructed)'});
+function provenance(row, editorial) {
+  if (editorial) return 'editorial';
+  if (row.reconstructed || row.phase === 'reconstructed' || row.sourceClass === 'restored'
+      || row.mode === 'retrospective') return 'restored';
+  return row.intakeId && row.phase === 'preopen' && row.sourceClass === 'observed' ? 'observed' : 'unverified';
+}
+
+function reportView(row, editorial = false) {
+  if (!row) return;
+  return {...marketFields(row, 'report_date collected_at available_at phase stage provider'),
+    sourceClass: provenance(row, editorial),
+    sections: list(row.sections).slice(0, 16).map(section => ({
+      ...marketFields(section, 'id summary availableAt'),
+      title: Object.hasOwn(SECTIONS, section.id) ? SECTIONS[section.id] : marketFields(section, 'title').title,
+      sources: sources(section),
+    }))};
+}
+
+function macroView(row, editorial = false, summaryRow = row) {
+  if (!row) return;
+  const summary = summaryRow?.executive_summary;
+  return {...marketFields(row, 'report_date captured_at available_at phase stage'),
+    sourceClass: provenance(row, editorial),
+    indicators: list(row.indicators).slice(0, 32).map(item =>
+      marketFields(item, 'id label value unit status source observationDate observedAt capturedAt availableAt')),
+    summary: summary ? {...marketFields(summaryRow, 'captured_at available_at phase'),
+      ...marketFields(summary, 'generatedAt provider')} : null,
+    items: list(summary?.items).slice(0, 16).map(item => ({
+      ...marketFields(item, 'id text'), sources: sources(item),
+      indicatorIds: list(item.indicatorIds).filter(id => typeof id === 'string' && /^[A-Z0-9_]{1,32}$/.test(id)).slice(0, 32),
+    }))};
+}
+
+// Presentation only. The caller supplies the verified, cutoff-scoped store, never raw SQLite rows.
+export function marketPresentation(store, ticker, cutoff, tables = marketTables) {
+  const {MACRO, REPORTS, ARCHIVE, DAILY_MACRO, DAILY_REPORTS} = tables;
+  const latest = {order: 'report_date.desc,intakeId.desc,captured_at.desc,stage.desc', limit: 1};
+  const company = {ticker: 'eq.' + ticker};
+  const visible = row => row && !row.synthetic && !['fixture','synthetic'].includes(row.sourceClass)
+    && row.origin !== 'fixture' ? row : undefined;
+  const report = visible(store(REPORTS, {...latest, ...company})[0]);
+  const archive = visible(store(ARCHIVE, {...latest, ...company})[0]);
+  const macro = visible(store(MACRO, {...latest, phase: 'in.(preopen,late,reconstructed)'})[0]);
+  const daily = (table, query = {}) => {
+    if (!table) return;
+    const [row] = store(table, {phase: 'in.(preopen,late)', available_at: 'lte.' + new Date(cutoff).toISOString(),
+      order: 'report_date.desc,available_at.desc,stage.desc', limit: 1, ...query});
+    if (!visible(row) || row.reconstructed || row.intakeId) return;
+    const captured = timestamp(table === DAILY_MACRO ? row.captured_at : row.collected_at);
+    const available = timestamp(row.available_at);
+    if (captured <= available && available <= cutoff) return row;
+  };
+  const dailyReport = daily(DAILY_REPORTS, company);
+  const dailyMacro = daily(DAILY_MACRO);
+  const date = [report, macro, dailyReport, dailyMacro].map(row => row?.report_date).filter(Boolean).sort().at(-1);
+  const current = row => (dailyMacro || dailyReport) && row?.report_date !== date ? undefined : row;
+  // A later numbers-only refresh must not change the timestamps of the earlier daily summary.
+  const summary = current(dailyMacro) && !dailyMacro.executive_summary
+    ? daily(DAILY_MACRO, {report_date: 'eq.' + date, executive_summary: 'not.is.null'}) : dailyMacro;
   return {
-    report: report && !report.synthetic ? {...pick(report, 'report_date collected_at available_at phase provider'),
-      sections: list(report.sections).slice(0, 16).map(reportSection)} : undefined,
-    macro: macro && !macro.synthetic ? {...pick(macro, 'report_date captured_at available_at phase'),
-      items: list(macro.executive_summary?.items).slice(0, 16).map(row => pick(row, 'text'))} : undefined,
-    archive: archive && !archive.synthetic ? pick(archive, 'report_date cutoff_at reconstructed_at') : undefined,
+    report: reportView(current(report)), macro: macroView(current(macro)),
+    dailyReport: reportView(current(dailyReport), true), dailyMacro: macroView(current(dailyMacro), true, summary),
+    archive: archive && marketFields(archive, 'report_date cutoff_at reconstructed_at'),
   };
 }
 
@@ -131,8 +193,9 @@ export async function guiSnapshot(query, root) {
     const ok = body => ({status: 200, body: {view, ticker, ...body}});
     if (view === 'live-status') return ok({series: prices(dataset(db, ticker, null))});
     if (!review) {
-      const store = await verifiedMarketStore(read, Date.now());
-      if (view === 'market-intelligence') return ok(intelligence(store, ticker));
+      const cutoff = Date.now();
+      const store = await verifiedMarketStore(read, cutoff);
+      if (view === 'market-intelligence') return ok(marketPresentation(store, ticker, cutoff));
       return ok({decisions: store(DECISIONS, {ticker: 'eq.' + ticker, order: 'target_date.desc', limit: 30}).filter(row => !row.synthetic).map(decision)});
     }
     // Project summaries in SQLite. Never materialize the entire replay archive in JS.

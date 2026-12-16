@@ -5,12 +5,14 @@ import {test} from 'node:test';
 import {mkdtempSync, rmSync, existsSync, readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
+import * as marketTables from '../tools/market_intelligence_tables.mjs';
+import {marketPresentation} from '../server/handlers/gui-snapshot.mjs';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
 import {createRun} from '../server/handlers/simulation-runs.mjs';
 import {orderPlanVersion} from '../tools/agent_order_plans.mjs';
 import {LUNA_MODEL, LUNA_EFFORT} from '../dashboard/swing/policy-lab/runtime/v3-decisions.mjs';
 import {POINT_A} from '../dashboard/swing/policy-lab/runtime/point-a.mjs';
-import {createPrismLocalStore, closePrismLocalStores} from '../tools/prism_local_store.mjs';
+import {createPrismLocalStore, closePrismLocalStores, readDashboardSnapshot} from '../tools/prism_local_store.mjs';
 import {candles, eventKey, groupBars, selectionLoader} from '../dashboard/swing/gui/model.mjs';
 
 const ticker = '010060', day = '2026-11-26', warmup = '2026-11-25';
@@ -190,12 +192,15 @@ test('GUI mount, bar and marker interaction at mobile and desktop container widt
     .map(tabId=>Object.assign(new Element('a'),{hash:'#/'+tabId,dataset:{tabId}}));
   const redirects = [];
   const location = {hash:tabs[0].hash, replace:target=>redirects.push(target)};
+  let marketResponse;
   const globals = {
     location, window:{addEventListener(name,fn) { change = fn; }},
     document:{querySelector:key=>elements[key],querySelectorAll:()=>tabs,
       createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag)},
     ResizeObserver: class { constructor(fn) { resize = fn; } observe() {} disconnect() {} },
     fetch:async url => {
+      if (marketResponse && new URL(url,'http://localhost').searchParams.get('view') === 'market-intelligence')
+        return Response.json({ticker,view:'market-intelligence',...marketResponse});
       const {data,status} = await request(url);
       return Response.json(data,{status});
     },
@@ -233,6 +238,24 @@ test('GUI mount, bar and marker interaction at mobile and desktop container widt
     if (tab.dataset.tabId === 'market-intelligence') {
       assert.match(content.textContent,/기업 공시·뉴스/);
       assert.match(content.textContent,/출처 · 공시 원문 · DART · example.org/);
+      marketResponse = await marketFixture(save);
+      await change();
+      assert.match(content.textContent,/장전 실측 · 봉인 확인 · 시장 요약/);
+      assert.match(content.textContent,/장전 실측 · 봉인 확인 · 종목 보고서/);
+      assert.match(content.textContent,/DAILY · 편집 자료 · 시장 요약/);
+      assert.match(content.textContent,/일일 해설/);
+      assert.match(content.textContent,/일일 종목 요약/);
+      assert.match(content.textContent,/Agentic 판단 근거에 포함되지 않습니다/);
+      assert.match(content.textContent,/수집 2025-12-10T01:00:00.000Z/);
+      assert.match(content.textContent,/사용 가능 2025-12-10T01:01:00.000Z/);
+      marketResponse = await marketFixture(save,true);
+      await change();
+      assert.match(content.textContent,/보고일 2025-12-11/);
+      assert.match(content.textContent,/확인된 장전 관측 자료가 없습니다/);
+      assert.match(content.textContent,/장전 마감 이후/);
+      assert.match(content.textContent,/일일 종목 요약/);
+      assert.doesNotMatch(content.textContent,/장전 실측|봉인 확인|봉인 원문|2025-12-10|https?:/);
+      marketResponse = undefined;
     }
   }
   assert.match(content.textContent,/실전 적용 정책은 미확인/);
@@ -396,4 +419,78 @@ test('native supervised replay without import flags keeps genuine zero counts', 
   const {data} = await request(base+'paper-policy&run='+id);
   assert.deepEqual(data.fills,[]);
   assert.deepEqual(data.exits,[]);
+});
+
+// Model rows at the verified store's output boundary. Only disposable fixture tables are used.
+async function marketFixture(save, missed = false) {
+  const tables = {MACRO:'test_macro',REPORTS:'test_reports',ARCHIVE:'test_archive',
+    DAILY_MACRO:'test_daily_macro',DAILY_REPORTS:'test_daily_reports'};
+  const date = missed ? '2025-12-11' : '2025-12-10';
+  const sealed = {id:'sealed',report_date:'2025-12-10',phase:'preopen',sourceClass:'observed',
+    intakeId:'private-id',available_at:'2025-12-09T23:05:00.000Z'};
+  const indicator = {id:'DGS10',label:'미국 국채 금리',source:'FRED',value:0,unit:'%',
+    receiptId:'private-id',url:'https://example.org/internal'};
+  await save(tables.MACRO,{...sealed,stage:'08',captured_at:'2025-12-09T23:00:00.000Z',indicators:[indicator]});
+  await save(tables.REPORTS,{...sealed,ticker,collected_at:'2025-12-09T23:01:00.000Z',
+    sections:[{id:'company',summary:'봉인 원문'}]});
+  const daily = {id:'daily',report_date:date,phase:'late',available_at:date+'T01:01:00.000Z'};
+  const source = {title:'시장 자료 https://example.org/private-id',url:'https://example.org/article?private-id',date};
+  const macro = {...daily,captured_at:date+'T01:00:00.000Z',stage:'summary',
+    executive_summary:{generatedAt:date+'T00:59:00.000Z',provider:'Perplexity',
+      items:[{id:'overnight',text:'일일 해설',sources:[source]}]}};
+  await save(tables.DAILY_MACRO,macro);
+  await save(tables.DAILY_MACRO,{...daily,id:'refresh',stage:'numbers',captured_at:date+'T02:00:00.000Z',
+    available_at:date+'T02:01:00.000Z',indicators:[indicator]});
+  const briefing = {...daily,ticker,stage:'briefing',provider:'Perplexity',collected_at:date+'T01:00:00.000Z',
+    sections:[{id:'company',summary:'일일 종목 요약',sources:[source]}]};
+  await save(tables.DAILY_REPORTS,briefing);
+  await save(tables.DAILY_REPORTS,{...briefing,id:'other',ticker:'010120',available_at:date+'T02:00:00.000Z',sections:[]});
+  await save(tables.DAILY_MACRO,{...macro,id:'future',available_at:date+'T06:00:00.000Z'});
+  return readDashboardSnapshot((_db,read) => marketPresentation(read,ticker,Date.parse(date+'T03:00:00Z'),tables));
+}
+
+test('verified presentation keeps sealed and daily rows separate, including summary refresh time', async t => {
+  const {save} = setup(t);
+  const data = await marketFixture(save);
+  assert.equal(data.macro.sourceClass,'observed');
+  assert.equal(data.macro.indicators[0].value,0);
+  assert.deepEqual(data.macro.items,[]);
+  assert.equal(data.report.sections[0].summary,'봉인 원문');
+  assert.equal(data.dailyReport.sourceClass,'editorial');
+  assert.equal(data.dailyReport.sections[0].summary,'일일 종목 요약');
+  assert.equal(data.dailyMacro.captured_at,'2025-12-10T02:00:00.000Z');
+  assert.equal(data.dailyMacro.summary.available_at,'2025-12-10T01:01:00.000Z');
+  assert.equal(data.dailyMacro.items[0].sources[0].host,'example.org');
+  assert.doesNotMatch(JSON.stringify(data),/private-id|https?:|receiptId|intakeId/);
+});
+
+test('daily-only date does not inherit prior sealed publications or claim observed input', async t => {
+  const {save} = setup(t);
+  const data = await marketFixture(save,true);
+  assert.equal(data.macro,undefined);
+  assert.equal(data.report,undefined);
+  assert.equal(data.dailyMacro.report_date,'2025-12-11');
+  assert.equal(data.dailyReport.report_date,'2025-12-11');
+  assert.equal(data.dailyMacro.sourceClass,'editorial');
+  assert.doesNotMatch(JSON.stringify(data),/observed"|봉인 원문/);
+});
+
+test('root GET reads editorial tables only with the local DAILY capability', async t => {
+  const {request,save} = setup(t);
+  const available_at = '2025-12-10T03:00:00.000Z';
+  const row = {id:'editorial',phase:'late',report_date:'2025-12-10',available_at};
+  const sources = [{date:'2025-12-09',title:'공시 자료',url:'https://example.invalid/hidden'}];
+  await save('prism_mi_daily_macro',{...row,captured_at:available_at,stage:'summary',executive_summary:{
+    provider:'Perplexity',generatedAt:'2025-12-10T02:59:00.000Z',items:[{id:'overnight',text:'해설',sources}],
+  }});
+  await save('prism_mi_daily_reports',{...row,ticker,stage:'briefing',provider:'Perplexity',collected_at:available_at,
+    sections:[{id:'company',summary:'일일 자료',sources}]});
+  const {status,data,text} = await request(base+'market-intelligence');
+  assert.equal(status,200);
+  assert.equal(data.macro,undefined);
+  assert.equal(data.report,undefined);
+  assert.equal(data.dailyMacro?.items[0].text,marketTables.DAILY_MACRO ? '해설' : undefined);
+  assert.equal(data.dailyReport?.sections[0].summary,marketTables.DAILY_REPORTS ? '일일 자료' : undefined);
+  assert.doesNotMatch(text,/hidden|https?:/);
+  assert.deepEqual((await request(base+'agentic-decision')).data.decisions,[]);
 });
