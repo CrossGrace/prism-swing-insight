@@ -1,0 +1,102 @@
+"""Role-separated loopback handler, never mounted on the legacy service."""
+import hmac
+import sqlite3
+import uuid
+from http.server import BaseHTTPRequestHandler
+from urllib.parse import parse_qsl, urlsplit
+
+from ..store import decode, digest, encode, local_day
+from . import market, read
+from .core import Fault, check, stamp, status, symbol
+
+
+class Handler(BaseHTTPRequestHandler):
+    timeout = 5
+    server_version = 'DB1'
+    sys_version = ''
+
+    def log_message(self, *args):
+        pass
+
+    def route(self):
+        server = self.server
+        check(len(self.path)<=2048 and self.path.startswith('/') and not self.path.startswith('//'))
+        url = urlsplit(self.path)
+        check(not url.fragment)
+        params = parse_qsl(url.query,keep_blank_values=True,strict_parsing=True,max_num_fields=10)
+        q = dict(params)
+        check(len(params)==len(q))
+        auth = self.headers.get_all('Authorization',[])
+        check(len(auth)==1 and auth[0].isascii(), 'DENIED',403)
+        writer = url.path.startswith('/api/collection/')
+        key = server.writer if writer else server.reader
+        check(key and hmac.compare_digest(auth[0],'Bearer '+key),'DENIED',403)
+        if self.command=='POST':
+            check(writer and server.worker and url.path=='/api/collection/run' and not q,'DENIED',403)
+            check(self.headers.get_content_type()=='application/json' and
+                  not self.headers.get('Transfer-Encoding') and len(self.headers.get_all('Content-Length',[]))==1)
+            n = int(self.headers['Content-Length'])
+            check(0<n<=8192)
+            body = decode(self.rfile.read(n))
+            check(isinstance(body,dict))
+            rid = server.worker.submit(body)
+            return 202,dict(run_id=rid,location='/api/collection/runs/'+rid)
+        with server.store.read() as db:
+            if writer:
+                check(url.path.startswith('/api/collection/runs/') and not q)
+                return 200,status(db,url.path.rsplit('/',1)[1])
+            market_path = url.path=='/api/market/read'
+            check(market_path or url.path=='/api/intelligence/read','NO_ROUTE',404)
+            s,t = symbol(q.pop('symbol')),stamp(q.pop('as_of'))
+            origin,fmt = q.pop('origin','live'),q.pop('format','json')
+            check(origin in ('live','reconstructed') and t<=server.store.clock())
+            check(server.store.cal.session(local_day(t)),'NOT_SESSION',404)
+            if market_path:
+                check(set(q)<={'bars','indicators','interval'} and fmt in ('json','png'))
+                fn = market.read
+            else:
+                check(set(q)<={'from','track'} and fmt in ('json','markdown'))
+                fn = read.intelligence
+            data = fn(server.store,db,s,t,origin,q)
+        data.update(symbol=s,as_of=t,origin=origin,retrospective=origin=='reconstructed',
+                    calendar=server.store.rev,lane=server.store.lane)
+        data['version'] = digest(data)
+        self.fmt = fmt
+        return 200,data
+
+    def respond(self):
+        request_id = uuid.uuid4().hex
+        try:
+            code,data = self.route()
+            fmt = getattr(self,'fmt','json')
+            if fmt=='png':
+                mime,body = 'image/png',market.png(data['points'])
+            elif fmt=='markdown':
+                mime,body = 'text/markdown; charset=utf-8',read.markdown(data)
+            else:
+                mime,body = 'application/json',encode(data).encode()
+        except Exception as exc:
+            if isinstance(exc,Fault):
+                code,error = exc.status,exc.code
+            elif isinstance(exc,(TypeError,ValueError,KeyError,OverflowError,RecursionError)):
+                code,error = 400,'BAD_REQUEST'
+            else:
+                code,error = 503,'STORAGE'
+            data = dict(error_code=error,request_id=request_id)
+            mime,body = 'application/json',encode(data).encode()
+        self.send_response(code)
+        self.send_header('Content-Type',mime)
+        self.send_header('Content-Length',str(len(body)))
+        self.send_header('Cache-Control','no-store')
+        self.send_header('X-Request-ID',request_id)
+        if 'version' in data:
+            self.send_header('X-Data-Version',data['version'])
+            self.send_header('X-Data-Status',data['status'])
+            self.send_header('X-Data-Origin',data['origin'])
+            self.send_header('X-Data-Lane',data['lane'])
+        if code==202:
+            self.send_header('Location',data['location'])
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_POST = respond

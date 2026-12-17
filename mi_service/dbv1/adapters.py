@@ -1,0 +1,107 @@
+"""Finite operator-approved manifests, independent of the HTTP request body."""
+from http.client import HTTPSConnection
+from urllib.parse import urlencode
+
+from ..imports import FRED
+from ..providers import Job, request
+from ..store import day, decode, digest, encode
+from .core import check, stamp
+from .luna import MODEL
+from .worker import Retry
+
+QUERIES = dict(macro='macroeconomic releases',us='US markets close',domestic='KOSPI KOSDAQ',
+               fx='USD KRW',industry='solar industry',company='OCI Holdings 010060',
+               regulation='solar trade policy',supply='polysilicon supply chain',schedule='economic calendar')
+
+
+def unpack(response):
+    check(response['model']==MODEL and response['status']=='completed' and
+          response['reasoning']['effort']=='max','LUNA_MODEL')
+    msg, = [x for x in response['output'] if x['type']=='message']
+    part, = msg['content']
+    check(part['type']=='output_text' and len(part['text'].encode())<=32768,'LUNA_OUTPUT')
+    return decode(part['text']),dict(tokens=int(response['usage']['total_tokens']),model=MODEL)
+
+
+class Approved:
+    """Fixed-host adapter. Secrets come exclusively from the supervising process."""
+
+    lane = 'archive'
+
+    def __init__(self, plan, secrets, *, network=False):
+        self.plan,self.secrets,self.network = plan,secrets,network
+        self.version = digest(plan)
+        self.remaining = plan['max_requests']
+        check(type(self.remaining) is int and 0<=self.remaining<=128,'LIMIT')
+        self.units = plan['max_units']
+        check(type(self.units) is int and self.units>=0,'BUDGET')
+
+    def send(self, service, host, path, body=None):
+        check(self.network and self.secrets.get(service),'CONFIG')
+        units = self.plan['units'][service]
+        check(type(units) is int and units>=0 and self.units>=units and self.remaining>0,'BUDGET')
+        self.remaining -= 1
+        self.units -= units
+        headers = {}
+        if body is not None:
+            headers = {'Content-Type':'application/json','Authorization':'Bearer '+self.secrets[service]}
+            body = encode(body).encode()
+        conn = HTTPSConnection(host,timeout=45 if service=='luna' else 12)
+        try:
+            conn.request('GET' if body is None else 'POST',path,body,headers)
+            reply = conn.getresponse()
+            if reply.status in (429,500,502,503,504):
+                delay = reply.getheader('Retry-After','1')
+                raise Retry('HTTP_'+str(reply.status),int(delay) if delay.isdecimal() else 999)
+            check(reply.status==200,'HTTP_'+str(reply.status))
+            raw = reply.read(524289)
+            check(len(raw)<=524288,'SIZE')
+            return decode(raw),units
+        finally:
+            conn.close()
+
+    def fetch(self, source, req, page):
+        check(self.plan['request']=={k:req[k] for k in self.plan['request']} and
+              set(self.plan['request'])=={'mode','target_date','sources','symbols','cutoff_at'},'PLAN')
+        pages = self.plan['pages'][source]
+        spec = pages[page-1]
+        check(1<=len(pages)<=16,'PAGE_LIMIT')
+        cost = 0
+        if 'records' in spec:
+            check(req['mode']=='backfill' and digest(spec['records'])==spec['sha256'],'ARCHIVE')
+            records = spec['records']
+        elif source=='fred':
+            name = spec['series']
+            check(name in FRED,'SERIES')
+            vintage = day(spec['vintage'])
+            check(vintage<=req['target_date'],'VINTAGE')
+            fields = dict(series_id=name,api_key=self.secrets.get('fred'),file_type='json',
+                          realtime_start=vintage,realtime_end=vintage,
+                          observation_start=day(spec['observation']),observation_end=spec['observation'])
+            data,cost = self.send('fred','api.stlouisfed.org','/fred/series/observations?'+urlencode(fields))
+            check(data['realtime_start']==data['realtime_end']==vintage,'VINTAGE')
+            records = []
+            for r in data['observations']:
+                check(r['date']==spec['observation'],'OBSERVATION')
+                records.append(dict(**r,series=name,revision=vintage,unit=spec['unit'],original=r))
+        else:
+            check(source in QUERIES,'KIS_ARCHIVE_ONLY')
+            check(source not in ('industry','company','supply') or '010060' in req['symbols'],'SCOPE')
+            _,_,_,fields = request(Job('perplexity','GLOBAL',req['target_date']),'unused')
+            fields['query'] = QUERIES[source]+' '+req['target_date']
+            data,cost = self.send('perplexity','api.perplexity.ai','/search',fields)
+            records = []
+            for r in data['results']:
+                records.append(dict(url=r['url'],title=r['title'],event_id=digest(r['url']),
+                    subject=QUERIES[source],revision=digest(r),original=r))
+        for record in records:
+            proof = spec.get('proofs',{}).get(digest(record.get('original',record)))
+            if proof:
+                record.update(published_at=stamp(proof['published_at']),version_verified=True)
+        return records,page<len(pages),cost
+
+    def generate(self, body):
+        check(self.plan.get('model')==MODEL,'MODEL_CONFIG')
+        data,cost = self.send('luna','api.openai.com','/v1/responses',body)
+        answer,metrics = unpack(data)
+        return answer,metrics | dict(reserved_units=cost)

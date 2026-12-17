@@ -1,0 +1,81 @@
+"""Read from one query-only SQLite transaction. No transport imports."""
+from ..store import day, decode, local_day
+from .core import check, scopes, stamp
+
+
+def intelligence(store, db, s, t, origin, q):
+    date = local_day(t)
+    start = day(q.get('from',date))
+    track = q.get('track','both')
+    check(start<=date and track in ('both','daily_detailed','historical'))
+    sessions = store.cal.between(start,date)
+    wanted = [(r.date,'historical') for r in sessions if r.date<date and track!='daily_detailed']
+    if track!='historical':
+        wanted.append((date,'daily_detailed'))
+    missing,blocks = [],[]
+    for d,mode in wanted:
+        for scope in scopes(s):
+            row = db.execute("""SELECT * FROM db1_summaries WHERE day=? AND scope=? AND track=?
+                AND origin=? AND cutoff<=? AND (origin='reconstructed' OR ready<=?)
+                ORDER BY cutoff DESC,ready DESC,id DESC LIMIT 1""",(d,scope,mode,origin,t,t)).fetchone()
+            if not row:
+                missing.append(f'{d}/{scope}/{mode}')
+                continue
+            body = decode(row['body'])
+            if not row['previous'] and mode=='daily_detailed':
+                missing.append(f'{d}/{scope}/PREVIOUS')
+            missing.extend(body['missing_sources'])
+            claims = []
+            for c in body['claims']:
+                refs = db.execute("""SELECT f.*,r.source,r.seen,r.available,r.published,r.origin,r.revision
+                    FROM db1_evidence e JOIN db1_facts f ON f.id=e.fact JOIN db1_raw r ON r.id=f.raw
+                    WHERE snapshot=? AND claim=? ORDER BY f.id""",(row['id'],c['id'])).fetchall()
+                check(len(refs)==len(c['fact_ids']) and all(
+                    r['scope']==scope and r['origin']==origin and
+                    (r['available'] if origin=='live' else r['published'])<=row['cutoff'] for r in refs),
+                    'INVALID_EVIDENCE',503)
+                claims.append(dict(kind=c['kind'],topic=c['topic'],text=c['text'],details=[
+                    dict(source=r['source'],revision=r['revision'],first_seen_at=r['seen'],
+                         published_at=r['published'],available_at=r['available'],event_at=r['occurred'],
+                         observation_date=r['observation'],**decode(r['detail'])) for r in refs]))
+            blocks.append(dict(market_date=d,scope=scope,track=mode,cutoff_at=row['cutoff'],
+                               ready_at=row['ready'],snapshot_id=row['id'],claims=claims,
+                               conflict_count=len(body['conflicts'])))
+    check(blocks,'NO_DATA',404)
+    stale = False
+    for src,due in store.config.get('due',{}).get(date,{}).items():
+        if due is None:
+            continue
+        due = stamp(due)
+        if due<=t and not db.execute("""SELECT 1 FROM db1_attempts a JOIN db1_runs r ON a.id=r.id
+            WHERE source=? AND a.finished IS NOT NULL AND a.finished BETWEEN ? AND ?
+            AND a.status='DONE' AND json_extract(request,'$.target_date')=?
+            AND (json_extract(request,'$.mode')='backfill')=?""",
+            (src,due,t,date,origin=='reconstructed')).fetchone():
+            stale = True
+            missing.append('OVERDUE/'+src)
+    failures = [decode(r[0]) for r in db.execute("""SELECT error FROM db1_runs WHERE
+        finished<=? AND error IS NOT NULL AND json_extract(request,'$.target_date')=?
+        AND EXISTS (SELECT 1 FROM json_each(request,'$.symbols') WHERE value=?)
+        AND (json_extract(request,'$.mode')='backfill')=? ORDER BY finished DESC LIMIT 1""",
+        (t,date,s,origin=='reconstructed'))]
+    return dict(blocks=blocks,count=len(blocks),missing=sorted(set(missing)),failures=failures,
+                actual_range=[blocks[0]['market_date'],blocks[-1]['market_date']],
+                snapshot_ids=[b['snapshot_id'] for b in blocks],
+                last_success=max(b['ready_at'] for b in blocks),
+                status='stale' if stale else 'partial' if missing or failures else 'complete')
+
+
+def markdown(data):
+    lines = [f"# {data['symbol']} · {data['as_of']} · {data['origin']} · {data['status']}"]
+    for block in data['blocks']:
+        lines.append(f"## {block['market_date']} {block['scope']} {block['track']}")
+        lines.append(f"기준 {block['cutoff_at']} / 게시 {block['ready_at']}")
+        for c in block['claims']:
+            lines.append(f"- [{c['kind']}] {c['text']}")
+            for d in c['details']:
+                value = f"{d['value']} {d['unit']}" if d['value'] is not None else ''
+                lines.append(f"  - {d['source']} {d['observation_date'] or d['event_at'] or ''} "
+                             f"{value} / 확보 {d['available_at']}")
+    lines.extend(f'- 누락 {x}' for x in data['missing'])
+    return ('\n'.join(lines)+'\n').encode()
