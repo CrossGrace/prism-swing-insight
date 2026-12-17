@@ -1,6 +1,6 @@
 import http from 'node:http';
 import {TICKERS} from '../../dashboard/swing/policy-lab/runtime/contracts.mjs';
-import {archiveOnly, seriesOptions} from '../../dashboard/swing/gui/mi-options.mjs';
+import {archiveOnly, isDomesticIndex, seriesOptions} from '../../dashboard/swing/gui/mi-options.mjs';
 
 const invalid = {status: 400, body: {state: 'invalid'}};
 const unavailable = {status: 503, body: {state: 'unavailable'}};
@@ -79,11 +79,14 @@ export async function miSnapshot(query, env = process.env) {
     if (!Array.isArray(data.issues) || data.issues.length > 30 ||
         !data.issues.every(issue => issue && typeof issue.status === 'string')) return unavailable;
     const macro = series.startsWith('FRED.');
-    const target = macro ? series : entity, interval = macro ? '1d' : series;
+    const krIndex = isDomesticIndex(series);
+    const target = macro || krIndex ? series : entity;
+    const interval = macro || krIndex ? '1d' : series;
     let chart = null, chartNext = null;
     try {
       const result = await read(port, 'chart', {entity: target, interval, asOf: data.asOf, offset: chartOffset, limit: 100});
       chart = rows(result.items, 100, result, r => r.entity === target && r.kind === 'series' &&
+        (!krIndex || r.inserted === undefined || utc(r.inserted) <= utc(result.asOf)) &&
         ['complete','partial'].includes(r.quality) && (interval === '1d' ? r.slot === '1d' : /^1m:(?:[01]\d|2[0-3])[0-5]\d00$/.test(r.slot)) &&
         Number.isFinite(macro ? r.payload.value : r.payload.close));
       if (result.itemsNext === Number(chartOffset) + 100 && result.itemsNext <= 1000000)
