@@ -199,7 +199,7 @@ class IncompleteSections(ValueError):
     """Only fixed contract names and codes, never model-generated text."""
 
 
-def sections(target, body, report, started, diagnostics=None, *, display=None, originals=None):
+def sections(target, body, report, started, diagnostics=None, *, display=None, originals=None, verified=None):
     # Fixed labels only. Never propagate provider fields or exception text.
     if diagnostics is None:
         diagnostics = {}
@@ -207,14 +207,20 @@ def sections(target, body, report, started, diagnostics=None, *, display=None, o
     require(body["status"] == "completed" and isinstance(body["output"], list))
     cutoff = source_cutoff(report, started)
     links, parts = {}, []
-    diagnostics["validation_stage"] = "output_blocks"
     for block in body["output"]:
+        diagnostics["validation_stage"] = "output_blocks"
         if block["type"] == "search_results":
+            diagnostics["validation_stage"] = "search_results"
+            require(isinstance(block["results"], list))
             for link in block["results"]:
+                diagnostics["validation_stage"] = "search_id"
                 ident = link["id"]
-                require(type(ident) is int and ident not in links)
+                require(type(ident) is int)
+                diagnostics["validation_stage"] = "duplicate_search_id"
+                require(ident not in links)
                 links[ident] = link
         if block["type"] == "message":
+            diagnostics["validation_stage"] = "message_content"
             parts.extend(p["text"] for p in block["content"] if p["type"] == "output_text")
     diagnostics["validation_stage"] = "output_text"
     data = decode("".join(parts))
@@ -290,6 +296,8 @@ def sections(target, body, report, started, diagnostics=None, *, display=None, o
             section["excludedSources"] = len(excluded)
         result.append(section)
     if unavailable:
+        if verified is not None:
+            verified.extend(section for section in result if not section.get("excludedSources"))
         if originals and display is not None:
             # Retain only fully validated references, never the rejected model text.
             for section in result:

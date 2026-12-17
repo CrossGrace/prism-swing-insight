@@ -11,7 +11,7 @@ from pathlib import Path
 from .delivery import OCI, check_markers, due_state
 from .imports import FRED, check_tree
 from .providers import Job, https_transport
-from .research import IncompleteSections, build_request, end_date, indicator, reviewed_originals, sections
+from .research import CLOSE, IncompleteSections, build_request, end_date, indicator, reviewed_originals, sections
 from .store import (connect, day, decode, digest, encode, instant, lane, local_day,
                     now, put, require)
 
@@ -27,6 +27,7 @@ def configure(parser):
     parser.add_argument("--late", action="store_true")
     parser.add_argument("--summary-units", type=int)
     parser.add_argument("--global-original", action="append", nargs=2, metavar=("HTTPS_URL", "RELEASE_AT"))
+    parser.add_argument("--only", choices=sorted(FRED | {"GLOBAL", OCI}))
     parser.add_argument("--retry", action="store_true")
     for name in ("max-requests", "budget", "agent-units"):
         parser.add_argument("--" + name, type=int, required=True)
@@ -34,7 +35,7 @@ def configure(parser):
 
 def calendar(date):
     script = Path(__file__).resolve().parents[1] / "tools/market_intelligence_calendar.py"
-    p = subprocess.run([sys.executable, "-B", script, "--start", date, "--end", date],
+    p = subprocess.run([sys.executable, "-B", script, "--start", date, "--end", date, "--include-close"],
                        env={"PATH": os.defpath}, capture_output=True, timeout=20, check=True)
     return decode(p.stdout)
 
@@ -113,6 +114,7 @@ def exceeds_limit(db, args, started, units):
 
 def collect(args):
     units = getattr(args, "summary_units", None)
+    require(not getattr(args, "only", None) or (units is None and not args.global_original))
     require(units is None or 1 <= units <= 10**9)
     require(1 <= args.max_requests <= 1000 and 1 <= args.agent_units <= 10**9
             and 1 <= args.budget <= 10**12)
@@ -147,6 +149,7 @@ def collect(args):
 
 
 def run(db, args, data, clock):
+    only = getattr(args, "only", None)
     start = clock()
     date = args.day or local_day(start)
     require(date <= local_day(start))
@@ -155,6 +158,11 @@ def run(db, args, data, clock):
             seq INTEGER PRIMARY KEY REFERENCES receipts(seq), due_state TEXT, due_at TEXT,
             received_at TEXT, http_status INTEGER, response_sha256 TEXT, session_sha256 TEXT,
             payload TEXT)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS daily_calendar_v1(
+            day TEXT, checked TEXT, market_open TEXT, market_close TEXT, us_session TEXT,
+            us_close TEXT, due TEXT, PRIMARY KEY(day,checked))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS daily_sections_v1(
+            seq INTEGER PRIMARY KEY REFERENCES receipts(seq), sections TEXT NOT NULL)""")
     state, due, session = "unknown", None, None
     count = 0
 
@@ -187,21 +195,32 @@ def run(db, args, data, clock):
 
     def stop(status, reason):
         with db:
-            return record("pair", status, reason)
+            return record("check." + only if only else "pair", status, reason)
 
-    prior = last("pair")
+    prior = None if only else last("pair")
     if prior and prior["status"] == "complete":
         return dict(status="complete", seq=prior["seq"], requests=0, due_state="due")
     try:
         rows = calendar(date) if args.live else data["sessions"]
         session, due, cutoff, state = schedule(rows, date, start)
+        # Keep the existing session hash stable for cached DAILY inputs.
+        session = dict(session) if session else None
+        close = session.pop("marketClose", None) if session else None
+        if close is not None:
+            close = instant(close)
+            require(instant(session["marketOpen"]) < close and local_day(close) == date)
+        with db:
+            db.execute("INSERT OR IGNORE INTO daily_calendar_v1 VALUES (?,?,?,?,?,?,?)",
+                       (date, clock(), instant(session["marketOpen"]) if session else None, close,
+                        session["usSession"] if session else None,
+                        instant(session["usClose"]) if session else None, due))
     except INVALID + (OSError, subprocess.SubprocessError):
         return stop("unknown", "calendar")
     if state == "not_due":
         return stop(state, "early" if session else "closed")
     if start >= cutoff and not args.late:
         return stop("missing", "window_closed")
-    if db.execute("""SELECT 1 FROM records WHERE day=? AND source='DAILY' AND
+    if not only and db.execute("""SELECT 1 FROM records WHERE day=? AND source='DAILY' AND
         ((kind='market' AND entity='GLOBAL') OR (kind='stock' AND entity=?))""",
                   (date, OCI)).fetchone():
         return stop("blocked", "existing_daily")
@@ -220,14 +239,18 @@ def run(db, args, data, clock):
     keys = {}
     if args.live:
         keys = dict(fred=os.getenv("FRED_API_KEY"), agent=os.getenv("PERPLEXITY_API_KEY"))
+        if only:
+            name = "fred" if only in FRED else "agent"
+            keys = {name: keys[name]}
         if not all(k and k.isascii() and k.isprintable() and not any(c.isspace() for c in k)
                    for k in keys.values()):
             return stop("blocked", "configuration")
 
-    with db:
-        record("pair", "running", "started")
+    if not only:
+        with db:
+            record("pair", "running", "started")
     payloads, received = {}, {}
-    for target in [*sorted(FRED), "GLOBAL", OCI]:
+    for target in ([only] if only else [*sorted(FRED), "GLOBAL", OCI]):
         job = (Job("fred", target, end_date(target, session)) if target in FRED
                else Job("agent", target, date))
         previous = last(target)
@@ -236,9 +259,15 @@ def run(db, args, data, clock):
                     (previous["received_at"] and previous["received_at"] > clock())):
                 return stop("blocked", "calendar_or_clock_changed")
             if previous["status"] == "complete":
-                payloads[target] = decode(previous["payload"])
-                received[target] = previous["received_at"]
-                continue
+                cached = decode(previous["payload"])
+                if only:
+                    # A successful HTTP response can still carry the prior close.
+                    if not (args.retry and target in CLOSE and cached["observationDate"] < job.date):
+                        return dict(status="source_saved", target=only, requests=0, seq=previous["seq"])
+                else:
+                    payloads[target] = cached
+                    received[target] = previous["received_at"]
+                    continue
             if previous["status"] == "claimed":
                 return stop("blocked", "dispatch_uncertain")
             if not args.retry:
@@ -255,7 +284,7 @@ def run(db, args, data, clock):
             record(target, "claimed", "reserved", units)
         count += 1
         code = sha = at = value = partial = None
-        display = {}
+        display, verified = {}, []
         diagnostics = {"validation_stage": "transport_contract"}
         try:
             context = [payloads[k] for k in sorted(FRED) if k in payloads], started
@@ -284,7 +313,7 @@ def run(db, args, data, clock):
                 require(not reviewed or same_day)
                 item = (indicator(job, body, at) if target in FRED else
                         sections(target, body, date, started, diagnostics,
-                                 display=display if same_day else None, originals=reviewed))
+                                 display=display if same_day else None, originals=reviewed, verified=verified))
                 if item:
                     validate_payload(item, at, diagnostics)
                 value = item
@@ -294,7 +323,12 @@ def run(db, args, data, clock):
         except (OSError, HTTPException):
             reason = "transport"
         except IncompleteSections:
-            # Never cache model prose or mark ambiguous sources as accepted.
+            # Keep independently validated sections outside the pair and Luna cache.
+            if verified:
+                try:
+                    validate_payload(verified, at, {})
+                except INVALID:
+                    verified.clear()
             if display:
                 try:
                     validate_payload(display, at, {})
@@ -317,13 +351,18 @@ def run(db, args, data, clock):
             if reviewed and value:
                 detail = "accepted_originals"
             receipt = record(target, status, detail, received=at, code=code, sha=sha, payload=value or partial)
+            if verified and receipt["status"] in ("partial", "missing"):
+                db.execute("INSERT INTO daily_sections_v1 VALUES (?,?)",
+                           (receipt["seq"], encode(verified)))
             if not value:
-                result = record("pair", "incomplete", reason)
+                result = receipt if only else record("pair", "incomplete", reason)
                 if reason == "invalid_response" or "unavailable" in diagnostics:
                     result.update(diagnostics, failed_target=target)
                     if receipt["status"] == "partial":
                         result["display_sections"] = sorted(partial)
                 return result
+        if only:
+            return dict(status="source_saved", target=only, requests=count, seq=receipt["seq"])
         payloads[target], received[target] = value, at
 
     stamp = clock()

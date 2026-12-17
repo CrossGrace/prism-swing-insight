@@ -27,7 +27,7 @@ def main():
     if args.command == "collect":
         result = collect(args)
         print(encode(result))
-        if (result["status"] not in ("complete", "not_due")
+        if (result["status"] not in ("complete", "not_due", "source_saved")
                 or result.get("summary", {}).get("status", "complete") != "complete"):
             raise SystemExit(1)
         return

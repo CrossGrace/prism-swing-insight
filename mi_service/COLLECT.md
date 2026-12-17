@@ -217,3 +217,38 @@ published_at은 항상 제공된다고 가정하지 않습니다. 실제 수신 
   다른 필수 섹션 누락 시 부분 영수증에만 보존할 수 있습니다.
 - 국내 시장, OCI 기업·시장·공급망·정책은 별도 근거가 필요합니다. FRED의 관측일과 실제 수신 시각은
   구분합니다. 두 보고서의 동시 커밋 전에는 DAILY 내역과 AI 요약이 없어야 합니다.
+
+## 공급원별 상태와 단건 복구
+
+`GET /v1/coverage?asOf=2026-12-16T23%3A50%3A00Z`는 기준 시각의 서울 날짜에 대해
+한 읽기 스냅샷에서 응답합니다. 조회 중 달력 계산, 외부 요청, DB 기록을 하지 않습니다.
+기존 v1 DB에 선택 테이블이 없어도 조회할 수 있습니다.
+
+- collectionPlan은 수집 시 기록한 거래소 달력으로 구한 로컬 08시 50분 작업 상태입니다.
+  달력이 없으면 unknown입니다. pair는 GLOBAL과 OCI 합본의 마지막 영수증입니다.
+  no_run, not_due, incomplete, complete 등을 개별 자료 상태와 분리합니다.
+- feeds의 lastKnown은 기준 시각까지 수신·가용한 후보 중 관측일과 가용 시각이 가장 최근인 값입니다.
+  시계열·수집 영수증·기존 요약은 각 계열에서 최근 32행씩 확인합니다. null은 이 범위에서 미확인입니다.
+  ageSeconds는 가용 후, captureAgeSeconds는 수신 후 초입니다. observationAgeDays는 달력 일수입니다.
+  수신이 최근이어도 관측일이 오래됐을 수 있습니다. 모든 결과의 pit와 decisionEligible은 false입니다.
+- FRED.NASDAQCOM, FRED.SP500, FRED.VIXCLS는 기존 미국 거래일 달력의 직전 세션을
+  비교 기준으로 씁니다. different_session은 관측일 차이입니다. 종가 시각은 공급사 발표 시각을 보장하지 않습니다.
+  CPIAUCSL과 UNRATE는 월간 기준월, 나머지는 공급사별 달력을 따릅니다. release는 delivery.v1의
+  마지막 명시적 발표·수정 영수증입니다. due_at, announced_at, received_at, vintage를 구분하며
+  pending은 해당 버전의 예정 시각이 지났거나 발표됐고 완료 영수증이 없음을 뜻합니다.
+  발표 일정이 없으면 일별 결측을 추정하지 않습니다. 새 수정본은 DELIVERY.md의 별도 vintage로 기록합니다.
+- GLOBAL.overnight, GLOBAL.events, GLOBAL.domestic 및 KR.010060.company, markets,
+  sector, policy는 각 섹션의 presentToday를 봅니다. collection과 attempt는 이를 묶은 공급 요청 상태입니다.
+  분리 검증을 통과한 섹션만 daily_sections_v1에 보관합니다. 시간·출처가 불확실한 섹션의 문장,
+  승인되지 않은 응답 본문은 저장하지 않습니다. 부분 자료는 DAILY 합본이나 Luna 입력으로 승격하지 않습니다.
+- INDEX.KOSPI, INDEX.KOSDAQ, KR.010060은 ohlcv/KIS의 index_reported 또는 unadjusted
+  일봉만 비교합니다. closeState는 시장 마감 여부입니다. pendingBar와 lastMinuteLabel은 참고용입니다.
+  당일 확정 여부 및 지표는 동일한 asOf와 계열을 사용하는 지표 Handler에서 검증합니다.
+
+기존 단발 명령에 `--only KR.010060`, `--only GLOBAL` 또는 `--only NASDAQCOM`처럼 대상 하나를
+지정하면 해당 공급원만 최대 한 번 요청합니다. 다른 원본과 보고서 쌍은 변경하지 않습니다.
+기존 거래일·지연·인증·예산·미결 전송 보호를 유지합니다. --global-original 및 --summary-units와
+함께 사용할 수 없습니다. source_saved는 단건 저장 또는 캐시 재사용입니다. /v1/coverage에서 확인합니다.
+실패 후에는 명시적 --retry가 필요합니다. 완료된 자료는 재사용하며 미국 종가의 관측일이 기대 세션보다
+이전일 때만 --only와 --retry 조합으로 해당 종가를 다시 확인합니다. 과거 쌍을 소급 수정하지 않습니다.
+새로운 정기 실행이나 공급사 발표 일정이 자동 등록되지는 않습니다.

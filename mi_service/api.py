@@ -15,6 +15,11 @@ def query(db, route, params):
     require(cut <= clock)
     today = local_day(cut)
     result = dict(api=1, schema=VERSION, lane=lane(db), asOf=cut, date=today, pit=False)
+    if route == "coverage":
+        from .coverage import coverage
+        require(not params)
+        result.update(coverage(db, today, cut))
+        return result
     if route == "status":
         require(not params)
         daily = db.execute("""SELECT * FROM receipts WHERE source='daily.v1' AND target='pair'
@@ -156,7 +161,7 @@ class Handler(BaseHTTPRequestHandler):
                     and "Content-Length" not in self.headers)
             url = urlsplit(self.path)
             require(not url.scheme and not url.netloc and not url.fragment)
-            if url.path not in {"/v1/" + r for r in ("status", "receipts", "history", "chart", "today", "ai-summaries")}:
+            if url.path not in {"/v1/" + r for r in ("status", "receipts", "history", "chart", "today", "ai-summaries", "coverage")}:
                 return self.reply(404, {"error": "unknown_route"})
             pairs = parse_qsl(url.query, strict_parsing=True, keep_blank_values=True, max_num_fields=10)
             require(len(dict(pairs)) == len(pairs))
