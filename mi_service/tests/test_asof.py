@@ -97,15 +97,16 @@ def test_whole_snapshot_invariant(root, monkeypatch):
         save(db, "series", "new", dict(close=2), slot="1m:090100", stamp=CUT)
     assert request(root, **args) == old
     assert not request(root)["chart"]
+    later = request(root, asOf=AFTER, **args)
+    assert later["brief"][0]["vintage"] == "two"
+    assert later["raw"][0]["payload"]["value"] == 2
+    assert len(later["chart"]) == 2
     with connect(root, write=True) as db, db:
         db.execute("UPDATE summary SET payload='{}' WHERE vintage='imported'")
         db.execute("UPDATE series SET payload='{}' WHERE vintage='future'")
         db.execute("UPDATE receipts SET status='complete' WHERE at>?", (CUT,))
     assert request(root, **args) == old
-    later = request(root, asOf=AFTER, **args)
-    assert later["brief"][0]["vintage"] == "two"
-    assert later["raw"][0]["payload"]["value"] == 2
-    assert len(later["chart"]) == 2
+    assert request(root, 503, asOf=AFTER, **args)["error"] == "record_mismatch"
 
 
 def test_paging_and_bases(root):
@@ -155,10 +156,9 @@ def test_persisted_points(root):
         db.execute("PRAGMA user_version=2")
     assert not request(root, asOf=T)["indicator"]
     view = request(root)
-    assert view["status"] == "ok"
-    assert view["schema"] == 2 and len(view["indicator"]) == 1
-    assert view["indicator"][0]["value"] == 42 and view["indicator"][0]["priceBasis"] == "adjusted"
-    assert request(root, asOf=AFTER)["indicator"][0]["value"] == 99
+    assert view["status"] == "partial" and view["schema"] == 2
+    assert view["indicator"] == [] and view["indicatorsWithheld"] == 1
+    assert request(root, asOf=AFTER)["components"]["indicator"] == "unverified"
     with pytest.raises(ValueError):
         with connect(root, write=True):
             pass
@@ -170,8 +170,12 @@ def test_real_cli_asof(root):
         save(db, "market", "a", dict(value=1))
         save(db, "market", "b", dict(value=2), stamp=AFTER)
     with service(root) as port:
-        target = "asof?" + urlencode(PARAMS)
-        assert http(port, target) == (200, request(root))
+        from time import monotonic
+        target = "asof?" + urlencode(dict(PARAMS, interval="1m", limit=1))
+        start = monotonic()
+        response = http(port, target)
+        assert monotonic() - start < 3
+        assert response == (200, request(root, interval="1m", limit=1))
         assert http(port, target, method="POST")[0] == 405
 
 
@@ -199,3 +203,130 @@ def test_receipt_is_per_vintage(root):
             receipt(db, Job("dart", ENTITY, D, vintage), "complete", at=at)
     assert request(root)["raw"][0]["vintage"] == "one"
     assert request(root, asOf=AFTER)["raw"][0]["vintage"] == "two"
+
+
+@pytest.mark.parametrize("marker", [{"stage_mock": True}, {"mockLabel": "PRIVATE"},
+                                     {"source_class": "demo-source"}, {"generated": True}])
+def test_mock_before_projection(tmp_path, monkeypatch, marker):
+    from mi_service import imports
+    root = tmp_path/"archive"
+    monkeypatch.setattr(store, "now", lambda: T)
+    monkeypatch.setattr(imports, "now", lambda: T)
+    with connect(root, write=True, init="archive") as db:
+        imports.ingest(db, [dict(report_date=D, ticker="010060", collected_at=T, phase="preopen",
+                           sections=[dict(summary="stored", sources=[dict(hidden=[marker])])])], False)
+    assert request(root, 503) == {"error": "untrusted_provenance"}
+
+
+@pytest.mark.parametrize("quality", ["error", "missing", "stale"])
+def test_latest_problem_blocks_previous_value(root, quality):
+    with connect(root, write=True) as db, db:
+        save(db, "market", "old", dict(value=1, status="stale"))
+        put(db, "market", ENTITY, D, "test", "new", "fixture", CUT, CUT,
+            {"indicators": [{"status": "stale", "value": 2}]} if quality == "stale" else {},
+            quality="complete" if quality == "stale" else quality)
+    view = request(root)
+    assert not view["raw"] and view["rawKinds"]["market"] == quality
+    assert view["revisionIssues"][0]["vintage"] == "new"
+    assert request(root, asOf=T)["rawKinds"]["market"] == "stale"
+
+
+def test_payload_consistency(root):
+    with connect(root, write=True) as db, db:
+        save(db, "market", "a", dict(value=1))
+        db.execute("""UPDATE market SET payload='{"value":9876}'""")
+    assert request(root, 503) == {"error": "record_mismatch"}
+
+
+def test_response_budget(root):
+    from datetime import date, timedelta
+    from time import monotonic
+    with connect(root, write=True) as db, db:
+        for i in range(40):
+            d = date.fromisoformat(D) - timedelta(days=i+1)
+            save(db, "summary", str(i), dict(content="가"*9400), d=d.isoformat())
+    start = monotonic()
+    assert request(root, 413, previousLimit=40) == {"error": "response_too_large"}
+    assert len(request(root, previousLimit=5)["previous"]) == 5
+    assert monotonic() - start < 3
+
+
+def test_unclosed_indicator(root):
+    with connect(root, write=True) as db, db:
+        save(db, "series", "bar", dict(close=3, priceBasis="raw", last="090000"), slot="1d")
+        db.execute("""CREATE TABLE daily_indicator_points(id,entity,d,indicator,value,ready,readiness,
+            plot_date,plot_status,displacement_sessions,version,config_hash,source,source_revision,
+            origin,source_quality,captured,available,t,calendar_quality)""")
+        db.execute("INSERT INTO daily_indicator_points VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   ("a", ENTITY, D, "ma1", 42, 1, "ready", D, "same_day", 0, "v",
+                    "config", "test", "bad", "fixture", "complete", T, T, T, "complete"))
+    view = request(root)
+    assert not view["indicator"] and view["components"]["indicator"] == "unverified"
+
+
+def test_failed_receipt_without_payload(root):
+    from mi_service.providers import Job, receipt
+    with connect(root, write=True) as db, db:
+        save(db, "stock", "old", dict(value=1), source="dart")
+        receipt(db, Job("dart", ENTITY, D, "old"), "complete", at=T)
+        receipt(db, Job("dart", ENTITY, D, "new"), "error", at=CUT)
+    assert request(root, asOf=T)["raw"][0]["vintage"] == "old"
+    view = request(root)
+    assert not view["raw"] and view["revisionIssues"][0]["vintage"] == "new"
+
+
+def test_deadline_includes_serialization(root, monkeypatch):
+    from mi_service import api, asof
+    encode = api.encode
+    clock = [0]
+    monkeypatch.setattr(asof, "monotonic", lambda: clock[0])
+
+    def slow(value):
+        if "error" not in value:
+            clock[0] += 2
+        return encode(value)
+
+    monkeypatch.setattr(api, "encode", slow)
+    assert request(root, 503) == {"error": "request_timeout"}
+    assert clock[0] == 2
+
+
+@pytest.mark.parametrize("change", ["none", "early", "unknown", "mixed", "revision", "payload", "dependency"])
+def test_indicator_dependencies(root, change):
+    # A stored two-day test point, including the WS0017 digest of both input IDs.
+    previous = "2026-01-04"
+    with connect(root, write=True) as db, db:
+        for d in (previous, D):
+            basis = "raw"
+            if d == previous and change in ("unknown", "mixed"):
+                basis = "unknown" if change == "unknown" else "adjusted"
+            save(db, "series", "bar", dict(open=1, high=2, low=1, close=2, volume=3,
+                 priceBasis=basis, last="090000"), d=d, slot="1d")
+        ids = [r[0] for r in db.execute("SELECT id FROM series ORDER BY day")]
+        config = {"ma_periods": [2, 20, 60, 120]}
+        version = "mi-daily-indicators-v1"
+        revision = store.digest(["test", "fixture", version, store.digest(config), ids,
+                                 "source_bar_dates", "unverified", [previous, D]])
+        if change == "revision":
+            revision = "f"*64
+        fields = [ENTITY, D, "ma1", version, store.digest(config), "test", "fixture", revision,
+                  2.0, True, "ready_partial_source", D, "same_day", "partial", T, T,
+                  "source_bar_dates", "unverified"]
+        db.execute("""CREATE TABLE daily_indicator_points(id,entity,d,indicator,version,config_hash,
+            source,origin,source_revision,value,ready,readiness,plot_date,plot_status,source_quality,
+            captured,available,calendar_source,calendar_quality,config,displacement_sessions,t)""")
+        db.execute("INSERT INTO daily_indicator_points VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   (store.digest(fields), *fields, store.encode(config), 0, T if change == "early" else CUT))
+        if change == "payload":
+            db.execute("UPDATE daily_indicator_points SET value=999")
+        if change == "dependency":
+            db.execute("UPDATE series SET inserted=? WHERE day=?", (AFTER, previous))
+    view = request(root)
+    if change == "none":
+        assert view["indicator"][0]["value"] == 2
+        assert view["indicator"][0]["priceBasis"] == "raw"
+        assert view["indicatorsWithheld"] == 0
+    else:
+        assert view["indicator"] == [] and view["indicatorsWithheld"] == 1
+        assert view["components"]["indicator"] == "unverified"
+    assert not view["decisionEligible"] and not view["pit"]

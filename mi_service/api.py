@@ -5,14 +5,14 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
 
+from . import asof
 from .store import TABLES, connect, day, encode, instant, lane, local_day, now, require, token, unsigned
 
 
-def query(db, route, params):
+def query(db, route, params, *, deadline=None):
     params = params.copy()
     if route == "asof":
-        from .asof import snapshot
-        return snapshot(db, params, now())
+        return asof.snapshot(db, params, now(), deadline=deadline)
     clock = now()
     cut = instant(params.pop("asOf", clock))
     require(cut <= clock)
@@ -102,7 +102,7 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(405 if code == 501 else code, {"error": "request_rejected"})
 
     def reply(self, code, value):
-        body = encode(value).encode()
+        body = value if isinstance(value, bytes) else encode(value).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Cache-Control", "no-store")
@@ -112,6 +112,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def do_GET(self):
+        deadline = asof.monotonic() + asof.BUDGET_SECONDS
         try:
             require(len(self.path) <= 2048 and self.headers.get_all("Host") ==
                     [f"127.0.0.1:{self.server.server_port}"])
@@ -124,7 +125,14 @@ class Handler(BaseHTTPRequestHandler):
             pairs = parse_qsl(url.query, strict_parsing=True, keep_blank_values=True, max_num_fields=10)
             require(len(dict(pairs)) == len(pairs))
             with connect(self.server.root) as db:
-                value = query(db, url.path[4:], dict(pairs))
+                value = query(db, url.path[4:], dict(pairs), deadline=deadline)
+            if url.path == "/v1/asof":
+                value = encode(value).encode()
+                asof.check_time(deadline)
+                if len(value) > 768 * 1024:
+                    return self.reply(413, {"error": "response_too_large"})
+        except asof.Rejected as exc:
+            return self.reply(503, {"error": str(exc)})
         except (ValueError, KeyError, OverflowError):
             return self.reply(400, {"error": "invalid_request"})
         except (sqlite3.Error, OSError):
