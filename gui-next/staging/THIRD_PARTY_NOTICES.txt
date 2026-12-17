@@ -1,0 +1,5 @@
+TradingView Lightweight Charts™
+Copyright (с) 2025 TradingView, Inc. https://www.tradingview.com/
+
+The chart runtime is lightweight-charts@5.4.0, licensed under Apache-2.0.
+The full license text is available at /third-party/lightweight-charts-LICENSE.txt.

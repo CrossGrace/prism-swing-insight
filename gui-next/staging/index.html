@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="color-scheme" content="light">
+    <title>PRISM GUI Next · 투자 관찰</title>
+    <link rel="stylesheet" href="/styles.css">
+    <link rel="stylesheet" href="/screens/live-status/live-status.css">
+    <link rel="stylesheet" href="/screens/live-policy/styles.css">
+    <link rel="stylesheet" href="/screens/paper-policy/styles.css">
+    <link rel="stylesheet" href="/screens/market-intelligence/styles.css">
+    <link rel="stylesheet" href="/screens/agentic-decision/styles.css">
+    <script type="importmap">{"imports":{"lightweight-charts":"/vendor/lightweight-charts-5.4.0.standalone.production.mjs"}}</script>
+    <script type="module" src="/app.mjs"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="#/live-status" aria-label="PRISM 실전투자현황">
+        <span class="brand-mark" aria-hidden="true">P</span>
+        <span class="brand-copy"><strong>PRISM</strong><small>INVESTMENT OBSERVATORY</small></span>
+      </a>
+      <div class="header-status" aria-label="연결 상태">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="stage-status">임의 loopback 포트 · 합성 자료 · 실제 연결 없음</span>
+      </div>
+    </header>
+
+    <nav id="primary-navigation" class="primary-nav" aria-label="주 메뉴">
+      <a href="#/live-status" data-tab-id="live-status">실전투자현황</a>
+      <a href="#/live-policy" data-tab-id="live-policy">실전투자 정책</a>
+      <a href="#/paper-policy" data-tab-id="paper-policy">모의투자 정책</a>
+      <a href="#/market-intelligence" data-tab-id="market-intelligence">Market Intelligence</a>
+      <a href="#/agentic-decision" data-tab-id="agentic-decision">Agentic Decision</a>
+    </nav>
+
+    <main id="app-main" class="app-main">
+      <div class="evidence-legend" aria-label="자료 상태 표시 안내">
+        <span class="legend-title">자료 상태</span>
+        <span class="evidence-chip" data-evidence-state="observed">관측 · observed</span>
+        <span class="evidence-chip" data-evidence-state="restored">복원 · restored</span>
+        <span class="evidence-chip" data-evidence-state="synthetic">합성 · synthetic</span>
+        <span class="evidence-chip" data-evidence-state="missing">누락 · missing</span>
+        <span class="evidence-chip" data-evidence-state="unverified">미검증 · unverified</span>
+      </div>
+      <p id="route-announcement" class="visually-hidden" aria-live="polite"></p>
+
+      <section class="screen" data-screen="live-status" aria-label="실전투자현황">
+        <div data-s6-mount></div>
+      </section>
+
+      <section class="screen" data-screen="live-policy" aria-label="실전투자 정책" hidden>
+        <h1 class="visually-hidden">실전투자 정책</h1>
+        <div data-s8-mount></div>
+      </section>
+
+      <section class="screen" data-screen="paper-policy" aria-label="모의투자 정책" hidden>
+        <h1 class="visually-hidden">모의투자 정책</h1>
+        <nav class="subnav" aria-label="모의투자 정책 하위 화면">
+          <a href="#/paper-policy?subview=policy" data-subview="policy">정책</a>
+          <a href="#/paper-policy?subview=runs" data-subview="runs">실행·복기</a>
+          <a href="#/paper-policy?subview=research" data-subview="research">연구 기록</a>
+        </nav>
+        <p id="paper-research-unavailable" class="integration-state" role="status" hidden>
+          연구 기록 · unavailable — 이 staging fixture에는 연구 기록이 없습니다.
+        </p>
+        <div data-s5-mount></div>
+      </section>
+
+      <section class="screen" data-screen="market-intelligence" aria-label="Market Intelligence" hidden>
+        <h1 class="visually-hidden">Market Intelligence</h1>
+        <div data-s9-mount></div>
+      </section>
+
+      <section class="screen" data-screen="agentic-decision" aria-label="Agentic Decision" hidden>
+        <h1 class="visually-hidden">Agentic Decision</h1>
+        <div data-s7-mount></div>
+      </section>
+
+      <details class="fixture-drawer" id="fixture-drawer">
+        <summary><span><strong>S0 합성 수락 자료</strong><small>F01–F26 · 테스트 사례만 조회</small></span><span id="fixture-count" class="quiet-tag">연결 확인 중</span></summary>
+        <div class="fixture-content">
+          <p class="muted-copy">모두 테스트용이며 시장 관측, 저장된 거래, 성과 결과가 아닙니다. 각 사례의 원본 eventId·가격·이유 연결을 그대로 확인합니다.</p>
+          <div class="fixture-grid">
+            <div id="fixture-list" class="fixture-list" aria-label="합성 수락 사례 목록"><p class="muted-copy">합성 사례를 불러오는 중</p></div>
+            <article class="fixture-detail" aria-live="polite">
+              <h2 id="fixture-title">합성 fixture</h2>
+              <p id="fixture-expected" class="fixture-expected">합성 기대 결과</p>
+              <pre id="fixture-json">합성 사례 조회 중</pre>
+            </article>
+          </div>
+        </div>
+      </details>
+
+      <details class="compatibility-drawer">
+        <summary>기존 화면 주소 호환표</summary>
+        <div class="compatibility-table" role="table" aria-label="기존 해시 주소와 새 화면 대응">
+          <div role="row"><strong role="columnheader">기존 해시</strong><strong role="columnheader">새 화면</strong><strong role="columnheader">하위 화면</strong></div>
+          <div role="row"><code>#dashboard</code><span>실전투자현황</span><span>—</span></div>
+          <div role="row"><code>#applied</code><span>실전투자 정책</span><span>—</span></div>
+          <div role="row"><code>#editor</code><span>모의투자 정책</span><span>정책</span></div>
+          <div role="row"><code>#simulation</code><span>모의투자 정책</span><span>실행·복기</span></div>
+          <div role="row"><code>#results</code><span>모의투자 정책</span><span>실행·복기</span></div>
+          <div role="row"><code>#paper-trading</code><span>모의투자 정책</span><span>실행·복기</span></div>
+          <div role="row"><code>#research</code><span>모의투자 정책</span><span>연구 기록</span></div>
+          <div role="row"><code>#market-intelligence</code><span>Market Intelligence</span><span>—</span></div>
+          <div role="row"><code>#agentic-decision</code><span>Agentic Decision</span><span>—</span></div>
+        </div>
+      </details>
+
+      <footer class="app-footer">
+        <span id="contract-version">GUI contract 확인 중</span>
+        <span>로컬 loopback · GET fixture 전용 · 실제 주문 없음</span>
+        <a href="/third-party/NOTICES.txt">차트 저작권 및 라이선스 고지</a>
+      </footer>
+    </main>
+  </body>
+</html>
