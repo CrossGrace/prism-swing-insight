@@ -225,3 +225,45 @@ def test_failed_summary_insert_keeps_claim_and_raw(root):
     assert out["status"] == "complete" and out["summary"]["reason"] == "summary_storage"
     assert out["requests"] is None and before == raw(root)
     assert run(root, data, *FLAGS, ok=False)["summary"]["reason"] == "dispatch_uncertain"
+
+
+def test_luna_releases_writer_during_dispatch(root, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from types import SimpleNamespace
+    from mi_service import collect, luna
+
+    data = dict(sample(), luna=response())
+    run(root, data)
+    before = raw(root)
+    args = SimpleNamespace(root=root, live=False, fixture=root.parent / "input.json",
+                           max_requests=14, budget=40, agent_units=10, summary_units=5, day=DAY)
+    entered, resume = Event(), Event()
+    dispatch = luna.dispatch
+    calls = []
+
+    def delayed(*params):
+        calls.append(1)
+        entered.set()
+        assert resume.wait(6)
+        return dispatch(*params)
+
+    monkeypatch.setattr(luna, "dispatch", delayed)
+    with ThreadPoolExecutor(1) as worker:
+        future = worker.submit(collect.collect, args)
+        try:
+            assert entered.wait(3)
+            with connect(root, write=True) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                assert db.execute("SELECT status FROM receipts WHERE source='luna.v1'").fetchone()[0] == "claimed"
+            duplicate = run(root, data, *FLAGS, "--retry", ok=False)
+            assert duplicate["requests"] == 0 and duplicate["summary"]["reason"] == "dispatch_uncertain"
+            assert not read(root, PATH)["items"]
+        finally:
+            resume.set()
+        result = future.result(timeout=3)
+    assert calls == [1] and result["summary"]["status"] == "complete"
+    assert raw(root) == before and run(root, data, *FLAGS)["requests"] == 0
+    item, = read(root, PATH)["items"]
+    assert item["inputDigest"] == result["summary"]["inputDigest"]
+    assert item["available"] >= item["created"] and not item["decisionEligible"]

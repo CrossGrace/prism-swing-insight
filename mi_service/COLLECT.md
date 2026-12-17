@@ -147,7 +147,12 @@ python3 -B -c 'import json; from mi_service.tests.test_luna import sample,respon
 python3 -B -m mi_service --root "$work/db" collect --fixture "$work/summary.json" --max-requests 12 --budget 34 --agent-units 10 --summary-units 5
 ```
 
-- 원본 쌍을 커밋한 뒤 같은 쓰기 잠금 아래서 처리합니다. 검증 영수증과 DAILY 네 행의 동일 버전을
+- 원본 쌍을 커밋하고 같은 쓰기 잠금 아래에서 Luna 전송 예약까지 커밋합니다.
+  SQLite 연결과 파일 잠금을 해제한 뒤 Luna를 한 번 호출합니다. 응답을 받은 뒤에는 쓰기 잠금을
+  다시 얻어 예약 번호와 입력 버전을 확인하고 요약과 완료 영수증을 함께 저장합니다.
+  파일 잠금 경합에만 50ms 간격으로 최대 4회 더 시도합니다. 저장 실패 시 미결 예약을 유지합니다.
+  같은 버전의 동시 실행은 dispatch_uncertain으로 중단하며 전송을 반복하지 않습니다.
+  검증 영수증과 DAILY 네 행의 동일 버전을
   확인합니다. 기존 수입 자료, 누락 섹션, 미완료 쌍은 요약하지 않습니다. 과거 기준 이후 수신한
   FRED 지표는 모델에 보내지 않습니다. 일곱 섹션의 검증된 문장과 허용 지표만 전송하며 URL과 원문 응답은 제외합니다.
 - 최상위 status는 원본 결과입니다. 요약 요청 시 원본이 완료되면 summary.status와 reason이 추가됩니다.

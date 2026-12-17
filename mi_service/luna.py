@@ -2,13 +2,15 @@
 import os
 import re
 import signal
+import sqlite3
+import time
 from http.client import HTTPException, HTTPSConnection
 
 from .collect import INVALID, exceeds_limit, pair_revision, timeout
 from .delivery import OCI, text
 from .imports import FRED
 from .research import GROUPS, source_cutoff
-from .store import decode, digest, encode, instant, lane, local_day, require, token
+from .store import connect, decode, digest, encode, instant, lane, local_day, require, token
 
 PROMPT = "mi.luna.1"
 SOURCE = "luna.v1"
@@ -105,7 +107,8 @@ def validate(raw, model):
     return result
 
 
-def summarize(db, seq, args, data, clock):
+def reserve(db, seq, args, data, clock):
+    """Return an immediate outcome or a single dispatch to run after closing the writer."""
     start = clock()
     try:
         date, version, ids, origin, inputs = revision(db, seq, start)
@@ -127,7 +130,7 @@ def summarize(db, seq, args, data, clock):
         return dict(base, status="error", reason="dispatch_uncertain" if last["status"] == "claimed"
                     else last["reason"])
 
-    def record(status, reason, units=0):
+    def record(db, status, reason, units=0):
         db.execute("""INSERT INTO receipts(job,source,target,day,vintage,at,status,reason,units)
                       VALUES (?,?,?,?,?,?,?,?,?)""",
                    (job, SOURCE, "summary", date, version, clock(), status, reason, units))
@@ -138,46 +141,67 @@ def summarize(db, seq, args, data, clock):
     with db:
         if data is None and not (model and re.fullmatch(r"gpt-6-luna(?:-\d{4}-\d\d-\d\d)?", model)
                                  and key and key.isascii() and key.isprintable() and " " not in key):
-            return record("blocked", "model_config")
+            return record(db, "blocked", "model_config")
         try:
             body = request(token(model), inputs)
             require(not key or key.encode() not in body)
         except INVALID:
-            return record("blocked", "invalid_input_size")
+            return record(db, "blocked", "invalid_input_size")
         if exceeds_limit(db, args, start, args.summary_units):
-            return record("blocked", "daily_limit")
+            return record(db, "blocked", "daily_limit")
         db.execute("""CREATE TABLE IF NOT EXISTS ai_summary_v1(
             day TEXT, inputDigest TEXT, evidenceIds TEXT, origin TEXT, inputPhase TEXT, late INTEGER,
             model TEXT, effort TEXT, promptVersion TEXT, created TEXT, available TEXT,
             payload TEXT, PRIMARY KEY(day,inputDigest))""")
-        record("claimed", "reserved", args.summary_units)
+        record(db, "claimed", "reserved", args.summary_units)
+        claim = db.execute("SELECT last_insert_rowid()").fetchone()[0]
 
-    base["requests"] = 1
+    def send():
+        base["requests"] = 1
+        error, payload, created = generate(body, key, data, model, start, clock)
+        # Retry only local lock contention. Never repeat the external request.
+        for attempt in range(5):
+            try:
+                with connect(args.root, write=True) as writer, writer:
+                    last = writer.execute("""SELECT seq,status FROM receipts WHERE job=?
+                        ORDER BY seq DESC LIMIT 1""", (job,)).fetchone()
+                    require(last and tuple(last) == (claim, "claimed"))
+                    available = clock()
+                    if error:
+                        return record(writer, "error", error)
+                    if available < created:
+                        return record(writer, "error", "clock_changed")
+                    require(revision(writer, seq, available)[:4] == (date, version, ids, origin))
+                    writer.execute("INSERT INTO ai_summary_v1 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                                   (date, version, encode(ids), origin, inputs["phase"],
+                                    inputs["phase"] == "late" or available >= instant(date + "T09:00:00+09:00"),
+                                    model, "max", PROMPT, created, available, payload))
+                    return record(writer, "complete", "generated")
+            except BlockingIOError:
+                if attempt < 4:
+                    time.sleep(0.05)
+            except INVALID + (sqlite3.Error, OSError):
+                break
+        # A durable claim without an outcome still prevents another dispatch.
+        return dict(base, status="error", reason="summary_storage", requests=None)
+
+    return send
+
+
+def generate(body, key, data, model, start, clock):
     try:
         code, raw = dispatch(body, key, data)
         require(type(code) is int and 100 <= code <= 599)
         if code != 200:
-            with db:
-                return record("error", "http_" + str(code))
+            return "http_" + str(code), None, None
         require(not key or key.encode() not in raw)
         payload = encode(validate(raw, model))
         require(len(payload.encode()) <= 12000)
         require(not key or key not in payload)
         created = clock()
         require(start <= created)
+        return None, payload, created
     except (OSError, HTTPException):
-        with db:
-            return record("error", "dispatch_uncertain")
+        return "dispatch_uncertain", None, None
     except INVALID:
-        with db:
-            return record("error", "invalid_response")
-    with db:
-        available = clock()
-        if available < created:
-            return record("error", "clock_changed")
-        db.execute("INSERT INTO ai_summary_v1 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                   (date, version, encode(ids), origin, inputs["phase"],
-                    inputs["phase"] == "late" or available >= instant(date + "T09:00:00+09:00"),
-                    model, "max", PROMPT,
-                    created, available, payload))
-        return record("complete", "generated")
+        return "invalid_response", None, None

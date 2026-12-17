@@ -130,17 +130,19 @@ def collect(args):
     with connect(args.root, write=True) as db:
         require(lane(db) == ("archive" if args.live else "fixture"))
         result = run(db, args, data, clock)
-        if units is not None and result["status"] == "complete":
-            from .luna import summarize
-            # The DAILY transaction is already committed, still under the writer lock.
-            try:
-                result["summary"] = summarize(db, result["seq"], args, data, clock)
-            except sqlite3.Error:
-                result["summary"] = dict(status="error", reason="summary_storage", requests=None)
-                result["requests"] = None
-                return result
-            result["requests"] += result["summary"].get("requests", 0)
-        return result
+        if units is None or result["status"] != "complete":
+            return result
+        from .luna import reserve
+        try:
+            pending = reserve(db, result["seq"], args, data, clock)
+        except sqlite3.Error:
+            pending = dict(status="error", reason="summary_storage", requests=None)
+
+    # Exit both the SQLite connection and the exclusive file lock before HTTPS.
+    result["summary"] = pending() if callable(pending) else pending
+    sent = result["summary"]["requests"]
+    result["requests"] = None if sent is None else result["requests"] + sent
+    return result
 
 
 def run(db, args, data, clock):
