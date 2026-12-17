@@ -317,8 +317,9 @@ def collect_once(root, calendar, provider, *, lookback_days=240, collect_minutes
                  started_at=None):
     """Fetch outside the writer lock, then append the whole cycle atomically.
 
-    The reader recalculates indicators from the canonical daily series on each
-    request, so a committed daily revision is visible without a cache table.
+    Default indicators are appended in the same transaction as canonical daily
+    candles. They remain a derived cache: readers verify the exact input
+    watermark and fall back to calculation when no matching materialization exists.
     """
     require(type(lookback_days) is int and 1 <= lookback_days <= MAX_LOOKBACK_DAYS)
     started = instant(started_at or now())
@@ -361,8 +362,8 @@ def collect_once(root, calendar, provider, *, lookback_days=240, collect_minutes
                 continue
             normalized[key] = (payload, session)
         require(len(normalized) <= MAX_ROWS_PER_CYCLE)
-        expected = [item.date for item in calendar.between(start, today)]
-        missing = [day_key for day_key in expected if day_key not in normalized]
+        expected = [item.date for item in calendar.between(start, today) if item.close_at <= receipt_at]
+        missing = [day_key for day_key in expected if (entity, day_key) not in normalized]
         for (_, day_key), (payload, session) in normalized.items():
             values = [payload.get(k) for k in ("open", "high", "low", "close", "volume")]
             vintage = "kis-" + digest([entity, day_key, "1d", payload])[:32]
@@ -429,16 +430,40 @@ def collect_once(root, calendar, provider, *, lookback_days=240, collect_minutes
     requests_after = getattr(provider, "requests", 0)
     requests_used = requests_after - requests_before
     require(type(requests_used) is int and 0 <= requests_used <= MAX_CYCLE_REQUESTS)
+    from .indicators import materialize_default
+    from .store import ensure_indicator_materializations
+
+    materialization_rows = 0
+    materialization_inputs = 0
     with connect(root, write=True) as db:
         require(lane(db) == "archive")
         with db:
+            db.execute("BEGIN IMMEDIATE")
+            ensure_indicator_materializations(db)
             inserted = sum(put(db, *item) for item in fetched)
+            # Establish the knowledge cutoff after canonical inserts so this
+            # ingest can materialize its just-written rows without admitting
+            # rows inserted after this collector transaction's cutoff.
+            materialization_cutoff = instant(now())
+            for entity in DAILY_TARGETS:
+                basis = "unadjusted" if entity == "KR.010060" else "index_reported"
+                origins = [row[0] for row in db.execute("""SELECT DISTINCT origin FROM series
+                    WHERE entity=? AND source='ohlcv' AND slot='1d' AND day<=? AND available<=?""",
+                    (entity, local_day(materialization_cutoff), materialization_cutoff))]
+                for origin in origins:
+                    result = materialize_default(db, entity=entity, origin=origin,
+                                                 price_basis=basis, cutoff=materialization_cutoff)
+                    materialization_rows += result["insertedRows"]
+                    materialization_inputs += result["inputRows"]
     return dict(calendarSource=calendar.source, calendarRevision=calendar.revision,
                 daily=daily_results, minutes=minute_result,
                 fetchedRows=total_rows, insertedRows=inserted,
                 providerRequests=requests_used,
                 maxProviderRequests=MAX_CYCLE_REQUESTS,
-                indicators="recalculated_on_read", schemaMigration=False)
+                indicators="materialized_default_on_ingest",
+                indicatorMaterializationRows=materialization_rows,
+                indicatorInputRows=materialization_inputs,
+                schemaMigration=False)
 
 
 def run_bounded(root, calendar, provider, *, lookback_days=240, collect_minutes=True,

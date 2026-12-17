@@ -22,7 +22,7 @@ python3 -m mi_service --root "$work/snapshot" serve --port 0
 
 SQLite 온라인 백업 후 integrity_check를 확인합니다. 복구 시험은 새 포트에서 상태·최근 영수증·대표 이력을 원본과 대조합니다. 실제 복구 시에는 독립 writer와 API를 중단하고 백업에서 다시 새 디렉터리로 backup한 뒤 두 프로세스의 root를 함께 교체합니다. 기존 root 및 WAL을 보존합니다. 문제가 있으면 두 프로세스를 멈추고 이전 코드와 이전 root로 되돌립니다. WAL 파일을 개별 복사하거나 삭제하지 않습니다. 실수로 중단된 요청은 아래 영수증 규칙을 따릅니다.
 
-API 버전과 SQLite user_version은 독립입니다. 최초 빈 디렉터리에서만 application_id 0x4D493031과 스키마 0→1을 한 트랜잭션으로 기록합니다. 미지원 버전은 열지 않습니다. 이후 변경은 백업 사본에 순차 마이그레이션을 구현하고 검증한 뒤 전환합니다. 앱의 스키마 이전과 연동하지 않습니다.
+API 버전과 SQLite user_version은 독립입니다. 새 DB와 기존 저장소는 계속 `user_version=1`입니다. 첫 성공 collector ingest가 writer transaction 안에서만 append 전용 `indicator_materializations` 테이블·인덱스·불변 트리거를 `IF NOT EXISTS`로 만들고 candle과 지표를 함께 commit합니다. canonical 테이블, `records` view, application_id, user_version은 바꾸지 않습니다. v1 reader/writer는 기존 버전 검사를 그대로 통과하고 canonical 테이블만 사용하므로 추가 테이블을 무시합니다. 구 writer가 새 candle을 append하면 현재 reader의 watermark가 어긋나 cache miss가 되고 canonical bars에서 다시 계산합니다. 기존 v2 등 미지원 저장소는 그대로 거부하며 자동 downgrade나 migration을 하지 않습니다.
 
 ## 저장 계약
 
@@ -112,7 +112,7 @@ python3 -m mi_service --root "$private_mi_archive" kis-collect \
 
 `--calendar` JSON은 `source`(KRX 식별), `revision`, `coverage.from/to`, 거래일마다 연속된 정수 `sequence`, 정확한 `open`/`close`를 담아야 합니다. 날짜 범위가 오늘까지 닿지 않거나 특별장 close가 빠지면 KIS 요청 전 거부합니다. 주중 여부나 15:30을 추정하지 않습니다. 저장소의 [`tools/krx_sessions_2026.mjs`](../tools/krx_sessions_2026.mjs)는 2026-12-16까지만 유효하므로 2026-12-17부터는 새 공식 달력을 제공하기 전 실행할 수 없습니다. 달력은 현재 자동 갱신되지 않습니다.
 
-현재 날짜 일봉은 KIS source-finality 필드를 증명하지 못하므로 무조건 `partial`이며 `daily_finality=provisional|uncertified`입니다. 확정된 당일 지표로 쓰지 않고 다음 날에도 그 provisional row 자체는 지표 입력에서 제외합니다. KIS 역사 일봉을 이후 재수신하면 capture/availability가 그 시각부터 유효한 별도 역사 row가 됩니다. 분봉은 모두 partial입니다. 각 수집값의 `captured`/`available`은 adapter 응답을 받은 로컬 시각입니다. API 조회는 수집 네트워크를 호출하지 않으며, `/v1/indicators`가 같은 읽기 snapshot의 canonical 일봉으로 지표를 다시 계산하므로 정상 일봉 commit 뒤 자동으로 최신 지표를 보여줍니다. SQLite 단일 append transaction은 cycle의 모든 bar를 함께 저장하거나 모두 rollback하며, 별도 materialized indicator cache는 두지 않아 바와 지표 사이의 저장 revision 불일치를 만들지 않습니다.
+현재 날짜 일봉은 KIS source-finality 필드를 증명하지 못하므로 무조건 `partial`이며 `daily_finality=provisional|uncertified`입니다. 확정된 당일 지표로 쓰지 않고 다음 날에도 그 provisional row 자체는 지표 입력에서 제외합니다. KIS 역사 일봉을 이후 재수신하면 capture/availability가 그 시각부터 유효한 별도 역사 row가 됩니다. 분봉은 모두 partial입니다. 각 수집값의 `captured`/`available`은 adapter 응답을 받은 로컬 시각입니다. API 조회는 수집 네트워크를 호출하지 않습니다. 성공한 candle ingest transaction 안에서 기본 설정 지표를 canonical 일봉으로 계산해 immutable `indicator_materializations`에 append합니다. 요청 시 reader는 source/provider/origin/basis, 지표 버전, 기본 설정 hash, cutoff에 보이는 모든 candle ID·품질·시각·세션의 `input_watermark`, 그리고 materialization 시각이 맞는 항목만 사용합니다. 하나라도 없거나 다르면 기존 계산 경로로 처리합니다. cache table이 없는 기존 v1 archive와 사용자 지정 MA도 항상 계산 fallback입니다. 같은 입력 반복은 중복 행을 만들지 않고, 오래된 candle 정정은 새 watermark와 새 materialization을 추가하므로 이전 as-of 계산을 덮어쓰지 않습니다.
 
 이 세션에서는 live KIS 호출과 서비스 등록을 하지 않았습니다. CLI는 로컬 calendar coverage가 오늘까지 갱신되지 않으면 요청 전에 중지합니다. 실제 화면/실 KIS 응답/loopback endpoint는 별도 확인 사항입니다.
 

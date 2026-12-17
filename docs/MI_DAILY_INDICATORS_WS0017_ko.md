@@ -1,6 +1,6 @@
 # WS0017 일봉 지표 및 당일 종가 인증
 
-기준 커밋은 기존 #90 `ae113d10c386db49af38139f4183a81927ab3231`입니다. 이 변경은 같은 날짜의 완료 일봉을 자정까지 숨기던 날짜 필터를 보완합니다. 파생 지표는 원 OHLCV를 저장할 때 미리 쓰지 않고, 조회 handler가 단일 읽기 전용 SQLite snapshot에서 계산합니다. 별도 지표 테이블·마이그레이션·수집·예약은 없습니다.
+기준은 #93 `efe7d98f3465a804d7e112c5145d12efbd505f39`입니다. 이 변경은 cutoff 당일 종가 finality gate를 유지하고, 성공한 candle ingest transaction 안에서 기본 설정 지표를 immutable materialization으로 저장합니다. canonical OHLCV가 원본이며 materialization은 계산 결과 캐시입니다. 조회 handler는 단일 읽기 전용 SQLite snapshot에서 정확히 일치하는 입력 watermark만 사용하고, 없거나 다르면 기존 계산 경로로 처리합니다. SQLite `user_version=1`, canonical tables와 `records` view를 유지합니다. 첫 materializing ingest transaction에서만 선택적 cache table/index/triggers를 함께 생성하므로 구 reader/writer는 동일 v1 DB를 계속 엽니다.
 
 ## 조회 계약
 
@@ -12,7 +12,7 @@ GET /v1/indicators?entity=KR.010060&source=ohlcv&provider=KIS&origin=late&priceB
 - `asOf`는 필수는 아니며 생략 시 조회 시각입니다. 미래 시각은 거부합니다. `day <= Seoul(asOf)`와 `available <= asOf`가 기본 조건입니다. 과거 날짜에는 실제 `available`을 계속 적용합니다.
 - cutoff 당일 행은 `quality=complete`만 후보가 됩니다. 아래의 KIS 원천 완료 증거와 검증된 달력 종가가 모두 일치해야 합니다. 증거가 없거나 `provisional`, `uncertified`, `partial`, 수집 시각이 종가 전인 행, `available < captured`인 행은 제외됩니다. late 수집도 실제 공개 시각 전에는 보이지 않습니다.
 - 원 OHLCV의 `captured`, `available`, `quality`, `vintage`, source/provider/origin/basis, 세션 달력을 그대로 구분해 돌려줍니다. 파생 point는 `value`, `ready`, `readiness`, `source_quality`, `source_revision`, `captured_at`, `available_at`, `t`, `plot_source_date`, `plot_date`, `plot_status`, `displacement_sessions`를 가집니다. API 쪽 기준일 `d`, 지표 산출 시각 `t`, 사용자에게 그릴 날짜 `plot_date`는 서로 대체하지 않습니다.
-- `source_revision`은 원천 행 ID, 계산 버전, 설정, provider, origin, basis, 달력 정보를 묶은 결정적 SHA-256입니다. 재계산은 저장 행을 쓰거나 바꾸지 않습니다.
+- 각 point의 `source_revision`은 계산에 실제 사용한 원천 행 ID, 계산 버전, 설정, provider, origin, basis와 달력 정보를 묶은 결정적 SHA-256입니다. materialization 행은 추가로 그 날짜까지 as-of에서 선택된 canonical candle IDs, 품질, availability, 세션 달력 전체를 묶은 `input_watermark`, `materialized_as_of`, 설정 hash와 계산 버전을 기록합니다. 동일 watermark 재수집은 중복되지 않으며 materialization은 갱신·삭제되지 않습니다.
 - 결과는 최신 날짜 우선 페이지입니다. 같은 `asOf`를 유지하고 `itemsNext`를 다음 `offset`으로 씁니다. 매개변수는 지원 목록과 정확한 entity/basis 조합만 받습니다.
 
 ## 당일 완료 증거
@@ -52,6 +52,8 @@ GET /v1/indicators?entity=KR.010060&source=ohlcv&provider=KIS&origin=late&priceB
 
 ## 계산과 준비 상태
 
+기본 `5/20/60/120` 계산은 저장 candle transaction 안에서 날짜별 16개 point를 materialize합니다. 현재 cutoff-day provisional/uncertified 행은 입력 선택 단계에서 제외되어 materialize되지 않습니다. `/v1/indicators`의 기본 설정 읽기는 source, provider, origin, basis, indicator version, settings hash, 날짜별 input watermark가 일치하고 `materialized_as_of <= requested asOf`일 때만 해당 point를 씁니다. cache table이 없는 v1 archive, 누락된 cache, 다른 as-of input set, custom `maPeriods`는 on-demand 계산으로 돌아갑니다. 구 writer가 candle을 append하면 canonical IDs가 바뀌어 기존 cache는 일치하지 않으며 현 reader가 새 canonical bars에서 다시 계산합니다. 이 검증 때문에 cache는 bars를 대체하거나 PIT 가용성을 확장하지 않습니다.
+
 모든 가격 계산은 동일한 provider·origin·basis의 완전한 연속 거래 세션만 씁니다. 연속 `sequence`가 빠지거나 달력 revision이 바뀌면 계산 구간을 끊고 warm-up을 다시 시작합니다. 누락 거래일을 평일이나 달력 산술로 채우지 않으며 앞뒤 값으로 보간하지 않습니다. `partial` 바는 사용할 수 있는 경우에도 point의 `source_quality=partial` 및 `readiness=ready_partial_source`로 표시합니다. 인증·달력·충분한 이력이 없으면 가격 지표 값은 null이고 사유를 `readiness`에 남깁니다.
 
 | point | 계산 | 기본 준비 구간 |
@@ -84,14 +86,16 @@ Ichimoku 선행값은 계산 기준일 `plot_source_date`와 26세션 displaceme
 - 닫히지 않은 당일 중 OCI 분봉은 KIS의 공식 `FHKST03010200` `/inquire-time-itemchartprice` 경로를 별도로 사용합니다. 요청 시각은 실제 KST 현재보다 앞선 직전 완료 분으로 제한합니다. 공식 예제는 미래 `FID_INPUT_HOUR_1` 입력이 현재값으로 조회될 수 있고, `output2[0].cntg_vol`이 첫 체결 전 이전 분 거래량을 담을 수 있다고 경고하므로 첫 row를 통째로 버립니다. 응답 `stck_bsop_date`가 요청 당일과 다르거나 시각이 요청 cutoff 뒤면 제외합니다. 이 endpoint의 최대 30행 응답은 실제 운영 호출 없이 fixture로만 확인했습니다.
 - 과거·장 종료 OCI 분봉은 별도 공식 `FHKST03010230` `/inquire-time-dailychartprice` 경로에서 날짜를 명시해 가져옵니다. 공식 예제는 실전계좌 호출당 최대 120행 및 최대 1년 보관을 설명합니다. 이 adapter는 한 cycle당 최대 4페이지로 제한하고 `FID_FAKE_TICK_INCU_YN=N`을 명시합니다. 공식 예제 기본값은 빈 문자열이며 API Portal의 enum 설명은 이 세션에서 접근할 수 없어 `N` 지원 여부를 live 검증하지 않았습니다. 거부 응답은 수집 실패로 닫히며 다른 setting을 자동 재시도하지 않습니다.
 - 당일 분봉과 dated-history 분봉은 source endpoint를 섞어 가장하지 않습니다. 분봉은 모두 `partial`, provider time-label 의미 미확인으로 유지하며 완료 일봉이나 PIT 근거로 쓰지 않습니다. 당일 collector가 저장하는 분봉은 KRX 실 세션 범위, cutoff 시각 이하이며 거래량은 provider-reported 값만 남깁니다. 첫 당일 응답행의 애매한 거래량은 저장하지 않습니다. KOSPI/KOSDAQ 분봉은 조회하지 않습니다. KIS의 분봉 index endpoint 별도 식별자와 시장·주기 계약이 이 adapter에서는 확인되지 않았으므로 index minute를 지원한다고 주장하지 않습니다.
-- 캔들 응답은 먼저 전부 가져와 검증하고, daily와 minute vintage를 한 SQLite writer transaction에서 함께 append합니다. insert 중 어느 시점에서 실패해도 같은 cycle의 이전 insert를 rollback합니다. 기술 지표는 별도 저장 테이블에 선계산하지 않고 `/v1/indicators`가 그 커밋된 canonical daily bars를 한 read snapshot으로 다시 계산하므로, 봉 revision 이후 다음 조회에 새 revision이 반영되고 부분적으로 오래된 indicator cache가 남지 않습니다. 이 transaction/refresh 동작은 fixture로 검증하며 운영 DB에는 쓰지 않았습니다.
+- 캔들 응답은 먼저 전부 가져와 검증하고 daily·minute vintage와 날짜별 기본 지표 materialization을 한 SQLite writer transaction에서 함께 append합니다. insert 중 어느 시점에서 실패해도 cycle 전체를 rollback합니다. 오래된 candle 정정은 영향받은 뒤 날짜마다 바뀐 input watermark로 새 materialization을 추가하고 과거 cache를 그대로 둡니다. materialization 이력은 no-update/no-delete trigger로 보호합니다. 이 transaction/refresh 동작은 fixture로 검증하며 운영 DB에는 쓰지 않았습니다.
 - 공식 references: [KIS same-day stock minute example](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_time_itemchartprice/inquire_time_itemchartprice.py), [KIS dated daily-minute example](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_time_dailychartprice/inquire_time_dailychartprice.py), [KIS API Portal](https://apiportal.koreainvestment.com/apiservice-category). API Portal은 이번 점검에서 동적 페이지 내용을 읽지 못했습니다. 당일 행/거래량 필터는 공식 예제에 적힌 제한을 보수적으로 반영했으며, 실제 응답을 받았다는 뜻이 아닙니다.
 
 ## 격리된 실데이터 읽기 증명
 
-로컬 승인 KIS archive를 SQLite `mode=ro&immutable=1`로 열고 무결성·manifest 읽기 개수를 대조한 다음, 원본 바를 `/tmp` 임시 archive-lane MI DB에 복사해 `mi_service.api.query(..., "indicators", ...)`만 읽습니다. 원본 파일의 전후 SHA-256이 같아야 합니다. 이 proof는 실제 HTTP 서버나 Stage 데이터가 아니라 reader/API 함수까지의 격리 실데이터 경로입니다. archive는 과거 날짜만 포함하므로 실제 KIS 당일 완료 attestation을 검증한 증거가 아닙니다.
+로컬 승인 KIS archive를 SQLite `mode=ro&immutable=1`로 열고 무결성·manifest 읽기 개수를 대조한 다음, 원본 바를 임시 archive-lane MI DB에 복사해 `GET /v1/indicators` Handler route까지 한 번 읽었습니다. 원본 파일의 전후 SHA-256이 같습니다. 이 proof는 실제 TCP 서버나 Stage 데이터가 아니라 실제 저장 KIS bar를 복사한 격리 reader 경로입니다. archive는 과거 날짜만 포함하므로 실제 KIS 당일 완료 attestation을 검증한 증거가 아닙니다.
 
 재현 시 OCI `KR.010060`은 120개 세션(`2026-03-19`–`2026-09-10`), KOSPI와 KOSDAQ은 각각 120개 세션입니다. 16개 point × 120 = 1,920개 point 슬롯(지표 16종과 null 준비구간 포함), null 539개, 준비된 1,381개를 확인했습니다. OCI MA120은 마지막 날짜에서만 준비됩니다. 값·원시 바·개인 경로는 보고하지 않습니다. 세 지수/종목의 범위가 더 긴 과거 이력이나 121세션을 대신하지 않으므로, 부족한 준비구간은 null입니다.
+
+2026-12-17 단일 Handler readback은 OCI 일봉 120개와 입력 120개를 확인했고, 최신 100일 페이지에서 16개 지표 × 100 = 1,600개 슬롯 중 null 274, 준비 1,326개였습니다. 결과는 200이었고 다음 offset 100을 반환했습니다. 이 readback은 `user_version=1`을 유지하면서 materialization table을 writer transaction에 함께 만든 temp DB이며 원 archive hash는 전후 동일했습니다. 이 100행 페이지의 합계는 전체 120행 슬롯 수와 다릅니다.
 
 ## WS0013 화면 인계
 
@@ -104,14 +108,15 @@ Ichimoku 선행값은 계산 기준일 `plot_source_date`와 26세션 displaceme
 
 ## 회귀 및 로컬 참조
 
-Focused pytest는 fixture 기반 값/seed/warm-up, source·basis·calendar 연속성, as-of 및 미래 revision 불변성, 중복 import, 읽기 전용 연결, cutoff 전/후, 늦은 공개, 실제 calendar의 특별 조기종료, calendar close 불일치·누락, payload revision 불일치, provisional/uncertified/partial, 과거 날짜, MA61/121을 확인합니다. collector 회귀는 same-day endpoint cutoff, 첫 row 재사용 거래량 제외, 날짜 불일치·미래 분 제외, dated endpoint의 명시적 허봉 제외, 3-session daily overlap, revision append, 중복 재수집 및 SQLite insert 중 실패 rollback을 확인합니다. `/v1/indicators`의 `Handler` GET/Host route/parser와 저장봉 revision 뒤 재조회가 새 값을 내는지 검증합니다. TCP listener는 이 sandbox에서 `PermissionError(EPERM)`로 bind가 차단되어 실제 loopback HTTP 연결은 검증하지 못했습니다. 이는 endpoint 응답 실패가 아니라 테스트 환경의 listener bind 제한입니다.
+Focused pytest는 fixture 기반 값/seed/warm-up, source·basis·calendar 연속성, as-of 및 미래 revision 불변성, 중복 import, 읽기 전용 연결, cutoff 전/후, 늦은 공개, 실제 calendar의 특별 조기종료, calendar close 불일치·누락, payload revision 불일치, provisional/uncertified/partial, 과거 날짜, MA61/121을 확인합니다. collector 회귀는 same-day endpoint cutoff, 첫 row 재사용 거래량 제외, 날짜 불일치·미래 분 제외, dated endpoint의 명시적 허봉 제외, 3-session daily overlap, revision append, 중복 재수집 및 candle/materialization 동시 rollback을 확인합니다. materialization 회귀는 기본 watermark cache hit, custom MA fallback, v1 reader/writer와 동일 user_version의 optional table 호환, immutable row, 과거 as-of cache 보존을 확인합니다. `/v1/indicators` Handler GET/Host route/parser와 저장봉 revision 뒤 재조회를 검증합니다. TCP listener는 이 sandbox에서 `PermissionError(EPERM)`로 bind가 차단될 수 있습니다.
 
-2026-12-17 로컬 검증 기록:
+2026-12-17 on-ingest materialization 후속 검증:
 
-- `mi_service/tests`, `-k 'not real_cli'`: **53 passed, 2 deselected, 2.16s**. 나머지 두 테스트는 실제 loopback listener를 띄우므로 bind 제한에 따라 제외했습니다.
-- 명시적 Handler HTTP route 및 CSAT close 테스트: **2 passed, 0.07s**.
-- read-only OCI archive preview: **1 passed, 0.27s**. OCI·KOSPI·KOSDAQ 각 120세션. OCI 1,920 point 중 null 539, ready 1,381, MA120 마지막 행 ready. 원 archive SHA-256 전후 동일.
-- 실제 KIS 당일 완료 필드/응답 해시를 이 검증에서 확인하지 않았습니다. 외부 호출 없이 현재 저장소 collector를 정적으로 확인했으며, 위의 미해결 upstream 조건이 남습니다.
+- 부모 커밋 `efe7d98f3465a804d7e112c5145d12efbd505f39`는 이 follow-up 시작 시 정확한 HEAD였고, 요청자가 보고한 기존 근거는 변경 전 21개 targeted test와 실제 loopback 1회입니다. 이번 follow-up에서는 그 검증을 다시 실행하지 않았습니다.
+- 시스템 Python과 기존 격리 venv에 pytest 모듈이 없어 current follow-up diff의 pytest 회귀는 실행하지 못했습니다. 전역 설치는 하지 않았습니다. 요청자가 보고한 이전 후보의 24개 focused tests는 이 호환성 수정 전 결과라 이번 통과 수에 합치지 않습니다.
+- 허용된 임시 디렉터리에서 #93 HEAD의 실제 v1 reader/writer를 추출해 현 `collect_once`로 만든 동일 archive를 열고 회귀했습니다. `user_version=1`; 처음에 390 canonical rows와 387 derived rows가 저장됐습니다. 두 번째 동일 ingest는 candle 0행·materialization 0행 추가였습니다. cutoff 당일 provisional bar는 입력/지표에서 제외됐습니다. 구 reader는 기존 row를 읽고 구 writer는 OHLCV revision을 기록했으며 현 reader가 새 원시값과 새 MA를 계산했습니다. 이어 현 collector writer가 같은 DB를 다시 materialize했습니다. 별도 새 archive의 첫 candle write 실패에서는 canonical rows 0, cache table 없음, `user_version=1`로 schema·bars가 함께 rollback됐습니다.
+- OCI readback은 임시 archive-lane SQLite에서 실제 저장 KIS OCI bar **120개**(`2026-03-19`–`2026-09-10`)를 이용해 cache **120행**을 만들고 `GET /v1/indicators` Handler 경로를 한 번 읽었습니다. 응답 200, 입력 120 bar, 페이지 100 bar, 16지표 × 100 = **1,600 슬롯** 중 null 274, ready 1,326, 다음 offset 100입니다. MACD/RSI 재계산을 강제로 막아 cache hit를 확인했습니다. `user_version=1`이 유지되고 원 archive SHA-256은 전후 동일합니다. 이번 후속에서 실제 TCP loopback은 다시 실행하지 않았습니다.
+- `py_compile` 및 `git diff --check`를 통과했습니다. 외부 KIS endpoint·당일 완료 attestation, credentials, 실제 주문, 운영 DB, Stage/Prod는 호출하거나 수정하지 않았습니다. current-day finality upstream 계약은 여전히 미확인입니다.
 
 2026-12-17 KIS minute follow-up: external endpoint calls remained disabled. The official example documents the same-day output quirk and the separate dated-history endpoint; fixture tests cover their routing and rejection filters. `FID_FAKE_TICK_INCU_YN=N` is explicit but the enum could not be verified from the dynamic API Portal, so production compatibility remains unproven.
 
