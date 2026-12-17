@@ -5,7 +5,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
 
-from . import asof
+from . import asof, indicators
 from .store import TABLES, connect, day, encode, instant, lane, local_day, now, require, token, unsigned
 
 
@@ -49,6 +49,28 @@ def query(db, route, params, *, deadline=None):
     if route == "receipts":
         require(not params)
         page("SELECT * FROM receipts WHERE at<=? ORDER BY seq DESC", [cut])
+        return result
+
+    if route == "indicators":
+        entity = token(params.pop("entity"))
+        source = token(params.pop("source"))
+        provider = token(params.pop("provider"))
+        origin = token(params.pop("origin"))
+        price_basis = token(params.pop("priceBasis"))
+        start = day(params.pop("from", "0001-01-01"))
+        end = day(params.pop("to", today))
+        ma_periods = indicators.parse_ma_periods(params.pop("maPeriods", None))
+        require(not params and start <= end and end <= today)
+        selected = indicators.read(
+            db, entity=entity, source=source, provider=provider, origin=origin,
+            price_basis=price_basis, cutoff=cut, start=start, end=end,
+            ma_periods=ma_periods, offset=offset, limit=limit)
+        result.update(selected)
+        result["entity"] = entity
+        result["source"] = source
+        result["provider"] = provider
+        result["origin"] = origin
+        result["priceBasis"] = price_basis
         return result
 
     def latest(condition, bindings, **kwargs):
@@ -120,9 +142,11 @@ class Handler(BaseHTTPRequestHandler):
                     and "Content-Length" not in self.headers)
             url = urlsplit(self.path)
             require(not url.scheme and not url.netloc and not url.fragment)
-            if url.path not in {"/v1/" + r for r in ("status", "receipts", "history", "chart", "today", "asof")}:
+            if url.path not in {"/v1/" + r for r in
+                                ("status", "receipts", "history", "chart", "today", "indicators", "asof")}:
                 return self.reply(404, {"error": "unknown_route"})
-            pairs = parse_qsl(url.query, strict_parsing=True, keep_blank_values=True, max_num_fields=10)
+            pairs = parse_qsl(url.query, strict_parsing=True, keep_blank_values=True,
+                              max_num_fields=10 if url.path == "/v1/asof" else 12)
             require(len(dict(pairs)) == len(pairs))
             with connect(self.server.root) as db:
                 value = query(db, url.path[4:], dict(pairs), deadline=deadline)
