@@ -120,6 +120,16 @@ def test_walk_stops_when_a_window_returns_nothing_new():
     assert len(client.calls) <= 3
 
 
+def test_daily_window_budget_is_explicit_and_preserves_default_behavior():
+    client = _FakeClient([[_price_row("20260803"), _price_row("20260802")],
+                          [_price_row("20260801"), _price_row("20260731")]])
+    frame = _source(client).price_history("005930", "20260731", "20260803", max_windows=1)
+    assert len(frame) == 2
+    assert len(client.calls) == 1
+    with pytest.raises(ValueError, match="max_windows"):
+        _source(_FakeClient()).price_history("005930", "20260731", "20260803", max_windows=0)
+
+
 def test_investor_flows_uses_the_column_names_the_chart_indexes():
     rows = [
         {

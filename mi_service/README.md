@@ -77,6 +77,7 @@ DAILY의 sections와 executive_summary를 버전별로 보관합니다. 숫자�
 /v1/history?kind=stock&entity=KR.010060&from=2026-01-01&to=2026-01-06
 /v1/chart?entity=KR.010060&interval=1m&limit=100
 /v1/chart?entity=FRED.NASDAQCOM&interval=1d
+/v1/indicators?entity=KR.010060&source=ohlcv&provider=KIS&origin=late&priceBasis=unadjusted
 /v1/today?entity=KR.010060&asOf=2026-01-06T00%3A00%3A00Z
 ```
 
@@ -88,11 +89,32 @@ DAILY의 sections와 executive_summary를 버전별로 보관합니다. 숫자�
 
 ## WS0014 검증 경계
 
-예약·설치·실제 호출은 비활성입니다. CLI에는 네트워크 수집 명령이 없습니다. 별도 검증할 실행기가 providers.update에 검증된 거래 달력·발표 내역으로 만든 Job 목록과 전송 함수를 주입하는 구조입니다. 일정과 키는 앱과 분리합니다. 독립 실행기에서만 종류별 다음 슬롯과 이전 누락 슬롯을 합쳐 회당 1,000개 이하로 나눕니다. 날짜·종목·공급사·슬롯·vintage가 같으면 완료 요청을 반복하지 않습니다. 최초 채우기는 이미 완전한 차트 지점도 건너뜁니다. 확인된 정정·신규 발표만 별도 vintage로 전달합니다. 최신 FRED 응답을 과거 시각에 소급하지 않습니다.
+예약·설치·기본 호출은 비활성입니다. 외부 자료 수집은 별도 opt-in 실행기로 한정합니다. 일정과 키는 앱과 분리하고, 실제 KIS 호출도 아래 WS0017 전용 실행 플래그 두 개를 함께 주지 않으면 시작하지 않습니다.
 
 - 기존 tools/market_intelligence_capture.mjs 및 tools/collect_market_intelligence_macro.mjs의 Perplexity Search, OpenDART 목록, FRED 관측값 계약을 사용합니다. 검색 링크는 열지 않습니다. DART 013은 정상 빈 목록이며 다중 페이지는 불완전으로 거부합니다. FRED 9개 지표 중 Nasdaq Composite는 NASDAQCOM입니다. 미확인 국내 지수 기호·분봉 공급사·HTML 가격 추정은 제외했습니다. ohlcv는 검증된 로컬 전달 형식만 받습니다.
 - HTTPS 어댑터는 고정 호스트, 리디렉션 없음, 소켓 제한 10초, 최대 256KiB입니다. 실제 실행기에서는 전체 실행 시간도 제한해야 합니다. 비용은 설정한 보수적 정수 단위이며 실제 청구액을 입증하지 않습니다. 한국 날짜 기준 DB 전체의 요청 수와 예산을 호출 전 예약합니다. 오류에도 예약량을 돌려주지 않습니다.
 - claimed만 남으면 전송 여부가 불명확하므로 자동 재요청하지 않습니다. 공급자 영수증과 원본을 대조합니다. complete는 종료, blocked는 한도 확인 후 재검토, missing과 error는 원인 확인 후 retry=true인 경우만 재시도합니다. quota, auth, timeout, transport, upstream은 해당 회차를 중단합니다. 상태·사유만 보관합니다. 실제 비용·키 관리·시각·장 운영일·절전 후 재개·동일 슬롯 중복 예약을 검증할 때까지 스케줄을 등록하지 않습니다.
+
+## WS0017 KIS OHLCV 수집기 (opt-in, 미활성)
+
+`python -m mi_service kis-collect`는 실행하지 않으면 KIS 인증·네트워크를 초기화하지 않습니다. 실제 호출에는 기존 `KisSource` 읽기 어댑터를 재사용합니다. 쓰기 전용 MI `archive` 루트와 다음 두 플래그가 모두 필요합니다. 자동 실행기/서비스를 설치하거나 활성화하지 않습니다.
+
+```bash
+python3 -m mi_service --root "$private_mi_archive" kis-collect \
+  --calendar "$verified_krx_sessions.json" \
+  --enable-kis-read --confirm-private-archive-write \
+  --lookback-days 240 --repeat-seconds 300 --max-runs 8
+```
+
+루트는 개인 소유 권한 0700의 로컬 `archive` DB여야 합니다. 공유·운영·Stage DB를 지정하지 않습니다. 반복 모드는 간격 30–3,600초, 최대 8회, 24시간 이하의 명시적 유한 실행뿐입니다. KIS 기존 클라이언트는 endpoint window를 최대 4회로 제한하고 내부 0.5/1초 rate-limit 재시도를 사용합니다. 전체 세 종목·지수 일봉 최대 12 window, OCI 분봉 최대 4회로 한 cycle의 endpoint window는 최대 16회입니다. 각 cycle의 응답을 모두 정규화한 뒤 단일 SQLite 쓰기 트랜잭션에서 append합니다. 중간 검증/쓰기 실패는 해당 cycle 전체를 rollback합니다.
+
+수집기는 OCI `KR.010060`과 KOSPI/KOSDAQ 지수의 **일봉**, OCI의 **분봉만** 요청합니다. 일봉은 OCI 원주가(`unadjusted`), 지수는 `index_reported`로 출처·basis를 고정합니다. KIS 날짜 구간 응답은 세션 단위로 빠진 날을 `missingSessions`에 보고하며, 누락 row를 만들거나 거래일을 계산으로 채우지 않습니다. 최신 저장 세션 전 3개 거래 세션을 겹쳐 다시 읽습니다. 변경 OHLCV는 새 immutable `vintage`, 같은 내용 재가져오기는 같은 row ID가 되어 중복 적재하지 않습니다. 장중 OCI 분봉은 당일 전용 `FHKST03010200`을 쓰고, `HHMMSS`를 현재 KST의 직전 완료 분 이하로 제한하며 응답 `output2` 첫 행은 거래량 재사용 가능성 때문에 통째로 제외합니다. 응답 일자가 요청 거래일과 정확히 맞고 cutoff 이하인 행만 저장합니다. 장 종료 후·과거 OCI 분봉은 날짜 지정 `FHKST03010230`으로 별도 조회하며 허봉 매개변수를 `N`으로 명시합니다. 이 설정의 공식 enum은 API Portal에서 검증하지 못해 live compatibility가 남아 있습니다. 두 분봉 경로 모두 KIS 원 시각 라벨을 보존하고 `partial` 및 `time_label_semantics=provider_label_unverified`로만 저장합니다. 실제 거래 공백과 원천 누락을 구분할 근거가 없으므로 분봉 빈 시각을 gap으로 단정하지 않습니다. KOSPI/KOSDAQ 분봉은 요청하지 않습니다.
+
+`--calendar` JSON은 `source`(KRX 식별), `revision`, `coverage.from/to`, 거래일마다 연속된 정수 `sequence`, 정확한 `open`/`close`를 담아야 합니다. 날짜 범위가 오늘까지 닿지 않거나 특별장 close가 빠지면 KIS 요청 전 거부합니다. 주중 여부나 15:30을 추정하지 않습니다. 저장소의 [`tools/krx_sessions_2026.mjs`](../tools/krx_sessions_2026.mjs)는 2026-12-16까지만 유효하므로 2026-12-17부터는 새 공식 달력을 제공하기 전 실행할 수 없습니다. 달력은 현재 자동 갱신되지 않습니다.
+
+현재 날짜 일봉은 KIS source-finality 필드를 증명하지 못하므로 무조건 `partial`이며 `daily_finality=provisional|uncertified`입니다. 확정된 당일 지표로 쓰지 않고 다음 날에도 그 provisional row 자체는 지표 입력에서 제외합니다. KIS 역사 일봉을 이후 재수신하면 capture/availability가 그 시각부터 유효한 별도 역사 row가 됩니다. 분봉은 모두 partial입니다. 각 수집값의 `captured`/`available`은 adapter 응답을 받은 로컬 시각입니다. API 조회는 수집 네트워크를 호출하지 않으며, `/v1/indicators`가 같은 읽기 snapshot의 canonical 일봉으로 지표를 다시 계산하므로 정상 일봉 commit 뒤 자동으로 최신 지표를 보여줍니다. SQLite 단일 append transaction은 cycle의 모든 bar를 함께 저장하거나 모두 rollback하며, 별도 materialized indicator cache는 두지 않아 바와 지표 사이의 저장 revision 불일치를 만들지 않습니다.
+
+이 세션에서는 live KIS 호출과 서비스 등록을 하지 않았습니다. CLI는 로컬 calendar coverage가 오늘까지 갱신되지 않으면 요청 전에 중지합니다. 실제 화면/실 KIS 응답/loopback endpoint는 별도 확인 사항입니다.
 
 ## 검증
 
@@ -108,9 +130,13 @@ DAILY의 sections와 executive_summary를 버전별로 보관합니다. 숫자�
 returns the latest page of daily bars and their indicators. `asOf`, `from`, `to`,
 `limit`, and `offset` bound the result. OCI, KOSPI and KOSDAQ are separate
 series; index requests use `INDEX.KOSPI` or `INDEX.KOSDAQ` and
-`priceBasis=index_reported`. The cutoff day itself is not displayed on this
-completed-daily endpoint. Subsequent queries reflect newly stored, eligible
-bars without a second network request or a second indicator table.
+`priceBasis=index_reported`. Past sessions require the stored row's actual
+`available` time to be no later than `asOf`. A cutoff-day row additionally
+requires a complete bar, source-attested KIS finality, a verified exchange
+calendar close timestamp, and capture no earlier than that close. No generic
+15:30 close is assumed. The current `KisSource.price_history` adapter does not
+provide this finality contract, so its same-day bars remain excluded until a
+documented upstream attestation is mapped.
 
 - Provider fields: OHLC and reported volume (null if missing). No technical
   indicator quote endpoint with equivalent parameters was identified in the
@@ -126,6 +152,14 @@ bars without a second network request or a second indicator table.
   remain readable through the chart route but cannot be silently promoted
   or stitched to another source. No matching data, unverified calendars or
   inadequate warm-up stay missing; no missing value is replaced with zero.
+- Same-day finality contract: `daily_finality` carries version, `status=final`,
+  `attested_by=KIS`, source field/value and response revision, plus the exact
+  normalized `bar_payload_revision`, exchange session close, and calendar
+  source/revision. The payload revision is recomputed from the selected KIS
+  bar and must match. The close must match complete session-calendar metadata;
+  `captured >= close` and `available >= captured` are enforced. Provisional,
+  uncertified, partial, malformed or unattested rows are omitted for the cutoff
+  day. Historical rows keep their existing as-of availability behavior.
 - Leading spans expose their source date and the 26-session displacement
   separately (no invented future trading date). The response is for
   retrospective charts; it does not certify eligibility for blind tests.

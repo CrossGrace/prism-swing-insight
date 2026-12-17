@@ -1,7 +1,9 @@
 import argparse
 import os
 import sqlite3
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from .api import Server
 from .imports import ingest
@@ -21,6 +23,14 @@ def main():
     importer.add_argument("file", type=Path)
     importer.add_argument("--archive", action="store_true")
     commands.add_parser("fixture-update").add_argument("file", type=Path)
+    collector = commands.add_parser("kis-collect")
+    collector.add_argument("--calendar", required=True, type=Path)
+    collector.add_argument("--enable-kis-read", action="store_true")
+    collector.add_argument("--confirm-private-archive-write", action="store_true")
+    collector.add_argument("--lookback-days", type=int, default=240)
+    collector.add_argument("--no-minutes", action="store_true")
+    collector.add_argument("--repeat-seconds", type=int)
+    collector.add_argument("--max-runs", type=int, default=1)
     args = parser.parse_args()
     if args.command == "serve":
         with connect(args.root) as db:
@@ -33,6 +43,22 @@ def main():
     elif args.command == "init":
         with connect(args.root, write=True, init=args.lane):
             pass
+    elif args.command == "kis-collect":
+        require(args.enable_kis_read and args.confirm_private_archive_write)
+        from .kis_collector import KisReadOnlyProvider, load_calendar, run_bounded
+
+        calendar = load_calendar(args.calendar)
+        with connect(args.root) as db:
+            require(lane(db) == "archive")
+            require(calendar.covers(datetime.now(ZoneInfo("Asia/Seoul")).date().isoformat()))
+        provider = KisReadOnlyProvider()
+        results = run_bounded(args.root, calendar, provider,
+                              lookback_days=args.lookback_days,
+                              collect_minutes=not args.no_minutes,
+                              repeat_seconds=args.repeat_seconds, max_runs=args.max_runs)
+        print(encode(dict(runs=results)), flush=True)
+        if any("error" in result for result in results):
+            raise SystemExit(1)
     else:
         require(args.file.is_file() and args.file.stat().st_size <= 8 * 1024 * 1024)
         data = decode(args.file.read_bytes())

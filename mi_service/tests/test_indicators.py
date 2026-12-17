@@ -5,7 +5,7 @@ import pytest
 
 from mi_service.api import query
 from mi_service.providers import Job, normalize
-from mi_service.store import connect, put
+from mi_service.store import connect, daily_bar_payload_revision, put
 
 ENTITY = "KR.010060"
 SOURCE = "ohlcv"
@@ -63,6 +63,46 @@ def params(**updates):
 
 def by_day(response, day_key):
     return next(item for item in response["items"] if item["d"] == day_key)
+
+
+def finality_for(close_at, session=CALENDAR, *, status="final", bar_revision="a" * 64):
+    if status != "final":
+        return {"status": status}
+    return dict(
+        contract_version="kis-daily-finality-v1", status="final", attested_by="KIS",
+        attestation_ref="fixture-kis-response:finality", attestation_field="fixture.finality",
+        attestation_value="final", response_revision="b" * 64,
+        bar_payload_revision=bar_revision,
+        exchange_session_close_at=close_at,
+        exchange_calendar_source=session["calendar_source"],
+        exchange_calendar_revision=session["calendar_revision"],
+    )
+
+
+def store_cutoff_day(root, *, day_key="2026-12-16", captured, available,
+                     close_at="2026-12-16T15:30:00+09:00", status="final",
+                     quality="complete", session=CALENDAR, include_finality=True,
+                     include_calendar_close=True, mismatched_payload_revision=False):
+    with connect(root, init="fixture", write=True) as db:
+        with db:
+            payload = bar_payload(day_key, 0, 100, sequence=0)
+            payload["session"] = dict(session, sequence=0)
+            if include_calendar_close:
+                payload["session"]["exchange_session_close_at"] = session.get(
+                    "exchange_session_close_at", close_at)
+            if include_finality:
+                revision = daily_bar_payload_revision(ENTITY, day_key, "1d", payload)
+                if mismatched_payload_revision:
+                    revision = "0" * 64
+                payload["daily_finality"] = finality_for(
+                    close_at, session, status=status, bar_revision=revision)
+            put(db, "series", ENTITY, day_key, SOURCE, "initial", ORIGIN,
+                captured, available, payload, "1d", quality)
+
+
+def read_day(root, day_key, as_of):
+    with connect(root) as db:
+        return query(db, "indicators", params(asOf=as_of, **{"from": day_key, "to": day_key}))
 
 
 def test_known_flat_fixture_values_and_warmup(tmp_path):
@@ -243,6 +283,159 @@ def test_missing_provider_volume_stays_null(tmp_path):
         assert item["rawVolumeStatus"] == "not_reported"
         assert item["points"]["volume"]["value"] is None
         assert item["points"]["volume"]["readiness"] == "source_value_missing"
+
+
+def test_cutoff_day_needs_source_finality_and_verified_session_close(tmp_path):
+    day_key = "2026-12-16"
+    root = tmp_path / "db"
+    store_cutoff_day(root, captured="2026-12-16T15:29:00+09:00",
+                     available="2026-12-16T15:29:00+09:00")
+    before_close = read_day(root, day_key, "2026-12-16T15:29:30+09:00")
+    assert before_close["inputBars"] == 0
+    assert before_close["items"] == []
+
+    root = tmp_path / "post-close"
+    store_cutoff_day(root, captured="2026-12-16T15:31:00+09:00",
+                     available="2026-12-16T15:32:00+09:00")
+    after_close = read_day(root, day_key, "2026-12-16T15:33:00+09:00")
+    assert after_close["inputBars"] == 1
+    item = by_day(after_close, day_key)
+    assert item["barFinality"]["status"] == "source_attested_final"
+    assert item["barFinality"]["exchange_session_close_at"] == "2026-12-16T06:30:00.000000+00:00"
+    assert item["barFinality"]["calendar_session_close_at"] == item["barFinality"]["exchange_session_close_at"]
+    assert item["barFinality"]["source_captured_at"] <= item["barFinality"]["available_at"]
+
+
+def test_late_received_bar_waits_for_actual_availability(tmp_path):
+    day_key = "2026-12-16"
+    root = tmp_path / "late"
+    store_cutoff_day(root, captured="2026-12-16T15:40:00+09:00",
+                     available="2026-12-16T15:45:00+09:00")
+    before_available = read_day(root, day_key, "2026-12-16T15:44:00+09:00")
+    assert before_available["items"] == []
+    after_available = read_day(root, day_key, "2026-12-16T15:46:00+09:00")
+    assert by_day(after_available, day_key)["barFinality"]["available_at"] == \
+        "2026-12-16T06:45:00.000000+00:00"
+
+    root = tmp_path / "availability-before-capture"
+    with pytest.raises(ValueError):
+        store_cutoff_day(root, captured="2026-12-16T15:45:00+09:00",
+                         available="2026-12-16T15:44:00+09:00")
+
+
+def test_verified_alternate_close_and_uncertified_or_provisional_rows(tmp_path):
+    day_key = "2026-12-16"
+    special_calendar = dict(calendar_source="XKRX", calendar_revision="special-close-fixture-v1",
+                            calendar_quality="complete")
+    root = tmp_path / "special-close"
+    special_calendar["exchange_session_close_at"] = "2026-12-16T13:00:00+09:00"
+    store_cutoff_day(root, captured="2026-12-16T13:01:00+09:00",
+                     available="2026-12-16T13:02:00+09:00",
+                     close_at="2026-12-16T13:00:00+09:00", session=special_calendar)
+    special = read_day(root, day_key, "2026-12-16T13:03:00+09:00")
+    assert by_day(special, day_key)["barFinality"]["exchange_session_close_at"] == \
+        "2026-12-16T04:00:00.000000+00:00"
+
+    root = tmp_path / "calendar-close-mismatch"
+    mismatch_calendar = dict(CALENDAR, exchange_session_close_at="2026-12-16T15:29:00+09:00")
+    store_cutoff_day(root, captured="2026-12-16T15:35:00+09:00",
+                     available="2026-12-16T15:36:00+09:00", session=mismatch_calendar)
+    assert read_day(root, day_key, "2026-12-16T15:37:00+09:00")["items"] == []
+
+    root = tmp_path / "missing-calendar-close"
+    store_cutoff_day(root, captured="2026-12-16T15:35:00+09:00",
+                     available="2026-12-16T15:36:00+09:00", include_calendar_close=False)
+    assert read_day(root, day_key, "2026-12-16T15:37:00+09:00")["items"] == []
+
+    root = tmp_path / "payload-revision-mismatch"
+    store_cutoff_day(root, captured="2026-12-16T15:35:00+09:00",
+                     available="2026-12-16T15:36:00+09:00",
+                     mismatched_payload_revision=True)
+    assert read_day(root, day_key, "2026-12-16T15:37:00+09:00")["items"] == []
+
+    for name, status, include_finality, quality in (
+            ("no-attestation", "final", False, "complete"),
+            ("provisional", "provisional", True, "complete"),
+            ("uncertified", "uncertified", True, "complete"),
+            ("partial-final", "final", True, "partial")):
+        root = tmp_path / name
+        store_cutoff_day(root, captured="2026-12-16T15:35:00+09:00",
+                         available="2026-12-16T15:36:00+09:00", status=status,
+                         include_finality=include_finality, quality=quality)
+        assert read_day(root, day_key, "2026-12-16T15:37:00+09:00")["items"] == []
+
+
+def test_csat_2026_close_uses_local_krx_calendar_and_actual_availability(tmp_path):
+    day_key = "2026-11-19"
+    csat_calendar = dict(
+        calendar_source="KRX-KIND-11637-CSAT-20261105000216",
+        calendar_revision="KRX-KOSPI-20260911-20261216-v1",
+        calendar_quality="complete",
+        exchange_session_close_at="2026-11-19T16:30:00+09:00",
+    )
+    root = tmp_path / "csat"
+    store_cutoff_day(root, day_key=day_key, close_at=csat_calendar["exchange_session_close_at"],
+                     captured="2026-11-19T16:31:00+09:00",
+                     available="2026-11-19T16:33:00+09:00", session=csat_calendar)
+    assert read_day(root, day_key, "2026-11-19T16:29:00+09:00")["items"] == []
+    assert read_day(root, day_key, "2026-11-19T16:32:00+09:00")["items"] == []
+    result = read_day(root, day_key, "2026-11-19T16:34:00+09:00")
+    assert by_day(result, day_key)["barFinality"]["exchange_session_close_at"] == \
+        "2026-11-19T07:30:00.000000+00:00"
+
+
+def test_past_date_keeps_availability_cutoff_and_custom_ma_61_121(tmp_path):
+    root = tmp_path / "past"
+    day_key = "2026-12-16"
+    store_cutoff_day(root, captured="2026-12-16T15:35:00+09:00",
+                     available="2026-12-16T15:36:00+09:00", include_finality=False)
+    past = read_day(root, day_key, "2026-12-17T09:00:00+09:00")
+    assert by_day(past, day_key)["d"] == day_key
+    too_early = read_day(root, day_key, "2026-12-16T15:35:30+09:00")
+    assert too_early["items"] == []
+
+    days = weekdays("2026-01-05", 125)
+    root = tmp_path / "ma-periods"
+    with connect(root, init="fixture", write=True) as db:
+        assert add_series(db, days) == len(days)
+    with connect(root) as db:
+        response = query(db, "indicators", params(**{"from": days[0], "to": days[-1],
+                                                        "limit": 100, "maPeriods": "61,121,5,20"}))
+    row61 = by_day(response, days[60])
+    row121 = by_day(response, days[120])
+    assert row61["points"]["ma1"]["value"] == 100
+    assert row61["points"]["ma2"]["value"] is None
+    assert row121["points"]["ma2"]["value"] == 100
+
+
+def test_cutoff_day_uncertified_bar_does_not_become_historical_input_after_midnight(tmp_path):
+    root = tmp_path / "uncertified-rollover"
+    day_key = "2026-12-16"
+    store_cutoff_day(root, day_key=day_key, captured="2026-12-16T15:35:00+09:00",
+                     available="2026-12-16T15:36:00+09:00", status="uncertified")
+    same_day = read_day(root, day_key, "2026-12-16T15:37:00+09:00")
+    next_day = read_day(root, day_key, "2026-12-17T09:00:00+09:00")
+    assert same_day["items"] == []
+    assert next_day["items"] == []
+
+
+def test_normalizer_never_infers_daily_finality():
+    day_key = "2026-12-16"
+    base = dict(entity=ENTITY, day=day_key, slot="1d", provider="KIS",
+                price_basis="unadjusted", ohlcv=[100, 102, 98, 100, 10],
+                session=dict(CALENDAR, sequence=0,
+                             exchange_session_close_at="2026-12-16T15:30:00+09:00"))
+    plain = normalize(Job("ohlcv", ENTITY, day_key, slot="1d"), base)[3]
+    assert "daily_finality" not in plain
+    payload_revision = daily_bar_payload_revision(ENTITY, day_key, "1d", plain)
+    final = normalize(Job("ohlcv", ENTITY, day_key, slot="1d"),
+                      dict(base, daily_finality=finality_for(
+                          "2026-12-16T15:30:00+09:00", bar_revision=payload_revision)))[3]
+    assert final["daily_finality"]["status"] == "final"
+    assert final["daily_finality"]["attestation_field"] == "fixture.finality"
+    with pytest.raises(ValueError):
+        normalize(Job("ohlcv", ENTITY, day_key, slot="1d"),
+                  dict(base, daily_finality={"status": "final", "attested_by": "KIS"}))
 
 
 def test_real_cli_loopback_indicators(tmp_path):
