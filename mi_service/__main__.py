@@ -4,6 +4,7 @@ import sqlite3
 from pathlib import Path
 
 from .api import Server
+from .collect import collect, configure
 from .imports import ingest
 from .providers import Job, update
 from .store import backup, connect, decode, encode, lane, require
@@ -21,7 +22,14 @@ def main():
     importer.add_argument("file", type=Path)
     importer.add_argument("--archive", action="store_true")
     commands.add_parser("fixture-update").add_argument("file", type=Path)
+    configure(commands.add_parser("collect", allow_abbrev=False))
     args = parser.parse_args()
+    if args.command == "collect":
+        result = collect(args)
+        print(encode(result))
+        if result["status"] not in ("complete", "not_due"):
+            raise SystemExit(1)
+        return
     if args.command == "serve":
         with connect(args.root) as db:
             mode = lane(db)
