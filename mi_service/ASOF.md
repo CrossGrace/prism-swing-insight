@@ -54,8 +54,9 @@ Z 또는 시간대 오프셋을 넣습니다. 양수 부호는 %2B로 인코딩�
   잘리면 `previousTruncated`가 true입니다. 종목 요약이 없을 때 다른 날의 요약을 대신 넣지 않습니다.
 - `chart`는 `interval=1d` 또는 `1m`입니다. `from`은 포함하며 기본은 29일 전입니다.
   분봉은 최대 30일 전, 일봉은 3660일 전부터 허용합니다. 출처·공급자·origin·가격 기준별로 분리합니다.
-  `priceBasis`는 raw, adjusted, unknown입니다. 기준 미상은 원주가로 간주하지 않습니다.
-- `indicator`는 같은 기간에 저장한 WS0017 일별 지표 행입니다. 분봉 요청에서도 일별입니다.
+  기존 `priceBasis`는 raw, adjusted, unknown입니다. 기준 미상은 원주가로 간주하지 않습니다.
+- `indicator`는 같은 기간에 저장한 일별 지표 행입니다. 분봉 요청에서도 일별입니다.
+  기존 `daily_indicator_points`만 있는 경우에는 다음 WS0017 규칙을 적용합니다.
   출처·origin·버전·설정 해시·지표별로 최신 저장본을 읽습니다. `t`는 계산 기록 시각이며
   `source_revision`은 입력 개정본 해시입니다. 실제 커밋 시각과 의존 봉 목록은 제공되지 않습니다.
   WS0017 v1의 저장 봉 날짜 달력(source_bar_dates)에 한해 설정·지표 행·입력 해시를 대조합니다.
@@ -71,6 +72,27 @@ Z 또는 시간대 오프셋을 넣습니다. 양수 부호는 %2B로 인코딩�
   각 행의 quality, ready, readiness에서 확인합니다. missing_at_cutoff는 당시 확인할 수 없다는 뜻입니다.
   `dailyStatus`는 당일 daily.v1 pair 영수증 상태입니다. no_run은 해당 시각까지 실행 근거 없음,
   not_due는 예정 전·휴장, unverified는 완료 입력 검증 불가입니다. 개별 자료 상태와 구분합니다.
+
+## #93·#94 결합 시 v1 저장 지표
+
+- `indicator_materializations`가 있으면 #94 기본 설정만 읽습니다. 같은 패키지에 #94 판정 모듈이
+  없으면 `evaluator_unavailable`입니다. 저장본이 없거나 검증에 실패해도 새로 계산하거나 구형 표에서
+  가져오지 않습니다. 조회 기간 이전 입력까지 검사하며 응답 순서는 날짜, origin, 가격 기준, #94 지표 순입니다.
+- KIS 직접 수집 일봉은 `receiptKind=kis_series_timestamp`로 표시합니다. 수신 시각은 #93이 기록한
+  captured이며 독립 영수증은 없습니다. 해당 작업의 요청 영수증이 보이면 완료 영수증도 필요합니다.
+  일봉의 관측·발표·수신 및 available, inserted가 기준 시각을 넘으면 제외합니다. 당일에는 #94의
+  확정 증명이 필요합니다. 미확정 봉은 다음 날에도 제외합니다. 명시한 만료 시각부터 stale입니다.
+  원주가 unadjusted, 수정주가 adjusted, 지수 index_reported를 구분합니다.
+- 각 날짜까지 같은 종목·출처·공급자·origin·가격 기준의 최신 봉으로 #94 입력 해시를 대조합니다.
+  `barId`는 해당 날짜 봉, `inputWatermark`는 누적 입력, `source_revision`은 개별 지표 입력 해시입니다.
+  지표의 `t`는 입력 포착 시각이며 `materializedAt`은 작성기가 지정한 계산 기준 시각입니다.
+  v1에 별도 지표 삽입·커밋 시각과 값의 서명은 없습니다. 과거로 소급한 계산 기록이나 값 자체의
+  위변조를 검증할 수 없습니다. 실제 당시 사용 가능성은 보장하지 않습니다.
+- 봉이 있어도 계산 기준 시각이 늦거나 개정·설정·출처 검증에 실패하면 그 날짜 16개를
+  `indicatorsWithheld`에 셉니다. 준비 중이면 null과 warming_up을 유지합니다.
+  `briefKinds`는 GLOBAL과 요청 대상의 저장 요약 품질 또는 missing_at_cutoff입니다.
+  한쪽이 부분 자료이거나 없어도 확인된 다른 자료를 반환합니다. ok는 요청 범위 구성 상태만 나타냅니다.
+  별도의 DB-FIX `/v1/coverage` 공급원별 완전성이나 판단 가능성을 뜻하지 않습니다.
 
 ## 개정본과 오류
 

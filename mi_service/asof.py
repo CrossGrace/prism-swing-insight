@@ -2,6 +2,7 @@
 from bisect import bisect_left
 from datetime import date, datetime, timedelta
 import hashlib
+from importlib.util import find_spec
 import math
 import re
 import sqlite3
@@ -139,10 +140,17 @@ class Receipts:
 
     def __init__(self, db, tables, today, cut, deadline):
         self.deadline = deadline
+        self.engine = None
+        self.canonical = {}
+        if "indicator_materializations" in tables and find_spec(__package__ + ".indicators"):
+            from . import indicators as engine
+            if hasattr(engine, "_valid_cached_points"):
+                self.engine = engine
         self.archive = lane(db) == "archive"
         self.issues = []
         self.remaining = 16 * 1024 * 1024
         self.jobs = {}
+        self.claimed = set()
         self.failures = {}
         self.last_failed = {}
         self.imports = {}
@@ -154,8 +162,11 @@ class Receipts:
         self.collector_dates = set()
         self.collector_points = set()
         for r in bounded(db.execute("""SELECT source,job,at,target,day,vintage,status FROM receipts
-                WHERE at<=? AND day<=? AND status IN ('complete','error','missing') ORDER BY at,seq""", (cut, today)), 50000, deadline):
-            if r["status"] != "complete":
+                WHERE at<=? AND day<=? AND (status IN ('complete','error','missing')
+                OR (source='ohlcv' AND status='claimed')) ORDER BY at,seq""", (cut, today)), 50000, deadline):
+            if r["status"] == "claimed":
+                self.claimed.add(r["job"])
+            elif r["status"] != "complete":
                 self.failures[r["job"]] = r["at"]
                 self.last_failed[r["day"], r["source"], r["target"]] = r
             elif r["target"] == "import" and r["source"] in ("DAILY", "sessions.v1"):
@@ -341,23 +352,52 @@ def visible(row, receipts, cut):
             raise Rejected("record_mismatch") from None
         if not isinstance(body, dict):
             raise Rejected("record_mismatch")
-        item["receiptAt"] = receipts.match(row, body)
+        canonical = (receipts.engine and row["kind"] == "series" and slot == "1d"
+                     and row["source"] == "ohlcv" and body.get("provider") == "KIS"
+                     and "price_basis" in body)
+        if canonical:
+            # #93's direct KIS writer records receipt in captured/available.
+            # #88 job receipts still apply to its separate priceBasis format.
+            require((row["origin"] == "fixture") != receipts.archive)
+            basis = body["price_basis"]
+            require(basis in receipts.engine.SUPPORTED.get(row["entity"], ()))
+            finality = body.get("daily_finality")
+            if isinstance(finality, dict) and finality.get("status") in ("provisional", "uncertified"):
+                return None
+            if d == local_day(cut):
+                require(receipts.engine._same_day_finality(
+                    row, body, receipts.engine._session(body), "KIS", row["entity"]))
+            job = digest(dict(source="ohlcv", target=row["entity"], date=d, vintage=row["vintage"], slot=slot))
+            if job in receipts.claimed or job in receipts.jobs or job in receipts.failures:
+                item["receiptAt"] = receipts.match(row, body)
+                item["receiptKind"] = "job"
+            else:
+                item["receiptAt"] = row["captured"]
+                item["receiptKind"] = "kis_series_timestamp"
+        else:
+            item["receiptAt"] = receipts.match(row, body)
         problems = {row["quality"]}
         inspect_payload({"source": row["source"], "origin": row["origin"], "body": body},
                         problems, receipts.archive)
+        if canonical:
+            item["_series"] = (row["origin"], body["price_basis"], "KIS")
+            expiry = (body[k] for k in ("expiresAt", "expires_at") if k in body)
+            if body.get("expired") or "expired" in problems or any(instant(t) <= cut for t in expiry):
+                problems.add("stale")
         if "failed" in problems:
             problems.add("error")
         problem = next((p for p in PROBLEMS if p in problems), None)
         failure = receipts.newer_failure(item)
-        if row["kind"] == "series" and (slot.startswith("1m:") or "close" in body or body.get("last")):
+        if (not canonical and row["kind"] == "series"
+                and (slot.startswith("1m:") or "close" in body or body.get("last"))):
             require(closed_at(d, slot, body) <= cut)
         direct = row["vintage"] in receipts.pairs or row["vintage"] in receipts.points
         # Keep the original nested window checks for indicator inputs too.
         # A bar whose metadata postdates its own declared availability cannot
         # establish a safe input time for a historical calculation.
-        if row["kind"] == "series" and slot == "1d" and "close" in body:
+        if not canonical and row["kind"] == "series" and slot == "1d" and "close" in body:
             cut = min(cut, max(row["available"], closed_at(d, slot, body)))
-        check_times(body, cut, d, direct)
+        check_times(body, row["available"] if canonical else cut, d, direct)
         key = [row[k] for k in ("entity", "day", "slot", "source", "vintage", "origin")]
         if "mock_provenance" in problems:
             raise Rejected("untrusted_provenance")
@@ -376,8 +416,11 @@ def visible(row, receipts, cut):
     # same slot as a reported failure, never restart selection on older rows.
     try:
         if row["kind"] == "series":
-            basis = body.get("priceBasis", "unknown")
-            require(basis in ("raw", "adjusted", "unknown"))
+            if canonical:
+                from .asof_v1 import evaluate
+                receipts.canonical[row["id"]] = evaluate(receipts.engine, row, body, cut)
+            basis = body["price_basis"] if canonical else body.get("priceBasis", "unknown")
+            require(canonical or basis in ("raw", "adjusted", "unknown"))
             item["priceBasis"] = basis
             if "provider" in body:
                 token(body["provider"])
@@ -603,23 +646,38 @@ def read_snapshot(db, result, entity, interval, start, limit, offsets, previous,
     for name in ("brief", "previous"):
         result["components"][name] = "available" if result[name] else "missing_at_cutoff"
 
-    has_points = "daily_indicator_points" in tables
+    result["briefKinds"] = {key: next((s["quality"] for s in result["brief"] if s["entity"] == key),
+                                      "missing_at_cutoff") for key in ("GLOBAL", entity)}
+    if result["brief"] and any(q != "complete" for q in result["briefKinds"].values()):
+        result["components"]["brief"] = "partial"
+    v1 = "indicator_materializations" in tables
+    has_points = v1 or "daily_indicator_points" in tables
     daily = latest(db, "series", "entity=? AND day BETWEEN ? AND ? AND slot='1d'",
                    [entity, "0001-01-01" if has_points else start, today], receipts, cut)
     chart = [b for b in daily if b["day"] >= start] if interval == "1d" else latest(
         db, "series", "entity=? AND day BETWEEN ? AND ? AND slot LIKE '1m:%'",
         [entity, start, today], receipts, cut)
     page("chart", chart)
-    points, withheld = indicators(db, entity, start, today, cut, daily, receipts) if has_points else ([], 0)
+    points, withheld = [], 0
+    if receipts.engine:
+        from .asof_v1 import stored
+        points, withheld = stored(db, receipts.engine, entity, daily, start, cut, receipts)
+    elif has_points and not v1:
+        points, withheld = indicators(db, entity, start, today, cut, daily, receipts)
     page("indicator", points)
     result["indicatorsWithheld"] = withheld
     if withheld:
         result["components"]["indicator"] = "partial" if points else "unverified"
+    if v1 and not receipts.engine:
+        result["components"]["indicator"] = "evaluator_unavailable"
+    elif v1 and any(p["readiness"] != "ready" for p in points):
+        result["components"]["indicator"] = "partial"
     if not has_points:
         result["components"]["indicator"] = "not_installed"
     present = any(state in ("available", "partial") for state in result["components"].values())
     complete = (not receipts.issues and all(state == "available" for state in result["components"].values())
                 and "missing_at_cutoff" not in result["rawKinds"].values()
-                and {i["entity"] for i in result["brief"]} == {"GLOBAL", entity})
+                and all(q == "complete" for q in result["briefKinds"].values())
+                and all(i["quality"] == "complete" for i in raw + chart + result["previous"]))
     result["status"] = "empty" if not present else "ok" if complete else "partial"
     return result

@@ -487,3 +487,15 @@ def test_projection_isolated_by_chart_series(root):
     assert second["chartNext"] is None
     assert first["revisionIssues"] == second["revisionIssues"]
     assert first["revisionIssues"][0]["vintage"] == "private"
+
+
+def test_cache_without_evaluator_fails_closed(root, monkeypatch):
+    from mi_service import asof
+
+    monkeypatch.setattr(asof, "find_spec", lambda name: None)
+    with connect(root, write=True) as db, db:
+        db.execute("CREATE TABLE indicator_materializations(id)")
+        save(db, "series", "prior", {"close": 2, "priceBasis": "raw"}, d="2026-01-02", slot="1d")
+    view = request(root)
+    assert view["components"]["indicator"] == "evaluator_unavailable"
+    assert not view["indicator"] and view["chart"] and not view["decisionEligible"]
