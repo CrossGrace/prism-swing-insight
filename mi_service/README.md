@@ -130,3 +130,28 @@ bars without a second network request or a second indicator table.
   separately (no invented future trading date). The response is for
   retrospective charts; it does not certify eligibility for blind tests.
   This change does not deploy a collector or alter Stage/Prod data.
+
+### WS0018 사후 일봉 가져오기
+
+Python 3.11 이상과 SQLite deserialize 지원이 필요합니다. 검토한 독립 SQLite 파일의
+SHA-256과 XKRX 거래일 목록을 고정했습니다. 다른 파일이나 진행 중인 DB에는 사용할 수 없습니다.
+2026년 3월 19일에서 9월 10일까지 XKRX 5.3.1.2 일정에서 7월 17일 휴장을 반영한 120거래일입니다.
+
+```sh
+umask 077
+work=$(mktemp -d)
+python3 -B -m mi_service --root "$work/archive" init --lane archive
+python3 -B -m mi_service --root "$work/archive" import-kis "$MI_KIS_SNAPSHOT"
+python3 -B -m mi_service --root "$work/archive" serve --port 0
+```
+
+처음 360건, 재실행 0건입니다. 원본 응답 시각은 captured, 가져오기 시각은 available과
+영수증 at, 행 저장 시각은 inserted입니다. 기존 v1의 writer.lock과 단일 트랜잭션을 사용합니다.
+ohlcv/KIS/late로만 기록하며 관측 원본이나 당시 판단 증거로 승격하지 않습니다.
+지표 응답에 봉의 captured, available, session을 추가했습니다. 별도 지표 표는 없습니다.
+
+로컬 대시보드에서 PRISM_MI_LANE=archive와 위 임시 PRISM_MI_PORT를 지정합니다.
+`/#/market-intelligence`의 OCI 기본 선택은 비수정 원주가입니다. 지수는 별도 선택합니다.
+세 계열 모두 maPeriods=5,20,61,121을 명시하며 당일 봉은 제외합니다. 9월 11일 봉은
+이 파일에 없습니다. 121일선에는 동일 시계열의 연속된 확정 봉이 하나 더 필요합니다.
+기존 종목 일봉은 별도 선택으로 확인합니다. 서로 다른 자료를 한 이동평균에 섞지 않습니다.

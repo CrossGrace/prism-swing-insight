@@ -303,3 +303,15 @@ def test_http_handler_indicators_without_socket(tmp_path):
     response = json.loads(body)
     assert response["items"][0]["d"] == days[-1]
     assert response["items"][0]["points"]["ma1"]["ready"]
+
+
+def test_121_needs_completed_next_session(tmp_path):
+    days = weekdays("2026-01-05", 121)
+    root = tmp_path / "db"
+    with connect(root, init="fixture", write=True) as db:
+        add_series(db, days)
+    with connect(root) as db:
+        for cutoff in ("T08:59:59+09:00", "T16:01:00+09:00"):
+            page = query(db, "indicators", params(asOf=days[-1]+cutoff, maPeriods="5,20,61,121"))
+            assert page["inputBars"] == 120 and not page["items"][0]["points"]["ma4"]["ready"]
+        assert query(db, "indicators", params(maPeriods="5,20,61,121"))["items"][0]["points"]["ma4"]["ready"]
