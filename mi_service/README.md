@@ -62,7 +62,7 @@ DAILY의 sections와 executive_summary를 버전별로 보관합니다. 숫자�
 ```json
 {"max_requests":2,"budget":2,"costs":{"fred":1,"ohlcv":1},"items":[
   {"job":{"source":"fred","target":"NASDAQCOM","date":"2026-01-05"},"code":200,"body":{"count":1,"observations":[{"date":"2026-01-05","realtime_start":"2026-01-06","value":"1"}]}},
-  {"job":{"source":"ohlcv","target":"KR.010060","date":"2026-01-05","slot":"1d"},"code":200,"body":{"entity":"KR.010060","day":"2026-01-05","slot":"1d","provider":"demo","ohlcv":[2,3,1,2,10]}}
+  {"job":{"source":"ohlcv","target":"KR.010060","date":"2026-01-05","slot":"1d"},"code":200,"body":{"entity":"KR.010060","day":"2026-01-05","slot":"1d","provider":"demo","price_basis":"unadjusted","ohlcv":[2,3,1,2,10]}}
 ]}
 ```
 
@@ -101,3 +101,32 @@ DAILY의 sections와 executive_summary를 버전별로 보관합니다. 숫자�
 ```
 
 실제 루프백 검사는 임시 디렉터리와 자동 배정 포트로 CLI를 시작하고 두 독립 연결과 쓰기 거부, 강제 종료·재시작, 백업을 확인합니다. 소켓이 금지된 환경에서만 `-k 'not real_cli'`로 나머지를 분리합니다. 처리기 시험은 실제 TCP 검증을 대체하지 않습니다. 배포, 공급자 실응답, 첫 정기 실행, 장전 판단 증거는 별도 검증 대상입니다.
+
+### Daily technical indicators (read-only)
+
+`GET /v1/indicators?entity=KR.010060&source=ohlcv&provider=KIS&origin=late&priceBasis=unadjusted`
+returns the latest page of daily bars and their indicators. `asOf`, `from`, `to`,
+`limit`, and `offset` bound the result. OCI, KOSPI and KOSDAQ are separate
+series; index requests use `INDEX.KOSPI` or `INDEX.KOSDAQ` and
+`priceBasis=index_reported`. The cutoff day itself is not displayed on this
+completed-daily endpoint. Subsequent queries reflect newly stored, eligible
+bars without a second network request or a second indicator table.
+
+- Provider fields: OHLC and reported volume (null if missing). No technical
+  indicator quote endpoint with equivalent parameters was identified in the
+  public KIS documentation; the KIS strategy toolkit calculates its own
+  indicators from price history.
+- Calculated at read: SMA (default 5/20/60/120; optionally
+  `maPeriods=5,20,61,121`), Ichimoku (9/26/52, 26-session plotting shift),
+  MACD (12/26/9), and Wilder RSI (14; 9-point SMA signal).
+- Input contract: normalized stored `ohlcv` record with matching provider,
+  price basis, and origin. Technical calculations additionally need
+  `session.calendar_source`, `calendar_revision`, `calendar_quality=complete`,
+  and the consecutive `sequence` for that exchange calendar. Legacy rows
+  remain readable through the chart route but cannot be silently promoted
+  or stitched to another source. No matching data, unverified calendars or
+  inadequate warm-up stay missing; no missing value is replaced with zero.
+- Leading spans expose their source date and the 26-session displacement
+  separately (no invented future trading date). The response is for
+  retrospective charts; it does not certify eligibility for blind tests.
+  This change does not deploy a collector or alter Stage/Prod data.

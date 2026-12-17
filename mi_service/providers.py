@@ -23,8 +23,12 @@ class Job:
         token(self.vintage)
         require(day(self.date) <= local_day(now()))
         if self.source == "ohlcv":
-            require(re.fullmatch(r"KR\.[0-9]{6}", self.target))
+            require(re.fullmatch(r"KR\.[0-9]{6}", self.target) or
+                    self.target in ("INDEX.KOSPI", "INDEX.KOSDAQ"))
+            if self.target.startswith("INDEX."):
+                require(self.slot == "1d")
             if self.slot != "1d":
+                require(self.target.startswith("KR."))
                 require(minute_event(self.date, self.slot) <= now())
         else:
             require(self.slot == "daily")
@@ -82,7 +86,38 @@ def https_transport(keys, corp=None):
 def normalize(job, body):
     if job.source == "ohlcv":
         require((body["entity"], body["day"], body["slot"]) == (job.target, job.date, job.slot))
-        return "series", job.target, job.slot, dict(bar(body["ohlcv"]), provider=token(body["provider"]))
+        provider = token(body["provider"])
+        raw = body["ohlcv"]
+        if job.slot == "1d" and isinstance(raw, list) and len(raw) == 5 and raw[4] is None:
+            payload = bar([*raw[:4], 0])
+            payload["volume"] = None
+        else:
+            payload = bar(raw)
+        payload["provider"] = provider
+        if job.slot == "1d" and ("price_basis" in body or job.target.startswith("INDEX.")):
+            price_basis = token(body["price_basis"])
+            allowed = ("index_reported",) if job.target.startswith("INDEX.") else ("adjusted", "unadjusted")
+            require(price_basis in allowed)
+            payload["price_basis"] = price_basis
+        elif "price_basis" in body:
+            payload["price_basis"] = token(body["price_basis"])
+        if "volume_status" in body:
+            volume_status = token(body["volume_status"])
+            require(volume_status in ("reported", "not_reported", "missing_from_source", "unlabeled"))
+            payload["volume_status"] = volume_status
+        if "session" in body:
+            session = body["session"]
+            require(isinstance(session, dict))
+            session = dict(
+                calendar_source=token(session["calendar_source"]),
+                calendar_revision=token(session["calendar_revision"]),
+                calendar_quality=session["calendar_quality"],
+                sequence=session["sequence"],
+            )
+            require(session["calendar_quality"] in ("complete", "partial", "unverified"))
+            require(type(session["sequence"]) is int and 0 <= session["sequence"] <= 10000000)
+            payload["session"] = session
+        return "series", job.target, job.slot, payload
     if job.source == "fred":
         rows = body["observations"]
         require(isinstance(rows, list) and len(rows) == unsigned(body["count"]) <= 1)
