@@ -343,7 +343,7 @@ def test_indicator_dependencies(root, change):
     assert not view["decisionEligible"] and not view["pit"]
 
 
-@pytest.mark.parametrize("quality", ["error", "missing", "stale"])
+@pytest.mark.parametrize("quality", ["complete", "partial", "error", "missing", "stale"])
 def test_failure_with_private_url(tmp_path, monkeypatch, quality):
     from mi_service import imports
     root = tmp_path/"archive"
@@ -359,10 +359,22 @@ def test_failure_with_private_url(tmp_path, monkeypatch, quality):
     assert before["raw"] and before["brief"] and not before["revisionIssues"]
     view = request(root)
     assert not view["raw"] and not view["brief"]
-    assert view["rawKinds"]["stock"] == quality
+    reason = "projection_rejected" if quality in ("complete", "partial") else quality
+    assert view["rawKinds"]["stock"] == reason
     assert {(i["kind"], i["problem"]) for i in view["revisionIssues"]} == {
-        ("stock", quality), ("summary", quality)}
+        ("stock", reason), ("summary", reason)}
     assert "example.invalid" not in json.dumps(view)
+    if quality == "complete":
+        monkeypatch.setattr(store, "now", lambda: AFTER)
+        monkeypatch.setattr(imports, "now", lambda: AFTER)
+        with connect(root, write=True) as db:
+            imports.ingest(db, [dict(report_date=D, ticker="010060", collected_at=AFTER, phase="preopen",
+                               sections=[dict(summary="fixed", sources=[dict(url="https://example.invalid/doc")])])], False)
+        assert request(root) == view
+        recovered = request(root, asOf=AFTER)
+        assert recovered["raw"][0]["payload"]["sections"][0]["summary"] == "fixed"
+        assert recovered["brief"][0]["payload"]["content"][0]["summary"] == "fixed"
+        assert not recovered["revisionIssues"]
 
 
 def test_failure_with_future_window(root):
@@ -410,3 +422,68 @@ def test_pair_receipt_scope(tmp_path, monkeypatch, status):
         db.execute("UPDATE receipts SET job='wrong' WHERE seq=?", (seq,))
     assert request(root, asOf=T) == before
     assert request(root, 503) == {"error": "record_mismatch"}
+
+
+@pytest.mark.parametrize("kind,component,payload", [
+    ("market", "raw", {"text": "Bearer PRIVATE"}),
+    ("sector", "raw", {"unlisted": "PRIVATE"}),
+    ("stock", "raw", {"sections": [{"url": "https://[PRIVATE"}]}),
+    ("summary", "brief", {"content": {"items": []}}),
+    ("summary", "previous", {"content": [{"text": "password=PRIVATE"}]}),
+    ("series", "chart", {"close": 4, "provider": "bad PRIVATE"}),
+    ("series", "chart", {"close": 4, "priceBasis": "PRIVATE"}),
+    ("series", "chart", {"value": 4, "url": "https://example.invalid/#PRIVATE"}),
+])
+def test_projection_rejection_owns_revision(root, kind, component, payload):
+    d = "2026-01-04" if component == "previous" else D
+    slot = "1m:090000" if kind == "series" else "daily"
+    old = {"content": "old"} if kind == "summary" else {"value": 1}
+    with connect(root, write=True) as db, db:
+        save(db, kind, "old", old, d=d, slot=slot)
+    before = request(root, interval="1m")
+    assert before[component][0]["vintage"] == "old"
+    with connect(root, write=True) as db, db:
+        save(db, kind, "new", dict(payload, window={"end": AFTER}), d=d, slot=slot, stamp=CUT)
+    assert request(root, interval="1m") == before
+    view = request(root, interval="1m", asOf=AFTER)
+    assert view[component] == [] and view.get(component+"Next") is None
+    assert [(r["kind"], r["vintage"], r["problem"]) for r in view["revisionIssues"]] == [
+        (kind, "new", "projection_rejected")]
+    assert not view["pit"] and not view["decisionEligible"]
+    with connect(root, write=True) as db, db:
+        save(db, kind, "fixed", old, d=d, slot=slot, stamp=AFTER)
+    recovered = request(root, interval="1m", asOf=AFTER)
+    assert recovered[component][0]["vintage"] == "fixed" and not recovered["revisionIssues"]
+
+
+def test_projection_waits_for_own_receipt(root):
+    from mi_service.providers import Job, receipt
+    with connect(root, write=True) as db, db:
+        save(db, "stock", "old", {"value": 1}, source="dart")
+        receipt(db, Job("dart", ENTITY, D, "old"), "complete", at=T)
+        save(db, "stock", "independent", {"value": 2})
+    before = request(root)
+    with connect(root, write=True) as db, db:
+        save(db, "stock", "new", {"url": "https://example.invalid/?PRIVATE"}, stamp=CUT, source="dart")
+        receipt(db, Job("dart", ENTITY, D, "new"), "complete", at=AFTER)
+    assert request(root) == before
+    view = request(root, asOf=AFTER)
+    assert [r["vintage"] for r in view["raw"]] == ["independent"]
+    assert view["revisionIssues"][0]["source"] == "dart"
+
+
+def test_projection_isolated_by_chart_series(root):
+    with connect(root, write=True) as db, db:
+        for version, provider, basis in (("old", "A", "raw"), ("other", "B", "raw"),
+                                         ("adjusted", "A", "adjusted")):
+            save(db, "series", version, dict(close=1, provider=provider, priceBasis=basis),
+                 slot="1m:090000")
+        save(db, "series", "private", dict(close=2, provider="A", priceBasis="raw",
+             url="https://example.invalid/?PRIVATE"), slot="1m:090000", stamp=CUT)
+    first = request(root, interval="1m", limit=1)
+    assert first["chartNext"] == 1
+    second = request(root, interval="1m", limit=1, chartOffset=first["chartNext"])
+    assert {i["vintage"] for i in first["chart"] + second["chart"]} == {"other", "adjusted"}
+    assert second["chartNext"] is None
+    assert first["revisionIssues"] == second["revisionIssues"]
+    assert first["revisionIssues"][0]["vintage"] == "private"

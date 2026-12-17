@@ -66,30 +66,17 @@ def inspect_payload(value, problems, archive):
         inspect_payload(item, problems, archive)
 
 
-def project(value, cutoff, report, direct, depth=0, *, publish=True):
-    # Failed revisions still need every time check, but have no public payload.
-    # Never let a private URL or other withheld text erase their status.
-    require(depth < 20)
+def check_times(value, cutoff, report, direct):
+    # A private field can precede a future timestamp in the same object.
     if isinstance(value, list):
-        return [project(v, cutoff, report, direct, depth+1, publish=publish) for v in value]
+        for item in value:
+            check_times(item, cutoff, report, direct)
     if not isinstance(value, dict):
-        if not publish:
-            return None
-        if isinstance(value, str):
-            require(not SENSITIVE.search(value))
-            if "://" in value:
-                link = urlsplit(value)
-                require(link.scheme == "https" and link.hostname and not link.username
-                        and not link.password and not link.query and not link.fragment
-                        and not re.search(r"[\s\\]", value))
-        if isinstance(value, float):
-            require(math.isfinite(value))
-        return value
+        return
     for first, last in (("windowStart", "windowEnd"), ("window_start", "window_end"),
                         ("windowStartAt", "windowEndAt"), ("startAt", "endAt")):
         if first in value:
             require(instant(value[first]) <= instant(value[last]))
-    out = {}
     for key, item in value.items():
         name = key.replace("_", "").lower()
         if item is not None:
@@ -109,9 +96,32 @@ def project(value, cutoff, report, direct, depth=0, *, publish=True):
                     require(stamp <= local_day(instant(precise)))
                 elif name != "reportdate":
                     require(instant(stamp + "T23:59:59.999999Z") <= cutoff)
+        if isinstance(item, (dict, list)):
+            check_times(item, cutoff, report, direct)
+
+
+def project(value, depth=0):
+    require(depth < 20)
+    if isinstance(value, list):
+        return [project(v, depth+1) for v in value]
+    if not isinstance(value, dict):
+        if isinstance(value, str):
+            require(not SENSITIVE.search(value))
+            if "://" in value:
+                link = urlsplit(value)
+                require(link.scheme == "https" and link.hostname and not link.username
+                        and not link.password and not link.query and not link.fragment
+                        and not re.search(r"[\s\\]", value))
+        if isinstance(value, float):
+            require(math.isfinite(value))
+        return value
+    out = {}
+    for key, item in value.items():
         if key in FIELDS or isinstance(item, (dict, list)):
-            cleaned = project(item, cutoff, report, direct, depth+1, publish=publish)
-            if publish and key in FIELDS:
+            if key == "url":
+                require(isinstance(item, str) and "://" in item)
+            cleaned = project(item, depth+1)
+            if key in FIELDS:
                 out[key] = cleaned
     return out
 
@@ -339,24 +349,15 @@ def visible(row, receipts, cut):
             problems.add("error")
         problem = next((p for p in PROBLEMS if p in problems), None)
         failure = receipts.newer_failure(item)
-        publish = not problem and failure is None
-        if row["kind"] == "series":
-            if publish:
-                basis = body.get("priceBasis", "unknown")
-                require(basis in ("raw", "adjusted", "unknown"))
-                item["priceBasis"] = basis
-                if "provider" in body:
-                    token(body["provider"])
-                require("close" in body or "value" in body)
-            if slot.startswith("1m:") or "close" in body or body.get("last"):
-                require(closed_at(d, slot, body) <= cut)
+        if row["kind"] == "series" and (slot.startswith("1m:") or "close" in body or body.get("last")):
+            require(closed_at(d, slot, body) <= cut)
         direct = row["vintage"] in receipts.pairs or row["vintage"] in receipts.points
         # Keep the original nested window checks for indicator inputs too.
         # A bar whose metadata postdates its own declared availability cannot
         # establish a safe input time for a historical calculation.
         if row["kind"] == "series" and slot == "1d" and "close" in body:
             cut = min(cut, max(row["available"], closed_at(d, slot, body)))
-        item["payload"] = project(body, cut, d, direct, publish=publish)
+        check_times(body, cut, d, direct)
         key = [row[k] for k in ("entity", "day", "slot", "source", "vintage", "origin")]
         if "mock_provenance" in problems:
             raise Rejected("untrusted_provenance")
@@ -368,13 +369,29 @@ def visible(row, receipts, cut):
         if problem:
             item["problem"] = problem
             return item
+    except INVALID:
+        return None
+
+    # This revision is eligible. Public-field rejection must occupy the
+    # same slot as a reported failure, never restart selection on older rows.
+    try:
+        if row["kind"] == "series":
+            basis = body.get("priceBasis", "unknown")
+            require(basis in ("raw", "adjusted", "unknown"))
+            item["priceBasis"] = basis
+            if "provider" in body:
+                token(body["provider"])
+            item["_series"] = (row["origin"], basis, body.get("provider"))
+            require("close" in body or "value" in body)
+        item["payload"] = project(body)
         require(item["payload"])
         if row["kind"] == "summary":
             content = item["payload"].get("content")
             require(content and (not isinstance(content, dict) or content.get("items")))
-        return item
     except INVALID:
-        return None
+        item.pop("payload", None)
+        item["problem"] = "projection_rejected"
+    return item
 
 
 def latest(db, table, where, args, receipts, cut):
@@ -391,7 +408,9 @@ def latest(db, table, where, args, receipts, cut):
         key = (item["day"], item["entity"])
         if table != "summary":
             key += (item["slot"], item["source"])
-        if key in blocked:
+        slot = key
+        key += item.pop("_series", ())
+        if slot in blocked or key in blocked:
             continue
         if "problem" in item:
             # A failure can lack provider/basis. Never let that revive older prices.
@@ -402,9 +421,8 @@ def latest(db, table, where, args, receipts, cut):
                     "kind", "entity", "day", "slot", "source", "vintage", "available", "problem")})
             blocked.add(key)
             continue
+        seen.add(slot)
         seen.add(key)
-        if table == "series":
-            key += (item["origin"], item["priceBasis"], item["payload"].get("provider"))
         selected.setdefault(key, item)
     return sorted(selected.values(), key=lambda i: (i["day"], i["slot"], i["entity"], i["source"], i["id"]))
 
