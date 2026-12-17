@@ -142,11 +142,35 @@ def citation_time(link, report, cutoff):
     return None, stamp
 
 
+def display_source(link, report, cutoff):
+    """A dated link for the receipt only. Never accept it as a DAILY citation."""
+    published, updated = link.get("date"), link.get("last_updated")
+    if citation_problem(link) or report not in (published, updated):
+        return None
+    # Strict validation may have stopped at date_missing or update_only before
+    # checking the other fields. Validate every supplied date and time here.
+    try:
+        if published is not None and day(published) > report:
+            return None
+        if updated is not None and (day(updated) > report or (published and updated < published)):
+            return None
+        stamp = None
+        if link.get("published_at") is not None:
+            stamp = instant(link["published_at"])
+            if stamp > cutoff or (published and published not in (
+                    stamp[:10], local_day(stamp), link["published_at"][:10])):
+                return None
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return dict(id=link["id"], url=link["url"], title=link["title"][:240],
+                date=published, lastUpdated=updated, publishedAt=stamp)
+
+
 class IncompleteSections(ValueError):
     """Only fixed contract names and codes, never model-generated text."""
 
 
-def sections(target, body, report, started, diagnostics=None):
+def sections(target, body, report, started, diagnostics=None, *, display=None):
     # Fixed labels only. Never propagate provider fields or exception text.
     if diagnostics is None:
         diagnostics = {}
@@ -201,6 +225,10 @@ def sections(target, body, report, started, diagnostics=None):
         # A summary citing even one ambiguous source cannot be salvaged by
         # dropping that citation. Still validate every other section and ID.
         if name in unavailable:
+            if display is not None and unavailable[name] in ("date_missing", "date_only", "update_only"):
+                refs = [display_source(links[i], report, cutoff) for i in ids]
+                if all(refs):
+                    display[name] = refs
             continue
         if not sources:
             unavailable[name] = "citation_" + (excluded[0] if len(set(excluded)) == 1 else "multiple")

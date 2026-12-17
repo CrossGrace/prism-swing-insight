@@ -165,13 +165,24 @@ def run(db, args, data, clock):
             WHERE job=? ORDER BY seq DESC LIMIT 1""", (key(target),)).fetchone()
 
     def record(target, status, reason, units=0, received=None, code=None, sha=None, payload=None):
+        written = clock()
+        if status == "partial" and (written < received or local_day(written) != date):
+            status, payload = "missing", None
         seq = db.execute("""INSERT INTO receipts(job,source,target,day,vintage,at,status,reason,units)
             VALUES (?,?,?,?,?,?,?,?,?)""",
-            (key(target), SOURCE, target, date, "initial", clock(), status, reason, units)).lastrowid
+            (key(target), SOURCE, target, date, "initial", written, status, reason, units)).lastrowid
         db.execute("INSERT INTO daily_attempt_v1 VALUES (?,?,?,?,?,?,?,?)",
                    (seq, state, due, received, code, sha, digest(session) if session else None,
                     encode(payload) if payload else None))
         return dict(seq=seq, status=status, reason=reason, requests=count, due_state=state)
+
+    def validate_payload(item, received, stages):
+        stages["validation_stage"] = "normalized_provenance"
+        check_tree(item, not args.live, [])
+        check_markers(item, received, not args.live)
+        stages["validation_stage"] = "size_or_secret"
+        encoded = encode(item).encode()
+        require(len(encoded) <= 31500 and all(k.encode() not in encoded for k in keys.values()))
 
     def stop(status, reason):
         with db:
@@ -228,7 +239,8 @@ def run(db, args, data, clock):
         with db:
             record(target, "claimed", "reserved", units)
         count += 1
-        code = sha = at = value = None
+        code = sha = at = value = partial = None
+        display = {}
         diagnostics = {"validation_stage": "transport_contract"}
         try:
             context = [payloads[k] for k in sorted(FRED) if k in payloads], started
@@ -249,15 +261,13 @@ def run(db, args, data, clock):
                     check_markers(body, at, False)
                     require(not any(body.get(k) for k in ("fixture", "synthetic", "mock", "simulation")))
                 diagnostics["validation_stage"] = "provider_payload"
+                same_day = (args.late and start >= max(cutoff, instant(session["marketOpen"]))
+                            and date == local_day(start) == local_day(started) == local_day(at))
                 item = (indicator(job, body, at) if target in FRED else
-                        sections(target, body, date, started, diagnostics))
+                        sections(target, body, date, started, diagnostics,
+                                 display=display if same_day else None))
                 if item:
-                    diagnostics["validation_stage"] = "normalized_provenance"
-                    check_tree(item, not args.live, [])
-                    check_markers(item, at, not args.live)
-                    diagnostics["validation_stage"] = "size_or_secret"
-                    encoded = encode(item).encode()
-                    require(len(encoded) <= 31500 and all(k.encode() not in encoded for k in keys.values()))
+                    validate_payload(item, at, diagnostics)
                 value = item
                 reason = "accepted" if value else "no_data"
         except TimeoutError:
@@ -265,6 +275,13 @@ def run(db, args, data, clock):
         except (OSError, HTTPException):
             reason = "transport"
         except IncompleteSections:
+            # Never cache model prose or mark ambiguous sources as accepted.
+            if display:
+                try:
+                    validate_payload(display, at, {})
+                    partial = display
+                except INVALID:
+                    pass
             reason = (diagnostics["coverage"] if set(diagnostics["unavailable"].values()) == {"missing"}
                       else "invalid_response")
         except INVALID:
@@ -273,16 +290,18 @@ def run(db, args, data, clock):
             status = "complete" if value else "missing" if reason == "no_data" else "error"
             detail = reason
             if "unavailable" in diagnostics:
-                status = "missing"
+                status = "partial" if partial else "missing"
                 detail = diagnostics["coverage"] + ":" + ",".join(
                     f"{name}={why}" for name, why in diagnostics["unavailable"].items())
             elif reason == "invalid_response":
                 detail = "invalid_response:" + diagnostics["validation_stage"]
-            record(target, status, detail, received=at, code=code, sha=sha, payload=value)
+            receipt = record(target, status, detail, received=at, code=code, sha=sha, payload=value or partial)
             if not value:
                 result = record("pair", "incomplete", reason)
                 if reason == "invalid_response" or "unavailable" in diagnostics:
                     result.update(diagnostics, failed_target=target)
+                    if receipt["status"] == "partial":
+                        result["display_sections"] = sorted(partial)
                 return result
         payloads[target], received[target] = value, at
 

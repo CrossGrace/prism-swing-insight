@@ -176,3 +176,20 @@ python3 -B -m mi_service --root "$work/db" collect --fixture "$work/summary.json
   origin과 inputPhase는 원본 값입니다. 지연 입력 또는 보고일 09시 이후 생성한 요약은 late입니다.
   모든 요약은 참고용으로 decisionEligible과 pit가 false입니다.
   중단하려면 --summary-units를 생략합니다. 기존 원본과 요약 이력은 보존합니다.
+
+## 당일 장 시작 이후의 부분 출처
+
+[Agent Web Search 결과 필드](https://docs.perplexity.ai/docs/agent-api/tools/web-search)에 따르면
+date는 원래 발행일이고 last_updated는 갱신일입니다. 두 필드 모두 날짜 단위입니다.
+published_at은 항상 제공된다고 가정하지 않습니다. 실제 수신 시각과 갱신일로 발행 시각을 채우지 않습니다.
+
+- 당일 --late 실행이 거래소 개장과 기존 장전 마감 이후에 시작되고 수신·기록도 같은 서울 날짜일 때만 적용합니다.
+  date_missing, date_only, update_only로 보류된 섹션의 모든 인용에 보고일과 일치하는 발행일 또는
+  갱신일이 있어야 합니다. 잘못된 URL, 미래 날짜, 확인 가능한 마감 이후 발행 시각,
+  날짜 모순이 있으면 해당 섹션을 보존하지 않습니다.
+- /v1/receipts에서 daily.v1의 partial 항목에만 attempt.display가 붙습니다.
+  sources에는 검색 결과 ID, 제목, HTTPS URL, 발행일, 갱신일, 명시된 발행 시각만 담습니다.
+  발행일과 발행 시각을 모르면 각각 null입니다. captured는 응답 수신, available은 영수증 기록 시각입니다.
+  origin은 실제 지연 수신이면 late, 시험이면 fixture입니다. pit와 decisionEligible은 false입니다.
+- CLI의 display_sections는 출처만 기록한 섹션입니다. 보고서 쌍은 incomplete, 종료 코드는 1입니다.
+  모델 문장, DAILY 보고서, Luna 입력으로 사용하지 않습니다. 과거일과 장전은 기존 검증을 유지합니다.
