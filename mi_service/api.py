@@ -15,6 +15,11 @@ def query(db, route, params):
     require(cut <= clock)
     today = local_day(cut)
     result = dict(api=1, schema=VERSION, lane=lane(db), asOf=cut, date=today, pit=False)
+    if route == "coverage":
+        from .coverage import coverage
+        require(not params)
+        result.update(coverage(db, today, cut))
+        return result
     if route == "status":
         require(not params)
         daily = db.execute("""SELECT * FROM receipts WHERE source='daily.v1' AND target='pair'
@@ -48,12 +53,39 @@ def query(db, route, params):
                     item["attempt"] = dict(db.execute("""SELECT due_state,due_at,received_at,
                         http_status,response_sha256,session_sha256 FROM daily_attempt_v1 WHERE seq=?""",
                         (item["seq"],)).fetchone())
+                    if item["status"] == "partial" or item["reason"] == "accepted_originals":
+                        refs = db.execute("SELECT payload FROM daily_attempt_v1 WHERE seq=?",
+                                          (item["seq"],)).fetchone()[0]
+                        sources = json.loads(refs)
+                        if item["reason"] == "accepted_originals":
+                            sources = {section["id"]: section["sources"] for section in sources}
+                        item["attempt"]["display"] = dict(
+                            sources=sources, captured=item["attempt"]["received_at"],
+                            available=item["at"], origin="fixture" if result["lane"] == "fixture" else "late",
+                            decisionEligible=False, pit=False)
                 if item["source"] == "delivery.v1":
                     item["delivery"] = dict(db.execute("""SELECT kind,entity,due_state,due_at,
                         announced_at,received_at FROM receipt_delivery_v1 WHERE seq=?""",
                         (item["seq"],)).fetchone())
         result[name] = items
         result[name + "Next"] = start + size if len(rows) > size else None
+
+    if route == "ai-summaries":
+        if "day" in params:
+            start = end = day(params.pop("day"))
+        else:
+            start = day(params.pop("from", "0001-01-01"))
+            end = day(params.pop("to", today))
+        require(not params and start <= end)
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_summary_v1'").fetchone():
+            return dict(result, items=[], itemsNext=None)
+        page("""SELECT * FROM ai_summary_v1 WHERE day BETWEEN ? AND ? AND day<=?
+                AND created<=? AND available<=? ORDER BY day DESC,available DESC,rowid DESC""",
+             [start, end, today, cut, cut])
+        for item in result["items"]:
+            item.update(evidenceIds=json.loads(item["evidenceIds"]), late=bool(item["late"]),
+                        decisionEligible=False, pit=False)
+        return result
 
     if route == "receipts":
         require(not params)
@@ -129,7 +161,7 @@ class Handler(BaseHTTPRequestHandler):
                     and "Content-Length" not in self.headers)
             url = urlsplit(self.path)
             require(not url.scheme and not url.netloc and not url.fragment)
-            if url.path not in {"/v1/" + r for r in ("status", "receipts", "history", "chart", "today")}:
+            if url.path not in {"/v1/" + r for r in ("status", "receipts", "history", "chart", "today", "ai-summaries", "coverage")}:
                 return self.reply(404, {"error": "unknown_route"})
             pairs = parse_qsl(url.query, strict_parsing=True, keep_blank_values=True, max_num_fields=10)
             require(len(dict(pairs)) == len(pairs))

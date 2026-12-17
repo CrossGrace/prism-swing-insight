@@ -23,8 +23,27 @@ def source_cutoff(report, started):
     return min(started, instant(report + "T23:59:59.999999+09:00"))
 
 
+def reviewed_originals(refs, session):
+    """Only operator-reviewed search targets. Never fetch a supplied URL."""
+    us = day(session["usSession"])
+    suffix = date.fromisoformat(us).strftime("%m%d%Y")
+    fed = "https://www.federalreserve.gov/releases/g17/" + us.replace("-", "") + "/"
+    releases = {"https://www.bls.gov/news.release/archives/ecec_" + suffix + ".htm",
+                fed + "g17.pdf", fed + "default.htm"}
+    require(2 <= len(refs) <= 4)
+    urls = {url: instant(stamp) for url, stamp in refs}
+    require(len(refs) == len(urls) and all(t[:10] == us for t in urls.values()))
+    close = [u for u in urls if re.fullmatch(r"https://www[.]nasdaq[.]com/articles/[a-z0-9-]{1,180}", u)]
+    events = [u for u in urls if u in releases]
+    require(len(close) == 1 and len(events) + 1 == len(urls))
+    require(urls[close[0]] >= instant(session["usClose"]))
+    return dict(overnight=close, events=events, usSession=us, releases=urls)
+
+
 def build_request(job, key, context):
-    indicators, started = context
+    require(len(context) in (2, 3))
+    indicators, started = context[:2]
+    originals = context[2] if len(context) == 3 else None
     if job.source == "fred":
         method, url, headers, fields = request(job, key)
         fields.pop("observation_start")
@@ -56,7 +75,17 @@ def build_request(job, key, context):
               "Otherwise provide a nonempty summary supported by every cited result. "
               "Use supplied FRED observations with their dates and flag stale values. "
               + encode(indicators))
-    body = dict(input=prompt, effort="low", max_output_tokens=2000, tools=[dict(type="web_search")],
+    search = dict(type="web_search")
+    if originals:
+        require(job.target == "GLOBAL" and originals["usSession"] <= last_full_day)
+        before = date.fromisoformat(cutoff[:10]).strftime("%m/%d/%Y")
+        search["filters"] = dict(search_before_date_filter=before, last_updated_before_filter=before)
+        prompt += (" Search the exact reviewed URLs below. For overnight use the US session close "
+                   "article only. For events use dated release archives only, not schedules or live pages. "
+                   "Use separate Korean sources for domestic. Cite only matching search result IDs. "
+                   "Never infer publication from an update or infer pre-open availability from FRED. "
+                   "These are search targets, not evidence: " + encode({k: originals[k] for k in ("overnight", "events", "usSession")}))
+    body = dict(input=prompt, effort="low", max_output_tokens=2000, tools=[search],
                 store=False, response_format=dict(type="json_schema",
                 json_schema=dict(name="prism_daily", schema=schema)))
     return "POST", "https://api.perplexity.ai/v1/agent", {"Authorization": "Bearer " + key}, body
@@ -142,29 +171,79 @@ def citation_time(link, report, cutoff):
     return None, stamp
 
 
+def display_source(link, report, cutoff):
+    """A dated link for the receipt only. Never accept it as a DAILY citation."""
+    published, updated = link.get("date"), link.get("last_updated")
+    if citation_problem(link) or report not in (published, updated):
+        return None
+    # Strict validation may have stopped at date_missing or update_only before
+    # checking the other fields. Validate every supplied date and time here.
+    try:
+        if published is not None and day(published) > report:
+            return None
+        if updated is not None and (day(updated) > report or (published and updated < published)):
+            return None
+        stamp = None
+        if link.get("published_at") is not None:
+            stamp = instant(link["published_at"])
+            if stamp > cutoff or (published and published not in (
+                    stamp[:10], local_day(stamp), link["published_at"][:10])):
+                return None
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return dict(id=link["id"], url=link["url"], title=link["title"][:240],
+                date=published, lastUpdated=updated, publishedAt=stamp)
+
+
 class IncompleteSections(ValueError):
     """Only fixed contract names and codes, never model-generated text."""
 
 
-def sections(target, body, report, started, diagnostics=None):
+def sections(target, body, report, started, diagnostics=None, *, display=None, originals=None, verified=None):
     # Fixed labels only. Never propagate provider fields or exception text.
     if diagnostics is None:
         diagnostics = {}
     diagnostics["validation_stage"] = "agent_status"
-    require(body["status"] == "completed" and isinstance(body["output"], list))
+    require(body["status"] == "completed")
+    diagnostics["validation_stage"] = "response_error"
+    require(body.get("error") is None and body.get("incomplete_details") is None)
+    # SDK convenience text alone cannot establish the HTTP search references.
+    diagnostics["validation_stage"] = ("output_text_only" if "output_text" in body else "output_list")
+    require(isinstance(body.get("output"), list))
     cutoff = source_cutoff(report, started)
-    links, parts = {}, []
-    diagnostics["validation_stage"] = "output_blocks"
+    links, answer = {}, None
     for block in body["output"]:
+        diagnostics["validation_stage"] = "output_block_type"
+        require(isinstance(block, dict) and isinstance(block.get("type"), str) and block["type"])
         if block["type"] == "search_results":
+            diagnostics["validation_stage"] = "search_results"
+            require(isinstance(block["results"], list))
             for link in block["results"]:
+                diagnostics["validation_stage"] = "search_id"
                 ident = link["id"]
-                require(type(ident) is int and ident not in links)
+                diagnostics["validation_stage"] = "search_id_type"
+                require(type(ident) is int)
+                diagnostics["validation_stage"] = "duplicate_search_id"
+                require(ident not in links)
                 links[ident] = link
         if block["type"] == "message":
-            parts.extend(p["text"] for p in block["content"] if p["type"] == "output_text")
+            diagnostics["validation_stage"] = "message_count"
+            require(answer is None)
+            diagnostics["validation_stage"] = "message_role"
+            require("role" not in block or block["role"] == "assistant")
+            diagnostics["validation_stage"] = "message_status"
+            require("status" not in block or block["status"] == "completed")
+            diagnostics["validation_stage"] = "message_content"
+            content = block["content"]
+            require(isinstance(content, list) and len(content) > 0)
+            diagnostics["validation_stage"] = "message_part"
+            require(len(content) == 1 and content[0]["type"] == "output_text")
+            answer = content[0]["text"]
+            require(isinstance(answer, str))
+    diagnostics["validation_stage"] = "message_count"
+    require(answer is not None)
     diagnostics["validation_stage"] = "output_text"
-    data = decode("".join(parts))
+    data = decode(answer)
     diagnostics["validation_stage"] = "section_set"
     require(isinstance(data, dict) and set(data) == set(GROUPS[target]))
     result, unavailable = [], {}
@@ -182,6 +261,10 @@ def sections(target, body, report, started, diagnostics=None):
         for ident in ids:
             diagnostics["validation_stage"] = "citation_id"
             link = links[ident]
+            if originals and name in ("overnight", "events") and (
+                    link.get("url") not in originals[name] or link.get("date") != originals["usSession"]):
+                unavailable.setdefault(name, "original_mismatch")
+                continue
             diagnostics["validation_stage"] = "citation_time"
             problem, stamp = citation_time(link, report, cutoff)
             if problem:
@@ -195,12 +278,34 @@ def sections(target, body, report, started, diagnostics=None):
                 excluded.append(problem)
                 continue
             source = dict(url=link["url"], title=link["title"][:240], date=link["date"], publishedAt=stamp)
+            if originals:
+                if name == "domestic":
+                    if link["url"] in originals["events"] + originals["overnight"]:
+                        unavailable[name] = "wrong_section"
+                        continue
+                else:
+                    release = originals["releases"][link["url"]]
+                    if (release > cutoff or (stamp and stamp != release)
+                            or (link.get("last_updated") and link["last_updated"] < link["date"])):
+                        unavailable[name] = "original_mismatch"
+                        continue
+                    source.update(usSession=originals["usSession"], searchResultId=ident,
+                                  reviewedReleaseAt=release, requestCutoff=cutoff)
             if link.get("last_updated") is not None:
                 source["lastUpdated"] = link["last_updated"]
             sources.append(source)
         # A summary citing even one ambiguous source cannot be salvaged by
         # dropping that citation. Still validate every other section and ID.
+        if originals and excluded:
+            unavailable.setdefault(name, "citation_" + excluded[0])
         if name in unavailable:
+            if display is not None and unavailable[name] in ("date_missing", "date_only", "update_only"):
+                refs = [display_source(links[i], report, cutoff) for i in ids]
+                if all(refs) and (not originals or all(
+                        ref["url"] in originals.get(name, ()) and
+                        ref["publishedAt"] in (None, originals["releases"][ref["url"]])
+                        for ref in refs)):
+                    display[name] = refs
             continue
         if not sources:
             unavailable[name] = "citation_" + (excluded[0] if len(set(excluded)) == 1 else "multiple")
@@ -211,6 +316,13 @@ def sections(target, body, report, started, diagnostics=None):
             section["excludedSources"] = len(excluded)
         result.append(section)
     if unavailable:
+        if verified is not None:
+            verified.extend(section for section in result if not section.get("excludedSources"))
+        if originals and display is not None:
+            # Retain only fully validated references, never the rejected model text.
+            for section in result:
+                if section["id"] in ("overnight", "events"):
+                    display[section["id"]] = section["sources"]
         diagnostics.update(coverage="partial_sections" if result else "missing_sections",
                            validation_stage="section_coverage", unavailable=unavailable)
         raise IncompleteSections
