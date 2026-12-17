@@ -4,6 +4,7 @@ import {openTime} from '../dashboard/swing/policy-lab/runtime/v3-market.mjs';
 import {sessions} from '../tools/krx_sessions_2026.mjs';
 import {digest, preopenDeadline} from '../tools/local_market_intelligence_verification.mjs';
 import {check, paperEvidence, PaperError, utc} from './paper-intelligence.mjs';
+import {cumulativeContext} from './paper-context.mjs';
 
 const table = 'prism_agent_paper_decisions';
 const active = new Set();
@@ -40,6 +41,7 @@ function verify(record, request, claim, now, deadline) {
   check(record.responseHash === digest(core), invalid);
   return {...core, responseHash: record.responseHash, mode: 'paper', pit: false,
     ticker: request.ticker, date: request.date, asOf: request.asOf,
+    ...(request.coverage && {coverage: request.coverage}),
     sources: request.evidence.map(({facts, ...source}) => source)};
 }
 
@@ -53,7 +55,9 @@ export async function paperDecision(paper, ticker, date) {
   check(sessions.includes(date), 'SESSION_UNVERIFIED');
   const deadline = preopenDeadline(date);
   const asOf = utc(raw);
-  const id = ['paper-v1', AGENT_VERSION, ticker, date].join(':');
+  const cumulative = paper.contextMode === 'cumulative-v1';
+  check(paper.contextMode === undefined || cumulative, 'PAPER_CONFIG');
+  const id = [cumulative ? 'paper-context-v1' : 'paper-v1', AGENT_VERSION, ticker, date].join(':');
   function current() {
     const now = clock();
     check(Number.isSafeInteger(now) && kstDate(now) === date && now < deadline
@@ -65,16 +69,19 @@ export async function paperDecision(paper, ticker, date) {
   check(!active.has(id), 'PAPER_BUSY');
   active.add(id);
   try {
-    const evidence = await paperEvidence(paper, {ticker, date, asOf});
+    const input = {ticker, date, asOf};
+    const {evidence, coverage} = cumulative ? await cumulativeContext(paper, input)
+      : {evidence: await paperEvidence(paper, input)};
     // v1 has no sealed contemporaneous receipt, even for a complete archive.
     check(!paper.requireObserved && policy !== 'point-b-research-v2', 'MI_UNSEALED');
     const request = {mode: 'paper', pit: false, api: 1, lane: 'archive',
-      version: AGENT_VERSION, policy, ticker, date, asOf, evidence};
+      version: AGENT_VERSION, policy, ticker, date, asOf, evidence, ...(coverage && {coverage})};
     const requestHash = digest(request);
     const read = async key => (await store(table, {id: 'eq.' + key, limit: 1}))[0];
     function fresh() {
       const now = current();
-      check(evidence.every(e => e.kind === 'summary' || now - Date.parse(e.captured) <= maxAgeMs), 'MI_STALE');
+      check(evidence.every(e => e.kind === 'summary' || (cumulative && e.freshness === 'last_known')
+        || now - Date.parse(e.captured) <= maxAgeMs), 'MI_STALE');
       return now;
     }
     const sent = fresh();

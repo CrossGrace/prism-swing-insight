@@ -27,7 +27,7 @@ const fred = new Set(['NASDAQCOM','SP500','DEXKOUS','DGS2','DGS10','VIXCLS','CPI
 
 // WS0012 DAILY uses the actual observation instant when present, but a FRED
 // vintage still has day precision and must have ended in UTC.
-function validateMetadata(node, available, day, depth = 0) {
+export function validateMetadata(node, available, day, depth = 0) {
   check(depth < 16);
   if (!node || typeof node !== 'object') return;
   for (const [field, value] of Object.entries(node)) {
@@ -89,11 +89,10 @@ function project(row, date, asOf, maxAgeMs) {
     payloadHash: digest(payload), phase: payload.phase, provider: payload.provider ?? null, facts};
 }
 
-async function today(port, entity, asOf, get) {
+export async function readArchive(port, route, params, get = openArchive) {
   check(port, 'MI_CONFIG');
-  const params = {entity, asOf, limit: '8'};
   try {
-    const response = await get(port, 'today', params);
+    const response = await get(port, route, params);
     if (response.statusCode !== 200 || !response.headers['content-type']?.startsWith('application/json')) {
       response.destroy();
       throw new PaperError(response.statusCode === 503 ? 'MI_UNAVAILABLE' : 'MI_HTTP');
@@ -114,7 +113,7 @@ async function today(port, entity, asOf, get) {
 
 export async function paperEvidence({env = process.env, get = openArchive, maxAgeMs}, {ticker, date, asOf}) {
   const stock = 'KR.' + ticker;
-  const view = await today(archivePort(env), stock, asOf, get);
+  const view = await readArchive(archivePort(env), 'today', {entity: stock, asOf, limit: '8'}, get);
   check(view?.api === 1 && view.schema === 1, 'MI_VERSION');
   check(view.lane !== 'fixture', 'MI_FIXTURE');
   check(view.lane === 'archive' && view.pit === false && Array.isArray(view.current)
