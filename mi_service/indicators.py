@@ -341,6 +341,7 @@ def calculate(rows, *, entity, source, provider, origin, price_basis,
             rawVolumeStatus=(row["payload_volume_status"] or
                              ("reported" if raw and raw["volume"] is not None
                               else "missing_from_source")),
+            session=session, captured=row["captured"], available=row["available"],
             vintage=row["vintage"], config=config, config_hash=config_hash,
             version=VERSION, points=points,
         ))

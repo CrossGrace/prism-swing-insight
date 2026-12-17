@@ -1,3 +1,5 @@
+import {periods} from './mi-options.mjs';
+const colors = ['#087568','#ad5600','#7441b8','#344962'];
 const number = new Intl.NumberFormat('ko-KR', {maximumSignificantDigits: 10});
 const fmt = value => Number.isFinite(value) ? number.format(value) : '미확인';
 const minutes = row => Number(row.slot.slice(3,5))*60 + Number(row.slot.slice(5,7));
@@ -74,6 +76,7 @@ export function plot(add, box, mi, info, page = 0) {
   }
   const rows = mi.chart.slice().reverse(), last = rows.at(-1);
   const minute = mi.series === '1m', index = mi.series.startsWith('FRED.');
+  const kis = Boolean(last.averages);
   const bars = !index && rows.every(fullBar);
   const value = row => index ? row.payload.value : row.payload.close;
   const days = rows[0].day !== last.day;
@@ -81,6 +84,14 @@ export function plot(add, box, mi, info, page = 0) {
   const gaps = rows.map((row,i) => !bars && i > 0 && !adjacent(mi.series,rows[i-1],row));
   const lows = rows.map(r => bars ? r.payload.low : value(r));
   const highs = rows.map(r => bars ? r.payload.high : value(r));
+  if (kis) {
+    const averages = rows.flatMap(r => r.averages).filter(Number.isFinite);
+    lows.push(...averages);
+    highs.push(...averages);
+    add(box,'p','KIS 사후 수집 · ' + (last.priceBasis === 'unadjusted' ? '비수정 원주가' : '공식 지수') +
+      ' · 기준일 당일 봉은 제외합니다.');
+    if (rows.some(r => !r.calendar)) add(box,'p','거래일이 확인되지 않은 구간은 계산을 보류합니다.','mi-warning');
+  }
   const maxVolume = bars ? Math.max(...rows.map(r => r.payload.volume)) : 0;
   const description = bars ? '캔들 · 거래량' : index ? '지표' : '종가';
   add(box,'small',[last.entity, description, label(rows[0]) + ' – ' + label(last) + ' KST',
@@ -94,6 +105,11 @@ export function plot(add, box, mi, info, page = 0) {
   const header = add(box,'div',null,'mi-quote');
   const quote = add(header,'strong'), when = add(header,'span');
   const values = add(box,'div',null,'mi-values');
+  const legend = kis ? periods.map((period,j) => {
+    const item = add(box,'span');
+    item.setAttribute('style','color:'+colors[j]+';display:inline-block;margin:0 1em .5em 0;font-weight:600');
+    return item;
+  }) : [];
   const frame = add(box,'div',null,'mi-plot');
   const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
   frame.append(svg);
@@ -124,10 +140,14 @@ export function plot(add, box, mi, info, page = 0) {
   function select(i) {
     selected = Math.max(0,Math.min(i,rows.length-1));
     const row = rows[selected];
-    quote.textContent = fmt(value(row)) + (index ? (row.payload.unit ?? '') : '원');
+    quote.textContent = fmt(value(row)) + (index ? (row.payload.unit ?? '') : mi.series.startsWith('INDEX.') ? ' pt' : '원');
     when.textContent = label(row) + ' KST';
     values.textContent = bars ? fields.map((key,j) => names[j] + ' ' + fmt(row.payload[key])).join('   ')
       : '구간 최저 ' + fmt(Math.min(...lows)) + '   최고 ' + fmt(Math.max(...highs));
+    legend.forEach((item,j) => {
+      item.textContent = periods[j]+'일선 '+(Number.isFinite(row.averages[j]) ? fmt(row.averages[j]) :
+        row.calendar ? '자료 부족' : '달력 미확인');
+    });
     source.textContent = info(row) + gapNote(selected);
     source.className = row.payload.status === 'stale' ? 'mi-warning' : 'mi-source';
     attrs(cursor,{x1:xs[selected],x2:xs[selected]});
@@ -200,6 +220,16 @@ export function plot(add, box, mi, info, page = 0) {
       const h = maxVolume ? p.volume/maxVolume*(base-bottom-20) : 0;
       shape('rect',{x:x-bodyWidth/2,y:base-h,width:bodyWidth,height:h,fill:color,opacity:0.55,'data-volume':i});
     });
+    if (kis) rows.forEach((row,i) => {
+      const prev = rows[i-1];
+      row.averages.forEach((v,j) => {
+        if (!Number.isFinite(v)) return;
+        if (prev && row.calendar && row.calendar === prev.calendar && row.sequence === prev.sequence+1 &&
+            Number.isFinite(prev.averages[j]))
+          line(xs[i-1],y(prev.averages[j]),xs[i],y(v),colors[j],{'stroke-width':1.7,'data-ma':periods[j]});
+        else shape('circle',{cx:xs[i],cy:y(v),r:2,fill:colors[j],'data-ma':periods[j]});
+      });
+    });
     cursor = line(0,top,0,base,'#233f38',{'stroke-dasharray':'3 3'});
     marker = shape('circle',{r:4,fill:'#fff',stroke:'#174b3d','stroke-width':2});
     select(selected);
@@ -221,12 +251,13 @@ export function plot(add, box, mi, info, page = 0) {
   attrs(scroll,{tabindex:0,'aria-label':'관측값 표'});
   const table = add(scroll,'table');
   const head = add(add(table,'thead'),'tr');
-  for (const title of ['한국 시각',...(index ? ['지표'] : names),'출처와 공개 시각']) add(head,'th',title);
+  for (const title of ['한국 시각',...(index ? ['지표'] : names),...(kis ? periods.map(n=>n+'일선') : []),'출처와 공개 시각']) add(head,'th',title);
   const body = add(table,'tbody');
   for (const [i,row] of mi.chart.entries()) {
     const tr = add(body,'tr');
     add(tr,'th',label(row));
     for (const v of index ? [value(row)] : fields.map(key=>row.payload[key])) add(tr,'td',fmt(v));
+    if (kis) for (const v of row.averages) add(tr,'td',fmt(v));
     add(tr,'td',info(row) + gapNote(rows.length-1-i));
   }
   const observer = new ResizeObserver(draw);

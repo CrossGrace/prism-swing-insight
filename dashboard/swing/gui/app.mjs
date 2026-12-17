@@ -216,7 +216,7 @@ function render(data) {
     return chart(data);
   }
   if (data.view === 'market-intelligence') {
-    observer = renderMi(data.mi, selection, params => {
+    observer = renderMi(data.mi, {...selection, ticker:data.ticker}, params => {
       selection = params;
       return refresh();
     }, {add, panel, button});
@@ -263,6 +263,8 @@ function refresh(run) {
   $('h1').textContent = tab.textContent;
   content.textContent = '저장 자료를 읽고 있습니다.';
   if (tab.dataset.tabId !== 'market-intelligence') selection = {};
+  else if (!selection.series && $('#ticker').value === '010060') selection.series = 'KIS.010060';
+  else if (selection.series === 'KIS.010060' && $('#ticker').value !== '010060') delete selection.series;
   return load({...selection, ticker: $('#ticker').value, view: tab.dataset.tabId, ...(run ? {run} : {})});
 }
 $('#refresh').onclick = $('#ticker').onchange = () => {

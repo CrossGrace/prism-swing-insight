@@ -63,9 +63,16 @@ export function renderMi(mi, params, change, {add, panel, button}) {
   chart.className = 'mi';
   const select = add(chart, 'select');
   select.setAttribute('aria-label', '차트 선택');
-  for (const [id,name] of Object.entries(seriesOptions)) add(select, 'option', name).value = id;
+  for (const [id,name] of Object.entries(seriesOptions)) {
+    if (id === 'KIS.010060' && params.ticker && params.ticker !== '010060') continue;
+    add(select, 'option', name).value = id;
+  }
   select.value = mi.series;
   select.onchange = () => change({...params, series: select.value, chartOffset: 0, asOf: mi.asOf});
+  if (mi.series === 'KIS.010060' && !mi.chart?.length) {
+    button(chart, '기존 종목 일봉 보기', () => change({...params, series:'1d', chartOffset:0, asOf:mi.asOf}));
+    add(chart,'small','기존 일봉에는 분봉을 합산한 부분 자료가 있을 수 있습니다. KIS 이동평균과 연결하지 않습니다.');
+  }
   const page = Number(params.chartOffset ?? 0);
   const info = row => [origins[row.origin], row.payload.status === 'stale' ? null : quality[row.quality], metadata(row, mi.asOf),
     row.payload.source, row.payload.realtime_start, row.payload.vintage].filter(Boolean).join(' · ');

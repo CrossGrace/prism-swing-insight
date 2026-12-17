@@ -215,6 +215,11 @@ test('root navigation through actual GUI module and local request handler', asyn
   await import('../dashboard/swing/gui/app.mjs');
   await new Promise(resolve=>setImmediate(resolve));
   const text = ()=>nodes['#content'].textContent;
+  assert.match(calls.at(-1).path,/^\/v1\/indicators\?/);
+  assert.match(text(),/차트를 읽지 못했습니다/);
+  const fallback = nodes['#content'].children[1].children.find(el=>el['aria-label']==='차트 선택');
+  fallback.value='1d';
+  await fallback.onchange();
   for (const expected of ['2025-12-10 00:05:01','과거 복원','입증하지 않습니다','수집 후 1일','VIXCLS','0 · FRED',
     '업종 기사','기업 자료','원본 구분 reconstructed','지난 요약','거래량 0','source-test','version1','이전 자료','quota']) assert.ok(text().includes(expected),text());
   for (const c of calls) assert.deepEqual(c.headers,{Host:'127.0.0.1:18765'});
@@ -312,4 +317,35 @@ test('partial daily bars preserve the supplied coverage and source staleness is 
   assert.match(label,/분봉 300개 합산 .*10:00–14:59/);
   assert.match(label,/거래일 전체 범위 미확인/);
   assert.match(metadata({...row,payload:{status:'stale'}},asOf),/원본 지연/);
+});
+
+test('KIS identity, explicit MA periods, cutoff and aligned source date are mandatory', async t => {
+  const config = {ma_method:'simple_moving_average',ma_periods:[5,20,61,121]};
+  const identity = {provider:'KIS',source:'ohlcv',origin:'late',priceBasis:'unadjusted',
+    version:'mi-daily-indicators-read-v1', config};
+  const d = '2025-12-09';
+  const point = {ready:true,readiness:'ready',plot_date:d,plot_source_date:d,plot_status:'same_day',
+    source_quality:'complete',captured_at:asOf,available_at:asOf,value:3};
+  const item = {...identity,d,raw:{open:3,low:1,high:5,close:4,volume:123},vintage:'first',
+    session:{calendar_source:'XKRX',calendar_revision:'v1',calendar_quality:'complete',sequence:4},
+    bar_quality:'complete',captured:asOf,available:asOf,config_hash:'hash',points:{ma1:point}};
+  const data = {...common,...identity,entity:'KR.010060',settingsStatus:'explicit_request',
+    configHash:'hash',itemsNext:null,items:[item]};
+  let reply = data;
+  const calls = stub(t,path=>path.startsWith('/v1/today?') ? today : reply);
+  const get = async () => (await snapshot('&series=KIS.010060')).body.mi;
+  assert.deepEqual((await get()).chart[0].averages,[3,null,null,null]);
+  const q = new URL(calls[1].path,'http://localhost').searchParams;
+  assert.equal(q.get('asOf'),asOf);
+  assert.equal(q.get('maPeriods'),'5,20,61,121');
+  for (const change of [{d:date},{origin:'observed'},{bar_quality:'partial'},{priceBasis:'adjusted'},
+    {points:{ma1:{...point,plot_date:date}}},{points:{ma1:{...point,available_at:'2025-12-10T00:00:00Z'}}}]) {
+    reply = {...data,items:[{...item,...change}]};
+    const mi = await get();
+    assert.equal(mi.chart,null);
+    assert.deepEqual(mi.previous,today.previous);
+  }
+  reply = {...data,items:[]};
+  assert.deepEqual((await get()).chart,[]);
+  assert.ok(calls.every(c=>!c.path.startsWith('/v1/chart?')));
 });

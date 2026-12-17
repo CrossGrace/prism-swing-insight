@@ -218,3 +218,14 @@ test('stock close-only fallback never bridges missing minutes or separate sessio
   assert.deepEqual(ui.attr('data-segment').map(e=>+e['data-segment']),[2]);
   assert.equal(ui.attr('data-gap').length,0);
 });
+
+test('KIS averages use candle coordinates, leave calendar breaks and insufficient history blank', t => {
+  const chart = [4,2,1].map(i=>({...bar('2026-12-0'+i,'1d',71000+i),sequence:i,
+    calendar:'XKRX',priceBasis:'unadjusted',averages:[70000+i,null,null,null]}));
+  const ui = render(t,'KIS.010060',chart);
+  assert.equal(ui.attr('data-ma').filter(el=>el.tag==='line').length,1);
+  assert.equal(ui.attr('data-ma').filter(el=>el['data-ma']==='121').length,0);
+  assert.ok(ui.all('span').some(el=>el.textContent==='121일선 자료 부족'));
+  ui.svg.onkeydown({key:'Home',preventDefault(){}});
+  assert.ok(ui.all('span').some(el=>el.textContent==='5일선 70,001'));
+});

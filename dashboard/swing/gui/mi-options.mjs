@@ -1,4 +1,7 @@
+export const periods = [5,20,61,121];
 export const seriesOptions = {
+  'KIS.010060': 'OCI 원주가 · KIS 이동평균', 'INDEX.KOSPI': '코스피 · KIS 이동평균',
+  'INDEX.KOSDAQ': '코스닥 · KIS 이동평균',
   '1d': '종목 일봉', '1m': '종목 분봉',
   'FRED.NASDAQCOM': '나스닥 종합', 'FRED.SP500': 'S&P 500', 'FRED.DEXKOUS': '원/달러',
   'FRED.DGS2': '미국 국채 2년', 'FRED.DGS10': '미국 국채 10년', 'FRED.VIXCLS': 'VIX',

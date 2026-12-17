@@ -17,6 +17,7 @@ def main():
     commands.add_parser("init").add_argument("--lane", choices=["fixture", "archive"], default="fixture")
     commands.add_parser("serve").add_argument("--port", type=int, default=8765)
     commands.add_parser("backup").add_argument("destination")
+    commands.add_parser("import-kis").add_argument("file", type=Path)
     importer = commands.add_parser("import")
     importer.add_argument("file", type=Path)
     importer.add_argument("--archive", action="store_true")
@@ -28,6 +29,9 @@ def main():
         with Server(args.root, args.port) as server:
             print(encode(dict(port=server.server_port, lane=mode)), flush=True)
             server.serve_forever()
+    elif args.command == "import-kis":
+        from .kis_archive import import_kis
+        print(encode(import_kis(args.root, args.file)))
     elif args.command == "backup":
         backup(args.root, args.destination)
     elif args.command == "init":
