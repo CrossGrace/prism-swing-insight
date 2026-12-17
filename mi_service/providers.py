@@ -6,8 +6,8 @@ from http.client import HTTPSConnection, HTTPException
 from urllib.parse import urlencode, urlsplit
 
 from .imports import FRED
-from .store import (bar, day, decode, digest, encode, instant, lane, local_day, minute_event,
-                    now, put, require, token, unsigned)
+from .store import (bar, daily_bar_payload_revision, day, decode, digest, encode, instant,
+                    lane, local_day, minute_event, now, put, require, token, unsigned)
 
 
 @dataclass(frozen=True)
@@ -116,7 +116,50 @@ def normalize(job, body):
             )
             require(session["calendar_quality"] in ("complete", "partial", "unverified"))
             require(type(session["sequence"]) is int and 0 <= session["sequence"] <= 10000000)
+            if "exchange_session_close_at" in body["session"]:
+                require(session["calendar_quality"] == "complete")
+                session["exchange_session_close_at"] = instant(
+                    body["session"]["exchange_session_close_at"])
             payload["session"] = session
+        if "daily_finality" in body:
+            require(job.slot == "1d" and provider == "KIS" and
+                    isinstance(body["daily_finality"], dict))
+            source = body["daily_finality"]
+            status = token(source.get("status"))
+            require(status in ("final", "provisional", "uncertified"))
+            finality = {"status": status}
+            if status == "final":
+                require(source.get("contract_version") == "kis-daily-finality-v1")
+                require(source.get("attested_by") == "KIS")
+                required_text = ("attestation_ref", "attestation_field", "attestation_value",
+                                 "response_revision", "exchange_session_close_at",
+                                 "exchange_calendar_source", "exchange_calendar_revision",
+                                 "bar_payload_revision")
+                require(all(isinstance(source.get(field), str) for field in required_text))
+                payload_revision = daily_bar_payload_revision(
+                    job.target, job.date, job.slot, payload)
+                require(source["bar_payload_revision"] == payload_revision)
+                finality.update(
+                    contract_version="kis-daily-finality-v1",
+                    attested_by="KIS",
+                    attestation_ref=token(source.get("attestation_ref")),
+                    attestation_field=token(source.get("attestation_field")),
+                    attestation_value=token(source.get("attestation_value")),
+                    response_revision=source.get("response_revision"),
+                    exchange_session_close_at=instant(source.get("exchange_session_close_at")),
+                    exchange_calendar_source=token(source.get("exchange_calendar_source")),
+                    exchange_calendar_revision=token(source.get("exchange_calendar_revision")),
+                    bar_payload_revision=payload_revision,
+                )
+                require(isinstance(finality["response_revision"], str) and
+                        re.fullmatch(r"[0-9a-f]{64}", finality["response_revision"]))
+                require(payload.get("session") and
+                        payload["session"]["calendar_quality"] == "complete" and
+                        payload["session"]["calendar_source"] == finality["exchange_calendar_source"] and
+                        payload["session"]["calendar_revision"] == finality["exchange_calendar_revision"] and
+                        payload["session"].get("exchange_session_close_at") ==
+                        finality["exchange_session_close_at"])
+            payload["daily_finality"] = finality
         return "series", job.target, job.slot, payload
     if job.source == "fred":
         rows = body["observations"]

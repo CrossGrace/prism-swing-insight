@@ -2,7 +2,8 @@
 import math
 import re
 
-from .store import decode, digest, instant, local_day, now, require, token
+from .store import (daily_bar_payload_revision, decode, digest, instant, local_day, now,
+                    require, token)
 
 VERSION = "mi-daily-indicators-read-v1"
 MAX_INPUT_ROWS = 5000
@@ -133,26 +134,85 @@ def _session(payload):
     sequence = value.get("sequence")
     require(quality in ("complete", "partial", "unverified"))
     require(type(sequence) is int and 0 <= sequence <= 10000000)
-    return dict(calendar_source=source, calendar_revision=revision,
-                calendar_quality=quality, sequence=sequence)
+    result = dict(calendar_source=source, calendar_revision=revision,
+                  calendar_quality=quality, sequence=sequence)
+    if "exchange_session_close_at" in value:
+        try:
+            result["exchange_session_close_at"] = instant(value["exchange_session_close_at"])
+        except (TypeError, ValueError, OverflowError):
+            # A bad optional close cannot make past-session indicators unusable;
+            # it simply cannot certify a cutoff-day bar.
+            pass
+    return result
+
+
+def _same_day_finality(row, payload, session, provider, entity):
+    """Accept cutoff-day bars only with explicit KIS finality and close evidence."""
+    finality = payload.get("daily_finality")
+    if row["quality"] != "complete" or provider != "KIS" or not isinstance(finality, dict):
+        return None
+    try:
+        require(finality.get("contract_version") == "kis-daily-finality-v1")
+        require(finality.get("status") == "final" and finality.get("attested_by") == provider)
+        attestation_ref = token(finality.get("attestation_ref"))
+        attestation_field = token(finality.get("attestation_field"))
+        attestation_value = token(finality.get("attestation_value"))
+        response_revision = finality.get("response_revision")
+        require(isinstance(response_revision, str) and re.fullmatch(r"[0-9a-f]{64}", response_revision))
+        payload_revision = daily_bar_payload_revision(entity, row["day"], "1d", payload)
+        require(finality.get("bar_payload_revision") == payload_revision)
+        close_at = instant(finality.get("exchange_session_close_at"))
+        calendar_source = token(finality.get("exchange_calendar_source"))
+        calendar_revision = token(finality.get("exchange_calendar_revision"))
+        captured = instant(row["captured"])
+        available = instant(row["available"])
+        require(local_day(close_at) == row["day"] and close_at <= captured <= available)
+        require(session and session["calendar_quality"] == "complete" and
+                session["calendar_source"] == calendar_source and
+                session["calendar_revision"] == calendar_revision and
+                session.get("exchange_session_close_at") == close_at)
+    except (TypeError, ValueError, KeyError, OverflowError):
+        return None
+    return dict(status="source_attested_final", attested_by=provider,
+                attestation_ref=attestation_ref, attestation_field=attestation_field,
+                attestation_value=attestation_value, response_revision=response_revision,
+                bar_payload_revision=payload_revision,
+                source_captured_at=captured, available_at=available,
+                exchange_session_close_at=close_at,
+                calendar_session_close_at=session["exchange_session_close_at"],
+                exchange_calendar_source=calendar_source,
+                exchange_calendar_revision=calendar_revision)
 
 
 def _read_rows(db, entity, source, provider, origin, price_basis, cutoff, end_date):
+    cutoff_day = local_day(cutoff)
     rows = list(db.execute("""SELECT id,day,source,vintage,origin,quality,captured,available,inserted,payload
         FROM series WHERE entity=? AND slot='1d' AND source=? AND origin=?
-          AND day<? AND day<=? AND available<=?
+          AND day<=? AND day<=? AND available<=?
         ORDER BY day,available,captured,inserted,id LIMIT ?""",
-        (entity, source, origin, local_day(cutoff), end_date, cutoff, MAX_INPUT_ROWS + 1)))
+        (entity, source, origin, cutoff_day, end_date, cutoff, MAX_INPUT_ROWS + 1)))
     require(len(rows) <= MAX_INPUT_ROWS)
     selected = {}
     for row in rows:
         payload = decode(row["payload"])
         require(isinstance(payload, dict))
+        # A provisional/unattested cutoff-day bar remains provisional after the
+        # session rolls into history.  Do not let midnight silently promote it
+        # into a finalized indicator input.
+        if "daily_finality" in payload:
+            finality = payload["daily_finality"]
+            if not isinstance(finality, dict) or finality.get("status") != "final":
+                continue
         # Provider and exact adjustment basis are part of the series identity for
         # this request. Other providers/bases are ignored and never substituted.
         if payload.get("provider") != provider or payload.get("price_basis") != price_basis:
             continue
         session = _session(payload)
+        finality = None
+        if row["day"] == cutoff_day:
+            finality = _same_day_finality(row, payload, session, provider, entity)
+            if finality is None:
+                continue
         volume_status = payload.get("volume_status")
         if volume_status is not None:
             volume_status = token(volume_status)
@@ -173,6 +233,7 @@ def _read_rows(db, entity, source, provider, origin, price_basis, cutoff, end_da
             origin=row["origin"], quality=row["quality"], captured=row["captured"],
             available=row["available"], bar=bar, session=session,
             payload_volume_status=volume_status,
+            daily_finality=finality,
         )
     return [selected[key] for key in sorted(selected)]
 
@@ -338,6 +399,7 @@ def calculate(rows, *, entity, source, provider, origin, price_basis,
         output.append(dict(
             d=row["d"], raw=raw, bar_quality=row["quality"], source=source,
             provider=provider, origin=origin, priceBasis=price_basis,
+            barFinality=row["daily_finality"],
             rawVolumeStatus=(row["payload_volume_status"] or
                              ("reported" if raw and raw["volume"] is not None
                               else "missing_from_source")),

@@ -146,6 +146,19 @@ def bar(values):
     return dict(zip(("open", "high", "low", "close", "volume"), values))
 
 
+def daily_bar_payload_revision(entity, date_key, slot, payload):
+    """Fingerprint normalized daily KIS OHLCV without the attestation envelope."""
+    require(slot == "1d" and isinstance(payload, dict))
+    values = [payload.get(name) for name in ("open", "high", "low", "close")]
+    volume = payload.get("volume")
+    require(all(type(value) in (int, float) and math.isfinite(value) for value in values))
+    require(volume is None or (type(volume) in (int, float) and math.isfinite(volume) and volume >= 0))
+    return digest(dict(entity=token(entity), day=day(date_key), slot=slot,
+                       provider=token(payload.get("provider")),
+                       price_basis=token(payload.get("price_basis")),
+                       ohlcv=values + [volume], volume_status=payload.get("volume_status")))
+
+
 def put(db, kind, entity, date_key, source, vintage, origin, captured, available,
         payload, slot="daily", quality="complete"):
     require(kind in TABLES and origin in ("fixture", "late", "reconstructed", "observed"))

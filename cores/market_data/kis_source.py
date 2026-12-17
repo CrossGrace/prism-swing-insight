@@ -240,7 +240,7 @@ class KisSource:
         return normalize(out[~out.index.duplicated(keep="first")])
 
     def _walk_range(
-        self, start: str, end: str, fetch_window
+        self, start: str, end: str, fetch_window, *, max_windows: int = _MAX_WINDOWS
     ) -> list[dict]:
         """Collect rows for [start, end], one window at a time.
 
@@ -248,10 +248,13 @@ class KisSource:
         limit, this keeps asking for what is still missing and stops when a
         window returns nothing new — so it stays correct if the cap changes.
         """
+        if type(max_windows) is not int or not 1 <= max_windows <= _MAX_WINDOWS:
+            raise ValueError(f"max_windows must be between 1 and {_MAX_WINDOWS}")
+
         collected: dict[str, dict] = {}
         cursor = end
 
-        for _ in range(_MAX_WINDOWS):
+        for _ in range(max_windows):
             rows = fetch_window(start, cursor)
             fresh = {
                 str(row[_DATE_FIELD]): row
@@ -276,7 +279,8 @@ class KisSource:
     # -------------------------------------------------------------- capabilities
 
     def price_history(
-        self, ticker: str, start: str, end: str, *, adjusted: bool = True
+        self, ticker: str, start: str, end: str, *, adjusted: bool = True,
+        max_windows: int = _MAX_WINDOWS,
     ) -> pd.DataFrame:
         def window(window_start: str, window_end: str) -> list[dict]:
             body = self._fetch(
@@ -295,7 +299,7 @@ class KisSource:
             )
             return list(getattr(body, "output2", None) or [])
 
-        rows = self._walk_range(start, end, window)
+        rows = self._walk_range(start, end, window, max_windows=max_windows)
         frame = self._to_frame(rows, _PRICE_COLUMNS, f"ohlcv {ticker}")
         if not has_ohlcv(frame):
             raise Unavailable(f"KIS ohlcv {ticker} missing OHLCV columns")
@@ -337,7 +341,9 @@ class KisSource:
         )
         return frame[~frame.index.duplicated(keep="first")].sort_index()
 
-    def index_history(self, index_code: str, start: str, end: str) -> pd.DataFrame:
+    def index_history(
+        self, index_code: str, start: str, end: str, *, max_windows: int = _MAX_WINDOWS
+    ) -> pd.DataFrame:
         kis_code = _INDEX_CODES.get(str(index_code))
         if kis_code is None:
             # Guessing would return a real number for a different index.
@@ -357,7 +363,7 @@ class KisSource:
             )
             return list(getattr(body, "output2", None) or [])
 
-        rows = self._walk_range(start, end, window)
+        rows = self._walk_range(start, end, window, max_windows=max_windows)
         return self._to_frame(rows, _INDEX_COLUMNS, f"index {index_code}")
 
     def investor_flows(self, ticker: str, start: str, end: str) -> pd.DataFrame:
