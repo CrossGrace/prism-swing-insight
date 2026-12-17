@@ -204,26 +204,46 @@ def sections(target, body, report, started, diagnostics=None, *, display=None, o
     if diagnostics is None:
         diagnostics = {}
     diagnostics["validation_stage"] = "agent_status"
-    require(body["status"] == "completed" and isinstance(body["output"], list))
+    require(body["status"] == "completed")
+    diagnostics["validation_stage"] = "response_error"
+    require(body.get("error") is None and body.get("incomplete_details") is None)
+    # SDK convenience text alone cannot establish the HTTP search references.
+    diagnostics["validation_stage"] = ("output_text_only" if "output_text" in body else "output_list")
+    require(isinstance(body.get("output"), list))
     cutoff = source_cutoff(report, started)
-    links, parts = {}, []
+    links, answer = {}, None
     for block in body["output"]:
-        diagnostics["validation_stage"] = "output_blocks"
+        diagnostics["validation_stage"] = "output_block_type"
+        require(isinstance(block, dict) and isinstance(block.get("type"), str) and block["type"])
         if block["type"] == "search_results":
             diagnostics["validation_stage"] = "search_results"
             require(isinstance(block["results"], list))
             for link in block["results"]:
                 diagnostics["validation_stage"] = "search_id"
                 ident = link["id"]
+                diagnostics["validation_stage"] = "search_id_type"
                 require(type(ident) is int)
                 diagnostics["validation_stage"] = "duplicate_search_id"
                 require(ident not in links)
                 links[ident] = link
         if block["type"] == "message":
+            diagnostics["validation_stage"] = "message_count"
+            require(answer is None)
+            diagnostics["validation_stage"] = "message_role"
+            require("role" not in block or block["role"] == "assistant")
+            diagnostics["validation_stage"] = "message_status"
+            require("status" not in block or block["status"] == "completed")
             diagnostics["validation_stage"] = "message_content"
-            parts.extend(p["text"] for p in block["content"] if p["type"] == "output_text")
+            content = block["content"]
+            require(isinstance(content, list) and len(content) > 0)
+            diagnostics["validation_stage"] = "message_part"
+            require(len(content) == 1 and content[0]["type"] == "output_text")
+            answer = content[0]["text"]
+            require(isinstance(answer, str))
+    diagnostics["validation_stage"] = "message_count"
+    require(answer is not None)
     diagnostics["validation_stage"] = "output_text"
-    data = decode("".join(parts))
+    data = decode(answer)
     diagnostics["validation_stage"] = "section_set"
     require(isinstance(data, dict) and set(data) == set(GROUPS[target]))
     result, unavailable = [], {}
