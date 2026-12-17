@@ -121,7 +121,8 @@ export function plot(add, box, mi, info, page = 0) {
     add(box,'small','분봉을 합산한 일봉입니다. 하루 전체 거래를 포함하는지는 미확인입니다.');
   if (bars) add(box,'small','빨강 상승 · 파랑 하락 · 회색 보합  /  아래 막대는 거래량입니다.');
   function gapNote(i) {
-    return (index || krIndex) && gaps[i] ? ' · ' + rows[i-1].day + ' 이후 중간 관측값 없음' : '';
+    // Domestic index responses do not carry an exchange calendar.
+    return index && gaps[i] ? ' · ' + rows[i-1].day + ' 이후 중간 관측값 없음' : '';
   }
   if (minute) add(box,'small','분봉이 있어도 하루 전체 거래가 수록됐다는 뜻은 아닙니다.');
   if (minute && days) add(box,'small','날짜가 바뀌는 구간은 축약하고 점선으로 표시합니다.');

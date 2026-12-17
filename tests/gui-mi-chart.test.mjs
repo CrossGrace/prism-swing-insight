@@ -278,3 +278,18 @@ test('index volumes require explicit reporting, including zero',t=>{
     assert.equal(ui.all('td').at(-2).textContent,reported ? '0' : '미확인');
   }
 });
+
+test('domestic index does not infer missing sessions from dates alone',t=>{
+  const days = ['2026-09-23','2026-09-28','2026-12-04','2026-12-07'];
+  for (const entity of ['INDEX.KOSPI','INDEX.KOSDAQ']) {
+    const chart = days.map((day,i)=>({day,slot:'1d',entity,payload:{close:100+i}})).reverse();
+    const ui = render(t,entity,chart);
+    assert.equal(ui.attr('data-segment').length,3);
+    for (let i=days.length-1;i>=0;i--) {
+      assert.match(ui.svg['aria-valuetext'],new RegExp(days[i]));
+      assert.doesNotMatch(ui.svg['aria-valuetext'],/중간 관측값 없음/);
+      if (i>0) ui.svg.onkeydown({key:'ArrowLeft',preventDefault(){}});
+    }
+    assert.ok(ui.all('td').every(el=>!el.textContent.includes('중간 관측값 없음')));
+  }
+});
