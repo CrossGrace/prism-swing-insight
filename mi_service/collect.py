@@ -1,5 +1,7 @@
 """One independent DAILY pass. Only the explicit archive writer can use HTTPS."""
 import hashlib
+import math
+import re
 import os
 import signal
 import sqlite3
@@ -11,7 +13,7 @@ from pathlib import Path
 from .delivery import OCI, check_markers, due_state
 from .imports import FRED, check_tree
 from .providers import Job, https_transport
-from .research import CLOSE, IncompleteSections, build_request, end_date, indicator, reviewed_originals, sections
+from .research import CLOSE, MONTHLY, IncompleteSections, build_request, end_date, indicator, reviewed_originals, sections
 from .store import (connect, day, decode, digest, encode, instant, lane, local_day,
                     now, put, require)
 
@@ -100,9 +102,54 @@ def write_pair(db, date, phase, payloads, received, fixture, stamp):
             require(put(db, kind, entity, date, "DAILY", version, origin,
                         received[entity], stamp, value))
     for point in indicators:
-        d = point["observationDate"]
-        put(db, "series", "FRED." + point["id"], d, "DAILY", digest([date, point]),
-            "fixture" if fixture else "late", point["capturedAt"], stamp, point, "1d")
+        save_point(db, date, point, fixture, stamp)
+
+
+def save_point(db, date, point, fixture, stamp):
+    # The pair and standalone normalization share one immutable revision key.
+    return put(db, "series", "FRED." + point["id"], point["observationDate"], "DAILY",
+               digest([date, point]), "fixture" if fixture else "late",
+               point["capturedAt"], stamp, point, "1d")
+
+
+def normalize_fred(db, report, archive):
+    """Offline only. Re-project accepted DAILY inputs, never infer a pair or publication."""
+    fixture = lane(db) == "fixture"
+    require(lane(db) == ("archive" if archive else "fixture"))
+    stamp = now()
+    require(day(report) <= local_day(stamp))
+    saved, targets, receipts = 0, set(), []
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        rows = db.execute(f"""SELECT r.*,d.* FROM receipts r JOIN daily_attempt_v1 d USING(seq)
+            WHERE source=? AND day=? AND status='complete' AND target IN ({','.join('?' for _ in FRED)})
+            ORDER BY seq LIMIT 33""", (SOURCE, report, *sorted(FRED))).fetchall()
+        require(0 < len(rows) <= 32)
+        for row in rows:
+            target, received = row["target"], row["received_at"]
+            require(row["job"] == digest([SOURCE, report, target]) and row["reason"] == "accepted"
+                    and row["http_status"] == 200 and row["due_state"] == "due"
+                    and row["due_at"] == instant(report+"T08:50:00+09:00")
+                    and row["due_at"] <= received <= row["at"] <= stamp
+                    and instant(received) == received and instant(row["at"]) == row["at"])
+            for key in ("response_sha256", "session_sha256"):
+                require(re.fullmatch("[0-9a-f]{64}", row[key]))
+            require(row["session_sha256"] == rows[0]["session_sha256"])
+            point = decode(row["payload"])
+            observed = day(point["observationDate"])
+            require(observed < report and (target not in MONTHLY or observed.endswith("-01"))
+                    and day(point["realtime_start"]) <= local_day(received)
+                    and type(point["value"]) is float and math.isfinite(point["value"])
+                    and point["status"] in ("current", "stale"))
+            require(point == dict(id=target, source="FRED", observationDate=observed,
+                                  capturedAt=received, publishedAt=None, status=point["status"],
+                                  url="https://fred.stlouisfed.org/series/" + target,
+                                  realtime_start=point["realtime_start"], value=point["value"]))
+            saved += save_point(db, report, point, fixture, stamp)
+            targets.add(target)
+            receipts.append(row["seq"])
+    return dict(reportDate=report, inserted=saved, receipts=receipts, missing=sorted(FRED-targets),
+                decisionEligible=False, requests=0)
 
 
 def exceeds_limit(db, args, started, units):

@@ -4,7 +4,7 @@ import sqlite3
 from pathlib import Path
 
 from .api import Server
-from .collect import collect, configure
+from .collect import collect, configure, normalize_fred
 from .imports import ingest
 from .providers import Job, update
 from .store import backup, connect, decode, encode, lane, require
@@ -23,7 +23,14 @@ def main():
     importer.add_argument("--archive", action="store_true")
     commands.add_parser("fixture-update").add_argument("file", type=Path)
     configure(commands.add_parser("collect", allow_abbrev=False))
+    normalize = commands.add_parser("normalize-fred", allow_abbrev=False)
+    normalize.add_argument("--day", required=True)
+    normalize.add_argument("--archive", action="store_true")
     args = parser.parse_args()
+    if args.command == "normalize-fred":
+        with connect(args.root, write=True) as db:
+            print(encode(normalize_fred(db, args.day, args.archive)))
+        return
     if args.command == "collect":
         result = collect(args)
         print(encode(result))

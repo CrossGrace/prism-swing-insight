@@ -258,3 +258,24 @@ coverage는 저장·가용·수집 시각과 본문 내 근거 시각을 확인�
 reportDate는 요청일, capturedAt은 수신, receiptAt은 영수증 기록 시각입니다. 서울 요청일
 09시 이후 수신은 late, 그 전은 receipt로만 표시합니다. 실제 개장 여부나 당시 판단에
 쓰였다는 의미는 없습니다. 시험은 fixture이며 공급사 빈티지는 발표 시각이 아닙니다.
+
+### FRED 영수증을 별도로 시계열에 저장하는 오프라인 명령
+
+검토용 **격리 사본**에서만 실행합니다. archive 사본은 아래처럼 지정하며 fixture는
+--archive를 생략합니다. 공급사 연결이나 인증 설정이 필요 없습니다.
+
+```sh
+python3 -B -m mi_service --root "$COPY" normalize-fred --day 2026-12-17 --archive
+```
+
+하루의 daily.v1 FRED 성공 영수증 1~32개를 대상으로 합니다. job, 요청일, HTTP 상태,
+수신 순서, 동일 세션 해시, 대상과 저장된 필드를 검사합니다. 원 응답 해시는 형식만 확인하며
+응답 재검증이나 누락된 달력 복원은 수행하지 않습니다. 일치하지 않으면 전체를 취소합니다.
+receipts는 근거 순번, missing은 성공 영수증이 없는 계열, inserted는 신규 행 수입니다.
+기존 series의 DAILY 일봉 키(요청일과 원본 입력의 해시)를 재사용하므로 반복 실행과 후속
+합본 작성은 같은 입력을 중복 저장하지 않습니다. 원본과 기존 행은 수정하지 않습니다.
+
+관측일, 수신 시각, realtime_start를 보존하고 publishedAt은 null입니다. 새 archive 행은
+사후 정리한 late이며 available은 이번 정리 시각, inserted는 실제 삽입 시각입니다.
+원본의 도착 여부는 coverage에서 봅니다. chart의 FRED 일봉은 보고서나 장전 증거가 아닙니다.
+GLOBAL·OCI 쌍이나 요약을 생성하지 않습니다. 쌍을 요구하는 asof 검증도 완화하지 않습니다.
