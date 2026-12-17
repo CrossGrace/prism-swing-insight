@@ -140,8 +140,9 @@ function averages(bars, days) {
   return points;
 }
 
-export async function cumulativeContext({env=process.env, get, maxAgeMs, sector}, {ticker,date,asOf}) {
+export async function cumulativeContext({env=process.env, get, maxAgeMs, sector, summaryLimit=60}, {ticker,date,asOf}) {
   check(sessions.includes(date) && kstDate(Date.parse(utc(asOf))) === date && asOf === utc(asOf), 'MI_ASOF');
+  check([60,100].includes(summaryLimit), 'MI_CONFIG');
   const port = archivePort(env), stock = 'KR.'+ticker;
   check(port && (sector === undefined || (token(sector) && sector.startsWith('SECTOR.'))), 'MI_CONFIG');
   const days = sessions.filter(day => day < date).slice(-20);
@@ -150,7 +151,7 @@ export async function cumulativeContext({env=process.env, get, maxAgeMs, sector}
   const gap = (key,reason) => { gaps[key] ??= reason; };
   async function read(key, route, params) {
     let view;
-    try { view = await readArchive(port, route, {...params, asOf, limit:'60'}, get); }
+    try { view = await readArchive(port, route, {...params, asOf, limit:route === 'today' ? String(summaryLimit) : '60'}, get); }
     catch (err) {
       if (!['MI_HTTP','MI_TRANSPORT','MI_UNAVAILABLE','MI_TOO_LARGE'].includes(err.message)) throw err;
       gap(key,err.message);
@@ -181,7 +182,7 @@ export async function cumulativeContext({env=process.env, get, maxAgeMs, sector}
   const today = await read('reports','today',{entity:stock});
   if (today) {
     check(Array.isArray(today.current) && Array.isArray(today.previous) && Array.isArray(today.issues));
-    check(today.current.length <= 100 && today.previous.length <= 60 && today.issues.length <= 30);
+    check(today.current.length <= 100 && today.previous.length <= summaryLimit && today.issues.length <= 30);
     if (today.currentNext !== null || today.previousNext !== null || today.issuesNext !== null) gap('reports','MI_TRUNCATED');
     for (const issue of today.issues) {
       check(issue?.day === date && hash(issue.job) && utc(issue.at) <= asOf, 'MI_RECEIPT');
@@ -234,11 +235,6 @@ export async function cumulativeContext({env=process.env, get, maxAgeMs, sector}
   // A last-known company report can bridge one actual session, including weekends.
   const recent = r => r.day >= (previous ?? date) && kstDate(Date.parse(r.captured)) >= (previous ?? date);
   const anchor = evidence.find(lastBar) ?? evidence.find(r => company(r) && recent(r));
-  if (!anchor) {
-    const reason = gaps[stock] ?? gaps.reports ?? gaps.stock ?? gaps[stock+'.summary']
-      ?? ([stock,'stock',stock+'.summary'].some(k => future.has(k)) ? 'MI_FUTURE' : null);
-    throw new PaperError(reason ?? (evidence.some(company) ? 'MI_STALE_TICKER' : 'MI_NO_TICKER_EVIDENCE'));
-  }
   const dimensions = {market:r => r.kind === 'market' || r.entity === 'GLOBAL' || r.entity.startsWith('INDEX.'),
     sector:r => r.kind === 'sector' || r.facts.some(f => f.section === 'sector'), tickerReport:company,
     summaries:r => r.kind === 'summary' && r.day < date, candles:lastBar,
@@ -247,5 +243,15 @@ export async function cumulativeContext({env=process.env, get, maxAgeMs, sector}
   for (const row of evidence) row.freshness = fresh(row) ? 'current' : 'last_known';
   const lastKnown = Object.keys(dimensions).filter(k => !missing.includes(k)
     && !evidence.some(r => dimensions[k](r) && fresh(r)));
-  return {evidence,coverage:{mode:'cumulative-v1', calendarVersion, anchor:anchor.id, missing,lastKnown,gaps}};
+  const coverage = {mode:'cumulative-v1', calendarVersion, anchor:anchor?.id ?? null, missing,lastKnown,gaps};
+  if (!anchor) {
+    const reason = gaps[stock] ?? gaps.reports ?? gaps.stock ?? gaps[stock+'.summary']
+      ?? ([stock,'stock',stock+'.summary'].some(k => future.has(k)) ? 'MI_FUTURE' : null);
+    const error = new PaperError(reason ?? (evidence.some(company) ? 'MI_STALE_TICKER' : 'MI_NO_TICKER_EVIDENCE'));
+    // Only the offline audit needs this. Never include rejected facts in a model request.
+    error.coverage = coverage;
+    error.afterCutoff = [...future];
+    throw error;
+  }
+  return {evidence,coverage};
 }

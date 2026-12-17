@@ -10,7 +10,7 @@ const table = 'prism_agent_paper_decisions';
 const active = new Set();
 const iso = ms => utc(new Date(ms).toISOString());
 
-function validOpinion(opinion, evidence) {
+export function validOpinion(opinion, evidence) {
   return opinion && Object.keys(opinion).sort().join() === 'action,company,evidence_ids,market,rationale,sector'
     && typeof opinion.action === 'string' && Object.hasOwn(AGENT_ACTIONS, opinion.action)
     && ['market','sector','company','rationale'].every(k =>
