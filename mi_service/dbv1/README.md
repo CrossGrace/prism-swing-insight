@@ -1,0 +1,61 @@
+# 독립 DB 계약 v1 · 검토 후보
+
+기존 mi_service의 /v1, CLI, 스키마 버전, Dashboard를 유지합니다. 별도 루프백 프로세스가 전용 SQLite의 db1_ 테이블을 사용합니다. 직접 주문·판단·운영 배포 경로가 없습니다. 기본 실행에서 외부 연결과 쓰기 API가 꺼져 있습니다.
+
+| 블록 | 실제 구현과 저장 |
+|---|---|
+| DB01·02, W01~04 | core.Store.reserve, worker.Worker, schema.sql의 db1_runs/history/attempts/budget/pages/inbox. 요청 본문·달력·설정 해시와 멱등 키, 300초 임대, 소유 번호와 커밋 직전 검사 |
+| DB03~06·08, W06 | adapters.Approved, intake, db1_responses/raw/inputs/facts. 원본 JSON은 인증 정보를 제외한 정규 JSON 해시로 보존합니다. 공급자 전송 바이트와 다를 수 있습니다. 미확인 버전은 사실로 승격하지 않습니다. |
+| DB07·13·16·18, R03·04·06 | market, db1_bars/sets. KIS 미수정 주가와 지수 원단위, 확정 거래 봉만 사용합니다. 실제 관측 순서 기준 SMA5/20/61/121, 첫 N개 이전 null, 소수 8자리 짝수 반올림입니다. 누락 세션과 준비 중인 지표를 구분합니다. |
+| DB09~12·14·15, W05, E01~06 | luna, db1_validated/summaries/evidence/quality. 동일 자료·버전은 재사용합니다. 모델 불확실 전송은 자동 재호출하지 않습니다. 검증 후 게시 중단 시 저장된 검증본으로 원자적 게시만 재개합니다. |
+| DB17, R01·02·05·07·08 | api.Handler, read.intelligence. 한 읽기 트랜잭션에서 선택합니다. Markdown과 PNG는 응답에서만 생성합니다. |
+| 이관·품질 | rehearse.rehearse, db1_migration, tools/dbv1_quality.py. 외부 판정자가 고정한 두 모드별 분자와 분모를 검사합니다. |
+
+## 재현
+
+저장소 루트에서 Linux Python 3.12와 pytest를 사용합니다.
+
+```sh
+umask 077
+export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PRISM_DISABLE_SIGNAL_PUBLISH=1
+python3 -m pytest --confcutdir=mi_service -q mi_service/tests/test_dbv1.py
+python3 -m pytest --confcutdir=mi_service -q mi_service/tests/test_dbv1_tcp.py
+python3 -m pytest --confcutdir=mi_service -q --durations=5 mi_service/tests
+python3 tools/dbv1_cycle.py cycle-001
+```
+
+첫 명령은 공급사 고정 응답과 실제 HTTP 파서·SQLite를 사용합니다. 두 번째는 운영 설정 상속 없이 임시 DB와 임의 포트에서 CLI, 역할 분리, 저장 후 체크포인트와 GET을 확인합니다. CI는 세 번째 명령으로 레거시까지 한 번에 실행합니다. 마지막은 자체 회귀 결과를 .local/artifacts/db-refactor 아래 새 디렉터리에 저장합니다. 실패 1, 독립 Agent·실모델 평가 차단 2이며 자체 시험으로 최종 승인을 표시하지 않습니다. 실제 Agent가 수행한 기록은 별도 증거로 보존합니다.
+
+## 독립 실행
+
+달력은 기존 SessionCalendar의 source, revision, coverage, sessions 형식입니다. 이전 거래일도 포함합니다. symbols 기본값은 010060, INDEX.KOSPI, INDEX.KOSDAQ입니다. due는 세션 날짜별 소스명과 UTC 마이크로초 시각(+00:00) 사전입니다. 명시한 null은 비발표, 누락된 날짜는 CADENCE_UNKNOWN입니다. 설정을 바꾸려면 별도 후보를 만듭니다.
+
+```sh
+work=$(mktemp -d)
+python3 -m mi_service.dbv1 init --root "$work/db" --calendar "$CALENDAR"
+python3 -m mi_service.dbv1 serve --root "$work/db" --port 0
+```
+
+상위 프로세스가 PRISM_DB_READER에 독립적인 32자 이상 영숫자 토큰을 전달합니다. 읽기는 GET 전용 프로세스로 분리합니다. 쓰기는 별도 PRISM_DB_WRITER와 --plan 인자가 모두 있어야 합니다. 각 요청은 해당 역할의 Bearer 인증을 사용합니다. 외부 호출은 검토된 격리 계획에만 --network를 별도 지정합니다. 실행 로그에 인증 헤더와 원문을 남기지 않습니다.
+
+- POST /api/collection/run은 application/json을 받고 202와 Location을 반환합니다. mode는 incremental, backfill, reprocess, validate입니다. sources는 fred, kis, macro, us, domestic, fx, industry, company, regulation, supply, schedule 중 선택하고 symbols는 등록 문자열 배열입니다. target_date는 한국 거래일, cutoff_at은 해당 일자의 시간대 포함 시각, idempotency_key는 96자 이하 고정 키입니다. 같은 요청은 같은 ID, 키 충돌은 409입니다. GET /api/collection/runs/{id}에서 시도와 실패 이력을 확인합니다.
+- GET /api/intelligence/read?symbol=010060&from=2026-09-11&as_of=2026-12-17T08:30:00%2B09:00&track=both&format=json 에서 historical은 전일까지, daily_detailed는 해당 세션입니다. format=markdown도 지원합니다.
+- GET /api/market/read?symbol=010060&as_of=2026-12-17T08:30:00%2B09:00&interval=1d&bars=120&indicators=SMA5,SMA20&format=png 에서 format=json도 지원합니다. 분봉 1m은 당일만 허용합니다. X-Data-Version, X-Data-Status, X-Data-Origin, X-Data-Lane을 함께 확인합니다.
+- 두 GET의 기본 origin=live는 수신·공개·저장·준비 상한을 적용합니다. 명시적인 origin=reconstructed는 당시 공개가 검증된 버전만 그 공개 시점으로 다시 구성하며 실제 수신과 게시가 조회 상한보다 늦을 수 있습니다. retrospective=true이며 당시 의사결정 증거로 사용할 수 없습니다. 원본 없는 과거 조회는 404입니다. 보고서가 없으면 FRED 수집만으로 완성으로 판단하지 않습니다.
+
+## 공급사 계획과 제약
+
+계획 파일은 권한 0600, 단일 요청 전용입니다. request에는 멱등 키를 제외한 다섯 필드를 넣습니다. 배열은 정렬하고 cutoff_at은 UTC 마이크로초로 고정합니다. max_requests는 0~128, max_units는 관리자가 지정한 총 예약 단위, units는 fred, perplexity, luna별 보수적인 요청당 상한입니다. 예약은 재시작 후에도 유지됩니다. 실제 청구액은 별도 검증합니다. pages는 소스별 최대 16페이지 배열입니다. 계획 해시 변경은 새 요청이므로 실패 건 수동 검토 없이 바꾸지 않습니다.
+
+- fred 페이지는 series, observation, vintage, unit을 명시합니다. FRED_API_KEY가 필요합니다. 관측일, 조회 vintage 및 발표 시각은 별도입니다. 미발표와 결측을 0으로 저장하지 않습니다.
+- 9개 검색 프로필은 PERPLEXITY_API_KEY와 기존 Search 경로를 사용합니다. 제목·URL에 한정한 보수적 추출이며 날짜만 있거나 수정 시각만 있는 문서를 과거 원본으로 인정하지 않습니다.
+- 과거에는 각 페이지의 proofs에서 원문 레코드의 store.digest를 키로 original_version=true, evidence_id, published_at을 독립 검증해야 합니다. 증거가 없는 과거 유료 조회를 반복하지 않습니다. 증거 파일의 진위 확인은 공급사 자료를 가진 검증자가 수행합니다.
+- kis는 기존 읽기 전용 수집기에서 별도 확인한 기록만 받습니다. 이 서버는 KIS에 접속하지 않습니다. provider=KIS, receipt_verified=true, records 배열과 그 store.digest인 sha256이 필요합니다. 각 기록에는 symbol, date, interval, basis, revision, confirmed=true, status=traded, open/high/low/close/volume과 분봉 start가 필요합니다. 확인된 당시 버전과 공개 시각이 없으면 과거 복원에 사용하지 않습니다. 단순 분봉 집계와 미확정 봉은 제외합니다.
+- 모델 설정은 model=gpt-6-luna, OPENAI_API_KEY, reasoning=max, store=false입니다. 지원되지 않으면 중단합니다. 허용된 문구·사실 ID·수치 참조를 엄격히 대조하므로 자유 서술과 해석은 검토 대상입니다. 토큰은 응답 기준입니다. 네트워크 호출은 DB 잠금 밖입니다. 429와 일부 5xx는 소스 페이지당 최초 포함 최대 3회, 인증 실패와 전송 불명은 자동 재호출하지 않습니다.
+- 수집 시각이 요청 cutoff보다 늦으면 해당 실행의 장전 요약에는 들어갈 수 없습니다. 이후 같은 세션에서 실제 수신 이후 cutoff로 reprocess할 수 있습니다. 공휴일이나 미확인 시각을 다른 날짜로 치환하지 않습니다.
+
+## 검증 및 원복
+
+tools/dbv1_samples.py CALENDAR NEW_MANIFEST로 고정한 20개 층화 표본과 추가 이틀에 대해 초안 이후 독립 읽기 담당자가 tools/dbv1_get.py MANIFEST SHA PORT NEW_AUDIT를 실행합니다. 읽기 키만 전달합니다. live와 --origin reconstructed를 다른 파일로 보존하고 각 44개 응답의 상태·길이·해시를 외부에서 대조합니다. 오류 응답은 성공에 포함하지 않습니다.
+
+rehearse.rehearse(source, new_directory, calendar_dict)는 중지된 격리 원본과 새 경로만 사용합니다. 백업, 복구, 키 대조, 250건 단위 분류, 재실행, 외래 키와 기존 조회를 확인합니다. 출처가 불충분한 레거시는 원본을 보존하고 격리합니다. 원복은 새 프로세스를 종료하고 이전 읽기 경로를 유지하는 방식입니다. 운영 전환·동시 쓰기 증분 동기화와 실제 Luna 독립 품질 평가는 별도 승인 및 검증 대상입니다.

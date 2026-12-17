@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from ..store import decode, encode
 from . import luna, market
 from .core import Fault, check, quality, scopes
-from .intake import preserve, save_page
+from .intake import SECRET, preserve, save_page
 
 
 class Retry(Exception):
@@ -28,6 +28,23 @@ class Worker:
                 self.run(lease)
         return lease[0]
 
+    def apply_page(self,lease,req,source,page):
+        with self.store.write(lease) as db:
+            row = db.execute('SELECT * FROM db1_inbox WHERE run=? AND source=? AND page=?',
+                             (lease[0],source,page)).fetchone()
+            items = decode(row['items'])
+            counts = save_page(self.store,db,lease[0],req,source,items,row['received'])
+            error = 'QUARANTINED' if counts['rejected'] else None
+            if not items and source in ('kis','fred'):
+                error = 'NO_BARS' if source=='kis' else 'NO_RELEASE'
+            state = 'INVALID' if error else 'MORE' if row['more'] else 'DONE'
+            db.execute("""UPDATE db1_attempts SET finished=?,status=?,error=?,counts=?,cost=?
+                WHERE id=? AND source=? AND page=? AND status='STAGED'""",
+                (self.store.clock(),state,error,encode(counts),row['cost'],lease[0],source,page))
+            db.execute('DELETE FROM db1_inbox WHERE run=? AND source=? AND page=?',
+                       (lease[0],source,page))
+            return error,row['more']
+
     def collect(self, lease, req, source):
         store = self.store
         for page in range(1,17):
@@ -37,6 +54,11 @@ class Worker:
             if last and last['status']=='DONE':
                 return None
             if last and last['status']=='MORE':
+                continue
+            if last and last['status']=='STAGED':
+                error,more = self.apply_page(lease,req,source,page)
+                if error or not more:
+                    return error
                 continue
             if last and last['status']!='RETRY':
                 return last['error'] or 'UNCERTAIN'
@@ -57,14 +79,13 @@ class Worker:
                     received = store.clock()
                     with store.write(lease) as db:
                         preserve(db,lease[0],source,page,received,raw)
-                        counts = save_page(store,db,lease[0],req,source,items,received)
-                        error = 'QUARANTINED' if counts['rejected'] else None
-                        if not items and source in ('kis','fred'):
-                            error = 'NO_BARS' if source=='kis' else 'NO_RELEASE'
-                        state = 'INVALID' if error else 'MORE' if more else 'DONE'
-                        db.execute("""UPDATE db1_attempts SET finished=?,status=?,error=?,counts=?,cost=?
-                            WHERE id=? AND owner=? AND source=? AND page=? AND attempt=?""",
-                            (received,state,error,encode(counts),cost,*key))
+                        serialized = encode(items)
+                        check(len(serialized)<=4194304 and not SECRET.search(serialized),'UNSAFE_RAW')
+                        db.execute('INSERT INTO db1_inbox VALUES(?,?,?,?,?,?,?)',
+                                   (lease[0],source,page,received,serialized,more,cost))
+                        db.execute("""UPDATE db1_attempts SET status='STAGED'
+                            WHERE id=? AND owner=? AND source=? AND page=? AND attempt=?""",key)
+                    error,more = self.apply_page(lease,req,source,page)
                     if error:
                         return error
                     if not more:

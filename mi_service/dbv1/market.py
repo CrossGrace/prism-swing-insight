@@ -18,8 +18,8 @@ def prices(db, s, interval, t, origin):
          PARTITION BY b.end ORDER BY {clock} DESC,r.seen DESC,b.rowid DESC) AS n
         FROM db1_bars b JOIN db1_raw r USING(id)
         WHERE b.symbol=? AND b.interval=? AND b.origin=? AND b.confirmed=1
-          AND b.end<=? AND {clock}<=?)
-        SELECT * FROM eligible WHERE n=1 ORDER BY end""", (s,interval,origin,t,t)).fetchall()
+          AND b.end<=? AND {clock}<=? AND (b.origin='reconstructed' OR b.written<=?))
+        SELECT * FROM eligible WHERE n=1 ORDER BY end""", (s,interval,origin,t,t,t)).fetchall()
 
 
 def version(rows, i):
@@ -62,7 +62,7 @@ def read(store, db, s, t, origin, q):
             missing.add('WARMUP')
         points.append(dict(day=local_day(r['start']),start=r['start'],end=r['end'],
             **decode(r['ohlcv']),revision=r['revision'],basis=r['basis'],source='KIS',
-            available_at=r['available'],published_at=r['published'],first_seen_at=r['seen'],
+            written_at=r['written'],available_at=r['available'],published_at=r['published'],first_seen_at=r['seen'],
             ready_at=ready[1] if ready else None,bar_id=r['id'],snapshot_id=key if ready else None,
             indicators={k:values.get(k) for k in names}))
     check(points,'NO_DATA',404)

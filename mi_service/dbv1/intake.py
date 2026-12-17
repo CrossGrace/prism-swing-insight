@@ -119,8 +119,8 @@ def ingest(store, db, run, req, source, item, received):
     if not added:
         return 'duplicate'
     if source == 'kis':
-        db.execute('INSERT INTO db1_bars VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-                   (raw_id,*row,received,origin))
+        db.execute('INSERT INTO db1_bars VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                   (raw_id,*row,received,origin,store.clock()))
     else:
         scope,event,occurred,obs,category,detail,locator = row
         db.execute('INSERT INTO db1_facts VALUES(?,?,?,?,?,?,?,?,?)',

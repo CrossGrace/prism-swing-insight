@@ -12,6 +12,9 @@ CREATE TABLE db1_attempts(
  PRIMARY KEY(id,owner,source,page,attempt));
 CREATE TABLE db1_responses(
  sha TEXT PRIMARY KEY, payload TEXT);
+CREATE TABLE db1_inbox(
+ run TEXT REFERENCES db1_runs, source TEXT, page INTEGER, received TEXT,
+ items TEXT, more INTEGER, cost INTEGER, PRIMARY KEY(run,source,page));
 CREATE TABLE db1_pages(
  run TEXT REFERENCES db1_runs, source TEXT, page INTEGER, received TEXT,
  sha TEXT REFERENCES db1_responses, PRIMARY KEY(run,source,page));
@@ -30,7 +33,7 @@ CREATE TABLE db1_facts(
 CREATE INDEX db1_events ON db1_facts(scope,event);
 CREATE TABLE db1_bars(
  id TEXT PRIMARY KEY REFERENCES db1_raw, symbol TEXT, interval TEXT, start TEXT, end TEXT,
- basis TEXT, revision TEXT, ohlcv TEXT, confirmed INTEGER, available TEXT, origin TEXT);
+ basis TEXT, revision TEXT, ohlcv TEXT, confirmed INTEGER, available TEXT, origin TEXT, written TEXT);
 CREATE INDEX db1_prices ON db1_bars(symbol,interval,end,available);
 CREATE TABLE db1_sets(
  id TEXT PRIMARY KEY, bar TEXT REFERENCES db1_bars, inputs TEXT, version TEXT,

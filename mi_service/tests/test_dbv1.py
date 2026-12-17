@@ -473,3 +473,81 @@ def test_DB13_50_future(lab):
     lab.pages = dict(kis=[[bar(d) for d in lab.days[-50:]]])
     lab.run('next')
     assert lab.read(PRICES,as_of=cutoff)==initial
+
+
+def test_W01_R01_frozen_checkpoint(lab,tmp_path):
+    from mi_service.store import backup
+    assert seed(lab)['status']=='SUCCEEDED'
+    checkpoint = tmp_path/'fixed'
+    backup(lab.root,checkpoint)
+    file = checkpoint/'mi.sqlite3'
+    before = hashlib.sha256(file.read_bytes()).hexdigest()
+    with lab.store.write() as db:
+        db.execute('DELETE FROM db1_evidence')
+    lab.server = SimpleNamespace(store=Store(checkpoint,lambda:T),reader='read',writer=None,worker=None)
+    assert lab.http(POST,lab.body(),'write')[0]==403
+    assert lab.read()['count']==2
+    assert lab.read(PRICES)['count']==120
+    assert hashlib.sha256(file.read_bytes()).hexdigest()==before
+
+
+def test_DB02_restart_and_no_uncertain_dispatch(lab):
+    lab.pages = dict(company=[[news('first')],[news('second')]])
+    original = lab.fetch
+    def expired(source,req,page):
+        if page==2:
+            lab.t = shift(lab.t,301)
+        return original(source,req,page)
+    lab.fetch = expired
+    lease = lab.store.reserve(lab.body(),'fixture')
+    with pytest.raises(Fault,match='LEASE_LOST'):
+        lab.server.worker.run(lease)
+    assert len(lab.rows('raw'))==1
+    lab.fetch = original
+    result = lab.run(cutoff_at=T)
+    assert 'UNCERTAIN' in result['error'] and len(lab.calls)==2
+
+
+def test_DB10_E03_repeat_correction(lab):
+    lab.t = clock(FRI,'15:30')
+    lab.pages = dict(macro=[[news('a',value=1,unit='pct')]])
+    lab.run('fri')
+    lab.t = clock(MON,'15:30')
+    lab.pages = dict(macro=[[news('b',event_id='a',value=1,unit='pct'),
+                              news('c',event_id='a',value=2,unit='pct',revision='corrected')]])
+    lab.run('mon')
+    data = lab.read()
+    assert [c['text'] for c in data['blocks'][0]['claims']]==['c']
+    assert lab.read(as_of=clock(FRI,'15:30'))['blocks'][0]['claims'][0]['text']=='a'
+
+
+def test_DB02_W04_after_response_before_page_commit(lab):
+    lab.pages = dict(macro=[[news('first')],[news('second')]])
+    worker = lab.server.worker
+    apply = worker.apply_page
+    def crash(lease,req,source,page):
+        if page==2:
+            raise SystemExit
+        return apply(lease,req,source,page)
+    worker.apply_page = crash
+    with pytest.raises(SystemExit):
+        lab.run()
+    assert len(lab.rows('raw'))==1 and len(lab.rows('inbox'))==1
+    lab.t = shift(T,301)
+    lab.server.worker = Worker(lab.store,lab,inline=True)
+    assert lab.run(cutoff_at=T)['status']=='SUCCEEDED'
+    assert len(lab.rows('raw'))==len(lab.calls)==2 and not lab.rows('inbox')
+    assert lab.read(as_of=T,code=404)['error_code']=='NO_DATA'
+
+
+def test_DB07_staged_bar_cannot_enter_precommit_replay(lab):
+    lab.pages = dict(kis=[[bar(FRI)]])
+    worker = lab.server.worker
+    apply = worker.apply_page
+    def delay(*args):
+        lab.t = shift(T,.000001)
+        return apply(*args)
+    worker.apply_page = delay
+    lab.run()
+    assert lab.read(PRICES,as_of=T,code=404)['error_code']=='NO_DATA'
+    assert lab.read(PRICES)['points'][0]['written_at']==lab.t
