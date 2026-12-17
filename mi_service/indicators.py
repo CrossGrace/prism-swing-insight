@@ -1,8 +1,9 @@
-"""On-demand technical indicators over one selected read-only daily OHLCV series."""
+"""Default persisted indicators with exact-watermark fallback over daily OHLCV."""
 import math
 import re
 
 from .store import (daily_bar_payload_revision, decode, digest, instant, local_day, now,
+                    has_indicator_materializations, put_indicator_materialization,
                     require, token)
 
 VERSION = "mi-daily-indicators-read-v1"
@@ -35,6 +36,100 @@ def _config(ma_periods):
         "macd": dict(MACD),
         "rsi": dict(RSI),
     }
+
+
+def _input_watermark(rows, *, through_day, entity, source, provider, origin,
+                     price_basis, config_hash):
+    """Fingerprint the exact visible canonical history used before one output day."""
+    used = [row for row in rows if row["d"] <= through_day]
+    require(bool(used) and used[-1]["d"] == through_day)
+    return digest(dict(
+        contract="mi-indicator-input-watermark-v1", indicator_version=VERSION,
+        entity=entity, source=source, provider=provider, origin=origin,
+        price_basis=price_basis, config_hash=config_hash, through_day=through_day,
+        rows=[dict(id=row["id"], day=row["d"], quality=row["quality"],
+                   captured=row["captured"], available=row["available"],
+                   session=row["session"], daily_finality=row["daily_finality"])
+              for row in used],
+    ))
+
+
+def materialize_default(db, *, entity, origin, price_basis, cutoff):
+    """Persist default indicators in the caller's candle-write transaction."""
+    require(db.in_transaction and has_indicator_materializations(db))
+    cutoff = instant(cutoff)
+    rows = _read_rows(db, entity, "ohlcv", "KIS", origin, price_basis,
+                      cutoff, local_day(cutoff))
+    if not rows:
+        return dict(inputRows=0, insertedRows=0)
+    config = _config(DEFAULT_MA_PERIODS)
+    config_hash = digest(config)
+    outputs = calculate(rows, entity=entity, source="ohlcv", provider="KIS",
+                        origin=origin, price_basis=price_basis,
+                        ma_periods=DEFAULT_MA_PERIODS,
+                        requested_days={row["d"] for row in rows})
+    inserted = 0
+    for item in outputs:
+        watermark = _input_watermark(rows, through_day=item["d"], entity=entity,
+                                     source="ohlcv", provider="KIS", origin=origin,
+                                     price_basis=price_basis, config_hash=config_hash)
+        payload = dict(version=VERSION, config=config, config_hash=config_hash,
+                       input_watermark=watermark, points=item["points"])
+        inserted += put_indicator_materialization(
+            db, entity=entity, source="ohlcv", provider="KIS", origin=origin,
+            price_basis=price_basis, date_key=item["d"], indicator_version=VERSION,
+            config_hash=config_hash, input_watermark=watermark,
+            materialized_as_of=cutoff, payload=payload)
+    return dict(inputRows=len(rows), insertedRows=inserted)
+
+
+def _valid_cached_points(payload, *, expected_watermark, config_hash):
+    try:
+        require(isinstance(payload, dict) and payload.get("version") == VERSION and
+                payload.get("config_hash") == config_hash and
+                payload.get("input_watermark") == expected_watermark)
+        points = payload.get("points")
+        require(isinstance(points, dict) and set(points) == set(INDICATOR_NAMES))
+        for point in points.values():
+            require(isinstance(point, dict) and type(point.get("ready")) is bool and
+                    isinstance(point.get("readiness"), str) and
+                    isinstance(point.get("source_revision"), str) and
+                    re.fullmatch(r"[0-9a-f]{64}", point["source_revision"]))
+            value = point.get("value")
+            require(value is None or (type(value) in (int, float) and math.isfinite(value)))
+        return points
+    except (TypeError, ValueError, KeyError, OverflowError):
+        return None
+
+
+def _read_materialized(db, *, rows, requested_days, entity, source, provider,
+                       origin, price_basis, cutoff, config):
+    if not requested_days or not has_indicator_materializations(db):
+        return {}
+    config_hash = digest(config)
+    cached = {}
+    for date_key in requested_days:
+        watermark = _input_watermark(rows, through_day=date_key, entity=entity,
+                                     source=source, provider=provider, origin=origin,
+                                     price_basis=price_basis, config_hash=config_hash)
+        row = db.execute("""SELECT payload FROM indicator_materializations
+            WHERE entity=? AND source=? AND provider=? AND origin=? AND price_basis=? AND day=?
+              AND indicator_version=? AND config_hash=? AND input_watermark=?
+              AND materialized_as_of<=?
+            ORDER BY materialized_as_of LIMIT 1""",
+            (entity, source, provider, origin, price_basis, date_key, VERSION,
+             config_hash, watermark, cutoff)).fetchone()
+        if row is None:
+            continue
+        try:
+            payload = decode(row["payload"])
+        except (TypeError, ValueError):
+            continue
+        points = _valid_cached_points(payload, expected_watermark=watermark,
+                                      config_hash=config_hash)
+        if points is not None:
+            cached[date_key] = points
+    return cached
 
 
 def parse_ma_periods(value):
@@ -264,10 +359,14 @@ def _point(name, value, ready, readiness, rows, config_hash, source, provider, o
 
 
 def calculate(rows, *, entity, source, provider, origin, price_basis,
-              ma_periods=DEFAULT_MA_PERIODS, requested_days=None):
+              ma_periods=DEFAULT_MA_PERIODS, requested_days=None,
+              materialized_points=None):
     """Calculate values over verified contiguous sessions; never fills a gap."""
     config = _config(tuple(ma_periods))
     config_hash = digest(config)
+    cached_points = materialized_points or {}
+    calculate_days = (None if requested_days is None
+                      else set(requested_days).difference(cached_points))
     # A rolling period only means trading sessions when the source supplies an
     # explicitly complete calendar sequence. Missing/partial calendars produce
     # raw OHLCV but no derived price indicators.
@@ -305,11 +404,13 @@ def calculate(rows, *, entity, source, provider, origin, price_basis,
 
     calculated = {}
     for segment in segments:
+        if calculate_days is not None and not any(row["d"] in calculate_days for row in segment):
+            continue
         closes = [float(row["bar"]["close"]) for row in segment]
         macd_line, macd_signal, macd_hist = _macd(closes)
         rsi_line, rsi_signal = _rsi(closes)
         for index, row in enumerate(segment):
-            if requested_days is not None and row["d"] not in requested_days:
+            if calculate_days is not None and row["d"] not in calculate_days:
                 continue
             prior = segment[:index + 1]
             values = {"volume": row["bar"]["volume"]}
@@ -340,62 +441,65 @@ def calculate(rows, *, entity, source, provider, origin, price_basis,
     for row in rows:
         if requested_days is not None and row["d"] not in requested_days:
             continue
-        values, prior = calculated.get(row["d"], ({name: None for name in INDICATOR_NAMES}, []))
         raw = row["bar"]
-        if raw is not None:
-            values["volume"] = raw["volume"]
-        points = {}
-        session = row["session"]
-        calendar_verified = bool(session and session["calendar_quality"] == "complete" and
-                                 row["d"] in calculated)
-        for name in INDICATOR_NAMES:
-            value = values[name]
-            is_raw_volume = name == "volume"
-            # Volume is the provider's reported field. Other calculations use
-            # only the current contiguous verified source segment.
-            if is_raw_volume:
-                used = [row]
-            elif name in ("ma1", "ma2", "ma3", "ma4"):
-                period = config["ma_periods"][int(name[2:]) - 1]
-                used = prior[-period:] if prior else []
-            elif name == "ichimoku_conversion":
-                used = prior[-ICHIMOKU["conversion"]:] if prior else []
-            elif name == "ichimoku_base":
-                used = prior[-ICHIMOKU["base"]:] if prior else []
-            elif name == "ichimoku_span_a":
-                used = prior[-ICHIMOKU["base"]:] if prior else []
-            elif name in ("ichimoku_span_b", "ichimoku_cloud_top", "ichimoku_cloud_bottom"):
-                used = prior[-ICHIMOKU["span_b"]:] if prior else []
-            else:
-                used = prior
-            if not used:
-                used = [row]
-            if raw is None:
-                readiness = "missing_bar"
-            elif is_raw_volume:
-                if value is None:
-                    readiness = "source_value_missing"
+        if row["d"] in cached_points:
+            points = cached_points[row["d"]]
+        else:
+            values, prior = calculated.get(
+                row["d"], ({name: None for name in INDICATOR_NAMES}, []))
+            if raw is not None:
+                values["volume"] = raw["volume"]
+            points = {}
+            session = row["session"]
+            calendar_verified = bool(session and session["calendar_quality"] == "complete" and
+                                     row["d"] in calculated)
+            for name in INDICATOR_NAMES:
+                value = values[name]
+                is_raw_volume = name == "volume"
+                # Volume is the provider's reported field. Other calculations use
+                # only the current contiguous verified source segment.
+                if is_raw_volume:
+                    used = [row]
+                elif name in ("ma1", "ma2", "ma3", "ma4"):
+                    period = config["ma_periods"][int(name[2:]) - 1]
+                    used = prior[-period:] if prior else []
+                elif name == "ichimoku_conversion":
+                    used = prior[-ICHIMOKU["conversion"]:] if prior else []
+                elif name in ("ichimoku_base", "ichimoku_span_a"):
+                    used = prior[-ICHIMOKU["base"]:] if prior else []
+                elif name in ("ichimoku_span_b", "ichimoku_cloud_top", "ichimoku_cloud_bottom"):
+                    used = prior[-ICHIMOKU["span_b"]:] if prior else []
                 else:
-                    readiness = "ready" if row["quality"] == "complete" else "ready_partial_source"
-            elif not session or session["calendar_quality"] != "complete":
-                readiness = "session_calendar_unverified"
-            elif not calendar_verified:
-                readiness = "session_gap_or_missing_bar"
-            elif value is None:
-                readiness = "warming_up"
-            elif any(item["quality"] != "complete" for item in prior):
-                readiness = "ready_partial_source"
-            else:
-                readiness = "ready"
-            cloud = name in ("ichimoku_span_a", "ichimoku_span_b",
-                             "ichimoku_cloud_top", "ichimoku_cloud_bottom")
-            plot_status = "future_session_date_not_sourced" if cloud else "same_day"
-            points[name] = _point(
-                name, value, readiness in ("ready", "ready_partial_source"), readiness,
-                used, config_hash, source, provider, origin, price_basis,
-                row["d"] if not cloud else None, plot_status,
-                ICHIMOKU["displacement_sessions"] if cloud else 0,
-                calendar=(session if calendar_verified else None))
+                    used = prior
+                if not used:
+                    used = [row]
+                if raw is None:
+                    readiness = "missing_bar"
+                elif is_raw_volume:
+                    if value is None:
+                        readiness = "source_value_missing"
+                    else:
+                        readiness = ("ready" if row["quality"] == "complete"
+                                     else "ready_partial_source")
+                elif not session or session["calendar_quality"] != "complete":
+                    readiness = "session_calendar_unverified"
+                elif not calendar_verified:
+                    readiness = "session_gap_or_missing_bar"
+                elif value is None:
+                    readiness = "warming_up"
+                elif any(item["quality"] != "complete" for item in prior):
+                    readiness = "ready_partial_source"
+                else:
+                    readiness = "ready"
+                cloud = name in ("ichimoku_span_a", "ichimoku_span_b",
+                                 "ichimoku_cloud_top", "ichimoku_cloud_bottom")
+                plot_status = "future_session_date_not_sourced" if cloud else "same_day"
+                points[name] = _point(
+                    name, value, readiness in ("ready", "ready_partial_source"), readiness,
+                    used, config_hash, source, provider, origin, price_basis,
+                    row["d"] if not cloud else None, plot_status,
+                    ICHIMOKU["displacement_sessions"] if cloud else 0,
+                    calendar=(session if calendar_verified else None))
         output.append(dict(
             d=row["d"], raw=raw, bar_quality=row["quality"], source=source,
             provider=provider, origin=origin, priceBasis=price_basis,
@@ -426,8 +530,16 @@ def read(db, *, entity, source, provider, origin, price_basis, cutoff, start, en
     rows = _read_rows(db, entity, source, provider, origin, price_basis, cutoff, end)
     days = [row["d"] for row in reversed(rows) if row["d"] >= start]
     requested = days[offset:offset + limit]
+    config = _config(tuple(ma_periods))
+    materialized = {}
+    if tuple(ma_periods) == DEFAULT_MA_PERIODS:
+        materialized = _read_materialized(
+            db, rows=rows, requested_days=set(requested), entity=entity,
+            source=source, provider=provider, origin=origin,
+            price_basis=price_basis, cutoff=cutoff, config=config)
     output = calculate(rows, entity=entity, source=source, provider=provider, origin=origin,
-                       price_basis=price_basis, ma_periods=ma_periods, requested_days=set(requested))
+                       price_basis=price_basis, ma_periods=ma_periods,
+                       requested_days=set(requested), materialized_points=materialized)
     return dict(
         items=list(reversed(output)),
         itemsNext=offset + limit if len(days) > offset + limit else None,
@@ -436,7 +548,7 @@ def read(db, *, entity, source, provider, origin, price_basis, cutoff, start, en
                             row["session"]["calendar_quality"] == "complete" for row in rows)
                         else "session_calendar_unverified"),
         inputBars=len(rows), version=VERSION,
-        config=_config(tuple(ma_periods)), configHash=digest(_config(tuple(ma_periods))),
+        config=config, configHash=digest(config),
         settingsStatus=("default_assumption_not_screenshot_confirmed"
                         if tuple(ma_periods) == DEFAULT_MA_PERIODS else "explicit_request"),
     )

@@ -153,7 +153,7 @@ def test_same_day_minute_route_clamps_time_and_drops_recycled_or_out_of_range_ro
         provider.minutes("KR.010060", day_key, "100000", same_day=True)
 
 
-def test_collector_atomic_append_revisions_idempotency_and_live_api_refresh(tmp_path):
+def test_collector_atomic_append_revisions_idempotency_and_live_api_refresh(tmp_path, monkeypatch):
     calendar = SessionCalendar(calendar_payload())
     provider = FixtureProvider(calendar)
     root = tmp_path / "private-archive"
@@ -162,7 +162,8 @@ def test_collector_atomic_append_revisions_idempotency_and_live_api_refresh(tmp_
 
     first = collect_once(root, calendar, provider, lookback_days=750)
     assert first["schemaMigration"] is False
-    assert first["indicators"] == "recalculated_on_read"
+    assert first["indicators"] == "materialized_default_on_ingest"
+    assert first["indicatorMaterializationRows"] > 0
     assert first["providerRequests"] == 4
     assert first["providerRequests"] <= MAX_CYCLE_REQUESTS
     assert [call[1] for call in provider.calls if call[0] == "daily"] == list(DAILY_TARGETS)
@@ -173,6 +174,10 @@ def test_collector_atomic_append_revisions_idempotency_and_live_api_refresh(tmp_
 
     with connect(root) as db:
         total = db.execute("SELECT count(*) FROM series").fetchone()[0]
+        materialized_total = db.execute("SELECT count(*) FROM indicator_materializations").fetchone()[0]
+        assert materialized_total == first["indicatorMaterializationRows"]
+        assert db.execute("SELECT count(*) FROM indicator_materializations WHERE day=?",
+                          (today,)).fetchone()[0] == 0
         daily_today = db.execute("SELECT quality,payload FROM series WHERE entity='KR.010060' AND day=? AND slot='1d'",
                                  (today,)).fetchone()
         assert daily_today["quality"] == "partial"
@@ -180,18 +185,28 @@ def test_collector_atomic_append_revisions_idempotency_and_live_api_refresh(tmp_
         minute = db.execute("SELECT quality,payload FROM series WHERE entity='KR.010060' AND slot LIKE '1m:%'").fetchone()
         assert minute["quality"] == "partial"
         assert decode(minute["payload"])["time_label_semantics"] == "provider_label_unverified"
-        response = query(db, "indicators", dict(
-            entity="KR.010060", source="ohlcv", provider="KIS", origin="late",
-            priceBasis="unadjusted", asOf=now(), **{"from": calendar.first, "to": today}))
+        import mi_service.indicators as indicators
+
+        def cache_only(_):
+            raise AssertionError("ingest materialization should satisfy the default read")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(indicators, "_macd", cache_only)
+            patch.setattr(indicators, "_rsi", cache_only)
+            response = query(db, "indicators", dict(
+                entity="KR.010060", source="ohlcv", provider="KIS", origin="late",
+                priceBasis="unadjusted", asOf=now(), **{"from": calendar.first, "to": today}))
         assert response["inputBars"] == len(calendar.sessions) - 1
         assert response["items"][0]["d"] == calendar.sessions[-2].date
         assert response["items"][0]["points"]["ma4"]["ready"]
 
     second = collect_once(root, calendar, provider, lookback_days=750)
     assert second["insertedRows"] == 0
+    assert second["indicatorMaterializationRows"] == 0
     assert all(result["requestedFrom"] == calendar.sessions[-3].date for result in second["daily"])
     with connect(root) as db:
         assert db.execute("SELECT count(*) FROM series").fetchone()[0] == total
+        assert db.execute("SELECT count(*) FROM indicator_materializations").fetchone()[0] == materialized_total
 
     revised_day = calendar.sessions[-2].date
     old_cutoff = now()
@@ -203,10 +218,12 @@ def test_collector_atomic_append_revisions_idempotency_and_live_api_refresh(tmp_
     provider.revisions[("KR.010060", revised_day)] = 5.0
     third = collect_once(root, calendar, provider, lookback_days=750)
     assert third["insertedRows"] == 1
+    assert third["indicatorMaterializationRows"] > 0
     with connect(root) as db:
         rows = list(db.execute("SELECT payload FROM series WHERE entity='KR.010060' AND day=? AND slot='1d'",
                                (revised_day,)))
         assert len(rows) == 2
+        assert db.execute("SELECT count(*) FROM indicator_materializations").fetchone()[0] > materialized_total
         assert query(db, "indicators", dict(
             entity="KR.010060", source="ohlcv", provider="KIS", origin="late",
             priceBasis="unadjusted", asOf=old_cutoff,
@@ -242,8 +259,7 @@ def test_collector_gap_report_future_rows_and_failure_are_atomic(tmp_path):
         assert db.execute("SELECT count(*) FROM series").fetchone()[0] == before
 
     # A write-time failure after earlier rows have been inserted must roll
-    # back the entire candle batch. Indicators remain on-demand from the same
-    # persisted canonical series and therefore cannot become partially stale.
+    # back the entire candle and derived-indicator batch.
     with connect(root, write=True) as db:
         with db:
             db.execute("""CREATE TRIGGER reject_kosdaq_fixture BEFORE INSERT ON series
@@ -257,8 +273,61 @@ def test_collector_gap_report_future_rows_and_failure_are_atomic(tmp_path):
         with db:
             db.execute("DROP TRIGGER reject_kosdaq_fixture")
 
+    with connect(root) as db:
+        materializations_before = db.execute(
+            "SELECT count(*) FROM indicator_materializations").fetchone()[0]
+    revised_day = calendar.sessions[-2].date
+    atomic = FixtureProvider(calendar)
+    atomic.revisions[("KR.010060", revised_day)] = 9.0
+    with connect(root, write=True) as db:
+        with db:
+            db.execute("""CREATE TRIGGER reject_indicator_fixture BEFORE INSERT
+                ON indicator_materializations WHEN NEW.entity='KR.010060'
+                BEGIN SELECT RAISE(ABORT, 'fixture materialization rollback'); END""")
+    with pytest.raises(sqlite3.IntegrityError):
+        collect_once(root, calendar, atomic, lookback_days=10)
+    with connect(root) as db:
+        assert db.execute("SELECT count(*) FROM series").fetchone()[0] == before
+        assert db.execute("SELECT count(*) FROM indicator_materializations").fetchone()[0] == \
+            materializations_before
+    with connect(root, write=True) as db:
+        with db:
+            db.execute("DROP TRIGGER reject_indicator_fixture")
+
     outside = SessionCalendar(calendar_payload(today=datetime.now(KST).date() - timedelta(days=2), days=10))
     untouched = FixtureProvider(outside)
     with pytest.raises(ValueError):
         collect_once(root, outside, untouched)
     assert untouched.requests == 0
+
+
+def test_first_optional_materialization_schema_is_transactional_and_stays_v1(tmp_path):
+    calendar = SessionCalendar(calendar_payload(days=130))
+    root = tmp_path / "archive-v1"
+    with connect(root, init="archive", write=True) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert db.execute("SELECT 1 FROM sqlite_master WHERE name='indicator_materializations'").fetchone() is None
+
+    with connect(root, write=True) as db:
+        with db:
+            db.execute("""CREATE TRIGGER reject_first_candle BEFORE INSERT ON series
+                WHEN NEW.entity='KR.010060'
+                BEGIN SELECT RAISE(ABORT, 'first ingest rollback'); END""")
+    with pytest.raises(sqlite3.IntegrityError):
+        collect_once(root, calendar, FixtureProvider(calendar), lookback_days=130,
+                     collect_minutes=False)
+    with connect(root) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM series").fetchone()[0] == 0
+        assert db.execute("SELECT 1 FROM sqlite_master WHERE name='indicator_materializations'").fetchone() is None
+
+    with connect(root, write=True) as db:
+        with db:
+            db.execute("DROP TRIGGER reject_first_candle")
+    result = collect_once(root, calendar, FixtureProvider(calendar), lookback_days=130,
+                          collect_minutes=False)
+    assert result["schemaMigration"] is False
+    with connect(root) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM series").fetchone()[0] > 0
+        assert db.execute("SELECT count(*) FROM indicator_materializations").fetchone()[0] > 0

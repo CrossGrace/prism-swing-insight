@@ -5,7 +5,7 @@ import pytest
 
 from mi_service.api import query
 from mi_service.providers import Job, normalize
-from mi_service.store import connect, daily_bar_payload_revision, put
+from mi_service.store import connect, daily_bar_payload_revision, now, put
 
 ENTITY = "KR.010060"
 SOURCE = "ohlcv"
@@ -154,6 +154,69 @@ def test_known_flat_fixture_values_and_warmup(tmp_path):
         assert db.execute("SELECT count(*) FROM series").fetchone()[0] == 120
         with pytest.raises(sqlite3.OperationalError):
             db.execute("DELETE FROM series")
+
+
+def test_default_materialization_exact_watermark_legacy_fallback_and_immutability(tmp_path, monkeypatch):
+    from mi_service import indicators
+    from mi_service.store import ensure_indicator_materializations
+
+    days = weekdays("2026-01-05", 65)
+    root = tmp_path / "materialized"
+    with connect(root, init="fixture", write=True) as db:
+        assert add_series(db, days) == len(days)
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert not indicators.has_indicator_materializations(db)
+    read_params = params(**{"from": days[-1], "to": days[-1], "limit": 1})
+    with connect(root) as db:
+        fallback = query(db, "indicators", read_params)
+
+    with connect(root, write=True) as db:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            ensure_indicator_materializations(db)
+            result = indicators.materialize_default(
+                db, entity=ENTITY, origin=ORIGIN, price_basis=BASIS, cutoff=AS_OF)
+        assert result == dict(inputRows=len(days), insertedRows=len(days))
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+    with connect(root) as db:
+        count = db.execute("SELECT count(*) FROM indicator_materializations").fetchone()[0]
+        assert count == len(days)
+
+    def cache_must_be_used(_):
+        raise AssertionError("matching default materialization should avoid indicator recompute")
+
+    monkeypatch.setattr(indicators, "_macd", cache_must_be_used)
+    with connect(root) as db:
+        cached = query(db, "indicators", read_params)
+    assert cached == fallback
+    monkeypatch.undo()
+
+    with connect(root) as db:
+        explicit = query(db, "indicators", dict(read_params, maPeriods="5,20,61,121"))
+    assert explicit["settingsStatus"] == "explicit_request"
+    assert explicit["items"][0]["points"]["ma4"]["value"] is None
+
+    # A v1 reader/writer only sees the canonical tables and unchanged records
+    # view. The optional table does not alter the schema contract it validates.
+    with connect(root, write=True) as db:
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("UPDATE indicator_materializations SET payload='{}'")
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM records WHERE kind='series'").fetchone()[0] == len(days)
+
+        revised_day = days[-1]
+        revised = bar_payload(revised_day, len(days) - 1, 103.0, sequence=len(days) - 1)
+        with db:
+            put(db, "series", ENTITY, revised_day, SOURCE, "v1-writer-revision", ORIGIN,
+                stamp(revised_day), stamp(revised_day), revised, "1d", "complete")
+
+    # The current read API must follow canonical rows written by a v1 writer;
+    # the now-mismatched materialization is a cache miss, not a source of truth.
+    with connect(root) as db:
+        refreshed = query(db, "indicators", params(asOf=now(), **{
+            "from": days[-1], "to": days[-1], "limit": 1}))
+        assert refreshed["items"][0]["raw"]["close"] == 103.0
+        assert refreshed["items"][0]["points"]["ma1"]["value"] == pytest.approx(100.6)
 
 
 def test_wilder_rsi_known_nonflat_value_and_macd_seed():

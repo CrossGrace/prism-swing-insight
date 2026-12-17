@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 KST = ZoneInfo("Asia/Seoul")
 TABLES = ("market", "sector", "stock", "summary", "series")
+# VERSION is the public MI API schema. SQLite storage has its own additive version.
 VERSION = 1
 APP = 0x4D493031
 
@@ -94,6 +95,37 @@ def migrate(db, lane):
     db.commit()
 
 
+def ensure_indicator_materializations(db):
+    """Create the optional derived cache inside the current ingest transaction.
+
+    The canonical MI schema stays at v1. Older readers and writers accept extra
+    SQLite objects while continuing to use the unchanged canonical tables/view.
+    """
+    require(db.in_transaction)
+    db.execute("""CREATE TABLE IF NOT EXISTS indicator_materializations(
+        id TEXT PRIMARY KEY,
+        entity TEXT NOT NULL, source TEXT NOT NULL, provider TEXT NOT NULL,
+        origin TEXT NOT NULL, price_basis TEXT NOT NULL, day TEXT NOT NULL,
+        indicator_version TEXT NOT NULL, config_hash TEXT NOT NULL,
+        input_watermark TEXT NOT NULL, materialized_as_of TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        UNIQUE(entity,source,provider,origin,price_basis,day,
+               indicator_version,config_hash,input_watermark))""")
+    db.execute("""CREATE INDEX IF NOT EXISTS indicator_materializations_lookup ON
+        indicator_materializations(entity,source,provider,origin,price_basis,day,
+                                   indicator_version,config_hash,materialized_as_of)""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS indicator_materializations_no_update
+        BEFORE UPDATE ON indicator_materializations
+        BEGIN SELECT RAISE(ABORT, 'indicator materializations are immutable'); END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS indicator_materializations_no_delete
+        BEFORE DELETE ON indicator_materializations
+        BEGIN SELECT RAISE(ABORT, 'indicator materializations are immutable'); END""")
+    columns = {row[1] for row in db.execute("PRAGMA table_info(indicator_materializations)")}
+    require({"id", "entity", "source", "provider", "origin", "price_basis", "day",
+             "indicator_version", "config_hash", "input_watermark", "materialized_as_of",
+             "payload"} <= columns)
+
+
 @contextmanager
 def connect(root, *, write=False, init=None):
     root = Path(root)
@@ -157,6 +189,38 @@ def daily_bar_payload_revision(entity, date_key, slot, payload):
                        provider=token(payload.get("provider")),
                        price_basis=token(payload.get("price_basis")),
                        ohlcv=values + [volume], volume_status=payload.get("volume_status")))
+
+
+def has_indicator_materializations(db):
+    return db.execute("""SELECT 1 FROM sqlite_master
+        WHERE type='table' AND name='indicator_materializations'""").fetchone() is not None
+
+
+def put_indicator_materialization(db, *, entity, source, provider, origin, price_basis,
+                                  date_key, indicator_version, config_hash,
+                                  input_watermark, materialized_as_of, payload):
+    """Append one immutable derived row for an exact canonical input watermark."""
+    require(db.in_transaction and has_indicator_materializations(db))
+    scope = (token(entity), token(source), token(provider), token(origin), token(price_basis),
+             day(date_key), token(indicator_version), token(config_hash), token(input_watermark))
+    require(re.fullmatch(r"[0-9a-f]{64}", scope[-2]) and
+            re.fullmatch(r"[0-9a-f]{64}", scope[-1]))
+    at = instant(materialized_as_of)
+    body = encode(payload)
+    require(len(body.encode()) <= 65536)
+    ident = digest(["indicator-materialization-v1", *scope])
+    bindings = (*scope,)
+    existing = db.execute("""SELECT id,payload FROM indicator_materializations
+        WHERE entity=? AND source=? AND provider=? AND origin=? AND price_basis=? AND day=?
+          AND indicator_version=? AND config_hash=? AND input_watermark=?""", bindings).fetchone()
+    if existing is not None:
+        require(existing["id"] == ident and existing["payload"] == body)
+        return 0
+    return db.execute("""INSERT INTO indicator_materializations
+        (id,entity,source,provider,origin,price_basis,day,indicator_version,config_hash,
+         input_watermark,materialized_as_of,payload)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (ident, *scope, at, body)).rowcount
 
 
 def put(db, kind, entity, date_key, source, vintage, origin, captured, available,
