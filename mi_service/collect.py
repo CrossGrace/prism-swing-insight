@@ -11,7 +11,7 @@ from pathlib import Path
 from .delivery import OCI, check_markers, due_state
 from .imports import FRED, check_tree
 from .providers import Job, https_transport
-from .research import IncompleteSections, build_request, end_date, indicator, sections
+from .research import IncompleteSections, build_request, end_date, indicator, reviewed_originals, sections
 from .store import (connect, day, decode, digest, encode, instant, lane, local_day,
                     now, put, require)
 
@@ -26,6 +26,7 @@ def configure(parser):
     parser.add_argument("--day", type=day)
     parser.add_argument("--late", action="store_true")
     parser.add_argument("--summary-units", type=int)
+    parser.add_argument("--global-original", action="append", nargs=2, metavar=("HTTPS_URL", "RELEASE_AT"))
     parser.add_argument("--retry", action="store_true")
     for name in ("max-requests", "budget", "agent-units"):
         parser.add_argument("--" + name, type=int, required=True)
@@ -204,6 +205,18 @@ def run(db, args, data, clock):
         ((kind='market' AND entity='GLOBAL') OR (kind='stock' AND entity=?))""",
                   (date, OCI)).fetchone():
         return stop("blocked", "existing_daily")
+    originals = None
+    refs = getattr(args, "global_original", None)
+    if refs:
+        if not (args.late and args.retry and date == local_day(start)
+                and start >= max(cutoff, instant(session["marketOpen"]))):
+            return stop("blocked", "originals_window")
+        originals = reviewed_originals(refs, session)
+        if not all((row := last(k)) and row["status"] == "complete" and row["payload"] for k in FRED):
+            return stop("blocked", "fred_cache_required")
+        previous = last("GLOBAL")
+        if not previous or previous["status"] not in ("missing", "partial", "error"):
+            return stop("blocked", "originals_retry_required")
     keys = {}
     if args.live:
         keys = dict(fred=os.getenv("FRED_API_KEY"), agent=os.getenv("PERPLEXITY_API_KEY"))
@@ -231,6 +244,8 @@ def run(db, args, data, clock):
             if not args.retry:
                 return stop("incomplete", "retry_required")
         started = clock()
+        if originals and local_day(started) != date:
+            return stop("blocked", "originals_window")
         if started >= cutoff and not args.late:
             return stop("missing", "window_closed")
         units = 1 if target in FRED else args.agent_units
@@ -244,6 +259,9 @@ def run(db, args, data, clock):
         diagnostics = {"validation_stage": "transport_contract"}
         try:
             context = [payloads[k] for k in sorted(FRED) if k in payloads], started
+            reviewed = originals if target == "GLOBAL" else None
+            if reviewed:
+                context = (*context, reviewed)
             code, raw = fetch(job, context, data, keys)
             at = clock()
             sha = hashlib.sha256(raw).hexdigest() if code == 200 and len(raw) <= 262144 else None
@@ -263,9 +281,10 @@ def run(db, args, data, clock):
                 diagnostics["validation_stage"] = "provider_payload"
                 same_day = (args.late and start >= max(cutoff, instant(session["marketOpen"]))
                             and date == local_day(start) == local_day(started) == local_day(at))
+                require(not reviewed or same_day)
                 item = (indicator(job, body, at) if target in FRED else
                         sections(target, body, date, started, diagnostics,
-                                 display=display if same_day else None))
+                                 display=display if same_day else None, originals=reviewed))
                 if item:
                     validate_payload(item, at, diagnostics)
                 value = item
@@ -295,6 +314,8 @@ def run(db, args, data, clock):
                     f"{name}={why}" for name, why in diagnostics["unavailable"].items())
             elif reason == "invalid_response":
                 detail = "invalid_response:" + diagnostics["validation_stage"]
+            if reviewed and value:
+                detail = "accepted_originals"
             receipt = record(target, status, detail, received=at, code=code, sha=sha, payload=value or partial)
             if not value:
                 result = record("pair", "incomplete", reason)

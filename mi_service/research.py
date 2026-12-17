@@ -23,8 +23,27 @@ def source_cutoff(report, started):
     return min(started, instant(report + "T23:59:59.999999+09:00"))
 
 
+def reviewed_originals(refs, session):
+    """Only operator-reviewed search targets. Never fetch a supplied URL."""
+    us = day(session["usSession"])
+    suffix = date.fromisoformat(us).strftime("%m%d%Y")
+    fed = "https://www.federalreserve.gov/releases/g17/" + us.replace("-", "") + "/"
+    releases = {"https://www.bls.gov/news.release/archives/ecec_" + suffix + ".htm",
+                fed + "g17.pdf", fed + "default.htm"}
+    require(2 <= len(refs) <= 4)
+    urls = {url: instant(stamp) for url, stamp in refs}
+    require(len(refs) == len(urls) and all(t[:10] == us for t in urls.values()))
+    close = [u for u in urls if re.fullmatch(r"https://www[.]nasdaq[.]com/articles/[a-z0-9-]{1,180}", u)]
+    events = [u for u in urls if u in releases]
+    require(len(close) == 1 and len(events) + 1 == len(urls))
+    require(urls[close[0]] >= instant(session["usClose"]))
+    return dict(overnight=close, events=events, usSession=us, releases=urls)
+
+
 def build_request(job, key, context):
-    indicators, started = context
+    require(len(context) in (2, 3))
+    indicators, started = context[:2]
+    originals = context[2] if len(context) == 3 else None
     if job.source == "fred":
         method, url, headers, fields = request(job, key)
         fields.pop("observation_start")
@@ -56,7 +75,17 @@ def build_request(job, key, context):
               "Otherwise provide a nonempty summary supported by every cited result. "
               "Use supplied FRED observations with their dates and flag stale values. "
               + encode(indicators))
-    body = dict(input=prompt, effort="low", max_output_tokens=2000, tools=[dict(type="web_search")],
+    search = dict(type="web_search")
+    if originals:
+        require(job.target == "GLOBAL" and originals["usSession"] <= last_full_day)
+        before = date.fromisoformat(cutoff[:10]).strftime("%m/%d/%Y")
+        search["filters"] = dict(search_before_date_filter=before, last_updated_before_filter=before)
+        prompt += (" Search the exact reviewed URLs below. For overnight use the US session close "
+                   "article only. For events use dated release archives only, not schedules or live pages. "
+                   "Use separate Korean sources for domestic. Cite only matching search result IDs. "
+                   "Never infer publication from an update or infer pre-open availability from FRED. "
+                   "These are search targets, not evidence: " + encode({k: originals[k] for k in ("overnight", "events", "usSession")}))
+    body = dict(input=prompt, effort="low", max_output_tokens=2000, tools=[search],
                 store=False, response_format=dict(type="json_schema",
                 json_schema=dict(name="prism_daily", schema=schema)))
     return "POST", "https://api.perplexity.ai/v1/agent", {"Authorization": "Bearer " + key}, body
@@ -170,7 +199,7 @@ class IncompleteSections(ValueError):
     """Only fixed contract names and codes, never model-generated text."""
 
 
-def sections(target, body, report, started, diagnostics=None, *, display=None):
+def sections(target, body, report, started, diagnostics=None, *, display=None, originals=None):
     # Fixed labels only. Never propagate provider fields or exception text.
     if diagnostics is None:
         diagnostics = {}
@@ -206,6 +235,10 @@ def sections(target, body, report, started, diagnostics=None, *, display=None):
         for ident in ids:
             diagnostics["validation_stage"] = "citation_id"
             link = links[ident]
+            if originals and name in ("overnight", "events") and (
+                    link.get("url") not in originals[name] or link.get("date") != originals["usSession"]):
+                unavailable.setdefault(name, "original_mismatch")
+                continue
             diagnostics["validation_stage"] = "citation_time"
             problem, stamp = citation_time(link, report, cutoff)
             if problem:
@@ -219,15 +252,33 @@ def sections(target, body, report, started, diagnostics=None, *, display=None):
                 excluded.append(problem)
                 continue
             source = dict(url=link["url"], title=link["title"][:240], date=link["date"], publishedAt=stamp)
+            if originals:
+                if name == "domestic":
+                    if link["url"] in originals["events"] + originals["overnight"]:
+                        unavailable[name] = "wrong_section"
+                        continue
+                else:
+                    release = originals["releases"][link["url"]]
+                    if (release > cutoff or (stamp and stamp != release)
+                            or (link.get("last_updated") and link["last_updated"] < link["date"])):
+                        unavailable[name] = "original_mismatch"
+                        continue
+                    source.update(usSession=originals["usSession"], searchResultId=ident,
+                                  reviewedReleaseAt=release, requestCutoff=cutoff)
             if link.get("last_updated") is not None:
                 source["lastUpdated"] = link["last_updated"]
             sources.append(source)
         # A summary citing even one ambiguous source cannot be salvaged by
         # dropping that citation. Still validate every other section and ID.
+        if originals and excluded:
+            unavailable.setdefault(name, "citation_" + excluded[0])
         if name in unavailable:
             if display is not None and unavailable[name] in ("date_missing", "date_only", "update_only"):
                 refs = [display_source(links[i], report, cutoff) for i in ids]
-                if all(refs):
+                if all(refs) and (not originals or all(
+                        ref["url"] in originals.get(name, ()) and
+                        ref["publishedAt"] in (None, originals["releases"][ref["url"]])
+                        for ref in refs)):
                     display[name] = refs
             continue
         if not sources:
@@ -239,6 +290,11 @@ def sections(target, body, report, started, diagnostics=None, *, display=None):
             section["excludedSources"] = len(excluded)
         result.append(section)
     if unavailable:
+        if originals and display is not None:
+            # Retain only fully validated references, never the rejected model text.
+            for section in result:
+                if section["id"] in ("overnight", "events"):
+                    display[section["id"]] = section["sources"]
         diagnostics.update(coverage="partial_sections" if result else "missing_sections",
                            validation_stage="section_coverage", unavailable=unavailable)
         raise IncompleteSections

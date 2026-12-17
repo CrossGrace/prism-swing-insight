@@ -48,11 +48,14 @@ def query(db, route, params):
                     item["attempt"] = dict(db.execute("""SELECT due_state,due_at,received_at,
                         http_status,response_sha256,session_sha256 FROM daily_attempt_v1 WHERE seq=?""",
                         (item["seq"],)).fetchone())
-                    if item["status"] == "partial":
+                    if item["status"] == "partial" or item["reason"] == "accepted_originals":
                         refs = db.execute("SELECT payload FROM daily_attempt_v1 WHERE seq=?",
                                           (item["seq"],)).fetchone()[0]
+                        sources = json.loads(refs)
+                        if item["reason"] == "accepted_originals":
+                            sources = {section["id"]: section["sources"] for section in sources}
                         item["attempt"]["display"] = dict(
-                            sources=json.loads(refs), captured=item["attempt"]["received_at"],
+                            sources=sources, captured=item["attempt"]["received_at"],
                             available=item["at"], origin="fixture" if result["lane"] == "fixture" else "late",
                             decisionEligible=False, pit=False)
                 if item["source"] == "delivery.v1":

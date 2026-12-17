@@ -193,3 +193,27 @@ published_at은 항상 제공된다고 가정하지 않습니다. 실제 수신 
   origin은 실제 지연 수신이면 late, 시험이면 fixture입니다. pit와 decisionEligible은 false입니다.
 - CLI의 display_sections는 출처만 기록한 섹션입니다. 보고서 쌍은 incomplete, 종료 코드는 1입니다.
   모델 문장, DAILY 보고서, Luna 입력으로 사용하지 않습니다. 과거일과 장전은 기존 검증을 유지합니다.
+
+## GLOBAL 원출처 지정 재검증
+
+같은 서울 거래일의 개장 이후, FRED 9건이 저장돼 있고 GLOBAL이 실패로 끝난 경우에만
+`collect --late --retry`에 `--global-original HTTPS_URL RELEASE_AT`을 반복해 지정합니다.
+기본 경로와 장전·과거일 검증은 그대로 유지합니다.
+
+- 운영자가 실제 원문에서 확인한 이전 미국 거래일의 Nasdaq 게재 마감 기사 한 건과
+  BLS ECEC 날짜별 보도자료 또는 연준 G.17 날짜별 발표문을 지정합니다.
+  시각은 시간대를 명시합니다. 일정표와 갱신일은 발행 근거로 사용할 수 없습니다.
+  Nasdaq 게재처와 기사 작성자는 구분합니다. 입력 시각은 운영자 확인값이며 자동 추출하지 않습니다.
+- [Perplexity 검색 필터](https://docs.perplexity.ai/docs/agent-api/tools/web-search)로 발행일과
+  갱신일을 요청 시각의 UTC 날짜 이전으로 한정합니다. 당일 문서를 놓칠 수 있는 보수적인 재검증입니다.
+  검색 대상 URL만 전달하며 원문을 직접 내려받거나 모델에 검토 시각을 제공하지 않습니다.
+  검색 결과의 ID, 정확한 HTTPS 주소, 섹션과 미국 거래일을 대조합니다.
+  명시적 발행 시각이 있으면 검토 시각과 일치해야 합니다. 검색 결과가 날짜만 제공하면
+  publishedAt은 null입니다. reviewedReleaseAt으로 누락이나 update_only를 통과시키지 않습니다.
+  페이지 본문 진위와 요약의 의미 일치까지 자동 검증하지는 않습니다.
+- requestCutoff는 요청 기준, received_at은 실제 수신, 영수증 at은 해당 결과의 가용 시각입니다.
+  /v1/receipts의 accepted_originals는 GLOBAL 검증 결과입니다. attempt.display에는 출처만 노출합니다.
+  partial의 출처는 참고용이며 해당 요약 문장은 저장하지 않습니다. 검증된 이전 거래일 원출처도
+  다른 필수 섹션 누락 시 부분 영수증에만 보존할 수 있습니다.
+- 국내 시장, OCI 기업·시장·공급망·정책은 별도 근거가 필요합니다. FRED의 관측일과 실제 수신 시각은
+  구분합니다. 두 보고서의 동시 커밋 전에는 DAILY 내역과 AI 요약이 없어야 합니다.
