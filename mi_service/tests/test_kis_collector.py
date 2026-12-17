@@ -244,7 +244,7 @@ def test_collector_gap_report_future_rows_and_failure_are_atomic(tmp_path):
     gap_day = calendar.sessions[-4].date
     provider.omit["INDEX.KOSPI"] = {gap_day}
     result = collect_once(root, calendar, provider, lookback_days=10)
-    assert gap_day in result["daily"][1]["missingSessions"]
+    assert [item["missingSessions"] for item in result["daily"]] == [[], [gap_day], []]
 
     bad = FixtureProvider(calendar)
     bad.omit["INDEX.KOSDAQ"] = {calendar.last}

@@ -362,8 +362,8 @@ def collect_once(root, calendar, provider, *, lookback_days=240, collect_minutes
                 continue
             normalized[key] = (payload, session)
         require(len(normalized) <= MAX_ROWS_PER_CYCLE)
-        expected = [item.date for item in calendar.between(start, today)]
-        missing = [day_key for day_key in expected if day_key not in normalized]
+        expected = [item.date for item in calendar.between(start, today) if item.close_at <= receipt_at]
+        missing = [day_key for day_key in expected if (entity, day_key) not in normalized]
         for (_, day_key), (payload, session) in normalized.items():
             values = [payload.get(k) for k in ("open", "high", "low", "close", "volume")]
             vintage = "kis-" + digest([entity, day_key, "1d", payload])[:32]
