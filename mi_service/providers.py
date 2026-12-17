@@ -58,10 +58,10 @@ def request(job, key, corp=None):
             dict(query=f"{job.target} {job.date}", max_results=5, search_type="web"))
 
 
-def https_transport(keys, corp=None):
+def https_transport(keys, corp=None, *, build=request):
     """Explicit library opt-in only. Fixed hosts, no redirects, no raw diagnostics."""
     def fetch(job, *, timeout, max_bytes):
-        method, endpoint, headers, fields = request(job, keys[job.source], corp)
+        method, endpoint, headers, fields = build(job, keys[job.source], corp)
         url = urlsplit(endpoint)
         conn = HTTPSConnection(url.hostname, timeout=timeout)
         try:

@@ -17,6 +17,9 @@ def query(db, route, params):
     result = dict(api=1, schema=VERSION, lane=lane(db), asOf=cut, date=today, pit=False)
     if route == "status":
         require(not params)
+        daily = db.execute("""SELECT * FROM receipts WHERE source='daily.v1' AND target='pair'
+            AND day=? AND at<=? ORDER BY seq DESC LIMIT 1""", (today, cut)).fetchone()
+        result["daily"] = dict(daily) if daily else {"status": "no_run"}
         result["coverage"] = [dict(r) for r in db.execute("""
             SELECT kind, entity, origin, quality, source, CASE WHEN kind='series' THEN substr(slot,1,2) ELSE slot END AS interval,
                    min(day) AS first, max(day) AS last, count(distinct day) AS days,
@@ -39,6 +42,16 @@ def query(db, route, params):
         for item in items:
             if "payload" in item:
                 item["payload"] = json.loads(item["payload"])
+        if name == "issues" or route == "receipts":
+            for item in items:
+                if item["source"] == "daily.v1":
+                    item["attempt"] = dict(db.execute("""SELECT due_state,due_at,received_at,
+                        http_status,response_sha256,session_sha256 FROM daily_attempt_v1 WHERE seq=?""",
+                        (item["seq"],)).fetchone())
+                if item["source"] == "delivery.v1":
+                    item["delivery"] = dict(db.execute("""SELECT kind,entity,due_state,due_at,
+                        announced_at,received_at FROM receipt_delivery_v1 WHERE seq=?""",
+                        (item["seq"],)).fetchone())
         result[name] = items
         result[name + "Next"] = start + size if len(rows) > size else None
 
@@ -66,7 +79,8 @@ def query(db, route, params):
         latest("day=? AND (kind IN ('market','sector') OR (entity IN ('GLOBAL',?) AND kind IN ('stock','summary')))",
                [today, entity], name="current", start=current_offset, size=100)
         page("""SELECT * FROM receipts WHERE day=? AND at<=? AND seq IN (
-                    SELECT max(seq) FROM receipts WHERE day=? AND at<=? GROUP BY job)
+                    SELECT max(seq) FROM receipts WHERE day=? AND at<=?
+                    AND NOT (source IN ('delivery.v1','daily.v1') AND status='not_due') GROUP BY job)
                     AND status<>'complete' ORDER BY seq DESC""",
              [today, cut, today, cut], name="issues", start=0, size=30)
         return result

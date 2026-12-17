@@ -55,7 +55,7 @@ def reconstructed(row):
             or any(map(reconstructed, row.values())))
 
 
-def editorial(db, row, fixture):
+def editorial(db, row, fixture, *, received_at=None):
     phase = row["phase"]
     require(phase in ("late", "reconstructed", "preopen"))
     stamp = instant(row.get("collected_at") or row["captured_at"])
@@ -77,6 +77,9 @@ def editorial(db, row, fixture):
             # DAILY FRED vintages only specify a calendar date.
             if item.get("id") in FRED and item.get("vintage") is not None:
                 times.append(instant(day(item["vintage"]) + "T23:59:59.999999+00:00"))
+    if received_at is not None:
+        require(max(times) <= received_at)
+        times.append(received_at)
     available = max(times)
 
     def provenance(value):
