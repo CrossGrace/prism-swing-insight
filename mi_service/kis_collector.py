@@ -435,13 +435,16 @@ def collect_once(root, calendar, provider, *, lookback_days=240, collect_minutes
 
     materialization_rows = 0
     materialization_inputs = 0
-    materialization_cutoff = instant(now())
     with connect(root, write=True) as db:
         require(lane(db) == "archive")
         with db:
             db.execute("BEGIN IMMEDIATE")
             ensure_indicator_materializations(db)
             inserted = sum(put(db, *item) for item in fetched)
+            # Establish the knowledge cutoff after canonical inserts so this
+            # ingest can materialize its just-written rows without admitting
+            # rows inserted after this collector transaction's cutoff.
+            materialization_cutoff = instant(now())
             for entity in DAILY_TARGETS:
                 basis = "unadjusted" if entity == "KR.010060" else "index_reported"
                 origins = [row[0] for row in db.execute("""SELECT DISTINCT origin FROM series

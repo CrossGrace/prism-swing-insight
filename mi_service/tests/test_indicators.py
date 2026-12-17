@@ -1,11 +1,12 @@
 import sqlite3
 from datetime import date, timedelta
+from unittest.mock import patch
 
 import pytest
 
 from mi_service.api import query
 from mi_service.providers import Job, normalize
-from mi_service.store import connect, daily_bar_payload_revision, now, put
+from mi_service.store import connect, daily_bar_payload_revision, instant, now, put
 
 ENTITY = "KR.010060"
 SOURCE = "ohlcv"
@@ -15,6 +16,9 @@ BASIS = "unadjusted"
 CALENDAR = dict(calendar_source="test-calendar", calendar_revision="weekday-fixture-v1",
                 calendar_quality="complete")
 AS_OF = "2026-12-16T12:00:00+09:00"
+# Stable writer knowledge time for archived fixtures. `put()` normally records
+# wall-clock insertion time, which would be after these tests' historical asOf.
+FIXTURE_INSERTED_AT = "2026-02-01T03:00:00.000000+00:00"
 
 
 def weekdays(start, count):
@@ -40,6 +44,13 @@ def stamp(day):
     return day + "T16:00:00+09:00"
 
 
+def put_fixture(db, *args, inserted_at=FIXTURE_INSERTED_AT, **kwargs):
+    from mi_service import store
+
+    with patch.object(store, "now", return_value=inserted_at):
+        return put(db, *args, **kwargs)
+
+
 def add_series(db, days, *, closes=None, origin=ORIGIN, source=SOURCE, basis=BASIS,
                vintage="initial", quality="complete", calendar=True):
     inserted = 0
@@ -49,8 +60,8 @@ def add_series(db, days, *, closes=None, origin=ORIGIN, source=SOURCE, basis=BAS
             payload = bar_payload(day_key, index, close, sequence=index, basis=basis)
             if not calendar:
                 payload.pop("session")
-            inserted += put(db, "series", ENTITY, day_key, source, vintage, origin,
-                            stamp(day_key), stamp(day_key), payload, "1d", quality)
+            inserted += put_fixture(db, "series", ENTITY, day_key, source, vintage, origin,
+                                    stamp(day_key), stamp(day_key), payload, "1d", quality)
     return inserted
 
 
@@ -96,8 +107,9 @@ def store_cutoff_day(root, *, day_key="2026-12-16", captured, available,
                     revision = "0" * 64
                 payload["daily_finality"] = finality_for(
                     close_at, session, status=status, bar_revision=revision)
-            put(db, "series", ENTITY, day_key, SOURCE, "initial", ORIGIN,
-                captured, available, payload, "1d", quality)
+            put_fixture(db, "series", ENTITY, day_key, SOURCE, "initial", ORIGIN,
+                        captured, available, payload, "1d", quality,
+                        inserted_at=instant(available))
 
 
 def read_day(root, day_key, as_of):
@@ -244,12 +256,12 @@ def test_calendar_is_required_and_session_gaps_reset_warmup(tmp_path):
             for index, day_key in enumerate(days[:2] + days[3:7]):
                 sequence = index if index < 2 else index + 1
                 payload = bar_payload(day_key, index, 100 + index, sequence=sequence)
-                put(db, "series", ENTITY, day_key, SOURCE, "initial", ORIGIN,
-                    stamp(day_key), stamp(day_key), payload, "1d")
+                put_fixture(db, "series", ENTITY, day_key, SOURCE, "initial", ORIGIN,
+                            stamp(day_key), stamp(day_key), payload, "1d")
             payload = bar_payload(days[7], 7, 107, sequence=7)
             payload.pop("session")
-            put(db, "series", ENTITY, days[7], SOURCE, "initial", ORIGIN,
-                stamp(days[7]), stamp(days[7]), payload, "1d")
+            put_fixture(db, "series", ENTITY, days[7], SOURCE, "initial", ORIGIN,
+                        stamp(days[7]), stamp(days[7]), payload, "1d")
     with connect(root) as db:
         response = query(db, "indicators", params(**{"from": days[0], "to": days[-1],
                                                         "maPeriods": "2,3,4,5"}))
@@ -276,8 +288,8 @@ def test_exact_basis_cutoff_future_mutation_and_no_plot_date_shift(tmp_path):
         assert add_series(db, days, closes=[100 + i for i in range(20)]) == 20
         adjusted_day = days[-1]
         adjusted = bar_payload(adjusted_day, 19, 9999, sequence=19, basis="adjusted")
-        put(db, "series", ENTITY, adjusted_day, SOURCE, "adjusted-v1", ORIGIN,
-            stamp(adjusted_day), stamp(adjusted_day), adjusted, "1d")
+        put_fixture(db, "series", ENTITY, adjusted_day, SOURCE, "adjusted-v1", ORIGIN,
+                    stamp(adjusted_day), stamp(adjusted_day), adjusted, "1d")
     as_of = "2026-02-01T12:00:00+09:00"
     early_params = params(asOf=as_of, **{"from": days[0], "to": days[-1], "maPeriods": "2,3,4,5"})
     with connect(root) as db:
@@ -290,12 +302,14 @@ def test_exact_basis_cutoff_future_mutation_and_no_plot_date_shift(tmp_path):
     with connect(root, write=True) as db:
         with db:
             revised = bar_payload(days[-2], 88, 9000, sequence=18)
-            put(db, "series", ENTITY, days[-2], SOURCE, "late-revision", ORIGIN,
-                "2026-02-02T16:00:00+09:00", "2026-02-02T16:00:00+09:00", revised, "1d")
+            put_fixture(db, "series", ENTITY, days[-2], SOURCE, "late-revision", ORIGIN,
+                        "2026-02-02T16:00:00+09:00", "2026-02-02T16:00:00+09:00", revised, "1d",
+                        inserted_at=instant("2026-02-02T16:00:00+09:00"))
             future_day = "2026-02-02"
             future_payload = bar_payload(future_day, 90, 9100, sequence=20)
-            put(db, "series", ENTITY, future_day, SOURCE, "future-v1", ORIGIN,
-                "2026-02-02T16:00:00+09:00", "2026-02-02T16:00:00+09:00", future_payload, "1d")
+            put_fixture(db, "series", ENTITY, future_day, SOURCE, "future-v1", ORIGIN,
+                        "2026-02-02T16:00:00+09:00", "2026-02-02T16:00:00+09:00", future_payload, "1d",
+                        inserted_at=instant("2026-02-02T16:00:00+09:00"))
     with connect(root) as db:
         after = query(db, "indicators", early_params)
         assert after == before
@@ -320,10 +334,10 @@ def test_daily_normalizer_preserves_basis_and_duplicate_import_is_idempotent(tmp
     root = tmp_path / "db"
     with connect(root, init="fixture", write=True) as db:
         with db:
-            assert put(db, normalized[0], normalized[1], day_key, "ohlcv", "initial", ORIGIN,
-                       stamp(day_key), stamp(day_key), normalized[3], "1d") == 1
-            assert put(db, normalized[0], normalized[1], day_key, "ohlcv", "initial", ORIGIN,
-                       stamp(day_key), stamp(day_key), normalized[3], "1d") == 0
+            assert put_fixture(db, normalized[0], normalized[1], day_key, "ohlcv", "initial", ORIGIN,
+                               stamp(day_key), stamp(day_key), normalized[3], "1d") == 1
+            assert put_fixture(db, normalized[0], normalized[1], day_key, "ohlcv", "initial", ORIGIN,
+                               stamp(day_key), stamp(day_key), normalized[3], "1d") == 0
         assert db.execute("SELECT count(*) FROM series").fetchone()[0] == 1
 
 
@@ -337,8 +351,8 @@ def test_missing_provider_volume_stays_null(tmp_path):
     root = tmp_path / "db"
     with connect(root, init="fixture", write=True) as db:
         with db:
-            put(db, normalized[0], normalized[1], day_key, SOURCE, "initial", ORIGIN,
-                stamp(day_key), stamp(day_key), normalized[3], "1d")
+            put_fixture(db, normalized[0], normalized[1], day_key, SOURCE, "initial", ORIGIN,
+                        stamp(day_key), stamp(day_key), normalized[3], "1d")
     with connect(root) as db:
         response = query(db, "indicators", params(**{"from": day_key, "to": day_key}))
         item = by_day(response, day_key)
@@ -384,6 +398,58 @@ def test_late_received_bar_waits_for_actual_availability(tmp_path):
     with pytest.raises(ValueError):
         store_cutoff_day(root, captured="2026-12-16T15:45:00+09:00",
                          available="2026-12-16T15:44:00+09:00")
+
+
+def test_revision_inserted_after_past_cutoff_appears_at_exact_inserted_time(tmp_path):
+    from mi_service.indicators import materialize_default
+    from mi_service.store import ensure_indicator_materializations
+
+    root = tmp_path / "inserted-cutoff"
+    days = weekdays("2026-01-05", 5)
+    day_key = days[-1]
+    before = "2026-01-12T09:00:00+09:00"
+    cutoff = "2026-01-12T09:02:00+09:00"
+    inserted = "2026-01-12T09:02:00.000001+09:00"
+    with connect(root, init="fixture", write=True) as db:
+        db.execute("BEGIN IMMEDIATE")
+        ensure_indicator_materializations(db)
+        for sequence, source_day in enumerate(days):
+            first = bar_payload(source_day, sequence, 100.0 + sequence, sequence=sequence)
+            put_fixture(db, "series", ENTITY, source_day, SOURCE, "A", ORIGIN,
+                        stamp(source_day), stamp(source_day), first, "1d", "complete",
+                        inserted_at=instant(before))
+        initial = materialize_default(db, entity=ENTITY, origin=ORIGIN,
+                                      price_basis=BASIS, cutoff=before)
+        db.commit()
+    assert initial == {"inputRows": 5, "insertedRows": 5}
+
+    request = params(asOf=cutoff, **{"from": day_key, "to": day_key, "limit": 1})
+    with connect(root) as db:
+        at_cutoff_before_revision = query(db, "indicators", request)
+    assert at_cutoff_before_revision["items"][0]["vintage"] == "A"
+    assert at_cutoff_before_revision["items"][0]["points"]["ma1"]["value"] == 102.0
+
+    with connect(root, write=True) as db:
+        db.execute("BEGIN IMMEDIATE")
+        revision = bar_payload(day_key, 4, 19.0, sequence=4)
+        put_fixture(db, "series", ENTITY, day_key, SOURCE, "B", ORIGIN,
+                    cutoff, cutoff, revision, "1d", "complete", inserted_at=instant(inserted))
+        # This call is deliberately given the earlier cutoff. It must keep
+        # materializing A and must not fingerprint or consume B yet.
+        repeated = materialize_default(db, entity=ENTITY, origin=ORIGIN,
+                                       price_basis=BASIS, cutoff=cutoff)
+        db.commit()
+    assert repeated == {"inputRows": 5, "insertedRows": 0}
+
+    with connect(root) as db:
+        still_before_insert = query(db, "indicators", request)
+        exactly_at_insert = query(db, "indicators", params(asOf=inserted, **{
+            "from": day_key, "to": day_key, "limit": 1}))
+    assert still_before_insert["items"][0]["vintage"] == "A"
+    assert still_before_insert["items"][0]["points"]["ma1"]["value"] == 102.0
+    assert exactly_at_insert["items"][0]["vintage"] == "B"
+    assert exactly_at_insert["items"][0]["raw"]["close"] == 19.0
+    assert exactly_at_insert["items"][0]["points"]["ma1"]["value"] == 85.0
 
 
 def test_verified_alternate_close_and_uncertified_or_provisional_rows(tmp_path):

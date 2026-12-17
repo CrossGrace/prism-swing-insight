@@ -44,11 +44,12 @@ def _input_watermark(rows, *, through_day, entity, source, provider, origin,
     used = [row for row in rows if row["d"] <= through_day]
     require(bool(used) and used[-1]["d"] == through_day)
     return digest(dict(
-        contract="mi-indicator-input-watermark-v1", indicator_version=VERSION,
+        contract="mi-indicator-input-watermark-v2", indicator_version=VERSION,
         entity=entity, source=source, provider=provider, origin=origin,
         price_basis=price_basis, config_hash=config_hash, through_day=through_day,
         rows=[dict(id=row["id"], day=row["d"], quality=row["quality"],
                    captured=row["captured"], available=row["available"],
+                   inserted=row["inserted"],
                    session=row["session"], daily_finality=row["daily_finality"])
               for row in used],
     ))
@@ -280,12 +281,13 @@ def _same_day_finality(row, payload, session, provider, entity):
 
 
 def _read_rows(db, entity, source, provider, origin, price_basis, cutoff, end_date):
+    cutoff = instant(cutoff)
     cutoff_day = local_day(cutoff)
     rows = list(db.execute("""SELECT id,day,source,vintage,origin,quality,captured,available,inserted,payload
         FROM series WHERE entity=? AND slot='1d' AND source=? AND origin=?
-          AND day<=? AND day<=? AND available<=?
+          AND day<=? AND day<=? AND available<=? AND inserted<=?
         ORDER BY day,available,captured,inserted,id LIMIT ?""",
-        (entity, source, origin, cutoff_day, end_date, cutoff, MAX_INPUT_ROWS + 1)))
+        (entity, source, origin, cutoff_day, end_date, cutoff, cutoff, MAX_INPUT_ROWS + 1)))
     require(len(rows) <= MAX_INPUT_ROWS)
     selected = {}
     for row in rows:
@@ -326,7 +328,7 @@ def _read_rows(db, entity, source, provider, origin, price_basis, cutoff, end_da
         selected[row["day"]] = dict(
             id=row["id"], d=row["day"], source=row["source"], vintage=row["vintage"],
             origin=row["origin"], quality=row["quality"], captured=row["captured"],
-            available=row["available"], bar=bar, session=session,
+            available=row["available"], inserted=row["inserted"], bar=bar, session=session,
             payload_volume_status=volume_status,
             daily_finality=finality,
         )
