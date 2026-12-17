@@ -29,6 +29,7 @@ class Approved:
     lane = 'archive'
 
     def __init__(self, plan, secrets, *, network=False):
+        self.store = self.lease = None
         self.plan,self.secrets,self.network = plan,secrets,network
         self.version = digest(plan)
         self.remaining = plan['max_requests']
@@ -40,8 +41,12 @@ class Approved:
         check(self.network and self.secrets.get(service),'CONFIG')
         units = self.plan['units'][service]
         check(type(units) is int and units>=0 and self.units>=units and self.remaining>0,'BUDGET')
-        self.remaining -= 1
-        self.units -= units
+        with self.store.write(self.lease) as db:
+            count,spent = db.execute('SELECT count(*),coalesce(sum(units),0) FROM db1_budget WHERE plan=?',
+                                     (self.version,)).fetchone()
+            check(count < self.remaining and spent+units<=self.units,'BUDGET')
+            db.execute('INSERT INTO db1_budget VALUES(NULL,?,?,?,?,?)',
+                       (self.version,self.lease[0],service,self.store.clock(),units))
         headers = {}
         if body is not None:
             headers = {'Content-Type':'application/json','Authorization':'Bearer '+self.secrets[service]}
@@ -60,16 +65,23 @@ class Approved:
         finally:
             conn.close()
 
-    def fetch(self, source, req, page):
+    def authorize(self, req):
         check(self.plan['request']=={k:req[k] for k in self.plan['request']} and
               set(self.plan['request'])=={'mode','target_date','sources','symbols','cutoff_at'},'PLAN')
+
+    def fetch(self, source, req, page):
+        self.authorize(req)
         pages = self.plan['pages'][source]
         spec = pages[page-1]
         check(1<=len(pages)<=16,'PAGE_LIMIT')
         cost = 0
         if 'records' in spec:
             check(req['mode']=='backfill' and digest(spec['records'])==spec['sha256'],'ARCHIVE')
-            records = spec['records']
+            records = [dict(r) for r in spec['records']]
+            check(source=='kis' and spec['provider']=='KIS' and spec['receipt_verified'] is True,
+                  'UNVERIFIED_ARCHIVE')
+        elif req['mode']=='backfill' and not spec.get('proofs'):
+            check(False,'PROOF_REQUIRED')
         elif source=='fred':
             name = spec['series']
             check(name in FRED,'SERIES')
@@ -79,6 +91,7 @@ class Approved:
                           realtime_start=vintage,realtime_end=vintage,
                           observation_start=day(spec['observation']),observation_end=spec['observation'])
             data,cost = self.send('fred','api.stlouisfed.org','/fred/series/observations?'+urlencode(fields))
+            check(len(data['observations'])<=1,'VINTAGE')
             check(data['realtime_start']==data['realtime_end']==vintage,'VINTAGE')
             records = []
             for r in data['observations']:
@@ -95,10 +108,12 @@ class Approved:
                 records.append(dict(url=r['url'],title=r['title'],event_id=digest(r['url']),
                     subject=QUERIES[source],revision=digest(r),original=r))
         for record in records:
+            record.pop('version_verified',None)
             proof = spec.get('proofs',{}).get(digest(record.get('original',record)))
             if proof:
-                record.update(published_at=stamp(proof['published_at']),version_verified=True)
-        return records,page<len(pages),cost
+                check(proof.get('original_version') is True and proof.get('evidence_id'),'UNVERIFIED')
+                record.update(proof_id=proof['evidence_id'],published_at=stamp(proof['published_at']),version_verified=True)
+        return records,page<len(pages),cost,spec['records'] if 'records' in spec else data
 
     def generate(self, body):
         check(self.plan.get('model')==MODEL,'MODEL_CONFIG')

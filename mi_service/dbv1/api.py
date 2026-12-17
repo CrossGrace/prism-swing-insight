@@ -1,6 +1,5 @@
 """Role-separated loopback handler, never mounted on the legacy service."""
 import hmac
-import sqlite3
 import uuid
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qsl, urlsplit

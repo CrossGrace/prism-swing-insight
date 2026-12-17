@@ -8,7 +8,11 @@ def intelligence(store, db, s, t, origin, q):
     start = day(q.get('from',date))
     track = q.get('track','both')
     check(start<=date and track in ('both','daily_detailed','historical'))
+    registered = store.config.get('symbols',['010060','INDEX.KOSPI','INDEX.KOSDAQ'])
+    check(s in registered,
+          'NO_DATA',404)
     sessions = store.cal.between(start,date)
+    check(len(sessions)<=366,'RANGE_LIMIT')
     wanted = [(r.date,'historical') for r in sessions if r.date<date and track!='daily_detailed']
     if track!='historical':
         wanted.append((date,'daily_detailed'))
@@ -43,6 +47,8 @@ def intelligence(store, db, s, t, origin, q):
                                conflict_count=len(body['conflicts'])))
     check(blocks,'NO_DATA',404)
     stale = False
+    if date not in store.config.get('due',{}):
+        missing.append('CADENCE_UNKNOWN')
     for src,due in store.config.get('due',{}).get(date,{}).items():
         if due is None:
             continue
@@ -54,11 +60,11 @@ def intelligence(store, db, s, t, origin, q):
             (src,due,t,date,origin=='reconstructed')).fetchone():
             stale = True
             missing.append('OVERDUE/'+src)
-    failures = [decode(r[0]) for r in db.execute("""SELECT error FROM db1_runs WHERE
-        finished<=? AND error IS NOT NULL AND json_extract(request,'$.target_date')=?
+    failures = [decode(r[0]) for r in db.execute("""SELECT h.error FROM db1_history h JOIN db1_runs r USING(id) WHERE
+        h.finished<=? AND json_extract(request,'$.mode')!='validate' AND json_extract(request,'$.target_date')=?
         AND EXISTS (SELECT 1 FROM json_each(request,'$.symbols') WHERE value=?)
-        AND (json_extract(request,'$.mode')='backfill')=? ORDER BY finished DESC LIMIT 1""",
-        (t,date,s,origin=='reconstructed'))]
+        AND (json_extract(request,'$.mode')='backfill')=? ORDER BY h.finished DESC,h.rowid DESC LIMIT 1""",
+        (t,date,s,origin=='reconstructed')) if r[0]]
     return dict(blocks=blocks,count=len(blocks),missing=sorted(set(missing)),failures=failures,
                 actual_range=[blocks[0]['market_date'],blocks[-1]['market_date']],
                 snapshot_ids=[b['snapshot_id'] for b in blocks],

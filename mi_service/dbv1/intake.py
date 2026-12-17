@@ -3,7 +3,7 @@ import re
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
-from ..imports import FRED
+from ..imports import FRED, reconstructed
 from ..store import day, decode, digest, encode, local_day, token
 from .core import Fault, check, quality, shift, stamp, symbol
 
@@ -78,9 +78,24 @@ def candle(store, item, req, limit):
 
 def ingest(store, db, run, req, source, item, received):
     # Published time is never inferred from last_updated, vintage day or bar end.
+    check(isinstance(item,dict), 'MALFORMED')
+    check(store.lane=='fixture' or not re.search(
+        r'(?i)"(?:fixture|mock|simulation|synthetic)"',encode(item)), 'LANE')
+    check(req['mode']=='backfill' or not reconstructed(item),'LANE')
     pub = stamp(item['published_at']) if item.get('published_at') else None
     check(not pub or pub <= received, 'FUTURE')
     historical = req['mode'] == 'backfill'
+    if source not in ('kis','fred'):
+        for field in ('date','last_updated','published'):
+            raw_time = item.get('original',{}).get(field)
+            if raw_time:
+                limit_time = req['cutoff_at'] if historical else received
+                if len(raw_time)==10:
+                    check(day(raw_time)<=limit_time[:10],'FUTURE')
+                    if historical and field=='last_updated':
+                        check(raw_time<limit_time[:10],'UPDATE_AMBIGUOUS')
+                else:
+                    check(stamp(raw_time)<=limit_time,'FUTURE')
     origin = 'reconstructed' if historical else 'live'
     if historical:
         check(pub and item.get('version_verified') is True and pub <= req['cutoff_at'], 'UNKNOWN_VINTAGE')
@@ -88,6 +103,7 @@ def ingest(store, db, run, req, source, item, received):
     rev = token(item['revision'])
     if source == 'kis':
         row = candle(store, item, req, limit)
+        check(not pub or pub>=row[3],'BAR_PUBLICATION')
         natural = encode(row[:5])
     else:
         row = fact(source, item, req, limit)
@@ -123,3 +139,11 @@ def save_page(store, db, run, req, source, items, received):
             quality(db,run,source,received,code,index=i)
             counts['rejected'] += 1
     return counts
+
+
+def preserve(db,run,source,page,received,raw):
+    body = encode(raw)
+    check(len(body.encode())<=4194304 and not SECRET.search(body),'UNSAFE_RAW')
+    sha = digest(raw)
+    db.execute('INSERT OR IGNORE INTO db1_responses VALUES(?,?)',(sha,body))
+    db.execute('INSERT INTO db1_pages VALUES(?,?,?,?,?)',(run,source,page,received,sha))

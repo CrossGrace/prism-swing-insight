@@ -1,7 +1,6 @@
 """DB v1 regression fixtures. Exercise HTTP parsing, role boundaries and real SQLite."""
 import hashlib
 import io
-import sqlite3
 import struct
 import zlib
 from concurrent.futures import ThreadPoolExecutor
@@ -14,7 +13,7 @@ import pytest
 from mi_service.dbv1.api import Handler
 from mi_service.dbv1.core import Fault, PROFILES, Store, initialize, shift, stamp
 from mi_service.dbv1.worker import Retry, Worker
-from mi_service.store import backup, decode, digest, encode, local_day
+from mi_service.store import decode, digest, encode, local_day
 
 D = '2026-12-17'
 T = stamp(D+'T08:30:00+09:00')
@@ -34,7 +33,7 @@ def clock(d, hm='08:30'):
 def calendar():
     dates = [date(2026,6,1)+timedelta(days=i) for i in range(200)]
     days = [str(d) for d in dates if d.weekday()<5 and str(d)<=D]
-    return dict(source='KRX.fixture',revision='one',coverage={'from':days[0],'to':D},
+    return dict(source='KRX.fixture',revision='one',symbols=[A,B],coverage={'from':days[0],'to':D},
                 sessions=[dict(date=d,sequence=i,open='09:00',close='15:30') for i,d in enumerate(days)],
                 due={D:dict(macro=clock(D,'09:00'),us=None)})
 
@@ -66,7 +65,7 @@ class Fake:
         data = self.pages[source][page-1]
         if isinstance(data,Exception):
             raise data
-        return data,page<len(self.pages[source]),0
+        return data,page<len(self.pages[source]),0,data
 
     def generate(self,body):
         data = decode(body['input'])
@@ -313,13 +312,20 @@ def test_DB15_W04(lab):
     assert not lab.rows('summaries') and not lab.rows('evidence')
     with lab.store.write() as db:
         db.execute('DROP TRIGGER abort_publish')
-    assert 'DISPATCH_HELD' in lab.run()['error']
+    assert lab.run()['status']=='SUCCEEDED'
+    assert len(lab.rows('summaries'))==len(lab.rows('evidence'))==len(lab.answers)==1
 
 
 def test_W01_W02_R01_R02_DB17_R08(lab):
     run = seed(lab)
     assert run['status']=='SUCCEEDED' and len(lab.rows('raw'))==122
     assert len(lab.rows('facts'))==len(lab.rows('summaries'))==2
+    manifest = dict(raw='e96fc28ed8ff8c6434f0ddbcfb1374e7fbb3ede936f5eab1dcef582609a89250',
+                    facts='467ae93144292e5c23fd52424acc5b6ad6ec9ae63ba679cdf5db97455a486fd2',
+                    summaries='b4d1de8c420f31282b3e36076f9a4537e13af713b7f6e6d691e5ddad38d4079d',
+                    bars='a1bec25c3e80c167b04c405ba481a345ac0a77b6958e94df2f49977100cd7adb',
+                    sets='64901f46a0681f4a785a6534cdf695385112524b4a25027afb788a24a47278c5')
+    assert {k:digest(sorted(r['id'] for r in lab.rows(k))) for k in manifest}==manifest
     assert lab.run()['id']==run['id']
     lab.run('again','reprocess')
     assert len(lab.calls)==3 and len(lab.answers)==2
@@ -327,7 +333,8 @@ def test_W01_W02_R01_R02_DB17_R08(lab):
     assert lab.get(format='markdown')[1]['Content-Type'].startswith('text/markdown')
     before = digest(lab.rows('summaries'))
     outputs = {hashlib.sha256(lab.get(format='markdown')[2]).hexdigest() for _ in range(100)}
-    assert len(outputs)==1 and before==digest(lab.rows('summaries'))
+    assert outputs=={'7a18cd47904f3490473e0375651beb059a05840edd02fbad2e5d78a47dd9c11f'}
+    assert before==digest(lab.rows('summaries'))
     with lab.store.read() as db:
         assert not db.execute('PRAGMA foreign_key_check').fetchall()
 
@@ -348,6 +355,7 @@ def test_DB18_R03_R04(lab,tmp_path):
 
 def test_R05_R06_R07(lab):
     seed(lab)
+    assert lab.read(symbol='999999',code=404)['error_code']=='NO_DATA'
     for query,code in [({'as_of':D+'T08:30:00'},400),({'from':'2026-12-18'},400),({'symbol':'999999'},404)]:
         assert lab.read(PRICES if code==404 else TODAY,code=code,**query)['request_id']
     assert lab.read(PRICES,interval='1m',code=404)['error_code']=='NO_DATA'
@@ -356,3 +364,112 @@ def test_R05_R06_R07(lab):
     assert lab.read()['status']=='stale'
     lab.store.root = lab.root/'missing'
     assert lab.get()[0]==503
+
+
+def test_provenance_and_rehearsal(tmp_path):
+    from mi_service.dbv1.rehearse import rehearse
+    from mi_service.store import connect, put
+    root = tmp_path/'old'
+    with connect(root,write=True,init='fixture') as db, db:
+        put(db,'series','KR.010060',FRI,'ohlcv','one','fixture',T,T,
+            dict(open=1,close=1,low=1,high=1,volume=1),'1d')
+    result = rehearse(root,tmp_path/'copies',calendar())
+    assert result['classification']['classes']=={'unknown':1}
+    with connect(root) as db:
+        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='db1_config'").fetchone()
+
+
+def test_model_grading():
+    from tools.dbv1_quality import grade
+    full = dict(sessions=10,required=50,recalled=48,claims=100,accurate=99,duplicates=5,
+                numbers=30,matched=30,missing_numbers=0,unsupported=0,future=0,other_symbol=0,
+                schema_published=0)
+    assert grade(full)=='PASS'
+    assert grade(full | dict(sessions=9))=='BLOCKED'
+    assert grade(full | dict(future=1))=='FAIL'
+
+
+def test_future_publication_does_not_enter_backfill(lab):
+    lab.pages = dict(macro=[[news('early',published_at=T,version_verified=True),
+                             news('newer',published_at=shift(T,.001),version_verified=True)]])
+    lab.t = shift(T,60)
+    lab.run(mode='backfill',cutoff_at=T)
+    result = lab.read(as_of=T,origin='reconstructed')
+    assert [c['text'] for c in result['blocks'][0]['claims']]==['early']
+    assert result['retrospective']
+    assert lab.read(as_of=T,code=404)['error_code']=='NO_DATA'
+
+
+def test_official_shapes_and_historical_proofs(lab,monkeypatch):
+    from mi_service.dbv1.adapters import Approved
+    from mi_service.dbv1.luna import MODEL
+
+    class Recorded(Approved):
+        lane = 'fixture'
+
+    class Reply:
+        status = 200
+        def read(self,n):
+            return encode(self.body).encode()
+
+    class HTTPS:
+        calls = []
+        def __init__(self,host,timeout):
+            self.host = host
+        def request(self,method,path,body,headers):
+            self.calls.append(self.host)
+            if self.host=='api.stlouisfed.org':
+                self.reply = dict(realtime_start=MON,realtime_end=MON,observations=[obs])
+            elif self.host=='api.perplexity.ai':
+                self.reply = dict(results=[doc])
+            else:
+                data = decode(body)
+                assert data['model']==MODEL and not data['store'] and data['reasoning']['effort']=='max'
+                answer,_ = lab.generate(data)
+                self.reply = dict(model=MODEL,status='completed',reasoning=dict(effort='max'),
+                    usage=dict(total_tokens=100),output=[dict(type='message',
+                    content=[dict(type='output_text',text=encode(answer))])])
+        def getresponse(self):
+            r = Reply()
+            r.body = self.reply
+            return r
+        def close(self):
+            pass
+
+    monkeypatch.setattr('mi_service.dbv1.adapters.HTTPSConnection',HTTPS)
+    obs = dict(realtime_start=MON,realtime_end=MON,date=FRI,value='3.1')
+    doc = dict(title='시장',url='https://example.org/one')
+    candle = bar(FRI)
+    lab.pages = dict(fred=[],macro=[],kis=[])
+    def proofs(r):
+        return {digest(r):dict(published_at=clock(MON,'08:10'),original_version=True,evidence_id='p1')}
+    req = lab.body(mode='backfill',cutoff_at=clock(MON),target_date=MON)
+    req.pop('idempotency_key')
+    plan = dict(request=req,max_requests=3,max_units=3,units=dict(fred=1,perplexity=1,luna=1),model=MODEL,
+                pages=dict(fred=[dict(series='DGS10',unit='percent',vintage=MON,observation=FRI,proofs=proofs(obs))],
+                    macro=[dict(proofs=proofs(doc))],
+                    kis=[dict(provider='KIS',records=[candle],receipt_verified=True,
+                        sha256=digest([candle]),proofs=proofs(candle))]))
+    def restart():
+        client = Recorded(plan,dict(fred='fake',perplexity='fake',luna='fake'),network=True)
+        lab.server.worker = Worker(lab.store,client,inline=True)
+        return lab.run(**req)
+    row = restart()
+    assert row['status']=='SUCCEEDED',row
+    assert row['reserved_units']==3 and len(lab.rows('responses'))==3
+    assert lab.read(as_of=clock(MON),origin='reconstructed')['count']==1
+    assert lab.read(PRICES,as_of=clock(MON),origin='reconstructed')['count']==1
+    assert lab.read(PRICES,as_of=clock(MON),code=404)['error_code']=='NO_DATA'
+    assert restart()['id']==row['id'] and len(HTTPS.calls)==3
+
+
+def test_DB13_50_future(lab):
+    lab.t = clock(lab.days[-51],'16:00')
+    lab.pages = dict(kis=[[bar(d,i+1) for i,d in enumerate(lab.days[-71:-50])]])
+    lab.run()
+    cutoff = lab.t
+    initial = lab.read(PRICES)
+    lab.t = T
+    lab.pages = dict(kis=[[bar(d) for d in lab.days[-50:]]])
+    lab.run('next')
+    assert lab.read(PRICES,as_of=cutoff)==initial

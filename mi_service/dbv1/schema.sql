@@ -3,10 +3,21 @@ CREATE TABLE db1_config(calendar TEXT, revision TEXT, sandbox TEXT);
 CREATE TABLE db1_runs(
  id TEXT PRIMARY KEY, idem TEXT UNIQUE, request TEXT, status TEXT, owner INTEGER,
  expires TEXT, started TEXT, finished TEXT, error TEXT);
+CREATE TABLE db1_history(
+ id TEXT REFERENCES db1_runs, owner INTEGER, finished TEXT, status TEXT, error TEXT,
+ PRIMARY KEY(id,owner));
 CREATE TABLE db1_attempts(
  id TEXT REFERENCES db1_runs, owner INTEGER, source TEXT, page INTEGER, attempt INTEGER,
  started TEXT, finished TEXT, status TEXT, error TEXT, counts TEXT, cost TEXT,
  PRIMARY KEY(id,owner,source,page,attempt));
+CREATE TABLE db1_responses(
+ sha TEXT PRIMARY KEY, payload TEXT);
+CREATE TABLE db1_pages(
+ run TEXT REFERENCES db1_runs, source TEXT, page INTEGER, received TEXT,
+ sha TEXT REFERENCES db1_responses, PRIMARY KEY(run,source,page));
+CREATE TABLE db1_budget(
+ seq INTEGER PRIMARY KEY, plan TEXT, run TEXT REFERENCES db1_runs, service TEXT,
+ reserved_at TEXT, units INTEGER);
 CREATE TABLE db1_raw(
  id TEXT PRIMARY KEY, source TEXT, natural_key TEXT, revision TEXT, hash TEXT, body TEXT,
  published TEXT, seen TEXT, available TEXT, origin TEXT,
@@ -25,6 +36,8 @@ CREATE TABLE db1_sets(
  id TEXT PRIMARY KEY, bar TEXT REFERENCES db1_bars, inputs TEXT, version TEXT,
  indicators TEXT, render TEXT, ready TEXT);
 CREATE INDEX db1_series ON db1_sets(bar,ready);
+CREATE TABLE db1_validated(
+ id TEXT PRIMARY KEY, body TEXT, metrics TEXT, attempt INTEGER, checked TEXT);
 CREATE TABLE db1_summaries(
  id TEXT PRIMARY KEY, track TEXT, scope TEXT, day TEXT, cutoff TEXT, ready TEXT, origin TEXT,
  body TEXT, inputs TEXT, versions TEXT, previous TEXT, missing TEXT,

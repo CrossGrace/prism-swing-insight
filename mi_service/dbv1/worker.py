@@ -2,10 +2,10 @@
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from ..store import decode, encode, local_day
+from ..store import decode, encode
 from . import luna, market
 from .core import Fault, check, quality, scopes
-from .intake import save_page
+from .intake import preserve, save_page
 
 
 class Retry(Exception):
@@ -41,6 +41,10 @@ class Worker:
             if last and last['status']!='RETRY':
                 return last['error'] or 'UNCERTAIN'
             first = last['attempt']+1 if last else 1
+            if last and last['status']=='RETRY' and last['finished'] and store.lane=='archive':
+                from .core import shift
+                if shift(last['finished'],5)>store.clock():
+                    return 'WAIT_BEFORE_RETRY'
             if first>3:
                 return 'RETRY_LIMIT'
             for attempt in range(first,4):
@@ -49,19 +53,22 @@ class Worker:
                     db.execute("""INSERT INTO db1_attempts VALUES(?,?,?,?,?,?,NULL,'DISPATCH',
                                   NULL,'{}',NULL)""", (*key,store.clock()))
                 try:
-                    items,more,cost = self.adapter.fetch(source,req,page)
+                    items,more,cost,raw = self.adapter.fetch(source,req,page)
                     received = store.clock()
                     with store.write(lease) as db:
+                        preserve(db,lease[0],source,page,received,raw)
                         counts = save_page(store,db,lease[0],req,source,items,received)
                         error = 'QUARANTINED' if counts['rejected'] else None
-                        if not items and source=='kis':
-                            error = 'NO_BARS'
+                        if not items and source in ('kis','fred'):
+                            error = 'NO_BARS' if source=='kis' else 'NO_RELEASE'
                         state = 'INVALID' if error else 'MORE' if more else 'DONE'
                         db.execute("""UPDATE db1_attempts SET finished=?,status=?,error=?,counts=?,cost=?
                             WHERE id=? AND owner=? AND source=? AND page=? AND attempt=?""",
                             (received,state,error,encode(counts),cost,*key))
-                    if not more or error:
+                    if error:
                         return error
+                    if not more:
+                        return None
                     break
                 except (Retry,Fault,ValueError,TypeError,KeyError,OSError) as exc:
                     retry = isinstance(exc,Retry)
@@ -73,7 +80,7 @@ class Worker:
                         db.execute("""UPDATE db1_attempts SET finished=?,status=?,error=?
                             WHERE id=? AND owner=? AND source=? AND page=? AND attempt=?""",
                             (store.clock(),'RETRY' if retry else 'FAILED',error,*key))
-                    if not retry or attempt==3 or exc.delay>0 and attempt>1:
+                    if not retry or attempt>=2:
                         return error
                     self.sleep(exc.delay)
         return 'PAGE_LIMIT'
@@ -84,6 +91,9 @@ class Worker:
         with store.read() as db:
             req = decode(db.execute('SELECT request FROM db1_runs WHERE id=?',(lease[0],)).fetchone()[0])
         try:
+            if hasattr(self.adapter,'authorize'):
+                self.adapter.store,self.adapter.lease = store,lease
+                self.adapter.authorize(req)
             if req['mode']=='validate':
                 with store.read() as db:
                     check(not db.execute('PRAGMA foreign_key_check').fetchone() and
@@ -105,7 +115,9 @@ class Worker:
                 tracks = ['daily_detailed']
                 if req['cutoff_at']>=session.close_at:
                     tracks.append('historical')
-                missing = sorted(failed)
+                expected = store.config.get('due',{}).get(session.date,{})
+                missing = sorted(set(failed) | {k for k,v in expected.items()
+                                 if v and v<=req['cutoff_at'] and k not in req['sources']})
                 for track in tracks:
                     for scope in sorted({v for s in req['symbols'] for v in scopes(s)}):
                         try:
@@ -115,8 +127,13 @@ class Worker:
         except Exception as exc:
             failed['pipeline'] = exc.code if isinstance(exc,Fault) else 'INTERNAL'
         with store.write(lease) as db:
+            if failed and not ok:
+                ok = db.execute('SELECT 1 FROM db1_inputs WHERE run=? LIMIT 1',(lease[0],)).fetchone()
             result = 'SUCCEEDED' if not failed else 'PARTIAL' if ok else 'FAILED'
             for source,error in failed.items():
                 quality(db,lease[0],source,store.clock(),error)
+            finished = store.clock()
+            db.execute('INSERT INTO db1_history VALUES(?,?,?,?,?)',
+                       (*lease,finished,result,encode(failed) if failed else None))
             db.execute('UPDATE db1_runs SET status=?,finished=?,error=? WHERE id=?',
-                       (result,store.clock(),encode(failed) if failed else None,lease[0]))
+                       (result,finished,encode(failed) if failed else None,lease[0]))

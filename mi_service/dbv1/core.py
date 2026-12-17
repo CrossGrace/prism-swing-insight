@@ -46,7 +46,12 @@ def scopes(s):
 
 
 def initialize(root, calendar, sandbox, *, new=True):
-    SessionCalendar(calendar)
+    cal = SessionCalendar(calendar)
+    for d, entries in calendar.get('due',{}).items():
+        check(cal.session(d) and set(entries)<=set(SOURCES))
+        for value in entries.values():
+            if value is not None:
+                check(stamp(value)==value,'NON_UTC_SCHEDULE')
     path = Path(root).resolve()
     check(sandbox in ('fixture', 'archive'))
     with connect(path, write=True, init=sandbox if new else None) as db:
@@ -101,6 +106,8 @@ class Store:
             check(type(values) is list and 1 <= len(values) <= 16 and
                   len(set(values)) == len(values) and all(map(allowed, values)))
             req[field] = sorted(values)
+        check(set(req['symbols'])<=set(self.config.get('symbols',['010060','INDEX.KOSPI','INDEX.KOSDAQ'])),
+              'UNREGISTERED')
         session = self.cal.session(day(req['target_date']))
         check(session, 'NOT_SESSION')
         t = self.clock()
@@ -138,6 +145,12 @@ def status(db, rid):
     row = db.execute('SELECT * FROM db1_runs WHERE id=?', (rid,)).fetchone()
     check(row, 'NO_RUN', 404)
     result = {k: row[k] for k in ('id','status','owner','started','finished','error')}
+    result['history'] = [dict(r) for r in db.execute(
+        'SELECT * FROM db1_history WHERE id=? ORDER BY owner',(rid,))]
     result['sources'] = [dict(r) | {'counts': decode(r['counts'])} for r in db.execute(
         'SELECT * FROM db1_attempts WHERE id=? ORDER BY owner,source,page,attempt', (rid,))]
+    result['quality'] = [dict(r) for r in db.execute(
+        'SELECT target,result,error,attempt,at FROM db1_quality WHERE run=? ORDER BY seq LIMIT 100',(rid,))]
+    result['reserved_units'] = db.execute(
+        'SELECT coalesce(sum(units),0) FROM db1_budget WHERE run=?',(rid,)).fetchone()[0]
     return result

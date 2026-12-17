@@ -120,13 +120,31 @@ def publish(store, lease, req, track, scope, origin, missing, generate):
         if db.execute('SELECT 1 FROM db1_summaries WHERE id=?',(key,)).fetchone():
             return
     check(len(encode(data).encode())<=50000,'INPUT_LIMIT')
+    with store.read() as db:
+        staged = db.execute('SELECT * FROM db1_validated WHERE id=?',(key,)).fetchone()
+    if staged:
+        answer,metrics,attempt = decode(staged['body']),decode(staged['metrics']),staged['attempt']
+        validate(data,answer)
+    else:
+        answer,metrics,attempt = refine(store,lease,key,versions,data,generate)
+    with store.write(lease) as db:
+        ready = store.clock()
+        check(ready>=cutoff,'CLOCK')
+        db.execute('INSERT INTO db1_summaries VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                   (key,track,scope,date,cutoff,ready,origin,encode(answer),inputs_hash,
+                    versions,prev[0] if prev else None,encode(missing)))
+        for claim in answer['claims']:
+            db.executemany('INSERT INTO db1_evidence VALUES(?,?,?)',
+                           ((key,claim['id'],f) for f in claim['fact_ids']))
+        quality(db,lease[0],key,ready,None,attempt,**metrics)
+
+
+def refine(store,lease,key,versions,data,generate):
     repair = None
     for attempt in range(1,4):
         with store.write(lease) as db:
             previous = db.execute('SELECT result,error FROM db1_quality WHERE target=? ORDER BY seq DESC LIMIT 1',
                                   (key,)).fetchone()
-            if previous and previous['result']=='PASS':
-                return
             check(not previous or repair and previous['error']==repair['error'], 'DISPATCH_HELD')
             db.execute("INSERT INTO db1_quality VALUES(NULL,?,?,?,'PENDING',NULL,?,'{}',?)",
                        (lease[0],key,versions,attempt,store.clock()))
@@ -143,13 +161,6 @@ def publish(store, lease, req, track, scope, origin, missing, generate):
                 continue
             raise Fault(code) from None
         with store.write(lease) as db:
-            ready = store.clock()
-            check(ready>=cutoff,'CLOCK')
-            db.execute('INSERT INTO db1_summaries VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-                       (key,track,scope,date,cutoff,ready,origin,encode(answer),inputs_hash,
-                        versions,prev[0] if prev else None,encode(missing)))
-            for claim in answer['claims']:
-                db.executemany('INSERT INTO db1_evidence VALUES(?,?,?)',
-                               ((key,claim['id'],f) for f in claim['fact_ids']))
-            quality(db,lease[0],key,ready,None,attempt,**metrics)
-        return
+            db.execute('INSERT INTO db1_validated VALUES(?,?,?,?,?)',
+                       (key,encode(answer),encode(metrics),attempt,store.clock()))
+        return answer,metrics,attempt
