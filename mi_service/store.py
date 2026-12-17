@@ -114,7 +114,13 @@ def connect(root, *, write=False, init=None):
                 require(db.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal")
                 migrate(db, init)
             require(db.execute("PRAGMA application_id").fetchone()[0] == APP)
-            require(db.execute("PRAGMA user_version").fetchone()[0] == VERSION)
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            # WS0017 adds an indicator table. Never enable a v1 writer on v2.
+            if not write and VERSION == 1 and version == 2:
+                require(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                   "AND name='daily_indicator_points'").fetchone())
+            else:
+                require(version == VERSION)
             if not write:
                 db.execute("PRAGMA query_only=ON")
                 db.execute("BEGIN")

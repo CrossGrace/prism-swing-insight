@@ -1,0 +1,201 @@
+"""HTTP wire requests against isolated stores, without requiring a TCP socket."""
+import json
+import sqlite3
+from io import BytesIO
+from types import SimpleNamespace
+from urllib.parse import urlencode
+
+import pytest
+
+from mi_service import store
+from mi_service.api import Handler
+from mi_service.store import connect, instant, put
+
+D = "2026-01-05"
+T = instant(D+"T09:00:00+09:00")
+CUT = instant(D+"T09:02:00+09:00")
+AFTER = instant(D+"T09:02:00.000001+09:00")
+ENTITY = "KR.010060"
+PARAMS = dict(entity=ENTITY, date=D, asOf=CUT)
+
+
+def request(root, status=200, method="GET", suffix="", route="asof", **changes):
+    params = {k: v for k, v in dict(PARAMS, **changes).items() if v is not None}
+    target = "/v1/" + route + "?" + urlencode(params) + suffix
+    raw = f"{method} {target} HTTP/1.1\r\nHost: 127.0.0.1:1234\r\n\r\n"
+    out = BytesIO()
+    stream = SimpleNamespace(makefile=lambda *args: BytesIO(raw.encode()), sendall=out.write)
+    Handler(stream, ("127.0.0.1", 1), SimpleNamespace(root=root, server_port=1234))
+    headers, body = out.getvalue().split(b"\r\n\r\n", 1)
+    assert int(headers.split()[1]) == status and b"Cache-Control: no-store" in headers
+    assert b"PRIVATE" not in body
+    return json.loads(body)
+
+
+@pytest.fixture
+def root(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "now", lambda: T)
+    path = tmp_path/"test"
+    with connect(path, write=True, init="fixture"):
+        pass
+    return path
+
+
+def save(db, kind, version, payload, d=D, slot="daily", stamp=T, entity=ENTITY, source="test"):
+    put(db, kind, entity, d, source, version, "fixture", stamp, stamp, payload, slot)
+
+
+def test_empty_and_readonly(root):
+    before = (root/"mi.sqlite3").read_bytes()
+    view = request(root, asOf="2026-01-04T23:59:59Z")
+    assert view["status"] == "empty" and not view["pit"] and view["dailyStatus"] == "no_run"
+    assert all(view[k] == [] for k in ("raw", "brief", "previous", "chart", "indicator"))
+    for method in ("POST", "PUT", "PATCH", "DELETE"):
+        request(root, 405, method)
+    with connect(root) as db:
+        assert db.execute("PRAGMA query_only").fetchone()[0]
+        with pytest.raises(sqlite3.OperationalError):
+            db.execute("DELETE FROM receipts")
+    assert before == (root/"mi.sqlite3").read_bytes()
+
+
+@pytest.mark.parametrize("bad", [
+    dict(date=None), dict(asOf=None), dict(entity=None), dict(asOf="2026-01-05T09:00:00"),
+    dict(date="2026-01-04"), dict(date="2026-02-30"), dict(asOf="2099-01-01T00:00:00Z", date="2099-01-01"),
+    dict(suffix="&date="+D), dict(limit=101), dict(limit=0), dict(interval="hour"),
+    dict(chartOffset=-1), dict(previousLimit=101), dict(**{"from": "2026-01-06"}), dict(extra="PRIVATE"),
+])
+def test_validation(root, bad):
+    assert request(root, 400, **bad) == {"error": "invalid_request"}
+
+
+def test_whole_snapshot_invariant(root, monkeypatch):
+    with connect(root, write=True) as db, db:
+        for kind in ("market", "sector", "stock"):
+            save(db, kind, "one", dict(value=1, apiKey="PRIVATE"))
+        save(db, "summary", "one", dict(content="first"))
+        for d in ("01", "03", "02"):
+            save(db, "summary", "prev", dict(content=d), "2026-01-"+d)
+        save(db, "series", "one", dict(close=1), slot="1m:090000")
+    args = dict(interval="1m", previousLimit=2)
+    old = request(root, **args)
+    assert [r["kind"] for r in old["raw"]] == ["market", "sector", "stock"]
+    assert [s["payload"]["content"] for s in old["previous"]] == ["02", "03"]
+    assert old["previousTruncated"] and old["brief"][0]["vintage"] == "one"
+    assert old["chart"][0]["priceBasis"] == "unknown"
+    with connect(root, write=True) as db, db:
+        save(db, "market", "two", dict(value=2), stamp=AFTER)
+        save(db, "stock", "later", dict(sections=[dict(windowEnd=AFTER, text="later")]), stamp=CUT)
+        save(db, "sector", "two", dict(observedAt=AFTER, value=3), stamp=CUT)
+        save(db, "series", "future", dict(close=10), slot="1m:090200", stamp=CUT)
+        save(db, "series", "daily", dict(close=20), slot="1d")
+        save(db, "summary", "two", dict(content="second"), stamp=AFTER)
+        db.execute("INSERT INTO receipts(at,day,source,status,reason) VALUES (?,?,?,?,?)",
+                   (AFTER, D, "daily.v1", "missing", "PRIVATE"))
+        monkeypatch.setattr(store, "now", lambda: AFTER)
+        save(db, "summary", "imported", dict(content="late"), "2026-01-04")
+        save(db, "series", "new", dict(close=2), slot="1m:090100", stamp=CUT)
+    assert request(root, **args) == old
+    assert not request(root)["chart"]
+    with connect(root, write=True) as db, db:
+        db.execute("UPDATE summary SET payload='{}' WHERE vintage='imported'")
+        db.execute("UPDATE series SET payload='{}' WHERE vintage='future'")
+        db.execute("UPDATE receipts SET status='complete' WHERE at>?", (CUT,))
+    assert request(root, **args) == old
+    later = request(root, asOf=AFTER, **args)
+    assert later["brief"][0]["vintage"] == "two"
+    assert later["raw"][0]["payload"]["value"] == 2
+    assert len(later["chart"]) == 2
+
+
+def test_paging_and_bases(root):
+    with connect(root, write=True) as db, db:
+        for i in range(4):
+            save(db, "sector", str(i), dict(value=i), entity="SECTOR."+str(i))
+            save(db, "series", str(i), dict(close=i+1, priceBasis=("raw", "adjusted")[i%2]),
+                 d="2026-01-04", slot="1d", source="test"+str(i//2))
+    full = request(root)
+    one = request(root, limit=2)
+    two = request(root, limit=2, chartOffset=one["chartNext"], rawOffset=one["rawNext"])
+    for k in ("chart", "raw"):
+        assert len(full[k]) == 4 and full[k] == one[k]+two[k] and two[k+"Next"] is None
+    assert {b["priceBasis"] for b in full["chart"]} == {"raw", "adjusted"}
+
+
+def test_archive_import_receipt(root, tmp_path, monkeypatch):
+    from mi_service import imports
+    path = tmp_path/"archive"
+    monkeypatch.setattr(imports, "now", lambda: AFTER)
+    with connect(path, write=True, init="archive") as db:
+        imports.ingest(db, [dict(report_date=D, ticker="010060", collected_at=T, phase="preopen",
+                           sections=[dict(summary="stored", sources=[dict(title="fixture")])])], False)
+    assert request(path)["status"] == "empty"
+    view = request(path, asOf=AFTER)
+    assert view["brief"][0]["origin"] == "reconstructed" and not view["pit"]
+    assert view["raw"][0]["receiptAt"] == AFTER
+    assert request(path, route="today", date=None)["current"]
+
+
+def test_persisted_points(root):
+    with connect(root, write=True) as db, db:
+        save(db, "series", "bar", dict(close=3, priceBasis="adjusted"), d="2026-01-04", slot="1d")
+        for kind in ("market", "sector", "stock"):
+            save(db, kind, "one", dict(value=1))
+        for entity in ("GLOBAL", ENTITY):
+            save(db, "summary", "day", dict(content="stored"), entity=entity)
+        save(db, "summary", "prior", dict(content="prior"), d="2026-01-04")
+        db.execute("""CREATE TABLE daily_indicator_points(id,entity,d,indicator,value,ready,readiness,
+            plot_date,plot_status,displacement_sessions,version,config_hash,source,source_revision,
+            origin,source_quality,captured,available,t,calendar_quality)""")
+        for key, value, stamp, plot in (("a", 42, CUT, None), ("b", 99, AFTER, None),
+                                         ("c", 88, CUT, "2026-01-06")):
+            db.execute("INSERT INTO daily_indicator_points VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (key, ENTITY, "2026-01-04", "ma1", value, 1, "ready", plot, "ok", 0, "v",
+                        "config", "test", key, "fixture", "complete", T, T, stamp, "complete"))
+        db.execute("PRAGMA user_version=2")
+    assert not request(root, asOf=T)["indicator"]
+    view = request(root)
+    assert view["status"] == "ok"
+    assert view["schema"] == 2 and len(view["indicator"]) == 1
+    assert view["indicator"][0]["value"] == 42 and view["indicator"][0]["priceBasis"] == "adjusted"
+    assert request(root, asOf=AFTER)["indicator"][0]["value"] == 99
+    with pytest.raises(ValueError):
+        with connect(root, write=True):
+            pass
+
+
+def test_real_cli_asof(root):
+    from mi_service.tests.test_service import service, http
+    with connect(root, write=True) as db, db:
+        save(db, "market", "a", dict(value=1))
+        save(db, "market", "b", dict(value=2), stamp=AFTER)
+    with service(root) as port:
+        target = "asof?" + urlencode(PARAMS)
+        assert http(port, target) == (200, request(root))
+        assert http(port, target, method="POST")[0] == 405
+
+
+def test_eligible_revision_before_paging(root):
+    with connect(root, write=True) as db, db:
+        save(db, "stock", "before", dict(value=1))
+        save(db, "stock", "at", dict(value=2), stamp=CUT)
+        save(db, "stock", "newer", dict(value=3), stamp=CUT)
+        db.execute("UPDATE stock SET available=? WHERE vintage='newer'", (AFTER,))
+        save(db, "sector", "future", dict(value=4, window={"start": T, "end": AFTER}))
+        save(db, "market", "future", dict(value=5, observationDate=D, observedAt=AFTER))
+        save(db, "market", "private", dict(text="Bearer PRIVATE"))
+    assert [v["vintage"] for v in request(root, limit=1)["raw"]] == ["at"]
+    assert request(root, limit=1)["rawNext"] is None
+    assert request(root, asOf=T)["raw"][0]["vintage"] == "before"
+    assert request(root, asOf=AFTER)["raw"][-1]["vintage"] == "newer"
+
+
+def test_receipt_is_per_vintage(root):
+    from mi_service.providers import Job, receipt
+    with connect(root, write=True) as db, db:
+        for vintage, at in [("one", T), ("two", AFTER)]:
+            stamp = T if vintage == "one" else CUT
+            save(db, "stock", vintage, dict(value=1), stamp=stamp, source="dart")
+            receipt(db, Job("dart", ENTITY, D, vintage), "complete", at=at)
+    assert request(root)["raw"][0]["vintage"] == "one"
+    assert request(root, asOf=AFTER)["raw"][0]["vintage"] == "two"

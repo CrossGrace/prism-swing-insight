@@ -5,16 +5,20 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
 
-from .store import VERSION, TABLES, connect, day, encode, instant, lane, local_day, now, require, token, unsigned
+from .store import TABLES, connect, day, encode, instant, lane, local_day, now, require, token, unsigned
 
 
 def query(db, route, params):
     params = params.copy()
+    if route == "asof":
+        from .asof import snapshot
+        return snapshot(db, params, now())
     clock = now()
     cut = instant(params.pop("asOf", clock))
     require(cut <= clock)
     today = local_day(cut)
-    result = dict(api=1, schema=VERSION, lane=lane(db), asOf=cut, date=today, pit=False)
+    result = dict(api=1, schema=db.execute("PRAGMA user_version").fetchone()[0],
+                  lane=lane(db), asOf=cut, date=today, pit=False)
     if route == "status":
         require(not params)
         result["coverage"] = [dict(r) for r in db.execute("""
@@ -115,7 +119,7 @@ class Handler(BaseHTTPRequestHandler):
                     and "Content-Length" not in self.headers)
             url = urlsplit(self.path)
             require(not url.scheme and not url.netloc and not url.fragment)
-            if url.path not in {"/v1/" + r for r in ("status", "receipts", "history", "chart", "today")}:
+            if url.path not in {"/v1/" + r for r in ("status", "receipts", "history", "chart", "today", "asof")}:
                 return self.reply(404, {"error": "unknown_route"})
             pairs = parse_qsl(url.query, strict_parsing=True, keep_blank_values=True, max_num_fields=10)
             require(len(dict(pairs)) == len(pairs))
