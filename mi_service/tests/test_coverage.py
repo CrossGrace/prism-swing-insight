@@ -57,7 +57,8 @@ def test_stale_close_recovery_after_completed_pair(root):
 
 
 def test_release_revision_and_candle_are_independent(root, monkeypatch):
-    from mi_service import delivery
+    from mi_service import delivery, store
+    monkeypatch.setattr(store, "now", lambda: delivery.now())
 
     def stamp(clock):
         return instant(DAY+"T"+clock+"Z")
@@ -102,3 +103,45 @@ def test_invalid_blocks_do_not_hide_other_feeds(root):
     assert feeds["GLOBAL.events"]["attempt"]["reason"] == "invalid_response:duplicate_search_id"
     assert feeds["FRED.NASDAQCOM"]["lastKnown"]["value"] == 1
     assert feeds["KR.010060.policy"]["collection"] == "no_run"
+
+
+def test_coverage_filters_before_revision_and_limit(root, monkeypatch):
+    from mi_service import store
+
+    cut = instant(DAY + "T01:00:00Z")
+    after = instant(DAY + "T01:00:00.000001Z")
+
+    def revision(version, inserted, published):
+        monkeypatch.setattr(store, "now", lambda: inserted)
+        bar = dict(provider="KIS", price_basis="unadjusted", open=1, high=1, low=1,
+                   close=1, volume=1, receivedAt=published)
+        section = dict(id="events", summary=version, sources=[dict(publishedAt=published)])
+        with connect(root, write=True) as db, db:
+            for kind, entity, source, slot, payload in [
+                ("series", "KR.010060", "ohlcv", "1d", bar),
+                ("series", "KR.010060", "ohlcv", "1m:093000", bar),
+                ("series", "FRED.SP500", "fred", "1d", dict(value=1, observedAt=published)),
+                ("summary", "GLOBAL", "DAILY", "daily", dict(content=[section])),
+            ]:
+                put(db, kind, entity, "2025-12-16", source, version, "fixture", cut, cut, payload, slot)
+
+    revision("first", cut, cut)
+    before = coverage(root, "01:00:00")
+    feeds = before["feeds"]
+    assert feeds["KR.010060"]["lastKnown"]["vintage"] == "first"
+    assert feeds["KR.010060"]["lastMinuteLabel"]
+    assert feeds["GLOBAL.events"]["lastKnown"]["text"] == "first"
+    assert feeds["FRED.SP500"]["lastKnown"]["vintage"] == "first"
+    for i in range(33):
+        revision(str(i), after, cut)
+    revision("invalid", cut, after)
+    assert coverage(root, "01:00:00") == before
+    assert coverage(root, "01:00:00.000001")["feeds"]["GLOBAL.events"]["lastKnown"]["text"] == "32"
+
+
+def test_receipt_is_not_observed_or_automatically_late():
+    from mi_service.coverage import receipt_origin
+
+    assert receipt_origin(DAY, instant(DAY+"T08:59:59.999999+09:00"), False) == "receipt"
+    assert receipt_origin(DAY, instant(DAY+"T09:00:00+09:00"), False) == "late"
+    assert receipt_origin(DAY, instant(DAY+"T14:59:47+09:00"), True) == "fixture"

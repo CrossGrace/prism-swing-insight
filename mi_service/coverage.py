@@ -5,14 +5,67 @@ from datetime import date, datetime
 from .delivery import OCI
 from .imports import FRED
 from .research import CLOSE, GROUPS, MONTHLY
-from .store import instant, lane
+from .store import day, decode, instant, lane, local_day, minute_event
+
+
+def known(value, cutoff):
+    """Precision matters here. SQLite date functions round sub-millisecond times."""
+    if isinstance(value, list):
+        return all(known(item, cutoff) for item in value)
+    if not isinstance(value, dict):
+        return True
+    for key, item in value.items():
+        if item is None:
+            continue
+        name = key.lower().replace("_", "")
+        if name in {"publishedat", "receivedat", "observedat", "availableat", "capturedat",
+                    "collectedat", "insertedat", "generatedat", "updatedat", "lastupdatedat",
+                    "announcedat", "reviewedreleaseat", "requestcutoff", "asof", "timestamp",
+                    "windowstart", "windowend", "windowstartat", "windowendat", "closeat",
+                    "observationat", "observationtime", "startat", "endat", "barend", "barstart",
+                    "observationwindowend", "observationwindowstart", "windowfrom", "windowto",
+                    "periodend", "periodstart", "observedthrough", "cutoffat"}:
+            if instant(item) > cutoff:
+                return False
+        if name in {"observationdate", "realtimestart", "reportdate", "date", "publisheddate", "lastupdated"}:
+            if day(item) > local_day(cutoff):
+                return False
+            if name in {"date", "publisheddate", "lastupdated"} and not (
+                    name != "lastupdated" and value.get("publishedAt")):
+                if instant(item + "T23:59:59.999999Z") > cutoff:
+                    return False
+        if not known(item, cutoff):
+            return False
+    return True
+
+
+def eligible(raw, captured, available, slot, date_key):
+    try:
+        if slot.startswith("1m:") and minute_event(date_key, slot) > captured:
+            return False
+        return known(decode(raw), available)
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        return False
+
+
+# Fixed SQL fragment shared by all projections, before ordering and LIMIT.
+VISIBLE = """captured<=available AND available<=:cut AND inserted<=:cut
+             AND coverage_known(payload,captured,available,slot,day)"""
 
 
 def age(cut, at):
     return int((datetime.fromisoformat(cut) - datetime.fromisoformat(at)).total_seconds())
 
 
+def receipt_origin(report, received, fixture):
+    if fixture:
+        return "fixture"
+    # Receipt timing is not proof of publication, contemporaneous use or a sealed pair.
+    return "late" if received >= instant(report + "T09:00:00+09:00") else "receipt"
+
+
 def coverage(db, today, cut):
+    db.create_function("coverage_known", 5, eligible, deterministic=True)
     tables = {r[0] for r in db.execute("""SELECT name FROM sqlite_master WHERE type='table'
         AND name IN ('daily_calendar_v1','daily_attempt_v1','daily_sections_v1','receipt_delivery_v1')""")}
     calendar = None
@@ -55,16 +108,22 @@ def coverage(db, today, cut):
         partial = "LEFT JOIN daily_sections_v1 s USING(seq)" if extra else ""
         payload = "CASE WHEN r.status='complete' THEN d.payload ELSE s.sections END" if extra else "d.payload"
         state = "(r.status='complete' OR s.seq IS NOT NULL)" if extra else "r.status='complete'"
+        match = "" if target not in FRED else """
+            AND json_extract(d.payload,'$.capturedAt')=d.received_at
+            AND json_extract(d.payload,'$.id')=r.target
+            AND json_extract(d.payload,'$.source')='FRED'"""
         return db.execute(f"""SELECT r.seq,r.day,r.at,d.received_at,{payload} AS body
             FROM receipts r JOIN daily_attempt_v1 d USING(seq) {partial}
             WHERE r.source='daily.v1' AND r.target=? AND r.day<=? AND r.at<=?
-            AND d.received_at<=r.at AND {state}
+            AND d.received_at<=r.at AND {state} {match}
+            AND coverage_known({payload},d.received_at,d.received_at,'daily',r.day)
             ORDER BY r.day DESC,r.seq DESC LIMIT 32""", (target, today, cut))
 
     def series(entity):
-        return db.execute("""SELECT * FROM series WHERE entity=? AND day<=? AND slot='1d'
-            AND available<=? AND quality IN ('complete','partial') ORDER BY day DESC,available DESC,rowid DESC LIMIT 32""",
-                          (entity, today, cut))
+        return db.execute(f"""SELECT * FROM series WHERE entity=:entity AND day<=:today AND slot='1d'
+            AND {VISIBLE} AND quality IN ('complete','partial')
+            ORDER BY day DESC,available DESC,captured DESC,inserted DESC,rowid DESC LIMIT 32""",
+                          dict(entity=entity, today=today, cut=cut))
 
     for key in sorted(FRED):
         entity = "FRED." + key
@@ -75,6 +134,8 @@ def coverage(db, today, cut):
             row = db.execute("""SELECT r.day,r.vintage,r.status,r.at,d.due_at,d.announced_at,d.received_at
                 FROM receipts r JOIN receipt_delivery_v1 d USING(seq)
                 WHERE d.kind='fred' AND d.entity=? AND r.at<=? AND r.day<=?
+                AND (d.received_at IS NULL OR d.received_at<=r.at)
+                AND (d.announced_at IS NULL OR d.announced_at<=coalesce(d.received_at,r.at))
                 ORDER BY r.seq DESC LIMIT 1""", (entity, cut, today)).fetchone()
             if row:
                 release = entry["release"] = dict(row, state=(
@@ -85,7 +146,9 @@ def coverage(db, today, cut):
         for row in cached(key):
             point = json.loads(row["body"])
             keep(entry, point["observationDate"], row["received_at"], row["at"], "FRED",
-                 "fixture" if fixture else "late", seq=row["seq"], value=point["value"],
+                 receipt_origin(row["day"], row["received_at"], fixture),
+                 seq=row["seq"], value=point["value"],
+                 reportDate=row["day"], receiptAt=row["at"],
                  vintage=point["realtime_start"], publishedAt=None)
         for row in series(entity):
             point = json.loads(row["payload"])
@@ -115,9 +178,9 @@ def coverage(db, today, cut):
                 keep(entries[key], row["day"], row["received_at"], row["at"], "Perplexity",
                      "fixture" if fixture else origin, seq=row["seq"],
                      text=section.get("text") or section.get("summary"), sources=section["sources"])
-        for row in db.execute("""SELECT * FROM summary WHERE entity=? AND day<=? AND available<=?
-                AND quality IN ('complete','partial') ORDER BY day DESC,available DESC LIMIT 32""",
-                              (target, today, cut)):
+        for row in db.execute(f"""SELECT * FROM summary WHERE entity=:entity AND day<=:today AND {VISIBLE}
+                AND quality IN ('complete','partial') ORDER BY day DESC,available DESC,captured DESC,inserted DESC,rowid DESC LIMIT 32""",
+                              dict(entity=target, today=today, cut=cut)):
             content = json.loads(row["payload"]).get("content")
             if isinstance(content, dict):
                 content = content.get("items")
@@ -154,11 +217,12 @@ def coverage(db, today, cut):
             keep(entry, row["day"], row["captured"], row["available"], row["source"],
                  row["origin"], id=row["id"], provider="KIS", vintage=row["vintage"])
         entry["currentBarReceived"] = entry.get("pendingBar", {}).get("day") == today
-    minute = db.execute("""SELECT id,day,slot,origin,quality,captured,available FROM series
-        WHERE entity=? AND source='ohlcv' AND day<=? AND slot LIKE '1m:%' AND available<=?
+    minute = db.execute(f"""SELECT id,day,slot,origin,quality,captured,available FROM series
+        WHERE entity=:entity AND source='ohlcv' AND day<=:today AND slot LIKE '1m:%' AND {VISIBLE}
         AND quality IN ('complete','partial') AND json_extract(payload,'$.provider')='KIS'
         AND json_extract(payload,'$.price_basis')='unadjusted'
-        ORDER BY day DESC,slot DESC,available DESC,rowid DESC LIMIT 1""", (OCI, today, cut)).fetchone()
+        ORDER BY day DESC,slot DESC,available DESC,captured DESC,inserted DESC,rowid DESC LIMIT 1""",
+                        dict(entity=OCI, today=today, cut=cut)).fetchone()
     feeds[OCI]["lastMinuteLabel"] = dict(minute) if minute else None
     return dict(calendar=session, collectionPlan=plan, pair=attempt("pair"), lookbackRows=32,
                 decisionEligible=False, feeds=feeds)
