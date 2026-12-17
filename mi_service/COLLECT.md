@@ -130,3 +130,44 @@ date_only는 발행일, update_only는 갱신일의 일말이 마감을 넘는 �
   마감 초과, 발행일과 시각 불일치입니다. date_only와 update_only의 UTC 일말 기준은 유지합니다.
 - 제공된 갱신일은 lastUpdated 날짜로 보관합니다. 발행 시각이 없으면 publishedAt은 null입니다.
   기존 자료는 소급 수정하지 않습니다. 역사 자료의 사후 수신은 late이며 당시 관측 증거가 아닙니다.
+
+## 선택 사항인 Luna 요약
+
+독립 수집기에서만 `--summary-units N`으로 켭니다. 기본 동작은 기존 DAILY 저장입니다.
+서버의 `OPENAI_API_KEY`와 `PRISM_MI_LUNA_MODEL`을 명시해야 합니다. 기존 Node MI의
+OpenAI Responses 경로와 max 요청을 따릅니다. Python 공용 summary 역할의 low는 사용하지 않습니다.
+설정 허용 형식은 `gpt-6-luna` 또는 이 이름에 YYYY-MM-DD가 붙은 버전입니다.
+실제 계정에서 해당 ID와 max를 지원하는지 먼저 확인해야 합니다. CLI 표시 이름은 받지 않습니다.
+응답의 모델 ID와 추론 강도가 요청과 정확히 일치해야 합니다. 다른 버전이나 강도로 전환하지 않습니다.
+
+아래 예제는 앞의 임시 fixture DB에서만 실행합니다. 실제 키나 공급사 연결은 필요 없습니다.
+
+```sh
+python3 -B -c 'import json; from mi_service.tests.test_luna import sample,response; print(json.dumps(dict(sample(),luna=response())))' > "$work/summary.json"
+python3 -B -m mi_service --root "$work/db" collect --fixture "$work/summary.json" --max-requests 12 --budget 34 --agent-units 10 --summary-units 5
+```
+
+- 원본 쌍을 커밋한 뒤 같은 쓰기 잠금 아래서 처리합니다. 검증 영수증과 DAILY 네 행의 동일 버전을
+  확인합니다. 기존 수입 자료, 누락 섹션, 미완료 쌍은 요약하지 않습니다. 과거 기준 이후 수신한
+  FRED 지표는 모델에 보내지 않습니다. 일곱 섹션의 검증된 문장과 허용 지표만 전송하며 URL과 원문 응답은 제외합니다.
+- 최상위 status는 원본 결과입니다. 요약 요청 시 원본이 완료되면 summary.status와 reason이 추가됩니다.
+  요약 실패 시 종료 코드 1이며 원본은 유지됩니다. requests는 합계이며 저장 장애로 불확실하면 null입니다.
+  이미 완료된 원본도 같은 날짜로 재실행하면 공급사 재수집 없이 요약할 수 있습니다.
+- 서울 날짜별 요청 한도와 예산에 요약 1회와 지정 단위를 포함합니다. 단위는 실제 결제액이 아닙니다.
+  45초, 요청과 응답 각 64 KiB, 출력 2400토큰과 12000바이트, 항목당 500자 이내입니다.
+  전송 전 설정·예산 차단은 해결 후 다시 실행할 수 있습니다. 전송 예약을 먼저 커밋합니다.
+  같은 버전의 성공은 재사용하며 전송 이후 오류·중단은 --retry로도 재전송하지 않습니다.
+  /v1/receipts의 luna.v1 기록과 공급사 내역을 대조합니다. 재시도 횟수는 0입니다.
+- 키는 보고일과 기존 DAILY vintage입니다. 입력과 실제 수신 시각, 단계의 정렬된 JSON으로 계산한
+  SHA-256을 inputDigest로 사용합니다. 새 원본 버전은 별도 행입니다. 모델·프롬프트 변경만으로 재호출하지 않습니다.
+  ai_summary_v1은 쓰기 때만 추가합니다. 기존 summary와 /v1/today는 변경하지 않습니다.
+- GET /v1/ai-summaries?day=2025-12-17 또는 from과 to로 이력을 조회합니다. asOf, limit, offset을
+  지원합니다. 보고일 및 실제 생성·가용 시각 모두 조회 기준 이내인 행을 최신순으로 반환합니다.
+  없으면 items는 빈 배열입니다. 조회는 모델 호출과 DB 변경을 하지 않습니다.
+  evidenceIds는 원본 네 행 ID이며 payload의 섹션별 evidenceId는 그 버전의 섹션 키입니다.
+  overnight, events, domestic은 GLOBAL에, company, markets, sector, policy는 KR.010060에 연결됩니다.
+  ID 일치 검사는 문장 자체의 사실 검증을 보장하지 않습니다.
+- created와 available은 수집기 UTC 시계 기준이며 fixture만 시험 시계를 사용합니다.
+  origin과 inputPhase는 원본 값입니다. 지연 입력 또는 보고일 09시 이후 생성한 요약은 late입니다.
+  모든 요약은 참고용으로 decisionEligible과 pit가 false입니다.
+  중단하려면 --summary-units를 생략합니다. 기존 원본과 요약 이력은 보존합니다.

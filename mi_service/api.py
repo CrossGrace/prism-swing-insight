@@ -55,6 +55,23 @@ def query(db, route, params):
         result[name] = items
         result[name + "Next"] = start + size if len(rows) > size else None
 
+    if route == "ai-summaries":
+        if "day" in params:
+            start = end = day(params.pop("day"))
+        else:
+            start = day(params.pop("from", "0001-01-01"))
+            end = day(params.pop("to", today))
+        require(not params and start <= end)
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_summary_v1'").fetchone():
+            return dict(result, items=[], itemsNext=None)
+        page("""SELECT * FROM ai_summary_v1 WHERE day BETWEEN ? AND ? AND day<=?
+                AND created<=? AND available<=? ORDER BY day DESC,available DESC,rowid DESC""",
+             [start, end, today, cut, cut])
+        for item in result["items"]:
+            item.update(evidenceIds=json.loads(item["evidenceIds"]), late=bool(item["late"]),
+                        decisionEligible=False, pit=False)
+        return result
+
     if route == "receipts":
         require(not params)
         page("SELECT * FROM receipts WHERE at<=? ORDER BY seq DESC", [cut])
@@ -129,7 +146,7 @@ class Handler(BaseHTTPRequestHandler):
                     and "Content-Length" not in self.headers)
             url = urlsplit(self.path)
             require(not url.scheme and not url.netloc and not url.fragment)
-            if url.path not in {"/v1/" + r for r in ("status", "receipts", "history", "chart", "today")}:
+            if url.path not in {"/v1/" + r for r in ("status", "receipts", "history", "chart", "today", "ai-summaries")}:
                 return self.reply(404, {"error": "unknown_route"})
             pairs = parse_qsl(url.query, strict_parsing=True, keep_blank_values=True, max_num_fields=10)
             require(len(dict(pairs)) == len(pairs))

@@ -25,6 +25,7 @@ def configure(parser):
     modes.add_argument("--fixture", type=Path)
     parser.add_argument("--day", type=day)
     parser.add_argument("--late", action="store_true")
+    parser.add_argument("--summary-units", type=int)
     parser.add_argument("--retry", action="store_true")
     for name in ("max-requests", "budget", "agent-units"):
         parser.add_argument("--" + name, type=int, required=True)
@@ -79,9 +80,13 @@ def fetch(job, context, data, keys):
         signal.signal(signal.SIGALRM, previous)
 
 
+def pair_revision(date, phase, payloads, received):
+    return digest([date, phase, payloads, received])
+
+
 def write_pair(db, date, phase, payloads, received, fixture, stamp):
     origin = "fixture" if fixture else "late" if phase == "late" else "reconstructed"
-    version = digest([date, phase, payloads, received])
+    version = pair_revision(date, phase, payloads, received)
     indicators = [payloads[k] for k in sorted(FRED)]
     for entity in ("GLOBAL", OCI):
         stock = entity == OCI
@@ -98,7 +103,16 @@ def write_pair(db, date, phase, payloads, received, fixture, stamp):
             "fixture" if fixture else "late", point["capturedAt"], stamp, point, "1d")
 
 
+def exceeds_limit(db, args, started, units):
+    since = instant(local_day(started) + "T00:00:00+09:00")
+    used, spent = db.execute("""SELECT count(*),coalesce(sum(units),0) FROM receipts
+        WHERE status='claimed' AND at>=?""", (since,)).fetchone()
+    return used >= args.max_requests or spent + units > args.budget
+
+
 def collect(args):
+    units = getattr(args, "summary_units", None)
+    require(units is None or 1 <= units <= 10**9)
     require(1 <= args.max_requests <= 1000 and 1 <= args.agent_units <= 10**9
             and 1 <= args.budget <= 10**12)
     data = None
@@ -115,7 +129,18 @@ def collect(args):
 
     with connect(args.root, write=True) as db:
         require(lane(db) == ("archive" if args.live else "fixture"))
-        return run(db, args, data, clock)
+        result = run(db, args, data, clock)
+        if units is not None and result["status"] == "complete":
+            from .luna import summarize
+            # The DAILY transaction is already committed, still under the writer lock.
+            try:
+                result["summary"] = summarize(db, result["seq"], args, data, clock)
+            except sqlite3.Error:
+                result["summary"] = dict(status="error", reason="summary_storage", requests=None)
+                result["requests"] = None
+                return result
+            result["requests"] += result["summary"].get("requests", 0)
+        return result
 
 
 def run(db, args, data, clock):
@@ -195,11 +220,8 @@ def run(db, args, data, clock):
         started = clock()
         if started >= cutoff and not args.late:
             return stop("missing", "window_closed")
-        since = instant(local_day(started) + "T00:00:00+09:00")
-        used, spent = db.execute("""SELECT count(*),coalesce(sum(units),0) FROM receipts
-            WHERE status='claimed' AND at>=?""", (since,)).fetchone()
         units = 1 if target in FRED else args.agent_units
-        if used >= args.max_requests or spent + units > args.budget:
+        if exceeds_limit(db, args, started, units):
             return stop("blocked", "daily_limit")
         with db:
             record(target, "claimed", "reserved", units)
