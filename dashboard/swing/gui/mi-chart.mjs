@@ -1,3 +1,5 @@
+import {isDomesticIndex} from './mi-options.mjs';
+
 const number = new Intl.NumberFormat('ko-KR', {maximumSignificantDigits: 10});
 const fmt = value => Number.isFinite(value) ? number.format(value) : '미확인';
 const minutes = row => Number(row.slot.slice(3,5))*60 + Number(row.slot.slice(5,7));
@@ -74,10 +76,16 @@ export function plot(add, box, mi, info, page = 0) {
   }
   const rows = mi.chart.slice().reverse(), last = rows.at(-1);
   const minute = mi.series === '1m', index = mi.series.startsWith('FRED.');
-  const bars = !index && rows.every(fullBar);
   const value = row => index ? row.payload.value : row.payload.close;
   const days = rows[0].day !== last.day;
-  const offsets = positions(rows, minute);
+  const daily = last.slot === '1d' && (mi.series === '1d' || mi.series === last.entity);
+  const krIndex = daily && isDomesticIndex(last.entity);
+  const volumeKnown = ({payload:p}) => !krIndex ||
+    (p.volume_status === 'reported' && Number.isFinite(p.volume) && p.volume >= 0);
+  const bars = !index && rows.every(row => volumeKnown(row) && fullBar(row));
+  const compact = krIndex || (daily && last.entity === 'KR.010060');
+  // Only the horizontal scale changes. Labels and selection still use the original rows.
+  const offsets = compact ? rows.map((_,i) => i) : positions(rows, minute);
   const gaps = rows.map((row,i) => !bars && i > 0 && !adjacent(mi.series,rows[i-1],row));
   const lows = rows.map(r => bars ? r.payload.low : value(r));
   const highs = rows.map(r => bars ? r.payload.high : value(r));
@@ -113,6 +121,7 @@ export function plot(add, box, mi, info, page = 0) {
     add(box,'small','분봉을 합산한 일봉입니다. 하루 전체 거래를 포함하는지는 미확인입니다.');
   if (bars) add(box,'small','빨강 상승 · 파랑 하락 · 회색 보합  /  아래 막대는 거래량입니다.');
   function gapNote(i) {
+    // Domestic index responses do not carry an exchange calendar.
     return index && gaps[i] ? ' · ' + rows[i-1].day + ' 이후 중간 관측값 없음' : '';
   }
   if (minute) add(box,'small','분봉이 있어도 하루 전체 거래가 수록됐다는 뜻은 아닙니다.');
@@ -124,7 +133,7 @@ export function plot(add, box, mi, info, page = 0) {
   function select(i) {
     selected = Math.max(0,Math.min(i,rows.length-1));
     const row = rows[selected];
-    quote.textContent = fmt(value(row)) + (index ? (row.payload.unit ?? '') : '원');
+    quote.textContent = fmt(value(row)) + (index ? (row.payload.unit ?? '') : krIndex ? 'pt' : '원');
     when.textContent = label(row) + ' KST';
     values.textContent = bars ? fields.map((key,j) => names[j] + ' ' + fmt(row.payload[key])).join('   ')
       : '구간 최저 ' + fmt(Math.min(...lows)) + '   최고 ' + fmt(Math.max(...highs));
@@ -187,7 +196,7 @@ export function plot(add, box, mi, info, page = 0) {
     rows.forEach((row,i) => {
       const x = xs[i], p = row.payload;
       if (!bars) {
-        if (i && (index || !gaps[i]))
+        if (i && (index || krIndex || !gaps[i]))
           line(xs[i-1],y(value(rows[i-1])),x,y(value(row)),'#137352',{'stroke-width':2.2,'data-segment':i});
         shape('circle',{cx:x,cy:y(value(row)),r:p.status === 'stale' ? 3.5 : 2.6,
           fill:p.status === 'stale' ? '#bd6000' : '#137352','data-point':i});
@@ -226,7 +235,9 @@ export function plot(add, box, mi, info, page = 0) {
   for (const [i,row] of mi.chart.entries()) {
     const tr = add(body,'tr');
     add(tr,'th',label(row));
-    for (const v of index ? [value(row)] : fields.map(key=>row.payload[key])) add(tr,'td',fmt(v));
+    const cells = index ? [value(row)] : fields.map(key =>
+      key === 'volume' && !volumeKnown(row) ? null : row.payload[key]);
+    for (const v of cells) add(tr,'td',fmt(v));
     add(tr,'td',info(row) + gapNote(rows.length-1-i));
   }
   const observer = new ResizeObserver(draw);

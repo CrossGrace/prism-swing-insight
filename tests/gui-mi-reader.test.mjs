@@ -180,6 +180,8 @@ test('root navigation through actual GUI module and local request handler', asyn
   const calls = stub(t,path => {
     if (mode === 'down') return {statusCode:503};
     if (mode === 'empty') return {...common,items:[],current:[],previous:[],issues:[]};
+    if (path.includes('entity=INDEX.KOSPI')) return {...chart,items:[]};
+    if (path.includes('entity=INDEX.KOSDAQ')) return {...chart,items:[{...chart.items[0],entity:'INDEX.KOSDAQ'}]};
     if (path.includes('interval=1m')) return {...chart,items:[{...chart.items[0],slot:'1m:090100'}]};
     return path.startsWith('/v1/today?') ? today : chart;
   });
@@ -218,7 +220,18 @@ test('root navigation through actual GUI module and local request handler', asyn
   for (const expected of ['2025-12-10 00:05:01','과거 복원','입증하지 않습니다','수집 후 1일','VIXCLS','0 · FRED',
     '업종 기사','기업 자료','원본 구분 reconstructed','지난 요약','거래량 0','source-test','version1','이전 자료','quota']) assert.ok(text().includes(expected),text());
   for (const c of calls) assert.deepEqual(c.headers,{Host:'127.0.0.1:18765'});
-  const menu = nodes['#content'].children[1].children.find(el=>el['aria-label']==='차트 선택');
+  const chartMenu = () => nodes['#content'].children[1].children.find(el=>el['aria-label']==='차트 선택');
+  for (const [series,title] of [['INDEX.KOSPI','코스피'],['INDEX.KOSDAQ','코스닥']]) {
+    const menu = chartMenu();
+    assert.ok(menu.children.some(el=>el.value===series && el.textContent.includes(title)));
+    menu.value=series;
+    await menu.onchange();
+    assert.match(text(),/기업 자료/);
+    assert.ok(text().includes('보관 차트 · '+title));
+    if (series==='INDEX.KOSPI') assert.match(text(),/차트 자료가 없습니다/);
+    else assert.match(text(),/종가.*3pt/);
+  }
+  const menu = chartMenu();
   menu.value='1m';
   await menu.onchange();
   assert.match(text(),/2025-12-09 09:01/);
@@ -312,4 +325,31 @@ test('partial daily bars preserve the supplied coverage and source staleness is 
   assert.match(label,/분봉 300개 합산 .*10:00–14:59/);
   assert.match(label,/거래일 전체 범위 미확인/);
   assert.match(metadata({...row,payload:{status:'stale'}},asOf),/원본 지연/);
+});
+
+test('Korean indices use exact daily chart entities and keep ticker reports',async t=>{
+  let response;
+  const calls = stub(t,path=>path.startsWith('/v1/today?') ? today : response);
+  for (const invalid of ['INDEX.KOSPI200','INDEX.KOSDAQ.1m','index.kospi'])
+    assert.equal((await snapshot('&series='+invalid)).status,400);
+  assert.equal(calls.length,0);
+  for (const entity of ['INDEX.KOSPI','INDEX.KOSDAQ']) {
+    const item = {...chart.items[0],entity};
+    const query = '&series='+entity+'&chartOffset=100';
+    response = {...chart,items:[item]};
+    const {body:{mi}} = await snapshot(query);
+    assert.deepEqual(mi.chart,[item]);
+    assert.equal(mi.current.at(-1).entity,'KR.010060');
+    assert.match(calls.at(-2).path,/today\?entity=KR.010060&/);
+    const params = new URLSearchParams(calls.at(-1).path.split('?')[1]);
+    assert.deepEqual(Object.fromEntries(params),{entity,interval:'1d',asOf,offset:'100',limit:'100'});
+    for (const invalid of [chart.items[0],{...item,slot:'1m:090000'},
+        {...item,available:'2025-12-09T15:05:01.123457Z'},
+        {...item,inserted:'2025-12-09T15:05:01.123457Z'}]) {
+      response = {...chart,items:[invalid]};
+      assert.equal((await snapshot(query)).body.mi.chart,null);
+    }
+    response = {...chart,lane:'fixture',items:[item]};
+    assert.equal((await snapshot(query)).body.mi.chart,null);
+  }
 });
