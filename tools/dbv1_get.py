@@ -8,6 +8,8 @@ from http.client import HTTPConnection
 from pathlib import Path
 from urllib.parse import urlencode
 
+MEDIA_TYPES = {'json':'application/json', 'markdown':'text/markdown', 'png':'image/png'}
+
 
 def fetch(port, key, path, **query):
     url = '/api/'+path+'/read?'+urlencode(query)
@@ -16,6 +18,11 @@ def fetch(port, key, path, **query):
     try:
         conn.request('GET',url,headers={'Authorization':'Bearer '+key})
         response = conn.getresponse()
+        if response.status == 200:
+            expected = MEDIA_TYPES[query.get('format','json')]
+            actual = response.getheader('Content-Type') or ''
+            if actual.partition(';')[0].strip().lower() != expected:
+                raise ValueError('unexpected response media type')
         body = response.read(4194305)
         if len(body)>4194304:
             raise ValueError('size')
@@ -42,10 +49,10 @@ def main():
     data = json.loads(raw)
     if len(set(data['as_of']))!=22 or len(data['as_of'])!=22 or data['symbol']!='010060':
         raise SystemExit(2)
-    with args.output.open('x') as output:
+    with open(args.output,'x',opener=lambda path, flags: os.open(path,flags,0o600)) as output:
         for t in data['as_of']:
-            for path,params in [('intelligence',{'from':'2026-09-11','track':'both'}),
-                                ('market',{'interval':'1d','bars':120})]:
+            for path,params in [('intelligence',{'from':'2026-09-11','track':'both','format':'markdown'}),
+                                ('market',{'interval':'1d','bars':120,'format':'json'})]:
                 row = fetch(args.port,os.environ['PRISM_DB_READER'],path,symbol=data['symbol'],
                             as_of=t,origin=args.origin,**params)
                 print(json.dumps(row),file=output,flush=True)
