@@ -66,11 +66,15 @@ def inspect_payload(value, problems, archive):
         inspect_payload(item, problems, archive)
 
 
-def project(value, cutoff, report, direct, depth=0):
+def project(value, cutoff, report, direct, depth=0, *, publish=True):
+    # Failed revisions still need every time check, but have no public payload.
+    # Never let a private URL or other withheld text erase their status.
     require(depth < 20)
     if isinstance(value, list):
-        return [project(v, cutoff, report, direct, depth+1) for v in value]
+        return [project(v, cutoff, report, direct, depth+1, publish=publish) for v in value]
     if not isinstance(value, dict):
+        if not publish:
+            return None
         if isinstance(value, str):
             require(not SENSITIVE.search(value))
             if "://" in value:
@@ -106,8 +110,8 @@ def project(value, cutoff, report, direct, depth=0):
                 elif name != "reportdate":
                     require(instant(stamp + "T23:59:59.999999Z") <= cutoff)
         if key in FIELDS or isinstance(item, (dict, list)):
-            cleaned = project(item, cutoff, report, direct, depth+1)
-            if key in FIELDS:
+            cleaned = project(item, cutoff, report, direct, depth+1, publish=publish)
+            if publish and key in FIELDS:
                 out[key] = cleaned
     return out
 
@@ -149,11 +153,15 @@ class Receipts:
             else:
                 self.jobs.setdefault(r["job"], r["at"])
         if "receipt_delivery_v1" in tables:
-            for r in bounded(db.execute("""SELECT r.day,r.vintage,r.at,r.status,d.kind,d.entity,d.received_at,d.announced_at
+            for r in bounded(db.execute("""SELECT r.day,r.vintage,r.at,r.status,r.job,r.target,
+                    d.kind,d.entity,d.received_at,d.announced_at,d.due_state,d.due_at
                     FROM receipts r JOIN receipt_delivery_v1 d USING(seq)
                     WHERE r.source='delivery.v1' AND r.status IN ('complete','error','missing') AND r.day<=?
                     AND r.at<=? AND (d.received_at IS NULL OR d.received_at<=r.at)
                     AND (d.announced_at IS NULL OR d.announced_at<=r.at) ORDER BY r.at,r.seq""", (today, cut)), 20000, deadline):
+                if r["kind"] == "daily_pair":
+                    self.read_pair_delivery(r)
+                    continue
                 if r["status"] != "complete":
                     if r["kind"] in ("fred", "ohlcv"):
                         self.last_failed[r["day"], r["kind"], r["entity"]] = r
@@ -162,10 +170,33 @@ class Receipts:
                     continue
                 key = (r["day"], r["kind"], r["entity"], r["vintage"])
                 self.deliveries[key] = (r["received_at"], r["at"])
-                if r["kind"] == "daily_pair":
-                    self.pair_deliveries[r["received_at"]] = r["at"]
         if "daily_attempt_v1" in tables:
             self.read_daily(db, today, cut)
+
+    def read_pair_delivery(self, row):
+        # #88 stores one receipt for GLOBAL and KR.010060. Scope both
+        # successes and failures to the writer's logical report targets.
+        try:
+            d, entity = day(row["day"]), token(row["entity"])
+            job = digest(["delivery.v1", "daily_pair", entity, d, token(row["vintage"])])
+            require(row["job"] == job and row["target"] == "import" and entity == "KR.010060")
+            for k in ("at", "received_at", "announced_at", "due_at"):
+                if row[k] is not None:
+                    require(instant(row[k]) == row[k])
+            received = row["received_at"]
+            require((received is None) == (row["status"] == "missing"))
+            checked = received or row["at"]
+            require(not row["announced_at"] or row["announced_at"] <= checked)
+            due = row["announced_at"] or (row["due_at"] and row["due_at"] <= checked)
+            expected = "due" if due else "not_due" if row["due_at"] else "unknown"
+            require(row["due_state"] == expected and (due or row["status"] == "error"))
+        except INVALID:
+            raise Rejected("record_mismatch") from None
+        if row["status"] == "complete":
+            self.pair_deliveries[received] = (d, entity, row["at"])
+        else:
+            for target in ("GLOBAL", entity):
+                self.last_failed[d, "DAILY", target] = row
 
     def read_daily(self, db, today, cut):
         # WS0012 uses 'initial' on every attempt. Recover the exact pair key
@@ -223,6 +254,12 @@ class Receipts:
     def newer_failure(self, item):
         # Provider transport failures may have only a receipt and no data row.
         d, src, entity = item["day"], item["source"], item["entity"]
+        if src == "DAILY" and item["slot"] == "daily" and item["kind"] in ("market", "stock", "summary"):
+            failure = self.last_failed.get((d, src, entity))
+            # Without a per-row receipt FK, a tie cannot prove recovery.
+            if failure and failure["at"] >= item["receiptAt"]:
+                return failure
+            return None
         if src not in ("fred", "ohlcv", "perplexity", "dart"):
             return None
         if src == "fred" and item["kind"] == "market":
@@ -247,8 +284,13 @@ class Receipts:
                     raise Rejected("record_mismatch")
                 return at
             if src == "DAILY":
-                if row["available"] in self.pair_deliveries:
-                    return self.pair_deliveries[row["available"]]
+                pair = self.pair_deliveries.get(row["available"])
+                if pair:
+                    report, entity, at = pair
+                    if row["kind"] == "series" and d <= report and row["entity"].startswith("FRED."):
+                        return at
+                    if d == report and row["entity"] in ("GLOBAL", entity) and row["slot"] == "daily":
+                        return at
                 require(v not in self.collector_points)
                 if row["kind"] != "series" and body.get("phase") in ("preopen", "late"):
                     require(d not in self.collector_dates)
@@ -296,13 +338,16 @@ def visible(row, receipts, cut):
         if "failed" in problems:
             problems.add("error")
         problem = next((p for p in PROBLEMS if p in problems), None)
+        failure = receipts.newer_failure(item)
+        publish = not problem and failure is None
         if row["kind"] == "series":
-            basis = body.get("priceBasis", "unknown")
-            require(basis in ("raw", "adjusted", "unknown"))
-            item["priceBasis"] = basis
-            if "provider" in body:
-                token(body["provider"])
-            require(problem or "close" in body or "value" in body)
+            if publish:
+                basis = body.get("priceBasis", "unknown")
+                require(basis in ("raw", "adjusted", "unknown"))
+                item["priceBasis"] = basis
+                if "provider" in body:
+                    token(body["provider"])
+                require("close" in body or "value" in body)
             if slot.startswith("1m:") or "close" in body or body.get("last"):
                 require(closed_at(d, slot, body) <= cut)
         direct = row["vintage"] in receipts.pairs or row["vintage"] in receipts.points
@@ -311,13 +356,13 @@ def visible(row, receipts, cut):
         # establish a safe input time for a historical calculation.
         if row["kind"] == "series" and slot == "1d" and "close" in body:
             cut = min(cut, max(row["available"], closed_at(d, slot, body)))
-        item["payload"] = project(body, cut, d, direct)
+        item["payload"] = project(body, cut, d, direct, publish=publish)
         key = [row[k] for k in ("entity", "day", "slot", "source", "vintage", "origin")]
         if "mock_provenance" in problems:
             raise Rejected("untrusted_provenance")
         if digest([row["kind"], key, row["quality"], body]) != row["id"]:
             raise Rejected("record_mismatch")
-        if failure := receipts.newer_failure(item):
+        if failure:
             item.update(problem=failure["status"], vintage=failure["vintage"], available=failure["at"])
             return item
         if problem:

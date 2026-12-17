@@ -291,7 +291,7 @@ def test_deadline_includes_serialization(root, monkeypatch):
     assert clock[0] == 2
 
 
-@pytest.mark.parametrize("change", ["none", "early", "unknown", "mixed", "revision", "payload", "dependency"])
+@pytest.mark.parametrize("change", ["none", "early", "unknown", "mixed", "revision", "payload", "dependency", "raw", "adjusted"])
 def test_indicator_dependencies(root, change):
     # A stored two-day test point, including the WS0017 digest of both input IDs.
     previous = "2026-01-04"
@@ -322,7 +322,18 @@ def test_indicator_dependencies(root, change):
         if change == "dependency":
             db.execute("UPDATE series SET inserted=? WHERE day=?", (AFTER, previous))
     view = request(root)
-    if change == "none":
+    if change in ("raw", "adjusted"):
+        assert view["indicator"][0]["priceBasis"] == "raw"
+        with connect(root, write=True) as db, db:
+            save(db, "series", "B", dict(open=1, high=3, low=1, close=3, volume=4,
+                 priceBasis=change, last="090000"), slot="1d", stamp=AFTER)
+        assert request(root) == view
+        revised = request(root, asOf=AFTER)
+        prices = {(b["vintage"], b["priceBasis"]) for b in revised["chart"] if b["day"] == D}
+        assert prices == ({("B", "raw")} if change == "raw" else {("bar", "raw"), ("B", "adjusted")})
+        assert not revised["indicator"] and revised["indicatorsWithheld"] == 1
+        assert revised["components"]["indicator"] == "unverified"
+    elif change == "none":
         assert view["indicator"][0]["value"] == 2
         assert view["indicator"][0]["priceBasis"] == "raw"
         assert view["indicatorsWithheld"] == 0
@@ -330,3 +341,72 @@ def test_indicator_dependencies(root, change):
         assert view["indicator"] == [] and view["indicatorsWithheld"] == 1
         assert view["components"]["indicator"] == "unverified"
     assert not view["decisionEligible"] and not view["pit"]
+
+
+@pytest.mark.parametrize("quality", ["error", "missing", "stale"])
+def test_failure_with_private_url(tmp_path, monkeypatch, quality):
+    from mi_service import imports
+    root = tmp_path/"archive"
+    with connect(root, write=True, init="archive") as db:
+        for stamp, status in [(T, "complete"), (CUT, quality)]:
+            monkeypatch.setattr(store, "now", lambda: stamp)
+            monkeypatch.setattr(imports, "now", lambda: stamp)
+            url = "https://example.invalid/doc" + ("?page=PRIVATE" if stamp == CUT else "")
+            section = dict(summary="stored", sources=[dict(url=url)], status=status)
+            imports.ingest(db, [dict(report_date=D, ticker="010060", collected_at=stamp,
+                                     phase="preopen", status=status, sections=[section])], False)
+    before = request(root, asOf=T)
+    assert before["raw"] and before["brief"] and not before["revisionIssues"]
+    view = request(root)
+    assert not view["raw"] and not view["brief"]
+    assert view["rawKinds"]["stock"] == quality
+    assert {(i["kind"], i["problem"]) for i in view["revisionIssues"]} == {
+        ("stock", quality), ("summary", quality)}
+    assert "example.invalid" not in json.dumps(view)
+
+
+def test_failure_with_future_window(root):
+    with connect(root, write=True) as db, db:
+        save(db, "stock", "old", {"value": 1})
+        save(db, "stock", "new", dict(status="error", windowEnd=AFTER,
+             url="https://example.invalid/doc?page=PRIVATE"), stamp=CUT)
+    assert request(root)["raw"][0]["vintage"] == "old"
+    assert request(root, asOf=AFTER)["rawKinds"]["stock"] == "error"
+
+
+@pytest.mark.parametrize("status", ["error", "missing"])
+def test_pair_receipt_scope(tmp_path, monkeypatch, status):
+    from mi_service import imports
+    root = tmp_path/"archive"
+    monkeypatch.setattr(store, "now", lambda: T)
+    monkeypatch.setattr(imports, "now", lambda: T)
+    with connect(root, write=True, init="archive") as db, db:
+        report = dict(report_date=D, captured_at=T, phase="preopen")
+        imports.ingest(db, [
+            dict(report, indicators=[dict(id="X", value=1)], executive_summary={"items": [{"text": "old"}]}),
+            *[dict(report, ticker=ticker, sections=[dict(summary="old", sources=[dict(title="test")])])
+              for ticker in ("010060", "005930")]], False)
+        db.execute("""CREATE TABLE receipt_delivery_v1(seq INTEGER PRIMARY KEY, kind, entity,
+                   due_state, due_at, announced_at, received_at, fingerprint)""")
+        job = store.digest(["delivery.v1", "daily_pair", ENTITY, D, "r2"])
+        seq = db.execute("""INSERT INTO receipts(job,source,target,day,vintage,at,status,reason,units)
+            VALUES (?,'delivery.v1','import',?,'r2',?,?,?,0)""",
+            (job, D, CUT, status, "invalid_delivery" if status == "error" else "no_delivery")).lastrowid
+        db.execute("INSERT INTO receipt_delivery_v1 VALUES (?,?,?,?,?,?,?,?)",
+                   (seq, "daily_pair", ENTITY, "due", T, None, CUT if status == "error" else None, "a"*64))
+    before = request(root, asOf=T)
+    assert len(before["raw"]) == len(before["brief"]) == 2 and not before["revisionIssues"]
+    view = request(root)
+    assert not view["raw"] and not view["brief"]
+    assert view["rawKinds"]["market"] == view["rawKinds"]["stock"] == status
+    assert {i["vintage"] for i in view["revisionIssues"]} == {"r2"}
+    assert len(view["revisionIssues"]) == 4
+    assert view["dailyStatus"] == "no_run" and not view["decisionEligible"] and not view["pit"]
+    other = request(root, entity="KR.005930")
+    assert [r["entity"] for r in other["raw"]] == [r["entity"] for r in other["brief"]] == ["KR.005930"]
+    assert other["rawKinds"]["market"] == status and other["rawKinds"]["stock"] == "available"
+    assert request(root, date="2026-01-06", asOf="2026-01-06T01:00:00Z")["previous"] == []
+    with connect(root, write=True) as db, db:
+        db.execute("UPDATE receipts SET job='wrong' WHERE seq=?", (seq,))
+    assert request(root, asOf=T) == before
+    assert request(root, 503) == {"error": "record_mismatch"}
