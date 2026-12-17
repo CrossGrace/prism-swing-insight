@@ -117,7 +117,12 @@ def ingest(store, db, run, req, source, item, received):
                        (raw_id,source,natural,rev,sha,body,pub,received,max(received,pub or ''),origin)).rowcount
     db.execute('INSERT OR IGNORE INTO db1_inputs VALUES(?,?)', (run,raw_id))
     if not added:
+        previous = db.execute('SELECT published FROM db1_raw WHERE id=?',(raw_id,)).fetchone()
+        check(previous[0]==pub,'PROOF_CONFLICT')
         return 'duplicate'
+    if item.get('proof_id'):
+        db.execute('INSERT INTO db1_proofs VALUES(?,?,?,?)',
+                   (raw_id,item['proof_id'],pub,store.clock()))
     if source == 'kis':
         db.execute('INSERT INTO db1_bars VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
                    (raw_id,*row,received,origin,store.clock()))
@@ -132,18 +137,22 @@ def save_page(store, db, run, req, source, items, received):
     check(isinstance(items,list) and len(items) <= 3000, 'PAGE_LIMIT')
     counts = dict(accepted=0,duplicate=0,rejected=0)
     for i,item in enumerate(items):
+        db.execute('SAVEPOINT normalize')
         try:
             counts[ingest(store,db,run,req,source,item,received)] += 1
         except (Fault,ValueError,TypeError,KeyError,AttributeError,OverflowError) as exc:
+            db.execute('ROLLBACK TO normalize')
             code = exc.code if isinstance(exc,Fault) else 'MALFORMED'
             quality(db,run,source,received,code,index=i)
             counts['rejected'] += 1
+        finally:
+            db.execute('RELEASE normalize')
     return counts
 
 
-def preserve(db,run,source,page,received,raw):
+def preserve(db,run,source,page,received,raw,lookup):
     body = encode(raw)
     check(len(body.encode())<=4194304 and not SECRET.search(body),'UNSAFE_RAW')
     sha = digest(raw)
     db.execute('INSERT OR IGNORE INTO db1_responses VALUES(?,?)',(sha,body))
-    db.execute('INSERT INTO db1_pages VALUES(?,?,?,?,?)',(run,source,page,received,sha))
+    db.execute('INSERT INTO db1_pages VALUES(?,?,?,?,?,?)',(run,source,page,received,sha,lookup))

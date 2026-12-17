@@ -17,6 +17,7 @@ class Worker:
     def __init__(self, store, adapter, *, inline=False, sleep=time.sleep):
         check(store.lane == adapter.lane,'LANE')
         self.store,self.adapter,self.sleep = store,adapter,sleep
+        self.capture = getattr(adapter,'capture',False)
         self.pool = None if inline else ThreadPoolExecutor(max_workers=1)
 
     def submit(self, body):
@@ -33,8 +34,13 @@ class Worker:
             row = db.execute('SELECT * FROM db1_inbox WHERE run=? AND source=? AND page=?',
                              (lease[0],source,page)).fetchone()
             items = decode(row['items'])
-            counts = save_page(self.store,db,lease[0],req,source,items,row['received'])
+            if self.capture:
+                counts = dict(captured=len(items),accepted=0,rejected=0)
+            else:
+                counts = save_page(self.store,db,lease[0],req,source,items,row['received'])
             error = 'QUARANTINED' if counts['rejected'] else None
+            if self.capture and not row['more']:
+                error = 'REVIEW_PENDING'
             if not items and source in ('kis','fred'):
                 error = 'NO_BARS' if source=='kis' else 'NO_RELEASE'
             state = 'INVALID' if error else 'MORE' if row['more'] else 'DONE'
@@ -75,10 +81,10 @@ class Worker:
                     db.execute("""INSERT INTO db1_attempts VALUES(?,?,?,?,?,?,NULL,'DISPATCH',
                                   NULL,'{}',NULL)""", (*key,store.clock()))
                 try:
-                    items,more,cost,raw = self.adapter.fetch(source,req,page)
-                    received = store.clock()
+                    items,more,cost,raw,lookup,seen = self.adapter.fetch(source,req,page)
+                    received = seen or store.clock()
                     with store.write(lease) as db:
-                        preserve(db,lease[0],source,page,received,raw)
+                        preserve(db,lease[0],source,page,received,raw,lookup)
                         serialized = encode(items)
                         check(len(serialized)<=4194304 and not SECRET.search(serialized),'UNSAFE_RAW')
                         db.execute('INSERT INTO db1_inbox VALUES(?,?,?,?,?,?,?)',
@@ -127,6 +133,8 @@ class Worker:
                             failed[source] = error
                         else:
                             ok += 1
+                if self.capture:
+                    raise Fault('REVIEW_PENDING')
                 origin = 'reconstructed' if req['mode']=='backfill' else 'live'
                 with store.write(lease) as db:
                     for s in req['symbols']:
@@ -149,7 +157,7 @@ class Worker:
             failed['pipeline'] = exc.code if isinstance(exc,Fault) else 'INTERNAL'
         with store.write(lease) as db:
             if failed and not ok:
-                ok = db.execute('SELECT 1 FROM db1_inputs WHERE run=? LIMIT 1',(lease[0],)).fetchone()
+                ok = db.execute('SELECT 1 FROM db1_pages WHERE run=? LIMIT 1',(lease[0],)).fetchone()
             result = 'SUCCEEDED' if not failed else 'PARTIAL' if ok else 'FAILED'
             for source,error in failed.items():
                 quality(db,lease[0],source,store.clock(),error)

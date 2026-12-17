@@ -4,7 +4,7 @@ from urllib.parse import urlencode
 
 from ..imports import FRED
 from ..providers import Job, request
-from ..store import day, decode, digest, encode
+from ..store import day, decode, digest, encode, token
 from .core import check, stamp
 from .luna import MODEL
 from .worker import Retry
@@ -30,6 +30,7 @@ class Approved:
 
     def __init__(self, plan, secrets, *, network=False):
         self.store = self.lease = None
+        self.capture = plan.get('capture_only') is True
         self.plan,self.secrets,self.network = plan,secrets,network
         self.version = digest(plan)
         self.remaining = plan['max_requests']
@@ -69,18 +70,38 @@ class Approved:
         check(self.plan['request']=={k:req[k] for k in self.plan['request']} and
               set(self.plan['request'])=={'mode','target_date','sources','symbols','cutoff_at'},'PLAN')
 
+    def replay(self, source, req, spec, page):
+        if req['mode']!='backfill' or source=='kis':
+            return None,None,None
+        # Include the whole economic query but exclude reviewed proof material.
+        fields = {k:v for k,v in spec.items() if k not in ('proofs','response_sha')}
+        lookup = digest([req['schema'],source,req['symbols'],req['target_date'],req['cutoff_at'],page,fields])
+        with self.store.read() as db:
+            cached = db.execute("""SELECT p.sha,p.received,r.payload FROM db1_pages p
+                JOIN db1_responses r USING(sha) WHERE lookup=? ORDER BY received LIMIT 1""",
+                (lookup,)).fetchone()
+        if cached:
+            check(not spec.get('response_sha') or cached['sha']==spec['response_sha'],'REPLAY_MISMATCH')
+            data = decode(cached['payload'])
+            check(digest(data)==cached['sha'],'REPLAY_MISMATCH')
+            return lookup,cached['received'],data
+        check(not spec.get('response_sha'),'REPLAY_MISSING')
+        return lookup,None,None
+
     def fetch(self, source, req, page):
         self.authorize(req)
         pages = self.plan['pages'][source]
         spec = pages[page-1]
         check(1<=len(pages)<=16,'PAGE_LIMIT')
+        check(not self.capture or req['mode']=='backfill' and source!='kis','CAPTURE_SCOPE')
+        lookup,received,data = self.replay(source,req,spec,page)
         cost = 0
         if 'records' in spec:
             check(req['mode']=='backfill' and digest(spec['records'])==spec['sha256'],'ARCHIVE')
             records = [dict(r) for r in spec['records']]
             check(source=='kis' and spec['provider']=='KIS' and spec['receipt_verified'] is True,
                   'UNVERIFIED_ARCHIVE')
-        elif req['mode']=='backfill' and not spec.get('proofs'):
+        elif req['mode']=='backfill' and not self.capture and not spec.get('proofs'):
             check(False,'PROOF_REQUIRED')
         elif source=='fred':
             name = spec['series']
@@ -90,7 +111,8 @@ class Approved:
             fields = dict(series_id=name,api_key=self.secrets.get('fred'),file_type='json',
                           realtime_start=vintage,realtime_end=vintage,
                           observation_start=day(spec['observation']),observation_end=spec['observation'])
-            data,cost = self.send('fred','api.stlouisfed.org','/fred/series/observations?'+urlencode(fields))
+            if data is None:
+                data,cost = self.send('fred','api.stlouisfed.org','/fred/series/observations?'+urlencode(fields))
             check(len(data['observations'])<=1,'VINTAGE')
             check(data['realtime_start']==data['realtime_end']==vintage,'VINTAGE')
             records = []
@@ -102,7 +124,8 @@ class Approved:
             check(source not in ('industry','company','supply') or '010060' in req['symbols'],'SCOPE')
             _,_,_,fields = request(Job('perplexity','GLOBAL',req['target_date']),'unused')
             fields['query'] = QUERIES[source]+' '+req['target_date']
-            data,cost = self.send('perplexity','api.perplexity.ai','/search',fields)
+            if data is None:
+                data,cost = self.send('perplexity','api.perplexity.ai','/search',fields)
             records = []
             for r in data['results']:
                 records.append(dict(url=r['url'],title=r['title'],event_id=digest(r['url']),
@@ -112,8 +135,9 @@ class Approved:
             proof = spec.get('proofs',{}).get(digest(record.get('original',record)))
             if proof:
                 check(proof.get('original_version') is True and proof.get('evidence_id'),'UNVERIFIED')
-                record.update(proof_id=proof['evidence_id'],published_at=stamp(proof['published_at']),version_verified=True)
-        return records,page<len(pages),cost,spec['records'] if 'records' in spec else data
+                record.update(proof_id=token(proof['evidence_id']),published_at=stamp(proof['published_at']),version_verified=True)
+        raw = spec['records'] if 'records' in spec else data
+        return records,page<len(pages),cost,raw,lookup,received
 
     def generate(self, body):
         check(self.plan.get('model')==MODEL,'MODEL_CONFIG')

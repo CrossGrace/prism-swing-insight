@@ -151,6 +151,8 @@ def status(db, rid):
         'SELECT * FROM db1_attempts WHERE id=? ORDER BY owner,source,page,attempt', (rid,))]
     result['quality'] = [dict(r) for r in db.execute(
         'SELECT target,result,error,attempt,at FROM db1_quality WHERE run=? ORDER BY seq LIMIT 100',(rid,))]
+    result['pages'] = [dict(r) for r in db.execute(
+        'SELECT source,page,received,sha FROM db1_pages WHERE run=? ORDER BY source,page',(rid,))]
     result['reserved_units'] = db.execute(
         'SELECT coalesce(sum(units),0) FROM db1_budget WHERE run=?',(rid,)).fetchone()[0]
     return result

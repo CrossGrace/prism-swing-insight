@@ -17,7 +17,8 @@ CREATE TABLE db1_inbox(
  items TEXT, more INTEGER, cost INTEGER, PRIMARY KEY(run,source,page));
 CREATE TABLE db1_pages(
  run TEXT REFERENCES db1_runs, source TEXT, page INTEGER, received TEXT,
- sha TEXT REFERENCES db1_responses, PRIMARY KEY(run,source,page));
+ sha TEXT REFERENCES db1_responses, lookup TEXT, PRIMARY KEY(run,source,page));
+CREATE INDEX db1_replay ON db1_pages(lookup,received);
 CREATE TABLE db1_budget(
  seq INTEGER PRIMARY KEY, plan TEXT, run TEXT REFERENCES db1_runs, service TEXT,
  reserved_at TEXT, units INTEGER);
@@ -25,6 +26,8 @@ CREATE TABLE db1_raw(
  id TEXT PRIMARY KEY, source TEXT, natural_key TEXT, revision TEXT, hash TEXT, body TEXT,
  published TEXT, seen TEXT, available TEXT, origin TEXT,
  UNIQUE(source,natural_key,revision,hash,origin));
+CREATE TABLE db1_proofs(
+ raw TEXT PRIMARY KEY REFERENCES db1_raw, proof_id TEXT, published_at TEXT, checked TEXT);
 CREATE TABLE db1_inputs(
  run TEXT REFERENCES db1_runs, raw TEXT REFERENCES db1_raw, PRIMARY KEY(run,raw));
 CREATE TABLE db1_facts(

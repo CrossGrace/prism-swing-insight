@@ -65,7 +65,7 @@ class Fake:
         data = self.pages[source][page-1]
         if isinstance(data,Exception):
             raise data
-        return data,page<len(self.pages[source]),0,data
+        return data,page<len(self.pages[source]),0,data,None,None
 
     def generate(self,body):
         data = decode(body['input'])
@@ -454,12 +454,24 @@ def test_official_shapes_and_historical_proofs(lab,monkeypatch):
         client = Recorded(plan,dict(fred='fake',perplexity='fake',luna='fake'),network=True)
         lab.server.worker = Worker(lab.store,client,inline=True)
         return lab.run(**req)
+    capture = dict(request=req | dict(sources=['fred','macro']),capture_only=True,max_requests=2,
+                   units=plan['units'],max_units=2,pages={k:[{f:v for f,v in plan['pages'][k][0].items()
+                   if f!='proofs'}] for k in ('fred','macro')})
+    lab.server.worker = Worker(lab.store,Recorded(capture,dict(fred='fake',perplexity='fake'),
+                               network=True),inline=True)
+    held = lab.run('capture',**capture['request'])
+    assert 'REVIEW_PENDING' in held['error'] and len(HTTPS.calls)==2
+    assert len(lab.rows('pages'))==2 and not lab.rows('raw') and not lab.answers
+    for page in lab.rows('pages'):
+        plan['pages'][page['source']][0]['response_sha'] = page['sha']
+    lab.t = shift(T,120)
     row = restart()
     assert row['status']=='SUCCEEDED',row
-    assert row['reserved_units']==3 and len(lab.rows('responses'))==3
+    assert row['reserved_units']==1 and len(lab.rows('responses'))==3
     assert lab.read(as_of=clock(MON),origin='reconstructed')['count']==1
     assert lab.read(PRICES,as_of=clock(MON),origin='reconstructed')['count']==1
     assert lab.read(PRICES,as_of=clock(MON),code=404)['error_code']=='NO_DATA'
+    assert all(r['seen']==T for r in lab.rows('raw') if r['source']!='kis')
     assert restart()['id']==row['id'] and len(HTTPS.calls)==3
 
 

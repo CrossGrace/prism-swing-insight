@@ -59,3 +59,7 @@ python3 -m mi_service.dbv1 serve --root "$work/db" --port 0
 tools/dbv1_samples.py CALENDAR NEW_MANIFEST로 고정한 20개 층화 표본과 추가 이틀에 대해 초안 이후 독립 읽기 담당자가 tools/dbv1_get.py MANIFEST SHA PORT NEW_AUDIT를 실행합니다. 읽기 키만 전달합니다. live와 --origin reconstructed를 다른 파일로 보존하고 각 44개 응답의 상태·길이·해시를 외부에서 대조합니다. 오류 응답은 성공에 포함하지 않습니다.
 
 rehearse.rehearse(source, new_directory, calendar_dict)는 중지된 격리 원본과 새 경로만 사용합니다. 백업, 복구, 키 대조, 250건 단위 분류, 재실행, 외래 키와 기존 조회를 확인합니다. 출처가 불충분한 레거시는 원본을 보존하고 격리합니다. 원복은 새 프로세스를 종료하고 이전 읽기 경로를 유지하는 방식입니다. 운영 전환·동시 쓰기 증분 동기화와 실제 Luna 독립 품질 평가는 별도 승인 및 검증 대상입니다.
+
+### 과거 공개 증거가 아직 없을 때
+
+검토자가 격리된 사본에서 먼저 backfill 계획의 capture_only를 true로 지정하면 FRED·검색 원문과 최초 수신 시각만 저장합니다. KIS는 이 단계에 포함하지 않습니다. REVIEW_PENDING은 요약 성공이 아닙니다. 상태의 pages에서 소스·페이지별 sha를 확인합니다. 이후 동일 대상·시각·페이지와 경제 쿼리에 대해 새 멱등 키로 capture_only를 해제하고 페이지에 response_sha 및 검증된 proofs를 지정합니다. 기존 응답이 없거나 해시가 다르면 요청을 거부합니다. 수신 시각은 그대로 유지하고 정제·게시 시각은 새로 기록합니다. 원문과 검증표는 저장소 밖에서 취급합니다.
