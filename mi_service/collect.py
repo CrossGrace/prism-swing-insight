@@ -11,7 +11,7 @@ from pathlib import Path
 from .delivery import OCI, check_markers, due_state
 from .imports import FRED, check_tree
 from .providers import Job, https_transport
-from .research import build_request, end_date, indicator, sections
+from .research import IncompleteSections, build_request, end_date, indicator, sections
 from .store import (connect, day, decode, digest, encode, instant, lane, local_day,
                     now, put, require)
 
@@ -205,6 +205,7 @@ def run(db, args, data, clock):
             record(target, "claimed", "reserved", units)
         count += 1
         code = sha = at = value = None
+        diagnostics = {"validation_stage": "transport_contract"}
         try:
             context = [payloads[k] for k in sorted(FRED) if k in payloads], started
             code, raw = fetch(job, context, data, keys)
@@ -214,17 +215,23 @@ def run(db, args, data, clock):
                 reason = ("quota" if code == 429 else "auth" if code in (401, 403)
                           else "upstream" if code >= 500 else "http")
             else:
+                diagnostics["validation_stage"] = "size_or_clock"
                 require(started <= at and len(raw) <= 262144)
+                diagnostics["validation_stage"] = "response_json"
                 body = decode(raw)
                 require(isinstance(body, dict))
                 if args.live:
+                    diagnostics["validation_stage"] = "response_provenance"
                     check_markers(body, at, False)
                     require(not any(body.get(k) for k in ("fixture", "synthetic", "mock", "simulation")))
+                diagnostics["validation_stage"] = "provider_payload"
                 item = (indicator(job, body, at) if target in FRED else
-                        sections(target, body, date, started))
+                        sections(target, body, date, started, diagnostics))
                 if item:
+                    diagnostics["validation_stage"] = "normalized_provenance"
                     check_tree(item, not args.live, [])
                     check_markers(item, at, not args.live)
+                    diagnostics["validation_stage"] = "size_or_secret"
                     encoded = encode(item).encode()
                     require(len(encoded) <= 31500 and all(k.encode() not in encoded for k in keys.values()))
                 value = item
@@ -233,13 +240,26 @@ def run(db, args, data, clock):
             reason = "timeout"
         except (OSError, HTTPException):
             reason = "transport"
+        except IncompleteSections:
+            reason = (diagnostics["coverage"] if set(diagnostics["unavailable"].values()) == {"missing"}
+                      else "invalid_response")
         except INVALID:
             reason = "invalid_response"
         with db:
-            record(target, "complete" if value else "missing" if reason == "no_data" else "error",
-                   reason, received=at, code=code, sha=sha, payload=value)
+            status = "complete" if value else "missing" if reason == "no_data" else "error"
+            detail = reason
+            if "unavailable" in diagnostics:
+                status = "missing"
+                detail = diagnostics["coverage"] + ":" + ",".join(
+                    f"{name}={why}" for name, why in diagnostics["unavailable"].items())
+            elif reason == "invalid_response":
+                detail = "invalid_response:" + diagnostics["validation_stage"]
+            record(target, status, detail, received=at, code=code, sha=sha, payload=value)
             if not value:
-                return record("pair", "incomplete", reason)
+                result = record("pair", "incomplete", reason)
+                if reason == "invalid_response" or "unavailable" in diagnostics:
+                    result.update(diagnostics, failed_target=target)
+                return result
         payloads[target], received[target] = value, at
 
     stamp = clock()

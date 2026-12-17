@@ -37,6 +37,17 @@ def sample(at=CLOCK):
     return dict(at=at, sessions=[SESSION], responses=rows)
 
 
+def two_days():
+    data = sample("2025-12-17T11:37:00+09:00")
+    prior = json.loads(json.dumps(data).replace("2025-12-16", "2025-12-15")
+                       .replace("2025-12-17", "2025-12-16"))
+    prior["at"] = data["at"]
+    for obj in prior["responses"].values():
+        if "observations" in obj:
+            obj["observations"][0]["realtime_start"] = "2025-12-17"
+    return prior, data
+
+
 def run(root, data, *flags, ok=True):
     path = root.parent / "input.json"
     path.write_text(json.dumps(data))
@@ -199,9 +210,14 @@ def test_cli_https_offline(tmp_path, monkeypatch, capsys):
                 assert self.host == "api.perplexity.ai" and method == "POST" and path == "/v1/agent"
                 assert headers["Authorization"] == "Bearer test-agent-key"
                 payload = json.loads(body)
+                assert '{"summary":"","source_ids":[]}' in payload["input"]
+                assert "through 2025-12-15 UTC" in payload["input"]
                 assert payload["store"] is False and "test-fred-key" not in payload["input"]
                 schema = payload["response_format"]["json_schema"]["schema"]
                 self.target = "GLOBAL" if "overnight" in schema["required"] else "KR.010060"
+                assert all(name + ":" in payload["input"] for name in schema["required"])
+                if self.target == "KR.010060":
+                    assert "solar and polysilicon supply chain" in payload["input"]
             calls.append(self.target)
 
         def getresponse(self):
@@ -269,3 +285,45 @@ def test_finish_after_cutoff(root, monkeypatch):
         args.late = True
         result = collect.run(db, args, sample(), lambda: clock[0])
         assert result["requests"] == 0 and result["reason"] == "late"
+
+
+@pytest.mark.parametrize("stage", ["agent_status", "output_text", "section", "citation_id",
+                                   "citation_url", "update_cutoff", "publication_cutoff"])
+def test_global_rejection_stage(root, stage):
+    data = json.loads(json.dumps(two_days()[0]).replace("2025-", "2026-"))
+    body = data["responses"]["GLOBAL"]
+    results, message = body["output"]
+    link = results["results"][0]
+    part = message["content"][0]
+    if stage == "agent_status":
+        body["status"] = "incomplete"
+    elif stage == "output_text":
+        part["text"] = "private-content"
+    elif stage == "section":
+        obj = json.loads(part["text"])
+        obj["events"] = dict(summary="", source_ids=[])
+        part["text"] = json.dumps(obj)
+    elif stage == "citation_id":
+        link["id"] = 2
+    elif stage == "citation_url":
+        link["url"] += "?private-content"
+    elif stage == "update_cutoff":
+        link["last_updated"] = "2026-12-16"
+    else:
+        link.pop("published_at")
+        link["date"] = "2026-12-16"
+    status = run(root, data, "--day", "2026-12-16", "--late", ok=False)
+    receipts = read(root, "receipts?limit=100")["items"]
+    assert len(receipts) == 22 and status["requests"] == 10
+    assert receipts[0]["status"] == "incomplete" and receipts[1]["target"] == "GLOBAL"
+    assert receipts[1]["attempt"]["http_status"] == 200 and receipts[1]["attempt"]["response_sha256"]
+    if stage in ("section", "update_cutoff", "publication_cutoff", "citation_url"):
+        assert status["validation_stage"] == "section_coverage"
+        assert status["reason"] == ("partial_sections" if stage == "section" else "invalid_response")
+        assert receipts[1]["status"] == "missing"
+    else:
+        assert status["reason"] == "invalid_response"
+        assert receipts[1]["reason"] == "invalid_response:" + stage
+        assert status["validation_stage"] == stage
+    assert "private-content" not in json.dumps([receipts, status])
+    assert not read(root, "history?entity=GLOBAL&kind=market")["items"]
