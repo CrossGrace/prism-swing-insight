@@ -168,11 +168,11 @@ test('app gates remain authoritative, including explicit retrospective refusal',
 
 test('loopback dashboard POST through archive HTTP GETs on disposable ports',async t=>{
   const {app,paper,snapshot,data,calls}=await setup(t);
-  data.bars=[bar(previous)];
+  indicatorFixture(data);
   const reader=createServer((req,res)=>{
     const u=new URL(req.url,origin);
     assert.equal(req.method,'GET');
-    assert.ok(['/v1/today','/v1/history','/v1/chart'].includes(u.pathname));
+    assert.ok(['/v1/today','/v1/history','/v1/chart','/v1/indicators'].includes(u.pathname));
     res.setHeader('Content-Type','application/json');
     res.end(snapshot(u.pathname.slice(4),Object.fromEntries(u.searchParams)));
   });
@@ -186,6 +186,7 @@ test('loopback dashboard POST through archive HTTP GETs on disposable ports',asy
   const base=origin+':'+app.address().port;
   const res=await fetch(base+path,{method:'POST',headers:{origin:base},signal:AbortSignal.timeout(5000)});
   assert.equal(res.status,200);
+  assert.equal(calls[0].coverage.indicators[ticker].ma1,'ready');
   assert.equal((await res.json()).opinion.action,'WAIT');
   assert.equal(calls.length,1);
 });
@@ -246,4 +247,102 @@ test('asset attribution is bound to the saved request and cannot be silently cha
   data.current[0].payload.provider='other';
   assert.equal((await post()).code,'PAPER_CONFLICT');
   assert.equal(calls.length,1);
+});
+
+function indicatorFixture(data, change = () => {}) {
+  const version='mi-daily-indicators-read-v1';
+  const config={ma_method:'simple_moving_average',ma_periods:[5,20,60,120],
+    ichimoku:{conversion:9,base:26,span_b:52,displacement_sessions:26},
+    macd:{fast:12,slow:26,signal:9,ema_seed:'first_full_period_sma'},
+    rsi:{period:14,signal_period:9,method:'wilder_rma',signal_method:'sma_of_rsi',flat_value:50}};
+  const configHash=digest(config);
+  data.bars=days.slice(-5).map((d,i)=>{
+    const r=bar(d);
+    r.payload.session={calendar_source:'KRX',calendar_revision:'a',calendar_quality:'complete',sequence:i};
+    return r;
+  });
+  const latest=data.bars.at(-1);
+  const point=(name,value)=>({ready:value!==null,value,readiness:value===null?'warming_up':'ready',
+    captured_at:asOf,available_at:asOf,t:asOf,source_quality:'complete',
+    source_revision:digest([version,'ohlcv','KIS','late','unadjusted',configHash,name,
+      data.bars.map(r=>r.id),latest.payload.session]),
+    plot_source_date:previous,plot_date:previous,plot_status:'same_day',displacement_sessions:0});
+  const meta={version,config,source:'ohlcv',provider:'KIS',origin:'late',priceBasis:'unadjusted'};
+  data.change=(v,route)=>{
+    if (route!=='indicators') return;
+    const item={...meta,config_hash:configHash,d:previous,bar_quality:'complete',vintage:latest.vintage,
+      raw:{open:10,high:40,low:5,close:29,volume:1},points:{ma1:point('ma1',27),ma2:point('ma2',null),
+        ichimoku_conversion:point('ichimoku_conversion',null)}};
+    Object.assign(v,meta,{entity:ticker,configHash,inputReadiness:'session_calendar_verified',items:[item]});
+    change(v,item,item.points.ma1);
+  };
+}
+
+test('v1 indicator revision reaches paper input despite absent GLOBAL, warmup stays missing',async t=>{
+  const {data,post,calls,reads}=await setup(t);
+  indicatorFixture(data);
+  const output=await post();
+  assert.equal(output.opinion.action,'WAIT');
+  const req=calls[0];
+  assert.equal(req.coverage.currentGlobal,'missing');
+  assert.equal(req.coverage.indicators[ticker].ma2,'warming_up');
+  assert.deepEqual(reads.filter(r=>r.route==='indicators').map(r=>r.params),[
+    {entity:ticker,source:'ohlcv',provider:'KIS',origin:'late',priceBasis:'unadjusted',
+      from:previous,to:previous,asOf,limit:'1'}]);
+  const points=req.evidence.filter(e=>e.kind==='indicator');
+  assert.equal(points.length,1);
+  assert.equal(points[0].facts[0].value,27);
+  assert.equal(points[0].facts[0].name,'ma1');
+  assert.match(points[0].sourceRevision,/^[a-f0-9]{64}$/);
+  assert.equal(points[0].day,previous);
+  assert.equal(points[0].source,'ohlcv');
+  assert.equal(points[0].basis,'unadjusted');
+  assert.equal(points[0].inputOrigin,'late');
+  assert.ok(!JSON.stringify(req).includes('calendar_source'));
+});
+
+test('bad indicator never replaces independently usable candles or falls back to local SMA',async t=>{
+  for (const change of [
+    (v,i,p)=>p.decisionEligible=false,(v,i,p)=>p.stale=true,(v,i)=>i.failed=true,
+    (v,i,p)=>p.available_at=future,(v,i,p)=>p.plot_date=date,(v,i,p)=>p.source_revision='f'.repeat(64),
+    (v,i,p)=>p.value=270,(v,i,p)=>p.ready=false,(v,i,p)=>p.source_quality='partial',
+    (v,i)=>i.priceBasis='adjusted',(v,i)=>i.vintage='wrong',(v,i)=>i.raw.close=42,
+    v=>v.configHash='e'.repeat(64),v=>v.items=[]
+  ]) {
+    const {data,post,calls}=await setup(t);
+    indicatorFixture(data,change);
+    const result=await post();
+    assert.equal(result.opinion?.action,'WAIT');
+    assert.ok(!calls[0].evidence.some(r=>r.kind==='indicator'),String(change));
+    assert.ok(calls[0].coverage.missing.includes('indicators'));
+  }
+});
+
+test('prior-close evidence requires actual receipt, all inputs, and contiguous sessions',async t=>{
+  for (const corrupt of [r=>r.inserted=future,r=>r.payload.session.sequence=9,
+    r=>r.payload.session.calendar_revision='changed',r=>r.origin='reconstructed']) {
+    const {data,post,calls}=await setup(t);
+    indicatorFixture(data);
+    corrupt(data.bars[1]);
+    assert.equal((await post()).opinion.action,'WAIT');
+    assert.equal(calls[0].coverage.indicators[ticker].ma1,'unverified');
+    assert.ok(!calls[0].evidence.some(e=>e.kind==='indicator'));
+  }
+  const {data,post,calls,reads}=await setup(t);
+  indicatorFixture(data);
+  data.bars.at(-1).inserted=future;
+  assert.equal((await post()).code,'MI_FUTURE');
+  assert.equal(calls.length,0);
+  assert.ok(!reads.some(r=>r.route==='indicators'));
+});
+
+test('indicator route outage preserves valid candle and records the gap',async t=>{
+  const {data,paper,post,calls}=await setup(t);
+  indicatorFixture(data);
+  const get=paper.get;
+  paper.get=(port,route,params)=>route==='indicators'?Promise.reject(Error('private')):get(port,route,params);
+  assert.equal((await post()).opinion.action,'WAIT');
+  assert.equal(calls[0].coverage.gaps[ticker+'.indicators'],'MI_TRANSPORT');
+  assert.equal(calls[0].coverage.indicators[ticker].response,'unavailable');
+  assert.ok(!calls[0].evidence.some(e=>e.kind==='indicator'));
 });

@@ -9,10 +9,10 @@ Node 22와 Python 3.10 이상이 필요합니다. 출처를 확인한 독립 arc
 ```bash
 umask 077
 ledger=$(mktemp -d)
-timeout 230 node --max-old-space-size=128 tools/paper_history.mjs "$SNAPSHOT" "$SHA256" "$ledger" tcp
+timeout 320 node --max-old-space-size=128 tools/paper_history.mjs "$SNAPSHOT" "$SHA256" "$ledger" tcp
 ```
 
-기본 검증 명령은 임시 127.0.0.1 포트에서 v1 Handler를 실행합니다. 포트 개설이 금지된 환경에서는 별도 디렉터리와 `wire`를 지정합니다. 같은 Handler에 HTTP 요청 바이트를 전달하며 실제 TCP 검증과 모델 실행은 허용하지 않습니다. 자동 전환은 없습니다. 최대 60회 조회하며 모델과 외부 서비스는 호출하지 않습니다.
+기본 검증 명령은 임시 127.0.0.1 포트에서 v1 Handler를 실행합니다. 포트 개설이 금지된 환경에서는 별도 디렉터리와 `wire`를 지정합니다. 같은 Handler에 HTTP 요청 바이트를 전달하며 실제 TCP 검증과 모델 실행은 허용하지 않습니다. 자동 전환은 없습니다. 최대 90회 조회하며 모델과 외부 서비스는 호출하지 않습니다.
 
 각 거래일의 입력은 [누적 모의 판단 계약](PAPER_CONTEXT_ko.md)을 사용합니다. 당일 조회의 요약 한도만 100건으로 고정합니다. 시장·업종·종목별 근거, 이전 요약, 확정 일봉과 이동평균을 독립 검사합니다. 직전 거래일의 종목 확정 일봉 또는 직전 거래일부터 기준시각까지 수집된 날짜가 맞는 기업 근거가 최소 하나 필요합니다. 뒤늦게 저장한 자료는 제외합니다. #89의 회고 전용 응답 및 DB-FIX의 별도 coverage 자료를 합치지 않습니다. v1에는 당시 보유 사실을 증명하는 독립 봉인이 없으므로 모든 행의 pit와 blindEligible은 false입니다.
 

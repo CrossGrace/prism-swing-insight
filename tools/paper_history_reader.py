@@ -47,11 +47,11 @@ def wire(root):
     # Same HTTP handler, with a byte stream in place of a socket in restricted sandboxes.
     port = 18799
     print(json.dumps(dict(port=port, transport='wire')), flush=True)
-    for _ in range(60):
+    for _ in range(90):
         path = sys.stdin.readline(2049).rstrip('\n')
         if not path:
             break
-        require(path.startswith(('/v1/today?', '/v1/history?', '/v1/chart?')) and path.isprintable())
+        require(path.startswith(('/v1/today?', '/v1/history?', '/v1/chart?', '/v1/indicators?')) and path.isprintable())
         raw = f'GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n'.encode('ascii')
         out = BytesIO()
         Handler(SimpleNamespace(makefile=lambda *args: BytesIO(raw), sendall=out.write),

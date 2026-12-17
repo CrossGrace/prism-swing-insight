@@ -1,4 +1,5 @@
 // Unsealed paper research only. No model, store, provider or execution capability.
+import {priorIndicators} from './paper-indicators.mjs';
 import {archivePort} from './handlers/mi-reader.mjs';
 import {archiveOnly} from '../dashboard/swing/gui/mi-options.mjs';
 import {isAgentDay} from '../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
@@ -147,11 +148,11 @@ export async function cumulativeContext({env=process.env, get, maxAgeMs, sector,
   check(port && (sector === undefined || (token(sector) && sector.startsWith('SECTOR.'))), 'MI_CONFIG');
   const days = sessions.filter(day => day < date).slice(-20);
   const previous = days.at(-1), from = days[0] ?? date;
-  const evidence = [], gaps = {}, ids = new Set(), future = new Set();
+  const indicators = {}, evidence = [], gaps = {}, ids = new Set(), future = new Set();
   const gap = (key,reason) => { gaps[key] ??= reason; };
   async function read(key, route, params) {
     let view;
-    try { view = await readArchive(port, route, {...params, asOf, limit:route === 'today' ? String(summaryLimit) : '60'}, get); }
+    try { view = await readArchive(port, route, {...params, asOf, limit:route === 'today' ? String(summaryLimit) : route === 'indicators' ? '1' : '60'}, get); }
     catch (err) {
       if (!['MI_HTTP','MI_TRANSPORT','MI_UNAVAILABLE','MI_TOO_LARGE'].includes(err.message)) throw err;
       gap(key,err.message);
@@ -223,7 +224,24 @@ export async function cumulativeContext({env=process.env, get, maxAgeMs, sector,
       }
       bars.sort((a,b) => a.day.localeCompare(b.day));
       check(new Set(bars.map(b => b.day)).size === bars.length,'MI_AMBIGUOUS');
-      for (const point of averages(bars, days)) add(point);
+      const last = bars.at(-1);
+      if (last?.day !== previous) continue;
+      const calendars = new Map(chart.items.map(r => [r.id,r.payload?.session]));
+      if (!bars.some(b => calendars.get(b.id) != null)) {
+        // Legacy charts without calendar metadata support only local averages.
+        indicators[entity] = {response:'local_only'};
+        for (const point of averages(bars, days)) add(point);
+        continue;
+      }
+      if (!calendars.get(last.id)) {
+        indicators[entity] = {response:'unverified'};
+        continue;
+      }
+      const view = await read(entity+'.indicators','indicators',{entity,source:last.source,
+        provider:last.provider,origin:last.origin,priceBasis:last.basis,from:previous,to:previous});
+      const result = priorIndicators(view,bars,calendars,days,asOf);
+      indicators[entity] = result.status;
+      for (const point of result.points) add(point);
     }
   }
   // Preserve microseconds at the current/last-known boundary.
@@ -243,7 +261,10 @@ export async function cumulativeContext({env=process.env, get, maxAgeMs, sector,
   for (const row of evidence) row.freshness = fresh(row) ? 'current' : 'last_known';
   const lastKnown = Object.keys(dimensions).filter(k => !missing.includes(k)
     && !evidence.some(r => dimensions[k](r) && fresh(r)));
-  const coverage = {mode:'cumulative-v1', calendarVersion, anchor:anchor?.id ?? null, missing,lastKnown,gaps};
+  const global = evidence.filter(r => r.entity === 'GLOBAL' && fresh(r));
+  const currentGlobal = !today ? 'unavailable' : !global.length ? 'missing'
+    : global.some(r => r.quality === 'partial') || gaps.collection || gaps.reports ? 'partial' : 'present';
+  const coverage = {currentGlobal,indicators,mode:'cumulative-v1', calendarVersion, anchor:anchor?.id ?? null, missing,lastKnown,gaps};
   if (!anchor) {
     const reason = gaps[stock] ?? gaps.reports ?? gaps.stock ?? gaps[stock+'.summary']
       ?? ([stock,'stock',stock+'.summary'].some(k => future.has(k)) ? 'MI_FUTURE' : null);

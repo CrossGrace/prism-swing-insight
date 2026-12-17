@@ -25,7 +25,7 @@ async function withReader({snapshot,sha256,transport}, work) {
     {env:{PATH:process.env.PATH},stdio:['pipe','pipe','ignore']});
   const closed = once(proc,'close').catch(()=>[1]);
   const lines = createInterface({input:proc.stdout})[Symbol.asyncIterator]();
-  const timeout = setTimeout(()=>proc.kill(), 210000);
+  const timeout = setTimeout(()=>proc.kill(), 300000);
   proc.stdin.on('error',()=>{}); // A failed child is checked via EOF and close.
   async function next() {
     const line = await lines.next();
