@@ -62,7 +62,7 @@ rehearse.rehearse(source, new_directory, calendar_dict)는 중지된 격리 원�
 
 ### 과거 공개 증거가 아직 없을 때
 
-검토자가 격리된 사본에서 먼저 backfill 계획의 capture_only를 true로 지정하면 FRED·검색 원문과 최초 수신 시각만 저장합니다. KIS는 이 단계에 포함하지 않습니다. REVIEW_PENDING은 요약 성공이 아닙니다. 상태의 pages에서 소스·페이지별 sha를 확인합니다. 이후 동일 대상·시각·페이지와 경제 쿼리에 대해 새 멱등 키로 capture_only를 해제하고 페이지에 response_sha 및 검증된 proofs를 지정합니다. 기존 응답이 없거나 해시가 다르면 요청을 거부합니다. 수신 시각은 그대로 유지하고 정제·게시 시각은 새로 기록합니다. 원문과 검증표는 저장소 밖에서 취급합니다.
+검토자가 격리된 사본에서 먼저 backfill 계획의 capture_only를 true로 지정하면 FRED·검색 원문과 최초 수신 시각만 저장합니다. KIS는 이 단계에 포함하지 않습니다. REVIEW_PENDING은 요약 성공이 아닙니다. 상태의 pages에서 소스·페이지별 sha를 확인합니다. 이후 동일 대상·시각·페이지와 경제 쿼리에 대해 새 멱등 키로 capture_only를 해제하고 페이지에 response_sha 및 검증된 proofs를 지정합니다. FRED와 검색의 과거 검토에는 최초 보관 응답의 소문자 64자리 SHA-256이 필수입니다. 누락·형식 오류는 REPLAY_PIN_REQUIRED, 보관본 부재는 REPLAY_MISSING, 해시 불일치·본문 손상은 REPLAY_MISMATCH로 거부합니다. 이때 공급사를 다시 호출하지 않으며 이전 사실로 Luna 정제도 시작하지 않습니다. 새 과거 원문은 capture_only에서만 수집합니다. 수신 시각은 그대로 유지하고 정제·게시 시각은 새로 기록합니다. 원문과 검증표는 저장소 밖에서 취급합니다.
 
 ### 원문 검토와 상세 근거
 

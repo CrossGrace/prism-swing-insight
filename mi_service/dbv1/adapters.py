@@ -1,4 +1,5 @@
 """Finite operator-approved manifests, independent of the HTTP request body."""
+import re
 from http.client import HTTPSConnection
 from urllib.parse import urlencode
 
@@ -73,19 +74,25 @@ class Approved:
     def replay(self, source, req, spec, page):
         if req['mode']!='backfill' or source=='kis':
             return None,None,None
+        pin = spec.get('response_sha')
+        if not self.capture or 'response_sha' in spec:
+            check(isinstance(pin, str) and re.fullmatch(r'[0-9a-f]{64}', pin), 'REPLAY_PIN_REQUIRED')
         # Include the whole economic query but exclude reviewed proof material.
         fields = {k:v for k,v in spec.items() if k not in ('proofs','response_sha')}
         lookup = digest([req['schema'],source,req['symbols'],req['target_date'],req['cutoff_at'],page,fields])
         with self.store.read() as db:
             cached = db.execute("""SELECT p.sha,p.received,r.payload FROM db1_pages p
-                JOIN db1_responses r USING(sha) WHERE lookup=? ORDER BY received LIMIT 1""",
+                LEFT JOIN db1_responses r USING(sha) WHERE lookup=? ORDER BY received,p.rowid LIMIT 1""",
                 (lookup,)).fetchone()
         if cached:
-            check(not spec.get('response_sha') or cached['sha']==spec['response_sha'],'REPLAY_MISMATCH')
-            data = decode(cached['payload'])
-            check(digest(data)==cached['sha'],'REPLAY_MISMATCH')
+            check(pin is None or cached['sha']==pin,'REPLAY_MISMATCH')
+            try:
+                data = decode(cached['payload'])
+                check(isinstance(data, dict) and digest(data)==cached['sha'], 'REPLAY_MISMATCH')
+            except (TypeError, ValueError, RecursionError):
+                check(False, 'REPLAY_MISMATCH')
             return lookup,cached['received'],data
-        check(not spec.get('response_sha'),'REPLAY_MISSING')
+        check(self.capture and pin is None,'REPLAY_MISSING')
         return lookup,None,None
 
     def fetch(self, source, req, page):
@@ -94,8 +101,6 @@ class Approved:
         spec = pages[page-1]
         check(1<=len(pages)<=16,'PAGE_LIMIT')
         check(not self.capture or req['mode']=='backfill' and source!='kis','CAPTURE_SCOPE')
-        if source in QUERIES and not self.capture and req['mode']=='backfill':
-            check(spec.get('response_sha'),'REPLAY_REQUIRED')
         lookup,received,data = self.replay(source,req,spec,page)
         cost = 0
         if 'records' in spec:

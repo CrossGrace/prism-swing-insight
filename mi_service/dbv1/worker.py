@@ -135,6 +135,9 @@ class Worker:
                             ok += 1
                 if self.capture:
                     raise Fault('REVIEW_PENDING')
+                # A rejected review must not dispatch Luna on previously stored facts.
+                if any(code.startswith('REPLAY_') for code in failed.values()):
+                    raise Fault('REPLAY_REJECTED')
                 origin = 'reconstructed' if req['mode']=='backfill' else 'live'
                 with store.write(lease) as db:
                     for s in req['symbols']:
