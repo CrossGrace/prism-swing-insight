@@ -15,17 +15,24 @@ def prices(db, s, interval, t, origin, *, since=None):
     clock = 'r.published' if origin == 'reconstructed' else 'b.available'
     # Bound the search before ranking. Existing chart reads keep their full history.
     scope = '' if since is None else ' AND b.end>?'
+    ties = 'r.published' if origin=='reconstructed' else 'b.available,r.seen'
     if since is not None:
-        check(origin == 'live' and interval == '1m')
+        check(origin in ('live','reconstructed') and interval in ('1m','1d'))
         # Allow two full 62-session vintages. Never silently truncate revisions.
-        count = db.execute('''SELECT count(*) FROM (
-            SELECT 1 FROM db1_bars WHERE symbol=? AND interval=? AND origin=?
-            AND confirmed=1 AND end>? AND end<=? AND available<=? AND written<=?
-            LIMIT 50001)''', (s,interval,origin,since,t,t,t)).fetchone()[0]
+        visible = 'r.published<=?' if origin=='reconstructed' else 'b.available<=? AND b.written<=?'
+        bounds = (s,interval,origin,since,t,t) + (() if origin=='reconstructed' else (t,))
+        count = db.execute(f"""SELECT count(*) FROM (
+            SELECT 1 FROM db1_bars b JOIN db1_raw r USING(id)
+            WHERE b.symbol=? AND b.interval=? AND b.origin=?
+            AND b.confirmed=1 AND b.end>? AND b.end<=? AND {visible}
+            LIMIT 50001)""", bounds).fetchone()[0]
         check(count <= 50000, 'PATTERN_RANGE_LIMIT', 422)
     args = (s,interval,origin,t,t,t) + (() if since is None else (since,))
     extra = '' if since is None else f"""r.source,r.origin AS raw_origin,
-        count(*) OVER (PARTITION BY b.end,{clock},r.seen) AS simultaneous,"""
+        count(*) OVER (PARTITION BY b.end,{ties}) AS simultaneous,"""
+    if since is not None and origin=='reconstructed':
+        extra += '''EXISTS(SELECT 1 FROM db1_proofs p WHERE p.raw=b.id
+                    AND p.published_at=r.published AND p.proof_id IS NOT NULL) AS verified,'''
     return db.execute(f"""WITH eligible AS (
         SELECT b.*,r.seen,r.published,{extra}row_number() OVER (
          PARTITION BY b.end ORDER BY {clock} DESC,r.seen DESC,b.rowid DESC) AS n

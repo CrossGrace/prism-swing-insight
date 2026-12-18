@@ -98,7 +98,7 @@ def test_identical_overlapping_matches(db):
 def test_constant_query_and_route(db):
     load(db,minutes(D,[123]*20))
     assert search(db)['status']=='constant_query'
-    for bad in [dict(symbol=B),dict(origin='reconstructed'),dict(interval='1d'),
+    for bad in [dict(symbol=B),dict(origin='reconstructed'),dict(interval='1h'),
                 dict(threshold='nan'),dict(limit=101),dict(format='png'),dict(as_of=shift(CUTOFF,1))]:
         assert search(db,code=400,**bad)['error_code']=='BAD_REQUEST'
     assert search(db,as_of=clock('2026-12-12'),code=404)['error_code']=='NOT_SESSION'
