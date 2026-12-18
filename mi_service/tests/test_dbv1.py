@@ -323,10 +323,19 @@ def test_W01_W02_R01_R02_DB17_R08(lab):
     assert len(lab.rows('facts'))==len(lab.rows('summaries'))==2
     manifest = dict(raw='e96fc28ed8ff8c6434f0ddbcfb1374e7fbb3ede936f5eab1dcef582609a89250',
                     facts='467ae93144292e5c23fd52424acc5b6ad6ec9ae63ba679cdf5db97455a486fd2',
-                    summaries='b4d1de8c420f31282b3e36076f9a4537e13af713b7f6e6d691e5ddad38d4079d',
+                    summaries='2fa52acbf3779ddc5123abf840905d480f92fbdaf5e653fcde34ac132a84d13e',
                     bars='a1bec25c3e80c167b04c405ba481a345ac0a77b6958e94df2f49977100cd7adb',
                     sets='64901f46a0681f4a785a6534cdf695385112524b4a25027afb788a24a47278c5')
     assert {k:digest(sorted(r['id'] for r in lab.rows(k))) for k in manifest}==manifest
+    # Re-key only the prompt to prove the previous snapshot manifest still matches.
+    previous = []
+    for row in lab.rows('summaries'):
+        versions = decode(row['versions'])
+        assert versions['prompt']=='extract.2'
+        versions['prompt'] = 'extract.1'
+        previous.append(digest([row['track'],row['scope'],row['day'],row['origin'],
+                                row['inputs'],encode(versions)]))
+    assert digest(sorted(previous))=='b4d1de8c420f31282b3e36076f9a4537e13af713b7f6e6d691e5ddad38d4079d'
     assert lab.run()['id']==run['id']
     lab.run('again','reprocess')
     assert len(lab.calls)==3 and len(lab.answers)==2
