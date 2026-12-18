@@ -3,6 +3,30 @@ from ..store import day, decode, local_day
 from .core import check, scopes, stamp
 
 
+def snapshot(db, d, scope, mode, origin, t):
+    """Select and verify the exact block visible to the reader."""
+    row = db.execute("""SELECT * FROM db1_summaries WHERE day=? AND scope=? AND track=?
+        AND origin=? AND cutoff<=? AND (origin='reconstructed' OR ready<=?)
+        ORDER BY cutoff DESC,ready DESC,rowid DESC LIMIT 1""",(d,scope,mode,origin,t,t)).fetchone()
+    if not row:
+        return None, None, []
+    body = decode(row['body'])
+    claims = []
+    for c in body['claims']:
+        refs = db.execute("""SELECT f.*,r.source,r.seen,r.available,r.published,r.origin,r.revision
+            FROM db1_evidence e JOIN db1_facts f ON f.id=e.fact JOIN db1_raw r ON r.id=f.raw
+            WHERE snapshot=? AND claim=? ORDER BY f.id""",(row['id'],c['id'])).fetchall()
+        check(len(refs)==len(c['fact_ids']) and all(
+            r['scope']==scope and r['origin']==origin and
+            (r['available'] if origin=='live' else r['published'])<=row['cutoff'] for r in refs),
+            'INVALID_EVIDENCE',503)
+        claims.append(dict(kind=c['kind'],topic=c['topic'],text=c['text'],details=[
+            dict(source=r['source'],revision=r['revision'],first_seen_at=r['seen'],
+                 published_at=r['published'],available_at=r['available'],event_at=r['occurred'],
+                 observation_date=r['observation'],**decode(r['detail'])) for r in refs]))
+    return row, body, claims
+
+
 def intelligence(store, db, s, t, origin, q):
     date = local_day(t)
     start = day(q.get('from',date))
@@ -19,29 +43,13 @@ def intelligence(store, db, s, t, origin, q):
     missing,blocks = [],[]
     for d,mode in wanted:
         for scope in scopes(s):
-            row = db.execute("""SELECT * FROM db1_summaries WHERE day=? AND scope=? AND track=?
-                AND origin=? AND cutoff<=? AND (origin='reconstructed' OR ready<=?)
-                ORDER BY cutoff DESC,ready DESC,id DESC LIMIT 1""",(d,scope,mode,origin,t,t)).fetchone()
+            row,body,claims = snapshot(db,d,scope,mode,origin,t)
             if not row:
                 missing.append(f'{d}/{scope}/{mode}')
                 continue
-            body = decode(row['body'])
             if not row['previous'] and mode=='daily_detailed':
                 missing.append(f'{d}/{scope}/PREVIOUS')
             missing.extend(body['missing_sources'])
-            claims = []
-            for c in body['claims']:
-                refs = db.execute("""SELECT f.*,r.source,r.seen,r.available,r.published,r.origin,r.revision
-                    FROM db1_evidence e JOIN db1_facts f ON f.id=e.fact JOIN db1_raw r ON r.id=f.raw
-                    WHERE snapshot=? AND claim=? ORDER BY f.id""",(row['id'],c['id'])).fetchall()
-                check(len(refs)==len(c['fact_ids']) and all(
-                    r['scope']==scope and r['origin']==origin and
-                    (r['available'] if origin=='live' else r['published'])<=row['cutoff'] for r in refs),
-                    'INVALID_EVIDENCE',503)
-                claims.append(dict(kind=c['kind'],topic=c['topic'],text=c['text'],details=[
-                    dict(source=r['source'],revision=r['revision'],first_seen_at=r['seen'],
-                         published_at=r['published'],available_at=r['available'],event_at=r['occurred'],
-                         observation_date=r['observation'],**decode(r['detail'])) for r in refs]))
             blocks.append(dict(market_date=d,scope=scope,track=mode,cutoff_at=row['cutoff'],
                                ready_at=row['ready'],snapshot_id=row['id'],claims=claims,
                                conflict_count=len(body['conflicts'])))

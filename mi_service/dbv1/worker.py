@@ -2,15 +2,54 @@
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from ..store import decode, encode
+from ..store import decode, encode, local_day
 from . import luna, market
 from .core import Fault, check, quality, scopes
-from .intake import SECRET, preserve, save_page
+from .intake import SECRET, preserve, report_scope, save_page
+from .read import snapshot
 
 
 class Retry(Exception):
     def __init__(self, code, delay=1):
         self.code, self.delay = code, delay
+
+
+def not_expected(due, source, cutoff):
+    if source in due:
+        if due[source] is None:
+            return 'CLOSED'
+        if due[source] > cutoff:
+            return 'NOT_DUE'
+    return None
+
+
+def verify_publications(db, req, origin, due, publications, finished, failed):
+    exempt = {}
+    for (scope,track), (key,cutoff,sources) in publications.items():
+        covered = set()
+        if key:
+            # Live detail must be readable on the target session at completion.
+            # Historical blocks roll into GET only on subsequent sessions.
+            at = finished if origin=='live' else cutoff
+            try:
+                row,_,claims = snapshot(db,req['target_date'],scope,track,origin,at)
+                check(row and row['id']==key and row['ready']<=finished and row['cutoff']<=cutoff
+                      and (track=='historical' or local_day(at)==req['target_date']), 'NOT_VISIBLE')
+                covered = {d['source'] for c in claims for d in c['details']}
+            except (ValueError,KeyError,TypeError):
+                failed[scope+'.'+track] = 'INVALID_EVIDENCE'
+                continue
+            except Fault as exc:
+                failed[scope+'.'+track] = exc.code
+                continue
+        for source in sorted(sources - covered - failed.keys()):
+            target = source+'.'+track
+            reason = not_expected(due,source,cutoff)
+            if reason:
+                exempt[target] = reason
+            else:
+                failed[target] = 'NO_ELIGIBLE_FACTS'
+    return exempt
 
 
 class Worker:
@@ -41,7 +80,9 @@ class Worker:
             error = 'QUARANTINED' if counts['rejected'] else None
             if self.capture and not row['more']:
                 error = 'REVIEW_PENDING'
-            if not items and source in ('kis','fred'):
+            due = self.store.config.get('due',{}).get(req['target_date'],{})
+            if not items and (source=='kis' or source=='fred' and
+                              (self.capture or not_expected(due,source,req['cutoff_at']) is None)):
                 error = 'NO_BARS' if source=='kis' else 'NO_RELEASE'
             state = 'INVALID' if error else 'MORE' if row['more'] else 'DONE'
             db.execute("""UPDATE db1_attempts SET finished=?,status=?,error=?,counts=?,cost=?
@@ -115,6 +156,7 @@ class Worker:
     def run(self, lease):
         store = self.store
         failed,ok = {},0
+        publications = {}
         with store.read() as db:
             req = decode(db.execute('SELECT request FROM db1_runs WHERE id=?',(lease[0],)).fetchone()[0])
         try:
@@ -150,21 +192,33 @@ class Worker:
                 expected = store.config.get('due',{}).get(session.date,{})
                 missing = sorted(set(failed) | {k for k,v in expected.items()
                                  if v and v<=req['cutoff_at'] and k not in req['sources']})
+                groups = {}
+                for source in req['sources']:
+                    if source!='kis':
+                        groups.setdefault(report_scope(source),set()).add(source)
+                allowed = {v for s in req['symbols'] for v in scopes(s)}
                 for track in tracks:
-                    for scope in sorted({v for s in req['symbols'] for v in scopes(s)}):
+                    cutoff = session.close_at if track=='historical' else req['cutoff_at']
+                    for scope,sources in sorted(groups.items()):
                         try:
-                            luna.publish(store,lease,req,track,scope,origin,missing,self.adapter.generate)
+                            check(scope in allowed,'SCOPE')
+                            key = luna.publish(store,lease,req,track,scope,origin,missing,self.adapter.generate)
+                            publications[scope,track] = key,cutoff,sources
                         except Fault as exc:
                             failed[scope+'.'+track] = exc.code
         except Exception as exc:
             failed['pipeline'] = exc.code if isinstance(exc,Fault) else 'INTERNAL'
         with store.write(lease) as db:
+            finished = store.clock()
+            if publications:
+                exempt = verify_publications(db,req,origin,expected,publications,finished,failed)
+                if exempt:
+                    quality(db,lease[0],'NO_PUBLICATION_EXPECTED',finished,None,lease[1],**exempt)
             if failed and not ok:
                 ok = db.execute('SELECT 1 FROM db1_pages WHERE run=? LIMIT 1',(lease[0],)).fetchone()
             result = 'SUCCEEDED' if not failed else 'PARTIAL' if ok else 'FAILED'
             for source,error in failed.items():
                 quality(db,lease[0],source,store.clock(),error)
-            finished = store.clock()
             db.execute('INSERT INTO db1_history VALUES(?,?,?,?,?)',
                        (*lease,finished,result,encode(failed) if failed else None))
             db.execute('UPDATE db1_runs SET status=?,finished=?,error=? WHERE id=?',

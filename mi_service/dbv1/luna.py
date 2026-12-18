@@ -110,7 +110,7 @@ def publish(store, lease, req, track, scope, origin, missing, generate):
     start = prior[-1].close_at
     with store.read() as db:
         prev = db.execute("""SELECT id FROM db1_summaries WHERE day=? AND scope=? AND
-            origin=? AND track='historical' AND ready<=? ORDER BY cutoff DESC,ready DESC,id DESC LIMIT 1""",
+            origin=? AND track='historical' AND ready<=? ORDER BY cutoff DESC,ready DESC,rowid DESC LIMIT 1""",
             (prior[-1].date,scope,origin,cutoff)).fetchone()
         facts = inputs(db,scope,start,cutoff,origin)
         if not facts:
@@ -124,7 +124,7 @@ def publish(store, lease, req, track, scope, origin, missing, generate):
         versions = encode(versions)
         key = digest([track,scope,date,origin,inputs_hash,versions])
         if db.execute('SELECT 1 FROM db1_summaries WHERE id=?',(key,)).fetchone():
-            return
+            return key
     check(len(encode(data).encode())<=50000,'INPUT_LIMIT')
     with store.read() as db:
         staged = db.execute('SELECT * FROM db1_validated WHERE id=?',(key,)).fetchone()
@@ -143,6 +143,7 @@ def publish(store, lease, req, track, scope, origin, missing, generate):
             db.executemany('INSERT INTO db1_evidence VALUES(?,?,?)',
                            ((key,claim['id'],f) for f in claim['fact_ids']))
         quality(db,lease[0],key,ready,None,attempt,**metrics)
+    return key
 
 
 def refine(store,lease,key,versions,data,generate):

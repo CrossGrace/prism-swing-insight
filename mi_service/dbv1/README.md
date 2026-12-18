@@ -43,6 +43,14 @@ python3 -m mi_service.dbv1 serve --root "$work/db" --port 0
 - GET /api/market/read?symbol=010060&as_of=2026-12-17T08:30:00%2B09:00&interval=1d&bars=120&indicators=SMA5,SMA20&format=png 에서 format=json도 지원합니다. 분봉 1m은 당일만 허용합니다. X-Data-Version, X-Data-Status, X-Data-Origin, X-Data-Lane을 함께 확인합니다.
 - 두 GET의 기본 origin=live는 수신·공개·저장·준비 상한을 적용합니다. 명시적인 origin=reconstructed는 당시 공개가 검증된 버전만 그 공개 시점으로 다시 구성하며 실제 수신과 게시가 조회 상한보다 늦을 수 있습니다. retrospective=true이며 당시 의사결정 증거로 사용할 수 없습니다. 원본 없는 과거 조회는 404입니다. 보고서가 없으면 FRED 수집만으로 완성으로 판단하지 않습니다.
 
+### 실행 결과 판독
+
+페이지 DONE은 응답 처리 상태입니다. 실행 성공을 판정할 때 요청한 소스별로 대상 거래일의 daily_detailed 요약과 근거를 조회 규칙으로 다시 확인합니다. 장 종료 이후에는 종가 시점의 historical 저장본도 확인하며 이 블록은 이후 거래일부터 조회됩니다. 기준·게시 시각이 모두 같으면 마지막에 추가한 판본을 선택합니다. live 상세는 실행 종료 시각으로, reconstructed 상세는 요청 시각으로 확인하며 원래의 준비 시각을 보존합니다.
+
+- 필수 소스의 적격 사실이 없으면 NO_ELIGIBLE_FACTS, 해당 판본을 읽을 수 없으면 NOT_VISIBLE을 기록합니다. 보존한 페이지가 있으면 PARTIAL, 결과도 없으면 FAILED입니다. FRED의 빈 응답은 예정이 없다고 확인되지 않는 한 NO_RELEASE로 남습니다.
+- 달력에 명시한 비발표 또는 예정 시각 전에는 실행 조회의 no_publication_expected에 소스·트랙별 CLOSED 또는 NOT_DUE가 표시됩니다. 이 경우 실행이 성공해도 요약이 없을 수 있습니다. 달력 누락은 면제하지 않습니다.
+- validate는 무결성만 검사합니다. kis 단독 요청은 차트 전용입니다. reprocess는 요청한 소스 범위에서 기존 사실을 다시 평가합니다. 이미 완료된 실행 기록은 변경하지 않습니다.
+
 ## 공급사 계획과 제약
 
 계획 파일은 권한 0600, 단일 요청 전용입니다. request에는 멱등 키를 제외한 다섯 필드를 넣습니다. 배열은 정렬하고 cutoff_at은 UTC 마이크로초로 고정합니다. max_requests는 0~128, max_units는 관리자가 지정한 총 예약 단위, units는 fred, perplexity, luna별 보수적인 요청당 상한입니다. 예약은 재시작 후에도 유지됩니다. 실제 청구액은 별도 검증합니다. pages는 소스별 최대 16페이지 배열입니다. 계획 해시 변경은 새 요청이므로 실패 건 수동 검토 없이 바꾸지 않습니다.

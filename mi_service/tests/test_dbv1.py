@@ -169,6 +169,7 @@ def test_DB02_W03(lab):
     lab.pages['macro'][1] = [news('extra')]
     assert lab.run()['status']=='SUCCEEDED'
     assert lab.calls.count(('company',1))==lab.calls.count(('macro',1))==1
+    assert {claim["text"] for block in lab.read()["blocks"] for claim in block["claims"]} == {"alpha","extra","other"}
     assert len(lab.rows('raw'))==3
     before = lab.rows('summaries')
     assert lab.run('audit','validate')['status']=='SUCCEEDED'

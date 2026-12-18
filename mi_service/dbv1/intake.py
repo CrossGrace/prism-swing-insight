@@ -28,8 +28,12 @@ def safe_text(value):
     return value
 
 
+def report_scope(source):
+    return {'company':'010060','industry':'SECTOR.SOLAR','supply':'SECTOR.SOLAR'}.get(source,'GLOBAL')
+
+
 def scope_for(source,req,citation):
-    scope = {'company':'010060','industry':'SECTOR.SOLAR','supply':'SECTOR.SOLAR'}.get(source,'GLOBAL')
+    scope = report_scope(source)
     check(scope == 'GLOBAL' or '010060' in req['symbols'], 'SCOPE')
     url = urlsplit(citation)
     check(url.scheme == 'https' and url.hostname and not url.username and not url.query, 'CITATION')
