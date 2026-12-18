@@ -5,7 +5,8 @@ from urllib.parse import urlencode
 
 from ..imports import FRED
 from ..providers import Job, request
-from ..store import day, decode, digest, encode, token
+from ..store import day, decode, digest, encode, local_day, token
+from . import live_review
 from .core import check, stamp
 from .luna import MODEL
 from .worker import Retry
@@ -31,6 +32,8 @@ class Approved:
 
     def __init__(self, plan, secrets, *, network=False):
         self.store = self.lease = None
+        self.live_review = any(isinstance(p,dict) and 'live_review' in p
+                               for pages in plan.get('pages',{}).values() for p in pages)
         self.capture = plan.get('capture_only') is True
         self.plan,self.secrets,self.network = plan,secrets,network
         self.version = digest(plan)
@@ -72,6 +75,16 @@ class Approved:
               set(self.plan['request'])=={'mode','target_date','sources','symbols','cutoff_at'},'PLAN')
 
         pages = self.plan.get('pages',{})
+        if self.live_review or self.capture and req['mode']=='incremental':
+            check(req['mode']=='incremental' and self.capture != self.live_review
+                  and local_day(self.store.clock())==req['target_date']
+                  and set(pages)==set(req['sources'])<=QUERIES.keys()
+                  and all(self.store.config.get('live_publishers',{}).get(s) for s in pages)
+                  and all(len(group)==1 and set(group[0])==({'live_review'} if self.live_review else set())
+                          for group in pages.values()), 'REPLAY_SCOPE')
+        elif req['mode']=='incremental':
+            # A malformed review must not fall through to a fresh Search dispatch.
+            check(all(p=={} for s in pages if s in QUERIES for p in pages[s]),'REPLAY_SCOPE')
         if any(isinstance(p,dict) and 'legacy_fred' in p for p in pages.get('fred',[])):
             check(not self.capture and req['mode']=='backfill' and req['sources']==['fred']
                   and set(pages)=={'fred'} and all(set(p)=={'legacy_fred'} for p in pages['fred']),
@@ -106,13 +119,17 @@ class Approved:
         pages = self.plan['pages'][source]
         spec = pages[page-1]
         check(1<=len(pages)<=16,'PAGE_LIMIT')
-        check(not self.capture or req['mode']=='backfill' and source!='kis','CAPTURE_SCOPE')
+        if self.live_review:
+            return live_review.load(self.store,req,source,spec['live_review'])
+        check(not self.capture or source!='kis' and req['mode'] in ('backfill','incremental'),'CAPTURE_SCOPE')
         if 'legacy_fred' in spec:
             from .legacy_fred import reviewed
             check(source=='fred','REPLAY_EXPORT')
             item,export,seen = reviewed(spec['legacy_fred'],req,self.store.clock())
             return [item],page<len(pages),0,export,None,seen
         lookup,received,data = self.replay(source,req,spec,page)
+        if self.capture and req['mode']=='incremental':
+            lookup = live_review.capture_key(self.lease[0],source)
         cost = 0
         if 'records' in spec:
             check(req['mode']=='backfill' and digest(spec['records'])==spec['sha256'],'ARCHIVE')

@@ -1,5 +1,6 @@
 """Read from one query-only SQLite transaction. No transport imports."""
 from ..store import day, decode, local_day
+from .live_review import eligible
 from .core import check, scopes, stamp
 
 
@@ -13,11 +14,13 @@ def snapshot(db, d, scope, mode, origin, t):
     body = decode(row['body'])
     claims = []
     for c in body['claims']:
-        refs = db.execute("""SELECT f.*,r.source,r.seen,r.available,r.published,r.origin,r.revision
+        refs = db.execute("""SELECT f.*,r.source,r.seen,r.available,r.published,r.origin,r.revision,p.checked
             FROM db1_evidence e JOIN db1_facts f ON f.id=e.fact JOIN db1_raw r ON r.id=f.raw
+            LEFT JOIN db1_proofs p ON p.raw=f.raw
             WHERE snapshot=? AND claim=? ORDER BY f.id""",(row['id'],c['id'])).fetchall()
         check(len(refs)==len(c['fact_ids']) and all(
             r['scope']==scope and r['origin']==origin and
+            (origin!='live' or eligible(r,decode(r['detail']),row['cutoff'])) and
             (r['available'] if origin=='live' else r['published'])<=row['cutoff'] for r in refs),
             'INVALID_EVIDENCE',503)
         claims.append(dict(kind=c['kind'],topic=c['topic'],text=c['text'],details=[
@@ -94,6 +97,9 @@ def markdown(data):
                     lines.append(f"  - {d['market']} · {d['source']} · {d['comparison']} · "
                                  f"관측일 {d['observation_date']} / 사건 {d['event_at']} / "
                                  f"공개 {d['published_at']} / 확보 {d['available_at']}")
+                    if d.get('verified_at'):
+                        lines.append(f"  - 검색 {d['search_received_at']} / 원문 수신 {d['first_seen_at']} "
+                                     f"/ 검증 {d['verified_at']}")
                 continue
             lines.append(f"- [{c['kind']}] {c['text']}")
             for d in c['details']:

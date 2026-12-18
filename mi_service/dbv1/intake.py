@@ -98,19 +98,23 @@ def ingest(store, db, run, req, source, item, received):
         r'(?i)"(?:fixture|mock|simulation|synthetic)"',encode(item)), 'LANE')
     check(req['mode']=='backfill' or not reconstructed(item),'LANE')
     search = 'original' in item and source not in ('kis','fred')
+    live = search and req['mode']=='incremental' and 'live_receipt' in item
     if search:
-        check(item.get('document') and item.get('response_sha') and req['mode']=='backfill', 'DISCOVERY_ONLY')
+        check(item.get('document') and item.get('response_sha') and (live or req['mode']=='backfill'),
+              'DISCOVERY_ONLY')
     pub = stamp(item['published_at']) if item.get('published_at') else None
     check(not pub or pub <= received, 'FUTURE')
     historical = req['mode'] == 'backfill'
     if source not in ('kis','fred'):
+        limit_time = req['cutoff_at'] if historical else received
+        if live:
+            limit_time = item['search_at']
         for field in ('date','last_updated','published'):
             raw_time = item.get('original',{}).get(field)
             if raw_time:
-                limit_time = req['cutoff_at'] if historical else received
                 if len(raw_time)==10:
                     check(day(raw_time)<=limit_time[:10],'FUTURE')
-                    if historical and field=='last_updated':
+                    if (historical or live) and field=='last_updated':
                         check(raw_time<limit_time[:10],'UPDATE_AMBIGUOUS')
                 else:
                     check(stamp(raw_time)<=limit_time,'FUTURE')
@@ -139,8 +143,17 @@ def ingest(store, db, run, req, source, item, received):
                        search_field='/results/'+str(item['search_index']), search_hash=rev,
                        search_received_at=received)
             rev = item['document_sha']
-            # The cached Search page was observed before this independent evidence.
-            received = store.clock()
+            if live:
+                verified = store.clock()
+                check(received<=verified and local_day(verified)==req['target_date'],'REPLAY_TIME')
+                raw.update(search_received_at=item['search_at'],receipt=item['live_receipt'],proof_id=item['proof_id'],
+                           receipt_sha256=item['receipt_sha256'])
+                for entry in rows:
+                    entry[5].update(search_received_at=item['search_at'],verified_at=verified,
+                                    market_date=req['target_date'])
+            else:
+                # The cached Search page was observed before this independent evidence.
+                received = store.clock()
         else:
             rows = [fact(source,item,req,limit)]
             if source=='fred' and item.get('legacy_normalized'):
@@ -151,6 +164,11 @@ def ingest(store, db, run, req, source, item, received):
     check(len(body.encode()) <= 131072 and not SECRET.search(encode(item)), 'UNSAFE_RAW')
     sha = digest(raw)
     raw_id = digest([source,natural,rev,sha,origin])
+    if live:
+        prior = db.execute('''SELECT id FROM db1_raw WHERE source=? AND natural_key=? AND origin='live'
+            AND json_extract(body,'$.document.body_sha256')=? LIMIT 1''',
+            (source,natural,item['document']['body_sha256'])).fetchone()
+        check(not prior or prior[0]==raw_id,'REPLAY_CONFLICT')
     added = db.execute('INSERT OR IGNORE INTO db1_raw VALUES(?,?,?,?,?,?,?,?,?,?)',
                        (raw_id,source,natural,rev,sha,body,pub,received,max(received,pub or ''),origin)).rowcount
     db.execute('INSERT OR IGNORE INTO db1_inputs VALUES(?,?)', (run,raw_id))
@@ -160,7 +178,7 @@ def ingest(store, db, run, req, source, item, received):
         return 'duplicate'
     if item.get('proof_id'):
         db.execute('INSERT INTO db1_proofs VALUES(?,?,?,?)',
-                   (raw_id,item['proof_id'],pub,store.clock()))
+                   (raw_id,item['proof_id'],pub,verified if live else store.clock()))
     if source == 'kis':
         db.execute('INSERT INTO db1_bars VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
                    (raw_id,*row,received,origin,store.clock()))

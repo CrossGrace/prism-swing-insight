@@ -177,6 +177,13 @@ class Worker:
                             ok += 1
                 if self.capture:
                     raise Fault('REVIEW_PENDING')
+                if getattr(self.adapter,'live_review',False):
+                    if failed:
+                        raise Fault('REPLAY_REJECTED')
+                    with store.read() as db:
+                        late = db.execute('''SELECT 1 FROM db1_inputs i JOIN db1_proofs p USING(raw)
+                            WHERE i.run=? AND p.checked>? LIMIT 1''',(lease[0],req['cutoff_at'])).fetchone()
+                    check(not late,'REPROCESS_REQUIRED')
                 # A rejected review must not dispatch Luna on previously stored facts.
                 if any(code.startswith('REPLAY_') for code in failed.values()):
                     raise Fault('REPLAY_REJECTED')

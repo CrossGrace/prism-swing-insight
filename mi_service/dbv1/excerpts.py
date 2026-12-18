@@ -43,6 +43,9 @@ def reviewed(store, req, source, item, pub, scope, category):
               and (not start or body[start-1]==10) and (end==len(body) or body[end]==10), 'SPAN')
         last = end
         text = body[start:end].decode('utf-8')
+        if req['mode']=='incremental':
+            check(text.strip() not in (item['original'].get('title'),item['original'].get('snippet')),
+                  'DISCOVERY_ONLY')
         subject = f['subject']
         check(isinstance(subject,str) and 1<=len(subject)<=64 and subject in text, 'SUBJECT')
         if scope=='010060':

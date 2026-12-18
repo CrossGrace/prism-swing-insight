@@ -2,6 +2,7 @@
 from collections import defaultdict
 
 from ..store import decode, digest, encode
+from .live_review import eligible
 from .core import Fault, check, quality
 
 MODEL = 'gpt-6-luna'
@@ -92,7 +93,8 @@ def inputs(db, scope, start, cutoff, origin):
     time = 'published' if origin=='reconstructed' else 'available'
     # Preserve published legacy snapshots but never recycle old Search titles.
     rows = db.execute(f"""SELECT f.*,r.source,r.revision,r.published,r.seen,r.available,
-        r.{time} AS effective FROM db1_facts f JOIN db1_raw r ON r.id=f.raw
+        p.checked,r.{time} AS effective FROM db1_facts f JOIN db1_raw r ON r.id=f.raw
+        LEFT JOIN db1_proofs p ON p.raw=f.raw
         WHERE scope=? AND origin=? AND r.{time}<=?
           AND NOT (f.locator='/title' AND r.revision=r.hash)
         ORDER BY effective,f.id""",
@@ -100,6 +102,8 @@ def inputs(db, scope, start, cutoff, origin):
     facts, old = [],set()
     for r in rows:
         detail = decode(r['detail'])
+        if origin=='live' and not eligible(r,detail,cutoff):
+            continue
         identity = (r['event'],detail['kind'],detail['subject'],detail['value'],detail['unit'],
                     detail['comparison'],detail['text'] if detail['value'] is None else None)
         if r['effective']<=start:
