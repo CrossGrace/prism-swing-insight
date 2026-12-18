@@ -19,7 +19,8 @@ def prices(db, s, interval, t, origin, *, since=None, end_cap=None):
     scope = '' if since is None else ' AND b.end>?'
     ties = 'r.published' if origin=='reconstructed' else 'b.available,r.seen'
     if since is not None:
-        check(origin in ('live','reconstructed') and interval in ('1m','1d'))
+        check((origin in ('live','reconstructed') and interval in ('1m','1d')) or
+              (origin=='receipt' and s=='010060' and interval=='1d'))
         # Allow two full 62-session vintages. Never silently truncate revisions.
         visible = 'r.published<=?' if origin=='reconstructed' else 'b.available<=? AND b.written<=?'
         bounds = (s,interval,origin,since,end_at,t) + (() if origin=='reconstructed' else (t,))

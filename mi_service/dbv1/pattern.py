@@ -27,6 +27,7 @@ def _shape(bars):
 
 def _valid(row, start, end):
     if (row['simultaneous'] != 1 or row['source'] != 'kis' or row['raw_origin'] != row['origin']
+            or (row['origin']=='receipt' and (row['published'] is not None or row['seen']!=row['available']))
             or (row['origin']=='reconstructed' and (not row['published'] or not row['verified']))
             or row['basis'] != 'unadjusted' or row['start'] != start or row['end'] != end
             or not end <= row['seen'] <= row['available'] <= row['written']
@@ -161,14 +162,21 @@ def _points(closes):
                     MOM5=format(prices[-1]-prices[0],'.8f') if len(prices)==6 else None)
 
 
+def _intervals(store, origin):
+    if origin=='receipt':
+        check(store.config.get('kis_receipts'), 'RECEIPT_DISABLED')
+        return ('1d','1w')
+    return PROFILES
+
+
 def refresh(store, t, origin='live'):
     """Explicit local writer. Refresh only current snapshots, never backdate readiness."""
-    check(origin in ('live','reconstructed'))
+    check(origin in ('live','reconstructed','receipt'))
     t = stamp(t)
     check('010060' in store.config.get('symbols', ['010060']))
     results = {}
     with store.write() as db:
-        for interval in PROFILES:
+        for interval in _intervals(store, origin):
             runs, meta = _series(store, db, '010060', t, interval, origin)
             if meta['status'] != 'current':
                 results[interval] = meta['status']
@@ -203,10 +211,11 @@ def _current(store, db, s, t, interval, origin):
 
 def read(store, db, s, t, origin, q):
     interval = q.get('interval')
-    check((origin=='live' and 'availability' not in q) or
+    check((origin in ('live','receipt') and 'availability' not in q) or
           (origin=='reconstructed' and q.get('availability')=='published'))
+    intervals = _intervals(store, origin)
     check(s == '010060' and s in store.config.get('symbols', [s])
-          and interval in PROFILES and set(q) <= {'interval','threshold','limit','context','window','horizon','availability'})
+          and interval in intervals and set(q) <= {'interval','threshold','limit','context','window','horizon','availability'})
     default_window, default_horizon, ceiling = PROFILES[interval]
     check(interval != '5m' or 'threshold' in q)
     threshold = float(q.get('threshold',ceiling))
@@ -215,7 +224,7 @@ def read(store, db, s, t, origin, q):
     limit = int(q.get('limit','10'))
     check(0 <= threshold <= 2 and 1 <= limit <= 100 and 3 <= window <= 60 and 1 <= horizon <= 30)
     context = q['context'].split(',') if 'context' in q else []
-    check(len(context)==len(set(context)) and set(context)<=set(PROFILES)-{interval})
+    check(len(context)==len(set(context)) and set(context)<=set(intervals)-{interval})
     runs, result = _current(store, db, s, t, interval, origin)
     result.update(availability=q.get('availability','received'), source='KIS', basis='unadjusted', window=window, horizon=horizon,
                   threshold=threshold, limit=limit, metric='z-euclidean-rms.v1', matches=[], query=None,
@@ -278,6 +287,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Refresh OCI DB v1 indicator snapshots locally')
     parser.add_argument('--root', required=True)
     parser.add_argument('--as-of', required=True)
-    parser.add_argument('--origin', choices=('live','reconstructed'), default='live')
+    parser.add_argument('--origin', choices=('live','reconstructed','receipt'), default='live')
     args = parser.parse_args()
     print(encode(refresh(Store(args.root), args.as_of, args.origin)))

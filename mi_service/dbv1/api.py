@@ -49,7 +49,8 @@ class Handler(BaseHTTPRequestHandler):
             check(pattern_path or market_path or url.path=='/api/intelligence/read','NO_ROUTE',404)
             s,t = symbol(q.pop('symbol')),stamp(q.pop('as_of'))
             origin,fmt = q.pop('origin','live'),q.pop('format','json')
-            check(origin in ('live','reconstructed') and t<=server.store.clock())
+            check(origin in ('live','reconstructed') or (pattern_path and origin=='receipt'))
+            check(t<=server.store.clock())
             check(server.store.cal.session(local_day(t)),'NOT_SESSION',404)
             if pattern_path:
                 check(fmt=='json')
