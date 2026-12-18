@@ -101,3 +101,27 @@ Search 결과의 제목과 검색용 발췌는 원문을 찾기 위한 정보입
 4. 검토자는 새 incremental 계획에 같은 거래일·종목을 지정합니다. capture_only는 해제하고 프로필별 한 페이지에 live_review만 넣습니다. 이 객체는 run, index, item_sha, response_sha, receipt(영수증 절대 경로), receipt_sha256(파일 바이트), proof로 구성합니다. proof는 위 원문 검토의 original_version, evidence_id, published_at, document, document_sha입니다. 한 프로필에서 한 번에 원문 하나와 동일 주체의 최대 8개 사실을 검증합니다. 프로필·발행자·판본·본문·대상 범위 불일치나 검토 실패 시 Search를 재호출하지 않습니다.
 5. 각 단계는 별도 고정 계획과 멱등 키를 사용합니다. 같은 실행 재개에는 기존 키를 사용합니다. 검증 시각이 요청 cutoff_at보다 늦으면 PARTIAL과 REPROCESS_REQUIRED를 확인합니다. 같은 거래일에 검증 이후 실제 기준 시각으로 mode=reprocess, pages={}인 새 계획을 실행합니다. 요약에는 별도 Luna 권한과 예산이 필요합니다. 다른 세션으로 넘기거나 과거로 소급하지 않습니다.
 6. GET /api/intelligence/read의 origin=live에서 search_received_at, first_seen_at(원문 수신), published_at, verified_at, ready_at과 조회 상한 as_of를 확인합니다. 조회 시 추가 저장이나 공급사 요청은 없습니다. 검색 원문과 작성자 ID는 외부 읽기 응답에 싣지 않습니다. backfill과 reconstructed 경로는 별도입니다.
+
+### BLS CPI 원문 수신기
+
+고정 출처는 [미국 노동통계국 CPI 발표문](https://www.bls.gov/news.release/cpi.nr0.htm)입니다. 저장소의 [공식 지표 계약](../../prism_core/us_official_macro_sources.py)과 [CPI 페이지 예시](../../tests/test_us_official_macro_sources.py)를 따릅니다. 일반 수집기의 링크 탐색이나 리디렉션 처리는 사용하지 않습니다. 이 주소는 최신본으로 바뀌므로 과거 백필에는 사용할 수 없습니다.
+
+- 새 격리 DB의 live_publishers.macro 배열에 승인된 경우에만 아래 규칙을 넣습니다. 기존 달력·서비스는 바꾸지 않습니다.
+- 서버 운영자가 준비한 비공개 계획과 확인서는 사용자 소유 일반 JSON 파일이며 권한은 0600입니다. 검색 실행과 같은 DB를 사용합니다. 계획에는 run, index, item_sha, response_sha, symbols, issue(USDL-YY-NNNN), period(관측월 YYYY-MM), release_at(독립 확인한 발표 예정 시각을 UTC 마이크로초 +00:00으로 표기)을 넣습니다. URL·키·헤더 입력은 받지 않습니다.
+
+```json
+{"producer":"bls-cpi-v1","author":"BLS","host":"www.bls.gov","market":"US","scope":"GLOBAL","subject":"Consumer Price Index for All Urban Consumers"}
+```
+
+```sh
+python3 -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN"
+# Only after local approval of the exact source and current release
+python3 -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN" --network
+# Offline, only after independent review
+python3 -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN" --confirm "$CONFIRM"
+```
+
+1. 기본 동작은 오프라인입니다. 당일 macro 캡처에서 정확히 같은 URL의 검색 결과와 응답 핀을 확인합니다. PREFLIGHT는 수신 성공을 뜻하지 않습니다. 공식 발표가 검색보다 늦거나 세션이 다르면 중지합니다. PPI나 다른 링크로 대체하지 않습니다.
+2. 명시적으로 승인한 archive에서만 HTTPS GET을 한 번 보냅니다. DB 루트의 bls-cpi-한국날짜 폴더가 중복 전송을 막습니다. 200, HTML, 전송 시각과 120초 이내 HTTP Date, 최대 3MB, 압축·리디렉션 없음이 필요합니다. 응답을 다 받은 시각을 기록합니다. source.html과 capture.json을 외부에 게시하지 않습니다. 전송 중단이나 검증 실패 시 폴더를 삭제해 재시도하지 않습니다.
+3. REVIEW_PENDING에서 원문과 원판본을 독립 대조합니다. 확인서에는 original_version=true, source_sha256(실제 HTML 바이트), published_at(확인된 실제 공개 시각), issue, period, value(원문의 십진 문자열)를 넣습니다. 보도 제한 해제 시각이나 HTTP Date만 보고 공개를 확정하지 않습니다. 확인할 수 없거나 지연·수정됐으면 승인하지 않습니다. 현재는 예시의 단일 pre 형식과 전월 대비 계절조정 CPI-U 상승 첫 문장만 지원합니다. 하락·보합·다른 형식은 미확인으로 둡니다. 관측월은 observation_period로 표시하고 날짜형 필드에는 해당 월 1일을 월 단위 키로 사용합니다.
+4. REVIEW_READY는 검토 입력 생성까지만 뜻합니다. receipt.json은 원문 HTML과 추출한 UTF-8 문장의 해시를 구분합니다. 문장에는 공백 정규화만 적용합니다. review.json의 객체를 새 incremental 계획의 pages.macro 배열에 한 번 넣습니다. 입력기는 HTML과 확인서를 다시 대조합니다. 검증 시각이 상한 이후이면 기존 절차대로 같은 날 reprocess합니다. 동부 오전 8시 30분은 한국 장 마감 이후입니다. 저녁 상세와 종가 요약의 결과를 분리하고 장전 근거로 소급하지 않습니다.

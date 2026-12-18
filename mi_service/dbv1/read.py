@@ -94,8 +94,10 @@ def markdown(data):
                     value = f"{d['value']}{d['spacing']}{d['unit']}" if d['value'] is not None else ''
                     text = c['text'].replace('[수치]',value)
                     lines.append(f"- [{c['kind']}] {text}")
+                    observation = (f"BLS 관측월 {d['observation_period']}" if d.get('publisher')=='BLS'
+                                   else f"관측일 {d['observation_date']}")
                     lines.append(f"  - {d['market']} · {d['source']} · {d['comparison']} · "
-                                 f"관측일 {d['observation_date']} / 사건 {d['event_at']} / "
+                                 f"{observation} / 사건 {d['event_at']} / "
                                  f"공개 {d['published_at']} / 확보 {d['available_at']}")
                     if d.get('verified_at'):
                         lines.append(f"  - 검색 {d['search_received_at']} / 원문 수신 {d['first_seen_at']} "

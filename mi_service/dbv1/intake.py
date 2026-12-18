@@ -151,6 +151,8 @@ def ingest(store, db, run, req, source, item, received):
                 for entry in rows:
                     entry[5].update(search_received_at=item['search_at'],verified_at=verified,
                                     market_date=req['target_date'])
+                    if item['live_receipt']['producer']=='bls-cpi-v1':
+                        entry[5].update(publisher='BLS',observation_period=item['live_receipt']['period'])
             else:
                 # The cached Search page was observed before this independent evidence.
                 received = store.clock()
