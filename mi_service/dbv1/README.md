@@ -63,3 +63,13 @@ rehearse.rehearse(source, new_directory, calendar_dict)는 중지된 격리 원�
 ### 과거 공개 증거가 아직 없을 때
 
 검토자가 격리된 사본에서 먼저 backfill 계획의 capture_only를 true로 지정하면 FRED·검색 원문과 최초 수신 시각만 저장합니다. KIS는 이 단계에 포함하지 않습니다. REVIEW_PENDING은 요약 성공이 아닙니다. 상태의 pages에서 소스·페이지별 sha를 확인합니다. 이후 동일 대상·시각·페이지와 경제 쿼리에 대해 새 멱등 키로 capture_only를 해제하고 페이지에 response_sha 및 검증된 proofs를 지정합니다. 기존 응답이 없거나 해시가 다르면 요청을 거부합니다. 수신 시각은 그대로 유지하고 정제·게시 시각은 새로 기록합니다. 원문과 검증표는 저장소 밖에서 취급합니다.
+
+### 원문 검토와 상세 근거
+
+Search 결과의 제목과 검색용 발췌는 원문을 찾기 위한 정보입니다. 기존에 게시한 보고서는 읽을 수 있습니다. 새 수집에서 제목만 있으면 DISCOVERY_ONLY로 격리하고 새 보고서의 근거로 사용하지 않습니다. 수집기가 검색 URL에 접속하지 않습니다.
+
+1. 격리 DB의 backfill에서 capture_only로 검색 페이지를 먼저 고정합니다. 검토자는 원출처와 해당 판본·공개 시각·주체·비교 기준을 독립적으로 확인합니다. 원문과 검토표는 비공개로 보관합니다. 해시 일치만으로 원출처 진위를 증명할 수 없습니다.
+2. 같은 페이지에 response_sha를 지정하고 proofs의 키로 해당 검색 결과 객체의 store.digest를 사용합니다. 기존 original_version, evidence_id, published_at에 document와 document_sha를 추가합니다. document_sha는 document 전체의 store.digest입니다. 조건을 충족하지 못하면 해당 문서를 제외합니다. 조회·재검토 중 외부 URL을 따라가지 않습니다.
+3. document에는 url, profile, scope, market, market_date, published_at, format, body, body_sha256, facts를 넣습니다. URL은 검색 결과와 정확히 일치해야 합니다. market_date는 대상 한국 세션, published_at은 검토한 판본의 시간대 포함 원래 공개 시각입니다. 직전 거래일 마감 초과부터 기준 시각까지의 판본만 지원합니다. 현재 text/plain;charset=utf-8 형식의 64 KiB 이하 본문만 받습니다. body_sha256은 줄바꿈 등 변환 없이 UTF-8로 인코딩한 body의 SHA-256입니다. PDF·HTML·제목·검색 요약을 본문으로 대체하지 않습니다.
+4. facts는 서로 겹치지 않는 원문 순서의 1~8개 항목입니다. start, end는 UTF-8 바이트 기준 반개구간이며 LF로 구분된 한 줄 전체를 가리킵니다. 각 항목에 subject, event_id, event_at, observation_date, comparison, value, unit을 명시합니다. 시각 추정은 허용하지 않습니다. 수치가 있는 줄은 부호와 소수 자릿수를 포함한 문자열 한 개와 허용 단위 하나를 원문과 대조합니다. 비수치 사건은 value와 unit이 모두 null입니다. 지원 프로필·시장·단위는 excerpts.py에 정의합니다. 예정 일정과 복합 수치는 검토 대기입니다. 실행 가능한 합성 예시는 mi_service/tests/test_dbv1_excerpt.py의 original과 replay입니다.
+5. DB는 기존 검색 응답, 페이지 해시·결과 위치, 최초 검색 수신 시각, 별도 원문 확보 시각과 원문 위치를 구분합니다. 원문을 나중에 확인해도 검색 수신 시각으로 소급하지 않습니다. 이 경로는 명시적 reconstructed 조회 전용입니다. Luna는 수치가 가려진 검증 문구와 수치 참조를 그대로 반환해야 합니다. 서버가 검증된 값을 Markdown에 복원합니다.

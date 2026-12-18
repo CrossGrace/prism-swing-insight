@@ -70,9 +70,12 @@ def validate(data, answer):
 
 def inputs(db, scope, start, cutoff, origin):
     time = 'published' if origin=='reconstructed' else 'available'
+    # Preserve published legacy snapshots but never recycle old Search titles.
     rows = db.execute(f"""SELECT f.*,r.source,r.revision,r.published,r.seen,r.available,
         r.{time} AS effective FROM db1_facts f JOIN db1_raw r ON r.id=f.raw
-        WHERE scope=? AND origin=? AND r.{time}<=? ORDER BY effective,f.id""",
+        WHERE scope=? AND origin=? AND r.{time}<=?
+          AND NOT (f.locator='/title' AND r.revision=r.hash)
+        ORDER BY effective,f.id""",
         (scope,origin,cutoff))
     facts, old = [],set()
     for r in rows:
@@ -115,7 +118,10 @@ def publish(store, lease, req, track, scope, origin, missing, generate):
         data = dict(mode=track,scope=scope,market_date=date,cutoff_at=cutoff,facts=facts,
                     required_fact_ids=[f['id'] for f in facts],missing_sources=missing)
         inputs_hash = digest([sorted(data['required_fact_ids']),missing])
-        versions = encode(VERSIONS | dict(calendar=store.rev))
+        versions = VERSIONS | dict(calendar=store.rev)
+        if any(f.get('evidence_type')=='reviewed_excerpt' for f in facts):
+            versions['normalize'] = 2
+        versions = encode(versions)
         key = digest([track,scope,date,origin,inputs_hash,versions])
         if db.execute('SELECT 1 FROM db1_summaries WHERE id=?',(key,)).fetchone():
             return

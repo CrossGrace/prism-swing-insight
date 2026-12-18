@@ -94,6 +94,8 @@ class Approved:
         spec = pages[page-1]
         check(1<=len(pages)<=16,'PAGE_LIMIT')
         check(not self.capture or req['mode']=='backfill' and source!='kis','CAPTURE_SCOPE')
+        if source in QUERIES and not self.capture and req['mode']=='backfill':
+            check(spec.get('response_sha'),'REPLAY_REQUIRED')
         lookup,received,data = self.replay(source,req,spec,page)
         cost = 0
         if 'records' in spec:
@@ -127,15 +129,19 @@ class Approved:
             if data is None:
                 data,cost = self.send('perplexity','api.perplexity.ai','/search',fields)
             records = []
-            for r in data['results']:
+            check(len(data['results'])<=10,'RESULT_LIMIT')
+            for index,r in enumerate(data['results']):
                 records.append(dict(url=r['url'],title=r['title'],event_id=digest(r['url']),
-                    subject=QUERIES[source],revision=digest(r),original=r))
+                    subject=QUERIES[source],revision=digest(r),original=r,
+                    search_index=index,response_sha=spec.get('response_sha')))
         for record in records:
             record.pop('version_verified',None)
             proof = spec.get('proofs',{}).get(digest(record.get('original',record)))
             if proof:
                 check(proof.get('original_version') is True and proof.get('evidence_id'),'UNVERIFIED')
                 record.update(proof_id=token(proof['evidence_id']),published_at=stamp(proof['published_at']),version_verified=True)
+                if source in QUERIES:
+                    record.update(document=proof.get('document'),document_sha=proof.get('document_sha'))
         raw = spec['records'] if 'records' in spec else data
         return records,page<len(pages),cost,raw,lookup,received
 

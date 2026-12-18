@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 
 from ..imports import FRED, reconstructed
 from ..store import day, decode, digest, encode, local_day, token
+from .excerpts import reviewed
 from .core import Fault, check, quality, shift, stamp, symbol
 
 SECRET = re.compile(r'(?i)bearer\s|sk-[\w-]{10}|api[_-]?key|authorization|password|access_token|secret')
@@ -27,6 +28,20 @@ def safe_text(value):
     return value
 
 
+def scope_for(source,req,citation):
+    scope = {'company':'010060','industry':'SECTOR.SOLAR','supply':'SECTOR.SOLAR'}.get(source,'GLOBAL')
+    check(scope == 'GLOBAL' or '010060' in req['symbols'], 'SCOPE')
+    url = urlsplit(citation)
+    check(url.scheme == 'https' and url.hostname and not url.username and not url.query, 'CITATION')
+    return scope
+
+
+def category_for(source,scope):
+    if source=='macro':
+        return 'macro'
+    return {'GLOBAL':'market','010060':'company','SECTOR.SOLAR':'industry'}[scope]
+
+
 def fact(source, item, req, limit):
     if source == 'fred':
         key = item['series']
@@ -37,17 +52,13 @@ def fact(source, item, req, limit):
         return ('GLOBAL', key + ':' + obs, None, obs, 'macro',
                 dict(subject=key, text=key, value=number(item['value']), unit=token(item['unit']),
                      comparison='level', kind='fact'), '/value')
-    scope = {'company':'010060','industry':'SECTOR.SOLAR','supply':'SECTOR.SOLAR'}.get(source,'GLOBAL')
-    check(scope == 'GLOBAL' or '010060' in req['symbols'], 'SCOPE')
-    url = urlsplit(item['url'])
-    check(url.scheme == 'https' and url.hostname and not url.username and not url.query, 'CITATION')
+    scope = scope_for(source,req,item['url'])
     event = stamp(item['event_at']) if item.get('event_at') else None
     kind = item.get('kind','fact')
     check(kind == 'fact' or kind == 'scheduled' and source == 'schedule' and event, 'KIND')
     check(not event or event <= limit or kind == 'scheduled', 'FUTURE')
-    category = {'GLOBAL':'market','010060':'company','SECTOR.SOLAR':'industry'}[scope]
     value = item.get('value')
-    return (scope, token(item['event_id']), event, None, 'macro' if source == 'macro' else category,
+    return (scope, token(item['event_id']), event, None, category_for(source,scope),
             dict(subject=safe_text(item['subject']), text=safe_text(item['title']), kind=kind,
                  value=number(value) if value is not None else None,
                  unit=token(item['unit']) if value is not None else None,
@@ -82,6 +93,9 @@ def ingest(store, db, run, req, source, item, received):
     check(store.lane=='fixture' or not re.search(
         r'(?i)"(?:fixture|mock|simulation|synthetic)"',encode(item)), 'LANE')
     check(req['mode']=='backfill' or not reconstructed(item),'LANE')
+    search = 'original' in item and source not in ('kis','fred')
+    if search:
+        check(item.get('document') and item.get('response_sha') and req['mode']=='backfill', 'DISCOVERY_ONLY')
     pub = stamp(item['published_at']) if item.get('published_at') else None
     check(not pub or pub <= received, 'FUTURE')
     historical = req['mode'] == 'backfill'
@@ -96,19 +110,36 @@ def ingest(store, db, run, req, source, item, received):
                         check(raw_time<limit_time[:10],'UPDATE_AMBIGUOUS')
                 else:
                     check(stamp(raw_time)<=limit_time,'FUTURE')
+                    if search and field=='last_updated':
+                        check(pub and stamp(raw_time)<=pub,'STALE_DOCUMENT')
     origin = 'reconstructed' if historical else 'live'
     if historical:
         check(pub and item.get('version_verified') is True and pub <= req['cutoff_at'], 'UNKNOWN_VINTAGE')
     limit = req['cutoff_at'] if historical else received
     rev = token(item['revision'])
+    raw = item.get('original',item)
     if source == 'kis':
         row = candle(store, item, req, limit)
         check(not pub or pub>=row[3],'BAR_PUBLICATION')
         natural = encode(row[:5])
     else:
-        row = fact(source, item, req, limit)
-        natural = item.get('url') or row[1]
-    raw = item.get('original',item)
+        if search:
+            scope = scope_for(source,req,item['url'])
+            category = category_for(source,scope)
+            rows = reviewed(store,req,source,item,pub,scope,category)
+            for entry in rows:
+                safe_text(entry[5]['text'])
+                if entry[5]['value'] is not None:
+                    number(entry[5]['value'])
+            raw = dict(document=item['document'], response_sha=item['response_sha'],
+                       search_field='/results/'+str(item['search_index']), search_hash=rev,
+                       search_received_at=received)
+            rev = item['document_sha']
+            # The cached Search page was observed before this independent evidence.
+            received = store.clock()
+        else:
+            rows = [fact(source,item,req,limit)]
+        natural = item.get('url') or rows[0][1]
     body = encode(raw)
     check(len(body.encode()) <= 131072 and not SECRET.search(encode(item)), 'UNSAFE_RAW')
     sha = digest(raw)
@@ -127,9 +158,9 @@ def ingest(store, db, run, req, source, item, received):
         db.execute('INSERT INTO db1_bars VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
                    (raw_id,*row,received,origin,store.clock()))
     else:
-        scope,event,occurred,obs,category,detail,locator = row
-        db.execute('INSERT INTO db1_facts VALUES(?,?,?,?,?,?,?,?,?)',
-                   (digest([raw_id,locator]),raw_id,scope,event,occurred,obs,category,encode(detail),locator))
+        for scope,event,occurred,obs,category,detail,locator in rows:
+            db.execute('INSERT INTO db1_facts VALUES(?,?,?,?,?,?,?,?,?)',
+                       (digest([raw_id,locator]),raw_id,scope,event,occurred,obs,category,encode(detail),locator))
     return 'accepted'
 
 

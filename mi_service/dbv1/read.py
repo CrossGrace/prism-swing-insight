@@ -78,6 +78,15 @@ def markdown(data):
         lines.append(f"## {block['market_date']} {block['scope']} {block['track']}")
         lines.append(f"기준 {block['cutoff_at']} / 게시 {block['ready_at']}")
         for c in block['claims']:
+            if all(d.get('evidence_type')=='reviewed_excerpt' for d in c['details']):
+                for d in c['details']:
+                    value = f"{d['value']}{d['spacing']}{d['unit']}" if d['value'] is not None else ''
+                    text = c['text'].replace('[수치]',value)
+                    lines.append(f"- [{c['kind']}] {text}")
+                    lines.append(f"  - {d['market']} · {d['source']} · {d['comparison']} · "
+                                 f"관측일 {d['observation_date']} / 사건 {d['event_at']} / "
+                                 f"공개 {d['published_at']} / 확보 {d['available_at']}")
+                continue
             lines.append(f"- [{c['kind']}] {c['text']}")
             for d in c['details']:
                 value = f"{d['value']} {d['unit']}" if d['value'] is not None else ''

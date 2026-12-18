@@ -450,6 +450,16 @@ def test_official_shapes_and_historical_proofs(lab,monkeypatch):
                     macro=[dict(proofs=proofs(doc))],
                     kis=[dict(provider='KIS',records=[candle],receipt_verified=True,
                         sha256=digest([candle]),proofs=proofs(candle))]))
+    # Search hits are discovery only. Pin the independently reviewed source.
+    text = '기준금리가 유지됐습니다.'
+    original = dict(format='text/plain;charset=utf-8',profile='macro',scope='GLOBAL',market='KR',
+                    market_date=MON,published_at=clock(MON,'08:10'),url=doc['url'],
+                    body=text,body_sha256=hashlib.sha256(text.encode()).hexdigest(),
+                    facts=[dict(subject='기준금리',observation_date=MON,event_at=clock(MON,'08:00'),
+                                event_id='rate',start=0,end=len(text.encode()),value=None,unit=None,
+                                comparison='level')])
+    plan['pages']['macro'][0]['proofs'][digest(doc)].update(document=original,document_sha=digest(original))
+
     def restart():
         client = Recorded(plan,dict(fred='fake',perplexity='fake',luna='fake'),network=True)
         lab.server.worker = Worker(lab.store,client,inline=True)
@@ -471,7 +481,8 @@ def test_official_shapes_and_historical_proofs(lab,monkeypatch):
     assert lab.read(as_of=clock(MON),origin='reconstructed')['count']==1
     assert lab.read(PRICES,as_of=clock(MON),origin='reconstructed')['count']==1
     assert lab.read(PRICES,as_of=clock(MON),code=404)['error_code']=='NO_DATA'
-    assert all(r['seen']==T for r in lab.rows('raw') if r['source']!='kis')
+    assert all(p['received']==T for p in lab.rows('pages') if p['source']!='kis')
+    assert {r['source']:r['seen'] for r in lab.rows('raw')}==dict(fred=T,macro=lab.t,kis=lab.t)
     assert restart()['id']==row['id'] and len(HTTPS.calls)==3
 
 
