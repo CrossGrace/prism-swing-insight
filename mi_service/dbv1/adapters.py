@@ -85,6 +85,10 @@ class Approved:
         elif req['mode']=='incremental':
             # A malformed review must not fall through to a fresh Search dispatch.
             check(all(p=={} for s in pages if s in QUERIES for p in pages[s]),'REPLAY_SCOPE')
+        if any(isinstance(p,dict) and 'bls_ppi' in p for group in pages.values() for p in group):
+            check(not self.capture and req['mode']=='backfill' and req['sources']==['macro']
+                  and set(pages)=={'macro'} and len(pages['macro'])==1
+                  and set(pages['macro'][0])=={'bls_ppi'},'REPLAY_SCOPE')
         if any(isinstance(p,dict) and 'legacy_fred' in p for p in pages.get('fred',[])):
             check(not self.capture and req['mode']=='backfill' and req['sources']==['fred']
                   and set(pages)=={'fred'} and all(set(p)=={'legacy_fred'} for p in pages['fred']),
@@ -122,6 +126,9 @@ class Approved:
         if self.live_review:
             return live_review.load(self.store,req,source,spec['live_review'])
         check(not self.capture or source!='kis' and req['mode'] in ('backfill','incremental'),'CAPTURE_SCOPE')
+        if 'bls_ppi' in spec:
+            from .bls_ppi import reviewed
+            return reviewed(self.store,req,spec['bls_ppi'])
         if 'legacy_fred' in spec:
             from .legacy_fred import reviewed
             check(source=='fred','REPLAY_EXPORT')

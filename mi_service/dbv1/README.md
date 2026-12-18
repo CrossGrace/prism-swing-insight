@@ -127,3 +127,11 @@ python3 -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN" --confirm "$CONFI
 4. REVIEW_READY는 검토 입력 생성까지만 뜻합니다. receipt.json은 원문 HTML과 추출한 UTF-8 문장의 해시를 구분합니다. 문장에는 공백 정규화만 적용합니다. review.json의 객체를 새 incremental 계획의 pages.macro 배열에 한 번 넣습니다. 입력기는 HTML과 확인서를 다시 대조합니다. 검증 시각이 상한 이후이면 기존 절차대로 같은 날 reprocess합니다. 동부 오전 8시 30분은 한국 장 마감 이후입니다. 저녁 상세와 종가 요약의 결과를 분리하고 장전 근거로 소급하지 않습니다.
 
 [2026년 11월 CPI 발표](https://www.bls.gov/news.release/archives/cpi_12102026.htm)의 하락 사례는 원문 표현에 있는 크기 0.1과 확인서의 부호 포함 값 -0.1을 구분합니다. 원본 HTML과 첫 절의 해시를 각각 보존하고 하락 시 영수증의 normalization에 규칙 버전, 방향, 크기와 부호 포함 값을 기록합니다. 같은 발표문의 이전 두 달 비교 수치는 해당 월의 사실로 저장하지 않습니다. 과거 링크는 형식 검토용이며 수신기는 계속 고정된 최신 CPI 주소만 사용합니다.
+
+### BLS PPI 원판본 한 건의 야간 복원
+
+서버 전용 계획의 `pages.macro`에 `{"bls_ppi":{"artifact":"…","proof":{…},"proof_sha256":"…"}}` 한 건만 둡니다. macro 단독 backfill 전용입니다. 기존 Search 캐시 키와 섞지 않습니다. 원문은 현재 사용자 소유의 비공개 UTF-8 HTML 파일(절대 경로, 최대 3 MB)입니다. 수집기는 URL을 호출하지 않습니다. 요약 생성은 기존 Luna 승인과 예산 검사를 따릅니다.
+
+- 검토자가 공식 원판본, 실제 공개 시각과 최초 수신 기록을 독립 대조한 경우에만 사용합니다. `proof`에는 `url`(https://www.bls.gov/news.release/archives/ppi_12152026.htm), `original_version=true`, `issue`(USDL 번호), `period=2026-11`, `evidence_id`, `published_at`, `received_at`, `source_sha256`(원본 바이트), `value`(최종수요 계절조정 전월비 퍼센트, 부호를 반영한 소수 한 자리 문자열)를 넣습니다. `proof_sha256`은 `mi_service.store.digest(proof)`입니다. 해시는 검토 후 변경을 탐지합니다. 발행처 인증과 최초 수신 사실은 검토자가 확인해야 합니다.
+- 12월 15일 미국 동부 08:30 공개가 별도로 확인되어야 합니다. 보도 제한 해제 시각만으로 확정하지 않습니다. 직전 마감 초과부터 조회 기준 이하까지 적용하므로 15일 장전에는 제외하고 16일 장전 복원에만 쓸 수 있습니다. 17일 당일 자료로 반복하지 않습니다. 관측월 키는 11월 1일이며 발표·수신·검증·게시 시각을 구분합니다.
+- 검토한 HTML과 확인서는 응답 테이블에 보존하며 원문 행의 response_sha로 연결합니다. 단일 pre와 지정한 발표문 형식만 허용합니다. 정정·보합·불명확한 형식은 보류합니다. 실제 원문 형식과의 호환은 별도 검증이 필요합니다. PPI만 담은 조회는 부분 결과입니다.

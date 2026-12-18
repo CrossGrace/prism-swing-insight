@@ -156,6 +156,11 @@ def ingest(store, db, run, req, source, item, received):
             else:
                 # The cached Search page was observed before this independent evidence.
                 received = store.clock()
+        elif 'ppi_archive' in item:
+            from . import bls_ppi
+            check(historical and source=='macro' and item['url']==bls_ppi.URL,'REPLAY_SCOPE')
+            raw = item['ppi_archive']
+            rows = [bls_ppi.fact(raw,pub,item['value'])]
         else:
             rows = [fact(source,item,req,limit)]
             if source=='fred' and item.get('legacy_normalized'):
