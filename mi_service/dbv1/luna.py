@@ -3,7 +3,7 @@ from collections import defaultdict
 
 from ..store import decode, digest, encode
 from .live_review import eligible
-from .core import Fault, check, quality
+from .core import EFFECTIVE_SQL, Fault, check, quality
 
 MODEL = 'gpt-6-luna'
 VERSIONS = dict(model=MODEL, effort='max', prompt='extract.2', schema=1, normalize=1)
@@ -89,16 +89,15 @@ def validate(data, answer):
         raise missing_refs
 
 
-def inputs(db, scope, start, cutoff, origin):
-    time = 'published' if origin=='reconstructed' else 'available'
+def inputs(db, scope, start, cutoff, origin, history_day=None):
     # Preserve published legacy snapshots but never recycle old Search titles.
     rows = db.execute(f"""SELECT f.*,r.source,r.revision,r.published,r.seen,r.available,
-        p.checked,r.{time} AS effective FROM db1_facts f JOIN db1_raw r ON r.id=f.raw
+        p.checked,{EFFECTIVE_SQL} AS effective FROM db1_facts f JOIN db1_raw r ON r.id=f.raw
         LEFT JOIN db1_proofs p ON p.raw=f.raw
-        WHERE scope=? AND origin=? AND r.{time}<=?
+        WHERE scope=? AND origin=? AND effective<=?
           AND NOT (f.locator='/title' AND r.revision=r.hash)
         ORDER BY effective,f.id""",
-        (scope,origin,cutoff))
+        (history_day,scope,origin,cutoff))
     facts, old = [],set()
     for r in rows:
         detail = decode(r['detail'])
@@ -136,7 +135,7 @@ def publish(store, lease, req, track, scope, origin, missing, generate):
         prev = db.execute("""SELECT id FROM db1_summaries WHERE day=? AND scope=? AND
             origin=? AND track='historical' AND ready<=? ORDER BY cutoff DESC,ready DESC,rowid DESC LIMIT 1""",
             (prior[-1].date,scope,origin,cutoff)).fetchone()
-        facts = inputs(db,scope,start,cutoff,origin)
+        facts = inputs(db,scope,start,cutoff,origin,date if track=='historical' else None)
         if not facts:
             return
         data = dict(mode=track,scope=scope,market_date=date,cutoff_at=cutoff,facts=facts,

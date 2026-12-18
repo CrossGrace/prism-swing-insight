@@ -102,3 +102,54 @@ Search 결과의 제목과 검색용 발췌는 원문을 찾기 위한 정보입
 4. 검토자는 새 incremental 계획에 같은 거래일·종목을 지정합니다. capture_only는 해제하고 프로필별 한 페이지에 live_review만 넣습니다. 이 객체는 run, index, item_sha, response_sha, receipt(영수증 절대 경로), receipt_sha256(파일 바이트), proof로 구성합니다. proof는 위 원문 검토의 original_version, evidence_id, published_at, document, document_sha입니다. 한 프로필에서 한 번에 원문 하나와 동일 주체의 최대 8개 사실을 검증합니다. 프로필·발행자·판본·본문·대상 범위 불일치나 검토 실패 시 Search를 재호출하지 않습니다.
 5. 각 단계는 별도 고정 계획과 멱등 키를 사용합니다. 같은 실행 재개에는 기존 키를 사용합니다. 검증 시각이 요청 cutoff_at보다 늦으면 PARTIAL과 REPROCESS_REQUIRED를 확인합니다. 같은 거래일에 검증 이후 실제 기준 시각으로 mode=reprocess, pages={}인 새 계획을 실행합니다. 요약에는 별도 Luna 권한과 예산이 필요합니다. 다른 세션으로 넘기거나 과거로 소급하지 않습니다.
 6. GET /api/intelligence/read의 origin=live에서 search_received_at, first_seen_at(원문 수신), published_at, verified_at, ready_at과 조회 상한 as_of를 확인합니다. 조회 시 추가 저장이나 공급사 요청은 없습니다. 검색 원문과 작성자 ID는 외부 읽기 응답에 싣지 않습니다. backfill과 reconstructed 경로는 별도입니다.
+
+### BLS CPI 원문 수신기
+
+고정 출처는 [미국 노동통계국 CPI 발표문](https://www.bls.gov/news.release/cpi.nr0.htm)입니다. 저장소의 [공식 지표 계약](../../prism_core/us_official_macro_sources.py)과 [CPI 페이지 예시](../../tests/test_us_official_macro_sources.py)를 따릅니다. 일반 수집기의 링크 탐색이나 리디렉션 처리는 사용하지 않습니다. 이 주소는 최신본으로 바뀌므로 과거 백필에는 사용할 수 없습니다.
+
+- 새 격리 DB의 live_publishers.macro 배열에 승인된 경우에만 아래 규칙을 넣습니다. 기존 달력·서비스는 바꾸지 않습니다.
+- 서버 운영자가 준비한 비공개 계획과 확인서는 사용자 소유 일반 JSON 파일이며 권한은 0600입니다. 검색 실행과 같은 DB를 사용합니다. 계획에는 run, index, item_sha, response_sha, symbols, issue(USDL-YY-NNNN), period(관측월 YYYY-MM), release_at(독립 확인한 발표 예정 시각을 UTC 마이크로초 +00:00으로 표기)을 넣습니다. URL·키·헤더 입력은 받지 않습니다.
+
+```json
+{"producer":"bls-cpi-v1","author":"BLS","host":"www.bls.gov","market":"US","scope":"GLOBAL","subject":"Consumer Price Index for All Urban Consumers"}
+```
+
+```sh
+python3 -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN"
+# Only after local approval of the exact source and current release
+python3 -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN" --network
+# Offline, only after independent review
+python3 -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN" --confirm "$CONFIRM"
+```
+
+1. 기본 동작은 오프라인입니다. 당일 macro 캡처에서 정확히 같은 URL의 검색 결과와 응답 핀을 확인합니다. PREFLIGHT는 수신 성공을 뜻하지 않습니다. 공식 발표가 검색보다 늦거나 세션이 다르면 중지합니다. PPI나 다른 링크로 대체하지 않습니다.
+2. 명시적으로 승인한 archive에서만 HTTPS GET을 한 번 보냅니다. DB 루트의 bls-cpi-한국날짜 폴더가 중복 전송을 막습니다. 200, HTML, 전송 시각과 120초 이내 HTTP Date, 최대 3MB, 압축·리디렉션 없음이 필요합니다. 응답을 다 받은 시각을 기록합니다. source.html과 capture.json을 외부에 게시하지 않습니다. 전송 중단이나 검증 실패 시 폴더를 삭제해 재시도하지 않습니다.
+3. REVIEW_PENDING에서 원문과 원판본을 독립 대조합니다. 확인서에는 original_version=true, source_sha256(실제 HTML 바이트), published_at(확인된 실제 공개 시각), issue, period, value(방향을 반영한 십진 문자열)를 넣습니다. 보도 제한 해제 시각이나 HTTP Date만 보고 공개를 확정하지 않습니다. 확인할 수 없거나 지연·수정됐으면 승인하지 않습니다. 단일 pre 안에서 연락처 두 줄이 생략되거나 지정 형식과 일치하는 경우에만 전월 대비 계절조정 CPI-U의 첫 절을 읽습니다. 명시된 increased와 decreased만 지원하며 보합·불명확한 표현은 미확인으로 둡니다. 관측월은 observation_period로 표시하고 날짜형 필드에는 해당 월 1일을 월 단위 키로 사용합니다.
+4. REVIEW_READY는 검토 입력 생성까지만 뜻합니다. receipt.json은 원문 HTML과 추출한 UTF-8 문장의 해시를 구분합니다. 문장에는 공백 정규화만 적용합니다. review.json의 객체를 새 incremental 계획의 pages.macro 배열에 한 번 넣습니다. 입력기는 HTML과 확인서를 다시 대조합니다. 검증 시각이 상한 이후이면 기존 절차대로 같은 날 reprocess합니다. 동부 오전 8시 30분은 한국 장 마감 이후입니다. 저녁 상세와 종가 요약의 결과를 분리하고 장전 근거로 소급하지 않습니다.
+
+[2026년 11월 CPI 발표](https://www.bls.gov/news.release/archives/cpi_12102026.htm)의 하락 사례는 원문 표현에 있는 크기 0.1과 확인서의 부호 포함 값 -0.1을 구분합니다. 원본 HTML과 첫 절의 해시를 각각 보존하고 하락 시 영수증의 normalization에 규칙 버전, 방향, 크기와 부호 포함 값을 기록합니다. 같은 발표문의 이전 두 달 비교 수치는 해당 월의 사실로 저장하지 않습니다. 과거 링크는 형식 검토용이며 수신기는 계속 고정된 최신 CPI 주소만 사용합니다.
+
+### BLS PPI 원판본 한 건의 야간 복원
+
+서버 전용 계획의 `pages.macro`에 `{"bls_ppi":{"artifact":"…","proof":{…},"proof_sha256":"…"}}` 한 건만 둡니다. macro 단독 backfill 전용입니다. 기존 Search 캐시 키와 섞지 않습니다. 원문은 현재 사용자 소유의 비공개 UTF-8 HTML 파일(절대 경로, 최대 3 MB)입니다. 수집기는 URL을 호출하지 않습니다. 요약 생성은 기존 Luna 승인과 예산 검사를 따릅니다.
+
+- 검토자가 공식 원판본, 실제 공개 시각과 최초 수신 기록을 독립 대조한 경우에만 사용합니다. `proof`에는 `url`(https://www.bls.gov/news.release/archives/ppi_12152026.htm), `original_version=true`, `issue`(USDL 번호), `period=2026-11`, `evidence_id`, `published_at`, `received_at`, `source_sha256`(원본 바이트), `value`(최종수요 계절조정 전월비 퍼센트, 부호를 반영한 소수 한 자리 문자열)를 넣습니다. `proof_sha256`은 `mi_service.store.digest(proof)`입니다. 해시는 검토 후 변경을 탐지합니다. 발행처 인증과 최초 수신 사실은 검토자가 확인해야 합니다.
+- 12월 15일 미국 동부 08:30 공개가 별도로 확인되어야 합니다. 보도 제한 해제 시각만으로 확정하지 않습니다. 직전 마감 초과부터 조회 기준 이하까지 적용하므로 15일 장전에는 제외하고 16일 장전 복원에만 쓸 수 있습니다. 17일 당일 자료로 반복하지 않습니다. 관측월 키는 11월 1일이며 발표·수신·검증·게시 시각을 구분합니다.
+- 검토한 HTML과 확인서는 응답 테이블에 보존하며 원문 행의 response_sha로 연결합니다. 단일 pre 형식 외에 검토한 12월 15일 HTML과 바이트 해시가 일치할 때만 6개 블록 중 첫 발표문을 읽습니다. 이 판본의 issue는 원문 그대로 `USDL 26-1858`입니다. 응답자 수정에 관한 표 각주와 기술 설명만 이 판본의 정정 검사에서 제외합니다. 정정·보합·불명확한 형식은 보류합니다. 파싱 성공만으로 공개 시각이나 최초 수신을 증명하지 않습니다. PPI만 담은 조회는 부분 결과입니다.
+
+#### 원발표 시각이 미상인 경우의 독립 보도 상한
+
+별도 검토한 12월 15일 PPI 고정 원판본에 한해 복원 전용 대안을 지원합니다. 위의 정확한 공개 시각 승인 방식과 섞지 않습니다. 보도 제한 시각, 공식 사본이나 일정만으로는 상한을 정하지 않습니다.
+
+- `bls_ppi.report`에는 독립 보도 원본의 비공개 절대 경로를 넣습니다. 현재 사용자 소유 UTF-8 파일로 최대 512,000바이트입니다. 별도 보관하며 경로와 기사 본문은 모델과 조회에 보내지 않습니다. `proof.published_at`은 null, `proof.received_at`은 실제 BLS 원문 수신 시각입니다.
+- `proof.corroboration`에는 `kind=independent_report_v1`, `original_verified=true`, 별도 `evidence_id`, 독립 매체의 `url`(HTTPS, 쿼리 없음), 기사 원판의 `reported_at`, 실제 기사 수신 `received_at`, 기사 파일의 `source_sha256`, 검토자가 대조한 동일 `issue`, `period`, `value`를 넣습니다. 이 객체를 포함한 proof 전체를 다시 해시합니다.
+- 검토자가 발행처 독립성, 원판 당시 본문과 보도 시각, 시간대·정밀도, 최초 수신 기록을 별도로 확인해야 합니다. 날짜만 있거나 예측·사후 편집·검색 발췌만 확인되면 승인하지 않습니다. 보도 시각은 원본에 그대로 있는 UTC ISO 분 또는 초 표기(끝에 Z)만 지원합니다. 11월 최종수요 PPI의 하락과 크기가 한 줄에 명시된 제한된 영문 형식만 허용합니다. 원문 형식이 다르면 임의 편집하지 않고 검토를 보류합니다.
+- 분 표기는 다음 분 시작, 초 표기는 해당 초를 `known_by`로 둡니다. 두 수신 시각보다 늦거나 직전 마감 초과부터 cutoff 이하에 들지 않으면 제외합니다. `time_basis=independent_report_v1`인 복원 사실의 사건·공개 시각은 null로 유지합니다. 최초 관측·이용 가능 시각은 실제 원문 수신 시각이며 검증과 게시 시각을 소급하지 않습니다.
+
+#### 미국 상무부 폴리실리콘 신청 절차 공고 이력
+
+[GovInfo FR Doc 2026-24863](https://www.govinfo.gov/content/pkg/FR-2026-12-08/html/2026-24863.htm)의 검토된 원판 한 건만 받습니다. `pages.industry`에는 `{"gpo_solar":{"artifact":"…","receipt":"…","receipt_sha256":"…","reviewed":true}}` 한 건을 지정합니다. 승인 전에 원본 파일과 수신 영수증을 독립 대조합니다. 두 파일은 현재 사용자 전용 절대 경로에 보관합니다. 영수증은 url, request_at, received_at, http, size, sha256을 갖는 JSON이며 receipt_sha256은 그 파일의 바이트 해시입니다. 해시 일치는 발행처와 최초 수신의 독립 증명을 대체하지 않습니다.
+
+미국 동부 12월 8일 발행일이 끝나는 2026-12-09 05:00 UTC를 복원 상한으로 사용합니다. 접수 시각을 공개 시각으로 쓰지 않습니다. 사건·공개 시각은 null로 두고 원문 수신·검증·게시 시각을 따로 기록합니다. 원본은 비공개 파일로 유지하고 응답에는 영수증과 SUMMARY 및 태양광 관련 원문 발췌 두 곳의 바이트 범위를 저장합니다. 해당 판본에 고정된 한국어 문장은 신청 절차와 승인 조건만 설명합니다.
+
+수집은 backfill, industry 단독, symbols=["010060"], target_date=2026-12-09, cutoff_at=2026-12-09T15:30:00+09:00으로 제한합니다. 종목은 기존 산업 조회 연결에만 사용합니다. SECTOR.SOLAR 이력 한 건만 게시 대상으로 삼으며 Luna 승인·예산 검사를 유지합니다. 이후 세션에서 `/api/intelligence/read?symbol=010060&origin=reconstructed&track=historical&from=2026-12-09&as_of=2026-12-16T08:30:00%2B09:00&format=markdown`으로 조회할 수 있습니다. 당일 상세·기업 실적·승인 결과·실시간 근거로 사용하지 않습니다.

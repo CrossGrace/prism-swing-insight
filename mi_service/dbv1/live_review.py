@@ -55,7 +55,15 @@ def load(store, req, source, spec):
         check(set(proof)=={'document','document_sha','original_version','evidence_id','published_at'}
               and proof['original_version'] is True and digest(doc)==proof['document_sha'],
               'REPLAY_DOCUMENT')
-        check(set(receipt)=={'producer','author','url','status','redirects','received_at','published_at',
+        from . import bls_cpi
+        extra = set()
+        if receipt.get('producer')==bls_cpi.PRODUCER or hit['url']==bls_cpi.URL:
+            check(source=='macro','REPLAY_SCOPE')
+            bls_cpi.check_review(store,spec,receipt,search_at)
+            extra = {'source_sha256','capture_sha256','period'}
+            if 'normalization' in receipt:
+                extra.add('normalization')
+        check(set(receipt)==extra | {'producer','author','url','status','redirects','received_at','published_at',
                              'body_sha256','format','profile','run','index','item_sha','response_sha'}
               and receipt['profile']==source and receipt['status']==200
               and type(receipt['index']) is int and type(receipt['redirects']) is int and receipt['redirects']==0

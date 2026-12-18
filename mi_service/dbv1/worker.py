@@ -185,15 +185,17 @@ class Worker:
                             WHERE i.run=? AND p.checked>? LIMIT 1''',(lease[0],req['cutoff_at'])).fetchone()
                     check(not late,'REPROCESS_REQUIRED')
                 # A rejected review must not dispatch Luna on previously stored facts.
-                if any(code.startswith('REPLAY_') for code in failed.values()):
+                history_only = getattr(self.adapter,'history_only',False)
+                if (history_only and failed) or any(code.startswith('REPLAY_') for code in failed.values()):
                     raise Fault('REPLAY_REJECTED')
                 origin = 'reconstructed' if req['mode']=='backfill' else 'live'
-                with store.write(lease) as db:
-                    for s in req['symbols']:
-                        for interval in ('1d','1m'):
-                            market.materialize(db,s,interval,store.clock(),origin)
+                if not history_only:
+                    with store.write(lease) as db:
+                        for s in req['symbols']:
+                            for interval in ('1d','1m'):
+                                market.materialize(db,s,interval,store.clock(),origin)
                 session = store.cal.session(req['target_date'])
-                tracks = ['daily_detailed']
+                tracks = [] if history_only else ['daily_detailed']
                 if req['cutoff_at']>=session.close_at:
                     tracks.append('historical')
                 expected = store.config.get('due',{}).get(session.date,{})

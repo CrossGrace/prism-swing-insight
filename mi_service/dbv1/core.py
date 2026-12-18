@@ -14,6 +14,28 @@ SOURCES = ('kis', 'fred', *PROFILES)
 VERSION = 'db1.1'
 LOCK = threading.RLock()
 
+# Shared by model input selection and snapshot evidence validation. Aliases r/f/p
+# refer to raw, fact and proof. Bind the history session day or NULL for detail.
+# Never substitute a receipt for a missing publication.
+EFFECTIVE_SQL = """CASE WHEN f.event='fr-2026-24863' AND r.source='industry' THEN
+    CASE WHEN ?='2026-12-09' AND r.origin='reconstructed' AND f.scope='SECTOR.SOLAR'
+      AND r.published IS NULL AND f.occurred IS NULL AND p.checked>=r.seen
+      AND json_extract(r.body,'$.time_basis')='gpo_eastern_date_v1'
+      AND json_extract(f.detail,'$.time_basis')='gpo_eastern_date_v1'
+      AND json_extract(r.body,'$.known_by')='2026-12-09T05:00:00.000000+00:00'
+      AND json_extract(f.detail,'$.known_by')=json_extract(r.body,'$.known_by')
+      AND json_extract(r.body,'$.known_by')<=r.seen
+    THEN json_extract(r.body,'$.known_by') END
+    WHEN r.origin='live' THEN r.available
+    WHEN r.published IS NOT NULL THEN r.published
+    WHEN r.origin='reconstructed' AND r.source='macro' AND p.checked>=r.seen
+     AND f.event='bls-ppi-final-demand-2026-11' AND f.occurred IS NULL
+     AND json_extract(r.body,'$.time_basis')='independent_report_v1'
+     AND json_extract(f.detail,'$.time_basis')='independent_report_v1'
+     AND json_extract(r.body,'$.known_by')=json_extract(f.detail,'$.known_by')
+     AND json_extract(r.body,'$.known_by')<=r.seen
+    THEN json_extract(r.body,'$.known_by') END"""
+
 
 class Fault(Exception):
     def __init__(self, code, status=400):

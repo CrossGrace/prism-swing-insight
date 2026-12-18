@@ -122,7 +122,21 @@ def ingest(store, db, run, req, source, item, received):
                         check(pub and stamp(raw_time)<=pub,'STALE_DOCUMENT')
     origin = 'reconstructed' if historical else 'live'
     if historical:
-        check(pub and item.get('version_verified') is True and pub <= req['cutoff_at'], 'UNKNOWN_VINTAGE')
+        effective = pub
+        if 'gpo_archive' in item:
+            from . import gpo_solar
+            check(source=='industry' and not search and pub is None and item['revision']==gpo_solar.PIN
+                  and item['url']==gpo_solar.URL and item['proof_id']==gpo_solar.EVENT
+                  and req['target_date']==gpo_solar.DAY and received>=gpo_solar.BOUND,'REPLAY_SCOPE')
+            effective = gpo_solar.BOUND
+        if source=='macro' and 'ppi_archive' in item and pub is None and not search:
+            from .bls_ppi import ARCHIVE_SHA256, RELEASE
+            archive = item['ppi_archive']
+            effective = stamp(archive['known_by'])
+            check(archive['time_basis']=='independent_report_v1' and item['revision']==ARCHIVE_SHA256
+                  and RELEASE < effective <= received and item.get('proof_id'),'REPLAY_TIME')
+        check(effective and item.get('version_verified') is True
+              and effective <= req['cutoff_at'], 'UNKNOWN_VINTAGE')
     limit = req['cutoff_at'] if historical else received
     rev = token(item['revision'])
     raw = item.get('original',item)
@@ -151,9 +165,20 @@ def ingest(store, db, run, req, source, item, received):
                 for entry in rows:
                     entry[5].update(search_received_at=item['search_at'],verified_at=verified,
                                     market_date=req['target_date'])
+                    if item['live_receipt']['producer']=='bls-cpi-v1':
+                        entry[5].update(publisher='BLS',observation_period=item['live_receipt']['period'])
             else:
                 # The cached Search page was observed before this independent evidence.
                 received = store.clock()
+        elif 'gpo_archive' in item:
+            check(historical,'REPLAY_SCOPE')
+            raw = item['gpo_archive']
+            rows = [gpo_solar.fact(raw)]
+        elif 'ppi_archive' in item:
+            from . import bls_ppi
+            check(historical and source=='macro' and item['url']==bls_ppi.URL,'REPLAY_SCOPE')
+            raw = item['ppi_archive']
+            rows = [bls_ppi.fact(raw,pub,item['value'])]
         else:
             rows = [fact(source,item,req,limit)]
             if source=='fred' and item.get('legacy_normalized'):

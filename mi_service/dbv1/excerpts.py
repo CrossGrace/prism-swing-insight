@@ -15,6 +15,7 @@ DOCUMENT_FIELDS = {'url','profile','scope','market','market_date','published_at'
                    'format','body','body_sha256','facts'}
 FACT_FIELDS = {'start','end','subject','observation_date','event_at','event_id',
                'value','unit','comparison'}
+CPI_MEASURE = re.compile(r'([0-9]{1,2}\.[0-9])( )(percent)(?= )')
 MEASURE = re.compile(r'([+-]?[0-9]+(?:\.[0-9]+)?)( ?)(%p|%|bp|USD|KRW|MW|GW|억원|원|톤)(?![A-Za-z%])')
 
 
@@ -64,8 +65,16 @@ def reviewed(store, req, source, item, pub, scope, category):
         value,unit = f['value'],f['unit']
         spacing = ''
         if value is not None:
-            match = MEASURE.search(text)
-            check(match and (value,unit)==(match[1],match[3]) and len(value)<=24
+            cpi = item.get('live_receipt',{}).get('producer')=='bls-cpi-v1'
+            match = (CPI_MEASURE if cpi else MEASURE).search(text)
+            literal = value
+            if cpi and value.startswith('-'):
+                from .bls_cpi import normalization
+                record = normalization(text)
+                check(record==item['live_receipt'].get('normalization') and record['value']==value
+                      and f['comparison']=='mom','MEASURE')
+                literal = record['magnitude']
+            check(match and (literal,unit)==(match[1],match[3]) and len(value)<=24
                   and not re.search(r'[−+.,0-9-] *$', text[:match.start()]), 'MEASURE')
             spacing = match[2]
             text = text[:match.start()]+'[수치]'+text[match.end():]

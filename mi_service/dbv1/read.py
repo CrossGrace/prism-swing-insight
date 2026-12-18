@@ -1,7 +1,7 @@
 """Read from one query-only SQLite transaction. No transport imports."""
 from ..store import day, decode, local_day
 from .live_review import eligible
-from .core import check, scopes, stamp
+from .core import EFFECTIVE_SQL, check, scopes, stamp
 
 
 def snapshot(db, d, scope, mode, origin, t):
@@ -14,14 +14,14 @@ def snapshot(db, d, scope, mode, origin, t):
     body = decode(row['body'])
     claims = []
     for c in body['claims']:
-        refs = db.execute("""SELECT f.*,r.source,r.seen,r.available,r.published,r.origin,r.revision,p.checked
+        refs = db.execute(f"""SELECT {EFFECTIVE_SQL} AS effective,f.*,r.source,r.seen,r.available,r.published,r.origin,r.revision,p.checked
             FROM db1_evidence e JOIN db1_facts f ON f.id=e.fact JOIN db1_raw r ON r.id=f.raw
             LEFT JOIN db1_proofs p ON p.raw=f.raw
-            WHERE snapshot=? AND claim=? ORDER BY f.id""",(row['id'],c['id'])).fetchall()
+            WHERE snapshot=? AND claim=? ORDER BY f.id""",(d if mode=='historical' else None,row['id'],c['id'])).fetchall()
         check(len(refs)==len(c['fact_ids']) and all(
             r['scope']==scope and r['origin']==origin and
             (origin!='live' or eligible(r,decode(r['detail']),row['cutoff'])) and
-            (r['available'] if origin=='live' else r['published'])<=row['cutoff'] for r in refs),
+            r['effective'] is not None and r['effective']<=row['cutoff'] for r in refs),
             'INVALID_EVIDENCE',503)
         claims.append(dict(kind=c['kind'],topic=c['topic'],text=c['text'],details=[
             dict(source=r['source'],revision=r['revision'],first_seen_at=r['seen'],
@@ -92,17 +92,28 @@ def markdown(data):
             if all(d.get('evidence_type')=='reviewed_excerpt' for d in c['details']):
                 for d in c['details']:
                     value = f"{d['value']}{d['spacing']}{d['unit']}" if d['value'] is not None else ''
-                    text = c['text'].replace('[수치]',value)
+                    falling = d.get('publisher')=='BLS' and value.startswith('-')
+                    text = c['text'].replace('[수치]',value[1:] if falling else value)
                     lines.append(f"- [{c['kind']}] {text}")
+                    observation = (f"BLS 관측월 {d['observation_period']}" if d.get('publisher')=='BLS'
+                                   else f"관측일 {d['observation_date']}")
+                    timing = (f"공개 시각 미상 / 독립 보도 기준 상한 {d['known_by']} (복원 전용)"
+                              if d.get('time_basis')=='independent_report_v1'
+                              else f"사건 {d['event_at']} / 공개 {d['published_at']}")
                     lines.append(f"  - {d['market']} · {d['source']} · {d['comparison']} · "
-                                 f"관측일 {d['observation_date']} / 사건 {d['event_at']} / "
-                                 f"공개 {d['published_at']} / 확보 {d['available_at']}")
+                                 f"{observation} / {timing} / 확보 {d['available_at']}")
+                    if falling:
+                        lines.append(f"  - 전월 대비 {value}")
                     if d.get('verified_at'):
                         lines.append(f"  - 검색 {d['search_received_at']} / 원문 수신 {d['first_seen_at']} "
                                      f"/ 검증 {d['verified_at']}")
                 continue
             lines.append(f"- [{c['kind']}] {c['text']}")
             for d in c['details']:
+                if d.get('evidence_type')=='policy_notice':
+                    lines.append(f"  - GovInfo FR 2026-24863 · 미국 동부 발행일 {d['publication_date']} · 복원 이력 전용 "
+                                 f"/ 공개 시각 미상 / 확인 상한 {d['known_by']} / 확보 {d['available_at']}")
+                    continue
                 value = f"{d['value']} {d['unit']}" if d['value'] is not None else ''
                 lines.append(f"  - {d['source']} {d['observation_date'] or d['event_at'] or ''} "
                              f"{value} / 확보 {d['available_at']}")
