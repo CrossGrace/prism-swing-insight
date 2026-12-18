@@ -167,4 +167,4 @@ python3 -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN" --confirm "$CONFI
 
 공개 피드 3993번의 자료 제공 확인 문구와 해당 발표문 링크, 수치, 발행자, 일치하는 두 시각을 대조합니다. 2026-12-16 23:15 KST를 복원용 공개 확인 상한으로 사용합니다. 발표문 게시 시각은 null입니다. 원문 수신 완료와 피드까지 확보한 시각은 각각 first_seen_at과 available_at에 보존합니다. 원래 나노초 기록을 유지하고 DB 비교에는 마이크로초로 올림합니다. 이전 달 수정치와 실시간 근거는 제외합니다.
 
-2026-12-17 macro 단독 backfill에만 허용합니다. 기존 요약 모델 승인과 예산 검사가 적용됩니다. 장전 08:30 요청 결과는 `/api/intelligence/read?symbol=010060&origin=reconstructed&track=daily_detailed&as_of=2026-12-17T08:30:00%2B09:00&format=markdown`에서 확인합니다. 이 한 건으로 전체 시장·산업·회사 자료가 충족되지는 않습니다.
+2026-12-17 macro 단독 backfill에 허용합니다. 같은 보관본에 이미 검증된 DGS2가 있으면 010060의 08:30 KST 요청에서만 sources=["fred","macro"]로 묶을 수 있습니다. pages.fred에는 12월 15일 관측·16일 빈티지의 기존 pct 페이지 한 건을 그대로 사용합니다. 응답 해시·실제 수신·공개시각·검토 ID가 기존 원장과 일치해야 합니다. 원래 검토 요청과 다른 멱등키를 쓰고 동일 조합의 재요청에는 같은 키를 유지합니다. 기존 요약 모델 승인과 예산 검사가 적용됩니다. 장전 08:30 요청 결과는 `/api/intelligence/read?symbol=010060&origin=reconstructed&track=daily_detailed&as_of=2026-12-17T08:30:00%2B09:00&format=markdown`에서 확인합니다. 이 한 건으로 전체 시장·산업·회사 자료가 충족되지는 않습니다.

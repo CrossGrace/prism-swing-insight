@@ -84,3 +84,48 @@ def test_denied(archive,case,monkeypatch):
     changes = dict(prior=dict(day='2026-12-16'),live=dict(mode='incremental'))
     assert submit(lab,root,**changes.get(case,{}))['status']=='FAILED'
     assert not lab.rows('raw') and not lab.answers
+
+
+def test_combined_reviewed_fred(archive):
+    lab,root = archive
+    page = dict(series='DGS2',unit='pct',observation='2026-12-15',vintage='2026-12-16')
+    obs = dict(date=page['observation'],value='3.21',realtime_start=page['vintage'],realtime_end=page['vintage'])
+    payload = dict(observations=[obs],realtime_start=page['vintage'],realtime_end=page['vintage'])
+    proof = dict(original_version=True,evidence_id='fixture-proof',published_at=clock(g.DAY,'06:00'))
+    reviewed = dict(page,proofs={digest(obs):proof},response_sha=digest(payload))
+    macro = [dict(fed_g17=dict(directory=str(root),reviewed=True))]
+
+    def run(key,fred,combined=True,capture=False):
+        pages = {'fred':[fred]}
+        if combined:
+            pages['macro'] = macro
+        req = lab.body(mode='backfill',sources=sorted(pages),target_date=g.DAY,cutoff_at=clock(g.DAY))
+        req.pop('idempotency_key')
+        client = Offline(dict(request=req,pages=pages,max_requests=0,max_units=0,capture_only=capture),{})
+        if capture:
+            client.send = lambda *args:(payload,0)
+        client.generate = lab.generate
+        lab.server.worker = Worker(lab.store,client,inline=True)
+        return lab.run(key,**req)
+
+    assert 'REVIEW_PENDING' in run('capture',page,False,True)['error']
+    assert run('review',reviewed,False)['status']=='SUCCEEDED'
+    old, = lab.rows('summaries')
+    for key,bad in [('pin',dict(reviewed,response_sha='0'*64)),
+                    ('proof',dict(reviewed,proofs={digest(obs):dict(proof,evidence_id='changed')})),
+                    ('unpinned',page)]:
+        assert run(key,bad)['status']=='FAILED'
+    assert len(lab.answers)==1 and len(lab.rows('raw'))==1
+    lab.t = shift(lab.t,1)
+    result = run('pair',reviewed)
+    assert result['status']=='SUCCEEDED' and result['id']==run('pair',reviewed)['id']
+    assert old in lab.rows('summaries') and len(lab.rows('summaries'))==2
+    assert len(lab.answers)==2 and len(lab.rows('facts'))==2
+    q = dict(origin='reconstructed',track='daily_detailed',as_of=clock(g.DAY))
+    data = lab.read(**q)
+    block, = data['blocks']
+    assert block['scope']=='GLOBAL' and block['snapshot_id']!=old['id'] and data['status']=='partial'
+    assert {d['source'] for c in block['claims'] for d in c['details']}=={'fred','macro'}
+    code,_,body = lab.get(format='markdown',**q)
+    assert code==200 and b'3.21' in body and b'-0.1%' in body
+    assert lab.get(**(q|dict(origin='live')))[0]==404

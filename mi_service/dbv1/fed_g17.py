@@ -82,3 +82,29 @@ def fact(raw):
                   time_basis=raw['time_basis'],feed_item=3993,
                   text='미국 11월 산업생산 잠정치의 전월 대비 변동률은 [수치]입니다.')
     return 'GLOBAL',EVENT,None,None,'macro',detail,'/clause'
+
+
+def check_companion(adapter,req,pages):
+    # Same checkpoint only. Neither a fresh FRED request nor a second review.
+    check(req['sources']==['fred','macro'] and req['target_date']==DAY
+          and req['cutoff_at']==stamp('2026-12-17T08:30:00+09:00')
+          and req['symbols']==['010060'] and 'fed_g17' in pages['macro'][0]
+          and len(pages['fred'])==1,'REPLAY_SCOPE')
+    spec = pages['fred'][0]
+    check(isinstance(spec,dict) and set(spec)=={'series','unit','observation','vintage','proofs','response_sha'}
+          and (spec['series'],spec['unit'],spec['observation'],spec['vintage'])
+          ==('DGS2','pct','2026-12-15','2026-12-16'),'REPLAY_SCOPE')
+    previous = adapter.store.cal.session('2026-12-16')
+    check(previous and previous.close_at<BOUND,'REPLAY_TIME')
+    _,seen,data = adapter.replay('fred',req,spec,1)
+    rows = data.get('observations')
+    check(isinstance(rows,list) and len(rows)==1,'REPLAY_MISSING')
+    key = digest(rows[0])
+    with adapter.store.read() as db:
+        prior = db.execute('''SELECT p.proof_id,r.published FROM db1_raw r JOIN db1_proofs p ON p.raw=r.id
+            WHERE r.source='fred' AND r.origin='reconstructed' AND r.natural_key='DGS2:2026-12-15'
+            AND r.revision=? AND r.hash=? AND r.seen=? AND r.published=p.published_at
+            AND r.published>? AND r.published<=?''',
+            (spec['vintage'],key,seen,previous.close_at,req['cutoff_at'])).fetchone()
+    check(prior and spec['proofs']=={key:dict(original_version=True,evidence_id=prior['proof_id'],
+                                              published_at=prior['published'])},'REPLAY_MISMATCH')

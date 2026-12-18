@@ -94,9 +94,12 @@ class Approved:
                   and set(pages[source][0])=={key},'REPLAY_SCOPE')
         if any(isinstance(p,dict) and ('bls_ppi' in p or 'fed_g17' in p)
                for group in pages.values() for p in group):
-            check(not self.capture and req['mode']=='backfill' and req['sources']==['macro']
-                  and set(pages)=={'macro'} and len(pages['macro'])==1
+            check(not self.capture and req['mode']=='backfill' and set(pages)==set(req['sources'])
+                  and 'macro' in pages and len(pages['macro'])==1
                   and set(pages['macro'][0]) in ({'bls_ppi'},{'fed_g17'}),'REPLAY_SCOPE')
+            if req['sources']!=['macro']:
+                from .fed_g17 import check_companion
+                check_companion(self,req,pages)
         if any(isinstance(p,dict) and 'legacy_fred' in p for p in pages.get('fred',[])):
             check(not self.capture and req['mode']=='backfill' and req['sources']==['fred']
                   and set(pages)=={'fred'} and all(set(p)=={'legacy_fred'} for p in pages['fred']),
