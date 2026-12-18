@@ -155,3 +155,54 @@ def test_approved_archive_publication_cutoff(lab):
     assert current['indicators']['status']=='ready'
     assert previous['query']['input_hash']!=current['query']['input_hash']
     assert search(lab,availability='published',code=400)['error_code']=='BAD_REQUEST'
+
+
+@pytest.mark.parametrize('intraday', [True, False])
+def test_final_receipt_revision_and_indicator_readiness(lab, intraday):
+    if intraday:
+        intervals = ('1m','5m')
+        final = clock(D,'15:20')
+        rows = minutes(D,[100]*56+SHAPE)
+        correction = minutes(D,[100]*56+SHAPE[:-1]+[350],revision='v2')[-1]
+    else:
+        intervals = ('1d','1w')
+        friday = '2026-12-18'
+        final = clock(friday,'15:30')
+        rows = daily(lab)+[bar(D,250),bar(friday,255)]
+        correction = bar(friday,350,revision='v2')
+
+    lab.t = shift(final,-60)
+    load(lab,rows[:-1])
+    lab.t = shift(final,2)
+    load(lab,rows[-1:],'arrived')
+    for k in intervals:
+        assert search(lab,interval=k,as_of=final)['status']=='stale'
+        assert search(lab,interval=k)['indicators']['status']=='pending'
+    lab.t = shift(final,3)
+    refresh(lab.store,lab.t)
+    before = shift(final,300)
+    lab.t = before
+    if intraday:
+        load(lab,minutes(D,[999]*77,revision='auction')[-5:],'auction')
+    original = {k:search(lab,interval=k) for k in intervals}
+    for r in original.values():
+        assert r['query']['end']==final and r['query']['written_through']==shift(final,2)
+        assert r['indicators']['ready_at']==shift(final,3)
+        assert r['indicators']['status']=='ready'
+
+    lab.t = shift(final,360)
+    load(lab,[correction],'revision')
+    pending = {k:search(lab,interval=k) for k in intervals}
+    lab.t = shift(final,361)
+    refresh(lab.store,lab.t)
+    for k,old in original.items():
+        assert search(lab,interval=k,as_of=before)==old
+        assert search(lab,interval=k,as_of=shift(final,359))['query']==old['query']
+        assert search(lab,interval=k,as_of=shift(final,360))==pending[k]
+        assert pending[k]['indicators']['status']=='pending'
+        current = search(lab,interval=k)
+        assert current['query']==pending[k]['query']
+        assert current['query']['input_hash']!=old['query']['input_hash']
+        assert current['indicators']['ready_at']==lab.t
+        assert current['indicators']['snapshot_id']!=old['indicators']['snapshot_id']
+        assert current['indicators']['values']!=old['indicators']['values']

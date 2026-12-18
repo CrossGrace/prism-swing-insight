@@ -84,13 +84,14 @@ def _series(store, db, s, t, interval, origin):
     today = store.cal.session(local_day(t))
     check(today and t <= store.clock())
     minute = interval in ('1m','5m')
+    cutoff = t
     if minute and shift(today.open_at, 390*60) == today.close_at:
-        t = min(t, shift(today.open_at, CONTINUOUS_MINUTES*60))
+        cutoff = min(t, shift(today.open_at, CONTINUOUS_MINUTES*60))
     sessions = [d for d in store.cal.sessions if d.date <= today.date]
     if minute:
         sessions = sessions[-62:]
     raw = '1m' if minute else '1d'
-    rows = market.prices(db, s, raw, t, origin, since=sessions[0].open_at)
+    rows = market.prices(db, s, raw, t, origin, since=sessions[0].open_at, end_cap=cutoff)
     coverage = dict(first_session=sessions[0].date, sessions=len(sessions), raw_rows=len(rows),
                     raw_interval=raw, expected=0, complete=0, incomplete=0, invalid=0,
                     unsupported_sessions=[], uncertified_weeks=[], eligible=0, constant=0,
@@ -100,7 +101,7 @@ def _series(store, db, s, t, interval, origin):
     by_end = {r['end']: r for r in rows}
     runs, run, expected = [], [], None
     dates = {local_day(r['end']) for r in rows} if minute else set()
-    for spans in _groups(store.cal, sessions, interval, t, coverage, dates):
+    for spans in _groups(store.cal, sessions, interval, cutoff, coverage, dates):
         if spans is None:
             run = []
             continue
@@ -133,7 +134,7 @@ def _series(store, db, s, t, interval, origin):
     elif not runs or runs[-1][-1]['end'] != expected:
         state = 'stale'
     return runs, dict(interval=interval, coverage=coverage, expected_end=expected,
-                      cutoff=t, status=state)
+                      cutoff=cutoff, status=state)
 
 
 def _ids(bars):

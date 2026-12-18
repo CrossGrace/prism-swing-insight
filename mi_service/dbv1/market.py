@@ -11,7 +11,9 @@ FORMULA = 'sma-decimal-half-even-8.v1'
 RENDER = 'close-ohlc-ordinal.v1'
 
 
-def prices(db, s, interval, t, origin, *, since=None):
+def prices(db, s, interval, t, origin, *, since=None, end_cap=None):
+    # Calendar limits bar ends only. Revisions remain visible through the requested as_of.
+    end_at = min(t, end_cap) if end_cap is not None else t
     clock = 'r.published' if origin == 'reconstructed' else 'b.available'
     # Bound the search before ranking. Existing chart reads keep their full history.
     scope = '' if since is None else ' AND b.end>?'
@@ -20,14 +22,14 @@ def prices(db, s, interval, t, origin, *, since=None):
         check(origin in ('live','reconstructed') and interval in ('1m','1d'))
         # Allow two full 62-session vintages. Never silently truncate revisions.
         visible = 'r.published<=?' if origin=='reconstructed' else 'b.available<=? AND b.written<=?'
-        bounds = (s,interval,origin,since,t,t) + (() if origin=='reconstructed' else (t,))
+        bounds = (s,interval,origin,since,end_at,t) + (() if origin=='reconstructed' else (t,))
         count = db.execute(f"""SELECT count(*) FROM (
             SELECT 1 FROM db1_bars b JOIN db1_raw r USING(id)
             WHERE b.symbol=? AND b.interval=? AND b.origin=?
             AND b.confirmed=1 AND b.end>? AND b.end<=? AND {visible}
             LIMIT 50001)""", bounds).fetchone()[0]
         check(count <= 50000, 'PATTERN_RANGE_LIMIT', 422)
-    args = (s,interval,origin,t,t,t) + (() if since is None else (since,))
+    args = (s,interval,origin,end_at,t,t) + (() if since is None else (since,))
     extra = '' if since is None else f"""r.source,r.origin AS raw_origin,
         count(*) OVER (PARTITION BY b.end,{ties}) AS simultaneous,"""
     if since is not None and origin=='reconstructed':

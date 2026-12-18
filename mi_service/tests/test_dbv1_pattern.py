@@ -215,13 +215,17 @@ def test_final_continuous_boundary(db, arrival):
 
     db.t = clock(D, '15:25')
     late = minutes(D, [999]*77, revision='late')
-    load(db, late[-5:] if arrival == 'missing' else late[-10:], 'auction')
+    load(db, late[-10:] if arrival == 'late' else late[-5:], 'auction')
     assert db.read(PRICES, interval='1m', bars=1)['points'][0]['end'] == db.t
     db.t = clock(D, '18:00')
     for at in ('15:24', '15:25', '15:30', '18:00'):
         result = search(db, as_of=clock(D, at))
         assert result['as_of'] == clock(D, at)
-        for field in ('status', 'query', 'matches', 'coverage'):
-            assert result[field] == reference[field]
-        if not complete:
-            assert result['expected_end'] == final
+        assert result['cutoff'] == result['expected_end'] == final
+        if arrival == 'late' and at >= '15:25':
+            assert result['query']['end'] == final
+            assert result['query']['written_through'] == clock(D,'15:25')
+            assert result['coverage']['minutes'] == reference['coverage']['minutes'] + 5
+        else:
+            for field in ('status', 'query', 'matches', 'coverage'):
+                assert result[field] == reference[field]
