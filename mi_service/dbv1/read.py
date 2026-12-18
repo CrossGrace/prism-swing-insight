@@ -1,5 +1,9 @@
 """Read from one query-only SQLite transaction. No transport imports."""
-from ..store import day, decode, local_day
+from datetime import datetime
+from html import escape
+import re
+
+from ..store import KST, day, decode, local_day
 from .live_review import eligible
 from .core import EFFECTIVE_SQL, check, scopes, stamp
 
@@ -83,10 +87,23 @@ def intelligence(store, db, s, t, origin, q):
                 status='stale' if stale else 'partial' if missing or failures else 'complete')
 
 
+def _claim_text(value):
+    # Treat evidence as inline text, including image/link syntax in quoted titles.
+    return re.sub(r'([\\\[\]*_`~|])', r'\\\1', escape(' '.join(value.splitlines()), quote=False))
+
+
 def markdown(data):
     lines = [f"# {data['symbol']} · {data['as_of']} · {data['origin']} · {data['status']}"]
+    retrospective = data['origin']=='reconstructed'
+    if retrospective:
+        local = datetime.fromisoformat(data['as_of']).astimezone(KST)
+        lines.append(f"조회 기준 {local.isoformat()} (KST) · 사후 복원 자료입니다.")
+    history = any(b['track']=='historical' for b in data['blocks'])
     for block in data['blocks']:
-        lines.append(f"## {block['market_date']} {block['scope']} {block['track']}")
+        heading = f"## {block['market_date']} {block['scope']} {block['track']}"
+        if retrospective or history:
+            heading += ' · 과거 일별 요약' if block['track']=='historical' else ' · 당일 상세'
+        lines.append(heading)
         lines.append(f"기준 {block['cutoff_at']} / 게시 {block['ready_at']}")
         for c in block['claims']:
             if all(d.get('evidence_type')=='reviewed_excerpt' for d in c['details']):
@@ -94,7 +111,7 @@ def markdown(data):
                     value = f"{d['value']}{d['spacing']}{d['unit']}" if d['value'] is not None else ''
                     falling = d.get('publisher')=='BLS' and value.startswith('-')
                     text = c['text'].replace('[수치]',value[1:] if falling else value)
-                    lines.append(f"- [{c['kind']}] {text}")
+                    lines.append(f"- [{c['kind']}] {_claim_text(text)}")
                     if d.get('time_basis')=='fed_g17_available_v1':
                         lines.append(f"  - 연준 G.17 · 관측월 {d['observation_period']} · 복원 전용 "
                                      f"/ 공개 피드 3993 확인 상한 {d['known_by']} / 원문 게시 시각 미상 "
@@ -113,7 +130,7 @@ def markdown(data):
                         lines.append(f"  - 검색 {d['search_received_at']} / 원문 수신 {d['first_seen_at']} "
                                      f"/ 검증 {d['verified_at']}")
                 continue
-            lines.append(f"- [{c['kind']}] {c['text']}")
+            lines.append(f"- [{c['kind']}] {_claim_text(c['text'])}")
             for d in c['details']:
                 if d.get('evidence_type')=='oci_record_notice':
                     lines.append(f"  - OCI홀딩스 전자공고 79 {d['notice_date']} · KRX 내용 대조 · 사실 복원 전용 "
@@ -129,5 +146,7 @@ def markdown(data):
                 if d.get('evidence_type')=='legacy_normalized':
                     lines.append(f"  - 과거 정규화 자료 · 복원 전용 / 공개 {d['published_at']} "
                                  f"/ 판본 {d['revision']} / 가져온 시각 {d['imported_at']}")
+    if data['missing'] and (retrospective or history):
+        lines.append('## 조회 범위 누락')
     lines.extend(f'- 누락 {x}' for x in data['missing'])
     return ('\n'.join(lines)+'\n').encode()

@@ -584,3 +584,25 @@ def test_DB07_staged_bar_cannot_enter_precommit_replay(lab):
     lab.run()
     assert lab.read(PRICES,as_of=T,code=404)['error_code']=='NO_DATA'
     assert lab.read(PRICES)['points'][0]['written_at']==lab.t
+
+
+def test_markdown_retrospective_sections(lab):
+    lab.t = shift(T,60)
+    lab.pages = dict(macro=[[news('prior',published_at=clock(MON),version_verified=True)]])
+    lab.run('prior',mode='backfill',target_date=MON,cutoff_at=clock(MON,'15:30'))
+    lab.pages = dict(macro=[[news('today',title='![chart](image)',published_at=T,version_verified=True),
+                             news('future',published_at=shift(T,1),version_verified=True)]])
+    lab.run('today',mode='backfill',cutoff_at=T)
+    q = {'from':MON,'origin':'reconstructed','as_of':T}
+    status,h,raw = lab.get(**q,format='markdown')
+    assert status==200 and h['X-Data-Status']=='partial'
+    text = raw.decode()
+    assert '2026-12-17T08:30:00+09:00' in text and '사후 복원' in text
+    assert text.index('과거 일별 요약') < text.index('prior') < text.index('당일 상세') < text.index('chart') < text.index('## 조회 범위 누락')
+    assert 'future' not in text and '![chart]' not in text
+    assert lab.read(**q)['blocks'][-1]['claims'][0]['text']=='![chart](image)'
+    assert raw==lab.get(**q,format='markdown')[2]
+    for origin,at in [('live',T),('reconstructed',shift(T,-1))]:
+        code,headers,body = lab.get(origin=origin,as_of=at,format='markdown')
+        assert code==404 and headers['Content-Type']=='application/json'
+        assert decode(body)['error_code']=='NO_DATA'
