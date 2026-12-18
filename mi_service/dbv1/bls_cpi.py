@@ -147,7 +147,7 @@ def parse(raw, plan):
         change = r'(?:rising|increasing|falling|decreasing) '
         amount = r'[0-9]{1,2}\.[0-9] percent in '
         attribution = r', the U\.S\. Bureau of Labor Statistics reported today'
-        check(re.match(rf', after {change}{amount}{previous:%B} and (?:{change})?'
+        check(re.match(rf',? after {change}{amount}{previous:%B} and (?:{change})?'
                        rf'{amount}{earlier:%B}(?:{attribution})?\.(?: |$)',tail),'COMPARISON')
     return sentence,normalization(sentence)['value'],observed.replace(day=1).isoformat()
 

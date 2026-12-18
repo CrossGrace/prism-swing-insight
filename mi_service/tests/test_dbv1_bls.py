@@ -135,15 +135,20 @@ October and 0.9 percent in September, the U.S. Bureau of Labor Statistics report
 </pre></html>"""
 
 
-def test_winter_signed_headline(tmp_path,monkeypatch):
+# The archive breaks the line before "after rising" without a comma.
+NOV_BREAK = NOV.replace(b'in November, after increasing', b'in November\nafter rising')
+
+
+@pytest.mark.parametrize('page',[NOV,NOV_BREAK],ids=['comma','line-break'])
+def test_winter_signed_headline(tmp_path,monkeypatch,page):
     pub = WINTER['release_at']
     assert pub=='2026-12-10T13:30:00.000000+00:00'
     lab,run,conn,headers,args = setup_bls(tmp_path,monkeypatch,pub=pub,issue=WINTER['issue'],period='2026-11')
-    conn.getresponse.return_value.read1.side_effect = [NOV,b'']
-    headers.update({'Date':'Thu, 10 Dec 2026 13:32:00 GMT','Content-Length':str(len(NOV))})
+    conn.getresponse.return_value.read1.side_effect = [page,b'']
+    headers.update({'Date':'Thu, 10 Dec 2026 13:32:00 GMT','Content-Length':str(len(page))})
     assert bls.main(args+['--network'])==0
     folder = lab.root/'bls-cpi-2026-12-10'
-    confirmation = dict(original_version=True,source_sha256=bls.sha(NOV),published_at=pub,
+    confirmation = dict(original_version=True,source_sha256=bls.sha(page),published_at=pub,
                         issue=WINTER['issue'],period=WINTER['period'],value='-0.1')
     for change in [dict(value='0.1'),dict(original_version=False),dict(published_at=shift(pub,-3600))]:
         assert bls.main(args+['--confirm',save(tmp_path/'bad',confirmation | change)])==1
@@ -157,7 +162,7 @@ def test_winter_signed_headline(tmp_path,monkeypatch):
     assert lab.get(as_of=shift(pub,139))[0]==404 and lab.get(origin='reconstructed')[0]==404
     raw, = lab.rows('raw')
     body = decode(raw['body'])
-    assert (folder/'source.html').read_bytes()==NOV and body['receipt']['source_sha256']==bls.sha(NOV)
+    assert (folder/'source.html').read_bytes()==page and body['receipt']['source_sha256']==bls.sha(page)
     assert 'decreased 0.1 percent' in body['document']['body']
     assert body['receipt']['normalization']['value']=='-0.1'
     block, = lab.read()['blocks']
@@ -213,3 +218,14 @@ def test_cpi_identity_and_direction_controls():
         bls.parse(NOV,WINTER | dict(release_at=shift(WINTER['release_at'],-3600)))
     with pytest.raises(bls.Fault):
         bls.parse(NOV.replace(b'decreased 0.1 percent',b'was unchanged'),WINTER)
+
+
+@pytest.mark.parametrize('old,new',[
+    (b'November\nafter',b'Novemberafter'),
+    (b'November\nafter',b'November; after'),
+    (b'October',b'September'),
+    (b'<html>',b'<html>Corrected:'),
+])
+def test_invalid_november_comparison(old,new):
+    with pytest.raises(bls.Fault):
+        bls.parse(NOV_BREAK.replace(old,new),WINTER)
