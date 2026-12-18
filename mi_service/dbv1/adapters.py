@@ -71,6 +71,12 @@ class Approved:
         check(self.plan['request']=={k:req[k] for k in self.plan['request']} and
               set(self.plan['request'])=={'mode','target_date','sources','symbols','cutoff_at'},'PLAN')
 
+        pages = self.plan.get('pages',{})
+        if any(isinstance(p,dict) and 'legacy_fred' in p for p in pages.get('fred',[])):
+            check(not self.capture and req['mode']=='backfill' and req['sources']==['fred']
+                  and set(pages)=={'fred'} and all(set(p)=={'legacy_fred'} for p in pages['fred']),
+                  'REPLAY_EXPORT')
+
     def replay(self, source, req, spec, page):
         if req['mode']!='backfill' or source=='kis':
             return None,None,None
@@ -101,6 +107,11 @@ class Approved:
         spec = pages[page-1]
         check(1<=len(pages)<=16,'PAGE_LIMIT')
         check(not self.capture or req['mode']=='backfill' and source!='kis','CAPTURE_SCOPE')
+        if 'legacy_fred' in spec:
+            from .legacy_fred import reviewed
+            check(source=='fred','REPLAY_EXPORT')
+            item,export,seen = reviewed(spec['legacy_fred'],req,self.store.clock())
+            return [item],page<len(pages),0,export,None,seen
         lookup,received,data = self.replay(source,req,spec,page)
         cost = 0
         if 'records' in spec:

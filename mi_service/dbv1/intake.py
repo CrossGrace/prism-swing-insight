@@ -143,6 +143,9 @@ def ingest(store, db, run, req, source, item, received):
             received = store.clock()
         else:
             rows = [fact(source,item,req,limit)]
+            if source=='fred' and item.get('legacy_normalized'):
+                check(historical and item.get('proof_id'), 'LEGACY_SCOPE')
+                rows[0][5].update(evidence_type='legacy_normalized',imported_at=store.clock())
         natural = item.get('url') or rows[0][1]
     body = encode(raw)
     check(len(body.encode()) <= 131072 and not SECRET.search(encode(item)), 'UNSAFE_RAW')
