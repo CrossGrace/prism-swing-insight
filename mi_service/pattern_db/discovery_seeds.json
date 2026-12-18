@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "reviewed_on": "2026-12-18",
+  "note": "Metadata only; no external content downloaded. Verify source and automated-access terms at ingestion; no probabilities inferred.",
+  "sources": [
+    {
+      "type": "paper",
+      "id": "doi:10.5539/ijef.v3n1p234",
+      "url": "https://ccsenet.org/journal/index.php/ijef/article/view/5467",
+      "license": "CC-BY-4.0",
+      "status": "LICENSE_VERIFIED_FETCH_PENDING",
+      "role": "empirical_candle_confirmation",
+      "license_evidence": "publisher article page"
+    },
+    {
+      "type": "paper",
+      "id": "doi:10.3390/econometrics8010001",
+      "url": "https://www.mdpi.com/2225-1146/8/1/1",
+      "license": "CC-BY-4.0",
+      "status": "LICENSE_VERIFIED_FETCH_PENDING",
+      "role": "candle_representation",
+      "license_evidence": "publisher article page"
+    },
+    {
+      "type": "dataset",
+      "id": "doi:10.17632/h9nb3bdntg.1",
+      "url": "https://data.mendeley.com/datasets/h9nb3bdntg/1",
+      "license": "CC-BY-4.0",
+      "status": "LICENSE_VERIFIED_FETCH_PENDING",
+      "role": "synthetic_detector_validation_not_return_evidence",
+      "license_evidence": "dataset landing page"
+    },
+    {
+      "type": "dataset",
+      "id": "roboflow:stocks-3patterns-2m-sept2023",
+      "url": "https://universe.roboflow.com/stock-patterns/stocks-3patterns-2m-sept2023",
+      "license": "CC-BY-4.0",
+      "status": "UPSTREAM_RIGHTS_REVIEW",
+      "role": "chart_label_validation"
+    },
+    {
+      "type": "software",
+      "id": "github:ChipaDevTeam/simple-chart-patterns-detection",
+      "url": "https://github.com/ChipaDevTeam/simple-chart-patterns-detection",
+      "license": "MIT",
+      "status": "LICENSE_AND_CAUSALITY_REVIEW",
+      "role": "geometry_detector_candidate"
+    },
+    {
+      "type": "paper",
+      "id": "doi:10.1016/j.pacfin.2013.10.006",
+      "url": "https://doi.org/10.1016/j.pacfin.2013.10.006",
+      "license": null,
+      "status": "REFERENCE_ONLY",
+      "role": "empirical_bootstrap_and_costs"
+    },
+    {
+      "type": "paper",
+      "id": "doi:10.1111/0022-1082.00265",
+      "url": "https://doi.org/10.1111/0022-1082.00265",
+      "license": null,
+      "status": "REFERENCE_ONLY",
+      "role": "geometric_patterns_methodology"
+    },
+    {
+      "type": "website",
+      "id": "thepatternsite",
+      "url": "https://thepatternsite.com/",
+      "license": null,
+      "status": "REFERENCE_ONLY",
+      "role": "chart_pattern_reference"
+    }
+  ]
+}
