@@ -32,6 +32,17 @@ EFFECTIVE_SQL = """CASE
             AND json_extract(r.body,'$.time_basis')='oci_notice_day_v1'
             AND json_extract(r.body,'$.known_by')='2026-12-10T15:00:00.000000+00:00'))
     THEN json_extract(r.body,'$.known_by') END
+    WHEN f.event='fed-g17-3993' THEN
+    CASE WHEN r.origin='reconstructed' AND r.source='macro' AND f.scope='GLOBAL'
+      AND r.published IS NULL AND f.occurred IS NULL AND p.proof_id=f.event
+      AND p.checked>=r.available AND r.available>=r.seen
+      AND r.seen=json_extract(r.body,'$.release_seen') AND r.available=json_extract(r.body,'$.feed_seen')
+      AND json_extract(r.body,'$.time_basis')='fed_g17_available_v1'
+      AND json_extract(f.detail,'$.time_basis')='fed_g17_available_v1'
+      AND json_extract(r.body,'$.known_by')='2026-12-16T14:15:00.000000+00:00'
+      AND json_extract(f.detail,'$.known_by')=json_extract(r.body,'$.known_by')
+      AND json_extract(r.body,'$.known_by')<=r.seen
+    THEN json_extract(r.body,'$.known_by') END
     WHEN r.origin='live' THEN r.available
     WHEN r.published IS NOT NULL THEN r.published
     WHEN r.origin='reconstructed' AND r.source='macro' AND p.checked>=r.seen

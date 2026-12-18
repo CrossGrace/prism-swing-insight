@@ -92,10 +92,11 @@ class Approved:
             check(not self.capture and req['mode']=='backfill' and req['sources']==[source]
                   and set(pages)=={source} and len(pages[source])==1
                   and set(pages[source][0])=={key},'REPLAY_SCOPE')
-        if any(isinstance(p,dict) and 'bls_ppi' in p for group in pages.values() for p in group):
+        if any(isinstance(p,dict) and ('bls_ppi' in p or 'fed_g17' in p)
+               for group in pages.values() for p in group):
             check(not self.capture and req['mode']=='backfill' and req['sources']==['macro']
                   and set(pages)=={'macro'} and len(pages['macro'])==1
-                  and set(pages['macro'][0])=={'bls_ppi'},'REPLAY_SCOPE')
+                  and set(pages['macro'][0]) in ({'bls_ppi'},{'fed_g17'}),'REPLAY_SCOPE')
         if any(isinstance(p,dict) and 'legacy_fred' in p for p in pages.get('fred',[])):
             check(not self.capture and req['mode']=='backfill' and req['sources']==['fred']
                   and set(pages)=={'fred'} and all(set(p)=={'legacy_fred'} for p in pages['fred']),
@@ -139,6 +140,9 @@ class Approved:
                 return reviewed(self.store,req,spec['oci_notice'])
             from .gpo_solar import reviewed
             return reviewed(self.store,req,spec['gpo_solar'])
+        if 'fed_g17' in spec:
+            from .fed_g17 import reviewed
+            return reviewed(self.store,req,spec['fed_g17'])
         if 'bls_ppi' in spec:
             from .bls_ppi import reviewed
             return reviewed(self.store,req,spec['bls_ppi'])

@@ -121,7 +121,18 @@ def ingest(store, db, run, req, source, item, received):
                     if search and field=='last_updated':
                         check(pub and stamp(raw_time)<=pub,'STALE_DOCUMENT')
     origin = 'reconstructed' if historical else 'live'
-    if 'oci_archive' in item:
+    first_seen = None
+    if 'g17_archive' in item:
+        from . import fed_g17
+        archive = item['g17_archive']
+        check(historical and not search and source=='macro' and pub is None
+              and req['target_date']==fed_g17.DAY and item['revision']==fed_g17.PIN
+              and item['url']==fed_g17.URL and item['proof_id']==fed_g17.EVENT
+              and item.get('version_verified') is True and archive['known_by']==fed_g17.BOUND
+              and fed_g17.BOUND<=req['cutoff_at']<archive['release_seen']
+              and archive['release_seen']<=received==archive['feed_seen']<=store.clock(),'REPLAY_SCOPE')
+        first_seen = archive['release_seen']
+    elif 'oci_archive' in item:
         from . import oci_notice
         check(historical and not search and source=='company' and pub is None
               and item['revision']==oci_notice.PIN and item['proof_id']==oci_notice.EVENT
@@ -178,6 +189,9 @@ def ingest(store, db, run, req, source, item, received):
             else:
                 # The cached Search page was observed before this independent evidence.
                 received = store.clock()
+        elif 'g17_archive' in item:
+            raw = item['g17_archive']
+            rows = [fed_g17.fact(raw)]
         elif 'oci_archive' in item:
             raw = item['oci_archive']
             rows = [oci_notice.fact(raw)]
@@ -206,7 +220,7 @@ def ingest(store, db, run, req, source, item, received):
             (source,natural,item['document']['body_sha256'])).fetchone()
         check(not prior or prior[0]==raw_id,'REPLAY_CONFLICT')
     added = db.execute('INSERT OR IGNORE INTO db1_raw VALUES(?,?,?,?,?,?,?,?,?,?)',
-                       (raw_id,source,natural,rev,sha,body,pub,received,max(received,pub or ''),origin)).rowcount
+                       (raw_id,source,natural,rev,sha,body,pub,first_seen or received,max(received,pub or ''),origin)).rowcount
     db.execute('INSERT OR IGNORE INTO db1_inputs VALUES(?,?)', (run,raw_id))
     if not added:
         previous = db.execute('SELECT published FROM db1_raw WHERE id=?',(raw_id,)).fetchone()

@@ -160,3 +160,11 @@ python3 -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN" --confirm "$CONFI
 서버 계획은 회사 단독 backfill, symbols=["010060"], target_date=2026-12-11, cutoff_at=2026-12-11T15:30:00+09:00, pages.company=[{"oci_notice":{"reviewed":true,"files":{…}}}]입니다. 독립 검토한 사용자 전용 파일의 절대 경로를 지정합니다. viewer, kind, notice는 각각 KRX 뷰어·본문과 회사 상세 원본이며 각 이름에 _meta를 붙인 파일은 해당 전송 기록입니다. locator와 listing은 KRX 경로 응답과 회사 목록 원본이며 각각 _start, _end, _url, _transport, _exit 파일이 필요합니다. 역할별 SHA256을 담은 객체의 digest가 고정값과 일치해야 합니다. 파일 내용이나 경로를 HTTP로 받지 않습니다.
 
 상세 전송 기록의 단일 시각은 완료 시각으로 확인되지 않아 원형 그대로 보존합니다. first_seen_at은 어댑터가 검증한 자료 묶음을 처음 확인한 시각이며 published_at은 null입니다. 시각대 없는 등록 시각을 사용하지 않습니다. 기존 모델·예산 검사를 거친 이력은 이후 세션에서 origin=reconstructed, track=historical, from=2026-12-11로 조회합니다. 당일 상세와 실시간 근거에서 제외합니다.
+
+#### 연준 G.17 2026년 11월 산업생산 잠정치 복원
+
+서버 계획의 `pages.macro`에 `{"fed_g17":{"directory":"…","reviewed":true}}` 한 건만 지정합니다. 사용자 전용 절대 경로에 [연준 발표문](https://www.federalreserve.gov/releases/g17/20261216/default.htm)과 [공개 피드](https://www.federalreserve.gov/feeds/g17.xml)의 원본 및 영수증을 각각 release.raw, feed.raw, release.meta, feed.meta로 보관합니다. 파일 이름별 SHA256 묶음의 고정 해시를 검증하며 재요청하지 않습니다. 영수증 세 줄은 UTC 요청 시각, HTTP 상태와 URL, UTC 수신 완료 시각입니다.
+
+공개 피드 3993번의 자료 제공 확인 문구와 해당 발표문 링크, 수치, 발행자, 일치하는 두 시각을 대조합니다. 2026-12-16 23:15 KST를 복원용 공개 확인 상한으로 사용합니다. 발표문 게시 시각은 null입니다. 원문 수신 완료와 피드까지 확보한 시각은 각각 first_seen_at과 available_at에 보존합니다. 원래 나노초 기록을 유지하고 DB 비교에는 마이크로초로 올림합니다. 이전 달 수정치와 실시간 근거는 제외합니다.
+
+2026-12-17 macro 단독 backfill에만 허용합니다. 기존 요약 모델 승인과 예산 검사가 적용됩니다. 장전 08:30 요청 결과는 `/api/intelligence/read?symbol=010060&origin=reconstructed&track=daily_detailed&as_of=2026-12-17T08:30:00%2B09:00&format=markdown`에서 확인합니다. 이 한 건으로 전체 시장·산업·회사 자료가 충족되지는 않습니다.

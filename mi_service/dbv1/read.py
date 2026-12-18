@@ -95,6 +95,11 @@ def markdown(data):
                     falling = d.get('publisher')=='BLS' and value.startswith('-')
                     text = c['text'].replace('[수치]',value[1:] if falling else value)
                     lines.append(f"- [{c['kind']}] {text}")
+                    if d.get('time_basis')=='fed_g17_available_v1':
+                        lines.append(f"  - 연준 G.17 · 관측월 {d['observation_period']} · 복원 전용 "
+                                     f"/ 공개 피드 3993 확인 상한 {d['known_by']} / 원문 게시 시각 미상 "
+                                     f"/ 원문 수신 {d['first_seen_at']} / 피드 수신 {d['available_at']}")
+                        continue
                     observation = (f"BLS 관측월 {d['observation_period']}" if d.get('publisher')=='BLS'
                                    else f"관측일 {d['observation_date']}")
                     timing = (f"공개 시각 미상 / 독립 보도 기준 상한 {d['known_by']} (복원 전용)"
