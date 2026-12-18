@@ -67,7 +67,14 @@ def reviewed(store, req, source, item, pub, scope, category):
         if value is not None:
             cpi = item.get('live_receipt',{}).get('producer')=='bls-cpi-v1'
             match = (CPI_MEASURE if cpi else MEASURE).search(text)
-            check(match and (value,unit)==(match[1],match[3]) and len(value)<=24
+            literal = value
+            if cpi and value.startswith('-'):
+                from .bls_cpi import normalization
+                record = normalization(text)
+                check(record==item['live_receipt'].get('normalization') and record['value']==value
+                      and f['comparison']=='mom','MEASURE')
+                literal = record['magnitude']
+            check(match and (literal,unit)==(match[1],match[3]) and len(value)<=24
                   and not re.search(r'[−+.,0-9-] *$', text[:match.start()]), 'MEASURE')
             spacing = match[2]
             text = text[:match.start()]+'[수치]'+text[match.end():]

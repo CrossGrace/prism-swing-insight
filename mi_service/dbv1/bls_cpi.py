@@ -61,19 +61,26 @@ def sync(folder):
 
 
 class Release(HTMLParser):
-    """Only a single unmarked plain preformatted release header and first sentence."""
+    """One plain preformatted release. Never splice content from other elements."""
     def __init__(self):
         super().__init__()
         self.parts = []
+        self.blocked = []
         self.inside = self.done = False
 
     def handle_starttag(self, tag, attrs):
         check(not self.inside,'LAYOUT')
+        if tag in ('nav','table','script','style','template'):
+            self.blocked.append(tag)
         if tag=='pre':
-            check(not self.done and not attrs,'LAYOUT')
+            check(not self.done and not self.blocked and len(attrs)==len(dict(attrs)) and
+                  all(k in ('id','class') and re.fullmatch(r'[a-zA-Z0-9_ -]{1,80}',v or '')
+                      for k,v in attrs),'LAYOUT')
             self.inside = True
 
     def handle_endtag(self, tag):
+        if self.blocked and self.blocked[-1]==tag:
+            self.blocked.pop()
         if self.inside:
             check(tag=='pre','LAYOUT')
             self.inside,self.done = False,True
@@ -86,29 +93,63 @@ class Release(HTMLParser):
             self.parts.append(text)
 
 
+# The publisher's contact block is optional, but must match both labels and endpoints.
+CONTACTS = (
+    r'Technical information: \(202\) [0-9]{3}-[0-9]{4} [|•*] cpi_info@bls\.gov '
+    r'[|•*] www\.bls\.gov/cpi/? Media contact: \(202\) [0-9]{3}-[0-9]{4} '
+    r'[|•*] (?i:pressOffice@bls\.gov) ')
+HEADLINE = re.compile(
+    r'The Consumer Price Index for All Urban Consumers \(CPI-U\) (increased|decreased) '
+    r'((?:0|[1-9][0-9]?)\.[0-9]) percent on a seasonally adjusted basis in ([A-Za-z]+)')
+
+
+def normalization(text):
+    match = HEADLINE.fullmatch(text.removesuffix('.'))
+    check(match and match[2]!='0.0','MEASURE')
+    sign = '-' if match[1]=='decreased' else ''
+    return dict(rule='cpi-u-mom-v1',direction=match[1],magnitude=match[2],value=sign+match[2])
+
+
 def parse(raw, plan):
     html = raw.decode('utf-8')
-    check(not re.search(r'(?i)\b(corrected|correction|reissued|erratum)\b',html),'REVISION')
+    check(not re.search(r'(?i)\b(corrected|corrections?|reissued|erratum|revised release)\b',html),'REVISION')
     parser = Release()
     parser.feed(html)
     parser.close()
     check(parser.done,'LAYOUT')
     text = ' '.join(''.join(parser.parts).split())
-    match = re.match(
+    header = re.match(
         r'Transmission of material in this release is embargoed until '
-        r'(8:30 a\.m\. \(ET\) [A-Za-z]+, [A-Za-z]+ \d{1,2}, \d{4}) (USDL-\d{2}-\d{4}) '
-        r'CONSUMER PRICE INDEX [-–] ([A-Z]+ \d{4}) '
-        r'(The Consumer Price Index for All Urban Consumers \(CPI-U\) increased '
-        r'(\d{1,2}\.\d) percent on a seasonally adjusted basis in ([A-Za-z]+)\.)(?: |$)',text)
-    check(match and text.count('USDL-')==1 and text.count('embargoed until')==1,'LAYOUT')
-    embargo,issue,period,sentence,value,month = match.groups()
+        r'(?:(USDL-\d{2}-\d{4}) )?'
+        r'(8:30 a\.m\. \(ET\) [A-Za-z]+, [A-Za-z]+ \d{1,2}, \d{4}) '
+        r'(?:(USDL-\d{2}-\d{4}) )?'
+        rf'(?:{CONTACTS})?CONSUMER PRICE INDEX [-–] ([A-Z]+ \d{{4}}) ',text)
+    check(header and text.count('USDL-')==1 and text.count('embargoed until')==1
+          and len(re.findall(r'CONSUMER PRICE INDEX [-–] ',text))==1,'LAYOUT')
+    first,embargo,last,period = header.groups()
+    issue = first or last
+    match = HEADLINE.match(text,header.end())
+    check(match and not HEADLINE.search(text,match.end()),'LAYOUT')
+    sentence,month = match[0],match[3]
     dt = datetime.strptime(embargo,'8:30 a.m. (ET) %A, %B %d, %Y').replace(hour=8,minute=30,tzinfo=ET)
     observed = dt.date().replace(day=1)-timedelta(days=1)
     check(embargo.split()[3]==dt.strftime('%A,') and instant(dt.isoformat())==plan['release_at']
           and issue==plan['issue'] and issue.startswith(dt.strftime('USDL-%y-'))
           and period==observed.strftime('%B %Y').upper() and month==observed.strftime('%B')
           and plan['period']==observed.strftime('%Y-%m'),'IDENTITY')
-    return sentence,value,observed.replace(day=1).isoformat()
+    # Keep an exact leading clause; comparison figures never become current facts.
+    tail = text[match.end():]
+    if re.match(r'\.(?: |$)',tail):
+        sentence += '.'
+    else:
+        previous = observed.replace(day=1)-timedelta(days=1)
+        earlier = previous.replace(day=1)-timedelta(days=1)
+        change = r'(?:rising|increasing|falling|decreasing) '
+        amount = r'[0-9]{1,2}\.[0-9] percent in '
+        attribution = r', the U\.S\. Bureau of Labor Statistics reported today'
+        check(re.match(rf', after {change}{amount}{previous:%B} and (?:{change})?'
+                       rf'{amount}{earlier:%B}(?:{attribution})?\.(?: |$)',tail),'COMPARISON')
+    return sentence,normalization(sentence)['value'],observed.replace(day=1).isoformat()
 
 
 def connection(store):
@@ -189,6 +230,8 @@ def documents(folder, plan, meta, parsed, approval):
     receipt = dict(**pin,producer=PRODUCER,author='BLS',profile='macro',url=URL,status=200,redirects=0,
                    received_at=meta['received_at'],published_at=pub,body_sha256=sha(body),format=doc['format'],
                    capture_sha256=digest(meta),source_sha256=meta['source_sha256'],period=plan['period'])
+    if value.startswith('-'):
+        receipt['normalization'] = normalization(sentence)
     review = dict(**pin,proof=proof,receipt=str(folder/'receipt.json'),receipt_sha256=digest(receipt))
     return receipt,review
 

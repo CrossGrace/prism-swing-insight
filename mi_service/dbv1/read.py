@@ -92,13 +92,16 @@ def markdown(data):
             if all(d.get('evidence_type')=='reviewed_excerpt' for d in c['details']):
                 for d in c['details']:
                     value = f"{d['value']}{d['spacing']}{d['unit']}" if d['value'] is not None else ''
-                    text = c['text'].replace('[수치]',value)
+                    falling = d.get('publisher')=='BLS' and value.startswith('-')
+                    text = c['text'].replace('[수치]',value[1:] if falling else value)
                     lines.append(f"- [{c['kind']}] {text}")
                     observation = (f"BLS 관측월 {d['observation_period']}" if d.get('publisher')=='BLS'
                                    else f"관측일 {d['observation_date']}")
                     lines.append(f"  - {d['market']} · {d['source']} · {d['comparison']} · "
                                  f"{observation} / 사건 {d['event_at']} / "
                                  f"공개 {d['published_at']} / 확보 {d['available_at']}")
+                    if falling:
+                        lines.append(f"  - 전월 대비 {value}")
                     if d.get('verified_at'):
                         lines.append(f"  - 검색 {d['search_received_at']} / 원문 수신 {d['first_seen_at']} "
                                      f"/ 검증 {d['verified_at']}")

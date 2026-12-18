@@ -61,6 +61,8 @@ def load(store, req, source, spec):
             check(source=='macro','REPLAY_SCOPE')
             bls_cpi.check_review(store,spec,receipt,search_at)
             extra = {'source_sha256','capture_sha256','period'}
+            if 'normalization' in receipt:
+                extra.add('normalization')
         check(set(receipt)==extra | {'producer','author','url','status','redirects','received_at','published_at',
                              'body_sha256','format','profile','run','index','item_sha','response_sha'}
               and receipt['profile']==source and receipt['status']==200

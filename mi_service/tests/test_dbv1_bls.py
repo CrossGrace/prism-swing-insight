@@ -1,4 +1,4 @@
-"""Fixed official-page shape from tests/test_us_official_macro_sources.py, synthetic values."""
+"""Reconstructed BLS page shapes. No publisher traffic or downloaded HTML."""
 import hashlib
 from unittest.mock import Mock
 
@@ -25,10 +25,10 @@ def save(path,obj):
     return str(path)
 
 
-def setup_bls(tmp_path,monkeypatch,url=None):
+def setup_bls(tmp_path,monkeypatch,url=None,*,pub=PUB,issue='USDL-26-0001',period='2026-08'):
     monkeypatch.setattr('test_dbv1.calendar',lambda: dict(calendar(),live_publishers={'macro':[bls.RULE]}))
     lab = Lab(tmp_path/'db')
-    lab.t = shift(PUB,60)
+    lab.t = shift(pub,60)
     lab.pages = dict(macro=[])
     hit = dict(title='Discovery',url=url or bls.URL,snippet='Unconfirmed 99%')
     page = dict(results=[hit])
@@ -44,8 +44,8 @@ def setup_bls(tmp_path,monkeypatch,url=None):
         return lab.run(key,**req)
     held = run('search')
     plan = dict(run=held['id'],index=0,item_sha=digest(hit),response_sha=digest(page),
-                symbols=[A],release_at=PUB,issue='USDL-26-0001',period='2026-08')
-    lab.t = shift(PUB,120)
+                symbols=[A],release_at=pub,issue=issue,period=period)
+    lab.t = shift(pub,120)
     conn = Mock()
     response = conn.getresponse.return_value
     response.status = 200
@@ -117,3 +117,99 @@ def test_no_follow_no_retry(tmp_path,monkeypatch,bad):
     assert bls.main(args+['--network'])==bls.main(args+['--network'])==1
     assert conn.request.call_count==(0 if bad=='link' else 1)
     assert not list(lab.root.rglob('receipt.json')) and not lab.rows('raw')
+
+
+# Reconstructed layout, synthetic contacts and comparison figures. No captured HTML.
+# Release identity and headline: https://www.bls.gov/news.release/archives/cpi_12102026.htm
+WINTER = dict(release_at=clock('2026-12-10','22:30'),issue='USDL-26-1764',period='2026-11')
+NOV = b"""<html><pre class="release">
+Transmission of material in this release is embargoed until
+8:30 a.m. (ET) Thursday, December 10, 2026 USDL-26-1764
+Technical information: (202) 555-0101 | cpi_info@bls.gov | www.bls.gov/cpi
+Media contact: (202) 555-0102 | PressOffice@bls.gov
+
+CONSUMER PRICE INDEX - NOVEMBER 2026
+The Consumer Price Index for All Urban Consumers (CPI-U) decreased 0.1 percent
+on a seasonally adjusted basis in November, after increasing 0.8 percent in
+October and 0.9 percent in September, the U.S. Bureau of Labor Statistics reported today.
+</pre></html>"""
+
+
+def test_winter_signed_headline(tmp_path,monkeypatch):
+    pub = WINTER['release_at']
+    assert pub=='2026-12-10T13:30:00.000000+00:00'
+    lab,run,conn,headers,args = setup_bls(tmp_path,monkeypatch,pub=pub,issue=WINTER['issue'],period='2026-11')
+    conn.getresponse.return_value.read1.side_effect = [NOV,b'']
+    headers.update({'Date':'Thu, 10 Dec 2026 13:32:00 GMT','Content-Length':str(len(NOV))})
+    assert bls.main(args+['--network'])==0
+    folder = lab.root/'bls-cpi-2026-12-10'
+    confirmation = dict(original_version=True,source_sha256=bls.sha(NOV),published_at=pub,
+                        issue=WINTER['issue'],period=WINTER['period'],value='-0.1')
+    for change in [dict(value='0.1'),dict(original_version=False),dict(published_at=shift(pub,-3600))]:
+        assert bls.main(args+['--confirm',save(tmp_path/'bad',confirmation | change)])==1
+        assert not (folder/'receipt.json').exists()
+    assert bls.main(args+['--confirm',save(tmp_path/'ok',confirmation)])==0
+    review = decode((folder/'review.json').read_bytes())
+    lab.t = shift(pub,130)
+    assert 'REPROCESS_REQUIRED' in run('review',review,cutoff_at=shift(pub,90))['error']
+    lab.t = shift(pub,140)
+    assert 'macro.historical' in run('publish',mode='reprocess')['error']
+    assert lab.get(as_of=shift(pub,139))[0]==404 and lab.get(origin='reconstructed')[0]==404
+    raw, = lab.rows('raw')
+    body = decode(raw['body'])
+    assert (folder/'source.html').read_bytes()==NOV and body['receipt']['source_sha256']==bls.sha(NOV)
+    assert 'decreased 0.1 percent' in body['document']['body']
+    assert body['receipt']['normalization']['value']=='-0.1'
+    block, = lab.read()['blocks']
+    claim, = block['claims']
+    detail, = claim['details']
+    assert (detail['value'],detail['unit'],detail['comparison'])==('-0.1','percent','mom')
+    assert detail['observation_period']=='2026-11' and detail['observation_date']=='2026-11-01'
+    assert detail['published_at']==pub and detail['first_seen_at']==shift(pub,120)
+    assert detail['verified_at']==shift(pub,130) and block['ready_at']==shift(pub,140)
+    md = lab.get(format='markdown')[2].decode()
+    assert 'decreased 0.1 percent' in md and '-0.1 percent' in md
+    assert not any(x in md for x in ('September','October','0.8','0.9','decreased -','@bls.gov'))
+    assert conn.request.call_count==len(lab.answers)==1
+    # Even re-pinning the changed receipt cannot override the independently parsed direction.
+    receipt = body['receipt']
+    receipt['normalization']['value'] = '0.1'
+    save(folder/'receipt.json',receipt)
+    review['live_review']['receipt_sha256'] = digest(receipt)
+    assert run('tamper',review)['status']=='FAILED'
+    assert lab.rows('raw')==[raw] and len(lab.answers)==1
+
+
+@pytest.mark.parametrize('old,new',[
+    (b'Media contact:',b'Media contact: <script>bad</script>'),
+    (b'Technical information:',b'<nav>Technical information:</nav>'),
+    (b'CONSUMER PRICE INDEX',b'<table></table> CONSUMER PRICE INDEX'),
+    (b'Media contact:',b'Unverified note. Media contact:'),
+    (b'NOVEMBER 2026',b'OCTOBER 2026'),
+    (b'in November',b'in October'),
+    (b'decreased',b'unchanged'),
+    (b'decreased',b'increased or decreased'),
+    (b'after increasing',b'or increased'),
+    (b'0.1 percent',b'-0.1 percent'),
+    (b'0.1 percent',b'0.0 percent'),
+    (b'USDL-26-1764',b'USDL-26-1764 USDL-26-1764'),
+    (b'<html>',b'<html>Correction:'),
+    (b'8:30',b'9:30'),
+    (b'October',b'November'),
+    (b'Thursday',b'Wednesday'),
+    (b'after increasing',b'after increasing or decreasing'),
+])
+def test_ambiguous_headline(old,new):
+    with pytest.raises(bls.Fault):
+        bls.parse(NOV.replace(old,new),WINTER)
+
+
+def test_cpi_identity_and_direction_controls():
+    assert PUB=='2026-09-11T12:30:00.000000+00:00'
+    old = dict(release_at=PUB,issue='USDL-26-0001',period='2026-08')
+    assert bls.parse(HTML,old)[1:]==('0.7','2026-08-01')
+    assert bls.parse(NOV,WINTER)[1:]==('-0.1','2026-11-01')
+    with pytest.raises(bls.Fault):
+        bls.parse(NOV,WINTER | dict(release_at=shift(WINTER['release_at'],-3600)))
+    with pytest.raises(bls.Fault):
+        bls.parse(NOV.replace(b'decreased 0.1 percent',b'was unchanged'),WINTER)
