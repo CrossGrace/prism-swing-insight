@@ -5,7 +5,7 @@ from pathlib import Path
 
 from ..store import day, decode, digest, encode, local_day
 from .bls_cpi import private, sha
-from .core import Fault, Store, check, stamp
+from .core import Fault, Store, check, quality, stamp
 from .intake import FIELDS, candle, preserve
 
 SYMBOL = '010060'
@@ -38,7 +38,7 @@ def _page(root, page, pins, now):
     check(rec['http']==200 and body['rt_cd']=='0' and body['msg_cd']==rec['provider_code']=='MCA00000'
           and body['output1']['stck_shrn_iscd']==SYMBOL and isinstance(body['output2'],list)
           and type(rec['rows']) is int and 1 <= len(body['output2'])==rec['rows'] <= 100, 'RESPONSE')
-    return pin, rec, requested, seen, body
+    return pin, rec, requested, seen, body, wire
 
 
 def _rows(store, rec, requested, seen, body):
@@ -48,14 +48,20 @@ def _rows(store, rec, requested, seen, body):
         check(d.replace('-','')==raw['stck_bsop_date'] and rec['start']<=d<=rec['end']
               and d not in dates, 'SESSION_DATE')
         dates.add(d)
-        check((raw['flng_cls_code'],raw['prtt_rate'],raw['mod_yn'])==('00','0.00','N')
+        check(raw['flng_cls_code'] in ('00','02')
+              and (raw['prtt_rate'],raw['mod_yn'],raw.get('revl_issu_reas',''))==('0.00','N','')
               and all(isinstance(raw[k],str) and raw[k].isascii() and raw[k].isdigit()
                       and 0 < len(raw[k]) <= 20 and int(raw[k]) > 0 for k in WIRE), 'UNCONFIRMED')
         # Previous-day daily response with trades, never the current session.
         item = dict(symbol=SYMBOL, interval='1d', basis='unadjusted', date=d,
                     revision=digest([digest(raw),seen]), confirmed=True, status='traded',
                     **dict(zip(FIELDS, (raw[k] for k in WIRE))))
-        yield raw, candle(store, item, {'symbols':[SYMBOL]}, requested)
+        # Validate the calendar and prices even when the row will be withheld.
+        row = candle(store, item, {'symbols':[SYMBOL]}, requested)
+        if raw['flng_cls_code']=='02':
+            # A dated, price-free revision prevents fallback to an older quote.
+            row = (*row[:6], None, 0)
+        yield raw, row
 
 
 def import_page(store, directory, page):
@@ -67,17 +73,22 @@ def import_page(store, directory, page):
         check(pins, 'RECEIPT_DISABLED')
         started = store.clock()
         try:
-            pin, rec, requested, seen, body = _page(Path(directory), page, pins, started)
+            pin, rec, requested, seen, body, wire = _page(Path(directory), page, pins, started)
             rows = list(_rows(store, rec, requested, seen, body))
         except (KeyError,TypeError,ValueError,OSError,AttributeError) as exc:
             raise Fault('INVALID_CAPTURE') from exc
         request = dict(mode='kis-receipt.v1', calendar=store.rev, pin=pin, receipt=rec)
         run = digest(request)
+        quarantined = sum(not row[7] for _,row in rows)
+        ordinary = len(rows) - quarantined
         if db.execute('SELECT 1 FROM db1_runs WHERE id=?',(run,)).fetchone():
-            return dict(run=run, inserted=0, duplicates=len(rows))
+            return dict(run=run, inserted=0, duplicates=ordinary, quarantined=quarantined)
         db.execute("INSERT INTO db1_runs VALUES(?,?,?,'RUNNING',1,NULL,?,NULL,NULL)",
                    (run,'receipt-'+run,encode(request),started))
         preserve(db,run,'kis',page,seen,body,None)
+        # Keep the existing normalized page link and the exact verified UTF-8 response.
+        db.execute('INSERT OR IGNORE INTO db1_responses VALUES(?,?)',
+                   (rec['sha256'],wire.decode('utf-8')))
         added = 0
         for raw, row in rows:
             natural, rev = encode(row[:5]), digest(raw)
@@ -92,12 +103,16 @@ def import_page(store, directory, page):
                            (key,natural,row[5],rev,encode(raw),seen,seen))
                 db.execute("INSERT INTO db1_bars VALUES(?,?,?,?,?,?,?,?,?,?,'receipt',?)",
                            (key,*row,seen,store.clock()))
-                added += 1
+                added += row[7]
+            if not row[7]:
+                quality(db,run,local_day(row[3]),store.clock(),error='KIS_FLNG_02',
+                        raw_id=key, row_sha256=rev, page=page, wire_sha256=rec['sha256'])
             db.execute('INSERT INTO db1_inputs VALUES(?,?)',(run,key))
         finished = store.clock()
-        db.execute("UPDATE db1_runs SET status='SUCCEEDED',finished=? WHERE id=?", (finished,run))
-        db.execute("INSERT INTO db1_history VALUES(?,1,?,'SUCCEEDED',NULL)",(run,finished))
-        return dict(run=run, inserted=added, duplicates=len(rows)-added)
+        status = 'PARTIAL' if quarantined else 'SUCCEEDED'
+        db.execute("UPDATE db1_runs SET status=?,finished=? WHERE id=?", (status,finished,run))
+        db.execute("INSERT INTO db1_history VALUES(?,1,?,?,NULL)",(run,finished,status))
+        return dict(run=run, inserted=added, duplicates=ordinary-added, quarantined=quarantined)
 
 
 if __name__ == '__main__':

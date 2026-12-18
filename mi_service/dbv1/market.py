@@ -18,6 +18,9 @@ def prices(db, s, interval, t, origin, *, since=None, end_cap=None):
     # Bound the search before ranking. Existing chart reads keep their full history.
     scope = '' if since is None else ' AND b.end>?'
     ties = 'r.published' if origin=='reconstructed' else 'b.available,r.seen'
+    # Rank visible receipt revisions before dropping quarantined dates. An older
+    # confirmed value must not resurface after a later exclusion is written.
+    confirmed = '' if origin=='receipt' else ' AND b.confirmed=1'
     if since is not None:
         check((origin in ('live','reconstructed') and interval in ('1m','1d')) or
               (origin=='receipt' and s=='010060' and interval=='1d'))
@@ -27,7 +30,7 @@ def prices(db, s, interval, t, origin, *, since=None, end_cap=None):
         count = db.execute(f"""SELECT count(*) FROM (
             SELECT 1 FROM db1_bars b JOIN db1_raw r USING(id)
             WHERE b.symbol=? AND b.interval=? AND b.origin=?
-            AND b.confirmed=1 AND b.end>? AND b.end<=? AND {visible}
+            {confirmed} AND b.end>? AND b.end<=? AND {visible}
             LIMIT 50001)""", bounds).fetchone()[0]
         check(count <= 50000, 'PATTERN_RANGE_LIMIT', 422)
     args = (s,interval,origin,end_at,t,t) + (() if since is None else (since,))
@@ -40,9 +43,9 @@ def prices(db, s, interval, t, origin, *, since=None, end_cap=None):
         SELECT b.*,r.seen,r.published,{extra}row_number() OVER (
          PARTITION BY b.end ORDER BY {clock} DESC,r.seen DESC,b.rowid DESC) AS n
         FROM db1_bars b JOIN db1_raw r USING(id)
-        WHERE b.symbol=? AND b.interval=? AND b.origin=? AND b.confirmed=1
+        WHERE b.symbol=? AND b.interval=? AND b.origin=?{confirmed}
           AND b.end<=? AND {clock}<=? AND (b.origin='reconstructed' OR b.written<=?){scope})
-        SELECT * FROM eligible WHERE n=1 ORDER BY end""", args).fetchall()
+        SELECT * FROM eligible WHERE n=1 AND confirmed=1 ORDER BY end""", args).fetchall()
 
 
 def version(rows, i):

@@ -8,16 +8,18 @@ from mi_service.dbv1.bls_cpi import sha
 from mi_service.dbv1.core import Fault
 from mi_service.dbv1.kis_receipt import import_page
 from mi_service.dbv1.pattern import refresh
-from mi_service.store import encode
+from mi_service.store import decode, digest, encode
 
 SEEN = shift(T,-60)
 
 
-def capture(path, price=20, seen=SEEN, *, symbol=A, basis='unadjusted', date=FRI, flag='N', week=False):
+def capture(path, price=20, seen=SEEN, *, symbol=A, basis='unadjusted', date=FRI, flag='N', week=False, edits=None):
     path.mkdir()
 
     def put(name, payload):
         data = encode(payload).encode()
+        if name=='page-01.json':
+            data += b'\n'  # Distinguish the wire hash from the canonical hash.
         file = path/name
         file.write_bytes(data)
         file.chmod(0o600)
@@ -29,6 +31,8 @@ def capture(path, price=20, seen=SEEN, *, symbol=A, basis='unadjusted', date=FRI
     rows = [row]
     if week:
         rows.extend(dict(row,stck_bsop_date=f'202612{i:02}') for i in range(10,6,-1))
+    for index, changes in (edits or {}).items():
+        rows[index].update(changes)
     body = dict(rt_cd='0',msg_cd='MCA00000',output1=dict(stck_shrn_iscd=symbol),output2=rows)
     rec = dict(id=1,phase='daily_market_data',http=200,provider_code='MCA00000',
                requested_at=shift(seen,-1),received_at=seen,start='2026-12-07' if week else date,end=date,
@@ -121,8 +125,6 @@ def test_no_self_attestation(tmp_path):
 
 
 def test_page_specific_receipts(tmp_path,monkeypatch):
-    from mi_service.store import decode
-
     path, other = tmp_path/'archive', tmp_path/'other'
     pin = capture(path)
     capture(other,seen=shift(SEEN,10),date='2026-12-10')
@@ -140,3 +142,90 @@ def test_page_specific_receipts(tmp_path,monkeypatch):
         import_page(lab.store,path,page)
     assert {r['page']:r['received'] for r in lab.rows('pages')}=={1:SEEN,2:shift(SEEN,10)}
     assert {r['end'][:10]:r['available'] for r in lab.rows('bars')}=={FRI:SEEN,'2026-12-10':shift(SEEN,10)}
+
+
+def test_receipt_quarantine_lineage_and_gap(tmp_path,monkeypatch):
+    path = tmp_path/'mixed'
+    pin = capture(path,week=True,edits={2:dict(flng_cls_code='02')})
+    lab = setup_db(tmp_path,monkeypatch,[pin])
+    result = import_page(lab.store,path,1)
+    assert (result['inserted'],result['quarantined'],result['duplicates'])==(4,1,0)
+    assert import_page(lab.store,path,1)==result | dict(inserted=0,duplicates=4)
+    assert len(lab.rows('raw'))==len(lab.rows('inputs'))==5
+    wire = (path/'page-01.json').read_bytes()
+    responses = {r['sha']:r['payload'] for r in lab.rows('responses')}
+    assert responses[sha(wire)].encode()==wire
+    assert lab.rows('pages')[0]['sha']==digest(decode(wire))
+    run, = lab.rows('runs')
+    assert run['status']=='PARTIAL' and decode(run['request'])['receipt']['sha256']==sha(wire)
+    mark, = [b for b in lab.rows('bars') if not b['confirmed']]
+    assert mark['ohlcv'] is None and mark['end']==clock('2026-12-09','15:30')
+    raw, = [r for r in lab.rows('raw') if r['id']==mark['id']]
+    assert decode(raw['body'])==decode(wire)['output2'][2]
+    q, = lab.rows('quality')
+    assert (q['run'],q['target'],q['error'])==(run['id'],'2026-12-09','KIS_FLNG_02')
+    assert decode(q['metrics'])==dict(raw_id=mark['id'],row_sha256=raw['hash'],page=1,wire_sha256=sha(wire))
+    w = lab.read(PATH,origin='receipt',interval='1w')
+    assert w['status']=='stale' and w['coverage']['complete']==0 and 'indicators' not in w
+    assert w['coverage']['raw_rows']==4 and w['matches']==[]
+
+
+@pytest.mark.parametrize('invalid',[
+    {2:dict(flng_cls_code='03')}, {2:dict(flng_cls_code='02',stck_clpr='31')},
+    {2:dict(flng_cls_code='02',mod_yn='Y')}, {2:dict(flng_cls_code='02',prtt_rate='1.00')},
+    {2:dict(flng_cls_code='02',stck_bsop_date='20261210')},
+    {2:dict(flng_cls_code='02'),4:dict(acml_vol='0')},
+    {2:dict(flng_cls_code='02'),4:dict(revl_issu_reas='unknown')},
+])
+def test_bad_mixed_page_is_atomic(tmp_path,monkeypatch,invalid):
+    path = tmp_path/'bad'
+    lab = setup_db(tmp_path,monkeypatch,[capture(path,week=True,edits=invalid)])
+    with pytest.raises(Fault):
+        import_page(lab.store,path,1)
+    assert all(not lab.rows(k) for k in ('runs','raw','pages','quality','bars','inputs','responses'))
+
+
+def test_quarantine_shadows_only_after_write(tmp_path,monkeypatch):
+    a,b,c,d = [tmp_path/name for name in 'abcd']
+    flagged = {0:dict(flng_cls_code='02')}
+    lab = setup_db(tmp_path,monkeypatch,[
+        capture(a,week=True),capture(b,seen=shift(T,1),edits=flagged),
+        capture(c,seen=shift(T,3)),capture(d,edits=flagged)])
+    def week(t):
+        return lab.read(PATH,origin='receipt',interval='1w',as_of=t)
+
+    import_page(lab.store,a,1)
+    refresh(lab.store,T,'receipt')
+    old = week(T)
+    with pytest.raises(Fault,match='RECEIPT_CONFLICT'):
+        import_page(lab.store,d,1)
+    assert not lab.rows('quality')
+    lab.t = shift(T,2)
+    result = import_page(lab.store,b,1)
+    assert result['quarantined']==1 and result['inserted']==0
+    assert week(shift(T,1))['latest']==old['latest']
+    gap = week(lab.t)
+    assert gap['status']=='stale' and 'indicators' not in gap
+    assert refresh(lab.store,lab.t,'receipt')['1w']=='stale'
+    lab.t = shift(T,4)
+    import_page(lab.store,c,1)
+    assert week(lab.t)['indicators']['status']=='pending'
+    assert week(lab.t)['latest']['input_hash']!=old['latest']['input_hash']
+    assert week(shift(T,2))==gap and week(T)==old
+
+
+def test_daily_query_and_indicators_restart_after_exclusion(tmp_path,monkeypatch):
+    path = tmp_path/'mixed'
+    edits = {1:dict(stck_bsop_date='20261215'),
+             2:dict(stck_bsop_date='20261214',flng_cls_code='02'),
+             3:dict(stck_bsop_date='20261211'),4:dict(stck_bsop_date='20261210')}
+    pin = capture(path,date='2026-12-16',week=True,edits=edits)
+    lab = setup_db(tmp_path,monkeypatch,[pin])
+    import_page(lab.store,path,1)
+    refresh(lab.store,T,'receipt')
+    day = lab.read(PATH,origin='receipt',interval='1d',window=3)
+    assert day['coverage']['complete']==4 and day['status']=='insufficient'
+    assert day['query'] is None and day['matches']==[]
+    assert day['indicators']['status']=='warmup'
+    assert day['indicators']['inputs']==[r['id'] for r in sorted(lab.rows('bars'),key=lambda b:b['end'])
+                                        if r['end'][:10] in ('2026-12-15','2026-12-16')]
