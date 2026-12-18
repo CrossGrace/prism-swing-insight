@@ -9,6 +9,7 @@ from .core import check, shift
 
 WINDOW, HORIZON, SESSIONS = 20, 3, 62
 SPAN = WINDOW + HORIZON
+CONTINUOUS_MINUTES = 380
 
 
 def _shape(bars):
@@ -46,7 +47,7 @@ def _blocks(rows, sessions, t, coverage):
             coverage['unsupported_sessions'].append(day.date)
             continue
         run = []
-        for offset in range(0, 380, 5):
+        for offset in range(0, CONTINUOUS_MINUTES, 5):
             start = shift(day.open_at, offset*60)
             end = shift(start, 300)
             if end > t:
@@ -85,6 +86,9 @@ def read(store, db, s, t, origin, q):
     check(0 <= threshold <= 2 and 1 <= limit <= 100)
     today = store.cal.session(local_day(t))
     check(today and t <= store.clock())
+    # Freeze both the bar boundary and visible revisions, keeping the API as_of intact.
+    if shift(today.open_at, 390*60) == today.close_at:
+        t = min(t, shift(today.open_at, CONTINUOUS_MINUTES*60))
     sessions = [d for d in store.cal.sessions if d.date <= today.date][-SESSIONS:]
     since = sessions[0].open_at
     rows = market.prices(db, s, '1m', t, origin, since=since)

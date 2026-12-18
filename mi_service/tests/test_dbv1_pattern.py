@@ -189,3 +189,39 @@ def test_stumpy_reference(db):
     distance=search(db,threshold=2)['matches'][0]['distance']
     reference=stumpy.mass(np.array(SHAPE,dtype=float),np.array(history,dtype=float))[0]/np.sqrt(20)
     assert distance==pytest.approx(reference,abs=1e-8)
+
+
+@pytest.mark.parametrize('arrival', ['on_time', 'missing', 'late'])
+def test_final_continuous_boundary(db, arrival):
+    complete = arrival == 'on_time'
+    final = clock(D, '15:20')
+    db.t = clock(D, '15:15')
+    # Keep a valid earlier query and a prior date's final bar to catch fallback.
+    today = minutes(D, [100]*56 + SHAPE)
+    load(db, minutes(MON, SHAPE+[101]*3) + minutes(MON, [101]*76)[-5:] + today[-105:-5])
+    previous = search(db)
+    assert previous['query']['end'] == db.t
+
+    db.t = final
+    if complete:
+        load(db, today[-5:], 'final')
+    reference = search(db)
+    assert search(db, as_of=shift(final, -1))['query'] == previous['query']
+    if complete:
+        assert reference['status'] == 'matched'
+        assert reference['query']['end'] == final
+    else:
+        assert reference['status'] == 'stale' and reference['expected_end'] == final
+
+    db.t = clock(D, '15:25')
+    late = minutes(D, [999]*77, revision='late')
+    load(db, late[-5:] if arrival == 'missing' else late[-10:], 'auction')
+    assert db.read(PRICES, interval='1m', bars=1)['points'][0]['end'] == db.t
+    db.t = clock(D, '18:00')
+    for at in ('15:24', '15:25', '15:30', '18:00'):
+        result = search(db, as_of=clock(D, at))
+        assert result['as_of'] == clock(D, at)
+        for field in ('status', 'query', 'matches', 'coverage'):
+            assert result[field] == reference[field]
+        if not complete:
+            assert result['expected_end'] == final
