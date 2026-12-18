@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qsl, urlsplit
 
 from ..store import decode, digest, encode, local_day
-from . import market, read
+from . import market, pattern, read
 from .core import Fault, check, stamp, status, symbol
 
 
@@ -45,12 +45,16 @@ class Handler(BaseHTTPRequestHandler):
                 check(url.path.startswith('/api/collection/runs/') and not q)
                 return 200,status(db,url.path.rsplit('/',1)[1])
             market_path = url.path=='/api/market/read'
-            check(market_path or url.path=='/api/intelligence/read','NO_ROUTE',404)
+            pattern_path = url.path=='/api/pattern/search'
+            check(pattern_path or market_path or url.path=='/api/intelligence/read','NO_ROUTE',404)
             s,t = symbol(q.pop('symbol')),stamp(q.pop('as_of'))
             origin,fmt = q.pop('origin','live'),q.pop('format','json')
             check(origin in ('live','reconstructed') and t<=server.store.clock())
             check(server.store.cal.session(local_day(t)),'NOT_SESSION',404)
-            if market_path:
+            if pattern_path:
+                check(fmt=='json')
+                fn = pattern.read
+            elif market_path:
                 check(set(q)<={'bars','indicators','interval'} and fmt in ('json','png'))
                 fn = market.read
             else:
