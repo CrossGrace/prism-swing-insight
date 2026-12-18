@@ -127,7 +127,8 @@ def test_backfill_is_never_live(lab):
     assert refresh(lab.store,lab.t)['1d']=='no_data'
 
 
-def test_approved_archive_publication_cutoff(lab):
+@pytest.mark.parametrize('mismatch', [None, 'close', 'basis', 'symbol', 'date'])
+def test_approved_archive_publication_cutoff(lab, mismatch):
     from mi_service.dbv1.adapters import Approved
 
     records = daily(lab)
@@ -136,6 +137,17 @@ def test_approved_archive_publication_cutoff(lab):
     proofs = {digest(r):dict(original_version=True,evidence_id=f'p{i}',
                             published_at=lab.t if r is late else clock(r['date'],'15:30'))
               for i,r in enumerate(records)}
+    if mismatch:
+        # A proof for the original must not authorize different normalized fields.
+        edits = dict(close=dict(high=999,close=999), basis=dict(basis='adjusted'),
+                     symbol=dict(symbol='005930'), date=dict(date=MON))
+        original = records[-2]
+        if mismatch == 'close':
+            records[-2] = dict(original, original=original, **edits[mismatch])
+        else:
+            changed = dict(original, **edits[mismatch])
+            proofs[digest(changed)] = proofs.pop(digest(original))
+            records[-2] = dict(original, original=changed)
     page = dict(records=records,sha256=digest(records),provider='KIS',receipt_verified=True,proofs=proofs)
     lab.pages = dict(kis=[])
     req = lab.body(mode='backfill')
@@ -146,6 +158,11 @@ def test_approved_archive_publication_cutoff(lab):
     q = dict(interval='1d',origin='reconstructed',availability='published')
     past = shift(lab.t,-60)
     previous = search(lab,as_of=past,**q)
+    if mismatch:
+        assert previous['status']=='stale' and previous['coverage']['invalid']==1
+        assert not previous['matches'] and 'indicators' not in previous
+        assert refresh(lab.store,lab.t,'reconstructed')['1d']=='stale'
+        return
     assert previous['retrospective'] and previous['status']=='matched'
     assert previous['query']['written_through']>past
     assert search(lab,interval='1d')['status']=='no_data'

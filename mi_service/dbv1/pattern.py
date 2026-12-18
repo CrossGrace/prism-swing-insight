@@ -6,7 +6,8 @@ from itertools import groupby
 
 from ..store import decode, digest, encode, local_day
 from . import market
-from .core import check, shift, stamp
+from .core import Fault, check, shift, stamp
+from .intake import candle
 
 # Window, exclusion horizon, offline reference ceiling (5m still requires an explicit ceiling).
 PROFILES = {'1m': (30, 15, .60), '5m': (20, 3, .70), '1d': (20, 5, .75), '1w': (6, 1, .55)}
@@ -25,13 +26,31 @@ def _shape(bars):
     return [v / norm for v in centered]
 
 
-def _valid(row, start, end):
+def _proof_matches(store, db, row):
+    # Approved can attach proof to a nested original. Rebuild the candle from
+    # that exact record, never trust normalized wrapper fields on their own.
+    # Read one body at a time rather than materializing up to 50k raw payloads.
+    body, sha = db.execute('SELECT body,hash FROM db1_raw WHERE id=?', (row['id'],)).fetchone()
+    try:
+        raw = decode(body)
+        if not isinstance(raw, dict) or digest(raw) != sha:
+            return False
+        bar = candle(store, raw, {'symbols':[row['symbol']]}, row['published'])
+    except (Fault, KeyError, TypeError, ValueError, OverflowError, RecursionError, InvalidOperation):
+        return False
+    fields = ('symbol','interval','start','end','basis','revision','ohlcv','confirmed')
+    return bar == tuple(row[k] for k in fields)
+
+
+def _valid(store, db, row, start, end):
     if (row['simultaneous'] != 1 or row['source'] != 'kis' or row['raw_origin'] != row['origin']
             or (row['origin']=='receipt' and (row['published'] is not None or row['seen']!=row['available']))
             or (row['origin']=='reconstructed' and (not row['published'] or not row['verified']))
             or row['basis'] != 'unadjusted' or row['start'] != start or row['end'] != end
             or not end <= row['seen'] <= row['available'] <= row['written']
             or row['published'] and not end <= row['published'] <= row['seen']):
+        return False
+    if row['origin']=='reconstructed' and not _proof_matches(store, db, row):
         return False
     try:
         values = decode(row['ohlcv'])
@@ -113,7 +132,7 @@ def _series(store, db, s, t, interval, origin):
             coverage['incomplete'] += 1
             run = []
             continue
-        if not all(_valid(r, *span) for r,span in zip(bucket, spans)):
+        if not all(_valid(store, db, r, *span) for r,span in zip(bucket, spans)):
             coverage['invalid'] += 1
             run = []
             continue
