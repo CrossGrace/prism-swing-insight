@@ -152,3 +152,11 @@ python3 -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN" --confirm "$CONFI
 미국 동부 12월 8일 발행일이 끝나는 2026-12-09 05:00 UTC를 복원 상한으로 사용합니다. 접수 시각을 공개 시각으로 쓰지 않습니다. 사건·공개 시각은 null로 두고 원문 수신·검증·게시 시각을 따로 기록합니다. 원본은 비공개 파일로 유지하고 응답에는 영수증과 SUMMARY 및 태양광 관련 원문 발췌 두 곳의 바이트 범위를 저장합니다. 해당 판본에 고정된 한국어 문장은 신청 절차와 승인 조건만 설명합니다.
 
 수집은 backfill, industry 단독, symbols=["010060"], target_date=2026-12-09, cutoff_at=2026-12-09T15:30:00+09:00으로 제한합니다. 종목은 기존 산업 조회 연결에만 사용합니다. SECTOR.SOLAR 이력 한 건만 게시 대상으로 삼으며 Luna 승인·예산 검사를 유지합니다. 이후 세션에서 `/api/intelligence/read?symbol=010060&origin=reconstructed&track=historical&from=2026-12-09&as_of=2026-12-16T08:30:00%2B09:00&format=markdown`으로 조회할 수 있습니다. 당일 상세·기업 실적·승인 결과·실시간 근거로 사용하지 않습니다.
+
+#### OCI홀딩스 기준일 공고의 사실 복원
+
+[회사 전자공고 79](https://www.oci-holdings.co.kr/ir/disclosure/79)의 본문 공고일과 공식 목록 등록일을 대조하고 [KRX 본문](https://kind.krx.co.kr/external/2026/12/09/000746/20261209002242/91444.htm)과 일치하는 기준일 및 배당 실시 여부·금액 미정만 복원합니다. 회사 공고일인 12월 10일이 끝나는 2026-12-11 00:00 KST가 이 두 사실의 보수적 상한입니다. KRX 공개시각, 이사회 결의시각, 실제 배당 결과는 복원하지 않습니다. 당시 HTML과 현재 원문의 바이트 동일성은 미확인입니다.
+
+서버 계획은 회사 단독 backfill, symbols=["010060"], target_date=2026-12-11, cutoff_at=2026-12-11T15:30:00+09:00, pages.company=[{"oci_notice":{"reviewed":true,"files":{…}}}]입니다. 독립 검토한 사용자 전용 파일의 절대 경로를 지정합니다. viewer, kind, notice는 각각 KRX 뷰어·본문과 회사 상세 원본이며 각 이름에 _meta를 붙인 파일은 해당 전송 기록입니다. locator와 listing은 KRX 경로 응답과 회사 목록 원본이며 각각 _start, _end, _url, _transport, _exit 파일이 필요합니다. 역할별 SHA256을 담은 객체의 digest가 고정값과 일치해야 합니다. 파일 내용이나 경로를 HTTP로 받지 않습니다.
+
+상세 전송 기록의 단일 시각은 완료 시각으로 확인되지 않아 원형 그대로 보존합니다. first_seen_at은 어댑터가 검증한 자료 묶음을 처음 확인한 시각이며 published_at은 null입니다. 시각대 없는 등록 시각을 사용하지 않습니다. 기존 모델·예산 검사를 거친 이력은 이후 세션에서 origin=reconstructed, track=historical, from=2026-12-11로 조회합니다. 당일 상세와 실시간 근거에서 제외합니다.

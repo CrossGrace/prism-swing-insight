@@ -110,6 +110,10 @@ def markdown(data):
                 continue
             lines.append(f"- [{c['kind']}] {c['text']}")
             for d in c['details']:
+                if d.get('evidence_type')=='oci_record_notice':
+                    lines.append(f"  - OCI홀딩스 전자공고 79 {d['notice_date']} · KRX 내용 대조 · 사실 복원 전용 "
+                                 f"/ 공개 시각 미상 / 확인 상한 {d['known_by']} / 자료 묶음 확인 {d['first_seen_at']}")
+                    continue
                 if d.get('evidence_type')=='policy_notice':
                     lines.append(f"  - GovInfo FR 2026-24863 · 미국 동부 발행일 {d['publication_date']} · 복원 이력 전용 "
                                  f"/ 공개 시각 미상 / 확인 상한 {d['known_by']} / 확보 {d['available_at']}")

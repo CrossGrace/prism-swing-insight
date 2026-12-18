@@ -121,7 +121,15 @@ def ingest(store, db, run, req, source, item, received):
                     if search and field=='last_updated':
                         check(pub and stamp(raw_time)<=pub,'STALE_DOCUMENT')
     origin = 'reconstructed' if historical else 'live'
-    if historical:
+    if 'oci_archive' in item:
+        from . import oci_notice
+        check(historical and not search and source=='company' and pub is None
+              and item['revision']==oci_notice.PIN and item['proof_id']==oci_notice.EVENT
+              and item['url']==oci_notice.URL and item.get('fact_version_verified') is True
+              and req['target_date']==oci_notice.DAY and req['symbols']==['010060']
+              and req['cutoff_at']==store.cal.session(oci_notice.DAY).close_at
+              and oci_notice.BOUND<=req['cutoff_at']<received<=store.clock(),'REPLAY_SCOPE')
+    elif historical:
         effective = pub
         if 'gpo_archive' in item:
             from . import gpo_solar
@@ -170,6 +178,9 @@ def ingest(store, db, run, req, source, item, received):
             else:
                 # The cached Search page was observed before this independent evidence.
                 received = store.clock()
+        elif 'oci_archive' in item:
+            raw = item['oci_archive']
+            rows = [oci_notice.fact(raw)]
         elif 'gpo_archive' in item:
             check(historical,'REPLAY_SCOPE')
             raw = item['gpo_archive']

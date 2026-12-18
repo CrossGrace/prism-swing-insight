@@ -17,14 +17,20 @@ LOCK = threading.RLock()
 # Shared by model input selection and snapshot evidence validation. Aliases r/f/p
 # refer to raw, fact and proof. Bind the history session day or NULL for detail.
 # Never substitute a receipt for a missing publication.
-EFFECTIVE_SQL = """CASE WHEN f.event='fr-2026-24863' AND r.source='industry' THEN
-    CASE WHEN ?='2026-12-09' AND r.origin='reconstructed' AND f.scope='SECTOR.SOLAR'
-      AND r.published IS NULL AND f.occurred IS NULL AND p.checked>=r.seen
-      AND json_extract(r.body,'$.time_basis')='gpo_eastern_date_v1'
-      AND json_extract(f.detail,'$.time_basis')='gpo_eastern_date_v1'
-      AND json_extract(r.body,'$.known_by')='2026-12-09T05:00:00.000000+00:00'
+EFFECTIVE_SQL = """CASE
+    WHEN (f.event='fr-2026-24863' AND r.source='industry') OR f.event='oci-notice-79' THEN
+    CASE WHEN ?=CASE f.event WHEN 'oci-notice-79' THEN '2026-12-11' ELSE '2026-12-09' END
+      AND r.origin='reconstructed' AND r.published IS NULL AND f.occurred IS NULL AND p.checked>=r.seen
+      AND json_extract(f.detail,'$.time_basis')=json_extract(r.body,'$.time_basis')
       AND json_extract(f.detail,'$.known_by')=json_extract(r.body,'$.known_by')
       AND json_extract(r.body,'$.known_by')<=r.seen
+      AND ((f.event='fr-2026-24863' AND f.scope='SECTOR.SOLAR'
+            AND json_extract(r.body,'$.time_basis')='gpo_eastern_date_v1'
+            AND json_extract(r.body,'$.known_by')='2026-12-09T05:00:00.000000+00:00')
+        OR (f.event='oci-notice-79' AND f.scope='010060' AND r.source='company'
+            AND p.proof_id=f.event AND r.available=r.seen AND r.seen>json_extract(r.body,'$.marker_floor')
+            AND json_extract(r.body,'$.time_basis')='oci_notice_day_v1'
+            AND json_extract(r.body,'$.known_by')='2026-12-10T15:00:00.000000+00:00'))
     THEN json_extract(r.body,'$.known_by') END
     WHEN r.origin='live' THEN r.available
     WHEN r.published IS NOT NULL THEN r.published
