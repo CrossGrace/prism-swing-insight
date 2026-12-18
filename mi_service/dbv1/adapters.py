@@ -75,6 +75,12 @@ class Approved:
               set(self.plan['request'])=={'mode','target_date','sources','symbols','cutoff_at'},'PLAN')
 
         pages = self.plan.get('pages',{})
+        self.publisher_archive = any(isinstance(p,dict) and 'publisher_archive' in p
+                                     for group in pages.values() for p in group)
+        if self.publisher_archive:
+            check(not self.capture and req['mode']=='backfill' and req['sources']==['macro']
+                  and set(pages)=={'macro'} and len(pages['macro'])==1
+                  and set(pages['macro'][0])=={'publisher_archive'},'REPLAY_SCOPE')
         if self.live_review or self.capture and req['mode']=='incremental':
             check(req['mode']=='incremental' and self.capture != self.live_review
                   and local_day(self.store.clock())==req['target_date']
@@ -143,6 +149,9 @@ class Approved:
                 return reviewed(self.store,req,spec['oci_notice'])
             from .gpo_solar import reviewed
             return reviewed(self.store,req,spec['gpo_solar'])
+        if 'publisher_archive' in spec:
+            from .publisher import load
+            return load(self.store,req,spec['publisher_archive'])
         if 'fed_g17' in spec:
             from .fed_g17 import reviewed
             return reviewed(self.store,req,spec['fed_g17'])

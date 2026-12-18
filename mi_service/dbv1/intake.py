@@ -164,7 +164,8 @@ def ingest(store, db, run, req, source, item, received):
         check(not pub or pub>=row[3],'BAR_PUBLICATION')
         natural = encode(row[:5])
     else:
-        if search:
+        publisher = item.get('publisher_archive')
+        if search or publisher:
             scope = scope_for(source,req,item['url'])
             category = category_for(source,scope)
             rows = reviewed(store,req,source,item,pub,scope,category)
@@ -172,10 +173,17 @@ def ingest(store, db, run, req, source, item, received):
                 safe_text(entry[5]['text'])
                 if entry[5]['value'] is not None:
                     number(entry[5]['value'])
-            raw = dict(document=item['document'], response_sha=item['response_sha'],
-                       search_field='/results/'+str(item['search_index']), search_hash=rev,
-                       search_received_at=received)
-            rev = item['document_sha']
+            if publisher:
+                check(historical and not search and source=='macro' and
+                      store.config['publisher_archives'][item['proof_id']]['pin']==rev==digest(publisher['hashes'])
+                      and pub<=publisher['known_by']<=req['cutoff_at']<received,'REPLAY_SCOPE')
+                raw = dict(document=item['document'],publisher_archive=publisher)
+                rows[0][5].update(known_by=publisher['known_by'],time_basis='publisher_archive_v1')
+            else:
+                raw = dict(document=item['document'], response_sha=item['response_sha'],
+                           search_field='/results/'+str(item['search_index']), search_hash=rev,
+                           search_received_at=received)
+                rev = item['document_sha']
             if live:
                 verified = store.clock()
                 check(received<=verified and local_day(verified)==req['target_date'],'REPLAY_TIME')
@@ -186,7 +194,7 @@ def ingest(store, db, run, req, source, item, received):
                                     market_date=req['target_date'])
                     if item['live_receipt']['producer']=='bls-cpi-v1':
                         entry[5].update(publisher='BLS',observation_period=item['live_receipt']['period'])
-            else:
+            elif not publisher:
                 # The cached Search page was observed before this independent evidence.
                 received = store.clock()
         elif 'g17_archive' in item:

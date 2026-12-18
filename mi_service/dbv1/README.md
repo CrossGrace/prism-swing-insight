@@ -168,3 +168,16 @@ python3 -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN" --confirm "$CONFI
 공개 피드 3993번의 자료 제공 확인 문구와 해당 발표문 링크, 수치, 발행자, 일치하는 두 시각을 대조합니다. 2026-12-16 23:15 KST를 복원용 공개 확인 상한으로 사용합니다. 발표문 게시 시각은 null입니다. 원문 수신 완료와 피드까지 확보한 시각은 각각 first_seen_at과 available_at에 보존합니다. 원래 나노초 기록을 유지하고 DB 비교에는 마이크로초로 올림합니다. 이전 달 수정치와 실시간 근거는 제외합니다.
 
 2026-12-17 macro 단독 backfill에 허용합니다. 같은 보관본에 이미 검증된 DGS2가 있으면 010060의 08:30 KST 요청에서만 sources=["fred","macro"]로 묶을 수 있습니다. pages.fred에는 12월 15일 관측·16일 빈티지의 기존 pct 페이지 한 건을 그대로 사용합니다. 응답 해시·실제 수신·공개시각·검토 ID가 기존 원장과 일치해야 합니다. 원래 검토 요청과 다른 멱등키를 쓰고 동일 조합의 재요청에는 같은 키를 유지합니다. 기존 요약 모델 승인과 예산 검사가 적용됩니다. 장전 08:30 요청 결과는 `/api/intelligence/read?symbol=010060&origin=reconstructed&track=daily_detailed&as_of=2026-12-17T08:30:00%2B09:00&format=markdown`에서 확인합니다. 이 한 건으로 전체 시장·산업·회사 자료가 충족되지는 않습니다.
+
+### 검토한 공식 HTML 한 문단의 복원
+
+기본값은 미승인입니다. `macro` 단독 `backfill`에서만 서버 계획의 `pages.macro` 한 항목에 `publisher_archive` 객체로 `directory`(전용 절대 경로), `proof_id`, `pin`을 지정합니다. 새 격리 DB의 초기 설정 `publisher_archives[proof_id]`에 검토자가 승인한 `url`, `authority`, `pin`이 있어야 합니다. 요청자가 파일 경로나 근거를 보낼 수 없습니다.
+
+승인 전에 검토자가 발행처 HTTPS 수신 경로와 원문, 독립 보관기관의 시각 인증과 해당 버전, 문단 전체의 가시성·의미를 확인합니다. 프로그램은 이 검토 결과를 고정하며 외부 기관의 서명 검증이나 인증을 수행하지 않습니다. 게시 메타데이터만으로 승인하거나 누락된 영수증을 재작성하지 않습니다. `pin`은 아래 소유자 전용 파일 4개의 이름을 키, 바이트 SHA256 소문자 문자열을 값으로 한 객체의 `mi_service.store.digest`입니다.
+
+- `source.html`은 UTF-8 원문입니다. head의 단일 canonical 링크와 단일 schema.org JSON-LD Article 또는 NewsArticle의 URL, 게시·수정 시각을 대조합니다. 그래프형 메타데이터와 복합 문단은 지원하지 않습니다.
+- `receipt.json`에는 `url`, `status`(200), `received`, `sha256`을 보존합니다.
+- `witness.json`에는 같은 `url`, `sha256`, `archive_id`(proof_id), `authority`, `archived_at`을 보존합니다. 당시 같은 바이트를 보관했다는 독립 증명이 필요합니다.
+- `document.json`은 기존 검토 발췌 형식입니다. GLOBAL에 속하는 단일 사실과 원문에 한 번 등장하는 속성 없는 `<p>`의 전체 평문을 사용합니다. 수치·단위·주체 검사는 그대로 적용합니다.
+
+직전 장 마감 이후 게시되어야 합니다. `datePublished ≤ dateModified ≤ archived_at ≤ cutoff < received`를 시간대와 함께 검사합니다. 해당 버전의 `published_at`은 `dateModified`이고 원래 게시 시각도 보존합니다. 복원 조회와 요약은 `archived_at`부터 허용합니다. 실제 수신과 검토·요약 완료를 소급하지 않습니다. 파일이 검증돼도 발췌 검증에서 탈락하면 페이지를 격리하고 요약을 호출하지 않습니다. 시험 예시는 `mi_service/tests/test_dbv1_publisher.py`에 있습니다.

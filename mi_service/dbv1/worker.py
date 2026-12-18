@@ -186,7 +186,8 @@ class Worker:
                     check(not late,'REPROCESS_REQUIRED')
                 # A rejected review must not dispatch Luna on previously stored facts.
                 history_only = getattr(self.adapter,'history_only',False)
-                if (history_only and failed) or any(code.startswith('REPLAY_') for code in failed.values()):
+                review_only = history_only or getattr(self.adapter,'publisher_archive',False)
+                if (review_only and failed) or any(code.startswith('REPLAY_') for code in failed.values()):
                     raise Fault('REPLAY_REJECTED')
                 origin = 'reconstructed' if req['mode']=='backfill' else 'live'
                 if not history_only:

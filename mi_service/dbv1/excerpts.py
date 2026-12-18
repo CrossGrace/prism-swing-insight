@@ -22,8 +22,9 @@ MEASURE = re.compile(r'([+-]?[0-9]+(?:\.[0-9]+)?)( ?)(%p|%|bp|USD|KRW|MW|GW|ì–µì
 def reviewed(store, req, source, item, pub, scope, category):
     doc = item.get('document')
     check(set(doc)==DOCUMENT_FIELDS, 'UNSUPPORTED')
-    check(doc['body'].strip() not in (item['original'].get('title'),item['original'].get('snippet')),
-          'DISCOVERY_ONLY')
+    if 'publisher_archive' not in item:
+        check(doc['body'].strip() not in (item['original'].get('title'),item['original'].get('snippet')),
+              'DISCOVERY_ONLY')
     check(item.get('document_sha') == digest(doc) and doc['format']=='text/plain;charset=utf-8',
           'DOCUMENT_HASH')
     check(doc['url']==item['url'] and doc['profile']==source and doc['scope']==scope and

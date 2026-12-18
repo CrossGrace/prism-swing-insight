@@ -43,6 +43,13 @@ EFFECTIVE_SQL = """CASE
       AND json_extract(f.detail,'$.known_by')=json_extract(r.body,'$.known_by')
       AND json_extract(r.body,'$.known_by')<=r.seen
     THEN json_extract(r.body,'$.known_by') END
+    WHEN json_extract(f.detail,'$.time_basis')='publisher_archive_v1' THEN
+    CASE WHEN r.origin='reconstructed' AND r.source='macro' AND f.scope='GLOBAL'
+      AND p.proof_id=json_extract(r.body,'$.publisher_archive.witness.archive_id')
+      AND p.checked>=r.available AND r.available=r.seen AND p.published_at=r.published
+      AND json_extract(f.detail,'$.known_by')=json_extract(r.body,'$.publisher_archive.known_by')
+      AND json_extract(f.detail,'$.known_by') BETWEEN r.published AND r.seen
+    THEN json_extract(f.detail,'$.known_by') END
     WHEN r.origin='live' THEN r.available
     WHEN r.published IS NOT NULL THEN r.published
     WHEN r.origin='reconstructed' AND r.source='macro' AND p.checked>=r.seen
