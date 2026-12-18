@@ -93,3 +93,38 @@ def test_changed_receipt_cannot_replace_original(archive):
     result = run(key='changed')
     assert 'REPLAY_CONFLICT' in result['error']
     assert lab.rows('raw')==before and len(lab.answers)==1
+
+
+def test_pinned_multi_block_archive(archive,monkeypatch):
+    """Synthetic layout only. The real byte pin is checked separately offline."""
+    from mi_service.dbv1 import bls_ppi
+
+    lab,proof,path,run = archive
+    html = HTML.replace(b'until\n',b'until USDL 26-1858\n').replace(b' USDL-26-0000',b'')
+    html = html.replace(b'PRODUCER PRICE',b'Technical information: (202) 555-0100 * ppi-info@bls.gov * www.bls.gov/ppi\n'
+                        b'Media contact: (202) 555-0101 * PressOffice@bls.gov\nPRODUCER PRICE')
+    html = html.replace(b'declined 7.8',b'fell 0.1').replace(
+        b'October increased 9.9 percent.',b'Final demand prices advanced 8.9 percent in October and 7.6 percent in September.')
+    html = html.replace(b'<pre>',b'<PRE>').replace(b'</pre>',b'</PRE>')
+    html += b'<table><tr><td>late reports and corrections by respondents.</td></tr></table>'
+    html += b'<PRE>Other section</PRE>'*4 + b'<pre>Technical Note: late reports and\ncorrections by survey respondents.</pre>'
+    path.write_bytes(html)
+    proof.update(issue='USDL 26-1858',value='-0.1',source_sha256=hashlib.sha256(html).hexdigest())
+    monkeypatch.setattr(bls_ppi,'ARCHIVE_SHA256',proof['source_sha256'])
+    from mi_service.dbv1.core import Fault
+    with pytest.raises(Fault, match='REPLAY_IDENTITY'):
+        bls_ppi.parse(html,'USDL 26-1859')
+    result = run()
+    assert result['status']=='SUCCEEDED',result
+    page, = lab.rows('responses')
+    assert decode(page['payload'])['html'].encode()==html
+    fact, = lab.rows('facts')
+    assert decode(fact['detail'])['value']=='-0.1'
+    code,_,text = lab.get(as_of=clock('2026-12-16'),origin='reconstructed',format='markdown')
+    assert code==200 and b'-0.1 percent' in text and b'8.9' not in text and b'7.6' not in text
+    for i,extra in enumerate((b' ',b'<PRE>Corrected release</PRE>')):
+        path.write_bytes(html+extra)
+        proof['source_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
+        rejected = run(key='edited'+str(i))
+        assert rejected['status']=='FAILED' and 'REPLAY_DOCUMENT' in rejected['error']
+    assert len(lab.answers)==1

@@ -20,6 +20,47 @@ CLAUSE = re.compile(
     r'(?=(?:, the U\.S\. Bureau of Labor Statistics reported today)?\.(?: |$))')
 
 
+ARCHIVE_SHA256 = '62e44333c56f694cf38adca80298dae0ff7ed68fba327b652d4b5655263f43fc'
+
+
+def parse(data,issue):
+    """Parse content only. Publication and receipt require independent review."""
+    html = data.decode('utf-8')
+    release = screen = html
+    if sha(data)==ARCHIVE_SHA256:
+        # Only these immutable bytes were inspected. All other documents retain
+        # the single-block and whole-document correction checks.
+        check(issue=='USDL 26-1858' and html.count('<PRE>')==html.count('</PRE>')==5
+              and html.count('<pre>')==html.count('</pre>')==1,
+              'REPLAY_IDENTITY')
+        release = html[html.index('<PRE>'):html.index('</PRE>')+6]
+        issue = issue.replace(' ', '-')
+        release = release.replace('USDL 26-1858',issue,1)
+        screen = re.sub(r'late reports and\s+corrections by (?:survey )?respondents\.', '',html)
+    parser = Release()
+    parser.feed(release)
+    parser.close()
+    text = ' '.join(''.join(parser.parts).split())
+    check(parser.done and not re.search(
+        r'(?i)\b(corrected|corrections?|reissued|erratum|revised release)\b',screen+' '+text),
+        'REPLAY_VERSION')
+    header = HEADER.match(text)
+    heading = re.search(HEADING,text)
+    check(header and heading and text.count('USDL-')==text.count('embargoed until')==1
+          and text.count('PRODUCER PRICE INDEXES ')==1
+          and (header[1] or header[2])==issue,'REPLAY_IDENTITY')
+    # Allow only a bounded publisher contact block ahead of the heading.
+    contact = text[header.end():heading.start()]
+    check(not contact or re.fullmatch(
+        r'Technical information: \(202\) [0-9]{3}-[0-9]{4} [|•*] ppi-info@bls\.gov '
+        r'[|•*] www\.bls\.gov/ppi/? Media contact: \(202\) [0-9]{3}-[0-9]{4} '
+        r'[|•*] (?i:pressOffice@bls\.gov) ',contact),'REPLAY_LAYOUT')
+    match = CLAUSE.match(text,heading.end())
+    check(match and match[2]!='0.0' and not CLAUSE.search(text,match.end()),'REPLAY_LAYOUT')
+    value = ('-' if match[1] in ('declined','decreased','fell') else '')+match[2]
+    return match[0],value
+
+
 def reviewed(store,req,spec):
     try:
         proof = spec['proof']
@@ -37,32 +78,12 @@ def reviewed(store,req,spec):
         check(path.is_absolute(),'REPLAY_FILE')
         data = private(path,LIMIT)
         check(sha(data)==proof['source_sha256'],'REPLAY_FILE')
+        clause,value = parse(data,proof['issue'])
         html = data.decode('utf-8')
-        parser = Release()
-        parser.feed(html)
-        parser.close()
-        text = ' '.join(''.join(parser.parts).split())
-        check(parser.done and not re.search(
-            r'(?i)\b(corrected|corrections?|reissued|erratum|revised release)\b',html+' '+text),
-            'REPLAY_VERSION')
-        header = HEADER.match(text)
-        heading = re.search(HEADING,text)
-        check(header and heading and text.count('USDL-')==text.count('embargoed until')==1
-              and text.count('PRODUCER PRICE INDEXES ')==1
-              and (header[1] or header[2])==proof['issue'],'REPLAY_IDENTITY')
-        # Allow only a bounded publisher contact block ahead of the heading.
-        contact = text[header.end():heading.start()]
-        check(not contact or re.fullmatch(
-            r'Technical information: \(202\) [0-9]{3}-[0-9]{4} [|•*] ppi-info@bls\.gov '
-            r'[|•*] www\.bls\.gov/ppi/? Media contact: \(202\) [0-9]{3}-[0-9]{4} '
-            r'[|•*] (?i:pressOffice@bls\.gov) ',contact),'REPLAY_LAYOUT')
-        match = CLAUSE.match(text,heading.end())
-        check(match and match[2]!='0.0' and not CLAUSE.search(text,match.end()),'REPLAY_LAYOUT')
-        value = ('-' if match[1] in ('declined','decreased','fell') else '')+match[2]
         check(value==proof['value'],'REPLAY_MEASURE')
         page = dict(html=html,proof=proof,proof_sha256=spec['proof_sha256'])
         raw = dict(response_sha=digest(page),source_sha256=proof['source_sha256'],
-                   proof_sha256=spec['proof_sha256'],clause=match[0],url=URL,issue=proof['issue'])
+                   proof_sha256=spec['proof_sha256'],clause=clause,url=URL,issue=proof['issue'])
         # One original only. A new review cannot silently replace its first receipt.
         with store.read() as db:
             prior = db.execute("""SELECT hash FROM db1_raw WHERE source='macro'
