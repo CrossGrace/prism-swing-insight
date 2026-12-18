@@ -17,7 +17,7 @@ def snapshot(db, d, scope, mode, origin, t):
         refs = db.execute(f"""SELECT {EFFECTIVE_SQL} AS effective,f.*,r.source,r.seen,r.available,r.published,r.origin,r.revision,p.checked
             FROM db1_evidence e JOIN db1_facts f ON f.id=e.fact JOIN db1_raw r ON r.id=f.raw
             LEFT JOIN db1_proofs p ON p.raw=f.raw
-            WHERE snapshot=? AND claim=? ORDER BY f.id""",(row['id'],c['id'])).fetchall()
+            WHERE snapshot=? AND claim=? ORDER BY f.id""",(d if mode=='historical' else None,row['id'],c['id'])).fetchall()
         check(len(refs)==len(c['fact_ids']) and all(
             r['scope']==scope and r['origin']==origin and
             (origin!='live' or eligible(r,decode(r['detail']),row['cutoff'])) and
@@ -110,6 +110,10 @@ def markdown(data):
                 continue
             lines.append(f"- [{c['kind']}] {c['text']}")
             for d in c['details']:
+                if d.get('evidence_type')=='policy_notice':
+                    lines.append(f"  - GovInfo FR 2026-24863 · 미국 동부 발행일 {d['publication_date']} · 복원 이력 전용 "
+                                 f"/ 공개 시각 미상 / 확인 상한 {d['known_by']} / 확보 {d['available_at']}")
+                    continue
                 value = f"{d['value']} {d['unit']}" if d['value'] is not None else ''
                 lines.append(f"  - {d['source']} {d['observation_date'] or d['event_at'] or ''} "
                              f"{value} / 확보 {d['available_at']}")

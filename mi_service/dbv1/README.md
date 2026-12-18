@@ -144,3 +144,11 @@ python3 -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN" --confirm "$CONFI
 - `proof.corroboration`에는 `kind=independent_report_v1`, `original_verified=true`, 별도 `evidence_id`, 독립 매체의 `url`(HTTPS, 쿼리 없음), 기사 원판의 `reported_at`, 실제 기사 수신 `received_at`, 기사 파일의 `source_sha256`, 검토자가 대조한 동일 `issue`, `period`, `value`를 넣습니다. 이 객체를 포함한 proof 전체를 다시 해시합니다.
 - 검토자가 발행처 독립성, 원판 당시 본문과 보도 시각, 시간대·정밀도, 최초 수신 기록을 별도로 확인해야 합니다. 날짜만 있거나 예측·사후 편집·검색 발췌만 확인되면 승인하지 않습니다. 보도 시각은 원본에 그대로 있는 UTC ISO 분 또는 초 표기(끝에 Z)만 지원합니다. 11월 최종수요 PPI의 하락과 크기가 한 줄에 명시된 제한된 영문 형식만 허용합니다. 원문 형식이 다르면 임의 편집하지 않고 검토를 보류합니다.
 - 분 표기는 다음 분 시작, 초 표기는 해당 초를 `known_by`로 둡니다. 두 수신 시각보다 늦거나 직전 마감 초과부터 cutoff 이하에 들지 않으면 제외합니다. `time_basis=independent_report_v1`인 복원 사실의 사건·공개 시각은 null로 유지합니다. 최초 관측·이용 가능 시각은 실제 원문 수신 시각이며 검증과 게시 시각을 소급하지 않습니다.
+
+#### 미국 상무부 폴리실리콘 신청 절차 공고 이력
+
+[GovInfo FR Doc 2026-24863](https://www.govinfo.gov/content/pkg/FR-2026-12-08/html/2026-24863.htm)의 검토된 원판 한 건만 받습니다. `pages.industry`에는 `{"gpo_solar":{"artifact":"…","receipt":"…","receipt_sha256":"…","reviewed":true}}` 한 건을 지정합니다. 승인 전에 원본 파일과 수신 영수증을 독립 대조합니다. 두 파일은 현재 사용자 전용 절대 경로에 보관합니다. 영수증은 url, request_at, received_at, http, size, sha256을 갖는 JSON이며 receipt_sha256은 그 파일의 바이트 해시입니다. 해시 일치는 발행처와 최초 수신의 독립 증명을 대체하지 않습니다.
+
+미국 동부 12월 8일 발행일이 끝나는 2026-12-09 05:00 UTC를 복원 상한으로 사용합니다. 접수 시각을 공개 시각으로 쓰지 않습니다. 사건·공개 시각은 null로 두고 원문 수신·검증·게시 시각을 따로 기록합니다. 원본은 비공개 파일로 유지하고 응답에는 영수증과 SUMMARY 및 태양광 관련 원문 발췌 두 곳의 바이트 범위를 저장합니다. 해당 판본에 고정된 한국어 문장은 신청 절차와 승인 조건만 설명합니다.
+
+수집은 backfill, industry 단독, symbols=["010060"], target_date=2026-12-09, cutoff_at=2026-12-09T15:30:00+09:00으로 제한합니다. 종목은 기존 산업 조회 연결에만 사용합니다. SECTOR.SOLAR 이력 한 건만 게시 대상으로 삼으며 Luna 승인·예산 검사를 유지합니다. 이후 세션에서 `/api/intelligence/read?symbol=010060&origin=reconstructed&track=historical&from=2026-12-09&as_of=2026-12-16T08:30:00%2B09:00&format=markdown`으로 조회할 수 있습니다. 당일 상세·기업 실적·승인 결과·실시간 근거로 사용하지 않습니다.

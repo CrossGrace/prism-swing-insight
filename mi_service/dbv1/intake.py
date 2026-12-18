@@ -123,6 +123,12 @@ def ingest(store, db, run, req, source, item, received):
     origin = 'reconstructed' if historical else 'live'
     if historical:
         effective = pub
+        if 'gpo_archive' in item:
+            from . import gpo_solar
+            check(source=='industry' and not search and pub is None and item['revision']==gpo_solar.PIN
+                  and item['url']==gpo_solar.URL and item['proof_id']==gpo_solar.EVENT
+                  and req['target_date']==gpo_solar.DAY and received>=gpo_solar.BOUND,'REPLAY_SCOPE')
+            effective = gpo_solar.BOUND
         if source=='macro' and 'ppi_archive' in item and pub is None and not search:
             from .bls_ppi import ARCHIVE_SHA256, RELEASE
             archive = item['ppi_archive']
@@ -164,6 +170,10 @@ def ingest(store, db, run, req, source, item, received):
             else:
                 # The cached Search page was observed before this independent evidence.
                 received = store.clock()
+        elif 'gpo_archive' in item:
+            check(historical,'REPLAY_SCOPE')
+            raw = item['gpo_archive']
+            rows = [gpo_solar.fact(raw)]
         elif 'ppi_archive' in item:
             from . import bls_ppi
             check(historical and source=='macro' and item['url']==bls_ppi.URL,'REPLAY_SCOPE')

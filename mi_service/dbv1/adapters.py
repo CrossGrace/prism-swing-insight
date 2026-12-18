@@ -85,6 +85,12 @@ class Approved:
         elif req['mode']=='incremental':
             # A malformed review must not fall through to a fresh Search dispatch.
             check(all(p=={} for s in pages if s in QUERIES for p in pages[s]),'REPLAY_SCOPE')
+        self.history_only = any(isinstance(p,dict) and 'gpo_solar' in p
+                                for group in pages.values() for p in group)
+        if self.history_only:
+            check(not self.capture and req['mode']=='backfill' and req['sources']==['industry']
+                  and set(pages)=={'industry'} and len(pages['industry'])==1
+                  and set(pages['industry'][0])=={'gpo_solar'},'REPLAY_SCOPE')
         if any(isinstance(p,dict) and 'bls_ppi' in p for group in pages.values() for p in group):
             check(not self.capture and req['mode']=='backfill' and req['sources']==['macro']
                   and set(pages)=={'macro'} and len(pages['macro'])==1
@@ -126,6 +132,9 @@ class Approved:
         if self.live_review:
             return live_review.load(self.store,req,source,spec['live_review'])
         check(not self.capture or source!='kis' and req['mode'] in ('backfill','incremental'),'CAPTURE_SCOPE')
+        if self.history_only:
+            from .gpo_solar import reviewed
+            return reviewed(self.store,req,spec['gpo_solar'])
         if 'bls_ppi' in spec:
             from .bls_ppi import reviewed
             return reviewed(self.store,req,spec['bls_ppi'])
