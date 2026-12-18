@@ -122,7 +122,15 @@ def ingest(store, db, run, req, source, item, received):
                         check(pub and stamp(raw_time)<=pub,'STALE_DOCUMENT')
     origin = 'reconstructed' if historical else 'live'
     if historical:
-        check(pub and item.get('version_verified') is True and pub <= req['cutoff_at'], 'UNKNOWN_VINTAGE')
+        effective = pub
+        if source=='macro' and 'ppi_archive' in item and pub is None and not search:
+            from .bls_ppi import ARCHIVE_SHA256, RELEASE
+            archive = item['ppi_archive']
+            effective = stamp(archive['known_by'])
+            check(archive['time_basis']=='independent_report_v1' and item['revision']==ARCHIVE_SHA256
+                  and RELEASE < effective <= received and item.get('proof_id'),'REPLAY_TIME')
+        check(effective and item.get('version_verified') is True
+              and effective <= req['cutoff_at'], 'UNKNOWN_VINTAGE')
     limit = req['cutoff_at'] if historical else received
     rev = token(item['revision'])
     raw = item.get('original',item)

@@ -38,6 +38,8 @@ def archive(tmp_path):
         req = lab.body(mode=mode,target_date=day,cutoff_at=clock(day))
         req.pop('idempotency_key')
         spec = dict(artifact=str(path),proof=proof,proof_sha256=digest(proof))
+        if 'corroboration' in proof:
+            spec['report'] = str(path.with_name('report'))
         client = Offline(dict(request=req,pages={'macro':[dict(bls_ppi=spec)]},
                               max_requests=0,max_units=0),{})
         client.generate = lab.generate
@@ -95,7 +97,8 @@ def test_changed_receipt_cannot_replace_original(archive):
     assert lab.rows('raw')==before and len(lab.answers)==1
 
 
-def test_pinned_multi_block_archive(archive,monkeypatch):
+@pytest.fixture
+def pinned(archive,monkeypatch):
     """Synthetic layout only. The real byte pin is checked separately offline."""
     from mi_service.dbv1 import bls_ppi
 
@@ -111,6 +114,13 @@ def test_pinned_multi_block_archive(archive,monkeypatch):
     path.write_bytes(html)
     proof.update(issue='USDL 26-1858',value='-0.1',source_sha256=hashlib.sha256(html).hexdigest())
     monkeypatch.setattr(bls_ppi,'ARCHIVE_SHA256',proof['source_sha256'])
+    return archive
+
+
+def test_pinned_multi_block_archive(pinned):
+    from mi_service.dbv1 import bls_ppi
+    lab,proof,path,run = pinned
+    html = path.read_bytes()
     from mi_service.dbv1.core import Fault
     with pytest.raises(Fault, match='REPLAY_IDENTITY'):
         bls_ppi.parse(html,'USDL 26-1859')
@@ -128,3 +138,78 @@ def test_pinned_multi_block_archive(archive,monkeypatch):
         rejected = run(key='edited'+str(i))
         assert rejected['status']=='FAILED' and 'REPLAY_DOCUMENT' in rejected['error']
     assert len(lab.answers)==1
+
+
+@pytest.fixture
+def bounded(pinned):
+    lab,proof,path,run = pinned
+    report = path.with_name('report')
+    report.write_bytes(b'2026-12-15T14:27Z November final demand PPI fell 0.1 percent.')
+    report.chmod(0o600)
+    proof.update(published_at=None,corroboration=dict(
+        kind='independent_report_v1',original_verified=True,evidence_id='other',
+        url='https://example.org/ppi',reported_at='2026-12-15T14:27Z',
+        received_at=SEEN,issue=proof['issue'],value=proof['value'],period=proof['period'],
+        source_sha256=hashlib.sha256(report.read_bytes()).hexdigest()))
+    return pinned
+
+
+def test_report_bound(bounded):
+    from mi_service.dbv1.luna import inputs
+    from mi_service.dbv1.core import shift
+    lab,proof,path,run = bounded
+    assert run()['status']=='SUCCEEDED'
+    assert run()['status']=='SUCCEEDED' and len(lab.answers)==1
+    raw, = lab.rows('raw')
+    assert raw['published'] is None and lab.rows('proofs')[0]['published_at'] is None
+    assert raw['seen']==raw['available']==SEEN
+    assert decode(lab.rows('responses')[0]['payload'])['proof']==proof
+    bound = clock('2026-12-15','23:28')
+    with lab.store.read() as db:
+        def at(t):
+            return inputs(db,'GLOBAL',clock('2026-12-15','15:30'),t,'reconstructed')
+        assert not at(shift(bound,-0.000001)) and len(at(bound))==1
+    query = dict(as_of=clock('2026-12-16'),origin='reconstructed')
+    report = lab.read(**query)
+    assert report['status']=='partial' and report['retrospective']
+    fact, = report['blocks'][0]['claims'][0]['details']
+    assert fact['published_at'] is None and fact['event_at'] is None
+    assert fact['known_by']==bound and fact['time_basis']=='independent_report_v1'
+    text = lab.get(**query,format='markdown')[2].decode()
+    assert bound in text and '공개 시각 미상' in text and 'None' not in text
+    assert lab.get(as_of=query['as_of'])[0]==lab.get(as_of=lab.t)[0]==404
+
+
+@pytest.mark.parametrize('case',['early','stale','live','embargo','timestamp','sign','issue','unreviewed',
+                                 'primary','hash','future','exact','wrong_text','missing'])
+def test_bad_bound(bounded,case):
+    lab,proof,path,run = bounded
+    witness = proof['corroboration']
+    witness.update(dict(embargo=dict(reported_at='2026-12-15T13:30Z'),
+                        timestamp=dict(reported_at='2026-12-15T14:26Z'),sign=dict(value='0.1'),
+                        issue=dict(issue='USDL 26-1859'),unreviewed=dict(original_verified=False),
+                        primary=dict(url='https://www.dol.gov/newsroom/economicdata/ppi_12152026.pdf'),
+                        hash=dict(source_sha256='0'*64),future=dict(received_at=clock('2026-12-17','09:00'))).get(case,{}))
+    if case=='wrong_text':
+        report = path.with_name('report')
+        report.write_bytes(report.read_bytes().replace(b'fell',b'rose'))
+        witness['source_sha256'] = hashlib.sha256(report.read_bytes()).hexdigest()
+    if case=='missing':
+        del proof['corroboration']
+    if case=='exact':
+        proof['published_at']=PUB
+    day = dict(early='2026-12-15',stale='2026-12-17',live='2026-12-17').get(case,'2026-12-16')
+    result = run(day,'incremental' if case=='live' else 'backfill')
+    assert result['status']=='FAILED' and not lab.answers and not lab.rows('raw')
+
+
+def test_exact_report_second_does_not_become_release_time(bounded):
+    lab,proof,path,run = bounded
+    report = path.with_name('report')
+    report.write_bytes(report.read_bytes().replace(b'14:27Z',b'14:27:31Z'))
+    proof['corroboration'].update(reported_at='2026-12-15T14:27:31Z',
+                                  source_sha256=hashlib.sha256(report.read_bytes()).hexdigest())
+    assert run()['status']=='SUCCEEDED'
+    fact, = lab.answers[0]['facts']
+    assert fact['known_by']=='2026-12-15T14:27:31.000000+00:00'
+    assert fact['published_at'] is None and fact['event_at'] is None
