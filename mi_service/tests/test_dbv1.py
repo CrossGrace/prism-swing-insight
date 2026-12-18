@@ -606,3 +606,19 @@ def test_markdown_retrospective_sections(lab):
         code,headers,body = lab.get(origin=origin,as_of=at,format='markdown')
         assert code==404 and headers['Content-Type']=='application/json'
         assert decode(body)['error_code']=='NO_DATA'
+
+
+@pytest.mark.parametrize('value,unit,shown',[('-0.25','pct','-0.25%'),('0','points','0 points')])
+def test_markdown_reconstructed_fred(lab,value,unit,shown):
+    lab.t = shift(T,60)
+    point = dict(fred(value),series='DGS2',unit=unit,published_at=shift(T,-60),version_verified=True)
+    lab.pages = dict(fred=[[point]])
+    lab.run(mode='backfill',cutoff_at=T)
+    q = dict(origin='reconstructed',as_of=T)
+    claim = lab.read(**q)['blocks'][0]['claims'][0]
+    detail, = claim['details']
+    assert (claim['text'],detail['value'],detail['unit'])==('DGS2',value,unit)
+    code,_,body = lab.get(**q,format='markdown')
+    assert code==200 and f'- [fact] DGS2 {shown}' in body.decode().splitlines()
+    assert detail['published_at'] in body.decode() and detail['first_seen_at'] in body.decode()
+    assert lab.get(**dict(q,as_of=shift(T,-1)))[0]==404

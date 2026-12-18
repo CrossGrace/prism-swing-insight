@@ -130,7 +130,14 @@ def markdown(data):
                         lines.append(f"  - 검색 {d['search_received_at']} / 원문 수신 {d['first_seen_at']} "
                                      f"/ 검증 {d['verified_at']}")
                 continue
-            lines.append(f"- [{c['kind']}] {_claim_text(c['text'])}")
+            text = c['text']
+            if retrospective and len(c['details'])==1:
+                d = c['details'][0]
+                if (d['source']=='fred' and text==d.get('subject')
+                        and d.get('value') is not None and d.get('unit')):
+                    unit = '%' if d['unit'] in ('pct','percent','%') else ' '+d['unit']
+                    text += f" {d['value']}{unit}"
+            lines.append(f"- [{c['kind']}] {_claim_text(text)}")
             for d in c['details']:
                 if d.get('evidence_type')=='oci_record_notice':
                     lines.append(f"  - OCI홀딩스 전자공고 79 {d['notice_date']} · KRX 내용 대조 · 사실 복원 전용 "
@@ -143,6 +150,8 @@ def markdown(data):
                 value = f"{d['value']} {d['unit']}" if d['value'] is not None else ''
                 lines.append(f"  - {d['source']} {d['observation_date'] or d['event_at'] or ''} "
                              f"{value} / 확보 {d['available_at']}")
+                if retrospective and d['source']=='fred' and d.get('evidence_type')!='legacy_normalized':
+                    lines.append(f"  - 공개 {d['published_at'] or '미상'} / 최초 수신 {d['first_seen_at']}")
                 if d.get('evidence_type')=='legacy_normalized':
                     lines.append(f"  - 과거 정규화 자료 · 복원 전용 / 공개 {d['published_at']} "
                                  f"/ 판본 {d['revision']} / 가져온 시각 {d['imported_at']}")
