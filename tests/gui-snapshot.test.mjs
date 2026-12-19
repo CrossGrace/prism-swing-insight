@@ -187,6 +187,7 @@ test('GUI mount, bar and marker interaction at mobile and desktop container widt
     }
     get clientWidth() { return width; }
     append(...items) { this.children.push(...items); }
+    prepend(item) { this.children = [item,...this.children.filter(c=>c!==item)]; }
     replaceChildren() { this.children = []; this.text = ''; }
     set textContent(value) { this.replaceChildren(); this.text = value; }
     get textContent() { return (this.text ?? '') + this.children.map(item => item.textContent).join(''); }
@@ -222,8 +223,18 @@ test('GUI mount, bar and marker interaction at mobile and desktop container widt
   const content = elements['#content'];
   const find = tag => content.all().filter(el=>el.tag===tag);
   const click = label => find('button').find(btn=>btn.textContent===label).onclick();
-  assert.equal(find('svg').length,1);
-  click('분봉');
+  assert.equal(content.children[0].className,'trade-board');
+  const journal=content.children.at(-1);
+  assert.equal(journal.className,'trade-journal');
+  assert.equal(journal.all().filter(el=>el.tag==='button').length,run.result.events.length);
+  assert.match(journal.textContent,/체결 후 보유/);
+  assert.match(journal.textContent,/수수료/);
+  assert.equal(find('svg').length,3);
+  assert.equal(find('path').length,run.result.events.length);
+  assert.match(content.textContent,/누적 수익률/);
+  assert.match(content.textContent,/매수 합계/);
+  assert.match(content.textContent,/매도 합계/);
+  find('button').filter(b=>b.textContent==='분봉').at(-1).onclick();
   assert.match(content.textContent,/09:00|15:19/);
   width = 1200;
   resize();
@@ -237,6 +248,12 @@ test('GUI mount, bar and marker interaction at mobile and desktop container widt
   assert.notEqual(content.textContent,first);
   assert.match(content.textContent,/기록 번호/);
   click('주봉');
+  assert.match(content.textContent,/주간 종가/);
+  assert.equal(find('path').length,run.result.events.length);
+  click('일봉');
+  click('분봉');
+  assert.match(content.textContent,/분봉 3개/);
+  find('button').filter(b=>b.textContent==='주봉').at(-1).onclick();
   assert.match(content.textContent,/2026-11-23 주/);
   for (const tab of tabs.slice(1)) {
     location.hash = tab.hash;
@@ -578,4 +595,118 @@ test('pattern comparison requires a matching fixed control and omits private sou
   assert.throws(()=>patternStudy({...doc,decisionEligible:true},study));
   assert.throws(()=>patternStudy({...doc,signals:{[day]:[x,x]}},study));
   assert.throws(()=>patternStudy(doc,{...study,scenarios:{normal:{base:{...m,net:0}}}}));
+});
+
+test('investment display totals count fills only and distinguish missing, flat and unpriced data',async()=>{
+  const {paperRuns,fillTotals}=await import('../dashboard/swing/gui/model.mjs');
+  const fills=[{side:'buy',shares:2,price:100},{side:'buy',shares:1,price:97},
+    {side:'sell',shares:2,price:110,amount:219.99}];
+  assert.deepEqual(fillTotals(fills),{buy:{shares:3,amount:297},sell:{shares:2,amount:219.99}});
+  assert.equal(fillTotals(null),null);
+  assert.equal(fillTotals([{...fills[0],shares:null}]),null);
+  assert.equal(fillTotals([]).sell.shares,0);
+  const [run,other]=paperRuns({runs:[{id},{id:'other'}],selected:id,fills,capital:1000,
+    daily:[{date:warmup,equity:1000},{date:day,equity:750}],series:dataset.sessions});
+  assert.equal(run.prices[1].low,94000);
+  assert.equal(run.curve[1].net,-25);
+  assert.equal(other.fills,undefined);
+  assert.equal(other.curve,undefined);
+});
+
+test('OCI separates each book and never substitutes a control fill for unavailable replay detail',async()=>{
+  const {paperRuns}=await import('../dashboard/swing/gui/model.mjs');
+  const f={time:'09:01',side:'buy',qty:4,price:110};
+  const study={from:warmup,to:day,scenarios:{normal:{base:{net:1},trial:{net:2}}},
+    days:[{date:day,base:1,trial:2,baseFills:[f],fills:[]}]};
+  const [base,trial,drop]=paperRuns({oci:{study,pattern:{scenarios:{normal:{drop:{net:3}}}}}});
+  assert.deepEqual(base.fills,[{date:day,time:'090100',side:'buy',price:110,shares:4,reason:null}]);
+  assert.deepEqual(trial.fills,[]);
+  assert.equal(trial.curve.at(-1).net,2);
+  assert.equal(drop.net,3);
+  assert.equal(drop.fills,undefined);
+  assert.equal(drop.curve,undefined);
+});
+
+test('pattern overlays require matching settlement and expose only confirmed display fields',async()=>{
+  const {patternLedger}=await import('../server/handlers/oci-board.mjs');
+  const {comparison}=await import('../tools/pointb_compare.mjs');
+  const {prepared}=await import('../tools/pointb_session.mjs');
+  const source={...dataset,validationStart:'2026-11-27',sessions:[...dataset.sessions,
+    ['2026-11-27',bars(80000)]]};
+  const report=comparison(source,{[day]:[],'2026-11-27':[]});
+  const days=prepared(source);
+  const {fills,curve}=patternLedger(days,report,'drop');
+  assert.ok(fills.length>0);
+  assert.deepEqual(Object.keys(fills[0]),['date','time','side','price','shares','reason']);
+  assert.equal(curve.length,3);
+  assert.ok(Math.abs(curve.at(-1).net-report.scenarios.normal.drop.net)<1e-6);
+  report.scenarios.normal.drop.net++;
+  assert.throws(()=>patternLedger(days,report,'drop'));
+});
+
+test('journal matches split fills through final liquidation, preserving open and missing outcomes',async()=>{
+  const {journalGroups}=await import('../dashboard/swing/gui/model.mjs');
+  const buy={date:warmup,side:'buy',price:100,shares:3};
+  const sell={date:day,side:'sell',price:110,shares:2};
+  const fills=[buy,{...buy,shares:1},sell,sell,{...buy,date:day}];
+  const trade={opened:warmup,closed:day,net:8,pnl:32};
+  const [open,closed]=journalGroups({fills,settlements:[trade]});
+  assert.deepEqual(open.balances,[3]);
+  assert.equal(open.pnl,undefined);
+  assert.deepEqual(closed.balances,[3,4,2,0]);
+  assert.equal(closed.pnl,32);
+  assert.equal(closed.net,8);
+  for (const settlements of [[],[{...trade,closed:warmup}],[trade,trade]]) {
+    const rows=journalGroups({fills,settlements});
+    assert.ok(rows.every(g=>g.dayOnly && g.pnl==null && !g.balances));
+    assert.equal(rows.flatMap(g=>g.rows).length,5);
+  }
+});
+
+test('journal requires campaign and exit linkage before showing stored run profit',async()=>{
+  const {journalGroups}=await import('../dashboard/swing/gui/model.mjs');
+  const buy={date:warmup,side:'buy',price:100,shares:3,campaignId:'a'};
+  const sell={date:day,time:'090100',side:'sell',price:95,shares:3,campaignId:'a',realizedPnl:-16};
+  const fills=[buy,{...buy,campaignId:'b'},sell];
+  const exit={id:'a',exitDate:day,exit:'090100',shares:3,net:-5.3};
+  const [open,closed]=journalGroups({fills,exits:[exit]});
+  assert.equal(open.pnl,null);
+  assert.equal(closed.pnl,-16);
+  assert.equal(closed.net,-5.3);
+  assert.equal(journalGroups({fills,exits:[exit,exit]})[1].pnl,null);
+  assert.equal(journalGroups({fills,exits:[{...exit,shares:4}]})[1].net,null);
+  assert.equal(journalGroups({fills:[buy,{...sell,realizedPnl:null}],exits:[exit]})[0].pnl,null);
+});
+
+test('weekly chart groups only observed sessions and keeps the real dates of fills',async()=>{
+  const {chartFrames}=await import('../dashboard/swing/gui/model.mjs');
+  const days=[
+    {date:'2026-12-29',open:22,high:33,low:20,close:30},
+    {date:'2026-12-31',open:30,high:36,low:26,close:32},
+    {date:'2027-01-01',open:32,high:34,low:19,close:29},
+    {date:'2027-01-04',open:30,high:31,low:28,close:29},
+  ];
+  const {weeks,levels,byDate}=chartFrames(days);
+  assert.deepEqual(weeks[0],{week:'2026-12-28',date:'2026-12-29',open:22,high:36,low:19,close:29});
+  assert.equal(weeks.length,2);
+  assert.equal(byDate.get('2027-01-01'),weeks[0].week);
+  assert.equal(byDate.has('2026-12-30'),false);
+  assert.equal(byDate.get('2027-01-04'),weeks[1].week);
+  assert.deepEqual(levels.slice(0,4).map(l=>l.frame),['week','date','date','key']);
+  assert.equal(days[0].week,undefined);
+});
+
+test('price zoom keeps the anchor in view at both edges and near the pointer',async()=>{
+  const {chartWindow}=await import('../dashboard/swing/gui/model.mjs');
+  const rows=Array.from({length:67},(_,i)=>i);
+  for (const size of [Infinity,120,45,24,15,8,5,3]) {
+    for (const i of [0,1,22,50,66]) for (const fraction of [0,.25,.5,.9,1]) {
+      const {visible,start}=chartWindow(rows,size,i,fraction);
+      assert.ok(visible.includes(i));
+      assert.equal(visible.length,Math.min(size,67));
+      assert.equal(visible[0],start);
+    }
+  }
+  assert.equal(chartWindow(rows,5,33,.25).visible[1],33);
+  assert.deepEqual(chartWindow([],5,0),{start:0,visible:[]});
 });
