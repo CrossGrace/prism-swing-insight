@@ -24,7 +24,7 @@ python3 -m pytest --confcutdir=mi_service -q --durations=5 mi_service/tests
 python3 tools/dbv1_cycle.py cycle-001
 ```
 
-첫 명령은 공급사 고정 응답과 실제 HTTP 파서·SQLite를 사용합니다. 두 번째는 운영 설정 상속 없이 임시 DB와 임의 포트에서 CLI, 역할 분리, 저장 후 체크포인트와 GET을 확인합니다. CI는 세 번째 명령으로 레거시까지 한 번에 실행합니다. 마지막은 자체 회귀 결과를 .local/artifacts/db-refactor 아래 새 디렉터리에 저장합니다. 실패 1, 독립 Agent·실모델 평가 차단 2이며 자체 시험으로 최종 승인을 표시하지 않습니다. 실제 Agent가 수행한 기록은 별도 증거로 보존합니다.
+첫 명령은 공급사 고정 응답과 실제 HTTP 파서·SQLite를 사용합니다. 두 번째는 운영 설정 상속 없이 임시 DB와 임의 포트에서 CLI, 역할 분리, 저장 후 체크포인트와 GET을 확인합니다. CI는 세 번째 명령으로 레거시까지 한 번에 실행합니다. 마지막은 자체 회귀 결과를 .local/artifacts/db-refactor 아래 새 디렉터리에 저장합니다. 전체 test_dbv1*.py가 통과하면 0, 실패하면 1, 필수 검증이 누락되면 2로 종료합니다. STUMPY 대조는 선택 사항입니다. 외부 통계 등급은 자체 회귀와 분리합니다. [독립 실행 계약](FIXHIGH.md)에 따라 별도 세션의 증거를 대조합니다.
 
 ## 독립 실행
 
@@ -41,7 +41,7 @@ python3 -m mi_service.dbv1 serve --root "$work/db" --port 0
 - POST /api/collection/run은 application/json을 받고 202와 Location을 반환합니다. mode는 incremental, backfill, reprocess, validate입니다. sources는 fred, kis, macro, us, domestic, fx, industry, company, regulation, supply, schedule 중 선택하고 symbols는 등록 문자열 배열입니다. target_date는 한국 거래일, cutoff_at은 해당 일자의 시간대 포함 시각, idempotency_key는 96자 이하 고정 키입니다. 같은 요청은 같은 ID, 키 충돌은 409입니다. GET /api/collection/runs/{id}에서 시도와 실패 이력을 확인합니다.
 - GET /api/intelligence/read?symbol=010060&from=2026-09-11&as_of=2026-12-17T08:30:00%2B09:00&track=both&format=json 에서 historical은 전일까지, daily_detailed는 해당 세션입니다. format=markdown도 지원합니다.
 - [GET /api/pattern/search](PATTERN.md)는 OCI 1분·5분·일·주봉을 각각 비교합니다. 지표 저장은 별도 로컬 갱신 명령에서만 수행합니다.
-- GET /api/market/read?symbol=010060&as_of=2026-12-17T08:30:00%2B09:00&interval=1d&bars=120&indicators=SMA5,SMA20&format=png 에서 format=json도 지원합니다. 분봉 1m은 당일만 허용합니다. X-Data-Version, X-Data-Status, X-Data-Origin, X-Data-Lane을 함께 확인합니다.
+- GET /api/market/read?symbol=010060&as_of=2026-12-17T08:30:00%2B09:00&interval=1d&bars=120&indicators=SMA5,SMA20&format=png 에서 format=json도 지원합니다. 1m·5m은 당일만 허용합니다. 1d·1w는 거래 달력을 따릅니다. 5m은 확정 1분봉 다섯 개, 1w는 해당 주 전체 거래일을 요구합니다. 결측을 만나면 이동평균 계산 구간을 새로 시작합니다. X-Data-Version, X-Data-Status, X-Data-Origin, X-Data-Lane을 함께 확인합니다.
 - 두 GET의 기본 origin=live는 수신·공개·저장·준비 상한을 적용합니다. 명시적인 origin=reconstructed는 당시 공개가 검증된 버전만 그 공개 시점으로 다시 구성하며 실제 수신과 게시가 조회 상한보다 늦을 수 있습니다. retrospective=true이며 당시 의사결정 증거로 사용할 수 없습니다. 원본 없는 과거 조회는 404입니다. 보고서가 없으면 FRED 수집만으로 완성으로 판단하지 않습니다.
 
 ### 실행 결과 판독

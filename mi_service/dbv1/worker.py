@@ -175,6 +175,14 @@ class Worker:
                             failed[source] = error
                         else:
                             ok += 1
+                # Keep committed pages for recovery without publishing a partial page sequence.
+                if failed:
+                    with store.read() as db:
+                        for source in failed:
+                            last = db.execute('''SELECT status FROM db1_attempts WHERE id=? AND source=?
+                                ORDER BY page DESC, owner DESC, attempt DESC LIMIT 1''',
+                                (lease[0],source)).fetchone()
+                            check(not last or last['status']!='RETRY','INCOMPLETE_COLLECTION')
                 if self.capture:
                     raise Fault('REVIEW_PENDING')
                 if getattr(self.adapter,'live_review',False):
@@ -193,8 +201,8 @@ class Worker:
                 if not history_only:
                     with store.write(lease) as db:
                         for s in req['symbols']:
-                            for interval in ('1d','1m'):
-                                market.materialize(db,s,interval,store.clock(),origin)
+                            for interval in ('1d','1m','5m','1w'):
+                                market.materialize(store,db,s,interval,store.clock(),origin)
                 session = store.cal.session(req['target_date'])
                 tracks = [] if history_only else ['daily_detailed']
                 if req['cutoff_at']>=session.close_at:

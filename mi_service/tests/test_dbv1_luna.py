@@ -14,7 +14,7 @@ def test_numeric_contract():
                 subject='rate', category='macro', text='rate', kind='fact')
     data = dict(mode='daily_detailed', facts=[fact], required_fact_ids=[fid],
                 missing_sources=['company','industry'])
-    claim = dict(id='c1', kind='fact', topic='macro', text='rate', fact_ids=[fid], value_refs=[fid])
+    claim = dict(id='c1', omission_reason='none', kind='fact', topic='macro', text='rate', fact_ids=[fid], value_refs=[fid])
     answer = dict(mode=data['mode'], claims=[claim], conflicts=[], missing_sources=data['missing_sources'])
     luna.validate(data,answer)
     for refs in ([], ['wrong'], ['2.75'], [fid,fid]):
@@ -24,6 +24,8 @@ def test_numeric_contract():
                         required_fact_ids=[fid,'note'])
     combined = claim | dict(fact_ids=[fid,'note'])
     luna.validate(mixed,answer | dict(claims=[combined]))
+    with pytest.raises(Fault, match='NUMBER'):
+        luna.validate(mixed,answer | dict(claims=[combined | dict(value_refs=[])]))
     with pytest.raises(Fault, match='NUMBER'):
         luna.validate(mixed,answer | dict(claims=[combined | dict(value_refs=[fid,'note'])]))
     request = luna.request(data,None)

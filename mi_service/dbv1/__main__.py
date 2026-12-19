@@ -10,6 +10,7 @@ from ..store import decode, encode
 from .adapters import Approved
 from .api import Handler
 from .core import Store, check, initialize
+from .diagnose import binding
 from .worker import Worker
 
 
@@ -42,7 +43,8 @@ def main():
     with Server(args.root,args.port) as server:
         server.RequestHandlerClass = Handler
         server.reader,server.writer,server.worker,server.store = read,write,worker,store
-        print(encode(dict(port=server.server_port,writer=bool(worker))),flush=True)
+        with store.read() as db:
+            print(encode(binding(db,server.server_port) | dict(writer=bool(worker),calendar=store.rev)),flush=True)
         server.serve_forever()
 
 

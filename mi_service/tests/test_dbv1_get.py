@@ -11,17 +11,7 @@ from test_dbv1 import Handler, Lab, Socket, T, seed, shift
 from tools import dbv1_get
 
 
-def test_decision_manifest_requests(monkeypatch, tmp_path):
-    lab = Lab(tmp_path/'fixture')
-    seed(lab)
-    times = [shift(T, i) for i in range(-1, 21)]
-    lab.t = times[-1]
-    manifest = tmp_path/'sample.json'
-    manifest.write_text(json.dumps(dict(symbol='010060', as_of=times)))
-    sha = hashlib.sha256(manifest.read_bytes()).hexdigest()
-    output = tmp_path/'audit.jsonl'
-    requests = []
-
+def attach_wire(monkeypatch,lab,requests):
     class Wire(Socket):
         def makefile(self, *args):
             method, url, _ = self.output.split(b'\r\n', 1)[0].decode().split()
@@ -35,6 +25,20 @@ def test_decision_manifest_requests(monkeypatch, tmp_path):
             pass
 
     monkeypatch.setattr(dbv1_get.HTTPConnection, 'connect', lambda c: setattr(c, 'sock', Wire(b'')))
+
+
+def test_decision_manifest_requests(monkeypatch, tmp_path):
+    lab = Lab(tmp_path/'fixture')
+    seed(lab)
+    times = [shift(T, i) for i in range(-1, 21)]
+    lab.t = times[-1]
+    manifest = tmp_path/'sample.json'
+    manifest.write_text(json.dumps(dict(symbol='010060', as_of=times)))
+    sha = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    output = tmp_path/'audit.jsonl'
+    requests = []
+
+    attach_wire(monkeypatch,lab,requests)
     monkeypatch.setenv('PRISM_DB_READER', 'read')
     monkeypatch.setattr(sys, 'argv', ['dbv1_get', str(manifest), sha, '12345', str(output)])
     dbv1_get.main()
@@ -77,3 +81,32 @@ def test_reject_wrong_media_type(monkeypatch, fmt, mime):
     monkeypatch.setattr(dbv1_get.HTTPConnection, 'connect', lambda c: setattr(c, 'sock', Wrong(b'')))
     with pytest.raises(ValueError, match='media type'):
         dbv1_get.fetch(12345, 'read', 'market' if fmt=='json' else 'intelligence', format=fmt)
+
+
+def test_checkpoint_requests_without_socket(monkeypatch,tmp_path):
+    from types import SimpleNamespace
+    from mi_service.dbv1.core import Store
+    from mi_service.store import backup
+    from tools.dbv1_evidence import check_requests, INPUT, sha
+
+    lab = Lab(tmp_path/'fixture')
+    assert seed(lab)['status']=='SUCCEEDED'
+    root = tmp_path/'checkpoint'
+    backup(lab.root,root)
+    file = root/'mi.sqlite3'
+    before = sha(file)
+    lab.server = SimpleNamespace(store=Store(root,lambda:T),reader='read',worker=None,writer=None)
+    urls = []
+    attach_wire(monkeypatch,lab,urls)
+    output = tmp_path/'local.jsonl'
+    monkeypatch.setenv('PRISM_DB_READER','read')
+    monkeypatch.setattr(sys,'argv',['dbv1_get',str(INPUT),sha(INPUT),'12345',str(output)])
+    dbv1_get.main()
+    records = [json.loads(s) for s in output.read_text().splitlines()]
+    assert urls==[r['request'] for r in records]
+    assert check_requests(records)==[]
+    assert before==sha(file) and len(lab.calls)==3 and len(lab.answers)==2
+    print('LOCAL_CHECKPOINT',json.dumps(dict(sha256=before,codes=[r['code'] for r in records],
+          input_hash=records[4]['headers']['X-Data-Inputs'],symbol='010060',as_of=T)))
+    records[4]['headers']['X-Data-Inputs'] = 'f'*64
+    assert check_requests(records)

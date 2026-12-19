@@ -46,11 +46,14 @@ def test_db1_cli_loopback(tmp_path):
         assert call('/api/collection/run',data=data)[0]==403
         code,result = call('/api/collection/run',True,data)
         assert code==202
-        for _ in range(20):
+        deadline = time.monotonic()+5
+        while True:
             code,row = call(result['location'],True)
-            if row['status']!='RUNNING':
+            if code!=200 or row['status']!='RUNNING':
                 break
-            time.sleep(.02)
+            remaining = deadline-time.monotonic()
+            assert remaining>0, (code,row)
+            time.sleep(min(.02,remaining))
         assert code==200 and row['status']=='SUCCEEDED'
         args = urlencode(dict(symbol='010060',as_of=body['cutoff_at']))
         assert call('/api/market/read?'+args)[0]==404
@@ -68,7 +71,8 @@ def test_db_agent_to_reader_checkpoint(tmp_path):
     from mi_service.dbv1.api import Handler
     from mi_service.dbv1.core import Store
     from mi_service.store import backup
-    from tools.dbv1_get import fetch
+    from tools.dbv1_get import checkpoint_requests
+    from tools.dbv1_evidence import check_requests
     from test_dbv1 import A, Lab, T, bar, fred, news
 
     lab = Lab(tmp_path/'fixture')
@@ -106,12 +110,9 @@ def test_db_agent_to_reader_checkpoint(tmp_path):
         thread = threading.Thread(target=srv.serve_forever,args=(.02,),daemon=True)
         thread.start()
         try:
-            records = [fetch(srv.server_port,reader,path,symbol=A,as_of=T,format=fmt)
-                       for path in ('intelligence','market')
-                       for fmt in ('json','markdown' if path=='intelligence' else 'png')]
+            records = list(checkpoint_requests(srv.server_port,reader,A,T))
         finally:
             srv.shutdown()
             thread.join(2)
-    assert [r['code'] for r in records]==[200]*4
-    assert len({r['headers']['X-Data-Version'] for r in records})==2
+    assert check_requests(records)==[]
     assert hashlib.sha256(file.read_bytes()).digest()==before

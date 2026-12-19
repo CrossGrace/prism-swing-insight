@@ -5,6 +5,7 @@ import re
 
 from ..store import KST, day, decode, local_day
 from .live_review import eligible
+from .intake import report_scope
 from .core import EFFECTIVE_SQL, check, scopes, stamp
 
 
@@ -21,16 +22,30 @@ def snapshot(db, d, scope, mode, origin, t):
         refs = db.execute(f"""SELECT {EFFECTIVE_SQL} AS effective,f.*,r.source,r.seen,r.available,r.published,r.origin,r.revision,p.checked
             FROM db1_evidence e JOIN db1_facts f ON f.id=e.fact JOIN db1_raw r ON r.id=f.raw
             LEFT JOIN db1_proofs p ON p.raw=f.raw
-            WHERE snapshot=? AND claim=? ORDER BY f.id""",(d if mode=='historical' else None,row['id'],c['id'])).fetchall()
-        check(len(refs)==len(c['fact_ids']) and all(
+            WHERE snapshot=? AND claim=? ORDER BY effective,f.occurred,f.id""",(d if mode=='historical' else None,row['id'],c['id'])).fetchall()
+        check(len(refs)==len(c['fact_ids']) and {r['id'] for r in refs}==set(c['fact_ids']) and all(
             r['scope']==scope and r['origin']==origin and
-            (origin!='live' or eligible(r,decode(r['detail']),row['cutoff'])) and
+            (origin!='live' or (r['seen']<=row['ready'] and (not r['published'] or r['published']<=row['cutoff'])
+             and eligible(r,decode(r['detail']),row['cutoff']))) and
             r['effective'] is not None and r['effective']<=row['cutoff'] for r in refs),
             'INVALID_EVIDENCE',503)
-        claims.append(dict(kind=c['kind'],topic=c['topic'],text=c['text'],details=[
-            dict(source=r['source'],revision=r['revision'],first_seen_at=r['seen'],
+        details = [
+            dict(source=r['source'],revision=r['revision'],fact_id=r['id'],event=r['event'],first_seen_at=r['seen'],
                  published_at=r['published'],available_at=r['available'],event_at=r['occurred'],
-                 observation_date=r['observation'],**decode(r['detail'])) for r in refs]))
+                 observation_date=r['observation'],**decode(r['detail'])) for r in refs]
+        if c.get('omission_reason')=='same_event':
+            for detail in details:
+                detail.pop('text',None)
+            if mode=='historical':
+                # Collapse only repeated evidence for the exact same source and revision.
+                unique = {}
+                for detail in details:
+                    key = tuple(detail[k] for k in ('source','revision','event_at','observation_date',
+                                                     'value','unit','comparison'))
+                    unique.setdefault(key,detail)
+                details = list(unique.values())
+        claims.append(dict(kind=c['kind'],topic=c['topic'],text=c['text'],details=details,
+                           fact_ids=c['fact_ids'],omission_reason=c.get('omission_reason','none')))
     return row, body, claims
 
 
@@ -59,7 +74,7 @@ def intelligence(store, db, s, t, origin, q):
             missing.extend(body['missing_sources'])
             blocks.append(dict(market_date=d,scope=scope,track=mode,cutoff_at=row['cutoff'],
                                ready_at=row['ready'],snapshot_id=row['id'],claims=claims,
-                               conflict_count=len(body['conflicts'])))
+                               conflict_count=len(body['conflicts']),conflicts=body['conflicts']))
     check(blocks,'NO_DATA',404)
     stale = False
     if date not in store.config.get('due',{}):
@@ -68,11 +83,17 @@ def intelligence(store, db, s, t, origin, q):
         if due is None:
             continue
         due = stamp(due)
+        shared = src!='kis' and report_scope(src)=='GLOBAL'
         if due<=t and not db.execute("""SELECT 1 FROM db1_attempts a JOIN db1_runs r ON a.id=r.id
             WHERE source=? AND a.finished IS NOT NULL AND a.finished BETWEEN ? AND ?
             AND a.status='DONE' AND json_extract(request,'$.target_date')=?
-            AND (json_extract(request,'$.mode')='backfill')=?""",
-            (src,due,t,date,origin=='reconstructed')).fetchone():
+            AND (json_extract(request,'$.mode')='backfill')=?
+            AND (? OR (EXISTS (SELECT 1 FROM json_each(request,'$.symbols') WHERE value=?)
+                AND EXISTS (SELECT 1 FROM db1_pages p WHERE p.run=a.id AND p.source=a.source
+                            AND p.page=a.page AND p.received BETWEEN ? AND ?)))
+            AND (source!='kis' OR EXISTS (SELECT 1 FROM db1_inputs i JOIN db1_bars b ON b.id=i.raw
+                WHERE i.run=a.id AND b.symbol=? AND b.written<=?))""",
+            (src,due,t,date,origin=='reconstructed',shared,s,due,t,s,t)).fetchone():
             stale = True
             missing.append('OVERDUE/'+src)
     failures = [decode(r[0]) for r in db.execute("""SELECT h.error FROM db1_history h JOIN db1_runs r USING(id) WHERE
@@ -107,11 +128,12 @@ def markdown(data):
         lines.append(f"기준 {block['cutoff_at']} / 게시 {block['ready_at']}")
         for c in block['claims']:
             if all(d.get('evidence_type')=='reviewed_excerpt' for d in c['details']):
-                for d in c['details']:
+                for i,d in enumerate(c['details']):
                     value = f"{d['value']}{d['spacing']}{d['unit']}" if d['value'] is not None else ''
                     falling = d.get('publisher')=='BLS' and value.startswith('-')
                     text = c['text'].replace('[수치]',value[1:] if falling else value)
-                    lines.append(f"- [{c['kind']}] {_claim_text(text)}")
+                    if i==0 or c['omission_reason']!='same_event':
+                        lines.append(f"- [{c['kind']}] {_claim_text(text)}")
                     if d.get('time_basis')=='fed_g17_available_v1':
                         lines.append(f"  - 연준 G.17 · 관측월 {d['observation_period']} · 복원 전용 "
                                      f"/ 공개 피드 3993 확인 상한 {d['known_by']} / 원문 게시 시각 미상 "
@@ -148,8 +170,9 @@ def markdown(data):
                                  f"/ 공개 시각 미상 / 확인 상한 {d['known_by']} / 확보 {d['available_at']}")
                     continue
                 value = f"{d['value']} {d['unit']}" if d['value'] is not None else ''
+                revision = f" / 판본 {_claim_text(d['revision'])}" if value else ''
                 lines.append(f"  - {d['source']} {d['observation_date'] or d['event_at'] or ''} "
-                             f"{value} / 확보 {d['available_at']}")
+                             f"{value} / 확보 {d['available_at']} / 비교 {_claim_text(d['comparison'])}{revision}")
                 if retrospective and d['source']=='fred' and d.get('evidence_type')!='legacy_normalized':
                     lines.append(f"  - 공개 {d['published_at'] or '미상'} / 최초 수신 {d['first_seen_at']}")
                 if d.get('evidence_type')=='legacy_normalized':

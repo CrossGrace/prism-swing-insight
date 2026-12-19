@@ -1,18 +1,14 @@
 """Read-only OCI search and a separate local indicator refresh."""
 import math
-from datetime import date, timedelta
-from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, localcontext
-from itertools import groupby
+from decimal import Decimal, ROUND_HALF_EVEN, localcontext
 
 from ..store import decode, digest, encode, local_day
 from . import market
-from .core import Fault, check, shift, stamp
-from .intake import candle
+from .core import check, shift, stamp
 
 # Window, exclusion horizon, offline reference ceiling (5m still requires an explicit ceiling).
 PROFILES = {'1m': (30, 15, .60), '5m': (20, 3, .70), '1d': (20, 5, .75), '1w': (6, 1, .55)}
 FORMULA = 'pattern.sma5-mom5.decimal8.v1'
-CONTINUOUS_MINUTES = 380
 
 
 def _shape(bars):
@@ -26,144 +22,13 @@ def _shape(bars):
     return [v / norm for v in centered]
 
 
-def _proof_matches(store, db, row):
-    # Approved can attach proof to a nested original. Rebuild the candle from
-    # that exact record, never trust normalized wrapper fields on their own.
-    # Read one body at a time rather than materializing up to 50k raw payloads.
-    body, sha = db.execute('SELECT body,hash FROM db1_raw WHERE id=?', (row['id'],)).fetchone()
-    try:
-        raw = decode(body)
-        if not isinstance(raw, dict) or digest(raw) != sha:
-            return False
-        bar = candle(store, raw, {'symbols':[row['symbol']]}, row['published'])
-    except (Fault, KeyError, TypeError, ValueError, OverflowError, RecursionError, InvalidOperation):
-        return False
-    fields = ('symbol','interval','start','end','basis','revision','ohlcv','confirmed')
-    return bar == tuple(row[k] for k in fields)
-
-
-def _valid(store, db, row, start, end):
-    if (row['simultaneous'] != 1 or row['source'] != 'kis' or row['raw_origin'] != row['origin']
-            or (row['origin']=='receipt' and (row['published'] is not None or row['seen']!=row['available']))
-            or (row['origin']=='reconstructed' and (not row['published'] or not row['verified']))
-            or row['basis'] != 'unadjusted' or row['start'] != start or row['end'] != end
-            or not end <= row['seen'] <= row['available'] <= row['written']
-            or row['published'] and not end <= row['published'] <= row['seen']):
-        return False
-    if row['origin']=='reconstructed' and not _proof_matches(store, db, row):
-        return False
-    try:
-        values = decode(row['ohlcv'])
-        o, h, low, c, v = (Decimal(values[k]) for k in ('open','high','low','close','volume'))
-    except (KeyError, ValueError, TypeError, InvalidOperation):
-        return False
-    return (all(n.is_finite() and 0 < n < 10**20 for n in (o,h,low,c,v))
-            and low <= min(o,c) <= max(o,c) <= h and v == int(v))
-
-
-def _groups(cal, sessions, interval, t, coverage, dates):
-    """Yield a run boundary or a complete calendar bucket of expected source spans."""
-    if interval in ('1m','5m'):
-        step = int(interval[0])
-        for day in sessions:
-            yield None
-            if shift(day.open_at, 390*60) != day.close_at:
-                coverage['unsupported_sessions'].append(day.date)
-                continue
-            if day.date not in dates and shift(day.open_at, CONTINUOUS_MINUTES*60) < t:
-                coverage['expected'] += CONTINUOUS_MINUTES // step
-                coverage['incomplete'] += CONTINUOUS_MINUTES // step
-                continue
-            for i in range(0, CONTINUOUS_MINUTES, step):
-                if shift(day.open_at, (i+step)*60) > t:
-                    break
-                yield [(shift(day.open_at, j*60), shift(day.open_at, (j+1)*60))
-                       for j in range(i, i+step)]
-    elif interval == '1d':
-        for day in sessions:
-            if day.close_at <= t:
-                yield [(day.open_at, day.close_at)]
-    else:
-        # Include future calendar entries (never their prices) to identify the final session.
-        def monday(day):
-            d = date.fromisoformat(day.date)
-            return d - timedelta(days=d.weekday())
-
-        for start, group in groupby(cal.sessions, monday):
-            days = list(group)
-            if days[0].date > sessions[-1].date:
-                break
-            if str(start) < cal.first or str(start + timedelta(days=4)) > cal.last:
-                coverage['uncertified_weeks'].append(str(start))
-                yield None
-            elif days[-1].close_at <= t:
-                yield [(day.open_at, day.close_at) for day in days]
-
-
-def _series(store, db, s, t, interval, origin):
-    today = store.cal.session(local_day(t))
-    check(today and t <= store.clock())
-    minute = interval in ('1m','5m')
-    cutoff = t
-    if minute and shift(today.open_at, 390*60) == today.close_at:
-        cutoff = min(t, shift(today.open_at, CONTINUOUS_MINUTES*60))
-    sessions = [d for d in store.cal.sessions if d.date <= today.date]
-    if minute:
-        sessions = sessions[-62:]
-    raw = '1m' if minute else '1d'
-    rows = market.prices(db, s, raw, t, origin, since=sessions[0].open_at, end_cap=cutoff)
-    coverage = dict(first_session=sessions[0].date, sessions=len(sessions), raw_rows=len(rows),
-                    raw_interval=raw, expected=0, complete=0, incomplete=0, invalid=0,
-                    unsupported_sessions=[], uncertified_weeks=[], eligible=0, constant=0,
-                    within_threshold=0, disjoint=0)
-    if minute:
-        coverage['minutes'] = len(rows)
-    by_end = {r['end']: r for r in rows}
-    runs, run, expected = [], [], None
-    dates = {local_day(r['end']) for r in rows} if minute else set()
-    for spans in _groups(store.cal, sessions, interval, cutoff, coverage, dates):
-        if spans is None:
-            run = []
-            continue
-        expected = spans[-1][1]
-        coverage['expected'] += 1
-        bucket = [by_end.get(end) for _,end in spans]
-        if None in bucket:
-            coverage['incomplete'] += 1
-            run = []
-            continue
-        if not all(_valid(store, db, r, *span) for r,span in zip(bucket, spans)):
-            coverage['invalid'] += 1
-            run = []
-            continue
-        if not run:
-            runs.append(run)
-        price = decode(bucket[-1]['ohlcv'])['close']
-        run.append(dict(start=spans[0][0], end=expected, close=float(price), price=price,
-                        ids=[r['id'] for r in bucket], written=max(r['written'] for r in bucket)))
-        coverage['complete'] += 1
-    coverage['partial'] = any(coverage[k] for k in
-                              ('incomplete','invalid','unsupported_sessions','uncertified_weeks'))
-    if minute and (not expected or expected <= today.open_at):
-        expected = None
-    state = 'current'
-    if not rows:
-        state = 'no_data'
-    elif not expected:
-        state = 'insufficient'
-    elif not runs or runs[-1][-1]['end'] != expected:
-        state = 'stale'
-    return runs, dict(interval=interval, coverage=coverage, expected_end=expected,
-                      cutoff=cutoff, status=state)
-
-
 def _ids(bars):
     return [key for b in bars for key in b['ids']]
 
 
 def _evidence(bars):
     return dict(start=bars[0]['start'], end=bars[-1]['end'],
-                written_through=max(b['written'] for b in bars), input_hash=digest(_ids(bars)))
+                input_ids=_ids(bars), written_through=max(b['written'] for b in bars), input_hash=digest(_ids(bars)))
 
 
 def _snapshot(store, interval, run):
@@ -196,7 +61,7 @@ def refresh(store, t, origin='live'):
     results = {}
     with store.write() as db:
         for interval in _intervals(store, origin):
-            runs, meta = _series(store, db, '010060', t, interval, origin)
+            runs, meta = market.series(store, db, '010060', t, interval, origin)
             if meta['status'] != 'current':
                 results[interval] = meta['status']
                 continue
@@ -221,7 +86,7 @@ def _indicators(store, db, interval, run, t):
 
 
 def _current(store, db, s, t, interval, origin):
-    runs, meta = _series(store, db, s, t, interval, origin)
+    runs, meta = market.series(store, db, s, t, interval, origin)
     if meta['status'] == 'current':
         meta['latest'] = _evidence(runs[-1][-1:])
         meta['indicators'] = _indicators(store, db, interval, runs[-1], t)

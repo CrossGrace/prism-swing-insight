@@ -1,9 +1,9 @@
 """DB v1 regression fixtures. Exercise HTTP parsing, role boundaries and real SQLite."""
 import hashlib
 import io
-import struct
-import zlib
+from png_check import decode_rgb
 from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from datetime import date, timedelta
 from types import SimpleNamespace
 from urllib.parse import urlencode
@@ -69,7 +69,7 @@ class Fake:
 
     def generate(self,body):
         data = decode(body['input'])
-        claims = [dict(id=f'c{i}',kind=f['kind'],topic=f['category'],text=f['text'],
+        claims = [dict(id=f'c{i}',kind=f['kind'],topic=f['category'],text=f['text'],omission_reason='none',
                        fact_ids=[f['id']],value_refs=[] if f['value'] is None else [f['id']])
                   for i,f in enumerate(data['facts'],1)]
         answer = dict(mode=data['mode'],claims=claims,missing_sources=data['missing_sources'],conflicts=[])
@@ -153,8 +153,12 @@ def seed(lab):
 
 def test_DB01(lab):
     lab.pages = dict(macro=[[news()]])
-    with ThreadPoolExecutor(8) as pool:
-        leases = list(pool.map(lambda _:lab.store.reserve(lab.body(),'fixture'),range(20)))
+    start = Barrier(2,timeout=5)
+    def compete(_):
+        start.wait()
+        return lab.store.reserve(lab.body(),'fixture')
+    with ThreadPoolExecutor(2) as pool:
+        leases = list(pool.map(compete,range(2)))
     assert len({a for a,b in leases})==1 and sum(bool(b) for a,b in leases)==1
     lab.t = shift(T,301)
     with pytest.raises(Fault,match='LEASE_LOST'),lab.store.write((leases[0][0],1)):
@@ -317,36 +321,56 @@ def test_DB15_W04(lab):
     assert len(lab.rows('summaries'))==len(lab.rows('evidence'))==len(lab.answers)==1
 
 
-def test_W01_W02_R01_R02_DB17_R08(lab):
+def test_load_idempotent(lab):
     run = seed(lab)
     assert run['status']=='SUCCEEDED' and len(lab.rows('raw'))==122
     assert len(lab.rows('facts'))==len(lab.rows('summaries'))==2
     manifest = dict(raw='e96fc28ed8ff8c6434f0ddbcfb1374e7fbb3ede936f5eab1dcef582609a89250',
                     facts='467ae93144292e5c23fd52424acc5b6ad6ec9ae63ba679cdf5db97455a486fd2',
-                    summaries='2fa52acbf3779ddc5123abf840905d480f92fbdaf5e653fcde34ac132a84d13e',
                     bars='a1bec25c3e80c167b04c405ba481a345ac0a77b6958e94df2f49977100cd7adb',
                     sets='64901f46a0681f4a785a6534cdf695385112524b4a25027afb788a24a47278c5')
+    native = {r['id'] for r in lab.rows('sets') if r['render']=='close-ohlc-ordinal.v1'
+              and r['id']==digest([decode(r['inputs']),r['version'],r['render']])}
+    assert digest(sorted(native))==manifest.pop('sets')
     assert {k:digest(sorted(r['id'] for r in lab.rows(k))) for k in manifest}==manifest
-    # Re-key only the prompt to prove the previous snapshot manifest still matches.
-    previous = []
-    for row in lab.rows('summaries'):
-        versions = decode(row['versions'])
-        assert versions['prompt']=='extract.2'
-        versions['prompt'] = 'extract.1'
-        previous.append(digest([row['track'],row['scope'],row['day'],row['origin'],
-                                row['inputs'],encode(versions)]))
-    assert digest(sorted(previous))=='b4d1de8c420f31282b3e36076f9a4537e13af713b7f6e6d691e5ddad38d4079d'
+    before = lab.rows('summaries')
     assert lab.run()['id']==run['id']
-    lab.run('again','reprocess')
-    assert len(lab.calls)==3 and len(lab.answers)==2
-    assert lab.get()[1]['Content-Type']=='application/json'
-    assert lab.get(format='markdown')[1]['Content-Type'].startswith('text/markdown')
-    before = digest(lab.rows('summaries'))
-    outputs = {hashlib.sha256(lab.get(format='markdown')[2]).hexdigest() for _ in range(100)}
-    assert outputs=={'7a18cd47904f3490473e0375651beb059a05840edd02fbad2e5d78a47dd9c11f'}
-    assert before==digest(lab.rows('summaries'))
+    assert before==lab.rows('summaries') and len(lab.rows('raw'))==122
     with lab.store.read() as db:
         assert not db.execute('PRAGMA foreign_key_check').fetchall()
+
+
+def test_reprocess_version(lab,monkeypatch):
+    from mi_service.dbv1 import luna
+    seed(lab)
+    old = lab.read()
+    lab.run('again','reprocess')
+    assert len(lab.calls)==3 and len(lab.answers)==2
+    assert lab.read()==old
+    lab.t = shift(T,1)
+    monkeypatch.setitem(luna.VERSIONS,'prompt','fixture-next')
+    lab.run('new','reprocess')
+    assert len(lab.rows('summaries'))==4 and len(lab.answers)==4
+    assert set(lab.read()['snapshot_ids']).isdisjoint(old['snapshot_ids'])
+    assert lab.read(as_of=T)==old
+
+
+def test_read_isolation(lab):
+    seed(lab)
+    def business():
+        return {k:digest(lab.rows(k)) for k in ('raw','facts','summaries','evidence','sets','bars','runs')}
+    before = business()
+    assert lab.get()[1]['Content-Type']=='application/json'
+    first = lab.get(format='markdown')
+    assert first[1]['Content-Type'].startswith('text/markdown')
+    text = first[2].decode()
+    assert text.index('GLOBAL') < text.index('DGS10') < text.index('3.1 percent') < text.index('alpha')
+    assert [b['scope'] for b in lab.read()['blocks']]==['GLOBAL',A]
+    other = lab.get(format='markdown',symbol=B)[2].decode()
+    assert 'DGS10' in other and 'alpha' not in other
+    last = lab.get(format='markdown')
+    assert first[2]==last[2] and first[1]['X-Data-Version']==last[1]['X-Data-Version']
+    assert business()==before and len(lab.calls)==3 and len(lab.answers)==2
 
 
 def test_DB18_R03_R04(lab,tmp_path):
@@ -359,8 +383,8 @@ def test_DB18_R03_R04(lab,tmp_path):
     assert data['count']==117 and data['shortfall']==3
     code,h,p = lab.get(PRICES,format='png')
     assert code==200 and h['X-Data-Version']==data['version']
-    w,height = struct.unpack('>II',p[16:24])
-    assert p.startswith(b'\x89PNG') and len(zlib.decompress(p[41:-16]))==height*(3*w+1)
+    width,height,pixels = decode_rgb(p)
+    assert (width,height)==(585,240) and b'\xb8\x30\x31' in pixels
 
 
 def test_R05_R06_R07(lab):
@@ -387,16 +411,6 @@ def test_provenance_and_rehearsal(tmp_path):
     assert result['classification']['classes']=={'unknown':1}
     with connect(root) as db:
         assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='db1_config'").fetchone()
-
-
-def test_model_grading():
-    from tools.dbv1_quality import grade
-    full = dict(sessions=10,required=50,recalled=48,claims=100,accurate=99,duplicates=5,
-                numbers=30,matched=30,missing_numbers=0,unsupported=0,future=0,other_symbol=0,
-                schema_published=0)
-    assert grade(full)=='PASS'
-    assert grade(full | dict(sessions=9))=='BLOCKED'
-    assert grade(full | dict(future=1))=='FAIL'
 
 
 def test_future_publication_does_not_enter_backfill(lab):

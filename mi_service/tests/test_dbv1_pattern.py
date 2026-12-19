@@ -45,7 +45,7 @@ def test_search_and_cutoff(db):
     assert search(db,limit=1)['matches']==result['matches'][:1]
     assert [len(db.rows(name)) for name in ('bars','sets','raw')]==counts
     assert db.read(PRICES,interval='1m',bars=1)['points'][0]['end']==CUTOFF
-    assert search(db,as_of=shift(CUTOFF,-1))['matches']==[]
+    assert search(db,as_of=shift(CUTOFF,-1),code=404)['matches']==[]
     db.t = shift(CUTOFF,300)
     later = minutes(D, SHAPE+[300])[-5:]
     load(db, later + minutes(FRI,[999],revision='late')[:5], 'later')
@@ -106,7 +106,8 @@ def test_constant_query_and_route(db):
     assert db.http(path,key='write')[0]==403
     assert db.http(path+'&threshold=.6')[0]==400
     assert db.http(path)[1]['X-Data-Status']=='constant_query'
-    assert db.read(PRICES,interval='5m',code=400)['error_code']=='BAD_REQUEST'
+    assert db.read(PRICES,interval='5m')['count']==20
+    assert db.read(PRICES,interval='1h',code=400)['error_code']=='BAD_REQUEST'
 
 
 def test_other_stock_and_day_are_not_merged(db):
@@ -145,7 +146,7 @@ def test_threshold_boundary(db):
 
 
 def test_no_data_and_missing_threshold(db):
-    assert search(db)['status']=='no_data'
+    assert search(db,code=404)['status']=='no_data'
     assert db.read(PATH,code=400,interval='5m')['error_code']=='BAD_REQUEST'
 
 

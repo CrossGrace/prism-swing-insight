@@ -60,7 +60,7 @@ def test_prospective_revision(tmp_path, monkeypatch):
 
     assert import_page(lab.store,a,1)['inserted']==5
     assert import_page(lab.store,a,1)['duplicates']==5
-    assert read(SEEN)['status']=='no_data'
+    assert lab.read(PATH,origin='receipt',interval='1w',as_of=SEEN,code=404)['status']=='no_data'
     old = read(T)
     assert old['latest']['end']==clock(FRI,'15:30') and old['indicators']['status']=='pending'
     lab.t = shift(T,1)
@@ -85,7 +85,7 @@ def test_prospective_revision(tmp_path, monkeypatch):
     assert len(lab.rows('runs'))==2
     assert all(r['published'] is None and r['origin']=='receipt' for r in lab.rows('raw'))
     for origin,opts in [('live',{}),('reconstructed',dict(availability='published'))]:
-        assert lab.read(PATH,interval='1w',origin=origin,**opts)['status']=='no_data'
+        assert lab.read(PATH,interval='1w',origin=origin,code=404,**opts)['status']=='no_data'
     for path in (TODAY,PRICES):
         assert lab.get(path,origin='receipt')[0]==400
     for q in [dict(interval='1m'),dict(context='5m'),dict(availability='published'),
