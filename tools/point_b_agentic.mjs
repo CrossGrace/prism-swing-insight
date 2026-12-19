@@ -350,7 +350,7 @@ async function decide(date, input, capture, policyVersion = POINT_B_POLICY_V1) {
 }
 
 // The same Point B accounting applies on both sides. A missing decision never authorizes a buy.
-function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1) {
+function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1, snapshot = null) {
   const capital = POINT_A.initialCapital,
     slip = (stress ? 40 : p.slip) / 10000;
   const fee = p.fee / 10000,
@@ -483,6 +483,7 @@ function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1) {
       }
     }
   }
+  snapshot?.({cash, shares, position});
   const value = shares * days.at(-1).bars.at(-1).close;
   const result = {
     orders,
@@ -493,6 +494,15 @@ function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1) {
   if (policyVersion === POINT_B_POLICY_V2 && signals.length) result.signals = signals;
   return result;
 }
+
+// Independent local paper experiments. These results must never enter compare().on.
+export function researchReplay(days, plans, stress = false) {
+  let account;
+  const result = simulate(days, plans, stress, POINT_B_POLICY_V2, state => {account = state;});
+  return {...result, account, decisionEligible:false};
+}
+
+export const pointBPolicy = () => structuredClone(p);
 
 export async function compare(
   days,
