@@ -1,5 +1,5 @@
 import {pathToFileURL} from 'node:url';
-import {COMPANIES, SECTIONS} from '../dashboard/swing/policy-lab/market-intelligence-config.mjs';
+import {COMPANIES, WATCH_COMPANIES, SECTIONS} from '../dashboard/swing/policy-lab/market-intelligence-config.mjs';
 import {marketIntelligenceStore, REPORTS, WATCHLIST} from './local_market_intelligence_store.mjs';
 
 const dateTimeKst = new Intl.DateTimeFormat('en-CA', {
@@ -79,7 +79,7 @@ export function reportSections(body, reportDate, validate) {
 }
 
 export async function fetchReport({ticker, key, startedAt, reportDate, fetcher, historical = false, maxTokens = 2000}) {
-  const {name, business, sector, policy} = COMPANIES[ticker];
+  const {name, business, sector, policy} = COMPANIES[ticker] ?? WATCH_COMPANIES[ticker];
   const input = [
     historical ? `한국 투자자용 ${name} (${ticker}) ${reportDate} 장전 브리핑을 한국어로 사후 복원하세요. 한국 날짜 ${reportDate}까지 발표된 자료만 사용하고, 각 출처에 게시일을 명시하세요.` :
     `한국 투자자용 ${name} (${ticker}) 장전 브리핑을 한국어로 작성하세요. 기준 시각 ${startedAt.toISOString()} (한국 날짜 ${reportDate}).`,

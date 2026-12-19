@@ -5,7 +5,7 @@ import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {pathToFileURL} from 'node:url';
-import {COMPANIES,SECTIONS} from '../dashboard/swing/policy-lab/market-intelligence-config.mjs';
+import {WATCH_COMPANIES as COMPANIES,SECTIONS} from '../dashboard/swing/policy-lab/market-intelligence-config.mjs';
 import {kstDate} from '../dashboard/swing/policy-lab/runtime/macro-context.mjs';
 import {fetchReport,reportSections} from './collect_market_intelligence.mjs';
 import {sourceTimes} from './market_intelligence_source_time.mjs';

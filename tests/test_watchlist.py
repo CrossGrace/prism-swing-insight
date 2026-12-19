@@ -29,6 +29,8 @@ def test_restore_includes_wal(tmp_path):
     with sqlite3.connect(tmp_path/'copy') as cp:
         assert cp.execute('select x from t').fetchall()==[(1,)]
     db.close()
+    assert not (tmp_path/'copy-shm').exists()
+    assert not (tmp_path/'copy-wal').exists()
 
 
 def test_regular_close_mismatch_is_not_ready(tmp_path,monkeypatch):

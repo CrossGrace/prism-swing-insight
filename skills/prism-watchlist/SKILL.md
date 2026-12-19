@@ -18,3 +18,10 @@ the repository's CODEX.MD, active working directory and service paths. Do not su
 - **Recovery.** `backup` creates checked SQLite copies and a private JSON archive. Never overwrite production DBs during a restore test. `preopen` checks today's paper evidence, with no order or model dispatch. Follow the separate preopen checklist and report HOLD for missing checks. The check is advisory, not a broker interlock.
 
 Use the existing Point B automation and R3 comparison only. Do not enable LIVE or SHADOW, change order routing, or grant new cost approvals. Report in Korean and keep credentials, raw prompts, and private session IDs out of replies.
+
+For read-only requests use only status, prices status/quote/pattern, company status and
+`systemctl --user show prism-watch@sync.service -p Result -p ExecMainExitTimestamp`.
+Both preopen and backup write files. Check the individual prices status for closeVerified.
+Before the opening, 1m/5m insufficient is expected. A valid no_match is not a data failure.
+PARTIAL needs gap analysis and MISMATCH requires separate auction verification.
+The 08:55 check observes the earlier Point B run and cannot prevent its 08:40 start.

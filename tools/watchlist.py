@@ -81,6 +81,9 @@ def verify_copy(src, dest):
     with closing(sqlite3.connect(src.as_uri()+'?mode=ro',uri=True,timeout=3)) as db:
         with closing(sqlite3.connect(dest)) as copy:
             db.backup(copy)
+            # The private backup must be a standalone snapshot including the live WAL.
+            if copy.execute('pragma journal_mode=delete').fetchone()[0]!='delete':
+                raise ValueError('BACKUP_NOT_STANDALONE')
     with closing(sqlite3.connect(dest.as_uri()+'?mode=ro',uri=True)) as restored:
         if restored.execute('PRAGMA integrity_check').fetchall()!=[('ok',)] or restored.execute(
                 'PRAGMA foreign_key_check').fetchone():
