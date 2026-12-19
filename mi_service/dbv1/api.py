@@ -64,8 +64,10 @@ class Handler(BaseHTTPRequestHandler):
             data = fn(server.store,db,s,t,origin,q)
         data.update(symbol=s,as_of=t,origin=origin,retrospective=origin=='reconstructed',
                     calendar=server.store.rev,lane=server.store.lane)
-        data['version'] = digest(data)
+        data['version'] = digest([url.path,q,data])
         self.fmt = fmt
+        if pattern_path and data['status']=='no_data':
+            return 404,data | dict(error_code='NO_DATA')
         return 200,data
 
     def respond(self):
@@ -95,6 +97,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('X-Request-ID',request_id)
         if 'version' in data:
             self.send_header('X-Data-Version',data['version'])
+            self.send_header('X-Data-Symbol',data['symbol'])
+            self.send_header('X-Data-As-Of',data['as_of'])
+            inputs = data.get('input_hash') or (data.get('query') or {}).get('input_hash')
+            if inputs:
+                self.send_header('X-Data-Inputs',inputs)
             self.send_header('X-Data-Status',data['status'])
             self.send_header('X-Data-Origin',data['origin'])
             self.send_header('X-Data-Lane',data['lane'])

@@ -153,3 +153,29 @@ def test_old_title_report_remains_readable_without_reusing_title(tmp_path):
     lab.run('later')
     assert lab.get(as_of=T,format='markdown')[2]==old
     assert [f['text'] for f in lab.answers[-1]['facts']]==['next']
+
+
+def test_select_reviewed_representative_preserves_numeric_binding(tmp_path):
+    lab = Lab(tmp_path/'db')
+    doc = original()
+    first = doc['body'].splitlines()[0]
+    second = first.replace('변동했습니다','감소했습니다')
+    raw = (first+'\n'+second).encode()
+    doc['body'],doc['body_sha256'] = raw.decode(),hashlib.sha256(raw).hexdigest()
+    doc['facts'][1] = dict(doc['facts'][0],start=len(first.encode())+1,end=len(raw))
+
+    def combine(answer):
+        facts = lab.answers[-1]['facts']
+        ids = [f['id'] for f in sorted(facts,key=lambda f:'감소' not in f['text'])]
+        claim = dict(answer['claims'][0],text=second.replace('-3.20%','[수치]'),
+                     fact_ids=ids,value_refs=ids,omission_reason='same_event')
+        return dict(answer,claims=[claim])
+
+    lab.change = combine
+    assert replay(lab,proof_for(doc))['status']=='SUCCEEDED'
+    q = dict(as_of=clock(MON),origin='reconstructed')
+    text = lab.get(format='markdown',**q)[2].decode()
+    assert text.count(second)==1 and first not in text
+    claim, = lab.read(**q)['blocks'][0]['claims']
+    assert len(claim['fact_ids'])==len(claim['details'])==len(lab.rows('evidence'))==2
+    assert decode(lab.rows('raw')[0]['body'])['document']==doc

@@ -33,10 +33,10 @@ def main():
     collector.add_argument("--max-runs", type=int, default=1)
     args = parser.parse_args()
     if args.command == "serve":
-        with connect(args.root) as db:
-            mode = lane(db)
+        from .dbv1.diagnose import binding
         with Server(args.root, args.port) as server:
-            print(encode(dict(port=server.server_port, lane=mode)), flush=True)
+            with connect(args.root) as db:
+                print(encode(binding(db,server.server_port)), flush=True)
             server.serve_forever()
     elif args.command == "backup":
         backup(args.root, args.destination)

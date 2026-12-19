@@ -57,6 +57,13 @@ def test_all_intervals_refresh_replay_revision(lab):
                          and b['end']<=ind['end'] and b['interval']==r['coverage']['raw_interval']),
                         key=lambda b:b['end'])
         assert digest([b['id'] for b in inputs])==r['query']['input_hash']
+        chart = lab.read(PRICES,interval=k,bars=r['window'])
+        assert not chart['gaps'] and chart['input_hash']==r['query']['input_hash']
+        assert [bid for p in chart['points'] for bid in p['input_ids']]==r['query']['input_ids']
+        status,headers,png = lab.get(PRICES,interval=k,bars=r['window'],format='png')
+        from png_check import decode_rgb
+        assert status==200 and decode_rgb(png)[0]==320
+        assert headers['X-Data-Version']==chart['version'] and headers['X-Data-Inputs']==chart['input_hash']
     assert old['1w']['query']['end']==clock('2026-12-10','15:30')
     assert old['1d']['indicators']['values']==dict(SMA5=f'{97+len(lab.days)}.00000000',MOM5='5.00000000')
     assert old['1w']['indicators']['values']['MOM5']=='24.00000000'
@@ -96,6 +103,8 @@ def test_week_close_gap_and_warmup(lab):
     load(lab,[bar(D,999),bar('2026-12-09',250)],'fill')
     week = search(lab,interval='1w')
     assert week['query']['end']==clock('2026-12-10','15:30')
+    last = lab.read(PRICES,interval='1w',bars=1)['points'][0]
+    assert last['end']==week['query']['end'] and len(last['input_ids'])==4
     assert search(lab,interval='1d')['query']['end']==lab.t
     lab.t = clock('2026-12-18','15:29')
     assert search(lab,interval='1w')['query']==week['query']
@@ -112,7 +121,7 @@ def test_minute_defaults_and_scope(lab):
     assert r['threshold']==.6 and r['coverage']['complete']==100
     assert search(lab,interval='1m',threshold=0)['status']=='no_match'
     for k in ('1d','1w'):
-        assert lab.read(PATH,interval=k)['status']=='no_data'
+        assert lab.read(PATH,interval=k,code=404)['status']=='no_data'
     assert search(lab,interval='1m',window=12,horizon=2)['window']==12
     for bad in [dict(window=2),dict(horizon=0),dict(context='1m,1m'),dict(context='5m'),
                 dict(context='1h'),dict(SMA5=1)]:
@@ -123,7 +132,7 @@ def test_backfill_is_never_live(lab):
     lab.pages = dict(kis=[[bar(MON,123,published_at=clock(MON,'15:30'),version_verified=True)]])
     lab.run(mode='backfill')
     assert lab.rows('bars')[0]['origin']=='reconstructed'
-    assert search(lab,interval='1d')['status']=='no_data'
+    assert search(lab,interval='1d',code=404)['status']=='no_data'
     assert refresh(lab.store,lab.t)['1d']=='no_data'
 
 
@@ -165,7 +174,7 @@ def test_approved_archive_publication_cutoff(lab, mismatch):
         return
     assert previous['retrospective'] and previous['status']=='matched'
     assert previous['query']['written_through']>past
-    assert search(lab,interval='1d')['status']=='no_data'
+    assert search(lab,interval='1d',code=404)['status']=='no_data'
     assert refresh(lab.store,lab.t,'reconstructed')['1d']=='created'
     assert search(lab,as_of=past,**q)==previous
     current = search(lab,**q)

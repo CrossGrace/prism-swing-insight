@@ -91,8 +91,20 @@ def scopes(s):
     return ['GLOBAL', *(['SECTOR.SOLAR'] if s == '010060' else []), s]
 
 
+def continuous_phases(calendar, cal):
+    ends = {}
+    for d, phase in calendar.get('continuous',{}).items():
+        session = cal.session(d)
+        check(session and isinstance(phase,dict) and set(phase)=={'start','end'})
+        start, end = stamp(phase['start']), stamp(phase['end'])
+        check(session.open_at==start<end<=session.close_at and end[17:26]=='00.000000','PHASE')
+        ends[d] = end
+    return ends
+
+
 def initialize(root, calendar, sandbox, *, new=True):
     cal = SessionCalendar(calendar)
+    continuous_phases(calendar,cal)
     for d, entries in calendar.get('due',{}).items():
         check(cal.session(d) and set(entries)<=set(SOURCES))
         for value in entries.values():
@@ -116,6 +128,7 @@ class Store:
             require(self.lane == 'fixture' or clock is now)
             self.config = decode(cfg)
             self.cal = SessionCalendar(self.config)
+            self.continuous = continuous_phases(self.config,self.cal)
 
     @contextmanager
     def read(self):

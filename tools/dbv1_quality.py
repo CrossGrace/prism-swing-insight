@@ -1,4 +1,4 @@
-"""Score externally adjudicated counts. Missing evidence cannot pass by default."""
+"""Optional statistics only, excluded from dbv1_cycle. Missing evidence cannot pass by default."""
 import argparse
 import hashlib
 import json
@@ -12,6 +12,8 @@ def grade(row):
         return 'BLOCKED'
     if any(row[a]>row[b] for a,b in [('recalled','required'),('accurate','claims'),
                                     ('duplicates','claims'),('matched','numbers')]):
+        return 'FAIL'
+    if row['future'] or row['other_symbol'] or row['numbers']!=row['matched']:
         return 'FAIL'
     if any(row[k]<n for k,n in [('sessions',10),('required',50),('claims',100),('numbers',30)]):
         return 'BLOCKED'
