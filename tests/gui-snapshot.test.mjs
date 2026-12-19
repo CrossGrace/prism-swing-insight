@@ -184,6 +184,7 @@ test('GUI mount, bar and marker interaction at mobile and desktop container widt
     }
     get clientWidth() { return width; }
     append(...items) { this.children.push(...items); }
+    prepend(item) { this.children = [item,...this.children.filter(c=>c!==item)]; }
     replaceChildren() { this.children = []; this.text = ''; }
     set textContent(value) { this.replaceChildren(); this.text = value; }
     get textContent() { return (this.text ?? '') + this.children.map(item => item.textContent).join(''); }
@@ -219,6 +220,7 @@ test('GUI mount, bar and marker interaction at mobile and desktop container widt
   const content = elements['#content'];
   const find = tag => content.all().filter(el=>el.tag===tag);
   const click = label => find('button').find(btn=>btn.textContent===label).onclick();
+  assert.equal(content.children[0].className,'trade-board');
   assert.equal(find('svg').length,3);
   assert.equal(find('path').length,run.result.events.length);
   assert.match(content.textContent,/누적 수익률/);

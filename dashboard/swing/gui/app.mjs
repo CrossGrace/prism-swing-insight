@@ -217,9 +217,13 @@ function policyPanel(data, policy = panel('모의 정책 · ' + fmt(data.policy.
 }
 
 function paperView(data) {
-  content.replaceChildren();
-  const overview=renderPaper({add,button,panel},data,refresh);
-  if (data.oci) renderOci({add,panel},data);
+  // Keep the result selector above any account or research panels already mounted.
+  const firstPanel=title=>{
+    const card=panel(title);
+    content.prepend(card);
+    return card;
+  };
+  const overview=renderPaper({add,button,panel:firstPanel},data,refresh);
   if (!data.runs.length) {
     if (!data.oci) add(content,'p','저장된 모의 실행이 없습니다.');
     observer=overview;
@@ -233,9 +237,9 @@ function paperView(data) {
 }
 
 function render(data) {
-  if (data.view==='paper-policy') return paperView(data);
   content.replaceChildren();
   if (data.oci) renderOci({add, panel}, data);
+  if (data.view==='paper-policy') return paperView(data);
   if (data.view === 'live-status') {
     add(content, 'p', '실계좌 잔고·주문·체결은 연결되지 않았습니다.');
     if (data.series.length || !data.oci?.market) chart(data);
