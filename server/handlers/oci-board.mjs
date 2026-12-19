@@ -1,0 +1,146 @@
+import {readFile, stat} from 'node:fs/promises';
+import {join} from 'node:path';
+import {parseEnv} from 'node:util';
+import {get} from 'node:http';
+
+const day = t => new Date(Date.parse(t) + 32400000).toISOString().slice(0, 10);
+const date = s => typeof s === 'string' && /^\d{4}-\d\d-\d\d$/.test(s) && new Date(s).toJSON()?.startsWith(s);
+const requireValue = ok => { if (!ok) throw Error('unavailable'); };
+const list = (v, max) => { requireValue(Array.isArray(v) && v.length <= max); return v; };
+const text = s => typeof s === 'string' ? s.replace(/https?:\/\/\S+/gi, '[링크 생략]').slice(0, 4096) : null;
+const pick = (row, keys) => Object.fromEntries(keys.split(' ').map(k =>
+  [k, Number.isFinite(row[k]) ? row[k] : text(row[k])]));
+const numbers = (v, n) => list(v, n).map(x => { requireValue(Number.isFinite(x)); return x; });
+const optional = async fn => { try { return await fn(); } catch { return null; } };
+
+async function localJson(port, path, headers = {}) {
+  const res = await new Promise((resolve, reject) => {
+    get({hostname:'127.0.0.1', port, path, headers, agent:false, signal:AbortSignal.timeout(2800)},
+      resolve).on('error', reject);
+  });
+  if (res.statusCode !== 200 || !res.headers['content-type']?.startsWith('application/json')) {
+    res.destroy();
+    throw Error('unavailable');
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of res) {
+    requireValue((size += chunk.length) <= 1024 * 1024);
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks));
+}
+
+// Read only the two named reports from an operator-selected OCI price study.
+export function priceStudy(result, plans) {
+  requireValue(result.mode === 'PRICE_ONLY_RESEARCH' && result.observedAgentReturn === null &&
+    result.decisionEligible === false && result.missing.length === 0 && result.invalid.length === 0 &&
+    date(result.from) && date(result.to) && result.days === list(plans, 250).length + 1);
+  const actions = {ALLOW:0, WAIT:0, AVOID:0};
+  let previous = result.from;
+  const days = plans.map(p => {
+    requireValue(date(p.date) && previous < p.date && Object.hasOwn(actions, p.action) &&
+      ['LOW','MEDIUM','HIGH'].includes(p.risk) && Number.isFinite(p.base) && Number.isFinite(p.trial));
+    previous = p.date;
+    actions[p.action]++;
+    const fills = rows => list(rows, 100).map(f => pick(f, 'time side price qty'));
+    return {...pick(p, 'date action risk why warning priorClose held avg base trial'),
+      buy:list(p.buy, 20).map(o => pick(o, 'price weight status')), sells:numbers(p.sells, 20),
+      fills:fills(p.fills), baseFills:fills(p.baseFills)};
+  });
+  requireValue(previous === result.to && Object.keys(actions).every(k => actions[k] === result.actions[k]));
+  const metric = m => {
+    requireValue(Number.isFinite(m.net) && Number.isFinite(m.drawdown) &&
+      Number.isSafeInteger(m.count) && m.count === m.trades.length && m.wins + m.losses <= m.count);
+    return pick(m, 'net drawdown count wins losses winRate avgWin avgLoss payoff withoutBestPnlPct');
+  };
+  const scenarios = {};
+  for (const key of ['normal', 'stress', 'lastFive']) {
+    const {base, trial} = result[key];
+    scenarios[key] = {base:metric(base), trial:metric(trial)};
+  }
+  for (const k of ['base','trial']) requireValue(Math.abs(days.at(-1)[k] - scenarios.normal[k].net) < 1e-6);
+  return {from:result.from, to:result.to, days, actions, scenarios};
+}
+
+async function readStudy(directory) {
+  const reports = await Promise.all(['result.json','daily-plans.json'].map(async name => {
+    const path = join(directory, name);
+    requireValue((await stat(path)).size < 512000);
+    return JSON.parse(await readFile(path, 'utf8'));
+  }));
+  return priceStudy(...reports);
+}
+
+export function boardStatus(data, today) {
+  requireValue(data.date === today && day(data.updated) === today);
+  const rows = list(data.rows, 3).map(row => pick(row, 'task name time enabled status started ended'));
+  requireValue(rows.map(row => row.task).join() === 'collect,verify,decision');
+  const p = data.plan;
+  const ready = ['PAPER_READY','ALREADY_SAVED'].includes(rows[2].status);
+  const plan = ready && p?.action ? {...pick(p,'action risk priorClose basis rationale warning'),
+    buys:list(p.buys, 20).map(b => pick(b,'limit qty')), sells:numbers(p.sells, 20)} : null;
+  return {date:today, rows, plan};
+}
+
+export function dbView(data, kind, asOf) {
+  requireValue(data.lane === 'archive' && data.symbol === '010060' && data.decisionEligible === false &&
+    Date.parse(data.as_of) === Date.parse(asOf) && ['partial','complete','stale'].includes(data.status));
+  const visible = t => {
+    const delta = Date.parse(t) - Date.parse(asOf);
+    const micros = value => (value.match(/\.(\d+)/)?.[1] ?? '').padEnd(6,'0');
+    return delta < 0 || delta === 0 && micros(t) <= micros(asOf);
+  };
+  if (kind === 'market') {
+    requireValue(data.origin === 'receipt' && data.interval === '1d');
+    let prior = '';
+    const prices = list(data.points, 120).map(p => {
+      requireValue(date(p.day) && p.day > prior && p.day <= day(asOf) && visible(p.available_at) &&
+        visible(p.first_seen_at) && visible(p.end));
+      prior = p.day;
+      const [open, high, low, close, volume] = numbers(['open','high','low','close','volume'].map(k =>
+        /^\d+(\.\d+)?$/.test(p[k]) ? Number(p[k]) : NaN), 5);
+      requireValue(low > 0 && low <= Math.min(open,close) && high >= Math.max(open,close));
+      return {date:p.day, open, high, low, close, volume};
+    });
+    requireValue(prices.length && prices.length === data.count);
+    return {prices, status:data.status, gaps:list(data.gaps, 200).filter(date)};
+  }
+  requireValue(data.origin === 'reference');
+  return list(data.blocks, 100).map(b => {
+    requireValue(['GLOBAL','KR.010060'].includes(b.scope) && date(b.market_date) &&
+      b.market_date <= day(asOf) && visible(b.inserted_at) && visible(b.available_at));
+    return {...pick(b, 'market_date scope origin inserted_at available_at'),
+      items:list(b.items, 32).map(i => pick(i, 'section text'))};
+  });
+}
+
+async function readDb(root, kind, asOf) {
+  const {PRISM_DB_READER: key} = parseEnv(await readFile(join(root, 'READER.env'), 'utf8'));
+  requireValue(key);
+  const params = kind === 'market' ? {origin:'receipt', interval:'1d', bars:'120'} :
+    {origin:'reference', from:day(new Date(Date.parse(asOf) - 30 * 86400000).toISOString())};
+  const query = new URLSearchParams({symbol:'010060', as_of:asOf, format:'json', ...params});
+  const data = await localJson(18787, '/api/' + kind + '/read?' + query, {Authorization:'Bearer ' + key});
+  return dbView(data, kind, asOf);
+}
+
+// Opt-in. Never change a saved replay, the archive cutoff, or a different ticker.
+export async function attachBoard(result, env = process.env) {
+  const {body} = result;
+  const root = env.PRISM_OCI_BOARD_ROOT;
+  if (!root || result.status !== 200 || body.ticker !== '010060' || body.selected) return result;
+  const asOf = body.mi?.asOf ?? new Date().toISOString();
+  const board = {};
+  const tasks = [];
+  const include = (key, fn) => tasks.push(optional(fn).then(value => { board[key] = value; }));
+  if (['paper-policy','agentic-decision'].includes(body.view))
+    include('study', () => readStudy(env.PRISM_OCI_STUDY));
+  if (['live-status','agentic-decision'].includes(body.view))
+    include('schedule', async () => boardStatus(await localJson(18789, '/status.json'), day(asOf)));
+  if (body.view === 'live-status') include('market', () => readDb(root, 'market', asOf));
+  if (body.view === 'market-intelligence') include('reference', () => readDb(root, 'intelligence', asOf));
+  await Promise.all(tasks);
+  if (tasks.length) body.oci = board;
+  return result;
+}

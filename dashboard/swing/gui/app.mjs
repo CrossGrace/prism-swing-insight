@@ -1,3 +1,4 @@
+import {renderOci} from './oci-view.mjs';
 import {renderMi} from './mi-view.mjs';
 import {candles, groupBars, eventKey, selectionLoader} from './model.mjs';
 
@@ -211,9 +212,11 @@ function chart(data) {
 
 function render(data) {
   content.replaceChildren();
+  if (data.oci) renderOci({add, panel}, data);
   if (data.view === 'live-status') {
     add(content, 'p', '실계좌 잔고·주문·체결은 연결되지 않았습니다.');
-    return chart(data);
+    if (data.series.length || !data.oci?.market) chart(data);
+    return;
   }
   if (data.view === 'market-intelligence') {
     observer = renderMi(data.mi, selection, params => {
@@ -223,6 +226,7 @@ function render(data) {
     return;
   }
   if (data.view === 'agentic-decision') {
+    if (data.oci && !data.decisions.length) return;
     add(content, 'p', '최근 판단 최대 30건 · retrospective는 사후 재구성입니다. 적용 여부는 모의 재생에서 확인하십시오.');
     add(content, 'p', '검증된 Agentic ON 순손익과 이익 기여도는 확인할 수 없습니다.');
     if (!data.decisions.length) add(content, 'p', '조회 가능한 판단이 없습니다.');
@@ -230,6 +234,7 @@ function render(data) {
     return;
   }
   if (data.view === 'live-policy') add(content, 'p', '실전 적용 정책은 미확인입니다. 저장된 모의 정책만 미리 볼 수 있습니다.');
+  if (!data.runs.length && data.oci) return;
   if (!data.runs.length) return add(content, 'p', '저장된 모의 실행이 없습니다.');
   const select = add(content, 'select');
   select.setAttribute('aria-label', '최근 모의 실행 최대 30건');
