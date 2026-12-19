@@ -482,3 +482,80 @@ test('root MI refuses local editorial tables even when populated', async t => {
   assert.deepEqual(data,{state:'unavailable'});
   assert.deepEqual((await request(base+'agentic-decision')).data.decisions,[]);
 });
+
+test('OCI board is opt-in, separates tickers and does not overwrite a saved replay', async () => {
+  const {attachBoard} = await import('../server/handlers/oci-board.mjs');
+  const env = {PRISM_OCI_BOARD_ROOT:'/missing'};
+  const ok = fields => ({status:200,body:{ticker,view:'paper-policy',runs:[],...fields}});
+  assert.equal((await attachBoard(ok(),{})).body.oci, undefined);
+  assert.equal((await attachBoard(ok({ticker:'010120'}),env)).body.oci, undefined);
+  assert.equal((await attachBoard(ok({selected:id}),env)).body.oci, undefined);
+  assert.deepEqual((await attachBoard(ok(),env)).body.oci, {study:null});
+});
+
+test('price study matches the ordered daily ledger and has no execution authority', async () => {
+  const {priceStudy} = await import('../server/handlers/oci-board.mjs');
+  const m = {net:0,drawdown:0,count:0,wins:0,losses:0,trades:[],private:1};
+  const pair = {base:m,trial:m};
+  const report = {from:warmup,to:day,days:2,mode:'PRICE_ONLY_RESEARCH',decisionEligible:false,
+    observedAgentReturn:null,missing:[],invalid:[],actions:{ALLOW:0,WAIT:1,AVOID:0},
+    normal:pair,stress:pair,lastFive:pair};
+  const row = {date:day,action:'WAIT',risk:'MEDIUM',base:0,trial:0,why:'https://example.invalid/test',
+    buy:[],sells:[],fills:[],baseFills:[],private:1};
+  const result = priceStudy(report,[row]);
+  assert.equal(result.scenarios.normal.trial.payoff,null);
+  assert.doesNotMatch(JSON.stringify(result),/private|https:/);
+  for (const patch of [{decisionEligible:true},{mode:'PAPER_ONLY'},{days:3},{observedAgentReturn:1}])
+    assert.throws(()=>priceStudy({...report,...patch},[row]));
+  for (const patch of [{trial:1},{action:'ALLOW'},{date:warmup}])
+    assert.throws(()=>priceStudy(report,[{...row,...patch}]));
+});
+
+test('reference and price projections enforce scope, storage cutoff and field allowlists', async () => {
+  const {dbView,boardStatus} = await import('../server/handlers/oci-board.mjs');
+  const t = day+'T00:00:00.000001+00:00';
+  const item = {market_date:day,scope:'GLOBAL',origin:'reconstructed',inserted_at:t,
+    available_at:t,items:[{section:'overnight',text:'ok',private:true}]};
+  const env = {as_of:t,symbol:ticker,decisionEligible:false,status:'partial',lane:'archive',origin:'reference'};
+  const show = patch => dbView({...env,blocks:[{...item,...patch}]},'intelligence',t);
+  assert.doesNotMatch(JSON.stringify(show({})),/private/);
+  for (const patch of [{scope:'KR.010120'},{inserted_at:t.replace('001+','002+')},{available_at:'bad'}])
+    assert.throws(()=>show(patch));
+  const p = {open:'10',low:'9',high:'12',close:'11',volume:'0',day,available_at:t,first_seen_at:t,end:t};
+  const prices = patch => dbView({...env,origin:'receipt',interval:'1d',count:1,gaps:[],points:[{...p,...patch}]},'market',t);
+  assert.equal(prices({}).prices[0].close,11);
+  assert.throws(()=>prices({open:null}));
+  const status = {date:day,updated:t,rows:['collect','verify','decision'].map(task=>({task,status:'CLOSED'})),
+    plan:{action:'ALLOW',buys:[],sells:[],private:true}};
+  assert.equal(boardStatus(status,day).plan,null);
+  assert.throws(()=>boardStatus(status,warmup));
+  status.rows[2].status='PAPER_READY';
+  assert.equal(boardStatus(status,day).plan.action,'ALLOW');
+  assert.doesNotMatch(JSON.stringify(boardStatus(status,day)),/private/);
+});
+
+test('on-demand minute detail is restricted to the exact OCI study calendar', async t => {
+  const {studySession} = await import('../server/handlers/oci-board.mjs');
+  const {writeFileSync} = await import('node:fs');
+  const dir = mkdtempSync(path.join(tmpdir(),'gui-study-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const write = (file,data) => writeFileSync(path.join(dir,file),JSON.stringify(data));
+  const m = {net:0,drawdown:0,count:0,wins:0,losses:0,trades:[]};
+  const pair = {base:m,trial:m};
+  write('result.json',{from:warmup,to:day,days:2,mode:'PRICE_ONLY_RESEARCH',decisionEligible:false,
+    observedAgentReturn:null,missing:[],invalid:[],actions:{ALLOW:0,WAIT:1,AVOID:0},
+    normal:pair,stress:pair,lastFive:pair});
+  write('daily-plans.json',[{date:day,action:'WAIT',risk:'MEDIUM',base:0,trial:0,buy:[],sells:[],fills:[],baseFills:[]}]);
+  const env = {PRISM_OCI_BOARD_ROOT:dir,PRISM_OCI_STUDY:dir};
+  const read = fields => studySession(new URLSearchParams({view:'paper-policy',ticker,date:day,...fields}),env);
+  const minutes = dataset;
+  write('minutes.json',minutes);
+  assert.deepEqual((await read()).body.bars,minutes.sessions[1][1]);
+  assert.equal((await read({ticker:'010120'})).status,400);
+  assert.equal((await read({run:id})).status,400);
+  assert.equal((await read({date:'2025-01-01'})).status,404);
+  write('minutes.json',{...minutes,synthetic:true});
+  assert.equal((await read()).status,404);
+  write('minutes.json',{...minutes,sessions:minutes.sessions.toReversed()});
+  assert.equal((await read()).status,404);
+});
