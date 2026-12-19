@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {adjustedLadder, orderPlanPolicy, runOrderPlanReplay} from '../../dashboard/swing/policy-lab/runtime/order-plans.mjs';
-import {callMockTradingApi} from '../../dashboard/swing/policy-lab/runtime/mock-trading-api.mjs';
+import {mockExecution} from '../../dashboard/swing/policy-lab/runtime/kis-mock.mjs';
 import {orderPlanVersion, readOrderPlans} from '../../tools/agent_order_plans.mjs';
 import {DECISIONS, readAgentDecisions} from '../../tools/agent_daily_decisions.mjs';
 import {AGENT_MODES, agentReplay} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
@@ -243,6 +243,9 @@ export function createRun(source, input, macroEvidence, agentRecords = [], order
 }
 
 export default async function handler(request, context) {
+  const live = /^\/api\/live-runs(?:\.json)?$/.test(new URL(request.url).pathname);
+  if (live && (request.method !== 'POST' || new URL(request.url).search))
+    return problem('실전 경로는 mock 실행 요청만 지원합니다.', 405);
   if (!['GET', 'POST', 'PATCH', 'DELETE'].includes(request.method)) {
     return Response.json({message: 'GET, POST, PATCH, DELETE 요청을 지원합니다.'}, {status: 405, headers: {...headers, Allow: 'GET, POST, PATCH, DELETE'}});
   }
@@ -363,6 +366,8 @@ export default async function handler(request, context) {
     } catch {
       return problem('시뮬레이션 요청 형식을 확인하세요.', 400);
     }
+    if (live && input?.executionMode !== PAPER_EXECUTION_MODE)
+      return problem('실전 경로는 mock 모드만 지원합니다.', 400);
     if (query.get('import') === '1') {
       let runs;
       try {
@@ -464,7 +469,8 @@ export default async function handler(request, context) {
       return problem(error.message, 400);
     }
     if (input.executionMode === PAPER_EXECUTION_MODE) {
-      run.result.execution.apiCalls = callMockTradingApi(run.result.events, input.id, input.ticker);
+      try { Object.assign(run.result.execution, mockExecution(run.result, input.id, input.ticker)); }
+      catch (error) { return problem(error.message, 400); }
       run.result.execution.persisted = input.persistResult !== false;
       run.result.execution.brokerOrdersSent = 0;
     }

@@ -213,7 +213,7 @@ function chart(data) {
 
 function render(data) {
   content.replaceChildren();
-  if (['live-status','live-policy'].includes(data.view)) accountPanel(data, {add, panel, button});
+  if (['live-status','live-policy','paper-policy'].includes(data.view)) accountPanel(data, {add, panel, button});
   if (data.oci) renderOci({add, panel}, data);
   if (data.view === 'live-status') {
     if (data.series.length || !data.oci?.market) chart(data);

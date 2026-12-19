@@ -56,30 +56,34 @@ test('no inferred buying power or percentage with unknown quote or zero equity',
   assert.equal(result.positions[0].weight,null);
 });
 
-test('only opted-in same-origin direct loopback can request data',async () => {
+test('account endpoint rejects forwarded, cross-origin and live requests before reading a store',async () => {
   const url = new URL('http://localhost/?ticker='+ticker);
   const req = {method:'POST',headers:{host:'localhost',origin:url.origin,'sec-fetch-site':'same-origin',
     'x-prism-account':'read'},socket:{remoteAddress:'127.0.0.1'}};
-  assert.equal((await accountResponse(req,url,env))[0],503);
+  assert.equal((await accountResponse(req,url,{mode:'live'}))[0],400);
   for (const changes of [{method:'GET'},{socket:{remoteAddress:'192.168.0.1'}},
     {headers:{...req.headers,'x-forwarded-for':'127.0.0.1'}},{headers:{...req.headers,origin:'https://example.org'}}])
-    assert.equal((await accountResponse({...req,...changes},url,env))[0],403);
+    assert.equal((await accountResponse({...req,...changes},url))[0],403);
 });
 
-test('panel compares paper shares only against fresh confirmed balances', async t => {
-  const texts = [];
-  const add = (_,tag,text) => { texts.push(text); return {replaceChildren(){},setAttribute(){}}; };
-  let click, fresh = true;
+test('both panels label mock fills and account history', async t => {
+  const texts = [], urls = [];
+  const add = (_,tag,text) => { texts.push(text); return {replaceChildren(){}}; };
+  let click;
   const snapshot = await readBalance(env,ticker,()=>page(balance));
-  t.mock.method(globalThis,'fetch',async ()=>Response.json({fresh,rows:[snapshot]}));
-  accountPanel({view:'live-policy',ticker,close:{shares:3,date:'2026-12-01',stockValue:4500,equity:10000}},
-    {add,panel:add,button:(_,label,fn)=>{click=fn;return {};}});
-  await click();
-  assert.match(texts.join(' '),/실계좌 2주.*모의.*3주.*-1주.*-15%p/);
-  assert.ok(texts.includes('30%'));
-  texts.length = 0;
-  fresh = false;
-  await click();
-  assert.match(texts.join(' '),/마지막 저장 잔고/);
-  assert.doesNotMatch(texts.join(' '),/실계좌 2주/);
+  t.mock.method(globalThis,'fetch',async url=>{
+    urls.push(url);
+    return Response.json({mode:'mock',run:'mock-run',brokerOrdersSent:0,
+      rows:[{...snapshot,date:'2026-11-26',time:'091501'}],executions:{fills:[]},openOrders:{orders:[]}});
+  });
+  for (const view of ['live-policy','paper-policy']) {
+    accountPanel({view,ticker},{add,panel:add,button:(_,label,fn)=>{click=fn;return {};}});
+    await click();
+    assert.match(texts.join(' '),/Mock 체결 0건/);
+    assert.ok(texts.includes('30%'));
+    assert.ok(texts.includes('2026-11-26 09:15:01'));
+    texts.length = 0;
+  }
+  assert.match(urls[0],/kis-account/);
+  assert.match(urls[1],/paper-account/);
 });

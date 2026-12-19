@@ -3,6 +3,8 @@ import {DatabaseSync} from 'node:sqlite';
 import {mkdirSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
+import {readDashboardSnapshot} from '../../tools/prism_local_store.mjs';
+import {mockExecution} from '../../dashboard/swing/policy-lab/runtime/kis-mock.mjs';
 
 function number(value) {
   if (!['string','number'].includes(typeof value) || !/^-?\d+(\.\d+)?$/.test(String(value).trim())) return null;
@@ -15,7 +17,7 @@ function count(value) {
   return Number.isSafeInteger(n) && n >= 0 ? n : null;
 }
 
-export async function readBalance(env, ticker, request = fetch) {
+export async function readBalance(env, ticker, request) {
   const {KIS_APP_KEY: appkey, KIS_APP_SECRET: appsecret, KIS_ACCESS_TOKEN: token,
     KIS_CANO: CANO, KIS_ACNT_PRDT_CD: ACNT_PRDT_CD} = env;
   if (!appkey || !appsecret || !token || !/^\d{8}$/.test(CANO) || !/^\d{2}$/.test(ACNT_PRDT_CD)
@@ -86,22 +88,35 @@ export function history(env, snapshot, dir = join(homedir(), '.prism-kis')) {
   } finally { db.close(); }
 }
 
-let busy = false;
-export async function accountResponse(req, url, env = process.env) {
+export async function accountResponse(req, url, input) {
   const h = req.headers;
   if (req.method !== 'POST' || h.origin !== 'http://' + h.host || h['sec-fetch-site'] !== 'same-origin'
       || h['x-prism-account'] !== 'read' || Object.keys(h).some(k => /^(forwarded|x-forwarded-|cf-)/.test(k))
       || !['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress)) return [403,{}];
   const ticker = url.searchParams.get('ticker');
   if (!/^\d{6}$/.test(ticker)) return [400,{}];
-  if (env.PRISM_KIS_READONLY !== '1' || !/^\d{8}$/.test(env.KIS_CANO) || !/^\d{2}$/.test(env.KIS_ACNT_PRDT_CD))
-    return [503,{state:'disabled'}];
-  if (busy) return [429,{}];
-  busy = true;
+  const id = url.searchParams.get('run');
+  if (input !== undefined && (!id || input?.mode !== 'mock' || !Array.isArray(input.commands)
+      || input.commands.length > 32 || input.commands.some(c => !c || !['balance','buyingPower','sellable',
+        'buy','sell','amend','cancel','openOrders','executions'].includes(c.op)))) return [400,{}];
+  if (url.searchParams.size !== (id === null ? 1 : 2)
+      || id !== null && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) return [400,{}];
   try {
-    let snapshot;
-    try { snapshot = await readBalance(env,ticker); } catch { /* Show dated history only. */ }
-    return [200,{fresh:Boolean(snapshot), rows:history(env,snapshot)}];
+    return await readDashboardSnapshot(db => {
+      const row = db.prepare(`SELECT value_json FROM prism_records WHERE table_name='prism_simulation_runs'
+        AND json_extract(value_json,'$.owner_id')='local' AND json_extract(value_json,'$.summary.ticker')=?
+        AND (? IS NULL OR record_key=?) AND json_extract(value_json,'$.result.execution.mode')='mock'
+        AND coalesce(json_extract(value_json,'$.synthetic'),0)=0 AND coalesce(json_extract(value_json,'$.result.synthetic'),0)=0
+        AND length(CAST(value_json AS BLOB)) <= 16000000
+        ORDER BY json_extract(value_json,'$.created_at') DESC, record_key DESC LIMIT 1`)
+        .get(ticker,id,JSON.stringify([id]));
+      if (!row) return [404,{state:'missing'}];
+      const run = JSON.parse(row.value_json);
+      if (id && run.id !== id || run.result.historySource || run.result.provider) return [409,{state:'invalid'}];
+      try {
+        const {account} = mockExecution(run.result,run.id,ticker,input?.commands);
+        return [200,{...account,run:run.id,rows:account.rows.slice(0,100)}];
+      } catch { return [409,{state:'invalid'}]; }
+    });
   } catch { return [503,{state:'storage'}]; }
-  finally { busy = false; }
 }

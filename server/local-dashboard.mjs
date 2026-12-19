@@ -25,7 +25,7 @@ const api = new Map([
   ['agent-order-plans', agentOrderPlans], ['agent-order-plan-journal', agentOrderPlanJournal],
   ['agent-policy-reviews', agentPolicyReviews], ['market-intelligence', marketIntelligence],
   ['point-b-replay', pointBReplay],
-  ['minute-dataset', minuteDataset], ['simulation-runs', simulationRuns],
+  ['minute-dataset', minuteDataset], ['simulation-runs', simulationRuns], ['live-runs', simulationRuns],
 ]);
 const mime = new Map([
   ['.css', 'text/css; charset=utf-8'], ['.html', 'text/html; charset=utf-8'],
@@ -77,9 +77,12 @@ export function createLocalDashboardServer() {
       return json(outgoing, 403, {message: '로컬 주소에서만 접근할 수 있습니다.'});
     }
     const url = new URL(incoming.url ?? '/', 'http://' + host);
-    if (url.pathname === '/api/gui/v1/kis-account') {
-      const [status, data] = await accountResponse(incoming, url);
-      return json(outgoing, status, data);
+    if (['/api/gui/v1/kis-account','/api/gui/v1/paper-account'].includes(url.pathname)) {
+      try {
+        const raw = await bodyOf(incoming, 32768);
+        const [status, data] = await accountResponse(incoming, url, raw.length ? JSON.parse(raw) : undefined);
+        return json(outgoing, status, data);
+      } catch (error) { return json(outgoing, error.status ?? 400, {state:'invalid'}); }
     }
     if (url.pathname === '/api/gui/v1/snapshot') {
       if (incoming.method !== 'GET') return json(outgoing, 405, {state: 'read-only'});
