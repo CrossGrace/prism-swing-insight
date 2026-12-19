@@ -210,6 +210,10 @@ def status(db, rid):
         'SELECT * FROM db1_attempts WHERE id=? ORDER BY owner,source,page,attempt', (rid,))]
     result['quality'] = [dict(r) for r in db.execute(
         'SELECT target,result,error,attempt,at FROM db1_quality WHERE run=? ORDER BY seq LIMIT 100',(rid,))]
+    receipts = db.execute("SELECT metrics FROM db1_quality WHERE run=? AND target='KIS_RECEIPTS' AND attempt=?",
+                          (rid,row['owner'])).fetchone()
+    if receipts:
+        result['receipts'] = decode(receipts[0])
     exempt = db.execute("SELECT metrics FROM db1_quality WHERE run=? AND target='NO_PUBLICATION_EXPECTED' AND attempt=?",
                         (rid,row['owner'])).fetchone()
     result['no_publication_expected'] = decode(exempt[0]) if exempt else {}

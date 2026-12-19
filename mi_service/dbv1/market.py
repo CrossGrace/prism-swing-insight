@@ -143,7 +143,7 @@ def _groups(store, sessions, interval, t, coverage, dates, auction):
 def series(store, db, s, t, interval, origin, *, chart=False):
     # A writer can finish outside calendar coverage. Only closed, certified spans count.
     date_key = local_day(t)
-    check(chart or store.cal.session(date_key))
+    check(chart or store.cal.session(date_key) or (origin=='receipt' and store.cal.covers(date_key)))
     sessions = [d for d in store.cal.sessions if d.date <= date_key]
     check(sessions and t <= store.clock())
     today = sessions[-1]
@@ -255,7 +255,7 @@ def read(store, db, s, t, origin, q):
         rows = bar['rows']
         key,_ = version(run,i,interval)
         ready = db.execute('SELECT indicators,ready FROM db1_sets WHERE id=?',(key,)).fetchone()
-        if not ready or origin == 'live' and ready[1] > t:
+        if not ready or origin != 'reconstructed' and ready[1] > t:
             missing.add('INDICATORS_PENDING')
             ready = None
         values = decode(ready[0]) if ready else {}

@@ -49,20 +49,32 @@ class Handler(BaseHTTPRequestHandler):
             check(pattern_path or market_path or url.path=='/api/intelligence/read','NO_ROUTE',404)
             s,t = symbol(q.pop('symbol')),stamp(q.pop('as_of'))
             origin,fmt = q.pop('origin','live'),q.pop('format','json')
-            check(origin in ('live','reconstructed') or (pattern_path and origin=='receipt'))
+            reference = getattr(server,'reference_root',None)
+            check(origin in ('live','reconstructed') or
+                  (origin=='receipt' and (pattern_path or (market_path and reference))) or
+                  (origin=='reference' and reference and not market_path and not pattern_path))
             check(t<=server.store.clock())
-            check(server.store.cal.session(local_day(t)),'NOT_SESSION',404)
+            check(server.store.cal.session(local_day(t)) or
+                  (reference and origin in ('receipt','reference') and server.store.cal.covers(local_day(t))),'NOT_SESSION',404)
             if pattern_path:
                 check(fmt=='json')
                 fn = pattern.read
             elif market_path:
                 check(set(q)<={'bars','indicators','interval'} and fmt in ('json','png'))
+                if origin=='receipt':
+                    check(s=='010060' and q.get('interval','1d') in ('1d','1w') and
+                          server.store.config.get('kis_receipts'))
                 fn = market.read
             else:
                 check(set(q)<={'from','track'} and fmt in ('json','markdown'))
                 fn = read.intelligence
-            data = fn(server.store,db,s,t,origin,q)
-        data.update(symbol=s,as_of=t,origin=origin,retrospective=origin=='reconstructed',
+            if origin=='reference':
+                data = read.reference(server.store,reference,s,t,q)
+            else:
+                data = fn(server.store,db,s,t,origin,q)
+            if origin=='receipt':
+                data['decisionEligible'] = False
+        data.update(symbol=s,as_of=t,origin=origin,retrospective=origin in ('reconstructed','reference'),
                     calendar=server.store.rev,lane=server.store.lane)
         data['version'] = digest([url.path,q,data])
         self.fmt = fmt
@@ -78,7 +90,8 @@ class Handler(BaseHTTPRequestHandler):
             if fmt=='png':
                 mime,body = 'image/png',market.png(data['points'])
             elif fmt=='markdown':
-                mime,body = 'text/markdown; charset=utf-8',read.markdown(data)
+                mime = 'text/markdown; charset=utf-8'
+                body = read.reference_markdown(data) if data['origin']=='reference' else read.markdown(data)
             else:
                 mime,body = 'application/json',encode(data).encode()
         except Exception as exc:

@@ -34,6 +34,9 @@ class Approved:
         self.store = self.lease = None
         self.live_review = any(isinstance(p,dict) and 'live_review' in p
                                for pages in plan.get('pages',{}).values() for p in pages)
+        self.receipt_batch = plan.get('receipt_batch')
+        if self.receipt_batch is not None:
+            check(not network and not plan.get('pages') and not plan.get('capture_only'),'RECEIPT_SCOPE')
         self.capture = plan.get('capture_only') is True
         self.plan,self.secrets,self.network = plan,secrets,network
         self.version = digest(plan)

@@ -60,6 +60,9 @@ class Worker:
         self.pool = None if inline else ThreadPoolExecutor(max_workers=1)
 
     def submit(self, body):
+        if getattr(self.adapter,'receipt_batch',None) is not None and hasattr(self.adapter,'plan'):
+            expected = self.adapter.plan['request']
+            check(all(body.get(k)==v for k,v in expected.items()),'PLAN',403)
         lease = self.store.reserve(body,self.adapter.version)
         if lease[1]:
             if self.pool:
@@ -163,7 +166,14 @@ class Worker:
             if hasattr(self.adapter,'authorize'):
                 self.adapter.store,self.adapter.lease = store,lease
                 self.adapter.authorize(req)
-            if req['mode']=='validate':
+            batch = getattr(self.adapter,'receipt_batch',None)
+            if batch is not None:
+                from .kis_receipt import import_batch
+                counts = import_batch(store,lease,req,batch)
+                ok = counts['inserted'] + counts['duplicates']
+                if counts['quarantined']:
+                    failed['kis'] = 'KIS_FLNG_02'
+            elif req['mode']=='validate':
                 with store.read() as db:
                     check(not db.execute('PRAGMA foreign_key_check').fetchone() and
                           db.execute('PRAGMA quick_check').fetchone()[0]=='ok','INTEGRITY')

@@ -19,6 +19,7 @@ def main():
     parser.add_argument('operation',choices=['init','serve'])
     parser.add_argument('--root',type=Path,required=True)
     parser.add_argument('--calendar',type=Path)
+    parser.add_argument('--reference-root',type=Path)
     parser.add_argument('--plan',type=Path)
     parser.add_argument('--network',action='store_true')
     parser.add_argument('--port',type=int,default=0)
@@ -41,6 +42,7 @@ def main():
                 ('perplexity','PERPLEXITY_API_KEY')]} if args.network else {}
         worker = Worker(store,Approved(decode(args.plan.read_bytes()),keys,network=args.network))
     with Server(args.root,args.port) as server:
+        server.reference_root = args.reference_root
         server.RequestHandlerClass = Handler
         server.reader,server.writer,server.worker,server.store = read,write,worker,store
         with store.read() as db:

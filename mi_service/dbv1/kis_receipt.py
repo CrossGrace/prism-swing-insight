@@ -67,52 +67,76 @@ def _rows(store, rec, requested, seen, body):
 def import_page(store, directory, page):
     """Validate even on replay. The whole page commits or nothing does."""
     with store.write() as db:
-        cfg = decode(db.execute('SELECT calendar FROM db1_config').fetchone()[0])
-        check(digest(cfg)==store.rev and SYMBOL in cfg.get('symbols',[SYMBOL]), 'CONFIG')
-        pins = cfg.get('kis_receipts')
-        check(pins, 'RECEIPT_DISABLED')
-        started = store.clock()
-        try:
-            pin, rec, requested, seen, body, wire = _page(Path(directory), page, pins, started)
-            rows = list(_rows(store, rec, requested, seen, body))
-        except (KeyError,TypeError,ValueError,OSError,AttributeError) as exc:
-            raise Fault('INVALID_CAPTURE') from exc
-        request = dict(mode='kis-receipt.v1', calendar=store.rev, pin=pin, receipt=rec)
-        run = digest(request)
-        quarantined = sum(not row[7] for _,row in rows)
-        ordinary = len(rows) - quarantined
-        if db.execute('SELECT 1 FROM db1_runs WHERE id=?',(run,)).fetchone():
-            return dict(run=run, inserted=0, duplicates=ordinary, quarantined=quarantined)
-        db.execute("INSERT INTO db1_runs VALUES(?,?,?,'RUNNING',1,NULL,?,NULL,NULL)",
-                   (run,'receipt-'+run,encode(request),started))
-        preserve(db,run,'kis',page,seen,body,None)
-        # Keep the existing normalized page link and the exact verified UTF-8 response.
-        db.execute('INSERT OR IGNORE INTO db1_responses VALUES(?,?)',
-                   (rec['sha256'],wire.decode('utf-8')))
-        added = 0
-        for raw, row in rows:
-            natural, rev = encode(row[:5]), digest(raw)
-            key = digest(['kis',natural,row[5],rev,'receipt'])
-            prior = db.execute("""SELECT id FROM db1_bars WHERE symbol=? AND interval='1d'
-                                  AND end=? AND available=? AND origin='receipt'""",
-                               (SYMBOL,row[3],seen)).fetchone()
-            if prior:
-                check(prior[0]==key, 'RECEIPT_CONFLICT')
-            else:
-                db.execute("""INSERT INTO db1_raw VALUES(?,'kis',?,?,?,?,NULL,?,?,'receipt')""",
-                           (key,natural,row[5],rev,encode(raw),seen,seen))
-                db.execute("INSERT INTO db1_bars VALUES(?,?,?,?,?,?,?,?,?,?,'receipt',?)",
-                           (key,*row,seen,store.clock()))
-                added += row[7]
-            if not row[7]:
-                quality(db,run,local_day(row[3]),store.clock(),error='KIS_FLNG_02',
-                        raw_id=key, row_sha256=rev, page=page, wire_sha256=rec['sha256'])
-            db.execute('INSERT INTO db1_inputs VALUES(?,?)',(run,key))
-        finished = store.clock()
-        status = 'PARTIAL' if quarantined else 'SUCCEEDED'
-        db.execute("UPDATE db1_runs SET status=?,finished=? WHERE id=?", (status,finished,run))
-        db.execute("INSERT INTO db1_history VALUES(?,1,?,?,NULL)",(run,finished,status))
-        return dict(run=run, inserted=added, duplicates=ordinary-added, quarantined=quarantined)
+        return _import(store, db, directory, page, None)
+
+
+def _import(store, db, directory, page, cutoff):
+    cfg = decode(db.execute('SELECT calendar FROM db1_config').fetchone()[0])
+    check(digest(cfg)==store.rev and SYMBOL in cfg.get('symbols',[SYMBOL]), 'CONFIG')
+    pins = cfg.get('kis_receipts')
+    check(pins, 'RECEIPT_DISABLED')
+    started = store.clock()
+    try:
+        pin, rec, requested, seen, body, wire = _page(Path(directory), page, pins, started)
+        rows = list(_rows(store, rec, requested, seen, body))
+        # A backfill can arrive later. Limit bar ends without moving receipt or write clocks.
+        check(cutoff is None or all(row[3] <= cutoff for _,row in rows), 'RECEIPT_CUTOFF')
+    except (KeyError,TypeError,ValueError,OSError,AttributeError) as exc:
+        raise Fault('INVALID_CAPTURE') from exc
+    request = dict(mode='kis-receipt.v1', calendar=store.rev, pin=pin, receipt=rec)
+    run = digest(request)
+    quarantined = sum(not row[7] for _,row in rows)
+    ordinary = len(rows) - quarantined
+    if db.execute('SELECT 1 FROM db1_runs WHERE id=?',(run,)).fetchone():
+        return dict(run=run, inserted=0, duplicates=ordinary, quarantined=quarantined)
+    db.execute("INSERT INTO db1_runs VALUES(?,?,?,'RUNNING',1,NULL,?,NULL,NULL)",
+               (run,'receipt-'+run,encode(request),started))
+    preserve(db,run,'kis',page,seen,body,None)
+    # Keep the existing normalized page link and the exact verified UTF-8 response.
+    db.execute('INSERT OR IGNORE INTO db1_responses VALUES(?,?)',
+               (rec['sha256'],wire.decode('utf-8')))
+    added = 0
+    for raw, row in rows:
+        natural, rev = encode(row[:5]), digest(raw)
+        key = digest(['kis',natural,row[5],rev,'receipt'])
+        prior = db.execute("""SELECT id FROM db1_bars WHERE symbol=? AND interval='1d'
+                              AND end=? AND available=? AND origin='receipt'""",
+                           (SYMBOL,row[3],seen)).fetchone()
+        if prior:
+            check(prior[0]==key, 'RECEIPT_CONFLICT')
+        else:
+            db.execute("""INSERT INTO db1_raw VALUES(?,'kis',?,?,?,?,NULL,?,?,'receipt')""",
+                       (key,natural,row[5],rev,encode(raw),seen,seen))
+            db.execute("INSERT INTO db1_bars VALUES(?,?,?,?,?,?,?,?,?,?,'receipt',?)",
+                       (key,*row,seen,store.clock()))
+            added += row[7]
+        if not row[7]:
+            quality(db,run,local_day(row[3]),store.clock(),error='KIS_FLNG_02',
+                    raw_id=key, row_sha256=rev, page=page, wire_sha256=rec['sha256'])
+        db.execute('INSERT INTO db1_inputs VALUES(?,?)',(run,key))
+    finished = store.clock()
+    status = 'PARTIAL' if quarantined else 'SUCCEEDED'
+    db.execute("UPDATE db1_runs SET status=?,finished=? WHERE id=?", (status,finished,run))
+    db.execute("INSERT INTO db1_history VALUES(?,1,?,?,NULL)",(run,finished,status))
+    return dict(run=run, inserted=added, duplicates=ordinary-added, quarantined=quarantined)
+
+def import_batch(store, lease, req, batch):
+    """All paths and page numbers come from the private plan, never HTTP."""
+    from .market import materialize
+    check(req['mode']=='backfill' and req['sources']==['kis'] and req['symbols']==[SYMBOL],
+          'RECEIPT_SCOPE')
+    pages = batch['pages']
+    check(isinstance(pages,list) and 1<=len(pages)<=99 and len(set(pages))==len(pages),'PAGE')
+    counts = dict(inserted=0,duplicates=0,quarantined=0)
+    with store.write(lease) as db:
+        for page in pages:
+            result = _import(store,db,batch['directory'],page,req['cutoff_at'])
+            for k in counts:
+                counts[k] += result[k]
+        for interval in ('1d','1w'):
+            materialize(store,db,SYMBOL,interval,store.clock(),'receipt')
+        quality(db,lease[0],'KIS_RECEIPTS',store.clock(),attempt=lease[1],**counts)
+    return counts
 
 
 if __name__ == '__main__':
