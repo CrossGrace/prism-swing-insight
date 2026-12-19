@@ -42,6 +42,10 @@ def test_reference_only(tmp_path, monkeypatch):
     code,_,md = lab.get(format='markdown',**q)
     assert code==200 and b'Company text' in md and b'Macro text' in md
     assert lab.get(PRICES,**q)[0]==400
+    lab.t = shift(T,86400*30)
+    assert lab.read(**q)['blocks']==data['blocks']
+    assert lab.get(PRICES,origin='receipt')[0]!=200
+    assert lab.get()[0]!=200
 
 
 def test_update_rejects_wrong_pin(tmp_path, monkeypatch):
