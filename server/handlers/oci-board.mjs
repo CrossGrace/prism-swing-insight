@@ -34,6 +34,8 @@ async function localJson(port, path, headers = {}) {
   return JSON.parse(Buffer.concat(chunks));
 }
 
+const settlements = m => list(m.trades,1000).map(t=>pick(t,'opened closed net pnl'));
+
 // Read only the two named reports from an operator-selected OCI price study.
 export function priceStudy(result, plans) {
   requireValue(result.mode === 'PRICE_ONLY_RESEARCH' && result.observedAgentReturn === null &&
@@ -46,7 +48,7 @@ export function priceStudy(result, plans) {
       ['LOW','MEDIUM','HIGH'].includes(p.risk) && Number.isFinite(p.base) && Number.isFinite(p.trial));
     previous = p.date;
     actions[p.action]++;
-    const fills = rows => list(rows, 100).map(f => pick(f, 'time side price qty'));
+    const fills = rows => list(rows, 100).map(f => pick(f, 'time side price qty reason'));
     return {...pick(p, 'date action risk why warning priorClose held avg base trial'),
       buy:list(p.buy, 20).map(o => pick(o, 'price weight status')), sells:numbers(p.sells, 20),
       fills:fills(p.fills), baseFills:fills(p.baseFills)};
@@ -61,6 +63,10 @@ export function priceStudy(result, plans) {
   for (const key of ['normal', 'stress', 'lastFive']) {
     const {base, trial} = result[key];
     scenarios[key] = {base:metric(base), trial:metric(trial)};
+    if (key==='normal') {
+      scenarios.normal.base.settlements=settlements(base);
+      scenarios.normal.trial.settlements=settlements(trial);
+    }
   }
   for (const k of ['base','trial']) requireValue(Math.abs(days.at(-1)[k] - scenarios.normal[k].net) < 1e-6);
   return {from:result.from, to:result.to, days, actions, scenarios};
@@ -233,9 +239,9 @@ export function patternLedger(days, report, method) {
   requireValue(['net','drawdown','count','entries','shares'].every(k=>result[k]===saved[k]) &&
     result.trades.every((t,i)=>Object.keys(t).every(k=>t[k]===saved.trades[i]?.[k])));
   const sessions=new Map(days.map(d=>[d.date,d.bars]));
-  const fills=list(run.events,2000).map(({date,minute,side,price,qty})=>
-    ({date,time:sessions.get(date).find(b=>b.minute===minute).time,side,price,shares:qty}));
-  return {curve,fills};
+  const fills=list(run.events,2000).map(({date,minute,side,price,qty,reason})=>
+    ({date,time:sessions.get(date).find(b=>b.minute===minute).time,side,price,shares:qty,reason:reason??null}));
+  return {curve,fills,settlements:settlements(saved)};
 }
 
 async function readPatterns(root, study, days) {

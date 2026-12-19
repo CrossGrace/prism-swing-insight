@@ -260,3 +260,34 @@ strong { color:var(--green); }
   .trade-menu { max-height:242px; }
   .app-main:has(.trade-board) > .controls select { max-width:160px; }
 }
+
+.trade-heading button { font-size:13px; color:var(--green); min-height:36px; }
+.trade-journal { scroll-margin-top:12px; word-break:keep-all; }
+.trade-journal h2,.trade-journal h3 { margin:0; }
+.trade-journal .trade-heading { align-items:center; gap:8px; }
+.trade-journal .buy { color:#b42e2b; }
+.trade-journal .sell { color:#1c56ad; }
+.trade-journal small { color:#52685c; }
+.trade-journal article { margin-top:22px; border-top:1px solid var(--line); padding-top:16px; }
+.trade-journal h3 { font-size:15px; }
+.journal-totals { display:flex; gap:4px 24px; flex-wrap:wrap; margin:8px 0 10px; font-size:13px; }
+.journal-row { width:100%; display:grid; grid-template-columns:1.6fr .6fr 1fr .6fr 1.2fr 1fr 1.4fr; align-items:center; gap:2px 12px; font-size:13px; text-align:right; padding:9px 12px; border:0; border-bottom:1px solid var(--line); border-radius:0; }
+.journal-row :is(span:first-child,span:nth-child(2)) { text-align:left; }
+.journal-row :is(span:nth-child(2),span:nth-child(5)) { font-weight:650; }
+.journal-label { border-radius:8px 8px 0 0; background:#f2f6f4; color:#52685c; }
+.journal-row small { grid-column:1/-1; }
+@media(max-width:900px) {
+  .journal-label { display:none; }
+  .journal-row:is(button) { grid-template-columns:1fr 1fr; gap:6px 10px; border:1px solid var(--line); border-radius:10px; margin:6px 0; }
+  .journal-row span:nth-child(2) { text-align:right; }
+  .journal-row span:nth-child(n+3) { display:flex; align-items:center; justify-content:space-between; gap:4px; }
+  .journal-row span:nth-child(n+3)::before { content:attr(data-label); color:#52685c; font-weight:400; font-size:11px; }
+  .journal-row span:nth-child(7) { grid-column:1/-1; padding-top:5px; border-top:1px solid var(--line); }
+  .journal-row span:first-child { white-space:nowrap; }
+  .trade-journal select { font-size:13px; }
+}
+@media(max-width:420px) {
+  .journal-row:is(button) { padding:10px 8px; column-gap:6px; font-size:12px; }
+  .journal-row span:nth-child(n+3):not(:nth-child(7)) { flex-direction:column; align-items:start; gap:0; }
+  .journal-row span:nth-child(even):not(:nth-child(2)) { align-items:end; }
+}

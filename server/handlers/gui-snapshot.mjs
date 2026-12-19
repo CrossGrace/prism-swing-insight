@@ -156,8 +156,8 @@ function replay(result, summary, store) {
     daily: list(result.metrics?.dailyEquity).length<=1000 ?
       list(result.metrics?.dailyEquity).map(row=>pick(row,'date equity')) : [],
     orders: rows(result.orders, 'id date time activeMinute side stage limit weight status reason fillTime reductionPct', 'order'),
-    fills: rows(result.events, 'id campaignId date time side price shares amount reason strategy sharesHeld', 'fill'),
-    exits: rows(result.trades, 'id exitDate exit sell shares reason strategy', 'exit'),
+    fills: rows(result.events, 'id campaignId date time side price shares amount reason strategy sharesHeld realizedPnl fee tax', 'fill'),
+    exits: rows(result.trades, 'id exitDate exit sell shares reason strategy net', 'exit'),
     audit: rows(result.metrics?.supervisorAudit, 'date time action', 'audit'),
     decisions: records.map(decision),
     coverage: pick(comparison, 'expected'),

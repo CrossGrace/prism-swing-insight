@@ -221,6 +221,11 @@ test('GUI mount, bar and marker interaction at mobile and desktop container widt
   const find = tag => content.all().filter(el=>el.tag===tag);
   const click = label => find('button').find(btn=>btn.textContent===label).onclick();
   assert.equal(content.children[0].className,'trade-board');
+  const journal=content.children.at(-1);
+  assert.equal(journal.className,'trade-journal');
+  assert.equal(journal.all().filter(el=>el.tag==='button').length,run.result.events.length);
+  assert.match(journal.textContent,/체결 후 보유/);
+  assert.match(journal.textContent,/수수료/);
   assert.equal(find('svg').length,3);
   assert.equal(find('path').length,run.result.events.length);
   assert.match(content.textContent,/누적 수익률/);
@@ -605,7 +610,7 @@ test('OCI separates each book and never substitutes a control fill for unavailab
   const study={from:warmup,to:day,scenarios:{normal:{base:{net:1},trial:{net:2}}},
     days:[{date:day,base:1,trial:2,baseFills:[f],fills:[]}]};
   const [base,trial,drop]=paperRuns({oci:{study,pattern:{scenarios:{normal:{drop:{net:3}}}}}});
-  assert.deepEqual(base.fills,[{date:day,time:'090100',side:'buy',price:110,shares:4}]);
+  assert.deepEqual(base.fills,[{date:day,time:'090100',side:'buy',price:110,shares:4,reason:null}]);
   assert.deepEqual(trial.fills,[]);
   assert.equal(trial.curve.at(-1).net,2);
   assert.equal(drop.net,3);
@@ -623,9 +628,43 @@ test('pattern overlays require matching settlement and expose only confirmed dis
   const days=prepared(source);
   const {fills,curve}=patternLedger(days,report,'drop');
   assert.ok(fills.length>0);
-  assert.deepEqual(Object.keys(fills[0]),['date','time','side','price','shares']);
+  assert.deepEqual(Object.keys(fills[0]),['date','time','side','price','shares','reason']);
   assert.equal(curve.length,3);
   assert.ok(Math.abs(curve.at(-1).net-report.scenarios.normal.drop.net)<1e-6);
   report.scenarios.normal.drop.net++;
   assert.throws(()=>patternLedger(days,report,'drop'));
+});
+
+test('journal matches split fills through final liquidation, preserving open and missing outcomes',async()=>{
+  const {journalGroups}=await import('../dashboard/swing/gui/model.mjs');
+  const buy={date:warmup,side:'buy',price:100,shares:3};
+  const sell={date:day,side:'sell',price:110,shares:2};
+  const fills=[buy,{...buy,shares:1},sell,sell,{...buy,date:day}];
+  const trade={opened:warmup,closed:day,net:8,pnl:32};
+  const [open,closed]=journalGroups({fills,settlements:[trade]});
+  assert.deepEqual(open.balances,[3]);
+  assert.equal(open.pnl,undefined);
+  assert.deepEqual(closed.balances,[3,4,2,0]);
+  assert.equal(closed.pnl,32);
+  assert.equal(closed.net,8);
+  for (const settlements of [[],[{...trade,closed:warmup}],[trade,trade]]) {
+    const rows=journalGroups({fills,settlements});
+    assert.ok(rows.every(g=>g.dayOnly && g.pnl==null && !g.balances));
+    assert.equal(rows.flatMap(g=>g.rows).length,5);
+  }
+});
+
+test('journal requires campaign and exit linkage before showing stored run profit',async()=>{
+  const {journalGroups}=await import('../dashboard/swing/gui/model.mjs');
+  const buy={date:warmup,side:'buy',price:100,shares:3,campaignId:'a'};
+  const sell={date:day,time:'090100',side:'sell',price:95,shares:3,campaignId:'a',realizedPnl:-16};
+  const fills=[buy,{...buy,campaignId:'b'},sell];
+  const exit={id:'a',exitDate:day,exit:'090100',shares:3,net:-5.3};
+  const [open,closed]=journalGroups({fills,exits:[exit]});
+  assert.equal(open.pnl,null);
+  assert.equal(closed.pnl,-16);
+  assert.equal(closed.net,-5.3);
+  assert.equal(journalGroups({fills,exits:[exit,exit]})[1].pnl,null);
+  assert.equal(journalGroups({fills,exits:[{...exit,shares:4}]})[1].net,null);
+  assert.equal(journalGroups({fills:[buy,{...sell,realizedPnl:null}],exits:[exit]})[0].pnl,null);
 });

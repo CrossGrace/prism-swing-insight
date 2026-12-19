@@ -223,16 +223,16 @@ function paperView(data) {
     content.prepend(card);
     return card;
   };
-  const overview=renderPaper({add,button,panel:firstPanel},data,refresh);
-  if (!data.runs.length) {
-    if (!data.oci) add(content,'p','저장된 모의 실행이 없습니다.');
-    observer=overview;
+  observer=null;
+  if (data.runs.length) {
+    policyPanel(data);
+    chart(data);
+  } else if (!data.oci) {
+    add(content,'p','저장된 모의 실행이 없습니다.');
     return;
   }
-  policyPanel(data);
-  observer=null;
-  chart(data);
   const ledger=observer;
+  const overview=renderPaper({add,button,panel:firstPanel,journalPanel:panel},data,refresh);
   observer={disconnect() { overview?.disconnect(); ledger?.disconnect(); }};
 }
 

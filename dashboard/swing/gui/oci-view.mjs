@@ -1,4 +1,4 @@
-import {selectionLoader, paperRuns, fillTotals, candles, patternNames} from './model.mjs';
+import {selectionLoader, paperRuns, fillTotals, candles, patternNames, journalGroups} from './model.mjs';
 import {SECTIONS} from '../policy-lab/market-intelligence-config.mjs';
 
 const actions = {ALLOW:'매수 허용', WAIT:'보류', AVOID:'회피'};
@@ -352,7 +352,7 @@ function plot(box,rows,{curve,minute,focus,fills,selected,onPick}) {
 
 // The chart consumes price bars, confirmed fills and a dated return series only.
 // Account identity, data loading and order entry stay outside the component.
-export function investmentDetail({add,button},box,run,loadMinute) {
+export function investmentDetail({add,button},box,run,loadMinute,journal) {
   const {prices,fills,curve}=run;
   const totals=fillTotals(fills);
   const header=add(box,'div',null,'trade-heading');
@@ -483,6 +483,13 @@ export function investmentDetail({add,button},box,run,loadMinute) {
     draw();
   }
   choose(fills?.at(-1)?.date??prices.at(-1)?.date??curve?.at(-1)?.date,fills?.at(-1),false);
+  if (journal) {
+    button(header,'상세 매매일지 ↓',()=>journal.scrollIntoView({block:'start'}));
+    renderJournal({add,button},journal,run,f=>{
+      choose(f.date,f,true);
+      controls.scrollIntoView({block:'start'});
+    });
+  }
   const observer=new ResizeObserver(draw);
   observer.observe(charts);
   return observer;
@@ -497,6 +504,7 @@ export function renderPaper(ui,data,refresh) {
   if (data.oci) add(card,'small',runs[0].start+' ~ '+runs[0].end+' · 과거 가격 재생');
   const menu=add(card,'div',null,'trade-menu');
   const detail=add(card,'div');
+  const journal=ui.journalPanel('상세 매매일지');
   let observer;
   const entries=new Map();
   function select(run) {
@@ -511,7 +519,7 @@ export function renderPaper(ui,data,refresh) {
       expected=date;
       reply=done;
       load({view:'paper-policy',ticker:data.ticker,date});
-    });
+    },journal);
   }
   for (const run of runs) {
     const b=button(menu,'',()=>select(run));
@@ -525,4 +533,76 @@ export function renderPaper(ui,data,refresh) {
   }
   select(runs.find(r=>r.id===data.selected)??runs[0]);
   return {disconnect:()=>observer?.disconnect()};
+}
+
+const reasons={TARGET:'목표가 도달',STOP:'손절',TIME:'보유 기한 종료',TIME_EXIT:'보유 기한 종료',
+  POLICY_SIGNAL:'매수 신호',PYRAMID_ADD:'추가 매수'};
+const profit=n=>Number.isFinite(n)?(n>0?'+':'')+won(n):'미확인';
+
+function renderJournal({add,button},journal,run,open) {
+  journal.replaceChildren();
+  journal.className='trade-journal';
+  const head=add(journal,'div',null,'trade-heading');
+  add(head,'h2','상세 매매일지 · '+(run.name||'이름 미확인'));
+  if (!run.fills?.length)
+    return add(journal,'p',run.fills?'체결이 없습니다.':'체결 원장을 확인할 수 없습니다.');
+  const groups=journalGroups(run);
+  const select=add(head,'select');
+  select.setAttribute('aria-label','매매일지 거래 선택');
+  add(select,'option','전체 체결 '+run.fills.length+'건').value='';
+  const label=(g,i)=>{
+    const start=g.rows[0].date??'날짜 미확인',end=g.rows.at(-1).date;
+    return g.dayOnly?start:(groups.length-i)+'번째 거래 · '+start+(end && end!==start?' ~ '+end:'');
+  };
+  groups.forEach((g,i)=>{ add(select,'option',label(g,i)).value=String(i); });
+  add(journal,'p','최근 거래부터 표시합니다. 체결 시각은 한국 기준이며, 각 내역을 누르면 해당 분봉으로 이동합니다.');
+  add(journal,'small','체결 금액은 비용 차감 전입니다. 거래 손익과 수익률은 청산 원장 기준입니다.');
+  const body=add(journal,'div');
+  function renderGroup(group,index) {
+    const {rows,balances,closed,net,pnl,dayOnly}=group;
+    const section=add(body,'article');
+    const heading=add(section,'div',null,'trade-heading');
+    add(heading,'h3',label(group,index));
+    if (closed) {
+      const result=add(heading,'b','청산 손익 '+profit(pnl)+'  ·  '+signed(net));
+      result.className=pnl>0?'buy':pnl<0?'sell':'';
+    } else add(heading,'small',dayOnly?'거래 묶음 미확인':balances?'보유 중':'청산 미확인');
+    const totals=fillTotals(rows);
+    if (totals) {
+      const summary=add(section,'div',null,'journal-totals');
+      for (const side of ['buy','sell']) {
+        const t=totals[side];
+        if (t.shares) add(summary,'span',direction[side]+' '+shares(t.shares)+' · 평균 '+
+          won(Math.round(t.amount/t.shares))+' · 합계 '+won(t.amount),side);
+      }
+    }
+    const columns=['체결 일시','구분','체결가','수량','체결 금액','체결 후 보유','체결 사유'];
+    const labels=add(section,'div',null,'journal-row journal-label');
+    for (const col of columns) add(labels,'span',col);
+    let buys=0;
+    for (const [i,f] of rows.entries()) {
+      const row=button(section,'',()=>open(f));
+      row.className='journal-row';
+      const held=balances?.[i]??f.sharesHeld;
+      const isBuy=f.side==='buy';
+      let reason=Object.hasOwn(reasons,f.reason)?reasons[f.reason]:f.reason;
+      if (isBuy && balances) reason='분할매수 '+(++buys)+'차';
+      const fields=[(f.date??'—')+' '+shortTime(f.time),direction[f.side]??'미확인',
+        won(f.price),shares(f.shares),won(amount(f)),shares(held),reason||'미확인'];
+      for (const [j,v] of fields.entries()) {
+        const field=add(row,'span',v,j===1?(isBuy?'buy':f.side==='sell'?'sell':''):'');
+        field.setAttribute('data-label',columns[j]);
+      }
+      const extra=[];
+      if (Number.isFinite(f.fee)) extra.push('수수료 '+won(f.fee));
+      if (Number.isFinite(f.tax)) extra.push('세금 '+won(f.tax));
+      if (f.side==='sell' && Number.isFinite(f.realizedPnl)) extra.push('체결 손익 '+profit(f.realizedPnl));
+      if (extra.length) add(row,'small',extra.join(' · '));
+    }
+  }
+  select.onchange=()=>{
+    body.replaceChildren();
+    groups.forEach((g,i)=>{ if (!select.value || select.value===String(i)) renderGroup(g,i); });
+  };
+  select.onchange();
 }
