@@ -352,8 +352,21 @@ async function decide(date, input, capture, policyVersion = POINT_B_POLICY_V1) {
   }
 }
 
+// KRX domestic stock tick bands. The legacy 500 KRW experiment remains the default.
+// https://global.krx.co.kr/contents/GLB/06/0602/0602010201/GLB0602010201T3.jsp
+export function researchLimit(price, up = false) {
+  const tick = price < 2000 ? 1 : price < 5000 ? 5 : price < 20000 ? 10
+    : price < 50000 ? 50 : price < 200000 ? 100 : price < 500000 ? 500 : 1000;
+  const units = price / tick;
+  // A binary floating-point artefact must not move an exact limit one tick.
+  const almost = Math.abs(units - Math.round(units)) < 1e-10;
+  return (almost ? Math.round(units) : up ? Math.ceil(units) : Math.floor(units)) * tick;
+}
+
 // The same Point B accounting applies on both sides. A missing decision never authorizes a buy.
 function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1, snapshot = null, paper = null) {
+  const corrected = paper?.execution === 'krx-equities-v1';
+  const below = price => corrected ? researchLimit(price - 1) : price - 500;
   const capital = POINT_A.initialCapital,
     slip = (stress ? 40 : p.slip) / 10000;
   const fee = p.fee / 10000,
@@ -373,6 +386,12 @@ function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1, snapsh
   }
   let book;
   for (const [day, { date, priorCompleteClose, bars }] of days.entries()) {
+    const end = corrected ? days[day].continuousLast : 919;
+    if (corrected) {
+      const last = bars.at(-1)?.minute;
+      requireThat([919,979].includes(end) && (last === end ||
+        (day === days.length - 1 && paper.partial && (!bars.length || last < end))), 'MISSING_FINAL_BAR');
+    }
     const plan = plans?.get(date);
     const anchor = position?.anchor ?? priorCompleteClose;
     const pending = new Map();
@@ -390,10 +409,11 @@ function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1, snapsh
       let available = cash;
       const dip = op?.entryDip ?? p.entryDip, step = op?.spacing ?? p.addStepPct;
       const weights = position?.weights ?? plan?.weights ?? p.weights;
-      let previous = replace ? Math.min(ceiling, (position?.lastLimit ?? Infinity) - 500) : Infinity;
+      let previous = replace ? Math.min(ceiling, below(position?.lastLimit ?? Infinity)) : Infinity;
       for (let i = position?.stage ?? 0; i < p.restingDepth; i++) {
         const price = anchor * (1 - dip / 100) * (1 - step / 100) ** i;
-        const limit = Math.floor(Math.min(price, previous) / 500) * 500;
+        const capped = Math.min(price, previous);
+        const limit = corrected ? researchLimit(capped) : Math.floor(capped / 500) * 500;
         if (limit <= 0 || (!replace && plans && limit > ceiling)) break;
         const order = { date, stage: i + 1, limit, weight: weights[i], activeMinute, status: 'EXPIRED' };
         if (marked) {
@@ -405,7 +425,7 @@ function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1, snapsh
         }
         pending.set(i, order);
         orders.push(order);
-        if (replace) previous = limit - 500;
+        if (replace) previous = below(limit);
       }
     }
     submit(plan, paper ? days[day].sessionStartMinute : 540, priorCompleteClose);
@@ -512,13 +532,14 @@ function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1, snapsh
         if (policyVersion === POINT_B_POLICY_V2) continue;
       } else if (!bought && (policyVersion === POINT_B_POLICY_V2 ? liquid : b.volume > 0)) {
         while (position && position.sold < 3) {
-          const price = Math.ceil((position.avg * (1 + targets[position.sold] / 100)) / 500) * 500;
+          const target = position.avg * (1 + targets[position.sold] / 100);
+          const price = corrected ? researchLimit(target, true) : Math.ceil(target / 500) * 500;
           if (b.high * (1 - slip) < price) break;
           const qty = Math.ceil(shares / (3 - position.sold));
           position.sold++;
           sell(qty, price, 'TARGET');
         }
-        if (position && b.minute === 919 && day - position.day + 1 >= p.maxHoldDays)
+        if (position && b.minute === end && day - position.day + 1 >= p.maxHoldDays)
           sell(shares, b.close, 'TIME');
       }
     }

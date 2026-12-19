@@ -362,7 +362,7 @@ export function investmentDetail({add,button},box,run,loadMinute,journal) {
   add(header,'small',run.source);
   if (run.id==='r4') {
     add(box,'p',run.terms);
-    add(box,'small','주문 시 현금과 보유 주식 평가액을 합산합니다. 장전에는 직전 연속매매 마감가, 장중 재주문에는 판단 시점의 가격을 적용합니다.');
+    add(box,'small','주문 시 현금과 보유 주식 평가액을 합산합니다. 장전에는 직전 연속매매 마감가, 장중 재주문에는 판단 시점의 가격을 적용합니다. 익절 시 남은 수량을 남은 매도 횟수로 나눠 올림합니다.');
     const x=run.latest;
     const state={PENDING:'시작 대기',PREOPEN:'장전',INTRADAY:'장중',MARKED:'마감',CLOSED:'휴장'};
     add(box,'p','R4 별도 모의 추적 · '+run.firstDay+'부터 · '+
@@ -371,7 +371,15 @@ export function investmentDetail({add,button},box,run,loadMinute,journal) {
       add(box,'div','평가금 '+won(Math.round(x.equity))+' · 현금 '+won(Math.round(x.cash))+' · 보유 '+shares(x.shares));
       if (x.status!=='MARKED') {
         add(box,'div','매수 대기 · '+(x.buys.map(b=>won(b.limit)+' × '+shares(b.qty)).join(' / ')||'없음'));
-        add(box,'div','익절 목표 · '+(x.sells.map(won).join(' / ')||'없음'));
+        let left=x.shares;
+        const exits=x.sells.map((price,i)=>{
+          if (!x.shares) return won(price);
+          if (!left) return null;
+          const qty=Math.ceil(left/(x.sells.length-i));
+          left-=qty;
+          return won(price)+' × '+shares(qty);
+        }).filter(Boolean);
+        add(box,'div',(x.shares?'익절 목표 · ':'첫 매수 가정 익절가 · ')+(exits.join(' / ')||'없음'));
       }
       if (x.missingHours) add(box,'div','시간별 신호 누락 '+x.missingHours+'건');
     }

@@ -136,13 +136,13 @@ import {forward,R4} from '../tools/oci_r4.mjs';
 import {paperRuns} from '../dashboard/swing/gui/model.mjs';
 
 test('R4 starts flat with its own six orders and only revises from a known hourly close',()=>{
-  const row={...session(R4.firstDay,[]),signals:[]};
+  const row={...session(R4.firstDay,[]),continuousLast:919,signals:[],answer:a,ids};
   const initial=forward([row]);
-  assert.equal(initial.id,198977);
+  assert.equal(initial.id,384872);
   assert.equal(initial.equity,10000000);
-  assert.deepEqual(initial.buys.map(b=>b.qty),[5,5,5,10,10,16]);
-  assert.equal(initial.buys[0].limit,186000);
-  assert.deepEqual(initial.sells,[192000,197500,203000]);
+  assert.deepEqual(initial.buys.map(b=>b.qty),[5,5,5,11,11,17]);
+  assert.equal(initial.buys[0].limit,180000);
+  assert.deepEqual(initial.sells,[192600,196200,199800]);
   const signal={at:600,status:'OK',close:190000,methods:{pattern:[7,'EDGE']}};
   const current={...row,bars:[{...bar(599,190000,191000),open:190000,close:190000}],signals:[signal]};
   const revised=forward([current]);
@@ -150,6 +150,8 @@ test('R4 starts flat with its own six orders and only revises from a known hourl
   assert.equal(revised.buys[0].limit,188000);
   assert.throws(()=>forward([{...current,signals:[{...signal,close:180000}]}]));
   assert.throws(()=>forward([row,row]));
+  assert.deepEqual(forward([{...current,answer:{...a,risk:'HIGH',action:'AVOID'}}]).buys,[]);
+  assert.equal(forward([{...row,answer:{...a,action:'WAIT'}}]).buys[0].limit,180000);
   const missing=forward([{...current,signals:[{at:600,status:'MISSING'}]}]);
   assert.equal(missing.missingHours,1);
   assert.deepEqual(missing.buys,initial.buys);
@@ -158,4 +160,25 @@ test('R4 starts flat with its own six orders and only revises from a known hourl
   assert.deepEqual(paperRuns({oci}).slice(0,4).map(x=>x.id),['r4','base','trial','r3']);
   oci.pattern.r4.decisionEligible=true;
   assert.equal(paperRuns({oci})[0].id,'base');
+});
+
+test('R4 tick bands and late close apply to held positions without changing legacy execution',async()=>{
+  const {researchLimit}=await import('../tools/point_b_agentic.mjs');
+  assert.equal(researchLimit(199999),199900);
+  assert.equal(researchLimit(199999,true),200000);
+  assert.equal(researchLimit(200499),200000);
+  assert.equal(researchLimit(200499,true),200500);
+  const day=(date,bars,continuousLast=919)=>({...session(date,bars),continuousLast,answer:a,ids,signals:[]});
+  const barAt=(minute,low=185000)=>({minute,open:185000,high:185000,low,close:185000,volume:10});
+  const days=[day(R4.firstDay,[barAt(540,179000),barAt(919)]),
+    day('2026-12-22',[barAt(919)]),day('2026-12-23',[barAt(919)],979)];
+  const held=forward(days);
+  assert.equal(held.shares,5);
+  assert.equal(held.buys[0].equity,held.cash+held.shares*200000);
+  days[2].bars.push(barAt(979));
+  const result=forward(days);
+  assert.equal(result.shares,0);
+  assert.deepEqual(result.fills.map(x=>[x.reason,x.minute]),[['TIME',979]]);
+  days[1].bars=[];
+  assert.throws(()=>forward(days),/MISSING_FINAL_BAR/);
 });

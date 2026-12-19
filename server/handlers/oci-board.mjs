@@ -156,7 +156,7 @@ export async function attachBoard(result, env = process.env) {
   if (board.study && body.view==='paper-policy') {
     const days=await optional(async()=>prepared(await studyPrices(env.PRISM_OCI_STUDY,board.study)));
     if (days) board.prices=days.map(({date,bars,high,low,close})=>({date,open:bars[0].open,high,low,close}));
-    board.pattern=await optional(()=>readPatterns(root,board.study,days,env.PRISM_OCI_R3));
+    board.pattern=await optional(()=>readPatterns(root,board.study,days,env.PRISM_OCI_R3,env.PRISM_OCI_STUDY));
   }
   if (board.schedule)
     board.intraday=await optional(()=>intraday(root,day(asOf)));
@@ -306,13 +306,13 @@ async function readR3(dir,days,study,signals) {
   return view;
 }
 
-async function readPatterns(root, study, days, r3Dir) {
+async function readPatterns(root, study, days, r3Dir, studyDir) {
   const path=join(root,'paper','pattern-comparison.json');
   requireValue((await stat(path)).size<1000000);
   const report=JSON.parse(await readFile(path,'utf8'));
   const view=patternStudy(report,study);
   if (days) {
-    view.r4=await optional(()=>readR4(root,days,report));
+    view.r4=await optional(()=>readR4(root,days,report,studyDir));
     if (r3Dir) view.r3=await optional(()=>readR3(r3Dir,days,study,report.signals));
     view.ledgers={};
     for (const method of candidates)
@@ -340,26 +340,38 @@ async function intraday(root,today) {
 }
 
 // A frozen replay is selectable only if every fill matches the search winner.
-export function r4Ledger(days,signals) {
+export function r4Ledger(days,signals,answers) {
   requireValue(days.length===67 && days[0].date==='2026-09-11' && days.at(-1).date==='2026-12-18');
-  const run=replayR4(days.slice(1).map(d=>({...d,signals:signals[d.date]})));
+  const run=replayR4(days.slice(1).map((d,i)=>{
+    requireValue(d.complete && [919,979].includes(d.bars.at(-1).minute));
+    return {...d,continuousLast:d.bars.at(-1).minute,signals:signals[d.date],answer:answers[i],ids:['PRICE']};
+  }));
   requireValue(createHash('sha256').update(JSON.stringify(run.events)).digest('hex')===
-    'bc33982fdd749eba13d196141ba5ade41e463d333dc64f35a849c8ca81c9de9f');
+    '61763441902ba63177d199f8c9b52bd70b4a09fb9842dc6ea4ec94db7471799a');
   const saved=stats(days,run);
-  requireValue(saved.count===13 && saved.shares===0 && saved.drawdown===4.411527412827143);
+  requireValue(saved.count===11 && saved.shares===0 && saved.drawdown===4.662416341780718);
   return {mode:'PAPER_ONLY',decisionEligible:false,firstDay:R4.firstDay,terms:R4.terms,id:R4.id,
     ...pick(saved,'net drawdown count wins losses winRate avgWin avgLoss payoff'),
     ...verifiedLedger(days,run,saved)};
 }
 
-async function readR4(root,days,report) {
+async function readR4(root,days,report,studyDir) {
   const dir=join(root,'paper','r4');
   async function load(name) {
     const path=join(dir,name);
     requireValue((await stat(path)).size<1000000);
     return JSON.parse(await readFile(path,'utf8'));
   }
-  const view=r4Ledger(days,report.signals);
+  requireValue(days.length===67);
+  const answers=await Promise.all(days.slice(1).map(async d=>{
+    requireValue(date(d.date));
+    const path=join(studyDir,'blind',d.date,'answer.json');
+    requireValue((await stat(path)).size<50000);
+    const {answer,web}=JSON.parse(await readFile(path,'utf8'));
+    requireValue(web===false && same(answer.evidence_ids,['PRICE']) && same(answer.links,[]));
+    return answer;
+  }));
+  const view=r4Ledger(days,report.signals,answers);
   view.latest=await optional(async()=>{
     const x=await load('latest.json');
     requireValue(x.policy==='R4' && x.firstDay===view.firstDay && x.mode==='PAPER_ONLY' &&

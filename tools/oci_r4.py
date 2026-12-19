@@ -19,7 +19,7 @@ def collect(root, sessions, at):
         src = morning(root, day)
         require(datetime.fromisoformat(src['completed']) <= at and src['priorClose'] > 0 and src['ids'] == ['PRICE', 'FRED'])
         rec = dict(date=day, sessionStartMinute=start, priorCompleteClose=src['priorClose'],
-                   bars=[], signals=[])
+                   bars=[], signals=[], continuousLast=end-1, answer=src['answer'], ids=src['ids'])
         rows.append(rec)
         current = at.hour * 60 + at.minute if day == at.date().isoformat() else end + 15
         if current < start:
