@@ -103,15 +103,8 @@ export async function accountResponse(req, url, input) {
       || id !== null && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) return [400,{}];
   try {
     return await readDashboardSnapshot(db => {
-      const row = db.prepare(`SELECT value_json FROM prism_records WHERE table_name='prism_simulation_runs'
-        AND json_extract(value_json,'$.owner_id')='local' AND json_extract(value_json,'$.summary.ticker')=?
-        AND (? IS NULL OR record_key=?) AND json_extract(value_json,'$.result.execution.mode')='mock'
-        AND coalesce(json_extract(value_json,'$.synthetic'),0)=0 AND coalesce(json_extract(value_json,'$.result.synthetic'),0)=0
-        AND length(CAST(value_json AS BLOB)) <= 16000000
-        ORDER BY json_extract(value_json,'$.created_at') DESC, record_key DESC LIMIT 1`)
-        .get(ticker,id,JSON.stringify([id]));
-      if (!row) return [404,{state:'missing'}];
-      const run = JSON.parse(row.value_json);
+      const run = savedAccount(db,ticker,id);
+      if (!run) return [404,{state:'missing'}];
       if (id && run.id !== id || run.result.historySource || run.result.provider) return [409,{state:'invalid'}];
       try {
         const {account} = mockExecution(run.result,run.id,ticker,input?.commands);
@@ -119,4 +112,39 @@ export async function accountResponse(req, url, input) {
       } catch { return [409,{state:'invalid'}]; }
     });
   } catch { return [503,{state:'storage'}]; }
+}
+
+function savedAccount(db,ticker,id) {
+  const row = db.prepare(`SELECT value_json FROM prism_records WHERE table_name='prism_simulation_runs'
+    AND json_extract(value_json,'$.owner_id')='local' AND json_extract(value_json,'$.summary.ticker')=?
+    AND (? IS NULL OR record_key=?) AND json_extract(value_json,'$.result.execution.mode')='mock'
+    AND coalesce(json_extract(value_json,'$.synthetic'),0)=0 AND coalesce(json_extract(value_json,'$.result.synthetic'),0)=0
+    AND length(CAST(value_json AS BLOB)) <= 16000000
+    ORDER BY json_extract(value_json,'$.created_at') DESC, record_key DESC LIMIT 1`)
+    .get(ticker,id,JSON.stringify([id]));
+  return row && JSON.parse(row.value_json);
+}
+
+// Only project reconciled mock values onto the read-only dashboard.
+export function accountSnapshot(db,ticker,id = null) {
+  try {
+    const run = savedAccount(db,ticker,id);
+    if (!run) return {state:'missing'};
+    const {result} = run;
+    if (id && run.id !== id || result.historySource || result.provider) return {state:'invalid'};
+    const {account} = mockExecution(result,run.id,ticker);
+    const marks = account.rows.filter(row=>row.time).reverse();
+    const fills = account.executions.fills.map((f,i)=>{
+      const e = result.events[i], row = marks[i];
+      return {date:f.date,time:f.time,side:f.side,shares:f.shares,price:f.price,amount:f.amount,
+        fee:f.fee,tax:f.tax,cash:row.cash,held:e.sharesHeld,weight:row.positions[0]?.weight ?? (row.equity>0 ? 0 : null),
+        realized:f.side==='sell' && Number.isFinite(e.realizedPnl) ? e.realizedPnl : null,
+        reason:typeof e.reason==='string' ? e.reason.slice(0,120) : null};
+    });
+    return {state:'mock',initial:result.execution.initialCapital,now:account.rows[0],fills,
+      daily:account.rows.filter(row=>!row.time).map(row=>({
+        date:row.date,cash:row.cash,equity:row.equity,shares:row.positions[0]?.shares ?? 0,
+        value:row.positions[0]?.value ?? 0,weight:row.positions[0]?.weight ?? (row.equity>0 ? 0 : null),
+      }))};
+  } catch { return {state:'invalid'}; }
 }

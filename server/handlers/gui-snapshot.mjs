@@ -1,4 +1,5 @@
 import {miSnapshot} from './mi-reader.mjs';
+import {accountSnapshot} from './kis-account.mjs';
 import {readDashboardSnapshot} from '../../tools/prism_local_store.mjs';
 import {verifiedMarketStore} from '../../tools/local_market_intelligence_intake.mjs';
 import * as marketTables from '../../tools/market_intelligence_tables.mjs';
@@ -196,7 +197,7 @@ export async function guiSnapshot(query, root) {
       || query.size !== (id === null ? 2 : 3)) return {status: 400, body: {state: 'invalid'}};
   return readDashboardSnapshot(async (db, read) => {
     const ok = body => ({status: 200, body: {view, ticker, ...body}});
-    if (view === 'live-status') return ok({series: prices(dataset(db, ticker, null))});
+    if (view === 'live-status') return ok({account:accountSnapshot(db,ticker),series: prices(dataset(db, ticker, null))});
     if (!review) {
       const cutoff = Date.now();
       const store = await verifiedMarketStore(read, cutoff);
@@ -222,18 +223,19 @@ export async function guiSnapshot(query, root) {
       runs.push({id:selected,...pick(run.summary,'name start end count net'),created:run.created_at});
     for (const item of runs) if (!Number.isFinite(item.net)) delete item.net;
     const {result, summary} = run;
+    const account = accountSnapshot(db,ticker,selected);
     const store = result?.agentComparison || result?.orderPlanComparison ? await verifiedMarketStore(read, Date.now()) : null;
     if (view === 'live-policy') {
       const ledger = replay(result, summary, store);
       const close = list(result.metrics?.dailyEquity).at(-1);
       const end = close?.date ?? summary.end;
-      return ok({runs, selected, policy: ledger.policy, end,
+      return ok({runs, selected, account, policy: ledger.policy, end,
         close: close && pick(close, 'date shares stockValue equity cash'),
         orders: ledger.orders?.filter(order => order.date === end),
         decisions: ledger.decisions.filter(record => record.target_date === end)});
     }
     const series = result?.series?.length ? result.series : result?.datasetId && summary.start && summary.end
       ? dataset(db, ticker, result.datasetId) : [];
-    return ok({runs, selected, ...replay(result, summary, store), series: prices(series, summary.start, summary.end)});
+    return ok({runs, selected, account, ...replay(result, summary, store), series: prices(series, summary.start, summary.end)});
   }, root);
 }

@@ -4,7 +4,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {readBalance,history,accountResponse} from '../server/handlers/kis-account.mjs';
-import {accountPanel} from '../dashboard/swing/gui/account.mjs';
+import {accountPanel} from '../dashboard/swing/gui/model.mjs';
 
 const env = {KIS_CANO:'12345678',KIS_ACNT_PRDT_CD:'01',KIS_APP_KEY:'fixture',
   KIS_APP_SECRET:'fixture',KIS_ACCESS_TOKEN:'fixture'};
@@ -66,24 +66,30 @@ test('account endpoint rejects forwarded, cross-origin and live requests before 
     assert.equal((await accountResponse({...req,...changes},url))[0],403);
 });
 
-test('both panels label mock fills and account history', async t => {
-  const texts = [], urls = [];
-  const add = (_,tag,text) => { texts.push(text); return {replaceChildren(){}}; };
-  let click;
-  const snapshot = await readBalance(env,ticker,()=>page(balance));
-  t.mock.method(globalThis,'fetch',async url=>{
-    urls.push(url);
-    return Response.json({mode:'mock',run:'mock-run',brokerOrdersSent:0,
-      rows:[{...snapshot,date:'2026-11-26',time:'091501'}],executions:{fills:[]},openOrders:{orders:[]}});
-  });
-  for (const view of ['live-policy','paper-policy']) {
-    accountPanel({view,ticker},{add,panel:add,button:(_,label,fn)=>{click=fn;return {};}});
-    await click();
-    assert.match(texts.join(' '),/Mock 체결 0건/);
-    assert.ok(texts.includes('30%'));
-    assert.ok(texts.includes('2026-11-26 09:15:01'));
-    texts.length = 0;
-  }
-  assert.match(urls[0],/kis-account/);
-  assert.match(urls[1],/paper-account/);
+test('account panel separates missing and flat, filters fills and shows close balances',async t=>{
+  const texts=[], clicks={};
+  const add=(_,tag,label)=>{texts.push(label);return {style:{},setAttribute(){},replaceChildren(){texts.length=0;}};};
+  const ui={add,panel:add,button:(_,label,fn)=>{clicks[label]=fn;return add();}};
+  const fetch=t.mock.method(globalThis,'fetch',()=>{throw Error('offline');});
+  const now={ticker,date:'2026-11-26',cash:10000,available:10000,equity:10000,positions:[]};
+  const fill={date:now.date,time:'091501',shares:2,price:1500,amount:3000,side:'buy',cash:7000,held:2,weight:30};
+  const account={state:'mock',now,initial:10000,daily:[{...now,value:0,shares:0,weight:0}],
+    fills:[fill,{...fill,side:'sell',time:'100102',held:0,weight:0,cash:10000,realized:0}]};
+  const data={view:'live-status',ticker,account};
+  const retain={...ui,add:(...args)=>({...add(...args),replaceChildren(){}})};
+  accountPanel({...data,account:{state:'missing'}},retain);
+  assert.match(texts.join(' '),/저장된 Mock 실행이 없습니다/);
+  texts.length=0;
+  accountPanel(data,retain);
+  assert.match(texts.join(' '),/보유한 주식이 없습니다/);
+  accountPanel(data,ui);
+  assert.ok(texts.includes('30%'));
+  clicks['매수']();
+  assert.ok(texts.includes('2026-11-26 09:15:01'));
+  assert.ok(!texts.includes('2026-11-26 10:01:02'));
+  clicks['매도']();
+  assert.ok(texts.includes('2026-11-26 10:01:02'));
+  clicks['일별 잔고']();
+  assert.ok(texts.includes('10,000'));
+  assert.equal(fetch.mock.callCount(),0);
 });

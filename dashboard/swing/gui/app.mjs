@@ -1,5 +1,5 @@
 import {renderOci} from './oci-view.mjs';
-import {accountPanel} from './account.mjs';
+import {accountPanel} from './model.mjs';
 import {renderMi} from './mi-view.mjs';
 import {candles, groupBars, eventKey, selectionLoader} from './model.mjs';
 import {renderPaper} from './oci-view.mjs';
@@ -227,6 +227,7 @@ function paperView(data) {
   observer=null;
   if (data.runs.length) {
     policyPanel(data);
+    if (data.account?.state === 'mock') accountPanel(data, {add, panel, button});
     chart(data);
   } else if (!data.oci) {
     add(content,'p','저장된 모의 실행이 없습니다.');
@@ -239,7 +240,7 @@ function paperView(data) {
 
 function render(data) {
   content.replaceChildren();
-  if (['live-status','live-policy','paper-policy'].includes(data.view)) accountPanel(data, {add, panel, button});
+  if (data.view === 'live-status') accountPanel(data, {add, panel, button});
   if (data.oci) renderOci({add, panel}, data);
   if (data.view==='paper-policy') return paperView(data);
   if (data.view === 'live-status') {
@@ -269,6 +270,7 @@ function render(data) {
   for (const run of data.runs) add(select, 'option', fmt(run.name) + ' · ' + fmt(run.created)).value = run.id;
   select.value = data.selected;
   select.onchange = () => refresh(select.value);
+  if (data.account?.state === 'mock') accountPanel(data, {add, panel, button});
   if (data.view === 'live-policy') {
     const log = panel('모의 실행 마지막 거래일 · ' + fmt(data.end));
     for (const record of data.decisions) add(log, 'p', describe(record));
