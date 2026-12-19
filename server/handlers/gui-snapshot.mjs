@@ -214,8 +214,16 @@ export async function guiSnapshot(query, root) {
     if (!run || run.synthetic || run.result?.synthetic || run.id !== selected || run.owner_id !== 'local' || run.summary?.ticker !== ticker)
       return {status: 404, body: {state: 'unavailable'}};
     const {result, summary} = run;
-    if (view === 'live-policy') return ok({runs, selected, policy: policy(result?.policy)});
     const store = result?.agentComparison || result?.orderPlanComparison ? await verifiedMarketStore(read, Date.now()) : null;
+    if (view === 'live-policy') {
+      const ledger = replay(result, summary, store);
+      const close = list(result.metrics?.dailyEquity).at(-1);
+      const end = close?.date ?? summary.end;
+      return ok({runs, selected, policy: ledger.policy, end,
+        close: close && pick(close, 'date shares stockValue equity cash'),
+        orders: ledger.orders?.filter(order => order.date === end),
+        decisions: ledger.decisions.filter(record => record.target_date === end)});
+    }
     const series = result?.series?.length ? result.series : result?.datasetId && summary.start && summary.end
       ? dataset(db, ticker, result.datasetId) : [];
     return ok({runs, selected, ...replay(result, summary, store), series: prices(series, summary.start, summary.end)});
