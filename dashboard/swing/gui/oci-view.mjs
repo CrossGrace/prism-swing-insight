@@ -1,3 +1,4 @@
+import {selectionLoader} from './model.mjs';
 import {SECTIONS} from '../policy-lab/market-intelligence-config.mjs';
 
 const actions = {ALLOW:'매수 허용', WAIT:'보류', AVOID:'회피'};
@@ -65,6 +66,43 @@ function picker(add, box, label, values, draw) {
   select.onchange();
 }
 
+function sessionViewer(add, card, study) {
+  const details = add(card,'details',null,'oci-detail');
+  add(details,'summary','실험에 사용한 분봉 · 날짜별 시세');
+  let initialized = false;
+  details.ontoggle = () => {
+    if (!details.open || initialized) return;
+    initialized = true;
+    const dates = [study.from,...study.days.map(row => row.date)].reverse();
+    let selected;
+    const fail = () => { selected.box.textContent = '해당일 실험 분봉을 확인할 수 없습니다.'; };
+    const load = selectionLoader(data => {
+      if (data.date !== selected.date || !data.bars?.length) return fail();
+      const box = selected.box;
+      box.replaceChildren();
+      const time = v => v.slice(0,2) + ':' + v.slice(2,4);
+      const rows = data.bars.map((bar) => ({date:time(bar[0]),close:bar[4]}));
+      add(box,'p',data.date + ' · ' + rows.length + '개 분봉 · 마지막 가격 ' + won(rows.at(-1).close));
+      add(box,'small','연속매매 구간의 분봉 종가입니다. 누락 시각은 채우지 않았으며 종가 동시호가는 제외합니다.');
+      trend(add,box,rows,['close'],data.date + ' 실험 분봉 종가');
+      const table = add(add(box,'div',null,'oci-bars'),'table');
+      const header = add(add(table,'thead'),'tr');
+      for (const h of ['시각','시가','고가','저가','종가','거래량']) add(header,'th',h);
+      const body = add(table,'tbody');
+      for (const [t,...fields] of data.bars) {
+        const tr = add(body,'tr');
+        add(tr,'th',time(t));
+        for (const x of fields) add(tr,'td',x.toLocaleString('ko-KR'));
+      }
+    },fail);
+    picker(add,details,'분봉 날짜',dates.map(d => [d,d]),(box,date) => {
+      selected = {box,date};
+      box.textContent = '분봉을 읽고 있습니다.';
+      load({ticker:'010060',view:'paper-policy',date});
+    });
+  };
+}
+
 function study({panel,add}, data, agent) {
   const card = panel(agent ? 'Luna · 과거 판단과 모의 호가' : '포인트 B · 가격 블라인드 비교');
   if (!data) return add(card,'p','가격 실험 원본을 확인할 수 없습니다.','mi-warning');
@@ -91,6 +129,7 @@ function study({panel,add}, data, agent) {
         add(out,'small','누적 수익률 · 초록은 고정 포인트 B, 파랑은 Luna 결합입니다.');
       }
     });
+    sessionViewer(add,card,data);
   }
   add(card,'h3',Object.keys(actions).map(k => actions[k] + ' ' + counts[k] + '일').join('  ·  '));
   picker(add,card,'실험일',days.map((d,i) => [i,d.date + ' · ' + actions[d.action]]).reverse(),(out,index) => {

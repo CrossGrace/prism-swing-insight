@@ -144,3 +144,33 @@ export async function attachBoard(result, env = process.env) {
   if (tasks.length) body.oci = board;
   return result;
 }
+
+// Resolve an exact study day only, without exposing a file or a generic data query.
+export async function studySession(query, env = process.env) {
+  const ticker = query.get('ticker'), view = query.get('view'), target = query.get('date');
+  if (view !== 'paper-policy' || ticker !== '010060' || query.size !== 3 || !date(target) ||
+      !env.PRISM_OCI_BOARD_ROOT || !env.PRISM_OCI_STUDY) return {status:400,body:{state:'invalid'}};
+  const result = await optional(async () => {
+    const dir = env.PRISM_OCI_STUDY;
+    const study = await readStudy(dir);
+    const dates = [study.from,...study.days.map(row => row.date)];
+    const index = dates.indexOf(target);
+    requireValue(index >= 0);
+    const file = join(dir,'minutes.json');
+    requireValue((await stat(file)).size <= 5000000);
+    const data = JSON.parse(await readFile(file,'utf8'));
+    requireValue(data.version === 1 && data.ticker === ticker && !data.synthetic &&
+      data.sessions.length === dates.length && data.sessions.every(([d],i) => d === dates[i]));
+    let prior = '';
+    const bars = list(data.sessions[index][1], 1440).map(([time,...values]) => {
+      requireValue(typeof time === 'string' && /^(?:[01]\d|2[0-3])[0-5]\d00$/.test(time) && time > prior);
+      prior = time;
+      const [open,high,low,close,volume] = numbers(values,5);
+      requireValue(low > 0 && low <= Math.min(open,close) && high >= Math.max(open,close) && volume >= 0);
+      return [time,open,high,low,close,volume];
+    });
+    requireValue(bars.length > 0);
+    return {ticker,view,date:target,bars};
+  });
+  return result ? {status:200, body:result} : {status:404,body:{state:'unavailable'}};
+}

@@ -175,3 +175,7 @@ strong { color:var(--green); }
   .oci-schedule small { font-size:12px; }
   .controls label { max-width:100%; }
 }
+.oci-bars { overflow:auto; max-height:300px; margin-top:12px; }
+.oci-bars table { width:100%; border-collapse:collapse; font-size:13px; text-align:right; }
+.oci-bars :is(th,td) { padding:7px 10px; border-bottom:1px solid var(--line); white-space:nowrap; }
+.oci-bars thead { position:sticky; top:0; background:var(--green-soft); }

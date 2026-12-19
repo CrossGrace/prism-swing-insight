@@ -15,7 +15,7 @@ import pointBReplay from './handlers/point-b-replay.mjs';
 import minuteDataset from './handlers/minute-dataset.mjs';
 import simulationRuns from './handlers/simulation-runs.mjs';
 import {guiSnapshot} from './handlers/gui-snapshot.mjs';
-import {attachBoard} from './handlers/oci-board.mjs';
+import {attachBoard, studySession} from './handlers/oci-board.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const staticRoot = path.join(projectRoot, 'dashboard', 'swing');
@@ -79,7 +79,8 @@ export function createLocalDashboardServer() {
     if (url.pathname === '/api/gui/v1/snapshot') {
       if (incoming.method !== 'GET') return json(outgoing, 405, {state: 'read-only'});
       try {
-        const result = await attachBoard(await guiSnapshot(url.searchParams));
+        const result = url.searchParams.get("view") === "paper-policy" && url.searchParams.has("date")
+          ? await studySession(url.searchParams) : await attachBoard(await guiSnapshot(url.searchParams));
         return json(outgoing, result.status, result.body);
       } catch {
         return json(outgoing, 503, {state: 'not-ready'});
