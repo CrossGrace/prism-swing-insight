@@ -11,6 +11,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  db-contract:
+    name: Independent DB and legacy read compatibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      PRISM_DISABLE_SIGNAL_PUBLISH: "1"
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pytest
+      - name: Offline DB contract, real loopback and legacy regressions
+        run: python -m pytest --confcutdir=mi_service -q --durations=5 mi_service/tests
+
   license-compliance:
     name: Third-party license compliance
     runs-on: ubuntu-latest
@@ -102,12 +118,10 @@ jobs:
             tests/test_us_peer_comparison.py tests/test_us_overview_evidence_boundary.py -q
           python -m pytest tests/test_dart_*.py tests/test_filing_*.py \
             tests/test_material_filing_selection.py tests/test_kr_official_report_inputs.py \
-            tests/test_report_calculations.py tests/test_kr_report_calculation_prefetch.py \
             tests/test_kr_production_report_quality.py tests/test_report_presentation.py \
             tests/test_us_public_technical_presentation.py -q
-          python -m pytest tests/test_dart_chapter*.py tests/test_dart_port*.py \
-            tests/test_dart_deep_analysis.py tests/test_dart_depth_cache_contract.py \
-            tests/test_dart_evaluation_context.py tests/test_kr_dart_pdf_buy_handoff.py \
+          # test_dart_*.py already covers chapter, port and depth suites above.
+          python -m pytest tests/test_kr_dart_pdf_buy_handoff.py \
             tests/test_kr_peer_comparison.py tests/test_sector_profile.py tests/test_kr_sector_f2_buy.py -q
           python -m pytest tests/test_agent_virtual_initialization.py \
             tests/test_agent_instance_mcp_fallback.py tests/test_isolated_agent_runtime.py -q

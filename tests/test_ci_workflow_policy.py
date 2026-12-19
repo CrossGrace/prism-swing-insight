@@ -90,3 +90,15 @@ def test_concurrency_groups_cancel_only_the_same_pr_or_push_ref():
         "format('push-{0}', github.ref) || format('{0}-{1}', github.event_name, "
         "github.run_id) }}"
     )
+
+
+def test_independent_db_contract_runs_without_skipping_legacy_or_tcp():
+    workflow = yaml.load(CI_PATH.read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
+    db = workflow['jobs']['db-contract']
+    assert 'if' not in db
+    assert db['env']['PYTEST_DISABLE_PLUGIN_AUTOLOAD']=='1'
+    assert 'python -m pytest --confcutdir=mi_service -q --durations=5 mi_service/tests' in _steps_text(db)
+    runtime = _steps_text(workflow['jobs']['license-compliance'])
+    assert 'tests/test_dart_*.py' in runtime
+    assert runtime.count('tests/test_report_calculations.py')==1
+    assert runtime.count('tests/test_kr_report_calculation_prefetch.py')==1
