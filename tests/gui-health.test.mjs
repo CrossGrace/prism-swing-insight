@@ -1,0 +1,65 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {once} from 'node:events';
+import {mkdtemp,writeFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {projectHealth} from '../server/handlers/swing-health.mjs';
+import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
+
+const at = '2026-12-21T08:56:15+09:00', now = Date.parse(at);
+function sample() {
+  const keys = ('auth 034830 012800 009270 010060 services disk storage gui watch schedule close010060 '+
+    'collect verify decision r3 r4 final db1 archive close005850 account bars company').split(' ');
+  const rows = Object.fromEntries(keys.map(id => [id, {
+    state:'ok',at,lastOk:at,ms:3,reason:/^\d+$/.test(id) ? 'quote' : 'checked',
+    values:{day:'2026-12-18',price:980,unit:1,limit:980,token:'secret'}, secret:'private',
+  }]));
+  return {version:1, date:at.slice(0,10), at, rows, session:true};
+}
+
+test('health requires all penny quotes, independently verifies OCI and expires', () => {
+  const d = sample(), check = () => projectHealth(d,now);
+  assert.equal(check().count,3);
+  assert.equal(check().paperReady,true);
+  assert.equal(check().decisionEligible,false);
+  d.rows.close010060.state = 'warn';
+  assert.equal(check().paperReady,false);
+  d.rows.close010060.state = 'ok';
+  d.rows['034830'].state = 'error';
+  assert.equal(check().state,'warn');
+  assert.equal(check().paperReady,false);
+  d.rows['012800'].state = 'error';
+  assert.equal(check().state,'error');
+  assert.equal(projectHealth(sample(),now+480000).state,'unknown');
+  assert.equal(projectHealth(sample(),now+480000).paperReady,false);
+  delete d.rows['009270'];
+  assert.throws(check);
+});
+
+test('health API is read-only, opt-in and projects only safe fields', async t => {
+  const home = await mkdtemp(join(tmpdir(),'swing-health-'));
+  const prior = process.env.PRISM_SWING_HEALTH;
+  process.env.PRISM_SWING_HEALTH = home;
+  const server = createLocalDashboardServer().listen(0,'127.0.0.1');
+  t.after(async () => {
+    if (prior === undefined) delete process.env.PRISM_SWING_HEALTH;
+    else process.env.PRISM_SWING_HEALTH = prior;
+    server.close();
+    await rm(home,{recursive:true,force:true});
+  });
+  await once(server,'listening');
+  const url = 'http://127.0.0.1:'+server.address().port+'/api/gui/v1/health';
+  assert.equal((await fetch(url)).status,503);
+  assert.equal((await fetch(url+'?ticker=010060')).status,400);
+  assert.equal((await fetch(url,{method:'POST'})).status,405);
+  const d = sample();
+  const stamp = new Date(Date.now()+9*3600000-60000).toISOString().slice(0,19)+'+09:00';
+  d.at = stamp; d.date = stamp.slice(0,10);
+  for (const row of Object.values(d.rows)) row.at = row.lastOk = stamp;
+  await writeFile(join(home,'latest.json'), JSON.stringify(d));
+  const response = await fetch(url);
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  assert.doesNotMatch(await response.text(),/secret|private/);
+});

@@ -1,3 +1,4 @@
+import {mountHealth} from './health.mjs';
 import {renderOci} from './oci-view.mjs';
 import {accountPanel} from './model.mjs';
 import {renderMi} from './mi-view.mjs';
@@ -312,3 +313,4 @@ $('#refresh').onclick = $('#ticker').onchange = () => {
 };
 window.addEventListener('hashchange', () => refresh());
 refresh();
+mountHealth(add);
