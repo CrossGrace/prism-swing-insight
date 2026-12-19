@@ -82,3 +82,103 @@ test('vetoes, bad targets, out-of-order amendments, hard stop and delayed open',
   const rows=[660,720].map(at=>({at,methods:{drop:[7]},close:190000}));
   assert.deepEqual(changes(rows,'drop'),[revision(7,661,190000)]);
 });
+
+import {R4_SIZING} from '../tools/point_b_agentic.mjs';
+
+const session=(date,bars,priorCompleteClose=200000)=>({date,bars,priorCompleteClose,sessionStartMinute:540});
+const simulateR4=(days,options={})=>researchReplay(days,
+  new Map(days.map(d=>[d.date,plan(a,ids)])),false,{sizing:R4_SIZING,...options});
+const rally=[bar(540,183000),bar(541,200000,225000)];
+const gain=session('2026-12-16',rally);
+
+test('R4 compounds net cash, preserves legacy quantities and divides only remaining shares',()=>{
+  const days=[gain,session('2026-12-17',rally),session('2026-12-18',rally)];
+  const run=simulateR4(days);
+  assert.deepEqual(run.events.map(e=>e.qty),[18,6,6,6,19,7,6,6,20,7,7,6]);
+  assert.equal(run.orders[6].equity,run.events[3].cash);
+  assert.equal(run.orders[12].equity,run.events[7].cash);
+  assert.equal(run.account.shares,0);
+  const legacy=researchReplay(days,null);
+  assert.deepEqual(legacy.events.filter(e=>e.side==='buy').map(e=>e.qty),[18,18,18]);
+  assert.ok(legacy.orders.every(o=>!Object.hasOwn(o,'equity')));
+  const crash=Array.from({length:6},(_,i)=>bar(540+i,150000));
+  const stopped=simulateR4([session(gain.date,crash),days[1]]);
+  const stop=stopped.events.find(e=>e.reason==='STOP');
+  assert.ok(stop.cash>0 && stop.cash<10000000);
+  assert.equal(stopped.orders[6].qty,Math.floor(stop.cash*.35/(184000*1.003)));
+  assert.ok(stopped.events.every(e=>e.cash>=0));
+});
+
+test('R4 marks held shares at order time and freezes quantities until replacement',()=>{
+  const first=session(gain.date,[bar(540,183000)]);
+  const opening=simulateR4([first]).account;
+  const next=session('2026-12-17',[],200000);
+  const before=simulateR4([first,next]).account.book.pending;
+  const eq=opening.cash+opening.shares*200000;
+  assert.equal(before[0].equity,eq);
+  assert.equal(before[0].qty,Math.floor(eq*.25/(before[0].limit*1.003)));
+  const update=revision(7,601,190000);
+  const changes=new Map([[next.date,[update]]]);
+  const revised=simulateR4([first,next],{changes}).account.book.pending;
+  assert.equal(revised[0].equity,opening.cash+opening.shares*190000);
+  assert.ok(revised.every(o=>o.activeMinute===601));
+  assert.ok(revised.reduce((x,o)=>x+o.qty*o.limit*1.003,0)<=opening.cash);
+  const filled=simulateR4([first,{...next,bars:[{...bar(600,190000,191000),open:190000,close:190000},bar(601,179000)]}],{changes});
+  assert.equal(filled.events[1].minute,601);
+  assert.equal(filled.events[1].qty,revised[0].qty);
+  assert.deepEqual(filled.account.book.pending,revised.slice(1));
+  const partial=simulateR4([session(gain.date,[rally[0],bar(541,198000,199000)]),next],{changes});
+  assert.equal(partial.account.shares,12);
+  assert.deepEqual(partial.account.book.pending,[]);
+});
+
+import {forward,R4} from '../tools/oci_r4.mjs';
+import {paperRuns} from '../dashboard/swing/gui/model.mjs';
+
+test('R4 starts flat with its own six orders and only revises from a known hourly close',()=>{
+  const row={...session(R4.firstDay,[]),continuousLast:919,signals:[],answer:a,ids};
+  const initial=forward([row]);
+  assert.equal(initial.id,384872);
+  assert.equal(initial.equity,10000000);
+  assert.deepEqual(initial.buys.map(b=>b.qty),[5,5,5,11,11,17]);
+  assert.equal(initial.buys[0].limit,180000);
+  assert.deepEqual(initial.sells,[192600,196200,199800]);
+  const signal={at:600,status:'OK',close:190000,methods:{pattern:[7,'EDGE']}};
+  const current={...row,bars:[{...bar(599,190000,191000),open:190000,close:190000}],signals:[signal]};
+  const revised=forward([current]);
+  assert.equal(revised.buys[0].activeMinute,601);
+  assert.equal(revised.buys[0].limit,188000);
+  assert.throws(()=>forward([{...current,signals:[{...signal,close:180000}]}]));
+  assert.throws(()=>forward([row,row]));
+  assert.deepEqual(forward([{...current,answer:{...a,risk:'HIGH',action:'AVOID'}}]).buys,[]);
+  assert.equal(forward([{...row,answer:{...a,action:'WAIT'}}]).buys[0].limit,180000);
+  const missing=forward([{...current,signals:[{at:600,status:'MISSING'}]}]);
+  assert.equal(missing.missingHours,1);
+  assert.deepEqual(missing.buys,initial.buys);
+  const oci={study:{days:[],scenarios:{normal:{}}},pattern:{scenarios:{normal:{}},
+    r4:{decisionEligible:false,mode:'PAPER_ONLY'},r3:{decisionEligible:false,mode:'PAPER_ONLY'}}};
+  assert.deepEqual(paperRuns({oci}).slice(0,4).map(x=>x.id),['r4','base','trial','r3']);
+  oci.pattern.r4.decisionEligible=true;
+  assert.equal(paperRuns({oci})[0].id,'base');
+});
+
+test('R4 tick bands and late close apply to held positions without changing legacy execution',async()=>{
+  const {researchLimit}=await import('../tools/point_b_agentic.mjs');
+  assert.equal(researchLimit(199999),199900);
+  assert.equal(researchLimit(199999,true),200000);
+  assert.equal(researchLimit(200499),200000);
+  assert.equal(researchLimit(200499,true),200500);
+  const day=(date,bars,continuousLast=919)=>({...session(date,bars),continuousLast,answer:a,ids,signals:[]});
+  const barAt=(minute,low=185000)=>({minute,open:185000,high:185000,low,close:185000,volume:10});
+  const days=[day(R4.firstDay,[barAt(540,179000),barAt(919)]),
+    day('2026-12-22',[barAt(919)]),day('2026-12-23',[barAt(919)],979)];
+  const held=forward(days);
+  assert.equal(held.shares,5);
+  assert.equal(held.buys[0].equity,held.cash+held.shares*200000);
+  days[2].bars.push(barAt(979));
+  const result=forward(days);
+  assert.equal(result.shares,0);
+  assert.deepEqual(result.fills.map(x=>[x.reason,x.minute]),[['TIME',979]]);
+  days[1].bars=[];
+  assert.throws(()=>forward(days),/MISSING_FINAL_BAR/);
+});

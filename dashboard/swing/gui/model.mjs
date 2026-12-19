@@ -222,6 +222,9 @@ export function paperRuns(data) {
       curve:[{date:study.from,net:0},...study.days.map(d=>({date:d.date,net:d[id]}))],
       source:'저장된 모의 체결 · 기본 비용 반영'});
   }
+  if (pattern?.r4?.mode==='PAPER_ONLY' && pattern.r4.decisionEligible===false)
+    runs.unshift({...pattern.r4,id:'r4',name:'R4 · 평가금 복리',prices,
+      source:'가격대별 호가를 적용한 과거 395,920개 조합 중 1위입니다. 9일에 걸쳐 누락된 71분은 제외했습니다. 이후 모의 계좌는 1,000만 원으로 따로 시작합니다.'});
   if (pattern?.r3?.mode==='PAPER_ONLY' && pattern.r3.decisionEligible===false)
     runs.push({...pattern.r3,id:'r3',name:'R3 · 장중 비교',prices,
       source:'과거 모의 체결 · 장전 진입 배수와 매시간 유사 패턴을 적용한 독립 비교입니다.'});
