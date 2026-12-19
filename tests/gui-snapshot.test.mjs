@@ -84,7 +84,10 @@ test('actual createRun through isolated SQLite and GET preserves independent ord
   assert.equal(data.fills[0].links.length,0);
   assert.equal((await request(base+'paper-policy&run='+hidden)).status,404);
   assert.equal((await request((base+'paper-policy&run='+id).replace(ticker,'010120'))).status,404);
-  assert.equal((await request(base+'live-policy')).data.policy.name,run.result.policy.name);
+  const live = (await request(base+'live-policy&run='+id)).data;
+  assert.deepEqual(live.policy,data.policy);
+  assert.deepEqual(live.orders,data.orders.filter(row => row.date === day));
+  assert.deepEqual(live.close,run.result.metrics.dailyEquity.at(-1));
   assert.equal((await request(base+'live-status')).data.series.length,2);
   assert.equal((await request(base+'market-intelligence')).status,503);
   assert.deepEqual((await request(base+'agentic-decision')).data.decisions,[]);

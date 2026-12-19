@@ -15,6 +15,7 @@ import pointBReplay from './handlers/point-b-replay.mjs';
 import minuteDataset from './handlers/minute-dataset.mjs';
 import simulationRuns from './handlers/simulation-runs.mjs';
 import {guiSnapshot} from './handlers/gui-snapshot.mjs';
+import {accountResponse} from './handlers/kis-account.mjs';
 import {attachBoard, studySession} from './handlers/oci-board.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -76,6 +77,10 @@ export function createLocalDashboardServer() {
       return json(outgoing, 403, {message: '로컬 주소에서만 접근할 수 있습니다.'});
     }
     const url = new URL(incoming.url ?? '/', 'http://' + host);
+    if (url.pathname === '/api/gui/v1/kis-account') {
+      const [status, data] = await accountResponse(incoming, url);
+      return json(outgoing, status, data);
+    }
     if (url.pathname === '/api/gui/v1/snapshot') {
       if (incoming.method !== 'GET') return json(outgoing, 405, {state: 'read-only'});
       try {

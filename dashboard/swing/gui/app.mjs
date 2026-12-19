@@ -1,4 +1,5 @@
 import {renderOci} from './oci-view.mjs';
+import {accountPanel} from './account.mjs';
 import {renderMi} from './mi-view.mjs';
 import {candles, groupBars, eventKey, selectionLoader} from './model.mjs';
 
@@ -212,9 +213,9 @@ function chart(data) {
 
 function render(data) {
   content.replaceChildren();
+  if (['live-status','live-policy'].includes(data.view)) accountPanel(data, {add, panel, button});
   if (data.oci) renderOci({add, panel}, data);
   if (data.view === 'live-status') {
-    add(content, 'p', '실계좌 잔고·주문·체결은 연결되지 않았습니다.');
     if (data.series.length || !data.oci?.market) chart(data);
     return;
   }
@@ -233,7 +234,7 @@ function render(data) {
     for (const item of data.decisions) add(panel(fmt(item.target_date)), 'p', describe(item));
     return;
   }
-  if (data.view === 'live-policy') add(content, 'p', '실전 적용 정책은 미확인입니다. 저장된 모의 정책만 미리 볼 수 있습니다.');
+  if (data.view === 'live-policy') add(content, 'p', '실전 적용 정책은 미확인입니다. 선택한 모의 실행과 대조합니다. 실주문은 전송하지 않습니다.');
   if (!data.runs.length && data.oci) return;
   if (!data.runs.length) return add(content, 'p', '저장된 모의 실행이 없습니다.');
   const select = add(content, 'select');
@@ -241,6 +242,13 @@ function render(data) {
   for (const run of data.runs) add(select, 'option', fmt(run.name) + ' · ' + fmt(run.created)).value = run.id;
   select.value = data.selected;
   select.onchange = () => refresh(select.value);
+  if (data.view === 'live-policy') {
+    const log = panel('모의 실행 마지막 거래일 · ' + fmt(data.end));
+    for (const record of data.decisions) add(log, 'p', describe(record));
+    if (!data.orders?.length) add(log, 'p', '표시할 모의 주문이 없습니다.');
+    for (const row of data.orders ?? []) add(log, 'p', side(row) + ' · ' + fmt(row.stage) +
+      '차 · 지정가 ' + fmt(row.limit) + '원 · 배정 ' + fmt(row.weight) + '% · ' + fmt(row.status));
+  }
   const policy = panel('모의 정책 · ' + fmt(data.policy.name));
   add(policy, 'p', '진입 방식 ' + fmt(data.policy.entryMode) + ' · 손절(%) ' + fmt(data.policy.stop) +
     ' · 기준 ' + fmt(data.policy.stopAnchor) + '\n' + policyText(data.policy));
