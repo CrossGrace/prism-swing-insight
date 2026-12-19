@@ -413,6 +413,12 @@ test('v2 refuses mocked observed capture before transport and rejects pre-08:00 
   assert.equal(mockedLegacyCapture.packet.a1.requestSha256.length, 64);
   assert.equal(mockedLegacyCapture.packet.l4.responseSha256.length, 64);
   assert.equal(mockedLegacyCapture.packet.providerOrigin, undefined);
+  assert.equal(mockedLegacyCapture.packet.source, 'legacy');
+  const legacy = await compare([baselineSession(input.company.report_date)],
+    {[input.company.report_date]: mockedLegacyCapture.packet});
+  assert.equal(legacy.audit[0].status, 'ALLOW');
+  assert.equal(legacy.coverage.observed, 0);
+  assert.equal(legacy.coverage.status, 'UNVERIFIED');
   const relabeled = { ...mockedLegacyCapture.packet, policyVersion: V2 };
   const relabeledResult = await compare(
     [{ date: input.company.report_date, priorCompleteClose: 100000, bars: [bar(540)] }],
@@ -462,4 +468,55 @@ test('v2 keeps the existing 45 second stage and 08:50 deadline gates', async () 
     ),
     /INVALID_POLICY_VERSION/,
   );
+});
+
+test('strict capture rejects noncanonical observed artifacts even with direct transport identity', async t => {
+  const input = observedPacket();
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => { calls++; throw Error('fixture only'); });
+  const result = await capturePreopen(input, {key:'fixture', policyVersion:V2, clock:() => Date.parse(input.asOf)});
+  const fallback = await capturePreopen(input, {key:'fixture', clock:() => Date.parse(input.asOf),
+    transport:async () => { calls++; throw Error('fixture only'); }});
+  assert.equal(fallback.status, 'UNVERIFIED');
+  assert.equal(calls, 0);
+  assert.equal(result.status, 'UNVERIFIED');
+  assert.equal(result.packet, undefined);
+});
+
+test('v2 synthetic replay uses the exact source cutoff without observed coverage', async () => {
+  const input = fixture();
+  input.asOf = at(date, '08:45:00.000123');
+  input.a1.sent = at(date, '08:45:00.001');
+  input.macro.available_at = '2026-12-06T23:45:00.000123Z';
+  input.company.collected_at = input.asOf;
+  const replay = () => compare([baselineSession()], {[date]:input}, {policyVersion:V2});
+  const exact = await replay();
+  assert.equal(exact.coverage.status, 'SYNTHETIC');
+  assert.equal(exact.audit[0].status, 'ALLOW');
+  input.macro.available_at = input.macro.available_at.replace('123', '124');
+  assert.equal((await replay()).audit[0].status, 'INVALID_TIME');
+});
+
+test('KRX 2026-11-19 uses the shifted regular session before computing context, fills and exits',async()=>{
+  const {prepareKrxReplay} = await import('../tools/point_b_record_store.mjs');
+  const csat='2026-11-19';
+  const raw=(time,price=100000)=>[time,price,price,price,price,100];
+  const dataset={ticker:'010060',version:1,validationStart:'2026-11-20',sessions:[
+    [csat,[raw('090000',1),raw('100000'),raw('151900'),raw('161900'),raw('163000'),raw('164000',1),raw('170000',2)]],
+    ['2026-11-20',[raw('090000'),raw('151900')]],
+  ]};
+  const prepared=prepareKrxReplay(dataset);
+  assert.deepEqual(prepared.search[0].bars.map(b=>b.minute),[600,919,979,990]);
+  assert.equal(prepared.validation[0].priorCompleteClose,100000);
+  const days=['2026-11-17','2026-11-18',csat].map((date,i)=>({date,priorCompleteClose:100000,
+    bars:(i===2?[540,600,919,979,1000]:[540]).map(m=>bar(m,{open:92000,high:93000,close:92000,low:i?92000:90000}))}));
+  const out=await compare(days,{[days[0].date]:fixture(days[0].date)},{policyVersion:V2});
+  assert.equal(out.on.events.at(-1).minute,979);
+  assert.equal(out.on.events.at(-1).reason,'TIME');
+  const single=await compare([{date:csat,priorCompleteClose:100000,bars:[bar(540),bar(600),bar(1000)]}],
+    {[csat]:fixture(csat)},{policyVersion:V2});
+  assert.equal(single.on.orders[0].activeMinute,600);
+  assert.deepEqual(single.on.events.map(event=>event.minute),[600]);
+  assert.equal(single.on.net,null);
+  assert.equal(single.on.equity,null);
 });
