@@ -182,3 +182,63 @@ def markdown(data):
         lines.append('## 조회 범위 누락')
     lines.extend(f'- 누락 {x}' for x in data['missing'])
     return ('\n'.join(lines)+'\n').encode()
+
+
+def reference(store, root, s, t, q):
+    """Historical display only. Never feed these unverified summaries into snapshot()."""
+    from ..store import connect, lane
+    from .intake import SECRET
+    end = local_day(t)
+    start = day(q.get('from',end))
+    track = q.get('track','both')
+    check(track in ('both','historical','daily_detailed') and start<=end and
+          s in store.config.get('symbols',['010060']))
+    blocks = []
+    with connect(root) as legacy:
+        check(lane(legacy)==store.lane,'LANE')
+        rows = legacy.execute("""SELECT * FROM summary WHERE entity IN ('GLOBAL',?)
+            AND day BETWEEN ? AND ? AND slot='daily' AND quality IN ('complete','partial')
+            AND inserted<=? AND available<=? AND captured<=available
+            ORDER BY day DESC,entity,available DESC,inserted DESC,id DESC LIMIT 401""",
+            ('KR.'+s,start,end,t,t))
+        seen = set()
+        for index,row in enumerate(rows):
+            check(index<400,'RANGE_LIMIT')
+            key = row['day'],row['entity']
+            mode = 'daily_detailed' if row['day']==end else 'historical'
+            if key in seen or track not in ('both',mode):
+                continue
+            seen.add(key)
+            content = decode(row['payload']).get('content')
+            if isinstance(content,dict):
+                content = content.get('items')
+            items = []
+            for part in content if isinstance(content,list) else []:
+                if not isinstance(part,dict):
+                    continue
+                text = part.get('text') or part.get('summary')
+                title = part.get('id','summary')
+                if not isinstance(text,str) or not text.strip() or not isinstance(title,str) or SECRET.search(title+text):
+                    continue
+                items.append(dict(section=title,text=text))
+            if items:
+                blocks.append(dict(market_date=row['day'],scope=row['entity'],track=mode,
+                                   id=row['id'],origin=row['origin'],available_at=row['available'],
+                                   inserted_at=row['inserted'],items=items))
+    check(blocks,'NO_DATA',404)
+    return dict(status='partial',decisionEligible=False,blocks=blocks,
+                missing_today=[e for e in ('GLOBAL','KR.'+s)
+                               if not any(b['market_date']==end and b['scope']==e for b in blocks)])
+
+
+def reference_markdown(data):
+    lines = [f"# {data['symbol']} · {data['as_of']} · 보관 요약",
+             "과거 참고 자료입니다. 당시 판단에 사용 가능했는지는 검증되지 않았습니다."]
+    if data['missing_today']:
+        lines.append("조회일 요약 없음 · "+', '.join(data['missing_today']))
+    for b in data['blocks']:
+        lines.extend(['',f"## {b['market_date']} · {b['scope']} · {b['origin']}",
+                      f"자료 시각 {b['available_at']} / 저장 {b['inserted_at']}"])
+        for item in b['items']:
+            lines.extend(['','### '+_claim_text(item['section']),'',_claim_text(item['text'])])
+    return ('\n'.join(lines)+'\n').encode()

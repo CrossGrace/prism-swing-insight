@@ -182,3 +182,18 @@ python3 -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN" --confirm "$CONFI
 - `document.json`은 기존 검토 발췌 형식입니다. GLOBAL에 속하는 단일 사실과 원문에 한 번 등장하는 속성 없는 `<p>`의 전체 평문을 사용합니다. 수치·단위·주체 검사는 그대로 적용합니다.
 
 직전 장 마감 이후 게시되어야 합니다. `datePublished ≤ dateModified ≤ archived_at ≤ cutoff < received`를 시간대와 함께 검사합니다. 해당 버전의 `published_at`은 `dateModified`이고 원래 게시 시각도 보존합니다. 복원 조회와 요약은 `archived_at`부터 허용합니다. 실제 수신과 검토·요약 완료를 소급하지 않습니다. 파일이 검증돼도 발췌 검증에서 탈락하면 페이지를 격리하고 요약을 호출하지 않습니다. 시험 예시는 `mi_service/tests/test_dbv1_publisher.py`에 있습니다.
+
+### WSL 장전 입력과 보관 자료 연결
+
+기존 서비스와 독립된 포트 및 새 전용 DB를 사용합니다. `--reference-root`는 기존 보관 DB의 읽기 전용 루트입니다. 두 DB의 lane이 일치해야 합니다. 기본 live 조회는 계속 수신·게시·저장 시각을 검사합니다. `--reference`는 판단 불가 참고 자료를 별도로 조회합니다. 거시·기업 본문은 `origin=reference`로 조회하며 저장 시각까지 확인하고 원본 링크와 인증 정보는 내보내지 않습니다. KIS 시장·패턴은 `origin=receipt`로 조회합니다. 보관 일봉은 실제 수신 및 적재 이후에만 보입니다. 과거 입력에 소급하지 않습니다.
+
+서버는 서로 다른 PRISM_DB_READER와 PRISM_DB_WRITER로 시작합니다. 읽기 클라이언트에는 reader만, 업데이트와 상태 확인에는 writer만 전달합니다. 원본 응답은 새 폴더에 저장하며 실패 본문도 보존합니다.
+
+```sh
+python3 -m mi_service.dbv1 serve --root "$ROOT" --port 18787 --reference-root "$LEGACY" --plan "$PLAN"
+python3 -m tools.agent_db update "$REQUEST"
+python3 -m tools.agent_db status "$RUN_ID"
+python3 -m tools.agent_db inputs "$OUTPUT" --from 2026-12-01 --reference
+```
+
+KIS 수신본 갱신은 별도 네트워크 호출 없이 기존 [수신 검증](PATTERN.md)의 고정된 해시를 재검증합니다. 비공개 계획의 request는 mode=backfill, sources=["kis"], symbols=["010060"], target_date와 UTC 마이크로초 cutoff_at으로 고정합니다. pages는 빈 객체, max_units와 max_requests는 0입니다. receipt_batch에는 directory(보관 경로)와 pages(페이지 번호 배열)를 지정합니다. HTTP 본문은 request에 idempotency_key만 추가합니다. 새 자료는 검증된 해시와 새 계획이 필요합니다. 요청자가 경로나 원문을 지정할 수 없습니다. 실행 결과에서 receipts의 inserted, duplicates, quarantined와 상태를 확인합니다. 202는 접수만 의미합니다. 한 페이지라도 검증에 실패하면 배치 전체를 되돌립니다. 종목 이벤트 표시 02는 격리하며 부분 처리로 보고합니다.
