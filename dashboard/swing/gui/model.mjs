@@ -222,6 +222,9 @@ export function paperRuns(data) {
       curve:[{date:study.from,net:0},...study.days.map(d=>({date:d.date,net:d[id]}))],
       source:'저장된 모의 체결 · 기본 비용 반영'});
   }
+  if (pattern?.r4?.mode==='PAPER_ONLY' && pattern.r4.decisionEligible===false)
+    runs.unshift({...pattern.r4,id:'r4',name:'R4 · 평가금 복리',prices,
+      source:'과거 395,920개 조합에서 선택한 모의 결과입니다. 이후 모의 계좌는 1,000만 원으로 따로 시작합니다.'});
   if (pattern?.r3?.mode==='PAPER_ONLY' && pattern.r3.decisionEligible===false)
     runs.push({...pattern.r3,id:'r3',name:'R3 · 장중 비교',prices,
       source:'과거 모의 체결 · 장전 진입 배수와 매시간 유사 패턴을 적용한 독립 비교입니다.'});

@@ -1,5 +1,7 @@
 import {changes} from '../../tools/pointb_compare.mjs';
 import {prepared, stats} from '../../tools/pointb_session.mjs';
+import {createHash} from 'node:crypto';
+import {R4,replayR4} from '../../tools/oci_r4.mjs';
 import {researchReplay} from '../../tools/point_b_agentic.mjs';
 import {readFile, stat} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -310,6 +312,7 @@ async function readPatterns(root, study, days, r3Dir) {
   const report=JSON.parse(await readFile(path,'utf8'));
   const view=patternStudy(report,study);
   if (days) {
+    view.r4=await optional(()=>readR4(root,days,report));
     if (r3Dir) view.r3=await optional(()=>readR3(r3Dir,days,study,report.signals));
     view.ledgers={};
     for (const method of candidates)
@@ -334,4 +337,46 @@ async function intraday(root,today) {
   return {date:today,rows,book:q?{...pick(q,'level shares stage'),observed:text(s.observed),
     buys:list(q.buys,6).map(b=>pick(b,'limit qty')),sells:numbers(q.sells,3),
     revisions:list(s.edits,420).length}:null};
+}
+
+// A frozen replay is selectable only if every fill matches the search winner.
+export function r4Ledger(days,signals) {
+  requireValue(days.length===67 && days[0].date==='2026-09-11' && days.at(-1).date==='2026-12-18');
+  const run=replayR4(days.slice(1).map(d=>({...d,signals:signals[d.date]})));
+  requireValue(createHash('sha256').update(JSON.stringify(run.events)).digest('hex')===
+    'bc33982fdd749eba13d196141ba5ade41e463d333dc64f35a849c8ca81c9de9f');
+  const saved=stats(days,run);
+  requireValue(saved.count===13 && saved.shares===0 && saved.drawdown===4.411527412827143);
+  return {mode:'PAPER_ONLY',decisionEligible:false,firstDay:R4.firstDay,terms:R4.terms,id:R4.id,
+    ...pick(saved,'net drawdown count wins losses winRate avgWin avgLoss payoff'),
+    ...verifiedLedger(days,run,saved)};
+}
+
+async function readR4(root,days,report) {
+  const dir=join(root,'paper','r4');
+  async function load(name) {
+    const path=join(dir,name);
+    requireValue((await stat(path)).size<1000000);
+    return JSON.parse(await readFile(path,'utf8'));
+  }
+  const view=r4Ledger(days,report.signals);
+  view.latest=await optional(async()=>{
+    const x=await load('latest.json');
+    requireValue(x.policy==='R4' && x.firstDay===view.firstDay && x.mode==='PAPER_ONLY' &&
+      x.decisionEligible===false && date(x.date) && day(x.updated)===x.date &&
+      ['PENDING','PREOPEN','INTRADAY','MARKED','CLOSED'].includes(x.status));
+    const current={date:x.date,status:x.status,updated:new Date(x.updated).toISOString()};
+    if (['PREOPEN','INTRADAY','MARKED'].includes(x.status)) {
+      requireValue(x.date>=view.firstDay && x.id===R4.id && Number.isSafeInteger(x.shares) && x.shares>=0 &&
+        Number.isFinite(x.cash) && x.cash>=0 && Number.isFinite(x.equity) && x.equity>=x.cash &&
+        x.equity===x.cash+x.shares*x.mark && Number.isSafeInteger(x.missingHours) && x.missingHours>=0);
+      const buys=list(x.buys,6).map(({limit,qty})=>{
+        requireValue([limit,qty].every(n=>Number.isSafeInteger(n) && n>0));
+        return {limit,qty};
+      });
+      Object.assign(current,pick(x,'cash shares equity missingHours'),{buys,sells:numbers(x.sells,3)});
+    }
+    return current;
+  });
+  return view;
 }

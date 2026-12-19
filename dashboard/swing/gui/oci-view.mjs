@@ -360,6 +360,23 @@ export function investmentDetail({add,button},box,run,loadMinute,journal) {
   const header=add(box,'div',null,'trade-heading');
   add(header,'h2',run.name||'이름 미확인');
   add(header,'small',run.source);
+  if (run.id==='r4') {
+    add(box,'p',run.terms);
+    add(box,'small','주문 시 현금과 보유 주식 평가액을 합산합니다. 장전에는 직전 연속매매 마감가, 장중 재주문에는 판단 시점의 가격을 적용합니다.');
+    const x=run.latest;
+    const state={PENDING:'시작 대기',PREOPEN:'장전',INTRADAY:'장중',MARKED:'마감',CLOSED:'휴장'};
+    add(box,'p','R4 별도 모의 추적 · '+run.firstDay+'부터 · '+
+      (x?kst(x.updated)+' 기준 '+lookup(state,x.status):'최근 상태 미확인'));
+    if (x?.buys) {
+      add(box,'div','평가금 '+won(Math.round(x.equity))+' · 현금 '+won(Math.round(x.cash))+' · 보유 '+shares(x.shares));
+      if (x.status!=='MARKED') {
+        add(box,'div','매수 대기 · '+(x.buys.map(b=>won(b.limit)+' × '+shares(b.qty)).join(' / ')||'없음'));
+        add(box,'div','익절 목표 · '+(x.sells.map(won).join(' / ')||'없음'));
+      }
+      if (x.missingHours) add(box,'div','시간별 신호 누락 '+x.missingHours+'건');
+    }
+    add(box,'h3','과거 재생 결과');
+  }
   if (run.id==='r3') {
     add(box,'p','첫 매수 10% × Luna 배수 · 기본 간격 0.625% · 적극매수 간격 0.375% · 6차 한도 · 익절 7·9·11%');
     const x=run.latest;

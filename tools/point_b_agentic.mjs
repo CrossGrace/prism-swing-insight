@@ -349,6 +349,9 @@ async function decide(date, input, capture, policyVersion = POINT_B_POLICY_V1) {
   }
 }
 
+// R4 reserves whole shares at submission. Later fills never use a future mark.
+export const R4_SIZING = 'R4_MARKED_EQUITY_V1';
+
 // The same Point B accounting applies on both sides. A missing decision never authorizes a buy.
 function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1, snapshot = null, paper = null) {
   const capital = POINT_A.initialCapital,
@@ -383,12 +386,23 @@ function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1, snapsh
       if (exited || !anchor || position?.sold || ((plans || replace) && (op?.status !== 'ALLOW' || !ceiling))) return;
       const dip = op?.entryDip ?? p.entryDip, step = op?.spacing ?? p.addStepPct;
       const weights = position?.weights ?? plan?.weights ?? p.weights;
+      const marked = paper?.sizing === R4_SIZING;
+      const equity = cash + shares * ceiling;
+      if (marked) requireThat(Number.isFinite(equity) && equity >= 0 && ceiling > 0, 'INVALID_R4_MARK');
+      let available = cash;
       let previous = replace ? Math.min(ceiling, (position?.lastLimit ?? Infinity) - 500) : Infinity;
       for (let i = position?.stage ?? 0; i < p.restingDepth; i++) {
         const price = anchor * (1 - dip / 100) * (1 - step / 100) ** i;
         const limit = Math.floor(Math.min(price, previous) / 500) * 500;
         if (limit <= 0 || (!replace && plans && limit > ceiling)) break;
         const order = { date, stage: i + 1, limit, weight: weights[i], activeMinute, status: 'EXPIRED' };
+        if (marked) {
+          const unit = limit * (1 + fee + slip);
+          order.qty = Math.floor(Math.min(available, equity * weights[i] / 100) / unit);
+          if (!order.qty) break;
+          order.equity = equity;
+          available -= unit * order.qty;
+        }
         pending.set(i, order);
         orders.push(order);
         if (replace) previous = limit - 500;
@@ -415,8 +429,8 @@ function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1, snapsh
         (policyVersion === POINT_B_POLICY_V2 ? liquid : b.volume > 0) &&
         b.low <= order.limit * penetration
       ) {
-        const budget = position?.budget ?? Math.min(capital, cash);
-        const qty = Math.floor(
+        const budget = order.equity ?? position?.budget ?? Math.min(capital, cash);
+        const qty = order.qty ?? Math.floor(
           Math.min(cash, (budget * order.weight) / 100) / (order.limit * (1 + fee + slip)),
         );
         if (qty > 0) {

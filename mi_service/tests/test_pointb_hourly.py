@@ -117,3 +117,32 @@ def test_socket_and_book(tmp_path,monkeypatch):
                 quotes.request('PATCH',change,path=sock)
         finally:
             server.shutdown()
+
+
+def test_r4_saved_inputs_only(tmp_path):
+    from tools.oci_r4 import collect, report
+    sessions = [(DAY, '090000', '153000')]
+    assert report(tmp_path, [], AT.replace(day=20))['status'] == 'PENDING'
+    seed(tmp_path)
+    plan_path = tmp_path/'sessions'/DAY/'plan.json'
+    source = dict(quotes.read(plan_path), ids=['PRICE','FRED'])
+    save(plan_path, source)
+    assert not collect(tmp_path, sessions, AT.replace(hour=8,minute=52))[0]['bars']
+    path = tmp_path/'intraday'/DAY
+    bars = [dict(minute=540+i, open=190000, high=191000, low=189000, close=190000, volume=1)
+            for i in range(61)]
+    book = dict(source=digest(source), opening=540, observed=AT.isoformat(), bars=bars)
+    save(path/'book.json', book)
+    with pytest.raises(FileNotFoundError):
+        collect(tmp_path, sessions, AT)
+    signal = dict(at=600, status='OK', close=190000, drop=5, recovery=0, rising=False, score=.65)
+    signal['methods'] = {method:list(patterns.grade(signal, method)) for method in patterns.METHODS}
+    save(path/'100000'/'status.json', dict(date=DAY, status='KEPT', signal=signal))
+    assert collect(tmp_path, sessions, AT)[0]['signals'] == [signal]
+    bars[59]['close'] = 189500
+    save(path/'book.json', book)
+    with pytest.raises(ValueError):
+        collect(tmp_path, sessions, AT)
+    save(path/'book.json', dict(book, source='unrelated'))
+    with pytest.raises(ValueError):
+        collect(tmp_path, sessions, AT)
