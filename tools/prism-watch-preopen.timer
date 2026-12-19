@@ -1,0 +1,9 @@
+[Unit]
+Description=PRISM preopen evidence check
+[Timer]
+OnCalendar=Mon..Fri *-*-* 08:55:00 Asia/Seoul
+Persistent=false
+Unit=prism-watch@preopen.service
+AccuracySec=1s
+[Install]
+WantedBy=timers.target

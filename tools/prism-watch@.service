@@ -1,0 +1,12 @@
+[Unit]
+Description=PRISM local watchlist %i
+StartLimitIntervalSec=900
+StartLimitBurst=3
+[Service]
+Type=oneshot
+WorkingDirectory=%h/prism-mi/watch-db
+UMask=0077
+Environment=PRISM_DISABLE_SIGNAL_PUBLISH=1 TZ=Asia/Seoul
+ExecStart=%h/.local/state/prism-oci-warmup-20261217/python/bin/python -B -m tools.watchlist %i
+TimeoutStartSec=25min
+NoNewPrivileges=true

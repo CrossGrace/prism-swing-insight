@@ -13,3 +13,10 @@ export const SECTIONS = {
   sector: '업종·공급망',
   policy: '정책·통상',
 };
+
+// Separately approved local collectors do not change legacy dashboard defaults.
+export const WATCH_COMPANIES = {
+  '005850': {name:'에스엘', business:'SL Corporation 자동차 램프, 전동화, 미러, 해외 자회사와 생산 거점',
+    sector:'현대차·기아·GM 등 고객사 생산량, 북미·인도 자동차 공급망, 환율 및 원재료 비용',
+    policy:'자동차 부품 관세, 원산지, 조명 안전규격 및 전동화 정책의 시행일과 적용 범위'},
+};

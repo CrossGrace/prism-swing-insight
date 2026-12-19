@@ -1,0 +1,4 @@
+interface:
+  display_name: "PRISM 관심종목"
+  short_description: "WSL 시세·패턴 DB와 관심종목, 장전 점검 및 분봉 진단을 관리합니다"
+  default_prompt: "Use $prism-watchlist to check local watchlist coverage and minute data readiness."

@@ -1,0 +1,307 @@
+"""Local watchlist operations. No account access, orders or implicit model calls."""
+import argparse
+from contextlib import closing
+from datetime import datetime
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import tempfile
+from mi_service.store import KST, now
+from tools.pointb_local import ROOT, save
+from tools.watch_prices import HOME
+
+REPLAY = HOME.parent/'prism-pointb-pattern-20261219'/'loops'
+REGISTRY = HOME/'symbols.json'
+
+
+def read(path):
+    return json.loads(path.read_bytes()) if path.is_file() else {}
+
+
+def active():
+    items = read(REGISTRY)
+    if not items or not all(re.fullmatch('[0-9]{6}', k) and isinstance(v, str) and v.strip()
+                            for k, v in items.items()):
+        raise ValueError('INVALID_WATCHLIST')
+    return items
+
+
+def sync(symbols, repair=False, issuer=None):
+    cmd = [sys.executable,'-B','-m','tools.watch_prices','sync',*symbols]
+    if issuer:
+        cmd.extend(['--issuer',issuer])
+    subprocess.run(cmd + (['--repair'] if repair else []),check=True)
+
+
+def add(ticker, name):
+    if not re.fullmatch('[0-9]{6}',ticker) or not name.strip() or len(name)>50:
+        raise ValueError('IDENTITY')
+    with (HOME/'registry.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        reg = active() if REGISTRY.exists() else {}
+        if reg.get(ticker,name)!=name or name in set(reg.values()) and ticker not in reg:
+            raise ValueError('IDENTITY_CONFLICT')
+        if ticker not in reg:
+            sync([ticker],issuer=name)
+        else:
+            sync([ticker])
+        reg[ticker] = name
+        save(REGISTRY,reg)
+        diagnose(ticker)
+
+
+def diagnose(ticker):
+    from dataclasses import asdict
+    from tools.watch_prices import Store, prices, local_time, labels
+    from swing_insight.minute_simulator import MinuteBar, replay_minutes
+    from swing_insight.simulator import ReplayPolicy
+    store=Store(HOME/'market')
+    at=now()
+    expected=[s for s in store.cal.sessions if s.close_at<=at][-2:]
+    bars={s.date:[] for s in expected}
+    for row in prices(store,ticker,'1m',at):
+        start=local_time(row['start'])
+        day=start.date().isoformat()
+        if day in bars:
+            fields=json.loads(row['ohlcv'])
+            bars[day].append(MinuteBar(day,start.strftime('%H%M%S'),
+                *(float(fields[k]) for k in ('open','high','low','close','volume'))))
+    result=dict(ticker=ticker,mode='MINUTE_DIAGNOSTIC',decisionEligible=False,
+                dates=list(bars),status='INSUFFICIENT')
+    if len(expected)==2 and all([b.time for b in bars[s.date]]==labels(s,at) for s in expected):
+        policy=ReplayPolicy(45,2,3,5,3,10,20,10)
+        result.update(replay_minutes(list(bars.values()), policy),policy=asdict(policy))
+    save(HOME/ticker/'diagnostic.json',result)
+    print(ticker,result['status'])
+
+
+def verify_copy(src, dest):
+    with closing(sqlite3.connect(src.as_uri()+'?mode=ro',uri=True,timeout=3)) as db:
+        with closing(sqlite3.connect(dest)) as copy:
+            db.backup(copy)
+            # The private backup must be a standalone snapshot including the live WAL.
+            if copy.execute('pragma journal_mode=delete').fetchone()[0]!='delete':
+                raise ValueError('BACKUP_NOT_STANDALONE')
+    with closing(sqlite3.connect(dest.as_uri()+'?mode=ro',uri=True)) as restored:
+        if restored.execute('PRAGMA integrity_check').fetchall()!=[('ok',)] or restored.execute(
+                'PRAGMA foreign_key_check').fetchone():
+            raise ValueError('RESTORE_FAILED')
+
+
+def checksum(file):
+    with file.open('rb') as stream:
+        h=hashlib.sha256()
+        for chunk in iter(lambda:stream.read(1024*1024), b''):
+            h.update(chunk)
+        return h.hexdigest()
+
+
+def backup():
+    root = HOME/'backups'
+    root.mkdir(exist_ok=True, mode=0o700)
+    out = root/datetime.now(KST).strftime('%Y%m%d-%H%M%S')
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        d = Path(tmp)/'set'
+        d.mkdir()
+        for name,src in [('prices',HOME/'market'),('reference',ROOT/'local-feed/reference'),
+                         ('legacy',ROOT/'archive')]:
+            verify_copy(src/'mi.sqlite3', d/(name+'.sqlite'))
+        paths = [(HOME, 'watch', ['symbols.json',*active()]),(ROOT,'db1',['paper']),
+                 (REPLAY,'r3',['active.json','audit.json','latest.json'])]
+        with tarfile.open(d/'records.tar.gz','w:gz',compresslevel=2) as archive:
+            for base,label,names in paths:
+                for name in names:
+                    item=base/name
+                    files=sorted(item.rglob('*.json')) if item.is_dir() else [item]
+                    if label=='watch' and item.is_dir():
+                        for suffix in ('*.claim','*.response'):
+                            files.extend(sorted((item/'company-history').glob(suffix)))
+                    for file in files:
+                        if file.is_file() and not file.is_symlink() and file.resolve().is_relative_to(base):
+                            archive.add(file,arcname=str(Path(label)/file.relative_to(base)),recursive=False)
+        with tarfile.open(d/'records.tar.gz') as archive:
+            for entry in archive:
+                json.load(archive.extractfile(entry))
+        manifest={f.name:checksum(f) for f in d.iterdir()}
+        save(d/'manifest.json',manifest)
+        d.rename(out)
+    # Only rotate complete backup sets created by this tool.
+    for old in sorted(root.glob('????????-??????'))[:-7]:
+        if old.is_symlink() or not re.fullmatch(r'\d{8}-\d{6}',old.name):
+            continue
+        names={'prices.sqlite','legacy.sqlite','reference.sqlite','records.tar.gz','manifest.json'}
+        if old.is_dir() and {p.name for p in old.iterdir()}==names and set(read(old/'manifest.json'))==names-{'manifest.json'}:
+            for f in old.iterdir():
+                f.unlink()
+            old.rmdir()
+    print('BACKUP_VERIFIED',out.name)
+
+
+def status():
+    result={}
+    for ticker,name in active().items():
+        t=HOME/ticker
+        prices=read(t/'prices.json')
+        company=read(t/'company.json')
+        sim=read(t/'simulation.json')
+        result[ticker]=dict(name=name,price=prices.get('status','MISSING'),as_of=prices.get('as_of'),
+                            lastAttempt=prices.get('lastAttempt'),calendarThrough=prices.get('calendarThrough'),
+                            close=prices.get('daily',{}).get('closeStatus'),lastDaily=prices.get('daily',{}).get('through'),lastMinute=prices.get('minute',{}).get('through'),
+                            gaps=prices.get('minute',{}).get('gaps'),patterns=prices.get('patterns'),
+                            company=company.get('report_date'),simulation=sim.get('status'),verified=sim.get('completed'))
+    return result
+
+
+def audit(at):
+    """Reconcile the published status with independent database reads and the latest backup."""
+    from tools.watch_prices import Store, daily_due, latest_close, prices, inventory, labels, local_day, instant
+    store=Store(HOME/'market')
+    at=instant(at.isoformat())
+    with store.read() as db:
+        integrity=[r[0] for r in db.execute('PRAGMA integrity_check')]==['ok']
+        foreign=db.execute('PRAGMA foreign_key_check').fetchone() is None
+        duplicates=db.execute('''SELECT 1 FROM db1_bars GROUP BY symbol,interval,end,available
+                                 HAVING count(*)>1 LIMIT 1''').fetchone() is not None
+    copies=sorted((HOME/'backups').glob('????????-??????'))
+    current=copies[-1] if copies else None
+    manifest=read(current/'manifest.json') if current else {}
+    required={'prices.sqlite','reference.sqlite','legacy.sqlite','records.tar.gz'}
+    verified=set(manifest)==required and all((current/name).is_file() and
+        checksum(current/name)==manifest[name] for name in required)
+    result=dict(integrity=integrity,foreignKeys=foreign,uniqueRevisions=not duplicates,
+                backup=current.name if current else None,checksumVerified=verified,
+                calendarThrough=store.cal.last,calendarCovers=store.cal.covers(local_day(at)),
+                decisionEligible=False,symbols={})
+    passed=integrity and foreign and not duplicates and verified and result['calendarCovers']
+    due=daily_due(store,at)
+    if not due:
+        raise ValueError('NO_CLOSED_DAY')
+    for ticker in active():
+        data=read(HOME/ticker/'prices.json')
+        daily=prices(store,ticker,'1d',at)
+        dates={local_day(row['end']) for row in daily}
+        have=inventory(store,ticker,at)
+        previous=due[-1]
+        absent=sorted(set(labels(previous,at))-have.get(previous.date,set()))
+        missing=[s.date for s in due[-121:] if s.date not in dates]
+        close=latest_close(store,ticker,at)
+        total=sum(map(len,have.values()))
+        matches=(data.get('symbol')==ticker and data.get('decisionEligible') is False
+                 and data.get('calendarThrough')==store.cal.last
+                 and data.get('daily',{}).get('count')==len(dates)
+                 and data.get('daily',{}).get('through')==previous.date
+                 and data.get('daily',{}).get('close')==close.get('dailyClose')
+                 and data.get('daily',{}).get('regularClose')==close.get('regularClose')
+                 and data.get('minute',{}).get('count')==total
+                 and data.get('lastAttempt',{}).get('status')=='OK')
+        result['symbols'][ticker]=dict(lastDue=previous.date,daily=len(dates),minute=total,
+                minuteDays=len(have),dailyGaps=missing,previousMinuteGaps=absent,
+                publishedMatches=matches,close=close)
+        passed=passed and matches and not absent and not missing
+    result['storage']='OK' if passed else 'CHECK'
+    return result
+
+
+def preopen(at):
+    day=at.date().isoformat()
+    src=HOME/'market/mi.sqlite3'
+    with closing(sqlite3.connect(src.as_uri()+'?mode=ro',uri=True)) as db:
+        cfg=json.loads(db.execute('SELECT calendar FROM db1_config').fetchone()[0])
+        ok=db.execute('pragma quick_check').fetchone()==('ok',)
+    sessions=[s['date'] for s in cfg['sessions']]
+    if day not in sessions:
+        coverage=cfg.get('coverage',{})
+        return dict(date=day,status='CLOSED' if coverage.get('from',sessions[0])<=day<=coverage.get('to',sessions[-1])
+                    else 'CALENDAR_UNKNOWN')
+    prev=max(x for x in sessions if x<day)
+    prices=read(HOME/'010060/prices.json')
+    paper=ROOT/'paper'
+    def step(action):
+        data=read(paper/'status'/day/(action+'.json'))
+        return data if data.get('date')==day else {}
+    plan=read(paper/'sessions'/day/'plan.json')
+    v=step('verify')
+    r=read(REPLAY/'latest.json')
+    inv=plan.get('inventory',{})
+    def timestamp(value):
+        try:
+            t=datetime.fromisoformat(value)
+            if t.tzinfo:
+                return t.astimezone(KST)
+        except (ValueError,TypeError):
+            pass
+        return datetime.min.replace(tzinfo=KST)
+    checks={
+        'integrity':ok,
+        'daily':prices.get('daily',{}).get('through')==prev and prices['daily'].get('sma121') is not None,
+        'regular_close':prices.get('daily',{}).get('closeVerified') is True,
+        'minute':prices.get('minute',{}).get('through')==prev and not prices['minute'].get('gapDays',{}).get(prev),
+        'fresh':prices.get('symbol')=='010060' and prices.get('status') in ('READY','PARTIAL')
+                and prices.get('lastAttempt',{}).get('status')=='OK'
+                and at.replace(hour=7,minute=30,second=0,microsecond=0)<=timestamp(prices.get('as_of'))<=at,
+        'patterns':all(prices.get('patterns',{}).get(i,{}).get('status') in ('matched','no_match')
+                       for i in ('1d','1w')),
+        'collect':step('collect').get('status')=='COLLECTED',
+        'verified':v.get('status')=='VERIFIED' and bool(v.get('records')) and v['records']==plan.get('records'),
+        'paper':step('decision').get('status') in ('PAPER_READY','ALREADY_SAVED') and plan.get('mode')=='PAPER_ONLY'
+            and plan.get('decisionEligible') is False and plan.get('date')==day
+            and at.replace(hour=8,minute=40,second=0,microsecond=0)<=timestamp(plan.get('completed'))<
+            at.replace(hour=8,minute=50,second=0,microsecond=0),
+        'inventory':all(k in inv and inv[k]>=0 and inv[k]==plan.get('seed',{}).get(k) for k in ('cash','shares')),
+        'r3':r.get('policy')=='OCI-20261219-R3' and r.get('mode')=='PAPER_ONLY' and r.get('decisionEligible') is False
+            and r.get('date')==day and r.get('status')=='PREOPEN',
+    }
+    return dict(date=day,previous=prev,status='PAPER_CHECKED' if all(checks.values()) else 'HOLD',
+                checks=checks,decisionEligible=False,automaticPolicy='Point B',comparison='R3')
+
+
+def main():
+    os.umask(0o077)
+    parser=argparse.ArgumentParser()
+    sub=parser.add_subparsers(dest='cmd',required=True)
+    a=sub.add_parser('add')
+    a.add_argument('ticker')
+    a.add_argument('name')
+    sub.add_parser('diagnose').add_argument('ticker')
+    for action in ['sync','repair','backup','status','audit','preopen']:
+        sub.add_parser(action)
+    args=parser.parse_args()
+    if args.cmd=='audit':
+        report=audit(datetime.now(KST))
+        print(json.dumps(report))
+        return int(report['storage']!='OK')
+    if args.cmd=='status':
+        print(json.dumps(status(),ensure_ascii=False))
+        return
+    HOME.mkdir(parents=True,exist_ok=True,mode=0o700)
+    if HOME.is_symlink() or HOME.stat().st_uid!=os.getuid() or HOME.stat().st_mode&0o077:
+        raise ValueError('PRIVATE_ROOT_REQUIRED')
+    if args.cmd=='add':
+        add(args.ticker,args.name)
+    elif args.cmd=='diagnose':
+        if args.ticker not in active():
+            raise ValueError('UNKNOWN_SYMBOL')
+        diagnose(args.ticker)
+    elif args.cmd=='backup':
+        with (HOME/'registry.lock').open('a') as reg, (HOME/'watch-prices.lock').open('a') as prices:
+            for lock in (reg,prices):
+                fcntl.flock(lock,fcntl.LOCK_EX)
+            backup()
+    elif args.cmd=='preopen':
+        report=preopen(datetime.now(KST))
+        print(json.dumps(report))
+        save(HOME/'checks'/(report['date']+'.json'),report)
+        return int(report['status'] not in ('CLOSED','PAPER_CHECKED'))
+    else:
+        sync(list(active()),args.cmd=='repair')
+
+
+if __name__=='__main__':
+    sys.exit(main())
