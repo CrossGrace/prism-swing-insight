@@ -26,6 +26,9 @@ const p = {
   restingDepth: 6,
 };
 const ticker = '010060';
+// R4 reserves whole shares at submission. Later fills never use a future mark.
+export const R4_SIZING = 'R4_MARKED_EQUITY_V1';
+
 const POINT_B_POLICY_V1 = 'point-b-research-v1';
 const POINT_B_POLICY_V2 = 'point-b-research-v2';
 const POINT_B_POLICY_VERSIONS = [POINT_B_POLICY_V1, POINT_B_POLICY_V2];
@@ -349,9 +352,6 @@ async function decide(date, input, capture, policyVersion = POINT_B_POLICY_V1) {
   }
 }
 
-// R4 reserves whole shares at submission. Later fills never use a future mark.
-export const R4_SIZING = 'R4_MARKED_EQUITY_V1';
-
 // The same Point B accounting applies on both sides. A missing decision never authorizes a buy.
 function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1, snapshot = null, paper = null) {
   const capital = POINT_A.initialCapital,
@@ -384,12 +384,12 @@ function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1, snapsh
         pending.clear();
       }
       if (exited || !anchor || position?.sold || ((plans || replace) && (op?.status !== 'ALLOW' || !ceiling))) return;
-      const dip = op?.entryDip ?? p.entryDip, step = op?.spacing ?? p.addStepPct;
-      const weights = position?.weights ?? plan?.weights ?? p.weights;
       const marked = paper?.sizing === R4_SIZING;
       const equity = cash + shares * ceiling;
       if (marked) requireThat(Number.isFinite(equity) && equity >= 0 && ceiling > 0, 'INVALID_R4_MARK');
       let available = cash;
+      const dip = op?.entryDip ?? p.entryDip, step = op?.spacing ?? p.addStepPct;
+      const weights = position?.weights ?? plan?.weights ?? p.weights;
       let previous = replace ? Math.min(ceiling, (position?.lastLimit ?? Infinity) - 500) : Infinity;
       for (let i = position?.stage ?? 0; i < p.restingDepth; i++) {
         const price = anchor * (1 - dip / 100) * (1 - step / 100) ** i;
