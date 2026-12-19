@@ -1,0 +1,35 @@
+# PRISM 로컬 운영
+
+관심종목 등록·DB 점검·누락 복구·분봉 진단·장전 확인은 [$prism-watchlist](skills/prism-watchlist/SKILL.md)를 사용합니다.
+Windows에서 링크가 일반 텍스트로 보이면 위 기준본을 읽습니다. WSL Ubuntu-24.04에서 로컬 DB를 사용합니다.
+대시보드는 결과를 조회합니다. 사용자 요청 없이 실계좌 주문, SHADOW, 신규 기업별 유료 수집을 켜지 않습니다.
+
+| 요청 | WSL 명령 |
+|---|---|
+| DB 상태 확인 | `~/.local/bin/prism-watch status` |
+| 확인한 종목 등록과 2일 분봉 진단 | `~/.local/bin/prism-watch add 005850 에스엘` |
+| 시세 증분 동기화 | `~/.local/bin/prism-watch sync` |
+| 특정 종목 누락 복구 | `~/.local/bin/prism-watch prices sync 005850 --repair` |
+| 패턴 검색 | `~/.local/bin/prism-watch prices pattern 005850 --interval 5m` |
+| 기업자료 확인 | `~/.local/bin/prism-watch company status` |
+| 무결성·백업 확인 | `~/.local/bin/prism-watch backup` |
+| 장전 증거 대조 | `~/.local/bin/prism-watch preopen` |
+
+Windows에서는 `wsl.exe -d Ubuntu-24.04 -u lucki -- /home/lucki/.local/bin/prism-watch status`를 사용합니다.
+배포·작업 재개 시 운영 인수인계 파일과 API.md, 정규 실행 전 [장전 체크리스트](docs/MONDAY_PREOPEN_2026-12-21_ko.md)를 읽습니다.
+
+## 운영 경계
+
+- 관심종목 DB는 ~/.local/state/prism-watchlist/market/mi.sqlite3입니다. 기존 DB1과 같은 검증 코드를 사용하는 별도 보관본입니다. 종목별 JSON은 조회용 결과입니다. 기존 DB1 18787, 독립 시황 DB 18786, 모의 판단 자료를 혼동하지 않습니다.
+- 등록부는 symbols.json입니다. 시장 데이터 추가는 기업자료 비용 승인과 분리합니다. 005850의 상세자료와 장전 수집은 승인됐습니다. 공통 거시자료는 OCI의 기존 수집을 재사용합니다.
+- WSL 사용자 타이머는 prism-watch-sync, prism-watch-company, prism-watch-preopen, prism-watch-backup입니다. Windows에서는 PRISM-WSL-LocalRuntime으로 로그인 중 실행을 유지합니다. 로그인·전원·시간대·다음 실행과 마지막 종료 결과를 함께 확인합니다.
+- 백업은 전용 backups 아래 최근 7회입니다. manifest.json 해시와 별도 복원본 무결성을 재확인한 후 장애 복구 시에만 잠금 및 원본 보존을 거쳐 교체합니다. 과거 시점에 나중에 받은 자료를 끼워 넣지 않습니다.
+
+## 조회와 수집 검증
+
+- 먼저 `~/.local/bin/prism-watch audit`를 실행합니다. storage는 무결성·중복·백업 해시·공개된 요약과 DB의 일치 여부입니다. closeVerified와 과거 분봉 공백은 따로 확인합니다. status의 lastAttempt가 OK인지, 해당 거래일 예약 이후 수신했는지 확인합니다.
+- 신규 등록은 KIS의 종목 코드와 한글 종목명 일치를 확인한 뒤 최소 일봉 121거래일, 완료한 분봉 2거래일과 오늘 완료된 구간을 요청합니다. 이력이 짧으면 실제 자료만 저장합니다. 진단은 완전한 두 거래일이 필요합니다. 과거 장전 판단이나 유료 기업 수집은 시작하지 않습니다.
+- 보관 위치는 종목별 history/한국날짜/수신시각.json입니다. 실측 일봉과 분봉은 SQLite에 시점별로 남습니다. 동일 봉은 중복 적재하지 않습니다. 5분봉과 주봉은 완전한 하위 봉으로 계산합니다. 1분·5분 검색은 최대 62거래일을 읽습니다.
+- 시세는 평일 07시 30분, 09시부터 16시까지 매시 04분, 15시와 16시 40분에 갱신합니다. 15시 40분부터 당일 일봉을 요청합니다. 장중 분봉은 예약 시점까지 닫힌 구간입니다. 08시 18분 기업 수집은 에스엘만 승인됐습니다. 매일 16시 30분 백업, 평일 08시 55분 점검입니다.
+- 거래일 달력은 30일 미만이 남으면 KIS CTCA0903R의 연속 날짜와 기존 4일을 대조해 연장합니다. 거래소의 [연초 지연 개장 공지](https://kind.krx.co.kr/investwarn/investattentEtcMarket.do?method=searchInvestAttentEtcMarketMain)를 반영했습니다. 2027년 10월 말 전에 다음 수능일 등 특수 거래시간을 검증해 tools/watch_calendar.py를 갱신합니다. 증빙이 없는 날짜를 임의로 영업일로 만들지 않습니다.
+- 전용 조회는 WSL 127.0.0.1 포트 18790의 GET /api/market/read와 /api/pattern/search입니다. 기존 DB1 READER.env의 Bearer 인증으로 symbol, as_of, origin=receipt, interval을 보냅니다. 5m 검색에는 threshold=0.70을 지정합니다. 일봉의 closeCheck와 decisionEligible=false를 확인합니다. 조회 권한으로 수집을 실행할 수 없습니다.

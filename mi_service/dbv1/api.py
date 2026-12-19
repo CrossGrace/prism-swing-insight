@@ -30,6 +30,11 @@ class Handler(BaseHTTPRequestHandler):
         writer = url.path.startswith('/api/collection/')
         key = server.writer if writer else server.reader
         check(key and hmac.compare_digest(auth[0],'Bearer '+key),'DENIED',403)
+        watch = getattr(server,'watch',None)
+        if watch:
+            check(self.command=='GET' and url.path in ('/api/market/read','/api/pattern/search')
+                  and q.get('origin')=='receipt' and q.get('format','json')=='json','DENIED',403)
+            server.store = watch(q.get('symbol'))
         is_reference = url.path==reference_job.ROUTE
         if is_reference:
             check(writer and getattr(server,'reference_refresh',False) and server.reference_root,'DENIED',403)
@@ -62,18 +67,18 @@ class Handler(BaseHTTPRequestHandler):
             origin,fmt = q.pop('origin','live'),q.pop('format','json')
             reference = getattr(server,'reference_root',None)
             check(origin in ('live','reconstructed') or
-                  (origin=='receipt' and (pattern_path or (market_path and reference))) or
+                  (origin=='receipt' and (pattern_path or (market_path and (reference or watch)))) or
                   (origin=='reference' and reference and not market_path and not pattern_path))
             check(t<=server.store.clock())
             # Archived text is dated by receipt and insertion, independent of KIS coverage.
             check(origin=='reference' or server.store.cal.session(local_day(t)) or
-                  (reference and origin=='receipt' and server.store.cal.covers(local_day(t))),'NOT_SESSION',404)
+                  ((reference or watch) and origin=='receipt' and server.store.cal.covers(local_day(t))),'NOT_SESSION',404)
             if pattern_path:
                 check(fmt=='json')
                 fn = pattern.read
             elif market_path:
                 check(set(q)<={'bars','indicators','interval'} and fmt in ('json','png'))
-                if origin=='receipt':
+                if origin=='receipt' and not watch:
                     check(s=='010060' and q.get('interval','1d') in ('1d','1w') and
                           server.store.config.get('kis_receipts'))
                 fn = market.read
@@ -86,6 +91,8 @@ class Handler(BaseHTTPRequestHandler):
                 data = fn(server.store,db,s,t,origin,q)
             if origin=='receipt':
                 data['decisionEligible'] = False
+        if watch and data.get('interval')=='1d':
+            data['closeCheck'] = server.latest_close(server.store,s,t)
         data.update(symbol=s,as_of=t,origin=origin,retrospective=origin in ('reconstructed','reference'),
                     calendar=server.store.rev,lane=server.store.lane)
         data['version'] = digest([url.path,q,data])

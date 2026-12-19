@@ -48,20 +48,28 @@ def _points(closes):
 
 def _intervals(store, origin):
     if origin=='receipt':
+        if store.config.get('watch_prices') == 1:
+            return PROFILES
         check(store.config.get('kis_receipts'), 'RECEIPT_DISABLED')
         return ('1d','1w')
     return PROFILES
 
 
-def refresh(store, t, origin='live'):
+def _allowed(store, ticker, origin):
+    if store.config.get('watch_prices') == 1:
+        return origin == 'receipt' and ticker in store.config.get('symbols', [])
+    return ticker == '010060' and ticker in store.config.get('symbols', [ticker])
+
+
+def refresh(store, t, origin='live', *, ticker='010060'):
     """Explicit local writer. Refresh only current snapshots, never backdate readiness."""
     check(origin in ('live','reconstructed','receipt'))
     t = stamp(t)
-    check('010060' in store.config.get('symbols', ['010060']))
+    check(_allowed(store, ticker, origin))
     results = {}
     with store.write() as db:
         for interval in _intervals(store, origin):
-            runs, meta = market.series(store, db, '010060', t, interval, origin)
+            runs, meta = market.series(store, db, ticker, t, interval, origin)
             if meta['status'] != 'current':
                 results[interval] = meta['status']
                 continue
@@ -98,7 +106,7 @@ def read(store, db, s, t, origin, q):
     check((origin in ('live','receipt') and 'availability' not in q) or
           (origin=='reconstructed' and q.get('availability')=='published'))
     intervals = _intervals(store, origin)
-    check(s == '010060' and s in store.config.get('symbols', [s])
+    check(_allowed(store, s, origin)
           and interval in intervals and set(q) <= {'interval','threshold','limit','context','window','horizon','availability'})
     default_window, default_horizon, ceiling = PROFILES[interval]
     check(interval != '5m' or 'threshold' in q)
@@ -114,7 +122,7 @@ def read(store, db, s, t, origin, q):
                   threshold=threshold, limit=limit, metric='z-euclidean-rms.v1', matches=[], query=None,
                   context={k:_current(store,db,s,t,k,origin)[1] for k in context})
     if interval in ('1m','5m') and result['status']=='stale':
-        opening = store.cal.session(local_day(t)).open_at
+        opening = next(d.open_at for d in reversed(store.cal.sessions) if d.date<=local_day(t))
         if result['expected_end'] < shift(opening, window*int(interval[0])*60):
             result['status'] = 'insufficient'
     if result['status'] != 'current':

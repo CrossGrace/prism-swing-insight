@@ -1,0 +1,231 @@
+"""Exercise real DB1 boundaries with offline symbol-isolated prices."""
+import pytest
+
+from tools import watch_prices as w
+
+
+T = '2026-12-18T07:00:00.000000+00:00'
+D = '2026-12-18'
+SL = '005850'
+OCI = '010060'
+
+
+@pytest.fixture()
+def store(tmp_path):
+    cfg = w.calendar(dict(source='KRX.test', coverage={'from': '2026-07-16', 'to': '2026-12-31'},
+                          sessions=[dict(date=d, open='09:00', close='15:30') for d in
+                                    ('2026-07-16', '2026-07-17', '2026-12-17', D)]), [OCI, SL])
+    root = tmp_path/'market'
+    w.initialize(root, cfg, 'fixture')
+    return w.Store(root, clock=lambda: w.shift(T, 5))
+
+
+def record(price, flag='00'):
+    return dict(stck_bsop_date=D.replace('-', ''), flng_cls_code=flag, mod_yn='N',
+                prtt_rate='0.00', revl_issu_reas='', **dict.fromkeys(w.WIRE, str(price)))
+
+
+def test_deduplicated_revision_and_quarantine(store):
+    assert not store.cal.session('2026-07-17')
+    assert w.append(store, SL, '1d', [(D, record(100))], T) == 1
+    assert w.append(store, SL, '1d', [(D, record(100))], w.shift(T, 1)) == 0
+    assert w.append(store, OCI, '1d', [(D, record(200))], T) == 1
+    assert w.append(store, SL, '1d', [(D, record(110, '02'))], w.shift(T, 2)) == 1
+    assert w.prices(store, SL, '1d', T) == []
+    assert w.prices(store, SL, '1d', store.clock()) == []
+    assert len(w.prices(store, OCI, '1d', store.clock())) == 1
+    with pytest.raises(w.Fault, match='CONFLICT'):
+        w.append(store, SL, '1d', [(D, record(120))], T)
+    assert w.append(store, SL, '1d', [(D, record(130))], w.shift(T, 4)) == 1
+    assert w.decode(w.prices(store, SL, '1d', store.clock())[0]['ohlcv'])['close'] == '130'
+
+
+def test_missing_mid_session_and_scope(store):
+    day = store.cal.session(D)
+    labels = w.labels(day, T)
+    assert len(labels) == 380 and labels[-1] == '151900'
+    missing = labels.pop(32)
+    bars = [(D, [label] + [100 + i % 4]*5) for i, label in enumerate(labels)]
+    w.append(store, SL, '1m', bars, T)
+    assert w.missing([day], T, w.inventory(store, SL, store.clock())) == {D: [missing]}
+    assert w.search(store, SL, '5m', store.clock())['coverage']['complete'] == 75
+    assert w.search(store, OCI, '5m', store.clock())['status'] == 'no_data'
+    with pytest.raises(w.Fault):
+        w.search(store, '010120', '1m', store.clock())
+    w.append(store, SL, '1m', [(D, [missing] + [111.0]*5)], T)
+    assert not w.missing([day], T, w.inventory(store, SL, store.clock()))
+    assert w.search(store, SL, '5m', store.clock())['coverage']['complete'] == 76
+    assert w.append(store, SL, '1m', [(D, [missing] + [111]*5)], T) == 0
+
+
+def test_reject_bad_data_atomically(store):
+    with pytest.raises(w.Fault, match='MINUTE_PHASE'):
+        w.append(store, SL, '1m', [(D, ['090000'] + [101]*5), (D, ['152000'] + [101]*5)], T)
+    assert not w.inventory(store, SL, store.clock())
+    with pytest.raises(w.Fault, match='FUTURE'):
+        w.append(store, OCI, '1d', [(D, record(222))], w.shift(T, -7200))
+
+
+def test_no_credentials_or_order_url():
+    class Client:
+        app_key = app_secret = 'fixture'
+
+        def ensure_token(self):
+            return 'fixture'
+
+        def _get_json(self, request):
+            assert request.get_method() == 'GET' and request.full_url.startswith(w.BASE_URL + w.DAILY)
+            assert 'FID_ORG_ADJ_PRC=1' in request.full_url and 'FID_INPUT_ISCD=' + SL in request.full_url
+            return {'rt_cd': '0', 'msg_cd': 'MCA00000', 'output1': {'stck_shrn_iscd': OCI}, 'output2': []}
+    with pytest.raises(w.Fault, match='KIS_DAILY_RESPONSE'):
+        w.daily_page(Client(), SL, [D])
+
+
+def test_preopen_and_delayed_finalization(store):
+    clock = lambda hhmm: w.instant(D + 'T' + hhmm + ':00+09:00')
+    for t in ('08:40', '09:00', '15:20', '15:39'):
+        assert w.daily_due(store, clock(t))[-1].date == '2026-12-17'
+    assert w.phase(store, clock('08:40')) == 'PREOPEN'
+    assert w.phase(store, clock('10:01')) == 'CONTINUOUS'
+    assert w.phase(store, clock('15:39')) == 'AWAITING_CLOSE'
+    assert w.phase(store, clock('15:40')) == 'CLOSED'
+    assert w.daily_due(store, clock('15:40'))[-1].date == D
+    assert w.phase(store, w.shift(T, 86400)) == 'CLOSED'
+
+
+def test_regular_close_checks_last_auction_not_current_quote(store, monkeypatch):
+    class Client:
+        def ensure_token(self):
+            pass
+
+        def _minute_page(self, ticker, day, label):
+            assert (ticker, day, label) == (SL, '20261218', '153000')
+            return dict(output1=dict(stck_prpr='50800'), output2=[
+                dict(stck_bsop_date=day, stck_cntg_hour=label, stck_prpr='50100', cntg_vol='12625')])
+
+    monkeypatch.setattr(w, 'now', lambda: T)
+    w.verify_close(store, Client(), SL, store.cal.session(D))
+    row = w.close_info(store, SL, D, T, 50800)
+    assert row['regularClose'] == 50100 and not row['closeVerified'] and row['closeStatus'] == 'MISMATCH'
+    assert w.close_info(store, SL, D, w.shift(T, -1), 50100)['closeStatus'] == 'MISSING'
+    assert w.close_info(store, SL, D, T, 50100)['closeVerified']
+    assert w.close_info(store, OCI, D, T, 50100)['regularClose'] is None
+
+
+def test_cooldown_has_one_retry_and_no_generic_reissue(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(w.time, 'sleep', sleeps.append)
+
+    class Client:
+        def __init__(self, code):
+            self.code = code
+            self.calls = 0
+
+        def ensure_token(self):
+            self.calls += 1
+            raise w.KISHTTPError(403, self.code)
+
+    limited = Client('EGW00133')
+    with pytest.raises(w.KISHTTPError):
+        w.token(limited)
+    assert sleeps == [61] and limited.calls == 2
+    other = Client('UNKNOWN')
+    with pytest.raises(w.KISHTTPError):
+        w.token(other)
+    assert sleeps == [61] and other.calls == 1
+
+
+def test_error_preserves_last_observed_data(tmp_path):
+    saved = tmp_path/'prices.json'
+    previous = dict(symbol=SL, decisionEligible=False, status='PARTIAL', as_of=T, daily={'count': 121})
+    w.save(saved, previous)
+    merged = w.failed(saved, SL, ValueError('sensitive payload'))
+    assert merged.pop('lastAttempt')['reason'] == 'ValueError'
+    assert previous == merged
+    assert w.failed(saved, OCI, ValueError())['status'] == 'ERROR'
+
+
+def test_calendar_overlap_and_special_hours(store):
+    from datetime import date, timedelta
+    cfg = store.config
+    cfg['sessions'] += [dict(date=f'2026-12-{i}', sequence=i-25, open='09:00',close='15:30') for i in range(28,31)]
+    rows = [dict(bass_dt=(date(2026,12,28)+timedelta(days=i)).strftime('%Y%m%d'),
+                 opnd_yn='Y' if i in (0,1,2,7,8) else 'N') for i in range(9)]
+    updated = w.watch_calendar.extend(cfg,rows)
+    cal = w.watch_calendar.SessionCalendar(updated)
+    assert cal.last=='2027-01-05' and cal.session('2027-01-01') is None
+    assert cal.session('2027-01-04').open=='10:00'
+    assert len(w.labels(cal.session('2027-01-04'),'2027-01-05T00:00:00+00:00'))==320
+    assert cfg['coverage']['to']=='2026-12-31'
+    with pytest.raises(w.Fault,match='SEQUENCE'):
+        w.watch_calendar.extend(cfg,rows[:5]+rows[6:])
+    rows[3]['opnd_yn']='Y'
+    with pytest.raises(w.Fault,match='CONFLICT'):
+        w.watch_calendar.extend(cfg,rows)
+
+
+def test_local_reader_only_registered_receipts(store):
+    from http.client import HTTPConnection
+    from threading import Thread
+    from urllib.parse import urlencode
+    from tools.watch_server import reader
+    from mi_service.dbv1.core import check
+    w.append(store, SL, '1d', [(D,record(100))], T)
+    w.verify_close(store,None,SL,store.cal.session(D))
+    def allowed(s):
+        check(s==SL,'UNREGISTERED',404)
+        return store
+    with reader('fixture',0) as server:
+        server.watch=allowed
+        worker=Thread(target=server.serve_forever,daemon=True)
+        worker.start()
+        try:
+            def call(endpoint='market/read',method='GET',auth=True,**params):
+                q=dict(symbol=SL,as_of=store.clock(),interval='1d',origin='receipt')
+                q.update(params)
+                conn=HTTPConnection(*server.server_address,timeout=4)
+                conn.request(method,'/api/'+endpoint+'?'+urlencode(q),
+                             headers={'Authorization':'Bearer fixture'} if auth else {})
+                res=conn.getresponse()
+                data=w.decode(res.read())
+                conn.close()
+                return res.status,data
+            status,data=call()
+            assert status==200 and data['decisionEligible'] is False
+            assert data['closeCheck']['closeStatus']=='MISSING'
+            assert data['closeCheck']['dailyClose']==100
+            assert call('pattern/search')[0]==200
+            assert call(auth=False)[0]==403
+            assert call(method='POST')[0]==403
+            assert call('collection/run',method='POST')[0]==403
+            assert call('intelligence/read')[0]==403
+            assert call(symbol=OCI)[0]==404
+            assert call(origin='live')[0]==403
+            assert call(as_of=w.shift(T,6))[0]==400
+        finally:
+            server.shutdown()
+            worker.join(2)
+
+
+def test_enroll_checks_real_name_before_registry():
+    class Client:
+        app_key=app_secret='fixture'
+        def ensure_token(self):
+            return 'fixture'
+        def _get_json(self,request):
+            return dict(rt_cd='0',msg_cd='MCA00000',output1=dict(stck_shrn_iscd=SL,hts_kor_isnm='에스엘'),
+                        output2=[record(100)])
+    assert D in w.daily_page(Client(),SL,[D],'에스엘')
+    with pytest.raises(w.Fault,match='ISSUER_MISMATCH'):
+        w.daily_page(Client(),SL,[D],'OCI홀딩스')
+
+
+def test_rollover_missing_entire_day_is_not_previous_match(store):
+    before='2026-12-17'
+    bars=[(before,[t]+[100+i%3]*5) for i,t in enumerate(w.labels(store.cal.session(before),T))]
+    w.append(store,SL,'1m',bars,T)
+    assert w.search(store,SL,'1m',store.clock())['status']=='stale'
+    w.append(store,SL,'1m',[(D,['151900']+[104]*5)],T)
+    with store.read() as db:
+        view=w.market.read(store,db,SL,store.clock(),w.ORIGIN,dict(interval='1m',bars='1'))
+        assert not view['gaps'] and view['points'][0]['day']==D
