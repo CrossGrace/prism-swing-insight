@@ -222,6 +222,9 @@ export function paperRuns(data) {
       curve:[{date:study.from,net:0},...study.days.map(d=>({date:d.date,net:d[id]}))],
       source:'저장된 모의 체결 · 기본 비용 반영'});
   }
+  if (pattern?.r3?.mode==='PAPER_ONLY' && pattern.r3.decisionEligible===false)
+    runs.push({...pattern.r3,id:'r3',name:'R3 · 장중 비교',prices,
+      source:'과거 모의 체결 · 장전 진입 배수와 매시간 유사 패턴을 적용한 독립 비교입니다.'});
   if (pattern) for (const [id,name] of Object.entries(patternNames)) {
     if (id==='base') continue;
     runs.push({id,name,...pattern.scenarios.normal[id],prices,...pattern.ledgers?.[id],

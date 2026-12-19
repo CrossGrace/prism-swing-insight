@@ -360,6 +360,16 @@ export function investmentDetail({add,button},box,run,loadMinute,journal) {
   const header=add(box,'div',null,'trade-heading');
   add(header,'h2',run.name||'이름 미확인');
   add(header,'small',run.source);
+  if (run.id==='r3') {
+    add(box,'p','첫 매수 10% × Luna 배수 · 기본 간격 0.625% · 적극매수 간격 0.375% · 6차 한도 · 익절 7·9·11%');
+    const x=run.latest;
+    const status={PENDING:'시작 대기',PREOPEN:'장전',INTRADAY:'장중',MARKED:'마감',CLOSED:'휴장'};
+    let line='별도 모의 추적 ('+run.firstDay+'부터) · ';
+    line+=x?kst(x.updated)+' 기준 '+lookup(status,x.status):'최근 상태 미확인';
+    if (Number.isFinite(x?.candidate) && Number.isFinite(x?.fixed))
+      line+=' · 누적 R3 '+signed(x.candidate)+' / 포인트 B '+signed(x.fixed);
+    add(box,'small',line);
+  }
   const stats=add(box,'div',null,'trade-stats');
   for (const side of ['buy','sell']) {
     const item=add(stats,'div',null,side);

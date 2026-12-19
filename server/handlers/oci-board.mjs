@@ -3,6 +3,7 @@ import {prepared, stats} from '../../tools/pointb_session.mjs';
 import {researchReplay} from '../../tools/point_b_agentic.mjs';
 import {readFile, stat} from 'node:fs/promises';
 import {join} from 'node:path';
+import {isDeepStrictEqual as same} from 'node:util';
 import {parseEnv} from 'node:util';
 import {get} from 'node:http';
 
@@ -153,7 +154,7 @@ export async function attachBoard(result, env = process.env) {
   if (board.study && body.view==='paper-policy') {
     const days=await optional(async()=>prepared(await studyPrices(env.PRISM_OCI_STUDY,board.study)));
     if (days) board.prices=days.map(({date,bars,high,low,close})=>({date,open:bars[0].open,high,low,close}));
-    board.pattern=await optional(()=>readPatterns(root,board.study,days));
+    board.pattern=await optional(()=>readPatterns(root,board.study,days,env.PRISM_OCI_R3));
   }
   if (board.schedule)
     board.intraday=await optional(()=>intraday(root,day(asOf)));
@@ -233,9 +234,13 @@ export function patternStudy(report, study) {
 export function patternLedger(days, report, method) {
   const revisions=new Map(days.slice(1).map(({date})=>[date,changes(report.signals[date],method)]));
   const run=researchReplay(days,null,false,{changes:revisions});
+  return verifiedLedger(days,run,report.scenarios.normal[method]);
+}
+
+function verifiedLedger(days,run,saved) {
   const curve=[];
   const result=stats(days,run,false,(date,net)=>curve.push({date,net}));
-  const saved=report.scenarios.normal[method];
+
   requireValue(['net','drawdown','count','entries','shares'].every(k=>result[k]===saved[k]) &&
     result.trades.every((t,i)=>Object.keys(t).every(k=>t[k]===saved.trades[i]?.[k])));
   const sessions=new Map(days.map(d=>[d.date,d.bars]));
@@ -244,12 +249,68 @@ export function patternLedger(days, report, method) {
   return {curve,fills,settlements:settlements(saved)};
 }
 
-async function readPatterns(root, study, days) {
+// Compare the frozen R3 ledger to this study's bars and original hourly signals.
+// Nothing in this projection is an order or an input to the morning decision.
+export function r3Ledger(days, study, signals, active, audit) {
+  const policy={dip:10,gap:0.625,take:[7,9,11],hour:'pattern',weight:[15,15,15,15,20,20,0],strength:1};
+  requireValue(active.mode==='PAPER_ONLY' && active.decisionEligible===false &&
+    active.name==='OCI-20261219-R3' && active.symbol==='010060' && date(active.firstDay) &&
+    active.firstDay>study.to && same(active.c,policy) && same(audit.c,policy));
+  const plans=new Map(), revisions=new Map();
+  requireValue(days.length===study.days.length+1 && days[0].date===study.from &&
+    Object.keys(audit.plans).length===study.days.length && Object.keys(audit.amendments).length===study.days.length);
+  for (const [i,row] of study.days.entries()) {
+    const d=row.date, op=audit.plans[d];
+    const allow=row.action!=='AVOID' && row.risk!=='HIGH';
+    requireValue(d===days[i+1].date && Number.isFinite(op.entryDip) && op.entryDip>=7.5 && op.entryDip<=12.5 &&
+      same(op,{status:allow?'ALLOW':'WAIT',entryDip:op.entryDip,spacing:policy.gap,targets:policy.take,weights:policy.weight}));
+    const updates=allow?changes(signals[d],policy.hour):[];
+    requireValue(same(updates,audit.amendments[d]));
+    plans.set(d,op);
+    revisions.set(d,updates);
+  }
+  const run=researchReplay(days,plans,false,{changes:revisions});
+  const saved=audit.audit.final;
+  requireValue(same(run.events,audit.fills) && same(stats(days,run),saved));
+  return {mode:'PAPER_ONLY',decisionEligible:false,firstDay:active.firstDay,
+    ...pick(saved,'net drawdown count wins losses winRate avgWin avgLoss payoff'),
+    ...verifiedLedger(days,run,saved)};
+}
+
+async function readR3(dir,days,study,signals) {
+  async function load(name) {
+    const path=join(dir,name);
+    requireValue((await stat(path)).size<2000000);
+    return JSON.parse(await readFile(path,'utf8'));
+  }
+  const active=await load('active.json');
+  const view=r3Ledger(days,study,signals,active,await load('audit.json'));
+  view.latest=await optional(async()=>{
+    const r=await load('latest.json');
+    requireValue(r.policy===active.name && r.mode==='PAPER_ONLY' && r.decisionEligible===false &&
+      date(r.date) && day(r.updated)===r.date && ['PENDING','PREOPEN','INTRADAY','MARKED','CLOSED'].includes(r.status));
+    const current={date:r.date,status:r.status,updated:new Date(r.updated).toISOString()};
+    if (['PREOPEN','INTRADAY','MARKED'].includes(r.status)) {
+      requireValue(r.from===active.firstDay && r.date>=r.from);
+      for (const side of ['fixed','candidate']) {
+        const m=r[side].totals;
+        if (m===null && r.status==='PREOPEN') continue;
+        requireValue(Number.isFinite(m.net));
+        current[side]=m.net;
+      }
+    }
+    return current;
+  });
+  return view;
+}
+
+async function readPatterns(root, study, days, r3Dir) {
   const path=join(root,'paper','pattern-comparison.json');
   requireValue((await stat(path)).size<1000000);
   const report=JSON.parse(await readFile(path,'utf8'));
   const view=patternStudy(report,study);
   if (days) {
+    if (r3Dir) view.r3=await optional(()=>readR3(r3Dir,days,study,report.signals));
     view.ledgers={};
     for (const method of candidates)
       view.ledgers[method]=await optional(()=>patternLedger(days,report,method));
