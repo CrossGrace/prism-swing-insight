@@ -350,7 +350,7 @@ async function decide(date, input, capture, policyVersion = POINT_B_POLICY_V1) {
 }
 
 // The same Point B accounting applies on both sides. A missing decision never authorizes a buy.
-function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1, snapshot = null) {
+function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1, snapshot = null, paper = null) {
   const capital = POINT_A.initialCapital,
     slip = (stress ? 40 : p.slip) / 10000;
   const fee = p.fee / 10000,
@@ -364,25 +364,49 @@ function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1, snapsh
     shares = 0,
     completed = 0,
     pendingStop = null;
+  if (paper?.seed) {
+    ({cash, shares, position} = structuredClone(paper.seed));
+    if (position) position.day = -position.age;
+  }
+  let book;
   for (const [day, { date, priorCompleteClose, bars }] of days.entries()) {
     const plan = plans?.get(date);
     const anchor = position?.anchor ?? priorCompleteClose;
     const pending = new Map();
-    if (anchor > 0 && !position?.sold && (!plans || (plan?.status === 'ALLOW' && priorCompleteClose > 0))) {
-      const dip = plan?.entryDip ?? p.entryDip,
-        step = plan?.spacing ?? p.addStepPct;
+    let targets = plan?.targets ?? p.targets;
+    let exited = false;
+    function submit(op, activeMinute, ceiling, replace = false) {
+      if (replace) {
+        for (const item of pending.values()) item.status = 'REPLACED';
+        pending.clear();
+      }
+      if (exited || !anchor || position?.sold || ((plans || replace) && (op?.status !== 'ALLOW' || !ceiling))) return;
+      const dip = op?.entryDip ?? p.entryDip, step = op?.spacing ?? p.addStepPct;
       const weights = position?.weights ?? plan?.weights ?? p.weights;
+      let previous = replace ? Math.min(ceiling, (position?.lastLimit ?? Infinity) - 500) : Infinity;
       for (let i = position?.stage ?? 0; i < p.restingDepth; i++) {
-        const limit = Math.floor((anchor * (1 - dip / 100) * (1 - step / 100) ** i) / 500) * 500;
-        if (limit <= 0 || (plans && limit > priorCompleteClose)) break;
-        const order = { date, stage: i + 1, limit, weight: weights[i], activeMinute: 540, status: 'EXPIRED' };
+        const price = anchor * (1 - dip / 100) * (1 - step / 100) ** i;
+        const limit = Math.floor(Math.min(price, previous) / 500) * 500;
+        if (limit <= 0 || (!replace && plans && limit > ceiling)) break;
+        const order = { date, stage: i + 1, limit, weight: weights[i], activeMinute, status: 'EXPIRED' };
         pending.set(i, order);
         orders.push(order);
+        if (replace) previous = limit - 500;
       }
     }
-    const targets = plan?.targets ?? p.targets;
+    submit(plan, paper ? days[day].sessionStartMinute : 540, priorCompleteClose);
+    const amendments = paper?.changes?.get(date) ?? [];
+    let cursor = 0;
+    function apply(minute) {
+      while (cursor < amendments.length && amendments[cursor].minute <= minute) {
+        const change = amendments[cursor++];
+        targets = change.targets ?? targets;
+        if (change.replace !== false) submit(change, change.minute, change.ceiling, true);
+      }
+    }
     for (const b of bars) {
       if (b.minute < 540) continue;
+      apply(b.minute);
       const liquid = Number.isFinite(b.volume) && b.volume > 0;
       const order = pending.get(position?.stage ?? 0);
       let bought = false;
@@ -410,6 +434,7 @@ function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1, snapsh
           shares += qty;
           cash -= qty * price * (1 + fee + slip);
           position.stage++;
+          if (paper) position.lastLimit = order.limit;
           bought = true;
           order.status = 'FILLED';
           pending.delete(order.stage - 1);
@@ -425,6 +450,7 @@ function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1, snapsh
         for (const item of pending.values()) item.status = 'CANCELLED_EXIT';
         pending.clear();
         if (!shares) {
+          exited = true;
           position = null;
           pendingStop = null;
           completed++;
@@ -482,9 +508,13 @@ function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1, snapsh
           sell(shares, b.close, 'TIME');
       }
     }
+    if (paper) {
+      apply(Infinity);
+      book = {pending:[...pending.values()], targets, exited};
+    }
   }
-  snapshot?.({cash, shares, position});
-  const value = shares * days.at(-1).bars.at(-1).close;
+  snapshot?.({cash, shares, position, ...(paper && {book})});
+  const value = shares * (days.at(-1).bars.at(-1)?.close ?? days.at(-1).priorCompleteClose);
   const result = {
     orders,
     events,
@@ -496,9 +526,9 @@ function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1, snapsh
 }
 
 // Independent local paper experiments. These results must never enter compare().on.
-export function researchReplay(days, plans, stress = false) {
+export function researchReplay(days, plans, stress = false, paper = null) {
   let account;
-  const result = simulate(days, plans, stress, POINT_B_POLICY_V2, state => {account = state;});
+  const result = simulate(days, plans, stress, POINT_B_POLICY_V2, state => {account = state;}, paper);
   return {...result, account, decisionEligible:false};
 }
 

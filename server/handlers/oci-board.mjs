@@ -141,6 +141,10 @@ export async function attachBoard(result, env = process.env) {
   if (body.view === 'live-status') include('market', () => readDb(root, 'market', asOf));
   if (body.view === 'market-intelligence') include('reference', () => readDb(root, 'intelligence', asOf));
   await Promise.all(tasks);
+  if (board.study && body.view==='paper-policy')
+    board.pattern=await optional(()=>readPatterns(root,board.study));
+  if (board.schedule)
+    board.intraday=await optional(()=>intraday(root,day(asOf)));
   if (tasks.length) body.oci = board;
   return result;
 }
@@ -173,4 +177,59 @@ export async function studySession(query, env = process.env) {
     return {ticker,view,date:target,bars};
   });
   return result ? {status:200, body:result} : {status:404,body:{state:'unavailable'}};
+}
+
+const candidates = ['drop','pattern','rebound','flow'];
+export function patternStudy(report, study) {
+  requireValue(report.mode==='PATTERN_REPLAY' && report.decisionEligible===false &&
+    report.from===study.from && report.to===study.to && study.days.some(d=>d.date===report.split));
+  const scenarios={};
+  for (const key of ['normal','stress','early','late']) {
+    scenarios[key]={};
+    for (const name of ['base',...candidates]) {
+      const m=report.scenarios[key][name];
+      requireValue(Number.isFinite(m.net) && Number.isFinite(m.drawdown) && m.drawdown>=0 &&
+        Number.isSafeInteger(m.count) && m.trades.length===m.count && m.wins+m.losses<=m.count);
+      if (name==='base' && study.scenarios[key])
+        requireValue(m.net===study.scenarios[key].base.net && m.drawdown===study.scenarios[key].base.drawdown);
+      scenarios[key][name]=pick(m,'net drawdown count wins losses winRate avgWin avgLoss payoff withoutBestPnlPct activeDays adjustedFills');
+    }
+  }
+  const days=study.days.map(({date})=>{
+    let prior=0;
+    const checks=list(report.signals[date],6).map(x=>{
+      requireValue(Number.isInteger(x.at) && x.at>prior && x.at%60===0 && x.at>=600 && x.at<=960);
+      prior=x.at;
+      const levels=candidates.map(k=>x.methods[k][0]);
+      requireValue(levels.every(v=>Number.isInteger(v) && v>=1 && v<=7));
+      return {...pick(x,'at drop recovery score relativeVolume'), levels,
+        samples:['1m','5m'].map(k=>x.patterns?.[k]?.n ?? null)};
+    });
+    return {date,checks};
+  });
+  return {days,scenarios,split:report.split};
+}
+
+async function readPatterns(root, study) {
+  const path=join(root,'paper','pattern-comparison.json');
+  requireValue((await stat(path)).size<1000000);
+  return patternStudy(JSON.parse(await readFile(path,'utf8')),study);
+}
+
+async function intraday(root,today) {
+  const dir=join(root,'paper','intraday',today);
+  const load=async path=>{
+    requireValue((await stat(path)).size<300000);
+    return JSON.parse(await readFile(path,'utf8'));
+  };
+  const rows=[];
+  for (let hour=10;hour<=16;hour++) {
+    const status=await optional(()=>load(join(dir,hour+'0000','status.json')));
+    if (status?.date===today) rows.push({hour,status:text(status.status),drop:status.signal?.drop??null});
+  }
+  const s=await optional(()=>load(join(dir,'book.json')));
+  const q=s?.projection;
+  return {date:today,rows,book:q?{...pick(q,'level shares stage'),observed:text(s.observed),
+    buys:list(q.buys,6).map(b=>pick(b,'limit qty')),sells:numbers(q.sells,3),
+    revisions:list(s.edits,420).length}:null};
 }

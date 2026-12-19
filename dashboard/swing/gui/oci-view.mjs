@@ -186,6 +186,62 @@ export function renderOci(ui, data) {
     }
   }
   if ('schedule' in o) schedule(ui,o.schedule);
+  if ('intraday' in o) showBook(ui,o.intraday);
+  if ('pattern' in o) patternComparison(ui,o.pattern);
   if ('study' in o) study(ui,o.study,data.view === 'agentic-decision');
   if ('reference' in o) references(ui,o.reference);
+}
+
+const levels=['미확인','회피','매수 중단','보류','소극 매수','매수','강한 매수','적극 매수'];
+function patternComparison({panel,add}, data) {
+  const card=panel('포인트 B · 급락 대응 7단계');
+  if (!data) return add(card,'p','패턴 비교 결과를 확인할 수 없습니다.','mi-warning');
+  const names={base:'고정 포인트 B',drop:'급락 폭',pattern:'유사 패턴',rebound:'반등 확인',flow:'거래량·약세 회피'};
+  const {scenarios,days,split}=data;
+  const {base,...rest}=scenarios.normal;
+  const passed=Object.keys(rest).filter(k=>rest[k].net>base.net && rest[k].drawdown<=base.drawdown);
+  const total=days.flatMap(d=>d.checks);
+  add(card,'p',passed.length?'두 조건 충족 · '+passed.map(k=>names[k]).join(', '):
+    '비용 후 수익이 늘면서 최대 낙폭이 커지지 않은 방식은 없습니다. 기존 모의 기준을 유지합니다.','mi-warning');
+  add(card,'small','가격 재생 · 시간별 '+total.length+'회 중 직전 봉 미확인 '+total.filter(x=>x.drop==null).length+
+    '회입니다. 장중 Luna 판단이나 실계좌 수익은 포함하지 않습니다.');
+  picker(add,card,'비교 구간',[['normal','전체'],['stress','비용 강화'],['early',split+' 이전'],['late',split+' 이후 · 자본 초기화']],(out,key)=>{
+    const grid=add(out,'div',null,'oci-grid');
+    for (const [k,name] of Object.entries(names)) {
+      const m=scenarios[key][k];
+      const tile=add(grid,'div',null,'oci-tile '+(k==='base'?'base':'trial'));
+      add(tile,'small',name);
+      add(tile,'b',pct(m.net));
+      add(tile,'p','최대 낙폭 '+pct(m.drawdown)+' · 청산 '+m.count+'건');
+      add(tile,'p',m.wins+'승 '+m.losses+'패 · 승률 '+pct(m.winRate));
+      add(tile,'p','평균 이익 '+pct(m.avgWin)+' · 평균 손실 '+pct(m.avgLoss));
+      add(tile,'p','손익비 '+(m.payoff?.toFixed(2)??'—')+' · 최대 이익 제외 '+pct(m.withoutBestPnlPct));
+      if (m.activeDays!=null) add(tile,'small','적극 매수 신호 '+m.activeDays+'일 · 변경 호가 체결 '+m.adjustedFills+'건');
+    }
+  });
+  add(card,'h3','개장 후 1시간마다 확인한 신호');
+  add(card,'p',levels.slice(1).join(' → '));
+  add(card,'small','전일 대비 저점이 5% 이상 내리면 네 방식으로 판단합니다. 적극 매수는 첫 호가 −6%, 간격 0.375%로 좁힙니다. 최대 6회입니다.');
+  picker(add,card,'거래일',days.map((d,i)=>[i,d.date+(d.checks.some(x=>x.levels.includes(7))?' · 적극 매수':'')]).reverse(),(out,i)=>{
+    for (const x of days[i].checks) {
+      const box=add(out,'div',null,'oci-tile');
+      add(box,'b',x.at/60+'시 · '+(x.drop==null?'직전 분봉 미확인':'저점 하락폭 '+pct(x.drop)+' · 저점 대비 '+pct(x.recovery)));
+      if (x.drop==null) continue;
+      add(box,'small','유사 사례 1분봉 '+x.samples[0]+'건 / 5분봉 '+x.samples[1]+'건 · 이후 15분 상승 비율 '+pct(x.score==null?null:100*x.score));
+      add(box,'p',Object.values(names).slice(1).map((name,j)=>name+'  '+levels[x.levels[j]]).join(' · '));
+    }
+  });
+}
+
+function showBook({panel,add}, data) {
+  const card=panel('Luna · 장중 모의 호가');
+  if (!data?.book) add(card,'p','오늘 확인된 장중 모의 호가가 없습니다.');
+  else {
+    const b=data.book;
+    add(card,'h3',(levels[b.level]??'장전 유지')+' · 수정 '+b.revisions+'회 · 모의 보유 '+b.shares+'주');
+    add(card,'small',b.observed?kst(b.observed)+' 시세 조회 기준 · 장전 원본은 보존됩니다.':'장전 수정본입니다.');
+    add(card,'p','매수  '+(b.buys.map(o=>won(o.limit)+' × '+o.qty+'주').join(' · ')||'없음'));
+    add(card,'p','익절  '+(b.sells.map(won).join(' · ')||'없음'));
+  }
+  for (const row of data?.rows??[]) add(card,'p',row.hour+'시 · '+lookup({...labels,CHECKED:'패턴 확인',KEPT:'유지',AMENDED:'수정 완료',MISSING:'자료 미확인'},row.status));
 }

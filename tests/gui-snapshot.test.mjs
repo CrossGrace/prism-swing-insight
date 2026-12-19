@@ -559,3 +559,20 @@ test('on-demand minute detail is restricted to the exact OCI study calendar', as
   write('minutes.json',{...minutes,sessions:minutes.sessions.toReversed()});
   assert.equal((await read()).status,404);
 });
+
+test('pattern comparison requires a matching fixed control and omits private source fields',async()=>{
+  const {patternStudy}=await import('../server/handlers/oci-board.mjs');
+  const m={net:12,drawdown:5,count:1,wins:1,losses:0,trades:[{}],private:true};
+  const keys=['drop','pattern','rebound','flow'];
+  const group=Object.fromEntries(['base',...keys].map(k=>[k,m]));
+  const study={from:warmup,to:day,days:[{date:day}],scenarios:{normal:{base:m},stress:{base:m}}};
+  const x={at:600,methods:Object.fromEntries(keys.map(k=>[k,[7,'private']]))};
+  const doc={mode:'PATTERN_REPLAY',decisionEligible:false,from:warmup,to:day,split:day,
+    scenarios:{normal:group,stress:group,early:group,late:group},signals:{[day]:[x]}};
+  const view=patternStudy(doc,study);
+  assert.deepEqual(view.days[0].checks[0].levels,[7,7,7,7]);
+  assert.doesNotMatch(JSON.stringify(view),/private/);
+  assert.throws(()=>patternStudy({...doc,decisionEligible:true},study));
+  assert.throws(()=>patternStudy({...doc,signals:{[day]:[x,x]}},study));
+  assert.throws(()=>patternStudy(doc,{...study,scenarios:{normal:{base:{...m,net:0}}}}));
+});

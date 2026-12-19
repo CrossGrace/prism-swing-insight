@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from uuid import UUID
 
 from mi_service.store import decode, encode, require
 
@@ -47,12 +48,29 @@ def sha(s):
     return hashlib.sha256(s.encode()).hexdigest()
 
 
-def decide(folder, evidence, *, web=False, timeout=450):
+INTRADAY = """오늘 장전과 같은 OCI 모의 세션입니다. 지금은 장중이며 아래 최신 호가와 확정된 가격·거래량 및
+과거 유사 패턴만 근거로 남은 매수와 매도 목표를 검토하세요. 장전 답변 형식은 이번 턴에 사용하지 않습니다.
+keep=true는 변경 없음입니다. 매도만 바꾸려면 level은 null입니다. level 1 회피, 2 매수 중단, 3 보류는 미체결 매수를 취소합니다.
+4 소극, 5 보통, 6 강한, 7 적극 매수는 기준가보다 각각 10,8,7,6% 낮게 시작하고
+간격은 각각 0.625,0.5,0.4375,0.375%입니다. 급락만으로 반등을 단정하지 마세요.
+익절률 7,10,13%에 곱할 targetFactors 세 개는 각각 0.75~1.25이며 결과는 오름차순입니다.
+보유 비중, 이미 체결된 주문, 손절과 시간 청산은 고정입니다. 고위험 회피를 해제할 수 없습니다.
+검색, 셸, 계좌 접근 없이 판단 이유와 반례를 한국어 합쇼체로 적으세요."""
+AMEND_FIELDS = dict(keep=dict(type='boolean'),level=dict(type=['integer','null'],minimum=1,maximum=7),
+                    targetFactors=dict(type='array',items=dict(type='number'),minItems=3,maxItems=3),
+                    rationale=dict(type='string'))
+
+
+def decide(folder, evidence, *, web=False, timeout=450, thread=None):
+    if thread is not None:
+        require(not web and str(UUID(thread)) == thread)
     folder.mkdir(mode=0o700,parents=True,exist_ok=False)
     rule = ('오늘 공개 원문 확인이 꼭 필요할 때만 Codex 웹 검색을 사용합니다. 입력 기준 시각 이전 게시물만 참고하고 '
             '실제로 확인한 https URL만 links에 넣으세요. 사적인 정보와 입력 원문은 검색어에 포함하지 않습니다.' if web else
             '블라인드 가격 실험입니다. 검색 금지, links는 []입니다. 행은 오래된 순이며 [시가,고가,저가,종가,거래량] 상대값입니다.')
     prompt = POLICY+'\n'+rule+'\n'+encode(evidence)
+    if thread:
+        prompt = INTRADAY+'\n'+encode(evidence)
     info = dict(start=stamp(),model=MODEL,effort=EFFORT,web=web,input_sha256=sha(prompt))
     write(folder/'request.json',dict(**info,prompt=prompt))
     env={k:os.environ[k] for k in ('HOME','USER','LANG','PATH','TZ') if k in os.environ}
@@ -60,20 +78,29 @@ def decide(folder, evidence, *, web=False, timeout=450):
         schema=Path(tmp)/'schema.json'
         fields = dict(FIELDS,evidence_ids=dict(type='array',minItems=1,maxItems=8,
                           items=dict(type='string',enum=[k for k in evidence if k in ('PRICE','FRED')])))
-        write(schema,dict(SCHEMA,properties=fields))
+        if thread:
+            fields = AMEND_FIELDS
+        write(schema,dict(SCHEMA,properties=fields,required=list(fields)))
         cmd=[str(Path.home()/'.local/bin/codex'),'exec','--ignore-user-config','--skip-git-repo-check',
              '--sandbox','read-only','--ephemeral','--json','-m',MODEL,'-c','model_reasoning_effort="max"',
              '-c','web_search="'+('live' if web else 'disabled')+'"','--output-schema',str(schema)]
-        if web:
+        if web or thread:
             cmd.remove('--ephemeral')
+        if thread:
+            cmd.remove('--sandbox')
+            cmd.remove('read-only')
+            cmd[2:2] = ['--sandbox','read-only','resume']
         for feature in ('shell_tool','unified_exec','apps','plugins','multi_agent','memories'):
             cmd+=['--disable',feature]
+        if thread:
+            cmd.append(thread)
         result=subprocess.run(cmd+['-'],env=env,cwd=tmp,input=prompt.encode(),capture_output=True,timeout=timeout)
     if result.returncode:
         raise ValueError('CODEX_FAILED_'+str(result.returncode))
     events=[json.loads(line) for line in result.stdout.splitlines()]
     ids=[e['thread_id'] for e in events if e['type']=='thread.started']
     require(len(ids)==1 and events[-1]['type']=='turn.completed')
+    require(not thread or ids == [thread])
     items=[e['item'] for e in events if e['type']=='item.completed']
     require(all(i['type'] in ('agent_message','reasoning') or (web and i['type']=='web_search') for i in items))
     text=[i['text'] for i in items if i['type']=='agent_message'][-1]
