@@ -21,9 +21,12 @@ def main():
     parser.add_argument('--calendar',type=Path)
     parser.add_argument('--reference-root',type=Path)
     parser.add_argument('--plan',type=Path)
+    parser.add_argument('--reference-refresh',action='store_true')
     parser.add_argument('--network',action='store_true')
     parser.add_argument('--port',type=int,default=0)
     args = parser.parse_args()
+    if args.reference_refresh:
+        check(args.operation=='serve' and args.plan and args.reference_root and not args.network)
     if args.operation=='init':
         check(args.calendar and not args.plan and not args.network)
         initialize(args.root,decode(args.calendar.read_bytes()),'archive')
@@ -43,6 +46,7 @@ def main():
         worker = Worker(store,Approved(decode(args.plan.read_bytes()),keys,network=args.network))
     with Server(args.root,args.port) as server:
         server.reference_root = args.reference_root
+        server.reference_refresh = args.reference_refresh
         server.RequestHandlerClass = Handler
         server.reader,server.writer,server.worker,server.store = read,write,worker,store
         with store.read() as db:

@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
+from zoneinfo import ZoneInfo
 from urllib.parse import urlencode
 
 
@@ -14,8 +16,20 @@ def request(port, route, *, data=None, query=None):
     role = 'WRITER' if route.startswith('/api/collection/') else 'READER'
     token = os.environ['PRISM_DB_' + role]
     path = route + ('?' + urlencode(query) if query else '')
-    conn = HTTPConnection('127.0.0.1', port, timeout=20)
+    timeout = 370 if route=='/api/collection/reference' and data is not None else 20
+    conn = HTTPConnection('127.0.0.1', port, timeout=timeout)
     try:
+        # systemd Type=exec can precede listen() on a cold WSL start.
+        # Only retry a refused TCP handshake, never a transmitted request.
+        if route=='/api/collection/reference':
+            for delay in (.1,.2,.4,.8,1.6,None):
+                try:
+                    conn.connect()
+                    break
+                except ConnectionRefusedError:
+                    if delay is None:
+                        raise
+                    time.sleep(delay)
         conn.request('GET' if data is None else 'POST', path, data,
                      {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
         result = conn.getresponse()
@@ -67,7 +81,18 @@ def main():
     read.add_argument('--reference',action='store_true')
     commands.add_parser('update').add_argument('request',type=Path)
     commands.add_parser('status').add_argument('run_id')
+    for action in ('refresh','refresh-status'):
+        commands.add_parser(action).add_argument('date',nargs='?',
+            default=datetime.now(ZoneInfo('Asia/Seoul')).date().isoformat())
     args = parser.parse_args()
+    if args.action in ('refresh','refresh-status'):
+        target = dict(target_date=args.date)
+        options = (dict(data=json.dumps(dict(target,symbol='010060')).encode())
+                   if args.action=='refresh' else dict(query=target))
+        code,mime,raw = request(args.port,'/api/collection/reference',**options)
+        sys.stdout.buffer.write(raw+b'\n')
+        return int(code!=200 or mime!='application/json' or
+                   json.loads(raw).get('status') not in ('COLLECTED','CLOSED'))
     if args.action=='inputs':
         return inputs(args.port,args.directory,args.as_of,args.start,args.reference)
     if args.action=='status':
