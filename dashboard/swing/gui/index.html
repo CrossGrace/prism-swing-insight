@@ -15,11 +15,19 @@
         <span class="brand-mark" aria-hidden="true">P</span>
         <span class="brand-copy"><strong>PRISM</strong><small>INVESTMENT OBSERVATORY</small></span>
       </a>
-      <div class="header-status" aria-label="연결 상태">
+      <button class="header-status" id="health-toggle" type="button" aria-haspopup="dialog" aria-controls="health">
         <span class="status-dot" aria-hidden="true"></span>
-        <span id="stage-status">저장 기록 · 읽기 전용</span>
-      </div>
+        <span id="stage-status">시스템 확인 중</span><span aria-hidden="true">›</span>
+      </button>
     </header>
+
+    <dialog id="health" aria-labelledby="health-heading">
+      <header><strong id="health-heading">시스템 종합 점검</strong>
+        <button id="health-refresh" type="button">새로고침</button>
+        <button id="health-close" aria-label="점검 닫기" type="button">×</button>
+      </header>
+      <div id="health-body"></div>
+    </dialog>
 
     <nav id="primary-navigation" class="primary-nav" aria-label="주 메뉴">
       <a href="#/live-status" data-tab-id="live-status" data-short="현황" aria-label="실전투자현황">실전투자현황</a>

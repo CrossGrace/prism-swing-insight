@@ -367,3 +367,37 @@ strong { color:var(--green); }
 @media(any-pointer:coarse) {
   .trade-price svg { pointer-events:none; }
 }
+
+/* System health */
+.header-status, #health { --accent: #64716e; --tint: #f2f5f4; }
+.header-status[data-state=ok], #health [data-state=ok] { --accent: var(--green); --tint: var(--green-soft); }
+.header-status[data-state=warn], #health [data-state=warn] { --accent: #875508; --tint: var(--amber-soft); }
+.header-status[data-state=error], #health [data-state=error] { --accent: #a63531; --tint: var(--red-soft); }
+button.header-status { border: 0; background: var(--tint); color: var(--accent); border-radius: 22px; padding: 9px 14px; cursor:pointer; white-space:nowrap; }
+.header-status .status-dot, #health summary::before { background: var(--accent); box-shadow:none; }
+#health { padding:0; width:min(460px,96vw); max-height:88dvh; border:none; color:var(--ink); border-radius:18px; box-shadow:0 18px 70px #0b2f242b; overscroll-behavior:contain; }
+#health::backdrop { background:rgb(16 36 29 / 35%); }
+#health header, .health-banner, #health summary { display:flex; align-items:center; gap:10px; }
+#health header { background:white; padding:14px 18px; border-bottom:1px solid var(--line); position:sticky; top:0; z-index:1; }
+#health header strong { flex:1; font-size:16px; }
+#health button { border:1px solid var(--line); background:white; color:var(--ink); cursor:pointer; border-radius:8px; font-size:12px; padding:7px 10px; }
+#health #health-close { border:0; font-size:22px; padding:2px 6px; }
+#health-body { padding:16px 20px; }
+.health-banner { background:var(--tint); color:var(--accent); padding:14px; justify-content:space-between; border-radius:10px; flex-wrap:wrap; font-size:12px; }
+.health-banner strong { font-size:15px; }
+#health h3 { margin:22px 0 6px; font-size:14px; color:#264b3e; }
+#health details { border-bottom:1px solid #edf0ed; }
+#health summary { padding:12px 0; cursor:pointer; font-size:13px; list-style:none; }
+#health summary::-webkit-details-marker { display:none; }
+#health summary::before { content:''; width:7px; height:7px; border-radius:50%; flex-shrink:0; }
+#health summary::after { content:'›'; font-size:16px; color:var(--muted); }
+#health details[open] summary::after { transform:rotate(90deg); }
+#health summary b { margin-left:auto; font-variant-numeric:tabular-nums; font-size:12px; color:var(--accent); text-align:right; }
+#health p { white-space:pre-line; line-height:1.75; color:#58665f; font-size:12px; margin:8px 0; }
+#health details p { padding:10px 12px; background:var(--canvas); margin:0 0 10px; border-radius:8px; }
+@media(max-width:380px) {
+  .topbar { gap:6px; padding:0 12px; }
+  .brand-copy small { display:none; }
+  #health-body { padding:14px; }
+  #health summary { gap:6px; }
+}

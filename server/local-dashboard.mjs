@@ -16,6 +16,7 @@ import minuteDataset from './handlers/minute-dataset.mjs';
 import simulationRuns from './handlers/simulation-runs.mjs';
 import {guiSnapshot} from './handlers/gui-snapshot.mjs';
 import {accountResponse} from './handlers/kis-account.mjs';
+import {swingHealth} from './handlers/swing-health.mjs';
 import {attachBoard, studySession} from './handlers/oci-board.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -77,6 +78,12 @@ export function createLocalDashboardServer() {
       return json(outgoing, 403, {message: '로컬 주소에서만 접근할 수 있습니다.'});
     }
     const url = new URL(incoming.url ?? '/', 'http://' + host);
+    if (url.pathname === '/api/gui/v1/health') {
+      if (incoming.method !== 'GET') return json(outgoing, 405, {state:'read-only'});
+      if (incoming.url !== url.pathname) return json(outgoing, 400, {state:'invalid'});
+      const {status,body} = await swingHealth(process.env.PRISM_SWING_HEALTH);
+      return json(outgoing, status, body);
+    }
     if (['/api/gui/v1/kis-account','/api/gui/v1/paper-account'].includes(url.pathname)) {
       try {
         const raw = await bodyOf(incoming, 32768);
