@@ -1,8 +1,7 @@
 // Revalue the private paper book from its immutable morning seed and ordered edits.
-import {POINT_A} from '../dashboard/swing/policy-lab/runtime/point-a.mjs';
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
-import {pointBPolicy,researchReplay} from './point_b_agentic.mjs';
+import {pointBBudget,pointBPolicy,researchReplay} from './point_b_agentic.mjs';
 import {plan} from './pointb_session.mjs';
 import {revision} from './pointb_compare.mjs';
 
@@ -13,7 +12,8 @@ export function book({original, edits, bars, opening}) {
   const {date,answer,ids,seed,priorClose}=original;
   check(original.mode==='PAPER_ONLY' && original.decisionEligible===false && priorClose>0);
   check(seed.cash>=0 && seed.shares>=0 && !!seed.shares===!!seed.position);
-  const initial=plan(answer,ids);
+  const initial={...plan(answer,ids),sizing:original.sizing};
+  const budget=pointBBudget(seed.cash,seed.position,initial.sizing);
   const changes=[];
   let previous=opening-1, level=null, targetFactors=answer.targetFactors;
   for (const edit of edits) {
@@ -33,7 +33,7 @@ export function book({original, edits, bars, opening}) {
   let balance=cash;
   for (const {stage,limit,weight} of pending) {
     const unit=limit*(1+(p.fee+p.slip)/10000);
-    const qty=Math.floor(Math.min(balance,(position?.budget??Math.min(seed.cash,POINT_A.initialCapital))*weight/100)/unit);
+    const qty=Math.floor(Math.min(balance,budget*weight/100)/unit);
     if (!qty) break;
     balance-=unit*qty;
     buys.push({stage,limit,qty});

@@ -1,7 +1,7 @@
 // Local hypothetical orders only. No remote store, authorization or broker paths.
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
-import {pointBPolicy, researchReplay} from './point_b_agentic.mjs';
+import {PAPER_SIZING, pointBBudget, pointBPolicy, researchReplay} from './point_b_agentic.mjs';
 import {validPlanOpinion, adjustedLadder} from '../dashboard/swing/policy-lab/runtime/order-plans.mjs';
 import {validateLadder} from '../dashboard/swing/policy-lab/capital-ladder.mjs';
 import {prepareReplay} from '../dashboard/swing/policy-lab/runtime/market.mjs';
@@ -44,7 +44,9 @@ export function preview(days, previous, answer, ids) {
   check(last.complete && last.close>0);
   const history=new Map();
   for (const {date} of days) {
-    if (previous[date]) history.set(date,plan(previous[date].answer,previous[date].ids));
+    if (previous[date]) history.set(date,{
+      ...plan(previous[date].answer,previous[date].ids),sizing:previous[date].sizing,
+    });
   }
   const {cash,shares,position}=researchReplay(days,history).account;
   const inventory={cash,shares,average:position?.avg??null,stage:position?.stage??0,
@@ -54,7 +56,7 @@ export function preview(days, previous, answer, ids) {
   const buys=[];
   const anchor=position?.anchor??last.close;
   const weights=position?.weights??op.weights;
-  const budget=position?.budget??Math.min(cash,capital);
+  const budget=pointBBudget(cash,position,PAPER_SIZING);
   let balance=cash;
   if (op.status==='ALLOW' && !position?.sold) {
     for(let i=inventory.stage;i<6;i++) {
@@ -70,7 +72,7 @@ export function preview(days, previous, answer, ids) {
   const basis=position?.avg??buys[0]?.limit;
   const sells=basis ? op.targets.slice(inventory.soldTargets).map(t=>Math.ceil(basis*(1+t/100)/500)*500) : [];
   const seed={cash,shares,position:position?{...position,age:inventory.holdingDays}:null};
-  return {decisionEligible:false,mode:'PAPER_ONLY',seed,inventory,anchor,priorClose:last.close,buys,sells,
+  return {decisionEligible:false,mode:'PAPER_ONLY',sizing:PAPER_SIZING,seed,inventory,anchor,priorClose:last.close,buys,sells,
     basis:position?'POSITION_AVERAGE':'IF_FIRST_LIMIT_FILLED',stopAfterStage6Pct:p.stop,maxDays:p.maxHoldDays,op};
 }
 

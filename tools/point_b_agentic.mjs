@@ -349,6 +349,19 @@ async function decide(date, input, capture, policyVersion = POINT_B_POLICY_V1) {
   }
 }
 
+// Only versioned local paper plans reinvest gains. Frozen research and older
+// plans retain the original cap, including when replayed beside newer plans.
+export const PAPER_SIZING = 'NET_CASH_V1';
+
+export function pointBBudget(cash, position, sizing) {
+  requireThat(sizing === undefined || sizing === PAPER_SIZING, 'INVALID_POINT_B_SIZING');
+  if (position) {
+    requireThat(Number.isFinite(position.budget) && position.budget > 0, 'INVALID_POINT_B_BUDGET');
+    return position.budget;
+  }
+  return sizing === PAPER_SIZING ? cash : Math.min(POINT_A.initialCapital, cash);
+}
+
 // The same Point B accounting applies on both sides. A missing decision never authorizes a buy.
 function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1, snapshot = null, paper = null) {
   const capital = POINT_A.initialCapital,
@@ -415,7 +428,7 @@ function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1, snapsh
         (policyVersion === POINT_B_POLICY_V2 ? liquid : b.volume > 0) &&
         b.low <= order.limit * penetration
       ) {
-        const budget = position?.budget ?? Math.min(capital, cash);
+        const budget = pointBBudget(cash, position, plan?.sizing);
         const qty = Math.floor(
           Math.min(cash, (budget * order.weight) / 100) / (order.limit * (1 + fee + slip)),
         );

@@ -127,6 +127,8 @@ def daily(target):
             row=decode(file.read_bytes())
             require(row['date']==d and row['mode']=='PAPER_ONLY')
             previous[d]=dict(answer=row['answer'],ids=row['ids'])
+            if 'sizing' in row:
+                previous[d]['sizing']=row['sizing']
     inventory=preview(data,previous)
     cutoff=now()
     inputs,ids=evidence(ROOT,target,cutoff)

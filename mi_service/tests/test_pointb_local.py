@@ -89,7 +89,13 @@ def test_paper_session_denies_missing_verification_and_never_resumes(tmp_path,mo
         pb.daily(target)
     pb.save(tmp_path/'status'/target/'verify.json',dict(status='VERIFIED',date=target,records={'x':'ok'}))
     monkeypatch.setattr(pb,'prices',lambda d:dict(sessions=[['2026-12-18',[['151900',1,2,1,2,1]]]]))
-    monkeypatch.setattr(pb,'preview',lambda *a:dict(decisionEligible=False,mode='PAPER_ONLY'))
+    prior='2026-12-18'
+    saved=dict(answer={'action':'WAIT'},ids=['PRICE'],sizing='NET_CASH_V1')
+    pb.save(tmp_path/'sessions'/prior/'plan.json',dict(saved,date=prior,mode='PAPER_ONLY',extra='ignored'))
+    def preview(data,previous,*args):
+        assert previous=={prior:saved}
+        return dict(decisionEligible=False,mode='PAPER_ONLY')
+    monkeypatch.setattr(pb,'preview',preview)
     monkeypatch.setattr(pb,'evidence',lambda *a:({'FRED':[]},{'x':'wrong'}))
     with pytest.raises(ValueError):
         pb.daily(target)

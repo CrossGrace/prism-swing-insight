@@ -82,3 +82,58 @@ test('vetoes, bad targets, out-of-order amendments, hard stop and delayed open',
   const rows=[660,720].map(at=>({at,methods:{drop:[7]},close:190000}));
   assert.deepEqual(changes(rows,'drop'),[revision(7,661,190000)]);
 });
+
+const day = (date, bars) => ({date,bars,complete:true,close:200000,priorCompleteClose:200000,sessionStartMinute:540});
+const rally = [bar(540,183000),bar(541,200000,225000)];
+const win = day('2026-12-16',rally);
+const nextMorning = (days,previous) => ({...preview(days,previous,a,ids),answer:a,ids,
+  date:days.at(-1).date===win.date?'2026-12-17':'2026-12-18'});
+const project = (original,bars=[],edits=[]) => book({original,bars,opening:540,edits});
+
+test('paper re-entry uses net proceeds across preopen, replacements, fills and next-day replay',()=>{
+  const next=nextMorning([win],{[win.date]:original});
+  const cash=project(original,rally).cash;
+  assert.equal(next.inventory.cash,cash);
+  assert.equal(next.inventory.shares,0);
+  assert.equal(next.sizing,'NET_CASH_V1');
+  assert.equal(next.buys[0].qty,19);
+  assert.equal(next.buys[0].qty,Math.floor(cash*.35/(184000*1.003)));
+  assert.deepEqual(project(next).buys,next.buys.map(({stage,limit,qty})=>({stage,limit,qty})));
+  const changed=project(next,[bar(600,195000)],[edit]).buys[0];
+  assert.equal(changed.qty,Math.floor(cash*.35/(changed.limit*1.003)));
+  assert.equal(project(next,[bar(601,186000)],[edit]).fills[0].qty,changed.qty);
+  const exit=project(next,rally);
+  assert.deepEqual(exit.fills.map(e=>e.qty),[19,7,6,6]);
+  assert.equal(exit.shares,0);
+  const third=nextMorning([win,day(next.date,rally)],{[win.date]:original,[next.date]:next});
+  assert.equal(third.inventory.cash,exit.cash);
+  assert.equal(third.buys[0].qty,20);
+});
+
+test('paper losses shrink the next budget and a held position keeps its original budget',()=>{
+  const crash=Array.from({length:6},(_,i)=>bar(540+i,150000));
+  const stopped=project(original,crash);
+  assert.ok(stopped.cash>0 && stopped.cash<10000000 && !stopped.shares);
+  const next=nextMorning([day(win.date,crash)],{[win.date]:original});
+  assert.equal(next.buys[0].qty,Math.floor(stopped.cash*.35/(184000*1.003)));
+  assert.ok(next.buys[0].qty<original.buys[0].qty);
+  const gain=nextMorning([win],{[win.date]:original});
+  const held=nextMorning([win,day(gain.date,[bar(540,183000)])],{[win.date]:original,[gain.date]:gain});
+  assert.equal(held.seed.position.budget,gain.seed.cash);
+  assert.deepEqual(held.buys,gain.buys.slice(1));
+  const adds=project(held,crash);
+  assert.deepEqual(adds.fills.slice(0,5).map(e=>e.qty),held.buys.map(b=>b.qty));
+  assert.equal(adds.fills.at(-1).qty,gain.buys.reduce((n,b)=>n+b.qty,0));
+  assert.ok(adds.cash>=0 && !adds.shares);
+});
+
+test('legacy plans remain capped and unknown sizing cannot authorize a paper order',()=>{
+  const legacy=nextMorning([win],{[win.date]:original});
+  delete legacy.sizing;
+  assert.equal(project(legacy).buys[0].qty,18);
+  const exit=project(legacy,rally);
+  assert.equal(exit.fills[0].qty,18);
+  assert.equal(nextMorning([win,day(legacy.date,rally)],{[win.date]:original,[legacy.date]:legacy}).inventory.cash,exit.cash);
+  assert.throws(()=>project({...legacy,sizing:'unknown'}),/INVALID_POINT_B_SIZING/);
+  assert.throws(()=>project({...original,seed:{cash:100,shares:1,position:{}}}),/INVALID_POINT_B_BUDGET/);
+});
