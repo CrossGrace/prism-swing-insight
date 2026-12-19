@@ -109,8 +109,8 @@ def assess(previous, day, bars, at, history=None):
     return x
 
 
-def scan(data):
-    require(data['ticker']=='010060' and data['version']==1 and not data.get('synthetic'))
+def scan(data, expected_ticker='010060'):
+    require(data['ticker']==expected_ticker and data['version']==1 and not data.get('synthetic'))
     sessions = data['sessions']
     require([d for d,_ in sessions] == sorted(set(d for d,_ in sessions)))
     output = {}

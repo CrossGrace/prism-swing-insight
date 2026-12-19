@@ -1,0 +1,13 @@
+[Unit]
+Description=PRISM approved SL preopen corporate reference
+ConditionPathExists=%h/.local/state/prism-watchlist/005850/company.enabled
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/prism-mi/watchlist-sl
+EnvironmentFile=%h/.config/prism-mi/collector.env
+UnsetEnvironment=FRED_API_KEY NODE_OPTIONS NODE_PATH
+ExecStart=%h/.local/lib/node-v22.24.0/bin/node --no-warnings tools/watch_company.mjs refresh
+TimeoutStartSec=145s
+UMask=0077
+NoNewPrivileges=true

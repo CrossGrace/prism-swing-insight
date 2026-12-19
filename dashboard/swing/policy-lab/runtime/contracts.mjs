@@ -36,7 +36,7 @@ export const BASELINE = {
   sellTranches: 1, fee: 10, tax: 20, slip: 10, strategies: ['dipReversal'],
 };
 
-export const TICKERS = new Map([['010060', 'OCI홀딩스'], ['010120', 'LS ELECTRIC']]);
+export const TICKERS = new Map([['010060', 'OCI홀딩스'], ['010120', 'LS ELECTRIC'], ['005850', '에스엘']]);
 export const MAX_DATASET_BYTES = 4_000_000;
 
 export const REPLAY_OPTIONS = ['lunaEnabled', 'marketEnabled', 'adaptivePricing', 'evidenceArm',

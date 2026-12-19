@@ -190,6 +190,8 @@ function dataset(db, ticker, id) {
 
 export async function guiSnapshot(query, root) {
   const ticker = query.get('ticker'), view = query.get('view'), id = query.get('run');
+  if (view==='market-intelligence' && ticker==='005850' && process.env.PRISM_WATCH_ROOT && query.size===2)
+    return {status:200,body:{view,ticker}};
   if (view === 'market-intelligence') return miSnapshot(query);
   const review = ['live-policy', 'paper-policy'].includes(view);
   if (!TICKERS.has(ticker) || !review && !['live-status', 'agentic-decision'].includes(view)

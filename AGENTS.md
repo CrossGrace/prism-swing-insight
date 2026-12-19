@@ -9,6 +9,12 @@ keep this file to "what to always know" and "where to look first".
 - Hooks: `.codex/hooks.json` (trust once with `/hooks`) and `.claude/settings.json`, both calling `tools/harness/hook.py`
 - `tests/test_harness_layers.py` checks that these layers still agree.
 
+## Local PRISM watchlist
+
+For WSL watchlist enrollment, local DB coverage/repair, preopen checks and historical
+paper comparisons, read [CODEX.MD](CODEX.MD) and use [prism-watchlist](skills/prism-watchlist/SKILL.md).
+The dashboard only displays results. Registration does not authorize paid research or orders.
+
 ## Harness charter (read first)
 
 <!-- HARNESS_CORE:BEGIN (generated from docs/HARNESS_CORE_ko.md; edit that file) -->

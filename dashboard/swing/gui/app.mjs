@@ -235,11 +235,15 @@ function paperView(data) {
   }
   const ledger=observer;
   const overview=renderPaper({add,button,panel:firstPanel,journalPanel:panel},data,refresh);
+  if (openR3) { openR3=false; [...content.querySelectorAll("button")].find(b=>b.textContent.includes("R3 · 장중 비교"))?.click(); }
   observer={disconnect() { overview?.disconnect(); ledger?.disconnect(); }};
 }
 
 function render(data) {
   content.replaceChildren();
+  if (data.r3Policy) renderPolicy(data.r3Policy);
+  if (data.watch) renderWatch(data);
+  if (data.ticker==='005850' && data.watch && !data.selected) return;
   if (data.view === 'live-status') accountPanel(data, {add, panel, button});
   if (data.oci) renderOci({add, panel}, data);
   if (data.view==='paper-policy') return paperView(data);
@@ -262,8 +266,8 @@ function render(data) {
     for (const item of data.decisions) add(panel(fmt(item.target_date)), 'p', describe(item));
     return;
   }
-  if (data.view === 'live-policy') add(content, 'p', '실전 적용 정책은 미확인입니다. 선택한 모의 실행과 대조합니다. 실주문은 전송하지 않습니다.');
-  if (!data.runs.length && data.oci) return;
+  if (data.view === 'live-policy' && !data.r3Policy) add(content, 'p', '실전 적용 정책은 미확인입니다. 선택한 모의 실행과 대조합니다. 실주문은 전송하지 않습니다.');
+  if (!data.runs.length && (data.oci || data.r3Policy)) return;
   if (!data.runs.length) return add(content, 'p', '저장된 모의 실행이 없습니다.');
   const select = add(content, 'select');
   select.setAttribute('aria-label', '최근 모의 실행 최대 30건');
@@ -302,7 +306,7 @@ function refresh(run) {
   for (const link of links) link.setAttribute('aria-current', link === tab ? 'page' : 'false');
   $('h1').textContent = tab.textContent;
   content.textContent = '저장 자료를 읽고 있습니다.';
-  if (tab.dataset.tabId !== 'market-intelligence') selection = {};
+  if (tab.dataset.tabId !== 'market-intelligence' || $('#ticker').value==='005850') selection = {};
   return load({...selection, ticker: $('#ticker').value, view: tab.dataset.tabId, ...(run ? {run} : {})});
 }
 $('#refresh').onclick = $('#ticker').onchange = () => {
@@ -312,3 +316,75 @@ $('#refresh').onclick = $('#ticker').onchange = () => {
 };
 window.addEventListener('hashchange', () => refresh());
 refresh();
+
+function resultCard(box,title,m) {
+  const f=(n,s='')=>Number.isFinite(n)?n.toFixed(2)+s:'미확인';
+  const row=add(box,'div',null,'watch-result');
+  add(row,'strong',title);
+  add(row,'b',f(m.net,'%'),m.net<0?'sell':'buy');
+  add(row,'span','최대 낙폭 '+f(m.drawdown,'%')+' · 청산 '+(m.count??'—')+'건 · 승률 '+f(m.winRate,'%'));
+  add(row,'span','평균 수익 '+f(m.avgWin,'%')+' · 평균 손실 '+f(m.avgLoss,'%')+' · 손익비 '+f(m.payoff));
+}
+function renderPolicy(p) {
+  const card=panel('R3 · 장중 패턴 정책');
+  add(card,'strong','기본 표시 · 모의 비교 전용');
+  add(card,'p','자동 모의 판단은 Point B입니다. 실계좌 주문은 전송하지 않습니다.');
+  add(card,'h3','진입과 청산');
+  add(card,'p','AVOID 또는 HIGH는 매수를 차단합니다. WAIT도 조건부 지정가가 가능합니다. 기준 하락률 10%에 장전 배수를 적용하고 0.625% 간격으로 15·15·15·15·20·20%를 배정합니다.');
+  add(card,'p','매시간 1분·5분 패턴을 확인합니다. 5% 이상 하락 시 3건 이상인 시간축의 15분 후 상승 비율 평균이 60% 이상이면 적극 매수로 변경합니다. 표본 부족 시 미체결 매수를 취소하며 시세가 없으면 변경하지 않습니다.');
+  add(card,'p','평단 대비 7·9·11% 분할 익절 · 6차 매수 후 5% 손절 · 3거래일째 시간 청산');
+  resultCard(card,'기존 탐색 표본 · '+p.from+' ~ '+p.to,p);
+  add(card,'p','독립 추적 · '+(p.latest?.status??'미확인')+' · '+(p.latest?.date??'날짜 미확인'));
+  const link=add(card,'a','모의투자에서 R3 체결 일지 보기 →');
+  link.href='#/paper-policy';
+  link.onclick=()=>{openR3=true;};
+}
+let openR3=false;
+function renderWatch({watch:w,view,ticker}) {
+  if(w.corrected && view==='live-policy') {
+    const box=panel('호가 단위·장 종료 시각 보정 비교');
+    add(box,'p','같은 과거 표본으로 다시 계산했습니다. 기존 R3 원장과 구분합니다.');
+    resultCard(box,'고정 Point B',w.corrected.fixed);
+    resultCard(box,'R3',w.corrected.candidate);
+  }
+  if(view==='live-status'||ticker==='005850' && !['market-intelligence','paper-policy'].includes(view)){
+    const box=panel('로컬 시세 · '+ticker);
+    const p=w.prices;
+    add(box,'strong',p?.status??'수집 상태 미확인');
+    if(p){
+      add(box,'p','확인 시각 '+fmt(p.asOf)+' · 일봉 '+fmt(p.daily.count)+'개 / '+fmt(p.daily.through)+' · 121일 평균 '+fmt(p.daily.sma121));
+      if(p.calendarWarning) add(box,'p','거래일 달력 갱신 필요 · '+p.calendarThrough+'까지');
+      add(box,'p','KIS 일봉 '+fmt(p.daily.close)+'원 · 정규장 마감 체결 '+fmt(p.daily.regularClose)+'원');
+      add(box,'p',p.daily.closeVerified?'정규장 종가 대조 완료':'정규장 종가 일치 미확인 · KIS 일봉 기준');
+      add(box,'p','분봉 '+fmt(p.minute.count)+'개 / '+fmt(p.minute.through)+' · 공백 '+(p.minute.gaps??'미확인'));
+      for(const [k,x] of Object.entries(p.patterns)) add(box,'span',k+' '+fmt(x.status)+' · '+(x.matches??'—')+'건　');
+    }
+  }
+  if(view==='market-intelligence' && ticker==='005850'){
+    const box=panel('에스엘 · 기업 및 산업');
+    const c=w.company;
+    add(box,'strong',c?[c.date,c.phase,c.status].join(' · '):'확인된 기업자료가 없습니다.');
+    for(const x of c?.sections??[]){
+      add(box,'h3',({company:'기업·실적',markets:'시장·고객',sector:'사업·공급망',policy:'정책·위험'})[x.id]??x.id);
+      add(box,'p',x.summary);
+      for(const source of x.sources) {
+        const a=add(box,'a',(source.title||'근거 자료')+' ↗　');
+        a.href=source.url; a.rel='noopener noreferrer'; a.target='_blank';
+      }
+    }
+  }
+  if(ticker==='005850' && view!=='market-intelligence'){
+    const box=panel('에스엘 · Point B와 R3');
+    const s=w.simulation;
+    add(box,'p','가격·거래량으로 재구성한 모의 연구입니다. 당일 자동 매매에는 사용하지 않습니다.');
+    if(!s) return add(box,'p','확인된 모의 결과가 없습니다.');
+    add(box,'strong',s.status+' · 장전 판단 '+s.completed+' / '+s.expected+'회');
+    add(box,'p',s.from+' ~ '+s.to+' · 수집 '+fmt(s.coverage.sessions)+'일 · 분봉 공백 '+(s.coverage.missingMinutes??'미확인')+'개');
+    if(s.coverageStatus!=='COMPLETE') add(box,'p','빈 분봉의 원인은 미확인입니다. 체결 결과는 관측된 분봉만 재생한 참고치입니다.');
+    for(const [k,label] of [['normal','기본 비용'],['stress','비용 상승']]){
+      if(!s[k]) continue;
+      resultCard(box,label+' · 고정 Point B',s[k].fixed);
+      resultCard(box,label+' · R3',s[k].candidate);
+    }
+  }
+}

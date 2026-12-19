@@ -25,8 +25,8 @@ export function plan(answer, ids) {
   return {status:answer.action,...adjusted};
 }
 
-export function prepared(dataset) {
-  check(dataset.ticker==='010060');
+export function prepared(dataset, expectedTicker = '010060') {
+  check(dataset.ticker===expectedTicker);
   const result=[];
   // One previous session overlaps the Policy Lab 150-day input limit.
   // Point B uses only bars, completeness and the last complete prior price.

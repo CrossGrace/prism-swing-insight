@@ -1,0 +1,8 @@
+[Unit]
+Description=PRISM local archive integrity and restore check
+[Timer]
+OnCalendar=*-*-* 16:30:00 Asia/Seoul
+Persistent=true
+Unit=prism-watch@backup.service
+[Install]
+WantedBy=timers.target

@@ -1,3 +1,4 @@
+import {watchSummary} from './watch-summary.mjs';
 import {changes} from '../../tools/pointb_compare.mjs';
 import {prepared, stats} from '../../tools/pointb_session.mjs';
 import {researchReplay} from '../../tools/point_b_agentic.mjs';
@@ -139,7 +140,22 @@ async function readDb(root, kind, asOf) {
 export async function attachBoard(result, env = process.env) {
   const {body} = result;
   const root = env.PRISM_OCI_BOARD_ROOT;
-  if (!root || result.status !== 200 || body.ticker !== '010060' || body.selected) return result;
+  if (result.status !== 200) return result;
+  if (env.PRISM_WATCH_ROOT && ['010060','005850'].includes(body.ticker) && !body.selected && (body.view!=='market-intelligence' || body.ticker==='005850' && !body.mi))
+    body.watch=await watchSummary(env.PRISM_WATCH_ROOT,body.ticker,body.view);
+  if (!root || body.ticker !== '010060' || (body.selected && body.view!=='live-policy')) return result;
+  if (body.view==='live-policy' && env.PRISM_OCI_R3) {
+    const policy=await optional(async()=>{
+      const study=await readStudy(env.PRISM_OCI_STUDY);
+      const days=prepared(await studyPrices(env.PRISM_OCI_STUDY,study));
+      const {r3}=await readPatterns(root,study,days,env.PRISM_OCI_R3);
+      requireValue(r3?.decisionEligible===false);
+      return {mode:r3.mode,decisionEligible:false,from:study.from,to:study.to,latest:r3.latest,
+        ...pick(r3,'net drawdown count wins losses winRate avgWin avgLoss payoff')};
+    });
+    body.r3Policy=policy;
+    return result;
+  }
   const asOf = body.mi?.asOf ?? new Date().toISOString();
   const board = {};
   const tasks = [];

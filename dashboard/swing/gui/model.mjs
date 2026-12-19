@@ -61,7 +61,7 @@ export function accountPanel({account,ticker,view}, {add,panel,button}) {
   const now = ready ? account.now : null;
   const box = panel('계좌 잔고');
   box.className = 'hts';
-  const name = {'010060':'OCI홀딩스','010120':'LS ELECTRIC'}[ticker] ?? '';
+  const name = {'010060':'OCI홀딩스','010120':'LS ELECTRIC','005850':'에스엘'}[ticker] ?? '';
   const head = add(box,'div',null,'hts-head');
   add(head,'strong','MOCK · 국내주식');
   add(head,'span',name+' '+ticker);

@@ -14,7 +14,7 @@ FORMULA = 'sma-decimal-half-even-8.v1'
 RENDER = 'close-ohlc-ordinal.v1'
 
 
-def prices(db, s, interval, t, origin, *, since=None, end_cap=None):
+def prices(db, s, interval, t, origin, *, since=None, end_cap=None, watch=False):
     # Calendar limits bar ends only. Revisions remain visible through the requested as_of.
     end_at = min(t, end_cap) if end_cap is not None else t
     clock = 'r.published' if origin == 'reconstructed' else 'b.available'
@@ -26,7 +26,8 @@ def prices(db, s, interval, t, origin, *, since=None, end_cap=None):
     confirmed = '' if origin=='receipt' else ' AND b.confirmed=1'
     if since is not None:
         check((origin in ('live','reconstructed') and interval in ('1m','1d')) or
-              (origin=='receipt' and s=='010060' and interval=='1d'))
+              (origin=='receipt' and s=='010060' and interval=='1d') or
+              (origin=='receipt' and watch and interval in ('1m', '1d')))
         # Allow two full 62-session vintages. Never silently truncate revisions.
         visible = 'r.published<=?' if origin=='reconstructed' else 'b.available<=? AND b.written<=?'
         bounds = (s,interval,origin,since,end_at,t) + (() if origin=='reconstructed' else (t,))
@@ -157,7 +158,8 @@ def series(store, db, s, t, interval, origin, *, chart=False):
             cutoff = min(t, shift(today.open_at,minutes*60))
         sessions = sessions[-1:] if chart else sessions[-62:]
     raw = '1m' if minute else '1d'
-    rows = prices(db, s, raw, t, origin, since=sessions[0].open_at, end_cap=cutoff)
+    rows = prices(db, s, raw, t, origin, since=sessions[0].open_at, end_cap=cutoff,
+                  watch=store.config.get('watch_prices')==1 and s in store.config.get('symbols', []))
     coverage = dict(first_session=sessions[0].date, sessions=len(sessions), raw_rows=len(rows),
                     raw_interval=raw, expected=0, complete=0, incomplete=0, invalid=0,
                     unsupported_sessions=[], uncertified_weeks=[], eligible=0, constant=0,
