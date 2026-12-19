@@ -1,3 +1,6 @@
+import {changes} from '../../tools/pointb_compare.mjs';
+import {prepared, stats} from '../../tools/pointb_session.mjs';
+import {researchReplay} from '../../tools/point_b_agentic.mjs';
 import {readFile, stat} from 'node:fs/promises';
 import {join} from 'node:path';
 import {parseEnv} from 'node:util';
@@ -141,12 +144,25 @@ export async function attachBoard(result, env = process.env) {
   if (body.view === 'live-status') include('market', () => readDb(root, 'market', asOf));
   if (body.view === 'market-intelligence') include('reference', () => readDb(root, 'intelligence', asOf));
   await Promise.all(tasks);
-  if (board.study && body.view==='paper-policy')
-    board.pattern=await optional(()=>readPatterns(root,board.study));
+  if (board.study && body.view==='paper-policy') {
+    const days=await optional(async()=>prepared(await studyPrices(env.PRISM_OCI_STUDY,board.study)));
+    if (days) board.prices=days.map(({date,bars,high,low,close})=>({date,open:bars[0].open,high,low,close}));
+    board.pattern=await optional(()=>readPatterns(root,board.study,days));
+  }
   if (board.schedule)
     board.intraday=await optional(()=>intraday(root,day(asOf)));
   if (tasks.length) body.oci = board;
   return result;
+}
+
+async function studyPrices(dir,study) {
+  const dates = [study.from,...study.days.map(row => row.date)];
+  const file = join(dir,'minutes.json');
+  requireValue((await stat(file)).size <= 5000000);
+  const data = JSON.parse(await readFile(file,'utf8'));
+  requireValue(data.version === 1 && data.ticker === '010060' && !data.synthetic &&
+    data.sessions.length === dates.length && data.sessions.every(([d],i) => d === dates[i]));
+  return data;
 }
 
 // Resolve an exact study day only, without exposing a file or a generic data query.
@@ -160,11 +176,7 @@ export async function studySession(query, env = process.env) {
     const dates = [study.from,...study.days.map(row => row.date)];
     const index = dates.indexOf(target);
     requireValue(index >= 0);
-    const file = join(dir,'minutes.json');
-    requireValue((await stat(file)).size <= 5000000);
-    const data = JSON.parse(await readFile(file,'utf8'));
-    requireValue(data.version === 1 && data.ticker === ticker && !data.synthetic &&
-      data.sessions.length === dates.length && data.sessions.every(([d],i) => d === dates[i]));
+    const data = await studyPrices(dir,study);
     let prior = '';
     const bars = list(data.sessions[index][1], 1440).map(([time,...values]) => {
       requireValue(typeof time === 'string' && /^(?:[01]\d|2[0-3])[0-5]\d00$/.test(time) && time > prior);
@@ -210,10 +222,33 @@ export function patternStudy(report, study) {
   return {days,scenarios,split:report.split};
 }
 
-async function readPatterns(root, study) {
+// The pattern report stores trades, not individual fills. Only show a replay if
+// its settlement and complete sequence of closed trades match the saved report.
+export function patternLedger(days, report, method) {
+  const revisions=new Map(days.slice(1).map(({date})=>[date,changes(report.signals[date],method)]));
+  const run=researchReplay(days,null,false,{changes:revisions});
+  const curve=[];
+  const result=stats(days,run,false,(date,net)=>curve.push({date,net}));
+  const saved=report.scenarios.normal[method];
+  requireValue(['net','drawdown','count','entries','shares'].every(k=>result[k]===saved[k]) &&
+    result.trades.every((t,i)=>Object.keys(t).every(k=>t[k]===saved.trades[i]?.[k])));
+  const sessions=new Map(days.map(d=>[d.date,d.bars]));
+  const fills=list(run.events,2000).map(({date,minute,side,price,qty})=>
+    ({date,time:sessions.get(date).find(b=>b.minute===minute).time,side,price,shares:qty}));
+  return {curve,fills};
+}
+
+async function readPatterns(root, study, days) {
   const path=join(root,'paper','pattern-comparison.json');
   requireValue((await stat(path)).size<1000000);
-  return patternStudy(JSON.parse(await readFile(path,'utf8')),study);
+  const report=JSON.parse(await readFile(path,'utf8'));
+  const view=patternStudy(report,study);
+  if (days) {
+    view.ledgers={};
+    for (const method of candidates)
+      view.ledgers[method]=await optional(()=>patternLedger(days,report,method));
+  }
+  return view;
 }
 
 async function intraday(root,today) {

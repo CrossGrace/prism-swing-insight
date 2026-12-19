@@ -219,8 +219,12 @@ test('GUI mount, bar and marker interaction at mobile and desktop container widt
   const content = elements['#content'];
   const find = tag => content.all().filter(el=>el.tag===tag);
   const click = label => find('button').find(btn=>btn.textContent===label).onclick();
-  assert.equal(find('svg').length,1);
-  click('분봉');
+  assert.equal(find('svg').length,3);
+  assert.equal(find('path').length,run.result.events.length);
+  assert.match(content.textContent,/누적 수익률/);
+  assert.match(content.textContent,/매수 합계/);
+  assert.match(content.textContent,/매도 합계/);
+  find('button').filter(b=>b.textContent==='분봉').at(-1).onclick();
   assert.match(content.textContent,/09:00|15:19/);
   width = 1200;
   resize();
@@ -575,4 +579,51 @@ test('pattern comparison requires a matching fixed control and omits private sou
   assert.throws(()=>patternStudy({...doc,decisionEligible:true},study));
   assert.throws(()=>patternStudy({...doc,signals:{[day]:[x,x]}},study));
   assert.throws(()=>patternStudy(doc,{...study,scenarios:{normal:{base:{...m,net:0}}}}));
+});
+
+test('investment display totals count fills only and distinguish missing, flat and unpriced data',async()=>{
+  const {paperRuns,fillTotals}=await import('../dashboard/swing/gui/model.mjs');
+  const fills=[{side:'buy',shares:2,price:100},{side:'buy',shares:1,price:97},
+    {side:'sell',shares:2,price:110,amount:219.99}];
+  assert.deepEqual(fillTotals(fills),{buy:{shares:3,amount:297},sell:{shares:2,amount:219.99}});
+  assert.equal(fillTotals(null),null);
+  assert.equal(fillTotals([{...fills[0],shares:null}]),null);
+  assert.equal(fillTotals([]).sell.shares,0);
+  const [run,other]=paperRuns({runs:[{id},{id:'other'}],selected:id,fills,capital:1000,
+    daily:[{date:warmup,equity:1000},{date:day,equity:750}],series:dataset.sessions});
+  assert.equal(run.prices[1].low,94000);
+  assert.equal(run.curve[1].net,-25);
+  assert.equal(other.fills,undefined);
+  assert.equal(other.curve,undefined);
+});
+
+test('OCI separates each book and never substitutes a control fill for unavailable replay detail',async()=>{
+  const {paperRuns}=await import('../dashboard/swing/gui/model.mjs');
+  const f={time:'09:01',side:'buy',qty:4,price:110};
+  const study={from:warmup,to:day,scenarios:{normal:{base:{net:1},trial:{net:2}}},
+    days:[{date:day,base:1,trial:2,baseFills:[f],fills:[]}]};
+  const [base,trial,drop]=paperRuns({oci:{study,pattern:{scenarios:{normal:{drop:{net:3}}}}}});
+  assert.deepEqual(base.fills,[{date:day,time:'090100',side:'buy',price:110,shares:4}]);
+  assert.deepEqual(trial.fills,[]);
+  assert.equal(trial.curve.at(-1).net,2);
+  assert.equal(drop.net,3);
+  assert.equal(drop.fills,undefined);
+  assert.equal(drop.curve,undefined);
+});
+
+test('pattern overlays require matching settlement and expose only confirmed display fields',async()=>{
+  const {patternLedger}=await import('../server/handlers/oci-board.mjs');
+  const {comparison}=await import('../tools/pointb_compare.mjs');
+  const {prepared}=await import('../tools/pointb_session.mjs');
+  const source={...dataset,validationStart:'2026-11-27',sessions:[...dataset.sessions,
+    ['2026-11-27',bars(80000)]]};
+  const report=comparison(source,{[day]:[],'2026-11-27':[]});
+  const days=prepared(source);
+  const {fills,curve}=patternLedger(days,report,'drop');
+  assert.ok(fills.length>0);
+  assert.deepEqual(Object.keys(fills[0]),['date','time','side','price','shares']);
+  assert.equal(curve.length,3);
+  assert.ok(Math.abs(curve.at(-1).net-report.scenarios.normal.drop.net)<1e-6);
+  report.scenarios.normal.drop.net++;
+  assert.throws(()=>patternLedger(days,report,'drop'));
 });

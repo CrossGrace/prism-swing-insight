@@ -1,4 +1,4 @@
-import {selectionLoader} from './model.mjs';
+import {selectionLoader, paperRuns, fillTotals, candles, patternNames} from './model.mjs';
 import {SECTIONS} from '../policy-lab/market-intelligence-config.mjs';
 
 const actions = {ALLOW:'매수 허용', WAIT:'보류', AVOID:'회피'};
@@ -196,7 +196,7 @@ const levels=['미확인','회피','매수 중단','보류','소극 매수','매
 function patternComparison({panel,add}, data) {
   const card=panel('포인트 B · 급락 대응 7단계');
   if (!data) return add(card,'p','패턴 비교 결과를 확인할 수 없습니다.','mi-warning');
-  const names={base:'고정 포인트 B',drop:'급락 폭',pattern:'유사 패턴',rebound:'반등 확인',flow:'거래량·약세 회피'};
+  const names=patternNames;
   const {scenarios,days,split}=data;
   const {base,...rest}=scenarios.normal;
   const passed=Object.keys(rest).filter(k=>rest[k].net>base.net && rest[k].drawdown<=base.drawdown);
@@ -244,4 +244,285 @@ function showBook({panel,add}, data) {
     add(card,'p','익절  '+(b.sells.map(won).join(' · ')||'없음'));
   }
   for (const row of data?.rows??[]) add(card,'p',row.hour+'시 · '+lookup({...labels,CHECKED:'패턴 확인',KEPT:'유지',AMENDED:'수정 완료',MISSING:'자료 미확인'},row.status));
+}
+
+const signed = n => Number.isFinite(n) ? (n>0?'+':'')+pct(n) : '미확인';
+const shares = n => Number.isSafeInteger(n) ? n.toLocaleString('ko-KR')+'주' : '미확인';
+const shortTime = t => /^\d{6}$/.test(t) ? t.slice(0,2)+':'+t.slice(2,4) : '시각 미확인';
+const direction = {buy:'매수',sell:'매도'};
+const colors = {buy:'#ce403c',sell:'#245fc1'};
+const amount = f => Number.isFinite(f.amount) ? f.amount :
+  Number.isFinite(f.price) && Number.isSafeInteger(f.shares) ? f.price*f.shares : null;
+const pointKey = f => f.date+f.time;
+
+// Price and return charts share the same date selection. Use numeric SVG coordinates
+// at the actual container width so axis labels retain their size on narrow screens.
+function plot(box,rows,{curve,minute,focus,fills,selected,onPick}) {
+  box.replaceChildren();
+  if (!rows?.length || curve && rows.some((r,i)=>!Number.isFinite(r.net) ||
+      !/^\d{4}-\d\d-\d\d$/.test(r.date) || i && r.date<=rows[i-1].date)) {
+    box.textContent=curve?'일별 평가 기록 미확인':'저장 시세 미확인';
+    return;
+  }
+  const width=Math.max(230,box.clientWidth), height=curve?146:246;
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('height',height);
+  svg.setAttribute('aria-label',curve?'일별 누적 수익률':'가격과 매수·매도 체결가');
+  box.append(svg);
+  function shape(tag,attrs,value) {
+    const el=document.createElementNS(svg.namespaceURI,tag);
+    for (const [k,v] of Object.entries(attrs)) el.setAttribute(k,v);
+    if (value!=null) el.textContent=value;
+    svg.append(el);
+    return el;
+  }
+  const key=r=>minute ? r.key : r.date;
+  const positions=new Map(rows.map((r,i)=>[key(r),i]));
+  const marks=[];
+  for (const f of fills??[]) {
+    const i=positions.get(minute?pointKey(f):f.date);
+    if (i!=null && Object.hasOwn(colors,f.side) && Number.isFinite(f.price) && f.price>0)
+      marks.push({i,f});
+  }
+  const values=curve ? [0,...rows.map(r=>r.net)] :
+    [...rows.flatMap(r=>[r.low,r.high]),...marks.map(m=>m.f.price)];
+  let lo=Math.min(...values),hi=Math.max(...values);
+  if (lo===hi) { lo-=1; hi+=1; }
+  const left=10,right=width-62,top=curve?12:22,bottom=height-(curve?25:38);
+  const dx=(right-left)/Math.max(1,rows.length-1);
+  const x=i=>rows.length===1?(left+right)/2:left+dx*i;
+  const y=v=>top+(hi-v)/(hi-lo)*(bottom-top);
+  const n=curve?2:4;
+  for(let i=0;i<=n;i++) {
+    const v=lo+(hi-lo)*i/n;
+    shape('line',{x1:0,x2:right+6,y1:y(v),y2:y(v),stroke:'#e5ece9'});
+    shape('text',{x:width-1,y:y(v)+4,'text-anchor':'end'},curve?pct(v):Math.round(v).toLocaleString('ko-KR'));
+  }
+  const idx=positions.get(focus);
+  if (idx!=null) shape('line',{x1:x(idx),x2:x(idx),y1:6,y2:bottom+10,stroke:'#79988a','stroke-dasharray':'3 3'});
+  const ticks=Math.min(rows.length,Math.max(2,Math.floor(right/85)));
+  for (let j=0;j<ticks;j++) {
+    const i=ticks===1?0:Math.round(j*(rows.length-1)/(ticks-1));
+    shape('text',{x:x(i),y:height-4,'text-anchor':j===0?'start':j===ticks-1?'end':'middle'},
+      minute?shortTime(rows[i].key.slice(10)):rows[i].date.slice(5).replace('-','/'));
+  }
+  if (curve) {
+    const points=rows.map((r,i)=>x(i)+','+y(r.net)).join(' ');
+    shape('polygon',{points:x(0)+','+y(0)+' '+points+' '+x(rows.length-1)+','+y(0),fill:'#e0f3eb'});
+    shape('line',{x1:0,x2:right,y1:y(0),y2:y(0),stroke:'#91a69d'});
+    shape('polyline',{points,fill:'none',stroke:'#087e59','stroke-width':2.3,'stroke-linejoin':'round'});
+    const i=idx??rows.length-1;
+    shape('circle',{cx:x(i),cy:y(rows[i].net),r:4.5,fill:'#087e59',stroke:'white'});
+  } else {
+    if (dx<3) {
+      shape('polyline',{points:rows.map((r,i)=>x(i)+','+y(r.close)).join(' '),fill:'none',stroke:'#56746c','stroke-width':1.5});
+    } else rows.forEach((r,i)=>{
+      const color=r.close>=r.open?'#e48179':'#739ad9',w=Math.min(12,dx*.66);
+      shape('line',{x1:x(i),x2:x(i),y1:y(r.low),y2:y(r.high),stroke:color});
+      shape('rect',{x:x(i)-w/2,y:y(Math.max(r.open,r.close)),width:w,height:Math.max(1,Math.abs(y(r.close)-y(r.open))),fill:color});
+    });
+    // Draw the selected fill last. The tip is at the fill price, even across gaps.
+    for (const {i,f} of marks.sort((a,b)=>Number(a.f===selected)-Number(b.f===selected))) {
+      const cx=x(i),cy=y(f.price),d=f.side==='buy'?1:-1;
+      if (f===selected) shape('circle',{cx,cy,r:8,fill:'none',stroke:'#182f27','stroke-width':1.5});
+      const mark=shape('path',{d:'M'+cx+' '+cy+'l-5 '+(10*d)+'h10Z',fill:colors[f.side],stroke:'white',
+        'stroke-width':.9,'data-side':f.side});
+      const title=document.createElementNS(svg.namespaceURI,'title');
+      title.textContent=direction[f.side]+' '+f.date+' '+shortTime(f.time)+' · '+won(f.price)+' × '+shares(f.shares)+' · '+won(amount(f));
+      mark.append(title);
+      if (selected===f) {
+        const label=direction[f.side]+' '+shares(f.shares);
+        const w=label.length*8+18;
+        const left=Math.max(0,Math.min(cx-w/2,right-w));
+        const top=cy<46?cy+14:cy-36;
+        shape('rect',{x:left,y:top,width:w,height:21,rx:5,fill:colors[f.side]});
+        const text=shape('text',{x:left+w/2,y:top+14,'text-anchor':'middle'},label);
+        text.style.fill='white';
+      }
+    }
+  }
+  svg.onclick=e=>{
+    const px=e.clientX-svg.getBoundingClientRect().left,py=e.clientY-svg.getBoundingClientRect().top;
+    const distance=({i,f})=>Math.hypot(x(i)-px,y(f.price)+(f.side==='buy'?5:-5)-py);
+    const hit=marks.filter(m=>distance(m)<12).sort((a,b)=>distance(a)-distance(b))[0];
+    const index=hit?.i??Math.max(0,Math.min(rows.length-1,Math.round((px-left)/dx)));
+    onPick(rows[index],hit?.f);
+  };
+}
+
+// The chart consumes price bars, confirmed fills and a dated return series only.
+// Account identity, data loading and order entry stay outside the component.
+export function investmentDetail({add,button},box,run,loadMinute) {
+  const {prices,fills,curve}=run;
+  const totals=fillTotals(fills);
+  const header=add(box,'div',null,'trade-heading');
+  add(header,'h2',run.name||'이름 미확인');
+  add(header,'small',run.source);
+  const stats=add(box,'div',null,'trade-stats');
+  for (const side of ['buy','sell']) {
+    const item=add(stats,'div',null,side);
+    add(item,'span',direction[side]+' 합계');
+    add(item,'b',shares(totals?.[side].shares));
+    add(item,'span',won(totals?.[side].amount));
+  }
+  const summary=add(stats,'div');
+  add(summary,'span','수익률');
+  add(summary,'b',signed(run.net));
+  add(summary,'span',Number.isFinite(run.winRate)?'승률 '+pct(run.winRate):
+    Number.isSafeInteger(run.count)?'청산 '+run.count+'건':'청산 미확인');
+
+  if (Number.isFinite(run.wins)) add(box,'div',
+    '청산 '+run.count+'건 · '+run.wins+'승 '+run.losses+'패 · 평균 이익 '+pct(run.avgWin)+
+    ' · 평균 손실 '+pct(run.avgLoss)+' · 손익비 '+(run.payoff?.toFixed(2)??'—'),'trade-result');
+  const main=add(box,'div',null,'trade-main');
+  const charts=add(main,'div');
+  const controls=add(charts,'div',null,'controls trade-controls');
+  const daily=button(controls,'전체 기간',()=>choose(date,selected,false));
+  const zoom=button(controls,'분봉',()=>choose(date,selected,true));
+  const dates=add(controls,'select');
+  dates.setAttribute('aria-label','거래일 선택');
+  const byDate=Map.groupBy(fills??[],f=>f.date);
+  for (const r of prices.toReversed()) {
+    const count=byDate.get(r.date)?.length;
+    add(dates,'option',r.date+(count?' · '+count+'건':'')).value=r.date;
+  }
+  dates.onchange=()=>choose(dates.value,null,true);
+  daily.disabled=zoom.disabled=dates.disabled=!prices.length;
+  const quote=add(charts,'div',null,'trade-quote');
+  const legend=add(charts,'div',null,'trade-legend');
+  add(legend,'span','▲ 매수','buy');
+  add(legend,'span','▼ 매도','sell');
+  const graph=add(charts,'div',null,'trade-plot');
+  const info=add(charts,'div',null,'trade-focus');
+  const nav=add(info,'div',null,'controls');
+  const prev=button(nav,'‹',()=>step(-1)), next=button(nav,'›',()=>step(1));
+  prev.setAttribute('aria-label','이전 체결');
+  next.setAttribute('aria-label','다음 체결');
+  const readout=add(info,'div');
+  const caption=add(charts,'div',null,'trade-heading');
+  add(caption,'h3','누적 수익률');
+  const value=add(caption,'strong');
+  const returns=add(charts,'div',null,'trade-plot');
+
+  const right=add(main,'div',null,'trade-history');
+  add(right,'h3','체결 내역'+(fills?' · '+fills.length+'건':''));
+  add(right,'small','한국 시간 · 금액은 수수료·세금 제외');
+  const list=add(right,'div',null,'trade-list');
+  if (!fills) add(list,'p','체결 원장 미확인');
+  else if (!fills.length) add(list,'p','체결이 없습니다.');
+  const buttons=new Map();
+  for (const f of (fills??[]).toReversed()) {
+    const b=button(list,'',()=>{
+      choose(f.date,f,true);
+      if (graph.getBoundingClientRect?.().top<0) controls.scrollIntoView({block:'start'});
+    });
+    add(b,'span',direction[f.side]??'미확인',f.side==='buy'?'buy':f.side==='sell'?'sell':'');
+    add(b,'span',(f.date?.slice(5)??'—')+' '+shortTime(f.time));
+    add(b,'b',shares(f.shares));
+    add(b,'span',won(f.price));
+    add(b,'b',won(amount(f)));
+    buttons.set(f,b);
+  }
+  let selected,date,minute=false,bars,focus;
+  function draw() {
+    const rows=minute?bars:prices;
+    const bar=minute?rows?.find(r=>r.key===focus):rows.find(r=>r.date===date);
+    quote.textContent=date ? date+(minute&&bar?' '+shortTime(focus.slice(10)):'')+
+      (bar?' · 종가 '+won(bar.close):'')+'  ·  '+(fills?(byDate.get(date)?.length??0)+'건 체결':'체결 미확인'):'';
+    if (rows) plot(graph,rows,{minute,focus:minute?focus:date,fills,selected,
+      onPick:(r,f)=>choose(r.date,f,minute,r.key)});
+    else graph.textContent='분봉을 읽고 있습니다.';
+    const net=curve?.find(r=>r.date===date)?.net;
+    value.textContent=date && Number.isFinite(net)?date+'  '+signed(net):'';
+    plot(returns,curve,{curve:true,focus:date,onPick:r=>choose(r.date,null,false)});
+    const i=fills?.indexOf(selected)??-1;
+    prev.disabled=!fills?.length || (i<0 ? !fills.some(f=>f.date<date) : i===0);
+    next.disabled=!fills?.length || (i<0 ? !fills.some(f=>f.date>date) : i===fills.length-1);
+    readout.replaceChildren();
+    if (selected) {
+      const f=selected;
+      add(readout,'b',(direction[f.side]??'방향 미확인')+'  '+won(f.price)+' × '+shares(f.shares)+'  =  '+won(amount(f)),
+        f.side==='buy'?'buy':f.side==='sell'?'sell':'');
+      add(readout,'small',f.date+' '+shortTime(f.time)+' · '+(i+1)+' / '+fills.length+'번째 체결'+
+        (minute && rows && !bar?' · 해당 분봉 미확인':''));
+    } else add(readout,'span',!fills?'체결 원장 미확인':'이 시점에 확인된 체결이 없습니다.');
+  }
+  function step(delta) {
+    const f=selected?fills[fills.indexOf(selected)+delta]:
+      delta<0?fills.findLast(f=>f.date<date):fills.find(f=>f.date>date);
+    if (f) choose(f.date,f,minute);
+  }
+  function choose(day,f,zoomIn,key) {
+    const same=day===date;
+    date=day;
+    const group=byDate.get(day);
+    buttons.get(selected)?.setAttribute('aria-pressed','false');
+    selected=f??(key?group?.find(r=>pointKey(r)===key):group?.at(-1));
+    const active=buttons.get(selected);
+    if (active) {
+      active.setAttribute('aria-pressed','true');
+      if (active.offsetTop<list.scrollTop || active.offsetTop+active.offsetHeight>list.scrollTop+list.clientHeight)
+        list.scrollTop=active.offsetTop-list.clientHeight/2;
+    }
+    dates.value=day;
+    minute=Boolean(zoomIn && day && prices.some(r=>r.date===day));
+    daily.setAttribute('aria-pressed',String(!minute));
+    zoom.setAttribute('aria-pressed',String(minute));
+    focus=key??(selected?pointKey(selected):null);
+    if (!same) bars=undefined;
+    if (minute && !bars) {
+      if (run.minutes) bars=run.minutes.filter(r=>r.date===day);
+      else loadMinute(day,items=>{
+        if (date!==day) return;
+        bars=items;
+        focus??=bars.at(-1)?.key;
+        draw();
+      });
+    }
+    if (minute) focus??=bars?.at(-1)?.key;
+    draw();
+  }
+  choose(fills?.at(-1)?.date??prices.at(-1)?.date??curve?.at(-1)?.date,fills?.at(-1),false);
+  const observer=new ResizeObserver(draw);
+  observer.observe(charts);
+  return observer;
+}
+
+export function renderPaper(ui,data,refresh) {
+  const {add,button,panel}=ui;
+  const runs=paperRuns(data);
+  if (!runs.length) return;
+  const card=panel('모의투자 결과');
+  card.className='trade-board';
+  if (data.oci) add(card,'small',runs[0].start+' ~ '+runs[0].end+' · 과거 가격 재생');
+  const menu=add(card,'div',null,'trade-menu');
+  const detail=add(card,'div');
+  let observer;
+  const entries=new Map();
+  function select(run) {
+    if (data.selected && run.id!==data.selected) return refresh(run.id);
+    observer?.disconnect();
+    detail.replaceChildren();
+    for (const [item,b] of entries) b.setAttribute('aria-pressed',String(item===run));
+    let reply,expected;
+    const load=selectionLoader(result=>reply(result.date===expected && Array.isArray(result.bars)
+      ? candles([[expected,result.bars]]) : []),()=>reply([]));
+    observer=investmentDetail(ui,detail,run,(date,done)=>{
+      expected=date;
+      reply=done;
+      load({view:'paper-policy',ticker:data.ticker,date});
+    });
+  }
+  for (const run of runs) {
+    const b=button(menu,'',()=>select(run));
+    if (run.created) b.title=run.created;
+    entries.set(run,b);
+    add(b,'b',run.name||'이름 미확인');
+    add(b,'strong',signed(run.net),run.net<0?'sell':run.net>0?'buy':'');
+    add(b,'small',Number.isFinite(run.drawdown)?'최대 낙폭 '+pct(run.drawdown):
+      (run.start??'—')+' ~ '+(run.end??'—'));
+    add(b,'small',Number.isSafeInteger(run.count)?'청산 '+run.count+'건':'청산 미확인');
+  }
+  select(runs.find(r=>r.id===data.selected)??runs[0]);
+  return {disconnect:()=>observer?.disconnect()};
 }

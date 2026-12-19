@@ -63,3 +63,47 @@ export function selectionLoader(render, fail, request = fetch) {
     }
   };
 }
+
+// A display record only. Orders, exits and planned quantities are never fills.
+export function fillTotals(fills) {
+  if (!Array.isArray(fills)) return null;
+  const totals = {buy:{shares:0,amount:0},sell:{shares:0,amount:0}};
+  for (const f of fills) {
+    if (!Object.hasOwn(totals,f.side) || !Number.isSafeInteger(f.shares) || f.shares<=0 ||
+        !Number.isFinite(f.price) || f.price<=0) return null;
+    totals[f.side].shares += f.shares;
+    totals[f.side].amount += Number.isFinite(f.amount) ? f.amount : f.price*f.shares;
+  }
+  return totals;
+}
+
+export function paperRuns(data) {
+  const {study,pattern,prices=[]} = data.oci ?? {};
+  if (!study) {
+    const minutes=candles(data.series ?? []);
+    const daily=groupBars(minutes,'date');
+    const curve=data.capital>0 ? (data.daily ?? []).map(({date,equity})=>({
+      date,net:Number.isFinite(equity) ? (equity/data.capital-1)*100 : null,
+    })) : [];
+    return data.runs.map(run=>run.id!==data.selected ? run : {...run, prices:daily, minutes, fills:data.fills, curve,
+      source:'저장 원장 · 누적 그래프는 일별 평가액, 목록 수익률은 저장된 요약 기준입니다.'});
+  }
+  const runs=[];
+  for (const [id,name] of [['base','고정 포인트 B'],['trial','포인트 B + Luna']]) {
+    const fills=study.days.flatMap(d=>d[id==='base'?'baseFills':'fills'].map(f=>({
+      date:d.date,time:/^\d\d:\d\d$/.test(f.time) ? f.time.replace(':','')+'00' : null,
+      side:f.side,price:f.price,shares:f.qty,
+    })));
+    runs.push({id,name,...study.scenarios.normal[id],prices,fills,
+      curve:[{date:study.from,net:0},...study.days.map(d=>({date:d.date,net:d[id]}))],
+      source:'저장된 모의 체결 · 기본 비용 반영'});
+  }
+  if (pattern) for (const [id,name] of Object.entries(patternNames)) {
+    if (id==='base') continue;
+    runs.push({id,name,...pattern.scenarios.normal[id],prices,...pattern.ledgers?.[id],
+      source:'저장된 청산 내역과 대조한 재생 결과 · 기본 비용 반영'});
+  }
+  return runs.map(run=>({...run,start:study.from,end:study.to}));
+}
+
+export const patternNames={base:'고정 포인트 B',drop:'급락 폭',pattern:'유사 패턴',rebound:'반등 확인',flow:'거래량·약세 회피'};

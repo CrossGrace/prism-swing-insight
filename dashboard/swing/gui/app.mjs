@@ -1,6 +1,7 @@
 import {renderOci} from './oci-view.mjs';
 import {renderMi} from './mi-view.mjs';
 import {candles, groupBars, eventKey, selectionLoader} from './model.mjs';
+import {renderPaper} from './oci-view.mjs';
 
 const $ = selector => document.querySelector(selector);
 const content = $('#content');
@@ -210,7 +211,29 @@ function chart(data) {
   }
 }
 
+function policyPanel(data, policy = panel('모의 정책 · ' + fmt(data.policy.name))) {
+  add(policy, 'p', '진입 방식 ' + fmt(data.policy.entryMode) + ' · 손절(%) ' + fmt(data.policy.stop) +
+    ' · 기준 ' + fmt(data.policy.stopAnchor) + '\n' + policyText(data.policy));
+}
+
+function paperView(data) {
+  content.replaceChildren();
+  const overview=renderPaper({add,button,panel},data,refresh);
+  if (data.oci) renderOci({add,panel},data);
+  if (!data.runs.length) {
+    if (!data.oci) add(content,'p','저장된 모의 실행이 없습니다.');
+    observer=overview;
+    return;
+  }
+  policyPanel(data);
+  observer=null;
+  chart(data);
+  const ledger=observer;
+  observer={disconnect() { overview?.disconnect(); ledger?.disconnect(); }};
+}
+
 function render(data) {
+  if (data.view==='paper-policy') return paperView(data);
   content.replaceChildren();
   if (data.oci) renderOci({add, panel}, data);
   if (data.view === 'live-status') {
@@ -242,9 +265,7 @@ function render(data) {
   select.value = data.selected;
   select.onchange = () => refresh(select.value);
   const policy = panel('모의 정책 · ' + fmt(data.policy.name));
-  add(policy, 'p', '진입 방식 ' + fmt(data.policy.entryMode) + ' · 손절(%) ' + fmt(data.policy.stop) +
-    ' · 기준 ' + fmt(data.policy.stopAnchor) + '\n' + policyText(data.policy));
-  if (data.view === 'paper-policy') chart(data);
+  policyPanel(data,policy);
 }
 
 let selection = {};
