@@ -66,7 +66,7 @@ async function serveStatic(request, response, pathname) {
   }
 }
 
-export function createLocalDashboardServer() {
+export function createLocalDashboardServer({paper} = {}) {
   return createServer(async (incoming, outgoing) => {
     const host = incoming.headers.host ?? '127.0.0.1';
     let hostUrl;
@@ -103,7 +103,7 @@ export function createLocalDashboardServer() {
           }
         }
         const request = new Request(url, {method: incoming.method, headers, body});
-        const result = await handler(request, {user: {id: 'local'}});
+        const result = await handler(request, {user: {id: 'local'}, paper: handler === agentDecisions ? paper : undefined});
         outgoing.writeHead(result.status, Object.fromEntries(result.headers));
         outgoing.end(Buffer.from(await result.arrayBuffer()));
       } catch (error) {

@@ -463,3 +463,22 @@ test('v2 keeps the existing 45 second stage and 08:50 deadline gates', async () 
     /INVALID_POLICY_VERSION/,
   );
 });
+
+test('ON-only v2 isolates synthetic resting orders and cannot activate on unsealed evidence', async () => {
+  const options = {policyVersion: V2, onOnly: true};
+  const days = [baselineSession()];
+  await assert.rejects(compare(days, {}, {onOnly: true, policyVersion: V1}), /INVALID_POLICY_VERSION/);
+  const missing = await compare(days, {[date]: {...fixture(), pit: false}}, options);
+  assert.equal(missing.coverage.status, 'UNVERIFIED');
+  assert.equal(missing.on.net, null);
+  assert.equal(missing.on.orders.length, 0);
+  assert.equal(missing.on.events.length, 0);
+  const result = await compare(days, {[date]: fixture()}, options);
+  assert.equal(result.off, null);
+  assert.equal(result.difference, null);
+  assert.equal(result.coverage.simulated, 1);
+  assert.equal(result.on.orders.length, 6);
+  assert.equal(result.on.events.filter(e => e.side === 'buy').length, 1);
+  assert.equal(result.on.events.filter(e => e.side === 'sell').length, 3);
+  assert.equal(result.on.net, null);
+});

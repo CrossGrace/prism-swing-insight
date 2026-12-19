@@ -1,3 +1,5 @@
+import {paperDecision} from '../paper-decision.mjs';
+import {PaperError} from '../paper-intelligence.mjs';
 import {isAllowedRequestOrigin} from '../local-origin.mjs';
 import {COMPANIES} from '../../dashboard/swing/policy-lab/market-intelligence-config.mjs';
 import {AGENT_MODES, AGENT_VERSION, AGENT_VERSIONS, isAgentDay, validAgentDecision} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
@@ -57,6 +59,20 @@ export default async function handler(request, context = {}) {
   const url = new URL(request.url);
   const params = url.searchParams;
   const ticker = params.get('ticker');
+  if (request.method === 'POST' && params.getAll('mode').includes('paper')) {
+    if (!isAllowedRequestOrigin(request.headers.get('origin'), url.origin, process.env.PRISM_LOCAL_PUBLIC_ORIGIN))
+      return reply({code: 'INVALID_ORIGIN'}, 403);
+    if (params.size !== 3 || !Object.hasOwn(COMPANIES, ticker) || !isAgentDay(params.get('date')))
+      return reply({code: 'INVALID_REQUEST'}, 400);
+    try {
+      return reply(await paperDecision(context.paper, ticker, params.get('date')));
+    } catch (error) {
+      if (!(error instanceof PaperError)) return reply({code: 'STORAGE_UNAVAILABLE'}, 503);
+      const code = error.message;
+      const unavailable = ['MI_UNAVAILABLE', 'MI_HTTP', 'MI_TRANSPORT', 'PAPER_TRANSPORT'].includes(code);
+      return reply({code}, code === 'PAPER_DISABLED' ? 403 : unavailable ? 503 : 409);
+    }
+  }
   const store = context.store ?? createPrismLocalStore();
   const clock = context.clock ?? Date.now;
 

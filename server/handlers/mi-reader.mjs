@@ -13,13 +13,17 @@ const validDay = value => /^\d{4}-\d\d-\d\d$/.test(value) && new Date(value).toJ
 let active = 0;
 
 // Never inherit browser headers, proxy settings or redirects.
-async function read(port, route, params) {
-  const response = await new Promise((resolve, reject) => {
+export function openArchive(port, route, params) {
+  return new Promise((resolve, reject) => {
     const req = http.get({hostname: '127.0.0.1', port, headers: {Host: '127.0.0.1:' + port},
       path: '/v1/' + route + '?' + new URLSearchParams(params),
       agent: false, signal: AbortSignal.timeout(3000)}, resolve);
     req.on('error', reject);
   });
+}
+
+async function read(port, route, params) {
+  const response = await openArchive(port, route, params);
   if (response.statusCode !== 200 || !response.headers['content-type']?.startsWith('application/json')) {
     response.destroy();
     throw Error('upstream');
@@ -52,12 +56,16 @@ function rows(items, max, data, matches) {
   return items;
 }
 
+export function archivePort(env) {
+  const port = env.PRISM_MI_PORT;
+  return typeof port === 'string' && /^[1-9]\d{0,4}$/.test(port) && Number(port) <= 65535 &&
+    port !== env.PRISM_LOCAL_PORT && env.PRISM_MI_LANE === 'archive' ? port : null;
+}
+
 export async function miSnapshot(query, env = process.env) {
-  const port = env.PRISM_MI_PORT, lane = env.PRISM_MI_LANE;
   if (!('PRISM_MI_PORT' in env || 'PRISM_MI_LANE' in env)) return unavailable;
-  if (typeof port !== 'string' || !/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535 ||
-      port === env.PRISM_LOCAL_PORT || lane !== 'archive')
-    return {status: 503, body: {state:'unavailable', reason:'mi_archive_config'}};
+  const port = archivePort(env), lane = env.PRISM_MI_LANE;
+  if (!port) return {status: 503, body: {state:'unavailable', reason:'mi_archive_config'}};
   const {view, ticker, date, series = '1d', offset = '0', currentOffset = '0', chartOffset = '0', asOf} = Object.fromEntries(query);
   if (query.size > 8 || [...query.keys()].some(k => query.getAll(k).length !== 1 ||
       !['view','ticker','date','series','offset','currentOffset','chartOffset','asOf'].includes(k)) ||
