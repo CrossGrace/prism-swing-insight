@@ -1,4 +1,4 @@
-import {selectionLoader, paperRuns, fillTotals, candles, patternNames, journalGroups} from './model.mjs';
+import {selectionLoader, paperRuns, fillTotals, candles, patternNames, journalGroups, chartFrames, chartWindow} from './model.mjs';
 import {SECTIONS} from '../policy-lab/market-intelligence-config.mjs';
 
 const actions = {ALLOW:'매수 허용', WAIT:'보류', AVOID:'회피'};
@@ -257,8 +257,9 @@ const pointKey = f => f.date+f.time;
 
 // Price and return charts share the same date selection. Use numeric SVG coordinates
 // at the actual container width so axis labels retain their size on narrow screens.
-function plot(box,rows,{curve,minute,focus,fills,selected,onPick}) {
+function plot(box,rows,{curve,minute,weekByDate,focus,fills,selected,onPick}) {
   box.replaceChildren();
+  box.onclick=null;
   if (!rows?.length || curve && rows.some((r,i)=>!Number.isFinite(r.net) ||
       !/^\d{4}-\d\d-\d\d$/.test(r.date) || i && r.date<=rows[i-1].date)) {
     box.textContent=curve?'일별 평가 기록 미확인':'저장 시세 미확인';
@@ -267,7 +268,8 @@ function plot(box,rows,{curve,minute,focus,fills,selected,onPick}) {
   const width=Math.max(230,box.clientWidth), height=curve?146:246;
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
   svg.setAttribute('height',height);
-  svg.setAttribute('aria-label',curve?'일별 누적 수익률':'가격과 매수·매도 체결가');
+  svg.setAttribute('aria-label',curve?'일별 누적 수익률':(minute?'분봉':weekByDate?'주봉':'일봉')+' 가격과 매수·매도 체결가');
+  svg.setAttribute('data-bars',rows.length);
   box.append(svg);
   function shape(tag,attrs,value) {
     const el=document.createElementNS(svg.namespaceURI,tag);
@@ -276,11 +278,11 @@ function plot(box,rows,{curve,minute,focus,fills,selected,onPick}) {
     svg.append(el);
     return el;
   }
-  const key=r=>minute ? r.key : r.date;
+  const key=r=>minute?r.key:weekByDate?r.week:r.date;
   const positions=new Map(rows.map((r,i)=>[key(r),i]));
   const marks=[];
   for (const f of fills??[]) {
-    const i=positions.get(minute?pointKey(f):f.date);
+    const i=positions.get(minute?pointKey(f):weekByDate?weekByDate.get(f.date):f.date);
     if (i!=null && Object.hasOwn(colors,f.side) && Number.isFinite(f.price) && f.price>0)
       marks.push({i,f});
   }
@@ -314,7 +316,7 @@ function plot(box,rows,{curve,minute,focus,fills,selected,onPick}) {
     const i=idx??rows.length-1;
     shape('circle',{cx:x(i),cy:y(rows[i].net),r:4.5,fill:'#087e59',stroke:'white'});
   } else {
-    if (dx<3) {
+    if (dx<1) {
       shape('polyline',{points:rows.map((r,i)=>x(i)+','+y(r.close)).join(' '),fill:'none',stroke:'#56746c','stroke-width':1.5});
     } else rows.forEach((r,i)=>{
       const color=r.close>=r.open?'#e48179':'#739ad9',w=Math.min(12,dx*.66);
@@ -341,7 +343,7 @@ function plot(box,rows,{curve,minute,focus,fills,selected,onPick}) {
       }
     }
   }
-  svg.onclick=e=>{
+  box.onclick=e=>{
     const px=e.clientX-svg.getBoundingClientRect().left,py=e.clientY-svg.getBoundingClientRect().top;
     const distance=({i,f})=>Math.hypot(x(i)-px,y(f.price)+(f.side==='buy'?5:-5)-py);
     const hit=marks.filter(m=>distance(m)<12).sort((a,b)=>distance(a)-distance(b))[0];
@@ -377,22 +379,44 @@ export function investmentDetail({add,button},box,run,loadMinute,journal) {
   const main=add(box,'div',null,'trade-main');
   const charts=add(main,'div');
   const controls=add(charts,'div',null,'controls trade-controls');
-  const daily=button(controls,'전체 기간',()=>choose(date,selected,false));
-  const zoom=button(controls,'분봉',()=>choose(date,selected,true));
-  const dates=add(controls,'select');
+  const {weeks,byDate:weekByDate,levels}=chartFrames(prices);
+  const dayLevel=1, minuteLevel=levels.findIndex(l=>l.frame==='key');
+  const frames=new Map();
+  const intervals=add(controls,'div',null,'trade-intervals');
+  for (const [frame,name,index] of [['week','주봉',0],['date','일봉',dayLevel],['key','분봉',minuteLevel]]) {
+    frames.set(frame,button(intervals,name,()=>setZoom(index)));
+  }
+  const scale=add(controls,'div',null,'trade-scale');
+  const minus=button(scale,'−',()=>changeZoom(-1));
+  const plus=button(scale,'+',()=>changeZoom(1));
+  minus.setAttribute('aria-label','차트 축소');
+  plus.setAttribute('aria-label','차트 확대');
+  const reset=button(scale,'전체 기간',()=>setZoom(dayLevel));
+  const calendar=add(controls,'div',null,'trade-calendar');
+  const earlier=button(calendar,'‹',()=>moveDay(-1));
+  earlier.setAttribute('aria-label','이전 거래일');
+  const dates=add(calendar,'select');
+  const later=button(calendar,'›',()=>moveDay(1));
+  later.setAttribute('aria-label','다음 거래일');
   dates.setAttribute('aria-label','거래일 선택');
   const byDate=Map.groupBy(fills??[],f=>f.date);
   for (const r of prices.toReversed()) {
     const count=byDate.get(r.date)?.length;
     add(dates,'option',r.date+(count?' · '+count+'건':'')).value=r.date;
   }
-  dates.onchange=()=>choose(dates.value,null,true);
-  daily.disabled=zoom.disabled=dates.disabled=!prices.length;
+  dates.onchange=()=>choose(dates.value,null,minuteLevel);
+  dates.disabled=reset.disabled=!prices.length;
+  for (const b of frames.values()) b.disabled=!prices.length;
   const quote=add(charts,'div',null,'trade-quote');
   const legend=add(charts,'div',null,'trade-legend');
   add(legend,'span','▲ 매수','buy');
   add(legend,'span','▼ 매도','sell');
-  const graph=add(charts,'div',null,'trade-plot');
+  const graph=add(charts,'div',null,'trade-plot trade-price');
+  graph.tabIndex=0;
+  graph.setAttribute('aria-label','가격 차트. +와 −로 확대·축소하고 좌우 화살표로 이동합니다.');
+  const tools=add(charts,'div',null,'trade-range');
+  const range=add(tools,'b');
+  add(tools,'span','휠·두 손가락으로 확대 / 좌우로 끌어 이동');
   const info=add(charts,'div',null,'trade-focus');
   const nav=add(info,'div',null,'controls');
   const prev=button(nav,'‹',()=>step(-1)), next=button(nav,'›',()=>step(1));
@@ -413,7 +437,7 @@ export function investmentDetail({add,button},box,run,loadMinute,journal) {
   const buttons=new Map();
   for (const f of (fills??[]).toReversed()) {
     const b=button(list,'',()=>{
-      choose(f.date,f,true);
+      choose(f.date,f,minuteLevel);
       if (graph.getBoundingClientRect?.().top<0) controls.scrollIntoView({block:'start'});
     });
     add(b,'span',direction[f.side]??'미확인',f.side==='buy'?'buy':f.side==='sell'?'sell':'');
@@ -423,18 +447,35 @@ export function investmentDetail({add,button},box,run,loadMinute,journal) {
     add(b,'b',won(amount(f)));
     buttons.set(f,b);
   }
-  let selected,date,minute=false,bars,focus;
+  let selected,date,bars,focus,loading,level=dayLevel,ratio=.5;
+  let visible=[],all=[],start=0,anchor=0;
+  const minute=()=>levels[level].frame==='key';
   function draw() {
-    const rows=minute?bars:prices;
-    const bar=minute?rows?.find(r=>r.key===focus):rows.find(r=>r.date===date);
-    quote.textContent=date ? date+(minute&&bar?' '+shortTime(focus.slice(10)):'')+
-      (bar?' · 종가 '+won(bar.close):'')+'  ·  '+(fills?(byDate.get(date)?.length??0)+'건 체결':'체결 미확인'):'';
-    if (rows) plot(graph,rows,{minute,focus:minute?focus:date,fills,selected,
-      onPick:(r,f)=>choose(r.date,f,minute,r.key)});
-    else graph.textContent='분봉을 읽고 있습니다.';
+    const {frame,size}=levels[level];
+    const weekly=frame==='week';
+    const rows=minute()?bars:weekly?weeks:prices;
+    all=rows??[];
+    const key=minute()?focus:weekly?weekByDate.get(date):date;
+    anchor=all.findIndex(r=>r[frame]===key);
+    const bar=all[anchor];
+    ({start,visible}=chartWindow(all,size,Math.max(0,anchor),ratio));
+    const dayIndex=prices.findIndex(r=>r.date===date);
+    earlier.disabled=dayIndex<=0;
+    later.disabled=dayIndex<0 || dayIndex===prices.length-1;
+    for (const [name,b] of frames) b.setAttribute('aria-pressed',String(name===frame));
+    minus.disabled=!prices.length || level===0;
+    plus.disabled=!prices.length || level===levels.length-1 || (minute() && !(bars?.length>5));
+    const label=weekly?'주봉':minute()?'분봉':'일봉';
+    range.textContent=visible.length?label+' '+visible.length+'개':'';
+    const dayCount=fills?(byDate.get(date)?.length??0)+'건 체결':'체결 미확인';
+    quote.textContent=date ? date+(minute()&&bar?' '+shortTime(focus.slice(10)):'')+
+      (bar?' · '+(weekly?'주간 종가 ':'종가 ')+won(bar.close):'')+' · '+(weekly?'선택일 ':'')+dayCount:'';
+    if (rows) plot(graph,visible,{minute:minute(),weekByDate:weekly?weekByDate:null,focus:key,fills,selected,
+      onPick:(r,f)=>pickBar(r,f,level,visible.indexOf(r)/Math.max(1,visible.length-1))});
+    else { graph.onclick=null; graph.textContent='분봉을 읽고 있습니다.'; }
     const net=curve?.find(r=>r.date===date)?.net;
     value.textContent=date && Number.isFinite(net)?date+'  '+signed(net):'';
-    plot(returns,curve,{curve:true,focus:date,onPick:r=>choose(r.date,null,false)});
+    plot(returns,curve,{curve:true,focus:date,onPick:r=>choose(r.date,null,dayLevel)});
     const i=fills?.indexOf(selected)??-1;
     prev.disabled=!fills?.length || (i<0 ? !fills.some(f=>f.date<date) : i===0);
     next.disabled=!fills?.length || (i<0 ? !fills.some(f=>f.date>date) : i===fills.length-1);
@@ -444,17 +485,19 @@ export function investmentDetail({add,button},box,run,loadMinute,journal) {
       add(readout,'b',(direction[f.side]??'방향 미확인')+'  '+won(f.price)+' × '+shares(f.shares)+'  =  '+won(amount(f)),
         f.side==='buy'?'buy':f.side==='sell'?'sell':'');
       add(readout,'small',f.date+' '+shortTime(f.time)+' · '+(i+1)+' / '+fills.length+'번째 체결'+
-        (minute && rows && !bar?' · 해당 분봉 미확인':''));
+        (minute() && rows && !bar?' · 해당 분봉 미확인':''));
     } else add(readout,'span',!fills?'체결 원장 미확인':'이 시점에 확인된 체결이 없습니다.');
   }
   function step(delta) {
     const f=selected?fills[fills.indexOf(selected)+delta]:
       delta<0?fills.findLast(f=>f.date<date):fills.find(f=>f.date>date);
-    if (f) choose(f.date,f,minute);
+    if (f) choose(f.date,f,level);
   }
-  function choose(day,f,zoomIn,key) {
-    const same=day===date;
+  function choose(day,f,target,key,position=.5) {
+    if (date!==day) bars=undefined;
     date=day;
+    ratio=position;
+    level=target>=minuteLevel && !weekByDate.has(day)?dayLevel:target;
     const group=byDate.get(day);
     buttons.get(selected)?.setAttribute('aria-pressed','false');
     selected=f??(key?group?.find(r=>pointKey(r)===key):group?.at(-1));
@@ -465,28 +508,59 @@ export function investmentDetail({add,button},box,run,loadMinute,journal) {
         list.scrollTop=active.offsetTop-list.clientHeight/2;
     }
     dates.value=day;
-    minute=Boolean(zoomIn && day && prices.some(r=>r.date===day));
-    daily.setAttribute('aria-pressed',String(!minute));
-    zoom.setAttribute('aria-pressed',String(minute));
-    focus=key??(selected?pointKey(selected):null);
-    if (!same) bars=undefined;
-    if (minute && !bars) {
+    focus=selected?pointKey(selected):key;
+    if (minute() && !bars && loading!==day) {
       if (run.minutes) bars=run.minutes.filter(r=>r.date===day);
-      else loadMinute(day,items=>{
-        if (date!==day) return;
-        bars=items;
-        focus??=bars.at(-1)?.key;
-        draw();
-      });
+      else {
+        loading=day;
+        loadMinute(day,items=>{
+          if (loading!==day) return;
+          loading=null;
+          if (date!==day) return;
+          bars=items;
+          focus??=bars.at(-1)?.key;
+          draw();
+        });
+      }
     }
-    if (minute) focus??=bars?.at(-1)?.key;
+    if (minute()) focus??=bars?.at(-1)?.key;
     draw();
   }
-  choose(fills?.at(-1)?.date??prices.at(-1)?.date??curve?.at(-1)?.date,fills?.at(-1),false);
+  function pickBar(row,fill,target,position) {
+    // A weekly candle starts on the first observed session. A fill inside it
+    // always points back to the execution day, not to the start of the week.
+    const same=row===all[anchor];
+    const day=fill?.date??(same?date:row.date);
+    choose(day,fill??(same?selected:null),target,same?focus:minute()?row.key:null,position);
+  }
+  function moveDay(delta) {
+    const day=prices[prices.findIndex(r=>r.date===date)+delta];
+    if (day) choose(day.date,null,level);
+  }
+  function setZoom(target) {
+    choose(date,selected,target,focus);
+  }
+  function changeZoom(delta,position) {
+    if (delta<0?minus.disabled:plus.disabled) return;
+    let target=level+delta;
+    // Short sessions should not require extra steps with identical windows.
+    if (minute() && bars?.length) {
+      while (target>minuteLevel && levels[target].size>=bars.length) target+=delta;
+    }
+    if (position==null || delta<0 || !visible.length) return choose(date,selected,target,focus,ratio);
+    const row=visible[Math.round(position*(visible.length-1))];
+    pickBar(row,null,target,position);
+  }
+  function moveBars(delta) {
+    const index=Math.max(0,Math.min(all.length-1,anchor+delta));
+    if (all[index] && index!==anchor) pickBar(all[index],null,level,.5);
+  }
+  chartGestures(graph,changeZoom,moveBars,()=>({start,count:visible.length,total:all.length,anchor}));
+  choose(fills?.at(-1)?.date??prices.at(-1)?.date??curve?.at(-1)?.date,fills?.at(-1),dayLevel);
   if (journal) {
     button(header,'상세 매매일지 ↓',()=>journal.scrollIntoView({block:'start'}));
     renderJournal({add,button},journal,run,f=>{
-      choose(f.date,f,true);
+      choose(f.date,f,minuteLevel);
       controls.scrollIntoView({block:'start'});
     });
   }
@@ -605,4 +679,82 @@ function renderJournal({add,button},journal,run,open) {
     groups.forEach((g,i)=>{ if (!select.value || select.value===String(i)) renderGroup(g,i); });
   };
   select.onchange();
+}
+
+// Bind to the stable chart container because zooming replaces the SVG.
+function chartGestures(graph,zoom,move,windowState) {
+  const width=()=>Math.max(1,graph.clientWidth-72);
+  const position=x=>Math.max(0,Math.min(1,(x-graph.getBoundingClientRect().left-10)/width()));
+  let wheel=0,lastWheel=0,drag,pinch=0,dragged=false;
+  // Resolve the pointer once per gesture. After switching to minutes the same
+  // pixel may represent a different time from the selected execution.
+  let gestureX;
+  function pointZoom(direction,x) {
+    const first=gestureX==null || Math.abs(gestureX-x)>12;
+    if (first) gestureX=x;
+    zoom(direction,first?position(x):undefined);
+  }
+  graph.onwheel=e=>{
+    if (e.ctrlKey || e.metaKey || !e.deltaY) return;
+    e.preventDefault();
+    if (e.timeStamp-lastWheel>300 || wheel*e.deltaY<0) {
+      wheel=0;
+      gestureX=undefined;
+    }
+    lastWheel=e.timeStamp;
+    wheel+=e.deltaY*(e.deltaMode===1?25:e.deltaMode===2?100:1);
+    if (Math.abs(wheel)>=65) {
+      pointZoom(-Math.sign(wheel),e.clientX);
+      wheel=0;
+    }
+  };
+  graph.onkeydown=e=>{
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    if (['+','=','-'].includes(e.key)) zoom(e.key==='-'?-1:1);
+    else if (e.key==='ArrowLeft' || e.key==='ArrowRight') move(e.key==='ArrowLeft'?-1:1);
+    else return;
+    e.preventDefault();
+  };
+  const distance=([a,b])=>Math.hypot(b.clientX-a.clientX,b.clientY-a.clientY);
+  graph.ontouchstart=e=>{
+    if (e.touches.length!==2) { pinch=0; return; }
+    e.preventDefault();
+    drag=null;
+    gestureX=undefined;
+    pinch=distance(e.touches);
+  };
+  graph.ontouchmove=e=>{
+    if (!pinch || e.touches.length!==2) return;
+    e.preventDefault();
+    const span=distance(e.touches);
+    if (span>pinch*1.28 || span<pinch/1.28) {
+      pointZoom(span>pinch?1:-1,(e.touches[0].clientX+e.touches[1].clientX)/2);
+      pinch=span;
+    }
+  };
+  graph.ontouchend=graph.ontouchcancel=()=>{ pinch=0; };
+  graph.onpointerdown=e=>{
+    dragged=false;
+    const {count,total,start}=windowState();
+    if (e.isPrimary && e.button===0 && count<total && count>1)
+      drag={id:e.pointerId,x:e.clientX,start,count,total};
+  };
+  graph.onpointermove=e=>{
+    if (drag?.id!==e.pointerId || pinch) return;
+    const dx=drag.x-e.clientX;
+    if (!drag.active && Math.abs(dx)<6) return;
+    if (!drag.active) {
+      graph.setPointerCapture(e.pointerId);
+      drag.active=dragged=true;
+    }
+    const offset=Math.round(dx*(drag.count-1)/width());
+    const start=Math.max(0,Math.min(drag.total-drag.count,drag.start+offset));
+    const current=windowState();
+    if (start!==current.start) move(start+Math.round((drag.count-1)/2)-current.anchor);
+  };
+  graph.onpointerup=graph.onpointercancel=()=>{ drag=null; };
+  graph.onlostpointercapture=e=>{ if (e.target===graph) drag=null; };
+  graph.addEventListener?.('click',e=>{
+    if (dragged) { e.stopImmediatePropagation(); dragged=false; }
+  },true);
 }

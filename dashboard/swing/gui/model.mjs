@@ -1,17 +1,22 @@
+function weekStart(date) {
+  const day = new Date(date);
+  day.setUTCDate(day.getUTCDate() - (day.getUTCDay() + 6) % 7);
+  return day.toISOString().slice(0, 10);
+}
+
 export function candles(series) {
   const result = [];
   let previous = '';
   for (const [date, bars] of series) {
     if (!/^\d{4}-\d\d-\d\d$/.test(date) || new Date(date).toJSON()?.slice(0, 10) !== date) return [];
-    const day = new Date(date);
-    day.setUTCDate(day.getUTCDate() - (day.getUTCDay() + 6) % 7);
+    const week = weekStart(date);
     for (const [time, open, high, low, close] of bars) {
       const key = date + time;
       if (!/^(?:[01]\d|2[0-3])[0-5]\d00$/.test(time) || key <= previous
           || ![open, high, low, close].every(Number.isFinite) || low <= 0
           || low > Math.min(open, close) || high < Math.max(open, close)) return [];
       previous = key;
-      result.push({key, date, week: day.toISOString().slice(0, 10), open, high, low, close});
+      result.push({key, date, week, open, high, low, close});
     }
   }
   return result;
@@ -147,4 +152,22 @@ export function journalGroups(run) {
     }
   }
   return closed===settlements.length ? groups.reverse() : byDate();
+}
+
+// Group only observed sessions. Keep an exact date lookup so a holiday or a
+// missing session cannot acquire a fill from another day in the same week.
+export function chartFrames(prices) {
+  const days=prices.map(r=>({...r,week:weekStart(r.date)}));
+  const weeks=groupBars(days,'week');
+  const byDate=new Map(days.map(r=>[r.date,r.week]));
+  const levels=[{frame:'week',size:Infinity},{frame:'date',size:Infinity}];
+  for (const size of [24,8,3]) if (size<days.length) levels.push({frame:'date',size});
+  for (const size of [Infinity,120,45,15,5]) levels.push({frame:'key',size});
+  return {weeks,byDate,levels};
+}
+
+export function chartWindow(rows,size,anchor,ratio=.5) {
+  const count=Math.min(rows.length,size);
+  const start=Math.max(0,Math.min(rows.length-count,anchor-Math.round(ratio*(count-1))));
+  return {start,visible:rows.slice(start,start+count)};
 }

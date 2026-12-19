@@ -291,3 +291,28 @@ strong { color:var(--green); }
   .journal-row span:nth-child(n+3):not(:nth-child(7)) { flex-direction:column; align-items:start; gap:0; }
   .journal-row span:nth-child(even):not(:nth-child(2)) { align-items:end; }
 }
+
+.trade-controls { gap:8px; justify-content:space-between; }
+.trade-controls > div { display:flex; align-items:center; gap:4px; }
+.trade-controls :is(button,select) { padding:5px 9px; min-width:38px; }
+.trade-scale button[aria-label], .trade-calendar button { font-size:20px; line-height:1; }
+.trade-calendar select { text-align:center; }
+.trade-price { min-height:246px; touch-action:pan-y; user-select:none; }
+.trade-price:focus-visible { outline-offset:1px; }
+.trade-range { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; font-size:12px; color:#52685c; margin:6px 0; gap:4px; }
+.trade-range b { color:var(--green); }
+@media(max-width:650px), (min-width:901px) and (max-width:1030px) {
+  .trade-controls { gap:6px; }
+  .trade-controls :is(button,select) { min-height:40px; padding:4px 6px; }
+  .trade-calendar { flex-basis:100%; }
+  .trade-controls .trade-calendar select { flex:1; min-width:0; }
+  .trade-range { font-size:11px; }
+}
+@media(max-width:370px) {
+  .trade-controls :is(button,select) { padding:4px; min-width:34px; }
+  .trade-controls > div { gap:3px; }
+}
+/* A touch sequence belongs to the container, not the redrawn candles. */
+@media(any-pointer:coarse) {
+  .trade-price svg { pointer-events:none; }
+}

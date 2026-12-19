@@ -245,6 +245,12 @@ test('GUI mount, bar and marker interaction at mobile and desktop container widt
   assert.notEqual(content.textContent,first);
   assert.match(content.textContent,/기록 번호/);
   click('주봉');
+  assert.match(content.textContent,/주간 종가/);
+  assert.equal(find('path').length,run.result.events.length);
+  click('일봉');
+  click('분봉');
+  assert.match(content.textContent,/분봉 3개/);
+  find('button').filter(b=>b.textContent==='주봉').at(-1).onclick();
   assert.match(content.textContent,/2026-11-23 주/);
   for (const tab of tabs.slice(1)) {
     location.hash = tab.hash;
@@ -667,4 +673,37 @@ test('journal requires campaign and exit linkage before showing stored run profi
   assert.equal(journalGroups({fills,exits:[exit,exit]})[1].pnl,null);
   assert.equal(journalGroups({fills,exits:[{...exit,shares:4}]})[1].net,null);
   assert.equal(journalGroups({fills:[buy,{...sell,realizedPnl:null}],exits:[exit]})[0].pnl,null);
+});
+
+test('weekly chart groups only observed sessions and keeps the real dates of fills',async()=>{
+  const {chartFrames}=await import('../dashboard/swing/gui/model.mjs');
+  const days=[
+    {date:'2026-12-29',open:22,high:33,low:20,close:30},
+    {date:'2026-12-31',open:30,high:36,low:26,close:32},
+    {date:'2027-01-01',open:32,high:34,low:19,close:29},
+    {date:'2027-01-04',open:30,high:31,low:28,close:29},
+  ];
+  const {weeks,levels,byDate}=chartFrames(days);
+  assert.deepEqual(weeks[0],{week:'2026-12-28',date:'2026-12-29',open:22,high:36,low:19,close:29});
+  assert.equal(weeks.length,2);
+  assert.equal(byDate.get('2027-01-01'),weeks[0].week);
+  assert.equal(byDate.has('2026-12-30'),false);
+  assert.equal(byDate.get('2027-01-04'),weeks[1].week);
+  assert.deepEqual(levels.slice(0,4).map(l=>l.frame),['week','date','date','key']);
+  assert.equal(days[0].week,undefined);
+});
+
+test('price zoom keeps the anchor in view at both edges and near the pointer',async()=>{
+  const {chartWindow}=await import('../dashboard/swing/gui/model.mjs');
+  const rows=Array.from({length:67},(_,i)=>i);
+  for (const size of [Infinity,120,45,24,15,8,5,3]) {
+    for (const i of [0,1,22,50,66]) for (const fraction of [0,.25,.5,.9,1]) {
+      const {visible,start}=chartWindow(rows,size,i,fraction);
+      assert.ok(visible.includes(i));
+      assert.equal(visible.length,Math.min(size,67));
+      assert.equal(visible[0],start);
+    }
+  }
+  assert.equal(chartWindow(rows,5,33,.25).visible[1],33);
+  assert.deepEqual(chartWindow([],5,0),{start:0,visible:[]});
 });
