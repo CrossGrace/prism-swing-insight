@@ -54,8 +54,9 @@ class Handler(BaseHTTPRequestHandler):
                   (origin=='receipt' and (pattern_path or (market_path and reference))) or
                   (origin=='reference' and reference and not market_path and not pattern_path))
             check(t<=server.store.clock())
-            check(server.store.cal.session(local_day(t)) or
-                  (reference and origin in ('receipt','reference') and server.store.cal.covers(local_day(t))),'NOT_SESSION',404)
+            # Archived text is dated by receipt and insertion, independent of KIS coverage.
+            check(origin=='reference' or server.store.cal.session(local_day(t)) or
+                  (reference and origin=='receipt' and server.store.cal.covers(local_day(t))),'NOT_SESSION',404)
             if pattern_path:
                 check(fmt=='json')
                 fn = pattern.read

@@ -197,3 +197,16 @@ python3 -m tools.agent_db inputs "$OUTPUT" --from 2026-12-01 --reference
 ```
 
 KIS 수신본 갱신은 별도 네트워크 호출 없이 기존 [수신 검증](PATTERN.md)의 고정된 해시를 재검증합니다. 비공개 계획의 request는 mode=backfill, sources=["kis"], symbols=["010060"], target_date와 UTC 마이크로초 cutoff_at으로 고정합니다. pages는 빈 객체, max_units와 max_requests는 0입니다. receipt_batch에는 directory(보관 경로)와 pages(페이지 번호 배열)를 지정합니다. HTTP 본문은 request에 idempotency_key만 추가합니다. 새 자료는 검증된 해시와 새 계획이 필요합니다. 요청자가 경로나 원문을 지정할 수 없습니다. 실행 결과에서 receipts의 inserted, duplicates, quarantined와 상태를 확인합니다. 202는 접수만 의미합니다. 한 페이지라도 검증에 실패하면 배치 전체를 되돌립니다. 종목 이벤트 표시 02는 격리하며 부분 처리로 보고합니다.
+
+### WSL 거시·OCI 본문 갱신
+
+WSL 안의 전용 비공개 폴더를 STATE로 지정합니다. 기존 로컬 archive를 mi_service.store.backup으로 복사하고 원본과 대조한 뒤 서버의 --reference-root를 "$STATE/reference"로 지정합니다. DB1 가격 저장소와 분리합니다. 수집기는 Node 22와 pandas_market_calendars가 설치된 Python을 사용합니다. 수집 프로세스에만 FRED_API_KEY와 PERPLEXITY_API_KEY를 전달합니다. 조회 검증에는 PRISM_DB_READER만 사용합니다.
+
+```sh
+python -B -m tools.refresh_agent_references collect --state "$STATE" --node "$NODE"
+python -B -m tools.refresh_agent_references verify --state "$STATE" --port 18787
+```
+
+한국 시간 평일 08:10에 수집하고 08:35에 검증합니다. 거래소 휴장일은 건너뜁니다. 자동 실행은 각각 08:30과 08:40부터 거부합니다. 날짜를 직접 지정하면 시간 제한을 적용하지 않으며 과거 날짜 수집은 사후 복원으로 저장합니다. 날짜별로 거시와 기업 각각 한 번만 검색을 요청합니다. jobs에 유료 요청 전 .claim, 성공 응답 .response, 파싱 결과 .json을 남깁니다. 중단된 요청에 .json이 없으면 실제 과금과 응답을 먼저 확인합니다. 저장된 .json은 추가 호출 없이 재사용합니다.
+
+검증기는 당일 로컬 저장 ID와 API의 JSON을 대조하고 거시 세 항목과 기업 네 항목, Markdown의 두 제목을 확인합니다. 누락은 실패로 보고합니다. 보관 본문은 실제 저장 이후의 reference 조회에만 표시합니다. KIS 거래일 범위와 독립적이며 실시간 판단, 모의 주문, 외부 DB 동기화는 실행하지 않습니다.
