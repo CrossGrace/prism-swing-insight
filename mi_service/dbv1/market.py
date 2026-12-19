@@ -11,15 +11,41 @@ FORMULA = 'sma-decimal-half-even-8.v1'
 RENDER = 'close-ohlc-ordinal.v1'
 
 
-def prices(db, s, interval, t, origin):
+def prices(db, s, interval, t, origin, *, since=None, end_cap=None):
+    # Calendar limits bar ends only. Revisions remain visible through the requested as_of.
+    end_at = min(t, end_cap) if end_cap is not None else t
     clock = 'r.published' if origin == 'reconstructed' else 'b.available'
+    # Bound the search before ranking. Existing chart reads keep their full history.
+    scope = '' if since is None else ' AND b.end>?'
+    ties = 'r.published' if origin=='reconstructed' else 'b.available,r.seen'
+    # Rank visible receipt revisions before dropping quarantined dates. An older
+    # confirmed value must not resurface after a later exclusion is written.
+    confirmed = '' if origin=='receipt' else ' AND b.confirmed=1'
+    if since is not None:
+        check((origin in ('live','reconstructed') and interval in ('1m','1d')) or
+              (origin=='receipt' and s=='010060' and interval=='1d'))
+        # Allow two full 62-session vintages. Never silently truncate revisions.
+        visible = 'r.published<=?' if origin=='reconstructed' else 'b.available<=? AND b.written<=?'
+        bounds = (s,interval,origin,since,end_at,t) + (() if origin=='reconstructed' else (t,))
+        count = db.execute(f"""SELECT count(*) FROM (
+            SELECT 1 FROM db1_bars b JOIN db1_raw r USING(id)
+            WHERE b.symbol=? AND b.interval=? AND b.origin=?
+            {confirmed} AND b.end>? AND b.end<=? AND {visible}
+            LIMIT 50001)""", bounds).fetchone()[0]
+        check(count <= 50000, 'PATTERN_RANGE_LIMIT', 422)
+    args = (s,interval,origin,end_at,t,t) + (() if since is None else (since,))
+    extra = '' if since is None else f"""r.source,r.origin AS raw_origin,
+        count(*) OVER (PARTITION BY b.end,{ties}) AS simultaneous,"""
+    if since is not None and origin=='reconstructed':
+        extra += '''EXISTS(SELECT 1 FROM db1_proofs p WHERE p.raw=b.id
+                    AND p.published_at=r.published AND p.proof_id IS NOT NULL) AS verified,'''
     return db.execute(f"""WITH eligible AS (
-        SELECT b.*,r.seen,r.published,row_number() OVER (
+        SELECT b.*,r.seen,r.published,{extra}row_number() OVER (
          PARTITION BY b.end ORDER BY {clock} DESC,r.seen DESC,b.rowid DESC) AS n
         FROM db1_bars b JOIN db1_raw r USING(id)
-        WHERE b.symbol=? AND b.interval=? AND b.origin=? AND b.confirmed=1
-          AND b.end<=? AND {clock}<=? AND (b.origin='reconstructed' OR b.written<=?))
-        SELECT * FROM eligible WHERE n=1 ORDER BY end""", (s,interval,origin,t,t,t)).fetchall()
+        WHERE b.symbol=? AND b.interval=? AND b.origin=?{confirmed}
+          AND b.end<=? AND {clock}<=? AND (b.origin='reconstructed' OR b.written<=?){scope})
+        SELECT * FROM eligible WHERE n=1 AND confirmed=1 ORDER BY end""", args).fetchall()
 
 
 def version(rows, i):
