@@ -200,6 +200,8 @@ KIS 수신본 갱신은 별도 네트워크 호출 없이 기존 [수신 검증]
 
 ### WSL 거시·OCI 본문 갱신
 
+[Codex용 API 사용법](Usage.md)에 수집·조회·장애 대응 순서를 정리했습니다.
+
 WSL 안의 전용 비공개 폴더를 STATE로 지정합니다. 기존 로컬 archive를 mi_service.store.backup으로 복사하고 원본과 대조한 뒤 서버의 --reference-root를 "$STATE/reference"로 지정합니다. DB1 가격 저장소와 분리합니다. 수집기는 Node 22와 pandas_market_calendars가 설치된 Python을 사용합니다. 수집 프로세스에만 FRED_API_KEY와 PERPLEXITY_API_KEY를 전달합니다. 조회 검증에는 PRISM_DB_READER만 사용합니다.
 
 ```sh

@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qsl, urlsplit
 
 from ..store import decode, digest, encode, local_day
-from . import market, pattern, read
+from . import market, pattern, read, reference_job
 from .core import Fault, check, stamp, status, symbol
 
 
@@ -30,14 +30,25 @@ class Handler(BaseHTTPRequestHandler):
         writer = url.path.startswith('/api/collection/')
         key = server.writer if writer else server.reader
         check(key and hmac.compare_digest(auth[0],'Bearer '+key),'DENIED',403)
+        is_reference = url.path==reference_job.ROUTE
+        if is_reference:
+            check(writer and getattr(server,'reference_refresh',False) and server.reference_root,'DENIED',403)
+            if self.command=='GET':
+                from ..store import day
+                check(set(q)=={'target_date'})
+                target = day(q['target_date'])
+                check(target<=local_day(server.store.clock()))
+                return 200,reference_job.inspect_job(server.reference_root,target)
         if self.command=='POST':
-            check(writer and server.worker and url.path=='/api/collection/run' and not q,'DENIED',403)
+            check(writer and server.worker and (is_reference or url.path=='/api/collection/run') and not q,'DENIED',403)
             check(self.headers.get_content_type()=='application/json' and
                   not self.headers.get('Transfer-Encoding') and len(self.headers.get_all('Content-Length',[]))==1)
             n = int(self.headers['Content-Length'])
             check(0<n<=8192)
             body = decode(self.rfile.read(n))
             check(isinstance(body,dict))
+            if is_reference:
+                return reference_job.refresh(server,body)
             rid = server.worker.submit(body)
             return 202,dict(run_id=rid,location='/api/collection/runs/'+rid)
         with server.store.read() as db:
