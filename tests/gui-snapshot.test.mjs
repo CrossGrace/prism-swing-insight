@@ -710,3 +710,62 @@ test('price zoom keeps the anchor in view at both edges and near the pointer',as
   assert.equal(chartWindow(rows,5,33,.25).visible[1],33);
   assert.deepEqual(chartWindow([],5,0),{start:0,visible:[]});
 });
+
+test('OCI R3 requires its exact paper config, hourly decisions, fills and settlement',async t=>{
+  const {attachBoard}=await import('../server/handlers/oci-board.mjs');
+  const {paperRuns,journalGroups}=await import('../dashboard/swing/gui/model.mjs');
+  const {comparison}=await import('../tools/pointb_compare.mjs');
+  const {prepared,stats}=await import('../tools/pointb_session.mjs');
+  const {researchReplay}=await import('../tools/point_b_agentic.mjs');
+  const {writeFileSync,mkdirSync}=await import('node:fs');
+  const dir=mkdtempSync(path.join(tmpdir(),'r3-board-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  mkdirSync(path.join(dir,'paper'));
+  const write=(file,value)=>writeFileSync(path.join(dir,file),JSON.stringify(value));
+  const end='2026-11-27';
+  const data={...dataset,validationStart:end,sessions:[[warmup,bars(100000)],[day,bars(80000)],[end,bars(100000)]]};
+  const report=comparison(data,{[day]:[],[end]:[]});
+  const days=prepared(data);
+  const c={dip:10,gap:.625,take:[7,9,11],hour:'pattern',weight:[15,15,15,15,20,20,0],strength:1};
+  const op={status:'ALLOW',entryDip:10,spacing:c.gap,weights:c.weight,targets:c.take};
+  const plans={[day]:op,[end]:op}, amendments={[day]:[],[end]:[]};
+  const run=researchReplay(days,new Map(Object.entries(plans)),false,{changes:new Map(Object.entries(amendments))});
+  const final=stats(days,run);
+  assert.ok(final.count>0);
+  const audit={c,plans,amendments,fills:run.events,audit:{final},private:'hidden'};
+  const active={name:'OCI-20261219-R3',firstDay:'2026-12-21',mode:'PAPER_ONLY',decisionEligible:false,symbol:ticker,c};
+  const pair=key=>({base:report.scenarios[key].base,trial:report.scenarios[key].base});
+  write('minutes.json',data);
+  write('result.json',{from:warmup,to:end,days:3,mode:'PRICE_ONLY_RESEARCH',decisionEligible:false,
+    observedAgentReturn:null,missing:[],invalid:[],actions:{ALLOW:0,WAIT:2,AVOID:0},
+    normal:pair('normal'),stress:pair('stress'),lastFive:pair('late')});
+  write('daily-plans.json',[day,end].map(date=>({date,action:'WAIT',risk:'MEDIUM',base:pair('normal').base.net,
+    trial:pair('normal').base.net,buy:[],sells:[],fills:[],baseFills:[]})));
+  write('paper/pattern-comparison.json',report);
+  write('active.json',active);
+  write('audit.json',audit);
+  const env={PRISM_OCI_BOARD_ROOT:dir,PRISM_OCI_STUDY:dir};
+  const read=async()=>paperRuns((await attachBoard({status:200,body:{ticker,view:'paper-policy'}},env)).body);
+  assert.equal((await read()).length,6);
+  env.PRISM_OCI_R3=dir;
+  const runs=await read();
+  assert.equal(runs.length,7);
+  assert.equal(runs[0].id,'base');
+  const r=runs.find(x=>x.id==='r3');
+  assert.equal(r.net,final.net);
+  assert.equal(r.latest,null);
+  assert.equal(journalGroups(r).length,final.count);
+  assert.equal(r.fills.length,run.events.length);
+  assert.doesNotMatch(JSON.stringify(r),/hidden|entryDip|cash/);
+  const latest={policy:active.name,mode:'PAPER_ONLY',decisionEligible:false,status:'MARKED',date:active.firstDay,
+    from:active.firstDay,updated:'2026-12-21T15:26:00+09:00',candidate:{totals:{net:3}},fixed:{totals:{net:1}}};
+  write('latest.json',latest);
+  assert.equal((await read()).find(x=>x.id==='r3').latest.candidate,3);
+  for(const patch of [{fills:[]},{plans:{}},{amendments:{}},{audit:{final:{...final,net:99}}}]){
+    write('audit.json',{...audit,...patch});
+    assert.equal((await read()).length,6);
+  }
+  write('audit.json',audit);
+  write('active.json',{...active,decisionEligible:true});
+  assert.equal((await read()).length,6);
+});
