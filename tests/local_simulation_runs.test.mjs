@@ -48,6 +48,15 @@ test('live and paper HTTP endpoints share a mock ledger and never contact KIS', 
     assert.equal(expected.rows.length,result.events.length+result.metrics.dailyEquity.length);
     assert.equal(expected.executions.fills.length,result.events.length);
     assert.equal(expected.rows[0].cash,result.metrics.dailyEquity.at(-1).cash);
+    const snapshot = async () => (await http(origin+'/api/gui/v1/snapshot?ticker='+ticker+'&view=live-status')).json();
+    const {account} = await snapshot();
+    assert.equal(account.state,'mock');
+    assert.equal(account.now.equity,expected.rows[0].equity);
+    assert.equal(account.daily.length,result.metrics.dailyEquity.length);
+    assert.equal(account.fills.length,result.events.length);
+    assert.equal(account.fills[0].held,result.events[0].sharesHeld);
+    assert.equal(account.fills[0].cash,result.events[0].cash);
+    assert.doesNotMatch(JSON.stringify(account),/orderId|idempotencyKey|owner_id|apiCalls/);
     const commands = [{op:'buy',id:'one',price:1,qty:1},{op:'amend',id:'two',orderId:'one',price:2,qty:1},
       {op:'openOrders'},{op:'cancel',id:'three',orderId:'one'},{op:'openOrders'}];
     for (const name of ['kis','paper']) {

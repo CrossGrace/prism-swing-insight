@@ -1,5 +1,5 @@
 import {renderOci} from './oci-view.mjs';
-import {accountPanel} from './account.mjs';
+import {accountPanel} from './model.mjs';
 import {renderMi} from './mi-view.mjs';
 import {candles, groupBars, eventKey, selectionLoader} from './model.mjs';
 
@@ -213,7 +213,7 @@ function chart(data) {
 
 function render(data) {
   content.replaceChildren();
-  if (['live-status','live-policy','paper-policy'].includes(data.view)) accountPanel(data, {add, panel, button});
+  if (data.view === 'live-status') accountPanel(data, {add, panel, button});
   if (data.oci) renderOci({add, panel}, data);
   if (data.view === 'live-status') {
     if (data.series.length || !data.oci?.market) chart(data);
@@ -242,6 +242,7 @@ function render(data) {
   for (const run of data.runs) add(select, 'option', fmt(run.name) + ' · ' + fmt(run.created)).value = run.id;
   select.value = data.selected;
   select.onchange = () => refresh(select.value);
+  if (data.account?.state === 'mock') accountPanel(data, {add, panel, button});
   if (data.view === 'live-policy') {
     const log = panel('모의 실행 마지막 거래일 · ' + fmt(data.end));
     for (const record of data.decisions) add(log, 'p', describe(record));
