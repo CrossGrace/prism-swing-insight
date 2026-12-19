@@ -152,9 +152,12 @@ function replay(result, summary, store) {
   return {
     completedCount: Number.isSafeInteger(summary.count) && summary.count > 0 ? summary.count : null,
     policy: policy(result.policy),
+    capital: Number.isFinite(result.metrics?.initialCapital) ? result.metrics.initialCapital : null,
+    daily: list(result.metrics?.dailyEquity).length<=1000 ?
+      list(result.metrics?.dailyEquity).map(row=>pick(row,'date equity')) : [],
     orders: rows(result.orders, 'id date time activeMinute side stage limit weight status reason fillTime reductionPct', 'order'),
-    fills: rows(result.events, 'id campaignId date time side price shares reason strategy sharesHeld', 'fill'),
-    exits: rows(result.trades, 'id exitDate exit sell shares reason strategy', 'exit'),
+    fills: rows(result.events, 'id campaignId date time side price shares amount reason strategy sharesHeld realizedPnl fee tax', 'fill'),
+    exits: rows(result.trades, 'id exitDate exit sell shares reason strategy net', 'exit'),
     audit: rows(result.metrics?.supervisorAudit, 'date time action', 'audit'),
     decisions: records.map(decision),
     coverage: pick(comparison, 'expected'),
@@ -201,7 +204,9 @@ export async function guiSnapshot(query, root) {
     }
     // Project summaries in SQLite. Never materialize the entire replay archive in JS.
     const runs = db.prepare(`SELECT json_extract(value_json,'$.id') id,
-      json_extract(value_json,'$.summary.name') name, json_extract(value_json,'$.created_at') created
+      json_extract(value_json,'$.summary.name') name, json_extract(value_json,'$.created_at') created,
+      json_extract(value_json,'$.summary.start') start, json_extract(value_json,'$.summary.end') end,
+      json_extract(value_json,'$.summary.net') net, json_extract(value_json,'$.summary.count') count
       FROM prism_records WHERE table_name='prism_simulation_runs'
       AND coalesce(json_extract(value_json,'$.synthetic'),0)=0 AND coalesce(json_extract(value_json,'$.result.synthetic'),0)=0
       AND json_extract(value_json,'$.owner_id')='local' AND json_extract(value_json,'$.summary.ticker')=?
@@ -213,6 +218,9 @@ export async function guiSnapshot(query, root) {
     const run = row && JSON.parse(row.value_json);
     if (!run || run.synthetic || run.result?.synthetic || run.id !== selected || run.owner_id !== 'local' || run.summary?.ticker !== ticker)
       return {status: 404, body: {state: 'unavailable'}};
+    if (!runs.some(row=>row.id===selected))
+      runs.push({id:selected,...pick(run.summary,'name start end count net'),created:run.created_at});
+    for (const item of runs) if (!Number.isFinite(item.net)) delete item.net;
     const {result, summary} = run;
     const store = result?.agentComparison || result?.orderPlanComparison ? await verifiedMarketStore(read, Date.now()) : null;
     if (view === 'live-policy') {

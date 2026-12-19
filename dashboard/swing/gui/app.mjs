@@ -2,6 +2,7 @@ import {renderOci} from './oci-view.mjs';
 import {accountPanel} from './account.mjs';
 import {renderMi} from './mi-view.mjs';
 import {candles, groupBars, eventKey, selectionLoader} from './model.mjs';
+import {renderPaper} from './oci-view.mjs';
 
 const $ = selector => document.querySelector(selector);
 const content = $('#content');
@@ -211,10 +212,36 @@ function chart(data) {
   }
 }
 
+function policyPanel(data, policy = panel('모의 정책 · ' + fmt(data.policy.name))) {
+  add(policy, 'p', '진입 방식 ' + fmt(data.policy.entryMode) + ' · 손절(%) ' + fmt(data.policy.stop) +
+    ' · 기준 ' + fmt(data.policy.stopAnchor) + '\n' + policyText(data.policy));
+}
+
+function paperView(data) {
+  // Keep the result selector above any account or research panels already mounted.
+  const firstPanel=title=>{
+    const card=panel(title);
+    content.prepend(card);
+    return card;
+  };
+  observer=null;
+  if (data.runs.length) {
+    policyPanel(data);
+    chart(data);
+  } else if (!data.oci) {
+    add(content,'p','저장된 모의 실행이 없습니다.');
+    return;
+  }
+  const ledger=observer;
+  const overview=renderPaper({add,button,panel:firstPanel,journalPanel:panel},data,refresh);
+  observer={disconnect() { overview?.disconnect(); ledger?.disconnect(); }};
+}
+
 function render(data) {
   content.replaceChildren();
   if (['live-status','live-policy','paper-policy'].includes(data.view)) accountPanel(data, {add, panel, button});
   if (data.oci) renderOci({add, panel}, data);
+  if (data.view==='paper-policy') return paperView(data);
   if (data.view === 'live-status') {
     if (data.series.length || !data.oci?.market) chart(data);
     return;
@@ -250,9 +277,7 @@ function render(data) {
       '차 · 지정가 ' + fmt(row.limit) + '원 · 배정 ' + fmt(row.weight) + '% · ' + fmt(row.status));
   }
   const policy = panel('모의 정책 · ' + fmt(data.policy.name));
-  add(policy, 'p', '진입 방식 ' + fmt(data.policy.entryMode) + ' · 손절(%) ' + fmt(data.policy.stop) +
-    ' · 기준 ' + fmt(data.policy.stopAnchor) + '\n' + policyText(data.policy));
-  if (data.view === 'paper-policy') chart(data);
+  policyPanel(data,policy);
 }
 
 let selection = {};

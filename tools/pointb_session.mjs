@@ -76,7 +76,7 @@ export function preview(days, previous, answer, ids) {
 
 // Conservative marked equity (including liquidation cost). Omit ambiguous order-bar
 // extrema from excursions and treat a remaining open position separately.
-export function stats(days, run, stress=false) {
+export function stats(days, run, stress=false, onClose=null) {
   let peak=capital, drawdown=0, equity=capital, cash=capital, shares=0, cost=0, proceeds=0;
   let high=null, low=null, opened, cursor=0;
   const trades=[];
@@ -107,6 +107,7 @@ export function stats(days, run, stress=false) {
       low=Math.min(low??Infinity,100*((proceeds+shares*b.low*exit)/cost-1));
     }
     equity=cash+shares*b.close*exit;
+    if (onClose && b===d.bars.at(-1)) onClose(d.date,100*(equity/capital-1));
     peak=Math.max(peak,equity);
     drawdown=Math.max(drawdown,100*(1-equity/peak));
   }
