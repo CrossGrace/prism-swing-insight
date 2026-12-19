@@ -40,3 +40,45 @@ test('no implicit ON when rows are missing or invalid; future bar cannot change 
   copy.sessions[2][1]=bars(500000);
   assert.deepEqual(before(copy),before(source));
 });
+
+import {book} from '../tools/pointb_book.mjs';
+import {changes,revision} from '../tools/pointb_compare.mjs';
+const original={...preview(prepared(source).slice(0,2),{},a,ids),date:'2026-12-17',answer:a,ids};
+const bar=(minute,low,high=200000)=>({minute,open:200000,high,low,close:200000,volume:100});
+const edit={level:7,minute:601,ceiling:200000,targetFactors:[.9,1,1]};
+
+test('hourly replacement only acts after the checkpoint, keeps fills and locks exits',()=>{
+  const first=book({original,opening:540,edits:[],bars:[]});
+  assert.deepEqual(first.buys,original.buys.map(({stage,limit,qty})=>({stage,limit,qty})));
+  assert.deepEqual(first.sells,original.sells);
+  const update=bars=>book({original,opening:540,edits:[edit],bars});
+  const next=update([bar(600,186000)]);
+  assert.equal(next.fills.length,0);
+  assert.equal(next.buys[0].limit,188000);
+  assert.ok(next.sells[0]<Math.ceil(188000*1.07/500)*500);
+  const fill=update([bar(600,186000),bar(601,186000)]);
+  assert.equal(fill.fills[0].minute,601);
+  assert.equal(fill.fills[0].price,188000);
+  const held=update([bar(540,183000)]);
+  assert.equal(held.stage,1);
+  assert.ok(held.buys.every(b=>b.stage>1&&b.limit<184000));
+  const exited=update([bar(540,183000),bar(541,200000,240000),bar(602,170000)]);
+  assert.equal(exited.shares,0);
+  assert.deepEqual(exited.buys,[]);
+  assert.equal(exited.exited,true);
+});
+
+test('vetoes, bad targets, out-of-order amendments, hard stop and delayed open',()=>{
+  for(const edits of [[{...edit,level:8}],[{...edit,targetFactors:[1,2,1]}],[edit,{...edit,minute:600}]])
+    assert.throws(()=>book({original,opening:540,edits,bars:[]}));
+  assert.throws(()=>book({original:{...original,answer:{...a,risk:'HIGH',action:'AVOID'}},
+    opening:540,edits:[edit],bars:[]}));
+  const stop=book({original,opening:540,edits:[edit],bars:Array.from({length:8},(_,i)=>bar(601+i,150000))});
+  assert.equal(stop.fills.length,7);
+  assert.equal(stop.fills.at(-1).side,'sell');
+  assert.equal(stop.shares,0);
+  for (const level of [1,2,3]) assert.deepEqual(book({original,opening:540,edits:[{...edit,level}],bars:[]}).buys,[]);
+  assert.ok(revision(7,661,200000).spacing<revision(5,661,200000).spacing);
+  const rows=[660,720].map(at=>({at,methods:{drop:[7]},close:190000}));
+  assert.deepEqual(changes(rows,'drop'),[revision(7,661,190000)]);
+});

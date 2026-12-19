@@ -69,7 +69,8 @@ export function preview(days, previous, answer, ids) {
   }
   const basis=position?.avg??buys[0]?.limit;
   const sells=basis ? op.targets.slice(inventory.soldTargets).map(t=>Math.ceil(basis*(1+t/100)/500)*500) : [];
-  return {decisionEligible:false,mode:'PAPER_ONLY',inventory,anchor,priorClose:last.close,buys,sells,
+  const seed={cash,shares,position:position?{...position,age:inventory.holdingDays}:null};
+  return {decisionEligible:false,mode:'PAPER_ONLY',seed,inventory,anchor,priorClose:last.close,buys,sells,
     basis:position?'POSITION_AVERAGE':'IF_FIRST_LIMIT_FILLED',stopAfterStage6Pct:p.stop,maxDays:p.maxHoldDays,op};
 }
 

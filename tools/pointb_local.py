@@ -69,9 +69,16 @@ def fetch_day(d,opening,closing,client):
     return rows
 
 
+def minute_client():
+    from swing_insight.kis_minutes import KISMinuteClient
+    config=Path.home()/'.config/prism-kis/kis_devlp.yaml'
+    require(not config.is_symlink() and config.stat().st_uid==os.getuid() and not config.stat().st_mode & 0o077)
+    keys=decode(config.read_bytes())
+    return KISMinuteClient(app_key=keys['my_app'],app_secret=keys['my_sec'])
+
+
 def prices(target):
     from swing_insight.__main__ import _krx_minute_sessions
-    from swing_insight.kis_minutes import KISMinuteClient
     schedule=_krx_minute_sessions(date(2026,9,11),date.fromisoformat(target)-timedelta(days=1))
     data=decode((STATE/'seed.json').read_bytes())
     by_date=dict(data['sessions'])
@@ -85,10 +92,7 @@ def prices(target):
         path=STATE/'prices'/f'{day}.json'
         if not path.exists():
             if client is None:
-                config=Path.home()/'.config/prism-kis/kis_devlp.yaml'
-                require(not config.is_symlink() and config.stat().st_uid==os.getuid() and not config.stat().st_mode & 0o077)
-                keys=decode(config.read_bytes())
-                client=KISMinuteClient(app_key=keys['my_app'],app_secret=keys['my_sec'])
+                client=minute_client()
             save(path,fetch_day(day,opening,closing,client))
         sessions.append([day,decode(path.read_bytes())])
     require(sessions[-1][0]==schedule[-1][0])
