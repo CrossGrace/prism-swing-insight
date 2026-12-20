@@ -109,6 +109,16 @@ function simulation(row,audit,view) {
   if(row.status!=='COMPLETE') return result;
   if(row.completed!==row.expected || !row.expected || row.execution!=='krx-equities-v1' ||
      row.retrospective!==true || !row.source || row.source!==audit?.source) return null;
+  // Legacy R3 publications have no candidate ID or sizing tag.
+  if([row,audit].some(v=>'candidateId' in v || 'sizing' in v)) {
+    if(![row,audit].every(v=>v.candidateId===384872 && v.sizing==='R4_MARKED_EQUITY_V1')) return null;
+    const plans=Object.entries(audit.audit.plans);
+    if(!result.from || !result.to || plans.length!==row.completed || row.days!==row.completed || plans.some(([date,p])=>
+      !day(date) || date<row.from || date>row.to || !['ALLOW','WAIT'].includes(p.status) ||
+      !Number.isFinite(p.entryDip) || p.entryDip<7.5 || p.entryDip>12.5 || p.spacing!==0.75 ||
+      JSON.stringify(p.weights)!=='[10,10,10,20,20,30,0]' || JSON.stringify(p.targets)!=='[7,9,11]')) return null;
+    result.candidatePolicy='R4';
+  }
   if(view==='agentic-decision') {
     const plans=Object.entries(audit.audit.plans);
     if(plans.length!==row.completed) return null;
