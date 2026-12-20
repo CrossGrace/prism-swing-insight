@@ -9,7 +9,7 @@ const received=t=>Number.isFinite(Date.parse(t))
 const labels={'1m':'1분','5m':'5분','1d':'일봉','1w':'주봉'};
 const signals={matched:'일치',no_match:'일치 없음',stale:'갱신 지연',insufficient:'표본 부족',
   no_data:'자료 없음',constant_query:'가격 변동 없음'};
-const decision={ALLOW:'허용',WAIT:'대기',AVOID:'회피'};
+const decision={ALLOW:'허용',WAIT:'대기',AVOID:'회피',INVALID:'검증 실패'};
 
 export function renderWatch({watch:w,view,ticker},{add,panel,button}) {
   if(w.ticker!==ticker || w.decisionEligible!==false) throw Error('mismatch');
@@ -108,12 +108,18 @@ export function renderWatch({watch:w,view,ticker},{add,panel,button}) {
   if(s) {
     if(candidate==='R4') add(hero,'p','R4 · 장전에는 전날까지의 가격과 거래량만 사용했습니다. 장중에는 1분·5분 유사 패턴을 반영하고 현금과 보유 주식 평가액을 합쳐 주문 수량을 계산했습니다.');
     add(hero,'strong',(s.from??'—')+' ~ '+(s.to??'—')+' · 과거 장전 판단 '+s.completed+' / '+s.expected+'건');
+    if(s.invalidDates?.length) add(hero,'p','장전 응답 '+s.completed+'건 중 유효 '+(s.completed-s.invalidDates.length)+'건 · 검증 실패일에는 신규 매수를 막았습니다. '+s.invalidDates.join(', '),'mi-warning');
     add(hero,'p','가격과 거래량으로 재구성한 과거 연구입니다. 당일 판단과 구분해 보십시오.');
     add(hero,'p',value(s.coverage.sessions,'거래일')+' · 관측된 분봉만 재생 · 공백 '+value(s.coverage.missingMinutes,'분'),'mi-warning');
   }
   if(view==='agentic-decision') {
     add(hero,'p','당일 자동 판단 자료는 없습니다.');
-    if(s?.plans) table(panel('과거 장전 계획 · 최근 날짜순'),['거래일','진입 상태','진입 하락률'],
+    if(s?.plans && candidate==='R4') {
+      add(hero,'p','에이전트가 대기해도 R4는 지정가 주문을 허용합니다. 매수 회피와 고위험, 검증 실패 시에는 신규 매수를 막습니다.');
+      table(panel('과거 장전 계획 · 최근 날짜순'),['거래일','의견','R4 매수','하락률'],
+        s.plans.map(p=>[p.date,p.status==='INVALID'?'검증 실패':decision[p.action]??'—',p.status==='ALLOW'?'허용':'차단',
+          p.status==='ALLOW'?pct(p.entryDip):'—']));
+    } else if(s?.plans) table(panel('과거 장전 계획 · 최근 날짜순'),['거래일','진입 상태','진입 하락률'],
       s.plans.map(p=>[p.date,decision[p.status]??'미확인',pct(p.entryDip)]));
     return;
   }
