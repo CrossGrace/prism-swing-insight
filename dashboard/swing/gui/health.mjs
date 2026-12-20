@@ -2,7 +2,7 @@ const states = {ok:'정상',warn:'주의',error:'장애',unknown:'미확인',wai
 const titles = {
   services:'WSL 서비스 및 예약', disk:'디스크 여유', storage:'DB 무결성 · 백업', gui:'대시보드 API',
   db1:'DB1 일봉', watch:'관심종목 시세', archive:'시황 보관소 · OCI 차트', schedule:'장전 작업 예약',
-  auth:'한국투자증권 인증', account:'계좌 잔고 · 매수 가능 금액',
+  auth:'한국투자증권 인증', account:'실계좌 잔고 조회',
   '034830':'한국토지신탁', '012800':'대창', '009270':'신원', '010060':'OCI홀딩스',
   close010060:'OCI 종가 대조', close005850:'에스엘 종가 대조',
   collect:'거시 · 기업 자료', company:'에스엘 기업 자료', verify:'원본 검증', decision:'AI 모의 판단',
@@ -19,6 +19,7 @@ const help = {
   staleBook:'호가 시각이 장전 검사 범위를 벗어났습니다. 수신 시각을 확인하십시오.',
   quote:'일봉과 호가를 조회하고 지정가 1주를 계산했습니다. 주문은 전송하지 않았습니다.',
   unconfigured:'조회 전용 계좌가 미설정입니다. WSL에서 ~/.local/bin/prism-health-account 를 실행하십시오.', incomplete:'필요한 자료가 부족합니다. 수집 내역을 확인하십시오.',
+  balance:'잔고를 조회했습니다. 종목별 매수 가능 금액은 점검 대상에서 제외했습니다.',
   cash:'1주 매수 가능 금액 또는 수량이 부족합니다.', auth:'증권사 인증부터 확인하십시오.',
   service:'중지된 서비스 또는 예약이 있습니다. WSL 실행 상태를 확인하십시오.',
   integrity:'DB 무결성이나 거래일 달력을 점검하십시오.', backup:'백업 시각과 파일 검증 결과를 확인하십시오.',
@@ -75,7 +76,7 @@ export function mountHealth(add) {
     banner.dataset.state = state;
     add(banner,'strong',data.stale ? '점검 결과가 오래됐습니다' : label);
     add(banner,'span',clock(data.at)+' KST');
-    add(body,'p',(data.session ? '거래일' : '휴장일')+' · 운영 환경 · 저장 기록 조회 · 실주문 미검증','health-note');
+    add(body,'p',(data.session ? '거래일' : '휴장일')+' · 운영 환경 · 조회 전용 · 실주문 없음','health-note');
     function group(label, ids) {
       add(body,'h3',label);
       for (const id of ids) {
@@ -84,9 +85,11 @@ export function mountHealth(add) {
         const head = add(item,'summary');
         head.dataset.state = r.state;
         head.dataset.check = id;
-        add(head,'span',titles[id]);
+        const pennyAccount = id === 'account' && v.total === 3;
+        add(head,'span',pennyAccount ? '실계좌 · 동전주 1주 매수 가능' : titles[id]);
         add(head,'b',summary(id,r));
         const lines = [states[r.state]+' · '+help[r.reason]];
+        if (pennyAccount) lines.push('한국토지신탁 · 대창 · 신원 각 1주 기준입니다. OCI홀딩스는 시세와 모의 판단만 확인합니다.');
         if (v.continuous) lines.push('15:19 연속매매 '+won(v.continuous));
         if (r.reason === 'sessions' || r.reason === 'close')
           lines.push('정규장 종가 '+won(v.regular)+(r.reason === 'sessions' ? ' · 19:59 체결 및 일봉 ' : ' · 일봉 ')+won(v.price));
@@ -101,8 +104,8 @@ export function mountHealth(add) {
         if (focused === id) head.focus({preventScroll:true});
       }
     }
-    group('OCI 모의 준비 · '+(data.paperReady ? '점검 통과' : '보류'), ['close010060','010060','account']);
-    group('동전주 조회 · '+(data.sampled ? data.count+'/3 통과' : '미검증'), ['034830','012800','009270','auth']);
+    group('OCI 모의 준비 · '+(data.paperReady ? '점검 통과' : '보류'), ['close010060','010060']);
+    group('동전주 시세 · '+(data.sampled ? data.count+'/3 통과' : '미검증'), ['034830','012800','009270','auth','account']);
     group('프로그램 및 데이터', ['services','disk','storage','gui','db1','watch','archive','close005850']);
     group('자동화 및 판단', ['schedule','collect','company','verify','early','decision','r3','r4','final','bars']);
     add(body,'p','화면은 1분마다 갱신됩니다. 새로고침은 저장된 결과만 읽습니다.','health-note');

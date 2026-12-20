@@ -144,7 +144,7 @@ def configure_account():
         raise SystemExit('기존 계좌 설정을 보존했습니다. 조회만 하려면 --probe를 사용하십시오.') from None
 
 
-def account(client, rows):
+def account(client, rows, *, penny_test=False):
     # Never combine identifiers from different sources.
     if 'KIS_CANO' in os.environ or 'KIS_ACNT_PRDT_CD' in os.environ:
         ids = account_ids(os.environ.get('KIS_CANO', ''), os.environ.get('KIS_ACNT_PRDT_CD', ''))
@@ -161,7 +161,10 @@ def account(client, rows):
         **ids, AFHR_FLPR_YN='N', OFL_YN='', INQR_DVSN='02', UNPR_DVSN='01', FUND_STTL_ICLD_YN='N',
         FNCG_AMT_AUTO_RDPT_YN='N', PRCS_DVSN='00', CTX_AREA_FK100='', CTX_AREA_NK100=''))
     number(balance['output2'][0]['tot_evlu_amt'])
-    for code in QUOTES:
+    if not penny_test:
+        return result(reason='balance')
+
+    def buying_power(code):
         if rows[code]['state'] != 'ok':
             return result('warn', 'incomplete')
         limit = rows[code]['values']['limit']
@@ -170,10 +173,16 @@ def account(client, rows):
             CMA_EVLU_AMT_ICLD_YN='N', OVRS_ICLD_YN='N'))['output']
         if number(cash['ord_psbl_cash']) < limit or number(cash['nrcvb_buy_qty']) < 1:
             return result('warn', 'cash')
-    return result()
+        return result()
+
+    # Keep account inquiries separate from the broader paper quote universe.
+    checks = [measure(lambda code=code: buying_power(code), datetime.now(KST), {}) for code in PENNY]
+    passed = sum(r['state'] == 'ok' for r in checks)
+    worst = max(checks, key=lambda r: ('ok', 'warn', 'error').index(r['state']))
+    return result(worst['state'], worst['reason'], count=passed, total=len(PENNY))
 
 
-def probe(rows, at, previous, session):
+def probe(rows, at, previous, session, manual=False):
     client = None
 
     def connect():
@@ -190,7 +199,9 @@ def probe(rows, at, previous, session):
             if rows['auth']['state'] != 'ok':
                 return result('unknown', 'auth')
             if code == 'account':
-                return account(client, rows)
+                days = os.environ.get('PRISM_SWING_PENNY_DATES', '').split(',')
+                scheduled = bool(session) and at.astimezone(KST).date().isoformat() in days
+                return account(client, rows, penny_test=manual or scheduled)
             return quote(client, code, previous, datetime.now(KST), session)
         rows[code] = measure(check, datetime.now(KST), rows.get(code, {}))
 
@@ -419,7 +430,7 @@ def collect(at, old, manual=False):
             add(key, lambda: result('unknown', 'missing') if overdue else
                 result('wait', 'waiting' if session else 'closed'))
     if manual or (session and hm == test_at and not (today and old.get('probed'))):
-        probe(rows, at, previous, session)
+        probe(rows, at, previous, session, manual)
     elif session and hm > test_at and (not today or not old.get('probed')):
         for key in quote_ids:
             add(key, lambda: result('unknown', 'missing'))

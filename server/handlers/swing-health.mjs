@@ -7,7 +7,7 @@ const required = ['auth', ...symbols, '010060', 'services', 'disk', 'storage', '
 const checks = [...required, 'db1','archive','close005850','account','bars','company','early'];
 const states = new Set(['ok','warn','error','unknown','wait']);
 const reasons = new Set(('checked timeout invalid offline identity restricted price emptyBook staleBook quote ' +
-  'unconfigured incomplete cash auth service integrity backup sync close partial schedule missing hold waiting closed space warmup sessions history earlyHold archiveChart').split(' '));
+  'unconfigured balance incomplete cash auth service integrity backup sync close partial schedule missing hold waiting closed space warmup sessions history earlyHold archiveChart').split(' '));
 const date = /^\d{4}-\d\d-\d\d$/;
 const kstDay = time => new Date(time + 32400000).toISOString().slice(0,10);
 const stamp = s => typeof s === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+09:00$/.test(s) && Number.isFinite(Date.parse(s));
@@ -38,6 +38,9 @@ export function projectHealth(data, now = Date.now()) {
     if (typeof values.day === 'string' && date.test(values.day)) safe.day = values.day;
     if (state === 'ok' && [...symbols,'010060'].includes(id))
       valid(reason === 'quote' && safe.price > 0 && safe.limit === safe.price && safe.unit > 0 && safe.day);
+    if (reason === 'balance') valid(id === 'account' && state === 'ok' && safe.total == null);
+    if (id === 'account' && (safe.total != null || safe.count != null))
+      valid(safe.total === symbols.length && safe.count <= safe.total && (state === 'ok') === (safe.count === safe.total));
     if (reason === 'sessions') valid(state === 'ok' && safe.regular > 0 && safe.price > 0);
     rows[id] = {state,reason,at,ms,lastOk,values:safe};
   }
