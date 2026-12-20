@@ -103,8 +103,9 @@ def append(store, ticker, interval, records, seen):
                 check(raw['stck_bsop_date'] == day.replace('-', ''), 'DATE_MISMATCH')
                 start, end = session.open_at, session.close_at
                 values = [raw[k] for k in WIRE]
-                valid = (raw['flng_cls_code'], raw['prtt_rate'], raw['mod_yn'],
-                         raw['revl_issu_reas']) == ('00', '0.00', 'N', '')
+                # KIS 05 is an interim cash dividend. Keep the raw flag and unadjusted trades.
+                valid = (raw['flng_cls_code'] in ('00', '05') and
+                         (raw['prtt_rate'], raw['mod_yn'], raw['revl_issu_reas']) == ('0.00', 'N', ''))
             else:
                 label, *values = raw
                 check(re.fullmatch('[0-9]{4}00', label) and len(values) == 5, 'MINUTE_LABEL')
