@@ -169,7 +169,11 @@ def verify_close(store, client, ticker, session, refresh=False):
           symbol TEXT,day TEXT,received TEXT,raw TEXT,PRIMARY KEY(symbol,day,received))""")
         previous = db.execute("""SELECT raw FROM watch_closes WHERE symbol=? AND day=?
                                  ORDER BY received DESC LIMIT 1""", (ticker, session.date)).fetchone()
-    if not client or previous and not refresh:
+    if not client:
+        return
+    if session.date >= '2026-09-14' and now() >= instant(session.date+'T20:00:00+09:00'):
+        verify_after(store, client, ticker, session, refresh)
+    if previous and not refresh:
         return
     label = session.close.replace(':', '') + '00'
     d = session.date.replace('-', '')
@@ -187,13 +191,46 @@ def verify_close(store, client, ticker, session, refresh=False):
             db.execute('INSERT INTO watch_closes VALUES(?,?,?,?)', (ticker, session.date, seen, encode(raw)))
 
 
+def verify_after(store, client, ticker, session, refresh):
+    with store.write() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS watch_after(
+          symbol TEXT,day TEXT,received TEXT,raw TEXT,PRIMARY KEY(symbol,day,received))""")
+        previous = db.execute("""SELECT raw FROM watch_after WHERE symbol=? AND day=?
+                                 ORDER BY received DESC LIMIT 1""", (ticker, session.date)).fetchone()
+    if previous and not refresh:
+        return
+    token(client)
+    d = session.date.replace('-', '')
+    payload = client._minute_page(ticker, d, '200000')
+    seen = now()
+    # A sparse book must not turn an earlier trade into a closing print.
+    rows = [r for r in payload['output2'] if r['stck_bsop_date'] == d and r['stck_cntg_hour'] == '195900']
+    if not rows:
+        return
+    check(len(rows) == 1 and seen >= instant(session.date+'T20:00:00+09:00'), 'AFTER_CLOCK')
+    raw = {k: rows[0][k] for k in ('stck_bsop_date','stck_cntg_hour','stck_prpr','cntg_vol')}
+    check(int(raw['stck_prpr']) > 0 and int(raw['cntg_vol']) > 0, 'AFTER_TRADE')
+    if not previous or previous[0] != encode(raw):
+        with store.write() as db:
+            db.execute('INSERT INTO watch_after VALUES(?,?,?,?)', (ticker, session.date, seen, encode(raw)))
+
+
 def close_info(store, ticker, day, at, price):
     with store.read() as db:
         row = db.execute("""SELECT raw,received FROM watch_closes WHERE symbol=? AND day=?
                             AND received<=? ORDER BY received DESC LIMIT 1""", (ticker, day, at)).fetchone()
+        after = None
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='watch_after'").fetchone():
+            after = db.execute("""SELECT raw,received FROM watch_after WHERE symbol=? AND day=?
+                            AND received<=? ORDER BY received DESC LIMIT 1""", (ticker, day, at)).fetchone()
+    late = int(decode(after[0])['stck_prpr']) if after else None
     regular = int(decode(row[0])['stck_prpr']) if row else None
     status = 'MISSING' if regular is None or price is None else 'MATCH' if regular == int(price) else 'MISMATCH'
-    return dict(closeSource='KIS.FHKST03010100', closeStatus=status, closeVerified=status == 'MATCH',
+    if status == 'MISMATCH' and late == int(price):
+        status = 'AFTER_MATCH'
+    return dict(closeSource='KIS.FHKST03010100', closeStatus=status, closeVerified=status in ('MATCH','AFTER_MATCH'),
+                afterClose=late, afterReceived=after[1] if after else None,
+                afterMinute='195900' if after else None,
                 regularClose=regular, regularSource='KIS.FHKST03010230',
                 regularReceived=row[1] if row else None)
 
@@ -243,9 +280,9 @@ def seed_minutes(store, ticker, folder):
     save(folder/'seed.loaded', dict(ticker=ticker, source=digest(data), through=dates[-1], at=now()))
 
 
-def inventory(store, ticker, at):
+def inventory(store, ticker, at, rows=None):
     result = {}
-    for row in prices(store, ticker, '1m', at):
+    for row in prices(store, ticker, '1m', at) if rows is None else rows:
         ts = local_time(row['start'])
         result.setdefault(ts.date().isoformat(), set()).add(ts.strftime('%H%M%S'))
     return result
@@ -334,9 +371,15 @@ def report(store, ticker, daily, sessions):
     daily = daily_due(store, at)[-len(daily):]
     days = [local_day(r['end']) for r in prices(store, ticker, '1d', at)]
     gaps = sorted({s.date for s in daily} - set(days))
-    have = inventory(store, ticker, at)
+    minutes = prices(store, ticker, '1m', at)
+    have = inventory(store, ticker, at, minutes)
     holes = missing(sessions, at, have)
     through = max(have, default=None)
+    last_price = None
+    if through:
+        last = minutes[-1]
+        if local_day(last['start']) == through and local_time(last['start']).strftime('%H%M%S') == max(have[through]):
+            last_price = int(Decimal(decode(last['ohlcv'])['close']))
     sma, close = None, None
     if days:
         with store.read() as db:
@@ -361,7 +404,7 @@ def report(store, ticker, daily, sessions):
                 daily=dict(expected=expected, through=days[-1] if days else None, count=len(days), sma121=float(sma) if sma else None,
                            close=int(close) if close else None, gaps=gaps, **auction),
                 minute=dict(through=through, count=sum(map(len, have.values())), days=len(have),
-                            last=max(have[through]) if through else None,
+                            last=max(have[through]) if through else None, lastPrice=last_price,
                             gaps=sum(map(len, holes.values())), gapDays={day: len(values) for day, values in holes.items()}),
                 patterns=summary)
 
@@ -379,8 +422,9 @@ def synchronize(store, client, ticker, folder, offline, repair):
     if not offline:
         # Reconcile the most recent three sessions once before the next open.
         date_key = local_day(at)
-        stamp_path = folder/'daily-check.json'
-        verify = phase(store, at) == 'PREOPEN' and (
+        after = date_key == closed[-1].date and local_time(at).hour >= 20
+        stamp_path = folder/('after-check.json' if after else 'daily-check.json')
+        verify = (after or phase(store, at) == 'PREOPEN') and (
             not stamp_path.exists() or decode(stamp_path.read_bytes())['day'] != date_key)
         sync_daily(store, client, ticker, daily, at, refresh=verify or repair)
     verify_close(store, client, ticker, daily[-1], refresh=verify or repair)

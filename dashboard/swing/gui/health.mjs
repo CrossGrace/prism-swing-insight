@@ -1,12 +1,12 @@
 const states = {ok:'정상',warn:'주의',error:'장애',unknown:'미확인',wait:'대기'};
 const titles = {
   services:'WSL 서비스 및 예약', disk:'디스크 여유', storage:'DB 무결성 · 백업', gui:'대시보드 API',
-  db1:'DB1 일봉', watch:'관심종목 시세', archive:'시황 보관소', schedule:'장전 작업 예약',
+  db1:'DB1 일봉', watch:'관심종목 시세', archive:'시황 보관소 · OCI 차트', schedule:'장전 작업 예약',
   auth:'한국투자증권 인증', account:'계좌 잔고 · 매수 가능 금액',
   '034830':'한국토지신탁', '012800':'대창', '009270':'신원', '010060':'OCI홀딩스',
   close010060:'OCI 종가 대조', close005850:'에스엘 종가 대조',
   collect:'거시 · 기업 자료', company:'에스엘 기업 자료', verify:'원본 검증', decision:'AI 모의 판단',
-  r3:'R3 비교', r4:'R4 모의 정책', final:'장전 최종 대조', bars:'장중 분봉 수신',
+  early:'판단 전 사전 점검', r3:'R3 비교', r4:'R4 모의 정책', final:'장전 최종 대조', bars:'장중 분봉 수신',
 };
 const help = {
   checked:'검사를 통과했습니다.', timeout:'응답이 지연됐습니다. 서비스 연결을 확인하십시오.',
@@ -18,13 +18,17 @@ const help = {
   emptyBook:'호가가 비어 있습니다. 거래 시간과 거래 상태를 확인하십시오.',
   staleBook:'호가 시각이 장전 검사 범위를 벗어났습니다. 수신 시각을 확인하십시오.',
   quote:'일봉과 호가를 조회하고 지정가 1주를 계산했습니다. 주문은 전송하지 않았습니다.',
-  unconfigured:'실계좌 조회 설정이 없습니다.', incomplete:'필요한 자료가 부족합니다. 수집 내역을 확인하십시오.',
+  unconfigured:'조회 전용 계좌가 미설정입니다. WSL에서 ~/.local/bin/prism-health-account 를 실행하십시오.', incomplete:'필요한 자료가 부족합니다. 수집 내역을 확인하십시오.',
   cash:'1주 매수 가능 금액 또는 수량이 부족합니다.', auth:'증권사 인증부터 확인하십시오.',
   service:'중지된 서비스 또는 예약이 있습니다. WSL 실행 상태를 확인하십시오.',
   integrity:'DB 무결성이나 거래일 달력을 점검하십시오.', backup:'백업 시각과 파일 검증 결과를 확인하십시오.',
   sync:'최근 시세가 없습니다. 동기화 종료 결과를 확인하십시오.',
   close:'일봉과 정규장 마감 체결이 다릅니다. 종가 기준 판단을 보류하십시오.',
   partial:'자료가 일부 빠져 있습니다. 조회 기준일과 수집 범위를 대조하십시오.',
+  sessions:'정규장 마감 체결과 애프터마켓 마지막 분봉을 따로 확인했습니다. 일봉은 19:59 체결가와 일치합니다.',
+  history:'최신 이동평균은 정상입니다. 이력 초반에는 계산에 필요한 거래일이 부족합니다.',
+  archiveChart:'연속매매 기준 차트는 최신입니다. 재구성 자료이며 시황 전체는 일부 미확인입니다.',
+  earlyHold:'판단 전에 확인되지 않은 항목이 있습니다. 자동화는 그대로 유지됩니다.',
   warmup:'지표 계산에 필요한 과거 자료가 부족합니다.',
   schedule:'예약과 오늘 날짜를 확인하십시오.', missing:'당일 결과를 확인할 수 없습니다. 실행 기록을 확인하십시오.',
   hold:'장전 대조를 통과하지 못했습니다. 종가와 모의 원장을 확인하십시오.',
@@ -35,6 +39,8 @@ const clock = s => s ? s.slice(5,10)+' '+s.slice(11,19) : '미확인';
 const won = n => Number.isFinite(n) ? n.toLocaleString('ko-KR')+'원' : '미확인';
 
 function summary(id, {values:v, state, reason}) {
+  if (reason === 'unconfigured') return '조회 미설정';
+  if (reason === 'sessions') return '시간대 확인';
   if (reason === 'close') return won(v.price)+' / '+won(v.regular);
   if (v.limit) return won(v.limit);
   if (v.total) return v.count+'/'+v.total;
@@ -55,7 +61,10 @@ export function mountHealth(add) {
   function paint(data) {
     const state = data?.state ?? 'unknown';
     toggle.dataset.state = state;
-    $('#stage-status').textContent = '시스템 '+states[state]+(data?.issues && !data.stale ? ' '+data.issues+'건' : '');
+    const accountOnly = !data?.stale && state === 'unknown' && data?.rows?.account.reason === 'unconfigured'
+      && Object.entries(data.rows).every(([id,row]) => id === 'account' || ['ok','wait'].includes(row.state));
+    const label = accountOnly ? '계좌 미설정' : '시스템 '+states[state];
+    $('#stage-status').textContent = label+(data?.issues && !data.stale ? ' '+data.issues+'건' : '');
     const focused = document.activeElement?.dataset?.check;
     body.replaceChildren();
     if (!data) {
@@ -64,7 +73,7 @@ export function mountHealth(add) {
     }
     const banner = add(body,'div',null,'health-banner');
     banner.dataset.state = state;
-    add(banner,'strong',data.stale ? '점검 결과가 오래됐습니다' : '시스템 '+states[state]);
+    add(banner,'strong',data.stale ? '점검 결과가 오래됐습니다' : label);
     add(banner,'span',clock(data.at)+' KST');
     add(body,'p',(data.session ? '거래일' : '휴장일')+' · 운영 환경 · 저장 기록 조회 · 실주문 미검증','health-note');
     function group(label, ids) {
@@ -78,6 +87,9 @@ export function mountHealth(add) {
         add(head,'span',titles[id]);
         add(head,'b',summary(id,r));
         const lines = [states[r.state]+' · '+help[r.reason]];
+        if (v.continuous) lines.push('15:19 연속매매 '+won(v.continuous));
+        if (r.reason === 'sessions' || r.reason === 'close')
+          lines.push('정규장 종가 '+won(v.regular)+(r.reason === 'sessions' ? ' · 19:59 체결 및 일봉 ' : ' · 일봉 ')+won(v.price));
         if (v.limit) lines.push(id+' · '+v.day+' 일봉 · 호가 단위 '+won(v.unit));
         if (v.day && !v.limit) lines.push('자료 기준 '+v.day+(v.minute ? ' '+String(v.minute).padStart(6,'0').slice(0,4).replace(/(..)(..)/,'$1:$2') : ''));
         lines.push('확인 '+clock(r.at)+' · '+r.ms+'ms', '최근 정상 '+clock(r.lastOk));
@@ -92,7 +104,7 @@ export function mountHealth(add) {
     group('OCI 모의 준비 · '+(data.paperReady ? '점검 통과' : '보류'), ['close010060','010060','account']);
     group('동전주 조회 · '+(data.sampled ? data.count+'/3 통과' : '미검증'), ['034830','012800','009270','auth']);
     group('프로그램 및 데이터', ['services','disk','storage','gui','db1','watch','archive','close005850']);
-    group('자동화 및 판단', ['schedule','collect','company','verify','decision','r3','r4','final','bars']);
+    group('자동화 및 판단', ['schedule','collect','company','verify','early','decision','r3','r4','final','bars']);
     add(body,'p','화면은 1분마다 갱신됩니다. 새로고침은 저장된 결과만 읽습니다.','health-note');
   }
 

@@ -10,7 +10,7 @@ import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
 const at = '2026-12-21T08:56:15+09:00', now = Date.parse(at);
 function sample() {
   const keys = ('auth 034830 012800 009270 010060 services disk storage gui watch schedule close010060 '+
-    'collect verify decision r3 r4 final db1 archive close005850 account bars company').split(' ');
+    'collect verify early decision r3 r4 final db1 archive close005850 account bars company').split(' ');
   const rows = Object.fromEntries(keys.map(id => [id, {
     state:'ok',at,lastOk:at,ms:3,reason:/^\d+$/.test(id) ? 'quote' : 'checked',
     values:{day:'2026-12-18',price:980,unit:1,limit:980,token:'secret'}, secret:'private',
@@ -62,4 +62,18 @@ test('health API is read-only, opt-in and projects only safe fields', async t =>
   assert.equal(response.status,200);
   assert.equal(response.headers.get('cache-control'),'no-store');
   assert.doesNotMatch(await response.text(),/secret|private/);
+});
+
+test('session prices are public but account and precheck are informational', () => {
+  const d = sample();
+  Object.assign(d.rows.close010060, {reason:'sessions',values:{day:'2026-12-18',price:184800,regular:184100,continuous:183600}});
+  Object.assign(d.rows.account, {state:'unknown',reason:'unconfigured',values:{cash:990}});
+  Object.assign(d.rows.early, {state:'warn',reason:'earlyHold'});
+  const p = projectHealth(d,now);
+  assert.equal(p.rows.close010060.values.continuous,183600);
+  assert.deepEqual(p.rows.account.values,{});
+  assert.equal(p.paperReady,true);
+  assert.equal(p.state,'warn');
+  delete d.rows.early;
+  assert.equal(projectHealth(d,now).state,'unknown');
 });
