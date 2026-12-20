@@ -1,6 +1,7 @@
 // Local watchlist publication only. Never dispatch collectors or share DB reader credentials.
 import {lstat, readFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import {archiveRuns,dailyRun,sessions} from './watch-paper.mjs';
 import {DatabaseSync} from 'node:sqlite';
 
 const views = new Set(['live-status','live-policy','paper-policy','market-intelligence','agentic-decision']);
@@ -46,7 +47,7 @@ function prices(row) {
 
 // Only the most recent published daily window and last minute session, as of prices.json.
 // Rank revisions before dropping exclusions to avoid resurrecting a quarantined bar.
-async function charts(root,ticker,p) {
+async function charts(root,ticker,p,dailyOnly=false) {
   const folder=join(root,'market'), file=join(folder,'mi.sqlite3');
   if(!p || !Number.isFinite(Date.parse(p.asOf)) || Date.parse(p.asOf)>Date.now() ||
       !(await lstat(folder)).isDirectory() || !(await lstat(file)).isFile()) return null;
@@ -76,7 +77,7 @@ async function charts(root,ticker,p) {
           entity:'KR.'+ticker,payload,written:r.written};
       });
     };
-    return {'1d':chart('1d',p.daily.through,121),'1m':chart('1m',p.minute.through,400)};
+    return {'1d':chart('1d',p.daily.through,121),'1m':dailyOnly?[]:chart('1m',p.minute.through,400)};
   } finally { db.close(); }
 }
 
@@ -132,7 +133,8 @@ function simulation(row,audit,view) {
 
 export async function watchSnapshot(root,query) {
   const ticker=query.get('ticker'), view=query.get('view');
-  if(!symbol(ticker) || !views.has(view) || query.size!==2) return {status:400,body:{state:'invalid'}};
+  const requested=view==='paper-policy' && query.has('date');
+  if(!symbol(ticker) || !views.has(view) || query.size!==(requested?3:2) || requested && !day(query.get('date'))) return {status:400,body:{state:'invalid'}};
   const item=(await registry(root)).find(entry=>entry.ticker===ticker);
   if(!item) return {status:404,body:{state:'unregistered'}};
   const dir=join(root,ticker);
@@ -146,6 +148,16 @@ export async function watchSnapshot(root,query) {
       return await extract(v);
     } catch { return null; }
   }
+  if(requested) {
+    const target=query.get('date');
+    const bars=await load('simulation',async row=>{
+      const audit=await load('audit',v=>v);
+      if(!simulation(row,audit,'paper-policy')) return null;
+      const found=(await sessions(dir,ticker,row)).find(([d])=>d===target);
+      return found?.[1].map(b=>b.slice(0,6));
+    });
+    return bars?{status:200,body:{ticker,view,date:target,bars}}:{status:404,body:{state:'unavailable'}};
+  }
   const watch={...item,decisionEligible:false};
   if(view==='live-status' || view==='market-intelligence') {
     watch.prices=await load('prices',prices);
@@ -153,7 +165,34 @@ export async function watchSnapshot(root,query) {
     if(view==='market-intelligence') watch.company=await load('company',company);
   } else {
     watch.diagnostic=await load('diagnostic',diagnostics);
-    watch.simulation=await load('simulation',async row=>simulation(row,await load('audit',v=>v),view));
+    if(view==='paper-policy') {
+      watch.runs=[];
+      const p=await load('prices',prices);
+      watch.dailyStatus='UNAVAILABLE';
+      const daily=await load('daily-replay',async row=>{
+        if(p?.asOf!==row.as_of || p.status==='ERROR') return null;
+        if(['GAP','INSUFFICIENT'].includes(row.status)) {
+          watch.dailyStatus=row.status;
+          return null;
+        }
+        return dailyRun(row,p,(await charts(root,ticker,p,true))['1d']);
+      });
+      if(daily) {
+        watch.runs.push(daily);
+        watch.dailyStatus='COMPLETE';
+        watch.asOf=p.asOf;
+      }
+    }
+    watch.simulation=await load('simulation',async row=>{
+      const audit=await load('audit',v=>v);
+      const result=simulation(row,audit,view);
+      if(view==='paper-policy' && result?.status==='COMPLETE') {
+        watch.archiveStatus='UNVERIFIED';
+        watch.runs.unshift(...await archiveRuns(dir,ticker,row,audit));
+        watch.archiveStatus='COMPLETE';
+      }
+      return result;
+    });
   }
   return {status:200,body:{ticker,view,watch}};
 }

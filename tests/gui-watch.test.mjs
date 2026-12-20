@@ -78,3 +78,48 @@ test('watch publication follows enrollment, isolates issuers, revisions and priv
   save('symbols',{'../':'bad'});
   assert.equal((await get('watchlist')).status,503);
 });
+
+test('archived graph requires matching minute bytes, issuer, inventory, cash and settlements',async t=>{
+  const {createHash}=await import('node:crypto');
+  const {watchSnapshot}=await import('../server/handlers/watch-summary.mjs');
+  const root=mkdtempSync(join(tmpdir(),'watch-ledger-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const ticker='012345',day='2026-01-05';
+  mkdirSync(join(root,ticker));
+  const save=(k,v)=>writeFileSync(join(root,ticker,k+'.json'),JSON.stringify(v));
+  writeFileSync(join(root,'symbols.json'),JSON.stringify({[ticker]:'Test'}));
+  const minutes={ticker,version:1,sessions:[[day,[['090000',10,10,10,10,1],['090100',11,11,11,11,1]]]]};
+  const source=createHash('sha256').update(JSON.stringify(minutes)).digest('hex');
+  const metric={net:1,drawdown:0,shares:0,count:1,wins:1,losses:0,entries:1,
+    trades:[{opened:day,closed:day,net:10,pnl:1}]};
+  const band={candidate:metric,fixed:metric};
+  const sim={ticker,source,status:'COMPLETE',mode:'PRICE_ONLY_RESEARCH',version:1,retrospective:true,execution:'krx-equities-v1',
+    decisionEligible:false,from:day,to:day,completed:1,expected:1,days:1,coverage:{sessions:1,bars:2,missingMinutes:0},
+    costs:{capital:100,feeBps:0,sellTaxBps:0,slipBps:0,stressSlipBps:0},normal:band,stress:band};
+  const events=[{date:day,minute:540,side:'buy',price:10,qty:1,cash:90},
+                {date:day,minute:541,side:'sell',price:11,qty:1,cash:101}];
+  const fills={candidate:events,fixed:events};
+  const audit={ticker,source,audit:{fills,stressFills:fills}};
+  save('minutes',minutes);
+  save('audit',audit);
+  save('simulation',sim);
+  const snapshot=(extra='')=>watchSnapshot(root,new URLSearchParams('view=paper-policy&ticker='+ticker+extra));
+  const view=(await snapshot()).body.watch;
+  assert.equal(view.runs.length,4);
+  assert.equal(view.runs[0].fills.length,2);
+  assert.ok(Math.abs(view.runs[0].curve[0].net-1)<1e-6);
+  assert.doesNotMatch(JSON.stringify(view),/cash|source|stressFills/);
+  assert.equal((await snapshot('&date='+day)).body.bars.length,2);
+  assert.equal((await snapshot('&date='+day+'&date='+day)).status,400);
+  assert.equal((await snapshot('&date=2026-01-01')).status,404);
+  for(const changed of [{cash:91},{qty:2},{minute:542},{side:'sell'}]) {
+    save('audit',{ticker,source,audit:{fills:{...fills,fixed:[{...events[0],...changed},events[1]]},stressFills:fills}});
+    assert.equal((await snapshot()).body.watch.runs.length,0);
+  }
+  save('audit',audit);
+  metric.trades[0].pnl=2;
+  save('simulation',sim);
+  assert.equal((await snapshot()).body.watch.simulation,null);
+  save('minutes',{...minutes,ticker:'010060'});
+  assert.equal((await snapshot('&date='+day)).status,404);
+});

@@ -408,6 +408,8 @@ export function investmentDetail({add,button},box,run,loadMinute,journal) {
   add(summary,'span',Number.isFinite(run.winRate)?'승률 '+pct(run.winRate):
     Number.isSafeInteger(run.count)?'청산 '+run.count+'건':'청산 미확인');
 
+  if (run.dailyOnly && !run.fills.length) add(box,'small','진입 체결이 없어 수익성을 판단할 수 없습니다.');
+  if (run.dailyOnly) add(box,'div','마지막 날 보유 '+shares(run.held)+' · 미청산분은 예상 매도 비용 차감 후 평가했습니다.');
   if (Number.isFinite(run.wins)) add(box,'div',
     '청산 '+run.count+'건 · '+run.wins+'승 '+run.losses+'패 · 평균 이익 '+pct(run.avgWin)+
     ' · 평균 손실 '+pct(run.avgLoss)+' · 손익비 '+(run.payoff?.toFixed(2)??'—'),'trade-result');
@@ -416,9 +418,12 @@ export function investmentDetail({add,button},box,run,loadMinute,journal) {
   const controls=add(charts,'div',null,'controls trade-controls');
   const {weeks,byDate:weekByDate,levels}=chartFrames(prices);
   const dayLevel=1, minuteLevel=levels.findIndex(l=>l.frame==='key');
+  if(run.dailyOnly) levels.splice(minuteLevel);
+  const drill=run.dailyOnly?dayLevel:minuteLevel;
   const frames=new Map();
   const intervals=add(controls,'div',null,'trade-intervals');
   for (const [frame,name,index] of [['week','주봉',0],['date','일봉',dayLevel],['key','분봉',minuteLevel]]) {
+    if(frame==='key' && run.dailyOnly) continue;
     frames.set(frame,button(intervals,name,()=>setZoom(index)));
   }
   const scale=add(controls,'div',null,'trade-scale');
@@ -439,7 +444,7 @@ export function investmentDetail({add,button},box,run,loadMinute,journal) {
     const count=byDate.get(r.date)?.length;
     add(dates,'option',r.date+(count?' · '+count+'건':'')).value=r.date;
   }
-  dates.onchange=()=>choose(dates.value,null,minuteLevel);
+  dates.onchange=()=>choose(dates.value,null,drill);
   dates.disabled=reset.disabled=!prices.length;
   for (const b of frames.values()) b.disabled=!prices.length;
   const quote=add(charts,'div',null,'trade-quote');
@@ -465,14 +470,14 @@ export function investmentDetail({add,button},box,run,loadMinute,journal) {
 
   const right=add(main,'div',null,'trade-history');
   add(right,'h3','체결 내역'+(fills?' · '+fills.length+'건':''));
-  add(right,'small','한국 시간 · 금액은 수수료·세금 제외');
+  add(right,'small',run.dailyOnly?'일봉 모의 체결 · 금액은 수수료·세금 제외':'한국 시간 · 금액은 수수료·세금 제외');
   const list=add(right,'div',null,'trade-list');
   if (!fills) add(list,'p','체결 원장 미확인');
   else if (!fills.length) add(list,'p','체결이 없습니다.');
   const buttons=new Map();
   for (const f of (fills??[]).toReversed()) {
     const b=button(list,'',()=>{
-      choose(f.date,f,minuteLevel);
+      choose(f.date,f,drill);
       if (graph.getBoundingClientRect?.().top<0) controls.scrollIntoView({block:'start'});
     });
     add(b,'span',direction[f.side]??'미확인',f.side==='buy'?'buy':f.side==='sell'?'sell':'');
@@ -595,7 +600,7 @@ export function investmentDetail({add,button},box,run,loadMinute,journal) {
   if (journal) {
     button(header,'상세 매매일지 ↓',()=>journal.scrollIntoView({block:'start'}));
     renderJournal({add,button},journal,run,f=>{
-      choose(f.date,f,minuteLevel);
+      choose(f.date,f,drill);
       controls.scrollIntoView({block:'start'});
     });
   }
@@ -604,9 +609,8 @@ export function investmentDetail({add,button},box,run,loadMinute,journal) {
   return observer;
 }
 
-export function renderPaper(ui,data,refresh) {
+export function renderPaper(ui,data,refresh,runs=paperRuns(data)) {
   const {add,button,panel}=ui;
-  const runs=paperRuns(data);
   if (!runs.length) return;
   const card=panel('모의투자 결과');
   card.className='trade-board';
@@ -644,7 +648,7 @@ export function renderPaper(ui,data,refresh) {
   return {disconnect:()=>observer?.disconnect()};
 }
 
-const reasons={TARGET:'목표가 도달',STOP:'손절',TIME:'보유 기한 종료',TIME_EXIT:'보유 기한 종료',
+const reasons={STOP_GAP:'시가 하락 손절',TAKE_GAP_CAPPED:'시가 상승 목표가',STOP_FIRST_OR_COLLISION:'손절 우선',TAKE:'목표가 도달',TARGET:'목표가 도달',STOP:'손절',TIME:'보유 기한 종료',TIME_EXIT:'보유 기한 종료',
   POLICY_SIGNAL:'매수 신호',PYRAMID_ADD:'추가 매수'};
 const profit=n=>Number.isFinite(n)?(n>0?'+':'')+won(n):'미확인';
 
@@ -664,7 +668,8 @@ function renderJournal({add,button},journal,run,open) {
     return g.dayOnly?start:(groups.length-i)+'번째 거래 · '+start+(end && end!==start?' ~ '+end:'');
   };
   groups.forEach((g,i)=>{ add(select,'option',label(g,i)).value=String(i); });
-  add(journal,'p','최근 거래부터 표시합니다. 체결 시각은 한국 기준이며, 각 내역을 누르면 해당 분봉으로 이동합니다.');
+  add(journal,'p',run.dailyOnly?'일봉 모의 체결입니다. 각 내역을 누르면 해당 거래일로 이동합니다.':
+    '최근 거래부터 표시합니다. 체결 시각은 한국 기준이며, 각 내역을 누르면 해당 분봉으로 이동합니다.');
   add(journal,'small','체결 금액은 비용 차감 전입니다. 거래 손익과 수익률은 청산 원장 기준입니다.');
   const body=add(journal,'div');
   function renderGroup(group,index) {
@@ -695,7 +700,7 @@ function renderJournal({add,button},journal,run,open) {
       const held=balances?.[i]??f.sharesHeld;
       const isBuy=f.side==='buy';
       let reason=Object.hasOwn(reasons,f.reason)?reasons[f.reason]:f.reason;
-      if (isBuy && balances) reason='분할매수 '+(++buys)+'차';
+      if (isBuy && balances && !run.dailyOnly) reason='분할매수 '+(++buys)+'차';
       const fields=[(f.date??'—')+' '+shortTime(f.time),direction[f.side]??'미확인',
         won(f.price),shares(f.shares),won(amount(f)),shares(held),reason||'미확인'];
       for (const [j,v] of fields.entries()) {

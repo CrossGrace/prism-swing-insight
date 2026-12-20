@@ -14,7 +14,7 @@ import marketIntelligence from './handlers/market-intelligence.mjs';
 import pointBReplay from './handlers/point-b-replay.mjs';
 import minuteDataset from './handlers/minute-dataset.mjs';
 import simulationRuns from './handlers/simulation-runs.mjs';
-import {registry} from './handlers/watch-summary.mjs';
+import {registry,watchSnapshot} from './handlers/watch-summary.mjs';
 import {guiSnapshot} from './handlers/gui-snapshot.mjs';
 import {accountResponse} from './handlers/kis-account.mjs';
 import {swingHealth} from './handlers/swing-health.mjs';
@@ -104,7 +104,10 @@ export function createLocalDashboardServer() {
       if (incoming.method !== 'GET') return json(outgoing, 405, {state: 'read-only'});
       try {
         const result = url.searchParams.get("view") === "paper-policy" && url.searchParams.has("date")
-          ? await studySession(url.searchParams) : await attachBoard(await guiSnapshot(url.searchParams));
+          ? process.env.PRISM_WATCH_ROOT && url.searchParams.get('ticker')!=='010060'
+            ? await watchSnapshot(process.env.PRISM_WATCH_ROOT,url.searchParams)
+            : await studySession(url.searchParams)
+          : await attachBoard(await guiSnapshot(url.searchParams));
         return json(outgoing, result.status, result.body);
       } catch {
         return json(outgoing, 503, {state: 'not-ready'});

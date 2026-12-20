@@ -13,7 +13,7 @@ keep this file to "what to always know" and "where to look first".
 
 For WSL watchlist enrollment, local DB coverage/repair, preopen checks and minute
 diagnostics, read [CODEX.MD](CODEX.MD) and use [prism-watchlist](skills/prism-watchlist/SKILL.md).
-Confirm `prism-watch verify <ticker>` on both routes before reporting enrollment complete.
+Require `prism-watch verify <ticker>` on both routes, a costed replay and rendered price and return charts before reporting a new enrollment complete.
 The dashboard only displays results. Registration does not authorize paid research or orders.
 
 ## Harness charter (read first)

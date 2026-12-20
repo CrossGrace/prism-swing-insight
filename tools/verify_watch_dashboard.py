@@ -3,9 +3,44 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
+import sqlite3
+from datetime import date,timedelta
 from tempfile import TemporaryDirectory
 
 from playwright.sync_api import sync_playwright, expect
+
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from tools.watch_paper import daily_replay
+
+
+def seed(root,save,ticker):
+    dates=[str(date(2025,1,1)+timedelta(days=i)) for i in range(40)]
+    records={}
+    (root/'market').mkdir()
+    db=sqlite3.connect(root/'market/mi.sqlite3')
+    try:
+        db.executescript('''CREATE TABLE db1_config(calendar); CREATE TABLE db1_raw(id,seen);
+            CREATE TABLE db1_bars(id,symbol,interval,origin,basis,start,end,available,written,confirmed,ohlcv);''')
+        db.execute('INSERT INTO db1_config VALUES (?)',(json.dumps(dict(watch_prices=1,symbols=[ticker])),))
+        for i,day in enumerate(dates):
+            price={28:92,29:90,30:91,31:90}.get(i,100)
+            record=dict(open=price,high=price+1,low=price-1,close=price,volume=100)
+            if i==31:
+                record.update(high=100,low=84)
+            records[day]=record
+            t=day+'T00:00:00.000000+00:00'
+            db.execute('INSERT INTO db1_raw VALUES (?,?)',(i,t))
+            db.execute('INSERT INTO db1_bars VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                       (i,ticker,'1d','receipt','unadjusted',t,t,t,t,1,json.dumps(record)))
+        db.commit()
+    finally:
+        db.close()
+    at='2025-02-11T00:00:00.000000+00:00'
+    save(ticker+'/prices.json',dict(symbol=ticker,decisionEligible=False,as_of=at,status='PARTIAL',
+         daily={'regularClose':12345,'through':dates[-1]},minute={},patterns={}))
+    save(ticker+'/daily-replay.json',dict(daily_replay(ticker,dates,records),as_of=at))
 
 
 def verify(root):
@@ -36,8 +71,7 @@ def verify(root):
                 ticker='654321'
                 registry[ticker]='두번째 기업'
                 (root/ticker).mkdir()
-                save(ticker+'/prices.json',dict(symbol=ticker,decisionEligible=False,
-                     daily={'regularClose':12345},minute={},patterns={}))
+                seed(root,save,ticker)
                 save(ticker+'/diagnostic.json',dict(ticker=ticker,mode='MINUTE_DIAGNOSTIC',
                      status='INSUFFICIENT',decisionEligible=False))
                 save('symbols.json',registry)
@@ -50,6 +84,16 @@ def verify(root):
                                      ('live-policy','등록된 실전투자 정책이 없습니다')]:
                     page.click('[data-tab-id="'+tab+'"]')
                     expect(page.locator('#content')).to_contain_text(expected)
+                    if tab=='paper-policy':
+                        expect(page.locator('.trade-menu button')).to_have_count(1)
+                        page.locator('.watch-jumps button').nth(1).click()
+                        expect(page.locator('svg[aria-label="일별 누적 수익률"]')).to_be_in_viewport()
+                        expect(page.locator('svg[aria-label="일봉 가격과 매수·매도 체결가"]')).to_have_attribute('data-bars','10')
+                        expect(page.locator('svg[aria-label="일별 누적 수익률"]')).to_have_attribute('data-bars','10')
+                        expect(page.locator('button.journal-row')).to_have_count(2)
+                        page.locator('button.journal-row').first.click()
+                        expect(page.locator('.trade-focus')).to_contain_text('번째 체결')
+                        expect(page.locator('.trade-intervals button')).to_have_count(2)
                     expect(page.locator('#ticker')).to_have_value(ticker)
                     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
                 page.reload()

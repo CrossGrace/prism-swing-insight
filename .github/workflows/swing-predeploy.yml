@@ -45,7 +45,7 @@ jobs:
         run: python tools/verify_pointa_replay.py
       - name: Offline preview safety and navigation
         run: python tools/verify_swing_preview.py
-      - name: Enroll a new watch symbol across five tabs without a restart
+      - name: Verify new watch enrollment, fills, price and return charts across five tabs
         run: python tools/verify_watch_dashboard.py
       - name: Record tested source revision
         run: git rev-parse HEAD > dist/swing-dashboard/BUILD_COMMIT.txt
