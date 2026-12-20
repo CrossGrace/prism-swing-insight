@@ -73,6 +73,8 @@ test('watch publication follows enrollment, isolates issuers, revisions and priv
   symlinkSync(join(root,ticker),join(root,'654321'));
   assert.equal((await get(summary)).status,404);
   assert.equal((await (await get(summary.replace(ticker,'654321'))).json()).watch.prices,null);
+  save('symbols',{'010120':'LS ELECTRIC'});
+  assert.equal((await (await get(summary.replace(ticker,'010120'))).json()).watch.name,'LS ELECTRIC');
   save('symbols',{'../':'bad'});
   assert.equal((await get('watchlist')).status,503);
 });

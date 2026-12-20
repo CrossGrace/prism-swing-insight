@@ -59,6 +59,12 @@ def verify(root):
                 page.click('#refresh')
                 expect(page.locator('#content')).to_contain_text('선택한 종목을 찾을 수 없습니다')
                 expect(page.locator('#ticker option')).to_have_count(3)
+                registry['010120']='LS ELECTRIC'
+                save('symbols.json',registry)
+                page.goto(url+'#/live-status/010120')
+                page.reload()
+                expect(page.locator('#content .watch-summary')).to_contain_text('LS ELECTRIC')
+                expect(page.locator('#ticker option[value="010120"]')).to_have_count(1)
                 assert not errors,errors
                 browser.close()
         finally:

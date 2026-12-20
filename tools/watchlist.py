@@ -267,14 +267,26 @@ DASHBOARDS = {'local':'127.0.0.1', 'private':'10.255.255.253'}
 VIEWS = ('live-status','market-intelligence','paper-policy','agentic-decision','live-policy')
 
 
+ASSETS = {'/':('text/html',b'id="watch-state"'),
+          '/gui/app.mjs':('text/javascript',b'/api/gui/v1/watchlist'),
+          '/gui/watch-view.mjs':('text/javascript',b'export function renderWatch'),
+          '/gui/mi-chart.mjs':('text/javascript',b'export function plot')}
+
+
 def dashboard_get(host,path):
     # Direct requests to the two operator endpoints. Never forward redirects or credentials.
     with closing(http.client.HTTPConnection(host,8283,timeout=8)) as conn:
-        conn.request('GET','/api/gui/v1/'+path,headers={'Cache-Control':'no-store'})
+        media,marker=ASSETS.get(path,('application/json',None))
+        conn.request('GET',path if marker else '/api/gui/v1/'+path,headers={'Cache-Control':'no-store'})
         r=conn.getresponse()
-        if r.status!=200 or r.headers.get_content_type()!='application/json':
+        if r.status!=200 or r.headers.get_content_type()!=media:
             raise ValueError('HTTP_'+str(r.status))
-        return json.loads(r.read(2_000_000))
+        body=r.read(2_000_000)
+        if marker:
+            if marker not in body:
+                raise ValueError('ASSET')
+            return
+        return json.loads(body)
 
 
 def verify_projection(folder,view,watch):
@@ -328,11 +340,13 @@ def verify_dashboard(ticker):
         try:
             if dashboard_get(host,step)['items'].count({'ticker':ticker,'name':name})!=1:
                 raise ValueError('REGISTRY')
+            for step in ASSETS:
+                dashboard_get(host,step)
             for step in VIEWS:
                 data=dashboard_get(host,'snapshot?view='+step+'&ticker='+ticker)
                 if (data['ticker'],data['view'])!=(ticker,step):
                     raise ValueError('IDENTITY')
-                if ticker not in ('010060','010120'):
+                if ticker!='010060':
                     w=data['watch']
                     if (w['ticker'],w['name'])!=(ticker,name) or w['decisionEligible'] is not False:
                         raise ValueError('IDENTITY')

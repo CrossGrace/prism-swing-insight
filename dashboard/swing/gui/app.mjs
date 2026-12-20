@@ -315,6 +315,7 @@ function refresh(run) {
   return load({...selection, ticker: $('#ticker').value, view: tab.dataset.tabId, ...(run ? {run} : {})});
 }
 const ticker=$('#ticker'), state=$('#watch-state');
+const defaults=state?[...ticker.options].map(o=>({ticker:o.value,label:o.textContent})):[];
 let generation=0;
 function choose() {
   const {offset,currentOffset,chartOffset,asOf,...filters}=selection;
@@ -330,14 +331,15 @@ async function populate() {
     if(version!==generation) return;
     const saved=ticker.value;
     const options=items.filter(row=>/^[0-9]{6}$/.test(row.ticker) && typeof row.name==='string');
-    for(const opt of [...ticker.options]) if(opt.dataset.watch) opt.remove();
-    const known=new Set([...ticker.options].map(o=>o.value));
+    const known=new Map(defaults.map(o=>[o.ticker,o]));
     for(const row of options) {
-      if(known.has(row.ticker)) continue;
-      const option=add(ticker,'option',row.name+' · '+row.ticker);
+      if(row.ticker!=='010060') known.set(row.ticker,{...row,label:row.name+' · '+row.ticker,watch:true});
+    }
+    ticker.replaceChildren();
+    for(const row of known.values()) {
+      const option=add(ticker,'option',row.label);
       option.value=row.ticker;
-      option.dataset.watch='1';
-      known.add(row.ticker);
+      if(row.watch) option.dataset.watch='1';
     }
     ticker.value=known.has(saved)?saved:ticker.options[0].value;
     state.textContent='';

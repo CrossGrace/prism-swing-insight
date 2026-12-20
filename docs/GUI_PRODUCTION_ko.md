@@ -2,10 +2,10 @@
 
 ## 관심종목 조회와 표시 복구 · 2026-12-20
 
-- WSL 운영·스테이지 대시보드가 실행되는 실제 환경에 `PRISM_WATCH_ROOT=/home/lucki/.local/state/prism-watchlist`를 지정합니다. `env -i`로 실행하면 그 명령에 전달합니다. 미설정 시 목록은 비어 있습니다. 기존 OCI·LS 화면은 유지합니다.
+- WSL 운영·스테이지 대시보드가 실행되는 실제 환경에 `PRISM_WATCH_ROOT=/home/lucki/.local/state/prism-watchlist`를 지정합니다. `env -i`로 실행하면 그 명령에 전달합니다. 미설정 시 목록은 비어 있습니다. OCI 전용 화면은 유지합니다. LS는 DB 등록 전에는 기존 화면을, 등록 후에는 다른 관심종목과 같은 조회 화면을 사용합니다.
 - `GET /api/gui/v1/watchlist`는 등록부의 종목코드와 이름만 반환합니다. 다시 조회 시 목록을 재구성합니다. `GET /api/gui/v1/snapshot?view=live-status&ticker=005850`의 watch는 읽기 전용입니다. 추가 종목은 여섯 자리 코드와 다섯 탭 중 하나만 허용합니다. 미등록은 404, 등록부 오류는 503입니다. DB 원문, 주문·수집 API와 외부 공개 경로는 추가하지 않습니다.
 - 사설 프록시의 기존 버전을 보관하고 `patch --dry-run --forward "$proxyfile" < deploy/watchlist-proxy.patch`로 호환성을 확인합니다. 적용 전 사본에서 변경과 거부 규칙을 대조합니다. 이미 적용한 경우 재적용하지 않습니다. 모듈 `/gui/watch-view.mjs`, 목록, 스냅샷만 추가됩니다. 미등록·중복 인자·쓰기·계좌 접근은 계속 거부합니다.
-- WSL에서 `prism-watch verify 005850`으로 127.0.0.1 및 10.255.255.253의 8283 포트를 확인합니다. local 오류는 실행 SHA·실제 환경·등록부·종목별 JSON·DB 기준시각, private 단독 오류는 프록시 허용 규칙·정적 모듈·상위 응답을 확인합니다. 조회 실패 시 자료를 재수집하거나 주문 정책을 바꾸지 않습니다.
+- WSL에서 `prism-watch verify 005850`으로 127.0.0.1 및 10.255.255.253의 8283 포트를 확인합니다. local 오류는 실행 SHA·실제 환경·등록부·종목별 JSON·DB 기준시각, 화면 파일 경로가 실패하면 배포된 HTML과 모듈을 대조합니다. private 단독 오류는 프록시 허용 규칙·정적 모듈·상위 응답을 확인합니다. 조회 실패 시 자료를 재수집하거나 주문 정책을 바꾸지 않습니다.
 - `/#/live-status/005850`에서 종목 선택과 차트 전환, market-intelligence의 승인 기업자료, paper-policy의 진단·비용별 재생, agentic-decision의 과거 판단, live-policy의 미등록 안내를 확인합니다. `tools/verify_watch_dashboard.py`는 격리한 등록부에 가상 종목을 추가·제거하고 모바일 탭 이동·새로고침을 검사합니다. 새 종목에는 승인 전 기업자료와 과거 판단이 없을 수 있습니다.
 
 ## 초기 배포 범위 · 2026-12-16

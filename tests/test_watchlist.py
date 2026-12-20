@@ -69,11 +69,15 @@ def test_enroll_checks_local_and_private_dashboard(monkeypatch,tmp_path,capsys):
     def get(host,path):
         if path=='watchlist':
             return dict(items=[item])
-        if host==w.DASHBOARDS['private'] and not private_ok:
+        if host==w.DASHBOARDS['private'] and not private_ok and path=='/gui/watch-view.mjs':
             raise ConnectionError()
+        if path in w.ASSETS:
+            return
         return dict(view=path.split('=')[1].split('&')[0],ticker=ticker,watch=watch)
     monkeypatch.setattr(w,'dashboard_get',get)
-    assert w.main()==1 and 'DASHBOARD_PENDING' in capsys.readouterr().out
+    assert w.main()==1
+    report=json.loads(capsys.readouterr().out)
+    assert report['status']=='DASHBOARD_PENDING' and report['checks']['private']=='/gui/watch-view.mjs'
     private_ok=True
     w.sys.argv[1:]=['verify',ticker]
     assert w.main()==0 and 'VISIBLE' in capsys.readouterr().out
