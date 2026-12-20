@@ -499,3 +499,19 @@ def test_cache_without_evaluator_fails_closed(root, monkeypatch):
     view = request(root)
     assert view["components"]["indicator"] == "evaluator_unavailable"
     assert not view["indicator"] and view["chart"] and not view["decisionEligible"]
+
+
+def test_late_citations_omit_query_links_only():
+    from mi_service.asof import editorial_summary, project
+    for layout in (lambda s: [s], lambda s: {'items': [s]}, lambda s: s):
+        source = dict(url='https://example.org/report?id=42', title='Document', date=D)
+        body = dict(content=layout(dict(sources=[source])))
+        with pytest.raises(ValueError):
+            project(body)
+        assert 'Document' in str(project(editorial_summary(body)))
+        assert source == dict(title='Document', date=D)
+        for bad in ('http://example.org/?id=42', 'https://example.org/?token=42',
+                    'https://user@example.org/?id=42', 'https://example.org/?id=42#section'):
+            source['url'] = bad
+            with pytest.raises(ValueError):
+                project(editorial_summary(body))

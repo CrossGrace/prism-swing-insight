@@ -8,8 +8,11 @@ import json
 import os
 import re
 import shutil
+import stat
+import sys
 import sqlite3
 import subprocess
+from pathlib import Path
 from time import monotonic
 from urllib.parse import urlencode
 from urllib.request import Request, HTTPRedirectHandler, ProxyHandler, build_opener
@@ -20,6 +23,7 @@ from tools.pointb_local import minute_client, save
 from tools.watch_prices import BASE_URL, daily_page
 
 HOME = watch.HOME.parent / 'prism-swing-health'
+ACCOUNT = Path.home()/'.config/prism-kis/health-account.json'
 PAPER = watch.ROOT / 'paper'
 PENNY = {'034830': '한국토지신탁', '012800': '대창', '009270': '신원'}
 OCI = '010060'
@@ -116,13 +120,43 @@ def quote(client, code, previous, at, session):
     return result(reason='quote', **data)
 
 
-def account(client, rows):
-    # Only explicit, private service credentials enable balance and cash inquiries.
-    account_id = os.environ.get('KIS_CANO', '')
-    product = os.environ.get('KIS_ACNT_PRDT_CD', '')
+def account_ids(account_id, product):
     if not (re.fullmatch('[0-9]{8}', account_id) and re.fullmatch('[0-9]{2}', product)):
-        return result('unknown', 'unconfigured')
-    ids = dict(CANO=account_id, ACNT_PRDT_CD=product)
+        raise ValueError('account format')
+    return dict(CANO=account_id, ACNT_PRDT_CD=product)
+
+
+def configure_account():
+    import getpass
+    if not sys.stdin.isatty() or not sys.stderr.isatty():
+        raise SystemExit('WSL 대화형 터미널에서 실행하십시오.')
+    try:
+        ids = account_ids(getpass.getpass('계좌번호 앞 8자리 (입력 숨김) '),
+                          getpass.getpass('상품코드 2자리 (입력 숨김) '))
+    except ValueError:
+        raise SystemExit('자리수를 확인하십시오.') from None
+    ACCOUNT.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        with ACCOUNT.open('x') as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            json.dump(ids, stream)
+    except FileExistsError:
+        raise SystemExit('기존 계좌 설정을 보존했습니다. 조회만 하려면 --probe를 사용하십시오.') from None
+
+
+def account(client, rows):
+    # Never combine identifiers from different sources.
+    if 'KIS_CANO' in os.environ or 'KIS_ACNT_PRDT_CD' in os.environ:
+        ids = account_ids(os.environ.get('KIS_CANO', ''), os.environ.get('KIS_ACNT_PRDT_CD', ''))
+    else:
+        try:
+            info = ACCOUNT.lstat()
+        except FileNotFoundError:
+            return result('unknown', 'unconfigured')
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError('account permissions')
+        config = read(ACCOUNT)
+        ids = account_ids(config['CANO'], config['ACNT_PRDT_CD'])
     balance = kis(client, 'trading/inquire-balance', 'TTTC8434R', dict(
         **ids, AFHR_FLPR_YN='N', OFL_YN='', INQR_DVSN='02', UNPR_DVSN='01', FUND_STTL_ICLD_YN='N',
         FNCG_AMT_AUTO_RDPT_YN='N', PRCS_DVSN='00', CTX_AREA_FK100='', CTX_AREA_NK100=''))
@@ -179,7 +213,7 @@ def services():
     units = ['prism-'+s for s in (
         'approved-release-dashboard', 'approved-release-mi-20874fbb', 'watch-reader', 'agent-db1',
         'private-release-proxy', 'private-cloudflared', 'agent-paper-status', 'pointb-quotes',
-        'watch-sync.timer', 'watch-preopen.timer', 'watch-company.timer', 'watch-backup.timer',
+        'swing-archive.timer', 'watch-sync.timer', 'watch-preopen.timer', 'watch-company.timer', 'watch-backup.timer',
         'oci-r3-report.timer', 'oci-r4-report.timer', 'pointb-hourly.timer')]
     states = subprocess.run(['systemctl', '--user', 'is-active', *units], timeout=4,
                             capture_output=True, text=True, check=False).stdout.splitlines()
@@ -207,12 +241,19 @@ def quality(code, day, at, session):
     p = read(watch.HOME/code/'prices.json')
     daily, minute = p['daily'], p['minute']
     if (p['symbol'] != code or daily['through'] != day or p['lastAttempt']['status'] != 'OK'
-            or not daily.get('sma121') or daily.get('gaps') or minute['gapDays'].get(day)):
+            or not daily.get('sma121') or daily.get('gaps') or minute['gapDays'].get(day)
+            or (minute.get('through') or '') < day):
         return result('warn', 'incomplete')
     stamp = datetime.fromisoformat(p['as_of']).astimezone(KST)
     if session and at.strftime('%H:%M') >= '07:40' and not at.replace(
             hour=7, minute=30, second=0, microsecond=0) <= stamp <= at:
         return result('warn', 'sync')
+    if (daily.get('closeStatus') == 'AFTER_MATCH' and daily.get('closeVerified') is True
+            and daily.get('afterMinute') == '195900' and daily.get('afterClose') == daily['close']
+            and daily.get('regularClose') and daily['close'] > 0):
+        return result(reason='sessions', day=day, price=daily['close'], regular=daily['regularClose'],
+                      continuous=minute.get('lastPrice') if minute.get('through') == day and
+                      minute.get('last') == '151900' else None)
     if daily['closeVerified'] is not True or daily['close'] != daily['regularClose']:
         return result('warn', 'close', day=day, price=daily.get('close'), regular=daily.get('regularClose'))
     return result(day=day, price=daily['close'])
@@ -224,9 +265,14 @@ def market(port, day, at):
     if data['symbol'] != OCI or data['decisionEligible'] is not False:
         return result('error', 'identity')
     last = data['points'][-1]
-    if last['day'] == day and not data.get('gaps') and data.get('missing') == ['WARMUP']:
-        return result('warn', 'warmup', day=day)
-    if last['day'] != day or data.get('gaps') or data['status'] == 'partial':
+    if (last['day'] == day and not data.get('gaps') and data['status'] == 'partial'
+            and data.get('missing') == ['WARMUP']):
+        values = [p['indicators'].get('SMA20') for p in data['points']]
+        # A 20-session average can lack at most 19 leading observations.
+        start = next((i for i, v in enumerate(values) if v is not None), len(values))
+        ready = len(values) == 120 and start < 20 and all(float(v or 0) > 0 for v in values[start:])
+        return result('ok' if ready else 'warn', 'history' if ready else 'warmup', day=day)
+    if last['day'] != day or data.get('gaps') or data['status'] != 'complete':
         return result('warn', 'partial', day=last['day'])
     return result(day=day)
 
@@ -244,9 +290,25 @@ def archive(day, at):
     date = max(r['day'] for r in chart['items'] if r['entity'] == 'KR.010060')
     snap = local(18786, '/v1/asof', entity='KR.010060', date=at.date().isoformat(),
                  asOf=at.astimezone(timezone.utc).isoformat(), limit=100, **{'from': day})
-    if date != day or snap['status'] == 'partial':
+    def current(item):
+        if item.get('day') != day or item.get('entity') != 'KR.010060' or item.get('slot') != '1d':
+            return False
+        if item.get('quality') == 'complete':
+            return True
+        bar = item.get('payload', {})
+        if item.get('origin') != 'reconstructed' or item.get('source') != 'sessions.v1':
+            return False
+        # Cross-check the full continuous session, including shortened trading days.
+        from tools import watch_prices
+        store = watch_prices.Store(watch.HOME/'market')
+        labels = watch_prices.labels(store.cal.session(day), watch_prices.now())
+        return (item.get('quality') == 'partial' and labels and bar.get('minutes') == len(labels)
+                and bar.get('first') == labels[0] and bar.get('last') == labels[-1] and bar.get('close', 0) > 0)
+
+    if (date != day or snap.get('revisionIssues') != [] or snap.get('status') not in ('ok', 'partial')
+            or snap.get('decisionEligible') is not False or not any(map(current, snap.get('chart', [])))):
         return result('warn', 'partial', day=date)
-    return result(day=date)
+    return result(reason='archiveChart' if snap['status'] == 'partial' else 'checked', day=date)
 
 
 def schedule(day):
@@ -319,6 +381,16 @@ def automation(at, session, add):
     due('bars', '10:04' if session and session['open'] == '10:00' else '09:04', bars)
 
 
+EARLY = ('services', 'storage', 'gui', 'schedule', 'auth', *QUOTES, 'watch',
+         'close010060', 'collect', 'verify')
+
+
+def early(rows):
+    blocked = sum(rows[k]['state'] != 'ok' for k in EARLY)
+    return result('warn' if blocked else 'ok', 'earlyHold' if blocked else 'checked',
+                  count=len(EARLY)-blocked, total=len(EARLY))
+
+
 def collect(at, old, manual=False):
     day, hm = at.date().isoformat(), at.strftime('%H:%M')
     previous, session = calendar(at)
@@ -364,6 +436,17 @@ def collect(at, old, manual=False):
     for code in (OCI, '005850'):
         add('close'+code, lambda: quality(code, due_day, at, session))
     automation(at, session, add)
+    # Do not reconstruct a pre-decision check from a later observation.
+    early_at = '09:38' if open_at == '10:00' else '08:38'
+    if session and hm == early_at:
+        add('early', lambda: early(rows))
+    elif session and hm > early_at:
+        if today and prior.get('early', {}).get('at', '')[11:16] == early_at:
+            rows['early'] = prior['early']
+        else:
+            add('early', lambda: result('unknown', 'missing'))
+    else:
+        add('early', lambda: result('wait', 'waiting' if session else 'closed'))
     return dict(version=1, date=day, at=at.isoformat(timespec='seconds'), session=bool(session),
                 probed=bool(session and hm == test_at or today and old.get('probed')), rows=rows)
 
@@ -371,13 +454,16 @@ def collect(at, old, manual=False):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--probe', action='store_true', help='Run an explicit read-only KIS diagnostic')
+    parser.add_argument('--setup-account', action='store_true', help='Configure private inquiry IDs and probe')
     args = parser.parse_args()
     os.umask(0o077)
     HOME.mkdir(parents=True, exist_ok=True)
     with (HOME/'run.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.setup_account:
+            configure_account()
         at = datetime.now(KST)
-        report = collect(at, read(HOME/'latest.json'), args.probe)
+        report = collect(at, read(HOME/'latest.json'), args.probe or args.setup_account)
         save(HOME/report['date']/(at.strftime('%H%M%S')+'.json'), report)
         save(HOME/'latest.json', report)
         print(report['date'], {k: v['state'] for k, v in report['rows'].items()})

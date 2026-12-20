@@ -229,3 +229,36 @@ def test_rollover_missing_entire_day_is_not_previous_match(store):
     with store.read() as db:
         view=w.market.read(store,db,SL,store.clock(),w.ORIGIN,dict(interval='1m',bars='1'))
         assert not view['gaps'] and view['points'][0]['day']==D
+
+
+def test_after_market_requires_matching_final_minute(store, monkeypatch):
+    at = '2026-12-18T11:03:00.000000+00:00'
+    monkeypatch.setattr(w, 'now', lambda: at)
+    class Client:
+        def ensure_token(self):
+            pass
+        def _minute_page(self, ticker, day, label):
+            is_regular = label == '153000'
+            return dict(output2=[dict(stck_bsop_date=day, stck_cntg_hour='153000' if is_regular else '195900',
+                                      stck_prpr='50100' if is_regular else '50800', cntg_vol='5')])
+    w.verify_close(store, Client(), SL, store.cal.session(D))
+    verified = w.close_info(store, SL, D, at, 50800)
+    assert verified['closeStatus'] == 'AFTER_MATCH' and verified['closeVerified']
+    assert (verified['regularClose'], verified['afterClose']) == (50100, 50800)
+    assert not w.close_info(store, SL, D, at, 50700)['closeVerified']
+    assert not w.close_info(store, SL, D, T, 50800)['closeVerified']
+    assert not w.close_info(store, OCI, D, at, 50800)['closeVerified']
+
+
+def test_chart_import_rejects_gaps_and_skips_current(store, monkeypatch):
+    from tools import swing_archive_sync as sync
+    values = [(D, [t]+[100]*5) for t in w.labels(store.cal.session(D), T)]
+    w.append(store, OCI, '1m', values[1:], T)
+    source = type('Source', (), dict(config=store.config, lane='archive', cal=store.cal))
+    prices = w.prices
+    monkeypatch.setattr(w, 'prices', lambda _, *args: prices(store, *args))
+    with pytest.raises(ValueError):
+        sync.recent(source, '2026-12-17', store.clock())
+    w.append(store, OCI, '1m', values[:1], T)
+    assert sync.recent(source, '2026-12-17', store.clock()) == [[D, [v for _, v in values]]]
+    assert not sync.recent(source, D, store.clock())

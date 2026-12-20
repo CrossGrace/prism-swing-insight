@@ -4,10 +4,10 @@ import {join} from 'node:path';
 const symbols = ['034830','012800','009270'];
 const required = ['auth', ...symbols, '010060', 'services', 'disk', 'storage', 'gui', 'watch',
   'schedule', 'close010060', 'collect', 'verify', 'decision', 'r3', 'r4', 'final'];
-const checks = [...required, 'db1','archive','close005850','account','bars','company'];
+const checks = [...required, 'db1','archive','close005850','account','bars','company','early'];
 const states = new Set(['ok','warn','error','unknown','wait']);
 const reasons = new Set(('checked timeout invalid offline identity restricted price emptyBook staleBook quote ' +
-  'unconfigured incomplete cash auth service integrity backup sync close partial schedule missing hold waiting closed space warmup').split(' '));
+  'unconfigured incomplete cash auth service integrity backup sync close partial schedule missing hold waiting closed space warmup sessions history earlyHold archiveChart').split(' '));
 const date = /^\d{4}-\d\d-\d\d$/;
 const kstDay = time => new Date(time + 32400000).toISOString().slice(0,10);
 const stamp = s => typeof s === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+09:00$/.test(s) && Number.isFinite(Date.parse(s));
@@ -20,12 +20,16 @@ export function projectHealth(data, now = Date.now()) {
   const stale = data.date !== kstDay(now) || now - Date.parse(data.at) > 7 * 60000;
   const rows = {};
   for (const id of checks) {
+    if (id === 'early' && !data.rows.early) {
+      rows.early = {state:'unknown', reason:'missing', at:data.at, ms:0, lastOk:null, values:{}};
+      continue;
+    }
     const {state,reason,at,ms,lastOk,values} = data.rows[id];
     valid(states.has(state) && reasons.has(reason) && stamp(at) && at.slice(0,10) === data.date
       && Date.parse(at) <= now && Number.isSafeInteger(ms) && ms >= 0
       && (lastOk === null || stamp(lastOk) && Date.parse(lastOk) <= Date.parse(at)));
     const safe = {};
-    for (const k of ['price','regular','limit','unit','free','count','total','minute']) {
+    for (const k of ['price','regular','continuous','limit','unit','free','count','total','minute']) {
       if (values[k] != null) {
         valid(Number.isSafeInteger(values[k]) && values[k] >= 0);
         safe[k] = values[k];
@@ -34,6 +38,7 @@ export function projectHealth(data, now = Date.now()) {
     if (typeof values.day === 'string' && date.test(values.day)) safe.day = values.day;
     if (state === 'ok' && [...symbols,'010060'].includes(id))
       valid(reason === 'quote' && safe.price > 0 && safe.limit === safe.price && safe.unit > 0 && safe.day);
+    if (reason === 'sessions') valid(state === 'ok' && safe.regular > 0 && safe.price > 0);
     rows[id] = {state,reason,at,ms,lastOk,values:safe};
   }
   const passed = id => rows[id].state === 'ok';

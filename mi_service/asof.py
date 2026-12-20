@@ -101,6 +101,29 @@ def check_times(value, cutoff, report, direct):
             check_times(item, cutoff, report, direct)
 
 
+def editorial_summary(body):
+    """Omit query-bearing citation links in late DAILY summaries after digest verification."""
+    content = body.get("content")
+    items = content if isinstance(content, list) else [content]
+    if isinstance(content, dict) and isinstance(content.get("items"), list):
+        items.extend(content["items"])
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("sources"), list):
+            continue
+        for source in item["sources"]:
+            if not isinstance(source, dict) or not isinstance(source.get("url"), str):
+                continue
+            url = source["url"]
+            link = urlsplit(url)
+            if (link.query and link.scheme == "https" and link.hostname and link.username is None
+                    and link.password is None and not link.fragment and not SENSITIVE.search(url)
+                    and not re.search(r"[\s\\]", url) and isinstance(source.get("title"), str)
+                    and source["title"].strip()):
+                # A truncated URL might identify another document. Keep only its title/date.
+                del source["url"]
+    return body
+
+
 def project(value, depth=0):
     require(depth < 20)
     if isinstance(value, list):
@@ -426,6 +449,8 @@ def visible(row, receipts, cut):
                 token(body["provider"])
             item["_series"] = (row["origin"], basis, body.get("provider"))
             require("close" in body or "value" in body)
+        if row["kind"] == "summary" and row["source"] == "DAILY" and row["origin"] == "late":
+            editorial_summary(body)
         item["payload"] = project(body)
         require(item["payload"])
         if row["kind"] == "summary":
