@@ -123,3 +123,49 @@ test('archived graph requires matching minute bytes, issuer, inventory, cash and
   save('minutes',{...minutes,ticker:'010060'});
   assert.equal((await snapshot('&date='+day)).status,404);
 });
+
+test('R4 price replay checks policy identity and intraday drawdown independently of a daily gap',async t=>{
+  const {createHash}=await import('node:crypto');
+  const {watchSnapshot}=await import('../server/handlers/watch-summary.mjs');
+  const root=mkdtempSync(join(tmpdir(),'watch-r4-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const ticker='012345',day='2026-01-05';
+  mkdirSync(join(root,ticker));
+  const save=(k,v)=>writeFileSync(join(root,ticker,k+'.json'),JSON.stringify(v));
+  writeFileSync(join(root,'symbols.json'),JSON.stringify({[ticker]:'Test'}));
+  const minutes={ticker,version:1,sessions:[[day,[['090000',10,10,10,10,1],['090100',8,8,8,8,1],['090200',11,11,11,11,1]]]]};
+  const source=createHash('sha256').update(JSON.stringify(minutes)).digest('hex');
+  const metric={net:1,drawdown:2,shares:0,count:1,wins:1,losses:0,entries:1,
+    trades:[{opened:day,closed:day,net:10,pnl:1}]};
+  const band={candidate:metric,fixed:metric};
+  const sim={ticker,source,status:'COMPLETE',mode:'PRICE_ONLY_RESEARCH',version:1,retrospective:true,execution:'krx-equities-v1',
+    decisionEligible:false,from:day,to:day,completed:1,expected:1,days:1,coverage:{sessions:1,bars:3,missingMinutes:0},
+    costs:{capital:100,feeBps:0,sellTaxBps:0,slipBps:0,stressSlipBps:0},normal:band,stress:band,
+    candidateId:384872,sizing:'R4_MARKED_EQUITY_V1'};
+  const events=[{date:day,minute:540,side:'buy',price:10,qty:1,cash:90},
+                {date:day,minute:542,side:'sell',price:11,qty:1,cash:101}];
+  const fills={candidate:events,fixed:events};
+  const audit={ticker,source,candidateId:384872,sizing:sim.sizing,audit:{fills,stressFills:fills,
+    plans:{[day]:{status:'ALLOW',entryDip:10,spacing:0.75,weights:[10,10,10,20,20,30,0],targets:[7,9,11]}}}};
+  save('minutes',minutes);
+  save('prices',{symbol:ticker,decisionEligible:false,daily:{},minute:{},as_of:'2026-01-06'});
+  save('daily-replay',{ticker,decisionEligible:false,status:'GAP',as_of:'2026-01-06'});
+  save('audit',audit);
+  save('simulation',sim);
+  const snap=async(view='paper-policy')=>(await watchSnapshot(root,new URLSearchParams({view,ticker}))).body.watch;
+  const result=await snap();
+  assert.equal(result.dailyStatus,'GAP');
+  assert.equal(result.archiveStatus,'COMPLETE');
+  assert.equal(result.simulation.candidatePolicy,'R4');
+  assert.equal(result.runs[0].id,'normal-candidate');
+  assert.equal(result.runs[0].curve.length,1);
+  assert.ok(Math.abs(result.runs[0].drawdown-2)<1e-6);
+  assert.equal((await snap('agentic-decision')).simulation.plans.length,1);
+  for(const patch of [{candidateId:123},{sizing:null},{candidateId:undefined,sizing:undefined}]) {
+    save('audit',{...audit,...patch});
+    assert.equal((await snap()).simulation,null);
+  }
+  audit.audit.plans[day].spacing=0.625;
+  save('audit',audit);
+  assert.equal((await snap('agentic-decision')).simulation,null);
+});

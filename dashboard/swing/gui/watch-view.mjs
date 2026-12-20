@@ -104,7 +104,9 @@ export function renderWatch({watch:w,view,ticker},{add,panel,button}) {
     link(hero,'모의 결과 확인','paper-policy');
     return;
   }
+  const candidate=s?.candidatePolicy==='R4'?'R4':'R3';
   if(s) {
+    if(candidate==='R4') add(hero,'p','R4 · 장전에는 전날까지의 가격과 거래량만 사용했습니다. 장중에는 1분·5분 유사 패턴을 반영하고 현금과 보유 주식 평가액을 합쳐 주문 수량을 계산했습니다.');
     add(hero,'strong',(s.from??'—')+' ~ '+(s.to??'—')+' · 과거 장전 판단 '+s.completed+' / '+s.expected+'건');
     add(hero,'p','가격과 거래량으로 재구성한 과거 연구입니다. 당일 판단과 구분해 보십시오.');
     add(hero,'p',value(s.coverage.sessions,'거래일')+' · 관측된 분봉만 재생 · 공백 '+value(s.coverage.missingMinutes,'분'),'mi-warning');
@@ -115,8 +117,8 @@ export function renderWatch({watch:w,view,ticker},{add,panel,button}) {
       s.plans.map(p=>[p.date,decision[p.status]??'미확인',pct(p.entryDip)]));
     return;
   }
-  const names={'normal-fixed':'고정 Point B','normal-candidate':'R3 장중 비교',
-    'stress-fixed':'Point B · 비용 상승','stress-candidate':'R3 · 비용 상승',daily:'일봉 빠른 모의'};
+  const names={'normal-fixed':'고정 Point B','normal-candidate':candidate+' 장중 비교',
+    'stress-fixed':'Point B · 비용 상승','stress-candidate':candidate+' · 비용 상승',daily:'일봉 빠른 모의'};
   const runs=(w.runs??[]).map(run=>({...run,name:names[run.id],
     source:run.dailyOnly?
       run.prices[0].date+' ~ '+run.prices.at(-1).date+' · 일봉 '+run.observed+'개 중 30개 준비 · 1,000만 원, 1주 단위 복리. 시장은 상승장으로 가정하며 기업 필터는 적용하지 않습니다.':
@@ -151,7 +153,7 @@ export function renderWatch({watch:w,view,ticker},{add,panel,button}) {
     for(const [band,label,slip] of [['normal','기본 비용',c.slipBps],['stress','비용 상승',c.stressSlipBps]]) {
       const box=panel(label+' · 체결가 차이 '+value(slip,'bp'));
       const grid=add(box,'div',null,'watch-pair');
-      for(const [key,name] of [['fixed','고정 Point B'],['candidate','R3 장중 비교']]) {
+      for(const [key,name] of [['fixed','고정 Point B'],['candidate',candidate+' 장중 비교']]) {
         const result=s[band][key];
         const item=add(grid,'div');
         add(item,'b',name);
