@@ -165,6 +165,23 @@ test('R4 price replay checks policy identity and intraday drawdown independently
     save('audit',{...audit,...patch});
     assert.equal((await snap()).simulation,null);
   }
+  const valid=audit.audit.plans[day];
+  valid.action='WAIT';
+  save('audit',audit);
+  assert.deepEqual((await snap('agentic-decision')).simulation.plans[0],{date:day,status:'ALLOW',action:'WAIT',entryDip:10});
+  audit.audit.plans[day]={status:'INVALID',entryDip:null};
+  save('audit',audit);
+  assert.equal((await snap()).simulation,null); // A rejected day cannot contain candidate buys.
+  const empty={net:0,drawdown:0,shares:0,count:0,wins:0,losses:0,entries:0,trades:[]};
+  const noBuy={fixed:events,candidate:[]};
+  save('simulation',{...sim,normal:{...band,candidate:empty},stress:{...band,candidate:empty}});
+  save('audit',{...audit,audit:{...audit.audit,fills:noBuy,stressFills:noBuy,amendments:{}}});
+  assert.deepEqual((await snap()).simulation.invalidDates,[day]);
+  assert.equal((await snap('agentic-decision')).simulation.plans[0].entryDip,null);
+  save('audit',{...audit,audit:{...audit.audit,fills:noBuy,stressFills:noBuy,amendments:{[day]:[{status:'ALLOW'}]}}});
+  assert.equal((await snap()).simulation,null);
+  save('simulation',sim);
+  audit.audit.plans[day]=valid;
   audit.audit.plans[day].spacing=0.625;
   save('audit',audit);
   assert.equal((await snap('agentic-decision')).simulation,null);
