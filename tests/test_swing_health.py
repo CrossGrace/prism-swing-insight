@@ -141,8 +141,8 @@ def test_account_uses_private_inquiry_file_only(monkeypatch, tmp_path):
 
     monkeypatch.setattr(h, 'kis', inquire)
     rows = {code: h.result(limit=100) for code in h.QUOTES}
-    assert h.account(None, rows) == h.result()
-    assert len(calls) == 5
+    assert h.account(None, rows) == h.result(reason='balance')
+    assert calls == ['trading/inquire-balance']
     monkeypatch.setenv('KIS_CANO', '00000000')
     with pytest.raises(ValueError):
         h.account(None, rows)
@@ -166,3 +166,68 @@ def test_partial_archive_needs_complete_session(monkeypatch):
     bar['minutes'] = 380
     snap['revisionIssues'].append('invalid')
     assert h.archive(day, sample())['state'] == 'warn'
+
+
+@pytest.mark.parametrize('day,manual,expected', [
+    (20, True, True), (21, False, True), (22, False, True), (23, False, True),
+    (24, False, False), (28, False, False)])
+def test_account_probe_is_bounded_and_never_requests_oci(monkeypatch, day, manual, expected):
+    from pathlib import Path
+    service = (Path(h.__file__).parent/'prism-swing-health.service').read_text()
+    key = 'PRISM_SWING_PENNY_DATES'
+    dates = next(line.split('=', 2)[2] for line in service.splitlines() if line.startswith('Environment='+key+'='))
+    monkeypatch.setenv(key, dates)
+    monkeypatch.setenv('KIS_CANO', '00000000')
+    monkeypatch.setenv('KIS_ACNT_PRDT_CD', '00')
+
+    class Client:
+        def ensure_token(self):
+            return 'synthetic'
+
+    monkeypatch.setattr(h, 'minute_client', Client)
+    monkeypatch.setattr(h, 'quote', lambda client, code, *args: h.result(limit=100 if code in h.PENNY else 200))
+    requested = []
+
+    def inquire(client, endpoint, tr, params):
+        if endpoint == 'trading/inquire-balance':
+            requested.append('balance')
+            return dict(output2=[dict(tot_evlu_amt='100')])
+        assert (endpoint, tr) == ('trading/inquire-psbl-order', 'TTTC8908R')
+        requested.append(params['PDNO'])
+        return dict(output=dict(ord_psbl_cash='100', nrcvb_buy_qty='1'))
+
+    monkeypatch.setattr(h, 'kis', inquire)
+    rows = {}
+    h.probe(rows, sample(f'2026-12-{day}'), '2026-12-18', not manual, manual)
+    assert requested == ['balance'] + (['034830', '012800', '009270'] if expected else [])
+    assert rows['account']['state'] == 'ok'
+    assert rows['account']['values'] == (dict(count=3, total=3) if expected else {})
+    assert rows['account']['reason'] == ('checked' if expected else 'balance')
+    assert rows[h.OCI]['state'] == 'ok'
+
+
+def test_penny_inquiries_continue_after_missing_or_failed_symbol(monkeypatch):
+    monkeypatch.setenv('KIS_CANO', '00000000')
+    monkeypatch.setenv('KIS_ACNT_PRDT_CD', '00')
+    rows = {k: h.result(limit=100) for k in h.PENNY}
+    calls = []
+
+    def inquire(client, endpoint, tr, params):
+        if endpoint == 'trading/inquire-balance':
+            return dict(output2=[dict(tot_evlu_amt='100')])
+        calls.append(params['PDNO'])
+        if params['PDNO'] == '012800':
+            raise TimeoutError('private')
+        qty = '0' if params['PDNO'] == '034830' else '1'
+        return dict(output=dict(ord_psbl_cash='100', nrcvb_buy_qty=qty))
+
+    monkeypatch.setattr(h, 'kis', inquire)
+    rows['034830'] = h.result('warn', 'emptyBook')
+    assert h.account(None, rows, penny_test=True) == h.result('error','timeout',count=1,total=3)
+    assert calls == ['012800', '009270']
+
+    calls.clear()
+    rows['034830'] = h.result(limit=100)
+    rows['012800'] = h.result('warn', 'emptyBook')
+    assert h.account(None, rows, penny_test=True) == h.result('warn','cash',count=1,total=3)
+    assert calls == ['034830', '009270']

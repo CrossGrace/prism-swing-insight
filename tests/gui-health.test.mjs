@@ -77,3 +77,17 @@ test('session prices are public but account and precheck are informational', () 
   delete d.rows.early;
   assert.equal(projectHealth(d,now).state,'unknown');
 });
+
+test('penny account checks have independent totals and never expose cash', () => {
+  const d = sample();
+  const row = d.rows.account;
+  row.values = {count:3,total:3,ord_psbl_cash:1234};
+  assert.deepEqual(projectHealth(d,now).rows.account.values,{count:3,total:3});
+  row.values.count = 2;
+  assert.throws(() => projectHealth(d,now));
+  Object.assign(row, {state:'warn', reason:'cash'});
+  assert.equal(projectHealth(d,now).paperReady,true);
+  assert.equal(projectHealth(d,now).issues,1);
+  Object.assign(row, {state:'ok', reason:'balance',values:{}});
+  assert.equal(projectHealth(d,now).rows.account.reason,'balance');
+});
