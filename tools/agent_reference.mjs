@@ -31,18 +31,18 @@ export function calendarEvents(body, links, date, started) {
         || (raw.last_updated && (!/^\d{4}-\d{2}-\d{2}$/.test(raw.last_updated) || raw.last_updated > date))
         || (raw.published_at && (!link.publishedAt || Date.parse(link.publishedAt) > +started))) continue;
     const lines = raw.snippet.split(/\r?\n/).map(line => line.trim());
-    const start = lines.indexOf('|' + heading + '||');
+    const start = lines.findIndex(line => line === '|' + heading + '||' || line === '|' + heading + '| |');
     if (start < 0) continue;
-    const entries = [];
+    const entries = new Set();
     for (const line of lines.slice(start + 1)) {
       const row = /^\|([^|]*)\|([^|]+)\|$/.exec(line);
-      if (!row) break;
+      if (!row || !row[2].trim() || !/^(?: |N\/A|\d{1,2}:\d{2} [ap]m)$/.test(row[1])) break;
       const time = /^(1[0-2]|[1-9]):([0-5]\d) am$/.exec(row[1]);
       if (!time || !releases.has(row[2])) continue;
       const hour = Number(time[1]) % 12 + toSeoul;
-      if (hour < 24) entries.push(row[2] + ' ' + hour + ':' + time[2] + ' KST');
+      if (hour < 24) entries.add(row[2] + ' ' + hour + ':' + time[2] + ' KST');
     }
-    if (entries.length) return {id:'events',text:date + ' 발표 예정 항목은 ' + entries.slice(0, 4).join(', ') + '입니다.',
+    if (entries.size) return {id:'events',text:date + ' 발표 예정 항목은 ' + [...entries].slice(0, 4).join(', ') + '입니다.',
       sources:[link],indicatorIds:[]};
   }
 }

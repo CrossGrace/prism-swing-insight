@@ -408,6 +408,9 @@ test('WSL preopen recovers only evidenced schedules from the same response', asy
   assert.doesNotMatch(recovered.text,/unsupported/);
   assert.equal(recovered.sources[0].date,null);
   assert.equal((await run()).text,'Market');
+  const next = '\n|Tuesday December 22, 2026| |\n|7:00 am|SOFR Averages and Index Data|';
+  assert.deepEqual(await run({snippet:snippet+next},unverified),recovered);
+  assert.equal(await run({snippet:snippet.split('\n')[0]+next},unverified),undefined);
   for (const change of [{url:'https://fred.stlouisfed.org.example/releases/calendar'}, {date:'2026-12-22'},
       {last_updated:'2026-12-22'}, {published_at:'2026-12-20T23:15:00Z'}, {snippet:snippet.replace('21','22')},
       {snippet:snippet.replace('7:30 am','7:30 pm')}, {snippet:snippet.replace('7:30','...\n|7:30')},
