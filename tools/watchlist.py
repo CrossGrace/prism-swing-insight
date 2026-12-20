@@ -62,7 +62,7 @@ def diagnose(ticker):
     from dataclasses import asdict
     from tools.watch_prices import Store, prices, local_time, labels
     from swing_insight.minute_simulator import MinuteBar, replay_minutes
-    from swing_insight.simulator import ReplayPolicy
+    from tools.watch_paper import POLICY
     store=Store(HOME/'market')
     at=now()
     expected=[s for s in store.cal.sessions if s.close_at<=at][-2:]
@@ -77,7 +77,7 @@ def diagnose(ticker):
     result=dict(ticker=ticker,mode='MINUTE_DIAGNOSTIC',decisionEligible=False,
                 dates=list(bars),status='INSUFFICIENT')
     if len(expected)==2 and all([b.time for b in bars[s.date]]==labels(s,at) for s in expected):
-        policy=ReplayPolicy(45,2,3,5,3,10,20,10)
+        policy=POLICY
         result.update(replay_minutes(list(bars.values()), policy),policy=asdict(policy))
     save(HOME/ticker/'diagnostic.json',result)
     print(ticker,result['status'])
@@ -156,6 +156,7 @@ def status():
                             lastAttempt=prices.get('lastAttempt'),calendarThrough=prices.get('calendarThrough'),
                             close=prices.get('daily',{}).get('closeStatus'),lastDaily=prices.get('daily',{}).get('through'),lastMinute=prices.get('minute',{}).get('through'),
                             gaps=prices.get('minute',{}).get('gaps'),patterns=prices.get('patterns'),
+                            dailyReplay=read(t/'daily-replay.json').get('status'),
                             company=company.get('report_date'),simulation=sim.get('status'),verified=sim.get('completed'))
     return result
 
@@ -270,6 +271,7 @@ VIEWS = ('live-status','market-intelligence','paper-policy','agentic-decision','
 ASSETS = {'/':('text/html',b'id="watch-state"'),
           '/gui/app.mjs':('text/javascript',b'/api/gui/v1/watchlist'),
           '/gui/watch-view.mjs':('text/javascript',b'export function renderWatch'),
+          '/gui/oci-view.mjs':('text/javascript',b'export function investmentDetail'),
           '/gui/mi-chart.mjs':('text/javascript',b'export function plot')}
 
 
@@ -314,6 +316,21 @@ def verify_projection(folder,view,watch):
                 return False
     elif view in ('paper-policy','agentic-decision'):
         if view=='paper-policy':
+            daily=read(folder/'daily-replay.json')
+            prices=read(folder/'prices.json')
+            if watch['dailyStatus']!='COMPLETE' or daily['status']!='COMPLETE' or not (
+                    daily['as_of']==watch['asOf']==prices['as_of']):
+                return False
+            runs={r['id']:r for r in watch['runs']}
+            run=runs['daily']
+            if (len(run['prices'])!=daily['days']-30 or run['count']!=len(daily['trades']) or
+                    len(run['fills'])!=2*run['count']+int(bool(daily['position'])) or
+                    run['prices'][-1]['date']!=prices['daily']['through']):
+                return False
+            for result in runs.values():
+                if (not result['curve'] or [r['date'] for r in result['prices']]!=[r['date'] for r in result['curve']]
+                        or result['curve'][-1]['net']!=result['net']):
+                    return False
             diag=read(folder/'diagnostic.json')
             if watch['diagnostic']['status']!=diag['status'] or watch['diagnostic']['dates']!=diag['dates']:
                 return False
@@ -325,9 +342,16 @@ def verify_projection(folder,view,watch):
             if s['status']=='COMPLETE':
                 if view=='agentic-decision':
                     return len(s['plans'])==replay['expected']
-                return all(s[b][k]['net']==replay[b][k]['net']
+                return all(s[b][k]['net']==replay[b][k]['net'] and
+                           abs(runs[b+'-'+k]['net']-replay[b][k]['net'])<1e-6
                            for b in ('normal','stress') for k in ('fixed','candidate'))
     return True
+
+
+def verify_render(ticker):
+    result=subprocess.run(['node',str(Path(__file__).with_name('verify_watch_render.cjs')),ticker],
+                          timeout=30,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    return result.returncode==0
 
 
 def verify_dashboard(ticker):
@@ -335,6 +359,8 @@ def verify_dashboard(ticker):
     if not name:
         raise ValueError('UNKNOWN_SYMBOL')
     checks={}
+    summary=None
+    verified_runs=None
     for label,host in DASHBOARDS.items():
         step='watchlist'
         try:
@@ -350,13 +376,35 @@ def verify_dashboard(ticker):
                     w=data['watch']
                     if (w['ticker'],w['name'])!=(ticker,name) or w['decisionEligible'] is not False:
                         raise ValueError('IDENTITY')
+                    if step=='paper-policy' and w.get('dailyStatus') in ('GAP','INSUFFICIENT'):
+                        checks[label]=w['dailyStatus']
+                        break
                     if not verify_projection(HOME/ticker,step,w):
                         raise ValueError('PROJECTION')
-            checks[label]='OK'
+                    if step=='paper-policy':
+                        if verified_runs is not None and verified_runs!=w['runs']:
+                            raise ValueError('DIFFERENT_PUBLICATIONS')
+                        verified_runs=w['runs']
+                        run=next(r for r in verified_runs if r['id']=='daily')
+                        summary={k:run[k] for k in ('observed','count','wins','losses','avgWin','avgLoss','payoff',
+                                                     'winRate','held','net','drawdown')}
+                        summary.update(start=run['prices'][0]['date'],end=run['prices'][-1]['date'])
+            else:
+                checks[label]='OK'
         except (OSError,http.client.HTTPException,ValueError,KeyError,IndexError,TypeError,AttributeError):
             checks[label]=step
     ok=all(v=='OK' for v in checks.values())
-    print(json.dumps(dict(ticker=ticker,status='VISIBLE' if ok else 'DASHBOARD_PENDING',checks=checks)))
+    if ok and ticker!='010060':
+        try:
+            ok=verify_render(ticker)
+        except (OSError,subprocess.TimeoutExpired):
+            ok=False
+        checks['render']='OK' if ok else 'CHARTS'
+    status='VISIBLE' if ok else 'DASHBOARD_PENDING'
+    if all(v in ('GAP','INSUFFICIENT') for v in checks.values()):
+        status='PAPER_PENDING'
+    print(json.dumps(dict(ticker=ticker,status=status,checks=checks,daily=summary if ok else None,
+                          decisionEligible=False,url='http://10.255.255.253:8283/#/paper-policy/'+ticker)))
     return int(not ok)
 
 
@@ -367,6 +415,7 @@ def main():
     a=sub.add_parser('add')
     a.add_argument('ticker')
     a.add_argument('name')
+    sub.add_parser('replay').add_argument('ticker')
     sub.add_parser('verify').add_argument('ticker')
     sub.add_parser('diagnose').add_argument('ticker')
     for action in ['sync','repair','backup','status','audit','preopen']:
@@ -386,6 +435,17 @@ def main():
         raise ValueError('PRIVATE_ROOT_REQUIRED')
     if args.cmd=='add':
         add(args.ticker,args.name)
+        return verify_dashboard(args.ticker)
+    elif args.cmd=='replay':
+        from tools.watch_prices import Store
+        from tools.watch_paper import publish
+        if args.ticker not in active() or args.ticker=='010060':
+            raise ValueError('WATCH_SYMBOL_REQUIRED')
+        folder=HOME/args.ticker
+        with (HOME/'watch-prices.lock').open('a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            publish(Store(HOME/'market'), folder, args.ticker, read(folder/'prices.json'))
+            diagnose(args.ticker)
         return verify_dashboard(args.ticker)
     elif args.cmd=='diagnose':
         if args.ticker not in active():

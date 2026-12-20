@@ -262,3 +262,60 @@ def test_chart_import_rejects_gaps_and_skips_current(store, monkeypatch):
     w.append(store, OCI, '1m', values[:1], T)
     assert sync.recent(source, '2026-12-17', store.clock()) == [[D, [v for _, v in values]]]
     assert not sync.recent(source, D, store.clock())
+
+
+def test_new_issuer_registered_once_replayed_and_refreshed_without_paid_data(tmp_path,monkeypatch):
+    from datetime import date,timedelta
+    import sys
+    from swing_insight.minute_simulator import MinuteBar
+    from tools import watchlist as registry
+    ticker='123456'
+    days=[(date(2026,12,18)-timedelta(days=i)) for i in reversed(range(205))]
+    dates=[d.isoformat() for d in days if d.weekday()<5 and d.isoformat()!='2026-07-17']
+    cfg=w.calendar(dict(source='KRX.test',coverage={'from':dates[0],'to':'2026-12-31'},
+        sessions=[dict(date=d,open='09:00',close='15:30') for d in dates]),[ticker])
+    w.initialize(tmp_path/'market',cfg,'fixture')
+    fixture=w.Store(tmp_path/'market',clock=lambda:T)
+    for mod in (w,registry):
+        monkeypatch.setattr(mod,'HOME',tmp_path)
+        monkeypatch.setattr(mod,'now',lambda:T)
+    monkeypatch.setattr(registry,'REGISTRY',tmp_path/'symbols.json')
+    monkeypatch.setattr(w,'open_store',lambda home,tickers:fixture)
+    monkeypatch.setattr(w.watch_calendar,'maintain',lambda store,*args:store)
+    requests=[]
+    class Client:
+        def ensure_token(self):
+            return 'fixture'
+
+        def _minute_page(self, code, day, label):
+            return dict(output2=[dict(stck_bsop_date=day,stck_cntg_hour=label,stck_prpr='100',cntg_vol='1')])
+
+        def fetch_session_minute_bars(self,code,day,**kwargs):
+            requests.append(day)
+            return [MinuteBar(day,label,100,100,100,100,1) for label in w.labels(fixture.cal.session(day),T)]
+
+    def page(client,code,days,name=None):
+        assert code==ticker and name in (None,'신규')
+        return {day:dict(record(100),stck_bsop_date=day.replace('-','')) for day in days}
+
+    def sync(symbols,issuer=None):
+        monkeypatch.setattr(sys,'argv',['watch_prices','sync',*symbols]+(['--issuer',issuer] if issuer else []))
+        w.main()
+
+    monkeypatch.setattr(w,'daily_page',page)
+    monkeypatch.setattr(w,'minute_client',Client)
+    monkeypatch.setattr(registry,'sync',sync)
+    registry.add(ticker,'신규')
+    assert registry.active()=={ticker:'신규'}
+    folder=tmp_path/ticker
+    daily=registry.read(folder/'daily-replay.json')
+    report=registry.read(folder/'prices.json')
+    assert daily['as_of']==report['as_of']==T and daily['days']==121
+    assert daily['status']=='COMPLETE' and daily['trades']==[]
+    assert set(report['patterns'])=={'1m','5m','1d','1w'}
+    assert registry.read(folder/'diagnostic.json')['dates']==dates[-2:]
+    assert not (folder/'company.enabled').exists()
+    sync([ticker])
+    assert sorted(requests)==dates[-2:]
+    assert len(w.prices(fixture,ticker,'1d',T))==121
+    assert len(w.prices(fixture,ticker,'1m',T))==760

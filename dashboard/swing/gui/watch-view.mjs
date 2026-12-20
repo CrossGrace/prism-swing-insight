@@ -1,3 +1,4 @@
+import {renderPaper} from './oci-view.mjs';
 import {plot} from './mi-chart.mjs';
 
 const value=(n,suffix='')=>Number.isFinite(n)?n.toLocaleString('ko-KR',{maximumFractionDigits:2})+suffix:'미확인';
@@ -114,6 +115,36 @@ export function renderWatch({watch:w,view,ticker},{add,panel,button}) {
       s.plans.map(p=>[p.date,decision[p.status]??'미확인',pct(p.entryDip)]));
     return;
   }
+  const names={'normal-fixed':'고정 Point B','normal-candidate':'R3 장중 비교',
+    'stress-fixed':'Point B · 비용 상승','stress-candidate':'R3 · 비용 상승',daily:'일봉 빠른 모의'};
+  const runs=(w.runs??[]).map(run=>({...run,name:names[run.id],
+    source:run.dailyOnly?
+      run.prices[0].date+' ~ '+run.prices.at(-1).date+' · 일봉 '+run.observed+'개 중 30개 준비 · 1,000만 원, 1주 단위 복리. 시장은 상승장으로 가정하며 기업 필터는 적용하지 않습니다.':
+      s.from+' ~ '+s.to+' · 저장 분봉 기준 · 공백 '+value(s.coverage.missingMinutes,'분')+
+        ' · 마지막 관측가로 평가 · 체결가 차이 '+value(run.id.startsWith('stress-')?s.costs.stressSlipBps:s.costs.slipBps,'bp')}));
+  if(w.archiveStatus==='UNVERIFIED') add(hero,'p','과거 원장 대조에 실패해 과거 성과를 숨겼습니다.','mi-warning');
+  if(w.dailyStatus!=='COMPLETE') add(hero,'p',w.dailyStatus==='INSUFFICIENT'?
+    '빠른 모의에 최소 일봉 32개가 필요합니다.':w.dailyStatus==='GAP'?
+    '일봉 공백이 있어 빠른 모의를 보류했습니다.':'시세와 일치하는 빠른 모의 결과가 없습니다.','mi-warning');
+  function results() {
+    const box=panel(title+' · 모의투자');
+    hero.before(box);
+    box.dataset.watchPaper='1';
+    const links=add(box,'div',null,'watch-jumps');
+    for(const [label,target] of [['주가·체결','.trade-controls'],['누적 수익률','.trade-plot:last-child']])
+      button(links,label+' ↓',()=>box.querySelector(target)?.scrollIntoView({block:'center'}));
+    button(links,'모의 기준 ↓',()=>hero.scrollIntoView({block:'start'}));
+    return box;
+  }
+  let journal;
+  const observer=runs.length?renderPaper({add,button,panel:results,journalPanel:title=>journal=panel(title)},{ticker},null,runs):null;
+  if(journal) hero.before(journal);
+  if(w.dailyStatus==='COMPLETE') {
+    const help=add(hero,'details');
+    add(help,'summary','일봉 빠른 모의 기준');
+    add(help,'p','RSI(14) 45 이하, 3거래일간 2% 이상 하락 후 전일 대비 상승하면 다음 거래일 시가로 진입합니다. 손절 3%, 목표 5%, 진입 3거래일 후 청산하며 같은 봉에서는 손절을 우선합니다.');
+    add(help,'p','KIS 일봉 기준 · 수수료 매수·매도 각 0.10%, 매도세 0.20%, 가격 차이 각 0.10%. 과거 재생이며 시장 상황과 실제 호가·체결은 달라질 수 있습니다.');
+  }
   if(s?.status==='COMPLETE') {
     const c=s.costs;
     add(hero,'p','초기 자금 '+won(c.capital)+' · 수수료 '+value(c.feeBps,'bp')+' · 매도세 '+value(c.sellTaxBps,'bp'));
@@ -138,9 +169,10 @@ export function renderWatch({watch:w,view,ticker},{add,panel,button}) {
     link(hero,'과거 장전 판단 보기','agentic-decision');
   } else if(s) add(hero,'p','과거 재생 결과가 아직 확정되지 않았습니다.');
   if(d) {
-    const box=panel('등록 시 분봉 진단');
+    const box=panel('분봉 진단');
     add(box,'p',d.dates.join(' ~ '));
     add(box,'p',d.status==='INSUFFICIENT'?'분봉 자료가 부족합니다.':
       '신호 '+value(d.signals,'건')+' · 청산 '+value(d.count,'건'));
-  } else if(!s) add(hero,'p','확인된 모의 결과가 없습니다.');
+  } else if(!s && !runs.length) add(hero,'p','확인된 모의 결과가 없습니다.');
+  return observer;
 }

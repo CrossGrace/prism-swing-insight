@@ -540,6 +540,13 @@ def main():
                 when = row.get('lastAttempt',row)['as_of']
                 save(folder/'history'/local_day(when)/(when.replace(':','-')+'.json'),row)
             save(folder/'prices.json', row)
+            if ticker!='010060' and row.get('lastAttempt',{}).get('status')=='OK':
+                try:
+                    from tools.watch_paper import publish
+                    publish(store,folder,ticker,row)
+                except Exception as exc:
+                    errors.append(ticker+'-paper')
+                    print(encode(dict(symbol=ticker,paper='ERROR',reason=type(exc).__name__)),flush=True)
             print(encode(row), flush=True)
         if errors:
             raise SystemExit('FAILED: ' + ','.join(errors))

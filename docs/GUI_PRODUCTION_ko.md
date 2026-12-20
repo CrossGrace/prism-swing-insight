@@ -1,5 +1,13 @@
 # PRISM GUI 통합 및 운영 확인표 · 2026-12-16
 
+## 관심종목 빠른 모의와 차트 검증 · 2026-12-20
+
+- `prism-watch add 종목코드 한글명`은 시세와 패턴 갱신, 일봉 모의, 등록 및 분봉 진단 후 두 경로의 API와 사설 브라우저 차트를 검사합니다. 이미 등록한 종목은 `prism-watch replay 종목코드`로 저장 자료만 다시 계산하거나 `verify`로 조회만 합니다. 기업자료와 과거 모델 호출은 추가하지 않습니다.
+- `prism-watch@sync.service`의 WorkingDirectory와 ExecCondition을 같은 배포본에 고정합니다. 성공한 시세 갱신은 같은 as_of의 일봉을 사용해 종목별 daily-replay.json을 원자적으로 교체합니다. 별도 시세·모의 시각, 다른 종목, 일봉 불일치, 깨진 잔고는 그래프에서 제외합니다. 예약 수집은 브라우저 상태와 독립적으로 동작합니다.
+- CLI 검증은 로컬 Node 22 및 Playwright Chromium을 사용합니다. 실행 래퍼에 설치된 NODE_PATH, PLAYWRIGHT_BROWSERS_PATH, 브라우저 라이브러리와 폰트 경로를 유지합니다. `render=OK`는 사설 주소에서 실제 일봉·누적 수익률 SVG를 확인한 결과입니다. 브라우저 실패는 `DASHBOARD_PENDING`과 `render=CHARTS`입니다.
+- 아래 기본 프록시 변경 적용 후 `deploy/watch-paper-proxy.patch`를 같은 방식으로 사본에 검증합니다. `GET /api/gui/v1/snapshot?view=paper-policy&ticker=005850&date=2026-11-17`은 등록 종목의 해시가 일치하는 과거 재생 자료에서 지정 거래일만 반환합니다. 일봉 모의에는 분 단위 체결 시각을 만들지 않습니다.
+- 조회 화면은 주가와 체결, 일별 누적 수익률, 매매일지를 연결합니다. 기본·비용 상승 비교는 시세 원본, 체결별 현금과 수량, 청산 손익, 낙폭 및 최종 수익률 대조가 모두 맞아야 표시합니다. 빠른 모의는 `CODEX.MD`의 별도 가격 진단입니다.
+
 ## 관심종목 조회와 표시 복구 · 2026-12-20
 
 - WSL 운영·스테이지 대시보드가 실행되는 실제 환경에 `PRISM_WATCH_ROOT=/home/lucki/.local/state/prism-watchlist`를 지정합니다. `env -i`로 실행하면 그 명령에 전달합니다. 미설정 시 목록은 비어 있습니다. OCI 전용 화면은 유지합니다. LS는 DB 등록 전에는 기존 화면을, 등록 후에는 다른 관심종목과 같은 조회 화면을 사용합니다.
