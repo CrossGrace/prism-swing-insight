@@ -1,3 +1,4 @@
+import {watchSnapshot} from './watch-summary.mjs';
 import {miSnapshot} from './mi-reader.mjs';
 import {accountSnapshot} from './kis-account.mjs';
 import {readDashboardSnapshot} from '../../tools/prism_local_store.mjs';
@@ -190,6 +191,8 @@ function dataset(db, ticker, id) {
 
 export async function guiSnapshot(query, root) {
   const ticker = query.get('ticker'), view = query.get('view'), id = query.get('run');
+  if (process.env.PRISM_WATCH_ROOT && !TICKERS.has(ticker))
+    return watchSnapshot(process.env.PRISM_WATCH_ROOT,query);
   if (view === 'market-intelligence') return miSnapshot(query);
   const review = ['live-policy', 'paper-policy'].includes(view);
   if (!TICKERS.has(ticker) || !review && !['live-status', 'agentic-decision'].includes(view)

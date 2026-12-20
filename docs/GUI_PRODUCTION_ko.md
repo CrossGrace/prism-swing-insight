@@ -1,6 +1,14 @@
 # PRISM GUI 통합 및 운영 확인표 · 2026-12-16
 
-## 변경 범위
+## 관심종목 조회와 표시 복구 · 2026-12-20
+
+- WSL 운영·스테이지 대시보드가 실행되는 실제 환경에 `PRISM_WATCH_ROOT=/home/lucki/.local/state/prism-watchlist`를 지정합니다. `env -i`로 실행하면 그 명령에 전달합니다. 미설정 시 목록은 비어 있습니다. 기존 OCI·LS 화면은 유지합니다.
+- `GET /api/gui/v1/watchlist`는 등록부의 종목코드와 이름만 반환합니다. 다시 조회 시 목록을 재구성합니다. `GET /api/gui/v1/snapshot?view=live-status&ticker=005850`의 watch는 읽기 전용입니다. 추가 종목은 여섯 자리 코드와 다섯 탭 중 하나만 허용합니다. 미등록은 404, 등록부 오류는 503입니다. DB 원문, 주문·수집 API와 외부 공개 경로는 추가하지 않습니다.
+- 사설 프록시의 기존 버전을 보관하고 `patch --dry-run --forward "$proxyfile" < deploy/watchlist-proxy.patch`로 호환성을 확인합니다. 적용 전 사본에서 변경과 거부 규칙을 대조합니다. 이미 적용한 경우 재적용하지 않습니다. 모듈 `/gui/watch-view.mjs`, 목록, 스냅샷만 추가됩니다. 미등록·중복 인자·쓰기·계좌 접근은 계속 거부합니다.
+- WSL에서 `prism-watch verify 005850`으로 127.0.0.1 및 10.255.255.253의 8283 포트를 확인합니다. local 오류는 실행 SHA·실제 환경·등록부·종목별 JSON·DB 기준시각, private 단독 오류는 프록시 허용 규칙·정적 모듈·상위 응답을 확인합니다. 조회 실패 시 자료를 재수집하거나 주문 정책을 바꾸지 않습니다.
+- `/#/live-status/005850`에서 종목 선택과 차트 전환, market-intelligence의 승인 기업자료, paper-policy의 진단·비용별 재생, agentic-decision의 과거 판단, live-policy의 미등록 안내를 확인합니다. `tools/verify_watch_dashboard.py`는 격리한 등록부에 가상 종목을 추가·제거하고 모바일 탭 이동·새로고침을 검사합니다. 새 종목에는 승인 전 기업자료와 과거 판단이 없을 수 있습니다.
+
+## 초기 배포 범위 · 2026-12-16
 
 - 기준 main은 `d1d5bc0d40a4f789e5ac132615309749e39f37d4`입니다. 비교용 #68의 `8f90bdc3157208b5179d15123b7d6c3301fbde29`에서 staging/index.html 상단, 다섯 탭과 해시, staging/styles.css 상단을 가져왔습니다. 합성 화면 모듈, 샘플 서버, 시세 모의 공급자, 외부 차트 패키지는 포함하지 않았습니다. 기존 승인은 운영에 적용하지 않습니다.
 - `server/local-dashboard.mjs`의 로컬 루트 GET /에서 `dashboard/swing/gui/index.html`을 제공합니다. 기존 /index.html 및 기존 API는 유지합니다. 새 화면은 app.mjs, model.mjs, styles.css만 사용합니다. SVG 봉을 누르고 주·일·분봉을 바꾸면 선택 구간을 중심으로 다시 그립니다. + 표시는 같은 칸의 여러 기록입니다. 하단 원장 버튼으로도 상세를 볼 수 있습니다.

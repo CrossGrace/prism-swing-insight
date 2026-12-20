@@ -1,3 +1,4 @@
+import {renderWatch} from './watch-view.mjs';
 import {mountHealth} from './health.mjs';
 import {renderOci} from './oci-view.mjs';
 import {accountPanel} from './model.mjs';
@@ -241,6 +242,10 @@ function paperView(data) {
 
 function render(data) {
   content.replaceChildren();
+  if (data.watch) {
+    observer=renderWatch(data,{add,panel,button});
+    return;
+  }
   if (data.view === 'live-status') accountPanel(data, {add, panel, button});
   if (data.oci) renderOci({add, panel}, data);
   if (data.view==='paper-policy') return paperView(data);
@@ -299,18 +304,76 @@ function refresh(run) {
     return location.replace('/index.html' + location.hash);
   }
   const links = [...document.querySelectorAll('[data-tab-id]')];
-  const tab = links.find(link => link.hash === location.hash) ?? links[0];
-  for (const link of links) link.setAttribute('aria-current', link === tab ? 'page' : 'false');
+  const tab = links.find(link => '#/'+link.dataset.tabId === location.hash.replace(/\/[0-9]{6}$/, '')) ?? links[0];
+  for (const link of links) {
+    link.setAttribute('aria-current', link === tab ? 'page' : 'false');
+    if (state) link.href='#/'+link.dataset.tabId+(ticker.selectedOptions[0]?.dataset.watch?'/'+ticker.value:'');
+  }
   $('h1').textContent = tab.textContent;
   content.textContent = '저장 자료를 읽고 있습니다.';
-  if (tab.dataset.tabId !== 'market-intelligence') selection = {};
+  if (tab.dataset.tabId !== 'market-intelligence' || $('#ticker').selectedOptions?.[0]?.dataset.watch) selection = {};
   return load({...selection, ticker: $('#ticker').value, view: tab.dataset.tabId, ...(run ? {run} : {})});
 }
-$('#refresh').onclick = $('#ticker').onchange = () => {
-  const {offset, currentOffset, chartOffset, asOf, ...filters} = selection;
-  selection = filters;
+const ticker=$('#ticker'), state=$('#watch-state');
+let generation=0;
+function choose() {
+  const {offset,currentOffset,chartOffset,asOf,...filters}=selection;
+  selection=filters;
+  return refresh();
+}
+async function populate() {
+  const version=++generation;
+  try {
+    const response=await fetch('/api/gui/v1/watchlist',{method:'GET',credentials:'same-origin',cache:'no-store',redirect:'error'});
+    if(!response.ok) throw Error('watchlist');
+    const {items}=await response.json();
+    if(version!==generation) return;
+    const saved=ticker.value;
+    const options=items.filter(row=>/^[0-9]{6}$/.test(row.ticker) && typeof row.name==='string');
+    for(const opt of [...ticker.options]) if(opt.dataset.watch) opt.remove();
+    const known=new Set([...ticker.options].map(o=>o.value));
+    for(const row of options) {
+      if(known.has(row.ticker)) continue;
+      const option=add(ticker,'option',row.name+' · '+row.ticker);
+      option.value=row.ticker;
+      option.dataset.watch='1';
+      known.add(row.ticker);
+    }
+    ticker.value=known.has(saved)?saved:ticker.options[0].value;
+    state.textContent='';
+  } catch {
+    if(version===generation) state.textContent='관심종목 목록을 읽지 못했습니다. 다시 조회하십시오.';
+  }
+}
+function navigate() {
+  const target=location.hash.match(/^#\/[a-z-]+\/([0-9]{6})$/)?.[1];
+  if(target && state) {
+    if(![...ticker.options].some(o=>o.value===target)) {
+      load.cancel();
+      ticker.selectedIndex=-1;
+      observer?.disconnect();
+      content.textContent='선택한 종목을 찾을 수 없습니다. 관심종목 등록 상태를 확인하십시오.';
+      return;
+    }
+    ticker.value=target;
+    selection={};
+  }
+  return refresh();
+}
+ticker.onchange=()=>{
+  if(state) {
+    const route=location.hash.replace(/\/[0-9]{6}$/, '') || '#/live-status';
+    history.replaceState(null,'',route+(ticker.selectedOptions[0]?.dataset.watch?'/'+ticker.value:''));
+  }
+  selection={};
   return refresh();
 };
-window.addEventListener('hashchange', () => refresh());
-refresh();
+$('#refresh').onclick=async()=>{
+  if(!state) return choose();
+  await populate();
+  return /\/[0-9]{6}$/.test(location.hash)?navigate():choose();
+};
+window.addEventListener('hashchange',navigate);
+if(state) populate().then(navigate);
+else refresh();
 mountHealth(add);

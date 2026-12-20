@@ -45,3 +45,41 @@ def test_regular_close_mismatch_is_not_ready(tmp_path,monkeypatch):
     at=w.datetime(2026,12,21,8,55,tzinfo=w.KST)
     result=w.preopen(at)
     assert result['status']=='HOLD' and not result['checks']['regular_close']
+
+
+def test_enroll_checks_local_and_private_dashboard(monkeypatch,tmp_path,capsys):
+    ticker='123456'
+    name='신규'
+    monkeypatch.setattr(w,'HOME',tmp_path)
+    monkeypatch.setattr(w,'active',lambda:{ticker:name})
+    monkeypatch.setattr(w.sys,'argv',['prism-watch','add',ticker,name])
+    added=[]
+    monkeypatch.setattr(w,'add',lambda *args:added.append(args))
+    folder=tmp_path/ticker
+    folder.mkdir()
+    bars={'through':'2026-12-18','count':1}
+    prices=dict(as_of='a',daily=bars,minute=bars,patterns={i:{'status':'no_match'} for i in ['1m','5m','1d','1w']})
+    diagnostic=dict(status='INSUFFICIENT',dates=[])
+    (folder/'prices.json').write_text(json.dumps(prices))
+    (folder/'diagnostic.json').write_text(json.dumps(diagnostic))
+    item=dict(ticker=ticker,name=name)
+    watch=dict(**item,decisionEligible=False,diagnostic=diagnostic,prices=dict(**prices,asOf='a',status='PARTIAL'),
+               charts={i:[dict(day=bars['through'])] for i in ['1m','1d']})
+    private_ok=False
+    def get(host,path):
+        if path=='watchlist':
+            return dict(items=[item])
+        if host==w.DASHBOARDS['private'] and not private_ok:
+            raise ConnectionError()
+        return dict(view=path.split('=')[1].split('&')[0],ticker=ticker,watch=watch)
+    monkeypatch.setattr(w,'dashboard_get',get)
+    assert w.main()==1 and 'DASHBOARD_PENDING' in capsys.readouterr().out
+    private_ok=True
+    w.sys.argv[1:]=['verify',ticker]
+    assert w.main()==0 and 'VISIBLE' in capsys.readouterr().out
+    watch['name']='타사'
+    assert w.main()==1
+    watch['name']=name
+    (folder/'company.json').write_text('{}')
+    assert w.main()==1
+    assert added==[(ticker,name)]
