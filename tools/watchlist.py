@@ -4,6 +4,7 @@ from contextlib import closing
 from datetime import datetime
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -41,7 +42,7 @@ def sync(symbols, repair=False, issuer=None):
 
 
 def add(ticker, name):
-    if not re.fullmatch('[0-9]{6}',ticker) or not name.strip() or len(name)>50:
+    if not re.fullmatch('[0-9]{6}',ticker) or not name.strip() or len(name)>50 or re.search(r'[\x00-\x1f]',name):
         raise ValueError('IDENTITY')
     with (HOME/'registry.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
@@ -262,6 +263,103 @@ def preopen(at):
                 checks=checks,decisionEligible=False,automaticPolicy='Point B',comparison='R3')
 
 
+DASHBOARDS = {'local':'127.0.0.1', 'private':'10.255.255.253'}
+VIEWS = ('live-status','market-intelligence','paper-policy','agentic-decision','live-policy')
+
+
+ASSETS = {'/':('text/html',b'id="watch-state"'),
+          '/gui/app.mjs':('text/javascript',b'/api/gui/v1/watchlist'),
+          '/gui/watch-view.mjs':('text/javascript',b'export function renderWatch'),
+          '/gui/mi-chart.mjs':('text/javascript',b'export function plot')}
+
+
+def dashboard_get(host,path):
+    # Direct requests to the two operator endpoints. Never forward redirects or credentials.
+    with closing(http.client.HTTPConnection(host,8283,timeout=8)) as conn:
+        media,marker=ASSETS.get(path,('application/json',None))
+        conn.request('GET',path if marker else '/api/gui/v1/'+path,headers={'Cache-Control':'no-store'})
+        r=conn.getresponse()
+        if r.status!=200 or r.headers.get_content_type()!=media:
+            raise ValueError('HTTP_'+str(r.status))
+        body=r.read(2_000_000)
+        if marker:
+            if marker not in body:
+                raise ValueError('ASSET')
+            return
+        return json.loads(body)
+
+
+def verify_projection(folder,view,watch):
+    if view in ('live-status','market-intelligence'):
+        prices=read(folder/'prices.json')
+        p=watch['prices']
+        if not p['asOf'] or p['asOf']!=prices['as_of'] or p['status']=='ERROR':
+            return False
+        for key,interval in [('daily','1d'),('minute','1m')]:
+            source=prices[key]
+            if p[key]['count']!=source['count'] or p[key]['through']!=source['through']:
+                return False
+            bars=watch['charts'][interval]
+            if source['count'] and (not bars or bars[0]['day']!=source['through']):
+                return False
+            if key=='daily' and len(bars)!=min(121,source['count']):
+                return False
+        for interval in ('1m','5m','1d','1w'):
+            expected=prices['patterns'][interval]
+            if not expected['status'] or p['patterns'][interval]['status']!=expected['status']:
+                return False
+        if view=='market-intelligence' and (folder/'company.json').exists():
+            c=read(folder/'company.json')
+            if watch['company']['received']!=c['collected_at'] or not watch['company']['sections']:
+                return False
+    elif view in ('paper-policy','agentic-decision'):
+        if view=='paper-policy':
+            diag=read(folder/'diagnostic.json')
+            if watch['diagnostic']['status']!=diag['status'] or watch['diagnostic']['dates']!=diag['dates']:
+                return False
+        if (folder/'simulation.json').exists():
+            replay=read(folder/'simulation.json')
+            s=watch['simulation']
+            if (s['status'],s['completed'])!=(replay['status'],replay['completed']):
+                return False
+            if s['status']=='COMPLETE':
+                if view=='agentic-decision':
+                    return len(s['plans'])==replay['expected']
+                return all(s[b][k]['net']==replay[b][k]['net']
+                           for b in ('normal','stress') for k in ('fixed','candidate'))
+    return True
+
+
+def verify_dashboard(ticker):
+    name=active().get(ticker)
+    if not name:
+        raise ValueError('UNKNOWN_SYMBOL')
+    checks={}
+    for label,host in DASHBOARDS.items():
+        step='watchlist'
+        try:
+            if dashboard_get(host,step)['items'].count({'ticker':ticker,'name':name})!=1:
+                raise ValueError('REGISTRY')
+            for step in ASSETS:
+                dashboard_get(host,step)
+            for step in VIEWS:
+                data=dashboard_get(host,'snapshot?view='+step+'&ticker='+ticker)
+                if (data['ticker'],data['view'])!=(ticker,step):
+                    raise ValueError('IDENTITY')
+                if ticker!='010060':
+                    w=data['watch']
+                    if (w['ticker'],w['name'])!=(ticker,name) or w['decisionEligible'] is not False:
+                        raise ValueError('IDENTITY')
+                    if not verify_projection(HOME/ticker,step,w):
+                        raise ValueError('PROJECTION')
+            checks[label]='OK'
+        except (OSError,http.client.HTTPException,ValueError,KeyError,IndexError,TypeError,AttributeError):
+            checks[label]=step
+    ok=all(v=='OK' for v in checks.values())
+    print(json.dumps(dict(ticker=ticker,status='VISIBLE' if ok else 'DASHBOARD_PENDING',checks=checks)))
+    return int(not ok)
+
+
 def main():
     os.umask(0o077)
     parser=argparse.ArgumentParser()
@@ -269,10 +367,13 @@ def main():
     a=sub.add_parser('add')
     a.add_argument('ticker')
     a.add_argument('name')
+    sub.add_parser('verify').add_argument('ticker')
     sub.add_parser('diagnose').add_argument('ticker')
     for action in ['sync','repair','backup','status','audit','preopen']:
         sub.add_parser(action)
     args=parser.parse_args()
+    if args.cmd=='verify':
+        return verify_dashboard(args.ticker)
     if args.cmd=='audit':
         report=audit(datetime.now(KST))
         print(json.dumps(report))
@@ -285,6 +386,7 @@ def main():
         raise ValueError('PRIVATE_ROOT_REQUIRED')
     if args.cmd=='add':
         add(args.ticker,args.name)
+        return verify_dashboard(args.ticker)
     elif args.cmd=='diagnose':
         if args.ticker not in active():
             raise ValueError('UNKNOWN_SYMBOL')

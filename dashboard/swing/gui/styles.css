@@ -401,3 +401,19 @@ button.header-status { border: 0; background: var(--tint); color: var(--accent);
   #health-body { padding:14px; }
   #health summary { gap:6px; }
 }
+
+.watch-grid,.watch-pair { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin:16px 0; }
+.watch-pair { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.watch-grid>div,.watch-pair>div { background:var(--canvas); border-radius:10px; padding:14px; }
+.watch-grid small,.watch-summary small,.watch-refs,#watch-state { color:#506459; }
+.watch-grid b,.watch-pair strong { display:block; font-size:clamp(17px,2.3vw,24px); letter-spacing:-.03em; }
+.watch-pair .watch-loss { color:var(--blue); }
+.watch-summary a,.watch-refs a,.watch-pair summary { color:var(--green); cursor:pointer; font-weight:650; }
+.watch-summary a { display:inline-block; margin:8px 18px 0 0; }
+.watch-refs { display:flex; gap:6px 16px; font-size:12px; flex-wrap:wrap; }
+#ticker { max-width:min(65vw,360px); }
+@media(max-width:700px){
+  .watch-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .watch-pair { grid-template-columns:minmax(0,1fr); }
+  .watch-grid>div { padding:10px; }
+}

@@ -1,0 +1,21 @@
+--- private-release-proxy.py
++++ private-release-proxy.py
+@@ -15,2 +15,4 @@
+ ASSET_TYPES = {
++    "/gui/watch-view.mjs": "text/javascript",
++    "/api/gui/v1/watchlist": "application/json",
+     "/gui/health.mjs": "text/javascript",
+@@ -149,3 +151,3 @@
+         if parsed.scheme or parsed.netloc or parsed.fragment: return None
+-        if parsed.path == "/api/gui/v1/health":
++        if parsed.path in {"/api/gui/v1/health", "/api/gui/v1/watchlist"}:
+             return target if self.command == "GET" and target == parsed.path else None
+@@ -160,2 +162,8 @@
+             view = args.get("view")
++            # Only the two-field read projection. The upstream checks the current registry.
++            if args["ticker"] not in {"010060","010120"}:
++                if (set(args)=={"view","ticker"} and re.fullmatch(r"[0-9]{6}", args["ticker"]) and
++                        view in {"live-status","live-policy","paper-policy","agentic-decision","market-intelligence"}):
++                    return target
++                return None
+             if view == "market-intelligence":

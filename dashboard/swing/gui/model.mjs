@@ -169,7 +169,7 @@ export function accountPanel({account,ticker,view}, {add,panel,button}) {
 
 export function selectionLoader(render, fail, request = fetch) {
   let current;
-  return async params => {
+  const load = async params => {
     current?.abort();
     const controller = current = new AbortController();
     try {
@@ -186,6 +186,8 @@ export function selectionLoader(render, fail, request = fetch) {
       if (controller === current) fail(error.message);
     }
   };
+  load.cancel = () => { current?.abort(); current=undefined; };
+  return load;
 }
 
 // A display record only. Orders, exits and planned quantities are never fills.
