@@ -192,6 +192,14 @@ function dataset(db, ticker, id) {
 
 export async function guiSnapshot(query, root) {
   const ticker = query.get('ticker'), view = query.get('view'), id = query.get('run');
+  // The local research dashboard does not depend on the legacy chart service.
+  if (view==='market-intelligence' && query.size===2 && process.env.PRISM_OCI_BOARD_ROOT && process.env.PRISM_WATCH_ROOT) {
+    const result=await watchSnapshot(process.env.PRISM_WATCH_ROOT,query);
+    if (result.status===404 && TICKERS.has(ticker)) {
+      return {status:200,body:{ticker,view,watch:{ticker,decisionEligible:false,history:[],company:null}}};
+    }
+    return result;
+  }
   // A legacy selector entry alone does not mean that issuer has been enrolled.
   if (process.env.PRISM_WATCH_ROOT && ticker!=='010060' && (!TICKERS.has(ticker) || query.size===2)) {
     const result=await watchSnapshot(process.env.PRISM_WATCH_ROOT,query);

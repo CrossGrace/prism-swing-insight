@@ -251,3 +251,72 @@ test('watch intelligence shares only GLOBAL references and survives an unavailab
   assert.equal(failure.status,200);
   assert.equal(failure.body.watch.macro,null);
 });
+
+test('DB1 board needs no chart service and only opens matching daily company publications', async t=>{
+  const {guiSnapshot}=await import('../server/handlers/gui-snapshot.mjs');
+  const root=mkdtempSync(join(tmpdir(),'research-'));
+  const initial={...process.env};
+  t.after(()=>{
+    for(const k of ['PRISM_OCI_BOARD_ROOT','PRISM_WATCH_ROOT','PRISM_MI_PORT','PRISM_MI_LANE']) {
+      if(initial[k]===undefined) delete process.env[k]; else process.env[k]=initial[k];
+    }
+    rmSync(root,{recursive:true,force:true});
+  });
+  process.env.PRISM_OCI_BOARD_ROOT=root;
+  process.env.PRISM_WATCH_ROOT=root;
+  delete process.env.PRISM_MI_PORT;
+  const ticker='010060', name='OCI홀딩스';
+  writeFileSync(join(root,'symbols.json'),JSON.stringify({[ticker]:name}));
+  const dir=join(root,ticker,'company-history');
+  mkdirSync(dir,{recursive:true});
+  const save=(day,patch={})=>writeFileSync(join(dir,day+'.json'),JSON.stringify({
+    ticker,name,decisionEligible:false,report_date:day,collected_at:day+'T00:00:00Z',phase:'preopen',
+    sections:[{id:'company',summary:'verified',private:'HIDDEN'}],...patch}));
+  save('2025-12-09');
+  save('2025-12-10',{ticker:'005850'});
+  save('2025-12-11',{decisionEligible:true});
+  save('2025-12-12',{report_date:'2025-12-09'});
+  save('2025-12-13',{collected_at:'2099-12-13T00:00:00Z'});
+  save('2025-12-14',{synthetic:true});
+  const result=await guiSnapshot(new URLSearchParams({ticker,view:'market-intelligence'}));
+  assert.equal(result.status,200);
+  assert.deepEqual(result.body.watch.history.map(x=>x.date),['2025-12-09']);
+  assert.doesNotMatch(JSON.stringify(result.body),/HIDDEN/);
+  assert.equal((await guiSnapshot(new URLSearchParams({ticker,view:'market-intelligence',extra:'x'}))).status,503);
+});
+
+test('FRED charts verify the DB1 job revision and exclude future, wrong-lane and unrelated rows',async t=>{
+  const {db1Indicators}=await import('../server/handlers/db1-indicators.mjs');
+  const {createHash}=await import('node:crypto');
+  const root=mkdtempSync(join(tmpdir(),'indicator-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const base=join(root,'local-feed'), path=join(base,'reference','mi.sqlite3');
+  for(const dir of ['reference','jobs']) mkdirSync(join(base,dir),{recursive:true});
+  const report='2025-12-11', at=report+'T00:00:00.000000+00:00', cutoff=report+'T01:00:00.000Z';
+  const job=JSON.stringify({captured_at:at,report_date:report,indicators:[
+    {id:'SP500',value:3,observationDate:'2025-12-10',status:'stale',private:'hidden'},
+    {id:'DGS2',value:4,observationDate:report,status:'current'}]});
+  const file=join(base,'jobs',report+'-macro.json');
+  writeFileSync(file,job);
+  const db=new DatabaseSync(path);
+  db.exec(`CREATE TABLE config(lane); INSERT INTO config VALUES ('archive');
+    CREATE TABLE series(entity,slot,source,quality,captured,available,inserted,day,origin,payload);
+    CREATE TABLE summary(entity,slot,source,quality,captured,available,inserted,day,origin,vintage);`);
+  db.prepare("INSERT INTO summary VALUES ('GLOBAL','daily','WSL','partial',?,?,?,?,'late',?)")
+    .run(at,at,at,report,createHash('sha256').update(job).digest('hex'));
+  for(const [date,value,inserted] of [['2025-12-10',1,'2025-12-10T01:00:00.000000+00:00'],
+    ['2025-12-09',0,at],['2025-12-08',99,'2025-12-12T00:00:00.000000+00:00']])
+    db.prepare("INSERT INTO series VALUES ('FRED.SP500','1d','DAILY','complete',?,?,?,?,'late',?)")
+      .run(inserted,inserted,inserted,date,JSON.stringify({id:'SP500',value,observationDate:date,status:'current'}));
+  const b={scope:'GLOBAL',market_date:report,origin:'late',inserted_at:at,available_at:at};
+  const read=()=>db1Indicators(root,[b],cutoff);
+  const chart=await read();
+  assert.deepEqual(chart['FRED.SP500'].map(p=>p.value),[3,0]);
+  assert.deepEqual(chart['FRED.DGS2'],[]);
+  assert.doesNotMatch(JSON.stringify(chart),/hidden/);
+  writeFileSync(file,job.replace('"value":3','"value":33'));
+  assert.deepEqual((await read())['FRED.SP500'].map(p=>p.value),[1,0]);
+  db.exec("UPDATE config SET lane='fixture'");
+  db.close();
+  await assert.rejects(read());
+});

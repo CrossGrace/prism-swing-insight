@@ -1,4 +1,4 @@
-import {renderPaper,decisionHistory,references} from './oci-view.mjs';
+import {renderPaper,decisionHistory} from './oci-view.mjs';
 import {plot} from './mi-chart.mjs';
 
 const value=(n,suffix='')=>Number.isFinite(n)?n.toLocaleString('ko-KR',{maximumFractionDigits:2})+suffix:'미확인';
@@ -75,28 +75,7 @@ export function renderWatch({watch:w,view,ticker,paperDecision},{add,panel,butto
     link(hero,'모의 결과 보기','paper-policy');
     return {disconnect(){current?.disconnect();}};
   }
-  function companyView() {
-    const c=w.company;
-    if(!c) return add(panel('기업자료'),'p','확인된 기업자료가 없습니다. 종목별 승인 후 수집합니다.');
-    const phase={reference:'공시 기준 자료',preopen:'장전 수집',late:'개장 후 수집'};
-    const box=panel((phase[c.phase]??'기업자료')+' · '+(c.date??'일자 미확인'));
-    add(box,'small','수신 '+received(c.received)+' · '+(c.status==='COMPLETE'?'수집 완료':'일부 자료 미확인'));
-    const groups={company:'기업과 실적',markets:'시장과 위험',sector:'사업과 고객',policy:'정책과 공시'};
-    for(const section of c.sections) {
-      add(box,'h3',(groups[section.id]??'참고 자료')+(section.reference && c.phase!=='reference'?' · 기준 공시':''));
-      add(box,'p',section.summary||'미확인');
-      const refs=add(box,'div',null,'watch-refs');
-      for(const ref of section.sources) {
-        const el=add(refs,ref.link?'a':'span',(ref.title||ref.host)+(ref.date?' · '+ref.date:''));
-        if(ref.link) { el.href=ref.link; el.target='_blank'; el.rel='noopener noreferrer'; }
-      }
-    }
-  }
-  if(view==='market-intelligence') {
-    if ('macro' in w) references({add,panel},w.macro,{macroOnly:true});
-    companyView();
-    return priceView();
-  }
+  if(view==='market-intelligence') return priceView();
   const s=w.simulation, d=w.diagnostic;
   add(hero,'p','관심종목 조회 전용입니다. 이 화면에서는 주문을 전송하지 않습니다.');
   const candidate=s?.candidatePolicy==='R4'?'R4':'R3';

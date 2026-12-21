@@ -95,6 +95,9 @@ def verify(root):
                     expect(page.locator('.watch-summary,.hts,.balance-total')).to_have_count(0)
                     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
                 page.goto(url+'#/market-intelligence/123456')
+                expect(page.locator('.research')).to_have_attribute('data-tab','macro')
+                expect(page.locator('#ticker')).to_be_hidden()
+                page.get_by_role('button',name='종목별 자료').click()
                 expect(page.locator('#content')).to_contain_text('첫 기업')
                 ticker='654321'
                 registry[ticker]='두번째 기업'
@@ -105,8 +108,11 @@ def verify(root):
                 save('symbols.json',registry)
                 page.click('#refresh')
                 page.select_option('#ticker',ticker)
+                expect(page.locator('#content')).to_contain_text('두번째 기업')
+                page.get_by_role('button',name='시세·패턴').click()
                 expect(page.locator('#content')).to_contain_text('12,345원')
-                for tab,expected in [('market-intelligence','확인된 기업자료가 없습니다'),
+                page.get_by_role('button',name='종목별 자료').click()
+                for tab,expected in [('market-intelligence','저장된 기업자료가 없습니다'),
                                      ('paper-policy','분봉 자료가 부족합니다'),
                                      ('agentic-decision','정기 모의 판단을 확인할 수 없습니다')]:
                     page.click('[data-tab-id="'+tab+'"]')
@@ -129,6 +135,7 @@ def verify(root):
                 expect(page.locator('#ticker')).to_be_hidden()
                 page.click('[data-tab-id="market-intelligence"]')
                 page.reload()
+                page.get_by_role('button',name='종목별 자료').click()
                 expect(page.locator('#content')).to_contain_text('두번째 기업')
                 del registry[ticker]
                 save('symbols.json',registry)
@@ -139,6 +146,7 @@ def verify(root):
                 save('symbols.json',registry)
                 page.goto(url+'#/market-intelligence/010120')
                 page.reload()
+                page.get_by_role('button',name='시세·패턴').click()
                 expect(page.locator('#content .watch-summary')).to_contain_text('LS ELECTRIC')
                 expect(page.locator('#ticker option[value="010120"]')).to_have_count(1)
                 # A scheduled paper account remains visible without a live selection or brokerage.

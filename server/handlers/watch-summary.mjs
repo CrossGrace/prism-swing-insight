@@ -1,5 +1,5 @@
 // Local watchlist publication only. Never dispatch collectors or share DB reader credentials.
-import {lstat, readFile} from 'node:fs/promises';
+import {lstat, readFile, readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
@@ -97,6 +97,25 @@ function company(row) {
   }));
   return {date:day(row.report_date),phase:text(row.phase),status:text(row.status),received:text(row.collected_at),
     sections:[...sections(row.sections,row.phase==='reference'),...sections(row.profile?.sections,true)]};
+}
+
+async function companyHistory(dir,item) {
+  const folder=join(dir,'company-history');
+  if(!(await lstat(dir)).isDirectory() || !(await lstat(folder)).isDirectory()) return [];
+  const files=(await readdir(folder)).filter(f=>/^\d{4}-\d\d-\d\d\.json$/.test(f)).sort().reverse().slice(0,60);
+  const result=[];
+  for(const file of files) {
+    try {
+      const v=await json(folder,file.slice(0,-5));
+      if(v.ticker!==item.ticker || (v.symbol!=null && v.symbol!==item.ticker) || v.name!==item.name ||
+         v.decisionEligible!==false || v.synthetic || file!==v.report_date+'.json' ||
+         !new Date(v.report_date).toJSON()?.startsWith(v.report_date) ||
+         !(Date.parse(v.collected_at)<=Date.now()) || (v.available_at && !(Date.parse(v.available_at)<=Date.now())) ||
+         v.report_date>new Date(Date.now()+32400000).toISOString().slice(0,10)) continue;
+      result.push(company(v));
+    } catch { /* One unreadable publication must not hide other dates. */ }
+  }
+  return result;
 }
 
 function diagnostics(v) {
@@ -236,7 +255,15 @@ export async function watchSnapshot(root,query) {
   if(view==='live-status' || view==='market-intelligence') {
     watch.prices=await load('prices',prices);
     watch.charts=await charts(root,ticker,watch.prices).catch(()=>null);
-    if(view==='market-intelligence') watch.company=await load('company',company);
+    if(view==='market-intelligence') {
+      watch.company=await load('company',v=>{
+        if((v.collected_at && !(Date.parse(v.collected_at)<=Date.now())) ||
+           (v.available_at && !(Date.parse(v.available_at)<=Date.now())) ||
+           (v.report_date && v.report_date>new Date(Date.now()+32400000).toISOString().slice(0,10))) return null;
+        return company(v);
+      });
+      watch.history=await companyHistory(dir,item).catch(error=>error.code==='ENOENT'?[]:null);
+    }
   } else {
     watch.diagnostic=await load('diagnostic',diagnostics);
     if(view==='paper-policy') {
