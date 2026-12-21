@@ -1,6 +1,6 @@
 const states = {ok:'정상',warn:'주의',error:'장애',unknown:'미확인',wait:'대기'};
 const titles = {
-  mcp:'MCP · 인증 및 관심종목 조회', services:'WSL 서비스 및 예약', disk:'디스크 여유', storage:'DB 무결성 · 백업', gui:'대시보드 API',
+  quick:'외부 접속 · 웹 및 MCP', mcp:'MCP · 인증 및 관심종목 조회', services:'WSL 서비스 및 예약', disk:'디스크 여유', storage:'DB 무결성 · 백업', gui:'대시보드 API',
   db1:'DB1 일봉', watch:'관심종목 시세', archive:'시황 보관소 · OCI 차트', schedule:'장전 작업 예약',
   auth:'한국투자증권 인증', account:'실계좌 잔고 조회',
   '034830':'한국토지신탁', '012800':'대창', '009270':'신원', '010060':'OCI홀딩스',
@@ -69,6 +69,11 @@ export function mountHealth(add) {
     $('#stage-status').textContent = label+(data?.issues && !data.stale ? ' '+data.issues+'건' : '');
     const mcp = data?.stale ? 'unknown' : data?.rows?.mcp?.state ?? 'unknown';
     $('#stage-status').textContent += ' · MCP '+states[mcp];
+    if (data?.rows?.quick) {
+      const line = add($('#stage-status'),'span','외부 '+states[data.rows.quick.state]);
+      line.style.display = 'block';
+      line.style.fontSize = '10px';
+    }
     const focused = document.activeElement?.dataset?.check;
     body.replaceChildren();
     if (!data) {
@@ -104,8 +109,24 @@ export function mountHealth(add) {
           lines.push('정규장 종가 '+won(v.regular)+(r.reason === 'sessions' ? ' · 19:59 체결 및 일봉 ' : ' · 일봉 ')+won(v.price));
         if (v.limit) lines.push(id+' · '+v.day+' 일봉 · 호가 단위 '+won(v.unit));
         if (v.day && !v.limit) lines.push('자료 기준 '+v.day+(v.minute ? ' '+String(v.minute).padStart(6,'0').slice(0,4).replace(/(..)(..)/,'$1:$2') : ''));
-        lines.push('확인 '+clock(r.at)+' · '+r.ms+'ms', '최근 정상 '+clock(r.lastOk));
+        if (id === 'quick') lines.push('외부 HTTPS 경로 두 곳에서 인증 없는 요청이 차단되는지 확인합니다. 터널을 다시 시작하면 주소가 바뀝니다.');
+        lines.push('확인 '+clock(r.at)+(Number.isFinite(r.ms)?' · '+r.ms+'ms':''), '최근 정상 '+clock(r.lastOk));
         add(item,'p',lines.join('\n'));
+        if (id === 'quick' && v.host) {
+          for (const [name,path] of [['웹','/'],['MCP','/mcp']]) {
+            const url = 'https://'+v.host+path;
+            const field = add(item,'input');
+            field.readOnly = true;
+            field.setAttribute('aria-label',name+' 주소');
+            field.value = url;
+            field.style.cssText = 'width:65%;font-size:12px;margin:5px';
+            const copy = add(item,'button',name+' 주소 복사');
+            copy.onclick = async () => {
+              try { await navigator.clipboard.writeText(url); copy.textContent='복사 완료'; }
+              catch { field.select(); copy.textContent='선택한 주소 복사'; }
+            };
+          }
+        }
         item.open = opened.has(id);
         item.ontoggle = () => {
           if (item.isConnected) item.open ? opened.add(id) : opened.delete(id);
@@ -115,7 +136,7 @@ export function mountHealth(add) {
     }
     group('OCI 모의 준비 · '+(data.paperReady ? '점검 통과' : '보류'), ['close010060','010060']);
     group('동전주 시세 · '+(data.sampled ? data.count+'/3 통과' : '미검증'), ['034830','012800','009270','auth','account']);
-    group('프로그램 및 데이터', ['services','mcp','disk','storage','gui','db1','watch','archive','close005850']);
+    group('프로그램 및 데이터', ['quick','services','mcp','disk','storage','gui','db1','watch','archive','close005850']);
     group('자동화 및 판단', ['schedule','collect','company','verify','early','decision','r3','r4','final','bars']);
     add(body,'p','화면은 1분마다 갱신됩니다. 새로고침은 저장된 결과만 읽습니다.','health-note');
   }

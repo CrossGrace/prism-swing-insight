@@ -1,0 +1,21 @@
+[Unit]
+Description=PRISM authenticated web and read-only MCP Quick Tunnel
+After=prism-status-mcp.service prism-private-release-proxy.service
+Wants=prism-status-mcp.service prism-private-release-proxy.service
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=%h/.local/share/prism-quick/current
+ExecStart=%h/.local/share/prism-status-mcp/venv/bin/python -B -m tools.quick_access.run
+Type=exec
+Restart=always
+RestartSec=30
+TimeoutStopSec=10
+NoNewPrivileges=true
+UMask=0077
+LimitCORE=0
+UnsetEnvironment=PRISM_MCP_TOKEN
+Environment=PRISM_DISABLE_SIGNAL_PUBLISH=1
+
+[Install]
+WantedBy=default.target

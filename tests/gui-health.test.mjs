@@ -62,6 +62,13 @@ test('health API is read-only, opt-in and projects only safe fields', async t =>
   assert.equal(response.status,200);
   assert.equal(response.headers.get('cache-control'),'no-store');
   assert.doesNotMatch(await response.text(),/secret|private/);
+  const quick = async (host,at=stamp) => {
+    await writeFile(join(home,'quick.json'),JSON.stringify({host,at,ok:true,token:'secret'}));
+    return (await (await fetch(url)).json()).rows.quick;
+  };
+  assert.deepEqual((await quick('example.trycloudflare.com')).values,{host:'example.trycloudflare.com'});
+  assert.equal((await quick('example.trycloudflare.com.evil.test')).state,'unknown');
+  assert.equal((await quick('example.trycloudflare.com','2020-01-01T00:00:00+09:00')).state,'unknown');
 });
 
 test('session prices are public but account and precheck are informational', () => {

@@ -70,8 +70,33 @@ export async function swingHealth(root) {
     const file = join(root, 'latest.json');
     const s = await lstat(file);
     valid(s.isFile() && s.size <= 32768);
-    return {status:200, body:projectHealth(JSON.parse(await readFile(file,'utf8')))};
+    const body = projectHealth(JSON.parse(await readFile(file,'utf8')));
+    await quickHealth(root,body);
+    return {status:200, body};
   } catch {
     return {status:503, body:{state:'unknown'}};
+  }
+}
+
+
+// An optional live heartbeat; it never changes a trading readiness gate.
+async function quickHealth(root, body) {
+  const file = join(root,'quick.json');
+  let row = {state:'unknown', reason:'missing', at:body.at, lastOk:null, values:{}};
+  try {
+    const info = await lstat(file);
+    valid(info.isFile() && info.size <= 512);
+    const {at,ok,host} = JSON.parse(await readFile(file,'utf8'));
+    const age = Date.now()-Date.parse(at);
+    valid(stamp(at) && age >= 0 && age < 150000 && typeof ok === 'boolean');
+    if (ok) valid(typeof host === 'string' && /^[a-z0-9-]{1,63}\.trycloudflare\.com$/.test(host));
+    row = {state:ok?'ok':'error',reason:ok?'checked':'offline',at,lastOk:ok?at:null,values:ok?{host}:{}};
+  } catch (err) {
+    if (err.code === 'ENOENT') return;
+  }
+  body.rows.quick = row;
+  if (row.state !== 'ok') {
+    body.issues++;
+    if (body.state === 'ok') body.state = 'warn';
   }
 }
