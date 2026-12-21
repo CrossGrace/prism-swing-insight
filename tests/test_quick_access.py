@@ -41,6 +41,7 @@ async def exercise():
             assert (await c.post("/login",headers=same,data={"token":bearer})).status_code == 401
             res = await c.post("/login",headers=same,data={"token":web})
             assert res.status_code == 303
+            assert res.headers["referrer-policy"] == "same-origin"
             assert all(s in res.headers["set-cookie"].lower() for s in ("secure","httponly","samesite=strict","__host-"))
             assert (await c.post("/mcp")).status_code == 401
             assert (await c.post("/mcp",headers={"authorization":"Bearer "+web})).status_code == 401

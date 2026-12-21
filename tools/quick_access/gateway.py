@@ -88,7 +88,7 @@ class Gateway:
             response = Response(status_code=400)
         except Exception:
             response = Response(status_code=502)
-        response.headers.update({"Cache-Control":"private, no-store", "Referrer-Policy":"no-referrer",
+        response.headers.update({"Cache-Control":"private, no-store", "Referrer-Policy":"same-origin",
             "X-Content-Type-Options":"nosniff", "X-Frame-Options":"DENY", "X-Robots-Tag":"noindex, nofollow",
             "Strict-Transport-Security":"max-age=86400",
             "Content-Security-Policy":"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
