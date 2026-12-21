@@ -146,3 +146,23 @@ def test_r4_saved_inputs_only(tmp_path):
     save(path/'book.json', dict(book, source='unrelated'))
     with pytest.raises(ValueError):
         collect(tmp_path, sessions, AT)
+
+
+def test_no_summary_morning_can_resume_and_feed_r4(tmp_path,monkeypatch):
+    from tools import oci_r4, selected_paper
+    seed(tmp_path)
+    folder=tmp_path/'sessions'/DAY
+    original=quotes.read(folder/'plan.json')
+    original['inputs']=dict(mode='PRICE_ONLY')
+    save(folder/'plan.json',original)
+    save(folder/'request.json',dict(quotes.read(folder/'request.json'),paper_morning=True))
+    reply=dict(quotes.read(folder/'answer.json'),web=False,web_searches=0,paper_morning=True)
+    save(folder/'answer.json',reply)
+    assert hourly.session(tmp_path,DAY,original)==THREAD
+    save(folder/'answer.json',dict(reply,web_searches=1))
+    with pytest.raises(ValueError):
+        hourly.session(tmp_path,DAY,original)
+    monkeypatch.setattr(selected_paper,'STATE',tmp_path)
+    assert selected_paper.opinion(tmp_path,'010060',DAY,AT)==original
+    monkeypatch.setattr(oci_r4,'NODE',Path(shutil.which('node')))
+    assert oci_r4.report(tmp_path,[(DAY,'090000','153000')],AT.replace(hour=8,minute=52))['status']=='PREOPEN'

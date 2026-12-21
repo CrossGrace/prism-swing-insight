@@ -12,7 +12,7 @@ KST=ZoneInfo('Asia/Seoul')
 BASE=Path.home()/'.local/state/prism-agent-db1/paper'
 TASKS=[('collect','08:10','거시·기업 수집',30),('verify','08:35','조회 확인',40),('decision','08:40','Luna 모의 판단',50)]
 LABEL={'MISSING':'미실행','CLOSED':'휴장','RUNNING':'진행 중','COLLECTED':'수집 완료',
-       'VERIFIED':'7개 항목 확인','FAILED':'실패','PAPER_READY':'호가 저장','ALREADY_SAVED':'저장됨',
+       'VERIFIED':'7개 항목 확인','PARTIAL':'요약 일부 확인','PRICE_ONLY':'가격·거래량 판단 예정','FAILED':'실패','PAPER_READY':'호가 저장','ALREADY_SAVED':'저장됨',
        'OVERDUE':'시한 경과','PENDING':'실행 전','UNKNOWN':'확인 불가'}
 def load(path):
     try:
@@ -71,6 +71,10 @@ def history_row(root, daydir, at):
                 and all(isinstance(answer[k],str) for k in ('rationale','warning'))):
             row.update(completed=local_end.isoformat(timespec='seconds'),
                        **{k:answer[k][:1000] for k in ('action','risk','rationale','warning')})
+            info=plan.get('inputs')
+            if (isinstance(info,dict) and info.get('mode') in ('REFERENCE','PRICE_ONLY')
+                    and all(type(info.get(k)) is int and 0<=info[k]<=7 for k in ('today','prior','history'))):
+                row['inputs']={k:info[k] for k in ('mode','today','prior','history')}
             return row
     except (ValueError,KeyError,TypeError):
         pass

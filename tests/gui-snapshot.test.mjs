@@ -781,6 +781,9 @@ test('OCI daily history distinguishes failed verification from a verified WAIT a
   const view=show(history);
   assert.equal(view.history[0].reason,'VERIFY_FAILED');
   assert.equal(view.history[1].action,'WAIT');
+  const inputs={mode:'REFERENCE',today:6,prior:7,history:3};
+  assert.deepEqual(show([{...history[1],inputs:{...inputs,prompt:'private'}}]).history[0].inputs,inputs);
+  assert.equal(show([{...history[1],inputs:{...inputs,history:-1}}]).history[0].inputs,undefined);
   assert.doesNotMatch(JSON.stringify(view),/private|ALLOW/);
   assert.throws(()=>show([{...history[0],date:'2026-12-22'}]));
   assert.throws(()=>show([history[1],history[1]]));
