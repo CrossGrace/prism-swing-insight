@@ -169,6 +169,42 @@ test('R4 price replay checks policy identity and intraday drawdown independently
   valid.action='WAIT';
   save('audit',audit);
   assert.deepEqual((await snap('agentic-decision')).simulation.plans[0],{date:day,status:'ALLOW',action:'WAIT',entryDip:10});
+  assert.equal((await snap()).comparisonStatus,undefined);
+  sim.answers='a'.repeat(64);
+  sim.signals='b'.repeat(64);
+  save('simulation',sim);
+  const other=structuredClone(sim);
+  other.answers='c'.repeat(64);
+  const book=JSON.parse(JSON.stringify(audit));
+  book.audit.plans[day].action='ALLOW';
+  const profile=(model,effort,row,ledger)=>({model,effort,digest:createHash('sha256')
+    .update(JSON.stringify([model,effort,row,ledger])).digest('hex')});
+  const publish=(row=other,ledger=book,patch={})=>save('r4-models',{
+    version:1,ticker,decisionEligible:false,mode:'PRICE_ONLY_RESEARCH',
+    original:profile('gpt-6-luna','max',sim,audit),additional:profile('gpt-6.3-astra','low',row,ledger),
+    simulation:row,audit:ledger,...patch});
+  publish();
+  const paired=await snap();
+  assert.equal(paired.comparisonStatus,'COMPLETE');
+  assert.equal(paired.simulation.modelLabel,'Luna 6 · max');
+  assert.equal(paired.additional.modelLabel,'Astra 6.3 · low');
+  assert.deepEqual(paired.runs.map(r=>r.id),['normal-candidate','normal-additional','normal-fixed',
+    'stress-candidate','stress-additional','stress-fixed']);
+  const decisions=await snap('agentic-decision');
+  assert.equal(decisions.simulation.plans[0].action,'WAIT');
+  assert.equal(decisions.additional.plans[0].action,'ALLOW');
+  const invalidBook=structuredClone(book);
+  invalidBook.audit.fills.candidate[0].qty=2;
+  for(const args of [[{...other,signals:sim.answers}],[sim],[{...other,costs:{...sim.costs,feeBps:10}}],
+    [{...other,to:'2026-02-02'}],[{...other,decisionEligible:true}],[other,invalidBook],
+    [other,book,{original:{...profile('gpt-6-luna','max',sim,audit),effort:'low'}}]]) {
+    publish(...args);
+    const rejected=await snap();
+    assert.equal(rejected.comparisonStatus,'UNVERIFIED');
+    assert.equal(rejected.additional,undefined);
+    assert.equal(rejected.runs.length,4);
+    assert.equal((await snap('agentic-decision')).additional,undefined);
+  }
   audit.audit.plans[day]={status:'INVALID',entryDip:null};
   save('audit',audit);
   assert.equal((await snap()).simulation,null); // A rejected day cannot contain candidate buys.

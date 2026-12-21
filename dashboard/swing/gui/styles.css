@@ -407,6 +407,7 @@ button.header-status { border: 0; background: var(--tint); color: var(--accent);
 .watch-grid>div,.watch-pair>div { background:var(--canvas); border-radius:10px; padding:14px; }
 .watch-grid small,.watch-summary small,.watch-refs,#watch-state { color:#506459; }
 .watch-grid b,.watch-pair strong { display:block; font-size:clamp(17px,2.3vw,24px); letter-spacing:-.03em; }
+@media (min-width:1000px) { .watch-pair:has(>div:nth-child(3)) { grid-template-columns:repeat(3,minmax(0,1fr)); } }
 .watch-pair .watch-loss { color:var(--blue); }
 .watch-summary a,.watch-refs a,.watch-pair summary { color:var(--green); cursor:pointer; font-weight:650; }
 .watch-summary a { display:inline-block; margin:8px 18px 0 0; }

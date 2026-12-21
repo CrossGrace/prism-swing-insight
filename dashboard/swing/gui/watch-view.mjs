@@ -99,10 +99,14 @@ export function renderWatch({watch:w,view,ticker,paperDecision},{add,panel,butto
   const s=w.simulation, d=w.diagnostic;
   add(hero,'p','관심종목 조회 전용입니다. 이 화면에서는 주문을 전송하지 않습니다.');
   const candidate=s?.candidatePolicy==='R4'?'R4':'R3';
+  const models=[s,w.additional].filter(Boolean);
+  const policyName=study=>study?.modelLabel?'R4 · '+study.modelLabel:candidate+' 장중 비교';
+  if(w.comparisonStatus==='UNVERIFIED')add(hero,'p','모델별 비교 자료가 일치하지 않아 추가 결과를 숨겼습니다.','mi-warning');
   if(s) {
     if(candidate==='R4') add(hero,'p','R4 · 장전에는 전날까지의 가격과 거래량만 사용했습니다. 장중에는 1분·5분 유사 패턴을 반영하고 현금과 보유 주식 평가액을 합쳐 주문 수량을 계산했습니다.');
     add(hero,'strong',(s.from??'—')+' ~ '+(s.to??'—')+' · 과거 장전 판단 '+s.completed+' / '+s.expected+'건');
-    if(s.invalidDates?.length) add(hero,'p','장전 응답 '+s.completed+'건 중 유효 '+(s.completed-s.invalidDates.length)+'건 · 검증 실패일에는 신규 매수를 막았습니다. '+s.invalidDates.join(', '),'mi-warning');
+    for(const study of models)if(study.invalidDates?.length)
+      add(hero,'p',policyName(study)+' · 장전 응답 '+study.completed+'건 중 유효 '+(study.completed-study.invalidDates.length)+'건 · 검증 실패일에는 신규 매수를 막았습니다. '+study.invalidDates.join(', '),'mi-warning');
     add(hero,'p','가격과 거래량으로 재구성한 과거 연구입니다. 당일 판단과 구분해 보십시오.');
     add(hero,'p',value(s.coverage.sessions,'거래일')+' · 관측된 분봉만 재생 · 공백 '+value(s.coverage.missingMinutes,'분'),'mi-warning');
   }
@@ -111,16 +115,31 @@ export function renderWatch({watch:w,view,ticker,paperDecision},{add,panel,butto
     else add(hero,'p','정기 모의 판단을 확인할 수 없습니다.');
     if(s?.plans && candidate==='R4') {
       add(hero,'p','에이전트가 대기해도 R4는 지정가 주문을 허용합니다. 매수 회피와 고위험, 검증 실패 시에는 신규 매수를 막습니다.');
-      table(panel('과거 장전 계획 · 최근 날짜순'),['거래일','의견','R4 매수','하락률'],
-        s.plans.map(p=>[p.date,p.status==='INVALID'?'검증 실패':decision[p.action]??'—',p.status==='ALLOW'?'허용':'차단',
-          p.status==='ALLOW'?pct(p.entryDip):'—']));
+      const box=panel('과거 장전 계획 · 최근 날짜순');
+      if(w.additional) {
+        const select=add(box,'select');
+        select.setAttribute('aria-label','과거 R4 판단 모델');
+        for(const study of models)add(select,'option',policyName(study));
+        const body=add(box,'div');
+        select.onchange=()=>{body.replaceChildren();showPlans(body,models[select.selectedIndex]);};
+        select.onchange();
+      } else showPlans(box,s);
+      function showPlans(container,study) {
+        table(container,['거래일','의견','R4 매수','하락률'],
+          study.plans.map(p=>[p.date,p.status==='INVALID'?'검증 실패':decision[p.action]??'—',p.status==='ALLOW'?'허용':'차단',
+            p.status==='ALLOW'?pct(p.entryDip):'—']));
+      }
     } else if(s?.plans) table(panel('과거 장전 계획 · 최근 날짜순'),['거래일','진입 상태','진입 하락률'],
       s.plans.map(p=>[p.date,decision[p.status]??'미확인',pct(p.entryDip)]));
     return;
   }
   if(w.dailyFrozen)add(hero,'p','일봉 빠른 모의는 이전 기준일의 저장본입니다.');
-  const names={'normal-fixed':'고정 Point B','normal-candidate':candidate+' 장중 비교',
-    'stress-fixed':'Point B · 비용 상승','stress-candidate':candidate+' · 비용 상승',daily:'일봉 빠른 모의'};
+  const names={'normal-fixed':'고정 Point B','stress-fixed':'Point B · 비용 상승',daily:'일봉 빠른 모의'};
+  for(const study of models) {
+    const key=study===s?'candidate':'additional';
+    names['normal-'+key]=policyName(study);
+    names['stress-'+key]=(study.modelLabel?policyName(study):candidate)+' · 비용 상승';
+  }
   const runs=(w.runs??[]).map(run=>({...run,name:names[run.id],
     source:run.dailyOnly?
       run.prices[0].date+' ~ '+run.prices.at(-1).date+' · 일봉 '+run.observed+'개 중 30개 준비 · 1,000만 원, 1주 단위 복리. 시장은 상승장으로 가정하며 기업 필터는 적용하지 않습니다.':
@@ -131,7 +150,7 @@ export function renderWatch({watch:w,view,ticker,paperDecision},{add,panel,butto
     '빠른 모의에 최소 일봉 32개가 필요합니다.':w.dailyStatus==='GAP'?
     '일봉 공백이 있어 빠른 모의를 보류했습니다.':'시세와 일치하는 빠른 모의 결과가 없습니다.','mi-warning');
   function results() {
-    const box=panel(title+' · 모의투자');
+    const box=panel(title+(w.additional?' · 과거 모의 비교':' · 모의투자'));
     hero.before(box);
     box.dataset.watchPaper='1';
     const links=add(box,'div',null,'watch-jumps');
@@ -155,8 +174,10 @@ export function renderWatch({watch:w,view,ticker,paperDecision},{add,panel,butto
     for(const [band,label,slip] of [['normal','기본 비용',c.slipBps],['stress','비용 상승',c.stressSlipBps]]) {
       const box=panel(label+' · 체결가 차이 '+value(slip,'bp'));
       const grid=add(box,'div',null,'watch-pair');
-      for(const [key,name] of [['fixed','고정 Point B'],['candidate',candidate+' 장중 비교']]) {
-        const result=s[band][key];
+      const rows=models.map(study=>[policyName(study),study[band].candidate]);
+      const fixed=['고정 Point B',s[band].fixed];
+      if(w.additional)rows.push(fixed);else rows.unshift(fixed);
+      for(const [name,result] of rows) {
         const item=add(grid,'div');
         add(item,'b',name);
         add(item,'strong',pct(result.net),result.net<0?'watch-loss':'');
