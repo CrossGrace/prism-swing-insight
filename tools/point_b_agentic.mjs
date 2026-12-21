@@ -28,6 +28,9 @@ const p = {
   restingDepth: 6,
 };
 const ticker = '010060';
+// R4 reserves whole shares at submission. Later fills never use a future mark.
+export const R4_SIZING = 'R4_MARKED_EQUITY_V1';
+
 const POINT_B_POLICY_V1 = 'point-b-research-v1';
 const POINT_B_POLICY_V2 = 'point-b-research-v2';
 const POINT_B_POLICY_VERSIONS = [POINT_B_POLICY_V1, POINT_B_POLICY_V2];
@@ -467,8 +470,21 @@ function restingOrders(date, anchor, ceiling, dip, step, weights, stage) {
   return orders;
 }
 
+// KRX domestic stock tick bands. The legacy 500 KRW experiment remains the default.
+// https://global.krx.co.kr/contents/GLB/06/0602/0602010201/GLB0602010201T3.jsp
+export function researchLimit(price, up = false) {
+  const tick = price < 2000 ? 1 : price < 5000 ? 5 : price < 20000 ? 10
+    : price < 50000 ? 50 : price < 200000 ? 100 : price < 500000 ? 500 : 1000;
+  const units = price / tick;
+  // A binary floating-point artefact must not move an exact limit one tick.
+  const almost = Math.abs(units - Math.round(units)) < 1e-10;
+  return (almost ? Math.round(units) : up ? Math.ceil(units) : Math.floor(units)) * tick;
+}
+
 // The same Point B accounting applies on both sides. A missing decision never authorizes a buy.
-function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1) {
+function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1, snapshot = null, paper = null) {
+  const corrected = paper?.execution === 'krx-equities-v1';
+  const below = price => corrected ? researchLimit(price - 1) : price - 500;
   const capital = POINT_A.initialCapital,
     slip = (stress ? 40 : p.slip) / 10000;
   const fee = p.fee / 10000,
@@ -482,24 +498,71 @@ function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1) {
     shares = 0,
     completed = 0,
     pendingStop = null;
+  if (paper?.seed) {
+    ({cash, shares, position} = structuredClone(paper.seed));
+    if (position) position.day = -position.age;
+  }
+  let book;
   for (const [day, { date, priorCompleteClose, bars }] of days.entries()) {
+    // The forward research engine owns its session bounds and permits a preopen empty tape.
+    const session = bounds(date);
+    const opening = snapshot ? 540 : session.open;
+    const closing = snapshot ? Infinity : session.close;
+    const end = corrected ? days[day].continuousLast : snapshot ? 919 : session.continuousLast;
+    if (corrected) {
+      const last = bars.at(-1)?.minute;
+      requireThat([919,979].includes(end) && (last === end ||
+        (day === days.length - 1 && paper.partial && (!bars.length || last < end))), 'MISSING_FINAL_BAR');
+    }
     const plan = plans?.get(date);
     const anchor = position?.anchor ?? priorCompleteClose;
     const pending = new Map();
-    if (anchor > 0 && !position?.sold && (!plans || (plan?.status === 'ALLOW' && priorCompleteClose > 0))) {
-      const dip = plan?.entryDip ?? p.entryDip,
-        step = plan?.spacing ?? p.addStepPct;
+    let targets = plan?.targets ?? p.targets;
+    let exited = false;
+    function submit(op, activeMinute, ceiling, replace = false) {
+      if (replace) {
+        for (const item of pending.values()) item.status = 'REPLACED';
+        pending.clear();
+      }
+      if (exited || !anchor || position?.sold || ((plans || replace) && (op?.status !== 'ALLOW' || !ceiling))) return;
+      const marked = paper?.sizing === R4_SIZING;
+      const equity = cash + shares * ceiling;
+      if (marked) requireThat(Number.isFinite(equity) && equity >= 0 && ceiling > 0, 'INVALID_R4_MARK');
+      let available = cash;
+      const dip = op?.entryDip ?? p.entryDip, step = op?.spacing ?? p.addStepPct;
       const weights = position?.weights ?? plan?.weights ?? p.weights;
-      for (const order of restingOrders(date, anchor, plans ? priorCompleteClose : Infinity,
-        dip, step, weights, position?.stage ?? 0)) {
-        order.status = 'EXPIRED';
-        pending.set(order.stage - 1, order);
+      let previous = replace ? Math.min(ceiling, below(position?.lastLimit ?? Infinity)) : Infinity;
+      for (let i = position?.stage ?? 0; i < p.restingDepth; i++) {
+        const price = anchor * (1 - dip / 100) * (1 - step / 100) ** i;
+        const capped = Math.min(price, previous);
+        const limit = corrected ? researchLimit(capped) : Math.floor(capped / 500) * 500;
+        if (limit <= 0 || (!replace && plans && limit > ceiling)) break;
+        const order = { date, stage: i + 1, limit, weight: weights[i], activeMinute, status: 'EXPIRED' };
+        if (marked) {
+          const unit = limit * (1 + fee + slip);
+          order.qty = Math.floor(Math.min(available, equity * weights[i] / 100) / unit);
+          if (!order.qty) break;
+          order.equity = equity;
+          available -= unit * order.qty;
+        }
+        pending.set(i, order);
         orders.push(order);
+        if (replace) previous = below(limit);
       }
     }
-    const targets = plan?.targets ?? p.targets;
+    submit(plan, paper ? days[day].sessionStartMinute : opening, priorCompleteClose);
+    const amendments = paper?.changes?.get(date) ?? [];
+    let cursor = 0;
+    function apply(minute) {
+      while (cursor < amendments.length && amendments[cursor].minute <= minute) {
+        const change = amendments[cursor++];
+        targets = change.targets ?? targets;
+        if (change.replace !== false) submit(change, change.minute, change.ceiling, true);
+      }
+    }
     for (const b of bars) {
-      if (b.minute < bounds(date).open || b.minute > bounds(date).close) continue;
+      if (b.minute < opening || b.minute > closing) continue;
+      apply(b.minute);
       const liquid = Number.isFinite(b.volume) && b.volume > 0;
       const order = pending.get(position?.stage ?? 0);
       let bought = false;
@@ -508,8 +571,8 @@ function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1) {
         (policyVersion === POINT_B_POLICY_V2 ? liquid : b.volume > 0) &&
         b.low <= order.limit * penetration
       ) {
-        const budget = position?.budget ?? Math.min(capital, cash);
-        const qty = Math.floor(
+        const budget = order.equity ?? position?.budget ?? Math.min(capital, cash);
+        const qty = order.qty ?? Math.floor(
           Math.min(cash, (budget * order.weight) / 100) / (order.limit * (1 + fee + slip)),
         );
         if (qty > 0) {
@@ -527,6 +590,7 @@ function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1) {
           shares += qty;
           cash -= qty * price * (1 + fee + slip);
           position.stage++;
+          if (paper) position.lastLimit = order.limit;
           bought = true;
           order.status = 'FILLED';
           pending.delete(order.stage - 1);
@@ -542,6 +606,7 @@ function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1) {
         for (const item of pending.values()) item.status = 'CANCELLED_EXIT';
         pending.clear();
         if (!shares) {
+          exited = true;
           position = null;
           pendingStop = null;
           completed++;
@@ -589,31 +654,48 @@ function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1) {
         if (policyVersion === POINT_B_POLICY_V2) continue;
       } else if (!bought && (policyVersion === POINT_B_POLICY_V2 ? liquid : b.volume > 0)) {
         while (position && position.sold < 3) {
-          const price = Math.ceil((position.avg * (1 + targets[position.sold] / 100)) / 500) * 500;
+          const target = position.avg * (1 + targets[position.sold] / 100);
+          const price = corrected ? researchLimit(target, true) : Math.ceil(target / 500) * 500;
           if (b.high * (1 - slip) < price) break;
           const qty = Math.ceil(shares / (3 - position.sold));
           position.sold++;
           sell(qty, price, 'TARGET');
         }
-        if (position && b.minute === bounds(date).continuousLast && day - position.day + 1 >= p.maxHoldDays)
+        if (position && b.minute === end && day - position.day + 1 >= p.maxHoldDays)
           sell(shares, b.close, 'TIME');
       }
     }
-    const last = bars.at(-1);
-    equity.push({date, minute:last.minute, cash, shares,
-      liquidationValue:cash + shares * last.close * (1 - fee - tax - slip)});
+    if (paper) {
+      apply(Infinity);
+      book = {pending:[...pending.values()], targets, exited};
+    }
+    if (!snapshot) {
+      const last = bars.at(-1);
+      equity.push({date, minute:last.minute, cash, shares,
+        liquidationValue:cash + shares * last.close * (1 - fee - tax - slip)});
+    }
   }
-  const value = shares * days.at(-1).bars.at(-1).close;
+  snapshot?.({cash, shares, position, ...(paper && {book})});
+  const value = shares * (days.at(-1).bars.at(-1)?.close ?? days.at(-1).priorCompleteClose);
   const result = {
     orders,
     events,
-    equity,
+    ...(!snapshot && {equity}),
     completed,
     net: 100 * ((cash + value * (1 - fee - tax - slip)) / capital - 1),
   };
   if (policyVersion === POINT_B_POLICY_V2 && signals.length) result.signals = signals;
   return result;
 }
+
+// Independent local paper experiments. These results must never enter compare().on.
+export function researchReplay(days, plans, stress = false, paper = null) {
+  let account;
+  const result = simulate(days, plans, stress, POINT_B_POLICY_V2, state => {account = state;}, paper);
+  return {...result, account, decisionEligible:false};
+}
+
+export const pointBPolicy = () => structuredClone(p);
 
 export async function compare(
   days,

@@ -1,0 +1,11 @@
+[Unit]
+Description=PRISM Swing read-only health snapshot
+
+[Service]
+Type=oneshot
+UMask=0077
+Environment=TZ=Asia/Seoul PRISM_DISABLE_SIGNAL_PUBLISH=1
+Environment=PRISM_SWING_PENNY_DATES=2026-12-21,2026-12-22,2026-12-23
+ExecStart=%h/.local/state/prism-oci-warmup-20261217/python/bin/python -B -m tools.swing_health
+TimeoutStartSec=150
+NoNewPrivileges=true

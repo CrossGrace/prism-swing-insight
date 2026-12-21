@@ -2,6 +2,7 @@
 import fcntl
 import os
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import sys
@@ -22,6 +23,14 @@ def start(role, action):
     cwd = Path.cwd()
     env = os.environ
     require(env.get("PRISM_MI_ROLE", role) == role)
+    archive = {}
+    if action in ("dashboard", "midnight") and ("PRISM_MI_PORT" in env or "PRISM_MI_LANE" in env):
+        api_port = env.get("PRISM_MI_PORT", "")
+        require(env.get("PRISM_MI_LANE") == "archive" and re.fullmatch("[1-9][0-9]{0,4}", api_port)
+                and int(api_port) <= 65535 and api_port != port)
+        # Midnight selects its own active checkout. Check that reader at child launch.
+        require(action == "midnight" or (cwd / "server/handlers/mi-reader.mjs").is_file())
+        archive = dict(PRISM_MI_PORT=api_port, PRISM_MI_LANE="archive")
     require(cwd == Path(__file__).resolve().parents[1] == Path(git("rev-parse", "--show-toplevel")))
     require(cwd.name == branch and git("symbolic-ref", "HEAD") == "refs/heads/" + branch)
     sha = git("rev-parse", "HEAD")
@@ -56,6 +65,7 @@ def start(role, action):
         connection.close()
     os.umask(0o077)
     if action in ("dashboard", "midnight"):
+        child.update(archive)
         if role == "prod":
             require(env.get("PRISM_MI_ACTIVATE") == sha)
         if role == "prod" and env.get("PRISM_LOCAL_PUBLIC_ORIGIN"):

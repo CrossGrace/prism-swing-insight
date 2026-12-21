@@ -1,0 +1,46 @@
+# PRISM 로컬 운영
+
+관심종목 등록·DB 점검·누락 복구·분봉 진단·장전 확인은 [$prism-watchlist](skills/prism-watchlist/SKILL.md)를 사용합니다.
+Windows에서 링크가 일반 텍스트로 보이면 위 기준본을 읽습니다. WSL Ubuntu-24.04에서 로컬 DB를 사용합니다.
+대시보드는 결과를 조회합니다. 사용자 요청 없이 실계좌 주문, SHADOW, 신규 기업별 유료 수집을 켜지 않습니다.
+
+| 요청 | WSL 명령 |
+|---|---|
+| DB 상태 확인 | `~/.local/bin/prism-watch status` |
+| 등록·시세·패턴·일봉 모의·분봉 진단·표시 검사 | `~/.local/bin/prism-watch add 005850 에스엘` |
+| 로컬 시세로 모의 다시 계산 | `~/.local/bin/prism-watch replay 005850` |
+| 등록 후 두 경로의 표시 검증 | `~/.local/bin/prism-watch verify 005850` |
+| 시세 증분 동기화 | `~/.local/bin/prism-watch sync` |
+| 특정 종목 누락 복구 | `~/.local/bin/prism-watch prices sync 005850 --repair` |
+| 패턴 검색 | `~/.local/bin/prism-watch prices pattern 005850 --interval 5m` |
+| 기업자료 확인 | `~/.local/bin/prism-watch company status` |
+| 무결성·백업 확인 | `~/.local/bin/prism-watch backup` |
+| 장전 증거 대조 | `~/.local/bin/prism-watch preopen` |
+
+Windows에서는 `wsl.exe -d Ubuntu-24.04 -u lucki -- /home/lucki/.local/bin/prism-watch status`를 사용합니다.
+배포·작업 재개 시 운영 인수인계 파일과 API.md, 정규 실행 전 [장전 체크리스트](docs/MONDAY_PREOPEN_2026-12-21_ko.md)를 읽습니다.
+
+## 관심종목 등록 완료 기준
+
+1. 등록 전 코드·한글명과 기존 등록 여부를 확인합니다. 신규 등록은 `add` 한 번으로 시세·패턴 준비, 일봉 모의, 등록부 반영, 분봉 진단, 두 경로 조회 검사까지 진행합니다. 종목마다 화면이나 프록시 허용 목록을 수정하지 않습니다.
+2. `verify 종목코드`가 로컬과 Cloudflare 사설 경로 양쪽에서 `VISIBLE`을 반환해야 합니다. `DASHBOARD_PENDING`이면 실패한 경로와 탭을 [표시 복구 절차](docs/GUI_PRODUCTION_ko.md)에 따라 점검합니다. 기존 등록을 유지하고 조회 검사만 다시 실행합니다. 유료 수집을 반복하지 않습니다.
+3. 사설 대시보드에서 다시 조회 후 종목명·코드, 일봉·분봉, 패턴 네 종류와 모의투자 진단을 확인합니다. 승인된 기업자료와 완료한 과거 재생이 있다면 해당 탭의 날짜·건수도 확인합니다. `VISIBLE`은 표시 검사입니다. 분봉 공백·시세 신선도·예약 실행 결과·실전 전환 여부는 별도로 보고합니다.
+4. 추가 종목은 `render=OK`와 `daily`의 기간·비용 차감 수익률·최대 낙폭·청산 건수·승률·평균 이익 및 손실·손익비·보유 수량을 확인합니다. 그래프와 일지 링크를 함께 보고합니다. 체결 0건은 성과 근거가 없습니다. 가격 수집만 성공하면 완료로 보고하지 않습니다.
+5. 모의 결과는 최근 완료 일봉 최대 121개로 기존 RSI 반등 진단을 재생합니다. 30개는 준비에 사용합니다. 최소 32개 미만 또는 중간 공백은 `PAPER_PENDING`입니다. 누락은 원인을 확인하고 복구한 뒤 재검증합니다. 등록 정보는 유지합니다. 새 일봉 수집 시 자동 재계산합니다.
+6. 빠른 모의는 상승장 가정, 기업 필터 제외, 1천만 원·정수 주식·복리 기준입니다. 수수료와 체결가 차이는 편도 각각 0.10%, 매도세는 0.20%입니다. 실전투자 정책 및 별도 승인한 과거 장전 판단과 구분합니다. OCI 전용 화면은 유지합니다.
+
+## 운영 경계
+
+- 관심종목 DB는 ~/.local/state/prism-watchlist/market/mi.sqlite3입니다. 기존 DB1과 같은 검증 코드를 사용하는 별도 보관본입니다. 종목별 JSON은 조회용 결과입니다. 기존 DB1 18787, 독립 시황 DB 18786, 모의 판단 자료를 혼동하지 않습니다.
+- 등록부는 symbols.json입니다. 시장 데이터 추가는 기업자료 비용 승인과 분리합니다. 005850의 상세자료와 장전 수집은 승인됐습니다. 공통 거시자료는 OCI의 기존 수집을 재사용합니다.
+- WSL 사용자 타이머는 prism-watch-sync, prism-watch-company, prism-watch-preopen, prism-watch-backup입니다. Windows에서는 PRISM-WSL-LocalRuntime으로 로그인 중 실행을 유지합니다. 로그인·전원·시간대·다음 실행과 마지막 종료 결과를 함께 확인합니다.
+- 백업은 전용 backups 아래 최근 7회입니다. manifest.json 해시와 별도 복원본 무결성을 재확인한 후 장애 복구 시에만 잠금 및 원본 보존을 거쳐 교체합니다. 과거 시점에 나중에 받은 자료를 끼워 넣지 않습니다.
+
+## 조회와 수집 검증
+
+- 먼저 `~/.local/bin/prism-watch audit`를 실행합니다. storage는 무결성·중복·백업 해시·공개된 요약과 DB의 일치 여부입니다. closeVerified와 과거 분봉 공백은 따로 확인합니다. status의 lastAttempt가 OK인지, 해당 거래일 예약 이후 수신했는지 확인합니다.
+- 신규 등록은 KIS의 종목 코드와 한글 종목명 일치를 확인한 뒤 최소 일봉 121거래일, 완료한 분봉 2거래일과 오늘 완료된 구간을 요청합니다. 이력이 짧으면 실제 자료만 저장합니다. 진단은 완전한 두 거래일이 필요합니다. 과거 장전 판단이나 유료 기업 수집은 시작하지 않습니다.
+- 보관 위치는 종목별 history/한국날짜/수신시각.json입니다. 실측 일봉과 분봉은 SQLite에 시점별로 남습니다. 동일 봉은 중복 적재하지 않습니다. 5분봉과 주봉은 완전한 하위 봉으로 계산합니다. 1분·5분 검색은 최대 62거래일을 읽습니다.
+- 시세는 평일 07시 30분, 09시부터 16시까지 매시 04분, 15시와 16시 40분에 갱신합니다. 15시 40분부터 당일 일봉을 요청합니다. 장중 분봉은 예약 시점까지 닫힌 구간입니다. 08시 18분 기업 수집은 에스엘만 승인됐습니다. 매일 16시 30분 백업, 평일 08시 55분 점검입니다.
+- 거래일 달력은 30일 미만이 남으면 KIS CTCA0903R의 연속 날짜와 기존 4일을 대조해 연장합니다. 거래소의 [연초 지연 개장 공지](https://kind.krx.co.kr/investwarn/investattentEtcMarket.do?method=searchInvestAttentEtcMarketMain)를 반영했습니다. 2027년 10월 말 전에 다음 수능일 등 특수 거래시간을 검증해 tools/watch_calendar.py를 갱신합니다. 증빙이 없는 날짜를 임의로 영업일로 만들지 않습니다.
+- 전용 조회는 WSL 127.0.0.1 포트 18790의 GET /api/market/read와 /api/pattern/search입니다. 기존 DB1 READER.env의 Bearer 인증으로 symbol, as_of, origin=receipt, interval을 보냅니다. 5m 검색에는 threshold=0.70을 지정합니다. 일봉의 closeCheck와 decisionEligible=false를 확인합니다. 조회 권한으로 수집을 실행할 수 없습니다.

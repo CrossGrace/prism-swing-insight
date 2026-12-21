@@ -1,5 +1,5 @@
 import {orderPlanPolicy, runOrderPlanReplay} from '../../dashboard/swing/policy-lab/runtime/order-plans.mjs';
-import {callMockTradingApi} from '../../dashboard/swing/policy-lab/runtime/mock-trading-api.mjs';
+import {mockExecution} from '../../dashboard/swing/policy-lab/runtime/kis-mock.mjs';
 import {orderPlanVersion, readOrderPlans} from '../../tools/agent_order_plans.mjs';
 import {readAgentDecisions} from '../../tools/agent_daily_decisions.mjs';
 import {AGENT_MODES, agentReplay} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
@@ -366,7 +366,8 @@ export default async function handler(request, context) {
       return problem(error.message, 400);
     }
     if (input.executionMode === PAPER_EXECUTION_MODE) {
-      run.result.execution.apiCalls = callMockTradingApi(run.result.events, input.id, input.ticker);
+      try { Object.assign(run.result.execution, mockExecution(run.result, input.id, input.ticker)); }
+      catch (error) { return problem(error.message, 400); }
       run.result.execution.persisted = input.persistResult !== false;
       run.result.execution.brokerOrdersSent = 0;
     }

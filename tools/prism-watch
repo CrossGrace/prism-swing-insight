@@ -1,0 +1,12 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+cd "$HOME/prism-mi/watch-db"
+export TZ=Asia/Seoul PRISM_DISABLE_SIGNAL_PUBLISH=1 PYTHONDONTWRITEBYTECODE=1
+export PATH="$HOME/.local/lib/node-v22.24.0/bin:$HOME/.local/bin:/usr/bin:/bin"
+py="$HOME/.local/state/prism-oci-warmup-20261217/python/bin/python"
+case "${1:-status}" in
+  prices) shift; exec "$py" -B -m tools.watch_prices "$@" ;;
+  company) shift; exec node --no-warnings tools/watch_company.mjs "$@" ;;
+  *) exec "$py" -B -m tools.watchlist "${@:-status}" ;;
+esac

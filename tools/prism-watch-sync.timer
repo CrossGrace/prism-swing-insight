@@ -1,0 +1,12 @@
+[Unit]
+Description=PRISM market archive and gap recovery
+[Timer]
+OnCalendar=Mon..Fri *-*-* 07:30:00 Asia/Seoul
+OnCalendar=Mon..Fri *-*-* 09..16:04:00 Asia/Seoul
+OnCalendar=Mon..Fri *-*-* 15,16:40:00 Asia/Seoul
+OnCalendar=Mon..Fri *-*-* 20:10:00 Asia/Seoul
+Persistent=true
+Unit=prism-watch@sync.service
+AccuracySec=5s
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,159 @@
+const states = {ok:'정상',warn:'주의',error:'장애',unknown:'미확인',wait:'대기'};
+const titles = {
+  quick:'외부 접속 · 웹 및 MCP', mcp:'MCP · 인증 및 관심종목 조회', services:'WSL 서비스 및 예약', disk:'디스크 여유', storage:'DB 무결성 · 백업', gui:'대시보드 API',
+  db1:'DB1 일봉', watch:'관심종목 시세', archive:'시황 보관소 · OCI 차트', schedule:'장전 작업 예약',
+  auth:'한국투자증권 인증', account:'실계좌 잔고 조회',
+  '034830':'한국토지신탁', '012800':'대창', '009270':'신원', '010060':'OCI홀딩스',
+  close010060:'OCI 종가 대조', close005850:'에스엘 종가 대조',
+  collect:'거시 · 기업 자료', company:'에스엘 기업 자료', verify:'원본 검증', decision:'AI 모의 판단',
+  paper010060:'OCI 선택 모의', paper005850:'에스엘 선택 모의', paper005930:'삼성전자 선택 모의',
+  early:'판단 전 사전 점검', r3:'R3 비교', r4:'R4 모의 정책', final:'장전 최종 대조', bars:'장중 분봉 수신',
+};
+const help = {
+  checked:'검사를 통과했습니다.', timeout:'응답이 지연됐습니다. 서비스 연결을 확인하십시오.',
+  invalid:'응답 형식 또는 필수 값이 맞지 않습니다. 원본을 확인하십시오.',
+  offline:'연결에 실패했습니다. 서비스와 접근 권한을 확인하십시오.',
+  identity:'종목이나 응답 대상이 다릅니다. 요청 코드를 대조하십시오.',
+  restricted:'거래 제한 또는 시장 경고가 있습니다. 거래소 공지를 확인하십시오.',
+  price:'가격 범위 또는 호가 단위가 다릅니다. 기준가를 확인하십시오.',
+  emptyBook:'호가가 비어 있습니다. 거래 시간과 거래 상태를 확인하십시오.',
+  staleBook:'호가 시각이 장전 검사 범위를 벗어났습니다. 수신 시각을 확인하십시오.',
+  quote:'일봉과 호가를 조회하고 지정가 1주를 계산했습니다. 주문은 전송하지 않았습니다.',
+  unconfigured:'조회 전용 계좌가 미설정입니다. WSL에서 ~/.local/bin/prism-health-account 를 실행하십시오.', incomplete:'필요한 자료가 부족합니다. 수집 내역을 확인하십시오.',
+  balance:'잔고를 조회했습니다. 종목별 매수 가능 금액은 점검 대상에서 제외했습니다.',
+  cash:'1주 매수 가능 금액 또는 수량이 부족합니다.', auth:'증권사 인증부터 확인하십시오.',
+  service:'중지된 서비스 또는 예약이 있습니다. WSL 실행 상태를 확인하십시오.',
+  integrity:'DB 무결성이나 거래일 달력을 점검하십시오.', backup:'백업 시각과 파일 검증 결과를 확인하십시오.',
+  sync:'최근 시세가 없습니다. 동기화 종료 결과를 확인하십시오.',
+  close:'일봉과 정규장 마감 체결이 다릅니다. 종가 기준 판단을 보류하십시오.',
+  partial:'자료가 일부 빠져 있습니다. 조회 기준일과 수집 범위를 대조하십시오.',
+  sessions:'정규장 마감 체결과 애프터마켓 마지막 분봉을 따로 확인했습니다. 일봉은 19:59 체결가와 일치합니다.',
+  history:'최신 이동평균은 정상입니다. 이력 초반에는 계산에 필요한 거래일이 부족합니다.',
+  archiveChart:'연속매매 기준 차트는 최신입니다. 재구성 자료이며 시황 전체는 일부 미확인입니다.',
+  earlyHold:'판단 전에 확인되지 않은 항목이 있습니다. 자동화는 그대로 유지됩니다.',
+  warmup:'지표 계산에 필요한 과거 자료가 부족합니다.',
+  schedule:'예약과 오늘 날짜를 확인하십시오.', missing:'당일 결과를 확인할 수 없습니다. 실행 기록을 확인하십시오.',
+  hold:'장전 대조를 통과하지 못했습니다. 종가와 모의 원장을 확인하십시오.',
+  waiting:'오늘 검사 시각까지 대기합니다.', closed:'휴장일입니다. 다음 거래일에 확인합니다.',
+  space:'디스크 여유가 5GB 미만입니다. 저장 공간을 확인하십시오.',
+};
+const clock = s => s ? s.slice(5,10)+' '+s.slice(11,19) : '미확인';
+const won = n => Number.isFinite(n) ? n.toLocaleString('ko-KR')+'원' : '미확인';
+
+function summary(id, {values:v, state, reason}) {
+  if (reason === 'unconfigured') return '조회 미설정';
+  if (reason === 'sessions') return '시간대 확인';
+  if (reason === 'close') return won(v.price)+' / '+won(v.regular);
+  if (v.limit) return won(v.limit);
+  if (v.total) return v.count+'/'+v.total;
+  if (v.free != null) return v.free+' GB';
+  if (reason === 'closed') return '휴장';
+  if (v.day) return v.day.slice(5);
+  return states[state];
+}
+
+export function mountHealth(add) {
+  const $ = selector => document.querySelector(selector);
+  const toggle = $('#health-toggle');
+  if (!toggle) return;
+  const panel = $('#health'), body = $('#health-body'), refresh = $('#health-refresh');
+  const opened = new Set();
+  let pending = false;
+
+  function paint(data) {
+    const state = data?.state ?? 'unknown';
+    toggle.dataset.state = state;
+    const accountOnly = !data?.stale && state === 'unknown' && data?.rows?.account.reason === 'unconfigured'
+      && Object.entries(data.rows).every(([id,row]) => id === 'account' || ['ok','wait'].includes(row.state));
+    const label = accountOnly ? '계좌 미설정' : '시스템 '+states[state];
+    $('#stage-status').textContent = label+(data?.issues && !data.stale ? ' '+data.issues+'건' : '');
+    const mcp = data?.stale ? 'unknown' : data?.rows?.mcp?.state ?? 'unknown';
+    $('#stage-status').textContent += ' · MCP '+states[mcp];
+    if (data?.rows?.quick) {
+      const line = add($('#stage-status'),'span','외부 '+states[data.rows.quick.state]);
+      line.style.display = 'block';
+      line.style.fontSize = '10px';
+    }
+    const focused = document.activeElement?.dataset?.check;
+    body.replaceChildren();
+    if (!data) {
+      add(body,'p','점검 결과가 없습니다. 점검 서비스와 연결을 확인하십시오.','health-note');
+      return;
+    }
+    const banner = add(body,'div',null,'health-banner');
+    banner.dataset.state = state;
+    add(banner,'strong',data.stale ? '점검 결과가 오래됐습니다' : label);
+    add(banner,'span',clock(data.at)+' KST');
+    add(body,'p',(data.session ? '거래일' : '휴장일')+' · 운영 환경 · 조회 전용 · 실주문 없음','health-note');
+    function group(label, ids) {
+      if (data.rows.paper010060 && ids.includes('r3')) {
+        ids=ids.flatMap(id=>id==='r3'?['paper010060','paper005850','paper005930']:id==='r4'?[]:[id]);
+      }
+      add(body,'h3',label);
+      for (const id of ids) {
+        const r = data.rows[id];
+        if (!r) continue;
+        const v = r.values;
+        const item = add(body,'details');
+        const head = add(item,'summary');
+        head.dataset.state = r.state;
+        head.dataset.check = id;
+        const pennyAccount = id === 'account' && v.total === 3;
+        add(head,'span',pennyAccount ? '실계좌 · 동전주 1주 매수 가능' : titles[id]);
+        add(head,'b',summary(id,r));
+        const lines = [states[r.state]+' · '+help[r.reason]];
+        if (id === 'mcp') lines.push('로컬 HTTPS 인증과 조회 전용 도구 4개, 관심종목 응답을 점검합니다. 외부 연결과 증권사 조회는 검사하지 않습니다.');
+        if (pennyAccount) lines.push('한국토지신탁 · 대창 · 신원 각 1주 기준입니다. OCI홀딩스는 시세와 모의 판단만 확인합니다.');
+        if (v.continuous) lines.push('15:19 연속매매 '+won(v.continuous));
+        if (r.reason === 'sessions' || r.reason === 'close')
+          lines.push('정규장 종가 '+won(v.regular)+(r.reason === 'sessions' ? ' · 19:59 체결 및 일봉 ' : ' · 일봉 ')+won(v.price));
+        if (v.limit) lines.push(id+' · '+v.day+' 일봉 · 호가 단위 '+won(v.unit));
+        if (v.day && !v.limit) lines.push('자료 기준 '+v.day+(v.minute ? ' '+String(v.minute).padStart(6,'0').slice(0,4).replace(/(..)(..)/,'$1:$2') : ''));
+        if (id === 'quick') lines.push('외부 HTTPS 경로 두 곳에서 인증 없는 요청이 차단되는지 확인합니다. 터널을 다시 시작하면 주소가 바뀝니다.');
+        lines.push('확인 '+clock(r.at)+(Number.isFinite(r.ms)?' · '+r.ms+'ms':''), '최근 정상 '+clock(r.lastOk));
+        add(item,'p',lines.join('\n'));
+        if (id === 'quick' && v.host) {
+          for (const [name,path] of [['웹','/'],['MCP','/mcp']]) {
+            const url = 'https://'+v.host+path;
+            const field = add(item,'input');
+            field.readOnly = true;
+            field.setAttribute('aria-label',name+' 주소');
+            field.value = url;
+            field.style.cssText = 'width:65%;font-size:12px;margin:5px';
+            const copy = add(item,'button',name+' 주소 복사');
+            copy.onclick = async () => {
+              try { await navigator.clipboard.writeText(url); copy.textContent='복사 완료'; }
+              catch { field.select(); copy.textContent='선택한 주소 복사'; }
+            };
+          }
+        }
+        item.open = opened.has(id);
+        item.ontoggle = () => {
+          if (item.isConnected) item.open ? opened.add(id) : opened.delete(id);
+        };
+        if (focused === id) head.focus({preventScroll:true});
+      }
+    }
+    group('OCI 모의 준비 · '+(data.paperReady ? '점검 통과' : '보류'), ['close010060','010060']);
+    group('동전주 시세 · '+(data.sampled ? data.count+'/3 통과' : '미검증'), ['034830','012800','009270','auth','account']);
+    group('프로그램 및 데이터', ['quick','services','mcp','disk','storage','gui','db1','watch','archive','close005850']);
+    group('자동화 및 판단', ['schedule','collect','company','verify','early','decision','r3','r4','final','bars']);
+    add(body,'p','화면은 1분마다 갱신됩니다. 새로고침은 저장된 결과만 읽습니다.','health-note');
+  }
+
+  async function load() {
+    if (pending) return;
+    pending = refresh.disabled = true;
+    try {
+      const res = await fetch('/api/gui/v1/health', {cache:'no-store',signal:AbortSignal.timeout(5000)});
+      paint(res.ok ? await res.json() : null);
+    } catch { paint(null); }
+    finally { pending = refresh.disabled = false; }
+  }
+  toggle.onclick = () => { panel.showModal(); load(); };
+  $('#health-close').onclick = () => panel.close();
+  refresh.onclick = load;
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+  setInterval(() => { if (!document.hidden) load(); }, 60000);
+  load();
+}

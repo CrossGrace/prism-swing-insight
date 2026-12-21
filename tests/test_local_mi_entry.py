@@ -24,7 +24,7 @@ def seed(root, role):
 
 
 @pytest.fixture
-def lanes(tmp_path):
+def lanes(tmp_path, request):
     base = tmp_path / "services"
     prod = tmp_path / "existing"
     seed(prod, "prod")
@@ -56,6 +56,9 @@ exec "{shutil.which('node')}" --import "{tmp_path / 'listen.mjs'}" "$@"
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, target)
         shutil.copyfile(ROOT / "deploy/local-mi.py", cwd / "deploy/local-mi.py")
+        # Stand-in for the separately delivered dashboard reader in launcher tests.
+        if getattr(request, "param", False):
+            (cwd / "server/handlers/mi-reader.mjs").touch()
         (cwd / "tools/market_intelligence_calendar.py").write_text("""
 import json, sys
 print(json.dumps([dict(date='2025-12-10', marketOpen='2025-12-10T09:00:00+09:00',
@@ -218,3 +221,24 @@ Server.prototype.listen = function(port, host) {
                 child.kill()
         assert child.returncode == 0
         assert json.loads(out) == [200, env["PRISM_MI_SHA"], str(child.pid)]
+
+
+@pytest.mark.parametrize("lanes", [True], indirect=True)
+def test_archive_dashboard_handoff(lanes, tmp_path):
+    # Stop at exec: no listener, midnight refresh, collection or remote access.
+    (tmp_path / "node").write_text("""#!/bin/sh
+test -z "$FRED_API_KEY" || exit 9
+echo "$1 $PRISM_MI_PORT $PRISM_MI_LANE"
+""")
+    pair = dict(PRISM_MI_PORT="18785", PRISM_MI_LANE="archive")
+    for role, action in (("stage", "dashboard"), ("prod", "dashboard"), ("prod", "midnight")):
+        lane = lanes[role]
+        collision = "8284" if role == "stage" else "8283"
+        for invalid in (pair | dict(PRISM_MI_PORT=collision), dict(PRISM_MI_PORT="18785"), dict(PRISM_MI_LANE="archive"),
+                        pair | dict(PRISM_MI_LANE="fixture"), pair | dict(PRISM_MI_LANE=""),
+                        *(pair | dict(PRISM_MI_PORT=p) for p in ("", "0", "01", "65536", "1x", "１２", "12\n"))):
+            result = subprocess.run(**command(lane, role, action, **invalid), timeout=5)
+            assert result.returncode != 0 and not result.stdout
+        result = subprocess.run(**command(lane, role, action, **pair), timeout=5, check=True)
+        entry = "deploy/local-midnight.mjs" if action == "midnight" else "server/local-dashboard.mjs"
+        assert result.stdout.splitlines()[-1] == entry + " 18785 archive"

@@ -1,0 +1,14 @@
+--- private-release-proxy.py
++++ private-release-proxy.py
+@@ -162,3 +162,5 @@
+             view = args.get("view")
+-            # Only the two-field read projection. The upstream checks the current registry.
++            # Exact archived paper sessions only. The upstream checks registration and the source digest.
++            if view=="paper-policy" and set(args)=={"view","ticker","date"}:
++                return target if re.fullmatch(r"[0-9]{6}",args["ticker"]) and DATE_RE.fullmatch(args["date"]) else None
+             if args["ticker"] not in {"010060","010120"}:
+@@ -171,4 +173,2 @@
+                 return target
+-            if view == "paper-policy" and set(args) == {"view","ticker","date"} and args["ticker"] == "010060":
+-                return target if DATE_RE.fullmatch(args["date"]) else None
+             if set(args) not in ({"view","ticker"}, {"view","ticker","run"}): return None

@@ -1,0 +1,404 @@
+import {renderPaper} from './oci-view.mjs';
+import {plot} from './mi-chart.mjs';
+
+const value=(n,suffix='')=>Number.isFinite(n)?n.toLocaleString('ko-KR',{maximumFractionDigits:2})+suffix:'미확인';
+const won=n=>value(n,'원'), pct=n=>value(n,'%');
+const clock=t=>/^\d{6}$/.test(t)?t.slice(0,2)+':'+t.slice(2,4):'미확인';
+const received=t=>Number.isFinite(Date.parse(t))
+  ? new Date(Date.parse(t)+32400000).toISOString().slice(0,16).replace('T',' ')+' KST':'미확인';
+const labels={'1m':'1분','5m':'5분','1d':'일봉','1w':'주봉'};
+const signals={matched:'일치',no_match:'일치 없음',stale:'갱신 지연',insufficient:'표본 부족',
+  no_data:'자료 없음',constant_query:'가격 변동 없음'};
+const decision={ALLOW:'허용',WAIT:'대기',AVOID:'회피',INVALID:'검증 실패'};
+
+export function renderWatch({watch:w,view,ticker},{add,panel,button}) {
+  if(w.ticker!==ticker || w.decisionEligible!==false) throw Error('mismatch');
+  const title=w.name+' · '+ticker;
+  const hero=panel(title);
+  hero.className='watch-summary';
+  const link=(box,label,tab)=>{
+    const a=add(box,'a',label+' ↗');
+    a.href='#/'+tab+'/'+ticker;
+  };
+  function metrics(box,pairs) {
+    const grid=add(box,'div',null,'watch-grid');
+    for(const [label,amount] of pairs) {
+      const cell=add(grid,'div');
+      add(cell,'small',label);
+      add(cell,'b',amount);
+    }
+  }
+  function table(box,headers,rows) {
+    const scroll=add(box,'div',null,'mi-table');
+    scroll.setAttribute('tabindex','0');
+    const el=add(scroll,'table');
+    const head=add(add(el,'thead'),'tr');
+    for(const h of headers) add(head,'th',h);
+    const body=add(el,'tbody');
+    for(const cells of rows) {
+      const row=add(body,'tr');
+      for(const cell of cells) add(row,'td',cell??'미확인');
+    }
+  }
+  function priceView() {
+    const p=w.prices;
+    if(!p) { add(hero,'p','종목과 일치하는 시세 자료를 확인할 수 없습니다.','mi-warning'); return; }
+    const d=p.daily, m=p.minute;
+    add(hero,'small','일봉 기준 '+(d.through??'미확인')+' · 수집 '+received(p.asOf)+' · 조회 전용');
+    metrics(hero,[['정규장 마감',won(d.regularClose)],['시간외 '+clock(d.afterMinute),won(d.afterClose)],
+      ['KIS 일봉 종가',won(d.close)],['121일 이동평균',won(d.sma121)]]);
+    if(p.status==='ERROR') add(hero,'p','최근 수집에 실패했습니다. 이전 저장값입니다.','mi-warning');
+    if(!d.closeVerified) add(hero,'p','정규장과 시간외 가격 대조가 끝나지 않았습니다.','mi-warning');
+    else if(d.closeStatus==='AFTER_MATCH') add(hero,'p','KIS 일봉은 시간외 가격과 일치합니다. 일봉 차트와 이동평균은 KIS 일봉 기준입니다.');
+    add(hero,'p','마지막 연속매매 분봉 · '+(m.through??'미확인')+' '+clock(m.last)+' · '+won(m.lastPrice));
+    add(hero,'p','일봉 '+value(d.count,'개')+' · 1분봉 '+value(m.count,'개')+' / '+value(m.days,'거래일')+
+      ' · 분봉 공백 '+value(m.gaps,'분'),m.gaps?'mi-warning':'');
+    const card=panel('가격과 거래량');
+    const tabs=add(card,'div',null,'controls'), graph=add(card,'div');
+    let current;
+    const show=interval=>{
+      current?.disconnect();
+      graph.replaceChildren();
+      for(const entry of tabs.children) entry.setAttribute('aria-pressed',String(entry.value===interval));
+      const chart=w.charts?.[interval];
+      current=plot(add,graph,{series:interval,chart,date:chart?.[0]?.day},
+        row=>'KIS · DB 저장 '+received(row.written));
+    };
+    for(const [key,name] of [['1d','일봉'],['1m','최근 거래일 1분봉']])
+      button(tabs,name,()=>show(key)).value=key;
+    show('1d');
+    metrics(panel('패턴 검색'),Object.entries(labels).map(([key,label])=>{
+      const r=p.patterns[key];
+      return [label+' · '+(signals[r.status]??'미확인'),['matched','no_match'].includes(r.status)?value(r.matches,'건'):'—'];
+    }));
+    if(view!=='market-intelligence') link(hero,'기업자료 보기','market-intelligence');
+    link(hero,'모의 결과 보기','paper-policy');
+    return {disconnect(){current?.disconnect();}};
+  }
+  function companyView() {
+    const c=w.company;
+    if(!c) return add(panel('기업자료'),'p','확인된 기업자료가 없습니다. 종목별 승인 후 수집합니다.');
+    const phase={reference:'공시 기준 자료',preopen:'장전 수집',late:'개장 후 수집'};
+    const box=panel((phase[c.phase]??'기업자료')+' · '+(c.date??'일자 미확인'));
+    add(box,'small','수신 '+received(c.received)+' · '+(c.status==='COMPLETE'?'수집 완료':'일부 자료 미확인'));
+    const groups={company:'기업과 실적',markets:'시장과 위험',sector:'사업과 고객',policy:'정책과 공시'};
+    for(const section of c.sections) {
+      add(box,'h3',(groups[section.id]??'참고 자료')+(section.reference && c.phase!=='reference'?' · 기준 공시':''));
+      add(box,'p',section.summary||'미확인');
+      const refs=add(box,'div',null,'watch-refs');
+      for(const ref of section.sources) {
+        const el=add(refs,ref.link?'a':'span',(ref.title||ref.host)+(ref.date?' · '+ref.date:''));
+        if(ref.link) { el.href=ref.link; el.target='_blank'; el.rel='noopener noreferrer'; }
+      }
+    }
+  }
+  if(view==='market-intelligence') {
+    companyView();
+    return priceView();
+  }
+  const s=w.simulation, d=w.diagnostic;
+  add(hero,'p','관심종목 조회 전용입니다. 이 화면에서는 주문을 전송하지 않습니다.');
+  const candidate=s?.candidatePolicy==='R4'?'R4':'R3';
+  if(s) {
+    if(candidate==='R4') add(hero,'p','R4 · 장전에는 전날까지의 가격과 거래량만 사용했습니다. 장중에는 1분·5분 유사 패턴을 반영하고 현금과 보유 주식 평가액을 합쳐 주문 수량을 계산했습니다.');
+    add(hero,'strong',(s.from??'—')+' ~ '+(s.to??'—')+' · 과거 장전 판단 '+s.completed+' / '+s.expected+'건');
+    if(s.invalidDates?.length) add(hero,'p','장전 응답 '+s.completed+'건 중 유효 '+(s.completed-s.invalidDates.length)+'건 · 검증 실패일에는 신규 매수를 막았습니다. '+s.invalidDates.join(', '),'mi-warning');
+    add(hero,'p','가격과 거래량으로 재구성한 과거 연구입니다. 당일 판단과 구분해 보십시오.');
+    add(hero,'p',value(s.coverage.sessions,'거래일')+' · 관측된 분봉만 재생 · 공백 '+value(s.coverage.missingMinutes,'분'),'mi-warning');
+  }
+  if(view==='agentic-decision') {
+    add(hero,'p','당일 자동 판단 자료는 없습니다.');
+    if(s?.plans && candidate==='R4') {
+      add(hero,'p','에이전트가 대기해도 R4는 지정가 주문을 허용합니다. 매수 회피와 고위험, 검증 실패 시에는 신규 매수를 막습니다.');
+      table(panel('과거 장전 계획 · 최근 날짜순'),['거래일','의견','R4 매수','하락률'],
+        s.plans.map(p=>[p.date,p.status==='INVALID'?'검증 실패':decision[p.action]??'—',p.status==='ALLOW'?'허용':'차단',
+          p.status==='ALLOW'?pct(p.entryDip):'—']));
+    } else if(s?.plans) table(panel('과거 장전 계획 · 최근 날짜순'),['거래일','진입 상태','진입 하락률'],
+      s.plans.map(p=>[p.date,decision[p.status]??'미확인',pct(p.entryDip)]));
+    return;
+  }
+  if(w.dailyFrozen)add(hero,'p','일봉 빠른 모의는 이전 기준일의 저장본입니다.');
+  const names={'normal-fixed':'고정 Point B','normal-candidate':candidate+' 장중 비교',
+    'stress-fixed':'Point B · 비용 상승','stress-candidate':candidate+' · 비용 상승',daily:'일봉 빠른 모의'};
+  const runs=(w.runs??[]).map(run=>({...run,name:names[run.id],
+    source:run.dailyOnly?
+      run.prices[0].date+' ~ '+run.prices.at(-1).date+' · 일봉 '+run.observed+'개 중 30개 준비 · 1,000만 원, 1주 단위 복리. 시장은 상승장으로 가정하며 기업 필터는 적용하지 않습니다.':
+      s.from+' ~ '+s.to+' · 저장 분봉 기준 · 공백 '+value(s.coverage.missingMinutes,'분')+
+        ' · 마지막 관측가로 평가 · 체결가 차이 '+value(run.id.startsWith('stress-')?s.costs.stressSlipBps:s.costs.slipBps,'bp')}));
+  if(w.archiveStatus==='UNVERIFIED') add(hero,'p','과거 원장 대조에 실패해 과거 성과를 숨겼습니다.','mi-warning');
+  if(w.dailyStatus!=='COMPLETE') add(hero,'p',w.dailyStatus==='INSUFFICIENT'?
+    '빠른 모의에 최소 일봉 32개가 필요합니다.':w.dailyStatus==='GAP'?
+    '일봉 공백이 있어 빠른 모의를 보류했습니다.':'시세와 일치하는 빠른 모의 결과가 없습니다.','mi-warning');
+  function results() {
+    const box=panel(title+' · 모의투자');
+    hero.before(box);
+    box.dataset.watchPaper='1';
+    const links=add(box,'div',null,'watch-jumps');
+    for(const [label,target] of [['주가·체결','.trade-controls'],['누적 수익률','.trade-plot:last-child']])
+      button(links,label+' ↓',()=>box.querySelector(target)?.scrollIntoView({block:'center'}));
+    button(links,'모의 기준 ↓',()=>hero.scrollIntoView({block:'start'}));
+    return box;
+  }
+  let journal;
+  const observer=runs.length?renderPaper({add,button,panel:results,journalPanel:title=>journal=panel(title)},{ticker},null,runs):null;
+  if(journal) hero.before(journal);
+  if(w.dailyStatus==='COMPLETE') {
+    const help=add(hero,'details');
+    add(help,'summary','일봉 빠른 모의 기준');
+    add(help,'p','RSI(14) 45 이하, 3거래일간 2% 이상 하락 후 전일 대비 상승하면 다음 거래일 시가로 진입합니다. 손절 3%, 목표 5%, 진입 3거래일 후 청산하며 같은 봉에서는 손절을 우선합니다.');
+    add(help,'p','KIS 일봉 기준 · 수수료 매수·매도 각 0.10%, 매도세 0.20%, 가격 차이 각 0.10%. 과거 재생이며 시장 상황과 실제 호가·체결은 달라질 수 있습니다.');
+  }
+  if(s?.status==='COMPLETE') {
+    const c=s.costs;
+    add(hero,'p','초기 자금 '+won(c.capital)+' · 수수료 '+value(c.feeBps,'bp')+' · 매도세 '+value(c.sellTaxBps,'bp'));
+    for(const [band,label,slip] of [['normal','기본 비용',c.slipBps],['stress','비용 상승',c.stressSlipBps]]) {
+      const box=panel(label+' · 체결가 차이 '+value(slip,'bp'));
+      const grid=add(box,'div',null,'watch-pair');
+      for(const [key,name] of [['fixed','고정 Point B'],['candidate',candidate+' 장중 비교']]) {
+        const result=s[band][key];
+        const item=add(grid,'div');
+        add(item,'b',name);
+        add(item,'strong',pct(result.net),result.net<0?'watch-loss':'');
+        add(item,'p','최대 낙폭 '+pct(result.drawdown)+' · 청산 '+value(result.count,'건'));
+        add(item,'p',value(result.wins,'승')+' '+value(result.losses,'패')+' · 승률 '+pct(result.winRate));
+        add(item,'p','평균 수익 '+pct(result.avgWin)+' · 평균 손실 '+pct(result.avgLoss)+' · 손익비 '+value(result.payoff));
+        if(result.trades.length) {
+          const details=add(item,'details');
+          add(details,'summary','청산 내역 '+result.trades.length+'건');
+          for(const t of result.trades) add(details,'p',t.opened+' → '+t.closed+' · '+pct(t.net)+' · '+won(t.pnl)+(t.reason==='STOP'?' · 손절':''));
+        }
+      }
+    }
+    link(hero,'과거 장전 판단 보기','agentic-decision');
+  } else if(s) add(hero,'p','과거 재생 결과가 아직 확정되지 않았습니다.');
+  if(d) {
+    const box=panel('분봉 진단');
+    add(box,'p',d.dates.join(' ~ '));
+    add(box,'p',d.status==='INSUFFICIENT'?'분봉 자료가 부족합니다.':
+      '신호 '+value(d.signals,'건')+' · 청산 '+value(d.count,'건'));
+  } else if(!s && !runs.length) add(hero,'p','확인된 모의 결과가 없습니다.');
+  return observer;
+}
+
+// Each inquiry includes the same account. Never sum balances or per-policy limits.
+export function latestBalance(items) {
+  const latest=items.filter(r=>r.enabled && !r.changed && Number.isFinite(Date.parse(r.estimate?.at)))
+    .map(r=>r.estimate).sort((a,b)=>Date.parse(b.at)-Date.parse(a.at))[0];
+  if(!latest || latest.blocked || ![latest.cash,latest.stock,latest.equity].every(n=>Number.isSafeInteger(n) && n>=0))
+    return null;
+  return latest;
+}
+
+function balance(box,account,add) {
+  const summary=add(box,'div',null,'balance-summary');
+  const total=add(summary,'div',null,'balance-total');
+  add(total,'span','총평가금');
+  add(total,'b',won(account?.equity));
+  add(total,'small',account ? received(account.at)+' 저장 기준' :
+    '종목별 현황에서 평가금을 확인하십시오.');
+  const split=add(summary,'div',null,'balance-split');
+  for(const [label,amount] of [['총 예수금',account?.cash],['주식 평가액',account?.stock]]) {
+    const metric=add(split,'div');
+    add(metric,'span',label);
+    add(metric,'b',won(amount));
+  }
+  if(account) {
+    const {cash,stock,equity}=account;
+    if(cash+stock===equity && equity>0) {
+      const share=100*cash/equity;
+      const bar=add(split,'div',null,'balance-bar');
+      add(bar,'i').style.width=share+'%';
+      add(split,'small','현금 '+pct(share));
+      add(split,'small','주식 '+pct(100-share));
+    } else if(account.reconciled) {
+      add(split,'small','결제 예정액 '+won(account.settlement)+'을 총평가금에 반영했습니다.','balance-note');
+    }
+  }
+}
+
+function overview(box,items,local,open,{add,button}) {
+  const active=items.filter(r=>r.enabled).length;
+  if(local) balance(box,latestBalance(items),add);
+  else {
+    const summary=add(box,'div',null,'balance-summary');
+    const total=add(summary,'div',null,'balance-total');
+    add(total,'span','평가금 검증 중');
+    add(total,'b',active+'종목');
+    add(total,'small','예수금과 평가금은 로컬에서만 표시됩니다.');
+    const split=add(summary,'div',null,'balance-split');
+    for(const [label,count] of [['등록 종목',items.length],['정책 고정',items.filter(r=>r.policy && !r.changed).length]]) {
+      const metric=add(split,'div');
+      add(metric,'span',label);
+      add(metric,'b',count+'종목');
+    }
+  }
+  const flow=add(box,'div',null,'balance-flow');
+  add(flow,'h3','총자산 추이');
+  add(flow,'span','일별 잔고가 쌓이면 예산 증감과 종목별 기여도를 표시할 수 있습니다.');
+  const title=add(box,'div',null,'live-line');
+  add(title,'h3','종목별 운용 계획');
+  add(title,'b','검증 ON '+active+' / '+items.length);
+  for(const row of items) {
+    const link=button(box,null,()=>open(row.ticker));
+    link.className='plan-row';
+    const company=add(link,'span');
+    add(company,'b',row.name);
+    add(company,'small',row.ticker);
+    const detail=add(link,'span');
+    const policy=row.choices.find(c=>c.id===row.policy);
+    add(detail,'b',row.changed?'정책 재확인':policy?.name??'정책 미지정');
+    const prefs=row.sizing;
+    if(prefs && !row.changed) add(detail,'small',(prefs.basis==='equity'?'총평가금':won(prefs.fixed))+' × '+pct(prefs.percent));
+    add(link,'span',row.enabled?'검증 ON':'OFF',row.enabled?'plan-state is-enabled':'plan-state');
+    add(link,'span','›').setAttribute('aria-hidden','true');
+  }
+  add(box,'small','운용 계획은 실제 보유 비중과 다를 수 있습니다.','plan-note');
+}
+
+export function renderSelections({live,view},{add,panel,button,refresh,symbol}) {
+  const editing=view==='live-policy';
+  const local=['localhost','127.0.0.1','[::1]'].includes(location.hostname);
+  const box=panel(editing?'실투 정책설정':'계좌 현황');
+  box.className='live-board';
+  const items=live.items;
+  if(!items.length) {
+    add(box,'p','등록된 실전투자 정책과 계좌 정보를 확인할 수 없습니다.');
+    return;
+  }
+  const selected=items.find(r=>r.ticker===symbol);
+  const open=ticker=>{location.hash='#/live-status'+(ticker?'/'+ticker:'');};
+  if(!editing) {
+    const nav=add(box,'div',null,'live-switch');
+    nav.setAttribute('role','group');
+    nav.setAttribute('aria-label','현황 선택');
+    button(nav,'종합 현황',()=>open()).setAttribute('aria-pressed',String(!symbol));
+    button(nav,'종목별 현황',()=>open(selected?.ticker??items.find(r=>r.enabled)?.ticker??items[0].ticker))
+      .setAttribute('aria-pressed',String(!!symbol));
+    if(symbol) {
+      const tabs=add(box,'div',null,'live-symbols');
+      for(const row of items) button(tabs,row.name,()=>open(row.ticker))
+        .setAttribute('aria-pressed',String(row===selected));
+    }
+  }
+  if(symbol && !selected) add(box,'p','실전투자에 등록되지 않은 종목입니다.','mi-warning');
+  if(editing) add(box,'p','정책과 운용금 기준을 고정합니다. 변경하려면 먼저 종목별 현황에서 OFF로 전환하십시오.');
+  add(box,'strong','현금 전용 · 미수·신용 금지 · 실주문 전송 차단','live-notice');
+  if(!editing && !symbol) return overview(box,items,local,open,{add,button});
+  if(!local) add(box,'p','조회 전용입니다. 정책 변경과 ON·OFF는 로컬 대시보드에서 가능합니다.');
+  const cards=add(box,'div',null,editing?'live-cards':'live-cards live-detail');
+  for(const row of items) {
+    if(!editing && row!==selected) continue;
+    const {ticker,name,choices,policy,enabled,estimate:e}=row;
+    const card=add(cards,'article',null,'live-card');
+    card.dataset.symbol=ticker;
+    if(editing && row===selected) {
+      card.classList.add('live-selected');
+    }
+    const head=add(card,'div',null,'live-line');
+    add(head,'h3',name);
+    add(head,'small',ticker);
+    add(head,'b',enabled?'검증 ON':'OFF',enabled?'is-enabled':'');
+    const current=choices.find(c=>c.id===policy);
+    add(card,'strong',row.changed?'버전 변경 · 다시 고정 필요':current?.name??'정책 미지정');
+    const prefs=row.sizing;
+    if(prefs) add(card,'small',(prefs.basis==='equity'?'총평가금':'고정금 '+won(prefs.fixed))+' × '+prefs.percent+'% · 수량 '+(prefs.rounding==='ceil'?'올림':'내림'));
+    if(row.pinnedAt) add(card,'small',received(row.pinnedAt)+' 고정');
+    const feedback=add(card,'div',null,'live-feedback');
+    feedback.setAttribute('role','status');
+    async function save(action,next=policy,sizing) {
+      const controls=card.querySelectorAll('button,select');
+      controls.forEach(el=>el.disabled=true);
+      feedback.textContent=['on','refresh'].includes(action)?'계좌와 시세 조회 중입니다. 인증 갱신 시 최대 95초 걸립니다.':'저장 중입니다.';
+      try {
+        const response=await fetch('/api/gui/v1/live-policy',{method:'POST',redirect:'error',credentials:'same-origin',
+          headers:{'content-type':'application/json','x-prism-policy':'inquiry-only'},
+          body:JSON.stringify({ticker,action,policy:next,revision:row.revision,sizing})});
+        if(!response.ok) throw Error();
+        if(card.isConnected) await refresh();
+      } catch {
+        feedback.textContent='저장을 확인하지 못했습니다. 다시 조회해 상태를 확인하십시오.';
+        controls.forEach(el=>el.disabled=false);
+      }
+    }
+    const actions=add(card,'div',null,'live-actions');
+    if(editing) {
+      const select=add(actions,'select');
+      select.setAttribute('aria-label',name+' 정책');
+      add(select,'option','정책 선택').value='';
+      for(const choice of choices) add(select,'option',choice.name).value=choice.id;
+      select.value=policy??'';
+      select.disabled=enabled || !local;
+      const fields=add(card,'div',null,'live-fields');
+      function field(label,tag) {
+        const group=add(fields,'label',label);
+        const el=add(group,tag);
+        el.setAttribute('aria-label',name+' '+label);
+        el.disabled=enabled || !local;
+        return el;
+      }
+      const basis=field('운용 기준','select');
+      add(basis,'option','총평가금').value='equity';
+      add(basis,'option','고정금').value='fixed';
+      basis.value=prefs?.basis??'equity';
+      const percent=field('적용 비율 (%)','input');
+      const rounding=field('주문 수량','select');
+      add(rounding,'option','내림').value='floor';
+      add(rounding,'option','올림').value='ceil';
+      rounding.value=prefs?.rounding??'floor';
+      const fixed=field('고정금 (원)','input');
+      for(const el of [percent,fixed]) {
+        el.type='number';
+        el.min='1';
+        el.step='1';
+        el.inputMode='numeric';
+      }
+      percent.max='100';
+      percent.value=prefs?.percent??100;
+      fixed.max='1000000000000';
+      fixed.value=prefs?.fixed??'';
+      const settings=()=>({basis:basis.value,percent:percent.valueAsNumber,
+        fixed:basis.value==='fixed'?fixed.valueAsNumber:null,rounding:rounding.value});
+      const pin=button(actions,'고정',()=>save('pin',select.value,settings()));
+      const info=add(card,'p');
+      select.onchange=basis.onchange=rounding.onchange=percent.oninput=fixed.oninput=()=>{
+        fixed.parentElement.hidden=basis.value!=='fixed';
+        const invalid=!percent.value || !percent.validity.valid ||
+          basis.value==='fixed' && (!fixed.value || !fixed.validity.valid);
+        const plan=choices.find(c=>c.id===select.value);
+        pin.disabled=!local || enabled || !plan || invalid ||
+          (plan.id===policy && !row.changed && JSON.stringify(settings())===JSON.stringify(prefs));
+        info.textContent=plan?'첫 매수 '+plan.weight[0]+'% · 기본 하락률 '+plan.dip+'% · 간격 '+plan.gap+
+          '%\n분할 '+plan.weight.filter(Boolean).join(' / ')+'%\n익절 '+plan.take.join(' / ')+'%'+
+          (plan.hour?' · 장전 배수와 장중 패턴 반영':'')+
+          (rounding.value==='ceil'?'\n올림 시 차수별 배정액을 초과할 수 있습니다. 운용금과 현금 한도는 유지됩니다.':''):'';
+      };
+      select.onchange();
+      if(row.ticker==='005850' && !enabled) add(card,'small','OCI R4를 선택해도 에스엘의 기존 R3 모의 기록은 유지됩니다.');
+    } else {
+      const toggle=button(actions,enabled?'OFF':'ON',()=>save(enabled?'off':'on'));
+      toggle.setAttribute('aria-label',name+' 평가금 검증 '+toggle.textContent);
+      toggle.disabled=!local || !enabled && (!current || row.changed);
+      if(enabled && !row.changed) button(actions,'평가금 갱신',()=>save('refresh')).disabled=!local;
+      if(current && !row.changed) add(card,'p','첫 매수 · 운용금의 '+current.weight[0]+'%');
+      if(enabled && !e && !row.changed) add(card,'small',local?'저장된 평가금이 없습니다.':'계좌 금액은 로컬에서만 표시됩니다.');
+      if(enabled && e && !row.changed) {
+        const list=add(card,'dl');
+        for(const [label,amount] of [['총평가금',won(e.equity)],['예수금',won(e.cash)],['주식 평가액',won(e.stock)],
+          ['운용 기준액',won(e.capital)],['첫 매수 배정액',won(e.budget)],['조회 가격',won(e.price)],['미수 없는 한도',won(e.noMargin)+' · '+value(e.maxQty,'주')],
+          ['예상 수량',value(e.quantity,'주')],['예상 매수액',won(e.amount)]]) {
+          add(list,'dt',label);
+          add(list,'dd',amount);
+        }
+        if(e.reconciled) add(card,'small','결제 전 예수금과 당일 거래·비용을 대조했습니다. 결제 예정액 '+won(e.settlement));
+        if(e.excess>0) add(card,'strong','올림으로 첫 배정액보다 '+won(e.excess)+' 많습니다.','mi-warning');
+        if(e.blocked) add(card,'strong',e.blocked==='DEBT'?'미수·신용 또는 대출 감지로 차단했습니다.':'계좌 자산이 일치하지 않습니다.','mi-warning');
+        else if(!e.quantity) add(card,'strong',e.budget<e.price?'배정액이 1주 가격보다 적습니다.':'비용과 주문 한도 적용 후 1주 미만입니다.','mi-warning');
+        add(card,'small',received(e.at)+' 조회 · 수량은 비용 반영, 매수액은 비용 제외');
+        if(Date.now()-Date.parse(e.at)>300000) add(card,'small','저장된 조회값입니다. 현재 수량은 평가금을 갱신해 확인하십시오.','mi-warning');
+      }
+    }
+    const link=add(card,'a',editing?'모의 결과 보기 ↗':current?'고정 정책 보기 ↗':'정책 선택하기 ↗');
+    link.href='#/'+(editing?'paper-policy':'live-policy')+'/'+ticker;
+    if(editing && row===selected) card.scrollIntoView({block:'nearest'});
+  }
+}

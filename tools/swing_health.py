@@ -1,0 +1,514 @@
+"""Local health snapshots. Never dispatch a model, modify a watchlist or place an order."""
+import argparse
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+import fcntl
+from http.client import HTTPConnection
+import json
+import os
+import re
+import shutil
+import stat
+import sys
+import sqlite3
+import subprocess
+from pathlib import Path
+from time import monotonic
+from urllib.parse import urlencode
+from urllib.request import Request, HTTPRedirectHandler, ProxyHandler, build_opener
+
+from tools import watchlist as watch
+from tools.oci_preopen import tick
+from tools.pointb_local import minute_client, save
+from tools.watch_prices import BASE_URL, daily_page
+
+HOME = watch.HOME.parent / 'prism-swing-health'
+ACCOUNT = Path.home()/'.config/prism-kis/health-account.json'
+PAPER = watch.ROOT / 'paper'
+PENNY = {'034830': '한국토지신탁', '012800': '대창', '009270': '신원'}
+OCI = '010060'
+QUOTES = {**PENNY, OCI: 'OCI홀딩스'}
+KST = watch.KST
+
+
+def read(path):
+    try:
+        data = watch.read(path)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def calendar(at):
+    with closing(sqlite3.connect((watch.HOME/'market/mi.sqlite3').as_uri()+'?mode=ro',
+                                 uri=True, timeout=2)) as db:
+        cfg = json.loads(db.execute('SELECT calendar FROM db1_config').fetchone()[0])
+    day = at.date().isoformat()
+    if not cfg['coverage']['from'] <= day <= cfg['coverage']['to']:
+        raise ValueError('calendar')
+    dates = {row['date']: row for row in cfg['sessions']}
+    previous = max(d for d in dates if d < day)
+    return previous, dates.get(day)
+
+
+def result(state='ok', reason='checked', **values):
+    return dict(state=state, reason=reason, values=values)
+
+
+def measure(fn, at, previous):
+    start = monotonic()
+    try:
+        row = fn()
+    except (TimeoutError, subprocess.TimeoutExpired):
+        row = result('error', 'timeout')
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+        row = result('error', 'invalid')
+    except Exception:
+        row = result('error', 'offline')
+    stamp = at.isoformat(timespec='seconds')
+    return dict(row, at=stamp, ms=round((monotonic()-start)*1000),
+                lastOk=stamp if row['state'] == 'ok' else previous.get('lastOk'))
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def kis(client, api, tr, params):
+    req = Request(BASE_URL+'/uapi/domestic-stock/v1/'+api+'?'+urlencode(params),
+                  headers={'authorization': 'Bearer '+client.ensure_token(), 'appkey': client.app_key,
+                           'appsecret': client.app_secret, 'tr_id': tr, 'custtype': 'P'})
+    body = client._get_json(req)
+    if body['rt_cd'] != '0':
+        raise ValueError('broker')
+    return body
+
+
+def number(value):
+    if not re.fullmatch(r'[0-9]{1,15}', str(value)):
+        raise ValueError('number')
+    return int(value)
+
+
+def quote(client, code, previous, at, session):
+    price = number(daily_page(client, code, [previous], QUOTES[code])[previous]['stck_clpr'])
+    params = dict(FID_COND_MRKT_DIV_CODE='J', FID_INPUT_ISCD=code)
+    q = kis(client, 'quotations/inquire-price', 'FHKST01010100', params)['output']
+    book = kis(client, 'quotations/inquire-asking-price-exp-ccn', 'FHKST01010200', params)
+    if q['stck_shrn_iscd'] != code or book['output2']['stck_shrn_iscd'] != code:
+        return result('error', 'identity')
+    if q['temp_stop_yn'] != 'N' or q['mang_issu_cls_code'] != 'N' or q['mrkt_warn_cls_code'] != '00':
+        return result('warn', 'restricted')
+    if price <= 0 or number(q['stck_prpr']) <= 0 or number(q['stck_sdpr']) <= 0:
+        return result('error', 'invalid')
+    unit = tick(price)
+    limit = price // unit * unit
+    data = dict(price=price, unit=unit, limit=limit, day=previous)
+    if not number(q['stck_llam']) <= limit <= number(q['stck_mxpr']) or limit != price:
+        return result('warn', 'price', **data)
+    top = book['output1']
+    if not any(number(x) for x in (top['askp1'], top['bidp1'], book['output2']['antc_cnpr'])):
+        return result('warn', 'emptyBook', **data)
+    if session:
+        stamp = datetime.strptime(top['aspr_acpt_hour'], '%H%M%S').time()
+        age = (at - datetime.combine(at.date(), stamp, KST)).total_seconds()
+        if not -5 <= age <= 180:
+            return result('warn', 'staleBook', **data)
+    if number(q['aspr_unit']) != tick(number(q['stck_prpr'])):
+        return result('warn', 'price', **data)
+    return result(reason='quote', **data)
+
+
+def account_ids(account_id, product):
+    if not (re.fullmatch('[0-9]{8}', account_id) and re.fullmatch('[0-9]{2}', product)):
+        raise ValueError('account format')
+    return dict(CANO=account_id, ACNT_PRDT_CD=product)
+
+
+def configure_account():
+    import getpass
+    if not sys.stdin.isatty() or not sys.stderr.isatty():
+        raise SystemExit('WSL 대화형 터미널에서 실행하십시오.')
+    try:
+        ids = account_ids(getpass.getpass('계좌번호 앞 8자리 (입력 숨김) '),
+                          getpass.getpass('상품코드 2자리 (입력 숨김) '))
+    except ValueError:
+        raise SystemExit('자리수를 확인하십시오.') from None
+    ACCOUNT.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        with ACCOUNT.open('x') as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            json.dump(ids, stream)
+    except FileExistsError:
+        raise SystemExit('기존 계좌 설정을 보존했습니다. 조회만 하려면 --probe를 사용하십시오.') from None
+
+
+def inquiry_ids():
+    # Never combine identifiers from different sources.
+    if 'KIS_CANO' in os.environ or 'KIS_ACNT_PRDT_CD' in os.environ:
+        ids = account_ids(os.environ.get('KIS_CANO', ''), os.environ.get('KIS_ACNT_PRDT_CD', ''))
+    else:
+        try:
+            info = ACCOUNT.lstat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError('account permissions')
+        config = read(ACCOUNT)
+        ids = account_ids(config['CANO'], config['ACNT_PRDT_CD'])
+    return ids
+
+
+def inquire_balance(client, ids):
+    return kis(client, 'trading/inquire-balance', 'TTTC8434R', dict(
+        **ids, AFHR_FLPR_YN='N', OFL_YN='', INQR_DVSN='02', UNPR_DVSN='01', FUND_STTL_ICLD_YN='N',
+        FNCG_AMT_AUTO_RDPT_YN='N', PRCS_DVSN='00', CTX_AREA_FK100='', CTX_AREA_NK100=''))
+
+
+def account(client, rows, *, penny_test=False):
+    ids = inquiry_ids()
+    if ids is None:
+        return result('unknown', 'unconfigured')
+    balance = inquire_balance(client, ids)
+    number(balance['output2'][0]['tot_evlu_amt'])
+    if not penny_test:
+        return result(reason='balance')
+
+    def buying_power(code):
+        if rows[code]['state'] != 'ok':
+            return result('warn', 'incomplete')
+        limit = rows[code]['values']['limit']
+        cash = kis(client, 'trading/inquire-psbl-order', 'TTTC8908R', dict(
+            **ids, PDNO=code, ORD_UNPR=str(limit), ORD_DVSN='00',
+            CMA_EVLU_AMT_ICLD_YN='N', OVRS_ICLD_YN='N'))['output']
+        if number(cash['ord_psbl_cash']) < limit or number(cash['nrcvb_buy_qty']) < 1:
+            return result('warn', 'cash')
+        return result()
+
+    # Keep account inquiries separate from the broader paper quote universe.
+    checks = [measure(lambda code=code: buying_power(code), datetime.now(KST), {}) for code in PENNY]
+    passed = sum(r['state'] == 'ok' for r in checks)
+    worst = max(checks, key=lambda r: ('ok', 'warn', 'error').index(r['state']))
+    return result(worst['state'], worst['reason'], count=passed, total=len(PENNY))
+
+
+def probe(rows, at, previous, session, manual=False):
+    client = None
+
+    def connect():
+        nonlocal client
+        client = minute_client()
+        opener = build_opener(ProxyHandler({}), NoRedirect())
+        client._opener = lambda req, timeout: opener.open(req, timeout=min(5, timeout))
+        client.ensure_token()
+        return result()
+
+    rows['auth'] = measure(connect, at, rows.get('auth', {}))
+    for code in [*QUOTES, 'account']:
+        def check():
+            if rows['auth']['state'] != 'ok':
+                return result('unknown', 'auth')
+            if code == 'account':
+                days = os.environ.get('PRISM_SWING_PENNY_DATES', '').split(',')
+                scheduled = bool(session) and at.astimezone(KST).date().isoformat() in days
+                return account(client, rows, penny_test=manual or scheduled)
+            return quote(client, code, previous, datetime.now(KST), session)
+        rows[code] = measure(check, datetime.now(KST), rows.get(code, {}))
+
+
+def local(port, path, **params):
+    headers = {}
+    if port in (18787, 18790):
+        lines = (watch.ROOT/'READER.env').read_text().splitlines()
+        key = next(s.split('=', 1)[1].strip().strip("'\"") for s in lines if s.startswith('PRISM_DB_READER='))
+        headers['Authorization'] = 'Bearer '+key
+    with closing(HTTPConnection('127.0.0.1', port, timeout=4)) as conn:
+        conn.request('GET', path+('?'+urlencode(params) if params else ''), headers=headers)
+        reply = conn.getresponse()
+        if reply.status != 200 or reply.headers.get_content_type() != 'application/json':
+            raise OSError('http')
+        return json.loads(reply.read(4_000_000))
+
+
+def services():
+    connector = 'quick-access' if (HOME/'quick.json').is_file() else 'private-cloudflared'
+    units = ['prism-'+s for s in (
+        'approved-release-dashboard', 'approved-release-mi-20874fbb', 'watch-reader', 'agent-db1',
+        'private-release-proxy', connector, 'agent-paper-status', 'pointb-quotes',
+        'swing-archive.timer', 'watch-sync.timer', 'watch-preopen.timer', 'watch-company.timer', 'watch-backup.timer',
+        'oci-r3-report.timer', 'oci-r4-report.timer', 'pointb-hourly.timer')]
+    if (watch.HOME/OCI/'forward/selection.json').exists():
+        units=[u for u in units if u not in ('prism-oci-r3-report.timer','prism-oci-r4-report.timer','prism-pointb-hourly.timer')]
+        units.extend(['prism-selected-paper.timer','prism-paper-morning@005850.timer','prism-paper-morning@005930.timer'])
+    states = subprocess.run(['systemctl', '--user', 'is-active', *units], timeout=4,
+                            capture_output=True, text=True, check=False).stdout.splitlines()
+    count = states.count('active')
+    if count != len(units):
+        return result('error', 'service', count=count, total=len(units))
+    return result(count=count, total=len(units))
+
+
+def storage(at):
+    data = watch.audit(at)
+    if not all(data[k] for k in ('integrity', 'foreignKeys', 'uniqueRevisions', 'calendarCovers')):
+        return result('error', 'integrity')
+    if not data['checksumVerified']:
+        return result('error', 'backup')
+    backup = datetime.strptime(data['backup'], '%Y%m%d-%H%M%S').replace(tzinfo=KST)
+    if not timedelta(0) <= at-backup <= timedelta(hours=26):
+        return result('warn', 'backup')
+    if data['storage'] != 'OK':
+        return result('warn', 'incomplete')
+    return result(day=backup.date().isoformat())
+
+
+def quality(code, day, at, session):
+    p = read(watch.HOME/code/'prices.json')
+    daily, minute = p['daily'], p['minute']
+    if (p['symbol'] != code or daily['through'] != day or p['lastAttempt']['status'] != 'OK'
+            or not daily.get('sma121') or daily.get('gaps') or minute['gapDays'].get(day)
+            or (minute.get('through') or '') < day):
+        return result('warn', 'incomplete')
+    stamp = datetime.fromisoformat(p['as_of']).astimezone(KST)
+    if session and at.strftime('%H:%M') >= '07:40' and not at.replace(
+            hour=7, minute=30, second=0, microsecond=0) <= stamp <= at:
+        return result('warn', 'sync')
+    if (daily.get('closeStatus') == 'AFTER_MATCH' and daily.get('closeVerified') is True
+            and daily.get('afterMinute') == '195900' and daily.get('afterClose') == daily['close']
+            and daily.get('regularClose') and daily['close'] > 0):
+        return result(reason='sessions', day=day, price=daily['close'], regular=daily['regularClose'],
+                      continuous=minute.get('lastPrice') if minute.get('through') == day and
+                      minute.get('last') == '151900' else None)
+    if daily['closeVerified'] is not True or daily['close'] != daily['regularClose']:
+        return result('warn', 'close', day=day, price=daily.get('close'), regular=daily.get('regularClose'))
+    return result(day=day, price=daily['close'])
+
+
+def market(port, day, at):
+    data = local(port, '/api/market/read', symbol=OCI, origin='receipt', interval='1d',
+                 bars=120, format='json', as_of=at)
+    if data['symbol'] != OCI or data['decisionEligible'] is not False:
+        return result('error', 'identity')
+    last = data['points'][-1]
+    if (last['day'] == day and not data.get('gaps') and data['status'] == 'partial'
+            and data.get('missing') == ['WARMUP']):
+        values = [p['indicators'].get('SMA20') for p in data['points']]
+        # A 20-session average can lack at most 19 leading observations.
+        start = next((i for i, v in enumerate(values) if v is not None), len(values))
+        ready = len(values) == 120 and start < 20 and all(float(v or 0) > 0 for v in values[start:])
+        return result('ok' if ready else 'warn', 'history' if ready else 'warmup', day=day)
+    if last['day'] != day or data.get('gaps') or data['status'] != 'complete':
+        return result('warn', 'partial', day=last['day'])
+    return result(day=day)
+
+
+def mcp_status():
+    python = Path.home()/'.local/share/prism-status-mcp/venv/bin/python'
+    if not python.is_file():
+        return result('unknown', 'missing')
+    probe = subprocess.run([str(python), '-B', '-m', 'tools.status_mcp.check'],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+    return result() if probe.returncode == 0 else result('error', 'offline')
+
+
+def dashboard():
+    for view in ('live-status', 'live-policy', 'paper-policy', 'agentic-decision', 'market-intelligence'):
+        d = local(8283, '/api/gui/v1/snapshot', view=view, ticker=OCI)
+        if d['ticker'] != OCI or d['view'] != view:
+            return result('error', 'identity')
+    return result(count=5, total=5)
+
+
+def archive(day, at):
+    chart = local(18786, '/v1/chart', entity='KR.010060', interval='1d', limit=1)
+    date = max(r['day'] for r in chart['items'] if r['entity'] == 'KR.010060')
+    snap = local(18786, '/v1/asof', entity='KR.010060', date=at.date().isoformat(),
+                 asOf=at.astimezone(timezone.utc).isoformat(), limit=100, **{'from': day})
+    def current(item):
+        if item.get('day') != day or item.get('entity') != 'KR.010060' or item.get('slot') != '1d':
+            return False
+        if item.get('quality') == 'complete':
+            return True
+        bar = item.get('payload', {})
+        if item.get('origin') != 'reconstructed' or item.get('source') != 'sessions.v1':
+            return False
+        # Cross-check the full continuous session, including shortened trading days.
+        from tools import watch_prices
+        store = watch_prices.Store(watch.HOME/'market')
+        labels = watch_prices.labels(store.cal.session(day), watch_prices.now())
+        return (item.get('quality') == 'partial' and labels and bar.get('minutes') == len(labels)
+                and bar.get('first') == labels[0] and bar.get('last') == labels[-1] and bar.get('close', 0) > 0)
+
+    if (date != day or snap.get('revisionIssues') != [] or snap.get('status') not in ('ok', 'partial')
+            or snap.get('decisionEligible') is not False or not any(map(current, snap.get('chart', [])))):
+        return result('warn', 'partial', day=date)
+    return result(reason='archiveChart' if snap['status'] == 'partial' else 'checked', day=date)
+
+
+def schedule(day):
+    d = local(18789, '/status.json')
+    enabled = {r['task'] for r in d['rows'] if r['enabled'] == '켜짐'}
+    if d['date'] != day or not {'collect', 'verify', 'decision'} <= enabled:
+        return result('error', 'schedule')
+    return result()
+
+
+def automation(at, session, add):
+    day, hm = at.date().isoformat(), at.strftime('%H:%M')
+
+    def step(name, ready):
+        d = read(PAPER/'status'/day/(name+'.json'))
+        if d.get('date') != day or d.get('status') not in ready:
+            return result('warn', 'missing')
+        return result()
+
+    def final():
+        d = read(watch.HOME/'checks'/(day+'.json'))
+        if d.get('date') != day or d.get('status') != 'PAPER_CHECKED' or not d.get('checks'):
+            return result('warn', 'hold')
+        if not all(v is True for v in d['checks'].values()):
+            return result('warn', 'hold')
+        return result()
+
+    def report(path, policy):
+        d = read(path)
+        if (d.get('date') != day or d.get('policy') != policy or d.get('mode') != 'PAPER_ONLY'
+                or d.get('decisionEligible') is not False
+                or d.get('status') not in ('PREOPEN', 'INTRADAY', 'MARKED')):
+            return result('warn', 'missing')
+        return result()
+
+    def bars():
+        p = read(watch.HOME/OCI/'prices.json')
+        if (p['minute']['through'] != day or not p['minute']['last']
+                or p['lastAttempt']['status'] != 'OK'):
+            return result('warn', 'sync')
+        stamp = datetime.fromisoformat(p['as_of']).astimezone(KST)
+        last = datetime.strptime(p['minute']['last'], '%H%M%S').time()
+        cutoff = datetime.combine(at.date(), datetime.strptime(session['close'], '%H:%M').time(), KST)
+        if stamp > at or min(at, cutoff) - datetime.combine(at.date(), last, KST) > timedelta(minutes=70):
+            return result('warn', 'sync')
+        return result(day=day, minute=number(p['minute']['last']))
+
+    def due(key, start, fn, deadline=None):
+        def check():
+            if not session or hm < start:
+                return result('wait', 'waiting' if session else 'closed')
+            row = fn()
+            if deadline and hm < deadline and row['reason'] in ('missing', 'hold'):
+                return result('wait', 'waiting')
+            return row
+        add(key, check)
+
+    def company():
+        if read(watch.HOME/'005850/company.json').get('report_date') != day:
+            return result('warn', 'missing')
+        return result()
+
+    due('collect', '08:10', lambda: step('collect', ('COLLECTED',)), '08:30')
+    due('company', '08:18', company, '08:35')
+    due('verify', '08:35', lambda: step('verify', ('VERIFIED',)), '08:40')
+    due('decision', '08:40', lambda: step('decision', ('PAPER_READY', 'ALREADY_SAVED')), '08:50')
+    if (watch.HOME/OCI/'forward/selection.json').exists():
+        for code in (OCI,'005850','005930'):
+            due('paper'+code, '08:52', lambda c=code: result() if watch.selected_report(watch.HOME,c,day,at)
+                else result('warn','missing'), '08:55')
+    else:
+        due('r3', '08:52', lambda: report(watch.REPLAY/'latest.json', 'OCI-20261219-R3'), '08:55')
+        due('r4', '08:52', lambda: report(PAPER/'r4/latest.json', 'R4'), '08:55')
+    due('final', '08:55', final, '08:56')
+    due('bars', '10:04' if session and session['open'] == '10:00' else '09:04', bars)
+
+
+EARLY = ('services', 'storage', 'gui', 'schedule', 'auth', *QUOTES, 'watch',
+         'close010060', 'collect', 'verify')
+
+
+def early(rows):
+    blocked = sum(rows[k]['state'] != 'ok' for k in EARLY)
+    return result('warn' if blocked else 'ok', 'earlyHold' if blocked else 'checked',
+                  count=len(EARLY)-blocked, total=len(EARLY))
+
+
+def collect(at, old, manual=False):
+    day, hm = at.date().isoformat(), at.strftime('%H:%M')
+    previous, session = calendar(at)
+    today = old.get('date') == day
+    prior = old.get('rows', {})
+    rows = {}
+
+    def add(key, fn):
+        rows[key] = measure(fn, at, prior.get(key, {}))
+
+    def cached(key, fn, due):
+        row = prior.get(key)
+        if not row or not today or due or (row['state'] != 'ok' and hm.endswith(':00')):
+            add(key, fn)
+        else:
+            rows[key] = row
+
+    open_at = session['open'] if session else None
+    test_at = '09:30' if open_at == '10:00' else '08:30'
+    quote_ids = ['auth', *QUOTES, 'account']
+    for key in quote_ids:
+        if today and key in prior:
+            rows[key] = prior[key]
+        else:
+            overdue = session and hm > test_at
+            add(key, lambda: result('unknown', 'missing') if overdue else
+                result('wait', 'waiting' if session else 'closed'))
+    if manual or (session and hm == test_at and not (today and old.get('probed'))):
+        probe(rows, at, previous, session, manual)
+    elif session and hm > test_at and (not today or not old.get('probed')):
+        for key in quote_ids:
+            add(key, lambda: result('unknown', 'missing'))
+    due_day = day if session and hm >= '15:45' else previous
+    add('services', services)
+    free = shutil.disk_usage(HOME).free // 2**30
+    add('disk', lambda: result(free=free) if free >= 5 else result('warn', 'space', free=free))
+    cached('storage', lambda: storage(at), hm in ('08:00', '16:45'))
+    add('gui', dashboard)
+    add('mcp', mcp_status)
+    add('db1', lambda: market(18787, due_day, at.isoformat()))
+    add('watch', lambda: market(18790, due_day, at.isoformat()))
+    add('archive', lambda: archive(due_day, at))
+    add('schedule', lambda: schedule(day))
+    for code in (OCI, '005850'):
+        add('close'+code, lambda: quality(code, due_day, at, session))
+    automation(at, session, add)
+    # Do not reconstruct a pre-decision check from a later observation.
+    early_at = '09:38' if open_at == '10:00' else '08:38'
+    if session and hm == early_at:
+        add('early', lambda: early(rows))
+    elif session and hm > early_at:
+        if today and prior.get('early', {}).get('at', '')[11:16] == early_at:
+            rows['early'] = prior['early']
+        else:
+            add('early', lambda: result('unknown', 'missing'))
+    else:
+        add('early', lambda: result('wait', 'waiting' if session else 'closed'))
+    return dict(version=1, date=day, at=at.isoformat(timespec='seconds'), session=bool(session),
+                probed=bool(session and hm == test_at or today and old.get('probed')), rows=rows)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--probe', action='store_true', help='Run an explicit read-only KIS diagnostic')
+    parser.add_argument('--setup-account', action='store_true', help='Configure private inquiry IDs and probe')
+    args = parser.parse_args()
+    os.umask(0o077)
+    HOME.mkdir(parents=True, exist_ok=True)
+    with (HOME/'run.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.setup_account:
+            configure_account()
+        at = datetime.now(KST)
+        report = collect(at, read(HOME/'latest.json'), args.probe or args.setup_account)
+        save(HOME/report['date']/(at.strftime('%H%M%S')+'.json'), report)
+        save(HOME/'latest.json', report)
+        print(report['date'], {k: v['state'] for k, v in report['rows'].items()})
+
+
+if __name__ == '__main__':
+    main()

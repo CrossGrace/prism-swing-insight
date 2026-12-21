@@ -1,0 +1,102 @@
+import {readFile, lstat} from 'node:fs/promises';
+import {join} from 'node:path';
+
+const symbols = ['034830','012800','009270'];
+const required = ['auth', ...symbols, '010060', 'services', 'disk', 'storage', 'gui', 'watch',
+  'schedule', 'close010060', 'collect', 'verify', 'decision', 'r3', 'r4', 'final'];
+const checks = [...required, 'db1','archive','close005850','account','bars','company','early','mcp'];
+const states = new Set(['ok','warn','error','unknown','wait']);
+const reasons = new Set(('checked timeout invalid offline identity restricted price emptyBook staleBook quote ' +
+  'unconfigured balance incomplete cash auth service integrity backup sync close partial schedule missing hold waiting closed space warmup sessions history earlyHold archiveChart').split(' '));
+const date = /^\d{4}-\d\d-\d\d$/;
+const kstDay = time => new Date(time + 32400000).toISOString().slice(0,10);
+const stamp = s => typeof s === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+09:00$/.test(s) && Number.isFinite(Date.parse(s));
+const valid = condition => { if (!condition) throw Error('invalid'); };
+
+// Only re-emit known checks and public numeric observations. No raw collector errors or credentials.
+export function projectHealth(data, now = Date.now()) {
+  valid(data.version === 1 && stamp(data.at) && data.date === data.at.slice(0,10)
+    && typeof data.session === 'boolean' && Date.parse(data.at) <= now);
+  const stale = data.date !== kstDay(now) || now - Date.parse(data.at) > 7 * 60000;
+  const active = ids => data.rows.paper010060 ? [...ids.filter(id=>id!=='r3' && id!=='r4'),
+    'paper010060','paper005850','paper005930'] : ids;
+  return checkRows(data,now,stale,active(checks),active(required).filter(id=>!['paper005850','paper005930'].includes(id)));
+}
+
+function checkRows(data,now,stale,checks,required) {
+  const rows = {};
+  for (const id of checks) {
+    if ((id === 'early' || id === 'mcp') && !data.rows[id]) {
+      rows[id] = {state:'unknown', reason:'missing', at:data.at, ms:0, lastOk:null, values:{}};
+      continue;
+    }
+    const {state,reason,at,ms,lastOk,values} = data.rows[id];
+    valid(states.has(state) && reasons.has(reason) && stamp(at) && at.slice(0,10) === data.date
+      && Date.parse(at) <= now && Number.isSafeInteger(ms) && ms >= 0
+      && (lastOk === null || stamp(lastOk) && Date.parse(lastOk) <= Date.parse(at)));
+    const safe = {};
+    for (const k of ['price','regular','continuous','limit','unit','free','count','total','minute']) {
+      if (values[k] != null) {
+        valid(Number.isSafeInteger(values[k]) && values[k] >= 0);
+        safe[k] = values[k];
+      }
+    }
+    if (typeof values.day === 'string' && date.test(values.day)) safe.day = values.day;
+    if (state === 'ok' && [...symbols,'010060'].includes(id))
+      valid(reason === 'quote' && safe.price > 0 && safe.limit === safe.price && safe.unit > 0 && safe.day);
+    if (reason === 'balance') valid(id === 'account' && state === 'ok' && safe.total == null);
+    if (id === 'account' && (safe.total != null || safe.count != null))
+      valid(safe.total === symbols.length && safe.count <= safe.total && (state === 'ok') === (safe.count === safe.total));
+    if (reason === 'sessions') valid(state === 'ok' && safe.regular > 0 && safe.price > 0);
+    rows[id] = {state,reason,at,ms,lastOk,values:safe};
+  }
+  const passed = id => rows[id].state === 'ok';
+  const count = symbols.filter(passed).length;
+  const sampled = symbols.some(id => !['wait','unknown'].includes(rows[id].state));
+  const issues = checks.filter(id => ['warn','error'].includes(rows[id].state));
+  const down = issues.some(id => rows[id].state === 'error' && !symbols.includes(id))
+    || sampled && count < 2;
+  const state = stale ? 'unknown' : down ? 'error' : issues.length ? 'warn'
+    : checks.some(id => rows[id].state === 'unknown') ? 'unknown' : 'ok';
+  const ready = !stale && data.session && required.every(passed)
+    && (rows.bars.state === 'wait' || passed('bars'));
+  return {at:data.at, session:data.session, stale, rows, state, issues:issues.length,
+    count, sampled, paperReady:ready, decisionEligible:false};
+}
+
+export async function swingHealth(root) {
+  if (!root) return {status:503, body:{state:'unknown'}};
+  try {
+    const file = join(root, 'latest.json');
+    const s = await lstat(file);
+    valid(s.isFile() && s.size <= 32768);
+    const body = projectHealth(JSON.parse(await readFile(file,'utf8')));
+    await quickHealth(root,body);
+    return {status:200, body};
+  } catch {
+    return {status:503, body:{state:'unknown'}};
+  }
+}
+
+
+// An optional live heartbeat; it never changes a trading readiness gate.
+async function quickHealth(root, body) {
+  const file = join(root,'quick.json');
+  let row = {state:'unknown', reason:'missing', at:body.at, lastOk:null, values:{}};
+  try {
+    const info = await lstat(file);
+    valid(info.isFile() && info.size <= 512);
+    const {at,ok,host} = JSON.parse(await readFile(file,'utf8'));
+    const age = Date.now()-Date.parse(at);
+    valid(stamp(at) && age >= 0 && age < 150000 && typeof ok === 'boolean');
+    if (ok) valid(typeof host === 'string' && /^[a-z0-9-]{1,63}\.trycloudflare\.com$/.test(host));
+    row = {state:ok?'ok':'error',reason:ok?'checked':'offline',at,lastOk:ok?at:null,values:ok?{host}:{}};
+  } catch (err) {
+    if (err.code === 'ENOENT') return;
+  }
+  body.rows.quick = row;
+  if (row.state !== 'ok') {
+    body.issues++;
+    if (body.state === 'ok') body.state = 'warn';
+  }
+}

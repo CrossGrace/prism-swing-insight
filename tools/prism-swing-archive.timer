@@ -1,0 +1,9 @@
+[Unit]
+Description=PRISM retrospective OCI chart refresh
+[Timer]
+OnCalendar=Mon..Fri *-*-* 07:55:00 Asia/Seoul
+OnCalendar=Mon..Fri *-*-* 16:55:00 Asia/Seoul
+OnCalendar=Mon..Fri *-*-* 20:25:00 Asia/Seoul
+Persistent=true
+[Install]
+WantedBy=timers.target

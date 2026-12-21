@@ -1,0 +1,303 @@
+from datetime import datetime
+import json
+
+import pytest
+
+from tools import swing_health as h
+
+
+def sample(day='2026-12-21', time='08:30'):
+    return datetime.fromisoformat(day+'T'+time+':00+09:00')
+
+
+def test_read_only_quotes(monkeypatch):
+    monkeypatch.setattr(h, 'daily_page', lambda c,s,dates,name: {dates[0]: {'stck_clpr': '184800'}})
+    code = '010060'
+    price = dict(stck_shrn_iscd=code, temp_stop_yn='N', mang_issu_cls_code='N', mrkt_warn_cls_code='00',
+                 stck_prpr='184800', stck_sdpr='184800', stck_llam='129400', stck_mxpr='240000', aspr_unit='100')
+    top = dict(askp1='0', bidp1='0', aspr_acpt_hour='082959')
+
+    def call(client, endpoint, tr, params):
+        assert params == {'FID_COND_MRKT_DIV_CODE': 'J', 'FID_INPUT_ISCD': code}
+        assert endpoint in ('quotations/inquire-price', 'quotations/inquire-asking-price-exp-ccn')
+        return dict(output=price, output1=top, output2=dict(stck_shrn_iscd=code, antc_cnpr='184700'))
+
+    monkeypatch.setattr(h, 'kis', call)
+
+    def check():
+        return h.quote(None, code, '2026-12-18', sample(), True)
+
+    assert check()['values']['unit'] == 100
+    top['aspr_acpt_hour'] = '200000'
+    assert check()['reason'] == 'staleBook'
+    price['temp_stop_yn'] = 'Y'
+    assert check()['reason'] == 'restricted'
+    price['stck_shrn_iscd'] = '034830'
+    assert check()['reason'] == 'identity'
+
+
+def test_no_secrets_or_fabricated_success():
+    at = sample()
+    row = h.measure(lambda: 1/0, at, {})
+    assert row['state'] == 'error' and row['lastOk'] is None
+    row = h.measure(lambda: (_ for _ in ()).throw(TimeoutError('secret')), at, row)
+    assert row['reason'] == 'timeout' and 'secret' not in json.dumps(row)
+    with pytest.raises(ValueError):
+        h.number('')
+
+
+def test_one_failure_does_not_skip_next_symbol(monkeypatch):
+    class Client:
+        def ensure_token(self):
+            return 'synthetic'
+    monkeypatch.setattr(h, 'minute_client', Client)
+    monkeypatch.delenv('KIS_CANO', raising=False)
+    monkeypatch.delenv('KIS_ACNT_PRDT_CD', raising=False)
+    monkeypatch.setattr(h, 'ACCOUNT', h.HOME/'nonexistent-test-file')
+    visited = []
+
+    def quote(client, code, *args):
+        visited.append(code)
+        if code == '012800':
+            raise ValueError('invalid')
+        return h.result()
+
+    monkeypatch.setattr(h, 'quote', quote)
+    rows = {}
+    h.probe(rows, sample(), '2026-12-18', True)
+    assert visited == ['034830','012800','009270','010060']
+    assert rows['012800']['state'] == 'error'
+    assert rows['account']['state'] == 'unknown'
+
+
+def test_timer_isolated_daily(monkeypatch, tmp_path):
+    monkeypatch.setattr(h, 'HOME', tmp_path)
+    monkeypatch.setattr(h.watch, 'HOME', tmp_path)
+    monkeypatch.setattr(h, 'PAPER', tmp_path)
+    monkeypatch.setattr(h.watch, 'REPLAY', tmp_path)
+    monkeypatch.setattr(h, 'calendar', lambda at: ('2026-12-18', None if at.day == 20 else {'open':'09:00'}))
+    for name in ['storage','services','market','dashboard','archive','schedule','quality']:
+        monkeypatch.setattr(h, name, lambda *a: h.result())
+    calls = []
+
+    def probe(rows, at, *args):
+        calls.append(at)
+        for key in ('auth', *h.QUOTES):
+            rows[key] = h.measure(h.result, at, {})
+
+    monkeypatch.setattr(h, 'probe', probe)
+    closed = h.collect(sample('2026-12-20'), {})
+    assert not calls and closed['rows']['auth']['reason'] == 'closed'
+    first = h.collect(sample(), closed)
+    second = h.collect(sample(), first)
+    late = h.collect(sample(time='08:56'), second)
+    assert calls == [sample()] and late['rows']['final']['reason'] == 'hold'
+    missed = h.collect(sample(time='08:56'), closed)
+    assert missed['rows']['auth']['state'] == 'unknown'
+
+
+def test_warmup_only_in_old_history(monkeypatch):
+    d = dict(symbol='010060', decisionEligible=False, missing=['WARMUP'], gaps=[], status='partial',
+             points=[dict(day='2026-12-17', indicators={'SMA20': None})] +
+                 [dict(day='2026-12-17', indicators={'SMA20': '100'}) for _ in range(118)] + [
+                     dict(day='2026-12-18', indicators={'SMA20': '100'})])
+    monkeypatch.setattr(h, 'local', lambda *args, **kw: d)
+    check = lambda: h.market(18790, '2026-12-18', sample().isoformat())
+    assert check()['state'] == 'ok'
+    d['points'][-1]['indicators']['SMA20'] = None
+    assert check()['state'] == 'warn'
+    d['gaps'] = ['2026-12-16']
+    assert check()['state'] != 'ok'
+
+
+def test_before_decision_guard_is_advisory():
+    rows = {k: h.result() for k in h.EARLY}
+    assert h.early(rows)['state'] == 'ok'
+    rows['verify'] = h.result('wait', 'waiting')
+    assert h.early(rows)['state'] == 'warn'
+    rows['verify'] = h.result()
+    rows['account'] = h.result('unknown', 'unconfigured')
+    assert h.early(rows)['state'] == 'ok'
+
+
+def test_account_uses_private_inquiry_file_only(monkeypatch, tmp_path):
+    for key in ('KIS_CANO', 'KIS_ACNT_PRDT_CD'):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(h, 'ACCOUNT', tmp_path/'account')
+    assert h.account(None, {})['reason'] == 'unconfigured'
+    h.ACCOUNT.write_text(json.dumps(h.account_ids('00000000', '00')))
+    h.ACCOUNT.chmod(0o644)
+    with pytest.raises(ValueError):
+        h.account(None, {})
+    h.ACCOUNT.chmod(0o600)
+    calls = []
+
+    def inquire(client, api, tr, params):
+        calls.append(api)
+        if api == 'trading/inquire-balance':
+            return dict(output2=[dict(tot_evlu_amt='500')])
+        assert api == 'trading/inquire-psbl-order'
+        return dict(output=dict(ord_psbl_cash='100', nrcvb_buy_qty='1'))
+
+    monkeypatch.setattr(h, 'kis', inquire)
+    rows = {code: h.result(limit=100) for code in h.QUOTES}
+    assert h.account(None, rows) == h.result(reason='balance')
+    assert calls == ['trading/inquire-balance']
+    monkeypatch.setenv('KIS_CANO', '00000000')
+    with pytest.raises(ValueError):
+        h.account(None, rows)
+
+
+def test_partial_archive_needs_complete_session(monkeypatch):
+    from types import SimpleNamespace
+    from tools import watch_prices as w
+    day = '2026-12-18'
+    bar = dict(first='090000', last='151900', minutes=380, close=100)
+    item = dict(entity='KR.010060', day=day, slot='1d', source='sessions.v1',
+                quality='partial', origin='reconstructed', payload=bar)
+    snap = dict(decisionEligible=False, status='partial', revisionIssues=[], chart=[item])
+    monkeypatch.setattr(h, 'local', lambda p, path, **kw: snap if path.endswith('asof') else dict(items=[item]))
+    session = SimpleNamespace(open_at=w.instant(day+'T09:00:00+09:00'), close_at=w.instant(day+'T15:30:00+09:00'))
+    monkeypatch.setattr(w, 'Store', lambda _: SimpleNamespace(cal=SimpleNamespace(session=lambda _: session)))
+    monkeypatch.setattr(w, 'now', lambda: sample().isoformat())
+    assert h.archive(day, sample())['reason'] == 'archiveChart'
+    bar['minutes'] = 379
+    assert h.archive(day, sample())['state'] == 'warn'
+    bar['minutes'] = 380
+    snap['revisionIssues'].append('invalid')
+    assert h.archive(day, sample())['state'] == 'warn'
+
+
+@pytest.mark.parametrize('day,manual,expected', [
+    (20, True, True), (21, False, True), (22, False, True), (23, False, True),
+    (24, False, False), (28, False, False)])
+def test_account_probe_is_bounded_and_never_requests_oci(monkeypatch, day, manual, expected):
+    from pathlib import Path
+    service = (Path(h.__file__).parent/'prism-swing-health.service').read_text()
+    key = 'PRISM_SWING_PENNY_DATES'
+    dates = next(line.split('=', 2)[2] for line in service.splitlines() if line.startswith('Environment='+key+'='))
+    monkeypatch.setenv(key, dates)
+    monkeypatch.setenv('KIS_CANO', '00000000')
+    monkeypatch.setenv('KIS_ACNT_PRDT_CD', '00')
+
+    class Client:
+        def ensure_token(self):
+            return 'synthetic'
+
+    monkeypatch.setattr(h, 'minute_client', Client)
+    monkeypatch.setattr(h, 'quote', lambda client, code, *args: h.result(limit=100 if code in h.PENNY else 200))
+    requested = []
+
+    def inquire(client, endpoint, tr, params):
+        if endpoint == 'trading/inquire-balance':
+            requested.append('balance')
+            return dict(output2=[dict(tot_evlu_amt='100')])
+        assert (endpoint, tr) == ('trading/inquire-psbl-order', 'TTTC8908R')
+        requested.append(params['PDNO'])
+        return dict(output=dict(ord_psbl_cash='100', nrcvb_buy_qty='1'))
+
+    monkeypatch.setattr(h, 'kis', inquire)
+    rows = {}
+    h.probe(rows, sample(f'2026-12-{day}'), '2026-12-18', not manual, manual)
+    assert requested == ['balance'] + (['034830', '012800', '009270'] if expected else [])
+    assert rows['account']['state'] == 'ok'
+    assert rows['account']['values'] == (dict(count=3, total=3) if expected else {})
+    assert rows['account']['reason'] == ('checked' if expected else 'balance')
+    assert rows[h.OCI]['state'] == 'ok'
+
+
+def test_penny_inquiries_continue_after_missing_or_failed_symbol(monkeypatch):
+    monkeypatch.setenv('KIS_CANO', '00000000')
+    monkeypatch.setenv('KIS_ACNT_PRDT_CD', '00')
+    rows = {k: h.result(limit=100) for k in h.PENNY}
+    calls = []
+
+    def inquire(client, endpoint, tr, params):
+        if endpoint == 'trading/inquire-balance':
+            return dict(output2=[dict(tot_evlu_amt='100')])
+        calls.append(params['PDNO'])
+        if params['PDNO'] == '012800':
+            raise TimeoutError('private')
+        qty = '0' if params['PDNO'] == '034830' else '1'
+        return dict(output=dict(ord_psbl_cash='100', nrcvb_buy_qty=qty))
+
+    monkeypatch.setattr(h, 'kis', inquire)
+    rows['034830'] = h.result('warn', 'emptyBook')
+    assert h.account(None, rows, penny_test=True) == h.result('error','timeout',count=1,total=3)
+    assert calls == ['012800', '009270']
+
+    calls.clear()
+    rows['034830'] = h.result(limit=100)
+    rows['012800'] = h.result('warn', 'emptyBook')
+    assert h.account(None, rows, penny_test=True) == h.result('warn','cash',count=1,total=3)
+    assert calls == ['034830', '009270']
+
+
+def test_private_equity_uses_only_matching_read_only_inquiries(monkeypatch):
+    from tools.swing_equity import inspect_equity
+    monkeypatch.setattr(h, 'inquiry_ids', lambda: {'CANO': 'PRIVATE'})
+    calls = []
+
+    def inquire(client, endpoint, tr, params):
+        calls.append((endpoint, tr))
+        if tr == 'TTTC8434R':
+            return dict(output2=[dict(tot_evlu_amt='200000', dnca_tot_amt='100000', scts_evlu_amt='100000',
+                                     nass_amt='200000', nxdy_excc_amt='100000', prvs_rcdl_excc_amt='100000',
+                                     tot_loan_amt='0')])
+        if tr == 'CTRP6548R':
+            return dict(output2=dict(tot_asst_amt='200000', crdt_fncg_amt='0', thdt_rcvb_amt='0', cma_auto_loan_amt='0'))
+        if tr == 'FHKST01010100':
+            return dict(output=dict(stck_shrn_iscd='005850', temp_stop_yn='N', stck_prpr='50000'))
+        assert params['PDNO'] == '005850' and params['ORD_UNPR'] == '50000'
+        return dict(output=dict(ord_psbl_cash='80000', nrcvb_buy_amt='79000', nrcvb_buy_qty='1', max_buy_qty='90'))
+
+    monkeypatch.setattr(h, 'kis', inquire)
+    assert inspect_equity(None,'005850') == dict(equity=200000, cash=100000, stock=100000,
+                                                price=50000, available=80000, noMargin=79000, maxQty=1,
+                                                net=200000, nextCash=100000, settlement=100000, loans=0,
+                                                total=200000, credit=0, unpaid=0, cmaLoan=0)
+    assert calls == [('trading/inquire-balance', 'TTTC8434R'), ('trading/inquire-account-balance', 'CTRP6548R'),
+                     ('quotations/inquire-price', 'FHKST01010100'),
+                     ('trading/inquire-psbl-order', 'TTTC8908R')]
+    with pytest.raises(ValueError):
+        inspect_equity(None, '005930')
+
+
+def test_cash_trade_settlement_bridge_never_fills_unknowns(monkeypatch):
+    from tools.swing_equity import inspect_equity
+    monkeypatch.setattr(h, 'inquiry_ids', lambda: {'CANO':'PRIVATE'})
+    totals=dict(tot_evlu_amt='99997', nass_amt='99997', scts_evlu_amt='0', dnca_tot_amt='100000',
+                nxdy_excc_amt='100000',prvs_rcdl_excc_amt='99997',tot_loan_amt='0',
+                thdt_buy_amt='993',thdt_sll_amt='991',thdt_tlex_amt='1')
+    assets=dict(tot_asst_amt='100000',tot_dncl_amt='100000',crdt_fncg_amt='0',thdt_rcvb_amt='0',
+                cma_auto_loan_amt='0')
+    def query(client,path,tr,params):
+        return {'TTTC8434R':{'output2':[totals]},'CTRP6548R':{'output2':assets},
+                'FHKST01010100':{'output':dict(stck_shrn_iscd='005850',temp_stop_yn='N',stck_prpr='50000')},
+                'TTTC8908R':{'output':dict(ord_psbl_cash='90000',nrcvb_buy_amt='89000',nrcvb_buy_qty='1')}}[tr]
+    monkeypatch.setattr(h,'kis',query)
+    assert inspect_equity(None,'005850')['settledDifference']
+    totals['thdt_tlex_amt']='0'
+    assert not inspect_equity(None,'005850')['settledDifference']
+    totals['thdt_tlex_amt']=''
+    with pytest.raises(ValueError): inspect_equity(None,'005850')
+
+
+def test_connector_health_uses_quick_when_installed(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    monkeypatch.setattr(h, "HOME", tmp_path)
+    calls = []
+
+    def active(cmd, **kwargs):
+        units = cmd[3:]
+        calls.append(units)
+        return SimpleNamespace(stdout="active\n" * len(units))
+
+    monkeypatch.setattr(h.subprocess, "run", active)
+    assert h.services()["state"] == "ok"
+    assert "prism-private-cloudflared" in calls[-1]
+    (tmp_path/"quick.json").write_text("{}")
+    assert h.services()["state"] == "ok"
+    assert "prism-private-release-proxy" in calls[-1]
+    assert "prism-quick-access" in calls[-1]
+    assert "prism-private-cloudflared" not in calls[-1]

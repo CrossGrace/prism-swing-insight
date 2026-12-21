@@ -9,6 +9,8 @@ import simulationRuns from '../server/handlers/simulation-runs.mjs';
 import {POINT_A} from '../dashboard/swing/policy-lab/runtime/point-a.mjs';
 import {closePrismLocalStores, requestTable} from '../tools/prism_local_store.mjs';
 import {orderPlanVersion} from '../tools/agent_order_plans.mjs';
+import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
+import {mockBroker, mockExecution} from '../dashboard/swing/policy-lab/runtime/kis-mock.mjs';
 
 const ticker = '010060';
 const warmup = '2026-11-25';
@@ -17,6 +19,86 @@ const observed = '2026-11-27';
 const datasetId = 'a'.repeat(64);
 const policy = {...POINT_A.policy, name: 'S2 로컬 모의 계획'};
 const ownerId = 'owner-a';
+
+test('live and paper HTTP endpoints share a mock ledger and never contact KIS', async t => {
+  await withRoot(async root => {
+    await seedScenario(root);
+    const server = createLocalDashboardServer();
+    await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+    t.after(()=>server.close());
+    const origin = 'http://127.0.0.1:'+server.address().port;
+    const http = globalThis.fetch;
+    const forbidden = t.mock.method(globalThis,'fetch',()=>{throw Error('external request');});
+    const post = async (path,body) => {
+      const res = await http(origin+'/api/'+path,{method:'POST',headers:{origin,
+        'sec-fetch-site':'same-origin','x-prism-account':'read','content-type':'application/json'},
+        body:body && JSON.stringify(body)});
+      return {status:res.status,data:await res.json()};
+    };
+    const id = uuidFor(992);
+    const input = requestInput({id});
+    for (const executionMode of [undefined,'live','real'])
+      assert.equal((await post('live-runs',{...input,executionMode})).status,400);
+    const preview = await post('simulation-runs',{...input,persistResult:false});
+    const live = await post('live-runs',input);
+    assert.equal(live.status,201,JSON.stringify(live.data.message));
+    const result = live.data.result;
+    const expected = preview.data.result.execution.account;
+    assert.deepEqual(result.execution.account,expected);
+    assert.equal(expected.rows.length,result.events.length+result.metrics.dailyEquity.length);
+    assert.equal(expected.executions.fills.length,result.events.length);
+    assert.equal(expected.rows[0].cash,result.metrics.dailyEquity.at(-1).cash);
+    const snapshot = async () => (await http(origin+'/api/gui/v1/snapshot?ticker='+ticker+'&view=live-status')).json();
+    const {account} = await snapshot();
+    assert.equal(account.state,'mock');
+    assert.equal(account.now.equity,expected.rows[0].equity);
+    assert.equal(account.daily.length,result.metrics.dailyEquity.length);
+    assert.equal(account.fills.length,result.events.length);
+    assert.equal(account.fills[0].held,result.events[0].sharesHeld);
+    assert.equal(account.fills[0].cash,result.events[0].cash);
+    assert.doesNotMatch(JSON.stringify(account),/orderId|idempotencyKey|owner_id|apiCalls/);
+    const commands = [{op:'buy',id:'one',price:1,qty:1},{op:'amend',id:'two',orderId:'one',price:2,qty:1},
+      {op:'openOrders'},{op:'cancel',id:'three',orderId:'one'},{op:'openOrders'}];
+    for (const name of ['kis','paper']) {
+      const path = 'gui/v1/'+name+'-account?ticker='+ticker+'&run='+id;
+      const saved = await post(path);
+      assert.deepEqual(saved.data,{...expected,run:id});
+      const trial = await post(path,{mode:'mock',commands});
+      assert.equal(trial.data.replies[0].fields.PDNO,ticker);
+      assert.equal(trial.data.replies[0].trId,'TTTC0012U');
+      assert.equal(trial.data.replies[1].fields.RVSE_CNCL_DVSN_CD,'01');
+      assert.equal(trial.data.replies[3].fields.RVSE_CNCL_DVSN_CD,'02');
+      assert.equal(trial.data.replies[2].orders[0].price,2);
+      assert.deepEqual(trial.data.replies[4].orders,[]);
+      assert.equal((await post(path,{mode:'live',commands})).status,400);
+      assert.deepEqual((await post(path)).data,saved.data);
+    }
+    result.events[0].cash += 1;
+    assert.throws(()=>mockExecution(result,id,ticker));
+    assert.equal(forbidden.mock.callCount(),0);
+  });
+});
+
+test('partial fills, buying power, share reservations and retries',()=>{
+  const {request,fill} = mockBroker(ticker,1000);
+  const order = {op:'buy',id:'a',price:100,qty:8};
+  assert.deepEqual(request(order),request(order));
+  assert.equal(request({op:'buyingPower'}).available,200);
+  assert.throws(()=>request({...order,id:'b'}));
+  assert.throws(()=>request({...order,qty:1}));
+  fill('a',{shares:3,price:99,amount:297,fee:1,tax:0});
+  assert.equal(request({op:'openOrders'}).orders[0].remaining,5);
+  assert.equal(request({op:'balance',price:100}).cash,702);
+  request({op:'cancel',id:'cancel',orderId:'a'});
+  assert.equal(request({op:'buyingPower'}).available,702);
+  request({op:'sell',id:'sell',qty:2,price:100});
+  assert.equal(request({op:'sellable'}).sellable,1);
+  assert.throws(()=>request({op:'sell',id:'short',qty:2,price:100}));
+  assert.throws(()=>request({op:'amend',id:'edit',orderId:'sell',qty:4,price:100}));
+  fill('sell',{shares:2,price:100,amount:200,fee:1,tax:1});
+  assert.equal(request({op:'balance',price:100}).cash,900);
+  assert.throws(()=>fill('sell',{shares:2,price:100,amount:200,fee:1,tax:1}));
+});
 
 function bars(low, high) {
   return [

@@ -1,0 +1,22 @@
+[Unit]
+Description=PRISM local read-only Swing MCP
+After=prism-private-release-proxy.service
+Wants=prism-private-release-proxy.service
+
+[Service]
+Type=exec
+WorkingDirectory=%h/.local/share/prism-status-mcp/current
+Environment=PRISM_DISABLE_SIGNAL_PUBLISH=1 PYTHONDONTWRITEBYTECODE=1 TZ=Asia/Seoul
+Environment=PRISM_MCP_CERT=%h/.config/prism-status-mcp/server.crt
+Environment=PRISM_MCP_KEY=%h/.config/prism-status-mcp/server.key
+UnsetEnvironment=PRISM_MCP_TOKEN
+ExecStart=%h/.local/share/prism-status-mcp/venv/bin/python -m tools.status_mcp.server
+Restart=always
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+LockPersonality=true
+LimitCORE=0
+
+[Install]
+WantedBy=default.target

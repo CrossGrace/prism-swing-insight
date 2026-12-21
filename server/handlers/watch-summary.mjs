@@ -1,0 +1,235 @@
+// Local watchlist publication only. Never dispatch collectors or share DB reader credentials.
+import {lstat, readFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {archiveRuns,dailyRun,sessions} from './watch-paper.mjs';
+import {DatabaseSync} from 'node:sqlite';
+
+const views = new Set(['live-status','live-policy','paper-policy','market-intelligence','agentic-decision']);
+const symbol = value => typeof value==='string' && /^[0-9]{6}$/.test(value);
+const text = (value,n=64) => typeof value==='string' ? value.slice(0,n) : null;
+const num = value => Number.isFinite(value) ? value : null;
+const fields = (obj,keys) => Object.fromEntries(keys.split(' ').map(k=>[k,num(obj?.[k])]));
+const list = value => Array.isArray(value) ? value : [];
+const day = value => /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
+
+async function json(dir,name) {
+  const file=join(dir,name+'.json');
+  const stat=await lstat(file);
+  if(!stat.isFile() || stat.size>2_000_000) throw Error('INVALID_PUBLICATION');
+  return JSON.parse(await readFile(file,'utf8'));
+}
+
+export async function registry(root) {
+  if(!root) return [];
+  if(!(await lstat(root)).isDirectory()) throw Error('INVALID_ROOT');
+  const entries=Object.entries(await json(root,'symbols'));
+  if(!entries.length || entries.length>5000) throw Error('INVALID_REGISTRY');
+  return entries.map(([ticker,name])=>{
+    if(!symbol(ticker) || typeof name!=='string' || !name.trim() || name.length>50 || /[\x00-\x1f]/.test(name))
+      throw Error('INVALID_IDENTITY');
+    return {ticker,name};
+  });
+}
+
+function prices(row) {
+  const d=row.daily, m=row.minute;
+  return {
+    status:row.lastAttempt?.status==='ERROR'?'ERROR':text(row.status),asOf:text(row.as_of),
+    daily:{...fields(d,'count close regularClose afterClose sma121'),through:day(d.through),
+      closeStatus:text(d.closeStatus),closeVerified:d.closeVerified===true,afterMinute:text(d.afterMinute)},
+    minute:{...fields(m,'count gaps days lastPrice'),through:day(m.through),last:text(m.last)},
+    patterns:Object.fromEntries(['1m','5m','1d','1w'].map(k=>{
+      const p=row.patterns?.[k];
+      return [k,{status:text(p?.status),...fields(p,'matches eligible')}];
+    })),
+  };
+}
+
+// Only the most recent published daily window and last minute session, as of prices.json.
+// Rank revisions before dropping exclusions to avoid resurrecting a quarantined bar.
+async function charts(root,ticker,p,dailyOnly=false) {
+  const folder=join(root,'market'), file=join(folder,'mi.sqlite3');
+  if(!p || !Number.isFinite(Date.parse(p.asOf)) || Date.parse(p.asOf)>Date.now() ||
+      !(await lstat(folder)).isDirectory() || !(await lstat(file)).isFile()) return null;
+  const db=new DatabaseSync(file,{readOnly:true});
+  try {
+    db.exec('PRAGMA query_only=ON; BEGIN');
+    const cfg=JSON.parse(db.prepare('SELECT calendar FROM db1_config').get().calendar);
+    if(cfg.watch_prices!==1 || !cfg.symbols.includes(ticker)) return null;
+    const query=db.prepare(`WITH versions AS (
+      SELECT b.start,b.ohlcv,b.confirmed,b.written,
+        row_number() OVER(PARTITION BY b.end ORDER BY b.available DESC,r.seen DESC,b.rowid DESC) AS n
+      FROM db1_bars b JOIN db1_raw r USING(id) WHERE b.symbol=? AND b.interval=? AND b.origin='receipt' AND b.basis='unadjusted'
+      AND b.start>=? AND b.end<=? AND b.written<=? AND b.available<=?)
+      SELECT start,ohlcv,written FROM versions WHERE n=1 AND confirmed=1 ORDER BY start DESC LIMIT ?`);
+    const chart=(interval,through,limit)=>{
+      if(!through) return [];
+      const minute=interval==='1m';
+      const since=minute?through+'T00:00:00.000000+00:00':'';
+      return query.all(ticker,interval,since,p.asOf,p.asOf,p.asOf,limit).map(r=>{
+        const kst=new Date(Date.parse(r.start)+9*3600000).toISOString(), date=kst.slice(0,10);
+        const raw=JSON.parse(r.ohlcv);
+        const payload=Object.fromEntries(['open','high','low','close','volume'].map(k=>[k,Number(raw[k])]));
+        if(date>through || (minute && date!==through) || !Object.values(payload).every(n=>Number.isFinite(n)&&n>0) ||
+           payload.low>Math.min(payload.open,payload.close) || payload.high<Math.max(payload.open,payload.close))
+          throw Error('INVALID_BAR');
+        return {day:date,slot:minute?'1m:'+kst.slice(11,16).replace(':','')+'00':'1d',
+          entity:'KR.'+ticker,payload,written:r.written};
+      });
+    };
+    return {'1d':chart('1d',p.daily.through,121),'1m':dailyOnly?[]:chart('1m',p.minute.through,400)};
+  } finally { db.close(); }
+}
+
+function company(row) {
+  const sections=(values,reference)=>list(values).slice(0,4).map(s=>({
+    id:text(s.id),summary:text(s.summary,2000),reference,
+    sources:list(s.sources).slice(0,6).flatMap(source=>{
+      const url=URL.parse(source?.url);
+      if(url?.protocol!=='https:' || url.username || url.password) return [];
+      const link=url.hostname==='dart.fss.or.kr' && /^\d{14}$/.test(url.searchParams.get('rcpNo'))
+        ? 'https://dart.fss.or.kr/dsaf001/main.do?rcpNo='+url.searchParams.get('rcpNo') : null;
+      return [{title:text(source.title,100),host:url.hostname,date:day(source.date),link}];
+    }),
+  }));
+  return {date:day(row.report_date),phase:text(row.phase),status:text(row.status),received:text(row.collected_at),
+    sections:[...sections(row.sections,row.phase==='reference'),...sections(row.profile?.sections,true)]};
+}
+
+function diagnostics(v) {
+  return v.mode==='MINUTE_DIAGNOSTIC'?{dates:list(v.dates).map(day).slice(-2),status:text(v.status),
+    count:num(v.minute_execution_metrics?.count),signals:num(v.signals)}:null;
+}
+
+function simulation(row,audit,view) {
+  if(row.mode!=='PRICE_ONLY_RESEARCH' || row.version!==1 || !Number.isInteger(row.completed) ||
+     !Number.isInteger(row.expected) || row.completed<0 || row.completed>row.expected) return null;
+  const result={status:text(row.status),from:day(row.from),to:day(row.to),
+    ...fields(row,'days completed expected'),coverage:fields(row.coverage,'sessions bars missingMinutes')};
+  if(row.status!=='COMPLETE') return result;
+  if(row.completed!==row.expected || !row.expected || row.execution!=='krx-equities-v1' ||
+     row.retrospective!==true || !row.source || row.source!==audit?.source) return null;
+  // Legacy R3 publications have no candidate ID or sizing tag.
+  if([row,audit].some(v=>'candidateId' in v || 'sizing' in v)) {
+    if(![row,audit].every(v=>v.candidateId===384872 && v.sizing==='R4_MARKED_EQUITY_V1')) return null;
+    const plans=Object.entries(audit.audit.plans);
+    if(!result.from || !result.to || plans.length!==row.completed || row.days!==row.completed) return null;
+    const rejected=new Set();
+    for(const [date,p] of plans) {
+      if(!day(date) || date<row.from || date>row.to) return null;
+      if(p.status==='INVALID') {
+        if(p.entryDip!==null || p.action!=null || audit.audit.amendments?.[date]!=null) return null;
+        rejected.add(date);
+        continue;
+      }
+      if(!['ALLOW','WAIT'].includes(p.status) || !Number.isFinite(p.entryDip) ||
+         p.entryDip<7.5 || p.entryDip>12.5 || p.spacing!==0.75 ||
+         JSON.stringify(p.weights)!=='[10,10,10,20,20,30,0]' || JSON.stringify(p.targets)!=='[7,9,11]') return null;
+      if(p.action!=null && (!['ALLOW','WAIT','AVOID'].includes(p.action) ||
+          (p.action==='AVOID')!==(p.status==='WAIT'))) return null;
+    }
+    if(rejected.size) {
+      if(!audit.audit.amendments || [audit.audit.fills,audit.audit.stressFills].some(book=>
+        book.candidate.some(e=>e.side==='buy' && rejected.has(e.date)))) return null;
+      result.invalidDates=[...rejected].sort();
+    }
+    result.candidatePolicy='R4';
+  }
+  if(view==='agentic-decision') {
+    const plans=Object.entries(audit.audit.plans);
+    if(plans.length!==row.completed) return null;
+    result.plans=plans.map(([date,p])=>({date:day(date),status:text(p.status),entryDip:num(p.entryDip),
+      ...(result.candidatePolicy==='R4' && p.action?{action:p.action}:{})}))
+      .sort((a,b)=>b.date.localeCompare(a.date));
+  }
+  if(view==='paper-policy') {
+    result.costs=fields(row.costs,'capital feeBps sellTaxBps slipBps stressSlipBps');
+    for(const band of ['normal','stress']) {
+      result[band]={};
+      for(const key of ['fixed','candidate']) {
+        const m=row[band][key];
+        if(!Number.isFinite(m.net) || m.count!==m.trades.length || m.count!==m.wins+m.losses) return null;
+        result[band][key]={...fields(m,'net drawdown count wins losses winRate avgWin avgLoss payoff'),
+          trades:m.trades.slice(-100).map(t=>({opened:day(t.opened),closed:day(t.closed),reason:text(t.reason),
+            ...fields(t,'net pnl maxFavorable maxAdverse')}))};
+      }
+    }
+  }
+  return result;
+}
+
+export async function watchSnapshot(root,query) {
+  const ticker=query.get('ticker'), view=query.get('view');
+  const requested=view==='paper-policy' && query.has('date');
+  if(!symbol(ticker) || !views.has(view) || query.size!==(requested?3:2) || requested && !day(query.get('date'))) return {status:400,body:{state:'invalid'}};
+  const item=(await registry(root)).find(entry=>entry.ticker===ticker);
+  if(!item) return {status:404,body:{state:'unregistered'}};
+  const dir=join(root,ticker);
+  async function load(file,extract) {
+    try {
+      if(!(await lstat(dir)).isDirectory()) return null;
+      const v=await json(dir,file);
+      if((v.ticker??v.symbol)!==ticker || (v.symbol!=null && v.symbol!==ticker) ||
+         (file==='company' && v.name!==item.name) ||
+         (file!=='audit' && v.decisionEligible!==false) || v.synthetic) return null;
+      return await extract(v);
+    } catch { return null; }
+  }
+  if(requested) {
+    const target=query.get('date');
+    const bars=await load('simulation',async row=>{
+      const audit=await load('audit',v=>v);
+      if(!simulation(row,audit,'paper-policy')) return null;
+      const found=(await sessions(dir,ticker,row)).find(([d])=>d===target);
+      return found?.[1].map(b=>b.slice(0,6));
+    });
+    return bars?{status:200,body:{ticker,view,date:target,bars}}:{status:404,body:{state:'unavailable'}};
+  }
+  const watch={...item,decisionEligible:false};
+  if(view==='live-status' || view==='market-intelligence') {
+    watch.prices=await load('prices',prices);
+    watch.charts=await charts(root,ticker,watch.prices).catch(()=>null);
+    if(view==='market-intelligence') watch.company=await load('company',company);
+  } else {
+    watch.diagnostic=await load('diagnostic',diagnostics);
+    if(view==='paper-policy') {
+      watch.runs=[];
+      const p=await load('prices',prices);
+      watch.dailyStatus='UNAVAILABLE';
+      const daily=await load('daily-replay',async row=>{
+        if(!p || p.status==='ERROR') return null;
+        let vintage=p;
+        if(p.asOf!==row.as_of) {
+          // Keep the user's last daily research ledger alongside newer forward prices.
+          if(!day(row.end) || !(Date.parse(row.as_of)<Date.parse(p.asOf))) return null;
+          const selected=await json(join(dir,'forward'),'selection');
+          if(selected.ticker!==ticker || selected.mode!=='PAPER_ONLY' || selected.decisionEligible!==false)return null;
+          vintage={...p,asOf:row.as_of,daily:{through:row.end}};
+          watch.dailyFrozen=true;
+          watch.asOf=row.as_of;
+        }
+        if(['GAP','INSUFFICIENT'].includes(row.status)) {
+          watch.dailyStatus=row.status;
+          return null;
+        }
+        return dailyRun(row,vintage,(await charts(root,ticker,vintage,true))['1d']);
+      });
+      if(daily) {
+        watch.runs.push(daily);
+        watch.dailyStatus='COMPLETE';
+        if(!watch.dailyFrozen) watch.asOf=p.asOf;
+      }
+    }
+    watch.simulation=await load('simulation',async row=>{
+      const audit=await load('audit',v=>v);
+      const result=simulation(row,audit,view);
+      if(view==='paper-policy' && result?.status==='COMPLETE') {
+        watch.archiveStatus='UNVERIFIED';
+        watch.runs.unshift(...await archiveRuns(dir,ticker,row,audit));
+        watch.archiveStatus='COMPLETE';
+      }
+      return result;
+    });
+  }
+  return {status:200,body:{ticker,view,watch}};
+}

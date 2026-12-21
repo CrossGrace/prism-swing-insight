@@ -1,0 +1,10 @@
+[Unit]
+Description=PRISM SL company reference at 08:18 KST
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 08:18:00 Asia/Seoul
+AccuracySec=5s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

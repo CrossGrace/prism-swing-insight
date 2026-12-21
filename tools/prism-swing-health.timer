@@ -1,0 +1,14 @@
+[Unit]
+Description=PRISM Swing health and trading-day quote checks
+
+[Timer]
+OnBootSec=45s
+OnCalendar=*-*-* *:00/5:15 Asia/Seoul
+OnCalendar=Mon..Fri *-*-* 08:18,35,38,52,55,56:35 Asia/Seoul
+OnCalendar=Mon..Fri *-*-* 09:38:35 Asia/Seoul
+OnCalendar=Mon..Fri *-*-* 09..16:04:50 Asia/Seoul
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

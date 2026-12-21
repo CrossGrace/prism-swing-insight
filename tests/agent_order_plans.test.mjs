@@ -229,5 +229,7 @@ test('simulation-runs POST invokes only mock buy/sell functions for fills', asyn
   assert.deepEqual(run.result.execution.apiCalls.map(call => call.functionName),
     run.result.events.map(event => event.side));
   assert.ok(run.result.execution.apiCalls.every(call => call.status === 'accepted' && call.mode === 'mock'));
+  assert.equal(run.result.execution.account.executions.fills.length,run.result.events.length);
+  assert.equal(run.result.execution.account.rows[0].cash,run.result.metrics.dailyEquity.at(-1).cash);
   assert.equal(fetch.mock.callCount(), 2);
 });

@@ -1,3 +1,6 @@
+import {watchSnapshot} from './watch-summary.mjs';
+import {miSnapshot} from './mi-reader.mjs';
+import {accountSnapshot} from './kis-account.mjs';
 import {readDashboardSnapshot} from '../../tools/prism_local_store.mjs';
 import {verifiedMarketStore} from '../../tools/local_market_intelligence_intake.mjs';
 import * as marketTables from '../../tools/market_intelligence_tables.mjs';
@@ -151,9 +154,12 @@ function replay(result, summary, store) {
   return {
     completedCount: Number.isSafeInteger(summary.count) && summary.count > 0 ? summary.count : null,
     policy: policy(result.policy),
+    capital: Number.isFinite(result.metrics?.initialCapital) ? result.metrics.initialCapital : null,
+    daily: list(result.metrics?.dailyEquity).length<=1000 ?
+      list(result.metrics?.dailyEquity).map(row=>pick(row,'date equity')) : [],
     orders: rows(result.orders, 'id date time activeMinute side stage limit weight status reason fillTime reductionPct', 'order'),
-    fills: rows(result.events, 'id campaignId date time side price shares reason strategy sharesHeld', 'fill'),
-    exits: rows(result.trades, 'id exitDate exit sell shares reason strategy', 'exit'),
+    fills: rows(result.events, 'id campaignId date time side price shares amount reason strategy sharesHeld realizedPnl fee tax', 'fill'),
+    exits: rows(result.trades, 'id exitDate exit sell shares reason strategy net', 'exit'),
     audit: rows(result.metrics?.supervisorAudit, 'date time action', 'audit'),
     decisions: records.map(decision),
     coverage: pick(comparison, 'expected'),
@@ -185,22 +191,29 @@ function dataset(db, ticker, id) {
 
 export async function guiSnapshot(query, root) {
   const ticker = query.get('ticker'), view = query.get('view'), id = query.get('run');
+  // A legacy selector entry alone does not mean that issuer has been enrolled.
+  if (process.env.PRISM_WATCH_ROOT && ticker!=='010060' && (!TICKERS.has(ticker) || query.size===2)) {
+    const result=await watchSnapshot(process.env.PRISM_WATCH_ROOT,query);
+    if (result.status!==404 || !TICKERS.has(ticker)) return result;
+  }
+  if (view === 'market-intelligence') return miSnapshot(query);
   const review = ['live-policy', 'paper-policy'].includes(view);
-  if (!TICKERS.has(ticker) || !review && !['live-status', 'market-intelligence', 'agentic-decision'].includes(view)
+  if (!TICKERS.has(ticker) || !review && !['live-status', 'agentic-decision'].includes(view)
       || id !== null && (!review || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id))
       || query.size !== (id === null ? 2 : 3)) return {status: 400, body: {state: 'invalid'}};
   return readDashboardSnapshot(async (db, read) => {
     const ok = body => ({status: 200, body: {view, ticker, ...body}});
-    if (view === 'live-status') return ok({series: prices(dataset(db, ticker, null))});
+    if (view === 'live-status') return ok({account:accountSnapshot(db,ticker),series: prices(dataset(db, ticker, null))});
     if (!review) {
       const cutoff = Date.now();
       const store = await verifiedMarketStore(read, cutoff);
-      if (view === 'market-intelligence') return ok(marketPresentation(store, ticker, cutoff));
       return ok({decisions: store(DECISIONS, {ticker: 'eq.' + ticker, order: 'target_date.desc', limit: 30}).filter(row => !row.synthetic).map(decision)});
     }
     // Project summaries in SQLite. Never materialize the entire replay archive in JS.
     const runs = db.prepare(`SELECT json_extract(value_json,'$.id') id,
-      json_extract(value_json,'$.summary.name') name, json_extract(value_json,'$.created_at') created
+      json_extract(value_json,'$.summary.name') name, json_extract(value_json,'$.created_at') created,
+      json_extract(value_json,'$.summary.start') start, json_extract(value_json,'$.summary.end') end,
+      json_extract(value_json,'$.summary.net') net, json_extract(value_json,'$.summary.count') count
       FROM prism_records WHERE table_name='prism_simulation_runs'
       AND coalesce(json_extract(value_json,'$.synthetic'),0)=0 AND coalesce(json_extract(value_json,'$.result.synthetic'),0)=0
       AND json_extract(value_json,'$.owner_id')='local' AND json_extract(value_json,'$.summary.ticker')=?
@@ -212,11 +225,23 @@ export async function guiSnapshot(query, root) {
     const run = row && JSON.parse(row.value_json);
     if (!run || run.synthetic || run.result?.synthetic || run.id !== selected || run.owner_id !== 'local' || run.summary?.ticker !== ticker)
       return {status: 404, body: {state: 'unavailable'}};
+    if (!runs.some(row=>row.id===selected))
+      runs.push({id:selected,...pick(run.summary,'name start end count net'),created:run.created_at});
+    for (const item of runs) if (!Number.isFinite(item.net)) delete item.net;
     const {result, summary} = run;
-    if (view === 'live-policy') return ok({runs, selected, policy: policy(result?.policy)});
+    const account = accountSnapshot(db,ticker,selected);
     const store = result?.agentComparison || result?.orderPlanComparison ? await verifiedMarketStore(read, Date.now()) : null;
+    if (view === 'live-policy') {
+      const ledger = replay(result, summary, store);
+      const close = list(result.metrics?.dailyEquity).at(-1);
+      const end = close?.date ?? summary.end;
+      return ok({runs, selected, account, policy: ledger.policy, end,
+        close: close && pick(close, 'date shares stockValue equity cash'),
+        orders: ledger.orders?.filter(order => order.date === end),
+        decisions: ledger.decisions.filter(record => record.target_date === end)});
+    }
     const series = result?.series?.length ? result.series : result?.datasetId && summary.start && summary.end
       ? dataset(db, ticker, result.datasetId) : [];
-    return ok({runs, selected, ...replay(result, summary, store), series: prices(series, summary.start, summary.end)});
+    return ok({runs, selected, account, ...replay(result, summary, store), series: prices(series, summary.start, summary.end)});
   }, root);
 }

@@ -1,0 +1,7 @@
+--- a/private-release-proxy.py
++++ b/private-release-proxy.py
+@@ -155,2 +155,4 @@
+             if self.command != "GET" or len(target) > 250: return None
++            if target in {"/api/gui/v1/snapshot?view=live-status", "/api/gui/v1/snapshot?view=live-policy"}:
++                return target
+             try:

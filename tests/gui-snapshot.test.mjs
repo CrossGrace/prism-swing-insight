@@ -5,7 +5,6 @@ import {test} from 'node:test';
 import {mkdtempSync, rmSync, existsSync, readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import * as marketTables from '../tools/market_intelligence_tables.mjs';
 import {marketPresentation} from '../server/handlers/gui-snapshot.mjs';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
 import {createRun} from '../server/handlers/simulation-runs.mjs';
@@ -24,16 +23,19 @@ const base = '/api/gui/v1/snapshot?ticker=' + ticker + '&view=';
 function setup(t) {
   const root = mkdtempSync(path.join(tmpdir(), 'gui-test-'));
   const prior = process.env.PRISM_STORAGE_ROOT;
+  const port = process.env.PRISM_MI_PORT;
+  delete process.env.PRISM_MI_PORT;
   process.env.PRISM_STORAGE_ROOT = root;
   t.after(() => {
     closePrismLocalStores();
+    if (port !== undefined) process.env.PRISM_MI_PORT = port;
     if (prior == null) delete process.env.PRISM_STORAGE_ROOT;
     else process.env.PRISM_STORAGE_ROOT = prior;
     rmSync(root, {recursive:true, force:true});
   });
   const server = createLocalDashboardServer();
   const request = (url, method = 'GET', host = '127.0.0.1') => new Promise(resolve => {
-    server.emit('request', {url, method, headers:{host}}, {
+    server.emit('request', {url, method, headers:{host,origin:'http://'+host}}, {
       writeHead(status, headers) { Object.assign(this, {status, headers}); },
       end(body) { resolve({status:this.status, headers:this.headers, text:String(body),
         data:this.headers['content-type'].includes('json') ? JSON.parse(body) : null}); },
@@ -82,9 +84,12 @@ test('actual createRun through isolated SQLite and GET preserves independent ord
   assert.equal(data.fills[0].links.length,0);
   assert.equal((await request(base+'paper-policy&run='+hidden)).status,404);
   assert.equal((await request((base+'paper-policy&run='+id).replace(ticker,'010120'))).status,404);
-  assert.equal((await request(base+'live-policy')).data.policy.name,run.result.policy.name);
+  const live = (await request(base+'live-policy&run='+id)).data;
+  assert.deepEqual(live.policy,data.policy);
+  assert.deepEqual(live.orders,data.orders.filter(row => row.date === day));
+  assert.deepEqual(live.close,run.result.metrics.dailyEquity.at(-1));
   assert.equal((await request(base+'live-status')).data.series.length,2);
-  assert.deepEqual((await request(base+'market-intelligence')).data,{view:'market-intelligence',ticker});
+  assert.equal((await request(base+'market-intelligence')).status,503);
   assert.deepEqual((await request(base+'agentic-decision')).data.decisions,[]);
   assert.deepEqual(readFileSync(db),before);
 });
@@ -153,14 +158,16 @@ test('archived V3 reference via the supported provider import keeps unavailable 
   }
 });
 
-test('MI publication filter hides unverified captures and preserves restored provenance', async t => {
+test('unconfigured GUI does not fall back to old local archives or captures', async t => {
   const {request,save} = setup(t);
   await save('prism_market_intelligence_reports',{ticker,report_date:day,phase:'preopen',intakeId:'unverified',
     sections:[{summary:'hidden'}]});
   await save('prism_market_intelligence_archive',{ticker,report_date:day,reconstructed_at:day+'T12:00:00Z'});
-  const {data} = await request(base+'market-intelligence');
-  assert.equal(data.report,undefined);
-  assert.equal(data.archive.report_date,day);
+  const {status,data} = await request(base+'market-intelligence');
+  assert.equal(status,503);
+  assert.deepEqual(data,{state:'unavailable'});
+  assert.match((await request('/index.html')).text,/prism-mi-reader/);
+  assert.equal((await request('/api/market-intelligence?ticker=010060','PATCH')).status,405);
 });
 
 test('GUI mount, bar and marker interaction at mobile and desktop container widths', async t => {
@@ -180,6 +187,7 @@ test('GUI mount, bar and marker interaction at mobile and desktop container widt
     }
     get clientWidth() { return width; }
     append(...items) { this.children.push(...items); }
+    prepend(item) { this.children = [item,...this.children.filter(c=>c!==item)]; }
     replaceChildren() { this.children = []; this.text = ''; }
     set textContent(value) { this.replaceChildren(); this.text = value; }
     get textContent() { return (this.text ?? '') + this.children.map(item => item.textContent).join(''); }
@@ -215,8 +223,18 @@ test('GUI mount, bar and marker interaction at mobile and desktop container widt
   const content = elements['#content'];
   const find = tag => content.all().filter(el=>el.tag===tag);
   const click = label => find('button').find(btn=>btn.textContent===label).onclick();
-  assert.equal(find('svg').length,1);
-  click('분봉');
+  assert.equal(content.children[0].className,'trade-board');
+  const journal=content.children.at(-1);
+  assert.equal(journal.className,'trade-journal');
+  assert.equal(journal.all().filter(el=>el.tag==='button').length,run.result.events.length);
+  assert.match(journal.textContent,/체결 후 보유/);
+  assert.match(journal.textContent,/수수료/);
+  assert.equal(find('svg').length,3);
+  assert.equal(find('path').length,run.result.events.length);
+  assert.match(content.textContent,/누적 수익률/);
+  assert.match(content.textContent,/매수 합계/);
+  assert.match(content.textContent,/매도 합계/);
+  find('button').filter(b=>b.textContent==='분봉').at(-1).onclick();
   assert.match(content.textContent,/09:00|15:19/);
   width = 1200;
   resize();
@@ -230,38 +248,32 @@ test('GUI mount, bar and marker interaction at mobile and desktop container widt
   assert.notEqual(content.textContent,first);
   assert.match(content.textContent,/기록 번호/);
   click('주봉');
+  assert.match(content.textContent,/주간 종가/);
+  assert.equal(find('path').length,run.result.events.length);
+  click('일봉');
+  click('분봉');
+  assert.match(content.textContent,/분봉 3개/);
+  find('button').filter(b=>b.textContent==='주봉').at(-1).onclick();
   assert.match(content.textContent,/2026-11-23 주/);
   for (const tab of tabs.slice(1)) {
     location.hash = tab.hash;
     await change();
-    assert.doesNotMatch(content.textContent,/읽지 못했습니다/);
     if (tab.dataset.tabId === 'market-intelligence') {
-      assert.match(content.textContent,/기업 공시·뉴스/);
-      assert.match(content.textContent,/출처 · 공시 원문 · DART · example.org/);
-      marketResponse = await marketFixture(save);
-      await change();
-      assert.match(content.textContent,/장전 실측 · 봉인 확인 · 시장 요약/);
-      assert.match(content.textContent,/장전 실측 · 봉인 확인 · 종목 보고서/);
-      assert.match(content.textContent,/DAILY · 편집 자료 · 시장 요약/);
-      assert.match(content.textContent,/일일 해설/);
-      assert.match(content.textContent,/일일 종목 요약/);
-      assert.match(content.textContent,/Agentic 판단 근거에 포함되지 않습니다/);
-      assert.match(content.textContent,/수집 2025-12-10T01:00:00.000Z/);
-      assert.match(content.textContent,/사용 가능 2025-12-10T01:01:00.000Z/);
-      marketResponse = await marketFixture(save,true);
-      await change();
-      assert.match(content.textContent,/보고일 2025-12-11/);
-      assert.match(content.textContent,/확인된 장전 관측 자료가 없습니다/);
-      assert.match(content.textContent,/장전 마감 이후/);
-      assert.match(content.textContent,/일일 종목 요약/);
-      assert.doesNotMatch(content.textContent,/장전 실측|봉인 확인|봉인 원문|2025-12-10|https?:/);
+      for (const response of [undefined, await marketFixture(save), await marketFixture(save,true),
+        {mi:{lane:'fixture',pit:false,current:[],previous:[],issues:[],chart:[]}}]) {
+        marketResponse = response;
+        await change();
+        assert.match(content.textContent,/시황을 읽지 못했습니다/);
+        assert.doesNotMatch(content.textContent,/일일 해설|일일 종목 요약|봉인 원문|공시 요약|보관 자료/);
+      }
       marketResponse = undefined;
-    }
+    } else assert.doesNotMatch(content.textContent,/읽지 못했습니다/);
   }
-  assert.match(content.textContent,/실전 적용 정책은 미확인/);
+  assert.match(content.textContent,/계좌 정보/);
+  assert.doesNotMatch(content.textContent,/모의 정책|모의 실행|마지막 종가/);
   elements['#ticker'].value = '010120';
   await elements['#ticker'].onchange();
-  assert.match(content.textContent,/저장된 모의 실행이 없습니다/);
+  assert.doesNotMatch(content.textContent,/모의 실행/);
   const [summary] = importSimulationRuns({file:'summary.json',content:JSON.stringify({
     summary:{ticker:'010120',name:'summary',start:day,end:day,count:5},result:{version:2},
   })},'local');
@@ -291,10 +303,11 @@ const report = {ticker, report_date:day, phase:'preopen', collected_at:day+'T08:
     {title:'별도 자료',url:'javascript:alert(1)'},
   ]}]};
 
-test('visible report maps stored section IDs and projects only source attribution', async t => {
-  const {request,save} = setup(t);
+test('legacy report projection maps section IDs and projects only source attribution', async t => {
+  const {save} = setup(t);
   await save('prism_market_intelligence_reports',report);
-  const {data,text} = await request(base+'market-intelligence');
+  const data = await readDashboardSnapshot((_db,read)=>marketPresentation(read,ticker,Date.now()));
+  const text = JSON.stringify(data);
   const [section] = data.report.sections;
   assert.equal(section.title,'기업 공시·뉴스');
   assert.equal(section.summary,'공시 요약');
@@ -475,7 +488,7 @@ test('daily-only date does not inherit prior sealed publications or claim observ
   assert.doesNotMatch(JSON.stringify(data),/observed"|봉인 원문/);
 });
 
-test('root GET reads editorial tables only with the local DAILY capability', async t => {
+test('root MI refuses local editorial tables even when populated', async t => {
   const {request,save} = setup(t);
   const available_at = '2025-12-10T03:00:00.000Z';
   const row = {id:'editorial',phase:'late',report_date:'2025-12-10',available_at};
@@ -485,12 +498,293 @@ test('root GET reads editorial tables only with the local DAILY capability', asy
   }});
   await save('prism_mi_daily_reports',{...row,ticker,stage:'briefing',provider:'Perplexity',collected_at:available_at,
     sections:[{id:'company',summary:'일일 자료',sources}]});
-  const {status,data,text} = await request(base+'market-intelligence');
-  assert.equal(status,200);
-  assert.equal(data.macro,undefined);
-  assert.equal(data.report,undefined);
-  assert.equal(data.dailyMacro?.items[0].text,marketTables.DAILY_MACRO ? '해설' : undefined);
-  assert.equal(data.dailyReport?.sections[0].summary,marketTables.DAILY_REPORTS ? '일일 자료' : undefined);
-  assert.doesNotMatch(text,/hidden|https?:/);
+  const {status,data} = await request(base+'market-intelligence');
+  assert.equal(status,503);
+  assert.deepEqual(data,{state:'unavailable'});
   assert.deepEqual((await request(base+'agentic-decision')).data.decisions,[]);
+});
+
+test('OCI board is opt-in, separates tickers and does not overwrite a saved replay', async () => {
+  const {attachBoard} = await import('../server/handlers/oci-board.mjs');
+  const env = {PRISM_OCI_BOARD_ROOT:'/missing'};
+  const ok = fields => ({status:200,body:{ticker,view:'paper-policy',runs:[],...fields}});
+  assert.equal((await attachBoard(ok(),{})).body.oci, undefined);
+  assert.equal((await attachBoard(ok({ticker:'010120'}),env)).body.oci, undefined);
+  assert.equal((await attachBoard(ok({selected:id}),env)).body.oci, undefined);
+  assert.deepEqual((await attachBoard(ok(),env)).body.oci, {study:null});
+});
+
+test('price study matches the ordered daily ledger and has no execution authority', async () => {
+  const {priceStudy} = await import('../server/handlers/oci-board.mjs');
+  const m = {net:0,drawdown:0,count:0,wins:0,losses:0,trades:[],private:1};
+  const pair = {base:m,trial:m};
+  const report = {from:warmup,to:day,days:2,mode:'PRICE_ONLY_RESEARCH',decisionEligible:false,
+    observedAgentReturn:null,missing:[],invalid:[],actions:{ALLOW:0,WAIT:1,AVOID:0},
+    normal:pair,stress:pair,lastFive:pair};
+  const row = {date:day,action:'WAIT',risk:'MEDIUM',base:0,trial:0,why:'https://example.invalid/test',
+    buy:[],sells:[],fills:[],baseFills:[],private:1};
+  const result = priceStudy(report,[row]);
+  assert.equal(result.scenarios.normal.trial.payoff,null);
+  assert.doesNotMatch(JSON.stringify(result),/private|https:/);
+  for (const patch of [{decisionEligible:true},{mode:'PAPER_ONLY'},{days:3},{observedAgentReturn:1}])
+    assert.throws(()=>priceStudy({...report,...patch},[row]));
+  for (const patch of [{trial:1},{action:'ALLOW'},{date:warmup}])
+    assert.throws(()=>priceStudy(report,[{...row,...patch}]));
+});
+
+test('reference and price projections enforce scope, storage cutoff and field allowlists', async () => {
+  const {dbView,boardStatus} = await import('../server/handlers/oci-board.mjs');
+  const t = day+'T00:00:00.000001+00:00';
+  const item = {market_date:day,scope:'GLOBAL',origin:'reconstructed',inserted_at:t,
+    available_at:t,items:[{section:'overnight',text:'ok',private:true}]};
+  const env = {as_of:t,symbol:ticker,decisionEligible:false,status:'partial',lane:'archive',origin:'reference'};
+  const show = patch => dbView({...env,blocks:[{...item,...patch}]},'intelligence',t);
+  assert.doesNotMatch(JSON.stringify(show({})),/private/);
+  for (const patch of [{scope:'KR.010120'},{inserted_at:t.replace('001+','002+')},{available_at:'bad'}])
+    assert.throws(()=>show(patch));
+  const p = {open:'10',low:'9',high:'12',close:'11',volume:'0',day,available_at:t,first_seen_at:t,end:t};
+  const prices = patch => dbView({...env,origin:'receipt',interval:'1d',count:1,gaps:[],points:[{...p,...patch}]},'market',t);
+  assert.equal(prices({}).prices[0].close,11);
+  assert.throws(()=>prices({open:null}));
+  const status = {date:day,updated:t,rows:['collect','verify','decision'].map(task=>({task,status:'CLOSED'})),
+    plan:{action:'ALLOW',buys:[],sells:[],private:true}};
+  assert.equal(boardStatus(status,day).plan,null);
+  assert.throws(()=>boardStatus(status,warmup));
+  status.rows[2].status='PAPER_READY';
+  assert.equal(boardStatus(status,day).plan.action,'ALLOW');
+  assert.doesNotMatch(JSON.stringify(boardStatus(status,day)),/private/);
+});
+
+test('on-demand minute detail is restricted to the exact OCI study calendar', async t => {
+  const {studySession} = await import('../server/handlers/oci-board.mjs');
+  const {writeFileSync} = await import('node:fs');
+  const dir = mkdtempSync(path.join(tmpdir(),'gui-study-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const write = (file,data) => writeFileSync(path.join(dir,file),JSON.stringify(data));
+  const m = {net:0,drawdown:0,count:0,wins:0,losses:0,trades:[]};
+  const pair = {base:m,trial:m};
+  write('result.json',{from:warmup,to:day,days:2,mode:'PRICE_ONLY_RESEARCH',decisionEligible:false,
+    observedAgentReturn:null,missing:[],invalid:[],actions:{ALLOW:0,WAIT:1,AVOID:0},
+    normal:pair,stress:pair,lastFive:pair});
+  write('daily-plans.json',[{date:day,action:'WAIT',risk:'MEDIUM',base:0,trial:0,buy:[],sells:[],fills:[],baseFills:[]}]);
+  const env = {PRISM_OCI_BOARD_ROOT:dir,PRISM_OCI_STUDY:dir};
+  const read = fields => studySession(new URLSearchParams({view:'paper-policy',ticker,date:day,...fields}),env);
+  const minutes = dataset;
+  write('minutes.json',minutes);
+  assert.deepEqual((await read()).body.bars,minutes.sessions[1][1]);
+  assert.equal((await read({ticker:'010120'})).status,400);
+  assert.equal((await read({run:id})).status,400);
+  assert.equal((await read({date:'2025-01-01'})).status,404);
+  write('minutes.json',{...minutes,synthetic:true});
+  assert.equal((await read()).status,404);
+  write('minutes.json',{...minutes,sessions:minutes.sessions.toReversed()});
+  assert.equal((await read()).status,404);
+});
+
+test('pattern comparison requires a matching fixed control and omits private source fields',async()=>{
+  const {patternStudy}=await import('../server/handlers/oci-board.mjs');
+  const m={net:12,drawdown:5,count:1,wins:1,losses:0,trades:[{}],private:true};
+  const keys=['drop','pattern','rebound','flow'];
+  const group=Object.fromEntries(['base',...keys].map(k=>[k,m]));
+  const study={from:warmup,to:day,days:[{date:day}],scenarios:{normal:{base:m},stress:{base:m}}};
+  const x={at:600,methods:Object.fromEntries(keys.map(k=>[k,[7,'private']]))};
+  const doc={mode:'PATTERN_REPLAY',decisionEligible:false,from:warmup,to:day,split:day,
+    scenarios:{normal:group,stress:group,early:group,late:group},signals:{[day]:[x]}};
+  const view=patternStudy(doc,study);
+  assert.deepEqual(view.days[0].checks[0].levels,[7,7,7,7]);
+  assert.doesNotMatch(JSON.stringify(view),/private/);
+  assert.throws(()=>patternStudy({...doc,decisionEligible:true},study));
+  assert.throws(()=>patternStudy({...doc,signals:{[day]:[x,x]}},study));
+  assert.throws(()=>patternStudy(doc,{...study,scenarios:{normal:{base:{...m,net:0}}}}));
+});
+
+test('investment display totals count fills only and distinguish missing, flat and unpriced data',async()=>{
+  const {paperRuns,fillTotals}=await import('../dashboard/swing/gui/model.mjs');
+  const fills=[{side:'buy',shares:2,price:100},{side:'buy',shares:1,price:97},
+    {side:'sell',shares:2,price:110,amount:219.99}];
+  assert.deepEqual(fillTotals(fills),{buy:{shares:3,amount:297},sell:{shares:2,amount:219.99}});
+  assert.equal(fillTotals(null),null);
+  assert.equal(fillTotals([{...fills[0],shares:null}]),null);
+  assert.equal(fillTotals([]).sell.shares,0);
+  const [run,other]=paperRuns({runs:[{id},{id:'other'}],selected:id,fills,capital:1000,
+    daily:[{date:warmup,equity:1000},{date:day,equity:750}],series:dataset.sessions});
+  assert.equal(run.prices[1].low,94000);
+  assert.equal(run.curve[1].net,-25);
+  assert.equal(other.fills,undefined);
+  assert.equal(other.curve,undefined);
+});
+
+test('OCI separates each book and never substitutes a control fill for unavailable replay detail',async()=>{
+  const {paperRuns}=await import('../dashboard/swing/gui/model.mjs');
+  const f={time:'09:01',side:'buy',qty:4,price:110};
+  const study={from:warmup,to:day,scenarios:{normal:{base:{net:1},trial:{net:2}}},
+    days:[{date:day,base:1,trial:2,baseFills:[f],fills:[]}]};
+  const [base,trial,drop]=paperRuns({oci:{study,pattern:{scenarios:{normal:{drop:{net:3}}}}}});
+  assert.deepEqual(base.fills,[{date:day,time:'090100',side:'buy',price:110,shares:4,reason:null}]);
+  assert.deepEqual(trial.fills,[]);
+  assert.equal(trial.curve.at(-1).net,2);
+  assert.equal(drop.net,3);
+  assert.equal(drop.fills,undefined);
+  assert.equal(drop.curve,undefined);
+});
+
+test('pattern overlays require matching settlement and expose only confirmed display fields',async()=>{
+  const {patternLedger}=await import('../server/handlers/oci-board.mjs');
+  const {comparison}=await import('../tools/pointb_compare.mjs');
+  const {prepared}=await import('../tools/pointb_session.mjs');
+  const source={...dataset,validationStart:'2026-11-27',sessions:[...dataset.sessions,
+    ['2026-11-27',bars(80000)]]};
+  const report=comparison(source,{[day]:[],'2026-11-27':[]});
+  const days=prepared(source);
+  const {fills,curve}=patternLedger(days,report,'drop');
+  assert.ok(fills.length>0);
+  assert.deepEqual(Object.keys(fills[0]),['date','time','side','price','shares','reason']);
+  assert.equal(curve.length,3);
+  assert.ok(Math.abs(curve.at(-1).net-report.scenarios.normal.drop.net)<1e-6);
+  report.scenarios.normal.drop.net++;
+  assert.throws(()=>patternLedger(days,report,'drop'));
+});
+
+test('journal matches split fills through final liquidation, preserving open and missing outcomes',async()=>{
+  const {journalGroups}=await import('../dashboard/swing/gui/model.mjs');
+  const buy={date:warmup,side:'buy',price:100,shares:3};
+  const sell={date:day,side:'sell',price:110,shares:2};
+  const fills=[buy,{...buy,shares:1},sell,sell,{...buy,date:day}];
+  const trade={opened:warmup,closed:day,net:8,pnl:32};
+  const [open,closed]=journalGroups({fills,settlements:[trade]});
+  assert.deepEqual(open.balances,[3]);
+  assert.equal(open.pnl,undefined);
+  assert.deepEqual(closed.balances,[3,4,2,0]);
+  assert.equal(closed.pnl,32);
+  assert.equal(closed.net,8);
+  for (const settlements of [[],[{...trade,closed:warmup}],[trade,trade]]) {
+    const rows=journalGroups({fills,settlements});
+    assert.ok(rows.every(g=>g.dayOnly && g.pnl==null && !g.balances));
+    assert.equal(rows.flatMap(g=>g.rows).length,5);
+  }
+});
+
+test('journal requires campaign and exit linkage before showing stored run profit',async()=>{
+  const {journalGroups}=await import('../dashboard/swing/gui/model.mjs');
+  const buy={date:warmup,side:'buy',price:100,shares:3,campaignId:'a'};
+  const sell={date:day,time:'090100',side:'sell',price:95,shares:3,campaignId:'a',realizedPnl:-16};
+  const fills=[buy,{...buy,campaignId:'b'},sell];
+  const exit={id:'a',exitDate:day,exit:'090100',shares:3,net:-5.3};
+  const [open,closed]=journalGroups({fills,exits:[exit]});
+  assert.equal(open.pnl,null);
+  assert.equal(closed.pnl,-16);
+  assert.equal(closed.net,-5.3);
+  assert.equal(journalGroups({fills,exits:[exit,exit]})[1].pnl,null);
+  assert.equal(journalGroups({fills,exits:[{...exit,shares:4}]})[1].net,null);
+  assert.equal(journalGroups({fills:[buy,{...sell,realizedPnl:null}],exits:[exit]})[0].pnl,null);
+});
+
+test('weekly chart groups only observed sessions and keeps the real dates of fills',async()=>{
+  const {chartFrames}=await import('../dashboard/swing/gui/model.mjs');
+  const days=[
+    {date:'2026-12-29',open:22,high:33,low:20,close:30},
+    {date:'2026-12-31',open:30,high:36,low:26,close:32},
+    {date:'2027-01-01',open:32,high:34,low:19,close:29},
+    {date:'2027-01-04',open:30,high:31,low:28,close:29},
+  ];
+  const {weeks,levels,byDate}=chartFrames(days);
+  assert.deepEqual(weeks[0],{week:'2026-12-28',date:'2026-12-29',open:22,high:36,low:19,close:29});
+  assert.equal(weeks.length,2);
+  assert.equal(byDate.get('2027-01-01'),weeks[0].week);
+  assert.equal(byDate.has('2026-12-30'),false);
+  assert.equal(byDate.get('2027-01-04'),weeks[1].week);
+  assert.deepEqual(levels.slice(0,4).map(l=>l.frame),['week','date','date','key']);
+  assert.equal(days[0].week,undefined);
+});
+
+test('price zoom keeps the anchor in view at both edges and near the pointer',async()=>{
+  const {chartWindow}=await import('../dashboard/swing/gui/model.mjs');
+  const rows=Array.from({length:67},(_,i)=>i);
+  for (const size of [Infinity,120,45,24,15,8,5,3]) {
+    for (const i of [0,1,22,50,66]) for (const fraction of [0,.25,.5,.9,1]) {
+      const {visible,start}=chartWindow(rows,size,i,fraction);
+      assert.ok(visible.includes(i));
+      assert.equal(visible.length,Math.min(size,67));
+      assert.equal(visible[0],start);
+    }
+  }
+  assert.equal(chartWindow(rows,5,33,.25).visible[1],33);
+  assert.deepEqual(chartWindow([],5,0),{start:0,visible:[]});
+});
+
+test('OCI R3 requires its exact paper config, hourly decisions, fills and settlement',async t=>{
+  const {attachBoard}=await import('../server/handlers/oci-board.mjs');
+  const {paperRuns,journalGroups}=await import('../dashboard/swing/gui/model.mjs');
+  const {comparison}=await import('../tools/pointb_compare.mjs');
+  const {prepared,stats}=await import('../tools/pointb_session.mjs');
+  const {researchReplay}=await import('../tools/point_b_agentic.mjs');
+  const {writeFileSync,mkdirSync}=await import('node:fs');
+  const dir=mkdtempSync(path.join(tmpdir(),'r3-board-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  mkdirSync(path.join(dir,'paper'));
+  const write=(file,value)=>writeFileSync(path.join(dir,file),JSON.stringify(value));
+  const end='2026-11-27';
+  const data={...dataset,validationStart:end,sessions:[[warmup,bars(100000)],[day,bars(80000)],[end,bars(100000)]]};
+  const report=comparison(data,{[day]:[],[end]:[]});
+  const days=prepared(data);
+  const c={dip:10,gap:.625,take:[7,9,11],hour:'pattern',weight:[15,15,15,15,20,20,0],strength:1};
+  const op={status:'ALLOW',entryDip:10,spacing:c.gap,weights:c.weight,targets:c.take};
+  const plans={[day]:op,[end]:op}, amendments={[day]:[],[end]:[]};
+  const run=researchReplay(days,new Map(Object.entries(plans)),false,{changes:new Map(Object.entries(amendments))});
+  const final=stats(days,run);
+  assert.ok(final.count>0);
+  const audit={c,plans,amendments,fills:run.events,audit:{final},private:'hidden'};
+  const active={name:'OCI-20261219-R3',firstDay:'2026-12-21',mode:'PAPER_ONLY',decisionEligible:false,symbol:ticker,c};
+  const pair=key=>({base:report.scenarios[key].base,trial:report.scenarios[key].base});
+  write('minutes.json',data);
+  write('result.json',{from:warmup,to:end,days:3,mode:'PRICE_ONLY_RESEARCH',decisionEligible:false,
+    observedAgentReturn:null,missing:[],invalid:[],actions:{ALLOW:0,WAIT:2,AVOID:0},
+    normal:pair('normal'),stress:pair('stress'),lastFive:pair('late')});
+  write('daily-plans.json',[day,end].map(date=>({date,action:'WAIT',risk:'MEDIUM',base:pair('normal').base.net,
+    trial:pair('normal').base.net,buy:[],sells:[],fills:[],baseFills:[]})));
+  write('paper/pattern-comparison.json',report);
+  write('active.json',active);
+  write('audit.json',audit);
+  const env={PRISM_OCI_BOARD_ROOT:dir,PRISM_OCI_STUDY:dir};
+  const read=async()=>paperRuns((await attachBoard({status:200,body:{ticker,view:'paper-policy'}},env)).body);
+  assert.equal((await read()).length,6);
+  env.PRISM_OCI_R3=dir;
+  const runs=await read();
+  assert.equal(runs.length,7);
+  assert.equal(runs[0].id,'base');
+  const r=runs.find(x=>x.id==='r3');
+  assert.equal(r.net,final.net);
+  assert.equal(r.latest,null);
+  assert.equal(journalGroups(r).length,final.count);
+  assert.equal(r.fills.length,run.events.length);
+  assert.doesNotMatch(JSON.stringify(r),/hidden|entryDip|cash/);
+  const latest={policy:active.name,mode:'PAPER_ONLY',decisionEligible:false,status:'MARKED',date:active.firstDay,
+    from:active.firstDay,updated:'2026-12-21T15:26:00+09:00',candidate:{totals:{net:3}},fixed:{totals:{net:1}}};
+  write('latest.json',latest);
+  assert.equal((await read()).find(x=>x.id==='r3').latest.candidate,3);
+  for(const patch of [{fills:[]},{plans:{}},{amendments:{}},{audit:{final:{...final,net:99}}}]){
+    write('audit.json',{...audit,...patch});
+    assert.equal((await read()).length,6);
+  }
+  write('audit.json',audit);
+  write('active.json',{...active,decisionEligible:true});
+  assert.equal((await read()).length,6);
+});
+
+test('OCI daily history distinguishes failed verification from a verified WAIT and strips private fields',async()=>{
+  const {boardStatus}=await import('../server/handlers/oci-board.mjs');
+  const rows=['collect','verify','decision'].map(task=>({task,status:'FAILED'}));
+  const history=[{date:'2026-12-21',status:'FAILED',reason:'VERIFY_FAILED',action:'ALLOW',error:'private'},
+    {date:'2026-12-18',status:'PAPER_READY',action:'WAIT',risk:'LOW',completed:'2026-12-18T08:43:00+09:00',
+      rationale:'ok',warning:'risk',prompt:'private'}];
+  const show=items=>boardStatus({date:'2026-12-21',updated:'2026-12-21T08:46:00+09:00',rows,history:items},'2026-12-21');
+  const view=show(history);
+  assert.equal(view.history[0].reason,'VERIFY_FAILED');
+  assert.equal(view.history[1].action,'WAIT');
+  const inputs={mode:'REFERENCE',today:6,prior:7,history:3};
+  assert.deepEqual(show([{...history[1],inputs:{...inputs,prompt:'private'}}]).history[0].inputs,inputs);
+  assert.equal(show([{...history[1],inputs:{...inputs,history:-1}}]).history[0].inputs,undefined);
+  assert.doesNotMatch(JSON.stringify(view),/private|ALLOW/);
+  assert.throws(()=>show([{...history[0],date:'2026-12-22'}]));
+  assert.throws(()=>show([history[1],history[1]]));
 });

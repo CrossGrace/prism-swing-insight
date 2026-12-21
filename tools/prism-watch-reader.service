@@ -1,0 +1,13 @@
+[Unit]
+Description=PRISM watchlist receipt-only price and pattern API
+[Service]
+WorkingDirectory=%h/prism-mi/watch-db
+EnvironmentFile=%h/.local/state/prism-agent-db1/READER.env
+Environment=PRISM_DISABLE_SIGNAL_PUBLISH=1 TZ=Asia/Seoul
+ExecStart=%h/.local/state/prism-oci-warmup-20261217/python/bin/python -B -m tools.watch_server
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+UMask=0077
+[Install]
+WantedBy=default.target

@@ -1,6 +1,7 @@
 """Offline invariants for the CI trigger and retained safety coverage."""
 
 from pathlib import Path
+import shlex
 
 import yaml
 
@@ -90,3 +91,35 @@ def test_concurrency_groups_cancel_only_the_same_pr_or_push_ref():
         "format('push-{0}', github.ref) || format('{0}-{1}', github.event_name, "
         "github.run_id) }}"
     )
+
+
+def full_db_step(step):
+    if 'if' in step or 'continue-on-error' in step:
+        return False
+    args = shlex.split(step.get('run',''))
+    if args[:3]!=['python','-m','pytest'] or '--confcutdir=mi_service' not in args:
+        return False
+    paths = [arg.rstrip('/') for arg in args[3:] if not arg.startswith('-')]
+    return paths==['mi_service/tests'] and not any(
+        arg.startswith(('--ignore','--deselect','--collect-only','--lf','--last-failed','-k','-m'))
+        for arg in args[3:])
+
+
+def test_db_step_selection():
+    cmd = 'python -m pytest --durations=3 --confcutdir=mi_service mi_service/tests -q'
+    assert full_db_step(dict(run=cmd))
+    assert not full_db_step(dict(run=cmd.replace('tests ','tests/test_dbv1.py ')))
+    assert not full_db_step(dict(run=cmd+' --ignore=mi_service/tests/test_dbv1_tcp.py'))
+    assert not full_db_step({'run':cmd,'if':'false'})
+
+
+def test_independent_db_contract_runs_without_skipping_legacy_or_tcp():
+    workflow = yaml.load(CI_PATH.read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
+    db = workflow['jobs']['db-contract']
+    assert 'if' not in db
+    assert db['env']['PYTEST_DISABLE_PLUGIN_AUTOLOAD']=='1'
+    assert any(full_db_step(step) for step in db['steps'])
+    runtime = _steps_text(workflow['jobs']['license-compliance'])
+    assert 'tests/test_dart_*.py' in runtime
+    assert runtime.count('tests/test_report_calculations.py')==1
+    assert runtime.count('tests/test_kr_report_calculation_prefetch.py')==1

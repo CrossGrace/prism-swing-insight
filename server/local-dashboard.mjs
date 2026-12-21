@@ -14,7 +14,14 @@ import marketIntelligence from './handlers/market-intelligence.mjs';
 import pointBReplay from './handlers/point-b-replay.mjs';
 import minuteDataset from './handlers/minute-dataset.mjs';
 import simulationRuns from './handlers/simulation-runs.mjs';
+import {registry,watchSnapshot} from './handlers/watch-summary.mjs';
 import {guiSnapshot} from './handlers/gui-snapshot.mjs';
+import {liveControl,canChange} from './handlers/live-policy.mjs';
+import {accountResponse} from './handlers/kis-account.mjs';
+import {paperState,changePaper} from './handlers/selected-paper.mjs';
+import {pipelineSnapshot} from './handlers/pipelines.mjs';
+import {swingHealth} from './handlers/swing-health.mjs';
+import {attachBoard, studySession} from './handlers/oci-board.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const staticRoot = path.join(projectRoot, 'dashboard', 'swing');
@@ -23,7 +30,7 @@ const api = new Map([
   ['agent-order-plans', agentOrderPlans], ['agent-order-plan-journal', agentOrderPlanJournal],
   ['agent-policy-reviews', agentPolicyReviews], ['market-intelligence', marketIntelligence],
   ['point-b-replay', pointBReplay],
-  ['minute-dataset', minuteDataset], ['simulation-runs', simulationRuns],
+  ['minute-dataset', minuteDataset], ['simulation-runs', simulationRuns], ['live-runs', simulationRuns],
 ]);
 const mime = new Map([
   ['.css', 'text/css; charset=utf-8'], ['.html', 'text/html; charset=utf-8'],
@@ -57,6 +64,9 @@ async function serveStatic(request, response, pathname) {
     const content = await readFile(target);
     response.writeHead(200, {'content-type': mime.get(path.extname(target)) ?? 'application/octet-stream',
       'x-content-type-options': 'nosniff', 'cache-control': 'no-cache'});
+    if (target === path.join(staticRoot, 'index.html')) {
+      return response.end(content.toString().replace('<head>', '<head><meta name="prism-mi-reader" content="1">'));
+    }
     response.end(content);
   } catch {
     json(response, 404, {message: '파일을 찾을 수 없습니다.'});
@@ -64,6 +74,7 @@ async function serveStatic(request, response, pathname) {
 }
 
 export function createLocalDashboardServer() {
+  const controls=process.env.PRISM_SWING_CONTROL ? liveControl(process.env.PRISM_SWING_CONTROL) : null;
   return createServer(async (incoming, outgoing) => {
     const host = incoming.headers.host ?? '127.0.0.1';
     let hostUrl;
@@ -72,10 +83,79 @@ export function createLocalDashboardServer() {
       return json(outgoing, 403, {message: '로컬 주소에서만 접근할 수 있습니다.'});
     }
     const url = new URL(incoming.url ?? '/', 'http://' + host);
+    if (url.pathname === '/api/gui/v1/paper-policy') {
+      const python=process.env.PRISM_PAPER_PYTHON;
+      if (!python || !process.env.PRISM_WATCH_ROOT || incoming.url!==url.pathname || !canChange(incoming))
+        return json(outgoing,403,{state:'disabled'});
+      try {
+        await changePaper(process.env.PRISM_WATCH_ROOT,python,JSON.parse(await bodyOf(incoming,512)));
+        return json(outgoing,200,{state:'saved'});
+      } catch { return json(outgoing,409,{state:'unavailable'}); }
+    }
+    if (url.pathname === '/api/gui/v1/live-policy') {
+      if (!controls || incoming.url!==url.pathname || !canChange(incoming)) return json(outgoing,403,{state:'disabled'});
+      try {
+        const change=JSON.parse(await bodyOf(incoming,1024));
+        await controls.update(change);
+        return json(outgoing,200,{state:'saved'});
+      } catch (err) {
+        return json(outgoing,err.message==='conflict'?409:422,{state:'unsaved'});
+      }
+    }
+    if (url.pathname === '/api/gui/v1/watchlist') {
+      if (incoming.method !== 'GET') return json(outgoing,405,{state:'read-only'});
+      if (incoming.url !== url.pathname) return json(outgoing,400,{state:'invalid'});
+      try {
+        const items=await registry(process.env.PRISM_WATCH_ROOT);
+        return json(outgoing,200,{items});
+      } catch { return json(outgoing,503,{state:'unavailable'}); }
+    }
+    if (url.pathname === '/api/gui/v1/pipelines') {
+      if (incoming.method !== 'GET') return json(outgoing,405,{state:'read-only'});
+      if (incoming.url !== url.pathname) return json(outgoing,400,{state:'invalid'});
+      const root = process.env.PRISM_PIPELINE_ROOT;
+      if (root && path.isAbsolute(root)) {
+        try { return json(outgoing,200,await pipelineSnapshot(root)); }
+        catch { return json(outgoing,503,{state:'unavailable'}); }
+      }
+      return json(outgoing,503,{state:'disabled'});
+    }
+    if (url.pathname === '/api/gui/v1/health') {
+      if (incoming.method !== 'GET') return json(outgoing, 405, {state:'read-only'});
+      if (incoming.url !== url.pathname) return json(outgoing, 400, {state:'invalid'});
+      const {status,body} = await swingHealth(process.env.PRISM_SWING_HEALTH);
+      return json(outgoing, status, body);
+    }
+    if (['/api/gui/v1/kis-account','/api/gui/v1/paper-account'].includes(url.pathname)) {
+      try {
+        const raw = await bodyOf(incoming, 32768);
+        const [status, data] = await accountResponse(incoming, url, raw.length ? JSON.parse(raw) : undefined);
+        return json(outgoing, status, data);
+      } catch (error) { return json(outgoing, error.status ?? 400, {state:'invalid'}); }
+    }
     if (url.pathname === '/api/gui/v1/snapshot') {
       if (incoming.method !== 'GET') return json(outgoing, 405, {state: 'read-only'});
       try {
-        const result = await guiSnapshot(url.searchParams);
+        // The live board has no symbol, price series or dependency on the paper database.
+        const view=url.searchParams.get('view');
+        const board=['live-status','live-policy'].includes(view) && url.searchParams.size===1;
+        const result = board ? {status:200,body:{view,live:{items:[],mode:'UNAVAILABLE'}}}
+          : view === "paper-policy" && url.searchParams.has("date")
+            ? process.env.PRISM_WATCH_ROOT && url.searchParams.get('ticker')!=='010060'
+              ? await watchSnapshot(process.env.PRISM_WATCH_ROOT,url.searchParams)
+              : await studySession(url.searchParams)
+            : await attachBoard(await guiSnapshot(url.searchParams));
+        if (controls && result.status===200 && ['live-status','live-policy'].includes(result.body.view)) {
+          result.body.live=controls.snapshot();
+          // Keep account figures on the operator's same-origin status page.
+          if (result.body.view!=='live-status' || incoming.headers['sec-fetch-site']!=='same-origin') {
+            for (const row of result.body.live.items) row.estimate=null;
+          }
+        }
+        if (result.status===200 && result.body.view==='paper-policy' && !url.searchParams.has('date')) {
+          const paper=await paperState(process.env.PRISM_WATCH_ROOT,result.body.ticker);
+          if (paper) result.body.forward={...paper,editable:!!process.env.PRISM_PAPER_PYTHON};
+        }
         return json(outgoing, result.status, result.body);
       } catch {
         return json(outgoing, 503, {state: 'not-ready'});
@@ -87,6 +167,8 @@ export function createLocalDashboardServer() {
         return json(outgoing, 403, {message: '요청 출처를 확인해 주세요.'});
       }
       const endpoint = url.pathname.slice('/api/'.length).replace(/\.json$/, '');
+      if (endpoint === 'market-intelligence' && incoming.method !== 'GET')
+        return json(outgoing, 405, {state: 'read-only'});
       const handler = api.get(endpoint);
       if (!handler) return json(outgoing, 404, {message: '지원하지 않는 로컬 API입니다.'});
       try {

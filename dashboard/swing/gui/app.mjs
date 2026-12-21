@@ -1,4 +1,10 @@
+import {renderWatch,renderSelections} from './watch-view.mjs';
+import {mountHealth} from './health.mjs';
+import {renderOci} from './oci-view.mjs';
+import {accountPanel} from './model.mjs';
+import {renderMi} from './mi-view.mjs';
 import {candles, groupBars, eventKey, selectionLoader} from './model.mjs';
+import {renderPaper} from './oci-view.mjs';
 
 const $ = selector => document.querySelector(selector);
 const content = $('#content');
@@ -208,86 +214,142 @@ function chart(data) {
   }
 }
 
-function sourceLines(root, item) {
-  for (const source of item.sources ?? []) {
-    const fields = [source.title, source.source, source.host, source.publishedAt ?? source.date].filter(Boolean);
-    add(root, 'p', '출처 · ' + (fields.join(' · ') || missing));
-  }
+function policyPanel(data, policy = panel('모의 정책 · ' + fmt(data.policy.name))) {
+  add(policy, 'p', '진입 방식 ' + fmt(data.policy.entryMode) + ' · 손절(%) ' + fmt(data.policy.stop) +
+    ' · 기준 ' + fmt(data.policy.stopAnchor) + '\n' + policyText(data.policy));
 }
 
-function phaseLabel(phase) {
-  return phase === 'late' ? '장전 마감 이후' : phase === 'preopen' ? '장전' : fmt(phase);
+function paperView(data) {
+  // Keep the result selector above any account or research panels already mounted.
+  const firstPanel=title=>{
+    const card=panel(title);
+    content.prepend(card);
+    return card;
+  };
+  observer=null;
+  if (data.runs.length) {
+    policyPanel(data);
+    if (data.account?.state === 'mock') accountPanel(data, {add, panel, button});
+    chart(data);
+  } else if (!data.oci) {
+    add(content,'p','저장된 모의 실행이 없습니다.');
+    return;
+  }
+  const ledger=observer;
+  const overview=renderPaper({add,button,panel:firstPanel,journalPanel:panel},data,refresh);
+  observer={disconnect() { overview?.disconnect(); ledger?.disconnect(); }};
 }
 
-function renderMarket({macro, report, dailyMacro, dailyReport, archive}) {
-  if ((dailyMacro || dailyReport) && !macro && !report)
-    add(content, 'p', '해당 보고일에 확인된 장전 관측 자료가 없습니다.');
-  const labels = {overnight:'미국장과 밤사이 변화', events:'주요 일정', domestic:'국내시장 확인 변수'};
-  for (const row of [macro, report, dailyMacro, dailyReport]) {
-    if (!row) continue;
-    const editorial = row === dailyMacro || row === dailyReport;
-    const label = editorial ? 'DAILY · 편집 자료' : row.sourceClass === 'observed' ? '장전 실측 · 봉인 확인'
-      : row.sourceClass === 'restored' ? '과거 복원' : '출처 미검증';
-    const box = panel(label + (row.sections ? ' · 종목 보고서' : ' · 시장 요약'));
-    add(box, 'strong', '보고일 ' + fmt(row.report_date));
-    add(box, 'p', [phaseLabel(row.phase), row.stage, row.provider,
-      '수집 ' + fmt(row.captured_at ?? row.collected_at), '사용 가능 ' + fmt(row.available_at)].filter(Boolean).join(' · '));
-    if (editorial) add(box, 'p', '참고용입니다. Agentic 판단 근거에 포함되지 않습니다.');
-    for (const item of row.indicators ?? []) {
-      add(box, 'p', [item.label ?? item.id, fmt(item.value) + ' ' + (item.unit ?? ''),
-        item.observedAt ?? item.observationDate, item.source, item.status === 'stale' ? '갱신 대기' : null]
-        .filter(Boolean).join(' · '));
-    }
-    if (row.summary) {
-      const summary = row.summary;
-      add(box, 'p', ['요약', phaseLabel(summary.phase), summary.provider, '작성 ' + fmt(summary.generatedAt),
-        '수집 ' + fmt(summary.captured_at), '사용 가능 ' + fmt(summary.available_at)].filter(Boolean).join(' · '));
-    }
-    for (const item of row.items ?? []) {
-      if (item.id) add(box, 'h3', Object.hasOwn(labels, item.id) ? labels[item.id] : item.id);
-      add(box, 'p', fmt(item.text));
-      if (item.indicatorIds?.length) add(box, 'p', '참조 지표 · ' + item.indicatorIds.join(', '));
-      sourceLines(box, item);
-    }
-    for (const item of row.sections ?? []) {
-      add(box, 'h3', fmt(item.title));
-      add(box, 'p', fmt(item.summary));
-      sourceLines(box, item);
+function forwardPanel({forward:f,ticker}) {
+  const root=panel('모의 운용 · '+ticker);
+  root.classList.add('forward-paper');
+  content.prepend(root);
+  const names={r4:'R4 · 평가금 복리',r3:'R3 · 장중 비교',base:'고정 Point B',trial:'Point B + Luna',
+    pattern:'유사 패턴',drop:'급락 폭',flow:'거래량·약세 회피',rebound:'반등 확인'};
+  const labels={PREOPEN:'장전',INTRADAY:'장중',MARKED:'마감',MISSING:'갱신 보류',UNKNOWN:'미확인'};
+  const at=s=>new Date(s).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12:false});
+  const krw=n=>Math.round(n).toLocaleString('ko-KR')+'원';
+  add(root,'strong','자동 갱신 · '+names[f.policy]);
+  add(root,'p','다른 정책은 요청할 때만 계산합니다. 아래 과거 재생 결과는 별도 기록입니다.');
+  const controls=add(root,'div',null,'forward-actions');
+  const select=add(controls,'select');
+  select.setAttribute('aria-label','모의 운용 확인 정책');
+  for(const row of f.items)add(select,'option',names[row.policy]).value=row.policy;
+  select.value=f.policy;
+  const detail=add(root,'div'), status=add(root,'p');
+  status.setAttribute('role','status');
+  const editable=f.editable && ['127.0.0.1','localhost','[::1]'].includes(location.hostname);
+  const once=button(controls,'한 번만 갱신',()=>save('update'));
+  const pin=button(controls,'자동 운용으로 지정',()=>save('select'));
+  if(!editable){once.hidden=pin.hidden=true;add(root,'small','정책 변경과 일회 갱신은 로컬 대시보드에서 가능합니다.');}
+  function show(){
+    const row=f.items.find(x=>x.policy===select.value), b=row.book;
+    pin.disabled=row.policy===f.policy;
+    detail.replaceChildren();
+    const current=row.policy===f.policy;
+    const pending=current && row.revision!==f.revision;
+    add(detail,'p',(current?'자동':'요청 전용')+' · '+(pending?'선택 후 첫 갱신 대기':labels[row.status])+
+      (row.at?' · 마지막 시도 '+at(row.at):'')+(row.noPlan?' · 장전 판단 누락':''));
+    if(!b)return add(detail,'small','확인된 운용 원장이 없습니다.');
+    add(detail,'h3','마지막 정상 기록 · '+b.start+' ~ '+b.date);
+    add(detail,'small','시세 수신 '+at(b.asOf)+' · 모의 체결 '+b.count+'건');
+    add(detail,'p','평가금 '+krw(b.equity)+' · 현금 '+krw(b.cash)+' · 보유 '+b.shares+'주 · 기준가 '+krw(b.mark));
+    add(detail,'p','청산 비용 반영 수익률 '+b.net.toFixed(2)+'%');
+    if(b.gaps || b.missingHours)add(detail,'p','누적 분봉 공백 '+b.gaps+'개 · 시간별 신호 누락 '+b.missingHours+'건','mi-warning');
+    if(b.fills.length){
+      const log=add(detail,'details');
+      add(log,'summary','최근 모의 체결 '+b.fills.length+'건');
+      for(const x of b.fills)add(log,'p',x.date+' '+String(Math.floor(x.minute/60)).padStart(2,'0')+':'+
+        String(x.minute%60).padStart(2,'0')+' '+side(x)+' '+x.qty+'주 · '+krw(x.price));
     }
   }
-  if (!macro && !dailyMacro) add(content, 'p', '시장 자료가 없습니다.');
-  if (!report && !dailyReport) add(content, 'p', '종목 보고서가 없습니다.');
-  if (archive) add(content, 'p', '복원 자료 ' + fmt(archive.report_date) + ' · 복원 시각 ' + fmt(archive.reconstructed_at));
+  async function save(action){
+    if(!editable)return;
+    const policy=select.value;
+    once.disabled=pin.disabled=select.disabled=true;
+    status.textContent='처리 중입니다.';
+    try {
+      const reply=await fetch('/api/gui/v1/paper-policy',{method:'POST',redirect:'error',credentials:'same-origin',
+        headers:{'content-type':'application/json','x-prism-policy':'inquiry-only'},
+        body:JSON.stringify({ticker,policy,action,revision:f.revision})});
+      if(root.isConnected){
+        const r=await fetch('/api/gui/v1/snapshot?'+new URLSearchParams({ticker,view:'paper-policy'}),{cache:'no-store'});
+        const latest=await r.json();
+        if(!latest.forward || latest.ticker!==ticker)throw Error();
+        f=latest.forward;
+        root.querySelector('strong').textContent='자동 갱신 · '+names[f.policy];
+        show();
+        status.textContent=reply.ok?(action==='select'?'자동 운용 정책을 저장했습니다.':'선택한 정책만 갱신했습니다.'):'갱신을 확인하지 못했습니다. 기존 기록을 보존했습니다.';
+      }
+    } catch {status.textContent='결과를 확인하지 못했습니다. 다시 조회해 주세요.';}
+    finally {select.disabled=once.disabled=false;pin.disabled=select.value===f.policy;}
+  }
+  select.onchange=()=>{status.textContent='';show();};
+  show();
 }
 
 function render(data) {
+  renderContent(data);
+  if(data.forward && data.view==='paper-policy')forwardPanel(data);
+}
+
+function renderContent(data) {
   content.replaceChildren();
-  if (data.view === 'live-status') {
-    add(content, 'p', '실계좌 잔고·주문·체결은 연결되지 않았습니다.');
-    return chart(data);
+  if (isLive(data.view)) {
+    const symbol=location.hash.match(/[/]([0-9]{6})$/)?.[1];
+    return renderSelections(data,{add,panel,button,refresh,symbol});
   }
-  if (data.view === 'market-intelligence') return renderMarket(data);
+  if (data.watch) {
+    observer=renderWatch(data,{add,panel,button});
+    return;
+  }
+  if (data.oci) renderOci({add, panel}, data);
+  if (data.view==='paper-policy') return paperView(data);
+  if (data.view === 'market-intelligence') {
+    observer = renderMi(data.mi, selection, params => {
+      selection = params;
+      return refresh();
+    }, {add, panel, button});
+    return;
+  }
   if (data.view === 'agentic-decision') {
+    if (data.oci && !data.decisions.length) return;
     add(content, 'p', '최근 판단 최대 30건 · retrospective는 사후 재구성입니다. 적용 여부는 모의 재생에서 확인하십시오.');
     add(content, 'p', '검증된 Agentic ON 순손익과 이익 기여도는 확인할 수 없습니다.');
     if (!data.decisions.length) add(content, 'p', '조회 가능한 판단이 없습니다.');
     for (const item of data.decisions) add(panel(fmt(item.target_date)), 'p', describe(item));
     return;
   }
-  if (data.view === 'live-policy') add(content, 'p', '실전 적용 정책은 미확인입니다. 저장된 모의 정책만 미리 볼 수 있습니다.');
-  if (!data.runs.length) return add(content, 'p', '저장된 모의 실행이 없습니다.');
-  const select = add(content, 'select');
-  select.setAttribute('aria-label', '최근 모의 실행 최대 30건');
-  for (const run of data.runs) add(select, 'option', fmt(run.name) + ' · ' + fmt(run.created)).value = run.id;
-  select.value = data.selected;
-  select.onchange = () => refresh(select.value);
-  const policy = panel('모의 정책 · ' + fmt(data.policy.name));
-  add(policy, 'p', '진입 방식 ' + fmt(data.policy.entryMode) + ' · 손절(%) ' + fmt(data.policy.stop) +
-    ' · 기준 ' + fmt(data.policy.stopAnchor) + '\n' + policyText(data.policy));
-  if (data.view === 'paper-policy') chart(data);
 }
 
+const isLive=view=>view==='live-status' || view==='live-policy';
+let selection = {};
 const load = selectionLoader(render, reason => {
+  if (location.hash === '#/market-intelligence' && reason !== 'auth') {
+    selection = {};
+    content.textContent = '시황을 읽지 못했습니다. 독립 보관 서비스의 연결과 자료 유형을 확인하십시오.';
+    return;
+  }
   content.textContent = reason === 'auth' ? '접근 권한과 로그인을 확인하십시오.' : '자료를 읽지 못했습니다. 저장소 준비 상태를 확인하십시오.';
 });
 function refresh(run) {
@@ -297,12 +359,93 @@ function refresh(run) {
     return location.replace('/index.html' + location.hash);
   }
   const links = [...document.querySelectorAll('[data-tab-id]')];
-  const tab = links.find(link => link.hash === location.hash) ?? links[0];
-  for (const link of links) link.setAttribute('aria-current', link === tab ? 'page' : 'false');
+  const tab = links.find(link => '#/'+link.dataset.tabId === location.hash.replace(/\/[0-9]{6}$/, '')) ?? links[0];
+  for (const link of links) {
+    link.setAttribute('aria-current', link === tab ? 'page' : 'false');
+    if (state) link.href='#/'+link.dataset.tabId+(!isLive(link.dataset.tabId) && ticker.selectedOptions[0]?.dataset.watch?'/'+ticker.value:'');
+  }
   $('h1').textContent = tab.textContent;
   content.textContent = '저장 자료를 읽고 있습니다.';
-  return load({ticker: $('#ticker').value, view: tab.dataset.tabId, ...(run ? {run} : {})});
+  const live=isLive(tab.dataset.tabId);
+  const controls=$('#symbol-controls');
+  if (controls) controls.hidden=live;
+  if (live) {
+    selection={};
+    return load({view:tab.dataset.tabId});
+  }
+  if (tab.dataset.tabId !== 'market-intelligence' || $('#ticker').selectedOptions?.[0]?.dataset.watch) selection = {};
+  return load({...selection, ticker: $('#ticker').value, view: tab.dataset.tabId, ...(run ? {run} : {})});
 }
-$('#refresh').onclick = $('#ticker').onchange = () => refresh();
-window.addEventListener('hashchange', () => refresh());
-refresh();
+const ticker=$('#ticker'), state=$('#watch-state');
+const defaults=state?[...ticker.options].map(o=>({ticker:o.value,label:o.textContent})):[];
+let generation=0;
+function choose() {
+  const {offset,currentOffset,chartOffset,asOf,...filters}=selection;
+  selection=filters;
+  return refresh();
+}
+async function populate() {
+  const version=++generation;
+  try {
+    const response=await fetch('/api/gui/v1/watchlist',{method:'GET',credentials:'same-origin',cache:'no-store',redirect:'error'});
+    if(!response.ok) throw Error('watchlist');
+    const {items}=await response.json();
+    if(version!==generation) return;
+    const saved=ticker.value;
+    const options=items.filter(row=>/^[0-9]{6}$/.test(row.ticker) && typeof row.name==='string');
+    const known=new Map(defaults.map(o=>[o.ticker,o]));
+    for(const row of options) {
+      if(row.ticker!=='010060') known.set(row.ticker,{...row,label:row.name+' · '+row.ticker,watch:true});
+    }
+    ticker.replaceChildren();
+    for(const row of known.values()) {
+      const option=add(ticker,'option',row.label);
+      option.value=row.ticker;
+      if(row.watch) option.dataset.watch='1';
+    }
+    ticker.value=known.has(saved)?saved:ticker.options[0].value;
+    watchReady=true;
+    state.textContent='';
+  } catch {
+    if(version===generation) state.textContent='관심종목 목록을 읽지 못했습니다. 다시 조회하십시오.';
+  }
+}
+let watchReady=false;
+async function navigate() {
+  const liveRoute=!location.hash || isLive(location.hash.split('/')[1]);
+  if(state && !liveRoute && !watchReady) {
+    load.cancel();
+    const route=location.hash;
+    await populate();
+    if(route!==location.hash) return;
+  }
+  const target=location.hash.match(/^#\/[a-z-]+\/([0-9]{6})$/)?.[1];
+  if(target && state && !liveRoute) {
+    if(![...ticker.options].some(o=>o.value===target)) {
+      load.cancel();
+      ticker.selectedIndex=-1;
+      observer?.disconnect();
+      content.textContent='선택한 종목을 찾을 수 없습니다. 관심종목 등록 상태를 확인하십시오.';
+      return;
+    }
+    ticker.value=target;
+    selection={};
+  }
+  return refresh();
+}
+ticker.onchange=()=>{
+  if(state) {
+    const route=location.hash.replace(/\/[0-9]{6}$/, '') || '#/live-status';
+    history.replaceState(null,'',route+(ticker.selectedOptions[0]?.dataset.watch?'/'+ticker.value:''));
+  }
+  selection={};
+  return refresh();
+};
+$('#refresh').onclick=async()=>{
+  if(!state) return choose();
+  await populate();
+  return /\/[0-9]{6}$/.test(location.hash)?navigate():choose();
+};
+window.addEventListener('hashchange',navigate);
+navigate();
+mountHealth(add);
