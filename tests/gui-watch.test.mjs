@@ -222,3 +222,32 @@ test('R4 price replay checks policy identity and intraday drawdown independently
   save('audit',audit);
   assert.equal((await snap('agentic-decision')).simulation,null);
 });
+
+test('watch intelligence shares only GLOBAL references and survives an unavailable reader', async () => {
+  const {attachBoard}=await import('../server/handlers/oci-board.mjs');
+  const ticker='005930', env={PRISM_OCI_BOARD_ROOT:'test'};
+  const result=(view='market-intelligence')=>({status:200,body:{ticker,view,
+    watch:{ticker,decisionEligible:false,company:null}}});
+  const global={scope:'GLOBAL',market_date:'2026-12-21',items:[{section:'events',text:'calendar'}]};
+  const company={scope:'KR.010060',items:[{section:'company',text:'issuer only'}]};
+  let calls=0;
+  const read=async (root,kind,at)=>{
+    calls++;
+    assert.equal(root,'test');
+    assert.equal(kind,'intelligence');
+    assert.ok(Number.isFinite(Date.parse(at)));
+    return [company,global];
+  };
+  const {body}=await attachBoard(result(),env,read);
+  assert.deepEqual(body.watch.macro,[global]);
+  assert.equal(body.watch.company,null);
+  assert.doesNotMatch(JSON.stringify(body),/010060|issuer only/);
+  for(const view of ['live-status','paper-policy','agentic-decision'])
+    await attachBoard(result(view),env,read);
+  await attachBoard(result(),{},read);
+  assert.equal(calls,1);
+  assert.deepEqual((await attachBoard(result(),env,async()=>[company])).body.watch.macro,[]);
+  const failure=await attachBoard(result(),env,async()=>{throw Error('offline');});
+  assert.equal(failure.status,200);
+  assert.equal(failure.body.watch.macro,null);
+});
