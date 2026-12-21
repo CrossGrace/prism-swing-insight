@@ -293,6 +293,7 @@ export function renderSelections({live,view},{add,panel,button,refresh}) {
           add(list,'dt',label);
           add(list,'dd',amount);
         }
+        if(e.reconciled) add(card,'small','결제 전 예수금과 당일 거래·비용을 대조했습니다. 결제 예정액 '+won(e.settlement));
         if(e.excess>0) add(card,'strong','올림으로 첫 배정액보다 '+won(e.excess)+' 많습니다.','mi-warning');
         if(e.blocked) add(card,'strong',e.blocked==='DEBT'?'미수·신용 또는 대출 감지로 차단했습니다.':'계좌 자산이 일치하지 않습니다.','mi-warning');
         else if(!e.quantity) add(card,'strong',e.budget<e.price?'배정액이 1주 가격보다 적습니다.':'비용과 주문 한도 적용 후 1주 미만입니다.','mi-warning');
