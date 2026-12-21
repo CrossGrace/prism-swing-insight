@@ -73,7 +73,7 @@ export async function verifiedPublications(read, cutoff) {
 }
 
 // Preserve local provenance without requesting local-only columns from hosted stores.
-export async function verifiedMarketStore(read, cutoff) {
+export async function verifiedMarketStore(read, cutoff, {rejectInvalidSummary = false} = {}) {
   const claims = await verifiedPublications(read, cutoff);
   const reserved = new Map(read(MI_INTAKE, {}).map(claim => [claim.date, claim]));
   const localDates = new Set(read(MI_SNAPSHOTS, {}).filter(row => row.intake_id)
@@ -103,7 +103,8 @@ export async function verifiedMarketStore(read, cutoff) {
     // Quarantine invalid editorial text on the read projection only. Keep numeric rows usable.
     if (!row.intakeId && (table === DAILY_MACRO || table === MACRO && row.phase !== 'reconstructed')
         && row.executive_summary && !validExecutive(row)) {
-      if (querySummaryOnly) return false;
+      // Frozen decisions must not silently substitute a numbers-only request.
+      if (querySummaryOnly || rejectInvalidSummary) return false;
       row.executive_summary = null;
     }
     if (table === DAILY_REPORTS || table === REPORTS && !row.intakeId && row.provider === 'Perplexity') {

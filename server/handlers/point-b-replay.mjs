@@ -1,7 +1,7 @@
 import {isAllowedRequestOrigin} from '../local-origin.mjs';
 import {
   createPointBRecordStore, getPointBReplayResult, PointBBridgeError,
-  runPointBReplayRequest, isOpaqueId,
+  runPointBReplayRequest, isOpaqueId, readPaperDay,
 } from '../../tools/point_b_record_store.mjs';
 
 const headers = {'Cache-Control':'private, no-store'};
@@ -17,6 +17,10 @@ export default async function handler(request, context = {}) {
     records = context.recordStore ?? createPointBRecordStore({root});
     if (request.method === 'GET') {
       const keys = [...url.searchParams.keys()];
+      if (keys.length === 2 && keys.includes('paperDate') && keys.includes('datasetId')) {
+        const paper = await readPaperDay(root, url.searchParams.get('paperDate'), url.searchParams.get('datasetId'));
+        return paper ? reply(paper) : fail('PAPER_UNVERIFIED',404);
+      }
       if (keys.length === 1 && keys[0] === 'resultId' && url.searchParams.getAll('resultId').length === 1) {
         const id = url.searchParams.get('resultId');
         if (!isOpaqueId(id)) return fail('INVALID_ID',400);

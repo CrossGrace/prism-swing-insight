@@ -1,11 +1,12 @@
+import {bounds, sessions} from './krx_sessions_2026.mjs';
 import {createHash, randomUUID} from 'node:crypto';
 import {chmod, link, mkdir, open, readFile, readdir, realpath, stat, unlink} from 'node:fs/promises';
 import path from 'node:path';
-import {timestamp} from '../dashboard/swing/policy-lab/runtime/v3-market.mjs';
+import {micros} from './point_b_cutoff.mjs';
 import {prepareReplay} from '../dashboard/swing/policy-lab/runtime/market.mjs';
 import {readAgentDecisions} from './agent_daily_decisions.mjs';
 import {AGENT_VERSION, isAgentDay, validAgentDecision} from '../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
-import {compare} from './point_b_agentic.mjs';
+import {compare, replayPaperDay} from './point_b_agentic.mjs';
 import {readOrderPlans} from './agent_order_plans.mjs';
 import {exportObservedPreopen, validatePacketV1, validateSnapshotV1} from './market_intelligence_preopen.mjs';
 import {createPrismLocalReadStore} from './prism_local_store.mjs';
@@ -176,7 +177,7 @@ export async function lookupDataset(store, datasetId) {
   const [row] = await store('prism_minute_datasets', {
     id: 'eq.' + datasetId, ticker: 'eq.' + TICKER, select: 'id,ticker,dataset', limit: 1,
   });
-  if (!row || row.id !== datasetId || row.ticker !== TICKER || !row.dataset
+  if (!row || row.id !== datasetId || row.ticker !== TICKER || row.dataset?.ticker !== TICKER
       || sha256(JSON.stringify(row.dataset)) !== datasetId) return null;
   return row.dataset;
 }
@@ -244,7 +245,7 @@ async function verifyObserved({packet, proof, refs, datasetId, date, store}, rea
     return {ok:false, reason:'S3_SNAPSHOT_LINK_MISSING'};
   }
   // Both linked, hash-verified records must describe the same information cutoff.
-  if (timestamp(l4.as_of) !== timestamp(a1.as_of) || !(timestamp(packet.asOf) >= timestamp(a1.as_of)))
+  if (micros(l4.as_of) !== micros(a1.as_of) || !(micros(packet.asOf) >= micros(a1.as_of)))
     return {ok:false, reason:'S3_AS_OF_INVALID'};
   let exported;
   try { exported = await (readers.exportObservedPreopen ?? exportObservedPreopen)(store, {date, asOf:a1.as_of}); }
@@ -252,7 +253,7 @@ async function verifyObserved({packet, proof, refs, datasetId, date, store}, rea
   if (exported.status !== 'ready' || canonicalJson(exported.snapshot) !== canonicalJson(snapshot)
       || canonicalJson(exported.packet) !== canonicalJson(packetRecord)) return {ok:false, reason:'S1_EXPORT_UNAVAILABLE'};
   if (exported.macro?.intakeId) {
-    if (timestamp(packet.asOf) !== timestamp(a1.as_of)) return {ok:false, reason:'S3_AS_OF_INVALID'};
+    if (micros(packet.asOf) !== micros(a1.as_of)) return {ok:false, reason:'S3_AS_OF_INVALID'};
     for (const [actual, expected, fields] of [
       [packet.macro, exported.macro, ['report_date','phase','reconstructed','captured_at','available_at','indicators']],
       [packet.company, exported.company, ['ticker','report_date','phase','reconstructed','collected_at','available_at','sections']],
@@ -261,7 +262,7 @@ async function verifyObserved({packet, proof, refs, datasetId, date, store}, rea
         return {ok:false, reason:'S1_EXPORT_UNAVAILABLE'};
     }
   }
-  return {ok:true, reason:null};
+  return {ok:true, reason:null, snapshot:exported.snapshot};
 }
 function verifySynthetic({packet, proof, refs, datasetId, date}) {
   return proofMatches(proof, packet, refs, datasetId, date)
@@ -284,6 +285,22 @@ async function verifyProof(args, readers) {
   return {ok:false, reason:'NON_DIRECT_SOURCE'};
 }
 
+// Filter before preparing daily context. Extended hours must not set tomorrow's anchor.
+export function prepareKrxReplay(dataset) {
+  const regular = dataset.sessions.map(([date, rows]) => {
+    const {open, close} = bounds(date);
+    const bars = rows.filter(([time]) => {
+      if (!/^([01]\d|2[0-3])[0-5]\d00$/.test(time)) fail('DATASET_INVALID',422);
+      const minute = +time.slice(0,2)*60 + +time.slice(2,4);
+      return minute >= open && minute <= close;
+    });
+    if (date === '2026-11-19' && (!bars.some(row => row[0] === '100000')
+        || !bars.some(row => row[0] === '161900'))) fail('DATASET_INVALID',422);
+    return [date,bars];
+  });
+  return prepareReplay({...dataset,sessions:regular});
+}
+
 export async function runPointBReplayRequest(input, options = {}) {
   const request = validateRequest(input);
   const root = rootPath(options.root);
@@ -293,7 +310,7 @@ export async function runPointBReplayRequest(input, options = {}) {
   if (!dataset) fail('DATASET_NOT_FOUND', 404);
   if (dataset.ticker !== TICKER || sha256(JSON.stringify(dataset)) !== request.datasetId) fail('DATASET_HASH_MISMATCH', 422);
   let prepared;
-  try { prepared = prepareReplay(dataset); } catch { fail('DATASET_INVALID', 422); }
+  try { prepared = prepareKrxReplay(dataset); } catch { fail('DATASET_INVALID', 422); }
   const days = request.scope === 'validation' ? prepared.validation : [...prepared.search, ...prepared.validation];
   if (!days.length) fail('DATASET_INVALID', 422);
   const dates = new Set(days.map(day => day.date));
@@ -315,7 +332,7 @@ export async function runPointBReplayRequest(input, options = {}) {
       sourceProof[day.date] = {status:'UNVERIFIED',reason:checked.reason,packetRecordId:refs.packetId,attestationId:refs.attestationId};
       continue;
     }
-    packets[day.date] = packetEnvelope.payload;
+    packets[day.date] = checked.snapshot ? {...packetEnvelope.payload, snapshot:checked.snapshot} : packetEnvelope.payload;
     sourceProof[day.date] = {
       status:packetEnvelope.payload.source === 'synthetic' ? 'SYNTHETIC_FIXTURE' : 'VERIFIED_OBSERVED',
       packetRecordId:refs.packetId, attestationId:refs.attestationId,
@@ -323,6 +340,19 @@ export async function runPointBReplayRequest(input, options = {}) {
   }
   const result = await compare(days, packets, {stress:request.stress, policyVersion:request.policyVersion});
   const statuses = Object.values(sourceProof);
+  const frozenDates = sessions.filter(date => date <= '2026-12-14');
+  const exactSessions = new Set(days.filter(day => {
+    const {open, continuousLast, close} = bounds(day.date);
+    return day.bars[0].minute === open && day.bars.at(-1).minute === close
+      && day.bars.some(bar => bar.minute === continuousLast) && day.priorCompleteClose > 0;
+  }).map(day => day.date));
+  const missingDates = frozenDates.filter(date => !exactSessions.has(date) || sourceProof[date]?.status !== 'VERIFIED_OBSERVED'
+    || !result.audit.some(row => row.date === date && row.plan && !row.synthetic));
+  const freeze = {start:frozenDates[0],end:frozenDates.at(-1),expected:frozenDates.length,missingDates,
+    status:!missingDates.length && days.length === frozenDates.length && result.coverage.status === 'ON'
+      ? 'VERIFIED_OBSERVED' : 'UNVERIFIED'};
+  freeze.net = freeze.status === 'VERIFIED_OBSERVED' ? result.on.net : null;
+  freeze.equity = freeze.status === 'VERIFIED_OBSERVED' ? result.on.equity : null;
   const output = {
     contractVersion:'point-b-replay-result-v1', policyVersion:request.policyVersion,
     ticker:request.ticker, datasetId:request.datasetId, scope:request.scope, stress:request.stress,
@@ -330,7 +360,7 @@ export async function runPointBReplayRequest(input, options = {}) {
       && result.coverage.observed === days.length
       && statuses.every(item => item.status === 'VERIFIED_OBSERVED')
       ? 'VERIFIED_OBSERVED' : 'UNVERIFIED',
-    sourceProof, ...result, ...(request.resultId ? {resultId:request.resultId} : {}),
+    freeze, sourceProof, ...result, ...(request.resultId ? {resultId:request.resultId} : {}),
   };
   if (request.resultId) await records.put('result', request.resultId, output);
   return output;
@@ -340,4 +370,18 @@ export async function getPointBReplayResult(recordStore, id) {
   if (!isOpaqueId(id)) fail('INVALID_ID');
   const envelope = await recordStore.get('result', id);
   return envelope?.payload ?? null;
+}
+
+
+export async function readPaperDay(root, date, datasetId) {
+  if (!validDate(date) || !SHA256.test(datasetId)) fail('INVALID_REQUEST');
+  return createPrismLocalReadStore({root}).localRead(async read => {
+    const dataset = await lookupDataset(read,datasetId);
+    if (!dataset) fail('DATASET_NOT_FOUND',404);
+    const prepared = prepareKrxReplay(dataset);
+    const day = [...prepared.search,...prepared.validation].find(row => row.date === date);
+    if (!day) fail('MISSING_SESSION',404);
+    try { return await replayPaperDay(read,day); }
+    catch { fail('PAPER_UNVERIFIED',422); }
+  });
 }
