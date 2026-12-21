@@ -18,6 +18,7 @@ import {registry,watchSnapshot} from './handlers/watch-summary.mjs';
 import {guiSnapshot} from './handlers/gui-snapshot.mjs';
 import {liveControl,canChange} from './handlers/live-policy.mjs';
 import {accountResponse} from './handlers/kis-account.mjs';
+import {pipelineSnapshot} from './handlers/pipelines.mjs';
 import {swingHealth} from './handlers/swing-health.mjs';
 import {attachBoard, studySession} from './handlers/oci-board.mjs';
 
@@ -98,6 +99,16 @@ export function createLocalDashboardServer() {
         const items=await registry(process.env.PRISM_WATCH_ROOT);
         return json(outgoing,200,{items});
       } catch { return json(outgoing,503,{state:'unavailable'}); }
+    }
+    if (url.pathname === '/api/gui/v1/pipelines') {
+      if (incoming.method !== 'GET') return json(outgoing,405,{state:'read-only'});
+      if (incoming.url !== url.pathname) return json(outgoing,400,{state:'invalid'});
+      const root = process.env.PRISM_PIPELINE_ROOT;
+      if (root && path.isAbsolute(root)) {
+        try { return json(outgoing,200,await pipelineSnapshot(root)); }
+        catch { return json(outgoing,503,{state:'unavailable'}); }
+      }
+      return json(outgoing,503,{state:'disabled'});
     }
     if (url.pathname === '/api/gui/v1/health') {
       if (incoming.method !== 'GET') return json(outgoing, 405, {state:'read-only'});
