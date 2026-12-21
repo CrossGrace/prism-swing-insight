@@ -13,25 +13,47 @@ export const R4=Object.freeze({
   terms:'첫 하락률 10% × 장전 배수 · 기본 간격 0.75% · 매수 비중 10·10·10·20·20·30% · 익절 7·9·11% · 장중 유사 패턴 반영',
 });
 
+const S1 = {dip:7,gap:.75,weight:R4.plan.weight,take:[3,5,7],hour:'rebound'};
+
 export function replayR4(rows,partial=false) {
-  const plans=new Map(), edits=new Map();
+  return replayMarked(rows,partial,R4.plan);
+}
+
+export function replayS1(ticker,rows,partial=false) {
+  if(ticker!=='005930' || !rows.length) throw Error('INVALID_S1_TICKER');
+  return replayMarked(rows,partial,S1);
+}
+
+function replayMarked(rows,partial,policy) {
+  const plans=new Map(), edits=new Map(), invalidDates=[];
   for (const [i,row] of rows.entries()) {
     check((!i || row.date>rows[i-1].date) && Number.isFinite(row.priorCompleteClose) && row.priorCompleteClose>0);
-    plan(row.answer,row.ids);
+    if(policy===S1) {
+      if(row.ids?.length!==1 || row.ids[0]!=='PRICE' || !row.answer) throw Error('INVALID_S1_INPUT');
+      // A rejected opinion must still allow exits on an existing position.
+      try { plan(row.answer,row.ids); }
+      catch (err) {
+        if(err.message!=='INVALID_LOCAL_PLAN') throw err;
+        invalidDates.push(row.date);
+        plans.set(row.date,{status:'INVALID',targets:policy.take});
+        continue;
+      }
+    } else plan(row.answer,row.ids);
     const allow=row.answer.action!=='AVOID' && row.answer.risk!=='HIGH';
-    plans.set(row.date,{status:allow?'ALLOW':'WAIT',entryDip:R4.plan.dip*row.answer.entryFactor,
-      spacing:R4.plan.gap,weights:R4.plan.weight,targets:R4.plan.take});
+    plans.set(row.date,{status:allow?'ALLOW':'WAIT',entryDip:policy.dip*row.answer.entryFactor,
+      spacing:policy.gap,weights:policy.weight,targets:policy.take});
     let last=0;
     for (const s of row.signals) {
       check(Number.isInteger(s.at) && s.at>last && s.at%60===0);
       last=s.at;
       if (s.status==='MISSING') continue;
       check(s.status==='OK' && s.close>0 && row.bars.find(b=>b.minute===s.at-1)?.close===s.close &&
-        [3,5,7].includes(s.methods.pattern[0]));
+        [3,5,7].includes(s.methods[policy.hour][0]));
     }
-    if (allow) edits.set(row.date,changes(row.signals,'pattern'));
+    if (allow) edits.set(row.date,changes(row.signals,policy.hour));
   }
-  return researchReplay(rows,plans,false,{sizing:R4_SIZING,changes:edits,execution:'krx-equities-v1',partial});
+  const run=researchReplay(rows,plans,false,{sizing:R4_SIZING,changes:edits,execution:'krx-equities-v1',partial});
+  return policy===S1?{...run,invalidDates}:run;
 }
 
 // The current book starts from its own cash, never from the historical winner.
