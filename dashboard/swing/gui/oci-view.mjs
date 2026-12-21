@@ -365,8 +365,11 @@ export function investmentDetail({add,button},box,run,loadMinute,journal) {
     add(box,'small','주문 시 현금과 보유 주식 평가액을 합산합니다. 장전에는 직전 연속매매 마감가, 장중 재주문에는 판단 시점의 가격을 적용합니다. 익절 시 남은 수량을 남은 매도 횟수로 나눠 올림합니다.');
     const x=run.latest;
     const state={PENDING:'시작 대기',PREOPEN:'장전',INTRADAY:'장중',MARKED:'마감',CLOSED:'휴장'};
-    add(box,'p','R4 별도 모의 추적 · '+run.firstDay+'부터 · '+
-      (x?kst(x.updated)+' 기준 '+lookup(state,x.status):'최근 상태 미확인'));
+    const start=x?.startedOn ? x.startedOn+'부터 · ' : '';
+    add(box,'p','R4 별도 모의 추적 · '+start+
+      (x?kst(x.updated)+' 기준 '+(x.status==='MISSING'?'첫 유효 장전 판단 대기':lookup(state,x.status)):'최근 상태 미확인'));
+    if (x?.missingBeforeStart?.length)
+      add(box,'small','시작 전 장전 판단 누락 · '+x.missingBeforeStart.join(', '));
     if (x?.buys) {
       add(box,'div','평가금 '+won(Math.round(x.equity))+' · 현금 '+won(Math.round(x.cash))+' · 보유 '+shares(x.shares));
       if (x.status!=='MARKED') {
