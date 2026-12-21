@@ -54,7 +54,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sha", help="Exact main SHA approved for release")
     parser.add_argument("--promote", action="store_true",
-                        help="Explicitly update release (may trigger production deployment)")
+                        help="Fast-forward the release ref only after local Stage verification")
     args = parser.parse_args()
     verify(args.sha)
     if not args.promote:
@@ -66,7 +66,7 @@ def main():
                   "-f", f"sha={args.sha}", "-F", "force=false")
     if updated["object"]["sha"] != args.sha:
         raise SystemExit("Release update response mismatch; check remote state.")
-    print("Release ref updated. Any connected site delivery is managed separately.")
+    print("Release ref updated only. Verify the WSL production process and authenticated Quick Tunnel separately.")
 
 
 if __name__ == "__main__":

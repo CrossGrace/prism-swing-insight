@@ -1,6 +1,6 @@
 # PRISM Swing 개인 조회 MCP
 
-WSL 안에서만 실행합니다. 외부 연결과 자동 시작은 구성하지 않습니다.
+MCP 서버는 WSL 루프백에서 실행합니다. 외부 요청은 [Quick Tunnel 게이트웨이](../quick_access/README.md)의 별도 MCP 인증을 거칩니다.
 Python 3.12 가상환경에 이 폴더의 requirements.txt와 pytest를 설치합니다.
 로컬 조회 프록시가 실행 중이어야 합니다. Cloudflare 네트워크를 거치지 않고
 10.255.255.253 포트 8283의 기존 조회 전용 경로를 사용합니다.

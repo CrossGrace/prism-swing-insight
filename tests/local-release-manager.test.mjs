@@ -61,6 +61,11 @@ test('promotes release SHA after checks, keeps active version on failure, and ig
     },
   };
 
+  const {buildAndTest, preflight} = adapters;
+  const inert = await runReleaseUpdate({root: home, remoteUrl: origin, adapters: {buildAndTest, preflight}});
+  assert.deepEqual(inert, {status: 'rejected', reason: 'activation_required', activeSha: null});
+  assert.equal(readActiveSha(home), null);
+
   const first = await runReleaseUpdate({root: home, remoteUrl: origin, adapters});
   assert.deepEqual(first, {status: 'promoted', sha: firstSha});
   assert.equal(readActiveSha(home), firstSha);

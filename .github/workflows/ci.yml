@@ -29,6 +29,8 @@ jobs:
           node-version: "22"
       - name: Offline DB contract, real loopback and legacy regressions
         run: python -m pytest --confcutdir=mi_service -q --durations=5 mi_service/tests
+      - name: Verify isolated Stage and production launchers
+        run: PRISM_TEST_MI_LOOPBACK=1 python -m pytest --confcutdir=tests -q tests/test_local_mi_entry.py
       - name: Verify local watchlist enrollment and publication
         run: python -m pytest --confcutdir=tests -q tests/test_watchlist.py tests/test_watch_prices.py tests/test_selected_paper.py tests/test_swing_health.py tests/test_swing_penny_check.py
 

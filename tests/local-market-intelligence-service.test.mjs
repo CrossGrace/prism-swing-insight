@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import {spawn, execFileSync} from 'node:child_process';
+import {execFileSync} from 'node:child_process';
 import {once} from 'node:events';
-import {createInterface} from 'node:readline';
 import {cpSync, mkdirSync, renameSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -51,7 +50,6 @@ test('active service starts one isolated worker, recovers exits and rolls back b
         : new URL(url).hostname === 'opendart.fss.or.kr' ? {status: '013'}
         : {results: [{title: 'OCI', url: 'https://example.invalid/'}]}),
     });
-    if (process.env.PRISM_STORAGE_ROOT.endsWith('entry-storage')) console.log(status);
     process.send(status);
   `);
   git(['init', candidate]);
@@ -61,32 +59,6 @@ test('active service starts one isolated worker, recovers exits and rolls back b
   const directory = path.join(root, 'versions', sha);
   renameSync(candidate, directory);
   writeActiveSha(root, sha);
-  // Run the service main loop with an offline release head in a separate process.
-  const entry = new URL('../deploy/local-release-manager.mjs', import.meta.url).href;
-  const service = spawn(process.execPath, ['--input-type=module', '-e',
-    `import {main} from ${JSON.stringify(entry)}; await main({readHead: () => '${sha}'});`], {
-    env: {...workerEnvironment(path.join(temporary, 'entry-storage'), env), PRISM_LOCAL_MI_ENABLED: '1',
-      PRISM_LOCAL_RELEASE_HOME: root, PRISM_LOCAL_PORT: String(port)},
-    stdio: ['ignore', 'pipe', 'ignore'],
-  });
-  try {
-    const output = createInterface({input: service.stdout});
-    const status = await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('service_timeout')), 7000);
-      output.on('line', line => {
-        if (!line.startsWith('{')) { clearTimeout(timeout); resolve(line); }
-      });
-      output.once('close', () => { clearTimeout(timeout); reject(new Error('service_closed')); });
-    });
-    assert.equal(status, 'published');
-    const api = await fetch('http://127.0.0.1:' + port + '/api/market-intelligence?ticker=010060');
-    assert.equal((await api.json()).report.sourceClass, 'observed');
-  } finally {
-    if (service.exitCode === null && service.signalCode === null) {
-      service.kill();
-      await once(service, 'close');
-    }
-  }
   await manager.reconcile();
   assert.ok(manager.child);
   assert.equal(manager.worker, null);
@@ -100,7 +72,9 @@ test('active service starts one isolated worker, recovers exits and rolls back b
   await manager.reconcile();
   assert.equal(manager.worker, first);
   const response = await fetch('http://127.0.0.1:' + port + '/api/market-intelligence?ticker=010060&date=2025-12-10');
-  assert.equal((await response.json()).macro.indicators.length, 9);
+  const snapshot = await response.json();
+  assert.equal(snapshot.report.sourceClass, 'observed');
+  assert.equal(snapshot.macro.indicators.length, 9);
   first.kill();
   await once(first, 'close');
   await manager.reconcile();

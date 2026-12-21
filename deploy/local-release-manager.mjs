@@ -6,13 +6,10 @@ import {createServer} from 'node:net';
 import {get as httpGet} from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
 
 export const RELEASE_REF = 'refs/heads/release';
 export const REPOSITORY_URL = 'https://github.com/CrossGrace/prism-swing-insight.git';
-export const DEFAULT_POLL_MS = 15 * 60 * 1000;
 const SHA_RE = /^[a-f0-9]{40}$/i;
-const MODULE_FILE = fileURLToPath(import.meta.url);
 
 function gitEnv() {
   const env = {};
@@ -337,20 +334,20 @@ export async function preflightCandidate(candidate, root) {
   }
 }
 export async function runReleaseUpdate({
-  root, remoteUrl = REPOSITORY_URL, ref = RELEASE_REF, lockHeld = false, adapters = {},
+  root, remoteUrl = REPOSITORY_URL, ref = RELEASE_REF, adapters = {},
 } = {}) {
   if (ref !== RELEASE_REF) return {status: 'blocked', reason: 'unsupported_release_ref'};
   if (!root) throw new Error('release_home_required');
   const absoluteRoot = releaseHome(root);
   mkdirSync(absoluteRoot, {recursive: true});
-  const lock = lockHeld ? null : acquireManagerLock(absoluteRoot);
-  if (!lockHeld && !lock) return {status: 'busy'};
+  const lock = acquireManagerLock(absoluteRoot);
+  if (!lock) return {status: 'busy'};
   try {
-    const sha = await (adapters.readReleaseHead ?? readReleaseHead)(remoteUrl, ref);
+    const sha = readReleaseHead(remoteUrl, ref);
     const activeSha = readActiveSha(absoluteRoot);
     if (activeSha === sha) return {status: 'unchanged', sha};
 
-    const candidate = await (adapters.prepareCandidate ?? prepareReleaseCandidate)({
+    const candidate = prepareReleaseCandidate({
       root: absoluteRoot, remoteUrl, ref, sha, activeSha,
     });
     await (adapters.buildAndTest ?? buildAndTestCandidate)(candidate, absoluteRoot);
@@ -359,7 +356,8 @@ export async function runReleaseUpdate({
     if (!healthy) return {status: 'rejected', reason: 'preflight_failed', activeSha};
     verifyReleaseWorktree(candidate, sha);
 
-    const rollback = await (adapters.activate ?? (async () => async () => {}))({
+    if (!adapters.activate) return {status: 'rejected', reason: 'activation_required', activeSha};
+    const rollback = await adapters.activate({
       candidate, sha, activeSha, root: absoluteRoot,
     });
     if (rollback === false) return {status: 'rejected', reason: 'activation_failed', activeSha};
@@ -375,7 +373,7 @@ export async function runReleaseUpdate({
     try { activeSha = readActiveSha(absoluteRoot); } catch {}
     return {status: 'rejected', reason: 'candidate_failed', activeSha};
   } finally {
-    lock?.release();
+    lock.release();
   }
 }
 
@@ -484,78 +482,4 @@ export class LocalReleaseManager {
     if (this.child) await stopDashboard(this.child);
     this.child = null;
   }
-}
-
-function defaultPaths() {
-  const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
-  const prismHome = path.join(localAppData, 'PRISM');
-  const root = releaseHome(process.env.PRISM_LOCAL_RELEASE_HOME ?? path.join(prismHome, 'release-deploy'));
-  const storageRoot = storageHome(process.env.PRISM_STORAGE_ROOT ?? path.join(prismHome, 'data'), root);
-  return {root, storageRoot};
-}
-
-function logResult(result) {
-  const record = {event: 'release_poll_complete', status: result.status};
-  if (result.sha && SHA_RE.test(result.sha)) record.sha = result.sha;
-  if (result.reason) record.reason = result.reason;
-  process.stdout.write(JSON.stringify(record) + '\n');
-}
-
-export async function main({readHead = readReleaseHead} = {}) {
-  const {root, storageRoot} = defaultPaths();
-  mkdirSync(root, {recursive: true});
-  const lock = acquireManagerLock(root);
-  if (!lock) {
-    process.stdout.write('{"event":"manager_already_running"}\n');
-    return;
-  }
-  const port = Number.parseInt(process.env.PRISM_LOCAL_PORT || '8283', 10);
-  if (!Number.isInteger(port) || port < 1024 || port > 65535) {
-    lock.release();
-    process.stdout.write('{"event":"manager_stopped","reason":"port_invalid"}\n');
-    process.exitCode = 2;
-    return;
-  }
-  const manager = new LocalReleaseManager({root, storageRoot, port});
-  let stopping = false;
-  let wake;
-  const requestStop = () => {
-    stopping = true;
-    manager.worker?.kill();
-    wake?.();
-  };
-  process.on('SIGINT', requestStop);
-  process.on('SIGTERM', requestStop);
-  try {
-    await manager.reconcile();
-    while (!stopping) {
-      const result = await runReleaseUpdate({
-        root, remoteUrl: REPOSITORY_URL, ref: RELEASE_REF, lockHeld: true,
-        adapters: {readReleaseHead: readHead, activate: args => manager.activate(args)},
-      });
-      logResult(result);
-      // Only a committed active release may start intake, including after rollback.
-      const nextPoll = Date.now() + DEFAULT_POLL_MS;
-      while (!stopping && Date.now() < nextPoll) {
-        await manager.reconcile();
-        if (stopping) break;
-        await new Promise(resolve => {
-          const recoveryMs = manager.env.PRISM_LOCAL_MI_ENABLED === '1' ? 30_000 : DEFAULT_POLL_MS;
-          const timer = setTimeout(resolve, Math.min(recoveryMs, nextPoll - Date.now()));
-          wake = () => { clearTimeout(timer); resolve(); };
-        });
-        wake = null;
-      }
-    }
-  } finally {
-    await manager.stop();
-    lock.release();
-  }
-}
-
-if (process.argv[1] && path.resolve(process.argv[1]) === MODULE_FILE) {
-  main().catch(() => {
-    process.stdout.write('{"event":"manager_stopped","reason":"unexpected_error"}\n');
-    process.exitCode = 1;
-  });
 }

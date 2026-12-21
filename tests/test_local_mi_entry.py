@@ -24,7 +24,7 @@ def seed(root, role):
 
 
 @pytest.fixture
-def lanes(tmp_path, request):
+def lanes(tmp_path):
     base = tmp_path / "services"
     prod = tmp_path / "existing"
     seed(prod, "prod")
@@ -56,9 +56,8 @@ exec "{shutil.which('node')}" --import "{tmp_path / 'listen.mjs'}" "$@"
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, target)
         shutil.copyfile(ROOT / "deploy/local-mi.py", cwd / "deploy/local-mi.py")
-        # Stand-in for the separately delivered dashboard reader in launcher tests.
-        if getattr(request, "param", False):
-            (cwd / "server/handlers/mi-reader.mjs").touch()
+        models = Path("dashboard/swing/policy-lab/runtime/decision-models.json")
+        shutil.copyfile(ROOT / models, cwd / models)
         (cwd / "tools/market_intelligence_calendar.py").write_text("""
 import json, sys
 print(json.dumps([dict(date='2025-12-10', marketOpen='2025-12-10T09:00:00+09:00',
@@ -132,13 +131,13 @@ def test_collector_lock_survives_exec_and_releases(lanes):
 
 @pytest.mark.skipif(os.environ.get("PRISM_TEST_MI_LOOPBACK") != "1", reason="requires local loopback")
 def test_real_loopback(lanes, tmp_path):
-    # Never occupy the tunnel origin, even if the actual production service is down.
+    # Check the requested role port, then bind an ephemeral port for both lanes.
     (tmp_path / "listen.mjs").write_text("""
 import {Server} from 'node:http';
 const listen = Server.prototype.listen;
 Server.prototype.listen = function(port, host) {
   if (host !== '127.0.0.1' || ![8283,8284].includes(port)) throw Error('bad binding');
-  return listen.call(this, port === 8283 ? 0 : port, host, async () => {
+  return listen.call(this, 0, host, async () => {
     const actual = this.address().port;
     const url = 'http://' + host + ':' + actual + '/api/market-intelligence?ticker=010060&date=2025-12-10';
     const response = await fetch(url, {redirect:'error', signal:AbortSignal.timeout(2500)});
@@ -152,7 +151,7 @@ Server.prototype.listen = function(port, host) {
         assert result.returncode == 0, result.stderr
         requested, actual, status, provider = json.loads(result.stdout.splitlines()[-1])
         assert (requested, status, provider) == (port, 200, role)
-        assert actual == 8284 if role == "stage" else actual not in (8283, 8284)
+        assert actual > 0 and actual not in (8283, 8284)
         print(role, actual, status)
 
 
@@ -223,7 +222,6 @@ Server.prototype.listen = function(port, host) {
         assert json.loads(out) == [200, env["PRISM_MI_SHA"], str(child.pid)]
 
 
-@pytest.mark.parametrize("lanes", [True], indirect=True)
 def test_archive_dashboard_handoff(lanes, tmp_path):
     # Stop at exec: no listener, midnight refresh, collection or remote access.
     (tmp_path / "node").write_text("""#!/bin/sh
