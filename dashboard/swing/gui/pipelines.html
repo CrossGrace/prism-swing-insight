@@ -67,6 +67,9 @@ const jobs = {
   verify:['입력 검증',['08:35'],'글로벌 일정과 기업 자료가 판단 전에 갖춰졌는지 검사합니다. 수집 시각과 누락 항목을 확인하세요.'],
   decision:['장전 계획',['08:40'],'검증된 입력으로 OCI 모의 계획을 만듭니다. 이후에 들어온 자료는 당시 판단에 사용할 수 없습니다.'],
   final:['최종 대조',['08:55'],'시세·수집·검증·모의 기록을 대조합니다. HOLD는 준비 조건을 통과하지 못했다는 뜻입니다.'],
+  slPlan:['에스엘 장전',['08:00'],'거래일 한 번, 직전 20거래일의 가격·거래량으로 장전 판단을 저장합니다.'],
+  samsungPlan:['삼성전자 장전',['08:12'],'거래일 한 번, 직전 20거래일의 가격·거래량으로 장전 판단을 저장합니다.'],
+  selected:['선택 모의',['08:52',...hours(9,16,'12'),'15:46','16:46','20:20'].sort(),'종목별 지정 정책만 자동 계산합니다. 장중에는 저장된 장전 판단과 확정 분봉을 사용합니다. 다른 정책은 요청 시 한 번만 계산합니다.'],
   hourly:['Point B 장중',[...hours(10,16,'01'),'15:21','16:21'].sort(),'장전 계획과 같은 세션에서 장중 판단과 마감 가격을 기록합니다. 파일 누락 시 장전 계획부터 확인하세요.'],
   r3:['R3 비교',reports,'저장된 장전·장중 신호로 독립 모의 결과를 계산합니다. 장전 08:52와 장중 후속 실행을 구분하세요.'],
   r4:['R4 평가금',reports,'현금과 보유 주식 평가액을 기준으로 모의 원장을 계산합니다. MISSING이면 계산 결과가 확인되지 않습니다.'],
@@ -88,7 +91,7 @@ const serviceNames={'agent-db1':'판단 자료 DB','agent-paper-status':'장전 
 const checkLabels = {auth:'인증',account:'계좌 조회',early:'사전 점검',final:'최종 대조',bars:'분봉',db1:'판단 자료',gui:'화면',services:'서비스',storage:'저장소',disk:'디스크',schedule:'예약',archive:'차트',watch:'관심종목',collect:'수집',company:'기업',verify:'검증',decision:'장전 계획',r3:'R3',r4:'R4',close005850:'에스엘 종가',close010060:'OCI 종가'};
 let data, day, focus='verify', filter='', hour='', model;
 const dateOf = t => t?.slice(0,10);
-const ids = lanes.flatMap(l=>l[1]);
+let ids = lanes.flatMap(l=>l[1]);
 const external = id => ['runtime','cloud','penny'].includes(id);
 const ms = t => Date.parse(t+'+09:00');
 function summarize(id){
@@ -147,7 +150,7 @@ function draw(){
   if(first){
     const sequence=lanes[0][1].map(id=>model[id].runs.find(r=>r.state==='fail')).filter(Boolean);
     const context=sequence.some(r=>r.notes.includes('글로벌 일정 누락 · events'))?'입력 검증에서 글로벌 일정 누락을 확인했습니다.':'';
-    const missing=model.r4.last?.notes.includes('MISSING')?'R4 결과가 누락됐습니다.':'';
+    const missing=model.r4?.last?.notes.includes('MISSING')?'R4 결과가 누락됐습니다.':'';
     $('alert').innerHTML='<strong>첫 실패 · '+first.at.slice(11,16)+' '+jobs[first.id][0]+'</strong><span>'+esc([first.notes[0],context,missing].filter(Boolean).join(' · '))+'</span><button data-id="'+first.id+'">로그 보기 →</button>';
   }
   const groups=[['','전체'],['fail','실패'],['warn','주의'],['ok','완료'],['running','실행 중'],['wait','예정'],['unknown','미확인'],['skip','건너뜀']];
@@ -193,6 +196,9 @@ function detail(){
   html+=first.map(log).join('');
   const more=runs.filter(r=>!first.includes(r));
   if(more.length)html+='<details><summary>같은 날 다른 실행 '+more.length+'회</summary>'+more.map(log).join('')+'</details>';
+  if(id==='selected'){
+    html+='<details><summary>이전 예약 실행 기록</summary>'+['hourly','r3','r4'].map(k=>'<h3>'+jobs[k][0]+'</h3>'+data.jobs[k].runs.filter(r=>dateOf(r.at)===day).map(log).join('')).join('')+'</details>';
+  }
   if(id==='collect'){
     const rows=data.jobs.insert.runs.filter(r=>dateOf(r.at)===day);
     html+='<h3>하위 작업 · 원문 저장</h3><small>'+data.jobs.insert.unit+'</small>'+(rows.map(log).join('')||'<p>기록 미확인</p>');
@@ -214,6 +220,13 @@ async function load(){
       const res=await fetch('/api/gui/v1/pipelines',{cache:'no-store',signal:AbortSignal.timeout(7000)});
       if(!res.ok)throw Error();
       data=await res.json();
+    }
+    if(data.selectedMode){
+      lanes[1][1]=['slPlan','samsungPlan','selected'];
+      dependencies.selected=['decision','slPlan','samsungPlan','sync'];
+      dependencies.final=['sync','collect','verify','decision','selected'];
+      ids=lanes.flatMap(l=>l[1]);
+      if(!ids.includes(focus))focus='selected';
     }
     const dates=Array.from({length:7},(_,i)=>new Date(Date.parse(dateOf(data.at)+'T00:00:00Z')-i*86400000).toISOString().slice(0,10));
     if(!dates.includes(day)){

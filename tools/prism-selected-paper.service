@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh selected PRISM paper ledgers from saved inputs
+After=prism-watch@sync.service
+[Service]
+Type=oneshot
+UMask=0077
+Environment=TZ=Asia/Seoul PRISM_DISABLE_SIGNAL_PUBLISH=1
+ExecStart=%h/.local/state/prism-oci-warmup-20261217/python/bin/python -B -m tools.selected_paper run
+TimeoutStartSec=240
+NoNewPrivileges=true

@@ -1,0 +1,11 @@
+[Unit]
+Description=PRISM paper preopen price opinion for %i
+After=prism-watch@sync.service
+[Service]
+Type=oneshot
+UMask=0077
+Environment=TZ=Asia/Seoul PRISM_DISABLE_SIGNAL_PUBLISH=1
+Environment=PATH=%h/.local/lib/node-v22.24.0/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/state/prism-oci-warmup-20261217/python/bin/python -B -m tools.selected_paper prepare %i
+TimeoutStartSec=510
+NoNewPrivileges=true

@@ -1,0 +1,8 @@
+[Unit]
+Description=One price-only opinion per trading day for 005930
+[Timer]
+OnCalendar=Mon..Fri *-*-* 08:12:00 Asia/Seoul
+AccuracySec=1s
+Persistent=false
+[Install]
+WantedBy=timers.target

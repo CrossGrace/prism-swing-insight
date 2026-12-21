@@ -237,6 +237,9 @@ def services():
         'private-release-proxy', 'private-cloudflared', 'agent-paper-status', 'pointb-quotes',
         'swing-archive.timer', 'watch-sync.timer', 'watch-preopen.timer', 'watch-company.timer', 'watch-backup.timer',
         'oci-r3-report.timer', 'oci-r4-report.timer', 'pointb-hourly.timer')]
+    if (watch.HOME/OCI/'forward/selection.json').exists():
+        units=[u for u in units if u not in ('prism-oci-r3-report.timer','prism-oci-r4-report.timer','prism-pointb-hourly.timer')]
+        units.extend(['prism-selected-paper.timer','prism-paper-morning@005850.timer','prism-paper-morning@005930.timer'])
     states = subprocess.run(['systemctl', '--user', 'is-active', *units], timeout=4,
                             capture_output=True, text=True, check=False).stdout.splitlines()
     count = states.count('active')
@@ -397,8 +400,13 @@ def automation(at, session, add):
     due('company', '08:18', company, '08:35')
     due('verify', '08:35', lambda: step('verify', ('VERIFIED',)), '08:40')
     due('decision', '08:40', lambda: step('decision', ('PAPER_READY', 'ALREADY_SAVED')), '08:50')
-    due('r3', '08:52', lambda: report(watch.REPLAY/'latest.json', 'OCI-20261219-R3'), '08:55')
-    due('r4', '08:52', lambda: report(PAPER/'r4/latest.json', 'R4'), '08:55')
+    if (watch.HOME/OCI/'forward/selection.json').exists():
+        for code in (OCI,'005850','005930'):
+            due('paper'+code, '08:52', lambda c=code: result() if watch.selected_report(watch.HOME,c,day,at)
+                else result('warn','missing'), '08:55')
+    else:
+        due('r3', '08:52', lambda: report(watch.REPLAY/'latest.json', 'OCI-20261219-R3'), '08:55')
+        due('r4', '08:52', lambda: report(PAPER/'r4/latest.json', 'R4'), '08:55')
     due('final', '08:55', final, '08:56')
     due('bars', '10:04' if session and session['open'] == '10:00' else '09:04', bars)
 

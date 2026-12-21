@@ -123,6 +123,7 @@ export function renderWatch({watch:w,view,ticker},{add,panel,button}) {
       s.plans.map(p=>[p.date,decision[p.status]??'미확인',pct(p.entryDip)]));
     return;
   }
+  if(w.dailyFrozen)add(hero,'p','일봉 빠른 모의는 이전 기준일의 저장본입니다.');
   const names={'normal-fixed':'고정 Point B','normal-candidate':candidate+' 장중 비교',
     'stress-fixed':'Point B · 비용 상승','stress-candidate':candidate+' · 비용 상승',daily:'일봉 빠른 모의'};
   const runs=(w.runs??[]).map(run=>({...run,name:names[run.id],

@@ -6,6 +6,7 @@ import {swingHealth} from './swing-health.mjs';
 
 const execute = promisify(execFile);
 const units = {
+  slPlan:'paper-morning@005850',samsungPlan:'paper-morning@005930',selected:'selected-paper',
   collect:'agent-reference-refresh', insert:'agent-reference-collect', verify:'agent-reference-verify',
   decision:'agent-reference-decision', final:'watch@preopen', sync:'watch@sync', company:'watch-company',
   archive:'swing-archive', backup:'watch@backup', hourly:'pointb-hourly', r3:'oci-r3-report',
@@ -46,6 +47,10 @@ function parseMessage(run, text) {
   let data;
   try { data = JSON.parse(text); } catch { return; }
   outcome(run, data.status);
+  if (['005850','005930','010060'].includes(data.ticker) && results.has(data.status)) {
+    const policy=['r4','r3','base','trial','drop','pattern','flow','rebound'].includes(data.policy)?data.policy:'장전';
+    note(run,data.ticker+' · '+policy+' · '+data.status+(data.reason==='NO_PLAN'?' · 장전 판단 없음':''));
+  }
   if (/^\d{6}$/.test(String(data.symbol)) && count(data.minute?.gaps)) {
     note(run, String(data.symbol) + ' · 누적 분봉 공백 ' + data.minute.gaps + '개');
     if (data.minute.gaps) run.warning = true;
@@ -188,7 +193,8 @@ export async function inspectPipelines(root) {
     }
     if (health.body.stale) issues.push('stale');
   } else issues.push('health');
-  return {at,jobs,issues,checks,resident,extra:supplement(extra),
+  const selectedMode=Boolean(await readSmall(join(root,'prism-watchlist','010060','forward','selection.json')));
+  return {at,jobs,issues,checks,resident,selectedMode,extra:supplement(extra),
     timers:timers ? timers.filter(t=>byName.has(t.activates)).length : null,
     untracked:timers ? timers.filter(t=>!byName.has(t.activates)).length : null};
 }

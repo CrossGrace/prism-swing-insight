@@ -18,6 +18,12 @@ export function projectHealth(data, now = Date.now()) {
   valid(data.version === 1 && stamp(data.at) && data.date === data.at.slice(0,10)
     && typeof data.session === 'boolean' && Date.parse(data.at) <= now);
   const stale = data.date !== kstDay(now) || now - Date.parse(data.at) > 7 * 60000;
+  const active = ids => data.rows.paper010060 ? [...ids.filter(id=>id!=='r3' && id!=='r4'),
+    'paper010060','paper005850','paper005930'] : ids;
+  return checkRows(data,now,stale,active(checks),active(required).filter(id=>!['paper005850','paper005930'].includes(id)));
+}
+
+function checkRows(data,now,stale,checks,required) {
   const rows = {};
   for (const id of checks) {
     if (id === 'early' && !data.rows.early) {
