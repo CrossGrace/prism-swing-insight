@@ -30,7 +30,7 @@ jobs:
       - name: Offline DB contract, real loopback and legacy regressions
         run: python -m pytest --confcutdir=mi_service -q --durations=5 mi_service/tests
       - name: Verify local watchlist enrollment and publication
-        run: python -m pytest --confcutdir=tests -q tests/test_watchlist.py tests/test_watch_prices.py tests/test_swing_health.py
+        run: python -m pytest --confcutdir=tests -q tests/test_watchlist.py tests/test_watch_prices.py tests/test_swing_health.py tests/test_swing_penny_check.py
 
   license-compliance:
     name: Third-party license compliance

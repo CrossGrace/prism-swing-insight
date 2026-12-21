@@ -132,3 +132,17 @@ test('R4 round up can exceed stage one but cannot exceed cash, capital or no-mar
   await change('pin',{sizing:{basis:'fixed',fixed:50000,percent:100,rounding:'ceil'}});
   assert.equal((await change('on')).quantity,0);
 });
+
+test('flat account with exact settlement bridge keeps the marked amount and lower cash ceiling',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'prism-settled-'));
+  t.after(()=>rmSync(root,{force:true,recursive:true}));
+  let quote={...sample,equity:99997,net:99997,settlement:99997,settledDifference:true};
+  const store=liveControl(root,async()=>quote);
+  const update=(action,revision,other)=>store.update({ticker:sl,policy:'r4',action,revision,...other});
+  await update('pin',0,{sizing:{...sizing,rounding:'ceil'}});
+  const e=(await update('on',1)).items[1].estimate;
+  assert.equal(e.capital,99997);
+  assert.equal(e.quantity,1);
+  quote={...quote,settlement:99996};
+  assert.equal((await update('refresh',2)).items[1].estimate.blocked,'BALANCE');
+});

@@ -45,13 +45,15 @@ function estimate(input,plan,settings) {
   const capital=Math.floor((basis==='equity'?equity:fixed)*percent/100);
   const budget=Math.floor(capital*plan.weight[0]/100);
   const unit=price*(1+(base.fee+base.slip)/10000);
-  const blocked=loans || unpaid || credit || cmaLoan ? 'DEBT' : equity!==net || equity!==total ? 'BALANCE' : null;
+  const reconciled=input.settledDifference===true && stock===0 && total===cash && nextCash===cash && settlement===equity;
+  const blocked=loans || unpaid || credit || cmaLoan ? 'DEBT' :
+    equity!==net || (equity!==total && !reconciled) ? 'BALANCE' : null;
   const limit=Math.min(cash,available,noMargin,nextCash,settlement);
   const requested=Math[rounding](budget/unit);
   const quantity=blocked?null:Math.min(maxQty,requested,Math.floor(Math.min(limit,capital)/unit));
   const amount=quantity===null?null:quantity*price;
   const excess=amount===null?null:Math.max(0,amount-budget);
-  return {...values,limit,capital,budget,quantity,amount,excess,blocked,at:new Date().toISOString()};
+  return {...values,reconciled,limit,capital,budget,quantity,amount,excess,blocked,at:new Date().toISOString()};
 }
 
 export function liveControl(root,query=inquire) {
