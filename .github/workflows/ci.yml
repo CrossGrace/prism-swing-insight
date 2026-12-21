@@ -24,6 +24,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install pytest
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Offline DB contract, real loopback and legacy regressions
         run: python -m pytest --confcutdir=mi_service -q --durations=5 mi_service/tests
       - name: Verify local watchlist enrollment and publication
