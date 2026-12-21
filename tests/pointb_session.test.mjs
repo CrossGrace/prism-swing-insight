@@ -133,7 +133,20 @@ test('R4 marks held shares at order time and freezes quantities until replacemen
 });
 
 import {forward,R4} from '../tools/oci_r4.mjs';
-import {paperRuns} from '../dashboard/swing/gui/model.mjs';
+import {paperRuns,policyModelLabel} from '../dashboard/swing/gui/model.mjs';
+
+test('policy captions distinguish the next model from the archived R4 responses',()=>{
+  assert.equal(policyModelLabel('s1','Astra 6.3 · low'),'S1 | Astra 6.3 Low');
+  assert.equal(policyModelLabel('base','Astra 6.3 · low','고정 Point B'),'고정 Point B');
+  assert.equal(policyModelLabel('r3',null),'R3 | 모델 미확인');
+  const r4={decisionEligible:false,mode:'PAPER_ONLY'};
+  const oci={study:{days:[],scenarios:{normal:{}}},pattern:{scenarios:{normal:{}},r4}};
+  const title=()=>paperRuns({oci,decisionModel:{model:'gpt-6.3-astra',effort:'low'}})[0].name;
+  assert.equal(title(),'R4 | 모델 미확인');
+  r4.modelLabel='Luna 6 · max';
+  assert.equal(title(),'R4 | Luna 6 Max');
+});
+
 
 test('R4 starts flat with its own six orders and only revises from a known hourly close',()=>{
   const row={...session(R4.firstDay,[]),continuousLast:919,signals:[],answer:a,ids};

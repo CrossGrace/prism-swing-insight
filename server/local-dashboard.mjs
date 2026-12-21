@@ -162,9 +162,10 @@ export function createLocalDashboardServer() {
             for (const row of result.body.live.items) row.estimate=null;
           }
         }
+        if (result.status===200 && process.env.PRISM_WATCH_ROOT && !url.searchParams.has('date') &&
+            ['agentic-decision','paper-policy'].includes(result.body.view))
+          result.body.decisionModel=modelSnapshot(process.env.PRISM_WATCH_ROOT,!!process.env.PRISM_PAPER_PYTHON);
         if (result.status===200 && result.body.view==='agentic-decision') {
-          if (process.env.PRISM_WATCH_ROOT)
-            result.body.decisionModel=modelSnapshot(process.env.PRISM_WATCH_ROOT,!!process.env.PRISM_PAPER_PYTHON);
           const state=await paperDecision(process.env.PRISM_WATCH_ROOT,result.body.ticker);
           if (state) result.body.paperDecision=state;
         }
