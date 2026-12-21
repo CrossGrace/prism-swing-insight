@@ -1,3 +1,4 @@
+import {modelLabel} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
 // No live-control state, broker client or model dispatch is reachable from this route.
 import {execFile} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -102,7 +103,7 @@ async function priceHistory(dir,ticker) {
         ['ALLOW','WAIT','AVOID'].includes(answer.action) && ['LOW','MEDIUM','HIGH'].includes(answer.risk) &&
         (answer.risk!=='HIGH'||answer.action==='AVOID') &&
         ['rationale','warning'].every(k=>typeof answer[k]==='string' && answer[k].trim()));
-      return {date:day,status:'PAPER_READY',completed,action:answer.action,risk:answer.risk,
+      return {date:day,status:'PAPER_READY',completed,modelLabel:modelLabel(reply),action:answer.action,risk:answer.risk,
         rationale:answer.rationale.slice(0,1000),warning:answer.warning.slice(0,1000)};
     }catch{return {date:day,status:'UNKNOWN'};}
   }));

@@ -4,7 +4,8 @@ from datetime import datetime
 import os
 
 from mi_service.store import KST, digest, instant, local_day, now, require
-from tools.local_luna import MODEL, EFFORT, decide, sha
+from tools.decision_model import checked
+from tools.local_luna import decide, sha
 from tools.pointb_local import STATE, prices, reader, save
 from tools.pointb_patterns import assess
 from tools.pointb_quotes import morning, read, request, schedule, clock
@@ -14,7 +15,10 @@ def session(root, day, original):
     directory = root/'sessions'/day
     start = read(directory/'request.json')
     result = read(directory/'answer.json')
-    require(result['answer']==original['answer'] and result['model']==MODEL and result['effort']==EFFORT)
+    # Pre-selector sessions were pinned to Luna Max. Never resume with a new preference.
+    profile = checked(original.get('decisionModel',dict(model='gpt-6-luna',effort='max',revision=0)))
+    require(result['answer']==original['answer'] and
+            all(start[k]==result[k]==profile[k] for k in ('model','effort')))
     require(local_day(result['start'])==local_day(result['end'])==day)
     require(instant(result['start'])<=instant(result['end'])<=instant(original['completed']))
     require(sha(start['prompt'])==start['input_sha256']==result['input_sha256'])
@@ -22,7 +26,7 @@ def session(root, day, original):
         result['web'] is False and result.get('paper_morning') is True and start.get('paper_morning') is True
         and original['inputs']['mode']=='PRICE_ONLY' and original['ids']==['PRICE']
         and result['web_searches']==0 and result['answer']['links']==[])))
-    return result['thread']
+    return result['thread'], profile
 
 
 def daily_context(previous):
@@ -77,10 +81,11 @@ def evaluate(root, at, resume):
             if signal['status']!='OK':
                 report.update(status='MISSING')
             elif resume and not quote['book']['exited']:
-                thread = session(root,day,original)
+                thread,profile = session(root,day,original)
                 payload = dict(PRICE=bars[-60:],PATTERN=signal,DAILY=report['context'],
                                book=quote['book'],date=day,asOf=quote['observed'])
-                answer = decide(directory/'turn',payload,thread=thread,timeout=360)
+                answer = decide(directory/'turn',payload,thread=thread,timeout=360,
+                                model=profile['model'],effort=profile['effort'])
                 require(set(answer)=={'keep','level','targetFactors','rationale'} and type(answer['keep']) is bool)
                 report.update(status='KEPT')
                 if not answer['keep']:

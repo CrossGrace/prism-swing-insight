@@ -18,9 +18,9 @@ from mi_service.dbv1.intake import FIELDS, candle
 from mi_service.dbv1.kis_receipt import WIRE
 from swing_insight.kis_minutes import BASE_URL, KISHTTPError
 from tools import watch_calendar
+from tools.decision_model import WATCH_ROOT as HOME
 from tools.pointb_local import ROOT, minute_client, save
 
-HOME = Path.home()/'.local/state/prism-watchlist'
 DAILY = '/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice'
 ORIGIN = 'receipt'
 

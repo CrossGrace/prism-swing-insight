@@ -56,7 +56,7 @@ def verify(root):
         server.listen(0,'127.0.0.1',()=>console.log(server.address().port));
     """
     env=dict(PATH=os.environ['PATH'],HOME=str(root),PRISM_STORAGE_ROOT=str(root/'empty'),
-             PRISM_WATCH_ROOT=str(root),PRISM_SWING_CONTROL=str(root/'control'),PRISM_DISABLE_SIGNAL_PUBLISH='1')
+             PRISM_WATCH_ROOT=str(root),PRISM_PAPER_PYTHON=sys.executable,PRISM_SWING_CONTROL=str(root/'control'),PRISM_DISABLE_SIGNAL_PUBLISH='1')
     with subprocess.Popen(['node','--input-type=module','-e',script],env=env,
                           stdout=subprocess.PIPE,text=True) as dashboard:
         try:
@@ -66,7 +66,13 @@ def verify(root):
                 page=browser.new_page(viewport={'width':320,'height':820})
                 errors=[]
                 page.on('pageerror',lambda err: errors.append(str(err)))
-                page.on('request',lambda r: errors.append(r.method) if r.method!='GET' or not r.url.startswith(url) else None)
+                writes=[]
+                def check_request(r):
+                    if r.method=='POST' and r.url==url+'api/gui/v1/decision-model':
+                        writes.append(r.post_data_json)
+                    elif r.method!='GET' or not r.url.startswith(url):
+                        errors.append(r.method)
+                page.on('request',check_request)
                 for width in (1440,390,320):
                     page.set_viewport_size({'width':width,'height':820})
                     page.goto(url+'#/live-status')
@@ -153,7 +159,7 @@ def verify(root):
                     equity=1000000,gaps=0,missingHours=0,fills=[],net=0,asOf=day+'T07:35:00+09:00'))
                 answer=dict(action='WAIT',risk='LOW',rationale='정기 판단 예시입니다.',
                             warning='모의 자료입니다.',links=[],evidence_ids=['PRICE'])
-                save(folder+'answer.json',dict(answer=answer,web=False,web_searches=0,
+                save(folder+'answer.json',dict(answer=answer,web=False,web_searches=0,model='gpt-6-luna',effort='max',
                     start=day+'T08:00:00+09:00',end=day+'T08:03:00+09:00'))
                 source=hashlib.sha256((root/folder/'answer.json').read_bytes()).hexdigest()
                 save(folder+'plan.json',dict(common,date=day,source=source,ids=['PRICE'],priorClose=50000,
@@ -165,6 +171,23 @@ def verify(root):
                     expect(page.locator('.forward-paper')).to_contain_text('주식 비중 20.00%')
                     expect(page.locator('#content')).to_contain_text('정기 판단 예시입니다.')
                     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+                    expect(page.locator('.decision-model strong')).to_have_text('Astra 6.3 · low')
+                    expect(page.locator('.oci-detail').first).to_contain_text('Luna 6 · max')
+                assert not writes
+                card=page.locator('.decision-model')
+                card.get_by_role('combobox',name='모델',exact=True).select_option('gpt-6-luna')
+                expect(card.get_by_role('combobox',name='추론 강도')).to_have_value('max')
+                card.get_by_role('button',name='변경 저장').click()
+                expect(card.get_by_role('status')).to_contain_text('저장했습니다')
+                page.reload()
+                expect(card.locator('strong')).to_have_text('Luna 6 · max')
+                card.get_by_role('combobox',name='모델',exact=True).select_option('gpt-6.3-astra')
+                expect(card.get_by_role('combobox',name='추론 강도')).to_have_value('low')
+                card.get_by_role('combobox',name='추론 강도').select_option('medium')
+                card.get_by_role('button',name='변경 저장').click()
+                expect(card.locator('strong')).to_have_text('Astra 6.3 · medium')
+                assert writes==[dict(model='gpt-6-luna',effort='max',revision=0),
+                                dict(model='gpt-6.3-astra',effort='medium',revision=1)]
                 assert not errors,errors
                 browser.close()
         finally:

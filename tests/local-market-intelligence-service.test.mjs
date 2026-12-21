@@ -34,7 +34,8 @@ test('active service starts one isolated worker, recovers exits and rolls back b
   const source = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   for (const folder of ['server', 'dashboard/swing', 'tools']) {
     cpSync(path.join(source, folder), path.join(candidate, folder), {recursive: true,
-      filter: file => !path.extname(file) || /\.(mjs|html)$/.test(file)});
+      filter: file => !path.extname(file) || /\.(mjs|html)$/.test(file)
+        || path.basename(file)==='decision-models.json'});
   }
   // The release fixture injects only the clock, exchange calendar and responses.
   cpSync(path.join(source, 'deploy/local-market-intelligence-worker.mjs'), path.join(candidate, 'deploy/worker.mjs'));

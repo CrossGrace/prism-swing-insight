@@ -10,7 +10,8 @@ import subprocess
 from mi_service.dbv1 import market
 from mi_service.dbv1.core import Store
 from mi_service.store import KST, decode, digest, encode, instant, local_day, require
-from tools.local_luna import MODEL, EFFORT, POLICY, decide, sha
+from tools.decision_model import selection as decision_model
+from tools.local_luna import POLICY, decide, sha
 from tools.oci_r4 import FIRST
 from tools.pointb_blind import packet
 from tools.pointb_local import NODE, STATE, save
@@ -124,7 +125,7 @@ def prior_input(store,ticker,sessions,cutoff):
 
 
 def prepare(home,ticker,at,store,*,clock=lambda:datetime.now(KST),infer=decide):
-    """Only this dedicated preopen command can dispatch Luna. Never retry a claimed turn."""
+    """Only this dedicated preopen command can dispatch a model. Never retry a claimed turn."""
     require(ticker in SYMBOLS[1:])
     day = at.date().isoformat()
     sessions = window(store,at)
@@ -147,17 +148,21 @@ def prepare(home,ticker,at,store,*,clock=lambda:datetime.now(KST),infer=decide):
         remaining = int((deadline-clock()).total_seconds())-10
         require(remaining>0)
         # decide creates the directory exclusively before invoking the model.
-        answer = infer(base,evidence,web=False,timeout=min(450,remaining))
+        profile = decision_model(home)
+        answer = infer(base,evidence,model=profile['model'],effort=profile['effort'],
+                       web=False,timeout=min(450,remaining))
         req,reply = read(base/'request.json'),read(base/'answer.json')
         end = clock()
-        require(at<=end<deadline and reply['answer']==answer and reply['model']==MODEL and reply['effort']==EFFORT
+        require(at<=end<deadline and reply['answer']==answer
+                and all(req[k]==reply[k]==profile[k] for k in ('model','effort'))
                 and reply['web'] is False and reply['web_searches']==0 and answer['links']==[]
                 and answer['evidence_ids']==['PRICE'] and req['prompt'].startswith(POLICY+'\n')
                 and req['prompt'].endswith('\n'+encode(evidence))
                 and sha(req['prompt'])==req['input_sha256']==reply['input_sha256']
                 and instant(at.isoformat())<=instant(reply['start'])<=instant(reply['end'])<=instant(end.isoformat()))
         save(base/'plan.json',dict(mode='PAPER_ONLY',decisionEligible=False,date=day,ticker=ticker,
-             priorClose=prior,ids=['PRICE'],answer=answer,completed=end.isoformat(),source=digest(reply)))
+             priorClose=prior,ids=['PRICE'],answer=answer,completed=end.isoformat(),source=digest(reply),
+             decisionModel=profile))
         return 'PAPER_READY'
 
 

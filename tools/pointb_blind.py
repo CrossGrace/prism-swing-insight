@@ -6,7 +6,10 @@ import subprocess
 from statistics import median
 
 from mi_service.store import day, decode, encode, require
-from tools.local_luna import decide, write, sha, POLICY, MODEL, EFFORT
+from tools.local_luna import decide, write, sha, POLICY
+
+# This historical study has a frozen provider in pin.json.
+MODEL, EFFORT = 'gpt-6-luna', 'max'
 
 
 def packet(history):
@@ -40,7 +43,7 @@ def run(source, root, limit, report=False):
             if not dest.exists() and not report:
                 if dispatched>=limit:
                     break
-                decide(dest,evidence)
+                decide(dest,evidence,model=MODEL,effort=EFFORT)
                 dispatched+=1
             original=decode((dest/'request.json').read_bytes())
             result=decode((dest/'answer.json').read_bytes())

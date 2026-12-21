@@ -455,6 +455,25 @@ button.header-status { border: 0; background: var(--tint); color: var(--accent);
 .live-fields select,.live-fields input { margin-top:5px; display:block; width:100%; min-width:0; height:42px; padding:6px 9px; background:white; border:1px solid var(--line); border-radius:8px; color:var(--ink); font-size:15px; }
 .live-fields input:invalid { border-color:var(--red); }
 
+.decision-model { display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:6px 14px; }
+.decision-model h2 { margin:0; }
+.decision-model strong { justify-self:start; border-radius:20px; background:var(--green-soft); padding:3px 10px; font-size:13px; }
+.decision-model small { grid-column:1/3; word-break:keep-all; color:#52685c; font-size:13px; }
+.model-controls { grid-area:1/3/3/4; display:flex; gap:10px; align-items:end; }
+.model-controls label { display:grid; gap:4px; min-width:0; color:#475952; font-size:13px; }
+.model-controls select { font-size:14px; width:100%; }
+.model-controls button { color:white; background:var(--green); border-color:var(--green); font-weight:600; }
+.decision-model [role=status] { grid-column:1/-1; margin:4px 0 0; font-size:13px; }
+.decision-model [role=status]:empty { display:none; }
+@media(max-width:900px) {
+  .decision-model { grid-template-columns:auto 1fr; gap:8px; }
+  .model-controls { grid-area:auto/1/auto/-1; display:grid; grid-template-columns:1.3fr 1fr auto; gap:8px; }
+}
+@media(max-width:420px) {
+  .model-controls { grid-template-columns:1.3fr 1fr; }
+  .model-controls button { grid-column:1/-1; }
+}
+
 .forward-paper { border-top:3px solid var(--green); padding:18px; background:white; border-radius:14px; }
 .forward-paper > strong { color:var(--green); }
 .forward-actions { display:flex; gap:8px; flex-wrap:wrap; margin:14px 0; }

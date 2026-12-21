@@ -1,0 +1,7 @@
+{
+  "models": [
+    {"id": "gpt-6.3-astra", "name": "Astra 6.3", "effort": "low"},
+    {"id": "gpt-6-luna", "name": "Luna 6", "effort": "max"}
+  ],
+  "efforts": ["low", "medium", "high", "xhigh", "max"]
+}

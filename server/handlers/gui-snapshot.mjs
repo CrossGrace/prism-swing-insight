@@ -6,7 +6,7 @@ import {verifiedMarketStore} from '../../tools/local_market_intelligence_intake.
 import * as marketTables from '../../tools/market_intelligence_tables.mjs';
 import {timestamp} from '../../dashboard/swing/policy-lab/runtime/v3-market.mjs';
 import {DECISIONS} from '../../tools/agent_daily_decisions.mjs';
-import {agentDecisionId} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
+import {agentDecisionId,modelLabel} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
 import {SECTIONS} from '../../dashboard/swing/policy-lab/market-intelligence-config.mjs';
 import {PLAN_VERSION, LEGACY_PLAN_VERSIONS} from '../../dashboard/swing/policy-lab/runtime/order-plans.mjs';
 import {TICKERS} from '../../dashboard/swing/policy-lab/runtime/contracts.mjs';
@@ -20,6 +20,7 @@ const list = value => Array.isArray(value) ? value : [];
 const policy = row => ({...pick(row, 'name entryMode entryDip addStepPct spacing stop stopAnchor agentMode'),
   targets: list(row?.targets).filter(Number.isFinite), weights: list(row?.weights).filter(Number.isFinite)});
 const decision = row => ({...pick(row, 'target_date mode version as_of completed_at'),
+  ...(modelLabel(row) ? {modelLabel:modelLabel(row)} : {}),
   ...pick(row.opinion, 'action rationale'), adjustment: row.adjustment ? policy(row.adjustment) : null});
 
 function marketFields(row, fields) {

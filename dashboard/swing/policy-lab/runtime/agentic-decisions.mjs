@@ -1,5 +1,13 @@
+import decisionModels from './decision-models.json' with {type:'json'};
 import {LUNA_EFFORT, LUNA_MODEL} from './v3-decisions.mjs';
 import {timestamp, openTime} from './v3-market.mjs';
+
+export {decisionModels};
+export const validModel = (model,effort) => decisionModels.models.some(m=>m.id===model)
+  && decisionModels.efforts.includes(effort);
+export function modelLabel({model,effort}) {
+  return validModel(model,effort) ? decisionModels.models.find(m=>m.id===model).name+' · '+effort : null;
+}
 
 export const AGENT_VERSION = 'A1-v2';
 export const LEGACY_AGENT_VERSION = 'A1';
@@ -20,7 +28,8 @@ export function agentDecisionId(row) {
 export function validAgentDecision(row, ticker, mode, version = AGENT_VERSION) {
   if (!row || !AGENT_VERSIONS.includes(version) || row.version !== version || row.ticker !== ticker || row.mode !== mode
       || !AGENT_MODES.includes(mode) || !isAgentDay(row.target_date)
-      || row.model !== LUNA_MODEL || row.effort !== LUNA_EFFORT
+      || (version === LEGACY_AGENT_VERSION ? row.model !== LUNA_MODEL || row.effort !== LUNA_EFFORT
+        : !validModel(row.model,row.effort))
       || !Object.hasOwn(AGENT_ACTIONS, row.opinion?.action)
       || !Array.isArray(row.opinion?.evidence_ids) || !row.opinion.evidence_ids.length
       || !Array.isArray(row.evidence)) return false;

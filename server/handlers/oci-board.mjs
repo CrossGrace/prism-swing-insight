@@ -1,3 +1,4 @@
+import {modelLabel} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
 import {changes} from '../../tools/pointb_compare.mjs';
 import {prepared, stats} from '../../tools/pointb_session.mjs';
 import {createHash} from 'node:crypto';
@@ -100,6 +101,7 @@ export function boardStatus(data, today) {
       requireValue(['ALLOW','WAIT','AVOID'].includes(record.action) && ['LOW','MEDIUM','HIGH'].includes(record.risk)
         && day(record.completed)===record.date && Date.parse(record.completed)<=Date.parse(data.updated));
       Object.assign(entry,pick(record,'action risk completed rationale warning'));
+      entry.modelLabel=modelLabel(record);
       const info=record.inputs;
       if (['REFERENCE','PRICE_ONLY'].includes(info?.mode) &&
           [info.today,info.prior,info.history].every(n=>Number.isInteger(n) && n>=0 && n<=7)) {

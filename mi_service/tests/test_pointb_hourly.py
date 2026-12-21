@@ -42,7 +42,7 @@ def test_resume_requires_returned_id(tmp_path,monkeypatch):
         return SimpleNamespace(returncode=0,stdout='\n'.join(map(encode,messages)))
     monkeypatch.setattr(local_luna.subprocess,'run',run)
     with pytest.raises(ValueError):
-        local_luna.decide(tmp_path/'turn',{},thread=THREAD)
+        local_luna.decide(tmp_path/'turn',{},thread=THREAD,model='gpt-6-luna',effort='max')
 
 
 def seed(root):
@@ -56,8 +56,8 @@ def seed(root):
     save(path/'plan.json',dict(date=DAY,mode='PAPER_ONLY',completed=end,answer=answer,decisionEligible=False,
          seed=dict(cash=10000000,shares=0,position=None),priorClose=200000,buys=[],sells=[],ids=['PRICE'],
          priceDigest=digest(history)))
-    save(path/'request.json',dict(prompt='input',input_sha256=local_luna.sha('input')))
-    save(path/'answer.json',dict(start=start,end=end,model=local_luna.MODEL,effort='max',answer=answer,
+    save(path/'request.json',dict(prompt='input',model='gpt-6-luna',effort='max',input_sha256=local_luna.sha('input')))
+    save(path/'answer.json',dict(start=start,end=end,model='gpt-6-luna',effort='max',answer=answer,
          input_sha256=local_luna.sha('input'),thread=THREAD,web=True))
     return history
 
@@ -72,7 +72,8 @@ def test_intraday_turn_and_stale_edit(tmp_path,monkeypatch):
         calls.append(method)
         bars=[dict(zip(('time','open','high','low','close','volume'),b),minute=patterns.minute(b[0])) for b in data()]
         return dict(date=DAY,opening=540,book=dict(exited=False),bars=bars,edits=[],version='v',observed=AT.isoformat())
-    def decide(dest,payload,*,thread,timeout):
+    def decide(dest,payload,*,thread,timeout,model,effort):
+        assert (model,effort)==('gpt-6-luna','max')
         assert thread==THREAD and len(payload['PRICE'])==60
         return dict(keep=False,level=7,targetFactors=[1,1,1],rationale='ok')
     monkeypatch.setattr(hourly,'request',api)
@@ -158,7 +159,7 @@ def test_no_summary_morning_can_resume_and_feed_r4(tmp_path,monkeypatch):
     save(folder/'request.json',dict(quotes.read(folder/'request.json'),paper_morning=True))
     reply=dict(quotes.read(folder/'answer.json'),web=False,web_searches=0,paper_morning=True)
     save(folder/'answer.json',reply)
-    assert hourly.session(tmp_path,DAY,original)==THREAD
+    assert hourly.session(tmp_path,DAY,original)==(THREAD,dict(model='gpt-6-luna',effort='max',revision=0))
     save(folder/'answer.json',dict(reply,web_searches=1))
     with pytest.raises(ValueError):
         hourly.session(tmp_path,DAY,original)
@@ -166,3 +167,18 @@ def test_no_summary_morning_can_resume_and_feed_r4(tmp_path,monkeypatch):
     assert selected_paper.opinion(tmp_path,'010060',DAY,AT)==original
     monkeypatch.setattr(oci_r4,'NODE',Path(shutil.which('node')))
     assert oci_r4.report(tmp_path,[(DAY,'090000','153000')],AT.replace(hour=8,minute=52))['status']=='PREOPEN'
+
+
+def test_resume_pins_the_verified_morning_model(tmp_path):
+    seed(tmp_path)
+    base = tmp_path/'sessions'/DAY
+    profile = dict(model='gpt-6.3-astra',effort='low',revision=1)
+    plan = dict(quotes.read(base/'plan.json'),decisionModel=profile)
+    with pytest.raises(ValueError):
+        hourly.session(tmp_path,DAY,plan)
+    for name in ['request','answer']:
+        path = base/(name+'.json')
+        save(path,dict(quotes.read(path),model=profile['model'],effort=profile['effort']))
+    assert hourly.session(tmp_path,DAY,plan)==(THREAD,profile)
+    with pytest.raises(ValueError):
+        hourly.session(tmp_path,DAY,dict(plan,decisionModel=dict(profile,effort='max')))

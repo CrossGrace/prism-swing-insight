@@ -18,6 +18,7 @@ import {registry,watchSnapshot} from './handlers/watch-summary.mjs';
 import {guiSnapshot} from './handlers/gui-snapshot.mjs';
 import {liveControl,canChange} from './handlers/live-policy.mjs';
 import {accountResponse} from './handlers/kis-account.mjs';
+import {changeModel,modelSnapshot} from '../tools/decision_model.mjs';
 import {paperState,changePaper,paperDecision} from './handlers/selected-paper.mjs';
 import {pipelineSnapshot} from './handlers/pipelines.mjs';
 import {swingHealth} from './handlers/swing-health.mjs';
@@ -83,6 +84,15 @@ export function createLocalDashboardServer() {
       return json(outgoing, 403, {message: '로컬 주소에서만 접근할 수 있습니다.'});
     }
     const url = new URL(incoming.url ?? '/', 'http://' + host);
+    if (url.pathname === '/api/gui/v1/decision-model') {
+      const {PRISM_WATCH_ROOT:root,PRISM_PAPER_PYTHON:python}=process.env;
+      if (!root || !python || incoming.url!==url.pathname || !canChange(incoming))
+        return json(outgoing,403,{state:'disabled'});
+      try {
+        const saved=await changeModel(root,python,JSON.parse(await bodyOf(incoming,512)));
+        return json(outgoing,200,saved);
+      } catch { return json(outgoing,409,{state:'unsaved'}); }
+    }
     if (url.pathname === '/api/gui/v1/paper-policy') {
       const python=process.env.PRISM_PAPER_PYTHON;
       if (!python || !process.env.PRISM_WATCH_ROOT || incoming.url!==url.pathname || !canChange(incoming))
@@ -153,6 +163,8 @@ export function createLocalDashboardServer() {
           }
         }
         if (result.status===200 && result.body.view==='agentic-decision') {
+          if (process.env.PRISM_WATCH_ROOT)
+            result.body.decisionModel=modelSnapshot(process.env.PRISM_WATCH_ROOT,!!process.env.PRISM_PAPER_PYTHON);
           const state=await paperDecision(process.env.PRISM_WATCH_ROOT,result.body.ticker);
           if (state) result.body.paperDecision=state;
         }
