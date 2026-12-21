@@ -84,7 +84,7 @@ const jobs = {
   penny:['일회 주문 점검',[],'Windows 단발 예약입니다. 034830 실계좌 주문 정정 점검과 관련된 작업이며 이 화면에는 실행 기능이 없습니다.']
 };
 const sources = {runtime:'Windows 작업 스케줄러',cloud:'GitHub Actions',penny:'Windows 단발 예약'};
-const schedules = {runtime:'로그인 · 평일 07:20',health:'부팅 45초 후 · 매 5분 15초 · 평일 08:18/35/38/52/55/56 및 09:38의 35초 · 09~16시 04분 50초',memory:'시작 30초 후 · 30초마다',cloud:'평일 09:00~15:55 · 5분 간격',penny:'2026-12-22 08:58:45'};
+const schedules = {runtime:'로그인 · 평일 07:20',health:'부팅 45초 후 · 매 5분 15초 · 평일 08:18/35/38/52/55/56 및 09:38의 35초 · 09~16시 04분 50초',memory:'시작 30초 후 · 30초마다',cloud:'평일 09:00~15:55 · 5분 간격'};
 const notes = {journal:'주요 작업 로그 조회 실패',sampling:'반복 점검 로그 조회 실패',timers:'타이머 조회 실패',services:'실행 상태 조회 실패',limit:'로그 조회 상한에 도달했습니다.',stale:'점검 결과가 7분 경과했거나 날짜가 바뀌었습니다.',health:'점검 결과 파일 미확인'};
 const dependencies={verify:['collect'],decision:['collect','verify'],final:['sync','collect','verify','decision','r3'],hourly:['decision'],r3:['decision','hourly'],r4:['decision','hourly']};
 const serviceNames={'agent-db1':'판단 자료 DB','agent-paper-status':'장전 상태판','watch-reader':'관심종목 조회','pointb-quotes':'모의 호가','approved-release-mi':'차트 보관소','approved-release-dashboard':'운영 대시보드','private-release-proxy':'내부 조회 프록시','quick-access':'Quick Tunnel · 웹 및 MCP','status-mcp':'조회 전용 MCP','local-stage':'검증 대시보드'};
@@ -95,18 +95,18 @@ let ids = lanes.flatMap(l=>l[1]);
 const external = id => ['runtime','cloud','penny'].includes(id);
 const ms = t => Date.parse(t+'+09:00');
 function summarize(id){
-  const job=data.jobs[id], task=data.extra?.tasks[id];
+  const job=data.jobs[id], task=id==='penny'?null:data.extra?.tasks[id];
   let all=job?.runs||[];
   if(id==='cloud') all=(data.extra?.cloud||[]).map(r=>({...r,state:({success:'ok',failure:'fail',pending:'running',cancelled:'skip'})[r.result],notes:r.bars!=null?[r.sessions+'거래일 · 분봉 '+r.bars.toLocaleString('ko-KR')+'개']:[]}));
   if(id==='runtime'&&task?.last) all=[{at:task.last,state:task.state==='Running'?'running':task.code===0?'ok':'unknown',notes:['마지막 시작 요청 코드 '+task.code]}];
   const today=day===dateOf(data.at), runs=all.filter(r=>dateOf(r.at)===day);
-  const scheduled=id==='backup'||![0,6].includes(new Date(day+'T00:00:00Z').getUTCDay());
+  const scheduled=id==='backup'||(data.calendar?.day===day?Boolean(data.calendar.open):![0,6].includes(new Date(day+'T00:00:00Z').getUTCDay()));
   const slots=scheduled?jobs[id][1]:[];
   const due=slots.filter(t=>ms(day+'T'+t+':00')<=ms(data.at));
   const gaps=due.filter(t=>!runs.some(r=>Math.abs(ms(r.at)-ms(day+'T'+t+':00'))<120000));
   const last=runs[0], next=job?.next||task?.next;
   let state=last?.state || (today && slots.length && !due.length ? 'wait':'unknown');
-  if(!last && id==='penny' && today && task?.state==='Ready' && next>data.at)state='wait';
+
   if(!last && !scheduled && jobs[id][1].length)state='skip';
   if(today && task?.state==='Disabled' && !last)state='unknown';
   if(today && job && !task && !job.next && state==='wait')state='unknown';
@@ -114,15 +114,24 @@ function summarize(id){
   if(today && ['health','memory'].includes(id) && last && ms(data.at)-ms(last.at)>(id==='memory'?100000:420000))state='unknown';
   if(today && id==='health' && data.issues.some(x=>['health','stale'].includes(x)))state='unknown';
   const stale=external(id)&&today&&(!data.extra || ms(data.at)-ms(data.extra.at)>900000);
-  if(stale && id!=='penny')state='unknown';
-  if(id==='penny' && day<'2026-12-22' && !today && !last)state='skip';
+  if(stale)state='unknown';
+
   if(id==='runtime' && !scheduled && !last)state='unknown';
   let hint=last?.notes?.[0] || (last ? '기록 '+runs.length+'회' : state==='wait'?'예약 대기':state==='skip'?'비예약일':'기록 없음');
   if(id==='runtime' && last)hint='Windows · '+task.state;
   if(id==='hourly' && last?.notes.includes('FileNotFoundError'))hint='파일 누락';
-  if(id==='penny' && !last)hint='12/22 · 034830';
+
   if(id==='cloud' && last)hint='GitHub → Supabase';
-  if(stale && id!=='penny')hint='저장본 · '+fmt(data.extra?.at);
+  if(stale)hint='저장본 · '+fmt(data.extra?.at);
+  if(id==='penny'){
+    const r=data.orderSchedule;
+    if(today){
+      state=({SCHEDULED:'wait',RUNNING:'running',EXPIRED:'skip',REVIEW:'fail',ROUND_TRIP_CONFIRMED:'ok',
+        ROUND_TRIP_EARLY_FILL:'warn',BUY_UNFILLED:'warn'})[r?.state]||'unknown';
+      hint=({SCHEDULED:fmt(r?.scheduledAt),RUNNING:'실행 중',EXPIRED:'예약일 경과',REVIEW:'잔량 확인 필요',
+        ROUND_TRIP_CONFIRMED:'왕복 체결 확인 기록',ROUND_TRIP_EARLY_FILL:'조기 체결 · 정정 확인 필요',BUY_UNFILLED:'매수 미체결'})[r?.state]||'예약 미확인';
+    }else{state=last?.state||'unknown';hint=last?'당시 프로세스 기록':'기록 미확인';}
+  }
   return {state,runs,all,last,next,gaps,hint,task,job};
 }
 function select(id){
@@ -176,7 +185,7 @@ function log(r){
 function detail(){
   const id=focus, [name,slots,help]=jobs[id], {job,runs,last,all,state,task,next,gaps}=model[id];
   const source=sources[id]||(task?'Windows → WSL':'WSL · systemd');
-  const schedule=schedules[id]||((id==='backup'?'매일 ':'평일 ')+slots.join(' · '));
+  const schedule=id==='penny'?fmt(data.orderSchedule?.scheduledAt):schedules[id]||((id==='backup'?'매일 ':'평일 ')+slots.join(' · '));
   const previous=all.filter(r=>dateOf(r.at)<day);
   const field=(k,v)=>'<b>'+k+'</b><span>'+esc(v)+'</span>';
   let html='<div class="row"><h2>'+name+'</h2>'+badge(state)+'<button id="back">흐름 ↑</button></div><div class="meta">'+field('실행 환경',source)+field('예약 시각',schedule);
@@ -184,7 +193,8 @@ function detail(){
   if(job?.lastTrigger)html+=field('최근 기동',fmt(job.lastTrigger));
   if(next)html+=field('다음 예약',fmt(next));
   if(task)html+=field('최근 예약 상태',task.state+(task.last?' · '+fmt(task.last)+' · 코드 '+task.code:' · 실행 기록 없음'));
-  if(task||external(id))html+=field('저장 시각',fmt(data.extra?.at));
+  if(id==='penny')html+=field('예약 조회',fmt(data.orderSchedule?.checkedAt))+field('최종 실행 근거',fmt(data.orderSchedule?.eventAt));
+  else if(task||external(id))html+=field('저장 시각',fmt(data.extra?.at));
   html+='</div><p class="callout">'+help+'</p>';
   if(gaps.length)html+='<p class="note" data-state="warn">예약 전후 2분 내 시작 미확인 · '+gaps.join(', ')+'</p>';
   if(dependencies[id])html+='<h3>관련 작업 · 선택일 최종 상태</h3><div class="legend">'+dependencies[id].map(k=>'<button data-id="'+k+'" style="padding:5px 7px">'+jobs[k][0]+' '+badge(model[k].state)+'</button>').join('')+'</div>';
@@ -196,6 +206,10 @@ function detail(){
   html+=first.map(log).join('');
   const more=runs.filter(r=>!first.includes(r));
   if(more.length)html+='<details><summary>같은 날 다른 실행 '+more.length+'회</summary>'+more.map(log).join('')+'</details>';
+  if(id==='selected' && day===dateOf(data.at) && data.symbols){
+    const states={NO_PLAN:'장전 계획 없음',UNKNOWN:'미확인',FAILED:'실패',UNVERIFIED:'검증 보류',OK:'정상',WAIT:'예정',RUNNING:'진행 중',CLOSED:'휴장',PREOPEN:'장전',MARKED:'마감',INTRADAY:'장중'};
+    html+='<h3>종목별 정기 원장</h3>'+Object.entries(data.symbols).map(([code,v])=>'<p>'+esc(code)+' · '+(states[v.book.state]||'미확인')+' · '+fmt(v.book.attemptAt)+'</p>').join('');
+  }
   if(id==='selected'){
     html+='<details><summary>이전 예약 실행 기록</summary>'+['hourly','r3','r4'].map(k=>'<h3>'+jobs[k][0]+'</h3>'+data.jobs[k].runs.filter(r=>dateOf(r.at)===day).map(log).join('')).join('')+'</details>';
   }
@@ -204,7 +218,7 @@ function detail(){
     html+='<h3>하위 작업 · 원문 저장</h3><small>'+data.jobs.insert.unit+'</small>'+(rows.map(log).join('')||'<p>기록 미확인</p>');
   }
   if(id==='health' && day===dateOf(data.at)){
-    html+='<h3>현재 점검 항목</h3>'+data.checks.map(c=>'<div class="event"><span>'+esc(checkLabels[c.key]||c.key)+' · '+c.at.slice(11)+'</span>'+badge(c.state==='error'?'fail':c.state,c.reason)+'</div>').join('');
+    html+='<h3>현재 점검 항목</h3>'+data.checks.map(c=>'<div class="event"><span>'+esc(checkLabels[c.key]||c.key)+' · '+(c.at?.slice(11)||'미확인')+'</span>'+badge(c.state==='error'?'fail':c.state,c.reason)+'</div>').join('');
   }
   if(previous.length)html+='<details><summary>이전 날짜 기록 '+previous.length+'회</summary>'+previous.map(log).join('')+'</details>';
   if(job)html+='<details><summary>WSL 원본 로그 조회 명령</summary><code>journalctl --user -u '+job.unit+' --since "'+day+' 00:00:00" --until "'+day+' 23:59:59.999999" --no-pager</code><small>원본에는 민감한 정보가 있을 수 있습니다. 외부 공유 전 확인하세요.</small></details>';
@@ -233,6 +247,8 @@ async function load(){
       day=dates[0];
       focus=['verify',...ids].find(id=>summarize(id).state==='fail')||ids.find(id=>summarize(id).state==='warn')||'collect';
     }
+    const target=location.hash.slice(1);
+    if(ids.includes(target))focus=target;
     $('day').disabled=false;
     $('day').innerHTML=dates.map(d=>'<option>'+d+'</option>').join('');
     $('day').value=day;
@@ -246,6 +262,7 @@ async function load(){
     $('layout').hidden=$('timeline').hidden=$('resident').hidden=false;
     $('foot').textContent='WSL 기록은 최근 7일, 반복 점검은 최근 24시간 중 각각 최대 240회입니다. 수동 실행도 포함됩니다. 완료는 프로세스 종료 기준입니다. 누락·보류 결과는 별도로 표시합니다. Windows와 GitHub는 '+fmt(data.extra?.at)+' 저장본입니다. 시간은 모두 한국 기준입니다.';
     draw();
+    if(ids.includes(target))$('detail').scrollIntoView();
   }catch{
     $('notice').textContent='기록을 불러오지 못했습니다. 대시보드의 로그 조회 설정과 연결을 확인하세요.';
     $('layout').hidden=$('timeline').hidden=$('resident').hidden=$('alert').hidden=true;
