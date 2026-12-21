@@ -138,3 +138,38 @@ def test_partial_turn_is_not_retried_or_backdated(tmp_path,store):
     assert p.validate_span([['090000'],['090200']],['090000','090100','090200'])==1
     with pytest.raises(ValueError):
         p.validate_span([['090000']],['090000','090100'])
+
+
+def test_s1_starts_on_samsung_with_new_capital_and_no_backfill(tmp_path,store,monkeypatch):
+    ticker='005930'
+    for other in ('010060','005850'):
+        with pytest.raises(ValueError):
+            p.choose(tmp_path,other,'s1',1)
+        with pytest.raises(ValueError):
+            p.update(tmp_path,other,at(),'s1',store)
+        assert p.selection(tmp_path,other)['policy']=='r4'
+    dest=p.folder(tmp_path,ticker)
+    p.choose(tmp_path,ticker,'s1',1)
+    assert p.update(tmp_path,ticker,at(),store=store)['reason']=='NO_PLAN'
+    assert not (dest/'s1.json').exists()
+    day=p.S1_FIRST
+    prices(tmp_path,ticker,at(day,'07:35'))
+    base=dest/'morning'/day
+    reply=dict(answer=answer())
+    p.save(base/'answer.json',reply)
+    p.save(base/'plan.json',dict(mode='PAPER_ONLY',decisionEligible=False,ticker=ticker,date=day,
+           ids=['PRICE'],priorClose=200000,answer=reply['answer'],source=p.digest(reply),completed=day+'T08:15:00+09:00'))
+    assert p.update(tmp_path,ticker,at(day),store=store)['status']=='PREOPEN'
+    initial=p.read(dest/'s1.json')
+    assert initial['startedOn']==day and initial['missingBeforeStart']==[]
+    assert initial['cash']==10000000 and not initial['shares'] and not initial['fills']
+    assert watchlist.selected_report(tmp_path,ticker,day,at(day,'08:55'))=='PREOPEN'
+    when=at(day,'09:01')
+    prices(tmp_path,ticker,when)
+    monkeypatch.setattr(p,'history',lambda *a:{p.FIRST:[['151900',200000,200000,200000,200000,5]],
+                                             day:[['090000',190000,190000,185000,187000,10]]})
+    for _ in range(2):
+        assert p.update(tmp_path,ticker,when,store=store)['status']=='INTRADAY'
+        x=p.read(dest/'s1.json')
+        assert x['shares']==5 and len(x['fills'])==1 and x['fills'][0]['price']==186000
+    assert not (dest/'r4.json').exists()

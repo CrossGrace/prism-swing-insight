@@ -91,3 +91,51 @@ test('scheduled decisions survive a missing live account and reject stale or mis
   assert.equal((await paperDecision(root,ticker)).scheduled,null);
   assert.equal(await paperDecision(root,'../'),null);
 });
+
+test('Samsung S1 applies marked sizing, price-only opinion, rebound and 3/5/7 exits',()=>{
+  const row={date:'2026-12-22',priorCompleteClose:200000,sessionStartMinute:540,continuousLast:919,
+    ids:['PRICE'],signals:[],bars:[],answer:{action:'WAIT',risk:'LOW',entryFactor:1,spacingFactor:1,
+      weights:[35,25,10,10,10,10,0],targetFactors:[1,1,1],rationale:'fixture',warning:'risk',evidence_ids:['PRICE'],links:[]}};
+  const bar=(minute,low,high=190000)=>({minute,open:190000,low,high,close:190000,volume:10});
+  const s1=()=>calculate('s1',[row],'005930');
+  row.bars=[bar(540,185500),bar(541,190000,201000)];
+  const result=s1();
+  assert.equal(result.closed,1);
+  assert.deepEqual(result.fills.map(f=>[f.price,f.qty]),[[186000,5],[191600,2],[195300,2],[199100,1]]);
+  assert.equal(calculate('r4',[row]).fills.length,0);
+  for(const ticker of [undefined,'010060','005850'])assert.throws(()=>calculate('s1',[row],ticker),/INVALID_S1/);
+  row.answer.entryFactor=1.1;
+  assert.equal(s1().fills.length,0);
+  row.answer.entryFactor=1;
+  row.bars=[bar(599,189000),bar(600,187000),bar(601,187000)];
+  row.signals=[{status:'OK',at:600,close:190000,methods:{pattern:[7],rebound:[5]}}];
+  assert.equal(s1().fills.length,0);
+  row.signals[0].methods.rebound=[7];
+  assert.deepEqual(s1().fills.map(x=>[x.minute,x.price]),[[601,188000]]);
+  row.answer.action='AVOID';
+  assert.equal(s1().fills.length,0);
+  row.answer.action='ALLOW';
+  row.answer.weights[0]--;
+  assert.deepEqual(s1().invalidDates,[row.date]);
+  assert.equal(s1().fills.length,0);
+  row.ids.push('FRED');
+  assert.throws(s1,/INVALID_S1/);
+});
+
+test('only Samsung exposes S1 for selection and paper decisions',async t=>{
+  const {paperDecision}=await import('../server/handlers/selected-paper.mjs');
+  const root=await mkdtemp(join(tmpdir(),'s1-paper-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  for(const ticker of ['005930','005850','010060']){
+    const dir=join(root,ticker,'forward');
+    await mkdir(dir,{recursive:true});
+    const put=policy=>writeFile(join(dir,'selection.json'),JSON.stringify({ticker,policy,
+      mode:'PAPER_ONLY',decisionEligible:false,updated:'2025-01-01T00:00:00Z',revision:1}));
+    await put('r4');
+    const samsung=ticker==='005930';
+    assert.equal((await paperState(root,ticker)).items.some(x=>x.policy==='s1'),samsung);
+    if(!samsung)await assert.rejects(changePaper(root,'invalid',{ticker,policy:'s1',action:'select',revision:1}),/INVALID_PAPER/);
+    await put('s1');
+    assert.equal((await paperDecision(root,ticker))?.policy,samsung?'s1':undefined);
+  }
+});

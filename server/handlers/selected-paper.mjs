@@ -8,7 +8,8 @@ import {micros} from '../../tools/point_b_cutoff.mjs';
 import {promisify} from 'node:util';
 
 const tickers=['010060','005850','005930'];
-const policies=['r4','r3','base','trial','drop','pattern','rebound','flow'];
+const common=['r4','r3','base','trial','drop','pattern','rebound','flow'];
+const policies=ticker=>ticker==='005930'?[...common,'s1']:common;
 const valid = ok=>{if(!ok)throw Error('INVALID_PAPER_RECORD');};
 const date = value=>typeof value==='string' && /^\d{4}-\d\d-\d\d$/.test(value) && new Date(value).toJSON()?.slice(0,10)===value;
 const stamp = value=>typeof value==='string' && /^\d{4}-\d\d-\d\dT/.test(value) && Date.parse(value)<=Date.now();
@@ -18,7 +19,7 @@ async function record(path,ticker,policy){
   valid(stat.isFile() && stat.size<=8000000);
   const x=JSON.parse(await readFile(path,'utf8'));
   valid(x.ticker===ticker && x.mode==='PAPER_ONLY' && x.decisionEligible===false && stamp(x.updated)
-    && policies.includes(x.policy) && (!policy || x.policy===policy) && Number.isSafeInteger(x.revision) && x.revision>0);
+    && policies(ticker).includes(x.policy) && (!policy || x.policy===policy) && Number.isSafeInteger(x.revision) && x.revision>0);
   return x;
 }
 async function result(dir,ticker,policy){
@@ -42,6 +43,8 @@ async function result(dir,ticker,policy){
     });
     row.book={date:x.date,start:x.startedOn,asOf:x.asOf,cash:x.cash,shares:x.shares,equity:x.equity,mark:x.mark,
       net:x.net,gaps:x.gaps,missingHours:x.missingHours,fills,count:x.fills.length};
+    if(policy==='s1' && Array.isArray(x.invalidDates) && x.invalidDates.every(date))
+      row.book.invalidDates=x.invalidDates.slice(-7);
     if(row.status!=='MISSING' && (row.at!==x.updated || x.status!==row.status))row.status='UNKNOWN';
   }catch{if(row.status!=='MISSING')row.status='UNKNOWN';}
   return row;
@@ -52,13 +55,13 @@ export async function paperState(root,ticker){
   try {
     valid((await lstat(join(root,ticker))).isDirectory() && (await lstat(dir)).isDirectory());
     const {policy,revision}=await record(join(dir,'selection.json'),ticker);
-    const items=await Promise.all(policies.map(id=>result(dir,ticker,id)));
+    const items=await Promise.all(policies(ticker).map(id=>result(dir,ticker,id)));
     return {policy,revision,items};
   }catch{return null;}
 }
 export async function changePaper(root,python,body){
   const {ticker,policy,action,revision}=body;
-  valid(['select','update'].includes(action) && tickers.includes(ticker) && policies.includes(policy)
+  valid(['select','update'].includes(action) && tickers.includes(ticker) && policies(ticker).includes(policy)
     && Number.isSafeInteger(revision) && revision>0 && Object.keys(body).length===4);
   const state=await paperState(root,ticker);
   valid(state && revision===state.revision);
