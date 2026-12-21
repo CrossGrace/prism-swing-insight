@@ -146,3 +146,41 @@ test('flat account with exact settlement bridge keeps the marked amount and lowe
   quote={...quote,settlement:99996};
   assert.equal((await update('refresh',2)).items[1].estimate.blocked,'BALANCE');
 });
+
+test('account overview uses one latest balance, never sums estimates or falls back past a block',async()=>{
+  const {latestBalance}=await import('../dashboard/swing/gui/watch-view.mjs');
+  const row=(hour,cash)=>({enabled:true,estimate:{cash,stock:150,equity:cash+150,at:'2026-12-21T0'+hour+':00:00Z'}});
+  const first=row(1,1000),last=row(2,500);
+  assert.equal(latestBalance([last,first,{...row(3,800),enabled:false},{...row(4,900),changed:true}]),last.estimate);
+  for(const patch of [{blocked:'BALANCE'},{blocked:'DEBT'},{cash:null}])
+    assert.equal(latestBalance([first,{...last,estimate:{...last.estimate,...patch}}]),null);
+  assert.equal(latestBalance([{enabled:true,estimate:null}]),null);
+});
+
+test('live board is independent of ticker and paper DB, with existing balance privacy',async t=>{
+  const {createLocalDashboardServer}=await import('../server/local-dashboard.mjs');
+  const dir=mkdtempSync(join(tmpdir(),'prism-board-'));
+  const old=process.env.PRISM_SWING_CONTROL;
+  process.env.PRISM_SWING_CONTROL=dir;
+  const server=createLocalDashboardServer();
+  if(old==null) delete process.env.PRISM_SWING_CONTROL;
+  else process.env.PRISM_SWING_CONTROL=old;
+  t.after(()=>{server.close();rmSync(dir,{force:true,recursive:true});});
+  const store=liveControl(dir,async()=>sample);
+  await store.update({action:'pin',ticker:sl,policy:'r4',revision:0,sizing});
+  await store.update({action:'on',ticker:sl,policy:'r4',revision:1});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const base='http://127.0.0.1:'+server.address().port+'/api/gui/v1/snapshot?view=';
+  for(const view of ['live-status','live-policy']) {
+    for(const headers of [{},{'sec-fetch-site':'same-origin'}]) {
+      const res=await fetch(base+view,{headers});
+      assert.equal(res.status,200);
+      const data=await res.json();
+      assert.deepEqual(Object.keys(data).sort(),['live','view']);
+      const estimate=data.live.items[1].estimate;
+      if(view==='live-status' && headers['sec-fetch-site']) assert.equal(estimate.equity,sample.equity);
+      else assert.equal(estimate,null);
+    }
+    assert.equal((await fetch(base+view+'&extra=1')).status,400);
+  }
+});

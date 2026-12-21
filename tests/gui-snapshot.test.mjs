@@ -269,10 +269,11 @@ test('GUI mount, bar and marker interaction at mobile and desktop container widt
       marketResponse = undefined;
     } else assert.doesNotMatch(content.textContent,/읽지 못했습니다/);
   }
-  assert.match(content.textContent,/실전 적용 정책은 미확인/);
+  assert.match(content.textContent,/계좌 정보/);
+  assert.doesNotMatch(content.textContent,/모의 정책|모의 실행|마지막 종가/);
   elements['#ticker'].value = '010120';
   await elements['#ticker'].onchange();
-  assert.match(content.textContent,/저장된 모의 실행이 없습니다/);
+  assert.doesNotMatch(content.textContent,/모의 실행/);
   const [summary] = importSimulationRuns({file:'summary.json',content:JSON.stringify({
     summary:{ticker:'010120',name:'summary',start:day,end:day,count:5},result:{version:2},
   })},'local');

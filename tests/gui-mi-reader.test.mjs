@@ -237,10 +237,11 @@ test('root navigation through actual GUI module and local request handler', asyn
   assert.match(text(),/2025-12-09 09:01/);
   globals.location.hash = live.hash;
   await navigate();
-  assert.match(text(),/마지막 종가/);
+  assert.match(text(),/계좌 정보/);
+  assert.doesNotMatch(text(),/마지막 종가|보관 차트/);
   nodes['#ticker'].value='010120';
   await nodes['#ticker'].onchange();
-  assert.match(text(),/사용할 수 있는 저장 가격이 없습니다/);
+  assert.match(text(),/계좌 정보/);
   globals.location.hash = tab.hash;
   mode='empty';
   await navigate();

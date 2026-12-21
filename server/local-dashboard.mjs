@@ -136,11 +136,15 @@ export function createLocalDashboardServer() {
     if (url.pathname === '/api/gui/v1/snapshot') {
       if (incoming.method !== 'GET') return json(outgoing, 405, {state: 'read-only'});
       try {
-        const result = url.searchParams.get("view") === "paper-policy" && url.searchParams.has("date")
-          ? process.env.PRISM_WATCH_ROOT && url.searchParams.get('ticker')!=='010060'
-            ? await watchSnapshot(process.env.PRISM_WATCH_ROOT,url.searchParams)
-            : await studySession(url.searchParams)
-          : await attachBoard(await guiSnapshot(url.searchParams));
+        // The live board has no symbol, price series or dependency on the paper database.
+        const view=url.searchParams.get('view');
+        const board=['live-status','live-policy'].includes(view) && url.searchParams.size===1;
+        const result = board ? {status:200,body:{view,live:{items:[],mode:'UNAVAILABLE'}}}
+          : view === "paper-policy" && url.searchParams.has("date")
+            ? process.env.PRISM_WATCH_ROOT && url.searchParams.get('ticker')!=='010060'
+              ? await watchSnapshot(process.env.PRISM_WATCH_ROOT,url.searchParams)
+              : await studySession(url.searchParams)
+            : await attachBoard(await guiSnapshot(url.searchParams));
         if (controls && result.status===200 && ['live-status','live-policy'].includes(result.body.view)) {
           result.body.live=controls.snapshot();
           // Keep account figures on the operator's same-origin status page.

@@ -55,7 +55,7 @@ def verify(root):
         server.listen(0,'127.0.0.1',()=>console.log(server.address().port));
     """
     env=dict(PATH=os.environ['PATH'],HOME=str(root),PRISM_STORAGE_ROOT=str(root/'empty'),
-             PRISM_WATCH_ROOT=str(root),PRISM_DISABLE_SIGNAL_PUBLISH='1')
+             PRISM_WATCH_ROOT=str(root),PRISM_SWING_CONTROL=str(root/'control'),PRISM_DISABLE_SIGNAL_PUBLISH='1')
     with subprocess.Popen(['node','--input-type=module','-e',script],env=env,
                           stdout=subprocess.PIPE,text=True) as dashboard:
         try:
@@ -66,7 +66,28 @@ def verify(root):
                 errors=[]
                 page.on('pageerror',lambda err: errors.append(str(err)))
                 page.on('request',lambda r: errors.append(r.method) if r.method!='GET' or not r.url.startswith(url) else None)
-                page.goto(url+'#/live-status/123456')
+                for width in (1440,390,320):
+                    page.set_viewport_size({'width':width,'height':820})
+                    page.goto(url+'#/live-status')
+                    expect(page.locator('#symbol-controls')).to_be_hidden()
+                    expect(page.locator('.balance-total')).to_contain_text('미확인')
+                    expect(page.locator('.plan-row')).to_have_count(3)
+                    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+                    page.get_by_role('button',name='종목별 현황').click()
+                    expect(page.locator('.live-card')).to_have_count(1)
+                    page.get_by_role('button',name='에스엘',exact=True).click()
+                    expect(page.locator('.live-card')).to_have_attribute('data-symbol','005850')
+                    page.reload()
+                    expect(page.locator('.live-card')).to_have_attribute('data-symbol','005850')
+                    page.get_by_role('button',name='종합 현황').click()
+                    page.locator('.plan-row').last.click()
+                    expect(page.locator('.live-card')).to_have_attribute('data-symbol','005930')
+                    page.click('[data-tab-id="live-policy"]')
+                    expect(page.locator('.live-card')).to_have_count(3)
+                    expect(page.locator('#symbol-controls')).to_be_hidden()
+                    expect(page.locator('.watch-summary,.hts,.balance-total')).to_have_count(0)
+                    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+                page.goto(url+'#/market-intelligence/123456')
                 expect(page.locator('#content')).to_contain_text('첫 기업')
                 ticker='654321'
                 registry[ticker]='두번째 기업'
@@ -80,8 +101,7 @@ def verify(root):
                 expect(page.locator('#content')).to_contain_text('12,345원')
                 for tab,expected in [('market-intelligence','확인된 기업자료가 없습니다'),
                                      ('paper-policy','분봉 자료가 부족합니다'),
-                                     ('agentic-decision','당일 자동 판단 자료는 없습니다'),
-                                     ('live-policy','등록된 실전투자 정책이 없습니다')]:
+                                     ('agentic-decision','당일 자동 판단 자료는 없습니다')]:
                     page.click('[data-tab-id="'+tab+'"]')
                     expect(page.locator('#content')).to_contain_text(expected)
                     if tab=='paper-policy':
@@ -96,6 +116,11 @@ def verify(root):
                         expect(page.locator('.trade-intervals button')).to_have_count(2)
                     expect(page.locator('#ticker')).to_have_value(ticker)
                     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+                page.click('[data-tab-id="live-status"]')
+                expect(page.locator('.balance-total')).to_be_visible()
+                expect(page.locator('.watch-summary,.hts,#content svg')).to_have_count(0)
+                expect(page.locator('#ticker')).to_be_hidden()
+                page.click('[data-tab-id="market-intelligence"]')
                 page.reload()
                 expect(page.locator('#content')).to_contain_text('두번째 기업')
                 del registry[ticker]
@@ -105,7 +130,7 @@ def verify(root):
                 expect(page.locator('#ticker option')).to_have_count(3)
                 registry['010120']='LS ELECTRIC'
                 save('symbols.json',registry)
-                page.goto(url+'#/live-status/010120')
+                page.goto(url+'#/market-intelligence/010120')
                 page.reload()
                 expect(page.locator('#content .watch-summary')).to_contain_text('LS ELECTRIC')
                 expect(page.locator('#ticker option[value="010120"]')).to_have_count(1)
