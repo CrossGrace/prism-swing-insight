@@ -91,3 +91,16 @@ test('penny account checks have independent totals and never expose cash', () =>
   Object.assign(row, {state:'ok', reason:'balance',values:{}});
   assert.equal(projectHealth(d,now).rows.account.reason,'balance');
 });
+
+test('MCP status contributes to system health without gating paper readiness', () => {
+  const d = sample();
+  assert.equal(projectHealth(d, now).rows.mcp.state, 'unknown');
+  d.rows.mcp = {...d.rows.gui, values:{token:'private'}};
+  const verified = projectHealth(d, now);
+  assert.equal(verified.state,'ok');
+  assert.deepEqual(verified.rows.mcp.values,{});
+  Object.assign(d.rows.mcp, {state:'error',reason:'offline'});
+  const down = projectHealth(d, now);
+  assert.equal(down.state,'error');
+  assert.equal(down.paperReady,true);
+});

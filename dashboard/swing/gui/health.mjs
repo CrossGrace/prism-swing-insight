@@ -1,6 +1,6 @@
 const states = {ok:'정상',warn:'주의',error:'장애',unknown:'미확인',wait:'대기'};
 const titles = {
-  services:'WSL 서비스 및 예약', disk:'디스크 여유', storage:'DB 무결성 · 백업', gui:'대시보드 API',
+  mcp:'MCP · 인증 및 관심종목 조회', services:'WSL 서비스 및 예약', disk:'디스크 여유', storage:'DB 무결성 · 백업', gui:'대시보드 API',
   db1:'DB1 일봉', watch:'관심종목 시세', archive:'시황 보관소 · OCI 차트', schedule:'장전 작업 예약',
   auth:'한국투자증권 인증', account:'실계좌 잔고 조회',
   '034830':'한국토지신탁', '012800':'대창', '009270':'신원', '010060':'OCI홀딩스',
@@ -66,6 +66,8 @@ export function mountHealth(add) {
       && Object.entries(data.rows).every(([id,row]) => id === 'account' || ['ok','wait'].includes(row.state));
     const label = accountOnly ? '계좌 미설정' : '시스템 '+states[state];
     $('#stage-status').textContent = label+(data?.issues && !data.stale ? ' '+data.issues+'건' : '');
+    const mcp = data?.stale ? 'unknown' : data?.rows?.mcp?.state ?? 'unknown';
+    $('#stage-status').textContent += ' · MCP '+states[mcp];
     const focused = document.activeElement?.dataset?.check;
     body.replaceChildren();
     if (!data) {
@@ -80,7 +82,9 @@ export function mountHealth(add) {
     function group(label, ids) {
       add(body,'h3',label);
       for (const id of ids) {
-        const r = data.rows[id], v = r.values;
+        const r = data.rows[id];
+        if (!r) continue;
+        const v = r.values;
         const item = add(body,'details');
         const head = add(item,'summary');
         head.dataset.state = r.state;
@@ -89,6 +93,7 @@ export function mountHealth(add) {
         add(head,'span',pennyAccount ? '실계좌 · 동전주 1주 매수 가능' : titles[id]);
         add(head,'b',summary(id,r));
         const lines = [states[r.state]+' · '+help[r.reason]];
+        if (id === 'mcp') lines.push('로컬 HTTPS 인증과 조회 전용 도구 4개, 관심종목 응답을 점검합니다. 외부 연결과 증권사 조회는 검사하지 않습니다.');
         if (pennyAccount) lines.push('한국토지신탁 · 대창 · 신원 각 1주 기준입니다. OCI홀딩스는 시세와 모의 판단만 확인합니다.');
         if (v.continuous) lines.push('15:19 연속매매 '+won(v.continuous));
         if (r.reason === 'sessions' || r.reason === 'close')
@@ -106,7 +111,7 @@ export function mountHealth(add) {
     }
     group('OCI 모의 준비 · '+(data.paperReady ? '점검 통과' : '보류'), ['close010060','010060']);
     group('동전주 시세 · '+(data.sampled ? data.count+'/3 통과' : '미검증'), ['034830','012800','009270','auth','account']);
-    group('프로그램 및 데이터', ['services','disk','storage','gui','db1','watch','archive','close005850']);
+    group('프로그램 및 데이터', ['services','mcp','disk','storage','gui','db1','watch','archive','close005850']);
     group('자동화 및 판단', ['schedule','collect','company','verify','early','decision','r3','r4','final','bars']);
     add(body,'p','화면은 1분마다 갱신됩니다. 새로고침은 저장된 결과만 읽습니다.','health-note');
   }

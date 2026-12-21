@@ -299,6 +299,15 @@ def market(port, day, at):
     return result(day=day)
 
 
+def mcp_status():
+    python = Path.home()/'.local/share/prism-status-mcp/venv/bin/python'
+    if not python.is_file():
+        return result('unknown', 'missing')
+    probe = subprocess.run([str(python), '-B', '-m', 'tools.status_mcp.check'],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+    return result() if probe.returncode == 0 else result('error', 'offline')
+
+
 def dashboard():
     for view in ('live-status', 'live-policy', 'paper-policy', 'agentic-decision', 'market-intelligence'):
         d = local(8283, '/api/gui/v1/snapshot', view=view, ticker=OCI)
@@ -451,6 +460,7 @@ def collect(at, old, manual=False):
     add('disk', lambda: result(free=free) if free >= 5 else result('warn', 'space', free=free))
     cached('storage', lambda: storage(at), hm in ('08:00', '16:45'))
     add('gui', dashboard)
+    add('mcp', mcp_status)
     add('db1', lambda: market(18787, due_day, at.isoformat()))
     add('watch', lambda: market(18790, due_day, at.isoformat()))
     add('archive', lambda: archive(due_day, at))

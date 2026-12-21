@@ -4,7 +4,7 @@ import {join} from 'node:path';
 const symbols = ['034830','012800','009270'];
 const required = ['auth', ...symbols, '010060', 'services', 'disk', 'storage', 'gui', 'watch',
   'schedule', 'close010060', 'collect', 'verify', 'decision', 'r3', 'r4', 'final'];
-const checks = [...required, 'db1','archive','close005850','account','bars','company','early'];
+const checks = [...required, 'db1','archive','close005850','account','bars','company','early','mcp'];
 const states = new Set(['ok','warn','error','unknown','wait']);
 const reasons = new Set(('checked timeout invalid offline identity restricted price emptyBook staleBook quote ' +
   'unconfigured balance incomplete cash auth service integrity backup sync close partial schedule missing hold waiting closed space warmup sessions history earlyHold archiveChart').split(' '));
@@ -20,8 +20,8 @@ export function projectHealth(data, now = Date.now()) {
   const stale = data.date !== kstDay(now) || now - Date.parse(data.at) > 7 * 60000;
   const rows = {};
   for (const id of checks) {
-    if (id === 'early' && !data.rows.early) {
-      rows.early = {state:'unknown', reason:'missing', at:data.at, ms:0, lastOk:null, values:{}};
+    if ((id === 'early' || id === 'mcp') && !data.rows[id]) {
+      rows[id] = {state:'unknown', reason:'missing', at:data.at, ms:0, lastOk:null, values:{}};
       continue;
     }
     const {state,reason,at,ms,lastOk,values} = data.rows[id];
