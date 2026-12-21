@@ -18,7 +18,10 @@ def session(root, day, original):
     require(local_day(result['start'])==local_day(result['end'])==day)
     require(instant(result['start'])<=instant(result['end'])<=instant(original['completed']))
     require(sha(start['prompt'])==start['input_sha256']==result['input_sha256'])
-    require(result['web'] is True and result['thread'])
+    require(result['thread'] and (result['web'] is True or (
+        result['web'] is False and result.get('paper_morning') is True and start.get('paper_morning') is True
+        and original['inputs']['mode']=='PRICE_ONLY' and original['ids']==['PRICE']
+        and result['web_searches']==0 and result['answer']['links']==[])))
     return result['thread']
 
 

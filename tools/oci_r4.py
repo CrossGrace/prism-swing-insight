@@ -18,7 +18,7 @@ def collect(root, sessions, at):
     for day, opened, closing in sessions:
         start, end = minute(opened), minute(closing) - 10
         src = morning(root, day)
-        require(datetime.fromisoformat(src['completed']) <= at and src['priorClose'] > 0 and src['ids'] == ['PRICE', 'FRED'])
+        require(datetime.fromisoformat(src['completed']) <= at and src['priorClose'] > 0 and src['ids'] in (['PRICE'], ['PRICE', 'FRED']))
         rec = dict(date=day, sessionStartMinute=start, priorCompleteClose=src['priorClose'],
                    bars=[], signals=[], continuousLast=end-1, answer=src['answer'], ids=src['ids'])
         rows.append(rec)

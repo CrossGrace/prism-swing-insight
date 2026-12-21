@@ -4,7 +4,7 @@ import {SECTIONS} from '../policy-lab/market-intelligence-config.mjs';
 const actions = {ALLOW:'매수 허용', WAIT:'보류', AVOID:'회피'};
 const risks = {LOW:'낮음', MEDIUM:'보통', HIGH:'높음'};
 const labels = {CLOSED:'휴장', RUNNING:'진행 중', COLLECTED:'수집 완료', VERIFIED:'검증 완료',
-  PAPER_READY:'호가 저장', ALREADY_SAVED:'저장됨', FAILED:'실패', OVERDUE:'시한 경과',
+  PARTIAL:'요약 일부 확인', PRICE_ONLY:'가격·거래량 판단 예정', PAPER_READY:'호가 저장', ALREADY_SAVED:'저장됨', FAILED:'실패', OVERDUE:'시한 경과',
   MISSING:'미실행', PENDING:'실행 전'};
 const sections = {...SECTIONS, overnight:'해외 시장', events:'주요 일정', domestic:'국내 시장'};
 const pct = n => Number.isFinite(n) ? n.toFixed(2) + '%' : '—';
@@ -67,6 +67,11 @@ function decisionHistory({panel,add}, history) {
     add(line,'h3',row.date+' · '+result);
     if(row.action) {
       add(line,'small',kst(row.completed)+' KST 완료');
+      if (row.inputs) {
+        const {mode,today,prior,history}=row.inputs;
+        const source=mode==='PRICE_ONLY' ? '가격·거래량만 사용' : `당일 요약 ${today}개 · 직전 거래일 요약 ${prior}개`;
+        add(line,'p',`${source} · 이전 판단 ${history}건 참고`);
+      }
       add(line,'p',row.rationale);
       add(line,'p',row.warning,'mi-warning');
     }
