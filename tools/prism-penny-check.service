@@ -1,0 +1,11 @@
+[Unit]
+Description=One authorized KRX cash share amendment check on 2026-12-22
+
+[Service]
+Type=oneshot
+UMask=0077
+Environment=TZ=Asia/Seoul PRISM_DISABLE_SIGNAL_PUBLISH=1
+ExecStart=%h/.local/state/prism-oci-warmup-20261217/python/bin/python -B -m tools.swing_penny_check --cash-one-share 2026-12-22 034830
+NoNewPrivileges=true
+Restart=no
+TimeoutStartSec=300

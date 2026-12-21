@@ -261,3 +261,23 @@ def test_private_equity_uses_only_matching_read_only_inquiries(monkeypatch):
                      ('trading/inquire-psbl-order', 'TTTC8908R')]
     with pytest.raises(ValueError):
         inspect_equity(None, '005930')
+
+
+def test_cash_trade_settlement_bridge_never_fills_unknowns(monkeypatch):
+    from tools.swing_equity import inspect_equity
+    monkeypatch.setattr(h, 'inquiry_ids', lambda: {'CANO':'PRIVATE'})
+    totals=dict(tot_evlu_amt='99997', nass_amt='99997', scts_evlu_amt='0', dnca_tot_amt='100000',
+                nxdy_excc_amt='100000',prvs_rcdl_excc_amt='99997',tot_loan_amt='0',
+                thdt_buy_amt='993',thdt_sll_amt='991',thdt_tlex_amt='1')
+    assets=dict(tot_asst_amt='100000',tot_dncl_amt='100000',crdt_fncg_amt='0',thdt_rcvb_amt='0',
+                cma_auto_loan_amt='0')
+    def query(client,path,tr,params):
+        return {'TTTC8434R':{'output2':[totals]},'CTRP6548R':{'output2':assets},
+                'FHKST01010100':{'output':dict(stck_shrn_iscd='005850',temp_stop_yn='N',stck_prpr='50000')},
+                'TTTC8908R':{'output':dict(ord_psbl_cash='90000',nrcvb_buy_amt='89000',nrcvb_buy_qty='1')}}[tr]
+    monkeypatch.setattr(h,'kis',query)
+    assert inspect_equity(None,'005850')['settledDifference']
+    totals['thdt_tlex_amt']='0'
+    assert not inspect_equity(None,'005850')['settledDifference']
+    totals['thdt_tlex_amt']=''
+    with pytest.raises(ValueError): inspect_equity(None,'005850')
