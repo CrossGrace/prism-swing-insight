@@ -39,7 +39,7 @@ def read(path):
         return {}
 
 
-def calendar(at):
+def calendar_info(at):
     with closing(sqlite3.connect((watch.HOME/'market/mi.sqlite3').as_uri()+'?mode=ro',
                                  uri=True, timeout=2)) as db:
         cfg = json.loads(db.execute('SELECT calendar FROM db1_config').fetchone()[0])
@@ -48,7 +48,11 @@ def calendar(at):
         raise ValueError('calendar')
     dates = {row['date']: row for row in cfg['sessions']}
     previous = max(d for d in dates if d < day)
-    return previous, dates.get(day)
+    return previous, dates.get(day), min((d for d in dates if day<d<=cfg['coverage']['to']),default=None)
+
+
+def calendar(at):
+    return calendar_info(at)[:2]
 
 
 def result(state='ok', reason='checked', **values):
@@ -432,7 +436,11 @@ def early(rows):
 
 def collect(at, old, manual=False):
     day, hm = at.date().isoformat(), at.strftime('%H:%M')
-    previous, session = calendar(at)
+    from tools import swing_observation as observation
+    try:
+        previous, session, following = calendar_info(at)
+    except (ValueError, OSError, sqlite3.Error, KeyError, TypeError, IndexError):
+        previous, session, following = None, None, None
     today = old.get('date') == day
     prior = old.get('rows', {})
     rows = {}
@@ -487,8 +495,14 @@ def collect(at, old, manual=False):
             add('early', lambda: result('unknown', 'missing'))
     else:
         add('early', lambda: result('wait', 'waiting' if session else 'closed'))
-    return dict(version=1, date=day, at=at.isoformat(timespec='seconds'), session=bool(session),
+    report = dict(version=1, date=day, at=at.isoformat(timespec='seconds'), session=bool(session),
                 probed=bool(session and hm == test_at or today and old.get('probed')), rows=rows)
+    if previous:
+        report['observation']=observation.observe(watch.HOME,PAPER,at,previous,session,following,rows,old,manual)
+    else:
+        report['calendarUnknown']=True
+    report['orderSchedule']=observation.schedule(at, HOME.parent/'prism-penny-order')
+    return report
 
 
 def main():

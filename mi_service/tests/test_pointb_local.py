@@ -82,7 +82,9 @@ def test_clock_and_stale_board(tmp_path):
     board=pointb_status.summary(tmp_path,at,lambda _: '꺼짐')
     assert board['rows'][0]['status']=='OVERDUE'
     assert not board['plan']
-    assert '실주문 없음' in pointb_status.page(board)
+    html = pointb_status.page(board)
+    assert '이 화면은 조회 전용입니다.' in html
+    assert '실주문 없음' not in html
     assert pointb_status.summary(tmp_path,at.replace(day=19),lambda _: '꺼짐')['rows'][0]['status']=='CLOSED'
 
 

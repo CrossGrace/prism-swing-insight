@@ -152,7 +152,7 @@ def page(d):
     <small>PRISM　 /　 OCI홀딩스 010060　 /　 WSL 로컬</small><h1>{d['date']} 장전 현황</h1>
     <main>{boxes}</main><section><h2>포인트 B · 모의 계획</h2>{detail}</section>
     <section><h2>최근 실행</h2><table><tr><th>날짜</th><th>수집</th><th>확인</th><th>판단</th></tr>{table}</table></section>
-    <p>한국 시간 {d['updated'][11:19]} 기준 · 1분마다 갱신 · 실주문 없음</p></html>"""
+    <p>한국 시간 {d['updated'][11:19]} 기준 · 1분마다 갱신 · 이 화면은 조회 전용입니다.</p></html>"""
 
 
 class Handler(BaseHTTPRequestHandler):

@@ -552,3 +552,36 @@ button.header-status { border: 0; background: var(--tint); color: var(--accent);
   .balance-summary { padding:14px; }
   .balance-split b { font-size:15px; }
 }
+
+/* Keep the system, paper and independent cash schedule legible at narrow widths. */
+.topbar button.header-status { white-space:normal; border-radius:14px; margin:7px 0; font-size:12px; text-align:left; }
+#stage-status { display:grid; gap:3px 18px; grid-template-columns:auto auto; line-height:1.45; font-variant-numeric:tabular-nums; }
+#stage-status small { color:var(--muted); font-size:11px; }
+.order-line, #health .order-alert a { color:#9c321e; font-weight:750; }
+#health .order-alert { border-left:3px solid #bc5133; border-radius:8px; padding:10px 12px; background:#fff2e9; font-size:13px; }
+#health .order-alert p { margin:5px 0 0; }
+#health .evidence-row { display:grid; grid-template-columns:1.25fr 1fr 1fr 1fr; align-items:center; gap:4px; word-break:keep-all; text-align:center; font-size:12px; }
+#health .evidence-row small { color:var(--muted); font-size:11px; }
+#health .evidence-row :first-child { text-align:left; }
+#health .evidence-row span { color:var(--accent); background:var(--tint); padding:5px 1px; border-radius:6px; }
+#health .evidence-row::before, #health .evidence-row::after { display:none; }
+#health .evidence a, #health .evidence-link { display:inline-block; padding:9px 6px; color:var(--green); font-size:12px; }
+#health .evidence-link { display:block; padding:6px 0; }
+@media(max-width:850px) {
+  #stage-status { grid-template-columns:1fr; }
+}
+@media(max-width:520px) {
+  .topbar { display:grid; grid-template-columns:auto 1fr; padding:9px 12px 0; }
+  .topbar .brand-copy { display:grid; }
+  .topbar button.header-status { grid-column:1/-1; margin:0 0 9px; width:100%; justify-content:space-between; }
+  #stage-status { flex:1; gap:3px; margin:0 4px; }
+  .topbar .pipeline-link svg { margin:0; width:17px; }
+}
+#health .evidence { padding:0; margin:0; border:0; box-shadow:none; }
+#health .evidence-row strong::after { content:" ›"; color:var(--muted); }
+#health .health-note { word-break:keep-all; }
+@media(max-width:360px) {
+  #health header { gap:5px; padding:10px; }
+  #health header strong { font-size:14px; white-space:nowrap; }
+  #health .evidence-row { font-size:11px; gap:2px; }
+}

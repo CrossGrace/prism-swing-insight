@@ -55,7 +55,7 @@ function parseMessage(run, text) {
     note(run, String(data.symbol) + ' · 누적 분봉 공백 ' + data.minute.gaps + '개');
     if (data.minute.gaps) run.warning = true;
   }
-  for (const key of ['integrity','daily','regular_close','minute','fresh','patterns','collect','verified','paper','inventory','r3']) {
+  for (const key of ['integrity','daily','regular_close','minute','fresh','patterns','collect','verified','paper','inventory','selected','r3']) {
     if (data.checks?.[key] === false) { run.warning = true; note(run,'미통과 · ' + key); }
   }
 }
@@ -184,7 +184,7 @@ export async function inspectPipelines(root) {
   const checks = [];
   if (health.status === 200) {
     for (const [key,row] of Object.entries(health.body.rows)) {
-      checks.push({key,state:row.state,reason:row.reason,at:row.at.slice(0,19)});
+      checks.push({key,state:row.state,reason:row.reason,at:row.at?.slice(0,19)??null});
     }
     const latest = jobs.health.runs.find(r=>r.end && r.at<=health.body.at.slice(0,19) && r.end>=health.body.at.slice(0,19));
     if (latest) {
@@ -195,6 +195,7 @@ export async function inspectPipelines(root) {
   } else issues.push('health');
   const selectedMode=Boolean(await readSmall(join(root,'prism-watchlist','010060','forward','selection.json')));
   return {at,jobs,issues,checks,resident,selectedMode,extra:supplement(extra),
+    orderSchedule:health.body.orderSchedule, symbols:health.body.symbols, calendar:health.body.calendar,
     timers:timers ? timers.filter(t=>byName.has(t.activates)).length : null,
     untracked:timers ? timers.filter(t=>!byName.has(t.activates)).length : null};
 }

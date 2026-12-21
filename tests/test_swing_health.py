@@ -75,7 +75,10 @@ def test_timer_isolated_daily(monkeypatch, tmp_path):
     monkeypatch.setattr(h.watch, 'HOME', tmp_path)
     monkeypatch.setattr(h, 'PAPER', tmp_path)
     monkeypatch.setattr(h.watch, 'REPLAY', tmp_path)
-    monkeypatch.setattr(h, 'calendar', lambda at: ('2026-12-18', None if at.day == 20 else {'open':'09:00'}))
+    monkeypatch.setattr(h, 'calendar_info', lambda at: ('2026-12-18', None if at.day == 20 else {'open':'09:00'}, None))
+    from tools import swing_observation as obs
+    monkeypatch.setattr(obs, 'schedule', lambda *a: {})
+    monkeypatch.setattr(obs, 'running', lambda: set())
     for name in ['storage','services','market','dashboard','archive','schedule','quality']:
         monkeypatch.setattr(h, name, lambda *a: h.result())
     calls = []
@@ -301,3 +304,83 @@ def test_connector_health_requires_quick_even_before_first_heartbeat(monkeypatch
     assert "prism-private-release-proxy" in calls[-1]
     assert "prism-quick-access" in calls[-1]
     assert "prism-private-cloudflared" not in calls[-1]
+
+
+def test_scheduled_evidence_must_match_all_three_files(tmp_path):
+    from tools import swing_observation as o
+    from tools import selected_paper as p
+    code='005850'
+    folder=tmp_path/code/'forward'
+    day='2026-12-21'
+    at=sample(time='08:56')
+    choice=dict(ticker=code,mode='PAPER_ONLY',decisionEligible=False,revision=1,policy='r4',
+                updated=day+'T08:00:00+09:00')
+    p.save(folder/'selection.json',choice)
+    record=dict(choice,updated=day+'T08:52:00+09:00',automatic=True,date=day,
+                asOf=day+'T07:30:12+09:00',status='PREOPEN')
+    book=dict(record,mark=30,equity=50,cash=20,shares=1)
+    p.save(folder/'scheduled.json',record)
+    p.save(folder/'r4-status.json',record)
+    p.save(folder/'r4.json',book)
+    def state():
+        return o.ledger(tmp_path,code,day,at,'08:52',set())['state']
+    assert state()=='PREOPEN'
+    for diff in [dict(automatic=False),dict(revision=2),dict(date='2026-12-18'),dict(equity=51),
+                 dict(updated=day+'T08:55:00+09:00'),dict(status='MARKED')]:
+        p.save(folder/'r4.json',dict(book,**diff))
+        assert state()=='UNVERIFIED'
+    p.save(folder/'scheduled.json',dict(choice,automatic=True,updated=record['updated'],status='MISSING',reason='NO_PLAN'))
+    assert state()=='NO_PLAN'
+    p.save(folder/'selection.json',dict(choice,revision=2))
+    assert state()=='UNKNOWN'
+
+
+def test_order_receipts_are_not_fills(tmp_path):
+    from tools import swing_observation as o
+    log=tmp_path/'events.jsonl'
+    def check(events,hm):
+        log.write_text('\n'.join(json.dumps(dict(state=k,side=side,at='2026-12-22T09:00:05+09:00',order='private'))
+                                 for k,side in events))
+        record={}
+        o.events(record,log,sample(o.ORDER_DAY,hm))
+        assert 'private' not in json.dumps(record)
+        return record['state']
+    partial=[('claimed',None),('submit_accepted','02')]
+    assert check(partial,'09:01')=='RUNNING'
+    assert check(partial,'09:05')=='REVIEW'
+    end=[('ROUND_TRIP_CONFIRMED',None)]
+    assert check(partial+end,'09:05')=='REVIEW'
+    assert check(partial+[('confirmed','02'),('confirmed','01')]+end,'09:05')=='ROUND_TRIP_CONFIRMED'
+    assert o.schedule(sample('2026-12-23'),tmp_path)['state']=='EXPIRED'
+
+
+def test_checkpoints_preserve_hold_and_late_completion(tmp_path,monkeypatch):
+    from tools import swing_observation as o
+    monkeypatch.setattr(o,'running',set)
+    monkeypatch.setattr(o,'plan',lambda *a:dict(state='OK'))
+    monkeypatch.setattr(o,'oci',lambda *a:dict(final='HOLD'))
+    monkeypatch.setattr(o,'ledger',lambda *a:dict(state='RUNNING'))
+    def observe(time,old,session):
+        return o.observe(tmp_path,tmp_path,sample(time=time),'2026-12-18',session,'2026-12-22',{},old)
+    regular=dict(open='09:00',close='15:30')
+    d=observe('08:55',{},regular)
+    assert d['checkpoints']['preopen']['state']=='RUNNING'
+    monkeypatch.setattr(o,'ledger',lambda *a:dict(policy='r4',revision=1,state='PREOPEN'))
+    next_obs=observe('08:56',dict(date='2026-12-21',observation=d),regular)
+    assert next_obs['checkpoints']['preopen']['recoveredAt'].endswith('08:56:00+09:00')
+    assert next_obs['checkpoints']['final']['state']=='HOLD'
+    assert observe('08:57',{},None)['phase']=='CLOSED'
+    late=dict(open='10:00',close='15:30')
+    assert observe('09:15',{},late)['phase']=='PREOPEN'
+    assert observe('10:15',{},late)['phase']=='INTRADAY'
+
+
+def test_order_task_requires_one_specific_trigger():
+    from tools.swing_observation import task_enabled
+    raw=b"""<Task><Settings/><Triggers><TimeTrigger><StartBoundary>2026-12-22T08:58:45+09:00</StartBoundary>
+    </TimeTrigger></Triggers><Actions><Exec><Command>wsl.exe</Command>
+    <Arguments>-- systemctl --user start prism-penny-check.service</Arguments></Exec></Actions></Task>"""
+    assert task_enabled(raw)
+    for invalid in [raw.replace(b'22T',b'23T'),raw.replace(b'<Settings/>',b'<Settings><Enabled>false</Enabled></Settings>'),
+                    raw.replace(b'</TimeTrigger>',b'<Repetition/></TimeTrigger>'),raw.replace(b'check.service',b'other.service')]:
+        assert not task_enabled(invalid)
