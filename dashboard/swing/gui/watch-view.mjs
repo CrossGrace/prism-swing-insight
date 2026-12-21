@@ -1,4 +1,4 @@
-import {renderPaper,decisionHistory} from './oci-view.mjs';
+import {renderPaper,decisionHistory,references} from './oci-view.mjs';
 import {plot} from './mi-chart.mjs';
 
 const value=(n,suffix='')=>Number.isFinite(n)?n.toLocaleString('ko-KR',{maximumFractionDigits:2})+suffix:'미확인';
@@ -93,6 +93,7 @@ export function renderWatch({watch:w,view,ticker,paperDecision},{add,panel,butto
     }
   }
   if(view==='market-intelligence') {
+    if ('macro' in w) references({add,panel},w.macro,{macroOnly:true});
     companyView();
     return priceView();
   }

@@ -168,18 +168,20 @@ function study({panel,add}, data, agent) {
   });
 }
 
-function references({add,panel}, blocks) {
-  const card = panel('장전 참고 자료 · 최근 30일');
-  if (!blocks?.length) return add(card,'p','조회 시각까지 저장된 참고 자료를 확인할 수 없습니다.');
+export function references({add,panel}, blocks, {macroOnly = false} = {}) {
+  const card = panel(macroOnly ? '공통 거시경제 · 최근 30일' : '장전 참고 자료 · 최근 30일');
+  if (!blocks) return add(card,'p','참고 자료를 조회하지 못했습니다.','mi-warning');
+  if (!blocks.length) return add(card,'p','조회 시각까지 저장된 참고 자료가 없습니다.');
   add(card,'p','자료 기준일과 실제 저장 시각은 다를 수 있습니다. 과거 판단에 사용했다는 의미는 아닙니다.');
   const dates = [...new Set(blocks.map(b => b.market_date))].sort().reverse();
   picker(add,card,'자료 기준일',dates.map(d => [d,d]),(out,value) => {
-    for (const scope of ['GLOBAL','KR.010060']) {
+    for (const scope of macroOnly ? ['GLOBAL'] : ['GLOBAL','KR.010060']) {
       const b = blocks.find(row => row.market_date === value && row.scope === scope);
       const title = scope === 'GLOBAL' ? '거시경제' : 'OCI홀딩스';
       if (!b) { add(out,'p',title + ' 자료가 없습니다.'); continue; }
       const details = add(out,'details',null,'oci-detail');
-      add(details,'summary',title + ' · ' + b.items.length + '개 항목 · ' +
+      details.open = scope === 'GLOBAL';
+      add(details,'summary',title + ' · ' + value + ' · ' + b.items.length + '개 항목 · ' +
         (b.origin === 'reconstructed' ? '사후 복원' : '참고용') + ' · 저장 ' + kst(b.inserted_at) + ' KST');
       for (const item of b.items) {
         add(details,'h3',Object.hasOwn(sections,item.section) ? sections[item.section] : item.section);

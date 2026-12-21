@@ -155,11 +155,18 @@ async function readDb(root, kind, asOf) {
   return dbView(data, kind, asOf);
 }
 
-// Opt-in. Never change a saved replay, the archive cutoff, or a different ticker.
-export async function attachBoard(result, env = process.env) {
+// DB1 stores shared market summaries alongside OCI. Keep issuer data scoped to OCI.
+export async function attachBoard(result, env = process.env, read = readDb) {
   const {body} = result;
   const root = env.PRISM_OCI_BOARD_ROOT;
-  if (!root || result.status !== 200 || body.ticker !== '010060' || body.selected) return result;
+  if (!root || result.status !== 200 || body.selected) return result;
+  if (body.ticker !== '010060') {
+    if (body.view === 'market-intelligence' && body.watch?.ticker === body.ticker && body.watch.decisionEligible === false) {
+      body.watch.macro = await optional(async () =>
+        (await read(root, 'intelligence', new Date().toISOString())).filter(b => b.scope === 'GLOBAL'));
+    }
+    return result;
+  }
   const asOf = body.mi?.asOf ?? new Date().toISOString();
   const board = {};
   const tasks = [];
@@ -168,8 +175,8 @@ export async function attachBoard(result, env = process.env) {
     include('study', () => readStudy(env.PRISM_OCI_STUDY));
   if (['live-status','agentic-decision'].includes(body.view))
     include('schedule', async () => boardStatus(await localJson(18789, '/status.json'), day(asOf)));
-  if (body.view === 'live-status') include('market', () => readDb(root, 'market', asOf));
-  if (body.view === 'market-intelligence') include('reference', () => readDb(root, 'intelligence', asOf));
+  if (body.view === 'live-status') include('market', () => read(root, 'market', asOf));
+  if (body.view === 'market-intelligence') include('reference', () => read(root, 'intelligence', asOf));
   await Promise.all(tasks);
   if (board.study && body.view==='paper-policy') {
     const days=await optional(async()=>prepared(await studyPrices(env.PRISM_OCI_STUDY,board.study)));

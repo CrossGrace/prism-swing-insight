@@ -46,7 +46,7 @@ export function renderMi(mi, params, change, {add, panel, button}) {
   top.className = 'mi';
   add(top, 'p', '공개 기준 ' + stamp(mi.asOf) + ' · 모든 시각은 한국 시간입니다.');
   if (mi.date < stamp(Date.now()).slice(0,10)) add(top, 'p', '과거 조회입니다. 기준 시각 이후 공개된 자료는 제외됩니다.');
-  if (!mi.current.length && !params.currentOffset) add(top, 'p', '기준일에 공개된 시황이 없습니다. 차트와 이전 요약은 별도로 확인하십시오.');
+  if (!mi.current.length && !params.currentOffset) add(top, 'p', '독립 보관소에 기준일 시황이 없습니다. 장전 참고 자료와 보관 차트는 별도로 조회합니다.');
   add(top, 'p', '당시 매매 판단에 사용됐음을 입증하지 않습니다.', 'mi-warning');
   const controls = add(top, 'div', null, 'controls');
   const date = add(add(controls, 'label', '공개 기준일 '), 'input');
@@ -93,7 +93,7 @@ export function renderMi(mi, params, change, {add, panel, button}) {
     if (Number(params[key])) button(box, '첫 페이지', () => change({...params, asOf: mi.asOf, [key]: 0}));
     if (Number.isInteger(next)) button(box, '다음 페이지', () => change({...params, asOf: mi.asOf, [key]: next}));
   }
-  for (const [kind,title] of Object.entries({market:'거시경제',sector:'업종·테마',stock:'종목별 시황',summary:'일일 요약'}))
+  for (const [kind,title] of Object.entries({market:'거시경제 보관 자료',sector:'업종·테마',stock:'종목별 시황',summary:'일일 요약'}))
     records(mi.date + ' · ' + title, mi.current.filter(row => row.kind === kind));
   if (mi.currentNext != null || Number(params.currentOffset)) pages(panel('기준일 전체 자료'), 'currentOffset', mi.currentNext);
   const history = records('이전 일일 요약 · 시장과 선택 종목', mi.previous, true);
