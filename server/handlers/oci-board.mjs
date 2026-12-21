@@ -100,6 +100,11 @@ export function boardStatus(data, today) {
       requireValue(['ALLOW','WAIT','AVOID'].includes(record.action) && ['LOW','MEDIUM','HIGH'].includes(record.risk)
         && day(record.completed)===record.date && Date.parse(record.completed)<=Date.parse(data.updated));
       Object.assign(entry,pick(record,'action risk completed rationale warning'));
+      const info=record.inputs;
+      if (['REFERENCE','PRICE_ONLY'].includes(info?.mode) &&
+          [info.today,info.prior,info.history].every(n=>Number.isInteger(n) && n>=0 && n<=7)) {
+        entry.inputs=pick(info,'mode today prior history');
+      }
     }
     return entry;
   });

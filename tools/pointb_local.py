@@ -2,6 +2,8 @@
 import argparse
 from datetime import date, datetime, timedelta
 import fcntl
+from http.client import HTTPException
+import sqlite3
 import os
 from pathlib import Path
 import subprocess
@@ -11,7 +13,11 @@ from tempfile import NamedTemporaryFile
 from mi_service.store import KST, decode, encode, instant, local_day, now, require, connect, digest
 from tools.agent_db import request
 from tools.local_luna import decide, write
-from tools.refresh_agent_references import check_reply, verify, window, SCOPES
+from mi_service.dbv1.read import reference_markdown
+from tools.pointb_status import history_row
+from tools.refresh_agent_references import EXPECTED, SCOPES, window
+
+REFERENCE_ERRORS=(OSError,HTTPException,sqlite3.Error,ValueError,KeyError,TypeError,AttributeError)
 
 ROOT=Path.home()/'.local/state/prism-agent-db1'
 STATE=ROOT/'paper'
@@ -31,33 +37,76 @@ def reader(endpoint, **query):
     return decode(body)
 
 
-def evidence(root,target,cutoff):
-    data=reader('intelligence/read',symbol='010060',origin='reference',track='daily_detailed',
-                as_of=cutoff,**{'from':target})
-    require(data['as_of']==cutoff and data['symbol']=='010060' and not data['missing_today'])
-    inputs={}
-    ids={}
-    with connect(root/'local-feed/reference') as db:
-        for kind,scope in SCOPES.items():
-            row=decode((root/'local-feed/jobs'/f'{target}-{kind}.json').read_bytes())
-            require(row['report_date']==target and row['phase']=='preopen')
-            captured=instant(row['captured_at' if kind=='macro' else 'collected_at'])
-            require(local_day(captured)==target and captured<=cutoff)
-            record=db.execute("""SELECT id FROM summary WHERE source='WSL' AND day=? AND
-                entity=? AND vintage=? AND quality='complete' AND inserted<=? AND captured=?""",
-                (target,scope,digest(row),cutoff,captured)).fetchone()
-            require(record)
-            ids[scope]=record['id']
-            if kind=='macro':
-                inputs['FRED']=[{k:r.get(k) for k in ('id','value','unit','status','changePercent','observationDate')}
-                                for r in row['indicators'] if r.get('value') is not None and r.get('observationDate')
-                                and r['observationDate']<target]
-                require(inputs['FRED'])
-    check_reply(data,target,ids)
-    for block in data['blocks']:
-        require(block['market_date']==target and block['origin']!='reconstructed')
-        inputs[block['scope']]=block['items']
-    return inputs,ids
+def verified_block(db,root,b,target,prior,cutoff):
+    day,scope=b['market_date'],b['scope']
+    require(day in (target,prior) and scope in EXPECTED)
+    today=day==target
+    require(b['track']==('daily_detailed' if today else 'historical'))
+    record=db.execute("""SELECT vintage,payload,captured FROM summary WHERE source='WSL' AND day=?
+        AND entity=? AND id=? AND origin=? AND slot='daily' AND quality IN ('complete','partial')
+        AND inserted=? AND available=? AND captured<=available AND available<=? AND inserted<=?""",
+        (day,scope,b['id'],b['origin'],b['inserted_at'],b['available_at'],cutoff,cutoff)).fetchone()
+    require(record)
+    source=decode(record['payload'])
+    parts=source['content']
+    if scope=='GLOBAL':
+        parts=parts['items']
+    items=[dict(section=i['id'],text=i.get('text') or i.get('summary')) for i in parts
+           if i.get('text') or i.get('summary')]
+    sections={i['section'] for i in items}
+    require(items and items==b['items'] and len(sections)==len(items) and sections<=EXPECTED[scope])
+    if not today:
+        return []
+    require(source['phase']=='preopen' and b['origin']!='reconstructed' and local_day(record['captured'])==day)
+    kind=next(k for k,v in SCOPES.items() if v==scope)
+    job=decode((root/'local-feed/jobs'/f'{day}-{kind}.json').read_bytes())
+    require(digest(job)==record['vintage'])
+    if kind=='company':
+        return []
+    return [{k:r.get(k) for k in ('id','value','unit','status','changePercent','observationDate')}
+            for r in job.get('indicators',[]) if r.get('value') is not None and r.get('observationDate')
+            and r['observationDate']<target]
+
+
+def evidence(root,target,prior,cutoff):
+    """Read both representations at one cutoff. An unavailable reference cannot veto a decision."""
+    info=dict(today=0,prior=0,priorDate=prior,mode='PRICE_ONLY')
+    inputs,ids,blocks={},{},[]
+    try:
+        require(prior<target==local_day(cutoff))
+        query=dict(symbol='010060',origin='reference',track='both',as_of=cutoff,**{'from':prior})
+        code,mime,body=request(18787,'/api/intelligence/read',query=query)
+        require(mime=='application/json')
+        data=decode(body)
+        if code==404 and data.get('error_code')=='NO_DATA':
+            return {},{},dict(info,issue='NO_DATA')
+        require(code==200)
+        require(data['as_of']==cutoff and data['symbol']=='010060' and data['origin']=='reference'
+                and data['decisionEligible'] is False and data['lane']=='archive')
+        code,mime,body=request(18787,'/api/intelligence/read',query=dict(query,format='markdown'))
+        require(code==200 and mime=='text/markdown' and body==reference_markdown(data))
+        with connect(root/'local-feed/reference') as db:
+            for b in data['blocks']:
+                try:
+                    fred=verified_block(db,root,b,target,prior,cutoff)
+                    today=b['market_date']==target
+                    key=b['scope'] if today else prior+'/'+b['scope']
+                    require(key not in ids)
+                except REFERENCE_ERRORS as exc:
+                    info['issue']=type(exc).__name__
+                    continue
+                ids[key]=b['id']
+                blocks.append(b)
+                info['today' if today else 'prior']+=len(b['items'])
+                if fred:
+                    inputs['FRED']=fred
+        if blocks:
+            inputs['REFERENCE']=reference_markdown(dict(data,blocks=blocks,missing_today=[
+                s for s in EXPECTED if s not in ids])).decode()
+            info['mode']='REFERENCE'
+    except REFERENCE_ERRORS as exc:
+        return {},{},dict(today=0,prior=0,priorDate=prior,mode='PRICE_ONLY',issue=type(exc).__name__)
+    return inputs,ids,info
 
 
 def fetch_day(d,opening,closing,client):
@@ -111,40 +160,51 @@ def decision_window(at):
     return at.hour==8 and 40<=at.minute<50
 
 
-def daily(target):
-    require(decision_window(datetime.now(KST)))
+def daily(target,result=None):
+    at=datetime.now(KST)
+    require(decision_window(at) and at.date().isoformat()==target)
     dest=STATE/'sessions'/target
     if (dest/'plan.json').exists():
         return 'ALREADY_SAVED'
     require(not dest.exists())
-    checked=decode((STATE/'status'/target/'verify.json').read_bytes())
-    require(checked['status']=='VERIFIED' and checked['date']==target)
     data=prices(target)
     previous={}
+    history=[]
     for d,_ in data['sessions']:
         file=STATE/'sessions'/d/'plan.json'
         if file.exists():
             row=decode(file.read_bytes())
             require(row['date']==d and row['mode']=='PAPER_ONLY')
             previous[d]=dict(answer=row['answer'],ids=row['ids'])
+    for d in reversed(previous):
+        log=history_row(STATE,STATE/'status'/d,datetime.now(KST))
+        if d<target and 'action' in log:
+            history.append(log)
+            if len(history)==7:
+                break
     inventory=preview(data,previous)
     cutoff=now()
-    inputs,ids=evidence(ROOT,target,cutoff)
-    require(checked['records']==ids)
+    inputs,ids,info=evidence(ROOT,target,data['sessions'][-1][0],cutoff)
+    inputs['PREVIOUS_DECISIONS']=history[::-1]
+    info['history']=len(inputs['PREVIOUS_DECISIONS'])
+    if result is not None:
+        result.update(inputs=info,records=ids)
     inputs['PRICE']=[dict(date=d,open=bars[0][1],high=max(b[2] for b in bars),
         low=min(b[3] for b in bars),last=bars[-1][4],volume=sum(b[5] for b in bars))
         for d,bars in data['sessions'][-30:]]
-    inputs['CONTEXT']=dict(symbol='010060',name='OCI홀딩스',as_of=cutoff,inventory=inventory,
+    inputs['CONTEXT']=dict(symbol='010060',name='OCI홀딩스',as_of=cutoff,inputs=info,inventory=inventory,
                            reference='직전 정규장 연속매매 마지막 분봉 가격입니다.')
     end=datetime.combine(date.fromisoformat(target),datetime.min.time(),KST).replace(hour=8,minute=50)
     remaining=int((end-datetime.now(KST)).total_seconds())-10
     require(remaining>0)
-    answer=decide(dest,inputs,web=True,timeout=remaining)
-    allowed=['PRICE','FRED']
+    web='REFERENCE' in inputs
+    answer=decide(dest,inputs,web=web,timeout=remaining)
+    require(web or answer['links']==[])
+    allowed=['PRICE','FRED'] if 'FRED' in inputs else ['PRICE']
     plan=preview(data,previous,answer,allowed)
     require(decision_window(datetime.now(KST)) and plan['decisionEligible'] is False)
     write(dest/'plan.json',dict(plan,date=target,answer=answer,ids=allowed,records=ids,
-          asOf=cutoff,completed=now(),priceDigest=digest(data)))
+          inputs=info,asOf=cutoff,completed=now(),priceDigest=digest(data)))
     return 'PAPER_READY'
 
 
@@ -154,7 +214,7 @@ def perform(action,target,result):
     if not sessions(d,d):
         return 'CLOSED'
     if action=='decision':
-        return daily(target)
+        return daily(target,result)
     require(window(action,datetime.now(KST)))
     if action=='collect':
         code,mime,raw=request(18787,'/api/collection/reference',
@@ -164,11 +224,13 @@ def perform(action,target,result):
         require(response['status']=='COLLECTED' and response['decisionEligible'] is False)
         result['records']={k:v['id'] for k,v in response['records'].items()}
         return 'COLLECTED'
-    verify(ROOT/'local-feed',target,18787)
-    _,ids=evidence(ROOT,target,now())
+    prior=sessions(d-timedelta(days=30),d-timedelta(days=1))[-1]['date']
+    inputs,ids,info=evidence(ROOT,target,prior,now())
     require(window('verify',datetime.now(KST)))
-    result['records']=ids
-    return 'VERIFIED'
+    result.update(records=ids,inputs=info)
+    if info['today']==sum(map(len,EXPECTED.values())) and 'FRED' in inputs:
+        return 'VERIFIED'
+    return 'PARTIAL' if ids else 'PRICE_ONLY'
 
 
 def main():
@@ -182,7 +244,7 @@ def main():
     path=STATE/'status'/target/(action+'.json')
     with (STATE/(action+'.lock')).open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        if path.exists() and decode(path.read_bytes())['status'] in ('COLLECTED','VERIFIED','PAPER_READY','ALREADY_SAVED'):
+        if path.exists() and decode(path.read_bytes())['status'] in ('COLLECTED','VERIFIED','PARTIAL','PRICE_ONLY','PAPER_READY','ALREADY_SAVED'):
             print(target,action,'already completed')
             return
         result=dict(date=target,start=now(),status='RUNNING')

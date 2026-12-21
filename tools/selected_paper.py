@@ -160,7 +160,7 @@ def opinion(home,ticker,day,at):
         if not (STATE/'sessions'/day/'plan.json').exists():
             return None
         item = morning(STATE,day)
-        require(item['ids']==['PRICE','FRED'])
+        require(item['ids'] in (['PRICE'],['PRICE','FRED']))
     else:
         directory = folder(home,ticker)/'morning'/day
         if not (directory/'plan.json').exists():
