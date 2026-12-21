@@ -241,16 +241,23 @@ def test_private_equity_uses_only_matching_read_only_inquiries(monkeypatch):
     def inquire(client, endpoint, tr, params):
         calls.append((endpoint, tr))
         if tr == 'TTTC8434R':
-            return dict(output2=[dict(tot_evlu_amt='200000', dnca_tot_amt='100000', scts_evlu_amt='100000')])
+            return dict(output2=[dict(tot_evlu_amt='200000', dnca_tot_amt='100000', scts_evlu_amt='100000',
+                                     nass_amt='200000', nxdy_excc_amt='100000', prvs_rcdl_excc_amt='100000',
+                                     tot_loan_amt='0')])
+        if tr == 'CTRP6548R':
+            return dict(output2=dict(tot_asst_amt='200000', crdt_fncg_amt='0', thdt_rcvb_amt='0', cma_auto_loan_amt='0'))
         if tr == 'FHKST01010100':
             return dict(output=dict(stck_shrn_iscd='005850', temp_stop_yn='N', stck_prpr='50000'))
         assert params['PDNO'] == '005850' and params['ORD_UNPR'] == '50000'
-        return dict(output=dict(ord_psbl_cash='80000', nrcvb_buy_qty='1'))
+        return dict(output=dict(ord_psbl_cash='80000', nrcvb_buy_amt='79000', nrcvb_buy_qty='1', max_buy_qty='90'))
 
     monkeypatch.setattr(h, 'kis', inquire)
     assert inspect_equity(None,'005850') == dict(equity=200000, cash=100000, stock=100000,
-                                                price=50000, available=80000, maxQty=1)
-    assert calls == [('trading/inquire-balance', 'TTTC8434R'), ('quotations/inquire-price', 'FHKST01010100'),
+                                                price=50000, available=80000, noMargin=79000, maxQty=1,
+                                                net=200000, nextCash=100000, settlement=100000, loans=0,
+                                                total=200000, credit=0, unpaid=0, cmaLoan=0)
+    assert calls == [('trading/inquire-balance', 'TTTC8434R'), ('trading/inquire-account-balance', 'CTRP6548R'),
+                     ('quotations/inquire-price', 'FHKST01010100'),
                      ('trading/inquire-psbl-order', 'TTTC8908R')]
     with pytest.raises(ValueError):
         inspect_equity(None, '005930')

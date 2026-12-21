@@ -3,6 +3,7 @@ import json
 import sys
 
 from tools import swing_health as health
+from tools.watch_prices import token, KISHTTPError
 
 
 def inspect_equity(client, ticker):
@@ -15,6 +16,12 @@ def inspect_equity(client, ticker):
     number = health.number
     result = dict(equity=number(totals['tot_evlu_amt']), cash=number(totals['dnca_tot_amt']),
                   stock=number(totals['scts_evlu_amt']))
+    assets = health.kis(client, 'trading/inquire-account-balance', 'CTRP6548R', dict(
+        **ids, INQR_DVSN_1='', BSPR_BF_DT_APLY_YN=''))['output2']
+    result.update(net=number(totals['nass_amt']), nextCash=number(totals['nxdy_excc_amt']),
+                  settlement=number(totals['prvs_rcdl_excc_amt']), loans=number(totals['tot_loan_amt']),
+                  total=number(assets['tot_asst_amt']), credit=number(assets['crdt_fncg_amt']),
+                  unpaid=number(assets['thdt_rcvb_amt']), cmaLoan=number(assets['cma_auto_loan_amt']))
     quote = health.kis(client, 'quotations/inquire-price', 'FHKST01010100',
                        dict(FID_COND_MRKT_DIV_CODE='J', FID_INPUT_ISCD=ticker))['output']
     if quote['stck_shrn_iscd'] != ticker or quote['temp_stop_yn'] != 'N':
@@ -26,7 +33,7 @@ def inspect_equity(client, ticker):
         **ids, PDNO=ticker, ORD_UNPR=str(price), ORD_DVSN='00',
         CMA_EVLU_AMT_ICLD_YN='N', OVRS_ICLD_YN='N'))['output']
     return dict(result, price=price, available=number(power['ord_psbl_cash']),
-                maxQty=number(power['nrcvb_buy_qty']))
+                noMargin=number(power['nrcvb_buy_amt']), maxQty=number(power['nrcvb_buy_qty']))
 
 
 if __name__ == '__main__':
@@ -34,6 +41,14 @@ if __name__ == '__main__':
         broker = health.minute_client()
         opener = health.build_opener(health.ProxyHandler({}), health.NoRedirect())
         broker._opener = lambda req, timeout: opener.open(req, timeout=min(5, timeout))
-        print(json.dumps(inspect_equity(broker, sys.argv[1])))
+        token(broker)
+        try:
+            result = inspect_equity(broker, sys.argv[1])
+        except KISHTTPError as error:
+            if error.status != 500 or error.code != 'EGW00300':
+                raise
+            # Restart the entire read-only snapshot after a gateway failure.
+            result = inspect_equity(broker, sys.argv[1])
+        print(json.dumps(result))
     except Exception:
         raise SystemExit('inquiry unavailable') from None

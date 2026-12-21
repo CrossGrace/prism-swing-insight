@@ -449,3 +449,8 @@ button.header-status { border: 0; background: var(--tint); color: var(--accent);
 .live-card dt { color:var(--muted); }
 .live-card dd { text-align:right; font-weight:650; }
 .live-card a { font-size:13px; color:var(--green); margin-top:auto; padding-top:6px; }
+.live-fields { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.live-fields label { min-width:0; font-size:12px; color:var(--muted); }
+.live-fields label:last-child { grid-column:1/-1; }
+.live-fields select,.live-fields input { margin-top:5px; display:block; width:100%; min-width:0; height:42px; padding:6px 9px; background:white; border:1px solid var(--line); border-radius:8px; color:var(--ink); font-size:15px; }
+.live-fields input:invalid { border-color:var(--red); }
