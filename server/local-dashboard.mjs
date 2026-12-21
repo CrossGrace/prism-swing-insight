@@ -141,16 +141,16 @@ export function createLocalDashboardServer() {
             ? await watchSnapshot(process.env.PRISM_WATCH_ROOT,url.searchParams)
             : await studySession(url.searchParams)
           : await attachBoard(await guiSnapshot(url.searchParams));
-        if (result.status===200 && result.body.view==='paper-policy' && !url.searchParams.has('date')) {
-          const paper=await paperState(process.env.PRISM_WATCH_ROOT,result.body.ticker);
-          if (paper) result.body.forward={...paper,editable:!!process.env.PRISM_PAPER_PYTHON};
-        }
         if (controls && result.status===200 && ['live-status','live-policy'].includes(result.body.view)) {
           result.body.live=controls.snapshot();
           // Keep account figures on the operator's same-origin status page.
           if (result.body.view!=='live-status' || incoming.headers['sec-fetch-site']!=='same-origin') {
             for (const row of result.body.live.items) row.estimate=null;
           }
+        }
+        if (result.status===200 && result.body.view==='paper-policy' && !url.searchParams.has('date')) {
+          const paper=await paperState(process.env.PRISM_WATCH_ROOT,result.body.ticker);
+          if (paper) result.body.forward={...paper,editable:!!process.env.PRISM_PAPER_PYTHON};
         }
         return json(outgoing, result.status, result.body);
       } catch {

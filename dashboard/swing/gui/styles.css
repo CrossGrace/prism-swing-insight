@@ -455,6 +455,13 @@ button.header-status { border: 0; background: var(--tint); color: var(--accent);
 .live-fields select,.live-fields input { margin-top:5px; display:block; width:100%; min-width:0; height:42px; padding:6px 9px; background:white; border:1px solid var(--line); border-radius:8px; color:var(--ink); font-size:15px; }
 .live-fields input:invalid { border-color:var(--red); }
 
+.forward-paper { border-top:3px solid var(--green); padding:18px; background:white; border-radius:14px; }
+.forward-paper > strong { color:var(--green); }
+.forward-actions { display:flex; gap:8px; flex-wrap:wrap; margin:14px 0; }
+.forward-actions :is(select,button) { max-width:100%; font:inherit; border:1px solid var(--line); border-radius:8px; background:#fff; padding:9px; }
+.forward-actions button:not(:disabled) { cursor:pointer; color:var(--green); border-color:var(--green); }
+.forward-actions button:last-child:not(:disabled) { color:white; background:var(--green); }
+
 .pipeline-link {
   display:flex; align-items:center; gap:6px; margin-left:auto; text-decoration:none;
   padding:9px 12px; border:1px solid var(--line); border-radius:20px; color:var(--green);
@@ -467,9 +474,3 @@ button.header-status { border: 0; background: var(--tint); color: var(--accent);
   .topbar .brand { gap:6px; }
 }
 @media(max-width:390px) { .topbar .brand-copy { display:none; } }
-.forward-paper { border-top:3px solid var(--green); padding:18px; background:white; border-radius:14px; }
-.forward-paper > strong { color:var(--green); }
-.forward-actions { display:flex; gap:8px; flex-wrap:wrap; margin:14px 0; }
-.forward-actions :is(select,button) { max-width:100%; font:inherit; border:1px solid var(--line); border-radius:8px; background:#fff; padding:9px; }
-.forward-actions button:not(:disabled) { cursor:pointer; color:var(--green); border-color:var(--green); }
-.forward-actions button:last-child:not(:disabled) { color:white; background:var(--green); }
