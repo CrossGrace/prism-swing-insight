@@ -92,7 +92,18 @@ export function boardStatus(data, today) {
   const ready = ['PAPER_READY','ALREADY_SAVED'].includes(rows[2].status);
   const plan = ready && p?.action ? {...pick(p,'action risk priorClose basis rationale warning'),
     buys:list(p.buys, 20).map(b => pick(b,'limit qty')), sells:numbers(p.sells, 20)} : null;
-  return {date:today, rows, plan};
+  const history=list(data.history??[],7).map((record,i)=>{
+    requireValue(date(record.date) && record.date<=today && (!i || record.date<data.history[i-1].date));
+    const entry={date:record.date,status:text(record.status)};
+    if(record.status==='FAILED' && record.reason==='VERIFY_FAILED') entry.reason='VERIFY_FAILED';
+    if(['PAPER_READY','ALREADY_SAVED'].includes(record.status)) {
+      requireValue(['ALLOW','WAIT','AVOID'].includes(record.action) && ['LOW','MEDIUM','HIGH'].includes(record.risk)
+        && day(record.completed)===record.date && Date.parse(record.completed)<=Date.parse(data.updated));
+      Object.assign(entry,pick(record,'action risk completed rationale warning'));
+    }
+    return entry;
+  });
+  return {date:today, rows, plan, history};
 }
 
 export function dbView(data, kind, asOf) {

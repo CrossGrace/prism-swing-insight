@@ -57,6 +57,22 @@ function schedule({panel, add}, data) {
   add(card,'p',p.warning,'mi-warning');
 }
 
+function decisionHistory({panel,add}, history) {
+  const card=panel('장전 모의 판단 기록');
+  if (!history?.length) return add(card,'p','저장된 정기 판단 기록이 없습니다.');
+  for (const row of history) {
+    const line=add(card,'div',null,'oci-detail');
+    const result=row.action ? lookup(actions,row.action)+' · 위험 '+lookup(risks,row.risk) :
+      row.reason==='VERIFY_FAILED' ? '자료 검증 실패 · 판단 미실행' : lookup(labels,row.status);
+    add(line,'h3',row.date+' · '+result);
+    if(row.action) {
+      add(line,'small',kst(row.completed)+' KST 완료');
+      add(line,'p',row.rationale);
+      add(line,'p',row.warning,'mi-warning');
+    }
+  }
+}
+
 function picker(add, box, label, values, draw) {
   const controls = add(box,'div',null,'controls');
   const select = add(add(controls,'label',label + ' '),'select');
@@ -104,7 +120,7 @@ function sessionViewer(add, card, study) {
 }
 
 function study({panel,add}, data, agent) {
-  const card = panel(agent ? 'Luna · 과거 판단과 모의 호가' : '포인트 B · 가격 블라인드 비교');
+  const card = panel(agent ? '과거 가격 재현 · Luna 판단과 모의 호가' : '포인트 B · 가격 블라인드 비교');
   if (!data) return add(card,'p','가격 실험 원본을 확인할 수 없습니다.','mi-warning');
   const {days,actions:counts,scenarios,from,to} = data;
   add(card,'p',from + ' ~ ' + to + ' · 기준일 1일과 판단 ' + days.length + '일 · 가격과 거래량만 사용했습니다.');
@@ -186,6 +202,7 @@ export function renderOci(ui, data) {
     }
   }
   if ('schedule' in o) schedule(ui,o.schedule);
+  if (data.view==='agentic-decision') decisionHistory(ui,o.schedule?.history);
   if ('intraday' in o) showBook(ui,o.intraday);
   if ('pattern' in o) patternComparison(ui,o.pattern);
   if ('study' in o) study(ui,o.study,data.view === 'agentic-decision');
