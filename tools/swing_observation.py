@@ -45,7 +45,7 @@ def task_enabled(raw):
             and trigger.findtext('{*}Enabled','true')=='true'
             and trigger.find('{*}Repetition') is None
             and stamp(trigger.findtext('{*}StartBoundary'))==stamp(ORDER_TIME)
-            and action.findtext('{*}Command','').lower().endswith('wsl.exe')
+            and action.findtext('{*}Command','').lower().split(chr(92))[-1]=='wsl.exe'
             and action.findtext('{*}Arguments','').endswith(' start prism-penny-check.service'))
 
 
@@ -72,6 +72,8 @@ def events(row,path,at):
     """Only expose event category and time. Acceptance does not prove a fill."""
     try:
         if not path.exists():
+            if at>=stamp(ORDER_TIME)+timedelta(minutes=5):
+                row['state']='REVIEW'
             return
         row['state']='REVIEW'
         if path.is_symlink() or not path.is_file() or path.stat().st_size>65536:
@@ -98,7 +100,8 @@ def events(row,path,at):
             row['state']=last
         elif last in ('SELL_UNFILLED_REVIEW','REVIEW_REQUIRED'):
             row['state']='REVIEW'
-        elif at < stamp(ORDER_TIME)+timedelta(minutes=5):
+        elif last in ('claimed','confirmed','submit_intent','submit_accepted','amend_intent','amend_accepted',
+                      'cancel_intent','cancel_accepted') and at < stamp(ORDER_TIME)+timedelta(minutes=5):
             row['state']='RUNNING'
     except ERRORS:
         return
@@ -307,7 +310,7 @@ def observe(home,root,at,previous,session,following,rows,old,manual=False):
         if hm>=target and row.get('at','')[11:16]==target:
             r=checkpoint(key,row['state'].upper(),row['at'])
             r.update({k:v for k,v in row['values'].items() if k in ('count','total')})
-    if hm>='08:55' and obs['oci'].get('final') in ('PAPER_CHECKED','HOLD'):
+    if '08:55'<=hm<'09:12' and obs['oci'].get('final') in ('PAPER_CHECKED','HOLD'):
         checkpoint('final','OK' if obs['oci']['final']=='PAPER_CHECKED' else 'HOLD')
     for key,begin,end,part in [('prices','07:40','08:00','price'),('plans','08:22','08:35','plan'),
                                 ('preopen','08:52','09:12','book'),('intraday',opening[:2]+':12',f'{int(opening[:2])+1:02}:12','book'),
@@ -315,8 +318,9 @@ def observe(home,root,at,previous,session,following,rows,old,manual=False):
         if not begin<=hm<end:
             continue
 
-        states=[r[part]['state'] if part!='book' else r['state'] for r in obs['symbols'].values()]
-        wanted=2 if key=='plans' else 3
+        states=[r[part]['state'] if part!='book' else r['state'] for code,r in obs['symbols'].items()
+                if key!='plans' or code!=paper.OCI]
+        wanted=len(states)
         ready=states.count('OK')
         r=checkpoint(key,'OK' if ready==wanted else 'RUNNING' if 'RUNNING' in states else 'UNKNOWN' if 'UNKNOWN' in states else 'HOLD')
         if 'UNKNOWN' not in states and 'count' not in r and r['at']==iso(at):

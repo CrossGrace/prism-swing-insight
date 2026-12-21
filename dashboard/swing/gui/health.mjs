@@ -87,7 +87,7 @@ function showEvidence(add,body,data,panel,opened){
     add(alert,'a',orderText(r)+' ↗').href='/gui/pipelines.html#penny';
     add(alert,'p',(r?.ticker?'한국토지신탁 · '+r.ticker+' · '+r.quantity+'주\n':'')+
       (r?.scheduledAt&&r.state!=='SCHEDULED'?'등록 시각 '+clock(r.scheduledAt)+'\n':'')+
-      '예약 조회 '+clock(r?.checkedAt)+(r?.eventAt?' · 기록 '+clock(r.eventAt):'')+
+      '예약 조회 '+clock(r?.checkedAt)+(r?.startedAt?' · 시작 '+clock(r.startedAt):'')+(r?.eventAt?' · 기록 '+clock(r.eventAt):'')+
       '\n모의 보류와 별개로 실행될 수 있습니다.');
   }
   if(!s)return;
@@ -131,7 +131,7 @@ function showEvidence(add,body,data,panel,opened){
       labels[({price:a.price.state,book:a.state,plan:a.plan.state})[a.first]||oci[a.first]];
     add(body,'a',names[code]+' · '+firstStep[a.first]+' '+msg+' ↗','evidence-link').href=pipeline(code,a.first);
   }
-  add(body,'p','다음 확인 '+clock(data.nextCheck)+' KST'+(calendar?.next?' · 다음 거래일 '+calendar.next:''),'health-note');
+  add(body,'p','다음 확인 '+clock(data.nextCheck)+' KST'+(calendar?.next?'\n다음 거래일 '+calendar.next:''),'health-note');
   const checkpoints=Object.entries(data.checkpoints);
   if(checkpoints.length){
     const box=add(body,'details');

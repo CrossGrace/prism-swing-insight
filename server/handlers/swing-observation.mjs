@@ -58,7 +58,7 @@ export function observation(data,now,stale) {
     symbols[code]={state,book,plan,price,first:one(r?.first,['price','plan','book','collect','verify']),lastOk:observed(r?.lastOk)};
   }
   const tally=s=>Object.values(symbols).filter(r=>r.state===s).length;
-  const ready=['UNKNOWN','CLOSED'].includes(phase)||tally('UNKNOWN')===3?null:tally('OK');
+  const ready=['UNKNOWN','CLOSED'].includes(phase)||tally('UNKNOWN')+tally('WAIT')===3?null:tally('OK');
   const paperSummary={phase,slot:time(o?.slot),ready,total:3,unknown:tally('UNKNOWN'),running:tally('RUNNING'),waiting:tally('WAIT')};
   const checkpoints={};
   for(const k of ['prices','plans','account','early','preopen','final','intraday','close']){
