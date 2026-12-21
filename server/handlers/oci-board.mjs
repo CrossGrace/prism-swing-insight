@@ -251,10 +251,12 @@ function verifiedLedger(days,run,saved) {
   return {curve,fills,settlements:settlements(saved)};
 }
 
+export const R3={dip:10,gap:0.625,take:[7,9,11],hour:'pattern',weight:[15,15,15,15,20,20,0],strength:1};
+
 // Compare the frozen R3 ledger to this study's bars and original hourly signals.
 // Nothing in this projection is an order or an input to the morning decision.
 export function r3Ledger(days, study, signals, active, audit) {
-  const policy={dip:10,gap:0.625,take:[7,9,11],hour:'pattern',weight:[15,15,15,15,20,20,0],strength:1};
+  const policy=R3;
   requireValue(active.mode==='PAPER_ONLY' && active.decisionEligible===false &&
     active.name==='OCI-20261219-R3' && active.symbol==='010060' && date(active.firstDay) &&
     active.firstDay>study.to && same(active.c,policy) && same(audit.c,policy));

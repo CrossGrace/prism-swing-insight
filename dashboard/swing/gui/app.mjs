@@ -1,4 +1,4 @@
-import {renderWatch} from './watch-view.mjs';
+import {renderWatch,renderSelections} from './watch-view.mjs';
 import {mountHealth} from './health.mjs';
 import {renderOci} from './oci-view.mjs';
 import {accountPanel} from './model.mjs';
@@ -242,11 +242,15 @@ function paperView(data) {
 
 function render(data) {
   content.replaceChildren();
+  if (data.live) {
+    renderSelections(data,{add,panel,button,refresh});
+    if (data.view==='live-policy') return;
+  }
   if (data.watch) {
     observer=renderWatch(data,{add,panel,button});
     return;
   }
-  if (data.view === 'live-status') accountPanel(data, {add, panel, button});
+  if (data.view === 'live-status' && (!data.live || data.account?.state==='mock')) accountPanel(data, {add, panel, button});
   if (data.oci) renderOci({add, panel}, data);
   if (data.view==='paper-policy') return paperView(data);
   if (data.view === 'live-status') {

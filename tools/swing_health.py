@@ -144,7 +144,7 @@ def configure_account():
         raise SystemExit('기존 계좌 설정을 보존했습니다. 조회만 하려면 --probe를 사용하십시오.') from None
 
 
-def account(client, rows, *, penny_test=False):
+def inquiry_ids():
     # Never combine identifiers from different sources.
     if 'KIS_CANO' in os.environ or 'KIS_ACNT_PRDT_CD' in os.environ:
         ids = account_ids(os.environ.get('KIS_CANO', ''), os.environ.get('KIS_ACNT_PRDT_CD', ''))
@@ -152,14 +152,25 @@ def account(client, rows, *, penny_test=False):
         try:
             info = ACCOUNT.lstat()
         except FileNotFoundError:
-            return result('unknown', 'unconfigured')
+            return None
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ValueError('account permissions')
         config = read(ACCOUNT)
         ids = account_ids(config['CANO'], config['ACNT_PRDT_CD'])
-    balance = kis(client, 'trading/inquire-balance', 'TTTC8434R', dict(
+    return ids
+
+
+def inquire_balance(client, ids):
+    return kis(client, 'trading/inquire-balance', 'TTTC8434R', dict(
         **ids, AFHR_FLPR_YN='N', OFL_YN='', INQR_DVSN='02', UNPR_DVSN='01', FUND_STTL_ICLD_YN='N',
         FNCG_AMT_AUTO_RDPT_YN='N', PRCS_DVSN='00', CTX_AREA_FK100='', CTX_AREA_NK100=''))
+
+
+def account(client, rows, *, penny_test=False):
+    ids = inquiry_ids()
+    if ids is None:
+        return result('unknown', 'unconfigured')
+    balance = inquire_balance(client, ids)
     number(balance['output2'][0]['tot_evlu_amt'])
     if not penny_test:
         return result(reason='balance')

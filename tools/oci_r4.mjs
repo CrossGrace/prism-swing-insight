@@ -8,6 +8,7 @@ import {changes} from './pointb_compare.mjs';
 const check=ok=>{if (!ok) throw Error('INVALID_OCI_R4');};
 
 export const R4=Object.freeze({
+  plan:{dip:10,gap:.75,weight:[10,10,10,20,20,30,0],take:[7,9,11],hour:'pattern'},
   id:384872, firstDay:'2026-12-21',
   terms:'첫 하락률 10% × 장전 배수 · 기본 간격 0.75% · 매수 비중 10·10·10·20·20·30% · 익절 7·9·11% · 장중 유사 패턴 반영',
 });
@@ -18,8 +19,8 @@ export function replayR4(rows,partial=false) {
     check((!i || row.date>rows[i-1].date) && Number.isFinite(row.priorCompleteClose) && row.priorCompleteClose>0);
     plan(row.answer,row.ids);
     const allow=row.answer.action!=='AVOID' && row.answer.risk!=='HIGH';
-    plans.set(row.date,{status:allow?'ALLOW':'WAIT',entryDip:10*row.answer.entryFactor,
-      spacing:.75,weights:[10,10,10,20,20,30,0],targets:[7,9,11]});
+    plans.set(row.date,{status:allow?'ALLOW':'WAIT',entryDip:R4.plan.dip*row.answer.entryFactor,
+      spacing:R4.plan.gap,weights:R4.plan.weight,targets:R4.plan.take});
     let last=0;
     for (const s of row.signals) {
       check(Number.isInteger(s.at) && s.at>last && s.at%60===0);
