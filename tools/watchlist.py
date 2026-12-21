@@ -211,6 +211,28 @@ def audit(at):
     return result
 
 
+def selected_report(home, ticker, day, at):
+    from tools.selected_paper import folder, selection
+    try:
+        choice=selection(home,ticker)
+        key=choice['policy']
+        base=folder(home,ticker)
+        attempt=read(base/'scheduled.json')
+        latest=read(base/(key+'.json'))
+        if not all(d.get('mode')=='PAPER_ONLY' and d.get('decisionEligible') is False
+                   and d.get('ticker')==ticker and d.get('policy')==key and d.get('date')==day
+                   and d.get('revision')==choice['revision']
+                   and d.get('status') in ('PREOPEN','INTRADAY','MARKED') for d in (latest,attempt)):
+            return None
+        stamp=datetime.fromisoformat(attempt['updated'])
+        if (attempt.get('automatic') is not True or stamp>datetime.fromisoformat(latest['updated']) or stamp>at or stamp.astimezone(KST).date().isoformat()!=day
+                or latest['status']!='MARKED' and (at-stamp).total_seconds()>4200):
+            return None
+        return latest['status']
+    except (OSError,ValueError,TypeError,KeyError):
+        return None
+
+
 def preopen(at):
     day=at.date().isoformat()
     src=HOME/'market/mi.sqlite3'
@@ -260,8 +282,14 @@ def preopen(at):
         'r3':r.get('policy')=='OCI-20261219-R3' and r.get('mode')=='PAPER_ONLY' and r.get('decisionEligible') is False
             and r.get('date')==day and r.get('status')=='PREOPEN',
     }
+    selected=(HOME/'010060/forward/selection.json').exists()
+    if selected:
+        del checks['r3']
+        checks['selected']=selected_report(HOME,'010060',day,at)=='PREOPEN'
     return dict(date=day,previous=prev,status='PAPER_CHECKED' if all(checks.values()) else 'HOLD',
-                checks=checks,decisionEligible=False,automaticPolicy='Point B',comparison='R3')
+                checks=checks,decisionEligible=False,
+                automaticPolicy=read(HOME/'010060/forward/selection.json').get('policy') if selected else 'Point B',
+                comparison=None if selected else 'R3')
 
 
 DASHBOARDS = {'local':'127.0.0.1', 'private':'10.255.255.253'}
@@ -319,13 +347,14 @@ def verify_projection(folder,view,watch):
             daily=read(folder/'daily-replay.json')
             prices=read(folder/'prices.json')
             if watch['dailyStatus']!='COMPLETE' or daily['status']!='COMPLETE' or not (
-                    daily['as_of']==watch['asOf']==prices['as_of']):
+                    daily['as_of']==watch['asOf'] and (watch['asOf']==prices['as_of'] or
+                    watch.get('dailyFrozen') and (folder/'forward/selection.json').exists() and watch['asOf']<prices['as_of'])):
                 return False
             runs={r['id']:r for r in watch['runs']}
             run=runs['daily']
             if (len(run['prices'])!=daily['days']-30 or run['count']!=len(daily['trades']) or
                     len(run['fills'])!=2*run['count']+int(bool(daily['position'])) or
-                    run['prices'][-1]['date']!=prices['daily']['through']):
+                    run['prices'][-1]['date']!=(daily['end'] if watch.get('dailyFrozen') else prices['daily']['through'])):
                 return False
             for result in runs.values():
                 if (not result['curve'] or [r['date'] for r in result['prices']]!=[r['date'] for r in result['curve']]

@@ -6,6 +6,7 @@ const titles = {
   '034830':'한국토지신탁', '012800':'대창', '009270':'신원', '010060':'OCI홀딩스',
   close010060:'OCI 종가 대조', close005850:'에스엘 종가 대조',
   collect:'거시 · 기업 자료', company:'에스엘 기업 자료', verify:'원본 검증', decision:'AI 모의 판단',
+  paper010060:'OCI 선택 모의', paper005850:'에스엘 선택 모의', paper005930:'삼성전자 선택 모의',
   early:'판단 전 사전 점검', r3:'R3 비교', r4:'R4 모의 정책', final:'장전 최종 대조', bars:'장중 분봉 수신',
 };
 const help = {
@@ -80,6 +81,9 @@ export function mountHealth(add) {
     add(banner,'span',clock(data.at)+' KST');
     add(body,'p',(data.session ? '거래일' : '휴장일')+' · 운영 환경 · 조회 전용 · 실주문 없음','health-note');
     function group(label, ids) {
+      if (data.rows.paper010060 && ids.includes('r3')) {
+        ids=ids.flatMap(id=>id==='r3'?['paper010060','paper005850','paper005930']:id==='r4'?[]:[id]);
+      }
       add(body,'h3',label);
       for (const id of ids) {
         const r = data.rows[id];

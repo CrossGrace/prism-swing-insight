@@ -541,7 +541,8 @@ def main():
                 when = row.get('lastAttempt',row)['as_of']
                 save(folder/'history'/local_day(when)/(when.replace(':','-')+'.json'),row)
             save(folder/'prices.json', row)
-            if ticker!='010060' and row.get('lastAttempt',{}).get('status')=='OK':
+            if (ticker!='010060' and row.get('lastAttempt',{}).get('status')=='OK'
+                    and not (folder/'forward/selection.json').exists()):
                 try:
                     from tools.watch_paper import publish
                     publish(store,folder,ticker,row)

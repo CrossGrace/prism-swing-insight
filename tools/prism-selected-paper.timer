@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh selected paper ledgers after price collection
+[Timer]
+OnCalendar=Mon..Fri *-*-* 08:52:00 Asia/Seoul
+OnCalendar=Mon..Fri *-*-* 09..16:12:00 Asia/Seoul
+OnCalendar=Mon..Fri *-*-* 15,16:46:00 Asia/Seoul
+OnCalendar=Mon..Fri *-*-* 20:20:00 Asia/Seoul
+AccuracySec=1s
+Persistent=false
+[Install]
+WantedBy=timers.target

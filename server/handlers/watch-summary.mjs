@@ -197,17 +197,27 @@ export async function watchSnapshot(root,query) {
       const p=await load('prices',prices);
       watch.dailyStatus='UNAVAILABLE';
       const daily=await load('daily-replay',async row=>{
-        if(p?.asOf!==row.as_of || p.status==='ERROR') return null;
+        if(!p || p.status==='ERROR') return null;
+        let vintage=p;
+        if(p.asOf!==row.as_of) {
+          // Keep the user's last daily research ledger alongside newer forward prices.
+          if(!day(row.end) || !(Date.parse(row.as_of)<Date.parse(p.asOf))) return null;
+          const selected=await json(join(dir,'forward'),'selection');
+          if(selected.ticker!==ticker || selected.mode!=='PAPER_ONLY' || selected.decisionEligible!==false)return null;
+          vintage={...p,asOf:row.as_of,daily:{through:row.end}};
+          watch.dailyFrozen=true;
+          watch.asOf=row.as_of;
+        }
         if(['GAP','INSUFFICIENT'].includes(row.status)) {
           watch.dailyStatus=row.status;
           return null;
         }
-        return dailyRun(row,p,(await charts(root,ticker,p,true))['1d']);
+        return dailyRun(row,vintage,(await charts(root,ticker,vintage,true))['1d']);
       });
       if(daily) {
         watch.runs.push(daily);
         watch.dailyStatus='COMPLETE';
-        watch.asOf=p.asOf;
+        if(!watch.dailyFrozen) watch.asOf=p.asOf;
       }
     }
     watch.simulation=await load('simulation',async row=>{

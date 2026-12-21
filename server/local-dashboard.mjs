@@ -18,6 +18,7 @@ import {registry,watchSnapshot} from './handlers/watch-summary.mjs';
 import {guiSnapshot} from './handlers/gui-snapshot.mjs';
 import {liveControl,canChange} from './handlers/live-policy.mjs';
 import {accountResponse} from './handlers/kis-account.mjs';
+import {paperState,changePaper} from './handlers/selected-paper.mjs';
 import {pipelineSnapshot} from './handlers/pipelines.mjs';
 import {swingHealth} from './handlers/swing-health.mjs';
 import {attachBoard, studySession} from './handlers/oci-board.mjs';
@@ -82,6 +83,15 @@ export function createLocalDashboardServer() {
       return json(outgoing, 403, {message: '로컬 주소에서만 접근할 수 있습니다.'});
     }
     const url = new URL(incoming.url ?? '/', 'http://' + host);
+    if (url.pathname === '/api/gui/v1/paper-policy') {
+      const python=process.env.PRISM_PAPER_PYTHON;
+      if (!python || !process.env.PRISM_WATCH_ROOT || incoming.url!==url.pathname || !canChange(incoming))
+        return json(outgoing,403,{state:'disabled'});
+      try {
+        await changePaper(process.env.PRISM_WATCH_ROOT,python,JSON.parse(await bodyOf(incoming,512)));
+        return json(outgoing,200,{state:'saved'});
+      } catch { return json(outgoing,409,{state:'unavailable'}); }
+    }
     if (url.pathname === '/api/gui/v1/live-policy') {
       if (!controls || incoming.url!==url.pathname || !canChange(incoming)) return json(outgoing,403,{state:'disabled'});
       try {
@@ -137,6 +147,10 @@ export function createLocalDashboardServer() {
           if (result.body.view!=='live-status' || incoming.headers['sec-fetch-site']!=='same-origin') {
             for (const row of result.body.live.items) row.estimate=null;
           }
+        }
+        if (result.status===200 && result.body.view==='paper-policy' && !url.searchParams.has('date')) {
+          const paper=await paperState(process.env.PRISM_WATCH_ROOT,result.body.ticker);
+          if (paper) result.body.forward={...paper,editable:!!process.env.PRISM_PAPER_PYTHON};
         }
         return json(outgoing, result.status, result.body);
       } catch {

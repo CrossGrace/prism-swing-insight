@@ -1,0 +1,337 @@
+"""One scheduled paper policy per symbol. No order or account interfaces."""
+import argparse
+from contextlib import contextmanager
+from datetime import datetime
+import fcntl
+import math
+import os
+import subprocess
+
+from mi_service.dbv1 import market
+from mi_service.dbv1.core import Store
+from mi_service.store import KST, decode, digest, encode, instant, local_day, require
+from tools.local_luna import MODEL, EFFORT, POLICY, decide, sha
+from tools.oci_r4 import FIRST
+from tools.pointb_blind import packet
+from tools.pointb_local import NODE, STATE, save
+from tools.pointb_patterns import assess, minute
+from tools.pointb_quotes import morning
+from tools.watch_prices import HOME, labels, local_time
+
+OCI = '010060'
+SYMBOLS = (OCI, '005850', '005930')
+POLICIES = ('r4','r3','base','trial','drop','pattern','rebound','flow')
+OPINION = ('r4','r3','trial')
+
+
+def read(path):
+    require(not path.is_symlink() and path.stat().st_size < 8000000)
+    return decode(path.read_bytes())
+
+
+def folder(home, ticker):
+    require(ticker in SYMBOLS and not (home/ticker).is_symlink())
+    path = home/ticker/'forward'
+    require(not path.is_symlink())
+    return path
+
+
+def selection(home,ticker):
+    path = folder(home,ticker)/'selection.json'
+    item = read(path)
+    require(item['ticker']==ticker and item['policy'] in POLICIES and item['mode']=='PAPER_ONLY'
+            and item['decisionEligible'] is False and type(item['revision']) is int and item['revision']>0)
+    return item
+
+
+@contextmanager
+def locked(home,ticker):
+    path = folder(home,ticker)
+    require(ticker in read(home/'symbols.json'))
+    path.mkdir(mode=0o700,exist_ok=True)
+    with (path/'run.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield path
+
+
+def choose(home,ticker,policy,revision):
+    require(policy in POLICIES)
+    with locked(home,ticker) as path:
+        dest = path/'selection.json'
+        current = selection(home,ticker)['revision'] if dest.exists() else 0
+        require(current==revision)
+        record = dict(ticker=ticker,policy=policy,revision=current+1,mode='PAPER_ONLY',
+                      decisionEligible=False,updated=datetime.now(KST).isoformat())
+        save(dest,record)
+        return record
+
+
+def window(store,at):
+    day = at.date().isoformat()
+    coverage = store.config['coverage']
+    require(coverage['from']<=day<=coverage['to'] and store.config['watch_prices']==1)
+    return [s for s in store.cal.sessions if s.date<=day]
+
+
+def history(store,ticker,sessions,cutoff):
+    # Receipt revisions must be visible at the supplied cutoff. Never use an after-hours close.
+    dates = {s.date:s for s in sessions[-62:]}
+    with store.read() as db:
+        rows = market.prices(db,ticker,'1m',cutoff,'receipt',since=next(iter(dates.values())).open_at,watch=True)
+    data = {}
+    for row in rows:
+        dt = local_time(row['start'])
+        day = dt.date().isoformat()
+        if day not in dates:
+            continue
+        require(row['basis']=='unadjusted' and row['simultaneous']==1 and row['raw_origin']=='receipt'
+                and row['seen']<=cutoff and row['written']<=cutoff and row['available']<=cutoff
+                and row['end']<=cutoff and local_time(row['end']).timestamp()-dt.timestamp()==60
+                and dt.second==dt.microsecond==0)
+        v = decode(row['ohlcv'])
+        o,h,l,c,vol = [float(v[k]) for k in ('open','high','low','close','volume')]
+        require(all(math.isfinite(x) for x in (o,h,l,c,vol)) and vol>=0 and
+                0<l<=min(o,c)<=max(o,c)<=h)
+        data.setdefault(day,[]).append([dt.strftime('%H%M%S'),o,h,l,c,vol])
+    return data
+
+
+def validate_span(raw,expected):
+    times = [b[0] for b in raw]
+    require(times==sorted(set(times)) and set(times)<=set(expected))
+    require(not expected or times and times[0]==expected[0] and times[-1]==expected[-1])
+    return len(expected)-len(times)
+
+
+def prior_input(store,ticker,sessions,cutoff):
+    require(len(sessions)>=20)
+    days = sessions[-20:]
+    data = history(store,ticker,days,cutoff)
+    daily = []
+    for s in days:
+        rows = data[s.date]
+        validate_span(rows,labels(s,cutoff))
+        liquid = [b for b in rows if b[5]>0]
+        daily.append([liquid[0][1],max(b[2] for b in liquid),min(b[3] for b in liquid),
+                      liquid[-1][4],sum(b[5] for b in liquid)])
+    return packet(daily),data[days[-1].date][-1][4]
+
+
+def prepare(home,ticker,at,store,*,clock=lambda:datetime.now(KST),infer=decide):
+    """Only this dedicated preopen command can dispatch Luna. Never retry a claimed turn."""
+    require(ticker in SYMBOLS[1:])
+    day = at.date().isoformat()
+    sessions = window(store,at)
+    if sessions[-1].date!=day:
+        return 'CLOSED'
+    require('07:30'<=at.strftime('%H:%M')<'08:50')
+    with locked(home,ticker) as dest:
+        selection(home,ticker)
+        base = dest/'morning'/day
+        if base.exists():
+            return 'ALREADY_SAVED' if (base/'plan.json').is_file() else 'INCOMPLETE'
+        prices = read(home/ticker/'prices.json')
+        require(prices['symbol']==ticker and prices['lastAttempt']['status']=='OK'
+                and prices['decisionEligible'] is False and prices['daily']['closeVerified'] is True
+                and prices['daily']['through']==sessions[-2].date
+                and local_day(prices['as_of'])==day and instant(prices['as_of'])<=instant(at.isoformat()))
+        require(instant(prices['as_of'])>=instant(day+'T07:30:00+09:00'))
+        evidence,prior = prior_input(store,ticker,sessions[:-1],instant(prices['as_of']))
+        deadline = at.replace(hour=8,minute=50,second=0,microsecond=0)
+        remaining = int((deadline-clock()).total_seconds())-10
+        require(remaining>0)
+        # decide creates the directory exclusively before invoking the model.
+        answer = infer(base,evidence,web=False,timeout=min(450,remaining))
+        req,reply = read(base/'request.json'),read(base/'answer.json')
+        end = clock()
+        require(at<=end<deadline and reply['answer']==answer and reply['model']==MODEL and reply['effort']==EFFORT
+                and reply['web'] is False and reply['web_searches']==0 and answer['links']==[]
+                and answer['evidence_ids']==['PRICE'] and req['prompt'].startswith(POLICY+'\n')
+                and req['prompt'].endswith('\n'+encode(evidence))
+                and sha(req['prompt'])==req['input_sha256']==reply['input_sha256']
+                and instant(at.isoformat())<=instant(reply['start'])<=instant(reply['end'])<=instant(end.isoformat()))
+        save(base/'plan.json',dict(mode='PAPER_ONLY',decisionEligible=False,date=day,ticker=ticker,
+             priorClose=prior,ids=['PRICE'],answer=answer,completed=end.isoformat(),source=digest(reply)))
+        return 'PAPER_READY'
+
+
+def opinion(home,ticker,day,at):
+    if ticker==OCI:
+        if not (STATE/'sessions'/day/'plan.json').exists():
+            return None
+        item = morning(STATE,day)
+        require(item['ids']==['PRICE','FRED'])
+    else:
+        directory = folder(home,ticker)/'morning'/day
+        if not (directory/'plan.json').exists():
+            return None
+        item = read(directory/'plan.json')
+        reply = read(directory/'answer.json')
+        require(item['ticker']==ticker and item['ids']==['PRICE'] and item['source']==digest(reply)
+                and reply['answer']==item['answer'] and item['date']==day)
+    require(item['mode']=='PAPER_ONLY' and item['decisionEligible'] is False and item['priorClose']>0
+            and local_day(item['completed'])==day and instant(item['completed'])<=instant(at.isoformat())
+            and instant(item['completed'])<instant(day+'T08:50:00+09:00'))
+    return item
+
+
+def observed(store,ticker,sessions,cutoff):
+    current = sessions[-1]
+    day = current.date
+    data = history(store,ticker,sessions,cutoff)
+    prev = sessions[-2]
+    previous = [(s.date,data[s.date]) for s in sessions[-62:-1] if s.date in data]
+    require(previous and previous[-1][0]==prev.date and previous[-1][1][-1][0]==labels(prev,cutoff)[-1])
+    raw = data.get(day,[])
+    expected = labels(current,cutoff)
+    gaps = validate_span(raw,expected)
+    start = minute(current.open.replace(':',''))
+    end = minute(current.close.replace(':',''))-10
+    bars = [dict(minute=minute(t),open=o,high=h,low=l,close=c,volume=v) for t,o,h,l,c,v in raw]
+    signals = [assess(previous,day,raw,t) for t in range(start+60,min(end,start+len(expected)+1),60)]
+    return dict(date=day,priorCompleteClose=previous[-1][1][-1][4],sessionStartMinute=start,
+                continuousLast=end-1,bars=bars,signals=signals,gaps=gaps)
+
+
+def compute(policy,rows):
+    result = subprocess.run([NODE,'--no-warnings','tools/selected_paper.mjs'],
+        input=encode(dict(policy=policy,rows=rows)).encode(),capture_output=True,check=True,timeout=90,
+        env={'PATH':os.defpath})
+    return decode(result.stdout)
+
+
+def replay(home,ticker,policy,at,store,previous):
+    sessions = window(store,at)
+    today = at.date().isoformat()
+    target = sessions[-1].date
+    require(target>=FIRST and ticker in store.config['symbols'])
+    publication = read(home/ticker/'prices.json')
+    require(publication['symbol']==ticker and publication['lastAttempt']['status']=='OK'
+            and publication['decisionEligible'] is False and publication['status'] in ('READY','PARTIAL'))
+    cutoff = instant(publication['as_of'])
+    if target==today:
+        require(cutoff>=instant(today+'T07:30:00+09:00'))
+    require(cutoff<=instant(at.isoformat()) and local_day(cutoff)>=target)
+    dest = folder(home,ticker)
+    rows,skipped = [],[]
+    for i,session in enumerate(sessions):
+        day = session.date
+        if day<FIRST:
+            continue
+        source = opinion(home,ticker,day,at) if policy in OPINION else None
+        if policy in OPINION and source is None:
+            if rows or previous and day>=previous['startedOn']:
+                raise ValueError('MISSING_DECISION')
+            skipped.append(day)
+            continue
+        path = dest/'inputs'/(day+'.json')
+        frozen = read(path) if path.exists() else None
+        if previous and not frozen and previous['startedOn']<=day<=previous['date']:
+            raise ValueError('MISSING_INPUT')
+        if frozen and frozen['closed']:
+            require(frozen['ticker']==ticker and frozen['digest']==digest(frozen['row']) and frozen['asOf']<=cutoff)
+            row = frozen['row']
+        else:
+            asof = min(cutoff,instant(day+'T20:30:00+09:00'))
+            row = observed(store,ticker,sessions[:i+1],asof)
+            if frozen:
+                old = frozen['row']
+                require(frozen['ticker']==ticker and frozen['digest']==digest(old) and frozen['asOf']<=asof
+                        and row['bars'][:len(old['bars'])]==old['bars']
+                        and row['signals'][:len(old['signals'])]==old['signals']
+                        and row['priorCompleteClose']==old['priorCompleteClose'])
+            closed = bool(row['bars'] and row['bars'][-1]['minute']==row['continuousLast'])
+            require(closed or day==today)
+            save(path,dict(ticker=ticker,asOf=asof,closed=closed,row=row,digest=digest(row)))
+        require(row['date']==day)
+        if source:
+            require(source['priorClose']==row['priorCompleteClose'])
+            row = dict(row,answer=source['answer'],ids=source['ids'])
+        rows.append(row)
+    if not rows:
+        raise ValueError('MISSING_DECISION')
+    if previous:
+        require(previous['mode']=='PAPER_ONLY' and previous['decisionEligible'] is False
+                and previous['policy']==policy and previous['ticker']==ticker and previous['asOf']<=cutoff
+                and previous['startedOn']==rows[0]['date'] and previous['date']<=target)
+        prefix = previous['sources']
+        require(prefix==[digest({k:v for k,v in r.items() if k not in ('bars','signals','gaps')}) for r in rows[:len(prefix)]])
+    last = rows[-1]
+    final = last['bars'][-1]['minute'] if last['bars'] else None
+    status = 'MARKED' if final==last['continuousLast'] else 'INTRADAY' if final is not None else 'PREOPEN'
+    if target==today and status!='MARKED':
+        now_minute = at.hour*60+at.minute
+        require(now_minute<=last['continuousLast']+1 and (final is not None or now_minute<last['sessionStartMinute'])
+                and (final is None or now_minute-final<=70))
+    result = compute(policy,rows)
+    if previous:
+        require(previous['fills']==result['fills'][:len(previous['fills'])])
+    return dict(mode='PAPER_ONLY',decisionEligible=False,ticker=ticker,policy=policy,date=target,
+                updated=at.isoformat(),asOf=cutoff,startedOn=rows[0]['date'],missingBeforeStart=skipped,
+                status=status,lastMinute=final,gaps=sum(r['gaps'] for r in rows),
+                missingHours=sum(s['status']=='MISSING' for r in rows for s in r['signals']),sources=[digest({k:v for k,v in r.items() if k not in ('bars','signals','gaps')}) for r in rows],
+                **result)
+
+
+def update(home,ticker,at,requested=None,store=None):
+    with locked(home,ticker) as dest:
+        selected = selection(home,ticker)
+        policy = selected['policy'] if requested is None else requested
+        require(policy in POLICIES)
+        path = dest/(policy+'.json')
+        meta = dict(mode='PAPER_ONLY',decisionEligible=False,ticker=ticker,policy=policy,
+                    updated=at.isoformat(),automatic=requested is None,revision=selected['revision'])
+        try:
+            previous = read(path) if path.exists() else None
+            store = store or Store(home/'market')
+            if requested is None and window(store,at)[-1].date!=at.date().isoformat():
+                return dict(meta,status='CLOSED')
+            result = replay(home,ticker,policy,at,store,previous)
+            save(path,dict(result,automatic=meta['automatic'],revision=meta['revision']))
+            meta.update(status=result['status'],asOf=result['asOf'],date=result['date'])
+        except Exception as exc:
+            reason = 'NO_PLAN' if str(exc)=='MISSING_DECISION' else 'UNVERIFIED'
+            meta.update(status='MISSING',reason=reason)
+        save(dest/(policy+'-status.json'),meta)
+        if requested is None:
+            save(dest/'scheduled.json',meta)
+        return meta
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser()
+    cmds = parser.add_subparsers(dest='action',required=True)
+    for op in ('init','status','run','prepare','select','update'):
+        sub = cmds.add_parser(op)
+        if op in ('select','update','prepare'):
+            sub.add_argument('ticker',choices=SYMBOLS[1:] if op=='prepare' else SYMBOLS)
+        if op in ('select','update'):
+            sub.add_argument('policy',choices=POLICIES)
+        if op=='select':
+            sub.add_argument('revision',type=int)
+    args = parser.parse_args()
+    require(os.environ.get('PRISM_PAPER_EXPECT_ROOT',str(HOME))==str(HOME))
+    failed = False
+    for ticker in [args.ticker] if hasattr(args,'ticker') else SYMBOLS:
+        try:
+            at = datetime.now(KST)
+            if args.action=='init' and not (folder(HOME,ticker)/'selection.json').exists():
+                record = choose(HOME,ticker,'r4',0)
+            elif args.action in ('status','init'):
+                record = selection(HOME,ticker)
+            elif args.action=='select':
+                record = choose(HOME,ticker,args.policy,args.revision)
+            elif args.action=='prepare':
+                record = dict(ticker=ticker,status=prepare(HOME,ticker,at,Store(HOME/'market')))
+            else:
+                record = update(HOME,ticker,at,getattr(args,'policy',None))
+        except Exception as exc:
+            record = dict(ticker=ticker,status='FAILED',error=type(exc).__name__)
+        print(encode(record),flush=True)
+        failed |= record.get('status') in ('FAILED','MISSING','INCOMPLETE')
+    return int(failed)
+
+
+if __name__=='__main__':
+    raise SystemExit(main())

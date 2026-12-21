@@ -1,0 +1,140 @@
+from datetime import datetime
+from pathlib import Path
+from shutil import which
+from types import SimpleNamespace
+
+import pytest
+
+from tools import selected_paper as p, watchlist
+from mi_service.kis_collector import Session
+
+
+def at(day='2026-12-21',time='08:52'):
+    return datetime.fromisoformat(day+'T'+time+':00+09:00')
+
+
+def answer():
+    return dict(risk='LOW',action='ALLOW',entryFactor=1,spacingFactor=1,
+                weights=[35,25,10,10,10,10,0],targetFactors=[1,1,1],rationale='example',
+                warning='risk',evidence_ids=['PRICE'],links=[])
+
+
+def prices(home,ticker,time):
+    p.save(home/ticker/'prices.json',dict(symbol=ticker,status='PARTIAL',decisionEligible=False,
+           as_of=p.instant(time.isoformat()),lastAttempt={'status':'OK'},
+           daily={'through':'2026-12-18','closeVerified':True}))
+
+
+@pytest.fixture
+def store(tmp_path,monkeypatch):
+    monkeypatch.setattr(p,'NODE',Path(which('node')))
+    monkeypatch.setattr(p,'STATE',tmp_path/'oci')
+    p.save(tmp_path/'symbols.json',{t:t for t in p.SYMBOLS})
+    for ticker in p.SYMBOLS:
+        prices(tmp_path,ticker,at(time='07:35'))
+        p.choose(tmp_path,ticker,'r4',0)
+    sessions=[Session(day,i,'09:00','15:30') for i,day in enumerate(
+        ['2026-12-18','2026-12-21','2026-12-22','2026-12-23'])]
+    monkeypatch.setattr(p,'history',lambda *args:{s.date:[['151900',200000,200000,200000,200000,1]]
+                        for s in args[2][:-1]})
+    return SimpleNamespace(config={'watch_prices':1,'symbols':p.SYMBOLS,
+        'coverage':{'from':'2026-12-18','to':'2026-12-26'}},cal=SimpleNamespace(sessions=sessions))
+
+
+def ready(day):
+    p.save(p.STATE/'status'/day/'decision.json',dict(date=day,status='PAPER_READY'))
+    p.save(p.STATE/'sessions'/day/'plan.json',dict(mode='PAPER_ONLY',decisionEligible=False,date=day,
+           priorClose=200000,ids=['PRICE','FRED'],answer=answer(),completed=day+'T08:45:00+09:00'))
+
+
+def test_only_selected_changes_and_manual_update_does_not_select(tmp_path,store):
+    ready(p.FIRST)
+    ticker=p.OCI
+    dest=p.folder(tmp_path,ticker)
+    def update(policy=None):
+        assert p.update(tmp_path,ticker,at(),policy,store)['status']=='PREOPEN'
+    update()
+    r4=(dest/'r4.json').read_bytes()
+    assert not (dest/'r3.json').exists()
+    for policy in p.POLICIES[1:]:
+        update(policy)
+        assert p.read(dest/(policy+'.json'))['automatic'] is False
+    assert (dest/'r4.json').read_bytes()==r4 and p.selection(tmp_path,ticker)['policy']=='r4'
+    assert watchlist.selected_report(tmp_path,ticker,p.FIRST,at())=='PREOPEN'
+    p.choose(tmp_path,ticker,'r3',1)
+    assert not watchlist.selected_report(tmp_path,ticker,p.FIRST,at())
+    with pytest.raises(ValueError):
+        p.choose(tmp_path,ticker,'base',1)
+    update()
+    assert (dest/'r4.json').read_bytes()==r4 and p.read(dest/'r3.json')['automatic']
+    assert all(p.selection(tmp_path,t)['policy']=='r4' for t in p.SYMBOLS[1:])
+    with pytest.raises(ValueError):
+        p.update(tmp_path,ticker,at(),'../live',store)
+    with pytest.raises(BlockingIOError),p.locked(tmp_path,ticker):
+        update()
+
+
+def test_missing_prefix_is_not_a_trade_and_no_reset_after_inception(tmp_path,store,monkeypatch):
+    dest=p.folder(tmp_path,p.OCI)
+    assert p.update(tmp_path,p.OCI,at(),store=store)['reason']=='NO_PLAN'
+    assert not (dest/'r4.json').exists()
+    day='2026-12-22'
+    ready(day)
+    when=at(day,'15:46')
+    prices(tmp_path,p.OCI,when)
+    def tape(store,ticker,sessions,cutoff):
+        hist={s.date:[['151900',200000,200000,200000,200000,1]] for s in sessions[:-1]}
+        if sessions[-1].date==day:
+            hist[day]=[[t,185000,185000,179000 if i==0 else 185000,185000,10]
+                       for i,t in enumerate(p.labels(sessions[-1],cutoff))]
+        return hist
+    monkeypatch.setattr(p,'history',tape)
+    monkeypatch.setattr(p,'assess',lambda previous,d,bars,slot:dict(at=slot,status='MISSING'))
+    assert p.update(tmp_path,p.OCI,when,store=store)['status']=='MARKED'
+    first=p.read(dest/'r4.json')
+    assert first['shares']==5 and first['missingBeforeStart']==[p.FIRST] and first['missingHours']==6
+    next_day='2026-12-23'
+    prices(tmp_path,p.OCI,at(next_day,'07:35'))
+    assert p.update(tmp_path,p.OCI,at(next_day),store=store)['status']=='MISSING'
+    assert p.read(dest/'r4.json')==first
+    ready(next_day)
+    assert p.update(tmp_path,p.OCI,at(next_day),store=store)['status']=='PREOPEN'
+    assert p.read(dest/'r4.json')['shares']==5
+    ready(p.FIRST)
+    assert p.update(tmp_path,p.OCI,at(next_day),store=store)['status']=='MISSING'
+    assert p.read(dest/'r4.json')['startedOn']==day
+
+
+@pytest.mark.parametrize('ticker',p.SYMBOLS[1:])
+def test_one_price_only_turn_per_day_and_none_on_manual_refresh(tmp_path,store,monkeypatch,ticker):
+    calls=[]
+    when=at(time='08:12')
+    monkeypatch.setattr(p,'prior_input',lambda *a:({'PRICE':[[100,100,100,100,1]]},200000))
+    def infer(dest,evidence,**kw):
+        assert not kw['web'] and set(evidence)=={'PRICE'}
+        calls.append(dest)
+        dest.mkdir(parents=True,exist_ok=False)
+        prompt=p.POLICY+'\nexample\n'+p.encode(evidence)
+        p.save(dest/'request.json',dict(prompt=prompt,input_sha256=p.sha(prompt)))
+        p.save(dest/'answer.json',dict(answer=answer(),input_sha256=p.sha(prompt),model=p.MODEL,effort=p.EFFORT,
+            start=when.isoformat(),end=when.isoformat(),web=False,web_searches=0))
+        return answer()
+    def call(time):
+        return p.prepare(tmp_path,ticker,time,store,clock=lambda:time,infer=infer)
+    assert call(when)=='PAPER_READY' and call(when)=='ALREADY_SAVED'
+    assert p.update(tmp_path,ticker,at(),store=store)['status']=='PREOPEN'
+    assert p.update(tmp_path,ticker,at(),'r3',store)['status']=='PREOPEN'
+    assert call(at('2026-12-26'))=='CLOSED'
+    with pytest.raises(ValueError):
+        call(at(time='08:50'))
+    assert len(calls)==1
+
+
+def test_partial_turn_is_not_retried_or_backdated(tmp_path,store):
+    t=p.SYMBOLS[1]
+    (p.folder(tmp_path,t)/'morning'/p.FIRST).mkdir(parents=True)
+    assert p.prepare(tmp_path,t,at(time='08:12'),store,infer=lambda *a:pytest.fail())=='INCOMPLETE'
+    assert p.update(tmp_path,t,at(),store=store)['status']=='MISSING'
+    assert p.validate_span([['090000'],['090200']],['090000','090100','090200'])==1
+    with pytest.raises(ValueError):
+        p.validate_span([['090000']],['090000','090100'])

@@ -240,7 +240,80 @@ function paperView(data) {
   observer={disconnect() { overview?.disconnect(); ledger?.disconnect(); }};
 }
 
+function forwardPanel({forward:f,ticker}) {
+  const root=panel('모의 운용 · '+ticker);
+  root.classList.add('forward-paper');
+  content.prepend(root);
+  const names={r4:'R4 · 평가금 복리',r3:'R3 · 장중 비교',base:'고정 Point B',trial:'Point B + Luna',
+    pattern:'유사 패턴',drop:'급락 폭',flow:'거래량·약세 회피',rebound:'반등 확인'};
+  const labels={PREOPEN:'장전',INTRADAY:'장중',MARKED:'마감',MISSING:'갱신 보류',UNKNOWN:'미확인'};
+  const at=s=>new Date(s).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12:false});
+  const krw=n=>Math.round(n).toLocaleString('ko-KR')+'원';
+  add(root,'strong','자동 갱신 · '+names[f.policy]);
+  add(root,'p','다른 정책은 요청할 때만 계산합니다. 아래 과거 재생 결과는 별도 기록입니다.');
+  const controls=add(root,'div',null,'forward-actions');
+  const select=add(controls,'select');
+  select.setAttribute('aria-label','모의 운용 확인 정책');
+  for(const row of f.items)add(select,'option',names[row.policy]).value=row.policy;
+  select.value=f.policy;
+  const detail=add(root,'div'), status=add(root,'p');
+  status.setAttribute('role','status');
+  const editable=f.editable && ['127.0.0.1','localhost','[::1]'].includes(location.hostname);
+  const once=button(controls,'한 번만 갱신',()=>save('update'));
+  const pin=button(controls,'자동 운용으로 지정',()=>save('select'));
+  if(!editable){once.hidden=pin.hidden=true;add(root,'small','정책 변경과 일회 갱신은 로컬 대시보드에서 가능합니다.');}
+  function show(){
+    const row=f.items.find(x=>x.policy===select.value), b=row.book;
+    pin.disabled=row.policy===f.policy;
+    detail.replaceChildren();
+    const current=row.policy===f.policy;
+    const pending=current && row.revision!==f.revision;
+    add(detail,'p',(current?'자동':'요청 전용')+' · '+(pending?'선택 후 첫 갱신 대기':labels[row.status])+
+      (row.at?' · 마지막 시도 '+at(row.at):'')+(row.noPlan?' · 장전 판단 누락':''));
+    if(!b)return add(detail,'small','확인된 운용 원장이 없습니다.');
+    add(detail,'h3','마지막 정상 기록 · '+b.start+' ~ '+b.date);
+    add(detail,'small','시세 수신 '+at(b.asOf)+' · 모의 체결 '+b.count+'건');
+    add(detail,'p','평가금 '+krw(b.equity)+' · 현금 '+krw(b.cash)+' · 보유 '+b.shares+'주 · 기준가 '+krw(b.mark));
+    add(detail,'p','청산 비용 반영 수익률 '+b.net.toFixed(2)+'%');
+    if(b.gaps || b.missingHours)add(detail,'p','누적 분봉 공백 '+b.gaps+'개 · 시간별 신호 누락 '+b.missingHours+'건','mi-warning');
+    if(b.fills.length){
+      const log=add(detail,'details');
+      add(log,'summary','최근 모의 체결 '+b.fills.length+'건');
+      for(const x of b.fills)add(log,'p',x.date+' '+String(Math.floor(x.minute/60)).padStart(2,'0')+':'+
+        String(x.minute%60).padStart(2,'0')+' '+side(x)+' '+x.qty+'주 · '+krw(x.price));
+    }
+  }
+  async function save(action){
+    if(!editable)return;
+    const policy=select.value;
+    once.disabled=pin.disabled=select.disabled=true;
+    status.textContent='처리 중입니다.';
+    try {
+      const reply=await fetch('/api/gui/v1/paper-policy',{method:'POST',redirect:'error',credentials:'same-origin',
+        headers:{'content-type':'application/json','x-prism-policy':'inquiry-only'},
+        body:JSON.stringify({ticker,policy,action,revision:f.revision})});
+      if(root.isConnected){
+        const r=await fetch('/api/gui/v1/snapshot?'+new URLSearchParams({ticker,view:'paper-policy'}),{cache:'no-store'});
+        const latest=await r.json();
+        if(!latest.forward || latest.ticker!==ticker)throw Error();
+        f=latest.forward;
+        root.querySelector('strong').textContent='자동 갱신 · '+names[f.policy];
+        show();
+        status.textContent=reply.ok?(action==='select'?'자동 운용 정책을 저장했습니다.':'선택한 정책만 갱신했습니다.'):'갱신을 확인하지 못했습니다. 기존 기록을 보존했습니다.';
+      }
+    } catch {status.textContent='결과를 확인하지 못했습니다. 다시 조회해 주세요.';}
+    finally {select.disabled=once.disabled=false;pin.disabled=select.value===f.policy;}
+  }
+  select.onchange=()=>{status.textContent='';show();};
+  show();
+}
+
 function render(data) {
+  renderContent(data);
+  if(data.forward && data.view==='paper-policy')forwardPanel(data);
+}
+
+function renderContent(data) {
   content.replaceChildren();
   if (data.live) {
     renderSelections(data,{add,panel,button,refresh});
