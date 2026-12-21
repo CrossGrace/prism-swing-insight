@@ -454,3 +454,16 @@ button.header-status { border: 0; background: var(--tint); color: var(--accent);
 .live-fields label:last-child { grid-column:1/-1; }
 .live-fields select,.live-fields input { margin-top:5px; display:block; width:100%; min-width:0; height:42px; padding:6px 9px; background:white; border:1px solid var(--line); border-radius:8px; color:var(--ink); font-size:15px; }
 .live-fields input:invalid { border-color:var(--red); }
+
+.pipeline-link {
+  display:flex; align-items:center; gap:6px; margin-left:auto; text-decoration:none;
+  padding:9px 12px; border:1px solid var(--line); border-radius:20px; color:var(--green);
+  white-space:nowrap; font-size:12px; font-weight:700;
+}
+.pipeline-link:hover { background:var(--green-soft); }
+@media(max-width:520px) {
+  .pipeline-link { padding:8px; gap:4px; font-size:11px; }
+  .topbar button.header-status { gap:5px; padding:9px; }
+  .topbar .brand { gap:6px; }
+}
+@media(max-width:390px) { .topbar .brand-copy { display:none; } }

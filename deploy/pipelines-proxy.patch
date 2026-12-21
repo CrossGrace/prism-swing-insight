@@ -1,0 +1,12 @@
+--- a/private-release-proxy.py
++++ b/private-release-proxy.py
+@@ -17,2 +17,4 @@
+     "/api/gui/v1/watchlist": "application/json",
++    "/gui/pipelines.html": "text/html",
++    "/api/gui/v1/pipelines": "application/json",
+     "/gui/health.mjs": "text/javascript",
+@@ -151,3 +153,3 @@
+         if parsed.scheme or parsed.netloc or parsed.fragment: return None
+-        if parsed.path in {"/api/gui/v1/health", "/api/gui/v1/watchlist"}:
++        if parsed.path in {"/api/gui/v1/pipelines", "/api/gui/v1/health", "/api/gui/v1/watchlist"}:
+             return target if self.command == "GET" and target == parsed.path else None
