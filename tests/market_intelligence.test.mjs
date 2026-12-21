@@ -379,6 +379,33 @@ test('WSL reference backfill keeps actual collection time and excludes later rep
   await assert.rejects(collectReference({session,kind:'company',clock:()=>new Date('2026-12-01'),fetcher}));
 });
 
+test('WSL preopen requests dated domestic citations and keeps unsupported summaries partial', async () => {
+  const {collectReference} = await import('../tools/agent_reference.mjs');
+  const session = {date:'2026-12-22', usSession:'2026-12-21', marketOpen:'2026-12-22T00:00:00Z', usClose:'2026-12-21T21:00:00Z'};
+  const clock = () => new Date('2026-12-21T23:10:00Z');
+  const item = {text:'Market',source_ids:[1],indicator_ids:['SP500']};
+  const dated = {...providerResponse.output[0].results[0],date:session.date};
+  for (const [ids,date,eligible] of [[[2],session.date,true],[[],session.date,false],[[2],null,false],[[2],'2026-12-23',false]]) {
+    let calls=0;
+    const fetcher = async (url,init) => {
+      if (new URL(url).hostname==='api.stlouisfed.org')
+        return Response.json({observations:[{date:session.usSession,value:'21'}]});
+      calls++;
+      assert.match(JSON.parse(init.body).input,/domestic.*게시일.*source_ids/);
+      const domestic = {...item,source_ids:ids};
+      return Response.json({status:'completed',output:[
+        {type:'search_results',results:[dated,{...dated,id:2,url:'https://www.example.com/local',date}]},
+        {type:'message',content:[{type:'output_text',text:JSON.stringify({overnight:item,events:item,domestic})}]}
+      ]});
+    };
+    const row = await collectReference({session,kind:'macro',clock,fetcher,key:'test',fredKey:'test'});
+    assert.equal(calls,1);
+    const items = row.executive_summary.items;
+    assert.deepEqual(items.map(i=>i.id),eligible ? ['overnight','events','domestic'] : ['overnight','events']);
+    if (eligible) assert.equal(items[2].sources[0].url,'https://www.example.com/local');
+  }
+});
+
 test('WSL preopen recovers only evidenced schedules from the same response', async () => {
   const {collectReference} = await import('../tools/agent_reference.mjs');
   const session = {date:'2026-12-21', usSession:'2026-12-18', marketOpen:'2026-12-21T00:00:00Z', usClose:'2026-12-18T21:00:00Z'};
