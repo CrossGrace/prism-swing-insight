@@ -49,6 +49,34 @@ def local(value):
     return datetime.fromisoformat(value).astimezone(KST).strftime('%H:%M:%S') if value else '—'
 
 
+def history_row(root, daydir, at):
+    day=daydir.name
+    dec=load(daydir/'decision.json')
+    verify=load(daydir/'verify.json')
+    state=dec.get('status','MISSING') if dec.get('date')==day else 'MISSING'
+    row=dict(date=day,status=state if state in LABEL else 'UNKNOWN')
+    if state=='FAILED' and verify.get('date')==day and verify.get('status')=='FAILED':
+        row['reason']='VERIFY_FAILED'
+    if state not in ('PAPER_READY','ALREADY_SAVED'):
+        return row
+    plan=load(root/'sessions'/day/'plan.json')
+    try:
+        end=datetime.fromisoformat(plan['completed'])
+        local_end=end.astimezone(KST)
+        answer=plan['answer']
+        if (plan['date']==day==local_end.date().isoformat() and plan['mode']=='PAPER_ONLY'
+                and plan['decisionEligible'] is False and end.tzinfo and end<=at
+                and (8,40)<=(local_end.hour,local_end.minute)<(8,50)
+                and answer['action'] in ('ALLOW','WAIT','AVOID') and answer['risk'] in ('LOW','MEDIUM','HIGH')
+                and all(isinstance(answer[k],str) for k in ('rationale','warning'))):
+            row.update(completed=local_end.isoformat(timespec='seconds'),
+                       **{k:answer[k][:1000] for k in ('action','risk','rationale','warning')})
+            return row
+    except (ValueError,KeyError,TypeError):
+        pass
+    return dict(date=day,status='UNKNOWN')
+
+
 def summary(root,at,query=enabled):
     today=at.date().isoformat()
     rows=[]
@@ -67,9 +95,19 @@ def summary(root,at,query=enabled):
         details={k:plan[k] for k in ('priorClose','buys','sells','basis')}
         details.update({k:plan['answer'][k] for k in ('risk','action','warning','rationale')})
     recent=[]
-    for daydir in sorted((root/'status').glob('????-??-??'),reverse=True)[:7]:
+    history=[]
+    for daydir in sorted((root/'status').glob('????-??-??'),reverse=True):
+        if daydir.name>today or daydir.is_symlink():
+            continue
+        try:
+            datetime.strptime(daydir.name,'%Y-%m-%d')
+        except ValueError:
+            continue
+        history.append(history_row(root,daydir,at))
         recent.append([daydir.name]+[load(daydir/(k+'.json')).get('status','MISSING') for k,*_ in TASKS])
-    return dict(date=today,updated=at.isoformat(timespec='seconds'),rows=rows,plan=details,recent=recent)
+        if len(history)==7:
+            break
+    return dict(date=today,updated=at.isoformat(timespec='seconds'),rows=rows,plan=details,recent=recent,history=history)
 
 
 def page(d):

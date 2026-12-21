@@ -769,3 +769,18 @@ test('OCI R3 requires its exact paper config, hourly decisions, fills and settle
   write('active.json',{...active,decisionEligible:true});
   assert.equal((await read()).length,6);
 });
+
+test('OCI daily history distinguishes failed verification from a verified WAIT and strips private fields',async()=>{
+  const {boardStatus}=await import('../server/handlers/oci-board.mjs');
+  const rows=['collect','verify','decision'].map(task=>({task,status:'FAILED'}));
+  const history=[{date:'2026-12-21',status:'FAILED',reason:'VERIFY_FAILED',action:'ALLOW',error:'private'},
+    {date:'2026-12-18',status:'PAPER_READY',action:'WAIT',risk:'LOW',completed:'2026-12-18T08:43:00+09:00',
+      rationale:'ok',warning:'risk',prompt:'private'}];
+  const show=items=>boardStatus({date:'2026-12-21',updated:'2026-12-21T08:46:00+09:00',rows,history:items},'2026-12-21');
+  const view=show(history);
+  assert.equal(view.history[0].reason,'VERIFY_FAILED');
+  assert.equal(view.history[1].action,'WAIT');
+  assert.doesNotMatch(JSON.stringify(view),/private|ALLOW/);
+  assert.throws(()=>show([{...history[0],date:'2026-12-22'}]));
+  assert.throws(()=>show([history[1],history[1]]));
+});

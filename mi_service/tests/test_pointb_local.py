@@ -101,3 +101,23 @@ def test_paper_session_denies_missing_verification_and_never_resumes(tmp_path,mo
     monkeypatch.setattr(pb,'decide',opinion)
     assert pb.daily(target)=='PAPER_READY'
     assert pb.daily(target)=='ALREADY_SAVED'
+
+
+def test_board_previous_decisions_are_dated_and_separate_from_failed_attempts(tmp_path):
+    t=datetime(2026,12,21,10,5,tzinfo=KST)
+    for day in ['2026-12-18','2026-12-21','2026-12-22']:
+        pb.save(tmp_path/'status'/day/'decision.json',dict(date=day,status='FAILED' if day==t.date().isoformat() else 'PAPER_READY',
+                end=day+'T08:44:00+09:00',error='private'))
+        pb.save(tmp_path/'status'/day/'verify.json',dict(date=day,status='FAILED'))
+        if day!='2026-12-21':
+            pb.save(tmp_path/'sessions'/day/'plan.json',dict(mode='PAPER_ONLY',decisionEligible=False,date=day,
+                completed=day+'T08:43:00+09:00',answer=dict(action='WAIT',risk='MEDIUM',warning='risk',
+                    rationale='review',links=['private']),records={'private':'private'}))
+    board=pointb_status.summary(tmp_path,t,lambda _: 'test')
+    log=board['history']
+    assert [x['date'] for x in log]==['2026-12-21','2026-12-18']
+    assert log[0]['status']=='FAILED' and log[0]['reason']=='VERIFY_FAILED' and 'action' not in log[0]
+    assert log[1]['action']=='WAIT' and log[1]['rationale']=='review'
+    assert 'private' not in str(log)
+    pb.save(tmp_path/'sessions/2026-12-18/plan.json',dict(date='2026-12-18',mode='LIVE'))
+    assert 'action' not in pointb_status.summary(tmp_path,t,lambda _: 'test')['history'][1]
