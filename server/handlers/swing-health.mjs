@@ -1,3 +1,4 @@
+import {observation} from './swing-observation.mjs';
 import {readFile, lstat} from 'node:fs/promises';
 import {join} from 'node:path';
 
@@ -18,9 +19,20 @@ export function projectHealth(data, now = Date.now()) {
   valid(data.version === 1 && stamp(data.at) && data.date === data.at.slice(0,10)
     && typeof data.session === 'boolean' && Date.parse(data.at) <= now);
   const stale = data.date !== kstDay(now) || now - Date.parse(data.at) > 7 * 60000;
-  const active = ids => data.rows.paper010060 ? [...ids.filter(id=>id!=='r3' && id!=='r4'),
+  const selected = ['paper010060','paper005850','paper005930'].some(k=>k in data.rows);
+  const active = ids => selected ? [...ids.filter(id=>id!=='r3' && id!=='r4'),
     'paper010060','paper005850','paper005930'] : ids;
-  return checkRows(data,now,stale,active(checks),active(required).filter(id=>!['paper005850','paper005930'].includes(id)));
+  const base=checkRows(data,now,stale,active(checks),active(required).filter(id=>!['paper005850','paper005930'].includes(id)));
+  const extra=observation(data,now,stale);
+  if(extra.calendar && !stale && data.session){
+    const alerts=Object.entries(extra.symbols).filter(([code,r])=>
+      (['FAILED','STALE','CLOSE','PARTIAL'].includes(r.price.state)&&base.rows['close'+code]?.state!=='warn')||
+      (['FAILED','NO_PLAN','UNVERIFIED','INCOMPLETE'].includes(r.state)&&base.rows['paper'+code]?.state!=='warn'));
+    base.issues+=alerts.length;
+    if(alerts.length && base.state==='ok')base.state='warn';
+  }
+  if(extra.calendarUnknown){ base.state='unknown'; base.paperReady=false; }
+  return {...base,...extra};
 }
 
 function checkRows(data,now,stale,checks,required) {
@@ -30,25 +42,30 @@ function checkRows(data,now,stale,checks,required) {
       rows[id] = {state:'unknown', reason:'missing', at:data.at, ms:0, lastOk:null, values:{}};
       continue;
     }
-    const {state,reason,at,ms,lastOk,values} = data.rows[id];
-    valid(states.has(state) && reasons.has(reason) && stamp(at) && at.slice(0,10) === data.date
-      && Date.parse(at) <= now && Number.isSafeInteger(ms) && ms >= 0
-      && (lastOk === null || stamp(lastOk) && Date.parse(lastOk) <= Date.parse(at)));
-    const safe = {};
-    for (const k of ['price','regular','continuous','limit','unit','free','count','total','minute']) {
-      if (values[k] != null) {
-        valid(Number.isSafeInteger(values[k]) && values[k] >= 0);
-        safe[k] = values[k];
+    try {
+      const {state,reason,at,ms,lastOk,values} = data.rows[id];
+      valid(states.has(state) && reasons.has(reason) && stamp(at) && at.slice(0,10) === data.date
+        && Date.parse(at) <= now && Number.isSafeInteger(ms) && ms >= 0
+        && (lastOk === null || stamp(lastOk) && Date.parse(lastOk) <= Date.parse(at)));
+      const safe = {};
+      for (const k of ['price','regular','continuous','limit','unit','free','count','total','minute']) {
+        if (values[k] != null) {
+          valid(Number.isSafeInteger(values[k]) && values[k] >= 0);
+          safe[k] = values[k];
+        }
       }
+      if (typeof values.day === 'string' && date.test(values.day)) safe.day = values.day;
+      if (state === 'ok' && [...symbols,'010060'].includes(id))
+        valid(reason === 'quote' && safe.price > 0 && safe.limit === safe.price && safe.unit > 0 && safe.day);
+      if (reason === 'balance') valid(id === 'account' && state === 'ok' && safe.total == null);
+      if (id === 'account' && (safe.total != null || safe.count != null))
+        valid(safe.total === symbols.length && safe.count <= safe.total && (state === 'ok') === (safe.count === safe.total));
+      if (reason === 'sessions') valid(state === 'ok' && safe.regular > 0 && safe.price > 0);
+      rows[id] = {state,reason,at,ms,lastOk,values:safe};
+    } catch (error) {
+      if(!id.startsWith('paper'))throw error;
+      rows[id]={state:'unknown',reason:'missing',at:data.at,ms:0,lastOk:null,values:{}};
     }
-    if (typeof values.day === 'string' && date.test(values.day)) safe.day = values.day;
-    if (state === 'ok' && [...symbols,'010060'].includes(id))
-      valid(reason === 'quote' && safe.price > 0 && safe.limit === safe.price && safe.unit > 0 && safe.day);
-    if (reason === 'balance') valid(id === 'account' && state === 'ok' && safe.total == null);
-    if (id === 'account' && (safe.total != null || safe.count != null))
-      valid(safe.total === symbols.length && safe.count <= safe.total && (state === 'ok') === (safe.count === safe.total));
-    if (reason === 'sessions') valid(state === 'ok' && safe.regular > 0 && safe.price > 0);
-    rows[id] = {state,reason,at,ms,lastOk,values:safe};
   }
   const passed = id => rows[id].state === 'ok';
   const count = symbols.filter(passed).length;
@@ -82,12 +99,13 @@ export async function swingHealth(root) {
 // No fallback connector. An absent heartbeat must remain visible.
 async function quickHealth(root, body) {
   const file = join(root,'quick.json');
-  let row = {state:'unknown', reason:'missing', at:body.at, lastOk:null, values:{}};
+  let row = {state:'unknown', reason:'missing', at:null, lastOk:null, values:{}};
   try {
     const info = await lstat(file);
     valid(info.isFile() && info.size <= 512);
     const {at,ok,host} = JSON.parse(await readFile(file,'utf8'));
     const age = Date.now()-Date.parse(at);
+    if(stamp(at)&&age>=0)row.at=at;
     valid(stamp(at) && age >= 0 && age < 150000 && typeof ok === 'boolean');
     if (ok) valid(typeof host === 'string' && /^[a-z0-9-]{1,63}\.trycloudflare\.com$/.test(host));
     row = {state:ok?'ok':'error',reason:ok?'checked':'offline',at,lastOk:ok?at:null,values:ok?{host}:{}};

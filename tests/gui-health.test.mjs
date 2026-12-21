@@ -112,3 +112,36 @@ test('MCP status contributes to system health without gating paper readiness', (
   assert.equal(down.state,'error');
   assert.equal(down.paperReady,true);
 });
+
+test('one missing selected symbol does not hide OCI and the remaining rows', () => {
+  const d=sample();
+  delete d.rows.r3; delete d.rows.r4;
+  d.rows.paper010060=d.rows.gui;
+  d.rows.paper005930=d.rows.gui;
+  const p=projectHealth(d,now);
+  assert.equal(p.rows.paper005850.state,'unknown');
+  assert.equal(p.paperReady,true);
+  assert.equal(p.paperSummary.ready,null);
+});
+
+test('the three books, OCI and quote counts are independent, bounded and time limited',()=>{
+  const d=sample();
+  const record=()=>({state:'OK',book:{state:'PREOPEN',revision:1,policy:'r4',asOf:at,attemptAt:at,token:'private'}});
+  d.observation={calendar:{day:d.date,open:'09:00',close:'15:30'},phase:'PREOPEN',
+    symbols:{'010060':record(),'005850':record(),'005930':record()},oci:{verify:'PRICE_ONLY',failed:['private','paper']}};
+  d.orderSchedule={state:'SCHEDULED',ticker:'034830',quantity:1,checkedAt:at,scheduledAt:'2026-12-22T08:58:45+09:00',order:'secret'};
+  d.rows.final={...d.rows.final,state:'warn',reason:'hold'};
+  const check=(t=now)=>projectHealth(d,t);
+  assert.equal(check().paperSummary.ready,3);
+  assert.equal(check().paperReady,false);
+  assert.equal(check().orderSchedule.state,'SCHEDULED');
+  assert.equal(check(now+420001).paperSummary.ready,null);
+  assert.equal(check(now+420001).orderSchedule.state,'UNKNOWN');
+  assert.equal(check(now+2*86400000).orderSchedule.state,'EXPIRED');
+  d.observation.symbols['005850'].book=null;
+  assert.equal(check().paperSummary.ready,2);
+  assert.equal(check().paperSummary.unknown,1);
+  assert.equal(check().count,3);
+  assert.doesNotMatch(JSON.stringify(check()),/private|secret/);
+  assert.ok(JSON.stringify(check()).length<12000);
+});

@@ -95,3 +95,13 @@ test('day view distinguishes unobserved slots, future schedules and successful r
   `);
   assert.deepEqual(Array.from(result),['warn','unknown','wait']);
 });
+
+test('a stale Windows export cannot announce a one-off reservation', async()=>{
+  const page=await readFile(new URL('../dashboard/swing/gui/pipelines.html',import.meta.url),'utf8');
+  const js=page.split('<script>')[1].split('</script>')[0].split("$('mode').textContent")[0];
+  assert.equal(runInNewContext(js+`
+    day='2026-12-21';data={at:day+'T18:00:00',jobs:{},extra:{at:day+'T14:00:00',
+      tasks:{penny:{state:'Ready',next:'2026-12-22T08:58:45'}}}};
+    summarize('penny').state;
+  `),'unknown');
+});

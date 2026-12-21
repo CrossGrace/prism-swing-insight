@@ -7,7 +7,7 @@ const titles = {
   close010060:'OCI 종가 대조', close005850:'에스엘 종가 대조',
   collect:'거시 · 기업 자료', company:'에스엘 기업 자료', verify:'원본 검증', decision:'AI 모의 판단',
   paper010060:'OCI 선택 모의', paper005850:'에스엘 선택 모의', paper005930:'삼성전자 선택 모의',
-  early:'판단 전 사전 점검', r3:'R3 비교', r4:'R4 모의 정책', final:'장전 최종 대조', bars:'장중 분봉 수신',
+  early:'판단 전 사전 점검', r3:'R3 비교', r4:'R4 모의 정책', final:'장전 최종 대조', bars:'OCI 장중 분봉 수신',
 };
 const help = {
   checked:'검사를 통과했습니다.', timeout:'응답이 지연됐습니다. 서비스 연결을 확인하십시오.',
@@ -52,6 +52,99 @@ function summary(id, {values:v, state, reason}) {
   return states[state];
 }
 
+const labels={OK:'정상',UNKNOWN:'미확인',FAILED:'실패',WAIT:'예정',RUNNING:'진행 중',INCOMPLETE:'원본 불완전',
+  NO_PLAN:'계획 없음',UNVERIFIED:'검증 보류',PREOPEN:'장전',INTRADAY:'장중',MARKED:'마감',CLOSED:'휴장',
+  STALE:'지연',CLOSE:'종가 미확인',PARTIAL:'일부 누락',WARN:'주의',HOLD:'보류',ERROR:'오류',PRICE_ONLY:'가격만 사용',
+  COLLECTED:'수집 완료',VERIFIED:'검증 완료',PAPER_READY:'계획 작성',ALREADY_SAVED:'저장됨',PAPER_CHECKED:'통과'};
+const names={'010060':'OCI홀딩스','005850':'에스엘','005930':'삼성전자'};
+const firstStep={price:'시세',collect:'수집',verify:'검증',plan:'장전 판단',book:'정기 원장'};
+const pipeline=(code,step)=>'/gui/pipelines.html#'+({price:'sync',collect:'collect',verify:'verify',book:'selected',
+  plan:({'010060':'decision','005850':'slPlan','005930':'samsungPlan'})[code]}[step]||'health');
+const tone=s=>['OK','PREOPEN','INTRADAY','MARKED'].includes(s)?'ok':s==='FAILED'?'error':
+  ['UNKNOWN','CLOSED','WAIT','RUNNING'].includes(s)?'unknown':'warn';
+const orders={SCHEDULED:'실주문 예약',UNKNOWN:'실주문 예약 미확인',RUNNING:'실주문 확인 중',REVIEW:'실주문 잔량 확인 필요',
+  ROUND_TRIP_CONFIRMED:'왕복 체결 확인 기록',ROUND_TRIP_EARLY_FILL:'조기 체결 · 정정 확인 필요',BUY_UNFILLED:'매수 미체결'};
+function summaryText(s) {
+  if(!s||s.phase==='UNKNOWN')return '모의 미확인';
+  if(s.phase==='CLOSED')return '휴장';
+  const title=s.phase==='PLAN'?'장전 계획':labels[s.phase]+' 원장';
+  if(s.waiting===s.total)return title+' 예정';
+  const info=s.unknown?'미확인 '+s.unknown:s.running?'진행 중 '+s.running:s.waiting?'예정 '+s.waiting:'';
+  return title+' '+(s.ready==null?'미확인':s.ready+'/'+s.total+(info?' · '+info:''));
+}
+const orderText=r=>(orders[r?.state]||orders.UNKNOWN)+(r?.state==='SCHEDULED'?' '+clock(r.scheduledAt):'');
+function readiness(d){
+  if(d.stale||d.calendarUnknown)return '미확인';
+  if(!d.session)return '휴장';
+  if(d.paperReady)return '통과';
+  if(d.rows.final?.state==='wait')return '대기';
+  return '보류';
+}
+function showEvidence(add,body,data,panel,opened){
+  const {orderSchedule:r,paperSummary:s,calendar,oci}=data;
+  if(r?.state!=='EXPIRED'){
+    const alert=add(body,'section',null,'order-alert');
+    add(alert,'a',orderText(r)+' ↗').href='/gui/pipelines.html#penny';
+    add(alert,'p',(r?.ticker?'한국토지신탁 · '+r.ticker+' · '+r.quantity+'주\n':'')+
+      (r?.scheduledAt&&r.state!=='SCHEDULED'?'등록 시각 '+clock(r.scheduledAt)+'\n':'')+
+      '예약 조회 '+clock(r?.checkedAt)+(r?.eventAt?' · 기록 '+clock(r.eventAt):'')+
+      '\n모의 보류와 별개로 실행될 수 있습니다.');
+  }
+  if(!s)return;
+  add(body,'h3',summaryText(s)+' · OCI 종합 '+readiness(data));
+  const table=add(body,'section',null,'evidence');
+  const keys=Object.keys(names);
+  const header=add(table,'div',null,'evidence-row');
+  for(const t of ['종목','시세','계획','원장'])add(header,'small',t);
+  for(const code of keys){
+    const a=data.symbols[code], {plan:p,book:b,price:q}=a;
+    const item=add(table,'details');
+    const head=add(item,'summary',null,'evidence-row');
+    const key='symbol'+code;
+    head.dataset.check=key;
+    add(head,'strong',names[code]);
+    for(const st of data.stale?['UNKNOWN','UNKNOWN','UNKNOWN']:[q.state,p.state,b.state]){
+      const el=add(head,'span',labels[st]);el.dataset.state=tone(st);
+    }
+    const line=(k,v)=>k+' '+(v??'미확인');
+    const yn=v=>v==null?'미확인':v?'확인':'미통과';
+    const lines=[code+' · '+(b.policy?b.policy.toUpperCase()+' · 변경 '+b.revision:'정책 미확인'),
+      '판단 완료 '+clock(p.completed),'정기 시도 '+clock(b.attemptAt)+' · 최근 정상 '+clock(a.lastOk),
+      '원장 시세 '+clock(b.asOf),'시세 수신 '+clock(q.asOf)+' · 종가 '+yn(q.closeVerified),
+      line('일봉',q.daily)+' · 마지막 분봉 '+(q.minuteDay&&q.last?q.minuteDay+' '+q.last.slice(0,2)+':'+q.last.slice(2,4):'미확인'),
+      line('기준일 공백',q.dueGaps)+' · '+line('당일 공백',q.dayGaps)+' · '+line('누적',q.gaps)];
+    if(code==='010060')lines.push('수집 '+labels[oci.collect]+' · 검증 '+labels[oci.verify]+' · 판단 '+labels[oci.decision],
+      '당일 자료 '+(oci.today==null?'미확인':oci.today+'/7')+' · FRED '+yn(oci.fred)+' · 자료 일치 '+yn(oci.match),
+      '최종 '+labels[oci.final]+(oci.failed.length?' · 미통과 '+oci.failed.map(k=>({collect:'수집',verified:'검증',paper:'판단',selected:'선택 원장',inventory:'잔고 대조',minute:'분봉',daily:'일봉',regular_close:'종가',fresh:'수신',integrity:'무결성',patterns:'패턴'})[k]||k).join(', '):''));
+    add(item,'p',lines.join('\n'));
+    const ai=add(item,'a','판단 내역 ↗');
+    ai.href='#/agentic-decision/'+code;
+    ai.onclick=()=>panel.close();
+    add(item,'a','실행 기록 ↗').href=pipeline(code,a.first||'book');
+    item.open=opened.has(key);
+    item.ontoggle=()=>{if(item.isConnected)item.open?opened.add(key):opened.delete(key);};
+  }
+  for(const code of keys){
+    const a=data.symbols[code];
+    if(!a.first||data.stale||!data.session)continue;
+    const msg=a.first==='plan'&&a.book.state==='NO_PLAN'?'계획 없음':
+      labels[({price:a.price.state,book:a.state,plan:a.plan.state})[a.first]||oci[a.first]];
+    add(body,'a',names[code]+' · '+firstStep[a.first]+' '+msg+' ↗','evidence-link').href=pipeline(code,a.first);
+  }
+  add(body,'p','다음 확인 '+clock(data.nextCheck)+' KST'+(calendar?.next?' · 다음 거래일 '+calendar.next:''),'health-note');
+  const checkpoints=Object.entries(data.checkpoints);
+  if(checkpoints.length){
+    const box=add(body,'details');
+    const title=add(box,'summary','오늘의 첫 점검 기록');
+    title.dataset.check='points';
+    const names={prices:'시세',plans:'장전 판단',account:'계좌 조회',early:'사전 검사',preopen:'장전 원장',final:'최종 검사',intraday:'장중 원장',close:'마감 원장'};
+    add(box,'p',checkpoints.map(([k,v])=>v.at.slice(11,19)+' '+names[k]+' · '+labels[v.state]+
+      (v.total&&v.count!=null?' '+v.count+'/'+v.total:'')+(v.recoveredAt?' → '+v.recoveredAt.slice(11,19)+' 복구':'')).join('\n'));
+    box.open=opened.has('points');
+    box.ontoggle=()=>{if(box.isConnected)box.open?opened.add('points'):opened.delete('points');};
+  }
+}
+
 export function mountHealth(add) {
   const $ = selector => document.querySelector(selector);
   const toggle = $('#health-toggle');
@@ -66,14 +159,16 @@ export function mountHealth(add) {
     const accountOnly = !data?.stale && state === 'unknown' && data?.rows?.account.reason === 'unconfigured'
       && Object.entries(data.rows).every(([id,row]) => id === 'account' || ['ok','wait'].includes(row.state));
     const label = accountOnly ? '계좌 미설정' : '시스템 '+states[state];
-    $('#stage-status').textContent = label+(data?.issues && !data.stale ? ' '+data.issues+'건' : '');
-    const mcp = data?.stale ? 'unknown' : data?.rows?.mcp?.state ?? 'unknown';
-    $('#stage-status').textContent += ' · MCP '+states[mcp];
-    if (data?.rows?.quick) {
-      const line = add($('#stage-status'),'span','외부 '+states[data.rows.quick.state]);
-      line.style.display = 'block';
-      line.style.fontSize = '10px';
-    }
+    const title=$('#stage-status');
+    title.replaceChildren();
+    const mcp=data?.stale?'unknown':data?.rows?.mcp?.state??'unknown';
+    const quick=data?.rows?.quick?.state??'unknown';
+    add(title,'span',label+(data?.issues&&!data.stale?' '+data.issues+'건':'')+
+      (data?.at?' · '+data.at.slice(11,16)+' KST':''));
+    add(title,'span',summaryText(data?.paperSummary)+(data?' · OCI '+readiness(data):''));
+    add(title,'small','MCP '+states[mcp]+' · 외부 '+states[quick]);
+    if(data?.orderSchedule?.state!=='EXPIRED')add(title,'span',orderText(data?.orderSchedule),'order-line');
+    const scroll=panel.scrollTop;
     const focused = document.activeElement?.dataset?.check;
     body.replaceChildren();
     if (!data) {
@@ -84,7 +179,8 @@ export function mountHealth(add) {
     banner.dataset.state = state;
     add(banner,'strong',data.stale ? '점검 결과가 오래됐습니다' : label);
     add(banner,'span',clock(data.at)+' KST');
-    add(body,'p',(data.session ? '거래일' : '휴장일')+' · 운영 환경 · 조회 전용 · 실주문 없음','health-note');
+    add(body,'p',(data.calendarUnknown||data.stale?'거래일 미확인':data.session?'거래일':'휴장일')+' · 이 화면은 조회 전용입니다.','health-note');
+    showEvidence(add,body,data,panel,opened);
     function group(label, ids) {
       if (data.rows.paper010060 && ids.includes('r3')) {
         ids=ids.flatMap(id=>id==='r3'?['paper010060','paper005850','paper005930']:id==='r4'?[]:[id]);
@@ -101,7 +197,9 @@ export function mountHealth(add) {
         const pennyAccount = id === 'account' && v.total === 3;
         add(head,'span',pennyAccount ? '실계좌 · 동전주 1주 매수 가능' : titles[id]);
         add(head,'b',summary(id,r));
-        const lines = [states[r.state]+' · '+help[r.reason]];
+        const actual=data.oci?.[id];
+        const lines = [actual && actual!=='UNKNOWN' ? labels[actual]+' · 저장된 작업 결과입니다.' : states[r.state]+' · '+help[r.reason]];
+        if(actual && actual!=='UNKNOWN')head.lastElementChild.textContent=labels[actual];
         if (id === 'mcp') lines.push('로컬 HTTPS 인증과 조회 전용 도구 4개, 관심종목 응답을 점검합니다. 외부 연결과 증권사 조회는 검사하지 않습니다.');
         if (pennyAccount) lines.push('한국토지신탁 · 대창 · 신원 각 1주 기준입니다. OCI홀딩스는 시세와 모의 판단만 확인합니다.');
         if (v.continuous) lines.push('15:19 연속매매 '+won(v.continuous));
@@ -134,11 +232,13 @@ export function mountHealth(add) {
         if (focused === id) head.focus({preventScroll:true});
       }
     }
-    group('OCI 모의 준비 · '+(data.paperReady ? '점검 통과' : '보류'), ['close010060','010060']);
+    group('OCI 모의 준비 · '+readiness(data), ['close010060','010060']);
     group('동전주 시세 · '+(data.sampled ? data.count+'/3 통과' : '미검증'), ['034830','012800','009270','auth','account']);
     group('프로그램 및 데이터', ['quick','services','mcp','disk','storage','gui','db1','watch','archive','close005850']);
-    group('자동화 및 판단', ['schedule','collect','company','verify','early','decision','r3','r4','final','bars']);
+    group('자동화 및 판단', ['schedule','collect','company','verify','early','decision',...(data.calendar?[]:['r3','r4']),'final','bars']);
     add(body,'p','화면은 1분마다 갱신됩니다. 새로고침은 저장된 결과만 읽습니다.','health-note');
+    if(focused)body.querySelector('[data-check="'+focused+'"]')?.focus({preventScroll:true});
+    panel.scrollTop=scroll;
   }
 
   async function load() {
