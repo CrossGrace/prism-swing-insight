@@ -283,7 +283,7 @@ def test_cash_trade_settlement_bridge_never_fills_unknowns(monkeypatch):
     with pytest.raises(ValueError): inspect_equity(None,'005850')
 
 
-def test_connector_health_uses_quick_when_installed(monkeypatch, tmp_path):
+def test_connector_health_requires_quick_even_before_first_heartbeat(monkeypatch, tmp_path):
     from types import SimpleNamespace
     monkeypatch.setattr(h, "HOME", tmp_path)
     calls = []
@@ -295,7 +295,7 @@ def test_connector_health_uses_quick_when_installed(monkeypatch, tmp_path):
 
     monkeypatch.setattr(h.subprocess, "run", active)
     assert h.services()["state"] == "ok"
-    assert "prism-private-cloudflared" in calls[-1]
+    assert "prism-quick-access" in calls[-1]
     (tmp_path/"quick.json").write_text("{}")
     assert h.services()["state"] == "ok"
     assert "prism-private-release-proxy" in calls[-1]

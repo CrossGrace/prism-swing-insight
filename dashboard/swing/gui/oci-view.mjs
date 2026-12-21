@@ -57,7 +57,7 @@ function schedule({panel, add}, data) {
   add(card,'p',p.warning,'mi-warning');
 }
 
-function decisionHistory({panel,add}, history) {
+export function decisionHistory({panel,add}, history) {
   const card=panel('장전 모의 판단 기록');
   if (!history?.length) return add(card,'p','저장된 정기 판단 기록이 없습니다.');
   for (const row of history) {

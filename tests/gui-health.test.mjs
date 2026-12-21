@@ -62,6 +62,7 @@ test('health API is read-only, opt-in and projects only safe fields', async t =>
   assert.equal(response.status,200);
   assert.equal(response.headers.get('cache-control'),'no-store');
   assert.doesNotMatch(await response.text(),/secret|private/);
+  assert.equal((await (await fetch(url)).json()).rows.quick.state,'unknown');
   const quick = async (host,at=stamp) => {
     await writeFile(join(home,'quick.json'),JSON.stringify({host,at,ok:true,token:'secret'}));
     return (await (await fetch(url)).json()).rows.quick;

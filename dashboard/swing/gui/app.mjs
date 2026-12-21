@@ -311,6 +311,24 @@ function forwardPanel({forward:f,ticker}) {
 function render(data) {
   renderContent(data);
   if(data.forward && data.view==='paper-policy')forwardPanel(data);
+  if(data.paperDecision && data.view==='agentic-decision'){
+    const {policy,scheduled,book}=data.paperDecision;
+    const card=panel('정기 모의투자 · '+data.ticker+' · '+policy.toUpperCase());
+    card.classList.add('forward-paper');
+    content.prepend(card);
+    const stage={PREOPEN:'장전',INTRADAY:'장중',MARKED:'마감',MISSING:'갱신 보류'};
+    const time=v=>new Date(Date.parse(v)+32400000).toISOString().slice(0,16).replace('T',' ');
+    add(card,'strong',scheduled?time(scheduled.at)+' KST · '+stage[scheduled.status]+
+      (scheduled.noPlan?' · 장전 판단 누락':''):'정기 실행 결과 미확인');
+    add(card,'p','실전 설정과 독립적으로 모의 원장을 관리합니다. 실계좌로 주문을 보내지 않습니다.');
+    if(policy==='r4')add(card,'small','R4는 대기 의견에도 지정가 매수를 허용합니다. 회피 또는 고위험이면 신규 매수를 막습니다.');
+    if(book){
+      add(card,'p','마지막 확인 원장 '+book.start+' ~ '+book.date+' · 시세 '+time(book.asOf)+' KST');
+      add(card,'p','모의 평가금 '+Math.round(book.equity).toLocaleString('ko-KR')+'원 · 보유 '+book.shares+'주 · 주식 비중 '+
+        (book.weight===null?'미확인':book.weight.toFixed(2)+'%'));
+    }else add(card,'p','확인된 모의 원장이 없습니다.');
+    add(card,'a','모의 체결과 수익률 보기 ↗').href='#/paper-policy/'+data.ticker;
+  }
 }
 
 function renderContent(data) {

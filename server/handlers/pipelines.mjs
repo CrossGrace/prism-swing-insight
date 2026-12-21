@@ -153,9 +153,8 @@ export async function inspectPipelines(root) {
   if (regular?.capped || frequent?.capped) issues.push('limit');
   const runs = {...regular?.runs,...frequent?.runs};
   const resident = {};
-  const connector = health?.body?.rows?.quick ? 'quick-access' : 'private-cloudflared';
   for (const name of ['agent-db1','agent-paper-status','watch-reader','pointb-quotes',
-    'approved-release-mi','approved-release-dashboard','private-release-proxy',connector,'status-mcp','local-stage']) {
+    'approved-release-mi','approved-release-dashboard','private-release-proxy','quick-access','status-mcp','local-stage']) {
     const service = services?.find(t=>name==='approved-release-mi' ?
       /^prism-approved-release-mi-[a-f0-9]+\.service$/.test(t.unit) : t.unit==='prism-'+name+'.service');
     resident[name] = ['active','inactive','failed','activating','deactivating'].includes(service?.active) ? service.active : 'unknown';
