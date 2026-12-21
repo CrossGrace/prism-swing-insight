@@ -244,7 +244,7 @@ function forwardPanel({forward:f,ticker}) {
   const root=panel('모의 운용 · '+ticker);
   root.classList.add('forward-paper');
   content.prepend(root);
-  const names={r4:'R4 · 평가금 복리',r3:'R3 · 장중 비교',base:'고정 Point B',trial:'Point B + Luna',
+  const names={s1:'S1 · 삼성전자 반등 확인',r4:'R4 · 평가금 복리',r3:'R3 · 장중 비교',base:'고정 Point B',trial:'Point B + Luna',
     pattern:'유사 패턴',drop:'급락 폭',flow:'거래량·약세 회피',rebound:'반등 확인'};
   const labels={PREOPEN:'장전',INTRADAY:'장중',MARKED:'마감',MISSING:'갱신 보류',UNKNOWN:'미확인'};
   const at=s=>new Date(s).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12:false});
@@ -270,11 +270,13 @@ function forwardPanel({forward:f,ticker}) {
     const pending=current && row.revision!==f.revision;
     add(detail,'p',(current?'자동':'요청 전용')+' · '+(pending?'선택 후 첫 갱신 대기':labels[row.status])+
       (row.at?' · 마지막 시도 '+at(row.at):'')+(row.noPlan?' · 장전 판단 누락':''));
+    if(row.policy==='s1')add(detail,'p','첫 하락률 7% × 장전 배수 · 매수 간격 0.75% · 분할 익절 3·5·7% · 장중 반등 확인');
     if(!b)return add(detail,'small','확인된 운용 원장이 없습니다.');
     add(detail,'h3','마지막 정상 기록 · '+b.start+' ~ '+b.date);
     add(detail,'small','시세 수신 '+at(b.asOf)+' · 모의 체결 '+b.count+'건');
     add(detail,'p','평가금 '+krw(b.equity)+' · 현금 '+krw(b.cash)+' · 보유 '+b.shares+'주 · 기준가 '+krw(b.mark));
     add(detail,'p','청산 비용 반영 수익률 '+b.net.toFixed(2)+'%');
+    if(b.invalidDates?.length)add(detail,'p','장전 의견 검증 실패로 매수 차단 · 최근 '+b.invalidDates.join(', '),'mi-warning');
     if(b.gaps || b.missingHours)add(detail,'p','누적 분봉 공백 '+b.gaps+'개 · 시간별 신호 누락 '+b.missingHours+'건','mi-warning');
     if(b.fills.length){
       const log=add(detail,'details');
@@ -321,6 +323,7 @@ function render(data) {
     add(card,'strong',scheduled?time(scheduled.at)+' KST · '+stage[scheduled.status]+
       (scheduled.noPlan?' · 장전 판단 누락':''):'정기 실행 결과 미확인');
     add(card,'p','실전 설정과 독립적으로 모의 원장을 관리합니다. 실계좌로 주문을 보내지 않습니다.');
+    if(policy==='s1')add(card,'small','S1은 대기 의견에도 지정가 매수를 허용합니다. 회피·고위험·검증 실패 시 매수를 차단합니다. 장중에는 유사 패턴과 반등을 함께 확인합니다.');
     if(policy==='r4')add(card,'small','R4는 대기 의견에도 지정가 매수를 허용합니다. 회피 또는 고위험이면 신규 매수를 막습니다.');
     if(book){
       add(card,'p','마지막 확인 원장 '+book.start+' ~ '+book.date+' · 시세 '+time(book.asOf)+' KST');

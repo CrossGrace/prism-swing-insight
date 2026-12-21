@@ -20,8 +20,14 @@ from tools.watch_prices import HOME, labels, local_time
 
 OCI = '010060'
 SYMBOLS = (OCI, '005850', '005930')
+SAMSUNG = '005930'
 POLICIES = ('r4','r3','base','trial','drop','pattern','rebound','flow')
-OPINION = ('r4','r3','trial')
+OPINION = ('r4','r3','trial','s1')
+S1_FIRST = '2026-12-22'
+
+
+def policies(ticker):
+    return POLICIES + ('s1',) if ticker==SAMSUNG else POLICIES
 
 
 def read(path):
@@ -39,7 +45,7 @@ def folder(home, ticker):
 def selection(home,ticker):
     path = folder(home,ticker)/'selection.json'
     item = read(path)
-    require(item['ticker']==ticker and item['policy'] in POLICIES and item['mode']=='PAPER_ONLY'
+    require(item['ticker']==ticker and item['policy'] in policies(ticker) and item['mode']=='PAPER_ONLY'
             and item['decisionEligible'] is False and type(item['revision']) is int and item['revision']>0)
     return item
 
@@ -55,7 +61,7 @@ def locked(home,ticker):
 
 
 def choose(home,ticker,policy,revision):
-    require(policy in POLICIES)
+    require(policy in policies(ticker))
     with locked(home,ticker) as path:
         dest = path/'selection.json'
         current = selection(home,ticker)['revision'] if dest.exists() else 0
@@ -193,9 +199,9 @@ def observed(store,ticker,sessions,cutoff):
                 continuousLast=end-1,bars=bars,signals=signals,gaps=gaps)
 
 
-def compute(policy,rows):
+def compute(policy,rows,ticker):
     result = subprocess.run([NODE,'--no-warnings','tools/selected_paper.mjs'],
-        input=encode(dict(policy=policy,rows=rows)).encode(),capture_output=True,check=True,timeout=90,
+        input=encode(dict(policy=policy,rows=rows,ticker=ticker)).encode(),capture_output=True,check=True,timeout=90,
         env={'PATH':os.defpath})
     return decode(result.stdout)
 
@@ -213,10 +219,11 @@ def replay(home,ticker,policy,at,store,previous):
         require(cutoff>=instant(today+'T07:30:00+09:00'))
     require(cutoff<=instant(at.isoformat()) and local_day(cutoff)>=target)
     dest = folder(home,ticker)
+    first = S1_FIRST if policy=='s1' else FIRST
     rows,skipped = [],[]
     for i,session in enumerate(sessions):
         day = session.date
-        if day<FIRST:
+        if day<first:
             continue
         source = opinion(home,ticker,day,at) if policy in OPINION else None
         if policy in OPINION and source is None:
@@ -263,7 +270,7 @@ def replay(home,ticker,policy,at,store,previous):
         now_minute = at.hour*60+at.minute
         require(now_minute<=last['continuousLast']+1 and (final is not None or now_minute<last['sessionStartMinute'])
                 and (final is None or now_minute-final<=70))
-    result = compute(policy,rows)
+    result = compute(policy,rows,ticker)
     if previous:
         require(previous['fills']==result['fills'][:len(previous['fills'])])
     return dict(mode='PAPER_ONLY',decisionEligible=False,ticker=ticker,policy=policy,date=target,
@@ -277,7 +284,7 @@ def update(home,ticker,at,requested=None,store=None):
     with locked(home,ticker) as dest:
         selected = selection(home,ticker)
         policy = selected['policy'] if requested is None else requested
-        require(policy in POLICIES)
+        require(policy in policies(ticker))
         path = dest/(policy+'.json')
         meta = dict(mode='PAPER_ONLY',decisionEligible=False,ticker=ticker,policy=policy,
                     updated=at.isoformat(),automatic=requested is None,revision=selected['revision'])
@@ -307,7 +314,7 @@ def main():
         if op in ('select','update','prepare'):
             sub.add_argument('ticker',choices=SYMBOLS[1:] if op=='prepare' else SYMBOLS)
         if op in ('select','update'):
-            sub.add_argument('policy',choices=POLICIES)
+            sub.add_argument('policy',choices=policies(SAMSUNG))
         if op=='select':
             sub.add_argument('revision',type=int)
     args = parser.parse_args()
