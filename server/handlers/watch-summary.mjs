@@ -1,6 +1,9 @@
 // Local watchlist publication only. Never dispatch collectors or share DB reader credentials.
 import {lstat, readFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import {createHash} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
+import {modelLabel} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
 import {archiveRuns,dailyRun,sessions} from './watch-paper.mjs';
 import {DatabaseSync} from 'node:sqlite';
 
@@ -158,6 +161,50 @@ function simulation(row,audit,view) {
   return result;
 }
 
+// Bind model names to archived results, never to the current preopen preference.
+function verifiedLabel(profile,row,audit) {
+  const label=modelLabel(profile);
+  const digest=createHash('sha256').update(JSON.stringify([profile.model,profile.effort,row,audit])).digest('hex');
+  if(!label || profile.digest!==digest || !/^[a-f0-9]{64}$/.test(row.answers)) throw Error('INVALID_R4_PROFILE');
+  return label;
+}
+
+async function compareModels(dir,ticker,row,audit,view,watch,original) {
+  let pair;
+  try {
+    pair=await json(dir,'r4-models');
+    if(pair.version!==1 || pair.ticker!==ticker || pair.decisionEligible!==false || pair.synthetic ||
+       pair.mode!=='PRICE_ONLY_RESEARCH') throw Error('INVALID_R4_COMPARISON');
+    const baseLabel=verifiedLabel(pair.original,row,audit);
+    const {simulation:other,audit:book}=pair;
+    const label=verifiedLabel(pair.additional,other,book);
+    if(other.ticker!==ticker || other.decisionEligible!==false || other.synthetic ||
+       label===baseLabel || book.ticker!==ticker || book.synthetic || other.answers===row.answers ||
+       !/^[a-f0-9]{64}$/.test(row.signals) ||
+       !['source','signals','candidateId','sizing','from','to','coverage','costs'].every(k=>isDeepStrictEqual(row[k],other[k])) ||
+       !['normal','stress'].every(k=>isDeepStrictEqual(row[k].fixed,other[k].fixed)) ||
+       !['fills','stressFills'].every(k=>isDeepStrictEqual(audit.audit[k].fixed,book.audit[k].fixed)))
+      throw Error('MISMATCHED_R4_COMPARISON');
+    const extra=simulation(other,book,view);
+    if(extra?.candidatePolicy!=='R4') throw Error('INVALID_R4_COMPARISON');
+    // Reconcile both ledgers before identifying either model on the decisions tab.
+    if(view==='agentic-decision')await archiveRuns(dir,ticker,row,audit);
+    const runs=await archiveRuns(dir,ticker,other,book);
+    if(view==='paper-policy') {
+      for(const band of ['normal','stress']) {
+        const id=band+'-candidate';
+        const run=runs.find(x=>x.id===id);
+        watch.runs.splice(watch.runs.findIndex(x=>x.id===id)+1,0,{...run,id:band+'-additional'});
+      }
+    }
+    original.modelLabel=baseLabel;
+    watch.additional={...extra,modelLabel:label};
+    watch.comparisonStatus='COMPLETE';
+  } catch(err) {
+    if(err.code!=='ENOENT' || pair)watch.comparisonStatus='UNVERIFIED';
+  }
+}
+
 export async function watchSnapshot(root,query) {
   const ticker=query.get('ticker'), view=query.get('view');
   const requested=view==='paper-policy' && query.has('date');
@@ -228,6 +275,8 @@ export async function watchSnapshot(root,query) {
         watch.runs.unshift(...await archiveRuns(dir,ticker,row,audit));
         watch.archiveStatus='COMPLETE';
       }
+      if(result?.candidatePolicy==='R4' && ['paper-policy','agentic-decision'].includes(view))
+        await compareModels(dir,ticker,row,audit,view,watch,result);
       return result;
     });
   }
