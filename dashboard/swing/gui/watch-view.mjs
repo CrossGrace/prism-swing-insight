@@ -184,3 +184,83 @@ export function renderWatch({watch:w,view,ticker},{add,panel,button}) {
   } else if(!s && !runs.length) add(hero,'p','확인된 모의 결과가 없습니다.');
   return observer;
 }
+
+export function renderSelections({live,view},{add,panel,button,refresh}) {
+  const editing=view==='live-policy';
+  const local=['localhost','127.0.0.1','[::1]'].includes(location.hostname);
+  const box=panel(editing?'종목별 고정 정책':'종목별 운용 현황');
+  box.className='live-board';
+  add(box,'p',editing?'모의투자에서 비교한 정책을 선택해 고정합니다. ON 상태에서는 변경할 수 없습니다.':
+    'ON을 누르면 한국투자증권 계좌의 총평가금으로 첫 매수 수량을 계산합니다.');
+  add(box,'strong','평가금 검증 전용 · 실주문 전송 차단','live-notice');
+  if(!local) add(box,'p','조회 전용입니다. 정책 변경과 ON·OFF는 로컬 대시보드에서 가능합니다.');
+  const cards=add(box,'div',null,'live-cards');
+  for(const row of live.items) {
+    const {ticker,name,choices,policy,enabled,estimate:e}=row;
+    const card=add(cards,'article',null,'live-card');
+    card.dataset.symbol=ticker;
+    const head=add(card,'div',null,'live-line');
+    add(head,'h3',name);
+    add(head,'small',ticker);
+    add(head,'b',enabled?'검증 ON':'OFF',enabled?'is-enabled':'');
+    const current=choices.find(c=>c.id===policy);
+    add(card,'strong',row.changed?'버전 변경 · 다시 고정 필요':current?.name??'정책 미지정');
+    if(row.pinnedAt) add(card,'small',received(row.pinnedAt)+' 고정');
+    const feedback=add(card,'div',null,'live-feedback');
+    feedback.setAttribute('role','status');
+    async function save(action,next=policy) {
+      const controls=card.querySelectorAll('button,select');
+      controls.forEach(el=>el.disabled=true);
+      feedback.textContent=['on','refresh'].includes(action)?'계좌와 시세를 조회하고 있습니다.':'저장 중입니다.';
+      try {
+        const response=await fetch('/api/gui/v1/live-policy',{method:'POST',redirect:'error',credentials:'same-origin',
+          headers:{'content-type':'application/json','x-prism-policy':'inquiry-only'},
+          body:JSON.stringify({ticker,action,policy:next,revision:row.revision})});
+        if(!response.ok) throw Error();
+        if(card.isConnected) await refresh();
+      } catch {
+        feedback.textContent='저장을 확인하지 못했습니다. 다시 조회해 상태를 확인하십시오.';
+        controls.forEach(el=>el.disabled=false);
+      }
+    }
+    const actions=add(card,'div',null,'live-actions');
+    if(editing) {
+      const select=add(actions,'select');
+      select.setAttribute('aria-label',name+' 정책');
+      add(select,'option','정책 선택').value='';
+      for(const choice of choices) add(select,'option',choice.name).value=choice.id;
+      select.value=policy??'';
+      select.disabled=enabled || !local;
+      const pin=button(actions,'고정',()=>save('pin',select.value));
+      const info=add(card,'p');
+      select.onchange=()=>{
+        const plan=choices.find(c=>c.id===select.value);
+        pin.disabled=!local || enabled || !plan || (plan.id===policy && !row.changed);
+        info.textContent=plan?'첫 매수 '+plan.weight[0]+'% · 기본 하락률 '+plan.dip+'% · 간격 '+plan.gap+
+          '%\n분할 '+plan.weight.filter(Boolean).join(' / ')+'%\n익절 '+plan.take.join(' / ')+'%'+
+          (plan.hour?' · 장전 배수와 장중 패턴 반영':''):'';
+      };
+      select.onchange();
+    } else {
+      const toggle=button(actions,enabled?'OFF':'ON',()=>save(enabled?'off':'on'));
+      toggle.setAttribute('aria-label',name+' 평가금 검증 '+toggle.textContent);
+      toggle.disabled=!local || !enabled && (!current || row.changed);
+      if(enabled && !row.changed) button(actions,'평가금 갱신',()=>save('refresh')).disabled=!local;
+      if(current && !row.changed) add(card,'p','첫 매수 · 총평가금의 '+current.weight[0]+'%');
+      if(enabled && e && !row.changed) {
+        const list=add(card,'dl');
+        for(const [label,amount] of [['총평가금',won(e.equity)],['예수금',won(e.cash)],['주식 평가액',won(e.stock)],
+          ['첫 매수 배정액',won(e.budget)],['조회 가격',won(e.price)],['계좌 주문 가능',won(e.available)+' · '+value(e.maxQty,'주')],
+          ['배정액 기준',value(e.quantity,'주')]]) {
+          add(list,'dt',label);
+          add(list,'dd',amount);
+        }
+        if(!e.quantity) add(card,'strong',e.budget<e.price?'배정액이 1주 가격보다 적습니다.':'비용과 주문 한도 적용 후 1주 미만입니다.','mi-warning');
+        add(card,'small',received(e.at)+' 조회 · 비용 포함 예상 수량');
+        if(Date.now()-Date.parse(e.at)>300000) add(card,'small','저장된 조회값입니다. 현재 수량은 평가금을 갱신해 확인하십시오.','mi-warning');
+      }
+    }
+    const link=add(card,'a',editing?'모의 결과 보기 ↗':current?'고정 정책 보기 ↗':'정책 선택하기 ↗');
+    link.href='#/'+(editing?'paper-policy':'live-policy')+'/'+ticker;
+  }
+}

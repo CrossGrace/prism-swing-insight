@@ -16,6 +16,7 @@ import minuteDataset from './handlers/minute-dataset.mjs';
 import simulationRuns from './handlers/simulation-runs.mjs';
 import {registry,watchSnapshot} from './handlers/watch-summary.mjs';
 import {guiSnapshot} from './handlers/gui-snapshot.mjs';
+import {liveControl,canChange} from './handlers/live-policy.mjs';
 import {accountResponse} from './handlers/kis-account.mjs';
 import {swingHealth} from './handlers/swing-health.mjs';
 import {attachBoard, studySession} from './handlers/oci-board.mjs';
@@ -71,6 +72,7 @@ async function serveStatic(request, response, pathname) {
 }
 
 export function createLocalDashboardServer() {
+  const controls=process.env.PRISM_SWING_CONTROL ? liveControl(process.env.PRISM_SWING_CONTROL) : null;
   return createServer(async (incoming, outgoing) => {
     const host = incoming.headers.host ?? '127.0.0.1';
     let hostUrl;
@@ -79,6 +81,16 @@ export function createLocalDashboardServer() {
       return json(outgoing, 403, {message: '로컬 주소에서만 접근할 수 있습니다.'});
     }
     const url = new URL(incoming.url ?? '/', 'http://' + host);
+    if (url.pathname === '/api/gui/v1/live-policy') {
+      if (!controls || incoming.url!==url.pathname || !canChange(incoming)) return json(outgoing,403,{state:'disabled'});
+      try {
+        const change=JSON.parse(await bodyOf(incoming,1024));
+        await controls.update(change);
+        return json(outgoing,200,{state:'saved'});
+      } catch (err) {
+        return json(outgoing,err.message==='conflict'?409:422,{state:'unsaved'});
+      }
+    }
     if (url.pathname === '/api/gui/v1/watchlist') {
       if (incoming.method !== 'GET') return json(outgoing,405,{state:'read-only'});
       if (incoming.url !== url.pathname) return json(outgoing,400,{state:'invalid'});
@@ -108,6 +120,13 @@ export function createLocalDashboardServer() {
             ? await watchSnapshot(process.env.PRISM_WATCH_ROOT,url.searchParams)
             : await studySession(url.searchParams)
           : await attachBoard(await guiSnapshot(url.searchParams));
+        if (controls && result.status===200 && ['live-status','live-policy'].includes(result.body.view)) {
+          result.body.live=controls.snapshot();
+          // Keep account figures on the operator's same-origin status page.
+          if (result.body.view!=='live-status' || incoming.headers['sec-fetch-site']!=='same-origin') {
+            for (const row of result.body.live.items) row.estimate=null;
+          }
+        }
         return json(outgoing, result.status, result.body);
       } catch {
         return json(outgoing, 503, {state: 'not-ready'});
