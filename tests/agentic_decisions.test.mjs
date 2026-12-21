@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {AGENT_VERSION, LEGACY_AGENT_VERSION, agentActionLabel, agentReplay, validAgentDecision} from '../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
 import {POINT_A} from '../dashboard/swing/policy-lab/runtime/point-a.mjs';
 import {createRun} from '../netlify/functions/simulation-runs.mjs';
@@ -80,12 +83,48 @@ test('A1-v2 retrospective generation includes only already-published OCI Section
       const cbp232 = evidence.find(item => item.id === 'company:USCBP:section232:70580692');
       assert.ok(cbp232);
       assert.match(cbp232.text, /2026-12-04/);
-      assert.equal(body.reasoning.effort, 'max');
+      assert.equal(body.model, 'gpt-6.3-astra');
+      assert.equal(body.reasoning.effort, 'low');
       return Response.json({status: 'completed', output: [{content: [{type: 'output_text', text: JSON.stringify(opinion)}]}]});
     }};
   assert.deepEqual((await generateAgentDecision(args)).opinion, opinion);
-  assert.deepEqual(await generateAgentDecision({...args, key: ''}), saved);
+  assert.equal(saved.model, 'gpt-6.3-astra');
+  assert.equal(saved.effort, 'low');
+  assert.ok(validAgentDecision(saved,ticker,'retrospective'));
+  assert.ok(!validAgentDecision({...saved,effort:'unknown'},ticker,'retrospective'));
+  assert.deepEqual(await generateAgentDecision({...args, key: '', profile:{model:'gpt-6-luna',effort:'max'}}), saved);
   assert.equal(modelCalls, 1);
+});
+
+test('A1 sends the stored model and effort and never retries a bad preference with defaults',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'a1-settings-'));
+  const previous=process.env.PRISM_WATCH_ROOT;
+  process.env.PRISM_WATCH_ROOT=root;
+  t.after(async ()=>{
+    if(previous==null)delete process.env.PRISM_WATCH_ROOT;else process.env.PRISM_WATCH_ROOT=previous;
+    await rm(root,{recursive:true,force:true});
+  });
+  const store=async(table,_query,options)=>{
+    if (table===DECISIONS && options?.method==='POST') return [JSON.parse(options.body)];
+    if (table!==ARCHIVE) return [];
+    return [{observations:[{id:'prior',series:'SOLAR_DAILY',value:-1,availableAt:knownAt,observedAt:knownAt}]}];
+  };
+  let sent=0;
+  const args={ticker,date:day,mode:'retrospective',store,key:'fixture',clock:()=>Date.parse(captured),
+    fetcher:async (_,opts)=>{
+      sent++;
+      const request=JSON.parse(opts.body);
+      assert.equal(request.model,'gpt-6-luna');
+      assert.equal(request.reasoning.effort,'high');
+      return Response.json({status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify(opinion)}]}]});
+    }};
+  const path=join(root,'decision-model.json');
+  await writeFile(path,JSON.stringify({model:'gpt-6-luna',effort:'high',revision:1}));
+  const saved=await generateAgentDecision(args);
+  assert.deepEqual([saved.model,saved.effort],['gpt-6-luna','high']);
+  await writeFile(path,'{}');
+  await assert.rejects(generateAgentDecision(args),{code:'MODEL_UNAVAILABLE'});
+  assert.equal(sent,1);
 });
 
 test('CBP Section 232 implementation evidence is only available after its published timestamp', () => {

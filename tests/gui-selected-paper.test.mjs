@@ -56,6 +56,44 @@ test('no forwarded or cross-origin write and no model preparation route',async t
   }
 });
 
+test('Agentic Decision preference is shared, persistent and only writable from local controls',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'decision-model-'));
+  const previous={PRISM_WATCH_ROOT:process.env.PRISM_WATCH_ROOT,PRISM_PAPER_PYTHON:process.env.PRISM_PAPER_PYTHON};
+  t.after(async ()=>{
+    for (const [k,v] of Object.entries(previous)) {
+      if (v==null) delete process.env[k]; else process.env[k]=v;
+    }
+    await rm(root,{recursive:true,force:true});
+  });
+  Object.assign(process.env,{PRISM_WATCH_ROOT:root,PRISM_PAPER_PYTHON:'/usr/bin/python3'});
+  await writeFile(join(root,'symbols.json'),JSON.stringify({'005850':'에스엘','005930':'삼성전자'}));
+  const server=createLocalDashboardServer().listen(0,'127.0.0.1');
+  t.after(()=>server.close());
+  await once(server,'listening');
+  const origin='http://127.0.0.1:'+server.address().port;
+  const snapshot=async ticker=>(await (await fetch(origin+'/api/gui/v1/snapshot?view=agentic-decision&ticker='+ticker)).json()).decisionModel;
+  const save=(body,headers={})=>fetch(origin+'/api/gui/v1/decision-model',{method:'POST',headers:{origin,
+    'content-type':'application/json','sec-fetch-site':'same-origin','x-prism-policy':'inquiry-only',...headers},
+    body:JSON.stringify(body)});
+  const {model,effort,revision,editable}=await snapshot('005850');
+  assert.deepEqual({model,effort,revision,editable},{model:'gpt-6.3-astra',effort:'low',revision:0,editable:true});
+  const luna={model:'gpt-6-luna',effort:'max',revision:0};
+  for (const headers of [{origin:'http://example.org'},{'cf-connecting-ip':'127.0.0.1'},{'sec-fetch-site':'cross-site'}])
+    assert.equal((await save(luna,headers)).status,403);
+  for (const change of [{model:'other'},{effort:'bad'},{revision:-1},{revision:false},{action:'prepare'}])
+    assert.equal((await save({...luna,...change})).status,409);
+  const replies=await Promise.all([save(luna),save(luna)]);
+  assert.deepEqual(replies.map(r=>r.status).sort(),[200,409]);
+  assert.deepEqual(await replies.find(r=>r.ok).json(),{...luna,revision:1});
+  assert.equal((await snapshot('005930')).model,luna.model);
+  assert.equal((await save(luna)).status,409);
+  delete process.env.PRISM_PAPER_PYTHON;
+  assert.equal((await snapshot('005850')).editable,false);
+  assert.equal((await save({model,effort,revision:1})).status,403);
+  await writeFile(join(root,'decision-model.json'),JSON.stringify({...luna,model:'bogus',revision:1}));
+  assert.deepEqual(await snapshot('005930'),{state:'unavailable'});
+});
+
 test('scheduled decisions survive a missing live account and reject stale or mismatched evidence',async t=>{
   const {paperDecision}=await import('../server/handlers/selected-paper.mjs');
   const {createHash}=await import('node:crypto');

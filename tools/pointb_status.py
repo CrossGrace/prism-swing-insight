@@ -8,9 +8,11 @@ import subprocess
 from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
 
+from tools.decision_model import checked
+
 KST=ZoneInfo('Asia/Seoul')
 BASE=Path.home()/'.local/state/prism-agent-db1/paper'
-TASKS=[('collect','08:10','거시·기업 수집',30),('verify','08:35','조회 확인',40),('decision','08:40','Luna 모의 판단',50)]
+TASKS=[('collect','08:10','거시·기업 수집',30),('verify','08:35','조회 확인',40),('decision','08:40','AI 모의 판단',50)]
 LABEL={'MISSING':'미실행','CLOSED':'휴장','RUNNING':'진행 중','COLLECTED':'수집 완료',
        'VERIFIED':'7개 항목 확인','PARTIAL':'요약 일부 확인','PRICE_ONLY':'가격·거래량 판단 예정','FAILED':'실패','PAPER_READY':'호가 저장','ALREADY_SAVED':'저장됨',
        'OVERDUE':'시한 경과','PENDING':'실행 전','UNKNOWN':'확인 불가'}
@@ -49,7 +51,7 @@ def local(value):
     return datetime.fromisoformat(value).astimezone(KST).strftime('%H:%M:%S') if value else '—'
 
 
-def history_row(root, daydir, at):
+def history_row(root, daydir, at, *, show_model=False):
     day=daydir.name
     dec=load(daydir/'decision.json')
     verify=load(daydir/'verify.json')
@@ -71,6 +73,13 @@ def history_row(root, daydir, at):
                 and all(isinstance(answer[k],str) for k in ('rationale','warning'))):
             row.update(completed=local_end.isoformat(timespec='seconds'),
                        **{k:answer[k][:1000] for k in ('action','risk','rationale','warning')})
+            # Keep model metadata out of the next day's PREVIOUS_DECISIONS prompt.
+            if show_model and 'decisionModel' in plan:
+                try:
+                    profile = checked(plan['decisionModel'])
+                    row.update(model=profile['model'],effort=profile['effort'])
+                except ValueError:
+                    pass
             info=plan.get('inputs')
             if (isinstance(info,dict) and info.get('mode') in ('REFERENCE','PRICE_ONLY')
                     and all(type(info.get(k)) is int and 0<=info[k]<=7 for k in ('today','prior','history'))):
@@ -107,7 +116,7 @@ def summary(root,at,query=enabled):
             datetime.strptime(daydir.name,'%Y-%m-%d')
         except ValueError:
             continue
-        history.append(history_row(root,daydir,at))
+        history.append(history_row(root,daydir,at,show_model=True))
         recent.append([daydir.name]+[load(daydir/(k+'.json')).get('status','MISSING') for k,*_ in TASKS])
         if len(history)==7:
             break

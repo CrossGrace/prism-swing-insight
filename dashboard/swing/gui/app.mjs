@@ -35,7 +35,7 @@ function policyText(p) {
     + '\n분할 비중(%) ' + (p.weights.join(' / ') || missing) + '\n익절 목표(%) ' + (p.targets.join(' / ') || missing);
 }
 function describe(record) {
-  return [record.target_date, record.version?.split(':')[0], record.mode, record.action].map(fmt).join(' · ')
+  return [record.target_date, record.version?.split(':')[0], record.mode, record.action, record.modelLabel || '모델 미확인'].map(fmt).join(' · ')
     + '\n판단 근거 ' + fmt(record.rationale) + '\n자료 기준 ' + fmt(record.as_of) + ' · 완료 ' + fmt(record.completed_at)
     + (record.adjustment ? '\n조정안 · ' + policyText(record.adjustment) : '');
 }
@@ -244,7 +244,7 @@ function forwardPanel({forward:f,ticker}) {
   const root=panel('모의 운용 · '+ticker);
   root.classList.add('forward-paper');
   content.prepend(root);
-  const names={s1:'S1 · 삼성전자 반등 확인',r4:'R4 · 평가금 복리',r3:'R3 · 장중 비교',base:'고정 Point B',trial:'Point B + Luna',
+  const names={s1:'S1 · 삼성전자 반등 확인',r4:'R4 · 평가금 복리',r3:'R3 · 장중 비교',base:'고정 Point B',trial:'Point B + 장전 판단',
     pattern:'유사 패턴',drop:'급락 폭',flow:'거래량·약세 회피',rebound:'반등 확인'};
   const labels={PREOPEN:'장전',INTRADAY:'장중',MARKED:'마감',MISSING:'갱신 보류',UNKNOWN:'미확인'};
   const at=s=>new Date(s).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12:false});
@@ -310,6 +310,67 @@ function forwardPanel({forward:f,ticker}) {
   show();
 }
 
+function decisionModelPanel(setting) {
+  const root=panel('판단 모델');
+  root.className='decision-model';
+  content.prepend(root);
+  if (!setting.models) return add(root,'p','모델 설정을 읽지 못했습니다. 다시 조회해 주세요.','mi-warning');
+  const {models,efforts}=setting;
+  const current=add(root,'strong');
+  const updateLabel=()=>{current.textContent=models.find(m=>m.id===setting.model).name+' · '+setting.effort;};
+  updateLabel();
+  add(root,'small','OCI홀딩스·에스엘·삼성전자 공통 설정입니다. 다음 장전 판단부터 적용합니다.');
+  if (!setting.editable || !['127.0.0.1','localhost','[::1]'].includes(location.hostname)) {
+    add(root,'small','모델 변경은 로컬 대시보드에서 가능합니다.');
+    return;
+  }
+  const controls=add(root,'div',null,'model-controls');
+  function field(label) {
+    const wrap=add(controls,'label',label);
+    const field=add(wrap,'select');
+    field.setAttribute('aria-label',label);
+    return field;
+  }
+  const model=field('모델'), effort=field('추론 강도');
+  for (const m of models) add(model,'option',m.name).value=m.id;
+  for (const level of efforts) add(effort,'option',level).value=level;
+  model.value=setting.model;
+  effort.value=setting.effort;
+  const save=button(controls,'변경 저장',submit);
+  const status=add(root,'p');
+  status.setAttribute('role','status');
+  function changed() {
+    save.disabled=model.value===setting.model && effort.value===setting.effort;
+    status.textContent=save.disabled?'':'저장하면 세 종목에 함께 적용됩니다.';
+  }
+  model.onchange=()=>{
+    effort.value=model.value===setting.model?setting.effort:models.find(m=>m.id===model.value).effort;
+    changed();
+  };
+  effort.onchange=changed;
+  changed();
+  async function submit() {
+    const body={model:model.value,effort:effort.value,revision:setting.revision};
+    save.disabled=model.disabled=effort.disabled=true;
+    status.textContent='저장 중입니다.';
+    try {
+      const response=await fetch('/api/gui/v1/decision-model',{method:'POST',redirect:'error',credentials:'same-origin',
+        headers:{'content-type':'application/json','x-prism-policy':'inquiry-only'},body:JSON.stringify(body)});
+      const saved=await response.json();
+      if (!response.ok || saved.model!==body.model || saved.effort!==body.effort || saved.revision!==body.revision+1)
+        throw Error();
+      setting=saved;
+      updateLabel();
+      model.disabled=effort.disabled=false;
+      status.textContent='저장했습니다. 다음 장전 판단부터 적용합니다.';
+    } catch {
+      current.textContent='설정 재확인 필요';
+      status.textContent='저장 결과를 확인하지 못했습니다. 다시 조회해 주세요.';
+      button(status,'다시 조회',()=>refresh());
+    }
+  }
+}
+
 function render(data) {
   renderContent(data);
   if(data.forward && data.view==='paper-policy')forwardPanel(data);
@@ -332,6 +393,7 @@ function render(data) {
     }else add(card,'p','확인된 모의 원장이 없습니다.');
     add(card,'a','모의 체결과 수익률 보기 ↗').href='#/paper-policy/'+data.ticker;
   }
+  if(data.view==='agentic-decision' && data.decisionModel)decisionModelPanel(data.decisionModel);
 }
 
 function renderContent(data) {

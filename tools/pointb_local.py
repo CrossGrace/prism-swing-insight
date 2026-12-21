@@ -12,6 +12,7 @@ from tempfile import NamedTemporaryFile
 
 from mi_service.store import KST, decode, encode, instant, local_day, now, require, connect, digest
 from tools.agent_db import request
+from tools.decision_model import WATCH_ROOT, selection as decision_model
 from tools.local_luna import decide, write
 from mi_service.dbv1.read import reference_markdown
 from tools.pointb_status import history_row
@@ -198,13 +199,14 @@ def daily(target,result=None):
     remaining=int((end-datetime.now(KST)).total_seconds())-10
     require(remaining>0)
     web='REFERENCE' in inputs
-    answer=decide(dest,inputs,web=web,timeout=remaining)
+    profile=decision_model(WATCH_ROOT)
+    answer=decide(dest,inputs,model=profile['model'],effort=profile['effort'],web=web,timeout=remaining)
     require(web or answer['links']==[])
     allowed=['PRICE','FRED'] if 'FRED' in inputs else ['PRICE']
     plan=preview(data,previous,answer,allowed)
     require(decision_window(datetime.now(KST)) and plan['decisionEligible'] is False)
     write(dest/'plan.json',dict(plan,date=target,answer=answer,ids=allowed,records=ids,
-          inputs=info,asOf=cutoff,completed=now(),priceDigest=digest(data)))
+          inputs=info,asOf=cutoff,completed=now(),priceDigest=digest(data),decisionModel=profile))
     return 'PAPER_READY'
 
 

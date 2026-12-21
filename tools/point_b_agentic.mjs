@@ -13,6 +13,7 @@ import { adjustedLadder } from '../dashboard/swing/policy-lab/runtime/order-plan
 import { validateLadder } from '../dashboard/swing/policy-lab/capital-ladder.mjs';
 import { POINT_A } from '../dashboard/swing/policy-lab/runtime/point-a.mjs';
 
+const frozenAgent = Object.freeze({model:'gpt-6-luna',effort:'max'});
 const timestamp = value => unsupportedPrecision(value) ? NaN : marketTimestamp(value);
 
 const p = {
@@ -331,7 +332,8 @@ async function decide(date, input, capture, policyVersion = POINT_B_POLICY_V1) {
       cutoff, clock: () => now,
       fetcher,
     };
-    const a = await generateAgentDecision(args);
+    // Keep Point B's versioned research requests reproducible across dashboard edits.
+    const a = await generateAgentDecision({...args, profile:frozenAgent});
     const plan = await generateOrderPlan({ ...args, policy: p });
     const op = plan.opinion;
     const adjustment = adjustedLadder(p, op);
@@ -405,7 +407,7 @@ export async function runLocalPointBPaper({enabled = false, root, date, clock, a
     const request = JSON.parse(body);
     const input = JSON.parse(request.input);
     requireThat(stage && input.ticker === ticker && input.date === date && input.asOf === asOf
-      && request.model === 'gpt-6-luna' && request.reasoning?.effort === 'max'
+      && request.model === frozenAgent.model && request.reasoning?.effort === frozenAgent.effort
       && request.text.format.name === (stage === 'a1' ? 'prism_agent_a1' : 'prism_agent_order_plan'),
       'PAPER_REQUEST_INVALID');
     const requestSha256 = sha(body);

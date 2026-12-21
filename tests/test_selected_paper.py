@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tools import selected_paper as p, watchlist
+from tools import selected_paper as p, watchlist, decision_model
 from mi_service.kis_collector import Session
 
 
@@ -109,25 +109,46 @@ def test_missing_prefix_is_not_a_trade_and_no_reset_after_inception(tmp_path,sto
 def test_one_price_only_turn_per_day_and_none_on_manual_refresh(tmp_path,store,monkeypatch,ticker):
     calls=[]
     when=at(time='08:12')
+    if ticker=='005850':
+        decision_model.change(tmp_path,dict(model='gpt-6-luna',effort='max',revision=0))
+    expected=('gpt-6-luna','max') if ticker=='005850' else ('gpt-6.3-astra','low')
     monkeypatch.setattr(p,'prior_input',lambda *a:({'PRICE':[[100,100,100,100,1]]},200000))
     def infer(dest,evidence,**kw):
         assert not kw['web'] and set(evidence)=={'PRICE'}
+        assert (kw['model'],kw['effort'])==expected
         calls.append(dest)
         dest.mkdir(parents=True,exist_ok=False)
         prompt=p.POLICY+'\nexample\n'+p.encode(evidence)
-        p.save(dest/'request.json',dict(prompt=prompt,input_sha256=p.sha(prompt)))
-        p.save(dest/'answer.json',dict(answer=answer(),input_sha256=p.sha(prompt),model=p.MODEL,effort=p.EFFORT,
+        p.save(dest/'request.json',dict(prompt=prompt,input_sha256=p.sha(prompt),model=kw['model'],effort=kw['effort']))
+        p.save(dest/'answer.json',dict(answer=answer(),input_sha256=p.sha(prompt),model=kw['model'],effort=kw['effort'],
             start=when.isoformat(),end=when.isoformat(),web=False,web_searches=0))
         return answer()
     def call(time):
         return p.prepare(tmp_path,ticker,time,store,clock=lambda:time,infer=infer)
-    assert call(when)=='PAPER_READY' and call(when)=='ALREADY_SAVED'
+    assert call(when)=='PAPER_READY'
+    original=p.read(calls[0]/'plan.json')['decisionModel']
+    assert (original['model'],original['effort'])==expected
+    decision_model.change(tmp_path,dict(model='gpt-6.3-astra',effort='high',revision=original['revision']))
+    assert call(when)=='ALREADY_SAVED'
+    assert p.read(calls[0]/'plan.json')['decisionModel']==original
     assert p.update(tmp_path,ticker,at(),store=store)['status']=='PREOPEN'
     assert p.update(tmp_path,ticker,at(),'r3',store)['status']=='PREOPEN'
     assert call(at('2026-12-26'))=='CLOSED'
     with pytest.raises(ValueError):
         call(at(time='08:50'))
     assert len(calls)==1
+
+
+def test_invalid_decision_preference_blocks_dispatch(tmp_path,store,monkeypatch):
+    ticker=p.SYMBOLS[1]
+    monkeypatch.setattr(p,'prior_input',lambda *a:({'PRICE':[]},200000))
+    profile=dict(model='gpt-6.3-astra',effort='low',revision=1)
+    for invalid in [dict(profile,model='unknown'),dict(profile,effort='invalid'),
+                    dict(profile,revision=0),dict(profile,extra='field')]:
+        p.save(tmp_path/decision_model.FILE,invalid)
+        with pytest.raises(ValueError):
+            p.prepare(tmp_path,ticker,at(time='08:12'),store,clock=lambda:at(time='08:12'),
+                      infer=lambda *a,**kw:pytest.fail('unexpected dispatch'))
 
 
 def test_partial_turn_is_not_retried_or_backdated(tmp_path,store):

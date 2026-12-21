@@ -71,9 +71,9 @@ def test_mask_and_dispatch(tmp_path,monkeypatch):
         return SimpleNamespace(returncode=0,stdout='\n'.join(map(encode,events)).encode())
     monkeypatch.setattr(local_luna.subprocess,'run',execute)
     dest=tmp_path/'sample'
-    local_luna.decide(dest,packet)
+    local_luna.decide(dest,packet,model=pointb_blind.MODEL,effort=pointb_blind.EFFORT)
     with pytest.raises(FileExistsError):
-        local_luna.decide(dest,packet)
+        local_luna.decide(dest,packet,model=pointb_blind.MODEL,effort=pointb_blind.EFFORT)
 
 
 def test_clock_and_stale_board(tmp_path):
@@ -89,6 +89,7 @@ def test_clock_and_stale_board(tmp_path):
 @pytest.mark.parametrize('verify', [None,'FAILED','VERIFIED'])
 def test_price_only_still_decides_once_with_previous_log(tmp_path,monkeypatch,verify):
     monkeypatch.setattr(pb,'STATE',tmp_path)
+    monkeypatch.setattr(pb,'WATCH_ROOT',tmp_path)
     class Morning(datetime):
         @classmethod
         def now(cls,zone):
@@ -109,7 +110,8 @@ def test_price_only_still_decides_once_with_previous_log(tmp_path,monkeypatch,ve
     def unavailable(*a,**kw):
         raise ConnectionRefusedError
     monkeypatch.setattr(pb,'request',unavailable)
-    def opinion(folder,inputs,web,timeout):
+    def opinion(folder,inputs,web,timeout,model,effort):
+        assert (model,effort)==('gpt-6.3-astra','low')
         assert not web and inputs['PRICE'][-1]['volume']==11 and timeout>0
         assert 'FRED' not in inputs and 'private' not in str(inputs)
         assert [p['date'] for p in inputs['PREVIOUS_DECISIONS']]==[prior]
@@ -119,6 +121,7 @@ def test_price_only_still_decides_once_with_previous_log(tmp_path,monkeypatch,ve
     monkeypatch.setattr(pb,'decide',opinion)
     assert pb.daily(target)=='PAPER_READY'
     saved=decode((tmp_path/'sessions'/target/'plan.json').read_bytes())
+    assert saved['decisionModel']==dict(model='gpt-6.3-astra',effort='low',revision=0)
     assert saved['ids']==['PRICE'] and saved['inputs']['mode']=='PRICE_ONLY'
     assert saved['inputs']['history']==1 and saved['inputs']['issue']=='ConnectionRefusedError'
     assert pb.daily(target)=='ALREADY_SAVED'
@@ -134,12 +137,15 @@ def test_board_previous_decisions_are_dated_and_separate_from_failed_attempts(tm
             pb.save(tmp_path/'sessions'/day/'plan.json',dict(mode='PAPER_ONLY',decisionEligible=False,date=day,
                 completed=day+'T08:43:00+09:00',answer=dict(action='WAIT',risk='MEDIUM',warning='risk',
                     rationale='review',links=['private']),
+                    decisionModel=dict(model='gpt-6.3-astra',effort='low',revision=0),
                     inputs=dict(mode='PRICE_ONLY',today=0,prior=0,history=1,issue='private'),records={'private':'private'}))
     board=pointb_status.summary(tmp_path,t,lambda _: 'test')
     log=board['history']
     assert [x['date'] for x in log]==['2026-12-21','2026-12-18']
     assert log[0]['status']=='FAILED' and log[0]['reason']=='VERIFY_FAILED' and 'action' not in log[0]
     assert log[1]['action']=='WAIT' and log[1]['rationale']=='review'
+    assert log[1]['model']=='gpt-6.3-astra' and log[1]['effort']=='low'
+    assert 'model' not in pointb_status.history_row(tmp_path,tmp_path/'status'/'2026-12-18',t)
     assert log[1]['inputs']==dict(mode='PRICE_ONLY',today=0,prior=0,history=1)
     assert 'private' not in str(log)
     pb.save(tmp_path/'sessions/2026-12-18/plan.json',dict(date='2026-12-18',mode='LIVE'))
@@ -154,6 +160,7 @@ def test_no_reference_is_explicit_and_local_price_session_persists(tmp_path,monk
     assert not packet and not ids and info['issue']=='NO_DATA'
     def execute(cmd,**kw):
         assert 'web_search="disabled"' in cmd and '--ephemeral' not in cmd and 'resume' not in cmd
+        assert 'gpt-6.3-astra' in cmd and 'model_reasoning_effort="low"' in cmd
         prompt=kw['input'].decode()
         assert '블라인드' not in prompt and 'PREVIOUS_DECISIONS' in prompt
         with open(cmd[cmd.index('--output-schema')+1]) as f:
@@ -163,5 +170,6 @@ def test_no_reference_is_explicit_and_local_price_session_persists(tmp_path,monk
                 dict(type='turn.completed')]
         return SimpleNamespace(returncode=0,stdout='\n'.join(map(encode,events)).encode())
     monkeypatch.setattr(local_luna.subprocess,'run',execute)
-    local_luna.decide(tmp_path/'session',dict(PRICE=[dict(last=100,volume=20)],PREVIOUS_DECISIONS=[]))
+    local_luna.decide(tmp_path/'session',dict(PRICE=[dict(last=100,volume=20)],PREVIOUS_DECISIONS=[]),
+                      model='gpt-6.3-astra',effort='low')
     assert decode((tmp_path/'session/answer.json').read_bytes())['paper_morning']

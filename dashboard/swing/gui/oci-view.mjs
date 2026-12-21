@@ -66,7 +66,7 @@ export function decisionHistory({panel,add}, history) {
       row.reason==='VERIFY_FAILED' ? '자료 검증 실패 · 판단 미실행' : lookup(labels,row.status);
     add(line,'h3',row.date+' · '+result);
     if(row.action) {
-      add(line,'small',kst(row.completed)+' KST 완료');
+      add(line,'small',kst(row.completed)+' KST 완료 · '+(row.modelLabel||'모델 미확인'));
       if (row.inputs) {
         const {mode,today,prior,history}=row.inputs;
         const source=mode==='PRICE_ONLY' ? '가격·거래량만 사용' : `당일 요약 ${today}개 · 직전 거래일 요약 ${prior}개`;
@@ -256,7 +256,7 @@ function patternComparison({panel,add}, data) {
 }
 
 function showBook({panel,add}, data) {
-  const card=panel('Luna · 장중 모의 호가');
+  const card=panel('장중 모의 호가');
   if (!data?.book) add(card,'p','오늘 확인된 장중 모의 호가가 없습니다.');
   else {
     const b=data.book;
@@ -411,7 +411,7 @@ export function investmentDetail({add,button},box,run,loadMinute,journal) {
     add(box,'h3','과거 재생 결과');
   }
   if (run.id==='r3') {
-    add(box,'p','첫 매수 10% × Luna 배수 · 기본 간격 0.625% · 적극매수 간격 0.375% · 6차 한도 · 익절 7·9·11%');
+    add(box,'p','첫 매수 10% × 장전 판단 배수 · 기본 간격 0.625% · 적극매수 간격 0.375% · 6차 한도 · 익절 7·9·11%');
     const x=run.latest;
     const status={PENDING:'시작 대기',PREOPEN:'장전',INTRADAY:'장중',MARKED:'마감',CLOSED:'휴장'};
     let line='별도 모의 추적 ('+run.firstDay+'부터) · ';
