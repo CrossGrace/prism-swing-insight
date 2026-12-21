@@ -319,3 +319,18 @@ def test_new_issuer_registered_once_replayed_and_refreshed_without_paid_data(tmp
     assert sorted(requests)==dates[-2:]
     assert len(w.prices(fixture,ticker,'1d',T))==121
     assert len(w.prices(fixture,ticker,'1m',T))==760
+
+
+@pytest.mark.parametrize('change', [dict(prtt_rate='1.00'), dict(revl_issu_reas='01'), dict(acml_vol='0'),
+                                    dict(flng_cls_code='06'), dict(flng_cls_code='07')])
+def test_unadjusted_interim_dividend_restores_only_traded_bars(store, change):
+    raw = record(272500, '05')
+    assert w.append(store, SL, '1d', [(D, dict(raw, mod_yn='Y'))], T) == 1
+    assert not w.prices(store, SL, '1d', store.clock())
+    assert w.append(store, SL, '1d', [(D, raw)], w.shift(T, 1)) == 1
+    assert w.append(store, SL, '1d', [(D, raw)], w.shift(T, 2)) == 0
+    assert w.decode(w.prices(store, SL, '1d', store.clock())[0]['ohlcv'])['close'] == '272500'
+    with store.read() as db:
+        assert db.execute("SELECT count(*) FROM db1_raw").fetchone()[0] == 2
+    w.append(store, SL, '1d', [(D, dict(raw, **change))], w.shift(T, 3))
+    assert not w.prices(store, SL, '1d', store.clock())
