@@ -242,21 +242,16 @@ function paperView(data) {
 
 function render(data) {
   content.replaceChildren();
-  if (data.live) {
-    renderSelections(data,{add,panel,button,refresh});
-    if (data.view==='live-policy') return;
+  if (isLive(data.view)) {
+    const symbol=location.hash.match(/[/]([0-9]{6})$/)?.[1];
+    return renderSelections(data,{add,panel,button,refresh,symbol});
   }
   if (data.watch) {
     observer=renderWatch(data,{add,panel,button});
     return;
   }
-  if (data.view === 'live-status' && (!data.live || data.account?.state==='mock')) accountPanel(data, {add, panel, button});
   if (data.oci) renderOci({add, panel}, data);
   if (data.view==='paper-policy') return paperView(data);
-  if (data.view === 'live-status') {
-    if (data.series.length || !data.oci?.market) chart(data);
-    return;
-  }
   if (data.view === 'market-intelligence') {
     observer = renderMi(data.mi, selection, params => {
       selection = params;
@@ -272,26 +267,9 @@ function render(data) {
     for (const item of data.decisions) add(panel(fmt(item.target_date)), 'p', describe(item));
     return;
   }
-  if (data.view === 'live-policy') add(content, 'p', '실전 적용 정책은 미확인입니다. 선택한 모의 실행과 대조합니다. 실주문은 전송하지 않습니다.');
-  if (!data.runs.length && data.oci) return;
-  if (!data.runs.length) return add(content, 'p', '저장된 모의 실행이 없습니다.');
-  const select = add(content, 'select');
-  select.setAttribute('aria-label', '최근 모의 실행 최대 30건');
-  for (const run of data.runs) add(select, 'option', fmt(run.name) + ' · ' + fmt(run.created)).value = run.id;
-  select.value = data.selected;
-  select.onchange = () => refresh(select.value);
-  if (data.account?.state === 'mock') accountPanel(data, {add, panel, button});
-  if (data.view === 'live-policy') {
-    const log = panel('모의 실행 마지막 거래일 · ' + fmt(data.end));
-    for (const record of data.decisions) add(log, 'p', describe(record));
-    if (!data.orders?.length) add(log, 'p', '표시할 모의 주문이 없습니다.');
-    for (const row of data.orders ?? []) add(log, 'p', side(row) + ' · ' + fmt(row.stage) +
-      '차 · 지정가 ' + fmt(row.limit) + '원 · 배정 ' + fmt(row.weight) + '% · ' + fmt(row.status));
-  }
-  const policy = panel('모의 정책 · ' + fmt(data.policy.name));
-  policyPanel(data,policy);
 }
 
+const isLive=view=>view==='live-status' || view==='live-policy';
 let selection = {};
 const load = selectionLoader(render, reason => {
   if (location.hash === '#/market-intelligence' && reason !== 'auth') {
@@ -311,10 +289,17 @@ function refresh(run) {
   const tab = links.find(link => '#/'+link.dataset.tabId === location.hash.replace(/\/[0-9]{6}$/, '')) ?? links[0];
   for (const link of links) {
     link.setAttribute('aria-current', link === tab ? 'page' : 'false');
-    if (state) link.href='#/'+link.dataset.tabId+(ticker.selectedOptions[0]?.dataset.watch?'/'+ticker.value:'');
+    if (state) link.href='#/'+link.dataset.tabId+(!isLive(link.dataset.tabId) && ticker.selectedOptions[0]?.dataset.watch?'/'+ticker.value:'');
   }
   $('h1').textContent = tab.textContent;
   content.textContent = '저장 자료를 읽고 있습니다.';
+  const live=isLive(tab.dataset.tabId);
+  const controls=$('#symbol-controls');
+  if (controls) controls.hidden=live;
+  if (live) {
+    selection={};
+    return load({view:tab.dataset.tabId});
+  }
   if (tab.dataset.tabId !== 'market-intelligence' || $('#ticker').selectedOptions?.[0]?.dataset.watch) selection = {};
   return load({...selection, ticker: $('#ticker').value, view: tab.dataset.tabId, ...(run ? {run} : {})});
 }
@@ -346,14 +331,23 @@ async function populate() {
       if(row.watch) option.dataset.watch='1';
     }
     ticker.value=known.has(saved)?saved:ticker.options[0].value;
+    watchReady=true;
     state.textContent='';
   } catch {
     if(version===generation) state.textContent='관심종목 목록을 읽지 못했습니다. 다시 조회하십시오.';
   }
 }
-function navigate() {
+let watchReady=false;
+async function navigate() {
+  const liveRoute=!location.hash || isLive(location.hash.split('/')[1]);
+  if(state && !liveRoute && !watchReady) {
+    load.cancel();
+    const route=location.hash;
+    await populate();
+    if(route!==location.hash) return;
+  }
   const target=location.hash.match(/^#\/[a-z-]+\/([0-9]{6})$/)?.[1];
-  if(target && state) {
+  if(target && state && !liveRoute) {
     if(![...ticker.options].some(o=>o.value===target)) {
       load.cancel();
       ticker.selectedIndex=-1;
@@ -380,6 +374,5 @@ $('#refresh').onclick=async()=>{
   return /\/[0-9]{6}$/.test(location.hash)?navigate():choose();
 };
 window.addEventListener('hashchange',navigate);
-if(state) populate().then(navigate);
-else refresh();
+navigate();
 mountHealth(add);

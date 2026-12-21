@@ -92,18 +92,12 @@ export function renderWatch({watch:w,view,ticker},{add,panel,button}) {
       }
     }
   }
-  if(view==='live-status') return priceView();
   if(view==='market-intelligence') {
     companyView();
     return priceView();
   }
   const s=w.simulation, d=w.diagnostic;
   add(hero,'p','관심종목 조회 전용입니다. 이 화면에서는 주문을 전송하지 않습니다.');
-  if(view==='live-policy') {
-    add(hero,'strong','등록된 실전투자 정책이 없습니다.');
-    link(hero,'모의 결과 확인','paper-policy');
-    return;
-  }
   const candidate=s?.candidatePolicy==='R4'?'R4':'R3';
   if(s) {
     if(candidate==='R4') add(hero,'p','R4 · 장전에는 전날까지의 가격과 거래량만 사용했습니다. 장중에는 1분·5분 유사 패턴을 반영하고 현금과 보유 주식 평가액을 합쳐 주문 수량을 계산했습니다.');
@@ -185,20 +179,120 @@ export function renderWatch({watch:w,view,ticker},{add,panel,button}) {
   return observer;
 }
 
-export function renderSelections({live,view},{add,panel,button,refresh}) {
+// Each inquiry includes the same account. Never sum balances or per-policy limits.
+export function latestBalance(items) {
+  const latest=items.filter(r=>r.enabled && !r.changed && Number.isFinite(Date.parse(r.estimate?.at)))
+    .map(r=>r.estimate).sort((a,b)=>Date.parse(b.at)-Date.parse(a.at))[0];
+  if(!latest || latest.blocked || ![latest.cash,latest.stock,latest.equity].every(n=>Number.isSafeInteger(n) && n>=0))
+    return null;
+  return latest;
+}
+
+function balance(box,account,add) {
+  const summary=add(box,'div',null,'balance-summary');
+  const total=add(summary,'div',null,'balance-total');
+  add(total,'span','총평가금');
+  add(total,'b',won(account?.equity));
+  add(total,'small',account ? received(account.at)+' 저장 기준' :
+    '종목별 현황에서 평가금을 확인하십시오.');
+  const split=add(summary,'div',null,'balance-split');
+  for(const [label,amount] of [['총 예수금',account?.cash],['주식 평가액',account?.stock]]) {
+    const metric=add(split,'div');
+    add(metric,'span',label);
+    add(metric,'b',won(amount));
+  }
+  if(account) {
+    const {cash,stock,equity}=account;
+    if(cash+stock===equity && equity>0) {
+      const share=100*cash/equity;
+      const bar=add(split,'div',null,'balance-bar');
+      add(bar,'i').style.width=share+'%';
+      add(split,'small','현금 '+pct(share));
+      add(split,'small','주식 '+pct(100-share));
+    } else if(account.reconciled) {
+      add(split,'small','결제 예정액 '+won(account.settlement)+'을 총평가금에 반영했습니다.','balance-note');
+    }
+  }
+}
+
+function overview(box,items,local,open,{add,button}) {
+  const active=items.filter(r=>r.enabled).length;
+  if(local) balance(box,latestBalance(items),add);
+  else {
+    const summary=add(box,'div',null,'balance-summary');
+    const total=add(summary,'div',null,'balance-total');
+    add(total,'span','평가금 검증 중');
+    add(total,'b',active+'종목');
+    add(total,'small','예수금과 평가금은 로컬에서만 표시됩니다.');
+    const split=add(summary,'div',null,'balance-split');
+    for(const [label,count] of [['등록 종목',items.length],['정책 고정',items.filter(r=>r.policy && !r.changed).length]]) {
+      const metric=add(split,'div');
+      add(metric,'span',label);
+      add(metric,'b',count+'종목');
+    }
+  }
+  const flow=add(box,'div',null,'balance-flow');
+  add(flow,'h3','총자산 추이');
+  add(flow,'span','일별 잔고가 쌓이면 예산 증감과 종목별 기여도를 표시할 수 있습니다.');
+  const title=add(box,'div',null,'live-line');
+  add(title,'h3','종목별 운용 계획');
+  add(title,'b','검증 ON '+active+' / '+items.length);
+  for(const row of items) {
+    const link=button(box,null,()=>open(row.ticker));
+    link.className='plan-row';
+    const company=add(link,'span');
+    add(company,'b',row.name);
+    add(company,'small',row.ticker);
+    const detail=add(link,'span');
+    const policy=row.choices.find(c=>c.id===row.policy);
+    add(detail,'b',row.changed?'정책 재확인':policy?.name??'정책 미지정');
+    const prefs=row.sizing;
+    if(prefs && !row.changed) add(detail,'small',(prefs.basis==='equity'?'총평가금':won(prefs.fixed))+' × '+pct(prefs.percent));
+    add(link,'span',row.enabled?'검증 ON':'OFF',row.enabled?'plan-state is-enabled':'plan-state');
+    add(link,'span','›').setAttribute('aria-hidden','true');
+  }
+  add(box,'small','운용 계획은 실제 보유 비중과 다를 수 있습니다.','plan-note');
+}
+
+export function renderSelections({live,view},{add,panel,button,refresh,symbol}) {
   const editing=view==='live-policy';
   const local=['localhost','127.0.0.1','[::1]'].includes(location.hostname);
-  const box=panel(editing?'실투 정책설정':'종목별 운용 현황');
+  const box=panel(editing?'실투 정책설정':'계좌 현황');
   box.className='live-board';
-  add(box,'p',editing?'정책과 운용금 기준을 고정합니다. 변경하려면 먼저 현황에서 OFF로 전환하십시오.':
-    '고정한 운용금 기준과 한국투자증권의 미수 없는 매수 한도를 함께 적용합니다.');
+  const items=live.items;
+  if(!items.length) {
+    add(box,'p','등록된 실전투자 정책과 계좌 정보를 확인할 수 없습니다.');
+    return;
+  }
+  const selected=items.find(r=>r.ticker===symbol);
+  const open=ticker=>{location.hash='#/live-status'+(ticker?'/'+ticker:'');};
+  if(!editing) {
+    const nav=add(box,'div',null,'live-switch');
+    nav.setAttribute('role','group');
+    nav.setAttribute('aria-label','현황 선택');
+    button(nav,'종합 현황',()=>open()).setAttribute('aria-pressed',String(!symbol));
+    button(nav,'종목별 현황',()=>open(selected?.ticker??items.find(r=>r.enabled)?.ticker??items[0].ticker))
+      .setAttribute('aria-pressed',String(!!symbol));
+    if(symbol) {
+      const tabs=add(box,'div',null,'live-symbols');
+      for(const row of items) button(tabs,row.name,()=>open(row.ticker))
+        .setAttribute('aria-pressed',String(row===selected));
+    }
+  }
+  if(symbol && !selected) add(box,'p','실전투자에 등록되지 않은 종목입니다.','mi-warning');
+  if(editing) add(box,'p','정책과 운용금 기준을 고정합니다. 변경하려면 먼저 종목별 현황에서 OFF로 전환하십시오.');
   add(box,'strong','현금 전용 · 미수·신용 금지 · 실주문 전송 차단','live-notice');
+  if(!editing && !symbol) return overview(box,items,local,open,{add,button});
   if(!local) add(box,'p','조회 전용입니다. 정책 변경과 ON·OFF는 로컬 대시보드에서 가능합니다.');
-  const cards=add(box,'div',null,'live-cards');
-  for(const row of live.items) {
+  const cards=add(box,'div',null,editing?'live-cards':'live-cards live-detail');
+  for(const row of items) {
+    if(!editing && row!==selected) continue;
     const {ticker,name,choices,policy,enabled,estimate:e}=row;
     const card=add(cards,'article',null,'live-card');
     card.dataset.symbol=ticker;
+    if(editing && row===selected) {
+      card.classList.add('live-selected');
+    }
     const head=add(card,'div',null,'live-line');
     add(head,'h3',name);
     add(head,'small',ticker);
@@ -285,6 +379,7 @@ export function renderSelections({live,view},{add,panel,button,refresh}) {
       toggle.disabled=!local || !enabled && (!current || row.changed);
       if(enabled && !row.changed) button(actions,'평가금 갱신',()=>save('refresh')).disabled=!local;
       if(current && !row.changed) add(card,'p','첫 매수 · 운용금의 '+current.weight[0]+'%');
+      if(enabled && !e && !row.changed) add(card,'small',local?'저장된 평가금이 없습니다.':'계좌 금액은 로컬에서만 표시됩니다.');
       if(enabled && e && !row.changed) {
         const list=add(card,'dl');
         for(const [label,amount] of [['총평가금',won(e.equity)],['예수금',won(e.cash)],['주식 평가액',won(e.stock)],
@@ -303,5 +398,6 @@ export function renderSelections({live,view},{add,panel,button,refresh}) {
     }
     const link=add(card,'a',editing?'모의 결과 보기 ↗':current?'고정 정책 보기 ↗':'정책 선택하기 ↗');
     link.href='#/'+(editing?'paper-policy':'live-policy')+'/'+ticker;
+    if(editing && row===selected) card.scrollIntoView({block:'nearest'});
   }
 }
