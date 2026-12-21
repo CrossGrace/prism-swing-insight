@@ -9,7 +9,14 @@ keep this file to "what to always know" and "where to look first".
 - Hooks: `.codex/hooks.json` (trust once with `/hooks`) and `.claude/settings.json`, both calling `tools/harness/hook.py`
 - `tests/test_harness_layers.py` checks that these layers still agree.
 
-## Local PRISM watchlist
+## PRISM Swing on local WSL
+
+For Swing dashboard changes, verification, deployment or handoff, read [CODEX.MD](CODEX.MD)
+and the [WSL release procedure](docs/LOCAL_RELEASE_DEPLOYMENT_ko.md) first.
+Verify merged main on local Stage (8284) before promoting release. Confirm the running
+production origin (8283) and the authenticated Cloudflare Quick Tunnel separately.
+
+### Local PRISM watchlist
 
 For WSL watchlist enrollment, local DB coverage/repair, preopen checks and minute
 diagnostics, read [CODEX.MD](CODEX.MD) and use [prism-watchlist](skills/prism-watchlist/SKILL.md).

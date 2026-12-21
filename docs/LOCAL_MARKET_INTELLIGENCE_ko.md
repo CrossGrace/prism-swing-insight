@@ -4,27 +4,27 @@ Market Intelligence, Agent Decision, 주문 계획, 분봉 데이터, 시뮬레�
 
 ## 독립 시황 화면의 관리 실행
 
-공용 시황 리더가 포함된 버전에서만 사용합니다. 두 대시보드의 서비스 환경 파일과 별도 릴리스 관리자 실행 환경에 같은 `PRISM_MI_PORT`와 `PRISM_MI_LANE=archive`를 함께 지정합니다. 포트는 실제 확인한 127.0.0.1 서비스의 1~65535 사이 십진수이며 앞자리 0, 공백, 대시보드 자체 포트를 허용하지 않습니다. 자정 실행도 같은 설정을 새 대시보드에 전달합니다. 수집기 설정과 키는 공유하지 않습니다.
+[WSL 대시보드의 배포 경로](LOCAL_RELEASE_DEPLOYMENT_ko.md)를 먼저 확인합니다. 시황 조회에는 각 환경에 맞는 `PRISM_MI_PORT`와 `PRISM_MI_LANE=archive`를 함께 지정합니다. 포트는 확인된 루프백 포트여야 하며 대시보드 자체 포트와 달라야 합니다. 수집기 설정과 키는 공유하지 않습니다.
 
-두 변수 모두 없으면 관리 실행기는 기존 실행 방식을 유지합니다. 독립 리더 화면은 미설정 시 이용 불가입니다. 한쪽만 있거나 값이 잘못되면 관리 실행을 거부합니다. 시황 연결 확인은 일반 상태 점검과 별도로 `/api/gui/v1/snapshot?view=market-intelligence&ticker=010060&series=1d` 응답의 archive, pit, 날짜, 출처와 차트를 대조합니다. 아래 저장 위치는 기존 앱 데이터용입니다.
+두 변수 모두 없으면 독립 리더 화면은 이용 불가입니다. 시황 화면은 `/api/gui/v1/snapshot?view=market-intelligence&ticker=010060&series=1d` 응답의 archive, pit, 날짜, 출처와 차트를 대조합니다. 아래는 운영과 분리한 개발 환경용입니다.
 
 ## 저장 위치
 
 기본 저장 위치는 `/workspace/scratch/prism/4_local_database/prism.sqlite`입니다. `PRISM_STORAGE_ROOT`로 다른 저장소를 지정할 수 있습니다. SQLite 파일은 사용자 전용 권한으로 생성됩니다.
 
-처음 실행한 로컬 저장소에는 기본 종목 수집 설정만 들어 있습니다. 이전 원격 데이터는 자동 복사하지 않습니다. GitHub Actions 실행에서 받은 `prism.sqlite` 스냅샷을 반영하려면 서버를 종료한 뒤 파일을 `4_local_database/prism.sqlite`에 놓고 다시 시작합니다.
+처음 실행한 로컬 저장소에는 기본 종목 수집 설정만 들어 있습니다. 운영 저장소와 겹치지 않는 전용 경로를 사용합니다.
 
 ```bash
-export PRISM_STORAGE_ROOT=/workspace/scratch/prism
+export PRISM_STORAGE_ROOT="$(mktemp -d)"
 ```
 
 ## 로컬 화면 실행
 
 ```bash
-node server/local-dashboard.mjs
+PRISM_LOCAL_PORT=18283 node server/local-dashboard.mjs
 ```
 
-기본 주소는 `http://127.0.0.1:8283`입니다. 포트는 `PRISM_LOCAL_PORT`로 바꿀 수 있습니다. 서버는 loopback 주소에서만 열려 다른 장치나 외부 사용자가 직접 접속할 수 없습니다.
+예시 주소는 `http://127.0.0.1:18283`입니다. 사용 중이면 다른 빈 루프백 포트를 지정합니다. 공유 Stage와 운영 포트는 사용하지 않습니다.
 
 Policy Lab의 **분봉 데이터** 메뉴에서 검증된 분봉 JSON을 가져와 로컬 SQLite에 저장할 수 있습니다. Market Intelligence 및 Agent Decision 탭은 같은 로컬 저장소에서 기록을 읽습니다. 화면에서 AI 판단을 새로 생성하려면 `OPENAI_API_KEY`가 필요합니다.
 
@@ -34,11 +34,9 @@ Policy Lab의 **분봉 데이터** 메뉴에서 검증된 분봉 JSON을 가져�
 
 ### 활성화 전 확인
 
-- [로컬 릴리스 관리자](LOCAL_RELEASE_DEPLOYMENT_ko.md)와 활성 릴리스 양쪽의 커밋을 확인합니다. 관리자 자체도 이 변경이 포함된 버전이어야 합니다. 이전 관리자에서 대시보드만 업데이트하면 수집기가 시작되지 않습니다.
 - 서비스 계정의 Node.js 22에서 `node:sqlite`를 확인합니다. `PRISM_MI_PYTHON`은 `pandas-market-calendars==5.3.1.2`와 서울 시간대를 사용할 수 있는 Python 실행 파일의 절대 경로입니다. 같은 계정에서 `tools/market_intelligence_calendar.py`의 해당일 국내장과 직전 미국장 마감 시각을 확인합니다.
 - `PRISM_STORAGE_ROOT` 아래 `4_local_database/prism.sqlite`의 경로와 쓰기 권한, OCI홀딩스(010060) 구독, 루프백 대시보드, PC 시각과 절전 설정을 확인합니다. 같은 DB·종목·시간에 다른 수집 예약이 있으면 활성화를 보류합니다. 기존 08:50과 09:10 작업은 그대로 둡니다.
 - 별도 활성화 시 관리자 환경에서만 `PRISM_LOCAL_MI_ENABLED=1`을 지정합니다. 공급자 설정 이름은 `FRED_API_KEY`, `DART_API_KEY`, `DART_CORP_CODE_010060`, `PERPLEXITY_API_KEY`입니다. 값은 명령행·로그에 넣지 않습니다. 대시보드·빌드·달력 프로세스에는 전달하지 않습니다.
-- 진입점은 `node deploy/local-release-manager.mjs`입니다. 작업자를 따로 예약하지 않습니다. 검증된 활성 버전의 루프백 응답 확인 후 수집기 한 개를 시작합니다. 교체·종료 시 함께 중지합니다. 프로세스가 종료되면 관리자가 다음 상태 확인 때 복구합니다.
 
 ### 판정 및 복구
 
@@ -83,7 +81,7 @@ LC04_IN_PROCESS=1 timeout 30s node --max-old-space-size=256 --test --test-concur
 Market Intelligence 수집에는 제공자 키가 필요합니다. 키는 셸 환경변수나 개인 `.env` 로더로 설정하고 저장소에 커밋하지 않습니다.
 
 ```bash
-export PRISM_STORAGE_ROOT=/workspace/scratch/prism
+export PRISM_STORAGE_ROOT="$(mktemp -d)"
 export FRED_API_KEY=...
 export PERPLEXITY_API_KEY=...
 export OPENAI_API_KEY=...

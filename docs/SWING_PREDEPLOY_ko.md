@@ -4,7 +4,7 @@
 
 - `main`: 최신 통합 코드. PR 및 main push에서 CI와 Swing predeploy를 실행한다.
 - `release`: 승인된 main SHA만 fast-forward한다. 강제 push 및 자동 배포 승격 금지.
-- PRISM의 기본 운영은 로컬 WSL 실행과 Cloudflare 외부 접근이다. 이 문서와 워크플로는 빌드·브라우저 검증만 수행하고 사이트 CD 연결이나 배포를 설정하지 않는다. 사이트 CD 연결은 별도 운영 담당이 관리한다.
+- GitHub Actions는 빌드와 검증만 수행한다. [WSL 배포 절차](LOCAL_RELEASE_DEPLOYMENT_ko.md)에 따라 로컬 Stage에서 병합본을 확인하고, 운영 전환 후 Cloudflare Quick Tunnel에서 검증한다.
 - GitHub Actions 사용량과 artifact 저장 용량은 GitHub 요금 정책의 적용을 받는다.
 
 ## 배포 없는 빌드 / 검증
@@ -47,12 +47,11 @@ CI / Report data safety / Swing predeploy가 정확한 main push SHA에 대해 �
 artifact가 만료되면 해당 main push의 Swing predeploy 실행을 GitHub Actions에서 다시 실행한다.
 수동 workflow_dispatch 실행은 연구용으로 사용할 수 있으나 release gate의 push 검증을 대신하지 않는다.
 
-사용자가 운영 배포를 명시적으로 승인한 경우에만:
+로컬 Stage에서 해당 SHA를 검증하고 운영 배포 승인을 받은 경우에만 다음 명령을 실행한다.
 
 ```bash
 python tools/swing_release_gate.py <40-character-main-SHA> --promote
 ```
 
-이는 GitHub `release` ref를 non-force 방식으로 갱신한다. 연결된 site CD가 이 ref를 감시한다면
-외부 배포가 시작될 수 있으며, site CD 연결과 실제 배포는 별도 운영 담당이 관리한다.
-직접 GitHub UI에서 release를 수정하면 이 스크립트를 우회할 수 있으므로 branch protection은 별도 설정한다.
+이 명령은 GitHub의 `release` 브랜치만 순방향으로 갱신한다.
+[운영 전환과 외부 확인](LOCAL_RELEASE_DEPLOYMENT_ko.md)까지 수행한 뒤 반영 결과를 보고한다.
