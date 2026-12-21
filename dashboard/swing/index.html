@@ -255,14 +255,14 @@
           <p id="forward-coverage"></p>
           <div class="table-wrap"><table aria-label="전진 검증 정책 비교">
             <thead><tr><th scope="col">정책</th><th scope="col">비용·지연</th><th scope="col">청산 수익률</th>
-              <th scope="col">Luna 비용 포함</th><th scope="col">낙폭</th><th scope="col">승 / 완료</th></tr></thead>
+              <th scope="col">Agentic 비용 포함</th><th scope="col">낙폭</th><th scope="col">승 / 완료</th></tr></thead>
             <tbody id="forward-paper-rows"></tbody>
           </table></div>
           <details><summary>미충족 검토 항목</summary><ul id="forward-checks"></ul></details>
           <details><summary>장 마감 기준 정책 간 평가액 차이 · 20bp</summary>
             <div class="table-wrap"><table aria-label="전진 검증 일별 평가 차이">
               <thead><tr><th scope="col">거래일</th><th scope="col">매크로 의견</th>
-                <th scope="col">지정가 − M11</th><th scope="col">Luna − 지정가</th></tr></thead>
+                <th scope="col">지정가 − M11</th><th scope="col">Agentic − 지정가</th></tr></thead>
               <tbody id="forward-paired-rows"></tbody>
             </table></div>
           </details>
@@ -285,7 +285,7 @@
           <label class="field">체결 조건 <select id="v3-case"></select></label>
         </div>
         <div class="table-wrap"><table aria-label="V3 정책 성과 비교">
-          <thead><tr><th scope="col">정책</th><th scope="col">비용 후 수익</th><th scope="col">최대 낙폭</th><th scope="col">승 / 완료</th><th scope="col">평균 이익 / 손실</th><th scope="col">Profit Factor</th><th scope="col">Luna 의견</th><th scope="col">API 비용</th></tr></thead>
+          <thead><tr><th scope="col">정책</th><th scope="col">비용 후 수익</th><th scope="col">최대 낙폭</th><th scope="col">승 / 완료</th><th scope="col">평균 이익 / 손실</th><th scope="col">Profit Factor</th><th scope="col">Agentic 의견</th><th scope="col">API 비용</th></tr></thead>
           <tbody id="v3-rows"></tbody>
         </table></div>
         <canvas id="v3-equity" aria-label="M11과 고정·변동성 지정가의 일별 잔고 그래프" role="img"></canvas>
@@ -295,7 +295,7 @@
         <h2 id="v3-provider-heading">시황 공급자 비교</h2>
         <p id="v3-provider-note" role="status">공급자별 호출 원장이 있으면 비교할 수 있습니다.</p>
         <div class="table-wrap"><table aria-label="공급자별 실험">
-          <thead><tr><th scope="col">실험</th><th scope="col">검증 상태</th><th scope="col">시황 수신일</th><th scope="col">Luna 관측</th><th scope="col">수익률</th></tr></thead>
+          <thead><tr><th scope="col">실험</th><th scope="col">검증 상태</th><th scope="col">시황 수신일</th><th scope="col">Agentic 관측</th><th scope="col">수익률</th></tr></thead>
           <tbody id="v3-provider-rows"></tbody>
         </table></div>
         <div class="table-wrap"><table aria-label="공급자별 API 비용과 지연">
@@ -307,7 +307,7 @@
         <h2 id="v3-history-title">과거 시점 실험</h2>
         <p id="v3-history-status"></p>
         <div class="table-wrap"><table aria-label="B01~B05 실험">
-          <thead><tr><th scope="col">실험</th><th scope="col">검증 상태</th><th scope="col">Luna 응답 / 예정</th><th scope="col">반영</th><th scope="col">순수익</th><th scope="col">최대 낙폭</th></tr></thead>
+          <thead><tr><th scope="col">실험</th><th scope="col">검증 상태</th><th scope="col">Agentic 응답 / 예정</th><th scope="col">반영</th><th scope="col">순수익</th><th scope="col">최대 낙폭</th></tr></thead>
           <tbody id="v3-history-rows"></tbody>
         </table></div>
         <p id="v3-history-attribution"></p>
@@ -333,7 +333,7 @@
           </table></div>
           <p id="v3-audit-status"></p>
           <details><summary>판단별 증분 손익과 감사 기록</summary>
-            <div class="table-wrap"><table aria-label="Luna 판단 감사 기록">
+            <div class="table-wrap"><table aria-label="Agentic 판단 감사 기록">
               <thead><tr><th scope="col">판단 ID</th><th scope="col">상태</th><th scope="col">판단</th><th scope="col">증분 손익</th></tr></thead>
               <tbody id="v3-audit"></tbody>
             </table></div>
@@ -347,10 +347,10 @@
           <div class="v3-controls">
             <label class="field">공급자 정책 <select id="v3-policy"><option value="">전체 비교</option></select></label>
             <label class="field">1분봉 JSON <input id="v3-dataset" type="file" accept=".json,application/json" required></label>
-            <label class="field">시장·Luna 증거 JSON <input id="v3-evidence" type="file" accept=".json,application/json"></label>
+            <label class="field">시장·Agentic 증거 JSON <input id="v3-evidence" type="file" accept=".json,application/json"></label>
           </div>
           <fieldset class="v3-flags">
-            <legend>V3 기본 정책 비교에서 사용할 Luna 기능</legend>
+            <legend>V3 기본 정책 비교에서 사용할 Agentic 기능</legend>
             <label><input type="checkbox" value="market" checked> 시장 판단</label>
             <label><input type="checkbox" value="buy" checked> 매수 판단</label>
             <label><input type="checkbox" value="sell" checked> 매도 판단</label>
@@ -366,12 +366,12 @@
     </section>
     <section id="research-v4" hidden>
       <details class="panel" id="v4-audit">
-        <summary>V4 비교 및 Luna 감사</summary>
+        <summary>V4 비교 및 Agentic 감사</summary>
         <label class="field">비교 결과 JSON <input id="v4-report-file" type="file" accept=".json,application/json"></label>
         <p id="v4-audit-status" role="status"></p>
         <div class="table-wrap">
           <table aria-label="V4 비교 결과" id="v4-audit-table" hidden>
-            <thead><tr><th scope="col">전략</th><th scope="col">Luna</th><th scope="col">응답 / 반영</th>
+            <thead><tr><th scope="col">전략</th><th scope="col">Agentic</th><th scope="col">응답 / 반영</th>
               <th scope="col">커버리지</th><th scope="col">순수익률</th>
               <th scope="col">최대 낙폭</th><th scope="col">매수 체결 / 주문</th></tr></thead>
             <tbody id="v4-audit-rows"></tbody>
@@ -440,11 +440,11 @@
               <p id="copy-policy-status" role="status"></p>
             </section>
             <section id="provider-detail" class="panel" hidden>
-              <h2>적용 정책 및 Luna 판단</h2>
+              <h2>적용 정책 및 Agentic 판단</h2>
               <dl class="params" id="provider-parameters"></dl>
               <p id="provider-evidence-status"></p>
               <div id="provider-decisions" class="table-wrap" hidden>
-                <table aria-label="Luna 판단과 주문 반영">
+                <table aria-label="Agentic 판단과 주문 반영">
                   <thead><tr><th scope="col">완료 시각</th><th scope="col">판단 구분</th>
                     <th scope="col">판단</th><th scope="col">주문 반영</th><th scope="col">근거</th><th scope="col">판단 ID</th></tr></thead>
                   <tbody id="provider-decision-rows"></tbody>

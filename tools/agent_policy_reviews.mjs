@@ -173,19 +173,19 @@ async function askPolicyReview(key, input, fetcher) {
     const body = await response.json();
     if (body.status !== 'completed') {
       if (body.incomplete_details?.reason === 'max_output_tokens') {
-        throw new AgentDecisionError('Luna 검토 응답이 출력 한도에 도달했습니다. 다시 실행하세요.', 502, 'luna_max_output_tokens');
+        throw new AgentDecisionError('Agentic 검토 응답이 출력 한도에 도달했습니다. 다시 실행하세요.', 502, 'luna_max_output_tokens');
       }
       if (body.incomplete_details?.reason === 'content_filter') {
-        throw new AgentDecisionError('Luna 검토 응답이 안전 필터에서 중단되었습니다.', 502, 'luna_content_filter');
+        throw new AgentDecisionError('Agentic 검토 응답이 안전 필터에서 중단되었습니다.', 502, 'luna_content_filter');
       }
-      throw new AgentDecisionError('Luna 검토 응답이 완료되지 않았습니다. 다시 실행하세요.', 502, 'luna_incomplete');
+      throw new AgentDecisionError('Agentic 검토 응답이 완료되지 않았습니다. 다시 실행하세요.', 502, 'luna_incomplete');
     }
     const output = body.output.flatMap(item => item.content ?? []).filter(item => item.type === 'output_text')
       .map(item => item.text).join('');
     return {opinion: JSON.parse(output), usage: body.usage ?? null};
   } catch (error) {
     if (error instanceof AgentDecisionError) throw error;
-    throw new AgentDecisionError('오늘 PointA 검토를 생성하지 못했습니다. Luna API 연결과 실행 상태를 확인하세요.', 502);
+    throw new AgentDecisionError('오늘 PointA 검토를 생성하지 못했습니다. Agentic API 연결과 실행 상태를 확인하세요.', 502);
   }
 }
 
@@ -224,7 +224,7 @@ export async function generatePointAPolicyReview({store, key, ticker = POINT_A.d
   const journal = expected.map(day => compactPointAReviewJournal(dailyByDate.get(day)));
   const asOf = new Date(now).toISOString();
   const evidence = [...journal, ...current];
-  if (!key?.trim()) throw new AgentDecisionError('서버의 Luna API 연결이 설정되지 않았습니다.', 503);
+  if (!key?.trim()) throw new AgentDecisionError('서버의 Agentic API 연결이 설정되지 않았습니다.', 503);
   const {opinion, usage} = await askPolicyReview(key.trim(), {
     ticker, date, asOf, company: 'OCI홀딩스', policy: POINT_A,
     journal, currentEvidence: current,

@@ -37,7 +37,7 @@ const marketSupport = new Set(['KOSPI_MINUTE', 'KOSDAQ_MINUTE', 'KOSPI_DAILY', '
   'SECTOR_DAILY', 'CHIPS_DAILY', 'RATE_DECISION', 'SP500', 'NASDAQ', 'US10Y', 'KRWUSD', 'FOREIGN_FLOW', 'INSTITUTION_FLOW']);
 
 export function decisionTimeline(rows, ticker, snapshot, memories) {
-  if (!Array.isArray(rows) || rows.length > 4096) throw new Error('Luna 판단 기록 배열을 확인하세요.');
+  if (!Array.isArray(rows) || rows.length > 4096) throw new Error('Agentic 판단 기록 배열을 확인하세요.');
   const ids = new Set(), requestKeys = new Set();
   const accepted = [], audit = [];
   for (const row of rows) {

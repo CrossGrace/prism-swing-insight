@@ -1,7 +1,7 @@
 import {SOURCE_ARMS} from './v3-provider-study.mjs';
 import {MARKET_SERIES} from './runtime/v3-market.mjs';
 import {SCENARIOS} from './runtime/v3-terms.mjs';
-import {providerRuns, providerStatuses} from './v3-runs.mjs';
+import {experimentLabel, providerRuns, providerStatuses} from './v3-runs.mjs';
 
 const element = id => document.getElementById('v3-' + id);
 const format = new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 2});
@@ -23,9 +23,9 @@ let referenceRequest;
 const policies = SOURCE_ARMS.filter(([id]) => id !== 'S00');
 const policySelect = element('policy');
 for (const [id, label] of policies) {
-  policySelect.add(new Option(id + ' · ' + label, id));
+  policySelect.add(new Option(id + ' · ' + experimentLabel(label), id));
 }
-for (const [index, scenario] of SCENARIOS.entries()) element('case').add(new Option(scenario.id, index));
+for (const [index, scenario] of SCENARIOS.entries()) element('case').add(new Option(experimentLabel(scenario.id), index));
 
 function addRow(table, values) {
   const row = table.insertRow();
@@ -151,7 +151,7 @@ function render() {
   }
   element('audit-status').textContent = report.audit.length
     ? '판단 기록 ' + report.audit.length + '건 · 기여도 계산 ' + window.attribution.length + '건'
-    : '이 기간의 Luna 판단 원장이 없습니다.';
+    : '이 기간의 Agentic 판단 원장이 없습니다.';
   element('export').disabled = false;
   renderProviders();
   renderHistory();
@@ -165,14 +165,14 @@ function renderHistory() {
   rows.replaceChildren();
   timeline.replaceChildren();
   const smoke = source?.authenticatedSmoke;
-  const verified = smoke ? ' · 실제 Luna 응답 ' + smoke.observations + '건 · Time Machine ' + smoke.newsSessions + '일' : '';
+  const verified = smoke ? ' · 실제 Agentic 응답 ' + smoke.observations + '건 · Time Machine ' + smoke.newsSessions + '일' : '';
   element('history-status').textContent = source
     ? source.period.join(' ~ ') + ' · ' + source.cadence + '분 간격 · 과거 뉴스 확인 ' + source.newsSessions + '일' + verified
     : '과거 시점 비교 자료를 제공하지 않은 실행입니다.';
   for (const row of source?.rows ?? []) {
     const tr = rows.insertRow();
     const link = document.createElement('a');
-    link.textContent = row.id + ' · ' + row.label;
+    link.textContent = row.id + ' · ' + experimentLabel(row.label);
     link.href = '#results/v3-m70-' + row.id;
     const name = tr.insertCell();
     if (report === reference) name.append(link);
@@ -192,7 +192,7 @@ function renderHistory() {
 
 function renderProviderRows(body, rows) {
   for (const row of rows) {
-    addRow(body, [row.id + ' · ' + row.label, providerStatuses[row.status] ?? '미수신',
+    addRow(body, [row.id + ' · ' + experimentLabel(row.label), providerStatuses[row.status] ?? '미수신',
       number(row.coverage), number(row.observations),
       row.net == null && Number.isFinite(row.beforeApiNet)
         ? percent(row.beforeApiNet) + ' (API 비용 미확인)' : percent(row.net)]);

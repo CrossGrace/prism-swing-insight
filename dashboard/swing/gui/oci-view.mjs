@@ -125,7 +125,7 @@ function sessionViewer(add, card, study) {
 }
 
 function study({panel,add}, data, agent) {
-  const card = panel(agent ? '과거 가격 재현 · Luna 판단과 모의 호가' : '포인트 B · 가격 블라인드 비교');
+  const card = panel(agent ? '과거 가격 재현 · Agentic 판단과 모의 호가' : '포인트 B · 가격 블라인드 비교');
   if (!data) return add(card,'p','가격 실험 원본을 확인할 수 없습니다.','mi-warning');
   const {days,actions:counts,scenarios,from,to} = data;
   add(card,'p',from + ' ~ ' + to + ' · 기준일 1일과 판단 ' + days.length + '일 · 가격과 거래량만 사용했습니다.');
@@ -137,17 +137,17 @@ function study({panel,add}, data, agent) {
       for (const k of ['base','trial']) {
         const m = pair[k];
         const tile = add(grid,'div',null,'oci-tile ' + k);
-        add(tile,'small',k === 'base' ? '고정 포인트 B' : '포인트 B + Luna');
+        add(tile,'small',k === 'base' ? '고정 포인트 B' : '포인트 B + Agentic');
         add(tile,'b',pct(m.net));
         add(tile,'p','최대 낙폭 ' + pct(m.drawdown) + ' · 청산 ' + m.count + '건');
         add(tile,'p',m.wins + '승 ' + m.losses + '패 · 승률 ' + pct(m.winRate));
         add(tile,'p','평균 이익 ' + pct(m.avgWin) + ' · 평균 손실 ' + pct(m.avgLoss));
         add(tile,'p','손익비 ' + (m.payoff?.toFixed(2) ?? '—') + ' · 최대 이익 제외 ' + pct(m.withoutBestPnlPct));
       }
-      add(out,'p','Luna 결합과 고정 정책의 순수익률 차이는 ' + (pair.trial.net - pair.base.net).toFixed(2) + '%p입니다.');
+      add(out,'p','Agentic 결합과 고정 정책의 순수익률 차이는 ' + (pair.trial.net - pair.base.net).toFixed(2) + '%p입니다.');
       if (key === 'normal') {
-        trend(add,out,[{date:from,base:0,trial:0},...days],['base','trial'],'누적 수익률 · 초록은 고정, 파랑은 Luna 결합');
-        add(out,'small','누적 수익률 · 초록은 고정 포인트 B, 파랑은 Luna 결합입니다.');
+        trend(add,out,[{date:from,base:0,trial:0},...days],['base','trial'],'누적 수익률 · 초록은 고정, 파랑은 Agentic 결합');
+        add(out,'small','누적 수익률 · 초록은 고정 포인트 B, 파랑은 Agentic 결합입니다.');
       }
     });
     sessionViewer(add,card,data);
@@ -161,7 +161,7 @@ function study({panel,add}, data, agent) {
     const states = {EXPIRED:'만료', FILLED:'체결', CANCELLED_EXIT:'청산 취소'};
     add(out,'p','매수 호가  ' + (d.buy.map(b => won(b.price) + ' (' + b.weight + '% · ' + lookup(states,b.status) + ')').join(' / ') || '없음'));
     add(out,'p','모의 익절가  ' + (d.sells.map(won).join(' · ') || '없음'));
-    for (const [name,rows,net] of [['고정',d.baseFills,d.base],['Luna 결합',d.fills,d.trial]]) {
+    for (const [name,rows,net] of [['고정',d.baseFills,d.base],['Agentic 결합',d.fills,d.trial]]) {
       add(out,'h4',name + ' · 기본 비용 기준 누적 ' + pct(net));
       add(out,'p',rows.map(f => f.time + ' ' + lookup({buy:'매수',sell:'매도'},f.side) + ' ' + won(f.price) + ' × ' + f.qty + '주').join('\n') || '당일 모의 체결이 없습니다.');
     }
@@ -226,7 +226,7 @@ function patternComparison({panel,add}, data) {
   add(card,'p',passed.length?'두 조건 충족 · '+passed.map(k=>names[k]).join(', '):
     '비용 후 수익이 늘면서 최대 낙폭이 커지지 않은 방식은 없습니다. 기존 모의 기준을 유지합니다.','mi-warning');
   add(card,'small','가격 재생 · 시간별 '+total.length+'회 중 직전 봉 미확인 '+total.filter(x=>x.drop==null).length+
-    '회입니다. 장중 Luna 판단이나 실계좌 수익은 포함하지 않습니다.');
+    '회입니다. 장중 Agentic 판단이나 실계좌 수익은 포함하지 않습니다.');
   picker(add,card,'비교 구간',[['normal','전체'],['stress','비용 강화'],['early',split+' 이전'],['late',split+' 이후 · 자본 초기화']],(out,key)=>{
     const grid=add(out,'div',null,'oci-grid');
     for (const [k,name] of Object.entries(names)) {

@@ -5,11 +5,14 @@ export const providerStatuses = {
   HISTORICAL_CONTEXT_ONLY: '과거 시황만 확보', RETROSPECTIVE_ONLY: '사후 모델 재생',
 };
 
+// Keep archived experiment identifiers and model metadata intact.
+export const experimentLabel = label => label.replace(/\bLuna\b/g, 'Agentic');
+
 export function providerRuns(ticker, [start, end], rows) {
   return rows.map(({id, label, status, net, coverage, observations, ledger, decisions, apiCostKrw}) => {
     const baseline = id === 'S00';
     const policy = ledger?.policy ?? {...(baseline ? M11 : FIXED), slip: SCENARIOS[0].slip};
-    const name = id + ' · ' + label;
+    const name = id + ' · ' + experimentLabel(label);
     return {
       summary: {ticker, name, start, end, scope: 'validation', count: ledger?.trades?.length ?? null,
         net, origin: 'V3 · ' + providerStatuses[status]},

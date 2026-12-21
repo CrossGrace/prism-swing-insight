@@ -16,7 +16,7 @@ export function replayWithSupervision(ticker, all, sessions, policy, capital, ev
   if (!isLadderMode(policy.entryMode)) throw new Error('판단 옵션은 분할매수 정책에서만 사용할 수 있습니다.');
   const {market = [], decisions = [], providerDecisions = decisions} = evidence;
   if (![market, providerDecisions].every(Array.isArray) || providerDecisions.length > 4096) {
-    throw new Error('시황·Luna 재생 기록의 형식을 확인하세요.');
+    throw new Error('시황·Agentic 재생 기록의 형식을 확인하세요.');
   }
   const technical = lunaEnabled ? technicalHistory(all, ticker) : [];
   const sourceArm = SOURCE_ARMS.find(([id]) => id === evidenceArm);
@@ -46,7 +46,7 @@ export function replayWithSupervision(ticker, all, sessions, policy, capital, ev
   const slots = new Set(observed.map(row => dateAt(row.sent) + ':' + row.role));
   if (lunaEnabled) {
     const missing = sessions.find(({date}) => roles.some(role => !slots.has(date + ':' + role)));
-    if (missing) throw new Error(missing.date + '의 Luna 판단 기록이 부족합니다. 해당 기간의 기록을 불러오거나 Luna 판단을 끄세요.');
+    if (missing) throw new Error(missing.date + '의 Agentic 판단 기록이 부족합니다. 해당 기간의 기록을 불러오거나 Agentic 판단을 끄세요.');
   }
   const daysWithIndex = sessions.filter(({date, bars, sessionStartMinute}) =>
     [sessionStartMinute, ...bars.map(bar => bar.minute)].some(minute =>
