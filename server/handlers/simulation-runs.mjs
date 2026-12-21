@@ -198,7 +198,7 @@ export function createRun(source, input, macroEvidence, agentRecords = [], order
   const {macroDecisions, evidence} = input;
   if (evidence !== undefined && (!evidence || typeof evidence !== 'object' || Array.isArray(evidence)
       || Buffer.byteLength(JSON.stringify(evidence)) > 1_000_000 || macroDecisions !== undefined)) {
-    throw new Error('시황·Luna 재생 기록은 최대 1 MB의 JSON 객체를 사용하세요.');
+    throw new Error('시황·Agentic 재생 기록은 최대 1 MB의 JSON 객체를 사용하세요.');
   }
   if (macroDecisions !== undefined && (source.ticker !== '010060'
       || Buffer.byteLength(JSON.stringify(macroDecisions)) > MAX_MACRO_BYTES)) {

@@ -46,7 +46,7 @@ export function providerStudy(source, evidence, reference, policyId = '') {
   const lower = Date.parse(period[0] + 'T00:00:00+09:00');
   const upper = Date.parse(period[1] + 'T00:00:00+09:00') + 86400000;
   const {market = [], providerDecisions = [], experience = [], marketProviderReceipts = []} = evidence;
-  if (!Array.isArray(providerDecisions) || providerDecisions.length > 4096) throw new Error('공급자별 Luna 원장을 확인하세요.');
+  if (!Array.isArray(providerDecisions) || providerDecisions.length > 4096) throw new Error('공급자별 Agentic 원장을 확인하세요.');
   if (policyId && !SOURCE_ARMS.some(([id]) => id !== 'S00' && id === policyId)) {
     throw new Error('공급자 정책을 확인하세요.');
   }

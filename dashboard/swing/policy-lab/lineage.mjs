@@ -2,10 +2,10 @@ import {POINT_A} from './runtime/point-a.mjs';
 
 const revisions = [
   {id: 'm11', label: 'M11 · 장중 눌림 반등', parents: [], state: '기준 정책'},
-  {id: 'point-a', label: 'pointA', parents: ['m11'], state: '과거 전체 구간 선정 · Luna OFF',
+  {id: 'point-a', label: 'pointA', parents: ['m11'], state: '과거 전체 구간 선정 · Agentic OFF',
     policyId: POINT_A.policy.id, runId: POINT_A.runId},
   {id: 'fixed', label: 'FIXED · 고정 지정가', parents: ['m11'], state: '비교 기준'},
-  {id: 'v3', label: 'V3 · 적응형 지정가 및 Luna 감독 실험군', parents: ['fixed'], state: '실험군'},
+  {id: 'v3', label: 'V3 · 적응형 지정가 및 Agentic 감독 실험군', parents: ['fixed'], state: '실험군'},
 ];
 
 function samePolicy(policy, expected) {

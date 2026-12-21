@@ -79,7 +79,7 @@ export function validatePolicy(input) {
   }
   if (policy.agentMode != null && (!AGENT_MODES.includes(policy.agentMode)
       || !isLadderMode(policy.entryMode) || policy.lunaEnabled)) {
-    throw new Error('A1 재생은 분할매수 정책에서 사용하며 기존 Luna 재생과 동시에 켤 수 없습니다.');
+    throw new Error('A1 재생은 분할매수 정책에서 사용하며 기존 Agentic 재생과 동시에 켤 수 없습니다.');
   }
   if (isLadderMode(policy.entryMode)) validateLadder(policy);
   if (policy.entryMode === 'restingLadder' && policy.stopAnchor !== 'average') {

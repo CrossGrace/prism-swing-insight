@@ -8,6 +8,14 @@ import {importSimulationRuns} from '../tools/import_simulation_runs.mjs';
 import {runV3Study} from '../dashboard/swing/policy-lab/runtime/v3-study.mjs';
 import {lockV3, recordV3, reportV3Forward} from '../tools/swing-forward/v3.mjs';
 
+test('archived provider labels display Agentic without rewriting the recorded model', () => {
+  const row = {id: 'S01', label: 'KIS 가격·시황 · Luna', decisions: [{model: 'gpt-6-luna'}]};
+  const [run] = providerRuns('010060', ['2026-09-11', '2026-12-18'], [row]);
+  assert.equal(run.summary.name, 'S01 · KIS 가격·시황 · Agentic');
+  assert.equal(row.label, 'KIS 가격·시황 · Luna');
+  assert.equal(run.result.provider.decisions[0].model, 'gpt-6-luna');
+});
+
 const ticker = '010060';
 const when = (date, time) => date + 'T' + time + '+09:00';
 const sample = (id, series, value, availableAt, extra = {}) => ({

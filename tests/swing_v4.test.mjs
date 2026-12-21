@@ -34,7 +34,7 @@ test('a stored PointA run opens the exact lineage and an altered policy does not
   assert.equal(lineageForRun('v3-1234567890123-S00', {}), 'm11');
 });
 
-test('V4 with missing, incomplete or mock evidence cannot claim a verified Luna run', () => {
+test('V4 with missing, incomplete or mock evidence cannot claim a verified Agentic run', () => {
   const noEvidence = runV4Study(source);
   assert.deepEqual(noEvidence.rows.map(row => row.state), ['OFF', 'ON_FAILED', 'OFF', 'ON_FAILED']);
   assert.equal(noEvidence.rows[1].metrics, null);
@@ -66,7 +66,7 @@ test('rolling slots are offered at the open but never fill two stages from one m
   assert.ok(rows[2].ledger.events.every(row => row.cash >= 0 && row.sharesHeld >= 0));
 });
 
-test('signal Luna pause is applied only to a confirmed actionable next-bar order', () => {
+test('signal Agentic pause is applied only to a confirmed actionable next-bar order', () => {
   const bars = [
     {time: '090000', minute: 540, open: 100, high: 100, low: 95, close: 95, up: true, dipFromHigh: 5},
     {time: '090100', minute: 541, open: 95, high: 96, low: 94, close: 95},
@@ -109,7 +109,7 @@ test('the dashboard replays saved policy settings, applies toggles and rejects i
     evidence: {market: indexPair.map(row => ({...row, value: 0})), decisions}}).result;
   assert.ok(luna.provider.decisions.some(row => row.id === 'market-1' && row.applied));
   assert.throws(() => createRun(source, {...args, policy: {...policy, lunaEnabled: true},
-    evidence: {market: indexPair, decisions}}), /Luna 판단 기록이 부족/);
+    evidence: {market: indexPair, decisions}}), /Agentic 판단 기록이 부족/);
   assert.throws(() => createRun(source, {...args, policy: {...policy, marketEnabled: true},
     evidence: {market: []}}), /시황 기록이 부족/);
 });

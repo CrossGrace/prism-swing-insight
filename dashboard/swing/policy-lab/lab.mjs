@@ -516,14 +516,14 @@ function renderProviderDetails(provider) {
   describeList(find('#provider-parameters'), [
     ['비교 정책', id === 'S00' ? 'S00 · M11 눌림 반등' : id],
     ['검증 상태', providerStatuses[status]], ['시황 확보 거래일', coverage ?? '—'],
-    ['Luna 관측', (provider.lunaEnabled === false || ['S00', 'B01', 'B02'].includes(id)) ? '규칙만 사용' : observations ?? '—'],
+    ['Agentic 관측', (provider.lunaEnabled === false || ['S00', 'B01', 'B02'].includes(id)) ? '규칙만 사용' : observations ?? '—'],
     ...(macroCoverage ? [['장전 거시경제', macroCoverage.filter(day => day.snapshotAt).length
       + '/' + macroCoverage.length + '거래일']] : []),
-    ['Luna 비용', moneyLabel(apiCostKrw)], ['비교 수익률', percentage(net)],
+    ['Agentic 비용', moneyLabel(apiCostKrw)], ['비교 수익률', percentage(net)],
   ]);
   find('#provider-evidence-status').textContent = decisions.length ? ''
-    : (provider.lunaEnabled === false || ['S00', 'B01', 'B02'].includes(id)) ? 'Luna 판단을 사용하지 않은 기준 정책입니다.'
-      : '이 실행에 연결된 Luna 판단 원장이 없습니다.';
+    : (provider.lunaEnabled === false || ['S00', 'B01', 'B02'].includes(id)) ? 'Agentic 판단을 사용하지 않은 기준 정책입니다.'
+      : '이 실행에 연결된 Agentic 판단 원장이 없습니다.';
   find('#provider-decisions').hidden = !decisions.length;
   const actions = {KEEP:'유지', PAUSE:'매수 일시 중지', WIDEN:'매수 간격 확대', REDUCE:'매수 3% 감액',
     TIGHTEN:'익절·추적 조건 강화'};
@@ -624,7 +624,7 @@ function renderResult({id, summary, result, created_at}) {
       : '기존 실행 기록'],
     ...(result.historySource?.notes ? [['실행 조건', result.historySource.notes]] : []),
     ...(['lunaEnabled', 'marketEnabled'].filter(field => policy[field] !== undefined)
-      .map(field => [field === 'lunaEnabled' ? 'Luna 판단' : '시황 판단', policy[field] ? '켜짐' : '꺼짐'])),
+      .map(field => [field === 'lunaEnabled' ? 'Agentic 판단' : '시황 판단', policy[field] ? '켜짐' : '꺼짐'])),
     ['시뮬레이션 초기 현금', moneyLabel(metrics.initialCapital)],
   ]);
   find('#copy-policy-status').textContent = '';
@@ -1145,25 +1145,25 @@ bindResearchFile('#walk-forward-file', '#walk-forward-status', readWalkForward, 
 bindResearchFile('#forward-paper-file', '#forward-paper-status', readForwardPaper, study => {
   find('#forward-paper-details').hidden = !study;
   if (!study) return;
-  const policyNames = {m11: 'M11 · 3거래일', resting: '일일 지정가', luna: '일일 지정가 + Luna'};
+  const policyNames = {m11: 'M11 · 3거래일', resting: '일일 지정가', luna: '일일 지정가 + Agentic'};
   const macroStatus = {OBSERVED: '응답 기록', NO_EVENT: '이벤트 없음', MISSING: '근거 누락'};
   const labels = {
     independentValidation: '별도 독립 구간', netAfterTradingAndApiCosts: '검증 거래·API 비용',
     positiveValidationReturn: '독립 검증 순수익', profitFactor: '독립 검증 손익계수',
     maxDrawdown: '독립 검증 낙폭', positiveExpectancy: '독립 검증 거래 기대손익',
-    positiveAt30BpsSlippage: '독립 검증 30bp 순수익', fiveFreshRepeats: 'Luna 독립 재실행 5회',
+    positiveAt30BpsSlippage: '독립 검증 30bp 순수익', fiveFreshRepeats: 'Agentic 독립 재실행 5회',
     worstRepeatWithinLimit: '최악 반복 성과 한도', forwardPaperSessions: '전진 표본 20거래일',
     forwardEvidenceReviewed: '원장 검토', futureData: '미래 정보 사용 검사',
     duplicateOrders: '중복 주문', riskViolations: '위험 한도 위반', orderErrors: '회계·주문 오류',
     completeFrozenCalendar: '등록 일정 수집 완료', completeMinuteEvidence: '분봉 누락 근거', macroCoverage: '매크로 관측 이력',
-    forwardApiCostsRecorded: '전진 Luna 비용', forwardPositiveAfterApi: '전진 비용 차감 순수익',
+    forwardApiCostsRecorded: '전진 Agentic 비용', forwardPositiveAfterApi: '전진 비용 차감 순수익',
     forwardPositiveAt30Bp: '전진 30bp 순수익', forwardMaxDrawdown: '전진 낙폭 10% 이내',
   };
   find('#forward-paper-status').textContent = study.period.join(' ~ ') + ' · '
     + (study.readiness.status === 'HOLD' ? '검토 보류' : '운영자 검토 가능');
   find('#forward-coverage').textContent = '수집 ' + study.captured + '/' + study.planned + '거래일'
     + ' · 응답 ' + study.observed + '일 · 이벤트 없음 ' + study.noEvent
-    + '일 · 근거 누락 ' + study.macroMissing.length + '일 · 미설명 분봉 누락 ' + study.unexplainedGaps.length + '일 · Luna 비용 ' + moneyLabel(study.apiCostKrw)
+    + '일 · 근거 누락 ' + study.macroMissing.length + '일 · 미설명 분봉 누락 ' + study.unexplainedGaps.length + '일 · Agentic 비용 ' + moneyLabel(study.apiCostKrw)
     + (study.nextSession ? ' · 다음 수집일 ' + study.nextSession : '');
   const results = find('#forward-paper-rows');
   results.replaceChildren();

@@ -103,21 +103,21 @@ async function planWithLuna(key, input, fetcher) {
       const outputTokens = Number.isFinite(usage.output_tokens) ? ' output_tokens=' + usage.output_tokens : '';
       const reasoningTokens = Number.isFinite(usage.output_tokens_details?.reasoning_tokens)
         ? ' reasoning_tokens=' + usage.output_tokens_details.reasoning_tokens : '';
-      throw new AgentDecisionError('Luna Max 주문 계획 응답이 미완료됐습니다.', 502,
+      throw new AgentDecisionError('Agentic 주문 계획 응답이 미완료됐습니다.', 502,
         'luna_incomplete_' + reason + outputTokens + reasoningTokens, 'UPSTREAM_INCOMPLETE');
     }
     const output = body.output.flatMap(item => item.content ?? [])
       .filter(item => item.type === 'output_text').map(item => item.text).join('');
     let opinion;
     try { opinion = JSON.parse(output); } catch {
-      throw new AgentDecisionError('Luna Max 주문 계획 응답 형식을 확인할 수 없습니다.',
+      throw new AgentDecisionError('Agentic 주문 계획 응답 형식을 확인할 수 없습니다.',
         502, 'luna_invalid_json', 'UPSTREAM_INVALID_RESPONSE');
     }
     return {opinion, usage: body.usage ?? null, requestSha256: sha256Text(requestBody),
       responseSha256: sha256Text(output), inputSha256: sha256Text(requestInput)};
   } catch (error) {
     if (error instanceof AgentDecisionError) throw error;
-    throw new AgentDecisionError('Luna Max 주문 계획을 받지 못했습니다.',
+    throw new AgentDecisionError('Agentic 주문 계획을 받지 못했습니다.',
       502, 'luna_transport_or_response', 'UPSTREAM_FAILURE');
   }
 }
@@ -176,7 +176,7 @@ export async function generateOrderPlan({store, key, ticker, date, mode, policy:
     for (const field of ['snapshotId','packetId','packetSha256']) expected[field] = a1[field];
     return checkedWinner(existing, expected, cutoff);
   }
-  if (!key?.trim()) throw new AgentDecisionError('서버의 Luna API 연결이 설정되지 않았습니다.',
+  if (!key?.trim()) throw new AgentDecisionError('서버의 Agentic API 연결이 설정되지 않았습니다.',
     503, undefined, 'PROVIDER_NOT_CONFIGURED');
   const sent = clock();
   if (sent < a1Completed || (mode === 'observed' && sent >= deadline)) {
@@ -187,12 +187,12 @@ export async function generateOrderPlan({store, key, ticker, date, mode, policy:
   if (a1.opinion.action === 'AVOID') opinion.action = 'AVOID';
   opinion.a1Action = a1.opinion.action;
   if (!validPlanOpinion(opinion, evidence, policy)) {
-    throw new AgentDecisionError('Luna 주문 계획의 조정 범위 또는 근거를 확인하세요.',
+    throw new AgentDecisionError('Agentic 주문 계획의 조정 범위 또는 근거를 확인하세요.',
       422, undefined, 'CONTRACT_VIOLATION');
   }
   try { adjustedLadder(policy, opinion); } catch (error) {
     const message = error instanceof Error && error.message.includes('오름차순')
-      ? '익절 목표는 오름차순이어야 합니다.' : 'Luna 주문 계획의 조정 범위를 확인하세요.';
+      ? '익절 목표는 오름차순이어야 합니다.' : 'Agentic 주문 계획의 조정 범위를 확인하세요.';
     throw new AgentDecisionError(message, 422, undefined, 'CONTRACT_VIOLATION');
   }
   const completed = clock();

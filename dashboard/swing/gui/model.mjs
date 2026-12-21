@@ -215,7 +215,7 @@ export function paperRuns(data) {
       source:'저장 원장 · 누적 그래프는 일별 평가액, 목록 수익률은 저장된 요약 기준입니다.'});
   }
   const runs=[];
-  for (const [id,name] of [['base','고정 포인트 B'],['trial','포인트 B + Luna']]) {
+  for (const [id,name] of [['base','고정 포인트 B'],['trial','포인트 B + Agentic']]) {
     const fills=study.days.flatMap(d=>d[id==='base'?'baseFills':'fills'].map(f=>({
       date:d.date,time:/^\d\d:\d\d$/.test(f.time) ? f.time.replace(':','')+'00' : null,
       side:f.side,price:f.price,shares:f.qty,reason:f.reason??null,

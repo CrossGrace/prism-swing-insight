@@ -244,7 +244,7 @@ function forwardPanel({forward:f,ticker}) {
   const root=panel('모의 운용 · '+ticker);
   root.classList.add('forward-paper');
   content.prepend(root);
-  const names={s1:'S1 · 삼성전자 반등 확인',r4:'R4 · 평가금 복리',r3:'R3 · 장중 비교',base:'고정 Point B',trial:'Point B + 장전 판단',
+  const names={s1:'S1 · 삼성전자 반등 확인',r4:'R4 · 평가금 복리',r3:'R3 · 장중 비교',base:'고정 Point B',trial:'Point B + Agentic',
     pattern:'유사 패턴',drop:'급락 폭',flow:'거래량·약세 회피',rebound:'반등 확인'};
   const labels={PREOPEN:'장전',INTRADAY:'장중',MARKED:'마감',MISSING:'갱신 보류',UNKNOWN:'미확인'};
   const at=s=>new Date(s).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12:false});
