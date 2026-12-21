@@ -378,9 +378,16 @@ async function readR4(root,days,report,studyDir) {
     const x=await load('latest.json');
     requireValue(x.policy==='R4' && x.firstDay===view.firstDay && x.mode==='PAPER_ONLY' &&
       x.decisionEligible===false && date(x.date) && day(x.updated)===x.date &&
-      ['PENDING','PREOPEN','INTRADAY','MARKED','CLOSED'].includes(x.status));
+      ['PENDING','PREOPEN','INTRADAY','MARKED','CLOSED','MISSING'].includes(x.status));
     const current={date:x.date,status:x.status,updated:new Date(x.updated).toISOString()};
+    const missing=list(x.missingBeforeStart??[],1000);
+    requireValue(missing.every((d,i)=>date(d) && d<=x.date && (i?d>missing[i-1]:d===view.firstDay)));
+    current.missingBeforeStart=missing;
+    if(x.status==='MISSING') requireValue(missing.at(-1)===x.date && x.startedOn===null);
     if (['PREOPEN','INTRADAY','MARKED'].includes(x.status)) {
+      const start=x.startedOn??view.firstDay;
+      requireValue(date(start) && start<=x.date && (missing.length?start>missing.at(-1):start===view.firstDay));
+      current.startedOn=start;
       requireValue(x.date>=view.firstDay && x.id===R4.id && Number.isSafeInteger(x.shares) && x.shares>=0 &&
         Number.isFinite(x.cash) && x.cash>=0 && Number.isFinite(x.equity) && x.equity>=x.cash &&
         x.equity===x.cash+x.shares*x.mark && Number.isSafeInteger(x.missingHours) && x.missingHours>=0);

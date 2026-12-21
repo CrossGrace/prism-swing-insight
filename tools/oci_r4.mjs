@@ -36,7 +36,13 @@ export function replayR4(rows,partial=false) {
 
 // The current book starts from its own cash, never from the historical winner.
 export function forward(rows) {
-  check(rows.length && rows[0].date===R4.firstDay);
+  check(rows.length);
+  const missing=rows[0].missingBeforeStart??[];
+  check(Array.isArray(missing));
+  const dates=[...missing,rows[0].date];
+  check(dates[0]===R4.firstDay && dates.every((d,i)=>typeof d==='string' &&
+    /^\d{4}-\d\d-\d\d$/.test(d) && new Date(d).toJSON()?.startsWith(d) && (!i || d>dates[i-1])));
+  check(rows.slice(1).every(r=>!Object.hasOwn(r,'missingBeforeStart')));
   const run=replayR4(rows,true);
   const missingHours=rows.reduce((n,row)=>n+row.signals.filter(s=>s.status==="MISSING").length,0);
   const {cash,shares,position,book:{pending,targets}}=run.account;

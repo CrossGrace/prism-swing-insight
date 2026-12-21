@@ -182,3 +182,14 @@ test('R4 tick bands and late close apply to held positions without changing lega
   days[1].bars=[];
   assert.throws(()=>forward(days),/MISSING_FINAL_BAR/);
 });
+
+test('R4 delayed inception needs an explicit ordered missing prefix, never a gap in the book',()=>{
+  const later={...session('2026-12-22',[]),continuousLast:919,signals:[],answer:a,ids};
+  assert.throws(()=>forward([later]));
+  for (const missingBeforeStart of [[R4.firstDay,R4.firstDay],['2026-12-20'],[R4.firstDay,later.date]]) {
+    assert.throws(()=>forward([{...later,missingBeforeStart}]));
+  }
+  const rows=[{...later,missingBeforeStart:[R4.firstDay]}];
+  assert.deepEqual(forward(rows),forward([{...later,date:R4.firstDay}]));
+  assert.throws(()=>forward([...rows,{...later,date:'2026-12-23',missingBeforeStart:[later.date]}]));
+});
