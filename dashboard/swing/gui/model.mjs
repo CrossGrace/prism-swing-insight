@@ -203,6 +203,12 @@ export function fillTotals(fills) {
   return totals;
 }
 
+export function policyModelLabel(policy, label, fallback) {
+  const name={r4:'R4',r3:'R3',s1:'S1',trial:'Point B + Agentic'}[policy];
+  const model=label?.replace(/ · ([a-z])/, (_,initial)=>' '+initial.toUpperCase()) ?? '모델 미확인';
+  return name ? name+' | '+model : fallback ?? model;
+}
+
 export function paperRuns(data) {
   const {study,pattern,prices=[]} = data.oci ?? {};
   if (!study) {
@@ -225,8 +231,8 @@ export function paperRuns(data) {
       source:'저장된 모의 체결 · 기본 비용 반영'});
   }
   if (pattern?.r4?.mode==='PAPER_ONLY' && pattern.r4.decisionEligible===false)
-    runs.unshift({...pattern.r4,id:'r4',name:'R4 · 평가금 복리',prices,
-      source:'가격대별 호가를 적용한 과거 395,920개 조합 중 1위입니다. 9일에 걸쳐 누락된 71분은 제외했습니다. 이후 모의 계좌는 1,000만 원으로 따로 시작합니다.'});
+    runs.unshift({...pattern.r4,id:'r4',name:policyModelLabel('r4',pattern.r4.modelLabel),prices,
+      source:'평가금 복리 · 가격대별 호가를 적용한 과거 395,920개 조합 중 1위입니다. 9일에 걸쳐 누락된 71분은 제외했습니다. 이후 모의 계좌는 1,000만 원으로 따로 시작합니다.'});
   if (pattern?.r3?.mode==='PAPER_ONLY' && pattern.r3.decisionEligible===false)
     runs.push({...pattern.r3,id:'r3',name:'R3 · 장중 비교',prices,
       source:'과거 모의 체결 · 장전 진입 배수와 매시간 유사 패턴을 적용한 독립 비교입니다.'});

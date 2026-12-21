@@ -1,7 +1,7 @@
 import {renderWatch,renderSelections} from './watch-view.mjs';
 import {mountHealth} from './health.mjs';
 import {renderOci} from './oci-view.mjs';
-import {accountPanel} from './model.mjs';
+import {accountPanel,policyModelLabel} from './model.mjs';
 import {renderMi} from './mi-view.mjs';
 import {candles, groupBars, eventKey, selectionLoader} from './model.mjs';
 import {renderPaper} from './oci-view.mjs';
@@ -240,7 +240,12 @@ function paperView(data) {
   observer={disconnect() { overview?.disconnect(); ledger?.disconnect(); }};
 }
 
-function forwardPanel({forward:f,ticker}) {
+function nextDecisionLabel(policy,setting,fallback) {
+  const name=setting?.models?.find(m=>m.id===setting.model)?.name;
+  return policyModelLabel(policy,name && name+' · '+setting.effort,fallback);
+}
+
+function forwardPanel({forward:f,ticker,decisionModel}) {
   const root=panel('모의 운용 · '+ticker);
   root.classList.add('forward-paper');
   content.prepend(root);
@@ -249,7 +254,11 @@ function forwardPanel({forward:f,ticker}) {
   const labels={PREOPEN:'장전',INTRADAY:'장중',MARKED:'마감',MISSING:'갱신 보류',UNKNOWN:'미확인'};
   const at=s=>new Date(s).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12:false});
   const krw=n=>Math.round(n).toLocaleString('ko-KR')+'원';
-  add(root,'strong','자동 갱신 · '+names[f.policy]);
+  const active=add(root,'strong');
+  function showActive(setting) {
+    active.textContent='자동 갱신 · '+nextDecisionLabel(f.policy,setting,names[f.policy]);
+  }
+  showActive(decisionModel);
   add(root,'p','다른 정책은 요청할 때만 계산합니다. 아래 과거 재생 결과는 별도 기록입니다.');
   const controls=add(root,'div',null,'forward-actions');
   const select=add(controls,'select');
@@ -299,7 +308,7 @@ function forwardPanel({forward:f,ticker}) {
         const latest=await r.json();
         if(!latest.forward || latest.ticker!==ticker)throw Error();
         f=latest.forward;
-        root.querySelector('strong').textContent='자동 갱신 · '+names[f.policy];
+        showActive(latest.decisionModel);
         show();
         status.textContent=reply.ok?(action==='select'?'자동 운용 정책을 저장했습니다.':'선택한 정책만 갱신했습니다.'):'갱신을 확인하지 못했습니다. 기존 기록을 보존했습니다.';
       }
@@ -310,14 +319,14 @@ function forwardPanel({forward:f,ticker}) {
   show();
 }
 
-function decisionModelPanel(setting) {
+function decisionModelPanel(setting,policy) {
   const root=panel('판단 모델');
   root.className='decision-model';
   content.prepend(root);
   if (!setting.models) return add(root,'p','모델 설정을 읽지 못했습니다. 다시 조회해 주세요.','mi-warning');
   const {models,efforts}=setting;
   const current=add(root,'strong');
-  const updateLabel=()=>{current.textContent=models.find(m=>m.id===setting.model).name+' · '+setting.effort;};
+  const updateLabel=()=>{current.textContent=nextDecisionLabel(policy,{...setting,models});};
   updateLabel();
   add(root,'small','OCI홀딩스·에스엘·삼성전자 공통 설정입니다. 다음 장전 판단부터 적용합니다.');
   if (!setting.editable || !['127.0.0.1','localhost','[::1]'].includes(location.hostname)) {
@@ -393,7 +402,7 @@ function render(data) {
     }else add(card,'p','확인된 모의 원장이 없습니다.');
     add(card,'a','모의 체결과 수익률 보기 ↗').href='#/paper-policy/'+data.ticker;
   }
-  if(data.view==='agentic-decision' && data.decisionModel)decisionModelPanel(data.decisionModel);
+  if(data.view==='agentic-decision' && data.decisionModel)decisionModelPanel(data.decisionModel,data.paperDecision?.policy);
 }
 
 function renderContent(data) {

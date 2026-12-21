@@ -171,7 +171,7 @@ def verify(root):
                     expect(page.locator('.forward-paper')).to_contain_text('주식 비중 20.00%')
                     expect(page.locator('#content')).to_contain_text('정기 판단 예시입니다.')
                     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
-                    expect(page.locator('.decision-model strong')).to_have_text('Astra 6.3 · low')
+                    expect(page.locator('.decision-model strong')).to_have_text('R4 | Astra 6.3 Low')
                     expect(page.locator('.oci-detail').first).to_contain_text('Luna 6 · max')
                 assert not writes
                 card=page.locator('.decision-model')
@@ -180,12 +180,15 @@ def verify(root):
                 card.get_by_role('button',name='변경 저장').click()
                 expect(card.get_by_role('status')).to_contain_text('저장했습니다')
                 page.reload()
-                expect(card.locator('strong')).to_have_text('Luna 6 · max')
+                expect(card.locator('strong')).to_have_text('R4 | Luna 6 Max')
                 card.get_by_role('combobox',name='모델',exact=True).select_option('gpt-6.3-astra')
                 expect(card.get_by_role('combobox',name='추론 강도')).to_have_value('low')
                 card.get_by_role('combobox',name='추론 강도').select_option('medium')
                 card.get_by_role('button',name='변경 저장').click()
-                expect(card.locator('strong')).to_have_text('Astra 6.3 · medium')
+                expect(card.locator('strong')).to_have_text('R4 | Astra 6.3 Medium')
+                expect(page.locator('.oci-detail').first).to_contain_text('Luna 6 · max')
+                page.goto(url+'#/paper-policy/'+code)
+                expect(page.locator('.forward-paper > strong')).to_have_text('자동 갱신 · R4 | Astra 6.3 Medium')
                 assert writes==[dict(model='gpt-6-luna',effort='max',revision=0),
                                 dict(model='gpt-6.3-astra',effort='medium',revision=1)]
                 assert not errors,errors

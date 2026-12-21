@@ -383,15 +383,20 @@ async function readR4(root,days,report,studyDir) {
     return JSON.parse(await readFile(path,'utf8'));
   }
   requireValue(days.length===67);
+  const labels=new Set();
   const answers=await Promise.all(days.slice(1).map(async d=>{
     requireValue(date(d.date));
     const path=join(studyDir,'blind',d.date,'answer.json');
     requireValue((await stat(path)).size<50000);
-    const {answer,web}=JSON.parse(await readFile(path,'utf8'));
+    const reply=JSON.parse(await readFile(path,'utf8'));
+    labels.add(modelLabel(reply));
+    const {answer,web}=reply;
     requireValue(web===false && same(answer.evidence_ids,['PRICE']) && same(answer.links,[]));
     return answer;
   }));
   const view=r4Ledger(days,report.signals,answers);
+  // Attribute the frozen replay only from its original responses.
+  view.modelLabel=labels.has(null)?null:labels.size===1?[...labels][0]:'여러 모델';
   view.latest=await optional(async()=>{
     const x=await load('latest.json');
     requireValue(x.policy==='R4' && x.firstDay===view.firstDay && x.mode==='PAPER_ONLY' &&
