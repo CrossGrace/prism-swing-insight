@@ -43,7 +43,10 @@ def run_local(tmp_path):
     tls = ssl.create_default_context(cafile=cert)
     url = f"https://127.0.0.1:{server.PORT}/mcp"
     env = dict(os.environ, PRISM_MCP_TOKEN=token, PRISM_MCP_KEY=key, PRISM_MCP_CERT=cert)
-    proc = subprocess.Popen([sys.executable, str(Path(server.__file__))], env=env)
+    if os.getenv("PRISM_TEST_KIS_READ") == "1":
+        env.pop("PRISM_MCP_TOKEN")
+        token = server.access_token()
+    proc = subprocess.Popen([sys.executable, "-m", "tools.status_mcp.server"], env=env)
     try:
         with httpx.Client(verify=tls, trust_env=False) as client:
             deadline = time.monotonic() + 10
@@ -74,7 +77,7 @@ async def check_session(tls, url, token):
             async with ClientSession(rx, tx) as session:
                 await session.initialize()
                 tools = (await session.list_tools()).tools
-                assert {t.name for t in tools} == {"watchlist", "health", "snapshot"}
+                assert {t.name for t in tools} == {"watchlist", "health", "snapshot", "real_account"}
                 assert all(t.annotations.readOnlyHint for t in tools)
                 assert (await session.call_tool("buy", {})).isError
                 assert (await session.call_tool("snapshot", {"ticker":"010060", "view":"collect"})).isError
@@ -85,6 +88,14 @@ async def check_session(tls, url, token):
                     return response.structuredContent
 
                 assert "rows" in (await get("health"))["data"]
+                if os.getenv("PRISM_TEST_KIS_READ") == "1":
+                    real = await get("real_account")
+                    print("KIS", real["status"], real["completedAt"], real["missing"])
+                    assert real["status"] == "OK"
+                    assert real["balance"]["totalValue"] is not None
+                    assert isinstance(real["positions"], list) and isinstance(real["ordersToday"], list)
+                    assert all(k not in str(real).lower() for k in ("cano", "odno", "appsecret", "access_token", "acnt_prdt_cd"))
+                    assert (await get("real_account"))["startedAt"] == real["startedAt"]
                 items = (await get("watchlist"))["data"]["items"]
                 assert items
                 for item in items:
@@ -117,3 +128,57 @@ def test_saved_snapshot(monkeypatch):
     first = lookup()
     last = lookup(offset=first["next"])
     assert first["sha256"] == last["sha256"] and last["next"] is None
+
+
+def test_account_projection_and_limits(monkeypatch):
+    from tools.status_mcp import account as a
+    from types import SimpleNamespace
+    from urllib.request import Request
+
+    calls = []
+    client = SimpleNamespace(ensure_token=lambda: None)
+
+    def inquiry(client, api, tr, params):
+        calls.append(tr)
+        if tr == "TTTC8434R":
+            return {"output1": [{"pdno": "000001", "prdt_name": "a", "hldg_qty": "2", "cano": "private"}],
+                    "output2": [{"tot_evlu_amt": "100", "dnca_tot_amt": ""}]}
+        return {"output1": [{"ord_dt": "20261221", "pdno": "000001", "odno": "private",
+                             "tot_ccld_qty": "0", "sll_buy_dvsn_cd": "02"}]}
+
+    monkeypatch.setattr(a.h, "kis", inquiry)
+    data = a.collect(client, {}, "20261221")
+    assert calls == ["TTTC8434R", "TTTC0081R"]
+    assert "private" not in str(data)
+    assert data["balance"]["deposit"] is None and data["positions"][0]["quantity"] == 2
+    assert data["ordersToday"][0]["filled"] == 0
+    assert a.collect(client, {}, "20261222")["ordersToday"] is None
+    with pytest.raises(ValueError):
+        client._opener(Request(a.BASE + "/uapi/domestic-stock/v1/trading/order-cash", data=b""), 1)
+
+
+def test_real_account_continuation(monkeypatch):
+    from tools.status_mcp import account as a
+    from types import SimpleNamespace
+    from urllib.request import Request
+
+    flags = iter(["F", "D", "D"])
+    client = SimpleNamespace(ensure_token=lambda: None)
+    requests = []
+
+    def send(req, timeout):
+        requests.append(req.get_header("Tr_cont"))
+        return SimpleNamespace(headers={"tr_cont": next(flags)})
+
+    def inquiry(client, api, tr, params):
+        client._opener(Request(a.BASE + "/uapi/domestic-stock/v1/" + api), 3)
+        if tr == "TTTC0081R":
+            return {"output1": []}
+        return {"output1": [{"pdno": str(len(requests)), "prdt_name": "a", "hldg_qty": "1"}],
+                "output2": [{"tot_evlu_amt": "10"}], "ctx_area_fk100": "a", "ctx_area_nk100": "b"}
+
+    monkeypatch.setattr(a.h, "build_opener", lambda *args: SimpleNamespace(open=send))
+    monkeypatch.setattr(a.h, "kis", inquiry)
+    data = a.collect(client, {}, "20261221")
+    assert requests == [None, "N", None]
+    assert len(data["positions"]) == 2 and data["ordersToday"] == []
