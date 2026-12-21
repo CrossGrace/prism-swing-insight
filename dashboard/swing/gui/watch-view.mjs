@@ -1,4 +1,4 @@
-import {renderPaper} from './oci-view.mjs';
+import {renderPaper,decisionHistory} from './oci-view.mjs';
 import {plot} from './mi-chart.mjs';
 
 const value=(n,suffix='')=>Number.isFinite(n)?n.toLocaleString('ko-KR',{maximumFractionDigits:2})+suffix:'미확인';
@@ -11,7 +11,7 @@ const signals={matched:'일치',no_match:'일치 없음',stale:'갱신 지연',i
   no_data:'자료 없음',constant_query:'가격 변동 없음'};
 const decision={ALLOW:'허용',WAIT:'대기',AVOID:'회피',INVALID:'검증 실패'};
 
-export function renderWatch({watch:w,view,ticker},{add,panel,button}) {
+export function renderWatch({watch:w,view,ticker,paperDecision},{add,panel,button}) {
   if(w.ticker!==ticker || w.decisionEligible!==false) throw Error('mismatch');
   const title=w.name+' · '+ticker;
   const hero=panel(title);
@@ -107,7 +107,8 @@ export function renderWatch({watch:w,view,ticker},{add,panel,button}) {
     add(hero,'p',value(s.coverage.sessions,'거래일')+' · 관측된 분봉만 재생 · 공백 '+value(s.coverage.missingMinutes,'분'),'mi-warning');
   }
   if(view==='agentic-decision') {
-    add(hero,'p','당일 자동 판단 자료는 없습니다.');
+    if(paperDecision)decisionHistory({panel,add},paperDecision.history);
+    else add(hero,'p','정기 모의 판단을 확인할 수 없습니다.');
     if(s?.plans && candidate==='R4') {
       add(hero,'p','에이전트가 대기해도 R4는 지정가 주문을 허용합니다. 매수 회피와 고위험, 검증 실패 시에는 신규 매수를 막습니다.');
       table(panel('과거 장전 계획 · 최근 날짜순'),['거래일','의견','R4 매수','하락률'],

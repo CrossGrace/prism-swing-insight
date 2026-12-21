@@ -55,3 +55,39 @@ test('no forwarded or cross-origin write and no model preparation route',async t
     assert.equal(r.status,403);
   }
 });
+
+test('scheduled decisions survive a missing live account and reject stale or mismatched evidence',async t=>{
+  const {paperDecision}=await import('../server/handlers/selected-paper.mjs');
+  const {createHash}=await import('node:crypto');
+  const root=await mkdtemp(join(tmpdir(),'agentic-schedule-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const ticker='005850',dir=join(root,ticker,'forward'),day='2026-01-05';
+  const turn=join(dir,'morning',day);
+  await mkdir(turn,{recursive:true});
+  const common={mode:'PAPER_ONLY',decisionEligible:false,ticker,policy:'r4',revision:1};
+  const updated=day+'T08:52:00+09:00';
+  const save=(p,x)=>writeFile(join(dir,p+'.json'),JSON.stringify(x));
+  await save('selection',{...common,updated});
+  await save('scheduled',{...common,updated,status:'MISSING',reason:'NO_PLAN',automatic:true});
+  const answer={action:'WAIT',risk:'LOW',rationale:'보류합니다.',warning:'주의합니다.',evidence_ids:['PRICE'],links:[]};
+  const reply={answer,web:false,web_searches:0,thread:'private',start:day+'T08:00:00+09:00',end:day+'T08:04:10.000001+09:00'};
+  await save('morning/'+day+'/answer',reply);
+  const plan={...common,date:day,ids:['PRICE'],answer,priorClose:51000,completed:day+'T08:04:11+09:00',
+    source:createHash('sha256').update(JSON.stringify(reply)).digest('hex')};
+  await save('morning/'+day+'/plan',plan);
+  const state=await paperDecision(root,ticker);
+  assert.equal(state.history[0].action,'WAIT');
+  assert.equal(state.scheduled.status,'MISSING');
+  assert.equal(state.book,null);
+  assert.doesNotMatch(JSON.stringify(state),/private|thread/);
+  for(const change of [{ticker:'005930'},{decisionEligible:true},{source:'bad'},
+    {completed:day+'T08:04:10.000000+09:00'},{completed:day+'T08:50:00+09:00'}]){
+    await save('morning/'+day+'/plan',{...plan,...change});
+    const item=(await paperDecision(root,ticker)).history[0];
+    assert.equal(item.status,'UNKNOWN');
+    assert.equal(item.action,undefined);
+  }
+  await save('scheduled',{...common,updated,status:'PREOPEN',automatic:true,revision:2});
+  assert.equal((await paperDecision(root,ticker)).scheduled,null);
+  assert.equal(await paperDecision(root,'../'),null);
+});

@@ -18,7 +18,7 @@ import {registry,watchSnapshot} from './handlers/watch-summary.mjs';
 import {guiSnapshot} from './handlers/gui-snapshot.mjs';
 import {liveControl,canChange} from './handlers/live-policy.mjs';
 import {accountResponse} from './handlers/kis-account.mjs';
-import {paperState,changePaper} from './handlers/selected-paper.mjs';
+import {paperState,changePaper,paperDecision} from './handlers/selected-paper.mjs';
 import {pipelineSnapshot} from './handlers/pipelines.mjs';
 import {swingHealth} from './handlers/swing-health.mjs';
 import {attachBoard, studySession} from './handlers/oci-board.mjs';
@@ -151,6 +151,10 @@ export function createLocalDashboardServer() {
           if (result.body.view!=='live-status' || incoming.headers['sec-fetch-site']!=='same-origin') {
             for (const row of result.body.live.items) row.estimate=null;
           }
+        }
+        if (result.status===200 && result.body.view==='agentic-decision') {
+          const state=await paperDecision(process.env.PRISM_WATCH_ROOT,result.body.ticker);
+          if (state) result.body.paperDecision=state;
         }
         if (result.status===200 && result.body.view==='paper-policy' && !url.searchParams.has('date')) {
           const paper=await paperState(process.env.PRISM_WATCH_ROOT,result.body.ticker);

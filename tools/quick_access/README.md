@@ -1,6 +1,7 @@
 # PRISM 외부 조회
 
-이 서비스는 기존 WARP 경로를 유지하면서 별도 Quick Tunnel을 생성합니다.
+외부 접속은 웹과 MCP의 인증 토큰을 분리한 Cloudflare Quick Tunnel만 사용합니다.
+내부 조회 프록시는 GET 허용 목록을 검사합니다. 이 프록시를 직접 외부에 노출하지 마십시오.
 Cloudflare가 HTTPS를 종료하며 URL은 터널을 새로 시작할 때 변경됩니다.
 임시 터널이므로 주소의 지속성이나 가용성을 보장하지 않습니다.
 
@@ -10,5 +11,5 @@ Cloudflare가 HTTPS를 종료하며 URL은 터널을 새로 시작할 때 변경
 - 웹은 HTTPS에서만 로그인하고 8시간 후 세션이 만료됩니다. 상태창의 로그아웃으로 세션을 폐기합니다. 조회 프록시에 GET만 전달합니다.
 - MCP 경로는 /mcp입니다. Streamable HTTP와 Bearer 인증을 사용합니다. 허용된 도구는 health, watchlist, snapshot, real_account입니다. 계좌 정보가 포함될 수 있으므로 토큰을 채팅이나 URL에 붙여넣지 마십시오.
 - 외부 경로 두 곳에서 비인증 요청 거부와 현재 서버의 응답을 확인한 뒤 ~/.config/prism-quick/url에 주소가 저장됩니다. 외부 점검은 계좌 조회를 호출하지 않습니다.
-- 서비스 확인은 systemctl --user status prism-quick-access로 합니다. 외부 경로만 끄려면 systemctl --user disable --now prism-quick-access를 사용합니다. WARP와 로컬 MCP는 별도로 유지됩니다.
+- 서비스 확인은 systemctl --user status prism-quick-access로 합니다. 외부 경로만 끄려면 systemctl --user disable --now prism-quick-access를 사용합니다. 로컬 MCP는 별도로 유지됩니다. 터널 상태 파일이 없으면 미확인으로 표시합니다.
 - 검증은 MCP 가상환경에서 python -m pytest --confcutdir=tests tests/test_quick_access.py 및 Node 22에서 node --test tests/gui-health.test.mjs로 실행합니다.

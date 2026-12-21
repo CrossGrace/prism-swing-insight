@@ -79,7 +79,7 @@ export async function swingHealth(root) {
 }
 
 
-// An optional live heartbeat; it never changes a trading readiness gate.
+// No fallback connector. An absent heartbeat must remain visible.
 async function quickHealth(root, body) {
   const file = join(root,'quick.json');
   let row = {state:'unknown', reason:'missing', at:body.at, lastOk:null, values:{}};
@@ -91,9 +91,7 @@ async function quickHealth(root, body) {
     valid(stamp(at) && age >= 0 && age < 150000 && typeof ok === 'boolean');
     if (ok) valid(typeof host === 'string' && /^[a-z0-9-]{1,63}\.trycloudflare\.com$/.test(host));
     row = {state:ok?'ok':'error',reason:ok?'checked':'offline',at,lastOk:ok?at:null,values:ok?{host}:{}};
-  } catch (err) {
-    if (err.code === 'ENOENT') return;
-  }
+  } catch { /* Keep unknown for missing, stale or malformed evidence. */ }
   body.rows.quick = row;
   if (row.state !== 'ok') {
     body.issues++;

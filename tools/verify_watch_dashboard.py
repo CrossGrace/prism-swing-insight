@@ -1,4 +1,5 @@
 """Offline browser contract for live registry changes. Never use operator DB paths."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -101,7 +102,7 @@ def verify(root):
                 expect(page.locator('#content')).to_contain_text('12,345원')
                 for tab,expected in [('market-intelligence','확인된 기업자료가 없습니다'),
                                      ('paper-policy','분봉 자료가 부족합니다'),
-                                     ('agentic-decision','당일 자동 판단 자료는 없습니다')]:
+                                     ('agentic-decision','정기 모의 판단을 확인할 수 없습니다')]:
                     page.click('[data-tab-id="'+tab+'"]')
                     expect(page.locator('#content')).to_contain_text(expected)
                     if tab=='paper-policy':
@@ -134,6 +135,36 @@ def verify(root):
                 page.reload()
                 expect(page.locator('#content .watch-summary')).to_contain_text('LS ELECTRIC')
                 expect(page.locator('#ticker option[value="010120"]')).to_have_count(1)
+                # A scheduled paper account remains visible without a live selection or brokerage.
+                code='005850'
+                registry[code]='에스엘'
+                save('symbols.json',registry)
+                day='2026-01-05'
+                base=code+'/forward/'
+                folder=base+'morning/'+day+'/'
+                (root/folder).mkdir(parents=True)
+                common=dict(mode='PAPER_ONLY',ticker=code,decisionEligible=False,policy='r4',
+                            revision=1,updated=day+'T08:52:00+09:00')
+                save(base+'selection.json',common)
+                run=dict(common,date=day,automatic=True,status='PREOPEN')
+                save(base+'scheduled.json',run)
+                save(base+'r4-status.json',run)
+                save(base+'r4.json',dict(run,startedOn=day,cash=800000,shares=4,mark=50000,
+                    equity=1000000,gaps=0,missingHours=0,fills=[],net=0,asOf=day+'T07:35:00+09:00'))
+                answer=dict(action='WAIT',risk='LOW',rationale='정기 판단 예시입니다.',
+                            warning='모의 자료입니다.',links=[],evidence_ids=['PRICE'])
+                save(folder+'answer.json',dict(answer=answer,web=False,web_searches=0,
+                    start=day+'T08:00:00+09:00',end=day+'T08:03:00+09:00'))
+                source=hashlib.sha256((root/folder/'answer.json').read_bytes()).hexdigest()
+                save(folder+'plan.json',dict(common,date=day,source=source,ids=['PRICE'],priorClose=50000,
+                    completed=day+'T08:03:01+09:00',answer=answer))
+                for width in (320,390,1440):
+                    page.set_viewport_size({'width':width,'height':820})
+                    page.goto(url+'#/agentic-decision/'+code)
+                    page.reload()
+                    expect(page.locator('.forward-paper')).to_contain_text('주식 비중 20.00%')
+                    expect(page.locator('#content')).to_contain_text('정기 판단 예시입니다.')
+                    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
                 assert not errors,errors
                 browser.close()
         finally:
