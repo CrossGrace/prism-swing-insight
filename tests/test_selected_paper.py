@@ -352,3 +352,179 @@ def test_link_replays_full_book_and_survives_restarts_and_missing_turns(tmp_path
     p.save(dest/'r4-origin.json',frozen)
     assert p.update(tmp_path,ticker,at(next_day,'16:47'),store=store)['status']=='MISSING'
     assert p.read(dest/'r4.json')==latest
+
+
+def fake_price_turn(when,calls):
+    def infer(dest,packet,**kw):
+        assert set(packet)=={'PRICE'} and len(packet['PRICE'])==20
+        assert kw['web'] is False and 0<kw['timeout']<=450
+        calls.append(dest)
+        dest.mkdir(parents=True,exist_ok=False)
+        prompt=p.POLICY+'\nexample\n'+p.encode(packet)
+        req=dict(input_sha256=p.sha(prompt),model=kw['model'],effort=kw['effort'],web=False,start=when.isoformat())
+        p.save(dest/'request.json',dict(req,prompt=prompt))
+        p.save(dest/'answer.json',dict(req,answer=answer(),end=when.isoformat(),web_searches=0))
+        return answer()
+    return infer
+
+
+@pytest.mark.parametrize('ticker',p.SYMBOLS)
+def test_paper_cover_refreshes_before_dispatch_and_never_overwrites_a_turn(tmp_path,store,monkeypatch,ticker):
+    from tools import paper_supplement as extra
+    if ticker==p.SAMSUNG:
+        p.choose(tmp_path,ticker,'s1',1)
+    day='2026-12-22'
+    when=at(day,extra.START[ticker])
+    p.STATE.mkdir()
+    if ticker==p.OCI:
+        p.save(p.STATE/'status'/day/'decision.json',dict(date=day,status='FAILED'))
+    calls=[]
+    fetched=[]
+    def sync(home,key,timeout):
+        assert key==ticker and timeout>0
+        fetched.append(key)
+        prices(home,key,when)
+        path=home/key/'prices.json'
+        p.save(path,dict(p.read(path),daily=dict(through=p.FIRST,closeVerified=True)))
+    def prior(db,key,sessions,cutoff):
+        assert sessions[-1].date==p.FIRST and cutoff<=p.instant(when.isoformat())
+        return dict(PRICE=[[100,100,100,100,1]]*20),200000
+    monkeypatch.setattr(p,'prior_input',prior)
+    kwargs=dict(clock=lambda:when,infer=fake_price_turn(when,calls),sync=sync)
+    assert extra.prepare(tmp_path,ticker,when,store,**kwargs)=='PRICE_ONLY'
+    assert extra.prepare(tmp_path,ticker,when,store,**kwargs)=='ALREADY_SAVED'
+    assert fetched==[ticker] and len(calls)==1
+    assert not extra.original(tmp_path,ticker,day).exists()
+    if ticker==p.OCI:
+        assert p.read(p.STATE/'status'/day/'decision.json')['status']=='FAILED'
+    else:
+        assert p.prepare(tmp_path,ticker,when,store,infer=lambda *a:pytest.fail())=='ALREADY_SAVED'
+    assert p.opinion(tmp_path,ticker,day,when) is None
+    assert p.update(tmp_path,ticker,at(day),store=store)['status']=='PREOPEN'
+    path=p.folder(tmp_path,ticker)/(p.REPRESENTATIVES[ticker]+'.json')
+    book=p.read(path)
+    assert book['days'][-1]['decisionStatus']=='PRICE_ONLY' and book['missingDecisions']==[]
+    plan=calls[0]/'plan.json'
+    p.save(plan,dict(p.read(plan),completed=at(day,'08:50').isoformat()))
+    assert p.update(tmp_path,ticker,at(day),store=store)['status']=='MISSING'
+    assert p.read(path)==book
+
+
+def test_cover_never_retries_started_primary_or_runs_outside_window(tmp_path,store):
+    from tools import paper_supplement as extra
+    key='005850'
+    def forbidden(*args,**kwargs):
+        pytest.fail('unexpected provider or inference')
+    def run(when):
+        return extra.prepare(tmp_path,key,when,store,clock=lambda:when,infer=forbidden,sync=forbidden)
+    for time in ['08:27','08:50','10:30']:
+        with pytest.raises(ValueError):
+            run(at(time=time))
+    assert run(at('2026-12-26','08:29'))=='CLOSED'
+    extra.original(tmp_path,key,p.FIRST).mkdir(parents=True)
+    assert run(at(time='08:29'))=='INCOMPLETE'
+    p.choose(tmp_path,key,'base',1)
+    assert run(at(time='08:30'))=='NOT_SELECTED'
+
+
+def test_reconstruction_is_frozen_separate_and_cut_off_before_its_session(tmp_path,store,monkeypatch):
+    from tools import paper_supplement as extra
+    t='005850'
+    when=at('2026-12-22','16:00')
+    calls=[]
+    def prior(db,key,sessions,cutoff):
+        assert [s.date for s in sessions]==[p.HISTORY_END]
+        assert cutoff==p.instant(p.FIRST+'T08:40:00+09:00')
+        return dict(PRICE=[[100,100,100,100,1]]*20),200000
+    monkeypatch.setattr(p,'prior_input',prior)
+    def reconstruct():
+        return extra.prepare(tmp_path,t,when,store,reconstruct=True,clock=lambda:when,
+                             infer=fake_price_turn(when,calls),sync=lambda *a:pytest.fail())
+    assert reconstruct()=='RECONSTRUCTED' and reconstruct()=='ALREADY_SAVED'
+    assert len(calls)==1 and p.opinion(tmp_path,t,p.FIRST,when) is None
+    with pytest.raises(ValueError):
+        extra.load(tmp_path,t,p.FIRST,at())
+    path=calls[0]/'plan.json'
+    plan=p.read(path)
+    for change in [dict(kind='PRICE_ONLY'),dict(through=p.FIRST),dict(asOf=when.isoformat()),
+                   dict(decisionEligible=True),dict(source='bad'),dict(packet={'PRICE':[[1]*5]*20})]:
+        p.save(path,dict(plan,**change))
+        with pytest.raises(ValueError):
+            extra.load(tmp_path,t,p.FIRST,when)
+    p.save(path,plan)
+    prices(tmp_path,t,when)
+    assert p.update(tmp_path,t,when,store=store)['reason']=='NO_PLAN'
+
+
+def test_oci_cover_respects_active_lock_and_running_status(tmp_path,store):
+    from tools import paper_supplement as extra
+    p.STATE.mkdir()
+    when=at('2026-12-22','08:44')
+    def forbidden(*args,**kwargs):
+        pytest.fail('claimed OCI session must not be retried')
+    def cover():
+        return extra.prepare(tmp_path,p.OCI,when,store,clock=lambda:when,infer=forbidden,sync=forbidden)
+    with extra.decision_lock(p.OCI),pytest.raises(BlockingIOError):
+        cover()
+    for status in ['RUNNING','PAPER_READY','ALREADY_SAVED']:
+        p.save(p.STATE/'status'/'2026-12-22'/'decision.json',dict(date='2026-12-22',status=status))
+        with pytest.raises(ValueError):
+            cover()
+
+
+def test_coverage_deadline_after_refresh_is_final(tmp_path,store,monkeypatch):
+    from tools import paper_supplement as extra
+    key='005850'
+    when=at('2026-12-22','08:32')
+    times=iter([when,at('2026-12-22','08:49'),at('2026-12-22','08:50')])
+    def sync(home,ticker,seconds):
+        prices(home,key,when)
+        path=home/key/'prices.json'
+        p.save(path,dict(p.read(path),daily=dict(through=p.FIRST,closeVerified=True)))
+    monkeypatch.setattr(p,'prior_input',lambda *a:(dict(PRICE=[[100]*5]*20),200000))
+    with pytest.raises(ValueError):
+        extra.prepare(tmp_path,key,when,store,clock=lambda:next(times),sync=sync,
+                      infer=lambda *a,**k:pytest.fail('never dispatch after deadline'))
+    assert not extra.directory(tmp_path,key,'2026-12-22').exists()
+
+
+def test_reconstructed_input_requires_explicit_first_link_then_replays_without_model(tmp_path,store,monkeypatch):
+    from tools import paper_supplement as extra
+    key=p.OCI
+    when=at('2026-12-22','16:00')
+    ready('2026-12-22')
+    prices(tmp_path,key,when)
+    def tape(store,ticker,sessions,cutoff):
+        return {s.date:[[t,200000,200000,200000,200000,1] for t in p.labels(s,cutoff)] for s in sessions}
+    monkeypatch.setattr(p,'history',tape)
+    monkeypatch.setattr(p,'assess',lambda *a:dict(at=a[-1],status='MISSING'))
+    assert p.update(tmp_path,key,when,store=store)['status']=='MARKED'
+    path=p.folder(tmp_path,key)/'r4.json'
+    saved=p.read(path)
+    def seed(home,ticker,policy,at,old):
+        row=dict(date=p.HISTORY_END,priorCompleteClose=200000,sessionStartMinute=540,continuousLast=919,
+                 bars=[dict(minute=m,open=200000,high=200000,low=200000,close=200000,volume=1)
+                       for m in (540,919)],signals=[],ids=['PRICE'],answer=answer(),gaps=378)
+        return dict(ticker=ticker,policy=policy,rows=[row],beforeLink=old,linkedAt=at.isoformat(),
+                    decisionModel=dict(model='gpt-6-luna',effort='max',revision=0))
+    monkeypatch.setattr(p,'capture_origin',seed)
+    evidence=dict(PRICE=[[100,100,100,100,1]]*20)
+    monkeypatch.setattr(p,'prior_input',lambda *a:(evidence,200000))
+    assert extra.prepare(tmp_path,key,when,store,reconstruct=True,clock=lambda:when,
+                         infer=fake_price_turn(when,[]))=='RECONSTRUCTED'
+    assert p.update(tmp_path,key,when,store=store)['status']=='MARKED'
+    assert p.read(path)==saved
+    monkeypatch.setattr(p,'prior_input',lambda *a:(evidence,210000))
+    with pytest.raises(ValueError):
+        p.link(tmp_path,key,when,store,include_reconstructed=True)
+    assert p.read(path)==saved
+    monkeypatch.setattr(p,'prior_input',lambda *a:(evidence,200000))
+    assert p.link(tmp_path,key,when,store,include_reconstructed=True)['status']=='LINKED'
+    assert p.update(tmp_path,key,when,store=store)['status']=='MARKED'
+    linked=p.read(path)
+    assert linked['missingDecisions']==[] and linked['days'][1]['decisionStatus']=='RECONSTRUCTED'
+    assert not watchlist.selected_report(tmp_path,key,p.FIRST,when)
+    plan=extra.directory(tmp_path,key,p.FIRST)/'plan.json'
+    p.save(plan,dict(p.read(plan),priorClose=210000))
+    assert p.update(tmp_path,key,when,store=store)['status']=='MISSING'
+    assert p.read(path)==linked

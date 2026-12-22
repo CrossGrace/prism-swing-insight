@@ -841,6 +841,28 @@ test('health counts faults apart from warnings and never calls empty preopen boo
   for(const lost of [null,{state:'error',stale:true,rows:quotes},{state:'ok'}]) assert.equal(healthTally(lost).text,'시스템 미확인');
 });
 
+test('paper supplements distinguish reconstruction from preopen fallback and name the real input cutoff',async()=>{
+  const {decisionSupplements}=await import('../dashboard/swing/gui/oci-view.mjs');
+  const lines=[];
+  const ui={panel:title=>{lines.push(title);return {};},add:(_,tag,text)=>lines.push(text)};
+  for(const empty of [undefined,[]])assert.equal(decisionSupplements(ui,empty),undefined);
+  assert.deepEqual(lines,[]);
+  const record={date:'2026-12-21',completed:'2026-12-22T10:43:15Z',through:'2026-12-18',
+    kind:'RECONSTRUCTED',modelLabel:'Luna 6 · max',action:'WAIT',risk:'LOW',applied:true,
+    rationale:'판단 근거',warning:'위험 안내',private:'hidden'};
+  const card=decisionSupplements(ui,[record,{...record,kind:'PRICE_ONLY',date:'2026-12-23',
+    completed:'2026-12-23T08:47:30+09:00',through:'2026-12-22',applied:false,modelLabel:'Astra 6.3 · low'}]);
+  assert.equal(card.className,'paper-supplements');
+  const text=lines.join(' ');
+  assert.match(text,/모의 전용.*정기 장전 판단 원본/);
+  assert.match(text,/2026-12-21 · 사후 재구성.*모의 원장 반영 · 보류 · 위험 낮음/);
+  assert.match(text,/실제 생성 2026-12-22 19:43:15 KST · Luna 6 · max.*2026-12-18까지의 가격과 거래량만 사용/);
+  assert.match(text,/판단 근거.*위험 안내/);
+  assert.match(text,/2026-12-23 · 장전 가격·거래량 보완.*모의 원장 미반영/);
+  assert.match(text,/실제 생성 2026-12-23 08:47:30 KST · Astra 6.3 · low.*2026-12-22까지/);
+  assert.doesNotMatch(text,/hidden|undefined|장전 모의 판단 기록/);
+});
+
 test('OCI decision history names index closes only from the recorded inputs',async()=>{
   const {boardStatus}=await import('../server/handlers/oci-board.mjs');
   const {decisionHistory}=await import('../dashboard/swing/gui/oci-view.mjs');

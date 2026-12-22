@@ -127,3 +127,37 @@ test('a continuous representative book exposes all fills and rejects a broken bo
     assert.equal((await project({...book,...change})).historyStatus,'UNVERIFIED');
   }
 });
+
+test('a verified retrospective decision stays separate from the morning record and exposes no raw prompt',async t=>{
+  t.mock.method(Date,'now',()=>Date.parse('2026-12-23T01:00:00Z'));
+  const {paperDecision}=await import('../server/handlers/selected-paper.mjs');
+  const root=await mkdtemp(join(tmpdir(),'paper-supplement-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const day='2026-12-21',dir=join(root,ticker,'forward'),dest=join(dir,'supplements',day);
+  await mkdir(dest,{recursive:true});
+  const write=(file,value)=>writeFile(join(dest,file+'.json'),JSON.stringify(value));
+  const meta={ticker,mode:'PAPER_ONLY',decisionEligible:false};
+  const completed=date+'T19:42:00+09:00';
+  await writeFile(join(dir,'selection.json'),JSON.stringify({...meta,policy:'r4',revision:1,updated:completed}));
+  const packet={PRICE:Array(20).fill([100,100,100,100,1])};
+  const prompt='private\n'+JSON.stringify(packet);
+  const common={...profile,web:false,start:date+'T19:40:00+09:00',input_sha256:digest(prompt)};
+  const reply={...common,answer,web_searches:0,thread:'secret',end:date+'T19:41:00+09:00'};
+  const item={...meta,completed,kind:'RECONSTRUCTED',packet,date:day,through:'2026-12-18',priorClose:200000,
+    source:digest(JSON.stringify(reply)),answer,asOf:day+'T08:40:00+09:00',ids:['PRICE'],decisionModel:profile};
+  await write('request',{...common,prompt});
+  await write('answer',reply);
+  await write('plan',item);
+  const result=await paperDecision(root,ticker);
+  assert.equal(result.supplements[0].applied,false);
+  assert.equal(result.supplements[0].kind,'RECONSTRUCTED');
+  assert.equal(result.supplements[0].action,answer.action);
+  assert.deepEqual(result.history,[]);
+  assert.equal(result.scheduled,null);
+  assert.doesNotMatch(JSON.stringify(result),/prompt|secret|private|input_sha256|packet/);
+  for(const patch of [{kind:'PRICE_ONLY'},{decisionEligible:true},{source:'invalid'},
+    {through:day},{asOf:day+'T08:40:00.000001+09:00'},{packet:{PRICE:[]}}]){
+    await write('plan',{...item,...patch});
+    assert.deepEqual((await paperDecision(root,ticker)).supplements,[]);
+  }
+});
