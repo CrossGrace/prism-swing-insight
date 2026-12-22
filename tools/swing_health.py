@@ -26,6 +26,7 @@ HOME = watch.HOME.parent / 'prism-swing-health'
 ACCOUNT = Path.home()/'.config/prism-kis/health-account.json'
 PAPER = watch.ROOT / 'paper'
 PENNY = {'034830': '한국토지신탁', '012800': '대창', '009270': '신원'}
+NXT = '424870'
 OCI = '010060'
 QUOTES = {**PENNY, OCI: 'OCI홀딩스'}
 KST = watch.KST
@@ -95,15 +96,42 @@ def number(value):
     return int(value)
 
 
-def quote(client, code, previous, at, session):
-    price = number(daily_page(client, code, [previous], QUOTES[code])[previous]['stck_clpr'])
-    params = dict(FID_COND_MRKT_DIV_CODE='J', FID_INPUT_ISCD=code)
+def snapshot(client, code, market):
+    params = dict(FID_COND_MRKT_DIV_CODE=market, FID_INPUT_ISCD=code)
     q = kis(client, 'quotations/inquire-price', 'FHKST01010100', params)['output']
     book = kis(client, 'quotations/inquire-asking-price-exp-ccn', 'FHKST01010200', params)
     if q['stck_shrn_iscd'] != code or book['output2']['stck_shrn_iscd'] != code:
-        return result('error', 'identity')
+        return None, None, result('error', 'identity')
     if q['temp_stop_yn'] != 'N' or q['mang_issu_cls_code'] != 'N' or q['mrkt_warn_cls_code'] != '00':
-        return result('warn', 'restricted')
+        return None, None, result('warn', 'restricted')
+    return q, book, None
+
+
+def nxt_quote(client, at, clock=None):
+    q, book, error = snapshot(client, NXT, 'NX')
+    if error:
+        return error
+    top = book['output1']
+    price, bid, ask = number(q['stck_prpr']), number(top['bidp1']), number(top['askp1'])
+    if not 0 < bid < ask or min(number(top['bidp_rsqn1']), number(top['askp_rsqn1'])) <= 0:
+        return result('warn', 'emptyBook')
+    low, high = number(q['stck_llam']), number(q['stck_mxpr'])
+    if (not 0 < low <= min(price, bid) <= max(price, ask) <= high
+            or number(q['aspr_unit']) != tick(price) or any(v % tick(v) for v in (price, bid, ask))):
+        return result('warn', 'price')
+    stamp = datetime.combine(at.date(), datetime.strptime(top['aspr_acpt_hour'], '%H%M%S').time(), KST)
+    received = clock() if clock else at
+    if (not -5 <= (received-stamp).total_seconds() <= 180
+            or stamp.hour != at.hour or stamp.minute >= 50):
+        return result('warn', 'staleBook')
+    return result(reason='nxtQuote', price=price, bid=bid, ask=ask)
+
+
+def quote(client, code, previous, at, session):
+    price = number(daily_page(client, code, [previous], QUOTES[code])[previous]['stck_clpr'])
+    q, book, error = snapshot(client, code, 'J')
+    if error:
+        return error
     if price <= 0 or number(q['stck_prpr']) <= 0 or number(q['stck_sdpr']) <= 0:
         return result('error', 'invalid')
     unit = tick(price)
@@ -197,7 +225,7 @@ def account(client, rows, *, penny_test=False):
     return result(worst['state'], worst['reason'], count=passed, total=len(PENNY))
 
 
-def probe(rows, at, previous, session, manual=False):
+def probe(rows, at, previous, session, manual=False, scheduled=False):
     client = None
 
     def connect():
@@ -209,14 +237,17 @@ def probe(rows, at, previous, session, manual=False):
         return result()
 
     rows['auth'] = measure(connect, at, rows.get('auth', {}))
+    if scheduled and session:
+        rows['nxt'] = measure(lambda: nxt_quote(client, at, lambda: datetime.now(KST)) if rows['auth']['state'] == 'ok'
+                              else result('unknown', 'auth'), at, rows.get('nxt', {}))
     for code in [*QUOTES, 'account']:
         def check():
             if rows['auth']['state'] != 'ok':
                 return result('unknown', 'auth')
             if code == 'account':
                 days = os.environ.get('PRISM_SWING_PENNY_DATES', '').split(',')
-                scheduled = bool(session) and at.astimezone(KST).date().isoformat() in days
-                return account(client, rows, penny_test=manual or scheduled)
+                penny_day = bool(session) and at.astimezone(KST).date().isoformat() in days
+                return account(client, rows, penny_test=manual or penny_day)
             return quote(client, code, previous, datetime.now(KST), session)
         rows[code] = measure(check, datetime.now(KST), rows.get(code, {}))
 
@@ -424,7 +455,7 @@ def automation(at, session, add):
     due('bars', '10:04' if session and session['open'] == '10:00' else '09:04', bars)
 
 
-EARLY = ('services', 'storage', 'gui', 'schedule', 'auth', *QUOTES, 'watch',
+EARLY = ('services', 'storage', 'gui', 'schedule', 'auth', *QUOTES, 'nxt', 'watch',
          'close010060', 'collect', 'verify')
 
 
@@ -457,7 +488,7 @@ def collect(at, old, manual=False):
 
     open_at = session['open'] if session else None
     test_at = '09:30' if open_at == '10:00' else '08:30'
-    quote_ids = ['auth', *QUOTES, 'account']
+    quote_ids = ['auth', *QUOTES, 'account', 'nxt']
     for key in quote_ids:
         if today and key in prior:
             rows[key] = prior[key]
@@ -465,8 +496,9 @@ def collect(at, old, manual=False):
             overdue = session and hm > test_at
             add(key, lambda: result('unknown', 'missing') if overdue else
                 result('wait', 'waiting' if session else 'closed'))
-    if manual or (session and hm == test_at and not (today and old.get('probed'))):
-        probe(rows, at, previous, session, manual)
+    scheduled = session and hm == test_at and not (today and old.get('probed'))
+    if manual or scheduled:
+        probe(rows, at, previous, session, manual, scheduled)
     elif session and hm > test_at and (not today or not old.get('probed')):
         for key in quote_ids:
             add(key, lambda: result('unknown', 'missing'))

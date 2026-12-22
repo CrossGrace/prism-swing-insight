@@ -37,6 +37,22 @@ def limit_at(price, change):
     return price
 
 
+def order_fields(venue, code, side, price, original=None, cancel=False):
+    """Build a one-share request without credentials or I/O."""
+    check((venue, code) in (('KRX', CODE), ('NXT', h.NXT)), 'route')
+    if original:
+        api,tr = 'order-rvsecncl','TTTC0013U'
+        extra = dict(KRX_FWDG_ORD_ORGNO=original[0], ORGN_ODNO=original[1],
+                     RVSE_CNCL_DVSN_CD='02' if cancel else '01', QTY_ALL_ORD_YN='Y')
+    else:
+        api,tr = 'order-cash','TTTC0012U' if side == BUY else 'TTTC0011U'
+        extra = dict(PDNO=code,SLL_TYPE='' if side == BUY else '01')
+    check(side in (BUY,SELL) and ((not cancel and price > 0) or (cancel and original and price==0)), 'limit')
+    data = dict(**extra, ORD_DVSN='00',ORD_QTY='1',ORD_UNPR=str(price),
+                EXCG_ID_DVSN_CD=venue,CNDT_PRIC='')
+    return api, tr, data
+
+
 class Broker:
     def __init__(self):
         self.ids = h.inquiry_ids()
@@ -133,17 +149,9 @@ class Broker:
         return [r for r in rows if r['pdno'] == CODE and r['ord_dt'] == day]
 
     def write(self, side, price, original=None, cancel=False):
-        if original:
-            api,tr = 'order-rvsecncl','TTTC0013U'
-            extra = dict(KRX_FWDG_ORD_ORGNO=original[0], ORGN_ODNO=original[1],
-                         RVSE_CNCL_DVSN_CD='02' if cancel else '01', QTY_ALL_ORD_YN='Y')
-        else:
-            api,tr = 'order-cash','TTTC0012U' if side == BUY else 'TTTC0011U'
-            extra = dict(PDNO=CODE,SLL_TYPE='' if side == BUY else '01')
         check(window(now()) or (cancel and now().date().isoformat() == DAY), 'window')
-        check(side in (BUY,SELL) and ((not cancel and price > 0) or (cancel and original and price==0)), 'limit')
-        data = dict(**self.ids, **extra, ORD_DVSN='00',ORD_QTY='1',ORD_UNPR=str(price),
-                    EXCG_ID_DVSN_CD='KRX',CNDT_PRIC='')
+        api, tr, fields = order_fields('KRX', CODE, side, price, original, cancel)
+        data = dict(**self.ids, **fields)
         c = self.client
         req = Request(h.BASE_URL+'/uapi/domestic-stock/v1/trading/'+api,
                       data=json.dumps(data).encode(),method='POST',

@@ -2,7 +2,7 @@ const states = {ok:'정상',warn:'주의',error:'장애',unknown:'미확인',wai
 const titles = {
   quick:'외부 접속 · 웹 및 MCP', mcp:'MCP · 인증 및 관심종목 조회', services:'WSL 서비스 및 예약', disk:'디스크 여유', storage:'DB 무결성 · 백업', gui:'대시보드 API',
   db1:'DB1 일봉', watch:'관심종목 시세', archive:'시황 보관소 · OCI 차트', schedule:'장전 작업 예약',
-  auth:'한국투자증권 인증', account:'실계좌 잔고 조회',
+  nxt:'NXT 이뮨온시아 · 424870', auth:'한국투자증권 인증', account:'실계좌 잔고 조회',
   '034830':'한국토지신탁', '012800':'대창', '009270':'신원', '010060':'OCI홀딩스',
   close010060:'OCI 종가 대조', close005850:'에스엘 종가 대조',
   collect:'거시 · 기업 자료', company:'에스엘 기업 자료', verify:'원본 검증', decision:'AI 모의 판단',
@@ -18,6 +18,7 @@ const help = {
   price:'가격 범위 또는 호가 단위가 다릅니다. 기준가를 확인하십시오.',
   emptyBook:'호가가 비어 있습니다. 거래 시간과 거래 상태를 확인하십시오.',
   staleBook:'호가 시각이 장전 검사 범위를 벗어났습니다. 수신 시각을 확인하십시오.',
+  nxtQuote:'NXT 프리마켓 시세와 양방향 호가를 확인했습니다. 주문은 전송하지 않았습니다.',
   quote:'일봉과 호가를 조회하고 지정가 1주를 계산했습니다. 주문은 전송하지 않았습니다.',
   unconfigured:'조회 전용 계좌가 미설정입니다. WSL에서 ~/.local/bin/prism-health-account 를 실행하십시오.', incomplete:'필요한 자료가 부족합니다. 수집 내역을 확인하십시오.',
   balance:'잔고를 조회했습니다. 종목별 매수 가능 금액은 점검 대상에서 제외했습니다.',
@@ -44,6 +45,7 @@ function summary(id, {values:v, state, reason}) {
   if (reason === 'unconfigured') return '조회 미설정';
   if (reason === 'sessions') return '시간대 확인';
   if (reason === 'close') return won(v.price)+' / '+won(v.regular);
+  if (id === 'nxt' && state === 'ok') return won(v.price);
   if (v.limit) return won(v.limit);
   if (v.total) return v.count+'/'+v.total;
   if (v.free != null) return v.free+' GB';
@@ -201,6 +203,7 @@ export function mountHealth(add) {
         const lines = [actual && actual!=='UNKNOWN' ? labels[actual]+' · 저장된 작업 결과입니다.' : states[r.state]+' · '+help[r.reason]];
         if(actual && actual!=='UNKNOWN')head.lastElementChild.textContent=labels[actual];
         if (id === 'mcp') lines.push('로컬 HTTPS 인증과 조회 전용 도구 4개, 관심종목 응답을 점검합니다. 외부 연결과 증권사 조회는 검사하지 않습니다.');
+        if (id === 'nxt' && r.state === 'ok') lines.push('매수 1호가 '+won(v.bid)+' · 매도 1호가 '+won(v.ask));
         if (pennyAccount) lines.push('한국토지신탁 · 대창 · 신원 각 1주 기준입니다. OCI홀딩스는 시세와 모의 판단만 확인합니다.');
         if (v.continuous) lines.push('15:19 연속매매 '+won(v.continuous));
         if (r.reason === 'sessions' || r.reason === 'close')
@@ -233,6 +236,7 @@ export function mountHealth(add) {
       }
     }
     group('OCI 모의 준비 · '+readiness(data), ['close010060','010060']);
+    if (data.rows.nxt) group('NXT 장전 시세 · 조회 전용', ['nxt']);
     group('동전주 시세 · '+(data.sampled ? data.count+'/3 통과' : '미검증'), ['034830','012800','009270','auth','account']);
     group('프로그램 및 데이터', ['quick','services','mcp','disk','storage','gui','db1','watch','archive','close005850']);
     group('자동화 및 판단', ['schedule','collect','company','verify','early','decision',...(data.calendar?[]:['r3','r4']),'final','bars']);
