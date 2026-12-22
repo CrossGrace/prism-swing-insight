@@ -837,3 +837,100 @@ def test_no_day_session_does_not_hide_existing_position(market, monkeypatch):
     assert not ex.s.session and live.exposed(ex.cfg.root, ex.day, market.clock) == ["LIVE/r4"]
     with pytest.raises(SystemExit):
         market.start()
+
+
+@pytest.mark.parametrize("condition", ["MISMATCH", "TOTAL"])
+def test_crash_during_rollover_cannot_drop_old_protection(market, monkeypatch, condition):
+    ex, arm = fake_live(market, monkeypatch, R4)
+    ex.tick()
+    market.tick(ex, 158000)
+    if condition == "MISMATCH":
+        ex.halt("MISMATCH")
+    else:
+        ex.ledger.log("limit", hit="TOTAL")
+    market.now = market.now.replace(day=24)
+    arm.clear()
+    ex = restart(market, ex)
+    log = ex.ledger.log
+
+    def interrupt(kind, **data):
+        log(kind, **data)
+        if kind == "session":
+            raise InterruptedError
+
+    monkeypatch.setattr(ex.ledger, "log", interrupt)
+    with pytest.raises(InterruptedError):
+        market.tick(ex)
+    ex = restart(market, ex)
+    market.tick(ex)
+    if condition == "MISMATCH":
+        assert ex.s.halt and ex.s.halt["reason"] == condition and not ex.s.open()
+    else:
+        assert "TOTAL" in ex.s.hits and ex.s.open(SELL)[0].reason == "TOTAL_LOSS"
+
+
+def test_proved_not_submitted_requires_reconciliation_then_can_exit(market, monkeypatch):
+    from tools.swing_live_broker import NotSubmitted
+    ex, _ = fake_live(market, monkeypatch, R4)
+    ex.tick()
+    market.tick(ex, 158000)
+    assert ex.s.qty == 41
+
+    def stop(*args):
+        raise NotSubmitted("test")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ex.broker, "submit", stop)
+        market.tick(ex, 148000)
+    assert not ex.s.unresolved and ex.ok is None
+    assert list(ex.s.orders.values())[-1].state == "not_submitted"
+    with monkeypatch.context() as patch:
+        patch.setattr(ex.broker, "holdings", lambda: 1/0)
+        market.tick(ex, 148000, wait=15)
+        assert not ex.s.open(SELL)
+    market.tick(ex, 148000)
+    assert ex.ok and ex.s.open(SELL)[0].reason == "STOP"
+    assert len([o for o in ex.broker.orders(ex.day) if o["side"] == SELL]) == 1
+@pytest.mark.parametrize('fault',['failed-news','telegram','invalid-ai','revoke','missing-plan','normal'])
+def test_saved_preflight_at_final_gate(market, monkeypatch, fault):
+    from tools import swing_preflight as pf
+    from tools import swing_alert as a
+    preflight=live.preflight
+    ex, arm=fake_live(market,monkeypatch,R4)
+    root=market.cfg.root
+    ex.tick()
+    market.tick(ex,158000)
+    assert ex.s.qty==41
+    deliveries=[dict(kind='test',at=market.now.isoformat(),delivered=True)]
+    monkeypatch.setattr(a,'channel',lambda:None)
+    monkeypatch.setattr(a,'load',lambda:dict(deliveries=deliveries))
+    monkeypatch.setattr(pf,'read_approval',lambda *args:arm)
+    monkeypatch.setattr(live,'preflight',preflight)
+    checks=[dict(id=k,ok=True,reason='fixture') for k in pf.IDS]
+    path=root/ex.day/'preflight.json'
+    live.save(path,pf.report(market.now,checks))
+    assert preflight(market.now,root)
+    if fault=='telegram':
+        deliveries.append(dict(kind='fault',at=market.now.isoformat(),delivered=False))
+    if fault in ('failed-news','invalid-ai'):
+        key='preopen_data' if fault=='failed-news' else 'ai_decision'
+        next(item for item in checks if item['id']==key)['ok']=False
+        live.save(path,pf.report(market.now,checks))
+    if fault=='revoke':
+        arm.clear()
+    if fault=='missing-plan':
+        ex.decide=lambda *_:None
+    if fault not in ('normal','missing-plan'):
+        assert not preflight(market.now,root)
+    count=len([o for o in ex.s.orders.values() if o.side==BUY])
+    market.tick(ex,148000,wait=60)
+    assert len(ex.s.open(SELL))==1
+    assert ex.s.open(SELL)[0].reason=='STOP'
+    assert not ex.send(BUY,1,140000,1)
+    market.tick(ex,148000)
+    assert ex.s.qty==0 and not ex.s.open()
+    assert count==len([o for o in ex.s.orders.values() if o.side==BUY])
+    assert not (root/'standing.json').exists()
+    if fault=='telegram':
+        deliveries.append(dict(kind='test',at=market.now.isoformat(),delivered=True))
+        assert preflight(market.now,root)

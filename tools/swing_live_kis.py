@@ -8,6 +8,7 @@ import json
 from urllib.request import Request
 
 from tools import swing_health as h, swing_penny_check as penny
+from tools.swing_live_broker import NotSubmitted
 from tools.swing_equity import inspect_equity, settlement_matches
 from tools.swing_penny_check import check, request
 
@@ -93,7 +94,7 @@ class KisBroker:
         self._account()
         return daily_orders(self._api.get, self.ticker, day)
 
-    def submit(self, side, limit, qty):
+    def _validate(self, side, limit, qty):
         check(side in SIDE and type(qty) is int and qty > 0 and type(limit) is int and limit > 0
               and limit % h.tick(limit) == 0, 'limit_order')
         check(self.authorize is not None and self.authorize() is True, 'not_authorized')
@@ -104,6 +105,12 @@ class KisBroker:
             check(qty <= funds['maxQty'], 'quantity')
         else:
             check(qty <= self.holdings()[1], 'sellable')
+
+    def submit(self, side, limit, qty):
+        try:
+            self._validate(side, limit, qty)
+        except Exception as exc:
+            raise NotSubmitted(type(exc).__name__) from None
         return self._post('order-cash', 'TTTC0012U' if side == 'buy' else 'TTTC0011U',
                           PDNO=self.ticker, SLL_TYPE='' if side == 'buy' else '01',
                           ORD_QTY=str(qty), ORD_UNPR=str(limit))
@@ -124,7 +131,7 @@ class KisBroker:
         return self._post('order-rvsecncl', 'TTTC0013U', KRX_FWDG_ORD_ORGNO=branch, ORGN_ODNO=number,
                           RVSE_CNCL_DVSN_CD='02', QTY_ALL_ORD_YN='Y', ORD_QTY=str(qty), ORD_UNPR='0')
 
-    def _post(self, api, tr, **fields):
+    def _prepare(self, api, tr, fields):
         client = self._api.client
         data = dict(**self.ids, **fields, ORD_DVSN='00', EXCG_ID_DVSN_CD='KRX', CNDT_PRIC='')
         req = Request(h.BASE_URL + '/uapi/domestic-stock/v1/trading/' + api,
@@ -136,7 +143,15 @@ class KisBroker:
         check(self.day == datetime.now(h.KST).date(), 'day_changed')
         if api == 'order-cash':
             check(self.authorize is not None and self.authorize() is True, 'not_authorized')
-        result = request(api, client._get_json, req)
+        return req
+
+    def _post(self, api, tr, **fields):
+        try:
+            req = self._prepare(api, tr, fields)
+        except Exception as exc:
+            raise NotSubmitted(type(exc).__name__) from None
+        # Any exception from here on, including malformed acknowledgements, is ambiguous.
+        result = request(api, self._api.client._get_json, req)
         if result.get('rt_cd') == '1' and h.broker_code(result.get('msg_cd')) != 'UNKNOWN':
             error = h.BrokerRejected(result['msg_cd'])
             error.operation = api

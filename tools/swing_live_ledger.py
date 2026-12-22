@@ -32,7 +32,7 @@ class Order:
 
     @property
     def live(self):
-        return self.state not in ('filled', 'cancelled', 'rejected')
+        return self.state not in ('filled', 'cancelled', 'rejected', 'not_submitted')
 
     @property
     def unresolved(self):
@@ -121,6 +121,12 @@ def apply(s, e):
     if kind == 'session':
         s.session, s.cash, s.realized, s.position = e, e['cash'], e['realized'], e['position'] and dict(e['position'])
         s.basis = {k: s.position[k] for k in ('anchor', 'weights')} if s.position else {}
+        # Keep overnight risk state in the same durable record as the position.
+        if e.get('carryTotal'):
+            s.hits.append('TOTAL')
+        s.exit = e.get('carryExit')
+        if e.get('carryHalt'):
+            s.halt = dict(reason=e['carryHalt'], at=e['at'])
     elif kind == 'plan':
         s.plan, s.plans, s.signal = e, s.plans+1, e['signal']
         s.basis = dict(anchor=e['anchor'], weights=e['weights'])

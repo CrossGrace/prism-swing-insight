@@ -9,6 +9,10 @@ from tools.swing_health import BrokerRejected
 from tools.swing_live_ledger import BUY, SELL, control
 
 
+class NotSubmitted(ValueError):
+    """The adapter stopped before dispatching any order request."""
+
+
 class PracticeBroker:
     def __init__(self, path, clock, quote, costs):
         self.close = None
