@@ -52,7 +52,7 @@ def _rows(store, rec, requested, seen, body):
               and (raw['prtt_rate'],raw['mod_yn'],raw.get('revl_issu_reas',''))==('0.00','N','')
               and all(isinstance(raw[k],str) and raw[k].isascii() and raw[k].isdigit()
                       and 0 < len(raw[k]) <= 20 and int(raw[k]) > 0 for k in WIRE), 'UNCONFIRMED')
-        # Previous-day daily response with trades, never the current session.
+        # The caller verifies prior-day history or a directly matched closing auction.
         item = dict(symbol=SYMBOL, interval='1d', basis='unadjusted', date=d,
                     revision=digest([digest(raw),seen]), confirmed=True, status='traded',
                     **dict(zip(FIELDS, (raw[k] for k in WIRE))))
@@ -84,6 +84,12 @@ def _import(store, db, directory, page, cutoff):
     except (KeyError,TypeError,ValueError,OSError,AttributeError) as exc:
         raise Fault('INVALID_CAPTURE') from exc
     request = dict(mode='kis-receipt.v1', calendar=store.rev, pin=pin, receipt=rec)
+    return _insert_page(store, db, request, page, started, seen, body, wire, rows)
+
+
+def _insert_page(store, db, request, page, started, seen, body, wire, rows):
+    """Shared storage after independent historical or direct source validation."""
+    rec = request['receipt']
     run = digest(request)
     quarantined = sum(not row[7] for _,row in rows)
     ordinary = len(rows) - quarantined

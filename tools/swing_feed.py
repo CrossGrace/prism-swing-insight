@@ -23,6 +23,7 @@ import sys
 from urllib.request import Request
 
 from mi_service.store import KST, decode
+from tools.swing_session import watchdog
 from tools import swing_feed_flow as flow, swing_feed_protocol as p, swing_health as h
 from tools.swing_feed_state import INDEXES, Feed, iso, load, save
 from tools.watch_prices import BASE_URL
@@ -220,6 +221,7 @@ async def beat(feed, path, store, until):
         at = now()
         try:
             save(path, feed.snapshot(at))
+            watchdog()
             for code, row in feed.symbols.items():
                 program = row['program']
                 slot = program and program['at'][11:16]
@@ -260,6 +262,7 @@ async def day(symbols, root, login=credentials, url=URL, calendar=h.calendar_inf
         log.warning('no HTS ID configured: fill notices are off')
     store = flow.Store(root/'flows.sqlite3')
     feed = Feed(symbols, at, previous)
+    feed.session = session
 
     async def work():
         await asyncio.sleep(max(0, (opened-BEFORE-now()).total_seconds()))

@@ -1,5 +1,6 @@
 // The dashboard, incident skill and MCP all read this public projection.
 // Never forward broker text, order references, positions, prices or approval files.
+import {closingCall,waitingForClose} from '../../dashboard/swing/gui/model.mjs';
 import {lstat, readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {displayHistory} from './db1-indicators.mjs';
@@ -55,11 +56,13 @@ async function alertTest(root,day,now){
   }catch{return missing;}
 }
 
-function runtime(run,day,now,trading,log,alert){
+function runtime(run,day,now,trading,log,alert,cal){
   const f=run.feed,s=run.status,p=run.preflight;
   const available=f.state==='ok';
   const current=available&&f.connected===true&&recent(f.at,now,15)&&recent(f.receivedAt,now,60)&&recent(f.tradeAt,now,60);
-  const feed={state:!trading?'wait':!available?'unknown':current&&f.depth&&f.vi===false&&f.halted===false?'ok':'warn',
+  const auction=closingCall(f,now);
+  const waiting=auction&&waitingForClose(f,now)&&cal?.open===f.session.open&&cal.close===f.session.close;
+  const feed={state:!trading||waiting?'wait':!available?'unknown':auction?'warn':current&&f.depth&&f.vi===false&&f.halted===false?'ok':'warn',
     connected:bool(f.connected),tradeAt:f.tradeAt??null,receivedAt:f.receivedAt??null,
     depth:bool(f.depth),vi:bool(f.vi),halted:bool(f.halted)};
   const valid=s.state==='ok'&&s.date===day&&today(s.at,day,now+2000);
@@ -109,6 +112,11 @@ export function grouped(body,oci,trading){
   for(const [key,r] of Object.entries(rows)){
     if(r.recoveredAt||(!empty(key)&&!['warn','error','unknown'].includes(r.state)))continue;
     const put=(id,label,state=r.state)=>add(id,state,label,key,r.at);
+    // The first installed probe was 11:00:15 KST on 22 Dec (#147); never infer a passed test.
+    if(r.state==='unknown'&&r.reason==='missing'&&r.at==='2026-12-22T11:00:15+09:00'
+        &&calendar?.day==='2026-12-22'&&['firstAuth','firstBalance','firstNxt','nxt'].includes(key)){
+      put('before-probe','점검기 설치 전 미실시','info');continue;
+    }
     if(r.state==='unknown'){put('missing','미확인 검사');continue;}
     if(empty(key)||(key==='account'&&r.state==='warn'&&penny.some(empty)&&r.reason==='incomplete'&&r.values?.total===3
         &&penny.every(k=>empty(k)||rows[k]?.state==='ok')&&r.values.count===penny.filter(k=>!empty(k)).length)){
@@ -136,7 +144,7 @@ export function grouped(body,oci,trading){
   const {feed,executor,preflight,ledger}=oci;
   if(executor.state==='error'||executor.state==='warn'||(trading&&executor.state==='unknown'))
     add('executor',executor.state,'OCI 실행기 상태 확인',null,executor.at);
-  if(trading&&feed.state!=='ok')add('feed',feed.state,'OCI 실시간 시세 확인',null,feed.tradeAt);
+  if(trading&&!['ok','wait'].includes(feed.state))add('feed',feed.state,'OCI 실시간 시세 확인',null,feed.tradeAt);
   if(ledger.errors>0)add('history','info','당일 실행 오류 기록',null,ledger.lastErrorAt);
   if(executor.mode==='LIVE'&&preflight.decision!=='GO')
     add('live-block','error','실전 실행 중 사전점검 미통과',null,preflight.at);
@@ -150,7 +158,7 @@ export async function systemReport(body,env,now=Date.now()){
   const [run,log,alert,history]=await Promise.all([liveRun(env,now,true),ledger(env.PRISM_LIVE_OCI_ROOT,day,now),
     alertTest(env.PRISM_SWING_ALERT_ROOT,day,now),
     displayHistory(env.PRISM_DISPLAY_FRED_ROOT,new Date(now).toISOString()).catch(()=>({}))]);
-  const oci=runtime(run,day,now,trading,log,alert);
+  const oci=runtime(run,day,now,trading,log,alert,cal);
   const groups=grouped(body,oci,trading);
   const indicators=history.indicatorStatus??null;
   if(env.PRISM_DISPLAY_FRED_ROOT){

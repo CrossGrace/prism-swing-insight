@@ -235,7 +235,7 @@ def test_losses(market, price, hit):
     if hit == 'DAY':
         assert not ex.s.halt and ex.s.open(SELL)[0].reason == 'STOP'
     else:
-        assert ex.s.halt['reason'] == 'TOTAL_LOSS' and not ex.s.open()
+        assert not ex.s.halt and ex.s.open(SELL)[0].reason == 'TOTAL_LOSS'
     ex = market.start()
     market.tick(ex, price)
     assert hit in ex.s.hits
@@ -343,7 +343,7 @@ def test_day_end_and_next_day_retain_initial_limit(market):
     market.prior = 158000
     ex = market.start(15000000)
     market.tick(ex,135000)
-    assert ex.s.halt['reason'] == 'TOTAL_LOSS'
+    assert 'TOTAL' in ex.s.hits and ex.s.open(SELL)[0].reason == 'TOTAL_LOSS'
     assert ex.s.session['baseCap'] == 7000000 and ex.s.session['age'] == 1
 
 
@@ -514,3 +514,326 @@ def test_full_evidence_required_before_r4(market, monkeypatch):
     assert live.system_ready(market.now,ex.cfg.root,R4,proof=proof) is True
     proof['feedRecovered'] = None
     assert live.system_ready(market.now,ex.cfg.root,R4,proof=proof) is not True
+
+
+@pytest.mark.parametrize("fault", ["decision", "preflight", "revoked", "system", "funds", "total"])
+def test_exit_independent_of_buy_gate(market, monkeypatch, fault):
+    ex, arm = fake_live(market, monkeypatch, R4)
+    ex.tick()
+    market.tick(ex, 158000)
+    assert ex.s.qty == 41
+    if fault == "decision":
+        ex.decide = lambda *_: None
+    if fault == "preflight":
+        monkeypatch.setattr(live, "preflight", lambda *_: False)
+    if fault == "revoked":
+        arm.clear()
+    if fault == "system":
+        monkeypatch.setattr(live, "system_ready", lambda *_: False)
+    if fault == "funds":
+        monkeypatch.setattr(ex.broker, "funds", lambda: None)
+    price = 135000 if fault == "total" else 148000
+    market.tick(ex, price, wait=60)
+    assert [o.reason for o in ex.s.open(SELL)] == ["TOTAL_LOSS" if fault == "total" else "STOP"]
+    market.tick(ex, price)
+    assert ex.s.qty == 0 and not ex.s.open()
+
+
+def restart(market, ex):
+    return live.Executor(market.cfg, live.LIVE, ex.broker, clock=market.clock,
+                         calendar=market.calendar, decide=market.decide)
+
+
+def test_overnight_no_arm_no_ai_still_liquidates_through_partial_fill(market, monkeypatch):
+    ex, arm = fake_live(market, monkeypatch, R4)
+    ex.tick()
+    market.tick(ex, 158000)
+    market.now = market.now.replace(day=24)
+    arm.clear()
+    market.decide = lambda *_: None
+    market.prior = 158000
+    bars = [["151900", 158000, 158000, 158000, 158000, 1]]
+
+    def prices(day, *, local_previous):
+        assert day == "2026-12-24" and local_previous == "2026-12-23"
+        return dict(ticker=ex.cfg.ticker, sessions=[["2026-12-23", bars]])
+
+    monkeypatch.setattr(live.pointb_local, "prices", prices)
+    ex = restart(market, ex)
+    bars[0][0] = "151800"
+    market.tick(ex, 135000)
+    assert not ex.s.session and not ex.s.open()
+    bars[0][0] = "151900"
+    market.tick(ex, 135000)
+    assert ex.s.session["priorClose"] == 158000 and ex.s.session["capitalSource"] == "CARRY_ONLY"
+    assert ex.s.open(SELL)[0].reason == "TOTAL_LOSS"
+    market.tick(ex, 135000, bidQty1=2)
+    assert ex.s.qty == 39
+    ex = restart(market, ex)
+    market.tick(ex, 135000)
+    assert ex.s.qty == 0 and len(ex.s.orders) == 1 and "TOTAL" in ex.s.hits
+    assert not ex.send(BUY, 1, 160000, 1)
+
+
+def test_five_errors_rebuild_and_reconcile_then_exit(market, monkeypatch):
+    ex, _ = fake_live(market, monkeypatch, R4)
+    ex.tick()
+    market.tick(ex, 158000)
+    with monkeypatch.context() as patch:
+        patch.setattr(ex, "tick", lambda: 1/0)
+        for _ in range(5):
+            assert not ex.step()
+    assert ex.ok is None and "ERROR" in ex.s.hits and not ex.s.halt
+    ex = restart(market, ex)
+    with monkeypatch.context() as patch:
+        patch.setattr(ex.broker, "holdings", lambda: 1/0)
+        market.tick(ex, 148000)
+        assert ex.ok is None and not ex.s.open()
+    market.tick(ex, 148000)
+    assert ex.ok and ex.s.open(SELL)[0].reason == "STOP"
+    assert not ex.send(BUY, 1, 155000, 1)
+    assert "EXECUTOR_ERROR" in control(ex.folder/"status.json")["buyBlocks"]
+
+
+@pytest.mark.parametrize("fault", ["stale", "vi", "halted", "KILL", "mismatch", "pending"])
+def test_liquidation_waits_for_common_safety(market, monkeypatch, fault):
+    ex, _ = fake_live(market, monkeypatch, R4)
+    ex.tick()
+    market.tick(ex, 158000)
+    ex.ledger.log("limit", hit="TOTAL")
+    changes = {}
+    if fault in ("vi", "halted"):
+        changes[fault] = True
+    if fault == "KILL":
+        (ex.cfg.root/"KILL").touch()
+    if fault == "stale":
+        changes["tradeAt"] = (market.now-timedelta(minutes=3)).isoformat()
+    if fault == "pending":
+        ex.ledger.log("intent", id="sell-7", side=SELL, stage=1, qty=1, limit=150000, plan=1, reason="TARGET")
+    with monkeypatch.context() as patch:
+        if fault == "mismatch":
+            patch.setattr(ex.broker, "holdings", lambda: (1, 1))
+        market.tick(ex, 135000, wait=31, **changes)
+        market.tick(ex, 135000, wait=18, **changes)
+        assert not any(o["side"] == SELL for o in ex.broker.orders(ex.day))
+    market.tick(ex, 135000)
+    if fault in ("KILL", "mismatch", "pending"):
+        assert ex.s.halt and not any(o["side"] == SELL for o in ex.broker.orders(ex.day))
+    else:
+        assert ex.s.open(SELL)[0].reason == "TOTAL_LOSS"
+
+
+def test_kis_callback_checks_pending_side_and_revocation(market, monkeypatch):
+    ex, arm = fake_live(market, monkeypatch)
+    submit = ex.broker.submit
+    seen = []
+
+    def inspect(side, limit, qty):
+        seen.append(side)
+        assert ex.authorized()
+        if side == BUY:
+            arm.clear()
+            assert not ex.authorized()
+        return submit(side, limit, qty)
+
+    monkeypatch.setattr(ex.broker, "submit", inspect)
+    assert not ex.authorized()
+    ex.tick()
+    market.tick(ex)
+    assert seen == [BUY, SELL] and not ex.authorized()
+
+
+def standing_fixture(market, monkeypatch):
+    broker = market.start().broker
+    broker.begin(7000000)
+    broker.ids = {"fixture": "synthetic"}
+    monkeypatch.setattr(live, "system_ready", lambda *_: True)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+
+    def run(action, answer="010060 R4 상시 승인"):
+        return live.confirm(market.cfg, broker, R4, clock=market.clock, calendar=market.calendar,
+                            ask=lambda _: answer, action=action)
+    return broker, run
+
+
+def test_standing_approval_freeze_revocation(market, monkeypatch, capsys):
+    broker, run = standing_fixture(market, monkeypatch)
+    cfg, now = market.cfg, market.now
+    folder = cfg.root/now.date().isoformat()
+    path = cfg.root/"standing.json"
+    with pytest.raises(SystemExit):
+        run("approve", "yes")
+    assert not path.exists()
+    run("approve")
+    assert "검증 근거는 부족합니다" in capsys.readouterr().out
+    assert path.stat().st_mode & 0o777 == 0o600 and "synthetic" not in path.read_text()
+    original = path.read_bytes()
+    public = cfg.root/"approval-status.json"
+    assert control(public)["event"] == "STANDING" and control(public)["dailyAt"] is None
+    assert not live.approval(folder, now, cfg.ticker)
+    run("prepare")
+    arm = live.approval(folder, now, cfg.ticker)
+    assert arm["version"] == 2 and arm["capitalCap"] == 7000000
+    assert control(public)["event"] == "PREPARED" and control(public)["dailyAt"] == now.isoformat()
+    broker.begin(9000000)
+    with pytest.raises(SystemExit):
+        run("prepare")
+    assert live.approval(folder, now, cfg.ticker) == arm
+    monkeypatch.setattr(live, "preflight", lambda *_: False)
+    ex = live.Executor(cfg, live.LIVE, broker, clock=market.clock, calendar=market.calendar, decide=market.decide)
+    ex.tick()
+    assert not ex.s.orders
+    monkeypatch.setattr(live, "preflight", lambda *_: True)
+    ex.tick()
+    assert len(ex.s.open()) == 6
+    market.tick(ex, 158000)
+    live.revoke(cfg, market.clock, lambda _: "010060 승인 해제")
+    assert not live.approval(folder, market.now, cfg.ticker) and original == path.read_bytes()
+    evidence = control(public)
+    assert evidence["event"] == "INVALIDATED" and evidence["reason"] == "REVOKED"
+    assert evidence["standingAt"] == evidence["dailyAt"] == evidence["verifiedAt"] == now.isoformat()
+    assert evidence["revokedAt"] == market.now.isoformat()
+    assert not any(key in public.read_text() for key in ("cash", "binding", "7000000", "synthetic", "rules"))
+    market.tick(ex, 148000)
+    assert ex.s.open(SELL)[0].reason == "STOP"
+
+
+@pytest.mark.parametrize("reason", ["policy", "emergency", "risk", "days", "account", "kill", "total", "funding"])
+def test_standing_authority_drift(market, monkeypatch, reason):
+    from tools import swing_live_approval as authority
+    broker, run = standing_fixture(market, monkeypatch)
+    run("approve")
+    cfg = market.cfg
+    before = (cfg.root/"standing.json").read_bytes()
+    if reason == "account":
+        broker.ids = {"fixture": "other"}
+        with pytest.raises(SystemExit):
+            run("prepare")
+    elif reason in ("kill", "total"):
+        run("prepare")
+        monkeypatch.setattr(live, "preflight", lambda *_: True)
+        ex = live.Executor(cfg, live.LIVE, broker, clock=market.clock, calendar=market.calendar, decide=market.decide)
+        ex.tick()
+        market.tick(ex, 158000)
+        if reason == "kill":
+            (cfg.root/"KILL").touch()
+        market.tick(ex, 135000)
+        assert (cfg.root/"revoked.json").exists()
+        assert bool(ex.s.open(SELL)) == (reason == "total")
+    elif reason == "funding":
+        monkeypatch.setattr(authority, "FUNDING", "different")
+    else:
+        change = {"policy": dict(policy=ONE_SHARE), "risk": dict(day_loss_pct=6),
+                  "emergency": dict(emergency_stop_pct=2), "days": dict(no_buy_dates=())}
+        cfg = live.replace(cfg, **change[reason])
+    with pytest.raises(ValueError):
+        live.standing(cfg, market.now)
+    assert (cfg.root/"standing.json").read_bytes() == before
+
+
+def test_no_standing_write_without_user_terminal(market, monkeypatch):
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    for action in ("approve", "revoke"):
+        with pytest.raises(SystemExit):
+            live.main([action])
+    assert not (market.cfg.root/"standing.json").exists()
+
+
+def test_mismatch_instant_alert_review_requires_new_reconciliation(market, monkeypatch):
+    from tools.swing_preflight import last_live
+    ex, _ = fake_live(market, monkeypatch, R4)
+    calls = []
+    ex.alert = lambda _: calls.append(control(ex.folder/"status.json")["mode"])
+    ex.tick()
+    market.tick(ex, 158000)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+
+    def review():
+        live.acknowledge(ex.cfg, ex.broker, market.clock, ask=lambda _: "010060 41주 정지 확인")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ex.broker, "holdings", lambda: (1, 1))
+        market.tick(ex, 148000)
+        assert calls == ["HALTED"] and not ex.s.open(SELL)
+        with pytest.raises(ValueError):
+            review()
+    tomorrow = "2026-12-24"
+    with pytest.raises(ValueError):
+        last_live(ex.cfg.root, tomorrow)
+    with monkeypatch.context() as patch:
+        orders = ex.broker.orders
+        patch.setattr(ex.broker, "orders", lambda day: orders(day) + [
+            dict(ref=["practice","99"], remaining=1)])
+        with pytest.raises(ValueError):
+            review()
+    review()
+    assert last_live(ex.cfg.root, tomorrow)["date"] == ex.day
+    ex = restart(market, ex)
+    market.tick(ex, 148000)
+    assert ex.s.open(SELL)[0].reason == "STOP" and "REVIEWED" in ex.s.hits
+    assert not ex.send(BUY, 1, 150000, 1)
+
+
+def test_local_previous_read_never_requests_history(market, monkeypatch):
+    previous = "2026-12-22"
+    module = live.pointb_local
+    monkeypatch.setattr(module, "STATE", market.cfg.root)
+    monkeypatch.setattr(module, "minute_client", lambda: pytest.fail("network"))
+    with pytest.raises(FileNotFoundError):
+        module.prices("2026-12-23", local_previous=previous)
+    rows = [["151900", 150000, 150000, 150000, 150000, 12]]
+    live.save(market.cfg.root/"prices"/(previous+".json"), rows)
+    result = module.prices("2026-12-23", local_previous=previous)
+    assert result["sessions"] == [[previous, rows]]
+
+
+def test_total_loss_reapproval_only_after_flat_next_session(market, monkeypatch):
+    broker, run = standing_fixture(market, monkeypatch)
+    monkeypatch.setattr(live, "preflight", lambda *_: True)
+    run("approve")
+    run("prepare")
+    ex = live.Executor(market.cfg, live.LIVE, broker, clock=market.clock, calendar=market.calendar, decide=market.decide)
+    ex.tick()
+    market.tick(ex, 158000)
+    market.tick(ex, 135000)
+    market.tick(ex, 135000)
+    assert not ex.s.qty and not ex.s.open()
+    with pytest.raises(SystemExit):
+        run("approve")
+    market.now = market.now.replace(day=24)
+    market.quote()
+    with pytest.raises(SystemExit):
+        run("prepare")
+    run("approve", "010060 R4 상시 재승인")
+    run("prepare")
+    ex = restart(market, ex)
+    ex.tick()
+    assert not ex.s.hits and ex.s.open(BUY)
+    assert ex.s.session["totalFrom"] == ex.s.realized
+
+
+def test_practice_cannot_invalidate_standing_authority(market, monkeypatch):
+    _, run = standing_fixture(market, monkeypatch)
+    run("approve")
+    run("prepare")
+    ex = market.start()
+    ex.tick()
+    assert ex.s.open(BUY) and not (market.cfg.root/"revoked.json").exists()
+    assert live.standing(market.cfg, market.now)
+
+
+def test_no_day_session_does_not_hide_existing_position(market, monkeypatch):
+    ex, arm = fake_live(market, monkeypatch, R4)
+    ex.tick()
+    market.tick(ex, 158000)
+    market.now = market.now.replace(day=24)
+    arm.clear()
+    market.decide = lambda *_: None
+    monkeypatch.setattr(live.pointb_local, "prices", lambda *a, **kw: {})
+    ex = restart(market, ex)
+    ex.tick()
+    assert not ex.s.session and live.exposed(ex.cfg.root, ex.day, market.clock) == ["LIVE/r4"]
+    with pytest.raises(SystemExit):
+        market.start()

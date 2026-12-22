@@ -48,6 +48,17 @@ def calendar_info(at):
     if not cfg['coverage']['from'] <= day <= cfg['coverage']['to']:
         raise ValueError('calendar')
     dates = {row['date']: row for row in cfg['sessions']}
+    if day in dates:
+        session = dates[day]
+        phase = cfg.get('continuous', {}).get(day)
+        opened, closed = (datetime.fromisoformat(day+'T'+session[k]+':00+09:00') for k in ('open','close'))
+        if phase:
+            start, end = (datetime.fromisoformat(phase[k]).astimezone(KST) for k in ('start','end'))
+            if start != opened or not start < end <= closed or end.second or end.microsecond:
+                raise ValueError('calendar phase')
+            session['continuousEnd'] = end.strftime('%H:%M')
+        elif closed-opened == timedelta(minutes=390):
+            session['continuousEnd'] = (closed-timedelta(minutes=10)).strftime('%H:%M')
     previous = max(d for d in dates if d < day)
     return previous, dates.get(day), min((d for d in dates if day<d<=cfg['coverage']['to']),default=None)
 

@@ -65,13 +65,14 @@ def test_contract_shape_and_unknown_is_null():
     assert first == dict(version=1, at='2026-12-23T10:00:05.000+09:00', connected=False, gaps=[],
                          index={'KOSPI': None}, symbols={OCI: dict.fromkeys(
                              ('price', 'changePct', 'volume', 'tradeAt', 'receivedAt', 'bid1', 'ask1',
-                              'bidQty1', 'askQty1', 'program', 'vi', 'halted'))})
+                              'bidQty1', 'askQty1', 'program', 'bookAt', 'vi', 'halted'))})
     target.connect(at('08:00:01'))
     for tr in ('H0STCNT0', 'H0STASP0', 'H0STPGM0', 'H0STMKO0', 'H0UPCNT0'):
         send(target, frame(tr))
     full = target.snapshot(at())
     assert full['symbols'][OCI] == dict(
         price=164300, changePct=-10.02, volume=1000, tradeAt='2026-12-23T10:00:00+09:00',
+        bookAt='2026-12-23T10:00:05.000+09:00',
         receivedAt='2026-12-23T10:00:05.000+09:00', bid1=164200, ask1=164500, bidQty1=44, askQty1=33,
         program=dict(netQty=-200, netAmount=-32860000, at='2026-12-23T10:00:02+09:00'), vi=False, halted=False)
     assert full['index'] == {'KOSPI': dict(value=4012.34, changePct=0.51, at='2026-12-23T10:00:03+09:00')}
@@ -303,3 +304,13 @@ def test_unknown_book_phase_and_future_trade_do_not_look_normal():
     assert oci(target)['vi'] is None
     send(target, frame(p.PRICE, dict(STCK_CNTG_HOUR='100015')))
     assert oci(target)['receivedAt'] is None
+
+
+def test_book_timestamp_is_not_refreshed_by_heartbeat_or_trade():
+    target = feed()
+    send(target, frame('H0STASP0'))
+    stamp = oci(target)['bookAt']
+    send(target, frame('H0STCNT0'), at('10:00:06'))
+    assert stamp == s.iso(at()) == oci(target, at('10:00:20'))['bookAt']
+    target.disconnect()
+    assert oci(target)['bookAt'] is None
