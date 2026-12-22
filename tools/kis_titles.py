@@ -1,0 +1,227 @@
+"""R1 KIS reference only. Daily files never enter a decision or trading ledger."""
+import argparse
+from datetime import date, datetime, time
+import os
+from pathlib import Path
+import signal
+from time import sleep
+
+from research.swing_news.kis_probe import PROVIDER, QUERY
+from research.swing_news.store import KST, canonical, digest
+from tools.swing_feed_protocol import number, decimal
+
+DAILY = ('010060', '005850', '005930')
+WORDS = {
+    '010060': ('oci', '폴리실리콘'), '005850': ('에스엘', '자동차부품', '헤드램프'),
+    '005930': ('삼성전자', '반도체'), '000660': ('하이닉스', '반도체', 'hbm'),
+    '009830': ('한화솔루션', '태양광'), '012330': ('현대모비스', '자동차부품'),
+}
+
+
+def cutoff(day):
+    return datetime.combine(date.fromisoformat(day), time(8, 33), KST)
+
+
+def window(code, day, previous):
+    lower, upper = cutoff(previous), cutoff(day)
+    if code not in WORDS or lower >= upper:
+        raise ValueError('WINDOW')
+    if code in ('010060', '005850') and lower.date() < date(2026, 9, 10):
+        raise ValueError('SEALED')
+    return lower, upper
+
+
+def headlines(fetch, code, day, previous):
+    """Exclusive lower bound avoids double counting a publication at exactly 08:33."""
+    lower, cursor = window(code, day, previous)
+    ids, texts, result = set(), set(), []
+    for _ in range(5):
+        params = dict(QUERY, FID_INPUT_ISCD=code, FID_INPUT_DATE_1=cursor.strftime('%Y%m%d'),
+                      FID_INPUT_HOUR_1=cursor.strftime('%H%M%S'))
+        rows = fetch('news-title', PROVIDER, params)
+        if not isinstance(rows, list) or len(rows) > 40:
+            raise ValueError('PAGE')
+        oldest = cursor
+        for row in rows:
+            try:
+                stamp = row['data_dt'] + row['data_tm']
+                if len(stamp) != 14 or not stamp.isdigit():
+                    continue
+                published = datetime.strptime(stamp, '%Y%m%d%H%M%S').replace(tzinfo=KST)
+                if published > cursor:
+                    continue
+                oldest = min(oldest, published)
+                if published <= lower or not any(
+                        str(row.get(f'iscd{i}', '')).strip() == code for i in range(1, 11)):
+                    continue
+                key = row['cntt_usiq_srno'].strip()
+                title = ' '.join(row['hts_pbnt_titl_cntt'].split())
+            except (KeyError, TypeError, AttributeError, ValueError):
+                continue
+            if not key or not title or key in ids or title in texts:
+                continue
+            ids.add(key)
+            texts.add(title)
+            result.append(dict(id=key, publishedAt=published.isoformat(), title=title, tagged=True))
+        if len(rows) < 40 or oldest <= lower or oldest == cursor:
+            break
+        cursor = oldest
+    return sorted(result, key=lambda r: (r['publishedAt'], r['id']), reverse=True)
+
+
+def quality(code, titles):
+    # Provisional display threshold until reviewed September calibration.
+    tagged = sum(r['tagged'] is True for r in titles)
+    hits = sum(any(word in r['title'].lower().replace(' ', '') for word in WORDS[code])
+               for r in titles if r['tagged'] is True)
+    status = 'OK' if tagged >= 3 and 2*hits >= tagged else 'THIN' if tagged else 'MISSING'
+    return dict(status=status, titles=len(titles), tagged=tagged, nameHit=hits)
+
+
+def packet(code, day, previous, titles, index, flow, *, live=False, received=None):
+    lower, upper = window(code, day, previous)
+    if any(not lower < datetime.fromisoformat(row['publishedAt']) <= upper for row in titles):
+        raise ValueError('OUTSIDE_CUTOFF')
+    body = dict(version=1, ticker=code, day=day, cutoff=upper.isoformat(),
+                origin='live' if live else 'reconstructed', decisionEligible=False,
+                numbers=[dict(id='KIS.0001', value=index, observedDay=previous, basis='market_close')],
+                flows=[dict(day=previous, foreign=flow[0], institution=flow[1])],
+                titles=titles, quality=quality(code, titles))
+    if live:
+        body['receivedAt'] = received.isoformat() if received else None
+    return dict(body, inputHash=digest(body))
+
+
+def persist(db, body, previous):
+    flow = body['flows'][0]
+    if body != packet(body['ticker'], body['day'], previous, body['titles'],
+                      body['numbers'][0]['value'], (flow['foreign'], flow['institution'])):
+        raise ValueError('RECONSTRUCTED_ONLY')
+    with db:
+        db.execute('''CREATE TABLE IF NOT EXISTS packets(
+          ticker TEXT NOT NULL, day TEXT NOT NULL, payload TEXT NOT NULL,
+          origin TEXT NOT NULL DEFAULT 'reconstructed' CHECK(origin='reconstructed'),
+          decision_eligible INTEGER NOT NULL DEFAULT 0 CHECK(decision_eligible=0),
+          PRIMARY KEY(ticker,day))''')
+        db.execute('INSERT INTO packets(ticker,day,payload) VALUES(?,?,?)',
+                   (body['ticker'], body['day'], canonical(body)))
+
+
+def previous_value(fetch, previous, code):
+    key = previous.replace('-', '')
+    if code:
+        rows = fetch('investor-trade-by-stock-daily', 'FHPTJ04160001',
+                     dict(FID_COND_MRKT_DIV_CODE='J', FID_INPUT_ISCD=code, FID_INPUT_DATE_1=key,
+                          FID_ORG_ADJ_PRC='0', FID_ETC_CLS_CODE=''))
+    else:
+        rows = fetch('inquire-daily-indexchartprice', 'FHKUP03500100',
+                     dict(FID_COND_MRKT_DIV_CODE='U', FID_INPUT_ISCD='0001', FID_INPUT_DATE_1=key,
+                          FID_INPUT_DATE_2=key, FID_PERIOD_DIV_CODE='D'))
+    row, = [r for r in rows if r['stck_bsop_date'] == key]
+    if code:
+        return number(row.get('frgn_ntby_qty')), number(row.get('orgn_ntby_qty'))
+    value = decimal(row.get('bstp_nmix_prpr'))
+    return value if value and value > 0 else None
+
+
+def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
+    from tools.pointb_local import save
+
+    start = clock()
+    day = start.date().isoformat()
+    deadline = start.replace(minute=35, second=0, microsecond=0)
+    if not cutoff(day) <= start < deadline:
+        raise ValueError('OUTSIDE_SLOT')
+    folder = root/day
+    # Exclusive day reservation prevents a second process/restart resetting the budget.
+    folder.mkdir(mode=0o700, parents=True)
+    calls = 0
+
+    def invoke(fn, *args):
+        nonlocal calls
+        if calls >= 30 or clock() >= deadline:
+            raise TimeoutError
+        calls += 1
+        if timeout is None:
+            return fn(*args)
+        signal.setitimer(signal.ITIMER_REAL, min(timeout, max(0.01, (deadline-clock()).total_seconds())))
+        try:
+            return fn(*args)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+
+    def fetch(api, tr, params):
+        body = invoke(kis, client, 'quotations/'+api, tr, params)
+        return body['output' if tr == PROVIDER else 'output2']
+
+    jobs = [('titles', c) for c in DAILY] + [('daily', c) for c in (*DAILY, None)]
+    values, received = {}, {}
+    for attempt in range(2):
+        if attempt:
+            if not jobs or calls >= 30 or (deadline-clock()).total_seconds() <= 60:
+                break
+            wait(60)
+        if not client.token:
+            try:
+                invoke(client.ensure_token)
+            except Exception:
+                continue
+        pending = []
+        for job in jobs:
+            kind, code = job
+            try:
+                if kind == 'titles':
+                    value = headlines(fetch, code, day, previous)
+                else:
+                    value = previous_value(fetch, previous, code)
+                if value is None or value == [] or (isinstance(value, tuple) and None in value):
+                    pending.append(job)
+                values[job] = value
+                if value is not None and value != []:
+                    received[job] = clock()
+            except Exception:
+                pending.append(job)
+        jobs = pending
+
+    for code in DAILY:
+        latest = max((at for (_, c), at in received.items() if c in (code, None)), default=None)
+        body = packet(code, day, previous, values.get(('titles', code), []),
+                      values.get(('daily', None)), values.get(('daily', code), (None, None)),
+                      live=True, received=latest)
+        save(folder/(code+'.json'), body)
+    return int(bool(jobs))
+
+
+def main():
+    from tools import swing_health as health
+
+    os.umask(0o077)
+    root = Path(os.environ.get('PRISM_KIS_TITLES_ROOT', Path.home()/'.local/state/prism-kis-titles'))
+    if not root.is_absolute() or root.resolve() != root or root == Path('/'):
+        raise ValueError('ROOT')
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
+        raise ValueError('ROOT')
+
+    def clock():
+        return datetime.now(KST)
+
+    previous, session = health.calendar(clock())
+    if not session:
+        return 0
+
+    def timeout(*_):
+        raise TimeoutError
+
+    signal.signal(signal.SIGALRM, timeout)
+    return daily(root, previous, health.minute_client(), health.kis, clock, timeout=4)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('command', choices=['daily'])
+    parser.parse_args()
+    try:
+        raise SystemExit(main())
+    except Exception:
+        raise SystemExit(2)
