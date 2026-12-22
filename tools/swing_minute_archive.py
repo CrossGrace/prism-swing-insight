@@ -67,7 +67,7 @@ def roll_calendar(store, source):
     return w.Store(store.root, store.clock)
 
 
-def collect(store, client, sessions, at, *, source=None, limit=None, codes=TICKERS):
+def collect(store, client, sessions, at, *, source=None, limit=None, codes=TICKERS, observe=None):
     present = {code: w.inventory(store, code, at) for code in codes}
     # An old minute gap or repeated provider failure must not starve the forward anchor.
     failures = collect_daily(store, source, client, sessions, at) if limit is None else 0
@@ -79,25 +79,34 @@ def collect(store, client, sessions, at, *, source=None, limit=None, codes=TICKE
             continue
         wanted = w.labels(session, at)
         for code in codes:
-            if set(wanted) <= present[code].get(day, set()):
+            if not observe and set(wanted) <= present[code].get(day, set()):
                 continue
             if limit is not None and count >= limit:
                 return failures
             count += 1
+            closing = session.close.replace(':', '')+'00' if observe else wanted[-1]
             try:
                 w.token(client)
-                rows = client.fetch_session_minute_bars(code, day, opening=wanted[0], closing=wanted[-1])
+                rows = client.fetch_session_minute_bars(code, day, opening=wanted[0], closing=closing)
             except (ValueError, OSError) as exc:
-                print(day, code, 'MISSING', type(exc).__name__, flush=True)
+                if observe:
+                    observe(code,day,set(wanted),closing,None)
+                else:
+                    print(day, code, 'MISSING', type(exc).__name__, flush=True)
                 streak += 1
                 failures += 1
                 if streak >= 6:
                     return failures
                 continue
             streak = 0
-            batch = [(day, [b.time, b.open, b.high, b.low, b.close, b.volume]) for b in rows]
+            allowed = set(wanted)
+            batch = [(day, [b.time, b.open, b.high, b.low, b.close, b.volume]) for b in rows
+                     if not observe or b.time in allowed]
             n = w.append(store, code, '1m', batch, w.now())
-            print(day, code, 'appended', n, flush=True)
+            if observe:
+                observe(code, day, allowed, closing, rows)
+            else:
+                print(day, code, 'appended', n, flush=True)
     return failures
 
 
