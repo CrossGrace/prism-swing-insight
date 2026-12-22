@@ -4,6 +4,7 @@ import zlib
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
 from itertools import groupby
+from functools import lru_cache
 
 from ..store import decode, digest, encode, local_day
 from .core import Fault, check, shift
@@ -68,7 +69,16 @@ def _proof_matches(store, db, row):
     return bar == tuple(row[k] for k in fields)
 
 
-def _valid(store, db, row, start, end):
+def _ohlcv(raw):
+    values = decode(raw)
+    o, h, low, c, v = (Decimal(values[k]) for k in ('open','high','low','close','volume'))
+    if (all(n.is_finite() and 0 < n < 10**20 for n in (o,h,low,c,v))
+            and low <= min(o,c) <= max(o,c) <= h and v == int(v)):
+        return values
+    return None
+
+
+def _valid(store, db, row, start, end, *, decoded=None, parse=_ohlcv):
     if (row['simultaneous'] != 1 or row['source'] != 'kis' or row['raw_origin'] != row['origin']
             or row['raw_available']!=row['available']
             or (row['origin']=='receipt' and (row['published'] is not None or row['seen']!=row['available']))
@@ -80,12 +90,14 @@ def _valid(store, db, row, start, end):
     if row['origin']=='reconstructed' and not _proof_matches(store, db, row):
         return False
     try:
-        values = decode(row['ohlcv'])
-        o, h, low, c, v = (Decimal(values[k]) for k in ('open','high','low','close','volume'))
+        values = parse(row['ohlcv'])
     except (KeyError, ValueError, TypeError, InvalidOperation):
         return False
-    return (all(n.is_finite() and 0 < n < 10**20 for n in (o,h,low,c,v))
-            and low <= min(o,c) <= max(o,c) <= h and v == int(v))
+    if values is None:
+        return False
+    if decoded is not None:
+        decoded.append(values)
+    return True
 
 
 def _minutes(store, day, auction):
@@ -115,11 +127,12 @@ def _groups(store, sessions, interval, t, coverage, dates, auction):
                 coverage['expected'] += minutes // step
                 coverage['incomplete'] += minutes // step
                 continue
+            opening = day.open_at
+            boundaries = [shift(opening, j*60) for j in range(minutes+1)]
             for i in range(0, minutes-step+1, step):
-                if shift(day.open_at, (i+step)*60) > t:
+                if boundaries[i+step] > t:
                     break
-                yield [(shift(day.open_at, j*60), shift(day.open_at, (j+1)*60))
-                       for j in range(i, i+step)]
+                yield [(boundaries[j], boundaries[j+1]) for j in range(i, i+step)]
     elif interval == '1d':
         for day in sessions:
             if day.close_at <= t:
@@ -141,7 +154,7 @@ def _groups(store, sessions, interval, t, coverage, dates, auction):
                 yield [(day.open_at, day.close_at) for day in days]
 
 
-def series(store, db, s, t, interval, origin, *, chart=False):
+def series(store, db, s, t, interval, origin, *, chart=False, minute_values=None):
     # A writer can finish outside calendar coverage. Only closed, certified spans count.
     date_key = local_day(t)
     check(chart or store.cal.session(date_key) or (origin=='receipt' and store.cal.covers(date_key)))
@@ -170,6 +183,8 @@ def series(store, db, s, t, interval, origin, *, chart=False):
     runs, run, expected = [], [], None
     dates = {local_day(r['end']) for r in rows} if minute else set()
     gaps = []
+    # Per-request only. Raw proofs and revision checks still run for every row.
+    parse = lru_cache(maxsize=256)(_ohlcv)
     for spans in _groups(store, sessions, interval, cutoff, coverage, dates, auction):
         if spans is None:
             run = []
@@ -183,7 +198,8 @@ def series(store, db, s, t, interval, origin, *, chart=False):
             coverage['incomplete'] += 1
             run = []
             continue
-        invalid = [span[1] for r,span in zip(bucket,spans) if not _valid(store,db,r,*span)]
+        decoded = []
+        invalid = [span[1] for r,span in zip(bucket,spans) if not _valid(store,db,r,*span,decoded=decoded,parse=parse)]
         if invalid:
             if chart:
                 gaps.extend(invalid)
@@ -192,7 +208,9 @@ def series(store, db, s, t, interval, origin, *, chart=False):
             continue
         if not run:
             runs.append(run)
-        price = decode(bucket[-1]['ohlcv'])['close']
+        if minute_values is not None and interval == '1m':
+            minute_values.append((spans[0][0], decoded[0]))
+        price = decoded[-1]['close']
         run.append(dict(start=spans[0][0], end=expected, close=float(price), price=price,
                         rows=bucket, ids=[r['id'] for r in bucket], written=max(r['written'] for r in bucket)))
         coverage['complete'] += 1

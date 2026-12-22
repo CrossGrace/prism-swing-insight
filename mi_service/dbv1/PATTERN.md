@@ -111,3 +111,64 @@ python -m mi_service.dbv1.pattern --root "$ROOT" --origin receipt --as-of "$AS_O
 ```
 
 패턴 GET에서만 `origin=receipt&interval=1d&context=1w` 또는 `origin=receipt&interval=1w`를 명시합니다. 봉 종료·실제 페이지 수신·DB 저장 시각이 모두 as_of 이내여야 합니다. 지표는 준비 시각도 적용합니다. 공개 시각은 미상으로 유지하며 과거 공개 시점 복원, 기본 live, 일반 차트, 모델 입력과 분리됩니다. 과거 봉을 오늘 수신했다면 과거 당시의 관측이나 예측 근거로 사용할 수 없습니다.
+
+## 급락 후 반등 연구 점수 v2
+
+[사전등록](../../docs/entry-quality-experiments/swing-blind-v2.md) 범위의 읽기 전용 비교입니다.
+`score=v2`를 명시한 경우에만 기존 검색 결과에 `score`가 추가됩니다. 실전·모의의 기본 진입,
+주문, 장전 판단과 기존 JS 재현은 그대로 둡니다. 기본 검색만 요청하면 원래 응답을 유지합니다.
+
+```text
+GET /api/pattern/search?symbol=010060&origin=receipt&as_of=2026-12-17T10:00:00%2B09:00&score=v2&target=7
+```
+
+- v2 요청에서 간격 생략 시 1분봉입니다. 5분봉의 기존 검색에는 여전히 threshold가 필요합니다.
+  interval·window 등은 기존 검색에만 적용합니다. 추가 점수는 마지막으로 닫힌 연속매매 1분봉 기준입니다.
+  첫 목표는 R4의 7%가 기본이며 S1은 `target=3`을 명시합니다. 응답의 `decisionEligible`은 false입니다.
+- API는 기존 등록 종목의 개발 구간, 2026-09-11~12-18 기열람 구간, 12-23 이후 전진 구간을 각각
+  따로 조회합니다. 기간 밖은 403 RESEARCH_LOCKED입니다. 종목별 마지막 62거래일 안에서만 점수를
+  계산합니다. 다른 기간의 봉을 가져와 부족한 이력을 채우지 않습니다. 비교에 사용한 종목은 pool입니다.
+  관심종목 일봉의 기존 closeCheck는 전체 과거 일봉을 다시 읽기 때문에 v2에서 MISSING으로 표시합니다.
+- 당일 최저가 하락률, 저점 회복률, 개장 후 경과 시간, 직전 20거래일 같은 경과 시간의 누적 거래량
+  중앙값 대비 로그 비율, 종가×거래량 가중평균가 대비 등락, 전일 종가와 20일 이동평균 간격,
+  전일 종목 등락률에서 같은 날 코스피 등락률을 뺀 값을 씁니다. 가격 특징은 직전 20거래일의
+  연속매매 고저 차이를 전일 종가로 나눈 평균 진폭으로 맞춥니다.
+- 코스피는 같은 DB1의 INDEX.KOSPI 일봉을 사용합니다. 별도 관심종목 보관소에서는 서버의
+  `PRISM_PATTERN_KOSPI_ROOT`에 같은 환경의 검증된 DB1 디렉터리 절대 경로를 지정할 수 있습니다.
+  기존 DB1 판본·거래 시간·시점 검증을 거친 일봉만 읽습니다. 관심종목 receipt와 결합하는 지수는 live입니다.
+  재구성 요청은 공개 증빙이 있는 재구성 지수만 허용합니다. 자동 수집이나 타 종목 평균 대체는 없습니다.
+- 개장 후 매시 관측합니다. 09:59 봉이 끝나면 `at=599`, 다음 분 시가가 `entryMinute=600`입니다.
+  다음 분에 거래가 없으면 과거 사례에서 제외합니다. 진입일을 포함한 세 거래일 동안 첫 목표와
+  −5% 중 먼저 닿은 쪽을 기록합니다. 같은 봉은 손절 우선이며 하락 갭을 반영합니다. 둘 다
+  미도달하면 셋째 날 연속매매 마지막 완료 봉 종가를 사용합니다. 목표는 호가 단위 올림,
+  손절은 내림입니다. 편도 수수료 0.10%, 미끄러짐 0.20%, 매도세 0.20%를 차감합니다.
+- 저점 하락률 5% 이상에서만 사례를 비교합니다. 전월까지 결과가 끝난 사례의 일별 최단 거리 한 건씩
+  가까운 10일을 씁니다. 기준은 같은 종목의 하락 폭 5~7% 미만, 7~10% 미만, 10% 이상 구간별 첫 사례로
+  서로 다른 3일 이상입니다. 목표 선행 비율과 순기대값을 기준에 10일 가중치로 수축합니다.
+- `status=OK`에서 days·baseDays는 날짜 수입니다. hitRate와 baseRate는 확률, lift는 두 확률의 차이,
+  lower는 수축 전 표본의 윌슨 95% 구간 하한, expectedNet은 비용 차감 기대수익률(%)입니다.
+  순기대값 양수와 수축 확률이 기준 이상이라는 조건을 모두 만족할 때만 edge가 true입니다.
+  고정 기준 및 뒤섞기·지연 대조를 통과하기 전에는 이 값을 정책에 적용하지 않습니다.
+- 표본·준비 기간 부족은 INSUFFICIENT, 증거가 있는 거래 정지 중과 재개 후 다섯 분이 끝나기 전은
+  HALT_RECOVERY, 원인 불명·수집 실패·지수 누락은 MISSING입니다. 이때 확률·기대값·edge는 null입니다.
+  지수만 빠지면 missing과 나머지 특징이 표시됩니다. 거래정지는 정확한 종목·분에 대응하는 KRX
+  원문 해시와 확정 제외 기록, 수신·저장 시각이 확인된 경우만 인정합니다. API는 해당 기록을 생성하지 않습니다.
+
+### 오프라인 점수 전달
+
+1. `archive.mjs`에서 허용 날짜만 조회한 원본 세션 배열을 사용합니다. 거래일을 빼거나 공백을
+   채우지 않습니다. `patterns.mjs`의 `patternV2Input({stage,through,sets,kospi})`는 입력 바이트를
+   반환합니다. through는 마지막 포함 거래일이며 kospi는 검증된 거래일별 지수 종가 사전입니다.
+   개발(development)은 기존 종목의 `sets[종목].learn`, 다음 검증(validation)은 여기에 신규 종목의
+   `.validation`, 전진(forward)은 기존 종목의 `.forward`만 전달합니다. 신규 원본 추출은 별도 단계입니다.
+   개발 첫 61일과 신규 종목 8월 10일까지는 준비 전용입니다. 최종 봉인 구간 조회는 지원하지 않습니다.
+2. `python -m tools.pointb_patterns --v2`에 입력 바이트를 표준 입력으로 보냅니다.
+   표준 출력 바이트와 별도로 고정한 SHA-256을 보존합니다. 기존 OCI 파일 인수 방식은 v1입니다.
+3. `readPatternV2(bytes, input, pinnedSha256)`는 저장한 Python 결과·입력 해시와 버전을 대조합니다.
+   출력 해시는 읽는 시점에 다시 정하지 않습니다. 반환 행의 ticker·date·at·entryMinute·close와
+   score.targetPct·score.status·score.edge를 사용합니다. 해당 목표의 OK 행만 신호로 해석합니다.
+
+```sh
+PRISM_PATTERN_BENCHMARK=1 python -m pytest --confcutdir=mi_service -qs mi_service/tests/test_pattern_v2.py mi_service/tests/test_dbv1_pattern.py
+node --no-warnings --test research/swing/pattern-v2.test.mjs
+```

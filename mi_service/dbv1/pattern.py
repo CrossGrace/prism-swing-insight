@@ -93,8 +93,8 @@ def _indicators(store, db, interval, run, t):
                 inputs=ids, end=run[-1]['end'])
 
 
-def _current(store, db, s, t, interval, origin):
-    runs, meta = market.series(store, db, s, t, interval, origin)
+def _current(store, db, s, t, interval, origin, minute_values=None):
+    runs, meta = market.series(store, db, s, t, interval, origin, minute_values=minute_values)
     if meta['status'] == 'current':
         meta['latest'] = _evidence(runs[-1][-1:])
         meta['indicators'] = _indicators(store, db, interval, runs[-1], t)
@@ -102,7 +102,14 @@ def _current(store, db, s, t, interval, origin):
 
 
 def read(store, db, s, t, origin, q):
-    interval = q.get('interval')
+    interval = q.get('interval', '1m' if q.get('score') == 'v2' else None)
+    v2 = 'score' in q
+    if v2:
+        from . import pattern_source
+        check(q['score'] == 'v2' and q.get('target','7') in ('3','7'))
+        target = int(q.get('target','7'))
+        q = {k:v for k,v in q.items() if k not in ('score','target')}
+        store = pattern_source.scoped(store, s, t)
     check((origin in ('live','receipt') and 'availability' not in q) or
           (origin=='reconstructed' and q.get('availability')=='published'))
     intervals = _intervals(store, origin)
@@ -117,10 +124,16 @@ def read(store, db, s, t, origin, q):
     check(0 <= threshold <= 2 and 1 <= limit <= 100 and 3 <= window <= 60 and 1 <= horizon <= 30)
     context = q['context'].split(',') if 'context' in q else []
     check(len(context)==len(set(context)) and set(context)<=set(intervals)-{interval})
-    runs, result = _current(store, db, s, t, interval, origin)
+    minute_values = [] if v2 else None
+    runs, result = _current(store, db, s, t, interval, origin, minute_values)
     result.update(availability=q.get('availability','received'), source='KIS', basis='unadjusted', window=window, horizon=horizon,
                   threshold=threshold, limit=limit, metric='z-euclidean-rms.v1', matches=[], query=None,
-                  context={k:_current(store,db,s,t,k,origin)[1] for k in context})
+                  context={k:_current(store,db,s,t,k,origin,minute_values)[1] for k in context})
+    if v2:
+        if interval != '1m' and '1m' not in context:
+            market.series(store, db, s, t, '1m', origin, minute_values=minute_values)
+        result['score'] = pattern_source.read(store, db, s, origin, t, target, minute_values)
+        result['decisionEligible'] = False
     if interval in ('1m','5m') and result['status']=='stale':
         opening = next(d.open_at for d in reversed(store.cal.sessions) if d.date<=local_day(t))
         if result['expected_end'] < shift(opening, window*int(interval[0])*60):

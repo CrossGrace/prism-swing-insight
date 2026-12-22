@@ -1,5 +1,9 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { researchLimit } from '../../tools/point_b_agentic.mjs';
-import { codes, usable } from './archive.mjs';
+import { codes, usable, cutoff, start } from './archive.mjs';
+// Existing v1 replay contract, isolated from the Python-only v2 below.
 export const mean = (a) => (a.length ? a.reduce((s, v) => s + v, 0) / a.length : null);
 const median = (a) => a.sort((a, b) => a - b)[Math.floor(a.length / 2)];
 
@@ -126,4 +130,63 @@ export function predict(query, rows) {
     expected,
     edge: expected > 0 && probability >= prior,
   };
+}
+
+// V2 transfers archive rows and verifies the frozen Python artifact. No JS scoring.
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const research = JSON.parse(readFileSync(new URL('./universe.json', import.meta.url), 'utf8'))
+  .symbols.filter(r => r.archive === 'research' && r.roles.length === 1 && r.roles[0] === 'research')
+  .map(r => r.ticker);
+const isoDay = d => typeof d === 'string' && /^\d{4}-\d\d-\d\d$/.test(d) &&
+  new Date(d).toISOString().slice(0, 10) === d;
+
+export function patternV2Input({ stage, through, sets, kospi = {} }) {
+  assert(['development', 'validation', 'forward'].includes(stage) && isoDay(through), 'RESEARCH_LOCKED');
+  const tapes = {};
+  const dates = new Set();
+  for (const k of Object.keys(sets).sort()) {
+    const primary = codes.includes(k);
+    assert(primary || (stage === 'validation' && research.includes(k)), 'RESEARCH_LOCKED');
+    const forward = stage === 'forward';
+    const rows = forward ? sets[k].forward : primary ? sets[k].learn : sets[k].validation;
+    const first = forward ? '2026-12-23' : primary ? start : '2026-05-13';
+    const last = forward ? through : primary ? cutoff(k) : '2026-12-22';
+    assert(Array.isArray(rows) && rows.length);
+    let previous;
+    for (const {date} of rows) {
+      assert(isoDay(date) && date >= first && date <= last && date <= through &&
+        (!previous || date > previous), 'RESEARCH_LOCKED');
+      dates.add(date);
+      previous = date;
+    }
+    tapes[k] = rows;
+  }
+  assert(dates.has(through) && Object.keys(kospi).every(d => dates.has(d)), 'RESEARCH_LOCKED');
+  assert(stage !== 'validation' || Object.keys(tapes).some(k => research.includes(k)));
+  return Buffer.from(JSON.stringify({
+    version:'swing-pattern-input-v2', stage, through, decisionEligible:false, tapes, kospi,
+  }));
+}
+
+export function readPatternV2(bytes, input, pinnedSha256) {
+  assert.equal(sha256(bytes), pinnedSha256, 'PATTERN_OUTPUT_CHANGED');
+  const artifact = JSON.parse(bytes);
+  assert.equal(artifact.inputHash, sha256(input), 'PATTERN_INPUT_CHANGED');
+  const source = JSON.parse(input);
+  assert(artifact.version === 'swing-pattern-output-v2' && artifact.decisionEligible === false &&
+    artifact.stage === source.stage && artifact.through === source.through);
+  const seen = new Set();
+  for (const {ticker, date, at, entryMinute, score} of artifact.rows) {
+    const id = [ticker, date, at, score.targetPct].join('/');
+    assert(!seen.has(id) && source.tapes[ticker]?.some(d => d.date === date &&
+      at >= d.sessionStartMinute && at < d.continuousLast) && entryMinute === at + 1);
+    assert(score.version === 'v2' && score.decisionEligible === false && [3,7].includes(score.targetPct));
+    assert(['OK','INSUFFICIENT','MISSING','HALT_RECOVERY'].includes(score.status));
+    const ok = score.status === 'OK';
+    assert(ok ? score.days >= 10 && score.baseDays >= 3 && typeof score.edge === 'boolean' : score.edge === null);
+    for (const key of ['hitRate','baseRate','lift','lower','expectedNet'])
+      assert(ok ? Number.isFinite(score[key]) : score[key] === null);
+    seen.add(id);
+  }
+  return artifact.rows;
 }
