@@ -223,3 +223,14 @@ def test_committed_day_and_later_revision(tmp_path,monkeypatch,change):
         with pytest.raises(o.OnboardError,match='MINUTE_RECEIPT_CHANGED'):
             o.status(db,TICKER,[day])
     db.close()
+
+
+@pytest.mark.parametrize('code',o.TARGETS)
+def test_direct_watchlist_rejects_research_before_collection(tmp_path,monkeypatch,code):
+    from tools import watchlist
+    monkeypatch.setattr(watchlist,'HOME',tmp_path)
+    monkeypatch.setattr(watchlist,'REGISTRY',tmp_path/'symbols.json')
+    monkeypatch.setattr(watchlist,'sync',lambda *a,**kw:pytest.fail('unexpected sync'))
+    with pytest.raises(ValueError,match='RESEARCH_ONLY'):
+        watchlist.add(code,o.NAMES[code])
+    assert not list(tmp_path.iterdir())
