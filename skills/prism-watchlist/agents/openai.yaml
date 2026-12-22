@@ -1,4 +1,4 @@
 interface:
   display_name: "PRISM 관심종목"
-  short_description: "WSL 시세·패턴 DB와 관심종목, 빠른 모의투자와 차트 검증을 관리합니다"
-  default_prompt: "Use $prism-watchlist to check local watchlist DB coverage, run a quick paper replay for enrollment and verify local and private dashboard visibility."
+  short_description: "기존 WSL 관심종목의 시세·패턴, 일봉 모의 결과와 차트를 검증합니다"
+  default_prompt: "$prism-watchlist로 등록된 관심종목의 시세와 모의 차트가 두 조회 경로에 표시되는지 확인해 주세요."

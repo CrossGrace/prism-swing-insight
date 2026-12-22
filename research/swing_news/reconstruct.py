@@ -339,7 +339,7 @@ def us_sessions(days):
             for day in days}
 
 
-def transport(db):
+def transport(db, *, minutes=False):
     from tools.swing_health import kis
 
     client = w.minute_client()
@@ -349,7 +349,11 @@ def transport(db):
         kind = 'titles' if request.full_url.split('?')[0].endswith('/news-title') else 'market'
         with archive.shared_locks():
             archive.research_window(w.now())
-            reserve(db, kind, request.full_url)
+            if request.full_url.split('?')[0].endswith('/inquire-time-dailychartprice'):
+                require(minutes)
+                archive.reserve(archive.RESEARCH_ROOT, w.now())
+            else:
+                reserve(db, kind, request.full_url)
             return opener(request, **kwargs)
 
     client._opener = bounded

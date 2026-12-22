@@ -45,6 +45,9 @@ def sync(symbols, repair=False, issuer=None):
 
 
 def add(ticker, name):
+    from research.swing.universe import TARGETS
+    if ticker in TARGETS:
+        raise ValueError('RESEARCH_ONLY')
     if not re.fullmatch('[0-9]{6}',ticker) or not name.strip() or len(name)>50 or re.search(r'[\x00-\x1f]',name):
         raise ValueError('IDENTITY')
     with (HOME/'registry.lock').open('a') as lock:

@@ -18,9 +18,10 @@ production origin (8283) and the authenticated Cloudflare Quick Tunnel separatel
 
 ### Local PRISM watchlist
 
-For WSL watchlist enrollment, local DB coverage/repair, preopen checks and minute
+Use [prism-symbol-add](skills/prism-symbol-add/SKILL.md) for Swing symbol enrollment and historical simulation. Default to research only. Refuse live enrollment.
+For existing WSL watchlists, local DB coverage/repair, preopen checks and minute
 diagnostics, read [CODEX.MD](CODEX.MD) and use [prism-watchlist](skills/prism-watchlist/SKILL.md).
-Require `prism-watch verify <ticker>` on both routes, a costed replay and rendered price and return charts before reporting a new enrollment complete.
+Require `prism-watch verify <ticker>` on both routes, a costed replay and rendered price and return charts before reporting a paper watchlist enrollment complete.
 The dashboard only displays results. Registration does not authorize paid research or orders.
 
 ## Harness charter (read first)
