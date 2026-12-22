@@ -148,7 +148,7 @@ def prepare(home,ticker,at,store,*,clock=lambda:datetime.now(KST),infer=decide):
         remaining = int((deadline-clock()).total_seconds())-10
         require(remaining>0)
         # decide creates the directory exclusively before invoking the model.
-        profile = decision_model(home)
+        profile = decision_model(home,ticker)
         answer = infer(base,evidence,model=profile['model'],effort=profile['effort'],
                        web=False,timeout=min(450,remaining))
         req,reply = read(base/'request.json'),read(base/'answer.json')
