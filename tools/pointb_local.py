@@ -146,7 +146,18 @@ def minute_client():
     return KISMinuteClient(app_key=keys['my_app'],app_secret=keys['my_sec'])
 
 
-def prices(target):
+def prices(target, *, local_previous=None):
+    if local_previous is not None:
+        # Exit-only path. The trading calendar supplies the exact prior session.
+        require(date.fromisoformat(local_previous).isoformat() == local_previous < target)
+        path=STATE/'prices'/f'{local_previous}.json'
+        if path.exists():
+            rows=decode(path.read_bytes())
+        else:
+            data=decode((STATE/'seed.json').read_bytes())
+            check(data['ticker']=='010060' and data['version']==1,'SEED_INVALID')
+            rows=dict(data['sessions'])[local_previous]
+        return dict(ticker='010060',version=1,sessions=[[local_previous,rows]])
     from swing_insight.__main__ import _krx_minute_sessions
     from tools.watch_calendar import SPECIAL
     schedule=_krx_minute_sessions(date(2026,9,11),date.fromisoformat(target)-timedelta(days=1))

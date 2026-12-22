@@ -218,12 +218,14 @@ def version(run, i, interval):
     return digest([basis,FORMULA,RENDER]), inputs
 
 
-def materialize(store, db, s, interval, at, origin):
+def materialize(store, db, s, interval, at, origin, *, required_input=None):
     runs, _ = series(store,db,s,at,interval,origin,chart=True)
     for run in runs:
         closes = [Decimal(bar['price']) for bar in run]
         for i,bar in enumerate(run):
             key, inputs = version(run,i,interval)
+            if required_input is not None and required_input not in inputs:
+                continue
             if db.execute('SELECT 1 FROM db1_sets WHERE id=?',(key,)).fetchone():
                 continue
             points = {f'SMA{p}': str((sum(closes[i+1-p:i+1])/p).quantize(

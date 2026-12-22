@@ -60,6 +60,7 @@ class Feed:
         self.dropped = Counter()
         self.connected = False
         self.heard = at
+        self.session = None
         self.gaps = []
         self._forget()
         # A restart on the same day is an outage too, unless one is already open.
@@ -89,7 +90,7 @@ class Feed:
         self.vi = {code: {} for code in self.symbols}
         self.halted = {code: {} for code in self.symbols}
         for row in self.symbols.values():
-            row.update(receivedAt=None, program=None, **dict.fromkeys(QUOTE))
+            row.update(receivedAt=None, bookAt=None, program=None, **dict.fromkeys(QUOTE))
         self.index = dict.fromkeys(self.index)
 
     def connect(self, at):
@@ -176,6 +177,7 @@ class Feed:
         stamp = p.moment(at.strftime('%Y%m%d'), row['time'])
         reason = self._quote(code, row, stamp, at)
         if not reason and at-stamp <= LAG:
+            self.symbols[code]["bookAt"] = iso(at)
             self.vi[code][p.BOOK] = PHASE.get(row['phase'], UNREADABLE)
         return reason
 
@@ -220,4 +222,5 @@ class Feed:
         symbols = {code: dict(row, vi=settle(self.vi[code]), halted=settle(self.halted[code]))
                    for code, row in self.symbols.items()}
         return dict(version=1, at=iso(at), connected=self.connected, symbols=symbols,
+                    **({"session": self.session} if self.session else {}),
                     index=dict(self.index), gaps=[dict(gap) for gap in self.gaps])

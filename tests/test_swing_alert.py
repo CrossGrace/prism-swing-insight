@@ -97,3 +97,24 @@ def test_halted_practice_is_never_reported_as_real():
 def test_new_heartbeat_does_not_refresh_a_missing_or_stale_trade(received):
     a.save(a.FEED, dict(connected=True, at=AT.isoformat(), symbols={a.h.OCI:dict(receivedAt=received,tradeAt=AT.isoformat())}))
     assert 'live.feed' in a.feed(AT)
+
+
+def test_failed_alert_needs_explicit_test_before_recovery(sent):
+    assert a.test(AT, lambda _: True)
+    assert not a.update({"live": "오류입니다."}, AT, lambda _: False)
+    assert a.update({"live": "오류입니다."}, AT, lambda _: True)
+    assert a.tested(a.load(), AT) is False
+    assert a.test(AT, lambda _: True)
+    assert a.tested(a.load(), AT) is True
+
+
+def test_check_retries_failed_test_but_never_starts_it(sent, monkeypatch):
+    monkeypatch.setattr(a, "faults", lambda _: {})
+    send = lambda msg: not sent.append(msg)
+    assert a.check(AT, send) and not sent
+    assert not a.test(AT, lambda _: False)
+    assert a.check(AT, send)
+    assert len(sent) == 1 and a.tested(a.load(), AT)
+    assert a.check(AT, send) and len(sent) == 1
+    monkeypatch.setattr(a, "channel", lambda: "disabled")
+    assert not a.check(AT, send) and len(sent) == 1

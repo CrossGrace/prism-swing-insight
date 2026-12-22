@@ -217,7 +217,13 @@ def last_live(root, day):
         if data['version'] != 1 or data['date'] != folder.name or data['ticker'] != OCI or data['mode'] not in ('DRY_RUN', 'LIVE', 'HALTED'):
             raise ValueError('status')
         if data['mode'] == 'HALTED' and not need(data['armed'], bool):
-            raise ValueError('unresolved halt')
+            from tools.swing_live_ledger import LIVE, Ledger
+            from tools.swing_live_policy import ONE_SHARE, R4
+            if folder.name == day or data.get('policy') not in (ONE_SHARE, R4):
+                raise ValueError('unresolved halt')
+            state = Ledger(folder, f"{LIVE}/{data['policy']}", lambda: None).state
+            if state.halt or 'REVIEWED' not in state.hits or state.open():
+                raise ValueError('unresolved halt')
         if data['mode'] in ('LIVE', 'HALTED'):
             return data
     return None
