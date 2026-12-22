@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { baseline, simulate, capital, R4 } from './core.mjs';
 import { gate, rank, portfolio, comparePatterns, makePlans, validateFamily, developFamily } from './evaluation.mjs';
+import { manifestBytes } from './evaluation-decisions.mjs';
 import { readDecisions, prepare } from './evaluation-input.mjs';
 import { sha, digest, consumeClaim, readFreeze, bindValidation, takeFreeze, matchProposal } from './evaluation-lock.mjs';
 import { codes } from './archive.mjs';
@@ -74,27 +75,56 @@ test('phase portfolio carries positions, removes one global winner, and resample
 
 function decision(ticker,day) {
   return {ticker,day,version:1,stage:2,origin:'reconstructed',decisionEligible:false,model:'gpt-6-luna',
-    effort:'max',inputVersion:'swing-blind-v2-e3-v1',receivedAt:'2026-12-23T09:20:00+09:00',
+    effort:'max',inputVersion:'swing-blind-v2-e3-v2',receivedAt:'2026-12-22T17:20:00+09:00',
     inputHash:'1'.repeat(64),action:'ALLOW',arm:'price',cutoff:day+'T08:33:00+09:00',status:'OK'};
 }
-test('AI rows are bound to stage, date, ticker, version, origin and hash', () => {
+function evidence(tapes,rows,manifest=null,frozenSha='a'.repeat(40)) {
+  if (!manifest) {
+    const warmup = Array.from({length:61},(_,i) => ({priorCompleteClose:i ? 10000 : null,
+      date:new Date(Date.UTC(2026,5,11+i)).toISOString().slice(0,10)}));
+    for (const tape of tapes) tape.warmup = warmup;
+    const sets = Object.fromEntries(tapes.map(t => [t.ticker,{validation:[...warmup,...t.days]}]));
+    manifest = manifestBytes({stage:'validation',sets,inputHash:sha('i'),digest:sha('d')},frozenSha);
+  }
+  const {tapes:all} = JSON.parse(manifest),manifestHash = sha(manifest);
+  for (const r of rows) {
+    const prefix = all[r.ticker].filter(d => d.date <= r.day);
+    const dates = prefix.slice(-62,-1).map(d => d.date);
+    const closes = prefix.slice(-61).map(d => d.priorCompleteClose);
+    Object.assign(r,{priceHash:digest([r.ticker,r.day,dates,closes]),manifestHash,frozenSha,
+      inputHash:digest([r.ticker,r.day,r.arm]),newsHash:r.arm === 'price' ? null : sha('news')});
+  }
+  const expectedRows = JSON.stringify(rows.map(({ticker,day,arm,inputHash,newsHash}) =>
+    ({ticker,day,arm,inputHash,newsHash})));
+  return {manifest,manifestHash,frozenSha,expectedRows,expectedHash:sha(expectedRows)};
+}
+test('AI rows are bound to stage, date, ticker, version, origin and hash', t => {
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-23')});
   const d = '2026-08-11', k = tickers[0], sample = book([day(d)]), row = decision(k,d);
+  const proof = evidence(sample,[row]);
   const read = rows => {
     const raw = JSON.stringify(rows);
-    return readDecisions(sample,2,raw,sha(raw)).price.get(k+'/'+d);
+    return readDecisions(sample,2,raw,sha(raw),proof).price.get(k+'/'+d);
   };
   assert.equal(read([row]),'ALLOW');
-  assert.throws(() => read([row,row]),/DECISION_SCOPE/);
+  assert.throws(() => read([row,row]),/EXPECTED_SCOPE/);
   assert.throws(() => readDecisions(sample,2,'[]',sha(' ')),/DECISIONS_CHANGED/);
   for (const change of [{ticker:codes[0]},{day:'2026-08-10'},{stage:1},{version:2},
     {origin:'receipt'},{decisionEligible:true},{arm:'new'},{cutoff:'2026-08-11T08:34:00+09:00'}])
     assert.throws(() => read([{...row,...change}]),/DECISION_SCOPE/);
   for (const change of [{status:'MISSING'},{receivedAt:null},{inputVersion:'future'},
-    {effort:'low'},{model:'other'},{action:'BUY'},{inputHash:''}])
+    {effort:'low'},{model:'other'},{action:'BUY'},{receivedAt:'2001-01-01T09:00:00+09:00'},
+    {receivedAt:'2999-01-01T09:00:00+09:00'}])
     assert.equal(read([{...row,...change}]),null);
+  for (const change of [{inputHash:'1'.repeat(64)},{newsHash:sha('other')},{frozenSha:'b'.repeat(40)},
+    {priceHash:sha('other')},{manifestHash:sha('other')}])
+    assert.throws(() => read([{...row,...change}]),/DECISION_BINDING/);
+  sample[0].days[0].priorCompleteClose++;
+  assert.throws(() => read([row]),/PRICE_MISMATCH/);
 });
 
-test('stage two replays fixed candidate, delays, costs, paired AI and 200 controls on invented candles', () => {
+test('stage two replays fixed candidate, delays, costs, paired AI and 200 controls on invented candles', t => {
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-23')});
   const dates = ['2026-08-11','2026-08-12','2026-08-13','2026-09-29','2026-09-30','2026-10-01',
     '2026-10-02','2026-10-05','2026-12-22'];
   const tapes = book(dates.map((d,i) => day(d,i%3 ? 10000 : 8950)));
@@ -104,7 +134,8 @@ test('stage two replays fixed candidate, delays, costs, paired AI and 200 contro
   const rows = tapes.flatMap(t => dates.map(date => decision(t.ticker,date)));
   rows.push({...rows[0],arm:'priceNews',action:'WAIT'});
   rows.push({...rows[0],arm:'maskedPriceNews',action:'ALLOW'});
-  const ai = readDecisions(tapes,2,JSON.stringify(rows),sha(JSON.stringify(rows)));
+  const proof = evidence(tapes,rows);
+  const ai = readDecisions(tapes,2,JSON.stringify(rows),sha(JSON.stringify(rows)),proof);
   const result = validateFamily(tapes,R4,'fixed10',ai);
   assert.equal(result.verdict.status,'INDETERMINATE');
   assert.equal(result.randomControl.n,200);
@@ -172,7 +203,7 @@ test('phase two requires a separately pinned freeze, identical input, and regist
   const {snapshot} = source();
   const selected = {R4:'pattern',S1:'fixed7'}, codeHash = sha('a');
   const raw = JSON.stringify({version:'swing-blind-v2',stage:'development',decisionEligible:false,
-    resultHash:sha('b'),inputHash:snapshot.inputHash,digest:snapshot.digest,scoreHash:sha('c'),
+    resultHash:sha('b'),manifestHash:sha('m'),inputHash:snapshot.inputHash,digest:snapshot.digest,scoreHash:sha('c'),
     decisionHash:null,codeHash,selected});
   assert.deepEqual(readFreeze(raw,sha(raw),snapshot,codeHash).selected,selected);
   assert.throws(() => readFreeze(raw+' ',sha(raw),snapshot,codeHash),/FREEZE_CHANGED/);
@@ -261,7 +292,7 @@ test('offline phases consume one proposal and one bound snapshot with mocked Git
     },
   });
   t.after(() => hooks.deregister());
-  const {evaluateV2} = await import(study);
+  const {evaluateV2,exportE3Input,compareSavedDecisions} = await import(study);
   const io = await import(fixture);
   const api = await import(lock);
   const {snapshot,artifacts} = source();
@@ -300,5 +331,63 @@ test('offline phases consume one proposal and one bound snapshot with mocked Git
   assert.equal(validation.results.S1.name,proposal.results.S1.selected);
   assert.equal(validation.results.R4.verdict.status,'INDETERMINATE');
   assert.throws(run,/LOCKED/);
+  const manifest = exportE3Input(second,validation);
+  const data = JSON.parse(manifest);
+  assert.equal(data.frozenSha,claim.commit);
+  assert.deepEqual(Object.keys(data.tapes[tickers[0]][62]),['date','priorCompleteClose']);
+  assert(!/bars|net|fills|score|signals|results/i.test(manifest.toString()));
+  const rows = [decision(tickers[0],'2026-08-11')];
+  const proof = evidence([],rows,manifest,claim.commit);
+  const decisions = JSON.stringify(rows);
+  const packet = {...proof,decisions,decisionHash:sha(decisions)};
+  const compared = compareSavedDecisions(validation,digest(validation),packet);
+  assert.equal(compared.promotionEligible,false);
+  assert.equal(compared.scope,'DECISIONS_ONLY');
+  assert.equal(compared.contribution.price.status,'INDETERMINATE');
+  assert(!Object.hasOwn(compared,'candidate'));
+  assert.throws(() => compareSavedDecisions(validation,sha('tamper'),packet),/REPORT_CHANGED/);
+  assert.throws(() => compareSavedDecisions(validation,digest(validation),
+    {...packet,manifest:manifest+' '}),/MANIFEST_CHANGED/);
+  assert.throws(run,/LOCKED/);
   assert.throws(() => api.consumeClaim({...claim},snapshot),/CONSUMED/);
+});
+
+test('missing and non-integer trade counts are never evidence', () => {
+  const result = {net:2,dd:10,n:30,withoutBest:1,regimes:{recovery:0,decline:1},
+    symbols:Object.fromEntries(tickers.map(k => [k,{net:2}]))};
+  for (const n of [undefined,NaN,Infinity,30.5,'30',null]) {
+    assert.equal(gate({...result,n},result,{n:200,p95:1},0).status,'INDETERMINATE');
+    assert.equal(rank({day3:{...result,n}},R4,false),'fixed10');
+  }
+  // v2 section 3 adopts the v1 monthly fallback after a failed top pattern.
+  assert.equal(rank({pattern:{...result,net:8},downtrend:{...result,net:7},fixed6:result},R4,false),'fixed6');
+});
+test('unscored next slot withdraws an earlier edge, including no-trade and delayed signals', () => {
+  const date = '2026-08-11';
+  for (const status of ['MISSING','INSUFFICIENT','HALT_RECOVERY','OK']) {
+    for (const delay of [0,12,30]) {
+      const d = {...day(date),sessionStartMinute:540,bars:[]};
+      for (let minute=540;minute<920;minute++) {
+        if (minute===659 && status !== 'OK') continue;
+        const px = minute >= 660+delay ? 9300 : 10000;
+        d.bars.push({minute,open:px,high:px,low:px,close:px,volume:5000});
+      }
+      const tape = {...book([d])[0],scores:[
+        {date,at:599,entryMinute:600,close:10000,score:{status:'OK',targetPct:7,edge:true}},
+        {date,at:659,entryMinute:660,close:status==='OK'?10000:null,
+          score:{status,targetPct:7,edge:status==='OK'?false:null}},
+      ]};
+      const plans = makePlans(tape,R4,'pattern',{delay});
+      assert.deepEqual(plans[0].changes.map(c => [c.minute,c.entryDip]),[[600+delay,6],[660+delay,10]]);
+      assert.equal(simulate([d],plans,{holdExit:'comparison',trace:true}).events.length,0);
+      d.bars.at(-1).low = 8900;
+      assert.equal(simulate([d],plans,{holdExit:'comparison',trace:true}).events[0].side,'buy');
+    }
+  }
+});
+test('matching the file digest alone cannot authenticate fabricated decisions', () => {
+  const tapes = book([day('2026-08-11')]);
+  const raw = JSON.stringify(tapes.map(t => ({...decision(t.ticker,t.days[0].date),receivedAt:'2001-01-01T00:00:00Z'})));
+  const decisions = readDecisions(tapes,2,raw,sha(raw));
+  assert.equal(validateFamily(tapes,R4,'fixed10',decisions).contribution.price.status,'INDETERMINATE');
 });

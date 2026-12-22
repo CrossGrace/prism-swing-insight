@@ -16,9 +16,12 @@ export const registered = Object.freeze(['volatility','downtrend','loss7','expos
 const sources = [
   'docs/entry-quality-experiments/swing-blind-v2.md','docs/entry-quality-experiments/swing-blind-v1.md',
   ...['universe.json','universe.py','archive.mjs','validation.mjs','patterns.mjs','reference.mjs',
-    'study.mjs','core.mjs','evaluation.mjs','evaluation-input.mjs','evaluation-lock.mjs']
+    'study.mjs','core.mjs','evaluation.mjs','evaluation-input.mjs','evaluation-decisions.mjs','evaluation-lock.mjs']
     .map(name => 'research/swing/'+name),
   'mi_service/dbv1/pattern_v2.py','tools/pointb_patterns.py','tools/point_b_agentic.mjs',
+  'tools/oci_preopen.py','tools/kis_titles.py','tools/swing_minute_archive.py','tools/watch_prices.py',
+  'tools/swing_feed_protocol.py','tools/display_fred_history.py','mi_service/store.py',
+  'research/swing_news/e3_subscription.py','research/swing_news/reconstruct.py','research/swing_news/store.py','research/swing_news/history.py',
   'tools/krx_sessions_2026.mjs','dashboard/swing/policy-lab/runtime/point-a.mjs',
   'dashboard/swing/policy-lab/runtime/order-plans.mjs','dashboard/swing/policy-lab/capital-ladder.mjs',
   'tools/pointb_session.mjs','tools/pointb_compare.mjs','research/swing_news/e3.py',
@@ -33,7 +36,7 @@ export function readFreeze(bytes, hash, development, code = codeHash()) {
   assert.equal(sha(bytes),hash,'FREEZE_CHANGED');
   const f = JSON.parse(bytes);
   assert(f.version === 'swing-blind-v2' && f.stage === 'development' && f.decisionEligible === false &&
-    f.codeHash === code && valid(code) && valid(f.resultHash) && valid(f.scoreHash) &&
+    f.codeHash === code && valid(code) && valid(f.resultHash) && valid(f.manifestHash) && valid(f.scoreHash) &&
     (f.decisionHash === null || valid(f.decisionHash)), 'FREEZE_INVALID');
   assert(development.stage === 'development' && development.decisionEligible === false &&
     valid(f.digest) && f.digest === development.digest && f.inputHash === development.inputHash &&
@@ -47,7 +50,7 @@ export function matchProposal(proposal, freeze) {
   const {status,proposed,...report} = proposal;
   assert(status === 'PROPOSED' && digest(report) === freeze.resultHash &&
     JSON.stringify(freeze) === JSON.stringify(JSON.parse(proposed)), 'PROPOSAL_CHANGED');
-  for (const field of ['version','stage','decisionEligible','inputHash','digest','scoreHash','decisionHash','codeHash'])
+  for (const field of ['version','stage','decisionEligible','inputHash','digest','scoreHash','decisionHash','expectedHash','manifestHash','codeHash','promotionEligible'])
     assert.equal(report[field],freeze[field],'PROPOSAL_CHANGED');
   for (const family of Object.keys(freeze.selected))
     assert.equal(report.results[family].selected,freeze.selected[family],'SELECTION_CHANGED');

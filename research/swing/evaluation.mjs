@@ -5,6 +5,8 @@ import { options, stresses, strategy, summary, uncertainty, random, shuffled, pe
 import { mean } from './patterns.mjs';
 import { parity, verify } from './reference.mjs';
 import { prepare, arms } from './evaluation-input.mjs';
+import { manifestBook, readDecisions } from './evaluation-decisions.mjs';
+export { exportE3Input } from './evaluation-decisions.mjs';
 import { codeHash, digest, fixed, registered, takeFreeze } from './evaluation-lock.mjs';
 
 const families = {R4,S1};
@@ -16,9 +18,11 @@ const rule = name => name === 'pattern' ? 'price' : name;
 export function rank(stats,policy,patternPass) {
   const eligible = registered.filter(name => {
     const row = stats[name];
-    return row?.net > 0 && row.dd <= 10 && row.n > 0;
+    return Number.isFinite(row?.net) && row.net > 0 && Number.isFinite(row.dd) &&
+      row.dd >= 0 && row.dd <= 10 && Number.isSafeInteger(row.n) && row.n > 0;
   }).sort((a,b) => stats[b].net - stats[a].net || stats[a].dd - stats[b].dd || stats[b].n - stats[a].n);
   const fallback = 'fixed'+policy.dip;
+  // V2 section 3 inherits the v1 monthly fixed-control fallback (plan D).
   if (eligible[0] === 'pattern' && !patternPass) return eligible.find(n => fixed.includes(n)) ?? fallback;
   return eligible[0] ?? fallback;
 }
@@ -62,11 +66,12 @@ export function portfolio(runs, bootstrap = true) {
 }
 
 export function gate(result,current,randomControl,doubleNet) {
-  const keys = Object.keys(current.symbols);
+  const keys = Object.keys(current?.symbols ?? {});
   const reasons = [];
-  if (result.n < 30) reasons.push('INSUFFICIENT_TRADES');
+  if (!Number.isSafeInteger(result?.n) || result.n < 30) reasons.push('INSUFFICIENT_TRADES');
   if (randomControl?.n !== 200 || !Number.isFinite(randomControl?.p95)) reasons.push('INCOMPLETE_RANDOM');
-  if (keys.length !== 3 || ![result.net,result.dd,result.withoutBest,doubleNet,
+  if (keys.length !== 3 || Object.keys(result?.symbols ?? {}).length !== 3 || result.dd < 0 ||
+    ![result.net,result.dd,result.withoutBest,doubleNet,
     ...keys.flatMap(k => [result.symbols[k]?.net,current.symbols[k]?.net]),
     ...[result,current].flatMap(r => [r.regimes?.recovery,r.regimes?.decline])].every(Number.isFinite))
     reasons.push('MISSING');
@@ -98,10 +103,11 @@ export function makePlans(tape,policy,name,{pattern=name === 'pattern',delay=0,d
   });
   if (!pattern) return plans;
   const target = name === 'staged' ? 7 : policy.targets[0];
-  const scores = tape.scores.filter(r => r.score.targetPct === target && r.score.status === 'OK');
+  const scores = tape.scores.filter(r => r.score.targetPct === target);
+  const eligible = scores.filter(r => r.score.status === 'OK');
   const edges = new Map();
   // Shuffle within ticker, target and clock minute. Never borrow the test month's signals.
-  for (const group of Object.values(Object.groupBy(scores,r => r.at))) {
+  for (const group of Object.values(Object.groupBy(eligible,r => r.at))) {
     const values = group.map(r => r.score.edge);
     const permutation = rand ? shuffled(values,rand) : values;
     group.forEach((r,i) => edges.set(r,permutation[i]));
@@ -111,10 +117,13 @@ export function makePlans(tape,policy,name,{pattern=name === 'pattern',delay=0,d
     const op = plans[i];
     let active = false;
     for (const r of byDate[day.date] ?? []) {
-      if (active === edges.get(r)) continue;
-      active = edges.get(r);
+      // Every scheduled slot expires its predecessor. A missing close is not a
+      // quote: reconstruct the original preopen ladder from the prior close.
+      const edge = edges.get(r) === true;
+      if (active === edge) continue;
+      active = edge;
       op.changes.push({minute:r.entryMinute+delay,firstOnly:true,status:'ALLOW',
-        entryDip:active ? 6 : op.entryDip,spacing:op.spacing,ceiling:r.close});
+        entryDip:active ? 6 : op.entryDip,spacing:op.spacing,ceiling:active ? r.close : day.priorCompleteClose});
     }
   });
   return plans;
@@ -214,9 +223,9 @@ function buyHold(book) {
   })),false);
 }
 
-function diagnostics(book,policy,name,ai) {
+function compareArms(book,ai,run) {
   const keys = book.flatMap(t => t.days.map(d => t.ticker+'/'+d.date));
-  const contribution = named(arms,arm => {
+  return named(arms,arm => {
     const decisions = ai?.[arm] ?? new Map();
     const missing = keys.filter(k => !decisions.get(k));
     const pairedWith = arm === 'maskedPriceNews' ? 'priceNews' : 'price';
@@ -230,10 +239,34 @@ function diagnostics(book,policy,name,ai) {
     // full-path P&L: inserting a price-only answer for missing dates would invent decisions.
     if (missing.length || paired.length !== keys.length) return {status:'INDETERMINATE',coverage,
       reason:ai?.invalid ? 'AI_INVALID' : 'AI_INCOMPLETE'};
-    return {status:'RECONSTRUCTED',coverage,
-      aiOnly:replay(book,policy,rule(name),{decisions}, {},true),
-      aiAndPattern:replay(book,policy,rule(name),{decisions,pattern:true},{},true)};
+    return {status:run ? 'RECONSTRUCTED' : 'DECISIONS_ONLY',coverage,...run?.(decisions)};
   });
+}
+
+// Post-validation, no candles or plans are accepted and no policy or result is recomputed.
+// Pin the rules-only report separately from the later Python decision and input exports.
+export function compareSavedDecisions(report,reportHash,artifacts) {
+  const stage = report.stage === 'development' ? 1 : 2;
+  assert(digest(report) === reportHash && report.version === 'swing-blind-v2' &&
+    report.decisionEligible === false && report.codeHash === codeHash() &&
+    (stage === 1 ? report.status === 'PROPOSED' :
+      report.stage === 'validation' && report.status === 'EVALUATED'),'REPORT_CHANGED');
+  const {manifest,expectedRows,expectedHash,decisions,decisionHash} = artifacts;
+  const proof = {manifest,manifestHash:report.manifestHash,frozenSha:report.freezeCommit ?? null,
+    expectedRows,expectedHash};
+  const book = manifestBook(stage,proof);
+  const source = JSON.parse(manifest);
+  assert(source.inputHash === report.inputHash && source.digest === report.digest,'MANIFEST_SCOPE');
+  const ai = readDecisions(book,stage,decisions,decisionHash,proof);
+  return {scope:'DECISIONS_ONLY',decisionEligible:false,promotionEligible:false,reportHash,
+    manifestHash:report.manifestHash,decisionHash,expectedHash,contribution:compareArms(book,ai)};
+}
+
+function diagnostics(book,policy,name,ai) {
+  const contribution = compareArms(book,ai,decisions => ({
+    aiOnly:replay(book,policy,rule(name),{decisions}, {},true),
+    aiAndPattern:replay(book,policy,rule(name),{decisions,pattern:true},{},true),
+  }));
   return {rulesOnly:replay(book,policy,rule(name),{}, {},true),
     patternOnly:replay(book,policy,rule(name),{pattern:true},{},true),contribution};
 }
@@ -246,7 +279,8 @@ export function validateFamily(book,policy,name,ai) {
   const pattern = comparePatterns(book,policy,controls);
   const randomControl = randomEntries(book,policy,name,candidate);
   const sensitivity = named(Object.keys(stresses),k => replay(book,policy,name,{},stresses[k]));
-  const verdict = gate(candidate,current,randomControl,sensitivity.double.net);
+  const verdict = {...gate(candidate,current,randomControl,sensitivity.double.net),
+    scope:'RULE_ONLY',promotionEligible:false};
   if (name === 'pattern' && !pattern.pass) {
     verdict.reasons.push('PATTERN_OFF');
     if (verdict.status === 'PASS') verdict.status = 'FAIL';
@@ -267,8 +301,11 @@ export function evaluateV2(snapshot,artifacts,{referenceDir,claim} = {}) {
     codeHash:codeHash(),inputHash:snapshot.inputHash,digest:snapshot.digest,
     scoreHash:artifacts.scoreHash,decisionHash:artifacts.decisionHash ?? null};
   if (!dev) assert.equal(identity.codeHash,freeze.codeHash,'CODE_CHANGED');
-  const {book,ai,...state} = prepare(snapshot,artifacts);
+  const {book,ai,...state} = prepare(snapshot,artifacts,freeze?.commit ?? null);
   if (state.status !== 'READY') return {...identity,...state};
+  identity.manifestHash = state.manifestHash;
+  identity.promotionEligible = false;
+  identity.expectedHash = artifacts.expectedHash ?? null;
   const checks = named(Object.keys(families),family =>
     book.map(t => parity(t.days,t.days.map(d => baseline(d,families[family])),'comparison')));
   const results = named(Object.keys(families),family => {
