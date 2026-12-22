@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { consumeClaim, bindValidation } from './evaluation-lock.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { codes, gapsFor, ingest, sessionRange, start, usable, verifiedCalendar } from './archive.mjs';
 import { patternV2Input } from './patterns.mjs';
@@ -176,16 +176,7 @@ export function extractV2(options) {
 
   // W5 owns the one-shot claim issued against the committed candidate and
   // frozen development input. Nothing from the research archive is opened first.
-  const require = createRequire(import.meta.url);
-  let consumeClaim, bindValidation;
-  try {
-    ({consumeClaim,bindValidation} = require('./evaluation-lock.mjs'));
-  } catch (error) {
-    if (error.code !== 'MODULE_NOT_FOUND') throw error;
-    throw new Error('VALIDATION_LOCKED');
-  }
-  assert(typeof bindValidation === 'function' && typeof consumeClaim === 'function' &&
-    consumeClaim(claim,development) === true,'VALIDATION_LOCKED');
+  assert(consumeClaim(claim,development) === true,'VALIDATION_LOCKED');
   const sessions = sessionRange(calendar,first,last);
   assert(sessions[60]?.date === '2026-08-10' && sessions[61]?.date === '2026-08-11','VALIDATION_WARMUP');
   const result = snapshot(options.researchFile,db => snapshot(options.receiptsFile,receipts =>

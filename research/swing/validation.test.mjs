@@ -5,9 +5,10 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { spawnSync } from 'node:child_process';
-import { codes, ingest } from './archive.mjs';
+import { bars, codes, ingest } from './archive.mjs';
 import { readPatternV2 } from './patterns.mjs';
 import { extractV2 } from './validation.mjs';
+import { prepare } from './evaluation-input.mjs';
 
 const sha = b => createHash('sha256').update(b).digest('hex');
 const json = JSON.stringify;
@@ -19,7 +20,7 @@ const sessions = dates.map((date,i) => ({date,open:'09:00',close:'10:11',sequenc
 const schema = readFileSync(new URL('../../mi_service/dbv1/schema.sql', import.meta.url),'utf8');
 let serial = 0;
 
-function fixture(t) {
+function fixture(t, full = false) {
   const files = {};
   function create(slot, symbols, options) {
     const file = files[slot+'File'] = 'file:w3-' + ++serial + '?mode=memory&cache=shared';
@@ -36,16 +37,25 @@ function fixture(t) {
   const receipts = create('receipts',[]);
   receipts.exec(`CREATE TABLE onboard_minutes(ticker,day,expected,received,no_trade,auction,labels_hash);
     CREATE TABLE daily_bars(ticker,day,payload,origin,decision_eligible)`);
-  primary.exec('PRAGMA foreign_keys=OFF');
-  const stock = json({close:99,high:100,low:90,open:98,volume:4});
-  const insert = primary.prepare("INSERT INTO db1_bars VALUES(?,?,?,?,?,'unadjusted','1',?,1,?,'receipt',?)");
+  const wire = primary.prepare("INSERT INTO db1_raw VALUES(?,'kis',?,?,?,?,NULL,?,?,'receipt')");
+  const insert = primary.prepare("INSERT INTO db1_bars VALUES(?,?,?,?,?,'unadjusted',?,?,?,?,'receipt',?)");
+  const stock = json({close:'99',high:'100',low:'90',open:'98',volume:'4'});
   for (const code of codes) {
     for (const d of ['2025-12-19',...dates]) {
-      const start = d+'T00:00:00.000000+00:00', end = d+'T01:11:00.000000+00:00';
+      const utc = i => new Date(Date.parse(d)+i*60000).toISOString().replace('Z','000+00:00');
+      const seen = utc(71);
       const poison = d<'2025-12-22' || d>(code==='005930'?'2026-07-08':'2026-07-10');
-      for (const interval of ['1d','1m']) {
-        const finish = interval==='1m' ? d+'T00:01:00.000000+00:00' : end;
-        insert.run(code+d+interval,code,interval,start,finish,poison?'INVALID':stock,end,end);
+      function put(interval,start,end,body,zero = false) {
+        const natural = json([code,interval,start,end,'unadjusted']);
+        const revision = sha(json([natural,body,seen])), id = sha(json(['kis',revision]));
+        wire.run(id,natural,revision,sha(json(body)),json(body),seen,seen);
+        insert.run(id,code,interval,start,end,revision,poison?'INVALID':zero?null:stock,zero?0:1,seen,seen);
+      }
+      put('1d',utc(0),seen,{acml_vol:'4',flng_cls_code:'05',mod_yn:'N',prtt_rate:'0.00',revl_issu_reas:'',
+        stck_bsop_date:d.replaceAll('-',''),stck_clpr:'99',stck_hgpr:'100',stck_lwpr:'90',stck_oprc:'98'});
+      for (let i=0; i<(full && !poison ? 61 : 1); i++) {
+        const label = i === 60 ? '100000' : '09'+String(i).padStart(2,'0')+'00';
+        put('1m',utc(i),utc(i+1),[label,98,100,90,99,i===1?0:4],i===1);
       }
     }
   }
@@ -91,7 +101,7 @@ test('there is no holdout, ad hoc range or premature validation switch', t => {
 });
 
 // A process-local double at the module boundary only. No unlock switch in the reader.
-function simulatedClaim(t) {
+async function simulatedClaim(t) {
   const source = `let token = null;
     export function bindValidation(claim, snapshot) { claim.bound = [snapshot.inputHash,snapshot.digest]; }
     export function issue(inputHash) { return token = {inputHash}; }
@@ -112,7 +122,7 @@ function simulatedClaim(t) {
     },
   });
   t.after(() => hooks.deregister());
-  return import(url);
+  return {...await import(url), ...await import('./validation.mjs?test-double')};
 }
 
 function researchRows(research,receipts) {
@@ -145,7 +155,7 @@ function researchRows(research,receipts) {
 
 test('validation consumes one matching claim before opening separate research archives', async t => {
   const {opts,research,receipts,putIndex} = fixture(t);
-  const {issue} = await simulatedClaim(t);
+  const {issue,extractV2} = await simulatedClaim(t);
   const development = extractV2(opts);
   const call = claim => extractV2({...opts,stage:'validation',claim});
   assert.throws(() => extractV2({...opts,stage:'validation',claim:issue('stale'),
@@ -207,8 +217,52 @@ test('a development bar ending outside its permitted session cannot enter scorin
 
 test('duplicate development revisions and failed integrity checks block scoring', t => {
   const {opts,primary} = fixture(t);
+  primary.exec('PRAGMA foreign_keys=OFF');
   primary.exec(`INSERT INTO db1_bars
     SELECT 'duplicate',symbol,interval,start,end,basis,revision,ohlcv,confirmed,available,origin,written
     FROM db1_bars WHERE symbol='005850' AND start LIKE '2026-07-08%' LIMIT 1`);
   assert.throws(() => extractV2(opts),/DEVELOPMENT_BAR/);
+});
+
+test('real W5 module rejects an empty claim after a complete synthetic development export', t => {
+  const {opts,putIndex} = fixture(t,true);
+  for (const day of dates) putIndex(day,100);
+  const dev = extractV2(opts);
+  assert.deepEqual(dev.sets['005930'].learn[1].gaps,[{minute:541,reason:'NO_TRADE'}]);
+  const result = spawnSync('python',['-B','-m','tools.pointb_patterns','--v2'],{input:dev.input,maxBuffer:8000000});
+  assert.equal(result.status,0,result.stderr.toString());
+  assert.equal(prepare(dev,{scores:result.stdout,scoreHash:sha(result.stdout)}).status,'READY');
+  assert.throws(() => extractV2({...opts,stage:'validation',claim:{},
+    get researchFile(){assert.fail('early read');},
+    get receiptsFile(){assert.fail('early read');}}),/VALIDATION_LOCKED/);
+});
+
+test('development requires the winning original and canonical timestamps for both daily and minute bars', t => {
+  for (const interval of ['1m','1d']) {
+    const match = `symbol='005850' AND start LIKE '2026-05-12%' AND interval='${interval}'`;
+    const mutations = [
+      `UPDATE db1_bars SET id='missing' WHERE ${match}`,
+      `UPDATE db1_raw SET hash='invalid' WHERE id IN (SELECT id FROM db1_bars WHERE ${match})`,
+      `UPDATE db1_raw SET body='{}' WHERE id IN (SELECT id FROM db1_bars WHERE ${match})`,
+      `UPDATE db1_bars SET revision='invalid' WHERE ${match}`,
+      `UPDATE db1_bars SET ohlcv=json_set(ohlcv,'$.close','95') WHERE ${match}`,
+      `UPDATE db1_bars SET available='2999', written='2999' WHERE ${match}`,
+      `UPDATE db1_bars SET written='2026-02-31T22:00:00.000000+00:00' WHERE ${match}`,
+      `UPDATE db1_bars SET written='2999-01-01T00:00:00.000000+00:00' WHERE ${match}`,
+    ];
+    for (const sql of mutations) {
+      const {primary,opts} = fixture(t);
+      primary.exec('PRAGMA foreign_keys=OFF');
+      primary.exec(sql);
+      assert.throws(() => extractV2(opts),/DEVELOPMENT_/,sql);
+    }
+  }
+});
+
+test('an archive without db1_raw is refused only on the verified v2 path', t => {
+  const {primary,opts} = fixture(t);
+  primary.exec('ALTER TABLE db1_raw RENAME TO absent_receipts');
+  assert.throws(() => extractV2(opts), /DEVELOPMENT_RECEIPT/);
+  const legacy = bars(primary,'005850','1m','2026-05-12','2026-05-12');
+  assert.equal(legacy.get('2026-05-12')[0].close,99);
 });

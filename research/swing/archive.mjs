@@ -105,6 +105,46 @@ function blockedDays(db, ticker, now, audit) {
   return blocked;
 }
 
+// DB1 timestamps must round-trip exactly, including calendar dates and six
+// fractional digits. Backfill can arrive after the session but never after export.
+function canonicalTime(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}\+00:00$/.test(value)) return false;
+  const date = new Date(value);
+  return Number.isFinite(date.valueOf()) && date.toISOString().slice(0,23) === value.slice(0,23);
+}
+
+// Match tools/watch_prices.py:append, including raw KIS zero-volume records
+// and daily exclusions. A normalized candle is not evidence for itself.
+function developmentReceipt(row, receipt, ticker, interval, date, minute) {
+  const natural = JSON.stringify([ticker,interval,row.start,row.end,'unadjusted']);
+  assert(receipt && receipt.natural_key === natural && receipt.seen === row.available &&
+    receipt.published === null && receipt.available === row.available && receipt.revision === row.revision &&
+    typeof receipt.body === 'string' && hash(receipt.body) === receipt.hash &&
+    hash('['+JSON.stringify(natural)+','+receipt.body+','+JSON.stringify(row.available)+']') === row.revision &&
+    hash(JSON.stringify(['kis',row.revision])) === row.id, 'DEVELOPMENT_RECEIPT');
+  const raw = JSON.parse(receipt.body);
+  let values;
+  if (interval === '1m') {
+    const label = String(Math.floor(minute/60)).padStart(2,'0') + String(minute%60).padStart(2,'0') + '00';
+    assert(Array.isArray(raw) && raw.length === 6 && raw[0] === label, 'DEVELOPMENT_LABEL');
+    values = raw.slice(1);
+  } else {
+    assert(raw?.stck_bsop_date === date.replaceAll('-',''), 'DEVELOPMENT_DATE');
+    if (!['00','05'].includes(raw.flng_cls_code) || raw.prtt_rate !== '0.00' ||
+        raw.mod_yn !== 'N' || raw.revl_issu_reas !== '') {
+      assert(row.confirmed === 0, 'DEVELOPMENT_ADJUSTMENT');
+      return;
+    }
+    values = [raw.stck_oprc,raw.stck_hgpr,raw.stck_lwpr,raw.stck_clpr,raw.acml_vol];
+  }
+  const positive = values.every(v => (typeof v === 'number' || typeof v === 'string') &&
+    /^\d+(?:\.0+)?$/.test(v) && Number.isSafeInteger(Number(v)) && Number(v)>0);
+  assert(row.confirmed === Number(positive), 'DEVELOPMENT_CONFIRMED');
+  if (!positive) return;
+  const [open,high,low,close,volume] = values.map(v => String(Number(v)));
+  assert(row.ohlcv === JSON.stringify({close,high,low,open,volume}), 'DEVELOPMENT_OHLCV');
+}
+
 // Date selection occurs in SQLite before decoding any OHLCV. KRX opens at/after 00:00 UTC.
 export function bars(db, ticker, interval, first, last, now = new Date(), zeros, calendar) {
   assert(codes.includes(ticker) && ['1d', '1m'].includes(interval));
@@ -145,9 +185,10 @@ function readBars(db, ticker, interval, first, last, now, zeros, blocked, calend
     AND c.verified >= b.written AND c.verified <= ?
     AND c.verified < c.day||'T15:00:00.000000+00:00'`
     : '';
-  const rawById = zeros && db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='db1_raw'").get()
+  const rawById = (zeros || calendar) && db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='db1_raw'").get()
     ? db.prepare("SELECT * FROM db1_raw WHERE id=? AND origin='receipt' AND source='kis'") : null;
-  const extra = calendar ? ',b.end,b.id,b.available,b.written,b.ties' : rawById ? ',b.end,b.id,b.available' : '';
+  if (calendar) assert(rawById, 'DEVELOPMENT_RECEIPT');
+  const extra = calendar ? ',b.end,b.id,b.available,b.written,b.ties,b.revision' : rawById ? ',b.end,b.id,b.available' : '';
   const query = db.prepare(`SELECT b.start,b.ohlcv,b.confirmed${extra} FROM (
     SELECT *,row_number() OVER (PARTITION BY start ORDER BY available DESC,rowid DESC) AS rn
     ${calendar ? ',count(*) OVER (PARTITION BY start,available) AS ties' : ''}
@@ -162,20 +203,24 @@ function readBars(db, ticker, interval, first, last, now, zeros, blocked, calend
   for (const row of query.iterate(...params)) {
     const date = row.start.slice(0, 10);
     const minute = hhmm(row.start.slice(11, 16)) + 540;
+    let original;
     if (calendar) {
       const session = calendar.get(date);
       const daily = interval === '1d';
-      assert(session && row.ties === 1 && row.available <= row.written && minute >= hhmm(session.open) &&
+      assert(session && row.ties === 1 && canonicalTime(row.available) && canonicalTime(row.written) &&
+        row.available <= row.written && row.written <= asOf && minute >= hhmm(session.open) &&
         (daily ? minute === hhmm(session.open) : minute <= hhmm(session.close)-11) &&
         /^\d{4}-\d\d-\d\dT\d\d:[0-5]\d:00\.000000\+00:00$/.test(row.start) &&
         row.end === utc(new Date(Date.parse(row.start) + 60000 * (daily ? hhmm(session.close)-minute : 1))) &&
         row.end <= row.available && (row.confirmed === 0 ? row.ohlcv === null : row.confirmed === 1 && row.ohlcv),
         'DEVELOPMENT_BAR');
+      original = rawById.get(row.id);
+      developmentReceipt(row,original,ticker,interval,date,minute);
     }
     if (!row.confirmed || !row.ohlcv) {
       // A rejected bar is not itself proof of zero volume. Check the winning raw KIS receipt.
       if (rawById && row.confirmed === 0 && interval === '1m') {
-        const receipt = rawById.get(row.id);
+        const receipt = original ?? rawById.get(row.id);
         const key = JSON.stringify([ticker, interval, row.start, row.end, 'unadjusted']);
         if (receipt && receipt.natural_key === key && receipt.seen === row.available &&
             receipt.available === row.available && Date.parse(row.end) - Date.parse(row.start) === 60000 &&
@@ -190,8 +235,6 @@ function readBars(db, ticker, interval, first, last, now, zeros, blocked, calend
       continue;
     }
     const raw = JSON.parse(row.ohlcv);
-    if (calendar) assert(['open','high','low','close','volume'].every(k =>
-      ['number','string'].includes(typeof raw[k]) && /^[1-9][0-9]*$/.test(raw[k])), 'DEVELOPMENT_OHLCV');
     const [open, high, low, close, volume] = ['open', 'high', 'low', 'close', 'volume'].map((k) =>
       Number(raw[k]),
     );
