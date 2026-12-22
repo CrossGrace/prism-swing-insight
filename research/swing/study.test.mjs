@@ -60,17 +60,17 @@ test('simultaneous barrier touch loses, no incomplete outcome or hindsight', () 
 });
 test('month split purges crossing outcomes and deduplicates nearest days', () => {
   const query = { ticker: '010060', bucket: 7, features: [1], date: '2026-05-07' };
-  const rows = Array.from({ length: 3 }, (_, i) => ({
+  const rows = Array.from({ length: 10 }, (_, i) => ({
     ...query,
-    date: '2026-04-0' + (i + 1),
-    label: { through: '2026-04-09', kind: 'TARGET', net: 2 },
+    date: '2026-04-' + (i + 10),
+    label: { through: '2026-04-21', kind: 'TARGET', net: 2 },
   }));
   const pred = predict(query, [
     ...rows,
     ...rows,
     { ...query, label: { through: '2026-05-01', kind: 'STOP', net: -500 } },
   ]);
-  assert.equal(pred.n, 3);
+  assert.equal(pred.n, 10);
   assert.equal(pred.expected, 2);
   assert.equal(pred.edge, true);
   assert.equal(predict(query, rows.slice(1)), null);
@@ -89,7 +89,7 @@ test('development and forward run end to end, guard insufficient sample', () => 
   const sets = {},
     coverage = {};
   for (const k of codes) {
-    const learn = Array.from({ length: 76 }, (_, i) => day(i, i % 4 === 0));
+    const learn = Array.from({ length: 76 }, (_, i) => day(i, i % 3 === 0));
     const forward = [day(0, true), day(1), day(2)].map((d, i) => ({ ...d, date: '2026-12-2' + (3 + i) }));
     const daily = learn.map((d, i) => ({
       ...bar(540),
@@ -104,6 +104,10 @@ test('development and forward run end to end, guard insufficient sample', () => 
   for (const k of codes) {
     const r = study.symbols[k];
     assert.equal(r.from, sets[k].learn[61].date);
+    assert.deepEqual(Object.keys(r.priceOnly), ['R4', 'S1']);
+    assert.equal(r.priceOnly[k === '005930' ? 'S1' : 'R4'].net, r.results.price.net);
+    assert.equal(r.rolling.months[0].selected, k === '005930' ? 'fixed7' : 'fixed10');
+    assert.equal(r.rolling.months[0].trainDays, 0);
     assert.equal(r.longDaily.status, 'DAILY_PROXY_ONLY');
     assert.ok(r.signals.scored > 0);
     assert.equal(r.refs.randomTime.n, 200);
@@ -113,6 +117,7 @@ test('development and forward run end to end, guard insufficient sample', () => 
   }
   const next = evaluate({ sets, coverage }, 'forward');
   assert.equal(next.symbols['010060'].from, '2026-12-23');
+  assert.equal(next.symbols['010060'].rolling, undefined);
   assert.equal(next.symbols['010060'].combined.price.status, 'HOLDOUT_LOCKED');
   coverage['005930'].complete = false;
   const partial = evaluate({ sets, coverage }, 'development');

@@ -190,16 +190,105 @@ function controls(days, plans, scores, n, opts = {}) {
   return { randomTime: percentiles(randomTime), shuffledPattern: percentiles(shuffledPattern) };
 }
 
+const candidates = { price: {}, pattern: {}, ...options };
+
+function plansFor(name, days, policy, features, signals) {
+  if (name === 'pattern')
+    return patternPlans(
+      days.map((d) => baseline(d, policy)),
+      days,
+      signals,
+    );
+  return days.map((d, i) => strategy(name, policy, d, features[i]));
+}
+
+// A monthly choice is diagnostic only. The 70-trade deployment test still
+// applies separately. Stable sorting preserves registration order on ties.
+export function selectPrior(stats, shuffle95, policy) {
+  const fallback = 'fixed' + policy.dip;
+  const eligible = Object.keys(stats)
+    .filter((name) => {
+      const { net, dd, n } = stats[name];
+      return net > 0 && dd <= 10 && n > 0;
+    })
+    .sort((a, b) => stats[b].net - stats[a].net || stats[a].dd - stats[b].dd || stats[b].n - stats[a].n);
+  const fixedBest = eligible.find((name) => name.startsWith('fixed')) ?? fallback;
+  const fixedNet = Object.keys(stats)
+    .filter((name) => name.startsWith('fixed'))
+    .map((name) => stats[name].net);
+  const patternPass =
+    Number.isFinite(shuffle95) &&
+    fixedNet.length === 4 &&
+    stats.pattern?.net > Math.max(shuffle95, ...fixedNet);
+  if (!eligible.length) return { selected: fallback, reason: 'FIXED_DEFAULT', patternPass };
+  if (eligible[0] === 'pattern' && !patternPass)
+    return { selected: fixedBest, reason: 'FIXED_CONTROL', patternPass };
+  return { selected: eligible[0], reason: 'PRIOR_RANK', patternPass };
+}
+
+export function rolling(days, policy, features, scores, pooled = true) {
+  const months = [];
+  // No outcome, maturity or later observation is visible to order construction.
+  const signals = scores.map(({ date, at, edge, close }) => ({ date, at, edge, close }));
+  let start = 0;
+  for (const [month, test] of Object.entries(Object.groupBy(days, (d) => d.date.slice(0, 7)))) {
+    const prior = days.slice(0, start);
+    const trainSignals = signals.filter((s) => s.date.slice(0, 7) < month);
+    const stats = {};
+    let shuffle95 = null;
+    if (prior.length) {
+      for (const [name, opts] of Object.entries(candidates)) {
+        if (name === 'pattern' && !pooled) continue;
+        const plans = plansFor(name, prior, policy, features.slice(0, start), trainSignals);
+        stats[name] = summary(simulate(prior, plans, opts));
+      }
+      if (pooled && trainSignals.length) {
+        shuffle95 = controls(
+          prior,
+          prior.map((d) => baseline(d, policy)),
+          trainSignals,
+          0,
+        ).shuffledPattern.p95;
+      }
+    }
+    const choice = selectPrior(stats, shuffle95, policy);
+    const testSignals = signals.filter((s) => s.date.slice(0, 7) === month);
+    const plans = plansFor(
+      choice.selected,
+      test,
+      policy,
+      features.slice(start, start + test.length),
+      testSignals,
+    );
+    const opts = candidates[choice.selected];
+    months.push({
+      month,
+      trainThrough: prior.at(-1)?.date ?? null,
+      trainDays: prior.length,
+      training: stats,
+      shuffle95,
+      ...choice,
+      from: test[0].date,
+      through: test.at(-1).date,
+      days: test.length,
+      missingMinutes: test.reduce((n, d) => n + d.missing, 0),
+      result: summary(simulate(test, plans, opts)),
+      double: summary(simulate(test, plans, { ...opts, cost: 2 })),
+    });
+    start += test.length;
+  }
+  return { decisionEligible: false, reset: 'MONTHLY_FLAT', months };
+}
+
 export function trials(days, policy, features, scores, mode, pooled = true) {
   const results = {};
   const base = days.map((day) => baseline(day, policy));
   const withPattern = patternPlans(base, days, scores);
   const checks = { price: parity(days, base) };
   if (pooled) checks.pattern = parity(days, withPattern);
-  for (const [name, opts] of Object.entries({ price: {}, pattern: {}, ...options })) {
+  for (const [name, opts] of Object.entries(candidates)) {
     if (name === 'pattern' && !pooled) continue;
-    const plans =
-      name === 'pattern' ? withPattern : days.map((d, i) => strategy(name, policy, d, features[i]));
+    const plans = name === 'pattern' ? withPattern : plansFor(name, days, policy, features, scores);
     const run = simulate(days, plans, opts);
     const sensitivity = {};
     for (const [stress, params] of Object.entries(stresses)) {
@@ -331,7 +420,7 @@ export function combine(development, forward, daily) {
   return results;
 }
 
-export function evaluate({ sets, coverage, digest }, mode) {
+export function evaluate({ sets, coverage, digest }, mode, monthly = mode === 'development') {
   const out = {
     status: 'INPUT_UNAVAILABLE',
     profile: 'SWING-BLIND-v1',
@@ -345,18 +434,34 @@ export function evaluate({ sets, coverage, digest }, mode) {
   const tapes = {},
     targets = {};
   for (const k of codes) {
-    const { learn, forward, daily } = sets[k];
+    const { learn, forward } = sets[k];
     targets[k] = mode === 'forward' ? forward : learn.slice(61);
     tapes[k] = learn;
-    out.symbols[k] = { longDaily: longDaily(daily, k === '005930' ? S1 : R4) };
+    out.symbols[k] = {};
   }
   // Missing peer sessions block the pooled pattern, not another symbol's
   // independent price path. Never compress the calendar of a damaged series.
   const historical = (k) => coverage[k].developmentComplete ?? coverage[k].complete;
   const ready = (k) => targets[k].length && (mode === 'forward' ? coverage[k].complete : historical(k));
+  // Require both unmodified price-only controls for every eligible symbol
+  // before running daily proxies, experimental variants or pattern scoring.
+  if (mode === 'development') {
+    for (const k of codes.filter(ready)) {
+      const days = targets[k];
+      const priceOnly = {};
+      for (const [name, policy] of Object.entries({ R4, S1 })) {
+        priceOnly[name] = parity(
+          days,
+          days.map((day) => baseline(day, policy)),
+        );
+      }
+      out.symbols[k].priceOnly = priceOnly;
+    }
+  }
+  for (const k of codes) out.symbols[k].longDaily = longDaily(sets[k].daily, k === '005930' ? S1 : R4);
   if (!codes.some(ready)) return out;
   const pooled = codes.every((k) => ready(k) && historical(k));
-  const dev = mode === 'forward' ? evaluate({ sets, coverage, digest }, 'development') : null;
+  const dev = mode === 'forward' ? evaluate({ sets, coverage, digest }, 'development', false) : null;
   const train = pooled ? observations(tapes) : [];
   const current = pooled && mode === 'forward' ? observations(targets) : train;
   const pool = mode === 'forward' ? [...train, ...current] : train;
@@ -371,6 +476,8 @@ export function evaluate({ sets, coverage, digest }, mode) {
       trend(mode === 'forward' ? days : tapes[k], mode === 'forward' ? i : i + 61),
     );
     out.symbols[k].trendWarmup = features.filter((f) => !f).length;
+    if (monthly && mode === 'development')
+      out.symbols[k].rolling = rolling(days, k === '005930' ? S1 : R4, features, scores, pooled);
     out.symbols[k] = {
       ...out.symbols[k],
       ...trials(days, k === '005930' ? S1 : R4, features, scores, mode, pooled),
