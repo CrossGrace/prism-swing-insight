@@ -1,0 +1,137 @@
+"""Offline protocol fixtures only. No credentials, HTTP, account or arm files."""
+from datetime import timedelta
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+import pytest
+
+from tools import swing_live_kis as k
+
+
+@pytest.fixture
+def broker(monkeypatch):
+    client = SimpleNamespace(app_key='fixture', app_secret='fixture', ensure_token=lambda: 'fixture',
+                             _get_json=Mock(return_value=dict(rt_cd='0', output=dict(KRX_FWDG_ORD_ORGNO='1', ODNO='2'))))
+    api = SimpleNamespace(client=client, ids={'CANO': 'fixture'}, get=Mock())
+    monkeypatch.setattr(k.penny, 'Broker', lambda: api)
+    monkeypatch.setattr(k.h, 'inquiry_ids', lambda: api.ids)
+    monkeypatch.setattr(k, 'inspect_equity', lambda *a: dict(cash=9000, nextCash=9000, settlement=8000,
+                                                            available=9000, noMargin=8500, maxQty=5,
+                                                            loans=0, unpaid=0, credit=0, cmaLoan=0))
+    monkeypatch.setattr(k.h, 'inquire_balance', lambda *a: dict(output1=[dict(pdno=k.h.OCI, hldg_qty='3',
+        loan_amt='0', ord_psbl_qty='2')], output2=[dict(tot_loan_amt='0')]))
+    return k.KisBroker(k.h.OCI)
+
+
+def row(**data):
+    return dict(dict(ord_gno_brno='1', odno='2', sll_buy_dvsn_cd='02', ord_tmd='095959',
+                     pdno=k.h.OCI, ord_dt='20261223', ord_qty='4', ord_unpr='2000',
+                     tot_ccld_qty='1', tot_ccld_amt='1999', rmn_qty='3', cnc_cfrm_qty='0',
+                     rjct_qty='0', ord_dvsn_cd='00', excg_id_dvsn_cd='KRX', psbl_qty='3'), **data)
+
+
+def test_scope_and_confirmation(broker):
+    with pytest.raises(ValueError):
+        k.KisBroker('000000')
+    with pytest.raises(ValueError):
+        broker.submit('buy', 2000, 1)
+    checks = iter((True, False))
+    broker.authorize = lambda: next(checks)
+    with pytest.raises(ValueError):
+        broker.submit('buy', 2000, 1)
+    broker.authorize = lambda: True
+    broker.day -= timedelta(days=1)
+    with pytest.raises(ValueError):
+        broker.submit('sell', 2000, 1)
+    broker._api.client._get_json.assert_not_called()
+
+
+@pytest.mark.parametrize('side,qty,tr', [('buy', 3, 'TTTC0012U'), ('sell', 2, 'TTTC0011U')])
+def test_limit_order(broker, side, qty, tr):
+    broker.authorize = lambda: True
+    assert broker.submit(side, 2000, qty) == ['1', '2']
+    req, = broker._api.client._get_json.call_args.args
+    data = json.loads(req.data)
+    assert req.get_method() == 'POST' and req.get_header('Tr_id') == tr
+    assert data['PDNO'] == k.h.OCI and data['ORD_QTY'] == str(qty) and data['ORD_UNPR'] == '2000'
+    assert data['EXCG_ID_DVSN_CD'] == 'KRX' and data['ORD_DVSN'] == '00'
+
+
+@pytest.mark.parametrize('side,limit,qty', [('buy', 2000, 5), ('buy', 2001, 1), ('sell', 2000, 3),
+                                            ('buy', 2000, True), ('sell', 0, 1), ('bad', 2000, 1)])
+def test_invalid_order_is_never_sent(broker, side, limit, qty):
+    broker.authorize = lambda: True
+    with pytest.raises(ValueError):
+        broker.submit(side, limit, qty)
+    broker._api.client._get_json.assert_not_called()
+
+
+@pytest.mark.parametrize('field,value', [('unpaid', 1), ('credit', ''), ('loans', None), ('cmaLoan', 1),
+                                         ('nextCash', 0), ('noMargin', 1000), ('maxQty', 0)])
+def test_unsafe_funds(broker, monkeypatch, field, value):
+    broker.authorize = lambda: True
+    data = broker.funds()
+    data[field] = value
+    monkeypatch.setattr(k, 'inspect_equity', lambda *a: data)
+    with pytest.raises(ValueError):
+        broker.submit('buy', 2000, 1)
+    broker._api.client._get_json.assert_not_called()
+
+
+def test_account_changed(broker, monkeypatch):
+    broker.authorize = lambda: True
+    monkeypatch.setattr(k.h, 'inquiry_ids', lambda: {'CANO': 'different'})
+    with pytest.raises(ValueError):
+        broker.submit('buy', 2000, 1)
+    broker._api.client._get_json.assert_not_called()
+
+
+def test_reconciliation_and_cancel(broker):
+    broker._api.get.return_value = dict(output1=[row()])
+    assert broker.orders('2026-12-23') == [dict(ref=['1', '2'], time='095959', limit=2000, qty=4,
+                                                 amount=1999, filled=1, remaining=3, side='buy')]
+    assert broker.holdings() == (3, 2)
+    broker._api.get.return_value = dict(output=[row()])
+    broker.authorize = lambda: False  # kill still allows withdrawal of the matched resting buy
+    broker.cancel(['1', '2'], 'buy', 3)
+    req, = broker._api.client._get_json.call_args.args
+    data = json.loads(req.data)
+    assert req.get_header('Tr_id') == 'TTTC0013U'
+    assert data['RVSE_CNCL_DVSN_CD'] == '02' and data['ORD_QTY'] == '3' and data['QTY_ALL_ORD_YN'] == 'Y'
+    assert k.daily_order(row(rmn_qty='0', cnc_cfrm_qty='3'))['remaining'] == 0
+
+
+@pytest.mark.parametrize('change', [dict(pdno='000000'), dict(odno='3'), dict(ord_gno_brno='2'),
+                                    dict(psbl_qty='2'), dict(sll_buy_dvsn_cd='01'), dict(excg_id_dvsn_cd='NXT')])
+def test_cancel_race_or_wrong_order(broker, change):
+    broker.authorize = lambda: True
+    broker._api.get.return_value = dict(output=[row(**change)])
+    with pytest.raises(ValueError):
+        broker.cancel(['1', '2'], 'buy', 3)
+    broker._api.client._get_json.assert_not_called()
+
+
+@pytest.mark.parametrize('rows', [[row(rmn_qty='')], [row(ord_dt='20261222')], [row(tot_ccld_amt='0')],
+                                  [row(), row()], [row(cnc_cfrm_qty='1')], [row(ord_tmd='250000')]])
+def test_unusable_reconciliation(broker, rows):
+    broker._api.get.return_value = dict(output1=rows)
+    with pytest.raises(ValueError):
+        broker.orders('2026-12-23')
+
+
+def test_post_is_never_retried(broker):
+    broker.authorize = lambda: True
+    send = broker._api.client._get_json
+    send.side_effect = [TimeoutError(), {'rt_cd': '1'}, {'rt_cd': '0', 'output': {}},
+                        {'rt_cd': '1', 'msg_cd': 'ABCD1234', 'msg1': 'private'}]
+    for count, error in enumerate((TimeoutError, ValueError, KeyError, k.h.BrokerRejected), 1):
+        with pytest.raises(error) as caught:
+            broker.submit('buy', 2000, 1)
+        assert isinstance(caught.value, k.h.BrokerRejected) == (count == 4)
+        assert send.call_count == count and 'private' not in str(broker.diagnosis(caught.value))
+
+
+def test_daily_query_rejects_other_venues(broker):
+    broker._api.get.return_value = dict(output1=[row(excg_id_dvsn_cd='NXT')])
+    with pytest.raises(ValueError, match='unexpected_venue'):
+        broker.orders('2026-12-23')

@@ -33,7 +33,7 @@ class Broker:
     def money(self):
         return self.funds
 
-    def open_orders(self):
+    def open_orders(self, day):
         return self.orders
 
 

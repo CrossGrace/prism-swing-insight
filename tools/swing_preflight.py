@@ -100,12 +100,22 @@ class KisReader:
     def money(self):
         return self.ask(inspect_equity, self.client, OCI)
 
-    def open_orders(self):
+    def open_orders(self, day):
         rows = self.ask(h.kis, self.client, 'trading/inquire-psbl-rvsecncl', 'TTTC0084R', dict(
             **self.ids, INQR_DVSN_1='1', INQR_DVSN_2='0', CTX_AREA_FK100='', CTX_AREA_NK100=''))['output']
         if not isinstance(rows, list):
             raise ValueError('orders')
-        return sum(r['pdno'] == OCI and h.number(r['psbl_qty']) > 0 for r in rows)
+        # A missing cancellable order does not imply an empty daily order book.
+        from tools.swing_live_kis import daily_orders
+
+        def get(api, tr, **params):
+            return self.ask(h.kis, self.client, 'trading/' + api, tr, dict(**self.ids, **params))
+
+        cancellable = sum(r['pdno'] == OCI and h.number(r['psbl_qty']) > 0 for r in rows)
+        resting = sum(o['remaining'] > 0 for o in daily_orders(get, OCI, day))
+        if resting != cancellable:
+            raise ValueError('order lists disagree')
+        return resting
 
 
 def need(value, kind):
@@ -445,7 +455,7 @@ def evaluate(at, connect, root):
         return True, '융자, 신용, 미수가 없습니다.'
 
     def orders(broker):
-        count = need(broker.open_orders(), int)
+        count = need(broker.open_orders(day), int)
         if count < 0:
             raise ValueError('orders')
         known['orders'] = count
