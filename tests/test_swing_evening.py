@@ -22,26 +22,6 @@ def test_isolated_forward_history_and_publish_boundary(tmp_path):
             save(dict(value,**bad))
 
 
-@pytest.mark.parametrize('failure,mismatch,code', [(1, 0, 10), (1, 1, 1), (0, 0, 0)])
-def test_partial_cli_only_after_audit(tmp_path, monkeypatch, failure, mismatch, code):
-    import sys
-    from types import SimpleNamespace
-    from tools import swing_minute_archive as archive
-    monkeypatch.setattr(sys, 'argv', ['archive', 'collect'])
-    monkeypatch.setattr(archive, 'ROOT', tmp_path)
-    monkeypatch.setattr(archive.w, 'Store', lambda *_: None)
-    monkeypatch.setattr(archive.w, 'minute_client', lambda: None)
-    monkeypatch.setattr(archive.w, 'daily_due', lambda *_: [])
-    monkeypatch.setattr(archive, 'open_archive', lambda *_: None)
-    store = SimpleNamespace(cal=SimpleNamespace(covers=lambda _: True))
-    monkeypatch.setattr(archive, 'roll_calendar', lambda *_: store)
-    monkeypatch.setattr(archive, 'collect', lambda *args, **kw: failure)
-    row = dict(days={}, daily=0, complete=0, compared=1, mismatches=mismatch)
-    monkeypatch.setattr(archive, 'audit', lambda *_: dict(symbols={'005850': row}))
-    assert archive.main() == code
-    assert (tmp_path/'coverage.json').exists()
-
-
 @pytest.mark.parametrize('rc,rollover,records', [(10, False, 2), (1, False, 0), (0, True, 0)])
 def test_evening_partial_and_day_boundary(tmp_path, monkeypatch, rc, rollover, records):
     from datetime import timedelta

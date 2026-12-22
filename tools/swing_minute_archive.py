@@ -251,10 +251,7 @@ def main():
         for code, data in report['symbols'].items():
             print(code, data['complete'], '/', len(data['days']), 'daily', data['daily'],
                   'overlap', data['compared'], 'mismatches', data['mismatches'])
-        # Only a completed, consistent audit may authorize a partial study.
-        if any(r['mismatches'] for r in report['symbols'].values()):
-            return 1
-        return 10 if failures else 0
+        return int(bool(failures or any(r['mismatches'] for r in report['symbols'].values())))
 
 
 if __name__ == '__main__':
