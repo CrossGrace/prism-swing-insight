@@ -1,4 +1,5 @@
-import {selectionLoader, paperRuns, fillTotals, candles, patternNames, journalGroups, chartFrames, chartWindow} from './model.mjs';
+import {selectionLoader, paperRuns, fillTotals, candles, patternNames, journalGroups, chartFrames, chartWindow,
+  holdReturn, holdText, policyNotice, isArchived} from './model.mjs';
 import {SECTIONS} from '../policy-lab/market-intelligence-config.mjs';
 
 const actions = {ALLOW:'매수 허용', WAIT:'보류', AVOID:'회피'};
@@ -191,6 +192,20 @@ export function references({add,panel}, blocks, {macroOnly = false} = {}) {
   });
 }
 
+// Older studies keep every number, but no longer sit between the current results.
+export function archiveSection({add,panel}, title, note, open=false) {
+  const box=panel(title);
+  box.className='past-records';
+  const details=add(box,'details');
+  details.open=open;
+  add(details,'summary',note);
+  return {add,panel:name=>{
+    const section=add(details,'section');
+    add(section,'h2',name);
+    return section;
+  }};
+}
+
 export function renderOci(ui, data) {
   const {panel,add} = ui, o = data.oci;
   if ('market' in o) {
@@ -211,8 +226,11 @@ export function renderOci(ui, data) {
   if ('schedule' in o) schedule(ui,o.schedule);
   if (data.view==='agentic-decision') decisionHistory(ui,o.schedule?.history);
   if ('intraday' in o) showBook(ui,o.intraday);
-  if ('pattern' in o) patternComparison(ui,o.pattern);
-  if ('study' in o) study(ui,o.study,data.view === 'agentic-decision');
+  const agent=data.view === 'agentic-decision';
+  const past=!agent && ('pattern' in o || 'study' in o) ?
+    archiveSection(ui,'과거 기록 · 포인트 B 연구','고정 포인트 B, Agentic 결합, 급락 대응 방식 비교를 봅니다. 지금 쓰는 정책이 아닙니다.') : ui;
+  if ('pattern' in o) patternComparison(past,o.pattern);
+  if ('study' in o) study(past,o.study,agent);
   if ('reference' in o) references(ui,o.reference);
 }
 
@@ -440,6 +458,11 @@ export function investmentDetail({add,button},box,run,loadMinute,journal) {
   if (Number.isFinite(run.wins)) add(box,'div',
     '청산 '+run.count+'건 · '+run.wins+'승 '+run.losses+'패 · 평균 이익 '+pct(run.avgWin)+
     ' · 평균 손실 '+pct(run.avgLoss)+' · 손익비 '+(run.payoff?.toFixed(2)??'—'),'trade-result');
+  if (Number.isFinite(run.net) && prices.length) {
+    const context=add(box,'div',null,'trade-context');
+    add(context,'b',holdText(run.net,holdReturn(prices)));
+    add(context,'p',policyNotice(run.policy,run.ticker));
+  }
   const main=add(box,'div',null,'trade-main');
   const charts=add(main,'div');
   const controls=add(charts,'div',null,'controls trade-controls');
@@ -642,7 +665,21 @@ export function renderPaper(ui,data,refresh,runs=paperRuns(data)) {
   const card=panel('모의투자 결과');
   card.className='trade-board';
   if (data.oci) add(card,'small',runs[0].start+' ~ '+runs[0].end+' · 과거 가격 재생');
-  const menu=add(card,'div',null,'trade-menu');
+  const past=runs.filter(r=>isArchived(r.policy)), current=runs.filter(r=>!isArchived(r.policy));
+  const menu=current.length?add(card,'div',null,'trade-menu'):null;
+  let archive;
+  if (past.length) {
+    const box=add(card,'details',null,'trade-archive');
+    // With no current policy the past results are all there is, so they must not look empty.
+    box.open=!current.length;
+    const title=add(box,'summary');
+    const losses=past.filter(r=>r.net<0).length;
+    add(title,'b','과거 기록 '+past.length+'개 · 손실 '+losses+'개');
+    add(title,'small',past.map(r=>(r.name||'이름 미확인').replace(' | 규칙 기반','')+' '+signed(r.net)).join(' / '));
+    add(box,'p','지금 쓰지 않는 정책입니다. 비교와 확인을 위해 결과를 그대로 남깁니다.');
+    archive=add(box,'div',null,'trade-menu');
+  }
+  if (data.ticker==='010060') add(card,'a','운영하지 않는 종목 · LS ELECTRIC 과거 기록 보기 ↗','trade-retired').href='#/paper-policy/010120';
   const detail=add(card,'div');
   const journal=ui.journalPanel('상세 매매일지');
   let observer;
@@ -655,14 +692,14 @@ export function renderPaper(ui,data,refresh,runs=paperRuns(data)) {
     let reply,expected;
     const load=selectionLoader(result=>reply(result.date===expected && Array.isArray(result.bars)
       ? candles([[expected,result.bars]]) : []),()=>reply([]));
-    observer=investmentDetail(ui,detail,run,(date,done)=>{
+    observer=investmentDetail(ui,detail,{...run,ticker:data.ticker},(date,done)=>{
       expected=date;
       reply=done;
       load({view:'paper-policy',ticker:data.ticker,date});
     },journal);
   }
   for (const run of runs) {
-    const b=button(menu,'',()=>select(run));
+    const b=button(isArchived(run.policy)?archive:menu,'',()=>select(run));
     if (run.created) b.title=run.created;
     entries.set(run,b);
     add(b,'b',run.name||'이름 미확인');
@@ -671,7 +708,7 @@ export function renderPaper(ui,data,refresh,runs=paperRuns(data)) {
       (run.start??'—')+' ~ '+(run.end??'—'));
     add(b,'small',Number.isSafeInteger(run.count)?'청산 '+run.count+'건':'청산 미확인');
   }
-  select(runs.find(r=>r.id===data.selected)??runs[0]);
+  select(runs.find(r=>r.id===data.selected)??current[0]??runs[0]);
   return {disconnect:()=>observer?.disconnect()};
 }
 

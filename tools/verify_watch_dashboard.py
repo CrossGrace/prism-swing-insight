@@ -91,12 +91,17 @@ def verify(root):
                     expect(page.locator('.live-card')).to_have_attribute('data-symbol','005930')
                     page.click('[data-tab-id="live-policy"]')
                     expect(page.locator('.live-card')).to_have_count(3)
+                    expect(page.locator('.live-card option[value="s1"]')).to_have_count(1)
+                    expect(page.locator('.live-card option[value="r3"], .live-card option[value="base"]')).to_have_count(0)
+                    expect(page.locator('.live-card .trade-archive')).to_have_count(3)
                     expect(page.locator('#symbol-controls')).to_be_hidden()
                     expect(page.locator('.watch-summary,.hts,.balance-total')).to_have_count(0)
                     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
                 page.goto(url+'#/market-intelligence/123456')
                 expect(page.locator('.research')).to_have_attribute('data-tab','macro')
                 expect(page.locator('#ticker')).to_be_hidden()
+                page.get_by_role('button',name='투자자 수급').click()
+                expect(page.locator('#content')).to_contain_text('수급 저장소가 이 서버에 연결되지 않았습니다')
                 page.get_by_role('button',name='종목별 자료').click()
                 expect(page.locator('#content')).to_contain_text('첫 기업')
                 ticker='654321'
@@ -141,7 +146,8 @@ def verify(root):
                 save('symbols.json',registry)
                 page.click('#refresh')
                 expect(page.locator('#content')).to_contain_text('선택한 종목을 찾을 수 없습니다')
-                expect(page.locator('#ticker option')).to_have_count(3)
+                # LS ELECTRIC is not listed unless it is enrolled.
+                expect(page.locator('#ticker option')).to_have_count(2)
                 registry['010120']='LS ELECTRIC'
                 save('symbols.json',registry)
                 page.goto(url+'#/market-intelligence/010120')

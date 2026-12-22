@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {liveControl} from '../server/handlers/live-policy.mjs';
+import {attachLive,liveRun} from '../server/handlers/live-run.mjs';
+import {ageText,holdReturn,holdText,isArchived,liveView,policyNotice} from '../dashboard/swing/gui/model.mjs';
 
 const sl='005850';
 const sizing={basis:'equity',percent:100,fixed:null,rounding:'floor'};
@@ -177,10 +179,269 @@ test('live board is independent of ticker and paper DB, with existing balance pr
       assert.equal(res.status,200);
       const data=await res.json();
       assert.deepEqual(Object.keys(data).sort(),['live','view']);
+      assert.equal(!!data.live.run,view==='live-status');
+      if(data.live.run) assert.equal(!!data.live.run.restricted,!headers['sec-fetch-site']);
       const estimate=data.live.items[1].estimate;
       if(view==='live-status' && headers['sec-fetch-site']) assert.equal(estimate.equity,sample.equity);
       else assert.equal(estimate,null);
     }
     assert.equal((await fetch(base+view+'&extra=1')).status,400);
   }
+});
+
+const today='2026-12-22', kst=time=>today+'T'+time+'+09:00', now=Date.parse(kst('10:30:20'));
+const position={qty:20,avg:200000,stage:2,stopPrice:null,day:3};
+const status=(change={})=>({version:1,date:today,at:kst('10:30:00'),mode:'DRY_RUN',armed:false,policy:'r4',ticker:'010060',
+  capitalCap:7000000,position:null,openOrders:[],pnl:{realized:0,unrealized:0,day:0,total:0},
+  limits:{dayLoss:350000,totalLoss:700000,hit:null},halt:null,lastReconcile:{at:kst('10:29:00'),ok:true},...change});
+const preflight=(change={})=>({version:1,date:today,at:kst('08:50:00'),decision:'GO',checks:
+  'session events stock daily_bar preopen_data broker_login broker_balance broker_cash broker_debt broker_orders reconcile ai_decision loss_limit kill_switch alert sleep disk clock approval system_ready'
+  .split(' ').map(id=>({id,ok:true,reason:'확인'})),...change});
+const feed=(change={},quote={})=>({version:1,at:kst('10:30:15'),connected:true,gaps:[],index:{},symbols:{'010060':{price:190000,
+  changePct:-2,receivedAt:kst('10:30:14'),tradeAt:kst('10:30:13'),vi:false,halted:false,...quote}},...change});
+
+function liveFiles(t) {
+  const root=mkdtempSync(join(tmpdir(),'prism-run-'));
+  t.after(()=>rmSync(root,{force:true,recursive:true}));
+  const env={PRISM_LIVE_OCI_ROOT:join(root,'live'),PRISM_FEED_ROOT:join(root,'feed')};
+  mkdirSync(env.PRISM_FEED_ROOT);
+  const put=(file,value)=>{
+    mkdirSync(join(root,file,'..'),{recursive:true});
+    writeFileSync(join(root,file),typeof value==='string'?value:JSON.stringify(value));
+  };
+  const read=async(at=now)=>{
+    const run=await liveRun(env,at);
+    return {run,view:liveView(JSON.parse(JSON.stringify(run)),at)};
+  };
+  const save=(s,p=preflight(),f=feed())=>{
+    put('live/'+today+'/status.json',s);
+    put('live/'+today+'/preflight.json',p);
+    put('feed/latest.json',f);
+    return read();
+  };
+  return {root,env,put,read,save};
+}
+const tile=(view,label)=>view.tiles.find(x=>x.label.includes(label));
+
+test('live files that are absent, broken, foreign or future are unknown, never 0 or normal',async t=>{
+  const {read,put,save}=liveFiles(t);
+  const unknown=({view})=>{
+    assert.equal(view.mode.label,'확인 안 됨');
+    assert.equal(view.mode.kind,'unknown');
+    assert.deepEqual(view.tiles.map(x=>x.value),Array(4).fill('확인 안 됨'));
+  };
+  let result=await read();
+  unknown(result);
+  assert.equal(result.view.quote.value,'확인 안 됨');
+  assert.equal(result.view.preflight.value,'확인 안 됨');
+  assert.equal(liveView((await liveRun({},now)),now).mode.label,'확인 안 됨');
+  assert.equal(liveView(null,now).mode.label,'확인 안 됨');
+  for(const bad of ['{"version":1','null','[]',status({version:2}),status({date:'2026-12-21'}),status({ticker:'005930'}),
+    status({mode:'READY'}),status({at:'2026-12-21T15:00:00+09:00'}),status({at:kst('10:31:00')}),status({at:today+'T10:30:00'})]) {
+    result=await save(bad);
+    assert.equal(result.run.status.state,'invalid');
+    unknown(result);
+  }
+  // A broken newest day must not be replaced by an older readable one.
+  put('live/2026-12-21/status.json',status({date:'2026-12-21',at:'2026-12-21T15:30:00+09:00'}));
+  unknown(await read());
+  for(const bad of [preflight({decision:'YES'}),preflight({date:'2026-12-21'}),preflight({checks:{}})])
+    assert.equal((await save(status(),bad)).view.preflight.value,'확인 안 됨');
+  assert.equal((await save(status(),preflight(),'[]')).view.quote.value,'확인 안 됨');
+});
+
+test('practice, real and halted runs are distinct, and unknown values inside a file stay unknown',async t=>{
+  const {save}=liveFiles(t);
+  let {view}=await save(status({position,pnl:{realized:0,unrealized:-200000,day:-50000,total:-200000}}));
+  assert.equal(view.mode.label,'연습');
+  assert.match(view.mode.tag,/실제 돈 아님/);
+  assert.ok(view.tiles.every(x=>x.label.startsWith('연습 ')));
+  assert.equal(tile(view,'잃을 수 있는 돈').value,'최대 4,000,000원');
+  assert.equal(view.limits[0].left,'300,000원');
+  assert.equal(view.limits[1].left,'500,000원');
+
+  ({view}=await save(status({mode:'LIVE',armed:true,position:{...position,stage:6,stopPrice:190000},
+    openOrders:[{side:'sell',stage:1,limit:214000,qty:10,filled:4,state:'PARTIAL'}]})));
+  assert.equal(view.mode.label,'실전');
+  assert.equal(view.mode.tag,'실제 돈');
+  assert.equal(tile(view,'손절 때 예상 손실').value,'-200,000원');
+  assert.equal(view.orders[0].progress,'10주 중 4주 체결');
+  assert.deepEqual(view.warnings,[]);
+
+  ({view}=await save(status({mode:'LIVE',armed:false}),preflight({decision:'NO_GO'})));
+  assert.equal(view.warnings.length,2);
+  ({view}=await save(status({mode:'HALTED',armed:false,halt:{reason:'주문 상태 불명',at:kst('10:20:00')}})));
+  assert.equal(view.mode.label,'정지');
+  assert.equal(view.mode.tag,'실제 돈인지 확인 안 됨');
+  assert.equal(view.halt.reason,'주문 상태 불명');
+
+  ({view}=await save(status({mode:'HALTED',halt:{reason:'[연습] 장애',at:kst('10:20:00')}})));
+  assert.equal(view.mode.kind,'practice');
+  assert.ok(view.tiles.every(x=>x.label.startsWith('연습 ')));
+  ({view}=await save(status({policy:'one-share-test'})));
+  assert.match(view.warnings.join(),/1주 시험/);
+  const {position:_,openOrders,...partial}=status({pnl:{day:null,total:'0'},limits:{dayLoss:0,totalLoss:null},halt:null,lastReconcile:{ok:null}});
+  ({view}=await save(partial));
+  for(const label of ['보유','잃을 수 있는 돈','오늘 손익','누적 손익']) assert.equal(tile(view,label).value,'확인 안 됨',label);
+  assert.equal(view.orders,null);
+  assert.deepEqual(view.limits.map(x=>x.left),['확인 안 됨','확인 안 됨']);
+  assert.equal(view.reconcile.value,'확인 안 됨');
+  ({view}=await save(status({position,openOrders:[{side:'buy',limit:190000,qty:3,filled:9,state:'OPEN'},{}],lastReconcile:{at:kst('10:29:00'),ok:false}})));
+  assert.deepEqual(view.orders.map(x=>x.tone),['bad','bad']);
+  assert.equal(view.reconcile.value,'불일치');
+  assert.match(view.warnings.join(),/보유 수량이 실제와 다를 수 있습니다/);
+});
+
+test('one failed or unknown preflight check blocks even when the file says GO',async t=>{
+  const {save}=liveFiles(t);
+  const check=(ok,id='auth')=>({id,ok,reason:'사유'});
+  for(const checks of [[],[check(true)],[check(true),check(null)],[check(true),check(false)],[check(true),check('true')]]) {
+    const {view}=await save(status(),preflight({checks}));
+    assert.equal(view.preflight.value,'실행 금지');
+  }
+  const {view}=await save(status(),preflight({decision:'NO_GO',checks:[check(true),check(false,'bar'),check(null)]}));
+  assert.deepEqual(view.preflight.checks.map(x=>[x.name,x.state]),[['bar','실패'],['auth','확인 안 됨']]);
+  assert.match(view.preflight.note,/3개 중 1개 통과/);
+  assert.equal((await save(status())).view.preflight.value,'통과');
+});
+
+test('old records and prices carry their age and lose their normal state',async t=>{
+  const {save,read,put}=liveFiles(t);
+  let {view}=await save(status({mode:'LIVE',armed:true,at:kst('09:40:00'),position}));
+  assert.equal(view.mode.label,'확인 안 됨');
+  assert.equal(view.mode.tag,'실제 돈');
+  assert.match(view.mode.stamp,/09:40 · 50분 전/);
+  assert.match(tile(view,'보유').label,/09:40 기록/);
+  // Elapsed time in an open page has the same effect as an old file.
+  const {run}=await save(status());
+  assert.equal(liveView(run,now).mode.label,'연습');
+  assert.equal(liveView(run,now+240000).mode.label,'확인 안 됨');
+  // The executor stops after the close, so its last session record remains valid that evening.
+  await save(status({at:kst('10:30:00')}));
+  put('live/'+today+'/status.json',status({at:kst('15:30:30')}));
+  assert.equal((await read(Date.parse(kst('18:00:00')))).view.mode.label,'연습');
+  ({view}=await read(Date.parse('2026-12-23T09:10:00+09:00')));
+  assert.equal(view.mode.label,'확인 안 됨');
+  assert.match(view.mode.stamp,/12\/22 15:30/);
+
+  ({view}=await save(status({position}),preflight(),feed({connected:false},{receivedAt:kst('10:12:00')})));
+  assert.equal(view.quote.value,'연결 끊김');
+  assert.match(view.quote.note,/190,000원 · 10:12 · 18분 전/);
+  assert.match(view.warnings.join(),/평가손익이 지금과 다를 수 있습니다/);
+  for(const old of [feed({at:kst('10:30:01')}),feed({},{tradeAt:kst('10:20:00')}),feed({at:kst('10:20:00')}),feed({},{receivedAt:kst('10:20:00')})])
+    assert.equal((await save(status(),preflight(),old)).view.quote.value,'오래된 시세');
+  for(const lost of [feed({},{tradeAt:null}),feed({connected:null}),feed({},{price:null}),feed({},{receivedAt:null})])
+    assert.equal((await save(status(),preflight(),lost)).view.quote.value,'확인 안 됨');
+  assert.equal(ageText(NaN),'시각 확인 안 됨');
+  assert.equal(ageText(26*3600000),'1일 전');
+});
+
+test('the live projection is read-only and drops identifiers, links and unknown fields',async t=>{
+  t.mock.method(Date,'now',()=>now);
+  const {root,env,put,save}=liveFiles(t);
+  put('live/'+today+'/other.json',{approval:'ARM-SECRET'});
+  await save(status({account:'12345678-01',position:{...position,orderNo:'0001234567'},mode:'HALTED',
+    halt:{reason:'계좌 12345678-01 https://example.org/?token=abc '+'k'.repeat(40),at:kst('10:20:00')}}));
+  const list=()=>readdirSync(root,{recursive:true}).sort().map(f=>{try{return f+readFileSync(join(root,f));}catch{return f;}});
+  const before=list();
+  const body={view:'live-status',live:{items:[]}};
+  await attachLive(body,env);
+  assert.equal(body.live.run.status.mode,'HALTED');
+  assert.equal(body.live.run.restricted,true);
+  assert.doesNotMatch(JSON.stringify(body.live.run),/capitalCap|position|pnl|openOrders|limits|12345678|example\.org/);
+  assert.equal(liveView(body.live.run,now).tiles.length,0);
+  await attachLive(body,env,true);
+  assert.deepEqual(list(),before);
+  const text=JSON.stringify(await liveRun(env,now));
+  assert.doesNotMatch(text,/12345678|0001234567|example\.org|kkkk|ARM-SECRET|approval|account/);
+  assert.match(text,/가림/);
+  const policy={view:'live-policy',live:{items:[]}};
+  await attachLive(policy,env);
+  assert.equal(policy.live.run,undefined);
+});
+
+test('the dashboard has no route that places, cancels or arms anything',async t=>{
+  const {createLocalDashboardServer}=await import('../server/local-dashboard.mjs');
+  const server=createLocalDashboardServer();
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>server.close());
+  const origin='http://127.0.0.1:'+server.address().port;
+  const post=(path,method='POST')=>fetch(origin+path,{method,body:method==='DELETE'?undefined:'{}',headers:{origin,'content-type':'application/json'}});
+  for(const method of ['POST','PUT','DELETE'])
+    assert.equal((await post('/api/gui/v1/snapshot?view=live-status',method)).status,405);
+  for(const path of ['arm','order','orders','cancel','halt','live-run'])
+    assert.equal((await post('/api/gui/v1/'+path)).status,404);
+  const {live}=await (await fetch(origin+'/api/gui/v1/snapshot?view=live-status')).json();
+  assert.equal(live.run.status.state,'unconfigured');
+});
+
+test('the live panel draws the state in words and offers no control',async t=>{
+  class Element {
+    constructor(tag) { this.tag=tag; this.children=[]; this.style={}; this.dataset={}; this.attrs={}; this.classList={add(){}}; }
+    append(...items) { this.children.push(...items); }
+    replaceChildren() { this.children=[]; this.text=''; }
+    set textContent(v) { this.replaceChildren(); this.text=v; }
+    get textContent() { return (this.text??'')+this.children.map(c=>c.textContent).join(' '); }
+    setAttribute(k,v) { this.attrs[k]=v; }
+    all() { return [this,...this.children.flatMap(c=>c.all())]; }
+  }
+  const saved=Object.getOwnPropertyDescriptor(globalThis,'document');
+  globalThis.document={hidden:true,addEventListener(){},removeEventListener(){}};
+  t.after(()=>{if(saved)Object.defineProperty(globalThis,'document',saved);else delete globalThis.document;});
+  globalThis.location={hostname:'127.0.0.1',hash:'#/live-status'};
+  t.after(()=>{delete globalThis.location;});
+  const {renderSelections}=await import('../dashboard/swing/gui/watch-view.mjs');
+  const {save}=liveFiles(t);
+  const draw=async(s,p,f)=>{
+    const {run}=await save(s,p,f), root=new Element('main');
+    const add=(parent,tag,text,name)=>{const el=new Element(tag);if(text!=null)el.textContent=text;if(name)el.className=name;parent.append(el);return el;};
+    const panel=title=>{const box=add(root,'section');add(box,'h2',title);return box;};
+    const button=(parent,label)=>add(parent,'button',label);
+    renderSelections({view:'live-status',live:{items:[],run}},{add,panel,button}).disconnect();
+    return root.children[0];
+  };
+  let box=await draw(status({position}));
+  assert.equal(box.className,'run-panel');
+  assert.equal(box.attrs['data-money'],'practice');
+  assert.match(box.textContent,/연습.*가짜 주문 · 실제 돈 아님.*20주.*미체결 주문.*없음/s);
+  assert.equal(box.all().filter(e=>['button','input','select','a','form'].includes(e.tag)).length,0);
+  box=await draw(status({mode:'LIVE',armed:true,openOrders:[{side:'buy',stage:2,limit:190000,qty:5,filled:2,state:'PARTIAL'}]}));
+  assert.equal(box.attrs['data-mode'],'LIVE');
+  assert.match(box.textContent,/5주 중 2주 체결/);
+});
+
+test('Samsung offers S1 with the replay values, and older policies are marked as past records',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'prism-s1-'));
+  t.after(()=>rmSync(root,{force:true,recursive:true}));
+  const store=liveControl(root,async()=>sample);
+  const [oci,slRow,samsung]=store.snapshot().items;
+  assert.deepEqual(samsung.choices.map(c=>[c.id,!!c.archived]),[['s1',false],['r4',false],['base',true]]);
+  for(const row of [oci,slRow]) assert.deepEqual(row.choices.filter(c=>c.archived).map(c=>c.id),['r3','base']);
+  const {id,name,...s1}=samsung.choices[0];
+  const source=readFileSync(new URL('../tools/oci_r4.mjs',import.meta.url),'utf8').match(/const S1 = (\{.*\});/)[1];
+  assert.deepEqual(s1,new Function('R4','return '+source)({plan:samsung.choices[1]}));
+  await store.update({action:'pin',ticker:'005930',policy:'s1',revision:0,sizing});
+  const row=(await store.update({action:'on',ticker:'005930',policy:'s1',revision:1})).items[2];
+  assert.equal(row.policy,'s1');
+  assert.equal(row.changed,false);
+  await assert.rejects(store.update({action:'pin',ticker:sl,policy:'s1',revision:0,sizing}));
+  // An existing R3 selection remains valid and unchanged.
+  await store.update({action:'pin',ticker:sl,policy:'r3',revision:0,sizing});
+  assert.equal(store.snapshot().items[1].changed,false);
+});
+
+test('saved results are compared with holding and say how their policy was chosen',()=>{
+  const prices=[{close:200},{close:150},{close:160}];
+  assert.ok(Math.abs(holdReturn(prices)+20)<1e-9);
+  assert.equal(holdReturn([{close:200}]),null);
+  assert.equal(holdReturn([{close:null},{close:1}]),null);
+  assert.match(holdText(-11,-2.9),/-2\.9%.*8\.1%p 낮습니다/);
+  assert.match(holdText(44.9,-15.8),/60\.7%p 높습니다/);
+  assert.match(holdText(1,null),/확인할 수 없습니다/);
+  assert.match(holdText(1,1),/같습니다/);
+  assert.match(policyNotice('r4','010060'),/바로 이 OCI홀딩스 기간에서 395,920개/);
+  assert.match(policyNotice('r4',sl),/이 종목에 맞춰 검증한 정책이 아닙니다/);
+  assert.match(policyNotice('s1','005930'),/바로 이 삼성전자 기간/);
+  for(const p of ['r4','s1','r3','base','daily',undefined]) assert.match(policyNotice(p,'010060'),/앞으로의 수익을 뜻하지 않습니다/);
+  assert.deepEqual(['r4','s1','r3','base','daily',undefined].map(isArchived),[false,false,true,true,true,false]);
 });

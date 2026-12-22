@@ -5,6 +5,9 @@ import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {modelLabel} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
 import {archiveRuns,dailyRun,sessions} from './watch-paper.mjs';
+import {flowSnapshot} from './flow.mjs';
+import {prepared,stats} from '../../tools/pointb_session.mjs';
+import {replayR4} from '../../tools/oci_r4.mjs';
 import {DatabaseSync} from 'node:sqlite';
 
 const views = new Set(['live-status','live-policy','paper-policy','market-intelligence','agentic-decision']);
@@ -209,6 +212,24 @@ async function r3Label(dir,ticker,audit) {
   } catch {return null;}
 }
 
+// The operator can pin R4 for a stock whose saved study is R3. Apply R4 to the same verified bars,
+// hourly signals and blind answers, so that its result is shown and not only its name.
+async function r4Replay(dir,ticker,row,audit,modelLabel) {
+  const signals=await json(dir,'signals');
+  // The replay engine accepts one code. Bars, not the code, determine the result.
+  const days=prepared({version:1,ticker:'010060',sessions:await sessions(dir,ticker,row)});
+  const plans=[];
+  for(const d of days.slice(1)) {
+    const {answer}=await json(join(dir,'blind',d.date),'answer');
+    plans.push({...d,continuousLast:d.bars.at(-1).minute,signals:signals[d.date],answer,ids:['PRICE']});
+  }
+  const run=replayR4(plans), metrics=stats(days,run);
+  const [verified]=await archiveRuns(dir,ticker,row,audit,[{key:'r4',normal:{metrics,fills:run.events}}]);
+  return {run:verified,study:{candidatePolicy:'R4',modelLabel,completed:row.completed,
+    normal:{candidate:{...fields(verified,'net drawdown count wins losses winRate avgWin avgLoss payoff'),
+      trades:verified.settlements.map((t,i)=>({...t,reason:text(metrics.trades[i].reason)}))}}}};
+}
+
 // S1 uses the same two preopen decisions as R4. The digest binds each ledger
 // to the exact R4 responses, dates, minute source, signals and cost assumptions.
 async function samsungStudies(dir,row,audit,view,watch,profiles,studies) {
@@ -318,6 +339,8 @@ export async function watchSnapshot(root,query) {
     watch.prices=await load('prices',prices);
     watch.charts=await charts(root,ticker,watch.prices).catch(()=>null);
     if(view==='market-intelligence') {
+      const {PRISM_FLOW_STORE,PRISM_FEED_ROOT}=process.env;
+      watch.flow=await flowSnapshot(PRISM_FLOW_STORE || (PRISM_FEED_ROOT && join(PRISM_FEED_ROOT,'flows.sqlite3')),ticker);
       watch.company=await load('company',v=>{
         if((v.collected_at && !(Date.parse(v.collected_at)<=Date.now())) ||
            (v.available_at && !(Date.parse(v.available_at)<=Date.now())) ||
@@ -368,6 +391,13 @@ export async function watchSnapshot(root,query) {
         await compareModels(dir,ticker,row,audit,view,watch,result);
       if(result?.status==='COMPLETE' && !result.candidatePolicy && ['paper-policy','agentic-decision'].includes(view))
         result.modelLabel=await r3Label(dir,ticker,audit);
+      if(result?.status==='COMPLETE' && result.modelLabel && !result.candidatePolicy && view==='paper-policy') {
+        const extra=await r4Replay(dir,ticker,row,audit,result.modelLabel).catch(()=>null);
+        if(extra) {
+          watch.runs.unshift(extra.run);
+          watch.r4=extra.study;
+        }
+      }
       return result;
     });
   }

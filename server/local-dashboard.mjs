@@ -17,6 +17,7 @@ import simulationRuns from './handlers/simulation-runs.mjs';
 import {registry,watchSnapshot} from './handlers/watch-summary.mjs';
 import {guiSnapshot} from './handlers/gui-snapshot.mjs';
 import {liveControl,canChange} from './handlers/live-policy.mjs';
+import {attachLive} from './handlers/live-run.mjs';
 import {accountResponse} from './handlers/kis-account.mjs';
 import {changeModel,modelSnapshot} from '../tools/decision_model.mjs';
 import {paperState,changePaper,paperDecision} from './handlers/selected-paper.mjs';
@@ -162,6 +163,7 @@ export function createLocalDashboardServer() {
             for (const row of result.body.live.items) row.estimate=null;
           }
         }
+        if (board) await attachLive(result.body,process.env,incoming.headers['sec-fetch-site']==='same-origin');
         if (result.status===200 && process.env.PRISM_WATCH_ROOT && !url.searchParams.has('date') &&
             ['agentic-decision','paper-policy'].includes(result.body.view))
           result.body.decisionModel=modelSnapshot(process.env.PRISM_WATCH_ROOT,!!process.env.PRISM_PAPER_PYTHON);

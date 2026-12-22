@@ -13,11 +13,15 @@ const policies={
   base:{id:'base',name:'고정 포인트 B',dip:base.entryDip,gap:base.addStepPct,weight:base.weights,take:base.targets},
   r3:{id:'r3',name:'R3 · 장중 비교',...R3},
   r4:{id:'r4',name:'OCI R4 · 분할 매수',version:R4.id,...R4.plan},
+  // The same values as S1 in tools/oci_r4.mjs. A test compares the two.
+  s1:{id:'s1',name:'S1 · 삼성전자 반등 확인',dip:7,gap:.75,weight:R4.plan.weight,take:[3,5,7],hour:'rebound'},
 };
+// Older policies stay valid for existing selections, but the page lists them as past records.
+const archived=new Set(['r3','base']);
 const universe=[
   ['010060','OCI홀딩스',['r4','r3','base']],
   ['005850','에스엘',['r4','r3','base']],
-  ['005930','삼성전자',['r4','base']],
+  ['005930','삼성전자',['s1','r4','base']],
 ];
 const requireState=ok=>{if(!ok) throw Error('conflict');};
 const valid=n=>Number.isSafeInteger(n) && n>=0;
@@ -70,7 +74,7 @@ export function liveControl(root,query=inquire) {
     const saved=latest(ticker);
     const policy=saved?.plan?.id??null;
     const changed=!!saved && (!ids.includes(policy) || !isDeepStrictEqual(saved.plan,policies[policy]));
-    return {ticker,name,choices:ids.map(id=>policies[id]),revision:saved?.revision??0,
+    return {ticker,name,choices:ids.map(id=>archived.has(id)?{...policies[id],archived:true}:policies[id]),revision:saved?.revision??0,
       policy,changed,sizing:saved?.sizing??null,enabled:saved?.enabled??false,estimate:saved?.estimate??null,
       pinnedAt:saved?.pinnedAt??null};
   }

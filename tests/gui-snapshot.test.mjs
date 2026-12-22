@@ -788,3 +788,21 @@ test('OCI daily history distinguishes failed verification from a verified WAIT a
   assert.throws(()=>show([{...history[0],date:'2026-12-22'}]));
   assert.throws(()=>show([history[1],history[1]]));
 });
+
+test('health counts faults apart from warnings and never calls empty preopen books a fault',async()=>{
+  const {healthTally}=await import('../dashboard/swing/gui/health.mjs');
+  const row=(state,reason='checked')=>({state,reason});
+  const empty=row('warn','emptyBook');
+  const quotes={'034830':empty,'012800':empty,'009270':empty,'010060':empty};
+  const seen=healthTally({state:'error',issues:5,rows:{...quotes,account:row('warn','incomplete'),disk:row('ok')}});
+  assert.equal(seen.state,'warn');
+  assert.equal(seen.text,'시스템 주의 5건');
+  assert.match(seen.note,/빈 호가 4건/);
+  const fault=healthTally({state:'error',issues:6,rows:{...quotes,storage:row('error'),fixed:{...row('error'),recoveredAt:'x'}}});
+  assert.equal(fault.text,'시스템 장애 1건 · 주의 4건');
+  // A quote that failed for any other reason keeps the server's verdict.
+  assert.equal(healthTally({state:'error',rows:{...quotes,'012800':row('warn','staleBook')}}).state,'error');
+  assert.equal(healthTally({state:'warn',rows:{disk:row('warn')}}).text,'시스템 주의 1건');
+  assert.equal(healthTally({state:'ok',rows:{disk:row('ok')}}).text,'시스템 정상');
+  for(const lost of [null,{state:'error',stale:true,rows:quotes},{state:'ok'}]) assert.equal(healthTally(lost).text,'시스템 미확인');
+});

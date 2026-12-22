@@ -1,6 +1,6 @@
 import {renderPaper,decisionHistory} from './oci-view.mjs';
 import {plot} from './mi-chart.mjs';
-import {policyModelLabel,ruleLabel} from './model.mjs';
+import {policyModelLabel,ruleLabel,ageText,liveView,holdText,policyNotice,isArchived} from './model.mjs';
 
 const value=(n,suffix='')=>Number.isFinite(n)?n.toLocaleString('ko-KR',{maximumFractionDigits:2})+suffix:'미확인';
 const won=n=>value(n,'원'), pct=n=>value(n,'%');
@@ -80,12 +80,14 @@ export function renderWatch({watch:w,view,ticker,paperDecision},{add,panel,butto
   const s=w.simulation, d=w.diagnostic;
   add(hero,'p','관심종목 조회 전용입니다. 이 화면에서는 주문을 전송하지 않습니다.');
   const candidate=s?.candidatePolicy==='R4'?'R4':'R3';
-  const models=[...(w.s1??[]),s,w.additional].filter(Boolean);
-  const policyName=study=>policyModelLabel((study.candidatePolicy??candidate).toLowerCase(),study.modelLabel);
+  const models=[...(w.s1??[]),w.r4,s,w.additional].filter(Boolean);
+  const policyOf=study=>(study.candidatePolicy??candidate).toLowerCase();
+  const policyName=study=>policyModelLabel(policyOf(study),study.modelLabel);
   if(w.s1Status==='UNVERIFIED')add(hero,'p','S1 원장이 일치하지 않아 S1 결과를 숨겼습니다.','mi-warning');
   if(w.comparisonStatus==='UNVERIFIED')add(hero,'p','모델별 비교 자료가 일치하지 않아 추가 결과를 숨겼습니다.','mi-warning');
   if(s) {
     if(w.s1)add(hero,'p','S1 · 첫 하락률 7% × 장전 배수 · 매수 간격 0.75% · 장중 반등 확인 · 분할 익절 3·5·7%');
+    if(w.r4) add(hero,'p','R4 · 에스엘에 저장된 같은 분봉, 시간별 신호, 장전 판단에 R4 규칙을 적용해 다시 계산한 결과입니다.'.replace('에스엘',w.name));
     if(candidate==='R4') add(hero,'p','R4 · 장전에는 전날까지의 가격과 거래량만 사용했습니다. 장중에는 1분·5분 유사 패턴을 반영하고 현금과 보유 주식 평가액을 합쳐 주문 수량을 계산했습니다.');
     add(hero,'strong',(s.from??'—')+' ~ '+(s.to??'—')+' · 과거 장전 판단 '+s.completed+' / '+s.expected+'건');
     for(const study of models)if(study.invalidDates?.length)
@@ -119,12 +121,14 @@ export function renderWatch({watch:w,view,ticker,paperDecision},{add,panel,butto
   if(w.dailyFrozen)add(hero,'p','일봉 빠른 모의는 이전 기준일의 저장본입니다.');
   const fixedName=ruleLabel('고정 Point B');
   const names={'normal-fixed':fixedName,'stress-fixed':fixedName+' · 비용 상승',daily:ruleLabel('일봉 빠른 모의')};
+  const policies={'normal-fixed':'base','stress-fixed':'base',daily:'daily'};
   for(const study of models) {
-    const key=study===s?'candidate':study===w.additional?'additional':'s1-'+w.s1.indexOf(study);
+    const key=study===s?'candidate':study===w.additional?'additional':study===w.r4?'r4':'s1-'+w.s1.indexOf(study);
     names['normal-'+key]=policyName(study);
     names['stress-'+key]=policyName(study)+' · 비용 상승';
+    policies['normal-'+key]=policies['stress-'+key]=policyOf(study);
   }
-  const runs=(w.runs??[]).map(run=>({...run,name:names[run.id],
+  const runs=(w.runs??[]).map(run=>({...run,name:names[run.id],policy:policies[run.id],
     source:run.dailyOnly?
       run.prices[0].date+' ~ '+run.prices.at(-1).date+' · 일봉 '+run.observed+'개 중 30개 준비 · 1,000만 원, 1주 단위 복리. 시장은 상승장으로 가정하며 기업 필터는 적용하지 않습니다.':
       s.from+' ~ '+s.to+' · 저장 분봉 기준 · 공백 '+value(s.coverage.missingMinutes,'분')+
@@ -157,12 +161,18 @@ export function renderWatch({watch:w,view,ticker,paperDecision},{add,panel,butto
     add(hero,'p','초기 자금 '+won(c.capital)+' · 수수료 '+value(c.feeBps,'bp')+' · 매도세 '+value(c.sellTaxBps,'bp'));
     for(const [band,label,slip] of [['normal','기본 비용',c.slipBps],['stress','비용 상승',c.stressSlipBps]]) {
       const box=panel(label+' · 체결가 차이 '+value(slip,'bp'));
-      const grid=add(box,'div',null,'watch-pair');
-      const rows=models.map(study=>[policyName(study),study[band].candidate]);
-      const fixed=[fixedName,s[band].fixed];
-      if(w.additional)rows.push(fixed);else rows.unshift(fixed);
-      for(const [name,result] of rows) {
-        const item=add(grid,'div');
+      const rows=models.filter(study=>study[band]).map(study=>[policyName(study),study[band].candidate,isArchived(policyOf(study))]);
+      rows.push([fixedName,s[band].fixed,true]);
+      const past=rows.filter(r=>r[2]), current=rows.filter(r=>!r[2]);
+      const grid=current.length?add(box,'div',null,'watch-pair'):null;
+      const archive=add(box,'details',null,'trade-archive');
+      archive.open=!current.length;
+      const heading=add(archive,'summary');
+      add(heading,'b','과거 기록 정책 '+past.length+'개');
+      add(heading,'small',past.map(([name,r])=>name.replace(' | 규칙 기반','')+' '+signed(r.net)).join(' / '));
+      const pastGrid=add(archive,'div',null,'watch-pair');
+      for(const [name,result,old] of rows) {
+        const item=add(old?pastGrid:grid,'div');
         add(item,'b',name);
         add(item,'strong',pct(result.net),result.net<0?'watch-loss':'');
         add(item,'p','최대 낙폭 '+pct(result.drawdown)+' · 청산 '+value(result.count,'건'));
@@ -186,6 +196,128 @@ export function renderWatch({watch:w,view,ticker,paperDecision},{add,panel,butto
   return observer;
 }
 
+// The executor's own files, re-read every 15 seconds. This panel has no control that changes anything.
+function renderRun(first,{add,panel}) {
+  const box=panel('OCI홀딩스 자동매매');
+  box.className='run-panel';
+  box.setAttribute('aria-live','off');
+  const body=add(box,'div');
+  let run=first, received=Date.now(), painted, closed=false, busy=false, open=false;
+  function paint() {
+    // Elapsed time is added to the server clock, so a wrong phone clock cannot make old data look new.
+    const gap=Math.max(0,Date.now()-received), base=Date.parse(run?.now);
+    const view=liveView(Number.isFinite(base)?run:null,(Number.isFinite(base)?base:received)+gap);
+    const lost=gap>15000?(gap<60000?Math.floor(gap/1000)+'초 전':ageText(gap)):'';
+    const signature=JSON.stringify([view,lost]);
+    if(closed || signature===painted) return;
+    painted=signature;
+    draw(view,lost);
+  }
+  function draw(v,lost) {
+    body.replaceChildren();
+    box.setAttribute('data-mode',v.mode.key);
+    box.setAttribute('data-money',v.mode.kind);
+    if(lost) add(body,'p','화면 갱신이 끊겼습니다. 마지막 확인은 '+lost+'입니다. 연결과 로그인을 확인하십시오.','run-alert');
+    const head=add(body,'div',null,'run-mode');
+    add(head,'b',v.mode.label,'run-badge');
+    add(head,'span',v.mode.tag,'run-money');
+    if(v.mode.stamp) add(head,'small',v.mode.stamp);
+    add(head,'p',v.mode.text);
+    if(v.halt) {
+      const halt=add(body,'div',null,'run-alert');
+      add(halt,'b','정지 사유');
+      add(halt,'p',v.halt.reason);
+      add(halt,'small',v.halt.stamp);
+    }
+    if(v.hit) add(body,'p',v.hit,'run-alert');
+    for(const line of v.warnings) add(body,'p',line,'run-alert');
+    const old=v.stale?' is-old':'';
+    if(v.tiles.length) {
+      const grid=add(body,'div',null,'run-tiles'+old);
+      for(const t of v.tiles) {
+        const tile=add(grid,'div');
+        tile.setAttribute('data-tone',t.tone);
+        add(tile,'span',t.label);
+        add(tile,'b',t.value);
+        if(t.note) add(tile,'small',t.note);
+      }
+      const limits=add(body,'div',null,'run-limits'+old);
+      for(const l of v.limits) {
+        const row=add(limits,'div');
+        row.setAttribute('data-tone',l.tone);
+        add(row,'span',l.label);
+        add(row,'b',l.ratio===null?'남은 금액 '+l.left:l.left+' 남음');
+        const track=add(row,'div',null,'run-meter');
+        track.setAttribute('role','img');
+        track.setAttribute('aria-label',l.text);
+        if(l.ratio!==null) add(track,'i').style.width=100*l.ratio+'%';
+        add(row,'small',l.text+' · '+l.result);
+      }
+      const orders=add(body,'div',null,'run-orders'+old);
+      add(orders,'h3','미체결 주문'+(v.orders?.length?' · '+v.orders.length+'건':''));
+      if(!v.orders) add(orders,'p','주문 기록을 읽을 수 없어 미체결 여부는 확인 안 됨입니다.','run-alert');
+      else if(!v.orders.length) add(orders,'p','없음');
+      for(const o of v.orders??[]) {
+        const row=add(orders,'div',null,'run-order');
+        row.setAttribute('data-tone',o.tone);
+        add(row,'b',o.title);
+        add(row,'span',o.progress);
+        if(o.state) add(row,'small',o.state);
+      }
+    }
+    const facts=add(body,'div',null,'run-facts');
+    const fact=(label,{value,note,tone})=>{
+      const cell=add(facts,'div');
+      cell.setAttribute('data-tone',tone);
+      add(cell,'span',label);
+      add(cell,'b',value);
+      add(cell,'small',note);
+    };
+    fact('현재가',v.quote);
+    if(v.reconcile) fact('마지막 잔고 대조',v.reconcile);
+    fact('오늘 사전점검',v.preflight);
+    const {checks}=v.preflight;
+    if(checks.length) {
+      const list=add(body,'details',null,'run-checks');
+      list.open=open;
+      list.ontoggle=()=>{if(list.isConnected) open=list.open;};
+      add(list,'summary','통과하지 못한 점검 '+checks.length+'개');
+      for(const c of checks) {
+        const row=add(list,'p');
+        row.setAttribute('data-tone',c.tone);
+        add(row,'b',c.state);
+        add(row,'span',c.name+' · '+c.text);
+      }
+    }
+    add(body,'small','이 화면은 보기 전용입니다. 주문, 취소, 당일 승인은 이 화면에서 할 수 없습니다.','run-note');
+  }
+  async function poll() {
+    if(closed || busy || document.hidden) return;
+    busy=true;
+    try {
+      const response=await fetch('/api/gui/v1/snapshot?view=live-status',{method:'GET',cache:'no-store',
+        credentials:'same-origin',redirect:'error',signal:AbortSignal.timeout(10000)});
+      if(!response.ok) throw Error('not-ready');
+      const next=(await response.json()).live.run;
+      if(!Number.isFinite(Date.parse(next.now))) throw Error('invalid');
+      run=next;
+      received=Date.now();
+    } catch { /* The gap since the last good answer is shown instead. */ }
+    finally { busy=false; }
+    paint();
+  }
+  const visible=()=>{ if(!document.hidden) { paint(); poll(); } };
+  const timers=[setInterval(poll,5000),setInterval(paint,5000)];
+  for(const timer of timers) timer.unref?.();
+  document.addEventListener?.('visibilitychange',visible);
+  paint();
+  return {disconnect() {
+    closed=true;
+    timers.forEach(clearInterval);
+    document.removeEventListener?.('visibilitychange',visible);
+  }};
+}
+
 // Each inquiry includes the same account. Never sum balances or per-policy limits.
 export function latestBalance(items) {
   const latest=items.filter(r=>r.enabled && !r.changed && Number.isFinite(Date.parse(r.estimate?.at)))
@@ -198,9 +330,12 @@ export function latestBalance(items) {
 function balance(box,account,add) {
   const summary=add(box,'div',null,'balance-summary');
   const total=add(summary,'div',null,'balance-total');
-  add(total,'span','총평가금');
+  const age=account?Date.now()-Date.parse(account.at):null;
+  const old=age>300000;
+  if(old) summary.className+=' is-saved';
+  add(total,'span',old?'저장된 총평가금 · 지금 잔고 아님':'총평가금');
   add(total,'b',won(account?.equity));
-  add(total,'small',account ? received(account.at)+' 저장 기준' :
+  add(total,'small',account ? ageText(age)+'에 저장한 값 · '+received(account.at) :
     '종목별 현황에서 평가금을 확인하십시오.');
   const split=add(summary,'div',null,'balance-split');
   for(const [label,amount] of [['총 예수금',account?.cash],['주식 평가액',account?.stock]]) {
@@ -228,7 +363,7 @@ function overview(box,items,local,open,{add,button}) {
   else {
     const summary=add(box,'div',null,'balance-summary');
     const total=add(summary,'div',null,'balance-total');
-    add(total,'span','평가금 검증 중');
+    add(total,'span','평가금 조회 켜짐');
     add(total,'b',active+'종목');
     add(total,'small','예수금과 평가금은 로컬에서만 표시됩니다.');
     const split=add(summary,'div',null,'balance-split');
@@ -243,7 +378,7 @@ function overview(box,items,local,open,{add,button}) {
   add(flow,'span','일별 잔고가 쌓이면 예산 증감과 종목별 기여도를 표시할 수 있습니다.');
   const title=add(box,'div',null,'live-line');
   add(title,'h3','종목별 운용 계획');
-  add(title,'b','검증 ON '+active+' / '+items.length);
+  add(title,'b','평가금 조회 '+active+' / '+items.length);
   for(const row of items) {
     const link=button(box,null,()=>open(row.ticker));
     link.className='plan-row';
@@ -255,13 +390,41 @@ function overview(box,items,local,open,{add,button}) {
     add(detail,'b',row.changed?'정책 재확인':policy?.name??'정책 미지정');
     const prefs=row.sizing;
     if(prefs && !row.changed) add(detail,'small',(prefs.basis==='equity'?'총평가금':won(prefs.fixed))+' × '+pct(prefs.percent));
-    add(link,'span',row.enabled?'검증 ON':'OFF',row.enabled?'plan-state is-enabled':'plan-state');
+    if(policy) recordLine(detail,row,policy.id,add);
+    add(link,'span',row.enabled?'조회 켜짐':'조회 꺼짐',row.enabled?'plan-state is-enabled':'plan-state');
     add(link,'span','›').setAttribute('aria-hidden','true');
   }
-  add(box,'small','운용 계획은 실제 보유 비중과 다를 수 있습니다.','plan-note');
+  add(box,'small','평가금 조회는 잔고 확인만 뜻합니다. 정책이 검증됐거나 실전 매매가 켜졌다는 뜻이 아닙니다. 운용 계획은 실제 보유 비중과 다를 수 있습니다.','plan-note');
 }
 
-export function renderSelections({live,view},{add,panel,button,refresh,symbol}) {
+const signed=n=>(n>0?'+':'')+pct(n);
+function recordLine(box,row,id,add) {
+  const r=row.record?.[id];
+  add(box,'small',r?'과거 모의 '+signed(r.net)+' · '+r.wins+'승 '+r.losses+'패 · 보유만 '+(Number.isFinite(r.hold)?signed(r.hold):'확인 안 됨'):
+    '과거 모의 결과 확인 안 됨',r?.net<0?'plan-record is-loss':'plan-record');
+}
+
+// The saved result stays next to the policy name, losing or not.
+function recordBox(box,row,id,add) {
+  const r=row.record?.[id];
+  const card=add(box,'div',null,'policy-record'+(r?.net<0?' is-loss':''));
+  if(!r) return add(card,'p','이 정책의 과거 모의 결과를 확인할 수 없습니다.');
+  add(card,'b','과거 모의 '+signed(r.net)+(r.net<0?' · 손실':''));
+  add(card,'p',r.wins+'승 '+r.losses+'패 · 승률 '+pct(r.winRate)+' · 최대 낙폭 '+pct(r.drawdown)+
+    '\n평균 이익 '+(r.avgWin===null?'없음':pct(r.avgWin))+' · 평균 손실 '+(r.avgLoss===null?'없음':pct(r.avgLoss))+
+    ' · 손익비 '+(r.payoff===null?'계산 불가':value(r.payoff)));
+  add(card,'p',holdText(r.net,r.hold));
+  add(card,'small',r.from+' ~ '+r.to+' · '+policyNotice(id,row.ticker));
+}
+
+export function renderSelections(data,ui) {
+  // The live run comes first and never depends on the selections or the account inquiry below it.
+  const observer=data.view==='live-status'?renderRun(data.live.run,ui):null;
+  renderPlans(data,ui);
+  return observer;
+}
+
+function renderPlans({live,view},{add,panel,button,refresh,symbol}) {
   const editing=view==='live-policy';
   const local=['localhost','127.0.0.1','[::1]'].includes(location.hostname);
   const box=panel(editing?'실투 정책설정':'계좌 현황');
@@ -287,10 +450,10 @@ export function renderSelections({live,view},{add,panel,button,refresh,symbol}) 
     }
   }
   if(symbol && !selected) add(box,'p','실전투자에 등록되지 않은 종목입니다.','mi-warning');
-  if(editing) add(box,'p','정책과 운용금 기준을 고정합니다. 변경하려면 먼저 종목별 현황에서 OFF로 전환하십시오.');
-  add(box,'strong','현금 전용 · 미수·신용 금지 · 실주문 전송 차단','live-notice');
+  if(editing) add(box,'p','평가금 계산에 쓸 정책과 운용금 기준을 고정합니다. 이 선택은 자동매매 실행기에 전달되지 않습니다. 변경하려면 먼저 종목별 현황에서 평가금 조회를 끄십시오.');
+  add(box,'strong','현금 전용 · 미수·신용 금지 · 이 화면은 주문하지 않음','live-notice');
   if(!editing && !symbol) return overview(box,items,local,open,{add,button});
-  if(!local) add(box,'p','조회 전용입니다. 정책 변경과 ON·OFF는 로컬 대시보드에서 가능합니다.');
+  if(!local) add(box,'p','조회 전용입니다. 정책 변경과 평가금 조회는 로컬 대시보드에서 가능합니다.');
   const cards=add(box,'div',null,editing?'live-cards':'live-cards live-detail');
   for(const row of items) {
     if(!editing && row!==selected) continue;
@@ -303,7 +466,7 @@ export function renderSelections({live,view},{add,panel,button,refresh,symbol}) 
     const head=add(card,'div',null,'live-line');
     add(head,'h3',name);
     add(head,'small',ticker);
-    add(head,'b',enabled?'검증 ON':'OFF',enabled?'is-enabled':'');
+    add(head,'b',enabled?'평가금 조회 켜짐':'평가금 조회 꺼짐',enabled?'is-enabled':'');
     const current=choices.find(c=>c.id===policy);
     add(card,'strong',row.changed?'버전 변경 · 다시 고정 필요':current?.name??'정책 미지정');
     const prefs=row.sizing;
@@ -331,7 +494,21 @@ export function renderSelections({live,view},{add,panel,button,refresh,symbol}) 
       const select=add(actions,'select');
       select.setAttribute('aria-label',name+' 정책');
       add(select,'option','정책 선택').value='';
-      for(const choice of choices) add(select,'option',choice.name).value=choice.id;
+      for(const choice of choices.filter(c=>!c.archived)) add(select,'option',choice.name).value=choice.id;
+      const past=choices.filter(c=>c.archived);
+      if(past.length) {
+        const history=add(card,'details',null,'trade-archive');
+        add(history,'summary','과거 기록 · '+past.map(c=>c.name.split(' · ')[0]).join(' / '));
+        for(const choice of past) {
+          add(history,'strong',choice.name);
+          recordBox(history,row,choice.id,add);
+        }
+        if(current?.archived) {
+          const pinned=add(select,'option','과거 기록 · '+current.name);
+          pinned.value=current.id;
+          pinned.disabled=true;
+        }
+      }
       select.value=policy??'';
       select.disabled=enabled || !local;
       const fields=add(card,'div',null,'live-fields');
@@ -366,26 +543,30 @@ export function renderSelections({live,view},{add,panel,button,refresh,symbol}) 
         fixed:basis.value==='fixed'?fixed.valueAsNumber:null,rounding:rounding.value});
       const pin=button(actions,'고정',()=>save('pin',select.value,settings()));
       const info=add(card,'p');
+      const results=add(card,'div');
       select.onchange=basis.onchange=rounding.onchange=percent.oninput=fixed.oninput=()=>{
         fixed.parentElement.hidden=basis.value!=='fixed';
         const invalid=!percent.value || !percent.validity.valid ||
           basis.value==='fixed' && (!fixed.value || !fixed.validity.valid);
         const plan=choices.find(c=>c.id===select.value);
-        pin.disabled=!local || enabled || !plan || invalid ||
+        pin.disabled=!local || enabled || !plan || plan.archived || invalid ||
           (plan.id===policy && !row.changed && JSON.stringify(settings())===JSON.stringify(prefs));
         info.textContent=plan?'첫 매수 '+plan.weight[0]+'% · 기본 하락률 '+plan.dip+'% · 간격 '+plan.gap+
           '%\n분할 '+plan.weight.filter(Boolean).join(' / ')+'%\n익절 '+plan.take.join(' / ')+'%'+
           (plan.hour?' · 장전 배수와 장중 패턴 반영':'')+
           (rounding.value==='ceil'?'\n올림 시 차수별 배정액을 초과할 수 있습니다. 운용금과 현금 한도는 유지됩니다.':''):'';
+        results.replaceChildren();
+        if(plan) recordBox(results,row,plan.id,add);
       };
       select.onchange();
-      if(row.ticker==='005850' && !enabled) add(card,'small','OCI R4를 선택해도 에스엘의 기존 R3 모의 기록은 유지됩니다.');
+      if(row.ticker==='005850' && !enabled) add(card,'small','OCI R4를 선택해도 에스엘의 기존 R3 모의 기록은 과거 기록에 남습니다.');
     } else {
-      const toggle=button(actions,enabled?'OFF':'ON',()=>save(enabled?'off':'on'));
-      toggle.setAttribute('aria-label',name+' 평가금 검증 '+toggle.textContent);
+      const toggle=button(actions,enabled?'평가금 조회 끄기':'평가금 조회 켜기',()=>save(enabled?'off':'on'));
+      toggle.setAttribute('aria-label',name+' '+toggle.textContent);
       toggle.disabled=!local || !enabled && (!current || row.changed);
       if(enabled && !row.changed) button(actions,'평가금 갱신',()=>save('refresh')).disabled=!local;
       if(current && !row.changed) add(card,'p','첫 매수 · 운용금의 '+current.weight[0]+'%');
+      if(current) recordBox(card,row,current.id,add);
       if(enabled && !e && !row.changed) add(card,'small',local?'저장된 평가금이 없습니다.':'계좌 금액은 로컬에서만 표시됩니다.');
       if(enabled && e && !row.changed) {
         const list=add(card,'dl');
@@ -400,7 +581,8 @@ export function renderSelections({live,view},{add,panel,button,refresh,symbol}) 
         if(e.blocked) add(card,'strong',e.blocked==='DEBT'?'미수·신용 또는 대출 감지로 차단했습니다.':'계좌 자산이 일치하지 않습니다.','mi-warning');
         else if(!e.quantity) add(card,'strong',e.budget<e.price?'배정액이 1주 가격보다 적습니다.':'비용과 주문 한도 적용 후 1주 미만입니다.','mi-warning');
         add(card,'small',received(e.at)+' 조회 · 수량은 비용 반영, 매수액은 비용 제외');
-        if(Date.now()-Date.parse(e.at)>300000) add(card,'small','저장된 조회값입니다. 현재 수량은 평가금을 갱신해 확인하십시오.','mi-warning');
+        const age=Date.now()-Date.parse(e.at);
+        if(age>300000) add(card,'strong',ageText(age)+'에 저장한 값입니다. 지금 잔고와 수량은 평가금을 갱신해 확인하십시오.','mi-warning');
       }
     }
     const link=add(card,'a',editing?'모의 결과 보기 ↗':current?'고정 정책 보기 ↗':'정책 선택하기 ↗');

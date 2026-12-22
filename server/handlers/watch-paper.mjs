@@ -130,7 +130,7 @@ export async function archiveRuns(dir,ticker,s,audit,variants=null) {
     const stress=band==='stress';
     const book=stress?audit.audit.stressFills:audit.audit.fills;
     const order=s.candidateId===384872?['candidate','fixed']:['fixed','candidate'];
-    const entries=variants?variants.map((v,i)=>['s1-'+i,v[band].metrics,v[band].fills]):
+    const entries=variants?variants.flatMap((v,i)=>v[band]?[[v.key??'s1-'+i,v[band].metrics,v[band].fills]]:[]):
       order.map(key=>[key,s[band][key],book[key]]);
     for(const [key,stats,fills] of entries) {
       let prior='';

@@ -18,6 +18,10 @@ async function verify(ticker) {
       return route.abort();
     });
     await page.goto(origin+'/#/paper-policy/'+ticker);
+    await page.locator('.trade-board').waitFor();
+    // The daily replay is a past record. That area is closed while a current policy has a result.
+    const past=page.locator('.trade-archive:not([open]):has(button) > summary');
+    if(await past.count()) await past.click();
     const daily=page.locator('.trade-menu button').filter({hasText:'일봉 빠른 모의'});
     await daily.click();
     assert.equal(await page.inputValue('#ticker'),ticker);

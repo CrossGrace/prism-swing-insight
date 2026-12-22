@@ -39,6 +39,22 @@ const help = {
   waiting:'오늘 검사 시각까지 대기합니다.', closed:'휴장일입니다. 다음 거래일에 확인합니다.',
   space:'디스크 여유가 5GB 미만입니다. 저장 공간을 확인하십시오.',
 };
+// A fault is a row that failed. A warning needs a look, and an empty book before the open is only expected.
+export function healthTally(data) {
+  if (!data?.rows || data.stale) return {state:'unknown',text:'시스템 미확인',note:''};
+  const rows = Object.entries(data.rows).filter(([,row]) => !row.recoveredAt);
+  const count = state => rows.filter(([,row]) => row.state === state).length;
+  const faults = count('error'), warnings = count('warn');
+  const empty = rows.filter(([,row]) => row.reason === 'emptyBook');
+  // The server also reports a fault when too few penny quotes passed. Empty books alone are not one.
+  const quotes = ['034830','012800','009270'].map(id => data.rows[id]).filter(row => row && row.state !== 'ok');
+  const expected = !faults && quotes.length > 0 && quotes.every(row => row.reason === 'emptyBook');
+  const state = data.state === 'error' && expected ? 'warn' : data.state;
+  const parts = [state === 'error' ? '장애'+(faults ? ' '+faults+'건' : '') : '', warnings ? '주의 '+warnings+'건' : ''].filter(Boolean);
+  return {state, text:'시스템 '+(parts.join(' · ') || states[state] || '미확인'),
+    note:empty.length ? '장 시작 전 빈 호가 '+empty.length+'건은 거래가 없으면 생길 수 있는 상태이며 장애로 세지 않습니다.' : ''};
+}
+
 const clock = s => s ? s.slice(5,10)+' '+s.slice(11,19) : '미확인';
 const won = n => Number.isFinite(n) ? n.toLocaleString('ko-KR')+'원' : '미확인';
 
@@ -158,17 +174,16 @@ export function mountHealth(add) {
   let pending = false;
 
   function paint(data) {
-    const state = data?.state ?? 'unknown';
+    const {state,text,note} = healthTally(data);
     toggle.dataset.state = state;
     const accountOnly = !data?.stale && state === 'unknown' && data?.rows?.account.reason === 'unconfigured'
       && Object.entries(data.rows).every(([id,row]) => id === 'account' || ['ok','wait'].includes(row.state));
-    const label = accountOnly ? '계좌 미설정' : '시스템 '+states[state];
+    const label = accountOnly ? '계좌 미설정' : text;
     const title=$('#stage-status');
     title.replaceChildren();
     const mcp=data?.stale?'unknown':data?.rows?.mcp?.state??'unknown';
     const quick=data?.rows?.quick?.state??'unknown';
-    add(title,'span',label+(data?.issues&&!data.stale?' '+data.issues+'건':'')+
-      (data?.at?' · '+data.at.slice(11,16)+' KST':''));
+    add(title,'span',label+(data?.at?' · '+data.at.slice(11,16)+' KST':''));
     add(title,'span',summaryText(data?.paperSummary)+(data?' · OCI '+readiness(data):''));
     add(title,'small','MCP '+states[mcp]+' · 외부 '+states[quick]);
     if(data?.orderSchedule?.state!=='EXPIRED')add(title,'span',orderText(data?.orderSchedule),'order-line');
@@ -183,6 +198,7 @@ export function mountHealth(add) {
     banner.dataset.state = state;
     add(banner,'strong',data.stale ? '점검 결과가 오래됐습니다' : label);
     add(banner,'span',clock(data.at)+' KST');
+    if(note) add(body,'p',note,'health-note');
     add(body,'p',(data.calendarUnknown||data.stale?'거래일 미확인':data.session?'거래일':'휴장일')+' · 이 화면은 조회 전용입니다.','health-note');
     showEvidence(add,body,data,panel,opened);
     function group(label, ids) {
