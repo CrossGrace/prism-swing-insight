@@ -1,0 +1,10 @@
+[Unit]
+Description=Check preopen paper decision coverage for 005930
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 08:32:00 Asia/Seoul
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

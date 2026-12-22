@@ -491,6 +491,11 @@ button.header-status { border: 0; background: var(--tint); color: var(--accent);
 
 .forward-paper { border-top:3px solid var(--green); padding:18px; background:white; border-radius:14px; }
 .forward-paper > strong { color:var(--green); }
+.paper-supplements { border-top:3px solid var(--amber); word-break:keep-all; }
+.paper-supplement { margin-top:12px; padding-top:12px; border-top:1px solid var(--line); }
+.paper-supplement h3 { margin:0 0 4px; color:var(--amber); }
+.paper-supplement p { margin:6px 0; max-width:86ch; }
+.paper-supplement small { color:#52685c; }
 .forward-actions { display:flex; gap:8px; flex-wrap:wrap; margin:14px 0; }
 .forward-actions :is(select,button) { max-width:100%; font:inherit; border:1px solid var(--line); border-radius:8px; background:#fff; padding:9px; }
 .forward-actions button:not(:disabled) { cursor:pointer; color:var(--green); border-color:var(--green); }

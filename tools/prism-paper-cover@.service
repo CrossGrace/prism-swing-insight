@@ -1,0 +1,15 @@
+[Unit]
+Description=Check for a missing preopen paper decision for %i
+After=prism-watch@sync.service
+
+[Service]
+# Deployment pins WorkingDirectory to the verified release in a drop-in.
+Type=oneshot
+UMask=0077
+Environment=TZ=Asia/Seoul PRISM_DISABLE_SIGNAL_PUBLISH=1 PRISM_PAPER_EXPECT_ROOT=%h/.local/state/prism-watchlist PATH=%h/.local/lib/node-v22.24.0/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+UnsetEnvironment=PYTHONPATH PYTHONHOME KIS_ACCESS_TOKEN
+NoNewPrivileges=true
+LimitCORE=0
+ExecStart=%h/.local/share/prism-swing/venv/bin/python -B -m tools.selected_paper cover %i
+TimeoutStartSec=510
+Restart=no

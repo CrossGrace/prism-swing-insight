@@ -10,7 +10,7 @@ const labels = {CLOSED:'휴장', RUNNING:'진행 중', COLLECTED:'수집 완료'
 const sections = {...SECTIONS, overnight:'해외 시장', events:'주요 일정', domestic:'국내 시장'};
 const pct = n => Number.isFinite(n) ? n.toFixed(2) + '%' : '—';
 const won = n => Number.isFinite(n) ? n.toLocaleString('ko-KR') + '원' : '—';
-const kst = t => new Date(Date.parse(t) + 32400000).toISOString().slice(0,16).replace('T',' ');
+const kst = (t,seconds=false) => new Date(Date.parse(t) + 32400000).toISOString().slice(0,seconds?19:16).replace('T',' ');
 const lookup = (map, key) => Object.hasOwn(map,key) ? map[key] : '미확인';
 
 // The same underlying values are available in text for keyboard and mobile readers.
@@ -56,6 +56,29 @@ function schedule({panel, add}, data) {
     (p.basis === 'IF_FIRST_LIMIT_FILLED' ? ' · 첫 지정가 체결 가정' : ' · 모의 보유 평단 기준'));
   add(card,'p',p.rationale);
   add(card,'p',p.warning,'mi-warning');
+}
+
+const supplementLabels={RECONSTRUCTED:'사후 재구성',PRICE_ONLY:'장전 가격·거래량 보완'};
+
+// Keep supplements out of the original scheduled history, including unapplied records.
+export function decisionSupplements({panel,add},rows) {
+  if(!rows?.length)return;
+  const card=panel('보완 판단 · 모의 전용');
+  card.className='paper-supplements';
+  add(card,'p','당시 정기 장전 판단 원본과 구분해 표시합니다. 실계좌 주문에는 사용하지 않습니다.');
+  for(const row of rows){
+    const line=add(card,'div',null,'paper-supplement');
+    const applied=row.applied===true?'모의 원장 반영':row.applied===false?'모의 원장 미반영':'반영 여부 미확인';
+    add(line,'h3','판단 기준일 '+row.date+' · '+lookup(supplementLabels,row.kind));
+    add(line,'strong',applied+' · '+lookup(actions,row.action)+' · 위험 '+lookup(risks,row.risk));
+    const completed=Number.isFinite(Date.parse(row.completed))?kst(row.completed,true)+' KST':'시각 미확인';
+    add(line,'p','실제 생성 '+completed+' · '+(row.modelLabel||'모델 미확인'));
+    add(line,'small','직전 거래일 '+row.through+'까지의 가격과 거래량만 사용');
+    add(line,'p','가격은 직전 연속매매 마지막 가격을 100으로, 거래량은 20거래일 중앙값을 1로 놓은 상대값입니다.');
+    if(row.rationale)add(line,'p',row.rationale);
+    if(row.warning)add(line,'p',row.warning,'mi-warning');
+  }
+  return card;
 }
 
 export function decisionHistory({panel,add}, history) {
@@ -912,10 +935,13 @@ export function renderRepresentative({add,button},box,data,selection) {
   const ledger={...b,fills};
   const period=add(box,'div',null,'representative-period');
   add(period,'b',b.start+' ~ '+b.date+(days.length?' · '+days.length+'거래일':''));
+  const reconstructed=[...new Set([...(b.reconstructedDecisions??[]),
+    ...days.filter(d=>d.decisionStatus==='RECONSTRUCTED').map(d=>d.date)])];
+  const forwardLabel=reconstructed.length?'이후 모의':'당일 자료 반영';
   const start=b.historyThrough&&days.find(d=>d.date>b.historyThrough);
   if(start){
     add(period,'span','과거 재생 '+b.historyThrough+'까지');
-    add(period,'span','당일 자료 반영 '+start.date+'부터','representative-split');
+    add(period,'span',forwardLabel+' '+start.date+'부터','representative-split');
     add(box,'small','과거 재생의 현금과 보유 수량을 이어서 평가합니다.');
   }
   const controls=add(box,'div',null,'representative-date');
@@ -932,6 +958,8 @@ export function renderRepresentative({add,button},box,data,selection) {
   const stats=add(box,'div',null,'representative-stats');
   stats.setAttribute('aria-live','polite');
   const modelLine=add(box,'div',null,'representative-model');
+  if(reconstructed.length)add(box,'p','사후 평가 포함 · '+reconstructed.join(', ')+
+    ' 판단을 나중에 재구성해 모의 실적에 반영했습니다.','mi-warning');
   if(b.missingDecisions?.length)add(box,'div','장전 판단 누락 · '+b.missingDecisions.join(', ')+
     ' · 해당일은 신규 매수 없이 기존 보유분만 관리합니다.','representative-missing');
   if(b.missingBeforeStart?.length)add(box,'p','시작 전 판단 누락 · '+b.missingBeforeStart.join(', '),'mi-warning');
@@ -952,7 +980,7 @@ export function renderRepresentative({add,button},box,data,selection) {
     const legend=add(box,'div',null,'trade-legend');
     add(legend,'span','▲ 매수','buy');
     add(legend,'span','▼ 매도','sell');
-    if(start)add(legend,'span','점선 이후 당일 자료 반영','representative-split');
+    if(start)add(legend,'span','점선 이후 '+(reconstructed.length?'모의 평가':'당일 자료 반영'),'representative-split');
     add(box,'small',(days.length===1?'평가 기록이 하루여서 수익률을 점 하나로 표시합니다. ':'그래프에서 날짜를 고르면 그날까지의 누적 실적과 체결 내역을 볼 수 있습니다. ')+
       '시세는 연속매매 마지막 분봉 기준입니다. 정규장 종가와 다를 수 있습니다.');
   }
@@ -975,7 +1003,9 @@ export function renderRepresentative({add,button},box,data,selection) {
     select.value=d.date;
     prev.disabled=day===days[0];
     next.disabled=reset.disabled=day===latest;
-    phase.textContent=(day===latest?'최신':'선택일까지')+' · '+(d.historical?'과거 재생':'당일 자료 반영');
+    const source=Object.hasOwn(supplementLabels,day?.decisionStatus)?supplementLabels[day.decisionStatus]:
+      reconstructed.includes(d.date)?supplementLabels.RECONSTRUCTED:null;
+    phase.textContent=(day===latest?'최신':'선택일까지')+' · '+(source??(d.historical?'과거 재생':'당일 자료 반영'));
     stats.replaceChildren();
     const count=d.count==null?'미확인':d.count+'건';
     for(const [label,value,detail] of [
@@ -990,7 +1020,8 @@ export function renderRepresentative({add,button},box,data,selection) {
     }
     const actual=day?.modelLabel?.replace(/ · (\w+)$/,(_,level)=>' '+level.toUpperCase());
     modelLine.replaceChildren();
-    for(const [label,value] of [[d.date+(d.historical?' 재생 판단':' 실제 판단'),d.missing?'장전 판단 누락':actual??'모델 미확인'],
+    const origin=source??(d.missing?'장전 판단':d.historical?'재생 판단':'실제 판단');
+    for(const [label,value] of [[d.date+' '+origin,d.missing?'장전 판단 누락':actual??'모델 미확인'],
       ['다음 장전 판단',name?name+' '+model.effort.toUpperCase():'모델 미확인']]){
       const item=add(modelLine,'div');
       add(item,'span',label);

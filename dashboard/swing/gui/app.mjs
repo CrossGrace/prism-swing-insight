@@ -1,6 +1,6 @@
 import {renderWatch,renderSelections} from './watch-view.mjs';
 import {mountHealth} from './health.mjs';
-import {renderOci,archiveSection} from './oci-view.mjs';
+import {renderOci,archiveSection,decisionSupplements} from './oci-view.mjs';
 import {accountPanel,policyModelLabel,isArchived} from './model.mjs';
 import {renderMi,renderResearch} from './mi-view.mjs';
 import {candles, groupBars, eventKey, selectionLoader} from './model.mjs';
@@ -473,7 +473,9 @@ function render(data) {
   renderContent(data);
   if(data.view==='paper-policy'&&(data.forward||state&&['010060','005850','005930'].includes(data.ticker)))mountRepresentative(data);
   if(data.paperDecision && data.view==='agentic-decision'){
-    const {policy,scheduled,book}=data.paperDecision;
+    const {policy,scheduled,book,supplements}=data.paperDecision;
+    const extra=decisionSupplements({add,panel},supplements);
+    if(extra)content.prepend(extra);
     const card=panel('정기 모의투자 · '+data.ticker+' · '+policy.toUpperCase());
     card.classList.add('forward-paper');
     content.prepend(card);

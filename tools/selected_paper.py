@@ -121,13 +121,26 @@ def prior_input(store,ticker,sessions,cutoff):
         rows = data[s.date]
         validate_span(rows,labels(s,cutoff))
         liquid = [b for b in rows if b[5]>0]
+        require(liquid)
         daily.append([liquid[0][1],max(b[2] for b in liquid),min(b[3] for b in liquid),
                       liquid[-1][4],sum(b[5] for b in liquid)])
     return packet(daily),data[days[-1].date][-1][4]
 
 
+def preopen_input(home,ticker,at,store,sessions):
+    day = at.date().isoformat()
+    prices = read(home/ticker/'prices.json')
+    require(prices['symbol']==ticker and prices['lastAttempt']['status']=='OK'
+            and prices['decisionEligible'] is False and prices['daily']['closeVerified'] is True
+            and prices['daily']['through']==sessions[-2].date
+            and local_day(prices['as_of'])==day and instant(prices['as_of'])<=instant(at.isoformat()))
+    require(instant(prices['as_of'])>=instant(day+'T07:30:00+09:00'))
+    evidence,prior = prior_input(store,ticker,sessions[:-1],instant(prices['as_of']))
+    return evidence,prior,instant(prices['as_of'])
+
+
 def prepare(home,ticker,at,store,*,clock=lambda:datetime.now(KST),infer=decide):
-    """Only this dedicated preopen command can dispatch a model. Never retry a claimed turn."""
+    """Primary price-only preopen request. Never retry a claimed turn."""
     require(ticker in SYMBOLS[1:])
     day = at.date().isoformat()
     sessions = window(store,at)
@@ -139,13 +152,9 @@ def prepare(home,ticker,at,store,*,clock=lambda:datetime.now(KST),infer=decide):
         base = dest/'morning'/day
         if base.exists():
             return 'ALREADY_SAVED' if (base/'plan.json').is_file() else 'INCOMPLETE'
-        prices = read(home/ticker/'prices.json')
-        require(prices['symbol']==ticker and prices['lastAttempt']['status']=='OK'
-                and prices['decisionEligible'] is False and prices['daily']['closeVerified'] is True
-                and prices['daily']['through']==sessions[-2].date
-                and local_day(prices['as_of'])==day and instant(prices['as_of'])<=instant(at.isoformat()))
-        require(instant(prices['as_of'])>=instant(day+'T07:30:00+09:00'))
-        evidence,prior = prior_input(store,ticker,sessions[:-1],instant(prices['as_of']))
+        if os.path.lexists(dest/'supplements'/day):
+            return 'ALREADY_SAVED' if (dest/'supplements'/day/'plan.json').is_file() else 'INCOMPLETE'
+        evidence,prior,_ = preopen_input(home,ticker,at,store,sessions)
         deadline = at.replace(hour=8,minute=50,second=0,microsecond=0)
         remaining = int((deadline-clock()).total_seconds())-10
         require(remaining>0)
@@ -259,7 +268,7 @@ def capture_origin(home,ticker,policy,at,previous):
     return dict(data,ticker=ticker,policy=policy,beforeLink=previous,linkedAt=at.isoformat())
 
 
-def link(home,ticker,at,store=None):
+def link(home,ticker,at,store=None,*,include_reconstructed=False):
     """One-time, explicit migration. Publish only a completely replayed ledger under the writer lock."""
     with locked(home,ticker) as dest:
         selected = selection(home,ticker)
@@ -273,6 +282,15 @@ def link(home,ticker,at,store=None):
             return dict(ticker=ticker,policy=policy,status='ALREADY_LINKED')
         store = store or Store(home/'market')
         data = capture_origin(home,ticker,policy,at,previous)
+        if include_reconstructed:
+            from tools.paper_supplement import load
+            require(previous['startedOn']>FIRST and opinion(home,ticker,FIRST,at) is None)
+            item=load(home,ticker,FIRST,at)
+            require(item and item['kind']=='RECONSTRUCTED' and item['through']==HISTORY_END)
+            sessions=[s for s in window(store,at) if s.date<FIRST]
+            evidence,prior=prior_input(store,ticker,sessions,instant(item['asOf']))
+            require(evidence==item['packet'] and prior==item['priorClose'])
+            data['reconstruction']=digest(item)
         if os.path.lexists(frozen):
             # A crash between the two atomic saves may leave the verified origin alone.
             saved = read(frozen)
@@ -327,6 +345,16 @@ def replay(home,ticker,policy,at,store,previous,initial=None):
             continue
         missing = seed is not None and previous is not None and day in previous['missingDecisions']
         source = opinion(home,ticker,day,at) if policy in OPINION and not missing else None
+        supplement = None
+        if policy==REPRESENTATIVES[ticker] and not missing and source is None:
+            from tools.paper_supplement import load
+            retrospective = day==FIRST and seed and seed.get('reconstruction')
+            item=load(home,ticker,day,at) if day>FIRST or retrospective else None
+            if retrospective:
+                require(item and item['kind']=='RECONSTRUCTED' and digest(item)==retrospective)
+            if item and (item['kind']=='PRICE_ONLY' or retrospective):
+                require(item['through']==sessions[i-1].date)
+                supplement=source=item
         if seed and source is None:
             require(day < today or at.strftime('%H:%M') >= '08:50')
         elif policy in OPINION and source is None:
@@ -362,7 +390,11 @@ def replay(home,ticker,policy,at,store,previous,initial=None):
         if source:
             require(source['priorClose']==row['priorCompleteClose'])
             row = dict(row,answer=source['answer'],ids=source['ids'])
-        models.append(recorded_model(home,ticker,day,source))
+        if supplement:
+            row=dict(row,decisionStatus=supplement['kind'],supplementDigest=digest(supplement))
+            models.append(supplement['decisionModel'])
+        else:
+            models.append(recorded_model(home,ticker,day,source))
         rows.append(row)
     if not rows:
         raise ValueError('MISSING_DECISION')
@@ -385,6 +417,8 @@ def replay(home,ticker,policy,at,store,previous,initial=None):
     for day, row, model in zip(days,rows,models):
         require(day['date'] == row['date'])
         day['decisionModel'] = model
+        if 'supplementDigest' in row:
+            day.update(decisionStatus=row['decisionStatus'],supplementDigest=row['supplementDigest'])
     require(days[-1]['status'] == status and days[-1]['lastMinute'] == final)
     if previous:
         require(previous['fills']==result['fills'][:len(previous['fills'])])
@@ -436,12 +470,14 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser()
     cmds = parser.add_subparsers(dest='action',required=True)
-    for op in ('init','status','run','prepare','select','update','link'):
+    for op in ('init','status','run','prepare','select','update','link','cover','reconstruct'):
         sub = cmds.add_parser(op)
-        if op in ('select','update','prepare','link'):
+        if op in ('select','update','prepare','link','cover','reconstruct'):
             sub.add_argument('ticker',choices=SYMBOLS[1:] if op=='prepare' else SYMBOLS)
         if op in ('select','update'):
             sub.add_argument('policy',choices=policies(SAMSUNG))
+        if op=='link':
+            sub.add_argument('--include-reconstructed',action='store_true')
         if op=='select':
             sub.add_argument('revision',type=int)
     args = parser.parse_args()
@@ -457,7 +493,11 @@ def main():
             elif args.action=='select':
                 record = choose(HOME,ticker,args.policy,args.revision)
             elif args.action=='link':
-                record = link(HOME,ticker,at)
+                record = link(HOME,ticker,at,include_reconstructed=args.include_reconstructed)
+            elif args.action in ('cover','reconstruct'):
+                from tools.paper_supplement import prepare as supplement
+                record = dict(ticker=ticker,status=supplement(HOME,ticker,at,Store(HOME/'market'),
+                              reconstruct=args.action=='reconstruct'))
             elif args.action=='prepare':
                 record = dict(ticker=ticker,status=prepare(HOME,ticker,at,Store(HOME/'market')))
             else:

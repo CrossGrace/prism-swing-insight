@@ -1,3 +1,4 @@
+import {plan} from '../../tools/pointb_session.mjs';
 import {modelLabel} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
 // No live-control state, broker client or model dispatch is reachable from this route.
 import {execFile} from 'node:child_process';
@@ -70,6 +71,45 @@ async function legacyDay(dir,x) {
   return {...sessionPrice(row),decisionModel,equity:x.equity,net:x.net};
 }
 
+// Only sanitized price-only results are visible. The request, session and input stay private.
+async function supplement(dir,ticker,day) {
+  const root=join(dir,'supplements'),base=join(root,day);
+  valid(date(day) && (await lstat(root)).isDirectory() && (await lstat(base)).isDirectory());
+  const raw=await artifact(base,'plan'),x=JSON.parse(raw);
+  const replyRaw=await artifact(base,'answer'),reply=JSON.parse(replyRaw),req=JSON.parse(await artifact(base,'request'));
+  const {answer,kind,through,completed}=x;
+  valid(x.mode==='PAPER_ONLY' && x.decisionEligible===false && x.ticker===ticker && x.date===day &&
+    date(through) && through<day && stamp(completed) && x.priorClose>0 &&
+    x.source===sha(replyRaw) && isDeepStrictEqual(answer,reply.answer) && req.web===false &&
+    reply.web===false && reply.web_searches===0 && isDeepStrictEqual(x.ids,['PRICE']) &&
+    isDeepStrictEqual(answer.evidence_ids,x.ids) && isDeepStrictEqual(answer.links,[]) &&
+    sha(req.prompt)===req.input_sha256 && req.input_sha256===reply.input_sha256 && req.start===reply.start &&
+    ['model','effort'].every(k=>req[k]===reply[k] && reply[k]===x.decisionModel[k]) &&
+    Object.keys(x.packet).length===1 && x.packet.PRICE.length===20 &&
+    isDeepStrictEqual(JSON.parse(req.prompt.split('\n').at(-1)),x.packet) &&
+    micros(x.asOf)<=micros(reply.start) && micros(reply.start)<=micros(reply.end) &&
+    micros(reply.end)<=micros(completed));
+  if(kind==='RECONSTRUCTED')valid(day==='2026-12-21' && through==='2026-12-18' &&
+    micros(x.asOf)===micros(day+'T08:40:00+09:00') && micros(reply.start)>=micros('2026-12-22T00:00:00+09:00'));
+  else valid(kind==='PRICE_ONLY' && micros(x.asOf)>=micros(day+'T07:30:00+09:00') &&
+    micros(completed)<micros(day+'T08:50:00+09:00'));
+  plan(answer,x.ids);
+  return {digest:sha(raw),prior:x.priorClose,profile:x.decisionModel,public:{
+    date:day,through,kind,completed,modelLabel:modelLabel(x.decisionModel),action:answer.action,
+    risk:answer.risk,rationale:answer.rationale.slice(0,1000),warning:answer.warning.slice(0,1000)}};
+}
+
+async function supplements(dir,ticker,book) {
+  const root=join(dir,'supplements');
+  if(!(await lstat(root)).isDirectory())return [];
+  const days=(await readdir(root)).filter(date).sort().reverse().slice(0,7);
+  const items=await Promise.all(days.map(async day=>{
+    const item=await supplement(dir,ticker,day);
+    return {...item.public,applied:book?.days?.some(d=>d.date===day && d.decisionStatus===item.public.kind)??false};
+  }).map(p=>p.catch(()=>null)));
+  return items.filter(Boolean);
+}
+
 async function history(dir,x) {
   const saved=x.days===undefined?[await legacyDay(dir,x)]:x.days;
   valid(Array.isArray(saved) && saved.length>0 && saved.length===x.sources.length &&
@@ -83,6 +123,14 @@ async function history(dir,x) {
       saved[prefix-1]?.date===x.historyThrough && saved[prefix]?.date==='2026-12-21' &&
       isDeepStrictEqual(x.missingDecisions,saved.filter(d=>d.decisionStatus==='MISSING').map(d=>d.date)));
   } else valid(x.startedOn>=(x.policy==='s1'?'2026-12-22':'2026-12-21'));
+  for(const [i,d] of saved.entries()){
+    if(d.decisionStatus===undefined || d.decisionStatus==='MISSING')continue;
+    valid(x.policy===(samsung?'s1':'r4') && (!linked || i>=prefix) &&
+      (d.decisionStatus==='PRICE_ONLY' || (linked && d.decisionStatus==='RECONSTRUCTED' && i===prefix)));
+    const item=await supplement(dir,x.ticker,d.date);
+    valid(item.digest===d.supplementDigest && item.public.kind===d.decisionStatus && item.prior===d.priorCompleteClose &&
+      isDeepStrictEqual(item.profile,d.decisionModel) && micros(item.public.completed)<=micros(x.updated));
+  }
   const checked=dailyMarks(saved,x.fills);
   const days=saved.map((d,i)=>{
     const {date:day,open,high,low,close,lastMinute,status,net,equity,continuousLast,priorCompleteClose}=d;
@@ -101,7 +149,7 @@ async function history(dir,x) {
     if(linked && i<prefix)valid(d.decisionModel?.model===(samsung?'gpt-6.3-astra':'gpt-6-luna')
       && d.decisionModel.effort===(samsung?'low':'max'));
     return {date:day,open,high,low,close,lastMinute,status,net,equity,modelLabel:label,
-      cash,shares,mark,count,...(missing?{decisionStatus:'MISSING'}:{})};
+      cash,shares,mark,count,...(d.decisionStatus?{decisionStatus:d.decisionStatus}:{})};
   });
   const last=days.at(-1);
   valid(last.date===x.date && last.status===x.status && last.net===x.net && last.equity===x.equity &&
@@ -135,7 +183,8 @@ async function result(dir,ticker,policy){
     try {
       row.book.days=await history(dir,x);
       if(x.historyDigest)Object.assign(row.book,{historyThrough:x.historyThrough,
-        missingDecisions:x.missingDecisions,linkedAt:x.linkedAt});
+        missingDecisions:x.missingDecisions,linkedAt:x.linkedAt,
+        reconstructedDecisions:row.book.days.filter(d=>d.decisionStatus==='RECONSTRUCTED').map(d=>d.date)});
     }
     catch { row.book.historyStatus='UNVERIFIED'; }
     if(policy==='s1' && Array.isArray(x.invalidDates) && x.invalidDates.every(date))
@@ -221,6 +270,7 @@ export async function paperDecision(root,ticker){
     const b=current.book;
     const book=b?{date:b.date,start:b.start,asOf:b.asOf,equity:b.equity,shares:b.shares,
       weight:b.equity>0?100*b.mark*b.shares/b.equity:null}:null;
-    return {policy,scheduled,book,history:ticker==='010060'?null:await priceHistory(dir,ticker).catch(()=>[])};
+    return {policy,scheduled,book,supplements:await supplements(dir,ticker,b).catch(()=>[]),
+      history:ticker==='010060'?null:await priceHistory(dir,ticker).catch(()=>[])};
   }catch{return null;}
 }
