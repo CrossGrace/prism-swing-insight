@@ -43,13 +43,11 @@ class Config:
 
 
 ENGINE = """
-import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {readFileSync} from 'node:fs';
 import {R4,replayR4} from './tools/oci_r4.mjs';
 import {changes} from './tools/pointb_compare.mjs';
 import {pointBPolicy,researchReplay,researchLimit,R4_SIZING} from './tools/point_b_agentic.mjs';
-import {liveControl} from './server/handlers/live-policy.mjs';
+import {estimate} from './server/handlers/live-policy.mjs';
 
 const p=pointBPolicy(), r4=R4.plan;
 // Same mapping as replayMarked() in oci_r4.mjs, which does not accept a seed.
@@ -75,17 +73,10 @@ const ask={
     return {stop:stage===p.restingDepth?avg*(1-p.stop/100):null,lastDay:age+1>=p.maxHoldDays,
       target:n>0?{stage:sold+1,price:researchLimit(avg*(1+r4.take[sold]/100),true),qty:Math.ceil(qty/n)}:null};
   },
-  // estimate() is private to live-policy.mjs. Reach it through a throwaway selection store.
-  async capital({ticker,funds}) {
-    const dir=mkdtempSync(join(tmpdir(),'prism-capital-'));
-    try {
-      const store=liveControl(dir,async()=>funds), base={ticker,policy:'r4'};
-      await store.update({...base,action:'pin',revision:0,
-        sizing:{basis:'equity',percent:100,fixed:null,rounding:'floor'}});
-      const {items}=await store.update({...base,action:'on',revision:1});
-      const {limit,blocked}=items.find(i=>i.ticker===ticker).estimate;
-      return {limit,blocked};
-    } finally { rmSync(dir,{recursive:true,force:true}); }
+  // Reuse the dashboard's pure cash reconciliation without opening a selection store.
+  capital({funds}) {
+    const {limit,blocked}=estimate(funds,r4,{basis:'equity',percent:100,fixed:null,rounding:'floor'});
+    return {limit,blocked};
   },
 };
 const {op,...input}=JSON.parse(readFileSync(0,'utf8'));

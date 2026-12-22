@@ -41,7 +41,7 @@ function sizing(value) {
 }
 
 // The broker's maximum leveraged amount and substitute collateral are never used.
-function estimate(input,plan,settings) {
+export function estimate(input,plan,settings) {
   const {equity,cash,stock,price,available,maxQty,noMargin,net,total,loans,unpaid,credit,cmaLoan,nextCash,settlement}=input;
   const values={equity,cash,stock,price,available,maxQty,noMargin,net,total,loans,unpaid,credit,cmaLoan,nextCash,settlement};
   requireState(Object.values(values).every(valid) && equity>0 && price>0);
