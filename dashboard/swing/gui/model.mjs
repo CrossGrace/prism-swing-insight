@@ -211,6 +211,17 @@ export function policyModelLabel(policy, label, fallback) {
   return name ? name+' | '+model : fallback ?? model;
 }
 
+// Daily amounts come from one ledger. Never backfill a replay with today's account or model.
+export function paperDay(book,day) {
+  const date=day?.date??book.date;
+  const fills=book.fills.filter(f=>f.date<=date);
+  const value=k=>day?.[k]??(date===book.date?book[k]:null);
+  return {date,fills,net:value('net'),equity:value('equity'),cash:value('cash'),shares:value('shares'),
+    mark:value('mark')??day?.close,count:value('count')??(book.count===book.fills.length?fills.length:null),
+    historical:!!book.historyThrough && date<=book.historyThrough,
+    missing:day?.decisionStatus==='MISSING'||book.missingDecisions?.includes(date)===true};
+}
+
 // Prefer the matching policy and model without relabeling an older replay or replacing its inputs.
 export function preferredPaperRuns(rows,{forward,decisionModel:setting}) {
   if(!forward)return rows;
@@ -248,7 +259,7 @@ export function paperRuns(data) {
   }
   if (pattern?.r4?.mode==='PAPER_ONLY' && pattern.r4.decisionEligible===false)
     runs.unshift({...pattern.r4,id:'r4',name:policyModelLabel('r4',pattern.r4.modelLabel),prices,
-      source:'평가금 복리 · 가격대별 호가를 적용한 과거 395,920개 조합 중 1위입니다. 9일에 걸쳐 누락된 71분은 제외했습니다. 이후 모의 계좌는 1,000만 원으로 따로 시작합니다.'});
+      source:'평가금 복리 · 가격대별 호가를 적용한 과거 395,920개 조합 중 1위입니다. 9일에 걸쳐 누락된 71분은 제외했습니다.'});
   if (pattern?.r3?.mode==='PAPER_ONLY' && pattern.r3.decisionEligible===false)
     runs.push({...pattern.r3,id:'r3',name:policyModelLabel('r3',study.modelLabel),prices,
       source:'과거 모의 체결 · 장전 진입 배수와 매시간 유사 패턴을 적용한 독립 비교입니다.'});
