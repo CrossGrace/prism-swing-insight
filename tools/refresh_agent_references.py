@@ -12,6 +12,7 @@ from mi_service.imports import check_tree
 from mi_service.store import (KST, connect, day, decode, digest, encode, instant, lane,
                               local_day, now, put, require)
 from tools.agent_db import request
+from tools.swing_index_cache import CODES, validate as validate_index
 
 SCOPES = {'macro': 'GLOBAL', 'company': 'KR.010060'}
 EXPECTED = {'GLOBAL': {'overnight', 'events', 'domestic'},
@@ -45,6 +46,23 @@ def publish(root, kind, target, row):
     require(isinstance(items,list) and 0 < len(items) <= len(EXPECTED[scope]))
     available = set()
     supplied = {i['id'] for i in row.get('indicators',[]) if i.get('value') is not None}
+    # Independent closes are never FRED observations or historical evidence.
+    closes = set()
+    if not stock and 'indexCloses' in content:
+        index = content['indexCloses']
+        require(row['phase'] != 'reconstructed' and local_day(instant(index['asOf'])) == target
+                and instant(index['asOf']) <= captured)
+        if index['rows']:
+            series = {code:dict(rows=[], error='unavailable') for code in CODES}
+            for entry in index['rows']:
+                key = entry['id']
+                require(key in CODES and key not in closes and day(entry['observationDate']) < target)
+                raw = dict(date=entry['observationDate'], value=entry['value'],
+                           source=entry['source'], received=entry['received'])
+                series[key] = dict(rows=[raw], error=None)
+                closes.add(key)
+            validate_index(dict(version=1, checkedAt=index['checkedAt'], series=series),
+                           datetime.fromisoformat(instant(index['asOf'])))
     for item in items:
         section = item['id']
         require(section in EXPECTED[scope] and section not in available)
@@ -53,7 +71,10 @@ def publish(root, kind, target, row):
             continue
         require(isinstance(text,str) and text.strip() and not SECRET.search(text))
         sources = item.get('sources',[])
-        require(sources or (section=='overnight' and supplied.intersection(item.get('indicatorIds',[]))))
+        index_ids = item.get('indexIds', [])
+        require(isinstance(index_ids,list) and set(index_ids) <= closes
+                and not closes.intersection(item.get('indicatorIds',[])))
+        require(sources or (section=='overnight' and (index_ids or supplied.intersection(item.get('indicatorIds',[])))))
         for source in sources:
             require(source['url'] and source['title'])
             if source.get('date'):
@@ -88,10 +109,13 @@ def collect(state, session, node):
         try:
             if not saved.exists():
                 require(not prefix.with_suffix('.claim').exists() and not prefix.with_suffix('.response').exists())
+                env = {k:os.environ[k] for k in ('FRED_API_KEY','PERPLEXITY_API_KEY')}
+                if kind == 'macro' and os.environ.get('PRISM_DISPLAY_FRED_ROOT'):
+                    env['PRISM_DISPLAY_FRED_ROOT'] = os.environ['PRISM_DISPLAY_FRED_ROOT']
                 child = subprocess.run([node,'--no-warnings',str(Path(__file__).with_name('agent_reference.mjs')),
                                         kind,str(prefix)],input=encode(session).encode(),
                                        stdout=subprocess.PIPE,timeout=150,check=True,
-                                       env={k:os.environ[k] for k in ('FRED_API_KEY','PERPLEXITY_API_KEY')})
+                                       env=env)
                 row = decode(child.stdout)
                 with saved.open('xb') as f:
                     f.write(encode(row).encode())

@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
-import {test} from 'node:test';
+import {describe, test} from 'node:test';
+import {mkdtemp, writeFile, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {collectReference} from '../tools/agent_reference.mjs';
 import handler from '../netlify/functions/market-intelligence.mjs';
 import {dashboardSigningKey} from '../netlify/shared/dashboard-session.mjs';
 import {collectMarketIntelligence, reportSections} from '../tools/collect_market_intelligence.mjs';
@@ -341,7 +345,6 @@ test('daily collection succeeds with dated stale values and does not regenerate 
 });
 
 test('WSL reference backfill keeps actual collection time and excludes later reports', async () => {
-  const {collectReference} = await import('../tools/agent_reference.mjs');
   const session = {date:'2026-12-07', usSession:'2026-12-04', marketOpen:'2026-12-07T00:00:00Z', usClose:'2026-12-04T21:00:00Z'};
   const clock = () => new Date('2026-12-09T01:00:00Z');
   const calls = [];
@@ -380,7 +383,6 @@ test('WSL reference backfill keeps actual collection time and excludes later rep
 });
 
 test('WSL preopen requests dated domestic citations and keeps unsupported summaries partial', async () => {
-  const {collectReference} = await import('../tools/agent_reference.mjs');
   const session = {date:'2026-12-22', usSession:'2026-12-21', marketOpen:'2026-12-22T00:00:00Z', usClose:'2026-12-21T21:00:00Z'};
   const clock = () => new Date('2026-12-21T23:10:00Z');
   const item = {text:'Market',source_ids:[1],indicator_ids:['SP500']};
@@ -407,7 +409,6 @@ test('WSL preopen requests dated domestic citations and keeps unsupported summar
 });
 
 test('WSL preopen recovers only evidenced schedules from the same response', async () => {
-  const {collectReference} = await import('../tools/agent_reference.mjs');
   const session = {date:'2026-12-21', usSession:'2026-12-18', marketOpen:'2026-12-21T00:00:00Z', usClose:'2026-12-18T21:00:00Z'};
   const clock = () => new Date('2026-12-20T23:10:00Z');
   const item = {text:'Market',source_ids:[1],indicator_ids:[]};
@@ -454,4 +455,69 @@ test('local release rows observe daylight time and reject duplicate source IDs',
   assert.match(read().text,/21:30 KST/);
   results.push(raw);
   assert.equal(read(),undefined);
+});
+
+describe('WSL macro index inputs', () => {
+  const session = {date:'2026-12-22', usSession:'2026-12-21', marketOpen:'2026-12-22T00:00:00Z', usClose:'2026-12-21T21:00:00Z'};
+  const asOf = '2026-12-21T23:10:00Z';
+  const received = '2026-12-21T22:00:00Z';
+  const row = (source, value, date = session.usSession) => ({rows:[{date, value, source, received}], error:null});
+
+  async function simulate(t, series, checkedAt = received, at = asOf) {
+    const displayRoot = await mkdtemp(join(tmpdir(),'index-preopen-'));
+    t.after(() => rm(displayRoot, {recursive:true,force:true}));
+    await writeFile(join(displayRoot,'index-closes.json'),JSON.stringify({version:1, checkedAt, series}));
+    const prompts = [];
+    const fetcher = async (url, init) => {
+      if (new URL(url).hostname === 'api.stlouisfed.org') {
+        const id = new URL(url).searchParams.get('series_id');
+        const date = id === 'NASDAQCOM' ? '2026-12-18' : session.usSession;
+        return Response.json({observations:[{value:id === 'SP500' ? '4321' : '21', date,
+          realtime_start:date, realtime_end:session.date}]});
+      }
+      prompts.push(JSON.parse(init.body).input);
+      const overnight = {text:'확인했습니다.', source_ids:[], indicator_ids:['SP500','VIXCLS','NASDAQCOM']};
+      return Response.json({status:'completed',output:[
+        {type:'message',content:[{type:'output_text',text:JSON.stringify({overnight})}]}
+      ]});
+    };
+    const result = await collectReference({session, kind:'macro', clock:() => new Date(at), fetcher,
+      key:'fixture', fredKey:'fixture', displayRoot});
+    assert.equal(prompts.length,1);
+    return {input:prompts[0], ...result};
+  }
+
+  const fresh = {SP500:row('KIS',6001), NASDAQCOM:row('KIS',20102), VIXCLS:row('CBOE',17.25)};
+  test('08:10 preopen prompt uses independent closes once and leaves DB1 FRED provenance intact', async t => {
+    const {input, indicators, executive_summary:summary} = await simulate(t, fresh);
+    assert.equal(indicators.find(r => r.id === 'SP500').value,4321);
+    assert.equal(indicators.find(r => r.id === 'NASDAQCOM').status,'stale');
+    assert.ok(indicators.every(r => r.source === 'FRED'));
+    assert.ok(!input.includes('4321'));
+    for (const [id, item] of Object.entries(fresh)) {
+      const [raw] = item.rows;
+      const close = summary.indexCloses.rows.find(r => r.id === id);
+      assert.deepEqual(close,{id, source:raw.source, value:raw.value, received, observationDate:raw.date,
+        unit:'pt',status:'current'});
+      assert.equal(input.split(JSON.stringify(close)).length,2);
+    }
+    assert.deepEqual(summary.items[0].indicatorIds,[]);
+    assert.deepEqual(summary.items[0].indexIds,['SP500','VIXCLS','NASDAQCOM']);
+  });
+
+  test('latest date wins, equal FRED keeps the original, unavailable and future receipts fall back', async t => {
+    const mixed = {SP500:row('KIS',6001,'2026-12-18'), NASDAQCOM:row('FRED',20202),
+      VIXCLS:row('FRED',14)};
+    const {input, executive_summary:summary} = await simulate(t, mixed);
+    assert.deepEqual(summary.indexCloses.fallback,{SP500:'FRED', VIXCLS:'FRED'});
+    assert.deepEqual(summary.items[0].indexIds,['NASDAQCOM']);
+    assert.ok(input.includes('4321') && input.includes('20202') && !input.includes('6001'));
+    const late = await simulate(t, fresh,'2026-12-21T23:10:01Z');
+    assert.equal(late.executive_summary.indexCloses.checkedAt,null);
+    assert.ok(!late.input.includes('6001'));
+    const history = await simulate(t, fresh,received,'2026-12-23T02:00:00Z');
+    assert.equal(history.phase,'reconstructed');
+    assert.ok(!history.input.includes('INDEX_CLOSE') && !history.input.includes('6001'));
+    assert.ok(!history.executive_summary.indexCloses);
+  });
 });

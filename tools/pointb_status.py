@@ -81,9 +81,11 @@ def history_row(root, daydir, at, *, show_model=False):
                 except ValueError:
                     pass
             info=plan.get('inputs')
-            if (isinstance(info,dict) and info.get('mode') in ('REFERENCE','PRICE_ONLY')
+            if (isinstance(info,dict) and info.get('mode') in ('REFERENCE','PRICE_ONLY','PRICE_INDEX')
                     and all(type(info.get(k)) is int and 0<=info[k]<=7 for k in ('today','prior','history'))):
                 row['inputs']={k:info[k] for k in ('mode','today','prior','history')}
+                if 'INDEX_CLOSE' in plan.get('ids',[]):
+                    row['inputs']['indexClose']=True
             return row
     except (ValueError,KeyError,TypeError):
         pass

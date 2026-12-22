@@ -16,7 +16,7 @@ from tools.oci_r4 import FIRST
 from tools.pointb_blind import packet
 from tools.pointb_local import NODE, STATE, save
 from tools.pointb_patterns import assess, minute
-from tools.pointb_quotes import morning
+from tools.pointb_quotes import OCI_INPUTS, morning
 from tools.watch_prices import HOME, labels, local_time
 
 OCI = '010060'
@@ -171,7 +171,7 @@ def opinion(home,ticker,day,at):
         if not (STATE/'sessions'/day/'plan.json').exists():
             return None
         item = morning(STATE,day)
-        require(item['ids'] in (['PRICE'],['PRICE','FRED']))
+        require(item['ids'] in OCI_INPUTS)
     else:
         directory = folder(home,ticker)/'morning'/day
         if not (directory/'plan.json').exists():

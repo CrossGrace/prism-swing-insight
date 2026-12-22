@@ -24,7 +24,7 @@ def session(root, day, original):
     require(sha(start['prompt'])==start['input_sha256']==result['input_sha256'])
     require(result['thread'] and (result['web'] is True or (
         result['web'] is False and result.get('paper_morning') is True and start.get('paper_morning') is True
-        and original['inputs']['mode']=='PRICE_ONLY' and original['ids']==['PRICE']
+        and (original['inputs']['mode'],original['ids']) in (('PRICE_ONLY',['PRICE']), ('PRICE_INDEX',['PRICE','INDEX_CLOSE']))
         and result['web_searches']==0 and result['answer']['links']==[])))
     return result['thread'], profile
 

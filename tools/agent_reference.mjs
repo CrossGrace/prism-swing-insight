@@ -5,6 +5,7 @@ import {readFileSync} from 'node:fs';
 import {writeFile} from 'node:fs/promises';
 import {fetchReport, reportSections} from './collect_market_intelligence.mjs';
 import {collectMacro, backfillMacro, executiveSummary} from './collect_market_intelligence_macro.mjs';
+import {readIndexCloses} from './swing_index_cache.mjs';
 import {MACRO} from './market_intelligence_tables.mjs';
 import {kstDate} from '../dashboard/swing/policy-lab/runtime/macro-context.mjs';
 
@@ -47,7 +48,27 @@ export function calendarEvents(body, links, date, started) {
   }
 }
 
-export async function collectReference({session, kind, key, fredKey, clock = () => new Date(), fetcher = fetch}) {
+// Build the preopen model input only. Preserve the original job's FRED array and vintages.
+async function preopenCloses(root, session, indicators, started) {
+  if (+started >= Date.parse(session.marketOpen)) return null;
+  const asOf = started.toISOString();
+  const cache = root ? await readIndexCloses(root, asOf) : null;
+  const rows = [], fallback = {};
+  for (const id of ['SP500','NASDAQCOM','VIXCLS']) {
+    const fred = indicators.find(item => item.id === id && item.value !== null);
+    const close = cache?.series[id].rows.find(row => row.date <= session.usSession);
+    if (!close || (fred && (fred.observationDate > close.date
+        || (fred.observationDate === close.date && close.source === 'FRED')))) {
+      fallback[id] = fred ? 'FRED' : 'MISSING';
+      continue;
+    }
+    rows.push({id, value:close.value, unit:'pt', observationDate:close.date, source:close.source,
+      received:close.received, status:close.date === session.usSession ? 'current' : 'stale'});
+  }
+  return {asOf, checkedAt:cache?.checkedAt ?? null, rows, fallback};
+}
+
+export async function collectReference({session, kind, key, fredKey, clock = () => new Date(), fetcher = fetch, displayRoot}) {
   const startedAt = clock();
   const reportDate = session.date;
   if (!['macro','company'].includes(kind) || reportDate > kstDate(+startedAt)) throw Error('Invalid job');
@@ -72,7 +93,8 @@ export async function collectReference({session, kind, key, fredKey, clock = () 
     result.captured_at = clock().toISOString();
   } else {
     try {
-      await collectMacro({...args,allowLate:true,calendarEvents});
+      await collectMacro({...args,allowLate:true,calendarEvents,
+        preopenIndices:(indicators, started) => preopenCloses(displayRoot, session, indicators, started)});
     } catch (error) {
       if (!result?.executive_summary) throw error;
     }
@@ -100,7 +122,7 @@ if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   };
   try {
     if (!key || (kind==='macro' && !fredKey)) throw Error('Configuration');
-    const row = await collectReference({kind,session,key,fredKey,fetcher});
+    const row = await collectReference({kind,session,key,fredKey,fetcher,displayRoot:process.env.PRISM_DISPLAY_FRED_ROOT});
     process.stdout.write(JSON.stringify(row));
   } catch (error) {
     console.error(/^(FRED HTTP|Perplexity HTTP) \d+/.test(error.message) ? error.message : 'Collection incomplete');
