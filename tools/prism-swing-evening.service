@@ -1,0 +1,13 @@
+[Unit]
+Description=Swing research-only KIS bar archive and price-only study
+[Service]
+Type=oneshot
+Environment=PRISM_DISABLE_SIGNAL_PUBLISH=1 TZ=Asia/Seoul
+Environment=PATH=%h/.local/lib/node-v22.24.0/bin:/usr/local/bin:/usr/bin:/bin
+UnsetEnvironment=PYTHONPATH PYTHONHOME
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+Nice=10
+TimeoutStartSec=3h
+ExecStart=%h/.local/share/prism-swing/venv/bin/python -B -m tools.swing_evening
