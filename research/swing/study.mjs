@@ -74,7 +74,7 @@ export function uncertainty(rows, field, date) {
   });
   return { dates: groups.length, ...percentiles(samples) };
 }
-function summary(run) {
+export function summary(run) {
   const { net, dd, trades, shares, limited, exposure } = run;
   const wins = trades.filter((t) => t.net > 0),
     losses = trades.filter((t) => t.net < 0);

@@ -22,7 +22,7 @@ def visible(row, minute):
     return dict(row, signals=signals, bars=[b for b in row['bars'] if b['minute'] < through])
 
 
-def replay(rows):
+def replay(rows, *, trace=False):
     days = {}
     for row in rows:
         days[row['date']] = dict(date=row['date'], open=clock_label(row['sessionStartMinute']),
@@ -75,6 +75,20 @@ def replay(rows):
                             orders=len(ex.s.orders), shares=ex.s.qty, pnl=ex.pnl(row['bars'][-1]['close']),
                             buys=sum(o.filled for o in ex.s.orders.values() if o.side == live.BUY),
                             sells=sum(o.filled for o in ex.s.orders.values() if o.side == live.SELL)))
+            if trace:
+                fills = []
+                seen = {}
+                for e in ex.ledger.events:
+                    if e['type'] != 'fill':
+                        continue
+                    o = ex.s.orders[e['id']]
+                    qty, amount = seen.get(e['id'], (0, 0))
+                    seen[e['id']] = e['filled'], e['amount']
+                    tick = datetime.fromisoformat(e['at'])
+                    fills.append(dict(minute=tick.hour*60+tick.minute, side=o.side, stage=o.stage,
+                                      limit=o.limit, qty=e['filled']-qty, amount=e['amount']-amount,
+                                      reason=o.reason))
+                out[-1]['fills'] = fills
     return out
 
 
@@ -82,6 +96,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('directory', type=Path)
     parser.add_argument('--full', action='store_true')
+    parser.add_argument('--trace', action='store_true')
     args = parser.parse_args()
     raw = (args.directory/'010060.json').read_bytes()
     if sha256(raw).hexdigest() != PIN:
@@ -89,4 +104,4 @@ if __name__ == '__main__':
     data = json.loads(raw)
     if not args.full:
         data = [r for r in data if '2026-09-21' <= r['date'] <= '2026-09-23']
-    print(json.dumps(replay(data)))
+    print(json.dumps(replay(data, trace=args.trace)))
