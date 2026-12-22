@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "symbols": [
+    {"ticker":"010060","name":"OCI홀딩스","roles":["live","paper","research"],"archive":"primary","status":"active"},
+    {"ticker":"005850","name":"에스엘","roles":["live","paper","research"],"archive":"primary","status":"active"},
+    {"ticker":"005930","name":"삼성전자","roles":["paper","research"],"archive":"primary","status":"active"},
+    {"ticker":"000660","name":"SK하이닉스","roles":["research"],"archive":"research","status":"pending"},
+    {"ticker":"009830","name":"한화솔루션","roles":["research"],"archive":"research","status":"pending"},
+    {"ticker":"012330","name":"현대모비스","roles":["research"],"archive":"research","status":"pending"}
+  ]
+}

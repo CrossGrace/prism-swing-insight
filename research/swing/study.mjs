@@ -2,7 +2,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { existsSync } from 'node:fs';
-import { ingest, codes } from './archive.mjs';
+import { ingest, codes, segments, usable } from './archive.mjs';
 import { capital, simulate, R4, S1, baseline } from './core.mjs';
 import { mean, trend, observations, predict } from './patterns.mjs';
 import { parity, verify } from './reference.mjs';
@@ -317,7 +317,7 @@ export function trials(days, policy, features, scores, mode, pooled = true) {
     if (stats.n < 70) reasons.push('INSUFFICIENT_TRADES');
     if (!(stats.pnlMeanWonCI?.p025 > 0)) reasons.push('LOWER_BOUND');
     if (!(stats.withoutBest > 0)) reasons.push('WINNER_REMOVAL');
-    if (days.some((d) => d.missing)) reasons.push('INCOMPLETE_MINUTES');
+    if (!days.every(usable)) reasons.push('INCOMPLETE_MINUTES');
     results[name] = { ...stats, sensitivity, reasons, control };
   }
   const refs = results.pattern?.control ?? {};
@@ -441,8 +441,25 @@ export function evaluate({ sets, coverage, digest }, mode, monthly = mode === 'd
   }
   // Missing peer sessions block the pooled pattern, not another symbol's
   // independent price path. Never compress the calendar of a damaged series.
-  const historical = (k) => coverage[k].developmentComplete ?? coverage[k].complete;
-  const ready = (k) => targets[k].length && (mode === 'forward' ? coverage[k].complete : historical(k));
+  // Report interrupted paths separately. Never pool, compound or carry inventory across a break.
+  const interrupted = new Set();
+  for (const k of codes) {
+    const days = targets[k];
+    if (days.every(usable)) continue;
+    interrupted.add(k);
+    const policy = k === '005930' ? S1 : R4;
+    const runs = segments(days).map(run => {
+      const features = run.map((_, i) => trend(run, i));
+      const report = trials(run, policy, features, [], mode, false);
+      for (const item of Object.values(report.results)) item.reasons.push('PARTIAL_HISTORY');
+      return report;
+    });
+    out.symbols[k] = { partial: true, excluded: days.filter(d => !usable(d)).map(d => d.date), segments: runs };
+    if (runs.length) out.status = 'CONTINUE_CAPTURE';
+  }
+  const historical = (k) => (coverage[k].developmentComplete ?? coverage[k].complete) &&
+    sets[k].learn.slice(61).every(usable);
+  const ready = (k) => !interrupted.has(k) && targets[k].length && (mode === 'forward' ? coverage[k].complete : historical(k));
   // Require both unmodified price-only controls for every eligible symbol
   // before running daily proxies, experimental variants or pattern scoring.
   if (mode === 'development') {
@@ -460,7 +477,7 @@ export function evaluate({ sets, coverage, digest }, mode, monthly = mode === 'd
   }
   for (const k of codes) out.symbols[k].longDaily = longDaily(sets[k].daily, k === '005930' ? S1 : R4);
   if (!codes.some(ready)) return out;
-  const pooled = codes.every((k) => ready(k) && historical(k));
+  const pooled = codes.every((k) => ready(k) && historical(k) && tapes[k].every(usable));
   const dev = mode === 'forward' ? evaluate({ sets, coverage, digest }, 'development', false) : null;
   const train = pooled ? observations(tapes) : [];
   const current = pooled && mode === 'forward' ? observations(targets) : train;
@@ -473,7 +490,8 @@ export function evaluate({ sets, coverage, digest }, mode, monthly = mode === 'd
     const scores = rows.map((r) => ({ ...r, ...predict(r, pool) })).filter((r) => r.edge !== undefined);
     const matured = scores.filter((s) => s.label);
     const features = days.map((d, i) =>
-      trend(mode === 'forward' ? days : tapes[k], mode === 'forward' ? i : i + 61),
+      mode === 'development' && !tapes[k].slice(i + 36, i + 61).every(usable)
+        ? null : trend(mode === 'forward' ? days : tapes[k], mode === 'forward' ? i : i + 61),
     );
     out.symbols[k].trendWarmup = features.filter((f) => !f).length;
     if (monthly && mode === 'development')

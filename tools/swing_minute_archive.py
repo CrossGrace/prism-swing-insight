@@ -1,28 +1,38 @@
 """Collect KIS bars oldest first into an isolated, non-trading research archive."""
+from contextlib import ExitStack, contextmanager
 from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
+import json
 import argparse
 import fcntl
 import os
 from pathlib import Path
 
 from tools import watch_prices as w
+from research.swing.universe import PRIMARY as TICKERS, TARGETS, REGISTRY_HASH
 
 ROOT = Path.home()/'.local/state/prism-minute-archive'
-TICKERS = ('010060', '005850', '005930')
+RESEARCH_ROOT = ROOT.with_name('prism-minute-archive-research')
+EVENING_ROOT = ROOT.with_name('prism-swing-research')
+RESEARCH_START = '2026-05-13'
 START = '2025-12-22'
 FORWARD_BASE = '2026-12-22'
 
 
-def open_archive(root, source):
+def open_archive(root, source, *, research=False):
+    slots = TARGETS if research else TICKERS
     path = root/'market'
     w.check(not root.is_symlink() and not path.is_symlink() and root.resolve() == root
             and root.stat().st_uid == os.getuid() and not root.stat().st_mode & 0o077, 'ARCHIVE_SCOPE')
     if not path.exists():
-        cfg = dict(source.config, symbols=sorted(TICKERS), minute_research=1)
+        cfg = dict(source.config, symbols=sorted(slots), minute_research=1)
+        if research:
+            cfg['research_only'] = 1
         w.initialize(path, cfg, 'archive')
     store = w.Store(path)
     w.check(store.config.get('minute_research') == 1 and store.lane == 'archive'
-            and store.config['symbols'] == sorted(TICKERS), 'ARCHIVE_ID')
+            and store.config.get('research_only', 0) == int(research)
+            and store.config['symbols'] == sorted(slots), 'ARCHIVE_ID')
     return store
 
 
@@ -57,8 +67,8 @@ def roll_calendar(store, source):
     return w.Store(store.root, store.clock)
 
 
-def collect(store, client, sessions, at, *, source=None, limit=None):
-    present = {code: w.inventory(store, code, at) for code in TICKERS}
+def collect(store, client, sessions, at, *, source=None, limit=None, codes=TICKERS):
+    present = {code: w.inventory(store, code, at) for code in codes}
     # An old minute gap or repeated provider failure must not starve the forward anchor.
     failures = collect_daily(store, source, client, sessions, at) if limit is None else 0
     streak = count = 0
@@ -68,7 +78,7 @@ def collect(store, client, sessions, at, *, source=None, limit=None):
         if day < first:
             continue
         wanted = w.labels(session, at)
-        for code in TICKERS:
+        for code in codes:
             if set(wanted) <= present[code].get(day, set()):
                 continue
             if limit is not None and count >= limit:
@@ -203,14 +213,90 @@ def collect_daily(store, source, client, sessions, at):
     return failures
 
 
+def same_bar(left, right):
+    def unique(items):
+        w.check(len(dict(items)) == len(items), 'BAR_DUPLICATE')
+        return dict(items)
+
+    def fields(raw):
+        bar = json.loads(raw, parse_float=Decimal, object_pairs_hook=unique)
+        w.check(isinstance(bar, dict) and set(bar) == set(w.FIELDS), 'BAR_FIELDS')
+        try:
+            values = [Decimal(str(bar[k])) for k in w.FIELDS]
+        except InvalidOperation:
+            raise w.Fault('BAR_VALUE') from None
+        w.check(all(v.is_finite() and v > 0 for v in values), 'BAR_VALUE')
+        return values
+    return fields(left) == fields(right)
+
+
+def forward_rows(store, code, at):
+    # Use exactly the revision eligible for the JS study. Later repairs must never
+    # conceal a mismatch in the frozen, before-midnight version.
+    with store.read() as db:
+        rows = db.execute("""SELECT id,start,end,available,written,confirmed,ohlcv FROM (
+            SELECT *,row_number() OVER (PARTITION BY start ORDER BY available DESC,rowid DESC) rn
+            FROM db1_bars WHERE symbol=? AND interval='1m' AND origin='receipt' AND basis='unadjusted'
+            AND start>='2026-12-23' AND end<=available AND available<=written AND written<=?
+            AND written<substr(start,1,10)||'T15:00:00.000000+00:00')
+            WHERE rn=1 ORDER BY start""", (code,at)).fetchall()
+    return rows
+
+
+def comparison(store, source, code, rows, at, sessions):
+    def selected(original, forward):
+        result = {r['end']:r['ohlcv'] for r in original if '2026-09-11' <= r['end'][:10] <= FORWARD_BASE}
+        for row in forward:
+            if row['confirmed']:
+                w.check(row['end'] not in result and row['end'] == w.shift(row['start'],60), 'BAR_INTERVAL')
+                result[row['end']] = row['ohlcv']
+        return result
+
+    future = forward_rows(store,code,at)
+    seen = selected(rows,future)
+    other = selected(w.prices(source,code,'1m',at),forward_rows(source,code,at))
+    overlap = {}
+    allowed = {s.date for s in sessions}
+    for end in sorted(seen.keys() & other.keys()):
+        day = w.local_day(end)
+        w.check(day in allowed and day >= '2026-09-11', 'UNKNOWN_OVERLAP')
+        counts = overlap.setdefault(day,dict(compared=0,mismatches=0,formatOnly=0))
+        counts['compared'] += 1
+        if not same_bar(seen[end],other[end]):
+            counts['mismatches'] += 1
+        elif seen[end] != other[end]:
+            counts['formatOnly'] += 1
+    summary = {k:sum(v[k] for v in overlap.values()) for k in ('compared','mismatches','formatOnly')}
+    return dict(summary, overlap=overlap, forwardHash=w.digest([list(row) for row in future]))
+
+
+def audit_code(report, failures):
+    partial = bool(failures)
+    if 'auditHash' in report:
+        body = {k:v for k,v in report.items() if k != 'auditHash'}
+        if w.digest(body) != report['auditHash'] or set(report['symbols']) != set(TICKERS):
+            return 1
+    for row in report['symbols'].values():
+        if not row['mismatches'] and 'overlap' not in row:
+            continue
+        if 'overlap' not in row or row['mismatches'] != sum(v['mismatches'] for v in row['overlap'].values()):
+            return 1
+        for day, counts in row['overlap'].items():
+            if (day not in row['days'] or day < '2026-09-11'
+                    or not 0 <= counts['mismatches'] <= counts['compared']):
+                return 1
+            if day > FORWARD_BASE and counts['mismatches']:
+                partial = True
+    return 10 if partial else 0
+
+
 def audit(store, source, sessions, at):
     result = {}
     for code in TICKERS:
         rows = w.prices(store, code, '1m', at)
         inventory = w.inventory(store, code, at, rows)
         # Restrict comparisons to already-seen dates. No outcomes or prices in this report.
-        seen = {r['end']: r['ohlcv'] for r in rows if w.local_day(r['end']) >= '2026-09-11'}
-        other = {r['end']: r['ohlcv'] for r in w.prices(source, code, '1m', at) if r['end'] in seen}
+        summary = comparison(store, source, code, rows, at, sessions)
         days = {}
         for session in sessions:
             if session.date < START:
@@ -221,21 +307,109 @@ def audit(store, source, sessions, at):
                                       missing=sorted(missing))
         daily, excluded = _daily_dates(store, code, at)
         result[code] = dict(days=days, complete=sum(not v['missing'] for v in days.values()),
-                            compared=len(other), mismatches=sum(seen[k] != v for k,v in other.items()),
+                            **summary,
                             daily=len(daily), dailyExcluded=sorted(excluded),
                             dailyMissing=[s.date for s in sessions if s.date not in daily | excluded])
-    return dict(as_of=at, decisionEligible=False, symbols=result)
+    report = dict(as_of=at, decisionEligible=False, symbols=result, calendarHash=store.rev)
+    return dict(report, auditHash=w.digest(report))
+
+
+def research_codes(root=None):
+    enrolled = (root or RESEARCH_ROOT)/'enrolled'
+    result = []
+    for code in TARGETS:
+        record = enrolled/(code+'.json')
+        if not record.exists():
+            continue
+        w.check(record.resolve() == record and record.is_file() and record.stat().st_uid == os.getuid()
+                and not record.stat().st_mode & 0o077 and record.stat().st_size < 2048, 'RESEARCH_RECORD')
+        expected = dict(version=1, ticker=code, role='research', decisionEligible=False, registryHash=REGISTRY_HASH)
+        w.check(w.encode(w.decode(record.read_bytes())) == w.encode(expected), 'RESEARCH_ENROLLMENT')
+        result.append(code)
+    return tuple(result)
+
+
+def reserve(root, at, *, maximum=2200):
+    # Called after throttling and before every HTTP attempt, including auth and retries.
+    hm = w.local_time(at).strftime('%H:%M')
+    w.check((hm >= '16:30' or hm < '07:00') and not '19:15' <= hm < '21:00'
+            and not '21:15' <= hm < '21:45' and not '22:45' <= hm < '23:15', 'RESEARCH_WINDOW')
+    ledger = root/'minute-calls'
+    with os.fdopen(os.open(ledger, os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600), 'ab') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        w.check(os.fstat(f.fileno()).st_size < maximum, 'MINUTE_BUDGET')
+        f.write(b'1')
+        f.flush()
+        os.fsync(f.fileno())
+
+
+@contextmanager
+def shared_locks():
+    # Do not hold production locks between HTTP requests, during backoff or while writing research data.
+    archive = Path(os.environ.get('PRISM_CHART_ARCHIVE', ''))
+    w.check(archive.is_absolute(), 'CHART_ARCHIVE_REQUIRED')
+    with ExitStack() as stack:
+        for path in (EVENING_ROOT/'run.lock', ROOT/'run.lock', archive/'writer.lock'):
+            w.check(path.resolve() == path and path.is_file(), 'SHARED_LOCK_REQUIRED')
+            try:
+                handle = stack.enter_context(path.open('rb'))
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise w.Fault('SHARED_LOCK_UNAVAILABLE') from None
+        yield
+
+
+def research(action, limit):
+    root = RESEARCH_ROOT
+    codes = research_codes(root)
+    w.check(codes and root.resolve() == root and root.stat().st_uid == os.getuid()
+            and not root.stat().st_mode & 0o077, 'RESEARCH_NOT_ENROLLED')
+    w.check(not (root/'run.lock').is_symlink(), 'LOCK')
+    with (root/'run.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        source = w.Store(w.HOME/'market')
+        w.check(source.config.get('watch_prices') == 1 and not source.config.get('minute_research'),
+                'RESEARCH_CALENDAR')
+        store = open_archive(root, source, research=True)
+        w.check(store.cal.covers(RESEARCH_START) and store.cal.covers(FORWARD_BASE), 'CALENDAR_EXPIRED')
+        at = w.now()
+        sessions = [s for s in w.daily_due(store, at) if RESEARCH_START <= s.date <= FORWARD_BASE]
+        failures = 0
+        if action == 'collect':
+            client = w.minute_client()
+            transport = client._opener
+
+            def bounded(*args, **kwargs):
+                with shared_locks():
+                    reserve(root, w.now())
+                    return transport(*args, **kwargs)
+
+            client._opener = bounded
+            failures = collect(store, client, sessions, at, limit=limit if limit is not None
+                               else len(codes)*len(sessions), codes=codes)
+        at = w.now()
+        result = {}
+        for code in codes:
+            missing = w.missing(sessions, at, w.inventory(store, code, at))
+            result[code] = dict(expected=len(sessions), missing=missing, complete=len(sessions)-len(missing))
+        w.save(root/'coverage.json', dict(as_of=at, decisionEligible=False, symbols=result))
+        return int(bool(failures or any(v['missing'] for v in result.values())))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['collect', 'audit'])
     parser.add_argument('--limit', type=int, help='Bound the number of symbol-days. Skip daily bars.')
+    parser.add_argument('--universe', choices=['primary', 'research'], default='primary')
     args = parser.parse_args()
     os.umask(0o077)
+    if args.universe == 'research':
+        return research(args.action, args.limit)
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (ROOT/'run.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Invalidate the previous run before attempting new work. A failed audit cannot be reused.
+        w.save(ROOT/'audit-state.json', dict(started=w.now(), auditHash=None))
         source = w.Store(w.HOME/'market')
         store = open_archive(ROOT, source)
         if args.action == 'collect':
@@ -247,11 +421,16 @@ def main():
         if args.action == 'collect':
             failures = collect(store, w.minute_client(), sessions, at, source=source, limit=args.limit)
         report = audit(store, source, sessions, w.now())
+        status = audit_code(report, failures)
         w.save(ROOT/'coverage.json', report)
+        if status != 1 and report.get('auditHash'):
+            w.save(ROOT/'audit-state.json', dict(as_of=report['as_of'], auditHash=report['auditHash']))
         for code, data in report['symbols'].items():
             print(code, data['complete'], '/', len(data['days']), 'daily', data['daily'],
-                  'overlap', data['compared'], 'mismatches', data['mismatches'])
-        return int(bool(failures or any(r['mismatches'] for r in report['symbols'].values())))
+                  'overlap', data['compared'], 'mismatches', data['mismatches'],
+                  'formatOnly', data.get('formatOnly'), 'quarantined',
+                  [day for day,v in data.get('overlap',{}).items() if day > FORWARD_BASE and v['mismatches']])
+        return status
 
 
 if __name__ == '__main__':

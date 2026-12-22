@@ -1,5 +1,5 @@
 import { researchLimit } from '../../tools/point_b_agentic.mjs';
-import { codes } from './archive.mjs';
+import { codes, usable } from './archive.mjs';
 export const mean = (a) => (a.length ? a.reduce((s, v) => s + v, 0) / a.length : null);
 const median = (a) => a.sort((a, b) => a - b)[Math.floor(a.length / 2)];
 
@@ -30,7 +30,7 @@ export function trend(days, i) {
 // unfinished third day may supply a label. Missing paths are censored.
 export function outcome(days, i, minute) {
   const span = days.slice(i, i + 3);
-  if (span.length !== 3 || span.some((d) => d.missing)) return null;
+  if (span.length !== 3 || !span.every(usable)) return null;
   const path = span.flatMap((d, j) => (j ? d.bars : d.bars.filter((b) => b.minute >= minute)));
   if (!path.length || path[0].minute !== minute) return null;
   const entry = path[0].open,
@@ -61,7 +61,9 @@ export function observations(tapes) {
       if (!d.priorCompleteClose || !(t?.vol > 0)) continue;
       for (let at = d.sessionStartMinute + 60; at < d.continuousLast; at += 60) {
         const bs = partial(d, at);
-        if (bs.length !== at - d.sessionStartMinute) continue;
+        // Check only elapsed gaps. Never substitute a stale close for the most recent minute.
+        if (!usable({ priorCompleteClose: d.priorCompleteClose, bars: bs, continuousLast: at - 1,
+          missing: at - d.sessionStartMinute - bs.length, gaps: d.gaps?.filter(g => g.minute < at) })) continue;
         const close = bs.at(-1).close;
         const low = Math.min(...bs.map((b) => b.low));
         const dip = 100 * (1 - low / d.priorCompleteClose);
