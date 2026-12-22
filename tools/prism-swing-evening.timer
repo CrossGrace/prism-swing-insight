@@ -2,6 +2,8 @@
 Description=Swing evening archive and isolated price-only results
 [Timer]
 OnCalendar=Mon..Fri *-*-* 19:20:00 Asia/Seoul
+OnCalendar=Mon..Fri *-*-* 21:20:00 Asia/Seoul
+OnCalendar=Mon..Fri *-*-* 22:50:00 Asia/Seoul
 AccuracySec=5s
 Persistent=false
 [Install]
