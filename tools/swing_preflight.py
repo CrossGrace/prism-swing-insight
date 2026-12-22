@@ -423,10 +423,10 @@ def evaluate(at, connect, root):
                    and total == money['cash'] == money['nextCash'] and money['settlement'] == equity)
         if equity <= 0 or net != equity or (total != equity and not settled):
             return False, '증권사의 계좌 평가와 정산 내역이 일치하지 않습니다.'
-        arm = known.get('arm')
-        if arm and usable < arm['cash']:
-            return False, '주문 가능한 금액이 승인 당시보다 줄었습니다.'
+        # The daily cap is frozen at approval. The executor also limits each buy to current funds.
         if usable and money['maxQty'] and usable >= money['price']:
+            if known.get('arm') and usable < known['arm']['cash']:
+                return True, '주문 가능 금액이 줄어 매수 시 현재 가능 범위로 제한합니다.'
             return True, '예수금, 익일·정산 예수금, 미수 없는 매수 가능 금액을 모두 확인했습니다.'
         if 'holding' not in known:
             return None, '주문 가능 여부와 보유 수량을 확인하지 못했습니다.'

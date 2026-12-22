@@ -123,6 +123,8 @@ def test_cap_and_system_gate(case):
     assert case.run()['decision'] == 'NO_GO'
     case.arm['capitalCap'] -= 1
     case.broker.funds['settlement'] = 7500
+    assert case.run()['decision'] == 'GO'
+    case.broker.funds['settlement'] = 0
     assert case.run()['decision'] == 'NO_GO'
     case.broker.funds['settlement'] = 10500
     for value in (False, None):
@@ -225,3 +227,16 @@ def test_pending_or_previous_status_cannot_override_mismatches(case):
     assert case.run()['decision'] == 'NO_GO'
     case.arm.update(reapproved=True)
     assert case.run()['decision'] == 'GO'
+
+
+def test_cash_decrease_does_not_prevent_managing_held_shares(case):
+    case.arm.update(qty=2, capitalCap=10200)
+    case.broker.qty = 2
+    case.broker.funds.update(available=0, maxQty=0)
+    day = '2026-12-22'
+    save(alert.LIVE/day/'status.json', dict(version=1, date=day, ticker=h.OCI, mode='LIVE', armed=True,
+         position=dict(qty=2,avg=100), openOrders=[], pnl=dict(total=0), limits=dict(totalLoss=1000, hit=None)))
+    doc = case.run()
+    assert doc['decision'] == 'GO' and '보유분 관리' in row(doc, 'broker_cash')['reason']
+    case.broker.funds['available'] = None
+    assert case.run()['decision'] == 'NO_GO'
