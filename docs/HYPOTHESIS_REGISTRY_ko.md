@@ -127,3 +127,7 @@ db-server `/root/prism-research-out/runner-bear/`:
 전일 대비 장중 저점이 5% 이상 하락했을 때 시간별 유사 패턴과 회복 신호로 미체결 매수를 조정하면
 고정 Point B보다 순수익이 높고 최대 낙폭이 커지지 않는지 다음 2주 점검에서 재측정합니다.
 [4가지 비교 기준](POINT_B_LOCAL_REVIEW_ko.md)을 사용합니다. 실계좌 적용 대상에서 제외합니다.
+
+### 2026-12-22 · Swing 급락 반등과 위험 한도
+
+[SWING-BLIND-v1](entry-quality-experiments/swing-blind-v1.md) 기준으로 세 종목별 가격 전용 순차 비교와 반례를 점검합니다. 봉인 및 12월 23일 이후 전진 검증은 대기합니다.
