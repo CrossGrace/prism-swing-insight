@@ -7,9 +7,9 @@ from pathlib import Path
 import sqlite3
 
 from mi_service.store import KST
+from research.swing.universe import PRIMARY as CODES
 
 ROOT = Path.home()/'.local/state/prism-swing-news-reconstructed'
-CODES = ('010060', '005850', '005930')
 
 
 def before_open(day):
