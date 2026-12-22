@@ -1,4 +1,5 @@
 // Read the same local reference store as DB1. No collector, network or writes.
+import {readIndexCloses} from '../../tools/swing_index_cache.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {readFile,lstat} from 'node:fs/promises';
 import {isAbsolute,join} from 'node:path';
@@ -100,6 +101,30 @@ function validEntry(item,checkedAt,close) {
     Number.isFinite(r.value)&&(!close||r.value>0));
 }
 
+// The FRED.* keys identify the chart, not the provider of each observation.
+function mergeCloses(id,byDate,entry,checkedAt,asOf,expected,fred) {
+  const primary=id==='FRED.VIXCLS'?'CBOE':'KIS';
+  const rank={CBOE:3,KIS:2,FRED:1};
+  for(const [date,row] of byDate)byDate.set(date,{...row,source:'FRED',fallback:true});
+  for(const {date,value,source,received} of entry.rows) {
+    const old=byDate.get(date);
+    if(old&&(rank[old.source]>rank[source]||
+        old.source===source&&Date.parse(old.received)>=Date.parse(received)))continue;
+    byDate.set(date,{date,value,received,source,fallback:source!==primary,
+      origin:'display',report:null,status:'current'});
+  }
+  const rows=[...byDate.values()].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,120);
+  const first=rows[0],latest=first?.date??null,received=first?.received??null;
+  const source=first?.source??null,fallback=first?.fallback??false;
+  if(source==='FRED'&&fred?.received===received&&fred.checkedAt>checkedAt)checkedAt=fred.checkedAt;
+  const delayed=Date.parse(asOf)-Date.parse(checkedAt)>10*3600000;
+  const error=entry.error?'partial':null;
+  const known=latest&&!error&&!delayed&&priorClose(checkedAt)===expected;
+  const awaiting=known?latest<expected:null;
+  if(awaiting)first.status='stale';
+  return {rows,status:{source,fallback,latest,received,checkedAt,error,delayed,expectedDate:expected,awaiting}};
+}
+
 // Only the watch chart consumes this projection. Neither DB1 nor its published summaries are changed.
 export async function displayIndicators(root,blocks,asOf,displayRoot) {
   const indicators=await db1Indicators(root,blocks,asOf).catch(()=>null);
@@ -109,13 +134,15 @@ export async function displayIndicators(root,blocks,asOf,displayRoot) {
 // The health panel reads the same receipt and publication status without opening DB1.
 export async function displayHistory(displayRoot,asOf=new Date().toISOString(),indicators) {
   if(!displayRoot||!Number.isFinite(Date.parse(asOf)))return {};
-  const cache=await history(displayRoot);
+  const [cache,indices]=await Promise.all([history(displayRoot),readIndexCloses(displayRoot,asOf)]);
   const checkedAt=cache.checkedAt??null;
-  if(checkedAt&&Date.parse(checkedAt)>Date.parse(asOf))return {};
+  const visible=!checkedAt||Date.parse(checkedAt)<=Date.parse(asOf);
+  if(!visible&&!indices)return {};
   const delayed=checkedAt?Date.parse(asOf)-Date.parse(checkedAt)>10*3600000:null;
   const expected=priorClose(asOf), indicatorStatus={}, merged={};
   for(const id of ids) {
-    const close=closes.has(id), item=cache.series?.[id];
+    const close=closes.has(id), item=visible?cache.series?.[id]:null;
+    const byDate=new Map((indicators?.[id]??[]).map(row=>[row.date,row]));
     const valid=validEntry(item,checkedAt,close);
     const latest=valid?item.rows[0]?.date??null:null;
     const received=valid?item.received:null;
@@ -123,12 +150,17 @@ export async function displayHistory(displayRoot,asOf=new Date().toISOString(),i
     // A failed/stale attempt is not evidence that the publisher is late.
     const known=close&&latest&&!error&&!delayed&&priorClose(received)===expected;
     const awaiting=known?latest<expected:null;
-    indicatorStatus[id]={latest,received,checkedAt,error,delayed,expectedDate:close?expected:null,awaiting};
-    const byDate=new Map((indicators?.[id]??[]).map(row=>[row.date,row]));
+    if(visible)indicatorStatus[id]={latest,received,checkedAt,error,delayed,expectedDate:close?expected:null,awaiting};
     if(valid)for(const {date,value} of item.rows) {
       const old=byDate.get(date);
       if(old&&Date.parse(old.received)>=Date.parse(received))continue;
       byDate.set(date,{date,value,received,report:null,origin:'display',status:awaiting&&date===latest?'stale':'current'});
+    }
+    if(close&&indices){
+      const mergedClose=mergeCloses(id,byDate,indices.series[id.slice(5)],indices.checkedAt,asOf,expected,indicatorStatus[id]);
+      indicatorStatus[id]=mergedClose.status;
+      merged[id]=mergedClose.rows;
+      continue;
     }
     merged[id]=[...byDate.values()].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,120);
   }

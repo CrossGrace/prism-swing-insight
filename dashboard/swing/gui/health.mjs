@@ -143,9 +143,11 @@ function showSystem(add,body,{groups,oci,indicators},opened){
     const names={NASDAQCOM:'나스닥',SP500:'S&P 500',VIXCLS:'VIX',DEXKOUS:'원달러',DGS2:'미 국채 2년',
       DGS10:'미 국채 10년',CPIAUCSL:'소비자물가',UNRATE:'실업률',DFEDTARU:'미 기준금리 상단'};
     const issue=groups.find(g=>g.id==='fred');
-    details('fred','거시경제 차트 · FRED','관측일 및 수집 시각',issue?.state||'info',
+    details('fred','시장 지표 · 출처와 수신 시각','미국 관측일 기준',issue?.state||'info',
       ['지수는 미국 일별 종가입니다. 발표 대기는 직전 미국 평일 기준이며 휴장일은 반영하지 않습니다.',
-      ...entries.map(([id,r])=>[names[id.slice(5)]||id,r.latest||'관측일 미확인','수집 '+clock(r.received),
+      ...entries.map(([id,r])=>[names[id.slice(5)]||id,r.latest||'관측일 미확인',
+        r.source?(r.source+(r.fallback?' 대체':' 기본')):r.latest?'FRED':null,
+        r.received?'수신 '+clock(r.received)+' KST':'수신 미확인',
         r.error?'수집 실패':r.delayed?'수집 지연':r.awaiting?'발표 대기':null].filter(Boolean).join(' · '))]);
   }
   if(!oci)return;

@@ -92,7 +92,8 @@ export function plot(add, box, mi, info, page = 0) {
   const maxVolume = bars ? Math.max(...rows.map(r => r.payload.volume)) : 0;
   const description = bars ? '캔들 · 거래량' : index ? '지표' : '종가';
   const suffix = index ? ' 미국 관측일' : ' KST';
-  add(box,'small',[last.entity, description, label(rows[0]) + ' – ' + label(last) + suffix,
+  const title=mi.title??last.entity;
+  add(box,'small',[title, description, label(rows[0]) + ' – ' + label(last) + suffix,
     rows.length + '건', page ? '이전 구간' : '최근 저장 구간'].join('  ·  '));
   if (!page && last.day < mi.date) {
     const age = (Date.parse(mi.date) - Date.parse(last.day)) / 86400000;
@@ -116,7 +117,7 @@ export function plot(add, box, mi, info, page = 0) {
     svg.append(el);
     return el;
   }
-  attrs(svg,{tabindex:0,role:'slider','aria-label':last.entity + ' ' + description + ' · 좌우 방향키로 이동',
+  attrs(svg,{tabindex:0,role:'slider','aria-label':title + ' ' + description + ' · 좌우 방향키로 이동',
     'aria-valuemin':1,'aria-valuemax':rows.length});
   if (bars && !minute && rows.some(r => r.payload.coverage === 'calendar_unverified'))
     add(box,'small','분봉을 합산한 일봉입니다. 하루 전체 거래를 포함하는지는 미확인입니다.');

@@ -643,6 +643,7 @@ button.header-status { border: 0; background: var(--tint); color: var(--accent);
 .indicator-list button { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; padding:8px 12px; column-gap:4px; }
 .indicator-list small { font-size:11px; color:var(--sub); font-weight:450; }
 .indicator-list b { grid-area:1/2/3/3; font-size:16px; letter-spacing:-.025em; }
+.indicator-list .is-stale,.indicator-list .index-received { grid-column:1/-1; }
 .indicator-list .is-stale { color:#895917; }
 .indicator-list button:hover,.company-filter button:hover { background:var(--canvas); }
 .indicator-list button[aria-pressed=true],.company-filter button[aria-pressed=true] { color:#10583e; border-color:#a8d3c0; background:#e8f5ee; }

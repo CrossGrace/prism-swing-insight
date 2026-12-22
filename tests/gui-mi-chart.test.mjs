@@ -353,3 +353,55 @@ test('macro refresh reads only a visible, matching snapshot without overlapping 
   await last;
   assert.deepEqual([draws,errors],[1,1]);
 });
+
+test('market cards, chart history and refreshed selection retain the actual index source',async t=>{
+  const {renderResearch}=await import('../dashboard/swing/gui/mi-view.mjs');
+  const content=new Element('main'), ticker='010060', id='FRED.SP500';
+  const node=tag=>Object.assign(new Element(tag),{dataset:{},clientWidth:340,isConnected:true,
+    querySelector(selector){return this.all().find(el=>el.tag===selector);},
+    getAttribute(k){return this[k];}});
+  t.after(()=>Object.assign(globalThis,prior));
+  globalThis.document={createElementNS:(_,tag)=>node(tag)};
+  globalThis.ResizeObserver=class {observe(){} disconnect(){}};
+  const add=(parent,tag,textContent,className)=>{
+    const el=Object.assign(node(tag),{textContent,className});
+    parent.append(el);
+    return el;
+  };
+  const button=(p,s,onclick)=>Object.assign(add(p,'button',s),{onclick});
+  const current={date:'2026-12-21',received:'2026-12-22T04:12:00Z',source:'KIS',
+    value:100,fallback:false,status:'current',origin:'display'};
+  const older={...current,date:'2026-12-18',source:'FRED',value:90,fallback:true,received:'2026-12-19T04:13:00Z'};
+  const watch={ticker,decisionEligible:false,indicators:{[id]:[current,older]},
+    indicatorStatus:{[id]:{...current,latest:current.date,delayed:false}}};
+  let tick;
+  t.mock.method(globalThis,'setInterval',fn=>{tick=fn;return 0;});
+  t.mock.method(globalThis,'fetch',async()=>Response.json({ticker,view:'market-intelligence',
+    watch:{...watch,indicators:{[id]:[{...current,value:101},older]}}}));
+  const view=renderResearch({ticker,watch},{add,button,content});
+  t.after(()=>view.disconnect());
+  const find=tag=>content.all().find(e=>e.tag===tag);
+  const source=()=>content.all().find(e=>e.className==='mi-source').textContent;
+  const card=content.all().find(e=>e.tag==='button'&&e['aria-pressed']==='true'&&e.children.length);
+  assert.match(card.children.map(e=>e.textContent).join(' '),/S&P 500.*100.*2026-12-21.*KIS.*기본.*13:12 KST/);
+  assert.doesNotMatch(find('svg')['aria-label'],/FRED/);
+  assert.match(source(),/KIS.*기본.*13:12 KST/);
+  find('svg').onkeydown({key:'Home',preventDefault(){}});
+  await tick();
+  assert.equal(find('svg')['data-observation'],'2026-12-18');
+  assert.match(source(),/FRED.*대체.*13:13 KST/);
+  find('svg').onkeydown({key:'End',preventDefault(){}});
+  assert.match(find('svg')['aria-valuetext'],/101/);
+  assert.match(source(),/KIS.*기본/);
+});
+
+test('past macro summaries omit later receipts and current source checks without mutating the latest view',async()=>{
+  const {reportIndicators}=await import('../dashboard/swing/gui/mi-view.mjs');
+  const id='FRED.SP500',cutoff='2026-12-21T08:40:00+09:00';
+  const before={date:'2026-12-17',received:cutoff,source:'FRED',value:1};
+  const late={date:'2026-12-18',received:'2026-12-20T23:40:01Z',source:'KIS',value:2};
+  const latest={indicators:{[id]:[late,before]},indicatorStatus:{[id]:{source:'KIS'}}};
+  assert.deepEqual(reportIndicators(latest,cutoff),{indicators:{[id]:[before]},cutoff});
+  assert.equal(reportIndicators(latest,null),latest);
+  assert.equal(latest.indicators[id][0],late);
+});
