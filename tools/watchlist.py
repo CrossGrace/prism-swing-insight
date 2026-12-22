@@ -1,6 +1,6 @@
 """Local watchlist operations. No account access, orders or implicit model calls."""
 import argparse
-from contextlib import closing
+from contextlib import closing, ExitStack
 from datetime import datetime
 import fcntl
 import hashlib
@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -20,6 +21,8 @@ from tools.watch_prices import HOME
 
 REPLAY = HOME.parent/'prism-pointb-pattern-20261219'/'loops'
 REGISTRY = HOME/'symbols.json'
+LEGACY_FILES = frozenset({'prices.sqlite', 'legacy.sqlite', 'reference.sqlite', 'records.tar.gz'})
+BACKUP_FILES = LEGACY_FILES | {'ledger.tar.gz', 'flows.sqlite', 'minutes.sqlite'}
 
 
 def read(path):
@@ -83,7 +86,9 @@ def diagnose(ticker):
     print(ticker,result['status'])
 
 
-def verify_copy(src, dest):
+def verify_copy(src, dest, *, kind=None):
+    if os.path.lexists(dest):
+        raise ValueError('BACKUP_EXISTS')
     with closing(sqlite3.connect(src.as_uri()+'?mode=ro',uri=True,timeout=3)) as db:
         with closing(sqlite3.connect(dest)) as copy:
             db.backup(copy)
@@ -94,6 +99,15 @@ def verify_copy(src, dest):
         if restored.execute('PRAGMA integrity_check').fetchall()!=[('ok',)] or restored.execute(
                 'PRAGMA foreign_key_check').fetchone():
             raise ValueError('RESTORE_FAILED')
+        if kind == 'flows':
+            if restored.execute('PRAGMA application_id').fetchone()[0] != 0x50464c57:
+                raise ValueError('FLOW_ARCHIVE_REQUIRED')
+            restored.execute('SELECT 1 FROM observations LIMIT 1')
+        if kind == 'minutes':
+            row = restored.execute('SELECT calendar FROM db1_config').fetchone()
+            if not row or json.loads(row[0]).get('minute_research') != 1:
+                raise ValueError('MINUTE_ARCHIVE_REQUIRED')
+            restored.execute('SELECT 1 FROM db1_bars LIMIT 1')
 
 
 def checksum(file):
@@ -104,16 +118,111 @@ def checksum(file):
         return h.hexdigest()
 
 
-def backup():
-    root = HOME/'backups'
+def verified_backup(folder):
+    if not folder or folder.is_symlink() or not folder.is_dir():
+        return False
+    try:
+        files = list(folder.iterdir())
+        names = {f.name for f in files}
+        if any(f.is_symlink() or not f.is_file() for f in files):
+            return False
+        manifest = read(folder/'manifest.json')
+        return (isinstance(manifest, dict) and set(manifest) in (LEGACY_FILES, BACKUP_FILES)
+                and names == set(manifest) | {'manifest.json'}
+                and all(checksum(folder/name) == sha for name, sha in manifest.items()))
+    except (OSError, ValueError):
+        return False
+
+
+def _private(folder):
+    if (folder.is_symlink() or folder.resolve() != folder or not folder.is_dir()
+            or folder.stat().st_uid != os.getuid() or folder.stat().st_mode & 0o077):
+        raise ValueError('PRIVATE_ROOT_REQUIRED')
+
+
+def retire_backups(root):
+    # Leave unknown, modified, incomplete and colliding sets exactly where they are.
+    complete = 0
+    for old in sorted(root.glob('????????-??????'), reverse=True):
+        if not re.fullmatch(r'[0-9]{8}-[0-9]{6}', old.name) or not verified_backup(old):
+            continue
+        complete += 1
+        if complete <= 7:
+            continue
+        retired = root/'retired'
+        retired.mkdir(mode=0o700, exist_ok=True)
+        _private(retired)
+        if not os.path.lexists(retired/old.name):
+            old.rename(retired/old.name)
+
+
+def _ledger_copy(source, dest):
+    from tools.swing_live_ledger import read_lines
+    _private(source)
+    with ExitStack() as locks:
+        for name in ('run.lock', 'preflight.lock'):
+            path = source/name
+            if path.is_symlink() or not path.is_file():
+                raise ValueError('LEDGER_LOCK')
+            lock = locks.enter_context(path.open('rb'))
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        # Approval and readiness files must never become restorable trading permissions.
+        files = [source/'practice-broker.json']
+        for day in sorted(source.iterdir()):
+            if re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', day.name):
+                _private(day)
+                if (day/'order-refs.jsonl').exists() and not (day/'events.jsonl').exists():
+                    raise ValueError('MISSING_EVENTS')
+                files.extend(day/name for name in ('events.jsonl', 'order-refs.jsonl',
+                                                   'preflight.json', 'status.json'))
+        expected = {}
+        with tarfile.open(dest, 'x:gz', compresslevel=2) as archive:
+            for path in files:
+                if not os.path.lexists(path):
+                    continue
+                if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+                    raise ValueError('LEDGER_PATH')
+                if path.suffix == '.jsonl':
+                    rows, torn = read_lines(path)
+                    if torn or (path.name == 'events.jsonl' and
+                                any(row['seq'] != i for i, row in enumerate(rows, 1))):
+                        raise ValueError('LEDGER_INCOMPLETE')
+                else:
+                    read(path)
+                name = str(path.relative_to(source))
+                expected[name] = checksum(path)
+                info = archive.gettarinfo(str(path), arcname=name)
+                info.mode = 0o600
+                with path.open('rb') as data:
+                    archive.addfile(info, data)
+    if not any(name.endswith('/events.jsonl') for name in expected):
+        raise ValueError('EMPTY_LEDGER')
+    with tarfile.open(dest) as archive:
+        actual = {item.name: hashlib.sha256(archive.extractfile(item).read()).hexdigest()
+                  for item in archive if item.isfile()}
+    if actual != expected:
+        raise ValueError('LEDGER_RESTORE_FAILED')
+
+
+def backup(root=None):
+    root = root or HOME/'backups'
     root.mkdir(exist_ok=True, mode=0o700)
+    _private(root)
+    databases = {'prices': HOME/'market/mi.sqlite3', 'reference': ROOT/'local-feed/reference/mi.sqlite3',
+                 'legacy': ROOT/'archive/mi.sqlite3', 'flows': HOME.parent/'prism-feed/flows.sqlite3',
+                 'minutes': HOME.parent/'prism-minute-archive/market/mi.sqlite3'}
+    for path in databases.values():
+        if path.resolve() != path or not path.is_file() or path.stat().st_size == 0:
+            raise ValueError('INVALID_BACKUP_SOURCE')
+    if shutil.disk_usage(root).free < sum(p.stat().st_size for p in databases.values()) + 64*1024**2:
+        raise ValueError('BACKUP_SPACE')
     out = root/datetime.now(KST).strftime('%Y%m%d-%H%M%S')
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         d = Path(tmp)/'set'
-        d.mkdir()
-        for name,src in [('prices',HOME/'market'),('reference',ROOT/'local-feed/reference'),
-                         ('legacy',ROOT/'archive')]:
-            verify_copy(src/'mi.sqlite3', d/(name+'.sqlite'))
+        d.mkdir(mode=0o700)
+        _ledger_copy(HOME.parent/'prism-live-oci', d/'ledger.tar.gz')
+        for name, src in databases.items():
+            verify_copy(src, d/(name+'.sqlite'), kind=name)
         paths = [(HOME, 'watch', ['symbols.json',*active()]),(ROOT,'db1',['paper']),
                  (REPLAY,'r3',['active.json','audit.json','latest.json'])]
         with tarfile.open(d/'records.tar.gz','w:gz',compresslevel=2) as archive:
@@ -132,16 +241,10 @@ def backup():
                 json.load(archive.extractfile(entry))
         manifest={f.name:checksum(f) for f in d.iterdir()}
         save(d/'manifest.json',manifest)
+        if set(manifest) != BACKUP_FILES or not verified_backup(d) or os.path.lexists(out):
+            raise ValueError('BACKUP_PUBLICATION')
         d.rename(out)
-    # Only rotate complete backup sets created by this tool.
-    for old in sorted(root.glob('????????-??????'))[:-7]:
-        if old.is_symlink() or not re.fullmatch(r'\d{8}-\d{6}',old.name):
-            continue
-        names={'prices.sqlite','legacy.sqlite','reference.sqlite','records.tar.gz','manifest.json'}
-        if old.is_dir() and {p.name for p in old.iterdir()}==names and set(read(old/'manifest.json'))==names-{'manifest.json'}:
-            for f in old.iterdir():
-                f.unlink()
-            old.rmdir()
+    retire_backups(root)
     print('BACKUP_VERIFIED',out.name)
 
 
@@ -173,10 +276,7 @@ def audit(at):
                                  HAVING count(*)>1 LIMIT 1''').fetchone() is not None
     copies=sorted((HOME/'backups').glob('????????-??????'))
     current=copies[-1] if copies else None
-    manifest=read(current/'manifest.json') if current else {}
-    required={'prices.sqlite','reference.sqlite','legacy.sqlite','records.tar.gz'}
-    verified=set(manifest)==required and all((current/name).is_file() and
-        checksum(current/name)==manifest[name] for name in required)
+    verified=verified_backup(current)
     result=dict(integrity=integrity,foreignKeys=foreign,uniqueRevisions=not duplicates,
                 backup=current.name if current else None,checksumVerified=verified,
                 calendarThrough=store.cal.last,calendarCovers=store.cal.covers(local_day(at)),
