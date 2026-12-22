@@ -1,6 +1,8 @@
 """R1. Compare verified preopen inputs after the original deadline, outside the paper ledger."""
 from datetime import datetime
 import os
+import subprocess
+from datetime import date
 from pathlib import Path
 
 from mi_service.store import KST, decode, encode, instant, require
@@ -26,7 +28,16 @@ def add_titles(inputs, body, code, day, previous):
     return dict(inputs, KIS_TITLES=dict(cutoff=body['cutoff'], titles=body['titles']))
 
 
-def baseline(code, at):
+def validate_answer(answer, inputs):
+    ids = [key for key in ('PRICE','FRED','INDEX_CLOSE') if key in inputs]
+    subprocess.run([p.NODE, '--no-warnings', '--input-type=module', '-e',
+                    "import {plan} from './tools/pointb_session.mjs';import {readFileSync} from 'node:fs';"
+                    "plan(...JSON.parse(readFileSync(0,'utf8')))"],
+                   input=encode([answer, ids]).encode(), capture_output=True, check=True, timeout=10,
+                   env={'PATH':os.defpath})
+
+
+def baseline(code, at, previous):
     day = at.date().isoformat()
     base = supplement.original(WATCH_ROOT, code, day)
     plan = p.opinion(WATCH_ROOT, code, day, at)
@@ -42,15 +53,25 @@ def baseline(code, at):
             and all(req[key] == reply[key] == profile[key] for key in ('model','effort'))
             and req['start'] == reply['start'] and plan['answer'] == reply['answer']
             and req['web'] is reply['web'] and type(req['web']) is bool
+            and (req['web'] or (reply['web_searches'] == 0 and not reply['answer']['links']))
             and instant(day+'T07:30:00+09:00') <= instant(reply['start']) <= instant(reply['end'])
             <= instant(plan['completed']) < instant(day+'T08:50:00+09:00'))
     inputs = decode(prompt.rsplit('\n',1)[1])
     require(prompt.endswith('\n'+encode(inputs)))
     if 'CONTEXT' in inputs:
         require(code == p.OCI and inputs['CONTEXT']['symbol'] == code
-                and inputs['CONTEXT']['as_of'] == plan['asOf'])
+                and inputs['CONTEXT']['as_of'] == plan['asOf']
+                and instant(day+'T08:40:00+09:00') <= instant(plan['asOf']) <= instant(req['start']))
+        dates = [date.fromisoformat(row['date']) for row in inputs['PRICE']]
+        require(dates and dates == sorted(set(dates)) and dates[-1].isoformat() == previous)
+        for row in inputs.get('PREVIOUS_DECISIONS', []):
+            if 'date' in row:
+                require(date.fromisoformat(row['date']) <= dates[-1])
+        for row in inputs.get('INDEX_CLOSE', []):
+            require(instant(row['received']) <= instant(plan['asOf']) and row['observationDate'] < day)
     else:
         require(set(inputs) == {'PRICE'} and not req['web'])
+    validate_answer(plan['answer'], inputs)
     return plan, req, inputs
 
 
@@ -77,7 +98,7 @@ def compare(root, out, previous, *, clock=lambda:datetime.now(KST), infer=decide
             if body['quality']['status'] in ('THIN', 'MISSING'):
                 results[code] = body['quality']['status']
                 continue
-            plan, req, inputs = baseline(code, at)
+            plan, req, inputs = baseline(code, at, previous)
             evidence = add_titles(inputs, body, code, day, previous)
             now = clock()
             require(at <= now < end)
@@ -87,6 +108,7 @@ def compare(root, out, previous, *, clock=lambda:datetime.now(KST), infer=decide
                            web=False, timeout=min(160, (end-now).total_seconds()))
             require(now <= clock() < end and answer['links'] == [] and answer['evidence_ids']
                     and set(answer['evidence_ids']) <= set(inputs).intersection(('PRICE','FRED','INDEX_CLOSE')))
+            validate_answer(answer, inputs)
             changed = {key:[plan['answer'][key], answer[key]] for key in FIELDS
                        if plan['answer'].get(key) != answer.get(key)}
             write(folder/'difference.json', dict(day=day,ticker=code,inputVersion='KIS_COMPARE_V1',
