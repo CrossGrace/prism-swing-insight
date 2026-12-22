@@ -26,7 +26,7 @@ def window(code, day, previous):
     lower, upper = cutoff(previous), cutoff(day)
     if code not in WORDS or lower >= upper:
         raise ValueError('WINDOW')
-    if code in ('010060', '005850') and lower.date() < date(2026, 9, 10):
+    if code in ('010060', '005850') and lower.date() <= date(2026, 9, 10):
         raise ValueError('SEALED')
     return lower, upper
 
@@ -70,7 +70,7 @@ def headlines(fetch, code, day, previous):
 
 
 def quality(code, titles):
-    # Provisional display threshold until reviewed September calibration.
+    # Fixed display threshold; limited 2026-09-14 check documented in research/swing_news.
     tagged = sum(r['tagged'] is True for r in titles)
     hits = sum(any(word in r['title'].lower().replace(' ', '') for word in WORDS[code])
                for r in titles if r['tagged'] is True)
@@ -80,8 +80,22 @@ def quality(code, titles):
 
 def packet(code, day, previous, titles, index, flow, *, live=False, received=None):
     lower, upper = window(code, day, previous)
-    if any(not lower < datetime.fromisoformat(row['publishedAt']) <= upper for row in titles):
-        raise ValueError('OUTSIDE_CUTOFF')
+    if type(titles) is not list or len(titles) > 200:
+        raise ValueError('TITLES')
+    ids, texts = set(), set()
+    for row in titles:
+        if (not isinstance(row, dict) or set(row) != {'id', 'publishedAt', 'title', 'tagged'}
+                or row['tagged'] is not True
+                or any(not isinstance(row[k], str) or not row[k].strip() for k in ('id', 'title', 'publishedAt'))
+                or row['id'] != row['id'].strip() or row['title'] != ' '.join(row['title'].split())
+                or row['id'] in ids or row['title'] in texts):
+            raise ValueError('INVALID_TITLE')
+        published = datetime.fromisoformat(row['publishedAt'])
+        if (published.tzinfo is None or not lower < published <= upper
+                or published.astimezone(KST).isoformat() != row['publishedAt']):
+            raise ValueError('OUTSIDE_CUTOFF')
+        ids.add(row['id'])
+        texts.add(row['title'])
     body = dict(version=1, ticker=code, day=day, cutoff=upper.isoformat(),
                 origin='live' if live else 'reconstructed', decisionEligible=False,
                 numbers=[dict(id='KIS.0001', value=index, observedDay=previous, basis='market_close')],
@@ -127,9 +141,9 @@ def previous_value(fetch, previous, code):
 def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
     from tools.pointb_local import save
 
-    start = clock()
+    start = clock().astimezone(KST)
     day = start.date().isoformat()
-    deadline = start.replace(minute=35, second=0, microsecond=0)
+    deadline = cutoff(day).replace(minute=35)
     if not cutoff(day) <= start < deadline:
         raise ValueError('OUTSIDE_SLOT')
     folder = root/day
@@ -214,7 +228,9 @@ def main():
         raise TimeoutError
 
     signal.signal(signal.SIGALRM, timeout)
-    return daily(root, previous, health.minute_client(), health.kis, clock, timeout=4)
+    # A first pass has at most 20 calls including token issuance. At 2.5s
+    # including the client's 1.1s throttle, a punctual run leaves room to retry.
+    return daily(root, previous, health.minute_client(), health.kis, clock, timeout=2.5)
 
 
 if __name__ == '__main__':

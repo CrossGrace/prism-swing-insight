@@ -169,3 +169,24 @@ def test_cli_pipeline_shared_transport(tmp_path, monkeypatch):
     assert routes == ['tokenP'] + ['news-title']*3 + ['investor-trade-by-stock-daily']*3 + [
         'inquire-daily-indexchartprice']
     assert len(list((tmp_path/'references'/DAY).glob('*.json'))) == 3
+
+
+@pytest.mark.parametrize('hour,minute', [(13,3), (8,32), (8,35)])
+def test_slot_is_fixed(tmp_path, hour, minute):
+    with pytest.raises(ValueError, match='OUTSIDE_SLOT'):
+        k.daily(tmp_path, PREV, Client(), lambda *_: pytest.fail(),
+                lambda: NOW.replace(hour=hour, minute=minute), lambda _: pytest.fail())
+
+
+@pytest.mark.parametrize('code', ['010060', '005850'])
+def test_sealed_previous_session(code):
+    with pytest.raises(ValueError, match='SEALED'):
+        k.headlines(lambda *_: pytest.fail(), code, '2026-09-11', '2026-09-10')
+
+
+@pytest.mark.parametrize('bad', [None, {}, {'tagged':False}, {'id':''}, {'title':'   '},
+                                  {'publishedAt':'2026-12-21T08:31:01'}, {'extra':'ignored'}])
+def test_direct_packet_rejects_malformed_and_duplicate(bad):
+    row = dict(id='x',title='title',tagged=True,publishedAt=DAY+'T08:31:00+09:00')
+    with pytest.raises(ValueError):
+        k.packet('010060', DAY, PREV, [bad if bad is None else dict(row,**bad), row], None, (None,None))
