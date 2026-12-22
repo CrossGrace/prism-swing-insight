@@ -6,6 +6,7 @@ const symbols = ['034830','012800','009270'];
 const required = ['auth', ...symbols, '010060', 'services', 'disk', 'storage', 'gui', 'watch',
   'schedule', 'close010060', 'collect', 'verify', 'decision', 'r3', 'r4', 'final'];
 const checks = [...required, 'db1','archive','close005850','account','bars','company','early','mcp'];
+const firstChecks = {firstAuth:'auth', firstNxt:'nxt', firstBalance:'account'};
 const states = new Set(['ok','warn','error','unknown','wait']);
 const reasons = new Set(('nxtQuote checked timeout invalid offline identity restricted price emptyBook staleBook quote ' +
   'unconfigured balance incomplete cash auth service integrity backup sync close partial schedule missing hold waiting closed space warmup sessions history earlyHold archiveChart').split(' '));
@@ -22,7 +23,9 @@ export function projectHealth(data, now = Date.now()) {
   const selected = ['paper010060','paper005850','paper005930'].some(k=>k in data.rows);
   const active = ids => selected ? [...ids.filter(id=>id!=='r3' && id!=='r4'),
     'paper010060','paper005850','paper005930'] : ids;
-  const base=checkRows(data,now,stale,active('nxt' in data.rows ? [...checks,'nxt'] : checks),active(required).filter(id=>!['paper005850','paper005930'].includes(id)));
+  const extraChecks = 'nxt' in data.rows ? ['nxt'] : [];
+  if (Object.keys(firstChecks).some(id => id in data.rows)) extraChecks.push(...Object.keys(firstChecks));
+  const base=checkRows(data,now,stale,active([...checks,...extraChecks]),active(required).filter(id=>!['paper005850','paper005930'].includes(id)));
   const extra=observation(data,now,stale);
   if(extra.calendar && !stale && data.session){
     const alerts=Object.entries(extra.symbols).filter(([code,r])=>
@@ -48,35 +51,48 @@ function checkRows(data,now,stale,checks,required) {
         && Date.parse(at) <= now && Number.isSafeInteger(ms) && ms >= 0
         && (lastOk === null || stamp(lastOk) && Date.parse(lastOk) <= Date.parse(at)));
       const safe = {};
-      for (const k of id === 'nxt' ? ['price','bid','ask'] : ['price','regular','continuous','limit','unit','free','count','total','minute']) {
+      const nxt = id === 'nxt' || id === 'firstNxt';
+      if (id in firstChecks && state !== 'wait' && reason !== 'missing')
+        valid(data.session && at.slice(11,16)==='08:05' && Date.parse(at)<=Date.parse(data.at));
+      if (id === 'firstAuth' && state === 'ok') valid(reason === 'checked');
+      if (id === 'firstBalance' && state === 'ok') valid(reason === 'balance');
+      for (const k of nxt ? ['price','bid','ask'] : id in firstChecks ? [] : ['price','regular','continuous','limit','unit','free','count','total','minute']) {
         if (values[k] != null) {
           valid(Number.isSafeInteger(values[k]) && values[k] >= 0);
           safe[k] = values[k];
         }
       }
-      if (typeof values.day === 'string' && date.test(values.day)) safe.day = values.day;
+      if (!(id in firstChecks) && typeof values.day === 'string' && date.test(values.day)) safe.day = values.day;
       if (state === 'ok' && [...symbols,'010060'].includes(id))
         valid(reason === 'quote' && safe.price > 0 && safe.limit === safe.price && safe.unit > 0 && safe.day);
-      if (id === 'nxt' && state === 'ok')
+      if (nxt && state === 'ok')
         valid(reason === 'nxtQuote' && safe.price > 0 && safe.bid > 0 && safe.ask > safe.bid);
-      if (reason === 'balance') valid(id === 'account' && state === 'ok' && safe.total == null);
+      if (reason === 'balance') valid((id === 'account' || id === 'firstBalance') && state === 'ok' && safe.total == null);
       if (id === 'account' && (safe.total != null || safe.count != null))
         valid(safe.total === symbols.length && safe.count <= safe.total && (state === 'ok') === (safe.count === safe.total));
       if (reason === 'sessions') valid(state === 'ok' && safe.regular > 0 && safe.price > 0);
       rows[id] = {state,reason,at,ms,lastOk,values:safe};
     } catch (error) {
-      if(id !== 'nxt' && !id.startsWith('paper'))throw error;
+      if(id !== 'nxt' && !(id in firstChecks) && !id.startsWith('paper'))throw error;
       rows[id]={state:'unknown',reason:'missing',at:data.at,ms:0,lastOk:null,values:{}};
     }
   }
   const passed = id => rows[id].state === 'ok';
   const count = symbols.filter(passed).length;
   const sampled = symbols.some(id => !['wait','unknown'].includes(rows[id].state));
-  const issues = checks.filter(id => ['warn','error'].includes(rows[id].state));
-  const down = issues.some(id => rows[id].state === 'error' && id !== 'nxt' && !symbols.includes(id))
+  // Preserve the original row. A later successful check can clear only its own alert.
+  for (const [id,follow] of Object.entries(firstChecks)) {
+    const first=rows[id], later=rows[follow];
+    if (first && ['error','warn','unknown'].includes(first.state) && first.reason!=='missing'
+        && later?.state==='ok' && later.at.slice(11,16)==='08:30' && later.at>first.at
+        && (follow!=='account' || later.reason==='balance' || later.values.total===symbols.length))
+      first.recoveredAt=later.at;
+  }
+  const issues = checks.filter(id => !rows[id].recoveredAt && ['warn','error'].includes(rows[id].state));
+  const down = issues.some(id => rows[id].state === 'error' && id !== 'nxt' && id !== 'firstNxt' && !symbols.includes(id))
     || sampled && count < 2;
   const state = stale ? 'unknown' : down ? 'error' : issues.length ? 'warn'
-    : checks.some(id => rows[id].state === 'unknown') ? 'unknown' : 'ok';
+    : checks.some(id => rows[id].state === 'unknown' && !rows[id].recoveredAt) ? 'unknown' : 'ok';
   const ready = !stale && data.session && required.every(passed)
     && (rows.bars.state === 'wait' || passed('bars'));
   return {at:data.at, session:data.session, stale, rows, state, issues:issues.length,

@@ -246,6 +246,8 @@ def observe(home,root,at,previous,session,following,rows,old,manual=False):
     if session:
         phase='PLAN' if not slot else 'PREOPEN' if slot<opening else 'INTRADAY' if slot<closing else 'MARKED'
     visits=['07:40','08:22','08:39','08:57','09:16','12:16','15:51','17:01','20:31']
+    if opening=='09:00':
+        visits.insert(1,'08:06')
     if opening=='10:00':
         visits=sorted([v for v in visits if v not in ('08:39','09:16')]+['09:39','10:16'])
     if day==ORDER_DAY:
