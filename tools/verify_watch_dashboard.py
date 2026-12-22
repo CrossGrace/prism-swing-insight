@@ -196,7 +196,12 @@ def verify(root):
                 expect(card.locator('strong')).to_have_text('R4 | Astra 6.3 Medium')
                 expect(page.locator('.oci-detail').first).to_contain_text('Luna 6 · max')
                 page.goto(url+'#/paper-policy/'+code)
-                expect(page.locator('.forward-paper > strong')).to_have_text('자동 갱신 · R4 | Astra 6.3 Medium')
+                expect(page.locator('.watch-summary')).to_be_visible()
+                expect(page.locator('.forward-paper, .forward-actions')).to_have_count(0)
+                page.goto(url+'#/agentic-decision/'+code)
+                page.get_by_text('모의 운용 관리',exact=True).click()
+                expect(page.locator('.forward-actions select')).to_have_value('r4')
+                expect(page.locator('.forward-actions option[value=r4]')).to_have_text('R4 | Astra 6.3 Medium')
                 assert writes==[dict(model='gpt-6-luna',effort='max',revision=0),
                                 dict(model='gpt-6.3-astra',effort='medium',revision=1)]
                 assert not errors,errors

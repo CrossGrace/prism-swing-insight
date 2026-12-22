@@ -342,7 +342,7 @@ async function readPatterns(root, study, days, r3Dir, studyDir) {
   const report=JSON.parse(await readFile(path,'utf8'));
   const view=patternStudy(report,study);
   if (days) {
-    view.r4=await optional(()=>readR4(root,days,report,studyDir));
+    view.r4=await optional(()=>readR4(root,days,report,studyDir,study));
     if (r3Dir) view.r3=await optional(()=>readR3(r3Dir,days,study,report.signals));
     view.ledgers={};
     for (const method of candidates)
@@ -385,7 +385,7 @@ export function r4Ledger(days,signals,answers) {
     ...verifiedLedger(days,run,saved)};
 }
 
-async function readR4(root,days,report,studyDir) {
+async function readR4(root,days,report,studyDir,study) {
   const dir=join(root,'paper','r4');
   async function load(name) {
     const path=join(dir,name);
@@ -407,6 +407,8 @@ async function readR4(root,days,report,studyDir) {
   const view=r4Ledger(days,report.signals,answers);
   // Attribute the frozen replay only from its original responses.
   view.modelLabel=labels.has(null)?null:labels.size===1?[...labels][0]:'여러 모델';
+  if(study.days.length===answers.length && study.days.every((d,i)=>d.date===days[i+1].date &&
+      d.action===answers[i].action && d.risk===answers[i].risk))study.modelLabel=view.modelLabel;
   view.latest=await optional(async()=>{
     const x=await load('latest.json');
     requireValue(x.policy==='R4' && x.firstDay===view.firstDay && x.mode==='PAPER_ONLY' &&

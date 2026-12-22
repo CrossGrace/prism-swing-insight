@@ -245,32 +245,41 @@ function nextDecisionLabel(policy,setting,fallback) {
   return policyModelLabel(policy,name && name+' · '+setting.effort,fallback);
 }
 
-function forwardPanel({forward:f,ticker,decisionModel}) {
-  const root=panel('모의 운용 · '+ticker);
-  root.classList.add('forward-paper');
-  content.prepend(root);
+function paperControls(card,ticker) {
+  const box=add(card,'details',null,'paper-settings');
+  add(box,'summary','모의 운용 관리');
+  const root=add(box,'div');
+  box.ontoggle=async()=>{
+    root.replaceChildren();
+    if(!box.open)return;
+    const holder=add(root,'div','불러오는 중입니다.');
+    try {
+      const r=await fetch('/api/gui/v1/snapshot?'+new URLSearchParams({ticker,view:'paper-policy'}),{cache:'no-store'});
+      const data=await r.json();
+      if(!r.ok || !data.forward?.editable || data.ticker!==ticker)throw Error();
+      if(!holder.isConnected)return;
+      holder.replaceChildren();
+      forwardPanel(holder,data);
+    } catch {holder.textContent='모의 운용 설정을 확인하지 못했습니다.';}
+  };
+}
+
+function forwardPanel(root,{forward:f,ticker,decisionModel}) {
   const names={s1:'S1 · 삼성전자 반등 확인',r4:'R4 · 평가금 복리',r3:'R3 · 장중 비교',base:'고정 Point B',trial:'Point B + Agentic',
     pattern:'유사 패턴',drop:'급락 폭',flow:'거래량·약세 회피',rebound:'반등 확인'};
   const labels={PREOPEN:'장전',INTRADAY:'장중',MARKED:'마감',MISSING:'갱신 보류',UNKNOWN:'미확인'};
   const at=s=>new Date(s).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12:false});
   const krw=n=>Math.round(n).toLocaleString('ko-KR')+'원';
-  const active=add(root,'strong');
-  function showActive(setting) {
-    active.textContent='자동 갱신 · '+nextDecisionLabel(f.policy,setting,names[f.policy]);
-  }
-  showActive(decisionModel);
-  add(root,'p','다른 정책은 요청할 때만 계산합니다. 아래 과거 재생 결과는 별도 기록입니다.');
   const controls=add(root,'div',null,'forward-actions');
   const select=add(controls,'select');
   select.setAttribute('aria-label','모의 운용 확인 정책');
-  for(const row of f.items)add(select,'option',names[row.policy]).value=row.policy;
+  for(const row of f.items)add(select,'option',nextDecisionLabel(row.policy,decisionModel,names[row.policy])).value=row.policy;
   select.value=f.policy;
   const detail=add(root,'div'), status=add(root,'p');
   status.setAttribute('role','status');
   const editable=f.editable && ['127.0.0.1','localhost','[::1]'].includes(location.hostname);
   const once=button(controls,'한 번만 갱신',()=>save('update'));
   const pin=button(controls,'자동 운용으로 지정',()=>save('select'));
-  if(!editable){once.hidden=pin.hidden=true;add(root,'small','정책 변경과 일회 갱신은 로컬 대시보드에서 가능합니다.');}
   function show(){
     const row=f.items.find(x=>x.policy===select.value), b=row.book;
     pin.disabled=row.policy===f.policy;
@@ -308,9 +317,15 @@ function forwardPanel({forward:f,ticker,decisionModel}) {
         const latest=await r.json();
         if(!latest.forward || latest.ticker!==ticker)throw Error();
         f=latest.forward;
-        showActive(latest.decisionModel);
+        if(reply.ok && root.isConnected){
+          await refresh();
+          const settings=content.querySelector('.paper-settings');
+          if(settings && $('#ticker').value===ticker)
+            add(settings.parentElement,'p',action==='select'?'자동 운용 정책을 저장했습니다.':'선택한 정책만 갱신했습니다.').setAttribute('role','status');
+          return;
+        }
         show();
-        status.textContent=reply.ok?(action==='select'?'자동 운용 정책을 저장했습니다.':'선택한 정책만 갱신했습니다.'):'갱신을 확인하지 못했습니다. 기존 기록을 보존했습니다.';
+        status.textContent='갱신을 확인하지 못했습니다. 기존 기록을 보존했습니다.';
       }
     } catch {status.textContent='결과를 확인하지 못했습니다. 다시 조회해 주세요.';}
     finally {select.disabled=once.disabled=false;pin.disabled=select.value===f.policy;}
@@ -369,6 +384,8 @@ function decisionModelPanel(setting,policy) {
       if (!response.ok || saved.model!==body.model || saved.effort!==body.effort || saved.revision!==body.revision+1)
         throw Error();
       setting=saved;
+      const settings=content.querySelector('.paper-settings');
+      if(settings)settings.open=false;
       updateLabel();
       model.disabled=effort.disabled=false;
       status.textContent='저장했습니다. 다음 장전 판단부터 적용합니다.';
@@ -382,7 +399,6 @@ function decisionModelPanel(setting,policy) {
 
 function render(data) {
   renderContent(data);
-  if(data.forward && data.view==='paper-policy')forwardPanel(data);
   if(data.paperDecision && data.view==='agentic-decision'){
     const {policy,scheduled,book}=data.paperDecision;
     const card=panel('정기 모의투자 · '+data.ticker+' · '+policy.toUpperCase());
@@ -400,7 +416,9 @@ function render(data) {
       add(card,'p','모의 평가금 '+Math.round(book.equity).toLocaleString('ko-KR')+'원 · 보유 '+book.shares+'주 · 주식 비중 '+
         (book.weight===null?'미확인':book.weight.toFixed(2)+'%'));
     }else add(card,'p','확인된 모의 원장이 없습니다.');
-    add(card,'a','모의 체결과 수익률 보기 ↗').href='#/paper-policy/'+data.ticker;
+    if(data.decisionModel?.editable && ['127.0.0.1','localhost','[::1]'].includes(location.hostname))
+      paperControls(card,data.ticker);
+    add(card,'a','과거 모의 체결과 수익률 보기 ↗').href='#/paper-policy/'+data.ticker;
   }
   if(data.view==='agentic-decision' && data.decisionModel)decisionModelPanel(data.decisionModel,data.paperDecision?.policy);
 }

@@ -188,6 +188,66 @@ function verifiedLabel(profile,row,audit) {
   return label;
 }
 
+// A legacy R3 publication has one saved blind response per planned session.
+async function r3Label(dir,ticker,audit) {
+  try {
+    const folder=join(dir,'blind');
+    if(!(await lstat(folder)).isDirectory())return null;
+    const pin=await json(folder,'pin');
+    if(pin.ticker!==ticker || pin.mode!=='masked-price-only')return null;
+    const label=modelLabel(pin), plans=Object.entries(audit.audit.plans);
+    if(!label || !plans.length || plans.length>500)return null;
+    for(const [date,op] of plans) {
+      if(!day(date) || !(await lstat(join(folder,date))).isDirectory())return null;
+      const r=await json(join(folder,date),'answer');
+      const a=r.answer;
+      if(r.web!==false || modelLabel(r)!==label || !isDeepStrictEqual(a.evidence_ids,['PRICE']) ||
+         (a.action!=='AVOID' && a.risk!=='HIGH')!==(op.status==='ALLOW') ||
+         Math.abs(10*a.entryFactor-op.entryDip)>1e-8 || !Number.isFinite(a.entryFactor))return null;
+    }
+    return label;
+  } catch {return null;}
+}
+
+// S1 uses the same two preopen decisions as R4. The digest binds each ledger
+// to the exact R4 responses, dates, minute source, signals and cost assumptions.
+async function samsungStudies(dir,row,audit,view,watch,profiles,studies) {
+  let file;
+  try {
+    file=await json(dir,'s1-models');
+    const variants=file.models;
+    if(file.ticker!=='005930' || file.policy!=='005930.S1' || file.mode!=='PRICE_ONLY_RESEARCH' ||
+       file.version!==1 || file.decisionEligible!==false || file.synthetic ||
+       !Array.isArray(variants) || variants.length!==profiles.length)throw Error('INVALID_S1');
+    for(const [i,{normal,stress,digest}] of variants.entries()) {
+      const input=JSON.stringify([file.policy,profiles[i].digest,normal,stress]);
+      if(createHash('sha256').update(input).digest('hex')!==digest)throw Error('INVALID_S1_BINDING');
+      for(const band of [normal,stress])
+        if(band.fills.some(f=>f.side==='buy' && studies[i].invalidDates?.includes(f.date)))throw Error('INVALID_S1_BUY');
+    }
+    const runs=await archiveRuns(dir,'005930',row,audit,variants);
+    const models=studies.map((study,i)=>{
+      const item={candidatePolicy:'S1',modelLabel:study.modelLabel,completed:study.completed,invalidDates:study.invalidDates};
+      if(view==='agentic-decision') {
+        item.plans=study.plans.map(p=>({...p,entryDip:p.entryDip===null?null:p.entryDip*7/10}));
+      } else for(const band of ['normal','stress']) {
+        const r=runs.find(x=>x.id===band+'-s1-'+i);
+        item[band]={candidate:{...fields(r,'net drawdown count wins losses winRate avgWin avgLoss payoff'),
+          trades:r.settlements.map((t,j)=>({...t,reason:text(variants[i][band].metrics.trades[j].reason)}))}};
+      }
+      return item;
+    });
+    if(view==='paper-policy')for(const band of ['normal','stress']) {
+      const at=watch.runs.findIndex(r=>r.id===band+'-candidate');
+      watch.runs.splice(at,0,...runs.filter(r=>r.id.startsWith(band+'-')));
+    }
+    watch.s1=models;
+    watch.s1Status='COMPLETE';
+  } catch(err) {
+    if(err.code!=='ENOENT' || file)watch.s1Status='UNVERIFIED';
+  }
+}
+
 async function compareModels(dir,ticker,row,audit,view,watch,original) {
   let pair;
   try {
@@ -219,6 +279,8 @@ async function compareModels(dir,ticker,row,audit,view,watch,original) {
     original.modelLabel=baseLabel;
     watch.additional={...extra,modelLabel:label};
     watch.comparisonStatus='COMPLETE';
+    if(ticker==='005930')await samsungStudies(dir,row,audit,view,watch,
+      [pair.original,pair.additional],[original,watch.additional]);
   } catch(err) {
     if(err.code!=='ENOENT' || pair)watch.comparisonStatus='UNVERIFIED';
   }
@@ -304,6 +366,8 @@ export async function watchSnapshot(root,query) {
       }
       if(result?.candidatePolicy==='R4' && ['paper-policy','agentic-decision'].includes(view))
         await compareModels(dir,ticker,row,audit,view,watch,result);
+      if(result?.status==='COMPLETE' && !result.candidatePolicy && ['paper-policy','agentic-decision'].includes(view))
+        result.modelLabel=await r3Label(dir,ticker,audit);
       return result;
     });
   }
