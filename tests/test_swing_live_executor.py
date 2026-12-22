@@ -955,6 +955,23 @@ def test_overnight_remainder_requires_confirmed_expiry(market, monkeypatch, repo
         assert not next_day.carry().open()
 
 
+
+
+@pytest.mark.parametrize('age', [1, 2])
+def test_time_exit_at_twenty_minutes_before_close(market, age):
+    ex = market.start()
+    ex.tick()
+    market.tick(ex, 158000)
+    ex.s.position['entry'] = (market.now-timedelta(days=age)).date().isoformat()
+    ex.s.session['age'] = age
+    market.now = market.now.replace(hour=15, minute=9, second=0)
+    market.tick(ex, 158000, wait=0)
+    assert not ex.s.open(SELL)
+    market.tick(ex, 158000, wait=60)
+    assert [o.reason for o in ex.s.open(SELL)] == (['TIME'] if age == 2 else [])
+    assert ex.last == 15*60+19
+
+
 @pytest.mark.parametrize('fault',['failed-news','telegram','invalid-ai','revoke','missing-plan','normal'])
 def test_saved_preflight_at_final_gate(market, monkeypatch, fault):
     from tools import swing_preflight as pf

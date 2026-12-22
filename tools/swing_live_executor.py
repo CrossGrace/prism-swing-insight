@@ -540,7 +540,7 @@ class Executor:
         if not s.exit:
             reason = ('STOP' if lv['stop'] and price <= lv['stop'] else
                       'EMERGENCY_STOP' if lv['emergency'] and price <= lv['emergency'] else
-                      'TIME' if lv['lastDay'] and minute >= self.last else
+                      'TIME' if lv['lastDay'] and minute >= self.close-20 else
                       'TEST' if self.policy == ONE_SHARE else None)
             if reason:
                 self.ledger.log('exit', reason=reason)
