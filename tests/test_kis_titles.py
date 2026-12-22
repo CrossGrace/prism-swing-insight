@@ -190,3 +190,41 @@ def test_direct_packet_rejects_malformed_and_duplicate(bad):
     row = dict(id='x',title='title',tagged=True,publishedAt=DAY+'T08:31:00+09:00')
     with pytest.raises(ValueError):
         k.packet('010060', DAY, PREV, [bad if bad is None else dict(row,**bad), row], None, (None,None))
+
+
+def test_no_eligible_titles_is_not_a_transport_failure(tmp_path, capsys):
+    def kis(client, api, tr, params):
+        if tr == k.PROVIDER:
+            code = params['FID_INPUT_ISCD']
+            return dict(output=[] if code == '005850' else [article(1,'005930')])
+        return dict(output2=[dict(stck_bsop_date='20261218', bstp_nmix_prpr='10',
+                                  frgn_ntby_qty='1', orgn_ntby_qty='0')])
+    waits = []
+    assert k.daily(tmp_path, PREV, Client(), kis, lambda: NOW, waits.append) == 0
+    assert waits == [60]
+    log = capsys.readouterr().out
+    assert 'NO_MATCH' in log and 'EMPTY' in log
+    assert json.loads((tmp_path/DAY/'010060.json').read_text())['quality']['status']=='MISSING'
+
+
+@pytest.mark.parametrize('mode', ['timeout','invalid'])
+def test_empty_then_failure_is_still_a_failure(tmp_path, capsys, mode):
+    count = 0
+    def fetch(client, api, tr, params):
+        nonlocal count
+        if tr != k.PROVIDER:
+            return dict(output2=[dict(stck_bsop_date='20261218', bstp_nmix_prpr='10',
+                                      frgn_ntby_qty='1', orgn_ntby_qty='0')])
+        code = params['FID_INPUT_ISCD']
+        if code != '010060':
+            return dict(output=[article(1,code)])
+        count += 1
+        if count == 1:
+            return dict(output=[])
+        if mode == 'timeout':
+            raise TimeoutError('sensitive')
+        return dict(output=[article(1,tm='880099')])
+    assert k.daily(tmp_path, PREV, Client(), fetch, lambda: NOW, lambda _:None)==1
+    log = capsys.readouterr().out
+    assert ('TIMEOUT' if mode=='timeout' else 'INVALID_RESPONSE') in log
+    assert 'sensitive' not in log and count == 2

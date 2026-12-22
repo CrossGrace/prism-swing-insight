@@ -89,6 +89,17 @@ function checkRows(data,now,stale,checks,required) {
   // Preserve the original row. A later successful check can clear only its own alert.
   for (const [id,follow] of Object.entries(firstChecks)) {
     const first=rows[id], later=rows[follow];
+    const retry=data.firstRetry?.[id];
+    const auth=data.firstRetry?.firstAuth;
+    if (rows.firstAuth?.state==='error' && first && ['error','unknown'].includes(first.state)
+        && first.reason!=='missing' && auth?.state==='ok' && auth.reason==='checked'
+        && retry?.state==='ok' && retry.at===auth.at && stamp(retry.at)
+        && retry.at.startsWith(data.date+'T08:06:') && Date.parse(retry.at)<=Date.parse(data.at)
+        && Date.parse(retry.at)-Date.parse(first.at)>=61000
+        && retry.reason===({firstAuth:'checked',firstNxt:'nxtQuote',firstBalance:'balance'})[id]) {
+      first.recoveredAt=retry.at;
+      continue;
+    }
     if (first && ['error','warn','unknown'].includes(first.state) && first.reason!=='missing'
         && later?.state==='ok' && later.at.slice(11,16)==='08:30' && later.at>first.at
         && (follow!=='account' || later.reason==='balance' || later.values.total===symbols.length))

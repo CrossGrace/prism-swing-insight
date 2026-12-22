@@ -217,3 +217,16 @@ test('the badge uses shared causes, keeps unknowns visible and leaves reference 
   d.system.counts.error=1;
   assert.equal(healthTally(d).text,'시스템 미확인');
 });
+
+test('08:06 authenticated recheck cannot rewrite or predate the first failure', () => {
+  const d=sample(), check=()=>projectHealth(d,now);
+  const first={...d.rows.auth,at:'2026-12-21T08:05:15+09:00',lastOk:null,state:'error',reason:'invalid',values:{}};
+  d.rows.firstAuth=first;
+  d.rows.auth={...first};
+  const retry={...first,state:'ok',reason:'checked',at:'2026-12-21T08:06:20+09:00'};
+  d.firstRetry={firstAuth:retry};
+  assert.equal(check().rows.firstAuth.state,'error');
+  assert.equal(check().rows.firstAuth.recoveredAt,retry.at);
+  retry.at='2026-12-21T08:06:01+09:00';
+  assert.equal(check().rows.firstAuth.recoveredAt,undefined);
+});
