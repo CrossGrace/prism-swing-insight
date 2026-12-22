@@ -182,3 +182,22 @@ test('08:05 checks are independent, private and preserve failures after 08:30', 
   delete d.rows.firstAuth;
   assert.equal(check().rows.firstAuth.state,'unknown');
 });
+
+test('an unopened 08:30 book is waiting, while a recorded failure stays a fault', () => {
+  const d=sample(), check=()=>projectHealth(d,now);
+  for (const id of ['034830','012800','009270','010060'])
+    Object.assign(d.rows[id],{state:'wait',reason:'emptyBook'});
+  Object.assign(d.rows.account,{state:'wait',reason:'emptyBook',values:{count:0,total:3}});
+  d.rows.mcp={...d.rows.gui};
+  assert.deepEqual([check().state,check().issues,check().faults],['ok',0,0]);
+  assert.equal(check().rows['010060'].reason,'emptyBook');
+  assert.equal(check().paperReady,false);
+  Object.assign(d.rows.verify,{state:'warn',reason:'missing'});
+  assert.deepEqual([check().state,check().issues,check().faults],['warn',1,0]);
+  Object.assign(d.rows.collect,{state:'error',reason:'missing'});
+  assert.deepEqual([check().state,check().issues,check().faults],['error',2,1]);
+  // Losing two real quotes is still an outage.
+  for (const id of ['034830','012800'])Object.assign(d.rows[id],{state:'warn',reason:'price'});
+  Object.assign(d.rows.collect,{state:'ok',reason:'checked'});
+  assert.equal(check().state,'error');
+});

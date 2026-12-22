@@ -156,7 +156,9 @@ def quote(client, code, previous, at, session):
         return result('warn', 'price', **data)
     top = book['output1']
     if not any(number(x) for x in (top['askp1'], top['bidp1'], book['output2']['antc_cnpr'])):
-        return result('warn', 'emptyBook', **data)
+        # KRX starts filling the book at 08:30. Empty before the open is expected, not a fault.
+        waiting = isinstance(session, dict) and at.strftime('%H:%M') < session['open']
+        return result('wait' if waiting else 'warn', 'emptyBook', **data)
     if session:
         stamp = datetime.strptime(top['aspr_acpt_hour'], '%H%M%S').time()
         age = (at - datetime.combine(at.date(), stamp, KST)).total_seconds()
@@ -165,6 +167,10 @@ def quote(client, code, previous, at, session):
     if number(q['aspr_unit']) != tick(number(q['stck_prpr'])):
         return result('warn', 'price', **data)
     return result(reason='quote', **data)
+
+
+def waiting_book(row):
+    return row.get('state') == 'wait' and row.get('reason') == 'emptyBook'
 
 
 def account_ids(account_id, product):
@@ -224,7 +230,7 @@ def account(client, rows, *, penny_test=False):
 
     def buying_power(code):
         if rows[code]['state'] != 'ok':
-            return result('warn', 'incomplete')
+            return result('wait', 'emptyBook') if waiting_book(rows[code]) else result('warn', 'incomplete')
         limit = rows[code]['values']['limit']
         cash = kis(client, 'trading/inquire-psbl-order', 'TTTC8908R', dict(
             **ids, PDNO=code, ORD_UNPR=str(limit), ORD_DVSN='00',
@@ -236,7 +242,7 @@ def account(client, rows, *, penny_test=False):
     # Keep account inquiries separate from the broader paper quote universe.
     checks = [measure(lambda code=code: buying_power(code), datetime.now(KST), {}) for code in PENNY]
     passed = sum(r['state'] == 'ok' for r in checks)
-    worst = max(checks, key=lambda r: ('ok', 'warn', 'error').index(r['state']))
+    worst = max(checks, key=lambda r: ('ok', 'wait', 'warn', 'error').index(r['state']))
     return result(worst['state'], worst['reason'], count=passed, total=len(PENNY))
 
 
@@ -441,7 +447,9 @@ def automation(at, session, add):
     def step(name, ready):
         d = read(PAPER/'status'/day/(name+'.json'))
         if d.get('date') != day or d.get('status') not in ready:
-            return result('warn', 'missing')
+            # A recorded failure is a fault. An absent or partial result is not proven to be one.
+            failed = d.get('date') == day and d.get('status') == 'FAILED'
+            return result('error' if failed else 'warn', 'missing')
         return result()
 
     def final():
@@ -507,7 +515,8 @@ EARLY = ('services', 'storage', 'gui', 'schedule', 'auth', *QUOTES, 'nxt', 'watc
 
 
 def early(rows, *, include_nxt=True):
-    checks = [key for key in EARLY if key != 'nxt' or include_nxt]
+    # A book that has not opened yet is neither passed nor blocked: leave it out of the total.
+    checks = [key for key in EARLY if (key != 'nxt' or include_nxt) and not waiting_book(rows.get(key, {}))]
     blocked = sum(rows.get(k, {}).get('state') != 'ok' for k in checks)
     return result('warn' if blocked else 'ok', 'earlyHold' if blocked else 'checked',
                   count=len(checks)-blocked, total=len(checks))
