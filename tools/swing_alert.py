@@ -1,0 +1,309 @@
+"""Private Telegram fault alerts for Swing. Nothing is sent unless PRISM_SWING_ALERTS=on.
+
+Delivery reuses prism_core.ops_alert (maintenance chat only). This module adds what a timer needs:
+one message per new fault, a recovery message, an hourly limit and a record of confirmed delivery.
+"""
+import argparse
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+import fcntl
+from importlib.util import find_spec
+import json
+import os
+from pathlib import Path
+import re
+import stat
+
+from prism_core import ops_alert
+from prism_core.log_redaction import redact
+from tools import swing_health as h
+from tools.pointb_local import save
+
+HOME = h.HOME.parent/'prism-swing-alert'
+LIVE = h.HOME.parent/'prism-live-oci'
+FEED = h.HOME.parent/'prism-feed/latest.json'
+CONFIG = Path.home()/'.config/prism-alert/telegram.env'
+KEYS = ('PRISM_SWING_ALERTS', 'OPS_ALERT_BOT_TOKEN', 'OPS_ALERT_CHAT_ID')
+REPEAT = timedelta(hours=6)  # Same interval as tools/ops_watchdog.py.
+HOURLY_LIMIT = 6
+STALE = timedelta(minutes=5)
+LABELS = {
+    'auth': '한투 인증', 'firstAuth': '08:05 한투 인증', 'account': '계좌 조회', 'firstBalance': '08:05 잔고 조회',
+    h.OCI: 'OCI홀딩스 시세', 'services': '서비스·예약', 'storage': '시세 DB·백업', 'gui': '대시보드',
+    'mcp': 'MCP', 'db1': 'DB1 일봉', 'watch': '관심종목 시세', 'archive': '시황 보관소', 'schedule': '장전 작업 예약',
+    'collect': '장전 자료 수집', 'verify': '장전 자료 검증', 'decision': 'AI 판단', 'final': '장전 최종 대조'}
+REASONS = {
+    'timeout': '응답이 늦습니다', 'offline': '연결하지 못했습니다', 'invalid': '응답이 올바르지 않습니다',
+    'service': '중지된 항목이 있습니다', 'missing': '작업이 실패했습니다', 'identity': '다른 종목이 응답했습니다',
+    'integrity': 'DB 검사를 통과하지 못했습니다', 'backup': '백업 검증에 실패했습니다', 'schedule': '예약이 꺼져 있습니다'}
+
+
+CHECK_NAMES = {
+    'session': '거래일', 'events': '배당락·신규 매수 제한 일정', 'stock': '거래 제한', 'daily_bar': '전일 시세',
+    'preopen_data': '장전 자료', 'broker_login': '한투 로그인', 'broker_balance': '계좌 확인',
+    'broker_cash': '주문 가능 여부', 'broker_debt': '신용·미수 확인', 'broker_orders': '미체결 조회',
+    'reconcile': '보유분 대조', 'ai_decision': '당일 AI 판단', 'loss_limit': '손실 한도',
+    'kill_switch': '비상 정지', 'alert': '알림 시험', 'sleep': '절전·로그인', 'disk': '디스크 여유',
+    'clock': '시계 오차', 'approval': '당일 승인', 'system_ready': '시스템 시험'}
+
+
+def settings():
+    """Load the private file. The environment wins, and values are never returned or logged."""
+    try:
+        info = CONFIG.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError('alert settings permissions')
+    for line in CONFIG.read_text().splitlines():
+        key, found, value = line.partition('=')
+        if found and key.strip() in KEYS:
+            os.environ.setdefault(key.strip(), value.strip().strip('"\''))
+
+
+def channel():
+    """Return why nothing can be sent, or None when the channel is usable."""
+    try:
+        settings()
+    except (OSError, ValueError):
+        return '알림 설정 파일을 읽지 못했거나 파일 권한이 안전하지 않습니다.'
+    if os.environ.get('PRISM_SWING_ALERTS', '').strip().lower() != 'on':
+        return '알림 발송이 꺼져 있습니다.'
+    if not all(ops_alert._target()):
+        return '텔레그램 알림 설정이 없습니다.'
+    if find_spec('httpx') is None:
+        return '알림 전송에 필요한 httpx가 설치되어 있지 않습니다.'
+    return None
+
+
+def clean(text):
+    """Last guard before sending: no token, account, order number or amount."""
+    text = re.sub(r'\d[\d,.]*\s*[천만억]*\s*원', '(금액 생략)', redact(text))
+    return re.sub(r'\d{1,3}(?:,\d{3})+|\d{5,}(?:-\d+)*', '(숫자 생략)', text)
+
+
+def read(path):
+    data = json.loads(path.read_bytes())
+    if not isinstance(data, dict):
+        raise ValueError('record')
+    return data
+
+
+def load():
+    """A missing record is an empty one. A damaged record is an error, not an empty one."""
+    try:
+        data = read(HOME/'state.json')
+    except FileNotFoundError:
+        return dict(active={}, deliveries=[])
+    if not isinstance(data['active'], dict) or not isinstance(data['deliveries'], list):
+        raise ValueError('record')
+    return data
+
+
+@contextmanager
+def record():
+    HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (HOME/'run.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            state = load()
+        except (ValueError, KeyError):
+            # Keep the damaged file for review. Alerts must go on without it.
+            os.replace(HOME/'state.json', HOME/'state.damaged.json')
+            state = dict(active={}, deliveries=[])
+        yield state
+        save(HOME/'state.json', state)
+
+
+def deliver(state, at, kind, keys, text, sender):
+    try:
+        ok = channel() is None and (sender or ops_alert.send_ops_alert_sync)(clean(text)) is True
+    except Exception:
+        ok = False
+    state['deliveries'] = [*state['deliveries'], dict(
+        at=at.isoformat(timespec='seconds'), kind=kind, keys=sorted(keys), delivered=ok)][-200:]
+    return ok
+
+
+def title(at):
+    return f'[PRISM 스윙] {at:%m/%d %H:%M}'
+
+
+def test(at, sender=None):
+    """Send the daily test once. Only a confirmed delivery counts."""
+    with record() as state:
+        if tested(state, at) is True:
+            return True
+        if sum(d['kind'] == 'test' and at-datetime.fromisoformat(d['at']) < timedelta(hours=1)
+               for d in state['deliveries']) >= HOURLY_LIMIT:
+            return False
+        return deliver(
+            state, at, 'test', [], title(at)+'\n오늘 알림 시험입니다. 장애가 생기면 이 대화방으로 알려 드립니다.', sender)
+
+
+def tested(state, at):
+    """True or False for today's latest delivery evidence. None when there is no test today."""
+    today = [d for d in state['deliveries'] if d['at'][:10] == at.date().isoformat()]
+    if any(datetime.fromisoformat(d['at']) > at for d in today):
+        return None
+    if not any(d['kind'] == 'test' for d in today):
+        return None
+    return any(d['kind'] == 'test' and d['delivered'] is True for d in today) and today[-1]['delivered'] is True
+
+
+def update(faults, at, sender=None):
+    """Send new faults and recoveries as one message. An unconfirmed message is retried on the next run."""
+    if channel():
+        return False
+    day = at.date().isoformat()
+    with record() as state:
+        # Yesterday's decision or executor state did not recover just because the date changed.
+        active = state['active'] = {k: v for k, v in state['active'].items()
+                                    if v['day'] == day or k.startswith('health')}
+        fresh = {k: text for k, text in faults.items() if k not in active or active[k]['text'] != text
+                 or k != 'preflight' and at-datetime.fromisoformat(active[k]['at']) >= REPEAT}
+        gone = [k for k in active if k not in faults and k != 'preflight']
+        if not fresh and not gone:
+            return True
+        recent = [d for d in state['deliveries'] if at-datetime.fromisoformat(d['at']) < timedelta(hours=1)]
+        # Reserve room for a new live incident, but never retry it without a cap.
+        urgent = any(k.startswith('live') for k in fresh)
+        if len(recent) >= (HOURLY_LIMIT if urgent else HOURLY_LIMIT-1):
+            return False
+        lines = [text if k == 'preflight' else '[장애] '+text for k, text in fresh.items()]
+        lines += ['[복구] '+active[k]['text'] for k in gone]
+        ok = deliver(state, at, 'fault', [*fresh, *gone], '\n'.join([title(at), *lines]), sender)
+        if ok:
+            active.update({k: dict(text=text, day=day, at=at.isoformat(timespec='seconds'))
+                           for k, text in fresh.items()})
+            for k in gone:
+                del active[k]
+        return ok
+
+
+def recent(value, at, limit):
+    return timedelta(seconds=-5) <= at-datetime.fromisoformat(value) <= limit
+
+
+def health(at):
+    try:
+        data = read(h.HOME/'latest.json')
+        if not recent(data['at'], at, timedelta(minutes=12)):
+            return {'health': '상태 점검이 멈췄습니다.'}
+        rows = data['rows']
+        # The 08:30 check supersedes 08:05. Practice penny quotes and the NXT sample are not faults.
+        skip = {*h.PENNY, 'nxt', 'firstNxt', *(first for first, later in (('firstAuth', 'auth'),
+                ('firstBalance', 'account')) if rows.get(later, {}).get('state') == 'ok')}
+        return {'health.'+k: f"{LABELS.get(k, '기타 점검')}: {REASONS.get(r['reason'], '확인이 필요합니다')}."
+                for k, r in rows.items() if r['state'] == 'error' and k not in skip}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {'health': '상태 점검 결과를 읽지 못했습니다.'}
+
+
+def executor(at, trading):
+    """Read the executor's public status. Its free text never reaches a message."""
+    folder = LIVE/at.date().isoformat()
+    try:
+        data = read(folder/'status.json')
+    except FileNotFoundError:
+        started = trading and (folder/'arm.json').exists()
+        return {'live': '당일 승인이 있지만 실행기 기록이 없습니다.'} if started else {}
+    except (OSError, ValueError):
+        return {'live': '실행기 상태를 읽지 못했습니다.'}
+    try:
+        if data['date'] != at.date().isoformat() or data['ticker'] != h.OCI or data['mode'] not in ('HALTED','LIVE','DRY_RUN'):
+            raise ValueError('identity')
+        practice = data['mode'] == 'DRY_RUN' or (
+            data['mode'] == 'HALTED' and isinstance(data['halt'], dict)
+            and str(data['halt'].get('reason')).startswith('[연습]'))
+        name = '연습 실행기' if practice else '실전 실행기'
+        found = {}
+        if data['mode'] == 'HALTED' or data['halt'] is not None:
+            found['live.halt'] = name+'가 정지했습니다. 대시보드에서 사유를 확인하십시오.'
+        if data['limits']['hit'] is not None:
+            found['live.limit'] = name+'가 손실 한도에 걸렸습니다.'
+        if data['lastReconcile'] and data['lastReconcile']['ok'] is False:
+            found['live.reconcile'] = name+'의 잔고가 내부 기록과 다릅니다.'
+        elif trading and (not data['lastReconcile'] or data['lastReconcile']['ok'] is not True):
+            found['live.reconcile'] = name+'의 잔고 대조 결과를 확인하지 못했습니다.'
+        if any(str(o['state']).lower() == 'unknown' for o in data['openOrders']):
+            found['live.order'] = name+'의 주문 결과를 확인하지 못했습니다.'+(
+                ' 모의 주문 기록을 확인하십시오.' if practice else ' 증권사 앱에서 주문을 확인하십시오.')
+        if trading and not recent(data['at'], at, STALE):
+            found['live.stale'] = name+' 기록이 멈췄습니다.'
+        if trading:
+            found.update(feed(at))
+        return found
+    except (ValueError, KeyError, TypeError):
+        return {'live': '실행기 상태를 읽지 못했습니다.'}
+
+
+def feed(at):
+    try:
+        data = read(FEED)
+        if data['connected'] is True and recent(data['at'], at, timedelta(seconds=15)):
+            quote = data['symbols'][h.OCI]
+            if recent(quote['receivedAt'], at, timedelta(seconds=60)) and recent(
+                    quote['tradeAt'], at, timedelta(seconds=60)):
+                return {}
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return {'live.feed': '최근 OCI 체결 시세를 확인하지 못했습니다. 거래 공백과 연결 상태를 확인하십시오.'}
+
+
+def decision(at, opened):
+    """Report the saved decision. An unfinished one is only reported once the market is open."""
+    path = LIVE/at.date().isoformat()/'preflight.json'
+    try:
+        data = read(path)
+        if data['date'] != at.date().isoformat():
+            raise ValueError('date')
+        if data['decision'] == 'GO':
+            from tools.swing_preflight import decision as verified
+            if verified(at, LIVE) == 'GO':
+                return {'preflight': '[장전 판정] 실행 가능. 모든 점검을 통과했습니다.'}
+            return {'preflight': '[장전 판정] 실행 금지. 당일 승인과 점검 기록을 다시 확인하십시오.'}
+        if opened or any(c['ok'] is not None for c in data['checks']):
+            # Never relay free text from files, including preflight reasons.
+            blocked = [CHECK_NAMES.get(c['id'], '기타 점검') for c in data['checks'] if c['ok'] is not True]
+            return {'preflight': '[장전 판정] 실행 금지. 다음 항목을 확인하십시오.\n'+', '.join(blocked)}
+    except (OSError, ValueError, KeyError, TypeError):
+        if opened:
+            return {'preflight': '[장전 판정] 실행 금지: 오늘 판정 기록이 없습니다.'}
+    return {}
+
+
+def faults(at):
+    found = health(at)
+    try:
+        session = h.calendar_info(at)[1]
+    except Exception:
+        return {**found, 'health.calendar': '거래일 달력을 읽지 못했습니다.'}
+    if session:
+        now = at.strftime('%H:%M')
+        found.update(executor(at, session['open'] <= now < session['close']))
+        found.update(decision(at, now >= session['open']))
+    return found
+
+
+def check(at, sender=None):
+    found = faults(at)
+    for text in found.values():
+        print(clean(text))
+    return update(found, at, sender)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('action', choices=['check', 'test'])
+    action = parser.parse_args().action
+    os.umask(0o077)
+    at = datetime.now(h.KST)
+    ok = test(at) if action == 'test' else check(at)
+    print('알림 전송을 확인했습니다.' if ok else channel() or '알림을 보내지 못했습니다.')
+    # A disabled channel is the default, not a failed timer. A requested test must confirm delivery.
+    return int(not ok and (action == 'test' or channel() is None))
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

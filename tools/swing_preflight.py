@@ -1,0 +1,548 @@
+"""Daily GO or NO_GO for real orders. Inquiries only: nothing here can order, approve or arm.
+
+One failed or unknown check means NO_GO, for the one-share test as well. There is no option to skip one.
+The eight checks of the plan map to these ids:
+1 session events stock / 2 daily_bar preopen_data / 3 broker_* / 4 reconcile / 5 ai_decision
+6 loss_limit kill_switch / 7 alert sleep disk clock / 8 approval
+"""
+import argparse
+from datetime import datetime, timedelta
+import fcntl
+import os
+from pathlib import Path
+import re
+import shutil
+import math
+import stat
+import subprocess
+
+from mi_service.dbv1.core import Store
+from mi_service.store import instant
+from tools import selected_paper as paper
+from tools import swing_alert as alert
+from tools import swing_health as h
+from tools import swing_observation as observation
+from tools.pointb_local import save
+from tools.swing_equity import inspect_equity
+from tools.watch_prices import labels, token
+
+OCI = h.OCI
+IDS = ('session', 'events', 'stock', 'daily_bar', 'preopen_data', 'broker_login', 'broker_balance', 'broker_cash',
+       'broker_debt', 'broker_orders', 'reconcile', 'ai_decision', 'loss_limit', 'kill_switch', 'alert', 'sleep',
+       'disk', 'clock', 'approval', 'system_ready')
+MANUAL = ' 오늘은 실주문이 없으므로 보유분이 있으면 직접 관리하셔야 합니다.'
+# 12/29 is computed from the 12/31 record date and two-day settlement. KRX has not confirmed it.
+EVENTS = {
+    '2026-12-29': '배당락일로 추정하여 신규 매수를 막은 날입니다. 12/31 배당 기준일로 계산한 추정이며 거래소 확인 전입니다.'+MANUAL,
+    '2026-12-30': '연말 마지막 거래일이라 신규 매수를 막은 날입니다. 배당락일(12/29 추정)도 거래소 확인 전입니다.'+MANUAL}
+# The list above was reviewed for these dates only. Later dates are unknown until someone extends it.
+EVENTS_REVIEWED = ('2026-12-22', '2027-01-08')
+MIN_FREE_GB = 5
+MAX_CLOCK_OFFSET = 2.0
+WINDOWS = '/mnt/c/Windows/System32/'
+STANDBY, HIBERNATE = '29f6c1db-86da-48c5-9fdb-f2b67b1f44da', '9d7815a6-7ee4-497e-8888-515a05f02364'
+
+
+class KisReader:
+    """The only production broker client here. The transport refuses anything but OAuth and GET."""
+
+    def __init__(self):
+        self.ids = h.inquiry_ids()
+        if not self.ids:
+            raise ValueError('unconfigured')
+        opener = h.build_opener(h.ProxyHandler({}), h.NoRedirect())
+        self.client = h.minute_client()
+        self.client._opener = self.read_only(opener)
+        self.client._request_interval = .35
+        token(self.client)
+
+    @staticmethod
+    def read_only(opener):
+        def send(req, timeout):
+            if not (req.get_method() == 'GET' and req.full_url.startswith(h.BASE_URL+'/uapi/domestic-stock/v1/')
+                    or req.get_method() == 'POST' and req.full_url == h.BASE_URL+'/oauth2/tokenP'):
+                raise PermissionError('read only')
+            reply = opener.open(req, timeout=min(5, timeout))
+            if reply.headers.get('tr_cont', '').strip() in ('F', 'M'):
+                # A truncated list could hide a holding or an order.
+                reply.close()
+                raise ValueError('pagination')
+            return reply
+        return send
+
+    @staticmethod
+    def ask(fn, *args):
+        try:
+            return fn(*args)
+        except h.KISHTTPError as exc:
+            if exc.status != 500 or exc.code != 'EGW00300':
+                raise
+            return fn(*args)
+
+    def restricted(self):
+        error = self.ask(h.snapshot, self.client, OCI, 'J')[2]
+        if error and error['reason'] != 'restricted':
+            raise ValueError('identity')
+        return error is not None
+
+    def holding(self):
+        rows = [r for r in self.ask(h.inquire_balance, self.client, self.ids)['output1'] if r['pdno'] == OCI]
+        if not rows:
+            return 0, None
+        if len(rows) != 1 or not re.fullmatch(r'\d+(\.\d+)?', rows[0]['pchs_avg_pric']):
+            raise ValueError('holding')
+        return h.number(rows[0]['hldg_qty']), float(rows[0]['pchs_avg_pric'])
+
+    def matches(self, root, arm):
+        from tools.swing_live_executor import binding
+        return binding(root, self) == arm['binding']
+
+    def money(self):
+        return self.ask(inspect_equity, self.client, OCI)
+
+    def open_orders(self):
+        rows = self.ask(h.kis, self.client, 'trading/inquire-psbl-rvsecncl', 'TTTC0084R', dict(
+            **self.ids, INQR_DVSN_1='1', INQR_DVSN_2='0', CTX_AREA_FK100='', CTX_AREA_NK100=''))['output']
+        if not isinstance(rows, list):
+            raise ValueError('orders')
+        return sum(r['pdno'] == OCI and h.number(r['psbl_qty']) > 0 for r in rows)
+
+
+def need(value, kind):
+    """Reject a missing or mistyped value. The caller's check then reports unknown, never zero."""
+    if isinstance(value, bool) and kind is not bool or not isinstance(value, kind):
+        raise ValueError('unknown value')
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError('non-finite')
+    return value
+
+
+def command(*argv):
+    return subprocess.run(argv, timeout=10, capture_output=True, check=False, env=dict(os.environ, LC_ALL='C'))
+
+
+def output(*argv):
+    run = command(*argv)
+    if run.returncode:
+        raise ValueError('command')
+    return run.stdout.decode('utf-8', 'replace')
+
+
+def pc_sleep():
+    text = output(WINDOWS+'powercfg.exe', '/q', 'SCHEME_CURRENT', 'SUB_SLEEP').lower()
+    timers = []
+    for guid in (STANDBY, HIBERNATE):
+        block = re.split(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', text.split(guid, 1)[1])[0]
+        # minimum, maximum, increment, mains, battery
+        values = [int(v, 16) for v in re.findall('0x([0-9a-f]{8})', block)]
+        if len(values) != 5:
+            raise ValueError('powercfg')
+        timers.append(values[3])
+        # Linux on WSL may not expose the Windows battery.
+        if values[4]:
+            battery = output(WINDOWS+'WindowsPowerShell/v1.0/powershell.exe', '-NoProfile', '-NonInteractive',
+                             '-Command', '$ErrorActionPreference="Stop"; @(Get-CimInstance Win32_Battery).Count')
+            if int(battery.strip()) != 0:
+                timers.append(values[4])
+    if any(timers):
+        return False, 'PC가 일정 시간 뒤 절전 상태로 들어가도록 설정되어 있습니다.'
+    pending = command(WINDOWS+'reg.exe', 'query',
+                      r'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+    if pending.returncode == 0:
+        return False, 'Windows 업데이트가 재시작을 기다리고 있습니다. 장중에 PC가 꺼질 수 있습니다.'
+    if pending.returncode != 1:
+        raise ValueError('reg')
+    # Return a boolean only. Never print a Windows login or the scheduled task's arguments.
+    logged_in = output(WINDOWS+'WindowsPowerShell/v1.0/powershell.exe', '-NoProfile', '-NonInteractive',
+                       '-Command', '$ErrorActionPreference="Stop"; '
+                       '$runtime=Get-ScheduledTask -TaskName "PRISM-WSL-LocalRuntime"; '
+                       '[bool]((Get-CimInstance Win32_ComputerSystem).UserName -eq '
+                       '[System.Security.Principal.WindowsIdentity]::GetCurrent().Name -and '
+                       '$runtime.State -eq "Running" -and $runtime.Settings.ExecutionTimeLimit -eq "PT0S")').strip()
+    if logged_in == 'False':
+        return False, 'Windows 로그인 상태 또는 WSL 유지 작업이 정상 조건과 다릅니다.'
+    if logged_in != 'True':
+        return None, 'Windows 로그인과 WSL 유지 작업을 확인하지 못했습니다.'
+    return True, '자동 절전이 꺼져 있고 WSL 유지 작업이 실행 중입니다. 장중 로그아웃이나 수동 절전을 피하십시오.'
+
+
+def disk(root):
+    # WSL reports the size of its virtual disk. The Windows drive that stores it can fill up first.
+    text = output(WINDOWS+'reg.exe', 'query', r'HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss',
+                  '/s', '/v', 'BasePath')
+    drives = {'/mnt/'+d.lower() for d in re.findall(r'BasePath\s+REG_SZ\s+(?:\\\\\?\\)?([A-Za-z]):', text)}
+    if not drives or not all(os.path.ismount(d) for d in drives):
+        raise ValueError('host drive')
+    free = min(shutil.disk_usage(p).free for p in (root, *drives)) // 2**30
+    return free >= MIN_FREE_GB, f'WSL과 Windows 디스크 중 작은 쪽의 여유가 {free}GB입니다.'
+
+
+def clock(at):
+    offset = re.search(r'Offset: ([+-]?[\d.]+)(us|ms|s)\s', output('timedatectl', 'timesync-status'))
+    last = re.search(r'DestinationTimestamp=\w+ ([\d-]{10}) ([\d:]{8}) KST', output('timedatectl', 'show-timesync'))
+    seconds = abs(float(offset[1])) * {'us': 1e-6, 'ms': 1e-3, 's': 1}[offset[2]]
+    age = at-datetime.fromisoformat(last[1]+'T'+last[2]+'+09:00')
+    if not timedelta(seconds=-10) <= age <= timedelta(minutes=40):
+        return None, '최근 40분 안에 시계를 맞춘 기록이 없어 오차를 알 수 없습니다.'
+    return seconds <= MAX_CLOCK_OFFSET, f'PC 시계와 표준 시각의 차이가 {seconds:.1f}초입니다.'
+
+
+def read_approval(folder, at):
+    # The executor owns the complete private approval schema. No fallback for missing modules.
+    from tools.swing_live_executor import approval
+    return approval(folder, at, OCI)
+
+
+def system_ready(at, root, policy):
+    from tools.swing_live_executor import system_ready as ready
+    return ready(at, root, policy)
+
+
+def last_live(root, day):
+    """Newest executor record that could have moved real money, or None if there has never been one."""
+    folders = [p for p in root.iterdir() if p.is_dir() and re.fullmatch(r'\d{4}-\d\d-\d\d', p.name) and p.name <= day]
+    for folder in sorted(folders, reverse=True):
+        try:
+            data = alert.read(folder/'status.json')
+        except FileNotFoundError:
+            if (folder/'events.jsonl').exists():
+                raise ValueError('status missing') from None
+            continue
+        if data['version'] != 1 or data['date'] != folder.name or data['ticker'] != OCI or data['mode'] not in ('DRY_RUN', 'LIVE', 'HALTED'):
+            raise ValueError('status')
+        if data['mode'] == 'HALTED' and not need(data['armed'], bool):
+            raise ValueError('unresolved halt')
+        if data['mode'] in ('LIVE', 'HALTED'):
+            return data
+    return None
+
+
+def reconcile(holding, orders, record, day):
+    qty, average = holding
+    position = record['position'] if record else None
+    expected = need(position['qty'], int) if position is not None else 0
+    if qty != expected:
+        return False, '증권사의 OCI 보유 수량이 실행기 기록과 다릅니다.'
+    if qty and abs(average-need(position['avg'], (int, float))) > average*.005:
+        return False, '증권사의 OCI 평균 매수가가 실행기 기록과 다릅니다.'
+    # Every order must be resolved before a fresh approval. Equal counts do not establish identity.
+    if record and not isinstance(record['openOrders'], list):
+        raise ValueError('orders')
+    if orders or record and record['openOrders']:
+        return False, '증권사의 OCI 미체결 주문이 실행기 기록과 다릅니다.'
+    return True, '증권사 보유분과 미체결 주문이 실행기 기록과 같습니다.'
+
+
+def loss_limit(record, day, arm):
+    if record is None:
+        return True, '실주문 기록이 없어 누적 손실이 없습니다.'
+    hit = record['limits']['hit']
+    if hit not in (None, 'TOTAL', 'DAY'):
+        raise ValueError('unknown limit')
+    if record['date'] < day and hit == 'TOTAL' and arm and arm['reapproved'] is True:
+        return True, '이전 누적 손실 한도 도달 후 오늘 다시 승인했습니다.'
+    limit = need(record['limits']['totalLoss'], (int, float))
+    if limit <= 0:
+        raise ValueError('limit')
+    if hit == 'TOTAL' or need(record['pnl']['total'], (int, float)) <= -limit:
+        return False, '누적 손실이 한도에 도달했습니다.'
+    if record['date'] == day:
+        daily = need(record['limits']['dayLoss'], (int, float))
+        if daily <= 0:
+            raise ValueError('limit')
+        if hit == 'DAY' or need(record['pnl']['day'], (int, float)) <= -daily:
+            return False, '하루 손실이 한도에 도달했습니다. 신규 매수를 중단합니다.'
+    return True, '손실 한도에 걸리지 않았습니다.'
+
+
+def kill_switch(root, day):
+    if os.path.lexists(root/'KILL'):
+        return False, '비상 정지가 켜져 있습니다.'
+    # lexists() also hides permission errors, so prove that the folder is readable.
+    os.listdir(root)
+    try:
+        today = alert.read(root/day/'status.json')
+    except FileNotFoundError:
+        return True, '비상 정지가 꺼져 있습니다.'
+    if today['mode'] == 'HALTED' or today['halt'] is not None:
+        return False, '오늘 실행기가 정지한 상태입니다.'
+    return True, '비상 정지가 꺼져 있습니다.'
+
+
+def anchor(previous, at):
+    """R4 prices its ladder from the last continuous minute (15:19) of the watchlist store, not the daily close."""
+    store, cutoff = Store(h.watch.HOME/'market'), instant(at.isoformat())
+    session = store.cal.session(previous)
+    bars = paper.history(store, OCI, [session], cutoff)[previous]
+    if paper.validate_span(bars, labels(session, cutoff)):
+        raise ValueError('minute gaps')
+    return bars[-1][4]
+
+
+def preopen_data(day):
+    states = []
+    for name, ready, title in (('collect', 'COLLECTED', '수집'), ('verify', 'VERIFIED', '검증')):
+        try:
+            row = alert.read(h.PAPER/'status'/day/(name+'.json'))
+        except FileNotFoundError:
+            return None, f'오늘 장전 자료 {title} 기록이 없습니다.'
+        if row['date'] != day or row['status'] == 'RUNNING':
+            return None, f'오늘 장전 자료 {title}이 끝나지 않았습니다.'
+        states.append((row['status'] == ready, title, row.get('missing')))
+    for ready, title, missing in states:
+        if not ready:
+            count = f' 빠진 항목은 {len(missing)}개입니다.' if isinstance(missing, list) else ' 빠진 항목은 확인하지 못했습니다.'
+            return False, f'오늘 장전 자료 {title}이 정상으로 끝나지 않았습니다.'+count
+    return True, '오늘 장전 자료를 모두 수집하고 검증했습니다.'
+
+
+def ai_decision(day, at, price):
+    state = observation.plan(h.watch.HOME, h.PAPER, OCI, day, at, set())['state']
+    if state in ('WAIT', 'UNKNOWN'):
+        return None, '오늘 AI 판단 기록이 없습니다.'
+    if state != 'OK':
+        return False, '오늘 AI 판단이 실패했거나 유효하지 않습니다.'
+    if price is None:
+        return None, '전일 기준가를 몰라 AI 판단의 기준가와 비교하지 못했습니다.'
+    plan = alert.read(h.PAPER/'sessions'/day/'plan.json')
+    checked = alert.read(h.PAPER/'status'/day/'verify.json')
+    if (plan['date'] != day or plan['priorClose'] != price or not checked['records']
+            or plan['records'] != checked['records']):
+        return False, 'AI 판단에 쓴 기준가나 자료가 오늘 검증한 값과 다릅니다.'
+    return True, 'AI 판단이 오늘 것이고 유효합니다.'
+
+
+def evaluate(at, connect, root):
+    """Run every check. One failure never hides another, and an error is unknown, not a pass."""
+    day, rows, known = at.date().isoformat(), {}, {}
+
+    def check(key, fn):
+        try:
+            ok, reason = fn()
+        except (h.KISHTTPError, h.BrokerRejected) as exc:
+            ok, reason = False, f'증권사 조회에 실패했습니다(코드 {h.broker_code(exc.code)}).'
+        except Exception as exc:
+            # Exception text can carry private details. Keep the type only.
+            ok, reason = None, f'확인하지 못했습니다({type(exc).__name__}).'
+        rows[key] = dict(id=key, ok=ok if type(ok) is bool else None, reason=reason)
+
+    def approval():
+        arm = known['arm'] = read_approval(root/day, at)
+        if not arm:
+            return False, '사용자의 유효한 당일 실행 승인이 없습니다.'
+        if (datetime.fromisoformat(arm['at']) > at or arm['date'] != day or arm['ticker'] != OCI
+                or arm['cash'] + arm['qty']*arm['price'] != arm['capitalCap']):
+            return False, '승인 시각, 종목 또는 승인 금액 확인에 실패했습니다.'
+        return True, '사용자의 당일 실행 승인이 있습니다.'
+
+    def readiness():
+        if not known.get('arm'):
+            return None, '승인한 운용 방식이 없어 정상 운용 기록을 확인할 수 없습니다.'
+        ready = system_ready(at, root, known['arm']['policy'])
+        return ready, {True: '승인한 운용 방식에 필요한 시스템 시험을 통과했습니다.',
+                       False: '필수 시스템 시험을 통과하지 못했습니다.',
+                       None: '연습 운용, 알림 수신 또는 실전 시험 증거가 부족합니다.'}[ready]
+
+    check('approval', approval)
+    check('system_ready', readiness)
+
+    def session():
+        previous, today, _ = h.calendar_info(at)
+        known['previous'] = previous
+        if not today:
+            return False, '오늘은 휴장일입니다.'
+        if today['date'] != day or not previous < day:
+            raise ValueError('session dates')
+        known['session'] = today
+        if today['open'] != '09:00' or today['close'] != '15:30':
+            return False, f"오늘 거래 시간이 {today['open']}~{today['close']}으로 평소와 다릅니다."
+        return True, '정상 개장하는 거래일입니다.'
+
+    def events():
+        if day in EVENTS:
+            arm = known.get('arm')
+            if arm and arm['qty'] > 0 and arm['policy'] == 'r4' and day in arm['noBuyDates']:
+                return True, EVENTS[day].removesuffix(MANUAL)+' 보유분 관리만 허용합니다.'
+            return False, EVENTS[day]
+        if not EVENTS_REVIEWED[0] <= day <= EVENTS_REVIEWED[1]:
+            return None, '이 날짜의 배당락과 행사 일정을 아직 확인하지 않았습니다.'
+        return True, '확인한 일정에 배당락이나 신규 매수 금지일이 없습니다.'
+
+    def daily_bar():
+        if 'session' not in known:
+            return None, '거래일을 확인하지 못해 전일 시세를 검사하지 않았습니다.'
+        bar = h.quality(OCI, known['previous'], at, known['session'])
+        if bar['state'] != 'ok':
+            return False, '전일 일봉이 없거나 마감 확인, 최신 동기화를 통과하지 못했습니다.'
+        if bar['values']['day'] != known['previous'] or need(bar['values']['price'], (float, int)) <= 0:
+            raise ValueError('bar')
+        known['anchor'] = anchor(known['previous'], at)
+        return True, '전일 일봉과 R4 기준가를 내는 전일 분봉이 모두 정상입니다.'
+
+    check('session', session)
+    check('events', events)
+    check('daily_bar', daily_bar)
+    check('preopen_data', lambda: preopen_data(day))
+    check('ai_decision', lambda: ai_decision(day, at, known.get('anchor')))
+
+    def login():
+        if 'session' not in known:
+            return None, '거래일이 아니거나 확인되지 않아 증권사에 접속하지 않았습니다.'
+        broker = connect()
+        if broker is None:
+            raise ValueError('broker')
+        known['broker'] = broker
+        return True, '한투 로그인이 정상입니다.'
+
+    def asked(fn):
+        return lambda: fn(known['broker']) if 'broker' in known else (None, '한투에 접속하지 않아 확인하지 못했습니다.')
+
+    def stock(broker):
+        if need(broker.restricted(), bool):
+            return False, 'OCI가 거래정지, 관리종목 또는 투자경고 대상입니다.'
+        return True, 'OCI에 거래정지나 투자경고가 없습니다.'
+
+    def balance(broker):
+        qty, average = broker.holding()
+        if need(qty, int) < 0 or qty and not need(average, (int, float)) > 0:
+            raise ValueError('holding')
+        arm = known.get('arm')
+        if arm and (arm['qty'] != qty or not need(broker.matches(root, arm), bool)):
+            return False, '당일 승인과 계좌 또는 보유 수량이 다릅니다.'
+        known['holding'] = qty, average
+        return True, '계좌 잔고를 조회했습니다.'
+
+    def cash(broker):
+        money = known['money'] = broker.money()
+        funds = [need(money[k], int) for k in ('cash', 'nextCash', 'settlement', 'noMargin', 'available')]
+        usable = min(funds)
+        if usable < 0 or need(money['price'], int) <= 0 or need(money['maxQty'], int) < 0:
+            raise ValueError('money')
+        equity, net, total, stock = (need(money[k], int) for k in ('equity', 'net', 'total', 'stock'))
+        settled = (money.get('settledDifference') is True and stock == 0
+                   and total == money['cash'] == money['nextCash'] and money['settlement'] == equity)
+        if equity <= 0 or net != equity or (total != equity and not settled):
+            return False, '증권사의 계좌 평가와 정산 내역이 일치하지 않습니다.'
+        arm = known.get('arm')
+        if arm and usable < arm['cash']:
+            return False, '주문 가능한 금액이 승인 당시보다 줄었습니다.'
+        if usable and money['maxQty'] and usable >= money['price']:
+            return True, '예수금, 익일·정산 예수금, 미수 없는 매수 가능 금액을 모두 확인했습니다.'
+        if 'holding' not in known:
+            return None, '주문 가능 여부와 보유 수량을 확인하지 못했습니다.'
+        if known['holding'][0]:
+            return True, '보유분 관리만 할 수 있습니다.'
+        return False, '미수 없이 매수하기에 주문 가능 금액이 부족합니다.'
+
+    def debt():
+        if 'money' not in known:
+            return None, '금액을 조회하지 못해 융자와 미수를 확인하지 못했습니다.'
+        liabilities = [need(known['money'][k], int) for k in ('loans', 'credit', 'unpaid', 'cmaLoan')]
+        if min(liabilities) < 0:
+            raise ValueError('debt')
+        if any(liabilities):
+            return False, '계좌에 융자, 신용 또는 미수가 있습니다.'
+        return True, '융자, 신용, 미수가 없습니다.'
+
+    def orders(broker):
+        count = need(broker.open_orders(), int)
+        if count < 0:
+            raise ValueError('orders')
+        known['orders'] = count
+        return True, '미체결 주문을 조회했습니다.'
+
+    def compare():
+        if not {'holding', 'orders'} <= known.keys():
+            return None, '증권사 잔고나 미체결을 조회하지 못해 비교하지 못했습니다.'
+        return reconcile(known['holding'], known['orders'], last_live(root, day), day)
+
+    def alerts():
+        problem = alert.channel()
+        if problem:
+            return False, problem
+        arrived = alert.tested(alert.load(), at)
+        return arrived, {True: '오늘 알림 시험이 전송됐습니다.', False: '오늘 알림 전송에 실패했습니다.',
+                         None: '오늘 알림 시험 기록이 없습니다.'}[arrived]
+
+    check('broker_login', login)
+    check('stock', asked(stock))
+    check('broker_balance', asked(balance))
+    check('broker_cash', asked(cash))
+    check('broker_debt', debt)
+    check('broker_orders', asked(orders))
+    check('reconcile', compare)
+    check('loss_limit', lambda: loss_limit(last_live(root, day), day, known.get('arm')))
+    check('kill_switch', lambda: kill_switch(root, day))
+    check('alert', alerts)
+    check('sleep', pc_sleep)
+    check('disk', lambda: disk(root))
+    check('clock', lambda: clock(at))
+    return [rows[key] for key in IDS]
+
+
+def report(at, checks):
+    go = [c['id'] for c in checks] == list(IDS) and all(
+        set(c) == {'id', 'ok', 'reason'} and c['ok'] is True and isinstance(c['reason'], str) and c['reason'].strip()
+        for c in checks)
+    return dict(version=1, date=at.date().isoformat(), at=at.isoformat(),
+                decision='GO' if go else 'NO_GO', checks=checks)
+
+
+def decision(at, root=None):
+    """Read today's saved decision. Anything but a complete GO written today is NO_GO."""
+    day = at.date().isoformat()
+    try:
+        folder = (root or alert.LIVE)/day
+        path = folder/'preflight.json'
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            return 'NO_GO'
+        data = alert.read(path)
+        written = datetime.fromisoformat(data['at'])
+        if (written.tzinfo and type(data['version']) is int and data['version'] == 1 and data['date'] == day == written.astimezone(h.KST).date().isoformat()
+                and written <= at and data == report(written, data['checks']) and data['decision'] == 'GO'):
+            arm = read_approval(folder, at)
+            if (arm and datetime.fromisoformat(arm['at']) <= written and alert.channel() is None
+                    and alert.tested(alert.load(), at) is True):
+                return 'GO'
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, ImportError):
+        pass
+    return 'NO_GO'
+
+
+def run(at, connect=KisReader, sender=None):
+    root = alert.LIVE
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = root/at.date().isoformat()/'preflight.json'
+    with (root/'preflight.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        # Replace any earlier GO first. An interrupted run then leaves NO_GO behind.
+        save(path, report(at, [dict(id=key, ok=None, reason='점검이 끝나지 않았습니다.') for key in IDS]))
+        if alert.channel() is None and date_is_open(at):
+            alert.test(at, sender)
+        result = report(at, evaluate(at, connect, root))
+        save(path, result)
+    return result
+
+
+def date_is_open(at):
+    try:
+        return bool(h.calendar_info(at)[1])
+    except Exception:
+        return False
+
+
+def main():
+    argparse.ArgumentParser(description=__doc__.splitlines()[0]).parse_args()
+    os.umask(0o077)
+    at = datetime.now(h.KST)
+    result = run(at)
+    print(result['date'], result['decision'])
+    for c in result['checks']:
+        if c['ok'] is not True:
+            print('-', c['id'], '실패' if c['ok'] is False else '모름', alert.clean(c['reason']))
+    alert.check(datetime.now(h.KST))
+
+
+if __name__ == '__main__':
+    main()

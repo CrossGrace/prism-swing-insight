@@ -1,0 +1,99 @@
+"""No real credentials, settings or network calls."""
+from datetime import datetime, timedelta
+
+import pytest
+
+from tools import swing_alert as a
+
+AT = datetime.fromisoformat('2026-12-23T09:20:00+09:00')
+DAY = AT.date().isoformat()
+
+
+@pytest.fixture(autouse=True)
+def private(tmp_path, monkeypatch):
+    for module, key, name in ((a,'HOME','alerts'), (a,'LIVE','live'), (a,'CONFIG','no.conf'),
+                              (a,'FEED','feed.json'), (a.h,'HOME','health')):
+        monkeypatch.setattr(module, key, tmp_path/name)
+    monkeypatch.setattr(a.ops_alert, 'send_ops_alert_sync', lambda *args: pytest.fail('network'))
+    monkeypatch.setattr(a.ops_alert, '_target', lambda: ('',''))
+    monkeypatch.delenv('PRISM_SWING_ALERTS', raising=False)
+
+
+@pytest.fixture()
+def sent(monkeypatch):
+    monkeypatch.setattr(a, 'channel', lambda: None)
+    return []
+
+
+def test_disabled_and_unconfigured(monkeypatch):
+    assert not a.test(AT)
+    assert not a.update({'health':'고장입니다.'}, AT)
+    monkeypatch.setenv('PRISM_SWING_ALERTS', 'on')
+    assert not a.test(AT)
+    assert a.tested(a.load(), AT) is False
+
+
+def test_once_per_day_and_delivery_history(sent):
+    def send(text):
+        sent.append(text)
+        return True
+    assert a.test(AT, send) and a.test(AT, send)
+    assert len(sent) == 1 and a.tested(a.load(), AT)
+    assert a.tested(a.load(), AT+timedelta(days=1)) is None
+    assert not a.update({'health':'장애입니다.'}, AT, lambda msg: False)
+    assert a.tested(a.load(), AT) is False
+    assert a.update({'health':'장애입니다.'}, AT, send)
+    assert a.update({'health':'장애입니다.'}, AT+timedelta(minutes=2), send)
+    assert a.update({}, AT+timedelta(minutes=3), send)
+    assert len(sent) == 3 and '[복구]' in sent[-1]
+    assert [d['delivered'] for d in a.load()['deliveries']] == [True,False,True,True]
+
+
+def test_failure_without_exception_leak_and_rate_limit(sent):
+    def send(text):
+        sent.append(text)
+        raise RuntimeError('private')
+    for i in range(12):
+        assert not a.update({'live.order':'주문 결과를 확인하지 못했습니다.'}, AT+timedelta(minutes=i), send)
+    assert 1 <= len(sent) <= a.HOURLY_LIMIT
+    assert 'private' not in str(a.load())
+
+
+def test_executor_health_feed_and_private_text(sent):
+    secret = '개인정보 12345678'
+    a.save(a.h.HOME/'latest.json', dict(at=AT.isoformat(), rows={
+        'collect':dict(state='error', reason='missing'), a.h.OCI:dict(state='wait',reason='emptyBook')}))
+    assert list(a.health(AT)) == ['health.collect']
+    a.save(a.LIVE/DAY/'status.json', dict(date=DAY, ticker=a.h.OCI, mode='HALTED', at=AT.isoformat(),
+        halt=dict(reason=secret), lastReconcile=dict(ok=False), openOrders=[dict(state='unknown')],
+        limits=dict(hit='DAY')))
+    faults = a.executor(AT, True)
+    assert set(faults) == {'live.order','live.limit','live.halt','live.feed','live.reconcile'}
+    a.save(a.LIVE/DAY/'preflight.json', dict(date=DAY,decision='NO_GO',checks=[dict(id='approval',ok=False,reason=secret)]))
+    faults.update(a.decision(AT, True))
+    assert a.update(faults, AT, lambda msg: not sent.append(msg))
+    assert '개인정보' not in sent[0] and '12345678' not in str(a.load())
+    a.save(a.FEED, dict(connected=True, at=AT.isoformat(),
+                        symbols={a.h.OCI:dict(receivedAt=AT.isoformat(),tradeAt=AT.isoformat())}))
+    assert a.feed(AT) == {}
+    assert 'live.feed' in a.feed(AT+timedelta(minutes=3))
+
+
+def test_missing_decision_cannot_announce_go(sent):
+    a.save(a.LIVE/DAY/'preflight.json', dict(date=DAY,decision='GO',checks=[]))
+    assert '실행 금지' in a.decision(AT, True)['preflight']
+
+
+def test_halted_practice_is_never_reported_as_real():
+    a.save(a.LIVE/DAY/'status.json', dict(date=DAY, ticker=a.h.OCI, mode='HALTED', at=AT.isoformat(),
+        halt=dict(reason='[연습] 중단했습니다.'), lastReconcile=dict(ok=False),
+        openOrders=[dict(state='unknown')], limits=dict(hit='TOTAL')))
+    faults = a.executor(AT, False)
+    assert len(faults) == 4
+    assert all('연습' in text and '실전' not in text and '증권사 앱' not in text for text in faults.values())
+
+
+@pytest.mark.parametrize('received', [None, (AT-timedelta(seconds=61)).isoformat(), (AT+timedelta(minutes=1)).isoformat()])
+def test_new_heartbeat_does_not_refresh_a_missing_or_stale_trade(received):
+    a.save(a.FEED, dict(connected=True, at=AT.isoformat(), symbols={a.h.OCI:dict(receivedAt=received,tradeAt=AT.isoformat())}))
+    assert 'live.feed' in a.feed(AT)
