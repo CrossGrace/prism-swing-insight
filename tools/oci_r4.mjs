@@ -24,10 +24,26 @@ export function replayS1(ticker,rows,partial=false) {
   return replayMarked(rows,partial,S1);
 }
 
-function replayMarked(rows,partial,policy) {
+// Only the selected forward book may carry a verified historical position across a missing turn.
+export function replayLinked(ticker,policy,rows) {
+  check((policy==='r4' && ['010060','005850'].includes(ticker)) || (policy==='s1' && ticker==='005930'));
+  return replayMarked(rows,true,policy==='s1'?S1:R4.plan,true);
+}
+
+function replayMarked(rows,partial,policy,linked=false) {
   const plans=new Map(), edits=new Map(), invalidDates=[];
   for (const [i,row] of rows.entries()) {
     check((!i || row.date>rows[i-1].date) && Number.isFinite(row.priorCompleteClose) && row.priorCompleteClose>0);
+    if(row.missingDecision===true) {
+      const day=new Date(row.date);
+      check(linked && Object.hasOwn(row,'missingDecision') && !Object.hasOwn(row,'answer') &&
+        !Object.hasOwn(row,'ids') && typeof row.date==='string' && row.date>=R4.firstDay &&
+        day.toJSON()===row.date+'T00:00:00.000Z' && ![0,6].includes(day.getUTCDay()) &&
+        Array.isArray(row.signals) && Array.isArray(row.bars));
+      // No opening order or intraday replacement. Keep the policy's own exit ladder.
+      plans.set(row.date,{status:'MISSING',targets:policy.take});
+      continue;
+    }
     if(policy===S1) {
       if(row.ids?.length!==1 || row.ids[0]!=='PRICE' || !row.answer) throw Error('INVALID_S1_INPUT');
       // A rejected opinion must still allow exits on an existing position.
