@@ -148,7 +148,13 @@ def tested(state, at):
         return None
     if not any(d['kind'] == 'test' for d in today):
         return None
-    return any(d['kind'] == 'test' and d['delivered'] is True for d in today) and today[-1]['delivered'] is True
+    # A normal delivery cannot clear a failed delivery. Require a later explicit test.
+    for event in reversed(today):
+        if event['delivered'] is not True:
+            return False
+        if event['kind'] == 'test':
+            return True
+    return None
 
 
 def update(faults, at, sender=None):
@@ -220,6 +226,8 @@ def executor(at, trading):
         found = {}
         if data['mode'] == 'HALTED' or data['halt'] is not None:
             found['live.halt'] = name+'가 정지했습니다. 대시보드에서 사유를 확인하십시오.'
+        if 'EXECUTOR_ERROR' in data.get('buyBlocks', []):
+            found['live.error'] = name+'가 반복 오류로 매수를 멈췄습니다. 잔고 대조 후 매도만 허용합니다.'
         if data['limits']['hit'] is not None:
             found['live.limit'] = name+'가 손실 한도에 걸렸습니다.'
         if data['lastReconcile'] and data['lastReconcile']['ok'] is False:
@@ -290,7 +298,11 @@ def check(at, sender=None):
     found = faults(at)
     for text in found.values():
         print(clean(text))
-    return update(found, at, sender)
+    ok = update(found, at, sender)
+    # Retry on the existing timer only after today's first test. Preserve disabled-by-default.
+    if channel() is None and tested(load(), at) is False:
+        return test(at, sender) and ok
+    return ok
 
 
 def main():
