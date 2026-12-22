@@ -1,5 +1,5 @@
 // Offline port of the P6 simulator. Keep fills aligned with Point B v2.
-import { researchLimit as limit } from '../../tools/point_b_agentic.mjs';
+import { holdExitWindow, researchLimit as limit } from '../../tools/point_b_agentic.mjs';
 import { changes } from '../../tools/pointb_compare.mjs';
 import { plan } from '../../tools/pointb_session.mjs';
 
@@ -86,6 +86,7 @@ export function simulate(days, plans, options = {}) {
   for (const [i, day] of days.entries()) {
     const { date, bars, continuousLast: end, priorCompleteClose: prior } = day,
       base = plans[i];
+    const [expiry, lastExit] = holdExitWindow(day, options.holdExit);
     const reserve = options.dailyCap ? cash - Math.max(0, capital - sh * prior) : 0;
     let orders = [],
       done = false,
@@ -182,6 +183,7 @@ export function simulate(days, plans, options = {}) {
         }
       }
       if (pos) {
+        const expired = minute >= expiry && minute <= lastExit && i - pos.day >= 2;
         let stop = pos.stage === 6 ? pos.avg * 0.95 : 0;
         if (loss !== null) stop = Math.max(stop, (pos.paid * (1 - loss) - pos.got) / (sh * credit));
         if (trail && pos.peak >= pos.avg * 1.07) stop = Math.max(stop, pos.peak * 0.97);
@@ -190,7 +192,7 @@ export function simulate(days, plans, options = {}) {
           if (reason !== 'TARGET') sell(qty, Math.min(open, px), reason);
           else if (low <= stop) sell(sh, Math.min(stop, open), 'STOP');
           else if (high * (1 - 0.002 * cost) >= px) sell(qty, px, reason);
-          else if (minute === end && i - pos.day >= 2) sell(sh, close, 'TIME');
+          else if (expired) sell(sh, close, 'TIME');
         } else if (low <= stop) sell(sh, Math.min(stop, open), 'STOP');
         else if (!changed && volume > 0) {
           while (sh && !pos.pending && pos.sold < base.targets.length) {
@@ -200,7 +202,7 @@ export function simulate(days, plans, options = {}) {
             pos.sold++;
             sell(qty, px, 'TARGET');
           }
-          if (sh && !pos.pending && minute === end && i - pos.day >= 2) sell(sh, close, 'TIME');
+          if (sh && !pos.pending && expired) sell(sh, close, 'TIME');
         }
         if (sh && !pos.pending && minute === end && overnight !== null) {
           const excess = sh - Math.floor((overnight * mark(close)) / close);

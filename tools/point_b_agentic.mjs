@@ -483,6 +483,15 @@ export function researchLimit(price, up = false) {
   return (almost ? Math.round(units) : up ? Math.ceil(units) : Math.floor(units)) * tick;
 }
 
+// continuousLast is close minus 11 minutes. Daily proxy paths have no minute clock.
+export function holdExitWindow({ date, continuousLast, sessionStartMinute }, mode = 'forward', legacyEnd = continuousLast) {
+  requireThat(['forward', 'legacy', 'comparison'].includes(mode), 'INVALID_HOLD_EXIT');
+  const early = mode === 'comparison' || (mode === 'forward' && date >= '2026-12-23');
+  if (!early || sessionStartMinute === 0) return [legacyEnd, legacyEnd];
+  const end = continuousLast ?? legacyEnd;
+  return [end - 9, end];
+}
+
 // The same Point B accounting applies on both sides. A missing decision never authorizes a buy.
 function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1, snapshot = null, paper = null) {
   const corrected = paper?.execution === 'krx-equities-v1';
@@ -511,6 +520,8 @@ function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1, snapsh
     const opening = snapshot ? 540 : session.open;
     const closing = snapshot ? Infinity : session.close;
     const end = corrected ? days[day].continuousLast : snapshot ? 919 : session.continuousLast;
+    // Keep original Point B packet comparisons frozen. Only paper replay rolls forward.
+    const [expiry, lastExit] = snapshot ? holdExitWindow(days[day], paper?.holdExit, end) : [end, end];
     if (corrected) {
       const last = bars.at(-1)?.minute;
       requireThat([919,979].includes(end) && (last === end ||
@@ -663,7 +674,7 @@ function simulate(days, plans, stress, policyVersion = POINT_B_POLICY_V1, snapsh
           position.sold++;
           sell(qty, price, 'TARGET');
         }
-        if (position && b.minute === end && day - position.day + 1 >= p.maxHoldDays)
+        if (position && b.minute >= expiry && b.minute <= lastExit && day - position.day + 1 >= p.maxHoldDays)
           sell(shares, b.close, 'TIME');
       }
     }

@@ -13,11 +13,11 @@ const pinned = {
   '005930': 'a488cba37d14a81dabdb48e757e5d9a25b62326c5b4bb585b48bb04331895695',
 };
 
-export function parity(days, plans) {
-  const result = simulate(days, plans, { trace: true });
+export function parity(days, plans, holdExit = 'forward') {
+  const result = simulate(days, plans, { trace: true, holdExit });
   const map = new Map(days.map(({ date }, i) => [date, plans[i]]));
   const changes = new Map([...map].map(([date, p]) => [date, p.changes]));
-  const run = researchReplay(days, map, false, { execution: 'krx-equities-v1', sizing: R4_SIZING, changes });
+  const run = researchReplay(days, map, false, { execution: 'krx-equities-v1', sizing: R4_SIZING, changes, holdExit });
   const m = stats(days, run);
   const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, [a, b].join(' vs '));
   assert.equal(result.events.length, run.events.length);
@@ -46,6 +46,7 @@ export function verify(dir) {
       summary[ticker + name] = parity(
         days,
         days.map((d) => baseline(d, policy, true)),
+        'legacy',
       );
     }
     for (const day of days)
@@ -62,6 +63,7 @@ export function verify(dir) {
   }
   for (const [k, n, v] of [
     ['010060R4', 66, 44.88],
+    ['005850R4', 66, -11.00],
     ['005930S1', 111, 13.02],
   ]) {
     assert.equal(summary[k].days, n);
