@@ -805,6 +805,12 @@ class Executor:
             return self.clock().date().isoformat() != self.day
 
 
+def retryable_inquiry(exc):
+    # The minute client normalizes socket failures to this exact ValueError.
+    return (isinstance(exc, (OSError, h.KISHTTPError, h.BrokerRejected))
+            or type(exc) is ValueError and exc.args == ('KIS_TRANSPORT_FAILED',))
+
+
 def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, action='arm'):
     """Interactive approval, or a daily cash snapshot under an existing standing approval."""
     require(action in ('arm', 'approve', 'prepare') and (action == 'arm' or policy == R4))
@@ -842,8 +848,8 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
         try:
             funds = broker.funds()
             held = broker.holdings()[0]
-        except (OSError, h.KISHTTPError, h.BrokerRejected):
-            if action == 'prepare':
+        except (OSError, ValueError) as exc:
+            if action == 'prepare' and retryable_inquiry(exc):
                 return os.EX_TEMPFAIL
             raise
         capital = engine('capital', ticker=cfg.ticker, funds=funds)
@@ -1019,8 +1025,8 @@ def main(argv=None):
         from tools.swing_live_kis import KisBroker
         try:
             broker = KisBroker(cfg.ticker)
-        except (OSError, h.KISHTTPError, h.BrokerRejected):
-            if args.action == 'prepare':
+        except (OSError, ValueError) as exc:
+            if args.action == 'prepare' and retryable_inquiry(exc):
                 return os.EX_TEMPFAIL
             raise
         return confirm(cfg, broker, policy, clock=clock, action=args.action)

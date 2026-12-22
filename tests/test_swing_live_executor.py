@@ -924,7 +924,12 @@ def test_final_orders_with_and_without_reported_remainder(market, remaining):
     assert not ex.s.qty
 
 
-def test_prepare_read_failure_returns_retry_code_before_freeze(market, monkeypatch):
+@pytest.mark.parametrize('method', ['funds', 'holdings'])
+@pytest.mark.parametrize('error,retry', [
+    (TimeoutError(), True), (ValueError('KIS_TRANSPORT_FAILED'), True),
+    (ValueError('KIS_TRANSPORT_FAILED_EXTRA'), False), (ValueError('settlement'), False),
+])
+def test_prepare_read_failure_returns_retry_code_before_freeze(market, monkeypatch, method, error, retry):
     ex, arm = fake_live(market, monkeypatch, R4)
     market.now = market.now.replace(hour=8, minute=50)
     monkeypatch.setattr(live, 'standing', lambda *_: arm)
@@ -932,11 +937,20 @@ def test_prepare_read_failure_returns_retry_code_before_freeze(market, monkeypat
     monkeypatch.setattr(ex.broker, 'submit', lambda *_: pytest.fail('unexpected submission'))
 
     def fail():
-        raise TimeoutError
+        raise error
 
-    monkeypatch.setattr(ex.broker, 'funds', fail)
-    assert live.confirm(ex.cfg, ex.broker, R4, clock=market.clock, calendar=market.calendar,
-                        action='prepare') == 75
+    if method == 'holdings':
+        monkeypatch.setattr(ex.broker, 'funds', lambda: {})
+    monkeypatch.setattr(ex.broker, method, fail)
+
+    def prepare():
+        return live.confirm(ex.cfg, ex.broker, R4, clock=market.clock, calendar=market.calendar, action='prepare')
+
+    if retry:
+        assert prepare() == 75
+    else:
+        with pytest.raises(SystemExit):
+            prepare()
 
 
 @pytest.mark.parametrize('reported', [True, False])
