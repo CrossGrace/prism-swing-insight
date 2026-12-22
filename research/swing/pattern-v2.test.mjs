@@ -51,8 +51,11 @@ test('six-symbol validation consumes only frozen development history plus newer 
   const {sets, kospi} = fixture();
   const learn = sets[ticker].learn;
   for (const k of ['005930','005850']) sets[k] = {learn};
+  const weekdays = Array.from({length:110}, (_, i) => new Date(Date.UTC(2026,4,13+i)))
+    .filter(d => ![0,6].includes(d.getUTCDay())).map(d => d.toISOString().slice(0,10))
+    .filter(d => !['2026-05-25','2026-06-03','2026-07-17'].includes(d));
   const validation = learn.map((row,i) => {
-    const date = new Date(Date.UTC(2026, 5, 10+i)).toISOString().slice(0,10);
+    const date = weekdays[i];
     kospi[date] = 2400;
     return {...row,date};
   });
@@ -65,6 +68,10 @@ test('six-symbol validation consumes only frozen development history plus newer 
     return readPatternV2(child.stdout,input,sha(child.stdout));
   };
   const initial = run();
+  for (const i of [0, 30, 60, 61]) {
+    const short = {...sets,'000660':{validation:validation.filter((_,j) => i !== j)}};
+    assert.throws(() => patternV2Input({...source,sets:short}), /VALIDATION_WARMUP/);
+  }
   assert(initial.length && initial.every(x => x.date >= '2026-08-11' && sets[x.ticker].validation));
   assert(initial.some(x => x.score.status === 'OK'));
   validation.at(-1).bars = []; // A later failure cannot influence prior scores.

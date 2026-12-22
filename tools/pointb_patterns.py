@@ -127,6 +127,7 @@ def scan(data):
 
 def scan_v2(raw):
     """Read only the stage-limited export of archive.mjs. Never open an archive here."""
+    from datetime import date as calendar_date
     from hashlib import sha256
     from mi_service.store import day
     from mi_service.dbv1.pattern_v2 import Session, TARGETS, cases, observe, score
@@ -148,6 +149,9 @@ def scan_v2(raw):
             first, last = '2026-05-13', '2026-12-22'
         names = [day(r['date']) for r in rows]
         require(names and names == sorted(set(names)) and first <= names[0] and names[-1] <= min(last, through))
+        if k in RESEARCH:
+            require(len(names) > 61 and names[0] == first and names[60:62] == ['2026-08-10', '2026-08-11'])
+            require(all(calendar_date.fromisoformat(d).weekday() < 5 for d in names))
         dates.update(names)
         tapes[k] = [Session(r) for r in rows]
     require(dates and through == max(dates) and isinstance(kospi, dict) and kospi.keys() <= dates)

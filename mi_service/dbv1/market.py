@@ -53,6 +53,36 @@ def prices(db, s, interval, t, origin, *, since=None, end_cap=None, watch=False)
         SELECT * FROM eligible WHERE n=1 AND confirmed=1 ORDER BY end""", args).fetchall()
 
 
+def _receipt_minutes(db, symbol, since, end, t):
+    """Stream visible revisions in db1_prices order. No window sort or second count scan."""
+    rows = db.execute("""SELECT b.end,b.start,b.available,r.seen,b.confirmed,b.id,b.written,b.ohlcv,
+                r.source='kis' AND r.origin=b.origin AND r.available=b.available
+                AND r.published IS NULL AND r.seen=b.available AND b.basis='unadjusted'
+                AND b.end<=r.seen AND b.available<=b.written AS receipt_valid
+        FROM db1_bars b JOIN db1_raw r USING(id)
+        WHERE b.symbol=? AND b.interval='1m' AND b.origin='receipt'
+          AND b.end>? AND b.end<=? AND b.available<=? AND b.written<=?
+        ORDER BY b.end,b.available,b.rowid LIMIT 50001""", (symbol,since,end,t,t))
+    prior = best = None
+    tied = False
+    for n, row in enumerate(rows):
+        check(n < 50000, 'PATTERN_RANGE_LIMIT', 422)
+        stamp = row['end']
+        if stamp != prior:
+            if best is not None and best['confirmed'] == 1:
+                yield dict(best, receipt_valid=0) if tied else best
+            prior, best, tied = stamp, row, False
+            continue
+        # Rank by available, seen, rowid. A conflict at the winning vintage
+        # invalidates that minute even when an older revision was confirmed.
+        key = row['available'], row['seen'] or ''
+        old = best['available'], best['seen'] or ''
+        if key >= old:
+            best, tied = row, key == old
+    if best is not None and best['confirmed'] == 1:
+        yield dict(best, receipt_valid=0) if tied else best
+
+
 def _proof_matches(store, db, row):
     # Approved can attach proof to a nested original. Rebuild the candle from
     # that exact record, never trust normalized wrapper fields on their own.
@@ -78,8 +108,12 @@ def _ohlcv(raw):
     return None
 
 
-def _valid(store, db, row, start, end, *, decoded=None, parse=_ohlcv):
-    if (row['simultaneous'] != 1 or row['source'] != 'kis' or row['raw_origin'] != row['origin']
+def _valid(store, db, row, start, end, *, decoded=None, parse=_ohlcv, receipt_stream=False):
+    if receipt_stream:
+        # Compact v2 receipt stream checked the same provenance in its SELECT.
+        if not row['receipt_valid'] or row['start'] != start or row['end'] != end:
+            return False
+    elif (row['simultaneous'] != 1 or row['source'] != 'kis' or row['raw_origin'] != row['origin']
             or row['raw_available']!=row['available']
             or (row['origin']=='receipt' and (row['published'] is not None or row['seen']!=row['available']))
             or (row['origin']=='reconstructed' and (not row['published'] or not row['verified']))
@@ -87,7 +121,7 @@ def _valid(store, db, row, start, end, *, decoded=None, parse=_ohlcv):
             or not end <= row['seen'] <= row['available'] <= row['written']
             or row['published'] and not end <= row['published'] <= row['seen']):
         return False
-    if row['origin']=='reconstructed' and not _proof_matches(store, db, row):
+    elif row['origin']=='reconstructed' and not _proof_matches(store, db, row):
         return False
     try:
         values = parse(row['ohlcv'])
@@ -112,6 +146,18 @@ def _minutes(store, day, auction):
     return int((datetime.fromisoformat(end)-datetime.fromisoformat(day.open_at)).total_seconds()//60)
 
 
+@lru_cache(maxsize=16)
+def _times(open_time, minutes):
+    # Memoize only clock strings, never a payload or date-dependent decision.
+    return tuple(shift('2000-01-01'+open_time, j*60)[10:] for j in range(minutes+1))
+
+
+def _boundaries(opening, minutes):
+    if int(opening[11:13])*60 + int(opening[14:16]) + minutes >= 1440:
+        return [shift(opening, j*60) for j in range(minutes+1)]
+    return [opening[:10]+suffix for suffix in _times(opening[10:], minutes)]
+
+
 def _groups(store, sessions, interval, t, coverage, dates, auction):
     """Yield a run boundary or a complete calendar bucket of expected source spans."""
     cal = store.cal
@@ -128,7 +174,7 @@ def _groups(store, sessions, interval, t, coverage, dates, auction):
                 coverage['incomplete'] += minutes // step
                 continue
             opening = day.open_at
-            boundaries = [shift(opening, j*60) for j in range(minutes+1)]
+            boundaries = _boundaries(opening, minutes)
             for i in range(0, minutes-step+1, step):
                 if boundaries[i+step] > t:
                     break
@@ -171,8 +217,12 @@ def series(store, db, s, t, interval, origin, *, chart=False, minute_values=None
             cutoff = min(t, shift(today.open_at,minutes*60))
         sessions = sessions[-1:] if chart else sessions[-62:]
     raw = '1m' if minute else '1d'
-    rows = prices(db, s, raw, t, origin, since=sessions[0].open_at, end_cap=cutoff,
-                  watch=store.config.get('watch_prices')==1 and s in store.config.get('symbols', []))
+    watch = store.config.get('watch_prices')==1 and s in store.config.get('symbols', [])
+    receipt_stream = watch and origin == 'receipt' and interval == '1m' and minute_values is not None
+    if receipt_stream:
+        rows = list(_receipt_minutes(db, s, sessions[0].open_at, cutoff, t))
+    else:
+        rows = prices(db, s, raw, t, origin, since=sessions[0].open_at, end_cap=cutoff, watch=watch)
     coverage = dict(first_session=sessions[0].date, sessions=len(sessions), raw_rows=len(rows),
                     raw_interval=raw, expected=0, complete=0, incomplete=0, invalid=0,
                     unsupported_sessions=[], uncertified_weeks=[], eligible=0, constant=0,
@@ -199,7 +249,8 @@ def series(store, db, s, t, interval, origin, *, chart=False, minute_values=None
             run = []
             continue
         decoded = []
-        invalid = [span[1] for r,span in zip(bucket,spans) if not _valid(store,db,r,*span,decoded=decoded,parse=parse)]
+        invalid = [span[1] for r,span in zip(bucket,spans)
+                   if not _valid(store, db, r, *span, decoded=decoded, parse=parse, receipt_stream=receipt_stream)]
         if invalid:
             if chart:
                 gaps.extend(invalid)

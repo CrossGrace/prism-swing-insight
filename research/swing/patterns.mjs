@@ -159,6 +159,11 @@ export function patternV2Input({ stage, through, sets, kospi = {} }) {
       dates.add(date);
       previous = date;
     }
+    if (!primary) {
+      assert(rows[0].date === first && rows[60]?.date === '2026-08-10' &&
+        rows[61]?.date === '2026-08-11' &&
+        rows.every(r => ![0,6].includes(new Date(r.date).getUTCDay())), 'VALIDATION_WARMUP');
+    }
     tapes[k] = rows;
   }
   assert(dates.has(through) && Object.keys(kospi).every(d => dates.has(d)), 'RESEARCH_LOCKED');

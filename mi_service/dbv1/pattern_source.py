@@ -1,6 +1,7 @@
 """Bounded read-only adapter for the optional DB1 research score."""
 import os
 from copy import copy
+from functools import lru_cache
 from pathlib import Path
 
 from ..store import decode, digest, encode, local_day
@@ -67,7 +68,7 @@ def _gaps(db, ticker, t, origin, sessions):
     result = {}
     if origin == 'reconstructed':
         return result
-    first = sessions[0].open_at
+    first, last = sessions[0].open_at, min(t, sessions[-1].close_at)
     # A KIS exclusion may be a genuine zero print, a correction or an invalid candle.
     rows = db.execute("""
         SELECT b.start,b.end,r.body,r.hash,r.natural_key FROM db1_bars b JOIN db1_raw r USING(id)
@@ -76,7 +77,7 @@ def _gaps(db, ticker, t, origin, sessions):
         AND r.source='kis' AND r.origin=b.origin AND r.seen=b.available AND r.available=b.available
         AND NOT EXISTS (SELECT 1 FROM db1_bars x WHERE x.symbol=b.symbol AND x.interval='1m'
             AND x.end=b.end AND x.origin=b.origin AND x.available>=b.available AND x.written<=?
-            AND x.id!=b.id)""", (ticker, origin, first, t, t, t))
+            AND x.id!=b.id)""", (ticker, origin, first, last, t, t))
     for start, end, body, sha, key in rows:
         item = decode(body)
         m = _minute(start)
@@ -92,7 +93,7 @@ def _gaps(db, ticker, t, origin, sessions):
         AND b.symbol=? AND b.interval='1m' AND b.confirmed=0 AND b.ohlcv IS NULL
         AND b.start>=? AND b.end<=? AND b.end<=r.seen AND r.seen<=r.available
         AND r.available=b.available AND b.available<=b.written AND b.written<=?""",
-        (origin, ticker, first, t, t))
+        (origin, ticker, first, last, t))
     for body, sha, key, start, end in rows:
         if key != ticker+'/'+start or end != shift(start, 60):
             continue
@@ -104,28 +105,52 @@ def _gaps(db, ticker, t, origin, sessions):
     return result
 
 
+def _history(store, db, peer, t, sessions):
+    """Peers need verified closed minutes through last month, no search or chart objects."""
+    spans = {}
+    for d in sessions:
+        n = market._minutes(store, d, False)
+        if n:
+            grid = market._boundaries(d.open_at, n)
+            spans.update(zip(grid[1:], grid))
+    parse = lru_cache(maxsize=256)(market._ohlcv)
+    for r in market._receipt_minutes(db, peer, sessions[0].open_at, sessions[-1].close_at, t):
+        end = r['end']
+        if end in spans and market._valid(store, db, r, spans[end], end, parse=parse, receipt_stream=True):
+            yield spans[end], parse(r['ohlcv'])
+
+
 def _tape(store, db, ticker, origin, t, sessions, minutes):
     daily = _closes(store, db, ticker, origin, t, sessions)
     gaps = _gaps(db, ticker, t, origin, sessions)
     by_day = {}
+
+    @lru_cache(maxsize=512, typed=True)
+    def prices(o, h, low, c, v):
+        if all(str(n).isdecimal() for n in (o, h, low, c, v)):
+            return dict(open=int(o), high=int(h), low=int(low), close=int(c), volume=int(v))
+
     for start, raw in minutes:
-        if any(not str(v).isdecimal() for v in raw.values()):
-            continue
-        by_day.setdefault(start[:10], []).append(dict(minute=_minute(start),
-                                                     **{k:int(v) for k,v in raw.items()}))
+        fields = prices(raw['open'], raw['high'], raw['low'], raw['close'], raw['volume'])
+        if fields is not None:
+            by_day.setdefault(start[:10], {})[_minute(start)] = fields
     result = []
     for i, d in enumerate(sessions):
         start = _minute(d.open_at)
         length = market._minutes(store, d, False)
         last = start + (length or 1) - 1
         # A contradictory trade and halt prove neither path. Censor the minute.
-        bars = [b for b in by_day.get(d.date, []) if (d.date, b['minute']) not in gaps]
-        conflicts = {b['minute'] for b in by_day.get(d.date, [])} if gaps else set()
-        proven = [dict(minute=m, reason=r) for (date,m), r in gaps.items()
-                  if date == d.date and start <= m <= last and m not in conflicts]
+        bars = by_day.get(d.date, {})
+        proven = []
+        for (date, m), reason in gaps.items():
+            if date == d.date and start <= m <= last:
+                if m in bars:
+                    bars.pop(m)
+                else:
+                    proven.append(dict(minute=m, reason=reason))
         result.append(Session(dict(date=d.date, sessionStartMinute=start, continuousLast=last,
                                    priorCompleteClose=daily.get(sessions[i-1].date) if i else None,
-                                   bars=bars, gaps=proven)))
+                                   gaps=proven), market_bars=bars))
     return result
 
 
@@ -136,14 +161,16 @@ def read(store, db, ticker, origin, t, target, minutes):
     at = min(_minute(t)-1, days[-1].last)
     query = observe(ticker, days, len(days)-1, at, kospi)
     pool = {}
+    before = query['date'][:7]+'-01'
     if query['status'] == 'OK':
         pool[ticker] = days
         if store.config.get('watch_prices') == 1:
+            prior = [d for d in sessions if d.date < before]
             for peer in sorted(set(PRIMARY).intersection(store.config['symbols']) - {ticker}):
                 if peer == '005930' and '2026-07-08' < local_day(t) <= '2026-07-10':
                     continue
-                history = []
-                market.series(store, db, peer, t, '1m', origin, minute_values=history)
-                pool[peer] = _tape(store, db, peer, origin, t, sessions, history)
-    result = score(query, cases(pool, kospi, target, query['date'][:7]+'-01'), target)
+                if prior:
+                    history = _history(store, db, peer, t, prior)
+                    pool[peer] = _tape(store, db, peer, origin, t, prior, history)
+    result = score(query, cases(pool, kospi, target, before), target)
     return dict(result, at=at, date=query['date'])

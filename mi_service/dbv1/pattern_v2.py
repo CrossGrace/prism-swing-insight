@@ -18,16 +18,18 @@ def _positive(value):
 class Session:
     """A single certified calendar row, including empty rows. No forward filling."""
 
-    def __init__(self, row):
+    def __init__(self, row, *, market_bars=None):
         self.date = day(row['date'])
         self.start = row['sessionStartMinute']
         self.last = row['continuousLast']
         self.prior = row.get('priorCompleteClose')
         require(type(self.start) is type(self.last) is int and 540 <= self.start <= self.last < 1440)
         require(self.prior is None or _positive(self.prior))
-        self.bars, self.gaps = {}, {}
+        # DB1 already checks OHLCV, unique revisions and exact session grid.
+        # Archive JSON takes the full validation path independently.
+        self.bars, self.gaps = ({} if market_bars is None else market_bars), {}
         prev = self.start - 1
-        for b in row['bars']:
+        for b in row['bars'] if market_bars is None else ():
             m = b['minute']
             require(type(m) is int and prev < m <= self.last)
             require(all(type(b[k]) is int and b[k] > 0 for k in ('open','high','low','close','volume')))

@@ -220,3 +220,78 @@ def test_watch_daily_score_never_calls_unbounded_close_reader(tmp_path):
     assert not reads
     lab.read(PATH,interval='1d',origin='receipt',code=404)
     assert reads == [True]
+
+
+def use_watch(lab, symbols):
+    lab.store.config.update(watch_prices=1,symbols=symbols)
+    lab.server.watch = lambda symbol: lab.store
+    with lab.store.write() as db:
+        db.execute("UPDATE db1_bars SET origin='receipt'")
+        db.execute("UPDATE db1_raw SET origin='receipt'")
+
+
+def test_watch_three_symbols_with_index_cold(tmp_path, monkeypatch):
+    from mi_service.store import digest, encode
+    idx = Lab(tmp_path/'index')
+    cfg = dict(idx.store.config, symbols=['INDEX.KOSPI'])
+    with idx.store.write() as conn:
+        conn.execute("UPDATE db1_config SET calendar=?,revision=?", (encode(cfg),digest(cfg)))
+    seed_store(idx, 'INDEX.KOSPI')
+    monkeypatch.setenv('PRISM_PATTERN_KOSPI_ROOT', str(idx.root))
+    lab = Lab(tmp_path/'three')
+    lab.t = clock(D, '10:00')
+    codes = [A, B, '005850']
+    for code in codes:
+        seed_store(lab, code)
+    use_watch(lab, codes)
+    start = perf_counter()
+    result = lab.read(PATH,interval='1m',score='v2',origin='receipt')
+    elapsed = perf_counter()-start
+    print('3 symbols / 62 sessions HTTP', elapsed)
+    if os.environ.get('PRISM_PATTERN_BENCHMARK') == '1':
+        assert elapsed < 1
+    s = result['score']
+    assert s['status'] == 'OK' and s['days'] == 10 and s['hitRate'] == 1
+    assert s['pool'] == ['005850'] and s['baseDays'] == 28
+    with lab.store.write() as db:
+        db.execute("UPDATE db1_bars SET confirmed=0 WHERE symbol='005850' AND interval='1m'")
+    changed = lab.read(PATH,interval='1m',score='v2',origin='receipt')
+    assert changed['score']['pool'] == [B] and changed['version'] != result['version']
+
+
+def test_watch_stream_matches_legacy_revisions_and_conflicts(tmp_path):
+    from mi_service.dbv1 import market
+    lab = Lab(tmp_path/'revision')
+    lab.t = clock(D, '10:01')
+    seed_store(lab,A,length=1)
+    use_watch(lab,[A])
+    with lab.store.write() as db:
+        for m, field in enumerate(('source','published','available','origin','seen')):
+            db.execute(f"UPDATE db1_raw SET {field}='bad' WHERE id=?",(A+'1m'+shift(clock(D,'09:00'),m*60),))
+        for m, field in enumerate(('basis','start','ohlcv','confirmed')):
+            db.execute(f"UPDATE db1_bars SET {field}='bad' WHERE id=?",(A+'1m'+shift(clock(D,'09:05'),m*60),))
+        for m, seen, written, confirmed in [(10,0,0,1),(11,1,1,0),(12,1,2,1),(13,1,9999,0)]:
+            old = A+'1m'+shift(clock(D,'09:00'),m*60)
+            key = old+'-duplicate'
+            stamp = shift(clock(D,'09:01'),m*60)
+            db.execute("""INSERT INTO db1_raw SELECT ?,source,?,'2',hash,body,published,?,?,origin
+                FROM db1_raw WHERE id=?""",(key,key,shift(stamp,seen),shift(stamp,seen),old))
+            db.execute("""INSERT INTO db1_bars SELECT ?,symbol,interval,start,end,basis,'2',ohlcv,
+                ?,?,origin,? FROM db1_bars WHERE id=?""",(key,confirmed,shift(stamp,seen),shift(stamp,written),old))
+    with lab.store.read() as db:
+        orig, meta = market.series(lab.store,db,A,lab.t,'1m','receipt')
+        current, fast = market.series(lab.store,db,A,lab.t,'1m','receipt',minute_values=[])
+        ids = lambda runs: [[b['ids'] for b in run] for run in runs]
+        assert fast == meta and ids(current) == ids(orig)
+        assert fast['coverage']['invalid'] >= 9
+
+
+def test_validation_requires_all_61_warmup_sessions():
+    from mi_service.store import encode
+    from tools.pointb_patterns import scan_v2
+    rows = [dict(date=str(date(2026,6,15)+timedelta(days=i)),sessionStartMinute=540,
+                 continuousLast=600,priorCompleteClose=10000,bars=[]) for i in range(58)]
+    body = dict(version='swing-pattern-input-v2',stage='validation',through=rows[-1]['date'],
+                decisionEligible=False,tapes={'000660':rows},kospi={r['date']:2000 for r in rows})
+    with pytest.raises(ValueError):
+        scan_v2(encode(body).encode())
