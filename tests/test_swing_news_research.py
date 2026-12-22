@@ -158,3 +158,36 @@ def test_audit_is_never_current_authority(tmp_path):
     assert row['reason'] == 'SHARED_LEDGER_MISSING'
     (tmp_path/'request.json').write_bytes(b'altered')
     assert audit(tmp_path, authority)['reason'] == 'PRIOR_RECEIPT_MISMATCH'
+
+
+def test_operator_probe_is_bounded_and_uses_actual_provider_count(db, monkeypatch):
+    from datetime import datetime, timezone
+    from research.swing_news import reference_probe as p
+    now = datetime(2026,12,22,tzinfo=timezone.utc)
+    receipt = dict(reason='SHARED_LEDGER_MISSING', historicalLimit=50, historicalUsed=32,
+                   historicalRemaining=18, lastObserved='2026-12-14T01:00:00+00:00')
+    monkeypatch.setattr(p.s, 'audit', lambda: receipt)
+    monkeypatch.setattr(p.s, 'reference_candidate', lambda _: dict(day=p.DAY, ticker='010060'))
+
+    def send(data):
+        assert data['snapshot_as_of'] == '2026-09-13T23:40:00Z'
+        assert not db.in_transaction and db.execute('SELECT count(*) FROM requests').fetchone()[0] == 1
+        return {'results': []}, {'x-ratelimit-remaining': '14', 'x-ratelimit-used': '36', 'x-ratelimit-limit': '50'}
+
+    answer = p.probe(db, now, send)
+    assert answer['remaining'] == 14 and answer['status'] == 'STOP_LOW_QUALITY'
+    with pytest.raises(ValueError, match='PILOT_ALREADY_RESERVED'):
+        p.probe(db, now, send)
+
+
+@pytest.mark.parametrize('change', [dict(historicalRemaining=0, historicalUsed=50),
+                                    dict(historicalRemaining=19), dict(reason='ACCOUNT_USAGE_UNVERIFIED'),
+                                    dict(lastObserved='2026-11-30T00:00:00+00:00')])
+def test_probe_stops_before_spend(db, monkeypatch, change):
+    from datetime import datetime, timezone
+    from research.swing_news import reference_probe as p
+    receipt = dict(reason='SHARED_LEDGER_MISSING', historicalLimit=50, historicalUsed=32,
+                   historicalRemaining=18, lastObserved='2026-12-14T01:00:00+00:00')
+    monkeypatch.setattr(p.s, 'audit', lambda: {**receipt, **change})
+    with pytest.raises(ValueError, match='NO_PROBE_BUDGET'):
+        p.probe(db, datetime(2026,12,22,tzinfo=timezone.utc), lambda _: pytest.fail('no call'))

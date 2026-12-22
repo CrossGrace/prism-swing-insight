@@ -84,7 +84,7 @@ def quality(day, items):
                 covered=covered, decisionEligible=False), records
 
 
-def pilot(db, day, eligible, quota, send_once, now):
+def pilot(db, day, eligible, quota, send_once, now, *, probe_floor=None):
     """Transport injection for offline tests. The CLI does not dispatch a request."""
     if not eligible.get(day):
         raise ValueError('NO_DIP')
@@ -95,10 +95,14 @@ def pilot(db, day, eligible, quota, send_once, now):
     else:
         for code in eligible[day]:
             development_day(day, code)
-    used = quota.get('used')
-    if (quota.get('verified') is not True or type(used) is not int or not 0 <= used < LIMIT
-            or quota.get('remaining') != LIMIT-used):
-        raise ValueError('QUOTA_UNVERIFIED')
+    if probe_floor is None:
+        used = quota.get('used')
+        if (quota.get('verified') is not True or type(used) is not int or not 0 <= used < LIMIT
+                or quota.get('remaining') != LIMIT-used):
+            raise ValueError('QUOTA_UNVERIFIED')
+    elif (day != '2026-09-14' or quota is not None or type(probe_floor) is not int
+          or not 0 < probe_floor < LIMIT):
+        raise ValueError('INVALID_REFERENCE_PROBE')
     request = payload(day, now)
     with db:
         db.execute('BEGIN IMMEDIATE')
@@ -110,6 +114,11 @@ def pilot(db, day, eligible, quota, send_once, now):
         body, headers = send_once(request)
         results, records = quality(day, body['results'])
         remaining = int(headers['x-ratelimit-remaining'])
+        if probe_floor is not None:
+            used = int(headers['x-ratelimit-used']) - 1
+            if not probe_floor <= used < LIMIT:
+                raise ValueError('QUOTA_DISCREPANCY')
+            results.update(quotaOnly=True, priorObservedUsed=probe_floor, providerUsed=used+1)
         if int(headers['x-ratelimit-limit']) != LIMIT or remaining != LIMIT-used-1:
             raise ValueError('QUOTA_DISCREPANCY')
         results['remaining'] = remaining
