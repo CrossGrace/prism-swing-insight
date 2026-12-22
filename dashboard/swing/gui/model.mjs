@@ -479,7 +479,7 @@ export function liveView(run,now) {
   tile('오늘 손익',change(pnl.day),'',sign(pnl.day));
   tile('누적 손익',change(pnl.total),'실현 '+change(pnl.realized)+' · 평가 '+change(pnl.unrealized),sign(pnl.total));
 
-  for(const [key,label,result] of [['day','오늘 손실 한도','닿으면 새 매수를 멈춥니다.'],['total','누적 손실 한도','닿으면 자동매매를 끝냅니다.']]) {
+  for(const [key,label,result] of [['day','오늘 손실 한도','닿으면 새 매수를 멈춥니다.'],['total','누적 손실 한도','닿으면 매수를 중단하고 보유분 청산을 시도합니다.']]) {
     // The cumulative limit is based on the first approved capital, not today's cap.
     const saved=limits[key+'Loss'];
     const limit=saved>0 && (key==='total' || s.capitalCap && Math.abs(saved-s.capitalCap*.05)<1)?saved:null;

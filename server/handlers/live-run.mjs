@@ -32,11 +32,11 @@ function text(v,max=160) {
   return clean?clean.slice(0,max):null;
 }
 
-async function json(file,strict) {
+async function json(file,strict,max=1_000_000) {
   let stat;
   try { stat=await lstat(file); }
   catch(err) { if(err.code==='ENOENT') return undefined; throw err; }
-  requireValue(stat.isFile() && stat.size<=1_000_000 && (!strict || (!(stat.mode&0o077) && stat.uid===process.getuid())));
+  requireValue(stat.isFile() && stat.size<=max && (!strict || (!(stat.mode&0o077) && stat.uid===process.getuid())));
   return JSON.parse(await readFile(file,'utf8'));
 }
 
@@ -177,9 +177,111 @@ export async function pastResults(ticker,env=process.env,now=Date.now()) {
   return value;
 }
 
+// Keep the public health schema unchanged. Only the display copy is opened here.
+function consentStatus(v,now) {
+  const at=time(v.at,now), event=v.event;
+  requireValue(v.version===1 && v.ticker===TICKER && at &&
+    ['STANDING','DAILY','PREPARED','INVALIDATED'].includes(event));
+  const stamp=k=>time(v[k],Date.parse(at));
+  const standingAt=stamp('standingAt'),dailyAt=stamp('dailyAt'),revokedAt=stamp('revokedAt'),verifiedAt=stamp('verifiedAt');
+  requireValue([standingAt,dailyAt,revokedAt,verifiedAt].every(t=>!t || t<=at));
+  requireValue(at===(event==='STANDING'?standingAt:event==='INVALIDATED'?revokedAt:dailyAt));
+  if(event==='PREPARED') requireValue(standingAt && (!revokedAt || standingAt>revokedAt));
+  return {event,at,standingAt,dailyAt,revokedAt,verifiedAt,
+    reason:['REVOKED','TOTAL_LOSS','KILL_SWITCH','MISMATCH','ACCOUNT','CONFIG','REVIEWED'].includes(v.reason)?v.reason:null};
+}
+
+async function evidence(env,run,now) {
+  const root=env.PRISM_LIVE_OCI_ROOT, alerts=env.PRISM_SWING_ALERT_ROOT;
+  const {feed,status,preflight,today}=run;
+  const consent=root?await read(join(root,'approval-status.json'),v=>consentStatus(v,now),true):{state:'unconfigured'};
+  const success={feed:feed.price && feed.receivedAt && feed.tradeAt?feed.tradeAt:null,
+    preflight:preflight.decision==='GO'?preflight.at:null,
+    executor:status.lastReconcile?.ok===true?status.lastReconcile.at:null,
+    consent:consent.state==='ok'?[consent.standingAt,consent.dailyAt].filter(Boolean).sort().at(-1)??null:null,
+    alert:null};
+  let delivered=null;
+  if(alerts) {
+    const saved=await read(join(alerts,'state.json'),v=>{
+      const deliveries=v.deliveries;
+      requireValue(Array.isArray(deliveries)&&deliveries.length<=200);
+      const entries=deliveries.map(d=>{
+        const at=time(d.at,now);
+        requireValue(at && typeof d.delivered==='boolean' && ['fault','test'].includes(d.kind));
+        return {at,ok:d.delivered};
+      });
+      return {at:entries.findLast(d=>d.ok)?.at??null,ok:entries.at(-1)?.ok??null};
+    },true);
+    success.alert=saved.at??null;
+    delivered=saved.ok??null;
+  }
+  // A previous success is historical evidence only. It never replaces today's gate or current mode.
+  if(root && (!success.preflight || !success.executor)) {
+    const folders=await readdir(root,{withFileTypes:true}).catch(()=>[]);
+    const dates=folders.filter(e=>e.isDirectory() && day(e.name) && e.name<today)
+      .map(e=>e.name).sort().reverse().slice(0,30);
+    for(const date of dates) {
+      if(!success.preflight) {
+        const p=await read(join(root,date,'preflight.json'),v=>projectPreflight(v,date,now),true);
+        if(p.decision==='GO')success.preflight=p.at;
+      }
+      if(!success.executor) {
+        const s=await read(join(root,date,'status.json'),v=>projectStatus(v,date,now),true);
+        if(s.lastReconcile?.ok===true) success.executor=s.lastReconcile.at;
+      }
+      if(success.preflight && success.executor)break;
+    }
+  }
+  return {consent,success,delivered};
+}
+
+const candidates=['price','pattern','fixed6','fixed7','fixed8','fixed10','volatility','downtrend','loss7',
+  'exposure60','day3','staged','trailing','overnight30'];
+const reasons=new Set(['SEALED_LOCKED','LONG_AND_FORWARD_NOT_COMBINED','FORWARD_PENDING','NONPOSITIVE_NET',
+  'FORWARD_WARMUP','DRAWDOWN','DOUBLE_COST','RANDOM','INSUFFICIENT_TRADES','LOWER_BOUND','WINNER_REMOVAL',
+  'INCOMPLETE_MINUTES','SHUFFLED','PATTERN_OFF','NONPOSITIVE_COHORT','COHORT_DRAWDOWN','COHORT_DOUBLE_COST']);
+
+function performance(r,legacy=false) {
+  if(!isObject(r))return null;
+  const net=num(r.net),drawdown=num(legacy?r.drawdown:r.dd),n=count(legacy?r.count:r.n);
+  const wins=count(r.wins),losses=count(r.losses);
+  if([net,drawdown,n,wins,losses].includes(null) || wins+losses>n || drawdown<0)return null;
+  return {net,drawdown,count:n,wins,losses,winRate:n?num(r.winRate):null,
+    avgWin:wins?num(r.avgWin):null,avgLoss:losses?num(r.avgLoss):null,payoff:wins&&losses?num(r.payoff):null,
+    reasons:Array.isArray(r.reasons)?[...reasons].filter(k=>r.reasons.includes(k)):[]};
+}
+
+async function research(root,mode,today) {
+  if(!root)return {state:'unconfigured'};
+  try {
+    const v=await json(join(root,mode+'.json'),true,32_000_000);
+    if(!v)return {state:'missing'};
+    requireValue(v.profile==='SWING-BLIND-v1' && v.mode===mode && v.holdout==='LOCKED' &&
+      v.decisionEligible===false && ['INPUT_UNAVAILABLE','CONTINUE_CAPTURE'].includes(v.status));
+    const symbols={};
+    for(const ticker of ['010060','005850','005930']) {
+      const row=v.symbols?.[ticker], coverage=v.coverage?.[ticker];
+      const ref=Object.fromEntries(['r4','s1'].map(id=>[id,performance(v.reference?.[ticker+id.toUpperCase()],true)]));
+      const item=symbols[ticker]={reference:ref,missingMinutes:count(coverage?.missingMinutes),state:'insufficient'};
+      if(v.status!=='CONTINUE_CAPTURE' || !row?.results || coverage?.complete!==true) continue;
+      // These boundaries match research/swing/archive.mjs. Never label sealed observations as new.
+      const cutoff=ticker==='005930'?'2026-07-08':'2026-07-10';
+      if(!day(row.from) || !day(row.through) || row.from>row.through || row.through>today ||
+          (mode==='forward'?row.from<'2026-12-23':row.through>cutoff || row.from<'2025-12-22')){
+        item.state='invalid';
+        continue;
+      }
+      const results=Object.fromEntries(candidates.map(id=>[id,performance(row.results[id])]).filter(([,r])=>r));
+      if(Object.keys(results).length)Object.assign(item,{state:'held',from:row.from,to:row.through,results});
+    }
+    return {state:'ok',symbols};
+  } catch {return {state:'invalid'};}
+}
+
 export async function attachLive(body,env=process.env,sameOrigin=false) {
   if(body.view==='live-status') {
-    const run=await liveRun(env);
+    const now=Date.now(),run=await liveRun(env,now);
+    run.evidence=await evidence(env,run,now);
     if(!sameOrigin) {
       run.restricted=true;
       const {state,date,at,mode,armed,policy,halt}=run.status;
@@ -191,6 +293,14 @@ export async function attachLive(body,env=process.env,sameOrigin=false) {
         id:requiredChecks.includes(id)?id:null,ok,reason:null}));
     }
     body.live.run=run;
+  }
+  if(!body.live.items.length)return;
+  const root=env.PRISM_SWING_RESEARCH_ROOT,today=kstDay(Date.now());
+  const [dev,fwd]=await Promise.all(['development','forward'].map(mode=>research(root,mode,today)));
+  for(const row of body.live.items) {
+    const development=dev.symbols?.[row.ticker]??{state:dev.state};
+    const forward=fwd.symbols?.[row.ticker]??{state:fwd.state};
+    row.study={development,forward};
   }
   await Promise.all(body.live.items.map(async row=>{row.record=await pastResults(row.ticker,env);}));
 }

@@ -472,3 +472,71 @@ test('independent position and two-day settlement checks are mandatory and priva
   // The two days can cancel out, so equality between gross totals alone proves nothing.
   assert.equal(check({...sample,nextCash:100001}).blocked,'BALANCE');
 });
+
+
+test('audit keeps success separate from failure, omits private controls and never grants trading rights',async t=>{
+  t.mock.method(Date,'now',()=>now);
+  const {root,env,put,save}=liveFiles(t);
+  const {chmodSync}=await import('node:fs');
+  const privateFile=(file,data)=>{put(file,data);chmodSync(join(root,file),0o600);};
+  env.PRISM_SWING_ALERT_ROOT=join(root,'alarm');
+  const body={view:'live-status',live:{items:[]}};
+  await save(status({mode:'LIVE',armed:false}),preflight({decision:'NO_GO'}));
+  privateFile('live/2026-12-21/preflight.json',preflight({date:'2026-12-21',at:'2026-12-21T08:55:00+09:00'}));
+  privateFile('live/standing.json',{secret:'NEVER-EXPOSE'});
+  privateFile('live/approval-status.json',{version:1,ticker:'010060',event:'INVALIDATED',reason:'REVOKED',
+    at:kst('10:18:00'),standingAt:kst('08:01:00'),dailyAt:kst('08:04:00'),revokedAt:kst('10:18:00'),
+    verifiedAt:kst('08:04:00'),binding:'NEVER-EXPOSE'});
+  privateFile('alarm/state.json',{deliveries:[{kind:'test',at:kst('09:00:00'),delivered:true},
+    {kind:'fault',at:kst('09:01:00'),delivered:false,keys:['NEVER-EXPOSE']}]});
+  await attachLive(body,env);
+  const {evidence:ev,preflight:gate}=body.live.run;
+  assert.equal(gate.decision,'NO_GO');
+  assert.equal(ev.consent.reason,'REVOKED');
+  assert.equal(ev.delivered,false);
+  assert.deepEqual(ev.success,{feed:'2026-12-22T01:30:13.000Z',preflight:'2026-12-20T23:55:00.000Z',
+    executor:'2026-12-22T01:29:00.000Z',consent:'2026-12-21T23:04:00.000Z',alert:'2026-12-22T00:00:00.000Z'});
+  assert.doesNotMatch(JSON.stringify(body),/NEVER-EXPOSE|binding|standing.json/);
+  privateFile('live/approval-status.json',{version:1,ticker:'010060',event:'STANDING',at:kst('10:32:00')});
+  await attachLive(body,env);
+  assert.equal(body.live.run.evidence.consent.state,'invalid');
+  assert.equal(body.live.run.evidence.success.consent,null);
+});
+
+test('research displays only allowed policy aggregates and rejects sealed, mismatched and incomplete windows',async t=>{
+  t.mock.method(Date,'now',()=>Date.parse('2027-01-10T09:00:00+09:00'));
+  const {root,env,put}=liveFiles(t);
+  const {chmodSync}=await import('node:fs');
+  const ticker='010060',row={ticker};
+  const body={view:'live-status',live:{items:[row]}};
+  await attachLive(body,env);
+  assert.equal(row.study.forward.state,'unconfigured');
+  env.PRISM_SWING_RESEARCH_ROOT=join(root,'study');
+  const save=(mode,from,through,patch={})=>{
+    const r={net:1.2,dd:1,n:3,wins:2,losses:1,winRate:66.67,avgWin:1,avgLoss:-.8,payoff:1.25,
+      reasons:['SEALED_LOCKED','NEVER-EXPOSE'],trades:['NEVER-EXPOSE']};
+    const path='study/'+mode+'.json';
+    put(path,{profile:'SWING-BLIND-v1',mode,holdout:'LOCKED',decisionEligible:false,status:'CONTINUE_CAPTURE',
+      coverage:{[ticker]:{complete:true,missingMinutes:0}},symbols:{[ticker]:{from,through,results:{
+        price:r,pattern:{...r,n:1},unlisted:r}}},...patch});
+    chmodSync(join(root,path),0o600);
+  };
+  save('development','2026-03-23','2026-07-10');
+  save('forward','2026-12-23','2027-01-04');
+  await attachLive(body,env);
+  assert.equal(row.study.development.results.price.net,1.2);
+  assert.equal(row.study.forward.results.price.count,3);
+  assert.equal(row.study.forward.state,'held');
+  assert.doesNotMatch(JSON.stringify(body),/NEVER-EXPOSE|trades|unlisted|pattern/);
+  save('forward','2026-12-22','2026-12-24');
+  save('development','2026-03-23','2026-07-11');
+  await attachLive(body,env);
+  assert.equal(row.study.forward.state,'invalid');
+  assert.equal(row.study.development.state,'invalid');
+  save('forward','2026-12-23','2026-12-24',{decisionEligible:true});
+  save('development','2026-03-23','2026-07-10',{status:'INPUT_UNAVAILABLE'});
+  await attachLive(body,env);
+  assert.equal(row.study.forward.state,'invalid');
+  assert.equal(row.study.development.state,'insufficient');
+  assert.equal(row.study.development.results,undefined);
+});
