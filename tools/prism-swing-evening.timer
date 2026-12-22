@@ -1,0 +1,8 @@
+[Unit]
+Description=Swing evening archive and isolated price-only results
+[Timer]
+OnCalendar=Mon..Fri *-*-* 19:20:00 Asia/Seoul
+AccuracySec=5s
+Persistent=false
+[Install]
+WantedBy=timers.target
