@@ -92,7 +92,12 @@ class Handler(BaseHTTPRequestHandler):
             if origin=='receipt':
                 data['decisionEligible'] = False
         if watch and data.get('interval')=='1d':
-            data['closeCheck'] = server.latest_close(server.store,s,t)
+            # The watch close helper scans all daily history. A v2 query must
+            # never bypass the research window, even for optional metadata.
+            if pattern_path and q.get('score') == 'v2':
+                data['closeCheck'] = dict(closeStatus='MISSING', closeVerified=False)
+            else:
+                data['closeCheck'] = server.latest_close(server.store,s,t)
         data.update(symbol=s,as_of=t,origin=origin,retrospective=origin in ('reconstructed','reference'),
                     calendar=server.store.rev,lane=server.store.lane)
         data['version'] = digest([url.path,q,data])

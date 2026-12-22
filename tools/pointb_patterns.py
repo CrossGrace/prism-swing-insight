@@ -125,7 +125,67 @@ def scan(data):
     return output
 
 
+def scan_v2(raw):
+    """Read only the stage-limited export of archive.mjs. Never open an archive here."""
+    from datetime import date as calendar_date
+    from hashlib import sha256
+    from mi_service.store import day
+    from mi_service.dbv1.pattern_v2 import Session, TARGETS, cases, observe, score
+    from research.swing.universe import PRIMARY, TARGETS as RESEARCH
+
+    body = decode(raw)
+    require(body['version'] == 'swing-pattern-input-v2' and body['decisionEligible'] is False)
+    stage, through = body['stage'], day(body['through'])
+    require(stage in ('development', 'validation', 'forward'))
+    kospi, tapes, dates = body['kospi'], {}, set()
+    for k, rows in body['tapes'].items():
+        if k in PRIMARY:
+            first = '2025-12-22'
+            last = '2026-07-08' if k == '005930' else '2026-07-10'
+            if stage == 'forward':
+                first, last = '2026-12-23', through
+        else:
+            require(k in RESEARCH and stage == 'validation')
+            first, last = '2026-05-13', '2026-12-22'
+        names = [day(r['date']) for r in rows]
+        require(names and names == sorted(set(names)) and first <= names[0] and names[-1] <= min(last, through))
+        if k in RESEARCH:
+            require(len(names) > 61 and names[0] == first and names[60:62] == ['2026-08-10', '2026-08-11'])
+            require(all(calendar_date.fromisoformat(d).weekday() < 5 for d in names))
+        dates.update(names)
+        tapes[k] = [Session(r) for r in rows]
+    require(dates and through == max(dates) and isinstance(kospi, dict) and kospi.keys() <= dates)
+    require(stage != 'validation' or set(tapes).intersection(RESEARCH))
+
+    requests = []
+    for k, days in tapes.items():
+        for i,d in enumerate(days):
+            if stage == 'development' and i < 61:
+                continue
+            if stage == 'validation' and (k in PRIMARY or d.date < '2026-08-11'):
+                continue
+            for at in range(d.start+59, d.last, 60):
+                requests.append((d.date, k, i, at))
+    results = []
+    month = None
+    for date, k, i, at in sorted(requests):
+        if month != date[:7]:
+            month = date[:7]
+            train = {pct:cases(tapes, kospi, pct, month+'-01') for pct in TARGETS}
+        query = observe(k, tapes[k], i, at, kospi)
+        for pct in TARGETS:
+            results.append(dict(ticker=k, date=date, at=at, entryMinute=at+1, close=query['close'],
+                                score=score(query, train[pct], pct)))
+    return dict(version='swing-pattern-output-v2', inputHash=sha256(raw).hexdigest(), stage=stage,
+                through=through, decisionEligible=False, rows=results)
+
+
 if __name__ == '__main__':
+    import sys
     parser = argparse.ArgumentParser()
-    parser.add_argument('minutes', type=Path)
-    print(encode(scan(decode(parser.parse_args().minutes.read_bytes()))))
+    parser.add_argument('minutes', nargs='?', type=Path)
+    parser.add_argument('--v2', action='store_true', help='Read a bounded archive export on stdin')
+    args = parser.parse_args()
+    if args.v2 == (args.minutes is not None):
+        parser.error('supply legacy minutes OR --v2 with stdin')
+    print(encode(scan_v2(sys.stdin.buffer.read()) if args.v2 else scan(decode(args.minutes.read_bytes()))))
