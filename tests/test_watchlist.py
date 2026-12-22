@@ -122,3 +122,110 @@ def test_daily_paper_uses_only_observed_history():
     assert report['decisionEligible'] is False
     del rows[dates[29]]
     assert daily_replay('123456',dates,rows)['status']=='GAP'
+
+
+@pytest.fixture
+def backup_inputs(tmp_path, monkeypatch):
+    state = tmp_path/'state'
+    root = state/'prism-agent-db1'
+    home = state/'prism-watchlist'
+    ledger = state/'prism-live-oci'
+    day = ledger/'2026-12-21'
+    for folder in (root/'archive', root/'local-feed/reference', home/'market',
+                   state/'prism-feed', state/'prism-minute-archive/market', day):
+        folder.mkdir(parents=True, mode=0o700)
+    ledger.chmod(0o700)
+    monkeypatch.setattr(w, 'HOME', home)
+    monkeypatch.setattr(w, 'ROOT', root)
+    monkeypatch.setattr(w, 'REPLAY', state/'loops')
+    monkeypatch.setattr(w, 'REGISTRY', home/'symbols.json')
+    w.save(w.REGISTRY, {'005850': 'SL'})
+    for folder in (root/'archive', root/'local-feed/reference', home/'market',
+                   state/'prism-minute-archive/market'):
+        with sqlite3.connect(folder/'mi.sqlite3') as db:
+            db.execute('CREATE TABLE db1_bars(id)')
+            db.execute("INSERT INTO db1_bars VALUES ('fixture')")
+            db.execute('CREATE TABLE db1_config(calendar)')
+            db.execute('INSERT INTO db1_config VALUES (?)', (json.dumps({'minute_research': 1}),))
+    with sqlite3.connect(state/'prism-feed/flows.sqlite3') as db:
+        db.execute('PRAGMA application_id=0x50464c57')
+        db.execute('CREATE TABLE observations(id)')
+        db.execute('INSERT INTO observations VALUES (1)')
+    for name in ('run.lock', 'preflight.lock'):
+        (ledger/name).touch()
+    for path in (day/'arm.json', ledger/'system-ready.json', ledger/'practice-broker.json',
+                 day/'status.json', day/'preflight.json'):
+        w.save(path, {'fixture': True})
+    (day/'events.jsonl').write_bytes(b'{"seq":1}\ntruncated\x18\n{"seq":2}\n')
+    (day/'order-refs.jsonl').write_bytes(b'{"id":1}\n{"id":2}\n')
+    return state
+
+
+def test_extended_backup_round_trip(backup_inputs, tmp_path):
+    state = backup_inputs
+    root = tmp_path/'private'
+    w.backup(root)
+    snapshot, = root.iterdir()
+    assert not (w.HOME/'backups').exists()
+    assert w.verified_backup(snapshot)
+    assert set(w.read(snapshot/'manifest.json')) == {
+        'ledger.tar.gz', 'flows.sqlite', 'minutes.sqlite', 'records.tar.gz',
+        'prices.sqlite', 'legacy.sqlite', 'reference.sqlite'}
+    for db_name, table in [('flows', 'observations'), ('minutes', 'db1_bars')]:
+        target = tmp_path/db_name
+        w.verify_copy(snapshot/(db_name+'.sqlite'), target)
+        with sqlite3.connect(target) as db:
+            assert db.execute('SELECT count(*) FROM '+table).fetchone()[0] == 1
+    with w.tarfile.open(snapshot/'ledger.tar.gz') as archive:
+        assert set(archive.getnames()) == {'practice-broker.json', '2026-12-21/events.jsonl',
+            '2026-12-21/order-refs.jsonl', '2026-12-21/status.json', '2026-12-21/preflight.json'}
+        for item in archive:
+            assert item.mode == 0o600
+            assert archive.extractfile(item).read() == (state/'prism-live-oci'/item.name).read_bytes()
+    (snapshot/'ledger.tar.gz').write_bytes(b'broken')
+    assert not w.verified_backup(snapshot)
+
+
+@pytest.mark.parametrize('mode', ['missing', 'symlink', 'torn', 'busy', 'wrongdb', 'incomplete'])
+def test_unsafe_backup_never_published(backup_inputs, tmp_path, mode):
+    root = tmp_path/'private'
+    ledger = backup_inputs/'prism-live-oci'
+    day = ledger/'2026-12-21'
+    with (ledger/'run.lock').open() as lock:
+        if mode == 'missing':
+            (backup_inputs/'prism-feed/flows.sqlite3').rename(tmp_path/'other')
+        elif mode == 'symlink':
+            (day/'events.jsonl').rename(tmp_path/'other')
+            (day/'events.jsonl').symlink_to(tmp_path/'other')
+        elif mode == 'wrongdb':
+            with sqlite3.connect(backup_inputs/'prism-minute-archive/market/mi.sqlite3') as db:
+                db.execute("UPDATE db1_config SET calendar='{}'")
+        elif mode == 'incomplete':
+            (day/'events.jsonl').rename(tmp_path/'other')
+        elif mode == 'torn':
+            (day/'events.jsonl').write_bytes(b'{"seq":')
+        else:
+            w.fcntl.flock(lock, w.fcntl.LOCK_EX)
+        with pytest.raises((OSError, ValueError, sqlite3.Error)):
+            w.backup(root)
+        assert not list(root.glob('????????-??????'))
+
+
+def test_retire_only_verified_backups(tmp_path):
+    root = tmp_path/'private'
+    for i in range(11):
+        folder = root/f'20261221-1234{i:02}'
+        folder.mkdir(parents=True)
+        names = w.LEGACY_FILES if i % 2 == 0 else w.BACKUP_FILES
+        for name in names:
+            (folder/name).write_bytes(b'backup')
+        w.save(folder/'manifest.json', {name: w.checksum(folder/name) for name in names})
+        assert w.verified_backup(folder)
+        if i == 0:
+            (folder/'extra').touch()
+        if i == 1:
+            (folder/'flows.sqlite').write_bytes(b'broken')
+    w.retire_backups(root)
+    assert sorted(d.name for d in (root/'retired').iterdir()) == ['20261221-123402', '20261221-123403']
+    assert len(list(root.glob('????????-??????'))) == 9
+    assert all(w.verified_backup(d) for d in (root/'retired').iterdir())
