@@ -435,3 +435,101 @@ def test_nxt_does_not_enable_account_orders_or_replace_scheduled_result(monkeypa
     assert all(rows[code]['state']=='ok' for code in h.QUOTES)
     h.probe(rows,sample(time='10:30'),'2026-12-18',{'open':'09:00'},manual=True)
     assert calls==[True] and rows['nxt']['reason']=='timeout'
+
+
+def test_first_nxt_probe_is_once_and_balance_only(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from tools import swing_observation as obs
+    day = '2026-12-23'
+    calls = []
+    monkeypatch.setattr(h, 'HOME', tmp_path)
+    monkeypatch.setattr(h.watch, 'HOME', tmp_path)
+    monkeypatch.setattr(h, 'PAPER', tmp_path)
+    monkeypatch.setattr(h.watch, 'REPLAY', tmp_path)
+    monkeypatch.setattr(h, 'calendar_info', lambda at: ('2026-12-22', {'open':'09:00'}, None))
+    monkeypatch.setattr(obs, 'schedule', lambda *a: {})
+    monkeypatch.setattr(obs, 'running', lambda: set())
+    for name in ['storage','services','market','dashboard','archive','schedule','quality','mcp_status']:
+        monkeypatch.setattr(h, name, lambda *a: h.result())
+    monkeypatch.setattr(h, 'minute_client', lambda:SimpleNamespace(ensure_token=lambda:calls.append('auth')))
+    monkeypatch.setattr(h, 'inquiry_ids', lambda:{'CANO':'fixture'})
+    monkeypatch.setattr(h, 'quote', lambda *a:pytest.fail('unexpected KRX inquiry'))
+    def read(client, api, tr, params):
+        calls.append(tr)
+        if tr == 'TTTC8434R':
+            return {'output2':[{'tot_evlu_amt':'7654321'}]}
+        assert params == dict(FID_COND_MRKT_DIV_CODE='NX',FID_INPUT_ISCD='424870')
+        return {'output':dict(stck_shrn_iscd='424870',temp_stop_yn='N',mang_issu_cls_code='N',
+                            mrkt_warn_cls_code='00',stck_prpr='2810',stck_llam='2000',stck_mxpr='3710',aspr_unit='5'),
+                'output1':dict(askp1='2815', bidp1='2805', askp_rsqn1='10', bidp_rsqn1='20', aspr_acpt_hour='080510'),
+                'output2':dict(stck_shrn_iscd='424870')}
+    monkeypatch.setattr(h,'kis',read)
+    class Clock(datetime):
+        @classmethod
+        def now(cls,tz):
+            return sample(day,'08:05').replace(second=21)
+    monkeypatch.setattr(h,'datetime',Clock)
+    monkeypatch.setenv('PRISM_SWING_PENNY_DATES',day)
+    before=h.collect(sample(day,'08:00'),{})
+    assert not calls and before['observation']['nextCheck'][11:16]=='08:06'
+    first=h.collect(sample(day,'08:05'),before)
+    again=h.collect(sample(day,'08:05'),first)
+    later=h.collect(sample(day,'08:10'),again)
+    assert calls==['auth','FHKST01010100','FHKST01010200','TTTC8434R']
+    for key in ('firstAuth','firstNxt','firstBalance'):
+        assert first['rows'][key]['state']=='ok'
+        assert later['rows'][key]==first['rows'][key]
+    assert '7654321' not in json.dumps(first)
+    assert not first['probed'] and first['rows']['account']['state']=='wait'
+    def regular(rows,at,*args):
+        for k in ('auth','nxt','account'):
+            rows[k]=h.measure(lambda:h.result('error','timeout'),at,{})
+    monkeypatch.setattr(h,'probe',regular)
+    regular_result=h.collect(sample(day,'08:30'),later)
+    assert regular_result['rows']['nxt']['state']=='error'
+    assert regular_result['rows']['firstNxt']==first['rows']['firstNxt']
+    assert h.collect(sample(day,'08:10'),{})['rows']['firstBalance']['reason']=='missing'
+    for session in (None,{'open':'10:00'}):
+        monkeypatch.setattr(h,'calendar_info',lambda at:('2026-12-22',session,None))
+        assert 'firstNxt' not in h.collect(sample(day,'08:05'),{})['rows']
+    assert len(calls)==4
+
+
+@pytest.mark.parametrize('failure',['auth','nxt','balance'])
+def test_first_preflight_isolates_failures(monkeypatch,failure):
+    from types import SimpleNamespace
+    def check(kind):
+        if kind==failure:
+            raise TimeoutError('secret')
+        return h.result()
+    monkeypatch.setattr(h,'minute_client',lambda:SimpleNamespace(ensure_token=lambda:check('auth')))
+    monkeypatch.setattr(h,'nxt_quote',lambda *args:check('nxt'))
+    monkeypatch.setattr(h,'account',lambda *args,**kwargs:check('balance'))
+    at=sample(time='08:05')
+    rows={}
+    h.first_preflight(rows,{},at,False)
+    assert 'secret' not in json.dumps(rows)
+    for key,step in zip(h.FIRST_NXT,['auth','nxt','balance']):
+        assert rows[key]['state']==('error' if failure==step else 'unknown' if failure=='auth' else 'ok')
+    later={}
+    h.first_preflight(later,rows,sample(time='08:30'),False)
+    assert rows==later
+    manual={}
+    h.first_preflight(manual,{},at,True)
+    assert all(row['state']=='wait' for row in manual.values())
+
+
+def test_first_balance_failure_keeps_safe_diagnostics(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(h,'minute_client',lambda:SimpleNamespace(ensure_token=lambda:'test'))
+    monkeypatch.setattr(h,'nxt_quote',lambda *args:h.result(reason='nxtQuote'))
+    def fail(client,rows,*,penny_test):
+        assert not penny_test
+        raise h.KISHTTPError(503,'EGW00201')
+    monkeypatch.setattr(h,'account',fail)
+    rows={}
+    h.first_preflight(rows,{},sample(time='08:05'),False)
+    assert rows['firstBalance']['brokerCode']=='EGW00201'
+    assert rows['firstBalance']['httpStatus']==503
+    assert rows['firstBalance']['values']=={}
+    assert rows['firstNxt']['state']=='ok'

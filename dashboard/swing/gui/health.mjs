@@ -2,7 +2,8 @@ const states = {ok:'정상',warn:'주의',error:'장애',unknown:'미확인',wai
 const titles = {
   quick:'외부 접속 · 웹 및 MCP', mcp:'MCP · 인증 및 관심종목 조회', services:'WSL 서비스 및 예약', disk:'디스크 여유', storage:'DB 무결성 · 백업', gui:'대시보드 API',
   db1:'DB1 일봉', watch:'관심종목 시세', archive:'시황 보관소 · OCI 차트', schedule:'장전 작업 예약',
-  nxt:'NXT 이뮨온시아 · 424870', auth:'한국투자증권 인증', account:'실계좌 잔고 조회',
+  firstAuth:'한투 인증', firstNxt:'이뮨온시아 · 424870', firstBalance:'실계좌 잔고 조회',
+  nxt:'08:30 이뮨온시아 · 424870', auth:'한국투자증권 인증', account:'실계좌 잔고 조회',
   '034830':'한국토지신탁', '012800':'대창', '009270':'신원', '010060':'OCI홀딩스',
   close010060:'OCI 종가 대조', close005850:'에스엘 종가 대조',
   collect:'거시 · 기업 자료', company:'에스엘 기업 자료', verify:'원본 검증', decision:'AI 모의 판단',
@@ -41,11 +42,12 @@ const help = {
 const clock = s => s ? s.slice(5,10)+' '+s.slice(11,19) : '미확인';
 const won = n => Number.isFinite(n) ? n.toLocaleString('ko-KR')+'원' : '미확인';
 
-function summary(id, {values:v, state, reason}) {
+function summary(id, {values:v, state, reason, recoveredAt}) {
+  if (recoveredAt) return '08:30 복구';
   if (reason === 'unconfigured') return '조회 미설정';
   if (reason === 'sessions') return '시간대 확인';
   if (reason === 'close') return won(v.price)+' / '+won(v.regular);
-  if (id === 'nxt' && state === 'ok') return won(v.price);
+  if ((id === 'nxt' || id === 'firstNxt') && state === 'ok') return won(v.price);
   if (v.limit) return won(v.limit);
   if (v.total) return v.count+'/'+v.total;
   if (v.free != null) return v.free+' GB';
@@ -194,7 +196,7 @@ export function mountHealth(add) {
         const v = r.values;
         const item = add(body,'details');
         const head = add(item,'summary');
-        head.dataset.state = r.state;
+        head.dataset.state = r.recoveredAt ? 'ok' : r.state;
         head.dataset.check = id;
         const pennyAccount = id === 'account' && v.total === 3;
         add(head,'span',pennyAccount ? '실계좌 · 동전주 1주 매수 가능' : titles[id]);
@@ -202,8 +204,9 @@ export function mountHealth(add) {
         const actual=data.oci?.[id];
         const lines = [actual && actual!=='UNKNOWN' ? labels[actual]+' · 저장된 작업 결과입니다.' : states[r.state]+' · '+help[r.reason]];
         if(actual && actual!=='UNKNOWN')head.lastElementChild.textContent=labels[actual];
+        if (r.recoveredAt) lines.push('08:30 재검사에서 정상으로 확인했습니다.');
         if (id === 'mcp') lines.push('로컬 HTTPS 인증과 조회 전용 도구 4개, 관심종목 응답을 점검합니다. 외부 연결과 증권사 조회는 검사하지 않습니다.');
-        if (id === 'nxt' && r.state === 'ok') lines.push('매수 1호가 '+won(v.bid)+' · 매도 1호가 '+won(v.ask));
+        if ((id === 'nxt' || id === 'firstNxt') && r.state === 'ok') lines.push('매수 1호가 '+won(v.bid)+' · 매도 1호가 '+won(v.ask));
         if (pennyAccount) lines.push('한국토지신탁 · 대창 · 신원 각 1주 기준입니다. OCI홀딩스는 시세와 모의 판단만 확인합니다.');
         if (v.continuous) lines.push('15:19 연속매매 '+won(v.continuous));
         if (r.reason === 'sessions' || r.reason === 'close')
@@ -236,6 +239,7 @@ export function mountHealth(add) {
       }
     }
     group('OCI 모의 준비 · '+readiness(data), ['close010060','010060']);
+    if (data.rows.firstNxt) group('08:05 1차 점검 · 조회 전용', ['firstAuth','firstNxt','firstBalance']);
     if (data.rows.nxt) group('NXT 장전 시세 · 조회 전용', ['nxt']);
     group('동전주 시세 · '+(data.sampled ? data.count+'/3 통과' : '미검증'), ['034830','012800','009270','auth','account']);
     group('프로그램 및 데이터', ['quick','services','mcp','disk','storage','gui','db1','watch','archive','close005850']);

@@ -20,7 +20,7 @@ from urllib.request import Request, HTTPRedirectHandler, ProxyHandler, build_ope
 from tools import watchlist as watch
 from tools.oci_preopen import tick
 from tools.pointb_local import minute_client, save
-from tools.watch_prices import BASE_URL, daily_page
+from tools.watch_prices import BASE_URL, KISHTTPError, daily_page
 
 HOME = watch.HOME.parent / 'prism-swing-health'
 ACCOUNT = Path.home()/'.config/prism-kis/health-account.json'
@@ -66,6 +66,11 @@ def measure(fn, at, previous):
         row = fn()
     except (TimeoutError, subprocess.TimeoutExpired):
         row = result('error', 'timeout')
+    except (KISHTTPError, BrokerRejected) as exc:
+        # Private evidence only. The public projector drops these fields.
+        row = dict(result('error', 'invalid'), brokerCode=broker_code(exc.code))
+        if isinstance(exc, KISHTTPError):
+            row['httpStatus'] = exc.status
     except (KeyError, IndexError, TypeError, ValueError, AttributeError):
         row = result('error', 'invalid')
     except Exception:
@@ -235,10 +240,13 @@ def account(client, rows, *, penny_test=False):
     return result(worst['state'], worst['reason'], count=passed, total=len(PENNY))
 
 
-def probe(rows, at, previous, session, manual=False, scheduled=False):
+FIRST_NXT = ('firstAuth', 'firstNxt', 'firstBalance')
+
+
+def connect(rows, at, key):
     client = None
 
-    def connect():
+    def authenticate():
         nonlocal client
         client = minute_client()
         opener = build_opener(ProxyHandler({}), NoRedirect())
@@ -246,9 +254,38 @@ def probe(rows, at, previous, session, manual=False, scheduled=False):
         client.ensure_token()
         return result()
 
-    rows['auth'] = measure(connect, at, rows.get('auth', {}))
-    if scheduled and session:
-        rows['nxt'] = measure(lambda: nxt_quote(client, at, lambda: datetime.now(KST)) if rows['auth']['state'] == 'ok'
+    rows[key] = measure(authenticate, at, rows.get(key, {}))
+    return client if rows[key]['state'] == 'ok' else None
+
+
+def first_preflight(rows, prior, at, manual):
+    # One scheduled snapshot. Never reuse a manual or later observation as 08:05 evidence.
+    hm = at.strftime('%H:%M')
+    slot = at.date().isoformat()+'T08:05:'
+    observed = any(str(prior.get(k, {}).get('at', '')).startswith(slot)
+                   and prior[k].get('reason') not in ('waiting','missing') for k in FIRST_NXT)
+    if hm == '08:05' and not manual and not observed:
+        client = connect(rows, at, 'firstAuth')
+        for key, read in [('firstNxt', lambda: nxt_quote(client, at, lambda: datetime.now(KST))),
+                          ('firstBalance', lambda: account(client, rows, penny_test=False))]:
+            rows[key] = measure(read if client is not None else lambda: result('unknown','auth'), at, {})
+        return
+    for key in FIRST_NXT:
+        row = prior.get(key, {})
+        if observed and str(row.get('at','')).startswith(slot):
+            rows[key] = row
+        elif hm <= '08:05' and not observed:
+            rows[key] = measure(lambda: result('wait', 'waiting'), at, {})
+        elif row.get('reason') == 'missing':
+            rows[key] = row
+        else:
+            rows[key] = measure(lambda: result('unknown', 'missing'), at, {})
+
+
+def probe(rows, at, previous, session, manual=False, scheduled=False):
+    client = connect(rows, at, 'auth')
+    if scheduled and session and session['open'] == '09:00':
+        rows['nxt'] = measure(lambda: nxt_quote(client, at, lambda: datetime.now(KST)) if client is not None
                               else result('unknown', 'auth'), at, rows.get('nxt', {}))
     for code in [*QUOTES, 'account']:
         def check():
@@ -469,10 +506,11 @@ EARLY = ('services', 'storage', 'gui', 'schedule', 'auth', *QUOTES, 'nxt', 'watc
          'close010060', 'collect', 'verify')
 
 
-def early(rows):
-    blocked = sum(rows[k]['state'] != 'ok' for k in EARLY)
+def early(rows, *, include_nxt=True):
+    checks = [key for key in EARLY if key != 'nxt' or include_nxt]
+    blocked = sum(rows.get(k, {}).get('state') != 'ok' for k in checks)
     return result('warn' if blocked else 'ok', 'earlyHold' if blocked else 'checked',
-                  count=len(EARLY)-blocked, total=len(EARLY))
+                  count=len(checks)-blocked, total=len(checks))
 
 
 def collect(at, old, manual=False):
@@ -498,7 +536,11 @@ def collect(at, old, manual=False):
 
     open_at = session['open'] if session else None
     test_at = '09:30' if open_at == '10:00' else '08:30'
-    quote_ids = ['auth', *QUOTES, 'account', 'nxt']
+    quote_ids = ['auth', *QUOTES, 'account']
+    if open_at == '09:00':
+        first_preflight(rows, prior if today else {}, at, manual)
+    if not session or open_at == '09:00':
+        quote_ids.append('nxt')
     for key in quote_ids:
         if today and key in prior:
             rows[key] = prior[key]
@@ -529,7 +571,7 @@ def collect(at, old, manual=False):
     # Do not reconstruct a pre-decision check from a later observation.
     early_at = '09:38' if open_at == '10:00' else '08:38'
     if session and hm == early_at:
-        add('early', lambda: early(rows))
+        add('early', lambda: early(rows, include_nxt=open_at == '09:00'))
     elif session and hm > early_at:
         if today and prior.get('early', {}).get('at', '')[11:16] == early_at:
             rows['early'] = prior['early']

@@ -158,3 +158,27 @@ test('NXT book stays separate from KRX penny count and paper eligibility', () =>
   assert.equal(check().paperReady,true);
   assert.equal(check().decisionEligible,false);
 });
+
+test('08:05 checks are independent, private and preserve failures after 08:30', () => {
+  const d=sample(), check=()=>projectHealth(d,now);
+  const first={...d.rows.auth,at:'2026-12-21T08:05:15+09:00',lastOk:null};
+  d.rows.firstAuth={...first,values:{token:'hidden'}};
+  d.rows.firstBalance={...first,reason:'balance',values:{price:777,day:d.date,balance:888}};
+  d.rows.firstNxt={...first,reason:'nxtQuote',values:{price:2810,bid:2805,ask:2815,token:'hidden'}};
+  assert.deepEqual(check().rows.firstBalance.values,{});
+  assert.equal(check().rows.firstNxt.values.ask,2815);
+  assert.equal(check().count,3);
+  assert.equal(check().paperReady,true);
+  assert.ok(!JSON.stringify(check()).includes('hidden'));
+  d.rows.firstBalance={...first,state:'error',reason:'invalid',brokerCode:'EGW00201',httpStatus:503,values:{}};
+  assert.ok(!JSON.stringify(check()).includes('EGW00201'));
+  assert.equal(check().state,'error');
+  d.rows.account={...d.rows.account,reason:'balance',at:'2026-12-21T08:30:26+09:00',lastOk:null,values:{}};
+  assert.equal(check().rows.firstBalance.state,'error');
+  assert.equal(check().rows.firstBalance.recoveredAt,d.rows.account.at);
+  assert.notEqual(check().state,'error');
+  d.rows.firstNxt.at=d.rows.account.at;
+  assert.equal(check().rows.firstNxt.reason,'missing');
+  delete d.rows.firstAuth;
+  assert.equal(check().rows.firstAuth.state,'unknown');
+});
