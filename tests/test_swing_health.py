@@ -83,9 +83,10 @@ def test_timer_isolated_daily(monkeypatch, tmp_path):
         monkeypatch.setattr(h, name, lambda *a: h.result())
     calls = []
 
-    def probe(rows, at, *args):
+    def probe(rows, at, previous, session, manual, scheduled):
+        assert scheduled and not manual
         calls.append(at)
-        for key in ('auth', *h.QUOTES):
+        for key in ('auth', *h.QUOTES, 'nxt'):
             rows[key] = h.measure(h.result, at, {})
 
     monkeypatch.setattr(h, 'probe', probe)
@@ -97,6 +98,9 @@ def test_timer_isolated_daily(monkeypatch, tmp_path):
     assert calls == [sample()] and late['rows']['final']['reason'] == 'hold'
     missed = h.collect(sample(time='08:56'), closed)
     assert missed['rows']['auth']['state'] == 'unknown'
+    assert missed['rows']['nxt']['state'] == 'unknown'
+    assert late['rows']['nxt']==first['rows']['nxt']
+    assert closed['rows']['nxt']['reason']=='closed'
 
 
 def test_warmup_only_in_old_history(monkeypatch):
@@ -384,3 +388,50 @@ def test_order_task_requires_one_specific_trigger():
     for invalid in [raw.replace(b'22T',b'23T'),raw.replace(b'<Settings/>',b'<Settings><Enabled>false</Enabled></Settings>'),
                     raw.replace(b'</TimeTrigger>',b'<Repetition/></TimeTrigger>'),raw.replace(b'check.service',b'other.service')]:
         assert not task_enabled(invalid)
+
+
+def test_nxt_preopen_book(monkeypatch):
+    q = dict(stck_shrn_iscd=h.NXT, temp_stop_yn='N', mang_issu_cls_code='N', mrkt_warn_cls_code='00',
+             stck_prpr='2810', stck_llam='2000', stck_mxpr='3710', aspr_unit='5')
+    top = dict(askp1='2815', bidp1='2805', askp_rsqn1='10', bidp_rsqn1='20', aspr_acpt_hour='082959')
+    identity = dict(stck_shrn_iscd=h.NXT)
+
+    def call(client, endpoint, tr, params):
+        assert params == dict(FID_COND_MRKT_DIV_CODE='NX', FID_INPUT_ISCD='424870')
+        if endpoint == 'quotations/inquire-price':
+            return dict(output=q)
+        assert endpoint == 'quotations/inquire-asking-price-exp-ccn'
+        return dict(output1=top, output2=identity)
+
+    monkeypatch.setattr(h, 'kis', call)
+    def read():
+        return h.nxt_quote(None, sample())
+    assert read() == h.result(reason='nxtQuote', price=2810, bid=2805, ask=2815)
+    for obj, key, val, reason in [(top,'aspr_acpt_hour','082659','staleBook'),
+                                  (top,'aspr_acpt_hour','083006','staleBook'),
+                                  (identity,'stck_shrn_iscd','005930','identity'),
+                                  (q,'temp_stop_yn','Y','restricted'), (top,'askp1','2805','emptyBook'),
+                                  (top,'bidp_rsqn1','0','emptyBook'), (top,'bidp1','2804','price')]:
+        with monkeypatch.context() as m:
+            m.setitem(obj,key,val)
+            assert read()['reason'] == reason
+    del top['bidp1']
+    assert h.measure(read, sample(), {})['state'] == 'error'
+
+
+def test_nxt_does_not_enable_account_orders_or_replace_scheduled_result(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(h,'minute_client',lambda: SimpleNamespace(ensure_token=lambda: 'test'))
+    monkeypatch.setattr(h,'quote',lambda *a: h.result())
+    monkeypatch.setattr(h,'account',lambda *a, **kw: h.result())
+    calls = []
+    def unavailable(*args):
+        calls.append(True)
+        raise TimeoutError
+    monkeypatch.setattr(h,'nxt_quote',unavailable)
+    rows = {key:h.result() for key in h.EARLY}
+    h.probe(rows,sample(),'2026-12-18',{'open':'09:00'},scheduled=True)
+    assert rows['nxt']['reason']=='timeout' and h.early(rows)['state']=='warn'
+    assert all(rows[code]['state']=='ok' for code in h.QUOTES)
+    h.probe(rows,sample(time='10:30'),'2026-12-18',{'open':'09:00'},manual=True)
+    assert calls==[True] and rows['nxt']['reason']=='timeout'

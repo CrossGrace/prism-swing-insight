@@ -7,7 +7,7 @@ const required = ['auth', ...symbols, '010060', 'services', 'disk', 'storage', '
   'schedule', 'close010060', 'collect', 'verify', 'decision', 'r3', 'r4', 'final'];
 const checks = [...required, 'db1','archive','close005850','account','bars','company','early','mcp'];
 const states = new Set(['ok','warn','error','unknown','wait']);
-const reasons = new Set(('checked timeout invalid offline identity restricted price emptyBook staleBook quote ' +
+const reasons = new Set(('nxtQuote checked timeout invalid offline identity restricted price emptyBook staleBook quote ' +
   'unconfigured balance incomplete cash auth service integrity backup sync close partial schedule missing hold waiting closed space warmup sessions history earlyHold archiveChart').split(' '));
 const date = /^\d{4}-\d\d-\d\d$/;
 const kstDay = time => new Date(time + 32400000).toISOString().slice(0,10);
@@ -22,7 +22,7 @@ export function projectHealth(data, now = Date.now()) {
   const selected = ['paper010060','paper005850','paper005930'].some(k=>k in data.rows);
   const active = ids => selected ? [...ids.filter(id=>id!=='r3' && id!=='r4'),
     'paper010060','paper005850','paper005930'] : ids;
-  const base=checkRows(data,now,stale,active(checks),active(required).filter(id=>!['paper005850','paper005930'].includes(id)));
+  const base=checkRows(data,now,stale,active('nxt' in data.rows ? [...checks,'nxt'] : checks),active(required).filter(id=>!['paper005850','paper005930'].includes(id)));
   const extra=observation(data,now,stale);
   if(extra.calendar && !stale && data.session){
     const alerts=Object.entries(extra.symbols).filter(([code,r])=>
@@ -48,7 +48,7 @@ function checkRows(data,now,stale,checks,required) {
         && Date.parse(at) <= now && Number.isSafeInteger(ms) && ms >= 0
         && (lastOk === null || stamp(lastOk) && Date.parse(lastOk) <= Date.parse(at)));
       const safe = {};
-      for (const k of ['price','regular','continuous','limit','unit','free','count','total','minute']) {
+      for (const k of id === 'nxt' ? ['price','bid','ask'] : ['price','regular','continuous','limit','unit','free','count','total','minute']) {
         if (values[k] != null) {
           valid(Number.isSafeInteger(values[k]) && values[k] >= 0);
           safe[k] = values[k];
@@ -57,13 +57,15 @@ function checkRows(data,now,stale,checks,required) {
       if (typeof values.day === 'string' && date.test(values.day)) safe.day = values.day;
       if (state === 'ok' && [...symbols,'010060'].includes(id))
         valid(reason === 'quote' && safe.price > 0 && safe.limit === safe.price && safe.unit > 0 && safe.day);
+      if (id === 'nxt' && state === 'ok')
+        valid(reason === 'nxtQuote' && safe.price > 0 && safe.bid > 0 && safe.ask > safe.bid);
       if (reason === 'balance') valid(id === 'account' && state === 'ok' && safe.total == null);
       if (id === 'account' && (safe.total != null || safe.count != null))
         valid(safe.total === symbols.length && safe.count <= safe.total && (state === 'ok') === (safe.count === safe.total));
       if (reason === 'sessions') valid(state === 'ok' && safe.regular > 0 && safe.price > 0);
       rows[id] = {state,reason,at,ms,lastOk,values:safe};
     } catch (error) {
-      if(!id.startsWith('paper'))throw error;
+      if(id !== 'nxt' && !id.startsWith('paper'))throw error;
       rows[id]={state:'unknown',reason:'missing',at:data.at,ms:0,lastOk:null,values:{}};
     }
   }
@@ -71,7 +73,7 @@ function checkRows(data,now,stale,checks,required) {
   const count = symbols.filter(passed).length;
   const sampled = symbols.some(id => !['wait','unknown'].includes(rows[id].state));
   const issues = checks.filter(id => ['warn','error'].includes(rows[id].state));
-  const down = issues.some(id => rows[id].state === 'error' && !symbols.includes(id))
+  const down = issues.some(id => rows[id].state === 'error' && id !== 'nxt' && !symbols.includes(id))
     || sampled && count < 2;
   const state = stale ? 'unknown' : down ? 'error' : issues.length ? 'warn'
     : checks.some(id => rows[id].state === 'unknown') ? 'unknown' : 'ok';

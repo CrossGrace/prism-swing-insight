@@ -145,3 +145,16 @@ test('the three books, OCI and quote counts are independent, bounded and time li
   assert.doesNotMatch(JSON.stringify(check()),/private|secret/);
   assert.ok(JSON.stringify(check()).length<12000);
 });
+
+test('NXT book stays separate from KRX penny count and paper eligibility', () => {
+  const d=sample(), check=()=>projectHealth(d,now);
+  d.rows.nxt={...d.rows.auth,reason:'nxtQuote',at:'2026-12-21T08:30:15+09:00',
+    lastOk:null,values:{price:2810,bid:2805,ask:2815,token:'private'}};
+  assert.deepEqual(check().rows.nxt.values,{price:2810,bid:2805,ask:2815});
+  assert.equal(check().count,3);
+  d.rows.nxt.values.bid=2815;
+  assert.equal(check().rows.nxt.state,'unknown');
+  Object.assign(d.rows.nxt,{state:'error',reason:'timeout',values:{}});
+  assert.equal(check().paperReady,true);
+  assert.equal(check().decisionEligible,false);
+});

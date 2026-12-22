@@ -167,3 +167,37 @@ def test_stale_price_rereads_never_submit(monkeypatch):
     monkeypatch.setattr(api,'quote',observe)
     assert api.prices(p.BUY)==(982,995)
     assert len(calls)==2
+
+
+@pytest.mark.parametrize('fill', [False, True])
+def test_nxt_limit_lifecycle_offline(fill):
+    requests = []
+    class Fixture(Fake):
+        def prices(self, side):
+            return (2750,2815) if side == p.BUY else (2870,2805)
+
+        def cash(self, limit):
+            assert self.qty == 0 and limit == 2815
+
+        def write(self, side, price, original=None, cancel=False):
+            requests.append(p.order_fields('NXT', '424870', side, price, original, cancel))
+            return super().write(side, price, original, cancel)
+
+    api = Fixture((p.BUY,p.SELL) if fill else ())
+    assert p.run(api, ignore) == ('ROUND_TRIP_CONFIRMED' if fill else 'BUY_UNFILLED')
+    assert not api.pending and api.qty == 0
+    assert [tr for _,tr,_ in requests] == ['TTTC0012U','TTTC0013U'] + (
+        ['TTTC0011U','TTTC0013U'] if fill else ['TTTC0013U'])
+    for path, _, data in requests:
+        assert data['EXCG_ID_DVSN_CD']=='NXT' and data['ORD_QTY']=='1' and data['ORD_DVSN']=='00'
+        if path=='order-cash':
+            assert data['PDNO']=='424870'
+        else:
+            assert path=='order-rvsecncl' and data['QTY_ALL_ORD_YN']=='Y'
+    assert requests[1][2]['ORGN_ODNO']=='1' and requests[1][2]['RVSE_CNCL_DVSN_CD']=='01'
+    final = requests[-1][2]
+    assert final['ORGN_ODNO']==('3' if fill else '2')
+    assert final['RVSE_CNCL_DVSN_CD']==('01' if fill else '02')
+    assert final['ORD_UNPR']==('2805' if fill else '0')
+    with pytest.raises(ValueError):
+        p.order_fields('NXT',p.CODE,p.BUY,975)
