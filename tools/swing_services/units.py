@@ -8,8 +8,8 @@ def render(folder, sha):
     if not re.fullmatch('[0-9a-f]{40}', sha):
         raise ValueError('deployment SHA')
     for job, slot in [('feed','08:45'), ('practice','08:51'), ('live','08:51'),
-                      ('preflight','08:46'), ('monitor','08..23:*'), ('kis-titles','08:33'), ('report','15:42'), ('flows','15:45')]:
-        name = 'prism-kis-titles' if job == 'kis-titles' else 'prism-oci-'+job
+                      ('preflight','08:46'), ('monitor','08..23:*'), ('kis-titles','08:33'), ('kis-compare','08:50'), ('report','15:42'), ('flows','15:45')]:
+        name = 'prism-'+job if job.startswith('kis-') else 'prism-oci-'+job
         isolation = 'RestrictAddressFamilies=AF_UNIX' if job == 'practice' else ''
         recurring = job in ('feed','practice','live')
         watch = 'WatchdogSec=90' if recurring else 'RuntimeMaxSec=2h'
@@ -18,6 +18,8 @@ def render(folder, sha):
         restart = 'on-abnormal' if recurring else 'no'
         force = 'RestartForceExitStatus=1' if recurring else ''
         burst = 3 if recurring else 20
+        if job == 'kis-compare':
+            watch = 'RuntimeMaxSec=535'
         service = f"""[Unit]
 Description=OCI {job} {sha[:8]}
 StartLimitIntervalSec=600
