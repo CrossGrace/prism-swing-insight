@@ -144,6 +144,10 @@ def apply(s, e):
         s.hits.append(e['hit'])
     elif kind == 'halt':
         s.halt = s.halt or dict(reason=e['reason'], at=e['at'])
+    elif kind == 'reviewed':
+        require(s.halt and e['halt'] == s.halt and not s.open() and e['qty'] == s.qty)
+        s.halt = None
+        s.hits.append('REVIEWED')
     elif kind == 'session_end':
         s.ended = True
     return s
@@ -236,8 +240,10 @@ def exposed(root, day, clock, but=None):
     seen, found = set(), []
     for folder in books(root, through=day):
         for book in {e['book'] for e in read_lines(folder/'events.jsonl')[0]}-seen:
-            seen.add(book)
             state = Ledger(folder, book, clock).state
+            if not state.session:
+                continue
+            seen.add(book)
             if book.startswith(LIVE) and book != but and (state.qty or state.open()):
                 found.append(book)
     return found
