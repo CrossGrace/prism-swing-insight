@@ -349,7 +349,10 @@ class Executor:
             self.note('blocked', orders=['DECISION'], buys=[])
             return False
         prior = self.row['priorCompleteClose']
-        require(type(prior) is int and prior > 0)
+        # SQLite minute bars can carry a whole won close as a JSON float.
+        if type(prior) is float and prior.is_integer():
+            prior = int(prior)
+        require(type(prior) is int and 0 < prior < 2**53)
         p, costs = old.position, engine('costs')
         cap = arm['capitalCap'] if arm else self.practice
         cash = arm['cash'] if arm else max(0, cap-(p['qty']*(prior or p['avg']) if p else 0))

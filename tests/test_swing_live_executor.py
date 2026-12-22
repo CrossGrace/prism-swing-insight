@@ -58,6 +58,23 @@ def market(tmp_path, monkeypatch):
     return Market(tmp_path)
 
 
+def test_integral_float_prior_from_minute_storage(market):
+    market.prior = 182600.0
+    ex = market.start()
+    ex.tick()
+    assert type(ex.s.session['priorClose']) is int and ex.s.session['priorClose'] == 182600
+    assert ex.ok and not ex.s.halt and ex.s.open()[0].limit == 164300
+
+
+@pytest.mark.parametrize('price', [True, '182600', 0, -1.0, 182600.5, float('inf'), float('nan'), 2**53])
+def test_invalid_prior_never_opens_session(market, price):
+    market.prior = price
+    ex = market.start()
+    with pytest.raises(ValueError):
+        ex.tick()
+    assert not ex.s.session and not ex.s.orders
+
+
 def test_full_ladder_and_three_exits(market):
     ex = market.start()
     ex.tick()
