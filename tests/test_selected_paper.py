@@ -93,6 +93,13 @@ def test_missing_prefix_is_not_a_trade_and_no_reset_after_inception(tmp_path,sto
     assert p.update(tmp_path,p.OCI,when,store=store)['status']=='MARKED'
     first=p.read(dest/'r4.json')
     assert first['shares']==5 and first['missingBeforeStart']==[p.FIRST] and first['missingHours']==6
+    assert first['days'][0]['date']==day and first['days'][0]['lastMinute']==919
+    assert first['days'][0]['decisionModel'] is None
+    assert first['days'][0]['net']==first['net'] and first['days'][0]['equity']==first['equity']
+    # The legacy marked account predates persisted daily projections.
+    p.save(dest/'r4.json',{k:v for k,v in first.items() if k!='days'})
+    assert p.update(tmp_path,p.OCI,when,store=store)['status']=='MARKED'
+    assert p.read(dest/'r4.json')==first
     next_day='2026-12-23'
     prices(tmp_path,p.OCI,at(next_day,'07:35'))
     assert p.update(tmp_path,p.OCI,at(next_day),store=store)['status']=='MISSING'
@@ -100,6 +107,8 @@ def test_missing_prefix_is_not_a_trade_and_no_reset_after_inception(tmp_path,sto
     ready(next_day)
     assert p.update(tmp_path,p.OCI,at(next_day),store=store)['status']=='PREOPEN'
     assert p.read(dest/'r4.json')['shares']==5
+    days=p.read(dest/'r4.json')['days']
+    assert days[:1]==first['days'] and days[-1]['status']=='PREOPEN' and days[-1]['close'] is None
     ready(p.FIRST)
     assert p.update(tmp_path,p.OCI,at(next_day),store=store)['status']=='MISSING'
     assert p.read(dest/'r4.json')['startedOn']==day
@@ -110,7 +119,7 @@ def test_one_price_only_turn_per_day_and_none_on_manual_refresh(tmp_path,store,m
     calls=[]
     when=at(time='08:12')
     if ticker=='005850':
-        decision_model.change(tmp_path,dict(model='gpt-6-luna',effort='max',revision=0))
+        decision_model.change(tmp_path,dict(model='gpt-6-luna',effort='max',revision=0),ticker)
     expected=('gpt-6-luna','max') if ticker=='005850' else ('gpt-6.3-astra','low')
     monkeypatch.setattr(p,'prior_input',lambda *a:({'PRICE':[[100,100,100,100,1]]},200000))
     def infer(dest,evidence,**kw):
@@ -128,7 +137,7 @@ def test_one_price_only_turn_per_day_and_none_on_manual_refresh(tmp_path,store,m
     assert call(when)=='PAPER_READY'
     original=p.read(calls[0]/'plan.json')['decisionModel']
     assert (original['model'],original['effort'])==expected
-    decision_model.change(tmp_path,dict(model='gpt-6.3-astra',effort='high',revision=original['revision']))
+    decision_model.change(tmp_path,dict(model='gpt-6.3-astra',effort='high',revision=original['revision']),ticker)
     assert call(when)=='ALREADY_SAVED'
     assert p.read(calls[0]/'plan.json')['decisionModel']==original
     assert p.update(tmp_path,ticker,at(),store=store)['status']=='PREOPEN'
@@ -137,6 +146,13 @@ def test_one_price_only_turn_per_day_and_none_on_manual_refresh(tmp_path,store,m
     with pytest.raises(ValueError):
         call(at(time='08:50'))
     assert len(calls)==1
+    path=p.folder(tmp_path,ticker)/'r4.json'
+    saved=p.read(path)
+    assert saved['days'][0]['decisionModel']==original
+    req=p.read(calls[0]/'request.json')
+    p.save(calls[0]/'request.json',dict(req,prompt='changed'))
+    assert p.update(tmp_path,ticker,at(),store=store)['status']=='MISSING'
+    assert p.read(path)==saved
 
 
 def test_invalid_decision_preference_blocks_dispatch(tmp_path,store,monkeypatch):
@@ -230,3 +246,28 @@ def test_hourly_append_preserves_frozen_grades_and_rejects_real_signal_changes(t
     monkeypatch.setattr(p, 'assess', revised)
     assert refresh('12:04') == 'MISSING'
     assert saved == (path.read_bytes(), (dest/'r4.json').read_bytes())
+
+
+def test_per_symbol_settings_inherit_until_pinned_and_reject_stale_or_unsafe_paths(tmp_path):
+    pick = decision_model.selection
+    save = decision_model.change
+    original = pick(tmp_path)
+    common = save(tmp_path, dict(original,effort='high'))
+    assert all(pick(tmp_path,ticker) == common for ticker in p.SYMBOLS)
+    luna = save(tmp_path, dict(common,model='gpt-6-luna',effort='max'), p.OCI)
+    astra = save(tmp_path, dict(common,effort='low'), p.SAMSUNG)
+    assert pick(tmp_path,p.OCI) == luna and pick(tmp_path,p.SAMSUNG) == astra
+    assert pick(tmp_path) == pick(tmp_path,'005850') == common
+    with pytest.raises(ValueError):
+        save(tmp_path,common,p.SAMSUNG)
+    for ticker in ('../005930','000000',5930):
+        with pytest.raises(ValueError):
+            save(tmp_path,common,ticker)
+    (tmp_path/'decision-model-005850.json').symlink_to(tmp_path/decision_model.FILE)
+    with pytest.raises(ValueError):
+        save(tmp_path,common,'005850')
+    (tmp_path/decision_model.FILE).write_text('{}')
+    assert pick(tmp_path,p.OCI) == luna and pick(tmp_path,p.SAMSUNG) == astra
+    (tmp_path/'decision-model-005930.json').write_text('{}')
+    with pytest.raises(ValueError):
+        pick(tmp_path,p.SAMSUNG)

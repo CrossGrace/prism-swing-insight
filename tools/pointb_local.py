@@ -267,7 +267,7 @@ def daily(target,result=None,us_session=None):
     remaining=int((end-datetime.now(KST)).total_seconds())-10
     check(remaining>0,'DEADLINE')
     web='REFERENCE' in inputs
-    profile=decision_model(WATCH_ROOT)
+    profile=decision_model(WATCH_ROOT,'010060')
     answer=decide(dest,inputs,model=profile['model'],effort=profile['effort'],web=web,timeout=remaining)
     check(web or answer['links']==[],'UNEXPECTED_LINKS')
     allowed=[key for key in ('PRICE','FRED','INDEX_CLOSE') if key in inputs]

@@ -1,4 +1,4 @@
-import {selectionLoader, paperRuns, fillTotals, candles, patternNames, journalGroups, chartFrames, chartWindow,
+import {selectionLoader, preferredPaperRuns, paperRuns, fillTotals, candles, patternNames, journalGroups, chartFrames, chartWindow,
   holdReturn, holdText, policyNotice, isArchived} from './model.mjs';
 import {SECTIONS} from '../policy-lab/market-intelligence-config.mjs';
 
@@ -301,7 +301,7 @@ const pointKey = f => f.date+f.time;
 
 // Price and return charts share the same date selection. Use numeric SVG coordinates
 // at the actual container width so axis labels retain their size on narrow screens.
-function plot(box,rows,{curve,minute,weekByDate,focus,fills,selected,onPick}) {
+function plot(box,rows,{curve,minute,weekByDate,focus,fills,selected,onPick,representative}) {
   box.replaceChildren();
   box.onclick=null;
   if (!rows?.length || curve && rows.some((r,i)=>!Number.isFinite(r.net) ||
@@ -309,10 +309,10 @@ function plot(box,rows,{curve,minute,weekByDate,focus,fills,selected,onPick}) {
     box.textContent=curve?'일별 평가 기록 미확인':'저장 시세 미확인';
     return;
   }
-  const width=Math.max(230,box.clientWidth), height=curve?146:246;
+  const width=Math.max(230,box.clientWidth), height=representative?176:curve?146:246;
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
   svg.setAttribute('height',height);
-  svg.setAttribute('aria-label',curve?'일별 누적 수익률':(minute?'분봉':weekByDate?'주봉':'일봉')+' 가격과 매수·매도 체결가');
+  svg.setAttribute('aria-label',representative?(curve?'대표 모의 누적 수익률':'대표 모의 시세와 체결가'):curve?'일별 누적 수익률':(minute?'분봉':weekByDate?'주봉':'일봉')+' 가격과 매수·매도 체결가');
   svg.setAttribute('data-bars',rows.length);
   box.append(svg);
   function shape(tag,attrs,value) {
@@ -349,7 +349,7 @@ function plot(box,rows,{curve,minute,weekByDate,focus,fills,selected,onPick}) {
   const ticks=Math.min(rows.length,Math.max(2,Math.floor(right/85)));
   for (let j=0;j<ticks;j++) {
     const i=ticks===1?0:Math.round(j*(rows.length-1)/(ticks-1));
-    shape('text',{x:x(i),y:height-4,'text-anchor':j===0?'start':j===ticks-1?'end':'middle'},
+    shape('text',{x:x(i),y:height-4,'text-anchor':ticks===1?'middle':j===0?'start':j===ticks-1?'end':'middle'},
       minute?shortTime(rows[i].key.slice(10)):rows[i].date.slice(5).replace('-','/'));
   }
   if (curve) {
@@ -410,7 +410,7 @@ export function investmentDetail({add,button},box,run,loadMinute,journal) {
     const x=run.latest;
     const state={PENDING:'시작 대기',PREOPEN:'장전',INTRADAY:'장중',MARKED:'마감',CLOSED:'휴장'};
     const start=x?.startedOn ? x.startedOn+'부터 · ' : '';
-    add(box,'p','R4 별도 모의 추적 · '+start+
+    add(box,'p','이전 R4 별도 모의 기록 · '+start+
       (x?kst(x.updated)+' 기준 '+(x.status==='MISSING'?'첫 유효 장전 판단 대기':lookup(state,x.status)):'최근 상태 미확인'));
     if (x?.missingBeforeStart?.length)
       add(box,'small','시작 전 장전 판단 누락 · '+x.missingBeforeStart.join(', '));
@@ -664,10 +664,13 @@ export function investmentDetail({add,button},box,run,loadMinute,journal) {
 export function renderPaper(ui,data,refresh,runs=paperRuns(data)) {
   const {add,button,panel}=ui;
   if (!runs.length) return;
-  const card=panel('모의투자 결과');
+  runs=preferredPaperRuns(runs,data);
+  const card=panel(data.forward?'과거 모의 비교':'모의투자 결과');
   card.className='trade-board';
   if (data.oci) add(card,'small',runs[0].start+' ~ '+runs[0].end+' · 과거 가격 재생');
-  const past=runs.filter(r=>isArchived(r.policy)), current=runs.filter(r=>!isArchived(r.policy));
+  if(data.forward)add(card,'p','아래 그래프는 저장된 기간의 재생 결과입니다. 대표 원장과 수익률을 따로 계산합니다.');
+  const archived=r=>r.policy!==data.forward?.policy&&isArchived(r.policy);
+  const past=runs.filter(archived), current=runs.filter(r=>!archived(r));
   const menu=current.length?add(card,'div',null,'trade-menu'):null;
   let archive;
   if (past.length) {
@@ -683,7 +686,7 @@ export function renderPaper(ui,data,refresh,runs=paperRuns(data)) {
   }
   if (data.ticker==='010060') add(card,'a','운영하지 않는 종목 · LS ELECTRIC 과거 기록 보기 ↗','trade-retired').href='#/paper-policy/010120';
   const detail=add(card,'div');
-  const journal=ui.journalPanel('상세 매매일지');
+  const journal=ui.journalPanel(data.forward?'과거 비교 · 상세 매매일지':'상세 매매일지');
   let observer;
   const entries=new Map();
   function select(run) {
@@ -701,7 +704,7 @@ export function renderPaper(ui,data,refresh,runs=paperRuns(data)) {
     },journal);
   }
   for (const run of runs) {
-    const b=button(isArchived(run.policy)?archive:menu,'',()=>select(run));
+    const b=button(archived(run)?archive:menu,'',()=>select(run));
     if (run.created) b.title=run.created;
     entries.set(run,b);
     add(b,'b',run.name||'이름 미확인');
@@ -863,4 +866,105 @@ function chartGestures(graph,zoom,move,windowState) {
   graph.addEventListener?.('click',e=>{
     if (dragged) { e.stopImmediatePropagation(); dragged=false; }
   },true);
+}
+
+// This panel consumes only the selected paper ledger. Never splice in a historical replay.
+export function renderRepresentative({add},box,data,selection) {
+  const f=data.forward, row=f?.items?.find(r=>r.policy===f.policy);
+  const model=data.decisionModel;
+  const name=model?.models?.find(m=>m.id===model.model)?.name;
+  const policy=f?.policy?.toUpperCase();
+  const header=add(box,'div',null,'representative-head');
+  const title=add(header,'div');
+  add(title,'small','대표 모의투자 · '+(data.watch?.name??(data.ticker==='010060'?'OCI홀딩스':data.ticker)));
+  add(title,'h2',policy?(policy+' | '+(name?name+' '+model.effort.toUpperCase():'모델 미확인')):'대표 정책 미확인');
+  if(!row) {
+    add(box,'p','선택한 정책의 운용 기록을 읽지 못했습니다.','mi-warning');
+    return;
+  }
+  const states={MARKED:'마감 평가',PREOPEN:'장전',INTRADAY:'장중',MISSING:'갱신 보류',UNKNOWN:'갱신 미확인'};
+  const pending=row.revision!=null&&row.revision!==f.revision;
+  const held=pending||!row.book||['MISSING','UNKNOWN'].includes(row.status);
+  const badge=add(header,'div',pending?'선택 후 첫 갱신 대기':lookup(states,row.status),'representative-state');
+  badge.dataset.held=String(held);
+  const b=row.book, latest=b?.days?.at(-1);
+  const attempt=row.automatic?'정기 갱신':row.automatic===false?'수동 갱신':'갱신';
+  add(box,'small','마지막 '+attempt+(held?' 시도':'')+' '+(row.at?kst(row.at)+' KST':'시각 미확인')+
+    (row.noPlan?' · 장전 판단 누락':'')+(held&&b?' · 마지막 정상 원장을 표시합니다.':''));
+  if(!b) {
+    add(box,'p','확인된 대표 모의 원장이 없습니다.','mi-warning');
+    return;
+  }
+  const actual=latest?.modelLabel?.replace(/ · (\w+)$/,(_,level)=>' '+level.toUpperCase());
+  const modelLine=add(box,'div',null,'representative-model');
+  for(const [label,value] of [[b.date+' 실제 판단',actual??'모델 미확인'],
+    ['다음 장전 판단',name?name+' '+model.effort.toUpperCase():'모델 미확인']]){
+    const item=add(modelLine,'div');
+    add(item,'span',label);
+    add(item,'b',value);
+  }
+  const time=m=>Number.isInteger(m)?String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0'):'시각 미확인';
+  const stats=add(box,'div',null,'representative-stats');
+  for(const [label,value,detail] of [
+    ['누적 수익률',signed(b.net),'청산 비용 반영'],
+    ['평가금',won(Math.round(b.equity)),'현금 '+won(Math.round(b.cash))],
+    [latest?.status==='PREOPEN'?'전일 기준가':'평가 기준가',won(b.mark),latest?.lastMinute!=null?time(latest.lastMinute)+' 연속매매':'원장 기준'],
+    ['모의 체결',b.count+'건','보유 '+shares(b.shares)]]){
+    const item=add(stats,'div');
+    add(item,'span',label);
+    add(item,'strong',value);
+    add(item,'small',detail);
+  }
+  add(box,'small',b.start+' ~ '+b.date+' · 시세 조회 기준 '+kst(b.asOf)+' KST');
+  if(b.missingBeforeStart?.length)add(box,'p','시작 전 판단 누락 · '+b.missingBeforeStart.join(', '),'mi-warning');
+  if(b.invalidDates?.length)add(box,'p','장전 판단 검증 실패로 매수 보류 · '+b.invalidDates.join(', '),'mi-warning');
+  if(b.gaps||b.missingHours)add(box,'p','분봉 공백 '+b.gaps+'개 · 시간별 신호 누락 '+b.missingHours+'건','mi-warning');
+  const fills=b.fills.map(r=>({...r,time:time(r.minute).replace(':','')+'00',shares:r.qty}));
+  const days=b.days??[], prices=days.filter(r=>r.lastMinute!=null);
+  let observer;
+  if(!days.length)add(box,'p','날짜별 시세와 평가 기록을 확인하지 못했습니다.','mi-warning');
+  else {
+    const controls=add(box,'div',null,'representative-date');
+    const select=add(controls,'select');
+    select.setAttribute('aria-label','대표 모의 평가일');
+    for(const day of [...days].reverse())add(select,'option',day.date).value=day.date;
+    const details=add(controls,'span');
+    const charts=add(box,'div',null,'representative-charts');
+    function graph(title) {
+      const cell=add(charts,'div');
+      add(cell,'h3',title);
+      return add(cell,'div',null,'representative-plot');
+    }
+    const price=graph('연속매매 시세와 체결가'), curve=graph('누적 수익률');
+    let focus=days.find(d=>d.date===selection.date)??latest, selected;
+    function draw(){
+      select.value=focus.date;
+      const quote=focus.lastMinute==null?'장전 · 당일 시세 대기':
+        time(focus.lastMinute)+' · 시가 '+won(focus.open)+' · 고가 '+won(focus.high)+' · 저가 '+won(focus.low)+' · 평가가 '+won(focus.close);
+      details.textContent=quote+' · '+signed(focus.net)+
+        (focus!==latest?' · 당시 판단 '+(focus.modelLabel??'모델 미확인'):'')+(selected?' · '+shortTime(selected.time)+' '+direction[selected.side]+' '+shares(selected.qty)+' × '+won(selected.price):'');
+      const options={representative:true,focus:focus.date,onPick:choose};
+      if(prices.length)plot(price,prices,{...options,fills,selected});
+      else price.textContent='장전입니다. 당일 연속매매 시세를 기다립니다.';
+      plot(curve,days,{...options,curve:true});
+    }
+    function choose(day,fill) {
+      focus=day;
+      selected=fill;
+      selection.date=day===latest?null:day.date;
+      draw();
+    }
+    select.onchange=()=>choose(days.find(d=>d.date===select.value));
+    observer=new ResizeObserver(draw);
+    observer.observe(charts);
+    draw();
+    add(box,'small',(days.length===1?'평가 기록이 하루여서 수익률을 점 하나로 표시합니다. ':'')+
+      '시세는 연속매매 마지막 분봉 기준입니다. 정규장 종가와 다를 수 있습니다.');
+  }
+  if(fills.length){
+    const log=add(box,'details');
+    add(log,'summary','최근 모의 체결 '+fills.length+'건');
+    for(const r of fills)add(log,'p',r.date+' '+shortTime(r.time)+' · '+direction[r.side]+' '+shares(r.qty)+' × '+won(r.price));
+  }
+  return observer;
 }

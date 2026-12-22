@@ -1,4 +1,4 @@
-"""Shared preopen model preference. The standalone writer has no inference or broker imports."""
+"""Per-symbol preopen preference with the original shared default. The standalone writer has no inference or broker imports."""
 import fcntl
 import json
 import os
@@ -27,13 +27,23 @@ def checked(item):
     return item
 
 
-def selection(root):
+def preference_path(root, ticker):
+    if ticker is None:
+        return root/FILE
+    if ticker not in ('010060','005850','005930'):
+        raise ValueError('invalid preference symbol')
+    return root/f'decision-model-{ticker}.json'
+
+
+def selection(root, ticker=None):
     if not root.is_dir() or root.is_symlink():
         raise ValueError('unavailable decision directory')
-    path = root/FILE
+    path = preference_path(root, ticker)
     try:
         stat = path.lstat()
     except FileNotFoundError:
+        if ticker is not None:
+            return selection(root)
         return dict(model=DEFAULT['id'], effort=DEFAULT['effort'], revision=0)
     if path.is_symlink() or not path.is_file() or stat.st_size > 512:
         raise ValueError('invalid decision file')
@@ -43,13 +53,13 @@ def selection(root):
     return record
 
 
-def change(root, item):
+def change(root, item, ticker=None):
     checked(item)
     # Serialize browser tabs and processes. Readers see only complete replacements.
     fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if selection(root)['revision'] != item['revision']:
+        if selection(root, ticker)['revision'] != item['revision']:
             raise ValueError('stale preference')
         updated = checked(dict(item, revision=item['revision']+1))
         tmp = tempfile.NamedTemporaryFile(dir=root, delete=False, mode='w')
@@ -58,7 +68,7 @@ def change(root, item):
                 json.dump(updated, tmp)
                 tmp.flush()
                 os.fsync(tmp.fileno())
-            os.replace(tmp.name, root/FILE)
+            os.replace(tmp.name, preference_path(root, ticker))
             os.fsync(fd)
         finally:
             Path(tmp.name).unlink(missing_ok=True)
@@ -68,4 +78,4 @@ def change(root, item):
 
 
 if __name__ == '__main__':
-    print(json.dumps(change(Path(sys.argv[1]), json.loads(sys.argv[2]))))
+    print(json.dumps(change(Path(sys.argv[1]), json.loads(sys.argv[2]), *sys.argv[3:])))

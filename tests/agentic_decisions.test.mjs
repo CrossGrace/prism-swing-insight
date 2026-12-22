@@ -125,6 +125,13 @@ test('A1 sends the stored model and effort and never retries a bad preference wi
   await writeFile(path,'{}');
   await assert.rejects(generateAgentDecision(args),{code:'MODEL_UNAVAILABLE'});
   assert.equal(sent,1);
+  const own=join(root,'decision-model-010060.json');
+  await writeFile(own,JSON.stringify({model:'gpt-6-luna',effort:'high',revision:2}));
+  assert.equal((await generateAgentDecision(args)).model,'gpt-6-luna');
+  assert.equal(sent,2);
+  await writeFile(own,'{}');
+  await assert.rejects(generateAgentDecision(args),{code:'MODEL_UNAVAILABLE'});
+  assert.equal(sent,2);
 });
 
 test('CBP Section 232 implementation evidence is only available after its published timestamp', () => {

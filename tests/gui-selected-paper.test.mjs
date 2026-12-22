@@ -1,9 +1,11 @@
+import './gui-selected-history.test.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,readFile,symlink,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
+import {createPrismLocalStore,closePrismLocalStores} from '../tools/prism_local_store.mjs';
 import {paperState,changePaper} from '../server/handlers/selected-paper.mjs';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
 import {calculate} from '../tools/selected_paper.mjs';
@@ -56,16 +58,21 @@ test('no forwarded or cross-origin write and no model preparation route',async t
   }
 });
 
-test('Agentic Decision preference is shared, persistent and only writable from local controls',async t=>{
+test('Agentic Decision inherits a shared preference until pinned per symbol by local controls',async t=>{
   const root=await mkdtemp(join(tmpdir(),'decision-model-'));
-  const previous={PRISM_WATCH_ROOT:process.env.PRISM_WATCH_ROOT,PRISM_PAPER_PYTHON:process.env.PRISM_PAPER_PYTHON};
+  const previous=Object.fromEntries(['PRISM_STORAGE_ROOT','PRISM_WATCH_ROOT','PRISM_PAPER_PYTHON',
+    'PRISM_OCI_BOARD_ROOT','PRISM_MI_PORT'].map(key=>[key,process.env[key]]));
   t.after(async ()=>{
     for (const [k,v] of Object.entries(previous)) {
       if (v==null) delete process.env[k]; else process.env[k]=v;
     }
     await rm(root,{recursive:true,force:true});
   });
-  Object.assign(process.env,{PRISM_WATCH_ROOT:root,PRISM_PAPER_PYTHON:'/usr/bin/python3'});
+  delete process.env.PRISM_OCI_BOARD_ROOT;
+  delete process.env.PRISM_MI_PORT;
+  Object.assign(process.env,{PRISM_STORAGE_ROOT:root,PRISM_WATCH_ROOT:root,PRISM_PAPER_PYTHON:'/usr/bin/python3'});
+  await createPrismLocalStore({root}).localRead(()=>[]);
+  closePrismLocalStores();
   await writeFile(join(root,'symbols.json'),JSON.stringify({'005850':'에스엘','005930':'삼성전자'}));
   const server=createLocalDashboardServer().listen(0,'127.0.0.1');
   t.after(()=>server.close());
@@ -75,23 +82,43 @@ test('Agentic Decision preference is shared, persistent and only writable from l
   const save=(body,headers={})=>fetch(origin+'/api/gui/v1/decision-model',{method:'POST',headers:{origin,
     'content-type':'application/json','sec-fetch-site':'same-origin','x-prism-policy':'inquiry-only',...headers},
     body:JSON.stringify(body)});
-  const {model,effort,revision,editable}=await snapshot('005850');
-  assert.deepEqual({model,effort,revision,editable},{model:'gpt-6.3-astra',effort:'low',revision:0,editable:true});
-  const luna={model:'gpt-6-luna',effort:'max',revision:0};
+  const {model,effort,revision,editable,inherited,ticker}=await snapshot('005850');
+  assert.deepEqual({model,effort,revision,editable,inherited,ticker},
+    {model:'gpt-6.3-astra',effort:'low',revision:0,editable:true,inherited:true,ticker:'005850'});
+  const shared=join(root,'decision-model.json');
+  const common={model,effort,revision:4};
+  await writeFile(shared,JSON.stringify(common));
+  assert.equal((await snapshot('005930')).revision,4);
+  const luna={ticker:'010060',model:'gpt-6-luna',effort:'max',revision:4};
   for (const headers of [{origin:'http://example.org'},{'cf-connecting-ip':'127.0.0.1'},{'sec-fetch-site':'cross-site'}])
     assert.equal((await save(luna,headers)).status,403);
-  for (const change of [{model:'other'},{effort:'bad'},{revision:-1},{revision:false},{action:'prepare'}])
+  for (const change of [{model:'other'},{effort:'bad'},{revision:-1},{revision:false},{action:'prepare'},
+      {ticker:undefined},{ticker:10060},{ticker:'000000'},{ticker:'../010060'},{ticker:['010060']}])
     assert.equal((await save({...luna,...change})).status,409);
   const replies=await Promise.all([save(luna),save(luna)]);
   assert.deepEqual(replies.map(r=>r.status).sort(),[200,409]);
-  assert.deepEqual(await replies.find(r=>r.ok).json(),{...luna,revision:1});
-  assert.equal((await snapshot('005930')).model,luna.model);
+  assert.deepEqual(await replies.find(r=>r.ok).json(),{...luna,revision:5,inherited:false});
+  assert.equal((await snapshot('010060')).model,luna.model);
+  assert.equal((await snapshot('005930')).model,model);
   assert.equal((await save(luna)).status,409);
+  const astra={ticker:'005930',...common};
+  assert.deepEqual(await (await save(astra)).json(),{...astra,revision:5,inherited:false});
+  assert.equal((await snapshot('005930')).inherited,false);
+  assert.deepEqual(JSON.parse(await readFile(shared,'utf8')),common);
+  await writeFile(shared,JSON.stringify({model:luna.model,effort:'high',revision:5}));
+  assert.equal((await snapshot('005850')).effort,'high');
+  assert.equal((await snapshot('005930')).effort,'low');
+  assert.equal((await snapshot('010060')).effort,'max');
+  assert.equal((await save({...astra,ticker:'005850'})).status,409);
+  await symlink(shared,join(root,'decision-model-005850.json'));
+  assert.deepEqual(await snapshot('005850'),{state:'unavailable'});
+  assert.equal((await save({...luna,ticker:'005850',revision:5})).status,409);
   delete process.env.PRISM_PAPER_PYTHON;
-  assert.equal((await snapshot('005850')).editable,false);
-  assert.equal((await save({model,effort,revision:1})).status,403);
-  await writeFile(join(root,'decision-model.json'),JSON.stringify({...luna,model:'bogus',revision:1}));
+  assert.equal((await snapshot('005930')).editable,false);
+  assert.equal((await save({...astra,revision:5})).status,403);
+  await writeFile(join(root,'decision-model-005930.json'),JSON.stringify({...common,model:'bogus'}));
   assert.deepEqual(await snapshot('005930'),{state:'unavailable'});
+  assert.equal((await snapshot('010060')).model,luna.model);
 });
 
 test('scheduled decisions survive a missing live account and reject stale or mismatched evidence',async t=>{

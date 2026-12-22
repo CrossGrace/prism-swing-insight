@@ -211,6 +211,20 @@ export function policyModelLabel(policy, label, fallback) {
   return name ? name+' | '+model : fallback ?? model;
 }
 
+// Prefer the matching policy and model without relabeling an older replay or replacing its inputs.
+export function preferredPaperRuns(rows,{forward,decisionModel:setting}) {
+  if(!forward)return rows;
+  const name=setting?.models?.find(m=>m.id===setting.model)?.name;
+  const exact=name&&policyModelLabel(forward.policy,name+' · '+setting.effort);
+  function score(row) {
+    if(row.policy!==forward.policy)return 10;
+    const label=row.name?.replace(' · 비용 상승','');
+    return (row.id.startsWith('stress-')?3:0)+
+      (exact&&label===exact?0:name&&label?.includes('| '+name+' ')?1:2);
+  }
+  return [...rows].sort((a,b)=>score(a)-score(b));
+}
+
 export function paperRuns(data) {
   const {study,pattern,prices=[]} = data.oci ?? {};
   if (!study) {

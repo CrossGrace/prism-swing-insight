@@ -4,7 +4,7 @@ import {renderOci,archiveSection} from './oci-view.mjs';
 import {accountPanel,policyModelLabel,isArchived} from './model.mjs';
 import {renderMi,renderResearch} from './mi-view.mjs';
 import {candles, groupBars, eventKey, selectionLoader} from './model.mjs';
-import {renderPaper} from './oci-view.mjs';
+import {renderPaper,renderRepresentative} from './oci-view.mjs';
 
 const $ = selector => document.querySelector(selector);
 const content = $('#content');
@@ -234,7 +234,7 @@ function paperView(data) {
     if (data.account?.state === 'mock') accountPanel(data, {add, panel:ui.panel, button});
     chart(data,ui.panel);
   } else if (!data.oci) {
-    add(content,'p','저장된 모의 실행이 없습니다.');
+    add(content,'p',data.forward?'저장된 과거 비교가 없습니다.':'저장된 모의 실행이 없습니다.');
     return;
   }
   const ledger=observer;
@@ -345,16 +345,19 @@ function forwardPanel(root,{forward:f,ticker,decisionModel}) {
   show();
 }
 
-function decisionModelPanel(setting,policy) {
+function decisionModelPanel(setting,policy,ticker) {
   const root=panel('판단 모델');
   root.className='decision-model';
   content.prepend(root);
-  if (!setting.models) return add(root,'p','모델 설정을 읽지 못했습니다. 다시 조회해 주세요.','mi-warning');
+  if (!setting.models || setting.ticker!==ticker) return add(root,'p','모델 설정을 읽지 못했습니다. 다시 조회해 주세요.','mi-warning');
   const {models,efforts}=setting;
   const current=add(root,'strong');
   const updateLabel=()=>{current.textContent=nextDecisionLabel(policy,{...setting,models});};
   updateLabel();
-  add(root,'small','OCI홀딩스·에스엘·삼성전자 공통 설정입니다. 다음 장전 판단부터 적용합니다.');
+  const scope=add(root,'small');
+  const describeScope=()=>{scope.textContent=ticker+' 종목의 다음 장전 판단에 적용합니다.'+
+    (setting.inherited?' 기본 설정을 사용 중입니다. 같은 값으로도 종목별 저장이 가능합니다.':'');};
+  describeScope();
   if (!setting.editable || !['127.0.0.1','localhost','[::1]'].includes(location.hostname)) {
     add(root,'small','모델 변경은 로컬 대시보드에서 가능합니다.');
     return;
@@ -375,8 +378,8 @@ function decisionModelPanel(setting,policy) {
   const status=add(root,'p');
   status.setAttribute('role','status');
   function changed() {
-    save.disabled=model.value===setting.model && effort.value===setting.effort;
-    status.textContent=save.disabled?'':'저장하면 세 종목에 함께 적용됩니다.';
+    save.disabled=!setting.inherited && model.value===setting.model && effort.value===setting.effort;
+    status.textContent=save.disabled?'':'저장하면 '+ticker+'에만 적용됩니다.';
   }
   model.onchange=()=>{
     effort.value=model.value===setting.model?setting.effort:models.find(m=>m.id===model.value).effort;
@@ -385,16 +388,18 @@ function decisionModelPanel(setting,policy) {
   effort.onchange=changed;
   changed();
   async function submit() {
-    const body={model:model.value,effort:effort.value,revision:setting.revision};
+    const body={ticker,model:model.value,effort:effort.value,revision:setting.revision};
     save.disabled=model.disabled=effort.disabled=true;
     status.textContent='저장 중입니다.';
     try {
       const response=await fetch('/api/gui/v1/decision-model',{method:'POST',redirect:'error',credentials:'same-origin',
         headers:{'content-type':'application/json','x-prism-policy':'inquiry-only'},body:JSON.stringify(body)});
       const saved=await response.json();
-      if (!response.ok || saved.model!==body.model || saved.effort!==body.effort || saved.revision!==body.revision+1)
+      if (!response.ok || saved.ticker!==ticker || saved.inherited!==false || saved.model!==body.model || saved.effort!==body.effort || saved.revision!==body.revision+1)
         throw Error();
+      if(!root.isConnected)return;
       setting=saved;
+      describeScope();
       const settings=content.querySelector('.paper-settings');
       if(settings)settings.open=false;
       updateLabel();
@@ -408,8 +413,64 @@ function decisionModelPanel(setting,policy) {
   }
 }
 
+// Refresh only the selected ledger. A read never runs the simulator or changes policy.
+function mountRepresentative(data) {
+  const historical=observer;
+  const card=add(content,'section',null,'representative');
+  content.prepend(card);
+  const body=add(card,'div');
+  const notice=add(card,'small','화면을 보는 동안 1분마다 원장을 다시 확인합니다.');
+  notice.setAttribute('role','status');
+  const selected={};
+  let graphs,active=true,pending=false;
+  function draw(next) {
+    const focused=body.contains(document.activeElement);
+    const expanded=body.querySelector('details[open]');
+    graphs?.disconnect();
+    body.replaceChildren();
+    graphs=renderRepresentative({add},body,next,selected);
+    const log=body.querySelector('details');
+    if(expanded&&log)log.open=true;
+    if(focused)body.querySelector(expanded?'summary':'select')?.focus({preventScroll:true});
+    data=next;
+  }
+  draw(data);
+  const visible=()=>active&&card.isConnected&&!document.hidden&&ticker.value===data.ticker;
+  function failed(){
+    if(!visible())return;
+    notice.className='mi-warning';
+    notice.textContent='최근 조회에 실패했습니다. 이전에 확인한 원장을 유지합니다.';
+  }
+  const load=selectionLoader(next=>{
+    if(!visible())return;
+    if(!next.forward)return failed();
+    const identity=r=>[r.forward?.policy,r.forward?.revision,r.decisionModel?.model,r.decisionModel?.effort].join('/');
+    if(identity(next)!==identity(data))return refresh();
+    if(JSON.stringify(next.forward)!==JSON.stringify(data.forward))draw(next);
+    notice.className='';
+    notice.textContent='화면 확인 '+new Date().toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour12:false})+' KST · 1분마다 다시 조회합니다.';
+  },failed,(url,init)=>fetch(url,{...init,signal:AbortSignal.any([init.signal,AbortSignal.timeout(20000)])}));
+  async function poll(){
+    if(pending||!visible())return;
+    pending=true;
+    try{await load({view:'paper-policy',ticker:data.ticker});}
+    finally{pending=false;}
+  }
+  const timer=setInterval(poll,60000);
+  document.addEventListener('visibilitychange',poll);
+  observer={disconnect(){
+    active=false;
+    clearInterval(timer);
+    document.removeEventListener('visibilitychange',poll);
+    load.cancel();
+    graphs?.disconnect();
+    historical?.disconnect();
+  }};
+}
+
 function render(data) {
   renderContent(data);
+  if(data.view==='paper-policy'&&(data.forward||state&&['010060','005850','005930'].includes(data.ticker)))mountRepresentative(data);
   if(data.paperDecision && data.view==='agentic-decision'){
     const {policy,scheduled,book}=data.paperDecision;
     const card=panel('정기 모의투자 · '+data.ticker+' · '+policy.toUpperCase());
@@ -429,9 +490,9 @@ function render(data) {
     }else add(card,'p','확인된 모의 원장이 없습니다.');
     if(data.decisionModel?.editable && ['127.0.0.1','localhost','[::1]'].includes(location.hostname))
       paperControls(card,data.ticker);
-    add(card,'a','과거 모의 체결과 수익률 보기 ↗').href='#/paper-policy/'+data.ticker;
+    add(card,'a','대표 모의투자와 과거 비교 보기 ↗').href='#/paper-policy/'+data.ticker;
   }
-  if(data.view==='agentic-decision' && data.decisionModel)decisionModelPanel(data.decisionModel,data.paperDecision?.policy);
+  if(data.view==='agentic-decision' && data.decisionModel)decisionModelPanel(data.decisionModel,data.paperDecision?.policy,data.ticker);
 }
 
 function renderContent(data) {

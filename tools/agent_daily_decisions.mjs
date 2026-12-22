@@ -456,7 +456,7 @@ export async function generateAgentDecision({store, key, ticker, date, mode, fet
   // Resolve once per new request. Frozen research can explicitly pin its own profile.
   let selected;
   try {
-    const {model,effort} = profile ?? decisionModel();
+    const {model,effort} = profile ?? decisionModel(undefined,ticker);
     if (!validModel(model,effort)) throw Error();
     selected = {model,effort};
   } catch {

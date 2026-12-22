@@ -10,7 +10,7 @@ import subprocess
 from mi_service.dbv1 import market
 from mi_service.dbv1.core import Store
 from mi_service.store import KST, decode, digest, encode, instant, local_day, require
-from tools.decision_model import selection as decision_model
+from tools.decision_model import checked, selection as decision_model
 from tools.local_luna import POLICY, decide, sha
 from tools.oci_r4 import FIRST
 from tools.pointb_blind import packet
@@ -148,7 +148,7 @@ def prepare(home,ticker,at,store,*,clock=lambda:datetime.now(KST),infer=decide):
         remaining = int((deadline-clock()).total_seconds())-10
         require(remaining>0)
         # decide creates the directory exclusively before invoking the model.
-        profile = decision_model(home)
+        profile = decision_model(home,ticker)
         answer = infer(base,evidence,model=profile['model'],effort=profile['effort'],
                        web=False,timeout=min(450,remaining))
         req,reply = read(base/'request.json'),read(base/'answer.json')
@@ -184,6 +184,24 @@ def opinion(home,ticker,day,at):
             and local_day(item['completed'])==day and instant(item['completed'])<=instant(at.isoformat())
             and instant(item['completed'])<instant(day+'T08:50:00+09:00'))
     return item
+
+
+def recorded_model(home, ticker, day, source):
+    # Older paper records may not identify the model. Never substitute today's preference.
+    if not source or 'decisionModel' not in source:
+        return None
+    base = STATE/'sessions'/day if ticker == OCI else folder(home,ticker)/'morning'/day
+    try:
+        profile = checked(source['decisionModel'])
+        req, reply = read(base/'request.json'), read(base/'answer.json')
+        require(not base.is_symlink() and source['date'] == day and source['answer'] == reply['answer'])
+        require(all(req[k] == reply[k] == profile[k] for k in ('model','effort')))
+        require(sha(req['prompt']) == req['input_sha256'] == reply['input_sha256'])
+        require(instant(day+'T07:30:00+09:00') <= instant(reply['start']) <= instant(reply['end'])
+                <= instant(source['completed']) < instant(day+'T08:50:00+09:00'))
+        return profile
+    except (OSError, KeyError, ValueError, AttributeError, TypeError):
+        return None
 
 
 def observed(store,ticker,sessions,cutoff):
@@ -225,7 +243,7 @@ def replay(home,ticker,policy,at,store,previous):
     require(cutoff<=instant(at.isoformat()) and local_day(cutoff)>=target)
     dest = folder(home,ticker)
     first = S1_FIRST if policy=='s1' else FIRST
-    rows,skipped = [],[]
+    rows,skipped,models = [],[],[]
     for i,session in enumerate(sessions):
         day = session.date
         if day<first:
@@ -260,6 +278,7 @@ def replay(home,ticker,policy,at,store,previous):
         if source:
             require(source['priorClose']==row['priorCompleteClose'])
             row = dict(row,answer=source['answer'],ids=source['ids'])
+        models.append(recorded_model(home,ticker,day,source))
         rows.append(row)
     if not rows:
         raise ValueError('MISSING_DECISION')
@@ -277,8 +296,21 @@ def replay(home,ticker,policy,at,store,previous):
         require(now_minute<=last['continuousLast']+1 and (final is not None or now_minute<last['sessionStartMinute'])
                 and (final is None or now_minute-final<=70))
     result = compute(policy,rows,ticker)
+    days = result['days']
+    require(len(days) == len(rows))
+    for day, row, model in zip(days,rows,models):
+        require(day['date'] == row['date'])
+        day['decisionModel'] = model
+    require(days[-1]['status'] == status and days[-1]['lastMinute'] == final)
     if previous:
         require(previous['fills']==result['fills'][:len(previous['fills'])])
+        if 'days' in previous:
+            saved = previous['days']
+            require(len(saved) == len(previous['sources']) and saved[-1]['date'] == previous['date'])
+            for old, current in zip(saved, days):
+                require(old['date'] == current['date'] and old['decisionModel'] == current['decisionModel'])
+                if old['status'] == 'MARKED':
+                    require(old == current)
     return dict(mode='PAPER_ONLY',decisionEligible=False,ticker=ticker,policy=policy,date=target,
                 updated=at.isoformat(),asOf=cutoff,startedOn=rows[0]['date'],missingBeforeStart=skipped,
                 status=status,lastMinute=final,gaps=sum(r['gaps'] for r in rows),

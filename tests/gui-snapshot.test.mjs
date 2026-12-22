@@ -789,6 +789,21 @@ test('OCI daily history distinguishes failed verification from a verified WAIT a
   assert.throws(()=>show([history[1],history[1]]));
 });
 
+test('selected model orders only the separate historical menu, retaining actual source labels',async()=>{
+  const {preferredPaperRuns}=await import('../dashboard/swing/gui/model.mjs');
+  const known=['Luna 6','Astra 6.3'].map((name,i)=>({name,id:'model'+i}));
+  const data={forward:{policy:'s1'},decisionModel:{model:'model1',models:known,effort:'high'}};
+  const rows=[{id:'normal-legacy',policy:'r4',name:'R4 | Astra 6.3 High'},
+    {id:'normal-s1-0',policy:'s1',name:'S1 | Luna 6 Max'},
+    {id:'normal-s1-1',policy:'s1',name:'S1 | Astra 6.3 Low'},
+    {id:'stress-s1-1',policy:'s1',name:'S1 | Astra 6.3 Low · 비용 상승'}];
+  assert.equal(preferredPaperRuns(rows,data)[0],rows[2]);
+  assert.equal(rows[2].name,'S1 | Astra 6.3 Low');
+  data.decisionModel.model='model0';
+  assert.equal(preferredPaperRuns(rows,data)[0],rows[1]);
+  assert.equal(preferredPaperRuns(rows,{})[0],rows[0]);
+});
+
 test('health counts faults apart from warnings and never calls empty preopen books a fault',async()=>{
   const {healthTally}=await import('../dashboard/swing/gui/health.mjs');
   const row=(state,reason='checked')=>({state,reason});

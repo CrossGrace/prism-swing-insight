@@ -774,6 +774,42 @@ button.header-status { border: 0; background: var(--tint); color: var(--accent);
 .flow-legend .buy { color:#b42e2b; }
 .flow-legend .sell { color:#1c56ad; }
 
+/* The current paper ledger has its own dates and cost basis. */
+.representative { clear:both; border-top:3px solid var(--green); padding:clamp(14px,1.7vw,24px); }
+.representative small { color:#52685c; font-size:12px; }
+.representative-head,.representative-date,.representative-model { display:flex; align-items:center; gap:8px 16px; flex-wrap:wrap; }
+.representative-head { justify-content:space-between; }
+.representative h2 { font-size:clamp(20px,2vw,26px); margin:2px 0; letter-spacing:-.035em; }
+.representative-head small { color:var(--green); font-weight:700; }
+.representative-state { background:var(--green-soft); color:var(--green); border-radius:20px; padding:5px 12px; font-size:13px; font-weight:700; }
+.representative-state[data-held=true] { color:var(--amber); background:var(--amber-soft); }
+.representative-model { margin:12px 0; gap:8px 28px; }
+.representative-model div { display:flex; flex-wrap:wrap; gap:2px 10px; align-items:baseline; }
+.representative-model span,.representative-stats span { color:#52685c; font-size:13px; }
+.representative-stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); background:#f3f7f5; border-radius:12px; padding:14px 0; margin-bottom:8px; }
+.representative-stats div { display:grid; gap:2px; padding:0 18px; }
+.representative-stats div+div { border-left:1px solid var(--line); }
+.representative-stats strong { font-size:clamp(19px,2vw,23px); color:var(--ink); letter-spacing:-.04em; }
+.representative-date { margin:16px 0 10px; font-size:13px; }
+.representative-charts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 24px; }
+.representative h3 { margin:0; font-size:14px; }
+.representative-plot svg { margin:6px 0; cursor:crosshair; }
+.representative details { padding:10px 0; }
+.representative summary { cursor:pointer; font-weight:600; color:var(--green); }
+.representative > small { display:block; margin-top:6px; }
+@media(max-width:760px) {
+  .representative-charts { grid-template-columns:1fr; }
+  .representative-model,.representative-stats { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+  .representative-model div { display:grid; }
+  .representative-stats div { padding:0 10px; }
+  .representative-stats div:nth-child(3) { border-left:none; }
+  .representative-head { gap:2px 8px; }
+  .representative-state { font-size:12px; padding:4px 8px; }
+  .representative small { font-size:11px; }
+  .representative-model span,.representative-stats span { font-size:12px; }
+  .representative-stats strong { font-size:17px; }
+}
+
 /* Past records and the saved result next to each policy. */
 .past-records > details > summary,.trade-archive > summary { min-height:44px; padding:8px 0; cursor:pointer; }
 .trade-archive { margin:0 0 12px; padding:4px 14px; border:1px solid var(--line); border-radius:10px; background:var(--canvas); }

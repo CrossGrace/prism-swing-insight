@@ -203,13 +203,44 @@ def verify(root):
                 expect(page.locator('.oci-detail').first).to_contain_text('Luna 6 · max')
                 page.goto(url+'#/paper-policy/'+code)
                 expect(page.locator('.watch-summary')).to_be_visible()
+                expect(page.locator('#content > .representative:first-child')).to_contain_text('R4 | Astra 6.3 MEDIUM')
+                expect(page.locator('.representative')).to_contain_text('날짜별 시세와 평가 기록을 확인하지 못했습니다')
                 expect(page.locator('.forward-paper, .forward-actions')).to_have_count(0)
                 page.goto(url+'#/agentic-decision/'+code)
                 page.get_by_text('모의 운용 관리',exact=True).click()
                 expect(page.locator('.forward-actions select')).to_have_value('r4')
                 expect(page.locator('.forward-actions option[value=r4]')).to_have_text('R4 | Astra 6.3 Medium')
-                assert writes==[dict(model='gpt-6-luna',effort='max',revision=0),
-                                dict(model='gpt-6.3-astra',effort='medium',revision=1)]
+                assert writes==[dict(ticker=code,model='gpt-6-luna',effort='max',revision=0),
+                                dict(ticker=code,model='gpt-6.3-astra',effort='medium',revision=1)]
+                # The visible paper tab polls the selected ledger, without rerunning a policy.
+                page.clock.install()
+                today='2026-12-22'
+                mark=dict(date=today,status='MARKED',open=50000,high=51000,low=49200,close=50800,lastMinute=919,
+                          net=0,equity=10000000,priorCompleteClose=50000,continuousLast=919,
+                          decisionModel=dict(model='gpt-6-luna',effort='max',revision=1))
+                current=dict(common,automatic=True,date=today,status='MARKED',updated=today+'T16:46:00+09:00')
+                save(base+'r4-status.json',current)
+                save(base+'r4.json',dict(current,startedOn=today,cash=10000000,shares=0,mark=50800,
+                    equity=10000000,gaps=0,missingHours=0,fills=[],net=0,asOf=today+'T16:40:00+09:00',
+                    lastMinute=919,days=[mark],sources=['fixture'],missingBeforeStart=['2026-12-21']))
+                page.goto(url+'#/paper-policy/'+code)
+                paper=page.locator('#content > .representative:first-child')
+                for width in (390,1440):
+                    page.set_viewport_size({'width':width,'height':900})
+                    expect(paper).to_contain_text('Luna 6 MAX')
+                    expect(paper).to_contain_text('Astra 6.3 MEDIUM')
+                    expect(paper).to_contain_text('15:19')
+                    expect(paper).to_contain_text('0건')
+                    expect(paper).to_contain_text('50,800원')
+                    expect(paper.locator('svg[aria-label="대표 모의 시세와 체결가"]')).to_have_attribute('data-bars','1')
+                    expect(paper.locator('svg[aria-label="대표 모의 누적 수익률"] circle')).to_have_count(1)
+                    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+                save(base+'r4-status.json',dict(current,status='MISSING',reason='NO_PLAN'))
+                page.clock.fast_forward(61000)
+                expect(paper).to_contain_text('갱신 보류')
+                expect(paper).to_contain_text('마지막 정상 원장')
+                expect(paper).to_contain_text('50,800원')
+                assert len(writes)==2
                 assert not errors,errors
                 browser.close()
         finally:
