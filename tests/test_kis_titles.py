@@ -1,0 +1,192 @@
+import json
+import sqlite3
+from datetime import datetime
+
+import pytest
+
+from tools import kis_titles as k
+from research.swing_news import store
+
+DAY, PREV = '2026-12-21', '2026-12-18'
+NOW = datetime.fromisoformat(DAY+'T08:33:01+09:00')
+
+
+def article(i, code='010060', day='20261221', tm='083300'):
+    return dict(data_dt=day, data_tm=tm, cntt_usiq_srno=str(i), iscd2=code,
+                hts_pbnt_titl_cntt='OCI홀딩스 '+str(i))
+
+
+def test_time_window_dedup_and_storage():
+    items = [article(1), article(1), article(2, tm='083301'), article(3, day='20261218'),
+             article(4, day='20261218', tm='083301'), article(5, tm=''), article(6, '005850')]
+    titles = k.headlines(lambda *_: items, '010060', DAY, PREV)
+    assert [r['id'] for r in titles] == ['1','4']
+    packet = k.packet('010060', DAY, PREV, titles, None, (None,None))
+    assert packet['quality']['nameHit'] == 2 and packet['quality']['status'] == 'THIN'
+    db = sqlite3.connect(':memory:')
+    store.init(db)
+    k.persist(db, packet, PREV)
+    assert db.execute('SELECT origin, decision_eligible FROM packets').fetchone() == ('reconstructed',0)
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute("UPDATE packets SET decision_eligible=1")
+    with pytest.raises(ValueError):
+        k.persist(db, dict(packet, origin='live'), PREV)
+    with pytest.raises(ValueError):
+        k.packet('010060', DAY, PREV, [dict(titles[0],publishedAt=NOW.isoformat())], None, (None,None))
+
+
+def test_paging_limit_and_weak_quality():
+    pages = []
+    def fetch(api, tr, params):
+        pages.append(params['FID_INPUT_HOUR_1'])
+        return [article(i, '005850', tm='082'+str(9-len(pages))+'00')
+                for i in range(len(pages)*40-1, len(pages)*40+39)]
+    titles = k.headlines(fetch, '005850', DAY, PREV)
+    assert pages == ['083300','082800','082700','082600','082500']
+    assert k.quality('005850', titles)['status'] == 'THIN'
+    assert k.quality('010060', titles)['status'] == 'OK'
+
+
+class Client:
+    token = ''
+    calls = 0
+    def ensure_token(self):
+        self.calls += 1
+        self.token = 'fixture'
+
+
+def test_daily_isolated_retry_and_replay(tmp_path):
+    calls, waits = [], []
+    client = Client()
+    def kis(c, api, tr, params):
+        assert c is client and c.token
+        code = params['FID_INPUT_ISCD']
+        calls.append((code,tr))
+        if tr == 'FHKST01011800':
+            if code == '005850':
+                raise TimeoutError
+            if code == '005930' and calls.count((code,tr)) == 1:
+                return dict(output=[])
+            return dict(output=[article(1,code)])
+        return dict(output2=[dict(stck_bsop_date='20261221',bstp_nmix_prpr='999'),
+                             dict(stck_bsop_date='20261218',bstp_nmix_prpr='10',
+                                  frgn_ntby_qty='-1', orgn_ntby_qty='0')])
+    args = (tmp_path, PREV, client, kis, lambda: NOW, waits.append)
+    assert k.daily(*args) == 1
+    assert waits == [60] and client.calls == 1
+    assert calls.count(('005850','FHKST01011800')) == 2
+    def read(code):
+        return json.loads((tmp_path/DAY/(code+'.json')).read_text())
+    assert read('005850')['quality']['status'] == 'MISSING'
+    assert read('005930')['quality']['titles'] == 1
+    row = read('010060')
+    assert row['origin'] == 'live' and not row['decisionEligible'] and row['receivedAt'] == NOW.isoformat()
+    assert row['flows'] == [dict(day=PREV, foreign=-1, institution=0)]
+    assert row['numbers'][0]['value'] == 10
+    assert row['titles'] == k.headlines(lambda *_:[article(1)],'010060',DAY,PREV)
+    with pytest.raises(FileExistsError):
+        k.daily(*args)
+
+
+def test_budget_and_deadline(tmp_path):
+    calls = []
+    def broken(*args):
+        calls.append(args)
+        raise TimeoutError
+    assert k.daily(tmp_path, PREV, Client(), broken, lambda: NOW, lambda _: None) == 1
+    assert len(calls) <= 29
+    assert all(json.loads(p.read_text())['quality']['status']=='MISSING' for p in (tmp_path/DAY).glob('*.json'))
+    with pytest.raises(ValueError):
+        k.daily(tmp_path, PREV, Client(), broken, lambda: NOW.replace(minute=35), lambda _: None)
+
+
+def test_calls_count_token_and_both_attempts(tmp_path):
+    calls, waits = [], []
+    client = Client()
+    def pages(c, api, tr, params):
+        calls.append(api)
+        if tr != k.PROVIDER:
+            raise TimeoutError
+        cursor = int(params['FID_INPUT_HOUR_1']) - 100
+        return dict(output=[article(i, 'unrelated', tm=f'{cursor:06d}') for i in range(40)])
+    assert k.daily(tmp_path, PREV, client, pages, lambda: NOW, waits.append) == 1
+    assert len(calls) + client.calls == 30
+    assert waits == [60]
+
+
+def test_sealed_before_fetch():
+    with pytest.raises(ValueError, match='SEALED'):
+        k.headlines(lambda *_: pytest.fail(), '005850', '2026-09-10', '2026-09-09')
+
+
+def test_failed_token_only_retried_once(tmp_path):
+    class FailedClient(Client):
+        def ensure_token(self):
+            self.calls += 1
+            raise TimeoutError
+    client = FailedClient()
+    waits = []
+    assert k.daily(tmp_path, PREV, client, lambda *_: pytest.fail(), lambda: NOW, waits.append) == 1
+    assert waits == [60] and client.calls == 2
+    assert json.loads((tmp_path/DAY/'010060.json').read_text())['receivedAt'] is None
+
+
+def test_cli_pipeline_shared_transport(tmp_path, monkeypatch):
+    import io
+    import os
+    import signal
+    from urllib.parse import parse_qs, urlparse
+    from swing_insight.kis_minutes import KISMinuteClient
+    from tools import swing_health as health
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return NOW
+
+    routes = []
+    def opener(req, timeout):
+        url = urlparse(req.full_url)
+        routes.append(url.path.split('/')[-1])
+        if req.data:
+            return io.BytesIO(b'{"access_token":"fixture"}')
+        code = parse_qs(url.query)['FID_INPUT_ISCD'][0]
+        row = dict(stck_bsop_date='20261218', bstp_nmix_prpr='10', frgn_ntby_qty='2', orgn_ntby_qty='3')
+        return io.BytesIO(json.dumps(dict(rt_cd='0', output=[article(1, code)], output2=[row])).encode())
+
+    client = KISMinuteClient(app_key='fixture', app_secret='fixture', access_token='',
+                             opener=opener, request_interval=0)
+    monkeypatch.setenv('PRISM_KIS_TITLES_ROOT', str(tmp_path/'references'))
+    monkeypatch.setattr(k, 'datetime', Clock)
+    monkeypatch.setattr(health, 'calendar', lambda _: (PREV, {'date':DAY}))
+    monkeypatch.setattr(health, 'minute_client', lambda: client)
+    mask, handler = os.umask(0o077), signal.getsignal(signal.SIGALRM)
+    try:
+        assert k.main() == 0
+    finally:
+        os.umask(mask)
+        signal.signal(signal.SIGALRM, handler)
+    assert routes == ['tokenP'] + ['news-title']*3 + ['investor-trade-by-stock-daily']*3 + [
+        'inquire-daily-indexchartprice']
+    assert len(list((tmp_path/'references'/DAY).glob('*.json'))) == 3
+
+
+@pytest.mark.parametrize('hour,minute', [(13,3), (8,32), (8,35)])
+def test_slot_is_fixed(tmp_path, hour, minute):
+    with pytest.raises(ValueError, match='OUTSIDE_SLOT'):
+        k.daily(tmp_path, PREV, Client(), lambda *_: pytest.fail(),
+                lambda: NOW.replace(hour=hour, minute=minute), lambda _: pytest.fail())
+
+
+@pytest.mark.parametrize('code', ['010060', '005850'])
+def test_sealed_previous_session(code):
+    with pytest.raises(ValueError, match='SEALED'):
+        k.headlines(lambda *_: pytest.fail(), code, '2026-09-11', '2026-09-10')
+
+
+@pytest.mark.parametrize('bad', [None, {}, {'tagged':False}, {'id':''}, {'title':'   '},
+                                  {'publishedAt':'2026-12-21T08:31:01'}, {'extra':'ignored'}])
+def test_direct_packet_rejects_malformed_and_duplicate(bad):
+    row = dict(id='x',title='title',tagged=True,publishedAt=DAY+'T08:31:00+09:00')
+    with pytest.raises(ValueError):
+        k.packet('010060', DAY, PREV, [bad if bad is None else dict(row,**bad), row], None, (None,None))
