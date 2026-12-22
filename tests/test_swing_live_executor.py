@@ -891,3 +891,46 @@ def test_proved_not_submitted_requires_reconciliation_then_can_exit(market, monk
     market.tick(ex, 148000)
     assert ex.ok and ex.s.open(SELL)[0].reason == "STOP"
     assert len([o for o in ex.broker.orders(ex.day) if o["side"] == SELL]) == 1
+@pytest.mark.parametrize('fault',['failed-news','telegram','invalid-ai','revoke','missing-plan','normal'])
+def test_saved_preflight_at_final_gate(market, monkeypatch, fault):
+    from tools import swing_preflight as pf
+    from tools import swing_alert as a
+    preflight=live.preflight
+    ex, arm=fake_live(market,monkeypatch,R4)
+    root=market.cfg.root
+    ex.tick()
+    market.tick(ex,158000)
+    assert ex.s.qty==41
+    deliveries=[dict(kind='test',at=market.now.isoformat(),delivered=True)]
+    monkeypatch.setattr(a,'channel',lambda:None)
+    monkeypatch.setattr(a,'load',lambda:dict(deliveries=deliveries))
+    monkeypatch.setattr(pf,'read_approval',lambda *args:arm)
+    monkeypatch.setattr(live,'preflight',preflight)
+    checks=[dict(id=k,ok=True,reason='fixture') for k in pf.IDS]
+    path=root/ex.day/'preflight.json'
+    live.save(path,pf.report(market.now,checks))
+    assert preflight(market.now,root)
+    if fault=='telegram':
+        deliveries.append(dict(kind='fault',at=market.now.isoformat(),delivered=False))
+    if fault in ('failed-news','invalid-ai'):
+        key='preopen_data' if fault=='failed-news' else 'ai_decision'
+        next(item for item in checks if item['id']==key)['ok']=False
+        live.save(path,pf.report(market.now,checks))
+    if fault=='revoke':
+        arm.clear()
+    if fault=='missing-plan':
+        ex.decide=lambda *_:None
+    if fault not in ('normal','missing-plan'):
+        assert not preflight(market.now,root)
+    count=len([o for o in ex.s.orders.values() if o.side==BUY])
+    market.tick(ex,148000,wait=60)
+    assert len(ex.s.open(SELL))==1
+    assert ex.s.open(SELL)[0].reason=='STOP'
+    assert not ex.send(BUY,1,140000,1)
+    market.tick(ex,148000)
+    assert ex.s.qty==0 and not ex.s.open()
+    assert count==len([o for o in ex.s.orders.values() if o.side==BUY])
+    assert not (root/'standing.json').exists()
+    if fault=='telegram':
+        deliveries.append(dict(kind='test',at=market.now.isoformat(),delivered=True))
+        assert preflight(market.now,root)
