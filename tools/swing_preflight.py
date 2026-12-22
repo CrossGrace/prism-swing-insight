@@ -204,7 +204,28 @@ def system_ready(at, root, policy):
     return ready(at, root, policy)
 
 
-def last_live(root, day):
+def check_prior_halts(root, record, state):
+    """Only an explicit review in the same live book can clear a carried halt."""
+    from tools.swing_live_ledger import LIVE, Ledger, books, read_lines
+    reviewed = set()
+    if 'REVIEWED' in state.hits:
+        reviewed.add(f"{LIVE}/{record['policy']}")
+    for folder in books(root, before=record['date']):
+        events, torn = read_lines(folder/'events.jsonl')
+        if torn:
+            raise ValueError('incomplete ledger')
+        affected = {e['book'] for e in events if e['book'].startswith(LIVE+'/')
+                    and (e['type'] == 'halt' or e.get('carryHalt'))}
+        for book in affected - reviewed:
+            old = Ledger(folder, book, lambda: None).state
+            if old.halt:
+                raise ValueError('unresolved previous halt')
+            if 'REVIEWED' in old.hits:
+                reviewed.add(book)
+    return record
+
+
+def last_live(root, day, *, warnings=None):
     """Newest executor record that could have moved real money, or None if there has never been one."""
     folders = [p for p in root.iterdir() if p.is_dir() and re.fullmatch(r'\d{4}-\d\d-\d\d', p.name) and p.name <= day]
     for folder in sorted(folders, reverse=True):
@@ -216,16 +237,38 @@ def last_live(root, day):
             continue
         if data['version'] != 1 or data['date'] != folder.name or data['ticker'] != OCI or data['mode'] not in ('DRY_RUN', 'LIVE', 'HALTED'):
             raise ValueError('status')
-        if data['mode'] == 'HALTED' and not need(data['armed'], bool):
-            from tools.swing_live_ledger import LIVE, Ledger
-            from tools.swing_live_policy import ONE_SHARE, R4
-            if folder.name == day or data.get('policy') not in (ONE_SHARE, R4):
+        from tools.swing_live_ledger import LIVE, PRACTICE, Ledger
+        from tools.swing_live_policy import ONE_SHARE, R4
+        # Both executors publish to the same file. A stale status must never
+        # conceal a real halt, even after the approval expired.
+        policy = data.get('policy')
+        live_book = f"{LIVE}/{policy}"
+        book = live_book if data['mode'] == LIVE else f"{PRACTICE}/{policy}"
+        ledger = Ledger(folder, book, lambda: None)
+        books = {event['book'] for event in ledger.events}
+        real = {name for name in books if not name.startswith(PRACTICE+'/')}
+        if ledger.torn or real - {live_book}:
+            raise ValueError('ambiguous ledger')
+        if data['mode'] == LIVE:
+            if ledger.state.halt:
                 raise ValueError('unresolved halt')
-            state = Ledger(folder, f"{LIVE}/{data['policy']}", lambda: None).state
-            if state.halt or 'REVIEWED' not in state.hits or state.open():
-                raise ValueError('unresolved halt')
-        if data['mode'] in ('LIVE', 'HALTED'):
-            return data
+            return check_prior_halts(root, data, ledger.state)
+        if data['mode'] == PRACTICE:
+            if real:
+                raise ValueError('ambiguous status')
+            continue
+        if policy not in (ONE_SHARE, R4):
+            raise ValueError('unknown policy')
+        if not need(data['armed'], bool) and books == {book} and ledger.state.halt:
+            if warnings is not None and not warnings:
+                warnings.append(f'{folder.name} 연습 중 정지 기록이 있습니다.')
+            continue
+        if folder.name == day or not real or ledger.state.halt:
+            raise ValueError('unresolved halt')
+        state = Ledger(folder, live_book, lambda: None).state
+        if state.halt or 'REVIEWED' not in state.hits or state.open():
+            raise ValueError('unresolved halt')
+        return check_prior_halts(root, data, state)
     return None
 
 
@@ -483,7 +526,10 @@ def evaluate(at, connect, root):
     def compare():
         if not {'holding', 'orders'} <= known.keys():
             return None, '증권사 잔고나 미체결을 조회하지 못해 비교하지 못했습니다.'
-        return reconcile(known['holding'], known['orders'], last_live(root, day), day)
+        warnings = []
+        record = last_live(root, day, warnings=warnings)
+        ok, reason = reconcile(known['holding'], known['orders'], record, day)
+        return ok, ' '.join([reason, *warnings])
 
     def alerts():
         problem = alert.channel()
