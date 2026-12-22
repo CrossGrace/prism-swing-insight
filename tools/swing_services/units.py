@@ -7,13 +7,19 @@ import sys
 def render(folder, sha):
     if not re.fullmatch('[0-9a-f]{40}', sha):
         raise ValueError('deployment SHA')
-    for job, slot in [('feed','08:45'), ('practice','08:51')]:
+    for job, slot in [('feed','08:45'), ('practice','08:51'), ('live','08:51'),
+                      ('preflight','08:46'), ('monitor','08..16:*'), ('report','15:42'), ('flows','15:45')]:
         name = 'prism-oci-'+job
         isolation = 'RestrictAddressFamilies=AF_UNIX' if job == 'practice' else ''
+        recurring = job in ('feed','practice','live')
+        watch = 'WatchdogSec=90' if recurring else 'RuntimeMaxSec=2h'
+        restart = 'on-abnormal' if recurring else 'no'
+        force = 'RestartForceExitStatus=1' if recurring else ''
+        burst = 3 if recurring else 20
         service = f"""[Unit]
 Description=OCI {job} {sha[:8]}
 StartLimitIntervalSec=600
-StartLimitBurst=3
+StartLimitBurst={burst}
 [Service]
 Type=exec
 WorkingDirectory=%h/prism-mi/release-{sha[:8]}
@@ -25,10 +31,10 @@ LimitCORE=0
 NoNewPrivileges=yes
 {isolation}
 ExecStart=/bin/bash tools/swing_services/launch.sh {sha} {job}
-WatchdogSec=90
+{watch}
 TimeoutStopSec=20
-Restart=on-abnormal
-RestartForceExitStatus=1
+Restart={restart}
+{force}
 RestartPreventExitStatus=2 3 4 5 6
 RestartSec=15
 """

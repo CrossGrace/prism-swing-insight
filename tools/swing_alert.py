@@ -243,6 +243,14 @@ def feed(at):
         data = read(FEED)
         if data['connected'] is True and recent(data['at'], at, timedelta(seconds=15)):
             quote = data['symbols'][h.OCI]
+            session = data.get('session')
+            if (session and session.get('date') == at.date().isoformat()
+                    and session.get('continuousEnd') and session['continuousEnd'] <= at.strftime('%H:%M') < session['close']):
+                if (all(type(quote.get(k)) is int and quote[k]>0 for k in ('bid1','bidQty1','ask1','askQty1'))
+                        and quote['bid1']<=quote['ask1'] and quote.get('vi') is not True
+                        and quote.get('halted') is False and recent(quote['bookAt'], at, timedelta(seconds=15))):
+                    return {}
+                return {'live.feed': '마감 동시호가의 호가 수신 또는 거래 상태를 확인하십시오.'}
             if recent(quote['receivedAt'], at, timedelta(seconds=60)) and recent(
                     quote['tradeAt'], at, timedelta(seconds=60)):
                 return {}
