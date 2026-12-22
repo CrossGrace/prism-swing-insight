@@ -13,7 +13,7 @@ import httpx
 import uvicorn
 
 from .gateway import CONFIG, STATE, HOST, Gateway, local_client, web_token
-from tools.status_mcp.server import access_token
+from tools.status_mcp.server import access_token, monitor_token
 
 PORT = 18797
 KST = timezone(timedelta(hours=9))
@@ -75,7 +75,7 @@ async def main():
             raise RuntimeError("invalid host")
         reader = asyncio.create_task(drain(proc.stdout))
         async with local_client() as client:
-            gateway = Gateway(host,web,token,client)
+            gateway = Gateway(host,web,token,client,monitor_token())
             server = uvicorn.Server(uvicorn.Config(gateway,host="127.0.0.1",port=PORT,proxy_headers=False,
                 access_log=False,log_level="warning",ws="none",lifespan="off",limit_concurrency=32))
             serving = asyncio.create_task(server.serve(sockets=[listener]))

@@ -4,7 +4,6 @@ MCP requests have a separate credential and a closed tool list.
 import asyncio
 import hmac
 import ipaddress
-import json
 import os
 from pathlib import Path
 import re
@@ -19,11 +18,11 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from tools.status_mcp.server import PORT
+from tools.status_mcp.access import allowed, credentials, parse, role, small
 
 CONFIG = Path.home()/".config/prism-quick"
 STATE = Path.home()/".local/state/prism-swing-health/quick.json"
 HOST = re.compile(r"[a-z0-9-]{1,63}\.trycloudflare\.com")
-TOOLS = {"health", "watchlist", "snapshot", "real_account"}
 COOKIE = "__Host-prism"
 TTL = 8 * 3600
 LOGIN = """<!doctype html><html lang="ko"><meta charset="utf-8">
@@ -47,22 +46,12 @@ def web_token():
         return f.read(130).strip()
 
 
-def allowed(call):
-    if not isinstance(call, dict) or call.get("jsonrpc") != "2.0":
-        return False
-    method = call.get("method")
-    if method == "tools/call":
-        p = call.get("params")
-        return isinstance(p, dict) and p.get("name") in TOOLS
-    return method in ("initialize", "notifications/initialized", "ping", "tools/list")
-
-
 class Gateway:
-    def __init__(self, host, web, bearer, client):
-        if not HOST.fullmatch(host) or web == bearer or not all(
-                re.fullmatch("[A-Za-z0-9_-]{43,128}", t) for t in (web, bearer)):
+    def __init__(self, host, web, bearer, client, monitor=None):
+        if not HOST.fullmatch(host):
             raise ValueError("invalid configuration")
-        self.host, self.web, self.auth = host, web.encode(), ("Bearer "+bearer).encode()
+        self.auth = credentials(bearer, monitor, web)
+        self.host, self.web = host, web.encode()
         self.client = client
         self.sessions = {}
         self.limits = {}
@@ -115,8 +104,8 @@ class Gateway:
         if path == "/mcp":
             if "origin" in h:
                 return Response(status_code=403)
-            if len(h.getlist("authorization")) != 1 or not secrets.compare_digest(
-                    h["authorization"].encode("latin1"), self.auth):
+            lane = role(h, self.auth)
+            if lane is None:
                 if self.limited(ip, "bad", 12):
                     return Response(status_code=429)
                 return Response(status_code=401, headers={"WWW-Authenticate":"Bearer"})
@@ -126,10 +115,10 @@ class Gateway:
                 return Response(status_code=415)
             if self.limited(ip,"mcp",90):
                 return Response(status_code=429)
-            call = json.loads(await small(req,16384))
-            if not allowed(call):
+            call = parse(await small(req,16384))
+            if not allowed(call, lane):
                 return Response(status_code=403)
-            headers = {"Authorization": self.auth.decode(), "Accept":"application/json, text/event-stream"}
+            headers = {"Authorization": self.auth[lane].decode(), "Accept":"application/json, text/event-stream"}
             if "mcp-protocol-version" in h:
                 headers["MCP-Protocol-Version"] = h["mcp-protocol-version"]
             r = await self.client.post(f"https://127.0.0.1:{PORT}/mcp", headers=headers, json=call)
@@ -171,15 +160,6 @@ class Gateway:
         if path == "/":
             body = body.replace(b'</dialog>', '<form method="post" action="/logout"><button>로그아웃</button></form></dialog>'.encode(),1)
         return Response(body, headers={"Content-Type":r.headers["content-type"]})
-
-
-async def small(request, limit):
-    body = bytearray()
-    async for chunk in request.stream():
-        if len(body)+len(chunk)>limit:
-            raise ValueError("oversize")
-        body.extend(chunk)
-    return bytes(body)
 
 
 def local_client():

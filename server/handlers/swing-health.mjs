@@ -52,6 +52,7 @@ function checkRows(data,now,stale,checks,required) {
         && Date.parse(at) <= now && Number.isSafeInteger(ms) && ms >= 0
         && (lastOk === null || stamp(lastOk) && Date.parse(lastOk) <= Date.parse(at)));
       const safe = {};
+      if(id==='services' && Array.isArray(values.failedJobs) && values.failedJobs.includes('swing-evening'))safe.eveningFailed=true;
       const nxt = id === 'nxt' || id === 'firstNxt';
       if (id in firstChecks && state !== 'wait' && reason !== 'missing')
         valid(data.session && at.slice(11,16)==='08:05' && Date.parse(at)<=Date.parse(data.at));
