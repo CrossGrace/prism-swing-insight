@@ -1,0 +1,4 @@
+interface:
+  display_name: "PRISM 종목 추가"
+  short_description: "연구 전용 종목 등록과 과거 모의 재생의 허용 범위와 자료 품질을 확인합니다"
+  default_prompt: "$prism-symbol-add로 SK하이닉스 연구 종목 추가 계획과 예상 호출 수만 확인해 주세요."

@@ -6,6 +6,7 @@ these checks fail when a copy drifts or a pointer breaks.
 import importlib.util
 import json
 import re
+import shlex
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = (
     "prism-trading-change-review", "prism-btc-change-review", "prism-entry-quality-analysis", "prism-trade-review",
-    "prism-knowledge-intake", "prism-watchlist",
+    "prism-knowledge-intake", "prism-watchlist", "prism-symbol-add",
 )
 
 
@@ -65,6 +66,54 @@ def test_skill_doc_references_resolve(name):
     text = (ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
     for ref in set(re.findall(r"`((?:docs|tools|tests|prism_core|cores|prism-btc|prism-us)/[^`\s*]+)`", text)):
         assert (ROOT / ref).exists(), ref
+
+
+def test_symbol_enrollment_routes_to_one_skill():
+    skill = ROOT / "skills/prism-symbol-add/SKILL.md"
+    for path in (ROOT / "AGENTS.md", ROOT / "skills/prism-watchlist/SKILL.md"):
+        links = re.findall(r"\[prism-symbol-add\]\(([^)]+)\)", path.read_text(encoding="utf-8"))
+        assert links and all((path.parent / ref).resolve() == skill for ref in links)
+
+
+def test_symbol_add_examples_stop_before_research_mutation(monkeypatch, capsys, tmp_path):
+    """Parse the documented preview through the CLI, with no provider or local data."""
+    from datetime import date, timedelta
+
+    from research.swing import onboard
+
+    text = (ROOT / "skills/prism-symbol-add/SKILL.md").read_text(encoding="utf-8")
+    commands = [shlex.split(line) for line in text.splitlines()
+                if line.startswith("python -B -m research.swing.onboard add ")]
+    assert commands
+    first = date.fromisoformat(onboard.r.FIRST)
+    days = [(first - timedelta(days=i)).isoformat() for i in range(onboard.WARMUP, -1, -1)]
+    monkeypatch.setattr(onboard.r, "calendar", lambda: days + [onboard.r.LAST])
+    monkeypatch.setattr(onboard.w, "now", lambda: "2026-12-23T00:00:00+09:00")
+    monkeypatch.setattr(onboard.store, "ROOT", tmp_path / "reconstructed")
+    monkeypatch.setattr(onboard.archive, "RESEARCH_ROOT", tmp_path / "research")
+    monkeypatch.setattr(onboard.r, "collection_lock", lambda: pytest.fail("unexpected write"))
+    monkeypatch.setattr(onboard.subprocess, "run", lambda *_a, **_kw: pytest.fail("unexpected dispatch"))
+    for command in commands:
+        assert onboard.main(command[4:]) == 0
+        plan = json.loads(capsys.readouterr().out)
+        assert plan["status"] == "PLAN" and plan["role"] == "research"
+        assert plan["ticker"] in onboard.TARGETS and not plan["dailyPaperUpdates"]
+        assert (plan["first"], plan["last"]) == (onboard.r.FIRST, onboard.r.LAST)
+        assert plan["withinBudget"] and plan["estimatedSeconds"] > 0
+    assert not list(tmp_path.iterdir())
+
+
+def test_research_symbols_exclude_daily_updates_live_paper_and_replay(monkeypatch):
+    from research.swing import onboard
+
+    assert set(onboard.TARGETS) == {"000660", "009830", "012330"}
+    monkeypatch.setattr(onboard.subprocess, "run", lambda *_a, **_kw: pytest.fail("unexpected dispatch"))
+    for code in onboard.TARGETS:
+        assert code not in onboard.r.titles.DAILY
+        for role in ("live", "paper"):
+            with pytest.raises(onboard.OnboardError, match="ROLE"):
+                onboard.authorize(code, onboard.NAMES[code], role)
+        assert onboard.replay(code, "R4,S1")["status"] == "LOCKED_E2"
 
 
 def test_hook_patterns_match_existing_files():
