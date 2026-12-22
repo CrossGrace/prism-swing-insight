@@ -10,6 +10,7 @@ from tools import watch_prices as w
 ROOT = Path.home()/'.local/state/prism-minute-archive'
 TICKERS = ('010060', '005850', '005930')
 START = '2025-12-22'
+FORWARD_BASE = '2026-12-22'
 
 
 def open_archive(root, source):
@@ -25,9 +26,42 @@ def open_archive(root, source):
     return store
 
 
-def collect(store, client, sessions, at, *, limit=None):
+def roll_calendar(store, source):
+    """Replay only the watch calendar pages extending this exact research prefix."""
+    w.check(store.config.get('minute_research') == 1 and source.config.get('watch_prices') == 1
+            and not source.config.get('minute_research') and set(TICKERS) <= set(source.config['symbols'])
+            and store.lane == source.lane, 'CALENDAR_SOURCE')
+    target = dict(source.config, minute_research=1, symbols=sorted(TICKERS))
+    cfg = store.config
+    if cfg == target:
+        return store
+    pages = []
+    with source.read() as db:
+        w.check(source.rev == db.execute('SELECT revision FROM db1_config').fetchone()[0]
+                and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='watch_calendar'").fetchone(),
+                'CALENDAR_SOURCE')
+        for received, page in db.execute('SELECT received,page FROM watch_calendar ORDER BY received'):
+            rows = w.decode(page)
+            start = date.fromisoformat(cfg['coverage']['to']) - timedelta(days=3)
+            if rows[0]['bass_dt'] < start.strftime('%Y%m%d'):
+                continue
+            w.check(w.stamp(received) == received <= store.clock(), 'CALENDAR_TIME')
+            cfg = w.watch_calendar.extend(cfg, rows)
+            pages.append([received, rows])
+    w.check(pages and cfg == target, 'CALENDAR_PREFIX')
+    with store.write() as db:
+        w.check(store.rev == db.execute('SELECT revision FROM db1_config').fetchone()[0], 'CALENDAR_CHANGED')
+        db.execute('CREATE TABLE IF NOT EXISTS research_calendars(revision TEXT PRIMARY KEY, config TEXT, pages TEXT)')
+        db.execute('INSERT INTO research_calendars VALUES(?,?,?)', (store.rev, w.encode(store.config), w.encode(pages)))
+        db.execute('UPDATE db1_config SET calendar=?,revision=?', (w.encode(cfg), w.digest(cfg)))
+    return w.Store(store.root, store.clock)
+
+
+def collect(store, client, sessions, at, *, source=None, limit=None):
     present = {code: w.inventory(store, code, at) for code in TICKERS}
-    failures = streak = count = 0
+    # An old minute gap or repeated provider failure must not starve the forward anchor.
+    failures = collect_daily(store, source, client, sessions, at) if limit is None else 0
+    streak = count = 0
     first = max(START, (date.fromisoformat(w.local_day(at))-timedelta(days=365)).isoformat())
     for session in sessions:
         day = session.date
@@ -54,21 +88,118 @@ def collect(store, client, sessions, at, *, limit=None):
             batch = [(day, [b.time, b.open, b.high, b.low, b.close, b.volume]) for b in rows]
             n = w.append(store, code, '1m', batch, w.now())
             print(day, code, 'appended', n, flush=True)
-    if limit is None:
-        dates = [s.date for s in sessions if s.date >= '2024-02-01']
-        for code in TICKERS:
-            have = {w.local_day(r['end']) for r in w.prices(store, code, '1d', at)}
-            for i in range(0, len(dates), 90):
-                page = dates[i:i+90]
-                if set(page) <= have:
-                    continue
-                try:
-                    data = w.daily_page(client, code, page)
-                except (ValueError, OSError) as exc:
-                    failures += 1
-                    print(code, page[0], 'DAILY_MISSING', type(exc).__name__, flush=True)
-                    continue
-                w.append(store, code, '1d', data.items(), w.now())
+    return failures
+
+
+def _regular(source, code, session, at):
+    """Use the scheduled post-close snapshot, or its later historical revision."""
+    day = session.date
+    w.check(source and source.config.get('watch_prices') == 1 and not source.config.get('minute_research')
+            and code in source.config['symbols'] and source.cal.session(day) == session, 'SOURCE')
+    with source.read() as db:
+        w.check(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='watch_closes'").fetchone(),
+                'NO_AUCTION')
+        auction = db.execute("""SELECT received,raw FROM watch_closes WHERE symbol=? AND day=?
+            AND received<=? ORDER BY received DESC LIMIT 1""", (code, day, at)).fetchone()
+        w.check(auction and session.close_at <= w.stamp(auction['received']) == auction['received'], 'NO_AUCTION')
+        trade = w.decode(auction['raw'])
+        w.check(trade['stck_bsop_date'] == day.replace('-', '') and int(trade['cntg_vol']) > 0
+                and trade['stck_cntg_hour'] == session.close.replace(':', '')+'00', 'AUCTION_DATE')
+        # The first 10 minutes after the close are provisional. A later same-day
+        # KIS bar can already reflect after-hours trades. Keep a verified
+        # regular print over conflicting later quotes, but honor exclusions.
+        price = int(trade['stck_prpr'])
+        row = db.execute("""SELECT b.*,r.body,r.hash,r.seen,r.natural_key FROM db1_bars b
+            JOIN db1_raw r USING(id) WHERE b.symbol=? AND b.interval='1d' AND b.basis='unadjusted'
+              AND b.start=? AND b.end=? AND b.origin='receipt' AND r.source='kis' AND r.origin='receipt'
+              AND r.revision=b.revision AND r.available=r.seen
+              AND b.written<=? AND b.available<=? AND b.available>=?
+              AND (b.available<? OR (b.available>=? AND
+                   (b.confirmed=0 OR json_extract(b.ohlcv,'$.close')=?)))
+              ORDER BY b.available DESC LIMIT 1""",
+            (code, session.open_at, session.close_at, at, at, w.shift(session.close_at, 600),
+             w.shift(session.close_at, 1800), w.shift(w.instant(day+'T00:00:00+09:00'), 86400), str(price))).fetchone()
+    w.check(row and row['confirmed'] and w.stamp(row['seen']) == row['seen']
+            == row['available'] <= row['written'], 'NO_REGULAR_BAR')
+    raw = w.decode(row['body'])
+    key = w.encode([code, '1d', session.open_at, session.close_at, 'unadjusted'])
+    rev = w.digest([key, raw, row['seen']])
+    w.check(row['natural_key'] == key and row['hash'] == w.digest(raw) and row['revision'] == rev
+            and row['id'] == w.digest(['kis', rev]) and raw['stck_bsop_date'] == day.replace('-', ''),
+            'RAW_MISMATCH')
+    values = {name: str(int(raw[k])) for name, k in zip(w.FIELDS, w.WIRE, strict=True)}
+    w.check(w.decode(row['ohlcv']) == values and int(values['close']) == price > 0
+            and int(values['volume']) >= int(trade['cntg_vol']), 'REGULAR_MISMATCH')
+    return raw, row['id'], row['seen'], auction['received'], price
+
+
+def _forward(store, source, code, session, at):
+    raw, key, seen, received, price = _regular(source, code, session, at)
+    # Keep import time separate from original receipt and auction verification.
+    w.append(store, code, '1d', [(session.date, raw)], w.now())
+    with store.write() as db:
+        bar = db.execute("""SELECT id,ohlcv,confirmed FROM db1_bars WHERE symbol=? AND end=?
+            AND interval='1d' AND origin='receipt' ORDER BY available DESC LIMIT 1""",
+            (code, session.close_at)).fetchone()
+        w.check(bar['confirmed'] and int(w.decode(bar['ohlcv'])['close']) == price, 'IMPORT_MISMATCH')
+        db.execute("""INSERT OR IGNORE INTO research_closes VALUES(?,?,?,?,?,?,?,?)""",
+                   (bar['id'], code, session.date, price, key, seen, received, w.now()))
+
+
+def _daily_dates(store, code, at):
+    with store.read() as db:
+        proven = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='research_closes'").fetchone()
+        checked = set()
+        if proven:
+            checked.update(r[0] for r in db.execute(
+                'SELECT bar_id FROM research_closes WHERE symbol=? AND verified<=?', (code, at)))
+        rows = db.execute("""SELECT id,end,confirmed,body FROM (
+            SELECT b.id,b.end,b.confirmed,CASE WHEN b.confirmed=0 THEN r.body END body,row_number() OVER (
+            PARTITION BY b.end ORDER BY b.available DESC) n FROM db1_bars b JOIN db1_raw r USING(id)
+            WHERE b.symbol=? AND b.interval='1d' AND b.origin='receipt' AND b.available<=? AND b.written<=?)
+            WHERE n=1""", (code, at, at))
+        present, excluded = set(), set()
+        for row in rows:
+            day = w.local_day(row['end'])
+            if row['confirmed']:
+                if day < FORWARD_BASE or row['id'] in checked:
+                    present.add(day)
+            elif w.decode(row['body']).get('flng_cls_code') == '02':
+                excluded.add(day)
+    return present, excluded
+
+
+def collect_daily(store, source, client, sessions, at):
+    w.check(store.config.get('minute_research') == 1, 'ARCHIVE_ID')
+    with store.write() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS research_closes(
+            bar_id TEXT PRIMARY KEY REFERENCES db1_bars(id), symbol TEXT, day TEXT, price INTEGER,
+            source_id TEXT, received TEXT, auction_received TEXT, verified TEXT)""")
+    failures = 0
+    for code in TICKERS:
+        have, excluded = _daily_dates(store, code, at)
+        dates = [s.date for s in sessions if '2024-02-01' <= s.date < FORWARD_BASE]
+        for i in range(0, len(dates), 90):
+            page = dates[i:i+90]
+            needed = set(page) - have - excluded
+            if not needed:
+                continue
+            try:
+                data = w.daily_page(client, code, page)
+                w.append(store, code, '1d', ((d, r) for d, r in data.items() if d in needed), w.now())
+                w.check(needed <= data.keys(), 'INCOMPLETE_DAILY')
+            except (ValueError, OSError, w.Fault) as exc:
+                failures += 1
+                print(code, page[0], 'DAILY_MISSING', type(exc).__name__, flush=True)
+        for session in sessions:
+            if session.date < FORWARD_BASE:
+                continue
+            try:
+                _forward(store, source, code, session, at)
+            except (w.Fault, ValueError, KeyError, TypeError) as exc:
+                failures += 1
+                print(code, session.date, 'UNVERIFIED_CLOSE', str(exc) if isinstance(exc, w.Fault)
+                      else type(exc).__name__, flush=True)
     return failures
 
 
@@ -88,10 +219,11 @@ def audit(store, source, sessions, at):
             missing = expected-inventory.get(session.date, set())
             days[session.date] = dict(expected=len(expected), received=len(expected)-len(missing),
                                       missing=sorted(missing))
-        daily = {w.local_day(r['end']) for r in w.prices(store, code, '1d', at)}
+        daily, excluded = _daily_dates(store, code, at)
         result[code] = dict(days=days, complete=sum(not v['missing'] for v in days.values()),
                             compared=len(other), mismatches=sum(seen[k] != v for k,v in other.items()),
-                            daily=len(daily), dailyMissing=[s.date for s in sessions if s.date not in daily])
+                            daily=len(daily), dailyExcluded=sorted(excluded),
+                            dailyMissing=[s.date for s in sessions if s.date not in daily | excluded])
     return dict(as_of=at, decisionEligible=False, symbols=result)
 
 
@@ -106,12 +238,14 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         source = w.Store(w.HOME/'market')
         store = open_archive(ROOT, source)
+        if args.action == 'collect':
+            store = roll_calendar(store, source)
         at = w.now()
         w.check(store.cal.covers(w.local_day(at)), 'CALENDAR_EXPIRED')
         sessions = w.daily_due(store, at)
         failures = 0
         if args.action == 'collect':
-            failures = collect(store, w.minute_client(), sessions, at, limit=args.limit)
+            failures = collect(store, w.minute_client(), sessions, at, source=source, limit=args.limit)
         report = audit(store, source, sessions, w.now())
         w.save(ROOT/'coverage.json', report)
         for code, data in report['symbols'].items():
