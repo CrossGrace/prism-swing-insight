@@ -120,7 +120,7 @@ def test_timer(tmp_path):
     assert 'Restart=no' in (tmp_path/'prism-kis-compare.service').read_text()
 
 
-@pytest.mark.parametrize('bad',[None, 'web', 'asOf', 'price'])
+@pytest.mark.parametrize('bad',[None, 'web', 'asOf', 'price', 'context', 'fred', 'observation', 'completed', 'ids'])
 def test_oci_reuses_the_exact_baseline_and_records_web_difference(tmp_path,monkeypatch,bad):
     s=setup(tmp_path,monkeypatch)
     state=tmp_path/'paper'
@@ -134,6 +134,16 @@ def test_oci_reuses_the_exact_baseline_and_records_web_difference(tmp_path,monke
         dict(row,title='OCI '+row['title']) for row in live()['titles']],None,(None,None),live=True,received=AT33))
     asof=DAY+('T09:40:00+09:00' if bad=='asOf' else 'T08:40:00+09:00')
     before=dict(PRICE=[dict(date=DAY if bad=='price' else PRIOR,open=1,high=1,low=1,last=1,volume=1)],PREVIOUS_DECISIONS=[],CONTEXT=dict(symbol='010060',as_of=asof),REFERENCE='facts')
+    ids=['PRICE']
+    if bad=='context':
+        before={'PRICE':before['PRICE']}
+    if bad in ('fred','observation','ids'):
+        before['FRED']=[dict(observationDate=DAY if bad=='observation' else PRIOR,
+                             received=DAY+'T09:40:00+09:00' if bad=='fred' else asof)]
+        if bad!='ids':
+            ids.append('FRED')
+    if bad=='completed':
+        before['PREVIOUS_DECISIONS']=[dict(date=PRIOR,completed=DAY+'T09:40:00+09:00')]
     prompt=POLICY+'\nweb\n'+c.encode(before)
     profile=c.p.decision_model(s.watch,'010060')
     req=dict(start=DAY+'T08:40:01+09:00',web=bad!='web',model=profile['model'],effort=profile['effort'],input_sha256=sha(prompt))
@@ -142,7 +152,7 @@ def test_oci_reuses_the_exact_baseline_and_records_web_difference(tmp_path,monke
     write(target/'request.json',dict(req,prompt=prompt))
     write(target/'answer.json',reply)
     write(target/'plan.json',dict(mode='PAPER_ONLY',decisionEligible=False,date=DAY,priorClose=1,
-          ids=['PRICE'],asOf=asof,answer=answer,completed=reply['end'],decisionModel=profile))
+          ids=ids,asOf=asof,answer=answer,completed=reply['end'],decisionModel=profile))
     def mock(folder,evidence,**kw):
         folder.mkdir()
         if folder.name=='010060':

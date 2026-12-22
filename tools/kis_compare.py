@@ -1,8 +1,7 @@
 """R1. Compare verified preopen inputs after the original deadline, outside the paper ledger."""
-from datetime import datetime
+from datetime import date, datetime
 import os
 import subprocess
-from datetime import date
 from pathlib import Path
 
 from mi_service.store import KST, decode, encode, instant, require
@@ -41,7 +40,8 @@ def baseline(code, at, previous):
     day = at.date().isoformat()
     base = supplement.original(WATCH_ROOT, code, day)
     plan = p.opinion(WATCH_ROOT, code, day, at)
-    if plan is None:
+    supplemental = plan is None
+    if supplemental:
         base = supplement.directory(WATCH_ROOT, code, day)
         plan = supplement.load(WATCH_ROOT, code, day, at)
         require(plan and plan['kind'] == 'PRICE_ONLY')
@@ -58,19 +58,27 @@ def baseline(code, at, previous):
             <= instant(plan['completed']) < instant(day+'T08:50:00+09:00'))
     inputs = decode(prompt.rsplit('\n',1)[1])
     require(prompt.endswith('\n'+encode(inputs)))
-    if 'CONTEXT' in inputs:
+    require(plan['ids'] == [key for key in ('PRICE','FRED','INDEX_CLOSE') if key in inputs])
+    if code == p.OCI and not supplemental:
+        require(set(inputs) <= {'PRICE','FRED','INDEX_CLOSE','PREVIOUS_DECISIONS','REFERENCE','CONTEXT'}
+                and 'PREVIOUS_DECISIONS' in inputs)
         require(code == p.OCI and inputs['CONTEXT']['symbol'] == code
                 and inputs['CONTEXT']['as_of'] == plan['asOf']
                 and instant(day+'T08:40:00+09:00') <= instant(plan['asOf']) <= instant(req['start']))
         dates = [date.fromisoformat(row['date']) for row in inputs['PRICE']]
         require(dates and dates == sorted(set(dates)) and dates[-1].isoformat() == previous)
         for row in inputs.get('PREVIOUS_DECISIONS', []):
-            if 'date' in row:
-                require(date.fromisoformat(row['date']) <= dates[-1])
-        for row in inputs.get('INDEX_CLOSE', []):
-            require(instant(row['received']) <= instant(plan['asOf']) and row['observationDate'] < day)
+            require(date.fromisoformat(row['date']) <= dates[-1]
+                    and p.local_day(row['completed']) == row['date']
+                    and instant(row['completed']) <= instant(plan['asOf']))
+        for key in ('FRED', 'INDEX_CLOSE'):
+            for row in inputs.get(key, []):
+                require(instant(row['received']) <= instant(plan['asOf'])
+                        and date.fromisoformat(row['observationDate']) < at.date())
     else:
-        require(set(inputs) == {'PRICE'} and not req['web'])
+        require(set(inputs) == {'PRICE'} and not req['web'] and len(inputs['PRICE']) == 20
+                and all(type(row) is list and len(row) == 5
+                        and all(type(n) in (int, float) for n in row) for row in inputs['PRICE']))
     validate_answer(plan['answer'], inputs)
     return plan, req, inputs
 
