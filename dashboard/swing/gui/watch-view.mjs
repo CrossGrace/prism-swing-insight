@@ -12,7 +12,7 @@ const signals={matched:'일치',no_match:'일치 없음',stale:'갱신 지연',i
   no_data:'자료 없음',constant_query:'가격 변동 없음'};
 const decision={ALLOW:'허용',WAIT:'대기',AVOID:'회피',INVALID:'검증 실패'};
 
-export function renderWatch({watch:w,view,ticker,paperDecision},{add,panel,button}) {
+export function renderWatch({watch:w,view,ticker,paperDecision,forward,decisionModel},{add,panel,button}) {
   if(w.ticker!==ticker || w.decisionEligible!==false) throw Error('mismatch');
   const title=w.name+' · '+ticker;
   const hero=panel(title);
@@ -138,7 +138,7 @@ export function renderWatch({watch:w,view,ticker,paperDecision},{add,panel,butto
     '빠른 모의에 최소 일봉 32개가 필요합니다.':w.dailyStatus==='GAP'?
     '일봉 공백이 있어 빠른 모의를 보류했습니다.':'시세와 일치하는 빠른 모의 결과가 없습니다.','mi-warning');
   function results() {
-    const box=panel(title+(w.additional?' · 과거 모의 비교':' · 모의투자'));
+    const box=panel(title+(forward||w.additional?' · 과거 모의 비교':' · 모의투자'));
     hero.before(box);
     box.dataset.watchPaper='1';
     const links=add(box,'div',null,'watch-jumps');
@@ -148,7 +148,7 @@ export function renderWatch({watch:w,view,ticker,paperDecision},{add,panel,butto
     return box;
   }
   let journal;
-  const observer=runs.length?renderPaper({add,button,panel:results,journalPanel:title=>journal=panel(title)},{ticker},null,runs):null;
+  const observer=runs.length?renderPaper({add,button,panel:results,journalPanel:title=>journal=panel(title)},{ticker,forward,decisionModel},null,runs):null;
   if(journal) hero.before(journal);
   if(w.dailyStatus==='COMPLETE') {
     const help=add(hero,'details');
