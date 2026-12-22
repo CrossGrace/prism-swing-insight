@@ -516,6 +516,20 @@ def test_full_evidence_required_before_r4(market, monkeypatch):
     assert live.system_ready(market.now,ex.cfg.root,R4,proof=proof) is not True
 
 
+@pytest.mark.parametrize('answers,ready', [
+    ([None, True], True), ([None, None, True], True),       # a retried inquiry compared nothing
+    ([False, True], None), ([True, False], None),           # a real difference always disqualifies
+    ([None], None), ([True, None], None)])                  # the last comparison must have succeeded
+def test_retried_inquiry_does_not_void_a_trial(market, answers, ready):
+    ex = market.start()
+    ex.tick()
+    for ok in answers:
+        ex.ledger.log('reconcile', ok=ok, problems=[] if ok else ['ORDERS_CHANGED'])
+    proof = dict(version=1, ticker=ex.cfg.ticker, at=market.now.isoformat(), practiceDate=ex.day,
+                 practiceVerified=True, alertsReceived=True)
+    assert live.system_ready(market.now, ex.cfg.root, ONE_SHARE, proof=proof) is ready
+
+
 @pytest.mark.parametrize("fault", ["decision", "preflight", "revoked", "system", "funds", "total"])
 def test_exit_independent_of_buy_gate(market, monkeypatch, fault):
     ex, arm = fake_live(market, monkeypatch, R4)
