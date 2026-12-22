@@ -70,7 +70,9 @@ export function decisionHistory({panel,add}, history) {
       add(line,'small',kst(row.completed)+' KST 완료 · '+(row.modelLabel||'모델 미확인'));
       if (row.inputs) {
         const {mode,today,prior,history}=row.inputs;
-        const source=mode==='PRICE_ONLY' ? '가격·거래량만 사용' : `당일 요약 ${today}개 · 직전 거래일 요약 ${prior}개`;
+        const source=mode==='PRICE_ONLY' ? '가격·거래량만 사용' :
+          mode==='PRICE_INDEX' ? '가격·거래량과 지수 종가' :
+          (row.inputs.indexClose?'지수 종가 · ':'')+`당일 요약 ${today}개 · 직전 거래일 요약 ${prior}개`;
         add(line,'p',`${source} · 이전 판단 ${history}건 참고`);
       }
       add(line,'p',row.rationale);

@@ -81,8 +81,11 @@ const summarySchema = {
   }])),
 };
 
-export async function executiveSummary({key, fetcher, session, indicators, clock, validateSource, calendarEvents, historical = false, maxTokens = 1200}) {
+export async function executiveSummary({key, fetcher, session, indicators, clock, validateSource, calendarEvents, preopenIndices, historical = false, maxTokens = 1200}) {
   const started = clock();
+  const indexCloses = !historical && preopenIndices ? await preopenIndices(indicators, started) : null;
+  const independent = new Set(indexCloses?.rows.map(row => row.id));
+  const suppliedRows = indicators.filter(row => row.value !== null && !independent.has(row.id));
   const body = await fetchMarketResearch({key, fetcher, name: 'prism_macro_summary', maxTokens,
     schema: summarySchema, input: [
       historical ? `한국 투자자용 ${session.date} 거시경제 요약을 사후 복원하세요. 오늘은 보고일 ${session.date}를 뜻합니다. 해당 날짜까지 발표된 자료만 사용하고 출처에 게시일을 명시하세요.` :
@@ -96,12 +99,18 @@ export async function executiveSummary({key, fetcher, session, indicators, clock
       '시장 수치는 아래 제공값과 관측일을 그대로 사용하세요. stale은 지연으로 표기하고 missing은 생략하세요.',
       '항목당 최대 두 문장. 확인된 사실과 예정된 이벤트를 구분하세요. 확인되지 않은 해석과 매매 권고를 생략하세요.',
       '각 항목에 직접 뒷받침하는 웹 결과 숫자 id와 사용한 제공 지표 id를 적으세요. 발표 날짜를 확인할 수 있는 원문을 사용하세요.',
-      JSON.stringify(indicators.filter(row => row.value !== null).map(({id, value, unit, changePercent, observationDate, status}) =>
-        ({id, value, unit, changePercent, observationDate, status}))),
+      ...(indexCloses ? [
+        '미국 지수 3종(SP500, NASDAQCOM, VIXCLS)은 INDEX_CLOSE의 제공 종가를 우선하고 fallback이 FRED인 지수만 아래 FRED를 사용하세요. MISSING은 제외합니다.',
+        'overnight에는 확인된 지수의 출처와 거래일을 구분하고, 등락률이 없으면 추정하지 마세요. 독립 종가도 해당 id를 indicator_ids에 사용하세요.',
+        JSON.stringify({INDEX_CLOSE:indexCloses}),
+      ] : []),
+      JSON.stringify(suppliedRows.map(({id, value, unit, changePercent, observationDate, status, capturedAt}) =>
+        ({id, value, unit, changePercent, observationDate, status,
+          ...(indexCloses ? {source:'FRED', received:capturedAt} : {})}))),
     ].join('\n'),
   });
   const {summaries, links} = readMarketResearch(body, session.date, validateSource?.(started));
-  const supplied = new Set(indicators.filter(row => row.value !== null).map(row => row.id));
+  const supplied = new Set([...suppliedRows.map(row => row.id), ...independent]);
   const items = summaryItems.flatMap(id => {
     const item = summaries[id];
     if (typeof item?.text !== 'string' || !Array.isArray(item.source_ids) || !Array.isArray(item.indicator_ids)) return [];
@@ -113,17 +122,19 @@ export async function executiveSummary({key, fetcher, session, indicators, clock
     const sources = [...new Map(item.source_ids.map(key => links.get(key)).filter(source => source?.date)
       .filter(source => !source.publishedAt || Date.parse(source.publishedAt) <= +started)
       .map(source => [source.url, source])).values()].slice(0, 5);
-    const indicatorIds = [...new Set(item.indicator_ids.filter(key => supplied.has(key)))];
+    const ids = [...new Set(item.indicator_ids.filter(key => supplied.has(key)))];
+    const indicatorIds = ids.filter(key => !independent.has(key));
+    const indexIds = ids.filter(key => independent.has(key));
     const text = item.text.trim().slice(0, 520);
-    return text && (sources.length || (id === 'overnight' && indicatorIds.length))
-      ? [{id, text, sources, indicatorIds}] : [];
+    return text && (sources.length || (id === 'overnight' && ids.length))
+      ? [{id, text, sources, indicatorIds, ...(indexIds.length ? {indexIds} : {})}] : [];
   });
   if (calendarEvents && !historical && !validateSource && !items.some(item => item.id === 'events')) {
     const event = calendarEvents(body, links, session.date, started);
     if (event) items.splice(items[0]?.id === 'overnight' ? 1 : 0, 0, event);
   }
   if (!items.length) throw new Error('No macro summary with traceable evidence.');
-  return {items, provider: 'Perplexity', generatedAt: clock().toISOString()};
+  return {items, provider: 'Perplexity', generatedAt: clock().toISOString(), ...(indexCloses ? {indexCloses} : {})};
 }
 
 async function saveMacro(store, row) {
@@ -133,7 +144,7 @@ async function saveMacro(store, row) {
   });
 }
 
-export async function collectMacro({store, session, fredKey, key, validateSource, calendarEvents, maxTokens, allowLate = false, fetcher = fetch,
+export async function collectMacro({store, session, fredKey, key, validateSource, calendarEvents, preopenIndices, maxTokens, allowLate = false, fetcher = fetch,
   clock = () => new Date(), log = console.log}) {
   const start = clock();
   const cutoff = beforeOpen(session);
@@ -175,7 +186,7 @@ export async function collectMacro({store, session, fredKey, key, validateSource
     await saveMacro(store, row);
   }
   if (!previous?.executive_summary || changed) {
-    const summary = await executiveSummary({key, fetcher, session, indicators, clock, validateSource, calendarEvents, maxTokens});
+    const summary = await executiveSummary({key, fetcher, session, indicators, clock, validateSource, calendarEvents, preopenIndices, maxTokens});
     const done = clock();
     const phase = +done < cutoff ? 'preopen' : 'late';
     if (seoulDate(done) !== session.date || (phase === 'late' && !allowLate)) throw new Error('Summary completed outside its window.');

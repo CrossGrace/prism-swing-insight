@@ -104,9 +104,10 @@ export function boardStatus(data, today) {
       Object.assign(entry,pick(record,'action risk completed rationale warning'));
       entry.modelLabel=modelLabel(record);
       const info=record.inputs;
-      if (['REFERENCE','PRICE_ONLY'].includes(info?.mode) &&
+      if (['REFERENCE','PRICE_ONLY','PRICE_INDEX'].includes(info?.mode) &&
           [info.today,info.prior,info.history].every(n=>Number.isInteger(n) && n>=0 && n<=7)) {
         entry.inputs=pick(info,'mode today prior history');
+        if(info.indexClose===true)entry.inputs.indexClose=true;
       }
     }
     return entry;

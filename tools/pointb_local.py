@@ -16,6 +16,7 @@ from mi_service.store import KST, decode, encode, instant, local_day, now, requi
 from tools.agent_db import request
 from tools.decision_model import WATCH_ROOT, selection as decision_model
 from tools.local_luna import decide, write
+from tools.swing_index_cache import CODES, read_closes
 from mi_service.dbv1.read import reference_markdown
 from tools.pointb_status import history_row
 from tools.refresh_agent_references import EXPECTED, SCOPES, window
@@ -83,7 +84,8 @@ def verified_block(db,root,b,target,prior,cutoff):
     require(digest(job)==record['vintage'])
     if kind=='company':
         return []
-    return [{k:r.get(k) for k in ('id','value','unit','status','changePercent','observationDate')}
+    return [dict({k:r.get(k) for k in ('id','value','unit','status','changePercent','observationDate')},
+                 source='FRED',received=r.get('capturedAt'))
             for r in job.get('indicators',[]) if r.get('value') is not None and r.get('observationDate')
             and r['observationDate']<target]
 
@@ -127,6 +129,33 @@ def evidence(root,target,prior,cutoff):
     except REFERENCE_ERRORS as exc:
         return {},{},dict(today=0,prior=0,priorDate=prior,mode='PRICE_ONLY',issue=type(exc).__name__)
     return inputs,ids,info
+
+
+def add_index_closes(inputs, info, cutoff, us_session):
+    """Select each numeric input once, after validating the original reference and its digest."""
+    cache = read_closes(os.environ.get('PRISM_DISPLAY_FRED_ROOT'), cutoff)
+    fred = {item['id']:item for item in inputs.get('FRED', [])}
+    rows, fallback = [], {}
+    for key in CODES:
+        old = fred.get(key)
+        close = next((r for r in cache['series'][key]['rows'] if r['date'] <= us_session), None) if cache else None
+        if not close or (old and (old['observationDate'] > close['date']
+                         or (old['observationDate'] == close['date'] and close['source'] == 'FRED'))):
+            fallback[key] = 'FRED' if old else 'MISSING'
+            continue
+        rows.append(dict(id=key, value=close['value'], unit='pt', source=close['source'],
+                         observationDate=close['date'], received=close['received'],
+                         status='current' if close['date'] == us_session else 'stale'))
+        fred.pop(key, None)
+    info['indexCloses'] = dict(asOf=cutoff, checkedAt=cache and cache['checkedAt'], rows=rows, fallback=fallback)
+    if rows:
+        inputs['INDEX_CLOSE'] = rows
+        if fred:
+            inputs['FRED'] = list(fred.values())
+        else:
+            inputs.pop('FRED', None)
+        if 'REFERENCE' not in inputs:
+            info['mode'] = 'PRICE_INDEX'
 
 
 def fetch_day(d,opening,closing,client):
@@ -195,7 +224,7 @@ def decision_window(at):
     return at.hour==8 and 40<=at.minute<50
 
 
-def daily(target,result=None):
+def daily(target,result=None,us_session=None):
     at=datetime.now(KST)
     check(decision_window(at) and at.date().isoformat()==target,'OUTSIDE_WINDOW')
     dest=STATE/'sessions'/target
@@ -220,6 +249,8 @@ def daily(target,result=None):
     inventory=preview(data,previous)
     cutoff=now()
     inputs,ids,info=evidence(ROOT,target,data['sessions'][-1][0],cutoff)
+    if us_session is not None:
+        add_index_closes(inputs, info, cutoff, us_session)
     inputs['PREVIOUS_DECISIONS']=history[::-1]
     info['history']=len(inputs['PREVIOUS_DECISIONS'])
     if result is not None:
@@ -227,7 +258,10 @@ def daily(target,result=None):
     inputs['PRICE']=[dict(date=d,open=bars[0][1],high=max(b[2] for b in bars),
         low=min(b[3] for b in bars),last=bars[-1][4],volume=sum(b[5] for b in bars))
         for d,bars in data['sessions'][-30:]]
-    inputs['CONTEXT']=dict(symbol='010060',name='OCI홀딩스',as_of=cutoff,inputs=info,inventory=inventory,
+    context = dict(info)
+    if 'indexCloses' in context:
+        context['indexFallback'] = context.pop('indexCloses')['fallback']
+    inputs['CONTEXT']=dict(symbol='010060',name='OCI홀딩스',as_of=cutoff,inputs=context,inventory=inventory,
                            reference='직전 정규장 연속매매 마지막 분봉 가격입니다.')
     end=datetime.combine(date.fromisoformat(target),datetime.min.time(),KST).replace(hour=8,minute=50)
     remaining=int((end-datetime.now(KST)).total_seconds())-10
@@ -236,7 +270,7 @@ def daily(target,result=None):
     profile=decision_model(WATCH_ROOT)
     answer=decide(dest,inputs,model=profile['model'],effort=profile['effort'],web=web,timeout=remaining)
     check(web or answer['links']==[],'UNEXPECTED_LINKS')
-    allowed=['PRICE','FRED'] if 'FRED' in inputs else ['PRICE']
+    allowed=[key for key in ('PRICE','FRED','INDEX_CLOSE') if key in inputs]
     plan=preview(data,previous,answer,allowed)
     check(decision_window(datetime.now(KST)),'DEADLINE')
     require(plan['decisionEligible'] is False)
@@ -248,10 +282,11 @@ def daily(target,result=None):
 def perform(action,target,result):
     from tools.market_intelligence_calendar import sessions
     d=date.fromisoformat(target)
-    if not sessions(d,d):
+    schedule=sessions(d,d)
+    if not schedule:
         return 'CLOSED'
     if action=='decision':
-        return daily(target,result)
+        return daily(target,result,schedule[0].get('usSession'))
     check(window(action,datetime.now(KST)),'OUTSIDE_WINDOW')
     if action=='collect':
         code,mime,raw=request(18787,'/api/collection/reference',

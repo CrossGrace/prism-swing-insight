@@ -165,10 +165,10 @@ export async function systemReport(body,env,now=Date.now()){
     const entries=Object.values(indicators??{});
     const failed=entries.filter(r=>r.error||r.delayed);
     const awaiting=entries.filter(r=>r.awaiting);
-    const at=entries[0]?.checkedAt??null;
+    const lastCheck=rows=>rows.map(r=>r.checkedAt).filter(Boolean).sort().at(-1)??null;
     if(!entries.length||failed.length)groups.push({id:'fred',state:entries.length?'warn':'unknown',
-      label:'거시경제 차트 수집 확인',rows:[],at});
-    if(awaiting.length)groups.push({id:'publication',state:'info',label:'미국 지수 원천 자료 대기',rows:[],at});
+      label:'거시경제 차트 수집 확인',rows:[],at:lastCheck(failed)});
+    if(awaiting.length)groups.push({id:'publication',state:'info',label:'미국 지수 원천 자료 대기',rows:[],at:lastCheck(awaiting)});
     groups.sort((a,b)=>priority.indexOf(a.state)-priority.indexOf(b.state));
   }
   const counts=Object.fromEntries(priority.map(k=>[k,groups.filter(g=>g.state===k).length]));

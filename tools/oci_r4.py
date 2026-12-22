@@ -8,7 +8,7 @@ from mi_service.store import KST, decode, digest, encode, local_day, require
 from tools.local_luna import write
 from tools.pointb_local import NODE, STATE, save
 from tools.pointb_patterns import grade
-from tools.pointb_quotes import clock, minute, morning, read
+from tools.pointb_quotes import OCI_INPUTS, clock, minute, morning, read
 
 FIRST = '2026-12-21'
 
@@ -18,7 +18,7 @@ def collect(root, sessions, at):
     for day, opened, closing in sessions:
         start, end = minute(opened), minute(closing) - 10
         src = morning(root, day)
-        require(datetime.fromisoformat(src['completed']) <= at and src['priorClose'] > 0 and src['ids'] in (['PRICE'], ['PRICE', 'FRED']))
+        require(datetime.fromisoformat(src['completed']) <= at and src['priorClose'] > 0 and src['ids'] in OCI_INPUTS)
         rec = dict(date=day, sessionStartMinute=start, priorCompleteClose=src['priorClose'],
                    bars=[], signals=[], continuousLast=end-1, answer=src['answer'], ids=src['ids'])
         rows.append(rec)

@@ -38,6 +38,9 @@ def clock(n):
     return f'{n//60:02}{n%60:02}00'
 
 
+OCI_INPUTS = (['PRICE'], ['PRICE','FRED'], ['PRICE','INDEX_CLOSE'], ['PRICE','FRED','INDEX_CLOSE'])
+
+
 def morning(root, day):
     status = read(root/'status'/day/'decision.json')
     plan = read(root/'sessions'/day/'plan.json')

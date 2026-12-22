@@ -806,3 +806,23 @@ test('health counts faults apart from warnings and never calls empty preopen boo
   assert.equal(healthTally({state:'ok',rows:{disk:row('ok')}}).text,'시스템 정상');
   for(const lost of [null,{state:'error',stale:true,rows:quotes},{state:'ok'}]) assert.equal(healthTally(lost).text,'시스템 미확인');
 });
+
+test('OCI decision history names index closes only from the recorded inputs',async()=>{
+  const {boardStatus}=await import('../server/handlers/oci-board.mjs');
+  const {decisionHistory}=await import('../dashboard/swing/gui/oci-view.mjs');
+  const rows=['collect','verify','decision'].map(task=>({task,status:'FAILED'}));
+  const date='2026-12-21';
+  function text(mode,indexClose){
+    const record={date,status:'PAPER_READY',action:'WAIT',risk:'LOW',completed:date+'T08:43:00+09:00',
+      inputs:{mode,today:0,prior:0,history:2,indexClose,indexCloses:{private:true}}};
+    const {history}=boardStatus({date,updated:date+'T08:46:00+09:00',rows,history:[record]},date);
+    assert.doesNotMatch(JSON.stringify(history),/private/);
+    const lines=[];
+    decisionHistory({panel:()=>({}),add:(_,tag,text)=>lines.push(text)},history);
+    return lines.join(' ');
+  }
+  assert.match(text('PRICE_INDEX',true),/가격·거래량과 지수 종가/);
+  assert.match(text('REFERENCE',true),/지수 종가.*당일 요약/);
+  assert.doesNotMatch(text('REFERENCE','true'),/지수 종가/);
+  assert.match(text('PRICE_ONLY'),/가격·거래량만 사용/);
+});

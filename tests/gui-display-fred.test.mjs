@@ -100,3 +100,67 @@ test('untrusted display records cannot replace DB1 or disclose paths or arbitrar
   symlinkSync('history.json',history);
   assert.equal((await read()).indicatorStatus[id].error,'invalid');
 });
+
+const close=(date,value,source,received='2026-12-22T04:00:00Z')=>({date,value,source,received});
+const feed=(...rows)=>({rows,error:rows.length?null:'unavailable'});
+function indices(root,series,checkedAt=at) {
+  writeFileSync(join(root,'index-closes.json'),JSON.stringify({version:1,checkedAt,
+    series:{SP500:feed(),NASDAQCOM:feed(),VIXCLS:feed(),...series}}),{mode:0o600});
+}
+
+test('index close provenance follows each day, then provider rank and receipt, on the chart and in health',async t=>{
+  const {read,save,env}=fixture(t), cache=env.PRISM_DISPLAY_FRED_ROOT;
+  const last='2026-12-21',prior='2026-12-18',treasury='FRED.DGS2';
+  save({[id]:entry([row(last,22),row(prior,21)]),'FRED.SP500':entry([row(last,11)]),
+    'FRED.VIXCLS':entry([row(last,9)]),[treasury]:entry([row(last,4.2)])});
+  const before=await read();
+  indices(cache,{NASDAQCOM:feed(close(last,23,'KIS')),
+    SP500:feed(close(prior,10,'KIS')),VIXCLS:feed(close(last,8,'CBOE'),close(prior,7,'KIS'))});
+  const {indicators,indicatorStatus}=await read();
+  assert.deepEqual(indicators[id].map(r=>[r.value,r.source,r.fallback]),[[23,'KIS',false],[21,'FRED',true]]);
+  assert.deepEqual(indicators['FRED.SP500'].map(r=>[r.value,r.source,r.fallback]),[[11,'FRED',true],[10,'KIS',false]]);
+  assert.deepEqual(indicators['FRED.VIXCLS'].map(r=>[r.source,r.fallback]),[['CBOE',false],['KIS',true]]);
+  assert.deepEqual(indicatorStatus[id],{latest:last,received:'2026-12-22T04:00:00Z',checkedAt:at,
+    expectedDate:last,delayed:false,error:null,awaiting:false,source:'KIS',fallback:false});
+  assert.equal(indicatorStatus['FRED.SP500'].fallback,true);
+  assert.equal(indicatorStatus['FRED.SP500'].received,at);
+  assert.deepEqual(indicators[treasury],before.indicators[treasury]);
+  assert.deepEqual(indicatorStatus[treasury],before.indicatorStatus[treasury]);
+  assert.deepEqual((await displayHistory(cache,at)).indicatorStatus,indicatorStatus);
+  assert.deepEqual((await read(at,'paper-policy')).indicators,undefined);
+});
+
+test('receipt cutoff and failed collections never substitute a future source or mislabel an older receipt',async t=>{
+  const {read,save,env,history}=fixture(t), cache=env.PRISM_DISPLAY_FRED_ROOT;
+  const checked='2026-12-22T05:00:00Z', earlier='2026-12-22T04:59:59Z';
+  const source=feed(close('2026-12-21',70,'KIS'));
+  save({[id]:entry([row('2026-12-21',100)])});
+  indices(cache,{NASDAQCOM:source},checked);
+  const old=await read(earlier);
+  assert.equal(old.indicatorStatus,undefined);
+  assert.deepEqual(old.indicators[id].map(r=>r.value),[3]);
+  const visible=await read(checked);
+  assert.equal(visible.indicators[id][0].value,70);
+  assert.equal(visible.indicatorStatus[id].checkedAt,checked);
+  assert.equal(visible.indicatorStatus['FRED.SP500'].error,'partial');
+  rmSync(history);
+  assert.equal((await read()).indicatorStatus[id].source,'KIS');
+  indices(cache,{NASDAQCOM:{...source,error:'unavailable'}});
+  const partial=(await read()).indicatorStatus[id];
+  assert.equal(partial.error,'partial');
+  assert.equal(partial.awaiting,null);
+  assert.equal(partial.received,source.rows[0].received);
+  assert.equal((await read('2026-12-22T15:35:01Z')).indicatorStatus[id].delayed,true);
+});
+
+test('health labels the failing provider check time independently of the first index',async t=>{
+  const {systemReport}=await import('../server/handlers/system-health.mjs');
+  const {save,env}=fixture(t),checked='2026-12-22T05:00:00Z';
+  save({'FRED.DGS2':entry([row('2026-12-21',4)],{error:'http'})});
+  const primary=feed(close('2026-12-21',5,'KIS'));
+  indices(env.PRISM_DISPLAY_FRED_ROOT,{NASDAQCOM:primary,SP500:primary,VIXCLS:feed(close('2026-12-21',4,'CBOE'))},checked);
+  const report=await systemReport({at,session:false,rows:{},symbols:{}},env,Date.parse(at));
+  assert.equal(report.indicators[id].source,'KIS');
+  assert.equal(report.indicators[id].checkedAt,checked);
+  assert.equal(report.groups.find(g=>g.id==='fred').at,at);
+});
