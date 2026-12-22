@@ -204,6 +204,27 @@ def system_ready(at, root, policy):
     return ready(at, root, policy)
 
 
+def check_prior_halts(root, record, state):
+    """Only an explicit review in the same live book can clear a carried halt."""
+    from tools.swing_live_ledger import LIVE, Ledger, books, read_lines
+    reviewed = set()
+    if 'REVIEWED' in state.hits:
+        reviewed.add(f"{LIVE}/{record['policy']}")
+    for folder in books(root, before=record['date']):
+        events, torn = read_lines(folder/'events.jsonl')
+        if torn:
+            raise ValueError('incomplete ledger')
+        affected = {e['book'] for e in events if e['book'].startswith(LIVE+'/')
+                    and (e['type'] == 'halt' or e.get('carryHalt'))}
+        for book in affected - reviewed:
+            old = Ledger(folder, book, lambda: None).state
+            if old.halt:
+                raise ValueError('unresolved previous halt')
+            if 'REVIEWED' in old.hits:
+                reviewed.add(book)
+    return record
+
+
 def last_live(root, day, *, warnings=None):
     """Newest executor record that could have moved real money, or None if there has never been one."""
     folders = [p for p in root.iterdir() if p.is_dir() and re.fullmatch(r'\d{4}-\d\d-\d\d', p.name) and p.name <= day]
@@ -231,7 +252,7 @@ def last_live(root, day, *, warnings=None):
         if data['mode'] == LIVE:
             if ledger.state.halt:
                 raise ValueError('unresolved halt')
-            return data
+            return check_prior_halts(root, data, ledger.state)
         if data['mode'] == PRACTICE:
             if real:
                 raise ValueError('ambiguous status')
@@ -247,7 +268,7 @@ def last_live(root, day, *, warnings=None):
         state = Ledger(folder, live_book, lambda: None).state
         if state.halt or 'REVIEWED' not in state.hits or state.open():
             raise ValueError('unresolved halt')
-        return data
+        return check_prior_halts(root, data, state)
     return None
 
 

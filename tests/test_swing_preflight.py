@@ -311,3 +311,31 @@ def test_unreviewed_live_halt_blocks_even_with_stale_status(case, mode):
                                     limits=dict(hit=None, totalLoss=1000), pnl=dict(total=0)))
     Ledger(folder, 'LIVE/r4', lambda: AT-timedelta(days=1)).log('halt', reason='MISMATCH')
     assert case.run()['decision'] == 'NO_GO'
+
+
+@pytest.mark.parametrize('policy,reviewed,expected', [
+    ('one-share-test', False, 'NO_GO'), ('one-share-test', True, 'GO'),
+    ('r4', False, 'NO_GO'), ('r4', True, 'GO'),
+])
+def test_older_halt_requires_review_in_same_book(case, policy, reviewed, expected):
+    from tools.swing_live_ledger import Ledger
+    for age in (2, 1):
+        stamp = AT-timedelta(days=age)
+        day = stamp.date().isoformat()
+        folder = alert.LIVE/day
+        source = policy if age == 2 else 'r4'
+        save(folder/'status.json', dict(version=1, date=day, ticker=h.OCI, policy=source,
+                                        mode='HALTED' if age == 2 else 'LIVE', armed=False,
+                                        position=None, openOrders=[], limits=dict(hit=None, totalLoss=1000),
+                                        pnl=dict(total=0)))
+        ledger = Ledger(folder, 'LIVE/'+source, lambda: stamp)
+        if age == 2:
+            ledger.log('halt', reason='MISMATCH')
+            if reviewed and policy != 'r4':
+                ledger.log('reviewed', halt=ledger.state.halt, qty=0)
+        else:
+            if reviewed or policy != 'r4':
+                ledger.log('session', carryHalt='MISMATCH', position=None, cash=0, realized=0)
+                ledger.log('reviewed', halt=ledger.state.halt, qty=0)
+            ledger.log('session_end')
+    assert case.run()['decision'] == expected
