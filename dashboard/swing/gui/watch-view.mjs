@@ -208,7 +208,7 @@ function renderRun(first,{add,panel}) {
     const gap=Math.max(0,Date.now()-received), base=Date.parse(run?.now);
     const view=liveView(Number.isFinite(base)?run:null,(Number.isFinite(base)?base:received)+gap);
     const lost=gap>15000?(gap<60000?Math.floor(gap/1000)+'초 전':ageText(gap)):'';
-    const signature=JSON.stringify([view,lost]);
+    const signature=JSON.stringify([view,lost,run?.evidence]);
     if(closed || signature===painted) return;
     painted=signature;
     draw(view,lost);
@@ -289,6 +289,7 @@ function renderRun(first,{add,panel}) {
         add(row,'span',c.name+' · '+c.text);
       }
     }
+    verification(body,run,add);
     add(body,'small','이 화면은 보기 전용입니다. 주문, 취소, 당일 승인은 이 화면에서 할 수 없습니다.','run-note');
   }
   async function poll() {
@@ -318,6 +319,42 @@ function renderRun(first,{add,panel}) {
   }};
 }
 
+const shortStamp=at=>received(at).replace(/^\d{4}-/,'').replace(' KST','');
+
+function verification(box,run,add) {
+  const {success={},consent:c,delivered}=run?.evidence??{};
+  const labels={REVOKED:'사용자 해제',TOTAL_LOSS:'누적 손실 도달',KILL_SWITCH:'비상 정지',MISMATCH:'수량 불일치',
+    ACCOUNT:'계좌 변경',CONFIG:'설정 변경',REVIEWED:'정지 확인 후 재승인 대기'};
+  const state=c?.state!=='ok'?'승인 기록 미확인':c.event==='INVALIDATED'?'승인 무효 · '+(labels[c.reason]??'재승인 필요'):
+    c.event==='STANDING'?'상시 승인 기록 · 당일 금액 미확정':
+    c.event==='PREPARED'?'상시 승인 기록 · 당일 금액 확정':'당일 승인 기록';
+  const heading=add(box,'div',null,'audit-heading');
+  add(heading,'h3','마지막 성공 시각');
+  add(heading,'small','한국 시간 · 저장 기록 기준');
+  const grid=add(box,'div',null,'audit-times');
+  for(const [key,label] of [['feed','시세 체결'],['preflight','장전 통과'],['consent','승인·확정'],['executor','실행기 대조'],['alert','알림 전송']]) {
+    const item=add(grid,'div');
+    add(item,'span',label);
+    add(item,'b',shortStamp(success[key]));
+  }
+  if(delivered===false) add(box,'p','최근 알림 전송에 실패했습니다. 시험 발송 성공을 다시 확인해야 합니다.','run-alert');
+  const active=c?.state==='ok' && c.event!=='INVALIDATED';
+  const sameDay=at=>at&&received(at).startsWith(run.today);
+  const current=active && sameDay(c.dailyAt) && c.event!=='STANDING';
+  const confirmed=current && run.status?.armed===true && run.status.date===run.today && run.status.mode==='LIVE'
+    && Date.parse(run.status.at)>=Date.parse(c.dailyAt) && Date.parse(run.now)-Date.parse(run.status.at)<180000;
+  const line=add(box,'div',null,'audit-consent');
+  add(line,'b',state);
+  if(c?.state==='ok')add(line,'small',received(c.at)+' 기준');
+  add(line,'p',confirmed?'오늘 실행기가 승인 기록을 확인했습니다. 매수 가능 여부는 점검과 한도를 함께 확인하십시오.':
+    current?'오늘 승인 기록이 있습니다. 실행기의 승인 확인은 미확인입니다.':
+    active && c.dailyAt && !sameDay(c.dailyAt)?'이전 거래일 승인은 만료됐습니다. 오늘 금액 확정은 미확인입니다.':'오늘 매수 승인을 확인하지 못했습니다.');
+  add(line,'small','상시 승인 '+shortStamp(c?.standingAt)+' · 당일 승인·확정 '+shortStamp(c?.dailyAt));
+  add(line,'small','승인 시 계좌 대조 '+shortStamp(c?.verifiedAt)+' · 현재 상태는 잔고 대조를 확인하십시오.');
+  add(line,'small','승인 해제는 WSL 터미널에서 다음 명령을 직접 실행합니다. 보유분 관리는 계속합니다.');
+  add(line,'code','python -m tools.swing_live_executor revoke');
+}
+
 // Each inquiry includes the same account. Never sum balances or per-policy limits.
 export function latestBalance(items) {
   const latest=items.filter(r=>r.enabled && !r.changed && Number.isFinite(Date.parse(r.estimate?.at)))
@@ -327,12 +364,13 @@ export function latestBalance(items) {
   return latest;
 }
 
-function balance(box,account,add) {
+function balance(box,account,add,now) {
   const summary=add(box,'div',null,'balance-summary');
   const total=add(summary,'div',null,'balance-total');
-  const age=account?Date.now()-Date.parse(account.at):null;
+  const age=account?now-Date.parse(account.at):null;
   const old=age>300000;
   if(old) summary.className+=' is-saved';
+  if(age>=86400000) add(total,'strong','평가금이 하루 이상 지났습니다.','mi-warning');
   add(total,'span',old?'저장된 총평가금 · 지금 잔고 아님':'총평가금');
   add(total,'b',won(account?.equity));
   add(total,'small',account ? ageText(age)+'에 저장한 값 · '+received(account.at) :
@@ -357,9 +395,9 @@ function balance(box,account,add) {
   }
 }
 
-function overview(box,items,local,open,{add,button}) {
+function overview(box,items,local,open,{add,button},now) {
   const active=items.filter(r=>r.enabled).length;
-  if(local) balance(box,latestBalance(items),add);
+  if(local) balance(box,latestBalance(items),add,now);
   else {
     const summary=add(box,'div',null,'balance-summary');
     const total=add(summary,'div',null,'balance-total');
@@ -391,6 +429,9 @@ function overview(box,items,local,open,{add,button}) {
     const prefs=row.sizing;
     if(prefs && !row.changed) add(detail,'small',(prefs.basis==='equity'?'총평가금':won(prefs.fixed))+' × '+pct(prefs.percent));
     if(policy) recordLine(detail,row,policy.id,add);
+    if(local && row.enabled && !row.changed && row.estimate && !row.estimate.blocked &&
+        Number.isFinite(row.estimate.budget) && row.estimate.budget<row.estimate.price)
+      add(detail,'small','첫 매수 '+pct(policy?.weight[0])+' · '+won(row.estimate.budget)+' · 1주 가격 미만','mi-warning');
     add(link,'span',row.enabled?'조회 켜짐':'조회 꺼짐',row.enabled?'plan-state is-enabled':'plan-state');
     add(link,'span','›').setAttribute('aria-hidden','true');
   }
@@ -421,7 +462,75 @@ export function renderSelections(data,ui) {
   // The live run comes first and never depends on the selections or the account inquiry below it.
   const observer=data.view==='live-status'?renderRun(data.live.run,ui):null;
   renderPlans(data,ui);
+  if(data.view==='live-status' && data.live.items.length) studyPanel(data.live.items,ui);
   return observer;
+}
+
+const trials={price:'가격 기준',pattern:'패턴 적용',fixed6:'고정 6%',fixed7:'고정 7%',fixed8:'고정 8%',fixed10:'고정 10%',
+  volatility:'변동성',downtrend:'하락 추세',loss7:'손실 제한 7%',exposure60:'비중 60%',day3:'3일',staged:'단계별 매도',
+  trailing:'추적 손절',overnight30:'이월 30%'};
+
+function performance(box,row,add) {
+  add(box,'b',signed(row.net)+' · 낙폭 '+pct(row.drawdown),row.net<0?'watch-loss':'');
+  add(box,'span','청산 '+value(row.count,'건')+' · '+value(row.wins,'승')+' '+value(row.losses,'패')+' · 승률 '+pct(row.winRate));
+  add(box,'small','평균 이익 '+pct(row.avgWin)+' · 평균 손실 '+pct(row.avgLoss)+' · 손익비 '+value(row.payoff));
+}
+
+function studyPanel(items,{panel,add,symbol}) {
+  const box=panel('정책별 검증 결과');
+  box.className='study-panel';
+  add(box,'p','최종 검증 기간은 잠겨 있습니다. 과거 모의 수익만으로 실전 합격을 판정하지 않습니다.');
+  for(const row of items.filter(item=>!symbol || symbol===item.ticker)) {
+    const {development:dev,forward:fwd}=row.study??{};
+    const base=row.ticker==='005930'?'s1':'r4';
+    const card=add(box,'article');
+    const head=add(card,'div',null,'audit-heading');
+    add(head,'h3',row.name+' · '+base.toUpperCase()+' 가격 기준');
+    const hasData=dev?.results?.price || fwd?.results?.price;
+    add(head,'strong',hasData?'합격 보류':'합격 미판정');
+    const message=part=>({insufficient:'입력 자료 부족',invalid:'자료 검증 실패',
+      missing:'기록 없음',unconfigured:'자료 경로 미설정'})[part?.state]??'성적 미확인';
+    function pair(container,id) {
+      const grid=add(container,'div',null,'study-pair');
+      for(const [title,part] of [['이미 본 기간',dev],['처음 보는 기간',fwd]]) {
+        const cell=add(grid,'div');
+        add(cell,'span',title);
+        const result=part?.results?.[id];
+        if(result) {
+          add(cell,'small',part.from+' ~ '+part.to);
+          performance(cell,result,add);
+          const issues=result.reasons;
+          const notes=[['INSUFFICIENT_TRADES','거래 표본 부족'],['INCOMPLETE_MINUTES','분봉 누락'],
+            ['DRAWDOWN','낙폭 한도 초과'],['DOUBLE_COST','비용 2배에서 손실 또는 보합'],['NONPOSITIVE_NET','순수익 미달'],
+            ['PATTERN_OFF','패턴 우위 미확인'],['FORWARD_WARMUP','초기 자료 부족']];
+          const why=notes.filter(([key])=>issues.includes(key)).map(([,label])=>label);
+          add(cell,'small','합격 보류 · '+(why.join(' · ')||'최종 검증 전'),'mi-warning');
+        } else {
+          add(cell,'b',message(part));
+          if(part?.missingMinutes>0)add(cell,'small','분봉 '+value(part.missingMinutes,'개')+' 누락');
+        }
+      }
+    }
+    pair(card,'price');
+    for(const id of ['r4','s1']) {
+      const old=dev?.reference?.[id]??row.record?.[id];
+      if(!old)continue;
+      const detail=add(card,'details');
+      add(detail,'summary',id.toUpperCase()+' 기존 모의 '+signed(old.net)+' · 합격 미판정');
+      if(old.from && old.to)add(detail,'small',old.from+' ~ '+old.to);
+      performance(detail,old,add);
+      add(detail,'small','기존 자료의 결과이며 처음 보는 기간의 성적에 합산하지 않습니다.');
+    }
+    const extra=Object.keys(trials).filter(id=>id!=='price' && (dev?.results?.[id] || fwd?.results?.[id]));
+    if(extra.length) {
+      const detail=add(card,'details');
+      add(detail,'summary','비교 정책 '+extra.length+'개 · 합격 보류');
+      for(const id of extra) {
+        add(detail,'h4',trials[id]);
+        pair(detail,id);
+      }
+    }
+  }
 }
 
 function renderPlans({live,view},{add,panel,button,refresh,symbol}) {
@@ -452,7 +561,8 @@ function renderPlans({live,view},{add,panel,button,refresh,symbol}) {
   if(symbol && !selected) add(box,'p','실전투자에 등록되지 않은 종목입니다.','mi-warning');
   if(editing) add(box,'p','평가금 계산에 쓸 정책과 운용금 기준을 고정합니다. 이 선택은 자동매매 실행기에 전달되지 않습니다. 변경하려면 먼저 종목별 현황에서 평가금 조회를 끄십시오.');
   add(box,'strong','현금 전용 · 미수·신용 금지 · 이 화면은 주문하지 않음','live-notice');
-  if(!editing && !symbol) return overview(box,items,local,open,{add,button});
+  const now=Date.parse(live.run?.now)||Date.now();
+  if(!editing && !symbol) return overview(box,items,local,open,{add,button},now);
   if(!local) add(box,'p','조회 전용입니다. 정책 변경과 평가금 조회는 로컬 대시보드에서 가능합니다.');
   const cards=add(box,'div',null,editing?'live-cards':'live-cards live-detail');
   for(const row of items) {
@@ -581,7 +691,8 @@ function renderPlans({live,view},{add,panel,button,refresh,symbol}) {
         if(e.blocked) add(card,'strong',e.blocked==='DEBT'?'미수·신용 또는 대출 감지로 차단했습니다.':'계좌 자산이 일치하지 않습니다.','mi-warning');
         else if(!e.quantity) add(card,'strong',e.budget<e.price?'배정액이 1주 가격보다 적습니다.':'비용과 주문 한도 적용 후 1주 미만입니다.','mi-warning');
         add(card,'small',received(e.at)+' 조회 · 수량은 비용 반영, 매수액은 비용 제외');
-        const age=Date.now()-Date.parse(e.at);
+        const age=now-Date.parse(e.at);
+        if(age>=86400000) add(card,'strong','평가금이 하루 이상 지났습니다.','mi-warning');
         if(age>300000) add(card,'strong',ageText(age)+'에 저장한 값입니다. 지금 잔고와 수량은 평가금을 갱신해 확인하십시오.','mi-warning');
       }
     }
