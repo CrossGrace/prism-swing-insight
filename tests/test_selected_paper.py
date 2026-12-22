@@ -273,7 +273,8 @@ def test_per_symbol_settings_inherit_until_pinned_and_reject_stale_or_unsafe_pat
         pick(tmp_path,p.SAMSUNG)
 
 
-def test_link_replays_full_book_and_survives_restarts_and_missing_turns(tmp_path,store,monkeypatch):
+@pytest.mark.parametrize('overnight',[False,True])
+def test_link_replays_full_book_and_survives_restarts_and_missing_turns(tmp_path,store,monkeypatch,overnight):
     ticker=p.OCI
     dest=p.folder(tmp_path,ticker)
     day='2026-12-22'
@@ -308,10 +309,18 @@ def test_link_replays_full_book_and_survives_restarts_and_missing_turns(tmp_path
         p.link(tmp_path,ticker,close,store)
     assert p.read(dest/'r4.json')==bad and not (dest/'r4-origin.json').exists()
     p.save(dest/'r4.json',original)
-    assert p.link(tmp_path,ticker,close,store)['days']==3
-    assert p.link(tmp_path,ticker,close,store)['status']=='ALREADY_LINKED'
+    when=at('2026-12-23','02:30') if overnight else close
+    if overnight:
+        with pytest.raises(ValueError):
+            p.link(tmp_path,ticker,at('2026-12-23','09:00'),store)
+        assert p.read(dest/'r4.json')==original
+    assert p.link(tmp_path,ticker,when,store)['days']==3
+    assert p.link(tmp_path,ticker,when,store)['status']=='ALREADY_LINKED'
     assert (dest/'scheduled.json').read_bytes()==scheduled
     first=p.read(dest/'r4.json')
+    assert first['updated']==first['linkedAt']==when.isoformat()
+    assert first['date']==day and first['asOf']==original['asOf']
+    assert not (dest/'inputs'/'2026-12-23.json').exists()
     assert first['automatic'] is False and first['historyThrough']=='2026-12-18'
     assert first['missingDecisions']==[p.FIRST] and first['days'][1]['decisionStatus']=='MISSING'
     assert first['days'][0]['decisionModel']['model']=='gpt-6-luna'
@@ -322,7 +331,11 @@ def test_link_replays_full_book_and_survives_restarts_and_missing_turns(tmp_path
     monkeypatch.setattr(p,'capture_origin',lambda *args:pytest.fail('must reuse frozen history'))
     # A plan arriving after the historical gap cannot introduce retroactive buys.
     ready(p.FIRST)
-    assert p.update(tmp_path,ticker,close,store=store)['status']=='MARKED'
+    if overnight:
+        assert p.update(tmp_path,ticker,when,store=store)['status']=='MISSING'
+        assert p.read(dest/'r4.json')==first
+    else:
+        assert p.update(tmp_path,ticker,close,store=store)['status']=='MARKED'
     assert p.read(dest/'r4.json')['days']==first['days']
     next_day='2026-12-23'
     prices(tmp_path,ticker,at(next_day,'07:35'))
