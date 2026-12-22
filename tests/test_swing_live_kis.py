@@ -157,3 +157,20 @@ def test_final_guard_proves_no_order_dispatched(broker, ok):
     with pytest.raises(k.NotSubmitted):
         broker.submit("sell", 2000, 1)
     broker._api.client._get_json.assert_not_called()
+
+
+def test_watchdog_during_slow_six_stage_orders(broker, monkeypatch):
+    from tools import swing_session
+    elapsed, beats = [0], []
+
+    def slow(req):
+        elapsed[0] += 20
+        return dict(rt_cd='0', output=dict(KRX_FWDG_ORD_ORGNO='1', ODNO=str(elapsed[0])))
+
+    broker._api.client._get_json = slow
+    monkeypatch.setattr(swing_session, 'watchdog', lambda: beats.append(elapsed[0]))
+    broker.enable_watchdog()
+    broker.authorize = lambda: True
+    for _ in range(6):
+        broker.submit('buy', 2000, 1)
+    assert beats == list(range(20, 121, 20))

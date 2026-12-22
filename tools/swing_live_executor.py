@@ -322,6 +322,7 @@ class Executor:
     def buy_blocks(self, minute):
         s = self.s
         return [key for key, on in dict(
+            UNTRACKED_FILES=os.environ.get('PRISM_SWING_UNTRACKED') == '1',
             DECISION=not self.valid_decision(), DAY_LOSS='DAY' in s.hits, TOTAL_LOSS='TOTAL' in s.hits,
             EXECUTOR_ERROR='ERROR' in s.hits, REVIEWED='REVIEWED' in s.hits,
             DATE=self.day in s.session['noBuyDates'], EXITED=s.exited,
@@ -838,8 +839,13 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
         trial = previous(cfg.root, day, f'{LIVE}/{ONE_SHARE}', clock)
         require(not trial or trial.state.session['binding'] == account)
         require(not old or old.state.session['binding'] == account and not state.open())
-        funds = broker.funds()
-        held = broker.holdings()[0]
+        try:
+            funds = broker.funds()
+            held = broker.holdings()[0]
+        except (OSError, h.KISHTTPError, h.BrokerRejected):
+            if action == 'prepare':
+                return os.EX_TEMPFAIL
+            raise
         capital = engine('capital', ticker=cfg.ticker, funds=funds)
     except Exception:
         raise SystemExit('계좌를 조회하지 못했습니다. 승인하지 않았습니다.') from None
@@ -859,7 +865,11 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
         raise SystemExit('누적 손실 이후 청산과 사용자 재승인이 필요합니다.')
     if consent:
         require(consent == standing(cfg, clock()))
-        return freeze(cfg, path, clock(), account, policy, cash, held, funds['price'], again, consent)
+        stamp = clock()
+        # Do not let a pre-open inquiry cross the opening auction.
+        if stamp.date() != now.date() or now.hour*60+now.minute < minutes(session)[0] <= stamp.hour*60+stamp.minute:
+            raise SystemExit('장전 준비 시간이 지났습니다.')
+        return freeze(cfg, path, stamp, account, policy, cash, held, funds['price'], again, consent)
     base = state.session['baseCap'] if state.session and not again else cap
     print(f'날짜 {day} · 종목 {cfg.name}({cfg.ticker})')
     print('방식 '+('R4 분할 매수' if policy == R4 else '1주 실주문 시험 (매도 1호가에 1주를 사고 확인 후 바로 팝니다)'))
@@ -1007,7 +1017,13 @@ def main(argv=None):
         if system_ready(clock(), cfg.root, policy) is not True:
             raise SystemExit('시스템 정상 확인이 필요합니다.')
         from tools.swing_live_kis import KisBroker
-        return confirm(cfg, KisBroker(cfg.ticker), policy, clock=clock, action=args.action)
+        try:
+            broker = KisBroker(cfg.ticker)
+        except (OSError, h.KISHTTPError, h.BrokerRejected):
+            if args.action == 'prepare':
+                return os.EX_TEMPFAIL
+            raise
+        return confirm(cfg, broker, policy, clock=clock, action=args.action)
     if args.live == (args.practice_amount is not None) or args.practice_amount is not None and args.practice_amount <= 0:
         parser.error('연습은 --practice-amount 금액, 실전은 --live 중 하나만 지정해 주십시오.')
     now = clock()
@@ -1027,6 +1043,7 @@ def main(argv=None):
                     not approval(cfg.root/day, now, cfg.ticker) or not preflight(now, cfg.root)):
                 raise SystemExit('신규 매수에는 오늘 승인과 장전 판정 GO가 필요합니다.')
             broker = KisBroker(cfg.ticker)
+            broker.enable_watchdog()
             from tools.swing_alert import check
             ex = Executor(cfg, LIVE, broker, clock=clock, alert=check)
             broker.authorize = ex.authorized

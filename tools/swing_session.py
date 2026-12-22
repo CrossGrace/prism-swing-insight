@@ -28,6 +28,8 @@ def window(job, now, session):
         raise ValueError('calendar')
     if job in ('report','flows'):
         return closed+timedelta(minutes=10), closed+timedelta(hours=5)
+    if job == 'monitor':
+        return opened+timedelta(minutes=START[job]), now.replace(hour=0, minute=0, second=0, microsecond=0)+timedelta(days=1)
     if job == 'preflight':
         return opened+timedelta(minutes=START[job]), opened
     return opened+timedelta(minutes=START[job]), closed
@@ -64,12 +66,23 @@ def preflight_window(opened):
     from tools import swing_preflight
     retry = live_enabled()
     if retry:
-        try:
-            subprocess.run([sys.executable, '-B', '-m', 'tools.swing_live_executor', 'prepare'],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
-        except subprocess.TimeoutExpired:
-            # The daily file may have been written. Do not repeat the preparation.
-            print('Daily preparation timed out', file=sys.stderr)
+        for attempt in range(3):
+            left = (opened-datetime.now(KST)).total_seconds()
+            if left <= 0:
+                break
+            try:
+                result = subprocess.run([sys.executable, '-B', '-m', 'tools.swing_live_executor', 'prepare'],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=min(left, 90))
+            except subprocess.TimeoutExpired:
+                # The daily file may have been written. Do not repeat the preparation.
+                print('Daily preparation timed out', file=sys.stderr)
+                break
+            # EX_TEMPFAIL is reserved for a failed inquiry before any freeze.
+            if getattr(result, 'returncode', None) != os.EX_TEMPFAIL or attempt == 2:
+                break
+            target = datetime.now(KST)+timedelta(seconds=60)
+            if target >= opened or wait_until(target) >= opened or not live_enabled():
+                break
     for offset in (None, 9, 5, 2):
         if offset is not None:
             target = opened-timedelta(minutes=offset)
@@ -135,11 +148,12 @@ def main(job):
         faults = swing_alert.faults(now)
         if swing_events.review_due(store.cal.sessions, session['date']):
             faults['events'] = '신규 매수 제한 일정을 갱신하십시오. 검토 기한 '+swing_events.CALENDAR['through']
-        if now >= start+timedelta(minutes=1) and not active('feed'):
+        intraday = now < window('feed', now, session)[1]
+        if intraday and now >= start+timedelta(minutes=1) and not active('feed'):
             faults['live.feed'] = 'OCI 실시간 시세 서비스가 중지되었습니다.'
-        if now >= start+timedelta(minutes=7) and not (active('practice') or active('live')):
+        if intraday and now >= start+timedelta(minutes=7) and not (active('practice') or active('live')):
             faults['live.executor'] = 'OCI 실행기가 중지되었습니다.'
-        if now >= start+timedelta(minutes=16) and not (swing_alert.LIVE/session['date']/'status.json').is_file():
+        if intraday and now >= start+timedelta(minutes=16) and not (swing_alert.LIVE/session['date']/'status.json').is_file():
             faults['live.executor'] = 'OCI 실행기 상태 기록이 없습니다.'
         if swing_alert.channel():
             print('Alert channel unavailable', *sorted(faults))

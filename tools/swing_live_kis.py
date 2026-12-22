@@ -66,6 +66,23 @@ class KisBroker:
         self.ids = self._api.ids
         self.day = datetime.now(h.KST).date()
 
+    def enable_watchdog(self):
+        """Signal progress only when an actual request returns, never on a timer."""
+        from tools.swing_session import watchdog
+        fetch = self._api.client._get_json
+
+        def monitored(request):
+            try:
+                return fetch(request)
+            finally:
+                try:
+                    watchdog()
+                except OSError:
+                    # A notification failure must not hide a broker acknowledgement.
+                    pass
+
+        self._api.client._get_json = monitored
+
     def _account(self):
         check(h.inquiry_ids() == self.ids and self.ids, 'account_changed')
 

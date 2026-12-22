@@ -90,3 +90,58 @@ def test_no_extra_preflight_on_success_or_disabled_timer(enabled, decision, monk
                         dict(date=now.date().isoformat(),decision=decision))
     assert jobs.preflight_window(datetime.now(jobs.KST)+timedelta(minutes=14)) == 0
     assert calls == (["prepare","preflight"] if enabled else ["preflight"])
+
+
+@pytest.mark.parametrize('code,start,expected', [(75, '08:46', 3), (75, '08:59', 1), (1, '08:46', 1)])
+def test_retry_only_preparation_read_failure(monkeypatch, code, start, expected):
+    from types import SimpleNamespace
+    from tools import swing_preflight
+    clock = install_clock(monkeypatch, at(start))
+    calls = []
+    monkeypatch.setattr(jobs, 'live_enabled', lambda: True)
+    monkeypatch.setattr(jobs, 'watchdog', lambda: None)
+    monkeypatch.setattr(swing_preflight, 'run', lambda now: dict(date='fixture', decision='GO'))
+
+    def run(cmd, **kwargs):
+        assert cmd[-1] == 'prepare'
+        calls.append(clock.current)
+        return SimpleNamespace(returncode=code if len(calls) < 3 else 0)
+
+    monkeypatch.setattr(jobs.subprocess, 'run', run)
+    jobs.preflight_window(at('09:00'))
+    assert calls == [at(start)+timedelta(minutes=i) for i in range(expected)]
+
+
+def test_monitor_after_close_skips_intraday_services(monkeypatch):
+    from types import SimpleNamespace
+    from tools import swing_alert, swing_health, swing_events, watch_prices
+    install_clock(monkeypatch, at('23:59'))
+    session = dict(date='2027-01-04', open='09:00', close='15:30')
+    monkeypatch.setattr(swing_health, 'calendar_info', lambda _: (None, session, None))
+    monkeypatch.setattr(jobs, 'active', lambda _: pytest.fail('intraday check'))
+    monkeypatch.setattr(watch_prices, 'Store', lambda _: SimpleNamespace(cal=SimpleNamespace(sessions=[])))
+    monkeypatch.setattr(swing_events, 'review_due', lambda *_: False)
+    monkeypatch.setattr(swing_alert, 'faults', lambda _: {'evening': 'failed'})
+    monkeypatch.setattr(swing_alert, 'channel', lambda: None)
+    monkeypatch.setattr(swing_alert, 'load', lambda: {})
+    monkeypatch.setattr(swing_alert, 'tested', lambda *_: True)
+    seen = []
+    monkeypatch.setattr(swing_alert, 'update', lambda faults, _: not seen.append(faults))
+    assert jobs.main('monitor') == 0
+    assert seen == [{'evening': 'failed'}]
+
+
+def test_prepare_timeout_never_repeats(monkeypatch):
+    from tools import swing_preflight
+    install_clock(monkeypatch, at('08:59:45'))
+    monkeypatch.setattr(jobs, 'live_enabled', lambda: True)
+    monkeypatch.setattr(swing_preflight, 'run', lambda _: dict(date='fixture', decision='NO_GO'))
+    calls = []
+
+    def timeout(cmd, **kwargs):
+        calls.append((cmd[-1], kwargs['timeout']))
+        raise jobs.subprocess.TimeoutExpired(cmd, kwargs['timeout'])
+
+    monkeypatch.setattr(jobs.subprocess, 'run', timeout)
+    jobs.preflight_window(at('09:00'))
+    assert calls == [('prepare', 15)]
