@@ -31,13 +31,16 @@ def test_stored_decision_cutoff(tmp_path, monkeypatch):
 
 
 def test_cap_uses_only_available_debt_free_cash():
-    funds = dict(equity=7000000, net=7000000, total=7000000, cash=6000000, nextCash=5000000, settlement=4000000,
+    funds = dict(equity=5000000, net=5000000, total=7000000, cash=6000000, nextCash=5000000, settlement=4000000,
+                 settlementProof=dict(cash=6000000, nextCash=5000000, settlement=4000000, stock=1000000),
                  stock=1000000, loans=0, unpaid=0, credit=0, cmaLoan=0, price=150000, available=7000000,
                  noMargin=3000000, maxQty=20)
     def check(**changes):
         return policy.engine('capital', ticker=policy.Config.ticker, funds=dict(funds, **changes))
     assert check() == dict(blocked=None, limit=3000000)
-    assert check(nextCash=150000)['limit'] == 150000
+    assert check(nextCash=150000)['blocked'] == 'BALANCE'
+    assert check(nextCash=150000, settlementProof=dict(funds['settlementProof'], nextCash=150000)) == dict(
+        blocked=None, limit=150000)
     assert check(loans=1)['blocked'] == 'DEBT'
     assert check(net=6000000)['blocked'] == 'BALANCE'
     with pytest.raises(subprocess.CalledProcessError):

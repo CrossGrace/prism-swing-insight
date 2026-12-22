@@ -49,9 +49,12 @@ export function estimate(input,plan,settings) {
   const capital=Math.floor((basis==='equity'?equity:fixed)*percent/100);
   const budget=Math.floor(capital*plan.weight[0]/100);
   const unit=price*(1+(base.fee+base.slip)/10000);
-  const reconciled=input.settledDifference===true && stock===0 && total===cash && nextCash===cash && settlement===equity;
-  const blocked=loans || unpaid || credit || cmaLoan ? 'DEBT' :
-    equity!==net || (equity!==total && !reconciled) ? 'BALANCE' : null;
+  // Recheck the private inquiry proof at the spending boundary. Never persist it in the estimate.
+  const proof=input.settlementProof;
+  const matches=proof?.cash===cash && proof.nextCash===nextCash && proof.settlement===settlement &&
+    proof.stock===stock && total===cash+stock && equity===settlement+stock && net===equity;
+  const reconciled=matches && total!==equity;
+  const blocked=loans || unpaid || credit || cmaLoan ? 'DEBT' : matches ? null : 'BALANCE';
   const limit=Math.min(cash,available,noMargin,nextCash,settlement);
   const requested=Math[rounding](budget/unit);
   const quantity=blocked?null:Math.min(maxQty,requested,Math.floor(Math.min(limit,capital)/unit));

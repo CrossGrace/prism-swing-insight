@@ -98,5 +98,6 @@ class PracticeBroker:
         spent = sum(o['remaining']*o['limit'] for o in book['orders'] if o['side'] == BUY and o['day'] == today)
         free = max(0, int(cash-spent*(1+self.costs['fee'])))
         return dict(equity=cash+stock, net=cash+stock, total=cash+stock, cash=cash, nextCash=cash, settlement=cash,
+                    settlementProof=dict(cash=cash, nextCash=cash, settlement=cash, stock=stock),
                     stock=stock, loans=0, unpaid=0, credit=0, cmaLoan=0, price=price, available=free, noMargin=free,
                     maxQty=int(free//price))

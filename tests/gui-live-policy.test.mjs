@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import {mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {liveControl} from '../server/handlers/live-policy.mjs';
+import {estimate,liveControl} from '../server/handlers/live-policy.mjs';
 import {attachLive,liveRun} from '../server/handlers/live-run.mjs';
 import {ageText,holdReturn,holdText,isArchived,liveView,policyNotice} from '../dashboard/swing/gui/model.mjs';
 
 const sl='005850';
 const sizing={basis:'equity',percent:100,fixed:null,rounding:'floor'};
-const sample={net:100000,total:100000,loans:0,credit:0,cmaLoan:0,unpaid:0,noMargin:99502,nextCash:100000,settlement:100000,equity:100000,cash:100000,stock:0,price:50100,available:100000,maxQty:1};
+const sample={settlementProof:{cash:100000,nextCash:100000,settlement:100000,stock:0},
+  net:100000,total:100000,loans:0,credit:0,cmaLoan:0,unpaid:0,noMargin:99502,nextCash:100000,settlement:100000,equity:100000,cash:100000,stock:0,price:50100,available:100000,maxQty:1};
 test('selections are explicit, pinned, isolated and reversible without broker access',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'prism-select-'));
   t.after(()=>rmSync(dir,{force:true,recursive:true}));
@@ -45,7 +46,8 @@ test('unknown balance, partial inquiry, stale writes and unsolicited actions can
   const root=mkdtempSync(join(tmpdir(),'prism-conflict-'));
   t.after(()=>rmSync(root,{force:true,recursive:true}));
   const change=(action,revision)=>({ticker:sl,policy:'base',action,revision,...(action==='pin'?{sizing}:{})});
-  const store=liveControl(root,async()=>({...sample,equity:200000,total:200000,net:200000}));
+  const store=liveControl(root,async()=>({...sample,equity:200000,total:200000,net:200000,stock:100000,
+    settlementProof:{...sample.settlementProof,stock:100000}}));
   await store.update(change('pin',0));
   for(const equity of [null,0,'200000',NaN,-1]) {
     await assert.rejects(liveControl(root,async()=>({...sample,equity})).update(change('on',1)));
@@ -110,7 +112,8 @@ test('R4 applies the fixed amount or marked equity share once and never borrows'
 test('R4 round up can exceed stage one but cannot exceed cash, capital or no-margin shares',async t=>{
   const root=mkdtempSync(join(tmpdir(),'prism-ceil-'));
   t.after(()=>rmSync(root,{force:true,recursive:true}));
-  const balance={...sample,price:53600,cash:200000,net:200000,total:200000,equity:200000,
+  const balance={...sample,settlementProof:{cash:200000,nextCash:200000,settlement:200000,stock:0},
+    price:53600,cash:200000,net:200000,total:200000,equity:200000,
     noMargin:199004,maxQty:3,available:200000,nextCash:200000,settlement:200000};
   let quote=balance;
   const store=liveControl(root,async()=>quote);
@@ -125,7 +128,10 @@ test('R4 round up can exceed stage one but cannot exceed cash, capital or no-mar
   assert.equal(e.budget,20000);
   assert.equal(e.quantity,1);
   assert.equal(e.excess,33600);
-  for(const changeSet of [{maxQty:0},{noMargin:53000},{cash:50000},{available:0},{settlement:0}]) {
+  for(const changeSet of [{maxQty:0},{noMargin:53000},{available:0},
+    {cash:50000,total:50000,settlementProof:{...balance.settlementProof,cash:50000}},
+    {settlement:0,equity:100000,net:100000,stock:100000,total:300000,
+      settlementProof:{...balance.settlementProof,settlement:0,stock:100000}}]) {
     quote={...balance,...changeSet};
     assert.equal((await change('refresh')).quantity,0);
   }
@@ -138,7 +144,8 @@ test('R4 round up can exceed stage one but cannot exceed cash, capital or no-mar
 test('flat account with exact settlement bridge keeps the marked amount and lower cash ceiling',async t=>{
   const root=mkdtempSync(join(tmpdir(),'prism-settled-'));
   t.after(()=>rmSync(root,{force:true,recursive:true}));
-  let quote={...sample,equity:99997,net:99997,settlement:99997,settledDifference:true};
+  let quote={...sample,equity:99997,net:99997,settlement:99997,settledDifference:true,
+    settlementProof:{...sample.settlementProof,settlement:99997}};
   const store=liveControl(root,async()=>quote);
   const update=(action,revision,other)=>store.update({ticker:sl,policy:'r4',action,revision,...other});
   await update('pin',0,{sizing:{...sizing,rounding:'ceil'}});
@@ -444,4 +451,24 @@ test('saved results are compared with holding and say how their policy was chose
   assert.match(policyNotice('s1','005930'),/바로 이 삼성전자 기간/);
   for(const p of ['r4','s1','r3','base','daily',undefined]) assert.match(policyNotice(p,'010060'),/앞으로의 수익을 뜻하지 않습니다/);
   assert.deepEqual(['r4','s1','r3','base','daily',undefined].map(isArchived),[false,false,true,true,true,false]);
+});
+
+
+test('independent position and two-day settlement checks are mandatory and private',()=>{
+  const funds={...sample,total:101000,equity:100994,net:100994,nextCash:99997,settlement:99994,
+    stock:1000,settledDifference:true,settlementProof:{cash:100000,nextCash:99997,settlement:99994,stock:1000}};
+  const check=patch=>estimate({...funds,...patch},{weight:[10]},sizing);
+  const result=check({});
+  assert.equal(result.blocked,null);
+  assert.equal(result.limit,99502);
+  assert.equal(result.reconciled,true);
+  assert.ok(!('settlementProof' in result));
+  for (const key of ['cash','nextCash','settlement','stock','total','equity','net'])
+    assert.equal(check({[key]:funds[key]+1}).blocked,'BALANCE');
+  for (const patch of [null,undefined,true,{}, {...funds.settlementProof,stock:false}])
+    assert.equal(check({settlementProof:patch}).blocked,'BALANCE');
+  for (const key of ['loans','credit','cmaLoan','unpaid'])
+    assert.equal(check({[key]:1}).blocked,'DEBT');
+  // The two days can cancel out, so equality between gross totals alone proves nothing.
+  assert.equal(check({...sample,nextCash:100001}).blocked,'BALANCE');
 });
