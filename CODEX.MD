@@ -25,14 +25,16 @@ WSL 인수인계 사본은 `~/prism-mi/CODEX.MD`, Windows 사본은 `C:\Users\lu
 
 ## 관심종목 작업
 
-관심종목 등록·DB 점검·누락 복구·분봉 진단·장전 확인은 [$prism-watchlist](skills/prism-watchlist/SKILL.md)를 사용합니다.
+종목 추가와 과거 모의는 [prism-symbol-add](skills/prism-symbol-add/SKILL.md)를 따릅니다.
+기본은 연구 전용입니다. 일일 모의 등록은 명시적으로 요청한 허용 종목에 한합니다. 실투 추가는 지원하지 않습니다.
+관심종목 DB 점검·누락 복구·분봉 진단·장전 확인은 [$prism-watchlist](skills/prism-watchlist/SKILL.md)를 사용합니다.
 Windows에서 링크가 일반 텍스트로 보이면 위 기준본을 읽습니다. WSL Ubuntu-24.04에서 로컬 DB를 사용합니다.
 대시보드는 결과를 조회합니다. 사용자 요청 없이 실계좌 주문, SHADOW, 신규 기업별 유료 수집을 켜지 않습니다.
 
 | 요청 | WSL 명령 |
 |---|---|
 | DB 상태 확인 | `~/.local/bin/prism-watch status` |
-| 등록·시세·패턴·일봉 모의·분봉 진단·표시 검사 | `~/.local/bin/prism-watch add 005850 에스엘` |
+| 연구 종목 추가 전 예상량 확인 | `python -B -m research.swing.onboard add 000660 SK하이닉스 --role research --from 2026-08-11 --to 2026-12-22 --plan` |
 | 로컬 시세로 모의 다시 계산 | `~/.local/bin/prism-watch replay 005850` |
 | 등록 후 두 경로의 표시 검증 | `~/.local/bin/prism-watch verify 005850` |
 | 시세 증분 동기화 | `~/.local/bin/prism-watch sync` |
@@ -45,9 +47,9 @@ Windows에서 링크가 일반 텍스트로 보이면 위 기준본을 읽습니
 Windows에서는 `wsl.exe -d Ubuntu-24.04 -u lucki -- /home/lucki/.local/bin/prism-watch status`를 사용합니다.
 작업 재개 시 WSL의 `~/prism-mi/HANDOFF.md`와 `~/prism-mi/API.md`를 확인합니다. [2026년 12월 21일 장전 기록](docs/MONDAY_PREOPEN_2026-12-21_ko.md)은 해당 날짜에만 적용합니다.
 
-## 관심종목 등록 완료 기준
+## 명시적 일일 모의 관심종목 등록 완료 기준
 
-1. 등록 전 코드·한글명과 기존 등록 여부를 확인합니다. 신규 등록은 `add` 한 번으로 시세·패턴 준비, 일봉 모의, 등록부 반영, 분봉 진단, 두 경로 조회 검사까지 진행합니다. 종목마다 화면이나 프록시 허용 목록을 수정하지 않습니다.
+1. 등록 전 코드·한글명과 기존 등록 여부를 확인합니다. 종목 추가 스킬이 위임한 `prism-watch add` 한 번으로 시세·패턴 준비, 일봉 모의, 등록부 반영, 분봉 진단, 두 경로 조회 검사까지 진행합니다. 종목마다 화면이나 프록시 허용 목록을 수정하지 않습니다.
 2. `verify 종목코드`가 운영 원본과 내부 조회 프록시 양쪽에서 `VISIBLE`을 반환해야 합니다. 이 명령은 Quick Tunnel 로그인을 검사하지 않습니다. `DASHBOARD_PENDING`이면 실패한 경로와 탭을 [표시 복구 절차](docs/GUI_PRODUCTION_ko.md)에 따라 점검합니다. 기존 등록을 유지하고 조회 검사만 다시 실행합니다. 유료 수집을 반복하지 않습니다.
 3. Quick Tunnel에 로그인한 뒤 대시보드에서 다시 조회 후 종목명·코드, 일봉·분봉, 패턴 네 종류와 모의투자 진단을 확인합니다. 승인된 기업자료와 완료한 과거 재생이 있다면 해당 탭의 날짜·건수도 확인합니다. `VISIBLE`은 표시 검사입니다. 분봉 공백·시세 신선도·예약 실행 결과·실전 전환 여부는 별도로 보고합니다.
 4. 추가 종목은 `render=OK`와 `daily`의 기간·비용 차감 수익률·최대 낙폭·청산 건수·승률·평균 이익 및 손실·손익비·보유 수량을 확인합니다. 그래프와 일지 링크를 함께 보고합니다. 체결 0건은 성과 근거가 없습니다. 가격 수집만 성공하면 완료로 보고하지 않습니다.
