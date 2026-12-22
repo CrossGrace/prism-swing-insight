@@ -33,6 +33,26 @@ function tickPrice(px, steps) {
   return px;
 }
 
+// Shared R4 limit construction. Execution in the quote experiment is independent.
+export function ladder({ pos, prior, cash, sh, op, base, replace, maxWeight = Infinity, ticks = 0, buy = 1.003 }) {
+  const orders = [];
+  const anchor = pos?.anchor ?? prior,
+    eq = cash + sh * op.ceiling;
+  let cashLeft = Math.min(cash, (pos?.initial ?? eq) * maxWeight - (pos?.paid ?? 0));
+  let prev = replace ? Math.min(op.ceiling, pos ? limit(pos.last - 1) : Infinity) : Infinity;
+  for (let j = pos?.stage ?? 0; j < 6; j++) {
+    const px = limit(Math.min(prev, anchor * (1 - op.entryDip / 100) * (1 - op.spacing / 100) ** j));
+    if (px <= 0 || (!replace && px > op.ceiling)) break;
+    const unit = tickPrice(px, ticks) * buy;
+    const qty = Math.floor(Math.min(cashLeft, (eq * base.weights[j]) / 100) / unit);
+    if (!qty) break;
+    orders.push({ px, qty });
+    cashLeft -= qty * unit;
+    if (replace) prev = limit(px - 1);
+  }
+  return orders;
+}
+
 export function simulate(days, plans, options = {}) {
   const {
     cost = 1,
@@ -47,6 +67,9 @@ export function simulate(days, plans, options = {}) {
   } = options;
   const buy = 1 + 0.003 * cost,
     exit = 1 - 0.005 * cost;
+  // Diagnostics keep the original order sizing cost and account P&L independent.
+  const debit = options.quotedCosts ? 1.001 : buy;
+  const credit = options.quotedCosts ? 0.997 : exit;
   const trades = [],
     events = [],
     curve = [],
@@ -59,10 +82,11 @@ export function simulate(days, plans, options = {}) {
     exposure = 0,
     count = 0,
     limited = 0;
-  const mark = (px) => cash + sh * px * exit;
+  const mark = (px) => cash + sh * px * credit;
   for (const [i, day] of days.entries()) {
     const { date, bars, continuousLast: end, priorCompleteClose: prior } = day,
       base = plans[i];
+    const reserve = options.dailyCap ? cash - Math.max(0, capital - sh * prior) : 0;
     let orders = [],
       done = false,
       cursor = 0;
@@ -74,20 +98,10 @@ export function simulate(days, plans, options = {}) {
     function submit(op, replace) {
       orders = [];
       if (done || pos?.sold || pos?.trimmed || pos?.pending || op.status !== 'ALLOW') return;
-      const anchor = pos?.anchor ?? prior,
-        eq = cash + sh * op.ceiling;
-      let cashLeft = Math.min(cash, (pos?.initial ?? eq) * maxWeight - (pos?.paid ?? 0));
-      let prev = replace ? Math.min(op.ceiling, pos ? limit(pos.last - 1) : Infinity) : Infinity;
-      for (let j = pos?.stage ?? 0; j < 6; j++) {
-        const px = limit(Math.min(prev, anchor * (1 - op.entryDip / 100) * (1 - op.spacing / 100) ** j));
-        if (px <= 0 || (!replace && px > op.ceiling)) break;
-        const unit = tickPrice(px, ticks) * buy;
-        const qty = Math.floor(Math.min(cashLeft, (eq * base.weights[j]) / 100) / unit);
-        if (!qty) break;
-        orders.push({ px, qty });
-        cashLeft -= qty * unit;
-        if (replace) prev = limit(px - 1);
-      }
+      orders = ladder({
+        pos, prior, cash: options.dailyCap ? Math.max(0, cash - reserve) : cash, sh, op, base, replace,
+        maxWeight, ticks, buy,
+      });
     }
     for (const b of bars) {
       const { minute, open, high, low, close, volume } = b;
@@ -125,8 +139,8 @@ export function simulate(days, plans, options = {}) {
           };
           pos.avg = (pos.avg * sh + price * q) / (sh + q);
           sh += q;
-          pos.paid += q * price * buy;
-          cash -= q * price * buy;
+          pos.paid += q * price * debit;
+          cash -= q * price * debit;
           pos.last = buyOrder.px;
           pos.stage++;
           if (buyOrder.market) {
@@ -146,9 +160,9 @@ export function simulate(days, plans, options = {}) {
         if (!qty) return;
         budget -= qty;
         const price = tickPrice(px, -ticks);
-        cash += qty * price * exit;
+        cash += qty * price * credit;
         sh -= qty;
-        pos.got += qty * price * exit;
+        pos.got += qty * price * credit;
         changed = true;
         if (trace) events.push({ date, minute, side: 'sell', price, qty, cash, reason });
         if (!sh) {
@@ -169,7 +183,7 @@ export function simulate(days, plans, options = {}) {
       }
       if (pos) {
         let stop = pos.stage === 6 ? pos.avg * 0.95 : 0;
-        if (loss !== null) stop = Math.max(stop, (pos.paid * (1 - loss) - pos.got) / (sh * exit));
+        if (loss !== null) stop = Math.max(stop, (pos.paid * (1 - loss) - pos.got) / (sh * credit));
         if (trail && pos.peak >= pos.avg * 1.07) stop = Math.max(stop, pos.peak * 0.97);
         if (pos.pending) {
           const { qty, reason, px } = pos.pending;
@@ -197,8 +211,8 @@ export function simulate(days, plans, options = {}) {
         }
         if (sh && !changed) {
           pos.peak = Math.max(pos.peak, high);
-          pos.best = Math.max(pos.best ?? -Infinity, 100 * ((pos.got + sh * high * exit) / pos.paid - 1));
-          pos.worst = Math.min(pos.worst ?? Infinity, 100 * ((pos.got + sh * low * exit) / pos.paid - 1));
+          pos.best = Math.max(pos.best ?? -Infinity, 100 * ((pos.got + sh * high * credit) / pos.paid - 1));
+          pos.worst = Math.min(pos.worst ?? Infinity, 100 * ((pos.got + sh * low * credit) / pos.paid - 1));
         }
       }
       const equity = mark(close);

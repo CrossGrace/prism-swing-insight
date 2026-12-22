@@ -74,7 +74,7 @@ export function uncertainty(rows, field, date) {
   });
   return { dates: groups.length, ...percentiles(samples) };
 }
-function summary(run) {
+export function summary(run) {
   const { net, dd, trades, shares, limited, exposure } = run;
   const wins = trades.filter((t) => t.net > 0),
     losses = trades.filter((t) => t.net < 0);
@@ -190,12 +190,14 @@ function controls(days, plans, scores, n, opts = {}) {
   return { randomTime: percentiles(randomTime), shuffledPattern: percentiles(shuffledPattern) };
 }
 
-export function trials(days, policy, features, scores, mode) {
+export function trials(days, policy, features, scores, mode, pooled = true) {
   const results = {};
   const base = days.map((day) => baseline(day, policy));
   const withPattern = patternPlans(base, days, scores);
-  const checks = { price: parity(days, base), pattern: parity(days, withPattern) };
+  const checks = { price: parity(days, base) };
+  if (pooled) checks.pattern = parity(days, withPattern);
   for (const [name, opts] of Object.entries({ price: {}, pattern: {}, ...options })) {
+    if (name === 'pattern' && !pooled) continue;
     const plans =
       name === 'pattern' ? withPattern : days.map((d, i) => strategy(name, policy, d, features[i]));
     const run = simulate(days, plans, opts);
@@ -229,7 +231,11 @@ export function trials(days, policy, features, scores, mode) {
     if (days.some((d) => d.missing)) reasons.push('INCOMPLETE_MINUTES');
     results[name] = { ...stats, sensitivity, reasons, control };
   }
-  const refs = results.pattern.control;
+  const refs = results.pattern?.control ?? {};
+  if (!pooled) {
+    for (const row of Object.values(results)) row.reasons.push('SHUFFLED');
+    return { from: days[0].date, through: days.at(-1).date, checks, refs, patternBetter: null, results };
+  }
   const fixed = Math.max(...[6, 7, 8, 10].map((k) => results['fixed' + k].net));
   for (const row of Object.values(results)) {
     if (!(refs.shuffledPattern && row.net > refs.shuffledPattern.p95)) row.reasons.push('SHUFFLED');
@@ -244,7 +250,33 @@ export function trials(days, policy, features, scores, mode) {
 // distinct ladder fills. This approximation cannot certify minute fills.
 export function longDaily(history, policy) {
   const missing = history.filter((d) => !d.close);
-  if (missing.length || history.length < 62) return { status: 'INPUT_UNAVAILABLE', missing: missing.length };
+  if (missing.length) {
+    // Never bridge a missing corporate-action day. Each contiguous run starts
+    // flat and has its own 61-session warmup. Segments cannot enter combine().
+    const segments = [];
+    let run = [];
+    for (const d of [...history, null]) {
+      if (d?.close) {
+        run.push(d);
+        continue;
+      }
+      if (run.length >= 62)
+        segments.push({
+          from: run[61].date,
+          through: run.at(-1).date,
+          sessions: run.length - 61,
+          paths: longDaily(run, policy).paths,
+        });
+      run = [];
+    }
+    return {
+      status: segments.length ? 'PARTIAL_DAILY_PROXY' : 'INPUT_UNAVAILABLE',
+      missing: missing.length,
+      excluded: missing.map((d) => d.date),
+      segments,
+    };
+  }
+  if (history.length < 62) return { status: 'INPUT_UNAVAILABLE', missing: 0 };
   const paths = {};
   for (const highFirst of [true, false]) {
     const days = history.slice(1).map((d) => {
@@ -318,13 +350,18 @@ export function evaluate({ sets, coverage, digest }, mode) {
     tapes[k] = learn;
     out.symbols[k] = { longDaily: longDaily(daily, k === '005930' ? S1 : R4) };
   }
-  if (codes.some((k) => !coverage[k].complete || !targets[k].length || tapes[k].length <= 61)) return out;
+  // Missing peer sessions block the pooled pattern, not another symbol's
+  // independent price path. Never compress the calendar of a damaged series.
+  const historical = (k) => coverage[k].developmentComplete ?? coverage[k].complete;
+  const ready = (k) => targets[k].length && (mode === 'forward' ? coverage[k].complete : historical(k));
+  if (!codes.some(ready)) return out;
+  const pooled = codes.every((k) => ready(k) && historical(k));
   const dev = mode === 'forward' ? evaluate({ sets, coverage, digest }, 'development') : null;
-  const train = observations(tapes);
-  const current =
-    mode === 'forward' ? observations(Object.fromEntries(codes.map((k) => [k, sets[k].forward]))) : train;
+  const train = pooled ? observations(tapes) : [];
+  const current = pooled && mode === 'forward' ? observations(targets) : train;
   const pool = mode === 'forward' ? [...train, ...current] : train;
   for (const k of codes) {
+    if (!ready(k)) continue;
     const days = targets[k];
     out.symbols[k].optimisticMdeSd = 2.8 / Math.sqrt(days.length);
     const rows = current.filter((r) => r.ticker === k && r.date >= days[0].date);
@@ -336,8 +373,9 @@ export function evaluate({ sets, coverage, digest }, mode) {
     out.symbols[k].trendWarmup = features.filter((f) => !f).length;
     out.symbols[k] = {
       ...out.symbols[k],
-      ...trials(days, k === '005930' ? S1 : R4, features, scores, mode),
+      ...trials(days, k === '005930' ? S1 : R4, features, scores, mode, pooled),
       signals: {
+        status: pooled ? 'AVAILABLE' : 'MISSING_PEER_HISTORY',
         queries: rows.length,
         scored: scores.length,
         matured: matured.length,
@@ -358,7 +396,11 @@ export function evaluate({ sets, coverage, digest }, mode) {
         })),
       },
     };
-    if (dev) {
+    if (out.symbols[k].longDaily.status !== 'DAILY_PROXY_ONLY' || coverage[k].warmupGaps?.length) {
+      out.symbols[k].partial = true;
+      for (const row of Object.values(out.symbols[k].results)) row.reasons.push('PARTIAL_HISTORY');
+    }
+    if (dev?.symbols[k].results) {
       const joined = combine(dev.symbols[k], out.symbols[k], out.symbols[k].longDaily);
       out.symbols[k].combined = joined;
       if (joined)
