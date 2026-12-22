@@ -145,6 +145,13 @@ test('policy captions distinguish the next model from the archived R4 responses'
   assert.equal(title(),'R4 | 모델 미확인');
   r4.modelLabel='Luna 6 · max';
   assert.equal(title(),'R4 | Luna 6 Max');
+  oci.study.modelLabel='Luna 6 · max';
+  oci.pattern.r3={decisionEligible:false,mode:'PAPER_ONLY'};
+  const names=Object.fromEntries(paperRuns({oci}).map(r=>[r.id,r.name]));
+  assert.equal(names.trial,'Point B + Agentic | Luna 6 Max');
+  assert.equal(names.r3,'R3 | Luna 6 Max');
+  assert.equal(names.base,'고정 Point B | 규칙 기반');
+  assert.equal(names.rebound,'반등 확인 | 규칙 기반');
 });
 
 

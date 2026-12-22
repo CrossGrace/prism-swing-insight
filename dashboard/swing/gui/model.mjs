@@ -203,6 +203,8 @@ export function fillTotals(fills) {
   return totals;
 }
 
+export const ruleLabel=name=>name+' | 규칙 기반';
+
 export function policyModelLabel(policy, label, fallback) {
   const name={r4:'R4',r3:'R3',s1:'S1',trial:'Point B + Agentic'}[policy];
   const model=label?.replace(/ · ([a-z])/, (_,initial)=>' '+initial.toUpperCase()) ?? '모델 미확인';
@@ -221,7 +223,7 @@ export function paperRuns(data) {
       source:'저장 원장 · 누적 그래프는 일별 평가액, 목록 수익률은 저장된 요약 기준입니다.'});
   }
   const runs=[];
-  for (const [id,name] of [['base','고정 포인트 B'],['trial','포인트 B + Agentic']]) {
+  for (const [id,name] of [['base',ruleLabel('고정 Point B')],['trial',policyModelLabel('trial',study.modelLabel)]]) {
     const fills=study.days.flatMap(d=>d[id==='base'?'baseFills':'fills'].map(f=>({
       date:d.date,time:/^\d\d:\d\d$/.test(f.time) ? f.time.replace(':','')+'00' : null,
       side:f.side,price:f.price,shares:f.qty,reason:f.reason??null,
@@ -234,11 +236,11 @@ export function paperRuns(data) {
     runs.unshift({...pattern.r4,id:'r4',name:policyModelLabel('r4',pattern.r4.modelLabel),prices,
       source:'평가금 복리 · 가격대별 호가를 적용한 과거 395,920개 조합 중 1위입니다. 9일에 걸쳐 누락된 71분은 제외했습니다. 이후 모의 계좌는 1,000만 원으로 따로 시작합니다.'});
   if (pattern?.r3?.mode==='PAPER_ONLY' && pattern.r3.decisionEligible===false)
-    runs.push({...pattern.r3,id:'r3',name:'R3 · 장중 비교',prices,
+    runs.push({...pattern.r3,id:'r3',name:policyModelLabel('r3',study.modelLabel),prices,
       source:'과거 모의 체결 · 장전 진입 배수와 매시간 유사 패턴을 적용한 독립 비교입니다.'});
   if (pattern) for (const [id,name] of Object.entries(patternNames)) {
     if (id==='base') continue;
-    runs.push({id,name,...pattern.scenarios.normal[id],prices,...pattern.ledgers?.[id],
+    runs.push({id,name:ruleLabel(name),...pattern.scenarios.normal[id],prices,...pattern.ledgers?.[id],
       source:'저장된 청산 내역과 대조한 재생 결과 · 기본 비용 반영'});
   }
   return runs.map(run=>({...run,start:study.from,end:study.to}));

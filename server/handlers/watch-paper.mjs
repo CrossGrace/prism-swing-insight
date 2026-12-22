@@ -115,7 +115,7 @@ export function dailyRun(row,summary,bars) {
   return {...run,id:'daily',dailyOnly:true,observed:row.days};
 }
 
-export async function archiveRuns(dir,ticker,s,audit) {
+export async function archiveRuns(dir,ticker,s,audit,variants=null) {
   requireValue(audit.source===s.source && s.completed===s.expected && s.expected>0 &&
     s.execution==='krx-equities-v1' && s.version===1);
   const rows=await sessions(dir,ticker,s);
@@ -129,10 +129,12 @@ export async function archiveRuns(dir,ticker,s,audit) {
   for(const band of ['normal','stress']) {
     const stress=band==='stress';
     const book=stress?audit.audit.stressFills:audit.audit.fills;
-    for(const key of s.candidateId===384872?['candidate','fixed']:['fixed','candidate']) {
-      const stats=s[band][key];
+    const order=s.candidateId===384872?['candidate','fixed']:['fixed','candidate'];
+    const entries=variants?variants.map((v,i)=>['s1-'+i,v[band].metrics,v[band].fills]):
+      order.map(key=>[key,s[band][key],book[key]]);
+    for(const [key,stats,fills] of entries) {
       let prior='';
-      const events=book[key].map(f=>{
+      const events=fills.map(f=>{
         requireValue(Number.isSafeInteger(f.minute) && date(f.date));
         const time=[Math.floor(f.minute/60),f.minute%60,0].map(x=>String(x).padStart(2,'0')).join('');
         requireValue(keys.has(f.date+time) && prior<=f.date+time);

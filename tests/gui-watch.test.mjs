@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -129,7 +129,7 @@ test('R4 price replay checks policy identity and intraday drawdown independently
   const {watchSnapshot}=await import('../server/handlers/watch-summary.mjs');
   const root=mkdtempSync(join(tmpdir(),'watch-r4-'));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
-  const ticker='012345',day='2026-01-05';
+  const ticker='005930',day='2026-01-05';
   mkdirSync(join(root,ticker));
   const save=(k,v)=>writeFileSync(join(root,ticker,k+'.json'),JSON.stringify(v));
   writeFileSync(join(root,'symbols.json'),JSON.stringify({[ticker]:'Test'}));
@@ -193,6 +193,31 @@ test('R4 price replay checks policy identity and intraday drawdown independently
   const decisions=await snap('agentic-decision');
   assert.equal(decisions.simulation.plans[0].action,'WAIT');
   assert.equal(decisions.additional.plans[0].action,'ALLOW');
+  const r4=JSON.parse(readFileSync(join(root,ticker,'r4-models.json')));
+  const variant=(profile,qty=1)=>{
+    const normal={metrics:metric,fills:[{...events[0],qty},events[1]]};
+    const digest=createHash('sha256').update(JSON.stringify(['005930.S1',profile.digest,normal,normal])).digest('hex');
+    return {digest,normal,stress:normal};
+  };
+  const s1={ticker,version:1,policy:'005930.S1',mode:'PRICE_ONLY_RESEARCH',decisionEligible:false,
+    models:[variant(r4.original),variant(r4.additional)]};
+  save('s1-models',s1);
+  const archived=await snap();
+  assert.equal(archived.s1Status,'COMPLETE');
+  assert.deepEqual(archived.runs.map(r=>r.id),['normal-s1-0','normal-s1-1','normal-candidate','normal-additional',
+    'normal-fixed','stress-s1-0','stress-s1-1','stress-candidate','stress-additional','stress-fixed']);
+  assert.equal(archived.s1[1].modelLabel,'Astra 6.3 · low');
+  assert.ok(Math.abs(archived.s1[1].normal.candidate.net-1)<1e-6);
+  assert.equal((await snap('agentic-decision')).s1[0].plans[0].entryDip,7);
+  for(const patch of [{ticker:'005850'},{decisionEligible:true},{models:s1.models.slice().reverse()},
+    {models:[variant(r4.original),variant(r4.additional,2)]}]){
+    save('s1-models',{...s1,...patch});
+    const rejected=await snap();
+    assert.equal(rejected.s1Status,'UNVERIFIED');
+    assert.equal(rejected.s1,undefined);
+    assert.equal(rejected.runs.length,6);
+    assert.equal(rejected.comparisonStatus,'COMPLETE');
+  }
   const invalidBook=structuredClone(book);
   invalidBook.audit.fills.candidate[0].qty=2;
   for(const args of [[{...other,signals:sim.answers}],[sim],[{...other,costs:{...sim.costs,feeBps:10}}],

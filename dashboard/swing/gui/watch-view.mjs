@@ -1,4 +1,5 @@
 import {renderPaper,decisionHistory,references} from './oci-view.mjs';
+import {policyModelLabel,ruleLabel} from './model.mjs';
 import {plot} from './mi-chart.mjs';
 
 const value=(n,suffix='')=>Number.isFinite(n)?n.toLocaleString('ko-KR',{maximumFractionDigits:2})+suffix:'미확인';
@@ -100,10 +101,12 @@ export function renderWatch({watch:w,view,ticker,paperDecision},{add,panel,butto
   const s=w.simulation, d=w.diagnostic;
   add(hero,'p','관심종목 조회 전용입니다. 이 화면에서는 주문을 전송하지 않습니다.');
   const candidate=s?.candidatePolicy==='R4'?'R4':'R3';
-  const models=[s,w.additional].filter(Boolean);
-  const policyName=study=>study?.modelLabel?'R4 · '+study.modelLabel:candidate+' 장중 비교';
+  const models=[...(w.s1??[]),s,w.additional].filter(Boolean);
+  const policyName=study=>policyModelLabel((study.candidatePolicy??candidate).toLowerCase(),study.modelLabel);
+  if(w.s1Status==='UNVERIFIED')add(hero,'p','S1 원장이 일치하지 않아 S1 결과를 숨겼습니다.','mi-warning');
   if(w.comparisonStatus==='UNVERIFIED')add(hero,'p','모델별 비교 자료가 일치하지 않아 추가 결과를 숨겼습니다.','mi-warning');
   if(s) {
+    if(w.s1)add(hero,'p','S1 · 첫 하락률 7% × 장전 배수 · 매수 간격 0.75% · 장중 반등 확인 · 분할 익절 3·5·7%');
     if(candidate==='R4') add(hero,'p','R4 · 장전에는 전날까지의 가격과 거래량만 사용했습니다. 장중에는 1분·5분 유사 패턴을 반영하고 현금과 보유 주식 평가액을 합쳐 주문 수량을 계산했습니다.');
     add(hero,'strong',(s.from??'—')+' ~ '+(s.to??'—')+' · 과거 장전 판단 '+s.completed+' / '+s.expected+'건');
     for(const study of models)if(study.invalidDates?.length)
@@ -115,18 +118,18 @@ export function renderWatch({watch:w,view,ticker,paperDecision},{add,panel,butto
     if(paperDecision)decisionHistory({panel,add},paperDecision.history);
     else add(hero,'p','정기 모의 판단을 확인할 수 없습니다.');
     if(s?.plans && candidate==='R4') {
-      add(hero,'p','에이전트가 대기해도 R4는 지정가 주문을 허용합니다. 매수 회피와 고위험, 검증 실패 시에는 신규 매수를 막습니다.');
+      add(hero,'p','대기 의견에도 지정가 주문을 허용합니다. 매수 회피와 고위험, 검증 실패 시에는 신규 매수를 막습니다.');
       const box=panel('과거 장전 계획 · 최근 날짜순');
       if(w.additional) {
         const select=add(box,'select');
-        select.setAttribute('aria-label','과거 R4 판단 모델');
+        select.setAttribute('aria-label','과거 정책 및 판단 모델');
         for(const study of models)add(select,'option',policyName(study));
         const body=add(box,'div');
         select.onchange=()=>{body.replaceChildren();showPlans(body,models[select.selectedIndex]);};
         select.onchange();
       } else showPlans(box,s);
       function showPlans(container,study) {
-        table(container,['거래일','의견','R4 매수','하락률'],
+        table(container,['거래일','의견','신규 매수','하락률'],
           study.plans.map(p=>[p.date,p.status==='INVALID'?'검증 실패':decision[p.action]??'—',p.status==='ALLOW'?'허용':'차단',
             p.status==='ALLOW'?pct(p.entryDip):'—']));
       }
@@ -135,11 +138,12 @@ export function renderWatch({watch:w,view,ticker,paperDecision},{add,panel,butto
     return;
   }
   if(w.dailyFrozen)add(hero,'p','일봉 빠른 모의는 이전 기준일의 저장본입니다.');
-  const names={'normal-fixed':'고정 Point B','stress-fixed':'Point B · 비용 상승',daily:'일봉 빠른 모의'};
+  const fixedName=ruleLabel('고정 Point B');
+  const names={'normal-fixed':fixedName,'stress-fixed':fixedName+' · 비용 상승',daily:ruleLabel('일봉 빠른 모의')};
   for(const study of models) {
-    const key=study===s?'candidate':'additional';
+    const key=study===s?'candidate':study===w.additional?'additional':'s1-'+w.s1.indexOf(study);
     names['normal-'+key]=policyName(study);
-    names['stress-'+key]=(study.modelLabel?policyName(study):candidate)+' · 비용 상승';
+    names['stress-'+key]=policyName(study)+' · 비용 상승';
   }
   const runs=(w.runs??[]).map(run=>({...run,name:names[run.id],
     source:run.dailyOnly?
@@ -176,7 +180,7 @@ export function renderWatch({watch:w,view,ticker,paperDecision},{add,panel,butto
       const box=panel(label+' · 체결가 차이 '+value(slip,'bp'));
       const grid=add(box,'div',null,'watch-pair');
       const rows=models.map(study=>[policyName(study),study[band].candidate]);
-      const fixed=['고정 Point B',s[band].fixed];
+      const fixed=[fixedName,s[band].fixed];
       if(w.additional)rows.push(fixed);else rows.unshift(fixed);
       for(const [name,result] of rows) {
         const item=add(grid,'div');
