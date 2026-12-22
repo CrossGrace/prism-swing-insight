@@ -1,0 +1,248 @@
+"""Local-only append of one missing OCI daily receipt after the KRX auction."""
+import argparse
+from functools import cache
+from hashlib import sha256
+from io import BytesIO
+import os
+from pathlib import Path
+import shutil
+import tempfile
+from urllib.request import build_opener, HTTPRedirectHandler
+
+from mi_service.dbv1.core import Fault, Store, check, shift, stamp
+from mi_service.dbv1.intake import preserve
+from mi_service.dbv1.kis_receipt import SYMBOL, _insert_page, _rows
+from mi_service.dbv1.market import materialize
+from mi_service.store import backup, decode, digest, encode, local_day
+from mi_service.kis_collector import SessionCalendar
+from swing_insight.kis_minutes import BASE_URL, MINUTE_PATH, TOKEN_PATH
+from tools.pointb_local import ROOT, minute_client
+from tools.watch_prices import DAILY, HOME, daily_page, token, watch_calendar
+
+ISSUER = 'OCI홀딩스'
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+open_quote = build_opener(_NoRedirect).open
+
+
+def due(store):
+    at = store.clock()
+    check(store.cal.covers(local_day(at)), 'CALENDAR_EXPIRED')
+    return [s.date for s in store.cal.sessions if shift(s.close_at, 900) <= at][-2:]
+
+
+def _capture(store, session, get_client):
+    # Never accept a user-supplied file, receipt time, URL, symbol or price.
+    client = get_client()
+    pages = {}
+
+    def capture(req, **kwargs):
+        endpoint = req.selector.split('?', 1)[0]
+        check(req.full_url.startswith(BASE_URL+'/') and (
+            req.get_method() == 'POST' and req.selector == TOKEN_PATH or
+            req.get_method() == 'GET' and endpoint in (DAILY, MINUTE_PATH)
+            and endpoint not in pages), 'QUOTE_SCOPE')
+        requested = store.clock()
+        with open_quote(req, **kwargs) as response:
+            wire = response.read(524289)
+            seen = store.clock()
+            check(response.status == 200 and len(wire) <= 524288, 'KIS_HTTP')
+        if req.get_method() == 'GET':
+            check(shift(session.close_at, 900) <= requested <= seen, 'RECEIPT_CLOCK')
+            rec = dict(start=session.date, end=session.date, requested_at=requested,
+                       received_at=seen, http=200, sha256=sha256(wire).hexdigest(),
+                       query=req.selector, tr_id=req.get_header('Tr_id'))
+            body = decode(wire)
+            check(body['rt_cd'] == '0' and body['msg_cd'] == 'MCA00000'
+                  and body['output1']['hts_kor_isnm'].strip() == ISSUER, 'ISSUER')
+            pages[endpoint] = rec, body, wire
+        return BytesIO(wire)
+
+    client._opener = capture
+    token(client)
+    day = session.date
+    label = session.close.replace(':', '')+'00'
+    client._minute_page(SYMBOL, day.replace('-', ''), label)
+    auction, minute, evidence = pages[MINUTE_PATH]
+    matches = [r for r in minute['output2'] if r['stck_cntg_hour'] == label
+               and r['stck_bsop_date'] == day.replace('-', '')]
+    check(len(matches) == 1 and matches[0]['cntg_vol'].isdecimal()
+          and int(matches[0]['cntg_vol']) > 0, 'AUCTION_UNCONFIRMED')
+    daily_page(client, SYMBOL, [day], ISSUER)
+    rec, body, wire = pages[DAILY]
+    check(auction['received_at'] <= rec['requested_at'] <= rec['received_at'] <= store.clock(),
+          'RECEIPT_CLOCK')
+    check(len(body['output2']) == 1 and body['output2'][0]['flng_cls_code'] == '00'
+          and body['output2'][0]['stck_clpr'] == matches[0]['stck_prpr']
+          and int(body['output2'][0]['acml_vol']) >= int(matches[0]['cntg_vol']), 'CLOSE_MISMATCH')
+    rows = list(_rows(store, rec, rec['requested_at'], rec['received_at'], body))
+    request = dict(mode='kis-direct-close.v1', calendar=store.rev, receipt=rec, auction=auction)
+    return request, body, wire, rows, minute, evidence
+
+
+def _fingerprint(db):
+    check(db.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
+          and not db.execute('PRAGMA foreign_key_check').fetchone(), 'INTEGRITY')
+    value = sha256()
+    for line in db.iterdump():
+        value.update(line.encode()+b'\n')
+    return value.hexdigest()
+
+
+def _latest(db, session):
+    row = db.execute("""SELECT confirmed,available,ohlcv FROM db1_bars WHERE symbol=? AND interval='1d'
+                        AND end=? AND origin='receipt' ORDER BY available DESC LIMIT 1""",
+                     (SYMBOL, session.close_at)).fetchone()
+    check(not row or row[0], 'QUARANTINED')
+    return row
+
+
+def _append(store, session, capture, expected):
+    request, body, wire, rows, minute, evidence = capture
+    with store.write() as db:
+        check(_fingerprint(db) == expected and store.rev == request['calendar'] ==
+              db.execute('SELECT revision FROM db1_config').fetchone()[0], 'ARCHIVE_CHANGED')
+        check(not db.execute("SELECT 1 FROM db1_runs WHERE status='RUNNING'").fetchone(), 'BUSY')
+        prior = _latest(db, session)
+        if prior and prior['ohlcv'] == rows[0][1][6]:
+            return False
+        check(not prior or prior['available'] < request['receipt']['received_at'], 'STALE')
+        auction = request['auction']
+        seen = request['receipt']['received_at']
+        result = _insert_page(store, db, request, 1, store.clock(), seen, body, wire, rows)
+        check(result['inserted'] == 1 and _latest(db, session)['ohlcv'] == rows[0][1][6], 'NOT_INSERTED')
+        preserve(db, result['run'], 'kis', 2, auction['received_at'], minute, None)
+        db.execute('INSERT OR IGNORE INTO db1_responses VALUES(?,?)',
+                   (auction['sha256'], evidence.decode('utf-8')))
+        key = db.execute('SELECT raw FROM db1_inputs WHERE run=?', (result['run'],)).fetchone()[0]
+        for interval in ('1d', '1w'):
+            materialize(store, db, SYMBOL, interval, store.clock(), 'receipt', required_input=key)
+        check(not db.execute('PRAGMA foreign_key_check').fetchone(), 'ORPHAN')
+        return True
+
+
+def sync(store, day, directory, apply, *, get_client=None):
+    check(store.config.get('kis_receipts') and SYMBOL in store.config['symbols']
+          and not store.config.get('watch_prices') and day in due(store), 'SCOPE')
+    session = store.cal.session(day)
+    with store.read() as db:
+        prior = _latest(db, session)
+        # A same-day reading may precede the final volume. Only recheck it on a later day.
+        if prior and (local_day(prior['available']) != day or local_day(store.clock()) == day):
+            return 'PRESENT'
+    capture = _capture(store, session, get_client or minute_client)
+    if prior and prior['ohlcv'] == capture[3][0][1][6]:
+        return 'UNCHANGED'
+
+    def change(target, expected):
+        return _append(target, session, capture, expected)
+
+    return _rehearse(store, directory, day, change, apply, 'REVISED' if prior else 'INSERTED')
+
+
+def _rehearse(store, directory, label, change, apply, status):
+    size = (store.root/'mi.sqlite3').stat().st_size
+    check(shutil.disk_usage(directory).free > 4*size + 64*1024**2, 'SPACE')
+    folder = Path(tempfile.mkdtemp(prefix=label+'-', dir=directory))
+    backup(store.root, folder/'backup')
+    backup(folder/'backup', folder/'trial')
+    saved = Store(folder/'backup')
+    trial = Store(folder/'trial', store.clock)
+    with saved.read() as db:
+        before = _fingerprint(db)
+    check(change(trial, before), 'RACE')
+    with trial.read() as db:
+        after = _fingerprint(db)
+    check(not change(Store(trial.root, store.clock), after), 'REPLAY')
+    with trial.read() as db:
+        check(_fingerprint(db) == after, 'REPLAY')
+    if not apply:
+        return 'VERIFIED'
+    check(change(store, before), 'RACE')
+    return status
+
+
+def extend_calendar(store, watch, directory, apply):
+    """Replay only validated CTCA0903R pages. No provider calls or pin changes."""
+    check(store.config.get('kis_receipts') and not store.config.get('watch_prices')
+          and watch.config.get('watch_prices') == 1 and store.lane == watch.lane, 'SCOPE')
+    check(store.cal.first == watch.cal.first and store.cal.last <= watch.cal.last
+          and store.cal.sessions == tuple(watch.cal.between(store.cal.first, store.cal.last)), 'CALENDAR_BASE')
+    if store.cal.last == watch.cal.last:
+        return 'PRESENT'
+    cfg = dict(store.config, watch_prices=1)
+    proof = []
+    with watch.read() as db:
+        check(db.execute('SELECT revision FROM db1_config').fetchone()[0] == watch.rev, 'DRIFT')
+        versions = {rev: decode(value) for rev, value in db.execute('SELECT * FROM watch_versions')}
+        versions[watch.rev] = watch.config
+        for rev, received, page in db.execute('SELECT * FROM watch_calendar ORDER BY received'):
+            target = versions[rev]
+            if target['coverage']['to'] <= store.cal.last:
+                continue
+            rows = decode(page)
+            check(stamp(received) == received <= store.clock() and digest(target) == rev, 'CALENDAR_PAGE')
+            # Symbol additions can create extra revisions between two consecutive pages.
+            parents = [v for key, v in versions.items() if v['coverage'] == cfg['coverage']
+                       and v['symbols'] == target['symbols'] and digest(v) == key]
+            check(any(watch_calendar.extend(p, rows) == target for p in parents), 'CALENDAR_CHAIN')
+            cfg = watch_calendar.extend(cfg, rows)
+            proof.append(dict(revision=rev, received=received, rows=rows))
+    del cfg['watch_prices']
+    check(proof and cfg['coverage'] == watch.config['coverage']
+          and SessionCalendar(cfg).sessions == watch.cal.sessions
+          and cfg.get('continuous', {}) == watch.config.get('continuous', {}), 'CALENDAR_INCOMPLETE')
+    cfg['revision'] = 'krx.' + digest([store.rev, proof])
+
+    def change(target, expected):
+        with target.write() as db:
+            check(_fingerprint(db) == expected, 'ARCHIVE_CHANGED')
+            if target.rev == digest(cfg):
+                return False
+            check(db.execute('SELECT revision FROM db1_config').fetchone()[0] == store.rev, 'DRIFT')
+            check(not db.execute("SELECT 1 FROM db1_runs WHERE status='RUNNING'").fetchone(), 'BUSY')
+            db.execute('''CREATE TABLE IF NOT EXISTS db1_calendar_history(
+                revision TEXT PRIMARY KEY, calendar TEXT, proof TEXT, extended TEXT)''')
+            db.execute('INSERT INTO db1_calendar_history VALUES(?,?,?,?)',
+                       (store.rev, encode(store.config), encode(proof), target.clock()))
+            db.execute('UPDATE db1_config SET calendar=?, revision=?', (encode(cfg), digest(cfg)))
+            return True
+
+    return _rehearse(store, directory, 'calendar', change, apply, 'EXTENDED')
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument('--extend-calendar', action='store_true')
+    scope.add_argument('--day', help='Limit to one of the two latest closed sessions')
+    parser.add_argument('--apply', action='store_true')
+    args = parser.parse_args()
+    try:
+        store = Store(ROOT/'archive')
+        check(store.lane == 'archive', 'LANE')
+        folder = ROOT/'close-backups'
+        folder.mkdir(mode=0o700, exist_ok=True)
+        check(not folder.is_symlink() and folder.stat().st_uid == os.getuid()
+              and not folder.stat().st_mode & 0o077, 'PERMISSIONS')
+        if args.extend_calendar:
+            watch = Store(HOME/'market')
+            print(watch.cal.last, extend_calendar(store, watch, folder, args.apply))
+            return 0
+        get_client = cache(minute_client)
+        for day in [args.day] if args.day else due(store):
+            print(day, sync(store, day, folder, args.apply, get_client=get_client))
+    except Exception as exc:
+        print('DB1_CLOSE_FAILED', exc.code if isinstance(exc, Fault) else type(exc).__name__)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -1,0 +1,9 @@
+[Unit]
+Description=PRISM OCI confirmed daily receipt and prior-day revision
+[Service]
+Type=oneshot
+UMask=0077
+Environment=TZ=Asia/Seoul PRISM_DISABLE_SIGNAL_PUBLISH=1
+ExecStart=%h/.local/state/prism-oci-warmup-20261217/python/bin/python -B -m tools.db1_close --apply
+TimeoutStartSec=240
+NoNewPrivileges=true

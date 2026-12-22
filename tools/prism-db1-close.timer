@@ -1,0 +1,10 @@
+[Unit]
+Description=Check missing OCI receipts after close and before the next session
+[Timer]
+OnCalendar=Mon..Fri *-*-* 07:18:00 Asia/Seoul
+OnCalendar=Mon..Fri *-*-* 16:12:00 Asia/Seoul
+OnCalendar=Mon..Fri *-*-* 17:12:00 Asia/Seoul
+AccuracySec=5s
+Persistent=true
+[Install]
+WantedBy=timers.target
