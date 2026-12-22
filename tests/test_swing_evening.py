@@ -82,3 +82,14 @@ def test_evening_rechecks_same_unit():
     for slot in ('19:20','21:20','22:50'):
         assert 'Mon..Fri *-*-* '+slot+':00 Asia/Seoul' in timer
     assert 'Persistent=false' in timer
+
+
+def test_segmented_study_keeps_available_ticker(tmp_path):
+    at = datetime.fromisoformat('2026-12-23T21:20:00+09:00')
+    symbols = {'005930': {'segments': [{}, {'results': {'S1': {}}}]},
+               '005850': {'segments': [{'results': {}}]}}
+    data = dict(mode='forward', holdout='LOCKED', decisionEligible=False,
+                digest='fixture', status='CONTINUE_CAPTURE', symbols=symbols)
+    evening.publish(tmp_path, 'forward', at, json.dumps(data))
+    saved = json.loads((tmp_path/'forward.json').read_bytes())
+    assert saved['tickerStatus'] == {'005930': 'CONTINUE_CAPTURE', '005850': 'INPUT_UNAVAILABLE'}

@@ -19,7 +19,9 @@ def publish(root, mode, at, raw):
             or result.get('status') not in ('CONTINUE_CAPTURE','INPUT_UNAVAILABLE')):
         raise ValueError('research boundary')
     result['tickerStatus'] = {
-        code: 'CONTINUE_CAPTURE' if row.get('results') else 'INPUT_UNAVAILABLE'
+        code: 'CONTINUE_CAPTURE' if (
+            row.get('results') or any(segment.get('results') for segment in row.get('segments', []))
+        ) else 'INPUT_UNAVAILABLE'
         for code, row in result.get('symbols', {}).items()
     }
     latest = root/(mode+'.json')

@@ -8,15 +8,21 @@ head=$(git rev-parse HEAD) || exit 6
 [[ "$head" == "$sha" ]] || exit 6
 git diff --quiet --ignore-submodules=none HEAD -- || exit 6
 git diff --cached --quiet HEAD -- || exit 6
-# Include ignored files too. Never import unsigned code or follow symlinks.
-extra=$(git -c core.quotePath=false ls-files --others) || exit 6
-if [[ -n "$extra" ]]; then
-    while IFS= read -r path; do
+# Include ignored files, keep raw names NUL-delimited and propagate either
+# pipeline failure via pipefail. Reject executable, importable and configuration inputs.
+extra=$(
+    git ls-files --others -z | while IFS= read -r -d '' path; do
         [[ -f "$path" && ! -L "$path" && ! -x "$path" ]] || exit 6
-        case "${path,,}" in
-            *.py|*.pyc|*.pyo|*.so|*.pth|*.sh|*.js|*.mjs|*.cjs|*.node|*.env|*/node_modules/*|node_modules/*) exit 6 ;;
+        case "/${path,,}" in
+            */node_modules/*|*/__pycache__/*|*/.env*) exit 6 ;;
+            *.py|*.pyw|*.pyc|*.pyo|*.pyz|*.pth|*.so|*.so.*|*.pyd|*.dll|*.dylib|*.egg|*.whl|*.zip) exit 6 ;;
+            *.js|*.mjs|*.cjs|*.jsx|*.ts|*.mts|*.cts|*.tsx|*.node|*.wasm|*.sh|*.bash|*.exe) exit 6 ;;
+            *.env|*.json|*.jsonc|*.yaml|*.yml|*.toml|*.ini|*.cfg|*.conf|*.config|*/.npmrc|*/.node_repl_history) exit 6 ;;
+            *) printf 1 ;;
         esac
-    done <<< "$extra"
+    done
+) || exit 6
+if [[ -n "$extra" ]]; then
     export PRISM_SWING_UNTRACKED=1
 fi
 py="$HOME/.local/share/prism-swing/venv/bin/python"

@@ -1,6 +1,8 @@
 from pathlib import Path
 import subprocess
 
+import pytest
+
 from tools.swing_services.units import render
 
 
@@ -8,12 +10,15 @@ def test_independent_titles_timer_and_late_monitor(tmp_path):
     render(tmp_path, 'c'*40)
     assert '08..23:*' in (tmp_path/'prism-oci-monitor.timer').read_text()
     timer = (tmp_path/'prism-kis-titles.timer').read_text()
-    assert '08:33:00 Asia/Seoul' in timer and 'Persistent=false' in timer
+    assert 'OnCalendar=Mon..Fri *-*-* 08:33:00 Asia/Seoul' in timer and 'Persistent=false' in timer
     unit = (tmp_path/'prism-kis-titles.service').read_text()
     assert 'Restart=no' in unit and 'RuntimeMaxSec=115' in unit and 'live' not in unit
+    assert all('kis-titles' not in path.read_text() for path in tmp_path.glob('prism-oci-*'))
 
 
-def test_launch_pinned_tree(tmp_path):
+@pytest.mark.parametrize('blocked', ['mod.py', 'mod.pyc', '.env', 'package.json', 'node_modules/foo/readme.txt',
+                                     'settings.yaml', 'run.log', 'alias.txt', 'git-error'])
+def test_launch_pinned_tree(tmp_path, monkeypatch, blocked):
     import os
     def git(*args):
         return subprocess.check_output(['git',*args],cwd=repo,text=True).strip()
@@ -36,12 +41,26 @@ def test_launch_pinned_tree(tmp_path):
                               cwd=folder,env=dict(os.environ,HOME=str(tmp_path),PWD=str(folder)),
                               capture_output=True,text=True)
     assert launch('kis-titles').stdout.strip() == '-B -m tools.kis_titles daily 0'
-    (repo/'note.txt').write_text('extra')
+    for name in ('note.txt', 'note"1.txt', 'line\nbreak.log', 'scratch.tmp', 'image.png', 'note'):
+        (repo/name).write_text('extra')
     assert launch().stdout.strip() == '-B -m tools.swing_session monitor 1'
     (repo/'tracked.py').write_text('changed')
     assert launch().returncode == 6
     (repo/'tracked.py').write_text('pass')
-    (repo/'mod.py').write_text('pass')
+    if blocked == 'git-error':
+        shim = py.parent/'git'
+        shim.write_text('#!/bin/bash\nif [[ $1 == ls-files ]]; then exit 128; fi\nexec /usr/bin/git "$@"')
+        shim.chmod(0o700)
+        monkeypatch.setenv('PATH', str(py.parent)+':'+os.environ['PATH'])
+    else:
+        path = repo/blocked
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if blocked == 'alias.txt':
+            path.symlink_to('note.txt')
+        else:
+            path.write_text('pass')
+        if blocked == 'run.log':
+            path.chmod(0o700)
     assert launch().returncode == 6
-    git('add','mod.py')
+    git('add','note.txt')
     assert launch().returncode == 6
