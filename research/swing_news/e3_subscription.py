@@ -74,11 +74,10 @@ def _answer(out, err):
             e3._check(event["type"] in ("item.started", "item.updated", "item.completed")
                       and item["type"] in ("reasoning", "agent_message"), "UNEXPECTED_TOOL")
             if item["type"] == "agent_message" and event["type"] == "item.completed":
-                answers.append(json.loads(item["text"], object_pairs_hook=e3._unique))
+                answers.append(item["text"])
     e3._check(models == {e3.MODEL} and efforts == {e3.EFFORT}, "MODEL_MISMATCH")
-    answer, = answers
-    e3._check(type(answer) is dict and set(answer) == {"action"}, "INVALID_RESPONSE")
-    return dict(answer, model=models.pop(), effort=efforts.pop())
+    raw, = answers
+    return dict(action=e3._action(raw), model=models.pop(), effort=efforts.pop(), raw=raw)
 
 
 def run_one(*, ready, **request):

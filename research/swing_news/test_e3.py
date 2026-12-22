@@ -593,3 +593,69 @@ def test_subscription_status_cannot_override_invalid_runtime_metadata(sub):
     with pytest.raises(RuntimeError, match="E3_STOPPED"):
         run(**args, arm="price")
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("expected", [False, True])
+def test_response_cannot_change_before_first_export(case, expected):
+    args, _ = case
+    row = e3.run_one(**args, arm="price")
+    assert row["action"] == "ALLOW"
+    with e3._ledger() as db:
+        db.execute("UPDATE e3 SET result=?", (store.canonical(dict(row, action="AVOID")),))
+    db.close()
+    with pytest.raises(ValueError, match="RESPONSE_CHANGED"):
+        export(args, expected=expected)
+
+
+def test_original_message_retained_without_cli_transcript(sub):
+    run, args, options, _, _ = sub
+    raw = '{ "action" : "WAIT" }\n'
+    options["events"][2]["item"]["text"] = raw
+    options["events"].insert(2, dict(type="item.completed", item=dict(type="reasoning", text="PRIVATE")))
+    row = run(**args, arm="price")
+    with e3._ledger() as db:
+        original, digest = db.execute("SELECT raw,digest FROM e3_responses").fetchone()
+        started, = db.execute("SELECT started FROM e3").fetchone()
+        assert original == raw
+        assert digest == store.digest([started, row, raw])
+        for query in ("DELETE FROM e3_responses", "UPDATE e3_responses SET raw='changed'",
+                      "INSERT OR REPLACE INTO e3_responses SELECT * FROM e3_responses"):
+            with pytest.raises(sqlite3.IntegrityError, match="IMMUTABLE_RESPONSE"):
+                db.execute(query)
+    db.close()
+    assert export(args) == [row]
+    assert "raw" not in row and "PRIVATE" not in json.dumps(row)
+
+
+@pytest.mark.parametrize("alter", ["raw", "digest", "missing", "downgrade", "orphan"])
+def test_untrusted_receipt_or_status_blocks_export(case, alter):
+    args, _ = case
+    row = e3.run_one(**args, arm="price")
+    with e3._ledger() as db:
+        if alter == "orphan":
+            db.execute("DELETE FROM e3")
+        elif alter == "downgrade":
+            row.update(status="MISSING", action=None)
+            db.execute("UPDATE e3 SET result=?, complete=0", (store.canonical(row),))
+        elif alter == "missing":
+            db.execute("DROP TRIGGER frozen_response_DELETE")
+            db.execute("DELETE FROM e3_responses")
+        else:
+            db.execute("DROP TRIGGER frozen_response_UPDATE")
+            # Even a whitespace-only change must break the receipt.
+            db.execute(f"UPDATE e3_responses SET {alter}={alter} || ' '")
+    db.close()
+    with pytest.raises(ValueError, match="RESPONSE_"):
+        export(args)
+
+
+def test_adapter_cannot_contradict_original(case):
+    args, _ = case
+    def bad(*a, **kw):
+        return dict(args["ask"](*a, **kw), raw='{"action":"AVOID"}')
+    with pytest.raises(RuntimeError, match="E3_STOPPED"):
+        e3.run_one(**dict(args, ask=bad), arm="price")
+    assert export(args)[0]["status"] == "MISSING"
+    with e3._ledger() as db:
+        assert not db.execute("SELECT 1 FROM e3_responses").fetchone()
+    db.close()

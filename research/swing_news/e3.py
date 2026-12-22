@@ -191,6 +191,30 @@ def _require_v2(db):
     _check({"manifest", "started"} <= columns, "E3_LEDGER_VERSION")
 
 
+def _init_responses(db):
+    # Do not manufacture evidence from existing decisions, even on first export.
+    if db.execute("PRAGMA table_info(e3_responses)").fetchone():
+        return
+    _check(not db.execute("SELECT 1 FROM e3").fetchone(), "E3_LEDGER_VERSION")
+    db.execute("""CREATE TABLE e3_responses(
+        stage INTEGER, ticker TEXT, day TEXT, arm TEXT, raw TEXT NOT NULL, digest TEXT NOT NULL,
+        PRIMARY KEY(stage,ticker,day,arm))""")
+    for verb in ("UPDATE", "DELETE", "INSERT"):
+        # REPLACE can bypass a DELETE trigger when recursive triggers are off.
+        guard = """WHEN EXISTS(SELECT 1 FROM e3_responses WHERE stage=NEW.stage
+                   AND ticker=NEW.ticker AND day=NEW.day AND arm=NEW.arm)""" if verb == "INSERT" else ""
+        db.execute(f"""CREATE TRIGGER frozen_response_{verb} BEFORE {verb} ON e3_responses
+                       {guard} BEGIN SELECT RAISE(ABORT,'IMMUTABLE_RESPONSE'); END""")
+
+
+def _action(raw):
+    _check(type(raw) is str and len(raw) <= 256, "INVALID_RESPONSE")
+    answer = json.loads(raw, object_pairs_hook=_unique)
+    _check(type(answer) is dict and set(answer) == {"action"}
+           and answer["action"] in ("ALLOW", "WAIT", "AVOID"), "INVALID_RESPONSE")
+    return answer["action"]
+
+
 def _reserve(db, row, limit, ready):
     price_hash, news_hash, frozen_sha = row["priceHash"], row["newsHash"], row["frozenSha"]
     with db:
@@ -200,6 +224,7 @@ def _reserve(db, row, limit, ready):
             prices TEXT, news TEXT, result TEXT, complete INTEGER DEFAULT 0, manifest TEXT, started TEXT,
             PRIMARY KEY(stage,ticker,day,arm))""")
         _require_v2(db)
+        _init_responses(db)
         _check(not db.execute("SELECT 1 FROM e3 WHERE complete IS NOT 1").fetchone(), "E3_STOPPED")
         stage, arm = row["stage"], row["arm"]
         _check(not db.execute("SELECT 1 FROM e3 WHERE stage>? OR "
@@ -257,21 +282,29 @@ def run_one(*, stage, ticker, days, sessions, arm, ask, ready, manifest, manifes
             row["receivedAt"] = received.isoformat()
             _check(0 <= (received - start).total_seconds() <= 60, "RESPONSE_TIMEOUT")
             _check(store.digest(payload) == row["inputHash"], "INPUT_CHANGED")
-            _check(type(answer) is dict and set(answer) == {"action", "model", "effort"}
-                   and answer["model"] == MODEL and answer["effort"] == EFFORT
-                   and answer["action"] in ("ALLOW", "WAIT", "AVOID"), "INVALID_RESPONSE")
+            _check(type(answer) is dict and set(answer) - {"raw"} == {"action", "model", "effort"}
+                   and answer["model"] == MODEL and answer["effort"] == EFFORT, "INVALID_RESPONSE")
+            # The subscription adapter returns the exact final message. Synthetic
+            # adapters may instead supply only a structured action.
+            raw = answer["raw"] if "raw" in answer else store.canonical({"action": answer["action"]})
+            _check(_action(raw) == answer["action"], "INVALID_RESPONSE")
             row.update(status="OK", action=answer["action"])
         except Exception:
             # Never leak provider messages or retry an ambiguous dispatch.
             raise RuntimeError("E3_STOPPED") from None
         finally:
             with db:
+                if row["status"] == "OK":
+                    # A single commit binds the original response and its input
+                    # to the reservation before the caller can see the decision.
+                    db.execute("INSERT INTO e3_responses VALUES(?,?,?,?,?,?)",
+                               (stage, ticker, row["day"], arm, raw, store.digest([start.isoformat(), row, raw])))
                 db.execute("UPDATE e3 SET result=?,complete=? WHERE rowid=?",
                            (store.canonical(row), row["status"] == "OK", reservation))
     return row
 
 
-def _check_result(row, expected, reserved, started, complete):
+def _check_result(row, expected, reserved, started, complete, raw, digest):
     received = row["receivedAt"]
     if started is not None:
         start = datetime.fromisoformat(started)
@@ -282,11 +315,15 @@ def _check_result(row, expected, reserved, started, complete):
         end = datetime.fromisoformat(received)
         _check(started is not None and received == end.astimezone(store.KST).isoformat()
                and end <= _now(), "RECEIPT_TIME")
-    if complete == 1:
-        _check(received is not None and 0 <= (end-start).total_seconds() <= 60
-               and row["action"] in ("ALLOW", "WAIT", "AVOID"), "INVALID_RESPONSE")
-        expected.update(status="OK", action=row["action"])
     expected["receivedAt"] = received
+    if complete == 1:
+        _check(received is not None and 0 <= (end-start).total_seconds() <= 60, "INVALID_RESPONSE")
+        _check(raw is not None and digest is not None, "RESPONSE_MISSING")
+        expected.update(status="OK", action=_action(raw))
+        _check(row["action"] == expected["action"] and digest == store.digest([started, expected, raw]),
+               "RESPONSE_CHANGED")
+    else:
+        _check(raw is None and digest is None, "RESPONSE_CHANGED")
     _check(complete in (0, 1) and store.canonical(row) == store.canonical(expected), "INPUT_CHANGED")
 
 
@@ -297,10 +334,16 @@ def export_decisions(stage, *, manifest, manifest_hash, frozen_sha=None, c3=None
     rows = []
     paired = set()
     with closing(_ledger(readonly=True)) as db:
+        db.execute("BEGIN")
         _require_v2(db)
-        for ticker, day, arm, reserved, started, frozen, prices, news, source, result, complete in db.execute(
-                """SELECT ticker,day,arm,reserved,started,frozen,prices,news,manifest,result,complete
-                   FROM e3 WHERE stage=? ORDER BY rowid""", (stage,)):
+        _check(db.execute("PRAGMA table_info(e3_responses)").fetchone(), "E3_LEDGER_VERSION")
+        _check(not db.execute("""SELECT 1 FROM e3_responses LEFT JOIN e3 USING(stage,ticker,day,arm)
+                                WHERE stage=? AND e3.rowid IS NULL""", (stage,)).fetchone(), "RESPONSE_ORPHAN")
+        for record in db.execute(
+                """SELECT ticker,day,arm,reserved,started,frozen,prices,news,manifest,result,complete,raw,digest
+                   FROM e3 LEFT JOIN e3_responses USING(stage,ticker,day,arm)
+                   WHERE stage=? ORDER BY e3.rowid""", (stage,)):
+            ticker, day, arm, reserved, started, frozen, prices, news, source, result, complete, raw, digest = record
             _check(ticker in tapes and frozen == frozen_sha and source == manifest_hash, "STAGE_LOCK")
             days = [r for r in tapes[ticker] if r["date"] <= day]
             history = _history(stage, ticker, days, calendar, calendar=calendar)
@@ -311,7 +354,8 @@ def export_decisions(stage, *, manifest, manifest_hash, frozen_sha=None, c3=None
                 _check((ticker, day, "price") in paired, "UNPAIRED_PRICE")
             if arm == "maskedPriceNews":
                 _check((ticker, day, "priceNews") in paired, "UNPAIRED_NEWS")
-            _check_result(json.loads(result, object_pairs_hook=_unique), expected, reserved, started, complete)
+            _check_result(json.loads(result, object_pairs_hook=_unique), expected, reserved, started,
+                          complete, raw, digest)
             if complete:
                 paired.add((ticker, day, arm))
             rows.append(expected)
