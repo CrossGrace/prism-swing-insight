@@ -317,6 +317,12 @@ def link(home,ticker,at,store=None,*,include_reconstructed=False):
 def replay(home,ticker,policy,at,store,previous,initial=None):
     sessions = window(store,at)
     today = at.date().isoformat()
+    if initial is not None:
+        # Link the last marked session before the next open. Never invent a
+        # preopen turn or change the clock used by scheduled/manual updates.
+        if sessions and sessions[-1].open_at>instant(at.isoformat()):
+            sessions=sessions[:-1]
+        require(sessions and initial['beforeLink']['date']==sessions[-1].date)
     target = sessions[-1].date
     require(target>=FIRST and ticker in store.config['symbols'])
     publication = read(home/ticker/'prices.json')
@@ -326,6 +332,10 @@ def replay(home,ticker,policy,at,store,previous,initial=None):
     if target==today:
         require(cutoff>=instant(today+'T07:30:00+09:00'))
     require(cutoff<=instant(at.isoformat()) and local_day(cutoff)>=target)
+    if initial is not None:
+        saved_cutoff=instant(initial['beforeLink']['asOf'])
+        require(local_day(saved_cutoff)==target and saved_cutoff<=cutoff)
+        cutoff=saved_cutoff
     dest = folder(home,ticker)
     first = S1_FIRST if policy=='s1' else FIRST
     rows,skipped,models = [],[],[]
