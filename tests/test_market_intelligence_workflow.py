@@ -61,9 +61,22 @@ class MarketIntelligenceWorkflowTests(unittest.TestCase):
             self.assertIn("steps.calendar.outputs.mode != ''", condition)
             self.assertIn("steps.calendar.outputs.mode != 'closed'", condition)
         self.assertIn("github.event_name == 'schedule'", self.steps["Record A1 pre-open decisions"]["if"])
-        self.assertIn("github.event.schedule == '50 23 * * *'", self.steps["Record A1 pre-open decisions"]["if"])
+        self.assertIn("github.event.schedule == '20 23 * * *'", self.steps["Record A1 pre-open decisions"]["if"])
         self.assertIn("steps.calendar.outputs.mode == 'backfill'", self.steps["Collect shared macro indicators and executive summary"]["if"])
         self.assertIn("steps.calendar.outputs.mode == 'agent-replay'", self.steps["Generate a retrospective OCI A1 decision"]["if"])
+
+    def test_late_primary_schedule_is_skipped_before_any_collection(self):
+        self.assertIn("20 23 * * *", [entry["cron"] for entry in self.workflow["on"]["schedule"]])
+        calendar = self.steps["Resolve KRX and US trading sessions"]
+        run = calendar["run"]
+        guard = run.index('[ "$MARKET_CRON" = "20 23 * * *" ]')
+        self.assertIn('[ "$TRIGGER" = "schedule" ]', run[:guard + 40])
+        self.assertIn('-ge 900', run[guard:guard + 80])
+        # The skip exits before installing the calendar and without setting a mode,
+        # so collection, cache and artifact steps are all skipped.
+        self.assertLess(guard, run.index("pip install"))
+        self.assertNotIn("GITHUB_OUTPUT", run[guard:run.index("pip install")])
+        self.assertEqual(calendar["env"]["MARKET_CRON"], "${{ github.event.schedule }}")
 
     def test_branch_fixture_matches_side_effect_policy(self):
         cases = json.loads(FIXTURE.read_text())
@@ -78,7 +91,7 @@ class MarketIntelligenceWorkflowTests(unittest.TestCase):
                     "artifact_upload": active and bool(mode) and mode != "closed",
                     "macro_collection": active and mode in ("daily", "backfill"),
                     "briefing_collection": active and mode == "daily",
-                    "a1_collection": active and mode == "daily" and case["event"] == "schedule" and case["schedule"] == "50 23 * * *",
+                    "a1_collection": active and mode == "daily" and case["event"] == "schedule" and case["schedule"] == "20 23 * * *",
                     "retrospective": active and mode == "agent-replay",
                 }
                 for side_effect, result in expected.items():
