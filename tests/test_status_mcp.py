@@ -1,5 +1,7 @@
 """Optional local TLS integration test using only the saved dashboard."""
 import asyncio
+import hashlib
+import json
 import os
 from pathlib import Path
 import secrets
@@ -109,6 +111,66 @@ async def check_session(tls, url, token):
                     page = await get("snapshot", **args, offset=d["next"])
                     assert page["sha256"] == d["sha256"]
                 assert (await get("snapshot", **args, section="absent"))["status"] == "MISSING"
+
+
+def test_health_system_and_paging(monkeypatch):
+    system = {"state": "warn", "groups": [{"id": "storage"}]}
+    saved = {"rows": {"storage": {"detail": "x" * 13000}}, "system": system}
+
+    async def fake_get(client, url, params):
+        assert url.endswith("/api/gui/v1/health") and params is None
+        return httpx.Response(200, json={**saved, "system": {**system, "access_token": "hidden"}})
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
+    assert set(tools) == {"health", "watchlist", "snapshot", "real_account"}
+    assert all(t.annotations.readOnlyHint for t in tools.values())
+    assert not tools["health"].inputSchema.get("required")
+    assert asyncio.run(server.health())["data"] == saved
+    assert asyncio.run(server.health(section="system"))["data"] == system
+    assert asyncio.run(server.health(section="system.groups.0.id"))["data"] == "storage"
+    assert asyncio.run(server.health(section="system.access_token"))["status"] == "MISSING"
+    with pytest.raises(ValueError):
+        asyncio.run(server.health(section="x" * 161))
+
+    saved["rows"]["storage"]["detail"] = "x" * 80000
+    first = asyncio.run(server.health())
+    second = asyncio.run(server.health(offset=first["next"]))
+    assert second["next"] is None
+    encoded = first["jsonFragment"] + second["jsonFragment"]
+    assert first["sha256"] == second["sha256"] == hashlib.sha256(encoded.encode()).hexdigest()
+    assert json.loads(encoded) == saved
+    saved["system"]["state"] = "unknown"
+    assert asyncio.run(server.health(offset=first["next"]))["sha256"] != first["sha256"]
+
+
+def test_live_run_uses_only_restricted_oci_board(monkeypatch):
+    run = {"restricted": True, "status": {"state": "ok", "mode": "DRY_RUN"}}
+    original = {"view": "live-status", "live": {"run": run, "items": ["unrelated"]}}
+    board = original
+
+    async def fake_get(client, url, params):
+        assert url.endswith("/api/gui/v1/snapshot")
+        if params == {"ticker": "010060", "view": "live-status"}:
+            return httpx.Response(200, json={**params, "account": {"state": "mock"}})
+        assert params == {"view": "live-status"}
+        assert "sec-fetch-site" not in client.headers
+        return httpx.Response(200, json=board)
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+
+    def lookup(section="live.run", ticker="010060"):
+        return asyncio.run(server.snapshot(ticker, "live-status", section))
+
+    assert lookup("account")["data"] == {"state": "mock"}
+    result = lookup()
+    assert result["data"] == run and result["request"]["ticker"] == "010060"
+    assert lookup("live.run.status.mode")["data"] == "DRY_RUN"
+    assert lookup(ticker="005930")["status"] == "MISSING"
+    for patch in ({"ticker": "005930"}, {"view": "live-policy"}, {"live": {}},
+                  {"live": {"run": {"restricted": False}}}, {"live": {"run": {"restricted": 1}}}):
+        board = {**original, **patch}
+        assert lookup()["status"] == "MISSING"
 
 
 def test_saved_snapshot(monkeypatch):

@@ -1,4 +1,6 @@
-const states = {ok:'정상',warn:'주의',error:'장애',unknown:'미확인',wait:'대기'};
+import {modes,preflightName} from './model.mjs';
+
+const states = {ok:'정상',warn:'주의',error:'장애',unknown:'미확인',wait:'대기',info:'참고'};
 const titles = {
   quick:'외부 접속 · 웹 및 MCP', mcp:'MCP · 인증 및 관심종목 조회', services:'WSL 서비스 및 예약', disk:'디스크 여유', storage:'DB 무결성 · 백업', gui:'대시보드 API',
   db1:'DB1 일봉', watch:'관심종목 시세', archive:'시황 보관소 · OCI 차트', schedule:'장전 작업 예약',
@@ -39,8 +41,15 @@ const help = {
   waiting:'오늘 검사 시각까지 대기합니다.', closed:'휴장일입니다. 다음 거래일에 확인합니다.',
   space:'디스크 여유가 5GB 미만입니다. 저장 공간을 확인하십시오.',
 };
-// A fault is a row that failed. A warning needs a look, and an empty book before the open is only expected.
+const severity=['error','warn','unknown'];
 export function healthTally(data) {
+  if (data?.system) {
+    const {state,counts}=data.system;
+    const parts=severity.filter(key=>counts[key]>0).map(key=>states[key]+' '+counts[key]+'건');
+    if(state==='unknown'&&parts.length>1)return {state,text:'시스템 미확인',note:'아래에 저장된 점검 결과를 표시합니다.'};
+    return {state,text:'시스템 '+(parts.join(' · ')||states[state]||'미확인'),note:''};
+  }
+  // Compatibility for older snapshots without a shared verdict.
   if (!data?.rows || data.stale) return {state:'unknown',text:'시스템 미확인',note:''};
   const rows = Object.entries(data.rows).filter(([,row]) => !row.recoveredAt);
   const count = state => rows.filter(([,row]) => row.state === state).length;
@@ -55,7 +64,11 @@ export function healthTally(data) {
     note:empty.length ? '장 시작 전 빈 호가 '+empty.length+'건은 거래가 없으면 생길 수 있는 상태이며 장애로 세지 않습니다.' : ''};
 }
 
-const clock = s => s ? s.slice(5,10)+' '+s.slice(11,19) : '미확인';
+function clock(s) {
+  const ms=Date.parse(s);
+  if(!Number.isFinite(ms))return '미확인';
+  return new Date(ms+32400000).toISOString().slice(5,19).replace('T',' ');
+}
 const won = n => Number.isFinite(n) ? n.toLocaleString('ko-KR')+'원' : '미확인';
 
 function summary(id, {values:v, state, reason, recoveredAt}) {
@@ -100,6 +113,64 @@ function readiness(d){
   if(d.rows.final?.state==='wait')return '대기';
   return '보류';
 }
+function showSystem(add,body,{groups,oci,indicators},opened){
+  function details(key,label,value,state,lines){
+    const item=add(body,'details');
+    const head=add(item,'summary');
+    head.dataset.check=key;
+    head.dataset.state=state;
+    add(head,'span',label);
+    add(head,'b',value);
+    add(item,'p',lines.join('\n'));
+    item.open=opened.has(key);
+    item.ontoggle=()=>{if(item.isConnected)item.open?opened.add(key):opened.delete(key);};
+  }
+  const active=groups.filter(g=>g.state!=='info');
+  if(active.length)add(body,'h3','원인별 점검 결과');
+  for(const g of active){
+    const rowNames=g.rows.map(id=>titles[id]).filter(t=>t&&!g.label.includes(t));
+    const line=add(body,'div',null,'health-cause');
+    line.dataset.state=g.state;
+    add(line,'b',states[g.state]);
+    add(line,'span',g.label);
+    if(rowNames.length||g.at)add(line,'small',[...rowNames,g.at&&clock(g.at)].filter(Boolean).join(' · '));
+  }
+  const history=groups.filter(g=>g.state==='info');
+  if(history.length)details('history','참고 기록',history.length+'건','info',
+    history.map(g=>g.label+(g.at?' · '+clock(g.at):'')));
+  if(indicators){
+    const entries=Object.entries(indicators);
+    const names={NASDAQCOM:'나스닥',SP500:'S&P 500',VIXCLS:'VIX',DEXKOUS:'원달러',DGS2:'미 국채 2년',
+      DGS10:'미 국채 10년',CPIAUCSL:'소비자물가',UNRATE:'실업률',DFEDTARU:'미 기준금리 상단'};
+    const issue=groups.find(g=>g.id==='fred');
+    details('fred','거시경제 차트 · FRED','관측일 및 수집 시각',issue?.state||'info',
+      ['지수는 미국 일별 종가입니다. 발표 대기는 직전 미국 평일 기준이며 휴장일은 반영하지 않습니다.',
+      ...entries.map(([id,r])=>[names[id.slice(5)]||id,r.latest||'관측일 미확인','수집 '+clock(r.received),
+        r.error?'수집 실패':r.delayed?'수집 지연':r.awaiting?'발표 대기':null].filter(Boolean).join(' · '))]);
+  }
+  if(!oci)return;
+  add(body,'h3','OCI홀딩스 · 실시간 시세와 실주문 준비');
+  const {feed:f,executor:e,preflight:p,ledger:l,alert:a}=oci;
+  const status=(value,yes,no)=>value==null?'미확인':value?yes:no;
+  details('oci-feed','실시간 시세',states[f.state],f.state,[
+    '연결 '+status(f.connected,'정상','끊김')+' · 호가 '+status(f.depth,'확인','없음'),
+    '시세 수신 '+clock(f.receivedAt)+' · 마지막 체결 '+clock(f.tradeAt),
+    '변동성 완화장치 '+status(f.vi,'발동','미발동')+' · 거래 정지 '+status(f.halted,'해당','없음')]);
+  details('oci-executor','주문 실행기',states[e.state]+' · '+(modes[e.mode]||'모드 미확인'),e.state,[
+    '기록 '+clock(e.at)+' · '+({r4:'R4','one-share-test':'1주 시험'}[e.policy]||'정책 미확인'),
+    '잔고 대조 '+status(e.reconciled,'일치','불일치')+' · 당일 승인 '+status(e.armed,'확인','없음'),
+    '원장 오류 '+(l.errors==null?'미확인':l.errors+'건')+' · 미해결 '+status(l.unresolved,'있음','없음'),
+    ...(l.lastErrorAt?['최근 오류 '+clock(l.lastErrorAt)]:[]),
+    '시험 알림 전송 '+status(a.delivered,'확인','실패')+(a.at?' · '+clock(a.at):'')]);
+  const checks=ids=>ids.map(id=>preflightName(id)||'기타 항목').join(', ');
+  details('oci-preflight','실주문 사전점검',({GO:'통과 기록',NO_GO:'실행 금지'}[p.decision]||'미확인'),
+    p.decision==='NO_GO'?'warn':'unknown',[
+      '기록 '+clock(p.at)+(p.passed!=null?' · '+p.passed+'/'+p.total+' 통과':''),
+      ...(p.failed.length?['실패 · '+checks(p.failed)]:[]),
+      ...(p.unknown.length?[p.unknown.length===p.total?'전체 '+p.total+'개 항목 미확인':'미확인 · '+checks(p.unknown)]:[]),
+      '저장된 점검 결과입니다. 현재 주문 가능 여부는 별도로 확인해야 합니다.']);
+}
+
 function showEvidence(add,body,data,panel,opened){
   const {orderSchedule:r,paperSummary:s,calendar,oci}=data;
   if(r?.state!=='EXPIRED'){
@@ -110,6 +181,7 @@ function showEvidence(add,body,data,panel,opened){
       '예약 조회 '+clock(r?.checkedAt)+(r?.startedAt?' · 시작 '+clock(r.startedAt):'')+(r?.eventAt?' · 기록 '+clock(r.eventAt):'')+
       '\n모의 보류와 별개로 실행될 수 있습니다.');
   }
+  if(data.system)showSystem(add,body,data.system,opened);
   if(!s)return;
   add(body,'h3',summaryText(s)+' · OCI 종합 '+readiness(data));
   const table=add(body,'section',null,'evidence');
@@ -176,14 +248,15 @@ export function mountHealth(add) {
   function paint(data) {
     const {state,text,note} = healthTally(data);
     toggle.dataset.state = state;
-    const accountOnly = !data?.stale && state === 'unknown' && data?.rows?.account.reason === 'unconfigured'
+    const accountOnly = !data?.system && !data?.stale && state === 'unknown' && data?.rows?.account.reason === 'unconfigured'
       && Object.entries(data.rows).every(([id,row]) => id === 'account' || ['ok','wait'].includes(row.state));
     const label = accountOnly ? '계좌 미설정' : text;
     const title=$('#stage-status');
     title.replaceChildren();
     const mcp=data?.stale?'unknown':data?.rows?.mcp?.state??'unknown';
     const quick=data?.rows?.quick?.state??'unknown';
-    add(title,'span',label+(data?.at?' · '+data.at.slice(11,16)+' KST':''));
+    const checkedAt=data?.system?.at??data?.at;
+    add(title,'span',label+(checkedAt?' · '+checkedAt.slice(11,16)+' KST':''));
     add(title,'span',summaryText(data?.paperSummary)+(data?' · OCI '+readiness(data):''));
     add(title,'small','MCP '+states[mcp]+' · 외부 '+states[quick]);
     if(data?.orderSchedule?.state!=='EXPIRED')add(title,'span',orderText(data?.orderSchedule),'order-line');
@@ -196,11 +269,13 @@ export function mountHealth(add) {
     }
     const banner = add(body,'div',null,'health-banner');
     banner.dataset.state = state;
-    add(banner,'strong',data.stale ? '점검 결과가 오래됐습니다' : label);
-    add(banner,'span',clock(data.at)+' KST');
+    add(banner,'strong',label);
+    add(banner,'span',clock(checkedAt)+' KST');
+    if(data.stale)add(body,'p','저장된 검사 결과가 오래됐습니다.','health-note');
     if(note) add(body,'p',note,'health-note');
     add(body,'p',(data.calendarUnknown||data.stale?'거래일 미확인':data.session?'거래일':'휴장일')+' · 이 화면은 조회 전용입니다.','health-note');
     showEvidence(add,body,data,panel,opened);
+    const references=new Set(data.system?.groups.filter(g=>g.state==='info').flatMap(g=>g.rows));
     function group(label, ids) {
       if (data.rows.paper010060 && ids.includes('r3')) {
         ids=ids.flatMap(id=>id==='r3'?['paper010060','paper005850','paper005930']:id==='r4'?[]:[id]);
@@ -212,11 +287,11 @@ export function mountHealth(add) {
         const v = r.values;
         const item = add(body,'details');
         const head = add(item,'summary');
-        head.dataset.state = r.recoveredAt ? 'ok' : r.state;
+        head.dataset.state = r.recoveredAt ? 'ok' : references.has(id) ? 'info' : r.state;
         head.dataset.check = id;
         const pennyAccount = id === 'account' && v.total === 3;
         add(head,'span',pennyAccount ? '실계좌 · 동전주 1주 매수 가능' : titles[id]);
-        add(head,'b',summary(id,r));
+        add(head,'b',references.has(id) ? '참고' : summary(id,r));
         const actual=data.oci?.[id];
         const lines = [actual && actual!=='UNKNOWN' ? labels[actual]+' · 저장된 작업 결과입니다.' : states[r.state]+' · '+help[r.reason]];
         if(actual && actual!=='UNKNOWN')head.lastElementChild.textContent=labels[actual];

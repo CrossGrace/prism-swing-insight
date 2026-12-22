@@ -615,3 +615,13 @@ def test_recorded_failure_is_a_fault(monkeypatch, tmp_path, status, time, expect
     assert rows['collect']['state'] == expected
     # Nothing recorded stays unverified, never a fault or a pass.
     assert rows['verify']['state'] == 'wait'
+
+
+def test_storage_proves_single_previous_minute_gap(monkeypatch):
+    entry = dict(dailyGaps=[], previousMinuteGaps=['112500'], lastDue='2026-12-18', publishedMatches=True)
+    data = dict(integrity=True, foreignKeys=True, uniqueRevisions=True, calendarCovers=True,
+                checksumVerified=True, backup='20261221-070000', storage='CHECK', symbols={'005850': entry})
+    monkeypatch.setattr(h.watch, 'audit', lambda at: data)
+    assert h.storage(sample())['values'] == {'minuteGapSymbol': '005850', 'day': '2026-12-18'}
+    data['symbols']['010060'] = dict(entry, previousMinuteGaps=[], publishedMatches=False)
+    assert 'minuteGapSymbol' not in h.storage(sample())['values']

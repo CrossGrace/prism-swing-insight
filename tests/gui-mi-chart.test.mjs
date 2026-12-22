@@ -95,7 +95,7 @@ test('NASDAQ weekend keeps calendar spacing and connects real points without inv
   assert.equal(ui.attr('data-gap').length,0);
   assert.equal(ui.all('rect').length,0);
   assert.equal(ui.all('tr').length,4);
-  assert.match(ui.svg['aria-valuetext'],/KST 0 /);
+  assert.match(ui.svg['aria-valuetext'],/미국 관측일 0 /);
   assert.ok(ui.all('td').some(el=>el.textContent==='0.25'));
 });
 
@@ -128,7 +128,7 @@ test('stale index observations retain their values and are identified individual
   assert.ok(ui.all('p').some(el=>el.textContent.includes('7일 전')));
   const [prior,latest] = ui.attr('data-point');
   assert.notEqual(prior.fill,latest.fill);
-  assert.match(ui.svg['aria-valuetext'],/KST 10 /);
+  assert.match(ui.svg['aria-valuetext'],/미국 관측일 10 /);
 });
 
 function observations(t,series,days,viewport) {
@@ -161,9 +161,9 @@ for (const width of [390,1280]) test('DGS10 uses Treasury sessions, retains miss
   assert.equal(drop.y1,pts[8].cy);
   assert.equal(drop.y2,pts[9].cy);
   ui.svg.onpointerdown({clientX:12+Number(pts[9].cx)});
-  assert.match(ui.svg['aria-valuetext'],/2026-11-20 KST 1.25 /);
+  assert.match(ui.svg['aria-valuetext'],/2026-11-20 미국 관측일 1.25 /);
   ui.svg.onkeydown({key:'ArrowLeft',preventDefault(){}});
-  assert.match(ui.svg['aria-valuetext'],/2026-11-19 KST 5 /);
+  assert.match(ui.svg['aria-valuetext'],/2026-11-19 미국 관측일 5 /);
   assert.equal(ui.all('tr').length,days.length+1);
 });
 
@@ -180,7 +180,7 @@ test('currency gap joins only observed endpoints and keeps the note with the lat
   assert.match(ui.svg['aria-valuetext'],note);
   ui.svg.onkeydown({key:'ArrowLeft',preventDefault(){}});
   assert.doesNotMatch(ui.svg['aria-valuetext'],note);
-  assert.match(ui.svg['aria-valuetext'],/2026-09-04 KST 1 /);
+  assert.match(ui.svg['aria-valuetext'],/2026-09-04 미국 관측일 1 /);
 });
 
 test('bond, currency, equity and calendar-day series use separate rules',t=>{
@@ -292,4 +292,64 @@ test('domestic index does not infer missing sessions from dates alone',t=>{
     }
     assert.ok(ui.all('td').every(el=>!el.textContent.includes('중간 관측값 없음')));
   }
+});
+
+test('FRED distinguishes daily closes, source dates, Korean collection time and failed updates',async()=>{
+  const {indicatorSummary}=await import('../dashboard/swing/gui/mi-view.mjs');
+  const point={origin:'display',status:'current',date:'2026-12-18'};
+  const status={latest:point.date,delayed:false,received:'2026-12-21T23:05:01Z',error:null};
+  const show=changes=>indicatorSummary('FRED.SP500',point,{...status,...changes});
+  const fresh=show({});
+  assert.equal(fresh.warning,false);
+  assert.match(fresh.text,/일별 종가.*실시간 아님.*FRED 최근 관측일 2026-12-18.*수집 2026-12-22 08:05 KST/);
+  const failure=show({error:'network',checkedAt:'2026-12-22T01:01:00Z'});
+  assert.match(failure.text,/수집 실패.*최근 수집.*최근 시도 2026-12-22 10:01/);
+  assert.equal(show({delayed:true}).state,'수집 지연');
+  assert.equal(show({error:'missing'}).state,'수집 미확인');
+  assert.equal(show({awaiting:null,expectedDate:'2026-12-21'}).state,'종가 후 수집 대기');
+  assert.equal(show({awaiting:true,expectedDate:'2026-12-21'}).state,'원본 갱신 대기');
+  assert.match(show({awaiting:true,expectedDate:'2026-12-21'}).text,/2026-12-21.*미국 휴장 미반영/);
+  const legacy=indicatorSummary('FRED.UNRATE',{origin:'observed'});
+  assert.match(legacy.text,/월별 통계.*수집 미확인.*DB1/);
+  assert.doesNotMatch(legacy.text,/종가|수집 정상/);
+});
+
+test('macro refresh reads only a visible, matching snapshot without overlapping or applying late results',async t=>{
+  const {refreshIndicators}=await import('../dashboard/swing/gui/mi-view.mjs');
+  const watch={ticker:'010060',decisionEligible:false,indicators:{}};
+  let tick,resolve,requests=0,draws=0,errors=0,visible=false,signal;
+  t.mock.method(globalThis,'setInterval',(callback,ms)=>{
+    assert.equal(ms,300000);
+    tick=callback;
+  });
+  t.mock.method(globalThis,'fetch',(url,init)=>{
+    assert.equal(url,'/api/gui/v1/snapshot?ticker=010060&view=market-intelligence');
+    assert.equal(init.method,'GET');
+    signal=init.signal;
+    requests++;
+    return new Promise(r=>{resolve=entry=>r(Response.json({ticker:'010060',view:'market-intelligence',watch:entry}));});
+  });
+  const stop=refreshIndicators(watch,()=>visible,()=>draws++,()=>errors++);
+  await tick();
+  assert.equal(requests,0);
+  visible=true;
+  const first=tick();
+  await tick();
+  assert.equal(requests,1);
+  resolve(watch);
+  await first;
+  const second=tick();
+  resolve({...watch,ticker:'005930'});
+  await second;
+  const third=tick();
+  visible=false;
+  resolve(watch);
+  await third;
+  visible=true;
+  const last=tick();
+  stop();
+  assert.equal(signal.aborted,true);
+  resolve(watch);
+  await last;
+  assert.deepEqual([draws,errors],[1,1]);
 });

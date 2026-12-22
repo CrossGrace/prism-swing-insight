@@ -377,7 +377,7 @@ function quoteView(feed,now,inSession) {
   return {value:money(price),note:(stop?stop+' · ':'')+stampText(receivedAt,now)+rate,tone:stop?'warn':'',current:!stop};
 }
 
-const modes={DRY_RUN:'연습',LIVE:'실전',HALTED:'정지'};
+export const modes={DRY_RUN:'연습',LIVE:'실전',HALTED:'정지'};
 const noStatus={
   unconfigured:'실행기 기록이 이 서버에 연결되지 않았습니다.',
   missing:'실행기 기록이 없습니다. 실행기가 아직 돌지 않았거나 기록을 남기지 못했습니다.',
@@ -489,17 +489,19 @@ export function liveView(run,now) {
   return view;
 }
 
+const preflightNames=new Map(Object.entries({session:'개장 일정',events:'배당락·연말 일정',stock:'종목 거래 상태',daily_bar:'전일 일봉',
+    preopen_data:'장전 자료',broker_login:'증권사 로그인',broker_balance:'잔고',broker_cash:'주문 가능 금액',
+    broker_debt:'미수·융자',broker_orders:'미체결 주문',reconcile:'잔고 대조',ai_decision:'당일 판단',loss_limit:'손실 한도',
+    kill_switch:'비상 정지',alert:'장애 알림',sleep:'절전 설정',disk:'디스크 여유',clock:'시계',approval:'당일 승인',system_ready:'시스템 정상 확인'}));
+export const preflightName=id=>preflightNames.get(id);
+
 function preflightView(p,now) {
   if(p?.state!=='ok') return {key:'UNKNOWN',value:unknown,tone:'warn',checks:[],
     note:{missing:'오늘 사전점검 기록이 없습니다.',invalid:'오늘 사전점검 기록을 읽을 수 없습니다.',
       unconfigured:'사전점검 기록이 이 서버에 연결되지 않았습니다.'}[p?.state]??'사전점검 기록을 받지 못했습니다.'};
   if(kstTime(Date.parse(p.at)).day!==kstTime(now).day)
     return {key:'UNKNOWN',value:unknown,tone:'warn',checks:[],note:'오늘 사전점검 기록이 없습니다.'};
-  const names=new Map(Object.entries({session:'개장 일정',events:'배당락·연말 일정',stock:'종목 거래 상태',daily_bar:'전일 일봉',
-    preopen_data:'장전 자료',broker_login:'증권사 로그인',broker_balance:'잔고',broker_cash:'주문 가능 금액',
-    broker_debt:'미수·융자',broker_orders:'미체결 주문',reconcile:'잔고 대조',ai_decision:'당일 판단',loss_limit:'손실 한도',
-    kill_switch:'비상 정지',alert:'장애 알림',sleep:'절전 설정',disk:'디스크 여유',clock:'시계',approval:'당일 승인',system_ready:'시스템 정상 확인'}));
-  const checks=p.failed.map(c=>({name:names.get(c.id)??c.id??'이름 없는 항목',text:c.reason??'사유 없음',
+  const checks=p.failed.map(c=>({name:preflightName(c.id)??c.id??'이름 없는 항목',text:c.reason??'사유 없음',
     state:c.ok===false?'실패':unknown,tone:c.ok===false?'bad':'warn'}));
   return {key:p.decision,value:p.decision==='GO'?'통과':'실행 금지',tone:p.decision==='GO'?'':'bad',checks,
     note:stampText(p.at,now)+' · '+p.total+'개 중 '+p.passed+'개 통과'+

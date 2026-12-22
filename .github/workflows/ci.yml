@@ -32,7 +32,7 @@ jobs:
       - name: Verify isolated Stage and production launchers
         run: PRISM_TEST_MI_LOOPBACK=1 python -m pytest --confcutdir=tests -q tests/test_local_mi_entry.py
       - name: Verify local watchlist enrollment and publication
-        run: python -m pytest --confcutdir=tests -q tests/test_watchlist.py tests/test_watch_prices.py tests/test_selected_paper.py tests/test_swing_health.py tests/test_swing_penny_check.py
+        run: python -m pytest --confcutdir=tests -q tests/test_watchlist.py tests/test_watch_prices.py tests/test_selected_paper.py tests/test_swing_health.py tests/test_display_fred_history.py tests/test_swing_penny_check.py
 
       - name: Offline Swing preflight, alarms, execution and realtime feed
         shell: bash
@@ -265,7 +265,7 @@ jobs:
         run: node --max-old-space-size=512 --test --test-concurrency=1 tests/local-service-fixture.test.mjs tests/local_service_persistence_recovery.test.mjs
 
       - name: Verify isolated read-only GUI
-        run: node --max-old-space-size=128 --test --test-concurrency=1 tests/gui-snapshot.test.mjs tests/gui-health.test.mjs tests/gui-pipelines.test.mjs tests/gui-selected-paper.test.mjs tests/gui-watch.test.mjs tests/gui-live-policy.test.mjs tests/pointb_session.test.mjs tests/point_b_precision.test.mjs tests/point_b_execution.test.mjs
+        run: node --max-old-space-size=128 --test --test-concurrency=1 tests/gui-snapshot.test.mjs tests/gui-health.test.mjs tests/system-health.test.mjs tests/gui-display-fred.test.mjs tests/gui-mi-chart.test.mjs tests/gui-pipelines.test.mjs tests/gui-selected-paper.test.mjs tests/gui-watch.test.mjs tests/gui-live-policy.test.mjs tests/pointb_session.test.mjs tests/point_b_precision.test.mjs tests/point_b_execution.test.mjs
 
       - name: Verify offline local market intake and release supervision
         run: node --max-old-space-size=256 --test --test-concurrency=1 tests/local-release-manager.test.mjs tests/local-market-intelligence-service.test.mjs tests/local-market-intelligence-worker.test.mjs tests/mi_snapshot.test.mjs

@@ -1,3 +1,4 @@
+import {systemReport} from './system-health.mjs';
 import {observation} from './swing-observation.mjs';
 import {readFile, lstat} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -63,6 +64,8 @@ function checkRows(data,now,stale,checks,required) {
         }
       }
       if (!(id in firstChecks) && typeof values.day === 'string' && date.test(values.day)) safe.day = values.day;
+      if (id==='storage' && ['005850','005930','010060'].includes(values.minuteGapSymbol))
+        safe.minuteGapSymbol=values.minuteGapSymbol;
       if (state === 'ok' && [...symbols,'010060'].includes(id))
         valid(reason === 'quote' && safe.price > 0 && safe.limit === safe.price && safe.unit > 0 && safe.day);
       if (nxt && state === 'ok')
@@ -102,7 +105,7 @@ function checkRows(data,now,stale,checks,required) {
     count, sampled, paperReady:ready, decisionEligible:false};
 }
 
-export async function swingHealth(root) {
+export async function swingHealth(root,env=process.env) {
   if (!root) return {status:503, body:{state:'unknown'}};
   try {
     const file = join(root, 'latest.json');
@@ -110,6 +113,11 @@ export async function swingHealth(root) {
     valid(s.isFile() && s.size <= 32768);
     const body = projectHealth(JSON.parse(await readFile(file,'utf8')));
     await quickHealth(root,body);
+    body.system=await systemReport(body,env);
+    const {error,warn}=body.system.counts;
+    body.state=body.system.state;
+    body.faults=error;
+    body.issues=error+warn;
     return {status:200, body};
   } catch {
     return {status:503, body:{state:'unknown'}};

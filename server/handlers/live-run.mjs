@@ -32,11 +32,11 @@ function text(v,max=160) {
   return clean?clean.slice(0,max):null;
 }
 
-async function json(file) {
+async function json(file,strict) {
   let stat;
   try { stat=await lstat(file); }
   catch(err) { if(err.code==='ENOENT') return undefined; throw err; }
-  requireValue(stat.isFile() && stat.size<=1_000_000);
+  requireValue(stat.isFile() && stat.size<=1_000_000 && (!strict || (!(stat.mode&0o077) && stat.uid===process.getuid())));
   return JSON.parse(await readFile(file,'utf8'));
 }
 
@@ -77,7 +77,7 @@ export function projectStatus(v,date,now) {
 }
 
 // tools/swing_preflight.py IDS. A truncated list must never appear as an all-clear.
-const requiredChecks=['session','events','stock','daily_bar','preopen_data','broker_login','broker_balance',
+export const requiredChecks=['session','events','stock','daily_bar','preopen_data','broker_login','broker_balance',
   'broker_cash','broker_debt','broker_orders','reconcile','ai_decision','loss_limit','kill_switch','alert',
   'sleep','disk','clock','approval','system_ready'];
 
@@ -93,8 +93,11 @@ export function projectPreflight(v,date,now) {
       if(!checks.some(c=>c.id===id)) checks.push({id,ok:null,reason:'점검 기록이 없습니다.'});
     }
   }
-  const passed=checks.length===requiredChecks.length && checks.every(c=>c.ok===true);
-  return {date,at,decision:v.decision==='GO' && passed?'GO':'NO_GO',conflict:v.decision==='GO' && !passed,
+  const complete=v.checks.length===requiredChecks.length && v.checks.every((c,i)=>
+    c?.id===requiredChecks[i] && Object.keys(c).length===3 && typeof c.reason==='string' && c.reason.trim() &&
+    (typeof c.ok==='boolean'||c.ok===null));
+  const passed=complete && checks.every(c=>c.ok===true);
+  return {date,at,decision:v.decision==='GO' && passed?'GO':'NO_GO',complete,conflict:v.decision==='GO' && !passed,
     total:checks.length,passed:checks.filter(c=>c.ok===true).length,failed:checks.filter(c=>c.ok!==true)};
 }
 
@@ -104,12 +107,13 @@ export function projectFeed(v,now) {
   requireValue(at);
   const q=isObject(v.symbols?.[TICKER])?v.symbols[TICKER]:{};
   return {at,connected:bool(v.connected),price:positive(q.price),changePct:num(q.changePct),
+    depth:[q.price,q.bid1,q.ask1,q.bidQty1,q.askQty1].every(x=>Number.isSafeInteger(x)&&x>0)&&q.bid1<=q.ask1,
     receivedAt:time(q.receivedAt,now),tradeAt:time(q.tradeAt,now),vi:bool(q.vi),halted:bool(q.halted)};
 }
 
-async function read(file,project) {
+async function read(file,project,strict=false) {
   try {
-    const v=await json(file);
+    const v=await json(file,strict);
     return v===undefined?{state:'missing'}:{state:'ok',...project(v)};
   } catch { return {state:'invalid'}; }
 }
@@ -124,16 +128,16 @@ async function latestDay(root,today) {
   }
 }
 
-export async function liveRun(env=process.env,now=Date.now()) {
+export async function liveRun(env=process.env,now=Date.now(),strict=false) {
   const root=env.PRISM_LIVE_OCI_ROOT, feedRoot=env.PRISM_FEED_ROOT, today=kstDay(now);
   const run={now:new Date(now).toISOString(),today,status:{state:'unconfigured'},
     preflight:{state:'unconfigured'},feed:{state:'unconfigured'}};
   if(root) {
     try {
       const date=await latestDay(root,today);
-      run.status=date?{...await read(join(root,date,'status.json'),v=>projectStatus(v,date,now)),date}:{state:'missing'};
+      run.status=date?{...await read(join(root,date,'status.json'),v=>projectStatus(v,date,now),strict),date}:{state:'missing'};
     } catch(err) { run.status={state:err.code==='ENOENT'?'missing':'invalid'}; }
-    run.preflight=await read(join(root,today,'preflight.json'),v=>projectPreflight(v,today,now));
+    run.preflight=await read(join(root,today,'preflight.json'),v=>projectPreflight(v,today,now),strict);
   }
   if(feedRoot) run.feed=await read(join(feedRoot,'latest.json'),v=>projectFeed(v,now));
   return run;

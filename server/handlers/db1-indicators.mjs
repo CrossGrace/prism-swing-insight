@@ -1,7 +1,7 @@
 // Read the same local reference store as DB1. No collector, network or writes.
 import {DatabaseSync} from 'node:sqlite';
 import {readFile,lstat} from 'node:fs/promises';
-import {join} from 'node:path';
+import {isAbsolute,join} from 'node:path';
 import {canonicalJson,sha256} from '../../tools/point_b_record_store.mjs';
 import {seriesOptions} from '../../dashboard/swing/gui/mi-options.mjs';
 
@@ -62,4 +62,75 @@ export async function db1Indicators(root,blocks,asOf) {
     } catch { /* A missing or corrupt job has no authority to replace prior observations. */ }
   }
   return Object.fromEntries(ids.map(id=>[id,[...series[id].values()].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,120)]));
+}
+
+const closes=new Set(['FRED.NASDAQCOM','FRED.SP500','FRED.VIXCLS']);
+const ny=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',
+  day:'2-digit',hour:'2-digit',hourCycle:'h23'});
+// A weekday estimate for the UI only. No inference about exchange holidays.
+function priorClose(time) {
+  const parts=Object.fromEntries(ny.formatToParts(new Date(time)).map(p=>[p.type,p.value]));
+  const date=new Date(Date.UTC(+parts.year,+parts.month-1,+parts.day-(+parts.hour<16?1:0)));
+  while([0,6].includes(date.getUTCDay()))date.setUTCDate(date.getUTCDate()-1);
+  return date.toISOString().slice(0,10);
+}
+
+const stamp=s=>typeof s==='string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(s)
+  && new Date(s).toJSON()===s.slice(0,-1)+'.000Z';
+async function history(root) {
+  try {
+    const file=join(root,'history.json');
+    if(!isAbsolute(root)||!(await lstat(root)).isDirectory()) throw Error();
+    const stat=await lstat(file);
+    if(!stat.isFile()||stat.size>524288) throw Error();
+    const data=JSON.parse(await readFile(file,'utf8'));
+    if(data.version!==1||!stamp(data.checkedAt)||!data.series||typeof data.series!=='object'||
+      Array.isArray(data.series)||data.synthetic) throw Error();
+    return {checkedAt:data.checkedAt,series:data.series};
+  } catch(error) { return {error:error.code==='ENOENT'?'missing':'invalid'}; }
+}
+
+function validEntry(item,checkedAt,close) {
+  if(!item||item.synthetic||!Array.isArray(item.rows)||item.rows.length>401||
+    ![null,'http','network','partial','invalid'].includes(item.error))return false;
+  if(!item.rows.length)return item.received===null && item.error!==null;
+  if(!stamp(item.received)||item.received>checkedAt)return false;
+  const max=close?priorClose(item.received):kst(item.received);
+  return item.rows.every((r,i)=>day(r?.date)&&!r.synthetic&&r.date<=max&&(!i||r.date<item.rows[i-1].date)&&
+    Number.isFinite(r.value)&&(!close||r.value>0));
+}
+
+// Only the watch chart consumes this projection. Neither DB1 nor its published summaries are changed.
+export async function displayIndicators(root,blocks,asOf,displayRoot) {
+  const indicators=await db1Indicators(root,blocks,asOf).catch(()=>null);
+  return {indicators,...await displayHistory(displayRoot,asOf,indicators)};
+}
+
+// The health panel reads the same receipt and publication status without opening DB1.
+export async function displayHistory(displayRoot,asOf=new Date().toISOString(),indicators) {
+  if(!displayRoot||!Number.isFinite(Date.parse(asOf)))return {};
+  const cache=await history(displayRoot);
+  const checkedAt=cache.checkedAt??null;
+  if(checkedAt&&Date.parse(checkedAt)>Date.parse(asOf))return {};
+  const delayed=checkedAt?Date.parse(asOf)-Date.parse(checkedAt)>10*3600000:null;
+  const expected=priorClose(asOf), indicatorStatus={}, merged={};
+  for(const id of ids) {
+    const close=closes.has(id), item=cache.series?.[id];
+    const valid=validEntry(item,checkedAt,close);
+    const latest=valid?item.rows[0]?.date??null:null;
+    const received=valid?item.received:null;
+    const error=valid?item.error:cache.error??(item?'invalid':'missing');
+    // A failed/stale attempt is not evidence that the publisher is late.
+    const known=close&&latest&&!error&&!delayed&&priorClose(received)===expected;
+    const awaiting=known?latest<expected:null;
+    indicatorStatus[id]={latest,received,checkedAt,error,delayed,expectedDate:close?expected:null,awaiting};
+    const byDate=new Map((indicators?.[id]??[]).map(row=>[row.date,row]));
+    if(valid)for(const {date,value} of item.rows) {
+      const old=byDate.get(date);
+      if(old&&Date.parse(old.received)>=Date.parse(received))continue;
+      byDate.set(date,{date,value,received,report:null,origin:'display',status:awaiting&&date===latest?'stale':'current'});
+    }
+    merged[id]=[...byDate.values()].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,120);
+  }
+  return {indicators:merged,indicatorStatus};
 }

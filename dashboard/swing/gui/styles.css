@@ -396,6 +396,9 @@ button.header-status { border: 0; background: var(--tint); color: var(--accent);
 #health-body { padding:16px 20px; }
 .health-banner { background:var(--tint); color:var(--accent); padding:14px; justify-content:space-between; border-radius:10px; flex-wrap:wrap; font-size:12px; }
 .health-banner strong { font-size:15px; }
+#health .health-cause { display:grid; grid-template-columns:3.5em 1fr; gap:4px 8px; padding:8px 0; font-size:13px; line-height:1.5; word-break:keep-all; overflow-wrap:anywhere; }
+#health .health-cause b { color:var(--accent); background:var(--tint); text-align:center; border-radius:5px; align-self:start; font-size:12px; }
+#health .health-cause small { grid-column:2; color:var(--muted); font-size:11px; }
 #health h3 { margin:22px 0 6px; font-size:14px; color:#264b3e; }
 #health details { border-bottom:1px solid #edf0ed; }
 #health summary { padding:12px 0; cursor:pointer; font-size:13px; list-style:none; }

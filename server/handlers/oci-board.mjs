@@ -1,4 +1,4 @@
-import {db1Indicators} from './db1-indicators.mjs';
+import {displayIndicators} from './db1-indicators.mjs';
 import {modelLabel} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
 import {changes} from '../../tools/pointb_compare.mjs';
 import {prepared, stats} from '../../tools/pointb_session.mjs';
@@ -167,7 +167,7 @@ export async function attachBoard(result, env = process.env, read = readDb) {
     const global=blocks?.filter(b=>b.scope==='GLOBAL') ?? null;
     body.watch.macro=global;
     if (body.ticker==='010060') body.oci={reference:blocks};
-    body.watch.indicators=await optional(()=>db1Indicators(root,global,asOf));
+    Object.assign(body.watch,await displayIndicators(root,global,asOf,env.PRISM_DISPLAY_FRED_ROOT));
     return result;
   }
   if (body.ticker!=='010060') return result;
