@@ -740,7 +740,7 @@ def test_no_standing_write_without_user_terminal(market, monkeypatch):
     assert not (market.cfg.root/"standing.json").exists()
 
 
-def test_mismatch_instant_alert_review_requires_new_reconciliation(market, monkeypatch):
+def test_confirmed_mismatch_alert_review_requires_new_reconciliation(market, monkeypatch):
     from tools.swing_preflight import last_live
     ex, _ = fake_live(market, monkeypatch, R4)
     calls = []
@@ -756,6 +756,8 @@ def test_mismatch_instant_alert_review_requires_new_reconciliation(market, monke
     with monkeypatch.context() as patch:
         patch.setattr(ex.broker, "holdings", lambda: (1, 1))
         market.tick(ex, 148000)
+        assert not calls and not ex.s.halt and not ex.s.open(SELL)
+        market.tick(ex, 148000, wait=15)
         assert calls == ["HALTED"] and not ex.s.open(SELL)
         with pytest.raises(ValueError):
             review()
@@ -934,3 +936,74 @@ def test_saved_preflight_at_final_gate(market, monkeypatch, fault):
     if fault=='telegram':
         deliveries.append(dict(kind='test',at=market.now.isoformat(),delivered=True))
         assert preflight(market.now,root)
+
+
+def test_fill_between_reads_waits_then_exits_once(market, monkeypatch):
+    ex, _ = fake_live(market, monkeypatch, R4)
+    ex.tick()
+    holdings = ex.broker.holdings
+
+    def fill():
+        market.now += timedelta(seconds=1)
+        market.quote(158000)
+        return holdings()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ex.broker, 'holdings', fill)
+        market.tick(ex)
+    assert ex.ok is None and not ex.s.halt and not ex.s.qty
+    market.tick(ex, 148000)
+    assert ex.ok and not ex.s.halt and ex.s.qty
+    assert [o.reason for o in ex.s.open(SELL)] == ['STOP']
+
+
+def test_unstable_reads_never_submit_or_confirm_mismatch(market, monkeypatch):
+    ex, _ = fake_live(market, monkeypatch, R4)
+    orders = ex.broker.orders
+    changed = False
+
+    def unstable(day):
+        nonlocal changed
+        changed = not changed
+        return orders(day) if changed else [dict(ref=['practice', '99'], remaining=1)]
+
+    monkeypatch.setattr(ex.broker, 'orders', unstable)
+    for _ in range(3):
+        market.tick(ex, wait=16)
+        assert ex.ok is None and not ex.s.halt and not ex.s.orders
+
+
+@pytest.mark.parametrize('kind', ['position', 'sellable'])
+def test_only_same_mismatch_halts_after_wait(market, monkeypatch, kind):
+    ex = market.start()
+    balance = [1, 1] if kind == 'position' else [0, 1]
+    monkeypatch.setattr(ex.broker, 'holdings', lambda: tuple(balance))
+    ex.tick()
+    assert ex.ok is False and not ex.s.halt and not ex.s.orders
+    balance[1] += 1
+    for wait in (15, 14):
+        market.tick(ex, wait=wait)
+        assert ex.ok is False and not ex.s.halt and not ex.s.orders
+    market.tick(ex, wait=1)
+    assert ex.s.halt['reason'] == 'MISMATCH' and not ex.s.orders
+
+
+def test_failed_second_read_cannot_confirm_or_submit(market, monkeypatch):
+    ex, _ = fake_live(market, monkeypatch, R4)
+    ex.tick()
+    market.tick(ex, 158000)
+    orders = ex.broker.orders
+    calls = []
+
+    def fail_second(day):
+        calls.append(day)
+        if len(calls) == 2:
+            raise TimeoutError
+        return orders(day)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ex.broker, 'orders', fail_second)
+        market.tick(ex, 148000, wait=31)
+    assert len(calls) == 2 and ex.ok is None and not ex.s.halt and not ex.s.open(SELL)
+    market.tick(ex, 148000)
+    assert [o.reason for o in ex.s.open(SELL)] == ['STOP']

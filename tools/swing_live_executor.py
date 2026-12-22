@@ -469,10 +469,18 @@ class Executor:
         self.feed_seq = notice.get('seq')
         self.checked = now
         try:
-            rows = self.broker.orders(self.day)
+            # A fill between the two endpoints makes either snapshot unsafe to apply.
+            def snapshot():
+                return sorted(self.broker.orders(self.day), key=lambda row: row['ref'])
+
+            rows = snapshot()
             held, sellable = self.broker.holdings()
+            if rows != snapshot():
+                self.ok = self.suspect = None
+                self.note('reconcile', ok=None, problems=['ORDERS_CHANGED'])
+                return
         except Exception as exc:
-            self.ok = None
+            self.ok = self.suspect = None
             self.note('reconcile', ok=None, problems=[type(exc).__name__])
             return
         problems = match_orders(self.ledger, rows, now, self.cfg, final)
@@ -483,12 +491,16 @@ class Executor:
             problems.append('SELLABLE')
         self.ok, self.sellable = (False if problems else None if s.unresolved else True), sellable
         self.note('reconcile', ok=self.ok, problems=sorted(set(problems)))
-        self.suspect = (self.suspect or now) if problems else None
+        if not problems:
+            self.suspect = None
+        else:
+            signature = (sorted(problems), rows, held, sellable, s.qty)
+            if not self.suspect or self.suspect[0] != signature:
+                self.suspect = (signature, self.clock())
         for reason in ('ORDER_UNKNOWN', 'EXTERNAL_CANCEL'):
             if reason in problems:
                 self.halt(reason)
-        if 'POSITION' in problems or 'SELLABLE' in problems or (
-                problems and seconds(now, self.suspect) >= self.cfg.mismatch_wait):
+        if self.suspect and seconds(now, self.suspect[1]) >= self.cfg.mismatch_wait:
             self.halt('MISMATCH')
 
     def pnl(self, price):

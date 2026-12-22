@@ -277,3 +277,37 @@ def test_partial_macro_requires_verified_company_and_named_gaps(case):
                    dict(inputs=dict(today=6, issue='invalid')),dict(missing=None)]:
         save(path, dict(data, **change))
         assert p.preopen_data(DAY)[0] is False
+
+
+@pytest.mark.parametrize('book', ['DRY_RUN', 'LIVE', 'mixed', 'missing'])
+def test_practice_halt_is_warning_only_with_exclusive_ledger(case, book):
+    from tools.swing_live_ledger import Ledger
+    yesterday = '2026-12-22'
+    folder = alert.LIVE/yesterday
+    save(folder/'status.json', dict(version=1, date=yesterday, ticker=h.OCI, mode='HALTED',
+                                    policy='r4', armed=False))
+    for source in ('DRY_RUN', 'LIVE'):
+        if book in (source, 'mixed'):
+            Ledger(folder, source+'/r4', lambda: AT-timedelta(days=1)).log('halt', reason='MISMATCH')
+    doc = case.run()
+    if book == 'DRY_RUN':
+        assert doc['decision'] == 'GO'
+        assert '연습' in row(doc, 'reconcile')['reason']
+        earlier = '2026-12-21'
+        save(alert.LIVE/earlier/'status.json', dict(version=1, date=earlier, ticker=h.OCI,
+                                                   mode='HALTED', armed=False, policy='r4'))
+        assert case.run()['decision'] == 'NO_GO'
+    else:
+        assert doc['decision'] == 'NO_GO'
+
+
+@pytest.mark.parametrize('mode', ['LIVE', 'DRY_RUN', 'HALTED'])
+def test_unreviewed_live_halt_blocks_even_with_stale_status(case, mode):
+    from tools.swing_live_ledger import Ledger
+    yesterday = '2026-12-22'
+    folder = alert.LIVE/yesterday
+    save(folder/'status.json', dict(version=1, date=yesterday, ticker=h.OCI, mode=mode,
+                                    policy='r4', armed=True, position=None, openOrders=[],
+                                    limits=dict(hit=None, totalLoss=1000), pnl=dict(total=0)))
+    Ledger(folder, 'LIVE/r4', lambda: AT-timedelta(days=1)).log('halt', reason='MISMATCH')
+    assert case.run()['decision'] == 'NO_GO'
