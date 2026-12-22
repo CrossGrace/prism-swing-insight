@@ -358,6 +358,19 @@ export function stampText(at,now) {
   return (day===kstTime(now).day?'':day.slice(5).replace('-','/')+' ')+clock+' · '+ageText(Math.max(0,now-t));
 }
 
+export function closingCall(feed,now) {
+  const s=feed?.session;
+  if(!s||s.date!==kstTime(now).day)return false;
+  const time=hm=>Date.parse(s.date+'T'+hm+':00+09:00');
+  return now>=time(s.continuousEnd)&&now<time(s.close);
+}
+
+export function waitingForClose(feed,now) {
+  const fresh=(stamp,max)=>Number.isFinite(Date.parse(stamp))&&now-Date.parse(stamp)>=-2000&&now-Date.parse(stamp)<=max;
+  return closingCall(feed,now)&&feed.connected===true&&feed.depth===true&&feed.halted===false
+    &&feed.vi!==true&&fresh(feed.at,15000)&&fresh(feed.bookAt,15000);
+}
+
 function quoteView(feed,now,inSession) {
   const silent={unconfigured:'시세 수집기 기록이 이 서버에 연결되지 않았습니다.',missing:'시세 수집기 기록이 없습니다.',
     invalid:'시세 기록을 읽을 수 없습니다.'}[feed?.state];
@@ -366,6 +379,10 @@ function quoteView(feed,now,inSession) {
   const lastAt=receivedAt??tradeAt;
   const last=price && lastAt?'마지막 값 '+money(price)+' · '+stampText(lastAt,now):'받은 가격이 없습니다.';
   const rate=Number.isFinite(feed.changePct)?' · 전일 대비 '+num(feed.changePct,'%',true):'';
+  if(waitingForClose(feed,now))return {value:'마감 동시호가',tone:'',current:false,
+    note:'호가 수신 '+stampText(feed.bookAt,now)+' · '+(feed.vi==null?'VI 미확인 · ':'')+last};
+  if(inSession&&closingCall(feed,now))return {value:'마감 시세 확인 필요',tone:'warn',current:false,
+    note:(feed.halted?'거래 정지 중':feed.vi?'VI 발동 중':'호가 또는 연결 확인 필요')+' · '+last};
   if(!inSession && price && receivedAt) return {value:money(price),tone:'',current:false,
     note:stampText(receivedAt,now)+rate+' · 장 시간이 아닙니다'+(connected===true?'':' · 시세 연결 '+(connected===false?'끊김':unknown))};
   if(connected===false) return {value:'연결 끊김',note:last,tone:'bad',current:false};
@@ -391,7 +408,9 @@ const orderStates={INTENT:'전송 결과 확인 중',CANCELLING:'취소 확인 �
 export function liveView(run,now) {
   const s=run?.status?.state==='ok'?run.status:null;
   const today=kstTime(now).day;
-  const open=Date.parse(today+'T09:00:00+09:00'), close=Date.parse(today+'T15:30:00+09:00');
+  const session=run?.feed?.session?.date===today?run.feed.session:null;
+  const open=Date.parse(today+'T'+(session?.open??'09:00')+':00+09:00');
+  const close=Date.parse(today+'T'+(session?.close??'15:30')+':00+09:00');
   const weekday=![0,6].includes(new Date(today).getUTCDay());
   const inSession=weekday && now>=open && now<close;
   const at=s?Date.parse(s.at):null;

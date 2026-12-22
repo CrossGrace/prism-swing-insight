@@ -260,6 +260,7 @@ async def day(symbols, root, login=credentials, url=URL, calendar=h.calendar_inf
         log.warning('no HTS ID configured: fill notices are off')
     store = flow.Store(root/'flows.sqlite3')
     feed = Feed(symbols, at, previous)
+    feed.session = session
 
     async def work():
         await asyncio.sleep(max(0, (opened-BEFORE-now()).total_seconds()))
