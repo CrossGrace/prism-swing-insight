@@ -346,7 +346,14 @@ def storage(at):
     if not timedelta(0) <= at-backup <= timedelta(hours=26):
         return result('warn', 'backup')
     if data['storage'] != 'OK':
-        return result('warn', 'incomplete')
+        # Group a summary and a ticker only when the audit proves a single cause.
+        symbols = data.get('symbols', {})
+        gaps = [k for k, v in symbols.items() if v.get('previousMinuteGaps')]
+        if (len(gaps) == 1 and gaps[0] in ('005850', '005930', OCI)
+                and all(v.get('publishedMatches') is True and v.get('dailyGaps') == []
+                        and isinstance(v.get('previousMinuteGaps'), list) for v in symbols.values())):
+            return result('warn', 'incomplete', minuteGapSymbol=gaps[0], day=symbols[gaps[0]]['lastDue'])
+        return result('warn', 'incomplete', gapAudit=True)
     return result(day=backup.date().isoformat())
 
 
@@ -567,7 +574,10 @@ def collect(at, old, manual=False):
     add('services', services)
     free = shutil.disk_usage(HOME).free // 2**30
     add('disk', lambda: result(free=free) if free >= 5 else result('warn', 'space', free=free))
-    cached('storage', lambda: storage(at), hm in ('08:00', '16:45'))
+    previous_storage = prior.get('storage', {})
+    legacy_gap = (previous_storage.get('reason') == 'incomplete'
+                  and not previous_storage.get('values'))
+    cached('storage', lambda: storage(at), legacy_gap or hm in ('08:00', '16:45'))
     add('gui', dashboard)
     add('mcp', mcp_status)
     add('db1', lambda: market(18787, due_day, at.isoformat()))

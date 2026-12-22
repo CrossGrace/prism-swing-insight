@@ -91,7 +91,8 @@ export function plot(add, box, mi, info, page = 0) {
   const highs = rows.map(r => bars ? r.payload.high : value(r));
   const maxVolume = bars ? Math.max(...rows.map(r => r.payload.volume)) : 0;
   const description = bars ? '캔들 · 거래량' : index ? '지표' : '종가';
-  add(box,'small',[last.entity, description, label(rows[0]) + ' – ' + label(last) + ' KST',
+  const suffix = index ? ' 미국 관측일' : ' KST';
+  add(box,'small',[last.entity, description, label(rows[0]) + ' – ' + label(last) + suffix,
     rows.length + '건', page ? '이전 구간' : '최근 저장 구간'].join('  ·  '));
   if (!page && last.day < mi.date) {
     const age = (Date.parse(mi.date) - Date.parse(last.day)) / 86400000;
@@ -129,12 +130,14 @@ export function plot(add, box, mi, info, page = 0) {
   add(box,'small','차트를 터치하거나 마우스와 좌우 방향키로 관측값을 확인하십시오.');
   const source = add(box,'small',null,'mi-source');
 
-  let selected = rows.length-1, xs, cursor, marker, y, width;
+  const retained = mi.selectedDay ? rows.findIndex(r=>r.day===mi.selectedDay) : -1;
+  let selected = retained<0 ? rows.length-1 : retained, xs, cursor, marker, y, width;
   function select(i) {
     selected = Math.max(0,Math.min(i,rows.length-1));
     const row = rows[selected];
     quote.textContent = fmt(value(row)) + (index ? (row.payload.unit ?? '') : krIndex ? 'pt' : '원');
-    when.textContent = label(row) + ' KST';
+    when.textContent = label(row) + suffix;
+    if(index)svg.setAttribute('data-observation',row.day);
     values.textContent = bars ? fields.map((key,j) => names[j] + ' ' + fmt(row.payload[key])).join('   ')
       : '구간 최저 ' + fmt(Math.min(...lows)) + '   최고 ' + fmt(Math.max(...highs));
     source.textContent = info(row) + gapNote(selected);
@@ -230,7 +233,7 @@ export function plot(add, box, mi, info, page = 0) {
   attrs(scroll,{tabindex:0,'aria-label':'관측값 표'});
   const table = add(scroll,'table');
   const head = add(add(table,'thead'),'tr');
-  for (const title of ['한국 시각',...(index ? ['지표'] : names),'출처와 공개 시각']) add(head,'th',title);
+  for (const title of index ? ['미국 관측일','지표','출처와 기록 시각'] : ['한국 시각',...names,'출처와 공개 시각']) add(head,'th',title);
   const body = add(table,'tbody');
   for (const [i,row] of mi.chart.entries()) {
     const tr = add(body,'tr');

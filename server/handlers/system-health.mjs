@@ -1,0 +1,169 @@
+// The dashboard, incident skill and MCP all read this public projection.
+// Never forward broker text, order references, positions, prices or approval files.
+import {lstat, readFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {displayHistory} from './db1-indicators.mjs';
+import {liveRun, requiredChecks} from './live-run.mjs';
+
+const kst=ms=>new Date(ms+32400000).toISOString();
+const today=(value,day,now)=>{
+  if(typeof value!=='string'||!/(Z|[+-]\d{2}:\d{2})$/.test(value))return null;
+  const ms=Date.parse(value);
+  return Number.isFinite(ms)&&ms<=now&&kst(ms).startsWith(day)?new Date(ms).toISOString():null;
+};
+const recent=(at,now,seconds)=>!!at&&Date.parse(at)<=now+2000&&now-Date.parse(at)<=seconds*1000;
+const bool=value=>typeof value==='boolean'?value:null;
+const unknownLedger=()=>({errors:null,lastErrorAt:null,unresolved:null});
+
+async function privateText(path,limit){
+  const s=await lstat(path);
+  if(!s.isFile()||s.size>limit||(s.mode&0o077)||s.uid!==process.getuid())throw Error('invalid record');
+  return readFile(path,'utf8');
+}
+
+async function ledger(root,day,now){
+  if(!root)return unknownLedger();
+  try{
+    const text=await privateText(join(root,day,'events.jsonl'),16000000);
+    if(!text.endsWith('\n'))return unknownLedger();
+    const pending=new Set();
+    let errors=0,lastErrorAt=null,seq=0;
+    for(const line of text.slice(0,-1).split('\n')){
+      if(line.endsWith('\x18'))continue;
+      const event=JSON.parse(line), at=today(event.at,day,now+2000);
+      if(!at||event.seq!==++seq||!['DRY_RUN/r4','LIVE/r4','LIVE/one-share-test'].includes(event.book))
+        return unknownLedger();
+      if(event.type==='error'){ errors++; lastErrorAt=at; }
+      if(event.book.startsWith('LIVE/')){
+        if(['intent','unknown','cancel_intent','cancel_unknown'].includes(event.type)&&!event.id)return unknownLedger();
+        const key=event.book+':'+event.id;
+        if(['intent','unknown','cancel_intent','cancel_unknown'].includes(event.type))pending.add(key);
+        if(['accepted','closed','cancel_rejected','cancel_open'].includes(event.type))pending.delete(key);
+      }
+    }
+    return seq?{errors,lastErrorAt,unresolved:pending.size>0}:unknownLedger();
+  }catch{return unknownLedger();}
+}
+
+async function alertTest(root,day,now){
+  const missing={at:null,delivered:null};
+  if(!root)return missing;
+  try{
+    const {deliveries}=JSON.parse(await privateText(join(root,'state.json'),1000000));
+    const entry=deliveries.findLast(d=>d.kind==='test'&&today(d.at,day,now));
+    return entry?{at:today(entry.at,day,now),delivered:bool(entry.delivered)}:missing;
+  }catch{return missing;}
+}
+
+function runtime(run,day,now,trading,log,alert){
+  const f=run.feed,s=run.status,p=run.preflight;
+  const available=f.state==='ok';
+  const current=available&&f.connected===true&&recent(f.at,now,15)&&recent(f.receivedAt,now,60)&&recent(f.tradeAt,now,60);
+  const feed={state:!trading?'wait':!available?'unknown':current&&f.depth&&f.vi===false&&f.halted===false?'ok':'warn',
+    connected:bool(f.connected),tradeAt:f.tradeAt??null,receivedAt:f.receivedAt??null,
+    depth:bool(f.depth),vi:bool(f.vi),halted:bool(f.halted)};
+  const valid=s.state==='ok'&&s.date===day&&today(s.at,day,now+2000);
+  const mode=valid?s.mode:null;
+  const reconciled=valid?bool(s.lastReconcile?.ok):null;
+  const armed=valid?bool(s.armed):null;
+  const unsafe=mode==='HALTED'||reconciled===false||log.unresolved===true
+    ||(mode==='LIVE'&&(armed!==true||!s.openOrders||s.openOrders.some(o=>['intent','unknown'].includes(o.state))));
+  const executor={mode,at:valid||null,armed,reconciled,
+    policy:valid&&['one-share-test','r4'].includes(s.policy)?s.policy:null,
+    state:unsafe?'error':!trading?'wait':!valid?'unknown':!recent(s.at,now,180)||reconciled!==true
+      ||!recent(s.lastReconcile?.at,now,180)?'warn':log.unresolved===null?'unknown':'ok'};
+  const checked=p.state==='ok'&&today(p.at,day,now);
+  const complete=checked&&p.complete;
+  const preflight={at:checked||null,total:requiredChecks.length,decision:complete?p.decision:null,
+    passed:complete?p.passed:null,failed:[],unknown:[]};
+  if(complete){
+    for(const c of p.failed)preflight[c.ok===false?'failed':'unknown'].push(c.id);
+  }else preflight.unknown=[...requiredChecks];
+  return {feed,executor,preflight,ledger:log,alert};
+}
+
+const priority=['error','warn','unknown','info'];
+const names={auth:'한투 인증',account:'주문 가능 조회',firstAuth:'첫 인증',firstBalance:'첫 잔고 조회',firstNxt:'첫 NXT 호가',
+  nxt:'NXT 호가',disk:'디스크',storage:'저장소',gui:'대시보드',quick:'외부 연결',mcp:'MCP',services:'운영 서비스',
+  db1:'DB1 일봉',archive:'시황 보관소',watch:'관심종목 시세',decision:'장전 판단',schedule:'작업 일정',
+  bars:'OCI 분봉',company:'기업 자료',final:'장전 최종 대조',verify:'장전 검증',collect:'장전 자료 수집'};
+const tickers={'010060':'OCI홀딩스','005850':'에스엘','005930':'삼성전자'};
+const penny=['034830','012800','009270'];
+
+export function grouped(body,oci,trading){
+  const {rows,calendar}=body, groups=new Map();
+  function add(id,state,label,row,at){
+    const g=groups.get(id)??{id,state,label,rows:[],at:at??null};
+    if(priority.indexOf(state)<priority.indexOf(g.state))g.state=state;
+    if(row&&!g.rows.includes(row))g.rows.push(row);
+    if(at&&(!g.at||Date.parse(at)>Date.parse(g.at)))g.at=at;
+    groups.set(id,g);
+  }
+  const active=id=>!rows[id]?.recoveredAt&&['warn','error'].includes(rows[id]?.state);
+  const empty=id=>[...penny,'010060','account'].includes(id)&&rows[id]?.reason==='emptyBook'
+      &&['wait','warn'].includes(rows[id]?.state)
+      &&!!calendar?.open&&rows[id].at?.slice(11,16)<calendar.open;
+  const gap=rows.storage?.values?.minuteGapSymbol;
+  const source=active('collect')&&body.oci?.collect==='FAILED';
+  const dependent=body.oci?.failed?.length&&body.oci.failed.every(x=>['collect','verified'].includes(x));
+  for(const [key,r] of Object.entries(rows)){
+    if(r.recoveredAt||(!empty(key)&&!['warn','error','unknown'].includes(r.state)))continue;
+    const put=(id,label,state=r.state)=>add(id,state,label,key,r.at);
+    if(r.state==='unknown'){put('missing','미확인 검사');continue;}
+    if(empty(key)||(key==='account'&&r.state==='warn'&&penny.some(empty)&&r.reason==='incomplete'&&r.values?.total===3
+        &&penny.every(k=>empty(k)||rows[k]?.state==='ok')&&r.values.count===penny.filter(k=>!empty(k)).length)){
+      put('opening-book','장전 빈 호가와 매수 가능 조회 보류','info');continue;
+    }
+    if(key==='early'&&r.state==='warn'&&r.reason==='earlyHold'&&active('collect')){put('early','장전 중간 점검 당시 보류','info');continue;}
+    if(key==='collect'||(key==='verify'&&source&&r.state==='warn'&&body.oci.verify==='PARTIAL')||
+       (key==='final'&&r.state==='warn'&&dependent&&source)){
+      put('collect','OCI 장전 자료 수집');continue;
+    }
+    if(key==='storage'&&gap&&r.state==='warn'&&r.reason==='incomplete'&&calendar?.previous===r.values.day
+        &&body.symbols?.[gap]?.price?.daily===r.values.day&&body.symbols[gap].price.dueGaps>0){
+      put('price'+gap,tickers[gap]+' 전 거래일 분봉 누락');continue;
+    }
+    if(key.startsWith('close')){const code=key.slice(5);put('price'+code,tickers[code]+' 종가·분봉');continue;}
+    if(key.startsWith('paper')){put(key,tickers[key.slice(5)]+' 모의 원장');continue;}
+    put(key,key==='db1'&&r.values?.day?'DB1 일봉 · '+r.values.day:names[key]||key);
+  }
+  if(!body.stale&&body.session&&calendar)for(const [code,symbol] of Object.entries(body.symbols)){
+    if(['FAILED','STALE','CLOSE','PARTIAL'].includes(symbol.price.state))
+      add('price'+code,'warn',tickers[code]+' 시세',null,symbol.price.asOf);
+    if(['FAILED','NO_PLAN','UNVERIFIED','INCOMPLETE'].includes(symbol.state))
+      add('paper'+code,'warn',tickers[code]+' 모의 원장',null,symbol.book.attemptAt);
+  }
+  const {feed,executor,preflight,ledger}=oci;
+  if(executor.state==='error'||executor.state==='warn'||(trading&&executor.state==='unknown'))
+    add('executor',executor.state,'OCI 실행기 상태 확인',null,executor.at);
+  if(trading&&feed.state!=='ok')add('feed',feed.state,'OCI 실시간 시세 확인',null,feed.tradeAt);
+  if(ledger.errors>0)add('history','info','당일 실행 오류 기록',null,ledger.lastErrorAt);
+  if(executor.mode==='LIVE'&&preflight.decision!=='GO')
+    add('live-block','error','실전 실행 중 사전점검 미통과',null,preflight.at);
+  if(body.stale||body.calendarUnknown)add('stale','unknown','점검 시각 또는 거래일 미확인',null,body.at);
+  return [...groups.values()].sort((a,b)=>priority.indexOf(a.state)-priority.indexOf(b.state));
+}
+
+export async function systemReport(body,env,now=Date.now()){
+  const day=kst(now).slice(0,10), hm=kst(now).slice(11,16), cal=body.calendar;
+  const trading=!body.stale&&body.session&&cal?.day===day&&hm>=cal.open&&hm<cal.close;
+  const [run,log,alert,history]=await Promise.all([liveRun(env,now,true),ledger(env.PRISM_LIVE_OCI_ROOT,day,now),
+    alertTest(env.PRISM_SWING_ALERT_ROOT,day,now),
+    displayHistory(env.PRISM_DISPLAY_FRED_ROOT,new Date(now).toISOString()).catch(()=>({}))]);
+  const oci=runtime(run,day,now,trading,log,alert);
+  const groups=grouped(body,oci,trading);
+  const indicators=history.indicatorStatus??null;
+  if(env.PRISM_DISPLAY_FRED_ROOT){
+    const entries=Object.values(indicators??{});
+    const failed=entries.filter(r=>r.error||r.delayed);
+    const awaiting=entries.filter(r=>r.awaiting);
+    const at=entries[0]?.checkedAt??null;
+    if(!entries.length||failed.length)groups.push({id:'fred',state:entries.length?'warn':'unknown',
+      label:'거시경제 차트 수집 확인',rows:[],at});
+    if(awaiting.length)groups.push({id:'publication',state:'info',label:'미국 지수 원천 자료 대기',rows:[],at});
+    groups.sort((a,b)=>priority.indexOf(a.state)-priority.indexOf(b.state));
+  }
+  const counts=Object.fromEntries(priority.map(k=>[k,groups.filter(g=>g.state===k).length]));
+  const state=counts.error?'error':body.stale||body.calendarUnknown?'unknown':counts.warn?'warn':counts.unknown?'unknown':'ok';
+  return {version:1,at:body.at,state,counts,groups,oci,indicators};
+}

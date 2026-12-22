@@ -1,4 +1,5 @@
 import {plot} from './mi-chart.mjs';
+import {selectionLoader} from './model.mjs';
 import {archiveOnly, seriesOptions} from './mi-options.mjs';
 import {SECTIONS} from '../policy-lab/market-intelligence-config.mjs';
 
@@ -162,45 +163,105 @@ function researchDate(ui,box,title,rows,key,draw) {
   select(Math.max(0,rows.findIndex(r=>r.date===researchState.dates.get(key))));
 }
 
-function indicatorBoard(ui,root,series) {
+export function indicatorSummary(id,r,status) {
+  const period=/\.(NASDAQCOM|SP500|VIXCLS)$/.test(id)?'일별 종가':
+    /\.(CPIAUCSL|UNRATE)$/.test(id)?'월별 통계':'일별 관측값';
+  const checks=[];
+  if(status?.error)checks.push(status.error==='missing'?'수집 미확인':'수집 실패');
+  if(status?.delayed)checks.push('수집 지연');
+  const beforeClose=!checks.length&&status?.awaiting===null&&status.latest&&status.expectedDate&&status.latest<status.expectedDate;
+  if(beforeClose)checks.push('종가 후 수집 대기');
+  if(status?.awaiting)checks.push('원본 갱신 대기');
+  if(!checks.length && r?.status==='stale')checks.push('원본 지연');
+  if(!checks.length && (!status?.latest || status.delayed!==false))checks.push('수집 미확인');
+  const state=checks.join(' · ')||'수집 정상';
+  const details=[period+' (실시간 아님)',state,
+    status?.latest?'FRED 최근 관측일 '+status.latest:'FRED 최근 관측일 미확인',
+    status?.received&&'최근 수집 '+kst(status.received),
+    status?.checkedAt&&status.error&&'최근 시도 '+kst(status.checkedAt),
+    (status?.awaiting||beforeClose)&&'이전 평일 기준 '+status.expectedDate+' (미국 휴장 미반영)',
+    r&&r.origin!=='display'&&'DB1 보관 자료를 표시합니다.'];
+  return {state,warning:!!checks.length,text:details.filter(Boolean).join(' · ')};
+}
+
+// Poll the saved snapshot only while the latest macro view remains open.
+export function refreshIndicators(watch,visible,draw,failed) {
+  let pending=false;
+  const load=selectionLoader(data=>{
+    if(!visible())return;
+    const w=data.watch;
+    if(w?.ticker!==watch.ticker || w.decisionEligible!==false || !w.indicators)return failed();
+    draw(w);
+  },()=>{if(visible())failed();},(url,init)=>fetch(url,{...init,signal:AbortSignal.any([init.signal,AbortSignal.timeout(15000)])}));
+  const timer=setInterval(async()=>{
+    if(pending||!visible())return;
+    pending=true;
+    try{await load({ticker:watch.ticker,view:'market-intelligence'});}
+    finally{pending=false;}
+  },300000);
+  return ()=>{clearInterval(timer);load.cancel();};
+}
+
+function indicatorBoard(ui,root,w) {
   const {add,button}=ui;
   const box=add(root,'section',null,'indicator-board');
   const heading=add(box,'div',null,'indicator-head');
   add(heading,'h2','시장 지표');
-  add(heading,'small','FRED · 최신 관측일 기준');
-  if(!series) { add(box,'p','저장한 지표를 조회하지 못했습니다.','mi-warning'); return; }
+  add(heading,'small','FRED · 미국 관측일 기준 · 최신 화면에서 5분마다 저장 자료를 확인합니다.');
+  const notice=add(box,'p',null,'mi-warning');
+  notice.hidden=!!w.indicators;
+  notice.textContent='저장한 지표를 조회하지 못했습니다.';
   const grid=add(box,'div',null,'indicator-layout');
   const menu=add(grid,'div',null,'indicator-list');
   const graph=add(grid,'div',null,'mi indicator-plot');
   const keys=Object.keys(seriesOptions).filter(id=>id.startsWith('FRED.'));
-  const available=keys.filter(id=>series[id]?.length);
-  const buttons=new Map();
+  const buttons=new Map(keys.map(id=>[id,button(menu,'',()=>select(id))]));
   let observer;
-  function select(id) {
+  function select(id,selectedDay) {
     observer?.disconnect();
     graph.replaceChildren();
     researchState.series=id;
     for(const [key,el] of buttons) el.setAttribute('aria-pressed',String(id===key));
     add(graph,'h3',seriesOptions[id]);
-    const chart=series[id].map(r=>({day:r.date,entity:id,slot:'1d',payload:r}));
-    observer=plot(add,graph,{chart,series:id,date:chart[0].day},({payload:r})=>
-      ['FRED',r.origin==='reconstructed'?'사후 복원':'수신 자료',r.report&&'자료 기준일 '+r.report,
-        '저장 '+kst(r.received)].filter(Boolean).join(' · '));
+    const rows=w.indicators?.[id]??[];
+    const status=indicatorSummary(id,rows[0],w.indicatorStatus?.[id]);
+    add(graph,'small',status.text,status.warning?'mi-warning':'');
+    if(!rows.length){add(graph,'p','저장된 관측값이 없습니다.','mi-empty');return;}
+    const chart=rows.map(r=>({day:r.date,entity:id,slot:'1d',payload:r}));
+    observer=plot(add,graph,{chart,series:id,date:chart[0].day,selectedDay},({payload:r})=>
+      [r.origin==='display'?'FRED 차트용 자료':'DB1 · '+(r.origin==='reconstructed'?'사후 복원':'수신 자료'),
+        r.report&&'자료 기준일 '+r.report,(r.origin==='display'?'수집 ':'저장 ')+kst(r.received)].filter(Boolean).join(' · '));
   }
-  for(const id of keys) {
-    const item=button(menu,'',()=>select(id));
-    buttons.set(id,item);
-    const r=series[id]?.[0];
-    add(item,'span',seriesOptions[id]);
-    if(!r) { item.disabled=true; add(item,'b','미수록'); continue; }
-    const unit=id==='FRED.DEXKOUS'?'원':/^FRED\.(DGS2|DGS10|UNRATE|DFEDTARU)$/.test(id)?'%':'';
-    add(item,'b',r.value.toLocaleString('ko-KR',{maximumFractionDigits:4})+unit);
-    const stale=r.status==='stale';
-    add(item,'small',r.date+(stale?' · 지연':''),stale?'is-stale':'');
+  function draw(next) {
+    const current=researchState.series;
+    const svg=graph.querySelector('svg');
+    const cursor=svg?.getAttribute('data-observation');
+    const selectedDay=cursor!==w.indicators?.[current]?.[0]?.date?cursor:null;
+    const focused=svg&&document.activeElement===svg;
+    w.indicators=next.indicators;
+    w.indicatorStatus=next.indicatorStatus;
+    for(const [id,item] of buttons) {
+      const r=w.indicators?.[id]?.[0];
+      const status=indicatorSummary(id,r,w.indicatorStatus?.[id]);
+      item.replaceChildren();
+      add(item,'span',seriesOptions[id]);
+      const unit=id==='FRED.DEXKOUS'?'원':/^FRED\.(DGS2|DGS10|UNRATE|DFEDTARU)$/.test(id)?'%':'';
+      add(item,'b',r?r.value.toLocaleString('ko-KR',{maximumFractionDigits:4})+unit:'미수록');
+      add(item,'small',[r?.date,status.warning&&status.state].filter(Boolean).join(' · '),status.warning?'is-stale':'');
+    }
+    select(current,selectedDay);
+    if(focused)graph.querySelector('svg')?.focus({preventScroll:true});
   }
-  if(available.length) select(available.includes(researchState.series)?researchState.series:available[0]);
-  else add(graph,'p','표시할 관측값이 없습니다.');
-  return {disconnect(){observer?.disconnect();}};
+  draw(w);
+  const visible=()=>box.isConnected&&!document.hidden&&!researchState.dates.get('macro')&&!graph.querySelector('details[open]');
+  const stop=refreshIndicators(w,visible,next=>{
+    notice.hidden=true;
+    if(JSON.stringify([w.indicators,w.indicatorStatus])!==JSON.stringify([next.indicators,next.indicatorStatus]))draw(next);
+  },()=>{
+    notice.hidden=false;
+    notice.textContent='지표를 다시 읽지 못했습니다. 이전 화면을 유지합니다.';
+  });
+  return {disconnect(){stop();observer?.disconnect();}};
 }
 
 function macroView(ui,root,w) {
@@ -220,7 +281,7 @@ function macroView(ui,root,w) {
     }
   });
   else add(box,'p',rows?'최근 120일간 공통 자료가 없습니다.':'거시경제 요약을 조회하지 못했습니다.','mi-warning');
-  return indicatorBoard(ui,root,w.indicators);
+  return indicatorBoard(ui,root,w);
 }
 
 function companyView(ui,root,data) {

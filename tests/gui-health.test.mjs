@@ -201,3 +201,19 @@ test('an unopened 08:30 book is waiting, while a recorded failure stays a fault'
   Object.assign(d.rows.collect,{state:'ok',reason:'checked'});
   assert.equal(check().state,'error');
 });
+
+test('the badge uses shared causes, keeps unknowns visible and leaves reference records out',async()=>{
+  const {healthTally}=await import('../dashboard/swing/gui/health.mjs');
+  const d=sample();
+  d.state='error';
+  for(const row of Object.values(d.rows))row.state='warn';
+  d.system={version:1,state:'error',counts:{error:1,warn:2,info:4,unknown:1}};
+  assert.equal(healthTally(d).text,'시스템 장애 1건 · 주의 2건 · 미확인 1건');
+  d.system={version:1,state:'ok',counts:{error:0,warn:0,info:4,unknown:0}};
+  assert.equal(healthTally(d).text,'시스템 정상');
+  d.system={version:1,state:'unknown',counts:{error:0,warn:0,info:0,unknown:1}};
+  assert.equal(healthTally(d).state,'unknown');
+  d.stale=true;
+  d.system.counts.error=1;
+  assert.equal(healthTally(d).text,'시스템 미확인');
+});
