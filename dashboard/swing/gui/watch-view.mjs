@@ -1,6 +1,6 @@
 import {renderPaper,decisionHistory,references} from './oci-view.mjs';
-import {policyModelLabel,ruleLabel} from './model.mjs';
 import {plot} from './mi-chart.mjs';
+import {policyModelLabel,ruleLabel} from './model.mjs';
 
 const value=(n,suffix='')=>Number.isFinite(n)?n.toLocaleString('ko-KR',{maximumFractionDigits:2})+suffix:'미확인';
 const won=n=>value(n,'원'), pct=n=>value(n,'%');
