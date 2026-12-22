@@ -7,6 +7,7 @@ import sys
 import time
 from urllib.request import Request
 
+from swing_insight.kis_minutes import KISHTTPError
 from tools import swing_health as h
 from tools.watch_prices import token
 
@@ -31,6 +32,25 @@ def window(at):
     return DAY == '2026-12-22' and (9,0) <= (at.hour,at.minute) < (9,2)
 
 
+def request(operation, fn, *args):
+    # Keep request context off public health and never persist URLs or broker messages.
+    try:
+        return fn(*args)
+    except Exception as exc:
+        exc.operation = operation
+        raise
+
+
+def diagnosis(exc):
+    data = dict(operation=getattr(exc, 'operation', 'local'))
+    if isinstance(exc, KISHTTPError):
+        data['httpStatus'] = exc.status
+        data['brokerCode'] = h.broker_code(exc.code)
+    elif isinstance(exc, h.BrokerRejected):
+        data['brokerCode'] = exc.code
+    return data
+
+
 def limit_at(price, change):
     for _ in range(abs(change)):
         price += h.tick(price) if change > 0 else -h.tick(price-1)
@@ -44,7 +64,7 @@ class Broker:
         self.client = h.minute_client()
         opener = h.build_opener(h.ProxyHandler({}), h.NoRedirect())
         self.client._opener = lambda req, timeout: opener.open(req, timeout=min(5, timeout))
-        token(self.client)
+        request('auth', token, self.client)
         self.client._request_interval = .35
         self.client._opener = self.checked_open(opener)
 
@@ -59,13 +79,13 @@ class Broker:
         return send
 
     def get(self, api, tr, **params):
-        from swing_insight.kis_minutes import KISHTTPError
+        args = self.client, 'trading/'+api, tr, dict(**self.ids, **params)
         try:
-            return h.kis(self.client, 'trading/'+api, tr, dict(**self.ids, **params))
+            return request(api, h.kis, *args)
         except KISHTTPError as exc:
             if exc.status != 500 or exc.code != 'EGW00300':
                 raise
-            return h.kis(self.client, 'trading/'+api, tr, dict(**self.ids, **params))
+            return request(api, h.kis, *args)
 
     def holdings(self):
         body = self.get('inquire-balance', 'TTTC8434R', AFHR_FLPR_YN='N', OFL_YN='', INQR_DVSN='02',
@@ -100,8 +120,8 @@ class Broker:
 
     def quote(self, side):
         params = dict(FID_COND_MRKT_DIV_CODE='J', FID_INPUT_ISCD=CODE)
-        q = h.kis(self.client,'quotations/inquire-price','FHKST01010100',params)['output']
-        book = h.kis(self.client,'quotations/inquire-asking-price-exp-ccn','FHKST01010200',params)
+        q = request('price', h.kis, self.client,'quotations/inquire-price','FHKST01010100',params)['output']
+        book = request('book', h.kis, self.client,'quotations/inquire-asking-price-exp-ccn','FHKST01010200',params)
         check(q['stck_shrn_iscd'] == book['output2']['stck_shrn_iscd'] == CODE and
               q['temp_stop_yn'] == q['mang_issu_cls_code'] == 'N' and q['mrkt_warn_cls_code'] == '00', 'restricted')
         top = book['output1']
@@ -150,11 +170,12 @@ class Broker:
                       headers={'authorization':'Bearer '+c.ensure_token(),'appkey':c.app_key,
                                'appsecret':c.app_secret,'tr_id':tr,'custtype':'P',
                                'content-type':'application/json; charset=utf-8'})
-        result = c._get_json(req)
-        if result['rt_cd']!='0':
-            code=result.get('msg_cd','')
-            print('rejected',code if h.re.fullmatch('[A-Z0-9]{1,15}',code) else 'unknown')
-            raise ValueError('order_rejected')
+        result = request(api, c._get_json, req)
+        check(result.get('rt_cd') in ('0','1'), 'unknown_order_response')
+        if result['rt_cd']=='1':
+            error = h.BrokerRejected(result.get('msg_cd'))
+            error.operation = api
+            raise error
         output = {k.lower():v for k,v in result['output'].items()}
         ref = output['krx_fwdg_ord_orgno'], output['odno']
         check(all(str(v).isdigit() for v in ref) and int(ref[1])>0, 'order_reference')
@@ -171,7 +192,7 @@ def open_ref(api, side, refs):
 
 
 def leg(api, side, record):
-    amended = confirmed = False
+    amended = confirmed = uncertain = False
     first, last = api.prices(side)
     if side == BUY:
         api.cash(last)
@@ -179,13 +200,20 @@ def leg(api, side, record):
         check(api.holdings()[0]==1, 'position_changed')
     refs = {}
     def write(kind, price, original=None):
-        nonlocal amended
+        nonlocal amended, uncertain
         record(kind+'_intent', side=side, price=price)
-        ref = api.write(side, price, original, kind=='cancel')
+        uncertain = True
+        try:
+            ref = api.write(side, price, original, kind=='cancel')
+        except h.BrokerRejected:
+            # A definitive rejection leaves the prior accepted order eligible for cleanup.
+            uncertain = False
+            raise
         refs[ref[1]] = ref
         if kind=='amend':
             amended=True
         record(kind+'_accepted', side=side, price=price, order=ref[1])
+        uncertain = False
     def fill():
         nonlocal confirmed
         rows = [r for r in api.daily() if r['odno'] in refs and r['sll_buy_dvsn_cd']==side
@@ -211,7 +239,8 @@ def leg(api, side, record):
         if fill():
             return True
     finally:
-        if refs and not confirmed:
+        # A lost amendment response can invalidate the original reference.
+        if refs and not confirmed and not uncertain:
             live = open_ref(api,side,refs)
             if live:
                 write('cancel',0,live)
@@ -247,12 +276,15 @@ def main():
     ledger=ROOT/'events.jsonl'
     with ledger.open('x') as log:
         amendments=set()
+        last_write = dict(lastWrite='NONE')
         def record(state, **data):
             if state=='amend_accepted':
                 amendments.add(data['side'])
             log.write(json.dumps(dict(state=state,at=now().isoformat(),**data))+'\n')
             log.flush()
             os.fsync(log.fileno())
+            if state.endswith(('_intent','_accepted')):
+                last_write.update(lastWrite=state, side=data['side'])
         record('claimed')
         try:
             api=Broker()
@@ -263,7 +295,7 @@ def main():
                 result='ROUND_TRIP_EARLY_FILL'
         except Exception as exc:
             import traceback
-            record('REVIEW_REQUIRED',error=type(exc).__name__,
+            record('REVIEW_REQUIRED',error=type(exc).__name__, **last_write, **diagnosis(exc),
                    locations=[f.lineno for f in traceback.extract_tb(exc.__traceback__)])
             raise SystemExit('Review the private order ledger. Do not repeat.') from None
         record(result)

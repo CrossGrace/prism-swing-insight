@@ -156,6 +156,119 @@ def test_one_way_claim_survives_success(monkeypatch,tmp_path):
     assert len(api.sent)==4
 
 
+def run_failure(monkeypatch, tmp_path, api):
+    import json
+    monkeypatch.setattr(p,'Broker',lambda:api)
+    monkeypatch.setattr(p,'ROOT',tmp_path)
+    monkeypatch.setattr(p.h,'calendar',lambda at:(None,{'date':p.DAY,'open':'09:00'}))
+    monkeypatch.setattr(p.sys,'argv',['worker','--cash-one-share',p.DAY,p.CODE])
+    with pytest.raises(SystemExit):
+        p.main()
+    with pytest.raises(FileExistsError):
+        p.main()
+    rows=[json.loads(line) for line in (tmp_path/'events.jsonl').read_text().splitlines()]
+    assert rows[-1]['state']=='REVIEW_REQUIRED'
+    return rows
+
+
+@pytest.mark.parametrize('code,expected',[('EGW00201','EGW00201'),('secret-123','UNKNOWN'),('12345678','UNKNOWN')])
+def test_balance_http_failure_is_private_and_never_submits(monkeypatch,tmp_path,code,expected):
+    import io
+    import json
+    from urllib.error import HTTPError
+    from swing_insight.kis_minutes import KISMinuteClient
+    api=Fake()
+    broker=object.__new__(p.Broker)
+    broker.ids={}
+    calls=[]
+    def fail(req,timeout):
+        calls.append((req.get_method(),req.get_header('Tr_id')))
+        raw=json.dumps(dict(msg_cd=code,msg1='secret')).encode()
+        raise HTTPError(req.full_url,503,'secret',{},io.BytesIO(raw))
+    broker.client=KISMinuteClient(app_key='test',app_secret='test',access_token='test',opener=fail)
+    api.cash=broker.cash
+    rows=run_failure(monkeypatch,tmp_path,api)
+    assert calls==[('GET','TTTC8434R')]
+    assert not api.sent and len(rows)==2
+    assert rows[-1]['httpStatus']==503 and rows[-1]['brokerCode']==expected
+    assert rows[-1]['operation']=='inquire-balance'
+    assert rows[-1]['lastWrite']=='NONE'
+    assert 'secret' not in str(rows)
+
+
+@pytest.mark.parametrize('side',[p.BUY,p.SELL])
+@pytest.mark.parametrize('kind',['submit','amend','cancel'])
+@pytest.mark.parametrize('processed',[False,True])
+def test_lost_write_response_stops_all_writes(monkeypatch,tmp_path,side,kind,processed):
+    api=Fake(fills=(() if side==p.BUY else (p.BUY,)) if kind=='cancel' else (p.BUY,p.SELL))
+    send=api.write
+    attempted=[]
+    def lose_response(actual,price,original,cancel):
+        op='cancel' if cancel else 'amend' if original else 'submit'
+        attempted.append((actual,op))
+        if (actual,op)==(side,kind):
+            if processed:
+                send(actual,price,original,cancel)
+            raise TimeoutError('must not persist this message')
+        return send(actual,price,original,cancel)
+    api.write=lose_response
+    rows=run_failure(monkeypatch,tmp_path,api)
+    assert attempted[-1]==(side,kind) and attempted.count((side,kind))==1
+    assert rows[-2]['state']==kind+'_intent'
+    assert rows[-1]['lastWrite']==kind+'_intent' and rows[-1]['side']==side
+    assert 'must not persist' not in str(rows)
+
+
+def test_explicit_rejection_still_checks_original_and_preserves_review(monkeypatch,tmp_path):
+    api=Fake()
+    send=api.write
+    def reject_amend(side,price,original,cancel):
+        if original and not cancel:
+            raise p.h.BrokerRejected('APBK1234')
+        return send(side,price,original,cancel)
+    api.write=reject_amend
+    rows=run_failure(monkeypatch,tmp_path,api)
+    assert len(api.sent)==2 and api.sent[-1][-1] and not api.pending
+    assert rows[-1]['lastWrite']=='cancel_accepted'
+    assert rows[-1]['brokerCode']=='APBK1234'
+
+
+def test_read_refusal_keeps_only_code_and_public_review(monkeypatch,tmp_path):
+    from types import SimpleNamespace
+    from tools import swing_observation
+    api=Fake()
+    broker=object.__new__(p.Broker)
+    broker.ids={}
+    broker.client=SimpleNamespace(ensure_token=lambda:'test',app_key='test',app_secret='test',
+        _get_json=lambda req: dict(rt_cd='1',msg_cd='EGW00201',msg1='private text'))
+    api.cash=broker.cash
+    rows=run_failure(monkeypatch,tmp_path,api)
+    assert rows[-1]['brokerCode']=='EGW00201' and 'httpStatus' not in rows[-1]
+    assert not api.sent and 'private text' not in str(rows)
+    public={}
+    swing_observation.events(public,tmp_path/'events.jsonl',p.now())
+    assert public['state']=='REVIEW'
+    assert set(public)=={'state','startedAt','eventAt'}
+
+
+@pytest.mark.parametrize('body',[{}, {'rt_cd':None}, {'rt_cd':'0','output':{}}, {'rt_cd':'?'}])
+def test_malformed_amendment_response_cannot_authorize_cancel(monkeypatch,tmp_path,body):
+    from types import SimpleNamespace
+    api=Fake()
+    send=api.write
+    broker=object.__new__(p.Broker)
+    broker.ids={}
+    broker.client=SimpleNamespace(ensure_token=lambda:'test',app_key='test',app_secret='test',
+                                  _get_json=lambda req:body)
+    def malformed(side,price,original,cancel):
+        if original and not cancel:
+            return broker.write(side,price,original,cancel)
+        return send(side,price,original,cancel)
+    api.write=malformed
+    rows=run_failure(monkeypatch,tmp_path,api)
+    assert len(api.sent)==1 and rows[-1]['lastWrite']=='amend_intent'
+
+
 def test_stale_price_rereads_never_submit(monkeypatch):
     api=object.__new__(p.Broker)
     calls=[]

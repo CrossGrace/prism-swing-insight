@@ -79,13 +79,23 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def broker_code(code):
+    return code if isinstance(code, str) and re.fullmatch('[A-Z]{3}[0-9]{5}|[A-Z]{4}[0-9]{4}', code) else 'UNKNOWN'
+
+
+class BrokerRejected(ValueError):
+    def __init__(self, code):
+        super().__init__('broker')
+        self.code = broker_code(code)
+
+
 def kis(client, api, tr, params):
     req = Request(BASE_URL+'/uapi/domestic-stock/v1/'+api+'?'+urlencode(params),
                   headers={'authorization': 'Bearer '+client.ensure_token(), 'appkey': client.app_key,
                            'appsecret': client.app_secret, 'tr_id': tr, 'custtype': 'P'})
     body = client._get_json(req)
     if body['rt_cd'] != '0':
-        raise ValueError('broker')
+        raise BrokerRejected(body.get('msg_cd'))
     return body
 
 

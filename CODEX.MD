@@ -21,6 +21,8 @@
 
 WSL 인수인계 사본은 `~/prism-mi/CODEX.MD`, Windows 사본은 `C:\Users\lucki\Documents\PRISM\CODEX.MD`입니다. 사본에서 상대 링크를 열 수 없으면 최신 저장소 루트를 기준으로 읽습니다.
 
+한투 현금 1주 시험에서 필수 API 실패나 주문 결과 불명이 발생하면 [실거래 장애 복구 절차](docs/SWING_KIS_RECOVERY_ko.md)를 먼저 적용합니다.
+
 ## 관심종목 작업
 
 관심종목 등록·DB 점검·누락 복구·분봉 진단·장전 확인은 [$prism-watchlist](skills/prism-watchlist/SKILL.md)를 사용합니다.
