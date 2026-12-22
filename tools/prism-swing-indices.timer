@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh US closes before the 08:10 macro summary and 08:40 decision
+[Timer]
+OnCalendar=*-*-* 07:54:00 Asia/Seoul
+OnCalendar=*-*-* 08:28:00 Asia/Seoul
+OnCalendar=*-*-* 16:32:00 Asia/Seoul
+OnCalendar=*-*-* 18:36:00 Asia/Seoul
+OnCalendar=*-*-* 22:36:00 Asia/Seoul
+AccuracySec=1s
+Persistent=false
+[Install]
+WantedBy=timers.target
