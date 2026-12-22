@@ -279,7 +279,7 @@ def link(home,ticker,at,store=None):
             require(dict(saved,linkedAt=data['linkedAt'])==data)
             data = saved
         result = replay(home,ticker,policy,at,store,None,data)
-        # Original source identities must still be the exact suffix of the new run.
+        # Every original session must retain the exact same decision inputs.
         dates = [d['date'] for d in result['days']]
         offset = dates.index(previous['startedOn'])
         end = dates.index(previous['date'])+1
@@ -312,6 +312,7 @@ def replay(home,ticker,policy,at,store,previous,initial=None):
     first = S1_FIRST if policy=='s1' else FIRST
     rows,skipped,models = [],[],[]
     seed = initial if initial is not None else origin(home,ticker,policy,previous)
+    prior_book = initial['beforeLink'] if initial is not None else previous
     linked = {}
     if seed:
         first = FIRST
@@ -335,7 +336,7 @@ def replay(home,ticker,policy,at,store,previous,initial=None):
             continue
         path = dest/'inputs'/(day+'.json')
         frozen = read(path) if path.exists() else None
-        if previous and not frozen and previous['startedOn']<=day<=previous['date']:
+        if prior_book and not frozen and prior_book['startedOn']<=day<=prior_book['date']:
             raise ValueError('MISSING_INPUT')
         if frozen and frozen['closed']:
             require(frozen['ticker']==ticker and frozen['digest']==digest(frozen['row']) and frozen['asOf']<=cutoff)

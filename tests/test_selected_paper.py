@@ -296,6 +296,12 @@ def test_link_replays_full_book_and_survives_restarts_and_missing_turns(tmp_path
         return dict(ticker=ticker,policy=policy,rows=[row],beforeLink=old,linkedAt=when.isoformat(),
                     decisionModel=dict(model='gpt-6-luna',effort='max',revision=0))
     monkeypatch.setattr(p,'capture_origin',seed)
+    archived=dest/'inputs'/(day+'.json')
+    archived.rename(dest/'held-input.json')
+    with pytest.raises(ValueError,match='MISSING_INPUT'):
+        p.link(tmp_path,ticker,close,store)
+    assert not archived.exists() and p.read(dest/'r4.json')==original
+    (dest/'held-input.json').rename(archived)
     bad=dict(original,sources=['wrong'])
     p.save(dest/'r4.json',bad)
     with pytest.raises(ValueError):
