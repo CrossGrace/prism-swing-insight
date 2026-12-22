@@ -2,8 +2,10 @@ name: Market Intelligence
 
 on:
   schedule:
-    # Primary collection at 08:50 KST; late retry at 09:10 KST.
-    - cron: '50 23 * * *'
+    # Primary collection at 08:20 KST; late retry at 09:10 KST.
+    # GitHub can start scheduled runs hours late; a primary run that starts
+    # after the 09:00 KST open is skipped instead of failing (see calendar step).
+    - cron: '20 23 * * *'
     - cron: '10 0 * * *'
   workflow_dispatch:
     inputs:
@@ -59,7 +61,15 @@ jobs:
           AGENT_REPLAY_DATE: ${{ inputs.agent_replay_date }}
           BACKFILL_START: ${{ inputs.backfill_start }}
           BACKFILL_END: ${{ inputs.backfill_end }}
+          TRIGGER: ${{ github.event_name }}
+          MARKET_CRON: ${{ github.event.schedule }}
         run: |
+          started="$(TZ=Asia/Seoul date +%H%M)"
+          if [ "$TRIGGER" = "schedule" ] && [ "$MARKET_CRON" = "20 23 * * *" ] && [ "$started" -ge 900 ]; then
+            # Leave mode empty so every collection, cache and artifact step is skipped.
+            echo "GitHub started the 08:20 KST pre-open run late (${started:0:2}:${started:2:2} KST, after the 09:00 open). Skipped; the 09:10 KST retry handles late collection." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           python -m pip install pandas-market-calendars==5.3.1.2
           if [ -n "$AGENT_REPLAY_DATE" ]; then
             python tools/market_intelligence_calendar.py --start "$AGENT_REPLAY_DATE" --end "$AGENT_REPLAY_DATE" > "$RUNNER_TEMP/market-sessions.json"
@@ -126,14 +136,14 @@ jobs:
           set -o pipefail
           node tools/collect_market_intelligence_closes.mjs 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Record A1 pre-open decisions
-        if: ${{ !inputs.validate_only && !cancelled() && steps.calendar.outputs.mode == 'daily' && github.event_name == 'schedule' && github.event.schedule == '50 23 * * *' }}
+        if: ${{ !inputs.validate_only && !cancelled() && steps.calendar.outputs.mode == 'daily' && github.event_name == 'schedule' && github.event.schedule == '20 23 * * *' }}
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           set -o pipefail
           node tools/agent_daily_decisions.mjs "$RUNNER_TEMP/market-sessions.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Ensure PointA observed A1 and L4 before the open
-        if: ${{ !inputs.validate_only && !cancelled() && steps.calendar.outputs.mode == 'daily' && github.event_name == 'schedule' && github.event.schedule == '50 23 * * *' }}
+        if: ${{ !inputs.validate_only && !cancelled() && steps.calendar.outputs.mode == 'daily' && github.event_name == 'schedule' && github.event.schedule == '20 23 * * *' }}
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
