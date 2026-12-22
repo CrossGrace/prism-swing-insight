@@ -329,11 +329,15 @@ def research_codes(root=None):
     return tuple(result)
 
 
-def reserve(root, at, *, maximum=2200):
-    # Called after throttling and before every HTTP attempt, including auth and retries.
+def research_window(at):
     hm = w.local_time(at).strftime('%H:%M')
     w.check((hm >= '16:30' or hm < '07:00') and not '19:15' <= hm < '21:00'
             and not '21:15' <= hm < '21:45' and not '22:45' <= hm < '23:15', 'RESEARCH_WINDOW')
+
+
+def reserve(root, at, *, maximum=2200):
+    # Called after throttling and before every HTTP attempt, including auth and retries.
+    research_window(at)
     ledger = root/'minute-calls'
     with os.fdopen(os.open(ledger, os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600), 'ab') as f:
         fcntl.flock(f, fcntl.LOCK_EX)

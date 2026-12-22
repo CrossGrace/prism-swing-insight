@@ -106,19 +106,47 @@ def packet(code, day, previous, titles, index, flow, *, live=False, received=Non
     return dict(body, inputHash=digest(body))
 
 
-def persist(db, body, previous):
+def persist(db, body, previous, *, extra=()):
     flow = body['flows'][0]
-    if body != packet(body['ticker'], body['day'], previous, body['titles'],
-                      body['numbers'][0]['value'], (flow['foreign'], flow['institution'])):
+    expected = packet(body['ticker'], body['day'], previous, body['titles'],
+                      body['numbers'][0]['value'], (flow['foreign'], flow['institution']))
+    if extra:
+        expected = extend_numbers(expected, extra)
+    if canonical(body) != canonical(expected):
         raise ValueError('RECONSTRUCTED_ONLY')
     with db:
-        db.execute('''CREATE TABLE IF NOT EXISTS packets(
+        init_packets(db)
+        db.execute('INSERT INTO packets(ticker,day,payload) VALUES(?,?,?)',
+                   (body['ticker'], body['day'], canonical(body)))
+
+
+def extend_numbers(body, extra):
+    from math import isfinite
+    from tools.display_fred_history import CODES, MONTHLY
+
+    allowed = {'FRED.' + c for c in CODES if c not in MONTHLY}
+    seen = set()
+    for row in extra:
+        key, value, day = row['id'], row['value'], row['observedDay']
+        if (key in seen or key not in allowed | {'KIS.SECTOR', 'FRED.CPIAUCSL', 'FRED.UNRATE'}
+                or set(row) != {'id','value','observedDay','basis'}
+                or row['basis'] != ('release' if key[5:] in MONTHLY else 'market_close')
+                or (day is not None and not date.fromisoformat(day).isoformat() == day < body['day'])
+                or (value is not None and (day is None or type(value) not in (int,float)
+                                           or not isfinite(value) or key not in allowed))):
+            raise ValueError('INVALID_NUMBER')
+        seen.add(key)
+    data = dict(body, numbers=body['numbers'] + list(extra))
+    data.pop('inputHash')
+    return dict(data, inputHash=digest(data))
+
+
+def init_packets(db):
+    db.execute('''CREATE TABLE IF NOT EXISTS packets(
           ticker TEXT NOT NULL, day TEXT NOT NULL, payload TEXT NOT NULL,
           origin TEXT NOT NULL DEFAULT 'reconstructed' CHECK(origin='reconstructed'),
           decision_eligible INTEGER NOT NULL DEFAULT 0 CHECK(decision_eligible=0),
           PRIMARY KEY(ticker,day))''')
-        db.execute('INSERT INTO packets(ticker,day,payload) VALUES(?,?,?)',
-                   (body['ticker'], body['day'], canonical(body)))
 
 
 def previous_value(fetch, previous, code):
