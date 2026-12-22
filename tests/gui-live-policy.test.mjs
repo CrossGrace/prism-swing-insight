@@ -514,7 +514,7 @@ test('research displays only allowed policy aggregates and rejects sealed, misma
   env.PRISM_SWING_RESEARCH_ROOT=join(root,'study');
   const save=(mode,from,through,patch={})=>{
     const r={net:1.2,dd:1,n:3,wins:2,losses:1,winRate:66.67,avgWin:1,avgLoss:-.8,payoff:1.25,
-      reasons:['SEALED_LOCKED','NEVER-EXPOSE'],trades:['NEVER-EXPOSE']};
+      reasons:['SEALED_LOCKED','PARTIAL_HISTORY','NEVER-EXPOSE'],trades:['NEVER-EXPOSE']};
     const path='study/'+mode+'.json';
     put(path,{profile:'SWING-BLIND-v1',mode,holdout:'LOCKED',decisionEligible:false,status:'CONTINUE_CAPTURE',
       coverage:{[ticker]:{complete:true,missingMinutes:0}},symbols:{[ticker]:{from,through,results:{
@@ -527,6 +527,11 @@ test('research displays only allowed policy aggregates and rejects sealed, misma
   assert.equal(row.study.development.results.price.net,1.2);
   assert.equal(row.study.forward.results.price.count,3);
   assert.equal(row.study.forward.state,'held');
+  assert.deepEqual(row.study.forward.results.price.reasons,['SEALED_LOCKED','PARTIAL_HISTORY']);
+  const {studyPanel}=await import('../dashboard/swing/gui/watch-view.mjs');
+  const labels=[];
+  studyPanel([row],{panel:()=>({}),add:(_,tag,label)=>{labels.push(label);return {};}});
+  assert.match(labels.join(' '),/일봉 또는 준비 기간 자료가 일부 누락되었습니다/);
   assert.doesNotMatch(JSON.stringify(body),/NEVER-EXPOSE|trades|unlisted|pattern/);
   save('forward','2026-12-22','2026-12-24');
   save('development','2026-03-23','2026-07-11');

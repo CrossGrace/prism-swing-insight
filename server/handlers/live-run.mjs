@@ -239,7 +239,7 @@ const candidates=['price','pattern','fixed6','fixed7','fixed8','fixed10','volati
   'exposure60','day3','staged','trailing','overnight30'];
 const reasons=new Set(['SEALED_LOCKED','LONG_AND_FORWARD_NOT_COMBINED','FORWARD_PENDING','NONPOSITIVE_NET',
   'FORWARD_WARMUP','DRAWDOWN','DOUBLE_COST','RANDOM','INSUFFICIENT_TRADES','LOWER_BOUND','WINNER_REMOVAL',
-  'INCOMPLETE_MINUTES','SHUFFLED','PATTERN_OFF','NONPOSITIVE_COHORT','COHORT_DRAWDOWN','COHORT_DOUBLE_COST']);
+  'INCOMPLETE_MINUTES','PARTIAL_HISTORY','SHUFFLED','PATTERN_OFF','NONPOSITIVE_COHORT','COHORT_DRAWDOWN','COHORT_DOUBLE_COST']);
 
 function performance(r,legacy=false) {
   if(!isObject(r))return null;
