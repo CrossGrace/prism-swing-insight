@@ -115,5 +115,12 @@ test('development and forward run end to end, guard insufficient sample', () => 
   assert.equal(next.symbols['010060'].from, '2026-12-23');
   assert.equal(next.symbols['010060'].combined.price.status, 'HOLDOUT_LOCKED');
   coverage['005930'].complete = false;
+  const partial = evaluate({ sets, coverage }, 'development');
+  assert.equal(partial.status, 'CONTINUE_CAPTURE');
+  assert.equal(partial.symbols['005930'].results, undefined);
+  assert.ok(partial.symbols['010060'].results.price);
+  assert.equal(partial.symbols['010060'].results.pattern, undefined);
+  assert.equal(partial.symbols['005850'].signals.status, 'MISSING_PEER_HISTORY');
+  for (const code of codes) coverage[code].complete = false;
   assert.equal(evaluate({ sets, coverage }, 'development').status, 'INPUT_UNAVAILABLE');
 });

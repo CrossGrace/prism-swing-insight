@@ -4,7 +4,12 @@ export const mean = (a) => (a.length ? a.reduce((s, v) => s + v, 0) / a.length :
 const median = (a) => a.sort((a, b) => a - b)[Math.floor(a.length / 2)];
 
 export function trend(days, i) {
-  if (i < 25) return null;
+  if (
+    i < 25 ||
+    days.slice(i - 25, i).some((d) => !d.bars.length || d.bars.at(-1).minute !== d.continuousLast) ||
+    days.slice(i - 20, i).some((d) => !d.priorCompleteClose)
+  )
+    return null;
   const close = days.slice(i - 25, i).map((d) => d.bars.at(-1).close);
   const ma = mean(close.slice(-20));
   const vol = mean(
@@ -53,7 +58,7 @@ export function observations(tapes) {
     for (let i = 25; i < days.length; i++) {
       const d = days[i],
         t = trend(days, i);
-      if (!(t.vol > 0)) continue;
+      if (!d.priorCompleteClose || !(t?.vol > 0)) continue;
       for (let at = d.sessionStartMinute + 60; at < d.continuousLast; at += 60) {
         const bs = partial(d, at);
         if (bs.length !== at - d.sessionStartMinute) continue;
@@ -63,7 +68,7 @@ export function observations(tapes) {
         if (dip < 5) continue;
         const peers = codes.filter((k) => k !== ticker).map((k) => index[k].get(d.date));
         const peerPx = peers.map((x) => x?.bars.find((b) => b.minute === at - 1)?.close);
-        if (!peerPx.every(Number.isFinite)) continue;
+        if (!peerPx.every(Number.isFinite) || peers.some((p) => !p.priorCompleteClose)) continue;
         const relative =
           100 * (close / d.priorCompleteClose - mean(peers.map((p, j) => peerPx[j] / p.priorCompleteClose)));
         const volume = total(bs);

@@ -476,7 +476,7 @@ function performance(box,row,add) {
   add(box,'small','평균 이익 '+pct(row.avgWin)+' · 평균 손실 '+pct(row.avgLoss)+' · 손익비 '+value(row.payoff));
 }
 
-function studyPanel(items,{panel,add,symbol}) {
+export function studyPanel(items,{panel,add,symbol}) {
   const box=panel('정책별 검증 결과');
   box.className='study-panel';
   add(box,'p','최종 검증 기간은 잠겨 있습니다. 과거 모의 수익만으로 실전 합격을 판정하지 않습니다.');
@@ -501,6 +501,7 @@ function studyPanel(items,{panel,add,symbol}) {
           performance(cell,result,add);
           const issues=result.reasons;
           const notes=[['INSUFFICIENT_TRADES','거래 표본 부족'],['INCOMPLETE_MINUTES','분봉 누락'],
+            ['PARTIAL_HISTORY','일봉 또는 준비 기간 자료가 일부 누락되었습니다.'],
             ['DRAWDOWN','낙폭 한도 초과'],['DOUBLE_COST','비용 2배에서 손실 또는 보합'],['NONPOSITIVE_NET','순수익 미달'],
             ['PATTERN_OFF','패턴 우위 미확인'],['FORWARD_WARMUP','초기 자료 부족']];
           const why=notes.filter(([key])=>issues.includes(key)).map(([,label])=>label);
