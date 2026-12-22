@@ -19,6 +19,7 @@ import subprocess
 from mi_service.dbv1.core import Store
 from mi_service.store import instant
 from tools import selected_paper as paper
+from tools.swing_events import CALENDAR
 from tools import swing_alert as alert
 from tools import swing_health as h
 from tools import swing_observation as observation
@@ -30,13 +31,8 @@ OCI = h.OCI
 IDS = ('session', 'events', 'stock', 'daily_bar', 'preopen_data', 'broker_login', 'broker_balance', 'broker_cash',
        'broker_debt', 'broker_orders', 'reconcile', 'ai_decision', 'loss_limit', 'kill_switch', 'alert', 'sleep',
        'disk', 'clock', 'approval', 'system_ready')
-MANUAL = ' 오늘은 실주문이 없으므로 보유분이 있으면 직접 관리하셔야 합니다.'
-# 12/29 is computed from the 12/31 record date and two-day settlement. KRX has not confirmed it.
-EVENTS = {
-    '2026-12-29': '배당락일로 추정하여 신규 매수를 막은 날입니다. 12/31 배당 기준일로 계산한 추정이며 거래소 확인 전입니다.'+MANUAL,
-    '2026-12-30': '연말 마지막 거래일이라 신규 매수를 막은 날입니다. 배당락일(12/29 추정)도 거래소 확인 전입니다.'+MANUAL}
-# The list above was reviewed for these dates only. Later dates are unknown until someone extends it.
-EVENTS_REVIEWED = ('2026-12-22', '2027-01-08')
+EVENTS = CALENDAR['noBuyDates']
+EVENTS_REVIEWED = (CALENDAR['from'], CALENDAR['through'])
 MIN_FREE_GB = 5
 MAX_CLOCK_OFFSET = 2.0
 WINDOWS = '/mnt/c/Windows/System32/'
@@ -297,6 +293,8 @@ def anchor(previous, at):
 
 def preopen_data(day):
     states = []
+    records = {}
+    optional = {'GLOBAL/overnight', 'GLOBAL/events', 'GLOBAL/domestic', 'FRED'}
     for name, ready, title in (('collect', 'COLLECTED', '수집'), ('verify', 'VERIFIED', '검증')):
         try:
             row = alert.read(h.PAPER/'status'/day/(name+'.json'))
@@ -304,7 +302,19 @@ def preopen_data(day):
             return None, f'오늘 장전 자료 {title} 기록이 없습니다.'
         if row['date'] != day or row['status'] == 'RUNNING':
             return None, f'오늘 장전 자료 {title}이 끝나지 않았습니다.'
+        records[name] = row
         states.append((row['status'] == ready, title, row.get('missing')))
+    verified, collected = records['verify'], records['collect']
+    gaps = verified.get('missing')
+    # Only a validated, complete issuer block can survive a missing macro section.
+    if (verified['status'] == 'PARTIAL' and isinstance(gaps, list) and gaps
+            and set(gaps) <= optional and verified.get('records', {}).get('KR.010060')
+            and verified.get('inputs', {}).get('today') == 7-len(set(gaps)-{'FRED'})
+            and not verified['inputs'].get('issue')
+            and (collected['status'] == 'COLLECTED' or
+                 (collected['status'] == 'FAILED' and collected.get('missing')
+                  and set(collected['missing']) <= set(gaps)))):
+        return True, '자료 부족 · 거시·해외 참고 자료 일부가 없습니다. 기업 자료 네 항목을 확인했습니다.'
     for ready, title, missing in states:
         if not ready:
             count = f' 빠진 항목은 {len(missing)}개입니다.' if isinstance(missing, list) else ' 빠진 항목은 확인하지 못했습니다.'
@@ -370,16 +380,22 @@ def evaluate(at, connect, root):
         if today['date'] != day or not previous < day:
             raise ValueError('session dates')
         known['session'] = today
-        if today['open'] != '09:00' or today['close'] != '15:30':
-            return False, f"오늘 거래 시간이 {today['open']}~{today['close']}으로 평소와 다릅니다."
-        return True, '정상 개장하는 거래일입니다.'
+        opened, closed = (datetime.strptime(today[k], '%H:%M') for k in ('open','close'))
+        end = today.get('continuousEnd')
+        if closed-opened != timedelta(minutes=390) and not end:
+            return None, '특별 개장일의 연속매매 시간이 확인되지 않았습니다.'
+        if end and datetime.strptime(end, '%H:%M') != closed-timedelta(minutes=10):
+            return False, '실행기가 지원하지 않는 마감 구간입니다.'
+        if opened >= closed-timedelta(minutes=10):
+            return False, '거래 시간 확인에 실패했습니다.'
+        return True, f"오늘 거래 시간은 {today['open']}~{today['close']}입니다."
 
     def events():
         if day in EVENTS:
             arm = known.get('arm')
             if arm and arm['qty'] > 0 and arm['policy'] == 'r4' and day in arm['noBuyDates']:
-                return True, EVENTS[day].removesuffix(MANUAL)+' 보유분 관리만 허용합니다.'
-            return False, EVENTS[day]
+                return True, EVENTS[day]+' 보유분 관리만 허용합니다.'
+            return False, EVENTS[day]+' 신규 매수를 중지합니다.'
         if not EVENTS_REVIEWED[0] <= day <= EVENTS_REVIEWED[1]:
             return None, '이 날짜의 배당락과 행사 일정을 아직 확인하지 않았습니다.'
         return True, '확인한 일정에 배당락이나 신규 매수 금지일이 없습니다.'

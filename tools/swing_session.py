@@ -8,7 +8,7 @@ import time
 from zoneinfo import ZoneInfo
 
 KST = ZoneInfo('Asia/Seoul')
-START = {'feed': -15, 'practice': -9}
+START = {'feed': -15, 'practice': -9, 'live': -9, 'preflight': -14, 'monitor': -15}
 
 
 def watchdog():
@@ -26,33 +26,92 @@ def window(job, now, session):
     opened, closed = (datetime.fromisoformat(day+'T'+session[k]+':00+09:00') for k in ('open', 'close'))
     if session['date'] != day or closed-opened <= timedelta(minutes=10):
         raise ValueError('calendar')
+    if job in ('report','flows'):
+        return closed+timedelta(minutes=10), closed+timedelta(hours=5)
+    if job == 'preflight':
+        return opened+timedelta(minutes=START[job]), opened
     return opened+timedelta(minutes=START[job]), closed
+
+
+def enabled(job):
+    result = subprocess.run(['systemctl','--user','is-enabled','prism-oci-'+job+'.timer'],
+                            capture_output=True, text=True, timeout=5)
+    if result.stdout.strip() not in ('enabled','disabled'):
+        raise ValueError('unknown timer state')
+    return result.stdout.strip() == 'enabled'
+
+
+def active(job):
+    return subprocess.run(['systemctl','--user','is-active','--quiet','prism-oci-'+job+'.service'],
+                          timeout=5).returncode == 0
 
 
 def main(job):
     from tools import swing_health
     now = datetime.now(KST)
     try:
-        limits = window(job, now, swing_health.calendar_info(now)[1])
+        session = swing_health.calendar_info(now)[1]
+        limits = window(job, now, session)
     except Exception:
         print('Session calendar unavailable', file=sys.stderr)
         return 6
     if not limits:
         return 0
     start, stop = limits
+    if job == 'monitor' and now < start:
+        return 0
     while now < start:
         watchdog()
         time.sleep(min(10, (start-now).total_seconds()))
         now = datetime.now(KST)
     if now >= stop:
         return 0
+    if job == 'report':
+        from tools import swing_daily, swing_alert
+        return swing_daily.report(swing_alert.LIVE, session, now)
+    if job == 'flows':
+        from tools import swing_feed
+        return swing_feed.main(['flows','--symbols','010060','005850','005930'])
+    if job == 'preflight':
+        from tools import swing_preflight
+        # Never create standing approval. Prepare only for an operator-enabled live timer.
+        if enabled('live') and not enabled('practice'):
+            subprocess.run([sys.executable,'-B','-m','tools.swing_live_executor','prepare'],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
+        result = swing_preflight.run(datetime.now(KST))
+        print(result['date'], result['decision'], flush=True)
+        return 0
+    if job == 'monitor':
+        from tools import swing_alert, swing_events, watch_prices
+        store = watch_prices.Store(watch_prices.HOME/'market')
+        faults = swing_alert.faults(now)
+        if swing_events.review_due(store.cal.sessions, session['date']):
+            faults['events'] = '신규 매수 제한 일정을 갱신하십시오. 검토 기한 '+swing_events.CALENDAR['through']
+        if now >= start+timedelta(minutes=1) and not active('feed'):
+            faults['live.feed'] = 'OCI 실시간 시세 서비스가 중지되었습니다.'
+        if now >= start+timedelta(minutes=7) and not (active('practice') or active('live')):
+            faults['live.executor'] = 'OCI 실행기가 중지되었습니다.'
+        if now >= start+timedelta(minutes=16) and not (swing_alert.LIVE/session['date']/'status.json').is_file():
+            faults['live.executor'] = 'OCI 실행기 상태 기록이 없습니다.'
+        if swing_alert.channel():
+            print('Alert channel unavailable', *sorted(faults))
+            return 0
+        ok = swing_alert.update(faults, now)
+        if swing_alert.tested(swing_alert.load(), now) is False:
+            ok = swing_alert.test(now) and ok
+        return int(not ok)
+    if job == 'live':
+        if not enabled('live') or enabled('practice') or active('practice'):
+            return 6
+        from tools import swing_live_executor
+        return swing_live_executor.main(['run','--live'])
     if job == 'feed':
         from tools import swing_feed as feed
         root = feed.ROOT
         if root.is_symlink() or (root.exists() and (
                 root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077)):
             return 6
-        if subprocess.check_output(['ss', '-Htn', 'dport = :21000']).strip():
+        if subprocess.check_output(['ss', '-Htn', 'state', 'established', 'dport = :21000']).strip():
             return 4
         return feed.main(['run', '--symbols', '010060'])
     if job == 'practice':

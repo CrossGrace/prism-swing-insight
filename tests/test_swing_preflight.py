@@ -257,3 +257,23 @@ def test_settlement_requires_all_independent_totals(case, field):
 def test_missing_or_invalid_proof_never_allows_spending(case, proof):
     case.broker.funds.update(settledDifference=True, settlementProof=proof)
     assert row(case.run(), 'broker_cash')['ok'] is False
+
+
+def test_delayed_session_must_have_verified_phase(case, monkeypatch):
+    session = dict(date=DAY, open='10:00', close='15:30')
+    monkeypatch.setattr(h, 'calendar_info', lambda at: ('2026-12-22', session, None))
+    assert row(case.run(), 'session')['ok'] is None
+    session['continuousEnd'] = '15:20'
+    assert row(case.run(), 'session')['ok'] is True
+
+
+def test_partial_macro_requires_verified_company_and_named_gaps(case):
+    data = dict(date=DAY, status='PARTIAL', records={'KR.010060':'id'}, inputs=dict(today=6),
+                missing=['GLOBAL/domestic'])
+    path = h.PAPER/'status'/DAY/'verify.json'
+    save(path, data)
+    assert p.preopen_data(DAY)[0] is True
+    for change in [dict(records={}),dict(missing=['KR.010060/company']),dict(inputs=dict(today=5)),
+                   dict(inputs=dict(today=6, issue='invalid')),dict(missing=None)]:
+        save(path, dict(data, **change))
+        assert p.preopen_data(DAY)[0] is False
