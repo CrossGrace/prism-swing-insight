@@ -1,9 +1,11 @@
 """Project saved health into fixed, amount-free fields for the monitor capability."""
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
 KST = timezone(timedelta(hours=9))
 BLOCKS = ("NOT_ARMED PREFLIGHT SYSTEM APPROVAL_ERROR UNTRACKED_FILES DECISION DAY_LOSS TOTAL_LOSS "
           "EXECUTOR_ERROR REVIEWED DATE EXITED HOURS PNL_UNKNOWN SELLING").split()
+COMPLETED = {"collect": ("COLLECTED",), "verify": ("VERIFIED",),
+             "decision": ("PAPER_READY", "ALREADY_SAVED"), "final": ("PAPER_CHECKED",)}
 JOBS = ("WAIT RUNNING FAILED COLLECTED VERIFIED PRICE_ONLY PARTIAL PAPER_READY ALREADY_SAVED "
         "PAPER_CHECKED HOLD CLOSED").split()
 
@@ -26,6 +28,25 @@ def obj(value):
     return value if isinstance(value, dict) else {}
 
 
+def session_window(data, local):
+    calendar = obj(data.get("calendar"))
+    if calendar.get("day") != local.date().isoformat() or data.get("calendarUnknown"):
+        return False, None
+    try:
+        previous = date.fromisoformat(calendar.get("previous"))
+        if previous >= local.date():
+            return False, None
+        if data.get("session") is False:
+            return False, previous
+        opened = time.fromisoformat(calendar["open"])
+        closed = time.fromisoformat(calendar["close"])
+        if data.get("session") is not True or opened >= closed:
+            return False, None
+        return opened <= local.time() < closed, local.date() if local.time() >= closed else previous
+    except (KeyError, TypeError, ValueError):
+        return False, None
+
+
 def monitor_summary(data, now):
     data = obj(data)
     system = obj(data.get("system"))
@@ -35,7 +56,8 @@ def monitor_summary(data, now):
                   held=None, buyBlocks=None, limitHit=None, unresolved=None, preopen=None, evening=None)
     if seconds is None or system.get("at") != at or not isinstance(data.get("stale"), bool):
         return result
-    current = now.astimezone(KST).date()
+    local = now.astimezone(KST)
+    current = local.date()
     if data["stale"] or seconds > 420 or at[:10] != current.isoformat():
         return {**result, "status": "STALE"}
     runtime = obj(system.get("oci"))
@@ -55,15 +77,12 @@ def monitor_summary(data, now):
         if isinstance(monitor.get("held"), bool):
             result["held"] = monitor["held"]
     preopen = obj(data.get("oci"))
-    result["preopen"] = {key: only(preopen.get(key), JOBS) for key in ("collect", "verify", "decision", "final")}
+    result["preopen"] = {key: only(preopen.get(key), JOBS) for key in COMPLETED}
+    trading, expected = session_window(data, local)
     evening = obj(system.get("evening"))
-    try:
-        day = date.fromisoformat(evening.get("day"))
-    except (TypeError, ValueError):
-        day = None
-    if day and day <= current and day.isoformat() == evening["day"]:
+    if expected and evening.get("day") == expected.isoformat():
         result["evening"] = {
-            "day": day.isoformat(),
+            "day": expected.isoformat(),
             "serviceFailed": True if evening.get("serviceFailed") is True else None,
             **{key: only(evening.get(key), ("CONTINUE_CAPTURE", "INPUT_UNAVAILABLE"))
                for key in ("development", "forward")},
@@ -75,7 +94,8 @@ def monitor_summary(data, now):
             or "INPUT_UNAVAILABLE" in (result["evening"] or {}).values()):
         result["status"] = "PROBLEM"
     elif (system.get("state") == "ok" and executor.get("state") == "ok" and result["evening"]
-          and data.get("session") is True and result["evening"]["development"] and result["evening"]["forward"]
-          and all(v is not None for v in (*result.values(), *result["preopen"].values()))):
+          and trading and result["evening"]["development"] and result["evening"]["forward"]
+          and all(result["preopen"][k] in allowed for k, allowed in COMPLETED.items())
+          and all(v is not None for v in result.values())):
         result["status"] = "OK"
     return result

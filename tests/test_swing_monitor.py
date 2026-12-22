@@ -18,6 +18,7 @@ NOW = datetime(2026, 12, 24, 10, 0, 0, tzinfo=timezone(timedelta(hours=9)))
 def saved():
     at = (NOW-timedelta(seconds=20)).isoformat()
     return {"at": at, "stale": False, "session": True,
+            "calendar": {"day": "2026-12-24", "previous": "2026-12-23", "open": "09:00", "close": "15:30"},
             "oci": {"collect": "COLLECTED", "decision": "PAPER_READY", "verify": "VERIFIED",
                     "final": "PAPER_CHECKED", "records": ["PRIVATE"]},
             "system": {"at": at, "state": "ok", "groups": [{"label": "PRIVATE"}],
@@ -63,6 +64,32 @@ def test_monitor_uses_only_allowlisted_current_health():
     assert project()["status"] == "MISSING"
     for raw in [None, "PRIVATE", {"system": []}, {"at": "PRIVATE", "system": {"at": "PRIVATE"}}]:
         assert server.monitor_summary(raw, NOW)["status"] == "MISSING"
+
+
+@pytest.mark.parametrize("field,invalid", [
+    ("decision", "WAIT"), ("decision", "RUNNING"), ("decision", "CLOSED"),
+    ("decision", "VERIFIED"), ("collect", "RUNNING"), ("verify", "PRICE_ONLY"),
+    ("final", "PAPER_READY"),
+])
+def test_monitor_needs_complete_preopen_checks(field, invalid):
+    data = saved()
+    data["oci"]["decision"] = "ALREADY_SAVED"
+    assert server.monitor_summary(data, NOW)["status"] == "OK"
+    data["oci"][field] = invalid
+    assert server.monitor_summary(data, NOW)["status"] != "OK"
+
+
+def test_monitor_needs_current_calendar_and_previous_session():
+    data = saved()
+    data["system"]["evening"]["day"] = "2025-12-23"
+    assert server.monitor_summary(data, NOW)["status"] != "OK"
+    data["system"]["evening"]["day"] = "2026-12-21"
+    data["calendar"]["previous"] = "2026-12-21"
+    assert server.monitor_summary(data, NOW)["status"] == "OK"
+    data["calendar"]["day"] = "2026-12-23"
+    assert server.monitor_summary(data, NOW)["status"] != "OK"
+    data.pop("calendar")
+    assert server.monitor_summary(data, NOW)["status"] != "OK"
 
 
 def test_monitor_auth_and_failure(monkeypatch):
@@ -118,11 +145,14 @@ async def exercise(monkeypatch):
                 if endpoint == "watchlist":
                     return {"data": {"items": []}}
                 assert endpoint == "health"
-                data = saved()
-                at = datetime.now(NOW.tzinfo).isoformat(timespec="seconds")
-                data["at"] = data["system"]["at"] = data["system"]["oci"]["executor"]["at"] = at
-                return {"data": data}
+                return {"data": saved()}
 
+            class FixedClock(datetime):
+                @classmethod
+                def now(cls, tz):
+                    return NOW.astimezone(tz)
+
+            monkeypatch.setattr(server, "datetime", FixedClock)
             monkeypatch.setattr(server, "read", dashboard)
             assert await check.probe(public, "https://"+HOST+"/mcp", MONITOR, True)
             del public.headers["Authorization"]

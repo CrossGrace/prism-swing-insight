@@ -1,6 +1,7 @@
 // The dashboard, incident skill and MCP all read this public projection.
 // Never forward broker text, order references, positions, prices or approval files.
 import {closingCall,waitingForClose} from '../../dashboard/swing/gui/model.mjs';
+import {createHash} from 'node:crypto';
 import {lstat, readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {displayHistory} from './db1-indicators.mjs';
@@ -157,6 +158,23 @@ export function grouped(body,oci,trading){
   return [...groups.values()].sort((a,b)=>priority.indexOf(a.state)-priority.indexOf(b.state));
 }
 
+// Match tools/kis_titles.py for the three daily symbols only.
+const titleWords={'010060':['oci','폴리실리콘'],'005850':['에스엘','자동차부품','헤드램프'],'005930':['삼성전자','반도체']};
+function titlePacket(raw){
+  // The Python writer sorts keys and preserves floats (100.0) and long integer flows.
+  // Retain those exact source tokens and reject duplicate keys before hashing.
+  const packet=JSON.parse(raw,(key,value,ctx)=>{
+    if(['value','foreign','institution'].includes(key)&&Number.isFinite(value))return JSON.rawJSON(ctx.source);
+    if(value&&typeof value==='object'&&!Array.isArray(value)){
+      if(Object.keys(value).some((k,i,keys)=>i>0&&keys[i-1]>=k))throw Error('unsorted packet');
+    }
+    return value;
+  });
+  if(raw!==JSON.stringify(packet)||!/^[a-f0-9]{64}$/.test(packet.inputHash))return null;
+  const {inputHash,...body}=packet;
+  return createHash('sha256').update(JSON.stringify(body)).digest('hex')===inputHash?body:null;
+}
+
 // R1 display only. Reject reconstructed packets, future data and inconsistent counts.
 // A missing title source must never block the rest of the preopen checks.
 async function titleSummary(root,day,previous,now){
@@ -164,21 +182,35 @@ async function titleSummary(root,day,previous,now){
   const cutoff=day+'T08:33:00+09:00';
   async function read(code){
     try{
-      const v=JSON.parse(await privateText(join(root,day,code+'.json'),1000000));
+      const v=titlePacket(await privateText(join(root,day,code+'.json'),1000000));
+      if(!v)return null;
       const {quality:q,receivedAt:at,titles}=v;
       const stamp=s=>typeof s==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?\+09:00$/.test(s)&&
         Number.isFinite(Date.parse(s));
       if(v.version!==1||v.origin!=='live'||v.decisionEligible!==false||v.ticker!==code||
           v.day!==day||v.cutoff!==cutoff||!Array.isArray(titles)||titles.length>200||
-          q.titles!==titles.length||q.tagged!==q.titles||!Number.isInteger(q.nameHit)||q.nameHit<0||q.nameHit>q.tagged||
-          !['OK','THIN','MISSING'].includes(q.status)||(q.status==='MISSING')!==(q.titles===0))return null;
+          !previous||previous>=day||v.numbers?.length!==1||v.numbers[0].id!=='KIS.0001'||
+          v.numbers[0].observedDay!==previous||v.flows?.length!==1||v.flows[0].day!==previous||
+          q.titles!==titles.length||q.tagged!==q.titles)return null;
       if(at!==null||q.titles){
         if(!stamp(at)||!at.startsWith(day)||Date.parse(at)<Date.parse(cutoff)||Date.parse(at)>now||
             Date.parse(at)>=Date.parse(day+'T08:35:00+09:00'))return null;
       }
-      if(!titles.every(t=>t.tagged===true&&stamp(t.publishedAt)&&!t.publishedAt.includes('.')&&
-        Date.parse(t.publishedAt)<=Date.parse(cutoff)&&
-        Date.parse(t.publishedAt)>Date.parse(previous+'T08:33:00+09:00')))return null;
+      const ids=new Set(),texts=new Set();
+      let hits=0;
+      for(const t of titles){
+        if(Object.keys(t).join()!=='id,publishedAt,tagged,title'||t.tagged!==true||
+           typeof t.id!=='string'||!t.id||t.id.trim()!==t.id||ids.has(t.id)||
+           typeof t.title!=='string'||!t.title||t.title.trim().replace(/\s+/gu,' ')!==t.title||texts.has(t.title)||
+           !stamp(t.publishedAt)||t.publishedAt.includes('.')||Date.parse(t.publishedAt)>Date.parse(cutoff)||
+           Date.parse(t.publishedAt)<=Date.parse(previous+'T08:33:00+09:00'))return null;
+        ids.add(t.id);
+        texts.add(t.title);
+        const text=t.title.toLowerCase().replaceAll(' ','');
+        if(titleWords[code].some(word=>text.includes(word)))hits++;
+      }
+      const quality=titles.length>=3&&2*hits>=titles.length?'OK':titles.length?'THIN':'MISSING';
+      if(q.nameHit!==hits||q.status!==quality)return null;
       return {count:q.titles,quality:q.status,receivedAt:at};
     }catch{return null;}
   }
