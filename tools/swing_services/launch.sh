@@ -27,6 +27,9 @@ if [[ -n "$extra" ]]; then
 fi
 py="$HOME/.local/share/prism-swing/venv/bin/python"
 [[ -x "$py" ]] || exit 6
+if [[ "$job" == kis-compare ]]; then
+    exec "$py" -B -m tools.kis_compare
+fi
 if [[ "$job" == kis-titles ]]; then
     exec "$py" -B -m tools.kis_titles daily
 fi
