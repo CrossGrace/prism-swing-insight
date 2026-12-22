@@ -6,10 +6,12 @@ from http.client import HTTPException
 import sqlite3
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from tempfile import NamedTemporaryFile
 
+from mi_service.dbv1.core import check
 from mi_service.store import KST, decode, encode, instant, local_day, now, require, connect, digest
 from tools.agent_db import request
 from tools.decision_model import WATCH_ROOT, selection as decision_model
@@ -38,6 +40,27 @@ def reader(endpoint, **query):
     return decode(body)
 
 
+def texts(scope,source):
+    parts=source['content']
+    if scope=='GLOBAL':
+        parts=parts['items']
+    return [dict(section=i['id'],text=i.get('text') or i.get('summary')) for i in parts
+            if i.get('text') or i.get('summary')]
+
+
+def missing_sections(target):
+    """Name the reference sections not saved for today. None means unknown."""
+    saved={}
+    try:
+        with connect(ROOT/'local-feed/reference') as db:
+            for r in db.execute("""SELECT entity,payload FROM summary WHERE source='WSL' AND day=?
+                    AND entity IN ('GLOBAL','KR.010060') ORDER BY inserted,id""",(target,)):
+                saved[r['entity']]={i['section'] for i in texts(r['entity'],decode(r['payload']))}
+    except REFERENCE_ERRORS:
+        return None
+    return [scope+'/'+s for scope,names in EXPECTED.items() for s in sorted(names-saved.get(scope,set()))]
+
+
 def verified_block(db,root,b,target,prior,cutoff):
     day,scope=b['market_date'],b['scope']
     require(day in (target,prior) and scope in EXPECTED)
@@ -49,11 +72,7 @@ def verified_block(db,root,b,target,prior,cutoff):
         (day,scope,b['id'],b['origin'],b['inserted_at'],b['available_at'],cutoff,cutoff)).fetchone()
     require(record)
     source=decode(record['payload'])
-    parts=source['content']
-    if scope=='GLOBAL':
-        parts=parts['items']
-    items=[dict(section=i['id'],text=i.get('text') or i.get('summary')) for i in parts
-           if i.get('text') or i.get('summary')]
+    items=texts(scope,source)
     sections={i['section'] for i in items}
     require(items and items==b['items'] and len(sections)==len(items) and sections<=EXPECTED[scope])
     if not today:
@@ -115,7 +134,7 @@ def fetch_day(d,opening,closing,client):
     bars=client.fetch_session_minute_bars('010060',d,opening=opening,closing=closing,strict_coverage=True)
     rows=[[b.time,b.open,b.high,b.low,b.close,b.volume] for b in bars
           if b.time<=continuous_session_last_minute(closing)]
-    require(rows and rows[-1][0]==continuous_session_last_minute(closing))
+    check(rows and rows[-1][0]==continuous_session_last_minute(closing),'MINUTES_INCOMPLETE')
     return rows
 
 
@@ -132,7 +151,7 @@ def prices(target):
     schedule=_krx_minute_sessions(date(2026,9,11),date.fromisoformat(target)-timedelta(days=1))
     data=decode((STATE/'seed.json').read_bytes())
     by_date=dict(data['sessions'])
-    require(data['ticker']=='010060' and data['version']==1 and max(by_date)<target)
+    check(data['ticker']=='010060' and data['version']==1 and max(by_date)<target,'SEED_INVALID')
     client=None
     sessions=[]
     for day,opening,closing in schedule:
@@ -145,7 +164,7 @@ def prices(target):
                 client=minute_client()
             save(path,fetch_day(day,opening,closing,client))
         sessions.append([day,decode(path.read_bytes())])
-    require(sessions[-1][0]==schedule[-1][0])
+    check(sessions[-1][0]==schedule[-1][0],'PREVIOUS_SESSION_MISSING')
     # Preserve the full ledger across Policy Lab input windows.
     return dict(ticker='010060',version=1,validationStart=sessions[1][0],sessions=sessions)
 
@@ -163,11 +182,11 @@ def decision_window(at):
 
 def daily(target,result=None):
     at=datetime.now(KST)
-    require(decision_window(at) and at.date().isoformat()==target)
+    check(decision_window(at) and at.date().isoformat()==target,'OUTSIDE_WINDOW')
     dest=STATE/'sessions'/target
     if (dest/'plan.json').exists():
         return 'ALREADY_SAVED'
-    require(not dest.exists())
+    check(not dest.exists(),'SESSION_INCOMPLETE')
     data=prices(target)
     previous={}
     history=[]
@@ -175,7 +194,7 @@ def daily(target,result=None):
         file=STATE/'sessions'/d/'plan.json'
         if file.exists():
             row=decode(file.read_bytes())
-            require(row['date']==d and row['mode']=='PAPER_ONLY')
+            check(row['date']==d and row['mode']=='PAPER_ONLY','PREVIOUS_PLAN_INVALID')
             previous[d]=dict(answer=row['answer'],ids=row['ids'])
     for d in reversed(previous):
         log=history_row(STATE,STATE/'status'/d,datetime.now(KST))
@@ -197,14 +216,15 @@ def daily(target,result=None):
                            reference='직전 정규장 연속매매 마지막 분봉 가격입니다.')
     end=datetime.combine(date.fromisoformat(target),datetime.min.time(),KST).replace(hour=8,minute=50)
     remaining=int((end-datetime.now(KST)).total_seconds())-10
-    require(remaining>0)
+    check(remaining>0,'DEADLINE')
     web='REFERENCE' in inputs
     profile=decision_model(WATCH_ROOT)
     answer=decide(dest,inputs,model=profile['model'],effort=profile['effort'],web=web,timeout=remaining)
-    require(web or answer['links']==[])
+    check(web or answer['links']==[],'UNEXPECTED_LINKS')
     allowed=['PRICE','FRED'] if 'FRED' in inputs else ['PRICE']
     plan=preview(data,previous,answer,allowed)
-    require(decision_window(datetime.now(KST)) and plan['decisionEligible'] is False)
+    check(decision_window(datetime.now(KST)),'DEADLINE')
+    require(plan['decisionEligible'] is False)
     write(dest/'plan.json',dict(plan,date=target,answer=answer,ids=allowed,records=ids,
           inputs=info,asOf=cutoff,completed=now(),priceDigest=digest(data),decisionModel=profile))
     return 'PAPER_READY'
@@ -217,21 +237,29 @@ def perform(action,target,result):
         return 'CLOSED'
     if action=='decision':
         return daily(target,result)
-    require(window(action,datetime.now(KST)))
+    check(window(action,datetime.now(KST)),'OUTSIDE_WINDOW')
     if action=='collect':
         code,mime,raw=request(18787,'/api/collection/reference',
              data=encode(dict(target_date=target,symbol='010060')).encode())
+        check(mime=='application/json','UNEXPECTED_REPLY')
         response=decode(raw)
-        require(code==200 and mime=='application/json' and response['target_date']==target)
-        require(response['status']=='COLLECTED' and response['decisionEligible'] is False)
+        if code!=200 or response['status']!='COLLECTED':
+            result['missing']=missing_sections(target)
+        check(code==200,response.get('error_code') or 'UNEXPECTED_REPLY')
+        check(response['target_date']==target and response['decisionEligible'] is False,'UNEXPECTED_REPLY')
         result['records']={k:v['id'] for k,v in response['records'].items()}
+        # An incomplete reference stays a failure. Record which part is absent.
+        check(response['status']=='COLLECTED','REFERENCE_'+response['status'])
         return 'COLLECTED'
     prior=sessions(d-timedelta(days=30),d-timedelta(days=1))[-1]['date']
     inputs,ids,info=evidence(ROOT,target,prior,now())
-    require(window('verify',datetime.now(KST)))
+    check(window('verify',datetime.now(KST)),'OUTSIDE_WINDOW')
     result.update(records=ids,inputs=info)
     if info['today']==sum(map(len,EXPECTED.values())) and 'FRED' in inputs:
         return 'VERIFIED'
+    result['missing']=missing_sections(target)
+    if result['missing'] is not None and 'FRED' not in inputs:
+        result['missing'].append('FRED')
     return 'PARTIAL' if ids else 'PRICE_ONLY'
 
 
@@ -254,10 +282,13 @@ def main():
         try:
             result['status']=perform(action,target,result)
         except Exception as exc:
-            result.update(status='FAILED',error=type(exc).__name__)
+            # Keep only code-like messages. Free text could carry private details.
+            code,name=str(exc),type(exc).__name__
+            result.update(status='FAILED',error=name,
+                          reason=code if re.fullmatch('[A-Z][A-Z0-9_]{2,63}',code) else name)
         result['end']=now()
         save(path,result)
-        print(target,action,result['status'],result.get('error',''))
+        print(target,action,result['status'],result.get('reason',''),*(result.get('missing') or ()))
         return int(result['status']=='FAILED')
 
 

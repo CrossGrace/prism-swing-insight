@@ -137,6 +137,7 @@ run_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id
 
 - 상태 화면은 WSL에서 실행되는 [로컬 장전 현황](http://127.0.0.1:18789/)입니다. 기계 조회는 GET /status.json입니다. 작업별 예약·시작·결과를 구분합니다. 오래된 호가를 당일 호가로 표시하지 않습니다.
 - 실행 흐름은 Windows의 PRISM-WSL-Reference-collect, verify, decision 작업과 같은 역할의 WSL 사용자 서비스입니다. 수집은 refresh 서비스가 기존 로컬 POST를 이용합니다. 실제 수집 서비스인 collect를 중복 실행하지 않습니다. 확인은 verify, 판단은 decision입니다.
+- `paper/status/YYYY-MM-DD/`의 collect·verify·decision 기록은 `status`가 `FAILED`이면 `reason`에 원인을 남깁니다. `missing`은 저장되지 않은 항목이며 `null`은 확인하지 못했다는 뜻입니다. `REFERENCE_PARTIAL`은 일부 항목 누락, `REFERENCE_MISSING`은 저장 자료 없음, `CHECK_STATUS`는 수집 서비스 실패, `OUTSIDE_WINDOW`는 시간 외 실행입니다. 기록이 없거나 `RUNNING`에 머문 경우도 완료가 아닙니다. verify의 `PARTIAL`과 `PRICE_ONLY`는 자료가 모두 확인된 상태가 아닙니다.
 - 매일 새 Codex CLI 세션을 시작합니다. WSL에서 로그인된 계정으로 실행합니다. [Agentic Decision](http://127.0.0.1:8283/#/agentic-decision/010060) 상단의 판단 모델에서 모델과 추론 강도를 고르고 변경 저장을 누릅니다. 처음에는 Astra 6.3 · low를 사용하며 Luna 6으로 전환할 때는 max를 제안합니다. 외부 접속은 조회 전용입니다.
 - 설정은 `~/.local/state/prism-watchlist/decision-model.json`에 보관합니다. OCI홀딩스·에스엘·삼성전자의 다음 장전 모의 판단과 새 로컬 A1 판단에 공통 적용합니다. 저장 자체로 모델을 호출하거나 주문을 보내지 않습니다. 시작한 세션·보관 기록과 고정된 과거 비교, 주문 계획 모델은 유지합니다. 설정 파일이 손상되면 판단 생성을 중단합니다.
 - 모델 추론과 선택적 공개 웹 검색에는 외부 통신과 계정 사용량이 발생합니다. 모델에는 정제된 가격·거래량·거시 관측값·공개 요약·모의 잔고만 제공합니다. 인증 정보와 실제 계좌 자료를 전달하지 않습니다.
