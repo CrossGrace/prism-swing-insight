@@ -85,3 +85,45 @@ test('selected book projects the frozen first session before the next refresh an
     assert.equal((await current()).book.days,undefined);
   }
 });
+
+test('a continuous representative book exposes all fills and rejects a broken boundary or daily balance',async t=>{
+  t.mock.method(Date,'now',()=>Date.parse('2026-12-23T01:00:00Z'));
+  const root=await mkdtemp(join(tmpdir(),'linked-days-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const dir=join(root,ticker,'forward');
+  await mkdir(dir,{recursive:true});
+  const dates=[];
+  for(let d=new Date('2026-09-14');d<=new Date(date);d.setUTCDate(d.getUTCDate()+1)){
+    const iso=d.toISOString().slice(0,10);
+    if(![0,6].includes(d.getUTCDay()) && !['2026-09-24','2026-09-25','2026-10-05','2026-10-09'].includes(iso))
+      dates.push(iso);
+  }
+  const rows=dates.map((day,i)=>({...tape,date:day,
+    bars:[bar(540,i<66?179000:200000),bar(919,200000)],
+    ...(i===66?{missingDecision:true}:{answer,ids:['PRICE']})}));
+  const account=calculate('r4',rows,ticker);
+  account.days.forEach((d,i)=>{d.decisionModel=i<66?{model:'gpt-6-luna',effort:'max',revision:0}:i===66?null:profile;});
+  const meta={ticker,policy:'r4',mode:'PAPER_ONLY',decisionEligible:false,revision:1,automatic:true,
+    updated:date+'T16:46:00+09:00',status:'MARKED'};
+  const book={...meta,...account,startedOn:dates[0],date,asOf:date+'T16:40:00+09:00',lastMinute:919,
+    linkedAt:meta.updated,historyThrough:'2026-12-18',historyDigest:digest('fixture'),
+    sources:dates.map(digest),gaps:0,missingHours:0};
+  await writeFile(join(dir,'selection.json'),JSON.stringify(meta));
+  await writeFile(join(dir,'r4-status.json'),JSON.stringify(meta));
+  const project=async data=>{
+    await writeFile(join(dir,'r4.json'),JSON.stringify(data));
+    return (await paperState(root,ticker)).items.find(r=>r.policy==='r4').book;
+  };
+  const saved=await project(book);
+  assert.equal(saved.days.length,68);
+  assert.equal(saved.fills.length,account.fills.length);
+  assert.ok(saved.count>40);
+  assert.deepEqual(saved.missingDecisions,['2026-12-21']);
+  assert.equal(saved.days.at(-1).modelLabel,'Astra 6.3 · low');
+  assert.equal(saved.days.at(-2).modelLabel,null);
+  assert.equal(saved.days.at(-3).equity,saved.equity);
+  for(const change of [{historyThrough:'2026-12-17'},{missingDecisions:[]},
+    {days:book.days.map((d,i)=>i===65?{...d,cash:d.cash+1}:d)}]){
+    assert.equal((await project({...book,...change})).historyStatus,'UNVERIFIED');
+  }
+});

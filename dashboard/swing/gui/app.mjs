@@ -309,8 +309,9 @@ function forwardPanel(root,{forward:f,ticker,decisionModel}) {
     if(b.gaps || b.missingHours)add(detail,'p','누적 분봉 공백 '+b.gaps+'개 · 시간별 신호 누락 '+b.missingHours+'건','mi-warning');
     if(b.fills.length){
       const log=add(detail,'details');
-      add(log,'summary','최근 모의 체결 '+b.fills.length+'건');
-      for(const x of b.fills)add(log,'p',x.date+' '+String(Math.floor(x.minute/60)).padStart(2,'0')+':'+
+      const recent=b.fills.slice(0,40);
+      add(log,'summary','최근 모의 체결 '+recent.length+'건');
+      for(const x of recent)add(log,'p',x.date+' '+String(Math.floor(x.minute/60)).padStart(2,'0')+':'+
         String(x.minute%60).padStart(2,'0')+' '+side(x)+' '+x.qty+'주 · '+krw(x.price));
     }
   }
@@ -428,7 +429,7 @@ function mountRepresentative(data) {
     const expanded=body.querySelector('details[open]');
     graphs?.disconnect();
     body.replaceChildren();
-    graphs=renderRepresentative({add},body,next,selected);
+    graphs=renderRepresentative({add,button},body,next,selected);
     const log=body.querySelector('details');
     if(expanded&&log)log.open=true;
     if(focused)body.querySelector(expanded?'summary':'select')?.focus({preventScroll:true});

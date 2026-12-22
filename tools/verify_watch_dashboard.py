@@ -16,6 +16,74 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from tools.watch_paper import daily_replay
 
 
+def verify_continuity(page,url,code,paper):
+    """Synthetic projection only. Exercise long books, including older fills and a skipped plan."""
+    snapshot=page.request.get(url+'api/gui/v1/snapshot?ticker='+code+'&view=paper-policy').json()
+    row=next(x for x in snapshot['forward']['items'] if x['policy']=='r4')
+    row.update(status='MARKED',noPlan=False)
+    book=row['book']
+    page.route('**/api/gui/v1/snapshot?*',lambda route:route.fulfill(json=snapshot))
+    last=date(2026,12,22)
+    dates=[str(d) for i in reversed(range(180)) if (d:=last-timedelta(days=i)).weekday()<5][-113:]
+    history,gap,today=dates[-3:]
+    buys=dates[-43:-2]
+    fills=[dict(date=d,minute=600,qty=1,price=50000,side='buy') for d in buys]
+    fills.append(dict(date=today,minute=610,qty=41,price=50800,side='sell'))
+    days=[]
+    for day in dates:
+        count=sum(f['date']<=day for f in fills)
+        held=count if day<today else 0
+        close=50400 if day==gap else 50800
+        cash=10000000-50000*held if day<today else 10032800
+        equity=cash+held*close
+        days.append(dict(date=day,status='MARKED',open=50000,high=51000,low=49200,close=close,lastMinute=919,
+                         mark=close,cash=cash,equity=equity,shares=held,count=count,net=(equity-10000000)/100000,
+                         modelLabel='Luna 6 · max' if day<=history else None if day==gap else 'Astra 6.3 · low'))
+    book.update(days[-1],historyThrough=history,missingDecisions=[gap],missingBeforeStart=[],fills=fills[::-1])
+    picker=paper.get_by_role('combobox',name='대표 모의 평가일')
+    stats=paper.locator('.representative-stats')
+    model=paper.locator('.representative-model')
+    entries=paper.locator('.representative-fills')
+    for width,size in ((390,113),(1440,68),(320,113)):
+        page.set_viewport_size({'width':width,'height':900})
+        book.update(start=dates[-size],days=days[-size:])
+        page.clock.fast_forward(61000)
+        expect(paper).to_contain_text(dates[-size]+' ~ '+today)
+        expect(picker).to_have_value(today)
+        expect(model).to_contain_text('Astra 6.3 LOW')
+        expect(stats).to_contain_text('42건')
+        expect(paper.locator(f'svg[data-bars="{size}"] [data-history-through="{history}"]')).to_have_count(2)
+        expect(paper.locator('svg [data-side="buy"]')).to_have_count(41)
+        expect(paper.locator('svg [data-side="sell"]')).to_have_count(1)
+        expect(paper.get_by_text('12/22',exact=True)).to_have_count(2)
+        if not entries.is_visible():
+            paper.locator('summary').click()
+        expect(entries.locator('div')).to_have_count(42)
+        marker=paper.locator('svg[aria-label="대표 모의 누적 수익률"] circle')
+        end=marker.get_attribute('cx')
+        picker.select_option(history)
+        assert float(marker.get_attribute('cx'))<float(end)
+        expect(paper.locator(f'svg[data-bars="{size}"]')).to_have_count(2)
+        expect(stats).to_contain_text('41건')
+        expect(stats).to_contain_text('현금 7,950,000원')
+        expect(model).to_contain_text('Luna 6 MAX')
+        expect(entries.locator('div')).to_have_count(41)
+        expect(entries).not_to_contain_text(today)
+        paper.get_by_role('button',name='대표 모의 다음 거래일').click()
+        expect(picker).to_have_value(gap)
+        expect(model).to_contain_text('장전 판단 누락')
+        expect(stats).to_contain_text('10,016,400원')
+        expect(stats).to_contain_text('+0.16%')
+        expect(stats).to_contain_text('보유 41주')
+        assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+        paper.get_by_role('button',name='최신',exact=True).click()
+        expect(picker).to_have_value(today)
+        expect(stats).to_contain_text('보유 0주')
+        expect(marker).to_have_attribute('cx',end)
+        expect(entries).to_contain_text(today)
+        assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+
+
 def seed(root,save,ticker):
     dates=[str(date(2025,1,1)+timedelta(days=i)) for i in range(40)]
     records={}
@@ -240,6 +308,7 @@ def verify(root):
                 expect(paper).to_contain_text('갱신 보류')
                 expect(paper).to_contain_text('마지막 정상 원장')
                 expect(paper).to_contain_text('50,800원')
+                verify_continuity(page,url,code,paper)
                 assert len(writes)==2
                 assert not errors,errors
                 browser.close()

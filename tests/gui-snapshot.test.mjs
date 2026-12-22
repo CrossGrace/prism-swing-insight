@@ -789,6 +789,25 @@ test('OCI daily history distinguishes failed verification from a verified WAIT a
   assert.throws(()=>show([history[1],history[1]]));
 });
 
+test('the selected paper day never inherits a later account or fill, even across missing decisions',async()=>{
+  const {paperDay}=await import('../dashboard/swing/gui/model.mjs');
+  const first='2026-12-18',gap='2026-12-21',last='2026-12-22';
+  const fills=[{date:last,side:'sell'},{date:first,side:'buy'}];
+  const book={historyThrough:first,missingDecisions:[gap],date:last,net:1.7,equity:1010,cash:1010,
+    mark:120,shares:0,fills,count:2};
+  const held={date:first,net:1,equity:1005,cash:900,shares:1,mark:105,count:1};
+  assert.deepEqual(paperDay(book,held),{...held,historical:true,missing:false,fills:[fills[1]]});
+  const middle=paperDay(book,{...held,date:gap,mark:111,equity:1011,net:1.1});
+  assert.deepEqual(middle.fills,[fills[1]]);
+  assert.equal(middle.net,1.1);
+  assert.equal(middle.missing,true);
+  assert.equal(middle.historical,false);
+  assert.equal(paperDay(book,{date:last}).equity,1010);
+  assert.equal(paperDay(book,{date:last}).count,2);
+  const partial=paperDay({...book,fills:[fills[0]]},{date:first});
+  for(const key of ['count','cash','shares','net','equity'])assert.equal(partial[key],null);
+});
+
 test('selected model orders only the separate historical menu, retaining actual source labels',async()=>{
   const {preferredPaperRuns}=await import('../dashboard/swing/gui/model.mjs');
   const known=['Luna 6','Astra 6.3'].map((name,i)=>({name,id:'model'+i}));

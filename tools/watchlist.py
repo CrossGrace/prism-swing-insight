@@ -324,6 +324,8 @@ def selected_report(home, ticker, day, at):
                    and d.get('revision')==choice['revision']
                    and d.get('status') in ('PREOPEN','INTRADAY','MARKED') for d in (latest,attempt)):
             return None
+        if day in latest.get('missingDecisions',[]):
+            return None
         stamp=datetime.fromisoformat(attempt['updated'])
         if (attempt.get('automatic') is not True or stamp>datetime.fromisoformat(latest['updated']) or stamp>at or stamp.astimezone(KST).date().isoformat()!=day
                 or latest['status']!='MARKED' and (at-stamp).total_seconds()>4200):

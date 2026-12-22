@@ -775,9 +775,9 @@ button.header-status { border: 0; background: var(--tint); color: var(--accent);
 .flow-legend .sell { color:#1c56ad; }
 
 /* The current paper ledger has its own dates and cost basis. */
-.representative { clear:both; border-top:3px solid var(--green); padding:clamp(14px,1.7vw,24px); }
+.representative { word-break:keep-all; overflow-wrap:anywhere; clear:both; border-top:3px solid var(--green); padding:clamp(14px,1.7vw,24px); }
 .representative small { color:#52685c; font-size:12px; }
-.representative-head,.representative-date,.representative-model { display:flex; align-items:center; gap:8px 16px; flex-wrap:wrap; }
+.representative-head,.representative-model { display:flex; align-items:center; gap:8px 16px; flex-wrap:wrap; }
 .representative-head { justify-content:space-between; }
 .representative h2 { font-size:clamp(20px,2vw,26px); margin:2px 0; letter-spacing:-.035em; }
 .representative-head small { color:var(--green); font-weight:700; }
@@ -790,7 +790,19 @@ button.header-status { border: 0; background: var(--tint); color: var(--accent);
 .representative-stats div { display:grid; gap:2px; padding:0 18px; }
 .representative-stats div+div { border-left:1px solid var(--line); }
 .representative-stats strong { font-size:clamp(19px,2vw,23px); color:var(--ink); letter-spacing:-.04em; }
-.representative-date { margin:16px 0 10px; font-size:13px; }
+.representative-period,.representative-date { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; margin:10px 0; font-size:13px; }
+.representative-period b { font-size:15px; }
+.representative-split { border-left:2px dashed #5365ad; padding-left:8px; color:#344c99; }
+.representative-date { gap:5px; }
+.representative-date button,.representative-date select { padding:4px 8px; min-height:38px; }
+.representative-date b { margin-left:6px; color:var(--green); }
+.representative-missing { font-size:13px; color:#405678; background:#f2f5fc; border-radius:6px; padding:6px 10px; }
+.representative-quote { margin:10px 0; font-size:13px; }
+.representative .trade-legend { flex-wrap:wrap; justify-content:flex-start; margin-bottom:6px; }
+.representative .buy { color:#b42e2b; }
+.representative .sell { color:#1c56ad; }
+.representative-fills { max-height:304px; overflow-y:auto; font-size:13px; }
+.representative-fills div { display:grid; grid-template-columns:10em 3em 1fr auto; gap:2px 8px; padding:7px 0; border-bottom:1px solid var(--line); }
 .representative-charts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 24px; }
 .representative h3 { margin:0; font-size:14px; }
 .representative-plot svg { margin:6px 0; cursor:crosshair; }
@@ -798,7 +810,12 @@ button.header-status { border: 0; background: var(--tint); color: var(--accent);
 .representative summary { cursor:pointer; font-weight:600; color:var(--green); }
 .representative > small { display:block; margin-top:6px; }
 @media(max-width:760px) {
-  .representative-charts { grid-template-columns:1fr; }
+  .representative-charts { grid-template-columns:minmax(0,1fr); }
+  .representative-period b { width:100%; }
+  .representative-date b { margin-left:0; }
+  .representative-date button,.representative-date select { min-height:42px; }
+  .representative-fills div { grid-template-columns:1fr auto; }
+  .representative-fills b { text-align:right; }
   .representative-model,.representative-stats { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
   .representative-model div { display:grid; }
   .representative-stats div { padding:0 10px; }

@@ -73,7 +73,16 @@ async function legacyDay(dir,x) {
 async function history(dir,x) {
   const saved=x.days===undefined?[await legacyDay(dir,x)]:x.days;
   valid(Array.isArray(saved) && saved.length>0 && saved.length===x.sources.length &&
-    saved[0].date===x.startedOn && x.startedOn>=(x.policy==='s1'?'2026-12-22':'2026-12-21'));
+    saved[0].date===x.startedOn);
+  const linked=Object.hasOwn(x,'historyDigest'),samsung=x.ticker==='005930';
+  const prefix=samsung?111:66;
+  if(linked){
+    valid(x.policy===(samsung?'s1':'r4') && /^[a-f0-9]{64}$/.test(x.historyDigest) &&
+      stamp(x.linkedAt) && x.historyThrough==='2026-12-18' &&
+      x.startedOn===(samsung?'2026-07-09':'2026-09-14') &&
+      saved[prefix-1]?.date===x.historyThrough && saved[prefix]?.date==='2026-12-21' &&
+      isDeepStrictEqual(x.missingDecisions,saved.filter(d=>d.decisionStatus==='MISSING').map(d=>d.date)));
+  } else valid(x.startedOn>=(x.policy==='s1'?'2026-12-22':'2026-12-21'));
   const checked=dailyMarks(saved,x.fills);
   const days=saved.map((d,i)=>{
     const {date:day,open,high,low,close,lastMinute,status,net,equity,continuousLast,priorCompleteClose}=d;
@@ -85,11 +94,18 @@ async function history(dir,x) {
       status===(lastMinute===continuousLast?'MARKED':'INTRADAY') &&
       [open,high,low,close].every(n=>number(n) && n>0) && low<=Math.min(open,close) && high>=Math.max(open,close));
     const label=d.decisionModel && ['r4','r3','trial','s1'].includes(x.policy)?modelLabel(d.decisionModel):null;
-    return {date:day,open,high,low,close,lastMinute,status,net,equity,modelLabel:label};
+    const {cash,shares,mark,count}=checked[i];
+    valid(['cash','shares','mark','count'].every(k=>(!linked && d[k]===undefined)||d[k]===checked[i][k]));
+    const missing=d.decisionStatus==='MISSING';
+    valid(!missing || (linked && i>=prefix && d.decisionModel===null));
+    if(linked && i<prefix)valid(d.decisionModel?.model===(samsung?'gpt-6.3-astra':'gpt-6-luna')
+      && d.decisionModel.effort===(samsung?'low':'max'));
+    return {date:day,open,high,low,close,lastMinute,status,net,equity,modelLabel:label,
+      cash,shares,mark,count,...(missing?{decisionStatus:'MISSING'}:{})};
   });
   const last=days.at(-1);
   valid(last.date===x.date && last.status===x.status && last.net===x.net && last.equity===x.equity &&
-    last.lastMinute===x.lastMinute && (last.close??saved.at(-1).priorCompleteClose)===x.mark);
+    last.cash===x.cash && last.shares===x.shares && last.lastMinute===x.lastMinute && (last.close??saved.at(-1).priorCompleteClose)===x.mark);
   return days;
 }
 
@@ -107,7 +123,7 @@ async function result(dir,ticker,policy){
       [x.shares,x.cash,x.mark,x.equity,x.gaps,x.missingHours].every(number) &&
       Number.isSafeInteger(x.shares) && x.equity===x.cash+x.shares*x.mark && x.mark>0 &&
       Number.isFinite(x.net) && Array.isArray(x.fills));
-    const fills=x.fills.slice(-40).reverse().map(({date:d,minute,side,price,qty})=>{
+    const fills=x.fills.slice().reverse().map(({date:d,minute,side,price,qty})=>{
       valid(date(d) && d>=x.startedOn && d<=x.date && Number.isInteger(minute) && minute>=540 && minute<980
         && ['buy','sell'].includes(side) && number(price) && price>0 && Number.isSafeInteger(qty) && qty>0);
       return {date:d,minute,side,price,qty};
@@ -116,7 +132,11 @@ async function result(dir,ticker,policy){
       net:x.net,gaps:x.gaps,missingHours:x.missingHours,fills,count:x.fills.length};
     if(Array.isArray(x.missingBeforeStart) && x.missingBeforeStart.every((d,i,a)=>
         date(d) && d<x.startedOn && (!i || a[i-1]<d)))row.book.missingBeforeStart=x.missingBeforeStart;
-    try { row.book.days=await history(dir,x); }
+    try {
+      row.book.days=await history(dir,x);
+      if(x.historyDigest)Object.assign(row.book,{historyThrough:x.historyThrough,
+        missingDecisions:x.missingDecisions,linkedAt:x.linkedAt});
+    }
     catch { row.book.historyStatus='UNVERIFIED'; }
     if(policy==='s1' && Array.isArray(x.invalidDates) && x.invalidDates.every(date))
       row.book.invalidDates=x.invalidDates.slice(-7);

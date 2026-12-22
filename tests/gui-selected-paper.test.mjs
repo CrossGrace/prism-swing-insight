@@ -1,3 +1,5 @@
+import './linked-paper.test.mjs';
+import './paper-history.test.mjs';
 import './gui-selected-history.test.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
