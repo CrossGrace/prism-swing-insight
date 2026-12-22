@@ -16,6 +16,9 @@ def broker(monkeypatch):
     monkeypatch.setattr(k.penny, 'Broker', lambda: api)
     monkeypatch.setattr(k.h, 'inquiry_ids', lambda: api.ids)
     monkeypatch.setattr(k, 'inspect_equity', lambda *a: dict(cash=9000, nextCash=9000, settlement=8000,
+                                                            stock=0, total=9000, equity=8000, net=8000,
+                                                            settlementProof=dict(cash=9000, nextCash=9000,
+                                                                                 settlement=8000, stock=0),
                                                             available=9000, noMargin=8500, maxQty=5,
                                                             loans=0, unpaid=0, credit=0, cmaLoan=0))
     monkeypatch.setattr(k.h, 'inquire_balance', lambda *a: dict(output1=[dict(pdno=k.h.OCI, hldg_qty='3',
@@ -28,6 +31,16 @@ def row(**data):
                      pdno=k.h.OCI, ord_dt='20261223', ord_qty='4', ord_unpr='2000',
                      tot_ccld_qty='1', tot_ccld_amt='1999', rmn_qty='3', cnc_cfrm_qty='0',
                      rjct_qty='0', ord_dvsn_cd='00', excg_id_dvsn_cd='KRX', psbl_qty='3'), **data)
+
+
+@pytest.mark.parametrize('change', [dict(settlementProof=None), dict(nextCash=8999), dict(net=8001)])
+def test_final_cash_refresh_blocks_unreconciled_buy(broker, monkeypatch, change):
+    broker.authorize = lambda: True
+    before = broker.funds()
+    monkeypatch.setattr(k, 'inspect_equity', lambda *a: dict(before, **change))
+    with pytest.raises(ValueError):
+        broker.submit('buy', 2000, 1)
+    broker._api.client._get_json.assert_not_called()
 
 
 def test_scope_and_confirmation(broker):

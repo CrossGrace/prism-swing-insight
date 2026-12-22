@@ -23,7 +23,7 @@ from tools import swing_alert as alert
 from tools import swing_health as h
 from tools import swing_observation as observation
 from tools.pointb_local import save
-from tools.swing_equity import inspect_equity
+from tools.swing_equity import inspect_equity, settlement_matches
 from tools.watch_prices import labels, token
 
 OCI = h.OCI
@@ -428,10 +428,7 @@ def evaluate(at, connect, root):
         usable = min(funds)
         if usable < 0 or need(money['price'], int) <= 0 or need(money['maxQty'], int) < 0:
             raise ValueError('money')
-        equity, net, total, stock = (need(money[k], int) for k in ('equity', 'net', 'total', 'stock'))
-        settled = (money.get('settledDifference') is True and stock == 0
-                   and total == money['cash'] == money['nextCash'] and money['settlement'] == equity)
-        if equity <= 0 or net != equity or (total != equity and not settled):
+        if not settlement_matches(money):
             return False, '증권사의 계좌 평가와 정산 내역이 일치하지 않습니다.'
         # The daily cap is frozen at approval. The executor also limits each buy to current funds.
         if usable and money['maxQty'] and usable >= money['price']:

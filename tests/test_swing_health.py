@@ -248,11 +248,14 @@ def test_private_equity_uses_only_matching_read_only_inquiries(monkeypatch):
     def inquire(client, endpoint, tr, params):
         calls.append((endpoint, tr))
         if tr == 'TTTC8434R':
-            return dict(output2=[dict(tot_evlu_amt='200000', dnca_tot_amt='100000', scts_evlu_amt='100000',
+            return dict(output1=[dict(evlu_amt='100000')],
+                        output2=[dict(tot_evlu_amt='200000', dnca_tot_amt='100000', scts_evlu_amt='100000',
+                                     bfdy_buy_amt='0', bfdy_sll_amt='0', bfdy_tlex_amt='0',
+                                     thdt_buy_amt='0', thdt_sll_amt='0', thdt_tlex_amt='0',
                                      nass_amt='200000', nxdy_excc_amt='100000', prvs_rcdl_excc_amt='100000',
                                      tot_loan_amt='0')])
         if tr == 'CTRP6548R':
-            return dict(output2=dict(tot_asst_amt='200000', crdt_fncg_amt='0', thdt_rcvb_amt='0', cma_auto_loan_amt='0'))
+            return dict(output2=dict(tot_asst_amt='200000', tot_dncl_amt='100000', crdt_fncg_amt='0', thdt_rcvb_amt='0', cma_auto_loan_amt='0'))
         if tr == 'FHKST01010100':
             return dict(output=dict(stck_shrn_iscd='005850', temp_stop_yn='N', stck_prpr='50000'))
         assert params['PDNO'] == '005850' and params['ORD_UNPR'] == '50000'
@@ -262,7 +265,9 @@ def test_private_equity_uses_only_matching_read_only_inquiries(monkeypatch):
     assert inspect_equity(None,'005850') == dict(equity=200000, cash=100000, stock=100000,
                                                 price=50000, available=80000, noMargin=79000, maxQty=1,
                                                 net=200000, nextCash=100000, settlement=100000, loans=0,
-                                                total=200000, credit=0, unpaid=0, cmaLoan=0)
+                                                total=200000, credit=0, unpaid=0, cmaLoan=0,
+                                                settledDifference=False, settlementProof=dict(
+                                                    cash=100000, nextCash=100000, settlement=100000, stock=100000))
     assert calls == [('trading/inquire-balance', 'TTTC8434R'), ('trading/inquire-account-balance', 'CTRP6548R'),
                      ('quotations/inquire-price', 'FHKST01010100'),
                      ('trading/inquire-psbl-order', 'TTTC8908R')]
@@ -275,15 +280,40 @@ def test_cash_trade_settlement_bridge_never_fills_unknowns(monkeypatch):
     monkeypatch.setattr(h, 'inquiry_ids', lambda: {'CANO':'PRIVATE'})
     totals=dict(tot_evlu_amt='99997', nass_amt='99997', scts_evlu_amt='0', dnca_tot_amt='100000',
                 nxdy_excc_amt='100000',prvs_rcdl_excc_amt='99997',tot_loan_amt='0',
+                bfdy_buy_amt='0',bfdy_sll_amt='0',bfdy_tlex_amt='0',
                 thdt_buy_amt='993',thdt_sll_amt='991',thdt_tlex_amt='1')
+    positions=[]
     assets=dict(tot_asst_amt='100000',tot_dncl_amt='100000',crdt_fncg_amt='0',thdt_rcvb_amt='0',
                 cma_auto_loan_amt='0')
     def query(client,path,tr,params):
-        return {'TTTC8434R':{'output2':[totals]},'CTRP6548R':{'output2':assets},
+        return {'TTTC8434R':{'output1':positions,'output2':[totals]},'CTRP6548R':{'output2':assets},
                 'FHKST01010100':{'output':dict(stck_shrn_iscd='005850',temp_stop_yn='N',stck_prpr='50000')},
                 'TTTC8908R':{'output':dict(ord_psbl_cash='90000',nrcvb_buy_amt='89000',nrcvb_buy_qty='1')}}[tr]
     monkeypatch.setattr(h,'kis',query)
     assert inspect_equity(None,'005850')['settledDifference']
+    # Yesterday: 100000 + 8 - 10 - 1 = 99997. Today: 99997 + 991 - 993 - 1 = 99994.
+    totals.update(bfdy_buy_amt='10', bfdy_sll_amt='8', bfdy_tlex_amt='1', nxdy_excc_amt='99997',
+                  prvs_rcdl_excc_amt='99994', tot_evlu_amt='99994', nass_amt='99994')
+    assert inspect_equity(None,'005850')['settledDifference']
+    positions.extend([dict(evlu_amt='450'), dict(evlu_amt='550')])
+    totals.update(scts_evlu_amt='1000', tot_evlu_amt='100994', nass_amt='100994')
+    assets.update(tot_asst_amt='101000')
+    assert inspect_equity(None,'005850')['settledDifference']
+    for record, keys in ((totals, ('bfdy_buy_amt','bfdy_sll_amt','bfdy_tlex_amt','thdt_buy_amt','thdt_sll_amt',
+                                   'thdt_tlex_amt','nxdy_excc_amt','prvs_rcdl_excc_amt','nass_amt','tot_evlu_amt',
+                                   'scts_evlu_amt','dnca_tot_amt')),
+                         (assets, ('tot_asst_amt','tot_dncl_amt')), (positions[0], ('evlu_amt',))):
+        for key in keys:
+            value=record.pop(key)
+            with pytest.raises(KeyError):
+                inspect_equity(None,'005850')
+            for invalid in ('', None, '-1', '1.0', True):
+                record[key]=invalid
+                with pytest.raises(ValueError):
+                    inspect_equity(None,'005850')
+            record[key]=str(int(value)+1)
+            assert inspect_equity(None,'005850')['settlementProof'] is None
+            record[key]=value
     totals['thdt_tlex_amt']='0'
     assert not inspect_equity(None,'005850')['settledDifference']
     totals['thdt_tlex_amt']=''

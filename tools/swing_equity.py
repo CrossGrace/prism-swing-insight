@@ -6,13 +6,28 @@ from tools import swing_health as health
 from tools.watch_prices import token, KISHTTPError
 
 
+def settlement_matches(money):
+    """Require independent cash and position totals, even if the two net movements cancel."""
+    proof = money.get('settlementProof')
+    amounts = ('cash', 'nextCash', 'settlement', 'stock')
+    return (isinstance(proof, dict)
+            and all(type(money[k]) is int and 0 <= money[k] < 10**15
+                    for k in (*amounts, 'net', 'equity', 'total'))
+            and all(type(proof.get(k)) is int and proof[k] == money[k] for k in amounts)
+            and money['total'] == money['cash'] + money['stock']
+            and money['net'] == money['equity'] == money['settlement'] + money['stock'] > 0)
+
+
 def inspect_equity(client, ticker):
     if ticker not in ('010060', '005850', '005930'):
         raise ValueError('ticker')
     ids = health.inquiry_ids()
     if not ids:
         raise ValueError('configuration')
-    totals = health.inquire_balance(client, ids)['output2'][0]
+    balance = health.inquire_balance(client, ids)
+    if not isinstance(balance['output1'], list) or not isinstance(balance['output2'], list) or len(balance['output2']) != 1:
+        raise ValueError('balance')
+    totals = balance['output2'][0]
     number = health.number
     result = dict(equity=number(totals['tot_evlu_amt']), cash=number(totals['dnca_tot_amt']),
                   stock=number(totals['scts_evlu_amt']))
@@ -22,14 +37,20 @@ def inspect_equity(client, ticker):
                   settlement=number(totals['prvs_rcdl_excc_amt']), loans=number(totals['tot_loan_amt']),
                   total=number(assets['tot_asst_amt']), credit=number(assets['crdt_fncg_amt']),
                   unpaid=number(assets['thdt_rcvb_amt']), cmaLoan=number(assets['cma_auto_loan_amt']))
-    # KIS reports assets on a settlement basis. Accept only a fully reconciled,
-    # flat cash account with a difference explained by today's buys, sells and fees.
-    if result['total'] != result['equity']:
-        expected = (result['cash'] + number(totals['thdt_sll_amt']) - number(totals['thdt_buy_amt'])
-                    - number(totals['thdt_tlex_amt']))
-        result['settledDifference'] = (result['stock'] == 0 and result['total'] == result['cash'] ==
-                                       result['nextCash'] == number(assets['tot_dncl_amt']) and
-                                       result['equity'] == result['net'] == result['settlement'] == expected)
+    # Cross-check the second inquiry against each settlement day and the individual positions.
+    # Keep the underlying transactions and costs private to this process.
+    def after_trades(before, prefix):
+        return (before + number(totals[prefix+'_sll_amt']) - number(totals[prefix+'_buy_amt'])
+                - number(totals[prefix+'_tlex_amt']))
+
+    deposit = number(assets['tot_dncl_amt'])
+    following = after_trades(deposit, 'bfdy')
+    proof = dict(cash=deposit, nextCash=following, settlement=after_trades(following, 'thdt'),
+                 stock=sum(number(row['evlu_amt']) for row in balance['output1']))
+    result['settlementProof'] = proof
+    if not settlement_matches(result):
+        result['settlementProof'] = None
+    result['settledDifference'] = result['total'] != result['equity'] and result['settlementProof'] is not None
     quote = health.kis(client, 'quotations/inquire-price', 'FHKST01010100',
                        dict(FID_COND_MRKT_DIV_CODE='J', FID_INPUT_ISCD=ticker))['output']
     if quote['stck_shrn_iscd'] != ticker or quote['temp_stop_yn'] != 'N':

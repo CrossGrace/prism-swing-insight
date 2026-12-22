@@ -19,7 +19,8 @@ class Broker:
         self.orders = 0
         self.funds = dict(cash=12000, nextCash=11000, settlement=10500, noMargin=10000, available=12000,
                           maxQty=100, loans=0, credit=0, unpaid=0, cmaLoan=0, price=100,
-                          total=12000, net=12000, equity=12000, stock=0)
+                          total=12000, net=10500, equity=10500, stock=0,
+                          settlementProof=dict(cash=12000, nextCash=11000, settlement=10500, stock=0))
 
     def restricted(self):
         return self.blocked
@@ -122,11 +123,12 @@ def test_cap_and_system_gate(case):
     case.arm['capitalCap'] += 1
     assert case.run()['decision'] == 'NO_GO'
     case.arm['capitalCap'] -= 1
-    case.broker.funds['settlement'] = 7500
+    case.broker.funds.update(settlement=7500, equity=7500, net=7500)
+    case.broker.funds['settlementProof']['settlement'] = 7500
     assert case.run()['decision'] == 'GO'
     case.broker.funds['settlement'] = 0
     assert case.run()['decision'] == 'NO_GO'
-    case.broker.funds['settlement'] = 10500
+    case.broker.funds = Broker().funds
     for value in (False, None):
         case.ready = value
         assert row(case.run(), 'system_ready')['ok'] is value
@@ -232,7 +234,8 @@ def test_pending_or_previous_status_cannot_override_mismatches(case):
 def test_cash_decrease_does_not_prevent_managing_held_shares(case):
     case.arm.update(qty=2, capitalCap=10200)
     case.broker.qty = 2
-    case.broker.funds.update(available=0, maxQty=0)
+    case.broker.funds.update(available=0, maxQty=0, stock=200, total=12200, equity=10700, net=10700)
+    case.broker.funds['settlementProof']['stock'] = 200
     day = '2026-12-22'
     save(alert.LIVE/day/'status.json', dict(version=1, date=day, ticker=h.OCI, mode='LIVE', armed=True,
          position=dict(qty=2,avg=100), openOrders=[], pnl=dict(total=0), limits=dict(totalLoss=1000, hit=None)))
@@ -240,3 +243,17 @@ def test_cash_decrease_does_not_prevent_managing_held_shares(case):
     assert doc['decision'] == 'GO' and '보유분 관리' in row(doc, 'broker_cash')['reason']
     case.broker.funds['available'] = None
     assert case.run()['decision'] == 'NO_GO'
+
+
+@pytest.mark.parametrize('field', ['stock', 'total', 'cash', 'nextCash', 'settlement', 'equity', 'net'])
+def test_settlement_requires_all_independent_totals(case, field):
+    funds = case.broker.funds
+    funds['settledDifference'] = True
+    funds[field] += 1
+    assert row(case.run(), 'broker_cash')['ok'] is False
+
+
+@pytest.mark.parametrize('proof', [None, {}, True, dict(cash=12000, nextCash=11000, settlement=10500, stock=False)])
+def test_missing_or_invalid_proof_never_allows_spending(case, proof):
+    case.broker.funds.update(settledDifference=True, settlementProof=proof)
+    assert row(case.run(), 'broker_cash')['ok'] is False

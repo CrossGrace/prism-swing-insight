@@ -8,7 +8,7 @@ import json
 from urllib.request import Request
 
 from tools import swing_health as h, swing_penny_check as penny
-from tools.swing_equity import inspect_equity
+from tools.swing_equity import inspect_equity, settlement_matches
 from tools.swing_penny_check import check, request
 
 SIDE = {'buy': penny.BUY, 'sell': penny.SELL}
@@ -85,6 +85,7 @@ class KisBroker:
         self._account()
         data = inspect_equity(self._api.client, self.ticker)
         self._account()
+        check(settlement_matches(data), 'settlement')
         check(all(h.number(data[k]) == 0 for k in ('loans', 'credit', 'unpaid', 'cmaLoan')), 'debt')
         return data
 
