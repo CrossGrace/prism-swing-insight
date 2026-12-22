@@ -166,7 +166,7 @@ export function createLocalDashboardServer() {
         if (board) await attachLive(result.body,process.env,incoming.headers['sec-fetch-site']==='same-origin');
         if (result.status===200 && process.env.PRISM_WATCH_ROOT && !url.searchParams.has('date') &&
             ['agentic-decision','paper-policy'].includes(result.body.view))
-          result.body.decisionModel=modelSnapshot(process.env.PRISM_WATCH_ROOT,!!process.env.PRISM_PAPER_PYTHON);
+          result.body.decisionModel=modelSnapshot(process.env.PRISM_WATCH_ROOT,!!process.env.PRISM_PAPER_PYTHON,result.body.ticker);
         if (result.status===200 && result.body.view==='agentic-decision') {
           const state=await paperDecision(process.env.PRISM_WATCH_ROOT,result.body.ticker);
           if (state) result.body.paperDecision=state;

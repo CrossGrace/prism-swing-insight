@@ -110,7 +110,7 @@ def test_one_price_only_turn_per_day_and_none_on_manual_refresh(tmp_path,store,m
     calls=[]
     when=at(time='08:12')
     if ticker=='005850':
-        decision_model.change(tmp_path,dict(model='gpt-6-luna',effort='max',revision=0))
+        decision_model.change(tmp_path,dict(model='gpt-6-luna',effort='max',revision=0),ticker)
     expected=('gpt-6-luna','max') if ticker=='005850' else ('gpt-6.3-astra','low')
     monkeypatch.setattr(p,'prior_input',lambda *a:({'PRICE':[[100,100,100,100,1]]},200000))
     def infer(dest,evidence,**kw):
@@ -128,7 +128,7 @@ def test_one_price_only_turn_per_day_and_none_on_manual_refresh(tmp_path,store,m
     assert call(when)=='PAPER_READY'
     original=p.read(calls[0]/'plan.json')['decisionModel']
     assert (original['model'],original['effort'])==expected
-    decision_model.change(tmp_path,dict(model='gpt-6.3-astra',effort='high',revision=original['revision']))
+    decision_model.change(tmp_path,dict(model='gpt-6.3-astra',effort='high',revision=original['revision']),ticker)
     assert call(when)=='ALREADY_SAVED'
     assert p.read(calls[0]/'plan.json')['decisionModel']==original
     assert p.update(tmp_path,ticker,at(),store=store)['status']=='PREOPEN'
@@ -230,3 +230,28 @@ def test_hourly_append_preserves_frozen_grades_and_rejects_real_signal_changes(t
     monkeypatch.setattr(p, 'assess', revised)
     assert refresh('12:04') == 'MISSING'
     assert saved == (path.read_bytes(), (dest/'r4.json').read_bytes())
+
+
+def test_per_symbol_settings_inherit_until_pinned_and_reject_stale_or_unsafe_paths(tmp_path):
+    pick = decision_model.selection
+    save = decision_model.change
+    original = pick(tmp_path)
+    common = save(tmp_path, dict(original,effort='high'))
+    assert all(pick(tmp_path,ticker) == common for ticker in p.SYMBOLS)
+    luna = save(tmp_path, dict(common,model='gpt-6-luna',effort='max'), p.OCI)
+    astra = save(tmp_path, dict(common,effort='low'), p.SAMSUNG)
+    assert pick(tmp_path,p.OCI) == luna and pick(tmp_path,p.SAMSUNG) == astra
+    assert pick(tmp_path) == pick(tmp_path,'005850') == common
+    with pytest.raises(ValueError):
+        save(tmp_path,common,p.SAMSUNG)
+    for ticker in ('../005930','000000',5930):
+        with pytest.raises(ValueError):
+            save(tmp_path,common,ticker)
+    (tmp_path/'decision-model-005850.json').symlink_to(tmp_path/decision_model.FILE)
+    with pytest.raises(ValueError):
+        save(tmp_path,common,'005850')
+    (tmp_path/decision_model.FILE).write_text('{}')
+    assert pick(tmp_path,p.OCI) == luna and pick(tmp_path,p.SAMSUNG) == astra
+    (tmp_path/'decision-model-005930.json').write_text('{}')
+    with pytest.raises(ValueError):
+        pick(tmp_path,p.SAMSUNG)

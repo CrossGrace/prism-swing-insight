@@ -5,7 +5,7 @@ import pytest
 
 from mi_service.dbv1.read import reference
 from mi_service.store import KST, connect, decode, encode
-from tools import pointb_local as pb, local_luna, pointb_blind, pointb_status
+from tools import pointb_local as pb, local_luna, pointb_blind, pointb_status, decision_model
 from tools.refresh_agent_references import publish, EXPECTED
 
 
@@ -92,6 +92,9 @@ def test_clock_and_stale_board(tmp_path):
 def test_price_only_still_decides_once_with_previous_log(tmp_path,monkeypatch,verify):
     monkeypatch.setattr(pb,'STATE',tmp_path)
     monkeypatch.setattr(pb,'WATCH_ROOT',tmp_path)
+    expected = dict(model='gpt-6.3-astra',effort='low',revision=0)
+    if verify=='VERIFIED':
+        expected = decision_model.change(tmp_path,dict(model='gpt-6-luna',effort='max',revision=0),'010060')
     class Morning(datetime):
         @classmethod
         def now(cls,zone):
@@ -113,7 +116,7 @@ def test_price_only_still_decides_once_with_previous_log(tmp_path,monkeypatch,ve
         raise ConnectionRefusedError
     monkeypatch.setattr(pb,'request',unavailable)
     def opinion(folder,inputs,web,timeout,model,effort):
-        assert (model,effort)==('gpt-6.3-astra','low')
+        assert (model,effort)==(expected['model'],expected['effort'])
         assert not web and inputs['PRICE'][-1]['volume']==11 and timeout>0
         assert 'FRED' not in inputs and 'private' not in str(inputs)
         assert [p['date'] for p in inputs['PREVIOUS_DECISIONS']]==[prior]
@@ -123,7 +126,7 @@ def test_price_only_still_decides_once_with_previous_log(tmp_path,monkeypatch,ve
     monkeypatch.setattr(pb,'decide',opinion)
     assert pb.daily(target)=='PAPER_READY'
     saved=decode((tmp_path/'sessions'/target/'plan.json').read_bytes())
-    assert saved['decisionModel']==dict(model='gpt-6.3-astra',effort='low',revision=0)
+    assert saved['decisionModel']==expected
     assert saved['ids']==['PRICE'] and saved['inputs']['mode']=='PRICE_ONLY'
     assert saved['inputs']['history']==1 and saved['inputs']['issue']=='ConnectionRefusedError'
     assert pb.daily(target)=='ALREADY_SAVED'
