@@ -1,0 +1,145 @@
+"""Cash-only OCI transport. The executor owns intents, authorization and recovery.
+
+Never retry a POST. A transport error or incomplete acknowledgement has unknown
+outcome. Querying the broker again is the executor's only recovery path.
+"""
+from datetime import date, datetime
+import json
+from urllib.request import Request
+
+from tools import swing_health as h, swing_penny_check as penny
+from tools.swing_equity import inspect_equity
+from tools.swing_penny_check import check, request
+
+SIDE = {'buy': penny.BUY, 'sell': penny.SELL}
+
+
+def reference(branch, number):
+    check(all(isinstance(x, str) and x.isascii() and x.isdigit() and len(x) <= 15
+              for x in (branch, number)) and int(number) > 0, 'reference')
+    return [branch, number]
+
+
+def daily_order(row):
+    """Use cumulative amounts, never infer fills from an acknowledgement."""
+    check(row.get('excg_id_dvsn_cd', row.get('excg_id_dvsn_Cd')) == 'KRX', 'unexpected_venue')
+    ref = reference(row['ord_gno_brno'], row['odno'])
+    side = {v: k for k, v in SIDE.items()}[row['sll_buy_dvsn_cd']]
+    qty, limit, filled, amount, remaining, cancelled, rejected = (
+        h.number(row[k]) for k in ('ord_qty', 'ord_unpr', 'tot_ccld_qty', 'tot_ccld_amt',
+                                   'rmn_qty', 'cnc_cfrm_qty', 'rjct_qty'))
+    check(qty > 0 and filled + remaining + cancelled + rejected == qty, 'quantities')
+    check((amount > 0) == (filled > 0), 'fill_amount')
+    check(not rejected, 'rejected_order')
+    check(row['ord_dvsn_cd'] == '00' and limit > 0, 'non_limit_order')
+    check((amount <= filled * limit if side == 'buy' else amount >= filled * limit), 'fill_price')
+    stamp = row['ord_tmd']
+    check(len(stamp) == 6 and datetime.strptime(stamp, '%H%M%S').strftime('%H%M%S') == stamp, 'time')
+    return dict(ref=ref, side=side, qty=qty, limit=limit, filled=filled,
+                amount=amount, remaining=remaining, time=stamp)
+
+
+def daily_orders(get, ticker, day):
+    stamp = date.fromisoformat(day).strftime('%Y%m%d')
+    rows = get('inquire-daily-ccld', 'TTTC0081R', INQR_STRT_DT=stamp, INQR_END_DT=stamp,
+                         SLL_BUY_DVSN_CD='00', INQR_DVSN='00', PDNO=ticker, CCLD_DVSN='00',
+                         INQR_DVSN_3='00', ORD_GNO_BRNO='', ODNO='', INQR_DVSN_1='',
+                         EXCG_ID_DVSN_CD='ALL', CTX_AREA_FK100='', CTX_AREA_NK100='')['output1']
+    check(isinstance(rows, list) and all(r['pdno'] == ticker and r['ord_dt'] == stamp for r in rows),
+          'daily_scope')
+    orders = [daily_order(r) for r in rows]
+    check(len({int(o['ref'][1]) for o in orders}) == len(orders), 'ambiguous_order')
+    return orders
+
+
+class KisBroker:
+    """Reuse the existing authenticated, pagination-rejecting client, not its dated order route."""
+
+    authorize = None
+    diagnosis = staticmethod(penny.diagnosis)
+
+    def __init__(self, ticker):
+        check(ticker == h.OCI, 'ticker')
+        self.ticker = ticker
+        self._api = penny.Broker()
+        self.ids = self._api.ids
+        self.day = datetime.now(h.KST).date()
+
+    def _account(self):
+        check(h.inquiry_ids() == self.ids and self.ids, 'account_changed')
+
+    def holdings(self):
+        self._account()
+        body = h.inquire_balance(self._api.client, self.ids)
+        check(isinstance(body['output1'], list) and len(body['output2']) == 1, 'balance')
+        check(h.number(body['output2'][0]['tot_loan_amt']) == 0, 'loans')
+        rows = [r for r in body['output1'] if r['pdno'] == self.ticker]
+        if not rows:
+            return 0, 0
+        check(len(rows) == 1 and h.number(rows[0]['loan_amt']) == 0, 'position')
+        qty, free = (h.number(rows[0][key]) for key in ('hldg_qty', 'ord_psbl_qty'))
+        check(free <= qty, 'sellable')
+        return qty, free
+
+    def funds(self):
+        self._account()
+        data = inspect_equity(self._api.client, self.ticker)
+        self._account()
+        check(all(h.number(data[k]) == 0 for k in ('loans', 'credit', 'unpaid', 'cmaLoan')), 'debt')
+        return data
+
+    def orders(self, day):
+        self._account()
+        return daily_orders(self._api.get, self.ticker, day)
+
+    def submit(self, side, limit, qty):
+        check(side in SIDE and type(qty) is int and qty > 0 and type(limit) is int and limit > 0
+              and limit % h.tick(limit) == 0, 'limit_order')
+        check(self.authorize is not None and self.authorize() is True, 'not_authorized')
+        if side == 'buy':
+            funds = self.funds()
+            check(qty * limit <= min(funds[k] for k in ('cash', 'nextCash', 'settlement', 'available', 'noMargin')),
+                  'insufficient_cash')
+            check(qty <= funds['maxQty'], 'quantity')
+        else:
+            check(qty <= self.holdings()[1], 'sellable')
+        return self._post('order-cash', 'TTTC0012U' if side == 'buy' else 'TTTC0011U',
+                          PDNO=self.ticker, SLL_TYPE='' if side == 'buy' else '01',
+                          ORD_QTY=str(qty), ORD_UNPR=str(limit))
+
+    def cancel(self, ref, side, qty):
+        # A kill can withdraw a known resting buy. It cannot submit or amend.
+        self._account()
+        check(self.authorize is not None and side in SIDE and type(qty) is int and qty > 0, 'cancel')
+        branch, number = reference(*ref)
+        rows = self._api.get('inquire-psbl-rvsecncl', 'TTTC0084R', INQR_DVSN_1='1', INQR_DVSN_2='0',
+                             CTX_AREA_FK100='', CTX_AREA_NK100='')['output']
+        check(isinstance(rows, list), 'open_orders')
+        found = [r for r in rows if r['pdno'] == self.ticker and r['odno'] == number
+                 and r['ord_gno_brno'] == branch]
+        check(len(found) == 1 and found[0]['sll_buy_dvsn_cd'] == SIDE[side]
+              and found[0]['excg_id_dvsn_cd'] == 'KRX' and h.number(found[0]['psbl_qty']) == qty,
+              'cancel_mismatch')
+        return self._post('order-rvsecncl', 'TTTC0013U', KRX_FWDG_ORD_ORGNO=branch, ORGN_ODNO=number,
+                          RVSE_CNCL_DVSN_CD='02', QTY_ALL_ORD_YN='Y', ORD_QTY=str(qty), ORD_UNPR='0')
+
+    def _post(self, api, tr, **fields):
+        client = self._api.client
+        data = dict(**self.ids, **fields, ORD_DVSN='00', EXCG_ID_DVSN_CD='KRX', CNDT_PRIC='')
+        req = Request(h.BASE_URL + '/uapi/domestic-stock/v1/trading/' + api,
+                      data=json.dumps(data).encode(), method='POST',
+                      headers={'authorization': 'Bearer ' + client.ensure_token(), 'appkey': client.app_key,
+                               'appsecret': client.app_secret, 'tr_id': tr, 'custtype': 'P',
+                               'content-type': 'application/json; charset=utf-8'})
+        self._account()
+        check(self.day == datetime.now(h.KST).date(), 'day_changed')
+        if api == 'order-cash':
+            check(self.authorize is not None and self.authorize() is True, 'not_authorized')
+        result = request(api, client._get_json, req)
+        if result.get('rt_cd') == '1' and h.broker_code(result.get('msg_cd')) != 'UNKNOWN':
+            error = h.BrokerRejected(result['msg_cd'])
+            error.operation = api
+            raise error
+        check(result.get('rt_cd') == '0', 'unknown_order_response')
+        output = {k.lower(): v for k, v in result['output'].items()}
+        return reference(output['krx_fwdg_ord_orgno'], output['odno'])

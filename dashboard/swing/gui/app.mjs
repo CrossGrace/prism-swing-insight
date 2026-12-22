@@ -1,7 +1,7 @@
 import {renderWatch,renderSelections} from './watch-view.mjs';
 import {mountHealth} from './health.mjs';
-import {renderOci} from './oci-view.mjs';
-import {accountPanel,policyModelLabel} from './model.mjs';
+import {renderOci,archiveSection} from './oci-view.mjs';
+import {accountPanel,policyModelLabel,isArchived} from './model.mjs';
 import {renderMi,renderResearch} from './mi-view.mjs';
 import {candles, groupBars, eventKey, selectionLoader} from './model.mjs';
 import {renderPaper} from './oci-view.mjs';
@@ -60,7 +60,7 @@ function detail(row, decisions) {
 }
 
 let observer;
-function chart(data) {
+function chart(data,panel) {
   const paper = data.view === 'paper-policy';
   const minutes = candles(data.series);
   const byKey = new Map(minutes.map(bar => [bar.key, bar]));
@@ -214,7 +214,7 @@ function chart(data) {
   }
 }
 
-function policyPanel(data, policy = panel('모의 정책 · ' + fmt(data.policy.name))) {
+function policyPanel(data, policy) {
   add(policy, 'p', '진입 방식 ' + fmt(data.policy.entryMode) + ' · 손절(%) ' + fmt(data.policy.stop) +
     ' · 기준 ' + fmt(data.policy.stopAnchor) + '\n' + policyText(data.policy));
 }
@@ -228,9 +228,11 @@ function paperView(data) {
   };
   observer=null;
   if (data.runs.length) {
-    policyPanel(data);
-    if (data.account?.state === 'mock') accountPanel(data, {add, panel, button});
-    chart(data);
+    // Next to the current study, an older imported run is a past record.
+    const ui=data.oci?.study?archiveSection({add,panel},'과거 기록 · 이전에 저장한 모의 실행','이전 방식으로 저장한 실행, 주문, 체결 내역을 봅니다.'):{panel};
+    policyPanel(data,ui.panel('모의 정책 · ' + fmt(data.policy.name)));
+    if (data.account?.state === 'mock') accountPanel(data, {add, panel:ui.panel, button});
+    chart(data,ui.panel);
   } else if (!data.oci) {
     add(content,'p','저장된 모의 실행이 없습니다.');
     return;
@@ -273,7 +275,16 @@ function forwardPanel(root,{forward:f,ticker,decisionModel}) {
   const controls=add(root,'div',null,'forward-actions');
   const select=add(controls,'select');
   select.setAttribute('aria-label','모의 운용 확인 정책');
-  for(const row of f.items)add(select,'option',nextDecisionLabel(row.policy,decisionModel,names[row.policy])).value=row.policy;
+  const past=f.items.filter(row=>isArchived(row.policy));
+  const group=(rows,parent)=>rows.forEach(row=>{
+    add(parent,'option',nextDecisionLabel(row.policy,decisionModel,names[row.policy])).value=row.policy;
+  });
+  group(f.items.filter(row=>!isArchived(row.policy)),select);
+  if(past.length) {
+    const old=add(select,'optgroup');
+    old.label='과거 기록 정책';
+    group(past,old);
+  }
   select.value=f.policy;
   const detail=add(root,'div'), status=add(root,'p');
   status.setAttribute('role','status');
@@ -427,7 +438,8 @@ function renderContent(data) {
   content.replaceChildren();
   if (isLive(data.view)) {
     const symbol=location.hash.match(/[/]([0-9]{6})$/)?.[1];
-    return renderSelections(data,{add,panel,button,refresh,symbol});
+    observer=renderSelections(data,{add,panel,button,refresh,symbol});
+    return;
   }
   if (data.watch && data.view==='market-intelligence') {
     observer=renderResearch(data,{add,button,content,ticker:$('#ticker')},renderWatch);
@@ -492,6 +504,8 @@ function refresh(run) {
 }
 const ticker=$('#ticker'), state=$('#watch-state');
 const defaults=state?[...ticker.options].map(o=>({ticker:o.value,label:o.textContent})):[];
+// Not operated any more. The saved results open from the past records link, not from the menu.
+const retired={'010120':'LS ELECTRIC · 010120 · 과거 기록'};
 let generation=0;
 function choose() {
   const {offset,currentOffset,chartOffset,asOf,...filters}=selection;
@@ -511,6 +525,7 @@ async function populate() {
     for(const row of options) {
       if(row.ticker!=='010060') known.set(row.ticker,{...row,label:row.name+' · '+row.ticker,watch:true});
     }
+    if(Object.hasOwn(retired,saved) && !known.has(saved)) known.set(saved,{ticker:saved,label:retired[saved]});
     ticker.replaceChildren();
     for(const row of known.values()) {
       const option=add(ticker,'option',row.label);
@@ -535,7 +550,9 @@ async function navigate() {
   }
   const target=location.hash.match(/^#\/[a-z-]+\/([0-9]{6})$/)?.[1];
   if(target && state && !liveRoute) {
-    if(![...ticker.options].some(o=>o.value===target)) {
+    const listed=[...ticker.options].some(o=>o.value===target);
+    if(!listed && Object.hasOwn(retired,target)) add(ticker,'option',retired[target]).value=target;
+    else if(!listed) {
       load.cancel();
       ticker.selectedIndex=-1;
       observer?.disconnect();

@@ -194,3 +194,39 @@ def test_s1_starts_on_samsung_with_new_capital_and_no_backfill(tmp_path,store,mo
         x=p.read(dest/'s1.json')
         assert x['shares']==5 and len(x['fills'])==1 and x['fills'][0]['price']==186000
     assert not (dest/'r4.json').exists()
+
+
+def test_hourly_append_preserves_frozen_grades_and_rejects_real_signal_changes(tmp_path, store, monkeypatch):
+    day, ticker = p.FIRST, p.OCI
+    ready(day)
+
+    def tape(store, ticker, sessions, cutoff):
+        return {s.date: [[t, 200000, 200000, 200000, 200000, 10] for t in p.labels(s, cutoff)]
+                for s in sessions}
+
+    def refresh(time):
+        when = at(day, time)
+        prices(tmp_path, ticker, when)
+        return p.update(tmp_path, ticker, when, store=store)['status']
+
+    monkeypatch.setattr(p, 'history', tape)
+    assert refresh('10:04') == 'INTRADAY'
+    dest = p.folder(tmp_path, ticker)
+    path = dest/'inputs'/(day+'.json')
+    first = p.read(path)['row']['signals']
+    assert first[0]['methods']['pattern'] == [5, 'BASE']
+    assert refresh('11:04') == 'INTRADAY'
+    signals = p.read(path)['row']['signals']
+    assert len(signals) == 2 and signals[:1] == first
+    saved = path.read_bytes(), (dest/'r4.json').read_bytes()
+    assess = p.assess
+
+    def revised(*args):
+        signal = assess(*args)
+        if signal['at'] == 600:
+            signal['methods']['pattern'] = (7, 'EDGE')
+        return signal
+
+    monkeypatch.setattr(p, 'assess', revised)
+    assert refresh('12:04') == 'MISSING'
+    assert saved == (path.read_bytes(), (dest/'r4.json').read_bytes())

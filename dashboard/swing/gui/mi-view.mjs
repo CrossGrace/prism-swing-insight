@@ -275,6 +275,64 @@ function companyView(ui,root,data) {
   });
 }
 
+const noFlow={unconfigured:'수급 저장소가 이 서버에 연결되지 않았습니다.',
+  missing:'수급 저장소가 아직 없습니다. 실시간 수집기가 첫 자료를 저장하면 표시합니다.',
+  invalid:'수급 저장소를 읽을 수 없습니다. 파일 형식을 확인하십시오.'};
+const shareText=n=>Number.isSafeInteger(n)?(n>0?'+':'')+n.toLocaleString('ko-KR'):'확인 안 됨';
+
+// Estimates and published figures never share a table, a scale or a total.
+export function flowView({add},root,data) {
+  const f=data.watch.flow;
+  const box=add(root,'section',null,'flow-view');
+  add(box,'h2',(data.watch.name??data.ticker)+' · 투자자 수급');
+  add(box,'p','순매수 수량(주)입니다. 매수·매도 규칙에는 쓰지 않는 참고 자료입니다.');
+  if(f?.state!=='ok') return add(box,'p',noFlow[f?.state]??'수급 자료를 받지 못했습니다.','mi-warning');
+  if(!f.estimates.length && !f.program && !f.daily.length)
+    return add(box,'p','이 종목에 저장된 수급 자료가 없습니다. 수집 종목에 들어 있는지 확인하십시오.','mi-warning');
+  function table(parent,label,columns,rows) {
+    const max=Math.max(1,...rows.flatMap(r=>r.slice(1)).filter(Number.isSafeInteger).map(Math.abs));
+    const el=add(add(parent,'div',null,'mi-table'),'table');
+    el.setAttribute('aria-label',label);
+    const head=add(add(el,'thead'),'tr');
+    for(const name of columns) add(head,'th',name).setAttribute('scope','col');
+    const body=add(el,'tbody');
+    for(const [when,...values] of rows) {
+      const tr=add(body,'tr');
+      add(tr,'th',when).setAttribute('scope','row');
+      for(const n of values) {
+        const cell=add(tr,'td');
+        add(cell,'span',shareText(n),n===null?'flow-unknown':'');
+        const track=add(cell,'i',null,'flow-bar');
+        if(!n) continue;
+        const bar=add(track,'i',null,n>0?'buy':'sell');
+        bar.style.width=Math.max(1,50*Math.abs(n)/max)+'%';
+      }
+    }
+  }
+  const stale=date=>date===f.today?'오늘':date+' 기록 · 오늘 자료 아님';
+  const intraday=add(box,'div',null,'flow-part is-estimate');
+  add(intraday,'h3','장중 추정 · 확정 아님');
+  if(f.estimates.length) {
+    const seen=f.estimates.map(r=>r.seen).sort().at(-1);
+    add(intraday,'small',stale(f.estimates[0].date)+' · 저장 '+kst(seen),f.estimates[0].date===f.today?'':'flow-old');
+    table(intraday,'장중 추정 순매수',['발표 회차','외국인 추정','기관 추정'],
+      f.estimates.toReversed().map(r=>[r.time,r.foreign,r.institution]));
+    add(intraday,'small','증권사 직원이 입력하는 추정치라 확정값과 다를 수 있습니다. 기관은 10:00부터 집계하므로 09:30 값은 확인 안 됨입니다.');
+  } else add(intraday,'p','저장된 외국인·기관 추정치가 없습니다.');
+  add(intraday,'p',f.program?'프로그램 장중 누적 '+shareText(f.program.net)+(f.program.net===null?'':'주')+' · '+f.program.time+' · '+stale(f.program.date):
+    '저장된 프로그램 장중 자료가 없습니다.',f.program && f.program.date!==f.today?'flow-old':'');
+  const final=add(box,'div',null,'flow-part');
+  add(final,'h3','일별 확정');
+  if(f.daily.length) {
+    const legend=add(final,'div',null,'flow-legend');
+    add(legend,'span','▶ 순매수','buy');
+    add(legend,'span','◀ 순매도','sell');
+    add(final,'small','최근 '+f.daily.length+'거래일 · 저장 '+kst(f.daily[0].seen)+(f.daily[0].date===f.today?'':' · 오늘 확정값은 아직 없습니다'));
+    table(final,'일별 확정 순매수',['거래일','외국인','기관','프로그램'],f.daily.map(r=>[r.date.slice(5).replace('-','/'),r.foreign,r.institution,r.program]));
+    add(final,'small','발표 뒤에도 정정될 수 있습니다. 프로그램은 외국인·기관 매매와 겹치므로 더해서 보면 안 됩니다.');
+  } else add(final,'p','저장된 일별 확정 자료가 없습니다.');
+}
+
 export function renderResearch(data,ui,renderPrices) {
   const {add,button,content}=ui;
   if(data.watch.ticker!==data.ticker || data.watch.decisionEligible!==false) throw Error('mismatch');
@@ -290,12 +348,13 @@ export function renderResearch(data,ui,renderPrices) {
     for(const [id,b] of tabs) b.setAttribute('aria-pressed',String(id===key));
     if(key==='macro') observer=macroView(ui,body,data.watch);
     if(key==='company') companyView({...ui,switchTab},body,data);
+    if(key==='flow') flowView(ui,body,data);
     if(key==='prices') {
       const panel=title=>{const box=add(body,'section');add(box,'h2',title);return box;};
       observer=renderPrices(data,{add,panel,button});
     }
   }
-  for(const [key,name] of [['macro','거시경제'],['company','종목별 자료'],['prices','시세·패턴']])
+  for(const [key,name] of [['macro','거시경제'],['company','종목별 자료'],['prices','시세·패턴'],['flow','투자자 수급']])
     tabs.set(key,button(nav,name,()=>switchTab(key)));
   switchTab(researchState.tab);
   return {disconnect(){observer?.disconnect();}};

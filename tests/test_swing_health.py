@@ -533,3 +533,55 @@ def test_first_balance_failure_keeps_safe_diagnostics(monkeypatch):
     assert rows['firstBalance']['httpStatus']==503
     assert rows['firstBalance']['values']=={}
     assert rows['firstNxt']['state']=='ok'
+
+
+def test_empty_book_is_expected_only_before_the_open(monkeypatch):
+    monkeypatch.setattr(h, 'daily_page', lambda c,s,dates,name: {dates[0]: {'stck_clpr': '991'}})
+    code = '034830'
+    price = dict(stck_shrn_iscd=code, temp_stop_yn='N', mang_issu_cls_code='N', mrkt_warn_cls_code='00',
+                 stck_prpr='991', stck_sdpr='991', stck_llam='694', stck_mxpr='1288', aspr_unit='1')
+    empty = dict(askp1='0', bidp1='0', aspr_acpt_hour='000000')
+    monkeypatch.setattr(h, 'kis', lambda *a: dict(output=price, output1=empty,
+                                                  output2=dict(stck_shrn_iscd=code, antc_cnpr='0')))
+
+    def check(time, session):
+        return h.quote(None, code, '2026-12-21', sample('2026-12-22', time), session)
+    regular, late = {'open':'09:00'}, {'open':'10:00'}
+    assert (check('08:30', regular)['state'], check('08:30', regular)['reason']) == ('wait','emptyBook')
+    assert check('09:30', late)['state'] == 'wait'
+    for time, session in [('09:00',regular), ('09:01',regular), ('10:00',late)]:
+        assert check(time, session)['state'] == 'warn'
+    price['temp_stop_yn'] = 'Y'
+    assert check('08:30', regular)['reason'] == 'restricted'
+
+
+def test_waiting_books_do_not_hide_other_faults(monkeypatch):
+    monkeypatch.setenv('KIS_CANO', '00000000')
+    monkeypatch.setenv('KIS_ACNT_PRDT_CD', '00')
+    monkeypatch.setattr(h, 'kis', lambda *a: dict(output2=[dict(tot_evlu_amt='100')]))
+    rows = {k: h.result('wait', 'emptyBook') for k in h.QUOTES}
+    assert h.account(None, rows, penny_test=True) == h.result('wait', 'emptyBook', count=0, total=3)
+    rows['012800'] = h.result('error', 'timeout')
+    assert h.account(None, rows, penny_test=True)['state'] == 'warn'
+    rows.update({k: h.result() for k in h.EARLY if k not in h.QUOTES})
+    rows['012800'] = h.result('wait', 'emptyBook')
+    assert h.early(rows) == h.result(count=len(h.EARLY)-4, total=len(h.EARLY)-4)
+    rows['collect'] = h.result('error', 'missing')
+    assert h.early(rows)['state'] == 'warn'
+
+
+@pytest.mark.parametrize('status,time,expected', [
+    ('FAILED','08:20','wait'), ('FAILED','08:30','error'), ('RUNNING','08:30','warn'), ('COLLECTED','08:30','ok')])
+def test_recorded_failure_is_a_fault(monkeypatch, tmp_path, status, time, expected):
+    monkeypatch.setattr(h, 'PAPER', tmp_path)
+    monkeypatch.setattr(h.watch, 'HOME', tmp_path)
+    monkeypatch.setattr(h.watch, 'REPLAY', tmp_path)
+    folder = tmp_path/'status/2026-12-22'
+    folder.mkdir(parents=True)
+    (folder/'collect.json').write_text(json.dumps(dict(date='2026-12-22', status=status)))
+    rows = {}
+    h.automation(sample('2026-12-22', time), {'open':'09:00','close':'15:30'},
+                 lambda key, fn: rows.update({key: h.measure(fn, sample(), {})}))
+    assert rows['collect']['state'] == expected
+    # Nothing recorded stays unverified, never a fault or a pass.
+    assert rows['verify']['state'] == 'wait'

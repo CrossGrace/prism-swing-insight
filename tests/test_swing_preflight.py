@@ -1,0 +1,242 @@
+"""Synthetic daily gate. No approval files, private settings, network or real client."""
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+from urllib.request import Request
+
+import pytest
+
+from tools import swing_preflight as p
+from tools.swing_preflight import alert, h, save
+
+AT = datetime.fromisoformat('2026-12-23T08:55:00+09:00')
+DAY = AT.date().isoformat()
+
+
+class Broker:
+    def __init__(self):
+        self.qty = 0
+        self.blocked = False
+        self.orders = 0
+        self.funds = dict(cash=12000, nextCash=11000, settlement=10500, noMargin=10000, available=12000,
+                          maxQty=100, loans=0, credit=0, unpaid=0, cmaLoan=0, price=100,
+                          total=12000, net=12000, equity=12000, stock=0)
+
+    def restricted(self):
+        return self.blocked
+
+    def holding(self):
+        return self.qty, 100 if self.qty else None
+
+    def matches(self, *args):
+        return True
+
+    def money(self):
+        return self.funds
+
+    def open_orders(self, day):
+        return self.orders
+
+
+@pytest.fixture()
+def case(tmp_path, monkeypatch):
+    monkeypatch.setattr(alert, 'LIVE', tmp_path/'live')
+    monkeypatch.setattr(alert, 'HOME', tmp_path/'alerts')
+    monkeypatch.setattr(alert, 'channel', lambda: None)
+    monkeypatch.setattr(h, 'PAPER', tmp_path/'paper')
+    monkeypatch.setattr(h, 'calendar_info', lambda at: ('2026-12-22', dict(date=DAY, open='09:00', close='15:30'), None))
+    monkeypatch.setattr(h, 'quality', lambda *args: h.result(day='2026-12-22', price=100))
+    monkeypatch.setattr(p, 'anchor', lambda *args: 100)
+    monkeypatch.setattr(p.observation, 'plan', lambda *args: dict(state='OK'))
+    for attr in ('disk', 'clock', 'pc_sleep'):
+        monkeypatch.setattr(p, attr, lambda *args: (True, '정상입니다.'))
+    for name, status in [('collect', 'COLLECTED'), ('verify', 'VERIFIED')]:
+        save(h.PAPER/'status'/DAY/(name+'.json'), dict(date=DAY, status=status, records={'global': 'a'}))
+    save(h.PAPER/'sessions'/DAY/'plan.json', dict(date=DAY, priorClose=100, records={'global': 'a'}))
+    state = SimpleNamespace(broker=Broker(), ready=True, sent=[],
+                            arm=dict(version=1, date=DAY, at=(AT-timedelta(minutes=1)).isoformat(),
+                                     policy='r4', qty=0, price=100, capitalCap=10000, cash=10000,
+                                     ticker=h.OCI, reapproved=False, noBuyDates=list(p.EVENTS)))
+    monkeypatch.setattr(p, 'read_approval', lambda *args: state.arm)
+    monkeypatch.setattr(p, 'system_ready', lambda *args: state.ready)
+    state.run = lambda: p.run(AT, lambda: state.broker, lambda msg: not state.sent.append(msg))
+    return state
+
+
+def row(doc, key):
+    return next(c for c in doc['checks'] if c['id'] == key)
+
+
+def test_complete_day_and_replacement(case):
+    doc = case.run()
+    assert doc['decision'] == p.decision(AT) == 'GO'
+    assert set(doc) == {'version', 'date', 'at', 'checks', 'decision'}
+    assert len(case.sent) == 1
+    assert p.decision(AT+timedelta(days=1)) == 'NO_GO'
+    assert p.decision(AT-timedelta(seconds=1)) == 'NO_GO'
+    case.arm['at'] = (AT+timedelta(seconds=2)).isoformat()
+    assert p.decision(AT+timedelta(seconds=4)) == 'NO_GO'
+    assert '10000' not in str(doc)+str(case.sent)
+    assert not list(alert.LIVE.rglob('arm.json'))
+
+
+@pytest.mark.parametrize('key', p.IDS)
+@pytest.mark.parametrize('value', [None, False])
+def test_each_gate_fails_closed(key, value, case):
+    doc = case.run()
+    row(doc, key)['ok'] = value
+    assert p.report(AT, doc['checks'])['decision'] == 'NO_GO'
+    save(alert.LIVE/DAY/'preflight.json', doc)
+    assert p.decision(AT) == 'NO_GO'
+
+
+def test_interrupted_refresh_invalidates_go(case, monkeypatch):
+    assert case.run()['decision'] == 'GO'
+
+    def fail(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(p, 'evaluate', fail)
+    with pytest.raises(KeyboardInterrupt):
+        case.run()
+    assert p.decision(AT) == 'NO_GO'
+    assert alert.read(alert.LIVE/DAY/'preflight.json')['decision'] == 'NO_GO'
+
+
+@pytest.mark.parametrize('key', ['cash','settlement','nextCash','noMargin','available','price','loans','credit','unpaid','cmaLoan'])
+def test_unknown_finances(case, key):
+    case.broker.funds[key] = None
+    doc = case.run()
+    assert doc['decision'] == 'NO_GO'
+    assert any(c['ok'] is None for c in doc['checks'])
+
+
+@pytest.mark.parametrize('key', ['loans','credit','unpaid','cmaLoan'])
+def test_debt_blocks_and_values_stay_private(case, key):
+    case.broker.funds[key] = 12345678
+    doc = case.run()
+    assert row(doc, 'broker_debt')['ok'] is False and doc['decision'] == 'NO_GO'
+    assert '12345678' not in str(doc)+str(case.sent)
+
+
+def test_cap_and_system_gate(case):
+    case.arm['capitalCap'] += 1
+    assert case.run()['decision'] == 'NO_GO'
+    case.arm['capitalCap'] -= 1
+    case.broker.funds['settlement'] = 7500
+    assert case.run()['decision'] == 'GO'
+    case.broker.funds['settlement'] = 0
+    assert case.run()['decision'] == 'NO_GO'
+    case.broker.funds['settlement'] = 10500
+    for value in (False, None):
+        case.ready = value
+        assert row(case.run(), 'system_ready')['ok'] is value
+    case.arm = None
+    assert case.run()['decision'] == 'NO_GO'
+
+
+def test_missing_or_failed_inputs(case, monkeypatch):
+    case.broker.blocked = True
+    case.broker.orders = 1
+    monkeypatch.setattr(h, 'quality', lambda *args: h.result('warn', 'incomplete'))
+    monkeypatch.setattr(p.observation, 'plan', lambda *args: dict(state='UNVERIFIED'))
+    save(h.PAPER/'status'/DAY/'verify.json', dict(date=DAY, status='PARTIAL'))
+    doc = case.run()
+    assert all(row(doc, k)['ok'] is False for k in ('stock','reconcile','daily_bar','ai_decision','preopen_data'))
+    save(h.PAPER/'status'/DAY/'collect.json', dict(date='2026-12-22', status='COLLECTED'))
+    assert row(case.run(), 'preopen_data')['ok'] is None
+    case.broker = None
+    assert row(case.run(), 'broker_login')['ok'] is None
+
+
+def test_limit_and_kill(case):
+    live = dict(version=1, date=DAY, ticker=h.OCI, mode='LIVE', armed=True, position=None, openOrders=[],
+                limits=dict(totalLoss=1000, dayLoss=500, hit=None), pnl=dict(day=-500,total=-500), halt=None)
+    save(alert.LIVE/DAY/'status.json', live)
+    (alert.LIVE/'KILL').touch()
+    doc = case.run()
+    assert row(doc, 'loss_limit')['ok'] is False
+    assert row(doc, 'kill_switch')['ok'] is False
+    live['pnl'].update(day=0, total=-1000)
+    save(alert.LIVE/DAY/'status.json', live)
+    assert row(case.run(), 'loss_limit')['ok'] is False
+
+
+def test_calendar_and_event_dates(case, monkeypatch):
+    monkeypatch.setattr(h, 'calendar_info', lambda at: ('2026-12-22', None, None))
+    assert row(case.run(), 'session')['ok'] is False
+    for date in ['2026-12-29','2026-12-30']:
+        rows = p.evaluate(datetime.fromisoformat(date+'T08:55:00+09:00'), Broker, alert.LIVE)
+        event = row(dict(checks=rows), 'events')
+        assert event['ok'] is False and '추정' in event['reason'] and '거래소' in event['reason']
+
+
+def test_alert_failure_or_missing_configuration(case, monkeypatch):
+    doc = p.run(AT, Broker, lambda text: False)
+    assert row(doc, 'alert')['ok'] is False and doc['decision'] == 'NO_GO'
+    monkeypatch.setattr(alert, 'channel', lambda: '꺼져 있습니다.')
+    assert case.run()['decision'] == 'NO_GO'
+
+
+def test_transport_refuses_writes_and_incomplete_pages():
+    opener = SimpleNamespace(open=lambda *args, **kwargs: SimpleNamespace(headers={'tr_cont':'M'}, close=lambda: None))
+    send = p.KisReader.read_only(opener)
+    with pytest.raises(PermissionError):
+        send(Request('https://fake.invalid/', method='POST'), 1)
+    with pytest.raises(ValueError):
+        send(Request(h.BASE_URL+'/uapi/domestic-stock/v1/trading/inquire-balance'), 1)
+
+
+def test_sleep_and_wsl_keepalive(monkeypatch):
+    def settings(guid):
+        return guid+' '+'0x00000000 '*5
+    monkeypatch.setattr(p, 'command', lambda *args: SimpleNamespace(returncode=1))
+    text = settings(p.STANDBY)+settings(p.HIBERNATE)
+    for result, expected in [('True',True), ('False',False), ('',None)]:
+        monkeypatch.setattr(p,'output', lambda program,*args: text if program.endswith('powercfg.exe') else result)
+        assert p.pc_sleep()[0] is expected
+    text = text.replace('0x00000000 '*5,'0x00000000 '*3+'0x00000030 0x00000000 ')
+    assert p.pc_sleep()[0] is False
+
+
+def test_clock_and_disk_limits(monkeypatch, tmp_path):
+    for offset, expected in [('100ms',True), ('-2.3s',False)]:
+        monkeypatch.setattr(p, 'output', lambda *args: f'Offset: {offset} DestinationTimestamp=Wed 2026-12-23 08:50:00 KST')
+        assert p.clock(AT)[0] is expected
+        assert p.clock(AT+timedelta(hours=1))[0] is None
+    monkeypatch.setattr(p, 'output', lambda *args: r'BasePath REG_SZ C:\example')
+    monkeypatch.setattr(p.os.path, 'ismount', lambda path: True)
+    monkeypatch.setattr(p.shutil, 'disk_usage', lambda path: SimpleNamespace(free=(3 if path=='/mnt/c' else 50)*2**30))
+    assert p.disk(tmp_path)[0] is False
+
+
+def test_pending_or_previous_status_cannot_override_mismatches(case):
+    case.broker.qty = 2
+    case.arm.update(qty=2, capitalCap=10200)
+    assert row(case.run(), 'reconcile')['ok'] is False
+    yesterday = '2026-12-22'
+    previous = dict(version=1, date=yesterday, ticker=h.OCI, mode='LIVE', armed=True, position=dict(qty=2,avg=100),
+                    openOrders=[], pnl=dict(total=-500), limits=dict(totalLoss=1000, hit='DAY'))
+    save(alert.LIVE/yesterday/'status.json', previous)
+    assert case.run()['decision'] == 'GO'
+    previous['openOrders'] = [dict(state='unknown')]
+    save(alert.LIVE/yesterday/'status.json', previous)
+    assert case.run()['decision'] == 'NO_GO'
+    previous['openOrders'] = []
+    previous['limits']['hit'] = 'TOTAL'
+    save(alert.LIVE/yesterday/'status.json', previous)
+    assert case.run()['decision'] == 'NO_GO'
+    case.arm.update(reapproved=True)
+    assert case.run()['decision'] == 'GO'
+
+
+def test_cash_decrease_does_not_prevent_managing_held_shares(case):
+    case.arm.update(qty=2, capitalCap=10200)
+    case.broker.qty = 2
+    case.broker.funds.update(available=0, maxQty=0)
+    day = '2026-12-22'
+    save(alert.LIVE/day/'status.json', dict(version=1, date=day, ticker=h.OCI, mode='LIVE', armed=True,
+         position=dict(qty=2,avg=100), openOrders=[], pnl=dict(total=0), limits=dict(totalLoss=1000, hit=None)))
+    doc = case.run()
+    assert doc['decision'] == 'GO' and '보유분 관리' in row(doc, 'broker_cash')['reason']
+    case.broker.funds['available'] = None
+    assert case.run()['decision'] == 'NO_GO'

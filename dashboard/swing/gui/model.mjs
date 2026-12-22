@@ -243,7 +243,7 @@ export function paperRuns(data) {
     runs.push({id,name:ruleLabel(name),...pattern.scenarios.normal[id],prices,...pattern.ledgers?.[id],
       source:'저장된 청산 내역과 대조한 재생 결과 · 기본 비용 반영'});
   }
-  return runs.map(run=>({...run,start:study.from,end:study.to}));
+  return runs.map(run=>({...run,policy:run.id,start:study.from,end:study.to}));
 }
 
 export const patternNames={base:'고정 포인트 B',drop:'급락 폭',pattern:'유사 패턴',rebound:'반등 확인',flow:'거래량·약세 회피'};
@@ -305,4 +305,203 @@ export function chartWindow(rows,size,anchor,ratio=.5) {
   const count=Math.min(rows.length,size);
   const start=Math.max(0,Math.min(rows.length-count,anchor-Math.round(ratio*(count-1))));
   return {start,visible:rows.slice(start,start+count)};
+}
+
+// First to last served close, without costs. This is what doing nothing would have returned.
+export function holdReturn(prices) {
+  const first=prices?.[0]?.close, last=prices?.at(-1)?.close;
+  return prices?.length>1 && first>0 && last>0 ? 100*(last/first-1) : null;
+}
+
+export function holdText(net,hold) {
+  if(!Number.isFinite(net) || !Number.isFinite(hold)) return '같은 기간 보유 수익률을 확인할 수 없습니다.';
+  const gap=net-hold;
+  if(gap===0) return '같은 기간 보유 수익률 '+num(hold,'%',true)+'(비용 제외)와 같습니다.';
+  return '같은 기간 보유만 했다면 '+num(hold,'%',true)+'(비용 제외)입니다. 이 결과가 '+num(Math.abs(gap),'%p')+
+    (gap<0?' 낮습니다.':' 높습니다.');
+}
+
+// Every saved result was measured on the period that was also used to choose the policy.
+export function policyNotice(policy,ticker) {
+  const own={r4:'R4는 바로 이 OCI홀딩스 기간에서 395,920개 조합을 두 번 비교해 고른 정책입니다.',
+    r3:'R3는 바로 이 OCI홀딩스 기간의 자료로 고른 정책입니다.'}[policy];
+  const text=policy==='s1'?'S1은 바로 이 삼성전자 기간의 자료로 고른 정책입니다.':
+    own && ticker!=='010060'?policy.toUpperCase()+'는 겹치는 기간의 OCI홀딩스 자료로 고른 정책이며, 이 종목에 맞춰 검증한 정책이 아닙니다.':
+    own??'과거 자료를 보고 만든 규칙을 같은 과거에 다시 적용한 결과입니다.';
+  return text+' 앞으로의 수익을 뜻하지 않습니다.';
+}
+
+const archivedPolicies=new Set(['r3','base','trial','drop','pattern','rebound','flow','daily']);
+export const isArchived=policy=>archivedPolicies.has(policy);
+
+const kstTime=ms=>{
+  const s=new Date(ms+32400000).toISOString();
+  return {day:s.slice(0,10),clock:s.slice(11,16)};
+};
+const unknown='확인 안 됨';
+const money=n=>Number.isFinite(n)?Math.round(n).toLocaleString('ko-KR')+'원':unknown;
+const change=n=>Number.isFinite(n)&&n>0?'+'+money(n):money(n);
+
+export function ageText(ms) {
+  if(!(ms>=0)) return '시각 '+unknown;
+  const minutes=Math.floor(ms/60000), hours=Math.floor(minutes/60);
+  if(minutes<1) return '방금';
+  if(hours<1) return minutes+'분 전';
+  if(hours<24) return hours+'시간'+(minutes%60?' '+minutes%60+'분':'')+' 전';
+  return Math.floor(hours/24)+'일 전';
+}
+// "12/21 15:20 · 19시간 전". The date is dropped only when it is today's.
+export function stampText(at,now) {
+  const t=Date.parse(at);
+  if(!Number.isFinite(t)) return '시각 '+unknown;
+  const {day,clock}=kstTime(t);
+  return (day===kstTime(now).day?'':day.slice(5).replace('-','/')+' ')+clock+' · '+ageText(Math.max(0,now-t));
+}
+
+function quoteView(feed,now,inSession) {
+  const silent={unconfigured:'시세 수집기 기록이 이 서버에 연결되지 않았습니다.',missing:'시세 수집기 기록이 없습니다.',
+    invalid:'시세 기록을 읽을 수 없습니다.'}[feed?.state];
+  if(feed?.state!=='ok') return {value:unknown,note:silent??'시세 기록을 받지 못했습니다.',tone:'warn',current:false};
+  const {price,receivedAt,tradeAt,connected}=feed;
+  const lastAt=receivedAt??tradeAt;
+  const last=price && lastAt?'마지막 값 '+money(price)+' · '+stampText(lastAt,now):'받은 가격이 없습니다.';
+  const rate=Number.isFinite(feed.changePct)?' · 전일 대비 '+num(feed.changePct,'%',true):'';
+  if(!inSession && price && receivedAt) return {value:money(price),tone:'',current:false,
+    note:stampText(receivedAt,now)+rate+' · 장 시간이 아닙니다'+(connected===true?'':' · 시세 연결 '+(connected===false?'끊김':unknown))};
+  if(connected===false) return {value:'연결 끊김',note:last,tone:'bad',current:false};
+  if(connected!==true || !price || !receivedAt || !tradeAt) return {value:unknown,note:last,tone:'warn',current:false};
+  const lag=now-Math.min(Date.parse(receivedAt),Date.parse(tradeAt));
+  if(lag>60000 || now-Date.parse(feed.at)>15000) return {value:'오래된 시세',note:last,tone:'warn',current:false};
+  const stop=feed.halted===true?'거래 정지 중':feed.vi===true?'VI 발동 중':
+    feed.vi!==false || feed.halted!==false?'거래 정지·VI 확인 안 됨':'';
+  return {value:money(price),note:(stop?stop+' · ':'')+stampText(receivedAt,now)+rate,tone:stop?'warn':'',current:!stop};
+}
+
+const modes={DRY_RUN:'연습',LIVE:'실전',HALTED:'정지'};
+const noStatus={
+  unconfigured:'실행기 기록이 이 서버에 연결되지 않았습니다.',
+  missing:'실행기 기록이 없습니다. 실행기가 아직 돌지 않았거나 기록을 남기지 못했습니다.',
+  invalid:'실행기 기록을 읽을 수 없습니다. 내용이 정해진 형식과 다릅니다.',
+};
+const orderStates={INTENT:'전송 결과 확인 중',CANCELLING:'취소 확인 중',OPEN:'체결 대기',SENT:'전송함',ACCEPTED:'접수됨',PENDING:'접수 대기',PARTIAL:'일부 체결',
+  PARTIALLY_FILLED:'일부 체결',FILLED:'전부 체결',CANCELLED:'취소됨',REJECTED:'거부됨',UNKNOWN:'상태 '+unknown};
+
+// Everything the phone needs to answer: is real trading on, what is held, what could be lost,
+// and is it current. An unknown, old or contradictory record never becomes 0 or a normal state.
+export function liveView(run,now) {
+  const s=run?.status?.state==='ok'?run.status:null;
+  const today=kstTime(now).day;
+  const open=Date.parse(today+'T09:00:00+09:00'), close=Date.parse(today+'T15:30:00+09:00');
+  const weekday=![0,6].includes(new Date(today).getUTCDay());
+  const inSession=weekday && now>=open && now<close;
+  const at=s?Date.parse(s.at):null;
+  const older=!!s && s.date!==today;
+  // The executor writes throughout the session, so three quiet minutes mean it may have stopped.
+  const silent=!!s && !older && now>=open && Math.min(now,close)-at>180000;
+  const fresh=!!s && !older && !silent;
+  const practice=s?.mode==='DRY_RUN' || (s?.mode==='HALTED' && s.armed===false && (s.practiceHalt || s.halt?.reason?.startsWith('[연습]')));
+  const kind=s?practice?'practice':s.mode==='LIVE' || s.armed===true?'real':'unknown':'unknown';
+  const quote=quoteView(run?.feed,now,inSession);
+  const warnings=[];
+  const mode={key:fresh?s.mode:'UNKNOWN',label:fresh?modes[s.mode]:unknown,kind,
+    tag:{practice:'가짜 주문 · 실제 돈 아님',real:'실제 돈',unknown:'실제 돈인지 '+unknown}[kind]};
+  if(!s) {
+    mode.text=(noStatus[run?.status?.state]??'실행기 기록을 받지 못했습니다.')+' 실전 매매가 켜져 있는지 이 화면으로는 알 수 없습니다.';
+    mode.stamp='';
+  } else {
+    mode.stamp='마지막 기록 '+stampText(s.at,now);
+    mode.text=fresh?{DRY_RUN:'주문을 흉내만 냅니다. 실제 주문은 나가지 않습니다.',LIVE:s.armed===true && run.preflight?.decision==='GO'?'실제 돈으로 주문할 수 있는 상태입니다.':'실전 실행 기록이 있지만 주문 가능 여부는 확인 안 됨입니다.',
+      HALTED:'새 주문을 멈췄습니다.'}[s.mode]:
+      (older?'오늘 기록이 없습니다.':'실행기 기록이 멈췄습니다.')+' 마지막 기록은 '+modes[s.mode]+' 상태였고, 지금 상태는 '+unknown+'.';
+  }
+  const preflight=preflightView(run?.preflight,now);
+  const view={mode,fresh,stale:!!s && !fresh,warnings,quote,preflight,tiles:[],limits:[],orders:null,halt:null,reconcile:null};
+  if(s?.policy==='one-share-test') warnings.push('OCI 1주 시험입니다.');
+  if(run?.restricted) {
+    warnings.push('이 연결에서는 보유 내역, 손익과 상세 사유를 표시하지 않습니다. PC의 로컬 화면에서 확인하십시오.');
+    if(s?.mode==='HALTED') view.halt={reason:'새 주문을 멈췄습니다.',stamp:s.halt?.at?stampText(s.halt.at,now):unknown};
+    return view;
+  }
+  if(!s) {
+    view.tiles=['보유','잃을 수 있는 돈','오늘 손익','누적 손익'].map(label=>({label,value:unknown,note:'',tone:'warn'}));
+    return view;
+  }
+
+  if(s.mode==='LIVE') {
+    if(s.armed!==true) warnings.push('실전 상태인데 당일 승인이 확인되지 않습니다.');
+    if(!older && run.preflight?.decision!=='GO') warnings.push('실전 상태인데 사전점검이 통과로 확인되지 않습니다.');
+  }
+  if(s.mode!=='HALTED' && s.halt) warnings.push('정지 기록이 있는데 상태는 '+modes[s.mode]+'으로 적혀 있습니다.');
+  if(!['r4','one-share-test'].includes(s.policy)) warnings.push('정책이 R4로 확인되지 않습니다.');
+  const {position:p,pnl,limits}=s;
+  if(p.held && inSession && !quote.current) warnings.push('현재 시세를 확인할 수 없어 평가손익이 지금과 다를 수 있습니다.');
+
+  if(s.lastReconcile.ok===false) warnings.push('마지막 잔고 대조가 맞지 않습니다. 보유 수량이 실제와 다를 수 있습니다.');
+
+  const prefix=kind==='practice'?'연습 ':'';
+  const suffix=fresh?'':' · '+stampText(s.at,now).split(' · ')[0]+' 기록';
+  const tile=(label,value,note='',tone='')=>view.tiles.push({label:prefix+label+suffix,value,note,tone});
+  if(p.held===null) {
+    tile('보유',unknown,'보유 기록을 읽을 수 없습니다.','warn');
+    tile('잃을 수 있는 돈',unknown,'보유 수량을 몰라 계산할 수 없습니다.','warn');
+  } else if(!p.held) {
+    tile('보유','없음','보유한 주식이 없습니다.');
+    tile('잃을 수 있는 돈','없음','보유한 주식이 없습니다.');
+  } else {
+    const cost=p.avg?p.qty*p.avg:null;
+    tile('보유',p.qty.toLocaleString('ko-KR')+'주',['평균 '+money(p.avg),p.stage?'6회 중 '+p.stage+'회 매수':'매수 회차 '+unknown,
+      p.day===null?'':'보유 '+p.day+'일째'].filter(Boolean).join(' · '));
+    const risk=p.stopPrice && p.avg?(p.stopPrice-p.avg)*p.qty:null;
+    if(risk!==null) tile('손절 때 예상 손실',change(risk),'손절가 '+money(p.stopPrice)+' · 매수 금액 '+money(cost)+' · 비용 제외',risk<0?'loss':'');
+    else tile('잃을 수 있는 돈',cost===null?unknown:'최대 '+money(cost),p.stopPrice?'손절가 '+money(p.stopPrice):'손절가 기록이 없어 매수 금액 전체로 표시합니다.'+
+      (p.stage && p.stage<6?' R4는 6회째 매수 뒤에 손절가를 정합니다.':''),'warn');
+  }
+  const sign=n=>n===null?'warn':n<0?'loss':n>0?'gain':'';
+  tile('오늘 손익',change(pnl.day),'',sign(pnl.day));
+  tile('누적 손익',change(pnl.total),'실현 '+change(pnl.realized)+' · 평가 '+change(pnl.unrealized),sign(pnl.total));
+
+  for(const [key,label,result] of [['day','오늘 손실 한도','닿으면 새 매수를 멈춥니다.'],['total','누적 손실 한도','닿으면 자동매매를 끝냅니다.']]) {
+    // The cumulative limit is based on the first approved capital, not today's cap.
+    const saved=limits[key+'Loss'];
+    const limit=saved>0 && (key==='total' || s.capitalCap && Math.abs(saved-s.capitalCap*.05)<1)?saved:null;
+    const used=pnl[key]===null?null:Math.max(0,-pnl[key]);
+    const left=limit===null || used===null?null:Math.max(0,limit-used);
+    const ratio=left===null?null:Math.min(1,used/limit);
+    view.limits.push({label:prefix+label+suffix,left:money(left),ratio,tone:ratio===null?'warn':ratio>=1?'bad':ratio>=.7?'warn':'',
+      text:left===null?(limit===null?'한도 '+unknown:'한도 '+money(limit)+' · 손익 '+unknown):
+        '한도 '+money(limit)+' 중 '+money(used)+' 사용',result});
+  }
+  if(limits.hit) view.hit=/day/i.test(limits.hit)?'오늘 손실 한도에 닿았습니다.':/total/i.test(limits.hit)?'누적 손실 한도에 닿았습니다.':
+    '손실 한도 도달 여부: '+limits.hit;
+  if(s.openOrders) view.orders=s.openOrders.map(o=>{
+    if(!o.side) return {title:'주문 내용 '+unknown,progress:'',tone:'bad'};
+    const state=o.state?.toUpperCase();
+    const odd=!state || state==='UNKNOWN' || o.filled===null;
+    return {title:(o.side==='buy'?'매수':'매도')+(o.stage?' '+o.stage+'회차':'')+' · '+money(o.limit),
+      progress:o.qty+'주 중 '+(o.filled===null?'체결 수량 '+unknown:o.filled+'주 체결'),
+      state:orderStates[state]??(o.state?'상태 '+o.state:'상태 '+unknown),tone:odd?'bad':o.filled>0?'part':''};
+  });
+  if(s.mode==='HALTED' || s.halt) view.halt={reason:s.halt?.reason??'정지 사유 '+unknown,
+    stamp:s.halt?.at?stampText(s.halt.at,now):'정지 시각 '+unknown};
+  const r=s.lastReconcile;
+  view.reconcile={value:r.ok===true?'일치':r.ok===false?'불일치':unknown,note:r.at?stampText(r.at,now):'대조 시각 '+unknown,
+    tone:r.ok===true && r.at?'':r.ok===false?'bad':'warn'};
+  return view;
+}
+
+function preflightView(p,now) {
+  if(p?.state!=='ok') return {key:'UNKNOWN',value:unknown,tone:'warn',checks:[],
+    note:{missing:'오늘 사전점검 기록이 없습니다.',invalid:'오늘 사전점검 기록을 읽을 수 없습니다.',
+      unconfigured:'사전점검 기록이 이 서버에 연결되지 않았습니다.'}[p?.state]??'사전점검 기록을 받지 못했습니다.'};
+  if(kstTime(Date.parse(p.at)).day!==kstTime(now).day)
+    return {key:'UNKNOWN',value:unknown,tone:'warn',checks:[],note:'오늘 사전점검 기록이 없습니다.'};
+  const names=new Map(Object.entries({session:'개장 일정',events:'배당락·연말 일정',stock:'종목 거래 상태',daily_bar:'전일 일봉',
+    preopen_data:'장전 자료',broker_login:'증권사 로그인',broker_balance:'잔고',broker_cash:'주문 가능 금액',
+    broker_debt:'미수·융자',broker_orders:'미체결 주문',reconcile:'잔고 대조',ai_decision:'당일 판단',loss_limit:'손실 한도',
+    kill_switch:'비상 정지',alert:'장애 알림',sleep:'절전 설정',disk:'디스크 여유',clock:'시계',approval:'당일 승인',system_ready:'시스템 정상 확인'}));
+  const checks=p.failed.map(c=>({name:names.get(c.id)??c.id??'이름 없는 항목',text:c.reason??'사유 없음',
+    state:c.ok===false?'실패':unknown,tone:c.ok===false?'bad':'warn'}));
+  return {key:p.decision,value:p.decision==='GO'?'통과':'실행 금지',tone:p.decision==='GO'?'':'bad',checks,
+    note:stampText(p.at,now)+' · '+p.total+'개 중 '+p.passed+'개 통과'+
+      (p.conflict?' · 통과로 적혀 있지만 확인되지 않은 항목이 있어 실행 금지로 봅니다.':'')};
 }

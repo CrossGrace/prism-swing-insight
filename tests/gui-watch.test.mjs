@@ -345,3 +345,111 @@ test('FRED charts verify the DB1 job revision and exclude future, wrong-lane and
   db.close();
   await assert.rejects(read());
 });
+
+test('a pinned R4 is shown with its own replay of the saved R3 study, including a loss',async t=>{
+  const {createHash}=await import('node:crypto');
+  const {watchSnapshot}=await import('../server/handlers/watch-summary.mjs');
+  const {pastResults}=await import('../server/handlers/live-run.mjs');
+  const {replayR4}=await import('../tools/oci_r4.mjs');
+  const {prepared,stats}=await import('../tools/pointb_session.mjs');
+  const root=mkdtempSync(join(tmpdir(),'watch-sl-r4-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const ticker='005850',dates=['2026-01-05','2026-01-06','2026-01-07'];
+  const save=(k,v)=>{mkdirSync(join(root,ticker,k,'..'),{recursive:true});writeFileSync(join(root,ticker,k+'.json'),JSON.stringify(v));};
+  writeFileSync(join(root,'symbols.json'),JSON.stringify({[ticker]:'에스엘'}));
+  // A flat day, a fall through all six buys, then a fall through the stop.
+  const day=(from,to)=>Array.from({length:380},(_,i)=>{
+    const m=540+i, price=Math.round((from+(to-from)*i/379)/100)*100;
+    return [String(Math.floor(m/60)).padStart(2,'0')+String(m%60).padStart(2,'0')+'00',price,price,price,price,10];
+  });
+  const sessions=[[dates[0],day(100000,100000)],[dates[1],day(100000,84000)],[dates[2],day(84000,76000)]];
+  const minutes={ticker,version:1,sessions}, source=createHash('sha256').update(JSON.stringify(minutes)).digest('hex');
+  const answer={action:'WAIT',risk:'LOW',entryFactor:1,spacingFactor:1,targetFactors:[1,1,1],weights:[29,27,12,11,11,10,0],
+    evidence_ids:['PRICE'],links:[],rationale:'가격만 보았습니다.',warning:'가격이 더 내리면 무효입니다.'};
+  save('blind/pin',{ticker,mode:'masked-price-only',model:'gpt-6-luna',effort:'max'});
+  for(const d of dates.slice(1)) save('blind/'+d+'/answer',{answer,web:false,model:'gpt-6-luna',effort:'max'});
+  const signals=Object.fromEntries(dates.slice(1).map(d=>[d,[{at:600,status:'MISSING'}]]));
+  save('signals',signals);
+  save('minutes',minutes);
+  const none={net:0,drawdown:0,shares:0,count:0,wins:0,losses:0,entries:0,trades:[],winRate:null,avgWin:null,avgLoss:null,payoff:null};
+  const book={candidate:[],fixed:[]}, plan={status:'ALLOW',entryDip:10,spacing:.625};
+  save('audit',{ticker,source,audit:{fills:book,stressFills:book,plans:{[dates[1]]:plan,[dates[2]]:plan}}});
+  save('simulation',{ticker,source,status:'COMPLETE',mode:'PRICE_ONLY_RESEARCH',version:1,retrospective:true,execution:'krx-equities-v1',
+    decisionEligible:false,from:dates[0],to:dates[2],completed:2,expected:2,days:3,coverage:{sessions:3,bars:1140,missingMinutes:0},
+    costs:{capital:10000000,feeBps:10,sellTaxBps:20,slipBps:20,stressSlipBps:40},
+    normal:{candidate:none,fixed:none},stress:{candidate:none,fixed:none}});
+  const read=async()=>(await watchSnapshot(root,new URLSearchParams({view:'paper-policy',ticker}))).body.watch;
+  const seen=await read();
+  assert.equal(seen.archiveStatus,'COMPLETE');
+  assert.deepEqual(seen.runs.map(r=>r.id),['normal-r4','normal-fixed','normal-candidate','stress-fixed','stress-candidate']);
+  const days=prepared({version:1,ticker:'010060',sessions});
+  const direct=stats(days,replayR4(days.slice(1).map(d=>({...d,continuousLast:919,signals:signals[d.date],answer,ids:['PRICE']}))));
+  assert.ok(direct.net<0 && direct.losses===1);
+  assert.ok(Math.abs(seen.runs[0].net-direct.net)<1e-6);
+  assert.equal(seen.r4.candidatePolicy,'R4');
+  assert.equal(seen.r4.normal.candidate.losses,1);
+  const record=await pastResults(ticker,{PRISM_WATCH_ROOT:root});
+  assert.ok(Math.abs(record.r4.net-direct.net)<1e-6);
+  assert.ok(Math.abs(record.r4.hold+24)<1e-9);
+  // Without verified answers there is no R4 result, and the R3 study stays.
+  save('blind/'+dates[1]+'/answer',{answer:{...answer,entryFactor:1.1},web:false,model:'gpt-6-luna',effort:'max'});
+  const rejected=await read();
+  assert.equal(rejected.r4,undefined);
+  assert.equal(rejected.runs.length,4);
+  assert.equal(await pastResults(ticker,{PRISM_WATCH_ROOT:join(root,'none')}),null);
+});
+
+test('investor flow keeps estimates, program and published figures apart and explains a missing store',async t=>{
+  const {DatabaseSync}=await import('node:sqlite');
+  const {flowSnapshot}=await import('../server/handlers/flow.mjs');
+  const {watchSnapshot}=await import('../server/handlers/watch-summary.mjs');
+  const dir=mkdtempSync(join(tmpdir(),'watch-flow-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const file=join(dir,'flows.sqlite3'), now=Date.parse('2026-12-22T11:30:00+09:00');
+  assert.equal((await flowSnapshot(undefined,'010060',now)).state,'unconfigured');
+  assert.equal((await flowSnapshot(file,'010060',now)).state,'missing');
+  writeFileSync(file,'not a database');
+  assert.equal((await flowSnapshot(file,'010060',now)).state,'invalid');
+  rmSync(file);
+  // The schema written by tools/swing_feed_flow.py.
+  const db=new DatabaseSync(file);
+  db.exec(`CREATE TABLE observations(id INTEGER PRIMARY KEY,symbol TEXT,series TEXT,business_date TEXT,date_basis TEXT,slot TEXT,observed_at TEXT,figures TEXT);
+    CREATE VIEW latest AS SELECT * FROM observations AS o WHERE id=(SELECT id FROM observations WHERE symbol=o.symbol AND series=o.series
+    AND business_date=o.business_date AND slot=o.slot ORDER BY observed_at DESC,id DESC LIMIT 1);`);
+  assert.equal((await flowSnapshot(file,'010060',now)).state,'invalid');
+  db.exec('PRAGMA application_id='+0x50464c57);
+  const put=(series,day,slot,seen,figures,symbol='010060')=>db.prepare(
+    'INSERT INTO observations(symbol,series,business_date,date_basis,slot,observed_at,figures) VALUES(?,?,?,?,?,?,?)')
+    .run(symbol,series,day,'derived',slot,seen,JSON.stringify(figures));
+  const today='2026-12-22', at=time=>today+'T'+time+':00.000+09:00';
+  put('investor_estimate',today,'1',at('09:31'),{foreignQty:-1000,institutionQty:0});
+  put('investor_estimate',today,'2',at('10:01'),{foreignQty:-2000,institutionQty:500});
+  put('investor_estimate',today,'2',at('10:10'),{foreignQty:-2500,institutionQty:600});
+  put('investor_estimate','2026-12-21','5','2026-12-21T14:31:00+09:00',{foreignQty:9,institutionQty:9});
+  put('program_intraday',today,'100500',at('10:06'),{netQty:-700});
+  put('program_live',today,'11:20',at('11:20'),{netQty:-900});
+  put('program_live',today,'99:99',at('11:21'),{netQty:1});
+  put('investor_daily','2026-12-21','',at('08:00'),{foreignQty:4000,institutionQty:0,foreignAmount:1});
+  put('program_daily','2026-12-21','',at('08:01'),{netQty:1234});
+  put('investor_daily','2026-12-18','','2026-12-18T16:00:00+09:00',{foreignQty:'5',institutionQty:-3});
+  put('investor_daily','2026-12-24','',at('08:00'),{foreignQty:7,institutionQty:7});
+  put('investor_daily',today,'','2026-12-22T15:50:00+09:00',{foreignQty:7,institutionQty:7});
+  put('investor_daily','2026-12-21','',at('08:00'),{foreignQty:1,institutionQty:1},'005930');
+  const seen=await flowSnapshot(file,'010060',now);
+  assert.deepEqual(seen.estimates.map(r=>[r.date,r.time,r.foreign,r.institution]),
+    [[today,'09:30',-1000,null],[today,'10:00',-2500,600]]);
+  assert.deepEqual([seen.program.time,seen.program.net],['11:20',-900]);
+  assert.deepEqual(seen.daily.map(({seen,...r})=>r),[{date:'2026-12-21',foreign:4000,institution:0,program:1234},
+    {date:'2026-12-18',foreign:null,institution:-3,program:null}]);
+  assert.deepEqual(await flowSnapshot(file,'123456',now),{state:'ok',today,estimates:[],program:null,daily:[]});
+  db.close();
+  // The market view carries it for an enrolled symbol only, and nothing else does.
+  writeFileSync(join(dir,'symbols.json'),JSON.stringify({'010060':'OCI홀딩스'}));
+  mkdirSync(join(dir,'010060'));
+  const saved=process.env.PRISM_FLOW_STORE;
+  process.env.PRISM_FLOW_STORE=join(dir,'none');
+  t.after(()=>{if(saved===undefined)delete process.env.PRISM_FLOW_STORE;else process.env.PRISM_FLOW_STORE=saved;});
+  const get=async view=>(await watchSnapshot(dir,new URLSearchParams({ticker:'010060',view}))).body.watch;
+  assert.deepEqual((await get('market-intelligence')).flow,{state:'missing'});
+  assert.equal((await get('paper-policy')).flow,undefined);
+});

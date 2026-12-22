@@ -1,0 +1,846 @@
+"""Swing order executor. DRY_RUN unless --live is given, and --live alone sends nothing.
+
+A real order needs, at the moment it is sent: today's arm.json made by the user, today's preflight GO,
+a fresh quote, a reconciled account, no unanswered order, no halt and room inside the limits.
+Every order is written to events.jsonl before it is sent. An unanswered one is looked up, never resent.
+Any halt withdraws our own resting buys, sells nothing, and lasts for the rest of the day.
+"""
+import argparse
+from dataclasses import replace
+from datetime import datetime, timedelta
+import fcntl
+import hmac
+import os
+import re
+import stat
+import sys
+import time
+
+from mi_service.store import KST, digest, encode, require
+from tools import swing_health as h
+from tools.pointb_local import save
+from tools.swing_live_broker import PracticeBroker
+from tools.swing_live_ledger import BUY, LIVE, PRACTICE, SELL, Ledger, State, control, exposed, previous
+from tools.swing_live_policy import ONE_SHARE, R4, Config, engine, minutes, stored_decision
+
+HALTS = dict(KILL_SWITCH='비상 정지 파일이 있습니다.', TOTAL_LOSS='누적 손실 한도에 도달했습니다.',
+             ORDER_UNKNOWN='주문 결과를 확인하지 못했습니다. 증권사 화면을 확인해 주십시오.',
+             MISMATCH='증권사 기록과 내부 기록이 다릅니다. 증권사 화면을 확인해 주십시오.',
+             EXTERNAL_CANCEL='실행기가 요청하지 않은 주문 취소가 있습니다.',
+             ORDER_REJECTED='주문이 여러 번 거절되었습니다.', EXECUTOR_ERROR='실행기 오류가 반복되었습니다.')
+
+
+def seconds(now, then):
+    return (now-then).total_seconds()
+
+
+def same_day(value, now):
+    """An aware timestamp from today that is not in the future."""
+    at = datetime.fromisoformat(value)
+    return at.astimezone(KST).date() == now.date() and seconds(now, at) >= 0
+
+
+def private(path):
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077)
+
+
+def approval(folder, now, ticker):
+    """Validate the entire approval before the preflight or executor uses any of it."""
+    path = folder/'arm.json'
+    try:
+        private(path)
+        a = control(path)
+        require(a['version'] == 1 and a['date'] == now.date().isoformat() and same_day(a['at'], now)
+                and a['ticker'] == ticker and a['policy'] in (R4, ONE_SHARE)
+                and all(type(a[k]) is int for k in ('cash', 'qty', 'price', 'capitalCap'))
+                and a['qty'] >= 0 and a['cash'] >= 0 and a['price'] > 0
+                and a['capitalCap'] == a['cash'] + a['qty']*a['price'] > 0
+                and type(a['reapproved']) is bool and re.fullmatch('[a-f0-9]{64}', a['binding'])
+                and isinstance(a['noBuyDates'], list) and set(Config.no_buy_dates) <= set(a['noBuyDates']))
+        pct = a['emergencyStopPct']
+        require(pct is None or type(pct) in (float, int) and 0 < pct < 30)
+        return a
+    except (OSError, TypeError, ValueError, KeyError):
+        return None
+
+
+def binding(root, broker, create=False):
+    """Bind all live sessions to one account without persisting its identifiers."""
+    path = root/'account.key'
+    if create and not os.path.lexists(path):
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as f:
+            f.write(os.urandom(32))
+            f.flush()
+            os.fsync(f.fileno())
+    private(path)
+    key = path.read_bytes()
+    require(len(key) == 32 and broker.ids)
+    return hmac.digest(key, encode(broker.ids).encode(), 'sha256').hex()
+
+
+def system_ready(now, root, policy, *, proof=None):
+    """The operator confirms alert delivery and feed recovery. The ledger must corroborate the trials."""
+    try:
+        if proof is None:
+            path = root/'system-ready.json'
+            private(path)
+            proof = control(path)
+        checked = datetime.fromisoformat(proof['at'])
+        require(checked <= now and proof['version'] == 1 and proof['ticker'] == Config.ticker
+                and proof['practiceVerified'] is True and proof['alertsReceived'] is True)
+
+        def trial(day, book):
+            require(datetime.fromisoformat(day).date().isoformat() == day <= checked.astimezone(KST).date().isoformat())
+            ledger = Ledger(root/day, book, lambda: now)
+            s = ledger.state
+            require(s.session and s.session['date'] == day and not s.halt and not s.unresolved)
+            events = [e for e in ledger.events if e['book'] == book]
+            require(any(e['type'] == 'reconcile' and e['ok'] is True for e in events)
+                    and all(e['ok'] is True for e in events if e['type'] == 'reconcile')
+                    and not any(e['type'] in ('error','unknown','cancel_unknown') for e in events))
+            require(any(e['type'] == ('observed' if book.startswith(PRACTICE) else 'fill')
+                        and datetime.fromisoformat(e['at']) <= checked for e in events))
+            if book.startswith(LIVE):
+                require(all(datetime.fromisoformat(e['at']) <= checked for e in events if e['type']=='fill'))
+            if policy == R4 and book.startswith(PRACTICE):
+                seen = {e['minute'] for e in events if e['type'] == 'observed'}
+                require(seen == set(range(s.session['opened'], s.session['last']+1)))
+                require(any(e['type']=='session_end' and datetime.fromisoformat(e['at']) <= checked for e in events))
+            return s
+        practice = trial(proof['practiceDate'], f'{PRACTICE}/{R4}')
+        require(practice.plans > 0)
+        if policy == ONE_SHARE:
+            return True
+        require(policy == R4 and proof['feedRecovered'] is True and proof['oneShareVerified'] is True
+                and proof['practiceDate'] < now.date().isoformat() and practice.ended
+                and practice.session['beforeOpen'] and not practice.open() and proof['oneShareDate'] < now.date().isoformat())
+        test = trial(proof['oneShareDate'], f'{LIVE}/{ONE_SHARE}')
+        return (not test.qty and not test.open() and len(test.orders) == 2 and
+                [(o.side, o.filled, o.state) for o in test.orders.values()] == [(BUY,1,'filled'),(SELL,1,'filled')])
+    except (OSError, KeyError, TypeError, ValueError, AttributeError):
+        return None
+
+
+def verify_system(cfg, now, practice_day, test_day=None, ask=input):
+    """Record only observations the executor itself cannot verify. This does not authorize orders."""
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise SystemExit('사용자가 대화형 터미널에서 직접 확인해야 합니다.')
+    policy = R4 if test_day else ONE_SHARE
+    proof = dict(version=1, ticker=cfg.ticker, at=now.isoformat(), practiceDate=practice_day,
+                 oneShareDate=test_day, practiceVerified=True, alertsReceived=True,
+                 feedRecovered=bool(test_day), oneShareVerified=bool(test_day))
+    if system_ready(now, cfg.root, policy, proof=proof) is not True:
+        raise SystemExit('확인할 시험 기록이 부족하거나 대조에 실패했습니다.')
+    print(f'{practice_day} 연습 기록과 텔레그램 장애 알림 수신을 직접 확인해 주십시오.')
+    if test_day:
+        print(f'종일 연습, 시세 복구와 {test_day} 1주 매수·매도 체결 및 잔고 대조를 확인해 주십시오.')
+    if ask('모두 확인하셨다면 “확인했습니다”를 입력해 주십시오. ').strip() != '확인했습니다':
+        raise SystemExit('기록하지 않았습니다.')
+    save(cfg.root/'system-ready.json', proof)
+    print('시험 확인을 기록했습니다. 주문 승인은 별도입니다.')
+
+
+def preflight(now, root):
+    try:
+        from tools.swing_preflight import decision
+        return decision(now, root) == 'GO'
+    except Exception:
+        return False
+
+
+def match_orders(ledger, rows, now, cfg, final=False):
+    """Bring one day's orders in line with the broker's list. Returns what cannot be explained."""
+    s, problems = ledger.state, []
+    listed = {int(r['ref'][1]): r for r in rows}
+    require(len(listed) == len(rows))
+    claimed = {int(ref[1]) for (book, _), ref in ledger.refs.items() if book == ledger.book}
+    require(len(claimed) == sum(book == ledger.book for book, _ in ledger.refs))
+    for o in list(s.orders.values()):
+        if o.state in ('intent', 'unknown'):
+            if ledger.ref(o) is None:
+                sent = (o.at-timedelta(seconds=5)).strftime('%H%M%S')
+                found = [r for n, r in listed.items() if n not in claimed and r['time'] >= sent
+                         and (r['side'], r['limit'], r['qty']) == (o.side, o.limit, o.qty)]
+                # A matching manual order cannot be distinguished from a lost LIVE response.
+                if ledger.book.startswith(LIVE) or len(found) != 1:
+                    if o.state == 'intent':
+                        ledger.log('unknown', id=o.id, error='INTERRUPTED')
+                    if seconds(now, o.at) >= cfg.unknown_wait:
+                        problems.append('ORDER_UNKNOWN')
+                    continue
+                ledger.save_ref(o.id, found[0]['ref'])
+                claimed.add(int(found[0]['ref'][1]))
+            ledger.log('accepted', id=o.id, recovered=True)
+        ref = ledger.ref(o)
+        if ref is None:     # definitely rejected, so the broker has nothing to list
+            continue
+        r = listed.get(int(ref[1]))
+        if (r is None or list(r['ref']) != list(ref)
+                or (r['side'], r['qty'], r['limit']) != (o.side, o.qty, o.limit)
+                or not o.filled <= r['filled'] <= o.qty or not 0 <= r['remaining'] <= o.qty-r['filled']
+                or (not o.live and (r['remaining'] or r['filled'] != o.filled))
+                or (o.filled == r['filled'] and o.amount != r['amount'])):
+            problems.append('ORDER_RECORD')
+            continue
+        if r['filled'] > o.filled:
+            qty, amount = r['filled']-o.filled, r['amount']-o.amount
+            if amount <= 0 or (amount > qty*o.limit if o.side == BUY else amount < qty*o.limit or qty > s.qty):
+                problems.append('FILL_RECORD')
+                continue
+            ledger.log('fill', id=o.id, filled=r['filled'], amount=r['amount'])
+        if not o.live:
+            continue
+        if final and r['remaining']:
+            problems.append('STILL_OPEN')
+            continue
+        if not r['remaining']:
+            ours = final or o.cancel_at
+            ledger.log('closed', id=o.id, state='cancelled', reason='EXPIRED' if final else 'REQUESTED' if ours else 'EXTERNAL')
+            if not ours:
+                problems.append('EXTERNAL_CANCEL')
+        elif o.cancel and seconds(now, o.cancel_at) >= (30 if o.cancel == 'accepted' else 5):
+            ledger.log('cancel_open', id=o.id)      # still resting, so asking again is not blind
+    if any(r['remaining'] for n, r in listed.items() if n not in claimed):
+        problems.append('FOREIGN_ORDER')
+    return problems
+
+
+class Executor:
+    def __init__(self, cfg, mode, broker, *, clock, calendar=h.calendar_info, decide=stored_decision, practice=None):
+        self.cfg, self.mode, self.broker, self.clock = cfg, mode, broker, clock
+        self.calendar, self.decide, self.practice = calendar, decide, practice
+        now = clock()
+        self.day = now.date().isoformat()
+        self.session = calendar(now)[1]
+        require(self.session and self.session['date'] == self.day)
+        self.opened, self.close = minutes(self.session)
+        self.last = self.close-11       # final minute of continuous trading
+        self.folder = cfg.root/self.day
+        self.carried = None
+        self.feed_at = now
+        self.row = self.looked = self.row_key = None
+        self.feed_seq = self.observed = None
+        self.checked = self.suspect = self.ok = None
+        self.sellable = 0
+        self.after = {BUY: now, SELL: now}
+        self.level_key, self.level = None, None
+        self.notes = {}
+        self.errors = 0
+        policy = cfg.policy
+        if mode == LIVE:
+            arm = self.arm(now)
+            books = [e['book'] for e in Ledger(self.folder, '', clock).events if e['book'].startswith(LIVE)]
+            require(len(set(books)) <= 1)
+            if books:
+                policy = books[-1].split('/')[1]
+            elif arm:
+                policy = arm['policy']
+        self.use(policy)
+        if self.s.session:
+            if mode == LIVE:
+                require(self.s.session['binding'] == binding(cfg.root, broker))
+            self.ledger.log('restart')
+
+    def use(self, policy):
+        self.policy = policy
+        self.ledger = Ledger(self.folder, f'{self.mode}/{policy}', self.clock)
+
+    @property
+    def s(self):
+        return self.ledger.state
+
+    def note(self, kind, **data):
+        """Record a condition when it changes, not on every tick."""
+        if self.notes.get(kind) != data:
+            self.notes[kind] = data
+            self.ledger.log(kind, **data)
+
+    def halt(self, reason):
+        if self.s.session and not self.s.halt:
+            self.ledger.log('halt', reason=reason)
+            print(self.day, self.mode, 'HALTED', reason, flush=True)
+
+    # Inputs. Anything missing, old or unreadable is None and blocks orders.
+
+    def quote(self):
+        now, data = self.clock(), control(self.cfg.feed)
+        try:
+            q = data['symbols'][self.cfg.ticker]
+            ages = [seconds(now, datetime.fromisoformat(x)) for x in (data['at'], q['receivedAt'], q['tradeAt'])]
+            require(data['version'] == 1 and data['connected'] is True and min(ages) >= -2)
+            require(ages[0] <= self.cfg.feed_age and max(ages[1:]) <= self.cfg.quote_age)
+            require(all(type(q[k]) is int and q[k] > 0 for k in ('price','ask1','bid1','askQty1','bidQty1'))
+                    and q['bid1'] <= q['ask1'] and all(q[k] % h.tick(q[k]) == 0 for k in ('price','bid1','ask1')))
+            return {k: q[k] for k in ('receivedAt', 'price', 'bid1', 'ask1', 'bidQty1', 'askQty1', 'vi', 'halted')}
+        except (TypeError, KeyError, ValueError):
+            return None
+
+    def arm(self, now):
+        return approval(self.folder, now, self.cfg.ticker)
+
+    def live_gate(self):
+        """Re-read all authorizations at every write boundary."""
+        now, out = self.clock(), []
+        a = self.arm(now)
+        if not a or a['policy'] != self.policy or self.s.session and digest(a) != self.s.session['arm']:
+            out.append('NOT_ARMED')
+        if not preflight(now, self.cfg.root):
+            out.append('PREFLIGHT')
+        if system_ready(now, self.cfg.root, self.policy) is not True:
+            out.append('SYSTEM')
+        return out
+
+    def authorized(self):
+        now, q = self.clock(), self.quote()
+        last = self.last if any(o.side == BUY and o.state == 'intent' for o in self.s.open()) else self.close-1
+        return (now.date().isoformat() == self.day and self.opened <= now.hour*60+now.minute <= last
+                and self.ok is True and not self.s.halt and not os.path.lexists(self.cfg.root/'KILL')
+                and q is not None and q['vi'] is False and q['halted'] is False
+                and (self.mode == PRACTICE or not self.live_gate() and
+                     binding(self.cfg.root, self.broker) == self.s.session['binding']))
+
+    def look(self, now):
+        minute = now.strftime('%H%M')
+        if self.looked == minute:
+            return
+        self.looked = minute
+        try:
+            self.row = self.decide(self.cfg, now, self.session)
+        except Exception as exc:
+            self.row = None
+            if self.s.session:
+                self.note('decision', error=type(exc).__name__)
+
+    # Day start
+
+    def carry(self):
+        """Yesterday's book, after completing any order it left open from the broker's own list."""
+        if self.carried is None:
+            old = previous(self.cfg.root, self.day, self.ledger.book, self.clock)
+            if old and self.mode == LIVE:
+                require(old.state.session['binding'] == binding(self.cfg.root, self.broker))
+            if old and old.state.open():
+                day = old.state.session['date']
+                require(not match_orders(old, self.broker.orders(day), self.clock(), self.cfg, final=True)
+                        and not old.state.open())
+            self.carried = old.state if old else State()
+        return self.carried
+
+    def age(self, entry):
+        at, count = self.clock(), 0
+        while at.date().isoformat() > entry:
+            at = datetime.fromisoformat(self.calendar(at)[0]).replace(tzinfo=KST)
+            count += 1
+        return count
+
+    def begin(self, now, minute):
+        if self.s.session:
+            return True
+        if minute < self.opened-10 or minute >= self.close:
+            return False
+        old, arm = self.carry(), None
+        if self.mode == LIVE:
+            arm = self.arm(now)
+            if arm is None or arm['binding'] != binding(self.cfg.root, self.broker) or self.live_gate():
+                return False
+            require(not exposed(self.cfg.root, self.day, self.clock, but=self.ledger.book))
+        if not self.row or self.row['date'] != self.day:
+            self.note('blocked', orders=['DECISION'], buys=[])
+            return False
+        prior = self.row['priorCompleteClose']
+        require(type(prior) is int and prior > 0)
+        p, costs = old.position, engine('costs')
+        cap = arm['capitalCap'] if arm else self.practice
+        cash = arm['cash'] if arm else max(0, cap-(p['qty']*(prior or p['avg']) if p else 0))
+        probe = State(session=costs, position=p)
+        opening = old.realized+probe.worth(prior)
+        fresh = 'TOTAL' in old.hits and arm is not None and arm['reapproved']
+        first = old.session is None or fresh
+        if self.mode == PRACTICE:
+            self.broker.begin(cash)
+        self.ledger.log('session', binding=arm['binding'] if arm else None, beforeOpen=minute <= self.opened,
+                        opened=self.opened, last=self.last, date=self.day, policy=self.policy, capitalCap=cap, cash=cash,
+                        capitalSource='USER_CONFIRMED' if arm else 'PRACTICE_AMOUNT', arm=digest(arm) if arm else None,
+                        baseCap=cap if first else old.session['baseCap'], realized=old.realized, position=p,
+                        age=self.age(p['entry']) if p else 0, priorClose=prior, openingTotal=opening,
+                        totalFrom=(opening or 0) if fresh else old.session['totalFrom'] if old.session else 0,
+                        emergencyStopPct=arm['emergencyStopPct'] if arm else self.cfg.emergency_stop_pct,
+                        noBuyDates=arm['noBuyDates'] if arm else list(self.cfg.no_buy_dates), **costs)
+        if 'TOTAL' in old.hits and not fresh:
+            self.ledger.log('limit', hit='TOTAL')
+            self.halt('TOTAL_LOSS')
+        if arm and arm['qty'] != self.s.qty:
+            self.halt('MISMATCH')
+        return True
+
+    # Account truth
+
+    def reconcile(self, now, final=False):
+        notice = control(self.cfg.feed.parent/'reconcile.json') or {}
+        due = self.feed_seq != notice.get('seq') or self.ok is not True or self.checked is None or seconds(now, self.checked) >= self.cfg.reconcile_every
+        if not (final or due or self.s.open() or self.suspect):
+            return
+        self.feed_seq = notice.get('seq')
+        self.checked = now
+        try:
+            rows = self.broker.orders(self.day)
+            held, sellable = self.broker.holdings()
+        except Exception as exc:
+            self.ok = None
+            self.note('reconcile', ok=None, problems=[type(exc).__name__])
+            return
+        problems = match_orders(self.ledger, rows, now, self.cfg, final)
+        s = self.s
+        if not s.unresolved and held != s.qty:
+            problems.append('POSITION')
+        elif not s.unresolved and sellable != held-sum(o.rest for o in s.open(SELL)):
+            problems.append('SELLABLE')
+        self.ok, self.sellable = (False if problems else None if s.unresolved else True), sellable
+        self.note('reconcile', ok=self.ok, problems=sorted(set(problems)))
+        self.suspect = (self.suspect or now) if problems else None
+        for reason in ('ORDER_UNKNOWN', 'EXTERNAL_CANCEL'):
+            if reason in problems:
+                self.halt(reason)
+        if problems and seconds(now, self.suspect) >= self.cfg.mismatch_wait:
+            self.halt('MISMATCH')
+
+    def pnl(self, price):
+        s = self.s
+        gain = 0 if not s.position else s.worth(price) if price else None
+        total = None if gain is None else s.realized+gain
+        opening = s.session['openingTotal']
+        return dict(realized=s.realized, unrealized=gain,
+                    total=None if total is None else total-s.session['totalFrom'],
+                    day=None if None in (total, opening) else total-opening)
+
+    def watch(self, q):
+        s, cfg = self.s, self.cfg
+        if os.path.lexists(cfg.root/'KILL'):
+            self.halt('KILL_SWITCH')
+        money = self.pnl(q and q['price'])
+        if money['total'] is not None and 'TOTAL' not in s.hits and (
+                money['total'] <= -s.session['baseCap']*cfg.total_loss_pct/100):
+            self.ledger.log('limit', hit='TOTAL')
+        if 'TOTAL' in s.hits:
+            self.halt('TOTAL_LOSS')
+        if money['day'] is not None and 'DAY' not in s.hits and (
+                money['day'] <= -s.session['capitalCap']*cfg.day_loss_pct/100):
+            self.ledger.log('limit', hit='DAY')
+
+    # Decisions
+
+    def levels(self, s):
+        p = s.position
+        if not p:
+            return None
+        age = s.session['age'] if p['entry'] != self.day else 0
+        key = p['qty'], p['avg'], p['stage'], p['sold'], age
+        if key != self.level_key:
+            out = dict(stop=None, target=None, lastDay=False) if self.policy == ONE_SHARE else engine(
+                'exits', qty=p['qty'], avg=p['avg'], stage=p['stage'], sold=p['sold'], age=age)
+            width = s.session['emergencyStopPct']
+            self.level_key, self.level = key, dict(out, age=age, emergency=width and p['avg']*(1-width/100))
+        return self.level
+
+    def exits(self, q, now, minute):
+        s = self.s
+        if not s.position or not self.opened <= minute < self.close:
+            return
+        lv, price = self.levels(s), q['price']
+        if not s.exit:
+            reason = ('STOP' if lv['stop'] and price <= lv['stop'] else
+                      'EMERGENCY_STOP' if lv['emergency'] and price <= lv['emergency'] else
+                      'TIME' if lv['lastDay'] and minute >= self.last else
+                      'TEST' if self.policy == ONE_SHARE else None)
+            if reason:
+                self.ledger.log('exit', reason=reason)
+        selling = s.open(SELL)
+        if s.exit:
+            touch = min(q['bid1'] or price, price)
+            for o in selling:
+                if o.reason == 'TARGET' or seconds(now, o.at) >= self.cfg.chase and o.limit > touch:
+                    self.cancel(o, now)
+            if not s.open(SELL):
+                # One percent through the bid fills at the bids above it but still caps the slippage.
+                self.send(SELL, None, self.down(touch*.99), s.qty, s.exit)
+        elif lv['target'] and not selling and price >= lv['target']['price']:
+            t = lv['target']
+            self.send(SELL, t['stage'], t['price'], t['qty'], 'TARGET')
+
+    def down(self, price):
+        prior = self.s.session['priorClose']
+        price = int(max(price, prior*.71 if prior else 0))
+        return price-price % h.tick(price)
+
+    def buys(self, q, now):
+        s = self.s
+        if self.policy == ONE_SHARE and (s.qty or any(o.side == BUY for o in s.orders.values())):
+            return      # one attempt, one share
+        if s.plan is None:
+            if s.open(BUY):
+                return  # the old ladder must be confirmed gone before sizing a new one
+            self.replan(q)
+        todo = []
+        for b in s.plan['buys'] if s.plan else []:
+            mine = [o for o in s.orders.values() if o.side == BUY and o.plan == s.plans and o.stage == b['stage']]
+            if any(o.state == 'rejected' for o in mine):
+                break
+            need = b['qty']-sum(o.filled+o.rest for o in mine)
+            if need > 0:
+                todo.append((b, need))
+        if not todo or now < self.after[BUY]:
+            return
+        power = self.power()
+        self.note('funds', known=power is not None)
+        for b, need in todo:
+            unit = b['limit']*(1+s.session['fee'])
+            qty = min(need, int(max(0, min(power or 0, s.cash-s.reserved()))//unit))
+            sent = qty and self.send(BUY, b['stage'], b['limit'], qty)
+            if qty < need:
+                self.after[BUY] = now+timedelta(seconds=60)
+                self.note('reduced', stage=b['stage'], planned=need, affordable=qty)
+                break
+            if not sent:
+                break
+            power -= qty*unit
+
+    def replan(self, q):
+        s = self.s
+        if self.policy == ONE_SHARE:
+            if q['ask1']:
+                self.ledger.log('plan', signal=None, anchor=s.session['priorClose'], weights=[],
+                                buys=[dict(stage=1, limit=int(q['ask1']), qty=1)])
+            return
+        p = s.position
+        seed = dict(cash=max(0, s.cash), shares=s.qty, position=p and dict(
+            {k: p[k] for k in ('anchor', 'weights', 'stage', 'sold', 'avg', 'lastLimit')},
+            budget=0, age=self.levels(s)['age']))
+        self.ledger.log('plan', **engine('ladder', row=self.row, seed=seed))
+
+    def power(self):
+        """Cash the broker will let us use now without margin. None when unknown or in debt."""
+        try:
+            funds = self.broker.funds()
+            out = engine('capital', ticker=self.cfg.ticker, funds=funds)
+        except Exception:
+            return None
+        if out['blocked']:
+            return None
+        return min(out['limit'], min(funds[k] for k in ('cash', 'nextCash', 'settlement'))-self.s.reserved())
+
+    def trade(self, q, now, minute):
+        s, cfg = self.s, self.cfg
+        if q:
+            self.feed_at = now
+        gate = self.live_gate()
+        hard, wait = [], []
+        if s.halt:
+            hard.append('HALTED')
+        if self.mode == LIVE:
+            hard += gate
+        else:
+            self.note('live_gate', would_block=gate)
+        if q is None:
+            (hard if seconds(now, self.feed_at) >= cfg.feed_lost else wait).append('FEED')
+        elif not (q['vi'] is False and q['halted'] is False):
+            wait.append('VI_OR_HALT')
+        if self.ok is not True:
+            wait.append('UNRECONCILED')
+        if s.unresolved:
+            wait.append('ORDER_UNKNOWN')
+        if not self.row or self.row['priorCompleteClose'] != s.session['priorClose']:
+            hard.append('DECISION')
+        if not hard and not wait:
+            self.exits(q, now, minute)
+        stop = hard+[name for name, on in dict(
+            DAY_LOSS='DAY' in s.hits, DATE=self.day in s.session['noBuyDates'], EXITED=s.exited,
+            HOURS=not self.opened <= minute <= self.last, PNL_UNKNOWN=s.session['openingTotal'] is None,
+            SELLING=bool(s.exit or s.open(SELL) or s.position and s.position['sold'])).items() if on]
+        self.note('blocked', orders=hard+wait, buys=stop[len(hard):])
+        if not hard and self.policy == R4 and self.row and digest(self.row) != self.row_key:
+            change = engine('signal', row=self.row)
+            self.row_key = digest(self.row)
+            if change is not None and change != s.signal:
+                self.ledger.log('signal', signal=change)
+        for o in s.open(BUY):
+            stale = self.policy == ONE_SHARE and seconds(now, o.at) >= cfg.chase
+            if stop or s.plan is None or o.plan != s.plans or stale:
+                self.cancel(o, now)
+        if not stop and not wait and not s.unresolved:
+            self.buys(q, now)
+
+    # Writes
+
+    def send(self, side, stage, limit, qty, reason=None):
+        s, now = self.s, self.clock()
+        require(type(limit) is int and limit > 0 and limit % h.tick(limit) == 0 and type(qty) is int and qty > 0)
+        prior = s.session['priorClose']
+        if prior and not prior*.7 <= limit <= prior*1.3:
+            self.note('price_band', side=side, limit=limit)
+            return False
+        if s.unresolved or now < self.after[side] or not self.authorized():
+            return False
+        if self.mode == LIVE:
+            power = self.power()
+            self.note('funds', known=power is not None)
+            if power is None or side == BUY and power < qty*limit*(1+s.session['fee']):
+                return False
+        if side == BUY:
+            if s.hits or self.day in s.session['noBuyDates'] or now.hour*60+now.minute > self.last:
+                return False
+            require(s.reserved()+qty*limit*(1+s.session['fee']) <= s.cash+.01)
+            if self.policy == ONE_SHARE:
+                require(qty+sum(o.filled+o.rest for o in s.orders.values() if o.side == BUY) <= 1)
+        else:
+            require(qty <= s.qty-sum(o.rest for o in s.open(SELL)))
+            if qty > self.sellable:
+                return False
+        order = f'{side}-{len(s.orders)+1}'
+        checked = self.clock()
+        if not self.authorized() or side == BUY and checked.hour*60+checked.minute > self.last:
+            return False
+        self.ledger.log('intent', id=order, side=side, stage=stage, limit=limit, qty=qty, reason=reason, plan=s.plans)
+        try:
+            ref = self.broker.submit(side, limit, qty)
+        except h.BrokerRejected as exc:
+            self.ledger.log('closed', id=order, state='rejected', brokerCode=exc.code)
+            self.after[side] = now+timedelta(seconds=10)
+            if sum(o.state == 'rejected' for o in s.orders.values()) >= 3:
+                self.halt('ORDER_REJECTED')
+            return False
+        except Exception as exc:
+            self.ledger.log('unknown', id=order, **self.why(exc))
+            return False
+        self.ledger.save_ref(order, ref)
+        self.ledger.log('accepted', id=order)
+        return True
+
+    def cancel(self, o, now):
+        ref = self.ledger.ref(o)
+        if self.clock().date().isoformat() != self.day or self.mode == LIVE and (
+                binding(self.cfg.root, self.broker) != self.s.session['binding']):
+            return
+        if ref is None or o.unresolved or o.cancel or o.cancel_at and seconds(now, o.cancel_at) < 5:
+            return
+        self.ledger.log('cancel_intent', id=o.id)
+        try:
+            self.broker.cancel(ref, o.side, o.rest)
+        except h.BrokerRejected as exc:
+            self.ledger.log('cancel_rejected', id=o.id, brokerCode=exc.code)    # often already filled
+        except Exception as exc:
+            self.ledger.log('cancel_unknown', id=o.id, **self.why(exc))
+        else:
+            self.ledger.log('cancel_accepted', id=o.id)
+
+    def why(self, exc):
+        return dict(error=type(exc).__name__, **getattr(self.broker, 'diagnosis', lambda e: {})(exc))
+
+    # Loop
+
+    def publish(self, q, now):
+        s = self.s if self.s.session else self.carried or State()
+        cap = self.s.session and self.s.session['capitalCap']
+        p, lv = s.position, self.levels(s) if s.position else None
+        stops = [x for x in (lv['stop'], lv['emergency']) if x] if lv else []
+        base = s.session and s.session['baseCap']
+        label = '[연습] ' if self.mode == PRACTICE else ''
+        save(self.folder/'status.json', dict(
+            version=1, date=self.day, at=now.isoformat(), mode='HALTED' if self.s.halt else self.mode,
+            armed=self.mode == LIVE and self.arm(now) is not None, policy=self.policy, ticker=self.cfg.ticker,
+            capitalCap=cap, position=p and dict(qty=p['qty'], avg=p['avg'], stage=p['stage'],
+                                                stopPrice=max(stops, default=None), day=lv['age']+1),
+            openOrders=[dict(side=o.side, stage=o.stage, limit=o.limit, qty=o.qty, filled=o.filled,
+                             state='cancelling' if o.cancel else o.state) for o in self.s.open()],
+            pnl=self.pnl(q and q['price']) if self.s.session else dict.fromkeys(('realized', 'unrealized', 'day', 'total')),
+            limits=dict(dayLoss=cap and cap*self.cfg.day_loss_pct/100, totalLoss=base and base*self.cfg.total_loss_pct/100,
+                        hit='TOTAL' if 'TOTAL' in s.hits else 'DAY' if 'DAY' in s.hits else None),
+            halt=self.s.halt and dict(reason=label+HALTS[self.s.halt['reason']], at=self.s.halt['at']),
+            lastReconcile=dict(at=self.checked and self.checked.isoformat(), ok=self.ok)))
+
+    def tick(self):
+        now = self.clock()
+        if now.date().isoformat() != self.day:
+            return True
+        minute = now.hour*60+now.minute
+        self.look(now)
+        q = self.quote()
+        if self.begin(now, minute) and not self.s.ended:
+            final = minute >= self.close+(2 if self.mode == LIVE else 0)
+            self.reconcile(now, final)
+            self.watch(q)
+            if not final:
+                self.trade(q, now, minute)
+                if (self.mode == PRACTICE and q and self.ok and self.row and self.observed != minute
+                        and self.opened <= minute <= self.last):
+                    self.ledger.log('observed', minute=minute)
+                    self.observed = minute
+            elif self.ok and not self.s.open():
+                self.ledger.log('session_end')
+        self.publish(q, now)
+        return self.s.ended or minute >= self.close+30
+
+    def step(self):
+        """One tick that survives an error by rebuilding everything from the ledger."""
+        try:
+            done = self.tick()
+            self.errors = 0
+            return done
+        except Exception as exc:
+            self.errors += 1
+            self.ledger.reload()
+            self.notes.clear()
+            self.ok = None
+            self.note('error', error=type(exc).__name__, count=self.errors)
+            if self.errors >= 5:
+                self.halt('EXECUTOR_ERROR')
+            return self.clock().date().isoformat() != self.day
+
+
+def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input):
+    """Interactive same-day approval. It reads the account and writes arm.json; it sends no order."""
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise SystemExit('사용자가 대화형 터미널에서 직접 실행해야 합니다.')
+    now = clock()
+    day, session = now.date().isoformat(), calendar(now)[1]
+    if not session or now.hour*60+now.minute >= minutes(session)[1]:
+        raise SystemExit('오늘은 거래할 수 있는 시간이 아닙니다.')
+    path, book = cfg.root/day/'arm.json', f'{LIVE}/{policy}'
+    if system_ready(now, cfg.root, policy) is not True or os.path.lexists(cfg.root/'KILL'):
+        raise SystemExit('시스템 정상 확인이 없거나 비상 정지 상태입니다.')
+    if any(e['book'].startswith(LIVE) for e in Ledger(path.parent, book, clock).events):
+        raise SystemExit('오늘 실전 기록이 이미 있습니다. 재승인할 수 없습니다.')
+    if os.path.lexists(path):
+        raise SystemExit('오늘 승인 파일이 이미 있습니다. 금액은 하루 동안 바꿀 수 없습니다.')
+    if exposed(cfg.root, day, clock, but=book):
+        raise SystemExit('다른 실전 기록에 보유분이나 미확인 주문이 남아 있습니다.')
+    old = previous(cfg.root, day, book, clock)
+    state = old.state if old else State()
+    try:
+        account = binding(cfg.root, broker, create=True)
+        trial = previous(cfg.root, day, f'{LIVE}/{ONE_SHARE}', clock)
+        require(not trial or trial.state.session['binding'] == account)
+        require(not old or old.state.session['binding'] == account and not state.open())
+        funds = broker.funds()
+        held = broker.holdings()[0]
+        capital = engine('capital', ticker=cfg.ticker, funds=funds)
+    except Exception:
+        raise SystemExit('계좌를 조회하지 못했습니다. 승인하지 않았습니다.') from None
+    if capital['blocked']:
+        raise SystemExit('융자·미수가 있거나 잔고가 맞지 않습니다. 승인하지 않았습니다. '+capital['blocked'])
+    if held != state.qty:
+        raise SystemExit('증권사 보유 수량과 내부 기록이 다릅니다. 증권사 화면과 원장을 확인해 주십시오.')
+    value = held*funds['price']
+    cash = capital['limit']
+    cap = cash+value
+    if cap <= 0:
+        raise SystemExit('주문할 수 있는 현금이 없습니다.')
+    again = 'TOTAL' in state.hits
+    base = state.session['baseCap'] if state.session and not again else cap
+    print(f'날짜 {day} · 종목 {cfg.name}({cfg.ticker})')
+    print('방식 '+('R4 분할 매수' if policy == R4 else '1주 실주문 시험 (매도 1호가에 1주를 사고 확인 후 바로 팝니다)'))
+    print(f'오늘 기준 금액 {cap:,}원 = 미수 없는 현금 {cash:,}원 + 보유 {held}주 평가 {value:,}원')
+    print(f'하루 손실 한도 {cap*cfg.day_loss_pct//100:,}원 (−{cfg.day_loss_pct}%): 신규 매수를 멈춥니다.')
+    print(f'누적 손실 한도 {base*cfg.total_loss_pct//100:,}원 (−{cfg.total_loss_pct}%): 자동매매를 끝냅니다. 보유분은 팔지 않습니다.')
+    print('비상 손절 '+(f'평균 매수가 −{cfg.emergency_stop_pct}%' if cfg.emergency_stop_pct else '사용 안 함 (6회 매수 전에는 손절이 없습니다)'))
+    if day in cfg.no_buy_dates:
+        print('오늘은 신규 매수를 막은 날입니다. 보유분만 관리합니다.')
+    if again:
+        print('누적 손실 한도에 도달해 끝난 기록이 있습니다. 승인하면 오늘 금액으로 한도를 새로 계산합니다.')
+    phrase = f'{day} {cfg.ticker} {cap}'+(' 재승인' if again else '')
+    if ask(f'승인하려면 다음을 그대로 입력해 주십시오: {phrase}\n> ').strip() != phrase:
+        raise SystemExit('승인하지 않았습니다.')
+    if clock().date() != now.date() or clock().hour*60+clock().minute >= minutes(session)[1]:
+        raise SystemExit('승인 시간이 지났습니다.')
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as f:
+        f.write(encode(dict(version=1, date=day, at=clock().isoformat(), ticker=cfg.ticker, policy=policy,
+                            capitalCap=cap, cash=cash, qty=held, price=funds['price'], binding=account,
+                            reapproved=again, noBuyDates=list(cfg.no_buy_dates),
+                            emergencyStopPct=cfg.emergency_stop_pct)))
+        f.flush()
+        os.fsync(f.fileno())
+    print('오늘 승인을 기록했습니다. 장전 판정이 GO여야 주문이 나갑니다.')
+
+
+def practice_executor(cfg, amount, clock, **options):
+    """DRY_RUN wiring. The real adapter is not imported on this path."""
+    left = exposed(cfg.root, clock().date().isoformat(), clock)
+    if left:
+        raise SystemExit('실전 보유분이나 미확인 주문이 남아 있어 연습을 시작하지 않습니다. run --live 로 관리해 주십시오.')
+    broker = PracticeBroker(cfg.root/'practice-broker.json', clock, lambda: None, engine('costs'))
+    ex = Executor(cfg, PRACTICE, broker, clock=clock, practice=amount, **options)
+    if ex.s.session and ex.s.session['capitalCap'] != amount:
+        raise SystemExit('오늘 연습 금액은 이미 정해져 있습니다.')
+
+    def tradable():
+        q = ex.quote()
+        return q if q and q['vi'] is False and q['halted'] is False else None
+    broker.close = ex.close
+    broker.quote = tradable
+    return ex
+
+
+def main(argv=None):
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description='기본은 연습(DRY_RUN)입니다.')
+    sub = parser.add_subparsers(dest='action', required=True)
+    verify = sub.add_parser('verify')
+    verify.add_argument('--practice-date', required=True)
+    verify.add_argument('--one-share-date')
+    run, arm = sub.add_parser('run'), sub.add_parser('arm')
+    run.add_argument('--live', action='store_true')
+    run.add_argument('--practice-amount', type=int)
+    arm.add_argument('--one-share-test', action='store_true')
+    for p in (run, arm):
+        p.add_argument('--emergency-stop-pct', type=float)
+        p.add_argument('--no-buy-dates', default=','.join(Config.no_buy_dates))
+    args = parser.parse_args(argv)
+    if args.action == 'verify':
+        return verify_system(Config(), datetime.now(KST), args.practice_date, args.one_share_date)
+    width = args.emergency_stop_pct
+    if width is not None and not 0 < width < 30:
+        parser.error('비상 손절은 0보다 크고 30보다 작아야 합니다.')
+    dates = tuple(sorted(set(Config.no_buy_dates).union(d for d in args.no_buy_dates.split(',') if d)))
+    for d in dates:
+        require(datetime.fromisoformat(d).date().isoformat() == d)
+    cfg = replace(Config(), emergency_stop_pct=width, no_buy_dates=dates)
+
+    def clock():
+        return datetime.now(KST)
+    if args.action == 'arm':
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            raise SystemExit('사용자가 대화형 터미널에서 직접 실행해야 합니다.')
+        policy = ONE_SHARE if args.one_share_test else R4
+        if system_ready(clock(), cfg.root, policy) is not True:
+            raise SystemExit('시스템 정상 확인이 필요합니다.')
+        from tools.swing_live_kis import KisBroker
+        return confirm(cfg, KisBroker(cfg.ticker), policy, clock=clock)
+    if args.live == (args.practice_amount is not None) or args.practice_amount is not None and args.practice_amount <= 0:
+        parser.error('연습은 --practice-amount 금액, 실전은 --live 중 하나만 지정해 주십시오.')
+    now = clock()
+    session = h.calendar_info(now)[1]
+    if not session or now.hour*60+now.minute >= minutes(session)[1]:
+        print(now.date(), '거래 시간이 아닙니다.')
+        return 0
+    cfg.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (cfg.root/'run.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.live:
+            from tools.swing_live_kis import KisBroker
+            if not approval(cfg.root/now.date().isoformat(), now, cfg.ticker) or not preflight(now, cfg.root):
+                raise SystemExit('오늘 승인과 장전 판정 GO를 먼저 확인해 주십시오.')
+            broker = KisBroker(cfg.ticker)
+            ex = Executor(cfg, LIVE, broker, clock=clock)
+            broker.authorize = ex.authorized
+            print(ex.day, '실전 모드입니다. 당일 승인과 장전 GO가 없으면 주문하지 않습니다.', flush=True)
+        else:
+            ex = practice_executor(cfg, args.practice_amount, clock)
+            print(ex.day, f'연습 모드입니다. 연습 금액 {args.practice_amount:,}원이며 실제 주문은 없습니다.', flush=True)
+        while not ex.step():
+            time.sleep(cfg.interval)
+        return 0 if ex.s.ended and not ex.s.halt else 3
+
+
+if __name__ == '__main__':
+    sys.exit(main())

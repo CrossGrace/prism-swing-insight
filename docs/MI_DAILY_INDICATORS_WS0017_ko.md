@@ -1,5 +1,7 @@
 # WS0017 일봉 지표 및 당일 종가 인증
 
+> **과거 기록** · 2026-12-17의 구현과 검증 내용입니다. 본문의 "현재"는 그날을 뜻합니다.
+
 기준은 #93 `efe7d98f3465a804d7e112c5145d12efbd505f39`입니다. 이 변경은 cutoff 당일 종가 finality gate를 유지하고, 성공한 candle ingest transaction 안에서 기본 설정 지표를 immutable materialization으로 저장합니다. canonical OHLCV가 원본이며 materialization은 계산 결과 캐시입니다. 조회 handler는 단일 읽기 전용 SQLite snapshot에서 정확히 일치하는 입력 watermark만 사용하고, 없거나 다르면 기존 계산 경로로 처리합니다. SQLite `user_version=1`, canonical tables와 `records` view를 유지합니다. 첫 materializing ingest transaction에서만 선택적 cache table/index/triggers를 함께 생성하므로 구 reader/writer는 동일 v1 DB를 계속 엽니다.
 
 ## 조회 계약

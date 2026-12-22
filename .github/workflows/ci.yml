@@ -34,6 +34,14 @@ jobs:
       - name: Verify local watchlist enrollment and publication
         run: python -m pytest --confcutdir=tests -q tests/test_watchlist.py tests/test_watch_prices.py tests/test_selected_paper.py tests/test_swing_health.py tests/test_swing_penny_check.py
 
+      - name: Offline Swing preflight, alarms, execution and realtime feed
+        shell: bash
+        run: |
+          python -m pip install pycryptodome 'websockets>=14' PyYAML
+          python -m pytest --confcutdir=tests -q tests/test_swing_preflight.py tests/test_swing_alert.py
+          python -m pytest --confcutdir=tests -q tests/test_swing_live_*.py
+          python -m pytest --confcutdir=tests -q tests/test_swing_feed*.py
+
   license-compliance:
     name: Third-party license compliance
     runs-on: ubuntu-latest

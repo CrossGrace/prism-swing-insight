@@ -1,0 +1,188 @@
+// Read-only projection of the files written by the executor, the preflight and the price feed.
+// It never writes, never opens arm.json, and never turns an unknown value into 0 or a pass.
+import {lstat,readFile,readdir} from 'node:fs/promises';
+import {join} from 'node:path';
+import {attachBoard} from './oci-board.mjs';
+import {watchSnapshot} from './watch-summary.mjs';
+import {holdReturn,paperRuns} from '../../dashboard/swing/gui/model.mjs';
+
+const TICKER='010060';
+const SKEW=5000;
+const requireValue=ok=>{if(!ok) throw Error('INVALID_LIVE_FILE');};
+const isObject=v=>v!==null && typeof v==='object' && !Array.isArray(v);
+const num=v=>Number.isFinite(v)?v:null;
+const positive=v=>Number.isFinite(v) && v>0?v:null;
+const count=v=>Number.isSafeInteger(v) && v>=0?v:null;
+const bool=v=>typeof v==='boolean'?v:null;
+const kstDay=ms=>new Date(ms+32400000).toISOString().slice(0,10);
+const day=v=>typeof v==='string' && /^\d{4}-\d\d-\d\d$/.test(v) && new Date(v).toJSON()?.startsWith(v);
+
+// A time without an offset has no agreed meaning, and a time ahead of our clock is not evidence.
+function time(v,now) {
+  if(typeof v!=='string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d.*(?:Z|[+-]\d\d:?\d\d)$/.test(v)) return null;
+  const at=Date.parse(v);
+  return Number.isFinite(at) && at<=now+SKEW?new Date(at).toISOString():null;
+}
+
+// Reasons are free text from another process. Drop links and anything shaped like an identifier.
+function text(v,max=160) {
+  if(typeof v!=='string') return null;
+  const clean=v.replace(/https?:\/\/\S+/gi,'[링크 생략]').replace(/[A-Za-z0-9+/_=-]{32,}/g,'[가림]')
+    .replace(/\d{8,}(?:-\d{2})?/g,'[가림]').replace(/[\x00-\x1f\x7f]+/g,' ').trim();
+  return clean?clean.slice(0,max):null;
+}
+
+async function json(file) {
+  let stat;
+  try { stat=await lstat(file); }
+  catch(err) { if(err.code==='ENOENT') return undefined; throw err; }
+  requireValue(stat.isFile() && stat.size<=1_000_000);
+  return JSON.parse(await readFile(file,'utf8'));
+}
+
+function position(v) {
+  if(v===null) return {held:false};
+  if(!isObject(v)) return {held:null};
+  if(v.qty===0) return {held:false};
+  const qty=count(v.qty), avg=positive(v.avg);
+  if(!qty) return {held:null};
+  const stage=Number.isInteger(v.stage) && v.stage>=1 && v.stage<=6?v.stage:null;
+  return {held:true,qty,avg,stage,stopPrice:positive(v.stopPrice),day:count(v.day)};
+}
+
+function order(v) {
+  const qty=isObject(v)?count(v.qty):null;
+  if(!qty || !['buy','sell'].includes(v.side)) return {side:null};
+  const filled=count(v.filled);
+  return {side:v.side,stage:count(v.stage),limit:positive(v.limit),qty,
+    filled:filled!==null && filled<=qty?filled:null,state:text(v.state,32)};
+}
+
+export function projectStatus(v,date,now) {
+  requireValue(isObject(v) && v.version===1 && v.date===date && v.ticker===TICKER &&
+    ['DRY_RUN','LIVE','HALTED'].includes(v.mode));
+  const at=time(v.at,now);
+  requireValue(at && kstDay(Date.parse(at))===date);
+  const pnl=isObject(v.pnl)?v.pnl:{}, limits=isObject(v.limits)?v.limits:{};
+  const reconcile=isObject(v.lastReconcile)?v.lastReconcile:{};
+  return {date,at,mode:v.mode,armed:bool(v.armed),policy:text(v.policy,16),capitalCap:positive(v.capitalCap),
+    position:position(v.position),
+    openOrders:Array.isArray(v.openOrders) && v.openOrders.length<=50?v.openOrders.map(order):null,
+    pnl:Object.fromEntries(['realized','unrealized','day','total'].map(k=>[k,num(pnl[k])])),
+    // Limits may be stored with either sign. 0 means that no limit was set.
+    limits:{...Object.fromEntries(['dayLoss','totalLoss'].map(k=>[k,Number.isFinite(limits[k])?Math.abs(limits[k])||null:null])),
+      hit:limits.hit===null?null:text(limits.hit,64)??'확인 안 됨'},
+    halt:v.halt===null?null:{reason:text(v.halt?.reason),at:time(v.halt?.at,now)},
+    lastReconcile:{at:time(reconcile.at,now),ok:bool(reconcile.ok)}};
+}
+
+// tools/swing_preflight.py IDS. A truncated list must never appear as an all-clear.
+const requiredChecks=['session','events','stock','daily_bar','preopen_data','broker_login','broker_balance',
+  'broker_cash','broker_debt','broker_orders','reconcile','ai_decision','loss_limit','kill_switch','alert',
+  'sleep','disk','clock','approval','system_ready'];
+
+export function projectPreflight(v,date,now) {
+  requireValue(isObject(v) && v.version===1 && v.date===date && ['GO','NO_GO'].includes(v.decision) &&
+    Array.isArray(v.checks) && v.checks.length<=100);
+  const at=time(v.at,now);
+  requireValue(at && kstDay(Date.parse(at))===date);
+  const checks=v.checks.map(c=>({id:text(c?.id,64),ok:bool(c?.ok),reason:text(c?.reason)}));
+  // One unknown or failed check is enough to block, whatever the file claims.
+  if(v.decision==='GO') {
+    for(const id of requiredChecks) {
+      if(!checks.some(c=>c.id===id)) checks.push({id,ok:null,reason:'점검 기록이 없습니다.'});
+    }
+  }
+  const passed=checks.length===requiredChecks.length && checks.every(c=>c.ok===true);
+  return {date,at,decision:v.decision==='GO' && passed?'GO':'NO_GO',conflict:v.decision==='GO' && !passed,
+    total:checks.length,passed:checks.filter(c=>c.ok===true).length,failed:checks.filter(c=>c.ok!==true)};
+}
+
+export function projectFeed(v,now) {
+  requireValue(isObject(v) && v.version===1);
+  const at=time(v.at,now);
+  requireValue(at);
+  const q=isObject(v.symbols?.[TICKER])?v.symbols[TICKER]:{};
+  return {at,connected:bool(v.connected),price:positive(q.price),changePct:num(q.changePct),
+    receivedAt:time(q.receivedAt,now),tradeAt:time(q.tradeAt,now),vi:bool(q.vi),halted:bool(q.halted)};
+}
+
+async function read(file,project) {
+  try {
+    const v=await json(file);
+    return v===undefined?{state:'missing'}:{state:'ok',...project(v)};
+  } catch { return {state:'invalid'}; }
+}
+
+// The newest day with a status file wins. A broken newest file is reported, never replaced by an older one.
+async function latestDay(root,today) {
+  const days=(await readdir(root,{withFileTypes:true})).filter(e=>e.isDirectory() && day(e.name) && e.name<=today)
+    .map(e=>e.name).sort().reverse();
+  for(const name of days.slice(0,30)) {
+    try { await lstat(join(root,name,'status.json')); return name; }
+    catch(err) { if(err.code!=='ENOENT') throw err; }
+  }
+}
+
+export async function liveRun(env=process.env,now=Date.now()) {
+  const root=env.PRISM_LIVE_OCI_ROOT, feedRoot=env.PRISM_FEED_ROOT, today=kstDay(now);
+  const run={now:new Date(now).toISOString(),today,status:{state:'unconfigured'},
+    preflight:{state:'unconfigured'},feed:{state:'unconfigured'}};
+  if(root) {
+    try {
+      const date=await latestDay(root,today);
+      run.status=date?{...await read(join(root,date,'status.json'),v=>projectStatus(v,date,now)),date}:{state:'missing'};
+    } catch(err) { run.status={state:err.code==='ENOENT'?'missing':'invalid'}; }
+    run.preflight=await read(join(root,today,'preflight.json'),v=>projectPreflight(v,today,now));
+  }
+  if(feedRoot) run.feed=await read(join(feedRoot,'latest.json'),v=>projectFeed(v,now));
+  return run;
+}
+
+// Saved replays by policy, each next to simply holding the share over the same served prices.
+async function results(ticker,env) {
+  let named;
+  if(ticker===TICKER) {
+    const {body}=await attachBoard({status:200,body:{view:'paper-policy',ticker}},env);
+    named=paperRuns(body).map(run=>[run.id,run]);
+  } else {
+    const {body}=await watchSnapshot(env.PRISM_WATCH_ROOT,new URLSearchParams({ticker,view:'paper-policy'}));
+    const {runs,simulation}=body.watch;
+    const ids={'normal-fixed':'base','normal-candidate':simulation?.candidatePolicy==='R4'?'r4':'r3',
+      'normal-s1-0':'s1','normal-r4':'r4'};
+    named=runs.filter(run=>ids[run.id]).map(run=>[ids[run.id],run]);
+  }
+  return Object.fromEntries(named.filter(([,run])=>Number.isFinite(run.net) && run.prices?.length).map(([id,run])=>[id,{
+    ...Object.fromEntries(['net','drawdown','count','wins','losses','winRate','avgWin','avgLoss','payoff'].map(k=>[k,num(run[k])])),
+    from:run.prices[0].date,to:run.prices.at(-1).date,hold:holdReturn(run.prices)}]));
+}
+
+// The replays change at most once a day and take up to a second, so polling reuses them.
+const cache=new Map();
+export async function pastResults(ticker,env=process.env,now=Date.now()) {
+  const key=[ticker,env.PRISM_WATCH_ROOT,env.PRISM_OCI_BOARD_ROOT,env.PRISM_OCI_STUDY].join('\n');
+  const saved=cache.get(key);
+  if(saved && now-saved.at<600000) return saved.value;
+  const value=results(ticker,env).catch(()=>null);
+  cache.set(key,{at:now,value});
+  if(!await value) cache.delete(key);
+  return value;
+}
+
+export async function attachLive(body,env=process.env,sameOrigin=false) {
+  if(body.view==='live-status') {
+    const run=await liveRun(env);
+    if(!sameOrigin) {
+      run.restricted=true;
+      const {state,date,at,mode,armed,policy,halt}=run.status;
+      if(state==='ok') run.status={state,date,at,mode,armed,
+        policy:['r4','one-share-test'].includes(policy)?policy:null,
+        practiceHalt:mode==='HALTED' && !armed && !!halt?.reason?.startsWith('[연습]'),
+        halt:halt?{at:halt.at,reason:null}:null};
+      if(run.preflight.failed) run.preflight.failed=run.preflight.failed.map(({id,ok})=>({
+        id:requiredChecks.includes(id)?id:null,ok,reason:null}));
+    }
+    body.live.run=run;
+  }
+  await Promise.all(body.live.items.map(async row=>{row.record=await pastResults(row.ticker,env);}));
+}

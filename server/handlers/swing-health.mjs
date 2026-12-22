@@ -79,6 +79,8 @@ function checkRows(data,now,stale,checks,required) {
   }
   const passed = id => rows[id].state === 'ok';
   const count = symbols.filter(passed).length;
+  // An empty book before the open is expected. It is neither a pass nor a lost quote.
+  const waiting = symbols.filter(id => rows[id].state === 'wait').length;
   const sampled = symbols.some(id => !['wait','unknown'].includes(rows[id].state));
   // Preserve the original row. A later successful check can clear only its own alert.
   for (const [id,follow] of Object.entries(firstChecks)) {
@@ -90,12 +92,13 @@ function checkRows(data,now,stale,checks,required) {
   }
   const issues = checks.filter(id => !rows[id].recoveredAt && ['warn','error'].includes(rows[id].state));
   const down = issues.some(id => rows[id].state === 'error' && id !== 'nxt' && id !== 'firstNxt' && !symbols.includes(id))
-    || sampled && count < 2;
+    || sampled && count + waiting < 2;
   const state = stale ? 'unknown' : down ? 'error' : issues.length ? 'warn'
     : checks.some(id => rows[id].state === 'unknown' && !rows[id].recoveredAt) ? 'unknown' : 'ok';
   const ready = !stale && data.session && required.every(passed)
     && (rows.bars.state === 'wait' || passed('bars'));
   return {at:data.at, session:data.session, stale, rows, state, issues:issues.length,
+    faults:issues.filter(id => rows[id].state === 'error').length,
     count, sampled, paperReady:ready, decisionEligible:false};
 }
 
@@ -131,6 +134,7 @@ async function quickHealth(root, body) {
   body.rows.quick = row;
   if (row.state !== 'ok') {
     body.issues++;
+    if (row.state === 'error') body.faults++;
     if (body.state === 'ok') body.state = 'warn';
   }
 }
