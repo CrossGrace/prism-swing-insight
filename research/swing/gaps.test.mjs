@@ -36,3 +36,34 @@ test('independent restarts have no pooled results or synthetic full return', () 
   assert.equal(out.symbols[ticker].results,undefined);
   assert.deepEqual(out.symbols[ticker].segments.map(s=>s.from),['2026-12-23','2026-12-25']);
 });
+
+import { observations, outcome } from './patterns.mjs';
+import { trials } from './study.mjs';
+import { R4 } from './core.mjs';
+for (const reason of ['HALT', 'NO_TRADE', 'UNKNOWN', 'COLLECT_FAIL']) {
+  test('elapsed gaps, labels and sensitivity share the same ' + reason + ' rule', () => {
+    const tape = [row(0), row(1), row(2)];
+    const day = tape[1];
+    day.bars.splice(10, 1);
+    day.gaps = [{minute:550, reason}];
+    day.missing = 1;
+    const proven = ['HALT','NO_TRADE'].includes(reason);
+    assert.equal(outcome(tape, 0, 541)?.kind, proven ? 'TIME' : undefined);
+    assert.equal(outcome([day,row(2),row(3)], 0, 550), null);
+    const report = trials(tape, R4, tape.map(() => null), [], 'forward', false);
+    assert.equal(report.results.price.reasons.includes('INCOMPLETE_MINUTES'), !proven);
+    day.bars[0].low = 90000;
+    day.bars.splice(90, 1);
+    day.gaps.push({minute:631, reason:'UNKNOWN'});
+    day.missing++;
+    const history = Array.from({length:25}, (_,i) => {
+      const d = row(0);
+      d.date = '2026-11-' + String(i + 1).padStart(2, '0');
+      d.bars[0].low = 99000;
+      return d;
+    });
+    const tapes = Object.fromEntries(codes.map(k => [k, [...history, day]]));
+    const signals = observations(tapes).filter(s => s.ticker === ticker);
+    assert.deepEqual(signals.map(s => s.at), proven ? [600] : []);
+  });
+}

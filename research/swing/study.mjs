@@ -317,7 +317,7 @@ export function trials(days, policy, features, scores, mode, pooled = true) {
     if (stats.n < 70) reasons.push('INSUFFICIENT_TRADES');
     if (!(stats.pnlMeanWonCI?.p025 > 0)) reasons.push('LOWER_BOUND');
     if (!(stats.withoutBest > 0)) reasons.push('WINNER_REMOVAL');
-    if (days.some((d) => d.missing)) reasons.push('INCOMPLETE_MINUTES');
+    if (!days.every(usable)) reasons.push('INCOMPLETE_MINUTES');
     results[name] = { ...stats, sensitivity, reasons, control };
   }
   const refs = results.pattern?.control ?? {};
