@@ -99,3 +99,38 @@ test('one missing chart cache raises one cause, never counts nine missing series
   assert.equal(report.groups[0].id,'fred');
   assert.equal(report.indicators['FRED.SP500'].error,'missing');
 });
+
+test('closing call requires fresh book evidence, normal connection and no positive halt or VI',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'prism-call-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  async function check(hm,changes={},cal=calendar,connected=true){
+    const stamp=date+'T'+hm+'+09:00', trade=date+'T13:01:00+09:00';
+    const quote={price:10,ask1:11,bid1:9,askQty1:1,bidQty1:1,receivedAt:trade,tradeAt:trade,
+      bookAt:stamp,vi:null,halted:false,...changes};
+    const session={date,open:cal.open,close:cal.close,continuousEnd:cal.continuousEnd??'15:20'};
+    await writeFile(join(root,'latest.json'),JSON.stringify({version:1,at:stamp,session,connected,
+      symbols:{'010060':quote}}),{mode:0o600});
+    return systemReport({...base,calendar:cal},{PRISM_FEED_ROOT:root},Date.parse(stamp));
+  }
+  for(const [hm,state] of [['15:19:59','warn'],['15:20:00','wait'],['15:29:59','wait'],['15:30:00','wait']]){
+    const result=await check(hm);
+    assert.equal(result.oci.feed.state,state);
+    assert.equal(result.oci.feed.vi,null);
+    assert.equal(result.groups.some(g=>g.id==='feed'),state==='warn');
+  }
+  for(const x of [{vi:true},{halted:true},{halted:null},{bookAt:null},{bookAt:at},{ask1:0},{askQty1:0}]){
+    assert.equal((await check('15:25:00',x)).oci.feed.state,'warn');
+  }
+  assert.equal((await check('15:25:00',{},calendar,false)).oci.feed.state,'warn');
+  const short={...calendar,open:'10:00',close:'14:00',continuousEnd:'13:50'};
+  assert.equal((await check('13:55:00',{},short)).oci.feed.state,'wait');
+  assert.equal((await check('13:49:59',{},short)).oci.feed.state,'warn');
+});
+
+test('deployment evidence covers only the four missed 22 December checks',()=>{
+  const rows=Object.fromEntries(['firstAuth','firstNxt','firstBalance','nxt'].map(k=>[k,
+    {...row('missing','unknown'),at:'2026-12-22T11:00:15+09:00'}]));
+  assert.equal(grouped({...base,rows},off,false)[0].state,'info');
+  rows.firstAuth.at='2026-12-23T08:06:15+09:00';
+  assert.equal(grouped({...base,rows},off,false)[0].state,'unknown');
+});
