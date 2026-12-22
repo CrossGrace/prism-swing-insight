@@ -19,7 +19,7 @@ test('selections are explicit, pinned, isolated and reversible without broker ac
   const store=open();
   const row=()=>open().snapshot().items.find(r=>r.ticker===sl);
   const update=(action,policy=row().policy,revision=row().revision)=>store.update({ticker:sl,action,policy,revision,...(action==='pin'?{sizing}:{})});
-  assert.deepEqual(store.snapshot().items.map(x=>x.ticker),['010060',sl,'005930']);
+  assert.deepEqual(store.snapshot().items.map(x=>x.ticker),['010060',sl]);
   assert.equal(row().policy,null);
   await assert.rejects(update('on'));
   await assert.rejects(update('pin','invalid'));
@@ -417,20 +417,20 @@ test('the live panel draws the state in words and offers no control',async t=>{
   assert.match(box.textContent,/5주 중 2주 체결/);
 });
 
-test('Samsung offers S1 with the replay values, and older policies are marked as past records',async t=>{
+test('Samsung stays paper-only with S1 replay values while existing live policies remain valid',async t=>{
   const root=mkdtempSync(join(tmpdir(),'prism-s1-'));
   t.after(()=>rmSync(root,{force:true,recursive:true}));
   const store=liveControl(root,async()=>sample);
-  const [oci,slRow,samsung]=store.snapshot().items;
-  assert.deepEqual(samsung.choices.map(c=>[c.id,!!c.archived]),[['s1',false],['r4',false],['base',true]]);
+  const [oci,slRow]=store.snapshot().items;
   for(const row of [oci,slRow]) assert.deepEqual(row.choices.filter(c=>c.archived).map(c=>c.id),['r3','base']);
-  const {id,name,...s1}=samsung.choices[0];
   const source=readFileSync(new URL('../tools/oci_r4.mjs',import.meta.url),'utf8').match(/const S1 = (\{.*\});/)[1];
-  assert.deepEqual(s1,new Function('R4','return '+source)({plan:samsung.choices[1]}));
-  await store.update({action:'pin',ticker:'005930',policy:'s1',revision:0,sizing});
-  const row=(await store.update({action:'on',ticker:'005930',policy:'s1',revision:1})).items[2];
-  assert.equal(row.policy,'s1');
-  assert.equal(row.changed,false);
+  const definition=readFileSync(new URL('../server/handlers/live-policy.mjs',import.meta.url),'utf8').match(/s1:(\{.*\}),/)[1];
+  const R4={plan:oci.choices[0]};
+  const {id,name,...s1}=new Function('R4','return '+definition)(R4);
+  assert.deepEqual(s1,new Function('R4','return '+source)(R4));
+  for(const ticker of ['005930','000660','009830','012330']){
+    for(const policy of ['s1','r4','base'])await assert.rejects(store.update({action:'pin',ticker,policy,revision:0,sizing}));
+  }
   await assert.rejects(store.update({action:'pin',ticker:sl,policy:'s1',revision:0,sizing}));
   // An existing R3 selection remains valid and unchanged.
   await store.update({action:'pin',ticker:sl,policy:'r3',revision:0,sizing});

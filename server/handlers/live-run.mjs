@@ -58,6 +58,10 @@ function order(v) {
     filled:filled!==null && filled<=qty?filled:null,state:text(v.state,32)};
 }
 
+// Only executor-defined block codes may leave the status file.
+const buyBlocks=new Set(('NOT_ARMED PREFLIGHT SYSTEM APPROVAL_ERROR UNTRACKED_FILES DECISION DAY_LOSS TOTAL_LOSS '+
+  'EXECUTOR_ERROR REVIEWED DATE EXITED HOURS PNL_UNKNOWN SELLING').split(' '));
+
 export function projectStatus(v,date,now) {
   requireValue(isObject(v) && v.version===1 && v.date===date && v.ticker===TICKER &&
     ['DRY_RUN','LIVE','HALTED'].includes(v.mode));
@@ -66,6 +70,8 @@ export function projectStatus(v,date,now) {
   const pnl=isObject(v.pnl)?v.pnl:{}, limits=isObject(v.limits)?v.limits:{};
   const reconcile=isObject(v.lastReconcile)?v.lastReconcile:{};
   return {date,at,mode:v.mode,armed:bool(v.armed),policy:text(v.policy,16),capitalCap:positive(v.capitalCap),
+    buyBlocks:Array.isArray(v.buyBlocks)&&v.buyBlocks.length<=buyBlocks.size&&v.buyBlocks.every(k=>buyBlocks.has(k))
+      ?v.buyBlocks:null,
     position:position(v.position),
     openOrders:Array.isArray(v.openOrders) && v.openOrders.length<=50?v.openOrders.map(order):null,
     pnl:Object.fromEntries(['realized','unrealized','day','total'].map(k=>[k,num(pnl[k])])),
@@ -259,13 +265,13 @@ async function research(root,mode,today) {
     requireValue(v.profile==='SWING-BLIND-v1' && v.mode===mode && v.holdout==='LOCKED' &&
       v.decisionEligible===false && ['INPUT_UNAVAILABLE','CONTINUE_CAPTURE'].includes(v.status));
     const symbols={};
-    for(const ticker of ['010060','005850','005930']) {
+    for(const ticker of ['010060','005850']) {
       const row=v.symbols?.[ticker], coverage=v.coverage?.[ticker];
       const ref=Object.fromEntries(['r4','s1'].map(id=>[id,performance(v.reference?.[ticker+id.toUpperCase()],true)]));
       const item=symbols[ticker]={reference:ref,missingMinutes:count(coverage?.missingMinutes),state:'insufficient'};
       if(v.status!=='CONTINUE_CAPTURE' || !row?.results || coverage?.complete!==true) continue;
       // These boundaries match research/swing/archive.mjs. Never label sealed observations as new.
-      const cutoff=ticker==='005930'?'2026-07-08':'2026-07-10';
+      const cutoff='2026-07-10';
       if(!day(row.from) || !day(row.through) || row.from>row.through || row.through>today ||
           (mode==='forward'?row.from<'2026-12-23':row.through>cutoff || row.from<'2025-12-22')){
         item.state='invalid';

@@ -173,6 +173,17 @@ function showSystem(add,body,{groups,oci,indicators},opened){
       '저장된 점검 결과입니다. 현재 주문 가능 여부는 별도로 확인해야 합니다.']);
 }
 
+export function titleSummary(rows,alternate){
+  const label=alternate?'대체 참고 자료':'참고 자료';
+  return ['08:33 한투(KIS) 뉴스 제목 · '+label,...Object.entries(names).map(([code,name])=>{
+    const row=rows[code];
+    if(!row)return name+' · 수집 미확인';
+    const n=row.count+'건';
+    const quality={OK:'양호',THIN:'부족',MISSING:'없음'}[row.quality];
+    return name+' · '+n+' · '+quality+' ('+row.quality+') · 자료 수신 '+clock(row.receivedAt);
+  })];
+}
+
 function showEvidence(add,body,data,panel,opened){
   const {orderSchedule:r,paperSummary:s,calendar,oci}=data;
   if(r?.state!=='EXPIRED'){
@@ -184,6 +195,12 @@ function showEvidence(add,body,data,panel,opened){
       '\n모의 보류와 별개로 실행될 수 있습니다.');
   }
   if(data.system)showSystem(add,body,data.system,opened);
+  if(data.system?.kisTitles){
+    const [heading,...rows]=titleSummary(data.system.kisTitles,!data.stale&&oci?.collect==='FAILED');
+    add(body,'h3',heading);
+    for(const row of rows)add(body,'p',row,'health-note');
+    add(body,'p','한국 시간 기준입니다. 모의 판단과 매매에는 사용하지 않습니다.','health-note');
+  }
   if(!s)return;
   add(body,'h3',summaryText(s)+' · OCI 종합 '+readiness(data));
   const table=add(body,'section',null,'evidence');

@@ -21,7 +21,6 @@ const archived=new Set(['r3','base']);
 const universe=[
   ['010060','OCI홀딩스',['r4','r3','base']],
   ['005850','에스엘',['r4','r3','base']],
-  ['005930','삼성전자',['s1','r4','base']],
 ];
 const requireState=ok=>{if(!ok) throw Error('conflict');};
 const valid=n=>Number.isSafeInteger(n) && n>=0;

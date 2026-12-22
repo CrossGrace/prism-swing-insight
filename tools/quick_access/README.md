@@ -16,3 +16,7 @@ Cloudflare가 HTTPS를 종료하며 URL은 터널을 새로 시작할 때 변경
 - 외부 경로 두 곳에서 비인증 요청 거부와 현재 서버의 응답을 확인한 뒤 ~/.config/prism-quick/url에 주소가 저장됩니다. 외부 점검은 계좌 조회를 호출하지 않습니다.
 - 서비스 확인은 systemctl --user status prism-quick-access로 합니다. 외부 경로만 끄려면 systemctl --user disable --now prism-quick-access를 사용합니다. 로컬 MCP는 별도로 유지됩니다. 터널 상태 파일이 없으면 미확인으로 표시합니다.
 - 검증은 MCP 가상환경에서 python -m pytest --confcutdir=tests tests/test_quick_access.py 및 Node 22에서 node --test tests/gui-health.test.mjs로 실행합니다.
+
+감시 에이전트에는 [전용 감시 인증](../status_mcp/README.md#감시-전용-연결)만 제공합니다.
+게이트웨이와 로컬 서버가 각각 권한을 검사하고, 일반 조회와 감시 요청은 각자 별도 도구 목록을 사용합니다.
+감시용 파일 추가·교체 시 두 서비스에 같은 값이 적용되어야 합니다. Quick Tunnel을 다시 시작하면 외부 주소가 바뀔 수 있습니다.

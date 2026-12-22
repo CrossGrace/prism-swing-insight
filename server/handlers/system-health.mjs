@@ -1,6 +1,7 @@
 // The dashboard, incident skill and MCP all read this public projection.
 // Never forward broker text, order references, positions, prices or approval files.
 import {closingCall,waitingForClose} from '../../dashboard/swing/gui/model.mjs';
+import {createHash} from 'node:crypto';
 import {lstat, readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {displayHistory} from './db1-indicators.mjs';
@@ -82,7 +83,12 @@ function runtime(run,day,now,trading,log,alert,cal){
   if(complete){
     for(const c of p.failed)preflight[c.ok===false?'failed':'unknown'].push(c.id);
   }else preflight.unknown=[...requiredChecks];
-  return {feed,executor,preflight,ledger:log,alert};
+  const fresh=valid&&recent(valid,now,180);
+  const hit=s.limits?.hit;
+  const monitor={held:fresh?bool(s.position?.held):null,
+    limitHit:!fresh?null:hit===null?'NONE':['DAY','TOTAL'].includes(hit)?hit:null,
+    buyBlocks:fresh?s.buyBlocks:null};
+  return {feed,executor,preflight,ledger:log,alert,monitor};
 }
 
 const priority=['error','warn','unknown','info'];
@@ -152,6 +158,85 @@ export function grouped(body,oci,trading){
   return [...groups.values()].sort((a,b)=>priority.indexOf(a.state)-priority.indexOf(b.state));
 }
 
+// Match tools/kis_titles.py for the three daily symbols only.
+const titleWords={'010060':['oci','폴리실리콘'],'005850':['에스엘','자동차부품','헤드램프'],'005930':['삼성전자','반도체']};
+function titlePacket(raw){
+  // The Python writer sorts keys and preserves floats (100.0) and long integer flows.
+  // Retain those exact source tokens and reject duplicate keys before hashing.
+  const packet=JSON.parse(raw,(key,value,ctx)=>{
+    if(['value','foreign','institution'].includes(key)&&Number.isFinite(value))return JSON.rawJSON(ctx.source);
+    if(value&&typeof value==='object'&&!Array.isArray(value)){
+      if(Object.keys(value).some((k,i,keys)=>i>0&&keys[i-1]>=k))throw Error('unsorted packet');
+    }
+    return value;
+  });
+  if(raw!==JSON.stringify(packet)||!/^[a-f0-9]{64}$/.test(packet.inputHash))return null;
+  const {inputHash,...body}=packet;
+  return createHash('sha256').update(JSON.stringify(body)).digest('hex')===inputHash?body:null;
+}
+
+// R1 display only. Reject reconstructed packets, future data and inconsistent counts.
+// A missing title source must never block the rest of the preopen checks.
+async function titleSummary(root,day,previous,now){
+  if(!root)return null;
+  const cutoff=day+'T08:33:00+09:00';
+  async function read(code){
+    try{
+      const v=titlePacket(await privateText(join(root,day,code+'.json'),1000000));
+      if(!v)return null;
+      const {quality:q,receivedAt:at,titles}=v;
+      const stamp=s=>typeof s==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?\+09:00$/.test(s)&&
+        Number.isFinite(Date.parse(s));
+      if(v.version!==1||v.origin!=='live'||v.decisionEligible!==false||v.ticker!==code||
+          v.day!==day||v.cutoff!==cutoff||!Array.isArray(titles)||titles.length>200||
+          !previous||previous>=day||v.numbers?.length!==1||v.numbers[0].id!=='KIS.0001'||
+          v.numbers[0].observedDay!==previous||v.flows?.length!==1||v.flows[0].day!==previous||
+          q.titles!==titles.length||q.tagged!==q.titles)return null;
+      if(at!==null||q.titles){
+        if(!stamp(at)||!at.startsWith(day)||Date.parse(at)<Date.parse(cutoff)||Date.parse(at)>now||
+            Date.parse(at)>=Date.parse(day+'T08:35:00+09:00'))return null;
+      }
+      const ids=new Set(),texts=new Set();
+      let hits=0;
+      for(const t of titles){
+        if(Object.keys(t).join()!=='id,publishedAt,tagged,title'||t.tagged!==true||
+           typeof t.id!=='string'||!t.id||t.id.trim()!==t.id||ids.has(t.id)||
+           typeof t.title!=='string'||!t.title||t.title.trim().replace(/\s+/gu,' ')!==t.title||texts.has(t.title)||
+           !stamp(t.publishedAt)||t.publishedAt.includes('.')||Date.parse(t.publishedAt)>Date.parse(cutoff)||
+           Date.parse(t.publishedAt)<=Date.parse(previous+'T08:33:00+09:00'))return null;
+        ids.add(t.id);
+        texts.add(t.title);
+        const text=t.title.toLowerCase().replaceAll(' ','');
+        if(titleWords[code].some(word=>text.includes(word)))hits++;
+      }
+      const quality=titles.length>=3&&2*hits>=titles.length?'OK':titles.length?'THIN':'MISSING';
+      if(q.nameHit!==hits||q.status!==quality)return null;
+      return {count:q.titles,quality:q.status,receivedAt:at};
+    }catch{return null;}
+  }
+  return Object.fromEntries(await Promise.all(Object.keys(tickers).map(async code=>[code,await read(code)])));
+}
+
+// The writer publishes immutable files by atomic replacement. Cache only the
+// publication metadata, never the study contents or security-sensitive fields.
+const publications=new Map();
+async function eveningReport(root,day,now,failed){
+  async function read(mode){
+    if(!root||!day)return null;
+    try{
+      const file=join(root,mode+'.json'),s=await lstat(file);
+      const key=[file,s.dev,s.ino,s.ctimeMs,s.size,day].join(':');
+      if(publications.get(mode)?.key===key)return publications.get(mode).status;
+      const v=JSON.parse(await privateText(file,32000000));
+      if(v.profile!=='SWING-BLIND-v1'||v.holdout!=='LOCKED'||v.decisionEligible!==false||v.mode!==mode||
+          !today(v.archivedAt,day,now)||!v.digest||!['INPUT_UNAVAILABLE','CONTINUE_CAPTURE'].includes(v.status))return null;
+      publications.set(mode,{key,status:v.status});
+      return v.status;
+    }catch{return null;}
+  }
+  return {day,serviceFailed:failed===true?true:null,development:await read('development'),forward:await read('forward')};
+}
+
 export async function systemReport(body,env,now=Date.now()){
   const day=kst(now).slice(0,10), hm=kst(now).slice(11,16), cal=body.calendar;
   const trading=!body.stale&&body.session&&cal?.day===day&&hm>=cal.open&&hm<cal.close;
@@ -173,5 +258,8 @@ export async function systemReport(body,env,now=Date.now()){
   }
   const counts=Object.fromEntries(priority.map(k=>[k,groups.filter(g=>g.state===k).length]));
   const state=counts.error?'error':body.stale||body.calendarUnknown?'unknown':counts.warn?'warn':counts.unknown?'unknown':'ok';
-  return {version:1,at:body.at,state,counts,groups,oci,indicators};
+  const eveningDay=body.session&&cal?.close&&hm>=cal.close?day:cal?.previous??null;
+  const evening=await eveningReport(env.PRISM_SWING_RESEARCH_ROOT,eveningDay,now,body.rows.services?.values?.eveningFailed);
+  const kisTitles=await titleSummary(env.PRISM_KIS_TITLES_ROOT,day,cal?.previous,now);
+  return {version:1,at:body.at,state,counts,groups,oci,indicators,kisTitles,evening};
 }
