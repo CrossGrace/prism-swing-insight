@@ -36,7 +36,8 @@ function fixture(t, full = false) {
   const research = create('research',targets,{minute_research:1,watch_prices:1,research_only:1});
   const receipts = create('receipts',[]);
   receipts.exec(`CREATE TABLE onboard_minutes(ticker,day,expected,received,no_trade,auction,labels_hash);
-    CREATE TABLE daily_bars(ticker,day,payload,origin,decision_eligible)`);
+    CREATE TABLE daily_bars(ticker,day,payload,origin,decision_eligible);
+    CREATE TABLE market_pages(key TEXT PRIMARY KEY,payload,hash,received)`);
   const wire = primary.prepare("INSERT INTO db1_raw VALUES(?,'kis',?,?,?,?,NULL,?,?,'receipt')");
   const insert = primary.prepare("INSERT INTO db1_bars VALUES(?,?,?,?,?,'unadjusted',?,?,?,?,'receipt',?)");
   const stock = json({close:'99',high:'100',low:'90',open:'98',volume:'4'});
@@ -130,8 +131,18 @@ function researchRows(research,receipts) {
   const wire = research.prepare("INSERT INTO db1_raw VALUES(?,'kis',?,?,?,?,NULL,?,?,'receipt')");
   const daily = receipts.prepare("INSERT INTO daily_bars VALUES(?,?,?,'reconstructed',0)");
   const marker = receipts.prepare('INSERT INTO onboard_minutes VALUES(?,?,?,?,?,?,?)');
+  const page = receipts.prepare('INSERT INTO market_pages VALUES(?,?,?,?)');
+  const days = dates.filter(d => d >= '2026-05-13');
   for (const code of targets) {
-    for (const date of dates.filter(d => d >= '2026-05-13')) {
+    for (let i=0; i<days.length; i+=90) {
+      const batch = days.slice(i,i+90);
+      const payload = json(Object.fromEntries(batch.map(d => [d,{
+        acml_vol:'150',flng_cls_code:'00',mod_yn:'N',prtt_rate:'0.00',revl_issu_reas:'',
+        stck_bsop_date:d.replaceAll('-',''),stck_clpr:'101',stck_hgpr:'110',stck_lwpr:'90',stck_oprc:'100',
+      }])));
+      page.run(sha(json(['daily',code,batch])),payload,sha(payload),'2026-12-22T21:59:00.000000+00:00');
+    }
+    for (const date of days) {
       const labels = [];
       for (let i=0;i<61;i++) {
         const label = i === 60 ? '100000' : '09'+String(i).padStart(2,'0')+'00';
@@ -147,7 +158,7 @@ function researchRows(research,receipts) {
         const bar = json({close:'99',high:'110',low:'90',open:'100',volume:'2'});
         insert.run(id,code,start,end,rev,i===1?null:bar,i===1?0:1,end,end);
       }
-      daily.run(code,date,json({close:101}));
+      daily.run(code,date,json({close:101,high:110,low:90,open:100,volume:150}));
       marker.run(code,date,61,date==='2026-08-11'?59:60,1,101,sha(json([code,date,101,labels])));
     }
   }
@@ -265,4 +276,41 @@ test('an archive without db1_raw is refused only on the verified v2 path', t => 
   assert.throws(() => extractV2(opts), /DEVELOPMENT_RECEIPT/);
   const legacy = bars(primary,'005850','1m','2026-05-12','2026-05-12');
   assert.equal(legacy.get('2026-05-12')[0].close,99);
+});
+
+test('validation rejects future, impossible or published receipts and corrupted daily provenance',async t => {
+  const {opts,research,receipts} = fixture(t);
+  const {issue,extractV2} = await simulatedClaim(t);
+  const dev = extractV2(opts);
+  researchRows(research,receipts);
+  const run = () => extractV2({...opts,stage:'validation',claim:issue(dev.inputHash)});
+  const match = "symbol='000660' AND start LIKE '2026-08-11%'";
+  const invalid = ['2999-01-01T00:00:00.000000+00:00','2026-11-31T00:00:00.000000+00:00',
+    '2026-12-23T00:00:00.000001+00:00','2026-05-01T00:00:00.000000+00:00'];
+  for (const time of invalid) {
+    research.prepare('UPDATE db1_bars SET written=? WHERE '+match).run(time);
+    assert.throws(run,/RESEARCH_RECEIPT/,time);
+  }
+  research.exec('UPDATE db1_bars SET written=end WHERE '+match);
+  research.exec('UPDATE db1_raw SET published=seen WHERE id IN (SELECT id FROM db1_bars WHERE '+match+')');
+  assert.throws(run,/RESEARCH_RECEIPT/);
+  research.exec('UPDATE db1_raw SET published=NULL');
+  for (const time of invalid) {
+    receipts.prepare('UPDATE market_pages SET received=? WHERE rowid=1').run(time);
+    assert.throws(run,/RESEARCH_DAILY/,time);
+  }
+  receipts.exec("UPDATE market_pages SET received='2026-12-22T20:00:00+00:00' WHERE rowid=1");
+  receipts.exec("UPDATE daily_bars SET payload=json_set(payload,'$.volume',151) WHERE rowid=1");
+  assert.throws(run,/RESEARCH_CLOSE/);
+  const original = receipts.prepare('SELECT payload FROM market_pages WHERE rowid=1').get().payload;
+  for (const patch of [{stck_bsop_date:'20261131'},{mod_yn:'Y'},{stck_hgpr:'89'}]) {
+    const data = JSON.parse(original);
+    Object.assign(data['2026-05-13'],patch);
+    receipts.prepare('UPDATE market_pages SET payload=?,hash=? WHERE rowid=1').run(json(data),sha(json(data)));
+    assert.throws(run,/RESEARCH_DAILY/);
+  }
+  receipts.exec("UPDATE market_pages SET hash='invalid' WHERE rowid=1");
+  assert.throws(run,/RESEARCH_DAILY_PAGE/);
+  receipts.exec("UPDATE market_pages SET key='unmatched' WHERE rowid=1");
+  assert.throws(run,/RESEARCH_DAILY_PAGE/);
 });

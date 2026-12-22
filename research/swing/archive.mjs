@@ -107,7 +107,7 @@ function blockedDays(db, ticker, now, audit) {
 
 // DB1 timestamps must round-trip exactly, including calendar dates and six
 // fractional digits. Backfill can arrive after the session but never after export.
-function canonicalTime(value) {
+export function canonicalTime(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}\+00:00$/.test(value)) return false;
   const date = new Date(value);
   return Number.isFinite(date.valueOf()) && date.toISOString().slice(0,23) === value.slice(0,23);

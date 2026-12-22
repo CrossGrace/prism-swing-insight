@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { consumeClaim, bindValidation } from './evaluation-lock.mjs';
 import { DatabaseSync } from 'node:sqlite';
-import { codes, gapsFor, ingest, sessionRange, start, usable, verifiedCalendar } from './archive.mjs';
+import { canonicalTime, codes, gapsFor, ingest, sessionRange, start, usable, verifiedCalendar } from './archive.mjs';
 import { patternV2Input } from './patterns.mjs';
 
 const targets = JSON.parse(readFileSync(new URL('./universe.json',import.meta.url))).symbols
@@ -17,8 +17,6 @@ const two = n => String(n).padStart(2,'0');
 const minuteOf = t => 60 * Number(t.slice(0,2)) + Number(t.slice(3,5));
 const utc = (date, minute) => new Date(Date.parse(date)+(minute-540)*60000)
   .toISOString().replace('Z','000+00:00');
-const stamp = t => typeof t === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}\+00:00$/.test(t)
-  && Number.isFinite(Date.parse(t));
 
 function snapshot(file, read) {
   const db = new DatabaseSync(file,{readOnly:true});
@@ -32,7 +30,7 @@ function snapshot(file, read) {
 
 // Form one immutable vintage per observed day. A late correction (even a
 // backdated write) cannot alter the index used on the next trading morning.
-function priorIndex(file, sessions) {
+function priorIndex(file, sessions, asOf) {
   if (!file) return {};
   return snapshot(file, db => {
     const config = verifiedCalendar(db);
@@ -46,15 +44,16 @@ function priorIndex(file, sessions) {
     const result = {};
     for (const [i,{date,open,close}] of sessions.slice(0,-1).entries()) {
       const end = utc(date,minuteOf(close)), cutoff = utc(sessions[i+1].date,513);
-      const [r,other] = query.all(end,cutoff,cutoff);
+      const bound = cutoff < asOf ? cutoff : asOf;
+      const [r,other] = query.all(end,bound,bound);
       if (!r || !r.confirmed) continue;
       const natural = JSON.stringify(['INDEX.KOSPI','1d',utc(date,minuteOf(open)),end,'index_reported']);
       assert(!(other && other.available === r.available && other.seen === r.seen) &&
         r.confirmed === 1 && r.basis === 'index_reported' && r.start === utc(date,minuteOf(open)) &&
         r.source === 'kis' && r.rawOrigin === 'live' && r.rawAvailable === r.available &&
-        [r.seen,r.available,r.written].every(stamp) && end <= r.seen && r.seen <= r.available &&
+        [r.seen,r.available,r.written].every(canonicalTime) && end <= r.seen && r.seen <= r.available &&
         r.available <= r.written && (r.published === null ||
-          (stamp(r.published) && end <= r.published && r.published <= r.seen)) &&
+          (canonicalTime(r.published) && end <= r.published && r.published <= r.seen)) &&
         r.natural_key === natural && r.revision === r.rawRevision && hash(r.body) === r.hash &&
         r.id === digest(['kis',natural,r.revision,r.hash,'live']), 'INDEX_RECEIPT');
       const bar = JSON.parse(r.ohlcv), raw = JSON.parse(r.body);
@@ -80,9 +79,43 @@ function pack(stage, sets, coverage, kospi) {
     digest:checksum.digest('hex'),decisionEligible:false};
 }
 
+// Daily rows are projections. Recover the exact bounded pages written by
+// reconstruct.daily and check each projection against the source and auction.
+function dailyEvidence(receipts, code, sessions, asOf) {
+  const query = receipts.prepare('SELECT payload,hash,received FROM market_pages WHERE key=?');
+  const result = new Map();
+  for (let i=0; i<sessions.length; i+=90) {
+    const batch = sessions.slice(i,i+90);
+    const dates = batch.map(s => s.date);
+    const page = query.get(digest(['daily',code,dates]));
+    assert(page && typeof page.payload === 'string' && hash(page.payload) === page.hash &&
+      typeof page.received === 'string', 'RESEARCH_DAILY_PAGE');
+    // Python datetime.isoformat() omits fractional digits at exact seconds.
+    const received = page.received.replace(/(T\d\d:\d\d:\d\d)\+00:00$/, '$1.000000+00:00');
+    const lastSession = batch.at(-1);
+    assert(canonicalTime(received) && received <= asOf &&
+      received >= utc(lastSession.date,minuteOf(lastSession.close)), 'RESEARCH_DAILY_TIME');
+    const data = JSON.parse(page.payload);
+    assert(JSON.stringify(data) === page.payload, 'RESEARCH_DAILY_PAGE');
+    assert.deepEqual(Object.keys(data), dates, 'RESEARCH_DAILY_RANGE');
+    for (const date of dates) {
+      const raw = data[date];
+      assert(raw?.stck_bsop_date === date.replaceAll('-','') && ['00','05'].includes(raw.flng_cls_code) &&
+        raw.prtt_rate === '0.00' && raw.mod_yn === 'N' && raw.revl_issu_reas === '', 'RESEARCH_DAILY_DATE');
+      const values = [raw.stck_oprc,raw.stck_hgpr,raw.stck_lwpr,raw.stck_clpr,raw.acml_vol];
+      assert(values.every(v => typeof v === 'string' && /^\+?[0-9]{1,18}$/.test(v) &&
+        Number.isSafeInteger(Number(v)) && Number(v) > 0), 'RESEARCH_DAILY_VALUES');
+      const [open,high,low,close,volume] = values.map(Number);
+      assert(low <= Math.min(open,close) && high >= Math.max(open,close), 'RESEARCH_DAILY_VALUES');
+      result.set(date,{close,high,low,open,volume});
+    }
+  }
+  return result;
+}
+
 // Same winning KIS receipts and daily fingerprint as onboard.minute_receipt.
 // Restrict both SQL sides before decoding any payloads.
-function validationSets(db, receipts, sessions) {
+function validationSets(db, receipts, sessions, asOf) {
   const cfg = verifiedCalendar(db);
   assert(cfg.minute_research === 1 && cfg.watch_prices === 1 && cfg.research_only === 1 &&
     cfg.coverage.from <= first && cfg.coverage.to >= last, 'RESEARCH_ARCHIVE');
@@ -93,7 +126,7 @@ function validationSets(db, receipts, sessions) {
       count(*) OVER (PARTITION BY end,available) AS ties
     FROM db1_bars WHERE symbol=? AND interval='1m' AND origin='receipt'
       AND end>? AND end<=? AND start>=? AND start<?)
-    SELECT b.*,r.source,r.seen,r.body,r.hash,r.natural_key,r.revision rawRevision,r.available rawAvailable
+    SELECT b.*,r.source,r.seen,r.published,r.body,r.hash,r.natural_key,r.revision rawRevision,r.available rawAvailable
     FROM ranked b LEFT JOIN db1_raw r ON r.id=b.id AND r.origin='receipt'
     WHERE rn=1 ORDER BY end`);
   const markers = receipts.prepare(`SELECT m.*,d.payload,d.origin,d.decision_eligible
@@ -103,13 +136,14 @@ function validationSets(db, receipts, sessions) {
   for (const code of targets) {
     const rows = markers.all(code,first,last);
     assert.deepEqual(rows.map(r => r.day), sessions.map(s => s.date), 'RESEARCH_INCOMPLETE');
+    const daily = dailyEvidence(receipts,code,sessions,asOf);
     const validation = [], gaps = [];
     let priorCompleteClose;
     for (const [i,{date,open,close}] of sessions.entries()) {
       const sessionStartMinute = minuteOf(open), continuousLast = minuteOf(close)-11;
       const m = rows[i];
       assert(m.origin === 'reconstructed' && m.decision_eligible === 0 &&
-        Number.isSafeInteger(m.auction) && m.auction > 0 && JSON.parse(m.payload).close === m.auction,
+        m.payload === JSON.stringify(daily.get(date)) && daily.get(date).close === m.auction,
         'RESEARCH_CLOSE');
       const count = continuousLast-sessionStartMinute+1;
       const labels = Array.from({length:count}, (_,j) => {
@@ -125,7 +159,8 @@ function validationSets(db, receipts, sessions) {
         assert(r.ties === 1 && pair && !pair[1] && r.start === utc(date,minute) && r.end === utc(date,minute+1) &&
           r.basis === 'unadjusted' && r.source === 'kis' && r.natural_key === natural &&
           r.end <= r.seen && r.seen === r.available && r.rawAvailable === r.available &&
-          r.available <= r.written && stamp(r.seen) && stamp(r.written) &&
+          r.available <= r.written && r.written <= asOf && r.published === null &&
+          canonicalTime(r.seen) && canonicalTime(r.written) &&
           r.rawRevision === r.revision && hash(r.body) === r.hash &&
           hash('['+JSON.stringify(natural)+','+r.body+','+JSON.stringify(r.seen)+']') === r.revision &&
           digest(['kis',r.revision]) === r.id, 'RESEARCH_RECEIPT');
@@ -167,10 +202,12 @@ export function extractV2(options) {
   assert(stage === 'development' || claim, 'RESEARCH_LOCKED');
   assert.deepEqual(codes,['005850','005930','010060']);
   assert.deepEqual(targets,['000660','009830','012330']);
-  const {sets,coverage,calendar} = ingest(options.primaryFile,'development-v2',options.now);
+  const now = options.now ?? new Date();
+  const asOf = now.toISOString().replace('Z','000+00:00');
+  const {sets,coverage,calendar} = ingest(options.primaryFile,'development-v2',now);
   assert(codes.every(k => sets[k].learn.length > 61), 'DEVELOPMENT_WARMUP');
   const {kospiFile} = options;
-  const kospi = priorIndex(kospiFile,sessionRange(calendar,start,developmentEnd));
+  const kospi = priorIndex(kospiFile,sessionRange(calendar,start,developmentEnd),asOf);
   const development = pack('development',sets,coverage,kospi);
   if (stage === 'development') return development;
 
@@ -180,8 +217,8 @@ export function extractV2(options) {
   const sessions = sessionRange(calendar,first,last);
   assert(sessions[60]?.date === '2026-08-10' && sessions[61]?.date === '2026-08-11','VALIDATION_WARMUP');
   const result = snapshot(options.researchFile,db => snapshot(options.receiptsFile,receipts =>
-    validationSets(db,receipts,sessions)));
-  const extra = priorIndex(kospiFile,sessions.filter(s => s.date >= developmentEnd));
+    validationSets(db,receipts,sessions,asOf)));
+  const extra = priorIndex(kospiFile,sessions.filter(s => s.date >= developmentEnd),asOf);
   const snapshotV2 = pack('validation',{...sets,...result.sets},{...coverage,...result.coverage},{...kospi,...extra});
   bindValidation(claim,snapshotV2);
   return snapshotV2;
