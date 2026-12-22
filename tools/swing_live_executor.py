@@ -840,7 +840,9 @@ def main(argv=None):
         else:
             ex = practice_executor(cfg, args.practice_amount, clock)
             print(ex.day, f'연습 모드입니다. 연습 금액 {args.practice_amount:,}원이며 실제 주문은 없습니다.', flush=True)
+        from tools.swing_session import watchdog
         while not ex.step():
+            watchdog()
             time.sleep(cfg.interval)
         return 0 if ex.s.ended and not ex.s.halt else 3
 
