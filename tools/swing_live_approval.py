@@ -26,6 +26,32 @@ def rules(cfg):
                 revision=digest([digest((REPO/name).read_text()) for name in sources]))
 
 
+def publish_authority(root, now, event, *, reason=None):
+    """Display evidence only. No account, rule, token or amount. Never a trading input."""
+    path = root/'approval-status.json'
+    old = control(path) or {}
+
+    def prior(key):
+        try:
+            value = datetime.fromisoformat(old[key])
+            if value <= now:
+                return value.isoformat()
+        except (KeyError, TypeError, ValueError):
+            pass
+        return None
+
+    record = dict(version=1, ticker='010060', at=now.isoformat(), event=event,
+                  standingAt=prior('standingAt'), dailyAt=prior('dailyAt'), revokedAt=prior('revokedAt'),
+                  verifiedAt=prior('verifiedAt'))
+    if event in ('STANDING', 'PREPARED', 'DAILY'):
+        record['verifiedAt'] = now.isoformat()
+        record['standingAt' if event == 'STANDING' else 'dailyAt'] = now.isoformat()
+    else:
+        require(event == 'INVALIDATED')
+        record.update(revokedAt=now.isoformat(), reason=reason)
+    save(path, record)
+
+
 def invalidate(root, now, reason):
     """Persist a cutoff separately. Never edit, create or remove the user's standing approval."""
     path = root/'revoked.json'
@@ -38,6 +64,7 @@ def invalidate(root, now, reason):
                 for f in (root/'standing.json', root/now.date().isoformat()/'arm.json')):
             return
     save(path, dict(at=now.isoformat(), reason=reason))
+    publish_authority(root, now, 'INVALIDATED', reason=reason)
 
 
 def active_since(root, now, at):
@@ -89,4 +116,5 @@ def approve(cfg, account, clock, again, ask=input):
     active_since(cfg.root, now, now.isoformat())
     save(cfg.root/'standing.json', dict(version=1, at=now.isoformat(), rules=snapshot,
                                         binding=account, reapproved=again))
+    publish_authority(cfg.root, now, 'STANDING')
     print('상시 승인을 기록했습니다. 당일 금액 확정과 모든 장전 점검 통과가 필요합니다.')

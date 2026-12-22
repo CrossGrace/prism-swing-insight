@@ -19,7 +19,7 @@ from mi_service.store import KST, digest, encode, require
 from tools import swing_health as h
 from tools import pointb_local
 from tools.pointb_local import save
-from tools.swing_live_approval import active_since, approve, interactive, invalidate, private, revoke, standing
+from tools.swing_live_approval import active_since, approve, interactive, invalidate, private, publish_authority, revoke, standing
 from tools.swing_live_broker import PracticeBroker
 from tools.swing_live_ledger import BUY, LIVE, PRACTICE, SELL, Ledger, State, books, control, exposed, previous
 from tools.swing_live_policy import ONE_SHARE, R4, Config, engine, minutes, stored_decision
@@ -885,6 +885,7 @@ def freeze(cfg, path, now, account, policy, cash, held, price, again, consent=No
         f.write(encode(snapshot))
         f.flush()
         os.fsync(f.fileno())
+    publish_authority(cfg.root, now, 'PREPARED' if consent else 'DAILY')
     print('오늘 승인을 기록했습니다. 장전 판정이 GO여야 주문이 나갑니다.')
 
 
