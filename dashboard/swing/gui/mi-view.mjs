@@ -100,3 +100,203 @@ export function renderMi(mi, params, change, {add, panel, button}) {
   pages(history, 'offset', mi.previousNext);
   return observer;
 }
+
+// The macro selection belongs to the market. Issuer dates belong to individual symbols.
+const researchState = {tab:'macro', dates:new Map(), series:'FRED.SP500', category:'all'};
+const categories = {company:'기업·실적', markets:'시장·위험', sector:'업종·공급망', policy:'정책·공시'};
+const marketSections = {overnight:'해외 시장', events:'주요 일정', domestic:'국내 시장'};
+const kst = time => Number.isFinite(Date.parse(time)) ? stamp(time).slice(0,16) + ' KST' : '시각 미확인';
+
+function reportText(add,card,text) {
+  const p=add(card,'p');
+  for(const part of text.split(/(\[web:\d+\])/g)) {
+    if(/^\[web:\d+\]$/.test(part)) add(p,'sup',part.replace('web:',''));
+    else p.append(part);
+  }
+}
+
+function companyReports(data) {
+  const w=data.watch;
+  const reports=new Map();
+  for(const entry of [w.company,...(w.history??[])]) {
+    if(!entry?.date || reports.has(entry.date)) continue;
+    reports.set(entry.date,{...entry, label:({reference:'공시 기준',preopen:'장전 수집',late:'개장 후 수집'})[entry.phase]??'저장 자료'});
+  }
+  if(data.ticker==='010060') for(const b of data.oci?.reference??[]) {
+    if(b.scope!=='KR.010060') continue;
+    reports.set(b.market_date,{date:b.market_date,received:b.inserted_at,
+      label:b.origin==='reconstructed'?'사후 복원':'참고용',
+      sections:b.items.map(i=>({id:i.section,summary:i.text}))});
+  }
+  return [...reports.values()].sort((a,b)=>b.date.localeCompare(a.date));
+}
+
+function researchDate(ui,box,title,rows,key,draw) {
+  const {add,button}=ui;
+  const head=add(box,'div',null,'brief-head');
+  const titleBox=add(head,'div');
+  add(titleBox,'h2',title);
+  const meta=add(titleBox,'small');
+  const dates=add(head,'div',null,'brief-dates');
+  const prev=button(dates,'‹',()=>select(index+1));
+  prev.setAttribute('aria-label','이전 자료');
+  const picker=add(dates,'select');
+  picker.setAttribute('aria-label',title+' 기준일');
+  rows.forEach((r,i)=>add(picker,'option',r.date+(i===0?' · 최신':'')).value=r.date);
+  const next=button(dates,'›',()=>select(index-1));
+  next.setAttribute('aria-label','다음 자료');
+  const body=add(box,'div');
+  let index;
+  function select(i) {
+    index=i;
+    const row=rows[i];
+    picker.value=row.date;
+    prev.disabled=i===rows.length-1;
+    next.disabled=i===0;
+    researchState.dates.set(key,i===0?null:row.date);
+    meta.textContent=row.label+' · 저장 '+kst(row.received)+' · '+rows.length+'일분';
+    body.replaceChildren();
+    draw(body,row);
+  }
+  picker.onchange=()=>select(picker.selectedIndex);
+  select(Math.max(0,rows.findIndex(r=>r.date===researchState.dates.get(key))));
+}
+
+function indicatorBoard(ui,root,series) {
+  const {add,button}=ui;
+  const box=add(root,'section',null,'indicator-board');
+  const heading=add(box,'div',null,'indicator-head');
+  add(heading,'h2','시장 지표');
+  add(heading,'small','FRED · 최신 관측일 기준');
+  if(!series) { add(box,'p','저장한 지표를 조회하지 못했습니다.','mi-warning'); return; }
+  const grid=add(box,'div',null,'indicator-layout');
+  const menu=add(grid,'div',null,'indicator-list');
+  const graph=add(grid,'div',null,'mi indicator-plot');
+  const keys=Object.keys(seriesOptions).filter(id=>id.startsWith('FRED.'));
+  const available=keys.filter(id=>series[id]?.length);
+  const buttons=new Map();
+  let observer;
+  function select(id) {
+    observer?.disconnect();
+    graph.replaceChildren();
+    researchState.series=id;
+    for(const [key,el] of buttons) el.setAttribute('aria-pressed',String(id===key));
+    add(graph,'h3',seriesOptions[id]);
+    const chart=series[id].map(r=>({day:r.date,entity:id,slot:'1d',payload:r}));
+    observer=plot(add,graph,{chart,series:id,date:chart[0].day},({payload:r})=>
+      ['FRED',r.origin==='reconstructed'?'사후 복원':'수신 자료',r.report&&'자료 기준일 '+r.report,
+        '저장 '+kst(r.received)].filter(Boolean).join(' · '));
+  }
+  for(const id of keys) {
+    const item=button(menu,'',()=>select(id));
+    buttons.set(id,item);
+    const r=series[id]?.[0];
+    add(item,'span',seriesOptions[id]);
+    if(!r) { item.disabled=true; add(item,'b','미수록'); continue; }
+    const unit=id==='FRED.DEXKOUS'?'원':/^FRED\.(DGS2|DGS10|UNRATE|DFEDTARU)$/.test(id)?'%':'';
+    add(item,'b',r.value.toLocaleString('ko-KR',{maximumFractionDigits:4})+unit);
+    const stale=r.status==='stale';
+    add(item,'small',r.date+(stale?' · 지연':''),stale?'is-stale':'');
+  }
+  if(available.length) select(available.includes(researchState.series)?researchState.series:available[0]);
+  else add(graph,'p','표시할 관측값이 없습니다.');
+  return {disconnect(){observer?.disconnect();}};
+}
+
+function macroView(ui,root,w) {
+  const {add}=ui;
+  const box=add(root,'section',null,'brief-box');
+  const rows=w.macro?.filter(b=>b.scope==='GLOBAL').map(b=>({date:b.market_date,received:b.inserted_at,
+    label:b.origin==='reconstructed'?'사후 복원':'공통 자료',items:b.items})).sort((a,b)=>b.date.localeCompare(a.date));
+  if(rows?.length) researchDate(ui,box,'거시경제 요약',rows,'macro',(body,row)=>{
+    const cards=add(body,'div',null,'brief-cards');
+    for(const [id,name] of Object.entries(marketSections)) {
+      const text=row.items.find(i=>i.section===id)?.text;
+      const card=add(cards,'article',null,text?'':'brief-missing');
+      const head=add(card,'h3');
+      add(head,'span',name);
+      if(!text) add(head,'small','미수록');
+      reportText(add,card,text||'이 날짜에 확인된 자료가 없습니다.');
+    }
+  });
+  else add(box,'p',rows?'최근 120일간 공통 자료가 없습니다.':'거시경제 요약을 조회하지 못했습니다.','mi-warning');
+  return indicatorBoard(ui,root,w.indicators);
+}
+
+function companyView(ui,root,data) {
+  const {add,button,ticker}=ui;
+  const box=add(root,'section',null,'brief-box company-brief');
+  const title=data.watch.name??ticker.selectedOptions[0]?.textContent??data.ticker;
+  const rows=companyReports(data);
+  if(!rows.length) {
+    add(box,'h2',title+' · 기업자료');
+    const failed=data.watch.history===null || (data.ticker==='010060' && data.oci?.reference==null);
+    add(box,'p',failed?'기업자료를 조회하지 못했습니다.':'이 종목에 저장된 기업자료가 없습니다.');
+    button(box,'공통 거시경제 보기',()=>ui.switchTab('macro'));
+    return;
+  }
+  researchDate(ui,box,title,rows,data.ticker,(body,row)=>{
+    const layout=add(body,'div',null,'company-layout');
+    const nav=add(layout,'div',null,'company-filter');
+    const articles=add(layout,'div',null,'company-articles');
+    const entries=Object.entries(categories);
+    const buttons=new Map();
+    function showCategory(key) {
+      researchState.category=key;
+      for(const [id,b] of buttons) b.setAttribute('aria-pressed',String(id===key));
+      articles.replaceChildren();
+      for(const [id,name] of entries) {
+        if(key!=='all' && id!==key) continue;
+        const card=add(articles,'article');
+        add(card,'h3',name);
+        const parts=row.sections.filter(i=>i.id===id && i.summary);
+        if(!parts.some(i=>!i.reference)) add(card,'p','해당 일자에 수집된 내용이 없습니다.','brief-note');
+        for(const part of parts) {
+          const block=part.reference?add(card,'details'):card;
+          if(part.reference) add(block,'summary','기준 공시 보기');
+          reportText(add,block,part.summary);
+          if(part.sources?.length) {
+            const refs=add(block,'div',null,'watch-refs');
+            for(const ref of part.sources) {
+              const el=add(refs,ref.link?'a':'span',(ref.title||ref.host)+(ref.date?' · '+ref.date:''));
+              if(ref.link) { el.href=ref.link; el.target='_blank'; el.rel='noopener noreferrer'; }
+            }
+          }
+        }
+      }
+    }
+    for(const [key,name] of [['all','전체'],...entries]) {
+      const b=button(nav,name,()=>showCategory(key));
+      b.dataset.short=name.split('·')[0];
+      b.setAttribute('aria-label',name);
+      buttons.set(key,b);
+    }
+    showCategory(researchState.category);
+  });
+}
+
+export function renderResearch(data,ui,renderPrices) {
+  const {add,button,content}=ui;
+  if(data.watch.ticker!==data.ticker || data.watch.decisionEligible!==false) throw Error('mismatch');
+  const root=add(content,'div',null,'research');
+  const nav=add(root,'div',null,'research-tabs');
+  const body=add(root,'div');
+  const tabs=new Map();
+  let observer;
+  function switchTab(key) {
+    observer?.disconnect();
+    body.replaceChildren();
+    root.dataset.tab=researchState.tab=key;
+    for(const [id,b] of tabs) b.setAttribute('aria-pressed',String(id===key));
+    if(key==='macro') observer=macroView(ui,body,data.watch);
+    if(key==='company') companyView({...ui,switchTab},body,data);
+    if(key==='prices') {
+      const panel=title=>{const box=add(body,'section');add(box,'h2',title);return box;};
+      observer=renderPrices(data,{add,panel,button});
+    }
+  }
+  for(const [key,name] of [['macro','거시경제'],['company','종목별 자료'],['prices','시세·패턴']])
+    tabs.set(key,button(nav,name,()=>switchTab(key)));
+  switchTab(researchState.tab);
+  return {disconnect(){observer?.disconnect();}};
+}

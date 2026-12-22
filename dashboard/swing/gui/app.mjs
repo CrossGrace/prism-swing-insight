@@ -2,7 +2,7 @@ import {renderWatch,renderSelections} from './watch-view.mjs';
 import {mountHealth} from './health.mjs';
 import {renderOci} from './oci-view.mjs';
 import {accountPanel,policyModelLabel} from './model.mjs';
-import {renderMi} from './mi-view.mjs';
+import {renderMi,renderResearch} from './mi-view.mjs';
 import {candles, groupBars, eventKey, selectionLoader} from './model.mjs';
 import {renderPaper} from './oci-view.mjs';
 
@@ -411,6 +411,10 @@ function renderContent(data) {
     const symbol=location.hash.match(/[/]([0-9]{6})$/)?.[1];
     return renderSelections(data,{add,panel,button,refresh,symbol});
   }
+  if (data.watch && data.view==='market-intelligence') {
+    observer=renderResearch(data,{add,button,content,ticker:$('#ticker')},renderWatch);
+    return;
+  }
   if (data.watch) {
     observer=renderWatch(data,{add,panel,button});
     return;
@@ -439,7 +443,7 @@ let selection = {};
 const load = selectionLoader(render, reason => {
   if (location.hash === '#/market-intelligence' && reason !== 'auth') {
     selection = {};
-    content.textContent = '시황을 읽지 못했습니다. 독립 보관 서비스의 연결과 자료 유형을 확인하십시오.';
+    content.textContent = '시황을 읽지 못했습니다. 저장 자료와 연결 상태를 확인하십시오.';
     return;
   }
   content.textContent = reason === 'auth' ? '접근 권한과 로그인을 확인하십시오.' : '자료를 읽지 못했습니다. 저장소 준비 상태를 확인하십시오.';
@@ -456,7 +460,7 @@ function refresh(run) {
     link.setAttribute('aria-current', link === tab ? 'page' : 'false');
     if (state) link.href='#/'+link.dataset.tabId+(!isLive(link.dataset.tabId) && ticker.selectedOptions[0]?.dataset.watch?'/'+ticker.value:'');
   }
-  $('h1').textContent = tab.textContent;
+  $('h1').textContent = tab.dataset.tabId==='market-intelligence' ? '거시·기업' : tab.textContent;
   content.textContent = '저장 자료를 읽고 있습니다.';
   const live=isLive(tab.dataset.tabId);
   const controls=$('#symbol-controls');

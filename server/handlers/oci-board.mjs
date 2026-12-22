@@ -1,3 +1,4 @@
+import {db1Indicators} from './db1-indicators.mjs';
 import {modelLabel} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
 import {changes} from '../../tools/pointb_compare.mjs';
 import {prepared, stats} from '../../tools/pointb_session.mjs';
@@ -137,7 +138,7 @@ export function dbView(data, kind, asOf) {
     return {prices, status:data.status, gaps:list(data.gaps, 200).filter(date)};
   }
   requireValue(data.origin === 'reference');
-  return list(data.blocks, 100).map(b => {
+  return list(data.blocks, 250).map(b => {
     requireValue(['GLOBAL','KR.010060'].includes(b.scope) && date(b.market_date) &&
       b.market_date <= day(asOf) && visible(b.inserted_at) && visible(b.available_at));
     return {...pick(b, 'market_date scope origin inserted_at available_at'),
@@ -145,11 +146,11 @@ export function dbView(data, kind, asOf) {
   });
 }
 
-async function readDb(root, kind, asOf) {
+async function readDb(root, kind, asOf, days=30) {
   const {PRISM_DB_READER: key} = parseEnv(await readFile(join(root, 'READER.env'), 'utf8'));
   requireValue(key);
   const params = kind === 'market' ? {origin:'receipt', interval:'1d', bars:'120'} :
-    {origin:'reference', from:day(new Date(Date.parse(asOf) - 30 * 86400000).toISOString())};
+    {origin:'reference', from:day(new Date(Date.parse(asOf) - days * 86400000).toISOString())};
   const query = new URLSearchParams({symbol:'010060', as_of:asOf, format:'json', ...params});
   const data = await localJson(18787, '/api/' + kind + '/read?' + query, {Authorization:'Bearer ' + key});
   return dbView(data, kind, asOf);
@@ -160,14 +161,16 @@ export async function attachBoard(result, env = process.env, read = readDb) {
   const {body} = result;
   const root = env.PRISM_OCI_BOARD_ROOT;
   if (!root || result.status !== 200 || body.selected) return result;
-  if (body.ticker !== '010060') {
-    if (body.view === 'market-intelligence' && body.watch?.ticker === body.ticker && body.watch.decisionEligible === false) {
-      body.watch.macro = await optional(async () =>
-        (await read(root, 'intelligence', new Date().toISOString())).filter(b => b.scope === 'GLOBAL'));
-    }
+  const asOf = body.mi?.asOf ?? new Date().toISOString();
+  if (body.view==='market-intelligence' && body.watch && body.watch.ticker===body.ticker && body.watch.decisionEligible===false) {
+    const blocks=await optional(()=>read(root,'intelligence',asOf,120));
+    const global=blocks?.filter(b=>b.scope==='GLOBAL') ?? null;
+    body.watch.macro=global;
+    if (body.ticker==='010060') body.oci={reference:blocks};
+    body.watch.indicators=await optional(()=>db1Indicators(root,global,asOf));
     return result;
   }
-  const asOf = body.mi?.asOf ?? new Date().toISOString();
+  if (body.ticker!=='010060') return result;
   const board = {};
   const tasks = [];
   const include = (key, fn) => tasks.push(optional(fn).then(value => { board[key] = value; }));
