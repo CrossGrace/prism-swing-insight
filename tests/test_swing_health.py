@@ -320,6 +320,42 @@ def test_cash_trade_settlement_bridge_never_fills_unknowns(monkeypatch):
     with pytest.raises(ValueError): inspect_equity(None,'005850')
 
 
+def test_overseas_holding_is_outside_the_domestic_settlement(monkeypatch):
+    """KIS adds overseas stock to the asset total. It is neither cash nor a domestic position."""
+    from tools.swing_equity import inspect_equity, settlement_matches
+    monkeypatch.setattr(h, 'inquiry_ids', lambda: {'CANO':'PRIVATE'})
+    totals=dict(tot_evlu_amt='100000', nass_amt='100000', scts_evlu_amt='0', dnca_tot_amt='100000',
+                nxdy_excc_amt='100000', prvs_rcdl_excc_amt='100000', tot_loan_amt='0',
+                **{p+k:'0' for p in ('bfdy','thdt') for k in ('_buy_amt','_sll_amt','_tlex_amt')})
+    assets=dict(tot_asst_amt='100990', tot_dncl_amt='100000', crdt_fncg_amt='0', thdt_rcvb_amt='0',
+                cma_auto_loan_amt='0', ovrs_stck_evlu_amt1='990.000000')
+    def query(client,path,tr,params):
+        return {'TTTC8434R':{'output1':[],'output2':[totals]},'CTRP6548R':{'output2':assets},
+                'FHKST01010100':{'output':dict(stck_shrn_iscd='005850',temp_stop_yn='N',stck_prpr='50000')},
+                'TTTC8908R':{'output':dict(ord_psbl_cash='90000',nrcvb_buy_amt='89000',nrcvb_buy_qty='1')}}[tr]
+    monkeypatch.setattr(h,'kis',query)
+    money = inspect_equity(None,'005850')
+    assert settlement_matches(money) and money['total'] == money['equity'] == 100000
+    assert not money['settledDifference']
+    # Totals are whole won while the overseas valuation can carry decimals.
+    for value in ('989.400000', '990.600000'):
+        assets['ovrs_stck_evlu_amt1'] = value
+        assert settlement_matches(inspect_equity(None,'005850'))
+    # An unexplained or partly explained difference still blocks spending.
+    for value in ('0.000000', '988.900000', '991.100000', '1980.000000'):
+        assets['ovrs_stck_evlu_amt1'] = value
+        assert inspect_equity(None,'005850')['settlementProof'] is None
+    del assets['ovrs_stck_evlu_amt1']
+    assert inspect_equity(None,'005850')['settlementProof'] is None
+    for invalid in ('', None, '-990', 'nan', '1e3', '990.', True):
+        assets['ovrs_stck_evlu_amt1'] = invalid
+        with pytest.raises(ValueError):
+            inspect_equity(None,'005850')
+    # No overseas holding must keep the previous result.
+    assets.update(ovrs_stck_evlu_amt1='0.000000', tot_asst_amt='100000')
+    assert settlement_matches(inspect_equity(None,'005850'))
+
+
 def test_connector_health_requires_quick_even_before_first_heartbeat(monkeypatch, tmp_path):
     from types import SimpleNamespace
     monkeypatch.setattr(h, "HOME", tmp_path)

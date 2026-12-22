@@ -1,5 +1,7 @@
 """Private, read-only KIS sizing input. Never emit the account or raw responses."""
+from decimal import Decimal
 import json
+import re
 import sys
 
 from tools import swing_health as health
@@ -16,6 +18,18 @@ def settlement_matches(money):
             and all(type(proof.get(k)) is int and proof[k] == money[k] for k in amounts)
             and money['total'] == money['cash'] + money['stock']
             and money['net'] == money['equity'] == money['settlement'] + money['stock'] > 0)
+
+
+def domestic_total(total, cash, stock, overseas):
+    """KIS adds overseas stock to the asset total, but it can neither fund nor settle a domestic order.
+
+    Remove it only when it explains the whole difference. Any other gap stays and blocks spending.
+    """
+    if not isinstance(overseas, str) or not re.fullmatch(r'[0-9]{1,15}(\.[0-9]{1,6})?', overseas):
+        raise ValueError('overseas')
+    gap = total - cash - stock
+    # The total is in whole won. The overseas valuation can carry decimals.
+    return total - gap if Decimal(overseas) and gap > 0 and abs(gap - Decimal(overseas)) < 1 else total
 
 
 def inspect_equity(client, ticker):
@@ -35,7 +49,9 @@ def inspect_equity(client, ticker):
         **ids, INQR_DVSN_1='', BSPR_BF_DT_APLY_YN=''))['output2']
     result.update(net=number(totals['nass_amt']), nextCash=number(totals['nxdy_excc_amt']),
                   settlement=number(totals['prvs_rcdl_excc_amt']), loans=number(totals['tot_loan_amt']),
-                  total=number(assets['tot_asst_amt']), credit=number(assets['crdt_fncg_amt']),
+                  total=domestic_total(number(assets['tot_asst_amt']), result['cash'], result['stock'],
+                                       assets.get('ovrs_stck_evlu_amt1', '0')),
+                  credit=number(assets['crdt_fncg_amt']),
                   unpaid=number(assets['thdt_rcvb_amt']), cmaLoan=number(assets['cma_auto_loan_amt']))
     # Cross-check the second inquiry against each settlement day and the individual positions.
     # Keep the underlying transactions and costs private to this process.

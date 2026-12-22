@@ -99,8 +99,9 @@ def system_ready(now, root, policy, *, proof=None):
             s = ledger.state
             require(s.session and s.session['date'] == day and not s.halt and not s.unresolved)
             events = [e for e in ledger.events if e['book'] == book]
-            require(any(e['type'] == 'reconcile' and e['ok'] is True for e in events)
-                    and all(e['ok'] is True for e in events if e['type'] == 'reconcile')
+            # None is an inquiry that was discarded and repeated with orders blocked. False is a real difference.
+            compared = [e['ok'] for e in events if e['type'] == 'reconcile']
+            require(compared and compared[-1] is True and all(ok in (True, None) for ok in compared)
                     and not any(e['type'] in ('error','unknown','cancel_unknown') for e in events))
             require(any(e['type'] == ('observed' if book.startswith(PRACTICE) else 'fill')
                         and datetime.fromisoformat(e['at']) <= checked for e in events))
