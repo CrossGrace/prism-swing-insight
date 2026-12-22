@@ -250,7 +250,8 @@ def replay(home,ticker,policy,at,store,previous):
                 old = frozen['row']
                 require(frozen['ticker']==ticker and frozen['digest']==digest(old) and frozen['asOf']<=asof
                         and row['bars'][:len(old['bars'])]==old['bars']
-                        and row['signals'][:len(old['signals'])]==old['signals']
+                        # Method grades are tuples in memory and arrays in the saved JSON.
+                        and encode(row['signals'][:len(old['signals'])])==encode(old['signals'])
                         and row['priorCompleteClose']==old['priorCompleteClose'])
             closed = bool(row['bars'] and row['bars'][-1]['minute']==row['continuousLast'])
             require(closed or day==today)
