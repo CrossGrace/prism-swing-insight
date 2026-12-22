@@ -330,6 +330,10 @@ def local(port, path, **params):
         return json.loads(reply.read(4_000_000))
 
 
+CLOSE_JOBS = {'swing-evening': '야간 연구', 'oci-feed': 'OCI 시세', 'oci-report': 'OCI 마감 보고',
+              'oci-flows': 'OCI 수급', 'db1-close': 'DB1 마감'}
+
+
 def services():
     units = ['prism-'+s for s in (
         'approved-release-dashboard', 'approved-release-mi-20874fbb', 'watch-reader', 'agent-db1',
@@ -339,11 +343,16 @@ def services():
     if (watch.HOME/OCI/'forward/selection.json').exists():
         units=[u for u in units if u not in ('prism-oci-r3-report.timer','prism-oci-r4-report.timer','prism-pointb-hourly.timer')]
         units.extend(['prism-selected-paper.timer','prism-paper-morning@005850.timer','prism-paper-morning@005930.timer'])
-    states = subprocess.run(['systemctl', '--user', 'is-active', *units], timeout=4,
+    units.extend('prism-'+job+'.timer' for job in CLOSE_JOBS)
+    # Completed oneshots normally become inactive. A timer can stay active after its job failed.
+    jobs = ['prism-'+job+'.service' for job in CLOSE_JOBS]
+    states = subprocess.run(['systemctl', '--user', 'is-active', *units, *jobs], timeout=4,
                             capture_output=True, text=True, check=False).stdout.splitlines()
-    count = states.count('active')
-    if count != len(units):
-        return result('error', 'service', count=count, total=len(units))
+    count = states[:len(units)].count('active')
+    failed = [job for job, state in zip(CLOSE_JOBS, states[len(units):])
+              if state not in ('active', 'inactive', 'activating', 'deactivating', 'reloading')]
+    if count != len(units) or failed or len(states) != len(units)+len(jobs):
+        return result('error', 'service', count=count, total=len(units), failedJobs=failed)
     return result(count=count, total=len(units))
 
 

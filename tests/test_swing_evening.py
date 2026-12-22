@@ -20,3 +20,56 @@ def test_isolated_forward_history_and_publish_boundary(tmp_path):
     for bad in [dict(mode='holdout'),dict(holdout='RELEASED'),dict(decisionEligible=True),dict(status='PASS')]:
         with pytest.raises(ValueError):
             save(dict(value,**bad))
+
+
+@pytest.mark.parametrize('rc,rollover,records', [(10, False, 2), (1, False, 0), (0, True, 0)])
+def test_evening_partial_and_day_boundary(tmp_path, monkeypatch, rc, rollover, records):
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from tools import swing_health
+    at = datetime.fromisoformat('2026-12-23T22:50:00+09:00')
+    class Clock:
+        current = at
+
+        @classmethod
+        def now(cls, tz):
+            return cls.current
+
+    monkeypatch.setattr(evening, 'datetime', Clock)
+    monkeypatch.setattr(evening, 'ROOT', tmp_path)
+    session = dict(date='2026-12-23', close='15:30')
+    monkeypatch.setattr(swing_health, 'calendar_info', lambda _: (None, session))
+    monkeypatch.setattr(evening.subprocess, 'run', lambda *args, **kw: SimpleNamespace(returncode=rc))
+    def study(cmd, **kwargs):
+        if rollover:
+            Clock.current += timedelta(hours=2)
+        return json.dumps(dict(mode=cmd[-1], holdout='LOCKED', decisionEligible=False, digest='d',
+                               status='CONTINUE_CAPTURE', symbols={'005850': {'results': {'R4': {}}}, '005930': {}}))
+    monkeypatch.setattr(evening.subprocess, 'check_output', study)
+    assert evening.main() != 0
+    assert len(list(tmp_path.glob('history/*/*.json'))) == records
+    if records:
+        result = json.loads((tmp_path/'forward.json').read_text())
+        assert result['tickerStatus'] == {'005850': 'CONTINUE_CAPTURE', '005930': 'INPUT_UNAVAILABLE'}
+        Clock.current += timedelta(minutes=1)
+        evening.main()
+        assert len(list(tmp_path.glob('history/*/*.json'))) == records
+
+
+def test_evening_rechecks_same_unit():
+    from pathlib import Path
+    timer = Path('tools/prism-swing-evening.timer').read_text()
+    for slot in ('19:20','21:20','22:50'):
+        assert 'Mon..Fri *-*-* '+slot+':00 Asia/Seoul' in timer
+    assert 'Persistent=false' in timer
+
+
+def test_segmented_study_keeps_available_ticker(tmp_path):
+    at = datetime.fromisoformat('2026-12-23T21:20:00+09:00')
+    symbols = {'005930': {'segments': [{}, {'results': {'S1': {}}}]},
+               '005850': {'segments': [{'results': {}}]}}
+    data = dict(mode='forward', holdout='LOCKED', decisionEligible=False,
+                digest='fixture', status='CONTINUE_CAPTURE', symbols=symbols)
+    evening.publish(tmp_path, 'forward', at, json.dumps(data))
+    saved = json.loads((tmp_path/'forward.json').read_bytes())
+    assert saved['tickerStatus'] == {'005930': 'CONTINUE_CAPTURE', '005850': 'INPUT_UNAVAILABLE'}

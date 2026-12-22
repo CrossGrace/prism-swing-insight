@@ -200,8 +200,14 @@ def health(at):
         # The 08:30 check supersedes 08:05. Practice penny quotes and the NXT sample are not faults.
         skip = {*h.PENNY, 'nxt', 'firstNxt', *(first for first, later in (('firstAuth', 'auth'),
                 ('firstBalance', 'account')) if rows.get(later, {}).get('state') == 'ok')}
-        return {'health.'+k: f"{LABELS.get(k, '기타 점검')}: {REASONS.get(r['reason'], '확인이 필요합니다')}."
+        found = {'health.'+k: f"{LABELS.get(k, '기타 점검')}: {REASONS.get(r['reason'], '확인이 필요합니다')}."
                 for k, r in rows.items() if r['state'] == 'error' and k not in skip}
+        if 'health.services' in found:
+            values = rows['services'].get('values', {})
+            for job in values.get('failedJobs', []):
+                if job in h.CLOSE_JOBS:
+                    found['job.'+job] = h.CLOSE_JOBS[job]+' 작업이 실패했습니다.'
+        return found
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {'health': '상태 점검 결과를 읽지 못했습니다.'}
 
@@ -226,6 +232,8 @@ def executor(at, trading):
         found = {}
         if data['mode'] == 'HALTED' or data['halt'] is not None:
             found['live.halt'] = name+'가 정지했습니다. 대시보드에서 사유를 확인하십시오.'
+        if 'UNTRACKED_FILES' in data.get('buyBlocks', []):
+            found['release.extra'] = name+'가 배포 폴더의 미추적 파일로 신규 매수를 제한했습니다.'
         if 'EXECUTOR_ERROR' in data.get('buyBlocks', []):
             found['live.error'] = name+'가 반복 오류로 매수를 멈췄습니다. 잔고 대조 후 매도만 허용합니다.'
         if data['limits']['hit'] is not None:
@@ -291,6 +299,8 @@ def decision(at, opened):
 
 def faults(at):
     found = health(at)
+    if os.environ.get('PRISM_SWING_UNTRACKED') == '1':
+        found['release.extra'] = '배포 폴더에 미추적 파일이 있습니다. 신규 매수 제한 상태를 확인하십시오.'
     try:
         session = h.calendar_info(at)[1]
     except Exception:

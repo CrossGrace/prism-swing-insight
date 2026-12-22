@@ -893,6 +893,101 @@ def test_proved_not_submitted_requires_reconciliation_then_can_exit(market, monk
     market.tick(ex, 148000)
     assert ex.ok and ex.s.open(SELL)[0].reason == "STOP"
     assert len([o for o in ex.broker.orders(ex.day) if o["side"] == SELL]) == 1
+
+
+@pytest.mark.parametrize('held', [False, True])
+def test_untracked_files_block_only_buys(market, monkeypatch, held):
+    ex, _ = fake_live(market, monkeypatch, R4)
+    if held:
+        ex.tick()
+        market.tick(ex, 158000)
+    before = len(ex.s.orders)
+    monkeypatch.setenv('PRISM_SWING_UNTRACKED', '1')
+    market.tick(ex, 148000 if held else 182600)
+    assert 'UNTRACKED_FILES' in control(ex.folder/'status.json')['buyBlocks']
+    assert len(ex.s.orders) == before + int(held)
+    assert not ex.authorized(BUY)
+    if held:
+        assert ex.s.open(SELL)[0].reason == 'STOP'
+
+
+@pytest.mark.parametrize('remaining', [False, True])
+def test_final_orders_with_and_without_reported_remainder(market, remaining):
+    ex = market.start()
+    ex.tick()
+    rows = ex.broker.orders(ex.day)
+    assert rows and all(row['remaining'] for row in rows)
+    if not remaining:
+        for row in rows:
+            row['remaining'] = 0
+    problems = live.match_orders(ex.ledger, rows, market.now, ex.cfg, final=True)
+    assert bool(ex.s.open()) == remaining
+    assert set(problems) == ({'STILL_OPEN'} if remaining else set())
+    assert not ex.s.qty
+
+
+@pytest.mark.parametrize('method', ['funds', 'holdings'])
+@pytest.mark.parametrize('error,retry', [
+    (TimeoutError(), True), (ValueError('KIS_TRANSPORT_FAILED'), True),
+    (ValueError('KIS_TRANSPORT_FAILED_EXTRA'), False), (ValueError('settlement'), False),
+])
+def test_prepare_read_failure_returns_retry_code_before_freeze(market, monkeypatch, method, error, retry):
+    ex, arm = fake_live(market, monkeypatch, R4)
+    market.now = market.now.replace(hour=8, minute=50)
+    monkeypatch.setattr(live, 'standing', lambda *_: arm)
+    monkeypatch.setattr(live, 'freeze', lambda *_: pytest.fail('unexpected freeze'))
+    monkeypatch.setattr(ex.broker, 'submit', lambda *_: pytest.fail('unexpected submission'))
+
+    def fail():
+        raise error
+
+    if method == 'holdings':
+        monkeypatch.setattr(ex.broker, 'funds', lambda: {})
+    monkeypatch.setattr(ex.broker, method, fail)
+
+    def prepare():
+        return live.confirm(ex.cfg, ex.broker, R4, clock=market.clock, calendar=market.calendar, action='prepare')
+
+    if retry:
+        assert prepare() == 75
+    else:
+        with pytest.raises(SystemExit):
+            prepare()
+
+
+@pytest.mark.parametrize('reported', [True, False])
+def test_overnight_remainder_requires_confirmed_expiry(market, monkeypatch, reported):
+    ex = market.start()
+    ex.tick()
+    rows = ex.broker.orders(ex.day)
+    market.now += timedelta(days=1)
+    next_day = market.start()
+    if reported:
+        monkeypatch.setattr(next_day.broker, 'orders', lambda _: rows)
+        with pytest.raises(ValueError):
+            next_day.carry()
+        assert not next_day.s.orders
+    else:
+        assert not next_day.carry().open()
+
+
+
+
+@pytest.mark.parametrize('age', [1, 2])
+def test_time_exit_at_twenty_minutes_before_close(market, age):
+    ex = market.start()
+    ex.tick()
+    market.tick(ex, 158000)
+    ex.s.position['entry'] = (market.now-timedelta(days=age)).date().isoformat()
+    ex.s.session['age'] = age
+    market.now = market.now.replace(hour=15, minute=9, second=0)
+    market.tick(ex, 158000, wait=0)
+    assert not ex.s.open(SELL)
+    market.tick(ex, 158000, wait=60)
+    assert [o.reason for o in ex.s.open(SELL)] == (['TIME'] if age == 2 else [])
+    assert ex.last == 15*60+19
+
+
 @pytest.mark.parametrize('fault',['failed-news','telegram','invalid-ai','revoke','missing-plan','normal'])
 def test_saved_preflight_at_final_gate(market, monkeypatch, fault):
     from tools import swing_preflight as pf
