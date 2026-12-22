@@ -118,3 +118,38 @@ def test_check_retries_failed_test_but_never_starts_it(sent, monkeypatch):
     assert a.check(AT, send) and len(sent) == 1
     monkeypatch.setattr(a, "channel", lambda: "disabled")
     assert not a.check(AT, send) and len(sent) == 1
+
+
+def test_evening_job_failure_alert_once(sent, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    monkeypatch.setattr(a.h.watch, 'HOME', tmp_path)
+    at = AT.replace(hour=22)
+    jobs = ['swing-evening','oci-feed','oci-report','oci-flows','db1-close']
+
+    def states(cmd, **kwargs):
+        names = cmd[3:]
+        assert all('prism-'+job+suffix in names for job in jobs for suffix in ('.timer','.service'))
+        return SimpleNamespace(stdout=''.join(
+            'failed\n' if name == 'prism-swing-evening.service' else
+            'inactive\n' if name.endswith('.service') else 'active\n' for name in names))
+    monkeypatch.setattr(a.h.subprocess, 'run', states)
+    row = a.h.services()
+    assert row['state'] == 'error'
+    assert row['values']['failedJobs'] == jobs[:1]
+    a.save(a.h.HOME/'latest.json', dict(at=at.isoformat(), rows=dict(services=row)))
+    for t in (at, at+timedelta(minutes=1)):
+        assert a.update(a.health(t), t, lambda msg: not sent.append(msg))
+    assert len(sent) == 1 and '야간 연구' in sent[0]
+    monkeypatch.setattr(a.h.subprocess, 'run', lambda cmd, **kw: SimpleNamespace(
+        stdout=''.join('inactive\n' if n.endswith('.service') else 'active\n' for n in cmd[3:])))
+    assert a.h.services()['state'] == 'ok'
+
+
+def test_extra_file_alert_and_executor_status(monkeypatch):
+    monkeypatch.setattr(a.h, 'calendar_info', lambda _: (None, None))
+    monkeypatch.setenv('PRISM_SWING_UNTRACKED', '1')
+    assert 'release.extra' in a.faults(AT)
+    a.save(a.LIVE/DAY/'status.json', dict(date=DAY, ticker=a.h.OCI, mode='DRY_RUN', halt=None,
+           buyBlocks=['UNTRACKED_FILES'], limits={'hit': None}, lastReconcile=None,
+           openOrders=[], at=AT.isoformat()))
+    assert 'release.extra' in a.executor(AT, False)
