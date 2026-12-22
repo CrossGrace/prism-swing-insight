@@ -25,6 +25,8 @@ SAMSUNG = '005930'
 POLICIES = ('r4','r3','base','trial','drop','pattern','rebound','flow')
 OPINION = ('r4','r3','trial','s1')
 S1_FIRST = '2026-12-22'
+HISTORY_END = '2026-12-18'
+REPRESENTATIVES = {OCI:'r4', '005850':'r4', SAMSUNG:'s1'}
 
 
 def policies(ticker):
@@ -229,7 +231,72 @@ def compute(policy,rows,ticker):
     return decode(result.stdout)
 
 
-def replay(home,ticker,policy,at,store,previous):
+def origin(home, ticker, policy, book):
+    """The frozen comparison is part of the watch backup, independent of the research directory."""
+    path = folder(home,ticker)/(policy+'-origin.json')
+    if not book or 'historyDigest' not in book:
+        # A lost linked book must not silently restart from the default capital.
+        require(not os.path.lexists(path))
+        return None
+    require(policy==REPRESENTATIVES[ticker] and book['historyThrough']==HISTORY_END)
+    data = read(path)
+    require(digest(data)==book['historyDigest'] and data['ticker']==ticker and data['policy']==policy)
+    require(data['linkedAt']==book['linkedAt'] and instant(data['linkedAt'])<=instant(book['updated']))
+    return data
+
+
+def capture_origin(home,ticker,policy,at,previous):
+    require(policy==REPRESENTATIVES[ticker] and previous['status']=='MARKED')
+    require(previous['policy']==policy and previous['ticker']==ticker and previous['mode']=='PAPER_ONLY'
+            and previous['decisionEligible'] is False and previous['startedOn']>=FIRST
+            and previous['date']<=at.date().isoformat() and instant(previous['updated'])<=instant(at.isoformat()))
+    packet = subprocess.run([NODE,'--no-warnings','tools/paper_history.mjs',ticker],
+        capture_output=True,check=True,timeout=90,
+        env={'PATH':os.defpath,'PRISM_PAPER_HISTORY_ROOT':str(home.parent)})
+    data = decode(packet.stdout)
+    require(set(data)=={'rows','decisionModel'} and len(data['rows'])==(111 if ticker==SAMSUNG else 66))
+    checked(data['decisionModel'])
+    return dict(data,ticker=ticker,policy=policy,beforeLink=previous,linkedAt=at.isoformat())
+
+
+def link(home,ticker,at,store=None):
+    """One-time, explicit migration. Publish only a completely replayed ledger under the writer lock."""
+    with locked(home,ticker) as dest:
+        selected = selection(home,ticker)
+        policy = selected['policy']
+        path = dest/(policy+'.json')
+        previous = read(path)
+        require(previous['revision']==selected['revision'] and policy==REPRESENTATIVES[ticker])
+        frozen = dest/(policy+'-origin.json')
+        if 'historyDigest' in previous:
+            origin(home,ticker,policy,previous)
+            return dict(ticker=ticker,policy=policy,status='ALREADY_LINKED')
+        store = store or Store(home/'market')
+        data = capture_origin(home,ticker,policy,at,previous)
+        if os.path.lexists(frozen):
+            # A crash between the two atomic saves may leave the verified origin alone.
+            saved = read(frozen)
+            require(dict(saved,linkedAt=data['linkedAt'])==data)
+            data = saved
+        result = replay(home,ticker,policy,at,store,None,data)
+        # Original source identities must still be the exact suffix of the new run.
+        dates = [d['date'] for d in result['days']]
+        offset = dates.index(previous['startedOn'])
+        end = dates.index(previous['date'])+1
+        require(result['sources'][offset:end]==previous['sources'] and result['asOf']>=previous['asOf'])
+        require(result['status']=='MARKED' and result['date']>=previous['date'])
+        if not frozen.exists():
+            save(frozen,data)
+        require(digest(read(frozen))==result['historyDigest'])
+        require(previous==read(path) and selected==selection(home,ticker))
+        save(path,dict(result,automatic=False,revision=selected['revision']))
+        # This migration was not a scheduled execution.
+        meta={k:result[k] for k in ('mode','decisionEligible','ticker','policy','date','updated','asOf','status')}
+        save(dest/(policy+'-status.json'),dict(meta,automatic=False,revision=selected['revision']))
+        return dict(ticker=ticker,policy=policy,status='LINKED',start=dates[0],date=dates[-1],days=len(dates))
+
+
+def replay(home,ticker,policy,at,store,previous,initial=None):
     sessions = window(store,at)
     today = at.date().isoformat()
     target = sessions[-1].date
@@ -244,12 +311,24 @@ def replay(home,ticker,policy,at,store,previous):
     dest = folder(home,ticker)
     first = S1_FIRST if policy=='s1' else FIRST
     rows,skipped,models = [],[],[]
+    seed = initial if initial is not None else origin(home,ticker,policy,previous)
+    linked = {}
+    if seed:
+        first = FIRST
+        rows = list(seed['rows'])
+        calendar = [s.date for s in sessions if s.date < first]
+        require(rows and rows[-1]['date']==HISTORY_END and [r['date'] for r in rows]==calendar[-len(rows):])
+        models = [checked(seed['decisionModel'])]*len(rows)
+        linked = dict(historyThrough=HISTORY_END,historyDigest=digest(seed),linkedAt=seed['linkedAt'])
     for i,session in enumerate(sessions):
         day = session.date
         if day<first:
             continue
-        source = opinion(home,ticker,day,at) if policy in OPINION else None
-        if policy in OPINION and source is None:
+        missing = seed is not None and previous is not None and day in previous['missingDecisions']
+        source = opinion(home,ticker,day,at) if policy in OPINION and not missing else None
+        if seed and source is None:
+            require(day < today or at.strftime('%H:%M') >= '08:50')
+        elif policy in OPINION and source is None:
             if rows or previous and day>=previous['startedOn']:
                 raise ValueError('MISSING_DECISION')
             skipped.append(day)
@@ -275,6 +354,10 @@ def replay(home,ticker,policy,at,store,previous):
             require(closed or day==today)
             save(path,dict(ticker=ticker,asOf=asof,closed=closed,row=row,digest=digest(row)))
         require(row['date']==day)
+        if seed:
+            require(rows[-1]['bars'][-1]['close']==row['priorCompleteClose'])
+            if not source:
+                row = dict(row,missingDecision=True)
         if source:
             require(source['priorClose']==row['priorCompleteClose'])
             row = dict(row,answer=source['answer'],ids=source['ids'])
@@ -304,18 +387,23 @@ def replay(home,ticker,policy,at,store,previous):
     require(days[-1]['status'] == status and days[-1]['lastMinute'] == final)
     if previous:
         require(previous['fills']==result['fills'][:len(previous['fills'])])
+        if seed:
+            require('days' in previous and len(previous['days']) >= len(seed['rows'])+1)
         if 'days' in previous:
             saved = previous['days']
             require(len(saved) == len(previous['sources']) and saved[-1]['date'] == previous['date'])
             for old, current in zip(saved, days):
                 require(old['date'] == current['date'] and old['decisionModel'] == current['decisionModel'])
                 if old['status'] == 'MARKED':
+                    # Only pre-link legacy records lack the four per-day account fields.
+                    if not seed and 'count' not in old:
+                        current = {k:v for k,v in current.items() if k not in ('cash','shares','mark','count')}
                     require(old == current)
     return dict(mode='PAPER_ONLY',decisionEligible=False,ticker=ticker,policy=policy,date=target,
                 updated=at.isoformat(),asOf=cutoff,startedOn=rows[0]['date'],missingBeforeStart=skipped,
                 status=status,lastMinute=final,gaps=sum(r['gaps'] for r in rows),
                 missingHours=sum(s['status']=='MISSING' for r in rows for s in r['signals']),sources=[digest({k:v for k,v in r.items() if k not in ('bars','signals','gaps')}) for r in rows],
-                **result)
+                **linked,**result)
 
 
 def update(home,ticker,at,requested=None,store=None):
@@ -347,9 +435,9 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser()
     cmds = parser.add_subparsers(dest='action',required=True)
-    for op in ('init','status','run','prepare','select','update'):
+    for op in ('init','status','run','prepare','select','update','link'):
         sub = cmds.add_parser(op)
-        if op in ('select','update','prepare'):
+        if op in ('select','update','prepare','link'):
             sub.add_argument('ticker',choices=SYMBOLS[1:] if op=='prepare' else SYMBOLS)
         if op in ('select','update'):
             sub.add_argument('policy',choices=policies(SAMSUNG))
@@ -367,6 +455,8 @@ def main():
                 record = selection(HOME,ticker)
             elif args.action=='select':
                 record = choose(HOME,ticker,args.policy,args.revision)
+            elif args.action=='link':
+                record = link(HOME,ticker,at)
             elif args.action=='prepare':
                 record = dict(ticker=ticker,status=prepare(HOME,ticker,at,Store(HOME/'market')))
             else:

@@ -271,3 +271,65 @@ def test_per_symbol_settings_inherit_until_pinned_and_reject_stale_or_unsafe_pat
     (tmp_path/'decision-model-005930.json').write_text('{}')
     with pytest.raises(ValueError):
         pick(tmp_path,p.SAMSUNG)
+
+
+def test_link_replays_full_book_and_survives_restarts_and_missing_turns(tmp_path,store,monkeypatch):
+    ticker=p.OCI
+    dest=p.folder(tmp_path,ticker)
+    day='2026-12-22'
+    close=at(day,'16:46')
+    ready(day)
+    prices(tmp_path,ticker,close)
+
+    def tape(store,ticker,sessions,cutoff):
+        return {s.date:[[t,200000,200000,200000,200000,10] for t in p.labels(s,cutoff)]
+                for s in sessions}
+    monkeypatch.setattr(p,'history',tape)
+    monkeypatch.setattr(p,'assess',lambda *a:dict(at=a[-1],status='MISSING'))
+    assert p.update(tmp_path,ticker,close,store=store)['status']=='MARKED'
+    original=p.read(dest/'r4.json')
+    scheduled=(dest/'scheduled.json').read_bytes()
+    row=dict(date='2026-12-18',priorCompleteClose=200000,sessionStartMinute=540,continuousLast=919,
+             bars=[dict(minute=m,open=v,high=v,low=v,close=v,volume=20) for m,v in [(540,179000),(919,200000)]],
+             signals=[],ids=['PRICE'],answer=answer(),gaps=378)
+    def seed(home,ticker,policy,when,old):
+        return dict(ticker=ticker,policy=policy,rows=[row],beforeLink=old,linkedAt=when.isoformat(),
+                    decisionModel=dict(model='gpt-6-luna',effort='max',revision=0))
+    monkeypatch.setattr(p,'capture_origin',seed)
+    bad=dict(original,sources=['wrong'])
+    p.save(dest/'r4.json',bad)
+    with pytest.raises(ValueError):
+        p.link(tmp_path,ticker,close,store)
+    assert p.read(dest/'r4.json')==bad and not (dest/'r4-origin.json').exists()
+    p.save(dest/'r4.json',original)
+    assert p.link(tmp_path,ticker,close,store)['days']==3
+    assert p.link(tmp_path,ticker,close,store)['status']=='ALREADY_LINKED'
+    assert (dest/'scheduled.json').read_bytes()==scheduled
+    first=p.read(dest/'r4.json')
+    assert first['automatic'] is False and first['historyThrough']=='2026-12-18'
+    assert first['missingDecisions']==[p.FIRST] and first['days'][1]['decisionStatus']=='MISSING'
+    assert first['days'][0]['decisionModel']['model']=='gpt-6-luna'
+    assert first['days'][1]['decisionModel'] is None
+    assert first['fills'] and first['days'][-1]['count']==len(first['fills'])
+    assert first['equity']!=original['equity']
+    assert p.read(dest/'r4-origin.json')['beforeLink']==original
+    monkeypatch.setattr(p,'capture_origin',lambda *args:pytest.fail('must reuse frozen history'))
+    # A plan arriving after the historical gap cannot introduce retroactive buys.
+    ready(p.FIRST)
+    assert p.update(tmp_path,ticker,close,store=store)['status']=='MARKED'
+    assert p.read(dest/'r4.json')['days']==first['days']
+    next_day='2026-12-23'
+    prices(tmp_path,ticker,at(next_day,'07:35'))
+    assert p.update(tmp_path,ticker,at(next_day,'08:45'),store=store)['status']=='MISSING'
+    assert p.update(tmp_path,ticker,at(next_day),store=store)['status']=='PREOPEN'
+    assert not watchlist.selected_report(tmp_path,ticker,next_day,at(next_day))
+    prices(tmp_path,ticker,at(next_day,'16:40'))
+    assert p.update(tmp_path,ticker,at(next_day,'16:46'),store=store)['status']=='MARKED'
+    latest=p.read(dest/'r4.json')
+    assert latest['days'][:-1]==first['days'] and latest['missingDecisions']==[p.FIRST,next_day]
+    assert latest['days'][-1]['date']==next_day and latest['days'][-1]['equity']==first['equity']
+    frozen=p.read(dest/'r4-origin.json')
+    frozen['rows'][0]['bars'][0]['low']-=1
+    p.save(dest/'r4-origin.json',frozen)
+    assert p.update(tmp_path,ticker,at(next_day,'16:47'),store=store)['status']=='MISSING'
+    assert p.read(dest/'r4.json')==latest
