@@ -1,7 +1,6 @@
 """Bounded read-only adapter for the optional DB1 research score."""
 import os
 from copy import copy
-from functools import lru_cache
 from pathlib import Path
 
 from ..store import decode, digest, encode, local_day
@@ -113,11 +112,12 @@ def _history(store, db, peer, t, sessions):
         if n:
             grid = market._boundaries(d.open_at, n)
             spans.update(zip(grid[1:], grid))
-    parse = lru_cache(maxsize=256)(market._ohlcv)
     for r in market._receipt_minutes(db, peer, sessions[0].open_at, sessions[-1].close_at, t):
         end = r['end']
-        if end in spans and market._valid(store, db, r, spans[end], end, parse=parse, receipt_stream=True):
-            yield spans[end], parse(r['ohlcv'])
+        decoded = []
+        if end in spans and market._valid(store, db, r, spans[end], end, decoded=decoded,
+                                          parse=market._receipt_ohlcv, receipt_stream=True):
+            yield spans[end], decoded[0]
 
 
 def _tape(store, db, ticker, origin, t, sessions, minutes):
@@ -125,15 +125,15 @@ def _tape(store, db, ticker, origin, t, sessions, minutes):
     gaps = _gaps(db, ticker, t, origin, sessions)
     by_day = {}
 
-    @lru_cache(maxsize=512, typed=True)
-    def prices(o, h, low, c, v):
-        if all(str(n).isdecimal() for n in (o, h, low, c, v)):
-            return dict(open=int(o), high=int(h), low=int(low), close=int(c), volume=int(v))
-
     for start, raw in minutes:
-        fields = prices(raw['open'], raw['high'], raw['low'], raw['close'], raw['volume'])
-        if fields is not None:
-            by_day.setdefault(start[:10], {})[_minute(start)] = fields
+        o, h, low, c, v = raw['open'], raw['high'], raw['low'], raw['close'], raw['volume']
+        if type(o) is type(h) is type(low) is type(c) is type(v) is int:
+            fields = raw
+        elif all(str(n).isdecimal() for n in (o, h, low, c, v)):
+            fields = dict(open=int(o), high=int(h), low=int(low), close=int(c), volume=int(v))
+        else:
+            continue
+        by_day.setdefault(start[:10], {})[_minute(start)] = fields
     result = []
     for i, d in enumerate(sessions):
         start = _minute(d.open_at)

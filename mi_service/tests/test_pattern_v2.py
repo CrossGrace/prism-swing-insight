@@ -31,18 +31,36 @@ def test_v2_opt_in_and_bounds(tmp_path):
                        code=403)['error_code'] == 'RESEARCH_LOCKED'
 
 
-def seed_store(lab, symbol, length=380, halt=False):
+def seed_store(lab, symbol, length=380, halt=False, receipts=False):
     from mi_service.store import digest, encode
     days = lab.store.cal.sessions[-62:]
     raw, bars = [], []
     index = symbol == 'INDEX.KOSPI'
     basis = 'index_reported' if index else 'unadjusted'
     def put(start, end, interval, op, hi, low, close):
+        if receipts:
+            from mi_service.dbv1.kis_receipt import WIRE
+            if interval == '1m':
+                volume = (j*380+i)*7919 % 25000 + 1
+                values = [op, hi, low, close, volume]
+                minute = 540+i
+                wire = [f'{minute//60:02}{minute%60:02}00', *values]
+            else:
+                values = [op, hi, low, close, 1000000]
+                wire = dict(stck_bsop_date=d.date.replace('-',''),flng_cls_code='00',prtt_rate='0.00',
+                            mod_yn='N',revl_issu_reas='',**dict(zip(WIRE,map(str,values),strict=True)))
+            natural = encode([symbol,interval,start,end,basis])
+            revision = digest([natural,wire,end])
+            key = digest(['kis',revision])
+            payload = encode(dict(zip(('open','high','low','close','volume'),map(str,values),strict=True)))
+            raw.append((key,'kis',natural,revision,digest(wire),encode(wire),None,end,end,'receipt'))
+            bars.append((key,symbol,interval,start,end,basis,revision,payload,1,end,'receipt',end))
+            return
         key = symbol+interval+start
         payload = encode(dict(open=op, high=hi, low=low, close=close, volume=1))
         raw.append((key,'kis',key,'1',digest(payload),payload,None,end,end,'live'))
         bars.append((key,symbol,interval,start,end,basis,'1',payload,1,end,'live',end))
-    for d in days:
+    for j,d in enumerate(days):
         if d.date != D:
             put(d.open_at,d.close_at,'1d',10000,10000,10000,10000)
         if index:
@@ -55,7 +73,11 @@ def seed_store(lab, symbol, length=380, halt=False):
                 raw.append(('halt','KRX',A+'/'+start,'1',digest(item),encode(item),None,end,end,'live'))
                 bars.append(('halt',A,'1m',start,end,basis,'1',None,0,end,'live',end))
             else:
-                put(start, end, '1m',9400,10200,9400,9400+(i%13)*10)
+                if receipts:
+                    k = (i*71+j*137) % 79
+                    put(start, end, '1m',9400+k%5*10,10200+k%7*10,9400,9400+k*10)
+                else:
+                    put(start, end, '1m',9400,10200,9400,9400+(i%13)*10)
     with lab.store.write() as db:
         db.executemany("INSERT INTO db1_raw VALUES(?,?,?,?,?,?,?,?,?,?)", raw)
         db.executemany("INSERT INTO db1_bars VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", bars)
@@ -242,8 +264,9 @@ def test_watch_three_symbols_with_index_cold(tmp_path, monkeypatch):
     lab.t = clock(D, '10:00')
     codes = [A, B, '005850']
     for code in codes:
-        seed_store(lab, code)
-    use_watch(lab, codes)
+        seed_store(lab, code, receipts=True)
+    lab.store.config.update(watch_prices=1,symbols=codes)
+    lab.server.watch = lambda symbol: lab.store
     start = perf_counter()
     result = lab.read(PATH,interval='1m',score='v2',origin='receipt')
     elapsed = perf_counter()-start
@@ -295,3 +318,22 @@ def test_validation_requires_all_61_warmup_sessions():
                 decisionEligible=False,tapes={'000660':rows},kospi={r['date']:2000 for r in rows})
     with pytest.raises(ValueError):
         scan_v2(encode(body).encode())
+
+
+@pytest.mark.parametrize('strings', [False, True])
+def test_receipt_decoder_matches_general_validation(strings):
+    from mi_service.dbv1 import market
+    from mi_service.store import encode
+    record = dict(open=1230, high=1250, low=1190, close=1210, volume=47)
+    for change in ({}, {'volume':10**20-1}, {'volume':10**20}, {'volume':0}, {'close':1300},
+                   {'high':1}, {'low':-1}, {'open':0}, {'volume':'0.1'}, {'volume':'NaN'}):
+        fields = record | change
+        if strings:
+            fields = {k:str(v) for k,v in fields.items()}
+        raw = encode(fields)
+        verified = market._ohlcv(raw)
+        parsed = market._receipt_ohlcv(raw)
+        assert parsed == (None if verified is None else {k:int(v) for k,v in verified.items()})
+    for bad in ('{"low":1,'+encode(record)[1:], encode(record)+'extra', '{"volume":NaN}'):
+        with pytest.raises(ValueError):
+            market._receipt_ohlcv(bad)

@@ -12,7 +12,10 @@ FORMULA = 'pattern.sma5-mom5.decimal8.v1'
 
 
 def _shape(bars):
-    values = [bar['close'] for bar in bars]
+    return _close_shape([bar['close'] for bar in bars])
+
+
+def _close_shape(values):
     mean = math.fsum(values) / len(values)
     centered = [v - mean for v in values]
     norm = math.hypot(*centered)
@@ -157,10 +160,12 @@ def _match(runs, query, shape, result):
     coverage = result['coverage']
     candidates = []
     for run in runs:
+        # Overlapping windows share most closes. Extract once per continuous run.
+        closes = [b['close'] for b in run]
         for i in range(len(run)-span+1):
             if run[i+span-1]['end'] > query[0]['start']:
                 break
-            values = _shape(run[i:i+window])
+            values = _close_shape(closes[i:i+window])
             if values is None:
                 coverage['constant'] += 1
                 continue

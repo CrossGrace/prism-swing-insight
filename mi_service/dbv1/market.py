@@ -1,4 +1,5 @@
 """Versioned KIS inputs and deterministic RGB PNG. No file or network cache."""
+import re
 import struct
 import zlib
 from datetime import date, datetime, timedelta
@@ -106,6 +107,26 @@ def _ohlcv(raw):
             and low <= min(o,c) <= max(o,c) <= h and v == int(v)):
         return values
     return None
+
+
+# The receipt writer serializes five ordered, positive integers as JSON
+# strings. Whole-token matching preserves the duplicate-key and numeric
+# bounds of _ohlcv. Noncanonical records use the original strict decoder.
+def _integer_record(value):
+    return re.compile('{' + ','.join(f'"{k}":{value}' for k in ('close','high','low','open','volume')) + '}')
+
+
+_RECEIPT_STRINGS = _integer_record('"([1-9][0-9]{0,19})"')
+_RECEIPT_INTS = _integer_record('([1-9][0-9]{0,19})')
+
+
+def _receipt_ohlcv(raw):
+    if isinstance(raw, str):
+        match = _RECEIPT_STRINGS.fullmatch(raw) or _RECEIPT_INTS.fullmatch(raw)
+        if match:
+            c, h, low, o, v = map(int, match.groups())
+            return dict(close=c, high=h, low=low, open=o, volume=v) if low <= o <= h and low <= c <= h else None
+    return _ohlcv(raw)
 
 
 def _valid(store, db, row, start, end, *, decoded=None, parse=_ohlcv, receipt_stream=False):
@@ -218,7 +239,7 @@ def series(store, db, s, t, interval, origin, *, chart=False, minute_values=None
         sessions = sessions[-1:] if chart else sessions[-62:]
     raw = '1m' if minute else '1d'
     watch = store.config.get('watch_prices')==1 and s in store.config.get('symbols', [])
-    receipt_stream = watch and origin == 'receipt' and interval == '1m' and minute_values is not None
+    receipt_stream = not chart and watch and origin == 'receipt' and interval == '1m' and minute_values is not None
     if receipt_stream:
         rows = list(_receipt_minutes(db, s, sessions[0].open_at, cutoff, t))
     else:
@@ -231,17 +252,23 @@ def series(store, db, s, t, interval, origin, *, chart=False, minute_values=None
         coverage['minutes'] = len(rows)
     by_end = {r['end']: r for r in rows}
     runs, run, expected = [], [], None
-    dates = {local_day(r['end']) for r in rows} if minute else set()
+    if receipt_stream and all(d.open >= '09:00' for d in sessions):
+        # The continuous KRX session then falls within one UTC date.
+        dates = {end[:10] for end in by_end}
+    else:
+        dates = {local_day(r['end']) for r in rows} if minute else set()
     gaps = []
     # Per-request only. Raw proofs and revision checks still run for every row.
-    parse = lru_cache(maxsize=256)(_ohlcv)
+    parse = _receipt_ohlcv if receipt_stream else lru_cache(maxsize=256)(_ohlcv)
     for spans in _groups(store, sessions, interval, cutoff, coverage, dates, auction):
         if spans is None:
             run = []
             continue
         expected = spans[-1][1]
         coverage['expected'] += 1
-        bucket = [by_end.get(end) for _,end in spans]
+        # A minute has just one component. No reduction or zip is needed.
+        single = len(spans) == 1
+        bucket = [by_end.get(expected)] if single else [by_end.get(end) for _,end in spans]
         if None in bucket:
             if chart:
                 gaps.extend(end for _,end in spans if end not in by_end)
@@ -249,8 +276,12 @@ def series(store, db, s, t, interval, origin, *, chart=False, minute_values=None
             run = []
             continue
         decoded = []
-        invalid = [span[1] for r,span in zip(bucket,spans)
-                   if not _valid(store, db, r, *span, decoded=decoded, parse=parse, receipt_stream=receipt_stream)]
+        if single:
+            valid = _valid(store, db, bucket[0], *spans[0], decoded=decoded, parse=parse, receipt_stream=receipt_stream)
+            invalid = None if valid else [expected]
+        else:
+            invalid = [span[1] for r,span in zip(bucket,spans)
+                       if not _valid(store, db, r, *span, decoded=decoded, parse=parse)]
         if invalid:
             if chart:
                 gaps.extend(invalid)
@@ -262,8 +293,10 @@ def series(store, db, s, t, interval, origin, *, chart=False, minute_values=None
         if minute_values is not None and interval == '1m':
             minute_values.append((spans[0][0], decoded[0]))
         price = decoded[-1]['close']
+        ids = [bucket[0]['id']] if single else [r['id'] for r in bucket]
+        written = bucket[0]['written'] if single else max(r['written'] for r in bucket)
         run.append(dict(start=spans[0][0], end=expected, close=float(price), price=price,
-                        rows=bucket, ids=[r['id'] for r in bucket], written=max(r['written'] for r in bucket)))
+                        rows=bucket, ids=ids, written=written))
         coverage['complete'] += 1
     coverage['partial'] = any(coverage[k] for k in
                               ('incomplete','invalid','unsupported_sessions','uncertified_weeks'))
