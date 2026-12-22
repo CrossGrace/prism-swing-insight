@@ -7,6 +7,7 @@ import pytest
 
 from mi_service.dbv1.reference_job import inspect_job
 from mi_service.store import KST, connect, decode, encode
+from swing_insight.minute_simulator import normalize_minute_session
 from tools import pointb_local as pb
 from tools.refresh_agent_references import EXPECTED, publish
 
@@ -125,3 +126,22 @@ def test_decision_failures_are_named_without_leaking_messages(lab,monkeypatch):
         monkeypatch.setattr(pb,'daily',fail)
         code,saved=lab.run('decision')
         assert code==1 and saved['reason']==reason and 'private' not in encode(saved)
+
+
+def test_late_new_year_opening_does_not_block_the_next_decision(lab,monkeypatch):
+    # The calendar package reports 09:00 for 2027-01-04, but KRX opens at 10:00.
+    from swing_insight import __main__ as insight
+    monkeypatch.setattr(insight,'_krx_minute_sessions',lambda start,end:[
+        ('2026-12-30','090000','153000'),('2027-01-04','090000','153000')])
+    def rows(opening):
+        first=int(opening[:2])*60
+        return [[f'{m//60:02}{m%60:02}00',10,11,9,10,5] for m in range(first,920)]
+    pb.save(pb.STATE/'seed.json',dict(ticker='010060',version=1,sessions=[['2026-12-30',rows('09')]]))
+    class Client:
+        def fetch_session_minute_bars(self,symbol,day,*,opening,closing,strict_coverage):
+            assert day=='2027-01-04'
+            raw=[dict(zip(('time','open','high','low','close','volume'),r)) for r in rows('10')]
+            return normalize_minute_session(raw,day,opening=opening,closing=closing,strict_coverage=strict_coverage)
+    monkeypatch.setattr(pb,'minute_client',Client)
+    day,bars=pb.prices('2027-01-05')['sessions'][-1]
+    assert day=='2027-01-04' and len(bars)==320 and (bars[0][0],bars[-1][0])==('100000','151900')

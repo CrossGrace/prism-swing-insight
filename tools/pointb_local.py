@@ -148,6 +148,7 @@ def minute_client():
 
 def prices(target):
     from swing_insight.__main__ import _krx_minute_sessions
+    from tools.watch_calendar import SPECIAL
     schedule=_krx_minute_sessions(date(2026,9,11),date.fromisoformat(target)-timedelta(days=1))
     data=decode((STATE/'seed.json').read_bytes())
     by_date=dict(data['sessions'])
@@ -162,6 +163,9 @@ def prices(target):
         if not path.exists():
             if client is None:
                 client=minute_client()
+            # The calendar package has no hours for openings that KRX delays by notice.
+            if day in SPECIAL:
+                opening,closing=(t.replace(':','')+'00' for t in SPECIAL[day])
             save(path,fetch_day(day,opening,closing,client))
         sessions.append([day,decode(path.read_bytes())])
     check(sessions[-1][0]==schedule[-1][0],'PREVIOUS_SESSION_MISSING')
