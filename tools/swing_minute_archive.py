@@ -1,6 +1,8 @@
 """Collect KIS bars oldest first into an isolated, non-trading research archive."""
 from contextlib import ExitStack, contextmanager
 from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
+import json
 import argparse
 import fcntl
 import os
@@ -211,14 +213,90 @@ def collect_daily(store, source, client, sessions, at):
     return failures
 
 
+def same_bar(left, right):
+    def unique(items):
+        w.check(len(dict(items)) == len(items), 'BAR_DUPLICATE')
+        return dict(items)
+
+    def fields(raw):
+        bar = json.loads(raw, parse_float=Decimal, object_pairs_hook=unique)
+        w.check(isinstance(bar, dict) and set(bar) == set(w.FIELDS), 'BAR_FIELDS')
+        try:
+            values = [Decimal(str(bar[k])) for k in w.FIELDS]
+        except InvalidOperation:
+            raise w.Fault('BAR_VALUE') from None
+        w.check(all(v.is_finite() and v > 0 for v in values), 'BAR_VALUE')
+        return values
+    return fields(left) == fields(right)
+
+
+def forward_rows(store, code, at):
+    # Use exactly the revision eligible for the JS study. Later repairs must never
+    # conceal a mismatch in the frozen, before-midnight version.
+    with store.read() as db:
+        rows = db.execute("""SELECT id,start,end,available,written,confirmed,ohlcv FROM (
+            SELECT *,row_number() OVER (PARTITION BY start ORDER BY available DESC,rowid DESC) rn
+            FROM db1_bars WHERE symbol=? AND interval='1m' AND origin='receipt' AND basis='unadjusted'
+            AND start>='2026-12-23' AND end<=available AND available<=written AND written<=?
+            AND written<substr(start,1,10)||'T15:00:00.000000+00:00')
+            WHERE rn=1 ORDER BY start""", (code,at)).fetchall()
+    return rows
+
+
+def comparison(store, source, code, rows, at, sessions):
+    def selected(original, forward):
+        result = {r['end']:r['ohlcv'] for r in original if '2026-09-11' <= r['end'][:10] <= FORWARD_BASE}
+        for row in forward:
+            if row['confirmed']:
+                w.check(row['end'] not in result and row['end'] == w.shift(row['start'],60), 'BAR_INTERVAL')
+                result[row['end']] = row['ohlcv']
+        return result
+
+    future = forward_rows(store,code,at)
+    seen = selected(rows,future)
+    other = selected(w.prices(source,code,'1m',at),forward_rows(source,code,at))
+    overlap = {}
+    allowed = {s.date for s in sessions}
+    for end in sorted(seen.keys() & other.keys()):
+        day = w.local_day(end)
+        w.check(day in allowed and day >= '2026-09-11', 'UNKNOWN_OVERLAP')
+        counts = overlap.setdefault(day,dict(compared=0,mismatches=0,formatOnly=0))
+        counts['compared'] += 1
+        if not same_bar(seen[end],other[end]):
+            counts['mismatches'] += 1
+        elif seen[end] != other[end]:
+            counts['formatOnly'] += 1
+    summary = {k:sum(v[k] for v in overlap.values()) for k in ('compared','mismatches','formatOnly')}
+    return dict(summary, overlap=overlap, forwardHash=w.digest([list(row) for row in future]))
+
+
+def audit_code(report, failures):
+    partial = bool(failures)
+    if 'auditHash' in report:
+        body = {k:v for k,v in report.items() if k != 'auditHash'}
+        if w.digest(body) != report['auditHash'] or set(report['symbols']) != set(TICKERS):
+            return 1
+    for row in report['symbols'].values():
+        if not row['mismatches'] and 'overlap' not in row:
+            continue
+        if 'overlap' not in row or row['mismatches'] != sum(v['mismatches'] for v in row['overlap'].values()):
+            return 1
+        for day, counts in row['overlap'].items():
+            if (day not in row['days'] or day < '2026-09-11'
+                    or not 0 <= counts['mismatches'] <= counts['compared']):
+                return 1
+            if day > FORWARD_BASE and counts['mismatches']:
+                partial = True
+    return 10 if partial else 0
+
+
 def audit(store, source, sessions, at):
     result = {}
     for code in TICKERS:
         rows = w.prices(store, code, '1m', at)
         inventory = w.inventory(store, code, at, rows)
         # Restrict comparisons to already-seen dates. No outcomes or prices in this report.
-        seen = {r['end']: r['ohlcv'] for r in rows if w.local_day(r['end']) >= '2026-09-11'}
-        other = {r['end']: r['ohlcv'] for r in w.prices(source, code, '1m', at) if r['end'] in seen}
+        summary = comparison(store, source, code, rows, at, sessions)
         days = {}
         for session in sessions:
             if session.date < START:
@@ -229,10 +307,11 @@ def audit(store, source, sessions, at):
                                       missing=sorted(missing))
         daily, excluded = _daily_dates(store, code, at)
         result[code] = dict(days=days, complete=sum(not v['missing'] for v in days.values()),
-                            compared=len(other), mismatches=sum(seen[k] != v for k,v in other.items()),
+                            **summary,
                             daily=len(daily), dailyExcluded=sorted(excluded),
                             dailyMissing=[s.date for s in sessions if s.date not in daily | excluded])
-    return dict(as_of=at, decisionEligible=False, symbols=result)
+    report = dict(as_of=at, decisionEligible=False, symbols=result, calendarHash=store.rev)
+    return dict(report, auditHash=w.digest(report))
 
 
 def research_codes(root=None):
@@ -329,6 +408,8 @@ def main():
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (ROOT/'run.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Invalidate the previous run before attempting new work. A failed audit cannot be reused.
+        w.save(ROOT/'audit-state.json', dict(started=w.now(), auditHash=None))
         source = w.Store(w.HOME/'market')
         store = open_archive(ROOT, source)
         if args.action == 'collect':
@@ -340,11 +421,16 @@ def main():
         if args.action == 'collect':
             failures = collect(store, w.minute_client(), sessions, at, source=source, limit=args.limit)
         report = audit(store, source, sessions, w.now())
+        status = audit_code(report, failures)
         w.save(ROOT/'coverage.json', report)
+        if status != 1 and report.get('auditHash'):
+            w.save(ROOT/'audit-state.json', dict(as_of=report['as_of'], auditHash=report['auditHash']))
         for code, data in report['symbols'].items():
             print(code, data['complete'], '/', len(data['days']), 'daily', data['daily'],
-                  'overlap', data['compared'], 'mismatches', data['mismatches'])
-        return int(bool(failures or any(r['mismatches'] for r in report['symbols'].values())))
+                  'overlap', data['compared'], 'mismatches', data['mismatches'],
+                  'formatOnly', data.get('formatOnly'), 'quarantined',
+                  [day for day,v in data.get('overlap',{}).items() if day > FORWARD_BASE and v['mismatches']])
+        return status
 
 
 if __name__ == '__main__':

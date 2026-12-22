@@ -101,3 +101,21 @@ def test_actual_zero_receipt_excludes_execution_and_requires_integrity(tmp_path)
           db.exec("UPDATE db1_raw SET hash='invalid'");
         }
     """,str(tmp_path/'market/mi.sqlite3')],check=True)
+
+
+@pytest.mark.parametrize('failures,mismatch,expected', [(1,0,10),(1,1,1),(0,0,0)])
+def test_partial_cli_only_after_audit(tmp_path, monkeypatch, failures, mismatch, expected):
+    import sys
+    monkeypatch.setattr(sys,'argv',['archive','collect'])
+    monkeypatch.setattr(a,'ROOT',tmp_path)
+    monkeypatch.setattr(w,'Store',lambda *_:None)
+    monkeypatch.setattr(w,'minute_client',lambda:None)
+    monkeypatch.setattr(w,'daily_due',lambda *_:[])
+    monkeypatch.setattr(a,'open_archive',lambda *_:None)
+    store = SimpleNamespace(cal=SimpleNamespace(covers=lambda _:True))
+    monkeypatch.setattr(a,'roll_calendar',lambda *_:store)
+    monkeypatch.setattr(a,'collect',lambda *args,**kw:failures)
+    row = dict(days={},daily=0,complete=0,compared=1,mismatches=mismatch)
+    monkeypatch.setattr(a,'audit',lambda *_:dict(symbols={'005850':row}))
+    assert a.main()==expected
+    assert (tmp_path/'coverage.json').exists()

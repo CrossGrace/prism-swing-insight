@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, lstatSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 const registry = JSON.parse(readFileSync(new URL('./universe.json', import.meta.url), 'utf8'));
 assert.equal(registry.version, 1);
@@ -53,6 +54,57 @@ export const cutoff = (ticker) => (ticker === '005930' ? '2026-07-08' : '2026-07
 export const start = '2025-12-22';
 const hhmm = (s) => Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5));
 
+const hash = value => createHash('sha256').update(value).digest('hex');
+const utc = now => now.toISOString().replace('Z', '000+00:00');
+
+// Validate before reading any forward prices into a study, including direct bars() calls.
+function latestAudit(db, now) {
+  const file = db.prepare('PRAGMA database_list').get().file;
+  if (!file) return {}; // Pure in-memory simulations have no operational archive.
+  function read(name) {
+    const path = join(dirname(file), '..', name);
+    const stat = lstatSync(path);
+    assert(stat.isFile() && stat.uid === process.getuid() && !(stat.mode & 0o077), 'AUDIT_FILE');
+    return JSON.parse(readFileSync(path, 'utf8'));
+  }
+  const { auditHash, ...report } = read('coverage.json');
+  const state = read('audit-state.json');
+  assert(state.auditHash === auditHash && report.as_of === state.as_of, 'AUDIT_RUN');
+  assert.equal(hash(JSON.stringify(report)), auditHash, 'AUDIT_HASH');
+  const calendar = db.prepare('SELECT calendar FROM db1_config').get().calendar;
+  assert(report.calendarHash === hash(calendar) && report.decisionEligible === false, 'AUDIT_CALENDAR');
+  const age = now.valueOf() - Date.parse(report.as_of);
+  const localDate = n => new Date(n + 9 * 3600000).toISOString().slice(0,10);
+  assert(age >= 0 && report.as_of <= utc(now) &&
+    localDate(now.valueOf()) === localDate(Date.parse(report.as_of)), 'AUDIT_STALE');
+  assert.deepEqual(Object.keys(report.symbols).sort(), codes, 'AUDIT_SYMBOLS');
+  return report.symbols;
+}
+
+function blockedDays(db, ticker, now, audit) {
+  const row = audit[ticker];
+  if (!row) return [];
+  const query = db.prepare(`SELECT id,start,end,available,written,confirmed,ohlcv FROM (
+    SELECT *,row_number() OVER (PARTITION BY start ORDER BY available DESC,rowid DESC) rn
+    FROM db1_bars WHERE symbol=? AND interval='1m' AND origin='receipt' AND basis='unadjusted'
+    AND start>='2026-12-23' AND end<=available AND available<=written AND written<=?
+    AND written<substr(start,1,10)||'T15:00:00.000000+00:00')
+    WHERE rn=1 ORDER BY start`);
+  const snapshot = query.all(ticker, utc(now)).map(r => Object.values(r));
+  assert.equal(hash(JSON.stringify(snapshot)), row.forwardHash, 'AUDIT_INPUT_CHANGED');
+  const blocked = [];
+  let mismatches = 0, compared = 0;
+  for (const [day, item] of Object.entries(row.overlap)) {
+    assert(row.days[day] && day >= '2026-09-11' && Number.isSafeInteger(item.mismatches) &&
+      item.mismatches >= 0 && item.mismatches <= item.compared, 'AUDIT_SCOPE');
+    compared += item.compared;
+    mismatches += item.mismatches;
+    if (day >= '2026-12-23' && item.mismatches) blocked.push(day);
+  }
+  assert(compared === row.compared && mismatches === row.mismatches, 'AUDIT_TOTAL');
+  return blocked;
+}
+
 // Date selection occurs in SQLite before decoding any OHLCV. KRX opens at/after 00:00 UTC.
 export function bars(db, ticker, interval, first, last, now = new Date(), zeros) {
   assert(codes.includes(ticker) && ['1d', '1m'].includes(interval));
@@ -62,6 +114,12 @@ export function bars(db, ticker, interval, first, last, now = new Date(), zeros)
       first >= (interval === '1m' ? '2026-12-23' : '2026-12-22'),
     'SEALED_OR_SEEN_RANGE',
   );
+  const blocked = interval === '1m' && first >= '2026-12-23'
+    ? blockedDays(db, ticker, now, latestAudit(db, now)) : [];
+  return readBars(db, ticker, interval, first, last, now, zeros, blocked);
+}
+
+function readBars(db, ticker, interval, first, last, now, zeros, blocked) {
   const forward = first >= '2026-12-22';
   const certify = forward && interval === '1d';
   const byDay = new Map();
@@ -92,10 +150,12 @@ export function bars(db, ticker, interval, first, last, now = new Date(), zeros)
   const query = db.prepare(`SELECT b.start,b.ohlcv,b.confirmed${rawById ? ',b.end,b.id,b.available' : ''} FROM (
     SELECT *,row_number() OVER (PARTITION BY start ORDER BY available DESC,rowid DESC) AS rn
     FROM db1_bars WHERE symbol=? AND interval=? AND origin='receipt' AND basis='unadjusted'
-    AND start>=? AND start<? ${timely}) b ${proof} WHERE rn=1 ORDER BY b.start`);
+    AND start>=? AND start<? ${timely}
+    ${blocked.length ? 'AND substr(start,1,10) NOT IN (SELECT value FROM json_each(?))' : ''}) b ${proof} WHERE rn=1 ORDER BY b.start`);
   const asOf = now.toISOString().replace('Z', '000+00:00');
   const params = [ticker, interval, first, last + 'T23:59:59'];
   if (forward) params.push(asOf);
+  if (blocked.length) params.push(JSON.stringify(blocked));
   if (certify) params.push(asOf);
   for (const row of query.iterate(...params)) {
     const date = row.start.slice(0, 10);
@@ -139,6 +199,7 @@ export function ingest(file, mode, now = new Date(), evidence) {
     assert(cfg.minute_research === 1 && cfg.watch_prices === 1);
     assert.deepEqual(cfg.symbols, codes);
     assert(cfg.coverage.from <= '2024-02-01' && cfg.coverage.to >= today.slice(0, 10), 'CALENDAR_COVERAGE');
+    const audit = mode === 'forward' ? latestAudit(db, now) : null;
     const sets = {},
       coverage = {};
     const hash = createHash('sha256');
@@ -154,8 +215,9 @@ export function ingest(file, mode, now = new Date(), evidence) {
       const zeros = new Map();
       const minute = bars(db, code, '1m', start, last, now, zeros);
       const source = (ticker, date, at) => evidence?.(ticker, date, at) ?? zeros.get(date + '/' + at);
+      const quarantined = mode === 'forward' ? blockedDays(db, code, now, audit) : [];
       if (future.length) {
-        for (const [d, v] of bars(db, code, '1m', '2026-12-23', future.at(-1).date, now, zeros)) minute.set(d, v);
+        for (const [d, v] of readBars(db, code, '1m', '2026-12-23', future.at(-1).date, now, zeros, quarantined)) minute.set(d, v);
         for (const [d, v] of bars(db, code, '1d', '2026-12-22', future.at(-1).date, now)) day.set(d, v);
       }
       const gaps = [],
@@ -189,6 +251,7 @@ export function ingest(file, mode, now = new Date(), evidence) {
       coverage[code] = {
         complete: mode === 'forward' ? anchored(forward) : developmentComplete,
         developmentComplete,
+        quarantined,
         warmupGaps: gaps.filter((g) => g.date <= learn[60]?.date),
         gaps,
         missingDaily,

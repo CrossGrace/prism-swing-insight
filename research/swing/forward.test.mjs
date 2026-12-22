@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { bars, codes, ingest } from './archive.mjs';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -77,7 +78,9 @@ test('missing, stale, late and wrong-price proof cannot certify a newer close', 
   db.close();
 });
 test('an absent day blocks only that ticker, an interior gap is disclosed, prior proofs are required', () => {
-  const file = join(mkdtempSync(join(tmpdir(), 'swing-study-')), 'fixture.sqlite');
+  const root = mkdtempSync(join(tmpdir(), 'swing-study-'));
+  mkdirSync(join(root,'market'));
+  const file = join(root,'market','mi.sqlite3');
   const { db, add, proofs, certify } = fixture(file);
   db.exec('CREATE TABLE db1_config(calendar)');
   const sessions = ['2025-12-19', '2025-12-22', prior, d].map((date) => ({
@@ -101,7 +104,17 @@ test('an absent day blocks only that ticker, an interior gap is disclosed, prior
     if (code !== '005850')
       add(code + 'm', code, '1m', d, stamp(d, '10:00'), 100000, stamp(d, '10:05'), '06:19');
   }
+  const hash = s => createHash('sha256').update(s).digest('hex');
+  const report = { as_of: stamp(d,'10:10'), decisionEligible:false, symbols:{},
+    calendarHash:hash(db.prepare('SELECT calendar FROM db1_config').get().calendar) };
+  for (const code of codes) {
+    const rows = db.prepare("SELECT id,start,end,available,written,confirmed,ohlcv FROM db1_bars WHERE symbol=? AND interval='1m'").all(code);
+    report.symbols[code] = { compared:0, mismatches:0, overlap:{}, forwardHash:hash(JSON.stringify(rows.map(Object.values))) };
+  }
   db.close();
+  const auditHash = hash(JSON.stringify(report));
+  writeFileSync(join(root,'coverage.json'), JSON.stringify({...report,auditHash}), {mode:0o600});
+  writeFileSync(join(root,'audit-state.json'), JSON.stringify({as_of:report.as_of,auditHash}), {mode:0o600});
   const { coverage } = ingest(file, 'forward', new Date(stamp(d, '10:20')));
   assert.equal(coverage[k].complete, true);
   assert.equal(coverage[k].missingMinutes, 379);
