@@ -4,8 +4,41 @@ import {pathToFileURL} from 'node:url';
 import {replayR4,replayS1} from './oci_r4.mjs';
 import {plan} from './pointb_session.mjs';
 import {changes,methods} from './pointb_compare.mjs';
-import {researchReplay} from './point_b_agentic.mjs';
+import {pointBPolicy,researchReplay} from './point_b_agentic.mjs';
+import {POINT_A} from '../dashboard/swing/policy-lab/runtime/point-a.mjs';
 import {R3} from '../server/handlers/oci-board.mjs';
+
+// The tape ends at the last continuous minute. No auction bar is substituted.
+export function sessionPrice({date,bars,continuousLast,priorCompleteClose}) {
+  const lastMinute=bars.at(-1)?.minute??null;
+  const status=lastMinute===null?'PREOPEN':lastMinute===continuousLast?'MARKED':'INTRADAY';
+  return {date,status,continuousLast,lastMinute,priorCompleteClose,
+    open:bars[0]?.open??null,close:bars.at(-1)?.close??null,
+    high:bars.length?Math.max(...bars.map(b=>b.high)):null,
+    low:bars.length?Math.min(...bars.map(b=>b.low)):null};
+}
+
+// Use the engine's actual post-fill cash. Liquidation costs apply to net only.
+export function dailyMarks(prices,fills) {
+  const {fee,tax,slip}=pointBPolicy();
+  const proceeds=1-fee/10000-tax/10000-slip/10000;
+  let cash=POINT_A.initialCapital,shares=0,cursor=0;
+  const days=prices.map(day=>{
+    while (cursor<fills.length && fills[cursor].date===day.date) {
+      const fill=fills[cursor++];
+      if (!Number.isSafeInteger(fill.qty) || fill.qty<=0 || !['buy','sell'].includes(fill.side) ||
+          !Number.isFinite(fill.cash) || fill.cash<0 || !Number.isInteger(fill.minute) ||
+          fill.minute<540 || fill.minute>day.lastMinute) throw Error('INVALID_DAILY_FILL');
+      cash=fill.cash;
+      shares+=fill.side==='buy'?fill.qty:-fill.qty;
+      if(shares<0) throw Error('INVALID_DAILY_POSITION');
+    }
+    const value=shares*(day.close??day.priorCompleteClose);
+    return {...day,equity:cash+value,net:100*((cash+value*proceeds)/POINT_A.initialCapital-1)};
+  });
+  if(cursor!==fills.length) throw Error('UNMATCHED_DAILY_FILL');
+  return days;
+}
 
 export function calculate(policy,rows,ticker) {
   if (!rows.length || !['r4','s1','r3','base','trial',...methods].includes(policy)) throw Error('INVALID_POLICY');
@@ -30,7 +63,10 @@ export function calculate(policy,rows,ticker) {
   const {cash,shares,position}=run.account;
   if(!Number.isFinite(cash)||cash<0||!Number.isSafeInteger(shares)||shares<0||!(mark>0))
     throw Error('INVALID_ACCOUNT');
-  return {cash,shares,mark,equity:cash+shares*mark,net:run.net,average:position?.avg??null,
+  const days=dailyMarks(rows.map(sessionPrice),run.events);
+  if(days.at(-1).equity!==cash+shares*mark || days.at(-1).net!==run.net)
+    throw Error('INVALID_DAILY_BOOK');
+  return {days,cash,shares,mark,equity:cash+shares*mark,net:run.net,average:position?.avg??null,
     fills:run.events,closed:run.completed,...(policy==='s1'?{invalidDates:run.invalidDates}:{})};
 }
 

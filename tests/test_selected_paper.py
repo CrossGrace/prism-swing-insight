@@ -93,6 +93,13 @@ def test_missing_prefix_is_not_a_trade_and_no_reset_after_inception(tmp_path,sto
     assert p.update(tmp_path,p.OCI,when,store=store)['status']=='MARKED'
     first=p.read(dest/'r4.json')
     assert first['shares']==5 and first['missingBeforeStart']==[p.FIRST] and first['missingHours']==6
+    assert first['days'][0]['date']==day and first['days'][0]['lastMinute']==919
+    assert first['days'][0]['decisionModel'] is None
+    assert first['days'][0]['net']==first['net'] and first['days'][0]['equity']==first['equity']
+    # The legacy marked account predates persisted daily projections.
+    p.save(dest/'r4.json',{k:v for k,v in first.items() if k!='days'})
+    assert p.update(tmp_path,p.OCI,when,store=store)['status']=='MARKED'
+    assert p.read(dest/'r4.json')==first
     next_day='2026-12-23'
     prices(tmp_path,p.OCI,at(next_day,'07:35'))
     assert p.update(tmp_path,p.OCI,at(next_day),store=store)['status']=='MISSING'
@@ -100,6 +107,8 @@ def test_missing_prefix_is_not_a_trade_and_no_reset_after_inception(tmp_path,sto
     ready(next_day)
     assert p.update(tmp_path,p.OCI,at(next_day),store=store)['status']=='PREOPEN'
     assert p.read(dest/'r4.json')['shares']==5
+    days=p.read(dest/'r4.json')['days']
+    assert days[:1]==first['days'] and days[-1]['status']=='PREOPEN' and days[-1]['close'] is None
     ready(p.FIRST)
     assert p.update(tmp_path,p.OCI,at(next_day),store=store)['status']=='MISSING'
     assert p.read(dest/'r4.json')['startedOn']==day
@@ -137,6 +146,13 @@ def test_one_price_only_turn_per_day_and_none_on_manual_refresh(tmp_path,store,m
     with pytest.raises(ValueError):
         call(at(time='08:50'))
     assert len(calls)==1
+    path=p.folder(tmp_path,ticker)/'r4.json'
+    saved=p.read(path)
+    assert saved['days'][0]['decisionModel']==original
+    req=p.read(calls[0]/'request.json')
+    p.save(calls[0]/'request.json',dict(req,prompt='changed'))
+    assert p.update(tmp_path,ticker,at(),store=store)['status']=='MISSING'
+    assert p.read(path)==saved
 
 
 def test_invalid_decision_preference_blocks_dispatch(tmp_path,store,monkeypatch):

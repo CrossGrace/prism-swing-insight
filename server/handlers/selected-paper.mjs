@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {lstat,readFile,readdir} from 'node:fs/promises';
 import {join} from 'node:path';
+import {dailyMarks,sessionPrice} from '../../tools/selected_paper.mjs';
 import {micros} from '../../tools/point_b_cutoff.mjs';
 import {promisify} from 'node:util';
 
@@ -23,6 +24,75 @@ async function record(path,ticker,policy){
     && policies(ticker).includes(x.policy) && (!policy || x.policy===policy) && Number.isSafeInteger(x.revision) && x.revision>0);
   return x;
 }
+const sha=raw=>createHash('sha256').update(raw).digest('hex');
+async function artifact(dir,name,limit=65536) {
+  const path=join(dir,name+'.json'),stat=await lstat(path);
+  valid(stat.isFile() && stat.size<=limit);
+  return readFile(path,'utf8');
+}
+
+// The initial three books were written before daily marks were persisted.
+// Read only their frozen session, never today's preference or a later price.
+async function legacyModel(dir,x,prior) {
+  if(!['r4','r3','trial','s1'].includes(x.policy))return null;
+  const oci=x.ticker==='010060', day=x.date;
+  const parent=oci?join(process.env.PRISM_OCI_BOARD_ROOT,'paper','sessions'):join(dir,'morning');
+  const base=join(parent,day);
+  valid((await lstat(parent)).isDirectory() && (await lstat(base)).isDirectory());
+  const raw=await artifact(base,'answer'),reply=JSON.parse(raw);
+  const plan=JSON.parse(await artifact(base,'plan')),req=JSON.parse(await artifact(base,'request',524288));
+  valid(plan.mode==='PAPER_ONLY' && plan.decisionEligible===false && plan.date===day &&
+    plan.priorClose===prior && isDeepStrictEqual(plan.answer,reply.answer) &&
+    (oci ? reply.paper_morning===true : plan.ticker===x.ticker && plan.source===sha(raw)) &&
+    ['model','effort'].every(k=>plan.decisionModel[k]===reply[k] && reply[k]===req[k]) &&
+    sha(req.prompt)===req.input_sha256 && req.input_sha256===reply.input_sha256 &&
+    micros(day+'T07:30:00+09:00')<=micros(reply.start) && micros(reply.start)<=micros(reply.end) &&
+    micros(reply.end)<=micros(plan.completed) && micros(plan.completed)<micros(day+'T08:50:00+09:00') &&
+    micros(plan.completed)<=micros(x.updated));
+  return plan.decisionModel;
+}
+
+async function legacyDay(dir,x) {
+  valid(x.date===x.startedOn && x.status==='MARKED' && x.sources.length===1);
+  const inputs=join(dir,'inputs');
+  valid((await lstat(inputs)).isDirectory());
+  const raw=await artifact(inputs,x.date,1048576),saved=JSON.parse(raw),{row}=saved;
+  // Keep the serialized Python floats intact when verifying the row digest.
+  const start=raw.indexOf(',"row":'),end=raw.lastIndexOf(',"ticker":');
+  const original=raw.slice(start+7,end);
+  valid(start>=0 && end>start && isDeepStrictEqual(JSON.parse(original),row) && sha(original)===saved.digest &&
+    saved.ticker===x.ticker && saved.closed===true && row.date===x.date &&
+    micros(saved.asOf)<=micros(x.asOf) && row.gaps===x.gaps && row.bars.length<=440 &&
+    row.bars.every((b,i)=>Number.isInteger(b.minute) && b.minute>=540 && b.minute<=row.continuousLast &&
+      (!i || b.minute>row.bars[i-1].minute) && [b.open,b.high,b.low,b.close].every(n=>number(n) && n>0) &&
+      b.low<=Math.min(b.open,b.close) && b.high>=Math.max(b.open,b.close)));
+  const decisionModel=await legacyModel(dir,x,row.priorCompleteClose).catch(()=>null);
+  return {...sessionPrice(row),decisionModel,equity:x.equity,net:x.net};
+}
+
+async function history(dir,x) {
+  const saved=x.days===undefined?[await legacyDay(dir,x)]:x.days;
+  valid(Array.isArray(saved) && saved.length>0 && saved.length===x.sources.length &&
+    saved[0].date===x.startedOn && x.startedOn>=(x.policy==='s1'?'2026-12-22':'2026-12-21'));
+  const checked=dailyMarks(saved,x.fills);
+  const days=saved.map((d,i)=>{
+    const {date:day,open,high,low,close,lastMinute,status,net,equity,continuousLast,priorCompleteClose}=d;
+    valid(date(day) && (!i || saved[i-1].date<day) && [919,979].includes(continuousLast) &&
+      number(priorCompleteClose) && priorCompleteClose>0 && (i===saved.length-1 || status==='MARKED') &&
+      number(equity) && Number.isFinite(net) && checked[i].net===net && checked[i].equity===equity);
+    if(status==='PREOPEN')valid([open,high,low,close,lastMinute].every(v=>v===null));
+    else valid(Number.isInteger(lastMinute) && lastMinute>=540 && lastMinute<=continuousLast &&
+      status===(lastMinute===continuousLast?'MARKED':'INTRADAY') &&
+      [open,high,low,close].every(n=>number(n) && n>0) && low<=Math.min(open,close) && high>=Math.max(open,close));
+    const label=d.decisionModel && ['r4','r3','trial','s1'].includes(x.policy)?modelLabel(d.decisionModel):null;
+    return {date:day,open,high,low,close,lastMinute,status,net,equity,modelLabel:label};
+  });
+  const last=days.at(-1);
+  valid(last.date===x.date && last.status===x.status && last.net===x.net && last.equity===x.equity &&
+    last.lastMinute===x.lastMinute && (last.close??saved.at(-1).priorCompleteClose)===x.mark);
+  return days;
+}
+
 async function result(dir,ticker,policy){
   const row={policy};
   try {
@@ -44,6 +114,10 @@ async function result(dir,ticker,policy){
     });
     row.book={date:x.date,start:x.startedOn,asOf:x.asOf,cash:x.cash,shares:x.shares,equity:x.equity,mark:x.mark,
       net:x.net,gaps:x.gaps,missingHours:x.missingHours,fills,count:x.fills.length};
+    if(Array.isArray(x.missingBeforeStart) && x.missingBeforeStart.every((d,i,a)=>
+        date(d) && d<x.startedOn && (!i || a[i-1]<d)))row.book.missingBeforeStart=x.missingBeforeStart;
+    try { row.book.days=await history(dir,x); }
+    catch { row.book.historyStatus='UNVERIFIED'; }
     if(policy==='s1' && Array.isArray(x.invalidDates) && x.invalidDates.every(date))
       row.book.invalidDates=x.invalidDates.slice(-7);
     if(row.status!=='MISSING' && (row.at!==x.updated || x.status!==row.status))row.status='UNKNOWN';
