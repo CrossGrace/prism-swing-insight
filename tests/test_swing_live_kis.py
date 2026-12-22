@@ -148,3 +148,12 @@ def test_daily_query_rejects_other_venues(broker):
     broker._api.get.return_value = dict(output1=[row(excg_id_dvsn_cd='NXT')])
     with pytest.raises(ValueError, match='unexpected_venue'):
         broker.orders('2026-12-23')
+
+
+@pytest.mark.parametrize("ok", [False, True])
+def test_final_guard_proves_no_order_dispatched(broker, ok):
+    checks = iter((ok, False))
+    broker.authorize = lambda: next(checks)
+    with pytest.raises(k.NotSubmitted):
+        broker.submit("sell", 2000, 1)
+    broker._api.client._get_json.assert_not_called()

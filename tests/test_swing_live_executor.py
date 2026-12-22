@@ -837,3 +837,57 @@ def test_no_day_session_does_not_hide_existing_position(market, monkeypatch):
     assert not ex.s.session and live.exposed(ex.cfg.root, ex.day, market.clock) == ["LIVE/r4"]
     with pytest.raises(SystemExit):
         market.start()
+
+
+@pytest.mark.parametrize("condition", ["MISMATCH", "TOTAL"])
+def test_crash_during_rollover_cannot_drop_old_protection(market, monkeypatch, condition):
+    ex, arm = fake_live(market, monkeypatch, R4)
+    ex.tick()
+    market.tick(ex, 158000)
+    if condition == "MISMATCH":
+        ex.halt("MISMATCH")
+    else:
+        ex.ledger.log("limit", hit="TOTAL")
+    market.now = market.now.replace(day=24)
+    arm.clear()
+    ex = restart(market, ex)
+    log = ex.ledger.log
+
+    def interrupt(kind, **data):
+        log(kind, **data)
+        if kind == "session":
+            raise InterruptedError
+
+    monkeypatch.setattr(ex.ledger, "log", interrupt)
+    with pytest.raises(InterruptedError):
+        market.tick(ex)
+    ex = restart(market, ex)
+    market.tick(ex)
+    if condition == "MISMATCH":
+        assert ex.s.halt and ex.s.halt["reason"] == condition and not ex.s.open()
+    else:
+        assert "TOTAL" in ex.s.hits and ex.s.open(SELL)[0].reason == "TOTAL_LOSS"
+
+
+def test_proved_not_submitted_requires_reconciliation_then_can_exit(market, monkeypatch):
+    from tools.swing_live_broker import NotSubmitted
+    ex, _ = fake_live(market, monkeypatch, R4)
+    ex.tick()
+    market.tick(ex, 158000)
+    assert ex.s.qty == 41
+
+    def stop(*args):
+        raise NotSubmitted("test")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ex.broker, "submit", stop)
+        market.tick(ex, 148000)
+    assert not ex.s.unresolved and ex.ok is None
+    assert list(ex.s.orders.values())[-1].state == "not_submitted"
+    with monkeypatch.context() as patch:
+        patch.setattr(ex.broker, "holdings", lambda: 1/0)
+        market.tick(ex, 148000, wait=15)
+        assert not ex.s.open(SELL)
+    market.tick(ex, 148000)
+    assert ex.ok and ex.s.open(SELL)[0].reason == "STOP"
+    assert len([o for o in ex.broker.orders(ex.day) if o["side"] == SELL]) == 1

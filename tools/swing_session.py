@@ -46,6 +46,64 @@ def active(job):
                           timeout=5).returncode == 0
 
 
+def live_enabled():
+    return enabled('live') and not enabled('practice') and not active('practice')
+
+
+def wait_until(target):
+    now = datetime.now(KST)
+    while now < target:
+        watchdog()
+        time.sleep(min(10, (target-now).total_seconds()))
+        now = datetime.now(KST)
+    return now
+
+
+def preflight_window(opened):
+    """One cash freeze. A late decision or recovered alert must pass a fresh complete daily check."""
+    from tools import swing_preflight
+    retry = live_enabled()
+    if retry:
+        try:
+            subprocess.run([sys.executable, '-B', '-m', 'tools.swing_live_executor', 'prepare'],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
+        except subprocess.TimeoutExpired:
+            # The daily file may have been written. Do not repeat the preparation.
+            print('Daily preparation timed out', file=sys.stderr)
+    for offset in (None, 9, 5, 2):
+        if offset is not None:
+            target = opened-timedelta(minutes=offset)
+            if datetime.now(KST) >= target:
+                continue
+            wait_until(target)
+            if not live_enabled():
+                break
+        at = datetime.now(KST)
+        if at >= opened:
+            break
+        result = swing_preflight.run(at)
+        print(result['date'], result['decision'], flush=True)
+        if result['decision'] == 'GO' or not retry:
+            break
+    return 0
+
+
+def live_start(opened):
+    """Allow scheduled preflight retries without exhausting systemd's crash restart limit."""
+    from tools import swing_live_executor as live
+    root = live.Config().root
+    now = datetime.now(KST)
+    if not live_enabled():
+        return 6
+    # Existing exposure must keep access to reconciliation and exits even during a NO_GO.
+    if not live.exposed(root, now.date().isoformat(), lambda: datetime.now(KST)):
+        while now < opened and not live.preflight(now, root):
+            now = wait_until(min(now+timedelta(seconds=10), opened))
+        if not live_enabled() or now.date() != opened.date() or not live.preflight(now, root):
+            return 6
+    return live.main(['run','--live'])
+
+
 def main(job):
     from tools import swing_health
     now = datetime.now(KST)
@@ -60,10 +118,7 @@ def main(job):
     start, stop = limits
     if job == 'monitor' and now < start:
         return 0
-    while now < start:
-        watchdog()
-        time.sleep(min(10, (start-now).total_seconds()))
-        now = datetime.now(KST)
+    now = wait_until(start)
     if now >= stop:
         return 0
     if job == 'report':
@@ -73,14 +128,7 @@ def main(job):
         from tools import swing_feed
         return swing_feed.main(['flows','--symbols','010060','005850','005930'])
     if job == 'preflight':
-        from tools import swing_preflight
-        # Never create standing approval. Prepare only for an operator-enabled live timer.
-        if enabled('live') and not enabled('practice'):
-            subprocess.run([sys.executable,'-B','-m','tools.swing_live_executor','prepare'],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
-        result = swing_preflight.run(datetime.now(KST))
-        print(result['date'], result['decision'], flush=True)
-        return 0
+        return preflight_window(stop)
     if job == 'monitor':
         from tools import swing_alert, swing_events, watch_prices
         store = watch_prices.Store(watch_prices.HOME/'market')
@@ -101,10 +149,7 @@ def main(job):
             ok = swing_alert.test(now) and ok
         return int(not ok)
     if job == 'live':
-        if not enabled('live') or enabled('practice') or active('practice'):
-            return 6
-        from tools import swing_live_executor
-        return swing_live_executor.main(['run','--live'])
+        return live_start(start-timedelta(minutes=START['live']))
     if job == 'feed':
         from tools import swing_feed as feed
         root = feed.ROOT

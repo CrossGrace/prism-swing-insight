@@ -20,7 +20,7 @@ from tools import swing_health as h
 from tools import pointb_local
 from tools.pointb_local import save
 from tools.swing_live_approval import active_since, approve, interactive, invalidate, private, publish_authority, revoke, standing
-from tools.swing_live_broker import PracticeBroker
+from tools.swing_live_broker import NotSubmitted, PracticeBroker
 from tools.swing_live_ledger import BUY, LIVE, PRACTICE, SELL, Ledger, State, books, control, exposed, previous
 from tools.swing_live_policy import ONE_SHARE, R4, Config, engine, minutes, stored_decision
 
@@ -250,6 +250,9 @@ class Executor:
             if mode == LIVE:
                 require(self.s.session['binding'] == binding(cfg.root, broker))
             self.ledger.log('restart')
+            if mode == LIVE and self.s.halt:
+                self.notify = True
+                invalidate(self.cfg.root, self.clock(), self.s.halt['reason'])
 
     def use(self, policy):
         self.policy = policy
@@ -436,7 +439,12 @@ class Executor:
         first = old.session is None or fresh
         if self.mode == PRACTICE:
             self.broker.begin(cash)
+        stop = old.halt['reason'] if old.halt and self.mode == LIVE else None
+        if arm and arm['qty'] != old.qty:
+            stop = 'MISMATCH'
         self.ledger.log('session', binding=account, beforeOpen=minute <= self.opened,
+                        carryTotal='TOTAL' in old.hits and not fresh, carryHalt=stop,
+                        carryExit=old.exit if old.qty else None,
                         opened=self.opened, last=self.last, date=self.day, policy=self.policy, capitalCap=cap, cash=cash,
                         capitalSource='USER_CONFIRMED' if arm else 'CARRY_ONLY' if managing else 'PRACTICE_AMOUNT', arm=digest(arm) if arm else None,
                         baseCap=cap if first else old.session['baseCap'], realized=old.realized, position=p,
@@ -445,14 +453,10 @@ class Executor:
                         emergencyStopPct=(old.session['emergencyStopPct'] if managing else
                                           arm['emergencyStopPct'] if arm else self.cfg.emergency_stop_pct),
                         noBuyDates=arm['noBuyDates'] if arm else list(self.cfg.no_buy_dates), **costs)
-        if 'TOTAL' in old.hits and not fresh:
-            self.ledger.log('limit', hit='TOTAL')
-        if old.qty and old.exit:
-            self.ledger.log('exit', reason=old.exit)
-        if old.halt and self.mode == LIVE:
-            self.halt(old.halt['reason'])
-        if arm and arm['qty'] != self.s.qty:
-            self.halt('MISMATCH')
+        if stop:
+            self.ledger.log('halt', reason=stop)
+            self.notify = True
+            invalidate(self.cfg.root, self.clock(), stop)
         return True
 
     # Account truth
@@ -689,6 +693,12 @@ class Executor:
         self.ledger.log('intent', id=order, side=side, stage=stage, limit=limit, qty=qty, reason=reason, plan=s.plans)
         try:
             ref = self.broker.submit(side, limit, qty)
+        except NotSubmitted:
+            # No POST. Reconcile the account and re-evaluate the guards before another intent.
+            self.ledger.log('closed', id=order, state='not_submitted', reason='PRE_SEND_GUARD')
+            self.ok, self.checked = None, None
+            self.after[side] = self.clock()+timedelta(seconds=10)
+            return False
         except h.BrokerRejected as exc:
             self.ledger.log('closed', id=order, state='rejected', brokerCode=exc.code)
             self.after[side] = now+timedelta(seconds=10)
