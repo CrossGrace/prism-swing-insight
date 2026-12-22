@@ -105,8 +105,48 @@ function blockedDays(db, ticker, now, audit) {
   return blocked;
 }
 
+// DB1 timestamps must round-trip exactly, including calendar dates and six
+// fractional digits. Backfill can arrive after the session but never after export.
+export function canonicalTime(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}\+00:00$/.test(value)) return false;
+  const date = new Date(value);
+  return Number.isFinite(date.valueOf()) && date.toISOString().slice(0,23) === value.slice(0,23);
+}
+
+// Match tools/watch_prices.py:append, including raw KIS zero-volume records
+// and daily exclusions. A normalized candle is not evidence for itself.
+function developmentReceipt(row, receipt, ticker, interval, date, minute) {
+  const natural = JSON.stringify([ticker,interval,row.start,row.end,'unadjusted']);
+  assert(receipt && receipt.natural_key === natural && receipt.seen === row.available &&
+    receipt.published === null && receipt.available === row.available && receipt.revision === row.revision &&
+    typeof receipt.body === 'string' && hash(receipt.body) === receipt.hash &&
+    hash('['+JSON.stringify(natural)+','+receipt.body+','+JSON.stringify(row.available)+']') === row.revision &&
+    hash(JSON.stringify(['kis',row.revision])) === row.id, 'DEVELOPMENT_RECEIPT');
+  const raw = JSON.parse(receipt.body);
+  let values;
+  if (interval === '1m') {
+    const label = String(Math.floor(minute/60)).padStart(2,'0') + String(minute%60).padStart(2,'0') + '00';
+    assert(Array.isArray(raw) && raw.length === 6 && raw[0] === label, 'DEVELOPMENT_LABEL');
+    values = raw.slice(1);
+  } else {
+    assert(raw?.stck_bsop_date === date.replaceAll('-',''), 'DEVELOPMENT_DATE');
+    if (!['00','05'].includes(raw.flng_cls_code) || raw.prtt_rate !== '0.00' ||
+        raw.mod_yn !== 'N' || raw.revl_issu_reas !== '') {
+      assert(row.confirmed === 0, 'DEVELOPMENT_ADJUSTMENT');
+      return;
+    }
+    values = [raw.stck_oprc,raw.stck_hgpr,raw.stck_lwpr,raw.stck_clpr,raw.acml_vol];
+  }
+  const positive = values.every(v => (typeof v === 'number' || typeof v === 'string') &&
+    /^\d+(?:\.0+)?$/.test(v) && Number.isSafeInteger(Number(v)) && Number(v)>0);
+  assert(row.confirmed === Number(positive), 'DEVELOPMENT_CONFIRMED');
+  if (!positive) return;
+  const [open,high,low,close,volume] = values.map(v => String(Number(v)));
+  assert(row.ohlcv === JSON.stringify({close,high,low,open,volume}), 'DEVELOPMENT_OHLCV');
+}
+
 // Date selection occurs in SQLite before decoding any OHLCV. KRX opens at/after 00:00 UTC.
-export function bars(db, ticker, interval, first, last, now = new Date(), zeros) {
+export function bars(db, ticker, interval, first, last, now = new Date(), zeros, calendar) {
   assert(codes.includes(ticker) && ['1d', '1m'].includes(interval));
   assert([first, last].every((d) => /^\d{4}-\d\d-\d\d$/.test(d)) && first <= last);
   assert(
@@ -116,10 +156,10 @@ export function bars(db, ticker, interval, first, last, now = new Date(), zeros)
   );
   const blocked = interval === '1m' && first >= '2026-12-23'
     ? blockedDays(db, ticker, now, latestAudit(db, now)) : [];
-  return readBars(db, ticker, interval, first, last, now, zeros, blocked);
+  return readBars(db, ticker, interval, first, last, now, zeros, blocked, calendar);
 }
 
-function readBars(db, ticker, interval, first, last, now, zeros, blocked) {
+function readBars(db, ticker, interval, first, last, now, zeros, blocked, calendar) {
   const forward = first >= '2026-12-22';
   const certify = forward && interval === '1d';
   const byDay = new Map();
@@ -145,10 +185,13 @@ function readBars(db, ticker, interval, first, last, now, zeros, blocked) {
     AND c.verified >= b.written AND c.verified <= ?
     AND c.verified < c.day||'T15:00:00.000000+00:00'`
     : '';
-  const rawById = zeros && db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='db1_raw'").get()
+  const rawById = (zeros || calendar) && db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='db1_raw'").get()
     ? db.prepare("SELECT * FROM db1_raw WHERE id=? AND origin='receipt' AND source='kis'") : null;
-  const query = db.prepare(`SELECT b.start,b.ohlcv,b.confirmed${rawById ? ',b.end,b.id,b.available' : ''} FROM (
+  if (calendar) assert(rawById, 'DEVELOPMENT_RECEIPT');
+  const extra = calendar ? ',b.end,b.id,b.available,b.written,b.ties,b.revision' : rawById ? ',b.end,b.id,b.available' : '';
+  const query = db.prepare(`SELECT b.start,b.ohlcv,b.confirmed${extra} FROM (
     SELECT *,row_number() OVER (PARTITION BY start ORDER BY available DESC,rowid DESC) AS rn
+    ${calendar ? ',count(*) OVER (PARTITION BY start,available) AS ties' : ''}
     FROM db1_bars WHERE symbol=? AND interval=? AND origin='receipt' AND basis='unadjusted'
     AND start>=? AND start<? ${timely}
     ${blocked.length ? 'AND substr(start,1,10) NOT IN (SELECT value FROM json_each(?))' : ''}) b ${proof} WHERE rn=1 ORDER BY b.start`);
@@ -160,10 +203,24 @@ function readBars(db, ticker, interval, first, last, now, zeros, blocked) {
   for (const row of query.iterate(...params)) {
     const date = row.start.slice(0, 10);
     const minute = hhmm(row.start.slice(11, 16)) + 540;
+    let original;
+    if (calendar) {
+      const session = calendar.get(date);
+      const daily = interval === '1d';
+      assert(session && row.ties === 1 && canonicalTime(row.available) && canonicalTime(row.written) &&
+        row.available <= row.written && row.written <= asOf && minute >= hhmm(session.open) &&
+        (daily ? minute === hhmm(session.open) : minute <= hhmm(session.close)-11) &&
+        /^\d{4}-\d\d-\d\dT\d\d:[0-5]\d:00\.000000\+00:00$/.test(row.start) &&
+        row.end === utc(new Date(Date.parse(row.start) + 60000 * (daily ? hhmm(session.close)-minute : 1))) &&
+        row.end <= row.available && (row.confirmed === 0 ? row.ohlcv === null : row.confirmed === 1 && row.ohlcv),
+        'DEVELOPMENT_BAR');
+      original = rawById.get(row.id);
+      developmentReceipt(row,original,ticker,interval,date,minute);
+    }
     if (!row.confirmed || !row.ohlcv) {
       // A rejected bar is not itself proof of zero volume. Check the winning raw KIS receipt.
       if (rawById && row.confirmed === 0 && interval === '1m') {
-        const receipt = rawById.get(row.id);
+        const receipt = original ?? rawById.get(row.id);
         const key = JSON.stringify([ticker, interval, row.start, row.end, 'unadjusted']);
         if (receipt && receipt.natural_key === key && receipt.seen === row.available &&
             receipt.available === row.available && Date.parse(row.end) - Date.parse(row.start) === 60000 &&
@@ -189,31 +246,59 @@ function readBars(db, ticker, interval, first, last, now, zeros, blocked) {
   return byDay;
 }
 
+// Both V2 archives must refer to the same verified watch calendar. No price query here.
+export function verifiedCalendar(db) {
+  const rows = db.prepare('SELECT calendar,revision,sandbox FROM db1_config').all();
+  assert(rows.length === 1 && rows[0].sandbox === 'archive' &&
+    hash(rows[0].calendar) === rows[0].revision, 'ARCHIVE_CONFIG');
+  const cfg = JSON.parse(rows[0].calendar);
+  assert(typeof cfg.source === 'string' && cfg.source.startsWith('KRX') &&
+    Array.isArray(cfg.sessions) && cfg.sessions.length <= 5000, 'ARCHIVE_CALENDAR');
+  return cfg;
+}
+
+export function sessionRange(cfg, first, last) {
+  const sessions = cfg.sessions.filter(s => first <= s.date && s.date <= last);
+  assert(sessions[0]?.date === first && sessions.at(-1).date === last, 'CALENDAR_RANGE');
+  for (const [i, {date, open, close, sequence}] of sessions.entries()) {
+    assert(/^\d{4}-\d\d-\d\d$/.test(date) && new Date(date).toISOString().startsWith(date) &&
+      ![0,6].includes(new Date(date).getUTCDay()) &&
+      [open,close].every(t => /^(?:09|1[0-9]):[0-5]\d$/.test(t)) &&
+      hhmm(close) - hhmm(open) > 10 && Number.isSafeInteger(sequence) && sequence >= 0 &&
+      (!i || (date > sessions[i-1].date && sequence === sessions[i-1].sequence + 1)), 'CALENDAR_SESSION');
+  }
+  return sessions;
+}
+
 export function ingest(file, mode, now = new Date(), evidence) {
-  assert(['development', 'forward'].includes(mode), 'HOLDOUT_LOCKED');
+  assert(['development', 'development-v2', 'forward'].includes(mode), 'HOLDOUT_LOCKED');
+  const v2 = mode === 'development-v2';
   const today = new Date(now.valueOf() + 9 * 3600000).toISOString();
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     db.exec('BEGIN');
-    const cfg = JSON.parse(db.prepare('SELECT calendar FROM db1_config').get().calendar);
+    const cfg = v2 ? verifiedCalendar(db) : JSON.parse(db.prepare('SELECT calendar FROM db1_config').get().calendar);
+    if (v2) assert(!cfg.research_only, 'ARCHIVE_SCOPE');
     assert(cfg.minute_research === 1 && cfg.watch_prices === 1);
     assert.deepEqual(cfg.symbols, codes);
-    assert(cfg.coverage.from <= '2024-02-01' && cfg.coverage.to >= today.slice(0, 10), 'CALENDAR_COVERAGE');
+    const dailyStart = v2 ? start : '2024-02-01';
+    assert(cfg.coverage.from <= dailyStart && cfg.coverage.to >= (v2 ? '2026-07-10' : today.slice(0, 10)), 'CALENDAR_COVERAGE');
     const audit = mode === 'forward' ? latestAudit(db, now) : null;
     const sets = {},
       coverage = {};
     const hash = createHash('sha256');
     for (const code of codes) {
       const last = cutoff(code);
-      const dev = cfg.sessions.filter((s) => s.date >= start && s.date <= last);
-      const history = cfg.sessions.filter((s) => s.date >= '2024-02-01' && s.date < start);
+      const dev = v2 ? sessionRange(cfg, start, last) : cfg.sessions.filter((s) => s.date >= start && s.date <= last);
+      const history = v2 ? [] : cfg.sessions.filter((s) => s.date >= '2024-02-01' && s.date < start);
       const future =
         mode === 'forward'
           ? cfg.sessions.filter((s) => s.date >= '2026-12-23' && s.date + 'T' + s.close < today.slice(0, 16))
           : [];
-      const day = bars(db, code, '1d', '2024-02-01', last);
+      const calendar = v2 ? new Map(dev.map(s => [s.date,s])) : undefined;
+      const day = bars(db, code, '1d', dailyStart, last, now, undefined, calendar);
       const zeros = new Map();
-      const minute = bars(db, code, '1m', start, last, now, zeros);
+      const minute = bars(db, code, '1m', start, last, now, zeros, calendar);
       const source = (ticker, date, at) => evidence?.(ticker, date, at) ?? zeros.get(date + '/' + at);
       const quarantined = mode === 'forward' ? blockedDays(db, code, now, audit) : [];
       if (future.length) {
@@ -240,12 +325,12 @@ export function ingest(file, mode, now = new Date(), evidence) {
         if (!b) missingDaily.push(date);
         return { date, ...b, priorCompleteClose: i ? day.get(history[i - 1].date)?.[0].close : null };
       });
-      const learn = rows(dev, history.at(-1).date),
+      const learn = rows(dev, history.at(-1)?.date),
         forward = rows(future, '2026-12-22');
       const anchored = (days) =>
         days.length > 0 &&
         days.every((d) => d.priorCompleteClose && d.bars.length && d.bars.at(-1).minute === d.continuousLast);
-      const developmentComplete = anchored(learn.slice(61));
+      const developmentComplete = v2 ? learn.length > 61 && learn.slice(61).every(usable) : anchored(learn.slice(61));
       sets[code] = { learn, forward, daily };
       hash.update(code).update(JSON.stringify(sets[code]));
       coverage[code] = {
@@ -260,7 +345,7 @@ export function ingest(file, mode, now = new Date(), evidence) {
         missingMinutes: (mode === 'forward' ? forward : learn).reduce((a, b) => a + b.missing, 0),
       };
     }
-    return { sets, coverage, digest: hash.digest('hex') };
+    return { sets, coverage, digest: hash.digest('hex'), ...(v2 ? { calendar: cfg } : {}) };
   } finally {
     db.close();
   }

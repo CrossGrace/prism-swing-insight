@@ -97,7 +97,10 @@ export function simulate(days, plans, options = {}) {
       schedule[0].entryDip = 0;
     }
     function submit(op, replace) {
+      // V2 optional preopen veto and intraday signal affect new positions only.
+      if (pos && op.firstOnly) return;
       orders = [];
+      if (!pos && base.blockEntry) return;
       if (done || pos?.sold || pos?.trimmed || pos?.pending || op.status !== 'ALLOW') return;
       orders = ladder({
         pos, prior, cash: options.dailyCap ? Math.max(0, cash - reserve) : cash, sh, op, base, replace,

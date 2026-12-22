@@ -7,7 +7,7 @@ import { capital, simulate, R4, S1, baseline } from './core.mjs';
 import { mean, trend, observations, predict } from './patterns.mjs';
 import { parity, verify } from './reference.mjs';
 
-const stresses = {
+export const stresses = {
   double: { cost: 2 },
   tick1: { ticks: 1 },
   tick2: { ticks: 2 },
@@ -16,7 +16,7 @@ const stresses = {
   delay30: { delay: 30 },
   volume1: { participation: 0.01 },
 };
-const options = {
+export const options = {
   fixed6: {},
   fixed7: {},
   fixed8: {},
@@ -30,14 +30,14 @@ const options = {
   trailing: { trail: true },
   overnight30: { overnight: 0.3 },
 };
-const random = () => {
+export const random = () => {
   let seed = 20261222;
   return () => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     return seed / 2 ** 32;
   };
 };
-function shuffled(values, rand) {
+export function shuffled(values, rand) {
   const xs = [...values];
   for (let i = xs.length - 1; i > 0; i--) {
     const j = Math.floor(rand() * (i + 1));
@@ -45,7 +45,7 @@ function shuffled(values, rand) {
   }
   return xs;
 }
-function percentiles(xs) {
+export function percentiles(xs) {
   xs.sort((a, b) => a - b);
   return xs.length
     ? {
@@ -117,7 +117,7 @@ function detail(run) {
     trades,
   };
 }
-function strategy(name, policy, day, t) {
+export function strategy(name, policy, day, t) {
   const plan = baseline(day, policy);
   if (name.startsWith('fixed')) plan.entryDip = Number(name.slice(5));
   if (!t && ['volatility', 'downtrend'].includes(name)) return { ...plan, status: 'WAIT' };
