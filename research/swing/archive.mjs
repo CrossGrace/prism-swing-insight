@@ -66,7 +66,7 @@ export function bars(db, ticker, interval, first, last, now = new Date()) {
 }
 
 export function ingest(file, mode, now = new Date()) {
-  assert(['development', 'forward'].includes(mode));
+  assert(['development', 'forward'].includes(mode), 'HOLDOUT_LOCKED');
   const today = new Date(now.valueOf() + 9 * 3600000).toISOString();
   const db = new DatabaseSync(file, { readOnly: true });
   try {

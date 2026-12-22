@@ -109,7 +109,7 @@ export function predict(query, rows) {
   const base = uniqueDates(train.filter((r) => r.ticker === query.ticker && r.bucket === query.bucket));
   const distance = (r) => r.features.reduce((s, v, i) => s + (v - query.features[i]) ** 2, 0);
   const near = uniqueDates(train.sort((a, b) => distance(a) - distance(b))).slice(0, 10);
-  if (base.length < 3 || near.length < 3) return null;
+  if (base.length < 3 || near.length < 10) return null;
   const hit = (r) => Number(r.label.kind === 'TARGET');
   const net = (r) => r.label.net;
   const shrink = (fn) => (mean(near.map(fn)) * near.length + 10 * mean(base.map(fn))) / (near.length + 10);
