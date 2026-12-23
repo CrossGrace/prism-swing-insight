@@ -32,7 +32,7 @@ test('synthetic scenarios pass the live projection and render the real read-only
   });
   t.mock.method(Date,'now',()=>now);
   for(const [scenario,label,held] of [
-    ['before','실전',false],['holding','실전',true],['halted','정지',true],['closed','실전',false]
+    ['before','실전',false],['holding','실전',true],['halted','정지',true],['closed','종료',false]
   ]) {
     const root=mkdtempSync('/tmp/prism-stage-fixture-');
     t.after(()=>rmSync(root,{recursive:true,force:true}));
@@ -46,6 +46,13 @@ test('synthetic scenarios pass the live projection and render the real read-only
     assert.equal(run.preflight.state,'ok');
     assert.equal(run.feed.state,'ok');
     assert.equal(view.mode.label,label);
+    assert.match(view.mode.tag,/합성 화면 시험/);
+    assert.equal(run.funding?.amount,run.status.capitalCap);
+    if(scenario==='closed') {
+      assert.match(view.mode.text,/장 마감으로 실행기 종료/);
+      assert.match(view.quote.note,/장 마감 · 마지막 체결 15:30/);
+      assert.equal(run.evidence.success.feed,run.feed.tradeAt);
+    }
     assert.equal(run.status.position.held,held);
     assert.equal(run.status.lastReconcile.ok,true);
     assert.equal(run.preflight.decision,scenario==='halted'?'NO_GO':'GO');

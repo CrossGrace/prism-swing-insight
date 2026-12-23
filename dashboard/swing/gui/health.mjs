@@ -109,7 +109,7 @@ const orderText=r=>(orders[r?.state]||orders.UNKNOWN)+(r?.state==='SCHEDULED'?' 
 // Keep the requirements aligned with projectHealth in swing-health.mjs.
 function readinessIssues(d){
   const rows=d.rows??{},selected=!!rows.paper010060;
-  const required=['auth','034830','012800','009270','010060','services','disk','storage','gui','watch',
+  const required=['010060','auth','034830','012800','009270','services','disk','storage','gui','watch',
     'schedule','close010060','collect','verify','decision',...(selected?['paper010060']:['r3','r4']),'final'];
   return [...required.filter(id=>rows[id]?.state!=='ok'),
     ...(rows.bars&&['ok','wait'].includes(rows.bars.state)?[]:['bars'])]
@@ -124,8 +124,8 @@ function paperState(d){
   if(d.paperReady)return '통과';
   const issues=readinessIssues(d);
   if(!issues.length)return '보류 · 점검 결과 미확인';
-  const waiting=d.rows.final?.state==='wait'&&issues.every(({row})=>row?.state==='wait');
-  const labels=issues.map(({id})=>titles[id]||'점검');
+  const waiting=d.rows?.final?.state==='wait'&&issues.every(({row})=>row?.state==='wait');
+  const labels=issues.map(({id,row})=>row?.reason==='emptyBook'?(titles[id]||'종목')+' 장전 호가 없음':titles[id]||'점검');
   return (waiting?'대기':'보류')+' · '+labels.slice(0,2).join(' · ')
     +(labels.length>2?' 외 '+(labels.length-2)+'건':'');
 }

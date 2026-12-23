@@ -471,7 +471,7 @@ export function liveView(run,now) {
   if(fresh && s.mode==='LIVE' && now>=close) {
     if(run.endedAt) {
       mode.label='종료';
-      mode.text='장 마감으로 실행기 종료 · '+stampText(run.endedAt,now);
+      mode.text='장 마감으로 실행기 종료 · '+kstTime(Date.parse(run.endedAt)).clock;
     } else mode.text='장 마감 · 실행기 종료 기록 미확인';
   }
   if(s?.synthetic) {
