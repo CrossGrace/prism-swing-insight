@@ -171,5 +171,50 @@ def test_no_protection_by_default_and_emergency_on_gap():
                signals=[], bars=[dict(minute=540, open=9000, high=9000, low=8950, close=9000, volume=1000),
                                 dict(minute=541, open=8050, high=8200, low=8000, close=8100, volume=1000)])
     base = dict(R4, gap=15)
-    result = cli.engine(day=day, base=base, rules=dict(base, emergencyStop=8))
+    result = cli.engine(days=[day], base=base, rules=dict(base, emergencyStop=8))
     assert result['baseline']['shares'] > 0 and result['candidate']['shares'] == 0
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='Node 22 required')
+@pytest.mark.parametrize('action', ['WAIT', 'AVOID'])
+def test_shadow_matches_r4_action_mapping(action):
+    day = dict(date='2026-12-23', sessionStartMinute=540, continuousLast=919, priorCompleteClose=10000,
+               ids=['PRICE'], answer=dict(action=action, risk='LOW', entryFactor=1, spacingFactor=1,
+                   weights=[35,25,10,10,10,10,0], targetFactors=[1,1,1], rationale='test', warning='test',
+                   evidence_ids=['PRICE'], links=[]),
+               signals=[dict(status='OK', at=540, close=8900, methods={'pattern':[6]})],
+               bars=[dict(minute=540, open=9000, high=9000, low=8950, close=9000, volume=1000),
+                     dict(minute=541, open=8000, high=8200, low=7900, close=8100, volume=1000)])
+    result = cli.engine(days=[day], base=R4, rules=dict(R4, emergencyStop=8))
+    if action == 'AVOID':
+        assert result['baseline']['shares'] == result['candidate']['shares'] == 0
+        assert result['baseline']['result']['trades'] == result['candidate']['result']['trades'] == 0
+    else:
+        assert result['baseline']['shares'] > 0
+
+
+def test_missing_latest_close_never_uses_previous_input(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, 'STATE', tmp_path)
+    folder = tmp_path/'prism-watchlist/market'
+    folder.mkdir(parents=True)
+    calendar = dict(coverage={'from':'2026-12-23','to':'2026-12-25'}, sessions=[
+        dict(date='2026-12-23', sequence=1, close='15:30'),dict(date='2026-12-24', sequence=2, close='15:30')])
+    with sqlite3.connect(folder/'mi.sqlite3') as db:
+        db.execute('CREATE TABLE db1_config(calendar TEXT)')
+        db.execute('INSERT INTO db1_config VALUES(?)', (json.dumps(calendar),))
+    at = datetime.fromisoformat('2026-12-24T18:00:00+09:00')
+    assert cli.session_days(at)[-1] == '2026-12-24'
+    with pytest.raises(Failure) as exc:
+        cli.saved_day(cli.session_days(at)[-1], at)
+    assert exc.value.code == 6
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='Node 22 required')
+def test_shadow_retains_inventory_until_third_session():
+    def day(date):
+        return dict(date=date, sessionStartMinute=540, continuousLast=919, priorCompleteClose=10000,
+                    signals=[], bars=[dict(minute=540, open=9000, high=9000, low=8950, close=9000, volume=1000),
+                                      dict(minute=919, open=9000, high=9000, low=9000, close=9000, volume=1000)])
+    days = [day(d) for d in ('2026-12-23','2026-12-24','2026-12-28')]
+    result = cli.engine(days=days, base=R4, rules=dict(R4, emergencyStop=8))
+    assert result['baseline']['result']['trades'] == 1 and result['candidate']['shares'] == 0

@@ -49,12 +49,24 @@ def read_local(path):
     return decode(path.read_bytes())
 
 
-def latest(at):
+def session_days(at):
+    # The calendar decides which close is due. Never substitute an older available file.
+    path = STATE/'prism-watchlist/market/mi.sqlite3'
+    with sqlite3.connect(path.as_uri()+'?mode=ro', uri=True, timeout=2) as db:
+        calendar = decode(db.execute('SELECT calendar FROM db1_config').fetchone()[0])
+    today = at.date().isoformat()
+    require(calendar['coverage']['from'] <= today <= calendar['coverage']['to'], 6, '거래일 범위를 확인하십시오.')
+    sessions = [s for s in calendar['sessions'] if '2026-12-23' <= s['date'] <= today]
+    require(sessions and (sessions[-1]['date'] < today or sessions[-1]['close'] < at.strftime('%H:%M')),
+            6, '마감 자료가 없습니다.')
+    require(all(b['sequence'] == a['sequence']+1 and a['date'] < b['date']
+                for a, b in zip(sessions, sessions[1:])), 6, '거래일 순서를 확인하십시오.')
+    return [s['date'] for s in sessions]
+
+
+def saved_day(day, at):
     folder = STATE/'prism-watchlist/010060/forward/inputs'
-    files = sorted(p for p in folder.glob('????-??-??.json') if '2026-12-23' <= p.stem <= at.date().isoformat())
-    require(files, 6, '마감 자료가 없습니다.')
-    item = read_local(files[-1])
-    day = files[-1].stem
+    item = read_local(folder/(day+'.json'))
     row = item['row']
     require(item['ticker'] == '010060' and item['closed'] is True and day == row['date'] == local_day(item['asOf'])
             and datetime.fromisoformat(item['asOf']) <= at and digest(row) == item['digest']
@@ -70,7 +82,9 @@ def latest(at):
     answer = plan['answer']
     require(answer['action'] in ('ALLOW','AVOID','WAIT') and answer['risk'] in ('LOW','MEDIUM','HIGH')
             and type(answer['entryFactor']) in (float, int) and 0 < answer['entryFactor'] <= 5, 6, '장전 판단 오류입니다.')
-    return dict(row, answer={k:answer[k] for k in ('action','risk','entryFactor')})
+    require(plan['ids'] in (['PRICE'], ['PRICE','FRED'], ['PRICE','INDEX_CLOSE'],
+                            ['PRICE','FRED','INDEX_CLOSE']), 6, '장전 근거 오류입니다.')
+    return dict(row, answer=answer, ids=plan['ids'])
 
 
 def dispatch(args, at, root):
@@ -98,8 +112,23 @@ def dispatch(args, at, root):
         if args.operation == 'report':
             return [decode(body) for body, in db.execute('SELECT body FROM shadow ORDER BY day,id')]
         require(at.strftime('%H:%M') > '15:40', 6, '장 마감 후에만 모의 계산을 실행합니다.')
-        row = latest(at)
-        return shadow(db, row['date'], lambda rules: engine(day=row, rules=rules, base=R4))
+        days = session_days(at)
+        _, key, _ = selection(db)
+
+        def compare(rules):
+            previous = {d: decode(body) for d, body in db.execute(
+                'SELECT day,body FROM shadow WHERE id=? ORDER BY day', (key,))}
+            start = next(iter(previous), days[-1])
+            require(start in days, 6, '이전 모의 거래일이 없습니다.')
+            rows = [saved_day(day, at) for day in days[days.index(start):]]
+            chain = None
+            for row in rows:
+                chain = digest([chain, row])
+                if row['date'] in previous:
+                    require(previous[row['date']]['inputHash'] == chain, 6, '이전 모의 입력이 변경됐습니다.')
+            return dict(engine(days=rows, rules=rules, base=R4), inputHash=chain, start=start)
+
+        return shadow(db, days[-1], compare)
 
 
 def main(argv=None):

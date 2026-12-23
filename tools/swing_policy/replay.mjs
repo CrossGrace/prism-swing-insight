@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { ingest } from '../../research/swing/archive.mjs';
 import { baseline, simulate } from '../../research/swing/core.mjs';
+import { plan } from '../../tools/pointb_session.mjs';
 import { changes } from '../pointb_compare.mjs';
 
 const input = JSON.parse(readFileSync(0, 'utf8'));
@@ -16,6 +17,8 @@ function score(groups, signals, rules, cost) {
     const plans = days.map(day => {
       const op = baseline(day, {dip: rules.firstDip, targets: rules.targets});
       if (rules.aiFactor && day.answer) {
+        // Match replayMarked in tools/oci_r4.mjs. WAIT keeps the Point A ladder.
+        plan(day.answer, day.ids);
         if (day.answer.risk === 'HIGH' || day.answer.action === 'AVOID') op.status = 'WAIT';
         else op.entryDip *= day.answer.entryFactor;
       }
@@ -39,13 +42,17 @@ function score(groups, signals, rules, cost) {
 }
 
 function replay() {
-  if (input.day) {
-    const day = input.day;
-    const compare = rules => score([[day]], {[day.date]: day.signals}, rules, 1);
-    return {date: day.date, baseline: compare(input.base), candidate: compare(input.rules)};
+  if (input.days) {
+    const signals = Object.fromEntries(input.days.map(d => [d.date, d.signals]));
+    const compare = rules => score([input.days], signals, rules, 1);
+    return {date: input.days.at(-1).date, baseline: compare(input.base), candidate: compare(input.rules)};
   }
   const days = ingest(input.archive, 'development-v2').sets['010060'].learn;
-  const signals = JSON.parse(readFileSync(input.signals, 'utf8'));
+  const raw = readFileSync(input.signals);
+  // Pin the authorized development signal export before parsing any signals.
+  if (createHash('sha256').update(raw).digest('hex') !==
+      'b2aa8f3a2875110b89362e99e532379bf5d9418c9d4a70dbb256c98f2cb07217') throw Error('SIGNAL_SCOPE');
+  const signals = JSON.parse(raw);
   const groups = [];
   let group;
   // Reproduce the submitted selection protocol including its disclosed intraday gaps.
