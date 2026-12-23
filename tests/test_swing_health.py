@@ -356,7 +356,7 @@ def test_overseas_holding_is_outside_the_domestic_settlement(monkeypatch):
     assert settlement_matches(inspect_equity(None,'005850'))
 
 
-def test_connector_health_requires_quick_even_before_first_heartbeat(monkeypatch, tmp_path):
+def test_connector_health_requires_serve_and_local_mcp_only(monkeypatch, tmp_path):
     from types import SimpleNamespace
     monkeypatch.setattr(h, "HOME", tmp_path)
     calls = []
@@ -368,11 +368,13 @@ def test_connector_health_requires_quick_even_before_first_heartbeat(monkeypatch
 
     monkeypatch.setattr(h.subprocess, "run", active)
     assert h.services()["state"] == "ok"
-    assert "prism-quick-access" in calls[-1]
+    assert "prism-quick-access" not in calls[-1]
     (tmp_path/"quick.json").write_text("{}")
     assert h.services()["state"] == "ok"
     assert "prism-private-release-proxy" in calls[-1]
-    assert "prism-quick-access" in calls[-1]
+    assert "prism-quick-access" not in calls[-1]
+    assert "prism-tailscale-web" in calls[-1]
+    assert "prism-status-mcp" in calls[-1]
     assert "prism-private-cloudflared" not in calls[-1]
 
 

@@ -4,7 +4,7 @@
 
 - `main`: 최신 통합 코드. PR 및 main push에서 CI와 Swing predeploy를 실행한다.
 - `release`: 승인된 main SHA만 fast-forward한다. 강제 push 및 자동 배포 승격 금지.
-- GitHub Actions는 빌드와 검증만 수행한다. [WSL 배포 절차](LOCAL_RELEASE_DEPLOYMENT_ko.md)에 따라 로컬 Stage에서 병합본을 확인하고, 운영 전환 후 Cloudflare Quick Tunnel에서 검증한다.
+- GitHub Actions는 빌드와 검증만 수행한다. [배포 절차](LOCAL_RELEASE_DEPLOYMENT_ko.md)에 따라 WSL Stage에서 병합본을 확인하고, 운영 전환 후 [Tailscale 웹과 로컬 MCP](../tools/quick_access/README.md)를 각각 검증한다.
 - GitHub Actions 사용량과 artifact 저장 용량은 GitHub 요금 정책의 적용을 받는다.
 
 ## 배포 없는 빌드 / 검증
