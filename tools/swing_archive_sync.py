@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 
 from mi_service.imports import ingest
+from mi_service.locate import locate
 from mi_service.store import connect, decode, lane, local_day, now, require
 from tools import watch_prices as watch
 from tools.watchlist import verify_copy
@@ -44,6 +45,7 @@ def fingerprint(db):
 
 
 def sync(root, apply=False):
+    root = locate(root)
     with connect(root, write=apply) as db:
         require(lane(db) == 'archive')
         last = db.execute("""SELECT max(day),max(CASE WHEN slot='1d' THEN day END)

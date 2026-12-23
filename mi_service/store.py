@@ -10,6 +10,8 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from .locate import locate
+
 KST = ZoneInfo("Asia/Seoul")
 TABLES = ("market", "sector", "stock", "summary", "series")
 # VERSION is the public MI API schema. SQLite storage has its own additive version.
@@ -128,7 +130,7 @@ def ensure_indicator_materializations(db):
 
 @contextmanager
 def connect(root, *, write=False, init=None):
-    root = Path(root)
+    root = Path(root) if init else locate(root)
     if init:
         root.mkdir(mode=0o700, exist_ok=False)
     require(root.is_dir() and not root.is_symlink() and not root.stat().st_mode & 0o077)

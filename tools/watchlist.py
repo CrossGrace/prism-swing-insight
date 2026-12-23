@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from mi_service.locate import locate, register, symbols
 from mi_service.store import KST, now
 from tools.pointb_local import ROOT, save
 from tools.watch_prices import HOME
@@ -30,7 +31,7 @@ def read(path):
 
 
 def active():
-    items = read(REGISTRY)
+    items = symbols(REGISTRY)
     if not items or not all(re.fullmatch('[0-9]{6}', k) and isinstance(v, str) and v.strip()
                             for k, v in items.items()):
         raise ValueError('INVALID_WATCHLIST')
@@ -61,6 +62,7 @@ def add(ticker, name):
             sync([ticker])
         reg[ticker] = name
         save(REGISTRY,reg)
+        register(REGISTRY,reg)
         diagnose(ticker)
 
 
@@ -211,9 +213,9 @@ def backup(root=None):
     root = root or HOME/'backups'
     root.mkdir(exist_ok=True, mode=0o700)
     _private(root)
-    databases = {'prices': HOME/'market/mi.sqlite3', 'reference': ROOT/'local-feed/reference/mi.sqlite3',
-                 'legacy': ROOT/'archive/mi.sqlite3', 'flows': HOME.parent/'prism-feed/flows.sqlite3',
-                 'minutes': HOME.parent/'prism-minute-archive/market/mi.sqlite3'}
+    databases = {'prices': locate(HOME/'market/mi.sqlite3'), 'reference': ROOT/'local-feed/reference/mi.sqlite3',
+                 'legacy': ROOT/'archive/mi.sqlite3', 'flows': locate(HOME.parent/'prism-feed/flows.sqlite3'),
+                 'minutes': locate(HOME.parent/'prism-minute-archive/market/mi.sqlite3')}
     for path in databases.values():
         if path.resolve() != path or not path.is_file() or path.stat().st_size == 0:
             raise ValueError('INVALID_BACKUP_SOURCE')
@@ -226,7 +228,7 @@ def backup(root=None):
         _ledger_copy(HOME.parent/'prism-live-oci', d/'ledger.tar.gz')
         for name, src in databases.items():
             verify_copy(src, d/(name+'.sqlite'), kind=name)
-        paths = [(HOME, 'watch', ['symbols.json',*active()]),(ROOT,'db1',['paper']),
+        paths = [(HOME, 'watch', ['symbols.json',*active()]),(ROOT,'db1',['paper','registry.json','unified.json']),
                  (REPLAY,'r3',['active.json','audit.json','latest.json'])]
         with tarfile.open(d/'records.tar.gz','w:gz',compresslevel=2) as archive:
             for base,label,names in paths:
@@ -340,7 +342,7 @@ def selected_report(home, ticker, day, at):
 
 def preopen(at):
     day=at.date().isoformat()
-    src=HOME/'market/mi.sqlite3'
+    src=locate(HOME/'market/mi.sqlite3')
     with closing(sqlite3.connect(src.as_uri()+'?mode=ro',uri=True)) as db:
         cfg=json.loads(db.execute('SELECT calendar FROM db1_config').fetchone()[0])
         ok=db.execute('pragma quick_check').fetchone()==('ok',)

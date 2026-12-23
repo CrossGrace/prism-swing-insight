@@ -10,6 +10,7 @@ import {kstDate} from '../dashboard/swing/policy-lab/runtime/macro-context.mjs';
 import {fetchReport,reportSections} from './collect_market_intelligence.mjs';
 import {sourceTimes} from './market_intelligence_source_time.mjs';
 import {publicProfile} from './watch_company_profile.mjs';
+import {locate} from './db1_locate.mjs';
 
 const ticker='005850', identity={ticker,symbol:ticker,name:'에스엘',corp_code:'00125521',market:'KOSPI'};
 const home=join(homedir(),'.local/state/prism-watchlist',ticker);
@@ -27,7 +28,7 @@ function create(file,object) {
   writeFileSync(file,JSON.stringify(object)+'\n',{flag:'wx',mode:0o600,flush:true});
 }
 function calendar(root,day) {
-  const path=join(root,'../market/mi.sqlite3');
+  const path=locate(join(root,'../market/mi.sqlite3'));
   const db=new DatabaseSync(path,{readOnly:true});
   try {
     const {calendar,revision}=db.prepare('SELECT calendar, revision FROM db1_config').get();

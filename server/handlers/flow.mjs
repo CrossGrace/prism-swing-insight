@@ -2,6 +2,7 @@
 // Estimates and published figures stay in separate lists and are never added together.
 import {lstat} from 'node:fs/promises';
 import {DatabaseSync} from 'node:sqlite';
+import {locate} from '../../tools/db1_locate.mjs';
 
 const APP=0x50464c57;
 const rounds={1:'09:30',2:'10:00',3:'11:20',4:'13:20',5:'14:30'};
@@ -52,6 +53,7 @@ export function projectFlow(rows,now=Date.now()) {
 export async function flowSnapshot(file,ticker,now=Date.now()) {
   if(!file) return {state:'unconfigured'};
   try {
+    file=locate(file);
     if(!(await lstat(file)).isFile()) return {state:'invalid'};
     return {state:'ok',...projectFlow(load(file,ticker),now)};
   } catch(err) { return {state:err.code==='ENOENT'?'missing':'invalid'}; }

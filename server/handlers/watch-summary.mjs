@@ -9,6 +9,7 @@ import {flowSnapshot} from './flow.mjs';
 import {prepared,stats} from '../../tools/pointb_session.mjs';
 import {replayR4} from '../../tools/oci_r4.mjs';
 import {DatabaseSync} from 'node:sqlite';
+import {locate,symbols} from '../../tools/db1_locate.mjs';
 
 const views = new Set(['live-status','live-policy','paper-policy','market-intelligence','agentic-decision']);
 const symbol = value => typeof value==='string' && /^[0-9]{6}$/.test(value);
@@ -28,7 +29,7 @@ async function json(dir,name) {
 export async function registry(root) {
   if(!root) return [];
   if(!(await lstat(root)).isDirectory()) throw Error('INVALID_ROOT');
-  const entries=Object.entries(await json(root,'symbols'));
+  const entries=Object.entries(await symbols(join(root,'symbols.json'),()=>json(root,'symbols')));
   if(!entries.length || entries.length>5000) throw Error('INVALID_REGISTRY');
   return entries.map(([ticker,name])=>{
     if(!symbol(ticker) || typeof name!=='string' || !name.trim() || name.length>50 || /[\x00-\x1f]/.test(name))
@@ -54,7 +55,7 @@ function prices(row) {
 // Only the most recent published daily window and last minute session, as of prices.json.
 // Rank revisions before dropping exclusions to avoid resurrecting a quarantined bar.
 async function charts(root,ticker,p,dailyOnly=false) {
-  const folder=join(root,'market'), file=join(folder,'mi.sqlite3');
+  const folder=locate(join(root,'market')), file=join(folder,'mi.sqlite3');
   if(!p || !Number.isFinite(Date.parse(p.asOf)) || Date.parse(p.asOf)>Date.now() ||
       !(await lstat(folder)).isDirectory() || !(await lstat(file)).isFile()) return null;
   const db=new DatabaseSync(file,{readOnly:true});

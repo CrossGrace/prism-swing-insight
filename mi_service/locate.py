@@ -1,0 +1,78 @@
+"""Where a store lives. One file moves every reader and writer to DB1 and back.
+
+While `prism-agent-db1/unified.json` exists next to the old store folders, the paths listed in it
+lead to DB1. Without the file every path stays as it is. tools/db1_locate.mjs applies the same rule.
+The symbol registry moves with it: prism-agent-db1/registry.json replaces the watchlist's symbols.json.
+A file that cannot be read stops the caller: guessing could split new data over two places.
+"""
+import json
+import os
+from pathlib import Path
+
+DB1 = 'prism-agent-db1'
+SWITCH = DB1+'/unified.json'
+REGISTRY = DB1+'/registry.json'
+
+
+def setting(path):
+    """(state folder, setting) that apply to a path, or None while the old places are in use."""
+    for base in Path(path).absolute().parents:
+        try:
+            raw = (base/SWITCH).read_bytes()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        value = json.loads(raw)
+        stores = value['stores']
+        if value['version'] != 1 or not stores or not all(
+                part and not part.startswith('/') and '..' not in part.split('/')
+                for pair in stores.items() for part in pair):
+            raise ValueError('INVALID_DB1_SETTING')
+        return base, value
+    return None
+
+
+def locate(path):
+    path = Path(path)
+    found = setting(path)
+    if found:
+        base, value = found
+        name = path.absolute().relative_to(base).as_posix()
+        for old, new in value['stores'].items():
+            if name == old or name.startswith(old+'/'):
+                return base/DB1/(new+name[len(old):])
+    return path
+
+
+def symbols(path):
+    """{code: name} shown and traded on the dashboard. `path` is the watchlist's symbols.json.
+
+    Research symbols are in the same DB1 registry with another role and never appear here.
+    """
+    found = setting(path)
+    if not found:
+        return json.loads(Path(path).read_bytes()) if Path(path).is_file() else {}
+    rows = json.loads((found[0]/REGISTRY).read_bytes())['symbols']
+    return {code: row['name'] for code, row in rows.items() if row['role'] == 'watch'}
+
+
+def register(path, names):
+    """Add dashboard symbols to the DB1 registry. Nothing to do while the old places are in use."""
+    found = setting(path)
+    if not found:
+        return
+    file = found[0]/REGISTRY
+    value = json.loads(file.read_bytes())
+    for code, name in names.items():
+        row = value['symbols'].setdefault(code, dict(name=name, role='watch', sealed=[]))
+        if row['role'] != 'watch' or row['name'] != name:
+            raise ValueError('IDENTITY_CONFLICT')
+    replace(file, value)
+
+
+def replace(file, value):
+    part = file.with_name(file.name+'.part')
+    with open(part, 'w', opener=lambda name, flags: os.open(name, flags, 0o600)) as stream:
+        json.dump(value, stream, ensure_ascii=False, indent=1)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(part, file)
