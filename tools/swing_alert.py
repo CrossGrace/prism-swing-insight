@@ -33,6 +33,8 @@ CRITICAL = frozenset(('live', 'live.halt', 'live.limit', 'live.order', 'live.rec
                       'live.stale', 'live.error'))
 # Evaluated only during the session, so they disappear at the close without being fixed.
 SESSION_ONLY = frozenset(('live.feed', 'live.stale', 'live.executor', 'live.reconcile_pending'))
+# One day's record. It is sent once that day, and its absence is not a recovery.
+ONCE = frozenset(('preflight', 'daily.review', 'daily.read'))
 JOB_FAILED = ' 작업이 실패했습니다.'
 UNIT_NAME = re.compile(r'[a-z][a-z0-9-]{0,50}(@\d{6})?(\.timer)?')
 UNIT_SYMBOLS = {'005850': '에스엘', '005930': '삼성전자'}  # clean() hides ticker digits.
@@ -235,11 +237,10 @@ def tested(state, at):
     return None
 
 
-def unit_state(job):
-    """Read one job's systemd properties. An empty result means unknown."""
-    names = ('LoadState', 'ActiveState', 'SubState', 'Result', 'ExecMainExitTimestampMonotonic')
+def unit_state(unit, *names):
+    """Read one unit's systemd properties. An empty result means unknown."""
     try:
-        done = subprocess.run(['systemctl', '--user', 'show', f'prism-{job}.service', '-p', ','.join(names)],
+        done = subprocess.run(['systemctl', '--user', 'show', unit, '-p', ','.join(names)],
                               timeout=2, capture_output=True, text=True, check=False)
         return dict(line.split('=', 1) for line in done.stdout.splitlines()) if done.returncode == 0 else {}
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -248,7 +249,8 @@ def unit_state(job):
 
 def job_recovery(job, text):
     """A restarted job is not a recovered job. Return None until its success is confirmed."""
-    state = unit_state(job)
+    state = unit_state(f'prism-{job}.service', 'LoadState', 'ActiveState', 'SubState', 'Result',
+                       'ExecMainExitTimestampMonotonic')
     name = text.removesuffix(JOB_FAILED)
     if state.get('LoadState') != 'loaded':
         return None
@@ -259,6 +261,24 @@ def job_recovery(job, text):
             and state.get('ExecMainExitTimestampMonotonic', '0') != '0'):
         return f'[복구] {name} 작업이 정상으로 끝났습니다.'
     return None
+
+
+def db1_retry_ahead(at):
+    """After-hours trades move the broker's daily close, so the 16:12 and 17:12 runs often fail and 07:18 passes.
+    Wait only for a confirmed retry. Unreadable times and a failed morning run are faults."""
+    def moment(unit, name):
+        _, day, clock, zone = unit_state('prism-db1-close.'+unit, name)[name].split()
+        if zone != 'KST':
+            raise ValueError('zone')
+        return datetime.fromisoformat(f'{day}T{clock}+09:00')
+    try:
+        started = moment('service', 'ExecMainStartTimestamp')
+        retry = moment('timer', 'NextElapseUSecRealtime')
+    except (KeyError, ValueError):
+        return False
+    # Friday 17:12 to Monday 07:18 is under three days. A longer gap means that retries did not run.
+    return (started.hour >= 16 and retry.hour in (7, 17)
+            and started <= at < retry < started+timedelta(days=3))
 
 
 def session_over(at):
@@ -291,6 +311,10 @@ def update(faults, at, sender=None, *, outcome=None):
     notice = faults.pop('events', None)
     with record() as state:
         state['active'].pop('events', None)
+        if 'job.db1-close' in faults and db1_retry_ahead(at):
+            # Forget it completely, so that a later real failure is sent as new.
+            del faults['job.db1-close']
+            state['active'].pop('job.db1-close', None)
         reset_critical_attempts(state, at, faults)
         # Yesterday's decision or executor state did not recover just because the date changed.
         active = state['active'] = {k: v for k, v in state['active'].items()
@@ -298,9 +322,9 @@ def update(faults, at, sender=None, *, outcome=None):
         if 'live.reconcile' in active and legacy_reconcile(active['live.reconcile']['text']):
             del active['live.reconcile']
         fresh = {k: text for k, text in faults.items() if k not in active or active[k]['text'] != text
-                 or k != 'preflight' and at-datetime.fromisoformat(active[k]['at']) >= REPEAT}
+                 or k not in ONCE and at-datetime.fromisoformat(active[k]['at']) >= REPEAT}
         gone = {k: recovery(k, active[k]['text'], faults, at)
-                for k in active if k not in faults and k != 'preflight'}
+                for k in active if k not in faults and k not in ONCE}
         result = True
         for urgent in (True, False):
             new = {k: text for k, text in fresh.items() if critical(k) == urgent}

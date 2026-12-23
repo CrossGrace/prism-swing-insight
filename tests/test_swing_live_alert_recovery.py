@@ -25,14 +25,14 @@ def unit(active, result='success', sub='dead', load='loaded', exited='123'):
 @pytest.fixture(autouse=True)
 def world(tmp_path, monkeypatch):
     """Answer systemctl at the subprocess boundary, so the query itself is covered."""
-    box = SimpleNamespace(unit={}, error=None, calls=[], sent=[], ok=True, session={'close': '15:30'})
+    box = SimpleNamespace(unit={}, units={}, error=None, calls=[], sent=[], ok=True, session={'close': '15:30'})
 
     def run(cmd, **kwargs):
         assert cmd[:3] == ['systemctl', '--user', 'show'] and kwargs['timeout'] <= 5
         box.calls.append(cmd[3])
         if box.error:
             raise box.error
-        return SimpleNamespace(returncode=0, stdout=''.join(f'{k}={v}\n' for k, v in box.unit.items()))
+        return SimpleNamespace(returncode=0, stdout=''.join(f'{k}={v}\n' for k, v in box.units.get(cmd[3], box.unit).items()))
 
     def calendar(_):
         if isinstance(box.session, Exception):
@@ -221,3 +221,77 @@ def test_only_failed_jobs_have_no_second_line(monkeypatch):
     assert snapshot(failedJobs=['db1-close'], stopped=[]) == {'job.db1-close': 'DB1 마감 작업이 실패했습니다.'}
     # A job without its own line must not disappear.
     assert snapshot(failedJobs=['other'], stopped=[]) == {'health.services': OLD_TEXT}
+
+
+DB1 = {'job.db1-close': 'DB1 마감 작업이 실패했습니다.'}
+
+
+def db1(world, started, retry):
+    world.units = {'prism-db1-close.service': {**unit('failed', 'exit-code', 'failed'), 'ExecMainStartTimestamp': started},
+                   'prism-db1-close.timer': {'NextElapseUSecRealtime': retry}}
+
+
+def kst(text):
+    return datetime.fromisoformat(text+':00+09:00')
+
+
+@pytest.mark.parametrize('now, started, retry', [
+    ('2026-12-23T16:20', 'Wed 2026-12-23 16:12:00 KST', 'Wed 2026-12-23 17:12:00 KST'),
+    ('2026-12-23T17:20', 'Wed 2026-12-23 17:12:00 KST', 'Thu 2026-12-24 07:18:00 KST'),
+    ('2026-12-27T12:00', 'Fri 2026-12-25 17:12:00 KST', 'Mon 2026-12-28 07:18:00 KST')])
+def test_db1_close_waits_silently_then_a_failed_morning_run_is_new(world, now, started, retry):
+    db1(world, started, retry)
+    with a.record() as state:  # Announced by the old version.
+        state['active']['job.db1-close'] = dict(text=DB1['job.db1-close'], day=now[:10], at=kst(now).isoformat())
+    assert update(world, DB1, kst(now)) and update(world, DB1, kst(now)+timedelta(minutes=1))
+    assert not world.sent and not a.load()['active']
+    world.units['prism-db1-close.service'] = unit('inactive')
+    assert update(world, {}, kst(now)+timedelta(minutes=2))
+    assert not world.sent
+    db1(world, 'Mon 2026-12-28 07:18:00 KST', 'Mon 2026-12-28 16:12:00 KST')
+    assert update(world, DB1, kst('2026-12-28T08:45'))
+    assert len(world.sent) == 1 and world.sent[0].endswith('\n[장애] '+DB1['job.db1-close'])
+
+
+GOOD = ('Wed 2026-12-23 17:12:00 KST', 'Thu 2026-12-24 07:18:00 KST')
+
+
+@pytest.mark.parametrize('started, retry', [
+    ('Wed 2026-12-23 07:18:00 KST', GOOD[1]), ('Wed 2026-12-23 15:59:00 KST', GOOD[1]),
+    (GOOD[0], 'Thu 2026-12-24 16:12:00 KST'), (GOOD[0], 'Wed 2026-12-23 17:12:00 KST'),
+    ('Fri 2026-12-18 17:12:00 KST', GOOD[1]), ('Wed 2026-12-23 21:00:00 KST', GOOD[1]),
+    ('', GOOD[1]), (GOOD[0], ''), ('n/a', GOOD[1]), (GOOD[0], 'Thu 2026-12-24 07:18:00 UTC')])
+def test_db1_close_without_a_confirmed_retry_is_a_fault(world, started, retry):
+    db1(world, *GOOD)
+    assert update(world, DB1, AT) and not world.sent
+    db1(world, started, retry)
+    assert update(world, DB1, minutes(1)) and len(world.sent) == 1
+
+
+def test_db1_close_unreadable_systemd_is_a_fault(world):
+    db1(world, *GOOD)
+    assert update(world, DB1, AT) and not world.sent
+    world.error = OSError('private')
+    assert update(world, DB1, minutes(1)) and len(world.sent) == 1
+
+
+def test_waiting_db1_close_hides_neither_a_line_nor_another_fault(world):
+    db1(world, *GOOD)
+    assert update(world, snapshot(failedJobs=['db1-close'], stopped=[]), AT) and not world.sent
+    found = snapshot(failedJobs=['db1-close', 'oci-flows'], stopped=['quick-access'])
+    assert update(world, found, AT)
+    assert 'OCI 수급' in world.sent[0] and '(quick-access)' in world.sent[0] and 'DB1' not in world.sent[0]
+
+
+@pytest.mark.parametrize('key', ['daily.review', 'daily.read'])
+def test_daily_report_alert_is_sent_once_a_day(world, key):
+    at, found = kst('2026-12-23T15:45'), {key: '보고 문구입니다.'}
+    world.ok = False
+    assert not update(world, found, at)
+    world.ok = True
+    assert update(world, found, at+timedelta(minutes=1))
+    for faults, hours in ((found, 7), ({}, 7.5), (found, 8), ({}, 9)):
+        assert update(world, faults, at+timedelta(hours=hours))
+    assert len(world.sent) == 2 and '[장애]' in world.sent[-1]
+    assert update(world, found, at+timedelta(days=1))
+    assert len(world.sent) == 3 and '[복구]' not in ''.join(world.sent)
