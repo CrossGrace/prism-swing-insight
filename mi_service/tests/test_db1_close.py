@@ -166,3 +166,44 @@ def test_verified_calendar_extension_preserves_pins_and_hours(source, tmp_path):
     assert not requests and current.config['kis_receipts'] == store.config['kis_receipts']
     assert current.cal.session('2027-01-04').open == '10:00'
     assert current.cal.last == '2027-01-04' and not current.cal.session('2027-01-01')
+
+
+@pytest.mark.parametrize('case,code', [
+    ('empty', 'CLOSE_DAILY_RESPONSE'),
+    ('duplicate', 'CLOSE_DAILY_RESPONSE'),
+    ('flag', 'CLOSE_DAILY_RESPONSE'),
+    ('missing_flag', 'CLOSE_DAILY_RESPONSE'),
+    ('price', 'CLOSE_PRICE_MISMATCH'),
+    ('volume', 'CLOSE_VOLUME_MISMATCH'),
+    ('invalid_volume', 'CLOSE_VOLUME_MISMATCH'),
+])
+def test_close_failure_reasons_remain_strict(source, tmp_path, case, code):
+    store, daily, auction, _ = source
+    rows = daily['output2']
+    if case == 'empty':
+        rows.clear()
+    elif case == 'duplicate':
+        rows.append(dict(rows[0]))
+    elif case == 'flag':
+        rows[0]['flng_cls_code'] = '02'
+    elif case == 'missing_flag':
+        del rows[0]['flng_cls_code']
+    elif case == 'price':
+        rows[0]['stck_clpr'] = '104'
+    elif case == 'volume':
+        rows[0]['acml_vol'] = '1'
+    elif case == 'invalid_volume':
+        rows[0]['acml_vol'] = 'invalid'
+    with pytest.raises(Fault) as failure:
+        close.sync(store, DAY, tmp_path, False)
+    assert failure.value.code == code
+    with store.read() as db:
+        assert not db.execute('SELECT 1 FROM db1_runs').fetchone()
+
+
+def test_close_volume_equal_to_auction_is_valid(source, tmp_path):
+    store, daily, auction, _ = source
+    daily['output2'][0]['acml_vol'] = auction['output2'][0]['cntg_vol']
+    assert close.sync(store, DAY, tmp_path, False) == 'VERIFIED'
+    with store.read() as db:
+        assert not db.execute('SELECT 1 FROM db1_runs').fetchone()

@@ -36,10 +36,29 @@ def due(store):
     return [s.date for s in store.cal.sessions if shift(s.close_at, 900) <= at][-2:]
 
 
+def _positive_integer(value):
+    return (isinstance(value, str) and value.isascii() and value.isdecimal()
+            and 0 < len(value) <= 20 and int(value) > 0)
+
+
+def _check_close(body, auction):
+    """Keep the three independent close checks identifiable without logging prices."""
+    rows = body.get('output2') if isinstance(body, dict) else None
+    check(isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
+          and rows[0].get('flng_cls_code') == '00', 'CLOSE_DAILY_RESPONSE')
+    row = rows[0]
+    price = row.get('stck_clpr')
+    check(_positive_integer(price) and price == auction.get('stck_prpr'), 'CLOSE_PRICE_MISMATCH')
+    volume, auction_volume = row.get('acml_vol'), auction.get('cntg_vol')
+    check(_positive_integer(volume) and _positive_integer(auction_volume)
+          and int(volume) >= int(auction_volume), 'CLOSE_VOLUME_MISMATCH')
+
+
 def _capture(store, session, get_client):
     # Never accept a user-supplied file, receipt time, URL, symbol or price.
     client = get_client()
     pages = {}
+    auction_row = None
 
     def capture(req, **kwargs):
         endpoint = req.selector.split('?', 1)[0]
@@ -60,6 +79,9 @@ def _capture(store, session, get_client):
             body = decode(wire)
             check(body['rt_cd'] == '0' and body['msg_cd'] == 'MCA00000'
                   and body['output1']['hts_kor_isnm'].strip() == ISSUER, 'ISSUER')
+            if endpoint == DAILY:
+                check(auction_row is not None, 'AUCTION_UNCONFIRMED')
+                _check_close(body, auction_row)
             pages[endpoint] = rec, body, wire
         return BytesIO(wire)
 
@@ -73,13 +95,11 @@ def _capture(store, session, get_client):
                and r['stck_bsop_date'] == day.replace('-', '')]
     check(len(matches) == 1 and matches[0]['cntg_vol'].isdecimal()
           and int(matches[0]['cntg_vol']) > 0, 'AUCTION_UNCONFIRMED')
+    auction_row = matches[0]
     daily_page(client, SYMBOL, [day], ISSUER)
     rec, body, wire = pages[DAILY]
     check(auction['received_at'] <= rec['requested_at'] <= rec['received_at'] <= store.clock(),
           'RECEIPT_CLOCK')
-    check(len(body['output2']) == 1 and body['output2'][0]['flng_cls_code'] == '00'
-          and body['output2'][0]['stck_clpr'] == matches[0]['stck_prpr']
-          and int(body['output2'][0]['acml_vol']) >= int(matches[0]['cntg_vol']), 'CLOSE_MISMATCH')
     rows = list(_rows(store, rec, rec['requested_at'], rec['received_at'], body))
     request = dict(mode='kis-direct-close.v1', calendar=store.rev, receipt=rec, auction=auction)
     return request, body, wire, rows, minute, evidence
