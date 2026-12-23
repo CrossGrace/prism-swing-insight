@@ -292,8 +292,8 @@ async function research(root,mode,today) {
 // A status alone is not evidence of fresh funding or a normal session end.
 async function sessionSummary(run,root,now,local) {
   const {status:s,today,feed}=run;
-  if(!root || s.state!=='ok' || s.date!==today || s.policy!=='r4' || !['LIVE','HALTED'].includes(s.mode))return;
-  const {r4Session,r4Ended,unresolved}=await ledger(root,today,now);
+  if(!root || s.state!=='ok' || s.date!==today || !['r4','r5'].includes(s.policy) || !['LIVE','HALTED'].includes(s.mode))return;
+  const {r4Session,r4Ended,unresolved}=await ledger(root,today,now,s.policy);
   if(local && r4Session && s.capitalCap===r4Session.capitalCap && Date.parse(r4Session.at)<=Date.parse(s.at)+2000) {
     const c=run.evidence.consent;
     const confirmed=['DAILY','PREPARED'].includes(c.event) && kstDay(Date.parse(c.dailyAt))===today &&
@@ -316,7 +316,7 @@ export async function attachLive(body,env=process.env,sameOrigin=false) {
       run.restricted=true;
       const {state,date,at,mode,armed,policy,halt}=run.status;
       if(state==='ok') run.status={state,date,at,mode,armed,...(run.status.synthetic?{synthetic:true}:{}),
-        policy:['r4','one-share-test'].includes(policy)?policy:null,
+        policy:['r4','r5','one-share-test'].includes(policy)?policy:null,
         practiceHalt:mode==='HALTED' && !armed && !!halt?.reason?.startsWith('[연습]'),
         halt:halt?{at:halt.at,reason:null}:null};
       if(run.preflight.failed) run.preflight.failed=run.preflight.failed.map(({id,ok})=>({

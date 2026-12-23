@@ -148,14 +148,14 @@ def _tree(path, base, rows):
 
 
 def snapshot(root):
-    """Hash the standing approval and all dated record names and bytes."""
+    """Hash the standing approvals and all dated record names and bytes."""
     require(root.is_absolute() and root.resolve() == root and root.is_dir(), 'STATE_ROOT')
     standing = root / 'standing.json'
     info = standing.lstat()
     require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
             and not info.st_mode & 0o077, 'STANDING_PERMISSIONS')
-    approval = file_digest(standing)
-    rows = []
+    approval, other = file_digest(standing), root / 'standing-r5.json'
+    rows = [('standing-r5', file_digest(other))] if os.path.lexists(other) else []
     for child in sorted(root.iterdir()):
         if DAY.fullmatch(child.name):
             try:
@@ -211,7 +211,8 @@ def static_check(root, old, new, now):
     # Imports are deliberately confined to execution. Importing the module is
     # safe in tests and cannot contact the broker or read live state.
     from tools.swing_health import calendar_info
-    from tools.swing_live_approval import private, standing
+    from tools.swing_live_approval import STANDING, private, standing
+    from tools.swing_live_executor import standing_policy
     from tools.swing_live_ledger import control
     from tools.swing_live_policy import Config
 
@@ -220,7 +221,8 @@ def static_check(root, old, new, now):
     stopped_services()
     # Reconstruct only the explicitly supported approval options. The existing
     # standing() validator still checks every rule, source revision and revocation.
-    path = root / 'standing.json'
+    policy = standing_policy(root, lambda: now)
+    path = root / STANDING[policy]
     private(path)
     record = control(path)
     require(isinstance(record, dict) and isinstance(record.get('rules'), dict), 'STANDING')
@@ -230,7 +232,7 @@ def static_check(root, old, new, now):
             date.fromisoformat(d).isoformat() == d for d in dates) and
             dates == sorted(set(dates)) and set(Config.no_buy_dates) <= set(dates), 'STANDING_DATES')
     require(width is None or type(width) in (int, float) and 0 < width < 30, 'STANDING_STOP')
-    cfg = Config(root=root, no_buy_dates=tuple(dates), emergency_stop_pct=width)
+    cfg = Config(root=root, policy=policy, no_buy_dates=tuple(dates), emergency_stop_pct=width)
     consent = standing(cfg, now)
     require(isinstance(consent.get('binding'), str) and
             re.fullmatch(r'[a-f0-9]{64}', consent['binding']), 'STANDING_BINDING')
