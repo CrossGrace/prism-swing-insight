@@ -1,0 +1,223 @@
+"""Synthetic recovery wording and reminder tests. No channel, systemctl or private state."""
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from tools import swing_alert as a
+
+AT = datetime.fromisoformat('2026-12-23T19:20:00+09:00')
+JOB = {'job.swing-evening': '야간 연구 작업이 실패했습니다.'}
+FEED = {'job.oci-feed': 'OCI 시세 작업이 실패했습니다.'}
+EVENTS = {'events': '신규 매수 제한 일정을 갱신하십시오. 검토 기한 2026-12-31'}
+OLD_TEXT = '서비스·예약: 중지된 항목이 있습니다.'
+
+
+def minutes(n):
+    return AT+timedelta(minutes=n)
+
+
+def unit(active, result='success', sub='dead', load='loaded', exited='123'):
+    return dict(LoadState=load, ActiveState=active, SubState=sub, Result=result,
+                ExecMainExitTimestampMonotonic=exited)
+
+
+@pytest.fixture(autouse=True)
+def world(tmp_path, monkeypatch):
+    """Answer systemctl at the subprocess boundary, so the query itself is covered."""
+    box = SimpleNamespace(unit={}, error=None, calls=[], sent=[], ok=True, session={'close': '15:30'})
+
+    def run(cmd, **kwargs):
+        assert cmd[:3] == ['systemctl', '--user', 'show'] and kwargs['timeout'] <= 5
+        box.calls.append(cmd[3])
+        if box.error:
+            raise box.error
+        return SimpleNamespace(returncode=0, stdout=''.join(f'{k}={v}\n' for k, v in box.unit.items()))
+
+    def calendar(_):
+        if isinstance(box.session, Exception):
+            raise box.session
+        return '2026-12-22', box.session, None
+
+    monkeypatch.setattr(a, 'HOME', tmp_path/'alerts')
+    monkeypatch.setattr(a, 'LIVE', tmp_path/'live')
+    monkeypatch.setattr(a, 'CONFIG', tmp_path/'absent')
+    monkeypatch.setattr(a.h, 'HOME', tmp_path/'health')
+    monkeypatch.setattr(a.h.watch, 'HOME', tmp_path/'watch')
+    monkeypatch.setattr(a, 'channel', lambda: None)
+    monkeypatch.setattr(a.h, 'calendar_info', calendar)
+    monkeypatch.setattr(a.h.subprocess, 'run', run)
+    monkeypatch.setattr(a.ops_alert, 'send_ops_alert_sync', lambda *_: pytest.fail('network'))
+    return box
+
+
+def update(world, faults, at):
+    def send(text):
+        world.sent.append(text)
+        return world.ok
+    return a.update(faults, at, send)
+
+
+HELD = [unit(s) for s in ('activating', 'active', 'deactivating', 'reloading')] + [
+    unit('failed', 'exit-code', 'failed'), unit('inactive', 'exit-code'), unit('inactive', load='not-found'),
+    unit('inactive', exited='0'), {}, {'ActiveState': 'inactive'}]
+
+
+@pytest.mark.parametrize('state', HELD)
+def test_unfinished_or_unknown_job_is_held_then_recovers(world, state):
+    assert update(world, JOB, AT)
+    assert not world.calls  # Asked only when a job has something to recover.
+    world.unit = state
+    assert update(world, {}, minutes(1))
+    assert update(world, {}, minutes(7*60))  # REPEAT and midnight do not touch a held key.
+    assert len(world.sent) == 1 and list(a.load()['active']) == list(JOB)
+    world.unit = unit('inactive')
+    assert update(world, {}, minutes(7*60+1))
+    assert world.sent[-1].endswith('\n[복구] 야간 연구 작업이 정상으로 끝났습니다.')
+    assert world.calls[-1] == 'prism-swing-evening.service' and not a.load()['active']
+
+
+@pytest.mark.parametrize('error', [OSError('private'), a.h.subprocess.TimeoutExpired('systemctl', 2)])
+def test_unreadable_state_holds(world, error):
+    update(world, JOB, AT)
+    world.error = error
+    assert update(world, {}, minutes(1))
+    assert len(world.sent) == 1 and 'job.swing-evening' in a.load()['active']
+
+
+def test_job_that_fails_again_sends_nothing_new_and_keeps_its_key(world):
+    update(world, JOB, AT)
+    world.unit = unit('activating')
+    update(world, {}, minutes(1))
+    assert update(world, JOB, minutes(2))
+    assert len(world.sent) == 1 and 'job.swing-evening' in a.load()['active']
+
+
+def test_long_running_feed_recovers_when_active(world):
+    update(world, FEED, AT)
+    world.unit = unit('activating', sub='auto-restart')
+    update(world, {}, minutes(1))
+    assert len(world.sent) == 1
+    world.unit = unit('active', sub='running', exited='0')
+    update(world, {}, minutes(2))
+    assert world.sent[-1].endswith('\n[복구] OCI 시세 작업이 다시 실행 중입니다.')
+
+
+@pytest.mark.parametrize('key', ['live.feed', 'live.stale', 'live.executor', 'live.reconcile_pending'])
+@pytest.mark.parametrize('time, session, ended', [
+    ('15:29', {'close': '15:30'}, False), ('15:30', {'close': '15:30'}, True),
+    ('15:29', None, True), ('15:29', ValueError('calendar'), True)])
+def test_market_hour_faults_end_at_the_close(world, key, time, session, ended):
+    at = datetime.fromisoformat(f'2026-12-23T{time}:00+09:00')
+    update(world, {key: '원래 문구입니다.'}, at-timedelta(minutes=5))
+    world.session = session
+    assert update(world, {}, at)
+    line = '[종료] 장이 끝나 더 확인하지 않습니다: ' if ended else '[복구] 해결됨: '
+    assert world.sent[-1].endswith('\n'+line+'원래 문구입니다.') and not a.load()['active']
+
+
+def test_other_live_faults_keep_a_recovery_after_the_close(world):
+    update(world, {'live.halt': '정지했습니다.'}, AT)
+    update(world, {}, minutes(1))
+    assert world.sent[-1].endswith('\n[복구] 해결됨: 정지했습니다.')
+
+
+@pytest.mark.parametrize('key, source', [
+    ('health.auth', 'health'), ('live.order', 'live'), ('live.halt', 'health.calendar')])
+def test_unreadable_source_does_not_clear_its_faults(world, key, source):
+    update(world, {key: '원래 문구입니다.'}, AT)
+    update(world, {source: '읽지 못했습니다.'}, minutes(1))
+    assert '[복구]' not in world.sent[-1] and key in a.load()['active']
+
+
+def test_calendar_reminder_is_a_daily_notice(world):
+    assert update(world, EVENTS, AT)
+    assert world.sent[0].endswith('\n[안내] '+EVENTS['events'])
+    for i in range(1, 9):  # The monitor passes the key. The other timer does not.
+        assert update(world, EVENTS if i % 2 else {}, minutes(i))
+    assert len(world.sent) == 1 and not a.load()['active']
+    assert update(world, EVENTS, AT+timedelta(days=1))
+    assert len(world.sent) == 2 and '[장애]' not in ''.join(world.sent)
+
+
+def test_failed_reminder_is_retried_within_the_hourly_limit(world):
+    world.ok = False
+    for i in range(a.HOURLY_LIMIT+2):
+        assert update(world, EVENTS, minutes(i)) is (i >= a.HOURLY_LIMIT)
+    assert len(world.sent) == a.HOURLY_LIMIT and all('[안내]' in m for m in world.sent)
+    assert a.load()['suppressed'][-1]['keys'] == ['events']
+    world.ok = True
+    assert update(world, EVENTS, minutes(61)) and update(world, EVENTS, minutes(62))
+    assert len(world.sent) == a.HOURLY_LIMIT+1
+
+
+def test_reminder_does_not_hide_or_delay_a_fault(world):
+    faults = {**EVENTS, 'health': '고장입니다.'}
+    assert update(world, faults, AT)
+    assert '[장애] 고장입니다.' in world.sent[0] and '[안내]' in world.sent[1]
+    assert 'events' in faults
+
+
+def test_old_active_reminder_is_dropped_silently(world):
+    with a.record() as state:
+        state['active']['events'] = dict(text=EVENTS['events'], day=AT.date().isoformat(), at=AT.isoformat())
+    assert update(world, {}, minutes(1))
+    assert not world.sent and not a.load()['active']
+
+
+def snapshot(**values):
+    a.save(a.h.HOME/'latest.json', dict(at=AT.isoformat(), rows=dict(
+        services=a.h.result('error', 'service', count=1, total=2, **values))))
+    return a.health(AT)
+
+
+def services(monkeypatch, bad, drop=0):
+    def run(cmd, **_):
+        lines = [bad.get(u, 'inactive' if u.endswith('.service') else 'active') for u in cmd[3:]]
+        return SimpleNamespace(stdout='\n'.join(lines[:len(lines)-drop]))
+    monkeypatch.setattr(a.h.subprocess, 'run', run)
+    return a.h.services()['values']
+
+
+def test_stopped_unit_is_named(monkeypatch):
+    values = services(monkeypatch, {'prism-quick-access': 'failed'})
+    assert values['stopped'] == ['quick-access'] and values['failedJobs'] == []
+    assert values['count'] == values['total']-1
+    assert snapshot(failedJobs=[], stopped=values['stopped']) == {
+        'health.services': '서비스·예약: 중지된 항목이 있습니다(quick-access).'}
+    # Short systemctl output cannot be matched to units, so it names nothing.
+    assert 'stopped' not in services(monkeypatch, {}, drop=1)
+
+
+def test_every_expected_name_survives_the_last_filter(monkeypatch):
+    path = a.h.watch.HOME/a.h.OCI/'forward/selection.json'
+    path.parent.mkdir(parents=True)
+    path.write_text('{}')
+    units = []
+    monkeypatch.setattr(a.h.subprocess, 'run', lambda cmd, **_: units.extend(cmd[3:]) or SimpleNamespace(stdout=''))
+    a.h.services()
+    names = [u.removeprefix('prism-') for u in units if not u.endswith('.service')]
+    labels = [a.unit_label(n) for n in names]
+    assert len(set(labels)) == len(names)
+    assert 'paper-morning@에스엘.timer' in labels and 'paper-morning@삼성전자.timer' in labels
+    text = snapshot(failedJobs=[], stopped=names)['health.services']
+    assert a.clean(text) == text and '확인 필요' not in text
+
+
+def test_unsafe_name_never_reaches_a_message():
+    text = snapshot(failedJobs=[], stopped=['quick-access', '비밀 문구', 'a\nb', 7])['health.services']
+    assert text == '서비스·예약: 중지된 항목이 있습니다(quick-access, 이름 확인 필요, 이름 확인 필요, 이름 확인 필요).'
+
+
+def test_old_snapshot_keeps_the_old_text_until_the_new_version_writes():
+    assert snapshot(failedJobs=['db1-close']) == {
+        'health.services': OLD_TEXT, 'job.db1-close': 'DB1 마감 작업이 실패했습니다.'}
+    assert snapshot(failedJobs=['db1-close'], stopped=['quick-access'])['health.services'] != OLD_TEXT
+
+
+def test_only_failed_jobs_have_no_second_line(monkeypatch):
+    values = services(monkeypatch, {'prism-db1-close.service': 'failed'})
+    assert values['stopped'] == [] and values['failedJobs'] == ['db1-close']
+    assert snapshot(failedJobs=['db1-close'], stopped=[]) == {'job.db1-close': 'DB1 마감 작업이 실패했습니다.'}
+    # A job without its own line must not disappear.
+    assert snapshot(failedJobs=['other'], stopped=[]) == {'health.services': OLD_TEXT}

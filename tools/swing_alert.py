@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 
 from prism_core import ops_alert
 from prism_core.log_redaction import redact
@@ -30,6 +31,11 @@ STALE = timedelta(minutes=5)
 RECONCILE_DELAY = timedelta(minutes=2)
 CRITICAL = frozenset(('live', 'live.halt', 'live.limit', 'live.order', 'live.reconcile',
                       'live.stale', 'live.error'))
+# Evaluated only during the session, so they disappear at the close without being fixed.
+SESSION_ONLY = frozenset(('live.feed', 'live.stale', 'live.executor', 'live.reconcile_pending'))
+JOB_FAILED = ' 작업이 실패했습니다.'
+UNIT_NAME = re.compile(r'[a-z][a-z0-9-]{0,50}(@\d{6})?(\.timer)?')
+UNIT_SYMBOLS = {'005850': '에스엘', '005930': '삼성전자'}  # clean() hides ticker digits.
 CRITICAL_ATTEMPTS = 3  # Includes the first attempt.
 CRITICAL_WINDOW = timedelta(minutes=5)
 LABELS = {
@@ -229,25 +235,76 @@ def tested(state, at):
     return None
 
 
+def unit_state(job):
+    """Read one job's systemd properties. An empty result means unknown."""
+    names = ('LoadState', 'ActiveState', 'SubState', 'Result', 'ExecMainExitTimestampMonotonic')
+    try:
+        done = subprocess.run(['systemctl', '--user', 'show', f'prism-{job}.service', '-p', ','.join(names)],
+                              timeout=2, capture_output=True, text=True, check=False)
+        return dict(line.split('=', 1) for line in done.stdout.splitlines()) if done.returncode == 0 else {}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+
+
+def job_recovery(job, text):
+    """A restarted job is not a recovered job. Return None until its success is confirmed."""
+    state = unit_state(job)
+    name = text.removesuffix(JOB_FAILED)
+    if state.get('LoadState') != 'loaded':
+        return None
+    if job == 'oci-feed' and (state.get('ActiveState'), state.get('SubState')) == ('active', 'running'):
+        return f'[복구] {name} 작업이 다시 실행 중입니다.'
+    # A unit that has not run since boot also reads inactive and success, with no exit time.
+    if (state.get('ActiveState') == 'inactive' and state.get('Result') == 'success'
+            and state.get('ExecMainExitTimestampMonotonic', '0') != '0'):
+        return f'[복구] {name} 작업이 정상으로 끝났습니다.'
+    return None
+
+
+def session_over(at):
+    try:
+        return at.strftime('%H:%M') >= h.calendar_info(at)[1]['close']
+    except Exception:
+        return True
+
+
+def recovery(key, text, faults, at):
+    """Say what is true now, or return None to keep an alert whose state is unknown."""
+    if key.startswith('job.'):
+        return job_recovery(key.removeprefix('job.'), text)
+    if key in SESSION_ONLY and session_over(at):
+        return '[종료] 장이 끝나 더 확인하지 않습니다: '+text
+    # These faults mean the source of the others could not be read.
+    if (key.startswith('health.') and 'health' in faults or key.startswith('live.') and 'live' in faults
+            or key.split('.')[0] == 'live' and 'health.calendar' in faults):
+        return None
+    return '[복구] 해결됨: '+text
+
+
 def update(faults, at, sender=None, *, outcome=None):
     """Send urgent and routine changes separately, with independent retry budgets."""
     if channel():
         return False
     day = at.date().isoformat()
+    # The calendar reminder is a to-do that only the monitor passes. It has no recovery.
+    faults = dict(faults)
+    notice = faults.pop('events', None)
     with record() as state:
+        state['active'].pop('events', None)
         reset_critical_attempts(state, at, faults)
         # Yesterday's decision or executor state did not recover just because the date changed.
         active = state['active'] = {k: v for k, v in state['active'].items()
-                                    if v['day'] == day or k.startswith('health')}
+                                    if v['day'] == day or k.startswith(('health', 'job.'))}
         if 'live.reconcile' in active and legacy_reconcile(active['live.reconcile']['text']):
             del active['live.reconcile']
         fresh = {k: text for k, text in faults.items() if k not in active or active[k]['text'] != text
                  or k != 'preflight' and at-datetime.fromisoformat(active[k]['at']) >= REPEAT}
-        gone = [k for k in active if k not in faults and k != 'preflight']
+        gone = {k: recovery(k, active[k]['text'], faults, at)
+                for k in active if k not in faults and k != 'preflight'}
         result = True
         for urgent in (True, False):
             new = {k: text for k, text in fresh.items() if critical(k) == urgent}
-            recovered = [k for k in gone if critical(k) == urgent]
+            recovered = [k for k, line in gone.items() if line and critical(k) == urgent]
             if urgent:
                 ready = critical_ready(state, at, new, 'fault')
                 ready_recovered = critical_ready(state, at, recovered, 'recovery')
@@ -264,7 +321,7 @@ def update(faults, at, sender=None, *, outcome=None):
                 # A recorded rate limit is an expected skip, not a failed delivery.
                 continue
             lines = [text if k == 'preflight' else '[장애] '+text for k, text in new.items()]
-            lines += ['[복구] '+active[k]['text'] for k in recovered]
+            lines += [gone[k] for k in recovered]
             ok = deliver(state, at, 'critical' if urgent else 'fault', [*new, *recovered],
                          '\n'.join([title(at), *lines]), sender)
             if urgent:
@@ -275,6 +332,16 @@ def update(faults, at, sender=None, *, outcome=None):
                                for k, text in new.items()})
                 for k in recovered:
                     del active[k]
+            else:
+                result = False
+        # Faults go first. A reminder must not use their hourly budget on a failing channel.
+        if notice and result and state.get('noticeDay') != day:
+            if routine_count(state, at) >= HOURLY_LIMIT:
+                suppress(state, at, 'notice', ['events'], 'hourly_limit')
+                if outcome is not None:
+                    outcome['limited'] = True
+            elif deliver(state, at, 'notice', ['events'], title(at)+'\n[안내] '+notice, sender):
+                state['noticeDay'] = day
             else:
                 result = False
         return result
@@ -298,6 +365,13 @@ def reconcile_unconfirmed(value, at):
         return False
 
 
+def unit_label(name):
+    if not isinstance(name, str) or not UNIT_NAME.fullmatch(name):
+        return '이름 확인 필요'
+    name = re.sub(r'-[0-9a-f]{8}$', '', name)  # A release hash is not useful to the reader.
+    return re.sub(r'@(\d{6})', lambda m: '@'+UNIT_SYMBOLS.get(m[1], '기타 종목'), name)
+
+
 def health(at):
     try:
         data = read(h.HOME/'latest.json')
@@ -311,9 +385,16 @@ def health(at):
                 for k, r in rows.items() if r['state'] == 'error' and k not in skip}
         if 'health.services' in found:
             values = rows['services'].get('values', {})
-            for job in values.get('failedJobs', []):
+            failed = values.get('failedJobs', [])
+            for job in failed:
                 if job in h.CLOSE_JOBS:
-                    found['job.'+job] = h.CLOSE_JOBS[job]+' 작업이 실패했습니다.'
+                    found['job.'+job] = h.CLOSE_JOBS[job]+JOB_FAILED
+            stopped = values.get('stopped')  # Absent in records written by the old version.
+            if isinstance(stopped, list) and stopped:
+                found['health.services'] = (f"{LABELS['services']}: {REASONS['service']}"
+                                            f"({', '.join(map(unit_label, stopped))}).")
+            elif stopped == [] and failed and all(job in h.CLOSE_JOBS for job in failed):
+                del found['health.services']  # Each failed job already has its own line.
         return found
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {'health': '상태 점검 결과를 읽지 못했습니다.'}
