@@ -35,7 +35,11 @@
 - `GUARD_REPO`는 배포할 정확한 SHA의 깨끗한 별도 작업트리입니다.
 - `MIGRATION_DIR`는 기존 검증된 모의 장부 이관 검사 코드 폴더입니다.
   `publish.py`의 해시를 기존 승인된 이관 절차의 고정 해시와 먼저 대조합니다.
+- `GUARD_OPS_SOURCE`는 원본 `guard-ops.py`의 읽기 전용 경로입니다.
+  생성기는 원본의 고정 SHA-256을 검증하고 새 wave에만 수정된 사본을 만듭니다.
 - `RUNNER`는 기존 절차가 확인한 Python 실행 파일입니다.
+- 연구 예약을 처음 설치하는 경우에만 `--new-timer prism-kis-research`를 사용합니다.
+  기존 연구 예약은 이 옵션 없이 현재 내용과 버전을 검사합니다.
 
 ```bash
 (
@@ -43,14 +47,24 @@
   PRISM_DISABLE_SIGNAL_PUBLISH=1 PYTHONDONTWRITEBYTECODE=1 \
     "$RUNNER" -B -m tools.swing_wave_adapter \
     --root "$WAVE_ROOT" --from-wave "$OLD_WAVE" \
-    --repo "$GUARD_REPO" --migration "$MIGRATION_DIR"
+    --repo "$GUARD_REPO" --migration "$MIGRATION_DIR" \
+    --guard-ops "$GUARD_OPS_SOURCE" --new-timer prism-kis-research
 )
 ```
 
 생성기는 이전 wave의 코드만 복사하고 버전 경로·설정 고정 이름을 함께 갱신합니다.
 실전·연습 서비스 정의는 기존 `tools.swing_services.units`가 새 SHA로 렌더링합니다.
 준비 시 기존 서비스 경로를, 전환 시 새 경로와 SHA를 다시 검사합니다.
-이관 검사 코드는 생성 때의 해시를 실행 전에 다시 확인합니다.
+이관 검사 코드와 새 wave의 운영 검사 사본은 실행 전에 해시를 다시 확인합니다.
+실전 예약은 활성·사용, 연습 예약은 비활성·사용 안 함이어야 승격할 수 있습니다.
+원본 검사에서 이 예약 조건만 교체하며 나머지 검사는 유지합니다.
+
+연구 예약을 처음 설치할 때 준비 단계는 기존 서비스와 타이머 및 연구 설정
+경로가 비어 있는지 확인합니다. 기존 항목은 prior 사본과 대조합니다.
+연구 서비스의 자료 경로는 기존 자료 보관 서비스의 유효한 설정에서 가져옵니다.
+전환 직전 같은 검사를 다시 하며 새 서비스의 작업 경로, SHA, 설정, 타이머 상태를
+확인합니다. 새 타이머는 사후 검사가 끝난 뒤에만 활성화합니다. 기존 연구 예약은
+서비스와 타이머를 함께 확인하고 기존 설치를 덮어쓰지 않습니다.
 
 ## 승인된 배포 시 순서
 
@@ -70,3 +84,104 @@
 `SWING_GUARD_BLOCKED` 또는 `SWING_BOOKS_BLOCKED`가 나오면 전환을 멈춥니다.
 증거 파일과 원본은 비공개로 보관합니다. 실제 주문으로 시험하거나 승인 파일을
 옮기지 않습니다. 보호 규칙 변경은 별도 승인·재승인 절차가 필요합니다.
+
+
+## 단계별 확인과 복구
+
+아래 명령은 승인된 운영자가 실패 위치를 확인할 때 사용합니다. `WAVE`는 새 wave,
+`SYS`는 해당 사용자의 systemd 설정 폴더, `PROD`는 확인하려는 버전 작업트리입니다.
+`old`와 `sha`는 각각 이전과 후보 전체 SHA입니다. 기존 승인과 거래 원장은
+수정하거나 되돌리지 않습니다. 경로와 SHA는 해당 wave의 증거와 대조합니다.
+
+### 승격 전
+
+생성·준비·검사 실패 시 승격과 전환을 실행하지 않습니다. 기존 운영을 유지하고
+실패한 원인과 스냅샷을 확인합니다.
+
+```bash
+test ! -e "$WAVE/promoted"
+(cd "$WAVE/prior" && sha256sum --quiet -c "$WAVE/proof/prior-sha")
+git -C "$PROD" rev-parse HEAD
+git -C "$PROD" status --short
+git -C "$PROD" ls-remote origin refs/heads/release
+systemctl --user show prism-oci-live.timer prism-oci-practice.timer -p Id -p ActiveState -p UnitFileState
+```
+
+실전 예약은 활성·사용, 연습 예약은 비활성·사용 안 함인지 확인합니다.
+불일치하면 승격을 멈춥니다. 승인을 바꾸거나 예약 상태를 임의로 고치지 않습니다.
+
+### 승격 후, 설치 전
+
+승격 결과가 불분명하면 원격 release와 `promoted`를 먼저 비교합니다.
+원격이 새 SHA라면 승격을 다시 실행하지 않습니다.
+
+```bash
+cat "$WAVE/promoted"
+git -C "$PROD" ls-remote origin refs/heads/release
+(cd "$WAVE/prior" && sha256sum --quiet -c "$WAVE/proof/prior-sha")
+systemctl --user show prism-approved-release-dashboard.service -p WorkingDirectory -p ExecCondition -p ExecStart
+systemctl --user show prism-kis-research.service prism-kis-research.timer -p LoadState -p FragmentPath -p DropInPaths -p ActiveState -p UnitFileState
+```
+
+설치되지 않은 상태라면 기존 실행을 보존합니다. 승격한 release와 기존 시작 조건이
+충돌할 수 있으므로 이전 서비스를 임의로 재시작하지 않습니다. 충돌 시 기존
+프로세스를 유지하고 [기존 복구 절차](LOCAL_RELEASE_DEPLOYMENT_ko.md)에 따라
+검증한 복구 커밋을 순방향 반영합니다.
+
+### 설치 후, 대시보드 재시작 전
+
+재시작을 중단하고 prior 스냅샷, 설치 파일, 버전 고정 설정을 대조합니다.
+
+```bash
+(cd "$WAVE/prior" && sha256sum --quiet -c "$WAVE/proof/prior-sha")
+cat "$WAVE/paths.tsv"
+systemctl --user show prism-approved-release-dashboard.service -p WorkingDirectory -p ExecCondition -p ExecStart -p DropInPaths
+cmp "$WAVE/prior/prism-oci-live.service" "$SYS/prism-oci-live.service"
+```
+
+마지막 `cmp`의 차이는 설치 진행 여부를 확인하는 단서입니다. 변경된 파일은
+설치본이 해당 wave의 candidate와 일치하는지도 확인합니다. 스냅샷이나 설치본이
+예상과 다르면 덮어쓰지 않고 중단합니다.
+
+복구 권한이 있는 운영자는 다음 순서로 이전 설정을 복원합니다.
+
+1. 이번에 새로 만든 연구 타이머가 활성이라면 먼저 중지하고 비활성화합니다.
+   이전부터 있던 연구 타이머는 변경하지 않습니다.
+2. 이번 wave가 만든 버전 고정 드롭인을 candidate와 대조한 뒤 해당 파일만 제거합니다.
+   `paths.tsv`의 이전 드롭인은 보존합니다.
+3. 설치된 서비스 파일이 candidate와 일치하는 경우에만 `prior`의 같은 파일로
+   복원합니다. 새 연구 서비스·타이머와 `archive.conf`는 이전에 없었고 이번
+   candidate와 일치하는 경우에만 제거합니다. 다른 파일은 보존합니다.
+4. `prior/watch`와 관련 링크의 기존 대상을 대조하고 이번에 변경된 항목만
+   이전 값으로 복원합니다. 이후 systemd를 다시 읽히고 유효한 경로와 SHA를 확인합니다.
+5. 이전 시작 조건과 원격 release가 호환되는 것을 확인한 뒤 영향받은 서비스만
+   재시작합니다. 호환되지 않으면 기존 프로세스를 보존하고 위 순방향 복구 절차를 따릅니다.
+
+파일별 대조와 복원은 다음처럼 범위를 한정합니다. `UNIT`에는 확인한 서비스 이름만
+지정하며 각 비교가 성공한 경우에만 다음 명령으로 진행합니다.
+
+```bash
+cmp "$WAVE/candidate/$UNIT.service" "$SYS/$UNIT.service"
+test -f "$WAVE/prior/$UNIT.service"
+install -m600 "$WAVE/prior/$UNIT.service" "$SYS/$UNIT.service"
+systemctl --user daemon-reload
+systemctl --user show "$UNIT.service" -p WorkingDirectory -p ExecCondition -p ExecStart -p DropInPaths
+```
+
+### 사후 검사 실패
+
+`local-post-ok`가 없거나 검사 결과가 불명확하면 새 예약을 활성화하지 않습니다.
+이미 이번에 새로 활성화한 연구 예약이 있다면 상태와 소유한 설치 파일을 확인하고
+위 복구 순서를 적용합니다. 실전 예약과 승인·원장은 그대로 유지합니다.
+
+```bash
+test -e "$WAVE/activated" && cat "$WAVE/activated"
+test ! -e "$WAVE/local-post-ok"
+systemctl --user show prism-oci-live.timer prism-oci-practice.timer prism-kis-research.timer -p Id -p ActiveState -p UnitFileState
+systemctl --user show prism-approved-release-dashboard.service -p WorkingDirectory -p ExecCondition -p ExecStart -p DropInPaths
+```
+
+한국 시각 07시 30분까지 사후 검증을 완료하지 못하면 이전판 복구를 시작합니다.
+위 스냅샷 대조와 복구 순서를 적용하고 이전 실행 경로, 화면, 예약 상태를 다시
+확인합니다. 원격 release 조건이 이전판 시작을 막으면 검사를 우회하지 않고
+기존 프로세스를 유지하며 검증된 순방향 복구를 진행합니다.

@@ -5,6 +5,7 @@ No broker, systemd, live state, credentials or deployment scripts are used.
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import date, datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,19 @@ import pytest
 from tools import swing_book_guard as books
 from tools import swing_offline_guard as guard
 from tools import swing_wave_adapter as adapter
+
+
+@pytest.fixture(autouse=True)
+def synthetic_guard_source(monkeypatch, tmp_path):
+    source = """# Synthetic fixed guard
+assert prop('prism-oci-live.service','ActiveState')=='inactive'
+assert prop('prism-oci-live.timer','UnitFileState')=='disabled'
+assert prop('prism-oci-live.timer','ActiveState')=='inactive'
+assert prop('prism-oci-practice.timer','UnitFileState')=='enabled'
+print('live disabled')
+"""
+    (tmp_path / 'guard-ops-source.py').write_text(source)
+    monkeypatch.setattr(adapter, 'GUARD_OPS_SHA256', hashlib.sha256(source.encode()).hexdigest())
 
 
 def fails(code):
@@ -108,6 +122,7 @@ def test_begin_verify_and_changed_state(state, monkeypatch, tmp_path):
     old, new = 'a'*40, 'b'*40
     calls = []
     monkeypatch.setattr(guard, 'static_check', lambda *a: (object(), {'binding': 'synthetic'}))
+    monkeypatch.setattr(guard, 'timer_services', lambda: None)
     monkeypatch.setattr(guard, 'broker_check', lambda *a: calls.append('broker'))
     monkeypatch.setattr(guard, 'completed_services', lambda *a: calls.append('timers'))
     production = tmp_path / 'production'
@@ -133,6 +148,7 @@ def test_begin_verify_and_changed_state(state, monkeypatch, tmp_path):
 def test_begin_does_not_save_if_state_changes_during_broker_check(state, monkeypatch, tmp_path):
     root, proof = state
     monkeypatch.setattr(guard, 'static_check', lambda *a: (object(), {}))
+    monkeypatch.setattr(guard, 'timer_services', lambda: None)
     monkeypatch.setattr(guard, 'broker_check',
                         lambda *a: private_file(root / '2026-12-24' / 'events.jsonl', 'changed'))
     with fails('STATE_CHANGED'):
@@ -325,12 +341,15 @@ def wave_fixture(tmp_path):
         'env.sh': 'export R="$first/wave7"\n',
         'activate.sh': 'source "$first/wave7/env.sh"\ntest ! -e "$R/promoted"\n'
                        '"$runner" -B tools/swing_release_gate.py "$sha" --promote\n',
-        'switch.sh': 'source "$first/wave7/env.sh"\noffline_live\n'
-                     'for t in x prism-oci-practice y; do :; done\n'
-                     'echo "$sha" > "$R/activated"\n',
+        'switch.sh': 'source "$first/wave7/env.sh"\noffline_live\nfor u in "${units[@]}";do\n install -Dm600 "$ops/candidate/$u.conf" "$sys/$u.service.d/config"\ndone\ninstall -m600 "$ops"/candidate/*.service "$sys/"\nsystemctl --user daemon-reload\nfor u in "${units[@]}" "${jobs[@]}" "${cover[@]}" prism-kis-titles prism-kis-compare;do :;done\nfor t in x prism-oci-practice y; do :; done\npython3 "$dep/guard-ops.py"\necho "$sha" > "$R/activated"\n',
         'local-post.sh': 'source "$first/wave7/env.sh"\necho "$sha" > "$R/local-post-ok"\n',
         'books-check.py': '# synthetic original\n',
+        'check-config.py': 'assert count==46\n',
+        'configure.sh': 'for f in "$ops"/candidate/*.timer;do cmp "$f" "$sys/$(basename "$f")";done\n'
+                        'echo "$sha" > "$R/configured"\n',
     }
+    files['switch.sh'] = files['switch.sh'].replace(
+        '/$u.service.d/config"', '/$u.service.d/$' + '{pins}' + 'z'*24 + '-ops-$v.conf"')
     for name, contents in files.items():
         (wave / name).write_text(contents)
     return repo, migration, old, wave, sha
@@ -338,7 +357,7 @@ def wave_fixture(tmp_path):
 
 def test_wave_adapter_injects_barriers_without_touching_prior_wave(tmp_path):
     repo, migration, old, wave, sha = wave_fixture(tmp_path)
-    adapter.integrate(wave, 6, repo, migration)
+    adapter.integrate(wave, 6, repo, migration, tmp_path / 'guard-ops-source.py')
     assert (old / 'env.sh').read_text() == '# original\n'
     activate = (wave / 'activate.sh').read_text()
     assert activate.index('offline_begin') < activate.index('--promote')
@@ -353,16 +372,22 @@ def test_wave_adapter_injects_barriers_without_touching_prior_wave(tmp_path):
         runner.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$CALLS"\n')
         runner.chmod(0o700)
         log = tmp_path / 'calls'
+        for directory in (wave / 'candidate', wave / 'prior', tmp_path / 'sys'):
+            directory.mkdir()
+        for directory in (wave / 'candidate', wave / 'prior', tmp_path / 'sys'):
+            for name in ('synthetic.service', 'synthetic.timer'):
+                (directory / name).write_text('synthetic')
+        (wave / 'paths.tsv').write_text('')
         env = dict(os.environ, first=str(tmp_path), runner=str(runner), st=str(tmp_path / 'state'),
                    proof=str(tmp_path / 'proof'), old='a'*40, sha=sha, prod=str(tmp_path / 'prod'),
-                   CALLS=str(log))
-        subprocess.run(['bash', '-c', 'source "$1"; offline_begin; offline_verify; offline_end; migrate verify',
+                   ops=str(wave), sys=str(tmp_path / 'sys'), CALLS=str(log))
+        subprocess.run(['bash', '-c', 'set -e; source "$1"; units=(); offline_begin; offline_verify; offline_end; migrate verify',
                         '_', str(wave / 'env.sh')], env=env, check=True)
         args = log.read_text().splitlines()
         assert 'begin' in args and 'verify' in args and 'end' in args
         assert '--new' in args and sha in args and str(wave / 'books-check.py') in args
     with fails('WAVE_ALREADY_INTEGRATED'):
-        adapter.integrate(wave, 6, repo, migration)
+        adapter.integrate(wave, 6, repo, migration, tmp_path / 'guard-ops-source.py')
 
 
 def test_wave_adapter_refuses_used_or_unexpected_wave(tmp_path):
@@ -370,19 +395,19 @@ def test_wave_adapter_refuses_used_or_unexpected_wave(tmp_path):
     original = (wave / 'activate.sh').read_text()
     (wave / 'configured').touch()
     with fails('WAVE_ALREADY_USED'):
-        adapter.integrate(wave, 6, repo, migration)
+        adapter.integrate(wave, 6, repo, migration, tmp_path / 'guard-ops-source.py')
     (wave / 'configured').unlink()
     (wave / 'activate.sh').write_text('source "$first/wave7/env.sh"\nunknown layout\n')
     with fails('WAVE_PROMOTION'):
-        adapter.integrate(wave, 6, repo, migration)
+        adapter.integrate(wave, 6, repo, migration, tmp_path / 'guard-ops-source.py')
     assert (wave / 'env.sh').read_text() == 'export R="$first/wave7"\n'
     (wave / 'activate.sh').write_text(original)
     with fails('WAVE_NUMBER'):
-        adapter.integrate(wave, 5, repo, migration)
+        adapter.integrate(wave, 5, repo, migration, tmp_path / 'guard-ops-source.py')
     (wave / 'books-check.py').unlink()
     (wave / 'books-check.py').symlink_to(old / 'env.sh')
     with fails('WAVE_FILE'):
-        adapter.integrate(wave, 6, repo, migration)
+        adapter.integrate(wave, 6, repo, migration, tmp_path / 'guard-ops-source.py')
 
 
 def install_module(monkeypatch, name, **attributes):
@@ -478,25 +503,34 @@ def generated_source(tmp_path):
         'activate.sh': 'source "$HOME/wave6/env.sh"\ntest ! -e "$R/promoted"\n'
                        '"$runner" -B tools/swing_release_gate.py "$sha" --promote\n',
         'switch.sh': 'source "$HOME/wave6/env.sh"\noffline_live\n'
+                     'for u in "${units[@]}";do\n install -Dm600 "$ops/candidate/$u.conf" "$sys/$u.service.d/config"\ndone\n'
+                     'install -m600 "$ops"/candidate/*.service "$sys/"\n'
+                     'systemctl --user daemon-reload\n'
+                     'for u in "${units[@]}" "${jobs[@]}" "${cover[@]}" prism-kis-titles prism-kis-compare;do :;done\n'
                      'for t in x prism-oci-practice y; do :; done\n'
+                     'python3 "$dep/guard-ops.py"\n'
                      'echo "$sha" > "$R/activated"\n'
                      '# WorkingDirectory "$prod" "$sha" ' + pin + '\n',
         'local-post.sh': 'source "$HOME/wave6/env.sh"\n'
                          'echo "$sha" > "$R/local-post-ok"\n',
         'render.py': '# old,sha,prod old[:8] sha[:8] WorkingDirectory={prod}\n',
-        'check-config.py': '# synthetic\n',
+        'check-config.py': 'assert count==46\n',
         'books-check.py': '# synthetic\n',
         'ui.py': '# synthetic\n',
         'ui-books.py': '# synthetic\n',
         'books-verify.mjs': '// synthetic\n',
         'configure.sh': 'source "$HOME/wave6/env.sh"\n'
-                        '# tools.swing_services.units "$sha"\n',
+                        '# tools.swing_services.units "$sha"\n'
+                        'for f in "$ops"/candidate/*.timer;do cmp "$f" "$sys/$(basename "$f")";done\n'
+                        'echo "$sha" > "$R/configured"\n',
         'precheck.sh': 'source "$HOME/wave6/env.sh"\n'
                        '# paths.tsv WorkingDirectory\n'
                        'offline_live\n',
     }
     for name in ('stage.sh', 'gate.sh', 'run-step.sh', 'run-ui.sh'):
         files[name] = 'source "$HOME/wave6/env.sh"\n'
+    files['switch.sh'] = files['switch.sh'].replace(
+        '/$u.service.d/config"', '/$u.service.d/$' + '{pins}' + pin + '$v.conf"')
     for name, content in files.items():
         (base / name).write_text(content)
     return root, base, pin
@@ -508,13 +542,15 @@ def test_generator_creates_only_new_wave_and_pins_versions(tmp_path):
     repo, migration, _, _, _ = wave_fixture(fixture)
     root, base, pin = generated_source(tmp_path)
     before = {p.name: p.read_bytes() for p in base.iterdir()}
-    wave = adapter.generate(root, 6, repo, migration)
+    wave = adapter.generate(root, 6, repo, migration, tmp_path / 'guard-ops-source.py')
     assert wave == root / 'wave7'
     assert before == {p.name: p.read_bytes() for p in base.iterdir()}
     assert not (wave / 'live-off.sh').exists() and not (wave / 'live-on.sh').exists()
     assert pin in (wave / 'prepare.sh').read_text()
     switch = (wave / 'switch.sh').read_text()
     assert 'zzzz' + pin in switch and 'prism-oci-live' in switch and 'prism-oci-practice' not in switch
+    assert 'z'*24 + '-ops-' in switch
+    assert 'z'*24 + '-ops-' in (wave / 'env.sh').read_text()
     assert switch.index('offline_verify') < switch.index('offline_live')
     assert switch.index('offline_end') < switch.index('activated')
     assert 'wave6/env.sh' in (wave / 'env.sh').read_text()
@@ -526,7 +562,7 @@ def test_generator_creates_only_new_wave_and_pins_versions(tmp_path):
         for shell in wave.glob('*.sh'):
             subprocess.run(['bash', '-n', str(shell)], check=True)
     with fails('WAVE_EXISTS'):
-        adapter.generate(root, 6, repo, migration)
+        adapter.generate(root, 6, repo, migration, tmp_path / 'guard-ops-source.py')
 
 
 def test_generator_rejects_unverified_base_and_drift(tmp_path):
@@ -536,11 +572,11 @@ def test_generator_rejects_unverified_base_and_drift(tmp_path):
     root, base, _ = generated_source(tmp_path)
     (base / 'local-post-ok').write_text('b'*40)
     with fails('BASE_NOT_VERIFIED'):
-        adapter.generate(root, 6, repo, migration)
+        adapter.generate(root, 6, repo, migration, tmp_path / 'guard-ops-source.py')
     (base / 'local-post-ok').write_text('a'*40)
     (base / 'render.py').write_text('# changed layout\n')
     with fails('RENDER_VERSION'):
-        adapter.generate(root, 6, repo, migration)
+        adapter.generate(root, 6, repo, migration, tmp_path / 'guard-ops-source.py')
     assert not (root / 'wave7').exists()
 
 def test_generated_books_provider_is_pinned(tmp_path):
@@ -548,8 +584,246 @@ def test_generated_books_provider_is_pinned(tmp_path):
     fixture.mkdir()
     repo, migration, _, _, _ = wave_fixture(fixture)
     root, _, _ = generated_source(tmp_path)
-    wave = adapter.generate(root, 6, repo, migration)
+    wave = adapter.generate(root, 6, repo, migration, tmp_path / 'guard-ops-source.py')
     (migration / 'publish.py').write_text('# changed synthetic provider\n')
     result = subprocess.run([sys.executable, '-B', str(wave / 'books-check.py')],
                             capture_output=True, text=True)
     assert result.returncode != 0 and 'PROVIDER_CHANGED' in result.stderr
+
+
+def test_guard_ops_changes_only_timer_expectations(tmp_path):
+    source = tmp_path / 'guard-ops-source.py'
+    original = source.read_text()
+    patched = adapter.guarded_ops(source)
+    assert source.read_text() == original
+    assert "assert prop('prism-oci-live.service','ActiveState')=='inactive'" in patched
+    assert "assert prop('prism-oci-live.timer','UnitFileState')=='enabled'" in patched
+    assert "assert prop('prism-oci-live.timer','ActiveState')=='active'" in patched
+    assert ("assert prop('prism-oci-practice.timer','UnitFileState')=='disabled' and "
+            "prop('prism-oci-practice.timer','ActiveState')=='inactive'") in patched
+    source.write_text(original + '# changed\n')
+    with fails('GUARD_OPS_HASH'):
+        adapter.guarded_ops(source)
+
+
+def test_begin_checks_timers_before_broker(state, monkeypatch, tmp_path):
+    root, proof = state
+    calls = []
+    monkeypatch.setattr(guard, 'static_check', lambda *a: (object(), {}))
+    def blocked():
+        raise guard.GuardError('PRACTICE_TIMER')
+    monkeypatch.setattr(guard, 'timer_services', blocked)
+    monkeypatch.setattr(guard, 'broker_check', lambda *a: calls.append('broker'))
+    with fails('PRACTICE_TIMER'):
+        guard.run('begin', root, 'a'*40, 'b'*40, proof, tmp_path / 'production')
+    assert calls == [] and not proof.exists()
+
+
+def research_repo(repo):
+    unit_dir = repo / 'tools/swing_services'
+    unit_dir.mkdir(parents=True)
+    (unit_dir / 'units.py').write_text("# 'kis-research'\n")
+    (unit_dir / 'launch.sh').write_text('# tools.swing_research_bars\n')
+    (repo / 'tools/swing_research_bars.py').write_text('# synthetic\n')
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+    def run(*args):
+        return subprocess.run(['git', '-C', str(repo), *args], check=True,
+                              capture_output=True, text=True, env=env).stdout.strip()
+    return commit(run, 'research')
+
+
+def test_research_wave_persists_all_changes_and_enables_last(tmp_path):
+    fixture = tmp_path / 'fixture'
+    fixture.mkdir()
+    repo, migration, _, _, _ = wave_fixture(fixture)
+    research_repo(repo)
+    root, base, _ = generated_source(tmp_path)
+    source = tmp_path / 'guard-ops-source.py'
+    wave = adapter.generate(root, 6, repo, migration, source, 'prism-kis-research')
+    configure = (wave / 'configure.sh').read_text()
+    switch = (wave / 'switch.sh').read_text()
+    post = (wave / 'local-post.sh').read_text()
+    env = (wave / 'env.sh').read_text()
+    assert 'tools.swing_wave_timer render' in configure
+    assert 'swing_research_preinstall' in configure
+    assert 'swing_install_precheck' in switch
+    assert 'research-archive.conf' in switch
+    assert 'prism-kis-research.timer' in switch
+    assert post.index('offline_end') < post.index('enable --now prism-kis-research.timer')
+    assert post.index('enable --now prism-kis-research.timer') < post.index('local-post-ok')
+    assert 'swing_install_precheck && swing_guard begin && swing_install_precheck' in env
+    assert 'assert count == (48' in (wave / 'check-config.py').read_text()
+    assert not (base / 'configured').exists()
+    for shell in wave.glob('*.sh'):
+        subprocess.run(['bash', '-n', str(shell)], check=True)
+
+
+def test_research_generation_rejects_missing_code_and_unknown_timer(tmp_path):
+    fixture = tmp_path / 'fixture'
+    fixture.mkdir()
+    repo, migration, _, _, _ = wave_fixture(fixture)
+    root, _, _ = generated_source(tmp_path)
+    source = tmp_path / 'guard-ops-source.py'
+    with fails('NEW_TIMER'):
+        adapter.generate(root, 6, repo, migration, source, 'other')
+    with pytest.raises((FileNotFoundError, guard.GuardError)):
+        adapter.generate(root, 6, repo, migration, source, 'prism-kis-research')
+    assert not (root / 'wave7').exists()
+
+
+def test_generated_check_config_accepts_only_complete_matching_research_pair(tmp_path):
+    repo, migration, _, wave, _ = wave_fixture(tmp_path)
+    check = """from pathlib import Path
+import os,sys
+root=Path(os.environ['R'])
+orig=root/'prior'
+dst=root/sys.argv[1]
+old,sha=os.environ['old'],os.environ['sha']
+count=0
+for p in orig.iterdir():
+ if p.name in ('stage','mcp','quick'):continue
+ body=p.read_text().replace((root/'base-tree').read_text().strip(),os.environ['tree']).replace(old,sha).replace(old[:8],sha[:8])
+ assert (dst/p.name).read_text()==body,p.name
+ count+=1
+assert count==46
+print(count,'approved configuration matches')
+"""
+    (wave / 'check-config.py').write_text(check)
+    adapter.integrate(wave, 6, repo, migration, tmp_path / 'guard-ops-source.py')
+    prior, candidate = wave / 'prior', wave / 'candidate'
+    prior.mkdir()
+    candidate.mkdir()
+    (wave / 'base-tree').write_text('old-tree')
+    for i in range(46):
+        for directory in (prior, candidate):
+            (directory / ('item-' + str(i))).write_text('synthetic')
+    env = dict(os.environ, R=str(wave), old='a'*40, sha='b'*40, tree='new-tree')
+    def run():
+        return subprocess.run([sys.executable, '-B', str(wave / 'check-config.py'), 'candidate'],
+                              capture_output=True, text=True, env=env)
+    assert run().returncode == 0
+    for directory in (prior, candidate):
+        (directory / 'prism-kis-research.service').write_text('synthetic')
+    assert run().returncode != 0
+    for directory in (prior, candidate):
+        (directory / 'prism-kis-research.timer').write_text('synthetic')
+    assert run().returncode == 0
+    (candidate / 'prism-kis-research.timer').write_text('different')
+    assert run().returncode != 0
+
+
+def test_research_archive_and_version_pins(tmp_path):
+    from tools import swing_wave_timer as timer
+
+    candidate, system = tmp_path / 'candidate', tmp_path / 'system'
+    candidate.mkdir()
+    system.mkdir()
+    prod = tmp_path / 'release'
+    archive = str(tmp_path / 'archive with spaces')
+    env = 'PRISM_CHART_ARCHIVE="' + archive + '"'
+    for ext in ('service', 'timer'):
+        name = timer.NAME + '.' + ext
+        for directory in (candidate, system):
+            (directory / name).write_text('synthetic ' + ext)
+    config = timer.archive_config(archive)
+    (candidate / 'research-archive.conf').write_text(config)
+    dropin = system / (timer.NAME + '.service.d')
+    dropin.mkdir()
+    (dropin / 'archive.conf').write_text(config)
+    sha = 'b'*40
+    state = {'ActiveState': 'inactive', 'UnitFileState': 'disabled',
+             'Triggers': timer.NAME + '.service'}
+    overrides = {}
+    def props(unit, names):
+        if unit == timer.SOURCE:
+            row = {'Environment': env}
+        elif unit.endswith('.timer') and 'ActiveState' in names:
+            row = state
+        elif unit.endswith('.service') and 'WorkingDirectory' in names:
+            row = dict(WorkingDirectory=str(prod), ExecStart='start ' + sha, ExecCondition='',
+                       DropInPaths=str(dropin / 'archive.conf'), Environment=env)
+        else:
+            row = dict(LoadState='loaded', FragmentPath=str(system / unit))
+        return {name: overrides.get((unit, name), row[name]) for name in names}
+    timer.verify(candidate, system, prod, sha, props=props)
+    with fails('TIMER_STATE'):
+        timer.verify(candidate, system, prod, sha, enabled=True, props=props)
+    with fails('ARCHIVE_PIN'):
+        timer.verify(candidate, system, prod, 'c'*40, props=props)
+    overrides[(timer.NAME + '.service', 'DropInPaths')] = str(dropin / 'archive.conf') + ' /other'
+    with fails('ARCHIVE_PIN'):
+        timer.verify(candidate, system, prod, sha, props=props)
+    overrides.clear()
+    (dropin / 'archive.conf').write_text('changed')
+    with fails('ARCHIVE_CONTENT'):
+        timer.verify(candidate, system, prod, sha, props=props)
+    (dropin / 'archive.conf').write_text(config)
+    (candidate / 'research-archive.conf').unlink()
+    state.update(ActiveState='active', UnitFileState='enabled')
+    timer.verify(candidate, system, prod, sha, enabled=True, existing=True, props=props)
+    state['Triggers'] = 'other.service'
+    with fails('TIMER_TRIGGER'):
+        timer.verify(candidate, system, prod, sha, enabled=True, existing=True, props=props)
+
+
+def test_research_archive_render_is_private_and_never_overwrites(tmp_path):
+    from tools import swing_wave_timer as timer
+
+    output = tmp_path / 'research-archive.conf'
+    archive = str(tmp_path / 'archive%name')
+    def props(unit, names):
+        assert unit == timer.SOURCE and names == ('Environment',)
+        return {'Environment': 'PRISM_CHART_ARCHIVE="' + archive + '"'}
+    timer.render(output, props)
+    assert output.stat().st_mode & 0o077 == 0
+    assert '%%' in output.read_text()
+    with pytest.raises(FileExistsError):
+        timer.render(output, props)
+    for value in ('PRISM_CHART_ARCHIVE=relative',
+                  'PRISM_CHART_ARCHIVE=/one PRISM_CHART_ARCHIVE=/two',
+                  'OTHER=/one'):
+        with pytest.raises(guard.GuardError):
+            timer.archive_value(value)
+
+
+def test_install_precheck_rejects_new_dropin_and_changed_prior(tmp_path):
+    repo, migration, _, wave, sha = wave_fixture(tmp_path)
+    adapter.integrate(wave, 6, repo, migration, tmp_path / 'guard-ops-source.py')
+    system = tmp_path / 'system'
+    system.mkdir()
+    prior = wave / 'prior'
+    candidate = wave / 'candidate'
+    prior.mkdir()
+    candidate.mkdir()
+    old = 'a'*40
+    old_release = tmp_path / 'prism-mi' / ('release-' + old[:8])
+    unit_dir = system / 'synthetic.service.d'
+    unit_dir.mkdir()
+    old_file = unit_dir / 'old.conf'
+    old_file.write_text('prior')
+    (prior / 'synthetic.conf').write_text('prior')
+    for directory in (prior, candidate, system):
+        (directory / 'other.service').write_text('same')
+        (directory / 'other.timer').write_text('same')
+    (wave / 'paths.tsv').write_text('synthetic\t' + str(old_release) + '\t' + str(old_file) + '\n')
+    fakebin = tmp_path / 'bin'
+    fakebin.mkdir()
+    systemctl = fakebin / 'systemctl'
+    systemctl.write_text('#!/bin/sh\nprintf "%s\\n" "$EXPECTED_DROPIN"\n')
+    systemctl.chmod(0o700)
+    env = dict(os.environ, PATH=str(fakebin) + ':/usr/bin:/bin', HOME=str(tmp_path),
+               EXPECTED_DROPIN=str(old_file), ops=str(wave), sys=str(system), old=old,
+               v=sha[:8], pins='pin')
+    def check():
+        return subprocess.run(['bash', '-c', 'source "$1"; units=(synthetic); swing_install_precheck',
+                               '_', str(wave / 'env.sh')], env=env, capture_output=True).returncode
+    assert check() == 0
+    new_file = unit_dir / ('pin' + 'z'*24 + '-ops-' + sha[:8] + '.conf')
+    new_file.write_text('unexpected')
+    assert check() != 0
+    new_file.unlink()
+    (system / 'other.service').write_text('changed')
+    assert check() != 0
+    (system / 'other.service').write_text('same')
+    (wave / 'paths.tsv').write_text('')
+    assert check() != 0

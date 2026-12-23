@@ -75,13 +75,17 @@ def stopped_services(states=service_state):
         require(states(unit).get('ActiveState') == 'inactive', 'EXECUTOR_NOT_STOPPED')
 
 
-def completed_services(production, new, states=service_state):
+def timer_services(states=service_state):
     live = states('prism-oci-live.timer')
     practice = states('prism-oci-practice.timer')
     require(live.get('ActiveState') == 'active' and live.get('UnitFileState') == 'enabled',
             'LIVE_TIMER')
     require(practice.get('ActiveState') == 'inactive' and practice.get('UnitFileState') == 'disabled',
             'PRACTICE_TIMER')
+
+
+def completed_services(production, new, states=service_state):
+    timer_services(states)
     executor = states('prism-oci-live.service')
     require(executor.get('WorkingDirectory') == str(production)
             and new in executor.get('ExecStart', ''), 'LIVE_VERSION_PIN')
@@ -277,6 +281,7 @@ def run(action, root, old, new, proof, production):
     now = datetime.now(KST)
     cfg, consent = static_check(root, old, new, now)
     if action == 'begin':
+        timer_services()
         require(not os.path.lexists(proof), 'PROOF_EXISTS')
         before = snapshot(root)
         broker_check(cfg, consent, now)
