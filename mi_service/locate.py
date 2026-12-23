@@ -22,10 +22,13 @@ def setting(path):
         except (FileNotFoundError, NotADirectoryError):
             continue
         value = json.loads(raw)
-        stores = value['stores']
-        if value['version'] != 1 or not stores or not all(
-                part and not part.startswith('/') and '..' not in part.split('/')
-                for pair in stores.items() for part in pair):
+        try:
+            pairs = list(value['stores'].items())
+            valid = value['version'] == 1 and pairs and all(
+                part and not part.startswith('/') and '..' not in part.split('/') for pair in pairs for part in pair)
+        except (AttributeError, KeyError, TypeError):
+            valid = False
+        if not valid:
             raise ValueError('INVALID_DB1_SETTING')
         return base, value
     return None

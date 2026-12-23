@@ -275,6 +275,10 @@ def test_an_unreadable_setting_stops_instead_of_guessing(state):
     (state/db1.SWITCH).write_text('{"version":1,"stores":{"prism-watchlist/market":"../elsewhere"}}')
     with pytest.raises(ValueError, match='INVALID_DB1_SETTING'):
         locate(state/'prism-watchlist/market')
+    for text in ('[]', '{}', '{"version":1,"stores":[]}', '{"version":1,"stores":{}}', '{"version":1,"stores":{"a":1}}'):
+        (state/db1.SWITCH).write_text(text)
+        with pytest.raises(ValueError, match='INVALID_DB1_SETTING'):
+            locate(state/'prism-watchlist/market')
     (state/db1.SWITCH).write_text('{')
     with pytest.raises(w.Fault, match='STORAGE'):
         w.Store(state/'prism-watchlist/market')
