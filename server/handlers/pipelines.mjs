@@ -154,7 +154,7 @@ export async function inspectPipelines(root) {
   const runs = {...regular?.runs,...frequent?.runs};
   const resident = {};
   for (const name of ['agent-db1','agent-paper-status','watch-reader','pointb-quotes',
-    'approved-release-mi','approved-release-dashboard','private-release-proxy','quick-access','status-mcp','local-stage']) {
+    'approved-release-mi','approved-release-dashboard','private-release-proxy','quick-access','tailscale-web','status-mcp','local-stage']) {
     const service = services?.find(t=>name==='approved-release-mi' ?
       /^prism-approved-release-mi-[a-f0-9]+\.service$/.test(t.unit) : t.unit==='prism-'+name+'.service');
     resident[name] = ['active','inactive','failed','activating','deactivating'].includes(service?.active) ? service.active : 'unknown';

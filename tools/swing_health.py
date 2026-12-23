@@ -337,7 +337,7 @@ CLOSE_JOBS = {'swing-evening': '야간 연구', 'oci-feed': 'OCI 시세', 'oci-r
 def services():
     units = ['prism-'+s for s in (
         'approved-release-dashboard', 'approved-release-mi-20874fbb', 'watch-reader', 'agent-db1',
-        'private-release-proxy', 'quick-access', 'agent-paper-status', 'pointb-quotes',
+        'private-release-proxy', 'quick-access', 'tailscale-web', 'agent-paper-status', 'pointb-quotes',
         'swing-archive.timer', 'watch-sync.timer', 'watch-preopen.timer', 'watch-company.timer', 'watch-backup.timer',
         'oci-r3-report.timer', 'oci-r4-report.timer', 'pointb-hourly.timer')]
     if (watch.HOME/OCI/'forward/selection.json').exists():

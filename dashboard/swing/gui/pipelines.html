@@ -87,7 +87,7 @@ const sources = {runtime:'Windows 작업 스케줄러',cloud:'GitHub Actions',pe
 const schedules = {runtime:'로그인 · 평일 07:20',health:'부팅 45초 후 · 매 5분 15초 · 평일 08:18/35/38/52/55/56 및 09:38의 35초 · 09~16시 04분 50초',memory:'시작 30초 후 · 30초마다',cloud:'평일 09:00~15:55 · 5분 간격'};
 const notes = {journal:'주요 작업 로그 조회 실패',sampling:'반복 점검 로그 조회 실패',timers:'타이머 조회 실패',services:'실행 상태 조회 실패',limit:'로그 조회 상한에 도달했습니다.',stale:'점검 결과가 7분 경과했거나 날짜가 바뀌었습니다.',health:'점검 결과 파일 미확인'};
 const dependencies={verify:['collect'],decision:['collect','verify'],final:['sync','collect','verify','decision','r3'],hourly:['decision'],r3:['decision','hourly'],r4:['decision','hourly']};
-const serviceNames={'agent-db1':'판단 자료 DB','agent-paper-status':'장전 상태판','watch-reader':'관심종목 조회','pointb-quotes':'모의 호가','approved-release-mi':'차트 보관소','approved-release-dashboard':'운영 대시보드','private-release-proxy':'내부 조회 프록시','quick-access':'Quick Tunnel · 웹 및 MCP','status-mcp':'조회 전용 MCP','local-stage':'검증 대시보드'};
+const serviceNames={'agent-db1':'판단 자료 DB','agent-paper-status':'장전 상태판','watch-reader':'관심종목 조회','pointb-quotes':'모의 호가','approved-release-mi':'차트 보관소','approved-release-dashboard':'운영 대시보드','private-release-proxy':'내부 조회 프록시','quick-access':'Cloudflare · 외부 MCP','tailscale-web':'Tailscale · 조회 웹','status-mcp':'조회 전용 MCP','local-stage':'검증 대시보드'};
 const checkLabels = {auth:'인증',account:'계좌 조회',early:'사전 점검',final:'최종 대조',bars:'분봉',db1:'판단 자료',gui:'화면',services:'서비스',storage:'저장소',disk:'디스크',schedule:'예약',archive:'차트',watch:'관심종목',collect:'수집',company:'기업',verify:'검증',decision:'장전 계획',r3:'R3',r4:'R4',close005850:'에스엘 종가',close010060:'OCI 종가'};
 let data, day, focus='verify', filter='', hour='', model;
 const dateOf = t => t?.slice(0,10);

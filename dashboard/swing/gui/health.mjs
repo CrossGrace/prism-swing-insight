@@ -2,7 +2,7 @@ import {modes,preflightName} from './model.mjs';
 
 const states = {ok:'정상',warn:'주의',error:'장애',unknown:'미확인',wait:'대기',info:'참고'};
 const titles = {
-  quick:'외부 접속 · 웹 및 MCP', mcp:'MCP · 인증 및 관심종목 조회', services:'WSL 서비스 및 예약', disk:'디스크 여유', storage:'DB 무결성 · 백업', gui:'대시보드 API',
+  quick:'Cloudflare · 외부 MCP', tailscale:'Tailscale · 조회 웹', mcp:'MCP · 인증 및 관심종목 조회', services:'WSL 서비스 및 예약', disk:'디스크 여유', storage:'DB 무결성 · 백업', gui:'대시보드 API',
   db1:'DB1 일봉', watch:'관심종목 시세', archive:'시황 보관소 · OCI 차트', schedule:'장전 작업 예약',
   firstAuth:'한투 인증', firstNxt:'이뮨온시아 · 424870', firstBalance:'실계좌 잔고 조회',
   nxt:'08:30 이뮨온시아 · 424870', auth:'한국투자증권 인증', account:'실계좌 잔고 조회',
@@ -274,10 +274,11 @@ export function mountHealth(add) {
     title.replaceChildren();
     const mcp=data?.stale?'unknown':data?.rows?.mcp?.state??'unknown';
     const quick=data?.rows?.quick?.state??'unknown';
+    const web=data?.rows?.tailscale?.state??'unknown';
     const checkedAt=data?.system?.at??data?.at;
     add(title,'span',label+(checkedAt?' · '+checkedAt.slice(11,16)+' KST':''));
     add(title,'span',summaryText(data?.paperSummary)+(data?' · OCI '+readiness(data):''));
-    add(title,'small','MCP '+states[mcp]+' · 외부 '+states[quick]);
+    add(title,'small','웹 '+states[web]+' · 외부 MCP '+states[quick]+' · 내부 MCP '+states[mcp]);
     if(data?.orderSchedule?.state!=='EXPIRED')add(title,'span',orderText(data?.orderSchedule),'order-line');
     const scroll=panel.scrollTop;
     const focused = document.activeElement?.dataset?.check;
@@ -323,23 +324,23 @@ export function mountHealth(add) {
           lines.push('정규장 종가 '+won(v.regular)+(r.reason === 'sessions' ? ' · 19:59 체결 및 일봉 ' : ' · 일봉 ')+won(v.price));
         if (v.limit) lines.push(id+' · '+v.day+' 일봉 · 호가 단위 '+won(v.unit));
         if (v.day && !v.limit) lines.push('자료 기준 '+v.day+(v.minute ? ' '+String(v.minute).padStart(6,'0').slice(0,4).replace(/(..)(..)/,'$1:$2') : ''));
-        if (id === 'quick') lines.push('외부 HTTPS 경로 두 곳에서 인증 없는 요청이 차단되는지 확인합니다. 터널을 다시 시작하면 주소가 바뀝니다.');
+        if (id === 'quick') lines.push('공개 웹 차단과 MCP 인증 요구를 확인합니다. 터널을 다시 시작하면 주소가 바뀔 수 있습니다.');
+        if (id === 'tailscale') lines.push('웹 인증 요구와 MCP 차단을 HTTPS로 점검합니다. 휴대폰 연결은 별도로 확인합니다.');
         lines.push('확인 '+clock(r.at)+(Number.isFinite(r.ms)?' · '+r.ms+'ms':''), '최근 정상 '+clock(r.lastOk));
         add(item,'p',lines.join('\n'));
-        if (id === 'quick' && v.host) {
-          for (const [name,path] of [['웹','/'],['MCP','/mcp']]) {
-            const url = 'https://'+v.host+path;
-            const field = add(item,'input');
-            field.readOnly = true;
-            field.setAttribute('aria-label',name+' 주소');
-            field.value = url;
-            field.style.cssText = 'width:65%;font-size:12px;margin:5px';
-            const copy = add(item,'button',name+' 주소 복사');
-            copy.onclick = async () => {
-              try { await navigator.clipboard.writeText(url); copy.textContent='복사 완료'; }
-              catch { field.select(); copy.textContent='선택한 주소 복사'; }
-            };
-          }
+        if ((id === 'quick' || id === 'tailscale') && v.host) {
+          const [name,path] = id === 'quick' ? ['MCP','/mcp'] : ['웹','/'];
+          const url = 'https://'+v.host+path;
+          const field = add(item,'input');
+          field.readOnly = true;
+          field.setAttribute('aria-label',name+' 주소');
+          field.value = url;
+          field.style.cssText = 'width:65%;font-size:12px;margin:5px';
+          const copy = add(item,'button',name+' 주소 복사');
+          copy.onclick = async () => {
+            try { await navigator.clipboard.writeText(url); copy.textContent='복사 완료'; }
+            catch { field.select(); copy.textContent='선택한 주소 복사'; }
+          };
         }
         item.open = opened.has(id);
         item.ontoggle = () => {
@@ -352,7 +353,7 @@ export function mountHealth(add) {
     if (data.rows.firstNxt) group('08:05 1차 점검 · 조회 전용', ['firstAuth','firstNxt','firstBalance']);
     if (data.rows.nxt) group('NXT 장전 시세 · 조회 전용', ['nxt']);
     group('동전주 시세 · '+(data.sampled ? data.count+'/3 통과' : '미검증'), ['034830','012800','009270','auth','account']);
-    group('프로그램 및 데이터', ['quick','services','mcp','disk','storage','gui','db1','watch','archive','close005850']);
+    group('프로그램 및 데이터', ['tailscale','quick','services','mcp','disk','storage','gui','db1','watch','archive','close005850']);
     group('자동화 및 판단', ['schedule','collect','company','verify','early','decision',...(data.calendar?[]:['r3','r4']),'final','bars']);
     add(body,'p','화면은 1분마다 갱신됩니다. 새로고침은 저장된 결과만 읽습니다.','health-note');
     if(focused)body.querySelector('[data-check="'+focused+'"]')?.focus({preventScroll:true});

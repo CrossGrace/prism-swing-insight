@@ -373,6 +373,7 @@ def test_connector_health_requires_quick_even_before_first_heartbeat(monkeypatch
     assert h.services()["state"] == "ok"
     assert "prism-private-release-proxy" in calls[-1]
     assert "prism-quick-access" in calls[-1]
+    assert "prism-tailscale-web" in calls[-1]
     assert "prism-private-cloudflared" not in calls[-1]
 
 
