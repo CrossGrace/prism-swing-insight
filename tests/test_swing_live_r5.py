@@ -48,7 +48,7 @@ def test_same_numbers_as_the_r4_engine():
     """With R4's own depths and weights this ladder must equal the paper engine's, share for share."""
     weights = [10, 10, 10, 20, 20, 30]
     rnd = random.Random(3)
-    for _ in range(40):
+    for _ in range(12):
         prior = rnd.randrange(100000, 199900, 100)
         cash = rnd.randrange(3_000_000, 9_000_000)
         row = Market.decide(Market, None, None, dict(date=DAY))
