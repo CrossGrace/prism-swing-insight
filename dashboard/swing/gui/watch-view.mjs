@@ -202,7 +202,7 @@ function renderRun(first,{add,panel},updates) {
   box.className='run-panel';
   box.setAttribute('aria-live','off');
   const body=add(box,'div');
-  let run=first, received=Date.now(), painted, closed=false, busy=false, open=false;
+  let run=first, received=Date.now(), painted, closed=false, busy=false, open=false, openPlan=false;
   function paint() {
     // Elapsed time is added to the server clock, so a wrong phone clock cannot make old data look new.
     const gap=Math.max(0,Date.now()-received), base=Date.parse(run?.now);
@@ -236,6 +236,7 @@ function renderRun(first,{add,panel},updates) {
     }
     if(v.hit) add(body,'p',v.hit,'run-alert');
     for(const line of v.warnings) add(body,'p',line,'run-alert');
+    for(const line of v.notes) add(body,'p',line,'run-info');
     const old=v.stale?' is-old':'';
     if(v.tiles.length) {
       const grid=add(body,'div',null,'run-tiles'+old);
@@ -270,6 +271,7 @@ function renderRun(first,{add,panel},updates) {
         if(o.state) add(row,'small',o.state);
       }
     }
+    if(v.plan) drawPlan(v.plan);
     const facts=add(body,'div',null,'run-facts');
     const fact=(label,{value,note,tone})=>{
       const cell=add(facts,'div');
@@ -296,6 +298,38 @@ function renderRun(first,{add,panel},updates) {
     }
     verification(body,run,add);
     add(body,'small','이 화면은 보기 전용입니다. 주문, 취소, 당일 승인은 이 화면에서 할 수 없습니다.','run-note');
+  }
+  function drawPlan(p) {
+    const plan=add(body,'section',null,'run-plan');
+    add(plan,'h3',p.title);
+    if(p.stamp) add(plan,'small',p.stamp);
+    for(const line of p.notes) add(plan,'p',line,p.tone==='warn'?'run-alert':'run-info');
+    if(!p.rows.length) return;
+    const table=add(plan,'table'), states=p.rows.some(r=>r.state);
+    const head=add(add(table,'thead'),'tr');
+    for(const label of ['매수','가격','기준가 대비','비중',...(states?['상태']:[])]) add(head,'th',label).setAttribute('scope','col');
+    const rows=add(table,'tbody');
+    for(const r of p.rows) {
+      const row=add(rows,'tr');
+      if(r.tone) row.setAttribute('data-tone',r.tone);
+      add(row,'th',r.stage+'차').setAttribute('scope','row');
+      for(const v of [r.price,r.drop,r.weight,...(states?[r.state]:[])]) add(row,'td',v);
+    }
+    const terms=add(plan,'dl');
+    for(const [name,value] of p.facts) { add(terms,'dt',name); add(terms,'dd',value); }
+    if(!p.opinions.length) return;
+    const list=add(plan,'details',null,'run-opinions');
+    list.open=openPlan;
+    list.ontoggle=()=>{if(list.isConnected) openPlan=list.open;};
+    add(list,'summary','AI 의견 '+p.opinions.length+'개 보기');
+    if(p.rule) add(list,'small',p.rule);
+    for(const o of p.opinions) {
+      const item=add(list,'div');
+      add(item,'b',o.name);
+      add(item,'span',o.text);
+      if(o.why) add(item,'p',o.why);
+      if(o.warning) add(item,'p','주의할 점: '+o.warning);
+    }
   }
   async function poll() {
     if(closed || busy || document.hidden) return;

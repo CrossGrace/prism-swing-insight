@@ -697,3 +697,112 @@ test('research displays only allowed policy aggregates and rejects sealed, misma
   assert.equal(row.study.development.state,'insufficient');
   assert.equal(row.study.development.results,undefined);
 });
+
+const ladder={levels:[20/3,131/15,11.4,14.8,284/15,361/15],weights:[7,7,8,11,12,10],targets:[],stop:20/3,stopFrom:6,hold:10,exitAt:'close'};
+const r5Plan=(change={})=>({version:1,policy:'r5',ticker:'010060',date:today,completed:kst('08:23:00'),priorClose:181100,
+  status:'ALLOW',veto:true,recipe:'mhl/2/2/own/none/c10/six/both',sources:{},packet:'x',...ladder,...change});
+const answer=(change={})=>({model:'gpt-6.3-astra',effort:'high',invalid:null,
+  answer:{action:'ALLOW',risk:'MEDIUM',firstDip:3,rationale:'간격을 좁혔습니다.',warning:'7% 이탈',...change}});
+
+async function planFiles(t,at=now) {
+  const {chmodSync}=await import('node:fs');
+  const files=liveFiles(t), clock=t.mock.method(Date,'now',()=>at);
+  const secret=(file,value)=>{ files.put(file,value); chmodSync(join(files.root,file),0o600); };
+  const load=async(local=true)=>{
+    const body={view:'live-status',live:{items:[]}};
+    await attachLive(body,files.env,local);
+    const run=JSON.parse(JSON.stringify(body.live.run));
+    return {run,view:liveView(run,Date.now())};
+  };
+  const plan=(change,text)=>secret('prism-r5/010060/'+today+'/plan.json',text??r5Plan(change));
+  return {...files,secret,load,plan,at:v=>clock.mock.mockImplementation(()=>Date.parse(kst(v)))};
+}
+const live=(change={})=>status({mode:'LIVE',armed:true,policy:'r5',buyBlocks:[],...change});
+
+test('the R5 ladder shows executor prices, and only the local view adds order states',async t=>{
+  const {save,load,plan,secret}=await planFiles(t);
+  plan();
+  for(const id of ['m','h','l']) secret('prism-r5/010060/'+today+'/'+id+'/answer.json',answer());
+  await save(live({openOrders:[{side:'buy',stage:1,limit:169000,qty:3,filled:0,state:'accepted'},
+    {side:'buy',stage:2,limit:165200,qty:3,filled:1,state:'partially_filled'}]}));
+  const local=(await load()).view.plan;
+  assert.deepEqual(local.rows.map(r=>r.price),['169,000원','165,200원','160,400원','154,200원','146,800원','137,500원']);
+  assert.deepEqual(local.rows.map(r=>r.weight),['7%','7%','8%','11%','12%','10%']);
+  assert.deepEqual(local.rows.map(r=>r.state),['주문 중','일부 체결','주문 없음','주문 없음','주문 없음','주문 없음']);
+  assert.match(local.stamp,/08:23.*181,100원.*55%/);
+  assert.match(local.rule,/평균의 2배/);
+  assert.equal(local.opinions.length,3);
+  assert.match(local.opinions[0].text,/매수 허용 · 위험 보통 · 첫 매수 -3%/);
+  assert.match(JSON.stringify(local.facts),/막지 않음/);
+
+  const {run,view}=await load(false);
+  assert.ok(view.plan.rows.every(r=>r.state==='' && r.tone===''));
+  assert.deepEqual(view.plan.rows.map(r=>r.price),local.rows.map(r=>r.price));
+  assert.doesNotMatch(JSON.stringify(run),/openOrders|"qty"|capitalCap/);
+  assert.equal(view.warnings.length,0);
+  assert.match(view.notes.join(),/PC의 로컬 화면/);
+});
+
+test('a held position shows the plan of its entry day, and a remote view never learns about it',async t=>{
+  const {save,load,plan,secret}=await planFiles(t);
+  plan();
+  const entry={...ladder,levels:[3,5,7,9,11,13]};
+  secret('live/2026-12-21/events.jsonl',[{type:'plan',book:'DRY_RUN/r5',anchor:1000,r5:ladder},
+    {type:'plan',book:'LIVE/r5',anchor:200000,r5:entry},{type:'fill',book:'LIVE/r5'}].map(x=>JSON.stringify(x)).join('\n')+'\n');
+  await save(live({position:{...position,stage:2,stopPrice:null}}));
+  const {plan:view}=(await load()).view;
+  assert.match(view.title,/보유분/);
+  assert.match(view.notes.join(),/처음 산 날의 계획/);
+  assert.deepEqual(view.rows.map(r=>r.price),['194,000원','190,000원','186,000원','182,000원','178,000원','174,000원']);
+  assert.deepEqual(view.rows.map(r=>r.state).slice(0,3),['체결','체결','주문 없음']);
+  const remote=await load(false);
+  assert.equal(remote.run.plan.held,undefined);
+  assert.doesNotMatch(JSON.stringify(remote.run.plan),/200000/);
+  assert.equal(remote.view.plan.title,'오늘의 분할매수 계획');
+
+  // Without the entry-day record the page says so instead of passing today's plan off as the one in force.
+  secret('live/2026-12-21/events.jsonl','{"type":"plan","book":"LIVE/r5"}\n');
+  const lost=(await load()).view.plan;
+  assert.equal(lost.tone,'warn');
+  assert.match(lost.notes.join(),/확인하지 못했습니다/);
+});
+
+test('a plan that is absent, damaged, blocked or not in use is never shown as today\'s orders',async t=>{
+  const {save,load,plan}=await planFiles(t);
+  await save(live());
+  let view=(await load()).view.plan;
+  assert.equal(view.tone,'warn');
+  assert.match(view.notes.join(),/계획이 없습니다.*새로 사지 않습니다/);
+  for(const change of [{date:'2026-12-21'},{ticker:'005850'},{policy:'r4'},{levels:[1,2,3]},{levels:[5,4,6,7,8,9]},{weights:[50,50,50,1,1,1]},
+    {stop:0},{hold:0},{priorClose:null},{status:'GO'},{completed:kst('11:00:00')}]) {
+    plan(change);
+    view=(await load()).view.plan;
+    assert.equal(view.rows.length,0,JSON.stringify(change));
+    assert.match(view.notes.join(),/읽을 수 없습니다/);
+  }
+  plan({status:'WAIT'});
+  assert.match((await load()).view.plan.notes.join(),/새로 사지 않기로/);
+  plan();
+  await save(live({buyBlocks:['DECISION']}));
+  assert.match((await load(false)).view.plan.notes.join(),/08:40 추가 확인.*새로 사지 않습니다/);
+  await save(live({policy:'r4'}));
+  assert.match((await load()).view.plan.notes.join(),/오늘 실전은 R4/);
+});
+
+test('before the morning jobs start the page says so, and a late start is a fault again',async t=>{
+  const {put,load,at}=await planFiles(t);
+  const before='2026-12-21';
+  put('live/'+before+'/status.json',{...live(),date:before,at:before+'T15:32:00+09:00'});
+  put('feed/latest.json',feed({connected:false,at:before+'T15:45:00+09:00'},{receivedAt:null,tradeAt:before+'T15:30:00+09:00'}));
+  at('08:42:00');
+  let {view}=await load(false);
+  assert.deepEqual([view.mode.label,view.quote.value,view.preflight.value],['시작 전','수집 시작 전','점검 전']);
+  assert.match(view.plan.notes.join(),/08:20부터 08:50/);
+  at('08:55:00');
+  ({view}=await load(false));
+  assert.deepEqual([view.mode.label,view.quote.value,view.preflight.value],['확인 안 됨','연결 끊김','확인 안 됨']);
+  // A stop carried from the day before is not a normal wait.
+  put('live/'+before+'/status.json',{...live({halt:{reason:'정지',at:before+'T15:00:00+09:00'},mode:'HALTED'}),date:before,at:before+'T15:32:00+09:00'});
+  at('08:42:00');
+  assert.equal((await load(false)).view.mode.label,'확인 안 됨');
+});

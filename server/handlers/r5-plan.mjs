@@ -1,0 +1,69 @@
+// Read-only projection of the R5 plan. Prices and weights are policy, so every view may show them.
+// Quantities, cash and holdings are never read into the result.
+import {lstat,readFile,readdir} from 'node:fs/promises';
+import {join} from 'node:path';
+import {researchLimit} from '../../tools/point_b_agentic.mjs';
+
+const need=ok=>{if(!ok) throw Error('INVALID_R5_PLAN');};
+const between=(v,low,high)=>Number.isFinite(v) && v>=low && v<=high;
+const rising=v=>v.every((x,i)=>!i || x>v[i-1]);
+const kstDay=ms=>new Date(ms+32400000).toISOString().slice(0,10);
+
+async function own(file,max=1_000_000) {
+  const stat=await lstat(file);
+  need(stat.isFile() && stat.size<=max && !(stat.mode&0o077) && stat.uid===process.getuid());
+  return readFile(file,'utf8');
+}
+
+// The same limits as check_terms() in tools/swing_live_r5.py. A doubtful plan is not repaired for display.
+export function terms(p,anchor) {
+  need(between(anchor,1,1e8) && [p.levels,p.weights,p.targets].every(Array.isArray));
+  need(p.levels.length===6 && p.levels.every(x=>between(x,1,90)) && rising(p.levels));
+  need(p.weights.length===6 && p.weights.every(w=>Number.isInteger(w) && between(w,1,100)));
+  const total=p.weights.reduce((a,b)=>a+b,0);
+  need(total<=100 && [0,3].includes(p.targets.length) && p.targets.every(x=>between(x,.5,29)) && rising(p.targets));
+  need(between(p.stop,2,15) && [1,6].includes(p.stopFrom) && Number.isInteger(p.hold) && between(p.hold,2,10));
+  need(['open','close'].includes(p.exitAt));
+  return {anchor,total,stop:p.stop,stopFrom:p.stopFrom,targets:p.targets,hold:p.hold,exitAt:p.exitAt,
+    stages:p.levels.map((level,i)=>({stage:i+1,level,weight:p.weights[i],price:researchLimit(anchor*(1-level/100))}))};
+}
+
+function opinion(v,text) {
+  const a=v.answer, name=[/astra/i.test(v.model)?'Astra':/luna/i.test(v.model)?'Luna':'AI',text(v.effort,16)].filter(Boolean).join(' ');
+  if(v.invalid!==null || !a) return {name,state:'invalid'};
+  return {name,state:'ok',action:['ALLOW','WAIT'].includes(a.action)?a.action:null,
+    risk:['LOW','MEDIUM','HIGH'].includes(a.risk)?a.risk:null,
+    firstDip:Number.isFinite(a.firstDip)?a.firstDip:null,rationale:text(a.rationale,400),warning:text(a.warning,400)};
+}
+
+export async function todayPlan(root,ticker,today,now,text) {
+  const folder=join(root,ticker,today);
+  try {
+    const p=JSON.parse(await own(join(folder,'plan.json')));
+    const done=Date.parse(p.completed);
+    need(p.version===1 && p.policy==='r5' && p.ticker===ticker && p.date===today && done<=now+5000 && kstDay(done)===today);
+    need(['ALLOW','WAIT'].includes(p.status));
+    const opinions=await Promise.all(['m','h','l'].map(id=>own(join(folder,id,'answer.json'))
+      .then(v=>opinion(JSON.parse(v),text)).catch(()=>({name:'AI',state:'missing'}))));
+    // The recipe is source/first dip/gap/…; the two numbers scale the averaged opinions.
+    const [dip,gap]=String(p.recipe).split('/').slice(1,3).map(Number);
+    return {state:'ok',at:new Date(done).toISOString(),status:p.status,...terms(p,p.priorClose),opinions,
+      scale:dip===gap && between(dip,.1,10)?dip:null};
+  } catch(err) { return {state:err.code==='ENOENT'?'missing':'invalid'}; }
+}
+
+// A position keeps the plan of its entry day, and the executor repeats it in each ladder it writes.
+export async function heldPlan(root,today) {
+  try {
+    const days=(await readdir(root)).filter(d=>/^\d{4}-\d\d-\d\d$/.test(d) && d<=today).sort().reverse().slice(0,30);
+    for(const date of days) {
+      const log=await own(join(root,date,'events.jsonl'),16_000_000).catch(err=>{if(err.code==='ENOENT') return ''; throw err;});
+      for(const line of log.split('\n').reverse()) {
+        if(!line.includes('"plan"') || !line.includes('LIVE/r5')) continue;
+        const e=JSON.parse(line);
+        if(e.type==='plan' && e.book==='LIVE/r5') return {state:'ok',date,...terms(e.r5,e.anchor)};
+      }
+    }
+    return {state:'missing'};
+  } catch { return {state:'invalid'}; }
+}
