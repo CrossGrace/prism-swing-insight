@@ -49,7 +49,7 @@ def headlines(fetch, code, day, previous):
         for row in rows:
             try:
                 stamp = row['data_dt'] + row['data_tm']
-                if len(stamp) != 14 or not stamp.isdigit():
+                if len(row['data_dt']) != 8 or len(row['data_tm']) != 6 or not stamp.isdigit():
                     continue
                 published = datetime.strptime(stamp, '%Y%m%d%H%M%S').replace(tzinfo=KST)
                 if published > cursor:
@@ -208,7 +208,7 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
                 raise ValueError('PAGE')
             for row in rows:
                 stamp = row['data_dt'] + row['data_tm']
-                if len(stamp) != 14 or not stamp.isdigit():
+                if len(row['data_dt']) != 8 or len(row['data_tm']) != 6 or not stamp.isdigit():
                     raise ValueError('PAGE')
                 datetime.strptime(stamp, '%Y%m%d%H%M%S')
             raw_count += len(rows)
@@ -243,6 +243,10 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
         for job in jobs:
             kind, code = job
             raw_count = 0
+            # Never turn a valid empty first result into a failure merely because
+            # the optional second request cannot start. A failed request still counts.
+            if job in empty and (calls >= 30 or clock() >= deadline):
+                continue
             empty.discard(job)
             try:
                 if kind == 'titles':
@@ -267,21 +271,10 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
                 pending.append(job)
         jobs = pending
 
-    for code in DAILY:
-        latest = max((at for (_, c), at in received.items() if c in (code, None)), default=None)
-        body = packet(code, day, previous, values.get(('titles', code), []),
-                      values.get(('daily', None)), values.get(('daily', code), (None, None)),
-                      live=True, received=latest)
-        save(folder/(code+'.json'), body)
-    # Budget or deadline may prevent a retry. Only successful empty
-    # responses qualify as no news, never a failed last attempt.
-    status = int(bool(set(jobs) - empty))
-
-    # The primary packets and the exit status are final here. Extra symbols reuse the
-    # same token and stop before the unit's 115 second limit. A failed headline query
-    # leaves no packet, so a stored one always proves a live answer at that time.
-    limit, deadline = CALLS+EXTRA_CALLS, cutoff(day).replace(minute=34, second=45)
-    for code in EXTRA if client.token else ():
+    # Finish and persist all primary packets before spending the extra budget.
+    # A failed extra headline query must never create a live packet.
+    def save_extra(code):
+        nonlocal raw_count
         kind, raw_count, flow = 'titles', 0, (None, None)
         try:
             titles = headlines(fetch, code, day, previous)
@@ -299,7 +292,21 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
                                                flow, live=True, received=seen))
         except Exception as exc:
             diagnostic(kind, code, failure(exc))
-    return status
+
+    for code in (*DAILY, *EXTRA):
+        if code in EXTRA:
+            if client.token and clock() < cutoff(day).replace(minute=34, second=45):
+                limit, deadline = CALLS+EXTRA_CALLS, cutoff(day).replace(minute=34, second=45)
+                save_extra(code)
+            continue
+        latest = max((at for (_, c), at in received.items() if c in (code, None)), default=None)
+        body = packet(code, day, previous, values.get(('titles', code), []),
+                      values.get(('daily', None)), values.get(('daily', code), (None, None)),
+                      live=True, received=latest)
+        save(folder/(code+'.json'), body)
+    # Budget or deadline may prevent a retry. Only successful empty
+    # responses qualify as no news, never a failed last attempt.
+    return int(bool(set(jobs) - empty))
 
 
 def main():

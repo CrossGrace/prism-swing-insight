@@ -114,6 +114,84 @@ def test_calls_count_token_and_both_attempts(tmp_path):
     assert waits == [60]
 
 
+def provider(log, fail=()):
+    def kis(client, api, tr, params):
+        code = params['FID_INPUT_ISCD']
+        log.append(code)
+        if code in fail:
+            raise TimeoutError
+        if tr == k.PROVIDER:
+            return dict(output=[article(1, code)])
+        return dict(output2=[dict(stck_bsop_date='20261218', bstp_nmix_prpr='10',
+                                  frgn_ntby_qty='-1', orgn_ntby_qty='0')])
+    return kis
+
+
+def test_extra_symbols_follow_saved_primary_packets(tmp_path, monkeypatch):
+    from tools import pointb_local
+    log, waits = [], []
+    real = pointb_local.save
+    monkeypatch.setattr(pointb_local, 'save', lambda path, body: (log.append(path.stem+'.json'), real(path, body)))
+    assert k.daily(tmp_path, PREV, Client(), provider(log), lambda: NOW, waits.append) == 0
+    files = [c+'.json' for c in k.DAILY]
+    first = min(log.index(c) for c in k.EXTRA)
+    assert log[first-3:first] == files and waits == []
+    assert set(log[:first]) <= {*k.DAILY, *files, '0001'}
+    for code in (*k.DAILY, *k.EXTRA):
+        row = json.loads((tmp_path/DAY/(code+'.json')).read_text())
+        assert row['ticker'] == code and row['origin'] == 'live' and not row['decisionEligible']
+        assert row['receivedAt'] == NOW.isoformat() and row['numbers'][0]['value'] == 10
+        assert row['flows'] == [dict(day=PREV, foreign=-1, institution=0)]
+
+
+@pytest.mark.parametrize('case', ['fail', 'late', 'save'])
+def test_extra_failure_never_changes_the_primary_result(tmp_path, monkeypatch, case):
+    from datetime import timedelta
+    from tools import pointb_local
+    base, log, waits, real = [], [], [], pointb_local.save
+    clock = [NOW]
+    monkeypatch.setattr(k, 'EXTRA', ())
+    assert k.daily(tmp_path/'base', PREV, Client(), provider(base), lambda: NOW, waits.append) == 0
+    monkeypatch.setattr(k, 'EXTRA', ('000660', '009830', '012330'))
+
+    def save(path, body):
+        if path.stem in k.EXTRA:
+            raise OSError
+        real(path, body)
+        if case == 'late' and path.stem == k.DAILY[-1]:
+            clock[0] = NOW + timedelta(seconds=104)
+
+    if case != 'fail':
+        monkeypatch.setattr(pointb_local, 'save', save)
+    fail = k.EXTRA if case == 'fail' else ()
+    assert k.daily(tmp_path/'full', PREV, Client(), provider(log, fail), lambda: clock[0], waits.append) == 0
+    assert waits == [] and log[:len(base)] == base
+    # A missing answer leaves no packet instead of a live record without a receipt.
+    assert sorted(p.stem for p in (tmp_path/'full'/DAY).glob('*.json')) == sorted(k.DAILY)
+    for code in k.DAILY:
+        assert (tmp_path/'full'/DAY/(code+'.json')).read_bytes() == (tmp_path/'base'/DAY/(code+'.json')).read_bytes()
+    if case == 'late':
+        assert log == base
+
+
+def test_primary_failure_status_survives_extra_success(tmp_path):
+    log = []
+    assert k.daily(tmp_path, PREV, Client(), provider(log, ('005850',)), lambda: NOW, lambda _: None) == 1
+    assert all((tmp_path/DAY/(c+'.json')).exists() for c in k.EXTRA)
+
+
+def test_one_extra_failure_keeps_the_others_and_unknown_flow(tmp_path):
+    base = provider([], ('009830',))
+    def kis(client, api, tr, params):
+        if params['FID_INPUT_ISCD'] == '012330' and tr != k.PROVIDER:
+            raise ValueError
+        return base(client, api, tr, params)
+    assert k.daily(tmp_path, PREV, Client(), kis, lambda: NOW, lambda _: None) == 0
+    assert (tmp_path/DAY/'000660.json').exists() and not (tmp_path/DAY/'009830.json').exists()
+    row = json.loads((tmp_path/DAY/'012330.json').read_text())
+    assert row['flows'] == [dict(day=PREV, foreign=None, institution=None)] and row['quality']['tagged'] == 1
+
+
 def test_sealed_before_fetch():
     with pytest.raises(ValueError, match='SEALED'):
         k.headlines(lambda *_: pytest.fail(), '005850', '2026-09-10', '2026-09-09')
@@ -230,79 +308,20 @@ def test_empty_then_failure_is_still_a_failure(tmp_path, capsys, mode):
     assert 'sensitive' not in log and count == 2
 
 
-def provider(log, fail=()):
-    def kis(client, api, tr, params):
-        code = params['FID_INPUT_ISCD']
-        log.append(code)
-        if code in fail:
-            raise TimeoutError
-        if tr == k.PROVIDER:
-            return dict(output=[article(1, code)])
-        return dict(output2=[dict(stck_bsop_date='20261218', bstp_nmix_prpr='10',
-                                  frgn_ntby_qty='-1', orgn_ntby_qty='0')])
-    return kis
-
-
-def test_extra_symbols_follow_saved_primary_packets(tmp_path, monkeypatch):
-    from tools import pointb_local
-    log, waits = [], []
-    real = pointb_local.save
-    monkeypatch.setattr(pointb_local, 'save', lambda path, body: (log.append(path.stem+'.json'), real(path, body)))
-    assert k.daily(tmp_path, PREV, Client(), provider(log), lambda: NOW, waits.append) == 0
-    files = [c+'.json' for c in k.DAILY]
-    first = min(log.index(c) for c in k.EXTRA)
-    assert log[first-3:first] == files and waits == []
-    assert set(log[:first]) <= {*k.DAILY, *files, '0001'}
-    for code in (*k.DAILY, *k.EXTRA):
-        row = json.loads((tmp_path/DAY/(code+'.json')).read_text())
-        assert row['ticker'] == code and row['origin'] == 'live' and not row['decisionEligible']
-        assert row['receivedAt'] == NOW.isoformat() and row['numbers'][0]['value'] == 10
-        assert row['flows'] == [dict(day=PREV, foreign=-1, institution=0)]
-
-
-@pytest.mark.parametrize('case', ['fail', 'late', 'save'])
-def test_extra_failure_never_changes_the_primary_result(tmp_path, monkeypatch, case):
-    from datetime import timedelta
-    from tools import pointb_local
-    base, log, waits, real = [], [], [], pointb_local.save
-    clock = [NOW]
-    monkeypatch.setattr(k, 'EXTRA', ())
-    assert k.daily(tmp_path/'base', PREV, Client(), provider(base), lambda: NOW, waits.append) == 0
-    monkeypatch.setattr(k, 'EXTRA', ('000660', '009830', '012330'))
-
-    def save(path, body):
-        if path.stem in k.EXTRA:
-            raise OSError
-        real(path, body)
-        if case == 'late' and path.stem == k.DAILY[-1]:
-            clock[0] = NOW + timedelta(seconds=104)
-
-    if case != 'fail':
-        monkeypatch.setattr(pointb_local, 'save', save)
-    fail = k.EXTRA if case == 'fail' else ()
-    assert k.daily(tmp_path/'full', PREV, Client(), provider(log, fail), lambda: clock[0], waits.append) == 0
-    assert waits == [] and log[:len(base)] == base
-    # A missing answer leaves no packet instead of a live record without a receipt.
-    assert sorted(p.stem for p in (tmp_path/'full'/DAY).glob('*.json')) == sorted(k.DAILY)
-    for code in k.DAILY:
-        assert (tmp_path/'full'/DAY/(code+'.json')).read_bytes() == (tmp_path/'base'/DAY/(code+'.json')).read_bytes()
-    if case == 'late':
-        assert log == base
-
-
-def test_primary_failure_status_survives_extra_success(tmp_path):
-    log = []
-    assert k.daily(tmp_path, PREV, Client(), provider(log, ('005850',)), lambda: NOW, lambda _: None) == 1
-    assert all((tmp_path/DAY/(c+'.json')).exists() for c in k.EXTRA)
-
-
-def test_one_extra_failure_keeps_the_others_and_unknown_flow(tmp_path):
-    base = provider([], ('009830',))
-    def kis(client, api, tr, params):
-        if params['FID_INPUT_ISCD'] == '012330' and tr != k.PROVIDER:
-            raise ValueError
-        return base(client, api, tr, params)
-    assert k.daily(tmp_path, PREV, Client(), kis, lambda: NOW, lambda _: None) == 0
-    assert (tmp_path/DAY/'000660.json').exists() and not (tmp_path/DAY/'009830.json').exists()
-    row = json.loads((tmp_path/DAY/'012330.json').read_text())
-    assert row['flows'] == [dict(day=PREV, foreign=None, institution=None)] and row['quality']['tagged'] == 1
+@pytest.mark.parametrize('scenario', ['budget','deadline','timestamp'])
+def test_empty_recheck_limits(tmp_path, scenario, capsys):
+    now = NOW
+    def wait(seconds):
+        nonlocal now
+        if scenario == 'deadline':
+            now = NOW.replace(minute=35)
+    def fetch(client, api, tr, params):
+        if tr != k.PROVIDER:
+            return dict(output2=[dict(stck_bsop_date='20261218', bstp_nmix_prpr='10',
+                                      frgn_ntby_qty='1', orgn_ntby_qty='0')])
+        if scenario == 'timestamp':
+            return dict(output=[article(1, day='2026122', tm='1083300')])
+        tm = str(int(params['FID_INPUT_HOUR_1'])-100).zfill(6)
+        return dict(output=[article(i,'999999',tm=tm) for i in range(40)])
+    assert k.daily(tmp_path, PREV, Client(), fetch, lambda:now, wait)==int(scenario=='timestamp')
+    assert 'TIMEOUT' not in capsys.readouterr().out
