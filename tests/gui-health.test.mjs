@@ -62,14 +62,11 @@ test('health API is read-only, opt-in and projects only safe fields', async t =>
   assert.equal(response.status,200);
   assert.equal(response.headers.get('cache-control'),'no-store');
   assert.doesNotMatch(await response.text(),/secret|private/);
-  assert.equal((await (await fetch(url)).json()).rows.quick.state,'unknown');
-  const quick = async (host,at=stamp,mode='mcp') => {
-    await writeFile(join(home,'quick.json'),JSON.stringify({host,at,mode,ok:true,token:'secret'}));
-    return (await (await fetch(url)).json()).rows.quick;
-  };
-  assert.deepEqual((await quick('example.trycloudflare.com')).values,{host:'example.trycloudflare.com'});
-  assert.equal((await quick('example.trycloudflare.com',stamp,'combined')).state,'unknown');
-  assert.equal((await quick('example.trycloudflare.com.evil.test')).state,'unknown');
+  await writeFile(join(home,'quick.json'),JSON.stringify({host:'example.trycloudflare.com',at:stamp,ok:true}));
+  const before = await (await fetch(url)).json();
+  assert.equal(before.rows.tailscale.state,'unknown');
+  assert.ok(!('quick' in before.rows));
+  assert.doesNotMatch(JSON.stringify(before),/trycloudflare/);
   const web = async (host,at=stamp,ok=true) => {
     await writeFile(join(home,'tailscale-web.json'),JSON.stringify({host,at,ok,token:'secret'}));
     return (await (await fetch(url)).json()).rows.tailscale;
@@ -80,7 +77,6 @@ test('health API is read-only, opt-in and projects only safe fields', async t =>
   assert.equal((await web('',stamp,false)).state,'error');
   assert.deepEqual((await web('phone.tail123.ts.net')).values,{host:'phone.tail123.ts.net'});
   assert.doesNotMatch(await (await fetch(url)).text(),/secret/);
-  assert.equal((await quick('example.trycloudflare.com','2020-01-01T00:00:00+09:00')).state,'unknown');
 });
 
 test('session prices are public but account and precheck are informational', () => {

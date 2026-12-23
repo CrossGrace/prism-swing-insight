@@ -113,8 +113,7 @@ export async function swingHealth(root,env=process.env) {
     const s = await lstat(file);
     valid(s.isFile() && s.size <= 32768);
     const body = projectHealth(JSON.parse(await readFile(file,'utf8')));
-    await accessHealth(root,body,'quick','quick.json',/^[a-z0-9-]{1,63}\.trycloudflare\.com$/);
-    await accessHealth(root,body,'tailscale','tailscale-web.json',/^[a-z0-9-]{1,63}\.[a-z0-9-]{1,63}\.ts\.net$/);
+    await tailscaleHealth(root,body);
     body.system=await systemReport(body,env);
     const {error,warn}=body.system.counts;
     body.state=body.system.state;
@@ -128,21 +127,20 @@ export async function swingHealth(root,env=process.env) {
 
 
 // No fallback connector. An absent heartbeat must remain visible.
-async function accessHealth(root, body, id, filename, allowedHost) {
-  const file = join(root,filename);
+async function tailscaleHealth(root, body) {
+  const file = join(root,'tailscale-web.json');
   let row = {state:'unknown', reason:'missing', at:null, lastOk:null, values:{}};
   try {
     const info = await lstat(file);
     valid(info.isFile() && info.size <= 512);
-    const {at,ok,host,mode} = JSON.parse(await readFile(file,'utf8'));
+    const {at,ok,host} = JSON.parse(await readFile(file,'utf8'));
     const age = Date.now()-Date.parse(at);
     if(stamp(at)&&age>=0)row.at=at;
     valid(stamp(at) && age >= 0 && age < 150000 && typeof ok === 'boolean');
-    if (id==='quick') valid(mode==='mcp');
-    if (ok) valid(typeof host === 'string' && allowedHost.test(host));
+    if (ok) valid(typeof host === 'string' && /^[a-z0-9-]{1,63}\.[a-z0-9-]{1,63}\.ts\.net$/.test(host));
     row = {state:ok?'ok':'error',reason:ok?'checked':'offline',at,lastOk:ok?at:null,values:ok?{host}:{}};
   } catch { /* Keep unknown for missing, stale or malformed evidence. */ }
-  body.rows[id] = row;
+  body.rows.tailscale = row;
   if (row.state !== 'ok') {
     body.issues++;
     if (row.state === 'error') body.faults++;

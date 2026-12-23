@@ -1,7 +1,7 @@
 # PRISM Swing 화면 검증
 
 [코드 반영 순서](../CODEX.MD)와 [WSL 배포·복구 절차](LOCAL_RELEASE_DEPLOYMENT_ko.md)를 따릅니다.
-아래의 사설 경로는 WSL 내부 조회 프록시입니다. 외부 운영 화면은 [Tailscale 웹](../tools/quick_access/README.md)에 로그인해 별도로 확인합니다. 휴대폰 LTE 확인 전에는 기존 공개 웹도 유지합니다. 전환 후 Cloudflare는 MCP 전용입니다.
+아래의 사설 경로는 WSL 내부 조회 프록시입니다. 외부 운영 화면은 [Tailscale 웹](../tools/quick_access/README.md)에 로그인해 확인합니다. Cloudflare와 외부 MCP는 사용하지 않습니다.
 
 ## 관심종목 빠른 모의와 차트 검증 · 2026-12-20
 

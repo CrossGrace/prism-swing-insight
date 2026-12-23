@@ -10,7 +10,7 @@ WSL 저장소에서 아래 명령으로 변경 전과 전환 후를 비교합니
 ```bash
 git ls-remote origin refs/heads/main refs/heads/release
 systemctl --user show prism-local-stage prism-approved-release-dashboard \
-  prism-private-release-proxy prism-quick-access prism-tailscale-web \
+  prism-private-release-proxy prism-status-mcp prism-tailscale-web \
   -p Id -p ActiveState -p MainPID -p WorkingDirectory -p DropInPaths
 
 for port in 8284 8283; do
@@ -46,8 +46,8 @@ done
 ## 4. 사용자가 보는 외부 경로 검증
 
 - [내부 조회 프록시](GUI_PRODUCTION_ko.md)에서 정적 모듈과 변경 API가 허용되는지 확인합니다. `prism-watch verify`의 local과 private는 모두 WSL 내부입니다.
-- [병행 및 복구 절차](../tools/quick_access/README.md)에 따릅니다. 휴대폰 LTE 확인 전에는 기존 공개 웹과 MCP를 그대로 두고 두 경로의 비인증 거부(401)를 확인합니다. 검증되지 않은 주소에 인증 정보를 전달하지 않습니다.
-- 전환 후 `~/.local/bin/prism-tailscale-url`은 웹, `~/.local/bin/prism-quick-url`은 MCP 전용입니다. 웹은 비인증 GET /api/gui/v1/health 401 및 POST /mcp 404, Cloudflare는 웹 404와 비인증 POST /mcp 401을 확인합니다. 일반·감시 MCP 도구 목록은 따로 검증합니다.
+- [개인 접속 절차](../tools/quick_access/README.md)를 따릅니다. Cloudflare 공개 웹과 외부 MCP는 모두 종료했습니다. 배포·복구 시 재활성화하지 않습니다.
+- WSL에서 `~/.local/bin/prism-tailscale-url`로 주소를 확인합니다. Tailscale 웹은 비인증 GET /api/gui/v1/health 401 및 POST /mcp 404를 확인합니다. 일반·감시 MCP 도구 목록은 루프백에서만 검증합니다.
 - 웹 로그인 후 변경 화면과 API를 검증합니다. 프록시는 실행 SHA 헤더를 전달하지 않으며 게이트웨이는 루트 HTML에 로그아웃을 추가합니다. 동일한 정적 모듈(예를 들어 `/gui/app.mjs`)의 본문 해시와 실제 변경 내용을 운영 원본과 대조합니다. 주소·토큰·쿠키·계좌 원문은 로그나 보고서에 남기지 않습니다.
 - 운영 원본, 프록시, 외부 로그인 후 화면, 관련 정기 작업 첫 실행 결과를 구분해 보고합니다. 확인하지 못한 단계는 미확인으로 남깁니다.
 

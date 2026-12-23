@@ -2,8 +2,8 @@
 
 ## 세션 시작 시 확인할 배포 순서
 
-**WSL 로컬 Stage 검증 → 승인된 버전으로 WSL 운영 전환 → Tailscale 웹과 Cloudflare MCP 개별 확인** 순서입니다.
-코드와 DB는 Ubuntu-24.04에 있습니다. 병행 기간에는 기존 Cloudflare 웹을 유지하고 휴대폰 LTE 확인 후에만 MCP 전용으로 전환합니다.
+**WSL 로컬 Stage 검증 → 승인된 버전으로 WSL 운영 전환 → Tailscale 웹과 로컬 MCP 개별 확인** 순서입니다.
+코드와 DB는 Ubuntu-24.04에 있습니다. Cloudflare 공개 웹과 외부 MCP는 모두 종료했습니다. 배포·복구 과정에서도 다시 열지 않습니다.
 
 | 구분 | 확인 대상 | 완료 근거 |
 |---|---|---|
@@ -11,12 +11,12 @@
 | 운영 원본 | `prism-approved-release-dashboard` · `127.0.0.1:8283` | 승인된 release 전체 SHA와 실행 경로·응답 일치, 운영 기능 정상 |
 | 내부 조회 프록시 | `prism-private-release-proxy` · `10.255.255.253:8283` | 허용된 정적 파일·조회 API 정상, 쓰기 차단 |
 | 외부 운영 웹 | Tailscale Serve → `prism-tailscale-web` · `127.0.0.1:18798` → 내부 조회 프록시 → 운영 원본 | 비인증 API 거부와 로그인 후 변경 화면 확인 |
-| 외부 MCP | Cloudflare Quick Tunnel → `prism-quick-access` · `127.0.0.1:18797` → 로컬 MCP | 웹 차단 및 일반·감시 인증 구분 |
+| 내부 MCP | `prism-status-mcp` · `https://127.0.0.1:18796/mcp` | 일반·감시 인증 구분, Tailscale 웹에서 /mcp 차단 |
 
 1. 최신 `origin/main`에서 별도 WSL 작업트리를 만듭니다. Windows에서 열려 있는 브랜치, 과거 인수인계의 SHA, 폴더 이름만으로 실행 버전을 판단하지 않습니다. 운영·Stage 폴더에서 편집하지 않습니다.
 2. 변경 범위 테스트와 PR 최종 커밋의 전체 검사 성공 후 병합합니다. 병합된 main의 검사와 산출물을 확인하고, 그 커밋으로 **로컬 Stage**를 검증합니다. 미리보기나 임시 포트 검사만으로 통과 처리하지 않습니다.
 3. Stage까지만 요청받았으면 여기서 멈춥니다. 운영 반영 범위가 승인된 경우에만 동일 커밋으로 `release`를 순방향 갱신하고 대상 서비스의 실행 버전을 전환합니다. 병합·브랜치 갱신만으로 실행 프로세스가 교체되지 않습니다.
-4. 운영 원본 → 내부 조회 프록시 → 실제 웹과 MCP 순으로 확인합니다. 웹 변경 시 모바일·PC에서 확인합니다. 일반 화면 배포 때 터널을 재시작하거나 새 주소를 만들지 않습니다. 정기 작업은 해당 서비스의 버전과 첫 실행 결과를 별도로 보고합니다.
+4. 운영 원본 → 내부 조회 프록시 → Tailscale 웹과 로컬 MCP 순으로 확인합니다. UI 변경은 모바일·PC에서 확인합니다. 정기 작업의 버전과 첫 실행 결과는 별도로 보고합니다.
 
 [실행 버전 확인 명령과 전환·복구 절차](docs/LOCAL_RELEASE_DEPLOYMENT_ko.md) · [CI 및 release 검사](docs/SWING_PREDEPLOY_ko.md) · [외부 인증](tools/quick_access/README.md)
 
