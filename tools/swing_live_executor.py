@@ -34,7 +34,7 @@ SHORT_TRIAL = 'SHORT_TRIAL'     # the user typed an explicit acceptance of a sho
 SHORT_MINUTES = 60              # observed practice minutes that acceptance still needs
 AFTER_TRIAL = 'arm-r4.json'     # R4 approval on a day whose arm.json was the finished one-share test
 RECONCILE_RETRY_DELAY = .35     # Match the broker client's minimum request interval.
-ORDER_QUOTE_MAX_AGE = 15        # Maximum age of the received quote used to authorize an order.
+ORDER_QUOTE_MAX_DELAY = 15      # Maximum seconds from reading a decision quote to submitting.
 VALUE_REASONS = ('KIS_TRANSPORT_FAILED', 'KIS_INVALID_JSON_RESPONSE', 'KIS_INVALID_RESPONSE_SHAPE', 'pagination')
 
 
@@ -321,7 +321,8 @@ class Executor:
     # Inputs. Anything missing, old or unreadable is None and blocks orders.
 
     def quote(self):
-        now, data = self.clock(), control(self.cfg.feed)
+        data = control(self.cfg.feed)
+        now = self.clock()
         try:
             q = data['symbols'][self.cfg.ticker]
             ages = [seconds(now, datetime.fromisoformat(x)) for x in (data['at'], q['receivedAt'], q['tradeAt'])]
@@ -329,15 +330,15 @@ class Executor:
             require(ages[0] <= self.cfg.feed_age and max(ages[1:]) <= self.cfg.quote_age)
             require(all(type(q[k]) is int and q[k] > 0 for k in ('price','ask1','bid1','askQty1','bidQty1'))
                     and q['bid1'] <= q['ask1'] and all(q[k] % h.tick(q[k]) == 0 for k in ('price','bid1','ask1')))
-            return {k: q[k] for k in ('receivedAt', 'price', 'bid1', 'ask1', 'bidQty1', 'askQty1', 'vi', 'halted')}
+            return dict({k: q[k] for k in ('receivedAt', 'price', 'bid1', 'ask1', 'bidQty1', 'askQty1', 'vi', 'halted')},
+                        readAt=now.isoformat())
         except (TypeError, KeyError, ValueError):
             return None
 
     def order_quote_fresh(self, q, now):
-        # Keep the exchange trade-age allowance in quote(); orders also need a recent receipt.
+        # quote() checks file and trade ages. Bound the time spent acting on that snapshot as well.
         try:
-            return (q is not None and -2 <= seconds(now, datetime.fromisoformat(q['receivedAt']))
-                    <= min(self.cfg.feed_age, ORDER_QUOTE_MAX_AGE))
+            return q is not None and 0 <= seconds(now, datetime.fromisoformat(q['readAt'])) <= ORDER_QUOTE_MAX_DELAY
         except (TypeError, KeyError, ValueError):
             return False
 
@@ -835,6 +836,7 @@ class Executor:
         result = dict(error=type(exc).__name__)
         if 'operation' in details:
             operations = ('local', 'auth', 'inquire-daily-ccld', 'inquire-balance', 'inquire-psbl-rvsecncl',
+                          'inquire-psbl-order', 'inquire-account-balance', 'price', 'book',
                           'order-cash', 'order-rvsecncl')
             operation = details['operation']
             result['operation'] = next((op for op in operations if type(operation) is str and operation == op), 'local')
@@ -886,6 +888,7 @@ class Executor:
             final_at = self.close+(2 if self.mode == LIVE else 0)
             final = minute >= final_at
             self.reconcile(now, final)
+            q = self.quote()
             now = self.clock()
             if now.date().isoformat() != self.day:
                 return True
@@ -893,11 +896,10 @@ class Executor:
             if current_minute != minute:
                 self.look(now)
             minute = current_minute
-            q = self.quote()
             self.watch(q)
             # A final boundary crossed during the query is reconciled on the next tick.
             if not final and minute < final_at:
-                trade_q = q if self.order_quote_fresh(q, now) else None
+                trade_q = q if self.order_quote_fresh(q, self.clock()) else None
                 self.order_quote = trade_q
                 try:
                     self.trade(trade_q, now, minute)

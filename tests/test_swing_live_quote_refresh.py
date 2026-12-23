@@ -39,7 +39,7 @@ def tick_rig(tmp_path, stamp, delay):
     price = [100]
     ex.look = lambda now: None
     ex.begin = lambda now, minute: True
-    ex.quote = lambda: dict(price=price[0], receivedAt=clock().isoformat())
+    ex.quote = lambda: dict(price=price[0], receivedAt=clock().isoformat(), readAt=clock().isoformat())
 
     def reconcile(now, final=False):
         calls.append((now, final))
@@ -57,7 +57,7 @@ def tick_rig(tmp_path, stamp, delay):
 def test_tick_reads_quote_and_clock_after_reconciliation(tmp_path):
     ex, clock, seen, calls = tick_rig(tmp_path, '2026-12-23T09:59:55+09:00', 20)
     assert not ex.tick()
-    assert seen[0] == ('watch', dict(price=200, receivedAt=clock().isoformat()))
+    assert seen[0] == ('watch', dict(price=200, receivedAt=clock().isoformat(), readAt=clock().isoformat()))
     assert seen[1] == ('trade', seen[0][1], clock(), 600)
     assert seen[2][2] == clock()
 
@@ -121,7 +121,7 @@ def order_rig(tmp_path):
     ex.watch, ex.buy_blocks = lambda q: None, lambda minute: []
     ex.ledger = SimpleNamespace(state=SimpleNamespace(
         session={'binding': 'synthetic'}, ended=False, halt=None, qty=1, open=lambda *a: []))
-    q = dict(receivedAt=clock().isoformat(), price=1000, vi=False, halted=False)
+    q = dict(receivedAt=clock().isoformat(), readAt=clock().isoformat(), price=1000, vi=False, halted=False)
     ex.quote = lambda: q
     ex.order_quote = q
     return ex, clock, q
@@ -140,7 +140,7 @@ def test_order_quote_age_is_checked_again_before_submission(tmp_path, side):
 def test_fresh_feed_does_not_refresh_an_old_decision_quote(tmp_path):
     ex, clock, q = order_rig(tmp_path)
     clock.advance(16)
-    ex.quote = lambda: dict(q, receivedAt=clock().isoformat())
+    ex.quote = lambda: dict(q, receivedAt=clock().isoformat(), readAt=clock().isoformat())
     assert not ex.authorized(live.SELL)
     ex.order_quote = ex.quote()
     assert ex.authorized(live.SELL)
@@ -149,13 +149,13 @@ def test_fresh_feed_does_not_refresh_an_old_decision_quote(tmp_path):
 def test_close_prevents_sell_after_slow_check(tmp_path):
     ex, clock, q = order_rig(tmp_path)
     clock.now = clock.now.replace(hour=15, minute=30)
-    q['receivedAt'] = clock().isoformat()
+    q['receivedAt'] = q['readAt'] = clock().isoformat()
     assert not ex.authorized(live.SELL)
 
 
 def test_stale_snapshot_does_not_trigger_exit_logic(tmp_path):
     ex, clock, seen, calls = tick_rig(tmp_path, '2026-12-23T09:00:00+09:00', 20)
-    stale = dict(price=200, receivedAt=clock().isoformat())
+    stale = dict(price=200, receivedAt=clock().isoformat(), readAt=clock().isoformat())
     ex.quote = lambda: stale
     ex.tick()
     assert seen[0] == ('watch', stale)
@@ -194,3 +194,119 @@ def test_cancel_does_not_require_a_fresh_quote(tmp_path):
     ex.cancel(order, clock())
     assert sent == [(['1', '2'], live.BUY, 1)]
     assert events == ['cancel_intent', 'cancel_accepted']
+
+
+@pytest.mark.parametrize('operation', [
+    'inquire-psbl-order', 'inquire-account-balance', 'price', 'book',
+])
+def test_known_operations_remain_visible(operation):
+    ex = live.Executor.__new__(live.Executor)
+    ex.broker = kis.KisBroker.__new__(kis.KisBroker)
+    exc = ValueError('private response')
+    exc.operation = operation
+    detail = ex.why(exc)
+    assert detail['operation'] == operation
+    assert detail['valueReason'] == 'OTHER'
+    assert 'private response' not in repr(detail)
+
+
+def write_feed(path, clock, *, price=1000, file_age=2, trade_age=40):
+    q = dict(price=price, bid1=price-1, ask1=price+1, bidQty1=100, askQty1=100,
+             vi=False, halted=False,
+             receivedAt=(clock()-timedelta(seconds=trade_age)).isoformat(),
+             tradeAt=(clock()-timedelta(seconds=trade_age)).isoformat())
+    path.write_text(json.dumps(dict(version=1, connected=True,
+                                    at=(clock()-timedelta(seconds=file_age)).isoformat(),
+                                    symbols={h.OCI:q})))
+
+
+@pytest.mark.parametrize('side', [live.BUY, live.SELL])
+def test_recent_file_with_forty_second_trade_allows_order(tmp_path, side):
+    ex, clock, _ = order_rig(tmp_path)
+    del ex.quote
+    ex.cfg = SimpleNamespace(root=tmp_path, feed=tmp_path/'feed.json', ticker=h.OCI,
+                             feed_age=15, quote_age=60)
+    write_feed(ex.cfg.feed, clock)
+    q = ex.quote()
+    assert q is not None
+    ex.order_quote = q
+    assert ex.authorized(side)
+    assert q['readAt'] == clock().isoformat()
+
+
+@pytest.mark.parametrize('file_age,trade_age', [(20, 40), (2, 61)])
+def test_file_and_exchange_age_limits_remain_distinct(tmp_path, file_age, trade_age):
+    ex, clock, _ = order_rig(tmp_path)
+    del ex.quote
+    ex.cfg = SimpleNamespace(root=tmp_path, feed=tmp_path/'feed.json', ticker=h.OCI,
+                             feed_age=15, quote_age=60)
+    write_feed(ex.cfg.feed, clock, file_age=file_age, trade_age=trade_age)
+    assert ex.quote() is None
+
+
+@pytest.mark.parametrize('side', [live.BUY, live.SELL])
+def test_read_to_send_delay_is_bounded_even_after_feed_refresh(tmp_path, side):
+    ex, clock, _ = order_rig(tmp_path)
+    del ex.quote
+    ex.cfg = SimpleNamespace(root=tmp_path, feed=tmp_path/'feed.json', ticker=h.OCI,
+                             feed_age=15, quote_age=60)
+    write_feed(ex.cfg.feed, clock)
+    ex.order_quote = ex.quote()
+    clock.advance(15)
+    write_feed(ex.cfg.feed, clock, price=1100)
+    assert ex.authorized(side)
+    clock.advance(.001)
+    write_feed(ex.cfg.feed, clock, price=1200)
+    assert not ex.authorized(side)
+
+
+@pytest.mark.parametrize('side', [live.BUY, live.SELL])
+def test_forty_second_trade_through_practice_order_path(tmp_path, monkeypatch, side):
+    clock = Clock()
+    cfg = live.Config(root=tmp_path, feed=tmp_path/'feed.json')
+
+    def calendar(now):
+        day = now.date().isoformat()
+        return day, dict(date=day, open='09:00', close='15:30'), None
+
+    def decision(cfg, now, session):
+        return dict(date=session['date'], priorCompleteClose=182600, sessionStartMinute=540,
+                    continuousLast=919, signals=[], bars=[], ids=['PRICE'], answer=dict(
+                        risk='LOW', action='ALLOW', entryFactor=1, spacingFactor=1,
+                        weights=[35,25,10,10,10,10,0], targetFactors=[1,1,1],
+                        rationale='example', warning='risk', evidence_ids=['PRICE'], links=[]))
+
+    def feed(price, age):
+        q = dict(price=price, bid1=price-100, ask1=price+100, bidQty1=100, askQty1=100,
+                 vi=False, halted=False, receivedAt=(clock()-timedelta(seconds=age)).isoformat(),
+                 tradeAt=(clock()-timedelta(seconds=age)).isoformat())
+        cfg.feed.write_text(json.dumps(dict(version=1, connected=True,
+                                             at=(clock()-timedelta(seconds=2)).isoformat(),
+                                             symbols={cfg.ticker:q})))
+
+    feed(182600, 40 if side == live.BUY else 0)
+    ex = live.practice_executor(cfg, 7000000, clock, calendar=calendar, decide=decision)
+    ex.tick()
+    assert ex.s.open(live.BUY)
+    if side == live.SELL:
+        clock.advance(2)
+        feed(158000, 0)
+        ex.tick()
+        assert ex.s.qty > 0
+        clock.advance(2)
+        feed(148000, 40)
+        ex.tick()
+        assert ex.s.open(live.SELL)
+
+
+def test_slow_watch_does_not_apply_an_expired_decision_quote(tmp_path):
+    ex, clock, seen, calls = tick_rig(tmp_path, '2026-12-23T09:00:00+09:00', 0)
+
+    def watch(q):
+        seen.append(('watch', q))
+        clock.advance(16)
+
+    ex.watch = watch
+    ex.tick()
+    trade = next(x for x in seen if x[0] == 'trade')
+    assert trade[1] is None
