@@ -34,6 +34,8 @@ SHORT_TRIAL = 'SHORT_TRIAL'     # the user typed an explicit acceptance of a sho
 SHORT_MINUTES = 60              # observed practice minutes that acceptance still needs
 AFTER_TRIAL = 'arm-r4.json'     # R4 approval on a day whose arm.json was the finished one-share test
 RECONCILE_RETRY_DELAY = .35     # Match the broker client's minimum request interval.
+ORDER_QUOTE_MAX_AGE = 15        # Maximum age of the received quote used to authorize an order.
+VALUE_REASONS = ('KIS_TRANSPORT_FAILED', 'KIS_INVALID_JSON_RESPONSE', 'KIS_INVALID_RESPONSE_SHAPE', 'pagination')
 
 
 def seconds(now, then):
@@ -260,7 +262,7 @@ class Executor:
         self.feed_at = now
         self.row = self.looked = self.row_key = None
         self.feed_seq = self.observed = None
-        self.checked = self.suspect = self.ok = self.unknown_since = None
+        self.checked = self.suspect = self.ok = self.unknown_since = self.order_quote = None
         self.sellable = 0
         self.after = {BUY: now, SELL: now}
         self.level_key, self.level = None, None
@@ -331,6 +333,14 @@ class Executor:
         except (TypeError, KeyError, ValueError):
             return None
 
+    def order_quote_fresh(self, q, now):
+        # Keep the exchange trade-age allowance in quote(); orders also need a recent receipt.
+        try:
+            return (q is not None and -2 <= seconds(now, datetime.fromisoformat(q['receivedAt']))
+                    <= min(self.cfg.feed_age, ORDER_QUOTE_MAX_AGE))
+        except (TypeError, KeyError, ValueError):
+            return False
+
     def arm(self, now):
         a = approval(self.folder, now, self.cfg.ticker)
         if self.mode == LIVE and a and a['version'] == 2:
@@ -384,7 +394,8 @@ class Executor:
         if self.mode == LIVE and (binding(self.cfg.root, self.broker) != s.session['binding']
                                   or self.live_gate(side)):
             return False
-        now, q = self.clock(), self.quote()
+        q = self.quote()
+        now = self.clock()
         minute = now.hour*60+now.minute
         if side == BUY:
             if q:
@@ -393,9 +404,15 @@ class Executor:
                 return False
         if side == SELL and (not s.qty or not self.sellable):
             return False
+        # The decision quote can age while reconciliation or the final broker guard is running.
+        now = self.clock()
+        minute = now.hour*60+now.minute
         return (now.date().isoformat() == self.day and self.opened <= minute < self.close
+                and (side != BUY or minute <= self.last)
                 and not os.path.lexists(self.cfg.root/'KILL')
-                and q is not None and q['vi'] is False and q['halted'] is False)
+                and self.order_quote_fresh(q, now)
+                and (self.order_quote is None or self.order_quote_fresh(self.order_quote, now))
+                and q['vi'] is False and q['halted'] is False)
 
     def look(self, now):
         minute = now.strftime('%H%M')
@@ -814,7 +831,22 @@ class Executor:
             self.ledger.log('cancel_accepted', id=o.id)
 
     def why(self, exc):
-        return dict(error=type(exc).__name__, **getattr(self.broker, 'diagnosis', lambda e: {})(exc))
+        details = getattr(self.broker, 'diagnosis', lambda e: {})(exc)
+        result = dict(error=type(exc).__name__)
+        if 'operation' in details:
+            operations = ('local', 'auth', 'inquire-daily-ccld', 'inquire-balance', 'inquire-psbl-rvsecncl',
+                          'order-cash', 'order-rvsecncl')
+            operation = details['operation']
+            result['operation'] = next((op for op in operations if type(operation) is str and operation == op), 'local')
+        if type(details.get('httpStatus')) is int and 100 <= details['httpStatus'] <= 599:
+            result['httpStatus'] = details['httpStatus']
+        if 'brokerCode' in details:
+            result['brokerCode'] = h.broker_code(details['brokerCode'])
+        if type(exc) is ValueError:
+            value = exc.args[0] if len(exc.args) == 1 else None
+            result['valueReason'] = next((reason for reason in VALUE_REASONS if type(value) is str and value == reason),
+                                         'OTHER')
+        return result
 
     # Loop
 
@@ -850,19 +882,35 @@ class Executor:
         if self.mode == LIVE and os.path.lexists(self.cfg.root/'KILL') and not self.s.session:
             invalidate(self.cfg.root, now, 'KILL_SWITCH')
         self.look(now)
-        q = self.quote()
         if self.begin(now, minute) and not self.s.ended:
-            final = minute >= self.close+(2 if self.mode == LIVE else 0)
+            final_at = self.close+(2 if self.mode == LIVE else 0)
+            final = minute >= final_at
             self.reconcile(now, final)
+            now = self.clock()
+            if now.date().isoformat() != self.day:
+                return True
+            current_minute = now.hour*60+now.minute
+            if current_minute != minute:
+                self.look(now)
+            minute = current_minute
+            q = self.quote()
             self.watch(q)
-            if not final:
-                self.trade(q, now, minute)
-                if (self.mode == PRACTICE and q and self.ok and self.row and self.observed != minute
+            # A final boundary crossed during the query is reconciled on the next tick.
+            if not final and minute < final_at:
+                trade_q = q if self.order_quote_fresh(q, now) else None
+                self.order_quote = trade_q
+                try:
+                    self.trade(trade_q, now, minute)
+                finally:
+                    self.order_quote = None
+                if (self.mode == PRACTICE and trade_q and self.ok and self.row and self.observed != minute
                         and self.opened <= minute <= self.last):
                     self.ledger.log('observed', minute=minute)
                     self.observed = minute
-            elif self.ok and not self.s.open():
+            elif final and self.ok and not self.s.open():
                 self.ledger.log('session_end')
+        else:
+            q = self.quote()
         self.publish(q, now)
         if self.notify and self.alert:
             self.notify = False
