@@ -1041,7 +1041,7 @@ def main(argv=None):
     sub.add_parser('revoke')
     sub.add_parser('acknowledge')
     for p in (run, arm, sub.add_parser('approve'), sub.add_parser('prepare')):
-        p.add_argument('--emergency-stop-pct', type=float)
+        p.add_argument('--emergency-stop-pct', type=float, default=Config.emergency_stop_pct)
         p.add_argument('--no-buy-dates', default=','.join(Config.no_buy_dates))
     args = parser.parse_args(argv)
     if args.action == 'verify':
