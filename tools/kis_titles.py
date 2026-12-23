@@ -45,7 +45,7 @@ def headlines(fetch, code, day, previous):
         for row in rows:
             try:
                 stamp = row['data_dt'] + row['data_tm']
-                if len(stamp) != 14 or not stamp.isdigit():
+                if len(row['data_dt']) != 8 or len(row['data_tm']) != 6 or not stamp.isdigit():
                     continue
                 published = datetime.strptime(stamp, '%Y%m%d%H%M%S').replace(tzinfo=KST)
                 if published > cursor:
@@ -193,11 +193,37 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
             signal.setitimer(signal.ITIMER_REAL, 0)
 
     def fetch(api, tr, params):
+        nonlocal raw_count
         body = invoke(kis, client, 'quotations/'+api, tr, params)
-        return body['output' if tr == PROVIDER else 'output2']
+        rows = body['output' if tr == PROVIDER else 'output2']
+        if tr == PROVIDER:
+            if not isinstance(rows, list) or any(not isinstance(r, dict) or not
+                    all(isinstance(r.get(k), str) and r[k].strip()
+                        for k in ('data_dt','data_tm','cntt_usiq_srno','hts_pbnt_titl_cntt'))
+                    for r in rows):
+                raise ValueError('PAGE')
+            for row in rows:
+                stamp = row['data_dt'] + row['data_tm']
+                if len(row['data_dt']) != 8 or len(row['data_tm']) != 6 or not stamp.isdigit():
+                    raise ValueError('PAGE')
+                datetime.strptime(stamp, '%Y%m%d%H%M%S')
+            raw_count += len(rows)
+        return rows
+
+    def diagnostic(kind, code, reason):
+        print('KIS_REFERENCE', attempt+1, kind, code or 'index', reason, 'calls', calls, flush=True)
+
+    def failure(exc):
+        if isinstance(exc, TimeoutError):
+            return 'TIMEOUT'
+        if isinstance(exc, OSError) or str(exc) == 'KIS_TRANSPORT_FAILED':
+            return 'TRANSPORT'
+        if hasattr(exc, 'code') or str(exc).startswith('KIS_TOKEN_REJECTED_'):
+            return 'REJECTED'
+        return 'INVALID_RESPONSE'
 
     jobs = [('titles', c) for c in DAILY] + [('daily', c) for c in (*DAILY, None)]
-    values, received = {}, {}
+    values, received, empty = {}, {}, set()
     for attempt in range(2):
         if attempt:
             if not jobs or calls >= 30 or (deadline-clock()).total_seconds() <= 60:
@@ -206,22 +232,38 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
         if not client.token:
             try:
                 invoke(client.ensure_token)
-            except Exception:
+            except Exception as exc:
+                diagnostic('auth', 'token', failure(exc))
                 continue
         pending = []
         for job in jobs:
             kind, code = job
+            raw_count = 0
+            # Never turn a valid empty first result into a failure merely because
+            # the optional second request cannot start. A failed request still counts.
+            if job in empty and (calls >= 30 or clock() >= deadline):
+                continue
+            empty.discard(job)
             try:
                 if kind == 'titles':
                     value = headlines(fetch, code, day, previous)
                 else:
                     value = previous_value(fetch, previous, code)
-                if value is None or value == [] or (isinstance(value, tuple) and None in value):
+                if kind == 'titles' and not value:
+                    # A valid empty window remains MISSING. Retry it once, without
+                    # conflating it with an API failure or inventing a headline.
+                    empty.add(job)
+                    diagnostic(kind, code, 'NO_MATCH' if raw_count else 'EMPTY')
+                    if not attempt:
+                        pending.append(job)
+                elif value is None or (isinstance(value, tuple) and None in value):
+                    diagnostic(kind, code, 'MISSING_VALUE')
                     pending.append(job)
                 values[job] = value
                 if value is not None and value != []:
                     received[job] = clock()
-            except Exception:
+            except Exception as exc:
+                diagnostic(kind, code, failure(exc))
                 pending.append(job)
         jobs = pending
 
@@ -231,7 +273,9 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
                       values.get(('daily', None)), values.get(('daily', code), (None, None)),
                       live=True, received=latest)
         save(folder/(code+'.json'), body)
-    return int(bool(jobs))
+    # Budget or deadline may prevent a retry. Only successful empty
+    # responses qualify as no news, never a failed last attempt.
+    return int(bool(set(jobs) - empty))
 
 
 def main():

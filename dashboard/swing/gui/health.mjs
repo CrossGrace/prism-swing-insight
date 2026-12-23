@@ -72,7 +72,7 @@ function clock(s) {
 const won = n => Number.isFinite(n) ? n.toLocaleString('ko-KR')+'원' : '미확인';
 
 function summary(id, {values:v, state, reason, recoveredAt}) {
-  if (recoveredAt) return '08:30 복구';
+  if (recoveredAt) return recoveredAt.slice(11,16)+' 복구';
   if (reason === 'unconfigured') return '조회 미설정';
   if (reason === 'sessions') return '시간대 확인';
   if (reason === 'close') return won(v.price)+' / '+won(v.regular);
@@ -314,7 +314,7 @@ export function mountHealth(add) {
         const actual=data.oci?.[id];
         const lines = [actual && actual!=='UNKNOWN' ? labels[actual]+' · 저장된 작업 결과입니다.' : states[r.state]+' · '+help[r.reason]];
         if(actual && actual!=='UNKNOWN')head.lastElementChild.textContent=labels[actual];
-        if (r.recoveredAt) lines.push('08:30 재검사에서 정상으로 확인했습니다.');
+        if (r.recoveredAt) lines.push(r.recoveredAt.slice(11,16)+' 재검사에서 정상으로 확인했습니다.');
         if (id === 'mcp') lines.push('로컬 HTTPS 인증과 조회 전용 도구 4개, 관심종목 응답을 점검합니다. 외부 연결과 증권사 조회는 검사하지 않습니다.');
         if ((id === 'nxt' || id === 'firstNxt') && r.state === 'ok') lines.push('매수 1호가 '+won(v.bid)+' · 매도 1호가 '+won(v.ask));
         if (pennyAccount) lines.push('한국토지신탁 · 대창 · 신원 각 1주 기준입니다. OCI홀딩스는 시세와 모의 판단만 확인합니다.');

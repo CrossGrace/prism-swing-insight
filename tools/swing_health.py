@@ -13,7 +13,7 @@ import sys
 import sqlite3
 import subprocess
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 from urllib.parse import urlencode
 from urllib.request import Request, HTTPRedirectHandler, ProxyHandler, build_opener
 
@@ -82,8 +82,17 @@ def measure(fn, at, previous):
         row = dict(result('error', 'invalid'), brokerCode=broker_code(exc.code))
         if isinstance(exc, KISHTTPError):
             row['httpStatus'] = exc.status
-    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
         row = result('error', 'invalid')
+        # Keep transport and broker rejection distinct without logging exception text.
+        if isinstance(exc, ValueError):
+            message = str(exc)
+            if message.startswith('KIS_TOKEN_REJECTED_'):
+                row.update(failureKind='REJECTED', brokerCode=broker_code(message.removeprefix('KIS_TOKEN_REJECTED_')))
+            elif message == 'KIS_TRANSPORT_FAILED':
+                row['failureKind'] = 'TRANSPORT'
+            elif message in ('KIS_INVALID_JSON_RESPONSE','KIS_INVALID_RESPONSE_SHAPE'):
+                row['failureKind'] = 'RESPONSE'
     except Exception:
         row = result('error', 'offline')
     stamp = at.isoformat(timespec='seconds')
@@ -275,6 +284,25 @@ def connect(rows, at, key):
     return client if rows[key]['state'] == 'ok' else None
 
 
+def first_checks(rows, at):
+    client = connect(rows, at, 'firstAuth')
+    for key, read in [('firstNxt', lambda: nxt_quote(client, at, lambda: datetime.now(KST))),
+                      ('firstBalance', lambda: account(client, rows, penny_test=False))]:
+        rows[key] = measure(read if client is not None else lambda: result('unknown','auth'), at, {})
+
+
+def retry_first(rows, first, clock):
+    # The time belongs to the retry. Never re-stamp the first observation.
+    now = clock()
+    if not (first.strftime('%H:%M') == '08:05' and now.strftime('%H:%M') == '08:06'
+            and 61 <= (now-first).total_seconds() < 120
+            and rows.get('firstAuth', {}).get('state') == 'error'):
+        return {}
+    retry = {}
+    first_checks(retry, now)
+    return retry
+
+
 def first_preflight(rows, prior, at, manual):
     # One scheduled snapshot. Never reuse a manual or later observation as 08:05 evidence.
     hm = at.strftime('%H:%M')
@@ -282,10 +310,7 @@ def first_preflight(rows, prior, at, manual):
     observed = any(str(prior.get(k, {}).get('at', '')).startswith(slot)
                    and prior[k].get('reason') not in ('waiting','missing') for k in FIRST_NXT)
     if hm == '08:05' and not manual and not observed:
-        client = connect(rows, at, 'firstAuth')
-        for key, read in [('firstNxt', lambda: nxt_quote(client, at, lambda: datetime.now(KST))),
-                          ('firstBalance', lambda: account(client, rows, penny_test=False))]:
-            rows[key] = measure(read if client is not None else lambda: result('unknown','auth'), at, {})
+        first_checks(rows, at)
         return
     for key in FIRST_NXT:
         row = prior.get(key, {})
@@ -620,6 +645,8 @@ def collect(at, old, manual=False):
         add('early', lambda: result('wait', 'waiting' if session else 'closed'))
     report = dict(version=1, date=day, at=at.isoformat(timespec='seconds'), session=bool(session),
                 probed=bool(session and hm == test_at or today and old.get('probed')), rows=rows)
+    if today and 'firstRetry' in old:
+        report['firstRetry'] = old['firstRetry']
     if previous:
         report['observation']=observation.observe(watch.HOME,PAPER,at,previous,session,following,rows,old,manual)
     else:
@@ -643,6 +670,19 @@ def main():
         report = collect(at, read(HOME/'latest.json'), args.probe or args.setup_account)
         save(HOME/report['date']/(at.strftime('%H%M%S')+'.json'), report)
         save(HOME/'latest.json', report)
+        first = report['rows'].get('firstAuth', {})
+        if (not args.probe and not args.setup_account and report['session']
+                and at.strftime('%H:%M') == '08:05' and first.get('state') == 'error'
+                and first.get('at') == report['at'] and 'firstRetry' not in report):
+            # The initial evidence is already durable. Allow a full token cooldown.
+            sleep(61)
+            retry = retry_first(report['rows'], at, lambda: datetime.now(KST))
+            if retry:
+                later = datetime.now(KST)
+                updated = dict(report, firstRetry=retry, at=later.isoformat(timespec='seconds'))
+                save(HOME/report['date']/(later.strftime('%H%M%S')+'.json'), updated)
+                save(HOME/'latest.json', updated)
+                print('08:05 authentication retry', {k:v['state'] for k,v in retry.items()})
         print(report['date'], {k: v['state'] for k, v in report['rows'].items()})
 
 
