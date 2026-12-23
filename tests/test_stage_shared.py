@@ -83,7 +83,8 @@ def test_the_launcher_refuses_writable_production_data(tmp_path):
     (tmp_path / ".local/state/prism-watchlist").mkdir(parents=True)
     (tmp_path / "stage/main").mkdir(parents=True)
     result = subprocess.run(["bash", str(STAGE / "run-shared-stage.sh"), str(tmp_path / "stage")],
-                            env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)}, capture_output=True, text=True)
+                            env={"PATH": os.environ["PATH"], "HOME": str(tmp_path),
+                                 "PRISM_CHART_ARCHIVE": str(tmp_path / "chart")}, capture_output=True, text=True)
     assert result.returncode == 78 and "writable" in result.stderr
     assert os.listdir(tmp_path / "stage") == ["main"]
 

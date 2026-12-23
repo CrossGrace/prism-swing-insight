@@ -2,21 +2,22 @@
 # Stage: candidate code on the production data, read only. One script for every version.
 # usage: run-shared-stage.sh <stage folder> [dashboard port] [archive port]
 # The stage folder holds main (checkout), home, release and oci-stage-data.
+# PRISM_CHART_ARCHIVE: folder of the production chart archive, as in the other units.
 set -eu
 umask 077
 here=$(dirname "$(realpath "$0")")
-d=$(realpath "$1"); port=${2:-8284}; mi=${3:-8294}; s=$HOME/.local/state
+d=$(realpath "$1"); port=${2:-8284}; mi=${3:-8294}; s=$HOME/.local/state; chart=${PRISM_CHART_ARCHIVE:?}
 node="$HOME/.local/lib/node-v22.24.0/bin/node"
 cd "$d/main"
 # The production stores must be unwritable for this process tree (ReadOnlyPaths in the unit), or Stage does not start.
 for x in "$s" "$s"/prism-{watchlist,watchlist/market,live-selection,live-oci,feed,agent-db1,agent-db1/archive,minute-archive,minute-archive-research,swing-alert,swing-research} \
-  "$s/prism-mi-independent-20261216/real-candidate-aj22rngs/archive"; do
+  "$chart"; do
   if test -w "$x"; then echo "production data is writable: $x" >&2; exit 78; fi
 done
 test -z "$(ss -H -lnt "sport = :$port or sport = :$mi")"
 exec 9>"$d/stage.lock"; flock -n 9
 base="PATH=/usr/bin:/bin HOME=$d/home"
-env -i $base PYTHONDONTWRITEBYTECODE=1 PRISM_DISABLE_SIGNAL_PUBLISH=1 python3 -B "$here/stage_sqlite.py" mi_service --root "$s/prism-mi-independent-20261216/real-candidate-aj22rngs/archive" serve --port "$mi" > "$d/archive.log" 2>&1 &
+env -i $base PYTHONDONTWRITEBYTECODE=1 PRISM_DISABLE_SIGNAL_PUBLISH=1 python3 -B "$here/stage_sqlite.py" mi_service --root "$chart" serve --port "$mi" > "$d/archive.log" 2>&1 &
 archive=$!; dashboard=
 clean(){ if test -n "$dashboard"; then kill "$dashboard" 2>/dev/null || true; fi; kill "$archive" 2>/dev/null || true; wait 2>/dev/null || true; }
 trap clean EXIT; trap 'exit 143' TERM INT

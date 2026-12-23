@@ -33,7 +33,7 @@ done
 ## 2. 병합본을 로컬 Stage에서 검증
 
 1. [변경 범위별 검증](SERVER_GIT_OPERATIONS_ko.md)과 PR 최종 SHA의 모든 검사가 성공한 뒤 병합합니다. 최신 main의 push 검사와 동일 SHA 산출물을 [승격 전 검사](SWING_PREDEPLOY_ko.md)로 확인합니다. 정적 미리보기는 레이아웃 검사에만 사용합니다.
-2. 대상 SHA로 깨끗한 별도 작업트리를 준비합니다. Stage 폴더에는 `main`, `home`, `release`, `oci-stage-data`만 만들고 **운영 자료를 복사하지 않습니다.** 서비스 파일은 `deploy/stage/prism-local-stage.service`의 `STAGE`를 버전 폴더 이름으로 바꿔 만듭니다. 대시보드 8284와 Stage 시황 조회 8294를 유지합니다.
+2. 대상 SHA로 깨끗한 별도 작업트리를 준비합니다. Stage 폴더에는 `main`, `home`, `release`, `oci-stage-data`만 만들고 **운영 자료를 복사하지 않습니다.** 서비스 파일은 `deploy/stage/prism-local-stage.service`의 `STAGE`를 버전 폴더 이름으로, `CHART_ARCHIVE`를 차트 보관소 경로(`prism-swing-archive` 서비스와 같은 값)로 바꿔 만듭니다. 대시보드 8284와 Stage 시황 조회 8294를 유지합니다.
    - `deploy/stage/run-shared-stage.sh`가 운영 자료를 읽기 전용으로 엽니다. 운영 자료에 쓸 수 있는 상태면 종료 코드 78로 시작을 거부합니다. 한투 조회와 정책·모델 변경은 Stage에서 할 수 없습니다. 화면에서 저장한 실행만 Stage 폴더에 남습니다.
    - 쓰는 프로그램이 닫히면 SQLite의 `-wal`·`-shm` 파일이 사라져 읽기 전용 접속이 실패합니다. 같은 폴더의 `stage-sqlite.mjs`와 `stage_sqlite.py`가 이때만 본 파일을 그대로 읽습니다.
    - 쓰기 시험이 필요한 변경은 Stage가 아니라 별도 사본에서 확인합니다.
