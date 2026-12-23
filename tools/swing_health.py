@@ -379,7 +379,10 @@ def services():
     failed = [job for job, state in zip(CLOSE_JOBS, states[len(units):])
               if state not in ('active', 'inactive', 'activating', 'deactivating', 'reloading')]
     if count != len(units) or failed or len(states) != len(units)+len(jobs):
-        return result('error', 'service', count=count, total=len(units), failedJobs=failed)
+        # Name units only when every state was returned. Short output cannot be matched to units.
+        named = {} if len(states) != len(units)+len(jobs) else dict(
+            stopped=[unit.removeprefix('prism-') for unit, state in zip(units, states) if state != 'active'])
+        return result('error', 'service', count=count, total=len(units), failedJobs=failed, **named)
     return result(count=count, total=len(units))
 
 
