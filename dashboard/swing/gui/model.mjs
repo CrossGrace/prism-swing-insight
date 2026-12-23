@@ -396,12 +396,16 @@ export function waitingForClose(feed,now) {
     &&feed.vi!==true&&fresh(feed.at,15000)&&fresh(feed.bookAt,15000);
 }
 
+// tradeAt is the exchange trade time. A stamp in the closing auction proves that the feed reached the close.
+// Without an auction trade, the last continuous minute counts only if the feed had no outage after it.
 export function closingTrade(feed,now) {
   const session=feed?.session, at=Date.parse(feed?.tradeAt);
   if(feed?.state!=='ok'||!feed.price||!Number.isFinite(at)||session?.date!==kstTime(now).day)return null;
   const bound=hm=>Date.parse(session.date+'T'+hm+':00+09:00');
   const close=bound(session.close);
-  return now>=close && at>=bound(session.open) && at<=now && at<close+60000 ? feed.tradeAt : null;
+  const auction=bound(session.continuousEnd);
+  const reached=at>=auction || at>=auction-60000 && feed.unbroken===true && feed.halted!==true && feed.vi!==true;
+  return now>=close && reached && at<=now && at<close+60000 ? feed.tradeAt : null;
 }
 
 function quoteView(feed,now,inSession) {

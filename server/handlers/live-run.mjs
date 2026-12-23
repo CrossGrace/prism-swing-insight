@@ -117,7 +117,11 @@ export function projectFeed(v,now) {
   const valid=s?.date===kstDay(now)&&[s.open,s.continuousEnd,s.close].every(x=>/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(x))
     &&s.open<s.continuousEnd&&s.continuousEnd<=s.close;
   const session=valid?{date:s.date,open:s.open,continuousEnd:s.continuousEnd,close:s.close}:null;
-  return {...(session?{session,bookAt}:{}),at,connected:bool(v.connected),price:positive(q.price),changePct:num(q.changePct),
+  // True only when the feed ran past the close and recorded no outage after the last trade.
+  const last=Date.parse(q.tradeAt);
+  const unbroken=!!session && Date.parse(at)>=Date.parse(session.date+'T'+session.close+':00+09:00') &&
+    Array.isArray(v.gaps) && v.gaps.every(g=>Date.parse(g?.to)<=last);
+  return {...(session?{session,bookAt,unbroken}:{}),at,connected:bool(v.connected),price:positive(q.price),changePct:num(q.changePct),
     depth:[q.price,q.bid1,q.ask1,q.bidQty1,q.askQty1].every(x=>Number.isSafeInteger(x)&&x>0)&&q.bid1<=q.ask1,
     receivedAt:time(q.receivedAt,now),tradeAt:time(q.tradeAt,now),vi:bool(q.vi),halted:bool(q.halted)};
 }

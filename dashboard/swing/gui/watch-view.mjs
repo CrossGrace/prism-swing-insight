@@ -206,6 +206,11 @@ function renderRun(first,{add,panel},updates) {
   function paint() {
     // Elapsed time is added to the server clock, so a wrong phone clock cannot make old data look new.
     const gap=Math.max(0,Date.now()-received), base=Date.parse(run?.now);
+    // Labels age with the panel, so a lost connection cannot keep an old one.
+    if(!closed && Number.isFinite(base)) {
+      const aged={...run,now:new Date(base+gap).toISOString()};
+      for(const update of updates) update(aged);
+    }
     const view=liveView(Number.isFinite(base)?run:null,(Number.isFinite(base)?base:received)+gap);
     const lost=gap>15000?(gap<60000?Math.floor(gap/1000)+'초 전':ageText(gap)):'';
     const signature=JSON.stringify([view,lost,run?.evidence]);
@@ -303,7 +308,6 @@ function renderRun(first,{add,panel},updates) {
       if(!Number.isFinite(Date.parse(next.now))) throw Error('invalid');
       run=next;
       received=Date.now();
-      for(const update of updates) update(next);
     } catch { /* The gap since the last good answer is shown instead. */ }
     finally { busy=false; }
     paint();
@@ -323,7 +327,8 @@ function renderRun(first,{add,panel},updates) {
 const shortStamp=at=>received(at).replace(/^\d{4}-/,'').replace(' KST','');
 
 // Resolve the installed release without embedding a workstation path or a confirmation.
-export const revokeCommand='cd -- "$(systemctl --user show prism-oci-live.service -p WorkingDirectory --value)" && '+
+// An empty answer must stop here, because cd "" would stay in the current folder.
+export const revokeCommand='d="$(systemctl --user show prism-oci-live.service -p WorkingDirectory --value)" && cd -- "${d:?}" && '+
   'PRISM_DISABLE_SIGNAL_PUBLISH=1 "$HOME/.local/share/prism-swing/venv/bin/python" -B -m tools.swing_live_executor revoke';
 
 function verification(box,run,add) {
@@ -392,15 +397,21 @@ function balance(box,account,add,run,updates) {
 // Inquiry preferences are independent of the executor's daily allocation.
 export function executionLabel(ticker,run) {
   if(ticker==='005850') return '모의투자만';
-  if(run?.restricted) return '로컬 화면에서 확인';
   const s=run?.status;
+  if(s?.synthetic) return '합성 화면 시험';
+  if(run?.restricted) return '로컬 화면에서 확인';
   if(ticker!=='010060' || s?.state!=='ok' || !run.today || s.date!==run.today) return '오늘 운용 기록 미확인';
-  if(s.mode==='DRY_RUN') return '실행기 연습';
   if(s.mode==='HALTED') return '실행기 정지';
+  // Use the same freshness as the panel above. A crashed executor leaves its last LIVE status behind.
+  const at=Date.parse(run.now);
+  if(!Number.isFinite(at) || !liveView(run,at).fresh) return '실행기 상태 미확인';
+  if(s.mode==='DRY_RUN') return '실행기 연습';
   if(s.mode!=='LIVE') return '운용 방식 미확인';
   if(s.policy==='one-share-test') return '실전 1주 시험';
   if(s.policy!=='r4') return '실전 정책 미확인';
-  return s.armed===true || run.funding ? '실전 R4 · 100%' : '실전 R4 · 비중 미확인';
+  if(s.armed!==true) return '실전 R4 · 승인 미확인';
+  const close=Date.parse(run.today+'T'+(run.feed?.session?.close??'15:30')+':00+09:00');
+  return at<close || run.endedAt ? '실전 R4 · 100%' : '실행기 종료 미확인';
 }
 
 function overview(box,items,local,open,{add,button},run,updates) {
