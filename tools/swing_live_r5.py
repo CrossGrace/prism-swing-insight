@@ -96,13 +96,15 @@ def ladder(row, seed, fee, slip):
             break
         buys.append(dict(stage=i+1, limit=price, qty=qty))
         cash -= unit*qty
-    return dict(signal=None, anchor=anchor, weights=plan['weights'], buys=buys, r5=plan)
+    return dict(signal=int(row['allow']), anchor=anchor, weights=plan['weights'], buys=buys, r5=plan)
 
 
 def exits(plan, *, avg, qty, stage, sold, age):
     check_terms(plan)
-    left = len(plan['targets'])-sold
-    return dict(stop=avg*(1-plan['stop']/100) if stage >= plan['stopFrom'] else None,
+    n = len(plan['targets'])
+    i = min(sold, n-1)      # shares left over from a partly filled last target keep that target
+    # Six decimals: 7% below 140,000 must be 130,200 and not 130,199.99999999999.
+    return dict(stop=round(avg*(1-plan['stop']/100), 6) if stage >= plan['stopFrom'] else None,
                 lastDay=age+1 >= plan['hold'], atOpen=plan['exitAt'] == 'open',
-                target=dict(stage=sold+1, price=limit(avg*(1+plan['targets'][sold]/100), True),
-                            qty=math.ceil(qty/left)) if left > 0 else None)
+                target=dict(stage=i+1, price=limit(avg*(1+plan['targets'][i]/100), True),
+                            qty=math.ceil(qty/(n-i))) if n else None)

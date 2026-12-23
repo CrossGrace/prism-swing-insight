@@ -6,7 +6,7 @@ import random
 
 import pytest
 
-from tests.test_swing_live_executor import Market, market, standing_fixture  # noqa: F401
+from tests.test_swing_live_executor import Market, fake_live, market, standing_fixture  # noqa: F401
 from tools import r5_packet, r5_session, swing_live_executor as live, swing_live_r5 as r5, swing_offline_guard, swing_preflight
 from tools.pointb_local import save
 from tools.swing_live_ledger import BUY, SELL
@@ -32,6 +32,10 @@ def write_plan(day=DAY, prior=182600, **changes):
 @pytest.fixture
 def r5_market(market, monkeypatch, tmp_path):  # noqa: F811
     monkeypatch.setattr(r5, 'HOME', tmp_path/'r5')
+
+    def prices(day, **kwargs):
+        raise OSError('no store')
+    monkeypatch.setattr(live.pointb_local, 'prices', prices)
     market.cfg = replace(market.cfg, policy='r5')
     return market
 
@@ -56,7 +60,7 @@ def test_same_numbers_as_the_r4_engine():
                          dict(cash=cash, shares=0, position=None), costs['fee'], costs['slip'])
         assert ours['buys'] == theirs['buys'] and len(ours['buys']) == 6 and ours['anchor'] == theirs['anchor']
         avg = prior*.88+rnd.random()
-        for stage, sold, age in ((6, 0, 0), (6, 1, 1), (3, 2, 2), (6, 3, 2)):
+        for stage, sold, age in ((6, 0, 0), (6, 1, 1), (3, 2, 2)):
             have = dict(qty=41, avg=avg, stage=stage, sold=sold, age=age)
             old = engine('exits', **have)
             new = r5.exits(terms(targets=[7, 9, 11], stop=5), **have)
@@ -211,7 +215,116 @@ def test_levels_below_the_daily_limit_are_not_sent(r5_market):
     assert [stage for stage, *_ in buys(ex)] == [1, 2, 3, 4]
 
 
+def quotes_until(r5_market, ex, minute, price=182600):
+    """Two ticks in that minute: a cancellation is confirmed by the next account check."""
+    for second in (1, 3):
+        r5_market.now = r5_market.now.replace(hour=minute//60, minute=minute % 60, second=second)
+        r5_market.quote(price)
+        ex.tick()
+
+
+def test_a_plan_changed_after_the_start_is_not_traded(r5_market):
+    write_plan()
+    ex = r5_market.start()
+    ex.tick()
+    assert len(buys(ex)) == 6
+    write_plan(weights=[95, 1, 1, 1, 1, 1])
+    quotes_until(r5_market, ex, 541)
+    assert not buys(ex) and 'DECISION' in ex.notes['blocked']['buys']
+    write_plan()
+    quotes_until(r5_market, ex, 542)
+    assert [limit for _, limit, _ in buys(ex)] == [178900, 177100, 175200, 173400, 171600, 169800]
+
+
+def test_a_later_warning_cancels_resting_buys(r5_market, monkeypatch):
+    write_plan(veto=True)
+    said = None
+    monkeypatch.setattr(r5.selected_paper, 'opinion', lambda *a: said and dict(answer=said))
+    ex = r5_market.start()
+    ex.tick()
+    assert len(buys(ex)) == 6
+    said = dict(action='AVOID', risk='HIGH')
+    quotes_until(r5_market, ex, 541)
+    assert not buys(ex)
+    ex = r5_market.start()
+    ex.tick()
+    r5_market.tick(ex, 165000)
+    assert not ex.s.qty and not buys(ex)
+
+
+def test_stop_withdraws_resting_buys_before_selling(r5_market):
+    write_plan(stop=5, stopFrom=1, targets=[], levels=[2, 10, 11, 12, 13, 14])
+    ex = r5_market.start()
+    ex.tick()
+    r5_market.tick(ex, 178000)
+    assert ex.s.qty and len(buys(ex)) == 5
+    r5_market.tick(ex, 168000)
+    kinds = [(e['type'], e.get('side')) for e in ex.ledger.events]
+    assert kinds.index(('cancel_intent', None)) < kinds.index(('intent', SELL))
+    r5_market.tick(ex, 168000)
+    assert not ex.s.qty and not ex.s.open()
+
+
+def test_stop_at_the_exact_percentage_and_rest_of_the_last_target():
+    have = dict(qty=3, avg=140000, stage=1, sold=0, age=0)
+    assert r5.exits(terms(stop=7, stopFrom=1), **have)['stop'] == 130200
+    left = r5.exits(terms(), **dict(have, sold=3))['target']
+    assert left == dict(stage=3, price=149800, qty=3)       # one share of the last four was sold yesterday
+
+
+@pytest.mark.parametrize('stored', [177000, 176000])
+def test_carried_shares_use_the_stored_close(r5_market, monkeypatch, stored):
+    write_plan()
+    ex = r5_market.start()
+    ex.tick()
+    r5_market.tick(ex, 177000)
+    quotes_until(r5_market, ex, 930, 177000)
+    assert ex.s.ended
+    monkeypatch.setattr(live.pointb_local, 'prices', lambda *a, **k: dict(
+        ticker='010060', sessions=[(DAY, [('15:19', 0, 0, 0, float(stored), 1)])]))
+    monkeypatch.setattr('swing_insight.minute_simulator.continuous_session_last_minute', lambda close: '15:19')
+    ex = next_day(r5_market, '2026-12-24', 177000)
+    ex.tick()
+    assert ex.s.session['priorClose'] == stored and ex.s.qty
+    assert bool(buys(ex)) is (stored == 177000)         # a plan with another price is not traded
+    r5_market.tick(ex, 184000)
+    assert [o.reason for o in ex.s.open(SELL)] == ['TARGET']
+
+
+def test_result_after_the_close_uses_the_last_trade(r5_market):
+    write_plan()
+    ex = r5_market.start()
+    ex.tick()
+    r5_market.tick(ex, 177000)
+    last = r5_market.now.replace(hour=15, minute=30, second=20)
+    r5_market.now = last
+    r5_market.quote(178000)
+    r5_market.now = last+timedelta(seconds=100)         # too old to trade on, right for the result
+    ex.tick()
+    record = json.loads((ex.folder/'status.json').read_text())
+    assert ex.quote() is None and ex.s.ended and record['pnl']['total'] == pytest.approx(ex.s.realized+ex.s.worth(178000))
+    r5_market.now = last.replace(hour=11)
+    assert ex.mark(None, r5_market.now) is None
+
+
 # Approval
+
+def test_the_last_approval_decides(r5_market, monkeypatch):
+    root = r5_market.cfg.root
+    monkeypatch.setattr(live, 'exposed', lambda *a, **k: [])
+    for name, at in (('standing.json', '08:00'), ('standing-r5.json', '08:10')):
+        save(root/name, dict(at=f'{DAY}T{at}:00+09:00'))
+    assert live.standing_policy(root, r5_market.clock) == 'r5'
+    save(root/'standing.json', dict(at=DAY+'T08:20:00+09:00'))
+    assert live.standing_policy(root, r5_market.clock) == R4
+
+
+def test_a_daily_approval_alone_is_not_enough_for_r5(r5_market, monkeypatch):
+    for policy, accepted in ((R4, True), ('r5', False)):
+        ex, _ = fake_live(r5_market, monkeypatch, policy)
+        assert bool(live.approval(ex.folder, r5_market.now, '010060')) is accepted
+        monkeypatch.undo()
+
 
 def test_r5_approval_is_separate_from_r4(r5_market, monkeypatch, capsys):
     monkeypatch.setattr(live, 'exposed', lambda *a, **k: [])
@@ -348,8 +461,28 @@ def test_invalid_answer_is_not_asked_again(tmp_path):
     assert r5_session.source(tmp_path, 'm', {}, clock, asking) is None and asked == ['m']
 
 
+def test_unreadable_answer_counts_as_given(tmp_path, monkeypatch):
+    calls = []
+
+    def process(*a, **k):
+        calls.append(a)
+        return r5_session.subprocess.CompletedProcess(a, 0, b'{"type":"turn.completed"}\n', b'')
+    monkeypatch.setattr(r5_session.subprocess, 'run', process)
+    clock = lambda: datetime.fromisoformat(DAY+'T08:20:00+09:00')  # noqa: E731
+    for _ in range(2):
+        assert r5_session.source(tmp_path, 'm', {}, clock) is None
+    assert len(calls) == 1 and json.loads((tmp_path/'m/answer.json').read_text())['invalid'] == 'UNREADABLE'
+
+
+def test_daily_report_knows_the_r5_book():
+    from tests.test_swing_daily_review import check
+    result = check([dict(type='reconcile', ok=True), dict(type='session_end')], 'LIVE/r5')
+    assert result['state'] == 'COMPLETE' and list(result['books']) == ['LIVE/r5']
+
+
 def test_packet_uses_only_earlier_sessions(monkeypatch):
     table = rows(500)
+    table[-1][4] = 0        # today's unfinished row
     text = str([['날짜', '시가', '고가', '저가', '종가', '거래량'], *[[x[0].replace('-', ''), *x[1:]] for x in table]])
     monkeypatch.setattr(r5_packet, 'get', lambda *a: text)
     day = table[-3][0]

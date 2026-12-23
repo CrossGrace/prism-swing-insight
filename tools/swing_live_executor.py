@@ -58,6 +58,7 @@ def approval(folder, now, ticker):
         private(path)
         a = control(path)
         require(not after or a['policy'] == R4)
+        require(a['version'] == 2 or a['policy'] != R5)      # R5 trades only under its standing approval
         require(a['version'] in (1, 2) and a['date'] == now.date().isoformat() and same_day(a['at'], now)
                 and a['ticker'] == ticker and a['policy'] in (*LADDERS, ONE_SHARE)
                 and all(type(a[k]) is int for k in ('cash', 'qty', 'price', 'capitalCap'))
@@ -375,7 +376,8 @@ class Executor:
 
     def valid_decision(self):
         return (self.row and self.row.get('date') == self.day
-                and self.row.get('priorCompleteClose') == self.s.session['priorClose'])
+                and self.row.get('priorCompleteClose') == self.s.session['priorClose']
+                and (self.policy != R5 or digest(self.row['plan']) == self.s.session['terms']))
 
     def buy_blocks(self, minute):
         s = self.s
@@ -477,8 +479,11 @@ class Executor:
             if not arm and not old.qty:
                 return False
             require(not exposed(self.cfg.root, self.day, self.clock, but=self.ledger.book))
-        prior = self.row.get('priorCompleteClose') if self.row and self.row.get('date') == self.day else None
-        if old.qty and not (type(prior) in (int, float) and 0 < prior < 2**53 and int(prior) == prior):
+        planned = self.row
+        prior = planned.get('priorCompleteClose') if planned and planned.get('date') == self.day else None
+        known = type(prior) in (int, float) and 0 < prior < 2**53 and int(prior) == prior
+        # Shares from an earlier day are managed at the stored close, not at the price a plan file claims.
+        if old.qty and (self.policy == R5 or not known):
             self.row = None
             try:
                 previous_day = self.calendar(now)[0]
@@ -488,10 +493,14 @@ class Executor:
                 from swing_insight.minute_simulator import continuous_session_last_minute
                 closing = self.calendar(datetime.fromisoformat(day).replace(tzinfo=KST))[1]['close']
                 require(bars[-1][0] == continuous_session_last_minute(closing.replace(':','')+'00'))
+                if known and prior == bars[-1][4]:
+                    self.row = planned
                 prior = bars[-1][4]
             except (Fault, OSError, ValueError, KeyError, IndexError, TypeError):
-                self.note('blocked', orders=['PRIOR_CLOSE'], buys=['DECISION'])
-                return False
+                if not known:
+                    self.note('blocked', orders=['PRIOR_CLOSE'], buys=['DECISION'])
+                    return False
+                self.row = planned      # an unreadable store must not stop the exits
         elif not self.row or self.row.get('date') != self.day:
             self.note('blocked', orders=[], buys=['DECISION'])
             return False
@@ -522,7 +531,8 @@ class Executor:
                         totalFrom=(opening or 0) if fresh else old.session['totalFrom'] if old.session else 0,
                         emergencyStopPct=(old.session['emergencyStopPct'] if managing else
                                           arm['emergencyStopPct'] if arm else self.cfg.emergency_stop_pct),
-                        noBuyDates=arm['noBuyDates'] if arm else list(self.cfg.no_buy_dates), **costs)
+                        noBuyDates=arm['noBuyDates'] if arm else list(self.cfg.no_buy_dates),
+                        **(dict(terms=digest(self.row['plan']) if self.row else None) if self.policy == R5 else {}), **costs)
         if stop:
             self.ledger.log('halt', reason=stop)
             self.notify = True
@@ -659,6 +669,8 @@ class Executor:
                 self.ledger.log('exit', reason=reason)
         selling = s.open(SELL)
         if s.exit:
+            for o in s.open(BUY) if self.policy == R5 else ():
+                self.cancel(o, now)     # R5 can stop out above its own resting buys
             touch = min(q['bid1'] or price, price)
             for o in selling:
                 if o.reason == 'TARGET' or seconds(now, o.at) >= self.cfg.chase and o.limit > touch:
@@ -769,6 +781,8 @@ class Executor:
             self.exits(q, now, minute)
         stop += self.buy_blocks(minute)
         self.note('blocked', orders=hard+wait, buys=stop)
+        if (self.policy == R5 and s.plan and self.valid_decision() and s.signal != int(self.row['allow'])):
+            self.ledger.log('signal', signal=int(self.row['allow']))    # drops the ladder, so its buys are cancelled
         if not hard and not stop and self.policy == R4 and digest(self.row) != self.row_key:
             change = engine('signal', row=self.row)
             self.row_key = digest(self.row)
@@ -877,6 +891,17 @@ class Executor:
 
     # Loop
 
+    def mark(self, q, now):
+        """Price for the published result only. After the close this is the day's last trade, however old it is."""
+        if q or now.hour*60+now.minute < self.close:
+            return q and q['price']
+        try:
+            last = control(self.cfg.feed)['symbols'][self.cfg.ticker]
+            require(same_day(last['tradeAt'], now) and type(last['price']) is int and last['price'] > 0)
+            return last['price']
+        except (TypeError, KeyError, ValueError):
+            return None
+
     def publish(self, q, now):
         # A pre-send guard can also invalidate reconciliation between checks.
         self.mark_reconcile(self.ok)
@@ -894,7 +919,7 @@ class Executor:
                                                 stopPrice=max(stops, default=None), day=lv['age']+1),
             openOrders=[dict(side=o.side, stage=o.stage, limit=o.limit, qty=o.qty, filled=o.filled,
                              state='cancelling' if o.cancel else o.state) for o in self.s.open()],
-            pnl=self.pnl(q and q['price']) if self.s.session else dict.fromkeys(('realized', 'unrealized', 'day', 'total')),
+            pnl=self.pnl(self.mark(q, now)) if self.s.session else dict.fromkeys(('realized', 'unrealized', 'day', 'total')),
             limits=dict(dayLoss=cap and cap*self.cfg.day_loss_pct/100, totalLoss=base and base*self.cfg.total_loss_pct/100,
                         hit='TOTAL' if 'TOTAL' in s.hits else 'DAY' if 'DAY' in s.hits else None),
             halt=self.s.halt and dict(reason=label+HALTS[self.s.halt['reason']], at=self.s.halt['at']),
@@ -1065,9 +1090,16 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
 
 
 def standing_policy(root, clock):
-    """An R5 approval replaces R4, but shares or orders that R4 left behind are finished by R4 first."""
+    """The approval given last decides, but shares or orders that R4 left behind are finished by R4 first."""
     left = exposed(root, clock().date().isoformat(), clock, but=f'{LIVE}/{R5}')
-    return R5 if os.path.lexists(root/STANDING[R5]) and f'{LIVE}/{R4}' not in left else R4
+    if not os.path.lexists(root/STANDING[R5]) or f'{LIVE}/{R4}' in left:
+        return R4
+    try:
+        given = {p: datetime.fromisoformat(control(root/name)['at']) for p, name in STANDING.items()
+                 if os.path.lexists(root/name)}
+        return max(given, key=lambda p: (given[p], p == R5))
+    except (OSError, TypeError, ValueError, KeyError):
+        return R5       # its own check then refuses a damaged file
 
 
 def freeze(cfg, path, now, account, policy, cash, held, price, again, consent=None):

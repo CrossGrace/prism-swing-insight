@@ -45,9 +45,10 @@ def daily(ticker, day):
     text = get('https://api.finance.naver.com/siseJson.naver?symbol='+ticker+'&requestType=1&startTime='+FIRST
                + '&endTime='+day.replace('-', '')+'&timeframe=day')
     rows = [[dashed(x[0]), *x[1:6]] for x in ast.literal_eval(re.sub(r'\s+', ' ', text).strip())[1:]]
+    rows = [x for x in rows if x[0] < day]      # today's unfinished row must not fail the checks below
     require(rows == sorted(rows) and len({x[0] for x in rows}) == len(rows))
     require(all(type(v) in (int, float) and math.isfinite(v) for x in rows for v in x[1:]) and all(x[4] > 0 for x in rows))
-    return [x for x in rows if x[0] < day]
+    return rows
 
 
 def flow(ticker, day):
@@ -59,9 +60,11 @@ def flow(ticker, day):
         rows = json.loads(get(f'https://m.stock.naver.com/api/stock/{ticker}/trend?pageSize=60{query}'))
         for x in rows:
             require(x['itemCode'] == ticker)
+            if dashed(x['bizdate']) >= day:
+                continue
             raw = {k: x[name].replace(',', '').replace('+', '') for k, name in names.items()}
             held = x['foreignerHoldRatio'].rstrip('%')
-            if dashed(x['bizdate']) < day and '-' not in (held, *raw.values()):
+            if '-' not in (held, *raw.values()):
                 out.setdefault(dashed(x['bizdate']), dict({k: int(v) for k, v in raw.items()}, foreignPct=float(held)))
         if len(out) == len(rows):
             break

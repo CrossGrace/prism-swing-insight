@@ -104,11 +104,16 @@ def ask(folder, evidence, model, effort):
         out = subprocess.run(cmd+['-'], env=env, cwd=tmp, input=prompt.encode(), capture_output=True, timeout=TIMEOUT)
     if out.returncode:
         raise ValueError('CODEX_FAILED_'+str(out.returncode))
-    events = [json.loads(line) for line in out.stdout.splitlines()]
-    items = [e['item'] for e in events if e['type'] == 'item.completed']
-    require(events[-1]['type'] == 'turn.completed' and all(i['type'] in ('agent_message', 'reasoning') for i in items))
-    answer = json.loads([i['text'] for i in items if i['type'] == 'agent_message'][-1])
-    result = dict(info, end=stamp(), answer=answer, invalid=problem(answer), usage=events[-1].get('usage'))
+    # The session ended normally. An answer that cannot be read counts as given, so it is not asked for again.
+    try:
+        events = [json.loads(line) for line in out.stdout.splitlines()]
+        items = [e['item'] for e in events if e['type'] == 'item.completed']
+        require(events[-1]['type'] == 'turn.completed' and all(i['type'] in ('agent_message', 'reasoning') for i in items))
+        answer = json.loads([i['text'] for i in items if i['type'] == 'agent_message'][-1])
+        result = dict(answer=answer, invalid=problem(answer), usage=events[-1].get('usage'))
+    except (ValueError, KeyError, IndexError, TypeError):
+        result = dict(answer=None, invalid='UNREADABLE', usage=None)
+    result = dict(info, end=stamp(), **result)
     write(folder/'answer.json', result)
     return result
 
