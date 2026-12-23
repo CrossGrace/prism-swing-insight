@@ -134,16 +134,17 @@ def test_order_quote_age_is_checked_again_before_submission(tmp_path, side):
     clock.advance(15)
     assert ex.authorized(side)
     clock.advance(.001)
-    assert not ex.authorized(side)
+    assert ex.authorized(side) is (side == live.SELL)
 
 
 def test_fresh_feed_does_not_refresh_an_old_decision_quote(tmp_path):
     ex, clock, q = order_rig(tmp_path)
     clock.advance(16)
     ex.quote = lambda: dict(q, receivedAt=clock().isoformat(), readAt=clock().isoformat())
-    assert not ex.authorized(live.SELL)
-    ex.order_quote = ex.quote()
+    assert not ex.authorized(live.BUY)
     assert ex.authorized(live.SELL)
+    ex.order_quote = ex.quote()
+    assert ex.authorized(live.BUY)
 
 
 def test_close_prevents_sell_after_slow_check(tmp_path):
@@ -153,13 +154,13 @@ def test_close_prevents_sell_after_slow_check(tmp_path):
     assert not ex.authorized(live.SELL)
 
 
-def test_stale_snapshot_does_not_trigger_exit_logic(tmp_path):
+def test_slow_snapshot_still_reaches_exit_logic(tmp_path):
     ex, clock, seen, calls = tick_rig(tmp_path, '2026-12-23T09:00:00+09:00', 20)
     stale = dict(price=200, receivedAt=clock().isoformat(), readAt=clock().isoformat())
     ex.quote = lambda: stale
     ex.tick()
     assert seen[0] == ('watch', stale)
-    assert seen[1] == ('trade', None, clock(), 540)
+    assert seen[1] == ('trade', stale, clock(), 540)
 
 
 def test_exchange_trade_age_allowance_is_preserved(tmp_path):
@@ -242,6 +243,7 @@ def test_file_and_exchange_age_limits_remain_distinct(tmp_path, file_age, trade_
                              feed_age=15, quote_age=60)
     write_feed(ex.cfg.feed, clock, file_age=file_age, trade_age=trade_age)
     assert ex.quote() is None
+    assert not ex.authorized(live.BUY) and not ex.authorized(live.SELL)
 
 
 @pytest.mark.parametrize('side', [live.BUY, live.SELL])
@@ -257,7 +259,7 @@ def test_read_to_send_delay_is_bounded_even_after_feed_refresh(tmp_path, side):
     assert ex.authorized(side)
     clock.advance(.001)
     write_feed(ex.cfg.feed, clock, price=1200)
-    assert not ex.authorized(side)
+    assert ex.authorized(side) is (side == live.SELL)
 
 
 @pytest.mark.parametrize('side', [live.BUY, live.SELL])
@@ -299,7 +301,7 @@ def test_forty_second_trade_through_practice_order_path(tmp_path, monkeypatch, s
         assert ex.s.open(live.SELL)
 
 
-def test_slow_watch_does_not_apply_an_expired_decision_quote(tmp_path):
+def test_slow_watch_keeps_the_original_decision_quote(tmp_path):
     ex, clock, seen, calls = tick_rig(tmp_path, '2026-12-23T09:00:00+09:00', 0)
 
     def watch(q):
@@ -309,4 +311,4 @@ def test_slow_watch_does_not_apply_an_expired_decision_quote(tmp_path):
     ex.watch = watch
     ex.tick()
     trade = next(x for x in seen if x[0] == 'trade')
-    assert trade[1] is None
+    assert trade[1] == seen[0][1] and not ex.order_quote_fresh(trade[1], clock())

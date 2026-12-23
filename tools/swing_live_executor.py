@@ -34,7 +34,7 @@ SHORT_TRIAL = 'SHORT_TRIAL'     # the user typed an explicit acceptance of a sho
 SHORT_MINUTES = 60              # observed practice minutes that acceptance still needs
 AFTER_TRIAL = 'arm-r4.json'     # R4 approval on a day whose arm.json was the finished one-share test
 RECONCILE_RETRY_DELAY = .35     # Match the broker client's minimum request interval.
-ORDER_QUOTE_MAX_DELAY = 15      # Maximum seconds from reading a decision quote to submitting.
+ORDER_QUOTE_MAX_DELAY = 15      # Buys only: maximum seconds from reading a decision quote to submitting.
 VALUE_REASONS = ('KIS_TRANSPORT_FAILED', 'KIS_INVALID_JSON_RESPONSE', 'KIS_INVALID_RESPONSE_SHAPE', 'pagination')
 
 
@@ -405,14 +405,17 @@ class Executor:
                 return False
         if side == SELL and (not s.qty or not self.sellable):
             return False
-        # The decision quote can age while reconciliation or the final broker guard is running.
+        # The decision quote can age while reconciliation or the final broker guard is running. That blocks new
+        # risk only. A slow broker must not hold back an exit, whose feed was just checked again and whose limit
+        # already caps the price.
         now = self.clock()
         minute = now.hour*60+now.minute
         return (now.date().isoformat() == self.day and self.opened <= minute < self.close
                 and (side != BUY or minute <= self.last)
                 and not os.path.lexists(self.cfg.root/'KILL')
-                and self.order_quote_fresh(q, now)
-                and (self.order_quote is None or self.order_quote_fresh(self.order_quote, now))
+                and q is not None
+                and (side == SELL or self.order_quote_fresh(q, now)
+                     and (self.order_quote is None or self.order_quote_fresh(self.order_quote, now)))
                 and q['vi'] is False and q['halted'] is False)
 
     def look(self, now):
@@ -756,7 +759,7 @@ class Executor:
             stale = self.policy == ONE_SHARE and seconds(now, o.at) >= cfg.chase
             if hard or stop or s.plan is None or o.plan != s.plans or stale:
                 self.cancel(o, now)
-        if not hard and not stop and not wait and not s.unresolved:
+        if not hard and not stop and not wait and not s.unresolved and self.order_quote_fresh(q, self.clock()):
             self.buys(q, now)
 
     # Writes
@@ -799,6 +802,8 @@ class Executor:
             # No POST. Reconcile the account and re-evaluate the guards before another intent.
             self.ledger.log('closed', id=order, state='not_submitted', reason='PRE_SEND_GUARD')
             self.ok, self.checked = None, None
+            if self.unknown_since is None:
+                self.unknown_since = self.clock()
             self.after[side] = self.clock()+timedelta(seconds=10)
             return False
         except h.BrokerRejected as exc:
@@ -899,13 +904,13 @@ class Executor:
             self.watch(q)
             # A final boundary crossed during the query is reconciled on the next tick.
             if not final and minute < final_at:
-                trade_q = q if self.order_quote_fresh(q, self.clock()) else None
-                self.order_quote = trade_q
+                fresh = self.order_quote_fresh(q, self.clock())
+                self.order_quote = q
                 try:
-                    self.trade(trade_q, now, minute)
+                    self.trade(q, now, minute)
                 finally:
                     self.order_quote = None
-                if (self.mode == PRACTICE and trade_q and self.ok and self.row and self.observed != minute
+                if (self.mode == PRACTICE and fresh and self.ok and self.row and self.observed != minute
                         and self.opened <= minute <= self.last):
                     self.ledger.log('observed', minute=minute)
                     self.observed = minute
