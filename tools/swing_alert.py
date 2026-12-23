@@ -405,6 +405,19 @@ def decision(at, opened):
     return {}
 
 
+def daily_review(at):
+    """Report review separately from a failed report job. Never expose ledger details."""
+    try:
+        data = read(LIVE/at.date().isoformat()/'daily.json')
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return {'daily.read': 'OCI 마감 보고를 읽지 못했습니다.'}
+    if data.get('date') == at.date().isoformat() and data.get('state') == 'REVIEW':
+        return {'daily.review': 'OCI 마감 보고에 확인할 항목이 있습니다. 잔고와 주문 기록을 확인하십시오.'}
+    return {}
+
+
 def faults(at):
     found = health(at)
     if os.environ.get('PRISM_SWING_UNTRACKED') == '1':
@@ -417,6 +430,7 @@ def faults(at):
         now = at.strftime('%H:%M')
         found.update(executor(at, session['open'] <= now < session['close']))
         found.update(decision(at, now >= session['open']))
+        found.update(daily_review(at))
     return found
 
 

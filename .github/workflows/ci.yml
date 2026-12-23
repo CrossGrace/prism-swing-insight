@@ -38,7 +38,7 @@ jobs:
         shell: bash
         run: |
           python -m pip install pycryptodome 'websockets>=14' PyYAML
-          python -m pytest --confcutdir=tests -q tests/test_swing_preflight.py tests/test_swing_alert.py
+          python -m pytest --confcutdir=tests -q tests/test_swing_preflight.py tests/test_swing_alert.py tests/test_swing_daily_review.py tests/test_swing_session.py
           python -m pytest --confcutdir=tests -q tests/test_swing_live_*.py
           python -m pytest --confcutdir=tests -q tests/test_swing_feed*.py
       - name: Offline Swing research and practice parity on synthetic inputs
