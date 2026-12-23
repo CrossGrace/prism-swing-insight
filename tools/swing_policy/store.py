@@ -105,7 +105,8 @@ def choose(db, key, expected):
                 warning='비용 차감 후 손실 또는 낙폭 한도 초과' if item['grade'] == '탈락' else None)
 
 
-GAP_REASONS = frozenset(('CLOSE_INPUT_MISSING', 'PLAN_MISSING', 'STATUS_MISSING', 'CLOSE_INCOMPLETE', 'PLAN_LATE'))
+GAP_REASONS = frozenset(('CLOSE_INPUT_MISSING', 'PLAN_MISSING', 'STATUS_MISSING', 'CLOSE_INCOMPLETE', 'PLAN_LATE',
+                         'PLAN_UNFINISHED'))
 
 
 def seal_shadow(body):

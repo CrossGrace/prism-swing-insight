@@ -16,6 +16,8 @@ from .store import choose, lookup, register, selection, shadow, shadow_gap, shad
 
 STATE = Path.home()/'.local/state'
 ROOT = STATE/'prism-swing-policy'
+READY = ('PAPER_READY', 'ALREADY_SAVED')
+UNFINISHED = ('RUNNING', 'FAILED', 'INCOMPLETE')
 REPLAY = Path(__file__).with_name('replay.mjs')
 
 
@@ -105,7 +107,7 @@ def saved_day(day, at):
     plan = read_local(paper/'sessions'/day/'plan.json', 'PLAN_MISSING')
     status = read_local(paper/'status'/day/'decision.json', 'STATUS_MISSING')
     completed = datetime.fromisoformat(plan['completed'])
-    require(status['date'] == plan['date'] == day and status['status'] in ('PAPER_READY', 'ALREADY_SAVED')
+    require(status['date'] == plan['date'] == day and status['status'] in READY+UNFINISHED
             and plan['mode'] == 'PAPER_ONLY' and plan['decisionEligible'] is False
             and plan['priorClose'] == row['priorCompleteClose'] and completed.tzinfo is not None
             and local_day(plan['completed']) == day and completed <= at, 6, '장전 판단을 검증할 수 없습니다.')
@@ -117,6 +119,9 @@ def saved_day(day, at):
     # Classify only structurally valid evidence. Corruption must never become a gap.
     if incomplete:
         raise MissingInput('CLOSE_INCOMPLETE')
+    if status['status'] in UNFINISHED:
+        # The planner stopped before confirming its own result. Never use that plan.
+        raise MissingInput('PLAN_UNFINISHED')
     if completed >= datetime.fromisoformat(day+'T08:50:00+09:00'):
         raise MissingInput('PLAN_LATE')
     return dict(row, answer=answer, ids=plan['ids'])
@@ -167,7 +172,8 @@ def dispatch(args, at, root):
         require(ID.fullmatch(args.id))
     cmd = args.command
     busy = '08:30' <= at.strftime('%H:%M') <= '15:40'
-    policy = read_submission(args.file) if cmd == 'register' else None
+    # The launcher changes directory, so resolve a relative file where the user typed it.
+    policy = read_submission(Path(os.environ.get('PRISM_SWING_CWD', '.'))/args.file) if cmd == 'register' else None
     with transaction(root) as db:
         if cmd == 'register':
             return register(db, policy, compute, busy)

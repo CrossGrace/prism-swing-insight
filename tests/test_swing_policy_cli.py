@@ -2,6 +2,8 @@
 from copy import deepcopy
 from datetime import datetime
 import json
+import os
+from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
@@ -401,6 +403,53 @@ def test_late_plan_is_never_used_or_persisted_for_today(tmp_path, monkeypatch, c
     assert json.loads(records()[1][2])['reason'] == 'PLAN_LATE'
     assert result['start'] == days[2] and result['dates'] == [days[2]]
     assert calls == [[days[0]], [days[2]]]
+
+
+@pytest.mark.parametrize('state', ['RUNNING', 'FAILED', 'INCOMPLETE'])
+def test_unfinished_plan_status_does_not_block_later_days(tmp_path, monkeypatch, state):
+    days = ['2026-12-23', '2026-12-24', '2026-12-28']
+    run, records, calls = shadow_harness(tmp_path, monkeypatch, days)
+    for day in days:
+        paths = synthetic_shadow_day(cli.STATE, day)
+        if day == days[1]:
+            paths[2].write_text(json.dumps(dict(date=day, status=state)))
+    run(days[0])
+    before = records()
+    pending = run(days[1])
+    assert pending['status'] == 'PENDING' and pending['reason'] == 'PLAN_UNFINISHED'
+    assert records() == before
+    result = run(days[2])
+    assert json.loads(records()[1][2])['reason'] == 'PLAN_UNFINISHED'
+    assert result['start'] == days[2] and result['dates'] == [days[2]]
+    assert calls == [[days[0]], [days[2]]]
+
+
+@pytest.mark.parametrize('state', ['CLOSED', 'UNKNOWN', '', None, 1])
+def test_unexpected_plan_status_still_stops(tmp_path, monkeypatch, state):
+    days = ['2026-12-23', '2026-12-24']
+    run, records, _ = shadow_harness(tmp_path, monkeypatch, days)
+    paths = synthetic_shadow_day(cli.STATE, days[0])
+    paths[2].write_text(json.dumps(dict(date=days[0], status=state)))
+    synthetic_shadow_day(cli.STATE, days[1])
+    with pytest.raises(Failure):
+        run(days[0])
+    assert records() == []
+
+
+def test_launcher_resolves_a_relative_file_where_it_was_typed(tmp_path):
+    launcher = Path(cli.__file__).with_name('prism-swing')
+    (tmp_path/'bad.json').write_text('{"schema":"other"}')
+    home = tmp_path/'home'
+    home.mkdir()
+    env = dict(os.environ, HOME=str(home), PYTHONDONTWRITEBYTECODE='1')
+    def call(name):
+        return subprocess.run([str(launcher), 'policy', 'register', name, '--json'],
+                              cwd=tmp_path, env=env, text=True, capture_output=True, timeout=30)
+    seen, absent = call('bad.json'), call('absent.json')
+    absolute = call(str(tmp_path/'bad.json'))
+    assert (seen.returncode, seen.stdout) == (absolute.returncode, absolute.stdout)
+    assert seen.returncode == 2
+    assert absent.returncode == 2 and absent.stdout != seen.stdout
 
 
 def test_current_pending_can_complete_without_sealing_gap(tmp_path, monkeypatch):
