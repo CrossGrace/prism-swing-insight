@@ -27,6 +27,11 @@ KEYS = ('PRISM_SWING_ALERTS', 'OPS_ALERT_BOT_TOKEN', 'OPS_ALERT_CHAT_ID')
 REPEAT = timedelta(hours=6)  # Same interval as tools/ops_watchdog.py.
 HOURLY_LIMIT = 6
 STALE = timedelta(minutes=5)
+RECONCILE_DELAY = timedelta(minutes=2)
+CRITICAL = frozenset(('live', 'live.halt', 'live.limit', 'live.order', 'live.reconcile',
+                      'live.stale', 'live.error'))
+CRITICAL_ATTEMPTS = 3  # Includes the first attempt.
+CRITICAL_WINDOW = timedelta(minutes=5)
 LABELS = {
     'auth': '한투 인증', 'firstAuth': '08:05 한투 인증', 'account': '계좌 조회', 'firstBalance': '08:05 잔고 조회',
     h.OCI: 'OCI홀딩스 시세', 'services': '서비스·예약', 'storage': '시세 DB·백업', 'gui': '대시보드',
@@ -129,13 +134,80 @@ def title(at):
     return f'[PRISM 스윙] {at:%m/%d %H:%M}'
 
 
-def test(at, sender=None):
+def critical(key):
+    """Safety incidents have a separate delivery budget from routine alerts."""
+    return key in CRITICAL
+
+
+def suppress(state, at, kind, keys, reason):
+    """Keep a bounded record of skipped sends, including the affected keys."""
+    entry = dict(at=at.isoformat(timespec='seconds'), kind=kind, keys=sorted(keys), reason=reason)
+    state['suppressed'] = [*state.get('suppressed', []), entry][-200:]
+
+
+def critical_history(state, at):
+    failures = []
+    for f in state.get('criticalFailures', []):
+        try:
+            if (f['key'] in CRITICAL and f['phase'] in ('fault', 'recovery')
+                    and at-datetime.fromisoformat(f['at']) < CRITICAL_WINDOW):
+                failures.append(f)
+        except (KeyError, TypeError, ValueError):
+            continue
+    state['criticalFailures'] = failures
+    return failures
+
+
+def reset_critical_attempts(state, at, faults):
+    """A resolved incident can alert immediately if it starts again."""
+    state['criticalFailures'] = [f for f in critical_history(state, at)
+                                 if (f['key'] in faults) == (f['phase'] == 'fault')]
+
+
+def critical_ready(state, at, keys, phase):
+    """Limit repeated failed attempts independently for each incident and phase."""
+    failures = critical_history(state, at)
+    keys = list(keys)
+    blocked = [k for k in keys if sum(f['key'] == k and f['phase'] == phase
+                                     for f in failures) >= CRITICAL_ATTEMPTS]
+    if blocked:
+        suppress(state, at, 'critical', blocked, 'critical_retry_limit')
+    return [k for k in keys if k not in blocked]
+
+
+def critical_result(state, at, keys, phase, ok):
+    """A confirmed send clears this phase's failures, allowing later incidents."""
+    keys = set(keys)
+    failures = state.get('criticalFailures', [])
+    if ok:
+        failures = [f for f in failures if f['key'] not in keys or f['phase'] != phase]
+    else:
+        failures = [*failures, *(dict(at=at.isoformat(timespec='seconds'), key=k, phase=phase)
+                                  for k in sorted(keys))]
+    state['criticalFailures'] = failures
+
+
+def legacy_reconcile(text):
+    """Discard old unconfirmed alerts without announcing a false recovery."""
+    return isinstance(text, str) and text.endswith('의 잔고 대조 결과를 확인하지 못했습니다.')
+
+
+def routine_count(state, at):
+    return sum(d['kind'] != 'critical' and at-datetime.fromisoformat(d['at']) < timedelta(hours=1)
+               for d in state['deliveries'])
+
+
+def test(at, sender=None, *, outcome=None):
     """Send the daily test once. Only a confirmed delivery counts."""
     with record() as state:
         if tested(state, at) is True:
             return True
-        if sum(d['kind'] == 'test' and at-datetime.fromisoformat(d['at']) < timedelta(hours=1)
-               for d in state['deliveries']) >= HOURLY_LIMIT:
+        tests = sum(d['kind'] == 'test' and at-datetime.fromisoformat(d['at']) < timedelta(hours=1)
+                    for d in state['deliveries'])
+        if tests >= HOURLY_LIMIT:
+            suppress(state, at, 'test', [], 'hourly_limit')
+            if outcome is not None:
+                outcome['limited'] = True
             return False
         return deliver(
             state, at, 'test', [], title(at)+'\n오늘 알림 시험입니다. 장애가 생기면 이 대화방으로 알려 드립니다.', sender)
@@ -157,38 +229,73 @@ def tested(state, at):
     return None
 
 
-def update(faults, at, sender=None):
-    """Send new faults and recoveries as one message. An unconfirmed message is retried on the next run."""
+def update(faults, at, sender=None, *, outcome=None):
+    """Send urgent and routine changes separately, with independent retry budgets."""
     if channel():
         return False
     day = at.date().isoformat()
     with record() as state:
+        reset_critical_attempts(state, at, faults)
         # Yesterday's decision or executor state did not recover just because the date changed.
         active = state['active'] = {k: v for k, v in state['active'].items()
                                     if v['day'] == day or k.startswith('health')}
+        if 'live.reconcile' in active and legacy_reconcile(active['live.reconcile']['text']):
+            del active['live.reconcile']
         fresh = {k: text for k, text in faults.items() if k not in active or active[k]['text'] != text
                  or k != 'preflight' and at-datetime.fromisoformat(active[k]['at']) >= REPEAT}
         gone = [k for k in active if k not in faults and k != 'preflight']
-        if not fresh and not gone:
-            return True
-        recent = [d for d in state['deliveries'] if at-datetime.fromisoformat(d['at']) < timedelta(hours=1)]
-        # Reserve room for a new live incident, but never retry it without a cap.
-        urgent = any(k.startswith('live') for k in fresh)
-        if len(recent) >= (HOURLY_LIMIT if urgent else HOURLY_LIMIT-1):
-            return False
-        lines = [text if k == 'preflight' else '[장애] '+text for k, text in fresh.items()]
-        lines += ['[복구] '+active[k]['text'] for k in gone]
-        ok = deliver(state, at, 'fault', [*fresh, *gone], '\n'.join([title(at), *lines]), sender)
-        if ok:
-            active.update({k: dict(text=text, day=day, at=at.isoformat(timespec='seconds'))
-                           for k, text in fresh.items()})
-            for k in gone:
-                del active[k]
-        return ok
+        result = True
+        for urgent in (True, False):
+            new = {k: text for k, text in fresh.items() if critical(k) == urgent}
+            recovered = [k for k in gone if critical(k) == urgent]
+            if urgent:
+                ready = critical_ready(state, at, new, 'fault')
+                ready_recovered = critical_ready(state, at, recovered, 'recovery')
+                if outcome is not None and (len(ready) != len(new) or len(ready_recovered) != len(recovered)):
+                    outcome['limited'] = True
+                new = {k: new[k] for k in ready}
+                recovered = ready_recovered
+            if not new and not recovered:
+                continue
+            if not urgent and routine_count(state, at) >= HOURLY_LIMIT:
+                suppress(state, at, 'fault', [*new, *recovered], 'hourly_limit')
+                if outcome is not None:
+                    outcome['limited'] = True
+                # A recorded rate limit is an expected skip, not a failed delivery.
+                continue
+            lines = [text if k == 'preflight' else '[장애] '+text for k, text in new.items()]
+            lines += ['[복구] '+active[k]['text'] for k in recovered]
+            ok = deliver(state, at, 'critical' if urgent else 'fault', [*new, *recovered],
+                         '\n'.join([title(at), *lines]), sender)
+            if urgent:
+                critical_result(state, at, new, 'fault', ok)
+                critical_result(state, at, recovered, 'recovery', ok)
+            if ok:
+                active.update({k: dict(text=text, day=day, at=at.isoformat(timespec='seconds'))
+                               for k, text in new.items()})
+                for k in recovered:
+                    del active[k]
+            else:
+                result = False
+        return result
 
 
 def recent(value, at, limit):
     return timedelta(seconds=-5) <= at-datetime.fromisoformat(value) <= limit
+
+
+def reconcile_unconfirmed(value, at):
+    """Require the executor's continuous-unknown clock and a recent check."""
+    if not isinstance(value, dict) or 'ok' not in value or value['ok'] is not None:
+        return False
+    try:
+        since = datetime.fromisoformat(value['since'])
+        checked = datetime.fromisoformat(value['at'])
+        return (since.tzinfo is not None and checked.tzinfo is not None
+                and checked-since >= RECONCILE_DELAY and at-since >= RECONCILE_DELAY
+                and recent(value['at'], at, STALE))
+    except (ValueError, KeyError, TypeError):
+        return False
 
 
 def health(at):
@@ -238,10 +345,11 @@ def executor(at, trading):
             found['live.error'] = name+'가 반복 오류로 매수를 멈췄습니다. 잔고 대조 후 매도만 허용합니다.'
         if data['limits']['hit'] is not None:
             found['live.limit'] = name+'가 손실 한도에 걸렸습니다.'
-        if data['lastReconcile'] and data['lastReconcile']['ok'] is False:
+        comparison = data['lastReconcile']
+        if comparison and comparison['ok'] is False:
             found['live.reconcile'] = name+'의 잔고가 내부 기록과 다릅니다.'
-        elif trading and (not data['lastReconcile'] or data['lastReconcile']['ok'] is not True):
-            found['live.reconcile'] = name+'의 잔고 대조 결과를 확인하지 못했습니다.'
+        elif trading and reconcile_unconfirmed(comparison, at):
+            found['live.reconcile_pending'] = name+'의 잔고 대조 결과를 2분 이상 확인하지 못했습니다.'
         if any(str(o['state']).lower() == 'unknown' for o in data['openOrders']):
             found['live.order'] = name+'의 주문 결과를 확인하지 못했습니다.'+(
                 ' 모의 주문 기록을 확인하십시오.' if practice else ' 증권사 앱에서 주문을 확인하십시오.')
@@ -312,14 +420,14 @@ def faults(at):
     return found
 
 
-def check(at, sender=None):
+def check(at, sender=None, *, outcome=None):
     found = faults(at)
     for text in found.values():
         print(clean(text))
-    ok = update(found, at, sender)
+    ok = update(found, at, sender, outcome=outcome)
     # Retry on the existing timer only after today's first test. Preserve disabled-by-default.
     if channel() is None and tested(load(), at) is False:
-        return test(at, sender) and ok
+        return test(at, sender, outcome=outcome) and ok
     return ok
 
 
@@ -329,8 +437,14 @@ def main():
     action = parser.parse_args().action
     os.umask(0o077)
     at = datetime.now(h.KST)
-    ok = test(at) if action == 'test' else check(at)
-    print('알림 전송을 확인했습니다.' if ok else channel() or '알림을 보내지 못했습니다.')
+    outcome = {}
+    ok = test(at, outcome=outcome) if action == 'test' else check(at, outcome=outcome)
+    if outcome.get('limited'):
+        print('한도 때문에 보내지 않은 알림이 있습니다.')
+        if not ok:
+            print(channel() or '알림을 보내지 못했습니다.')
+    else:
+        print('알림 전송을 확인했습니다.' if ok else channel() or '알림을 보내지 못했습니다.')
     # A disabled channel is the default, not a failed timer. A requested test must confirm delivery.
     return int(not ok and (action == 'test' or channel() is None))
 

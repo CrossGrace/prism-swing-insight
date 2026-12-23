@@ -54,8 +54,10 @@ def test_failure_without_exception_leak_and_rate_limit(sent):
         sent.append(text)
         raise RuntimeError('private')
     for i in range(12):
-        assert not a.update({'live.order':'주문 결과를 확인하지 못했습니다.'}, AT+timedelta(minutes=i), send)
-    assert 1 <= len(sent) <= a.HOURLY_LIMIT
+        result = a.update({'health':'상태 점검을 확인하지 못했습니다.'}, AT+timedelta(minutes=i), send)
+        assert result is (i >= a.HOURLY_LIMIT)
+    assert len(sent) == a.HOURLY_LIMIT
+    assert a.load()['suppressed'][-1]['reason'] == 'hourly_limit'
     assert 'private' not in str(a.load())
 
 
