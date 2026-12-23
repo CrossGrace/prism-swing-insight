@@ -347,13 +347,15 @@ export function holdText(net,hold) {
 }
 
 // Every saved result was measured on the period that was also used to choose the policy.
+const ociStops='실전 R4의 비상 손절 기본값은 평균 매수가 대비 −8%입니다. 6차 매수 후에는 −5% 손절이 먼저 적용됩니다. 모의투자 R4는 비상 손절을 적용하지 않아 결과가 달라질 수 있습니다.';
+
 export function policyNotice(policy,ticker) {
   const own={r4:'R4는 바로 이 OCI홀딩스 기간에서 395,920개 조합을 두 번 비교해 고른 정책입니다.',
     r3:'R3는 바로 이 OCI홀딩스 기간의 자료로 고른 정책입니다.'}[policy];
   const text=policy==='s1'?'S1은 바로 이 삼성전자 기간의 자료로 고른 정책입니다.':
     own && ticker!=='010060'?policy.toUpperCase()+'는 겹치는 기간의 OCI홀딩스 자료로 고른 정책이며, 이 종목에 맞춰 검증한 정책이 아닙니다.':
     own??'과거 자료를 보고 만든 규칙을 같은 과거에 다시 적용한 결과입니다.';
-  return text+' 앞으로의 수익을 뜻하지 않습니다.';
+  return text+(policy==='r4' && ticker==='010060'?' '+ociStops:'')+' 앞으로의 수익을 뜻하지 않습니다.';
 }
 
 const archivedPolicies=new Set(['r3','base','trial','drop','pattern','rebound','flow','daily']);
@@ -472,6 +474,7 @@ export function liveView(run,now) {
   }
 
   if(s.mode==='LIVE') {
+    if(fresh && s.policy==='r4') mode.text+=' '+ociStops;
     if(s.armed!==true) warnings.push('실전 상태인데 당일 승인이 확인되지 않습니다.');
     if(!older && run.preflight?.decision!=='GO') warnings.push('실전 상태인데 사전점검이 통과로 확인되지 않습니다.');
   }
@@ -497,8 +500,7 @@ export function liveView(run,now) {
       p.day===null?'':'보유 '+p.day+'일째'].filter(Boolean).join(' · '));
     const risk=p.stopPrice && p.avg?(p.stopPrice-p.avg)*p.qty:null;
     if(risk!==null) tile('손절 때 예상 손실',change(risk),'손절가 '+money(p.stopPrice)+' · 매수 금액 '+money(cost)+' · 비용 제외',risk<0?'loss':'');
-    else tile('잃을 수 있는 돈',cost===null?unknown:'최대 '+money(cost),p.stopPrice?'손절가 '+money(p.stopPrice):'손절가 기록이 없어 매수 금액 전체로 표시합니다.'+
-      (p.stage && p.stage<6?' R4는 6회째 매수 뒤에 손절가를 정합니다.':''),'warn');
+    else tile('잃을 수 있는 돈',cost===null?unknown:'최대 '+money(cost),p.stopPrice?'손절가 '+money(p.stopPrice):'손절가 기록이 없어 매수 금액 전체로 표시합니다.','warn');
   }
   const sign=n=>n===null?'warn':n<0?'loss':n>0?'gain':'';
   tile('오늘 손익',change(pnl.day),'',sign(pnl.day));
