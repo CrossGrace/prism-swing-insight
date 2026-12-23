@@ -6,11 +6,14 @@ from pathlib import Path
 import signal
 from time import sleep
 
+from research.swing.universe import PRIMARY as DAILY, TARGETS as EXTRA
 from research.swing_news.kis_probe import PROVIDER, QUERY
 from research.swing_news.store import KST, canonical, digest
 from tools.swing_feed_protocol import number, decimal
 
-DAILY = ('010060', '005850', '005930')
+# EXTRA packets are stored only. No prompt, ledger, rule or screen reads them.
+CALLS = 30  # Primary symbols, including the token and one retry.
+EXTRA_CALLS = 18  # Five headline pages and one flow query for each extra symbol.
 WORDS = {
     '010060': ('oci', '폴리실리콘'), '005850': ('에스엘', '자동차부품', '헤드램프'),
     '005930': ('삼성전자', '반도체'), '000660': ('하이닉스', '반도체', 'hbm'),
@@ -177,11 +180,11 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
     folder = root/day
     # Exclusive day reservation prevents a second process/restart resetting the budget.
     folder.mkdir(mode=0o700, parents=True)
-    calls = 0
+    calls, limit = 0, CALLS
 
     def invoke(fn, *args):
         nonlocal calls
-        if calls >= 30 or clock() >= deadline:
+        if calls >= limit or clock() >= deadline:
             raise TimeoutError
         calls += 1
         if timeout is None:
@@ -226,7 +229,7 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
     values, received, empty = {}, {}, set()
     for attempt in range(2):
         if attempt:
-            if not jobs or calls >= 30 or (deadline-clock()).total_seconds() <= 60:
+            if not jobs or calls >= CALLS or (deadline-clock()).total_seconds() <= 60:
                 break
             wait(60)
         if not client.token:
@@ -267,7 +270,34 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
                 pending.append(job)
         jobs = pending
 
-    for code in DAILY:
+    # Finish and persist all primary packets before spending the extra budget.
+    # A failed extra headline query must never create a live packet.
+    def save_extra(code):
+        nonlocal raw_count
+        kind, raw_count, flow = 'titles', 0, (None, None)
+        try:
+            titles = headlines(fetch, code, day, previous)
+            seen = clock()
+            if not titles:
+                diagnostic(kind, code, 'NO_MATCH' if raw_count else 'EMPTY')
+            kind = 'daily'
+            try:
+                flow = previous_value(fetch, previous, code)
+                seen = clock()
+            except Exception as exc:
+                diagnostic(kind, code, failure(exc))
+            kind = 'packet'
+            save(folder/(code+'.json'), packet(code, day, previous, titles, values.get(('daily', None)),
+                                               flow, live=True, received=seen))
+        except Exception as exc:
+            diagnostic(kind, code, failure(exc))
+
+    for code in (*DAILY, *EXTRA):
+        if code in EXTRA:
+            if client.token and clock() < cutoff(day).replace(minute=34, second=45):
+                limit, deadline = CALLS+EXTRA_CALLS, cutoff(day).replace(minute=34, second=45)
+                save_extra(code)
+            continue
         latest = max((at for (_, c), at in received.items() if c in (code, None)), default=None)
         body = packet(code, day, previous, values.get(('titles', code), []),
                       values.get(('daily', None)), values.get(('daily', code), (None, None)),
@@ -302,6 +332,7 @@ def main():
     signal.signal(signal.SIGALRM, timeout)
     # A first pass has at most 20 calls including token issuance. At 2.5s
     # including the client's 1.1s throttle, a punctual run leaves room to retry.
+    # Extra symbols only start after the primary packets are saved.
     return daily(root, previous, health.minute_client(), health.kis, clock, timeout=2.5)
 
 

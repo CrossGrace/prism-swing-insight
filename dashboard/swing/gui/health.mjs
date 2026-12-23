@@ -10,7 +10,7 @@ const titles = {
   close010060:'OCI 종가 대조', close005850:'에스엘 종가 대조',
   collect:'거시 · 기업 자료', company:'에스엘 기업 자료', verify:'원본 검증', decision:'AI 모의 판단',
   paper010060:'OCI 선택 모의', paper005850:'에스엘 선택 모의', paper005930:'삼성전자 선택 모의',
-  early:'판단 전 사전 점검', r3:'R3 비교', r4:'R4 모의 정책', final:'장전 최종 대조', bars:'OCI 장중 분봉 수신',
+  early:'판단 전 사전 점검', r3:'R3 비교', r4:'R4 모의 정책', final:'장전 최종 대조', bars:'OCI 장중 분봉 수신', research:'연구 3종목 · 분봉, 일봉, 장전 제목',
 };
 const help = {
   checked:'검사를 통과했습니다.', timeout:'응답이 지연됐습니다. 서비스 연결을 확인하십시오.',

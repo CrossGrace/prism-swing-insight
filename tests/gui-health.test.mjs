@@ -18,6 +18,23 @@ function sample() {
   return {version:1, date:at.slice(0,10), at, rows, session:true};
 }
 
+test('research storage warns on its own without symbols, codes or paper eligibility', () => {
+  const d=sample(), check=()=>projectHealth(d,now);
+  assert.equal(check().rows.research,undefined);
+  const row={state:'warn',reason:'incomplete',at,lastOk:null,ms:1,
+    values:{count:2,total:3,day:'2026-12-18',symbols:{'000660':{error:'private'}}}};
+  d.rows.research=row;
+  assert.deepEqual(check().rows.research.values,{count:2,total:3,day:'2026-12-18'});
+  assert.equal(check().state,'warn');
+  assert.equal(check().paperReady,true);
+  assert.doesNotMatch(JSON.stringify(check()),/000660|private/);
+  assert.equal(check().issues,1);
+  Object.assign(row,{state:'ok',reason:'partial'});
+  assert.equal(check().issues,0);
+  Object.assign(row,{reason:'free text'});
+  assert.equal(check().rows.research.state,'unknown');
+});
+
 test('health requires all penny quotes, independently verifies OCI and expires', () => {
   const d = sample(), check = () => projectHealth(d,now);
   assert.equal(check().count,3);
