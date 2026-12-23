@@ -116,6 +116,9 @@ function readinessIssues(d){
     .map(id=>({id,row:rows[id]}));
 }
 export function readiness(d){
+  return '모의 '+paperState(d);
+}
+function paperState(d){
   if(d.stale||d.calendarUnknown)return '미확인';
   if(!d.session)return '휴장';
   if(d.paperReady)return '통과';
@@ -215,7 +218,7 @@ function showEvidence(add,body,data,panel,opened){
     add(body,'p','한국 시간 기준입니다. 모의 판단과 매매에는 사용하지 않습니다.','health-note');
   }
   if(!s)return;
-  add(body,'h3',summaryText(s)+' · OCI 모의 '+readiness(data));
+  add(body,'h3',summaryText(s)+' · OCI '+readiness(data));
   const table=add(body,'section',null,'evidence');
   const keys=Object.keys(names);
   const header=add(table,'div',null,'evidence-row');
@@ -289,7 +292,7 @@ export function mountHealth(add) {
     const quick=data?.rows?.quick?.state??'unknown';
     const checkedAt=data?.system?.at??data?.at;
     add(title,'span',label+(checkedAt?' · '+checkedAt.slice(11,16)+' KST':''));
-    add(title,'span',summaryText(data?.paperSummary)+(data?' · OCI 모의 '+readiness(data):''));
+    add(title,'span',summaryText(data?.paperSummary)+(data?' · OCI '+readiness(data):''));
     add(title,'small','MCP '+states[mcp]+' · 외부 '+states[quick]);
     if(data?.orderSchedule?.state!=='EXPIRED')add(title,'span',orderText(data?.orderSchedule),'order-line');
     const scroll=panel.scrollTop;
@@ -361,7 +364,7 @@ export function mountHealth(add) {
         if (focused === id) head.focus({preventScroll:true});
       }
     }
-    group('OCI 모의 준비 · '+readiness(data), ['close010060','010060']);
+    group('OCI 모의 준비 · '+paperState(data), ['close010060','010060']);
     if(!data.stale&&data.session&&!data.paperReady){
       const issues=readinessIssues(data);
       if(issues.length){

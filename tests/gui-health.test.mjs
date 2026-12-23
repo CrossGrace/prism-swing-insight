@@ -284,16 +284,16 @@ test('pre-decision checks have a readable cause and retain real faults',async()=
 test('OCI readiness explains the actual blockers and never hides a failure behind waiting',async()=>{
   const {readiness}=await import('../dashboard/swing/gui/health.mjs');
   const d=projectHealth(sample(),now);
-  assert.equal(readiness(d),'통과');
+  assert.equal(readiness(d),'모의 통과');
   Object.assign(d.rows['010060'],{state:'wait',reason:'emptyBook'});
   d.paperReady=false;
   assert.match(readiness(d),/보류.*OCI홀딩스/);
   Object.assign(d.rows.final,{state:'wait',reason:'waiting'});
   Object.assign(d.rows.verify,{state:'error',reason:'invalid'});
   assert.match(readiness(d),/원본 검증/);
-  assert.doesNotMatch(readiness(d),/^대기/);
+  assert.doesNotMatch(readiness(d),/^모의 대기/);
   d.stale=true;
-  assert.equal(readiness(d),'미확인');
+  assert.equal(readiness(d),'모의 미확인');
 });
 
 test('private session ledger proves a clean end and only confirms an approved r4 capital',async t=>{
