@@ -247,6 +247,7 @@ def broker_check(cfg, consent, now):
     day = now.astimezone(KST).date().isoformat()
     record = last_live(cfg.root, day)
     exposure = exposed(cfg.root, day, lambda: now)
+    carried = carried_position(cfg.root, record, exposure, cfg.policy, lambda: now)
     reader = KisReader()  # Its transport permits only inquiries and OAuth.
     require(binding(cfg.root, reader) == consent['binding'], 'ACCOUNT_BINDING')
 
@@ -257,11 +258,36 @@ def broker_check(cfg, consent, now):
         require(isinstance(rows, list), 'BROKER_ORDERS_UNKNOWN')
         return sum(h.number(row['psbl_qty']) > 0 for row in rows)
 
-    observe_account(reader, pending, h.inquiry_ids, reconcile, record, exposure, day)
+    observe_account(reader, pending, h.inquiry_ids, reconcile, record, carried, day)
 
 
-def observe_account(reader, pending, account_ids, reconcile, record, exposure, day):
-    """Reject changing snapshots, any open order and even a matched holding."""
+def carried_position(root, record, exposure, policy, clock):
+    """The one position the next session will take over, or None when the account should be flat.
+
+    The status file was written by the running version. The ledger is replayed by this
+    version, so equal values show that the new code continues the same position.
+    """
+    position = record['position'] if record else None
+    if position is None:
+        require(not exposure, 'UNMATCHED_HOLDING')
+        return None
+    from tools.swing_live_ledger import LIVE, Ledger
+
+    book = f'{LIVE}/{policy}'
+    require(record['mode'] == LIVE and record['policy'] == policy and exposure == [book], 'UNMATCHED_HOLDING')
+    ledger = Ledger(root / record['date'], book, clock)
+    state = ledger.state
+    require(state.session and state.position and not (ledger.torn or state.halt or state.open() or state.unresolved),
+            'HOLDING_UNRESOLVED')
+    kept = state.position
+    require(type(kept['qty']) is int and kept['qty'] > 0 and
+            all(kept[name] == position[name] for name in ('qty', 'stage')) and
+            abs(kept['avg'] - position['avg']) <= 1e-6 * kept['avg'], 'HOLDING_REPLAY')
+    return kept
+
+
+def observe_account(reader, pending, account_ids, reconcile, record, carried, day):
+    """Reject changing snapshots, any open order and a holding the records do not explain."""
     first = pending()
     holding = reader.holding()
     open_count = reader.open_orders(day)
@@ -271,8 +297,7 @@ def observe_account(reader, pending, account_ids, reconcile, record, exposure, d
             and holding == second_holding, 'BROKER_CHANGED_OR_OPEN')
     ok, _ = reconcile(holding, open_count, record, day)
     require(ok is True, 'POSITION_MISMATCH')
-    require(not exposure and holding[0] == 0 and (record is None or record['position'] is None),
-            'HOLDING_PRESENT')
+    require(holding[0] == (carried['qty'] if carried else 0), 'UNMATCHED_HOLDING')
 
 
 def run(action, root, old, new, proof, production):

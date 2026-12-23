@@ -28,6 +28,10 @@ assert prop('prism-oci-live.service','ActiveState')=='inactive'
 assert prop('prism-oci-live.timer','UnitFileState')=='disabled'
 assert prop('prism-oci-live.timer','ActiveState')=='inactive'
 assert prop('prism-oci-practice.timer','UnitFileState')=='enabled'
+for short in ['feed','practice','live']:
+    if short=='live':
+        file_check()
+    else: loaded_check()
 print('live disabled')
 """
     (tmp_path / 'guard-ops-source.py').write_text(source)
@@ -181,26 +185,115 @@ def compare(holding, count, record, day):
     return holding[0] == expected and count == 0, 'synthetic'
 
 
-def test_account_requires_flat_and_matching_records():
-    reader = FakeReader([(0, None), (0, None)])
-    guard.observe_account(reader, lambda: 0, lambda: reader.ids, compare, None, [], '2027-01-04')
-    reader = FakeReader([(1, 100), (1, 100)])
-    with fails('HOLDING_PRESENT'):
-        guard.observe_account(reader, lambda: 0, lambda: reader.ids, compare,
-                              {'position': {'qty': 1}}, ['live'], '2027-01-04')
-    reader = FakeReader([(1, 100), (1, 100)])
-    with fails('POSITION_MISMATCH'):
-        guard.observe_account(reader, lambda: 0, lambda: reader.ids, compare, None, [], '2027-01-04')
+def observe(held, record=None, carried=None):
+    reader = FakeReader([held, held])
+    guard.observe_account(reader, lambda: 0, lambda: reader.ids, compare, record, carried, '2027-01-04')
 
 
-@pytest.mark.parametrize('case', ['pending', 'orders', 'holding', 'identity', 'exposure'])
-def test_account_unknown_or_changed_is_blocked(case):
-    reader = FakeReader([(0, None), (1, 100) if case == 'holding' else (0, None)],
-                        orders=1 if case == 'orders' else 0)
-    with fails('HOLDING_PRESENT' if case == 'exposure' else 'BROKER_CHANGED_OR_OPEN'):
+def test_account_is_flat_or_holds_exactly_the_recorded_position():
+    observe((0, None))
+    record = {'position': {'qty': 3}}
+    observe((3, 100), record, {'qty': 3})
+    for held, saved, carried, code in (
+            ((1, 100), None, None, 'POSITION_MISMATCH'), ((0, None), record, {'qty': 3}, 'POSITION_MISMATCH'),
+            ((3, 100), record, None, 'UNMATCHED_HOLDING'), ((3, 100), record, {'qty': 2}, 'UNMATCHED_HOLDING')):
+        with fails(code):
+            observe(held, saved, carried)
+
+
+@pytest.mark.parametrize('carried', [None, {'qty': 1}])
+@pytest.mark.parametrize('case', ['pending', 'orders', 'holding', 'identity'])
+def test_account_unknown_or_changed_is_blocked(case, carried):
+    held = (1, 100) if carried else (0, None)
+    record = {'position': carried} if carried else None
+    reader = FakeReader([held, (2, 100) if case == 'holding' else held], orders=1 if case == 'orders' else 0)
+    with fails('BROKER_CHANGED_OR_OPEN'):
         guard.observe_account(reader, lambda: 1 if case == 'pending' else 0,
                               lambda: ('other',) if case == 'identity' else reader.ids,
-                              compare, None, ['live'] if case == 'exposure' else [], '2027-01-04')
+                              compare, record, carried, '2027-01-04')
+
+
+NIGHT = moment('2026-12-24T16:00:00')
+
+
+def held_ledger(root, open_order=False, halt=False):
+    """Two filled buys of the live R4 book and the status file the running version published."""
+    from tools.swing_live_ledger import Ledger
+    from tools.swing_live_policy import engine
+
+    folder = root / '2026-12-24'
+    folder.mkdir(parents=True)
+    ledger = Ledger(folder, 'LIVE/r4', lambda: NIGHT)
+    ledger.log('session', date='2026-12-24', cash=10_000_000, realized=0, position=None, **engine('costs'))
+    ledger.log('plan', anchor=100_000, weights=[10, 10, 10, 20, 20, 30], signal=None)
+    for stage, (limit, qty) in enumerate(((90_000, 11), (89_300, 11)), 1):
+        ledger.log('intent', id=f'b{stage}', side='buy', stage=stage, limit=limit, qty=qty, reason='ENTRY', plan=1)
+        ledger.log('accepted', id=f'b{stage}')
+        if not open_order or stage == 1:
+            ledger.log('fill', id=f'b{stage}', filled=qty, amount=limit*qty)
+    if halt:
+        ledger.log('halt', reason='MISMATCH')
+    p = ledger.state.position
+    return dict(date='2026-12-24', mode='LIVE', policy='r4', openOrders=[],
+                position=dict(qty=p['qty'], avg=p['avg'], stage=p['stage'], stopPrice=None, day=1))
+
+
+def carried(root, record, exposure=('LIVE/r4',)):
+    return guard.carried_position(root, record, list(exposure), 'r4', lambda: NIGHT)
+
+
+def test_new_version_continues_the_recorded_position(tmp_path):
+    from tools.swing_live_ledger import exposed
+    from tools.swing_preflight import reconcile
+
+    record = held_ledger(tmp_path)
+    books = exposed(tmp_path, '2026-12-24', lambda: NIGHT)
+    kept = carried(tmp_path, record, books)
+    assert (kept['qty'], kept['stage'], kept['entry'], kept['anchor']) == (22, 2, '2026-12-24', 100_000)
+    held = (22, record['position']['avg'])
+    reader = FakeReader([held, held])
+    guard.observe_account(reader, lambda: 0, lambda: reader.ids, reconcile, record, kept, '2026-12-24')
+    assert guard.carried_position(tmp_path, None, [], 'r4', lambda: NIGHT) is None
+    assert carried(tmp_path, dict(record, position=None), ()) is None
+    with fails('UNMATCHED_HOLDING'):
+        guard.carried_position(tmp_path, None, ['LIVE/r4'], 'r4', lambda: NIGHT)
+
+
+@pytest.mark.parametrize('change', [
+    dict(mode='HALTED'), dict(mode='DRY_RUN'), dict(policy='one-share-test'), dict(position=None),
+    dict(exposure=()), dict(exposure=('LIVE/one-share-test',)), dict(exposure=('LIVE/r4', 'LIVE/one-share-test'))])
+def test_holding_outside_the_live_book_is_blocked(tmp_path, change):
+    record = held_ledger(tmp_path)
+    exposure = change.pop('exposure', ('LIVE/r4',))
+    with fails('UNMATCHED_HOLDING'):
+        carried(tmp_path, dict(record, **change), exposure)
+
+
+@pytest.mark.parametrize('field,value', [('qty', 21), ('stage', 1), ('avg', 80_000)])
+def test_holding_read_differently_by_the_new_version_is_blocked(tmp_path, field, value):
+    record = held_ledger(tmp_path)
+    record['position'][field] = value
+    with fails('HOLDING_REPLAY'):
+        carried(tmp_path, record)
+
+
+@pytest.mark.parametrize('case', ['open', 'halt', 'torn'])
+def test_unresolved_holding_is_blocked(tmp_path, case):
+    record = held_ledger(tmp_path, open_order=case == 'open', halt=case == 'halt')
+    if case == 'torn':
+        with (tmp_path / '2026-12-24' / 'events.jsonl').open('a') as stream:
+            stream.write('{"type":')
+    with fails('HOLDING_UNRESOLVED'):
+        carried(tmp_path, record)
+
+
+def test_unset_condition_is_read_as_empty_but_other_missing_values_are_not(monkeypatch):
+    from tools import swing_wave_timer as timer
+
+    monkeypatch.setattr(timer.subprocess, 'run', lambda *a, **k: SimpleNamespace(returncode=0, stdout='ExecStart=x\n'))
+    assert timer.properties('unit', ('ExecStart', 'ExecCondition')) == dict(ExecStart='x', ExecCondition='')
+    with fails('TIMER_PROPERTY'):
+        timer.properties('unit', ('ExecStart', 'DropInPaths'))
 
 
 def test_services_must_be_stopped_and_pinned(monkeypatch, tmp_path):
@@ -476,7 +569,7 @@ def test_broker_adapter_uses_bound_read_only_inquiries(monkeypatch, tmp_path):
     install_module(monkeypatch, 'swing_live_ledger', exposed=lambda *a: [])
     install_module(monkeypatch, 'swing_preflight', KisReader=Reader, last_live=lambda *a: None,
                    reconcile=compare)
-    cfg = SimpleNamespace(root=tmp_path)
+    cfg = SimpleNamespace(root=tmp_path, policy='r4')
     guard.broker_check(cfg, dict(binding='a'*64), moment('2027-01-04T16:00:00'))
     assert calls == ['reader', 'pending', 'holding', 'orders', 'pending', 'holding']
     with fails('ACCOUNT_BINDING'):
@@ -601,6 +694,11 @@ def test_guard_ops_changes_only_timer_expectations(tmp_path):
     assert "assert prop('prism-oci-live.timer','ActiveState')=='active'" in patched
     assert ("assert prop('prism-oci-practice.timer','UnitFileState')=='disabled' and "
             "prop('prism-oci-practice.timer','ActiveState')=='inactive'") in patched
+    # The disabled practice unit is unloaded, so only its file can be read; live is now loaded.
+    calls = []
+    exec(patched[patched.index('for short'):patched.index('print(')],
+         dict(file_check=lambda: calls.append('file'), loaded_check=lambda: calls.append('loaded')))
+    assert calls == ['loaded', 'file', 'loaded']
     source.write_text(original + '# changed\n')
     with fails('GUARD_OPS_HASH'):
         adapter.guarded_ops(source)

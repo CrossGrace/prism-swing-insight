@@ -58,6 +58,8 @@ def guarded_ops(source):
         ("assert prop('prism-oci-practice.timer','UnitFileState')=='enabled'",
          "assert prop('prism-oci-practice.timer','UnitFileState')=='disabled' and "
          "prop('prism-oci-practice.timer','ActiveState')=='inactive'"),
+        # systemd unloads the disabled unit, so its watchdog can only be read from the file.
+        ("    if short=='live':", "    if short=='practice':"),
     )
     for old, new in replacements:
         text = replace_once(text, old, new)

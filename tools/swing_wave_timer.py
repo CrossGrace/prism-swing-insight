@@ -20,6 +20,8 @@ def properties(unit, names):
                             capture_output=True, text=True, timeout=10, check=False)
     require(result.returncode == 0, 'TIMER_SYSTEMD')
     values = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
+    if 'ExecCondition' in names:
+        values.setdefault('ExecCondition', '')  # systemd prints no line for an unset condition
     require(all(n in values for n in names), 'TIMER_PROPERTY')
     return values
 
