@@ -1,0 +1,17 @@
+# Stage of one version on the production data. Replace STAGE with the version folder name
+# and CHART_ARCHIVE with the chart archive's folder (same value as in prism-swing-archive.service).
+# %h is the home folder. Everything there is read only for Stage except its own folder.
+[Unit]
+Description=PRISM local stage on read-only production data
+[Service]
+Environment=PRISM_CHART_ARCHIVE=CHART_ARCHIVE
+ExecStart=/bin/bash %h/prism-mi/stages/STAGE/main/deploy/stage/run-shared-stage.sh %h/prism-mi/stages/STAGE
+ReadOnlyPaths=%h
+ReadWritePaths=%h/prism-mi/stages/STAGE
+InaccessiblePaths=-%h/.local/state/prism-agent-db1/WRITER.env
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=10
+RestartPreventExitStatus=78
+[Install]
+WantedBy=default.target
