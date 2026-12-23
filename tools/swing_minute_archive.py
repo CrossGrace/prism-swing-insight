@@ -16,6 +16,8 @@ RESEARCH_ROOT = ROOT.with_name('prism-minute-archive-research')
 EVENING_ROOT = ROOT.with_name('prism-swing-research')
 RESEARCH_START = '2026-05-13'
 START = '2025-12-22'
+# End of the registered one-time test period, not of collection.
+# Research symbols continue from the next day in tools/swing_research_bars.py.
 FORWARD_BASE = '2026-12-22'
 
 
@@ -42,6 +44,8 @@ def roll_calendar(store, source):
             and not source.config.get('minute_research') and set(TICKERS) <= set(source.config['symbols'])
             and store.lane == source.lane, 'CALENDAR_SOURCE')
     target = dict(source.config, minute_research=1, symbols=sorted(TICKERS))
+    if store.config.get('research_only'):
+        target.update(research_only=1, symbols=sorted(TARGETS))
     cfg = store.config
     if cfg == target:
         return store

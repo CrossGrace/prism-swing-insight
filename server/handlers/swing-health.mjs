@@ -10,10 +10,11 @@ const checks = [...required, 'db1','archive','close005850','account','bars','com
 const firstChecks = {firstAuth:'auth', firstNxt:'nxt', firstBalance:'account'};
 const states = new Set(['ok','warn','error','unknown','wait']);
 const reasons = new Set(('nxtQuote checked timeout invalid offline identity restricted price emptyBook staleBook quote ' +
-  'unconfigured balance incomplete cash auth service integrity backup sync close partial schedule missing hold waiting closed space warmup sessions history earlyHold archiveChart').split(' '));
+  'unconfigured balance incomplete cash auth service integrity backup sync close partial schedule missing hold waiting closed space warmup sessions history earlyHold archiveChart budget').split(' '));
 const date = /^\d{4}-\d\d-\d\d$/;
 const kstDay = time => new Date(time + 32400000).toISOString().slice(0,10);
 const stamp = s => typeof s === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+09:00$/.test(s) && Number.isFinite(Date.parse(s));
+const validBook = v => [v?.price,v?.bid,v?.ask].every(n=>Number.isSafeInteger(n) && n>0) && v.ask>v.bid;
 const valid = condition => { if (!condition) throw Error('invalid'); };
 
 // Only re-emit known checks and public numeric observations. No raw collector errors or credentials.
@@ -24,7 +25,7 @@ export function projectHealth(data, now = Date.now()) {
   const selected = ['paper010060','paper005850','paper005930'].some(k=>k in data.rows);
   const active = ids => selected ? [...ids.filter(id=>id!=='r3' && id!=='r4'),
     'paper010060','paper005850','paper005930'] : ids;
-  const extraChecks = 'nxt' in data.rows ? ['nxt'] : [];
+  const extraChecks = ['nxt','research'].filter(id => id in data.rows);
   if (Object.keys(firstChecks).some(id => id in data.rows)) extraChecks.push(...Object.keys(firstChecks));
   const base=checkRows(data,now,stale,active([...checks,...extraChecks]),active(required).filter(id=>!['paper005850','paper005930'].includes(id)));
   const extra=observation(data,now,stale);
@@ -70,14 +71,14 @@ function checkRows(data,now,stale,checks,required) {
       if (state === 'ok' && [...symbols,'010060'].includes(id))
         valid(reason === 'quote' && safe.price > 0 && safe.limit === safe.price && safe.unit > 0 && safe.day);
       if (nxt && state === 'ok')
-        valid(reason === 'nxtQuote' && safe.price > 0 && safe.bid > 0 && safe.ask > safe.bid);
+        valid(reason === 'nxtQuote' && validBook(safe));
       if (reason === 'balance') valid((id === 'account' || id === 'firstBalance') && state === 'ok' && safe.total == null);
       if (id === 'account' && (safe.total != null || safe.count != null))
         valid(safe.total === symbols.length && safe.count <= safe.total && (state === 'ok') === (safe.count === safe.total));
       if (reason === 'sessions') valid(state === 'ok' && safe.regular > 0 && safe.price > 0);
       rows[id] = {state,reason,at,ms,lastOk,values:safe};
     } catch (error) {
-      if(id !== 'nxt' && !(id in firstChecks) && !id.startsWith('paper'))throw error;
+      if(id !== 'nxt' && id !== 'research' && !(id in firstChecks) && !id.startsWith('paper'))throw error;
       rows[id]={state:'unknown',reason:'missing',at:data.at,ms:0,lastOk:null,values:{}};
     }
   }
@@ -89,6 +90,18 @@ function checkRows(data,now,stale,checks,required) {
   // Preserve the original row. A later successful check can clear only its own alert.
   for (const [id,follow] of Object.entries(firstChecks)) {
     const first=rows[id], later=rows[follow];
+    const retry=data.firstRetry?.[id];
+    const auth=data.firstRetry?.firstAuth;
+    if (rows.firstAuth?.state==='error' && first && ['error','unknown'].includes(first.state)
+        && first.at===rows.firstAuth.at && (id!=='firstNxt' || validBook(retry?.values))
+        && first.reason!=='missing' && auth?.state==='ok' && auth.reason==='checked'
+        && retry?.state==='ok' && retry.at===auth.at && stamp(retry.at)
+        && retry.at.startsWith(data.date+'T08:06:') && Date.parse(retry.at)<=Date.parse(data.at)
+        && Date.parse(retry.at)-Date.parse(first.at)>=61000
+        && retry.reason===({firstAuth:'checked',firstNxt:'nxtQuote',firstBalance:'balance'})[id]) {
+      first.recoveredAt=retry.at;
+      continue;
+    }
     if (first && ['error','warn','unknown'].includes(first.state) && first.reason!=='missing'
         && later?.state==='ok' && later.at.slice(11,16)==='08:30' && later.at>first.at
         && (follow!=='account' || later.reason==='balance' || later.values.total===symbols.length))

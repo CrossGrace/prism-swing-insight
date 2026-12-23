@@ -1,0 +1,40 @@
+def run(alert, at, state, ask=explain, sender=None, dry=False):
+    day = at.date().isoformat()
+    calls = [c for c in state.get('calls', []) if at-datetime.fromisoformat(c) < timedelta(days=1)]
+    known = state.setdefault('active', {})
+    found = current(alert, at)
+    if not dry:
+        write_log(at, snapshot(alert, at, found))
+    pending = state['pending'] = {k: state.get('pending', {}).get(k, at.isoformat()) for k in found if k not in known}
+    fresh = [k for k in pending if at-datetime.fromisoformat(pending[k]) >= SETTLE]
+    gone = [k for k in known if k not in found]
+
+    def allowed():
+        today = [c for c in calls if c[:10] == day]
+        return len(today) < DAILY and sum(at-datetime.fromisoformat(c) < timedelta(hours=1) for c in calls) < HOURLY
+
+    def send(kind, lines, evidence, think=True):
+        if not allowed():
+            return False
+        calls.append(at.isoformat())
+        text = ask(kind, lines, evidence) if think else None
+        body = '\n'.join([f'[PRISM AI 알리미] {at:%m/%d %H:%M} {kind}', *lines,
+                          *(['', text] if text else ['', 'AI 설명을 받지 못해 확인한 상태만 보냅니다.'] if think else [])])
+        if dry:
+            print(tidy(alert.clean, body))
+            return True
+        ok = alert.channel() is None and (sender or alert.ops_alert.send_ops_alert_sync)(tidy(alert.clean, body)) is True
+        state['last'] = dict(at=at.isoformat(timespec='seconds'), kind=kind, delivered=ok, ai=text is not None)
+        return ok
+
+    if fresh or gone:
+        lines = ['[장애] '+found[k][0] for k in fresh]+['[복구] '+known[k] for k in gone]
+        if send('장애 알림' if fresh else '복구 알림', lines, [e for k in fresh for e in found[k][1]], think=bool(fresh)):
+            for k in fresh:
+                known[k] = found[k][0]
+                pending.pop(k)
+            for k in gone:
+                del known[k]
+    session = alert.h.calendar_info(at)[1]
+    now = at.strftime('%H:%M')
+    state['calls'] = calls

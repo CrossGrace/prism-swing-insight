@@ -33,6 +33,9 @@ HALTS = dict(KILL_SWITCH='비상 정지 파일이 있습니다.', TOTAL_LOSS='�
 SHORT_TRIAL = 'SHORT_TRIAL'     # the user typed an explicit acceptance of a shorter trial
 SHORT_MINUTES = 60              # observed practice minutes that acceptance still needs
 AFTER_TRIAL = 'arm-r4.json'     # R4 approval on a day whose arm.json was the finished one-share test
+RECONCILE_RETRY_DELAY = .35     # Match the broker client's minimum request interval.
+ORDER_QUOTE_MAX_DELAY = 15      # Buys only: maximum seconds from reading a decision quote to submitting.
+VALUE_REASONS = ('KIS_TRANSPORT_FAILED', 'KIS_INVALID_JSON_RESPONSE', 'KIS_INVALID_RESPONSE_SHAPE', 'pagination')
 
 
 def seconds(now, then):
@@ -259,7 +262,7 @@ class Executor:
         self.feed_at = now
         self.row = self.looked = self.row_key = None
         self.feed_seq = self.observed = None
-        self.checked = self.suspect = self.ok = None
+        self.checked = self.suspect = self.ok = self.unknown_since = self.order_quote = None
         self.sellable = 0
         self.after = {BUY: now, SELL: now}
         self.level_key, self.level = None, None
@@ -318,7 +321,8 @@ class Executor:
     # Inputs. Anything missing, old or unreadable is None and blocks orders.
 
     def quote(self):
-        now, data = self.clock(), control(self.cfg.feed)
+        data = control(self.cfg.feed)
+        now = self.clock()
         try:
             q = data['symbols'][self.cfg.ticker]
             ages = [seconds(now, datetime.fromisoformat(x)) for x in (data['at'], q['receivedAt'], q['tradeAt'])]
@@ -326,9 +330,17 @@ class Executor:
             require(ages[0] <= self.cfg.feed_age and max(ages[1:]) <= self.cfg.quote_age)
             require(all(type(q[k]) is int and q[k] > 0 for k in ('price','ask1','bid1','askQty1','bidQty1'))
                     and q['bid1'] <= q['ask1'] and all(q[k] % h.tick(q[k]) == 0 for k in ('price','bid1','ask1')))
-            return {k: q[k] for k in ('receivedAt', 'price', 'bid1', 'ask1', 'bidQty1', 'askQty1', 'vi', 'halted')}
+            return dict({k: q[k] for k in ('receivedAt', 'price', 'bid1', 'ask1', 'bidQty1', 'askQty1', 'vi', 'halted')},
+                        readAt=now.isoformat())
         except (TypeError, KeyError, ValueError):
             return None
+
+    def order_quote_fresh(self, q, now):
+        # quote() checks file and trade ages. Bound the time spent acting on that snapshot as well.
+        try:
+            return q is not None and 0 <= seconds(now, datetime.fromisoformat(q['readAt'])) <= ORDER_QUOTE_MAX_DELAY
+        except (TypeError, KeyError, ValueError):
+            return False
 
     def arm(self, now):
         a = approval(self.folder, now, self.cfg.ticker)
@@ -383,7 +395,8 @@ class Executor:
         if self.mode == LIVE and (binding(self.cfg.root, self.broker) != s.session['binding']
                                   or self.live_gate(side)):
             return False
-        now, q = self.clock(), self.quote()
+        q = self.quote()
+        now = self.clock()
         minute = now.hour*60+now.minute
         if side == BUY:
             if q:
@@ -392,9 +405,18 @@ class Executor:
                 return False
         if side == SELL and (not s.qty or not self.sellable):
             return False
+        # The decision quote can age while reconciliation or the final broker guard is running. That blocks new
+        # risk only. A slow broker must not hold back an exit, whose feed was just checked again and whose limit
+        # already caps the price.
+        now = self.clock()
+        minute = now.hour*60+now.minute
         return (now.date().isoformat() == self.day and self.opened <= minute < self.close
+                and (side != BUY or minute <= self.last)
                 and not os.path.lexists(self.cfg.root/'KILL')
-                and q is not None and q['vi'] is False and q['halted'] is False)
+                and q is not None
+                and (side == SELL or self.order_quote_fresh(q, now)
+                     and (self.order_quote is None or self.order_quote_fresh(self.order_quote, now)))
+                and q['vi'] is False and q['halted'] is False)
 
     def look(self, now):
         minute = now.strftime('%H%M')
@@ -501,6 +523,14 @@ class Executor:
 
     # Account truth
 
+    def mark_reconcile(self, ok):
+        self.ok = ok
+        if ok is None:
+            if self.unknown_since is None:
+                self.unknown_since = self.checked
+        else:
+            self.unknown_since = None
+
     def reconcile(self, now, final=False):
         notice = control(self.cfg.feed.parent/'reconcile.json') or {}
         due = self.feed_seq != notice.get('seq') or self.ok is not True or self.checked is None or seconds(now, self.checked) >= self.cfg.reconcile_every
@@ -509,19 +539,41 @@ class Executor:
         self.feed_seq = notice.get('seq')
         self.checked = now
         try:
+            def read(fn):
+                # Only broker GETs can be retried. Record each failure, including a successful retry's first error.
+                for attempt in (1, 2):
+                    try:
+                        result = fn()
+                    except Exception as exc:
+                        operation = getattr(exc, 'operation', None)
+                        query = operation in ('inquire-daily-ccld', 'inquire-balance')
+                        if query:
+                            self.ledger.log('reconcile_read_error', attempt=attempt, **self.why(exc))
+                        if not query or self.mode != LIVE or attempt == 2 or not retryable_inquiry(exc):
+                            raise
+                    else:
+                        if attempt == 2:
+                            self.ledger.log('reconcile_read_recovered', operation=operation)
+                        return result
+                    time.sleep(RECONCILE_RETRY_DELAY)
+
             # A fill between the two endpoints makes either snapshot unsafe to apply.
             def snapshot():
-                return sorted(self.broker.orders(self.day), key=lambda row: row['ref'])
+                orders = getattr(self.broker, 'orders_once', self.broker.orders)
+                return sorted(read(lambda: orders(self.day)), key=lambda row: row['ref'])
 
             rows = snapshot()
-            held, sellable = self.broker.holdings()
-            if rows != snapshot():
-                self.ok = self.suspect = None
+            held, sellable = read(self.broker.holdings)
+            after = snapshot()
+            if rows != after:
+                self.mark_reconcile(None)
+                self.suspect = None
                 self.note('reconcile', ok=None, problems=['ORDERS_CHANGED'])
                 return
         except Exception as exc:
-            self.ok = self.suspect = None
-            self.note('reconcile', ok=None, problems=[type(exc).__name__])
+            self.mark_reconcile(None)
+            self.suspect = None
+            self.note('reconcile', ok=None, problems=[type(exc).__name__], **self.why(exc))
             return
         problems = match_orders(self.ledger, rows, now, self.cfg, final)
         s = self.s
@@ -529,7 +581,8 @@ class Executor:
             problems.append('POSITION')
         elif not s.unresolved and sellable != held-sum(o.rest for o in s.open(SELL)):
             problems.append('SELLABLE')
-        self.ok, self.sellable = (False if problems else None if s.unresolved else True), sellable
+        self.mark_reconcile(False if problems else None if s.unresolved else True)
+        self.sellable = sellable
         self.note('reconcile', ok=self.ok, problems=sorted(set(problems)))
         if not problems:
             self.suspect = None
@@ -633,15 +686,18 @@ class Executor:
             return
         power = self.power()
         self.note('funds', known=power is not None)
+        if power is None:
+            self.after[BUY] = now+timedelta(seconds=10)
+            return
         for b, need in todo:
             unit = b['limit']*(1+s.session['fee'])
-            qty = min(need, int(max(0, min(power or 0, s.cash-s.reserved()))//unit))
+            qty = min(need, int(max(0, min(power, s.cash-s.reserved()))//unit))
             sent = qty and self.send(BUY, b['stage'], b['limit'], qty)
+            if qty and not sent:
+                return
             if qty < need:
                 self.after[BUY] = now+timedelta(seconds=60)
                 self.note('reduced', stage=b['stage'], planned=need, affordable=qty)
-                break
-            if not sent:
                 break
             power -= qty*unit
 
@@ -658,15 +714,19 @@ class Executor:
             budget=0, age=self.levels(s)['age']))
         self.ledger.log('plan', **engine('ladder', row=self.row, seed=seed))
 
-    def power(self):
+    def power(self, limit=None, qty=None):
         """Cash the broker will let us use now without margin. None when unknown or in debt."""
         try:
-            funds = self.broker.funds()
+            funds = self.broker.funds() if limit is None else self.broker.funds(limit)
             out = engine('capital', ticker=self.cfg.ticker, funds=funds)
         except Exception:
             return None
         if out['blocked']:
             return None
+        if limit is not None and qty > funds['maxQty']:
+            # A known broker cap must not produce a stream of unsent intents.
+            self.note('quantity_cap', requested=qty, limit=limit, allowable=funds['maxQty'])
+            return 0
         return min(out['limit'], min(funds[k] for k in ('cash', 'nextCash', 'settlement'))-self.s.reserved())
 
     def trade(self, q, now, minute):
@@ -706,7 +766,7 @@ class Executor:
             stale = self.policy == ONE_SHARE and seconds(now, o.at) >= cfg.chase
             if hard or stop or s.plan is None or o.plan != s.plans or stale:
                 self.cancel(o, now)
-        if not hard and not stop and not wait and not s.unresolved:
+        if not hard and not stop and not wait and not s.unresolved and self.order_quote_fresh(q, self.clock()):
             self.buys(q, now)
 
     # Writes
@@ -726,9 +786,10 @@ class Executor:
         if s.unresolved or now < self.after[side] or not self.authorized(side):
             return False
         if self.mode == LIVE and side == BUY:
-            power = self.power()
+            power = self.power(limit, qty)
             self.note('funds', known=power is not None)
             if power is None or power < qty*limit*(1+s.session['fee']):
+                self.after[BUY] = self.clock()+timedelta(seconds=10)
                 return False
         if side == BUY:
             if s.hits or self.day in s.session['noBuyDates'] or now.hour*60+now.minute > self.last:
@@ -749,6 +810,8 @@ class Executor:
             # No POST. Reconcile the account and re-evaluate the guards before another intent.
             self.ledger.log('closed', id=order, state='not_submitted', reason='PRE_SEND_GUARD')
             self.ok, self.checked = None, None
+            if self.unknown_since is None:
+                self.unknown_since = self.clock()
             self.after[side] = self.clock()+timedelta(seconds=10)
             return False
         except h.BrokerRejected as exc:
@@ -782,11 +845,29 @@ class Executor:
             self.ledger.log('cancel_accepted', id=o.id)
 
     def why(self, exc):
-        return dict(error=type(exc).__name__, **getattr(self.broker, 'diagnosis', lambda e: {})(exc))
+        details = getattr(self.broker, 'diagnosis', lambda e: {})(exc)
+        result = dict(error=type(exc).__name__)
+        if 'operation' in details:
+            operations = ('local', 'auth', 'inquire-daily-ccld', 'inquire-balance', 'inquire-psbl-rvsecncl',
+                          'inquire-psbl-order', 'inquire-account-balance', 'price', 'book',
+                          'order-cash', 'order-rvsecncl')
+            operation = details['operation']
+            result['operation'] = next((op for op in operations if type(operation) is str and operation == op), 'local')
+        if type(details.get('httpStatus')) is int and 100 <= details['httpStatus'] <= 599:
+            result['httpStatus'] = details['httpStatus']
+        if 'brokerCode' in details:
+            result['brokerCode'] = h.broker_code(details['brokerCode'])
+        if type(exc) is ValueError:
+            value = exc.args[0] if len(exc.args) == 1 else None
+            result['valueReason'] = next((reason for reason in VALUE_REASONS if type(value) is str and value == reason),
+                                         'OTHER')
+        return result
 
     # Loop
 
     def publish(self, q, now):
+        # A pre-send guard can also invalidate reconciliation between checks.
+        self.mark_reconcile(self.ok)
         s = self.s if self.s.session else self.carried or State()
         cap = self.s.session and self.s.session['capitalCap']
         p, lv = s.position, self.levels(s) if s.position else None
@@ -805,7 +886,8 @@ class Executor:
             limits=dict(dayLoss=cap and cap*self.cfg.day_loss_pct/100, totalLoss=base and base*self.cfg.total_loss_pct/100,
                         hit='TOTAL' if 'TOTAL' in s.hits else 'DAY' if 'DAY' in s.hits else None),
             halt=self.s.halt and dict(reason=label+HALTS[self.s.halt['reason']], at=self.s.halt['at']),
-            lastReconcile=dict(at=self.checked and self.checked.isoformat(), ok=self.ok)))
+            lastReconcile=dict(at=self.checked and self.checked.isoformat(), ok=self.ok,
+                               since=self.unknown_since and self.unknown_since.isoformat())))
 
     def tick(self):
         now = self.clock()
@@ -815,19 +897,35 @@ class Executor:
         if self.mode == LIVE and os.path.lexists(self.cfg.root/'KILL') and not self.s.session:
             invalidate(self.cfg.root, now, 'KILL_SWITCH')
         self.look(now)
-        q = self.quote()
         if self.begin(now, minute) and not self.s.ended:
-            final = minute >= self.close+(2 if self.mode == LIVE else 0)
+            final_at = self.close+(2 if self.mode == LIVE else 0)
+            final = minute >= final_at
             self.reconcile(now, final)
+            q = self.quote()
+            now = self.clock()
+            if now.date().isoformat() != self.day:
+                return True
+            current_minute = now.hour*60+now.minute
+            if current_minute != minute:
+                self.look(now)
+            minute = current_minute
             self.watch(q)
-            if not final:
-                self.trade(q, now, minute)
-                if (self.mode == PRACTICE and q and self.ok and self.row and self.observed != minute
+            # A final boundary crossed during the query is reconciled on the next tick.
+            if not final and minute < final_at:
+                fresh = self.order_quote_fresh(q, self.clock())
+                self.order_quote = q
+                try:
+                    self.trade(q, now, minute)
+                finally:
+                    self.order_quote = None
+                if (self.mode == PRACTICE and fresh and self.ok and self.row and self.observed != minute
                         and self.opened <= minute <= self.last):
                     self.ledger.log('observed', minute=minute)
                     self.observed = minute
-            elif self.ok and not self.s.open():
+            elif final and self.ok and not self.s.open():
                 self.ledger.log('session_end')
+        else:
+            q = self.quote()
         self.publish(q, now)
         if self.notify and self.alert:
             self.notify = False

@@ -6,11 +6,14 @@ from pathlib import Path
 import signal
 from time import sleep
 
+from research.swing.universe import PRIMARY as DAILY, TARGETS as EXTRA
 from research.swing_news.kis_probe import PROVIDER, QUERY
 from research.swing_news.store import KST, canonical, digest
 from tools.swing_feed_protocol import number, decimal
 
-DAILY = ('010060', '005850', '005930')
+# EXTRA packets are stored only. No prompt, ledger, rule or screen reads them.
+CALLS = 30  # Primary symbols, including the token and one retry.
+EXTRA_CALLS = 18  # Five headline pages and one flow query for each extra symbol.
 WORDS = {
     '010060': ('oci', '폴리실리콘'), '005850': ('에스엘', '자동차부품', '헤드램프'),
     '005930': ('삼성전자', '반도체'), '000660': ('하이닉스', '반도체', 'hbm'),
@@ -45,7 +48,7 @@ def headlines(fetch, code, day, previous):
         for row in rows:
             try:
                 stamp = row['data_dt'] + row['data_tm']
-                if len(stamp) != 14 or not stamp.isdigit():
+                if len(row['data_dt']) != 8 or len(row['data_tm']) != 6 or not stamp.isdigit():
                     continue
                 published = datetime.strptime(stamp, '%Y%m%d%H%M%S').replace(tzinfo=KST)
                 if published > cursor:
@@ -177,11 +180,11 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
     folder = root/day
     # Exclusive day reservation prevents a second process/restart resetting the budget.
     folder.mkdir(mode=0o700, parents=True)
-    calls = 0
+    calls, limit = 0, CALLS
 
     def invoke(fn, *args):
         nonlocal calls
-        if calls >= 30 or clock() >= deadline:
+        if calls >= limit or clock() >= deadline:
             raise TimeoutError
         calls += 1
         if timeout is None:
@@ -193,45 +196,116 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
             signal.setitimer(signal.ITIMER_REAL, 0)
 
     def fetch(api, tr, params):
+        nonlocal raw_count
         body = invoke(kis, client, 'quotations/'+api, tr, params)
-        return body['output' if tr == PROVIDER else 'output2']
+        rows = body['output' if tr == PROVIDER else 'output2']
+        if tr == PROVIDER:
+            if not isinstance(rows, list) or any(not isinstance(r, dict) or not
+                    all(isinstance(r.get(k), str) and r[k].strip()
+                        for k in ('data_dt','data_tm','cntt_usiq_srno','hts_pbnt_titl_cntt'))
+                    for r in rows):
+                raise ValueError('PAGE')
+            for row in rows:
+                stamp = row['data_dt'] + row['data_tm']
+                if len(row['data_dt']) != 8 or len(row['data_tm']) != 6 or not stamp.isdigit():
+                    raise ValueError('PAGE')
+                datetime.strptime(stamp, '%Y%m%d%H%M%S')
+            raw_count += len(rows)
+        return rows
+
+    def diagnostic(kind, code, reason):
+        print('KIS_REFERENCE', attempt+1, kind, code or 'index', reason, 'calls', calls, flush=True)
+
+    def failure(exc):
+        if isinstance(exc, TimeoutError):
+            return 'TIMEOUT'
+        if isinstance(exc, OSError) or str(exc) == 'KIS_TRANSPORT_FAILED':
+            return 'TRANSPORT'
+        if hasattr(exc, 'code') or str(exc).startswith('KIS_TOKEN_REJECTED_'):
+            return 'REJECTED'
+        return 'INVALID_RESPONSE'
 
     jobs = [('titles', c) for c in DAILY] + [('daily', c) for c in (*DAILY, None)]
-    values, received = {}, {}
+    values, received, empty = {}, {}, set()
     for attempt in range(2):
         if attempt:
-            if not jobs or calls >= 30 or (deadline-clock()).total_seconds() <= 60:
+            if not jobs or calls >= CALLS or (deadline-clock()).total_seconds() <= 60:
                 break
             wait(60)
         if not client.token:
             try:
                 invoke(client.ensure_token)
-            except Exception:
+            except Exception as exc:
+                diagnostic('auth', 'token', failure(exc))
                 continue
         pending = []
         for job in jobs:
             kind, code = job
+            raw_count = 0
+            # Never turn a valid empty first result into a failure merely because
+            # the optional second request cannot start. A failed request still counts.
+            if job in empty and (calls >= 30 or clock() >= deadline):
+                continue
+            empty.discard(job)
             try:
                 if kind == 'titles':
                     value = headlines(fetch, code, day, previous)
                 else:
                     value = previous_value(fetch, previous, code)
-                if value is None or value == [] or (isinstance(value, tuple) and None in value):
+                if kind == 'titles' and not value:
+                    # A valid empty window remains MISSING. Retry it once, without
+                    # conflating it with an API failure or inventing a headline.
+                    empty.add(job)
+                    diagnostic(kind, code, 'NO_MATCH' if raw_count else 'EMPTY')
+                    if not attempt:
+                        pending.append(job)
+                elif value is None or (isinstance(value, tuple) and None in value):
+                    diagnostic(kind, code, 'MISSING_VALUE')
                     pending.append(job)
                 values[job] = value
                 if value is not None and value != []:
                     received[job] = clock()
-            except Exception:
+            except Exception as exc:
+                diagnostic(kind, code, failure(exc))
                 pending.append(job)
         jobs = pending
 
-    for code in DAILY:
+    # Finish and persist all primary packets before spending the extra budget.
+    # A failed extra headline query must never create a live packet.
+    def save_extra(code):
+        nonlocal raw_count
+        kind, raw_count, flow = 'titles', 0, (None, None)
+        try:
+            titles = headlines(fetch, code, day, previous)
+            seen = clock()
+            if not titles:
+                diagnostic(kind, code, 'NO_MATCH' if raw_count else 'EMPTY')
+            kind = 'daily'
+            try:
+                flow = previous_value(fetch, previous, code)
+                seen = clock()
+            except Exception as exc:
+                diagnostic(kind, code, failure(exc))
+            kind = 'packet'
+            save(folder/(code+'.json'), packet(code, day, previous, titles, values.get(('daily', None)),
+                                               flow, live=True, received=seen))
+        except Exception as exc:
+            diagnostic(kind, code, failure(exc))
+
+    for code in (*DAILY, *EXTRA):
+        if code in EXTRA:
+            if client.token and clock() < cutoff(day).replace(minute=34, second=45):
+                limit, deadline = CALLS+EXTRA_CALLS, cutoff(day).replace(minute=34, second=45)
+                save_extra(code)
+            continue
         latest = max((at for (_, c), at in received.items() if c in (code, None)), default=None)
         body = packet(code, day, previous, values.get(('titles', code), []),
                       values.get(('daily', None)), values.get(('daily', code), (None, None)),
                       live=True, received=latest)
         save(folder/(code+'.json'), body)
-    return int(bool(jobs))
+    # Budget or deadline may prevent a retry. Only successful empty
+    # responses qualify as no news, never a failed last attempt.
+    return int(bool(set(jobs) - empty))
 
 
 def main():
@@ -258,6 +332,7 @@ def main():
     signal.signal(signal.SIGALRM, timeout)
     # A first pass has at most 20 calls including token issuance. At 2.5s
     # including the client's 1.1s throttle, a punctual run leaves room to retry.
+    # Extra symbols only start after the primary packets are saved.
     return daily(root, previous, health.minute_client(), health.kis, clock, timeout=2.5)
 
 

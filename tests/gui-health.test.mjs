@@ -18,6 +18,23 @@ function sample() {
   return {version:1, date:at.slice(0,10), at, rows, session:true};
 }
 
+test('research storage warns on its own without symbols, codes or paper eligibility', () => {
+  const d=sample(), check=()=>projectHealth(d,now);
+  assert.equal(check().rows.research,undefined);
+  const row={state:'warn',reason:'incomplete',at,lastOk:null,ms:1,
+    values:{count:2,total:3,day:'2026-12-18',symbols:{'000660':{error:'private'}}}};
+  d.rows.research=row;
+  assert.deepEqual(check().rows.research.values,{count:2,total:3,day:'2026-12-18'});
+  assert.equal(check().state,'warn');
+  assert.equal(check().paperReady,true);
+  assert.doesNotMatch(JSON.stringify(check()),/000660|private/);
+  assert.equal(check().issues,1);
+  Object.assign(row,{state:'ok',reason:'partial'});
+  assert.equal(check().issues,0);
+  Object.assign(row,{reason:'free text'});
+  assert.equal(check().rows.research.state,'unknown');
+});
+
 test('health requires all penny quotes, independently verifies OCI and expires', () => {
   const d = sample(), check = () => projectHealth(d,now);
   assert.equal(check().count,3);
@@ -216,4 +233,128 @@ test('the badge uses shared causes, keeps unknowns visible and leaves reference 
   d.stale=true;
   d.system.counts.error=1;
   assert.equal(healthTally(d).text,'시스템 미확인');
+});
+
+test('08:06 authenticated recheck cannot rewrite or predate the first failure', () => {
+  const d=sample(), check=()=>projectHealth(d,now);
+  const first={...d.rows.auth,at:'2026-12-21T08:05:15+09:00',lastOk:null,state:'error',reason:'invalid',values:{}};
+  d.rows.firstAuth=first;
+  d.rows.auth={...first};
+  const retry={...first,state:'ok',reason:'checked',at:'2026-12-21T08:06:20+09:00'};
+  d.firstRetry={firstAuth:retry};
+  assert.equal(check().rows.firstAuth.state,'error');
+  assert.equal(check().rows.firstAuth.recoveredAt,retry.at);
+  retry.at='2026-12-21T08:06:01+09:00';
+  assert.equal(check().rows.firstAuth.recoveredAt,undefined);
+});
+
+test('invalid retry quotes or inconsistent first stamps cannot clear first NXT', () => {
+  const d=sample(), check=()=>projectHealth(d,now).rows.firstNxt.recoveredAt;
+  const first={...d.rows.auth,at:'2026-12-21T08:05:15+09:00',lastOk:null,state:'error',reason:'invalid',values:{}};
+  d.rows.firstAuth=first;
+  d.rows.firstNxt={...first,state:'unknown',reason:'auth'};
+  const retry={...first,state:'ok',reason:'checked',at:'2026-12-21T08:06:20+09:00'};
+  const quote={...retry,reason:'nxtQuote',values:{price:105,bid:110,ask:100}};
+  d.firstRetry={firstAuth:retry,firstNxt:quote};
+  assert.equal(check(),undefined);
+  quote.values.ask=120;
+  assert.equal(check(),retry.at);
+  first.at='2026-12-21T08:05:59+09:00';
+  assert.equal(check(),undefined);
+});
+
+// The first check is historical only when its source is still being collected.
+// Errors and unknown checks must remain visible.
+test('pre-decision checks have a readable cause and retain real faults',async()=>{
+  const {grouped}=await import('../server/handlers/system-health.mjs');
+  const d=projectHealth(sample(),now);
+  const oci={feed:{state:'wait'},executor:{state:'wait'},preflight:{decision:'GO'},ledger:{errors:0}};
+  const find=()=>grouped(d,oci,false).find(g=>g.rows.includes('early'));
+  Object.assign(d.rows.early,{state:'warn',reason:'earlyHold'});
+  Object.assign(d.rows.collect,{state:'warn',reason:'missing'});
+  assert.deepEqual([find().id,find().state,find().label],['early','info','판단 전 사전 점검 당시 보류']);
+  d.rows.collect.state='ok';
+  assert.deepEqual([find().id,find().state,find().label],['early','warn','판단 전 사전 점검']);
+  d.rows.early.state='error';
+  assert.deepEqual([find().id,find().state],['early','error']);
+  d.rows.early.state='unknown';
+  assert.deepEqual([find().id,find().state],['early','unknown']);
+});
+
+test('OCI readiness explains the actual blockers and never hides a failure behind waiting',async()=>{
+  const {readiness}=await import('../dashboard/swing/gui/health.mjs');
+  const d=projectHealth(sample(),now);
+  assert.equal(readiness(d),'모의 통과');
+  Object.assign(d.rows['010060'],{state:'wait',reason:'emptyBook'});
+  d.paperReady=false;
+  assert.match(readiness(d),/보류.*OCI홀딩스/);
+  Object.assign(d.rows.final,{state:'wait',reason:'waiting'});
+  Object.assign(d.rows.verify,{state:'error',reason:'invalid'});
+  assert.match(readiness(d),/원본 검증/);
+  assert.doesNotMatch(readiness(d),/^모의 대기/);
+  d.stale=true;
+  assert.equal(readiness(d),'모의 미확인');
+});
+
+test('private session ledger proves a clean end and only confirms an approved r4 capital',async t=>{
+  const {ledger}=await import('../server/handlers/live-session-log.mjs');
+  const {mkdir,chmod}=await import('node:fs/promises');
+  const root=await mkdtemp(join(tmpdir(),'swing-session-log-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const day='2026-12-21', folder=join(root,day), path=join(folder,'events.jsonl');
+  await mkdir(folder);
+  const session={book:'LIVE/r4',type:'session',at:day+'T09:00:00+09:00',
+    date:day,policy:'r4',capitalSource:'USER_CONFIRMED',capitalCap:123456};
+  const end={book:'LIVE/r4',type:'session_end',at:day+'T20:00:00+09:00'};
+  const event=(type,book='LIVE/r4',extra={})=>({book,type,at:day+'T20:01:00+09:00',...extra});
+  const write=async events=>writeFile(path,events.map((e,i)=>JSON.stringify({...e,seq:i+1})).join('\n')+'\n',{mode:0o600});
+  const clock=Date.parse(day+'T21:00:00+09:00');
+  const read=()=>ledger(root,day,clock);
+  await write([session,end,event('session_end','DRY_RUN/r4')]);
+  let log=await read();
+  assert.equal(log.r4Ended,new Date(end.at).toISOString());
+  assert.deepEqual(log.r4Session,{at:new Date(session.at).toISOString(),capitalCap:123456});
+  await write([session,end,event('plan')]);
+  assert.equal((await read()).r4Ended,null);
+  await write([session,end,event('error','DRY_RUN/r4')]);
+  assert.equal((await read()).r4Ended,null);
+  await write([session,event('intent','LIVE/r4',{id:'synthetic'}),end]);
+  assert.equal((await read()).r4Ended,null);
+  await write([end]);
+  assert.equal((await read()).r4Ended,null);
+  for(const change of [{capitalSource:'CARRY_ONLY'},{policy:'other'},{date:'2026-12-20'},
+                       {capitalCap:0},{capitalCap:2**53}]){
+    await write([{...session,...change}]);
+    assert.equal((await read()).r4Session,null);
+  }
+  await write([session,end]);
+  await chmod(path,0o644);
+  assert.deepEqual(await read(),{errors:null,lastErrorAt:null,unresolved:null,r4Ended:null,r4Session:null});
+});
+
+// A critical delivery must never masquerade as the separate test notification.
+// Private session evidence must remain absent from the public projection.
+test('public system health excludes session details and keeps critical deliveries separate',async t=>{
+  const {systemReport}=await import('../server/handlers/system-health.mjs');
+  const {mkdir}=await import('node:fs/promises');
+  const root=await mkdtemp(join(tmpdir(),'swing-public-log-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const day='2026-12-21', folder=join(root,day);
+  await mkdir(folder);
+  const events=[{seq:1,book:'LIVE/r4',type:'session',at:day+'T08:50:00+09:00',
+    date:day,policy:'r4',capitalSource:'USER_CONFIRMED',capitalCap:987654321,binding:'PRIVATE_MARKER'}];
+  await writeFile(join(folder,'events.jsonl'),JSON.stringify(events[0])+'\n',{mode:0o600});
+  const state=join(root,'state.json');
+  const write=deliveries=>writeFile(state,JSON.stringify({deliveries}),{mode:0o600});
+  const critical={kind:'critical',at,delivered:false,keys:['PRIVATE_MARKER']};
+  const env={PRISM_LIVE_OCI_ROOT:root,PRISM_SWING_ALERT_ROOT:root};
+  const report=()=>systemReport(projectHealth(sample(),now),env,now);
+  await write([critical]);
+  let system=await report();
+  assert.deepEqual(system.oci.alert,{at:null,delivered:null});
+  assert.deepEqual(Object.keys(system.oci.ledger).sort(),['errors','lastErrorAt','unresolved']);
+  assert.doesNotMatch(JSON.stringify(system),/PRIVATE_MARKER|987654321|r4Session|r4Ended/);
+  await write([{kind:'test',at,delivered:true},critical]);
+  system=await report();
+  assert.equal(system.oci.alert.delivered,true);
 });

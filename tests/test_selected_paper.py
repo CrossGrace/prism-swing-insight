@@ -248,6 +248,138 @@ def test_hourly_append_preserves_frozen_grades_and_rejects_real_signal_changes(t
     assert saved == (path.read_bytes(), (dest/'r4.json').read_bytes())
 
 
+@pytest.fixture
+def hourly(tmp_path,store,monkeypatch):
+    """Drive the real collector record and the paper update from the bars KIS has published so far."""
+    from tools import watch_prices as w
+    day,ticker=p.FIRST,p.OCI
+    ready(day)
+    saved={}
+
+    def tape(store,ticker,sessions,cutoff):
+        return {s.date:[[t,200000,206000,199000,200000+int(t[2:4])*100*(s.date==day),10]
+                        for t in p.labels(s,cutoff) if s.date!=day or t in saved[ticker]] for s in sessions}
+
+    def collect(when,late):
+        """One completed collection. Like KIS, it returns every published bar of the interval."""
+        def fetch(symbol,date,opening,closing):
+            return [SimpleNamespace(time=t,open=1,high=1,low=1,close=1,volume=1)
+                    for t in p.labels(session,p.instant(when.isoformat())) if t not in late]
+        session=next(s for s in store.cal.sessions if s.date==day)
+        path=tmp_path/ticker/'minute-attempts.json'
+        attempts=p.read(path) if path.exists() else {}
+        monkeypatch.setattr(w,'inventory',lambda *a:{day:set(saved[ticker])} if ticker in saved else {})
+        monkeypatch.setattr(w,'token',lambda *a:None)
+        monkeypatch.setattr(w,'append',lambda store,ticker,interval,rows,seen:
+                            saved.setdefault(ticker,set()).update(r[0] for _,r in rows))
+        w.sync_minutes(store,SimpleNamespace(fetch_session_minute_bars=fetch),ticker,[session],
+                       p.instant(when.isoformat()),attempts)
+        p.save(path,attempts)
+
+    def refresh(time,late=(),fetched=True,error=False):
+        when=at(day,time)
+        if fetched:
+            collect(when,late)
+        prices(tmp_path,ticker,when)
+        if error:
+            path=tmp_path/ticker/'prices.json'
+            p.save(path,dict(p.read(path),lastAttempt={'status':'ERROR'}))
+        return p.update(tmp_path,ticker,when,store=store)['status']
+
+    monkeypatch.setattr(p,'history',tape)
+    dest=p.folder(tmp_path,ticker)
+    return SimpleNamespace(refresh=refresh,home=tmp_path,ticker=ticker,saved=saved,
+                           book=lambda:p.read(dest/'r4.json'),book_path=dest/'r4.json',
+                           row=lambda:p.read(dest/'inputs'/(day+'.json'))['row'],
+                           row_path=dest/'inputs'/(day+'.json'))
+
+
+def test_late_newest_minute_keeps_the_update_and_appends_on_the_next_one(hourly):
+    h=hourly
+    assert h.refresh('09:04',late=['090300'])=='INTRADAY'
+    book=h.book()
+    assert book['lastMinute']==542 and book['gaps']==1 and book['days'][-1]['close']==200200
+    assert [b['minute'] for b in h.row()['bars']]==[540,541,542]
+    # The late bar arrives with the next collection. Two newer minutes are absent this time.
+    assert h.refresh('10:04',late=['100200','100300'])=='INTRADAY'
+    first=h.row()
+    assert first['bars'][3]['minute']==543 and h.book()['lastMinute']==601 and h.book()['gaps']==2
+    assert [s['at'] for s in first['signals']]==[600] and first['signals'][0]['status']=='OK'
+    assert h.refresh('11:04')=='INTRADAY'
+    second=h.row()
+    assert second['bars'][:len(first['bars'])]==first['bars'] and second['signals'][:1]==first['signals']
+    assert len(second['bars'])==124 and h.book()['gaps']==0 and h.book()['lastMinute']==663
+    assert h.refresh('15:46')=='MARKED' and h.book()['lastMinute']==919
+
+
+def test_hour_is_graded_only_after_its_deciding_minute_is_settled(hourly):
+    h=hourly
+    assert h.refresh('10:00',late=['095900'])=='INTRADAY'
+    assert h.row()['signals']==[] and h.book()['missingHours']==0
+    # Freezing MISSING here would reject every later update of the day.
+    assert h.refresh('10:04')=='INTRADAY'
+    assert [(s['at'],s['status']) for s in h.row()['signals']]==[(600,'OK')]
+    # A minute that stays empty after newer bars is graded MISSING, never filled.
+    assert h.refresh('11:04',late=['105900'])=='INTRADAY'
+    assert [(s['at'],s['status']) for s in h.row()['signals']]==[(600,'OK'),(660,'MISSING')]
+    assert h.book()['missingHours']==1 and h.book()['gaps']==1
+
+
+@pytest.mark.parametrize('case',['too_long','not_fetched','fetch_error','no_record','other_minutes','opening'])
+def test_real_collection_gap_is_still_missing(hourly,case):
+    h=hourly
+    day=p.FIRST
+    record=h.home/h.ticker/'minute-attempts.json'
+    assert h.refresh('10:04')=='INTRADAY'
+    saved=h.book_path.read_bytes(),h.row_path.read_bytes()
+    if case=='too_long':
+        assert h.refresh('11:04',late=['110000','110100','110200','110300'])=='MISSING'
+    elif case=='not_fetched':
+        # Two closed minutes nobody asked for are not quiet minutes.
+        assert h.refresh('10:06',fetched=False)=='MISSING'
+    elif case=='fetch_error':
+        assert h.refresh('11:04',late=['110300'],error=True)=='MISSING'
+    elif case=='opening':
+        h.saved[h.ticker].discard('090000')
+        assert h.refresh('11:04',late=['090000'])=='MISSING'
+    else:
+        h.saved[h.ticker].update(t for t in p.labels(Session(day,0,'09:00','15:30'),
+                                 p.instant(day+'T11:03:00+09:00')))
+        if case=='other_minutes':
+            p.save(record,{day:[day,'110300',p.digest(['110200','110300'])]})
+        assert h.refresh('11:04',fetched=False)=='MISSING'
+        # The same bars pass once the record names exactly the absent minute.
+        p.save(record,{day:[day,'110300',p.digest(['110300'])]})
+        assert h.refresh('11:04',fetched=False)=='INTRADAY'
+        return
+    assert saved==(h.book_path.read_bytes(),h.row_path.read_bytes())
+
+
+def test_finished_session_without_its_final_minute_stays_missing(hourly):
+    h=hourly
+    assert h.refresh('15:04',late=['150300'])=='INTRADAY'
+    saved=h.book_path.read_bytes(),h.row_path.read_bytes()
+    assert h.refresh('15:46',late=['151900'])=='MISSING'
+    assert saved==(h.book_path.read_bytes(),h.row_path.read_bytes())
+    # The collector does not ask again for the same hole on the same day unless --repair clears its record.
+    assert h.refresh('16:46')=='MISSING'
+    (h.home/h.ticker/'minute-attempts.json').unlink()
+    assert h.refresh('16:46')=='MARKED'
+
+
+def test_complete_minutes_ignore_the_collection_record(hourly):
+    h=hourly
+    assert h.refresh('10:04')=='INTRADAY'
+    record=h.home/h.ticker/'minute-attempts.json'
+    assert p.read(record)=={}
+    saved=h.book_path.read_bytes(),h.row_path.read_bytes()
+    p.save(record,{p.FIRST:[p.FIRST,'090300','unrelated']})
+    assert h.refresh('10:04',fetched=False)=='INTRADAY'
+    record.unlink()
+    assert h.refresh('10:04',fetched=False)=='INTRADAY'
+    assert saved==(h.book_path.read_bytes(),h.row_path.read_bytes())
+
+
 def test_per_symbol_settings_inherit_until_pinned_and_reject_stale_or_unsafe_paths(tmp_path):
     pick = decision_model.selection
     save = decision_model.change

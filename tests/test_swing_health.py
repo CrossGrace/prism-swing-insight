@@ -661,3 +661,60 @@ def test_storage_proves_single_previous_minute_gap(monkeypatch):
     assert h.storage(sample())['values'] == {'minuteGapSymbol': '005850', 'day': '2026-12-18'}
     data['symbols']['010060'] = dict(entry, previousMinuteGaps=[], publishedMatches=False)
     assert 'minuteGapSymbol' not in h.storage(sample())['values']
+
+
+def test_recheck_preserves_first_observation(monkeypatch):
+    from types import SimpleNamespace
+    at = sample(time='08:05')
+    def fail():
+        raise ValueError('KIS_TRANSPORT_FAILED')
+    monkeypatch.setattr(h,'minute_client',lambda:SimpleNamespace(ensure_token=fail))
+    rows = {}
+    h.first_preflight(rows,{},at,False)
+    assert rows['firstAuth']['failureKind']=='TRANSPORT'
+    first = json.dumps(rows)
+    monkeypatch.setattr(h,'minute_client',lambda:SimpleNamespace(ensure_token=lambda:None))
+    monkeypatch.setattr(h,'nxt_quote',lambda *a:h.result(reason='nxtQuote'))
+    monkeypatch.setattr(h,'account',lambda *a,**kw:h.result(reason='balance'))
+    later = sample(time='08:06').replace(second=30)
+    retry = h.retry_first(rows,at,lambda:later)
+    assert all(retry[k]['state']=='ok' and retry[k]['at']==later.isoformat() for k in h.FIRST_NXT)
+    assert json.dumps(rows)==first
+    assert h.retry_first(rows,at,lambda:at)=={}
+    assert h.retry_first(rows,at,lambda:sample(time='08:30'))=={}
+
+
+def test_token_rejection_is_redacted():
+    def deny():
+        raise ValueError('KIS_TOKEN_REJECTED_secret-value')
+    result=h.measure(deny,sample(),{})
+    assert result['failureKind']=='REJECTED' and result['brokerCode']=='UNKNOWN'
+    assert 'secret' not in json.dumps(result)
+
+
+def test_first_retry_saved_separately(tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    import sys
+    first=sample(time='08:05').replace(second=15)
+    later=first.replace(minute=6,second=19)
+    times=iter([first,later,later])
+    monkeypatch.setattr(h,'datetime',SimpleNamespace(now=lambda tz:next(times)))
+    monkeypatch.setattr(h,'HOME',tmp_path)
+    monkeypatch.setattr(sys,'argv',['health'])
+    waits=[]
+    monkeypatch.setattr(h,'sleep',waits.append)
+    monkeypatch.setattr(h,'collect',lambda *args:dict(session=True,date='2026-12-21',at=first.isoformat(),
+        rows={'firstAuth':dict(state='error',at=first.isoformat())}))
+    monkeypatch.setattr(h,'minute_client',lambda:SimpleNamespace(ensure_token=lambda:None))
+    monkeypatch.setattr(h,'nxt_quote',lambda *a:h.result(reason='nxtQuote'))
+    monkeypatch.setattr(h,'account',lambda *a,**kw:h.result(reason='balance'))
+    import os
+    old=os.umask(0o077)
+    try:
+        h.main()
+    finally:
+        os.umask(old)
+    original=h.read(tmp_path/'2026-12-21/080515.json')
+    latest=h.read(tmp_path/'latest.json')
+    assert waits==[61] and 'firstRetry' not in original and original['rows']==latest['rows']
+    assert latest['firstRetry']['firstAuth']['at']==later.isoformat()
