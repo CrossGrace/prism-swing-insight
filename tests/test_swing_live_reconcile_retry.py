@@ -50,7 +50,8 @@ def rig(tmp_path, monkeypatch):
     ex.sellable = 0
     monkeypatch.setattr(live, 'control', lambda path: None)
     monkeypatch.setattr(live, 'match_orders', lambda *args: [])
-    monkeypatch.setattr(live.time, 'sleep', clock.advance)
+    # Keep subprocess polling on wall time. Only executor retry delays advance this clock.
+    monkeypatch.setattr(live, 'time', SimpleNamespace(sleep=clock.advance))
     calls, replies = [], {}
 
     def query(client, api, tr, params):
@@ -176,7 +177,8 @@ def test_holding_recovers_and_exits_without_duplicate_submission(tmp_path, monke
 
     monkeypatch.setattr(socket.socket, 'connect', forbidden)
     clock = Clock()
-    monkeypatch.setattr(live.time, 'sleep', clock.advance)
+    # Keep subprocess polling on wall time. Only executor retry delays advance this clock.
+    monkeypatch.setattr(live, 'time', SimpleNamespace(sleep=clock.advance))
     cfg = live.Config(root=tmp_path, feed=tmp_path/'feed'/'latest.json')
 
     def calendar(now):
