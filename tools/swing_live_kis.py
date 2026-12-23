@@ -113,7 +113,7 @@ class KisBroker:
 
     def holdings(self):
         self._account()
-        body = h.inquire_balance(self._api.client, self.ids)
+        body = penny.request('inquire-balance', h.inquire_balance, self._api.client, self.ids)
         check(isinstance(body['output1'], list) and len(body['output2']) == 1, 'balance')
         check(h.number(body['output2'][0]['tot_loan_amt']) == 0, 'loans')
         rows = [r for r in body['output1'] if r['pdno'] == self.ticker]
@@ -131,6 +131,15 @@ class KisBroker:
         check(settlement_matches(data), 'settlement')
         check(all(h.number(data[k]) == 0 for k in ('loans', 'credit', 'unpaid', 'cmaLoan')), 'debt')
         return data
+
+    def _get_once(self, api, tr, **params):
+        # Broker.get has its own retry. Reconciliation owns the retry for each snapshot.
+        return penny.request(api, h.kis, self._api.client, 'trading/'+api, tr, dict(**self.ids, **params))
+
+    def orders_once(self, day):
+        # One GET per snapshot. The reconciliation caller owns any retry.
+        self._account()
+        return daily_orders(self._get_once, self.ticker, day)
 
     def orders(self, day):
         self._account()
