@@ -29,7 +29,7 @@ def broker(monkeypatch):
 def row(**data):
     return dict(dict(ord_gno_brno='1', odno='2', sll_buy_dvsn_cd='02', ord_tmd='095959',
                      pdno=k.h.OCI, ord_dt='20261223', ord_qty='4', ord_unpr='2000',
-                     tot_ccld_qty='1', tot_ccld_amt='1999', rmn_qty='3', cnc_cfrm_qty='0',
+                     tot_ccld_qty='1', tot_ccld_amt='1999', rmn_qty='3', cncl_cfrm_qty='0',
                      rjct_qty='0', ord_dvsn_cd='00', excg_id_dvsn_cd='KRX', psbl_qty='3'), **data)
 
 
@@ -111,7 +111,7 @@ def test_reconciliation_and_cancel(broker):
     data = json.loads(req.data)
     assert req.get_header('Tr_id') == 'TTTC0013U'
     assert data['RVSE_CNCL_DVSN_CD'] == '02' and data['ORD_QTY'] == '3' and data['QTY_ALL_ORD_YN'] == 'Y'
-    assert k.daily_order(row(rmn_qty='0', cnc_cfrm_qty='3'))['remaining'] == 0
+    assert k.daily_order(row(rmn_qty='0', cncl_cfrm_qty='3'))['remaining'] == 0
 
 
 @pytest.mark.parametrize('change', [dict(pdno='000000'), dict(odno='3'), dict(ord_gno_brno='2'),
@@ -125,11 +125,26 @@ def test_cancel_race_or_wrong_order(broker, change):
 
 
 @pytest.mark.parametrize('rows', [[row(rmn_qty='')], [row(ord_dt='20261222')], [row(tot_ccld_amt='0')],
-                                  [row(), row()], [row(cnc_cfrm_qty='1')], [row(ord_tmd='250000')]])
+                                  [row(), row()], [row(cncl_cfrm_qty='1')], [row(ord_tmd='250000')]])
 def test_unusable_reconciliation(broker, rows):
     broker._api.get.return_value = dict(output1=rows)
     with pytest.raises(ValueError):
         broker.orders('2026-12-23')
+
+
+def test_real_filled_order_response(broker):
+    # Field names and values of the first real OCI fill on 2026-12-23. Identifiers are synthetic.
+    real = dict(ord_dt='20261223', ord_gno_brno='1', odno='2', ord_dvsn_name='지정가', sll_buy_dvsn_cd='02',
+                sll_buy_dvsn_cd_name='현금매수', pdno=k.h.OCI, ord_qty='1', ord_unpr='184200', ord_tmd='090832',
+                tot_ccld_qty='1', avg_prvs='184100', cncl_yn='', tot_ccld_amt='184100', ord_dvsn_cd='00',
+                cncl_cfrm_qty='0', rmn_qty='0', rjct_qty='0', excg_dvsn_cd='02', excg_id_dvsn_cd='KRX')
+    broker._api.get.return_value = dict(output1=[real])
+    order, = broker.orders('2026-12-23')
+    assert (order['side'], order['filled'], order['amount'], order['remaining']) == ('buy', 1, 184100, 0)
+    documented = {('cnc_cfrm_qty' if key == 'cncl_cfrm_qty' else key): v for key, v in real.items()}
+    assert k.daily_order(documented) == order
+    with pytest.raises(KeyError):
+        k.daily_order({key: v for key, v in real.items() if key != 'cncl_cfrm_qty'})
 
 
 def test_post_is_never_retried(broker):

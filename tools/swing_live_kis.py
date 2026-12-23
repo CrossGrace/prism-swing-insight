@@ -26,9 +26,11 @@ def daily_order(row):
     check(row.get('excg_id_dvsn_cd', row.get('excg_id_dvsn_Cd')) == 'KRX', 'unexpected_venue')
     ref = reference(row['ord_gno_brno'], row['odno'])
     side = {v: k for k, v in SIDE.items()}[row['sll_buy_dvsn_cd']]
+    # KIS documents cnc_cfrm_qty but a real 2026-12-23 response named it cncl_cfrm_qty.
+    cancel_key = 'cncl_cfrm_qty' if 'cncl_cfrm_qty' in row else 'cnc_cfrm_qty'
     qty, limit, filled, amount, remaining, cancelled, rejected = (
         h.number(row[k]) for k in ('ord_qty', 'ord_unpr', 'tot_ccld_qty', 'tot_ccld_amt',
-                                   'rmn_qty', 'cnc_cfrm_qty', 'rjct_qty'))
+                                   'rmn_qty', cancel_key, 'rjct_qty'))
     check(qty > 0 and filled + remaining + cancelled + rejected == qty, 'quantities')
     check((amount > 0) == (filled > 0), 'fill_amount')
     check(not rejected, 'rejected_order')
