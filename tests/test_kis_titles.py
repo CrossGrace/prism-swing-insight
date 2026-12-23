@@ -128,6 +128,9 @@ def provider(log, fail=()):
 
 
 def test_extra_symbols_follow_saved_primary_packets(tmp_path, monkeypatch):
+    from research.swing import universe
+    assert k.DAILY is universe.PRIMARY and k.EXTRA is universe.TARGETS
+    assert k.DAILY[0] == '010060' and len(k.DAILY + k.EXTRA) == 6
     from tools import pointb_local
     log, waits = [], []
     real = pointb_local.save

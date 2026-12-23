@@ -6,12 +6,11 @@ from pathlib import Path
 import signal
 from time import sleep
 
-from research.swing.universe import TARGETS as EXTRA
+from research.swing.universe import PRIMARY as DAILY, TARGETS as EXTRA
 from research.swing_news.kis_probe import PROVIDER, QUERY
 from research.swing_news.store import KST, canonical, digest
 from tools.swing_feed_protocol import number, decimal
 
-DAILY = ('010060', '005850', '005930')
 # EXTRA packets are stored only. No prompt, ledger, rule or screen reads them.
 CALLS = 30  # Primary symbols, including the token and one retry.
 EXTRA_CALLS = 18  # Five headline pages and one flow query for each extra symbol.
