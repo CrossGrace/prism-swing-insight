@@ -1,0 +1,20 @@
+[Unit]
+Description=PRISM read-only HTTPS web backend for Tailscale Serve
+After=prism-private-release-proxy.service
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=%h/.local/share/prism-tailscale-web/current
+ExecStart=%h/.local/share/prism-status-mcp/venv/bin/python -B -m tools.quick_access.tailscale_web
+Type=exec
+Restart=always
+RestartSec=30
+TimeoutStopSec=30
+NoNewPrivileges=true
+UMask=0077
+LimitCORE=0
+UnsetEnvironment=PRISM_MCP_TOKEN
+Environment=PRISM_DISABLE_SIGNAL_PUBLISH=1
+
+[Install]
+WantedBy=default.target

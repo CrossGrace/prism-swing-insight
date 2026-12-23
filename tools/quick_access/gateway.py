@@ -1,4 +1,4 @@
-"""Single public origin. Web reads use the existing private GET allowlist.
+"""One explicitly configured ingress per process. Web reads use the existing private GET allowlist.
 MCP requests have a separate credential and a closed tool list.
 """
 import asyncio
@@ -23,6 +23,9 @@ from tools.status_mcp.access import allowed, credentials, parse, role, small
 CONFIG = Path.home()/".config/prism-quick"
 STATE = Path.home()/".local/state/prism-swing-health/quick.json"
 HOST = re.compile(r"[a-z0-9-]{1,63}\.trycloudflare\.com")
+LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+TAIL_HOST = re.compile(rf"{LABEL}\.{LABEL}\.ts\.net")
+TAIL_NETS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 COOKIE = "__Host-prism"
 TTL = 8 * 3600
 LOGIN = """<!doctype html><html lang="ko"><meta charset="utf-8">
@@ -46,12 +49,29 @@ def web_token():
         return f.read(130).strip()
 
 
+def tail_ip(value):
+    address = ipaddress.ip_address(value)
+    if "%" in value or not any(address in network for network in TAIL_NETS):
+        raise ValueError("invalid tailnet IP")
+    return str(address)
+
+
 class Gateway:
-    def __init__(self, host, web, bearer, client, monitor=None):
-        if not HOST.fullmatch(host):
-            raise ValueError("invalid configuration")
-        self.auth = credentials(bearer, monitor, web)
-        self.host, self.web = host, web.encode()
+    def __init__(self, host, web, bearer, client, monitor=None, *, mode="combined", login=None):
+        if mode == "tailscale":
+            if not TAIL_HOST.fullmatch(host) or not login or not login.isascii():
+                raise ValueError("invalid Serve identity")
+            if bearer is not None or monitor is not None or not re.fullmatch("[A-Za-z0-9_-]{43,128}", web):
+                raise ValueError("web credential required")
+            self.auth = {}
+        else:
+            if mode not in ("combined", "mcp") or not HOST.fullmatch(host):
+                raise ValueError("invalid configuration")
+            if (mode == "mcp") != (web is None):
+                raise ValueError("invalid web mode")
+            self.auth = credentials(bearer, monitor, web)
+        self.mode, self.login = mode, login
+        self.host, self.web = host, web.encode() if web else None
         self.client = client
         self.sessions = {}
         self.limits = {}
@@ -92,7 +112,20 @@ class Gateway:
         h = req.headers
         if h.getlist("host") != [self.host] or h.getlist("x-forwarded-proto") != ["https"]:
             return Response(status_code=403)
-        ip = str(ipaddress.ip_address(h.get("cf-connecting-ip","")))
+        if self.mode == "tailscale":
+            # Only Serve on loopback supplies this identity. Never trust Cloudflare headers here.
+            ips = h.getlist("x-forwarded-for")
+            if (not req.client or req.client.host != "127.0.0.1" or len(ips) != 1
+                    or h.getlist("x-forwarded-host") != [self.host]
+                    or h.getlist("tailscale-user-login") != [self.login]
+                    or "tailscale-funnel-request" in h):
+                return Response(status_code=403)
+            ip = tail_ip(ips[0])
+        else:
+            ips = h.getlist("cf-connecting-ip")
+            if len(ips) != 1:
+                return Response(status_code=403)
+            ip = str(ipaddress.ip_address(ips[0]))
         if self.limited(ip, "all", 360):
             return Response(status_code=429)
         path = req.scope["raw_path"].decode("ascii")
@@ -101,6 +134,10 @@ class Gateway:
             return Response(status_code=404)
         if query and (path != "/api/gui/v1/snapshot" or len(query)>250):
             return Response(status_code=400)
+        if self.mode == "mcp" and path != "/mcp":
+            return Response(status_code=404)
+        if self.mode == "tailscale" and (path == "/mcp" or path.startswith("/mcp/")):
+            return Response(status_code=404)
         if path == "/mcp":
             if "origin" in h:
                 return Response(status_code=403)

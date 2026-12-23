@@ -1,4 +1,5 @@
 """Supervise a single Quick Tunnel without printing URLs, headers or bodies."""
+import argparse
 import asyncio
 from datetime import datetime, timedelta, timezone
 import hmac
@@ -26,22 +27,35 @@ def write(path, text):
     os.replace(tmp,path)
 
 
-def publish(host, ok):
+def publish(host, ok, mode):
     stamp = datetime.now(KST).isoformat(timespec="seconds")
-    write(STATE,json.dumps({"host":host, "at":stamp, "ok":ok}))
-    write(CONFIG/"url", ("https://"+host+"\n") if ok else "")
+    write(STATE,json.dumps({"host":host, "at":stamp, "ok":ok, "mode":mode}))
+    suffix = "/mcp" if mode == "mcp" else ""
+    write(CONFIG/"url", ("https://"+host+suffix+"\n") if ok else "")
+
+
+async def probe(client, gateway, path, method, expected, *, ip=None):
+    # A status alone could be a response from a different proxy.
+    nonce = secrets.token_hex(16)
+    headers = {"X-Prism-Challenge":nonce}
+    extensions = {}
+    if ip:
+        # Pin the TCP destination, preserve TLS verification and exercise Serve header replacement.
+        headers.update({"Host":gateway.host, "X-Forwarded-For":"192.0.2.1",
+                        "Tailscale-User-Login":"invalid@invalid.test", "X-Forwarded-Host":"invalid.test"})
+        extensions["sni_hostname"] = gateway.host
+    r = await client.request(method, "https://"+(ip or gateway.host)+path,
+                             headers=headers, extensions=extensions)
+    return r.status_code == expected and hmac.compare_digest(r.headers.get("x-prism-proof",""),
+        hmac.digest(gateway.proof, nonce.encode(), "sha256").hex())
 
 
 async def verify(gateway):
     # Neither the browser secret nor the MCP bearer is sent to an unverified hostname.
     async with httpx.AsyncClient(timeout=7,trust_env=False,follow_redirects=False) as client:
-        for path, method in [("/api/gui/v1/health","GET"),("/mcp","POST")]:
-            nonce = secrets.token_hex(16)
-            r = await client.request(method, "https://"+gateway.host+path, headers={"X-Prism-Challenge":nonce})
-            if r.status_code!=401 or not hmac.compare_digest(r.headers.get("x-prism-proof",""),
-                    hmac.digest(gateway.proof,nonce.encode(),"sha256").hex()):
-                return False
-    return True
+        status = 404 if gateway.mode == "mcp" else 401
+        return (await probe(client, gateway, "/api/gui/v1/health", "GET", status)
+                and await probe(client, gateway, "/mcp", "POST", 401))
 
 
 async def drain(pipe):
@@ -49,10 +63,10 @@ async def drain(pipe):
         pass
 
 
-async def main():
+async def main(mode):
     os.umask(0o077)
-    web, token = web_token(), access_token()
-    publish("",False)
+    web, token = (None if mode == "mcp" else web_token()), access_token()
+    publish("",False,mode)
     binary = Path.home()/".local/bin/cloudflared"
     listener = socket.socket()
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -75,7 +89,7 @@ async def main():
             raise RuntimeError("invalid host")
         reader = asyncio.create_task(drain(proc.stdout))
         async with local_client() as client:
-            gateway = Gateway(host,web,token,client,monitor_token())
+            gateway = Gateway(host,web,token,client,monitor_token(),mode=mode)
             server = uvicorn.Server(uvicorn.Config(gateway,host="127.0.0.1",port=PORT,proxy_headers=False,
                 access_log=False,log_level="warning",ws="none",lifespan="off",limit_concurrency=32))
             serving = asyncio.create_task(server.serve(sockets=[listener]))
@@ -88,14 +102,14 @@ async def main():
                     ok = await verify(gateway)
                 except httpx.HTTPError:
                     ok = False
-                publish(host,ok)
+                publish(host,ok,mode)
                 failures = 0 if ok else failures+1
                 if failures >= 8:
                     break
             server.should_exit = True
             await serving
     finally:
-        publish("",False)
+        publish("",False,mode)
         if proc.returncode is None:
             proc.terminate()
             await proc.wait()
@@ -103,4 +117,6 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--mcp-only", action="store_true")
+    asyncio.run(main("mcp" if parser.parse_args().mcp_only else "combined"))

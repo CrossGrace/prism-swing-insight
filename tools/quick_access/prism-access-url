@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""Print a verified address only on explicit local request. Do not log output."""
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+web = Path(sys.argv[0]).name == "prism-tailscale-url"
+service = "prism-tailscale-web" if web else "prism-quick-access"
+state = "tailscale-web.json" if web else "quick.json"
+domain = r"[a-z0-9-]{1,63}\.[a-z0-9-]{1,63}\.ts\.net" if web else r"[a-z0-9-]{1,63}\.trycloudflare\.com"
+try:
+    subprocess.run(["systemctl","--user","is-active","--quiet",service],timeout=4,check=True)
+    path = Path.home()/".local/state/prism-swing-health"/state
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 512:
+        raise ValueError
+    data = json.loads(path.read_text())
+    age = (datetime.now(timezone.utc)-datetime.fromisoformat(data["at"])).total_seconds()
+    if data["ok"] is not True or not 0 <= age < 150 or not re.fullmatch(domain,data["host"]):
+        raise ValueError
+    if not web and data.get("mode") != "mcp":
+        raise ValueError
+except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError, AttributeError):
+    raise SystemExit("주소를 확인할 수 없습니다.")
+print("https://"+data["host"]+("/" if web else "/mcp"))
