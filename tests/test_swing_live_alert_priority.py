@@ -187,3 +187,43 @@ def test_watch_patch_routes_critical_without_ai_or_routine_budget(tmp_path):
     namespace['run'](fake, AT+timedelta(minutes=3), retry_state, sender=send)
     assert 'live.limit' in retry_state['active'] and 'live.order' not in retry_state['active']
     assert '손실 한도' in sent[-1] and '주문 미확인' not in sent[-1]
+
+
+@pytest.mark.parametrize('key', ['live', 'live.stale', 'live.error'])
+def test_new_live_critical_bypasses_routine_limit_and_caps_its_own_retries(key):
+    sent = []
+    for i in range(alert.HOURLY_LIMIT):
+        assert alert.update({'health': str(i)}, AT+timedelta(seconds=i), lambda m: not sent.append(m))
+    assert len(sent) == alert.HOURLY_LIMIT
+    assert alert.critical(key)
+    attempts = []
+    def fail(message):
+        attempts.append(message)
+        return False
+    for i in range(alert.CRITICAL_ATTEMPTS):
+        assert not alert.update({key: '실전 상태 확인 필요'}, AT+timedelta(minutes=i), fail)
+    assert alert.update({key: '실전 상태 확인 필요'}, AT+timedelta(minutes=3), fail)
+    assert len(attempts) == alert.CRITICAL_ATTEMPTS
+    assert any(s['reason'] == 'critical_retry_limit' and key in s['keys']
+               for s in alert.load()['suppressed'])
+    assert not alert.critical('live.feed')
+    assert not alert.critical('live.reconcile_pending')
+
+
+def test_check_cli_reports_rate_limited_alerts_without_claiming_delivery(monkeypatch, capsys):
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz):
+            return AT
+    monkeypatch.setattr(alert, 'datetime', Frozen)
+    monkeypatch.setattr(alert.os, 'umask', lambda _: 0)
+    monkeypatch.setattr(alert, 'faults', lambda _: {'health': '새 점검'})
+    monkeypatch.setattr(alert, 'tested', lambda *_: None)
+    monkeypatch.setattr(alert.ops_alert, 'send_ops_alert_sync', lambda _: True)
+    monkeypatch.setattr('sys.argv', ['swing-alert', 'check'])
+    for i in range(alert.HOURLY_LIMIT):
+        assert alert.update({'health': str(i)}, AT-timedelta(minutes=10-i), lambda _: True)
+    assert alert.main() == 0
+    output = capsys.readouterr().out
+    assert '한도 때문에 보내지 않은 알림이 있습니다' in output
+    assert '알림 전송을 확인했습니다' not in output

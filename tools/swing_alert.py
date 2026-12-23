@@ -28,7 +28,8 @@ REPEAT = timedelta(hours=6)  # Same interval as tools/ops_watchdog.py.
 HOURLY_LIMIT = 6
 STALE = timedelta(minutes=5)
 RECONCILE_DELAY = timedelta(minutes=2)
-CRITICAL = frozenset(('live.halt', 'live.limit', 'live.order', 'live.reconcile'))
+CRITICAL = frozenset(('live', 'live.halt', 'live.limit', 'live.order', 'live.reconcile',
+                      'live.stale', 'live.error'))
 CRITICAL_ATTEMPTS = 3  # Includes the first attempt.
 CRITICAL_WINDOW = timedelta(minutes=5)
 LABELS = {
@@ -196,7 +197,7 @@ def routine_count(state, at):
                for d in state['deliveries'])
 
 
-def test(at, sender=None):
+def test(at, sender=None, *, outcome=None):
     """Send the daily test once. Only a confirmed delivery counts."""
     with record() as state:
         if tested(state, at) is True:
@@ -205,6 +206,8 @@ def test(at, sender=None):
                     for d in state['deliveries'])
         if tests >= HOURLY_LIMIT:
             suppress(state, at, 'test', [], 'hourly_limit')
+            if outcome is not None:
+                outcome['limited'] = True
             return False
         return deliver(
             state, at, 'test', [], title(at)+'\n오늘 알림 시험입니다. 장애가 생기면 이 대화방으로 알려 드립니다.', sender)
@@ -226,7 +229,7 @@ def tested(state, at):
     return None
 
 
-def update(faults, at, sender=None):
+def update(faults, at, sender=None, *, outcome=None):
     """Send urgent and routine changes separately, with independent retry budgets."""
     if channel():
         return False
@@ -247,12 +250,17 @@ def update(faults, at, sender=None):
             recovered = [k for k in gone if critical(k) == urgent]
             if urgent:
                 ready = critical_ready(state, at, new, 'fault')
+                ready_recovered = critical_ready(state, at, recovered, 'recovery')
+                if outcome is not None and (len(ready) != len(new) or len(ready_recovered) != len(recovered)):
+                    outcome['limited'] = True
                 new = {k: new[k] for k in ready}
-                recovered = critical_ready(state, at, recovered, 'recovery')
+                recovered = ready_recovered
             if not new and not recovered:
                 continue
             if not urgent and routine_count(state, at) >= HOURLY_LIMIT:
                 suppress(state, at, 'fault', [*new, *recovered], 'hourly_limit')
+                if outcome is not None:
+                    outcome['limited'] = True
                 # A recorded rate limit is an expected skip, not a failed delivery.
                 continue
             lines = [text if k == 'preflight' else '[장애] '+text for k, text in new.items()]
@@ -412,14 +420,14 @@ def faults(at):
     return found
 
 
-def check(at, sender=None):
+def check(at, sender=None, *, outcome=None):
     found = faults(at)
     for text in found.values():
         print(clean(text))
-    ok = update(found, at, sender)
+    ok = update(found, at, sender, outcome=outcome)
     # Retry on the existing timer only after today's first test. Preserve disabled-by-default.
     if channel() is None and tested(load(), at) is False:
-        return test(at, sender) and ok
+        return test(at, sender, outcome=outcome) and ok
     return ok
 
 
@@ -429,8 +437,14 @@ def main():
     action = parser.parse_args().action
     os.umask(0o077)
     at = datetime.now(h.KST)
-    ok = test(at) if action == 'test' else check(at)
-    print('알림 전송을 확인했습니다.' if ok else channel() or '알림을 보내지 못했습니다.')
+    outcome = {}
+    ok = test(at, outcome=outcome) if action == 'test' else check(at, outcome=outcome)
+    if outcome.get('limited'):
+        print('한도 때문에 보내지 않은 알림이 있습니다.')
+        if not ok:
+            print(channel() or '알림을 보내지 못했습니다.')
+    else:
+        print('알림 전송을 확인했습니다.' if ok else channel() or '알림을 보내지 못했습니다.')
     # A disabled channel is the default, not a failed timer. A requested test must confirm delivery.
     return int(not ok and (action == 'test' or channel() is None))
 
