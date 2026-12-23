@@ -500,7 +500,7 @@ export function liveView(run,now) {
     if(!older && run.preflight?.decision!=='GO') warnings.push('실전 상태인데 사전점검이 통과로 확인되지 않습니다.');
   }
   if(s.mode!=='HALTED' && s.halt) warnings.push('정지 기록이 있는데 상태는 '+modes[s.mode]+'으로 적혀 있습니다.');
-  if(!['r4','one-share-test'].includes(s.policy)) warnings.push('정책이 R4로 확인되지 않습니다.');
+  if(!['r4','r5','one-share-test'].includes(s.policy)) warnings.push('정책이 R4나 R5로 확인되지 않습니다.');
   const {position:p,pnl,limits}=s;
   if(p.held && inSession && !quote.current) warnings.push('현재 시세를 확인할 수 없어 평가손익이 지금과 다를 수 있습니다.');
 
@@ -522,7 +522,7 @@ export function liveView(run,now) {
     const risk=p.stopPrice && p.avg?(p.stopPrice-p.avg)*p.qty:null;
     if(risk!==null) tile('손절 때 예상 손실',change(risk),'손절가 '+money(p.stopPrice)+' · 매수 금액 '+money(cost)+' · 비용 제외',risk<0?'loss':'');
     else tile('잃을 수 있는 돈',cost===null?unknown:'최대 '+money(cost),p.stopPrice?'손절가 '+money(p.stopPrice):'손절가 기록이 없어 매수 금액 전체로 표시합니다.'+
-      (p.stage && p.stage<6?' R4는 6회째 매수 뒤에 손절가를 정합니다.':''),'warn');
+      (p.stage && p.stage<6 && s.policy==='r4'?' R4는 6회째 매수 뒤에 손절가를 정합니다.':''),'warn');
   }
   const sign=n=>n===null?'warn':n<0?'loss':n>0?'gain':'';
   tile('오늘 손익',change(pnl.day),'',sign(pnl.day));

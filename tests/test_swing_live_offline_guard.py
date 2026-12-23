@@ -517,23 +517,31 @@ def test_standing_options_are_revalidated_without_real_state(monkeypatch, tmp_pa
     @dataclass
     class Config:
         root: Path = Path('.')
+        policy: str = 'r4'
         no_buy_dates: tuple = ('2026-12-25',)
         emergency_stop_pct: float | None = None
     record = dict(rules=dict(noBuyDates=['2026-12-25', '2027-01-04'], emergency=8))
-    calls = []
+    calls, active = [], dict(policy='r4', file='standing.json')
     def private(path):
-        assert path == tmp_path / 'standing.json'
+        assert path == tmp_path / active['file']
     def standing(cfg, now):
         calls.append(cfg)
         return dict(binding='a'*64)
     install_module(monkeypatch, 'swing_health', calendar_info=lambda now: (None, None, None))
     install_module(monkeypatch, 'swing_live_policy', Config=Config)
-    install_module(monkeypatch, 'swing_live_approval', private=private, standing=standing)
+    install_module(monkeypatch, 'swing_live_approval', private=private, standing=standing,
+                   STANDING=dict(r4='standing.json', r5='standing-r5.json'))
+    install_module(monkeypatch, 'swing_live_executor', standing_policy=lambda root, clock: active['policy'])
     install_module(monkeypatch, 'swing_live_ledger', control=lambda path: record)
     monkeypatch.setattr(guard, 'revision', lambda *a: None)
     monkeypatch.setattr(guard, 'stopped_services', lambda: None)
+    active.update(policy='r5', file='standing-r5.json')
     cfg, _ = guard.static_check(tmp_path, 'a'*40, 'b'*40, moment('2027-01-04T16:00:00'))
-    assert cfg.no_buy_dates == ('2026-12-25', '2027-01-04') and cfg.emergency_stop_pct == 8
+    assert cfg.policy == 'r5'
+    calls.clear()
+    active.update(policy='r4', file='standing.json')
+    cfg, _ = guard.static_check(tmp_path, 'a'*40, 'b'*40, moment('2027-01-04T16:00:00'))
+    assert cfg.policy == 'r4' and cfg.no_buy_dates == ('2026-12-25', '2027-01-04') and cfg.emergency_stop_pct == 8
     assert calls == [cfg]
     record['rules']['noBuyDates'] = []
     with fails('STANDING_DATES'):

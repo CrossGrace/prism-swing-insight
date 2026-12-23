@@ -49,7 +49,7 @@ function runtime(run,day,now,trading,log,alert,cal){
   const unsafe=mode==='HALTED'||reconciled===false||log.unresolved===true
     ||(mode==='LIVE'&&(armed!==true||!s.openOrders||s.openOrders.some(o=>['intent','unknown'].includes(o.state))));
   const executor={mode,at:valid||null,armed,reconciled,
-    policy:valid&&['one-share-test','r4'].includes(s.policy)?s.policy:null,
+    policy:valid&&['one-share-test','r4','r5'].includes(s.policy)?s.policy:null,
     state:unsafe?'error':!trading?'wait':!valid?'unknown':!recent(s.at,now,180)||reconciled!==true
       ||!recent(s.lastReconcile?.at,now,180)?'warn':log.unresolved===null?'unknown':'ok'};
   const checked=p.state==='ok'&&today(p.at,day,now);

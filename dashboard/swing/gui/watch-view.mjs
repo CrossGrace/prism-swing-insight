@@ -408,10 +408,11 @@ export function executionLabel(ticker,run) {
   if(s.mode==='DRY_RUN') return '실행기 연습';
   if(s.mode!=='LIVE') return '운용 방식 미확인';
   if(s.policy==='one-share-test') return '실전 1주 시험';
-  if(s.policy!=='r4') return '실전 정책 미확인';
-  if(s.armed!==true) return '실전 R4 · 승인 미확인';
+  if(!['r4','r5'].includes(s.policy)) return '실전 정책 미확인';
+  const live='실전 '+s.policy.toUpperCase();
+  if(s.armed!==true) return live+' · 승인 미확인';
   const close=Date.parse(run.today+'T'+(run.feed?.session?.close??'15:30')+':00+09:00');
-  return at<close || run.endedAt ? '실전 R4 · 100%' : '실행기 종료 미확인';
+  return at<close || run.endedAt ? live+' · 100%' : '실행기 종료 미확인';
 }
 
 function overview(box,items,local,open,{add,button},run,updates) {

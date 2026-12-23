@@ -47,7 +47,7 @@ def rig(tmp_path, monkeypatch):
     ex.ledger, ex.notes = Book(), {}
     ex.feed_seq = ex.checked = ex.suspect = ex.ok = None
     ex.unknown_since = None
-    ex.sellable = 0
+    ex.sellable, ex.close = 0, 15*60+30
     monkeypatch.setattr(live, 'control', lambda path: None)
     monkeypatch.setattr(live, 'match_orders', lambda *args: [])
     # Keep subprocess polling on wall time. Only executor retry delays advance this clock.
