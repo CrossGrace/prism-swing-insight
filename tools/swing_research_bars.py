@@ -12,8 +12,9 @@ from tools import swing_minute_archive as archive, watch_prices as w
 
 FIRST = '2026-12-23'
 STATUS = 'daily-status.json'
-BUDGET = 2200  # Lifetime limit shared with the one-time backfill in minute-calls.
-DAILY_CALLS = 48  # A normal day needs 16: one token and five pages for each symbol.
+# The only call limit here. A normal day needs 16: one token and five pages for each symbol.
+# The lifetime total in minute-calls belongs to the one-time backfill and is neither read nor spent.
+DAILY_CALLS = 48
 
 
 class Stop(Exception):
@@ -33,7 +34,6 @@ def bounded(root, transport):
                 folder = root/'daily-calls'/w.local_day(at)
                 folder.mkdir(mode=0o700, parents=True, exist_ok=True)
                 w.check(spent(folder) < DAILY_CALLS, 'DAILY_ALLOWANCE')
-                archive.reserve(root, at, maximum=BUDGET)
                 archive.reserve(folder, at, maximum=DAILY_CALLS)
                 return transport(*args, **kwargs)
         except w.Fault as exc:
@@ -96,7 +96,7 @@ def publish(root, store, codes, sessions, checked, errors):
                              gaps={d: dict(minutes=n, checked=checked.get((code, d), []))
                                    for d, n in gaps.items() if n})
     report = dict(version=1, as_of=at, first=FIRST, decisionEligible=False, symbols=symbols,
-                  callsToday=spent(root/'daily-calls'/w.local_day(at)), callsLeft=BUDGET-spent(root))
+                  callsToday=spent(root/'daily-calls'/w.local_day(at)), callsLimit=DAILY_CALLS)
     w.save(root/STATUS, report)
     return report
 
@@ -156,7 +156,7 @@ def run():
         for code, row in report['symbols'].items():
             print(code, row['result'], 'through', row['through'], 'pending', len(row['pending']),
                   'missing', sum(g['minutes'] for g in row['gaps'].values()), row.get('error') or '', flush=True)
-        print('calls', report['callsToday'], 'left', report['callsLeft'], flush=True)
+        print('calls', report['callsToday'], 'of', report['callsLimit'], flush=True)
         return int(bool(errors) or any(r['pending'] for r in report['symbols'].values()))
 
 

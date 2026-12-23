@@ -93,7 +93,7 @@ def env(tmp_path, monkeypatch):
 def test_daily_cost_and_second_run_adds_nothing(env, capsys):
     code, status = env.run('2026-12-23')
     assert code == 0 and len(env.kis.calls) == 16 == status['callsToday']
-    assert status['callsLeft'] == 2200-16 and (env.root/'minute-calls').stat().st_size == 16
+    assert status['callsLimit'] == 48 and not (env.root/'minute-calls').exists()
     before = env.rows()
     assert len(before) == 3*381
     assert all(r['result'] == 'OK' and r['through'] == '2026-12-23' and r['close'] == 'MATCH'
@@ -170,12 +170,10 @@ def test_holes_stay_missing_after_one_later_recheck(env):
     assert status['symbols'][CODES[1]]['gaps']['2026-12-23']['minutes'] == 2
 
 
-@pytest.mark.parametrize('case,reason', [('window', 'RESEARCH_WINDOW'), ('budget', 'MINUTE_BUDGET'),
+@pytest.mark.parametrize('case,reason', [('window', 'RESEARCH_WINDOW'),
                                          ('daily', 'DAILY_ALLOWANCE'), ('evening', 'SHARED_LOCK_UNAVAILABLE')])
 def test_refusals_stop_before_the_request_and_stay_visible(env, monkeypatch, case, reason):
     held = None
-    if case == 'budget':
-        (env.root/'minute-calls').write_bytes(b'1'*2200)
     if case == 'daily':
         monkeypatch.setattr(b, 'DAILY_CALLS', 0)
     if case == 'evening':
@@ -185,15 +183,25 @@ def test_refusals_stop_before_the_request_and_stay_visible(env, monkeypatch, cas
     assert code == 1 and env.kis.calls == [] and env.rows() == []
     assert {r['error'] for r in status['symbols'].values()} == {reason}
     assert all(r['pending'] == ['2026-12-23'] for r in status['symbols'].values())
-    assert status['callsLeft'] == (0 if case == 'budget' else 2200)
+    assert status['callsToday'] == 0
     if held:
         held.close()
+
+
+def test_used_up_backfill_total_does_not_stop_or_grow(env):
+    # The one-time backfill keeps its own lifetime total. Daily collection must outlive it.
+    ledger = env.root/'minute-calls'
+    ledger.write_bytes(b'1'*2200)
+    for day in DATES[2:5]:
+        code, status = env.run(day)
+        assert code == 0 and 0 < status['callsToday'] == len(env.kis.calls) <= 48
+    assert ledger.stat().st_size == 2200
 
 
 def test_daily_allowance_saves_the_latest_day_first(env, monkeypatch):
     monkeypatch.setattr(b, 'DAILY_CALLS', 16)
     code, status = env.run('2026-12-24')
-    assert code == 1 and len(env.kis.calls) == 16 and status['callsLeft'] == 2200-16
+    assert code == 1 and len(env.kis.calls) == 16 == status['callsToday'] == status['callsLimit']
     for row in status['symbols'].values():
         assert row['pending'] == ['2026-12-23'] and row['error'] == 'DAILY_ALLOWANCE'
         assert row['through'] == '2026-12-24'
@@ -217,7 +225,7 @@ def test_real_client_pages_through_the_bounded_transport(env, monkeypatch):
     seen = []
 
     def opener(request, timeout):
-        assert (env.root/'minute-calls').stat().st_size == len(seen)+1
+        assert (env.root/'daily-calls/2026-12-23/minute-calls').stat().st_size == len(seen)+1
         url = urlparse(request.full_url)
         seen.append(url.path.rsplit('/', 1)[-1])
         if request.data:
@@ -295,8 +303,11 @@ def test_health_warns_when_collection_stops(env, monkeypatch):
     # The evening run never happened: the old report stays valid but the row turns to a warning.
     row = h.research('2026-12-24', '2026-12-24')
     assert (row['state'], row['reason'], row['values']['day']) == ('warn', 'incomplete', '2026-12-23')
-    (env.root/'minute-calls').write_bytes(b'1'*2110)
+    # An evening cut short by the daily limit is visible as a day still waiting.
+    monkeypatch.setattr(b, 'DAILY_CALLS', 0)
     env.run('2026-12-24')
-    assert h.research('2026-12-24', '2026-12-24')['reason'] == 'budget'
+    row = h.research('2026-12-24', '2026-12-24')
+    assert (row['state'], row['reason']) == ('warn', 'incomplete')
+    assert row['values']['symbols'][CODES[0]]['error'] == 'DAILY_ALLOWANCE'
     (env.root/b.STATUS).write_text('[]')
     assert h.research('2026-12-24', '2026-12-24')['state'] == 'warn'

@@ -437,15 +437,12 @@ def research(due, morning):
         rows = {code: dict(through=r['through'], pending=len(r['pending']), result=r['result'], error=r.get('error'),
                            missing=sum(g['minutes'] for g in r['gaps'].values()),
                            titles=(TITLES/morning/(code+'.json')).is_file()) for code, r in data['symbols'].items()}
-        left = data['callsLeft']
         current = sum((r['through'] or '') >= due and not r['pending'] and r['titles'] for r in rows.values())
         # "missing" counts minutes KIS did not return. It stays visible and is never filled.
         values = dict(count=current, total=len(rows), day=min(r['through'] or '' for r in rows.values()) or None,
-                      callsLeft=left, symbols=rows)
+                      symbols=rows)
         if current < len(rows):
             return result('warn', 'incomplete', **values)
-        if left < 80:  # Five normal collection days.
-            return result('warn', 'budget', **values)
         return result(reason='partial' if any(r['missing'] for r in rows.values()) else 'checked', **values)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return result('warn', 'missing')
