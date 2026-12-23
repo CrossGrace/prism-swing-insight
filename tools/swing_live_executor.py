@@ -33,6 +33,7 @@ HALTS = dict(KILL_SWITCH='비상 정지 파일이 있습니다.', TOTAL_LOSS='�
 SHORT_TRIAL = 'SHORT_TRIAL'     # the user typed an explicit acceptance of a shorter trial
 SHORT_MINUTES = 60              # observed practice minutes that acceptance still needs
 AFTER_TRIAL = 'arm-r4.json'     # R4 approval on a day whose arm.json was the finished one-share test
+RECONCILE_RETRY_DELAY = .35     # Match the broker client's minimum request interval.
 
 
 def seconds(now, then):
@@ -259,7 +260,7 @@ class Executor:
         self.feed_at = now
         self.row = self.looked = self.row_key = None
         self.feed_seq = self.observed = None
-        self.checked = self.suspect = self.ok = None
+        self.checked = self.suspect = self.ok = self.unknown_since = None
         self.sellable = 0
         self.after = {BUY: now, SELL: now}
         self.level_key, self.level = None, None
@@ -501,6 +502,14 @@ class Executor:
 
     # Account truth
 
+    def mark_reconcile(self, ok):
+        self.ok = ok
+        if ok is None:
+            if self.unknown_since is None:
+                self.unknown_since = self.checked
+        else:
+            self.unknown_since = None
+
     def reconcile(self, now, final=False):
         notice = control(self.cfg.feed.parent/'reconcile.json') or {}
         due = self.feed_seq != notice.get('seq') or self.ok is not True or self.checked is None or seconds(now, self.checked) >= self.cfg.reconcile_every
@@ -509,19 +518,41 @@ class Executor:
         self.feed_seq = notice.get('seq')
         self.checked = now
         try:
+            def read(fn):
+                # Only broker GETs can be retried. Record each failure, including a successful retry's first error.
+                for attempt in (1, 2):
+                    try:
+                        result = fn()
+                    except Exception as exc:
+                        operation = getattr(exc, 'operation', None)
+                        query = operation in ('inquire-daily-ccld', 'inquire-balance')
+                        if query:
+                            self.ledger.log('reconcile_read_error', attempt=attempt, **self.why(exc))
+                        if not query or self.mode != LIVE or attempt == 2 or not retryable_inquiry(exc):
+                            raise
+                    else:
+                        if attempt == 2:
+                            self.ledger.log('reconcile_read_recovered', operation=operation)
+                        return result
+                    time.sleep(RECONCILE_RETRY_DELAY)
+
             # A fill between the two endpoints makes either snapshot unsafe to apply.
             def snapshot():
-                return sorted(self.broker.orders(self.day), key=lambda row: row['ref'])
+                orders = getattr(self.broker, 'orders_once', self.broker.orders)
+                return sorted(read(lambda: orders(self.day)), key=lambda row: row['ref'])
 
             rows = snapshot()
-            held, sellable = self.broker.holdings()
-            if rows != snapshot():
-                self.ok = self.suspect = None
+            held, sellable = read(self.broker.holdings)
+            after = snapshot()
+            if rows != after:
+                self.mark_reconcile(None)
+                self.suspect = None
                 self.note('reconcile', ok=None, problems=['ORDERS_CHANGED'])
                 return
         except Exception as exc:
-            self.ok = self.suspect = None
-            self.note('reconcile', ok=None, problems=[type(exc).__name__])
+            self.mark_reconcile(None)
+            self.suspect = None
+            self.note('reconcile', ok=None, problems=[type(exc).__name__], **self.why(exc))
             return
         problems = match_orders(self.ledger, rows, now, self.cfg, final)
         s = self.s
@@ -529,7 +560,8 @@ class Executor:
             problems.append('POSITION')
         elif not s.unresolved and sellable != held-sum(o.rest for o in s.open(SELL)):
             problems.append('SELLABLE')
-        self.ok, self.sellable = (False if problems else None if s.unresolved else True), sellable
+        self.mark_reconcile(False if problems else None if s.unresolved else True)
+        self.sellable = sellable
         self.note('reconcile', ok=self.ok, problems=sorted(set(problems)))
         if not problems:
             self.suspect = None
@@ -787,6 +819,8 @@ class Executor:
     # Loop
 
     def publish(self, q, now):
+        # A pre-send guard can also invalidate reconciliation between checks.
+        self.mark_reconcile(self.ok)
         s = self.s if self.s.session else self.carried or State()
         cap = self.s.session and self.s.session['capitalCap']
         p, lv = s.position, self.levels(s) if s.position else None
@@ -805,7 +839,8 @@ class Executor:
             limits=dict(dayLoss=cap and cap*self.cfg.day_loss_pct/100, totalLoss=base and base*self.cfg.total_loss_pct/100,
                         hit='TOTAL' if 'TOTAL' in s.hits else 'DAY' if 'DAY' in s.hits else None),
             halt=self.s.halt and dict(reason=label+HALTS[self.s.halt['reason']], at=self.s.halt['at']),
-            lastReconcile=dict(at=self.checked and self.checked.isoformat(), ok=self.ok)))
+            lastReconcile=dict(at=self.checked and self.checked.isoformat(), ok=self.ok,
+                               since=self.unknown_since and self.unknown_since.isoformat())))
 
     def tick(self):
         now = self.clock()
