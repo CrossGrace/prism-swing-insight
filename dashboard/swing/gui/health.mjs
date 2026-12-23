@@ -106,12 +106,25 @@ function summaryText(s) {
   return title+' '+(s.ready==null?'미확인':s.ready+'/'+s.total+(info?' · '+info:''));
 }
 const orderText=r=>(orders[r?.state]||orders.UNKNOWN)+(r?.state==='SCHEDULED'?' '+clock(r.scheduledAt):'');
-function readiness(d){
+// Keep the requirements aligned with projectHealth in swing-health.mjs.
+function readinessIssues(d){
+  const rows=d.rows??{},selected=!!rows.paper010060;
+  const required=['auth','034830','012800','009270','010060','services','disk','storage','gui','watch',
+    'schedule','close010060','collect','verify','decision',...(selected?['paper010060']:['r3','r4']),'final'];
+  return [...required.filter(id=>rows[id]?.state!=='ok'),
+    ...(rows.bars&&['ok','wait'].includes(rows.bars.state)?[]:['bars'])]
+    .map(id=>({id,row:rows[id]}));
+}
+export function readiness(d){
   if(d.stale||d.calendarUnknown)return '미확인';
   if(!d.session)return '휴장';
   if(d.paperReady)return '통과';
-  if(d.rows.final?.state==='wait')return '대기';
-  return '보류';
+  const issues=readinessIssues(d);
+  if(!issues.length)return '보류 · 점검 결과 미확인';
+  const waiting=d.rows.final?.state==='wait'&&issues.every(({row})=>row?.state==='wait');
+  const labels=issues.map(({id})=>titles[id]||'점검');
+  return (waiting?'대기':'보류')+' · '+labels.slice(0,2).join(' · ')
+    +(labels.length>2?' 외 '+(labels.length-2)+'건':'');
 }
 function showSystem(add,body,{groups,oci,indicators},opened){
   function details(key,label,value,state,lines){
@@ -202,7 +215,7 @@ function showEvidence(add,body,data,panel,opened){
     add(body,'p','한국 시간 기준입니다. 모의 판단과 매매에는 사용하지 않습니다.','health-note');
   }
   if(!s)return;
-  add(body,'h3',summaryText(s)+' · OCI 종합 '+readiness(data));
+  add(body,'h3',summaryText(s)+' · OCI 모의 '+readiness(data));
   const table=add(body,'section',null,'evidence');
   const keys=Object.keys(names);
   const header=add(table,'div',null,'evidence-row');
@@ -276,7 +289,7 @@ export function mountHealth(add) {
     const quick=data?.rows?.quick?.state??'unknown';
     const checkedAt=data?.system?.at??data?.at;
     add(title,'span',label+(checkedAt?' · '+checkedAt.slice(11,16)+' KST':''));
-    add(title,'span',summaryText(data?.paperSummary)+(data?' · OCI '+readiness(data):''));
+    add(title,'span',summaryText(data?.paperSummary)+(data?' · OCI 모의 '+readiness(data):''));
     add(title,'small','MCP '+states[mcp]+' · 외부 '+states[quick]);
     if(data?.orderSchedule?.state!=='EXPIRED')add(title,'span',orderText(data?.orderSchedule),'order-line');
     const scroll=panel.scrollTop;
@@ -349,6 +362,15 @@ export function mountHealth(add) {
       }
     }
     group('OCI 모의 준비 · '+readiness(data), ['close010060','010060']);
+    if(!data.stale&&data.session&&!data.paperReady){
+      const issues=readinessIssues(data);
+      if(issues.length){
+        add(body,'p','보류 항목','health-note');
+        const list=add(body,'ul');
+        for(const {id,row} of issues)add(list,'li',(titles[id]||'점검')+' · '+(states[row?.state]||'미확인')
+          +(row?.reason==='emptyBook'?' · 장전 호가 없음':row&&help[row.reason]?' · '+help[row.reason]:''));
+      }
+    }
     if (data.rows.firstNxt) group('08:05 1차 점검 · 조회 전용', ['firstAuth','firstNxt','firstBalance']);
     if (data.rows.nxt) group('NXT 장전 시세 · 조회 전용', ['nxt']);
     group('동전주 시세 · '+(data.sampled ? data.count+'/3 통과' : '미검증'), ['034830','012800','009270','auth','account']);
