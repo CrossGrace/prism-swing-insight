@@ -228,3 +228,22 @@ def test_empty_then_failure_is_still_a_failure(tmp_path, capsys, mode):
     log = capsys.readouterr().out
     assert ('TIMEOUT' if mode=='timeout' else 'INVALID_RESPONSE') in log
     assert 'sensitive' not in log and count == 2
+
+
+@pytest.mark.parametrize('scenario', ['budget','deadline','timestamp'])
+def test_empty_recheck_limits(tmp_path, scenario, capsys):
+    now = NOW
+    def wait(seconds):
+        nonlocal now
+        if scenario == 'deadline':
+            now = NOW.replace(minute=35)
+    def fetch(client, api, tr, params):
+        if tr != k.PROVIDER:
+            return dict(output2=[dict(stck_bsop_date='20261218', bstp_nmix_prpr='10',
+                                      frgn_ntby_qty='1', orgn_ntby_qty='0')])
+        if scenario == 'timestamp':
+            return dict(output=[article(1, day='2026122', tm='1083300')])
+        tm = str(int(params['FID_INPUT_HOUR_1'])-100).zfill(6)
+        return dict(output=[article(i,'999999',tm=tm) for i in range(40)])
+    assert k.daily(tmp_path, PREV, Client(), fetch, lambda:now, wait)==int(scenario=='timestamp')
+    assert 'TIMEOUT' not in capsys.readouterr().out

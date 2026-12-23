@@ -14,6 +14,7 @@ const reasons = new Set(('nxtQuote checked timeout invalid offline identity rest
 const date = /^\d{4}-\d\d-\d\d$/;
 const kstDay = time => new Date(time + 32400000).toISOString().slice(0,10);
 const stamp = s => typeof s === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+09:00$/.test(s) && Number.isFinite(Date.parse(s));
+const validBook = v => [v?.price,v?.bid,v?.ask].every(n=>Number.isSafeInteger(n) && n>0) && v.ask>v.bid;
 const valid = condition => { if (!condition) throw Error('invalid'); };
 
 // Only re-emit known checks and public numeric observations. No raw collector errors or credentials.
@@ -70,7 +71,7 @@ function checkRows(data,now,stale,checks,required) {
       if (state === 'ok' && [...symbols,'010060'].includes(id))
         valid(reason === 'quote' && safe.price > 0 && safe.limit === safe.price && safe.unit > 0 && safe.day);
       if (nxt && state === 'ok')
-        valid(reason === 'nxtQuote' && safe.price > 0 && safe.bid > 0 && safe.ask > safe.bid);
+        valid(reason === 'nxtQuote' && validBook(safe));
       if (reason === 'balance') valid((id === 'account' || id === 'firstBalance') && state === 'ok' && safe.total == null);
       if (id === 'account' && (safe.total != null || safe.count != null))
         valid(safe.total === symbols.length && safe.count <= safe.total && (state === 'ok') === (safe.count === safe.total));
@@ -92,6 +93,7 @@ function checkRows(data,now,stale,checks,required) {
     const retry=data.firstRetry?.[id];
     const auth=data.firstRetry?.firstAuth;
     if (rows.firstAuth?.state==='error' && first && ['error','unknown'].includes(first.state)
+        && first.at===rows.firstAuth.at && (id!=='firstNxt' || validBook(retry?.values))
         && first.reason!=='missing' && auth?.state==='ok' && auth.reason==='checked'
         && retry?.state==='ok' && retry.at===auth.at && stamp(retry.at)
         && retry.at.startsWith(data.date+'T08:06:') && Date.parse(retry.at)<=Date.parse(data.at)

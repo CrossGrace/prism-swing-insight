@@ -45,7 +45,7 @@ def headlines(fetch, code, day, previous):
         for row in rows:
             try:
                 stamp = row['data_dt'] + row['data_tm']
-                if len(stamp) != 14 or not stamp.isdigit():
+                if len(row['data_dt']) != 8 or len(row['data_tm']) != 6 or not stamp.isdigit():
                     continue
                 published = datetime.strptime(stamp, '%Y%m%d%H%M%S').replace(tzinfo=KST)
                 if published > cursor:
@@ -204,7 +204,7 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
                 raise ValueError('PAGE')
             for row in rows:
                 stamp = row['data_dt'] + row['data_tm']
-                if len(stamp) != 14 or not stamp.isdigit():
+                if len(row['data_dt']) != 8 or len(row['data_tm']) != 6 or not stamp.isdigit():
                     raise ValueError('PAGE')
                 datetime.strptime(stamp, '%Y%m%d%H%M%S')
             raw_count += len(rows)
@@ -239,6 +239,10 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
         for job in jobs:
             kind, code = job
             raw_count = 0
+            # Never turn a valid empty first result into a failure merely because
+            # the optional second request cannot start. A failed request still counts.
+            if job in empty and (calls >= 30 or clock() >= deadline):
+                continue
             empty.discard(job)
             try:
                 if kind == 'titles':
