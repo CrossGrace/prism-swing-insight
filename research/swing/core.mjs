@@ -64,6 +64,8 @@ export function simulate(days, plans, options = {}) {
     overnight = null,
     trail = false,
     trace = false,
+    stopAfterSix = 5,
+    emergencyStop = null,
   } = options;
   const buy = 1 + 0.003 * cost,
     exit = 1 - 0.005 * cost;
@@ -187,7 +189,8 @@ export function simulate(days, plans, options = {}) {
       }
       if (pos) {
         const expired = minute >= expiry && minute <= lastExit && i - pos.day >= 2;
-        let stop = pos.stage === 6 ? pos.avg * 0.95 : 0;
+        let stop = pos.stage === 6 ? pos.avg * (1 - stopAfterSix / 100) : 0;
+        if (emergencyStop !== null) stop = Math.max(stop, pos.avg * (1 - emergencyStop / 100));
         if (loss !== null) stop = Math.max(stop, (pos.paid * (1 - loss) - pos.got) / (sh * credit));
         if (trail && pos.peak >= pos.avg * 1.07) stop = Math.max(stop, pos.peak * 0.97);
         if (pos.pending) {

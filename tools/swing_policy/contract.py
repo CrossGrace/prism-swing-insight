@@ -1,0 +1,127 @@
+"""Strict data-only research submissions. No paths, expressions or executable options."""
+from datetime import date, datetime
+import os
+import re
+import stat
+
+from mi_service.store import decode
+
+R4 = dict(firstDip=10, dips=None, gap=.75, weights=[10,10,10,20,20,30], targets=[7,9,11],
+          pattern=True, aiFactor=True, stopAfterSix=5, emergencyStop=None, maxInvested=100, maxHoldDays=3)
+COSTS = dict(feePct=.1, slipPct=.2, taxPct=.2)
+ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,47}')
+
+
+class Failure(Exception):
+    def __init__(self, code, message):
+        self.code = code
+        super().__init__(message)
+
+
+def require(ok, code=2, message='정책 파일 형식을 확인하십시오.'):
+    if not ok:
+        raise Failure(code, message)
+
+
+def fields(value, names):
+    require(type(value) is dict and set(value) == set(names.split()))
+
+
+def number(n, lo=0, hi=100, *, integer=False):
+    require((type(n) is int or not integer and type(n) is float) and lo <= n <= hi)
+
+
+def series(values, count, *, ordered=False):
+    require(type(values) is list and len(values) in count)
+    for v in values:
+        number(v, .001, 100)
+    if ordered:
+        require(all(a < b for a, b in zip(values, values[1:])))
+
+
+def validate(p):
+    fields(p, 'contract id parent ticker createdAt tool rules evidence note')
+    require(p['contract'] == 'swing-policy-v1' and p['ticker'] == '010060')
+    require(ID.fullmatch(p['id']) and (p['parent'] is None or ID.fullmatch(p['parent']) and p['parent'] != p['id']))
+    require(datetime.fromisoformat(p['createdAt']).tzinfo is not None)
+    fields(p['tool'], 'name version')
+    require(ID.fullmatch(p['tool']['name']) and re.fullmatch(r'[A-Za-z0-9_-]+(?:[.][A-Za-z0-9_-]+)*',
+                                                           p['tool']['version']) and len(p['tool']['version']) <= 64)
+    require(re.fullmatch(r'[가-힣A-Za-z0-9 ,.%·±+−!?-]{0,512}', p['note'])
+            and not re.search(r'(?i)\b(?:sh|bash|cmd|powershell|curl|wget|sudo|rm|exec|import|python|node)\b|[a-z0-9]\.[a-z]', p['note']))
+    r = p['rules']
+    require(type(r) is dict and r.keys() == R4.keys())
+    number(r['firstDip'], .01, 30)
+    require((r['gap'] is None) != (r['dips'] is None))
+    if r['dips'] is None:
+        number(r['gap'], .01, 30)
+    else:
+        series(r['dips'], [6], ordered=True)
+        require(r['dips'][0] == r['firstDip'] and r['dips'][-1] < 100)
+    series(r['weights'], [6])
+    require(sum(r['weights']) <= 100)
+    series(r['targets'], range(1, 4), ordered=True)
+    require(type(r['pattern']) is bool and type(r['aiFactor']) is bool)
+    number(r['stopAfterSix'], .01, 100)
+    if r['emergencyStop'] is not None:
+        number(r['emergencyStop'], .01, 29.999)
+    number(r['maxInvested'], .01)
+    number(r['maxHoldDays'], 1, 30, integer=True)
+    require(p['id'] != 'R4' or p['parent'] is None and r == R4)
+    e = p['evidence']
+    fields(e, 'period sessions ai costs dataHash result doubleCost variantsTried sealedDataOpened')
+    fields(e['period'], 'from to role')
+    window = e['period']
+    require(date.fromisoformat(window['from']) <= date.fromisoformat(window['to']))
+    require(window['role'] in ('selection', 'confirm', 'forward'))
+    require(e['sealedDataOpened'] is False and type(e['ai']) is bool)
+    require(re.fullmatch('[0-9a-f]{64}', e['dataHash']))
+    number(e['sessions'], 1, 10000, integer=True)
+    number(e['variantsTried'], 1, 10000000, integer=True)
+    fields(e['costs'], 'feePct slipPct taxPct')
+    for value in e['costs'].values():
+        number(value, 0, 10)
+    for result in (e['result'], e['doubleCost']):
+        fields(result, 'trades wins avgWin avgLoss payoff net maxDrawdown')
+        number(result['trades'], 0, 1000000, integer=True)
+        number(result['wins'], 0, result['trades'], integer=True)
+        for k in ('avgWin','avgLoss','payoff','net','maxDrawdown'):
+            if result[k] is not None:
+                number(result[k], -100 if k in ('avgLoss','net') else 0,
+                       0 if k == 'avgLoss' else 100 if k == 'maxDrawdown' else 1e8)
+    return p
+
+
+def read_submission(path):
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as f:
+            info = os.fstat(f.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_size <= 65536)
+            raw = f.read(65537)
+            require(len(raw) <= 65536)
+        return validate(decode(raw.decode('utf8')))
+    except (OSError, TypeError, ValueError, OverflowError, RecursionError):
+        raise Failure(2, '정책 파일을 읽거나 검증할 수 없습니다.') from None
+
+
+def verify(p, actual):
+    e = p['evidence']
+    def match(ok):
+        require(ok, 3, '제출 자료와 재계산 결과가 일치하지 않습니다.')
+    match(e['costs'] == COSTS and e['dataHash'] == actual['dataHash'] and e['sessions'] == actual['sessions'])
+    match(all(e['period'][key] == actual[key] for key in ('from', 'to')))
+    for name in ('result', 'doubleCost'):
+        for k, v in actual[name].items():
+            declared = e[name][k]
+            if k in ('trades', 'wins') or declared is None or v is None:
+                match(declared == v)
+            else:
+                match(round(declared, 2) == round(v, 2))
+    r = p['rules']
+    if p['parent'] == 'R4' and r['emergencyStop'] is not None and dict(r, emergencyStop=None) == R4:
+        return '보호 변경'
+    result = actual['result']
+    if result['net'] < 0 or result['maxDrawdown'] > 10:
+        return '탈락'
+    # A single-symbol selection replay cannot certify v2's three-symbol confirmation gates.
+    return '판정 불가'
