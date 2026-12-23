@@ -230,6 +230,158 @@ function liveFiles(t) {
 }
 const tile=(view,label)=>view.tiles.find(x=>x.label.includes(label));
 
+test('execution labels do not promote an inquiry selection or a practice run',async()=>{
+  const {executionLabel,revokeCommand}=await import('../dashboard/swing/gui/watch-view.mjs');
+  const run={today,now:kst('10:30:20'),status:{...status({mode:'LIVE',armed:true}),position:{held:false},state:'ok'}};
+  assert.equal(executionLabel('010060',run),'실전 R4 · 100%');
+  assert.equal(executionLabel('005850',run),'모의투자만');
+  for (const change of [{mode:'DRY_RUN'},{state:'invalid'},{date:'2026-12-21'},{policy:'one-share-test'},{policy:null}])
+    assert.doesNotMatch(executionLabel('010060',{...run,status:{...run.status,...change}}),/실전 R4/);
+  assert.doesNotMatch(executionLabel('010060',null),/100%/);
+  assert.match(revokeCommand,/systemctl --user show prism-oci-live\.service.*WorkingDirectory.*&& cd -- .*&&/);
+  assert.ok(revokeCommand.includes('"$HOME/.local/share/prism-swing/venv/bin/python" -B -m tools.swing_live_executor revoke'));
+  assert.doesNotMatch(revokeCommand,/승인 해제|[<>]|\n/);
+});
+
+const liveLabel=async(change={},more={})=>{
+  const {executionLabel}=await import('../dashboard/swing/gui/watch-view.mjs');
+  return executionLabel('010060',{today,now:kst('14:00:00'),funding:{amount:1},
+    status:{...status({mode:'LIVE',armed:true,at:kst('13:59:58'),position:{held:false},...change}),state:'ok'},...more});
+};
+
+test('a crashed executor does not keep the live share',async()=>{
+  assert.equal(await liveLabel(),'실전 R4 · 100%');
+  assert.equal(await liveLabel({at:kst('10:00:00')}),'실행기 상태 미확인');
+  assert.equal(await liveLabel({at:kst('10:00:00'),mode:'HALTED'}),'실행기 정지');
+  // The last status can be from before the close, so only a recorded end restores the share.
+  assert.equal(await liveLabel({at:kst('15:28:00')},{now:kst('18:00:00')}),'실행기 종료 미확인');
+  assert.equal(await liveLabel({at:kst('15:32:00')},{now:kst('18:00:00'),endedAt:kst('15:32:01')}),'실전 R4 · 100%');
+});
+
+test('a revoked approval removes the live share',async()=>{
+  assert.equal(await liveLabel({armed:false}),'실전 R4 · 승인 미확인');
+  assert.equal(await liveLabel({at:kst('15:32:00'),armed:false},{now:kst('18:00:00'),endedAt:kst('15:32:01')}),
+    '실전 R4 · 승인 미확인');
+});
+
+test('a synthetic record is never labelled as live',async()=>{
+  assert.equal(await liveLabel({synthetic:true}),'합성 화면 시험');
+  assert.equal(await liveLabel({synthetic:true},{restricted:true}),'합성 화면 시험');
+});
+
+test('the revoke command stops when systemd gives no folder',async t=>{
+  const {revokeCommand}=await import('../dashboard/swing/gui/watch-view.mjs');
+  const {spawnSync}=await import('node:child_process');
+  const root=mkdtempSync(join(tmpdir(),'prism-revoke-'));
+  t.after(()=>rmSync(root,{force:true,recursive:true}));
+  // Both programs are stand-ins. The real executor is never reached.
+  const bin=join(root,'.local/share/prism-swing/venv/bin'), release=join(root,'release dir');
+  mkdirSync(bin,{recursive:true});
+  mkdirSync(release);
+  writeFileSync(join(root,'systemctl'),'#!/bin/sh\nprintf "%s\\n" "$FAKE_DIR"\n',{mode:0o700});
+  writeFileSync(join(bin,'python'),'#!/bin/sh\necho "RAN $PWD $*"\n',{mode:0o700});
+  const run=dir=>spawnSync('/bin/bash',['--noprofile','--norc','-c',revokeCommand],
+    {cwd:root,encoding:'utf8',env:{HOME:root,PATH:root+':/usr/bin:/bin',FAKE_DIR:dir}});
+  const ok=run(release);
+  assert.equal(ok.status,0);
+  assert.equal(ok.stdout,'RAN '+release+' -B -m tools.swing_live_executor revoke\n');
+  const empty=run('');
+  assert.notEqual(empty.status,0);
+  assert.equal(empty.stdout,'');
+});
+
+test('a feed fault before the close never becomes a normal close',async t=>{
+  const {save,read}=liveFiles(t);
+  const at=time=>Date.parse(kst(time));
+  const session=(close='15:30',continuousEnd='15:20')=>({date:today,open:'09:00',continuousEnd,close});
+  const view=async(time,change,quote)=>{
+    await save(status(),preflight(),feed({session:session(),connected:false,at:kst('15:31:00'),...change},{receivedAt:null,vi:null,halted:null,...quote}));
+    return (await read(at(time))).view.quote;
+  };
+  const closed=/장 마감 · 마지막 체결/;
+  const down=[{from:kst('10:12:00'),to:null}];
+  const dropped=await view('15:31:00',{gaps:down},{tradeAt:kst('10:12:00')});
+  assert.doesNotMatch(dropped.note,closed);
+  assert.equal(dropped.value,'연결 끊김');
+  assert.equal(dropped.tone,'bad');
+  // Halted at 10:12 on a healthy connection.
+  assert.doesNotMatch((await view('15:31:00',{connected:true},{tradeAt:kst('10:12:00'),halted:true})).note,closed);
+  for(const time of ['15:29:58','15:30:00','15:30:11'])
+    assert.match((await view('15:31:00',{gaps:down},{tradeAt:kst(time)})).note,closed);
+  // No auction trade: the last continuous minute needs a feed that ran unbroken past the close.
+  const last={tradeAt:kst('15:19:58')};
+  assert.match((await view('15:45:00',{},last)).note,/마지막 체결 15:19/);
+  assert.match((await view('15:45:00',{gaps:[{from:kst('11:00:00'),to:kst('11:01:00')}]},last)).note,closed);
+  for(const change of [{at:kst('15:20:05')},{gaps:null},{gaps:[{from:kst('15:20:00'),to:null}]},
+    {gaps:[{from:kst('15:20:00'),to:kst('15:25:00')}]}])
+    assert.doesNotMatch((await view('15:45:00',change,last)).note,closed);
+  // An early close uses its own times.
+  const early={session:session('12:30','12:20'),at:kst('12:31:00')};
+  assert.match((await view('12:31:00',early,{tradeAt:kst('12:30:09')})).note,/마지막 체결 12:30/);
+  assert.doesNotMatch((await view('12:31:00',early,{tradeAt:kst('10:12:00')})).note,closed);
+});
+
+test('closed quotes are history, while a missing or foreign trade remains unconfirmed',async t=>{
+  const {save,read}=liveFiles(t);
+  const session={date:today,open:'09:00',continuousEnd:'15:20',close:'15:30'};
+  for(const tradeAt of [kst('15:30:00'),null,'2026-12-21T15:30:00+09:00']) {
+    await save(status(),preflight(),feed({session,connected:false,at:kst('15:31:00')},{receivedAt:null,tradeAt}));
+    const {view}=await read(Date.parse(kst('17:00:00')));
+    assert.equal(view.quote.current,false);
+    assert.equal(view.quote.note.includes('장 마감 · 마지막 체결 15:30'),tradeAt===kst('15:30:00'));
+  }
+});
+
+test('same-day live session evidence is required for funding and a clean close',async t=>{
+  const after=Date.parse(kst('17:00:00'));
+  t.mock.method(Date,'now',()=>after);
+  const {root,env,put,save}=liveFiles(t);
+  const {chmodSync}=await import('node:fs');
+  const session={date:today,open:'09:00',continuousEnd:'15:20',close:'15:30'};
+  const final=status({mode:'LIVE',armed:true,at:kst('15:32:00'),lastReconcile:{ok:true,at:kst('15:32:00')}});
+  await save(final,preflight(),feed({session,connected:false,at:kst('15:31:00')},{receivedAt:null,tradeAt:kst('15:30:00')}));
+  const load=async(local=true)=>{
+    const body={view:'live-status',live:{items:[]}};
+    await attachLive(body,env,local);
+    return body.live.run;
+  };
+  const record=(changes={},end=true)=>{
+    const log='live/'+today+'/events.jsonl';
+    const lines=[{seq:1,book:'LIVE/r4',date:today,policy:'r4',type:'session',at:kst('08:51:00'),
+      capitalCap:final.capitalCap,capitalSource:'USER_CONFIRMED',...changes}];
+    if(end)lines.push({seq:2,book:'LIVE/r4',type:'session_end',at:kst('15:32:01')});
+    put(log,lines.map(x=>JSON.stringify(x)).join('\n')+'\n');
+    chmodSync(join(root,log),0o600);
+  };
+  assert.equal((await load()).funding,undefined);
+  record();
+  const run=await load();
+  assert.equal(run.funding.amount,final.capitalCap);
+  assert.equal(Date.parse(run.funding.at),Date.parse(kst('08:51:00')));
+  assert.equal(run.evidence.success.feed,'2026-12-22T06:30:00.000Z');
+  assert.match(liveView(run,after).mode.text,/장 마감으로 실행기 종료/);
+  const remote=await load(false);
+  assert.equal(remote.funding,undefined);
+  assert.equal(remote.status.capitalCap,undefined);
+  const {executionLabel}=await import('../dashboard/swing/gui/watch-view.mjs');
+  assert.doesNotMatch(executionLabel('010060',remote),/100%/);
+  put('live/'+today+'/status.json',{...final,synthetic:true});
+  assert.match(liveView(await load(),after).mode.tag,/합성 화면 시험/);
+  put('live/'+today+'/status.json',final);
+  for(const change of [{capitalSource:'CARRY_ONLY'},{capitalCap:1},{book:'DRY_RUN/r4'}]){
+    record(change);
+    assert.equal((await load()).funding,undefined);
+  }
+  record({},false);
+  assert.equal((await load()).endedAt,undefined);
+  assert.match(liveView(await load(),after).mode.text,/종료 기록 미확인/);
+  record();
+  for(const change of [{mode:'HALTED'},{lastReconcile:{ok:null}},{openOrders:[{}]}]){
+    put('live/'+today+'/status.json',{...final,...change});
+    assert.equal((await load()).endedAt,undefined);
+  }
+});
+
 test('live files that are absent, broken, foreign or future are unknown, never 0 or normal',async t=>{
   const {read,put,save}=liveFiles(t);
   const unknown=({view})=>{
@@ -488,7 +640,7 @@ test('audit keeps success separate from failure, omits private controls and neve
     at:kst('10:18:00'),standingAt:kst('08:01:00'),dailyAt:kst('08:04:00'),revokedAt:kst('10:18:00'),
     verifiedAt:kst('08:04:00'),binding:'NEVER-EXPOSE'});
   privateFile('alarm/state.json',{deliveries:[{kind:'test',at:kst('09:00:00'),delivered:true},
-    {kind:'fault',at:kst('09:01:00'),delivered:false,keys:['NEVER-EXPOSE']}]});
+    {kind:'critical',at:kst('09:01:00'),delivered:false,keys:['NEVER-EXPOSE']}]});
   await attachLive(body,env);
   const {evidence:ev,preflight:gate}=body.live.run;
   assert.equal(gate.decision,'NO_GO');

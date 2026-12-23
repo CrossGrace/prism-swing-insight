@@ -32,7 +32,10 @@ def domestic_total(total, cash, stock, overseas):
     return total - gap if Decimal(overseas) and gap > 0 and abs(gap - Decimal(overseas)) < 1 else total
 
 
-def inspect_equity(client, ticker):
+def inspect_equity(client, ticker, limit=None):
+    # Keep the mark for valuation. Only the buying-power inquiry uses the bid limit.
+    if limit is not None and (type(limit) is not int or limit <= 0 or limit % health.tick(limit)):
+        raise ValueError('limit')
     if ticker not in ('010060', '005850', '005930'):
         raise ValueError('ticker')
     ids = health.inquiry_ids()
@@ -75,7 +78,7 @@ def inspect_equity(client, ticker):
     if not price:
         raise ValueError('price')
     power = health.kis(client, 'trading/inquire-psbl-order', 'TTTC8908R', dict(
-        **ids, PDNO=ticker, ORD_UNPR=str(price), ORD_DVSN='00',
+        **ids, PDNO=ticker, ORD_UNPR=str(price if limit is None else limit), ORD_DVSN='00',
         CMA_EVLU_AMT_ICLD_YN='N', OVRS_ICLD_YN='N'))['output']
     return dict(result, price=price, available=number(power['ord_psbl_cash']),
                 noMargin=number(power['nrcvb_buy_amt']), maxQty=number(power['nrcvb_buy_qty']))

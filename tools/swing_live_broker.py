@@ -94,7 +94,7 @@ class PracticeBroker:
         book = self._sync()
         return book['qty'], self._sellable(book)
 
-    def funds(self):
+    def funds(self, limit=None):
         """The fields of tools/swing_equity.py, so practice runs the same capital check."""
         book, q, today = self._sync(), self.quote(), self.clock().date().isoformat()
         price = q['price']
@@ -104,4 +104,4 @@ class PracticeBroker:
         return dict(equity=cash+stock, net=cash+stock, total=cash+stock, cash=cash, nextCash=cash, settlement=cash,
                     settlementProof=dict(cash=cash, nextCash=cash, settlement=cash, stock=stock),
                     stock=stock, loans=0, unpaid=0, credit=0, cmaLoan=0, price=price, available=free, noMargin=free,
-                    maxQty=int(free//price))
+                    maxQty=int(free//(price if limit is None else limit)))

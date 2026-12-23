@@ -6,6 +6,7 @@ import {lstat, readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {displayHistory} from './db1-indicators.mjs';
 import {liveRun, requiredChecks} from './live-run.mjs';
+import {ledger} from './live-session-log.mjs';
 
 const kst=ms=>new Date(ms+32400000).toISOString();
 const today=(value,day,now)=>{
@@ -15,38 +16,11 @@ const today=(value,day,now)=>{
 };
 const recent=(at,now,seconds)=>!!at&&Date.parse(at)<=now+2000&&now-Date.parse(at)<=seconds*1000;
 const bool=value=>typeof value==='boolean'?value:null;
-const unknownLedger=()=>({errors:null,lastErrorAt:null,unresolved:null});
 
 async function privateText(path,limit){
   const s=await lstat(path);
   if(!s.isFile()||s.size>limit||(s.mode&0o077)||s.uid!==process.getuid())throw Error('invalid record');
   return readFile(path,'utf8');
-}
-
-async function ledger(root,day,now){
-  if(!root)return unknownLedger();
-  try{
-    const text=await privateText(join(root,day,'events.jsonl'),16000000);
-    if(!text.endsWith('\n'))return unknownLedger();
-    const pending=new Set(), sizes=new Map();
-    let errors=0,lastErrorAt=null,seq=0;
-    for(const line of text.slice(0,-1).split('\n')){
-      if(line.endsWith('\x18'))continue;
-      const event=JSON.parse(line), at=today(event.at,day,now+2000);
-      if(!at||event.seq!==++seq||!['DRY_RUN/r4','LIVE/r4','LIVE/one-share-test'].includes(event.book))
-        return unknownLedger();
-      if(event.type==='error'){ errors++; lastErrorAt=at; }
-      if(event.book.startsWith('LIVE/')){
-        if(['intent','unknown','cancel_intent','cancel_unknown'].includes(event.type)&&!event.id)return unknownLedger();
-        const key=event.book+':'+event.id;
-        if(['intent','unknown','cancel_intent','cancel_unknown'].includes(event.type))pending.add(key);
-        if(event.type==='intent')sizes.set(key,event.qty);
-        if(['accepted','closed','cancel_rejected','cancel_open'].includes(event.type)
-          ||event.type==='fill'&&event.filled===sizes.get(key))pending.delete(key);
-      }
-    }
-    return seq?{errors,lastErrorAt,unresolved:pending.size>0}:unknownLedger();
-  }catch{return unknownLedger();}
 }
 
 async function alertTest(root,day,now){
@@ -97,7 +71,7 @@ const priority=['error','warn','unknown','info'];
 const names={auth:'한투 인증',account:'주문 가능 조회',firstAuth:'첫 인증',firstBalance:'첫 잔고 조회',firstNxt:'첫 NXT 호가',
   nxt:'NXT 호가',disk:'디스크',storage:'저장소',gui:'대시보드',tailscale:'Tailscale 웹',mcp:'MCP',services:'운영 서비스',
   db1:'DB1 일봉',archive:'시황 보관소',watch:'관심종목 시세',decision:'장전 판단',schedule:'작업 일정',
-  bars:'OCI 분봉',company:'기업 자료',final:'장전 최종 대조',verify:'장전 검증',collect:'장전 자료 수집'};
+  early:'판단 전 사전 점검',bars:'OCI 분봉',company:'기업 자료',research:'연구 3종목 자료 수집',final:'장전 최종 대조',verify:'장전 검증',collect:'장전 자료 수집'};
 const tickers={'010060':'OCI홀딩스','005850':'에스엘','005930':'삼성전자'};
 const penny=['034830','012800','009270'];
 
@@ -125,12 +99,13 @@ export function grouped(body,oci,trading){
         &&calendar?.day==='2026-12-22'&&['firstAuth','firstBalance','firstNxt','nxt'].includes(key)){
       put('before-probe','점검기 설치 전 미실시','info');continue;
     }
+    if(key==='early'&&r.state==='warn'&&r.reason==='earlyHold'&&active('collect')){put('early','판단 전 사전 점검 당시 보류','info');continue;}
+    if(key==='early'){put('early',names.early);continue;}
     if(r.state==='unknown'){put('missing','미확인 검사');continue;}
     if(empty(key)||(key==='account'&&r.state==='warn'&&penny.some(empty)&&r.reason==='incomplete'&&r.values?.total===3
         &&penny.every(k=>empty(k)||rows[k]?.state==='ok')&&r.values.count===penny.filter(k=>!empty(k)).length)){
       put('opening-book','장전 빈 호가와 매수 가능 조회 보류','info');continue;
     }
-    if(key==='early'&&r.state==='warn'&&r.reason==='earlyHold'&&active('collect')){put('early','장전 중간 점검 당시 보류','info');continue;}
     if(key==='collect'||(key==='verify'&&source&&r.state==='warn'&&body.oci.verify==='PARTIAL')||
        (key==='final'&&r.state==='warn'&&dependent&&source)){
       put('collect','OCI 장전 자료 수집');continue;
@@ -245,7 +220,8 @@ export async function systemReport(body,env,now=Date.now()){
   const [run,log,alert,history]=await Promise.all([liveRun(env,now,true),ledger(env.PRISM_LIVE_OCI_ROOT,day,now),
     alertTest(env.PRISM_SWING_ALERT_ROOT,day,now),
     displayHistory(env.PRISM_DISPLAY_FRED_ROOT,new Date(now).toISOString()).catch(()=>({}))]);
-  const oci=runtime(run,day,now,trading,log,alert,cal);
+  const {errors,lastErrorAt,unresolved}=log;
+  const oci=runtime(run,day,now,trading,{errors,lastErrorAt,unresolved},alert,cal);
   const groups=grouped(body,oci,trading);
   const indicators=history.indicatorStatus??null;
   if(env.PRISM_DISPLAY_FRED_ROOT){
