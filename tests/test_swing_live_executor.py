@@ -304,6 +304,36 @@ def test_one_share_round_trip_once(market, monkeypatch):
         live.Executor(ex.cfg, live.LIVE, ex.broker, clock=market.clock, calendar=market.calendar)
 
 
+def test_unreadable_fill_recovers_after_restart_without_a_second_buy(market, monkeypatch):
+    """2026-12-23: the buy filled, but its order row could not be parsed and the cancel found nothing to cancel."""
+    ex, _ = fake_live(market, monkeypatch)
+    broker, sent = ex.broker, []
+    orders, cancel, submit = broker.orders, broker.cancel, broker.submit
+
+    def unreadable(day):
+        raise KeyError('field')
+
+    def nothing_to_cancel(*args):
+        raise ValueError('cancel_mismatch')
+
+    def once(side, limit, qty):
+        sent.append((side, qty))
+        return submit(side, limit, qty)
+
+    broker.submit = once
+    ex.tick()
+    broker.orders, broker.cancel = unreadable, nothing_to_cancel
+    for _ in range(20):
+        market.tick(ex)
+    assert ex.ok is None and not ex.s.halt and not ex.s.qty and sent == [(BUY, 1)]
+    broker.orders, broker.cancel = orders, cancel
+    ex = live.Executor(ex.cfg, live.LIVE, broker, clock=market.clock, calendar=market.calendar, decide=market.decide)
+    for _ in range(8):
+        market.tick(ex)
+    assert ex.ok and not ex.s.halt and not ex.s.open() and not ex.s.qty and sent == [(BUY, 1), (SELL, 1)]
+    assert [(o.side, o.filled) for o in ex.s.orders.values()] == [(BUY, 1), (SELL, 1)]
+
+
 def test_live_power_shrinks_cap_never_expands(market, monkeypatch):
     ex, arm = fake_live(market, monkeypatch, R4)
     ex.broker.begin(20000000)

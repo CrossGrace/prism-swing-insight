@@ -105,7 +105,7 @@ def test_no_cancellable_orders_is_not_evidence_of_no_exposure(monkeypatch):
         assert params['SLL_BUY_DVSN_CD'] == params['CCLD_DVSN'] == '00'
         return {'output1': [dict(ord_gno_brno='1', odno='2', sll_buy_dvsn_cd='02', ord_tmd='095959',
                                  pdno=preflight.OCI, ord_dt='20261223', ord_qty='4', ord_unpr='2000',
-                                 tot_ccld_qty='1', tot_ccld_amt='1999', rmn_qty='3', cnc_cfrm_qty='0',
+                                 tot_ccld_qty='1', tot_ccld_amt='1999', rmn_qty='3', cncl_cfrm_qty='0',
                                  rjct_qty='0', ord_dvsn_cd='00', excg_id_dvsn_cd='KRX')]}
 
     monkeypatch.setattr(preflight.h, 'kis', inquiry)
