@@ -545,3 +545,20 @@ test('research displays only allowed policy aggregates and rejects sealed, misma
   assert.equal(row.study.development.state,'insufficient');
   assert.equal(row.study.development.results,undefined);
 });
+
+test('OCI R4 explains the live default without inventing a stop in a saved run',async t=>{
+  const {save}=liveFiles(t);
+  const notice=policyNotice('r4','010060');
+  assert.match(notice,/비상 손절.*−8%/);
+  assert.match(notice,/모의투자.*적용하지 않/);
+  for(const [policy,ticker] of [['r4','005850'],['r3','010060'],['s1','005930']])
+    assert.doesNotMatch(policyNotice(policy,ticker),/비상 손절/);
+  const {view,run}=await save(status({mode:'LIVE',armed:true,position}));
+  assert.match(view.mode.text,/비상 손절.*기본값.*−8%/);
+  assert.match(view.mode.text,/6차.*−5%/);
+  assert.match(tile(view,'잃을 수 있는 돈').note,/손절가 기록이 없어/);
+  assert.doesNotMatch(liveView({...run,restricted:true},now).mode.text,/비상 손절/);
+  assert.doesNotMatch(liveView(run,now+240000).mode.text,/비상 손절/);
+  for(const change of [{mode:'LIVE',policy:'one-share-test'}, {mode:'DRY_RUN'}])
+    assert.doesNotMatch((await save(status(change))).view.mode.text,/비상 손절/);
+});
