@@ -339,3 +339,24 @@ def test_older_halt_requires_review_in_same_book(case, policy, reviewed, expecte
                 ledger.log('reviewed', halt=ledger.state.halt, qty=0)
             ledger.log('session_end')
     assert case.run()['decision'] == expected
+
+
+@pytest.mark.parametrize('later,finished,expected', [
+    ('DRY_RUN', True, 'GO'), ('LIVE', True, 'GO'), ('DRY_RUN', False, 'NO_GO'), ('LIVE', False, 'NO_GO')])
+def test_finished_one_share_test_does_not_block_later_books(case, later, finished, expected):
+    from tools.swing_live_ledger import Ledger
+    stamp = AT-timedelta(days=1)
+    day = stamp.date().isoformat()
+    folder = alert.LIVE/day
+    test = Ledger(folder, 'LIVE/one-share-test', lambda: stamp)
+    test.log('session', date=day, position=None, cash=1000, realized=0, fee=0, tax=0)
+    for n, side in enumerate(('buy', 'sell') if finished else ('buy',), 1):
+        test.log('intent', id=f'{side}-{n}', side=side, stage=1, limit=100, qty=1, reason=None, plan=1)
+        test.log('accepted', id=f'{side}-{n}')
+        test.log('fill', id=f'{side}-{n}', filled=1, amount=100)
+        test.log('reconcile', ok=True, problems=[])
+    Ledger(folder, later+'/r4', lambda: stamp).log('session_end')
+    save(folder/'status.json', dict(version=1, date=day, ticker=h.OCI, policy='r4', mode=later, armed=later == 'LIVE',
+                                    position=None, openOrders=[], limits=dict(hit=None, totalLoss=1000),
+                                    pnl=dict(total=0)))
+    assert case.run()['decision'] == expected

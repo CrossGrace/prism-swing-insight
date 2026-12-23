@@ -28,7 +28,7 @@ async function ledger(root,day,now){
   try{
     const text=await privateText(join(root,day,'events.jsonl'),16000000);
     if(!text.endsWith('\n'))return unknownLedger();
-    const pending=new Set();
+    const pending=new Set(), sizes=new Map();
     let errors=0,lastErrorAt=null,seq=0;
     for(const line of text.slice(0,-1).split('\n')){
       if(line.endsWith('\x18'))continue;
@@ -40,7 +40,9 @@ async function ledger(root,day,now){
         if(['intent','unknown','cancel_intent','cancel_unknown'].includes(event.type)&&!event.id)return unknownLedger();
         const key=event.book+':'+event.id;
         if(['intent','unknown','cancel_intent','cancel_unknown'].includes(event.type))pending.add(key);
-        if(['accepted','closed','cancel_rejected','cancel_open'].includes(event.type))pending.delete(key);
+        if(event.type==='intent')sizes.set(key,event.qty);
+        if(['accepted','closed','cancel_rejected','cancel_open'].includes(event.type)
+          ||event.type==='fill'&&event.filled===sizes.get(key))pending.delete(key);
       }
     }
     return seq?{errors,lastErrorAt,unresolved:pending.size>0}:unknownLedger();

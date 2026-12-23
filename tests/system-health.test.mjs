@@ -85,6 +85,13 @@ test('secure runtime summary validates fresh observations, private evidence and 
   assert.equal((await read()).oci.preflight.decision,null);
   await put(date+'/events.jsonl',event(1,'intent')+event(2,'unknown'));
   assert.equal((await read()).state,'error');
+  // A buy whose cancel had nothing left to cancel is settled by its complete fill, not by a partial one.
+  const fill=(filled)=>JSON.stringify({seq:3,type:'fill',book:'LIVE/r4',at,id:'private value',filled})+'\n';
+  const lost=JSON.stringify({seq:1,type:'intent',book:'LIVE/r4',at,id:'private value',qty:2})+'\n'+event(2,'cancel_unknown');
+  await put(date+'/events.jsonl',lost+fill(1));
+  assert.equal((await read()).oci.ledger.unresolved,true);
+  await put(date+'/events.jsonl',lost+fill(2));
+  assert.equal((await read()).oci.ledger.unresolved,false);
   await put(date+'/events.jsonl',event(2,'accepted'));
   assert.equal((await read()).oci.ledger.unresolved,null);
   await put(date+'/status.json',{...status,mode:'HALTED'});
