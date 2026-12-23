@@ -21,7 +21,26 @@ def reference(branch, number):
     return [branch, number]
 
 
-def daily_order(row):
+def cancellations(rows):
+    """Split off the separate rows KIS adds for cancel requests, as requested quantity per original order.
+
+    In a real 2026-12-23 cancel neither row confirmed a quantity: the original dropped to nothing remaining and
+    the new row, naming it in orgn_odno, repeated only the requested quantity.
+    """
+    orders, requests = [], {}
+    for row in rows:
+        if int(row.get('orgn_odno') or 0) and '취소' in row.get('sll_buy_dvsn_cd_name', ''):
+            check(h.number(row['tot_ccld_qty']) == 0, 'cancel_row')
+            key = int(row['orgn_odno']), row['sll_buy_dvsn_cd']
+            requests[key] = requests.get(key, 0)+h.number(row['ord_qty'])-h.number(row['rjct_qty'])
+        else:
+            orders.append(row)
+    known = {(int(row['odno']), row['sll_buy_dvsn_cd']) for row in orders}
+    check(set(requests) <= known, 'cancel_without_order')
+    return orders, requests
+
+
+def daily_order(row, requested=0):
     """Use cumulative amounts, never infer fills from an acknowledgement."""
     check(row.get('excg_id_dvsn_cd', row.get('excg_id_dvsn_Cd')) == 'KRX', 'unexpected_venue')
     ref = reference(row['ord_gno_brno'], row['odno'])
@@ -31,7 +50,10 @@ def daily_order(row):
     qty, limit, filled, amount, remaining, cancelled, rejected = (
         h.number(row[k]) for k in ('ord_qty', 'ord_unpr', 'tot_ccld_qty', 'tot_ccld_amt',
                                    'rmn_qty', cancel_key, 'rjct_qty'))
-    check(qty > 0 and filled + remaining + cancelled + rejected == qty, 'quantities')
+    # Shares that vanished from a finished order are withdrawn only if a cancel asked for at least that many.
+    # The balance is compared separately, so a fill reported late still shows up as a position mismatch.
+    missing = qty-filled-remaining-cancelled-rejected
+    check(qty > 0 and (missing == 0 or remaining == 0 and 0 < missing <= requested), 'quantities')
     check((amount > 0) == (filled > 0), 'fill_amount')
     check(not rejected, 'rejected_order')
     check(row['ord_dvsn_cd'] == '00' and limit > 0, 'non_limit_order')
@@ -50,7 +72,8 @@ def daily_orders(get, ticker, day):
                          EXCG_ID_DVSN_CD='ALL', CTX_AREA_FK100='', CTX_AREA_NK100='')['output1']
     check(isinstance(rows, list) and all(r['pdno'] == ticker and r['ord_dt'] == stamp for r in rows),
           'daily_scope')
-    orders = [daily_order(r) for r in rows]
+    rows, requested = cancellations(rows)
+    orders = [daily_order(r, requested.get((int(r['odno']), r['sll_buy_dvsn_cd']), 0)) for r in rows]
     check(len({int(o['ref'][1]) for o in orders}) == len(orders), 'ambiguous_order')
     return orders
 

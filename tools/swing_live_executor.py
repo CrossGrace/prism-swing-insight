@@ -21,7 +21,8 @@ from tools import pointb_local
 from tools.pointb_local import save
 from tools.swing_live_approval import active_since, approve, interactive, invalidate, private, publish_authority, revoke, standing
 from tools.swing_live_broker import NotSubmitted, PracticeBroker
-from tools.swing_live_ledger import BUY, LIVE, PRACTICE, SELL, Ledger, State, books, control, exposed, previous
+from tools.swing_live_ledger import (BUY, LIVE, PRACTICE, SELL, Ledger, State, books, control, exposed, finished_trial,
+                                     previous)
 from tools.swing_live_policy import ONE_SHARE, R4, Config, engine, minutes, stored_decision
 
 HALTS = dict(KILL_SWITCH='비상 정지 파일이 있습니다.', TOTAL_LOSS='누적 손실 한도에 도달했습니다.',
@@ -29,6 +30,9 @@ HALTS = dict(KILL_SWITCH='비상 정지 파일이 있습니다.', TOTAL_LOSS='�
              MISMATCH='증권사 기록과 내부 기록이 다릅니다. 증권사 화면을 확인해 주십시오.',
              EXTERNAL_CANCEL='실행기가 요청하지 않은 주문 취소가 있습니다.',
              ORDER_REJECTED='주문이 여러 번 거절되었습니다.', EXECUTOR_ERROR='실행기 오류가 반복되었습니다.')
+SHORT_TRIAL = 'SHORT_TRIAL'     # the user typed an explicit acceptance of a shorter trial
+SHORT_MINUTES = 60              # observed practice minutes that acceptance still needs
+AFTER_TRIAL = 'arm-r4.json'     # R4 approval on a day whose arm.json was the finished one-share test
 
 
 def seconds(now, then):
@@ -43,10 +47,12 @@ def same_day(value, now):
 
 def approval(folder, now, ticker):
     """Validate the entire approval before the preflight or executor uses any of it."""
-    path = folder/'arm.json'
+    after = os.path.lexists(folder/AFTER_TRIAL)
+    path = folder/(AFTER_TRIAL if after else 'arm.json')
     try:
         private(path)
         a = control(path)
+        require(not after or a['policy'] == R4)
         require(a['version'] in (1, 2) and a['date'] == now.date().isoformat() and same_day(a['at'], now)
                 and a['ticker'] == ticker and a['policy'] in (R4, ONE_SHARE)
                 and all(type(a[k]) is int for k in ('cash', 'qty', 'price', 'capitalCap'))
@@ -83,7 +89,12 @@ def binding(root, broker, create=False):
 
 
 def system_ready(now, root, policy, *, proof=None):
-    """The operator confirms alert delivery and feed recovery. The ledger must corroborate the trials."""
+    """The operator confirms alert delivery and feed recovery. The ledger must corroborate the trials.
+
+    Under SHORT_TRIAL the user accepted, in their own words at a terminal, a partial practice day, a one-share test
+    that recovered from an unanswered cancel, and both on the day R4 starts. A halt, an error, a real mismatch or an
+    incomplete round trip still disqualifies.
+    """
     try:
         if proof is None:
             path = root/'system-ready.json'
@@ -92,6 +103,9 @@ def system_ready(now, root, policy, *, proof=None):
         checked = datetime.fromisoformat(proof['at'])
         require(checked <= now and proof['version'] == 1 and proof['ticker'] == Config.ticker
                 and proof['practiceVerified'] is True and proof['alertsReceived'] is True)
+        short = proof.get('accepted') == SHORT_TRIAL
+        require(short or proof.get('accepted') is None)
+        bad = ('error', 'unknown') if short else ('error', 'unknown', 'cancel_unknown')
 
         def trial(day, book):
             require(datetime.fromisoformat(day).date().isoformat() == day <= checked.astimezone(KST).date().isoformat())
@@ -102,13 +116,17 @@ def system_ready(now, root, policy, *, proof=None):
             # None is an inquiry that was discarded and repeated with orders blocked. False is a real difference.
             compared = [e['ok'] for e in events if e['type'] == 'reconcile']
             require(compared and compared[-1] is True and all(ok in (True, None) for ok in compared)
-                    and not any(e['type'] in ('error','unknown','cancel_unknown') for e in events))
+                    and not any(e['type'] in bad for e in events))
             require(any(e['type'] == ('observed' if book.startswith(PRACTICE) else 'fill')
                         and datetime.fromisoformat(e['at']) <= checked for e in events))
             if book.startswith(LIVE):
                 require(all(datetime.fromisoformat(e['at']) <= checked for e in events if e['type']=='fill'))
             if policy == R4 and book.startswith(PRACTICE):
-                seen = {e['minute'] for e in events if e['type'] == 'observed'}
+                seen = {e['minute'] for e in events if e['type'] == 'observed'
+                        and datetime.fromisoformat(e['at']) <= checked}
+                if short:
+                    require(len(seen) >= SHORT_MINUTES)
+                    return s
                 require(seen == set(range(s.session['opened'], s.session['last']+1)))
                 require(any(e['type']=='session_end' and datetime.fromisoformat(e['at']) <= checked for e in events))
             return s
@@ -116,6 +134,12 @@ def system_ready(now, root, policy, *, proof=None):
         require(practice.plans > 0)
         if policy == ONE_SHARE:
             return True
+        if short:
+            today = now.date().isoformat()
+            require(policy == R4 and proof['oneShareVerified'] is True and practice.session['policy'] == R4
+                    and proof['practiceDate'] <= today and proof['oneShareDate'] <= today)
+            trial(proof['oneShareDate'], f'{LIVE}/{ONE_SHARE}')
+            return finished_trial(root/proof['oneShareDate'], lambda: now)
         require(policy == R4 and proof['feedRecovered'] is True and proof['oneShareVerified'] is True
                 and proof['practiceDate'] < now.date().isoformat() and practice.ended
                 and practice.session['beforeOpen'] and not practice.open() and proof['oneShareDate'] < now.date().isoformat())
@@ -126,18 +150,28 @@ def system_ready(now, root, policy, *, proof=None):
         return None
 
 
-def verify_system(cfg, now, practice_day, test_day=None, ask=input):
+def verify_system(cfg, now, practice_day, test_day=None, ask=input, short=False):
     """Record only observations the executor itself cannot verify. This does not authorize orders."""
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise SystemExit('사용자가 대화형 터미널에서 직접 확인해야 합니다.')
     policy = R4 if test_day else ONE_SHARE
     proof = dict(version=1, ticker=cfg.ticker, at=now.isoformat(), practiceDate=practice_day,
                  oneShareDate=test_day, practiceVerified=True, alertsReceived=True,
-                 feedRecovered=bool(test_day), oneShareVerified=bool(test_day))
+                 feedRecovered=bool(test_day) and not short, oneShareVerified=bool(test_day))
+    if short:
+        require(test_day)
+        proof['accepted'] = SHORT_TRIAL
     if system_ready(now, cfg.root, policy, proof=proof) is not True:
         raise SystemExit('확인할 시험 기록이 부족하거나 대조에 실패했습니다.')
     print(f'{practice_day} 연습 기록과 텔레그램 장애 알림 수신을 직접 확인해 주십시오.')
-    if test_day:
+    if short:
+        print(f'{test_day} 1주 매수·매도 체결과 잔고 대조도 확인해 주십시오.')
+        print('종일 연습, 오류 없는 1주 시험, 시험 다음 날 시작이라는 기준을 채우지 못한 상태입니다.')
+        print('나눠 사는 주문과 일부만 체결된 주문은 실제 돈으로 시험하지 않았습니다.')
+        phrase = '시험을 줄이고 시작하는 위험을 감수합니다'
+        if ask(f'동의하시면 “{phrase}”를 입력해 주십시오. ').strip() != phrase:
+            raise SystemExit('기록하지 않았습니다.')
+    elif test_day:
         print(f'종일 연습, 시세 복구와 {test_day} 1주 매수·매도 체결 및 잔고 대조를 확인해 주십시오.')
     if ask('모두 확인하셨다면 “확인했습니다”를 입력해 주십시오. ').strip() != '확인했습니다':
         raise SystemExit('기록하지 않았습니다.')
@@ -235,10 +269,14 @@ class Executor:
         policy = cfg.policy
         if mode == LIVE:
             arm = self.arm(now)
-            books = [e['book'] for e in Ledger(self.folder, '', clock).events if e['book'].startswith(LIVE)]
-            require(len(set(books)) <= 1)
-            if books:
-                policy = books[-1].split('/')[1]
+            books = {e['book'].split('/')[1] for e in Ledger(self.folder, '', clock).events if e['book'].startswith(LIVE)}
+            # R4 may follow the one-share test on the same day, but an unfinished test keeps its own book and exits.
+            tested = ONE_SHARE in books and finished_trial(self.folder, clock)
+            require(len(books) <= 1 or books == {ONE_SHARE, R4} and tested)
+            if R4 in books or tested and arm and arm['policy'] == R4:
+                policy = R4
+            elif books:
+                policy = books.pop()
             else:
                 carried_books = exposed(cfg.root, self.day, clock)
                 require(len(carried_books) <= 1)
@@ -833,13 +871,16 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
     day, session = now.date().isoformat(), calendar(now)[1]
     if not session or now.hour*60+now.minute >= minutes(session)[1]:
         raise SystemExit('오늘은 거래할 수 있는 시간이 아닙니다.')
-    path, book = cfg.root/day/'arm.json', f'{LIVE}/{policy}'
+    book = f'{LIVE}/{policy}'
+    tested = policy == R4 and action != 'prepare' and finished_trial(cfg.root/day, clock)
+    path = cfg.root/day/(AFTER_TRIAL if tested else 'arm.json')
     if os.path.lexists(cfg.root/'KILL'):
         invalidate(cfg.root, now, 'KILL_SWITCH')
         raise SystemExit('비상 정지 상태입니다.')
     if system_ready(now, cfg.root, policy) is not True:
         raise SystemExit('시스템 정상 확인이 필요합니다.')
-    if any(e['book'].startswith(LIVE) for e in Ledger(path.parent, book, clock).events):
+    if any(e['book'].startswith(LIVE) and not (tested and e['book'] == f'{LIVE}/{ONE_SHARE}')
+           for e in Ledger(path.parent, book, clock).events):
         raise SystemExit('오늘 실전 기록이 이미 있습니다. 재승인할 수 없습니다.')
     if os.path.lexists(path):
         raise SystemExit('오늘 승인 파일이 이미 있습니다. 금액은 하루 동안 바꿀 수 없습니다.')
@@ -855,7 +896,8 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
             if consent['binding'] != account:
                 invalidate(cfg.root, now, 'ACCOUNT')
                 raise SystemExit('승인한 계좌가 달라 상시 승인을 해제했습니다.')
-        trial = previous(cfg.root, day, f'{LIVE}/{ONE_SHARE}', clock)
+        trial = (Ledger(path.parent, f'{LIVE}/{ONE_SHARE}', clock) if tested
+                 else previous(cfg.root, day, f'{LIVE}/{ONE_SHARE}', clock))
         require(not trial or trial.state.session['binding'] == account)
         require(not old or old.state.session['binding'] == account and not state.open())
         try:
@@ -939,11 +981,12 @@ def acknowledge(cfg, broker, clock, ask=input):
             break
     else:
         raise SystemExit('확인할 정지 기록이 없습니다.')
+    ledgers = [ledger for ledger in ledgers if ledger.state.halt]
+    if not ledgers:
+        raise SystemExit('확인할 정지 기록이 없습니다.')
     require(len(ledgers) == 1)
     ledger = ledgers[0]
     state = ledger.state
-    if not state.halt:
-        raise SystemExit('확인할 정지 기록이 없습니다.')
 
     def checked():
         require(not os.path.lexists(cfg.root/'KILL') and not exposed(cfg.root, day, clock, but=ledger.book))
@@ -990,6 +1033,7 @@ def main(argv=None):
     verify = sub.add_parser('verify')
     verify.add_argument('--practice-date', required=True)
     verify.add_argument('--one-share-date')
+    verify.add_argument('--accept-short-trial', action='store_true')
     run, arm = sub.add_parser('run'), sub.add_parser('arm')
     run.add_argument('--live', action='store_true')
     run.add_argument('--practice-amount', type=int)
@@ -1001,7 +1045,10 @@ def main(argv=None):
         p.add_argument('--no-buy-dates', default=','.join(Config.no_buy_dates))
     args = parser.parse_args(argv)
     if args.action == 'verify':
-        return verify_system(Config(), datetime.now(KST), args.practice_date, args.one_share_date)
+        if args.accept_short_trial and not args.one_share_date:
+            parser.error('--accept-short-trial 은 --one-share-date 와 함께 지정해 주십시오.')
+        return verify_system(Config(), datetime.now(KST), args.practice_date, args.one_share_date,
+                             short=args.accept_short_trial)
     if args.action == 'revoke':
         return revoke(Config(), lambda: datetime.now(KST))
     if args.action == 'acknowledge':

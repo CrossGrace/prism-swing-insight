@@ -255,6 +255,16 @@ def exposed(root, day, clock, but=None):
     return found
 
 
+def finished_trial(folder, clock):
+    """The day's one-share test ended flat: one share bought, the same share sold, nothing open, halted or unmatched."""
+    ledger = Ledger(folder, f'{LIVE}/one-share-test', clock)
+    s = ledger.state
+    compared = [e['ok'] for e in ledger.events if e['book'] == ledger.book and e['type'] == 'reconcile']
+    return bool(s.session and s.session['date'] == folder.name and not s.halt and not s.qty and not s.open()
+                and not ledger.torn and compared and compared[-1] is True
+                and [(o.side, o.filled, o.state) for o in s.orders.values()] == [(BUY, 1, 'filled'), (SELL, 1, 'filled')])
+
+
 def control(path, limit=1_000_000):
     """A control or feed file as a dict, or None when it is missing, unsafe or unreadable."""
     try:
