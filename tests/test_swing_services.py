@@ -17,6 +17,12 @@ def test_independent_titles_timer_and_late_monitor(tmp_path):
     assert 'OnCalendar=Mon..Fri *-*-* 17:35:00 Asia/Seoul' in timer and 'Persistent=false' in timer
     unit = (tmp_path/'prism-kis-research.service').read_text()
     assert 'Restart=no' in unit and 'RuntimeMaxSec=25min' in unit and unit.count('kis-research') == 2
+    assert 'WorkingDirectory=%h/prism-mi/release-cccccccc' in unit.splitlines()
+    assert f'ExecStart=/bin/bash tools/swing_services/launch.sh {"c"*40} kis-research' in unit.splitlines()
+    # Only the service is version-pinned. Updating it must not require a timer rewrite.
+    render(tmp_path, 'd'*40)
+    assert (tmp_path/'prism-kis-research.timer').read_text() == timer
+    assert 'd'*40 in (tmp_path/'prism-kis-research.service').read_text()
     assert all('kis-titles' not in path.read_text() for path in tmp_path.glob('prism-oci-*'))
 
 

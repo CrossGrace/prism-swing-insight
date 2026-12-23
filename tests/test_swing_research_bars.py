@@ -171,13 +171,20 @@ def test_holes_stay_missing_after_one_later_recheck(env):
 
 
 @pytest.mark.parametrize('case,reason', [('window', 'RESEARCH_WINDOW'),
+                                         ('no_archive', 'CHART_ARCHIVE_REQUIRED'),
+                                         ('relative_archive', 'CHART_ARCHIVE_REQUIRED'),
+                                         ('archive_locked', 'SHARED_LOCK_UNAVAILABLE'),
                                          ('daily', 'DAILY_ALLOWANCE'), ('evening', 'SHARED_LOCK_UNAVAILABLE')])
 def test_refusals_stop_before_the_request_and_stay_visible(env, monkeypatch, case, reason):
     held = None
     if case == 'daily':
         monkeypatch.setattr(b, 'DAILY_CALLS', 0)
-    if case == 'evening':
-        held = (env.watch/'run.lock').open()
+    if case == 'no_archive':
+        monkeypatch.delenv('PRISM_CHART_ARCHIVE')
+    if case == 'relative_archive':
+        monkeypatch.setenv('PRISM_CHART_ARCHIVE', 'archive')
+    if case in ('evening', 'archive_locked'):
+        held = (env.watch/('run.lock' if case == 'evening' else 'writer.lock')).open()
         a.fcntl.flock(held, a.fcntl.LOCK_EX)
     code, status = env.run('2026-12-23', '19:20' if case == 'window' else '17:35')
     assert code == 1 and env.kis.calls == [] and env.rows() == []
