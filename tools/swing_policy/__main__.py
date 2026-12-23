@@ -6,12 +6,13 @@ from pathlib import Path
 import resource
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 
 from mi_service.store import KST, decode, digest, encode, local_day
 from .contract import Failure, ID, R4, read_submission, require, verify
-from .store import choose, lookup, register, selection, shadow, transaction
+from .store import choose, lookup, register, selection, shadow, shadow_gap, shadow_records, transaction
 
 STATE = Path.home()/'.local/state'
 ROOT = STATE/'prism-swing-policy'
@@ -44,9 +45,24 @@ def compute(policy):
     return verify(policy, actual), actual
 
 
-def read_local(path):
-    require(not path.is_symlink() and path.is_file() and path.stat().st_size < 8000000, 6, '자료가 없습니다.')
-    return decode(path.read_bytes())
+class MissingInput(Failure):
+    def __init__(self, reason):
+        super().__init__(6, '필요한 모의 입력이 없습니다.')
+        self.reason = reason
+
+
+def read_local(path, reason):
+    # Only a genuinely absent file is a gap. Links, corrupt files and access errors fail closed.
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        raise MissingInput(reason) from None
+    with os.fdopen(fd, 'rb') as f:
+        info = os.fstat(f.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_size < 8000000, 6, '자료 형식이 올바르지 않습니다.')
+        raw = f.read(8000000)
+        require(len(raw) < 8000000, 6, '자료 크기를 확인하십시오.')
+    return decode(raw)
 
 
 def session_days(at):
@@ -66,14 +82,14 @@ def session_days(at):
 
 def saved_day(day, at):
     folder = STATE/'prism-watchlist/010060/forward/inputs'
-    item = read_local(folder/(day+'.json'))
+    item = read_local(folder/(day+'.json'), 'CLOSE_INPUT_MISSING')
     row = item['row']
     require(item['ticker'] == '010060' and item['closed'] is True and day == row['date'] == local_day(item['asOf'])
             and datetime.fromisoformat(item['asOf']) <= at and digest(row) == item['digest']
             and row['bars'][-1]['minute'] == row['continuousLast'], 6, '마감 자료가 불완전합니다.')
     paper = STATE/'prism-agent-db1/paper'
-    plan = read_local(paper/'sessions'/day/'plan.json')
-    status = read_local(paper/'status'/day/'decision.json')
+    plan = read_local(paper/'sessions'/day/'plan.json', 'PLAN_MISSING')
+    status = read_local(paper/'status'/day/'decision.json', 'STATUS_MISSING')
     require(status['date'] == plan['date'] == day and status['status'] in ('PAPER_READY', 'ALREADY_SAVED')
             and plan['mode'] == 'PAPER_ONLY' and plan['decisionEligible'] is False
             and plan['priorClose'] == row['priorCompleteClose'] and local_day(plan['completed']) == day
@@ -85,6 +101,41 @@ def saved_day(day, at):
     require(plan['ids'] in (['PRICE'], ['PRICE','FRED'], ['PRICE','INDEX_CLOSE'],
                             ['PRICE','FRED','INDEX_CLOSE']), 6, '장전 근거 오류입니다.')
     return dict(row, answer=answer, ids=plan['ids'])
+
+
+def run_shadow(db, days, at):
+    _, key, _ = selection(db)
+    item = lookup(db, key)
+    require(item and item['replay'], 6, '검증된 정책이 없습니다.')
+    records = shadow_records(db, key)
+    require(all(day in days for day in records), 6, '이전 모의 거래일을 확인할 수 없습니다.')
+    start = next(iter(records), days[-1])
+    rows, chain = [], None
+    for day in days[days.index(start):]:
+        old = records.get(day)
+        if old and old.get('status') == 'GAP':
+            rows, chain = [], None
+            if day == days[-1]:
+                return dict(old, duplicate=True)
+            continue
+        try:
+            row = saved_day(day, at)
+        except MissingInput as exc:
+            require(old is None, 6, '이전 모의 입력이 누락되거나 변경됐습니다.')
+            gap = shadow_gap(db, day, key, exc.reason)
+            rows, chain = [], None
+            if day == days[-1]:
+                return gap
+            continue
+        rows.append(row)
+        chain = digest([chain, row])
+        if old:
+            require(old['inputHash'] == chain and old['start'] == rows[0]['date'],
+                    6, '이전 모의 입력이 변경됐습니다.')
+        if day == days[-1]:
+            return shadow(db, day, lambda rules: dict(engine(days=rows, rules=rules, base=R4),
+                                                       inputHash=chain, start=rows[0]['date']))
+    raise Failure(6, '마감 자료가 없습니다.')
 
 
 def dispatch(args, at, root):
@@ -112,23 +163,7 @@ def dispatch(args, at, root):
         if args.operation == 'report':
             return [decode(body) for body, in db.execute('SELECT body FROM shadow ORDER BY day,id')]
         require(at.strftime('%H:%M') > '15:40', 6, '장 마감 후에만 모의 계산을 실행합니다.')
-        days = session_days(at)
-        _, key, _ = selection(db)
-
-        def compare(rules):
-            previous = {d: decode(body) for d, body in db.execute(
-                'SELECT day,body FROM shadow WHERE id=? ORDER BY day', (key,))}
-            start = next(iter(previous), days[-1])
-            require(start in days, 6, '이전 모의 거래일이 없습니다.')
-            rows = [saved_day(day, at) for day in days[days.index(start):]]
-            chain = None
-            for row in rows:
-                chain = digest([chain, row])
-                if row['date'] in previous:
-                    require(previous[row['date']]['inputHash'] == chain, 6, '이전 모의 입력이 변경됐습니다.')
-            return dict(engine(days=rows, rules=rules, base=R4), inputHash=chain, start=start)
-
-        return shadow(db, days[-1], compare)
+        return run_shadow(db, session_days(at), at)
 
 
 def main(argv=None):
@@ -165,7 +200,7 @@ def main(argv=None):
                 print(item['policy']['id'], item['grade'], '· 사용 중 · 사용자 결정(12/23)' if item['fixed'] else '',
                       '· 이미 있음' if item.get('duplicate') else '')
             print(encode(item))
-    return 0
+    return 6 if args.command == 'shadow' and args.operation == 'run' and result.get('status') == 'GAP' else 0
 
 
 if __name__ == '__main__':

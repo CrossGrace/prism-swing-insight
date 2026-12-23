@@ -5,7 +5,7 @@ import os
 import sqlite3
 import stat
 
-from mi_service.store import decode, encode, now
+from mi_service.store import decode, digest, encode, now
 from .contract import Failure, require
 
 
@@ -105,6 +105,41 @@ def choose(db, key, expected):
                 warning='비용 차감 후 손실 또는 낙폭 한도 초과' if item['grade'] == '탈락' else None)
 
 
+GAP_REASONS = frozenset(('CLOSE_INPUT_MISSING', 'PLAN_MISSING', 'STATUS_MISSING'))
+
+
+def seal_shadow(body):
+    """Hash new records without changing any existing row."""
+    return dict(body, recordHash=digest(body))
+
+
+def shadow_records(db, key):
+    records = {}
+    for day, raw in db.execute('SELECT day,body FROM shadow WHERE id=? ORDER BY day', (key,)):
+        body = decode(raw)
+        require(type(body) is dict and body.get('date') == day and body.get('id') == key,
+                6, '이전 모의 기록이 변경됐습니다.')
+        if 'recordHash' in body:
+            require(body['recordHash'] == digest({k:v for k,v in body.items() if k != 'recordHash'}),
+                    6, '이전 모의 기록이 변경됐습니다.')
+        if body.get('status') == 'GAP':
+            require('recordHash' in body and body.get('reason') in GAP_REASONS,
+                    6, '이전 누락 기록이 변경됐습니다.')
+        else:
+            require(isinstance(body.get('inputHash'), str) and isinstance(body.get('start'), str),
+                    6, '이전 모의 기록이 변경됐습니다.')
+        records[day] = body
+    return records
+
+
+def shadow_gap(db, day, key, reason):
+    require(reason in GAP_REASONS)
+    body = seal_shadow(dict(date=day, id=key, status='GAP', reason=reason, paperOnly=True))
+    db.execute('INSERT INTO shadow VALUES(?,?,?)', (day, key, encode(body)))
+    event(db, 'shadow_gap', key)
+    return body
+
+
 def shadow(db, day, calculate):
     _, key, _ = selection(db)
     item = lookup(db, key)
@@ -114,6 +149,7 @@ def shadow(db, day, calculate):
         return dict(decode(existing[0]), duplicate=True)
     result = dict(calculate(item['policy']['rules']), id=key, paperOnly=True)
     require(result['date'] == day, 6, '날짜가 일치하지 않습니다.')
+    result = seal_shadow(result)
     db.execute('INSERT INTO shadow VALUES(?,?,?)', (day, key, encode(result)))
     event(db, 'shadow', key)
     return result
