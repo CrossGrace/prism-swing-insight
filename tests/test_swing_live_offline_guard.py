@@ -542,3 +542,14 @@ def test_generator_rejects_unverified_base_and_drift(tmp_path):
     with fails('RENDER_VERSION'):
         adapter.generate(root, 6, repo, migration)
     assert not (root / 'wave7').exists()
+
+def test_generated_books_provider_is_pinned(tmp_path):
+    fixture = tmp_path / 'fixture'
+    fixture.mkdir()
+    repo, migration, _, _, _ = wave_fixture(fixture)
+    root, _, _ = generated_source(tmp_path)
+    wave = adapter.generate(root, 6, repo, migration)
+    (migration / 'publish.py').write_text('# changed synthetic provider\n')
+    result = subprocess.run([sys.executable, '-B', str(wave / 'books-check.py')],
+                            capture_output=True, text=True)
+    assert result.returncode != 0 and 'PROVIDER_CHANGED' in result.stderr

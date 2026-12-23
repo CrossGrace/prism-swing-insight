@@ -1,9 +1,9 @@
-"""Install the guard into a newly generated deployment wave.
+"""Generate the next guarded Swing deployment wave without running scripts.
 
-Run only after the existing new-wave.sh has created the next wave. This tool
-never sources a wave, runs a deployment command or modifies an earlier wave.
+Existing waves are read only. See docs/SWING_OFFLINE_RELEASE_GUARD_ko.md.
 """
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -103,13 +103,21 @@ migrate() {{
 }}
 """
     texts['env.sh'] += env
+    provider_hash = hashlib.sha256((migration / 'publish.py').read_bytes()).hexdigest()
     texts['books-check.py'] = (
         '"""Generated adapter for the verified migration provider."""\n'
-        'import sys\n'
+        'import hashlib, sys\n'
+        'from pathlib import Path\n'
+        f'provider = Path({str(migration / "publish.py")!r})\n'
+        f'if hashlib.sha256(provider.read_bytes()).hexdigest() != {provider_hash!r}:\n'
+        '    sys.exit("SWING_BOOKS_BLOCKED PROVIDER_CHANGED")\n'
         f'sys.path.insert(0, {str(migration)!r})\n'
         f'sys.path.insert(0, {str(repo)!r})\n'
         'from tools.swing_book_guard import migration_main\n'
-        'import publish\n'
+        'import importlib.util\n'
+        'spec = importlib.util.spec_from_file_location("swing_migration", provider)\n'
+        'publish = importlib.util.module_from_spec(spec)\n'
+        'spec.loader.exec_module(publish)\n'
         'sys.exit(migration_main(publish))\n')
     # Install the activation barrier first and the environment last. A partial
     # installation cannot promote because offline_begin is then undefined.
@@ -208,18 +216,13 @@ bash "$R/local-post.sh"
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    selection = parser.add_mutually_exclusive_group(required=True)
-    selection.add_argument('--wave', type=Path)
-    selection.add_argument('--root', type=Path, help='Generate the next wave under this directory')
+    parser.add_argument('--root', type=Path, required=True, help='Generate the next wave under this directory')
     parser.add_argument('--from-wave', type=int, required=True)
     parser.add_argument('--repo', type=Path, required=True)
     parser.add_argument('--migration', type=Path, required=True)
     args = parser.parse_args(argv)
     try:
-        if args.root is not None:
-            generate(args.root, args.from_wave, args.repo, args.migration)
-        else:
-            integrate(args.wave, args.from_wave, args.repo, args.migration)
+        generate(args.root, args.from_wave, args.repo, args.migration)
     except GuardError as exc:
         print('SWING_ADAPTER_BLOCKED', str(exc), file=sys.stderr)
         return 1
