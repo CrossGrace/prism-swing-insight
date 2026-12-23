@@ -337,7 +337,7 @@ def test_r5_approval_is_separate_from_r4(r5_market, monkeypatch, capsys):
     ask = lambda text: '010060 R5 상시 승인'  # noqa: E731
     live.confirm(replace(cfg, policy='r5'), broker, 'r5', clock=r5_market.clock, calendar=r5_market.calendar,
                  ask=ask, action='approve')
-    assert 'R5 승인이 있는 동안에는' in capsys.readouterr().out
+    assert '나중에 승인한 방식만' in capsys.readouterr().out
     assert (cfg.root/'standing.json').read_bytes() == before
     assert live.standing_policy(cfg.root, r5_market.clock) == 'r5'
     assert live.standing(replace(cfg, policy='r5'), r5_market.now)['rules']['policy'] == 'r5'
