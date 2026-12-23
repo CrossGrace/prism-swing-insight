@@ -31,7 +31,7 @@ export function terms(p,anchor) {
 function opinion(v,text) {
   const a=v.answer, name=[/astra/i.test(v.model)?'Astra':/luna/i.test(v.model)?'Luna':'AI',text(v.effort,16)].filter(Boolean).join(' ');
   if(v.invalid!==null || !a) return {name,state:'invalid'};
-  return {name,state:'ok',action:['ALLOW','WAIT'].includes(a.action)?a.action:null,
+  return {name,state:'ok',action:['ALLOW','WAIT','AVOID'].includes(a.action)?a.action:null,
     risk:['LOW','MEDIUM','HIGH'].includes(a.risk)?a.risk:null,
     firstDip:Number.isFinite(a.firstDip)?a.firstDip:null,rationale:text(a.rationale,400),warning:text(a.warning,400)};
 }
@@ -50,6 +50,15 @@ export async function todayPlan(root,ticker,today,now,text) {
     return {state:'ok',at:new Date(done).toISOString(),status:p.status,...terms(p,p.priorClose),opinions,
       scale:dip===gap && between(dip,.1,10)?dip:null};
   } catch(err) { return {state:err.code==='ENOENT'?'missing':'invalid'}; }
+}
+
+// The 08:40 session also searches the web. The executor reads the same file for its veto.
+export async function extraOpinion(paper,ticker,today,now,text) {
+  try {
+    const v=JSON.parse(await own(join(paper,'sessions',today,'plan.json'))), done=Date.parse(v.completed);
+    need(v.date===today && v.mode==='PAPER_ONLY' && v.decisionEligible===false && done<=now+5000 && kstDay(done)===today && v.answer);
+    return opinion({invalid:null,model:v.decisionModel?.model,effort:v.decisionModel?.effort,answer:v.answer},text);
+  } catch(err) { return {name:'AI',state:err.code==='ENOENT'?'missing':'invalid'}; }
 }
 
 // A position keeps the plan of its entry day, and the executor repeats it in each ladder it writes.

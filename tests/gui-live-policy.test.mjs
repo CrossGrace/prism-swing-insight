@@ -720,7 +720,7 @@ async function planFiles(t,at=now) {
 const live=(change={})=>status({mode:'LIVE',armed:true,policy:'r5',buyBlocks:[],...change});
 
 test('the R5 ladder shows executor prices, and only the local view adds order states',async t=>{
-  const {save,load,plan,secret}=await planFiles(t);
+  const {save,load,plan,secret,env,root}=await planFiles(t);
   plan();
   for(const id of ['m','h','l']) secret('prism-r5/010060/'+today+'/'+id+'/answer.json',answer());
   await save(live({openOrders:[{side:'buy',stage:1,limit:169000,qty:3,filled:0,state:'accepted'},
@@ -734,6 +734,14 @@ test('the R5 ladder shows executor prices, and only the local view adds order st
   assert.equal(local.opinions.length,3);
   assert.match(local.opinions[0].text,/매수 허용 · 위험 보통 · 첫 매수 -3%/);
   assert.match(JSON.stringify(local.facts),/막지 않음/);
+  // A web-search opinion to wait is shown as such, although only a ban or a high risk blocks buying.
+  secret('board/paper/sessions/'+today+'/plan.json',{date:today,mode:'PAPER_ONLY',decisionEligible:false,completed:kst('08:41:31'),
+    decisionModel:{model:'gpt-6-luna',effort:'max'},answer:{action:'WAIT',risk:'MEDIUM',rationale:'지지 확인 전',warning:'이탈'}});
+  env.PRISM_OCI_BOARD_ROOT=join(root,'board');
+  const extra=(await load()).view.plan;
+  assert.match(JSON.stringify(extra.facts),/08:40 의견 매수 보류 · 위험 보통 → 막지 않음/);
+  assert.equal(extra.opinions.at(-1).name,'08:40 추가 확인');
+  assert.equal(extra.opinions.length,4);
 
   const {run,view}=await load(false);
   assert.ok(view.plan.rows.every(r=>r.state==='' && r.tone===''));

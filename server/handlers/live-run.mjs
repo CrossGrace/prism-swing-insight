@@ -5,7 +5,7 @@ import {dirname,join} from 'node:path';
 import {attachBoard} from './oci-board.mjs';
 import {watchSnapshot} from './watch-summary.mjs';
 import {ledger} from './live-session-log.mjs';
-import {heldPlan,todayPlan} from './r5-plan.mjs';
+import {extraOpinion,heldPlan,todayPlan} from './r5-plan.mjs';
 import {closingTrade,holdReturn,paperRuns} from '../../dashboard/swing/gui/model.mjs';
 
 const TICKER='010060';
@@ -315,6 +315,7 @@ async function plans(env,run,now) {
   const current=s.state==='ok' && s.date===run.today;
   run.plan={today:await todayPlan(join(dirname(root),'prism-r5'),TICKER,run.today,now,text),
     policy:current && ['r4','r5'].includes(s.policy)?s.policy:null,
+    extra:env.PRISM_OCI_BOARD_ROOT?await extraOpinion(join(env.PRISM_OCI_BOARD_ROOT,'paper'),TICKER,run.today,now,text):null,
     // DECISION also covers a missing plan. Null means that the executor has not said anything today.
     blocked:current && s.buyBlocks?s.buyBlocks.includes('DECISION'):null};
   if(s.state==='ok' && s.policy==='r5' && s.position.held)run.plan.held=await heldPlan(root,run.today);

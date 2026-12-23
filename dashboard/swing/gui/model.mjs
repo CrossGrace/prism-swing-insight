@@ -579,10 +579,12 @@ export function planView(run,now) {
   const s=run.status?.state==='ok' && run.status.date===run.today?run.status:null;
   const held=p.held, using=held?.state==='ok'?held:day.state==='ok'?day:null;
   const view={title:'오늘의 분할매수 계획',notes:[],rows:[],facts:[],opinions:[],tone:''};
-  const opinions=(day.opinions??[]).map(o=>o.state!=='ok'?{name:o.name,text:o.state==='invalid'?'쓸 수 없는 답변':'답변 '+unknown}:
-    {name:o.name,text:[{ALLOW:'매수 허용',WAIT:'매수 보류'}[o.action]??'의견 '+unknown,
-      '위험 '+({LOW:'낮음',MEDIUM:'보통',HIGH:'높음'}[o.risk]??unknown),o.firstDip===null?'':'첫 매수 -'+num(o.firstDip,'%')].filter(Boolean).join(' · '),
-      why:o.rationale,warning:o.warning});
+  const said=o=>o.state!=='ok'?{invalid:'쓸 수 없는 답변',missing:'답변 없음'}[o.state]??'답변 '+unknown:
+    [{ALLOW:'매수 허용',WAIT:'매수 보류',AVOID:'매수 금지'}[o.action]??'의견 '+unknown,
+      '위험 '+({LOW:'낮음',MEDIUM:'보통',HIGH:'높음'}[o.risk]??unknown),o.firstDip===null?'':'첫 매수 -'+num(o.firstDip,'%')].filter(Boolean).join(' · ');
+  const extra=p.extra && {...p.extra,name:'08:40 추가 확인'};
+  const opinions=[...(day.opinions??[]),...(extra?.state==='ok'?[extra]:[])]
+    .map(o=>({name:o.name,text:said(o),why:o.rationale,warning:o.warning}));
   if(!using) {
     if(p.policy==='r4') return null;
     const waiting=day.state==='missing' && kstTime(now).clock<'08:50';
@@ -628,9 +630,10 @@ export function planView(run,now) {
     ['보유 기한','산 날을 포함해 '+using.hold+'거래일 · 마지막 날 '+(using.exitAt==='open'?'장 시작':'마감 무렵')+' 매도']];
   // The executor alone knows whether the later web-search check blocks new buys.
   if(p.policy==='r5' && day.state==='ok' && day.status==='ALLOW')
-    view.facts.push(['추가 확인',p.blocked===null?'08:40 의견 반영 여부 '+unknown:p.blocked?'새 매수를 막음':'08:40 의견이 새 매수를 막지 않음']);
+    view.facts.push(['추가 확인',(extra?'08:40 의견 '+said(extra)+' → ':'')+(p.blocked===null?'반영 여부 '+unknown:p.blocked?'새 매수를 막음':
+      '막지 않음 (매수 금지나 고위험일 때만 막습니다)')]);
   view.opinions=opinions;
-  if(using===day && day.scale!==null && opinions.length) view.rule='첫 매수 폭과 간격은 세 AI 의견 평균의 '+day.scale+'배로 정합니다.';
+  if(using===day && day.scale!==null && day.opinions.length) view.rule='첫 매수 폭과 간격은 세 AI 의견 평균의 '+day.scale+'배로 정합니다. 08:40 추가 확인은 계산에 넣지 않습니다.';
   return view;
 }
 
