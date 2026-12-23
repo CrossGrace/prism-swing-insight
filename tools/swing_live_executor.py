@@ -633,15 +633,18 @@ class Executor:
             return
         power = self.power()
         self.note('funds', known=power is not None)
+        if power is None:
+            self.after[BUY] = now+timedelta(seconds=10)
+            return
         for b, need in todo:
             unit = b['limit']*(1+s.session['fee'])
-            qty = min(need, int(max(0, min(power or 0, s.cash-s.reserved()))//unit))
+            qty = min(need, int(max(0, min(power, s.cash-s.reserved()))//unit))
             sent = qty and self.send(BUY, b['stage'], b['limit'], qty)
+            if qty and not sent:
+                return
             if qty < need:
                 self.after[BUY] = now+timedelta(seconds=60)
                 self.note('reduced', stage=b['stage'], planned=need, affordable=qty)
-                break
-            if not sent:
                 break
             power -= qty*unit
 
@@ -658,15 +661,19 @@ class Executor:
             budget=0, age=self.levels(s)['age']))
         self.ledger.log('plan', **engine('ladder', row=self.row, seed=seed))
 
-    def power(self):
+    def power(self, limit=None, qty=None):
         """Cash the broker will let us use now without margin. None when unknown or in debt."""
         try:
-            funds = self.broker.funds()
+            funds = self.broker.funds() if limit is None else self.broker.funds(limit)
             out = engine('capital', ticker=self.cfg.ticker, funds=funds)
         except Exception:
             return None
         if out['blocked']:
             return None
+        if limit is not None and qty > funds['maxQty']:
+            # A known broker cap must not produce a stream of unsent intents.
+            self.note('quantity_cap', requested=qty, limit=limit, allowable=funds['maxQty'])
+            return 0
         return min(out['limit'], min(funds[k] for k in ('cash', 'nextCash', 'settlement'))-self.s.reserved())
 
     def trade(self, q, now, minute):
@@ -726,9 +733,10 @@ class Executor:
         if s.unresolved or now < self.after[side] or not self.authorized(side):
             return False
         if self.mode == LIVE and side == BUY:
-            power = self.power()
+            power = self.power(limit, qty)
             self.note('funds', known=power is not None)
             if power is None or power < qty*limit*(1+s.session['fee']):
+                self.after[BUY] = self.clock()+timedelta(seconds=10)
                 return False
         if side == BUY:
             if s.hits or self.day in s.session['noBuyDates'] or now.hour*60+now.minute > self.last:
