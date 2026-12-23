@@ -4,7 +4,8 @@ import {lstat,readFile,readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {attachBoard} from './oci-board.mjs';
 import {watchSnapshot} from './watch-summary.mjs';
-import {holdReturn,paperRuns} from '../../dashboard/swing/gui/model.mjs';
+import {ledger} from './live-session-log.mjs';
+import {closingTrade,holdReturn,paperRuns} from '../../dashboard/swing/gui/model.mjs';
 
 const TICKER='010060';
 const SKEW=5000;
@@ -69,7 +70,7 @@ export function projectStatus(v,date,now) {
   requireValue(at && kstDay(Date.parse(at))===date);
   const pnl=isObject(v.pnl)?v.pnl:{}, limits=isObject(v.limits)?v.limits:{};
   const reconcile=isObject(v.lastReconcile)?v.lastReconcile:{};
-  return {date,at,mode:v.mode,armed:bool(v.armed),policy:text(v.policy,16),capitalCap:positive(v.capitalCap),
+  return {date,at,...(v.synthetic===true?{synthetic:true}:{}),mode:v.mode,armed:bool(v.armed),policy:text(v.policy,16),capitalCap:positive(v.capitalCap),
     buyBlocks:Array.isArray(v.buyBlocks)&&v.buyBlocks.length<=buyBlocks.size&&v.buyBlocks.every(k=>buyBlocks.has(k))
       ?v.buyBlocks:null,
     position:position(v.position),
@@ -201,7 +202,7 @@ async function evidence(env,run,now) {
   const root=env.PRISM_LIVE_OCI_ROOT, alerts=env.PRISM_SWING_ALERT_ROOT;
   const {feed,status,preflight,today}=run;
   const consent=root?await read(join(root,'approval-status.json'),v=>consentStatus(v,now),true):{state:'unconfigured'};
-  const success={feed:feed.price && feed.receivedAt && feed.tradeAt?feed.tradeAt:null,
+  const success={feed:feed.price && feed.receivedAt && feed.tradeAt?feed.tradeAt:closingTrade(feed,now),
     preflight:preflight.decision==='GO'?preflight.at:null,
     executor:status.lastReconcile?.ok===true?status.lastReconcile.at:null,
     consent:consent.state==='ok'?[consent.standingAt,consent.dailyAt].filter(Boolean).sort().at(-1)??null:null,
@@ -213,7 +214,7 @@ async function evidence(env,run,now) {
       requireValue(Array.isArray(deliveries)&&deliveries.length<=200);
       const entries=deliveries.map(d=>{
         const at=time(d.at,now);
-        requireValue(at && typeof d.delivered==='boolean' && ['fault','test'].includes(d.kind));
+        requireValue(at && typeof d.delivered==='boolean' && ['fault','test','critical'].includes(d.kind));
         return {at,ok:d.delivered};
       });
       return {at:entries.findLast(d=>d.ok)?.at??null,ok:entries.at(-1)?.ok??null};
@@ -284,14 +285,33 @@ async function research(root,mode,today) {
   } catch {return {state:'invalid'};}
 }
 
+// A status alone is not evidence of fresh funding or a normal session end.
+async function sessionSummary(run,root,now,local) {
+  const {status:s,today,feed}=run;
+  if(!root || s.state!=='ok' || s.date!==today || s.policy!=='r4' || !['LIVE','HALTED'].includes(s.mode))return;
+  const {r4Session,r4Ended,unresolved}=await ledger(root,today,now);
+  if(local && r4Session && s.capitalCap===r4Session.capitalCap && Date.parse(r4Session.at)<=Date.parse(s.at)+2000) {
+    const c=run.evidence.consent;
+    const confirmed=['DAILY','PREPARED'].includes(c.event) && kstDay(Date.parse(c.dailyAt))===today &&
+      Date.parse(c.dailyAt)<=Date.parse(r4Session.at);
+    run.funding={amount:s.capitalCap,at:confirmed?c.dailyAt:r4Session.at,confirmed};
+  }
+  const close=Date.parse(today+'T'+(feed.session?.close??'15:30')+':00+09:00');
+  const end=Date.parse(r4Ended), checked=Date.parse(s.lastReconcile.at);
+  if(s.mode==='LIVE' && s.halt===null && s.openOrders?.length===0 && unresolved===false &&
+     s.lastReconcile.ok===true && checked>=close && checked<=end && end<=now &&
+     Math.abs(Date.parse(s.at)-end)<=180000 && end-checked<=180000)run.endedAt=r4Ended;
+}
+
 export async function attachLive(body,env=process.env,sameOrigin=false) {
   if(body.view==='live-status') {
     const now=Date.now(),run=await liveRun(env,now);
     run.evidence=await evidence(env,run,now);
+    await sessionSummary(run,env.PRISM_LIVE_OCI_ROOT,now,sameOrigin);
     if(!sameOrigin) {
       run.restricted=true;
       const {state,date,at,mode,armed,policy,halt}=run.status;
-      if(state==='ok') run.status={state,date,at,mode,armed,
+      if(state==='ok') run.status={state,date,at,mode,armed,...(run.status.synthetic?{synthetic:true}:{}),
         policy:['r4','one-share-test'].includes(policy)?policy:null,
         practiceHalt:mode==='HALTED' && !armed && !!halt?.reason?.startsWith('[연습]'),
         halt:halt?{at:halt.at,reason:null}:null};
