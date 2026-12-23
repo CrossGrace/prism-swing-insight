@@ -222,8 +222,9 @@ def test_shadow_retains_inventory_until_third_session():
 
 def synthetic_shadow_day(root, day):
     from mi_service.store import digest
-    row = dict(date=day, sessionStartMinute=540, continuousLast=919, priorCompleteClose=10000,
-               signals=[], bars=[dict(minute=919, open=9000, high=9000, low=9000, close=9000, volume=1000)])
+    row = dict(date=day, sessionStartMinute=540, continuousLast=542, priorCompleteClose=10000,
+               signals=[], bars=[dict(minute=m, open=9000, high=9000, low=9000, close=9000, volume=1000)
+                                 for m in range(540, 543)])
     source = root/'prism-watchlist/010060/forward/inputs'/(day+'.json')
     plan = root/'prism-agent-db1/paper/sessions'/day/'plan.json'
     status = root/'prism-agent-db1/paper/status'/day/'decision.json'
@@ -318,19 +319,162 @@ def test_shadow_existing_input_missing_or_tampered_is_fatal(tmp_path, monkeypatc
     assert records() == before
 
 
-def test_shadow_latest_missing_records_gap_then_next_session_resumes(tmp_path, monkeypatch):
+@pytest.mark.parametrize('missing_file', [0, 1, 2])
+def test_shadow_current_missing_is_transient_then_next_session_resumes(tmp_path, monkeypatch, missing_file):
     days = ['2026-12-23', '2026-12-28', '2026-12-29']
     run, records, calls = shadow_harness(tmp_path, monkeypatch, days)
     synthetic_shadow_day(cli.STATE, days[0])
+    paths = synthetic_shadow_day(cli.STATE, days[1])
+    paths[missing_file].unlink()
     synthetic_shadow_day(cli.STATE, days[2])
     run(days[0])
-    gap = run(days[1])
-    assert gap['status'] == 'GAP' and gap['date'] == days[1]
-    assert run(days[1])['duplicate'] is True
+    before = records()
+    pending = run(days[1])
+    assert pending['status'] == 'PENDING' and pending['date'] == days[1]
+    assert pending['reason'] == ('CLOSE_INPUT_MISSING', 'PLAN_MISSING', 'STATUS_MISSING')[missing_file]
+    assert records() == before
+    assert run(days[1]) == pending and records() == before
     result = run(days[2])
+    saved = records()
+    gap = json.loads(saved[1][2])
+    assert gap['status'] == 'GAP' and gap['reason'] == pending['reason']
     assert result['start'] == days[2] and result['dates'] == [days[2]]
-    assert [r[0] for r in records()] == days
+    assert saved[0] == before[0] and calls == [[days[0]], [days[2]]]
+
+
+def rewrite_input(path, mutate):
+    from mi_service.store import digest
+    value = json.loads(path.read_text())
+    mutate(value)
+    value['digest'] = digest(value['row'])
+    path.write_text(json.dumps(value))
+
+
+@pytest.mark.parametrize('kind', ['closed_false', 'tail', 'middle', 'empty'])
+def test_incomplete_minutes_are_transient_then_gap_and_resume(tmp_path, monkeypatch, kind):
+    days = ['2026-12-23', '2026-12-24', '2026-12-28']
+    run, records, calls = shadow_harness(tmp_path, monkeypatch, days)
+    synthetic_shadow_day(cli.STATE, days[0])
+    source, _, _ = synthetic_shadow_day(cli.STATE, days[1])
+    synthetic_shadow_day(cli.STATE, days[2])
+    def partial(value):
+        if kind == 'closed_false':
+            value['closed'] = False
+        elif kind == 'tail':
+            value['row']['bars'].pop()
+        elif kind == 'middle':
+            value['row']['bars'].pop(1)
+        else:
+            value['row']['bars'].clear()
+    rewrite_input(source, partial)
+    run(days[0])
+    before = records()
+    pending = run(days[1])
+    assert pending['status'] == 'PENDING' and pending['reason'] == 'CLOSE_INCOMPLETE'
+    assert records() == before
+    result = run(days[2])
+    gap = json.loads(records()[1][2])
+    assert gap['status'] == 'GAP' and gap['reason'] == 'CLOSE_INCOMPLETE'
+    assert result['start'] == days[2] and result['dates'] == [days[2]]
     assert calls == [[days[0]], [days[2]]]
+    saved = records()
+    synthetic_shadow_day(cli.STATE, days[1])
+    assert run(days[2])['duplicate'] and records() == saved
+
+
+@pytest.mark.parametrize('clock', ['08:50:00', '08:50:01', '09:10:00'])
+def test_late_plan_is_never_used_or_persisted_for_today(tmp_path, monkeypatch, clock):
+    days = ['2026-12-23', '2026-12-24', '2026-12-28']
+    run, records, calls = shadow_harness(tmp_path, monkeypatch, days)
+    synthetic_shadow_day(cli.STATE, days[0])
+    _, plan, _ = synthetic_shadow_day(cli.STATE, days[1])
+    synthetic_shadow_day(cli.STATE, days[2])
+    value = json.loads(plan.read_text())
+    value['completed'] = days[1]+'T'+clock+'+09:00'
+    plan.write_text(json.dumps(value))
+    run(days[0])
+    before = records()
+    pending = run(days[1])
+    assert pending['status'] == 'PENDING' and pending['reason'] == 'PLAN_LATE'
+    assert records() == before
+    result = run(days[2])
+    assert json.loads(records()[1][2])['reason'] == 'PLAN_LATE'
+    assert result['start'] == days[2] and result['dates'] == [days[2]]
+    assert calls == [[days[0]], [days[2]]]
+
+
+def test_current_pending_can_complete_without_sealing_gap(tmp_path, monkeypatch):
+    days = ['2026-12-23']
+    run, records, calls = shadow_harness(tmp_path, monkeypatch, days)
+    assert run(days[0])['status'] == 'PENDING' and records() == []
+    source, _, _ = synthetic_shadow_day(cli.STATE, days[0])
+    rewrite_input(source, lambda value: value.update(closed=False))
+    assert run(days[0])['reason'] == 'CLOSE_INCOMPLETE' and records() == []
+    synthetic_shadow_day(cli.STATE, days[0])
+    assert run(days[0])['date'] == days[0]
+    assert len(records()) == 1 and calls == [[days[0]]]
+    assert run(days[0])['duplicate'] and len(records()) == 1
+
+
+def test_pending_preserves_prior_gaps_without_recording_today(tmp_path, monkeypatch):
+    days = ['2026-12-23', '2026-12-24', '2026-12-28', '2026-12-29']
+    run, records, _ = shadow_harness(tmp_path, monkeypatch, days)
+    synthetic_shadow_day(cli.STATE, days[0])
+    synthetic_shadow_day(cli.STATE, days[3])
+    run(days[0])
+    assert run(days[2])['status'] == 'PENDING'
+    saved = records()
+    assert [row[0] for row in saved] == days[:2]
+    assert json.loads(saved[1][2])['reason'] == 'CLOSE_INPUT_MISSING'
+    result = run(days[3])
+    assert result['start'] == days[3]
+    assert [row[0] for row in records()] == days
+
+
+@pytest.mark.parametrize('change', ['digest', 'minute_order', 'future', 'wrong_day', 'late_wrong_close'])
+def test_incomplete_or_late_does_not_hide_invalid_evidence(tmp_path, monkeypatch, change):
+    days = ['2026-12-23', '2026-12-24', '2026-12-28']
+    run, records, _ = shadow_harness(tmp_path, monkeypatch, days)
+    synthetic_shadow_day(cli.STATE, days[0])
+    source, plan, _ = synthetic_shadow_day(cli.STATE, days[1])
+    synthetic_shadow_day(cli.STATE, days[2])
+    value = json.loads(source.read_text())
+    value['closed'] = False
+    if change == 'digest':
+        value['digest'] = '0'*64
+    elif change == 'minute_order':
+        from mi_service.store import digest
+        value['row']['bars'].reverse()
+        value['digest'] = digest(value['row'])
+    elif change == 'future':
+        value['asOf'] = '2026-12-30T16:00:00+09:00'
+    elif change == 'wrong_day':
+        value['ticker'] = '999999'
+    else:
+        value['closed'] = True
+        p = json.loads(plan.read_text())
+        p['completed'] = days[1]+'T08:50:00+09:00'
+        p['priorClose'] += 1
+        plan.write_text(json.dumps(p))
+    source.write_text(json.dumps(value))
+    run(days[0])
+    before = records()
+    with pytest.raises(Failure) as exc:
+        run(days[2])
+    assert exc.value.code == 6 and records() == before
+
+
+def test_recorded_day_cannot_be_reclassified_as_incomplete(tmp_path, monkeypatch):
+    days = ['2026-12-23', '2026-12-24']
+    run, records, _ = shadow_harness(tmp_path, monkeypatch, days)
+    source, _, _ = synthetic_shadow_day(cli.STATE, days[0])
+    synthetic_shadow_day(cli.STATE, days[1])
+    run(days[0])
+    before = records()
+    rewrite_input(source, lambda value: value.update(closed=False))
+    with pytest.raises(Failure) as exc:
+        run(days[1])
+    assert exc.value.code == 6 and records() == before
 
 
 def test_shadow_never_treats_holidays_as_missing(tmp_path, monkeypatch):
@@ -401,7 +545,7 @@ def test_calendar_ignores_consecutive_closures(tmp_path, monkeypatch):
     assert cli.session_days(datetime.fromisoformat('2026-12-28T18:00:00+09:00')) == days[:3]
 
 
-def test_shadow_cli_reports_gap_and_returns_six(tmp_path, monkeypatch, capsys):
+def test_shadow_cli_reports_pending_and_returns_six(tmp_path, monkeypatch, capsys):
     days = ['2026-12-23']
     run, records, _ = shadow_harness(tmp_path, monkeypatch, days)
     monkeypatch.setattr(cli, 'ROOT', tmp_path/'policy')
@@ -413,7 +557,8 @@ def test_shadow_cli_reports_gap_and_returns_six(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr('sys.argv', ['prism-swing','policy','shadow','run','--json'])
     assert cli.main() == 6
     output = json.loads(capsys.readouterr().out)
-    assert output['status'] == 'GAP' and output['reason'] == 'CLOSE_INPUT_MISSING'
+    assert output['status'] == 'PENDING' and output['reason'] == 'CLOSE_INPUT_MISSING'
     before = records()
+    assert before == []
     assert cli.main() == 6
     assert records() == before

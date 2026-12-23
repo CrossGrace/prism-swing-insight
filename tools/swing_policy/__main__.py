@@ -84,22 +84,41 @@ def saved_day(day, at):
     folder = STATE/'prism-watchlist/010060/forward/inputs'
     item = read_local(folder/(day+'.json'), 'CLOSE_INPUT_MISSING')
     row = item['row']
-    require(item['ticker'] == '010060' and item['closed'] is True and day == row['date'] == local_day(item['asOf'])
-            and datetime.fromisoformat(item['asOf']) <= at and digest(row) == item['digest']
-            and row['bars'][-1]['minute'] == row['continuousLast'], 6, '마감 자료가 불완전합니다.')
+    as_of = datetime.fromisoformat(item['asOf'])
+    require(item['ticker'] == '010060' and type(item['closed']) is bool and as_of.tzinfo is not None
+            and day == row['date'] == local_day(item['asOf']) and as_of <= at and digest(row) == item['digest'],
+            6, '마감 자료를 검증할 수 없습니다.')
+    first, last, bars = row['sessionStartMinute'], row['continuousLast'], row['bars']
+    require(type(first) is int and type(last) is int and 0 <= first <= last < 1440 and type(bars) is list,
+            6, '분봉 범위를 검증할 수 없습니다.')
+    minutes = []
+    for bar in bars:
+        minute = bar['minute']
+        require(type(minute) is int and first <= minute <= last and (not minutes or minutes[-1] < minute)
+                and all(type(bar[k]) is int and bar[k] > 0 for k in ('open','high','low','close'))
+                and type(bar['volume']) is int and bar['volume'] >= 0
+                and bar['low'] <= min(bar['open'], bar['close'])
+                and bar['high'] >= max(bar['open'], bar['close']), 6, '분봉 형식을 검증할 수 없습니다.')
+        minutes.append(minute)
+    incomplete = not item['closed'] or len(minutes) != last-first+1
     paper = STATE/'prism-agent-db1/paper'
     plan = read_local(paper/'sessions'/day/'plan.json', 'PLAN_MISSING')
     status = read_local(paper/'status'/day/'decision.json', 'STATUS_MISSING')
+    completed = datetime.fromisoformat(plan['completed'])
     require(status['date'] == plan['date'] == day and status['status'] in ('PAPER_READY', 'ALREADY_SAVED')
             and plan['mode'] == 'PAPER_ONLY' and plan['decisionEligible'] is False
-            and plan['priorClose'] == row['priorCompleteClose'] and local_day(plan['completed']) == day
-            and datetime.fromisoformat(plan['completed']) < datetime.fromisoformat(day+'T08:50:00+09:00'),
-            6, '장전 판단을 검증할 수 없습니다.')
+            and plan['priorClose'] == row['priorCompleteClose'] and completed.tzinfo is not None
+            and local_day(plan['completed']) == day and completed <= at, 6, '장전 판단을 검증할 수 없습니다.')
     answer = plan['answer']
     require(answer['action'] in ('ALLOW','AVOID','WAIT') and answer['risk'] in ('LOW','MEDIUM','HIGH')
             and type(answer['entryFactor']) in (float, int) and 0 < answer['entryFactor'] <= 5, 6, '장전 판단 오류입니다.')
     require(plan['ids'] in (['PRICE'], ['PRICE','FRED'], ['PRICE','INDEX_CLOSE'],
                             ['PRICE','FRED','INDEX_CLOSE']), 6, '장전 근거 오류입니다.')
+    # Classify only structurally valid evidence. Corruption must never become a gap.
+    if incomplete:
+        raise MissingInput('CLOSE_INCOMPLETE')
+    if completed >= datetime.fromisoformat(day+'T08:50:00+09:00'):
+        raise MissingInput('PLAN_LATE')
     return dict(row, answer=answer, ids=plan['ids'])
 
 
@@ -122,6 +141,9 @@ def run_shadow(db, days, at):
             row = saved_day(day, at)
         except MissingInput as exc:
             require(old is None, 6, '이전 모의 입력이 누락되거나 변경됐습니다.')
+            # Today's inputs can still arrive. Never seal a gap for today.
+            if day == at.date().isoformat():
+                return dict(date=day, id=key, status='PENDING', reason=exc.reason, paperOnly=True)
             gap = shadow_gap(db, day, key, exc.reason)
             rows, chain = [], None
             if day == days[-1]:
@@ -200,7 +222,7 @@ def main(argv=None):
                 print(item['policy']['id'], item['grade'], '· 사용 중 · 사용자 결정(12/23)' if item['fixed'] else '',
                       '· 이미 있음' if item.get('duplicate') else '')
             print(encode(item))
-    return 6 if args.command == 'shadow' and args.operation == 'run' and result.get('status') == 'GAP' else 0
+    return 6 if args.command == 'shadow' and args.operation == 'run' and result.get('status') in ('GAP', 'PENDING') else 0
 
 
 if __name__ == '__main__':
