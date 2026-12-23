@@ -27,6 +27,8 @@ OPINION = ('r4','r3','trial','s1')
 S1_FIRST = '2026-12-22'
 HISTORY_END = '2026-12-18'
 REPRESENTATIVES = {OCI:'r4', '005850':'r4', SAMSUNG:'s1'}
+# KIS may publish the newest closed minutes of a thin stock after the hourly collection.
+LATE_MINUTES = 3
 
 
 def policies(ticker):
@@ -105,10 +107,21 @@ def history(store,ticker,sessions,cutoff):
     return data
 
 
-def validate_span(raw,expected):
+def collected(home,ticker,day):
+    """The last completed collection of an incomplete day: [asked on, last minute asked, digest of absent minutes]."""
+    path = home/ticker/'minute-attempts.json'
+    return read(path).get(day) if path.exists() else None
+
+
+def validate_span(raw,expected,attempt=None):
+    """Count unreceived minutes. The newest may be absent only with proof of a completed collection."""
     times = [b[0] for b in raw]
     require(times==sorted(set(times)) and set(times)<=set(expected))
-    require(not expected or times and times[0]==expected[0] and times[-1]==expected[-1])
+    require(not expected or times and times[0]==expected[0])
+    if expected and times[-1]!=expected[-1]:
+        absent = sorted(set(expected)-set(times))
+        require(attempt and attempt[1:]==[expected[-1],digest(absent)]
+                and len(expected)-1-expected.index(times[-1])<=LATE_MINUTES)
     return len(expected)-len(times)
 
 
@@ -215,7 +228,7 @@ def recorded_model(home, ticker, day, source):
         return None
 
 
-def observed(store,ticker,sessions,cutoff):
+def observed(store,ticker,sessions,cutoff,attempt=None):
     current = sessions[-1]
     day = current.date
     data = history(store,ticker,sessions,cutoff)
@@ -224,11 +237,14 @@ def observed(store,ticker,sessions,cutoff):
     require(previous and previous[-1][0]==prev.date and previous[-1][1][-1][0]==labels(prev,cutoff)[-1])
     raw = data.get(day,[])
     expected = labels(current,cutoff)
-    gaps = validate_span(raw,expected)
     start = minute(current.open.replace(':',''))
     end = minute(current.close.replace(':',''))-10
+    # A finished session still needs its final minute. The replay engine cannot close a day without it.
+    gaps = validate_span(raw,expected,attempt if start+len(expected)<end else None)
+    # An hour is graded once its deciding minute is settled. A late bar must not change a saved grade.
+    settled = minute(raw[-1][0])+1 if raw else start
     bars = [dict(minute=minute(t),open=o,high=h,low=l,close=c,volume=v) for t,o,h,l,c,v in raw]
-    signals = [assess(previous,day,raw,t) for t in range(start+60,min(end,start+len(expected)+1),60)]
+    signals = [assess(previous,day,raw,t) for t in range(start+60,min(end,settled+1),60)]
     return dict(date=day,priorCompleteClose=previous[-1][1][-1][4],sessionStartMinute=start,
                 continuousLast=end-1,bars=bars,signals=signals,gaps=gaps)
 
@@ -381,7 +397,7 @@ def replay(home,ticker,policy,at,store,previous,initial=None):
             row = frozen['row']
         else:
             asof = min(cutoff,instant(day+'T20:30:00+09:00'))
-            row = observed(store,ticker,sessions[:i+1],asof)
+            row = observed(store,ticker,sessions[:i+1],asof,collected(home,ticker,day) if day==today else None)
             if frozen:
                 old = frozen['row']
                 require(frozen['ticker']==ticker and frozen['digest']==digest(old) and frozen['asOf']<=asof
