@@ -237,7 +237,7 @@ def last_live(root, day, *, warnings=None):
             continue
         if data['version'] != 1 or data['date'] != folder.name or data['ticker'] != OCI or data['mode'] not in ('DRY_RUN', 'LIVE', 'HALTED'):
             raise ValueError('status')
-        from tools.swing_live_ledger import LIVE, PRACTICE, Ledger
+        from tools.swing_live_ledger import LIVE, PRACTICE, Ledger, finished_trial
         from tools.swing_live_policy import ONE_SHARE, R4
         # Both executors publish to the same file. A stale status must never
         # conceal a real halt, even after the approval expired.
@@ -247,6 +247,11 @@ def last_live(root, day, *, warnings=None):
         ledger = Ledger(folder, book, lambda: None)
         books = {event['book'] for event in ledger.events}
         real = {name for name in books if not name.startswith(PRACTICE+'/')}
+        # A one-share test that ended flat leaves nothing for practice or R4 to manage later the same day.
+        trial = f"{LIVE}/{ONE_SHARE}"
+        if trial in real and (data['mode'] == PRACTICE or policy == R4) and finished_trial(folder, lambda: None):
+            real.discard(trial)
+            books.discard(trial)
         if ledger.torn or real - {live_book}:
             raise ValueError('ambiguous ledger')
         if data['mode'] == LIVE:

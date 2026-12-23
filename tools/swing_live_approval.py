@@ -61,7 +61,7 @@ def invalidate(root, now, reason):
         require(last and datetime.fromisoformat(last['at']) <= now)
         if last['reason'] == reason and not any(
                 f.exists() and (control(f) or {}).get('at', '') > last['at']
-                for f in (root/'standing.json', root/now.date().isoformat()/'arm.json')):
+                for f in (root/'standing.json', *(root/now.date().isoformat()/n for n in ('arm.json', 'arm-r4.json')))):
             return
     save(path, dict(at=now.isoformat(), reason=reason))
     publish_authority(root, now, 'INVALIDATED', reason=reason)

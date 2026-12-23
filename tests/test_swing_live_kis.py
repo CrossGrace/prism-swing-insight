@@ -147,6 +147,38 @@ def test_real_filled_order_response(broker):
         k.daily_order({key: v for key, v in real.items() if key != 'cncl_cfrm_qty'})
 
 
+def cancel_row(qty='3', **data):
+    return row(**dict(dict(odno='9', orgn_odno='2', sll_buy_dvsn_cd_name='매수취소*', ord_qty=qty, ord_unpr='0',
+                           tot_ccld_qty='0', tot_ccld_amt='0', rmn_qty='0', cncl_cfrm_qty=qty, cncl_yn='Y'), **data))
+
+
+@pytest.mark.parametrize('original', [dict(cncl_cfrm_qty='0'), dict(cncl_cfrm_qty='3')])
+def test_cancelled_order_with_a_separate_cancel_row(broker, original):
+    # The original keeps its one filled share. The other three are withdrawn whether or not its own row says so.
+    broker._api.get.return_value = dict(output1=[cancel_row(), row(rmn_qty='0', orgn_odno='', **original)])
+    order, = broker.orders('2026-12-23')
+    assert (order['ref'], order['qty'], order['filled'], order['remaining']) == (['1', '2'], 4, 1, 0)
+
+
+def test_unconfirmed_cancel_leaves_the_order_open(broker):
+    broker._api.get.return_value = dict(output1=[row(), cancel_row(cncl_cfrm_qty='0')])
+    assert broker.orders('2026-12-23')[0]['remaining'] == 3
+
+
+@pytest.mark.parametrize('rows', [
+    [row(rmn_qty='0')],                                                 # nothing explains the missing shares
+    [row(rmn_qty='0'), cancel_row('2')],                                # only part of them
+    [row(rmn_qty='0'), cancel_row(orgn_odno='7')],                      # another order's cancel
+    [row(rmn_qty='0'), cancel_row(sll_buy_dvsn_cd='01')],               # the other side
+    [row(), cancel_row()],                                              # still resting, yet confirmed as withdrawn
+    [row(rmn_qty='0'), cancel_row(tot_ccld_qty='1')],
+    [row(rmn_qty='0'), cancel_row(sll_buy_dvsn_cd_name='매수정정*', ord_unpr='2000')]])   # an amendment
+def test_unexplained_cancel_rows_block(broker, rows):
+    broker._api.get.return_value = dict(output1=rows)
+    with pytest.raises(ValueError):
+        broker.orders('2026-12-23')
+
+
 def test_post_is_never_retried(broker):
     broker.authorize = lambda: True
     send = broker._api.client._get_json

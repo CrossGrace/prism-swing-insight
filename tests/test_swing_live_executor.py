@@ -1146,3 +1146,138 @@ def test_failed_second_read_cannot_confirm_or_submit(market, monkeypatch):
     assert len(calls) == 2 and ex.ok is None and not ex.s.halt and not ex.s.open(SELL)
     market.tick(ex, 148000)
     assert [o.reason for o in ex.s.open(SELL)] == ['STOP']
+
+
+def same_day(market, monkeypatch, minutes=60, fault=None):
+    """The 2026-12-23 shape: part of a practice day, then a one-share test that recovered from an unanswered cancel."""
+    ex = market.start()
+    for _ in range(minutes):
+        ex.tick()
+        market.now += timedelta(minutes=1)
+        market.quote()
+    # The simulated broker must not carry practice orders into the stand-in for the real account.
+    (market.cfg.root/'practice-broker.json').unlink()
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: True)
+    monkeypatch.setattr(sys.stdout, 'isatty', lambda: True)
+    with monkeypatch.context() as patch:
+        test, _ = fake_live(market, patch)
+        broker = test.broker
+        orders = broker.orders
+        test.tick()
+        if fault != 'clean':
+            def unreadable(day):
+                raise KeyError('field')
+            def lost(*args):
+                raise ValueError('cancel_mismatch')
+            patch.setattr(broker, 'orders', unreadable)
+            patch.setattr(broker, 'cancel', lost)
+            for _ in range(8):
+                market.tick(test)
+            patch.setattr(broker, 'orders', orders)
+        if fault == 'error':
+            test.ledger.log('error', error='ValueError', count=1)
+        for _ in range(1 if fault == 'held' else 4):
+            market.tick(test)
+        if fault == 'halt':
+            test.halt('MISMATCH')
+        if fault == 'mismatch':
+            test.ledger.log('reconcile', ok=False, problems=['POSITION'])
+            test.ledger.log('reconcile', ok=True, problems=[])
+    monkeypatch.setattr(live, 'preflight', lambda *_: True)
+
+    def confirm(action='arm', answer=None):
+        return live.confirm(market.cfg, broker, R4, clock=market.clock, calendar=market.calendar, action=action,
+                            ask=lambda text: answer or text.split(': ')[-1].split('\n')[0])
+
+    def verify(answers=('확인했습니다', '시험을 줄이고 시작하는 위험을 감수합니다'), short=True):
+        left = list(answers)
+        def ask(_):
+            # The acceptance phrase is asked first.
+            return left.pop()
+        return live.verify_system(market.cfg, market.now, test.day, test.day, ask=ask, short=short)
+
+    def executor():
+        return live.Executor(market.cfg, live.LIVE, broker, clock=market.clock, calendar=market.calendar,
+                             decide=market.decide)
+    return test, confirm, verify, executor
+
+
+def test_r4_may_follow_a_recovered_one_share_test_only_after_typed_acceptance(market, monkeypatch):
+    test, confirm, verify, executor = same_day(market, monkeypatch)
+    root, day = market.cfg.root, test.day
+    assert any(e['type'] == 'cancel_unknown' for e in test.ledger.events) and not test.s.qty
+    # Nothing changes without the acceptance: neither the evidence nor the approval.
+    with pytest.raises(SystemExit):
+        verify(short=False)
+    with pytest.raises(SystemExit):
+        verify(('확인했습니다', '확인했습니다'))
+    with pytest.raises(SystemExit):
+        confirm()
+    assert not (root/'system-ready.json').exists()
+    verify()
+    assert live.control(root/'system-ready.json')['feedRecovered'] is False
+    assert live.system_ready(market.now, root, R4) is True
+    # The one-share process still owns its own book until R4 is approved.
+    assert executor().policy == ONE_SHARE
+    with pytest.raises(SystemExit):
+        confirm(answer='아니요')
+    confirm(action='approve', answer='010060 R4 상시 승인')
+    confirm()
+    arm = live.approval(root/day, market.now, market.cfg.ticker)
+    assert arm['policy'] == R4 and arm['version'] == 1 and not (root/day/'arm.json').exists()
+    with pytest.raises(SystemExit):
+        confirm()                           # the amount is fixed for the day
+    ex = executor()
+    assert ex.policy == R4
+    ex.tick()
+    assert [o.stage for o in ex.s.open()] == [1,2,3,4,5,6] and ex.ok is True
+    assert ex.s.session['beforeOpen'] is False and ex.s.session['capitalCap'] == arm['capitalCap']
+    market.tick(ex, 158000)
+    assert ex.s.qty and not test.s.qty
+    # A restart keeps managing the R4 shares, never the finished test.
+    (root/day/'arm-r4.json').unlink()
+    ex = executor()
+    assert ex.policy == R4 and ex.s.qty
+    market.tick(ex, 148000, wait=60)
+    assert ex.s.open(SELL)[0].reason == 'STOP'
+    market.now += timedelta(days=1)
+    assert live.system_ready(market.now, root, R4) is True
+
+
+@pytest.mark.parametrize('fault', ['error', 'halt', 'mismatch', 'held', 'minutes'])
+def test_short_trial_still_needs_a_sound_record(market, monkeypatch, fault):
+    test, confirm, verify, executor = same_day(market, monkeypatch, 59 if fault == 'minutes' else 60, fault)
+    with pytest.raises(SystemExit):
+        verify()
+    with pytest.raises(SystemExit):
+        confirm()
+    assert executor().policy == ONE_SHARE
+
+
+def test_r4_approval_file_cannot_carry_another_policy(market, monkeypatch):
+    test, confirm, verify, executor = same_day(market, monkeypatch, fault='clean')
+    verify()
+    confirm()
+    path = market.cfg.root/test.day/'arm-r4.json'
+    arm = live.control(path)
+    live.save(path, dict(arm, policy=ONE_SHARE))
+    assert live.approval(path.parent, market.now, market.cfg.ticker) is None
+
+
+def test_acknowledge_finds_the_halted_book_beside_a_finished_test(market, monkeypatch):
+    test, confirm, verify, executor = same_day(market, monkeypatch)
+    verify()
+    confirm()
+    ex = executor()
+    ex.tick()
+    for o in ex.s.open():
+        ex.cancel(o, market.now)
+    market.tick(ex)
+    ex.halt('MISMATCH')
+    broker = ex.broker
+    for o in ex.s.open():
+        ex.ledger.log('closed', id=o.id, state='cancelled', reason='REQUESTED')
+    monkeypatch.setattr(live, 'match_orders', lambda *a, **k: [])
+    monkeypatch.setattr(broker, 'orders', lambda day: [])
+    live.acknowledge(market.cfg, broker, market.clock, ask=lambda _: '010060 0주 정지 확인')
+    assert not executor().s.halt
