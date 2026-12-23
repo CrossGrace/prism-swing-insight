@@ -28,6 +28,8 @@ PAPER = watch.ROOT / 'paper'
 PENNY = {'034830': '한국토지신탁', '012800': '대창', '009270': '신원'}
 NXT = '424870'
 OCI = '010060'
+RESEARCH = Path.home()/'.local/state/prism-minute-archive-research/daily-status.json'
+TITLES = Path.home()/'.local/state/prism-kis-titles'
 QUOTES = {**PENNY, OCI: 'OCI홀딩스'}
 KST = watch.KST
 
@@ -424,6 +426,31 @@ def quality(code, day, at, session):
     return result(day=day, price=daily['close'])
 
 
+def research(due, morning):
+    """Is storage for the three research-only symbols still moving? Advisory: warn at most, no prices."""
+    if not due:
+        return result('unknown', 'missing')
+    if due < '2026-12-23':
+        return result('wait', 'waiting')
+    try:
+        data = json.loads(RESEARCH.read_bytes())
+        rows = {code: dict(through=r['through'], pending=len(r['pending']), result=r['result'], error=r.get('error'),
+                           missing=sum(g['minutes'] for g in r['gaps'].values()),
+                           titles=(TITLES/morning/(code+'.json')).is_file()) for code, r in data['symbols'].items()}
+        left = data['callsLeft']
+        current = sum((r['through'] or '') >= due and not r['pending'] and r['titles'] for r in rows.values())
+        # "missing" counts minutes KIS did not return. It stays visible and is never filled.
+        values = dict(count=current, total=len(rows), day=min(r['through'] or '' for r in rows.values()) or None,
+                      callsLeft=left, symbols=rows)
+        if current < len(rows):
+            return result('warn', 'incomplete', **values)
+        if left < 80:  # Five normal collection days.
+            return result('warn', 'budget', **values)
+        return result(reason='partial' if any(r['missing'] for r in rows.values()) else 'checked', **values)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return result('warn', 'missing')
+
+
 def market(port, day, at):
     data = local(port, '/api/market/read', symbol=OCI, origin='receipt', interval='1d',
                  bars=120, format='json', as_of=at)
@@ -631,6 +658,9 @@ def collect(at, old, manual=False):
     add('schedule', lambda: schedule(day))
     for code in (OCI, '005850'):
         add('close'+code, lambda: quality(code, due_day, at, session))
+    # Bars are collected at 17:35, headlines at 08:33.
+    add('research', lambda: research(day if session and hm >= '18:10' else previous,
+                                     day if session and hm >= '08:36' else previous))
     automation(at, session, add)
     # Do not reconstruct a pre-decision check from a later observation.
     early_at = '09:38' if open_at == '10:00' else '08:38'

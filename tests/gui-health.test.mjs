@@ -230,3 +230,22 @@ test('08:06 authenticated recheck cannot rewrite or predate the first failure', 
   retry.at='2026-12-21T08:06:01+09:00';
   assert.equal(check().rows.firstAuth.recoveredAt,undefined);
 });
+
+test('research storage warns on its own without symbols, codes or paper eligibility', () => {
+  const d=sample(), check=()=>projectHealth(d,now);
+  assert.equal(check().rows.research,undefined);
+  const row={state:'warn',reason:'incomplete',at,lastOk:null,ms:1,
+    values:{count:2,total:3,day:'2026-12-18',callsLeft:264,symbols:{'000660':{error:'private'}}}};
+  d.rows.research=row;
+  assert.deepEqual(check().rows.research.values,{count:2,total:3,day:'2026-12-18'});
+  assert.equal(check().state,'warn');
+  assert.equal(check().paperReady,true);
+  assert.doesNotMatch(JSON.stringify(check()),/000660|private/);
+  Object.assign(row,{reason:'budget'});
+  assert.equal(check().rows.research.reason,'budget');
+  assert.equal(check().issues,1);
+  Object.assign(row,{state:'ok',reason:'partial'});
+  assert.equal(check().issues,0);
+  Object.assign(row,{reason:'free text'});
+  assert.equal(check().rows.research.state,'unknown');
+});

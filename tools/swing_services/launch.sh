@@ -33,4 +33,7 @@ fi
 if [[ "$job" == kis-titles ]]; then
     exec "$py" -B -m tools.kis_titles daily
 fi
+if [[ "$job" == kis-research ]]; then
+    exec "$py" -B -m tools.swing_research_bars
+fi
 exec "$py" -B -m tools.swing_session "$job"

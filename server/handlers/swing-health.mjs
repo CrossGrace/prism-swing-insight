@@ -10,7 +10,7 @@ const checks = [...required, 'db1','archive','close005850','account','bars','com
 const firstChecks = {firstAuth:'auth', firstNxt:'nxt', firstBalance:'account'};
 const states = new Set(['ok','warn','error','unknown','wait']);
 const reasons = new Set(('nxtQuote checked timeout invalid offline identity restricted price emptyBook staleBook quote ' +
-  'unconfigured balance incomplete cash auth service integrity backup sync close partial schedule missing hold waiting closed space warmup sessions history earlyHold archiveChart').split(' '));
+  'unconfigured balance incomplete cash auth service integrity backup sync close partial schedule missing hold waiting closed space warmup sessions history earlyHold archiveChart budget').split(' '));
 const date = /^\d{4}-\d\d-\d\d$/;
 const kstDay = time => new Date(time + 32400000).toISOString().slice(0,10);
 const stamp = s => typeof s === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+09:00$/.test(s) && Number.isFinite(Date.parse(s));
@@ -24,7 +24,7 @@ export function projectHealth(data, now = Date.now()) {
   const selected = ['paper010060','paper005850','paper005930'].some(k=>k in data.rows);
   const active = ids => selected ? [...ids.filter(id=>id!=='r3' && id!=='r4'),
     'paper010060','paper005850','paper005930'] : ids;
-  const extraChecks = 'nxt' in data.rows ? ['nxt'] : [];
+  const extraChecks = ['nxt','research'].filter(id => id in data.rows);
   if (Object.keys(firstChecks).some(id => id in data.rows)) extraChecks.push(...Object.keys(firstChecks));
   const base=checkRows(data,now,stale,active([...checks,...extraChecks]),active(required).filter(id=>!['paper005850','paper005930'].includes(id)));
   const extra=observation(data,now,stale);
@@ -77,7 +77,7 @@ function checkRows(data,now,stale,checks,required) {
       if (reason === 'sessions') valid(state === 'ok' && safe.regular > 0 && safe.price > 0);
       rows[id] = {state,reason,at,ms,lastOk,values:safe};
     } catch (error) {
-      if(id !== 'nxt' && !(id in firstChecks) && !id.startsWith('paper'))throw error;
+      if(id !== 'nxt' && id !== 'research' && !(id in firstChecks) && !id.startsWith('paper'))throw error;
       rows[id]={state:'unknown',reason:'missing',at:data.at,ms:0,lastOk:null,values:{}};
     }
   }

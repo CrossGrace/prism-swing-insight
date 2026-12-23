@@ -32,7 +32,7 @@ jobs:
       - name: Verify isolated Stage and production launchers
         run: PRISM_TEST_MI_LOOPBACK=1 python -m pytest --confcutdir=tests -q tests/test_local_mi_entry.py
       - name: Verify local watchlist enrollment and publication
-        run: python -m pytest --confcutdir=tests -q tests/test_watchlist.py tests/test_watch_prices.py tests/test_selected_paper.py tests/test_swing_health.py tests/test_display_fred_history.py tests/test_swing_penny_check.py
+        run: python -m pytest --confcutdir=tests -q tests/test_watchlist.py tests/test_watch_prices.py tests/test_selected_paper.py tests/test_swing_health.py tests/test_display_fred_history.py tests/test_swing_penny_check.py tests/test_kis_titles.py tests/test_swing_research_bars.py tests/test_swing_services.py
 
       - name: Offline Swing preflight, alarms, execution and realtime feed
         shell: bash

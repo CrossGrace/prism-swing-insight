@@ -97,7 +97,7 @@ const priority=['error','warn','unknown','info'];
 const names={auth:'한투 인증',account:'주문 가능 조회',firstAuth:'첫 인증',firstBalance:'첫 잔고 조회',firstNxt:'첫 NXT 호가',
   nxt:'NXT 호가',disk:'디스크',storage:'저장소',gui:'대시보드',quick:'외부 연결',mcp:'MCP',services:'운영 서비스',
   db1:'DB1 일봉',archive:'시황 보관소',watch:'관심종목 시세',decision:'장전 판단',schedule:'작업 일정',
-  bars:'OCI 분봉',company:'기업 자료',final:'장전 최종 대조',verify:'장전 검증',collect:'장전 자료 수집'};
+  bars:'OCI 분봉',company:'기업 자료',research:'연구 3종목 자료 수집',final:'장전 최종 대조',verify:'장전 검증',collect:'장전 자료 수집'};
 const tickers={'010060':'OCI홀딩스','005850':'에스엘','005930':'삼성전자'};
 const penny=['034830','012800','009270'];
 
