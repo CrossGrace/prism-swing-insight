@@ -198,7 +198,7 @@ def preflight(now, root):
         return False
 
 
-def match_orders(ledger, rows, now, cfg, final=False):
+def match_orders(ledger, rows, now, cfg, final=False, closed=False):
     """Bring one day's orders in line with the broker's list. Returns what cannot be explained."""
     s, problems = ledger.state, []
     listed = {int(r['ref'][1]): r for r in rows}
@@ -244,8 +244,8 @@ def match_orders(ledger, rows, now, cfg, final=False):
             problems.append('STILL_OPEN')
             continue
         if not r['remaining']:
-            ours = final or o.cancel_at
-            ledger.log('closed', id=o.id, state='cancelled', reason='EXPIRED' if final else 'REQUESTED' if ours else 'EXTERNAL')
+            ours = final or closed or o.cancel_at       # day orders end by themselves after the close
+            ledger.log('closed', id=o.id, state='cancelled', reason='EXPIRED' if final or closed else 'REQUESTED' if ours else 'EXTERNAL')
             if not ours:
                 problems.append('EXTERNAL_CANCEL')
         elif o.cancel and seconds(now, o.cancel_at) >= (30 if o.cancel == 'accepted' else 5):
@@ -377,7 +377,7 @@ class Executor:
     def valid_decision(self):
         return (self.row and self.row.get('date') == self.day
                 and self.row.get('priorCompleteClose') == self.s.session['priorClose']
-                and (self.policy != R5 or digest(self.row['plan']) == self.s.session['terms']))
+                and (self.policy != R5 or self.row['key'] == self.s.session['key']))
 
     def buy_blocks(self, minute):
         s = self.s
@@ -493,9 +493,11 @@ class Executor:
                 from swing_insight.minute_simulator import continuous_session_last_minute
                 closing = self.calendar(datetime.fromisoformat(day).replace(tzinfo=KST))[1]['close']
                 require(bars[-1][0] == continuous_session_last_minute(closing.replace(':','')+'00'))
-                if known and prior == bars[-1][4]:
+                stored = bars[-1][4]
+                require(type(stored) in (int, float) and 0 < stored < 2**53 and int(stored) == stored)
+                if known and prior == stored:
                     self.row = planned
-                prior = bars[-1][4]
+                prior = stored
             except (Fault, OSError, ValueError, KeyError, IndexError, TypeError):
                 if not known:
                     self.note('blocked', orders=['PRIOR_CLOSE'], buys=['DECISION'])
@@ -532,7 +534,7 @@ class Executor:
                         emergencyStopPct=(old.session['emergencyStopPct'] if managing else
                                           arm['emergencyStopPct'] if arm else self.cfg.emergency_stop_pct),
                         noBuyDates=arm['noBuyDates'] if arm else list(self.cfg.no_buy_dates),
-                        **(dict(terms=digest(self.row['plan']) if self.row else None) if self.policy == R5 else {}), **costs)
+                        **(dict(key=self.row['key'] if self.row else None) if self.policy == R5 else {}), **costs)
         if stop:
             self.ledger.log('halt', reason=stop)
             self.notify = True
@@ -593,7 +595,7 @@ class Executor:
             self.suspect = None
             self.note('reconcile', ok=None, problems=[type(exc).__name__], **self.why(exc))
             return
-        problems = match_orders(self.ledger, rows, now, self.cfg, final)
+        problems = match_orders(self.ledger, rows, now, self.cfg, final, now.hour*60+now.minute >= self.close)
         s = self.s
         if not s.unresolved and held != s.qty:
             problems.append('POSITION')
@@ -627,7 +629,7 @@ class Executor:
         s, cfg = self.s, self.cfg
         if os.path.lexists(cfg.root/'KILL'):
             self.halt('KILL_SWITCH')
-        money = self.pnl(q and q['price'])
+        money = self.pnl(self.mark(q, self.clock()))
         if money['total'] is not None and 'TOTAL' not in s.hits and (
                 money['total'] <= -s.session['baseCap']*cfg.total_loss_pct/100):
             self.ledger.log('limit', hit='TOTAL')
@@ -691,6 +693,8 @@ class Executor:
         s = self.s
         if self.policy == ONE_SHARE and (s.qty or any(o.side == BUY for o in s.orders.values())):
             return      # one attempt, one share
+        if self.policy == R5 and s.signal == 0:
+            return
         if s.plan is None:
             if s.open(BUY):
                 return  # the old ladder must be confirmed gone before sizing a new one
@@ -781,8 +785,8 @@ class Executor:
             self.exits(q, now, minute)
         stop += self.buy_blocks(minute)
         self.note('blocked', orders=hard+wait, buys=stop)
-        if (self.policy == R5 and s.plan and self.valid_decision() and s.signal != int(self.row['allow'])):
-            self.ledger.log('signal', signal=int(self.row['allow']))    # drops the ladder, so its buys are cancelled
+        if self.policy == R5 and s.signal and self.valid_decision() and not self.row['allow']:
+            self.ledger.log('signal', signal=0)     # drops the ladder and its resting buys for the rest of the day
         if not hard and not stop and self.policy == R4 and digest(self.row) != self.row_key:
             change = engine('signal', row=self.row)
             self.row_key = digest(self.row)
@@ -892,7 +896,7 @@ class Executor:
     # Loop
 
     def mark(self, q, now):
-        """Price for the published result only. After the close this is the day's last trade, however old it is."""
+        """Price for the loss limits and the result. After the close it is the day's last trade, however old that is."""
         if q or now.hour*60+now.minute < self.close:
             return q and q['price']
         try:
@@ -1099,7 +1103,7 @@ def standing_policy(root, clock):
                  if os.path.lexists(root/name)}
         return max(given, key=lambda p: (given[p], p == R5))
     except (OSError, TypeError, ValueError, KeyError):
-        return R5       # its own check then refuses a damaged file
+        raise ValueError('STANDING') from None      # which one was given last is unknown, so neither is used
 
 
 def freeze(cfg, path, now, account, policy, cash, held, price, again, consent=None):
@@ -1221,7 +1225,10 @@ def main(argv=None):
     if args.action in ('arm', 'approve', 'prepare'):
         policy = ONE_SHARE if getattr(args, 'one_share_test', False) else getattr(args, 'policy', R4)
         if args.action == 'prepare':
-            policy = standing_policy(cfg.root, clock)
+            try:
+                policy = standing_policy(cfg.root, clock)
+            except ValueError:
+                raise SystemExit('상시 승인 파일을 읽지 못했습니다. 신규 매수를 준비하지 않습니다.') from None
         if policy in LADDERS:
             cfg = replace(cfg, policy=policy)
         if args.action != 'prepare':

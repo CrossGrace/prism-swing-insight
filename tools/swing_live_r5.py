@@ -8,7 +8,7 @@ from datetime import datetime
 import math
 from pathlib import Path
 
-from mi_service.store import instant, local_day, require
+from mi_service.store import digest, instant, local_day, require
 from tools import selected_paper
 from tools.oci_preopen import tick
 
@@ -74,7 +74,8 @@ def decision(cfg, at, session):
         # The other morning session searches the web. Its warning blocks new buys; its absence does not.
         other = selected_paper.opinion(selected_paper.HOME, cfg.ticker, day, at)
         allow = not (other and (other['answer']['action'] == 'AVOID' or other['answer']['risk'] == 'HIGH'))
-    return dict(date=day, priorCompleteClose=plan['priorClose'], allow=allow, plan={k: plan[k] for k in KEEP})
+    return dict(date=day, priorCompleteClose=plan['priorClose'], allow=allow, plan={k: plan[k] for k in KEEP},
+                key=digest(plan))
 
 
 def ladder(row, seed, fee, slip):

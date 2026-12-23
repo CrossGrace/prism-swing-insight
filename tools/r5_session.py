@@ -22,7 +22,12 @@ from tools.pointb_local import save
 
 SESSIONS = dict(m=('gpt-6.3-astra', 'medium'), h=('gpt-6.3-astra', 'high'), l=('gpt-6-luna', 'max'))
 SOURCES = dict(m='m', h='h', l='l', mh='mh', mhl='mhl')
-RECIPE = 'mh/1/1/own/1/c3/six/own'      # source/first dip/gap/weights/targets/hold/stop/veto, chosen in docs/R5_POLICY_ko.md
+RECIPE = 'mhl/2/2/own/none/c10/six/both'    # source/first dip/gap/weights/targets/hold/stop/veto, chosen in docs/R5_POLICY_ko.md
+# Shown to the user before the approval phrase. Change it together with RECIPE.
+SUMMARY = ('매일 아침 AI 세 세션(Astra 보통, Astra 깊게, Luna 최대)에 한 번씩 물어 답을 평균합니다. 답이 하나라도 없으면 그날은 새로 사지 않습니다.',
+           '첫 매수 깊이와 추가 매수 간격은 AI 답의 2배로 넓힙니다. 연구 기간 OCI의 첫 매수는 보통 전일 기준가보다 7.5% 아래였고 114거래일에 7번 거래했습니다.',
+           '익절 주문은 없습니다. 산 날부터 10번째 거래일 마감 직전에 모두 팝니다.',
+           '손절은 여섯 번 모두 산 뒤에만 작동합니다. 그 전에는 누적 손실 한도 −10%가 마지막 방어선입니다.')
 WEIGHTS = dict(front=[40, 20, 10, 10, 10, 10], back=[10, 10, 10, 20, 20, 30])
 HOLDS = dict(c3=(3, 'close'), o4=(4, 'open'), o6=(6, 'open'), c10=(10, 'close'))
 TIMEOUT, LAST_START = 400, '08:38'
@@ -101,12 +106,17 @@ def ask(folder, evidence, model, effort):
                '-c', 'web_search="disabled"', '--output-schema', str(Path(tmp)/'schema.json')]
         for feature in ('shell_tool', 'unified_exec', 'apps', 'plugins', 'multi_agent', 'memories'):
             cmd += ['--disable', feature]
-        out = subprocess.run(cmd+['-'], env=env, cwd=tmp, input=prompt.encode(), capture_output=True, timeout=TIMEOUT)
-    if out.returncode:
-        raise ValueError('CODEX_FAILED_'+str(out.returncode))
-    # The session ended normally. An answer that cannot be read counts as given, so it is not asked for again.
+        try:
+            out = subprocess.run(cmd+['-'], env=env, cwd=tmp, input=prompt.encode(), capture_output=True, timeout=TIMEOUT)
+            code, text = out.returncode, out.stdout
+        except subprocess.TimeoutExpired as exc:
+            code, text = 'TIMEOUT', exc.stdout or b''
+    if code and b'"agent_message"' not in text:
+        raise ValueError('CODEX_FAILED_'+str(code))
+    # Something was answered. If it cannot be used it still counts as given, so it is not asked for again.
     try:
-        events = [json.loads(line) for line in out.stdout.splitlines()]
+        require(not code)
+        events = [json.loads(line) for line in text.splitlines()]
         items = [e['item'] for e in events if e['type'] == 'item.completed']
         require(events[-1]['type'] == 'turn.completed' and all(i['type'] in ('agent_message', 'reasoning') for i in items))
         answer = json.loads([i['text'] for i in items if i['type'] == 'agent_message'][-1])
@@ -201,7 +211,7 @@ def run(ticker, clock, *, load=None, asking=ask, home=None):
         keys = SOURCES[RECIPE.split('/')[0]]
         with ThreadPoolExecutor(len(keys)) as pool:
             answers = dict(zip(keys, pool.map(lambda k: source(root, k, evidence, clock, asking), keys)))
-        plan = terms(answers)
+        plan = terms(answers, RECIPE)
         if plan is None:
             print(day, 'no plan', *(k for k in keys if answers[k] is None), flush=True)
             return 1

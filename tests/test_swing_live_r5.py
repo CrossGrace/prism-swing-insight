@@ -223,12 +223,13 @@ def quotes_until(r5_market, ex, minute, price=182600):
         ex.tick()
 
 
-def test_a_plan_changed_after_the_start_is_not_traded(r5_market):
+@pytest.mark.parametrize('change', [dict(weights=[95, 1, 1, 1, 1, 1]), dict(veto=True), dict(status='WAIT')])
+def test_a_plan_changed_after_the_start_is_not_traded(r5_market, change):
     write_plan()
     ex = r5_market.start()
     ex.tick()
     assert len(buys(ex)) == 6
-    write_plan(weights=[95, 1, 1, 1, 1, 1])
+    write_plan(**change)
     quotes_until(r5_market, ex, 541)
     assert not buys(ex) and 'DECISION' in ex.notes['blocked']['buys']
     write_plan()
@@ -246,9 +247,11 @@ def test_a_later_warning_cancels_resting_buys(r5_market, monkeypatch):
     said = dict(action='AVOID', risk='HIGH')
     quotes_until(r5_market, ex, 541)
     assert not buys(ex)
+    said = None         # the warning disappears, but the day stays without buys, also after a restart
     ex = r5_market.start()
     ex.tick()
     r5_market.tick(ex, 165000)
+    quotes_until(r5_market, ex, 543)
     assert not ex.s.qty and not buys(ex)
 
 
@@ -265,6 +268,59 @@ def test_stop_withdraws_resting_buys_before_selling(r5_market):
     assert not ex.s.qty and not ex.s.open()
 
 
+def test_a_buy_filled_during_the_stop_is_sold_too(r5_market, monkeypatch):
+    write_plan(stop=5, stopFrom=1, targets=[], levels=[2, 10, 11, 12, 13, 14])
+    ex = r5_market.start()
+    ex.tick()
+    r5_market.tick(ex, 178000)
+    cancel = ex.broker.cancel
+    monkeypatch.setattr(ex.broker, 'cancel', lambda *a: (_ for _ in ()).throw(TimeoutError()))
+    r5_market.tick(ex, 168000)
+    for _ in range(4):
+        r5_market.tick(ex, 168000)
+    assert ex.s.exited and not ex.s.qty and buys(ex)        # sold out while the cancellations were unanswered
+    r5_market.tick(ex, 163000)
+    monkeypatch.setattr(ex.broker, 'cancel', cancel)
+    ex = r5_market.start()
+    for _ in range(12):
+        r5_market.tick(ex, 163000)
+    assert any(o.side == BUY and o.stage == 2 and o.filled for o in ex.s.orders.values())
+    assert not ex.s.qty and not ex.s.open()
+
+
+def test_a_target_that_expires_at_the_close_is_not_an_outside_cancellation(r5_market, monkeypatch):
+    write_plan()
+    ex = r5_market.start()
+    ex.tick()
+    r5_market.tick(ex, 177000)
+    r5_market.now = r5_market.now.replace(hour=15, minute=29, second=50)
+    r5_market.quote(184000, bidQty1=1)
+    ex.tick()
+    r5_market.tick(ex, 184000, bidQty1=1)
+    order = ex.s.open(SELL)[0]
+    assert 0 < order.filled < order.qty
+    listed = ex.broker.orders
+    monkeypatch.setattr(ex.broker, 'orders', lambda day: [dict(r, remaining=0) for r in listed(day)])
+    from tools.swing_live_executor import match_orders
+    r5_market.now = r5_market.now.replace(minute=30, second=1)
+    assert match_orders(ex.ledger, ex.broker.orders(ex.day), r5_market.now, ex.cfg, closed=True) == []
+    assert ex.ledger.events[-1]['reason'] == 'EXPIRED' and ex.s.qty
+
+
+def test_total_loss_at_the_last_trade_counts(r5_market):
+    write_plan(targets=[], levels=[2, 3, 4, 5, 6, 7], weights=[17, 17, 17, 17, 16, 16], stop=15)
+    ex = r5_market.start()
+    ex.tick()
+    r5_market.tick(ex, 169000)
+    r5_market.now = r5_market.now.replace(hour=15, minute=30, second=20)
+    r5_market.quote(150000, bid1=0, bidQty1=0)
+    ex.tick()
+    assert ex.quote() is None and 'TOTAL' in ex.s.hits
+    ex = next_day(r5_market, '2026-12-24', 160000)
+    ex.tick()
+    assert ex.s.exit == 'TOTAL_LOSS' and ex.s.open(SELL)
+
+
 def test_stop_at_the_exact_percentage_and_rest_of_the_last_target():
     have = dict(qty=3, avg=140000, stage=1, sold=0, age=0)
     assert r5.exits(terms(stop=7, stopFrom=1), **have)['stop'] == 130200
@@ -272,7 +328,7 @@ def test_stop_at_the_exact_percentage_and_rest_of_the_last_target():
     assert left == dict(stage=3, price=149800, qty=3)       # one share of the last four was sold yesterday
 
 
-@pytest.mark.parametrize('stored', [177000, 176000])
+@pytest.mark.parametrize('stored', [177000, 176000, 0])
 def test_carried_shares_use_the_stored_close(r5_market, monkeypatch, stored):
     write_plan()
     ex = r5_market.start()
@@ -285,8 +341,8 @@ def test_carried_shares_use_the_stored_close(r5_market, monkeypatch, stored):
     monkeypatch.setattr('swing_insight.minute_simulator.continuous_session_last_minute', lambda close: '15:19')
     ex = next_day(r5_market, '2026-12-24', 177000)
     ex.tick()
-    assert ex.s.session['priorClose'] == stored and ex.s.qty
-    assert bool(buys(ex)) is (stored == 177000)         # a plan with another price is not traded
+    assert ex.s.session['priorClose'] == (stored or 177000) and ex.s.qty
+    assert bool(buys(ex)) is (stored in (177000, 0))         # a plan with another price is not traded
     r5_market.tick(ex, 184000)
     assert [o.reason for o in ex.s.open(SELL)] == ['TARGET']
 
@@ -317,6 +373,9 @@ def test_the_last_approval_decides(r5_market, monkeypatch):
     assert live.standing_policy(root, r5_market.clock) == 'r5'
     save(root/'standing.json', dict(at=DAY+'T08:20:00+09:00'))
     assert live.standing_policy(root, r5_market.clock) == R4
+    (root/'standing.json').write_text('{')
+    with pytest.raises(ValueError):
+        live.standing_policy(root, r5_market.clock)
 
 
 def test_a_daily_approval_alone_is_not_enough_for_r5(r5_market, monkeypatch):
@@ -337,7 +396,8 @@ def test_r5_approval_is_separate_from_r4(r5_market, monkeypatch, capsys):
     ask = lambda text: '010060 R5 상시 승인'  # noqa: E731
     live.confirm(replace(cfg, policy='r5'), broker, 'r5', clock=r5_market.clock, calendar=r5_market.calendar,
                  ask=ask, action='approve')
-    assert '나중에 승인한 방식만' in capsys.readouterr().out
+    shown = capsys.readouterr().out
+    assert '나중에 승인한 방식만' in shown and all(line in shown for line in r5_session.SUMMARY)
     assert (cfg.root/'standing.json').read_bytes() == before
     assert live.standing_policy(cfg.root, r5_market.clock) == 'r5'
     assert live.standing(replace(cfg, policy='r5'), r5_market.now)['rules']['policy'] == 'r5'
@@ -351,7 +411,7 @@ def test_r5_approval_is_separate_from_r4(r5_market, monkeypatch, capsys):
 def test_r4_leftovers_are_finished_by_r4(r5_market, monkeypatch):
     root = r5_market.cfg.root
     root.mkdir(exist_ok=True)
-    (root/'standing-r5.json').write_text('{}')
+    save(root/'standing-r5.json', dict(at=DAY+'T08:10:00+09:00'))
     monkeypatch.setattr(live, 'exposed', lambda *a, **k: ['LIVE/r4'])
     assert live.standing_policy(root, r5_market.clock) == R4
     monkeypatch.setattr(live, 'exposed', lambda *a, **k: [])
@@ -395,6 +455,13 @@ def test_recipe_changes():
     low, high = (r5_session.terms(dict(m=dict(a, firstDip=x)), 'm/'+d+'/1/own/1/c3/six/own')['levels'][0]
                  for x, d in ((2, '0.5'), (12, '2')))
     assert (low, high) == (1.5, 20)
+
+
+def test_the_chosen_recipe():
+    plan = r5_session.terms(dict(m=ANSWER, h=ANSWER, l=ANSWER))
+    assert plan['levels'] == [4, 6, 8, 10, 12, 14] and plan['weights'] == ANSWER['weights'] and plan['targets'] == []
+    assert (plan['stop'], plan['stopFrom'], plan['hold'], plan['exitAt'], plan['veto']) == (5, 6, 10, 'close', True)
+    assert r5_session.terms(dict(m=ANSWER, h=ANSWER, l=None)) is None
 
 
 @pytest.mark.parametrize('change,reason', [
@@ -461,17 +528,23 @@ def test_invalid_answer_is_not_asked_again(tmp_path):
     assert r5_session.source(tmp_path, 'm', {}, clock, asking) is None and asked == ['m']
 
 
-def test_unreadable_answer_counts_as_given(tmp_path, monkeypatch):
+@pytest.mark.parametrize('code,text,times', [
+    (0, b'{"type":"turn.completed"}\n', 1), (1, b'{"item":{"type":"agent_message"}}', 1), (1, b'', 2),
+    (None, b'{"item":{"type":"agent_message"}}', 1), (None, None, 2)])
+def test_only_a_session_without_an_answer_is_started_again(tmp_path, monkeypatch, code, text, times):
     calls = []
 
     def process(*a, **k):
         calls.append(a)
-        return r5_session.subprocess.CompletedProcess(a, 0, b'{"type":"turn.completed"}\n', b'')
+        if code is None:
+            raise r5_session.subprocess.TimeoutExpired('codex', 400, output=text)
+        return r5_session.subprocess.CompletedProcess(a, code, text, b'')
     monkeypatch.setattr(r5_session.subprocess, 'run', process)
     clock = lambda: datetime.fromisoformat(DAY+'T08:20:00+09:00')  # noqa: E731
     for _ in range(2):
         assert r5_session.source(tmp_path, 'm', {}, clock) is None
-    assert len(calls) == 1 and json.loads((tmp_path/'m/answer.json').read_text())['invalid'] == 'UNREADABLE'
+    assert len(calls) == times
+    assert times == 2 or json.loads((tmp_path/'m/answer.json').read_text())['invalid'] == 'UNREADABLE'
 
 
 def test_daily_report_knows_the_r5_book():
