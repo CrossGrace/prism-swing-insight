@@ -149,28 +149,46 @@ def test_real_filled_order_response(broker):
 
 def cancel_row(qty='3', **data):
     return row(**dict(dict(odno='9', orgn_odno='2', sll_buy_dvsn_cd_name='매수취소*', ord_qty=qty, ord_unpr='0',
-                           tot_ccld_qty='0', tot_ccld_amt='0', rmn_qty='0', cncl_cfrm_qty=qty, cncl_yn='Y'), **data))
+                           tot_ccld_qty='0', tot_ccld_amt='0', rmn_qty='0'), **data))
 
 
-@pytest.mark.parametrize('original', [dict(cncl_cfrm_qty='0'), dict(cncl_cfrm_qty='3')])
-def test_cancelled_order_with_a_separate_cancel_row(broker, original):
-    # The original keeps its one filled share. The other three are withdrawn whether or not its own row says so.
-    broker._api.get.return_value = dict(output1=[cancel_row(), row(rmn_qty='0', orgn_odno='', **original)])
+def test_real_cancelled_order_response(broker):
+    # Field names and values of a real cancel on 2026-12-23. Identifiers and the symbol are synthetic.
+    common = dict(ord_dt='20261223', ord_gno_brno='1', ord_dvsn_name='지정가', sll_buy_dvsn_cd='02', pdno=k.h.OCI,
+                  ord_qty='1', tot_ccld_qty='0', tot_ccld_amt='0', cncl_yn='', ord_dvsn_cd='00', cncl_cfrm_qty='0',
+                  rmn_qty='0', rjct_qty='0', excg_id_dvsn_cd='KRX')
+    original = dict(common, odno='2', orgn_odno='', sll_buy_dvsn_cd_name='현금매수', ord_unpr='155500', ord_tmd='094145')
+    cancel = dict(common, odno='3', orgn_odno='2', sll_buy_dvsn_cd_name='매수취소*', ord_unpr='0', ord_tmd='094152')
+    broker._api.get.return_value = dict(output1=[cancel, original])
+    order, = broker.orders('2026-12-23')
+    assert (order['ref'], order['filled'], order['remaining']) == (['1', '2'], 0, 0)
+    broker._api.get.return_value = dict(output1=[original])
+    with pytest.raises(ValueError):
+        broker.orders('2026-12-23')
+
+
+@pytest.mark.parametrize('original,request_row', [
+    (dict(), cancel_row()), (dict(cncl_cfrm_qty='3'), cancel_row()), (dict(), cancel_row(cncl_cfrm_qty='3')),
+    (dict(), cancel_row('4'))])        # one share filled while all four were being withdrawn
+def test_partly_filled_order_with_a_cancel_row(broker, original, request_row):
+    broker._api.get.return_value = dict(output1=[request_row, row(rmn_qty='0', orgn_odno='', **original)])
     order, = broker.orders('2026-12-23')
     assert (order['ref'], order['qty'], order['filled'], order['remaining']) == (['1', '2'], 4, 1, 0)
 
 
-def test_unconfirmed_cancel_leaves_the_order_open(broker):
-    broker._api.get.return_value = dict(output1=[row(), cancel_row(cncl_cfrm_qty='0')])
+@pytest.mark.parametrize('request_row', [cancel_row(), cancel_row(rjct_qty='3')])
+def test_cancel_not_yet_effective_leaves_the_order_open(broker, request_row):
+    broker._api.get.return_value = dict(output1=[row(), request_row])
     assert broker.orders('2026-12-23')[0]['remaining'] == 3
 
 
 @pytest.mark.parametrize('rows', [
     [row(rmn_qty='0')],                                                 # nothing explains the missing shares
     [row(rmn_qty='0'), cancel_row('2')],                                # only part of them
+    [row(rmn_qty='0'), cancel_row(rjct_qty='3')],                       # the cancel was refused
+    [row(rmn_qty='1'), cancel_row()],                                   # still resting, yet shares are missing
     [row(rmn_qty='0'), cancel_row(orgn_odno='7')],                      # another order's cancel
     [row(rmn_qty='0'), cancel_row(sll_buy_dvsn_cd='01')],               # the other side
-    [row(), cancel_row()],                                              # still resting, yet confirmed as withdrawn
     [row(rmn_qty='0'), cancel_row(tot_ccld_qty='1')],
     [row(rmn_qty='0'), cancel_row(sll_buy_dvsn_cd_name='매수정정*', ord_unpr='2000')]])   # an amendment
 def test_unexplained_cancel_rows_block(broker, rows):

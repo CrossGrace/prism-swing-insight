@@ -1281,3 +1281,43 @@ def test_acknowledge_finds_the_halted_book_beside_a_finished_test(market, monkey
     monkeypatch.setattr(broker, 'orders', lambda day: [])
     live.acknowledge(market.cfg, broker, market.clock, ask=lambda _: '010060 0주 정지 확인')
     assert not executor().s.halt
+
+
+def test_r4_sells_after_real_shaped_cancels(market, monkeypatch):
+    """Every R4 day ends its ladder with cancels. Their KIS rows confirm no quantity and must not block a sell."""
+    ex, _ = fake_live(market, monkeypatch, R4)
+    monkeypatch.delitem(sys.modules, 'tools.swing_live_kis')
+    from tools.swing_live_kis import daily_orders
+    simulated, inquiries = ex.broker.orders, []
+
+    def as_kis(day):
+        rows = []
+        for o in simulated(day):
+            common = dict(ord_gno_brno='1', sll_buy_dvsn_cd=dict(buy='02', sell='01')[o['side']], pdno='010060',
+                          ord_dt=day.replace('-', ''), ord_tmd=o['time'], cncl_yn='', cncl_cfrm_qty='0', rjct_qty='0',
+                          ord_dvsn_cd='00', excg_id_dvsn_cd='KRX')
+            rows.append(dict(common, odno=o['ref'][1], orgn_odno='', sll_buy_dvsn_cd_name='현금매수', ord_qty=str(o['qty']),
+                             ord_unpr=str(o['limit']), tot_ccld_qty=str(o['filled']), tot_ccld_amt=str(o['amount']),
+                             rmn_qty=str(o['remaining'])))
+            if gone := o['qty']-o['filled']-o['remaining']:
+                rows.append(dict(common, odno=str(int(o['ref'][1])+9000), orgn_odno=o['ref'][1], ord_unpr='0',
+                                 sll_buy_dvsn_cd_name='매수취소*', ord_qty=str(gone), tot_ccld_qty='0',
+                                 tot_ccld_amt='0', rmn_qty='0'))
+        inquiries.append(sum(bool(r['orgn_odno']) for r in rows))
+        parsed = daily_orders(lambda *a, **k: dict(output1=rows), '010060', day)
+        return [dict(o, ref=['practice', o['ref'][1]]) for o in parsed]
+
+    monkeypatch.setattr(ex.broker, 'orders', as_kis)
+    ex.tick()
+    assert len(ex.s.open(BUY)) == 6
+    market.tick(ex, 164300, ask1=164300, askQty1=1)     # one share of the first step only
+    assert ex.s.qty == 1 and ex.s.open(BUY)[0].state == 'partially_filled'
+    market.tick(ex, 172000)                             # below the target, so the ladder is still resting
+    market.now = market.now.replace(hour=15, minute=20)
+    for _ in range(4):
+        market.tick(ex, 172000)
+    assert inquiries[-1] == 6 and not ex.s.open(BUY) and ex.ok is True and not ex.s.halt and ex.s.qty == 1
+    assert ex.ledger.log('exit', reason='TIME') is None
+    for _ in range(3):
+        market.tick(ex, 172000)
+    assert not ex.s.qty and ex.ok is True and not ex.s.halt
