@@ -227,7 +227,7 @@ def tested(state, at):
 
 
 def update(faults, at, sender=None):
-    """Send new faults and recoveries as one message. An unconfirmed message is retried on the next run."""
+    """Send urgent and routine changes separately, with independent retry budgets."""
     if channel():
         return False
     day = at.date().isoformat()
