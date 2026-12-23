@@ -15,6 +15,7 @@ from tools.oci_preopen import tick
 R5 = 'r5'
 HOME = Path.home()/'.local/state/prism-r5'
 READY = 'T08:50:00+09:00'
+RECIPE = 'mhl/2/2/own/none/c10/six/both'    # source/first dip/gap/weights/targets/hold/stop/veto, chosen in docs/R5_POLICY_ko.md
 FIELDS = {'version', 'policy', 'ticker', 'date', 'completed', 'priorClose', 'status', 'levels', 'weights', 'targets',
           'stop', 'stopFrom', 'hold', 'exitAt', 'veto', 'recipe', 'sources', 'packet'}
 KEEP = ('levels', 'weights', 'targets', 'stop', 'stopFrom', 'hold', 'exitAt')
@@ -28,6 +29,7 @@ def validate(plan, ticker, day):
     """Reject the whole plan on any doubt. Nothing here is repaired or filled in."""
     require(set(plan) == FIELDS and plan['version'] == 1 and plan['policy'] == R5)
     require(plan['ticker'] == ticker and plan['date'] == day == local_day(plan['completed']))
+    require(plan['recipe'] == RECIPE)       # a plan of an older version is not what the user approved
     require(instant(plan['completed']) < instant(day+READY))
     require(type(plan['priorClose']) in (int, float) and plan['priorClose'] == int(plan['priorClose']) > 0)
     require(plan['status'] in ('ALLOW', 'WAIT') and type(plan['veto']) is bool)
@@ -104,8 +106,9 @@ def exits(plan, *, avg, qty, stage, sold, age):
     check_terms(plan)
     n = len(plan['targets'])
     i = min(sold, n-1)      # shares left over from a partly filled last target keep that target
+    # A sale missed on the last day is made at the first chance of the next one, before any further buy.
     # Six decimals: 7% below 140,000 must be 130,200 and not 130,199.99999999999.
     return dict(stop=round(avg*(1-plan['stop']/100), 6) if stage >= plan['stopFrom'] else None,
-                lastDay=age+1 >= plan['hold'], atOpen=plan['exitAt'] == 'open',
+                lastDay=age+1 >= plan['hold'], atOpen=plan['exitAt'] == 'open' or age+1 > plan['hold'],
                 target=dict(stage=i+1, price=limit(avg*(1+plan['targets'][i]/100), True),
                             qty=math.ceil(qty/(n-i))) if n else None)

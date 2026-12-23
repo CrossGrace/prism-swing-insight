@@ -595,7 +595,9 @@ class Executor:
             self.suspect = None
             self.note('reconcile', ok=None, problems=[type(exc).__name__], **self.why(exc))
             return
-        problems = match_orders(self.ledger, rows, now, self.cfg, final, now.hour*60+now.minute >= self.close)
+        # The list can arrive after the close although it was asked for before. Allow the broker's clock five seconds.
+        seen = self.clock()+timedelta(seconds=5)
+        problems = match_orders(self.ledger, rows, now, self.cfg, final, seen.hour*60+seen.minute >= self.close)
         s = self.s
         if not s.unresolved and held != s.qty:
             problems.append('POSITION')
@@ -785,8 +787,8 @@ class Executor:
             self.exits(q, now, minute)
         stop += self.buy_blocks(minute)
         self.note('blocked', orders=hard+wait, buys=stop)
-        if self.policy == R5 and s.signal and self.valid_decision() and not self.row['allow']:
-            self.ledger.log('signal', signal=0)     # drops the ladder and its resting buys for the rest of the day
+        if self.policy == R5 and s.signal != 0 and self.row and self.row['date'] == self.day and not self.row['allow']:
+            self.ledger.log('signal', signal=0)     # no buys for the rest of the day, also when the reason disappears
         if not hard and not stop and self.policy == R4 and digest(self.row) != self.row_key:
             change = engine('signal', row=self.row)
             self.row_key = digest(self.row)

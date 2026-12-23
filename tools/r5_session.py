@@ -22,12 +22,11 @@ from tools.pointb_local import save
 
 SESSIONS = dict(m=('gpt-6.3-astra', 'medium'), h=('gpt-6.3-astra', 'high'), l=('gpt-6-luna', 'max'))
 SOURCES = dict(m='m', h='h', l='l', mh='mh', mhl='mhl')
-RECIPE = 'mhl/2/2/own/none/c10/six/both'    # source/first dip/gap/weights/targets/hold/stop/veto, chosen in docs/R5_POLICY_ko.md
-# Shown to the user before the approval phrase. Change it together with RECIPE.
+# Shown to the user before the approval phrase. Change it together with swing_live_r5.RECIPE.
 SUMMARY = ('매일 아침 AI 세 세션(Astra 보통, Astra 깊게, Luna 최대)에 한 번씩 물어 답을 평균합니다. 답이 하나라도 없으면 그날은 새로 사지 않습니다.',
            '첫 매수 깊이와 추가 매수 간격은 AI 답의 2배로 넓힙니다. 연구 기간 OCI의 첫 매수는 보통 전일 기준가보다 7.5% 아래였고 114거래일에 7번 거래했습니다.',
            '익절 주문은 없습니다. 산 날부터 10번째 거래일 마감 직전에 모두 팝니다.',
-           '손절은 여섯 번 모두 산 뒤에만 작동합니다. 그 전에는 누적 손실 한도 −10%가 마지막 방어선입니다.')
+           '손절은 여섯 번째 매수가 체결된 뒤에만 작동합니다. 그 전에는 누적 손실 한도 −10%가 마지막 방어선입니다.')
 WEIGHTS = dict(front=[40, 20, 10, 10, 10, 10], back=[10, 10, 10, 20, 20, 30])
 HOLDS = dict(c3=(3, 'close'), o4=(4, 'open'), o6=(6, 'open'), c10=(10, 'close'))
 TIMEOUT, LAST_START = 400, '08:38'
@@ -165,7 +164,7 @@ def blend(answers):
                 stop=mean([a['stop'] for a in answers]))
 
 
-def terms(answers, recipe=RECIPE):
+def terms(answers, recipe):
     """Ladder and exits for the day. None when a needed answer is missing."""
     who, depth, gap, weight, target, hold, stop, veto = recipe.split('/')
     a = blend([answers.get(k) for k in SOURCES[who]])
@@ -208,15 +207,16 @@ def run(ticker, clock, *, load=None, asking=ask, home=None):
             save(root/'packet-status.json', dict(at=at.isoformat(), missing=missing))
             if missing:
                 print('packet blocks missing', *missing, flush=True)
-        keys = SOURCES[RECIPE.split('/')[0]]
+        recipe = swing_live_r5.RECIPE
+        keys = SOURCES[recipe.split('/')[0]]
         with ThreadPoolExecutor(len(keys)) as pool:
             answers = dict(zip(keys, pool.map(lambda k: source(root, k, evidence, clock, asking), keys)))
-        plan = terms(answers, RECIPE)
+        plan = terms(answers, recipe)
         if plan is None:
             print(day, 'no plan', *(k for k in keys if answers[k] is None), flush=True)
             return 1
         plan.update(version=1, policy=swing_live_r5.R5, ticker=ticker, date=day, completed=stamp(), priorClose=prior,
-                    recipe=RECIPE, sources={k: digest(answers[k]) for k in keys}, packet=digest(evidence))
+                    recipe=recipe, sources={k: digest(answers[k]) for k in keys}, packet=digest(evidence))
         save(swing_live_r5.path(ticker, day), swing_live_r5.validate(plan, ticker, day))
         print(day, plan['status'], flush=True)
     return 0

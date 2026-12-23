@@ -23,7 +23,7 @@ def terms(**changes):
 
 def write_plan(day=DAY, prior=182600, **changes):
     plan = dict(terms(), version=1, policy='r5', ticker='010060', date=day, completed=day+'T08:21:00+09:00',
-                priorClose=prior, recipe='m/1/1/own/1/c3/six/own', sources={}, packet='x')
+                priorClose=prior, recipe=r5.RECIPE, sources={}, packet='x')
     plan.update(changes)
     save(r5.path('010060', day), plan)
     return plan
@@ -234,7 +234,8 @@ def test_a_plan_changed_after_the_start_is_not_traded(r5_market, change):
     assert not buys(ex) and 'DECISION' in ex.notes['blocked']['buys']
     write_plan()
     quotes_until(r5_market, ex, 542)
-    assert [limit for _, limit, _ in buys(ex)] == [178900, 177100, 175200, 173400, 171600, 169800]
+    waited = change.get('status') == 'WAIT'         # a day once called off stays without buys
+    assert [limit for _, limit, _ in buys(ex)] == ([] if waited else [178900, 177100, 175200, 173400, 171600, 169800])
 
 
 def test_a_later_warning_cancels_resting_buys(r5_market, monkeypatch):
@@ -253,6 +254,50 @@ def test_a_later_warning_cancels_resting_buys(r5_market, monkeypatch):
     r5_market.tick(ex, 165000)
     quotes_until(r5_market, ex, 543)
     assert not ex.s.qty and not buys(ex)
+
+
+def test_a_warning_before_the_first_order_lasts_all_day(r5_market, monkeypatch):
+    write_plan(veto=True)
+    said = dict(action='AVOID', risk='HIGH')
+    monkeypatch.setattr(r5.selected_paper, 'opinion', lambda *a: said and dict(answer=said))
+    r5_market.now = r5_market.now.replace(hour=8, minute=51)
+    r5_market.quote(182600)
+    ex = r5_market.start()
+    ex.tick()
+    said = None
+    ex = r5_market.start()
+    quotes_until(r5_market, ex, 542)
+    assert ex.s.signal == 0 and not ex.s.orders
+
+
+def test_a_plan_of_another_recipe_is_not_traded(r5_market):
+    write_plan(recipe='mh/1/1/own/1/c3/six/own')
+    with pytest.raises(ValueError):
+        r5.saved('010060', DAY)
+    ex = r5_market.start()
+    ex.step()
+    r5_market.tick(ex, 170000)
+    assert not ex.s.orders
+    assert swing_preflight.ai_decision(DAY, r5_market.now, 182600, 'r5')[0] is False
+
+
+def test_a_missed_last_day_is_sold_at_the_next_open_without_more_buys(r5_market):
+    write_plan(hold=2, exitAt='close', targets=[])
+    ex = r5_market.start()
+    ex.tick()
+    r5_market.tick(ex, 177000)
+    r5_market.now = r5_market.now.replace(hour=15, minute=30, second=5)
+    r5_market.quote(177000)
+    ex.tick()
+    ex = next_day(r5_market, '2026-12-24', 177000, '15:05:00')
+    ex.tick()
+    assert ex.s.qty and not ex.s.exit       # no quotes from 15:10 on, so the sale is missed
+    ex = next_day(r5_market, '2026-12-28', 177000)
+    ex.tick()
+    assert ex.s.exit == 'TIME' and not buys(ex)
+    r5_market.tick(ex, 177000)
+    r5_market.tick(ex, 160000)
+    assert not ex.s.qty and not ex.s.open() and not any(o.side == BUY for o in ex.s.orders.values())
 
 
 def test_stop_withdraws_resting_buys_before_selling(r5_market):
@@ -305,6 +350,28 @@ def test_a_target_that_expires_at_the_close_is_not_an_outside_cancellation(r5_ma
     r5_market.now = r5_market.now.replace(minute=30, second=1)
     assert match_orders(ex.ledger, ex.broker.orders(ex.day), r5_market.now, ex.cfg, closed=True) == []
     assert ex.ledger.events[-1]['reason'] == 'EXPIRED' and ex.s.qty
+
+
+def test_an_order_list_that_arrives_after_the_close_is_read_as_after_the_close(r5_market, monkeypatch):
+    write_plan()
+    ex = r5_market.start()
+    ex.tick()
+    r5_market.tick(ex, 177000)
+    r5_market.now = r5_market.now.replace(hour=15, minute=29, second=50)
+    r5_market.quote(184000, bidQty1=1)
+    ex.tick()
+    r5_market.now = r5_market.now.replace(second=54)
+    r5_market.quote(184000, bidQty1=1)
+    assert ex.s.open(SELL)
+    listed = ex.broker.orders
+
+    def late(day):
+        r5_market.now = r5_market.now.replace(minute=30, second=1)
+        return [dict(r, remaining=0) for r in listed(day)]
+    monkeypatch.setattr(ex.broker, 'orders', late)
+    ex.reconcile(r5_market.now)
+    assert not ex.s.halt and not ex.s.open() and ex.s.qty
+    assert [e['reason'] for e in ex.ledger.events if e['type'] == 'closed'][-1] == 'EXPIRED'
 
 
 def test_total_loss_at_the_last_trade_counts(r5_market):
@@ -458,10 +525,10 @@ def test_recipe_changes():
 
 
 def test_the_chosen_recipe():
-    plan = r5_session.terms(dict(m=ANSWER, h=ANSWER, l=ANSWER))
+    plan = r5_session.terms(dict(m=ANSWER, h=ANSWER, l=ANSWER), r5.RECIPE)
     assert plan['levels'] == [4, 6, 8, 10, 12, 14] and plan['weights'] == ANSWER['weights'] and plan['targets'] == []
     assert (plan['stop'], plan['stopFrom'], plan['hold'], plan['exitAt'], plan['veto']) == (5, 6, 10, 'close', True)
-    assert r5_session.terms(dict(m=ANSWER, h=ANSWER, l=None)) is None
+    assert r5_session.terms(dict(m=ANSWER, h=ANSWER, l=None), r5.RECIPE) is None
 
 
 @pytest.mark.parametrize('change,reason', [
@@ -489,7 +556,7 @@ def test_session_writes_one_plan_and_never_asks_twice(r5_market, monkeypatch):
     monkeypatch.setattr(swing_health, 'calendar_info', lambda at: ('2026-12-22', dict(date=DAY), None))
     monkeypatch.setattr(swing_preflight, 'anchor', lambda *a: 182600.0)
     monkeypatch.setattr(r5_session, 'stamp', lambda: DAY+'T08:22:00+09:00')
-    monkeypatch.setattr(r5_session, 'RECIPE', 'mh/1/1/own/1/c3/six/own')
+    monkeypatch.setattr(r5, 'RECIPE', 'mh/1/1/own/1/c3/six/own')
     data = dict(daily=rows(), flow=None, kospi=None, kosdaq=None, fred=None, minutes={
         '2026-12-22': [dict(minute=540+i, open=100, high=101+i % 7, low=99-i % 5, close=100, volume=1) for i in range(380)]})
     asked = []
