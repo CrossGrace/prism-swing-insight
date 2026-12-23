@@ -396,6 +396,18 @@ export function waitingForClose(feed,now) {
     &&feed.vi!==true&&fresh(feed.at,15000)&&fresh(feed.bookAt,15000);
 }
 
+// tradeAt is the exchange trade time. A stamp in the closing auction proves that the feed reached the close.
+// Without an auction trade, the last continuous minute counts only if the feed had no outage after it.
+export function closingTrade(feed,now) {
+  const session=feed?.session, at=Date.parse(feed?.tradeAt);
+  if(feed?.state!=='ok'||!feed.price||!Number.isFinite(at)||session?.date!==kstTime(now).day)return null;
+  const bound=hm=>Date.parse(session.date+'T'+hm+':00+09:00');
+  const close=bound(session.close);
+  const auction=bound(session.continuousEnd);
+  const reached=at>=auction || at>=auction-60000 && feed.unbroken===true && feed.halted!==true && feed.vi!==true;
+  return now>=close && reached && at<=now && at<close+60000 ? feed.tradeAt : null;
+}
+
 function quoteView(feed,now,inSession) {
   const silent={unconfigured:'시세 수집기 기록이 이 서버에 연결되지 않았습니다.',missing:'시세 수집기 기록이 없습니다.',
     invalid:'시세 기록을 읽을 수 없습니다.'}[feed?.state];
@@ -404,6 +416,8 @@ function quoteView(feed,now,inSession) {
   const lastAt=receivedAt??tradeAt;
   const last=price && lastAt?'마지막 값 '+money(price)+' · '+stampText(lastAt,now):'받은 가격이 없습니다.';
   const rate=Number.isFinite(feed.changePct)?' · 전일 대비 '+num(feed.changePct,'%',true):'';
+  if(closingTrade(feed,now))return {value:money(price),tone:'',current:false,
+    note:'장 마감 · 마지막 체결 '+kstTime(Date.parse(tradeAt)).clock+rate};
   if(waitingForClose(feed,now))return {value:'마감 동시호가',tone:'',current:false,
     note:'호가 수신 '+stampText(feed.bookAt,now)+' · '+(feed.vi==null?'VI 미확인 · ':'')+last};
   if(inSession&&closingCall(feed,now))return {value:'마감 시세 확인 필요',tone:'warn',current:false,
@@ -457,6 +471,16 @@ export function liveView(run,now) {
     mode.text=fresh?{DRY_RUN:'주문을 흉내만 냅니다. 실제 주문은 나가지 않습니다.',LIVE:s.armed===true && run.preflight?.decision==='GO'?'실제 돈으로 주문할 수 있는 상태입니다.':'실전 실행 기록이 있지만 주문 가능 여부는 확인 안 됨입니다.',
       HALTED:'새 주문을 멈췄습니다.'}[s.mode]:
       (older?'오늘 기록이 없습니다.':'실행기 기록이 멈췄습니다.')+' 마지막 기록은 '+modes[s.mode]+' 상태였고, 지금 상태는 '+unknown+'.';
+  }
+  if(fresh && s.mode==='LIVE' && now>=close) {
+    if(run.endedAt) {
+      mode.label='종료';
+      mode.text='장 마감으로 실행기 종료 · '+kstTime(Date.parse(run.endedAt)).clock;
+    } else mode.text='장 마감 · 실행기 종료 기록 미확인';
+  }
+  if(s?.synthetic) {
+    mode.tag='합성 화면 시험 · 실제 거래 없음';
+    if(fresh && s.mode==='LIVE' && now<close)mode.text='합성 자료로 실전 화면을 점검하고 있습니다.';
   }
   const preflight=preflightView(run?.preflight,now);
   const view={mode,fresh,stale:!!s && !fresh,warnings,quote,preflight,tiles:[],limits:[],orders:null,halt:null,reconcile:null};
