@@ -124,9 +124,9 @@ class KisBroker:
         check(free <= qty, 'sellable')
         return qty, free
 
-    def funds(self):
+    def funds(self, limit=None):
         self._account()
-        data = inspect_equity(self._api.client, self.ticker)
+        data = inspect_equity(self._api.client, self.ticker, limit)
         self._account()
         check(settlement_matches(data), 'settlement')
         check(all(h.number(data[k]) == 0 for k in ('loans', 'credit', 'unpaid', 'cmaLoan')), 'debt')
@@ -141,7 +141,7 @@ class KisBroker:
               and limit % h.tick(limit) == 0, 'limit_order')
         check(self.authorize is not None and self.authorize() is True, 'not_authorized')
         if side == 'buy':
-            funds = self.funds()
+            funds = self.funds(limit)
             check(qty * limit <= min(funds[k] for k in ('cash', 'nextCash', 'settlement', 'available', 'noMargin')),
                   'insufficient_cash')
             check(qty <= funds['maxQty'], 'quantity')
