@@ -45,7 +45,7 @@ def test_positions_match_the_official_columns():
                       rate='PRDY_CTRT', ask='ASKP1', bid='BIDP1', volume='ACML_VOL', date='BSOP_DATE',
                       halted='TRHT_YN', askQty='ASKP_RSQN1', bidQty='BIDP_RSQN1'),
         p.BOOK: dict(key='MKSC_SHRN_ISCD', time='BSOP_HOUR', phase='HOUR_CLS_CODE', ask='ASKP1', bid='BIDP1',
-                     askQty='ASKP_RSQN1', bidQty='BIDP_RSQN1'),
+                     askQty='ASKP_RSQN1', bidQty='BIDP_RSQN1', expected='ANTC_CNPR', expectedQty='ANTC_CNQN'),
         p.PROGRAM: dict(key='MKSC_SHRN_ISCD', time='STCK_CNTG_HOUR', sellQty='SELN_CNQN',
                         sellAmount='SELN_TR_PBMN', buyQty='SHNU_CNQN', buyAmount='SHNU_TR_PBMN',
                         netQty='NTBY_CNQN', netAmount='NTBY_TR_PBMN'),
@@ -65,7 +65,7 @@ def test_contract_shape_and_unknown_is_null():
     assert first == dict(version=1, at='2026-12-23T10:00:05.000+09:00', connected=False, gaps=[],
                          index={'KOSPI': None}, symbols={OCI: dict.fromkeys(
                              ('price', 'changePct', 'volume', 'tradeAt', 'receivedAt', 'bid1', 'ask1',
-                              'bidQty1', 'askQty1', 'program', 'bookAt', 'vi', 'halted'))})
+                              'bidQty1', 'askQty1', 'program', 'auction', 'bookAt', 'vi', 'halted'))})
     target.connect(at('08:00:01'))
     for tr in ('H0STCNT0', 'H0STASP0', 'H0STPGM0', 'H0STMKO0', 'H0UPCNT0'):
         send(target, frame(tr))
@@ -74,7 +74,8 @@ def test_contract_shape_and_unknown_is_null():
         price=164300, changePct=-10.02, volume=1000, tradeAt='2026-12-23T10:00:00+09:00',
         bookAt='2026-12-23T10:00:05.000+09:00',
         receivedAt='2026-12-23T10:00:05.000+09:00', bid1=164200, ask1=164500, bidQty1=44, askQty1=33,
-        program=dict(netQty=-200, netAmount=-32860000, at='2026-12-23T10:00:02+09:00'), vi=False, halted=False)
+        program=dict(netQty=-200, netAmount=-32860000, at='2026-12-23T10:00:02+09:00'),
+        auction=dict(phase='0', price=None, qty=None), vi=False, halted=False)
     assert full['index'] == {'KOSPI': dict(value=4012.34, changePct=0.51, at='2026-12-23T10:00:03+09:00')}
     assert not target.dropped
 
@@ -314,3 +315,17 @@ def test_book_timestamp_is_not_refreshed_by_heartbeat_or_trade():
     assert stamp == s.iso(at()) == oci(target, at('10:00:20'))['bookAt']
     target.disconnect()
     assert oci(target)['bookAt'] is None
+
+
+@pytest.mark.parametrize('sent,kept', [
+    (dict(HOUR_CLS_CODE='A', ANTC_CNPR='164000', ANTC_CNQN='1200'), dict(phase='A', price=164000, qty=1200)),
+    (dict(HOUR_CLS_CODE='', ANTC_CNPR='0', ANTC_CNQN='0'), dict(phase=None, price=None, qty=None)),
+    (dict(HOUR_CLS_CODE='A', ANTC_CNPR='', ANTC_CNQN='x'), dict(phase='A', price=None, qty=None)),
+    (dict(HOUR_CLS_CODE='<b>', ANTC_CNPR='-164000', ANTC_CNQN='1.5'), dict(phase=None, price=None, qty=None))])
+def test_the_auction_fields_are_kept_as_sent_or_unknown(sent, kept):
+    target = feed()
+    send(target, frame(p.BOOK, sent))
+    assert oci(target)['auction'] == kept and oci(target)['bookAt'] == s.iso(at())
+    assert oci(target)['vi'] is None        # An unread phase is still not "no VI".
+    target.disconnect()
+    assert oci(target)['auction'] is None

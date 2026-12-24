@@ -6,7 +6,8 @@ read 2026-12-22) and are checked against a copy of them in tests/fixtures/swing_
 
 The sample names the fields but not the values they take. UNCONFIRMED until seen on a live session:
 - H0STMKO0 VI_CLS_CODE and TRHT_YN are read as Y/N, any other value means "unknown";
-- H0STASP0 HOUR_CLS_CODE 0 = continuous trading, C = VI auction (public client libraries only);
+- H0STASP0 HOUR_CLS_CODE 0 = continuous trading, C = VI auction (public client libraries only). The closing
+  auction sent another value on 2026-12-23, which was not recorded. ANTC_CNPR has never been seen in one;
 - H0STMKO0 MKOP_CLS_CODE 164 = market suspension, 174 = circuit breaker (public code table only);
 - H0STPGM0 figures are taken as day totals, and the unit of its amounts is not documented.
 """
@@ -25,7 +26,7 @@ NOTICE, STATUS, INDEX = 'H0STCNI0', 'H0STMKO0', 'H0UPCNT0'
 LAYOUT = {
     PRICE: (46, dict(key=0, time=1, price=2, sign=3, rate=5, ask=10, bid=11, volume=13, date=33,
                      halted=35, askQty=36, bidQty=37)),
-    BOOK: (59, dict(key=0, time=1, phase=2, ask=3, bid=13, askQty=23, bidQty=33)),
+    BOOK: (59, dict(key=0, time=1, phase=2, ask=3, bid=13, askQty=23, bidQty=33, expected=47, expectedQty=48)),
     PROGRAM: (11, dict(key=0, time=1, sellQty=2, sellAmount=3, buyQty=4, buyAmount=5, netQty=6, netAmount=7)),
     STATUS: (11, dict(key=0, halted=1, operation=3, vi=8)),
     INDEX: (30, dict(key=0, time=1, value=2, sign=3, volume=5, rate=9)),

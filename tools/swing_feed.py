@@ -109,6 +109,12 @@ def plan(symbols, user):
     return needed, optional
 
 
+def auction(feed, code):
+    """The market phase and whether an expected price came with it. The log keeps every change of the two."""
+    seen = feed.symbols.get(code, {}).get('auction')
+    return seen and (seen['phase'], seen['price'] is None)
+
+
 async def listen(ws, feed, key, wanted, notify):
     """Subscribe one by one, then read until the connection fails. `feed.connected` needs the needed ones."""
     needed, optional = wanted
@@ -140,7 +146,11 @@ async def listen(ws, feed, key, wanted, notify):
                         notify('fill' if row['filled'] == '2' else 'order', row['key'], at)
                 else:
                     for row in rows:
+                        before = auction(feed, row['key'])
                         feed.apply(tr, row, at)
+                        if tr == p.BOOK and auction(feed, row['key']) != before:
+                            log.info('book %s phase=%.4r expected=%.12r quantity=%.12r',
+                                     *(row[name] for name in ('key', 'phase', 'expected', 'expectedQty')))
                         if tr == p.STATUS and row["key"] in feed.symbols:
                             log.info('status %s vi=%.4r halted=%.4r operation=%.6r',
                                      *(row[name] for name in ('key', 'vi', 'halted', 'operation')))

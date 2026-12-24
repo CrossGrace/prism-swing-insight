@@ -40,6 +40,7 @@ RECONCILE_RETRY_DELAY = .35     # Match the broker client's minimum request inte
 SLOW_READ = 1.5                 # seconds. A late answer holds up the whole loop, so it is recorded like a failure.
 BALANCE_EVERY = 10              # seconds, while nothing is held and the order list has not changed
 ORDER_QUOTE_MAX_DELAY = 15      # Buys only: maximum seconds from reading a decision quote to submitting.
+NO_AUCTION_SELL = 'NO_AUCTION_SELL'     # A file with this name beside KILL turns the closing auction sale off.
 MAX_REJECTED = 3                # Rejections of one side: buys stop for the day, sells halt everything.
 VALUE_REASONS = ('KIS_TRANSPORT_FAILED', 'KIS_INVALID_JSON_RESPONSE', 'KIS_INVALID_RESPONSE_SHAPE', 'pagination')
 
@@ -391,6 +392,39 @@ class Executor:
         except (TypeError, KeyError, ValueError):
             return False
 
+    def due(self):
+        """Why everything has to be sold, decided without any new price. None if nothing was decided."""
+        s = self.s
+        if not s.qty:
+            return None
+        return s.exit or ('TOTAL_LOSS' if 'TOTAL' in s.hits else 'TIME' if self.levels(s)['lastDay'] else None)
+
+    def auction(self):
+        """The expected price of the closing auction, only to finish an exit that is already due. Otherwise None.
+
+        The calendar tells when the auction is. A missing or odd price or phase code means no order. A stop is not
+        judged here: the approved rules judge it during continuous trading only.
+        """
+        now, end = self.clock(), self.session.get('continuousEnd')
+        if (not end or not end <= now.strftime('%H:%M') < self.session['close'] or not self.due()
+                or os.path.lexists(self.cfg.root/NO_AUCTION_SELL)
+                # One refusal ends it. The usual three would halt the executor and withdraw the approval.
+                or any(o.side == SELL and o.state == 'rejected' and o.at.strftime('%H:%M') >= end
+                       for o in self.s.orders.values())):
+            return None
+        data = control(self.cfg.feed)
+        try:
+            q = data['symbols'][self.cfg.ticker]
+            ages = [seconds(now, datetime.fromisoformat(x)) for x in (data['at'], q['bookAt'])]
+            price, phase = q['auction']['price'], q['auction']['phase']
+            require(data['version'] == 1 and data['connected'] is True and min(ages) >= -2)
+            require(ages[0] <= self.cfg.feed_age and ages[1] <= self.cfg.quote_age)
+            require(q['halted'] is False and q['vi'] is not True and type(phase) is str and phase not in ('0', 'C'))
+            require(type(price) is int and price > 0 and price % h.tick(price) == 0)
+            return dict(price=price, base=base_price(q['price'], q.get('changePct')))
+        except (TypeError, KeyError, ValueError):
+            return None
+
     def order_quote_fresh(self, q, now):
         # quote() checks file and trade ages. Bound the time spent acting on that snapshot as well.
         try:
@@ -475,10 +509,11 @@ class Executor:
         return (now.date().isoformat() == self.day and self.opened <= minute < self.close
                 and (side != BUY or minute <= self.last)
                 and not os.path.lexists(self.cfg.root/'KILL')
-                and q is not None
-                and (side == SELL or self.order_quote_fresh(q, now)
-                     and (self.order_quote is None or self.order_quote_fresh(self.order_quote, now)))
-                and q['vi'] is False and q['halted'] is False)
+                and (q is not None
+                     and (side == SELL or self.order_quote_fresh(q, now)
+                          and (self.order_quote is None or self.order_quote_fresh(self.order_quote, now)))
+                     and q['vi'] is False and q['halted'] is False
+                     or side == SELL and self.auction() is not None))
 
     def look(self, now):
         minute = now.strftime('%H%M')
@@ -754,6 +789,18 @@ class Executor:
             t = lv['target']
             self.send(SELL, t['stage'], t['price'], t['qty'], 'TARGET')
 
+    def finish(self, now):
+        """Closing auction: put out the rest of a due exit that has no order. A resting sale keeps its place."""
+        s, q = self.s, self.auction()
+        if q is None:
+            return
+        if not s.exit:
+            self.ledger.log('exit', reason=self.due())
+        for o in s.open(BUY):
+            self.cancel(o, now)
+        if not s.open(SELL):
+            self.send(SELL, None, self.down(q['price'], q['base']), s.qty, s.exit)
+
     def down(self, touch, base):
         """One percent through the bid fills at the bids above it but still caps the slippage.
 
@@ -861,6 +908,8 @@ class Executor:
             wait.append('ORDER_UNKNOWN')
         if not hard and not wait:
             self.exits(last, now, minute)
+        elif not {'HALTED', 'UNRECONCILED', 'ORDER_UNKNOWN'}.intersection(hard+wait):
+            self.finish(now)        # The closing auction never passes the price checks above and has its own.
         stop += self.buy_blocks(minute)
         self.note('blocked', orders=hard+wait, buys=stop)
         if self.policy == R5 and s.signal != 0 and self.row and self.row['date'] == self.day and not self.row['allow']:
@@ -1007,6 +1056,7 @@ class Executor:
             pnl=self.pnl(self.mark(q, now)) if self.s.session else dict.fromkeys(('realized', 'unrealized', 'day', 'total')),
             limits=dict(dayLoss=cap and cap*self.cfg.day_loss_pct/100, totalLoss=base and base*self.cfg.total_loss_pct/100,
                         hit='TOTAL' if 'TOTAL' in s.hits else 'DAY' if 'DAY' in s.hits else None),
+            unsold=bool(self.s.ended and self.due()),
             halt=self.s.halt and dict(reason=label+HALTS[self.s.halt['reason']], at=self.s.halt['at']),
             lastReconcile=dict(at=self.checked and self.checked.isoformat(), ok=self.ok,
                                since=self.unknown_since and self.unknown_since.isoformat())))
@@ -1045,7 +1095,7 @@ class Executor:
                     self.ledger.log('observed', minute=minute)
                     self.observed = minute
             elif final and self.ok and not self.s.open():
-                self.ledger.log('session_end')
+                self.ledger.log('session_end', **(dict(unsold=self.s.qty) if self.due() else {}))
         else:
             q = self.quote()
         self.publish(q, now)

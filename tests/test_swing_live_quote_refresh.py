@@ -117,7 +117,7 @@ def order_rig(tmp_path):
     ex = live.Executor.__new__(live.Executor)
     ex.clock, ex.day, ex.mode = clock, '2026-12-23', live.PRACTICE
     ex.cfg = SimpleNamespace(root=tmp_path, feed_age=15)
-    ex.opened, ex.close, ex.last, ex.ok, ex.sellable = 540, 930, 919, True, 1
+    ex.session, ex.opened, ex.close, ex.last, ex.ok, ex.sellable = {}, 540, 930, 919, True, 1
     ex.watch, ex.buy_blocks = lambda q: None, lambda minute: []
     ex.ledger = SimpleNamespace(state=SimpleNamespace(
         session={'binding': 'synthetic'}, ended=False, halt=None, qty=1, open=lambda *a: []))
