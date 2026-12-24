@@ -1,4 +1,4 @@
-import {systemReport} from './system-health.mjs';
+import {systemReport,jobNames} from './system-health.mjs';
 import {observation} from './swing-observation.mjs';
 import {readFile, lstat} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -53,7 +53,12 @@ function checkRows(data,now,stale,checks,required) {
         && Date.parse(at) <= now && Number.isSafeInteger(ms) && ms >= 0
         && (lastOk === null || stamp(lastOk) && Date.parse(lastOk) <= Date.parse(at)));
       const safe = {};
-      if(id==='services' && Array.isArray(values.failedJobs) && values.failedJobs.includes('swing-evening'))safe.eveningFailed=true;
+      if(id==='services' && Array.isArray(values.failedJobs)){
+        const failed=Object.keys(jobNames).filter(job=>values.failedJobs.includes(job));
+        // Without the list of stopped units the states could not be matched to names.
+        if(failed.length && Array.isArray(values.stopped))safe.failedJobs=failed;
+        if(failed.includes('swing-evening'))safe.eveningFailed=true;
+      }
       const nxt = id === 'nxt' || id === 'firstNxt';
       if (id in firstChecks && state !== 'wait' && reason !== 'missing')
         valid(data.session && at.slice(11,16)==='08:05' && Date.parse(at)<=Date.parse(data.at));

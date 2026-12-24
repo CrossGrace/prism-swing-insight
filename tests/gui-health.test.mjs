@@ -303,6 +303,35 @@ test('OCI readiness explains the actual blockers and never hides a failure behin
   assert.equal(readiness(d),'모의 미확인');
 });
 
+test('several empty books become one count behind the real causes and leave the headline after a finished day',async()=>{
+  const {readiness,headline}=await import('../dashboard/swing/gui/health.mjs');
+  const d=projectHealth(sample(),now);
+  for(const id of ['034830','012800','009270'])Object.assign(d.rows[id],{state:'wait',reason:'emptyBook'});
+  Object.assign(d.rows.services,{state:'error',reason:'service'});
+  d.paperReady=false;
+  assert.equal(readiness(d),'모의 보류 · WSL 서비스 및 예약 · 개장 전 빈 호가 3건');
+  d.paperSummary={phase:'MARKED',total:3,ready:3,waiting:0};
+  assert.equal(headline(d),'마감 원장 3/3');
+  d.paperSummary.ready=2;
+  assert.match(headline(d),/^마감 원장 2\/3 · OCI 모의 보류/);
+  Object.assign(d.paperSummary,{phase:'PLAN',ready:3});
+  assert.match(headline(d),/ · OCI 모의 보류/);
+  Object.assign(d.paperSummary,{phase:'INTRADAY',total:0,ready:0});
+  assert.match(headline(d),/ · OCI 모의 보류/);
+  assert.equal(headline(null),'모의 미확인');
+});
+
+test('failed jobs are named from a fixed list and only when unit states could be matched',()=>{
+  const d=sample(), values=()=>projectHealth(d,now).rows.services.values;
+  Object.assign(d.rows.services,{state:'error',reason:'service',
+    values:{count:20,total:20,failedJobs:['db1-close','/private/path'],stopped:[]}});
+  assert.deepEqual(values(),{failedJobs:['db1-close'],count:20,total:20});
+  d.rows.services.values={count:0,total:20,failedJobs:['swing-evening']};
+  assert.deepEqual(values(),{eveningFailed:true,count:0,total:20});
+  d.rows.services.values={count:20,total:20,failedJobs:'db1-close',stopped:[]};
+  assert.deepEqual(values(),{count:20,total:20});
+});
+
 test('private session ledger proves a clean end and only confirms an approved r4 capital',async t=>{
   const {ledger}=await import('../server/handlers/live-session-log.mjs');
   const {mkdir,chmod}=await import('node:fs/promises');

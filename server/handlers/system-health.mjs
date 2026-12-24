@@ -75,6 +75,9 @@ const names={auth:'한투 인증',account:'주문 가능 조회',firstAuth:'첫 
 const tickers={'010060':'OCI홀딩스','005850':'에스엘','005930':'삼성전자'};
 const penny=['034830','012800','009270'];
 
+// Same ids and names as CLOSE_JOBS in tools/swing_health.py.
+export const jobNames={'swing-evening':'야간 연구','oci-feed':'OCI 시세','oci-report':'OCI 마감 보고','oci-flows':'OCI 수급',
+  'db1-close':'DB1 마감','db1-feed':'DB1 시세 기록','company-filings':'공시·실적','offsite-backup':'D드라이브 사본'};
 export function grouped(body,oci,trading){
   const {rows,calendar}=body, groups=new Map();
   function add(id,state,label,row,at){
@@ -116,6 +119,10 @@ export function grouped(body,oci,trading){
     }
     if(key.startsWith('close')){const code=key.slice(5);put('price'+code,tickers[code]+' 종가·분봉');continue;}
     if(key.startsWith('paper')){put(key,tickers[key.slice(5)]+' 모의 원장');continue;}
+    const failed=key==='services'?r.values?.failedJobs?.map(id=>jobNames[id])??[]:[];
+    if(failed.length){
+      put(key,(r.values.count<r.values.total?names.services+' 중지 · ':'')+'예약 작업 실패 · '+failed.join(', '));continue;
+    }
     put(key,key==='db1'&&r.values?.day?'DB1 일봉 · '+r.values.day:names[key]||key);
   }
   if(!body.stale&&body.session&&calendar)for(const [code,symbol] of Object.entries(body.symbols)){
