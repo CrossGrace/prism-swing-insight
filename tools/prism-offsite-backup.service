@@ -1,0 +1,13 @@
+[Unit]
+Description=PRISM second copy of the daily backup on the other disk
+[Service]
+Type=oneshot
+Environment=PRISM_DISABLE_SIGNAL_PUBLISH=1 TZ=Asia/Seoul
+UnsetEnvironment=PYTHONPATH PYTHONHOME
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=1800s
+ExecStart=%h/.local/share/prism-swing/venv/bin/python -B -m tools.offsite_backup --to /mnt/d/PRISM/db1 --apply
