@@ -209,6 +209,13 @@ def test_missing_latest_close_never_uses_previous_input(tmp_path, monkeypatch):
     with pytest.raises(Failure) as exc:
         cli.saved_day(cli.session_days(at)[-1], at)
     assert exc.value.code == 6
+    # After the switch to DB1 the same question goes to the new place. The old one is gone here.
+    new = tmp_path/'prism-agent-db1/stores/watch'
+    new.parent.mkdir(parents=True)
+    folder.rename(new)
+    (tmp_path/'prism-agent-db1/unified.json').write_text(json.dumps(
+        dict(version=1, stores={'prism-watchlist/market': 'stores/watch'})))
+    assert cli.session_days(at)[-1] == '2026-12-24'
 
 
 @pytest.mark.skipif(not shutil.which('node'), reason='Node 22 required')

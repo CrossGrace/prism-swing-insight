@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 
+from mi_service.locate import locate
 from mi_service.store import KST, decode, digest, encode, local_day
 from .contract import Failure, ID, R4, read_submission, require, verify
 from .store import choose, lookup, register, selection, shadow, shadow_gap, shadow_records, transaction
@@ -42,7 +43,7 @@ def compute(policy):
             6, '허용된 개발 자료만 재계산할 수 있습니다.')
     signals = Path(os.environ.get('PRISM_POLICY_RESEARCH', str(ROOT/'research'))) / 'sig-010060.json'
     require(not signals.is_symlink() and signals.is_file(), 6, '개발용 신호가 없습니다.')
-    actual = engine(rules=policy['rules'], archive=str(STATE/'prism-minute-archive/market/mi.sqlite3'),
+    actual = engine(rules=policy['rules'], archive=str(locate(STATE/'prism-minute-archive/market/mi.sqlite3')),
                     signals=str(signals))
     return verify(policy, actual), actual
 
@@ -69,7 +70,7 @@ def read_local(path, reason):
 
 def session_days(at):
     # The calendar decides which close is due. Never substitute an older available file.
-    path = STATE/'prism-watchlist/market/mi.sqlite3'
+    path = locate(STATE/'prism-watchlist/market/mi.sqlite3')
     with sqlite3.connect(path.as_uri()+'?mode=ro', uri=True, timeout=2) as db:
         calendar = decode(db.execute('SELECT calendar FROM db1_config').fetchone()[0])
     today = at.date().isoformat()
