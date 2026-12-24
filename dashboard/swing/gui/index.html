@@ -4,23 +4,14 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="color-scheme" content="light">
-    <title>PRISM GUI Next · 투자 관찰</title>
+    <title>PRISM · 현황</title>
     <meta name="robots" content="noindex,nofollow">
     <link rel="stylesheet" href="/gui/styles.css">
     <script type="module" src="/gui/app.mjs"></script>
   </head>
   <body>
     <header class="topbar">
-      <a class="brand" href="#/live-status" aria-label="PRISM 실전투자현황">
-        <span class="brand-mark" aria-hidden="true">P</span>
-        <span class="brand-copy"><strong>PRISM</strong><small>INVESTMENT OBSERVATORY</small></span>
-      </a>
-      <a class="pipeline-link" href="/gui/pipelines.html">
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-          <rect x="2" y="3" width="7" height="6" rx="1.5"/><rect x="15" y="15" width="7" height="6" rx="1.5"/>
-          <path d="M5.5 9v6a3 3 0 0 0 3 3H15M9 6h6.5a3 3 0 0 1 3 3v6"/>
-        </svg>파이프라인
-      </a>
+      <a class="brand" href="#/live-status" aria-label="PRISM 현황"><span aria-hidden="true">P</span><strong>PRISM</strong></a>
       <button class="header-status" id="health-toggle" type="button" aria-haspopup="dialog" aria-controls="health">
         <span class="status-dot" aria-hidden="true"></span>
         <span id="stage-status">시스템 확인 중</span><span aria-hidden="true">›</span>
@@ -32,24 +23,22 @@
         <button id="health-refresh" type="button">새로고침</button>
         <button id="health-close" aria-label="점검 닫기" type="button">×</button>
       </header>
+      <a class="pipeline-link" href="/gui/pipelines.html">작업 흐름과 실행 기록 보기 ↗</a>
       <div id="health-body"></div>
     </dialog>
 
     <nav id="primary-navigation" class="primary-nav" aria-label="주 메뉴">
-      <a href="#/live-status" data-tab-id="live-status" data-short="현황" aria-label="실전투자현황">실전투자현황</a>
-      <a href="#/live-policy" data-tab-id="live-policy" data-short="실전 정책" aria-label="실전투자 정책">실전투자 정책</a>
-      <a href="#/paper-policy" data-tab-id="paper-policy" data-short="모의투자" aria-label="모의투자 정책">모의투자 정책</a>
-      <a href="#/market-intelligence" data-tab-id="market-intelligence" data-short="거시·기업" aria-label="Market Intelligence">Market Intelligence</a>
-      <a href="#/agentic-decision" data-tab-id="agentic-decision" data-short="AI 판단" aria-label="Agentic Decision">Agentic Decision</a>
+      <a href="#/live-status" data-tab-id="live-status"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg>현황</a>
+      <a href="#/symbol/010060" data-tab-id="symbol"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3v4m0 8v6M4 7h6v8H4zM17 3v7m0 7v4M14 10h6v7h-6z"/></svg>종목</a>
+      <a href="#/agentic-decision/010060" data-tab-id="agentic-decision"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11h-9l-5 4v-4H4zM8 9h8M8 12h5"/></svg>AI 판단</a>
+      <a href="#/market-intelligence" data-tab-id="market-intelligence"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18z"/></svg>시황</a>
+      <a href="#/research/010060" data-tab-id="research"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6M10 3v7l-6 10h16l-6-10V3M7 15h10"/></svg>연구</a>
     </nav>
 
     <main id="app-main" class="app-main">
-      <div class="controls" id="symbol-controls" hidden>
-        <label>종목 <select id="ticker"><option value="010060">OCI홀딩스 · 010060</option></select></label>
-        <button id="refresh">다시 조회</button>
-        <small id="watch-state" role="status"></small>
-      </div>
       <h1></h1>
+      <div class="symbol-tabs" id="symbol-tabs" role="group" aria-label="종목" hidden></div>
+      <small id="watch-state" role="status"></small>
       <div id="content" aria-live="polite"></div>
     </main>
   </body>

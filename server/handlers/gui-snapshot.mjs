@@ -192,6 +192,9 @@ function dataset(db, ticker, id) {
 
 export async function guiSnapshot(query, root) {
   const ticker = query.get('ticker'), view = query.get('view'), id = query.get('run');
+  // The market page has no symbol. The board adds the shared summary and the indicators.
+  if (view==='market-intelligence' && query.size===1) return process.env.PRISM_OCI_BOARD_ROOT
+    ? {status:200,body:{view,watch:{decisionEligible:false}}} : {status:503,body:{state:'unavailable'}};
   // The local research dashboard does not depend on the legacy chart service.
   if (view==='market-intelligence' && query.size===2 && process.env.PRISM_OCI_BOARD_ROOT && process.env.PRISM_WATCH_ROOT) {
     const result=await watchSnapshot(process.env.PRISM_WATCH_ROOT,query);

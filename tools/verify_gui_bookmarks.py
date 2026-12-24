@@ -64,20 +64,23 @@ def verify_page(browser, origin, width):
             if target.endswith("S00"):
                 expect(page.locator("#result-title")).to_contain_text("S00")
 
-        page.goto(origin + "/#/paper-policy")
-        marker = page.locator('svg g:has(circle[cy="232"])').filter(has_text="+")
-        expect(marker).to_be_visible()
-        activate = marker.tap if mobile else marker.click
-        activate()
-        detail = page.locator(".detail")
-        expect(detail).to_contain_text("매도 체결")
-        first = detail.inner_text()
-        activate()
-        expect(detail).not_to_have_text(first)
-        expect(detail).to_contain_text("매도 체결")
+        # Addresses of the five older tabs open the page that replaced them.
+        for old, new, text in [
+            ("live-policy", "live-status", "OCI홀딩스 자동매매"),
+            ("live-status/010060", "symbol/010060/live", ""),
+            ("paper-policy", "symbol/010060/paper", ""),
+            ("market-intelligence/010060", "market-intelligence", ""),
+            ("paper-policy/010120", "research/010120", "더 이상 운용하지 않는 종목입니다"),
+        ]:
+            page.goto(origin + "/#/" + old)
+            expect(page).to_have_url(origin + "/#/" + new)
+            expect(page.locator("#content")).to_contain_text(text)
+            open_item = page.locator('.primary-nav a[aria-current="page"]')
+            expect(open_item).to_have_attribute("data-tab-id", new.split("/")[0])
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert not violations, violations
-        print(f"{width}px bookmarks, replay, overlapping fills and GET requests passed")
+        print(f"{width}px bookmarks, moved addresses and GET requests passed")
     finally:
         context.close()
 

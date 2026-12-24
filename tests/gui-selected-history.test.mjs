@@ -5,7 +5,7 @@ import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {calculate} from '../tools/selected_paper.mjs';
-import {paperState} from '../server/handlers/selected-paper.mjs';
+import {paperDecision,paperState,paperSummary} from '../server/handlers/selected-paper.mjs';
 
 const date='2026-12-22',ticker='005850',digest=s=>createHash('sha256').update(s).digest('hex');
 const answer={action:'WAIT',risk:'LOW',entryFactor:1,spacingFactor:1,weights:[35,25,10,10,10,10,0],
@@ -70,6 +70,11 @@ test('selected book projects the frozen first session before the next refresh an
   assert.equal(book.days[0].net,0);
   assert.equal(book.count,0);
   assert.doesNotMatch(JSON.stringify(book),/private|secret|rationale/);
+  // The list of symbols and the past decisions repeat the same book, and never its amounts.
+  assert.ok(Math.abs(book.days[0].change+.5)<1e-9);
+  assert.deepEqual(await paperSummary(root,ticker),{policy:'r4',status:'MARKED',noPlan:false,net:0,date,start:date});
+  assert.deepEqual((await paperDecision(root,ticker)).results,{[date]:{date,policy:'r4',change:book.days[0].change,fills:0}});
+  for(const other of ['005930','../']) assert.equal(await paperSummary(root,other),null);
   await put(morning,'plan',{...plan,decisionModel:{...profile,effort:'high'}});
   assert.equal((await current()).book.days[0].modelLabel,null);
   await put(join(dir,'inputs'),date,{...row,digest:'bad'});

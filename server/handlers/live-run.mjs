@@ -321,6 +321,18 @@ async function plans(env,run,now) {
   if(s.state==='ok' && s.policy==='r5' && s.position.held)run.plan.held=await heldPlan(root,run.today);
 }
 
+// Every morning with a saved plan or an 08:40 answer, newest first. Today is always listed, even when both are missing.
+export async function decisionDays(env=process.env,now=Date.now()) {
+  const live=env.PRISM_LIVE_OCI_ROOT, board=env.PRISM_OCI_BOARD_ROOT, today=kstDay(now), none={state:'missing'};
+  const root=live && join(dirname(live),'prism-r5'), paper=board && join(board,'paper');
+  const folders=await Promise.all([root && join(root,TICKER),paper && join(paper,'sessions')]
+    .map(dir=>dir?readdir(dir).catch(()=>[]):[]));
+  const dates=[...new Set([today,...folders.flat()])].filter(d=>day(d) && d<=today).sort().reverse().slice(0,30);
+  return Promise.all(dates.map(async date=>({date,
+    plan:root?await todayPlan(root,TICKER,date,now,text):none,
+    extra:paper?await extraOpinion(paper,TICKER,date,now,text):none})));
+}
+
 // Trusted means the local page or the owner's signed-in phone. Every other reader gets the restricted run.
 export async function attachLive(body,env=process.env,trusted=false) {
   if(body.view==='live-status') {

@@ -51,6 +51,8 @@ test('private shell, host, GET allowlist and missing store without bootstrap', a
   const html = (await request('/')).text;
   assert.equal(html.match(/data-tab-id=/g).length,5);
   assert.doesNotMatch(html,/fixture|policy-lab|synthetic/);
+  assert.match((await request('/index.html')).text,/id="result-detail"/);
+  assert.match((await request('/policy-lab/index.html')).text,/url=\/index.html#editor/);
   for (const file of ['app.mjs','model.mjs','styles.css']) assert.equal((await request('/gui/'+file)).status,200);
   assert.equal((await request(base+'live-status','GET','example.org')).status,403);
   assert.equal((await request(base+'live-status','POST')).status,405);
@@ -168,132 +170,6 @@ test('unconfigured GUI does not fall back to old local archives or captures', as
   assert.deepEqual(data,{state:'unavailable'});
   assert.match((await request('/index.html')).text,/prism-mi-reader/);
   assert.equal((await request('/api/market-intelligence?ticker=010060','PATCH')).status,405);
-});
-
-test('GUI mount, bar and marker interaction at mobile and desktop container widths', async t => {
-  // DOM contract only. Does not measure CSS, text fit, or native touch hit testing.
-  const {request,save} = setup(t);
-  const run = createRun(dataset,{policy:{...POINT_A.policy,entryMode:'restingLadder'},scope:'all',
-    start:day,end:day,initialCapital:10000000});
-  await save('prism_simulation_runs',{id,owner_id:'local',...run});
-  await save('prism_market_intelligence_reports', report);
-  let width = 320, resize, change;
-  class Element {
-    constructor(tag) {
-      this.tag = tag;
-      this.children = [];
-      this.style = {};
-      this.attrs = {};
-    }
-    get clientWidth() { return width; }
-    append(...items) { this.children.push(...items); }
-    prepend(item) { this.children = [item,...this.children.filter(c=>c!==item)]; }
-    replaceChildren() { this.children = []; this.text = ''; }
-    set textContent(value) { this.replaceChildren(); this.text = value; }
-    get textContent() { return (this.text ?? '') + this.children.map(item => item.textContent).join(''); }
-    setAttribute(key,value) { this.attrs[key] = value; }
-    all() { return [this,...this.children.flatMap(child => child.all())]; }
-  }
-  const elements = Object.fromEntries(['#ticker','#refresh','#content','h1'].map(key => [key,new Element(key)]));
-  elements['#ticker'].value = ticker;
-  const tabs = ['paper-policy','live-status','agentic-decision','market-intelligence','live-policy']
-    .map(tabId=>Object.assign(new Element('a'),{hash:'#/'+tabId,dataset:{tabId}}));
-  const redirects = [];
-  const location = {hash:tabs[0].hash, replace:target=>redirects.push(target)};
-  let marketResponse;
-  const globals = {
-    location, window:{addEventListener(name,fn) { change = fn; }},
-    document:{querySelector:key=>elements[key],querySelectorAll:()=>tabs,
-      createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag)},
-    ResizeObserver: class { constructor(fn) { resize = fn; } observe() {} disconnect() {} },
-    fetch:async url => {
-      if (marketResponse && new URL(url,'http://localhost').searchParams.get('view') === 'market-intelligence')
-        return Response.json({ticker,view:'market-intelligence',...marketResponse});
-      const {data,status} = await request(url);
-      return Response.json(data,{status});
-    },
-  };
-  for (const [key,value] of Object.entries(globals)) {
-    const saved = Object.getOwnPropertyDescriptor(globalThis,key);
-    t.after(()=>{ if (saved) Object.defineProperty(globalThis,key,saved); else delete globalThis[key]; });
-    globalThis[key] = value;
-  }
-  await import('../dashboard/swing/gui/app.mjs');
-  await new Promise(resolve=>setImmediate(resolve));
-  const content = elements['#content'];
-  const find = tag => content.all().filter(el=>el.tag===tag);
-  const click = label => find('button').find(btn=>btn.textContent===label).onclick();
-  assert.equal(content.children[0].className,'trade-board');
-  const journal=content.children.at(-1);
-  assert.equal(journal.className,'trade-journal');
-  assert.equal(journal.all().filter(el=>el.tag==='button').length,run.result.events.length);
-  assert.match(journal.textContent,/체결 후 보유/);
-  assert.match(journal.textContent,/수수료/);
-  assert.equal(find('svg').length,3);
-  assert.equal(find('path').length,run.result.events.length);
-  assert.match(content.textContent,/누적 수익률/);
-  assert.match(content.textContent,/매수 합계/);
-  assert.match(content.textContent,/매도 합계/);
-  find('button').filter(b=>b.textContent==='분봉').at(-1).onclick();
-  assert.match(content.textContent,/09:00|15:19/);
-  width = 1200;
-  resize();
-  const combined = find('g').find(marker => marker.textContent === '+'
-    && marker.children[0].attrs.cy === 232);
-  assert.ok(combined);
-  combined.onclick();
-  const first = content.textContent;
-  assert.match(first,/매도 체결/);
-  combined.onclick();
-  assert.notEqual(content.textContent,first);
-  assert.match(content.textContent,/기록 번호/);
-  click('주봉');
-  assert.match(content.textContent,/주간 종가/);
-  assert.equal(find('path').length,run.result.events.length);
-  click('일봉');
-  click('분봉');
-  assert.match(content.textContent,/분봉 3개/);
-  find('button').filter(b=>b.textContent==='주봉').at(-1).onclick();
-  assert.match(content.textContent,/2026-11-23 주/);
-  for (const tab of tabs.slice(1)) {
-    location.hash = tab.hash;
-    await change();
-    if (tab.dataset.tabId === 'market-intelligence') {
-      for (const response of [undefined, await marketFixture(save), await marketFixture(save,true),
-        {mi:{lane:'fixture',pit:false,current:[],previous:[],issues:[],chart:[]}}]) {
-        marketResponse = response;
-        await change();
-        assert.match(content.textContent,/시황을 읽지 못했습니다/);
-        assert.doesNotMatch(content.textContent,/일일 해설|일일 종목 요약|봉인 원문|공시 요약|보관 자료/);
-      }
-      marketResponse = undefined;
-    } else assert.doesNotMatch(content.textContent,/읽지 못했습니다/);
-  }
-  assert.match(content.textContent,/계좌 정보/);
-  assert.doesNotMatch(content.textContent,/모의 정책|모의 실행|마지막 종가/);
-  elements['#ticker'].value = '010120';
-  await elements['#ticker'].onchange();
-  assert.doesNotMatch(content.textContent,/모의 실행/);
-  const [summary] = importSimulationRuns({file:'summary.json',content:JSON.stringify({
-    summary:{ticker:'010120',name:'summary',start:day,end:day,count:5},result:{version:2},
-  })},'local');
-  await save('prism_simulation_runs',summary);
-  location.hash = '#/paper-policy';
-  await change();
-  assert.match(content.textContent,/요약 기준 완료 거래 5건/);
-  assert.match(content.textContent,/체결 미확인/);
-  assert.match(content.textContent,/청산 미확인/);
-  assert.doesNotMatch(content.textContent,/(체결|청산) 0/);
-  const hashes = ['#dashboard','#results','#results/'+id,'#results/v3-S00','#editor','#editor/'+id,
-    '#research/v3','#research/v3/policy','#paper-trading/history','#agentic-decision/point-b',
-    '#applied','#intelligence','#market-intelligence'];
-  for (const hash of hashes) {
-    location.hash = hash;
-    await change();
-  }
-  assert.deepEqual(redirects,hashes.map(hash=>'/index.html'+hash));
-  assert.match((await request('/policy-lab/index.html')).text,/url=\/index.html#editor/);
-  assert.match((await request('/index.html')).text,/id="result-detail"/);
 });
 
 const report = {ticker, report_date:day, phase:'preopen', collected_at:day+'T08:25:00+09:00',
@@ -841,31 +717,9 @@ test('health counts faults apart from warnings and never calls empty preopen boo
   for(const lost of [null,{state:'error',stale:true,rows:quotes},{state:'ok'}]) assert.equal(healthTally(lost).text,'시스템 미확인');
 });
 
-test('paper supplements distinguish reconstruction from preopen fallback and name the real input cutoff',async()=>{
-  const {decisionSupplements}=await import('../dashboard/swing/gui/oci-view.mjs');
-  const lines=[];
-  const ui={panel:title=>{lines.push(title);return {};},add:(_,tag,text)=>lines.push(text)};
-  for(const empty of [undefined,[]])assert.equal(decisionSupplements(ui,empty),undefined);
-  assert.deepEqual(lines,[]);
-  const record={date:'2026-12-21',completed:'2026-12-22T10:43:15Z',through:'2026-12-18',
-    kind:'RECONSTRUCTED',modelLabel:'Luna 6 · max',action:'WAIT',risk:'LOW',applied:true,
-    rationale:'판단 근거',warning:'위험 안내',private:'hidden'};
-  const card=decisionSupplements(ui,[record,{...record,kind:'PRICE_ONLY',date:'2026-12-23',
-    completed:'2026-12-23T08:47:30+09:00',through:'2026-12-22',applied:false,modelLabel:'Astra 6.3 · low'}]);
-  assert.equal(card.className,'paper-supplements');
-  const text=lines.join(' ');
-  assert.match(text,/모의 전용.*정기 장전 판단 원본/);
-  assert.match(text,/2026-12-21 · 사후 재구성.*모의 원장 반영 · 보류 · 위험 낮음/);
-  assert.match(text,/실제 생성 2026-12-22 19:43:15 KST · Luna 6 · max.*2026-12-18까지의 가격과 거래량만 사용/);
-  assert.match(text,/판단 근거.*위험 안내/);
-  assert.match(text,/2026-12-23 · 장전 가격·거래량 보완.*모의 원장 미반영/);
-  assert.match(text,/실제 생성 2026-12-23 08:47:30 KST · Astra 6.3 · low.*2026-12-22까지/);
-  assert.doesNotMatch(text,/hidden|undefined|장전 모의 판단 기록/);
-});
-
 test('OCI decision history names index closes only from the recorded inputs',async()=>{
   const {boardStatus}=await import('../server/handlers/oci-board.mjs');
-  const {decisionHistory}=await import('../dashboard/swing/gui/oci-view.mjs');
+  const {inputText}=await import('../dashboard/swing/gui/oci-view.mjs');
   const rows=['collect','verify','decision'].map(task=>({task,status:'FAILED'}));
   const date='2026-12-21';
   function text(mode,indexClose){
@@ -873,9 +727,7 @@ test('OCI decision history names index closes only from the recorded inputs',asy
       inputs:{mode,today:0,prior:0,history:2,indexClose,indexCloses:{private:true}}};
     const {history}=boardStatus({date,updated:date+'T08:46:00+09:00',rows,history:[record]},date);
     assert.doesNotMatch(JSON.stringify(history),/private/);
-    const lines=[];
-    decisionHistory({panel:()=>({}),add:(_,tag,text)=>lines.push(text)},history);
-    return lines.join(' ');
+    return inputText(history[0].inputs);
   }
   assert.match(text('PRICE_INDEX',true),/가격·거래량과 지수 종가/);
   assert.match(text('REFERENCE',true),/지수 종가.*당일 요약/);

@@ -409,8 +409,10 @@ VIEWS = ('live-status','market-intelligence','paper-policy','agentic-decision','
 
 ASSETS = {'/':('text/html',b'id="watch-state"'),
           '/gui/app.mjs':('text/javascript',b'/api/gui/v1/watchlist'),
-          '/gui/watch-view.mjs':('text/javascript',b'export function renderWatch'),
-          '/gui/oci-view.mjs':('text/javascript',b'export function investmentDetail'),
+          '/gui/watch-view.mjs':('text/javascript',b'export function renderStatus'),
+          '/gui/oci-view.mjs':('text/javascript',b'export function renderDecision'),
+          '/gui/research-view.mjs':('text/javascript',b'export function renderResearch'),
+          '/gui/symbol-view.mjs':('text/javascript',b'export function renderSymbol'),
           '/gui/mi-chart.mjs':('text/javascript',b'export function plot')}
 
 
@@ -544,7 +546,7 @@ def verify_dashboard(ticker):
     if all(v in ('GAP','INSUFFICIENT') for v in checks.values()):
         status='PAPER_PENDING'
     print(json.dumps(dict(ticker=ticker,status=status,checks=checks,daily=summary if ok else None,
-                          decisionEligible=False,url='http://10.255.255.253:8283/#/paper-policy/'+ticker)))
+                          decisionEligible=False,url='http://10.255.255.253:8283/#/symbol/'+ticker+'/paper')))
     return int(not ok)
 
 

@@ -65,8 +65,15 @@ test('watch publication follows enrollment, isolates issuers, revisions and priv
       assert.equal(body.watch.diagnostic.status,'INSUFFICIENT');
     }
   }
+  const list=async()=>(await (await get('snapshot?view=watchlist')).json()).items.sort((a,b)=>a.ticker.localeCompare(b.ticker));
+  assert.deepEqual(await list(),[{ticker:'010060',name:'OCI홀딩스',error:'missing',close:null,change:null,date:null,line:[],paper:null},
+    {ticker,name,error:null,close:2,change:null,date:'2025-01-02',line:[2],paper:null}]);
+  save(ticker+'/prices',{...row,status:'ERROR'});
+  assert.equal((await list())[1].error,'collect');
+  assert.equal((await get('snapshot?view=watchlist&ticker='+ticker)).status,400);
   for(const changed of [{ticker:'010060'},{symbol:'010060'},{synthetic:true},{decisionEligible:true}]) {
     save(ticker+'/prices',{...row,...changed});
+    assert.deepEqual([(await list())[1].error,(await list())[1].close],['missing',null]);
     assert.equal((await (await get(summary)).json()).watch.prices,null);
   }
   save('symbols',{'654321':'두번째'});
@@ -308,6 +315,11 @@ test('DB1 board needs no chart service and only opens matching daily company pub
   assert.deepEqual(result.body.watch.history.map(x=>x.date),['2025-12-09']);
   assert.doesNotMatch(JSON.stringify(result.body),/HIDDEN/);
   assert.equal((await guiSnapshot(new URLSearchParams({ticker,view:'market-intelligence',extra:'x'}))).status,503);
+  // The market page asks without a symbol and gets nothing that belongs to one.
+  const shared=new URLSearchParams({view:'market-intelligence'});
+  assert.deepEqual(await guiSnapshot(shared),{status:200,body:{view:'market-intelligence',watch:{decisionEligible:false}}});
+  delete process.env.PRISM_OCI_BOARD_ROOT;
+  assert.equal((await guiSnapshot(shared)).status,503);
 });
 
 test('FRED charts verify the DB1 job revision and exclude future, wrong-lane and unrelated rows',async t=>{

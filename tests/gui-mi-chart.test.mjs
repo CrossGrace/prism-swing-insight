@@ -316,20 +316,20 @@ test('FRED distinguishes daily closes, source dates, Korean collection time and 
 
 test('macro refresh reads only a visible, matching snapshot without overlapping or applying late results',async t=>{
   const {refreshIndicators}=await import('../dashboard/swing/gui/mi-view.mjs');
-  const watch={ticker:'010060',decisionEligible:false,indicators:{}};
+  const watch={decisionEligible:false,indicators:{}};
   let tick,resolve,requests=0,draws=0,errors=0,visible=false,signal;
   t.mock.method(globalThis,'setInterval',(callback,ms)=>{
     assert.equal(ms,300000);
     tick=callback;
   });
   t.mock.method(globalThis,'fetch',(url,init)=>{
-    assert.equal(url,'/api/gui/v1/snapshot?ticker=010060&view=market-intelligence');
+    assert.equal(url,'/api/gui/v1/snapshot?view=market-intelligence');
     assert.equal(init.method,'GET');
     signal=init.signal;
     requests++;
-    return new Promise(r=>{resolve=entry=>r(Response.json({ticker:'010060',view:'market-intelligence',watch:entry}));});
+    return new Promise(r=>{resolve=entry=>r(Response.json({view:'market-intelligence',watch:entry}));});
   });
-  const stop=refreshIndicators(watch,()=>visible,()=>draws++,()=>errors++);
+  const stop=refreshIndicators(()=>visible,()=>draws++,()=>errors++);
   await tick();
   assert.equal(requests,0);
   visible=true;
@@ -339,7 +339,7 @@ test('macro refresh reads only a visible, matching snapshot without overlapping 
   resolve(watch);
   await first;
   const second=tick();
-  resolve({...watch,ticker:'005930'});
+  resolve({...watch,decisionEligible:true});
   await second;
   const third=tick();
   visible=false;
@@ -355,8 +355,8 @@ test('macro refresh reads only a visible, matching snapshot without overlapping 
 });
 
 test('market cards, chart history and refreshed selection retain the actual index source',async t=>{
-  const {renderResearch}=await import('../dashboard/swing/gui/mi-view.mjs');
-  const content=new Element('main'), ticker='010060', id='FRED.SP500';
+  const {renderMarket}=await import('../dashboard/swing/gui/mi-view.mjs');
+  const content=new Element('main'), id='FRED.SP500';
   const node=tag=>Object.assign(new Element(tag),{dataset:{},clientWidth:340,isConnected:true,
     querySelector(selector){return this.all().find(el=>el.tag===selector);},
     getAttribute(k){return this[k];}});
@@ -372,13 +372,13 @@ test('market cards, chart history and refreshed selection retain the actual inde
   const current={date:'2026-12-21',received:'2026-12-22T04:12:00Z',source:'KIS',
     value:100,fallback:false,status:'current',origin:'display'};
   const older={...current,date:'2026-12-18',source:'FRED',value:90,fallback:true,received:'2026-12-19T04:13:00Z'};
-  const watch={ticker,decisionEligible:false,indicators:{[id]:[current,older]},
+  const watch={decisionEligible:false,indicators:{[id]:[current,older]},
     indicatorStatus:{[id]:{...current,latest:current.date,delayed:false}}};
   let tick;
   t.mock.method(globalThis,'setInterval',fn=>{tick=fn;return 0;});
-  t.mock.method(globalThis,'fetch',async()=>Response.json({ticker,view:'market-intelligence',
+  t.mock.method(globalThis,'fetch',async()=>Response.json({view:'market-intelligence',
     watch:{...watch,indicators:{[id]:[{...current,value:101},older]}}}));
-  const view=renderResearch({ticker,watch},{add,button,content});
+  const view=renderMarket({watch},{add,button,content});
   t.after(()=>view.disconnect());
   const find=tag=>content.all().find(e=>e.tag===tag);
   const source=()=>content.all().find(e=>e.className==='mi-source').textContent;

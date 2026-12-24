@@ -124,6 +124,22 @@ async function companyHistory(dir,item) {
   return result;
 }
 
+// One row per symbol: the last daily close and the line of the last 60 sessions.
+export async function watchRows(root) {
+  return Promise.all((await registry(root)).map(async item=>{
+    const row={...item,error:null,close:null,change:null,date:null,line:[]};
+    try {
+      const saved=await json(join(root,item.ticker),'prices');
+      if((saved.symbol??saved.ticker)!==item.ticker || saved.decisionEligible!==false || saved.synthetic) throw Error('INVALID_PUBLICATION');
+      const p=prices(saved), bars=(await charts(root,item.ticker,p,true))?.['1d'] ?? [];
+      const line=bars.slice(0,60).reverse().map(b=>b.payload.close);
+      if(p.status==='ERROR') row.error='collect';
+      if(!line.length) return {...row,error:'missing'};
+      return {...row,line,date:bars[0].day,close:line.at(-1),change:line.length>1?100*(line.at(-1)/line.at(-2)-1):null};
+    } catch { return {...row,error:'missing'}; }
+  }));
+}
+
 function diagnostics(v) {
   return v.mode==='MINUTE_DIAGNOSTIC'?{dates:list(v.dates).map(day).slice(-2),status:text(v.status),
     count:num(v.minute_execution_metrics?.count),signals:num(v.signals)}:null;

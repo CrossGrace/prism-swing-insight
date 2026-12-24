@@ -302,9 +302,10 @@ export function mountHealth(add) {
     const mcp=data?.stale?'unknown':data?.rows?.mcp?.state??'unknown';
     const web=data?.rows?.tailscale?.state??'unknown';
     const checkedAt=data?.system?.at??data?.at;
-    add(title,'span',label+(checkedAt?' · '+checkedAt.slice(11,16)+' KST':''));
-    add(title,'span',headline(data));
-    add(title,'small','웹 '+states[web]+' · 내부 MCP '+states[mcp]);
+    add(title,'span',label);
+    add(title,'small',(checkedAt?checkedAt.slice(11,16)+' KST · ':'')+headline(data));
+    // Both rows are always in the dialog. They come up here only when one of them needs a look.
+    if([web,mcp].some(state=>state!=='ok'))add(title,'small','웹 '+states[web]+' · 내부 MCP '+states[mcp]);
     if(data?.orderSchedule?.state!=='EXPIRED')add(title,'span',orderText(data?.orderSchedule),'order-line');
     const scroll=panel.scrollTop;
     const focused = document.activeElement?.dataset?.check;
