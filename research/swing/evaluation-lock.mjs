@@ -21,6 +21,7 @@ const sources = [
   'mi_service/dbv1/pattern_v2.py','tools/pointb_patterns.py','tools/point_b_agentic.mjs',
   'tools/oci_preopen.py','tools/kis_titles.py','tools/swing_minute_archive.py','tools/watch_prices.py',
   'tools/swing_feed_protocol.py','tools/display_fred_history.py','mi_service/store.py',
+  'mi_service/locate.py','tools/db1_locate.mjs',
   'research/swing_news/e3_subscription.py','research/swing_news/reconstruct.py','research/swing_news/store.py','research/swing_news/history.py',
   'tools/krx_sessions_2026.mjs','dashboard/swing/policy-lab/runtime/point-a.mjs',
   'dashboard/swing/policy-lab/runtime/order-plans.mjs','dashboard/swing/policy-lab/capital-ladder.mjs',

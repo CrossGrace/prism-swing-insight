@@ -8,6 +8,7 @@ import fcntl
 import os
 from pathlib import Path
 
+from mi_service.locate import locate
 from tools import watch_prices as w
 from research.swing.universe import PRIMARY as TICKERS, TARGETS, REGISTRY_HASH
 
@@ -23,7 +24,7 @@ FORWARD_BASE = '2026-12-22'
 
 def open_archive(root, source, *, research=False):
     slots = TARGETS if research else TICKERS
-    path = root/'market'
+    path = locate(root/'market')
     w.check(not root.is_symlink() and not path.is_symlink() and root.resolve() == root
             and root.stat().st_uid == os.getuid() and not root.stat().st_mode & 0o077, 'ARCHIVE_SCOPE')
     if not path.exists():
@@ -365,6 +366,7 @@ def shared_locks():
     # Do not hold production locks between HTTP requests, during backoff or while writing research data.
     archive = Path(os.environ.get('PRISM_CHART_ARCHIVE', ''))
     w.check(archive.is_absolute(), 'CHART_ARCHIVE_REQUIRED')
+    archive = locate(archive)
     with ExitStack() as stack:
         for path in (EVENING_ROOT/'run.lock', ROOT/'run.lock', archive/'writer.lock'):
             w.check(path.resolve() == path and path.is_file(), 'SHARED_LOCK_REQUIRED')

@@ -11,6 +11,7 @@ import time
 from urllib.parse import urlencode
 from urllib.request import Request
 
+from mi_service.locate import locate
 from mi_service.store import KST, decode, digest, encode, instant, local_day, now
 from mi_service.dbv1 import market, pattern
 from mi_service.dbv1.core import Store, Fault, check, initialize, shift, stamp
@@ -34,7 +35,7 @@ def calendar(source, tickers):
 
 
 def open_store(root, tickers):
-    path = root/'market'
+    path = locate(root/'market')
     if not path.exists():
         source = Store(ROOT/'archive').config
         with tempfile.TemporaryDirectory(dir=root) as tmp:

@@ -17,6 +17,7 @@ from time import monotonic, sleep
 from urllib.parse import urlencode
 from urllib.request import Request, HTTPRedirectHandler, ProxyHandler, build_opener
 
+from mi_service.locate import locate, setting
 from tools import watchlist as watch
 from tools.oci_preopen import tick
 from tools.pointb_local import minute_client, save
@@ -43,7 +44,7 @@ def read(path):
 
 
 def calendar_info(at):
-    with closing(sqlite3.connect((watch.HOME/'market/mi.sqlite3').as_uri()+'?mode=ro',
+    with closing(sqlite3.connect(locate(watch.HOME/'market/mi.sqlite3').as_uri()+'?mode=ro',
                                  uri=True, timeout=2)) as db:
         cfg = json.loads(db.execute('SELECT calendar FROM db1_config').fetchone()[0])
     day = at.date().isoformat()
@@ -358,7 +359,7 @@ def local(port, path, **params):
 
 
 CLOSE_JOBS = {'swing-evening': '야간 연구', 'oci-feed': 'OCI 시세', 'oci-report': 'OCI 마감 보고',
-              'oci-flows': 'OCI 수급', 'db1-close': 'DB1 마감'}
+              'oci-flows': 'OCI 수급', 'db1-close': 'DB1 마감', 'db1-feed': 'DB1 시세 기록'}
 
 
 def services():
@@ -370,13 +371,15 @@ def services():
     if (watch.HOME/OCI/'forward/selection.json').exists():
         units=[u for u in units if u not in ('prism-oci-r3-report.timer','prism-oci-r4-report.timer','prism-pointb-hourly.timer')]
         units.extend(['prism-selected-paper.timer','prism-paper-morning@005850.timer','prism-paper-morning@005930.timer'])
-    units.extend('prism-'+job+'.timer' for job in CLOSE_JOBS)
+    # The feed recorder exists only while DB1 is in use.
+    timers = [job for job in CLOSE_JOBS if job != 'db1-feed' or setting(watch.HOME)]
+    units.extend('prism-'+job+'.timer' for job in timers)
     # Completed oneshots normally become inactive. A timer can stay active after its job failed.
-    jobs = ['prism-'+job+'.service' for job in CLOSE_JOBS]
+    jobs = ['prism-'+job+'.service' for job in timers]
     states = subprocess.run(['systemctl', '--user', 'is-active', *units, *jobs], timeout=4,
                             capture_output=True, text=True, check=False).stdout.splitlines()
     count = states[:len(units)].count('active')
-    failed = [job for job, state in zip(CLOSE_JOBS, states[len(units):])
+    failed = [job for job, state in zip(timers, states[len(units):])
               if state not in ('active', 'inactive', 'activating', 'deactivating', 'reloading')]
     if count != len(units) or failed or len(states) != len(units)+len(jobs):
         # Name units only when every state was returned. Short output cannot be matched to units.

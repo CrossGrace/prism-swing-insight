@@ -7,6 +7,7 @@ import json
 import sqlite3
 
 from mi_service.dbv1.legacy_fred import reviewed
+from mi_service.locate import locate
 from mi_service.store import KST, instant
 
 from .store import before_open, CODES
@@ -27,7 +28,7 @@ def development_day(day, code):
 def eligible_days(path: Path):
     """Choose dates before building requests. No intraday results go into a query."""
     result = {}
-    with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro', uri=True)) as db:
+    with closing(sqlite3.connect(locate(path.resolve()).as_uri()+'?mode=ro', uri=True)) as db:
         db.execute('BEGIN')
         cfg = json.loads(db.execute('SELECT calendar FROM db1_config').fetchone()[0])
         if cfg.get('minute_research') != 1 or sorted(cfg['symbols']) != sorted(CODES):

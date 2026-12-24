@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
+from mi_service.locate import locate
+
 from .history import development_day, eligible_days, reference_candidate, valid_date
 from .store import before_open, canonical, digest, finish, store, utc
 
@@ -137,7 +139,7 @@ if __name__ == '__main__':
     os.umask(0o077)
     source = STATE/'prism-minute-archive/market/mi.sqlite3'
     reference = STATE/'prism-r4-review-20261221/010060.json'
-    status = dict(audit(), qualifyingDays=eligible_days(source) if source.is_file() else None,
+    status = dict(audit(), qualifyingDays=eligible_days(source) if locate(source).is_file() else None,
                   referencePilot=reference_candidate(reference) if reference.is_file() else None)
     with closing(store()) as db, db:
         db.execute('CREATE TABLE IF NOT EXISTS audit(at TEXT PRIMARY KEY, result TEXT NOT NULL)')

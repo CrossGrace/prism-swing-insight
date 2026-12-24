@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { existsSync } from 'node:fs';
+import { locate } from '../../tools/db1_locate.mjs';
 import { ingest, codes, segments, usable } from './archive.mjs';
 import { capital, simulate, R4, S1, baseline } from './core.mjs';
 import { mean, trend, observations, predict } from './patterns.mjs';
@@ -555,7 +556,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     ref = join(root, 'prism-r4-review-20261221'),
   ] = process.argv.slice(2);
   const reference = verify(ref);
-  const result = existsSync(file)
+  const result = existsSync(locate(file))
     ? evaluate(ingest(file, mode), mode)
     : { status: 'INPUT_UNAVAILABLE', reason: 'ARCHIVE_MISSING' };
   console.log(JSON.stringify({ ...result, reference }));

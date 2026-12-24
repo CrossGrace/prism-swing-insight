@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 from mi_service.dbv1 import market
 from mi_service.dbv1.core import Store
+from mi_service.locate import symbols
 from mi_service.store import KST, decode, digest, encode, instant, local_day, require
 from tools.decision_model import checked, selection as decision_model
 from tools.local_luna import POLICY, decide, sha
@@ -63,7 +64,7 @@ def selection(home,ticker):
 @contextmanager
 def locked(home,ticker):
     path = folder(home,ticker)
-    require(ticker in read(home/'symbols.json'))
+    require(ticker in symbols(home/'symbols.json'))
     path.mkdir(mode=0o700,exist_ok=True)
     with (path/'run.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
