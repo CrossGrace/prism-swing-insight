@@ -11,6 +11,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 import json
 import os
+import re
 
 from tools import swing_feed_protocol as p
 
@@ -54,7 +55,7 @@ def settle(evidence):
 class Feed:
     def __init__(self, symbols, at, previous=None):
         self.symbols = {code: dict(price=None, changePct=None, volume=None, tradeAt=None, receivedAt=None,
-                                   **dict.fromkeys(QUOTE), program=None) for code in symbols}
+                                   **dict.fromkeys(QUOTE), program=None, auction=None) for code in symbols}
         self.index = dict.fromkeys(INDEXES.values())
         self.order = {}     # Last accepted position per stream. Outlives reconnects.
         self.dropped = Counter()
@@ -90,7 +91,7 @@ class Feed:
         self.vi = {code: {} for code in self.symbols}
         self.halted = {code: {} for code in self.symbols}
         for row in self.symbols.values():
-            row.update(receivedAt=None, bookAt=None, program=None, **dict.fromkeys(QUOTE))
+            row.update(receivedAt=None, bookAt=None, program=None, auction=None, **dict.fromkeys(QUOTE))
         self.index = dict.fromkeys(self.index)
 
     def connect(self, at):
@@ -179,6 +180,11 @@ class Feed:
         if not reason and at-stamp <= LAG:
             self.symbols[code]["bookAt"] = iso(at)
             self.vi[code][p.BOOK] = PHASE.get(row['phase'], UNREADABLE)
+            # As received at `bookAt`, also outside an auction. A price of 0 means that there is none.
+            price, qty = p.number(row['expected']), p.number(row['expectedQty'])
+            self.symbols[code]['auction'] = dict(
+                phase=row['phase'] if re.fullmatch('[0-9A-Za-z]{1,2}', row['phase']) else None,
+                price=price if price and price > 0 else None, qty=qty if qty and qty > 0 else None)
         return reason
 
     def _program(self, code, row, at):

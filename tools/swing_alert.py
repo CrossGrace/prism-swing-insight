@@ -35,7 +35,7 @@ CRITICAL = frozenset(('live', 'live.halt', 'live.limit', 'live.order', 'live.rec
 # Evaluated only during the session, so they disappear at the close without being fixed.
 SESSION_ONLY = frozenset(('live.feed', 'live.stale', 'live.executor', 'live.reconcile_pending'))
 # One day's record. It is sent once that day, and its absence is not a recovery.
-ONCE = frozenset(('preflight', 'daily.review', 'daily.read'))
+ONCE = frozenset(('preflight', 'daily.review', 'daily.read', 'live.unsold'))
 JOB_FAILED = ' 작업이 실패했습니다.'
 UNIT_NAME = re.compile(r'[a-z][a-z0-9-]{0,50}(@\d{6})?(\.timer)?')
 UNIT_SYMBOLS = {'005850': '에스엘', '005930': '삼성전자'}  # clean() hides ticker digits.
@@ -511,6 +511,8 @@ def executor(at, trading):
             found['live.rejected'] = name+'의 매수 주문이 여러 번 거절되어 오늘 신규 매수를 멈췄습니다. 매도는 계속합니다.'
         if data['limits']['hit'] is not None:
             found['live.limit'] = name+'가 손실 한도에 걸렸습니다.'
+        if data.get('unsold') is True:      # Absent in records written by the old version.
+            found['live.unsold'] = name+'가 팔기로 한 주식이 마감까지 다 팔리지 않았습니다. 다음 거래일에 이어서 팝니다.'
         comparison = data['lastReconcile']
         if comparison and comparison['ok'] is False:
             found['live.reconcile'] = name+'의 잔고가 내부 기록과 다릅니다.'

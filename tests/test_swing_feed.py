@@ -114,6 +114,17 @@ def test_one_day_from_subscription_to_clean_stop(tmp_path, caplog):
     assert not any(secret in caplog.text for secret in SECRETS)
 
 
+def test_every_change_of_the_book_phase_is_logged(tmp_path, caplog):
+    async def script(ws, n):
+        for phase, expected in (('0', '0'), ('0', '0'), ('A', '0'), ('A', '164000'), ('A', '164100'), ('0', '0')):
+            await ws.send(frame(p.BOOK, dict(HOUR_CLS_CODE=phase, ANTC_CNPR=expected, ANTC_CNQN='7')))
+        await ws.send(frame(p.PRICE))
+    assert asyncio.run(play(tmp_path, Broker(script), current)) == 0
+    assert [line.split('book ')[1] for line in caplog.messages if line.startswith('book ')] == [
+        f"{OCI} phase='{phase}' expected='{expected}' quantity='7'"
+        for phase, expected in (('0', '0'), ('A', '0'), ('A', '164000'), ('0', '0'))]
+
+
 def test_pingpong_is_answered():
     async def scenario():
         got = asyncio.get_running_loop().create_future()

@@ -199,3 +199,11 @@ def test_refused_buys_are_reported_without_a_halt():
                   lastReconcile=None, openOrders=[], at=AT.isoformat())
     a.save(a.LIVE/DAY/'status.json', status)
     assert set(a.executor(AT, False)) == {'live.rejected'}
+
+
+def test_shares_left_after_the_close_are_reported():
+    status = dict(date=DAY, ticker=a.h.OCI, mode='LIVE', halt=None, buyBlocks=['HOURS'], limits={'hit': None},
+                  lastReconcile=None, openOrders=[], at=AT.isoformat())
+    for unsold, found in ((True, {'live.unsold'}), (False, set())):
+        a.save(a.LIVE/DAY/'status.json', dict(status, unsold=unsold))
+        assert set(a.executor(AT, False)) == found
