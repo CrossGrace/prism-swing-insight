@@ -197,6 +197,48 @@ def test_quote_and_hours(market, fault):
     assert not ex.s.orders
 
 
+def silence(market, ex, seconds, **changes):
+    """The last trade stays where it was while everything else goes on."""
+    last = market.now.isoformat()
+    for _ in range(seconds//10):
+        book = (market.now+timedelta(seconds=10)).isoformat()
+        market.tick(ex, wait=10, **{**dict(tradeAt=last, bookAt=book), **changes})
+
+
+def test_minutes_without_a_trade_keep_the_resting_buys(market):
+    ex = market.start()
+    ex.tick()
+    resting = [o.id for o in ex.s.open(BUY)]
+    silence(market, ex, 600)
+    assert resting and [o.id for o in ex.s.open(BUY)] == resting and len(ex.s.orders) == len(resting)
+    assert not any(e['type'] == 'cancel_intent' for e in ex.ledger.events)
+
+
+@pytest.mark.parametrize('fault', [dict(bookAt=None), dict(bookAt='2026-12-22T09:00:00+09:00'), dict(vi=True), dict(vi=None),
+                                   dict(halted=True), 'disconnected', 'old file'])
+def test_an_outage_still_withdraws_the_resting_buys(market, monkeypatch, fault):
+    ex = market.start()
+    ex.tick()
+    assert ex.s.open(BUY)
+    if isinstance(fault, str):
+        real = live.control
+        changed = dict(connected=False) if fault == 'disconnected' else dict(at=market.now.isoformat())
+        monkeypatch.setattr(live, 'control', lambda path: {**real(path), **changed} if path == ex.cfg.feed else real(path))
+        fault = {}
+    silence(market, ex, 180, **fault)
+    assert not ex.s.open(BUY)
+
+
+def test_no_new_buy_while_the_last_trade_is_old(market):
+    ex = market.start()
+    old = (market.now-timedelta(seconds=61)).isoformat()
+    for _ in range(12):
+        market.tick(ex, wait=10, tradeAt=old, bookAt=(market.now+timedelta(seconds=10)).isoformat())
+    assert not ex.s.orders
+    market.tick(ex)
+    assert ex.s.open(BUY)
+
+
 def test_mismatch_blocks_then_halts(market, monkeypatch):
     ex = market.start()
     monkeypatch.setattr(ex.broker, 'holdings', lambda: (1,1))
