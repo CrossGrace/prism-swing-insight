@@ -88,3 +88,11 @@ export function nearest(list, price) {
     ...list.filter(z => z.low <= price && z.high >= price).map(z => ({...z,name:'현재가'})),
     ...list.filter(z => z.low > price).slice(0,2).map(z => ({...z,name:'저항'}))];
 }
+
+// Heights for labels that would cover each other: from the top, at least `gap` apart and none below `floor`.
+export function stacked(heights, gap, floor) {
+  const order = heights.map((at,k) => [k,at]).toSorted((a,b) => a[1]-b[1]);
+  for (let i = 1; i < order.length; i++) order[i][1] = Math.max(order[i][1],order[i-1][1]+gap);
+  for (let i = order.length-1, most = floor; i >= 0; i--, most -= gap) order[i][1] = Math.min(order[i][1],most);
+  return order;
+}
