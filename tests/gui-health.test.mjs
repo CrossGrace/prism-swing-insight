@@ -1,10 +1,11 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {mkdtemp,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {projectHealth} from '../server/handlers/swing-health.mjs';
+import {grouped} from '../server/handlers/system-health.mjs';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
 
 const at = '2026-12-21T08:56:15+09:00', now = Date.parse(at);
@@ -33,6 +34,17 @@ test('research storage warns on its own without symbols, codes or paper eligibil
   assert.equal(check().issues,0);
   Object.assign(row,{reason:'free text'});
   assert.equal(check().rows.research.state,'unknown');
+});
+
+test('a daily close that is not final yet is shown as a wait and explained, not counted', async () => {
+  const d=sample(), usual=projectHealth(sample(),now);
+  Object.assign(d.rows.db1,{state:'wait',reason:'closeWait',values:{day:'2026-12-17'}});
+  const {rows,state,issues}=projectHealth(d,now);
+  assert.deepEqual([rows.db1.state,rows.db1.reason,rows.db1.values.day],['wait','closeWait','2026-12-17']);
+  assert.deepEqual([state,issues],[usual.state,usual.issues]);
+  const groups=grouped({calendar:null,rows},{executor:{state:'wait'},feed:{state:'wait'},ledger:{}},false);
+  assert.equal(groups.some(g=>g.rows.includes('db1')),false);
+  assert.match(await readFile(new URL('../dashboard/swing/gui/health.mjs',import.meta.url),'utf8'),/^  closeWait:'.+',$/m);
 });
 
 test('health requires all penny quotes, independently verifies OCI and expires', () => {

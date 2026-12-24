@@ -201,22 +201,57 @@ def test_close_failure_reasons_remain_strict(source, tmp_path, case, code):
         assert not db.execute('SELECT 1 FROM db1_runs').fetchone()
 
 
-def test_an_after_hours_price_waits_that_evening_and_fails_the_next_morning(source, tmp_path):
-    store, daily, _, _ = source
+@pytest.fixture
+def holiday(source):
+    """Friday 25 December is closed and the market opens again on Monday the 28th."""
+    store, *rest = source
+    with store.write() as db:
+        cfg = dict(store.config, sessions=[
+            dict(date=d, sequence=i, open='09:00', close='15:30')
+            for i, d in enumerate(('2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24', '2026-12-28'))])
+        db.execute('UPDATE db1_config SET calendar=?, revision=?', (encode(cfg), close.digest(cfg)))
+    return store.root, *rest
+
+
+def test_an_after_hours_price_waits_that_evening_and_fails_the_next_session(holiday, tmp_path):
+    root, daily, _, _ = holiday
+    evening = Store(root, lambda: T)
+    morning = Store(root, lambda: instant('2026-12-22T07:18:00+09:00'))
     row = daily['output2'][0]
     row['stck_clpr'] = '104'
-    assert close.attempt(store, DAY, tmp_path, True) == 'WAITING_NEXT_MORNING'
-    morning = Store(store.root, lambda: instant('2026-12-22T07:18:00+09:00'))
+    assert close.attempt(evening, DAY, tmp_path, True) == 'WAITING_NEXT_SESSION'
     with pytest.raises(Fault, match='CLOSE_PRICE_MISMATCH'):
         close.attempt(morning, DAY, tmp_path, True)
-    with store.read() as db:
+    with evening.read() as db:
         assert not db.execute('SELECT 1 FROM db1_runs').fetchone()
     row['acml_vol'] = '1'
     row['stck_clpr'] = '105'
     with pytest.raises(Fault, match='CLOSE_VOLUME_MISMATCH'):
-        close.attempt(store, DAY, tmp_path, True)
+        close.attempt(evening, DAY, tmp_path, True)
     row['acml_vol'] = '50'
     assert close.attempt(morning, DAY, tmp_path, True) == 'INSERTED'
+
+
+@pytest.mark.parametrize('at,waits', [
+    ('2026-12-24T17:12:00+09:00', True), ('2026-12-25T07:18:00+09:00', True),
+    ('2026-12-25T17:12:00+09:00', True), ('2026-12-27T12:00:00+09:00', True),
+    ('2026-12-28T07:18:00+09:00', False), ('2026-12-28T16:12:00+09:00', False),
+])
+def test_the_wait_lasts_until_the_next_session_not_the_next_day(holiday, tmp_path, monkeypatch, at, waits):
+    store = Store(holiday[0], lambda: instant(at))
+    assert '2026-12-24' in close.due(store)
+
+    def refuse(*args, **kwargs):
+        raise Fault('CLOSE_PRICE_MISMATCH')
+    monkeypatch.setattr(close, 'sync', refuse)
+    if waits:
+        assert close.attempt(store, '2026-12-24', tmp_path, True) == 'WAITING_NEXT_SESSION'
+        # An older day had its next session already.
+        with pytest.raises(Fault, match='CLOSE_PRICE_MISMATCH'):
+            close.attempt(store, '2026-12-23', tmp_path, True)
+    else:
+        with pytest.raises(Fault, match='CLOSE_PRICE_MISMATCH'):
+            close.attempt(store, '2026-12-24', tmp_path, True)
 
 
 def test_close_volume_equal_to_auction_is_valid(source, tmp_path):

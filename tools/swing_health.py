@@ -460,7 +460,7 @@ def research(due, morning):
         return result('warn', 'missing')
 
 
-def market(port, day, at):
+def market(port, day, at, *, pending=False):
     data = local(port, '/api/market/read', symbol=OCI, origin='receipt', interval='1d',
                  bars=120, format='json', as_of=at)
     if data['symbol'] != OCI or data['decisionEligible'] is not False:
@@ -473,6 +473,11 @@ def market(port, day, at):
         start = next((i for i, v in enumerate(values) if v is not None), len(values))
         ready = len(values) == 120 and start < 20 and all(float(v or 0) > 0 for v in values[start:])
         return result('ok' if ready else 'warn', 'history' if ready else 'warmup', day=day)
+    # Only the newest close may be late, and only until the next session's 07:18 run of prism-db1-close.
+    # A run that failed for another reason has its own line.
+    if (pending and data.get('gaps') == [day] and last['day'] < day
+            and set(data.get('missing') or []) <= {'MISSING_SESSIONS', 'WARMUP'}):
+        return result('wait', 'closeWait', day=last['day'])
     if last['day'] != day or data.get('gaps') or data['status'] != 'complete':
         return result('warn', 'partial', day=last['day'])
     return result(day=day)
@@ -661,7 +666,9 @@ def collect(at, old, manual=False):
     cached('storage', lambda: storage(at), legacy_gap or hm in ('08:00', '16:45'))
     add('gui', dashboard)
     add('mcp', mcp_status)
-    add('db1', lambda: market(18787, due_day, at.isoformat()))
+    # No session has begun since the due day: the same evening, a holiday or the next morning before the job.
+    pending = due_day == day or not session or hm < '07:25'
+    add('db1', lambda: market(18787, due_day, at.isoformat(), pending=pending))
     add('watch', lambda: market(18790, due_day, at.isoformat()))
     add('archive', lambda: archive(due_day, at))
     add('schedule', lambda: schedule(day))
