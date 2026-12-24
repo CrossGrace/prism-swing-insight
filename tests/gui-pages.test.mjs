@@ -83,7 +83,7 @@ test('five menu items open five pages, and an old bookmark ends at its new addre
 
 const rows=[{ticker:'005930',name:'삼성전자',close:110,change:10,date:'2026-12-21',error:null,line:[90,100,110],paper:{policy:'s1',status:'COMPLETE',noPlan:false,net:-11,date:'2026-12-21',start:'2026-07-09'}},
   {ticker:'005850',name:'에스엘',close:null,change:null,date:null,error:'missing',line:[],paper:null},
-  {ticker:'010060',name:'OCI홀딩스',close:90,change:-10,date:'2026-12-21',error:'collect',line:[120,100,90],paper:{policy:'r5',status:'MISSING',noPlan:true,net:null,date:null,start:null}}];
+  {ticker:'010060',name:'OCI홀딩스',close:90,regular:91,change:-10,date:'2026-12-21',error:'collect',line:[120,100,90],paper:{policy:'r5',status:'MISSING',noPlan:true,net:null,date:null,start:null}}];
 const evidence=(change={})=>({success:{},delivered:true,consent:{state:'ok',event:'PREPARED',at:kst('08:04:00'),standingAt:kst('08:01:00'),dailyAt:kst('08:04:00'),verifiedAt:kst('08:04:00')},...change});
 const run=(change={})=>({today,now:kst('10:30:20'),preflight:missing,feed:missing,funding:{amount:7000000,at:kst('08:51:00'),confirmed:true},evidence:evidence(),
   status:{state:'ok',date:today,at:kst('10:30:00'),mode:'LIVE',armed:true,policy:'r5',buyBlocks:[],position:{held:false},openOrders:[],
@@ -99,6 +99,7 @@ test('the status page lists every symbol with its line and paper result, and nam
   const links=ui.content.all().filter(el=>el.className==='symbol-row');
   assert.deepEqual(links.map(el=>el.href),['#/symbol/010060','#/symbol/005930','#/symbol/005850']);
   assert.match(links[0].textContent,/OCI홀딩스.*실전 R5.*90원.*-10\.00%.*모의 R5 수익률 미확인.*최근 시세 수집에 실패했습니다.*장전 판단 누락/s);
+  assert.match(links[0].textContent,/12\/21 시간외 포함 · 정규장 91원/);
   assert.match(links[1].textContent,/삼성전자.*모의투자만.*110원.*\+10\.00%.*모의 S1 -11\.00%.*12\/21 종가 · 모의 07\/09 시작/s);
   // Nothing saved reads as unknown, never as zero.
   assert.match(links[2].textContent,/미확인.*등락 미확인.*모의투자 기록 없음.*종가 미확인.*저장된 시세를 읽지 못했습니다/s);

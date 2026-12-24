@@ -80,6 +80,7 @@ export function projectStatus(v,date,now) {
     // Limits may be stored with either sign. 0 means that no limit was set.
     limits:{...Object.fromEntries(['dayLoss','totalLoss'].map(k=>[k,Number.isFinite(limits[k])?Math.abs(limits[k])||null:null])),
       hit:limits.hit===null?null:text(limits.hit,64)??'확인 안 됨'},
+    unsold:v.unsold===true,
     halt:v.halt===null?null:{reason:text(v.halt?.reason),at:time(v.halt?.at,now)},
     lastReconcile:{at:time(reconcile.at,now),ok:bool(reconcile.ok)}};
 }

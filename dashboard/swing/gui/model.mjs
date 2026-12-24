@@ -410,6 +410,7 @@ export function liveView(run,now) {
   if(s.lastReconcile.ok===false) warnings.push('마지막 잔고 대조가 맞지 않습니다. 보유 수량이 실제와 다를 수 있습니다.');
 
   const prefix=kind==='practice'?'연습 ':'';
+  if(s.unsold) warnings.push((kind==='practice'?'연습: ':'')+'팔기로 한 주식이 마감까지 다 팔리지 않았습니다. 다음 거래일에 이어서 팝니다.');
   const tile=(label,value,note='',tone='')=>view.tiles.push({label:prefix+label,value,note,tone});
   if(p.held===null) {
     tile('보유',unknown,'보유 기록을 읽을 수 없습니다.','warn');

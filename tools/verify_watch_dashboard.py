@@ -27,8 +27,9 @@ def verify_continuity(page,url,code):
     last=date(2026,12,22)
     dates=[str(d) for i in reversed(range(180)) if (d:=last-timedelta(days=i)).weekday()<5][-113:]
     history,gap,today=dates[-3:]
-    buys=dates[-43:-2]
-    fills=[dict(date=d,minute=600,qty=1,price=50000,side='buy',cost=0,reason=None) for d in buys]
+    # The last two buys share one day, so one chart mark must still open two fills.
+    buys=[*((d,600) for d in dates[-42:-2]),(history,605)]
+    fills=[dict(date=d,minute=m,qty=1,price=50000,side='buy',cost=0,reason=None) for d,m in buys]
     fills.append(dict(date=today,minute=610,qty=41,price=50800,side='sell',cost=0,reason='TARGET'))
     days=[]
     for day in dates:
@@ -63,7 +64,7 @@ def verify_continuity(page,url,code):
         expect(stats).to_contain_text(dates[-size][5:].replace('-','/')+'부터 '+today[5:].replace('-','/')+'까지')
         expect(stats).to_contain_text('Astra 6.3 LOW')
         expect(stats).to_contain_text('42건')
-        expect(price.locator('[data-side="buy"]')).to_have_count(41)
+        expect(price.locator('[data-side="buy"]')).to_have_count(40)
         expect(price.locator('[data-side="sell"]')).to_have_count(1)
         expect(curve.get_by_text('12/22',exact=True)).to_have_count(1)
         expect(price.get_by_text('12/22',exact=True)).to_have_count(1)
@@ -75,6 +76,9 @@ def verify_continuity(page,url,code):
         expect(trade).to_have_attribute('aria-expanded','true')
         entries=paper.locator('.sym-detail tbody tr')
         expect(entries).to_have_count(42)
+        same=history[5:].replace('-','/')
+        expect(entries.filter(has_text=same+' 10:00')).to_have_count(1)
+        expect(entries.filter(has_text=same+' 10:05')).to_have_count(1)
         expect(entries.last).to_contain_text('12/22 10:10')
         expect(entries.last).to_contain_text('목표가 도달')
         expect(price.locator('[data-trade]')).to_have_count(1)
@@ -128,7 +132,7 @@ def seed(root,save,ticker):
         db.close()
     at='2025-02-11T00:00:00.000000+00:00'
     save(ticker+'/prices.json',dict(symbol=ticker,decisionEligible=False,as_of=at,status='PARTIAL',
-         daily={'regularClose':12345,'through':dates[-1]},minute={},patterns={}))
+         daily={'regularClose':12345,'afterClose':12400,'afterMinute':'1959','through':dates[-1]},minute={},patterns={}))
     save(ticker+'/daily-replay.json',dict(daily_replay(ticker,dates,records),as_of=at))
 
 
@@ -217,8 +221,7 @@ def verify(root):
                     expect(page.locator('.sym-chart svg')).to_have_attribute('data-bars','40')
                     expect(page.locator('.sym-panel')).to_contain_text('저장된 기업자료가 없습니다')
                     expect(page.locator('.sym-panel')).to_contain_text('아직 모으기 전입니다')
-                    # The number the older quote card took from the saved summary.
-                    expect(page.locator('.sym')).to_contain_text('12,345원')
+                    expect(page.locator('.sym-panel')).to_contain_text('정규장 마감 12,345원')
                     page.get_by_role('button',name='모의투자',exact=True).click()
                     assert page.url.endswith('#/symbol/'+ticker+'/paper')
                     expect(page.locator('.sym-panel')).to_contain_text('분봉 자료가 부족합니다')
@@ -256,6 +259,8 @@ def verify(root):
                 rows=page.locator('.symbol-row')
                 expect(rows).to_have_count(3)
                 expect(rows.last).to_contain_text('모의투자 기록 없음')
+                # The stored daily close may hold an after-hours trade, so the regular close stands beside it.
+                expect(rows.last).to_contain_text('시간외 포함 · 정규장 12,345원')
                 del registry[ticker]
                 save('symbols.json',registry)
                 page.goto(url+'#/agentic-decision/'+ticker)
@@ -336,7 +341,7 @@ def verify(root):
                 save(base+'r4.json',dict(current,startedOn=today,cash=10000000,shares=0,mark=50800,
                     equity=10000000,gaps=0,missingHours=0,fills=[],net=0,asOf=today+'T16:40:00+09:00',
                     lastMinute=919,days=[mark],sources=['fixture'],missingBeforeStart=['2026-12-21']))
-                page.goto(url+'#/symbol/'+code+'/paper')
+                page.reload()                     # Timers made before clock.install() are real ones.
                 paper=page.locator('.sym-panel')
                 for width in (390,1440):
                     page.set_viewport_size({'width':width,'height':900})

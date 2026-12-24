@@ -714,6 +714,15 @@ async function planFiles(t,at=now) {
 }
 const live=(change={})=>status({mode:'LIVE',armed:true,policy:'r5',buyBlocks:[],...change});
 
+test('shares left after a decided sale are a warning, also the next morning, and an old record without the field says nothing',async t=>{
+  const {save,read}=liveFiles(t);
+  const left=view=>view.warnings.filter(w=>w.includes('마감까지 다 팔리지 않았습니다'));
+  for(const unsold of [undefined,false,'true',null]) assert.deepEqual(left((await save(status({mode:'LIVE',armed:true,position,unsold}))).view),[]);
+  const {view}=await save(status({mode:'LIVE',armed:true,position,unsold:true}));
+  assert.deepEqual(left(view),['팔기로 한 주식이 마감까지 다 팔리지 않았습니다. 다음 거래일에 이어서 팝니다.']);
+  assert.equal(left((await read(Date.parse('2026-12-23T08:30:00+09:00'))).view).length,1);
+});
+
 test('the plan says that the sixth buy sells at once only when the stop is above it',async t=>{
   const {save,load,plan}=await planFiles(t);
   const stop=async()=>(await load()).view.plan?.facts.find(f=>f[0]==='손절')?.[1];

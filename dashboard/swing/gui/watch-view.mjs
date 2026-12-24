@@ -241,7 +241,7 @@ const paperStates={MISSING:'갱신 보류',UNKNOWN:'갱신 미확인'};
 function renderSymbols({add,panel},first) {
   const box=panel('관심종목');
   box.className='symbol-list';
-  const body=add(box,'div'), note=add(box,'small','최근 60거래일 종가와 지금 쓰는 모의 정책의 누적 수익률입니다.');
+  const body=add(box,'div'), note=add(box,'small','최근 60거래일 일봉 종가(시간외 거래가 섞일 수 있음)와 지금 쓰는 모의 정책의 누적 수익률입니다.');
   let run=first, labels=[];
   const update=next=>{ run=next; for(const [el,ticker] of labels) el.textContent=executionLabel(ticker,run); };
   function draw({items}) {
@@ -266,7 +266,7 @@ function renderSymbols({add,panel},first) {
       }
       const paper=add(link,'span',null,'symbol-paper'), p=row.paper;
       add(paper,'b',p?'모의 '+p.policy.toUpperCase()+' '+(p.net===null?'수익률 미확인':signed(p.net)):'모의투자 기록 없음');
-      add(paper,'small',[row.date?row.date.slice(5).replace('-','/')+' 종가':'종가 미확인',
+      add(paper,'small',[row.date?row.date.slice(5).replace('-','/')+(row.regular?' 시간외 포함 · 정규장 '+won(row.regular):' 종가'):'종가 미확인',
         p?.start && '모의 '+p.start.slice(5).replace('-','/')+' 시작'].filter(Boolean).join(' · '));
       const issues=[{collect:'최근 시세 수집에 실패했습니다. 이전 저장값입니다.',missing:'저장된 시세를 읽지 못했습니다.'}[row.error],
         p?.noPlan?'모의: 장전 판단 누락':p && paperStates[p.status] && '모의: '+paperStates[p.status]].filter(Boolean);

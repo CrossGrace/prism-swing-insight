@@ -66,8 +66,13 @@ test('watch publication follows enrollment, isolates issuers, revisions and priv
     }
   }
   const list=async()=>(await (await get('snapshot?view=watchlist')).json()).items.sort((a,b)=>a.ticker.localeCompare(b.ticker));
-  assert.deepEqual(await list(),[{ticker:'010060',name:'OCI홀딩스',error:'missing',close:null,change:null,date:null,line:[],paper:null},
-    {ticker,name,error:null,close:2,change:null,date:'2025-01-02',line:[2],paper:null}]);
+  assert.deepEqual(await list(),[{ticker:'010060',name:'OCI홀딩스',error:'missing',close:null,regular:null,change:null,date:null,line:[],paper:null},
+    {ticker,name,error:null,close:2,regular:null,change:null,date:'2025-01-02',line:[2],paper:null}]);
+  // The daily close may be an after-hours trade, so a different regular close of the same day is sent too.
+  for(const [daily,regular] of [[{regularClose:1.5},1.5],[{regularClose:2},null],[{},null]]) {
+    save(ticker+'/prices',{...row,daily:{...row.daily,...daily}});
+    assert.deepEqual([(await list())[1].close,(await list())[1].regular],[2,regular]);
+  }
   save(ticker+'/prices',{...row,status:'ERROR'});
   assert.equal((await list())[1].error,'collect');
   assert.equal((await get('snapshot?view=watchlist&ticker='+ticker)).status,400);

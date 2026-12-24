@@ -49,7 +49,7 @@ function setup(t) {
 test('private shell, host, GET allowlist and missing store without bootstrap', async t => {
   const {request,db} = setup(t);
   const html = (await request('/')).text;
-  assert.equal(html.match(/data-tab-id=/g).length,6);
+  assert.equal(html.match(/data-tab-id=/g).length,5);
   assert.doesNotMatch(html,/fixture|policy-lab|synthetic/);
   assert.match((await request('/index.html')).text,/id="result-detail"/);
   assert.match((await request('/policy-lab/index.html')).text,/url=\/index.html#editor/);
