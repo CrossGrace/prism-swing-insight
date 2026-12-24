@@ -323,7 +323,7 @@ test('the page asks with GET only, keeps the filter in the address and shows the
   const days={ticker:'005930',name:'삼성전자',days:[{date:dayOf(298),price:{close:1300,change:-1,volume:5},flow:{foreign:-10,institution:null},kospi:null,filings:{count:2}}],missing:[],sealed:[]};
   const p=await open(t,'price',{'symbol-chart':answer,'symbol-days':days});
   assert.ok(p.asked.every(([url,method])=>method==='GET' && url.startsWith('/api/gui/v1/')));
-  assert.match(p.text(),/종가 · 20:00 저장/);
+  assert.match(p.text(),/마지막 가격\(시간외 포함\) · 20:00 저장/);
   assert.match(p.text(),/최근 거래일.*-1\.00%.*-10.*미확인.*2건/s);
   assert.match(p.text(),/수급, 실적, 공시를 읽지 못했습니다/);
   assert.match(p.text(),/저장된 분봉이 없어/);
