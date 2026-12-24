@@ -41,7 +41,7 @@ def test_archive_isolates_only_matching_symbol_day(tmp_path):
     w.save(tmp_path/'audit-state.json',dict(as_of=report['as_of'],auditHash=report['auditHash']))
     subprocess.run(['node','--no-warnings','--input-type=module','-e',"""
         import { DatabaseSync } from 'node:sqlite';
-        import { readFileSync, writeFileSync } from 'node:fs';
+        import { copyFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
         import { bars, ingest } from './research/swing/archive.mjs';
         import assert from 'node:assert/strict';
         const file=process.argv[1]+'/market/mi.sqlite3';
@@ -62,6 +62,16 @@ def test_archive_isolates_only_matching_symbol_day(tmp_path):
         assert.throws(()=>ingest(file,'forward',now));
         writeFileSync(path,original);
         assert(ingest(file,'forward',new Date('2026-12-24T23:00:00+09:00')).sets['005930']);
+        // The same study after the switch: only the database has moved to DB1, the audit files have not.
+        const home=process.argv[1]+'/prism-agent-db1', moved=home+'/stores/minutes/mi.sqlite3';
+        mkdirSync(home+'/stores/minutes',{recursive:true});
+        copyFileSync(file,moved);
+        writeFileSync(home+'/unified.json',JSON.stringify({version:1,stores:{market:'stores/minutes'}}));
+        assert.deepEqual(ingest(file,'forward',now),data);
+        renameSync(path,path+'.away');
+        assert.throws(()=>ingest(file,'forward',now),/ENOENT/);
+        renameSync(path+'.away',path);
+        rmSync(home,{recursive:true});
         db.exec("UPDATE db1_bars SET ohlcv='{}' WHERE symbol='010060' AND start LIKE '2026-12-24%'");
         assert.throws(read,/AUDIT/);
     """,str(tmp_path)],check=True)

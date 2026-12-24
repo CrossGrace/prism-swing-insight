@@ -59,8 +59,8 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 const utc = now => now.toISOString().replace('Z', '000+00:00');
 
 // Validate before reading any forward prices into a study, including direct bars() calls.
-function latestAudit(db, now) {
-  const file = db.prepare('PRAGMA database_list').get().file;
+// The audit files belong to the collector's folder, which stays where it is when DB1 holds the database.
+function latestAudit(db, now, file = db.prepare('PRAGMA database_list').get().file) {
   if (!file) return {}; // Pure in-memory simulations have no operational archive.
   function read(name) {
     const path = join(dirname(file), '..', name);
@@ -285,7 +285,7 @@ export function ingest(file, mode, now = new Date(), evidence) {
     assert.deepEqual(cfg.symbols, codes);
     const dailyStart = v2 ? start : '2024-02-01';
     assert(cfg.coverage.from <= dailyStart && cfg.coverage.to >= (v2 ? '2026-07-10' : today.slice(0, 10)), 'CALENDAR_COVERAGE');
-    const audit = mode === 'forward' ? latestAudit(db, now) : null;
+    const audit = mode === 'forward' ? latestAudit(db, now, file) : null;
     const sets = {},
       coverage = {};
     const hash = createHash('sha256');
