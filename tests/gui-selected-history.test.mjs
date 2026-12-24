@@ -161,3 +161,64 @@ test('a verified retrospective decision stays separate from the morning record a
     assert.deepEqual((await paperDecision(root,ticker)).supplements,[]);
   }
 });
+
+const plan={levels:[5,7,9,12,16,20],weights:[7,8,10,15,25,35],targets:[],stop:5,stopFrom:6,hold:2,exitAt:'close'};
+const r5Day=(date,prior,bars,extra={allow:true,r5:plan})=>({...tape,date,priorCompleteClose:prior,bars,...extra});
+
+test('R5 buys its own ladder, keeps the entry plan and closes on its last day',()=>{
+  const rows=[r5Day('2026-12-24',200000,[bar(540,200000),bar(600,185000),bar(919,186000)]),
+    r5Day('2026-12-28',186000,[bar(540,186000),bar(909,188000),bar(910,189000),bar(911,190000),bar(912,191000),
+      bar(919,192000)],{missingDecision:true})];
+  const first=calculate('r5',rows.slice(0,1),'010060');
+  assert.deepEqual(first.fills.map(f=>[f.side,f.price]),[['buy',185000]]);     // opened below the first limit
+  assert.ok(first.shares>0);
+  const all=calculate('r5',rows,'010060');
+  assert.equal(all.shares,0);
+  assert.equal(all.fills.at(-1).side,'sell');
+  assert.deepEqual(all.missingDecisions,['2026-12-28']);
+  assert.deepEqual(all.days[0],first.days[0]);
+  assert.throws(()=>calculate('r5',rows,'005850'),/INVALID_POLICY/);
+  assert.throws(()=>calculate('r5',[r5Day('2026-12-24',200000,rows[0].bars,{allow:true})],'010060'));
+});
+
+test('R5 days without a plan never buy, however far the price falls',()=>{
+  const rows=[r5Day('2026-12-24',200000,[bar(540,150000),bar(919,150000)],{missingDecision:true})];
+  assert.deepEqual(calculate('r5',rows,'010060').fills,[]);
+  rows[0]=r5Day('2026-12-24',200000,rows[0].bars,{allow:false,r5:plan});
+  assert.deepEqual(calculate('r5',rows,'010060').fills,[]);
+});
+
+test('the R5 book is the OCI representative with its own label and never backdates its start',async t=>{
+  t.mock.method(Date,'now',()=>Date.parse('2026-12-28T08:00:00Z'));
+  const root=await mkdtemp(join(tmpdir(),'selected-r5-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const dir=join(root,'010060','forward');
+  await mkdir(join(dir,'inputs'),{recursive:true});
+  const put=(name,data)=>writeFile(join(dir,name+'.json'),JSON.stringify(data));
+  const rows=[r5Day('2026-12-24',200000,[bar(540,200000),bar(919,199000)]),
+    r5Day('2026-12-28',199000,[bar(540,199000),bar(919,198000)],{missingDecision:true})];
+  const result=calculate('r5',rows,'010060');
+  const updated='2026-12-28T16:46:00+09:00', asOf='2026-12-28T16:40:00+09:00';
+  const meta={ticker:'010060',policy:'r5',mode:'PAPER_ONLY',decisionEligible:false,revision:2,automatic:true,updated,status:'MARKED'};
+  const days=result.days.map(d=>({...d,decisionModel:null}));
+  const book={...meta,...result,days,startedOn:'2026-12-24',date:'2026-12-28',missingBeforeStart:[],asOf,lastMinute:919,
+    sources:['one','two'],gaps:0,missingHours:0};
+  await put('selection',meta);
+  await put('r5-status',meta);
+  await put('r5',book);
+  const read=async()=>{
+    const f=await paperState(root,'010060');
+    assert.equal(f.policy,'r5');
+    return f.items.find(r=>r.policy==='r5').book;
+  };
+  const shown=await read();
+  assert.deepEqual(shown.missingDecisions,['2026-12-28']);
+  assert.deepEqual(shown.days.map(d=>d.modelLabel),['아침 AI 3개 의견 평균',null]);
+  assert.equal(shown.start,'2026-12-24');
+  await put('r5',{...book,startedOn:'2026-12-23'});
+  assert.equal((await read()).days,undefined);
+  await put('r5',{...book,missingDecisions:[]});
+  assert.equal((await read()).days,undefined);
+  await put('selection',{...meta,ticker:'005850'});
+  assert.equal(await paperState(root,'010060'),null);
+});

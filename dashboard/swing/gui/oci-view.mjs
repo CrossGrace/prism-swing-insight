@@ -1,5 +1,5 @@
 import {selectionLoader, paperDay, preferredPaperRuns, paperRuns, fillTotals, candles, patternNames, journalGroups, chartFrames, chartWindow,
-  holdReturn, holdText, policyNotice, isArchived} from './model.mjs';
+  holdReturn, holdText, policyNotice, isArchived, R5_MODELS} from './model.mjs';
 import {SECTIONS} from '../policy-lab/market-intelligence-config.mjs';
 
 const actions = {ALLOW:'매수 허용', WAIT:'보류', AVOID:'회피'};
@@ -907,10 +907,11 @@ export function renderRepresentative({add,button},box,data,selection) {
   const model=data.decisionModel;
   const name=model?.models?.find(m=>m.id===model.model)?.name;
   const policy=f?.policy?.toUpperCase();
+  const deciding=policy==='R5'?R5_MODELS:name?name+' '+model.effort.toUpperCase():'모델 미확인';
   const header=add(box,'div',null,'representative-head');
   const title=add(header,'div');
   add(title,'small','대표 모의투자 · '+(data.watch?.name??(data.ticker==='010060'?'OCI홀딩스':data.ticker)));
-  add(title,'h2',policy?(policy+' | '+(name?name+' '+model.effort.toUpperCase():'모델 미확인')):'대표 정책 미확인');
+  add(title,'h2',policy?policy+' | '+deciding:'대표 정책 미확인');
   if(!row) {
     add(box,'p','선택한 정책의 운용 기록을 읽지 못했습니다.','mi-warning');
     return;
@@ -944,6 +945,7 @@ export function renderRepresentative({add,button},box,data,selection) {
     add(period,'span',forwardLabel+' '+start.date+'부터','representative-split');
     add(box,'small','과거 재생의 현금과 보유 수량을 이어서 평가합니다.');
   }
+  if(policy==='R5')add(box,'small','R5 모의투자는 '+b.start+'에 1,000만 원으로 새로 시작했습니다. 실전과 같은 아침 계획과 매도 규칙을 씁니다. R4 모의투자는 비교용으로 계속 갱신합니다.');
   const controls=add(box,'div',null,'representative-date');
   const prev=button(controls,'‹',()=>choose(days[days.indexOf(focus)-1]));
   prev.setAttribute('aria-label','대표 모의 이전 거래일');
@@ -1022,7 +1024,7 @@ export function renderRepresentative({add,button},box,data,selection) {
     modelLine.replaceChildren();
     const origin=source??(d.missing?'장전 판단':d.historical?'재생 판단':'실제 판단');
     for(const [label,value] of [[d.date+' '+origin,d.missing?'장전 판단 누락':actual??'모델 미확인'],
-      ['다음 장전 판단',name?name+' '+model.effort.toUpperCase():'모델 미확인']]){
+      ['다음 장전 판단',deciding]]){
       const item=add(modelLine,'div');
       add(item,'span',label);
       add(item,'b',value);

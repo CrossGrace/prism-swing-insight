@@ -48,7 +48,7 @@ function parseMessage(run, text) {
   try { data = JSON.parse(text); } catch { return; }
   outcome(run, data.status);
   if (['005850','005930','010060'].includes(data.ticker) && results.has(data.status)) {
-    const policy=data.ticker==='005930' && data.policy==='s1'?'S1':['r4','r3','base','trial','drop','pattern','flow','rebound'].includes(data.policy)?data.policy:'장전';
+    const policy=data.ticker==='005930' && data.policy==='s1'?'S1':['r5','r4','r3','base','trial','drop','pattern','flow','rebound'].includes(data.policy)?data.policy:'장전';
     note(run,data.ticker+' · '+policy+' · '+data.status+(data.reason==='NO_PLAN'?' · 장전 판단 없음':''));
   }
   if (/^\d{6}$/.test(String(data.symbol)) && count(data.minute?.gaps)) {

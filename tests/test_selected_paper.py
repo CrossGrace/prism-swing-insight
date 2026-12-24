@@ -660,3 +660,111 @@ def test_reconstructed_input_requires_explicit_first_link_then_replays_without_m
     p.save(plan,dict(p.read(plan),priorClose=210000))
     assert p.update(tmp_path,key,when,store=store)['status']=='MISSING'
     assert p.read(path)==linked
+
+
+R5_DAY='2026-12-24'
+
+
+@pytest.fixture
+def r5_book(tmp_path,store,monkeypatch):
+    """OCI with a saved R5 plan for its first day."""
+    from tools import swing_live_r5 as r5
+    monkeypatch.setattr(r5,'HOME',tmp_path/'plans')
+    monkeypatch.setattr(p,'HOME',tmp_path)
+    store.cal.sessions[:]=[Session(day,i,'09:00','15:30') for i,day in enumerate(
+        ['2026-12-18','2026-12-21','2026-12-22','2026-12-23',R5_DAY])]
+    store.config['coverage']['to']='2026-12-31'
+    prices(tmp_path,p.OCI,at(R5_DAY,'07:35'))
+    def write(**changes):
+        plan=dict(version=1,policy='r5',ticker=p.OCI,date=R5_DAY,completed=R5_DAY+'T08:21:00+09:00',
+            priorClose=200000,status='ALLOW',levels=[5,7,9,12,16,20],weights=[7,8,10,15,25,35],targets=[],stop=5,
+            stopFrom=6,hold=10,exitAt='close',veto=True,recipe=r5.RECIPE,sources={},packet='x')
+        p.save(r5.path(p.OCI,R5_DAY),dict(plan,**changes))
+    write()
+    return write
+
+
+def test_r5_ladder_and_exits_equal_the_live_rule(store):
+    import json, random, subprocess
+    from tools import swing_live_r5 as r5
+    rnd=random.Random(5)
+    buys,sells=[],[]
+    for _ in range(300):
+        prior=rnd.randrange(100000,260000,100)
+        plan=dict(levels=sorted(rnd.sample(range(1,32),6)),weights=[rnd.randint(1,16) for _ in range(6)],
+            targets=rnd.choice([[],[3,5.5,7]]),stop=rnd.choice([2,5,7.5]),stopFrom=rnd.choice([1,6]),
+            hold=rnd.randint(2,10),exitAt=rnd.choice(['open','close']))
+        held=rnd.random()<.5
+        shares=rnd.randint(1,30) if held else 0
+        position=dict(anchor=prior+rnd.randrange(-9000,9000,100),stage=rnd.randint(1,6),sold=rnd.choice([0,0,1])) if held else None
+        cash=rnd.randrange(100_000,10_000_000)
+        allow=rnd.random()<.9
+        buys.append(dict(state=dict(cash=cash,shares=shares,position=position and dict(position,plan=plan)),
+            row=dict(priorCompleteClose=prior,allow=allow,plan=plan),live=dict(cash=cash,shares=shares,position=position and dict(position,r5=plan))))
+        sells.append(dict(plan=plan,avg=prior*.9+rnd.random(),stage=rnd.randint(1,6),sold=rnd.randint(0,2),shares=rnd.randint(1,60),age=rnd.randint(0,10)))
+    script="""import {restingBuys,exitTerms} from './tools/r5_paper.mjs';
+let text='';for await(const part of process.stdin)text+=part;
+const {buys,sells}=JSON.parse(text);
+console.log(JSON.stringify({buys:buys.map(r=>restingBuys(r.state,r.row)),sells:sells.map(({shares,age,...r})=>exitTerms(r,shares,age))}));"""
+    done=subprocess.run([p.NODE,'--input-type=module','-e',script],input=json.dumps(dict(buys=buys,sells=sells)),
+                        capture_output=True,text=True,check=True,cwd=Path(__file__).parent.parent)
+    paper=json.loads(done.stdout)
+    from tools.swing_live_policy import engine
+    costs=engine('costs')
+    assert paper['buys']==[r5.ladder(r['row'],r['live'],costs['fee'],costs['slip'])['buys'] for r in buys]
+    assert sum(map(len,paper['buys']))>300
+    assert paper['sells']==[r5.exits(r['plan'],avg=r['avg'],qty=r['shares'],stage=r['stage'],sold=r['sold'],age=r['age']) for r in sells]
+
+
+def test_r5_is_only_for_oci():
+    assert 'r5' in p.policies(p.OCI)
+    assert all('r5' not in p.policies(t) for t in p.SYMBOLS if t!=p.OCI)
+
+
+def test_r5_book_starts_on_its_first_plan_and_keeps_r4_as_comparison(tmp_path,r5_book,store,monkeypatch):
+    day=R5_DAY
+    ready(p.FIRST)
+    dest=p.folder(tmp_path,p.OCI)
+    prices(tmp_path,p.OCI,at(time='07:35'))
+    assert p.update(tmp_path,p.OCI,at(p.FIRST),None,store)['status']=='PREOPEN'
+    p.choose(tmp_path,p.OCI,'r5',1)
+    prices(tmp_path,p.OCI,at(day,'07:35'))
+    assert p.update(tmp_path,p.OCI,at(day,'08:49'),None,store)['reason']=='NO_PLAN'
+    assert not (dest/'days'/(day+'.json')).exists()
+    assert p.update(tmp_path,p.OCI,at(day),None,store)['status']=='PREOPEN'
+    book=p.read(dest/'r5.json')
+    assert (book['startedOn'],book['date'],book['net'],book['missingDecisions'])==(day,day,0,[])
+    frozen=p.read(dest/'days'/(day+'.json'))
+    assert frozen['decision']['allow'] is True and frozen['decision']['plan']['levels']==[5,7,9,12,16,20]
+    r5_book(status='WAIT')      # a later edit of the source cannot change the day
+    assert p.r5_decision(tmp_path,p.OCI,day,at(day,'10:12'))==frozen['decision']
+    assert watchlist.selected_report(tmp_path,p.OCI,day,at(day,'08:55'))=='PREOPEN'
+    attempt=(dest/'scheduled.json').read_bytes()
+    assert p.update(tmp_path,p.OCI,at(day),'r4',store,scheduled=True)['automatic'] is True
+    assert (dest/'scheduled.json').read_bytes()==attempt        # the selected book proves the hourly run
+    assert p.selection(tmp_path,p.OCI)['policy']=='r5'
+
+
+@pytest.mark.parametrize('change',[None,dict(weights=[50,50,10,10,10,10]),dict(completed='2026-12-24T08:55:00+09:00'),dict(recipe='other')])
+def test_r5_day_without_a_usable_plan_never_buys(tmp_path,r5_book,store,change):
+    from tools import swing_live_r5 as r5
+    r5.path(p.OCI,R5_DAY).unlink() if change is None else r5_book(**change)
+    p.choose(tmp_path,p.OCI,'r5',1)
+    p.update(tmp_path,p.OCI,at(R5_DAY),None,store)
+    book=p.read(p.folder(tmp_path,p.OCI)/'r5.json')
+    assert book['missingDecisions']==[R5_DAY]
+    assert book['fills']==[]
+    assert not watchlist.selected_report(tmp_path,p.OCI,R5_DAY,at(R5_DAY,'08:55'))
+
+
+@pytest.mark.parametrize('risk,action,allow',[('HIGH','ALLOW',False),('LOW','AVOID',False),('MEDIUM','WAIT',True)])
+def test_r5_paper_uses_the_same_morning_veto(tmp_path,r5_book,store,monkeypatch,risk,action,allow):
+    monkeypatch.setattr(p,'opinion',lambda *args:dict(answer=dict(action=action,risk=risk)))
+    assert p.r5_decision(tmp_path,p.OCI,R5_DAY,at(R5_DAY))['allow'] is allow
+
+
+def test_r5_paper_holds_new_buys_on_the_live_no_buy_dates(tmp_path,r5_book,store,monkeypatch):
+    from tools.swing_live_policy import Config
+    assert set(p.CALENDAR['noBuyDates'])==set(Config.no_buy_dates)
+    monkeypatch.setitem(p.CALENDAR['noBuyDates'],R5_DAY,'example')
+    assert p.r5_decision(tmp_path,p.OCI,R5_DAY,at(R5_DAY))['allow'] is False

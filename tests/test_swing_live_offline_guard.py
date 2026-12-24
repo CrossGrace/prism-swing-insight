@@ -386,6 +386,32 @@ def test_book_history_remains_immutable():
         books.check_tree({}, {}, date(2027, 1, 4))
 
 
+def test_only_the_chosen_r5_book_may_be_added(tmp_path):
+    from tools.selected_paper import choose
+    day = date(2026, 12, 28)
+    base = {'r4.json': 'old', 'selection.json': 'r4'}
+    current = {**base, 'r5.json': 'new', 'r5-status.json': 'new'}
+    extra = books.R5_BOOK['010060']
+    assert books.check_tree(base, current, day, extra=extra) == (2, 0)
+    for wrong in (dict(extra=frozenset()), dict(extra=books.R5_BOOK.get('005850', frozenset()))):
+        with fails('BOOKS_UNEXPECTED_ADDITION'):
+            books.check_tree(base, current, day, **wrong)
+    current['selection.json'] = 'r5'
+    with fails('BOOKS_HISTORY_EDITED'):
+        books.check_tree(base, current, day, extra=extra)
+    assert books.check_tree(base, current, day, extra=extra, chosen=True) == (2, 1)
+    assert not books.r5_chosen(tmp_path, '010060')
+    (tmp_path/'010060').mkdir()
+    (tmp_path/'symbols.json').write_text('{"010060": "OCI홀딩스"}')
+    choose(tmp_path, '010060', 'r4', 0)
+    assert not books.r5_chosen(tmp_path, '010060')
+    choose(tmp_path, '010060', 'r5', 1)
+    assert books.r5_chosen(tmp_path, '010060')
+    file = tmp_path/'010060/forward/selection.json'
+    file.write_text(file.read_text().replace('PAPER_ONLY', 'LIVE'))
+    assert not books.r5_chosen(tmp_path, '010060')
+
+
 def test_migration_provider_detects_unexpected_state(tmp_path):
     root = tmp_path / 'state'
     ticker = 'sample'
