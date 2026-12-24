@@ -348,6 +348,21 @@ class Executor:
         except (TypeError, KeyError, ValueError):
             return None
 
+    def quiet(self):
+        """No recent trade, but the connection works and the order book still moves. Not an outage.
+
+        It never allows an order. It only keeps the buys that are already resting.
+        """
+        now = self.clock()
+        try:
+            data = control(self.cfg.feed)
+            q = data['symbols'][self.cfg.ticker]
+            ages = [seconds(now, datetime.fromisoformat(x)) for x in (data['at'], q['bookAt'])]
+            return (data['version'] == 1 and data['connected'] is True and q['vi'] is False and q['halted'] is False
+                    and min(ages) >= -2 and ages[0] <= self.cfg.feed_age and ages[1] <= self.cfg.quote_age)
+        except (TypeError, KeyError, ValueError):
+            return False
+
     def order_quote_fresh(self, q, now):
         # quote() checks file and trade ages. Bound the time spent acting on that snapshot as well.
         try:
@@ -782,7 +797,7 @@ class Executor:
 
     def trade(self, q, now, minute):
         s, cfg = self.s, self.cfg
-        if q:
+        if q or self.quiet():
             self.feed_at = now
         try:
             gate = self.live_gate()
