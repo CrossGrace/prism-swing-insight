@@ -15,6 +15,16 @@ from playwright.sync_api import sync_playwright, expect
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from tools.watch_paper import daily_replay
 
+# True, or an error that names what reaches past the window. An overflow seen only once must leave a trace.
+FITS="""() => {
+  const page=document.documentElement;
+  if (page.scrollWidth<=innerWidth+1) return true;
+  const wide=[...document.querySelectorAll('body *')].map(e=>[e,Math.round(e.getBoundingClientRect().right)])
+    .filter(([,right])=>right>innerWidth+1).slice(0,12)
+    .map(([e,right])=>e.tagName.toLowerCase()+(e.getAttribute('class')?'.'+e.getAttribute('class').replace(/ /g,'.'):'')+' '+right);
+  throw Error(`page ${page.scrollWidth} is wider than the window ${innerWidth}: ${wide.join(', ')||'no element found'}`);
+}"""
+
 
 def verify_continuity(page,url,code):
     """Synthetic projection only. Exercise long books, including older fills and a skipped plan."""
@@ -99,13 +109,13 @@ def verify_continuity(page,url,code):
         expect(stats).to_contain_text('10,016,400원')
         expect(stats).to_contain_text('+0.16%')
         expect(stats).to_contain_text('41주')
-        assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+        assert page.evaluate(FITS)
         paper.get_by_role('button',name='다음 평가일').click()
         expect(picker).to_have_value(today)
         expect(paper.get_by_role('button',name='다음 평가일')).to_be_disabled()
         expect(stats).to_contain_text('0주')
         expect(marker).to_have_attribute('cx',end)
-        assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+        assert page.evaluate(FITS)
 
 
 def seed(root,save,ticker):
@@ -165,7 +175,6 @@ def verify(root):
                     elif r.method!='GET' or not r.url.startswith(url):
                         errors.append(r.method)
                 page.on('request',check_request)
-                fits='document.documentElement.scrollWidth<=innerWidth+1'
                 menu=['live-status','symbol','agentic-decision','market-intelligence','research']
                 symbols=page.locator('#symbol-tabs a')
                 for width in (1440,390,320):
@@ -190,7 +199,7 @@ def verify(root):
                     assert page.locator('.primary-nav a').evaluate_all('els=>els.map(e=>e.dataset.tabId)')==menu
                     boxes=[page.locator('.primary-nav a').nth(i).bounding_box() for i in range(5)]
                     assert len({round(b['y']) for b in boxes})==1 and all(b['height']>=44 and b['width']>=44 for b in boxes)
-                    assert boxes[-1]['x']+boxes[-1]['width']<=width and page.evaluate(fits)
+                    assert boxes[-1]['x']+boxes[-1]['width']<=width and page.evaluate(FITS)
                     # The records a fold hides are still one tap away.
                     page.locator('.run-records > summary').click()
                     expect(page.locator('.audit-consent')).to_be_hidden()
@@ -198,7 +207,7 @@ def verify(root):
                                     ('#/paper-policy/123456','#/symbol/123456/paper'),('#/market-intelligence/123456','#/market-intelligence')):
                         page.goto(url+old)
                         expect(page).to_have_url(url+new)
-                        assert page.evaluate(fits)
+                        assert page.evaluate(FITS)
                 # The market page needs no symbol and says what it could not read.
                 page.goto(url+'#/market-intelligence')
                 expect(page.locator('#symbol-tabs')).to_be_hidden()
@@ -239,10 +248,10 @@ def verify(root):
                     expect(page.locator('.sym-trade').first).to_have_attribute('aria-expanded','true')
                     expect(page.locator('.sym-detail:visible tbody tr')).to_have_count(2)
                     expect(page.locator('.sym-chart [data-side]')).to_have_count(2)
-                    assert page.evaluate(fits)
+                    assert page.evaluate(FITS)
                     page.get_by_role('button',name='실전투자',exact=True).click()
                     expect(page.locator('.sym-panel')).to_contain_text('실전 대상이 아닙니다')
-                    assert page.evaluate(fits)
+                    assert page.evaluate(FITS)
                 page.click('[data-tab-id="research"]')
                 expect(symbols).to_have_text(['OCI홀딩스','첫 기업','두번째 기업'])
                 symbols.last.click()
@@ -250,7 +259,7 @@ def verify(root):
                 expect(page.locator('.research-policies tbody tr')).to_have_count(1)
                 expect(page.locator('.research-policies')).to_contain_text('일봉 빠른 모의')
                 expect(page.locator('#content')).to_contain_text('이 종목은 아직 검증 대상이 아닙니다')
-                assert page.evaluate(fits)
+                assert page.evaluate(FITS)
                 # The chosen symbol stays chosen on the other pages and after a reload.
                 page.click('[data-tab-id="agentic-decision"]')
                 expect(page).to_have_url(url+'#/agentic-decision/'+ticker)
@@ -308,7 +317,7 @@ def verify(root):
                     day.locator('summary').click()
                     expect(day).to_contain_text('정기 판단 예시입니다.')
                     expect(day).to_contain_text('Luna 6 · max')
-                    assert page.evaluate(fits)
+                    assert page.evaluate(FITS)
                 assert not writes
                 setting=page.locator('.decision-model')
                 setting.locator('summary').click()
@@ -356,7 +365,7 @@ def verify(root):
                     # One valuation day has no line to draw: the notice replaces the lone dot.
                     expect(paper).to_contain_text('수익률 선은 두 번째 거래일부터 그립니다.')
                     expect(paper.locator('svg')).to_have_count(0)
-                    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+                    assert page.evaluate(FITS)
                 save(base+'r4-status.json',dict(current,status='MISSING',reason='NO_PLAN'))
                 page.clock.fast_forward(61000)
                 expect(paper).to_contain_text('갱신 보류')
