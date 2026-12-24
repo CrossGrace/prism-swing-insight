@@ -1,13 +1,12 @@
 """Orders the broker ended by itself: day orders that expired at the close and orders the exchange refused later."""
-from datetime import timedelta
-
 import pytest
 
 from tests.test_swing_live_auction_sell import holding, late, sales
-from tests.test_swing_live_executor import market, restart  # noqa: F401
+from tests.test_swing_live_executor import fake_live, market, restart  # noqa: F401
 from tests.test_swing_live_lost_answer import RESTING, acknowledge, closings, extra, lose, terminal, tomorrow, wait
 from tools import swing_live_executor as live
 from tools.swing_live_ledger import BUY, SELL, control
+from tools.swing_live_policy import R4
 
 
 # Expired at the close
@@ -121,3 +120,88 @@ def test_a_halted_day_with_an_expired_order_can_be_released(market, monkeypatch)
     acknowledged = tomorrow(market, ex, 9, 0)
     wait(market, acknowledged, 10)
     assert not acknowledged.s.qty and not acknowledged.s.halt
+
+
+# Refused by the exchange after the broker had accepted the order
+
+def refuse_rest(ex, monkeypatch, side, times=1, partly=False):
+    """The exchange refuses the next orders of this side, at once or after a partial fill."""
+    submit = ex.broker.submit
+
+    def send(*order):
+        nonlocal times
+        ref = submit(*order)
+        if order[0] == side and times:
+            times -= 1
+            book = ex.broker._sync() if partly else ex.broker._load()
+            o = book['orders'][-1]
+            o.update(rejected=o['remaining'], remaining=0)
+            live.save(ex.broker.path, book)
+        return ref
+    monkeypatch.setattr(ex.broker, 'submit', send)
+
+
+@pytest.mark.parametrize('filled', [0, 20])
+def test_a_refused_sale_is_decided_again_after_the_usual_pause(market, monkeypatch, filled):  # noqa: F811
+    ex = holding(market, monkeypatch, exit=None)
+    refuse_rest(ex, monkeypatch, SELL, partly=bool(filled))
+    market.tick(ex, 148000, bidQty1=filled or 100)
+    assert [o.state for o in sales(ex)] == ['accepted']
+    market.tick(ex, 148000)
+    first = market.now
+    assert closings(ex.ledger)[-1] == ('cancelled' if filled else 'rejected', 'REFUSED') and ex.s.qty == 41-filled and ex.ok
+    wait(market, ex, 8)
+    assert len(sales(ex)) == 1
+    wait(market, ex, 6)
+    assert [o.qty for o in sales(ex)] == [41, 41-filled] and (sales(ex)[1].at-first).total_seconds() == 10
+    assert not ex.s.qty and not ex.s.halt
+    assert restart(market, ex).s.orders.keys() == ex.s.orders.keys()
+
+
+def test_three_refused_sales_halt(market, monkeypatch):  # noqa: F811
+    ex = holding(market, monkeypatch, exit=None)
+    refuse_rest(ex, monkeypatch, SELL, times=9)
+    wait(market, ex, 60)
+    assert ex.s.halt['reason'] == 'ORDER_REJECTED' and [o.state for o in sales(ex)] == ['rejected']*3
+    status = control(ex.folder/'status.json')
+    assert status['openOrders'] == [] and status['halt']
+
+
+def test_refused_buys_end_the_buys_and_never_the_sale(market, monkeypatch):  # noqa: F811
+    ex, _ = fake_live(market, monkeypatch, R4)
+    refuse_rest(ex, monkeypatch, BUY, times=99)
+    wait(market, ex, 20, 182600)
+    refused = [o for o in ex.s.orders.values() if o.state == 'rejected']
+    assert refused and refused == list(ex.s.orders.values()) and ex.ok and not ex.s.halt
+    assert ex.rejected(BUY) is (len(refused) >= 3)
+
+
+def test_an_unanswered_sale_that_was_refused_is_closed_at_once(market, monkeypatch):  # noqa: F811
+    ex = holding(market, monkeypatch, exit=None)
+    refuse_rest(ex, monkeypatch, SELL)
+    sent = lose(ex, monkeypatch, accepted=True)
+    market.tick(ex, 148000)
+    assert ex.s.unresolved
+    market.tick(ex, 148000)
+    assert closings(ex.ledger)[-1] == ('rejected', 'REFUSED') and ex.ok
+    wait(market, ex, 14)
+    assert not ex.s.qty and not ex.s.halt and len(sent) == 2
+
+
+def test_a_refused_order_of_nobody_changes_nothing(market, monkeypatch):  # noqa: F811
+    ex = holding(market, monkeypatch, exit=None)
+    extra(ex, monkeypatch, side=SELL, qty=5, filled=0, amount=0, remaining=0, rejected=5)
+    wait(market, ex, 20, 158000)
+    assert ex.ok and not ex.s.halt
+    wait(market, ex, 4)
+    assert not ex.s.qty
+
+
+def test_a_refusal_found_the_next_morning(market, monkeypatch):  # noqa: F811
+    ex = holding(market, monkeypatch, exit=None)
+    refuse_rest(ex, monkeypatch, SELL)
+    market.tick(ex, 148000)
+    nxt = tomorrow(market, ex, 9, 0)
+    wait(market, nxt, 10)
+    assert closings(live.Ledger(ex.folder, ex.ledger.book, market.clock))[-1][1] == 'REFUSED'
+    assert not nxt.s.qty and not nxt.s.halt

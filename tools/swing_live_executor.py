@@ -282,8 +282,10 @@ def match_orders(ledger, rows, now, cfg, final=False, closed=False):
         if not o.live:
             continue
         if final or not r['remaining']:
-            ours = final or closed or o.cancel_at       # day orders end by themselves after the close
-            ledger.log('closed', id=o.id, state='cancelled', reason='EXPIRED' if final or closed else 'REQUESTED' if ours else 'EXTERNAL')
+            refused = r.get('rejected')                 # by the exchange, after the broker had accepted it
+            ours = refused or final or closed or o.cancel_at        # day orders end by themselves after the close
+            ledger.log('closed', id=o.id, state='rejected' if refused and not o.filled else 'cancelled',
+                       reason='REFUSED' if refused else 'EXPIRED' if final or closed else 'REQUESTED' if ours else 'EXTERNAL')
             if not ours:
                 problems.append('EXTERNAL_CANCEL')
         elif o.cancel and seconds(now, o.cancel_at) >= (30 if o.cancel == 'accepted' else 5):
@@ -766,8 +768,12 @@ class Executor:
             sellable = held
         # The list can arrive after the close although it was asked for before. Allow the broker's clock five seconds.
         seen = self.clock()+timedelta(seconds=5)
+        s, known = self.s, len(self.ledger.events)
         problems = match_orders(self.ledger, rows, now, self.cfg, final, seen.hour*60+seen.minute >= self.close)
-        s = self.s
+        for side in {s.orders[e['id']].side for e in self.ledger.events[known:] if e.get('reason') == 'REFUSED'}:
+            self.after[side] = now+timedelta(seconds=10)        # like a refusal at submit
+            if side == SELL and self.rejected(SELL):
+                self.halt('ORDER_REJECTED')
         if self.settle(self.ledger, rows, (held, sellable), problems, now):
             problems.append('ORDER_UNKNOWN')
         if not s.unresolved and held != s.qty:

@@ -68,13 +68,15 @@ def daily_order(row, requested=0, day=None):
     check(qty > 0 and (missing == 0 or remaining == 0 and missing > 0
                        and (missing <= requested or day is not None and ended(day))), 'quantities')
     check((amount > 0) == (filled > 0), 'fill_amount')
-    check(not rejected, 'rejected_order')
+    # No refused order has ever been seen here. Assumed: rjct_qty is the part the exchange refused after KIS had
+    # accepted the order, it ends the order (nothing remains) and cncl_cfrm_qty does not repeat it. Anything else stops.
+    check(not rejected or filled+rejected == qty, 'rejected_order')
     check(row['ord_dvsn_cd'] == '00' and limit > 0, 'non_limit_order')
     check((amount <= filled * limit if side == 'buy' else amount >= filled * limit), 'fill_price')
     stamp = row['ord_tmd']
     check(len(stamp) == 6 and datetime.strptime(stamp, '%H%M%S').strftime('%H%M%S') == stamp, 'time')
     return dict(ref=ref, side=side, qty=qty, limit=limit, filled=filled,
-                amount=amount, remaining=remaining, time=stamp)
+                amount=amount, remaining=remaining, rejected=rejected, time=stamp)
 
 
 def daily_orders(get, ticker, day):
