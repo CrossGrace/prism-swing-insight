@@ -259,8 +259,10 @@ def last_live(root, day, *, warnings=None):
         if data['mode'] == LIVE:
             if ledger.state.halt:
                 raise ValueError('unresolved halt')
-            if data.get('failing') is True and not ledger.state.session:
-                continue        # it never started that day, so the record before it still stands
+            # Nothing was traded or measured that day, so the record before it still stands. Figures without
+            # a session mean that the ledger was lost. Such a day is never skipped.
+            if not ledger.state.session and data['pnl']['total'] is None:
+                continue
             return check_prior_halts(root, data, ledger.state)
         if data['mode'] == PRACTICE:
             if real:

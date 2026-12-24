@@ -198,6 +198,30 @@ def test_the_daily_check_uses_the_record_before_it(market, monkeypatch):  # noqa
         swing_preflight.last_live(root, day)
 
 
+@pytest.mark.parametrize('before', [bought, finished])
+def test_a_day_without_a_session_does_not_stop_buying_for_good(market, monkeypatch, before):  # noqa: F811
+    """The executor ran, but no session opened. Its empty record used to answer NO_GO on every later day."""
+    ex = before(market, monkeypatch)
+    nxt = tomorrow(market, ex)
+    monkeypatch.setattr(nxt, 'look', lambda now: None)     # no plan for today
+    nxt.row = None
+
+    def unreadable(*args, **kwargs):
+        raise OSError
+    monkeypatch.setattr(live.pointb_local, 'prices', unreadable)
+    assert nxt.step() is False
+    status = control(nxt.folder/'status.json')
+    assert not nxt.s.session and status['mode'] == 'LIVE' and 'failing' not in status and status['pnl']['total'] is None
+    day = (market.now+timedelta(days=1)).date().isoformat()
+    record = swing_preflight.last_live(market.cfg.root, day)
+    assert record['date'] == ex.day and swing_preflight.loss_limit(record, day, None)[0] is True
+    live.save(nxt.folder/'status.json', dict(status, pnl=dict(status['pnl'], total=0)))      # its ledger is missing
+    assert swing_preflight.last_live(market.cfg.root, day)['date'] == nxt.day
+    nxt.ledger.log('halt', reason='MISMATCH')
+    with pytest.raises(ValueError):
+        swing_preflight.last_live(market.cfg.root, day)
+
+
 @pytest.mark.parametrize('before,held', [(bought, True), (ordered, None), (finished, False)])
 def test_the_dashboard_reads_the_record(market, monkeypatch, before, held):  # noqa: F811
     _, status = failing(market, monkeypatch, before)
