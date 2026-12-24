@@ -20,7 +20,7 @@ from mi_service.store import KST, digest, encode, require
 from tools import swing_health as h
 from tools import pointb_local, swing_live_r5
 from tools.pointb_local import save
-from tools.swing_live_approval import STANDING, active_since, approve, interactive, invalidate, private, publish_authority, revoke, standing
+from tools.swing_live_approval import STANDING, active_since, approve, chosen, interactive, invalidate, private, publish_authority, revoke, standing
 from tools.swing_live_broker import NotSubmitted, PracticeBroker
 from tools.swing_live_ledger import (BUY, LIVE, PRACTICE, SELL, Ledger, State, books, control, exposed, finished_trial,
                                      previous)
@@ -72,10 +72,12 @@ def approval(folder, now, ticker):
         pct = a['emergencyStopPct']
         require(pct is None or type(pct) in (float, int) and 0 < pct < 30)
         active_since(folder.parent, now, a['at'])
+        below = a.get('noNewBuyBelowMa200', False)
+        require(below is False or below is True and a['version'] == 2)
         if a['version'] == 2:
             require(a['policy'] in LADDERS)
             cfg = Config(root=folder.parent, ticker=ticker, policy=a['policy'], no_buy_dates=tuple(a['noBuyDates']),
-                         emergency_stop_pct=pct)
+                         emergency_stop_pct=pct, no_new_buy_below_ma200=below)
             consent = standing(cfg, now)
             require(a['standing'] == digest(consent) and a['binding'] == consent['binding']
                     and datetime.fromisoformat(consent['at']) <= datetime.fromisoformat(a['at']))
@@ -405,7 +407,7 @@ class Executor:
             UNTRACKED_FILES=os.environ.get('PRISM_SWING_UNTRACKED') == '1',
             DECISION=not self.valid_decision(), DAY_LOSS='DAY' in s.hits, TOTAL_LOSS='TOTAL' in s.hits,
             EXECUTOR_ERROR='ERROR' in s.hits, REVIEWED='REVIEWED' in s.hits,
-            DATE=self.day in s.session['noBuyDates'], EXITED=s.exited,
+            DATE=self.day in s.session['noBuyDates'], MA200=s.session.get('belowMa200', False) is not False, EXITED=s.exited,
             HOURS=not self.opened <= minute <= self.last, PNL_UNKNOWN=s.session['openingTotal'] is None,
             SELLING=bool(s.exit or s.open(SELL) or s.position and s.position['sold'])).items() if on]
 
@@ -554,12 +556,24 @@ class Executor:
                         emergencyStopPct=(old.session['emergencyStopPct'] if managing else
                                           arm['emergencyStopPct'] if arm else self.cfg.emergency_stop_pct),
                         noBuyDates=arm['noBuyDates'] if arm else list(self.cfg.no_buy_dates),
+                        **(dict(belowMa200=self.below_ma200(now)) if arm and arm.get('noNewBuyBelowMa200') else {}),
                         **(dict(key=self.row['key'] if self.row else None) if self.policy == R5 else {}), **costs)
         if stop:
             self.ledger.log('halt', reason=stop)
             self.notify = True
             invalidate(self.cfg.root, self.clock(), stop)
         return True
+
+    def below_ma200(self, now):
+        """Whether the previous official close is below its 200-session average. None, when unknown, blocks buys too."""
+        from tools import r5_packet, watch_prices
+        try:
+            rows = r5_packet.daily(self.cfg.ticker, self.calendar(now)[0], now, watch_prices.HOME/'market')
+            closes = [row[4] for row in rows[-200:]]
+            return closes[-1]*200 < sum(closes) if len(closes) == 200 else None
+        except Exception as exc:
+            self.note('ma200', error=type(exc).__name__)
+            return None
 
     # Account truth
 
@@ -1148,7 +1162,8 @@ def freeze(cfg, path, now, account, policy, cash, held, price, again, consent=No
     require(path.parent.name == now.date().isoformat() and not os.path.lexists(cfg.root/'KILL'))
     snapshot = dict(version=1, date=path.parent.name, at=now.isoformat(), ticker=cfg.ticker, policy=policy,
                     capitalCap=cash+held*price, cash=cash, qty=held, price=price, binding=account,
-                    reapproved=again, noBuyDates=list(cfg.no_buy_dates), emergencyStopPct=cfg.emergency_stop_pct)
+                    reapproved=again, noBuyDates=list(cfg.no_buy_dates), emergencyStopPct=cfg.emergency_stop_pct,
+                    noNewBuyBelowMa200=cfg.no_new_buy_below_ma200)
     if consent:
         snapshot.update(version=2, standing=digest(consent))
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1232,6 +1247,7 @@ def main(argv=None):
     sub.add_parser('acknowledge')
     allow = sub.add_parser('approve')
     allow.add_argument('--policy', choices=LADDERS, default=R4)
+    allow.add_argument('--no-new-buy-below-ma200', action='store_true')
     for p in (run, arm, allow, sub.add_parser('prepare')):
         p.add_argument('--emergency-stop-pct', type=float)
         p.add_argument('--no-buy-dates', default=','.join(Config.no_buy_dates))
@@ -1256,7 +1272,8 @@ def main(argv=None):
     dates = tuple(sorted(set(Config.no_buy_dates).union(d for d in args.no_buy_dates.split(',') if d)))
     for d in dates:
         require(datetime.fromisoformat(d).date().isoformat() == d)
-    cfg = replace(Config(), emergency_stop_pct=width, no_buy_dates=dates)
+    cfg = replace(Config(), emergency_stop_pct=width, no_buy_dates=dates,
+                  no_new_buy_below_ma200=getattr(args, 'no_new_buy_below_ma200', False))
 
     def clock():
         return datetime.now(KST)
@@ -1273,6 +1290,7 @@ def main(argv=None):
             interactive()
         elif os.path.lexists(cfg.root/STANDING[policy]):
             try:
+                cfg = chosen(cfg)
                 standing(cfg, clock())
             except (OSError, ValueError, KeyError, TypeError):
                 invalidate(cfg.root, clock(), 'CONFIG_OR_REVOKED')

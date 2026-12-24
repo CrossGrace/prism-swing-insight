@@ -1,22 +1,21 @@
 """Everything the R5 morning session sees: one stock's own history as numbers, without its name, dates or prices.
 
-The research run of 2026-12-23 used the same calculation, so the live question is the question that was studied.
-Only sessions before the decision day are used. Prices, dips and minutes are required. A missing flow, market or
-US block is written as MISSING and never guessed.
+The research run of 2026-12-23 used the same calculation. Prices, flow and indices are the broker's, read from DB1; US
+closes are the public series. docs/R5_POLICY_ko.md lists what changed from the Naver sources of the first version.
+Only sessions before the decision day are used. All but the US block and the foreign ownership ratio is required.
+Those two are written as MISSING and never guessed.
 """
-import ast
 from datetime import date, timedelta
 import json
 import math
 from pathlib import Path
-import re
 import statistics as st
-from urllib.request import ProxyHandler, Request, build_opener
 
-from mi_service.dbv1.core import Store
-from mi_service.store import instant, require
+from mi_service.dbv1.core import Store, check
+from mi_service.store import instant, local_day, require
+from tools import watch_inputs
 
-FIRST = '20240201'      # start of the studied price history
+FIRST = '2024-02-01'    # start of the studied price history
 US = Path.home()/'.local/state/prism-display-fred'
 MISSING = 'MISSING'
 LAGS = dict(SP500=1, NASDAQCOM=1, VIXCLS=1, DGS2=2, DGS10=2, DEXKOUS=8)     # days until a value was public
@@ -30,51 +29,54 @@ def pct(a, b):
     return 100*(a/b-1)
 
 
-def dashed(d):
-    return f'{d[:4]}-{d[4:6]}-{d[6:]}'
+# Sources. Each returns only rows before the decision day, as DB1 knew them at `at`.
 
+def daily(ticker, previous, at, home):
+    """Unadjusted daily bars through `previous`. The newest receipt answers, whichever store holds it.
 
-def get(url, encoding='utf-8'):
-    with build_opener(ProxyHandler({})).open(Request(url, headers={'User-Agent': 'Mozilla/5.0'}), timeout=15) as f:
-        return f.read(4_000_000).decode(encoding, 'replace')
-
-
-# Sources. Each returns only rows before `day`.
-
-def daily(ticker, day):
-    text = get('https://api.finance.naver.com/siseJson.naver?symbol='+ticker+'&requestType=1&startTime='+FIRST
-               + '&endTime='+day.replace('-', '')+'&timeframe=day')
-    rows = [[dashed(x[0]), *x[1:6]] for x in ast.literal_eval(re.sub(r'\s+', ' ', text).strip())[1:]]
-    rows = [x for x in rows if x[0] < day]      # today's unfinished row must not fail the checks below
-    require(rows == sorted(rows) and len({x[0] for x in rows}) == len(rows))
-    require(all(type(v) in (int, float) and math.isfinite(v) for x in rows for v in x[1:]) and all(x[4] > 0 for x in rows))
+    KIS reports the last after-hours trade as the close until the next morning. So the last close must equal the
+    closing auction, which only the collection of the next morning gives.
+    """
+    from tools.watch_prices import WIRE, close_info
+    cutoff, found = instant(at.isoformat()), {}
+    for root in (home, home.parents[1]/'prism-minute-archive/market'):
+        store = Store(root)
+        with store.read() as db:
+            for row in db.execute("""SELECT b.end,b.available,b.ohlcv,r.body FROM db1_bars b JOIN db1_raw r USING(id)
+                    WHERE b.symbol=? AND b.interval='1d' AND b.origin='receipt' AND b.available<=? AND b.written<=?
+                    ORDER BY b.available,b.rowid""", (ticker, cutoff, cutoff)):
+                day = local_day(row['end'])
+                if FIRST <= day <= previous and (day not in found or row['available'] >= found[day]['available']):
+                    found[day] = row
+        if root == home:
+            sessions, watch = [s.date for s in store.cal.sessions if FIRST <= s.date <= previous], store
+    check(sessions and sessions[-1] == previous and set(sessions) == set(found), 'DB1_DAILY_MISSING')
+    rows = []
+    for day in sessions:
+        raw = json.loads(found[day]['body'])
+        # The collectors set aside the year-end ex-dividend day (02). Its trades are normal trades.
+        check(found[day]['ohlcv'] or (raw['flng_cls_code'], raw['prtt_rate'], raw['mod_yn'], raw['revl_issu_reas'])
+              == ('02', '0.00', 'N', ''), 'DB1_DAILY_EXCLUDED')
+        rows.append([day, *(int(raw[k]) for k in WIRE)])
+    check(all(x > 0 for row in rows for x in row[1:]), 'DB1_DAILY_VALUE')
+    check(close_info(watch, ticker, previous, cutoff, rows[-1][4])['closeStatus'] == 'MATCH', 'DB1_CLOSE_NOT_CONFIRMED')
     return rows
 
 
-def flow(ticker, day):
-    """Up to the night update the list for a coming day shows the last session's volume as '-'. The plain list has it."""
-    names = dict(volume='accumulatedTradingVolume', foreign='foreignerPureBuyQuant', institution='organPureBuyQuant',
-                 person='individualPureBuyQuant')
-    out = {}
-    for query in ('&bizdate='+day.replace('-', ''), ''):
-        rows = json.loads(get(f'https://m.stock.naver.com/api/stock/{ticker}/trend?pageSize=60{query}'))
-        for x in rows:
-            require(x['itemCode'] == ticker)
-            if dashed(x['bizdate']) >= day:
-                continue
-            raw = {k: x[name].replace(',', '').replace('+', '') for k, name in names.items()}
-            held = x['foreignerHoldRatio'].rstrip('%')
-            if '-' not in (held, *raw.values()):
-                out.setdefault(dashed(x['bizdate']), dict({k: int(v) for k, v in raw.items()}, foreignPct=float(held)))
-        if len(out) == len(rows):
-            break
-    return dict(sorted(out.items())[-60:])
+def flow(ticker, days, volumes, saved):
+    """Net buying of `days`. The ownership ratio is None on days without one."""
+    held = saved(ticker, 'foreignPct')
+    names = dict(foreign='foreignQty', institution='institutionQty', person='individualQty')
+    values = {k: saved(ticker, name) for k, name in names.items()}
+    check(all(day in x for x in values.values() for day in days), 'DB1_FLOW_STALE')
+    return {day: dict({k: int(x[day]) for k, x in values.items()}, volume=volumes[day],
+                      foreignPct=float(held[day]) if day in held else None) for day in days}
 
 
-def index(code, day):
-    text = get(f'https://fchart.stock.naver.com/sise.nhn?symbol={code}&timeframe=day&count=420&requestType=0', 'euc-kr')
-    rows = [x.split('|') for x in re.findall(r'item data="([^"]+)"', text)]
-    return [[dashed(d), *map(float, v)] for d, *v in rows if dashed(d) < day]
+def index(code, days, saved):
+    values = saved(code, 'close')
+    check(all(day in values for day in days), 'DB1_INDEX_STALE')
+    return [[day, float(values[day])] for day in days]
 
 
 def rates(day, at, root=US):
@@ -108,20 +110,22 @@ def recent_minutes(ticker, at, home):
 
 
 def load(ticker, day, previous, at, home):
-    rows = daily(ticker, day)
-    require(rows and rows[-1][0] == previous)
-    data, missing = dict(daily=rows, minutes=recent_minutes(ticker, at, home)), []
-    for name, read in dict(flow=lambda: flow(ticker, day), kospi=lambda: index('KOSPI', day),
-                           kosdaq=lambda: index('KOSDAQ', day), fred=lambda: rates(day, at)).items():
-        try:
-            data[name] = read()
-            if name in ('kospi', 'kosdaq'):
-                require(len(data[name]) >= 61 and data[name][-1][0] == previous)
-            if name == 'flow':
-                require(previous in data[name] and sum(x[0] in data[name] for x in rows[-20:]) == 20)
-        except Exception as exc:
-            data[name] = None
-            missing.append(name+':'+type(exc).__name__)
+    """Stops with a DB1 code when the collection of this morning is not complete. No plan means no new buy."""
+    check(previous < day, 'DB1_DATE')
+    rows = daily(ticker, previous, at, home)
+    days = [x[0] for x in rows]
+
+    def saved(symbol, item):
+        return watch_inputs.read(Store(home), symbol, item, previous, at)
+    data = dict(daily=rows, minutes=recent_minutes(ticker, at, home),
+                flow=flow(ticker, days[-20:], {x[0]: x[5] for x in rows}, saved),
+                kospi=index('KOSPI', days[-61:], saved), kosdaq=index('KOSDAQ', days[-61:], saved))
+    missing = [] if all(x['foreignPct'] is not None for x in data['flow'].values()) else ['foreignPct']
+    try:
+        data['fred'] = rates(day, at)
+    except Exception as exc:
+        data['fred'] = None
+        missing.append('fred:'+type(exc).__name__)
     return data, missing
 
 
@@ -194,23 +198,24 @@ def flows(rows, saved):
     return dict(meaning='net buying as % of traded volume', foreignLast5=[net([x], 'foreign') for x in fl[-5:]],
                 institutionLast5=[net([x], 'institution') for x in fl[-5:]], foreign20=net(fl, 'foreign'),
                 institution20=net(fl, 'institution'), person20=net(fl, 'person'),
-                foreignOwnershipChange20=r(fl[-1]['foreignPct']-fl[0]['foreignPct']))
+                foreignOwnershipChange20=MISSING if None in (fl[0]['foreignPct'], fl[-1]['foreignPct'])
+                else r(fl[-1]['foreignPct']-fl[0]['foreignPct']))
 
 
 def market(xs):
-    z = [x[4] for x in xs]
+    z = [x[1] for x in xs]
     return dict(daily=[r(pct(b, a)) for a, b in zip(z[-11:], z[-10:])], return20=r(pct(z[-1], z[-21])),
                 return60=r(pct(z[-1], z[-61])), vsMa20=r(pct(z[-1], sum(z[-20:])/20)),
                 vsMa60=r(pct(z[-1], sum(z[-60:])/60)), rsi14=r(rsi(z), 0))
 
 
 def markets(rows, kospi, kosdaq):
-    km, c = {x[0]: x[4] for x in kospi}, [x[4] for x in rows]
+    km, c = dict(kospi), [x[4] for x in rows]
     pair = [(pct(b[4], a[4]), pct(km[b[0]], km[a[0]])) for a, b in zip(rows[-61:], rows[-60:]) if a[0] in km and b[0] in km]
     mx, my = st.mean(p[1] for p in pair), st.mean(p[0] for p in pair)
     return dict(KOSPI=market(kospi), KOSDAQ=market(kosdaq),
                 beta60=r(sum((a-my)*(b-mx) for a, b in pair)/(sum((b-mx)**2 for _, b in pair) or 1)),
-                relative20=r(pct(c[-1], c[-21])-pct(kospi[-1][4], kospi[-21][4])))
+                relative20=r(pct(c[-1], c[-21])-pct(kospi[-1][1], kospi[-21][1])))
 
 
 def overseas(fred):

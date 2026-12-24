@@ -232,7 +232,10 @@ def static_check(root, old, new, now):
             date.fromisoformat(d).isoformat() == d for d in dates) and
             dates == sorted(set(dates)) and set(Config.no_buy_dates) <= set(dates), 'STANDING_DATES')
     require(width is None or type(width) in (int, float) and 0 < width < 30, 'STANDING_STOP')
-    cfg = Config(root=root, policy=policy, no_buy_dates=tuple(dates), emergency_stop_pct=width)
+    below = record['rules'].get('noNewBuyBelowMa200', False)
+    require(type(below) is bool, 'STANDING_MA200')
+    cfg = Config(root=root, policy=policy, no_buy_dates=tuple(dates), emergency_stop_pct=width,
+                 no_new_buy_below_ma200=below)
     consent = standing(cfg, now)
     require(isinstance(consent.get('binding'), str) and
             re.fullmatch(r'[a-f0-9]{64}', consent['binding']), 'STANDING_BINDING')

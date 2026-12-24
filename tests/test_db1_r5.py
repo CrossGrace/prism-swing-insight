@@ -9,7 +9,7 @@ from mi_service.locate import locate
 from tests.test_db1 import OCI, SL, CHART, bar, quiet
 from tests.test_swing_live_executor import market  # noqa: F401
 from tests.test_swing_live_r5 import ANSWER, r5_market, quotes_until, rows, write_plan  # noqa: F401
-from tools import db1, r5_packet, r5_session, swing_health, swing_live_executor as live, swing_live_r5, swing_preflight
+from tools import db1, r5_packet, r5_session, swing_health, swing_live_executor as live, swing_live_r5, swing_preflight, watch_inputs
 from tools import watch_prices as w
 from tools.swing_live_ledger import BUY, SELL
 
@@ -17,6 +17,10 @@ DAYS = ('2026-12-16', '2026-12-17', '2026-12-18')
 ENTRY, MONDAY = DAYS[-1], '2026-12-21'
 SEEN = '2026-12-19T00:00:00.000000+00:00'
 MORNING = datetime.fromisoformat(MONDAY+'T08:20:00+09:00')
+
+
+def calendar_days(n):
+    return [(datetime.fromisoformat(ENTRY)-timedelta(days=n-1-i)).date().isoformat() for i in range(n)]
 
 
 @pytest.fixture(params=['old places', 'DB1'])
@@ -39,6 +43,9 @@ def state(tmp_path, monkeypatch, place):
         labels = w.labels(store.cal.session(day), SEEN)
         w.append(store, OCI, '1m', [(day, [t, 1000+i, 1010+i, 990+i, 1000+i+n % 5, 10+n]) for n, t in enumerate(labels)], SEEN)
         w.append(store, OCI, '1d', [(day, dict(bar(1000+i), stck_bsop_date=day.replace('-', '')))], SEEN)
+    monkeypatch.setattr(watch_inputs, 'now', lambda: '2026-12-20T22:30:00.000000+00:00')     # Monday 07:30
+    watch_inputs.keep(store, [(symbol, item, day, str(100+i)) for i, day in enumerate(calendar_days(61)) for symbol, item in (
+        ('KOSPI', 'close'), ('KOSDAQ', 'close'), *((OCI, x) for x in (*watch_inputs.HELD, 'foreignPct')))], ENTRY)
     paper = state/'prism-agent-db1/paper'
     (paper/'prices').mkdir(parents=True, mode=0o700)
     (paper/'prices'/(ENTRY+'.json')).write_text(json.dumps([['151900', 1, 1, 1, 176000.0, 1]]))
@@ -94,16 +101,10 @@ def test_the_morning_session_writes_the_same_plan(state, monkeypatch, tmp_path):
     monkeypatch.setattr(swing_live_r5, 'HOME', state/'prism-r5')
     monkeypatch.setattr(r5_session, 'stamp', lambda: MONDAY+'T08:22:00+09:00')
     monkeypatch.setattr(swing_live_r5, 'RECIPE', 'm/1/1/own/1/c3/six/own')
-    daily = rows()[-300:]
-    daily = [[(datetime.fromisoformat(ENTRY)-timedelta(days=len(daily)-1-i)).date().isoformat(), *x[1:]]
-             for i, x in enumerate(daily)]
+    daily = [[day, *x[1:]] for day, x in zip(calendar_days(300), rows())]
     monkeypatch.setattr(r5_packet, 'daily', lambda *a: daily)
     us = r5_packet.rates(MONDAY, MORNING, state/'prism-display-fred')
     monkeypatch.setattr(r5_packet, 'rates', lambda *a: us)
-
-    def offline(*a):
-        raise OSError('no network')
-    monkeypatch.setattr(r5_packet, 'get', offline)
 
     def asking(folder, evidence, model, effort):
         folder.mkdir(parents=True)
@@ -116,7 +117,8 @@ def test_the_morning_session_writes_the_same_plan(state, monkeypatch, tmp_path):
     assert plan['priorClose'] == 1006 and plan['status'] == 'ALLOW'
     # The minute part is computed from the store and does not fall back to a missing block.
     data, missing = r5_packet.load(OCI, MONDAY, ENTRY, MORNING, w.HOME/'market')
-    assert len(missing) == 3 and 'fred' not in ''.join(missing)
+    assert missing == [] and 'MISSING' not in packet.values()
+    assert data['kospi'][-1] == [ENTRY, 160.0] and data['flow'][ENTRY]['foreignPct'] == 160
     assert packet == json.loads(json.dumps(r5_packet.build(data)))
     assert not (state/'prism-agent-db1/prism-r5').exists()
 

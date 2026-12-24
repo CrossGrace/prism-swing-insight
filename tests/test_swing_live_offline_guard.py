@@ -546,6 +546,7 @@ def test_standing_options_are_revalidated_without_real_state(monkeypatch, tmp_pa
         policy: str = 'r4'
         no_buy_dates: tuple = ('2026-12-25',)
         emergency_stop_pct: float | None = None
+        no_new_buy_below_ma200: bool = False
     record = dict(rules=dict(noBuyDates=['2026-12-25', '2027-01-04'], emergency=8))
     calls, active = [], dict(policy='r4', file='standing.json')
     def private(path):
@@ -569,6 +570,12 @@ def test_standing_options_are_revalidated_without_real_state(monkeypatch, tmp_pa
     cfg, _ = guard.static_check(tmp_path, 'a'*40, 'b'*40, moment('2027-01-04T16:00:00'))
     assert cfg.policy == 'r4' and cfg.no_buy_dates == ('2026-12-25', '2027-01-04') and cfg.emergency_stop_pct == 8
     assert calls == [cfg]
+    record['rules']['noNewBuyBelowMa200'] = True
+    assert guard.static_check(tmp_path, 'a'*40, 'b'*40, moment('2027-01-04T16:00:00'))[0].no_new_buy_below_ma200
+    record['rules']['noNewBuyBelowMa200'] = 1
+    with fails('STANDING_MA200'):
+        guard.static_check(tmp_path, 'a'*40, 'b'*40, moment('2027-01-04T16:00:00'))
+    record['rules'].pop('noNewBuyBelowMa200')
     record['rules']['noBuyDates'] = []
     with fails('STANDING_DATES'):
         guard.static_check(tmp_path, 'a'*40, 'b'*40, moment('2027-01-04T16:00:00'))
