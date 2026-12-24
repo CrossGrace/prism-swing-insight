@@ -101,6 +101,43 @@ def test_new_heartbeat_does_not_refresh_a_missing_or_stale_trade(received):
     assert 'live.feed' in a.feed(AT)
 
 
+def test_the_first_trade_of_the_day_has_two_minutes_to_arrive():
+    def look(clock, **change):
+        at = datetime.fromisoformat(DAY+'T'+clock+'+09:00')
+        a.save(a.FEED, {**dict(connected=True, at=at.isoformat(), symbols={a.h.OCI:dict(receivedAt=None,tradeAt=None)},
+                               session=dict(date=DAY, open='09:00', continuousEnd='15:20', close='15:30')), **change})
+        return list(a.feed(at))
+    assert look('09:00:00') == look('09:01:59') == []
+    assert look('08:59:59') == look('09:02:00') == ['live.feed']
+    assert look('09:00:30', connected=False) == look('09:00:30', session=None) == ['live.feed']
+    late = dict(date=DAY, open='10:00', continuousEnd='15:20', close='15:30')
+    assert look('10:01:00', session=late) == [] and look('09:01:00', session=late) == ['live.feed']
+
+
+def test_recovery_is_not_held_by_the_hourly_limit(sent):
+    send = lambda msg: not sent.append(msg)
+    assert a.update({'health.archive': '보관소'}, AT, send)
+    for i in range(1, a.HOURLY_LIMIT):
+        assert a.update({'health.archive': '보관소', 'health.disk': f'디스크 {i}'}, AT+timedelta(minutes=i), send)
+    assert len(sent) == a.HOURLY_LIMIT
+    # A new routine fault still waits. The announced one is closed at once.
+    outcome = {}
+    now = AT+timedelta(minutes=10)
+    assert a.update({'health.disk': '디스크 5', 'health.storage': '저장소'}, now, send, outcome=outcome)
+    assert len(sent) == a.HOURLY_LIMIT+1 and '[복구]' in sent[-1] and '저장소' not in sent[-1]
+    assert outcome['limited'] and a.load()['suppressed'][-1]['keys'] == ['health.storage']
+    assert set(a.load()['active']) == {'health.disk'}
+
+
+def test_recovery_waits_while_the_channel_is_failing(sent):
+    assert a.update({'health.archive': '보관소'}, AT, lambda _: True)
+    fail = lambda msg: sent.append(msg)
+    for i in range(1, 12):
+        a.update({}, AT+timedelta(minutes=i), fail)
+    assert len(sent) == a.HOURLY_LIMIT-1
+    assert a.load()['suppressed'][-1]['keys'] == ['health.archive']
+
+
 def test_failed_alert_needs_explicit_test_before_recovery(sent):
     assert a.test(AT, lambda _: True)
     assert not a.update({"live": "오류입니다."}, AT, lambda _: False)
