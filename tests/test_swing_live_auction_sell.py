@@ -132,6 +132,7 @@ def test_nothing_is_sent_without_every_condition(market, monkeypatch, fault):  #
     elif fault == 'halt':
         ex.ledger.log('halt', reason='MISMATCH')
     elif fault == 'unresolved':
+        monkeypatch.setattr(live, 'NOT_LISTED_SPAN', {SELL: 3600})      # no proof yet that the broker never got it
         ex.ledger.log('intent', id='sell-7', side=SELL, stage=None, qty=1, limit=150000, plan=1, reason='STOP')
     elif fault == 'mismatch':
         monkeypatch.setattr(ex.broker, 'holdings', lambda: (40, 40))

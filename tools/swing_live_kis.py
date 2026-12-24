@@ -4,7 +4,7 @@ Never retry a POST. A transport error or incomplete acknowledgement has unknown
 outcome. Querying the broker again is the executor's only recovery path.
 """
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import json
 from urllib.request import Request
 
@@ -42,7 +42,16 @@ def cancellations(rows):
     return orders, requests
 
 
-def daily_order(row, requested=0):
+def ended(day):
+    """Whether the day orders of this day have ended for certain, two minutes after the close like the final check."""
+    now = datetime.now(h.KST)
+    if day != now.date().isoformat():
+        return day < now.date().isoformat()
+    close = datetime.fromisoformat(f"{day}T{h.calendar_info(now)[1]['close']}:00+09:00")
+    return now >= close+timedelta(minutes=2)
+
+
+def daily_order(row, requested=0, day=None):
     """Use cumulative amounts, never infer fills from an acknowledgement."""
     check(row.get('excg_id_dvsn_cd', row.get('excg_id_dvsn_Cd')) == 'KRX', 'unexpected_venue')
     ref = reference(row['ord_gno_brno'], row['odno'])
@@ -53,17 +62,21 @@ def daily_order(row, requested=0):
         h.number(row[k]) for k in ('ord_qty', 'ord_unpr', 'tot_ccld_qty', 'tot_ccld_amt',
                                    'rmn_qty', cancel_key, 'rjct_qty'))
     # Shares that vanished from a finished order are withdrawn only if a cancel asked for at least that many.
+    # After the close they expired. How KIS reports that has never been seen, so it needs no confirmed quantity either.
     # The balance is compared separately, so a fill reported late still shows up as a position mismatch.
     missing = qty-filled-remaining-cancelled-rejected
-    check(qty > 0 and (missing == 0 or remaining == 0 and 0 < missing <= requested), 'quantities')
+    check(qty > 0 and (missing == 0 or remaining == 0 and missing > 0
+                       and (missing <= requested or day is not None and ended(day))), 'quantities')
     check((amount > 0) == (filled > 0), 'fill_amount')
-    check(not rejected, 'rejected_order')
+    # No refused order has ever been seen here. Assumed: rjct_qty is the part the exchange refused after KIS had
+    # accepted the order, it ends the order (nothing remains) and cncl_cfrm_qty does not repeat it. Anything else stops.
+    check(not rejected or filled+rejected == qty, 'rejected_order')
     check(row['ord_dvsn_cd'] == '00' and limit > 0, 'non_limit_order')
     check((amount <= filled * limit if side == 'buy' else amount >= filled * limit), 'fill_price')
     stamp = row['ord_tmd']
     check(len(stamp) == 6 and datetime.strptime(stamp, '%H%M%S').strftime('%H%M%S') == stamp, 'time')
     return dict(ref=ref, side=side, qty=qty, limit=limit, filled=filled,
-                amount=amount, remaining=remaining, time=stamp)
+                amount=amount, remaining=remaining, rejected=rejected, time=stamp)
 
 
 def daily_orders(get, ticker, day):
@@ -75,7 +88,7 @@ def daily_orders(get, ticker, day):
     check(isinstance(rows, list) and all(r['pdno'] == ticker and r['ord_dt'] == stamp for r in rows),
           'daily_scope')
     rows, requested = cancellations(rows)
-    orders = [daily_order(r, requested.get((int(r['odno']), r['sll_buy_dvsn_cd']), 0)) for r in rows]
+    orders = [daily_order(r, requested.get((int(r['odno']), r['sll_buy_dvsn_cd']), 0), day) for r in rows]
     check(len({int(o['ref'][1]) for o in orders}) == len(orders), 'ambiguous_order')
     return orders
 

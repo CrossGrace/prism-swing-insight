@@ -31,9 +31,9 @@ OPENING = timedelta(minutes=2)      # The first trade of the day may take this l
 STALE = timedelta(minutes=5)
 RECONCILE_DELAY = timedelta(minutes=2)
 CRITICAL = frozenset(('live', 'live.halt', 'live.limit', 'live.order', 'live.reconcile',
-                      'live.stale', 'live.error'))
+                      'live.stale', 'live.error', 'live.failing', 'live.unmanaged'))
 # Evaluated only during the session, so they disappear at the close without being fixed.
-SESSION_ONLY = frozenset(('live.feed', 'live.stale', 'live.executor', 'live.reconcile_pending'))
+SESSION_ONLY = frozenset(('live.feed', 'live.stale', 'live.executor', 'live.reconcile_pending', 'live.unmanaged'))
 # One day's record. It is sent once that day, and its absence is not a recovery.
 ONCE = frozenset(('preflight', 'daily.review', 'daily.read', 'live.unsold'))
 JOB_FAILED = ' 작업이 실패했습니다.'
@@ -500,6 +500,11 @@ def executor(at, trading):
             data['mode'] == 'HALTED' and isinstance(data['halt'], dict)
             and str(data['halt'].get('reason')).startswith('[연습]'))
         name = '연습 실행기' if practice else '실전 실행기'
+        if data.get('failing') is True:     # Written instead of a normal record. Nothing below was measured.
+            held = data['position']
+            return {'live.failing': name+'가 오류로 시작하지 못해 자동 매도가 돌고 있지 않습니다. '+(
+                '기록상 보유한 주식이 없습니다.' if held is None else '기록상 보유한 주식이 있습니다.' if held.get('qty')
+                else '주식을 보유하고 있는지도 확인하지 못했습니다.')+' 증권사 앱에서 보유와 주문을 직접 확인하십시오.'}
         found = {}
         if data['mode'] == 'HALTED' or data['halt'] is not None:
             found['live.halt'] = name+'가 정지했습니다. 대시보드에서 사유를 확인하십시오.'
@@ -508,7 +513,7 @@ def executor(at, trading):
         if 'EXECUTOR_ERROR' in data.get('buyBlocks', []):
             found['live.error'] = name+'가 반복 오류로 매수를 멈췄습니다. 잔고 대조 후 매도만 허용합니다.'
         if 'BUY_REJECTED' in data.get('buyBlocks', []):
-            found['live.rejected'] = name+'의 매수 주문이 여러 번 거절되어 오늘 신규 매수를 멈췄습니다. 매도는 계속합니다.'
+            found['live.rejected'] = name+'의 매수 주문이 여러 번 거절되거나 증권사에 접수되지 않아 오늘 신규 매수를 멈췄습니다. 매도는 계속합니다.'
         if data['limits']['hit'] is not None:
             found['live.limit'] = name+'가 손실 한도에 걸렸습니다.'
         if data.get('unsold') is True:      # Absent in records written by the old version.
@@ -521,12 +526,14 @@ def executor(at, trading):
         if any(str(o['state']).lower() == 'unknown' for o in data['openOrders']):
             found['live.order'] = name+'의 주문 결과를 확인하지 못했습니다.'+(
                 ' 모의 주문 기록을 확인하십시오.' if practice else ' 증권사 앱에서 주문을 확인하십시오.')
+        if trading and data['mode'] == 'LIVE' and data.get('capitalCap', 0) is None and data['position']:
+            found['live.unmanaged'] = name+'가 오늘 보유분 관리를 시작하지 못해 자동 매도가 돌고 있지 않습니다. 증권사 앱에서 보유와 주문을 직접 확인하십시오.'
         if trading and not recent(data['at'], at, STALE):
             found['live.stale'] = name+' 기록이 멈췄습니다.'
         if trading:
             found.update(feed(at))
         return found
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, AttributeError):
         return {'live': '실행기 상태를 읽지 못했습니다.'}
 
 

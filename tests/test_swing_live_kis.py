@@ -7,6 +7,8 @@ import pytest
 
 from tools import swing_live_kis as k
 
+ENDED = k.ended
+
 
 @pytest.fixture
 def broker(monkeypatch):
@@ -24,6 +26,7 @@ def broker(monkeypatch):
                                                             loans=0, unpaid=0, credit=0, cmaLoan=0))
     monkeypatch.setattr(k.h, 'inquire_balance', lambda *a: dict(output1=[dict(pdno=k.h.OCI, hldg_qty='3',
         loan_amt='0', ord_psbl_qty='2')], output2=[dict(tot_loan_amt='0')]))
+    monkeypatch.setattr(k, 'ended', lambda day: False)      # these answers are from trading hours
     return k.KisBroker(k.h.OCI)
 
 
@@ -103,7 +106,7 @@ def test_account_changed(broker, monkeypatch):
 def test_reconciliation_and_cancel(broker):
     broker._api.get.return_value = dict(output1=[row()])
     assert broker.orders('2026-12-23') == [dict(ref=['1', '2'], time='095959', limit=2000, qty=4,
-                                                 amount=1999, filled=1, remaining=3, side='buy')]
+                                                 amount=1999, filled=1, remaining=3, rejected=0, side='buy')]
     assert broker.holdings() == (3, 2)
     broker._api.get.return_value = dict(output=[row()])
     broker.authorize = lambda: False  # kill still allows withdrawal of the matched resting buy
@@ -196,6 +199,46 @@ def test_unexplained_cancel_rows_block(broker, rows):
     broker._api.get.return_value = dict(output1=rows)
     with pytest.raises(ValueError):
         broker.orders('2026-12-23')
+
+
+@pytest.mark.parametrize('now,close,usable', [
+    ('2026-12-23T15:31:59', '15:30', False), ('2026-12-23T15:32:00', '15:30', True),
+    ('2026-12-23T16:31:59', '16:30', False), ('2026-12-24T08:50:00', '15:30', True)])
+def test_a_rest_may_disappear_without_a_reason_only_after_the_close(broker, monkeypatch, now, close, usable):
+    clock = Mock(wraps=k.datetime)
+    clock.now.return_value = k.datetime.fromisoformat(now+'+09:00')
+    monkeypatch.setattr(k, 'datetime', clock)
+    monkeypatch.setattr(k, 'ended', ENDED)
+    monkeypatch.setattr(k.h, 'calendar_info', lambda at: (None, dict(close=close), None))
+    broker._api.get.return_value = dict(output1=[row(rmn_qty='0')])
+    if usable:
+        order, = broker.orders('2026-12-23')
+        assert (order['filled'], order['remaining']) == (1, 0)
+    else:
+        with pytest.raises(ValueError):
+            broker.orders('2026-12-23')
+    broker._api.get.return_value = dict(output1=[row(rmn_qty='1')])     # part of it still rests
+    with pytest.raises(ValueError):
+        broker.orders('2026-12-23')
+
+
+@pytest.mark.parametrize('answer,refused', [
+    (dict(tot_ccld_qty='0', tot_ccld_amt='0', rmn_qty='0', rjct_qty='4'), 4),
+    (dict(rmn_qty='0', rjct_qty='3'), 3),                               # one share was filled before
+    (dict(rmn_qty='3', rjct_qty='3'), None),                            # refused and still resting
+    (dict(rmn_qty='1', rjct_qty='2'), None),
+    (dict(rmn_qty='0', rjct_qty='3', cncl_cfrm_qty='3'), None),         # counted twice
+    (dict(rmn_qty='0', rjct_qty='2', cncl_cfrm_qty='1'), None),
+    (dict(rmn_qty='0', rjct_qty='4'), None)])
+def test_a_refused_order_is_reported_only_when_the_quantities_add_up(broker, answer, refused):
+    # Synthetic: no refused order has been seen in a real answer yet.
+    broker._api.get.return_value = dict(output1=[row(**answer)])
+    if refused is None:
+        with pytest.raises(ValueError):
+            broker.orders('2026-12-23')
+    else:
+        order, = broker.orders('2026-12-23')
+        assert (order['rejected'], order['remaining'], order['filled']) == (refused, 0, 4-refused)
 
 
 def test_post_is_never_retried(broker):
