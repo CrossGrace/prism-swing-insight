@@ -121,7 +121,8 @@ def order_rig(tmp_path):
     ex.watch, ex.buy_blocks = lambda q: None, lambda minute: []
     ex.ledger = SimpleNamespace(state=SimpleNamespace(
         session={'binding': 'synthetic'}, ended=False, halt=None, qty=1, open=lambda *a: []))
-    q = dict(receivedAt=clock().isoformat(), readAt=clock().isoformat(), price=1000, vi=False, halted=False)
+    q = dict(receivedAt=clock().isoformat(), readAt=clock().isoformat(), price=1000, bid1=999, ask1=1001,
+             vi=False, halted=False)
     ex.quote = lambda: q
     ex.order_quote = q
     return ex, clock, q
