@@ -99,7 +99,7 @@ test('the status page lists every symbol with its line and paper result, and nam
   const links=ui.content.all().filter(el=>el.className==='symbol-row');
   assert.deepEqual(links.map(el=>el.href),['#/symbol/010060','#/symbol/005930','#/symbol/005850']);
   assert.match(links[0].textContent,/OCI홀딩스.*실전 R5.*90원.*-10\.00%.*모의 R5 수익률 미확인.*최근 시세 수집에 실패했습니다.*장전 판단 누락/s);
-  assert.match(links[0].textContent,/12\/21 시간외 포함 · 정규장 91원/);
+  assert.match(links[0].textContent,/가격은 시간외 거래 포함 · 정규장 종가 91원/);
   assert.match(links[1].textContent,/삼성전자.*모의투자만.*110원.*\+10\.00%.*모의 S1 -11\.00%.*12\/21 종가 · 모의 07\/09 시작/s);
   // Nothing saved reads as unknown, never as zero.
   assert.match(links[2].textContent,/미확인.*등락 미확인.*모의투자 기록 없음.*종가 미확인.*저장된 시세를 읽지 못했습니다/s);

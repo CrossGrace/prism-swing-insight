@@ -266,8 +266,9 @@ function renderSymbols({add,panel},first) {
       }
       const paper=add(link,'span',null,'symbol-paper'), p=row.paper;
       add(paper,'b',p?'모의 '+p.policy.toUpperCase()+' '+(p.net===null?'수익률 미확인':signed(p.net)):'모의투자 기록 없음');
-      add(paper,'small',[row.date?row.date.slice(5).replace('-','/')+(row.regular?' 시간외 포함 · 정규장 '+won(row.regular):' 종가'):'종가 미확인',
+      add(paper,'small',[row.date?row.date.slice(5).replace('-','/')+(row.regular?'':' 종가'):'종가 미확인',
         p?.start && '모의 '+p.start.slice(5).replace('-','/')+' 시작'].filter(Boolean).join(' · '));
+      if(row.regular) add(link,'small','가격은 시간외 거래 포함 · 정규장 종가 '+won(row.regular),'symbol-note');
       const issues=[{collect:'최근 시세 수집에 실패했습니다. 이전 저장값입니다.',missing:'저장된 시세를 읽지 못했습니다.'}[row.error],
         p?.noPlan?'모의: 장전 판단 누락':p && paperStates[p.status] && '모의: '+paperStates[p.status]].filter(Boolean);
       if(issues.length) add(link,'small',issues.join(' · '),'mi-warning');

@@ -183,6 +183,8 @@ def verify(root):
                     expect(rows.last).to_contain_text('모의투자만')
                     expect(rows.last).to_contain_text('저장된 시세를 읽지 못했습니다')
                     expect(rows.last).to_have_attribute('href','#/symbol/123456')
+                    # A long line on the right must not squeeze the name into a column of single letters.
+                    assert min(rows.locator('.symbol-name').evaluate_all('els=>els.map(e=>e.offsetWidth)'))>=100
                     expect(page.locator('#content').locator('button,input,select')).to_have_count(0)
                     # Five items on one line, each at least a finger wide.
                     assert page.locator('.primary-nav a').evaluate_all('els=>els.map(e=>e.dataset.tabId)')==menu
@@ -260,7 +262,8 @@ def verify(root):
                 expect(rows).to_have_count(3)
                 expect(rows.last).to_contain_text('모의투자 기록 없음')
                 # The stored daily close may hold an after-hours trade, so the regular close stands beside it.
-                expect(rows.last).to_contain_text('시간외 포함 · 정규장 12,345원')
+                expect(rows.last).to_contain_text('시간외 거래 포함 · 정규장 종가 12,345원')
+                assert min(rows.locator('.symbol-name').evaluate_all('els=>els.map(e=>e.offsetWidth)'))>=100
                 del registry[ticker]
                 save('symbols.json',registry)
                 page.goto(url+'#/agentic-decision/'+ticker)

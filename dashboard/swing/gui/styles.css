@@ -325,9 +325,9 @@ button.header-status { display:flex; align-items:center; gap:9px; min-width:0; m
 .symbol-row > span { min-width:0; }
 .symbol-row :is(b,small) { display:block; }
 .symbol-row b { font-size:15px; }
-.symbol-row small:not([class]) { color:var(--sub); }
+.symbol-row small:is(:not([class]),.symbol-note) { color:var(--sub); }
 .symbol-row small:is(.is-up,.is-down) { font-size:13px; font-weight:650; }
-.symbol-row > .mi-warning { grid-column:1/-1; }
+.symbol-row > small { grid-column:1/-1; }
 .symbol-price { text-align:right; }
 .symbol-line svg { height:38px; margin:0; }
 .symbol-paper { text-align:right; }
