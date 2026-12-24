@@ -72,6 +72,7 @@ def test_enroll_checks_local_and_private_dashboard(monkeypatch,tmp_path,capsys):
     watch.update(asOf='a',dailyStatus='COMPLETE',runs=[run])
     monkeypatch.setattr(w,'verify_render',lambda _:True)
     private_ok=False
+    daily=['2026-12-17','2026-12-18']
     def get(host,path):
         if path=='watchlist':
             return dict(items=[item])
@@ -79,6 +80,8 @@ def test_enroll_checks_local_and_private_dashboard(monkeypatch,tmp_path,capsys):
             raise ConnectionError()
         if path in w.ASSETS:
             return
+        if path=='symbol-chart?ticker='+ticker:
+            return dict(**item,daily=dict(rows=[[day,1,1,1,1,1] for day in daily]))
         return dict(view=path.split('=')[1].split('&')[0],ticker=ticker,watch=watch)
     monkeypatch.setattr(w,'dashboard_get',get)
     assert w.main()==1
@@ -90,6 +93,9 @@ def test_enroll_checks_local_and_private_dashboard(monkeypatch,tmp_path,capsys):
     monkeypatch.setattr(w,'verify_render',lambda _:False)
     assert w.main()==1 and 'CHARTS' in capsys.readouterr().out
     monkeypatch.setattr(w,'verify_render',lambda _:True)
+    last=daily.pop()
+    assert w.main()==1 and '"local": "symbol-chart"' in capsys.readouterr().out
+    daily.append(last)
     watch['dailyStatus']='GAP'
     assert w.main()==1 and 'PAPER_PENDING' in capsys.readouterr().out
     watch['dailyStatus']='COMPLETE'

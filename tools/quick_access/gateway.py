@@ -30,8 +30,8 @@ COOKIE = "__Host-prism"
 # The signed-in phone mirrors production, so a new page file needs no second allowlist. Reads only.
 # The shared proxy still serves the other modes and MCP, and it drops the owner header.
 ORIGIN = "http://127.0.0.1:8283"
-MIRROR = re.compile(r"/|/(?:gui|policy-lab)/[a-zA-Z0-9_./-]+|/api/gui/v1/(?:snapshot|health|watchlist|pipelines|symbol-days)")
-QUERIES = ("/api/gui/v1/snapshot", "/api/gui/v1/symbol-days")
+MIRROR = re.compile(r"/|/(?:gui|policy-lab)/[a-zA-Z0-9_./-]+|/api/gui/v1/(?:snapshot|health|watchlist|pipelines|symbol-(?:days|chart))")
+QUERIES = ("/api/gui/v1/snapshot", "/api/gui/v1/symbol-days", "/api/gui/v1/symbol-chart")
 TTL = 8 * 3600
 LOGIN = """<!doctype html><html lang="ko"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">

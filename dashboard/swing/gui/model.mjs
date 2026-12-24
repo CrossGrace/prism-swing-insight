@@ -1,4 +1,4 @@
-function weekStart(date) {
+export function weekStart(date) {
   const day = new Date(date);
   day.setUTCDate(day.getUTCDate() - (day.getUTCDay() + 6) % 7);
   return day.toISOString().slice(0, 10);
@@ -32,6 +32,7 @@ export function groupBars(minutes, frame) {
       last.high = Math.max(last.high, bar.high);
       last.low = Math.min(last.low, bar.low);
       last.close = bar.close;
+      if ('volume' in last) last.volume += bar.volume;
     }
   }
   return groups;
@@ -315,6 +316,36 @@ export function journalGroups(run) {
     }
   }
   return closed===settlements.length ? groups.reverse() : byDate();
+}
+
+// Trades from the first buy until nothing is held, newest first. Fills are oldest first and `cost` is their fee and tax.
+// null when the fills do not start from an empty account, so no trade gets a wrong result.
+export function roundTrips(fills) {
+  const trips=[];
+  let held=0, average=0;
+  for (const f of fills) {
+    if (!held) trips.push({rows:[],balances:[],paid:0,received:0});
+    const trip=trips.at(-1), amount=f.price*f.qty;
+    if (f.side==='buy') average=(average*held+amount)/(held+f.qty);
+    held+=f.side==='buy'?f.qty:-f.qty;
+    if (held<0) return null;
+    if (f.side==='buy') trip.paid+=amount+(f.cost??NaN); else trip.received+=amount-(f.cost??NaN);
+    trip.rows.push(f);
+    trip.balances.push(held);
+    trip.average=held?average:null;
+    const known=!held && Number.isFinite(trip.received-trip.paid);
+    Object.assign(trip,{closed:!held,pnl:known?trip.received-trip.paid:null,net:known?100*(trip.received/trip.paid-1):null});
+  }
+  return trips.reverse();
+}
+
+export function tripStats(trips) {
+  const nets=trips.filter(t=>t.closed).map(t=>t.net);
+  if (!nets.every(Number.isFinite)) return null;
+  const wins=nets.filter(n=>n>0), losses=nets.filter(n=>n<0), mean=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:null;
+  const avgWin=mean(wins), avgLoss=mean(losses);
+  return {count:nets.length,wins:wins.length,losses:losses.length,winRate:nets.length?100*wins.length/nets.length:null,
+    avgWin,avgLoss,payoff:avgWin && avgLoss?avgWin/-avgLoss:null};
 }
 
 // Group only observed sessions. Keep an exact date lookup so a holiday or a

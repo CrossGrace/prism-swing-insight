@@ -1,0 +1,385 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {once} from 'node:events';
+import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {DatabaseSync} from 'node:sqlite';
+import {liveBook,symbolChart} from '../server/handlers/symbol-chart.mjs';
+import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
+import {roundTrips,tripStats} from '../dashboard/swing/gui/model.mjs';
+import {chartView,lineChart,mountChart} from '../dashboard/swing/gui/chart.mjs';
+import {renderSymbol} from '../dashboard/swing/gui/symbol-view.mjs';
+
+// ---- the stores ----
+const stamp=(day,time='00:00')=>new Date(day+'T'+time+':00+09:00').toISOString().replace('Z','000+00:00');
+const dayOf=i=>new Date(Date.UTC(2023,0,2)+i*86400000).toISOString().slice(0,10);
+async function store(folder) {
+  await mkdir(folder,{recursive:true});
+  const db=new DatabaseSync(join(folder,'mi.sqlite3'));
+  db.exec(`CREATE TABLE db1_raw(id TEXT PRIMARY KEY,seen TEXT);
+    CREATE TABLE db1_bars(id TEXT,symbol TEXT,interval TEXT,origin TEXT,basis TEXT,start TEXT,end TEXT,ohlcv TEXT,confirmed INT,written TEXT,available TEXT)`);
+  let id=0;
+  return {close:()=>db.close(),save(day,close,at,{time,confirmed=1,ticker='005930',origin='receipt',basis='unadjusted',...values}={}) {
+    db.prepare('INSERT INTO db1_raw VALUES(?,?)').run(String(++id),stamp(at));
+    const start=stamp(day,time);
+    db.prepare('INSERT INTO db1_bars VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(String(id),ticker,time?'1m':'1d',origin,basis,start,
+      new Date(Date.parse(start)+(time?60000:86400000)).toISOString(),
+      JSON.stringify({open:String(close),high:String(close+1),low:String(close-1),close:String(close),volume:'5',...values}),confirmed,stamp(at),stamp(at));
+  }};
+}
+async function setup(t,names={'005930':'삼성전자','010060':'OCI홀딩스'}) {
+  const state=await mkdtemp(join(tmpdir(),'symbol-chart-')), root=join(state,'prism-watchlist');
+  t.after(()=>rm(state,{recursive:true,force:true}));
+  await mkdir(root);
+  await writeFile(join(root,'symbols.json'),JSON.stringify(names));
+  return {state,root,ask:(query,options)=>symbolChart(root,new URLSearchParams(query),{env:{},...options})};
+}
+
+test('daily bars come from both stores, newest receipt first, at most 750 and with their time',async t=>{
+  const {state,root,ask}=await setup(t);
+  const archive=await store(join(state,'prism-minute-archive/market')), watch=await store(join(root,'market'));
+  for(let i=0;i<760;i++) archive.save(dayOf(i),1000+i%7,dayOf(i+1));
+  // A later correction, a withdrawn bar, an adjusted copy and a malformed bar.
+  archive.save(dayOf(700),1111,dayOf(705));
+  watch.save(dayOf(759),1040,dayOf(761));
+  watch.save(dayOf(758),0,dayOf(761),{confirmed:0});
+  watch.save(dayOf(757),900,dayOf(762),{basis:'adjusted'});
+  watch.save(dayOf(760),1010,dayOf(761),{high:'1'});
+  archive.save(dayOf(759),1005,dayOf(760),{time:'09:00'});
+  archive.save(dayOf(759),1006,dayOf(760),{time:'09:02'});
+  watch.save(dayOf(759),1007,dayOf(761),{time:'09:02'});
+  archive.close(); watch.close();
+  const {status,body}=await ask({ticker:'005930'}), {rows,asOf}=body.daily, close=day=>rows.find(r=>r[0]===day)?.[4];
+  assert.equal(status,200);
+  assert.equal(rows.length,750);
+  assert.equal(rows.at(-1)[0],dayOf(759));
+  assert.ok(rows.every((r,i)=>!i || r[0]>rows[i-1][0]));
+  assert.equal(close(dayOf(700)),1111);
+  assert.equal(close(dayOf(759)),1040);
+  assert.equal(close(dayOf(757)),1000+757%7);
+  assert.equal(asOf,stamp(dayOf(761)));
+  assert.equal(body.minutesFrom,dayOf(759));
+  assert.equal(body.live,null);
+  assert.deepEqual(body.missing,[{part:'paper',reason:'EMPTY'}]);
+  const day=await ask({ticker:'005930',day:dayOf(759)});
+  assert.deepEqual(day.body.rows.map(r=>[r[0],r[4]]),[['09:00',1005],['09:02',1007]]);
+  assert.deepEqual((await ask({ticker:'005930',day:dayOf(3)})).body.rows,[]);
+  for(const query of [{},{ticker:'5930'},{ticker:'005930',day:'2026-02-30'},{ticker:'005930',day:''},{ticker:'005930',view:'x'}])
+    assert.equal((await ask(query)).status,400);
+  assert.equal((await ask({ticker:'000660'})).status,404);
+});
+
+test('a split cuts the older scale, and an empty store says what is missing',async t=>{
+  const {root,ask}=await setup(t);
+  assert.deepEqual((await ask({ticker:'005930'})).body.missing.map(m=>m.part+' '+m.reason),['daily EMPTY','minutes EMPTY','paper EMPTY']);
+  const watch=await store(join(root,'market'));
+  for(const [i,close] of [5000,5010,1000,1010].entries()) watch.save(dayOf(i),close,dayOf(9));
+  watch.close();
+  const {body}=await ask({ticker:'005930'});
+  assert.deepEqual(body.daily.rows.map(r=>r[4]),[1000,1010]);
+  assert.deepEqual(body.missing[0],{part:'daily',reason:'SPLIT',day:dayOf(2)});
+});
+
+test('real fills and orders keep no broker number, practice and unsent orders stay out',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'live-book-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const write=async(day,events,mode=0o600)=>{
+    await mkdir(join(root,day),{mode:0o700});
+    await writeFile(join(root,day,'events.jsonl'),events.map(e=>typeof e==='string'?e:JSON.stringify(e)).join('\n')+'\n',{mode});
+  };
+  const at=time=>'2026-01-05T'+time+':00+09:00', live={book:'LIVE/r5'};
+  await write('2026-01-05',[{...live,type:'session',at:at('08:55'),fee:0.001,tax:0.002},
+    {...live,type:'intent',at:at('09:01'),id:'secret-1',side:'buy',stage:1,limit:1000,qty:3,reason:null},
+    {...live,type:'accepted',at:at('09:01'),id:'secret-1',broker:'0000012345'},
+    {...live,type:'fill',at:at('09:02'),id:'secret-1',filled:1,amount:1000},
+    {...live,type:'fill',at:at('09:03'),id:'secret-1',filled:3,amount:2990},
+    {book:'DRY_RUN/r5',type:'intent',at:at('09:01'),id:'practice',side:'buy',stage:1,limit:1000,qty:9},
+    {...live,type:'intent',at:at('09:04'),id:'a',side:'buy',stage:2,limit:900,qty:1},{...live,type:'closed',at:at('09:05'),id:'a',state:'not_submitted'},
+    {...live,type:'intent',at:at('09:04'),id:'b',side:'buy',stage:2,limit:900,qty:1},{...live,type:'closed',at:at('09:05'),id:'b',state:'cancelled'},
+    {...live,type:'intent',at:at('10:00'),id:'c',side:'sell',stage:1,limit:1100,qty:3,reason:'TAKE'},
+    {...live,type:'fill',at:at('10:01'),id:'c',filled:3,amount:3300},'{"torn":\x18']);
+  await write('2026-01-06',[],0o644);
+  await write('2026-01-07',[]);
+  const book=await liveBook(root,'2026-01-06');
+  assert.doesNotMatch(JSON.stringify(book),/secret|12345|practice/);
+  assert.equal(book.from,'2026-01-05');
+  assert.deepEqual(book.unread,['2026-01-06']);
+  assert.deepEqual(book.fills.map(f=>[f.time,f.side,f.qty,f.price]),[['09:02','buy',1,1000],['09:03','buy',2,995],['10:01','sell',3,1100]]);
+  assert.ok(Math.abs(book.fills[2].cost-3300*0.003)<1e-9);
+  assert.deepEqual(book.orders.map(o=>[o.stage,o.side,o.state,o.filled]),[[1,'buy','FILLED',3],[2,'buy','CANCELLED',0],[1,'sell','FILLED',3]]);
+});
+
+test('account figures leave the server for the owner only',async t=>{
+  const {state,root}=await setup(t), at='2026-12-23T10:00:00+09:00';
+  const live=await mkdtemp('/tmp/symbol-live-');
+  t.after(()=>rm(live,{recursive:true,force:true}));
+  execFileSync('python3',['-B','-m','tools.swing_stage_fixtures','--scenario','holding','--at',at,live],
+    {cwd:fileURLToPath(new URL('../',import.meta.url)),env:{PATH:process.env.PATH,PRISM_DISABLE_SIGNAL_PUBLISH:'1',PYTHONDONTWRITEBYTECODE:'1'}});
+  const env={PRISM_LIVE_OCI_ROOT:join(live,'practice'),PRISM_FEED_ROOT:join(live,'feed')}, now=Date.parse(at);
+  const ask=(ticker,trusted)=>symbolChart(root,new URLSearchParams({ticker}),{env,trusted,now}).then(r=>r.body.live);
+  const own=await ask('010060',true), other=await ask('010060',false);
+  assert.equal(own.position.held,true);
+  assert.equal(own.book.fills.length,1);
+  assert.equal(own.synthetic,true);
+  assert.equal(other.restricted,true);
+  for(const key of ['position','pnl','book']) assert.equal(key in other,false,key);
+  assert.equal(await ask('005930',true),null);
+
+  // The route decides trust as the live status page does.
+  const keep={...process.env}, server=createLocalDashboardServer().listen(0,'127.0.0.1');
+  t.after(()=>{ server.close(); for(const key of ['PRISM_WATCH_ROOT','PRISM_LIVE_OCI_ROOT','PRISM_FEED_ROOT']) if(keep[key]===undefined) delete process.env[key]; else process.env[key]=keep[key]; });
+  Object.assign(process.env,{PRISM_WATCH_ROOT:root,...env});
+  await once(server,'listening');
+  const get=async(headers,method='GET')=>{ const r=await fetch('http://127.0.0.1:'+server.address().port+'/api/gui/v1/symbol-chart?ticker=010060',{method,headers}); return [r.status,await r.json()]; };
+  assert.equal((await get({},'POST'))[0],405);
+  assert.equal((await get({}))[1].live.restricted,true);
+  assert.equal((await get({'sec-fetch-site':'cross-site'}))[1].live.restricted,true);
+  for(const headers of [{'sec-fetch-site':'same-origin'},{'x-prism-owner':'1'}]) assert.equal('restricted' in (await get(headers))[1].live,false);
+  assert.ok(state);
+});
+
+// ---- trades ----
+const fill=(date,side,price,qty,cost=0,time='09:10')=>({date,time,side,price,qty,cost});
+test('split buys and sells become one round trip with costs, and a broken chain stays unknown',()=>{
+  const trips=roundTrips([fill('2026-01-05','buy',100,2,1),fill('2026-01-06','buy',90,2,1),fill('2026-01-07','sell',110,3,2),fill('2026-01-08','sell',110,1,1),
+    fill('2026-01-09','buy',100,1,0),fill('2026-01-09','sell',90,1,0),fill('2026-01-12','buy',50,4,0)]);
+  assert.deepEqual(trips.map(t=>[t.rows.length,t.closed]),[[1,false],[2,true],[4,true]]);
+  assert.deepEqual(trips[2].balances,[2,4,1,0]);
+  assert.equal(trips[2].pnl,440-3-(380+2));
+  assert.equal(trips[0].average,50);
+  assert.equal(trips[0].net,null);
+  const stats=tripStats(trips);
+  assert.deepEqual([stats.count,stats.wins,stats.losses,stats.winRate],[2,1,1,50]);
+  assert.ok(Math.abs(stats.avgLoss+10)<1e-9 && Math.abs(stats.payoff-stats.avgWin/10)<1e-9);
+  assert.equal(roundTrips([fill('2026-01-05','sell',100,1)]),null);
+  // A fill without a known cost gives no result instead of a better one.
+  assert.equal(tripStats(roundTrips([fill('2026-01-05','buy',100,1,null),fill('2026-01-06','sell',110,1)])),null);
+  assert.equal(tripStats([]).winRate,null);
+});
+
+// ---- the page ----
+class Element {
+  constructor(tag) { this.tag=tag; }
+  children=[]; attrs={}; dataset={}; own=''; hidden=false; clientWidth=354;
+  append(...items) { this.children.push(...items); }
+  replaceChildren(...items) { this.children=items; this.own=''; }
+  set textContent(v) { this.children=[]; this.own=String(v); }
+  get textContent() { return this.own+this.children.map(c=>c.textContent).join(' '); }
+  setAttribute(k,v) { this.attrs[k]=String(v); }
+  getBoundingClientRect() { return {left:0,top:0,width:this.clientWidth}; }
+  all() { return [this,...this.children.flatMap(c=>c.all())]; }
+  scrollIntoView() {}
+}
+const kit={add(parent,tag,text,name) { const el=new Element(tag); if(text!=null) el.textContent=text; if(name) el.className=name; parent.append(el); return el; },
+  button(parent,label,click) { const el=kit.add(parent,'button',label); el.onclick=click; return el; }};
+function browser(t,answers={}) {
+  const saved=['document','ResizeObserver','fetch'].map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)]);
+  t.after(()=>saved.forEach(([key,old])=>old?Object.defineProperty(globalThis,key,old):delete globalThis[key]));
+  globalThis.document={createElementNS:(_,tag)=>new Element(tag),hidden:true};
+  globalThis.ResizeObserver=class { observe() {} disconnect() {} };
+  const asked=[];
+  globalThis.fetch=async(url,options)=>{
+    asked.push([url,options.method]);
+    const found=Object.entries(answers).find(([part])=>url.includes(part))?.[1];
+    return {ok:!!found,status:found?200:503,headers:{get:()=>'application/json'},json:async()=>structuredClone(found)};
+  };
+  return asked;
+}
+const rows=Array.from({length:300},(_,i)=>{ const close=1190+Math.round(120*Math.sin(i/6)+20*Math.sin(i)); return [dayOf(i),close-5,close+20,close-20,close,1000+i%50]; });
+const bars=rows.map(([date,open,high,low,close,volume])=>({date,open,high,low,close,volume}));
+function chart(t,source,width=354) {
+  browser(t);
+  const box=new Element('div'), view=chartView(), picked=[];
+  box.clientWidth=width;
+  const own={...kit,add:(...a)=>Object.assign(kit.add(...a),{clientWidth:width})};
+  const ui=mountChart(own,box,view,{loadDay:async()=>[],onPick:f=>picked.push(f)});
+  ui.update({name:'시험',daily:bars,minutesFrom:null,fills:[],levels:[],splits:[],...source});
+  const all=test=>box.all().filter(test);
+  return {ui,view,box,picked,svg:()=>all(e=>e.tag==='svg')[0],over:name=>all(e=>e.attrs['data-overlay']===name),
+    at:key=>all(e=>key in e.attrs),button:name=>all(e=>e.tag==='button' && e.textContent===name)[0],
+    text:name=>all(e=>e.className===name)[0].textContent};
+}
+
+for(const width of [354,1150]) test('every overlay stays inside the picture and follows its button at '+width,t=>{
+  const c=chart(t,{levels:[{name:'손절',price:1050,color:'#000'}]},width);
+  assert.equal(c.over('ma').length,4);
+  assert.equal(c.over('rsi').length,0);
+  assert.match(c.text('chart-legend'),/120일 +[\d,]+/);
+  for(const [name,key] of [['구름대','cloud'],['추세선','trend'],['지지·저항','zone'],['거래 많은 가격','profile'],['RSI','rsi']]) {
+    assert.equal(c.button(name).attrs['aria-pressed'],'false');
+    c.button(name).onclick();
+    assert.equal(c.button(name).attrs['aria-pressed'],'true');
+    assert.ok(c.over(key).length,key);
+  }
+  // One panel below the volume at a time.
+  c.button('MACD').onclick();
+  assert.equal(c.button('RSI').attrs['aria-pressed'],'false');
+  assert.equal(c.over('rsi').length,0);
+  assert.equal(c.over('macd').length,2);
+  const height=+c.svg().attrs.height;
+  for(const el of [...c.over('macd'),...c.over('ma'),...c.over('cloud')]) for(const [,x,y] of el.attrs.d.matchAll(/[ML]([\d.-]+) ([\d.-]+)/g)) {
+    assert.ok(+x>=0 && +x<=width);
+    if(el.attrs['data-overlay']==='macd') assert.ok(+y>=0 && +y<=height);
+    else assert.match(el.attrs['clip-path'],/^url\(#chart-clip-\d+\)$/);
+  }
+  assert.doesNotMatch(JSON.stringify(c.box.all().map(e=>e.attrs)),/NaN|undefined|null/);
+  // Names of lines and zones never cover each other.
+  const heights=c.box.all().filter(e=>e.attrs.class==='chart-label' && e.attrs['data-overlay']).map(e=>+e.attrs.y).sort((a,b)=>a-b);
+  assert.ok(heights.length>2);
+  heights.slice(1).forEach((y,i)=>assert.ok(y-heights[i]>=13,heights.join()));
+  for(const name of ['이동평균','구름대','추세선','지지·저항','거래 많은 가격','MACD']) c.button(name).onclick();
+  assert.equal(c.box.all().filter(e=>['ma','cloud','trend','zone','profile','rsi','macd'].includes(e.attrs['data-overlay'])).length,0);
+});
+
+test('an indicator without enough bars is switched off and says why',t=>{
+  const c=chart(t,{daily:bars.slice(0,40)});
+  for(const name of ['구름대','MACD']) assert.equal(c.button(name).disabled,true);
+  assert.equal(c.button('RSI').disabled,false);
+  assert.match(c.text('chart-reason'),/구름대\(봉 52개 이상 필요\).*MACD\(봉 61개 이상 필요\).*40개/);
+  assert.match(c.text('chart-legend'),/60일 자료 부족/);
+  assert.equal(c.over('ma').length,2);
+});
+
+test('buys point up below the bar, sells point down above it, one mark per bar and side',t=>{
+  const fills=[fill(bars[290].date,'buy',1300,1),fill(bars[290].date,'buy',1290,3),fill(bars[295].date,'sell',1350,4),fill(bars[10].date,'buy',1,1)];
+  const c=chart(t,{fills,trade:{from:bars[290].date,to:bars[295].date,buy:1292.5,sell:1350}}), marks=c.at('data-side');
+  assert.deepEqual(marks.map(m=>m.attrs['data-side']),['buy','sell']);
+  const start=+c.svg().attrs['data-bars'], y=el=>+el.attrs.d.match(/^M[\d.]+ ([\d.]+)/)[1], tip=el=>+el.attrs.d.match(/l-?[\d.]+ (-?[\d.]+)/)[1];
+  assert.ok(start<300);
+  assert.ok(tip(marks[0])>0 && tip(marks[1])<0);
+  const [lowBar,highBar]=[290,295].map(i=>c.at('data-point').find(p=>+p.attrs['data-point']===i-(300-start)));
+  assert.ok(y(marks[0])>+lowBar.attrs.y+ +lowBar.attrs.height);
+  assert.ok(y(marks[1])<+highBar.attrs.y);
+  assert.match(marks[0].textContent,/매수 2건 · 4주 · 평균 1,293원/);
+  assert.equal(c.at('data-trade').length,1);
+  // In a week or month the marks move to the bar that holds the day.
+  c.button('주').onclick();
+  assert.equal(c.at('data-side').length,2);
+  assert.equal(c.svg().attrs['data-frame'],'week');
+});
+
+test('levels and the start line are drawn, a far level is counted at the edge',t=>{
+  const c=chart(t,{levels:[{name:'평균가',price:1300,color:'#111',strong:true},{name:'먼 값',price:99000,color:'#222'}],splits:[{date:bars[280].date,text:'시작'}]});
+  assert.deepEqual(c.at('data-level').map(e=>e.attrs['data-level']),['평균가']);
+  assert.equal(c.at('data-beyond')[0].attrs['data-beyond'],'1');
+  assert.match(c.at('data-beyond')[0].textContent,/화면 밖 1개 · 99,000원/);
+  assert.equal(c.at('data-split').length,1);
+});
+
+test('range, zoom, keys and drag share one window that survives a new filter',t=>{
+  const c=chart(t,{}), count=()=>+c.svg().attrs['data-bars'], key=k=>c.svg().onkeydown({key:k,preventDefault(){}});
+  c.button('전체').onclick();
+  assert.equal(count(),300);
+  c.button('3개월').onclick();
+  const three=count();
+  assert.ok(three>85 && three<95);
+  key('+');
+  assert.ok(count()<three);
+  const zoomed={...c.view};
+  c.ui.update({fills:[fill(bars[299].date,'buy',1300,1)],levels:[]});
+  assert.deepEqual([c.view.from,c.view.to],[zoomed.from,zoomed.to]);
+  key('Home');
+  assert.equal(c.view.from,bars[0].date);
+  c.ui.show(bars[100].date,bars[110].date);
+  assert.ok(c.view.from<=bars[100].date && c.view.to>=bars[110].date);
+  const before=c.view.from, event=x=>({pointerId:1,clientX:x,clientY:80,button:0});
+  c.svg().onpointerdown(event(100)); c.svg().onpointermove(event(200)); c.svg().onpointerup(event(200));
+  assert.ok(c.view.from<before);
+});
+
+test('one plain series draws zero, refuses bad rows and answers the reader',t=>{
+  browser(t);
+  const box=new Element('div'), seen=[], data=[1,-2,3].map((value,i)=>({date:dayOf(i),value}));
+  const line=lineChart(kit.add,box,data,{label:'수익률',zero:true,format:v=>v+'%',onSelect:r=>seen.push(r.date)});
+  assert.match(box.textContent,/3%.*2023-01-04/);
+  line.select(dayOf(1));
+  assert.match(box.textContent,/-2%/);
+  box.all().find(e=>e.tag==='svg').onkeydown({key:'Home',preventDefault(){}});
+  assert.deepEqual(seen,[dayOf(0)]);
+  const empty=new Element('div');
+  lineChart(kit.add,empty,[...data].reverse(),{label:'x'});
+  assert.equal(empty.textContent.trim(),'일별 기록 미확인');
+});
+
+const day=(date,net,extra)=>({date,close:1000,open:1000,high:1010,low:990,lastMinute:919,status:'MARKED',net,equity:1e7*(1+net/100),cash:9e6,shares:1,mark:1000,count:2,modelLabel:null,...extra});
+const book={start:dayOf(290),date:dayOf(292),asOf:stamp(dayOf(292)),cash:9e6,shares:1,equity:10100000,mark:1000,net:1,gaps:0,missingHours:0,count:3,
+  fills:[{date:dayOf(292),minute:600,side:'buy',price:1300,qty:1,cost:1},{date:dayOf(291),minute:600,side:'sell',price:1320,qty:2,cost:2},{date:dayOf(290),minute:545,side:'buy',price:1300,qty:2,cost:1}],
+  days:[day(dayOf(290),0.2),day(dayOf(291),0.5),day(dayOf(292),1)],missingDecisions:[],invalidDates:[]};
+const answer={ticker:'005930',name:'삼성전자',daily:{rows,asOf:stamp(dayOf(299),'20:00')},minutesFrom:null,live:null,missing:[{part:'minutes',reason:'EMPTY'}],
+  paper:{policy:'s1',revision:1,items:[{policy:'s1',status:'MARKED',at:stamp(dayOf(292)),revision:1,automatic:true,book},{policy:'r4',status:'MARKED',at:stamp(dayOf(292)),revision:1,book:{...book,net:-3,days:[...book.days.slice(0,2),{...book.days[2],net:-3}]}}]}};
+async function open(t,mode,answers,ticker='005930') {
+  const asked=browser(t,answers), root=new Element('div'), moves=[];
+  const view=renderSymbol(kit,root,{ticker,mode,symbols:[{ticker:'010060',name:'OCI홀딩스'},{ticker:'005930',name:'삼성전자'}],navigate:(...a)=>moves.push(a)});
+  t.after(()=>view.disconnect());
+  await new Promise(done=>setTimeout(done,20));
+  const find=(test)=>root.all().filter(test);
+  return {root,asked,moves,find,text:()=>root.textContent,button:name=>find(e=>e.tag==='button' && e.textContent.replace(/ +/g,' ')===name)[0]};
+}
+
+test('the page asks with GET only, keeps the filter in the address and shows the source time',async t=>{
+  const days={ticker:'005930',name:'삼성전자',days:[{date:dayOf(298),price:{close:1300,change:-1,volume:5},flow:{foreign:-10,institution:null},kospi:null,filings:{count:2}}],missing:[],sealed:[]};
+  const p=await open(t,'price',{'symbol-chart':answer,'symbol-days':days});
+  assert.ok(p.asked.every(([url,method])=>method==='GET' && url.startsWith('/api/gui/v1/')));
+  assert.match(p.text(),/종가 · 20:00 저장/);
+  assert.match(p.text(),/최근 거래일.*-1\.00%.*-10.*미확인.*2건/s);
+  assert.match(p.text(),/수급, 실적, 공시를 읽지 못했습니다/);
+  assert.match(p.text(),/저장된 분봉이 없어/);
+  p.button('모의투자').onclick();
+  p.button('OCI홀딩스').onclick();
+  assert.deepEqual(p.moves,[['005930','paper'],['010060','price']]);
+  assert.equal(p.find(e=>'data-side' in e.attrs).length,0);
+});
+
+test('an empty summary store says that nothing was collected yet',async t=>{
+  const p=await open(t,'price',{'symbol-chart':answer,'symbol-days':{ticker:'005930',days:[],missing:['days'],sealed:[]}});
+  assert.match(p.text(),/아직 모으기 전입니다/);
+});
+
+test('paper shows the leading book, its trades by round trip and the other books',async t=>{
+  const p=await open(t,'paper',{'symbol-chart':answer});
+  assert.match(p.text(),/S1 · 대표/);
+  assert.match(p.text(),/수익률 +\+1\.00%/);
+  assert.match(p.text(),/승률 +100\.00%.*1건 중 1건/s);
+  assert.match(p.text(),/평균 손실 +없음/);
+  assert.deepEqual(p.find(e=>'data-side' in e.attrs).map(e=>e.attrs['data-side']).sort(),['buy','buy','sell']);
+  const trips=p.find(e=>e.className==='sym-trade');
+  assert.equal(trips.length,2);
+  assert.match(trips[0].textContent,/보유 중/);
+  assert.match(trips[1].textContent,/\+1\.42%.*▲ 1회 1,300원.*▼ 1회 1,320원.*\+37원/s);
+  trips[1].onclick();
+  assert.equal(trips[1].attrs['aria-expanded'],'true');
+  assert.equal(p.find(e=>'data-trade' in e.attrs).length,1);
+  assert.equal(p.asked.length,1);                       // The replays of the past wait for the reader.
+  p.find(e=>e.tag==='button' && /^ ?R4/.test(e.textContent))[0].onclick();
+  assert.match(p.text(),/수익률.*-3\.00%/s);
+});
+
+test('a symbol without live trading says so and leads to paper',async t=>{
+  const p=await open(t,'live',{'symbol-chart':answer});
+  assert.match(p.text(),/실전 대상이 아닙니다/);
+  p.button('모의투자 보기').onclick();
+  assert.deepEqual(p.moves,[['005930','paper']]);
+});
+
+test('live draws average, stop and the six levels; a restricted reader sees no account',async t=>{
+  const stages=[1,2,3,4,5,6].map(stage=>({stage,level:stage,weight:10,price:1300-stage*10,state:stage===1?'FILLED':stage===2?'OPEN':'WAIT'}));
+  const live={state:'ok',today:dayOf(299),date:dayOf(299),at:stamp(dayOf(299)),mode:'LIVE',policy:'r5',
+    plan:{date:dayOf(299),held:false,status:'READY',anchor:1300,stop:5,stopFrom:6,hold:10,targets:[],stages},
+    position:{held:true,qty:3,avg:1290,stage:1,stopPrice:1225,day:1},pnl:{realized:0,unrealized:30,day:30,total:30},
+    book:{from:dayOf(298),fills:[{...fill(dayOf(299),'buy',1290,3,1),stage:1}],orders:[],unread:[]}};
+  const own={...answer,ticker:'010060',name:'OCI홀딩스',live};
+  const p=await open(t,'live',{'symbol-chart':own},'010060');
+  const drawn=p.find(e=>'data-level' in e.attrs).map(e=>e.attrs['data-level']);
+  assert.deepEqual(drawn.sort(),['1차','2차','3차','4차','5차','6차','손절','평균가'].sort());
+  assert.match(p.text(),/1차 1,290 체결/);
+  assert.match(p.text(),/2차 +1,280원.*주문됨/s);
+  assert.match(p.text(),/평균 1,290원/);
+  const {position,pnl,book,...plan}=live;
+  // The page keeps the last answer until the new one arrives.
+  const q=await open(t,'live',{'symbol-chart':{...own,live:{...plan,restricted:true}}},'010060');
+  assert.match(q.text(),/보유, 손익, 체결을 표시하지 않습니다/);
+  assert.doesNotMatch(q.text(),/평균 1,290원|평가 손익/);
+});

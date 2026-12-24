@@ -1,12 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {sma, rsi, macd, cloud, nearest, stacked, turns, trend, zones} from '../dashboard/swing/gui/indicators.mjs';
-import {plot} from '../dashboard/swing/gui/mi-chart.mjs';
-import {olderBars} from '../server/handlers/daily-history.mjs';
-import {mkdir,mkdtemp,rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {DatabaseSync} from 'node:sqlite';
+import {sma, rsi, macd, cloud, nearest, stacked, turns, trend, volumeByPrice, zones} from '../dashboard/swing/gui/indicators.mjs';
 
 let seed = 7;
 const random = () => (seed = seed*16807%2147483647)/2147483647;
@@ -43,6 +37,20 @@ test('the cloud on screen was calculated 26 sessions earlier',()=>{
   assert.equal(c[76],null);
   near(c[77].b,middle(51,52));
   near(c[200].a,(middle(174,9)+middle(174,26))/2);
+  // With a lead the rows go on after the last session, and nothing before that changes.
+  const ahead = cloud(bars,26,26);
+  assert.equal(ahead.length,bars.length+26);
+  assert.deepEqual(ahead.slice(0,bars.length),c);
+  near(ahead.at(-1).b,middle(259,52));
+});
+
+test('volume by price keeps the whole volume and stays unknown without any',()=>{
+  const bins = volumeByPrice(bars), sum = list => list.reduce((s,b)=>s+b.volume,0);
+  assert.equal(bins.length,24);
+  assert.ok(Math.abs(sum(bins)-sum(bars))<1e-3);
+  near(bins[0].low,Math.min(...bars.map(b=>b.low)));
+  near(bins.at(-1).high,Math.max(...bars.map(b=>b.high)));
+  assert.deepEqual(volumeByPrice(bars.map(b=>({...b,volume:0}))),[]);
 });
 
 test('no value changes when later bars arrive',()=>{
@@ -76,122 +84,4 @@ test('only the closest zones are drawn, named by their side of the price',()=>{
   const list=[10,20,30,40,50,60].map(v=>({low:v,high:v+1,touches:2}));
   assert.deepEqual(nearest(list,40.5).map(z=>[z.low,z.name]),[[20,'지지'],[30,'지지'],[40,'현재가'],[50,'저항'],[60,'저항']]);
   assert.deepEqual(nearest([],40),[]);
-});
-
-class Element {
-  constructor(tag) { this.tag=tag; }
-  children=[];
-  append(el) { this.children.push(el); }
-  replaceChildren() { this.children=[]; }
-  setAttribute(k,v) { this[k]=String(v); }
-  all() { return [this,...this.children.flatMap(el=>el.all())]; }
-}
-function render(t,chart,context,width=340) {
-  const prior={document:globalThis.document,ResizeObserver:globalThis.ResizeObserver};
-  t.after(()=>Object.assign(globalThis,prior));
-  globalThis.document={createElementNS:(_,tag)=>new Element(tag)};
-  globalThis.ResizeObserver=class { observe() {} };
-  const box=new Element('section');
-  plot((parent,tag,text,cls)=>{
-    const el=new Element(tag);
-    Object.assign(el,{textContent:text,className:cls,clientWidth:width});
-    parent.append(el);
-    return el;
-  },box,{chart,context,series:'1d',date:chart[0].day},()=>'');
-  return {box,over:name=>box.all().filter(el=>el['data-overlay']===name),
-    button:name=>box.all().find(el=>el.tag==='button'&&el.textContent===name),
-    legend:()=>box.all().find(el=>el.className==='mi-legend').all().map(el=>el.textContent).filter(Boolean)};
-}
-const day = i => new Date(Date.UTC(2026,0,1)+i*86400000).toISOString().slice(0,10);
-const rows = bars.slice(160).map((payload,i)=>({day:day(i),slot:'1d',entity:'KR.010060',payload})).reverse();
-const older = bars.slice(0,160).map(b=>[b.high,b.low,b.close]).reverse();
-
-for (const width of [340,1150]) test('overlays stay inside the picture and follow the buttons at '+width,t=>{
-  const ui=render(t,rows,older,width);
-  assert.equal(ui.over('ma').length,4);
-  assert.equal(ui.over('rsi').length,1);
-  assert.ok(ui.legend().some(v=>/^120일 [\d,]+$/.test(v)));
-  assert.equal(ui.legend().filter(v=>v.includes('자료 부족')).length,0);
-  for (const name of ['일목 구름','추세선','지지·저항','MACD']) {
-    assert.equal(ui.button(name)['aria-pressed'],'false');
-    ui.button(name).onclick();
-    assert.equal(ui.button(name)['aria-pressed'],'true');
-  }
-  for (const name of ['cloud','trend','macd','macd-gap']) assert.ok(ui.over(name).length,name);
-  const svg=ui.box.all().find(el=>el.tag==='svg');
-  for (const name of ['rsi','macd']) for (const el of ui.over(name)) for (const [,x,v] of el.d.matchAll(/[ML]([\d.-]+) ([\d.-]+)/g))
-    assert.ok(+x>=0 && +x<=width && +v>=0 && +v<=+svg.height);
-  for (const name of ['cloud','trend','ma']) for (const el of ui.over(name)) assert.match(el['clip-path'],/^url\(#mi-clip-\d+\)$/);
-  for (const name of ['일목 구름','추세선','지지·저항','MACD','RSI']) ui.button(name).onclick();
-  assert.equal(ui.over('rsi').length,0);
-  ui.button('RSI').onclick();
-});
-
-test('without older bars a long average starts late and is labelled as short of data',t=>{
-  const ui=render(t,rows,null);
-  assert.ok(ui.legend().includes('120일 자료 부족'));
-  assert.equal(ui.over('ma').length,3);
-  assert.ok(!ui.over('ma').some(el=>/NaN|null/.test(el.d)));
-});
-
-test('the trade chart draws averages of the visible days and hides them on other scales',async t=>{
-  const {investmentDetail}=await import('../dashboard/swing/gui/oci-view.mjs');
-  const prior={document:globalThis.document,ResizeObserver:globalThis.ResizeObserver};
-  t.after(()=>Object.assign(globalThis,prior));
-  class Node extends Element {
-    style={};
-    clientWidth=340;
-    scrollIntoView() {}
-    getBoundingClientRect() { return {left:0,top:0,width:340}; }
-    addEventListener() {}
-  }
-  globalThis.document={createElementNS:(_,tag)=>new Node(tag)};
-  globalThis.ResizeObserver=class { observe() {} };
-  const box=new Node('section');
-  const add=(parent,tag,text,cls)=>{ const el=Object.assign(new Node(tag),{textContent:text,className:cls}); parent.append(el); return el; };
-  const button=(parent,text,onclick)=>Object.assign(add(parent,'button',text),{onclick});
-  const prices=bars.slice(0,100).map(({volume,...b},i)=>({...b,date:day(i)}));
-  investmentDetail({add,button},box,{name:'시험',source:'',prices,fills:[],curve:null,dailyOnly:true,held:0});
-  const lines=()=>box.all().filter(el=>el['data-average']), find=text=>box.all().find(el=>el.tag==='button'&&el.textContent===text);
-  assert.deepEqual(lines().map(el=>[el['data-average'],el.points.split(' ').length]),[['5',96],['20',81],['60',41]]);
-  assert.ok(box.all().some(el=>el.textContent===' 120일 자료 부족'));
-  const toggle=find('이동평균');
-  toggle.onclick();
-  assert.equal(lines().length,0);
-  assert.equal(toggle['aria-pressed'],'false');
-  toggle.onclick();
-  assert.equal(lines().length,3);
-  find('주봉').onclick();
-  assert.equal(lines().length,0);
-  assert.equal(toggle.hidden,true);
-});
-
-test('older bars are the last receipts known at the time and stop at a split',async t=>{
-  const root=await mkdtemp(join(tmpdir(),'prism-older-'));
-  t.after(()=>rm(root,{recursive:true,force:true}));
-  const folder=join(root,'prism-minute-archive/market');
-  await mkdir(folder,{recursive:true});
-  const db=new DatabaseSync(join(folder,'mi.sqlite3'));
-  db.exec(`CREATE TABLE db1_raw(id TEXT PRIMARY KEY,seen TEXT);
-    CREATE TABLE db1_bars(id TEXT,symbol TEXT,interval TEXT,origin TEXT,basis TEXT,start TEXT,end TEXT,ohlcv TEXT,confirmed INT,written TEXT,available TEXT)`);
-  const stamp=d=>d+'T00:00:00.000000+00:00';
-  let id=0;
-  const save=(d,close,at,confirmed=1)=>{
-    db.prepare('INSERT INTO db1_raw VALUES(?,?)').run(String(++id),stamp(at));
-    db.prepare("INSERT INTO db1_bars VALUES(?,'005930','1d','receipt','unadjusted',?,?,?,?,?,?)").run(String(id),stamp(d),d+'T06:30:00.000000+00:00',
-      JSON.stringify({open:String(close),high:String(close+1),low:String(close-1),close:String(close),volume:'5'}),confirmed,stamp(at),stamp(at));
-  };
-  save('2026-01-02',500,'2026-01-10');
-  save('2026-01-05',100,'2026-01-10');
-  save('2026-01-06',101,'2026-01-10');
-  save('2026-01-06',102,'2026-01-12');
-  save('2026-01-07',103,'2026-01-10');
-  save('2026-01-08',104,'2026-01-10',0);
-  db.close();
-  const watch=join(root,'prism-watchlist'), ask=(before,at)=>olderBars(watch,'005930',before,stamp(at));
-  assert.deepEqual(await ask('2026-01-09','2026-01-20'),[[104,102,103],[103,101,102],[101,99,100]]);
-  assert.deepEqual(await ask('2026-01-07','2026-01-11'),[[102,100,101],[101,99,100]]);
-  assert.equal(await ask('2026-01-09','2026-01-09'),null);
-  assert.equal(await olderBars(undefined,'005930','2026-01-09',stamp('2026-01-20')),null);
-  assert.equal(await olderBars(join(root,'none/x'),'005930','2026-01-09',stamp('2026-01-20')),null);
 });
