@@ -40,6 +40,7 @@ RECONCILE_RETRY_DELAY = .35     # Match the broker client's minimum request inte
 SLOW_READ = 1.5                 # seconds. A late answer holds up the whole loop, so it is recorded like a failure.
 BALANCE_EVERY = 10              # seconds, while nothing is held and the order list has not changed
 ORDER_QUOTE_MAX_DELAY = 15      # Buys only: maximum seconds from reading a decision quote to submitting.
+MAX_REJECTED = 3                # Rejections of one side: buys stop for the day, sells halt everything.
 VALUE_REASONS = ('KIS_TRANSPORT_FAILED', 'KIS_INVALID_JSON_RESPONSE', 'KIS_INVALID_RESPONSE_SHAPE', 'pagination')
 
 
@@ -352,14 +353,19 @@ class Executor:
 
     # Inputs. Anything missing, old or unreadable is None and blocks orders.
 
-    def quote(self):
+    def quote(self, side=BUY):
+        """The last trade and the best quotes. In continuous trading a sell accepts an older trade while quiet() holds.
+
+        `receivedAt` is empty until a trade arrives on the current connection, so an older trade is still the last one.
+        """
         data = control(self.cfg.feed)
         now = self.clock()
         try:
             q = data['symbols'][self.cfg.ticker]
             ages = [seconds(now, datetime.fromisoformat(x)) for x in (data['at'], q['receivedAt'], q['tradeAt'])]
             require(data['version'] == 1 and data['connected'] is True and min(ages) >= -2)
-            require(ages[0] <= self.cfg.feed_age and max(ages[1:]) <= self.cfg.quote_age)
+            quiet = side == SELL and now.hour*60+now.minute <= self.last and self.quiet()
+            require(ages[0] <= self.cfg.feed_age and (max(ages[1:]) <= self.cfg.quote_age or quiet))
             # At a daily limit one side of the book is empty. order_quote_fresh() keeps that from starting a buy.
             sides = [side for side in ((q['bid1'], q['bidQty1']), (q['ask1'], q['askQty1'])) if side != (None, None)]
             require(sides and all(type(x) is int and x > 0 for x in (q['price'], *(x for side in sides for x in side))))
@@ -373,7 +379,7 @@ class Executor:
     def quiet(self):
         """No recent trade, but the connection works and the order book still moves. Not an outage.
 
-        It never allows an order. It only keeps the buys that are already resting.
+        It never allows a buy. It keeps the buys that are already resting and lets a sell use the last trade.
         """
         now = self.clock()
         try:
@@ -428,9 +434,13 @@ class Executor:
             UNTRACKED_FILES=os.environ.get('PRISM_SWING_UNTRACKED') == '1',
             DECISION=not self.valid_decision(), DAY_LOSS='DAY' in s.hits, TOTAL_LOSS='TOTAL' in s.hits,
             EXECUTOR_ERROR='ERROR' in s.hits, REVIEWED='REVIEWED' in s.hits,
-            DATE=self.day in s.session['noBuyDates'], EXITED=s.exited,
+            DATE=self.day in s.session['noBuyDates'], EXITED=s.exited, BUY_REJECTED=self.rejected(BUY),
             HOURS=not self.opened <= minute <= self.last, PNL_UNKNOWN=s.session['openingTotal'] is None,
             SELLING=bool(s.exit or s.open(SELL) or s.position and s.position['sold'])).items() if on]
+
+    def rejected(self, side):
+        """Whether today's rejections of this side reached the limit. Read from the orders, so a restart keeps it."""
+        return sum(o.side == side and o.state == 'rejected' for o in self.s.orders.values()) >= MAX_REJECTED
 
     def authorized(self, side=None):
         """KIS calls without arguments after intent logging, including immediately before POST."""
@@ -447,7 +457,7 @@ class Executor:
         if self.mode == LIVE and (binding(self.cfg.root, self.broker) != s.session['binding']
                                   or self.live_gate(side)):
             return False
-        q = self.quote()
+        q = self.quote(side)
         now = self.clock()
         minute = now.hour*60+now.minute
         if side == BUY:
@@ -840,16 +850,17 @@ class Executor:
             stop += gate
         else:
             self.note('live_gate', would_block=gate)
-        if q is None:
+        last = q or self.quote(SELL)
+        if last is None:
             (hard if seconds(now, self.feed_at) >= cfg.feed_lost else wait).append('FEED')
-        elif not (q['vi'] is False and q['halted'] is False):
+        elif not (last['vi'] is False and last['halted'] is False):
             wait.append('VI_OR_HALT')
         if self.ok is not True:
             wait.append('UNRECONCILED')
         if s.unresolved:
             wait.append('ORDER_UNKNOWN')
         if not hard and not wait:
-            self.exits(q, now, minute)
+            self.exits(last, now, minute)
         stop += self.buy_blocks(minute)
         self.note('blocked', orders=hard+wait, buys=stop)
         if self.policy == R5 and s.signal != 0 and self.row and self.row['date'] == self.day and not self.row['allow']:
@@ -911,12 +922,13 @@ class Executor:
             self.ok, self.checked = None, None
             if self.unknown_since is None:
                 self.unknown_since = self.clock()
-            self.after[side] = self.clock()+timedelta(seconds=10)
+            # A sell waits for that clean check only. Nothing was sent, so it cannot use up the rejections.
+            self.after[side] = self.clock()+timedelta(seconds=10 if side == BUY else 0)
             return False
         except h.BrokerRejected as exc:
             self.ledger.log('closed', id=order, state='rejected', brokerCode=exc.code)
             self.after[side] = now+timedelta(seconds=10)
-            if sum(o.state == 'rejected' for o in s.orders.values()) >= 3:
+            if side == SELL and self.rejected(SELL):
                 self.halt('ORDER_REJECTED')
             return False
         except Exception as exc:

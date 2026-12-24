@@ -39,7 +39,7 @@ def tick_rig(tmp_path, stamp, delay):
     price = [100]
     ex.look = lambda now: None
     ex.begin = lambda now, minute: True
-    ex.quote = lambda: dict(price=price[0], receivedAt=clock().isoformat(), readAt=clock().isoformat())
+    ex.quote = lambda *side: dict(price=price[0], receivedAt=clock().isoformat(), readAt=clock().isoformat())
 
     def reconcile(now, final=False):
         calls.append((now, final))
@@ -123,7 +123,7 @@ def order_rig(tmp_path):
         session={'binding': 'synthetic'}, ended=False, halt=None, qty=1, open=lambda *a: []))
     q = dict(receivedAt=clock().isoformat(), readAt=clock().isoformat(), price=1000, bid1=999, ask1=1001,
              vi=False, halted=False)
-    ex.quote = lambda: q
+    ex.quote = lambda *side: q
     ex.order_quote = q
     return ex, clock, q
 
@@ -141,7 +141,7 @@ def test_order_quote_age_is_checked_again_before_submission(tmp_path, side):
 def test_fresh_feed_does_not_refresh_an_old_decision_quote(tmp_path):
     ex, clock, q = order_rig(tmp_path)
     clock.advance(16)
-    ex.quote = lambda: dict(q, receivedAt=clock().isoformat(), readAt=clock().isoformat())
+    ex.quote = lambda *side: dict(q, receivedAt=clock().isoformat(), readAt=clock().isoformat())
     assert not ex.authorized(live.BUY)
     assert ex.authorized(live.SELL)
     ex.order_quote = ex.quote()
@@ -158,7 +158,7 @@ def test_close_prevents_sell_after_slow_check(tmp_path):
 def test_slow_snapshot_still_reaches_exit_logic(tmp_path):
     ex, clock, seen, calls = tick_rig(tmp_path, '2026-12-23T09:00:00+09:00', 20)
     stale = dict(price=200, receivedAt=clock().isoformat(), readAt=clock().isoformat())
-    ex.quote = lambda: stale
+    ex.quote = lambda *side: stale
     ex.tick()
     assert seen[0] == ('watch', stale)
     assert seen[1] == ('trade', stale, clock(), 540)
@@ -174,7 +174,7 @@ def test_exchange_trade_age_allowance_is_preserved(tmp_path):
     path.write_text(json.dumps(data))
     fresh = live.Executor.quote(ex)
     assert fresh is not None
-    ex.quote = lambda: fresh
+    ex.quote = lambda *side: fresh
     ex.order_quote = fresh
     assert ex.authorized(live.SELL)
     clock.advance(16)
@@ -187,7 +187,7 @@ def test_cancel_does_not_require_a_fresh_quote(tmp_path):
     ex, clock, q = order_rig(tmp_path)
     clock.advance(30)
     sent, events = [], []
-    ex.quote = lambda: pytest.fail('cancel should not require a quote')
+    ex.quote = lambda *side: pytest.fail('cancel should not require a quote')
     ex.ledger.ref = lambda order: ['1', '2']
     ex.ledger.log = lambda kind, **data: events.append(kind)
     ex.broker = SimpleNamespace(cancel=lambda *args: sent.append(args))
