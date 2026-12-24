@@ -33,6 +33,7 @@ HISTORY_END = '2026-12-18'
 REPRESENTATIVES = {OCI:'r4', '005850':'r4', SAMSUNG:'s1'}
 # KIS may publish the newest closed minutes of a thin stock after the hourly collection.
 LATE_MINUTES = 3
+REVISED_MINUTES = 3
 
 
 def policies(ticker):
@@ -253,14 +254,22 @@ def recorded_model(home, ticker, day, source):
         return None
 
 
-def observed(store,ticker,sessions,cutoff,attempt=None):
+def keep_saved(raw,saved):
+    """KIS can return either of two values for one settled minute. The first saved bar stays; a wide change still fails."""
+    first = {b['minute']:[b[k] for k in ('open','high','low','close','volume')] for b in saved}
+    revised = [minute(b[0]) for b in raw if b[1:]!=first.get(minute(b[0]),b[1:])]
+    require(len(revised)<=REVISED_MINUTES)
+    return [[b[0],*first[minute(b[0])]] if minute(b[0]) in revised else b for b in raw],revised
+
+
+def observed(store,ticker,sessions,cutoff,attempt=None,saved=()):
     current = sessions[-1]
     day = current.date
     data = history(store,ticker,sessions,cutoff)
     prev = sessions[-2]
     previous = [(s.date,data[s.date]) for s in sessions[-62:-1] if s.date in data]
     require(previous and previous[-1][0]==prev.date and previous[-1][1][-1][0]==labels(prev,cutoff)[-1])
-    raw = data.get(day,[])
+    raw,revised = keep_saved(data.get(day,[]),saved)
     expected = labels(current,cutoff)
     start = minute(current.open.replace(':',''))
     end = minute(current.close.replace(':',''))-10
@@ -271,7 +280,7 @@ def observed(store,ticker,sessions,cutoff,attempt=None):
     bars = [dict(minute=minute(t),open=o,high=h,low=l,close=c,volume=v) for t,o,h,l,c,v in raw]
     signals = [assess(previous,day,raw,t) for t in range(start+60,min(end,settled+1),60)]
     return dict(date=day,priorCompleteClose=previous[-1][1][-1][4],sessionStartMinute=start,
-                continuousLast=end-1,bars=bars,signals=signals,gaps=gaps)
+                continuousLast=end-1,bars=bars,signals=signals,gaps=gaps),revised
 
 
 def compute(policy,rows,ticker):
@@ -422,7 +431,9 @@ def replay(home,ticker,policy,at,store,previous,initial=None):
             row = frozen['row']
         else:
             asof = min(cutoff,instant(day+'T20:30:00+09:00'))
-            row = observed(store,ticker,sessions[:i+1],asof,collected(home,ticker,day) if day==today else None)
+            row,revised = observed(store,ticker,sessions[:i+1],asof,collected(home,ticker,day) if day==today else None,
+                                   frozen['row']['bars'] if frozen else ())
+            revised = sorted({*revised,*(frozen or {}).get('revised',())})
             if frozen:
                 old = frozen['row']
                 require(frozen['ticker']==ticker and frozen['digest']==digest(old) and frozen['asOf']<=asof
@@ -432,7 +443,7 @@ def replay(home,ticker,policy,at,store,previous,initial=None):
                         and row['priorCompleteClose']==old['priorCompleteClose'])
             closed = bool(row['bars'] and row['bars'][-1]['minute']==row['continuousLast'])
             require(closed or day==today)
-            save(path,dict(ticker=ticker,asOf=asof,closed=closed,row=row,digest=digest(row)))
+            save(path,dict(ticker=ticker,asOf=asof,closed=closed,row=row,digest=digest(row),**({'revised':revised} if revised else {})))
         require(row['date']==day)
         if seed:
             require(rows[-1]['bars'][-1]['close']==row['priorCompleteClose'])
