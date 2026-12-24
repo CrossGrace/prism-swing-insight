@@ -42,7 +42,7 @@ def projected(pairs):
 
 
 async def read(endpoint, params=None, section="", offset=0):
-    if endpoint not in ("health", "watchlist", "snapshot"):
+    if endpoint not in ("health", "watchlist", "snapshot", "symbol-days"):
         raise ValueError("Unsupported endpoint")
     if len(section) > 160 or offset < 0:
         raise ValueError("Invalid section or offset")
@@ -70,7 +70,7 @@ async def read(endpoint, params=None, section="", offset=0):
             return {"status": "MISSING", "reason": "identity"}
         if not isinstance(run, dict) or run.get("restricted") is not True:
             return {"status": "MISSING", "reason": "restricted"}
-    elif params and any(data.get(k) != params[k] for k in ("ticker", "view")):
+    elif params and any(data.get(k) != params[k] for k in ("ticker", "view") if k in params):
         return {"status": "MISSING", "reason": "identity"}
     result = {"readAt": datetime.now(timezone.utc).isoformat(), "request": params or endpoint,
               "section": section, "source": "saved dashboard, no broker inquiry"}
@@ -158,6 +158,17 @@ async def snapshot(ticker: str, view: View, section: str = "", offset: int = 0,
                 raise ValueError("Timezone required")
             q["asOf"] = stamp.astimezone(timezone.utc).isoformat()
     return await read("snapshot", q, section, offset)
+
+
+@mcp.tool(annotations=READ)
+async def symbol_days(ticker: str, limit: int = 20, section: str = "", offset: int = 0) -> dict[str, Any]:
+    """One saved row per trading day, newest last: price, investor flow, KOSPI, filings, number of news titles,
+    morning AI plan and practice result. No account data and no real fills. Null is unknown and named in missing.
+    Use a dotted section with zero-based indexes, such as days.0.plan. Continue fragments as in snapshot.
+    """
+    if not re.fullmatch("[0-9]{6}", ticker) or not 1 <= limit <= 250:
+        raise ValueError("Invalid ticker or limit")
+    return await read("symbol-days", {"ticker": ticker, "limit": str(limit)}, section, offset)
 
 
 @mcp.tool(annotations=READ)

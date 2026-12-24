@@ -22,6 +22,7 @@ import {accountResponse} from './handlers/kis-account.mjs';
 import {changeModel,modelSnapshot} from '../tools/decision_model.mjs';
 import {paperState,changePaper,paperDecision} from './handlers/selected-paper.mjs';
 import {pipelineSnapshot} from './handlers/pipelines.mjs';
+import {symbolDays} from './handlers/symbol-days.mjs';
 import {swingHealth} from './handlers/swing-health.mjs';
 import {attachBoard, studySession} from './handlers/oci-board.mjs';
 
@@ -130,6 +131,13 @@ export function createLocalDashboardServer() {
         catch { return json(outgoing,503,{state:'unavailable'}); }
       }
       return json(outgoing,503,{state:'disabled'});
+    }
+    if (url.pathname === '/api/gui/v1/symbol-days') {
+      if (incoming.method !== 'GET') return json(outgoing,405,{state:'read-only'});
+      try {
+        const {status,body}=await symbolDays(process.env.PRISM_WATCH_ROOT,url.searchParams);
+        return json(outgoing,status,body);
+      } catch { return json(outgoing,503,{state:'unavailable'}); }
     }
     if (url.pathname === '/api/gui/v1/health') {
       if (incoming.method !== 'GET') return json(outgoing, 405, {state:'read-only'});

@@ -135,7 +135,7 @@ async def exercise(monkeypatch):
                 a,b = await asyncio.gather(c.post("/mcp",headers=headers,json=listing),
                                            c.post("/mcp",headers=full,json=listing))
                 assert [t["name"] for t in a.json()["result"]["tools"]] == ["monitor"]
-                assert {t["name"] for t in b.json()["result"]["tools"]} == {"health","watchlist","snapshot","real_account"}
+                assert {t["name"] for t in b.json()["result"]["tools"]} == {"health","watchlist","snapshot","symbol_days","real_account"}
                 response = await c.post("/mcp", headers=headers, json=call)
                 assert response.json()["result"]["structuredContent"]["status"] == "MISSING"
                 assert "PRIVATE" not in response.text

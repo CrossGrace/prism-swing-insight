@@ -43,7 +43,7 @@ def files(folder):
 
 
 def test_every_file_of_the_daily_set_is_either_shared_or_kept_private():
-    assert w.BACKUP_FILES | {'company.sqlite'} == o.SHARED | {'ledger.tar.gz'}
+    assert w.BACKUP_FILES | w.LATER_FILES == o.SHARED | {'ledger.tar.gz'}
 
 
 def test_copy_holds_the_same_bytes_and_no_account_records(place, tmp_path, capsys):

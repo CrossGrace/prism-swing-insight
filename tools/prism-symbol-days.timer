@@ -1,0 +1,9 @@
+[Unit]
+Description=PRISM daily summary after the last evening collection and after the 08:33 packet of the next morning
+[Timer]
+OnCalendar=Mon..Fri *-*-* 08:36:00 Asia/Seoul
+OnCalendar=Mon..Fri *-*-* 20:47:00 Asia/Seoul
+AccuracySec=5s
+Persistent=true
+[Install]
+WantedBy=timers.target

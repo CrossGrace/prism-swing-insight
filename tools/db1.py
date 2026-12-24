@@ -40,8 +40,10 @@ STORES = {
 }
 # Already part of DB1. They stay where the morning decision reads them.
 FIXED = {'ai': 'archive/mi.sqlite3', 'reference': 'local-feed/reference/mi.sqlite3'}
-# Born inside DB1: it has no old place. It exists after the first tools.company_filings run.
-COMPANY = 'stores/company/company.sqlite3'
+# Born inside DB1: they have no old place. Each exists after the first run of its collector.
+COMPANY = 'stores/company/company.sqlite3'      # tools.company_filings
+SUMMARY = 'stores/summary/summary.sqlite3'      # tools.symbol_days
+BORN = {'company': COMPANY, 'summary': SUMMARY}
 # When two stores hold the same bar, the first store named here answers. All values stay stored.
 BARS = ('watch', 'ai', 'minutes', 'research')
 # Rows of these tables may change. Every other table only grows.
@@ -346,8 +348,9 @@ def status(state, chart, out=print):
                 drift = True
     for name, file in FIXED.items():
         out(name, (state/DB1/file).stat().st_size//1024**2, 'MB, unchanged place')
-    if (state/DB1/COMPANY).is_file():
-        out('company', (state/DB1/COMPANY).stat().st_size//1024**2, 'MB, unchanged place')
+    for name, file in BORN.items():
+        if (state/DB1/file).is_file():
+            out(name, (state/DB1/file).stat().st_size//1024**2, 'MB, unchanged place')
     return int(drift)
 
 
@@ -356,7 +359,8 @@ def status(state, chart, out=print):
 @contextmanager
 def connect(state=STATE):
     """All of DB1 in one read-only connection, with the views bars, series, flows and prices.
-    Company filings are in company.filings and company.accounts once they have been collected.
+    Company filings are in company.filings and company.accounts once they have been collected,
+    the row per symbol and day of tools.symbol_days is in summary.latest.
 
     Each file is attached under its store name for anything the views leave out. `bars` holds every
     stored version of every bar. Use the function bars() for one answer per bar.
@@ -365,8 +369,7 @@ def connect(state=STATE):
     need(found, 'DB1_NOT_IN_USE')
     files = {name: state/DB1/new/(file or '') for name, (_, new, file) in STORES.items()}
     files.update({name: state/DB1/file for name, file in FIXED.items()})
-    if (state/DB1/COMPANY).is_file():
-        files['company'] = state/DB1/COMPANY
+    files.update({name: state/DB1/file for name, file in BORN.items() if (state/DB1/file).is_file()})
     with closing(sqlite3.connect('file::memory:', uri=True, timeout=5)) as db:
         db.row_factory = sqlite3.Row
         for name, file in files.items():

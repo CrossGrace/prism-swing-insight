@@ -32,7 +32,7 @@ def allowed(call, role):
         if role == "monitor":
             return (p.get("name") == "monitor" and p.get("arguments", {}) == {}
                     and p.keys() <= {"name", "arguments", "_meta"})
-        return role == "read" and p.get("name") in ("health", "watchlist", "snapshot", "real_account")
+        return role == "read" and p.get("name") in ("health", "watchlist", "snapshot", "symbol_days", "real_account")
     return method in ("initialize", "notifications/initialized", "ping", "tools/list")
 
 
