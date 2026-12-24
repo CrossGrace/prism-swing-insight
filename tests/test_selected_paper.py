@@ -751,6 +751,23 @@ console.log(JSON.stringify({buys:buys.map(r=>restingBuys(r.state,r.row)),sells:s
     assert paper['sells']==[r5.exits(r['plan'],avg=r['avg'],qty=r['shares'],stage=r['stage'],sold=r['sold'],age=r['age']) for r in sells]
 
 
+def test_r5_stop_in_the_minute_of_the_last_buy_sells_no_higher_than_that_buy(store):
+    import json, subprocess
+    script="""import {replayR5} from './tools/r5_paper.mjs';
+const r5={levels:[5,7,9,12,16,20],weights:[7,8,8,11,12,10],targets:[],stop:5,stopFrom:6,hold:10,exitAt:'close'};
+const falls=[190000,186000,182000,176000,168000,160000].map((price,i)=>({minute:540+i,open:200000,high:200000,low:price*.99,close:price,volume:1}));
+const rows=[{date:'2026-12-24',priorCompleteClose:200000,continuousLast:919,sessionStartMinute:540,allow:true,r5,
+  bars:[...falls,{minute:919,open:160000,high:160000,low:160000,close:160000,volume:1}]}];
+console.log(JSON.stringify(replayR5(rows).events));"""
+    done=subprocess.run([p.NODE,'--input-type=module','-e',script],capture_output=True,text=True,check=True,cwd=Path(__file__).parent.parent)
+    events=json.loads(done.stdout)
+    *buys,sold=events
+    assert [e['price'] for e in buys]==[190000,186000,182000,176000,168000,160000]
+    average=sum(e['price']*e['qty'] for e in buys)/sum(e['qty'] for e in buys)
+    assert average*.95>160000        # the stop line is already above the last buy
+    assert (sold['minute'],sold['reason'],sold['price'])==(545,'STOP',160000)
+
+
 def test_r5_is_only_for_oci():
     assert 'r5' in p.policies(p.OCI)
     assert all('r5' not in p.policies(t) for t in p.SYMBOLS if t!=p.OCI)

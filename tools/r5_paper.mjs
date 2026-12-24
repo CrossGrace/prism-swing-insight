@@ -63,7 +63,7 @@ export function replayR5(rows) {
     for(const bar of bars) {
       if(bar.minute<start) continue;
       const {minute,open,high,low,close}=bar, liquid=bar.volume>0;
-      let bought=false;
+      let bought=null;
       const order=orders[0];
       if(order && liquid && low<=order.limit*PENETRATION) {
         const price=Math.min(order.limit,open);
@@ -74,7 +74,7 @@ export function replayR5(rows) {
         cash-=order.qty*price*(1+fee+slip);
         orders.shift();
         events.push({date,minute,side:'buy',price,qty:order.qty,cash});
-        bought=true;
+        bought=price;
       }
       const sell=(qty,price,reason)=>{
         orders=[];
@@ -92,7 +92,8 @@ export function replayR5(rows) {
           const {price=Infinity,reason}=pending??{reason:position.exit};
           sell(shares,Math.min(open,price),reason);
         } else if(atOpen) sell(shares,open,'TIME');
-        else if(stop!==null && low<=stop) { position.exit='STOP'; sell(shares,Math.min(stop,open),'STOP'); }
+        // After a buy in this minute the price is already at or below the buy price, so the stop cannot sell higher.
+        else if(stop!==null && low<=stop) { position.exit='STOP'; sell(shares,Math.min(stop,bought??open),'STOP'); }
         else if(!bought && liquid) {
           while(position && position.sold<position.plan.targets.length) {
             const {target}=exitTerms(position,shares,i-position.day);
