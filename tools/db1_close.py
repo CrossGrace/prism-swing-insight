@@ -166,16 +166,18 @@ def sync(store, day, directory, apply, *, get_client=None):
 
 
 def attempt(store, day, directory, apply, *, get_client=None):
-    """After-hours trades move the broker's daily close until the next morning. Nothing is stored before both agree.
+    """After-hours trades move the broker's daily close until the next session. Nothing is stored before both agree.
 
-    The same evening this is a wait, not a failure. On any later day the same difference is a failure.
+    Until then this is a wait, also over a weekend or holiday. From the next session day it is a failure.
     """
     try:
         return sync(store, day, directory, apply, get_client=get_client)
     except Fault as exc:
-        if exc.code != 'CLOSE_PRICE_MISMATCH' or local_day(store.clock()) != day:
+        today = local_day(store.clock())
+        # due() already proved that the calendar covers today.
+        if exc.code != 'CLOSE_PRICE_MISMATCH' or store.cal.previous_session(today).date != day:
             raise
-        return 'WAITING_NEXT_MORNING'
+        return 'WAITING_NEXT_SESSION'
 
 
 def _rehearse(store, directory, label, change, apply, status):

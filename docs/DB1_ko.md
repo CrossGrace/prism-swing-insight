@@ -91,4 +91,4 @@ python -B -m tools.offsite_backup --to /mnt/d/PRISM/db1 --apply
 - 되살릴 때는 `gzip -dk <이름>.sqlite.gz`로 풀고 `manifest.json`의 `sha256`과 비교합니다.
 
 ## OCI 당일 종가
-`prism-db1-close`는 16:12, 17:12, 다음 거래일 07:18에 종가를 확인합니다. 시간외 거래가 있으면 증권사 일봉의 종가가 다음 날 아침까지 정규장 종가와 다릅니다. 이때는 저장하지 않고 `WAITING_NEXT_MORNING`으로 정상 종료합니다. 다음 날에도 다르면 `CLOSE_PRICE_MISMATCH`로 실패합니다. 응답이나 거래량이 맞지 않으면 당일에도 실패합니다.
+`prism-db1-close`는 16:12, 17:12, 다음 거래일 07:18에 종가를 확인합니다. 시간외 거래가 있으면 증권사 일봉의 종가가 다음 거래일 아침까지 정규장 종가와 다릅니다. 주말과 휴장일에도 그대로입니다. 이때는 저장하지 않고 `WAITING_NEXT_SESSION`으로 정상 종료하며, 상태 화면의 "DB1 일봉"은 대기로 표시합니다. 다음 거래일 07:18에도 다르면 `CLOSE_PRICE_MISMATCH`로 실패합니다. 응답이나 거래량이 맞지 않으면 당일에도 실패합니다.

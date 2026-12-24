@@ -117,6 +117,42 @@ def test_warmup_only_in_old_history(monkeypatch):
     assert check()['state'] != 'ok'
 
 
+def test_a_late_daily_close_is_a_wait_only_until_the_next_session(monkeypatch):
+    d = dict(symbol='010060', decisionEligible=False, missing=['MISSING_SESSIONS'], gaps=['2026-12-24'],
+             status='partial', points=[dict(day='2026-12-23', indicators={'SMA20': '100'})] * 120)
+    monkeypatch.setattr(h, 'local', lambda *args, **kw: d)
+    check = lambda pending: h.market(18787, '2026-12-24', sample().isoformat(), pending=pending)
+    assert check(True) == h.result('wait', 'closeWait', day='2026-12-23')
+    assert check(False) == h.result('warn', 'partial', day='2026-12-23')
+    # The watchlist store verifies its own after-hours close, so a gap there is never expected.
+    assert h.market(18790, '2026-12-24', sample().isoformat())['state'] == 'warn'
+    for change in (dict(gaps=['2026-12-22', '2026-12-24']), dict(gaps=['2026-12-22']), dict(gaps=[]),
+                   dict(missing=['MISSING_SESSIONS', 'QUARANTINED'])):
+        monkeypatch.setattr(h, 'local', lambda *args, **kw: {**d, **change})
+        assert check(True)['state'] == 'warn'
+
+
+@pytest.mark.parametrize('day,time,due,pending', [
+    ('2026-12-24', '15:50', '2026-12-24', True), ('2026-12-25', '09:00', '2026-12-24', True),
+    ('2026-12-27', '18:00', '2026-12-24', True), ('2026-12-28', '07:20', '2026-12-24', True),
+    ('2026-12-28', '07:25', '2026-12-24', False), ('2026-12-28', '15:40', '2026-12-24', False),
+])
+def test_only_the_db1_row_may_wait_for_the_close(monkeypatch, tmp_path, day, time, due, pending):
+    monkeypatch.setattr(h, 'HOME', tmp_path)
+    dates = ['2026-12-23', '2026-12-24', '2026-12-28', '2026-12-29']
+    monkeypatch.setattr(h, 'calendar_info', lambda at: (
+        max(d for d in dates if d < day), dict(open='09:00', close='15:30') if day in dates else None,
+        min(d for d in dates if d > day)))
+    for name in ('services', 'dashboard', 'mcp_status', 'storage', 'archive', 'schedule', 'quality', 'research',
+                 'automation', 'first_preflight', 'probe', 'early'):
+        monkeypatch.setattr(h, name, lambda *args, **kwargs: h.result())
+    monkeypatch.setattr('tools.swing_observation.observe', lambda *args: {})
+    seen = []
+    monkeypatch.setattr(h, 'market', lambda *args, **kw: seen.append((args[:2], kw)) or h.result())
+    h.collect(sample(day, time), {})
+    assert seen == [((18787, due), dict(pending=pending)), ((18790, due), {})]
+
+
 def test_before_decision_guard_is_advisory():
     rows = {k: h.result() for k in h.EARLY}
     assert h.early(rows)['state'] == 'ok'
