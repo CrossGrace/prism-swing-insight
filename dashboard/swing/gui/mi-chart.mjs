@@ -1,5 +1,5 @@
 import {isDomesticIndex} from './mi-options.mjs';
-import {averages, averageColors, cloud, macd, nearest, rsi, sma, trend, turns, zones} from './indicators.mjs';
+import {averages, averageColors, cloud, macd, nearest, rsi, sma, stacked, trend, turns, zones} from './indicators.mjs';
 
 const number = new Intl.NumberFormat('ko-KR', {maximumSignificantDigits: 10});
 const fmt = value => Number.isFinite(value) ? number.format(value) : '미확인';
@@ -305,9 +305,10 @@ export function plot(add, box, mi, info, page = 0) {
         over(path(rows.map((_,i) => i < t.from ? null : t.at(i)),y),t.kind === 'high' ? '#a33b2f' : '#2b5c9e',
           {...inside,'stroke-dasharray':'7 4','data-overlay':'trend'});
       // Labels last, so that no candle or line covers them.
-      if (shown.has('zone')) for (const z of study.zones) {
-        const at = y((z.low+z.high)/2);
-        if (at > top && at < bottom) shape('text',{x:left+6,y:at+4,'data-overlay':'zone-name'},z.name+' '+z.touches+'회');
+      if (shown.has('zone')) {
+        const names = study.zones.map(z => [y((z.low+z.high)/2),z.name+' '+z.touches+'회']).filter(([at]) => at > top && at < bottom);
+        stacked(names.map(([at]) => at),14,bottom-4).forEach(([k,at]) => shape('text',{x:left+6,y:at+4,'data-overlay':'zone-name',
+          stroke:'#fff','stroke-width':3,'paint-order':'stroke'},names[k][1]));
       }
       panels.forEach((key,k) => {
         const from = base+18+k*(panelHeight+18), to = from+panelHeight;

@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {sma, rsi, macd, cloud, nearest, turns, trend, zones} from '../dashboard/swing/gui/indicators.mjs';
+import {sma, rsi, macd, cloud, nearest, stacked, turns, trend, zones} from '../dashboard/swing/gui/indicators.mjs';
 import {plot} from '../dashboard/swing/gui/mi-chart.mjs';
 import {olderBars} from '../server/handlers/daily-history.mjs';
 import {mkdir,mkdtemp,rm} from 'node:fs/promises';
@@ -63,6 +63,13 @@ test('turning points need three later bars, zones need two touches',()=>{
   const t = trend(points,'high');
   near(t.at(3),15.5); near(t.at(9),15.7);
   assert.equal(trend(points,'low'),null);
+});
+
+test('labels at nearly the same height are moved apart and stay above the floor',()=>{
+  assert.deepEqual(stacked([50,20,22,24],14,200),[[1,20],[2,34],[3,48],[0,62]]);
+  assert.deepEqual(stacked([90,95],14,100),[[0,86],[1,100]]);
+  assert.deepEqual(stacked([10,60],14,100),[[0,10],[1,60]]);
+  assert.deepEqual(stacked([],14,100),[]);
 });
 
 test('only the closest zones are drawn, named by their side of the price',()=>{
