@@ -205,7 +205,10 @@ export function fillTotals(fills) {
 
 export const ruleLabel=name=>name+' | 규칙 기반';
 
+export const R5_MODELS='아침 AI 3개 의견 평균';
+
 export function policyModelLabel(policy, label, fallback) {
+  if(policy==='r5') return 'R5 | '+R5_MODELS;     // three fixed sessions, not the per-symbol choice below
   const name={r4:'R4',r3:'R3',s1:'S1',trial:'Point B + Agentic'}[policy];
   const model=label?.replace(/ · ([a-z])/, (_,initial)=>' '+initial.toUpperCase()) ?? '모델 미확인';
   return name ? name+' | '+model : fallback ?? model;

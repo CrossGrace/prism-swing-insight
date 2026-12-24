@@ -15,6 +15,8 @@ from tools.swing_offline_guard import KST, GuardError, proof_path, read_proof, r
 FIRST_ADDED = date(2026, 12, 22)
 DATED = re.compile(r'(?:morning|inputs|sessions|days|covers?)/(\d{4}-\d{2}-\d{2})(?:/[^/]+(?:/[^/]+)*|\.json)')
 REFRESHED = frozenset(('r4.json', 'r4-status.json', 's1.json', 's1-status.json', 'scheduled.json'))
+# The user made R5 the representative OCI paper book on 2026-12-24. Its two files are newer than the manifest.
+R5_BOOK = {'010060': frozenset(('r5.json', 'r5-status.json'))}
 
 
 def dated_addition(name, today, first=FIRST_ADDED):
@@ -33,16 +35,25 @@ def dated_addition(name, today, first=FIRST_ADDED):
     return first <= day <= today
 
 
-def check_tree(base, current, today, first=FIRST_ADDED):
+def check_tree(base, current, today, first=FIRST_ADDED, extra=frozenset(), chosen=False):
     require(isinstance(base, dict) and base and isinstance(current, dict) and current,
             'BOOKS_MISSING')
     gone = set(base) - set(current)
     added = set(current) - set(base)
     edited = {name for name in base if name in current and base[name] != current[name]}
     require(not gone, 'BOOKS_REMOVED')
-    require(all(dated_addition(name, today, first) for name in added), 'BOOKS_UNEXPECTED_ADDITION')
-    require(edited <= REFRESHED, 'BOOKS_HISTORY_EDITED')
+    require(all(name in extra or dated_addition(name, today, first) for name in added), 'BOOKS_UNEXPECTED_ADDITION')
+    require(edited <= REFRESHED | ({'selection.json'} if chosen else set()), 'BOOKS_HISTORY_EDITED')
     return len(added), len(edited)
+
+
+def r5_chosen(home, ticker):
+    """Only a valid paper-only choice of R5 may replace the migrated selection."""
+    from tools.selected_paper import selection
+    try:
+        return selection(home, ticker)['policy'] == 'r5'
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def migration_check(provider, today):
@@ -58,7 +69,8 @@ def migration_check(provider, today):
         trees = {ticker: provider.tree(provider.LIVE / provider.WATCH / ticker / 'forward')
                  for ticker in provider.POLICIES}
     for ticker, current in trees.items():
-        check_tree(provider.entries(ticker, updated), current, today)
+        check_tree(provider.entries(ticker, updated), current, today, extra=R5_BOOK.get(ticker, frozenset()),
+                   chosen=ticker in R5_BOOK and r5_chosen(provider.LIVE / provider.WATCH, ticker))
     return trees
 
 

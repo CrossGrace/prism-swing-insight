@@ -7,6 +7,7 @@ import {changes,methods} from './pointb_compare.mjs';
 import {pointBPolicy,researchReplay} from './point_b_agentic.mjs';
 import {POINT_A} from '../dashboard/swing/policy-lab/runtime/point-a.mjs';
 import {R3} from '../server/handlers/oci-board.mjs';
+import {replayR5} from './r5_paper.mjs';
 
 // The tape ends at the last continuous minute. No auction bar is substituted.
 export function sessionPrice({date,bars,continuousLast,priorCompleteClose,missingDecision}) {
@@ -44,10 +45,11 @@ export function dailyMarks(prices,fills) {
 }
 
 export function calculate(policy,rows,ticker) {
-  if (!rows.length || !['r4','s1','r3','base','trial',...methods].includes(policy)) throw Error('INVALID_POLICY');
+  if (!rows.length || !['r5','r4','s1','r3','base','trial',...methods].includes(policy) ||
+    policy==='r5' && ticker!=='010060') throw Error('INVALID_POLICY');
   const missingDecisions=rows.filter(row=>row.missingDecision===true).map(row=>row.date);
   const edits=new Map(), plans=new Map();
-  if (policy!=='r4' && policy!=='s1') {
+  if (!['r5','r4','s1'].includes(policy)) {
     for(const row of rows) {
       if (policy==='trial' || policy==='r3') {
         const opinion=plan(row.answer,row.ids);
@@ -61,7 +63,7 @@ export function calculate(policy,rows,ticker) {
       } else if(methods.includes(policy)) edits.set(row.date,changes(row.signals,policy));
     }
   }
-  const run=missingDecisions.length?replayLinked(ticker,policy,rows):
+  const run=policy==='r5'?replayR5(rows):missingDecisions.length?replayLinked(ticker,policy,rows):
     policy==='s1'?replayS1(ticker,rows,true):policy==='r4'?replayR4(rows,true):researchReplay(rows,plans.size?plans:null,false,
     {changes:edits,execution:'krx-equities-v1',partial:true});
   const last=rows.at(-1), mark=last.bars.at(-1)?.close??last.priorCompleteClose;

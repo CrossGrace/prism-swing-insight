@@ -6,6 +6,7 @@ import fcntl
 import math
 import os
 import subprocess
+from types import SimpleNamespace
 
 from mi_service.dbv1 import market
 from mi_service.dbv1.core import Store
@@ -15,6 +16,7 @@ from tools.local_luna import POLICY, decide, sha
 from tools.oci_r4 import FIRST
 from tools.pointb_blind import packet
 from tools.pointb_local import NODE, STATE, save
+from tools.swing_events import CALENDAR
 from tools.pointb_patterns import assess, minute
 from tools.pointb_quotes import OCI_INPUTS, morning
 from tools.watch_prices import HOME, labels, local_time
@@ -25,14 +27,16 @@ SAMSUNG = '005930'
 POLICIES = ('r4','r3','base','trial','drop','pattern','rebound','flow')
 OPINION = ('r4','r3','trial','s1')
 S1_FIRST = '2026-12-22'
+R5_FIRST = '2026-12-24'      # the first day with a saved R5 plan
 HISTORY_END = '2026-12-18'
+# The book that continues the frozen replay. The displayed representative is the saved selection.
 REPRESENTATIVES = {OCI:'r4', '005850':'r4', SAMSUNG:'s1'}
 # KIS may publish the newest closed minutes of a thin stock after the hourly collection.
 LATE_MINUTES = 3
 
 
 def policies(ticker):
-    return POLICIES + ('s1',) if ticker==SAMSUNG else POLICIES
+    return POLICIES + {SAMSUNG:('s1',), OCI:('r5',)}.get(ticker,())
 
 
 def read(path):
@@ -210,6 +214,27 @@ def opinion(home,ticker,day,at):
     return item
 
 
+def r5_decision(home,ticker,day,at):
+    """What the live program could use that day, frozen once. None is a day without a plan and never buys."""
+    path = folder(home,ticker)/'days'/(day+'.json')
+    if path.exists():
+        saved = read(path)
+        require(saved['ticker']==ticker and saved['date']==day and saved['digest']==digest(saved['decision']))
+        return saved['decision']
+    from tools import swing_live_r5     # it reads this module
+    ready = datetime.fromisoformat(day+swing_live_r5.READY)
+    if at < ready:
+        raise ValueError('MISSING_DECISION')    # the last word on today's buys is not in yet
+    try:
+        row = swing_live_r5.decision(SimpleNamespace(ticker=ticker),ready,None)
+    except (ValueError,KeyError,TypeError):
+        row = None      # the live program does not buy on a damaged plan either
+    if row and day in CALENDAR['noBuyDates']:
+        row = dict(row,allow=False)     # the live program holds new buys on these days as well
+    save(path,dict(ticker=ticker,date=day,mode='PAPER_ONLY',decisionEligible=False,decision=row,digest=digest(row)))
+    return row
+
+
 def recorded_model(home, ticker, day, source):
     # Older paper records may not identify the model. Never substitute today's preference.
     if not source or 'decisionModel' not in source:
@@ -353,7 +378,7 @@ def replay(home,ticker,policy,at,store,previous,initial=None):
         require(local_day(saved_cutoff)==target and saved_cutoff<=cutoff)
         cutoff=saved_cutoff
     dest = folder(home,ticker)
-    first = S1_FIRST if policy=='s1' else FIRST
+    first = {'s1':S1_FIRST,'r5':R5_FIRST}.get(policy,FIRST)
     rows,skipped,models = [],[],[]
     seed = initial if initial is not None else origin(home,ticker,policy,previous)
     prior_book = initial['beforeLink'] if initial is not None else previous
@@ -413,6 +438,13 @@ def replay(home,ticker,policy,at,store,previous,initial=None):
             require(rows[-1]['bars'][-1]['close']==row['priorCompleteClose'])
             if not source:
                 row = dict(row,missingDecision=True)
+        if policy=='r5':
+            plan = r5_decision(home,ticker,day,at)
+            if plan:
+                require(plan['priorCompleteClose']==row['priorCompleteClose'])
+                row = dict(row,allow=plan['allow'],r5=plan['plan'])
+            else:
+                row = dict(row,missingDecision=True)
         if source:
             require(source['priorClose']==row['priorCompleteClose'])
             row = dict(row,answer=source['answer'],ids=source['ids'])
@@ -467,18 +499,19 @@ def replay(home,ticker,policy,at,store,previous,initial=None):
                 **linked,**result)
 
 
-def update(home,ticker,at,requested=None,store=None):
+def update(home,ticker,at,requested=None,store=None,*,scheduled=None):
+    """A scheduled comparison book is automatic too, but only the selected book proves the hourly run."""
     with locked(home,ticker) as dest:
         selected = selection(home,ticker)
         policy = selected['policy'] if requested is None else requested
         require(policy in policies(ticker))
         path = dest/(policy+'.json')
         meta = dict(mode='PAPER_ONLY',decisionEligible=False,ticker=ticker,policy=policy,
-                    updated=at.isoformat(),automatic=requested is None,revision=selected['revision'])
+                    updated=at.isoformat(),automatic=requested is None or bool(scheduled),revision=selected['revision'])
         try:
             previous = read(path) if path.exists() else None
             store = store or Store(home/'market')
-            if requested is None and window(store,at)[-1].date!=at.date().isoformat():
+            if meta['automatic'] and window(store,at)[-1].date!=at.date().isoformat():
                 return dict(meta,status='CLOSED')
             result = replay(home,ticker,policy,at,store,previous)
             save(path,dict(result,automatic=meta['automatic'],revision=meta['revision']))
@@ -501,7 +534,7 @@ def main():
         if op in ('select','update','prepare','link','cover','reconstruct'):
             sub.add_argument('ticker',choices=SYMBOLS[1:] if op=='prepare' else SYMBOLS)
         if op in ('select','update'):
-            sub.add_argument('policy',choices=policies(SAMSUNG))
+            sub.add_argument('policy',choices=POLICIES+('s1','r5'))
         if op=='link':
             sub.add_argument('--include-reconstructed',action='store_true')
         if op=='select':
@@ -528,6 +561,10 @@ def main():
                 record = dict(ticker=ticker,status=prepare(HOME,ticker,at,Store(HOME/'market')))
             else:
                 record = update(HOME,ticker,at,getattr(args,'policy',None))
+                if args.action=='run' and record.get('policy')=='r5':
+                    print(encode(record),flush=True)
+                    failed |= record.get('status')=='MISSING'
+                    record = update(HOME,ticker,at,'r4',scheduled=True)
         except Exception as exc:
             record = dict(ticker=ticker,status='FAILED',error=type(exc).__name__)
         print(encode(record),flush=True)

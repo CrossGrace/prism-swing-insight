@@ -88,7 +88,8 @@ def prepare(home,ticker,at,store,*,reconstruct=False,clock=lambda:datetime.now(K
     deadline=at.replace(hour=8,minute=50,second=0,microsecond=0)
     require((reconstruct and day<today) or (not reconstruct and START[ticker]<=at.strftime('%H:%M')<'08:50'))
     with p.locked(home,ticker),decision_lock(ticker):
-        if p.selection(home,ticker)['policy']!=p.REPRESENTATIVES[ticker]:
+        # R4 stays the hourly comparison while R5 is the selected OCI book.
+        if p.selection(home,ticker)['policy'] not in (p.REPRESENTATIVES[ticker],'r5'):
             return 'NOT_SELECTED'
         base=directory(home,ticker,day)
         if base.exists():
