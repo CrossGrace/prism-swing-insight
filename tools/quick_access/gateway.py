@@ -27,6 +27,10 @@ LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 TAIL_HOST = re.compile(rf"{LABEL}\.{LABEL}\.ts\.net")
 TAIL_NETS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 COOKIE = "__Host-prism"
+# The signed-in phone mirrors production, so a new page file needs no second allowlist. Reads only.
+# The shared proxy still serves the other modes and MCP, and it drops the owner header.
+ORIGIN = "http://127.0.0.1:8283"
+MIRROR = re.compile(r"/|/(?:gui|policy-lab)/[a-zA-Z0-9_./-]+|/api/gui/v1/(?:snapshot|health|watchlist|pipelines)")
 TTL = 8 * 3600
 LOGIN = """<!doctype html><html lang="ko"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -190,7 +194,13 @@ class Gateway:
             return Response(status_code=405)
         if self.sessions.get(sid,0) <= now:
             return HTMLResponse(LOGIN) if path in ("/","/login") else Response(status_code=401)
-        r = await self.client.get("http://10.255.255.253:8283"+path+("?"+query if query else ""))
+        target = path+("?"+query if query else "")
+        if self.mode == "tailscale":
+            if not MIRROR.fullmatch(path):
+                return Response(status_code=404)
+            r = await self.client.get(ORIGIN+target, headers={"X-Prism-Owner":"1"})
+        else:
+            r = await self.client.get("http://10.255.255.253:8283"+target)
         if r.status_code != 200:
             return Response(status_code=r.status_code)
         body = r.content

@@ -202,7 +202,7 @@ function renderRun(first,{add,panel},updates) {
   box.className='run-panel';
   box.setAttribute('aria-live','off');
   const body=add(box,'div');
-  let run=first, received=Date.now(), painted, closed=false, busy=false, open=false;
+  let run=first, received=Date.now(), painted, closed=false, busy=false, open=false, openPlan=false;
   function paint() {
     // Elapsed time is added to the server clock, so a wrong phone clock cannot make old data look new.
     const gap=Math.max(0,Date.now()-received), base=Date.parse(run?.now);
@@ -236,6 +236,7 @@ function renderRun(first,{add,panel},updates) {
     }
     if(v.hit) add(body,'p',v.hit,'run-alert');
     for(const line of v.warnings) add(body,'p',line,'run-alert');
+    for(const line of v.notes) add(body,'p',line,'run-info');
     const old=v.stale?' is-old':'';
     if(v.tiles.length) {
       const grid=add(body,'div',null,'run-tiles'+old);
@@ -270,6 +271,7 @@ function renderRun(first,{add,panel},updates) {
         if(o.state) add(row,'small',o.state);
       }
     }
+    if(v.plan) drawPlan(v.plan);
     const facts=add(body,'div',null,'run-facts');
     const fact=(label,{value,note,tone})=>{
       const cell=add(facts,'div');
@@ -296,6 +298,38 @@ function renderRun(first,{add,panel},updates) {
     }
     verification(body,run,add);
     add(body,'small','이 화면은 보기 전용입니다. 주문, 취소, 당일 승인은 이 화면에서 할 수 없습니다.','run-note');
+  }
+  function drawPlan(p) {
+    const plan=add(body,'section',null,'run-plan');
+    add(plan,'h3',p.title);
+    if(p.stamp) add(plan,'small',p.stamp);
+    for(const line of p.notes) add(plan,'p',line,p.tone==='warn'?'run-alert':'run-info');
+    if(!p.rows.length) return;
+    const table=add(plan,'table'), states=p.rows.some(r=>r.state);
+    const head=add(add(table,'thead'),'tr');
+    for(const label of ['매수','가격','기준가 대비','비중',...(states?['상태']:[])]) add(head,'th',label).setAttribute('scope','col');
+    const rows=add(table,'tbody');
+    for(const r of p.rows) {
+      const row=add(rows,'tr');
+      if(r.tone) row.setAttribute('data-tone',r.tone);
+      add(row,'th',r.stage+'차').setAttribute('scope','row');
+      for(const v of [r.price,r.drop,r.weight,...(states?[r.state]:[])]) add(row,'td',v);
+    }
+    const terms=add(plan,'dl');
+    for(const [name,value] of p.facts) { add(terms,'dt',name); add(terms,'dd',value); }
+    if(!p.opinions.length) return;
+    const list=add(plan,'details',null,'run-opinions');
+    list.open=openPlan;
+    list.ontoggle=()=>{if(list.isConnected) openPlan=list.open;};
+    add(list,'summary','AI 의견 '+p.opinions.length+'개 보기');
+    if(p.rule) add(list,'small',p.rule);
+    for(const o of p.opinions) {
+      const item=add(list,'div');
+      add(item,'b',o.name);
+      add(item,'span',o.text);
+      if(o.why) add(item,'p',o.why);
+      if(o.warning) add(item,'p','주의할 점: '+o.warning);
+    }
   }
   async function poll() {
     if(closed || busy || document.hidden) return;
@@ -415,9 +449,9 @@ export function executionLabel(ticker,run) {
   return at<close || run.endedAt ? live+' · 100%' : '실행기 종료 미확인';
 }
 
-function overview(box,items,local,open,{add,button},run,updates) {
+function overview(box,items,amounts,open,{add,button},run,updates) {
   const active=items.filter(r=>r.enabled).length;
-  if(local) balance(box,latestBalance(items),add,run,updates);
+  if(amounts) balance(box,latestBalance(items),add,run,updates);
   else {
     const summary=add(box,'div',null,'balance-summary');
     const total=add(summary,'div',null,'balance-total');
@@ -545,6 +579,8 @@ export function studyPanel(items,{panel,add,symbol}) {
 function renderPlans({live,view},{add,panel,button,refresh,symbol},updates) {
   const editing=view==='live-policy';
   const local=['localhost','127.0.0.1','[::1]'].includes(location.hostname);
+  // The signed-in phone shows the same amounts. Changes stay on this PC.
+  const amounts=local || live.mirror===true;
   const box=panel(editing?'실투 정책설정':'계좌 현황');
   box.className='live-board';
   const items=live.items;
@@ -571,8 +607,8 @@ function renderPlans({live,view},{add,panel,button,refresh,symbol},updates) {
   if(editing) add(box,'p','평가금 계산에 쓸 정책과 운용금 기준을 고정합니다. 이 선택은 자동매매 실행기에 전달되지 않습니다. 변경하려면 먼저 종목별 현황에서 평가금 조회를 끄십시오.');
   add(box,'strong','현금 전용 · 미수·신용 금지 · 이 화면은 주문하지 않음','live-notice');
   const now=Date.parse(live.run?.now)||Date.now();
-  if(!editing && !symbol) return overview(box,items,local,open,{add,button},live.run,updates);
-  if(!local) add(box,'p','조회 전용입니다. 정책 변경과 평가금 조회는 로컬 대시보드에서 가능합니다.');
+  if(!editing && !symbol) return overview(box,items,amounts,open,{add,button},live.run,updates);
+  if(!local) add(box,'p','조회 전용입니다. 정책 변경과 평가금 갱신은 PC의 로컬 대시보드에서 가능합니다.');
   const cards=add(box,'div',null,editing?'live-cards':'live-cards live-detail');
   for(const row of items) {
     if(!editing && row!==selected) continue;
@@ -690,7 +726,7 @@ function renderPlans({live,view},{add,panel,button,refresh,symbol},updates) {
       if(enabled && !row.changed) button(actions,'평가금 갱신',()=>save('refresh')).disabled=!local;
       if(current && !row.changed) add(card,'p','첫 매수 · 운용금의 '+current.weight[0]+'%');
       if(current) recordBox(card,row,current.id,add);
-      if(enabled && !e && !row.changed) add(card,'small',local?'저장된 평가금이 없습니다.':'계좌 금액은 로컬에서만 표시됩니다.');
+      if(enabled && !e && !row.changed) add(card,'small',amounts?'저장된 평가금이 없습니다.':'계좌 금액은 로컬에서만 표시됩니다.');
       if(enabled && e && !row.changed) {
         const list=add(card,'dl');
         for(const [label,amount] of [['총평가금',won(e.equity)],['예수금',won(e.cash)],['주식 평가액',won(e.stock)],

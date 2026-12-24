@@ -181,15 +181,16 @@ test('live board is independent of ticker and paper DB, with existing balance pr
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const base='http://127.0.0.1:'+server.address().port+'/api/gui/v1/snapshot?view=';
   for(const view of ['live-status','live-policy']) {
-    for(const headers of [{},{'sec-fetch-site':'same-origin'}]) {
+    for(const headers of [{},{'sec-fetch-site':'same-origin'},{'x-prism-owner':'1'}]) {
       const res=await fetch(base+view,{headers});
       assert.equal(res.status,200);
       const data=await res.json();
       assert.deepEqual(Object.keys(data).sort(),['live','view']);
       assert.equal(!!data.live.run,view==='live-status');
-      if(data.live.run) assert.equal(!!data.live.run.restricted,!headers['sec-fetch-site']);
+      if(data.live.run) assert.equal(!!data.live.run.restricted,!headers['sec-fetch-site'] && !headers['x-prism-owner']);
+      assert.equal(data.live.mirror,headers['x-prism-owner']?true:undefined);
       const estimate=data.live.items[1].estimate;
-      if(view==='live-status' && headers['sec-fetch-site']) assert.equal(estimate.equity,sample.equity);
+      if(view==='live-status' && Object.keys(headers).length) assert.equal(estimate.equity,sample.equity);
       else assert.equal(estimate,null);
     }
     assert.equal((await fetch(base+view+'&extra=1')).status,400);
@@ -422,7 +423,7 @@ test('practice, real and halted runs are distinct, and unknown values inside a f
   ({view}=await save(status({mode:'LIVE',armed:true,position:{...position,stage:6,stopPrice:190000},
     openOrders:[{side:'sell',stage:1,limit:214000,qty:10,filled:4,state:'PARTIAL'}]})));
   assert.equal(view.mode.label,'실전');
-  assert.equal(view.mode.tag,'실제 돈');
+  assert.equal(view.mode.tag,'실제 돈 · R4');
   assert.equal(tile(view,'손절 때 예상 손실').value,'-200,000원');
   assert.equal(view.orders[0].progress,'10주 중 4주 체결');
   assert.deepEqual(view.warnings,[]);
@@ -468,7 +469,7 @@ test('old records and prices carry their age and lose their normal state',async 
   const {save,read,put}=liveFiles(t);
   let {view}=await save(status({mode:'LIVE',armed:true,at:kst('09:40:00'),position}));
   assert.equal(view.mode.label,'확인 안 됨');
-  assert.equal(view.mode.tag,'실제 돈');
+  assert.equal(view.mode.tag,'실제 돈 · R4');
   assert.match(view.mode.stamp,/09:40 · 50분 전/);
   assert.match(tile(view,'보유').label,/09:40 기록/);
   // Elapsed time in an open page has the same effect as an old file.
@@ -536,12 +537,13 @@ test('the dashboard has no route that places, cancels or arms anything',async t=
 
 test('the live panel draws the state in words and offers no control',async t=>{
   class Element {
-    constructor(tag) { this.tag=tag; this.children=[]; this.style={}; this.dataset={}; this.attrs={}; this.classList={add(){}}; }
-    append(...items) { this.children.push(...items); }
+    constructor(tag) { this.tag=tag; this.children=[]; this.style={}; this.dataset={}; this.attrs={}; this.classList={add(){}}; this.validity={valid:true}; }
+    append(...items) { for(const item of items) item.parentElement=this; this.children.push(...items); }
     replaceChildren() { this.children=[]; this.text=''; }
     set textContent(v) { this.replaceChildren(); this.text=v; }
     get textContent() { return (this.text??'')+this.children.map(c=>c.textContent).join(' '); }
     setAttribute(k,v) { this.attrs[k]=v; }
+    scrollIntoView() {}
     all() { return [this,...this.children.flatMap(c=>c.all())]; }
   }
   const saved=Object.getOwnPropertyDescriptor(globalThis,'document');
@@ -567,6 +569,36 @@ test('the live panel draws the state in words and offers no control',async t=>{
   box=await draw(status({mode:'LIVE',armed:true,openOrders:[{side:'buy',stage:2,limit:190000,qty:5,filled:2,state:'PARTIAL'}]}));
   assert.equal(box.attrs['data-mode'],'LIVE');
   assert.match(box.textContent,/5주 중 2주 체결/);
+
+  // The signed-in phone shows the same amounts as this PC, and every control stays off there.
+  const home=mkdtempSync(join(tmpdir(),'prism-mirror-'));
+  t.after(()=>rmSync(home,{force:true,recursive:true}));
+  const store=liveControl(home,async()=>sample);
+  await store.update({action:'pin',ticker:sl,policy:'r4',revision:0,sizing});
+  await store.update({action:'on',ticker:sl,policy:'r4',revision:1});
+  const {run}=await save(status());
+  const page=(hostname,mirror,symbol,view='live-status')=>{
+    globalThis.location={hostname,hash:'#/'+view};
+    const root=new Element('main');
+    const add=(parent,tag,text,name)=>{const el=new Element(tag);if(text!=null)el.textContent=text;if(name)el.className=name;parent.append(el);return el;};
+    renderSelections({view,live:{...store.snapshot(),run,mirror}},{add,symbol,
+      panel:title=>{const box=add(root,'section');add(box,'h2',title);return box;},
+      button:(parent,label)=>add(parent,'button',label),refresh(){}})?.disconnect();
+    return root;
+  };
+  const phone='device.tail123.ts.net', money=/총평가금/;
+  assert.equal(page(phone,true).textContent,page('127.0.0.1').textContent);
+  assert.match(page(phone,true).textContent,/당일 확정 운용금/);
+  assert.doesNotMatch(page(phone).textContent,/당일 확정 운용금/);
+  const detail=page(phone,true,sl);
+  assert.match(detail.textContent,money);
+  const controls=root=>root.all().filter(e=>e.tag==='button' && /^평가금 (조회|갱신)|^고정$/.test(e.textContent) ||
+    ['select','input'].includes(e.tag));
+  for(const view of ['live-status','live-policy']) {
+    const found=controls(page(phone,true,sl,view));
+    assert.ok(found.length>1 && found.every(e=>e.disabled),view);
+  }
+  assert.ok(controls(page('127.0.0.1',undefined,sl)).some(e=>!e.disabled));
 });
 
 test('Samsung stays paper-only with S1 replay values while existing live policies remain valid',async t=>{
@@ -639,7 +671,7 @@ test('audit keeps success separate from failure, omits private controls and neve
   privateFile('live/approval-status.json',{version:1,ticker:'010060',event:'INVALIDATED',reason:'REVOKED',
     at:kst('10:18:00'),standingAt:kst('08:01:00'),dailyAt:kst('08:04:00'),revokedAt:kst('10:18:00'),
     verifiedAt:kst('08:04:00'),binding:'NEVER-EXPOSE'});
-  privateFile('alarm/state.json',{deliveries:[{kind:'test',at:kst('09:00:00'),delivered:true},
+  privateFile('alarm/state.json',{deliveries:[{kind:'notice',at:kst('08:45:00'),delivered:true},{kind:'test',at:kst('09:00:00'),delivered:true},
     {kind:'critical',at:kst('09:01:00'),delivered:false,keys:['NEVER-EXPOSE']}]});
   await attachLive(body,env);
   const {evidence:ev,preflight:gate}=body.live.run;
@@ -696,4 +728,140 @@ test('research displays only allowed policy aggregates and rejects sealed, misma
   assert.equal(row.study.forward.state,'invalid');
   assert.equal(row.study.development.state,'insufficient');
   assert.equal(row.study.development.results,undefined);
+});
+
+const ladder={levels:[20/3,131/15,11.4,14.8,284/15,361/15],weights:[7,7,8,11,12,10],targets:[],stop:20/3,stopFrom:6,hold:10,exitAt:'close'};
+const r5Plan=(change={})=>({version:1,policy:'r5',ticker:'010060',date:today,completed:kst('08:23:00'),priorClose:181100,
+  status:'ALLOW',veto:true,recipe:'mhl/2/2/own/none/c10/six/both',sources:{},packet:'x',...ladder,...change});
+const answer=(change={})=>({model:'gpt-6.3-astra',effort:'high',invalid:null,
+  answer:{action:'ALLOW',risk:'MEDIUM',firstDip:3,rationale:'간격을 좁혔습니다.',warning:'7% 이탈',...change}});
+
+async function planFiles(t,at=now) {
+  const {chmodSync}=await import('node:fs');
+  const files=liveFiles(t), clock=t.mock.method(Date,'now',()=>at);
+  const secret=(file,value)=>{ files.put(file,value); chmodSync(join(files.root,file),0o600); };
+  const load=async(local=true)=>{
+    const body={view:'live-status',live:{items:[]}};
+    await attachLive(body,files.env,local);
+    const run=JSON.parse(JSON.stringify(body.live.run));
+    return {run,view:liveView(run,Date.now())};
+  };
+  const plan=(change,text)=>secret('prism-r5/010060/'+today+'/plan.json',text??r5Plan(change));
+  return {...files,secret,load,plan,at:v=>clock.mock.mockImplementation(()=>Date.parse(kst(v)))};
+}
+const live=(change={})=>status({mode:'LIVE',armed:true,policy:'r5',buyBlocks:[],...change});
+
+test('the R5 ladder shows executor prices, and only the local view adds order states',async t=>{
+  const {save,load,plan,secret,env,root}=await planFiles(t);
+  plan();
+  for(const id of ['m','h','l']) secret('prism-r5/010060/'+today+'/'+id+'/answer.json',answer());
+  await save(live({openOrders:[{side:'buy',stage:1,limit:169000,qty:3,filled:0,state:'accepted'},
+    {side:'buy',stage:2,limit:165200,qty:3,filled:1,state:'partially_filled'}]}));
+  const local=(await load()).view.plan;
+  assert.deepEqual(local.rows.map(r=>r.price),['169,000원','165,200원','160,400원','154,200원','146,800원','137,500원']);
+  assert.deepEqual(local.rows.map(r=>r.weight),['7%','7%','8%','11%','12%','10%']);
+  assert.deepEqual(local.rows.map(r=>r.state),['주문 중','일부 체결','주문 없음','주문 없음','주문 없음','주문 없음']);
+  assert.match(local.stamp,/08:23.*181,100원\(전 거래일 15:19 가격\).*55%/);
+  assert.match(local.rule,/평균의 2배/);
+  assert.equal(local.opinions.length,3);
+  assert.match(local.opinions[0].text,/매수 허용 · 위험 보통 · 첫 매수 -3%/);
+  assert.match(JSON.stringify(local.facts),/막지 않음/);
+  // A web-search opinion to wait is shown as such, although only a ban or a high risk blocks buying.
+  secret('board/paper/sessions/'+today+'/plan.json',{date:today,mode:'PAPER_ONLY',decisionEligible:false,completed:kst('08:41:31'),
+    decisionModel:{model:'gpt-6-luna',effort:'max'},answer:{action:'WAIT',risk:'MEDIUM',rationale:'지지 확인 전',warning:'이탈'}});
+  env.PRISM_OCI_BOARD_ROOT=join(root,'board');
+  const extra=(await load()).view.plan;
+  assert.match(JSON.stringify(extra.facts),/08:40 의견 매수 보류 · 위험 보통 → 막지 않음/);
+  assert.equal(extra.opinions.at(-1).name,'08:40 추가 확인');
+  assert.equal(extra.opinions.length,4);
+
+  const {run,view}=await load(false);
+  assert.ok(view.plan.rows.every(r=>r.state==='' && r.tone===''));
+  assert.deepEqual(view.plan.rows.map(r=>r.price),local.rows.map(r=>r.price));
+  assert.doesNotMatch(JSON.stringify(run),/openOrders|"qty"|capitalCap/);
+  assert.equal(view.warnings.length,0);
+  assert.match(view.notes.join(),/PC의 로컬 화면/);
+});
+
+test('a trusted page sees shares, orders and the confirmed funding, and any other reader does not',async t=>{
+  const {save,load,plan,secret}=await planFiles(t);
+  plan();
+  secret('live/'+today+'/events.jsonl',[{seq:1,book:'LIVE/r5',date:today,policy:'r5',type:'session',at:kst('08:51:00'),
+    capitalCap:status().capitalCap,capitalSource:'USER_CONFIRMED'},
+    {seq:2,book:'LIVE/r5',type:'plan',at:kst('09:00:00'),anchor:181100,r5:ladder}]
+    .map(x=>JSON.stringify(x)).join('\n')+'\n');
+  await save(live({position,openOrders:[{side:'buy',stage:3,limit:160400,qty:4,filled:0,state:'accepted'}]}));
+  const page=await load(), other=await load(false);
+  assert.ok(page.run.funding);
+  assert.equal(page.run.restricted,undefined);
+  assert.match(page.view.tiles[0].value,/20주/);
+  assert.equal(other.run.funding,undefined);
+  assert.equal(other.run.restricted,true);
+  assert.equal(other.view.tiles.length,0);
+});
+
+test('a held position shows the plan of its entry day, and a remote view never learns about it',async t=>{
+  const {save,load,plan,secret}=await planFiles(t);
+  plan();
+  const entry={...ladder,levels:[3,5,7,9,11,13]};
+  secret('live/2026-12-21/events.jsonl',[{type:'plan',book:'DRY_RUN/r5',anchor:1000,r5:ladder},
+    {type:'plan',book:'LIVE/r5',anchor:200000,r5:entry},{type:'fill',book:'LIVE/r5'}].map(x=>JSON.stringify(x)).join('\n')+'\n');
+  await save(live({position:{...position,stage:2,stopPrice:null}}));
+  const {plan:view,tiles}=(await load()).view;
+  assert.match(tiles[1].note,/R5는 6회째 매수 뒤에 손절가/);
+  assert.match(view.title,/보유분/);
+  assert.match(view.notes.join(),/처음 산 날의 계획/);
+  assert.deepEqual(view.rows.map(r=>r.price),['194,000원','190,000원','186,000원','182,000원','178,000원','174,000원']);
+  assert.deepEqual(view.rows.map(r=>r.state).slice(0,3),['체결','체결','주문 없음']);
+  const remote=await load(false);
+  assert.equal(remote.run.plan.held,undefined);
+  assert.doesNotMatch(JSON.stringify(remote.run.plan),/200000/);
+  assert.equal(remote.view.plan.title,'오늘의 분할매수 계획');
+
+  // Without the entry-day record the page says so instead of passing today's plan off as the one in force.
+  secret('live/2026-12-21/events.jsonl','{"type":"plan","book":"LIVE/r5"}\n');
+  const {plan:lost,tiles:unsure}=(await load()).view;
+  assert.doesNotMatch(unsure[1].note,/R5는/);
+  assert.equal(lost.tone,'warn');
+  assert.match(lost.notes.join(),/확인하지 못했습니다/);
+});
+
+test('a plan that is absent, damaged, blocked or not in use is never shown as today\'s orders',async t=>{
+  const {save,load,plan}=await planFiles(t);
+  await save(live());
+  let view=(await load()).view.plan;
+  assert.equal(view.tone,'warn');
+  assert.match(view.notes.join(),/계획이 없습니다.*새로 사지 않습니다/);
+  for(const change of [{date:'2026-12-21'},{ticker:'005850'},{policy:'r4'},{levels:[1,2,3]},{levels:[5,4,6,7,8,9]},{weights:[50,50,50,1,1,1]},
+    {stop:0},{hold:0},{priorClose:null},{status:'GO'},{completed:kst('11:00:00')}]) {
+    plan(change);
+    view=(await load()).view.plan;
+    assert.equal(view.rows.length,0,JSON.stringify(change));
+    assert.match(view.notes.join(),/읽을 수 없습니다/);
+  }
+  plan({status:'WAIT'});
+  assert.match((await load()).view.plan.notes.join(),/새로 사지 않기로/);
+  plan();
+  await save(live({buyBlocks:['DECISION']}));
+  assert.match((await load(false)).view.plan.notes.join(),/08:40 추가 확인.*새로 사지 않습니다/);
+  await save(live({policy:'r4'}));
+  assert.match((await load()).view.plan.notes.join(),/오늘 실전은 R4/);
+});
+
+test('before the morning jobs start the page says so, and a late start is a fault again',async t=>{
+  const {put,load,at}=await planFiles(t);
+  const before='2026-12-21';
+  put('live/'+before+'/status.json',{...live(),date:before,at:before+'T15:32:00+09:00'});
+  put('feed/latest.json',feed({connected:false,at:before+'T15:45:00+09:00'},{receivedAt:null,tradeAt:before+'T15:30:00+09:00'}));
+  at('08:42:00');
+  let {view}=await load(false);
+  assert.deepEqual([view.mode.label,view.quote.value,view.preflight.value],['시작 전','수집 시작 전','점검 전']);
+  assert.match(view.plan.notes.join(),/08:20부터 08:50/);
+  at('08:55:00');
+  ({view}=await load(false));
+  assert.deepEqual([view.mode.label,view.quote.value,view.preflight.value],['확인 안 됨','연결 끊김','확인 안 됨']);
+  // A stop carried from the day before is not a normal wait.
+  put('live/'+before+'/status.json',{...live({halt:{reason:'정지',at:before+'T15:00:00+09:00'},mode:'HALTED'}),date:before,at:before+'T15:32:00+09:00'});
+  at('08:42:00');
+  assert.equal((await load(false)).view.mode.label,'확인 안 됨');
 });
