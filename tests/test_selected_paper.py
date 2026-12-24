@@ -248,6 +248,41 @@ def test_hourly_append_preserves_frozen_grades_and_rejects_real_signal_changes(t
     assert saved == (path.read_bytes(), (dest/'r4.json').read_bytes())
 
 
+def test_a_minute_that_alternates_keeps_its_first_saved_value_and_a_wide_change_still_stops(tmp_path,store,monkeypatch):
+    """On 2026-12-24 KIS returned 187,800 and 187,900 in turn as the open of one settled minute."""
+    day,ticker=p.FIRST,p.OCI
+    ready(day)
+    changed={}
+
+    def tape(store,ticker,sessions,cutoff):
+        return {s.date:[[t,changed.get(t,200000) if s.date==day else 200000,201000,199000,200000,10]
+                        for t in p.labels(s,cutoff)] for s in sessions}
+
+    def refresh(time):
+        when=at(day,time)
+        prices(tmp_path,ticker,when)
+        return p.update(tmp_path,ticker,when,store=store)['status']
+
+    monkeypatch.setattr(p,'history',tape)
+    path=p.folder(tmp_path,ticker)/'inputs'/(day+'.json')
+    assert refresh('10:04')=='INTRADAY' and 'revised' not in p.read(path)
+    changed['091500']=199900
+    assert refresh('11:04')=='INTRADAY'
+    item=p.read(path)
+    assert item['revised']==[555] and item['row']['bars'][15]['open']==200000 and len(item['row']['bars'])==124
+    # The first value comes back, and the record that it had changed stays.
+    changed.clear()
+    assert refresh('12:04')=='INTRADAY' and p.read(path)['revised']==[555]
+    # More than three different minutes is not one alternating bar.
+    saved=path.read_bytes()
+    changed.update({t:199900 for t in ('091500','091600','091700','091800')})
+    assert refresh('13:04')=='MISSING' and path.read_bytes()==saved
+    del changed['091800']
+    assert refresh('15:46')=='MARKED'
+    item=p.read(path)
+    assert item['closed'] and item['revised']==[555,556,557] and {b['open'] for b in item['row']['bars']}=={200000}
+
+
 @pytest.fixture
 def hourly(tmp_path,store,monkeypatch):
     """Drive the real collector record and the paper update from the bars KIS has published so far."""
