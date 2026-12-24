@@ -508,7 +508,7 @@ def executor(at, trading):
         if 'EXECUTOR_ERROR' in data.get('buyBlocks', []):
             found['live.error'] = name+'가 반복 오류로 매수를 멈췄습니다. 잔고 대조 후 매도만 허용합니다.'
         if 'BUY_REJECTED' in data.get('buyBlocks', []):
-            found['live.rejected'] = name+'의 매수 주문이 여러 번 거절되어 오늘 신규 매수를 멈췄습니다. 매도는 계속합니다.'
+            found['live.rejected'] = name+'의 매수 주문이 여러 번 거절되거나 증권사에 접수되지 않아 오늘 신규 매수를 멈췄습니다. 매도는 계속합니다.'
         if data['limits']['hit'] is not None:
             found['live.limit'] = name+'가 손실 한도에 걸렸습니다.'
         if data.get('unsold') is True:      # Absent in records written by the old version.

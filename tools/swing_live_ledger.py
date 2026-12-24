@@ -143,6 +143,8 @@ def apply(s, e):
         _fill(s, o, e['filled'], e['amount'])
     elif kind == 'closed':
         o.state, o.cancel = e['state'], None
+        if e.get('reason') == 'NOT_LISTED' and o.side == BUY:
+            s.hits.append('NOT_LISTED')     # no more buys today
     elif kind.startswith('cancel_'):
         o.cancel, o.cancel_at = dict(cancel_open=None, cancel_rejected=None).get(kind, kind[7:]), at
     elif kind == 'exit':

@@ -146,7 +146,10 @@ def test_crash_does_not_resend(market, monkeypatch, crash):
     ex = market.start()
     market.tick(ex, 164000 if crash == "after_fill" else 182600, wait=31)
     if crash in ('before','torn'):
-        assert ex.s.halt['reason'] == 'ORDER_UNKNOWN' and not ex.broker.orders(ex.day)
+        assert ex.s.unresolved and not ex.broker.orders(ex.day)
+        for _ in range(3):      # a minute of clean checks shows that the broker never got it
+            market.tick(ex, wait=20)
+        assert not ex.s.open() and not ex.s.halt and not ex.broker.orders(ex.day)
     else:
         assert len(ex.s.orders) == len(ex.broker.orders(ex.day)) == 6
         assert ex.s.qty == (4 if crash == 'after_fill' else 0)
@@ -170,7 +173,9 @@ def test_response_lost(market, monkeypatch, accepted):
     else:
         assert ex.ok is None and len(ex.s.open()) == 1
         market.tick(ex, wait=31)
-        assert ex.s.halt and not ex.broker.orders(ex.day)
+        assert ex.s.unresolved and not ex.broker.orders(ex.day)
+        market.tick(ex, wait=29)
+        assert not ex.s.open() and not ex.s.halt and not ex.broker.orders(ex.day)
 
 
 @pytest.mark.parametrize('fault', ['stale','disconnected','halt','vi','missing','cold','late','date'])
@@ -494,7 +499,7 @@ def test_stored_oci_day_and_readiness(market):
     assert live.system_ready(market.now,market.cfg.root,R4) is not True
 
 
-def test_lost_live_response_does_not_adopt_a_manual_order(market, monkeypatch):
+def test_lost_live_responses_are_found_in_the_order_list(market, monkeypatch):
     ex, _ = fake_live(market, monkeypatch)
     submit = ex.broker.submit
     def lost(*args):
@@ -502,9 +507,10 @@ def test_lost_live_response_does_not_adopt_a_manual_order(market, monkeypatch):
         raise TimeoutError
     monkeypatch.setattr(ex.broker, 'submit', lost)
     ex.tick()
-    market.tick(ex, wait=31)
-    assert ex.s.unresolved and ex.s.halt['reason'] == 'ORDER_UNKNOWN'
-    assert not ex.ledger.refs and len(ex.broker.orders(ex.day)) == 1
+    for _ in range(4):
+        market.tick(ex)
+    assert [(o.side, o.state) for o in ex.s.orders.values()] == [(BUY, 'filled'), (SELL, 'filled')]
+    assert not ex.s.halt and len(ex.ledger.refs) == len(ex.broker.orders(ex.day)) == 2
 
 
 def test_no_phantom_liquidity_across_levels(market):
@@ -703,7 +709,7 @@ def test_liquidation_waits_for_common_safety(market, monkeypatch, fault):
         market.tick(ex, 135000, wait=18, **changes)
         assert not any(o["side"] == SELL for o in ex.broker.orders(ex.day))
     market.tick(ex, 135000)
-    if fault in ("KILL", "mismatch", "pending"):
+    if fault in ("KILL", "mismatch"):
         assert ex.s.halt and not any(o["side"] == SELL for o in ex.broker.orders(ex.day))
     else:
         assert ex.s.open(SELL)[0].reason == "TOTAL_LOSS"

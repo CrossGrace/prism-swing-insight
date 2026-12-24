@@ -208,7 +208,7 @@ FULL = [ORDERS, BALANCE, ORDERS]
 
 
 def resting(ex, **changes):
-    order = SimpleNamespace(**dict(dict(side=live.BUY, cancel_at=None, rest=0), **changes))
+    order = SimpleNamespace(**dict(dict(side=live.BUY, state='accepted', cancel_at=None, rest=0), **changes))
     ex.ledger.state.open = lambda *side: [order]
     return order
 
