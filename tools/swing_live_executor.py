@@ -53,6 +53,24 @@ def same_day(value, now):
     return at.astimezone(KST).date() == now.date() and seconds(now, at) >= 0
 
 
+def base_price(price, rate):
+    """The exchange's base price, read back from a trade and its percent change of two decimals.
+
+    None if no price on the tick grid explains that change. The 15:19 price of the ladder is not this price.
+    """
+    if type(rate) not in (int, float) or not -40 < rate < 40:
+        return None
+    step = h.tick(price/(1+rate/100))
+    base = round(price/(1+rate/100)/step)*step
+    return base if base and abs(100*(price/base-1)-rate) < .011 else None
+
+
+def lower_limit(base):
+    """KRX daily limit. The width is 30% of the base price, cut to the tick of the base price."""
+    step = h.tick(base)
+    return base-base*3//10//step*step
+
+
 def approval(folder, now, ticker):
     """Validate the entire approval before the preflight or executor uses any of it."""
     after = os.path.lexists(folder/AFTER_TRIAL)
@@ -277,6 +295,7 @@ class Executor:
         self.feed_seq = self.observed = None
         self.checked = self.suspect = self.ok = self.unknown_since = self.order_quote = None
         self.sellable = 0
+        self.lower = None               # today's lower price limit from the broker, once a buy has asked for funds
         self.after = {BUY: now, SELL: now}
         self.level_key, self.level = None, None
         self.notes = {}
@@ -341,10 +360,13 @@ class Executor:
             ages = [seconds(now, datetime.fromisoformat(x)) for x in (data['at'], q['receivedAt'], q['tradeAt'])]
             require(data['version'] == 1 and data['connected'] is True and min(ages) >= -2)
             require(ages[0] <= self.cfg.feed_age and max(ages[1:]) <= self.cfg.quote_age)
-            require(all(type(q[k]) is int and q[k] > 0 for k in ('price','ask1','bid1','askQty1','bidQty1'))
-                    and q['bid1'] <= q['ask1'] and all(q[k] % h.tick(q[k]) == 0 for k in ('price','bid1','ask1')))
+            # At a daily limit one side of the book is empty. order_quote_fresh() keeps that from starting a buy.
+            sides = [side for side in ((q['bid1'], q['bidQty1']), (q['ask1'], q['askQty1'])) if side != (None, None)]
+            require(sides and all(type(x) is int and x > 0 for x in (q['price'], *(x for side in sides for x in side))))
+            shown = [side[0] for side in sides]
+            require(shown == sorted(shown) and all(x % h.tick(x) == 0 for x in (q['price'], *shown)))
             return dict({k: q[k] for k in ('receivedAt', 'price', 'bid1', 'ask1', 'bidQty1', 'askQty1', 'vi', 'halted')},
-                        readAt=now.isoformat())
+                        base=base_price(q['price'], q.get('changePct')), readAt=now.isoformat())
         except (TypeError, KeyError, ValueError):
             return None
 
@@ -366,7 +388,8 @@ class Executor:
     def order_quote_fresh(self, q, now):
         # quote() checks file and trade ages. Bound the time spent acting on that snapshot as well.
         try:
-            return q is not None and 0 <= seconds(now, datetime.fromisoformat(q['readAt'])) <= ORDER_QUOTE_MAX_DELAY
+            return (q is not None and None not in (q['bid1'], q['ask1'])
+                    and 0 <= seconds(now, datetime.fromisoformat(q['readAt'])) <= ORDER_QUOTE_MAX_DELAY)
         except (TypeError, KeyError, ValueError):
             return False
 
@@ -716,15 +739,20 @@ class Executor:
                 if o.reason == 'TARGET' or seconds(now, o.at) >= self.cfg.chase and o.limit > touch:
                     self.cancel(o, now)
             if not s.open(SELL):
-                # One percent through the bid fills at the bids above it but still caps the slippage.
-                self.send(SELL, None, self.down(touch*.99), s.qty, s.exit)
+                self.send(SELL, None, self.down(touch, q['base']), s.qty, s.exit)
         elif lv['target'] and not selling and price >= lv['target']['price']:
             t = lv['target']
             self.send(SELL, t['stage'], t['price'], t['qty'], 'TARGET')
 
-    def down(self, price):
-        prior = self.s.session['priorClose']
-        price = int(max(price, prior*.71 if prior else 0))
+    def down(self, touch, base):
+        """One percent through the bid fills at the bids above it but still caps the slippage.
+
+        The exchange refuses a price below the lower limit, so the limit is the floor. Without the exact limit
+        the 15:19 price only estimates it. The bid is then offered as it is from 3% above the estimate, because
+        a price that is being traded is never below the limit.
+        """
+        low = self.lower or (lower_limit(base) if base else lower_limit(self.s.session['priorClose'])*1.03)
+        price = int(max(touch*.99, min(low, touch)))
         return price-price % h.tick(price)
 
     def buys(self, q, now):
@@ -785,6 +813,7 @@ class Executor:
         try:
             funds = self.broker.funds() if limit is None else self.broker.funds(limit)
             out = engine('capital', ticker=self.cfg.ticker, funds=funds)
+            self.lower = funds.get('lower') or self.lower
         except Exception:
             return None
         if out['blocked']:
@@ -843,7 +872,9 @@ class Executor:
         s, now = self.s, self.clock()
         require(type(limit) is int and limit > 0 and limit % h.tick(limit) == 0 and type(qty) is int and qty > 0)
         prior = s.session['priorClose']
-        if prior and not prior*.7 <= limit <= prior*1.3:
+        # The exchange counts 30% from the closing auction. down() keeps a sale inside that limit, so its bound here is
+        # wider and only stops an absurd price.
+        if prior and not prior*(.7 if side == BUY else .65) <= limit <= prior*1.3:
             self.note('price_band', side=side, limit=limit)
             return False
         if side == SELL:
