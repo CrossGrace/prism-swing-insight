@@ -62,7 +62,7 @@ function order(v) {
 
 // Only executor-defined block codes may leave the status file.
 const buyBlocks=new Set(('NOT_ARMED PREFLIGHT SYSTEM APPROVAL_ERROR UNTRACKED_FILES DECISION DAY_LOSS TOTAL_LOSS '+
-  'EXECUTOR_ERROR REVIEWED DATE EXITED HOURS PNL_UNKNOWN SELLING').split(' '));
+  'EXECUTOR_ERROR REVIEWED DATE EXITED BUY_REJECTED HOURS PNL_UNKNOWN SELLING').split(' '));
 
 export function projectStatus(v,date,now) {
   requireValue(isObject(v) && v.version===1 && v.date===date && v.ticker===TICKER &&
