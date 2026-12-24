@@ -198,6 +198,30 @@ def test_the_daily_check_uses_the_record_before_it(market, monkeypatch):  # noqa
         swing_preflight.last_live(root, day)
 
 
+def unreadable(*args, **kwargs):
+    raise OSError
+
+
+def test_the_base_price_starts_the_exits_when_nothing_else_is_left(market, monkeypatch, alerts):  # noqa: F811
+    """Neither the stored close nor a plan. The held shares used to be left alone all day, and nobody was told."""
+    ex = holding(market, monkeypatch)
+    nxt = tomorrow(market, ex)
+    monkeypatch.setattr(nxt, 'look', lambda now: None)
+    monkeypatch.setattr(live.pointb_local, 'prices', unreadable)
+    nxt.row = None
+    market.now = market.now.replace(hour=9, minute=0)
+    nxt.step()
+    assert not nxt.s.session
+    text, = swing_alert.executor(market.now, True)['live.unmanaged'].split('\n')
+    assert '자동 매도가 돌고 있지 않습니다' in text and not any(c.isdigit() for c in text)
+    assert 'live.unmanaged' not in swing_alert.executor(market.now, False)
+    market.tick(nxt, 150000, changePct=-5.06)
+    assert nxt.s.session['priorClose'] == 158000 and nxt.s.qty == 41
+    assert 'live.unmanaged' not in swing_alert.executor(market.now, True)
+    market.tick(nxt, 140000, changePct=-11.39)
+    assert nxt.s.exit and [(o.side, o.qty) for o in nxt.s.orders.values()] == [(live.SELL, 41)]
+
+
 @pytest.mark.parametrize('before', [bought, finished])
 def test_a_day_without_a_session_does_not_stop_buying_for_good(market, monkeypatch, before):  # noqa: F811
     """The executor ran, but no session opened. Its empty record used to answer NO_GO on every later day."""
@@ -205,9 +229,6 @@ def test_a_day_without_a_session_does_not_stop_buying_for_good(market, monkeypat
     nxt = tomorrow(market, ex)
     monkeypatch.setattr(nxt, 'look', lambda now: None)     # no plan for today
     nxt.row = None
-
-    def unreadable(*args, **kwargs):
-        raise OSError
     monkeypatch.setattr(live.pointb_local, 'prices', unreadable)
     assert nxt.step() is False
     status = control(nxt.folder/'status.json')

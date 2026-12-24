@@ -634,10 +634,15 @@ class Executor:
                     self.row = planned
                 prior = stored
             except (Fault, OSError, ValueError, KeyError, IndexError, TypeError):
+                # An unreadable store must not stop the exits. Without a plan the exchange's base price, which is
+                # yesterday's close, replaces it with the first trade of the day. Buying still needs a plan.
+                self.row = planned if known else None
                 if not known:
-                    self.note('blocked', orders=['PRIOR_CLOSE'], buys=['DECISION'])
-                    return False
-                self.row = planned      # an unreadable store must not stop the exits
+                    q = self.quote()
+                    prior = q and q['base']
+                    if not prior:
+                        self.note('blocked', orders=['PRIOR_CLOSE'], buys=['DECISION'])
+                        return False
         elif not self.row or self.row.get('date') != self.day:
             self.note('blocked', orders=[], buys=['DECISION'])
             return False

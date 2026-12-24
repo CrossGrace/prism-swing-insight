@@ -31,9 +31,9 @@ OPENING = timedelta(minutes=2)      # The first trade of the day may take this l
 STALE = timedelta(minutes=5)
 RECONCILE_DELAY = timedelta(minutes=2)
 CRITICAL = frozenset(('live', 'live.halt', 'live.limit', 'live.order', 'live.reconcile',
-                      'live.stale', 'live.error', 'live.failing'))
+                      'live.stale', 'live.error', 'live.failing', 'live.unmanaged'))
 # Evaluated only during the session, so they disappear at the close without being fixed.
-SESSION_ONLY = frozenset(('live.feed', 'live.stale', 'live.executor', 'live.reconcile_pending'))
+SESSION_ONLY = frozenset(('live.feed', 'live.stale', 'live.executor', 'live.reconcile_pending', 'live.unmanaged'))
 # One day's record. It is sent once that day, and its absence is not a recovery.
 ONCE = frozenset(('preflight', 'daily.review', 'daily.read', 'live.unsold'))
 JOB_FAILED = ' 작업이 실패했습니다.'
@@ -526,6 +526,8 @@ def executor(at, trading):
         if any(str(o['state']).lower() == 'unknown' for o in data['openOrders']):
             found['live.order'] = name+'의 주문 결과를 확인하지 못했습니다.'+(
                 ' 모의 주문 기록을 확인하십시오.' if practice else ' 증권사 앱에서 주문을 확인하십시오.')
+        if trading and data['mode'] == 'LIVE' and data.get('capitalCap', 0) is None and data['position']:
+            found['live.unmanaged'] = name+'가 오늘 보유분 관리를 시작하지 못해 자동 매도가 돌고 있지 않습니다. 증권사 앱에서 보유와 주문을 직접 확인하십시오.'
         if trading and not recent(data['at'], at, STALE):
             found['live.stale'] = name+' 기록이 멈췄습니다.'
         if trading:
