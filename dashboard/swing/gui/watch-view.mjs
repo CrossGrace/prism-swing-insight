@@ -78,7 +78,7 @@ function renderRun(first,{add,panel},onRun) {
       }
       const orders=add(body,'div',null,'run-orders'+old);
       add(orders,'h3','미체결 주문'+(v.orders?.length?' · '+v.orders.length+'건':''));
-      if(!v.orders) add(orders,'p','주문 기록을 읽을 수 없어 미체결 여부는 확인 안 됨입니다.','run-alert');
+      if(!v.orders) add(orders,'p','주문 기록을 읽을 수 없어 미체결 주문이 있는지 확인하지 못했습니다.','run-alert');
       else if(!v.orders.length) add(orders,'p','없음');
       for(const o of v.orders??[]) {
         const row=add(orders,'div',null,'run-order');

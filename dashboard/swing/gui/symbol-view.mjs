@@ -524,7 +524,7 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
     quote.replaceChildren();
     add(quote,'strong',last?won(last.close):'시세 '+missing);
     if(change!==null) add(quote,'b',signed(change),tone(change));
-    if(last) add(quote,'small',short(last.date)+' 종가 · '+(kst(body.asOf)?.slice(0,10)===last.date?kst(body.asOf).slice(11):stamp(body.asOf))+' 저장');
+    if(last) add(quote,'small',short(last.date)+' 마지막 가격(시간외 포함) · '+(kst(body.asOf)?.slice(0,10)===last.date?kst(body.asOf).slice(11):stamp(body.asOf))+' 저장');
     ({price:pricePanel,paper:paperPanel,live:livePanel})[mode]();
     for(const el of panel.querySelectorAll?.('details')??[]) if(folds.has(el.querySelector('summary').textContent)) el.open=true;
   }
