@@ -192,3 +192,10 @@ def test_extra_file_alert_and_executor_status(monkeypatch):
            buyBlocks=['UNTRACKED_FILES'], limits={'hit': None}, lastReconcile=None,
            openOrders=[], at=AT.isoformat()))
     assert 'release.extra' in a.executor(AT, False)
+
+
+def test_refused_buys_are_reported_without_a_halt():
+    status = dict(date=DAY, ticker=a.h.OCI, mode='LIVE', halt=None, buyBlocks=['BUY_REJECTED'], limits={'hit': None},
+                  lastReconcile=None, openOrders=[], at=AT.isoformat())
+    a.save(a.LIVE/DAY/'status.json', status)
+    assert set(a.executor(AT, False)) == {'live.rejected'}
