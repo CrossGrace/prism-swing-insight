@@ -1,0 +1,8 @@
+[Unit]
+Description=PRISM second backup copy after the daily backup
+[Timer]
+OnCalendar=*-*-* 16:52:00 Asia/Seoul
+AccuracySec=5s
+Persistent=true
+[Install]
+WantedBy=timers.target
