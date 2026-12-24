@@ -1,0 +1,12 @@
+[Unit]
+Description=PRISM filings and key accounts of the watchlist companies (OpenDART, free)
+[Service]
+Type=oneshot
+Environment=PRISM_DISABLE_SIGNAL_PUBLISH=1 TZ=Asia/Seoul
+UnsetEnvironment=PYTHONPATH PYTHONHOME
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+Nice=10
+TimeoutStartSec=600s
+ExecStart=%h/.local/share/prism-swing/venv/bin/python -B -m tools.company_filings sync

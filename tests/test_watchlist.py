@@ -186,6 +186,20 @@ def test_extended_backup_round_trip(backup_inputs, tmp_path):
     assert not w.verified_backup(snapshot)
 
 
+def test_backup_takes_the_company_filings_when_they_exist(backup_inputs, tmp_path):
+    folder = backup_inputs/'prism-agent-db1/stores/company'
+    folder.mkdir(parents=True, mode=0o700)
+    with sqlite3.connect(folder/'company.sqlite3') as db:
+        db.execute('CREATE TABLE filings(receipt)')
+        db.execute("INSERT INTO filings VALUES ('20261116001175')")
+    root = tmp_path/'private'
+    w.backup(root)
+    snapshot, = root.iterdir()
+    assert w.verified_backup(snapshot) and 'company.sqlite' in w.read(snapshot/'manifest.json')
+    with sqlite3.connect(snapshot/'company.sqlite') as db:
+        assert db.execute('SELECT * FROM filings').fetchall() == [('20261116001175',)]
+
+
 @pytest.mark.parametrize('mode', ['missing', 'symlink', 'torn', 'busy', 'wrongdb', 'incomplete'])
 def test_unsafe_backup_never_published(backup_inputs, tmp_path, mode):
     root = tmp_path/'private'

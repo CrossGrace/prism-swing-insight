@@ -201,6 +201,24 @@ def test_close_failure_reasons_remain_strict(source, tmp_path, case, code):
         assert not db.execute('SELECT 1 FROM db1_runs').fetchone()
 
 
+def test_an_after_hours_price_waits_that_evening_and_fails_the_next_morning(source, tmp_path):
+    store, daily, _, _ = source
+    row = daily['output2'][0]
+    row['stck_clpr'] = '104'
+    assert close.attempt(store, DAY, tmp_path, True) == 'WAITING_NEXT_MORNING'
+    morning = Store(store.root, lambda: instant('2026-12-22T07:18:00+09:00'))
+    with pytest.raises(Fault, match='CLOSE_PRICE_MISMATCH'):
+        close.attempt(morning, DAY, tmp_path, True)
+    with store.read() as db:
+        assert not db.execute('SELECT 1 FROM db1_runs').fetchone()
+    row['acml_vol'] = '1'
+    row['stck_clpr'] = '105'
+    with pytest.raises(Fault, match='CLOSE_VOLUME_MISMATCH'):
+        close.attempt(store, DAY, tmp_path, True)
+    row['acml_vol'] = '50'
+    assert close.attempt(morning, DAY, tmp_path, True) == 'INSERTED'
+
+
 def test_close_volume_equal_to_auction_is_valid(source, tmp_path):
     store, daily, auction, _ = source
     daily['output2'][0]['acml_vol'] = auction['output2'][0]['cntg_vol']

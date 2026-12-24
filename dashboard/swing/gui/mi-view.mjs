@@ -313,8 +313,41 @@ function macroView(ui,root,w) {
   return board;
 }
 
+// Results in 100 million won. An unknown figure is a word, never a zero.
+const hundredMillion=n=>Number.isSafeInteger(n)?Math.round(n/1e8).toLocaleString('ko-KR'):'미확인';
+
+function filingsView({add},root,f) {
+  const box=add(root,'section',null,'filings-box');
+  add(box,'h2','분기 실적과 공시');
+  if(f.quarters.length) {
+    const plot=add(box,'div',null,'mi-table filings-table'), el=add(plot,'table');
+    plot.setAttribute('tabindex','0');
+    el.setAttribute('aria-label','분기 실적');
+    const head=add(add(el,'thead'),'tr'), rows=add(el,'tbody');
+    for(const name of ['분기','매출','영업이익','전년 영업이익','순이익']) add(head,'th',name).setAttribute('scope','col');
+    for(const q of f.quarters) {
+      const row=add(rows,'tr');
+      add(row,'th',String(q.year).slice(2)+'년 '+q.quarter+'분기').setAttribute('scope','row');
+      for(const n of [q.revenue,q.operating,q.operatingBefore,q.net]) add(row,'td',hundredMillion(n));
+    }
+    const separate=f.quarters.some(q=>q.scope!=='CFS');
+    add(box,'small','단위 억원 · '+(separate?'연결이 없는 분기는 별도':'연결')+' 기준 · 전년은 같은 분기의 값입니다. 4분기는 연간에서 1~9월을 뺀 값입니다.');
+  } else add(box,'p','저장된 분기 실적이 없습니다.');
+  if(f.filings.length) {
+    const more=add(box,'details'), list=add(more,'ul',null,'filings-list');
+    more.prepend(add(more,'summary','최근 공시 '+f.filings.length+'건 (임원·대주주 지분 보고 제외)'));
+    for(const r of f.filings) {
+      const item=add(list,'li'), link=add(item,'a',r.title);
+      link.href=r.link; link.target='_blank'; link.rel='noopener noreferrer';
+      add(item,'small',r.date+' · '+r.filer);
+    }
+  }
+  add(box,'small','금융감독원 DART · 마지막 확인 '+kst(f.checked)+' · 참고 자료이며 매매 판단에 쓰이지 않습니다.');
+}
+
 function companyView(ui,root,data) {
   const {add,button,ticker}=ui;
+  if(data.watch.filings) filingsView(ui,root,data.watch.filings);
   const box=add(root,'section',null,'brief-box company-brief');
   const title=data.watch.name??ticker.selectedOptions[0]?.textContent??data.ticker;
   const rows=companyReports(data);

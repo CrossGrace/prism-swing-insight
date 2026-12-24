@@ -1,0 +1,9 @@
+[Unit]
+Description=PRISM company filings before the morning decision and after the last filings of the day
+[Timer]
+OnCalendar=Mon..Fri *-*-* 07:48:00 Asia/Seoul
+OnCalendar=Mon..Fri *-*-* 19:08:00 Asia/Seoul
+AccuracySec=5s
+Persistent=true
+[Install]
+WantedBy=timers.target

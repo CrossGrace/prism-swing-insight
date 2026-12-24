@@ -218,6 +218,20 @@ except BlockingIOError: print('refused')
 """
 
 
+def test_company_filings_join_the_other_stores_once_collected(state):
+    switch_on(state)
+    with db1.connect(state) as db:
+        assert 'company' not in {row[1] for row in db.execute('PRAGMA database_list')}
+    file = state/'prism-agent-db1'/db1.COMPANY
+    file.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(file)) as db, db:
+        db.execute('CREATE TABLE filings(receipt)')
+        db.execute("INSERT INTO filings VALUES('1')")
+    with db1.connect(state) as db:
+        assert db.execute('SELECT count(*) FROM company.filings').fetchone()[0] == 1
+    assert db1.status(state, chart(state), quiet) == 0
+
+
 def test_two_collectors_write_at_the_same_time_and_one_store_has_one_writer(state):
     switch_on(state)
     with w.Store(state/'prism-watchlist/market').write() as db:

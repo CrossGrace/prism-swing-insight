@@ -165,6 +165,19 @@ def sync(store, day, directory, apply, *, get_client=None):
     return _rehearse(store, directory, day, change, apply, 'REVISED' if prior else 'INSERTED')
 
 
+def attempt(store, day, directory, apply, *, get_client=None):
+    """After-hours trades move the broker's daily close until the next morning. Nothing is stored before both agree.
+
+    The same evening this is a wait, not a failure. On any later day the same difference is a failure.
+    """
+    try:
+        return sync(store, day, directory, apply, get_client=get_client)
+    except Fault as exc:
+        if exc.code != 'CLOSE_PRICE_MISMATCH' or local_day(store.clock()) != day:
+            raise
+        return 'WAITING_NEXT_MORNING'
+
+
 def _rehearse(store, directory, label, change, apply, status):
     size = (store.root/'mi.sqlite3').stat().st_size
     check(shutil.disk_usage(directory).free > 4*size + 64*1024**2, 'SPACE')
@@ -257,7 +270,7 @@ def main():
             return 0
         get_client = cache(minute_client)
         for day in [args.day] if args.day else due(store):
-            print(day, sync(store, day, folder, args.apply, get_client=get_client))
+            print(day, attempt(store, day, folder, args.apply, get_client=get_client))
     except Exception as exc:
         print('DB1_CLOSE_FAILED', exc.code if isinstance(exc, Fault) else type(exc).__name__)
         return 1
