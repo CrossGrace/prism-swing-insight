@@ -55,14 +55,14 @@ export function renderWatch({watch:w,view,ticker,paperDecision,forward,decisionM
     add(hero,'p','일봉 '+value(d.count,'개')+' · 1분봉 '+value(m.count,'개')+' / '+value(m.days,'거래일')+
       ' · 분봉 공백 '+value(m.gaps,'분'),m.gaps?'mi-warning':'');
     const card=panel('가격과 거래량');
-    const tabs=add(card,'div',null,'controls'), graph=add(card,'div');
+    const tabs=add(card,'div',null,'controls'), graph=add(card,'div',null,'mi-notes');
     let current;
     const show=interval=>{
       current?.disconnect();
       graph.replaceChildren();
       for(const entry of tabs.children) entry.setAttribute('aria-pressed',String(entry.value===interval));
       const chart=w.charts?.[interval];
-      current=plot(add,graph,{series:interval,chart,date:chart?.[0]?.day},
+      current=plot(add,graph,{series:interval,chart,context:w.charts?.context,date:chart?.[0]?.day},
         row=>'KIS · DB 저장 '+received(row.written));
     };
     for(const [key,name] of [['1d','일봉'],['1m','최근 거래일 1분봉']])

@@ -6,6 +6,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {modelLabel} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
 import {archiveRuns,dailyRun,sessions} from './watch-paper.mjs';
 import {flowSnapshot} from './flow.mjs';
+import {olderBars} from './daily-history.mjs';
 import {prepared,stats} from '../../tools/pointb_session.mjs';
 import {replayR4} from '../../tools/oci_r4.mjs';
 import {DatabaseSync} from 'node:sqlite';
@@ -339,6 +340,7 @@ export async function watchSnapshot(root,query) {
   if(view==='live-status' || view==='market-intelligence') {
     watch.prices=await load('prices',prices);
     watch.charts=await charts(root,ticker,watch.prices).catch(()=>null);
+    if(watch.charts) watch.charts.context=await olderBars(root,ticker,watch.charts['1d'].at(-1)?.day,watch.prices.asOf);
     if(view==='market-intelligence') {
       const {PRISM_FLOW_STORE,PRISM_FEED_ROOT}=process.env;
       watch.flow=await flowSnapshot(PRISM_FLOW_STORE || (PRISM_FEED_ROOT && join(PRISM_FEED_ROOT,'flows.sqlite3')),ticker);
