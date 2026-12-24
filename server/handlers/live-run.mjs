@@ -219,7 +219,7 @@ async function evidence(env,run,now) {
       requireValue(Array.isArray(deliveries)&&deliveries.length<=200);
       const entries=deliveries.map(d=>{
         const at=time(d.at,now);
-        requireValue(at && typeof d.delivered==='boolean' && ['fault','test','critical'].includes(d.kind));
+        requireValue(at && typeof d.delivered==='boolean' && ['fault','test','critical','notice'].includes(d.kind));
         return {at,ok:d.delivered};
       });
       return {at:entries.findLast(d=>d.ok)?.at??null,ok:entries.at(-1)?.ok??null};

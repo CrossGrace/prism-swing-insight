@@ -422,7 +422,7 @@ test('practice, real and halted runs are distinct, and unknown values inside a f
   ({view}=await save(status({mode:'LIVE',armed:true,position:{...position,stage:6,stopPrice:190000},
     openOrders:[{side:'sell',stage:1,limit:214000,qty:10,filled:4,state:'PARTIAL'}]})));
   assert.equal(view.mode.label,'실전');
-  assert.equal(view.mode.tag,'실제 돈');
+  assert.equal(view.mode.tag,'실제 돈 · R4');
   assert.equal(tile(view,'손절 때 예상 손실').value,'-200,000원');
   assert.equal(view.orders[0].progress,'10주 중 4주 체결');
   assert.deepEqual(view.warnings,[]);
@@ -468,7 +468,7 @@ test('old records and prices carry their age and lose their normal state',async 
   const {save,read,put}=liveFiles(t);
   let {view}=await save(status({mode:'LIVE',armed:true,at:kst('09:40:00'),position}));
   assert.equal(view.mode.label,'확인 안 됨');
-  assert.equal(view.mode.tag,'실제 돈');
+  assert.equal(view.mode.tag,'실제 돈 · R4');
   assert.match(view.mode.stamp,/09:40 · 50분 전/);
   assert.match(tile(view,'보유').label,/09:40 기록/);
   // Elapsed time in an open page has the same effect as an old file.
@@ -639,7 +639,7 @@ test('audit keeps success separate from failure, omits private controls and neve
   privateFile('live/approval-status.json',{version:1,ticker:'010060',event:'INVALIDATED',reason:'REVOKED',
     at:kst('10:18:00'),standingAt:kst('08:01:00'),dailyAt:kst('08:04:00'),revokedAt:kst('10:18:00'),
     verifiedAt:kst('08:04:00'),binding:'NEVER-EXPOSE'});
-  privateFile('alarm/state.json',{deliveries:[{kind:'test',at:kst('09:00:00'),delivered:true},
+  privateFile('alarm/state.json',{deliveries:[{kind:'notice',at:kst('08:45:00'),delivered:true},{kind:'test',at:kst('09:00:00'),delivered:true},
     {kind:'critical',at:kst('09:01:00'),delivered:false,keys:['NEVER-EXPOSE']}]});
   await attachLive(body,env);
   const {evidence:ev,preflight:gate}=body.live.run;
