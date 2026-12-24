@@ -17,6 +17,7 @@ import tarfile
 import tempfile
 from mi_service.locate import locate, register, symbols
 from mi_service.store import KST, now
+from tools.db1 import BORN
 from tools.pointb_local import ROOT, save
 from tools.watch_prices import HOME
 
@@ -24,6 +25,8 @@ REPLAY = HOME.parent/'prism-pointb-pattern-20261219'/'loops'
 REGISTRY = HOME/'symbols.json'
 LEGACY_FILES = frozenset({'prices.sqlite', 'legacy.sqlite', 'reference.sqlite', 'records.tar.gz'})
 BACKUP_FILES = LEGACY_FILES | {'ledger.tar.gz', 'flows.sqlite', 'minutes.sqlite'}
+# Stores of DB1 that exist only after the first run of their collector.
+LATER_FILES = frozenset(name+'.sqlite' for name in BORN)
 
 
 def read(path):
@@ -133,7 +136,7 @@ def verified_backup(folder):
             return False
         manifest = read(folder/'manifest.json')
         return (isinstance(manifest, dict)
-                and set(manifest) in (LEGACY_FILES, BACKUP_FILES, BACKUP_FILES | {'company.sqlite'})
+                and (set(manifest) == LEGACY_FILES or BACKUP_FILES <= set(manifest) <= BACKUP_FILES | LATER_FILES)
                 and names == set(manifest) | {'manifest.json'}
                 and all(checksum(folder/name) == sha for name, sha in manifest.items()))
     except (OSError, ValueError):
@@ -217,9 +220,7 @@ def backup(root=None):
     databases = {'prices': locate(HOME/'market/mi.sqlite3'), 'reference': ROOT/'local-feed/reference/mi.sqlite3',
                  'legacy': ROOT/'archive/mi.sqlite3', 'flows': locate(HOME.parent/'prism-feed/flows.sqlite3'),
                  'minutes': locate(HOME.parent/'prism-minute-archive/market/mi.sqlite3')}
-    company = ROOT/'stores/company/company.sqlite3'
-    if company.is_file():        # Not before the first tools.company_filings run.
-        databases['company'] = company
+    databases.update({name: ROOT/file for name, file in BORN.items() if (ROOT/file).is_file()})
     for path in databases.values():
         if path.resolve() != path or not path.is_file() or path.stat().st_size == 0:
             raise ValueError('INVALID_BACKUP_SOURCE')
