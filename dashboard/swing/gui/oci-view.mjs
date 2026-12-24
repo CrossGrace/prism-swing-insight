@@ -933,7 +933,16 @@ function chartGestures(graph,zoom,move,windowState) {
   },true);
 }
 
-// The server validates the continuous ledger. No client-side joins with comparison runs.
+// A new book has too few days for a readable chart. Market prices of the days before its start come from a longer
+// book of the same symbol. Results and fills of that book are never taken.
+export function pricesBefore(items,book,wanted=40) {
+  const own=(book.days??[]).filter(d=>d.lastMinute!=null).length;
+  if(own>=20||book.historyThrough)return [];
+  const longest=items.map(r=>(r.book?.days??[]).filter(d=>d.date<book.start&&d.status==='MARKED'))
+    .reduce((a,b)=>b.length>a.length?b:a,[]);
+  return longest.slice(-wanted).map(({date,open,high,low,close})=>({date,open,high,low,close}));
+}
+// The server validates the continuous ledger. No client-side joins with the results of comparison runs.
 export function renderRepresentative({add,button},box,data,selection) {
   const f=data.forward, row=f?.items?.find(r=>r.policy===f.policy);
   const model=data.decisionModel;
@@ -961,7 +970,7 @@ export function renderRepresentative({add,button},box,data,selection) {
     add(box,'p','확인된 대표 모의 원장이 없습니다.','mi-warning');
     return;
   }
-  const days=b.days??[], prices=days.filter(r=>r.lastMinute!=null);
+  const days=b.days??[], prices=days.filter(r=>r.lastMinute!=null), before=pricesBefore(f.items,b);
   const time=m=>Number.isInteger(m)?String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0'):'시각 미확인';
   const rounded=n=>Number.isFinite(n)?won(Math.round(n)):'미확인';
   const fills=b.fills.map(r=>({...r,time:time(r.minute).replace(':','')+'00',shares:r.qty}));
@@ -1015,7 +1024,8 @@ export function renderRepresentative({add,button},box,data,selection) {
     add(legend,'span','▲ 매수','buy');
     add(legend,'span','▼ 매도','sell');
     if(start)add(legend,'span','점선 이후 '+(reconstructed.length?'모의 평가':'당일 자료 반영'),'representative-split');
-    add(box,'small',(days.length===1?'평가 기록이 하루여서 수익률을 점 하나로 표시합니다. ':'그래프에서 날짜를 고르면 그날까지의 누적 실적과 체결 내역을 볼 수 있습니다. ')+
+    if(before.length)add(legend,'span','점선 이후 '+policy+' 모의투자','representative-split');
+    add(box,'small',(before.length?'점선 앞은 모의투자를 시작하기 전 시세이며 실적에 넣지 않습니다. ':'')+(days.length===1?'':'그래프에서 날짜를 고르면 그날까지의 누적 실적과 체결 내역을 볼 수 있습니다. ')+
       '시세는 연속매매 마지막 분봉 기준입니다. 정규장 종가와 다를 수 있습니다.');
   }
   const log=add(box,'details');
@@ -1025,9 +1035,11 @@ export function renderRepresentative({add,button},box,data,selection) {
   function draw(){
     // Keep the whole timeline clickable. Only the cursor, daily metrics and journal follow the selection.
     const options={representative:true,historyThrough:b.historyThrough,focus:focus.date,onPick:choose};
-    if(prices.length)plot(price,prices,{...options,fills,selected});
+    if(prices.length)plot(price,[...before,...prices],{...options,fills,selected,
+      historyThrough:before.at(-1)?.date??b.historyThrough,onPick:(day,fill)=>{if(days.includes(day))choose(day,fill);}});
     else price.textContent='장전입니다. 당일 연속매매 시세를 기다립니다.';
-    plot(curve,days,{...options,curve:true});
+    if(days.length>1)plot(curve,days,{...options,curve:true});
+    else curve.textContent='수익률 선은 두 번째 거래일부터 그립니다.';
   }
   function choose(day,fill) {
     focus=day;
