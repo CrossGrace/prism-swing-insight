@@ -321,13 +321,14 @@ async function plans(env,run,now) {
   if(s.state==='ok' && s.policy==='r5' && s.position.held)run.plan.held=await heldPlan(root,run.today);
 }
 
-export async function attachLive(body,env=process.env,sameOrigin=false) {
+// The owner's phone sees the run itself. The confirmed funding and account inquiry stay on the PC.
+export async function attachLive(body,env=process.env,sameOrigin=false,owner=false) {
   if(body.view==='live-status') {
     const now=Date.now(),run=await liveRun(env,now);
     run.evidence=await evidence(env,run,now);
     await sessionSummary(run,env.PRISM_LIVE_OCI_ROOT,now,sameOrigin);
     await plans(env,run,now);
-    if(!sameOrigin) {
+    if(!sameOrigin && !owner) {
       run.restricted=true;
       if(run.plan)delete run.plan.held;
       const {state,date,at,mode,armed,policy,halt}=run.status;

@@ -27,6 +27,9 @@ LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 TAIL_HOST = re.compile(rf"{LABEL}\.{LABEL}\.ts\.net")
 TAIL_NETS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 COOKIE = "__Host-prism"
+# The proxy drops unknown headers, so MCP and every other route keep the restricted run.
+ORIGIN = "http://127.0.0.1:8283"
+OWNER = ("/api/gui/v1/snapshot", "view=live-status")
 TTL = 8 * 3600
 LOGIN = """<!doctype html><html lang="ko"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -190,7 +193,10 @@ class Gateway:
             return Response(status_code=405)
         if self.sessions.get(sid,0) <= now:
             return HTMLResponse(LOGIN) if path in ("/","/login") else Response(status_code=401)
-        r = await self.client.get("http://10.255.255.253:8283"+path+("?"+query if query else ""))
+        if self.mode == "tailscale" and (path, query) == OWNER:
+            r = await self.client.get(ORIGIN+path+"?"+query, headers={"X-Prism-Owner":"1"})
+        else:
+            r = await self.client.get("http://10.255.255.253:8283"+path+("?"+query if query else ""))
         if r.status_code != 200:
             return Response(status_code=r.status_code)
         body = r.content

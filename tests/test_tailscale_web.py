@@ -43,7 +43,11 @@ async def web():
     calls = []
 
     def reads(r):
-        assert r.method == "GET" and r.url.host == "10.255.255.253" and r.url.port == 8283
+        # Only the exact run query of a signed-in owner skips the shared, restricted proxy.
+        owner = str(r.url).endswith("/api/gui/v1/snapshot?view=live-status")
+        assert r.method == "GET" and r.url.port == 8283
+        assert r.url.host == ("127.0.0.1" if owner else "10.255.255.253")
+        assert r.headers.get_list("x-prism-owner") == (["1"] if owner else [])
         assert not {"cookie","authorization","tailscale-user-login","x-forwarded-for"} & set(r.headers)
         calls.append(r.url.path)
         return httpx.Response(200,text="<dialog></dialog>")
@@ -67,7 +71,10 @@ async def web():
             assert (await c.get("/")).status_code == 200
             assert (IP,"all") in app.limits and ("192.0.2.1","all") not in app.limits
             path = "/api/gui/v1/health"
-            assert (await c.get(path)).status_code == 401
+            run = "/api/gui/v1/snapshot?view=live-status"
+            forged = {"X-Prism-Owner":"1"}
+            for url in (path,run):
+                assert (await c.get(url,headers=forged)).status_code == 401
             assert (await c.post("/mcp",headers={"Authorization":"Bearer "+READ})).status_code == 404
             assert (await c.post("/login",data={"token":WEB},headers={"Origin":"https://"+CF})).status_code == 403
             c.headers["Origin"]=ORIGIN
@@ -77,7 +84,11 @@ async def web():
             assert all(k in login.headers["set-cookie"].lower() for k in
                        ("max-age=28800","secure","httponly","samesite=strict","__host-"))
             assert "로그아웃" in (await c.get("/")).text
-            assert (await c.get(path)).status_code == 200
+            assert (await c.get(path,headers=forged)).status_code == 200
+            views = [run,run+"&ticker=010060","/api/gui/v1/snapshot?view=live-policy"]
+            for url in views:
+                assert (await c.get(url,headers=forged)).status_code == 200
+            assert (await c.post(run)).status_code == 405
             assert (await c.post("/api/gui/v1/live-policy")).status_code == 405
             assert (await c.get("/mcp")).status_code == 404
             assert (await c.get(path,headers={"Tailscale-User-Login":"guest"})).status_code == 403
@@ -86,7 +97,7 @@ async def web():
             await c.post("/login",data={"token":WEB})
             assert (await c.post("/logout")).status_code == 303
             assert not app.sessions and (await c.get(path)).status_code == 401
-            assert calls == ["/",path]
+            assert calls == ["/",path]+["/api/gui/v1/snapshot"]*3
             for i in range(10):
                 r = await c.post("/login",data={"token":"bad"},headers={"cf-connecting-ip":f"192.0.2.{i}"})
             assert r.status_code == 429

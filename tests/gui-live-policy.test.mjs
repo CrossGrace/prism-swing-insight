@@ -181,13 +181,13 @@ test('live board is independent of ticker and paper DB, with existing balance pr
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const base='http://127.0.0.1:'+server.address().port+'/api/gui/v1/snapshot?view=';
   for(const view of ['live-status','live-policy']) {
-    for(const headers of [{},{'sec-fetch-site':'same-origin'}]) {
+    for(const headers of [{},{'sec-fetch-site':'same-origin'},{'x-prism-owner':'1'}]) {
       const res=await fetch(base+view,{headers});
       assert.equal(res.status,200);
       const data=await res.json();
       assert.deepEqual(Object.keys(data).sort(),['live','view']);
       assert.equal(!!data.live.run,view==='live-status');
-      if(data.live.run) assert.equal(!!data.live.run.restricted,!headers['sec-fetch-site']);
+      if(data.live.run) assert.equal(!!data.live.run.restricted,!headers['sec-fetch-site'] && !headers['x-prism-owner']);
       const estimate=data.live.items[1].estimate;
       if(view==='live-status' && headers['sec-fetch-site']) assert.equal(estimate.equity,sample.equity);
       else assert.equal(estimate,null);
@@ -708,9 +708,9 @@ async function planFiles(t,at=now) {
   const {chmodSync}=await import('node:fs');
   const files=liveFiles(t), clock=t.mock.method(Date,'now',()=>at);
   const secret=(file,value)=>{ files.put(file,value); chmodSync(join(files.root,file),0o600); };
-  const load=async(local=true)=>{
+  const load=async(local=true,owner=false)=>{
     const body={view:'live-status',live:{items:[]}};
-    await attachLive(body,files.env,local);
+    await attachLive(body,files.env,local,owner);
     const run=JSON.parse(JSON.stringify(body.live.run));
     return {run,view:liveView(run,Date.now())};
   };
@@ -751,6 +751,25 @@ test('the R5 ladder shows executor prices, and only the local view adds order st
   assert.match(view.notes.join(),/PC의 로컬 화면/);
 });
 
+test('the signed-in phone sees shares, results and orders, but not the confirmed funding',async t=>{
+  const {save,load,plan,secret}=await planFiles(t);
+  plan();
+  secret('live/'+today+'/events.jsonl',[{seq:1,book:'LIVE/r5',date:today,policy:'r5',type:'session',at:kst('08:51:00'),
+    capitalCap:status().capitalCap,capitalSource:'USER_CONFIRMED'},
+    {seq:2,book:'LIVE/r5',type:'plan',at:kst('09:00:00'),anchor:181100,r5:ladder}]
+    .map(x=>JSON.stringify(x)).join('\n')+'\n');
+  await save(live({position,openOrders:[{side:'buy',stage:3,limit:160400,qty:4,filled:0,state:'accepted'}]}));
+  const pc=await load(), phone=await load(false,true), other=await load(false);
+  assert.ok(pc.run.funding);
+  assert.equal(phone.run.funding,undefined);
+  assert.equal(phone.run.restricted,undefined);
+  for(const key of ['tiles','limits','orders','plan','warnings','notes','reconcile'])
+    assert.deepEqual(phone.view[key],pc.view[key],key);
+  assert.match(phone.view.tiles[0].value,/20주/);
+  assert.equal(other.run.restricted,true);
+  assert.equal(other.view.tiles.length,0);
+});
+
 test('a held position shows the plan of its entry day, and a remote view never learns about it',async t=>{
   const {save,load,plan,secret}=await planFiles(t);
   plan();
@@ -758,7 +777,8 @@ test('a held position shows the plan of its entry day, and a remote view never l
   secret('live/2026-12-21/events.jsonl',[{type:'plan',book:'DRY_RUN/r5',anchor:1000,r5:ladder},
     {type:'plan',book:'LIVE/r5',anchor:200000,r5:entry},{type:'fill',book:'LIVE/r5'}].map(x=>JSON.stringify(x)).join('\n')+'\n');
   await save(live({position:{...position,stage:2,stopPrice:null}}));
-  const {plan:view}=(await load()).view;
+  const {plan:view,tiles}=(await load()).view;
+  assert.match(tiles[1].note,/R5는 6회째 매수 뒤에 손절가/);
   assert.match(view.title,/보유분/);
   assert.match(view.notes.join(),/처음 산 날의 계획/);
   assert.deepEqual(view.rows.map(r=>r.price),['194,000원','190,000원','186,000원','182,000원','178,000원','174,000원']);
@@ -770,7 +790,8 @@ test('a held position shows the plan of its entry day, and a remote view never l
 
   // Without the entry-day record the page says so instead of passing today's plan off as the one in force.
   secret('live/2026-12-21/events.jsonl','{"type":"plan","book":"LIVE/r5"}\n');
-  const lost=(await load()).view.plan;
+  const {plan:lost,tiles:unsure}=(await load()).view;
+  assert.doesNotMatch(unsure[1].note,/R5는/);
   assert.equal(lost.tone,'warn');
   assert.match(lost.notes.join(),/확인하지 못했습니다/);
 });

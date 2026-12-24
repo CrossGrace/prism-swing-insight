@@ -537,7 +537,8 @@ export function liveView(run,now) {
     const risk=p.stopPrice && p.avg?(p.stopPrice-p.avg)*p.qty:null;
     if(risk!==null) tile('손절 때 예상 손실',change(risk),'손절가 '+money(p.stopPrice)+' · 매수 금액 '+money(cost)+' · 비용 제외',risk<0?'loss':'');
     else tile('잃을 수 있는 돈',cost===null?unknown:'최대 '+money(cost),p.stopPrice?'손절가 '+money(p.stopPrice):'손절가 기록이 없어 매수 금액 전체로 표시합니다.'+
-      (p.stage && p.stage<6 && s.policy==='r4'?' R4는 6회째 매수 뒤에 손절가를 정합니다.':''),'warn');
+      (p.stage && p.stage<6 && (s.policy==='r4' || s.policy==='r5' && run.plan?.held?.stopFrom===6)?
+        ' '+s.policy.toUpperCase()+'는 6회째 매수 뒤에 손절가를 정합니다.':''),'warn');
   }
   const sign=n=>n===null?'warn':n<0?'loss':n>0?'gain':'';
   tile('오늘 손익',change(pnl.day),'',sign(pnl.day));
