@@ -751,7 +751,7 @@ console.log(JSON.stringify({buys:buys.map(r=>restingBuys(r.state,r.row)),sells:s
     assert paper['sells']==[r5.exits(r['plan'],avg=r['avg'],qty=r['shares'],stage=r['stage'],sold=r['sold'],age=r['age']) for r in sells]
 
 
-def test_r5_stop_in_the_minute_of_the_last_buy_sells_no_higher_than_that_buy():
+def test_r5_stop_in_the_minute_of_the_last_buy_sells_no_higher_than_that_buy(store):
     import json, subprocess
     script="""import {replayR5} from './tools/r5_paper.mjs';
 const r5={levels:[5,7,9,12,16,20],weights:[7,8,8,11,12,10],targets:[],stop:5,stopFrom:6,hold:10,exitAt:'close'};
