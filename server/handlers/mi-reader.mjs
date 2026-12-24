@@ -1,4 +1,5 @@
 import http from 'node:http';
+import {olderBars} from './daily-history.mjs';
 import {TICKERS} from '../../dashboard/swing/policy-lab/runtime/contracts.mjs';
 import {archiveOnly, isDomesticIndex, seriesOptions} from '../../dashboard/swing/gui/mi-options.mjs';
 
@@ -82,7 +83,7 @@ export async function miSnapshot(query, env = process.env) {
     const krIndex = isDomesticIndex(series);
     const target = macro || krIndex ? series : entity;
     const interval = macro || krIndex ? '1d' : series;
-    let chart = null, chartNext = null;
+    let chart = null, chartNext = null, context = null;
     try {
       const result = await read(port, 'chart', {entity: target, interval, asOf: data.asOf, offset: chartOffset, limit: 100});
       chart = rows(result.items, 100, result, r => r.entity === target && r.kind === 'series' &&
@@ -91,10 +92,11 @@ export async function miSnapshot(query, env = process.env) {
         Number.isFinite(macro ? r.payload.value : r.payload.close));
       if (result.itemsNext === Number(chartOffset) + 100 && result.itemsNext <= 1000000)
         chartNext = result.itemsNext;
+      if (series === '1d') context = await olderBars(env.PRISM_WATCH_ROOT, ticker, chart.at(-1)?.day, data.asOf);
     } catch { /* Keep valid reports visible on an independent chart failure. */ }
     return {status: 200, body: {view, ticker, mi: {date: data.date, asOf: data.asOf, lane, pit: false,
       current: data.current, previous: data.previous, issues: data.issues, previousNext: data.previousNext,
-      currentNext: data.currentNext, series, chart, chartNext}}};
+      currentNext: data.currentNext, series, chart, chartNext, context}}};
   } catch {
     return unavailable;
   } finally {

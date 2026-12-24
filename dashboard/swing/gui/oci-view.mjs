@@ -1,5 +1,6 @@
 import {selectionLoader, paperDay, preferredPaperRuns, paperRuns, fillTotals, candles, patternNames, journalGroups, chartFrames, chartWindow,
   holdReturn, holdText, policyNotice, isArchived, R5_MODELS} from './model.mjs';
+import {averages,averageColors,sma} from './indicators.mjs';
 import {SECTIONS} from '../policy-lab/market-intelligence-config.mjs';
 
 const actions = {ALLOW:'매수 허용', WAIT:'보류', AVOID:'회피'};
@@ -322,9 +323,11 @@ const amount = f => Number.isFinite(f.amount) ? f.amount :
   Number.isFinite(f.price) && Number.isSafeInteger(f.shares) ? f.price*f.shares : null;
 const pointKey = f => f.date+f.time;
 
+let clips=0, showAverages=true;
+
 // Price and return charts share the same date selection. Use numeric SVG coordinates
 // at the actual container width so axis labels retain their size on narrow screens.
-function plot(box,rows,{curve,minute,weekByDate,focus,fills,selected,onPick,representative,historyThrough}) {
+function plot(box,rows,{curve,minute,weekByDate,focus,fills,selected,onPick,representative,historyThrough,lines}) {
   box.replaceChildren();
   box.onclick=null;
   if (!rows?.length || curve && rows.some((r,i)=>!Number.isFinite(r.net) ||
@@ -395,6 +398,18 @@ function plot(box,rows,{curve,minute,weekByDate,focus,fills,selected,onPick,repr
       shape('line',{x1:x(i),x2:x(i),y1:y(r.low),y2:y(r.high),stroke:color});
       shape('rect',{x:x(i)-w/2,y:y(Math.max(r.open,r.close)),width:w,height:Math.max(1,Math.abs(y(r.close)-y(r.open))),fill:color});
     });
+    // Averages may lie outside the visible prices. They are cut at the frame instead of flattening the candles.
+    if (lines) {
+      const clip='trade-clip-'+(++clips), area=shape('clipPath',{id:clip});
+      const frame=document.createElementNS(svg.namespaceURI,'rect');
+      for (const [k,v] of Object.entries({x:0,y:top-8,width:right+6,height:bottom-top+16})) frame.setAttribute(k,v);
+      area.append(frame);
+      lines.forEach((values,k)=>{
+        const points=values.flatMap((v,i)=>v==null?[]:[x(i).toFixed(1)+','+y(v).toFixed(1)]);
+        if (points.length>1) shape('polyline',{points:points.join(' '),fill:'none',stroke:averageColors[k],'stroke-width':1.6,
+          'stroke-linejoin':'round','clip-path':'url(#'+clip+')','data-average':averages[k]});
+      });
+    }
     // Draw the selected fill last. The tip is at the fill price, even across gaps.
     for (const {i,f} of marks.sort((a,b)=>Number(a.f===selected)-Number(b.f===selected))) {
       const cx=x(i),cy=y(f.price),d=f.side==='buy'?1:-1;
@@ -536,6 +551,15 @@ export function investmentDetail({add,button},box,run,loadMinute,journal) {
   const legend=add(charts,'div',null,'trade-legend');
   add(legend,'span','▲ 매수','buy');
   add(legend,'span','▼ 매도','sell');
+  // Moving averages of the stored daily closes, for reference. No trading rule reads them.
+  const averageRows=averages.map(n=>sma(prices.map(r=>r.close),n));
+  const averageLegend=add(charts,'div',null,'mi-legend');
+  const averageKeys=averages.map((n,k)=>{
+    const key=add(averageLegend,'span');
+    add(key,'i',null,'mi-line-'+k);
+    return {key,text:add(key,'span')};
+  });
+  const averageButton=button(add(charts,'div',null,'controls mi-overlays'),'이동평균',()=>{ showAverages=!showAverages; draw(); });
   const graph=add(charts,'div',null,'trade-plot trade-price');
   graph.tabIndex=0;
   graph.setAttribute('aria-label','가격 차트. +와 −로 확대·축소하고 좌우 화살표로 이동합니다.');
@@ -595,7 +619,15 @@ export function investmentDetail({add,button},box,run,loadMinute,journal) {
     const dayCount=fills?(byDate.get(date)?.length??0)+'건 체결':'체결 미확인';
     quote.textContent=date ? date+(minute()&&bar?' '+shortTime(focus.slice(10)):'')+
       (bar?' · '+(weekly?'주간 종가 ':'종가 ')+won(bar.close):'')+' · '+(weekly?'선택일 ':'')+dayCount:'';
-    if (rows) plot(graph,visible,{minute:minute(),weekByDate:weekly?weekByDate:null,focus:key,fills,selected,
+    const lines=frame==='date' && showAverages ? averageRows.map(values=>values.slice(start,start+visible.length)) : null;
+    averageButton.hidden=frame!=='date';
+    averageButton.setAttribute('aria-pressed',String(showAverages));
+    averageKeys.forEach(({key,text},k)=>{
+      const v=averageRows[k][anchor];
+      key.hidden=!lines;
+      text.textContent=' '+averages[k]+'일 '+(v==null?'자료 부족':won(Math.round(v)));
+    });
+    if (rows) plot(graph,visible,{lines,minute:minute(),weekByDate:weekly?weekByDate:null,focus:key,fills,selected,
       onPick:(r,f)=>pickBar(r,f,level,visible.indexOf(r)/Math.max(1,visible.length-1))});
     else { graph.onclick=null; graph.textContent='분봉을 읽고 있습니다.'; }
     const net=curve?.find(r=>r.date===date)?.net;
