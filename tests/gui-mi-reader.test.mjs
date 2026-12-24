@@ -7,7 +7,6 @@ import {Readable} from 'node:stream';
 import {EventEmitter} from 'node:events';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
 import {miSnapshot} from '../server/handlers/mi-reader.mjs';
-import {metadata} from '../dashboard/swing/gui/mi-view.mjs';
 import {selectionLoader} from '../dashboard/swing/gui/model.mjs';
 
 const asOf = '2025-12-09T15:05:01.123456+00:00', date = '2025-12-10';
@@ -167,92 +166,6 @@ test('isolated preview needs a separate application fixture for both tickers', a
   assert.equal(calls.length,2);
 });
 
-test('root navigation through actual GUI module and local request handler', async t => {
-  process.env.PRISM_STORAGE_ROOT = await preview(t);
-  const server = createLocalDashboardServer();
-  const original = process.env.PRISM_MI_PORT;
-  const originalLane = process.env.PRISM_MI_LANE;
-  process.env.PRISM_MI_LANE = env.PRISM_MI_LANE;
-  t.after(()=>{ if (originalLane === undefined) delete process.env.PRISM_MI_LANE; else process.env.PRISM_MI_LANE = originalLane; });
-  process.env.PRISM_MI_PORT = env.PRISM_MI_PORT;
-  t.after(()=>{ if (original === undefined) delete process.env.PRISM_MI_PORT; else process.env.PRISM_MI_PORT = original; });
-  let mode = 'full';
-  const calls = stub(t,path => {
-    if (mode === 'down') return {statusCode:503};
-    if (mode === 'empty') return {...common,items:[],current:[],previous:[],issues:[]};
-    if (path.includes('entity=INDEX.KOSPI')) return {...chart,items:[]};
-    if (path.includes('entity=INDEX.KOSDAQ')) return {...chart,items:[{...chart.items[0],entity:'INDEX.KOSDAQ'}]};
-    if (path.includes('interval=1m')) return {...chart,items:[{...chart.items[0],slot:'1m:090100'}]};
-    return path.startsWith('/v1/today?') ? today : chart;
-  });
-  function request(url,{method='GET'}={}) {
-    return new Promise(resolve=>server.emit('request',{url,method,headers:{host:'localhost',authorization:'private',cookie:'private'}},
-      {writeHead(status,headers){this.init={status,headers};},end(body){resolve(new Response(body,this.init));}}));
-  }
-  assert.match(await (await request('/')).text(),/href="#\/market-intelligence"/);
-  assert.match(await (await request('/index.html')).text(),/prism-mi-reader/);
-  assert.equal((await request('/api/gui/v1/snapshot?'+base,{method:'PATCH'})).status,405);
-  class Element {
-    children = [];
-    clientWidth = 360;
-    append(el){ this.children.push(el); }
-    replaceChildren(){ this.children=[]; this.text=''; }
-    set textContent(v){ this.replaceChildren(); this.text=v; }
-    get textContent(){ return (this.text ?? '') + this.children.map(c=>c.textContent).join(' '); }
-    setAttribute(k,v){ this[k]=v; }
-  }
-  const nodes = Object.fromEntries(['#ticker','#content','#refresh','h1'].map(k=>[k,new Element()]));
-  nodes['#ticker'].value='010060';
-  const tab = Object.assign(new Element(),{hash:'#/market-intelligence',dataset:{tabId:'market-intelligence'}});
-  const live = Object.assign(new Element(),{hash:'#/live-status',dataset:{tabId:'live-status'}});
-  let navigate;
-  const globals = {fetch:request,window:{addEventListener(name,callback){navigate=callback;}},location:{hash:tab.hash},
-    ResizeObserver:class {observe(){} disconnect(){}},
-    document:{querySelector:k=>nodes[k],querySelectorAll:()=>[tab,live],createElement:()=>new Element(),createElementNS:()=>new Element()}};
-  for (const [key,value] of Object.entries(globals)) {
-    const old = Object.getOwnPropertyDescriptor(globalThis,key);
-    t.after(()=>old ? Object.defineProperty(globalThis,key,old) : delete globalThis[key]);
-    globalThis[key]=value;
-  }
-  await import('../dashboard/swing/gui/app.mjs');
-  await new Promise(resolve=>setImmediate(resolve));
-  const text = ()=>nodes['#content'].textContent;
-  for (const expected of ['2025-12-10 00:05:01','과거 복원','입증하지 않습니다','수집 후 1일','VIXCLS','0 · FRED',
-    '업종 기사','기업 자료','원본 구분 reconstructed','지난 요약','거래량 0','source-test','version1','이전 자료','quota']) assert.ok(text().includes(expected),text());
-  for (const c of calls) assert.deepEqual(c.headers,{Host:'127.0.0.1:18765'});
-  const chartMenu = () => nodes['#content'].children[1].children.find(el=>el['aria-label']==='차트 선택');
-  for (const [series,title] of [['INDEX.KOSPI','코스피'],['INDEX.KOSDAQ','코스닥']]) {
-    const menu = chartMenu();
-    assert.ok(menu.children.some(el=>el.value===series && el.textContent.includes(title)));
-    menu.value=series;
-    await menu.onchange();
-    assert.match(text(),/기업 자료/);
-    assert.ok(text().includes('보관 차트 · '+title));
-    if (series==='INDEX.KOSPI') assert.match(text(),/차트 자료가 없습니다/);
-    else assert.match(text(),/종가.*3pt/);
-  }
-  const menu = chartMenu();
-  menu.value='1m';
-  await menu.onchange();
-  assert.match(text(),/2025-12-09 09:01/);
-  globals.location.hash = live.hash;
-  await navigate();
-  assert.match(text(),/계좌 정보/);
-  assert.doesNotMatch(text(),/마지막 종가|보관 차트/);
-  nodes['#ticker'].value='010120';
-  await nodes['#ticker'].onchange();
-  assert.match(text(),/계좌 정보/);
-  globals.location.hash = tab.hash;
-  mode='empty';
-  await navigate();
-  assert.match(calls.at(-1).path,/interval=1d/);
-  assert.match(text(),/차트 자료가 없습니다/);
-  assert.doesNotMatch(text(),/지난 요약/);
-  mode='down';
-  await nodes['#refresh'].onclick();
-  assert.match(text(),/시황을 읽지 못했습니다/);
-});
-
 test('pinned pages and FRED zero retain source and distinguish missing chart from error', async t => {
   const item = {...row,kind:'series',slot:'1d',entity:'FRED.VIXCLS',payload:{value:0,source:'FRED'}};
   let items = [item];
@@ -310,22 +223,6 @@ test('older chart pages use their own bounded offset and pinned cutoff',async t=
   assert.equal(queries[2].get('offset'),'0');
   assert.equal(queries[3].get('offset'),'100');
   assert.equal(queries[3].get('asOf'),first.asOf);
-});
-
-test('reconstructed sessions label import, availability and insertion separately',()=>{
-  const message = metadata({...chart.items[0],source:'sessions.v1',inserted:asOf},asOf);
-  assert.match(message,/가져오기 2025-12-09 00:05:01/);
-  assert.match(message,/공개 2025-12-10 00:05:01/);
-  assert.match(message,/보관 DB 저장 2025-12-10 00:05:01/);
-  assert.doesNotMatch(message,/수집|장전 실측/);
-});
-
-test('partial daily bars preserve the supplied coverage and source staleness is explicit',()=>{
-  const p = {minutes:300,first:'100000',last:'145900',coverage:'calendar_unverified'};
-  const label = metadata({...row,source:'sessions.v1',payload:p},asOf);
-  assert.match(label,/분봉 300개 합산 .*10:00–14:59/);
-  assert.match(label,/거래일 전체 범위 미확인/);
-  assert.match(metadata({...row,payload:{status:'stale'}},asOf),/원본 지연/);
 });
 
 test('Korean indices use exact daily chart entities and keep ticker reports',async t=>{

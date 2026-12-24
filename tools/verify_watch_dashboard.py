@@ -27,8 +27,9 @@ def verify_continuity(page,url,code):
     last=date(2026,12,22)
     dates=[str(d) for i in reversed(range(180)) if (d:=last-timedelta(days=i)).weekday()<5][-113:]
     history,gap,today=dates[-3:]
-    buys=dates[-43:-2]
-    fills=[dict(date=d,minute=600,qty=1,price=50000,side='buy',cost=0,reason=None) for d in buys]
+    # The last two buys share one day, so one chart mark must still open two fills.
+    buys=[*((d,600) for d in dates[-42:-2]),(history,605)]
+    fills=[dict(date=d,minute=m,qty=1,price=50000,side='buy',cost=0,reason=None) for d,m in buys]
     fills.append(dict(date=today,minute=610,qty=41,price=50800,side='sell',cost=0,reason='TARGET'))
     days=[]
     for day in dates:
@@ -63,7 +64,7 @@ def verify_continuity(page,url,code):
         expect(stats).to_contain_text(dates[-size][5:].replace('-','/')+'부터 '+today[5:].replace('-','/')+'까지')
         expect(stats).to_contain_text('Astra 6.3 LOW')
         expect(stats).to_contain_text('42건')
-        expect(price.locator('[data-side="buy"]')).to_have_count(41)
+        expect(price.locator('[data-side="buy"]')).to_have_count(40)
         expect(price.locator('[data-side="sell"]')).to_have_count(1)
         expect(curve.get_by_text('12/22',exact=True)).to_have_count(1)
         expect(price.get_by_text('12/22',exact=True)).to_have_count(1)
@@ -75,6 +76,9 @@ def verify_continuity(page,url,code):
         expect(trade).to_have_attribute('aria-expanded','true')
         entries=paper.locator('.sym-detail tbody tr')
         expect(entries).to_have_count(42)
+        same=history[5:].replace('-','/')
+        expect(entries.filter(has_text=same+' 10:00')).to_have_count(1)
+        expect(entries.filter(has_text=same+' 10:05')).to_have_count(1)
         expect(entries.last).to_contain_text('12/22 10:10')
         expect(entries.last).to_contain_text('목표가 도달')
         expect(price.locator('[data-trade]')).to_have_count(1)
@@ -128,7 +132,7 @@ def seed(root,save,ticker):
         db.close()
     at='2025-02-11T00:00:00.000000+00:00'
     save(ticker+'/prices.json',dict(symbol=ticker,decisionEligible=False,as_of=at,status='PARTIAL',
-         daily={'regularClose':12345,'through':dates[-1]},minute={},patterns={}))
+         daily={'regularClose':12345,'afterClose':12400,'afterMinute':'1959','through':dates[-1]},minute={},patterns={}))
     save(ticker+'/daily-replay.json',dict(daily_replay(ticker,dates,records),as_of=at))
 
 
@@ -144,7 +148,7 @@ def verify(root):
         server.listen(0,'127.0.0.1',()=>console.log(server.address().port));
     """
     env=dict(PATH=os.environ['PATH'],HOME=str(root),PRISM_STORAGE_ROOT=str(root/'empty'),
-             PRISM_WATCH_ROOT=str(root),PRISM_PAPER_PYTHON=sys.executable,PRISM_SWING_CONTROL=str(root/'control'),PRISM_DISABLE_SIGNAL_PUBLISH='1')
+             PRISM_WATCH_ROOT=str(root),PRISM_OCI_BOARD_ROOT=str(root/'board'),PRISM_PAPER_PYTHON=sys.executable,PRISM_SWING_CONTROL=str(root/'control'),PRISM_DISABLE_SIGNAL_PUBLISH='1')
     with subprocess.Popen(['node','--input-type=module','-e',script],env=env,
                           stdout=subprocess.PIPE,text=True) as dashboard:
         try:
@@ -161,42 +165,48 @@ def verify(root):
                     elif r.method!='GET' or not r.url.startswith(url):
                         errors.append(r.method)
                 page.on('request',check_request)
+                fits='document.documentElement.scrollWidth<=innerWidth+1'
+                menu=['live-status','symbol','agentic-decision','market-intelligence','research']
+                symbols=page.locator('#symbol-tabs a')
                 for width in (1440,390,320):
                     page.set_viewport_size({'width':width,'height':820})
                     page.goto(url+'#/live-status')
-                    expect(page.locator('#symbol-controls')).to_be_hidden()
-                    expect(page.locator('.balance-total span')).to_have_text('당일 확정 운용금')
-                    expect(page.locator('.balance-total b')).to_have_text('모름')
-                    expect(page.locator('.plan-row').first).to_contain_text('오늘 운용 기록 미확인')
-                    expect(page.locator('.plan-row').last).to_contain_text('모의투자만')
-                    expect(page.locator('.plan-row')).to_have_count(2)
-                    expect(page.locator('.plan-row span:first-child small')).to_have_text(['010060','005850'])
-                    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
-                    page.get_by_role('button',name='종목별 현황').click()
-                    expect(page.locator('.live-card')).to_have_count(1)
-                    page.get_by_role('button',name='에스엘',exact=True).click()
-                    expect(page.locator('.live-card')).to_have_attribute('data-symbol','005850')
-                    page.reload()
-                    expect(page.locator('.live-card')).to_have_attribute('data-symbol','005850')
-                    page.get_by_role('button',name='종합 현황').click()
-                    page.locator('.plan-row').last.click()
-                    expect(page.locator('.live-card')).to_have_attribute('data-symbol','005850')
-                    page.click('[data-tab-id="live-policy"]')
-                    expect(page.locator('.live-card')).to_have_count(2)
-                    expect(page.locator('.live-card[data-symbol="005930"]')).to_have_count(0)
-                    expect(page.locator('.live-card option[value="s1"]')).to_have_count(0)
-                    expect(page.locator('.live-card option[value="r3"], .live-card option[value="base"]')).to_have_count(0)
-                    expect(page.locator('.live-card .trade-archive')).to_have_count(2)
-                    expect(page.locator('#symbol-controls')).to_be_hidden()
-                    expect(page.locator('.watch-summary,.hts,.balance-total')).to_have_count(0)
-                    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
-                page.goto(url+'#/market-intelligence/123456')
-                expect(page.locator('.research')).to_have_attribute('data-tab','macro')
-                expect(page.locator('#ticker')).to_be_hidden()
-                page.get_by_role('button',name='투자자 수급').click()
-                expect(page.locator('#content')).to_contain_text('수급 저장소가 이 서버에 연결되지 않았습니다')
-                page.get_by_role('button',name='종목별 자료').click()
-                expect(page.locator('#content')).to_contain_text('첫 기업')
+                    expect(page.locator('#symbol-tabs')).to_be_hidden()
+                    # Without an approval record the operating records open by themselves.
+                    expect(page.locator('.run-records')).to_have_attribute('open','')
+                    expect(page.locator('.run-records')).to_contain_text('승인 기록 미확인')
+                    expect(page.locator('.run-records')).to_contain_text('당일 확정 운용금 모름')
+                    rows=page.locator('.symbol-row')
+                    expect(rows).to_have_count(2)
+                    expect(rows.first).to_contain_text('OCI홀딩스')
+                    expect(rows.first).to_contain_text('오늘 운용 기록 미확인')
+                    expect(rows.last).to_contain_text('모의투자만')
+                    expect(rows.last).to_contain_text('저장된 시세를 읽지 못했습니다')
+                    expect(rows.last).to_have_attribute('href','#/symbol/123456')
+                    # A long line on the right must not squeeze the name into a column of single letters.
+                    assert min(rows.locator('.symbol-name').evaluate_all('els=>els.map(e=>e.offsetWidth)'))>=100
+                    expect(page.locator('#content').locator('button,input,select')).to_have_count(0)
+                    # Five items on one line, each at least a finger wide.
+                    assert page.locator('.primary-nav a').evaluate_all('els=>els.map(e=>e.dataset.tabId)')==menu
+                    boxes=[page.locator('.primary-nav a').nth(i).bounding_box() for i in range(5)]
+                    assert len({round(b['y']) for b in boxes})==1 and all(b['height']>=44 and b['width']>=44 for b in boxes)
+                    assert boxes[-1]['x']+boxes[-1]['width']<=width and page.evaluate(fits)
+                    # The records a fold hides are still one tap away.
+                    page.locator('.run-records > summary').click()
+                    expect(page.locator('.audit-consent')).to_be_hidden()
+                    for old,new in (('#/live-policy','#/live-status'),('#/live-status/123456','#/symbol/123456/live'),
+                                    ('#/paper-policy/123456','#/symbol/123456/paper'),('#/market-intelligence/123456','#/market-intelligence')):
+                        page.goto(url+old)
+                        expect(page).to_have_url(url+new)
+                        assert page.evaluate(fits)
+                # The market page needs no symbol and says what it could not read.
+                page.goto(url+'#/market-intelligence')
+                expect(page.locator('#symbol-tabs')).to_be_hidden()
+                expect(page.locator('#content')).to_contain_text('거시경제 요약을 조회하지 못했습니다')
+                expect(page.locator('#content')).to_contain_text('저장한 지표를 조회하지 못했습니다')
+                page.goto(url+'#/agentic-decision/123456')
+                expect(symbols).to_have_text(['OCI홀딩스','첫 기업'])
+                expect(symbols.last).to_have_attribute('aria-current','true')
                 ticker='654321'
                 registry[ticker]='두번째 기업'
                 (root/ticker).mkdir()
@@ -204,27 +214,16 @@ def verify(root):
                 save(ticker+'/diagnostic.json',dict(ticker=ticker,mode='MINUTE_DIAGNOSTIC',
                      status='INSUFFICIENT',decisionEligible=False))
                 save('symbols.json',registry)
-                page.click('#refresh')
-                page.select_option('#ticker',ticker)
-                expect(page.locator('#content')).to_contain_text('두번째 기업')
-                page.get_by_role('button',name='시세·패턴').click()
-                expect(page.locator('#content')).to_contain_text('12,345원')
-                page.get_by_role('button',name='종목별 자료').click()
-                for tab,expected in [('market-intelligence','저장된 기업자료가 없습니다'),
-                                     ('agentic-decision','정기 모의 판단을 확인할 수 없습니다')]:
-                    page.click('[data-tab-id="'+tab+'"]')
-                    expect(page.locator('#content')).to_contain_text(expected)
-                    expect(page.locator('#ticker')).to_have_value(ticker)
-                    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
                 # The symbol page: prices, the saved daily replay and no live trading for this symbol.
                 for width in (1440,320):
                     page.set_viewport_size({'width':width,'height':820})
                     page.goto(url+'#/symbol/'+ticker)
                     expect(page.locator('.sym-tabs button[aria-pressed=true]')).to_have_text('두번째 기업')
-                    expect(page.locator('#symbol-controls')).to_be_hidden()
+                    expect(page.locator('#symbol-tabs')).to_be_hidden()
                     expect(page.locator('.sym-chart svg')).to_have_attribute('data-bars','40')
                     expect(page.locator('.sym-panel')).to_contain_text('저장된 기업자료가 없습니다')
                     expect(page.locator('.sym-panel')).to_contain_text('아직 모으기 전입니다')
+                    expect(page.locator('.sym-panel')).to_contain_text('정규장 마감 12,345원')
                     page.get_by_role('button',name='모의투자',exact=True).click()
                     assert page.url.endswith('#/symbol/'+ticker+'/paper')
                     expect(page.locator('.sym-panel')).to_contain_text('분봉 자료가 부족합니다')
@@ -240,32 +239,40 @@ def verify(root):
                     expect(page.locator('.sym-trade').first).to_have_attribute('aria-expanded','true')
                     expect(page.locator('.sym-detail:visible tbody tr')).to_have_count(2)
                     expect(page.locator('.sym-chart [data-side]')).to_have_count(2)
-                    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+                    assert page.evaluate(fits)
                     page.get_by_role('button',name='실전투자',exact=True).click()
                     expect(page.locator('.sym-panel')).to_contain_text('실전 대상이 아닙니다')
-                    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
-                    page.goto(url+'#/live-status')
-                page.click('[data-tab-id="live-status"]')
-                expect(page.locator('.balance-total')).to_be_visible()
-                expect(page.locator('.watch-summary,.hts,#content svg')).to_have_count(0)
-                expect(page.locator('#ticker')).to_be_hidden()
-                page.click('[data-tab-id="market-intelligence"]')
+                    assert page.evaluate(fits)
+                page.click('[data-tab-id="research"]')
+                expect(symbols).to_have_text(['OCI홀딩스','첫 기업','두번째 기업'])
+                symbols.last.click()
+                expect(page.locator('.research-policies h2')).to_have_text('정책 비교 · 두번째 기업')
+                expect(page.locator('.research-policies tbody tr')).to_have_count(1)
+                expect(page.locator('.research-policies')).to_contain_text('일봉 빠른 모의')
+                expect(page.locator('#content')).to_contain_text('이 종목은 아직 검증 대상이 아닙니다')
+                assert page.evaluate(fits)
+                # The chosen symbol stays chosen on the other pages and after a reload.
+                page.click('[data-tab-id="agentic-decision"]')
+                expect(page).to_have_url(url+'#/agentic-decision/'+ticker)
+                expect(page.locator('#content')).to_contain_text('정기 모의 판단을 확인할 수 없습니다')
                 page.reload()
-                page.get_by_role('button',name='종목별 자료').click()
-                expect(page.locator('#content')).to_contain_text('두번째 기업')
+                expect(symbols.last).to_have_attribute('aria-current','true')
+                page.click('[data-tab-id="live-status"]')
+                rows=page.locator('.symbol-row')
+                expect(rows).to_have_count(3)
+                expect(rows.last).to_contain_text('모의투자 기록 없음')
+                # The stored daily close may hold an after-hours trade, so the regular close stands beside it.
+                expect(rows.last).to_contain_text('시간외 거래 포함 · 정규장 종가 12,345원')
+                assert min(rows.locator('.symbol-name').evaluate_all('els=>els.map(e=>e.offsetWidth)'))>=100
                 del registry[ticker]
                 save('symbols.json',registry)
-                page.click('#refresh')
+                page.goto(url+'#/agentic-decision/'+ticker)
                 expect(page.locator('#content')).to_contain_text('선택한 종목을 찾을 수 없습니다')
-                # LS ELECTRIC is not listed unless it is enrolled.
-                expect(page.locator('#ticker option')).to_have_count(2)
-                registry['010120']='LS ELECTRIC'
-                save('symbols.json',registry)
-                page.goto(url+'#/market-intelligence/010120')
-                page.reload()
-                page.get_by_role('button',name='시세·패턴').click()
-                expect(page.locator('#content .watch-summary')).to_contain_text('LS ELECTRIC')
-                expect(page.locator('#ticker option[value="010120"]')).to_have_count(1)
+                # LS ELECTRIC keeps only its saved results, and only on the research page.
+                page.goto(url+'#/paper-policy/010120')
+                expect(page).to_have_url(url+'#/research/010120')
+                expect(page.locator('.research-policies')).to_contain_text('더 이상 운용하지 않는 종목입니다')
+                expect(symbols).to_have_text(['OCI홀딩스','첫 기업'])
                 # A scheduled paper account remains visible without a live selection or brokerage.
                 code='005850'
                 registry[code]='에스엘'
@@ -293,33 +300,37 @@ def verify(root):
                     page.set_viewport_size({'width':width,'height':820})
                     page.goto(url+'#/agentic-decision/'+code)
                     page.reload()
-                    expect(page.locator('.forward-paper')).to_contain_text('주식 비중 20.00%')
-                    expect(page.locator('#content')).to_contain_text('정기 판단 예시입니다.')
-                    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
-                    expect(page.locator('.decision-model strong')).to_have_text('R4 | Astra 6.3 Low')
-                    expect(page.locator('.oci-detail').first).to_contain_text('Luna 6 · max')
+                    setting=page.locator('.decision-model')
+                    expect(setting.locator('summary')).to_have_text('R4 · Astra 6.3 Low')
+                    expect(setting.get_by_role('combobox',name='모델',exact=True)).to_be_hidden()
+                    day=page.locator('.day-list details').first
+                    expect(day.locator('summary')).to_contain_text('매수 보류')
+                    day.locator('summary').click()
+                    expect(day).to_contain_text('정기 판단 예시입니다.')
+                    expect(day).to_contain_text('Luna 6 · max')
+                    assert page.evaluate(fits)
                 assert not writes
-                card=page.locator('.decision-model')
-                card.get_by_role('combobox',name='모델',exact=True).select_option('gpt-6-luna')
-                expect(card.get_by_role('combobox',name='추론 강도')).to_have_value('max')
-                card.get_by_role('button',name='변경 저장').click()
-                expect(card.get_by_role('status')).to_contain_text('저장했습니다')
+                setting=page.locator('.decision-model')
+                setting.locator('summary').click()
+                setting.get_by_role('combobox',name='모델',exact=True).select_option('gpt-6-luna')
+                expect(setting.get_by_role('combobox',name='추론 강도')).to_have_value('max')
+                setting.get_by_role('button',name='변경 저장').click()
+                expect(setting.get_by_role('status')).to_contain_text('저장했습니다')
                 page.reload()
-                expect(card.locator('strong')).to_have_text('R4 | Luna 6 Max')
-                card.get_by_role('combobox',name='모델',exact=True).select_option('gpt-6.3-astra')
-                expect(card.get_by_role('combobox',name='추론 강도')).to_have_value('low')
-                card.get_by_role('combobox',name='추론 강도').select_option('medium')
-                card.get_by_role('button',name='변경 저장').click()
-                expect(card.locator('strong')).to_have_text('R4 | Astra 6.3 Medium')
-                expect(page.locator('.oci-detail').first).to_contain_text('Luna 6 · max')
+                expect(setting.locator('summary')).to_have_text('R4 · Luna 6 Max')
+                setting.locator('summary').click()
+                setting.get_by_role('combobox',name='모델',exact=True).select_option('gpt-6.3-astra')
+                expect(setting.get_by_role('combobox',name='추론 강도')).to_have_value('low')
+                setting.get_by_role('combobox',name='추론 강도').select_option('medium')
+                setting.get_by_role('button',name='변경 저장').click()
+                expect(setting.locator('summary')).to_have_text('R4 · Astra 6.3 Medium')
+                # A new preference never relabels a saved answer.
+                page.locator('.day-list summary').first.click()
+                expect(page.locator('.day-list details').first).to_contain_text('Luna 6 · max')
                 page.goto(url+'#/symbol/'+code+'/paper')
                 expect(page.locator('.sym-picker button[aria-pressed=true]')).to_contain_text('R4 · 대표')
                 expect(page.locator('.sym-panel')).to_contain_text('날짜별 시세와 평가 기록을 확인하지 못했습니다')
-                expect(page.locator('.sym input, .sym form, .forward-paper, .forward-actions')).to_have_count(0)
-                page.goto(url+'#/agentic-decision/'+code)
-                page.get_by_text('모의 운용 관리',exact=True).click()
-                expect(page.locator('.forward-actions select')).to_have_value('r4')
-                expect(page.locator('.forward-actions option[value=r4]')).to_have_text('R4 | Astra 6.3 Medium')
+                expect(page.locator('.sym input, .sym form')).to_have_count(0)
                 assert writes==[dict(ticker=code,model='gpt-6-luna',effort='max',revision=0),
                                 dict(ticker=code,model='gpt-6.3-astra',effort='medium',revision=1)]
                 # The visible paper tab polls the selected ledger, without rerunning a policy.
@@ -333,7 +344,7 @@ def verify(root):
                 save(base+'r4.json',dict(current,startedOn=today,cash=10000000,shares=0,mark=50800,
                     equity=10000000,gaps=0,missingHours=0,fills=[],net=0,asOf=today+'T16:40:00+09:00',
                     lastMinute=919,days=[mark],sources=['fixture'],missingBeforeStart=['2026-12-21']))
-                page.goto(url+'#/symbol/'+code+'/paper')
+                page.reload()                     # Timers made before clock.install() are real ones.
                 paper=page.locator('.sym-panel')
                 for width in (390,1440):
                     page.set_viewport_size({'width':width,'height':900})

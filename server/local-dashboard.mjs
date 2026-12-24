@@ -14,13 +14,13 @@ import marketIntelligence from './handlers/market-intelligence.mjs';
 import pointBReplay from './handlers/point-b-replay.mjs';
 import minuteDataset from './handlers/minute-dataset.mjs';
 import simulationRuns from './handlers/simulation-runs.mjs';
-import {registry,watchSnapshot} from './handlers/watch-summary.mjs';
+import {registry,watchRows,watchSnapshot} from './handlers/watch-summary.mjs';
 import {guiSnapshot} from './handlers/gui-snapshot.mjs';
 import {liveControl,canChange} from './handlers/live-policy.mjs';
-import {attachLive} from './handlers/live-run.mjs';
+import {attachLive,decisionDays} from './handlers/live-run.mjs';
 import {accountResponse} from './handlers/kis-account.mjs';
 import {changeModel,modelSnapshot} from '../tools/decision_model.mjs';
-import {paperState,changePaper,paperDecision} from './handlers/selected-paper.mjs';
+import {paperState,changePaper,paperDecision,paperSummary} from './handlers/selected-paper.mjs';
 import {pipelineSnapshot} from './handlers/pipelines.mjs';
 import {symbolDays} from './handlers/symbol-days.mjs';
 import {swingHealth} from './handlers/swing-health.mjs';
@@ -163,6 +163,10 @@ export function createLocalDashboardServer() {
         // The live board has no symbol, price series or dependency on the paper database.
         const view=url.searchParams.get('view');
         const board=['live-status','live-policy'].includes(view) && url.searchParams.size===1;
+        const watch=process.env.PRISM_WATCH_ROOT;
+        if (view==='watchlist' && url.searchParams.size===1)
+          return json(outgoing,200,{view,items:await Promise.all((await watchRows(watch)).map(async row=>
+            ({...row,paper:await paperSummary(watch,row.ticker)})))});
         const result = board ? {status:200,body:{view,live:{items:[],mode:'UNAVAILABLE'}}}
           : view === "paper-policy" && url.searchParams.has("date")
             ? process.env.PRISM_WATCH_ROOT && url.searchParams.get('ticker')!=='010060'
@@ -187,6 +191,8 @@ export function createLocalDashboardServer() {
         if (result.status===200 && result.body.view==='agentic-decision') {
           const state=await paperDecision(process.env.PRISM_WATCH_ROOT,result.body.ticker);
           if (state) result.body.paperDecision=state;
+          result.body.today=new Date(Date.now()+32400000).toISOString().slice(0,10);
+          if (result.body.ticker==='010060') result.body.days=await decisionDays();
         }
         if (result.status===200 && result.body.view==='paper-policy' && !url.searchParams.has('date')) {
           const paper=await paperState(process.env.PRISM_WATCH_ROOT,result.body.ticker);

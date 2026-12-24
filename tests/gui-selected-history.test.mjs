@@ -5,7 +5,7 @@ import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {calculate} from '../tools/selected_paper.mjs';
-import {paperState} from '../server/handlers/selected-paper.mjs';
+import {paperDecision,paperState,paperSummary} from '../server/handlers/selected-paper.mjs';
 
 const date='2026-12-22',ticker='005850',digest=s=>createHash('sha256').update(s).digest('hex');
 const answer={action:'WAIT',risk:'LOW',entryFactor:1,spacingFactor:1,weights:[35,25,10,10,10,10,0],
@@ -70,6 +70,11 @@ test('selected book projects the frozen first session before the next refresh an
   assert.equal(book.days[0].net,0);
   assert.equal(book.count,0);
   assert.doesNotMatch(JSON.stringify(book),/private|secret|rationale/);
+  // The list of symbols and the past decisions repeat the same book, and never its amounts.
+  assert.ok(Math.abs(book.days[0].change+.5)<1e-9);
+  assert.deepEqual(await paperSummary(root,ticker),{policy:'r4',status:'MARKED',noPlan:false,net:0,date,start:date});
+  assert.deepEqual((await paperDecision(root,ticker)).results,{[date]:{date,policy:'r4',change:book.days[0].change,fills:0}});
+  for(const other of ['005930','../']) assert.equal(await paperSummary(root,other),null);
   await put(morning,'plan',{...plan,decisionModel:{...profile,effort:'high'}});
   assert.equal((await current()).book.days[0].modelLabel,null);
   await put(join(dir,'inputs'),date,{...row,digest:'bad'});
@@ -221,19 +226,4 @@ test('the R5 book is the OCI representative with its own label and never backdat
   assert.equal((await read()).days,undefined);
   await put('selection',{...meta,ticker:'005850'});
   assert.equal(await paperState(root,'010060'),null);
-});
-
-test('a new representative book borrows only earlier market prices from a longer book',async()=>{
-  const {pricesBefore}=await import('../dashboard/swing/gui/oci-view.mjs');
-  const day=(date,extra={})=>({date,open:10,high:12,low:9,close:11,lastMinute:919,status:'MARKED',net:5,equity:105,count:3,...extra});
-  const own={start:'2026-12-24',days:[day('2026-12-24')]};
-  const long={start:'2026-12-21',days:[day('2026-12-21'),day('2026-12-22'),day('2026-12-23'),day('2026-12-24')]};
-  const items=[{policy:'r3',book:null},{policy:'r4',book:long},{policy:'r5',book:own}];
-  const price=date=>({date,open:10,high:12,low:9,close:11});
-  assert.deepEqual(pricesBefore(items,own),['2026-12-21','2026-12-22','2026-12-23'].map(price));
-  assert.deepEqual(pricesBefore(items,own,1),[price('2026-12-23')]);
-  assert.deepEqual(pricesBefore(items,{...own,historyThrough:'2026-12-18'}),[]);
-  assert.deepEqual(pricesBefore(items,{start:own.start,days:Array.from({length:20},()=>day('2026-12-24'))}),[]);
-  assert.deepEqual(pricesBefore([{book:own}],own),[]);
-  assert.deepEqual(pricesBefore([{book:{days:undefined}}],{start:own.start}),[]);
 });

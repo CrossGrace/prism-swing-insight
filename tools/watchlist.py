@@ -410,10 +410,11 @@ VIEWS = ('live-status','market-intelligence','paper-policy','agentic-decision','
 
 ASSETS = {'/':('text/html',b'id="watch-state"'),
           '/gui/app.mjs':('text/javascript',b'/api/gui/v1/watchlist'),
-          '/gui/watch-view.mjs':('text/javascript',b'export function renderWatch'),
-          '/gui/oci-view.mjs':('text/javascript',b'export function investmentDetail'),
-          '/gui/chart.mjs':('text/javascript',b'export function plot'),
-          '/gui/symbol-view.mjs':('text/javascript',b'export function renderSymbol')}
+          '/gui/watch-view.mjs':('text/javascript',b'export function renderStatus'),
+          '/gui/oci-view.mjs':('text/javascript',b'export function renderDecision'),
+          '/gui/research-view.mjs':('text/javascript',b'export function renderResearch'),
+          '/gui/symbol-view.mjs':('text/javascript',b'export function renderSymbol'),
+          '/gui/chart.mjs':('text/javascript',b'export function plot')}
 
 
 def dashboard_get(host,path):

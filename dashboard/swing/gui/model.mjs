@@ -38,134 +38,17 @@ export function groupBars(minutes, frame) {
   return groups;
 }
 
-export function eventKey(row) {
-  if (row.kind === 'exit') return row.exitDate + String(row.exit);
-  // Opening orders have no submission time. Mark activation only, never fillTime.
-  if (row.kind === 'order' && !row.time && Number.isInteger(row.activeMinute)
-      && row.activeMinute >= 0 && row.activeMinute < 1440) {
-    const pad = n => String(n).padStart(2, '0');
-    return row.date + pad(Math.floor(row.activeMinute / 60)) + pad(row.activeMinute % 60) + '00';
-  }
-  return row.date + String(row.time);
-}
-
 const num = (v,unit='',signed=false) => Number.isFinite(v)
   ? (signed && v>0 ? '+' : '') + v.toLocaleString('ko-KR',{maximumFractionDigits:2}) + unit : '—';
-const pct = v => num(v,'%');
-const gain = v => num(v,'',true);
-const tone = v => v>0 ? 'hts-up' : v<0 ? 'hts-down' : '';
-const sum = (rows,key) => rows.every(row=>Number.isFinite(row[key]))
-  ? rows.reduce((total,row)=>total+row[key],0) : null;
 
-export function accountPanel({account,ticker,view}, {add,panel,button}) {
-  const ready = account?.state === 'mock';
-  const now = ready ? account.now : null;
-  const box = panel('계좌 잔고');
-  box.className = 'hts';
-  const name = {'010060':'OCI홀딩스','010120':'LS ELECTRIC'}[ticker] ?? '';
-  const head = add(box,'div',null,'hts-head');
-  add(head,'strong','MOCK · 국내주식');
-  add(head,'span',name+' '+ticker);
-  add(head,'span',ready ? now.date+' 마감 기준 · 원' : '저장 기록 기준 · 원');
-  const sales = ready ? account.fills.filter(f=>f.side==='sell') : [];
-  const realized = ready ? sum(sales,'realized') : null;
-  const positions = now?.positions;
-  const stock = ready ? sum(positions,'value') : null;
-  const profit = ready ? now.equity-account.initial : null;
-  const valuation = ready ? sum(positions,'pnl') : null;
-  const metrics = add(box,'div',null,'hts-grid');
-  function metric(label,value,change=false) {
-    const cell = add(metrics,'div');
-    add(cell,'span',label);
-    add(cell,'b',num(value,'',change),change ? tone(value) : '');
-    return cell;
-  }
-  const asset = metric('총평가자산',now?.equity);
-  if (ready) add(asset,'small','누적 '+num(profit,'원',true)+' ('+num(profit/account.initial*100,'%',true)+')');
-  metric('예수금',now?.cash);
-  metric('주문 가능 금액',now?.available);
-  metric('주식 평가액',stock);
-  metric('평가손익',valuation,true);
-  metric('누적 실현손익',realized,true);
-  if (ready && now.equity>0) {
-    const share = 100*stock/now.equity;
-    const allocation = add(box,'div',null,'hts-allocation');
-    add(allocation,'b','주식 '+pct(share));
-    const bar = add(allocation,'span');
-    add(bar,'i').style.width = Math.min(100,Math.max(0,share))+'%';
-    add(allocation,'b','현금 '+pct(now.cash*100/now.equity));
-  }
-  function table(parent,columns,rows,empty,kind) {
-    const wrap = add(parent,'div',null,'hts-scroll '+kind);
-    const grid = add(wrap,'table');
-    const head = add(add(grid,'thead'),'tr');
-    for (const col of columns) add(head,'th',col).setAttribute('scope','col');
-    const body = add(grid,'tbody');
-    for (const values of rows) {
-      const tr = add(body,'tr');
-      values.forEach((cell,i)=>{
-        const [label,style] = Array.isArray(cell) ? cell : [cell];
-        add(tr,'td',label,style).setAttribute('data-label',columns[i]);
-      });
-    }
-    if (!rows.length) add(parent,'p',empty,'hts-empty');
-  }
-  add(box,'h3','보유잔고'+(ready ? ' · '+positions.length+'종목' : ''));
-  const empty = account?.state==='invalid' ? '저장 원장이 일치하지 않아 잔고를 표시할 수 없습니다.'
-    : '저장된 Mock 실행이 없습니다. 모의투자에서 실행을 저장하면 잔고와 체결 내역이 표시됩니다.';
-  const opened = ready ? account.fills.findLast(f=>f.side==='buy' && f.held===f.shares) : null;
-  table(box,['종목명','평가손익','수익률','보유(주)','매도 가능','평균단가','평가단가','매입금액','평가금액','비중','보유 시작일'],
-    (positions??[]).map(p=>[name+' '+p.code,[gain(p.pnl),tone(p.pnl)],[num(p.rate,'%',true),tone(p.rate)],
-      num(p.shares),num(p.sellable),num(p.avg),num(p.price),num(p.value-p.pnl),pct(p.weight),opened?.date ?? '—']),
-    ready ? '마감 시점에 보유한 주식이 없습니다.' : empty,'hts-positions');
-  if (ready) add(box,'small','평가손익은 평균 매입단가 기준입니다. 실현손익은 수수료와 세금을 반영합니다.');
-  const history = view==='live-status' ? panel('매매 내역') : add(box,'details');
-  if (view!=='live-status') add(history,'summary','매매 내역');
-  history.className = 'hts hts-history';
-  const filters = add(history,'div',null,'hts-filters');
-  const result = add(history,'div');
-  const tabs = ['전체','매수','매도','일별 잔고'];
-  let tab = 0, page = 0;
-  const buttons = tabs.map((label,i)=>button(filters,label,()=>{tab=i; page=0; draw();}));
-  const date = add(filters,'select');
-  date.setAttribute('aria-label','거래일 선택');
-  add(date,'option','전체 기간').value='';
-  for (const row of ready ? account.daily : []) add(date,'option',row.date).value=row.date;
-  date.onchange=()=>{page=0;draw();};
-  function draw() {
-    buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(tab===i)));
-    result.replaceChildren();
-    const daily = tab===3;
-    const source = !ready ? [] : daily ? account.daily : [...account.fills].reverse();
-    const rows = source.filter(f=>(!date.value || f.date===date.value)
-      && (daily || !tab || f.side===(tab===1?'buy':'sell')));
-    const size = 12, slice = rows.slice(page*size,(page+1)*size);
-    if (ready) {
-      const text = [rows.length+'건'];
-      if (!daily) {
-        for (const [side,label] of [['buy','매수'],['sell','매도']]) {
-          const fills = rows.filter(r=>r.side===side);
-          if (fills.length) text.push(label+' '+num(sum(fills,'shares'),'주')+' · '+num(sum(fills,'amount'),'원'));
-        }
-      }
-      if (!daily && rows.length) text.push('수수료 '+num(sum(rows,'fee'),'원'),'세금 '+num(sum(rows,'tax'),'원'));
-      add(result,'p',text.join('　'),'hts-total');
-    }
-    const none = ready ? '선택한 조건에 해당하는 기록이 없습니다.' : '조회 가능한 계좌 기록이 없습니다.';
-    if (daily) table(result,['거래일','총평가자산','예수금','보유(주)','평가금액','비중'],
-      slice.map(r=>[r.date,num(r.equity),num(r.cash),num(r.shares),num(r.value),pct(r.weight)]),none,'hts-days');
-    else table(result,['체결 시각(KST)','구분','수량(주)','체결가','체결금액','실현손익','수수료','세금','보유(주)','비중','체결 후 예수금','사유'],
-      slice.map(f=>[f.date+' '+f.time.replace(/(..)(..)(..)/,'$1:$2:$3'),
-        f.side==='buy'?['매수','hts-up']:['매도','hts-down'],num(f.shares),num(f.price),num(f.amount),
-        [gain(f.realized),tone(f.realized)],num(f.fee),num(f.tax),num(f.held),pct(f.weight),num(f.cash),f.reason||'—']),none,'hts-fills');
-    if (rows.length>size) {
-      const nav=add(result,'div',null,'hts-pages');
-      button(nav,'이전',()=>{page--; draw();}).disabled=page===0;
-      add(nav,'span',(page+1)+' / '+Math.ceil(rows.length/size));
-      button(nav,'다음',()=>{page++; draw();}).disabled=(page+1)*size>=rows.length;
-    }
-  }
-  draw();
+// Old addresses keep working. A saved bookmark or a link in an old message opens the page that replaced it.
+export function movedTo(hash) {
+  const [,page,code]=hash.match(/^#\/([a-z-]+)(?:\/([0-9]{6}))?$/)??[];
+  if(page==='live-policy') return '#/live-status';
+  if(page==='live-status' && code) return '#/symbol/'+code+'/live';
+  if(page==='paper-policy') return code==='010120'?'#/research/'+code:'#/symbol/'+(code??'010060')+'/paper';
+  if(page==='market-intelligence' && code) return '#/market-intelligence';
+  return null;
 }
 
 export function selectionLoader(render, fail, request = fetch) {
@@ -213,17 +96,6 @@ export function policyModelLabel(policy, label, fallback) {
   const name={r4:'R4',r3:'R3',s1:'S1',trial:'Point B + Agentic'}[policy];
   const model=label?.replace(/ · ([a-z])/, (_,initial)=>' '+initial.toUpperCase()) ?? '모델 미확인';
   return name ? name+' | '+model : fallback ?? model;
-}
-
-// Daily amounts come from one ledger. Never backfill a replay with today's account or model.
-export function paperDay(book,day) {
-  const date=day?.date??book.date;
-  const fills=book.fills.filter(f=>f.date<=date);
-  const value=k=>day?.[k]??(date===book.date?book[k]:null);
-  return {date,fills,net:value('net'),equity:value('equity'),cash:value('cash'),shares:value('shares'),
-    mark:value('mark')??day?.close,count:value('count')??(book.count===book.fills.length?fills.length:null),
-    historical:!!book.historyThrough && date<=book.historyThrough,
-    missing:day?.decisionStatus==='MISSING'||book.missingDecisions?.includes(date)===true};
 }
 
 // Prefer the matching policy and model without relabeling an older replay or replacing its inputs.
@@ -346,24 +218,6 @@ export function tripStats(trips) {
   const avgWin=mean(wins), avgLoss=mean(losses);
   return {count:nets.length,wins:wins.length,losses:losses.length,winRate:nets.length?100*wins.length/nets.length:null,
     avgWin,avgLoss,payoff:avgWin && avgLoss?avgWin/-avgLoss:null};
-}
-
-// Group only observed sessions. Keep an exact date lookup so a holiday or a
-// missing session cannot acquire a fill from another day in the same week.
-export function chartFrames(prices) {
-  const days=prices.map(r=>({...r,week:weekStart(r.date)}));
-  const weeks=groupBars(days,'week');
-  const byDate=new Map(days.map(r=>[r.date,r.week]));
-  const levels=[{frame:'week',size:Infinity},{frame:'date',size:Infinity}];
-  for (const size of [24,8,3]) if (size<days.length) levels.push({frame:'date',size});
-  for (const size of [Infinity,120,45,15,5]) levels.push({frame:'key',size});
-  return {weeks,byDate,levels};
-}
-
-export function chartWindow(rows,size,anchor,ratio=.5) {
-  const count=Math.min(rows.length,size);
-  const start=Math.max(0,Math.min(rows.length-count,anchor-Math.round(ratio*(count-1))));
-  return {start,visible:rows.slice(start,start+count)};
 }
 
 // First to last served close, without costs. This is what doing nothing would have returned.
@@ -511,7 +365,7 @@ export function liveView(run,now) {
     mode.text=(noStatus[run?.status?.state]??'실행기 기록을 받지 못했습니다.')+' 실전 매매가 켜져 있는지 이 화면으로는 알 수 없습니다.';
     mode.stamp='';
   } else {
-    mode.stamp='마지막 기록 '+stampText(s.at,now);
+    mode.stamp='마지막 기록 '+stampText(s.at,now)+(fresh?'':' · 아래 보유, 손익, 한도, 주문은 그때 값입니다');
     mode.text=fresh?{DRY_RUN:'주문을 흉내만 냅니다. 실제 주문은 나가지 않습니다.',LIVE:s.armed===true && run.preflight?.decision==='GO'?'실제 돈으로 주문할 수 있는 상태입니다.':'실전 실행 기록이 있지만 주문 가능 여부는 확인 안 됨입니다.',
       HALTED:'새 주문을 멈췄습니다.'}[s.mode]:
       (older?'오늘 기록이 없습니다.':'실행기 기록이 멈췄습니다.')+' 마지막 기록은 '+modes[s.mode]+' 상태였고, 지금 상태는 '+unknown+'.';
@@ -556,8 +410,8 @@ export function liveView(run,now) {
   if(s.lastReconcile.ok===false) warnings.push('마지막 잔고 대조가 맞지 않습니다. 보유 수량이 실제와 다를 수 있습니다.');
 
   const prefix=kind==='practice'?'연습 ':'';
-  const suffix=fresh?'':' · '+stampText(s.at,now).split(' · ')[0]+' 기록';
-  const tile=(label,value,note='',tone='')=>view.tiles.push({label:prefix+label+suffix,value,note,tone});
+  if(s.unsold) warnings.push((kind==='practice'?'연습: ':'')+'팔기로 한 주식이 마감까지 다 팔리지 않았습니다. 다음 거래일에 이어서 팝니다.');
+  const tile=(label,value,note='',tone='')=>view.tiles.push({label:prefix+label,value,note,tone});
   if(p.held===null) {
     tile('보유',unknown,'보유 기록을 읽을 수 없습니다.','warn');
     tile('잃을 수 있는 돈',unknown,'보유 수량을 몰라 계산할 수 없습니다.','warn');
@@ -585,7 +439,7 @@ export function liveView(run,now) {
     const used=pnl[key]===null?null:Math.max(0,-pnl[key]);
     const left=limit===null || used===null?null:Math.max(0,limit-used);
     const ratio=left===null?null:Math.min(1,used/limit);
-    view.limits.push({label:prefix+label+suffix,left:money(left),ratio,tone:ratio===null?'warn':ratio>=1?'bad':ratio>=.7?'warn':'',
+    view.limits.push({label:prefix+label,left:money(left),ratio,tone:ratio===null?'warn':ratio>=1?'bad':ratio>=.7?'warn':'',
       text:left===null?(limit===null?'한도 '+unknown:'한도 '+money(limit)+' · 손익 '+unknown):
         '한도 '+money(limit)+' 중 '+money(used)+' 사용',result});
   }
@@ -607,6 +461,9 @@ export function liveView(run,now) {
   return view;
 }
 
+export const actionNames={ALLOW:'매수 허용',WAIT:'매수 보류',AVOID:'매수 금지'};
+export const riskNames={LOW:'낮음',MEDIUM:'보통',HIGH:'높음'};
+
 // The ladder of the day. While shares are held, the plan of the entry day stays in force.
 export function planView(run,now) {
   const p=run?.plan, day=p?.today;
@@ -615,8 +472,7 @@ export function planView(run,now) {
   const held=p.held, using=held?.state==='ok'?held:day.state==='ok'?day:null;
   const view={title:'오늘의 분할매수 계획',notes:[],rows:[],facts:[],opinions:[],tone:''};
   const said=o=>o.state!=='ok'?{invalid:'쓸 수 없는 답변',missing:'답변 없음'}[o.state]??'답변 '+unknown:
-    [{ALLOW:'매수 허용',WAIT:'매수 보류',AVOID:'매수 금지'}[o.action]??'의견 '+unknown,
-      '위험 '+({LOW:'낮음',MEDIUM:'보통',HIGH:'높음'}[o.risk]??unknown),o.firstDip===null?'':'첫 매수 -'+num(o.firstDip,'%')].filter(Boolean).join(' · ');
+    [actionNames[o.action]??'의견 '+unknown,'위험 '+(riskNames[o.risk]??unknown),o.firstDip===null?'':'첫 매수 -'+num(o.firstDip,'%')].filter(Boolean).join(' · ');
   const extra=p.extra && {...p.extra,name:'08:40 추가 확인'};
   const opinions=[...(day.opinions??[]),...(extra?.state==='ok'?[extra]:[])]
     .map(o=>({name:o.name,text:said(o),why:o.rationale,warning:o.warning}));
@@ -660,7 +516,12 @@ export function planView(run,now) {
     const state=!mine?'':o?(o.filled>0?'일부 체결':'주문 중'):done?'체결':mine.openOrders===null || mine.position.held===null?unknown:'주문 없음';
     return {stage:x.stage,price:money(x.price),drop:minus(x.level),weight:x.weight+'%',state,tone:o?.filled>0?'part':o?'open':done?'done':''};
   });
-  view.facts=[['손절','평균 매수가보다 '+num(using.stop,'%')+' 낮은 가격'+(using.stopFrom===6?' · 6차 매수가 체결된 뒤부터':' · 1차 매수부터')],
+  // The average after all six buys decides whether the stop is already above the price of the last buy.
+  const last=using.stages.at(-1), sum=of=>using.stages.reduce((n,x)=>n+of(x),0);
+  const stop=sum(x=>x.weight)/sum(x=>x.weight/x.price)*(1-using.stop/100);
+  const sellsAtOnce=using.stopFrom===6 && last.stage===6 && stop>=last.price && !(mine?.position.held && mine.position.stage>=6);
+  view.facts=[['손절','평균 매수가보다 '+num(using.stop,'%')+' 낮은 가격'+(using.stopFrom===6?' · 6차 매수가 체결된 뒤부터':' · 1차 매수부터')+
+      (sellsAtOnce?'. 6차가 체결되면 바로 모두 팝니다. 그때 손절선(약 '+money(Math.round(stop))+')이 6차 매수가보다 높기 때문입니다.':'')],
     ['익절',using.targets.length?using.targets.map(t=>'+'+num(t,'%')).join(' · '):'목표가 없음'],
     ['보유 기한','산 날을 포함해 '+using.hold+'거래일 · 마지막 날 '+(using.exitAt==='open'?'장 시작':'마감 무렵')+' 매도']];
   // The executor alone knows whether the later web-search check blocks new buys.

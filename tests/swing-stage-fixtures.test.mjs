@@ -6,30 +6,14 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {attachLive} from '../server/handlers/live-run.mjs';
 import {liveView} from '../dashboard/swing/gui/model.mjs';
-import {renderSelections} from '../dashboard/swing/gui/watch-view.mjs';
+import {renderStatus} from '../dashboard/swing/gui/watch-view.mjs';
+import {documentStub,globals,page} from './fixtures/fake-dom.mjs';
 
 const cwd=fileURLToPath(new URL('../',import.meta.url));
 const at='2026-12-23T16:00:00+09:00', now=Date.parse(at);
 
-class Element {
-  constructor(tag) { this.tag=tag; this.children=[]; this.style={}; this.attrs={}; this.dataset={}; this.classList={add(){}}; }
-  append(...items) { this.children.push(...items); }
-  replaceChildren() { this.children=[]; this.text=''; }
-  set textContent(v) { this.replaceChildren(); this.text=v; }
-  get textContent() { return (this.text??'')+this.children.map(c=>c.textContent).join(' '); }
-  setAttribute(k,v) { this.attrs[k]=v; }
-  all() { return [this,...this.children.flatMap(c=>c.all())]; }
-}
-
 test('synthetic scenarios pass the live projection and render the real read-only panel',async t=>{
-  const oldDocument=Object.getOwnPropertyDescriptor(globalThis,'document');
-  const oldLocation=Object.getOwnPropertyDescriptor(globalThis,'location');
-  globalThis.document={hidden:true,addEventListener(){},removeEventListener(){}};
-  globalThis.location={hostname:'127.0.0.1',hash:'#/live-status'};
-  t.after(()=>{
-    if(oldDocument) Object.defineProperty(globalThis,'document',oldDocument); else delete globalThis.document;
-    if(oldLocation) Object.defineProperty(globalThis,'location',oldLocation); else delete globalThis.location;
-  });
+  globals(t,{document:documentStub({hidden:true}),location:{hostname:'127.0.0.1',hash:'#/live-status'},fetch:async()=>{throw Error('offline');}});
   t.mock.method(Date,'now',()=>now);
   for(const [scenario,label,held] of [
     ['before','실전',false],['holding','실전',true],['halted','정지',true],['closed','종료',false]
@@ -66,23 +50,15 @@ test('synthetic scenarios pass the live projection and render the real read-only
       assert.equal(events[0].capitalSource,'USER_CONFIRMED');
       assert.equal(events[0].capitalCap,run.status.capitalCap);
     }
-    const rootNode=new Element('main');
-    const add=(parent,tag,text,name)=>{
-      const el=new Element(tag);
-      if(text!=null) el.textContent=text;
-      if(name) el.className=name;
-      parent.append(el);
-      return el;
-    };
-    const panel=title=>{const box=add(rootNode,'section');add(box,'h2',title);return box;};
-    const observer=renderSelections(body,{add,panel,button:(p,label)=>add(p,'button',label)});
-    const panelNode=rootNode.children[0];
+    const ui=page(), observer=renderStatus(body,ui);
+    const panelNode=ui.content.children[0];
     assert.equal(panelNode.className,'run-panel');
     assert.match(panelNode.textContent,new RegExp(label));
-    assert.match(panelNode.textContent,held?/2주/:/보유 없음/);
+    assert.match(panelNode.textContent,held?/2주/:/보유한 주식이 없습니다/);
     if(scenario==='halted') assert.match(panelNode.textContent,/정지 사유.*비상 정지/s);
     if(scenario==='closed') assert.match(panelNode.textContent,/미체결 주문.*없음/s);
-    assert.equal(panelNode.all().filter(e=>['button','input','select','a','form'].includes(e.tag)).length,0);
+    assert.equal(panelNode.all().filter(e=>['button','input','select','form'].includes(e.tag)).length,0);
+    assert.ok(panelNode.all().every(e=>e.tag!=='a' || e.href==='#/agentic-decision/010060'));
     observer.disconnect();
   }
 });

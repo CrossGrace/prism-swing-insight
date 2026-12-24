@@ -155,7 +155,7 @@ async function history(dir,x) {
     if(linked && i<prefix)valid(d.decisionModel?.model===(samsung?'gpt-6.3-astra':'gpt-6-luna')
       && d.decisionModel.effort===(samsung?'low':'max'));
     return {date:day,open,high,low,close,lastMinute,status,net,equity,modelLabel:label,
-      cash,shares,mark,count,...(d.decisionStatus?{decisionStatus:d.decisionStatus}:{})};
+      cash,shares,mark,count,change:close===null?null:100*(close/priorCompleteClose-1),...(d.decisionStatus?{decisionStatus:d.decisionStatus}:{})};
   });
   const last=days.at(-1);
   valid(last.date===x.date && last.status===x.status && last.net===x.net && last.equity===x.equity &&
@@ -229,12 +229,23 @@ export async function changePaper(root,python,body){
   valid(out.policy===policy && out.ticker===ticker && out.mode==='PAPER_ONLY');
 }
 
+// The selected paper policy and its last result, for the list of symbols.
+export async function paperSummary(root,ticker) {
+  if(!root || !tickers.includes(ticker))return null;
+  const dir=join(root,ticker,'forward');
+  try {
+    const {policy}=await record(join(dir,'selection.json'),ticker);
+    const {status,noPlan,book}=await result(dir,ticker,policy);
+    return {policy,status,noPlan:noPlan===true,net:book?.net??null,date:book?.date??null,start:book?.start??null};
+  }catch{return null;}
+}
+
 // Read the original price-only turns, independently of the live selector.
 // The source digest covers the exact canonical Python bytes, including number formatting.
 async function priceHistory(dir,ticker) {
   const root=join(dir,'morning');
   if(!(await lstat(root)).isDirectory())return [];
-  const days=(await readdir(root)).filter(date).sort().reverse().slice(0,7);
+  const days=(await readdir(root)).filter(date).sort().reverse().slice(0,30);
   return Promise.all(days.map(async day=>{
     const base=join(root,day);
     async function read(name) {
@@ -281,7 +292,12 @@ export async function paperDecision(root,ticker){
     const b=current.book;
     const book=b?{date:b.date,start:b.start,asOf:b.asOf,equity:b.equity,shares:b.shares,
       weight:b.equity>0?100*b.mark*b.shares/b.equity:null}:null;
-    return {policy,scheduled,book,supplements:await supplements(dir,ticker,b).catch(()=>[]),
+    // The days before the R5 book keep the result of the policy that was running then.
+    const older=policy==='r5'?(await result(dir,ticker,'r4')).book:null;
+    const outcome=(id,from)=>(from?.days??[]).slice(-40).map(d=>({date:d.date,policy:id,change:d.change,
+      fills:from.fills.filter(f=>f.date===d.date).length}));
+    const results=Object.fromEntries([...outcome('r4',older),...outcome(policy,b)].map(r=>[r.date,r]));
+    return {policy,scheduled,book,results,supplements:await supplements(dir,ticker,b).catch(()=>[]),
       history:ticker==='010060'?null:await priceHistory(dir,ticker).catch(()=>[])};
   }catch{return null;}
 }
