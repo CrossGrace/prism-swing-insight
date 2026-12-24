@@ -41,6 +41,9 @@ const help = {
   waiting:'오늘 검사 시각까지 대기합니다.', closed:'휴장일입니다. 다음 거래일에 확인합니다.',
   space:'디스크 여유가 5GB 미만입니다. 저장 공간을 확인하십시오.',
 };
+// A job that failed while every service and timer still runs needs no look at WSL.
+const explain=r=>r.reason==='service'&&r.values?.failedJobs?.length&&r.values.count===r.values.total
+  ?'예약 작업의 마지막 실행이 실패했습니다. 다음 실행이 성공하면 이 표시가 사라집니다.':help[r.reason];
 const severity=['error','warn','unknown'];
 export function healthTally(data) {
   if (data?.system) {
@@ -125,9 +128,17 @@ function paperState(d){
   const issues=readinessIssues(d);
   if(!issues.length)return '보류 · 점검 결과 미확인';
   const waiting=d.rows?.final?.state==='wait'&&issues.every(({row})=>row?.state==='wait');
-  const labels=issues.map(({id,row})=>row?.reason==='emptyBook'?(titles[id]||'종목')+' 장전 호가 없음':titles[id]||'점검');
+  const empty=issues.filter(({row})=>row?.reason==='emptyBook');
+  const labels=(empty.length>1?issues.filter(i=>!empty.includes(i)):issues)
+    .map(({id,row})=>row?.reason==='emptyBook'?(titles[id]||'종목')+' 장전 호가 없음':titles[id]||'점검');
+  if(empty.length>1)labels.push('개장 전 빈 호가 '+empty.length+'건');
   return (waiting?'대기':'보류')+' · '+labels.slice(0,2).join(' · ')
     +(labels.length>2?' 외 '+(labels.length-2)+'건':'');
+}
+// The morning check says nothing new once every paper book of the day has been written.
+export function headline(d){
+  const s=d?.paperSummary,done=['INTRADAY','MARKED'].includes(s?.phase)&&s.total>0&&s.ready===s.total;
+  return summaryText(s)+(d&&!done?' · OCI '+readiness(d):'');
 }
 function showSystem(add,body,{groups,oci,indicators},opened){
   function details(key,label,value,state,lines){
@@ -292,7 +303,7 @@ export function mountHealth(add) {
     const web=data?.rows?.tailscale?.state??'unknown';
     const checkedAt=data?.system?.at??data?.at;
     add(title,'span',label+(checkedAt?' · '+checkedAt.slice(11,16)+' KST':''));
-    add(title,'span',summaryText(data?.paperSummary)+(data?' · OCI '+readiness(data):''));
+    add(title,'span',headline(data));
     add(title,'small','웹 '+states[web]+' · 내부 MCP '+states[mcp]);
     if(data?.orderSchedule?.state!=='EXPIRED')add(title,'span',orderText(data?.orderSchedule),'order-line');
     const scroll=panel.scrollTop;
@@ -328,7 +339,7 @@ export function mountHealth(add) {
         add(head,'span',pennyAccount ? '실계좌 · 동전주 1주 매수 가능' : titles[id]);
         add(head,'b',references.has(id) ? '참고' : summary(id,r));
         const actual=data.oci?.[id];
-        const lines = [actual && actual!=='UNKNOWN' ? labels[actual]+' · 저장된 작업 결과입니다.' : states[r.state]+' · '+help[r.reason]];
+        const lines = [actual && actual!=='UNKNOWN' ? labels[actual]+' · 저장된 작업 결과입니다.' : states[r.state]+' · '+explain(r)];
         if(actual && actual!=='UNKNOWN')head.lastElementChild.textContent=labels[actual];
         if (r.recoveredAt) lines.push(r.recoveredAt.slice(11,16)+' 재검사에서 정상으로 확인했습니다.');
         if (id === 'mcp') lines.push('로컬 HTTPS 인증과 조회 전용 도구 4개, 관심종목 응답을 점검합니다. 외부 연결과 증권사 조회는 검사하지 않습니다.');
@@ -369,7 +380,7 @@ export function mountHealth(add) {
         add(body,'p','보류 항목','health-note');
         const list=add(body,'ul');
         for(const {id,row} of issues)add(list,'li',(titles[id]||'점검')+' · '+(states[row?.state]||'미확인')
-          +(row?.reason==='emptyBook'?' · 장전 호가 없음':row&&help[row.reason]?' · '+help[row.reason]:''));
+          +(row?.reason==='emptyBook'?' · 장전 호가 없음':row&&help[row.reason]?' · '+explain(row):''));
       }
     }
     if (data.rows.firstNxt) group('08:05 1차 점검 · 조회 전용', ['firstAuth','firstNxt','firstBalance']);

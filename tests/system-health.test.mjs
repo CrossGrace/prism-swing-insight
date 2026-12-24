@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdir,mkdtemp,writeFile,chmod,rm} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,writeFile,chmod,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {systemReport,grouped} from '../server/handlers/system-health.mjs';
+import {systemReport,grouped,jobNames} from '../server/handlers/system-health.mjs';
 import {requiredChecks} from '../server/handlers/live-run.mjs';
 
 const date='2026-12-22', at=date+'T10:00:00+09:00', now=Date.parse(at);
@@ -27,6 +27,16 @@ test('one failed source groups only known downstream failures, with historical e
   oci.failed.push('decision');
   assert.deepEqual(groups().filter(g=>g.state==='warn').map(g=>g.id).sort(),['034830','account','final']);
   assert.equal(groups().filter(g=>g.state==='error').length,2);
+});
+
+test('a failed job is named and stays apart from a stopped service',async()=>{
+  const services=values=>grouped({...base,rows:{services:row('service','error',values)}},off,false)[0].label;
+  assert.equal(services({count:20,total:20,failedJobs:['db1-close','oci-flows']}),'예약 작업 실패 · DB1 마감, OCI 수급');
+  assert.equal(services({count:19,total:20,failedJobs:['db1-close']}),'운영 서비스 중지 · 예약 작업 실패 · DB1 마감');
+  assert.equal(services({count:19,total:20}),'운영 서비스');
+  const source=await readFile(new URL('../tools/swing_health.py',import.meta.url),'utf8');
+  const block=source.match(/^CLOSE_JOBS = \{([^}]*)\}/m)[1];
+  assert.deepEqual(Object.fromEntries([...block.matchAll(/'([^']+)': '([^']+)'/g)].map(m=>[m[1],m[2]])),jobNames);
 });
 
 test('do not infer storage cause from co-occurring price warnings',()=>{
