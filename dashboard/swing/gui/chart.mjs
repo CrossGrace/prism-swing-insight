@@ -487,6 +487,8 @@ export function mountChart({add,button}, box, view, {loadDay, onPick}) {
   const cells = add(table,'div',null,'mi-table');
   table.ontoggle = fillTable;
 
+  // One of the two boxes belongs to each frame. Until the first bars arrive, both side by side are wider than a phone.
+  const pickers = () => { rangeBox.hidden = minute(); dayBox.hidden = !minute(); };
   const minute = () => view.frame === 'minute', keyOf = {day:d => d, week:weekStart, month:d => d.slice(0,7)};
   const minuteDays = () => source.minutesFrom ? source.daily.filter(r => r.date >= source.minutesFrom).map(r => r.date) : [];
 
@@ -522,8 +524,7 @@ export function mountChart({add,button}, box, view, {loadDay, onPick}) {
   }
   function refresh() {
     memo = null;
-    rangeBox.hidden = minute();
-    dayBox.hidden = !minute();
+    pickers();
     frameButtons.get('minute').disabled = !source.minutesFrom;
     if (minute()) {
       const list = minuteDays();
@@ -730,6 +731,7 @@ export function mountChart({add,button}, box, view, {loadDay, onPick}) {
     }
     e.preventDefault();
   };
+  pickers();
   const observer = new ResizeObserver(() => { if (Math.max(240,frame.clientWidth) !== width && picture) draw(); });
   observer.observe(frame);
   return {

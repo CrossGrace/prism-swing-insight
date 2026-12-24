@@ -203,6 +203,16 @@ function chart(t,source,width=354) {
     text:name=>all(e=>e.className===name)[0].textContent};
 }
 
+test('only the picker of the current frame shows, also before any bar has arrived',t=>{
+  browser(t);
+  for(const frame of ['day','minute']) {
+    const box=new Element('div'), view=Object.assign(chartView(),{frame});
+    mountChart(kit,box,view,{loadDay:async()=>[]});
+    const [,range,day]=box.all().filter(e=>e.className==='chart-set');
+    assert.deepEqual([range.hidden,day.hidden],[frame==='minute',frame!=='minute']);
+  }
+});
+
 for(const width of [354,1150]) test('every overlay stays inside the picture and follows its button at '+width,t=>{
   const c=chart(t,{levels:[{name:'손절',price:1050,color:'#000'}]},width);
   assert.equal(c.over('ma').length,4);
