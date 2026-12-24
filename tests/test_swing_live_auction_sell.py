@@ -57,6 +57,14 @@ def test_a_decided_exit_goes_out_once(market, monkeypatch, reason):  # noqa: F81
     assert len([o for o in ex.broker.orders(ex.day) if o['side'] == SELL]) == 1
 
 
+@pytest.mark.parametrize('expected,limit', [(147500, 146000), (148000, 146500), (155000, 146500)])
+def test_a_high_expected_price_does_not_lift_the_limit(market, monkeypatch, expected, limit):  # noqa: F811
+    """The last trade is 148,000. An early expected price above it often comes down before the end."""
+    ex = holding(market, monkeypatch)
+    tick(market, ex, '15:20:05', auction=dict(AUCTION, price=expected))
+    assert [o.limit for o in sales(ex)] == [limit]
+
+
 def test_a_failed_inquiry_at_1519_is_made_up_for(market, monkeypatch):  # noqa: F811
     ex = holding(market, monkeypatch, None)
     late(market, '15:19:50')

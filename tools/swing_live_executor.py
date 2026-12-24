@@ -421,6 +421,11 @@ class Executor:
             require(ages[0] <= self.cfg.feed_age and ages[1] <= self.cfg.quote_age)
             require(q['halted'] is False and q['vi'] is not True and type(phase) is str and phase not in ('0', 'C'))
             require(type(price) is int and price > 0 and price % h.tick(price) == 0)
+            # Early in the auction few orders make the expected price. One above the last trade may not last, and a
+            # limit over the final price sells nothing. Everybody gets the final price, so the lower one costs nothing.
+            last = q['price']
+            if type(last) is int and last > 0:
+                price = min(price, last)
             return dict(price=price, base=base_price(q['price'], q.get('changePct')))
         except (TypeError, KeyError, ValueError):
             return None
