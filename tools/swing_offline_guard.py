@@ -148,14 +148,14 @@ def _tree(path, base, rows):
 
 
 def snapshot(root):
-    """Hash the standing approval and all dated record names and bytes."""
+    """Hash the standing approvals and all dated record names and bytes."""
     require(root.is_absolute() and root.resolve() == root and root.is_dir(), 'STATE_ROOT')
     standing = root / 'standing.json'
     info = standing.lstat()
     require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
             and not info.st_mode & 0o077, 'STANDING_PERMISSIONS')
-    approval = file_digest(standing)
-    rows = []
+    approval, other = file_digest(standing), root / 'standing-r5.json'
+    rows = [('standing-r5', file_digest(other))] if os.path.lexists(other) else []
     for child in sorted(root.iterdir()):
         if DAY.fullmatch(child.name):
             try:
@@ -211,7 +211,8 @@ def static_check(root, old, new, now):
     # Imports are deliberately confined to execution. Importing the module is
     # safe in tests and cannot contact the broker or read live state.
     from tools.swing_health import calendar_info
-    from tools.swing_live_approval import private, standing
+    from tools.swing_live_approval import STANDING, private, standing
+    from tools.swing_live_executor import standing_policy
     from tools.swing_live_ledger import control
     from tools.swing_live_policy import Config
 
@@ -220,7 +221,8 @@ def static_check(root, old, new, now):
     stopped_services()
     # Reconstruct only the explicitly supported approval options. The existing
     # standing() validator still checks every rule, source revision and revocation.
-    path = root / 'standing.json'
+    policy = standing_policy(root, lambda: now)
+    path = root / STANDING[policy]
     private(path)
     record = control(path)
     require(isinstance(record, dict) and isinstance(record.get('rules'), dict), 'STANDING')
@@ -230,7 +232,7 @@ def static_check(root, old, new, now):
             date.fromisoformat(d).isoformat() == d for d in dates) and
             dates == sorted(set(dates)) and set(Config.no_buy_dates) <= set(dates), 'STANDING_DATES')
     require(width is None or type(width) in (int, float) and 0 < width < 30, 'STANDING_STOP')
-    cfg = Config(root=root, no_buy_dates=tuple(dates), emergency_stop_pct=width)
+    cfg = Config(root=root, policy=policy, no_buy_dates=tuple(dates), emergency_stop_pct=width)
     consent = standing(cfg, now)
     require(isinstance(consent.get('binding'), str) and
             re.fullmatch(r'[a-f0-9]{64}', consent['binding']), 'STANDING_BINDING')
@@ -247,6 +249,7 @@ def broker_check(cfg, consent, now):
     day = now.astimezone(KST).date().isoformat()
     record = last_live(cfg.root, day)
     exposure = exposed(cfg.root, day, lambda: now)
+    carried = carried_position(cfg.root, record, exposure, cfg.policy, lambda: now)
     reader = KisReader()  # Its transport permits only inquiries and OAuth.
     require(binding(cfg.root, reader) == consent['binding'], 'ACCOUNT_BINDING')
 
@@ -257,11 +260,36 @@ def broker_check(cfg, consent, now):
         require(isinstance(rows, list), 'BROKER_ORDERS_UNKNOWN')
         return sum(h.number(row['psbl_qty']) > 0 for row in rows)
 
-    observe_account(reader, pending, h.inquiry_ids, reconcile, record, exposure, day)
+    observe_account(reader, pending, h.inquiry_ids, reconcile, record, carried, day)
 
 
-def observe_account(reader, pending, account_ids, reconcile, record, exposure, day):
-    """Reject changing snapshots, any open order and even a matched holding."""
+def carried_position(root, record, exposure, policy, clock):
+    """The one position the next session will take over, or None when the account should be flat.
+
+    The status file was written by the running version. The ledger is replayed by this
+    version, so equal values show that the new code continues the same position.
+    """
+    position = record['position'] if record else None
+    if position is None:
+        require(not exposure, 'UNMATCHED_HOLDING')
+        return None
+    from tools.swing_live_ledger import LIVE, Ledger
+
+    book = f'{LIVE}/{policy}'
+    require(record['mode'] == LIVE and record['policy'] == policy and exposure == [book], 'UNMATCHED_HOLDING')
+    ledger = Ledger(root / record['date'], book, clock)
+    state = ledger.state
+    require(state.session and state.position and not (ledger.torn or state.halt or state.open() or state.unresolved),
+            'HOLDING_UNRESOLVED')
+    kept = state.position
+    require(type(kept['qty']) is int and kept['qty'] > 0 and
+            all(kept[name] == position[name] for name in ('qty', 'stage')) and
+            abs(kept['avg'] - position['avg']) <= 1e-6 * kept['avg'], 'HOLDING_REPLAY')
+    return kept
+
+
+def observe_account(reader, pending, account_ids, reconcile, record, carried, day):
+    """Reject changing snapshots, any open order and a holding the records do not explain."""
     first = pending()
     holding = reader.holding()
     open_count = reader.open_orders(day)
@@ -271,8 +299,7 @@ def observe_account(reader, pending, account_ids, reconcile, record, exposure, d
             and holding == second_holding, 'BROKER_CHANGED_OR_OPEN')
     ok, _ = reconcile(holding, open_count, record, day)
     require(ok is True, 'POSITION_MISMATCH')
-    require(not exposure and holding[0] == 0 and (record is None or record['position'] is None),
-            'HOLDING_PRESENT')
+    require(holding[0] == (carried['qty'] if carried else 0), 'UNMATCHED_HOLDING')
 
 
 def run(action, root, old, new, proof, production):

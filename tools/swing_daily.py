@@ -52,7 +52,7 @@ def summarize(events, session, torn):
         return dict(state='MISSING', expected=len(wanted))
     reports = {}
     for book in sorted({e['book'] for e in events}):
-        if book not in ('DRY_RUN/r4','LIVE/r4','LIVE/one-share-test'):
+        if book not in ('DRY_RUN/r4','DRY_RUN/r5','LIVE/r4','LIVE/r5','LIVE/one-share-test'):
             raise ValueError('unknown book')
         rows = [e for e in events if e['book']==book]
         counts = Counter(e['type'] for e in rows)

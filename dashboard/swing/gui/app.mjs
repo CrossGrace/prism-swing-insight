@@ -267,7 +267,7 @@ function paperControls(card,ticker) {
 }
 
 function forwardPanel(root,{forward:f,ticker,decisionModel}) {
-  const names={s1:'S1 · 삼성전자 반등 확인',r4:'R4 · 평가금 복리',r3:'R3 · 장중 비교',base:'고정 Point B',trial:'Point B + Agentic',
+  const names={s1:'S1 · 삼성전자 반등 확인',r5:'R5 · 아침 AI가 간격 결정',r4:'R4 · 평가금 복리',r3:'R3 · 장중 비교',base:'고정 Point B',trial:'Point B + Agentic',
     pattern:'유사 패턴',drop:'급락 폭',flow:'거래량·약세 회피',rebound:'반등 확인'};
   const labels={PREOPEN:'장전',INTRADAY:'장중',MARKED:'마감',MISSING:'갱신 보류',UNKNOWN:'미확인'};
   const at=s=>new Date(s).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12:false});
@@ -299,6 +299,7 @@ function forwardPanel(root,{forward:f,ticker,decisionModel}) {
     const pending=current && row.revision!==f.revision;
     add(detail,'p',(current?'자동':'요청 전용')+' · '+(pending?'선택 후 첫 갱신 대기':labels[row.status])+
       (row.at?' · 마지막 시도 '+at(row.at):'')+(row.noPlan?' · 장전 판단 누락':''));
+    if(row.policy==='r5')add(detail,'p','실전 R5와 같은 아침 계획과 매도 규칙을 씁니다. 수량은 모의 원금 1,000만 원 기준입니다.');
     if(row.policy==='s1')add(detail,'p','첫 하락률 7% × 장전 배수 · 매수 간격 0.75% · 분할 익절 3·5·7% · 장중 반등 확인');
     if(!b)return add(detail,'small','확인된 운용 원장이 없습니다.');
     add(detail,'h3','마지막 정상 기록 · '+b.start+' ~ '+b.date);
@@ -356,7 +357,8 @@ function decisionModelPanel(setting,policy,ticker) {
   const updateLabel=()=>{current.textContent=nextDecisionLabel(policy,{...setting,models});};
   updateLabel();
   const scope=add(root,'small');
-  const describeScope=()=>{scope.textContent=ticker+' 종목의 다음 장전 판단에 적용합니다.'+
+  const describeScope=()=>{scope.textContent=(policy==='r5'?'R5의 세 의견은 모델이 고정돼 있습니다. 아래 설정은 매수 보류 확인과 R4 비교에 쓰는 '+ticker+' 08:40 판단에 적용합니다.':
+    ticker+' 종목의 다음 장전 판단에 적용합니다.')+
     (setting.inherited?' 기본 설정을 사용 중입니다. 같은 값으로도 종목별 저장이 가능합니다.':'');};
   describeScope();
   if (!setting.editable || !['127.0.0.1','localhost','[::1]'].includes(location.hostname)) {

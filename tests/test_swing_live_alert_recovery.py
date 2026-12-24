@@ -180,11 +180,13 @@ def services(monkeypatch, bad, drop=0):
 
 
 def test_stopped_unit_is_named(monkeypatch):
-    values = services(monkeypatch, {'prism-quick-access': 'failed'})
-    assert values['stopped'] == ['quick-access'] and values['failedJobs'] == []
+    values = services(monkeypatch, {'prism-tailscale-web': 'failed'})
+    assert values['stopped'] == ['tailscale-web'] and values['failedJobs'] == []
     assert values['count'] == values['total']-1
     assert snapshot(failedJobs=[], stopped=values['stopped']) == {
-        'health.services': '서비스·예약: 중지된 항목이 있습니다(quick-access).'}
+        'health.services': '서비스·예약: 중지된 항목이 있습니다(tailscale-web).'}
+    # The closed public tunnel is no longer expected to run.
+    assert 'stopped' not in services(monkeypatch, {'prism-quick-access': 'inactive'})
     # Short systemctl output cannot be matched to units, so it names nothing.
     assert 'stopped' not in services(monkeypatch, {}, drop=1)
 

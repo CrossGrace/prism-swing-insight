@@ -21,7 +21,7 @@ async def exercise():
 
     def upstream(req):
         calls.append((req.method, req.url.host, req.url.path))
-        assert "cookie" not in req.headers
+        assert "cookie" not in req.headers and "x-prism-owner" not in req.headers
         if req.url.path != "/mcp":
             assert "authorization" not in req.headers
         return httpx.Response(200, json={"response": "ok"})
@@ -54,9 +54,11 @@ async def exercise():
             assert (await c.post("/mcp",headers=auth,json=[call])).status_code == 403
             assert not calls
             assert (await c.get("/api/gui/v1/health")).status_code == 200
+            assert (await c.get("/api/gui/v1/snapshot?view=live-status",headers={"X-Prism-Owner":"1"})).status_code == 200
             call["params"]["name"] = "health"
             assert (await c.post("/mcp",headers=auth,json=call)).status_code == 200
-            assert calls == [("GET","10.255.255.253","/api/gui/v1/health"),("POST","127.0.0.1","/mcp")]
+            assert calls == [("GET","10.255.255.253","/api/gui/v1/health"),
+                ("GET","10.255.255.253","/api/gui/v1/snapshot"),("POST","127.0.0.1","/mcp")]
             assert (await c.post("/logout",headers=same)).status_code == 303
             assert (await c.get("/api/gui/v1/health")).status_code == 401
             for _ in range(10):

@@ -40,6 +40,7 @@ def rig(tmp_path, monkeypatch):
     broker.ticker = h.OCI
     broker.ids = {'synthetic': 'account'}
     broker._api = SimpleNamespace(client=object(), get=forbidden)
+    broker._hurry = False
     monkeypatch.setattr(broker, '_account', lambda: None)
     ex = live.Executor.__new__(live.Executor)
     ex.cfg = SimpleNamespace(feed=tmp_path/'feed'/'latest.json', reconcile_every=30, mismatch_wait=15)
@@ -47,7 +48,7 @@ def rig(tmp_path, monkeypatch):
     ex.ledger, ex.notes = Book(), {}
     ex.feed_seq = ex.checked = ex.suspect = ex.ok = None
     ex.unknown_since = None
-    ex.sellable = 0
+    ex.sellable, ex.close = 0, 15*60+30
     monkeypatch.setattr(live, 'control', lambda path: None)
     monkeypatch.setattr(live, 'match_orders', lambda *args: [])
     # Keep subprocess polling on wall time. Only executor retry delays advance this clock.
@@ -169,6 +170,106 @@ def test_failed_second_snapshot_retries_only_that_snapshot(rig):
     ex.reconcile(clock())
     assert calls == [ORDERS, BALANCE, ORDERS, ORDERS]
     assert ex.ok is True
+
+
+def test_first_inquiry_is_short_and_its_repeat_has_the_full_wait(rig, monkeypatch):
+    ex, clock, calls, replies = rig
+    waits = []
+    inner = h.kis
+
+    def query(client, api, tr, params):
+        waits.append((api, ex.broker._hurry))
+        clock.advance(2 if len(waits) == 1 else .1)
+        return inner(client, api, tr, params)
+
+    monkeypatch.setattr(h, 'kis', query)
+    replies[ORDERS] = [ValueError('KIS_TRANSPORT_FAILED')]
+    ex.reconcile(clock())
+    assert ex.ok is True
+    assert waits == [(ORDERS, True), (ORDERS, False), (BALANCE, True), (ORDERS, True)]
+    assert next(e for e in ex.ledger.events if e['type'] == 'reconcile_read_error')['seconds'] == 2
+
+
+def test_a_late_answer_is_recorded_without_blocking(rig, monkeypatch):
+    ex, clock, calls, replies = rig
+    inner, delays = h.kis, [.1, 3.2, 1.4]
+
+    def query(*args):
+        clock.advance(delays.pop(0))
+        return inner(*args)
+
+    monkeypatch.setattr(h, 'kis', query)
+    ex.reconcile(clock())
+    assert ex.ok is True
+    assert [(e['attempt'], e['seconds']) for e in ex.ledger.events if e['type'] == 'reconcile_read_slow'] == [(1, 3.2)]
+
+
+FULL = [ORDERS, BALANCE, ORDERS]
+
+
+def resting(ex, **changes):
+    order = SimpleNamespace(**dict(dict(side=live.BUY, cancel_at=None, rest=0), **changes))
+    ex.ledger.state.open = lambda *side: [order]
+    return order
+
+
+def look(ex, clock, calls, wait=2, **options):
+    calls.clear()
+    clock.advance(wait)
+    ex.reconcile(clock(), **options)
+    return calls
+
+
+def test_an_unchanged_order_list_stands_for_the_balance_for_ten_seconds(rig):
+    ex, clock, calls, replies = rig
+    resting(ex)
+    assert look(ex, clock, calls) == FULL
+    for _ in range(4):
+        assert look(ex, clock, calls) == [ORDERS] and ex.ok is True and ex.checked == clock()
+    assert look(ex, clock, calls) == FULL       # ten seconds after the last complete check
+    assert look(ex, clock, calls) == [ORDERS]
+
+
+def test_any_doubt_or_holding_needs_the_complete_check(rig, monkeypatch):
+    ex, clock, calls, replies = rig
+    order = resting(ex)
+    row = dict(pdno=h.OCI, ord_dt='20261223', excg_id_dvsn_cd='KRX', ord_gno_brno='12345', odno='0000000001',
+               sll_buy_dvsn_cd='02', ord_qty='1', ord_unpr='1000', tot_ccld_qty='0', tot_ccld_amt='0', rmn_qty='1',
+               cncl_cfrm_qty='0', rjct_qty='0', ord_dvsn_cd='00', ord_tmd='090000')
+
+    def settle():
+        look(ex, clock, calls, wait=11)
+        assert calls == FULL and ex.ok is True
+
+    settle()
+    replies[ORDERS] = [dict(output1=[row]), dict(output1=[row])]        # a new or filled order
+    assert look(ex, clock, calls) == FULL
+    settle()
+    order.cancel_at = clock()
+    assert look(ex, clock, calls) == FULL
+    order.cancel_at = None
+    settle()
+    order.side = live.SELL
+    assert look(ex, clock, calls) == FULL
+    order.side = live.BUY
+    settle()
+    ex.ledger.state.unresolved = True
+    assert look(ex, clock, calls) == FULL
+    ex.ledger.state.unresolved = False
+    settle()
+    monkeypatch.setattr(live, 'control', lambda path: dict(seq=7))      # the feed asks for a check
+    assert look(ex, clock, calls) == FULL
+    settle()
+    assert look(ex, clock, calls, final=True) == FULL
+    settle()
+    replies[ORDERS] = [ValueError('invalid')]
+    assert look(ex, clock, calls) == [ORDERS] and ex.ok is None
+    assert look(ex, clock, calls) == FULL and ex.ok is True
+    ex.ledger.state.qty = 1
+    replies[BALANCE] = [dict(output1=[dict(pdno=h.OCI, loan_amt='0', hldg_qty='1', ord_psbl_qty='1')],
+                             output2=[dict(tot_loan_amt='0')]) for _ in range(2)]
+    for _ in range(2):      # with shares the balance is read on every tick, because it decides a sale
+        assert look(ex, clock, calls) == FULL and ex.ok is True
 
 
 def test_holding_recovers_and_exits_without_duplicate_submission(tmp_path, monkeypatch):

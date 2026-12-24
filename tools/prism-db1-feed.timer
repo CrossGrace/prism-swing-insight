@@ -1,0 +1,8 @@
+[Unit]
+Description=PRISM feed record into DB1 on weekdays
+[Timer]
+OnCalendar=Mon..Fri *-*-* 08:47:00 Asia/Seoul
+AccuracySec=1s
+Persistent=false
+[Install]
+WantedBy=timers.target

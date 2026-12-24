@@ -45,7 +45,7 @@ export function observation(data,now,stale) {
   const symbols={};
   for(const code of codes){
     const r=o?.symbols?.[code], b=r?.book, p=r?.plan, q=r?.price;
-    const policy=one(b?.policy,['r4','r3','base','trial','drop','pattern','rebound','flow',...(code==='005930'?['s1']:[])]);
+    const policy=one(b?.policy,['r4','r3','base','trial','drop','pattern','rebound','flow',...(code==='005930'?['s1']:code==='010060'?['r5']:[])]);
     const book={state:status(b?.state),policy,revision:number(b?.revision),attemptAt:observed(b?.attemptAt),asOf:observed(b?.asOf)};
     const plan={state:status(p?.state),completed:observed(p?.completed)};
     const price={state:status(q?.state),daily:day(q?.daily),minuteDay:day(q?.minuteDay),

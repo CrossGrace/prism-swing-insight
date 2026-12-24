@@ -126,7 +126,7 @@ export async function swingHealth(root,env=process.env) {
     const s = await lstat(file);
     valid(s.isFile() && s.size <= 32768);
     const body = projectHealth(JSON.parse(await readFile(file,'utf8')));
-    await quickHealth(root,body);
+    await tailscaleHealth(root,body);
     body.system=await systemReport(body,env);
     const {error,warn}=body.system.counts;
     body.state=body.system.state;
@@ -140,8 +140,8 @@ export async function swingHealth(root,env=process.env) {
 
 
 // No fallback connector. An absent heartbeat must remain visible.
-async function quickHealth(root, body) {
-  const file = join(root,'quick.json');
+async function tailscaleHealth(root, body) {
+  const file = join(root,'tailscale-web.json');
   let row = {state:'unknown', reason:'missing', at:null, lastOk:null, values:{}};
   try {
     const info = await lstat(file);
@@ -150,10 +150,10 @@ async function quickHealth(root, body) {
     const age = Date.now()-Date.parse(at);
     if(stamp(at)&&age>=0)row.at=at;
     valid(stamp(at) && age >= 0 && age < 150000 && typeof ok === 'boolean');
-    if (ok) valid(typeof host === 'string' && /^[a-z0-9-]{1,63}\.trycloudflare\.com$/.test(host));
+    if (ok) valid(typeof host === 'string' && /^[a-z0-9-]{1,63}\.[a-z0-9-]{1,63}\.ts\.net$/.test(host));
     row = {state:ok?'ok':'error',reason:ok?'checked':'offline',at,lastOk:ok?at:null,values:ok?{host}:{}};
   } catch { /* Keep unknown for missing, stale or malformed evidence. */ }
-  body.rows.quick = row;
+  body.rows.tailscale = row;
   if (row.state !== 'ok') {
     body.issues++;
     if (row.state === 'error') body.faults++;

@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { consumeClaim, bindValidation } from './evaluation-lock.mjs';
 import { DatabaseSync } from 'node:sqlite';
+import { locate } from '../../tools/db1_locate.mjs';
 import { canonicalTime, codes, gapsFor, ingest, sessionRange, start, usable, verifiedCalendar } from './archive.mjs';
 import { patternV2Input } from './patterns.mjs';
 
@@ -19,7 +20,7 @@ const utc = (date, minute) => new Date(Date.parse(date)+(minute-540)*60000)
   .toISOString().replace('Z','000+00:00');
 
 function snapshot(file, read) {
-  const db = new DatabaseSync(file,{readOnly:true});
+  const db = new DatabaseSync(locate(file),{readOnly:true});
   try {
     db.exec('PRAGMA query_only=ON; BEGIN');
     return read(db);

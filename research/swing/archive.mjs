@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { readFileSync, lstatSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { locate } from '../../tools/db1_locate.mjs';
 
 const registry = JSON.parse(readFileSync(new URL('./universe.json', import.meta.url), 'utf8'));
 assert.equal(registry.version, 1);
@@ -274,7 +275,8 @@ export function ingest(file, mode, now = new Date(), evidence) {
   assert(['development', 'development-v2', 'forward'].includes(mode), 'HOLDOUT_LOCKED');
   const v2 = mode === 'development-v2';
   const today = new Date(now.valueOf() + 9 * 3600000).toISOString();
-  const db = new DatabaseSync(file, { readOnly: true });
+  // Only the database moves with DB1. The audit files stay next to the original path.
+  const db = new DatabaseSync(locate(file), { readOnly: true });
   try {
     db.exec('BEGIN');
     const cfg = v2 ? verifiedCalendar(db) : JSON.parse(db.prepare('SELECT calendar FROM db1_config').get().calendar);

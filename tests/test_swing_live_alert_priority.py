@@ -70,10 +70,12 @@ def test_critical_incidents_bypass_routine_limit_and_recover():
     critical = {'live.halt': '정지', 'live.limit': '손실 한도', 'live.order': '주문 미확인'}
     assert alert.update(critical, AT+timedelta(seconds=11), send)
     state = alert.load()
-    assert state['deliveries'][-1]['kind'] == 'critical'
+    # The urgent message goes first. The recovery of the announced routine fault follows it.
+    assert [d['kind'] for d in state['deliveries'][-2:]] == ['critical', 'fault']
+    assert '추가 점검' not in ''.join(sent) and '[복구]' in sent[-1]
     assert state['suppressed'][-1]['reason'] == 'hourly_limit'
     assert state['suppressed'][-1]['keys'] == ['health']
-    assert alert.routine_count(state, AT+timedelta(seconds=12)) == alert.HOURLY_LIMIT
+    assert alert.routine_count(state, AT+timedelta(seconds=12)) == alert.HOURLY_LIMIT+1
     assert alert.update({}, AT+timedelta(seconds=12), send)
     assert '[복구]' in sent[-1]
     assert alert.load()['deliveries'][-1]['kind'] == 'critical'

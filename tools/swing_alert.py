@@ -27,6 +27,7 @@ CONFIG = Path.home()/'.config/prism-alert/telegram.env'
 KEYS = ('PRISM_SWING_ALERTS', 'OPS_ALERT_BOT_TOKEN', 'OPS_ALERT_CHAT_ID')
 REPEAT = timedelta(hours=6)  # Same interval as tools/ops_watchdog.py.
 HOURLY_LIMIT = 6
+OPENING = timedelta(minutes=2)      # The first trade of the day may take this long.
 STALE = timedelta(minutes=5)
 RECONCILE_DELAY = timedelta(minutes=2)
 CRITICAL = frozenset(('live', 'live.halt', 'live.limit', 'live.order', 'live.reconcile',
@@ -201,7 +202,7 @@ def legacy_reconcile(text):
 
 
 def routine_count(state, at):
-    return sum(d['kind'] != 'critical' and at-datetime.fromisoformat(d['at']) < timedelta(hours=1)
+    return sum(d['kind'] not in ('critical', 'fill') and at-datetime.fromisoformat(d['at']) < timedelta(hours=1)
                for d in state['deliveries'])
 
 
@@ -339,11 +340,18 @@ def update(faults, at, sender=None, *, outcome=None):
             if not new and not recovered:
                 continue
             if not urgent and routine_count(state, at) >= HOURLY_LIMIT:
-                suppress(state, at, 'fault', [*new, *recovered], 'hourly_limit')
-                if outcome is not None:
-                    outcome['limited'] = True
+                # The user already has the fault. Its recovery must not wait for the hour to end,
+                # unless the channel itself is failing.
+                held = [] if state['deliveries'][-1]['delivered'] else recovered
+                if new or held:
+                    suppress(state, at, 'fault', [*new, *held], 'hourly_limit')
+                    if outcome is not None:
+                        outcome['limited'] = True
+                new = {}
+                recovered = [k for k in recovered if k not in held]
                 # A recorded rate limit is an expected skip, not a failed delivery.
-                continue
+                if not recovered:
+                    continue
             lines = [text if k == 'preflight' else '[장애] '+text for k, text in new.items()]
             lines += [gone[k] for k in recovered]
             ok = deliver(state, at, 'critical' if urgent else 'fault', [*new, *recovered],
@@ -369,6 +377,57 @@ def update(faults, at, sender=None, *, outcome=None):
             else:
                 result = False
         return result
+
+
+SOLD = dict(TARGET='목표가 익절', STOP='손절', EMERGENCY_STOP='비상 손절', TIME='보유 기한 종료', TOTAL_LOSS='누적 손실 한도')
+
+
+def filled(at, seen):
+    """Lines for real fills recorded after `seen`, and the last event read. Prices and quantities stay out."""
+    from tools.swing_live_ledger import read_lines
+    events, _ = read_lines(LIVE/at.date().isoformat()/'events.jsonl')
+    orders, anchor, last, news = {}, {}, seen, {}
+    for e in events:
+        key = e['book'], e.get('id')
+        if e['type'] == 'plan':
+            anchor[e['book']] = e['anchor']
+        elif e['type'] == 'intent':
+            orders[key] = dict(e, anchor=anchor.get(e['book']))
+        elif e['type'] == 'fill' and e['seq'] > seen and e['book'].startswith('LIVE/'):
+            news[key] = e       # fills are cumulative, so the newest one tells the whole story
+        last = max(last, e['seq'])
+    lines = []
+    for key, e in news.items():
+        o = orders[key]
+        done = '모두' if e['filled'] == o['qty'] else '일부'
+        clock = datetime.fromisoformat(e['at']).astimezone(h.KST).strftime('%H:%M')
+        if o['side'] == 'buy':
+            level = f" (기준가 대비 {(o['limit']/o['anchor']-1)*100:+.1f}%)" if o['anchor'] else ''
+            lines.append(f"[체결] {clock} {o['stage']}차 매수가 {done} 체결됐습니다.{level}")
+        else:
+            stage = f"{o['stage']}차 " if o['stage'] else ''
+            lines.append(f"[체결] {clock} {stage}매도가 {done} 체결됐습니다. ({SOLD.get(o['reason'], '기타')})")
+    return lines, last
+
+
+def fills(at, sender=None):
+    """Tell the user about new real fills, once each. An unsent message is repeated with the next check."""
+    if channel():
+        return False
+    day = at.date().isoformat()
+    with record() as state:
+        saved = state.get('fills')
+        seen = saved['seq'] if saved and saved['day'] == day else 0
+        lines, last = filled(at, seen)
+        failed = sum(d['kind'] == 'fill' and d['delivered'] is not True and at-datetime.fromisoformat(d['at']) < timedelta(hours=1)
+                     for d in state['deliveries'])
+        if lines and failed >= HOURLY_LIMIT:
+            suppress(state, at, 'fill', [], 'hourly_limit')
+            return True
+        if lines and not deliver(state, at, 'fill', [], '\n'.join([title(at)+' OCI홀딩스', *lines]), sender):
+            return False
+        state['fills'] = dict(day=day, seq=last)
+    return True
 
 
 def recent(value, at, limit):
@@ -480,6 +539,10 @@ def feed(at):
                         and quote.get('halted') is False and recent(quote['bookAt'], at, timedelta(seconds=15))):
                     return {}
                 return {'live.feed': '마감 동시호가의 호가 수신 또는 거래 상태를 확인하십시오.'}
+            if session and session.get('date') == at.date().isoformat() and session.get('open'):
+                opened = datetime.fromisoformat(session['date']+'T'+session['open']+':00+09:00')
+                if timedelta() <= at-opened < OPENING:
+                    return {}
             if recent(quote['receivedAt'], at, timedelta(seconds=60)) and recent(
                     quote['tradeAt'], at, timedelta(seconds=60)):
                 return {}

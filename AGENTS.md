@@ -14,7 +14,9 @@ keep this file to "what to always know" and "where to look first".
 For Swing dashboard changes, verification, deployment or handoff, read [CODEX.MD](CODEX.MD)
 and the [WSL release procedure](docs/LOCAL_RELEASE_DEPLOYMENT_ko.md) first.
 Verify merged main on local Stage (8284) before promoting release. Confirm the running
-production origin (8283) and the authenticated Cloudflare Quick Tunnel separately.
+production origin (8283), authenticated Tailscale web and loopback-only MCP separately.
+Keep Cloudflare disabled for both web and MCP. Never reopen public access as a fallback.
+See [the private access and recovery procedure](tools/quick_access/README.md).
 
 ### Local PRISM watchlist
 

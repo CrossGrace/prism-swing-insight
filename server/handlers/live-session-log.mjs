@@ -10,7 +10,7 @@ function today(value,day,now){
     ?new Date(ms).toISOString():null;
 }
 
-export async function ledger(root,day,now){
+export async function ledger(root,day,now,policy='r4'){
   if(!root)return unknown();
   try{
     const path=join(root,day,'events.jsonl'),s=await lstat(path);
@@ -23,14 +23,14 @@ export async function ledger(root,day,now){
     for(const line of text.slice(0,-1).split('\n')){
       if(line.endsWith('\x18'))continue;
       const event=JSON.parse(line),at=today(event.at,day,now+2000);
-      if(!at||event.seq!==++seq||!['DRY_RUN/r4','LIVE/r4','LIVE/one-share-test'].includes(event.book))
+      if(!at||event.seq!==++seq||!['DRY_RUN/r4','DRY_RUN/r5','LIVE/r4','LIVE/r5','LIVE/one-share-test'].includes(event.book))
         return unknown();
       if(event.type==='error'){errors++;lastErrorAt=at;}
-      if(event.book==='LIVE/r4'){
+      if(event.book==='LIVE/'+policy){
         // A later event from this book invalidates the earlier ending.
         if(endSeen)r4Ended=null;
         if(event.type==='session'){
-          sawR4Session=event.date===day&&event.policy==='r4';
+          sawR4Session=event.date===day&&event.policy===policy;
           r4SessionAt=sawR4Session?at:null;
           r4Session=sawR4Session&&event.capitalSource==='USER_CONFIRMED'
             &&Number.isSafeInteger(event.capitalCap)&&event.capitalCap>0
@@ -46,11 +46,11 @@ export async function ledger(root,day,now){
         const key=event.book+':'+event.id;
         if(['intent','unknown','cancel_intent','cancel_unknown'].includes(event.type))pending.add(key);
         if(event.type==='intent')sizes.set(key,event.qty);
-        if(event.book==='LIVE/r4'&&['intent','unknown','accepted','cancel_intent',
+        if(event.book==='LIVE/'+policy&&['intent','unknown','accepted','cancel_intent',
           'cancel_unknown','cancel_accepted','cancel_rejected','cancel_open'].includes(event.type))open.add(key);
         if(['accepted','closed','cancel_rejected','cancel_open'].includes(event.type)
           ||event.type==='fill'&&sizes.has(key)&&event.filled===sizes.get(key))pending.delete(key);
-        if(event.book==='LIVE/r4'&&(event.type==='closed'
+        if(event.book==='LIVE/'+policy&&(event.type==='closed'
           ||event.type==='fill'&&sizes.has(key)&&event.filled===sizes.get(key)))open.delete(key);
       }
     }

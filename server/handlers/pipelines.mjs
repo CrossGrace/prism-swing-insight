@@ -48,7 +48,7 @@ function parseMessage(run, text) {
   try { data = JSON.parse(text); } catch { return; }
   outcome(run, data.status);
   if (['005850','005930','010060'].includes(data.ticker) && results.has(data.status)) {
-    const policy=data.ticker==='005930' && data.policy==='s1'?'S1':['r4','r3','base','trial','drop','pattern','flow','rebound'].includes(data.policy)?data.policy:'장전';
+    const policy=data.ticker==='005930' && data.policy==='s1'?'S1':['r5','r4','r3','base','trial','drop','pattern','flow','rebound'].includes(data.policy)?data.policy:'장전';
     note(run,data.ticker+' · '+policy+' · '+data.status+(data.reason==='NO_PLAN'?' · 장전 판단 없음':''));
   }
   if (/^\d{6}$/.test(String(data.symbol)) && count(data.minute?.gaps)) {
@@ -154,7 +154,7 @@ export async function inspectPipelines(root) {
   const runs = {...regular?.runs,...frequent?.runs};
   const resident = {};
   for (const name of ['agent-db1','agent-paper-status','watch-reader','pointb-quotes',
-    'approved-release-mi','approved-release-dashboard','private-release-proxy','quick-access','status-mcp','local-stage']) {
+    'approved-release-mi','approved-release-dashboard','private-release-proxy','tailscale-web','status-mcp','local-stage']) {
     const service = services?.find(t=>name==='approved-release-mi' ?
       /^prism-approved-release-mi-[a-f0-9]+\.service$/.test(t.unit) : t.unit==='prism-'+name+'.service');
     resident[name] = ['active','inactive','failed','activating','deactivating'].includes(service?.active) ? service.active : 'unknown';

@@ -127,8 +127,13 @@ def test_monitor_after_close_skips_intraday_services(monkeypatch):
     monkeypatch.setattr(swing_alert, 'tested', lambda *_: True)
     seen = []
     monkeypatch.setattr(swing_alert, 'update', lambda faults, _: not seen.append(faults))
+    monkeypatch.setattr(swing_alert, 'fills', lambda _: not seen.append('fills'))
     assert jobs.main('monitor') == 0
-    assert seen == [{'evening': 'failed'}]
+    assert seen == [{'evening': 'failed'}, 'fills']
+    # A failure there neither hides the faults nor passes as success.
+    monkeypatch.setattr(swing_alert, 'fills', lambda _: {}['damaged'])
+    assert jobs.main('monitor') == 1
+    assert seen[-1] == {'evening': 'failed'}
 
 
 def test_prepare_timeout_never_repeats(monkeypatch):

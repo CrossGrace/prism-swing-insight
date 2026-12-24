@@ -12,7 +12,9 @@ import {promisify} from 'node:util';
 
 const tickers=['010060','005850','005930'];
 const common=['r4','r3','base','trial','drop','pattern','rebound','flow'];
-const policies=ticker=>ticker==='005930'?[...common,'s1']:common;
+const policies=ticker=>ticker==='005930'?[...common,'s1']:ticker==='010060'?[...common,'r5']:common;
+// R5 averages three morning answers of tools/swing_live_r5.py. A day without a plan never buys.
+const R5_FIRST='2026-12-24', R5_LABEL='아침 AI 3개 의견 평균';
 const valid = ok=>{if(!ok)throw Error('INVALID_PAPER_RECORD');};
 const date = value=>typeof value==='string' && /^\d{4}-\d\d-\d\d$/.test(value) && new Date(value).toJSON()?.slice(0,10)===value;
 const stamp = value=>typeof value==='string' && /^\d{4}-\d\d-\d\dT/.test(value) && Date.parse(value)<=Date.now();
@@ -122,7 +124,9 @@ async function history(dir,x) {
       x.startedOn===(samsung?'2026-07-09':'2026-09-14') &&
       saved[prefix-1]?.date===x.historyThrough && saved[prefix]?.date==='2026-12-21' &&
       isDeepStrictEqual(x.missingDecisions,saved.filter(d=>d.decisionStatus==='MISSING').map(d=>d.date)));
-  } else valid(x.startedOn>=(x.policy==='s1'?'2026-12-22':'2026-12-21'));
+  } else valid(x.startedOn>=(x.policy==='s1'?'2026-12-22':x.policy==='r5'?R5_FIRST:'2026-12-21'));
+  const r5=x.policy==='r5';
+  if(r5)valid(isDeepStrictEqual(x.missingDecisions,saved.filter(d=>d.decisionStatus==='MISSING').map(d=>d.date)));
   for(const [i,d] of saved.entries()){
     if(d.decisionStatus===undefined || d.decisionStatus==='MISSING')continue;
     valid(x.policy===(samsung?'s1':'r4') && (!linked || i>=prefix) &&
@@ -141,11 +145,12 @@ async function history(dir,x) {
     else valid(Number.isInteger(lastMinute) && lastMinute>=540 && lastMinute<=continuousLast &&
       status===(lastMinute===continuousLast?'MARKED':'INTRADAY') &&
       [open,high,low,close].every(n=>number(n) && n>0) && low<=Math.min(open,close) && high>=Math.max(open,close));
-    const label=d.decisionModel && ['r4','r3','trial','s1'].includes(x.policy)?modelLabel(d.decisionModel):null;
+    const missing=d.decisionStatus==='MISSING';
+    const label=r5?missing?null:R5_LABEL:
+      d.decisionModel && ['r4','r3','trial','s1'].includes(x.policy)?modelLabel(d.decisionModel):null;
     const {cash,shares,mark,count}=checked[i];
     valid(['cash','shares','mark','count'].every(k=>(!linked && d[k]===undefined)||d[k]===checked[i][k]));
-    const missing=d.decisionStatus==='MISSING';
-    valid(!missing || (linked && i>=prefix && d.decisionModel===null));
+    valid(!missing || (r5 || linked && i>=prefix) && d.decisionModel===null);
     if(linked && i<prefix)valid(d.decisionModel?.model===(samsung?'gpt-6.3-astra':'gpt-6-luna')
       && d.decisionModel.effort===(samsung?'low':'max'));
     return {date:day,open,high,low,close,lastMinute,status,net,equity,modelLabel:label,
@@ -185,6 +190,7 @@ async function result(dir,ticker,policy){
       if(x.historyDigest)Object.assign(row.book,{historyThrough:x.historyThrough,
         missingDecisions:x.missingDecisions,linkedAt:x.linkedAt,
         reconstructedDecisions:row.book.days.filter(d=>d.decisionStatus==='RECONSTRUCTED').map(d=>d.date)});
+      else if(policy==='r5')row.book.missingDecisions=x.missingDecisions;
     }
     catch { row.book.historyStatus='UNVERIFIED'; }
     if(policy==='s1' && Array.isArray(x.invalidDates) && x.invalidDates.every(date))

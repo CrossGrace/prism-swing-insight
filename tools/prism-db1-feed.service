@@ -1,0 +1,13 @@
+[Unit]
+Description=PRISM feed record into DB1, beside the order path
+[Service]
+Type=exec
+Environment=PRISM_DISABLE_SIGNAL_PUBLISH=1 TZ=Asia/Seoul
+UnsetEnvironment=PYTHONPATH PYTHONHOME
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+Nice=10
+ExecStart=%h/.local/share/prism-swing/venv/bin/python -B -m tools.db1_feed
+Restart=on-failure
+RestartSec=30

@@ -30,6 +30,9 @@ py="$HOME/.local/share/prism-swing/venv/bin/python"
 if [[ "$job" == kis-compare ]]; then
     exec "$py" -B -m tools.kis_compare
 fi
+if [[ "$job" == r5 ]]; then
+    exec "$py" -B -m tools.r5_session
+fi
 if [[ "$job" == kis-titles ]]; then
     exec "$py" -B -m tools.kis_titles daily
 fi

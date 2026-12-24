@@ -15,6 +15,7 @@ import shutil
 import math
 import stat
 import subprocess
+import time
 
 from mi_service.dbv1.core import Store
 from mi_service.store import instant
@@ -239,6 +240,7 @@ def last_live(root, day, *, warnings=None):
             raise ValueError('status')
         from tools.swing_live_ledger import LIVE, PRACTICE, Ledger, finished_trial
         from tools.swing_live_policy import ONE_SHARE, R4
+        from tools.swing_live_r5 import R5
         # Both executors publish to the same file. A stale status must never
         # conceal a real halt, even after the approval expired.
         policy = data.get('policy')
@@ -247,9 +249,9 @@ def last_live(root, day, *, warnings=None):
         ledger = Ledger(folder, book, lambda: None)
         books = {event['book'] for event in ledger.events}
         real = {name for name in books if not name.startswith(PRACTICE+'/')}
-        # A one-share test that ended flat leaves nothing for practice or R4 to manage later the same day.
+        # A one-share test that ended flat leaves nothing for practice, R4 or R5 to manage later the same day.
         trial = f"{LIVE}/{ONE_SHARE}"
-        if trial in real and (data['mode'] == PRACTICE or policy == R4) and finished_trial(folder, lambda: None):
+        if trial in real and (data['mode'] == PRACTICE or policy in (R4, R5)) and finished_trial(folder, lambda: None):
             real.discard(trial)
             books.discard(trial)
         if ledger.torn or real - {live_book}:
@@ -262,7 +264,7 @@ def last_live(root, day, *, warnings=None):
             if real:
                 raise ValueError('ambiguous status')
             continue
-        if policy not in (ONE_SHARE, R4):
+        if policy not in (ONE_SHARE, R4, R5):
             raise ValueError('unknown policy')
         if not need(data['armed'], bool) and books == {book} and ledger.state.halt:
             if warnings is not None and not warnings:
@@ -330,7 +332,7 @@ def kill_switch(root, day):
 
 
 def anchor(previous, at):
-    """R4 prices its ladder from the last continuous minute (15:19) of the watchlist store, not the daily close."""
+    """R4 and R5 price the ladder from the last continuous minute (15:19) of the watchlist store, not the daily close."""
     store, cutoff = Store(h.watch.HOME/'market'), instant(at.isoformat())
     session = store.cal.session(previous)
     bars = paper.history(store, OCI, [session], cutoff)[previous]
@@ -370,7 +372,24 @@ def preopen_data(day):
     return True, '오늘 장전 자료를 모두 수집하고 검증했습니다.'
 
 
-def ai_decision(day, at, price):
+def r5_decision(day, at, price):
+    from tools.swing_live_r5 import saved
+    try:
+        plan = saved(OCI, day)
+    except (KeyError, TypeError, ValueError):
+        return False, 'R5의 오늘 계획이 유효하지 않습니다.'
+    if plan is None or instant(plan['completed']) > instant(at.isoformat()):
+        return None, 'R5의 오늘 계획이 없습니다.'
+    if price is None:
+        return None, '전일 기준가를 몰라 R5 계획의 기준가와 비교하지 못했습니다.'
+    if plan['priorClose'] != price:
+        return False, 'R5 계획에 쓴 기준가가 오늘 검증한 값과 다릅니다.'
+    return True, 'R5의 오늘 계획이 유효합니다.'+(' 오늘은 신규 매수를 쉽니다.' if plan['status'] != 'ALLOW' else '')
+
+
+def ai_decision(day, at, price, policy=None):
+    if policy == 'r5':
+        return r5_decision(day, at, price)
     state = observation.plan(h.watch.HOME, h.PAPER, OCI, day, at, set())['state']
     if state in ('WAIT', 'UNKNOWN'):
         return None, '오늘 AI 판단 기록이 없습니다.'
@@ -388,7 +407,7 @@ def ai_decision(day, at, price):
 
 def evaluate(at, connect, root):
     """Run every check. One failure never hides another, and an error is unknown, not a pass."""
-    day, rows, known = at.date().isoformat(), {}, {}
+    day, rows, known, started = at.date().isoformat(), {}, {}, time.monotonic()
 
     def check(key, fn):
         try:
@@ -441,7 +460,7 @@ def evaluate(at, connect, root):
     def events():
         if day in EVENTS:
             arm = known.get('arm')
-            if arm and arm['qty'] > 0 and arm['policy'] == 'r4' and day in arm['noBuyDates']:
+            if arm and arm['qty'] > 0 and arm['policy'] in ('r4', 'r5') and day in arm['noBuyDates']:
                 return True, EVENTS[day]+' 보유분 관리만 허용합니다.'
             return False, EVENTS[day]+' 신규 매수를 중지합니다.'
         if not EVENTS_REVIEWED[0] <= day <= EVENTS_REVIEWED[1]:
@@ -457,13 +476,14 @@ def evaluate(at, connect, root):
         if bar['values']['day'] != known['previous'] or need(bar['values']['price'], (float, int)) <= 0:
             raise ValueError('bar')
         known['anchor'] = anchor(known['previous'], at)
-        return True, '전일 일봉과 R4 기준가를 내는 전일 분봉이 모두 정상입니다.'
+        return True, '전일 일봉과 매수 기준가를 내는 전일 분봉이 모두 정상입니다.'
 
     check('session', session)
     check('events', events)
     check('daily_bar', daily_bar)
     check('preopen_data', lambda: preopen_data(day))
-    check('ai_decision', lambda: ai_decision(day, at, known.get('anchor')))
+    check('ai_decision', lambda: ai_decision(day, at, known.get('anchor'),
+                                              (known.get('arm') or {}).get('policy')))
 
     def login():
         if 'session' not in known:
@@ -556,7 +576,8 @@ def evaluate(at, connect, root):
     check('alert', alerts)
     check('sleep', pc_sleep)
     check('disk', lambda: disk(root))
-    check('clock', lambda: clock(at))
+    # The broker login can take a minute. A sync made meanwhile must not look like one from the future.
+    check('clock', lambda: clock(at+timedelta(seconds=time.monotonic()-started)))
     return [rows[key] for key in IDS]
 
 
