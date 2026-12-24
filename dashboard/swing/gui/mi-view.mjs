@@ -1,4 +1,4 @@
-import {plot} from './mi-chart.mjs';
+import {plot} from './chart.mjs';
 import {selectionLoader} from './model.mjs';
 import {archiveOnly, seriesOptions} from './mi-options.mjs';
 import {SECTIONS} from '../policy-lab/market-intelligence-config.mjs';

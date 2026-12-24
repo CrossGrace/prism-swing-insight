@@ -49,7 +49,7 @@ function setup(t) {
 test('private shell, host, GET allowlist and missing store without bootstrap', async t => {
   const {request,db} = setup(t);
   const html = (await request('/')).text;
-  assert.equal(html.match(/data-tab-id=/g).length,5);
+  assert.equal(html.match(/data-tab-id=/g).length,6);
   assert.doesNotMatch(html,/fixture|policy-lab|synthetic/);
   for (const file of ['app.mjs','model.mjs','styles.css']) assert.equal((await request('/gui/'+file)).status,200);
   assert.equal((await request(base+'live-status','GET','example.org')).status,403);

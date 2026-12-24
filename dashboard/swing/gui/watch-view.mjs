@@ -1,5 +1,5 @@
 import {renderPaper,decisionHistory} from './oci-view.mjs';
-import {plot} from './mi-chart.mjs';
+import {plot} from './chart.mjs';
 import {policyModelLabel,ruleLabel,ageText,liveView,holdText,policyNotice,isArchived} from './model.mjs';
 
 const value=(n,suffix='')=>Number.isFinite(n)?n.toLocaleString('ko-KR',{maximumFractionDigits:2})+suffix:'미확인';
@@ -62,7 +62,7 @@ export function renderWatch({watch:w,view,ticker,paperDecision,forward,decisionM
       graph.replaceChildren();
       for(const entry of tabs.children) entry.setAttribute('aria-pressed',String(entry.value===interval));
       const chart=w.charts?.[interval];
-      current=plot(add,graph,{series:interval,chart,context:w.charts?.context,date:chart?.[0]?.day},
+      current=plot(add,graph,{series:interval,chart,date:chart?.[0]?.day},
         row=>'KIS · DB 저장 '+received(row.written));
     };
     for(const [key,name] of [['1d','일봉'],['1m','최근 거래일 1분봉']])

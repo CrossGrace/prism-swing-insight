@@ -8,7 +8,7 @@ import {ledger} from './live-session-log.mjs';
 import {extraOpinion,heldPlan,todayPlan} from './r5-plan.mjs';
 import {closingTrade,holdReturn,paperRuns} from '../../dashboard/swing/gui/model.mjs';
 
-const TICKER='010060';
+export const TICKER='010060';
 const SKEW=5000;
 const requireValue=ok=>{if(!ok) throw Error('INVALID_LIVE_FILE');};
 const isObject=v=>v!==null && typeof v==='object' && !Array.isArray(v);

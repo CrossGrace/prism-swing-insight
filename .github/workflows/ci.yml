@@ -270,7 +270,7 @@ jobs:
         run: node --max-old-space-size=512 --test --test-concurrency=1 tests/local-service-fixture.test.mjs tests/local_service_persistence_recovery.test.mjs
 
       - name: Verify isolated read-only GUI
-        run: node --max-old-space-size=128 --test --test-concurrency=1 tests/gui-snapshot.test.mjs tests/gui-health.test.mjs tests/system-health.test.mjs tests/gui-display-fred.test.mjs tests/gui-mi-chart.test.mjs tests/gui-chart-indicators.test.mjs tests/gui-company-filings.test.mjs tests/gui-symbol-days.test.mjs tests/gui-pipelines.test.mjs tests/gui-selected-paper.test.mjs tests/gui-watch.test.mjs tests/gui-live-policy.test.mjs tests/swing-stage-fixtures.test.mjs tests/pointb_session.test.mjs tests/point_b_precision.test.mjs tests/point_b_execution.test.mjs
+        run: node --max-old-space-size=128 --test --test-concurrency=1 tests/gui-snapshot.test.mjs tests/gui-health.test.mjs tests/system-health.test.mjs tests/gui-display-fred.test.mjs tests/gui-mi-chart.test.mjs tests/gui-chart-indicators.test.mjs tests/gui-company-filings.test.mjs tests/gui-symbol-days.test.mjs tests/gui-symbol-chart.test.mjs tests/gui-pipelines.test.mjs tests/gui-selected-paper.test.mjs tests/gui-watch.test.mjs tests/gui-live-policy.test.mjs tests/swing-stage-fixtures.test.mjs tests/pointb_session.test.mjs tests/point_b_precision.test.mjs tests/point_b_execution.test.mjs
 
       - name: Verify offline local market intake and release supervision
         run: node --max-old-space-size=256 --test --test-concurrency=1 tests/local-release-manager.test.mjs tests/local-market-intelligence-service.test.mjs tests/local-market-intelligence-worker.test.mjs tests/mi_snapshot.test.mjs

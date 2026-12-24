@@ -412,7 +412,8 @@ ASSETS = {'/':('text/html',b'id="watch-state"'),
           '/gui/app.mjs':('text/javascript',b'/api/gui/v1/watchlist'),
           '/gui/watch-view.mjs':('text/javascript',b'export function renderWatch'),
           '/gui/oci-view.mjs':('text/javascript',b'export function investmentDetail'),
-          '/gui/mi-chart.mjs':('text/javascript',b'export function plot')}
+          '/gui/chart.mjs':('text/javascript',b'export function plot'),
+          '/gui/symbol-view.mjs':('text/javascript',b'export function renderSymbol')}
 
 
 def dashboard_get(host,path):
@@ -509,6 +510,13 @@ def verify_dashboard(ticker):
                 raise ValueError('REGISTRY')
             for step in ASSETS:
                 dashboard_get(host,step)
+            step='symbol-chart'
+            data=dashboard_get(host,step+'?ticker='+ticker)
+            if (data['ticker'],data['name'])!=(ticker,name):
+                raise ValueError('IDENTITY')
+            # The chart may already hold a later day than the watchlist summary, never an earlier one.
+            if ticker!='010060' and data['daily']['rows'][-1][0]<read(HOME/ticker/'prices.json')['daily']['through']:
+                raise ValueError('PROJECTION')
             for step in VIEWS:
                 data=dashboard_get(host,'snapshot?view='+step+'&ticker='+ticker)
                 if (data['ticker'],data['view'])!=(ticker,step):
@@ -545,7 +553,7 @@ def verify_dashboard(ticker):
     if all(v in ('GAP','INSUFFICIENT') for v in checks.values()):
         status='PAPER_PENDING'
     print(json.dumps(dict(ticker=ticker,status=status,checks=checks,daily=summary if ok else None,
-                          decisionEligible=False,url='http://10.255.255.253:8283/#/paper-policy/'+ticker)))
+                          decisionEligible=False,url='http://10.255.255.253:8283/#/symbol/'+ticker+'/paper')))
     return int(not ok)
 
 

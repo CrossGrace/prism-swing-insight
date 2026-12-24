@@ -1,0 +1,165 @@
+// One symbol for the chart page: daily bars, one day of minutes, the paper books and the live record. Read only.
+import {lstat,readFile,readdir} from 'node:fs/promises';
+import {dirname,join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {locate} from '../../tools/db1_locate.mjs';
+import {registry} from './watch-summary.mjs';
+import {paperState} from './selected-paper.mjs';
+import {TICKER as LIVE_TICKER,liveRun} from './live-run.mjs';
+import {heldPlan,todayPlan} from './r5-plan.mjs';
+
+const BARS=750, MINUTES=800, LIVE_DAYS=120;
+const isDay=v=>/^\d{4}-\d\d-\d\d$/.test(v) && new Date(v).toJSON()?.startsWith(v);
+const kst=t=>new Date(Date.parse(t)+32400000).toISOString();
+const positive=v=>Number.isFinite(v) && v>0?v:null;
+
+// The minute archive holds years, the watchlist store the newest evening. Both are DB1 stores with the same tables.
+const stores=root=>[join(dirname(root),'prism-minute-archive','market'),join(root,'market')];
+
+async function open(folder) {
+  const file=join(locate(folder),'mi.sqlite3');
+  try { if((await lstat(file)).isFile()) return new DatabaseSync(file,{readOnly:true}); }
+  catch(error) { if(error.code!=='ENOENT') throw error; }
+}
+
+// The last receipt of a bar counts, and a bar withdrawn later does not come back.
+function bars(db,ticker,interval,from,to,limit) {
+  return db.prepare(`WITH versions AS (
+    SELECT b.start,b.ohlcv,b.confirmed,b.available,
+      row_number() OVER(PARTITION BY b.end ORDER BY b.available DESC,r.seen DESC,b.rowid DESC) AS n
+    FROM db1_bars b JOIN db1_raw r USING(id) WHERE b.symbol=? AND b.interval=? AND b.origin='receipt' AND b.basis='unadjusted'
+    AND b.start>=? AND b.start<?)
+    SELECT start,ohlcv,available FROM versions WHERE n=1 AND confirmed=1 ORDER BY start DESC LIMIT ?`)
+    .all(ticker,interval,from,to,limit).flatMap(row=>{
+      const raw=JSON.parse(row.ohlcv), [open,high,low,close,volume]=['open','high','low','close','volume'].map(k=>Number(raw[k]));
+      if(![open,high,low,close].every(n=>Number.isFinite(n) && n>0) || !(volume>=0) ||
+        low>Math.min(open,close) || high<Math.max(open,close)) return [];
+      return [{at:kst(row.start),values:[open,high,low,close,volume],available:row.available}];
+    });
+}
+
+async function read(root,ticker,interval,from,to,limit) {
+  const found=new Map();
+  for(const folder of stores(root)) {
+    const db=await open(folder);
+    if(!db) continue;
+    try {
+      for(const bar of bars(db,ticker,interval,from,to,limit)) {
+        const key=interval==='1d'?bar.at.slice(0,10):bar.at.slice(11,16), old=found.get(key);
+        if(!old || old.available<bar.available) found.set(key,bar);
+      }
+    } finally { db.close(); }
+  }
+  const rows=[...found].sort(([a],[b])=>a<b?-1:1).slice(-limit);
+  return {rows:rows.map(([key,bar])=>[key,...bar.values]),
+    asOf:rows.reduce((last,[,bar])=>!last || bar.available>last?bar.available:last,null)};
+}
+
+// The first day with minutes. Later days without any answer an empty list.
+async function minuteStart(root,ticker) {
+  let first=null;
+  for(const folder of stores(root)) {
+    const db=await open(folder);
+    if(!db) continue;
+    try {
+      const start=db.prepare("SELECT min(start) AS start FROM db1_bars WHERE symbol=? AND interval='1m'").get(ticker).start;
+      if(start && (!first || start<first)) first=start;
+    } finally { db.close(); }
+  }
+  return first && kst(first).slice(0,10);
+}
+
+async function ledger(root,day) {
+  const file=join(root,day,'events.jsonl');
+  const stat=await lstat(file).catch(error=>{ if(error.code==='ENOENT') return null; throw error; });
+  if(!stat) return [];
+  if(!stat.isFile() || stat.size>16_000_000 || stat.mode&0o077 || stat.uid!==process.getuid()) throw Error('INVALID_LEDGER');
+  // A line that ends in \x18 was torn while it was written and does not count.
+  return (await readFile(file,'utf8')).split('\n').filter(line=>line && !line.endsWith('\x18')).map(line=>JSON.parse(line));
+}
+
+// Orders and fills of real money, without broker numbers or our own order names.
+export async function liveBook(root,today) {
+  const book={from:null,fills:[],orders:[],unread:[]};
+  const days=(await readdir(root)).filter(d=>isDay(d) && d<=today).sort().slice(-LIVE_DAYS);
+  for(const day of days) {
+    let events;
+    try { events=await ledger(root,day); }
+    catch { book.unread.push(day); continue; }
+    const orders=new Map(), fills=[], rates=new Map();
+    for(const e of events) {
+      if(!e.book?.startsWith('LIVE/')) continue;
+      if(e.type==='session') rates.set(e.book,e);
+      book.from??=day;
+      const key=e.book+e.id, order=orders.get(key);
+      if(e.type==='intent') orders.set(key,{date:day,time:kst(e.at).slice(11,16),side:e.side,stage:e.stage??null,price:positive(e.limit),
+        qty:e.qty,policy:e.book.slice(5),reason:typeof e.reason==='string'?e.reason.slice(0,32):null,filled:0,amount:0,state:'SENDING'});
+      else if(!order) continue;
+      else if(e.type==='fill') {
+        // Both numbers are running totals of the order.
+        const qty=e.filled-order.filled, amount=e.amount-order.amount;
+        const {fee,tax}=rates.get(e.book)??{}, cost=amount*(fee+(order.side==='sell'?tax:0));
+        if(qty>0) fills.push({date:day,time:kst(e.at).slice(11,16),side:order.side,stage:order.stage,price:amount/qty,qty,
+          cost:Number.isFinite(cost)?cost:null,policy:order.policy,reason:order.reason});
+        Object.assign(order,{filled:e.filled,amount:e.amount,state:e.filled>=order.qty?'FILLED':'PARTIAL'});
+      } else if(e.type==='accepted') order.state='OPEN';
+      else if(e.type==='closed') order.state=e.state==='not_submitted'?'NOT_SENT':e.state==='rejected'?'REJECTED':'CANCELLED';
+    }
+    book.fills.push(...fills);
+    for(const {amount,...order} of orders.values()) if(order.state!=='NOT_SENT') book.orders.push(order);
+  }
+  return book;
+}
+
+// Account figures go only to the owner: the same rule as the live status page. Prices of the plan are policy.
+async function live(env,trusted,now) {
+  const root=env.PRISM_LIVE_OCI_ROOT;
+  if(!root) return {state:'unconfigured'};
+  const run=await liveRun(env,now), s=run.status.state==='ok'?run.status:null, held=s?.position.held===true;
+  const none=()=>null, plan=await todayPlan(join(dirname(root),'prism-r5'),LIVE_TICKER,run.today,now,none);
+  // A position keeps the plan of the day it was opened.
+  const kept=trusted && held && s.policy==='r5'?await heldPlan(root,run.today):null;
+  const using=kept?.state==='ok'?{...kept,held:true}:plan.state==='ok'?plan:null;
+  const view={state:run.status.state,today:run.today,date:s?.date??null,at:s?.at??null,mode:s?.mode??null,
+    policy:['r4','r5','one-share-test'].includes(s?.policy)?s.policy:null,...(s?.synthetic?{synthetic:true}:{}),
+    plan:using && {date:using.date??run.today,held:!!using.held,status:using.held?null:using.status,anchor:using.anchor,
+      stop:using.stop,stopFrom:using.stopFrom,hold:using.hold,targets:using.targets,stages:using.stages}};
+  if(!trusted) return {...view,restricted:true};
+  const book=await liveBook(root,run.today).catch(()=>null);
+  if(view.plan && s?.policy==='r5' && s.mode==='LIVE' && s.date===run.today)
+    view.plan.stages=using.stages.map(stage=>{
+      const order=s.openOrders?.find(o=>o.side==='buy' && o.stage===stage.stage);
+      return {...stage,state:order?'OPEN':held && s.position.stage>=stage.stage?'FILLED':
+        s.openOrders===null || s.position.held===null?null:'WAIT'};
+    });
+  return {...view,position:s?.position??{held:null},pnl:s?.pnl??null,book};
+}
+
+export async function symbolChart(root,query,{env=process.env,trusted=false,now=Date.now()}={}) {
+  const ticker=query.get('ticker'), day=query.get('day');
+  if(!/^\d{6}$/.test(ticker??'') || query.size!==(day===null?1:2) || day!==null && !isDay(day))
+    return {status:400,body:{state:'invalid'}};
+  const item=(await registry(root)).find(row=>row.ticker===ticker);
+  if(!item) return {status:404,body:{state:'unregistered'}};
+  if(day) {
+    const noon=Date.parse(day+'T00:00:00+09:00'), utc=ms=>new Date(ms).toISOString().replace('Z','000+00:00');
+    const {rows,asOf}=await read(root,ticker,'1m',utc(noon),utc(noon+86400000),MINUTES);
+    return {status:200,body:{ticker,day,rows,asOf}};
+  }
+  const missing=[];
+  const daily=await read(root,ticker,'1d','','9',BARS).catch(()=>null);
+  if(!daily?.rows.length) missing.push({part:'daily',reason:daily?'EMPTY':'UNREADABLE'});
+  // Beyond the daily price limit means a split or a rights issue: older prices are on another scale.
+  const scale=daily?.rows.findLastIndex((row,i,all)=>i && !(row[4]/all[i-1][4]>=.68 && row[4]/all[i-1][4]<=1.32))??-1;
+  if(scale>0) {
+    missing.push({part:'daily',reason:'SPLIT',day:daily.rows[scale][0]});
+    daily.rows.splice(0,scale);
+  }
+  const minutesFrom=await minuteStart(root,ticker).catch(()=>null);
+  if(!minutesFrom) missing.push({part:'minutes',reason:'EMPTY'});
+  const paper=await paperState(root,ticker).catch(()=>null);
+  if(!paper) missing.push({part:'paper',reason:'EMPTY'});
+  const own=ticker===LIVE_TICKER?await live(env,trusted,now).catch(()=>({state:'invalid'})):null;
+  return {status:200,body:{...item,daily,minutesFrom,paper:paper && {policy:paper.policy,revision:paper.revision,
+    items:paper.items.filter(row=>row.book || row.policy===paper.policy)},live:own,missing}};
+}

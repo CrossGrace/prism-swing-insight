@@ -5,6 +5,7 @@ import {accountPanel,policyModelLabel,isArchived} from './model.mjs';
 import {renderMi,renderResearch} from './mi-view.mjs';
 import {candles, groupBars, eventKey, selectionLoader} from './model.mjs';
 import {renderPaper,renderRepresentative} from './oci-view.mjs';
+import {renderSymbol} from './symbol-view.mjs';
 
 const $ = selector => document.querySelector(selector);
 const content = $('#content');
@@ -606,6 +607,18 @@ async function populate() {
   }
 }
 let watchReady=false;
+function openSymbol(code,mode='price') {
+  load.cancel();
+  observer?.disconnect();
+  $('#symbol-controls').hidden=true;
+  $('h1').textContent='종목';
+  for(const link of document.querySelectorAll('[data-tab-id]')) link.setAttribute('aria-current',link.dataset.tabId==='symbol'?'page':'false');
+  const symbols=[...ticker.options].map(o=>({ticker:o.value,name:o.textContent.split(' · ')[0]})).filter(row=>!Object.hasOwn(retired,row.ticker));
+  content.textContent=symbols.some(row=>row.ticker===code)?'':'선택한 종목을 찾을 수 없습니다. 관심종목 등록 상태를 확인하십시오.';
+  observer=content.textContent?null:renderSymbol({add,button},content,{ticker:code,mode,symbols,navigate:(next,kind)=>{
+    location.hash='#/symbol/'+next+(kind==='price'?'':'/'+kind);
+  }});
+}
 async function navigate() {
   const liveRoute=!location.hash || isLive(location.hash.split('/')[1]);
   if(state && !liveRoute && !watchReady) {
@@ -614,6 +627,8 @@ async function navigate() {
     await populate();
     if(route!==location.hash) return;
   }
+  const symbol=location.hash.match(/^#\/symbol(?:\/([0-9]{6})(?:\/(price|paper|live))?)?$/);
+  if(symbol) return openSymbol(symbol[1]??'010060',symbol[2]);
   const target=location.hash.match(/^#\/[a-z-]+\/([0-9]{6})$/)?.[1];
   if(target && state && !liveRoute) {
     const listed=[...ticker.options].some(o=>o.value===target);

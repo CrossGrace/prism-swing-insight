@@ -24,6 +24,7 @@ import {paperState,changePaper,paperDecision} from './handlers/selected-paper.mj
 import {pipelineSnapshot} from './handlers/pipelines.mjs';
 import {symbolDays} from './handlers/symbol-days.mjs';
 import {swingHealth} from './handlers/swing-health.mjs';
+import {symbolChart} from './handlers/symbol-chart.mjs';
 import {attachBoard, studySession} from './handlers/oci-board.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -86,6 +87,9 @@ export function createLocalDashboardServer() {
       return json(outgoing, 403, {message: '로컬 주소에서만 접근할 수 있습니다.'});
     }
     const url = new URL(incoming.url ?? '/', 'http://' + host);
+    // Only the signed-in Tailscale gateway sends this header. The shared proxy and MCP never do.
+    const owner = incoming.headers['x-prism-owner'] === '1';
+    const trusted = owner || incoming.headers['sec-fetch-site'] === 'same-origin';
     if (url.pathname === '/api/gui/v1/decision-model') {
       const {PRISM_WATCH_ROOT:root,PRISM_PAPER_PYTHON:python}=process.env;
       if (!root || !python || incoming.url!==url.pathname || !canChange(incoming))
@@ -132,10 +136,11 @@ export function createLocalDashboardServer() {
       }
       return json(outgoing,503,{state:'disabled'});
     }
-    if (url.pathname === '/api/gui/v1/symbol-days') {
+    if (url.pathname === '/api/gui/v1/symbol-days' || url.pathname === '/api/gui/v1/symbol-chart') {
       if (incoming.method !== 'GET') return json(outgoing,405,{state:'read-only'});
       try {
-        const {status,body}=await symbolDays(process.env.PRISM_WATCH_ROOT,url.searchParams);
+        const root=process.env.PRISM_WATCH_ROOT;
+        const {status,body}=await (url.pathname.endsWith('days')?symbolDays(root,url.searchParams):symbolChart(root,url.searchParams,{trusted}));
         return json(outgoing,status,body);
       } catch { return json(outgoing,503,{state:'unavailable'}); }
     }
@@ -158,9 +163,6 @@ export function createLocalDashboardServer() {
         // The live board has no symbol, price series or dependency on the paper database.
         const view=url.searchParams.get('view');
         const board=['live-status','live-policy'].includes(view) && url.searchParams.size===1;
-        // Only the signed-in Tailscale gateway sends this header. The shared proxy and MCP never do.
-        const owner=incoming.headers['x-prism-owner']==='1';
-        const trusted=owner || incoming.headers['sec-fetch-site']==='same-origin';
         const result = board ? {status:200,body:{view,live:{items:[],mode:'UNAVAILABLE'}}}
           : view === "paper-policy" && url.searchParams.has("date")
             ? process.env.PRISM_WATCH_ROOT && url.searchParams.get('ticker')!=='010060'
