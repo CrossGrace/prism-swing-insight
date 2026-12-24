@@ -137,7 +137,8 @@ def test_a_late_daily_close_is_a_wait_only_until_the_next_session(monkeypatch):
     ('2026-12-27', '18:00', '2026-12-24', True), ('2026-12-28', '07:20', '2026-12-24', True),
     ('2026-12-28', '07:25', '2026-12-24', False), ('2026-12-28', '15:40', '2026-12-24', False),
 ])
-def test_only_the_db1_row_may_wait_for_the_close(monkeypatch, day, time, due, pending):
+def test_only_the_db1_row_may_wait_for_the_close(monkeypatch, tmp_path, day, time, due, pending):
+    monkeypatch.setattr(h, 'HOME', tmp_path)
     dates = ['2026-12-23', '2026-12-24', '2026-12-28', '2026-12-29']
     monkeypatch.setattr(h, 'calendar_info', lambda at: (
         max(d for d in dates if d < day), dict(open='09:00', close='15:30') if day in dates else None,
