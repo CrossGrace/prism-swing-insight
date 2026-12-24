@@ -79,7 +79,7 @@ async def check_session(tls, url, token):
             async with ClientSession(rx, tx) as session:
                 await session.initialize()
                 tools = (await session.list_tools()).tools
-                assert {t.name for t in tools} == {"watchlist", "health", "snapshot", "real_account"}
+                assert {t.name for t in tools} == {"watchlist", "health", "snapshot", "symbol_days", "real_account"}
                 assert all(t.annotations.readOnlyHint for t in tools)
                 assert (await session.call_tool("buy", {})).isError
                 assert (await session.call_tool("snapshot", {"ticker":"010060", "view":"collect"})).isError
@@ -123,7 +123,7 @@ def test_health_system_and_paging(monkeypatch):
 
     monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
     tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
-    assert set(tools) == {"health", "watchlist", "snapshot", "real_account"}
+    assert set(tools) == {"health", "watchlist", "snapshot", "symbol_days", "real_account"}
     assert all(t.annotations.readOnlyHint for t in tools.values())
     assert not tools["health"].inputSchema.get("required")
     assert asyncio.run(server.health())["data"] == saved
@@ -171,6 +171,21 @@ def test_live_run_uses_only_restricted_oci_board(monkeypatch):
                   {"live": {"run": {"restricted": False}}}, {"live": {"run": {"restricted": 1}}}):
         board = {**original, **patch}
         assert lookup()["status"] == "MISSING"
+
+
+def test_symbol_days(monkeypatch):
+    days = [{"date": "2026-12-24", "plan": {"policy": "s1", "token": "no"}, "missing": ["kospi"]}]
+
+    async def fake_get(client, url, params):
+        assert url == "http://10.255.255.253:8283/api/gui/v1/symbol-days"
+        return httpx.Response(200, json={"ticker": "005930", "limit": params["limit"], "days": days})
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    assert asyncio.run(server.symbol_days("005930", section="days.0.plan"))["data"] == {"policy": "s1"}
+    assert asyncio.run(server.symbol_days("010060"))["reason"] == "identity"
+    for args in (("5930",), ("005930", 0), ("005930", 251)):
+        with pytest.raises(ValueError):
+            asyncio.run(server.symbol_days(*args))
 
 
 def test_saved_snapshot(monkeypatch):

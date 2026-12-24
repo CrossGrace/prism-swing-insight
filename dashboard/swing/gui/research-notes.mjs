@@ -6,19 +6,30 @@ const none = n(null, null, null, null, null, null, null);
 
 export const studies = [
   {
-    id: 'N1225-3', date: '2026-12-25', topic: '종목 고르기', verdict: '진행 중',
-    question: '실적이 좋고 길게 오르는 종목을 골라 짧은 스윙을 반복하면 이익이 남습니까?',
+    id: 'N1225-4', date: '2026-12-25', topic: '종목 고르기', verdict: '진행 중',
+    question: '내릴 때 나눠 사는 지금 방식에 잘 맞는 종목의 조건이 있습니까?',
     conclusion: null, numbers: null,
   },
   {
-    id: 'N1225-2', date: '2026-12-25', topic: '계좌 운용', verdict: '진행 중',
+    // 대표 줄: 기준에 가장 가까웠던 L/S/200/3/깊이. 2021-01~2023-12
+    id: 'N1225-3', date: '2026-12-25', topic: '종목 고르기', verdict: '탈락',
+    question: '길게 오르는 대형주 여러 개를 돌려 가며 짧은 눌림을 반복해서 사면 이익이 남습니까?',
+    conclusion: '24가지 중 21가지가 손실이었습니다. 거래는 늘지만 거래당 이익이 사고파는 비용과 비슷합니다. 가장 나은 방법도 이익의 절반이 두 달에 몰려 있고, 종목 고르는 순서만 바꾸면 연 22.7% 손실이었습니다.',
+    numbers: n(136, 62.5, 3.8, -4.1, 0.92, 13.2, 14.6),
+  },
+  {
+    // 대표 줄: 한 종목에 계좌의 절반(B2)
+    id: 'N1225-2', date: '2026-12-25', topic: '계좌 운용', verdict: '신호만',
     question: '종목을 몇 개 들고, 돈을 어떻게 나누고, 손절을 어떻게 하는 것이 가장 낫습니까?',
-    conclusion: null, numbers: null,
+    conclusion: '한 종목보다 두 종목 이상이, 계좌 전부보다 절반이 덜 위험했습니다. 다만 어떤 방법도 이익으로 바뀌지는 않았습니다. 비상 손절, 나눠 손절, 5일째 정리는 계좌가 줄어드는 폭을 뚜렷이 줄이지 못했습니다.',
+    numbers: { trades: 5428, winPct: 53.9, avgWinPct: 5.8, avgLossPct: -3.4, payoff: 1.71, cagrPct: -0.5, mddPct: 17.2 },
   },
   {
-    id: 'N1225-1', date: '2026-12-25', topic: '매수 기준', verdict: '진행 중',
+    // 대표 줄: 지지 구간, 200일선 위에서만
+    id: 'N1225-1', date: '2026-12-25', topic: '매수 기준', verdict: '탈락',
     question: '지지선이나 이동평균 같은 보조지표를 기준으로 사면 지금 방식보다 낫습니까?',
-    conclusion: null, numbers: null,
+    conclusion: '16가지 모두 기준을 넘지 못했습니다. 지지선에 닿은 뒤 먼저 반등한 비율은 31.9%로, 아무 가격이나 골랐을 때의 31.5%와 거의 같았습니다. 선은 위치를 읽는 참고로만 씁니다.',
+    numbers: { trades: 3577, winPct: 54.2, avgWinPct: 5.5, avgLossPct: -3.4, payoff: 1.64, cagrPct: 0.3, mddPct: 20.5 },
   },
   {
     id: 'N1224-22', date: '2026-12-24', topic: 'AI 판단', verdict: '탈락',

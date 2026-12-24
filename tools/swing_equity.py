@@ -80,6 +80,8 @@ def inspect_equity(client, ticker, limit=None):
     power = health.kis(client, 'trading/inquire-psbl-order', 'TTTC8908R', dict(
         **ids, PDNO=ticker, ORD_UNPR=str(price if limit is None else limit), ORD_DVSN='00',
         CMA_EVLU_AMT_ICLD_YN='N', OVRS_ICLD_YN='N'))['output']
+    if quote.get('stck_llam'):
+        result['lower'] = number(quote['stck_llam'])      # The executor never sells below today's lower price limit.
     return dict(result, price=price, available=number(power['ord_psbl_cash']),
                 noMargin=number(power['nrcvb_buy_amt']), maxQty=number(power['nrcvb_buy_qty']))
 

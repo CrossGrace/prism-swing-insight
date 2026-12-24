@@ -12,7 +12,7 @@ import {orderPlanVersion} from '../tools/agent_order_plans.mjs';
 import {LUNA_MODEL, LUNA_EFFORT} from '../dashboard/swing/policy-lab/runtime/v3-decisions.mjs';
 import {POINT_A} from '../dashboard/swing/policy-lab/runtime/point-a.mjs';
 import {createPrismLocalStore, closePrismLocalStores, readDashboardSnapshot} from '../tools/prism_local_store.mjs';
-import {candles, eventKey, groupBars, selectionLoader} from '../dashboard/swing/gui/model.mjs';
+import {candles, groupBars, selectionLoader} from '../dashboard/swing/gui/model.mjs';
 
 const ticker = '010060', day = '2026-11-26', warmup = '2026-11-25';
 const bars = low => [['090000',100000,100000,low,100000,1000],['090100',100000,120000,100000,110000,1000],
@@ -80,8 +80,6 @@ test('actual createRun through isolated SQLite and GET preserves independent ord
   assert.ok(data.exits.length);
   assert.equal(data.orders[0].time,null);
   assert.equal(data.orders[0].side,'buy');
-  assert.equal(eventKey(data.orders[0]),day+'090000');
-  assert.equal(eventKey(data.exits[0]),day+run.result.trades[0].exit);
   assert.equal(data.fills[0].reason,run.result.events[0].reason);
   assert.equal(data.fills[0].links.length,0);
   assert.equal((await request(base+'paper-policy&run='+hidden)).status,404);
@@ -555,39 +553,6 @@ test('journal requires campaign and exit linkage before showing stored run profi
   assert.equal(journalGroups({fills:[buy,{...sell,realizedPnl:null}],exits:[exit]})[0].pnl,null);
 });
 
-test('weekly chart groups only observed sessions and keeps the real dates of fills',async()=>{
-  const {chartFrames}=await import('../dashboard/swing/gui/model.mjs');
-  const days=[
-    {date:'2026-12-29',open:22,high:33,low:20,close:30},
-    {date:'2026-12-31',open:30,high:36,low:26,close:32},
-    {date:'2027-01-01',open:32,high:34,low:19,close:29},
-    {date:'2027-01-04',open:30,high:31,low:28,close:29},
-  ];
-  const {weeks,levels,byDate}=chartFrames(days);
-  assert.deepEqual(weeks[0],{week:'2026-12-28',date:'2026-12-29',open:22,high:36,low:19,close:29});
-  assert.equal(weeks.length,2);
-  assert.equal(byDate.get('2027-01-01'),weeks[0].week);
-  assert.equal(byDate.has('2026-12-30'),false);
-  assert.equal(byDate.get('2027-01-04'),weeks[1].week);
-  assert.deepEqual(levels.slice(0,4).map(l=>l.frame),['week','date','date','key']);
-  assert.equal(days[0].week,undefined);
-});
-
-test('price zoom keeps the anchor in view at both edges and near the pointer',async()=>{
-  const {chartWindow}=await import('../dashboard/swing/gui/model.mjs');
-  const rows=Array.from({length:67},(_,i)=>i);
-  for (const size of [Infinity,120,45,24,15,8,5,3]) {
-    for (const i of [0,1,22,50,66]) for (const fraction of [0,.25,.5,.9,1]) {
-      const {visible,start}=chartWindow(rows,size,i,fraction);
-      assert.ok(visible.includes(i));
-      assert.equal(visible.length,Math.min(size,67));
-      assert.equal(visible[0],start);
-    }
-  }
-  assert.equal(chartWindow(rows,5,33,.25).visible[1],33);
-  assert.deepEqual(chartWindow([],5,0),{start:0,visible:[]});
-});
-
 test('OCI R3 requires its exact paper config, hourly decisions, fills and settlement',async t=>{
   const {attachBoard}=await import('../server/handlers/oci-board.mjs');
   const {paperRuns,journalGroups}=await import('../dashboard/swing/gui/model.mjs');
@@ -663,25 +628,6 @@ test('OCI daily history distinguishes failed verification from a verified WAIT a
   assert.doesNotMatch(JSON.stringify(view),/private|ALLOW/);
   assert.throws(()=>show([{...history[0],date:'2026-12-22'}]));
   assert.throws(()=>show([history[1],history[1]]));
-});
-
-test('the selected paper day never inherits a later account or fill, even across missing decisions',async()=>{
-  const {paperDay}=await import('../dashboard/swing/gui/model.mjs');
-  const first='2026-12-18',gap='2026-12-21',last='2026-12-22';
-  const fills=[{date:last,side:'sell'},{date:first,side:'buy'}];
-  const book={historyThrough:first,missingDecisions:[gap],date:last,net:1.7,equity:1010,cash:1010,
-    mark:120,shares:0,fills,count:2};
-  const held={date:first,net:1,equity:1005,cash:900,shares:1,mark:105,count:1};
-  assert.deepEqual(paperDay(book,held),{...held,historical:true,missing:false,fills:[fills[1]]});
-  const middle=paperDay(book,{...held,date:gap,mark:111,equity:1011,net:1.1});
-  assert.deepEqual(middle.fills,[fills[1]]);
-  assert.equal(middle.net,1.1);
-  assert.equal(middle.missing,true);
-  assert.equal(middle.historical,false);
-  assert.equal(paperDay(book,{date:last}).equity,1010);
-  assert.equal(paperDay(book,{date:last}).count,2);
-  const partial=paperDay({...book,fills:[fills[0]]},{date:first});
-  for(const key of ['count','cash','shares','net','equity'])assert.equal(partial[key],null);
 });
 
 test('selected model orders only the separate historical menu, retaining actual source labels',async()=>{

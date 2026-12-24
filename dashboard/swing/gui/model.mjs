@@ -1,4 +1,4 @@
-function weekStart(date) {
+export function weekStart(date) {
   const day = new Date(date);
   day.setUTCDate(day.getUTCDate() - (day.getUTCDay() + 6) % 7);
   return day.toISOString().slice(0, 10);
@@ -32,20 +32,10 @@ export function groupBars(minutes, frame) {
       last.high = Math.max(last.high, bar.high);
       last.low = Math.min(last.low, bar.low);
       last.close = bar.close;
+      if ('volume' in last) last.volume += bar.volume;
     }
   }
   return groups;
-}
-
-export function eventKey(row) {
-  if (row.kind === 'exit') return row.exitDate + String(row.exit);
-  // Opening orders have no submission time. Mark activation only, never fillTime.
-  if (row.kind === 'order' && !row.time && Number.isInteger(row.activeMinute)
-      && row.activeMinute >= 0 && row.activeMinute < 1440) {
-    const pad = n => String(n).padStart(2, '0');
-    return row.date + pad(Math.floor(row.activeMinute / 60)) + pad(row.activeMinute % 60) + '00';
-  }
-  return row.date + String(row.time);
 }
 
 const num = (v,unit='',signed=false) => Number.isFinite(v)
@@ -106,17 +96,6 @@ export function policyModelLabel(policy, label, fallback) {
   const name={r4:'R4',r3:'R3',s1:'S1',trial:'Point B + Agentic'}[policy];
   const model=label?.replace(/ · ([a-z])/, (_,initial)=>' '+initial.toUpperCase()) ?? '모델 미확인';
   return name ? name+' | '+model : fallback ?? model;
-}
-
-// Daily amounts come from one ledger. Never backfill a replay with today's account or model.
-export function paperDay(book,day) {
-  const date=day?.date??book.date;
-  const fills=book.fills.filter(f=>f.date<=date);
-  const value=k=>day?.[k]??(date===book.date?book[k]:null);
-  return {date,fills,net:value('net'),equity:value('equity'),cash:value('cash'),shares:value('shares'),
-    mark:value('mark')??day?.close,count:value('count')??(book.count===book.fills.length?fills.length:null),
-    historical:!!book.historyThrough && date<=book.historyThrough,
-    missing:day?.decisionStatus==='MISSING'||book.missingDecisions?.includes(date)===true};
 }
 
 // Prefer the matching policy and model without relabeling an older replay or replacing its inputs.
@@ -211,22 +190,34 @@ export function journalGroups(run) {
   return closed===settlements.length ? groups.reverse() : byDate();
 }
 
-// Group only observed sessions. Keep an exact date lookup so a holiday or a
-// missing session cannot acquire a fill from another day in the same week.
-export function chartFrames(prices) {
-  const days=prices.map(r=>({...r,week:weekStart(r.date)}));
-  const weeks=groupBars(days,'week');
-  const byDate=new Map(days.map(r=>[r.date,r.week]));
-  const levels=[{frame:'week',size:Infinity},{frame:'date',size:Infinity}];
-  for (const size of [24,8,3]) if (size<days.length) levels.push({frame:'date',size});
-  for (const size of [Infinity,120,45,15,5]) levels.push({frame:'key',size});
-  return {weeks,byDate,levels};
+// Trades from the first buy until nothing is held, newest first. Fills are oldest first and `cost` is their fee and tax.
+// null when the fills do not start from an empty account, so no trade gets a wrong result.
+export function roundTrips(fills) {
+  const trips=[];
+  let held=0, average=0;
+  for (const f of fills) {
+    if (!held) trips.push({rows:[],balances:[],paid:0,received:0});
+    const trip=trips.at(-1), amount=f.price*f.qty;
+    if (f.side==='buy') average=(average*held+amount)/(held+f.qty);
+    held+=f.side==='buy'?f.qty:-f.qty;
+    if (held<0) return null;
+    if (f.side==='buy') trip.paid+=amount+(f.cost??NaN); else trip.received+=amount-(f.cost??NaN);
+    trip.rows.push(f);
+    trip.balances.push(held);
+    trip.average=held?average:null;
+    const known=!held && Number.isFinite(trip.received-trip.paid);
+    Object.assign(trip,{closed:!held,pnl:known?trip.received-trip.paid:null,net:known?100*(trip.received/trip.paid-1):null});
+  }
+  return trips.reverse();
 }
 
-export function chartWindow(rows,size,anchor,ratio=.5) {
-  const count=Math.min(rows.length,size);
-  const start=Math.max(0,Math.min(rows.length-count,anchor-Math.round(ratio*(count-1))));
-  return {start,visible:rows.slice(start,start+count)};
+export function tripStats(trips) {
+  const nets=trips.filter(t=>t.closed).map(t=>t.net);
+  if (!nets.every(Number.isFinite)) return null;
+  const wins=nets.filter(n=>n>0), losses=nets.filter(n=>n<0), mean=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:null;
+  const avgWin=mean(wins), avgLoss=mean(losses);
+  return {count:nets.length,wins:wins.length,losses:losses.length,winRate:nets.length?100*wins.length/nets.length:null,
+    avgWin,avgLoss,payoff:avgWin && avgLoss?avgWin/-avgLoss:null};
 }
 
 // First to last served close, without costs. This is what doing nothing would have returned.
@@ -374,7 +365,7 @@ export function liveView(run,now) {
     mode.text=(noStatus[run?.status?.state]??'실행기 기록을 받지 못했습니다.')+' 실전 매매가 켜져 있는지 이 화면으로는 알 수 없습니다.';
     mode.stamp='';
   } else {
-    mode.stamp='마지막 기록 '+stampText(s.at,now);
+    mode.stamp='마지막 기록 '+stampText(s.at,now)+(fresh?'':' · 아래 보유, 손익, 한도, 주문은 그때 값입니다');
     mode.text=fresh?{DRY_RUN:'주문을 흉내만 냅니다. 실제 주문은 나가지 않습니다.',LIVE:s.armed===true && run.preflight?.decision==='GO'?'실제 돈으로 주문할 수 있는 상태입니다.':'실전 실행 기록이 있지만 주문 가능 여부는 확인 안 됨입니다.',
       HALTED:'새 주문을 멈췄습니다.'}[s.mode]:
       (older?'오늘 기록이 없습니다.':'실행기 기록이 멈췄습니다.')+' 마지막 기록은 '+modes[s.mode]+' 상태였고, 지금 상태는 '+unknown+'.';
@@ -419,8 +410,7 @@ export function liveView(run,now) {
   if(s.lastReconcile.ok===false) warnings.push('마지막 잔고 대조가 맞지 않습니다. 보유 수량이 실제와 다를 수 있습니다.');
 
   const prefix=kind==='practice'?'연습 ':'';
-  const suffix=fresh?'':' · '+stampText(s.at,now).split(' · ')[0]+' 기록';
-  const tile=(label,value,note='',tone='')=>view.tiles.push({label:prefix+label+suffix,value,note,tone});
+  const tile=(label,value,note='',tone='')=>view.tiles.push({label:prefix+label,value,note,tone});
   if(p.held===null) {
     tile('보유',unknown,'보유 기록을 읽을 수 없습니다.','warn');
     tile('잃을 수 있는 돈',unknown,'보유 수량을 몰라 계산할 수 없습니다.','warn');
@@ -448,7 +438,7 @@ export function liveView(run,now) {
     const used=pnl[key]===null?null:Math.max(0,-pnl[key]);
     const left=limit===null || used===null?null:Math.max(0,limit-used);
     const ratio=left===null?null:Math.min(1,used/limit);
-    view.limits.push({label:prefix+label+suffix,left:money(left),ratio,tone:ratio===null?'warn':ratio>=1?'bad':ratio>=.7?'warn':'',
+    view.limits.push({label:prefix+label,left:money(left),ratio,tone:ratio===null?'warn':ratio>=1?'bad':ratio>=.7?'warn':'',
       text:left===null?(limit===null?'한도 '+unknown:'한도 '+money(limit)+' · 손익 '+unknown):
         '한도 '+money(limit)+' 중 '+money(used)+' 사용',result});
   }
@@ -525,7 +515,12 @@ export function planView(run,now) {
     const state=!mine?'':o?(o.filled>0?'일부 체결':'주문 중'):done?'체결':mine.openOrders===null || mine.position.held===null?unknown:'주문 없음';
     return {stage:x.stage,price:money(x.price),drop:minus(x.level),weight:x.weight+'%',state,tone:o?.filled>0?'part':o?'open':done?'done':''};
   });
-  view.facts=[['손절','평균 매수가보다 '+num(using.stop,'%')+' 낮은 가격'+(using.stopFrom===6?' · 6차 매수가 체결된 뒤부터':' · 1차 매수부터')],
+  // The average after all six buys decides whether the stop is already above the price of the last buy.
+  const last=using.stages.at(-1), sum=of=>using.stages.reduce((n,x)=>n+of(x),0);
+  const stop=sum(x=>x.weight)/sum(x=>x.weight/x.price)*(1-using.stop/100);
+  const sellsAtOnce=using.stopFrom===6 && last.stage===6 && stop>=last.price && !(mine?.position.held && mine.position.stage>=6);
+  view.facts=[['손절','평균 매수가보다 '+num(using.stop,'%')+' 낮은 가격'+(using.stopFrom===6?' · 6차 매수가 체결된 뒤부터':' · 1차 매수부터')+
+      (sellsAtOnce?'. 6차가 체결되면 바로 모두 팝니다. 그때 손절선(약 '+money(Math.round(stop))+')이 6차 매수가보다 높기 때문입니다.':'')],
     ['익절',using.targets.length?using.targets.map(t=>'+'+num(t,'%')).join(' · '):'목표가 없음'],
     ['보유 기한','산 날을 포함해 '+using.hold+'거래일 · 마지막 날 '+(using.exitAt==='open'?'장 시작':'마감 무렵')+' 매도']];
   // The executor alone knows whether the later web-search check blocks new buys.

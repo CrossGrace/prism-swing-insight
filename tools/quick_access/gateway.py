@@ -30,7 +30,8 @@ COOKIE = "__Host-prism"
 # The signed-in phone mirrors production, so a new page file needs no second allowlist. Reads only.
 # The shared proxy still serves the other modes and MCP, and it drops the owner header.
 ORIGIN = "http://127.0.0.1:8283"
-MIRROR = re.compile(r"/|/(?:gui|policy-lab)/[a-zA-Z0-9_./-]+|/api/gui/v1/(?:snapshot|health|watchlist|pipelines)")
+MIRROR = re.compile(r"/|/(?:gui|policy-lab)/[a-zA-Z0-9_./-]+|/api/gui/v1/(?:snapshot|health|watchlist|pipelines|symbol-(?:days|chart))")
+QUERIES = ("/api/gui/v1/snapshot", "/api/gui/v1/symbol-days", "/api/gui/v1/symbol-chart")
 TTL = 8 * 3600
 LOGIN = """<!doctype html><html lang="ko"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -136,7 +137,7 @@ class Gateway:
         query = req.scope["query_string"].decode("ascii")
         if not re.fullmatch(r"/[a-zA-Z0-9_./-]*", path) or ".." in path or "//" in path or len(path)>200:
             return Response(status_code=404)
-        if query and (path != "/api/gui/v1/snapshot" or len(query)>250):
+        if query and (path not in QUERIES or len(query)>250):
             return Response(status_code=400)
         if self.mode == "mcp" and path != "/mcp":
             return Response(status_code=404)

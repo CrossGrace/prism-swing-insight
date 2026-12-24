@@ -462,7 +462,11 @@ test('old records and prices carry their age and lose their normal state',async 
   assert.equal(view.mode.label,'확인 안 됨');
   assert.equal(view.mode.tag,'실제 돈 · R4');
   assert.match(view.mode.stamp,/09:40 · 50분 전/);
-  assert.match(tile(view,'보유').label,/09:40 기록/);
+  // One line dates every number below it, so the labels stay plain.
+  assert.match(view.mode.stamp,/09:40 · 50분 전 · 아래 보유, 손익, 한도, 주문은 그때 값입니다/);
+  assert.equal(view.stale,true);
+  assert.deepEqual([...view.tiles,...view.limits].filter(r=>/기록|\d/.test(r.label)),[]);
+  assert.doesNotMatch((await save(status())).view.mode.stamp,/그때 값/);
   // Elapsed time in an open page has the same effect as an old file.
   const {run}=await save(status());
   assert.equal(liveView(run,now).mode.label,'연습');
@@ -709,6 +713,22 @@ async function planFiles(t,at=now) {
   return {...files,secret,load,plan,at:v=>clock.mock.mockImplementation(()=>Date.parse(kst(v)))};
 }
 const live=(change={})=>status({mode:'LIVE',armed:true,policy:'r5',buyBlocks:[],...change});
+
+test('the plan says that the sixth buy sells at once only when the stop is above it',async t=>{
+  const {save,load,plan}=await planFiles(t);
+  const stop=async()=>(await load()).view.plan?.facts.find(f=>f[0]==='손절')?.[1];
+  await save(live());
+  assert.equal(await stop(),undefined);
+  // Six buys average 153,001 won. 6.67% below is 142,801 won, above the sixth buy at 137,500 won.
+  plan();
+  assert.match(await stop(),/6차가 체결되면 바로 모두 팝니다. 그때 손절선\(약 142,801원\)이 6차 매수가보다 높기/);
+  // 15% below the same average is about 130,000 won, under the sixth buy.
+  plan({stop:15});
+  assert.match(await stop(),/15% 낮은 가격 · 6차 매수가 체결된 뒤부터$/);
+  // A stop that works from the first buy sells earlier, so the sentence would be wrong.
+  plan({stopFrom:1});
+  assert.match(await stop(),/1차 매수부터$/);
+});
 
 test('the R5 ladder shows executor prices, and only the local view adds order states',async t=>{
   const {save,load,plan,secret,env,root}=await planFiles(t);

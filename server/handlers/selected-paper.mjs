@@ -7,6 +7,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {lstat,readFile,readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {dailyMarks,sessionPrice} from '../../tools/selected_paper.mjs';
+import {POINT_A} from '../../dashboard/swing/policy-lab/runtime/point-a.mjs';
 import {micros} from '../../tools/point_b_cutoff.mjs';
 import {promisify} from 'node:util';
 
@@ -176,11 +177,15 @@ async function result(dir,ticker,policy){
       [x.shares,x.cash,x.mark,x.equity,x.gaps,x.missingHours].every(number) &&
       Number.isSafeInteger(x.shares) && x.equity===x.cash+x.shares*x.mark && x.mark>0 &&
       Number.isFinite(x.net) && Array.isArray(x.fills));
-    const fills=x.fills.slice().reverse().map(({date:d,minute,side,price,qty})=>{
+    let before=POINT_A.initialCapital;
+    const fills=x.fills.map(({date:d,minute,side,price,qty,cash,reason})=>{
       valid(date(d) && d>=x.startedOn && d<=x.date && Number.isInteger(minute) && minute>=540 && minute<980
         && ['buy','sell'].includes(side) && number(price) && price>0 && Number.isSafeInteger(qty) && qty>0);
-      return {date:d,minute,side,price,qty};
-    });
+      // Fee and tax of the fill: what the cash moved beyond price times shares.
+      const cost=number(cash)?(side==='buy'?before-cash-price*qty:price*qty-(cash-before)):null;
+      before=cash;
+      return {date:d,minute,side,price,qty,cost,reason:/^[A-Z_]{1,32}$/.test(reason)?reason:null};
+    }).reverse();
     row.book={date:x.date,start:x.startedOn,asOf:x.asOf,cash:x.cash,shares:x.shares,equity:x.equity,mark:x.mark,
       net:x.net,gaps:x.gaps,missingHours:x.missingHours,fills,count:x.fills.length};
     if(Array.isArray(x.missingBeforeStart) && x.missingBeforeStart.every((d,i,a)=>

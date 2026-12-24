@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {plot} from '../dashboard/swing/gui/mi-chart.mjs';
+import {plot} from '../dashboard/swing/gui/chart.mjs';
 
 class Element {
   constructor(tag) { this.tag = tag; }

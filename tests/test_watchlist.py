@@ -72,6 +72,7 @@ def test_enroll_checks_local_and_private_dashboard(monkeypatch,tmp_path,capsys):
     watch.update(asOf='a',dailyStatus='COMPLETE',runs=[run])
     monkeypatch.setattr(w,'verify_render',lambda _:True)
     private_ok=False
+    daily=['2026-12-17','2026-12-18']
     def get(host,path):
         if path=='watchlist':
             return dict(items=[item])
@@ -79,6 +80,8 @@ def test_enroll_checks_local_and_private_dashboard(monkeypatch,tmp_path,capsys):
             raise ConnectionError()
         if path in w.ASSETS:
             return
+        if path=='symbol-chart?ticker='+ticker:
+            return dict(**item,daily=dict(rows=[[day,1,1,1,1,1] for day in daily]))
         return dict(view=path.split('=')[1].split('&')[0],ticker=ticker,watch=watch)
     monkeypatch.setattr(w,'dashboard_get',get)
     assert w.main()==1
@@ -90,6 +93,9 @@ def test_enroll_checks_local_and_private_dashboard(monkeypatch,tmp_path,capsys):
     monkeypatch.setattr(w,'verify_render',lambda _:False)
     assert w.main()==1 and 'CHARTS' in capsys.readouterr().out
     monkeypatch.setattr(w,'verify_render',lambda _:True)
+    last=daily.pop()
+    assert w.main()==1 and '"local": "symbol-chart"' in capsys.readouterr().out
+    daily.append(last)
     watch['dailyStatus']='GAP'
     assert w.main()==1 and 'PAPER_PENDING' in capsys.readouterr().out
     watch['dailyStatus']='COMPLETE'
@@ -186,17 +192,18 @@ def test_extended_backup_round_trip(backup_inputs, tmp_path):
     assert not w.verified_backup(snapshot)
 
 
-def test_backup_takes_the_company_filings_when_they_exist(backup_inputs, tmp_path):
-    folder = backup_inputs/'prism-agent-db1/stores/company'
-    folder.mkdir(parents=True, mode=0o700)
-    with sqlite3.connect(folder/'company.sqlite3') as db:
+@pytest.mark.parametrize('name', ['company', 'summary'])
+def test_backup_takes_the_later_stores_when_they_exist(backup_inputs, tmp_path, name):
+    file = backup_inputs/'prism-agent-db1'/w.BORN[name]
+    file.parent.mkdir(parents=True, mode=0o700)
+    with sqlite3.connect(file) as db:
         db.execute('CREATE TABLE filings(receipt)')
         db.execute("INSERT INTO filings VALUES ('20261116001175')")
     root = tmp_path/'private'
     w.backup(root)
     snapshot, = root.iterdir()
-    assert w.verified_backup(snapshot) and 'company.sqlite' in w.read(snapshot/'manifest.json')
-    with sqlite3.connect(snapshot/'company.sqlite') as db:
+    assert w.verified_backup(snapshot) and name+'.sqlite' in w.read(snapshot/'manifest.json')
+    with sqlite3.connect(snapshot/(name+'.sqlite')) as db:
         assert db.execute('SELECT * FROM filings').fetchall() == [('20261116001175',)]
 
 

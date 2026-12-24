@@ -37,11 +37,11 @@ export function macd(values, warmup = 60) {
   return values.map((_,i) => i < warmup ? null : {line:line[i], signal:signal[i], gap:line[i]-signal[i]});
 }
 
-// Ichimoku cloud at its display position: calculated 26 sessions earlier.
-export function cloud(bars, shift = 26) {
+// Ichimoku cloud at its display position: calculated 26 sessions earlier. `lead` adds the sessions after the last bar.
+export function cloud(bars, shift = 26, lead = 0) {
   const middle = (i,n) => i < n-1 ? null :
     (Math.max(...bars.slice(i-n+1,i+1).map(b => b.high)) + Math.min(...bars.slice(i-n+1,i+1).map(b => b.low)))/2;
-  return bars.map((_,i) => {
+  return Array.from({length:bars.length+lead}, (_,i) => {
     const j = i-shift, b = middle(j,52);
     return b == null ? null : {a:(middle(j,9)+middle(j,26))/2, b};
   });
@@ -80,6 +80,21 @@ export function zones(points, width = 0.025) {
     groups.splice(best, 2, [...groups[best],...groups[best+1]]);
   }
   return groups.filter(g => g.length > 1).map(g => ({low:g[0].price, high:g.at(-1).price, touches:g.length}));
+}
+
+// Traded volume per price step. A bar's volume is spread evenly over its low to high, so this is an estimate.
+export function volumeByPrice(bars, count = 24) {
+  const low = Math.min(...bars.map(b => b.low)), step = (Math.max(...bars.map(b => b.high))-low)/count;
+  if (!(step > 0) || !bars.every(b => b.volume >= 0) || !bars.some(b => b.volume)) return [];
+  const steps = Array.from({length:count}, (_,k) => ({low:low+k*step, high:low+(k+1)*step, volume:0}));
+  for (const b of bars) {
+    const from = Math.min(count-1,Math.floor((b.low-low)/step)), to = Math.min(count-1,Math.floor((b.high-low)/step));
+    for (let k = from; k <= to; k++) {
+      const part = b.high > b.low ? (Math.min(b.high,steps[k].high)-Math.max(b.low,steps[k].low))/(b.high-b.low) : 1;
+      steps[k].volume += b.volume*Math.max(0,part);
+    }
+  }
+  return steps;
 }
 
 // Only the zones a reader can use now: around the price, and the nearest two on each side.

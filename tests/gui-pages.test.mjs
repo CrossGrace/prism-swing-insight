@@ -36,10 +36,12 @@ test('five menu items open five pages, and an old bookmark ends at its new addre
   const items=[{ticker:'005850',name:'에스엘'},{ticker:'010060',name:'OCI홀딩스'},{ticker:'x',name:'잘못된 줄'}];
   let listed=true;
   globals(t,{location,history:{replaceState(_,__,to) { location.hash=to; }},window:{addEventListener(_,fn) { change=fn; }},
+    ResizeObserver:class { observe() {} disconnect() {} },
     document:documentStub({querySelector:key=>nodes[key] ?? null,querySelectorAll:()=>tabs}),
     fetch:async url=>{
       sent.push(url);
       if(url.endsWith('/watchlist')) return listed?Response.json({items}):new Response('{}',{status:503});
+      if(!url.includes('/snapshot')) return new Response('{}',{status:503});
       const query=new URL(url,'http://localhost').searchParams, view=query.get('view'), ticker=query.get('ticker') ?? undefined;
       return Response.json({view,ticker,live:{items:[],run:{now:kst('10:00:00'),today,status:missing,preflight:missing,feed:missing}},items:[],
         watch:{decisionEligible:false},today,days:[]});
@@ -63,6 +65,8 @@ test('five menu items open five pages, and an old bookmark ends at its new addre
   assert.deepEqual(nodes['#symbol-tabs'].children.map(el=>[el.textContent,el.attrs['aria-current']]),[['OCI홀딩스','false'],['에스엘','true']]);
   await go('#/live-status/005850');
   assert.equal(location.hash,'#/symbol/005850/live');
+  assert.deepEqual(current(),['symbol']);
+  assert.ok(sent.includes('/api/gui/v1/symbol-chart?ticker=005850'));
   await go('#/research/010120');
   assert.match(nodes['#content'].textContent,/LS ELECTRIC · 과거 기록.*더 이상 운용하지 않는 종목/s);
   for(const hash of ['#/agentic-decision/010120','#/symbol/999999']) {

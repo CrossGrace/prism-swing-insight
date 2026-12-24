@@ -1,4 +1,4 @@
-import {plot} from './mi-chart.mjs';
+import {plot} from './chart.mjs';
 import {selectionLoader} from './model.mjs';
 import {seriesOptions} from './mi-options.mjs';
 

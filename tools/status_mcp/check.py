@@ -15,7 +15,7 @@ async def probe(client, url, token, monitor_only):
     if (await client.post(url)).status_code != 401:
         return False
     client.headers["Authorization"] = "Bearer " + token
-    expected = {"monitor"} if monitor_only else {"health", "watchlist", "snapshot", "real_account"}
+    expected = {"monitor"} if monitor_only else {"health", "watchlist", "snapshot", "symbol_days", "real_account"}
     async with streamable_http_client(url, http_client=client, terminate_on_close=False) as (rx, tx, _):
         async with ClientSession(rx, tx) as session:
             await session.initialize()
