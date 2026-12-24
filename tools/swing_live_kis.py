@@ -3,6 +3,7 @@
 Never retry a POST. A transport error or incomplete acknowledgement has unknown
 outcome. Querying the broker again is the executor's only recovery path.
 """
+from contextlib import contextmanager
 from datetime import date, datetime
 import json
 from urllib.request import Request
@@ -13,6 +14,7 @@ from tools.swing_equity import inspect_equity, settlement_matches
 from tools.swing_penny_check import check, request
 
 SIDE = {'buy': penny.BUY, 'sell': penny.SELL}
+FIRST_WAIT = 2      # seconds for each network step of a repeatable inquiry. A normal answer takes about 0.1.
 
 
 def reference(branch, number):
@@ -90,6 +92,24 @@ class KisBroker:
         self._api = penny.Broker()
         self.ids = self._api.ids
         self.day = datetime.now(h.KST).date()
+        self._hurry = False
+        client = self._api.client
+        client._opener = self._limited(client._opener)
+
+    def _limited(self, opener):
+        def send(req, timeout):
+            # An order keeps the full wait. Giving up on it early would leave more unknown outcomes.
+            return opener(req, min(FIRST_WAIT, timeout) if self._hurry and req.get_method() == 'GET' else timeout)
+        return send
+
+    @contextmanager
+    def hurry(self):
+        """Give up early on a stalled connection. Only for an inquiry that the caller repeats with the full wait."""
+        self._hurry = True
+        try:
+            yield
+        finally:
+            self._hurry = False
 
     def enable_watchdog(self):
         """Signal progress only when an actual request returns, never on a timer."""

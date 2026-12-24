@@ -5,6 +5,7 @@ Exits only manage ledger positions corroborated by the same account. Both sides 
 fresh quotes, safe trading conditions, reconciliation and durable order intents.
 """
 import argparse
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import datetime, timedelta
 import fcntl
@@ -36,6 +37,8 @@ SHORT_TRIAL = 'SHORT_TRIAL'     # the user typed an explicit acceptance of a sho
 SHORT_MINUTES = 60              # observed practice minutes that acceptance still needs
 AFTER_TRIAL = 'arm-r4.json'     # R4 approval on a day whose arm.json was the finished one-share test
 RECONCILE_RETRY_DELAY = .35     # Match the broker client's minimum request interval.
+SLOW_READ = 1.5                 # seconds. A late answer holds up the whole loop, so it is recorded like a failure.
+BALANCE_EVERY = 10              # seconds, while nothing is held and the order list has not changed
 ORDER_QUOTE_MAX_DELAY = 15      # Buys only: maximum seconds from reading a decision quote to submitting.
 VALUE_REASONS = ('KIS_TRANSPORT_FAILED', 'KIS_INVALID_JSON_RESPONSE', 'KIS_INVALID_RESPONSE_SHAPE', 'pagination')
 
@@ -256,6 +259,8 @@ def match_orders(ledger, rows, now, cfg, final=False, closed=False):
 
 
 class Executor:
+    steady = None       # the order list and time of the last complete check without a problem
+
     def __init__(self, cfg, mode, broker, *, clock, calendar=h.calendar_info, decide=stored_decision, practice=None, alert=None):
         self.cfg, self.mode, self.broker, self.clock = cfg, mode, broker, clock
         self.calendar, self.decide, self.practice = calendar, decide, practice
@@ -556,24 +561,33 @@ class Executor:
         due = self.feed_seq != notice.get('seq') or self.ok is not True or self.checked is None or seconds(now, self.checked) >= self.cfg.reconcile_every
         if not (final or due or self.s.open() or self.suspect):
             return
+        steady = self.steady if self.ok is True and self.feed_seq == notice.get('seq') and not final else None
         self.feed_seq = notice.get('seq')
         self.checked = now
+        self.steady = None
         try:
             def read(fn):
                 # Only broker GETs can be retried. Record each failure, including a successful retry's first error.
+                hurry = getattr(self.broker, 'hurry', nullcontext)
                 for attempt in (1, 2):
+                    began = self.clock()
                     try:
-                        result = fn()
+                        with hurry() if attempt == 1 and self.mode == LIVE else nullcontext():
+                            result = fn()
                     except Exception as exc:
                         operation = getattr(exc, 'operation', None)
                         query = operation in ('inquire-daily-ccld', 'inquire-balance')
                         if query:
-                            self.ledger.log('reconcile_read_error', attempt=attempt, **self.why(exc))
+                            self.ledger.log('reconcile_read_error', attempt=attempt, **self.why(exc),
+                                            seconds=round(seconds(self.clock(), began), 1))
                         if not query or self.mode != LIVE or attempt == 2 or not retryable_inquiry(exc):
                             raise
                     else:
                         if attempt == 2:
                             self.ledger.log('reconcile_read_recovered', operation=operation)
+                        took = seconds(self.clock(), began)
+                        if took >= SLOW_READ and self.mode == LIVE:
+                            self.ledger.log('reconcile_read_slow', attempt=attempt, seconds=round(took, 1))
                         return result
                     time.sleep(RECONCILE_RETRY_DELAY)
 
@@ -583,6 +597,12 @@ class Executor:
                 return sorted(read(lambda: orders(self.day)), key=lambda row: row['ref'])
 
             rows = snapshot()
+            # Without shares or a pending request only a fill or a foreign order can change the balance, and the order
+            # list shows both. The same list then stands for the last full check for a few seconds.
+            if (steady and rows == steady[0] and seconds(now, steady[1]) < BALANCE_EVERY and not self.s.qty
+                    and not self.s.unresolved and all(o.side == BUY and not o.cancel_at for o in self.s.open())):
+                self.steady = steady
+                return
             held, sellable = read(self.broker.holdings)
             after = snapshot()
             if rows != after:
@@ -608,6 +628,7 @@ class Executor:
         self.note('reconcile', ok=self.ok, problems=sorted(set(problems)))
         if not problems:
             self.suspect = None
+            self.steady = (rows, now) if self.ok else None
         else:
             signature = (sorted(problems), rows, held, sellable, s.qty)
             if not self.suspect or self.suspect[0] != signature:

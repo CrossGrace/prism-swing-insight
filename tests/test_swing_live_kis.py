@@ -11,6 +11,7 @@ from tools import swing_live_kis as k
 @pytest.fixture
 def broker(monkeypatch):
     client = SimpleNamespace(app_key='fixture', app_secret='fixture', ensure_token=lambda: 'fixture',
+                             _opener=Mock(),
                              _get_json=Mock(return_value=dict(rt_cd='0', output=dict(KRX_FWDG_ORD_ORGNO='1', ODNO='2'))))
     api = SimpleNamespace(client=client, ids={'CANO': 'fixture'}, get=Mock())
     monkeypatch.setattr(k.penny, 'Broker', lambda: api)
@@ -239,3 +240,43 @@ def test_watchdog_during_slow_six_stage_orders(broker, monkeypatch):
     for _ in range(6):
         broker.submit('buy', 2000, 1)
     assert beats == list(range(20, 121, 20))
+
+
+def test_only_a_repeatable_inquiry_gives_up_early(broker):
+    waits = []
+    send = broker._limited(lambda req, timeout: waits.append((req.get_method(), timeout)))
+    get, post = k.Request('https://example.invalid/a'), k.Request('https://example.invalid/b', data=b'{}', method='POST')
+    send(get, timeout=20)
+    with pytest.raises(RuntimeError), broker.hurry():
+        send(get, timeout=20)
+        send(get, timeout=1)
+        send(post, timeout=20)      # an order never gets the short wait
+        raise RuntimeError
+    send(get, timeout=20)
+    assert waits == [('GET', 20), ('GET', k.FIRST_WAIT), ('GET', 1), ('POST', 20), ('GET', 20)]
+
+
+def test_the_limit_reaches_the_real_client_connection(monkeypatch):
+    """The production client chain: minute client -> this limit -> no-redirect opener."""
+    from swing_insight.kis_minutes import KISMinuteClient
+    from tools import swing_health as h, swing_penny_check as penny
+    seen = []
+
+    class Opener:
+        def open(self, req, timeout):
+            seen.append(timeout)
+            raise TimeoutError
+
+    monkeypatch.setattr(h, 'build_opener', lambda *a: Opener())
+    monkeypatch.setattr(h, 'inquiry_ids', lambda: {'CANO': 'fixture'})
+    monkeypatch.setattr(h, 'minute_client', lambda: KISMinuteClient(app_key='a', app_secret='b', access_token='c'))
+    monkeypatch.setattr(penny, 'token', lambda client: None)
+    live = k.KisBroker(k.h.OCI)
+    for hurried in (True, False):
+        with pytest.raises(ValueError, match='KIS_TRANSPORT_FAILED'):
+            if hurried:
+                with live.hurry():
+                    live._api.client._get_json(k.Request('https://example.invalid/a'))
+            else:
+                live._api.client._get_json(k.Request('https://example.invalid/a'))
+    assert seen == [k.FIRST_WAIT, 5]
