@@ -239,7 +239,10 @@ def unanswered(state):
 
 
 def match_orders(ledger, rows, now, cfg, final=False, closed=False):
-    """Bring one day's orders in line with the broker's list. Returns what cannot be explained."""
+    """Bring one day's orders in line with the broker's list. Returns what cannot be explained.
+
+    A day order cannot rest after the close. In the final check a rest that is still listed has therefore expired.
+    """
     s, problems = ledger.state, []
     listed = {int(r['ref'][1]): r for r in rows}
     require(len(listed) == len(rows))
@@ -266,7 +269,7 @@ def match_orders(ledger, rows, now, cfg, final=False, closed=False):
         if (r is None or list(r['ref']) != list(ref)
                 or (r['side'], r['qty'], r['limit']) != (o.side, o.qty, o.limit)
                 or not o.filled <= r['filled'] <= o.qty or not 0 <= r['remaining'] <= o.qty-r['filled']
-                or (not o.live and (r['remaining'] or r['filled'] != o.filled))
+                or (not o.live and (r['remaining'] and not final or r['filled'] != o.filled))
                 or (o.filled == r['filled'] and o.amount != r['amount'])):
             problems.append('ORDER_RECORD')
             continue
@@ -278,17 +281,16 @@ def match_orders(ledger, rows, now, cfg, final=False, closed=False):
             ledger.log('fill', id=o.id, filled=r['filled'], amount=r['amount'])
         if not o.live:
             continue
-        if final and r['remaining']:
-            problems.append('STILL_OPEN')
-            continue
-        if not r['remaining']:
+        if final or not r['remaining']:
             ours = final or closed or o.cancel_at       # day orders end by themselves after the close
             ledger.log('closed', id=o.id, state='cancelled', reason='EXPIRED' if final or closed else 'REQUESTED' if ours else 'EXTERNAL')
             if not ours:
                 problems.append('EXTERNAL_CANCEL')
         elif o.cancel and seconds(now, o.cancel_at) >= (30 if o.cancel == 'accepted' else 5):
             ledger.log('cancel_open', id=o.id)      # still resting, so asking again is not blind
-    if any(r['remaining'] for n, r in listed.items() if n not in claimed):
+    # On a past day a stranger's rest has expired as well. On the same day it still tells of trading by hand.
+    past = final and s.session['date'] < now.date().isoformat()
+    if not past and any(r['remaining'] for n, r in listed.items() if n not in claimed):
         problems.append('FOREIGN_ORDER')
     return problems
 
@@ -759,6 +761,9 @@ class Executor:
             self.suspect = self.absent = None
             self.note('reconcile', ok=None, problems=[type(exc).__name__], **self.why(exc))
             return
+        # The broker may release the shares of expired sales only in its evening run.
+        if final and sellable == held-sum(r['remaining'] for r in rows if r['side'] == SELL):
+            sellable = held
         # The list can arrive after the close although it was asked for before. Allow the broker's clock five seconds.
         seen = self.clock()+timedelta(seconds=5)
         problems = match_orders(self.ledger, rows, now, self.cfg, final, seen.hour*60+seen.minute >= self.close)

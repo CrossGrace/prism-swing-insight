@@ -468,9 +468,12 @@ def test_no_resend_without_confirmed_cancellation(market, monkeypatch):
     monkeypatch.setattr(ex.broker, 'cancel', lambda *a: None)
     market.tick(ex)
     ex.broker.close = None  # simulate a broker that still reports open orders
+    for _ in range(20):
+        market.tick(ex)
+    assert len(ex.s.open()) == len(ex.s.orders) == 6
     market.now = market.now.replace(hour=15,minute=32)
     market.tick(ex)
-    assert not ex.s.ended and ex.ok is False and len(ex.s.open()) == 6
+    assert ex.s.ended and len(ex.s.orders) == 6     # day orders are over after the close
 
 
 ARCHIVE = Path.home()/'.local/state/prism-agent-db1/pointb-20260911-1218'
@@ -1013,9 +1016,8 @@ def test_final_orders_with_and_without_reported_remainder(market, remaining):
         for row in rows:
             row['remaining'] = 0
     problems = live.match_orders(ex.ledger, rows, market.now, ex.cfg, final=True)
-    assert bool(ex.s.open()) == remaining
-    assert set(problems) == ({'STILL_OPEN'} if remaining else set())
-    assert not ex.s.qty
+    assert not ex.s.open() and not problems and not ex.s.qty
+    assert {o.state for o in ex.s.orders.values()} == {'cancelled'}
 
 
 @pytest.mark.parametrize('method', ['funds', 'holdings'])
@@ -1048,7 +1050,7 @@ def test_prepare_read_failure_returns_retry_code_before_freeze(market, monkeypat
 
 
 @pytest.mark.parametrize('reported', [True, False])
-def test_overnight_remainder_requires_confirmed_expiry(market, monkeypatch, reported):
+def test_overnight_remainder_has_expired(market, monkeypatch, reported):
     ex = market.start()
     ex.tick()
     rows = ex.broker.orders(ex.day)
@@ -1056,13 +1058,7 @@ def test_overnight_remainder_requires_confirmed_expiry(market, monkeypatch, repo
     next_day = market.start()
     if reported:
         monkeypatch.setattr(next_day.broker, 'orders', lambda _: rows)
-        with pytest.raises(ValueError):
-            next_day.carry()
-        assert not next_day.s.orders
-    else:
-        assert not next_day.carry().open()
-
-
+    assert not next_day.carry().open()
 
 
 @pytest.mark.parametrize('age', [1, 2])

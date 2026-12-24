@@ -7,6 +7,8 @@ import pytest
 
 from tools import swing_live_kis as k
 
+ENDED = k.ended
+
 
 @pytest.fixture
 def broker(monkeypatch):
@@ -24,6 +26,7 @@ def broker(monkeypatch):
                                                             loans=0, unpaid=0, credit=0, cmaLoan=0))
     monkeypatch.setattr(k.h, 'inquire_balance', lambda *a: dict(output1=[dict(pdno=k.h.OCI, hldg_qty='3',
         loan_amt='0', ord_psbl_qty='2')], output2=[dict(tot_loan_amt='0')]))
+    monkeypatch.setattr(k, 'ended', lambda day: False)      # these answers are from trading hours
     return k.KisBroker(k.h.OCI)
 
 
@@ -194,6 +197,27 @@ def test_cancel_not_yet_effective_leaves_the_order_open(broker, request_row):
     [row(rmn_qty='0'), cancel_row(sll_buy_dvsn_cd_name='매수정정*', ord_unpr='2000')]])   # an amendment
 def test_unexplained_cancel_rows_block(broker, rows):
     broker._api.get.return_value = dict(output1=rows)
+    with pytest.raises(ValueError):
+        broker.orders('2026-12-23')
+
+
+@pytest.mark.parametrize('now,close,usable', [
+    ('2026-12-23T15:31:59', '15:30', False), ('2026-12-23T15:32:00', '15:30', True),
+    ('2026-12-23T16:31:59', '16:30', False), ('2026-12-24T08:50:00', '15:30', True)])
+def test_a_rest_may_disappear_without_a_reason_only_after_the_close(broker, monkeypatch, now, close, usable):
+    clock = Mock(wraps=k.datetime)
+    clock.now.return_value = k.datetime.fromisoformat(now+'+09:00')
+    monkeypatch.setattr(k, 'datetime', clock)
+    monkeypatch.setattr(k, 'ended', ENDED)
+    monkeypatch.setattr(k.h, 'calendar_info', lambda at: (None, dict(close=close), None))
+    broker._api.get.return_value = dict(output1=[row(rmn_qty='0')])
+    if usable:
+        order, = broker.orders('2026-12-23')
+        assert (order['filled'], order['remaining']) == (1, 0)
+    else:
+        with pytest.raises(ValueError):
+            broker.orders('2026-12-23')
+    broker._api.get.return_value = dict(output1=[row(rmn_qty='1')])     # part of it still rests
     with pytest.raises(ValueError):
         broker.orders('2026-12-23')
 
