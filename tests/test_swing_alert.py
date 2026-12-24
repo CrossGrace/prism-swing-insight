@@ -116,9 +116,9 @@ def test_the_first_trade_of_the_day_has_two_minutes_to_arrive():
 
 def test_recovery_is_not_held_by_the_hourly_limit(sent):
     send = lambda msg: not sent.append(msg)
-    assert a.update({'live.feed': '시세 공백'}, AT, send)
+    assert a.update({'health.archive': '보관소'}, AT, send)
     for i in range(1, a.HOURLY_LIMIT):
-        assert a.update({'live.feed': '시세 공백', 'health.disk': f'디스크 {i}'}, AT+timedelta(minutes=i), send)
+        assert a.update({'health.archive': '보관소', 'health.disk': f'디스크 {i}'}, AT+timedelta(minutes=i), send)
     assert len(sent) == a.HOURLY_LIMIT
     # A new routine fault still waits. The announced one is closed at once.
     outcome = {}
@@ -130,12 +130,12 @@ def test_recovery_is_not_held_by_the_hourly_limit(sent):
 
 
 def test_recovery_waits_while_the_channel_is_failing(sent):
-    assert a.update({'live.feed': '시세 공백'}, AT, lambda _: True)
+    assert a.update({'health.archive': '보관소'}, AT, lambda _: True)
     fail = lambda msg: sent.append(msg)
     for i in range(1, 12):
         a.update({}, AT+timedelta(minutes=i), fail)
     assert len(sent) == a.HOURLY_LIMIT-1
-    assert a.load()['suppressed'][-1]['keys'] == ['live.feed']
+    assert a.load()['suppressed'][-1]['keys'] == ['health.archive']
 
 
 def test_failed_alert_needs_explicit_test_before_recovery(sent):
