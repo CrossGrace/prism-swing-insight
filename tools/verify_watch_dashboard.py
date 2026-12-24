@@ -306,7 +306,9 @@ def verify(root):
                     expect(paper).to_contain_text('0건')
                     expect(paper).to_contain_text('50,800원')
                     expect(paper.locator('svg[aria-label="대표 모의 시세와 체결가"]')).to_have_attribute('data-bars','1')
-                    expect(paper.locator('svg[aria-label="대표 모의 누적 수익률"] circle')).to_have_count(1)
+                    # One valuation day has no line to draw: the notice replaces the lone dot.
+                    expect(paper).to_contain_text('수익률 선은 두 번째 거래일부터 그립니다.')
+                    expect(paper.locator('svg[aria-label="대표 모의 누적 수익률"]')).to_have_count(0)
                     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
                 save(base+'r4-status.json',dict(current,status='MISSING',reason='NO_PLAN'))
                 page.clock.fast_forward(61000)
