@@ -150,6 +150,9 @@ export function createLocalDashboardServer() {
         // The live board has no symbol, price series or dependency on the paper database.
         const view=url.searchParams.get('view');
         const board=['live-status','live-policy'].includes(view) && url.searchParams.size===1;
+        // Only the signed-in Tailscale gateway sends this header. The shared proxy and MCP never do.
+        const owner=incoming.headers['x-prism-owner']==='1';
+        const trusted=owner || incoming.headers['sec-fetch-site']==='same-origin';
         const result = board ? {status:200,body:{view,live:{items:[],mode:'UNAVAILABLE'}}}
           : view === "paper-policy" && url.searchParams.has("date")
             ? process.env.PRISM_WATCH_ROOT && url.searchParams.get('ticker')!=='010060'
@@ -158,14 +161,16 @@ export function createLocalDashboardServer() {
             : await attachBoard(await guiSnapshot(url.searchParams));
         if (controls && result.status===200 && ['live-status','live-policy'].includes(result.body.view)) {
           result.body.live=controls.snapshot();
-          // Keep account figures on the operator's same-origin status page.
-          if (result.body.view!=='live-status' || incoming.headers['sec-fetch-site']!=='same-origin') {
+          // Keep account figures on the operator's status page, here or mirrored on the phone.
+          if (result.body.view!=='live-status' || !trusted) {
             for (const row of result.body.live.items) row.estimate=null;
           }
         }
-        // Only the signed-in Tailscale gateway sends this header. The shared proxy and MCP never do.
-        if (board) await attachLive(result.body,process.env,incoming.headers['sec-fetch-site']==='same-origin',
-          incoming.headers['x-prism-owner']==='1');
+        if (board) {
+          await attachLive(result.body,process.env,trusted);
+          // The page may show amounts under another host name. Changes still need a local address.
+          if (owner) result.body.live.mirror=true;
+        }
         if (result.status===200 && process.env.PRISM_WATCH_ROOT && !url.searchParams.has('date') &&
             ['agentic-decision','paper-policy'].includes(result.body.view))
           result.body.decisionModel=modelSnapshot(process.env.PRISM_WATCH_ROOT,!!process.env.PRISM_PAPER_PYTHON,result.body.ticker);

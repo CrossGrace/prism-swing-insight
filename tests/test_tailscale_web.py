@@ -43,11 +43,9 @@ async def web():
     calls = []
 
     def reads(r):
-        # Only the exact run query of a signed-in owner skips the shared, restricted proxy.
-        owner = str(r.url).endswith("/api/gui/v1/snapshot?view=live-status")
-        assert r.method == "GET" and r.url.port == 8283
-        assert r.url.host == ("127.0.0.1" if owner else "10.255.255.253")
-        assert r.headers.get_list("x-prism-owner") == (["1"] if owner else [])
+        # The signed-in phone mirrors production and never uses the shared, restricted proxy.
+        assert (r.method,r.url.host,r.url.port) == ("GET","127.0.0.1",8283)
+        assert r.headers.get_list("x-prism-owner") == ["1"]
         assert not {"cookie","authorization","tailscale-user-login","x-forwarded-for"} & set(r.headers)
         calls.append(r.url.path)
         return httpx.Response(200,text="<dialog></dialog>")
@@ -88,6 +86,12 @@ async def web():
             views = [run,run+"&ticker=010060","/api/gui/v1/snapshot?view=live-policy"]
             for url in views:
                 assert (await c.get(url,headers=forged)).status_code == 200
+            files = ["/gui/new-view.mjs","/policy-lab/runtime/market.mjs","/api/gui/v1/watchlist","/api/gui/v1/pipelines"]
+            for url in files:
+                assert (await c.get(url)).status_code == 200
+            for url in ["/api/simulation-runs","/api/minute-dataset","/api/gui/v1/kis-account","/api/gui/v1/live-policy",
+                        "/api/gui/v1/health/x","/gui/","/index.html","/gui/%2e%2e/index.html","/gui/a%2fb"]:
+                assert (await c.get(url)).status_code == 404
             assert (await c.post(run)).status_code == 405
             assert (await c.post("/api/gui/v1/live-policy")).status_code == 405
             assert (await c.get("/mcp")).status_code == 404
@@ -97,7 +101,7 @@ async def web():
             await c.post("/login",data={"token":WEB})
             assert (await c.post("/logout")).status_code == 303
             assert not app.sessions and (await c.get(path)).status_code == 401
-            assert calls == ["/",path]+["/api/gui/v1/snapshot"]*3
+            assert calls == ["/",path]+["/api/gui/v1/snapshot"]*3+files
             for i in range(10):
                 r = await c.post("/login",data={"token":"bad"},headers={"cf-connecting-ip":f"192.0.2.{i}"})
             assert r.status_code == 429

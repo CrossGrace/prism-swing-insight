@@ -617,7 +617,7 @@ export function planView(run,now) {
   }
   const minus=v=>'-'+num(v,'%');
   view.stamp=(using===day?'AI가 '+stampText(day.at,now).split(' · ')[0]+'에 정함 · ':'')+'기준가 '+money(using.anchor)+
-    (using===day?'(전 거래일 마감가)':'(처음 산 날 기준)')+' · 모두 사면 평가금의 '+using.total+'%';
+    (using===day?'(전 거래일 15:19 가격)':'(처음 산 날 기준)')+' · 모두 사면 평가금의 '+using.total+'%';
   // Stages and orders belong to the account. A restricted or old record leaves them out.
   const mine=s && !run.restricted && p.policy==='r5' && s.mode==='LIVE'?s:null;
   view.rows=using.stages.map(x=>{

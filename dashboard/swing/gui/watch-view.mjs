@@ -449,9 +449,9 @@ export function executionLabel(ticker,run) {
   return at<close || run.endedAt ? live+' · 100%' : '실행기 종료 미확인';
 }
 
-function overview(box,items,local,open,{add,button},run,updates) {
+function overview(box,items,amounts,open,{add,button},run,updates) {
   const active=items.filter(r=>r.enabled).length;
-  if(local) balance(box,latestBalance(items),add,run,updates);
+  if(amounts) balance(box,latestBalance(items),add,run,updates);
   else {
     const summary=add(box,'div',null,'balance-summary');
     const total=add(summary,'div',null,'balance-total');
@@ -579,6 +579,8 @@ export function studyPanel(items,{panel,add,symbol}) {
 function renderPlans({live,view},{add,panel,button,refresh,symbol},updates) {
   const editing=view==='live-policy';
   const local=['localhost','127.0.0.1','[::1]'].includes(location.hostname);
+  // The signed-in phone shows the same amounts. Changes stay on this PC.
+  const amounts=local || live.mirror===true;
   const box=panel(editing?'실투 정책설정':'계좌 현황');
   box.className='live-board';
   const items=live.items;
@@ -605,8 +607,8 @@ function renderPlans({live,view},{add,panel,button,refresh,symbol},updates) {
   if(editing) add(box,'p','평가금 계산에 쓸 정책과 운용금 기준을 고정합니다. 이 선택은 자동매매 실행기에 전달되지 않습니다. 변경하려면 먼저 종목별 현황에서 평가금 조회를 끄십시오.');
   add(box,'strong','현금 전용 · 미수·신용 금지 · 이 화면은 주문하지 않음','live-notice');
   const now=Date.parse(live.run?.now)||Date.now();
-  if(!editing && !symbol) return overview(box,items,local,open,{add,button},live.run,updates);
-  if(!local) add(box,'p','조회 전용입니다. 정책 변경과 평가금 조회는 로컬 대시보드에서 가능합니다.');
+  if(!editing && !symbol) return overview(box,items,amounts,open,{add,button},live.run,updates);
+  if(!local) add(box,'p','조회 전용입니다. 정책 변경과 평가금 갱신은 PC의 로컬 대시보드에서 가능합니다.');
   const cards=add(box,'div',null,editing?'live-cards':'live-cards live-detail');
   for(const row of items) {
     if(!editing && row!==selected) continue;
@@ -724,7 +726,7 @@ function renderPlans({live,view},{add,panel,button,refresh,symbol},updates) {
       if(enabled && !row.changed) button(actions,'평가금 갱신',()=>save('refresh')).disabled=!local;
       if(current && !row.changed) add(card,'p','첫 매수 · 운용금의 '+current.weight[0]+'%');
       if(current) recordBox(card,row,current.id,add);
-      if(enabled && !e && !row.changed) add(card,'small',local?'저장된 평가금이 없습니다.':'계좌 금액은 로컬에서만 표시됩니다.');
+      if(enabled && !e && !row.changed) add(card,'small',amounts?'저장된 평가금이 없습니다.':'계좌 금액은 로컬에서만 표시됩니다.');
       if(enabled && e && !row.changed) {
         const list=add(card,'dl');
         for(const [label,amount] of [['총평가금',won(e.equity)],['예수금',won(e.cash)],['주식 평가액',won(e.stock)],

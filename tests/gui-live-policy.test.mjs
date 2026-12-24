@@ -188,8 +188,9 @@ test('live board is independent of ticker and paper DB, with existing balance pr
       assert.deepEqual(Object.keys(data).sort(),['live','view']);
       assert.equal(!!data.live.run,view==='live-status');
       if(data.live.run) assert.equal(!!data.live.run.restricted,!headers['sec-fetch-site'] && !headers['x-prism-owner']);
+      assert.equal(data.live.mirror,headers['x-prism-owner']?true:undefined);
       const estimate=data.live.items[1].estimate;
-      if(view==='live-status' && headers['sec-fetch-site']) assert.equal(estimate.equity,sample.equity);
+      if(view==='live-status' && Object.keys(headers).length) assert.equal(estimate.equity,sample.equity);
       else assert.equal(estimate,null);
     }
     assert.equal((await fetch(base+view+'&extra=1')).status,400);
@@ -536,12 +537,13 @@ test('the dashboard has no route that places, cancels or arms anything',async t=
 
 test('the live panel draws the state in words and offers no control',async t=>{
   class Element {
-    constructor(tag) { this.tag=tag; this.children=[]; this.style={}; this.dataset={}; this.attrs={}; this.classList={add(){}}; }
-    append(...items) { this.children.push(...items); }
+    constructor(tag) { this.tag=tag; this.children=[]; this.style={}; this.dataset={}; this.attrs={}; this.classList={add(){}}; this.validity={valid:true}; }
+    append(...items) { for(const item of items) item.parentElement=this; this.children.push(...items); }
     replaceChildren() { this.children=[]; this.text=''; }
     set textContent(v) { this.replaceChildren(); this.text=v; }
     get textContent() { return (this.text??'')+this.children.map(c=>c.textContent).join(' '); }
     setAttribute(k,v) { this.attrs[k]=v; }
+    scrollIntoView() {}
     all() { return [this,...this.children.flatMap(c=>c.all())]; }
   }
   const saved=Object.getOwnPropertyDescriptor(globalThis,'document');
@@ -567,6 +569,36 @@ test('the live panel draws the state in words and offers no control',async t=>{
   box=await draw(status({mode:'LIVE',armed:true,openOrders:[{side:'buy',stage:2,limit:190000,qty:5,filled:2,state:'PARTIAL'}]}));
   assert.equal(box.attrs['data-mode'],'LIVE');
   assert.match(box.textContent,/5주 중 2주 체결/);
+
+  // The signed-in phone shows the same amounts as this PC, and every control stays off there.
+  const home=mkdtempSync(join(tmpdir(),'prism-mirror-'));
+  t.after(()=>rmSync(home,{force:true,recursive:true}));
+  const store=liveControl(home,async()=>sample);
+  await store.update({action:'pin',ticker:sl,policy:'r4',revision:0,sizing});
+  await store.update({action:'on',ticker:sl,policy:'r4',revision:1});
+  const {run}=await save(status());
+  const page=(hostname,mirror,symbol,view='live-status')=>{
+    globalThis.location={hostname,hash:'#/'+view};
+    const root=new Element('main');
+    const add=(parent,tag,text,name)=>{const el=new Element(tag);if(text!=null)el.textContent=text;if(name)el.className=name;parent.append(el);return el;};
+    renderSelections({view,live:{...store.snapshot(),run,mirror}},{add,symbol,
+      panel:title=>{const box=add(root,'section');add(box,'h2',title);return box;},
+      button:(parent,label)=>add(parent,'button',label),refresh(){}})?.disconnect();
+    return root;
+  };
+  const phone='device.tail123.ts.net', money=/총평가금/;
+  assert.equal(page(phone,true).textContent,page('127.0.0.1').textContent);
+  assert.match(page(phone,true).textContent,/당일 확정 운용금/);
+  assert.doesNotMatch(page(phone).textContent,/당일 확정 운용금/);
+  const detail=page(phone,true,sl);
+  assert.match(detail.textContent,money);
+  const controls=root=>root.all().filter(e=>e.tag==='button' && /^평가금 (조회|갱신)|^고정$/.test(e.textContent) ||
+    ['select','input'].includes(e.tag));
+  for(const view of ['live-status','live-policy']) {
+    const found=controls(page(phone,true,sl,view));
+    assert.ok(found.length>1 && found.every(e=>e.disabled),view);
+  }
+  assert.ok(controls(page('127.0.0.1',undefined,sl)).some(e=>!e.disabled));
 });
 
 test('Samsung stays paper-only with S1 replay values while existing live policies remain valid',async t=>{
@@ -708,9 +740,9 @@ async function planFiles(t,at=now) {
   const {chmodSync}=await import('node:fs');
   const files=liveFiles(t), clock=t.mock.method(Date,'now',()=>at);
   const secret=(file,value)=>{ files.put(file,value); chmodSync(join(files.root,file),0o600); };
-  const load=async(local=true,owner=false)=>{
+  const load=async(local=true)=>{
     const body={view:'live-status',live:{items:[]}};
-    await attachLive(body,files.env,local,owner);
+    await attachLive(body,files.env,local);
     const run=JSON.parse(JSON.stringify(body.live.run));
     return {run,view:liveView(run,Date.now())};
   };
@@ -729,7 +761,7 @@ test('the R5 ladder shows executor prices, and only the local view adds order st
   assert.deepEqual(local.rows.map(r=>r.price),['169,000원','165,200원','160,400원','154,200원','146,800원','137,500원']);
   assert.deepEqual(local.rows.map(r=>r.weight),['7%','7%','8%','11%','12%','10%']);
   assert.deepEqual(local.rows.map(r=>r.state),['주문 중','일부 체결','주문 없음','주문 없음','주문 없음','주문 없음']);
-  assert.match(local.stamp,/08:23.*181,100원.*55%/);
+  assert.match(local.stamp,/08:23.*181,100원\(전 거래일 15:19 가격\).*55%/);
   assert.match(local.rule,/평균의 2배/);
   assert.equal(local.opinions.length,3);
   assert.match(local.opinions[0].text,/매수 허용 · 위험 보통 · 첫 매수 -3%/);
@@ -751,7 +783,7 @@ test('the R5 ladder shows executor prices, and only the local view adds order st
   assert.match(view.notes.join(),/PC의 로컬 화면/);
 });
 
-test('the signed-in phone sees shares, results and orders, but not the confirmed funding',async t=>{
+test('a trusted page sees shares, orders and the confirmed funding, and any other reader does not',async t=>{
   const {save,load,plan,secret}=await planFiles(t);
   plan();
   secret('live/'+today+'/events.jsonl',[{seq:1,book:'LIVE/r5',date:today,policy:'r5',type:'session',at:kst('08:51:00'),
@@ -759,13 +791,11 @@ test('the signed-in phone sees shares, results and orders, but not the confirmed
     {seq:2,book:'LIVE/r5',type:'plan',at:kst('09:00:00'),anchor:181100,r5:ladder}]
     .map(x=>JSON.stringify(x)).join('\n')+'\n');
   await save(live({position,openOrders:[{side:'buy',stage:3,limit:160400,qty:4,filled:0,state:'accepted'}]}));
-  const pc=await load(), phone=await load(false,true), other=await load(false);
-  assert.ok(pc.run.funding);
-  assert.equal(phone.run.funding,undefined);
-  assert.equal(phone.run.restricted,undefined);
-  for(const key of ['tiles','limits','orders','plan','warnings','notes','reconcile'])
-    assert.deepEqual(phone.view[key],pc.view[key],key);
-  assert.match(phone.view.tiles[0].value,/20주/);
+  const page=await load(), other=await load(false);
+  assert.ok(page.run.funding);
+  assert.equal(page.run.restricted,undefined);
+  assert.match(page.view.tiles[0].value,/20주/);
+  assert.equal(other.run.funding,undefined);
   assert.equal(other.run.restricted,true);
   assert.equal(other.view.tiles.length,0);
 });
