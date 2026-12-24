@@ -7,7 +7,7 @@ import random
 import pytest
 
 from tests.test_swing_live_executor import Market, fake_live, market, standing_fixture  # noqa: F401
-from tools import r5_packet, r5_session, swing_live_executor as live, swing_live_r5 as r5, swing_offline_guard, swing_preflight
+from tools import r5_session, swing_live_executor as live, swing_live_r5 as r5, swing_offline_guard, swing_preflight
 from tools.pointb_local import save
 from tools.swing_live_ledger import BUY, SELL
 from tools.swing_live_policy import R4, engine
