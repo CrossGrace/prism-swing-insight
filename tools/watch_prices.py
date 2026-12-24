@@ -551,6 +551,10 @@ def main():
                     errors.append(ticker+'-paper')
                     print(encode(dict(symbol=ticker,paper='ERROR',reason=type(exc).__name__)),flush=True)
             print(encode(row), flush=True)
+        if client and '010060' in tickers and phase(store, now()) == 'PREOPEN':
+            from tools import swing_feed_flow, watch_inputs
+            errors += watch_inputs.collect(store, swing_feed_flow.reader(client), '010060',
+                                           daily_due(store, now())[-1].date)
         if errors:
             raise SystemExit('FAILED: ' + ','.join(errors))
 

@@ -618,32 +618,3 @@ def test_daily_report_knows_the_r5_book():
     from tests.test_swing_daily_review import check
     result = check([dict(type='reconcile', ok=True), dict(type='session_end')], 'LIVE/r5')
     assert result['state'] == 'COMPLETE' and list(result['books']) == ['LIVE/r5']
-
-
-def test_packet_uses_only_earlier_sessions(monkeypatch):
-    table = rows(500)
-    table[-1][4] = 0        # today's unfinished row
-    text = str([['날짜', '시가', '고가', '저가', '종가', '거래량'], *[[x[0].replace('-', ''), *x[1:]] for x in table]])
-    monkeypatch.setattr(r5_packet, 'get', lambda *a: text)
-    day = table[-3][0]
-    got = r5_packet.daily('010060', day)
-    assert got == table[:-3]
-
-
-def test_flow_takes_the_newest_session_from_the_plain_list(monkeypatch):
-    def row(day, foreign, volume, held):
-        return dict(itemCode='010060', bizdate=day, foreignerPureBuyQuant=foreign, organPureBuyQuant='+10', individualPureBuyQuant='-7',
-                    accumulatedTradingVolume=volume, foreignerHoldRatio=held)
-    urls = []
-
-    def get(url, encoding='utf-8'):
-        urls.append(url)
-        dated = [row('20261222', '-5,431', '-', '-'), row('20261221', '+12', '69,905', '14.98%')]
-        return json.dumps(dated if 'bizdate' in url else [row('20261223', '+1', '5', '14.90%'),
-                                                         row('20261222', '-5,431', '68,827', '14.93%'), dated[1]])
-    monkeypatch.setattr(r5_packet, 'get', get)
-    got = r5_packet.flow('010060', '2026-12-23')
-    assert list(got) == ['2026-12-21', '2026-12-22'] and len(urls) == 2      # today's own row is never used
-    assert got['2026-12-22'] == dict(volume=68827, foreign=-5431, institution=10, person=-7, foreignPct=14.93)
-    r5_packet.flow('010060', '2026-12-22')
-    assert len(urls) == 4

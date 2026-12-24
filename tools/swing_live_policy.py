@@ -30,6 +30,7 @@ class Config:
     day_loss_pct: int = 5
     total_loss_pct: int = 10
     emergency_stop_pct: float | None = None     # off by default; width is under study
+    no_new_buy_below_ma200: bool = False        # set only by `approve --no-new-buy-below-ma200`
     no_buy_dates: tuple = tuple(sorted(CALENDAR['noBuyDates']))
     root: Path = STATE/'prism-live-oci'
     feed: Path = STATE/'prism-feed/latest.json'
