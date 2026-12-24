@@ -31,7 +31,7 @@ OPENING = timedelta(minutes=2)      # The first trade of the day may take this l
 STALE = timedelta(minutes=5)
 RECONCILE_DELAY = timedelta(minutes=2)
 CRITICAL = frozenset(('live', 'live.halt', 'live.limit', 'live.order', 'live.reconcile',
-                      'live.stale', 'live.error'))
+                      'live.stale', 'live.error', 'live.failing'))
 # Evaluated only during the session, so they disappear at the close without being fixed.
 SESSION_ONLY = frozenset(('live.feed', 'live.stale', 'live.executor', 'live.reconcile_pending'))
 # One day's record. It is sent once that day, and its absence is not a recovery.
@@ -500,6 +500,11 @@ def executor(at, trading):
             data['mode'] == 'HALTED' and isinstance(data['halt'], dict)
             and str(data['halt'].get('reason')).startswith('[연습]'))
         name = '연습 실행기' if practice else '실전 실행기'
+        if data.get('failing') is True:     # Written instead of a normal record. Nothing below was measured.
+            held = data['position']
+            return {'live.failing': name+'가 오류로 시작하지 못해 자동 매도가 돌고 있지 않습니다. '+(
+                '기록상 보유한 주식이 없습니다.' if held is None else '기록상 보유한 주식이 있습니다.' if held.get('qty')
+                else '주식을 보유하고 있는지도 확인하지 못했습니다.')+' 증권사 앱에서 보유와 주문을 직접 확인하십시오.'}
         found = {}
         if data['mode'] == 'HALTED' or data['halt'] is not None:
             found['live.halt'] = name+'가 정지했습니다. 대시보드에서 사유를 확인하십시오.'
@@ -526,7 +531,7 @@ def executor(at, trading):
         if trading:
             found.update(feed(at))
         return found
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, AttributeError):
         return {'live': '실행기 상태를 읽지 못했습니다.'}
 
 

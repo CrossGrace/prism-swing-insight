@@ -259,6 +259,8 @@ def last_live(root, day, *, warnings=None):
         if data['mode'] == LIVE:
             if ledger.state.halt:
                 raise ValueError('unresolved halt')
+            if data.get('failing') is True and not ledger.state.session:
+                continue        # it never started that day, so the record before it still stands
             return check_prior_halts(root, data, ledger.state)
         if data['mode'] == PRACTICE:
             if real:
@@ -326,7 +328,8 @@ def kill_switch(root, day):
         today = alert.read(root/day/'status.json')
     except FileNotFoundError:
         return True, '비상 정지가 꺼져 있습니다.'
-    if today['mode'] == 'HALTED' or today['halt'] is not None:
+    # An executor that could not start is no halt. If it starts after all, this check must not keep it from buying.
+    if today.get('failing') is not True and (today['mode'] == 'HALTED' or today['halt'] is not None):
         return False, '오늘 실행기가 정지한 상태입니다.'
     return True, '비상 정지가 꺼져 있습니다.'
 

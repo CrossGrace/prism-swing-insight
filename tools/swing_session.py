@@ -169,7 +169,18 @@ def main(job):
             ok = swing_alert.test(now) and ok
         return int(not ok)
     if job == 'live':
-        return live_start(start-timedelta(minutes=START['live']))
+        from tools import swing_live_executor as live
+        try:
+            return live_start(start-timedelta(minutes=START['live']))
+        except BlockingIOError:
+            raise       # another executor is running and reports for itself
+        except Exception:
+            # Nobody else would say that no executor is running. A status it did publish today shows its age instead.
+            cfg = live.Config()
+            status = cfg.root/session['date']/'status.json'
+            if not status.exists() or (live.control(status) or {}).get('failing') is True:
+                live.report_failure(cfg, lambda: datetime.now(KST))
+            raise
     if job == 'feed':
         from tools import swing_feed as feed
         root = feed.ROOT

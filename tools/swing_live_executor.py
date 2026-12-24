@@ -23,7 +23,7 @@ from tools.pointb_local import save
 from tools.swing_live_approval import STANDING, active_since, approve, interactive, invalidate, private, publish_authority, revoke, standing
 from tools.swing_live_broker import NotSubmitted, PracticeBroker
 from tools.swing_live_ledger import (BUY, LIVE, PRACTICE, SELL, Ledger, State, books, control, exposed, finished_trial,
-                                     previous)
+                                     previous, read_lines)
 from tools.swing_live_policy import ONE_SHARE, R4, Config, engine, minutes, stored_decision
 from tools.swing_live_r5 import R5
 
@@ -1199,7 +1199,37 @@ class Executor:
             self.sellable = 0
             if self.errors >= 5 and 'ERROR' not in self.s.hits:
                 self.ledger.log('limit', hit='ERROR')
+            if self.mode == LIVE and not self.s.session and self.errors % 5 == 0:
+                report_failure(self.cfg, self.clock, self.policy)       # publish() was never reached
             return self.clock().date().isoformat() != self.day
+
+
+def report_failure(cfg, clock, policy=None):
+    """Publish today's status for an executor that cannot start, so that somebody is told. It decides nothing.
+
+    The newest records say whether shares are held. A position of {} means that they could not tell.
+    """
+    now, held, unknown, seen = clock(), None, False, set()
+    day = now.date().isoformat()
+    try:
+        for folder in books(cfg.root, through=day):
+            for book in {e['book'] for e in read_lines(folder/'events.jsonl')[0] if e['book'].startswith(LIVE)}-seen:
+                policy = policy or book.split('/')[1]
+                s = Ledger(folder, book, clock).state
+                if s.session:
+                    seen.add(book)
+                    held, unknown = held or s.position, unknown or bool(s.open())
+    except Exception:
+        unknown = True          # an older folder cannot replace the one that is unreadable
+    folder = cfg.root/day
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    save(folder/'status.json', dict(
+        version=1, date=day, at=now.isoformat(), mode=LIVE, failing=True, armed=False, policy=policy or cfg.policy,
+        ticker=cfg.ticker, buyBlocks=['EXECUTOR_ERROR'], capitalCap=None, openOrders=None, unsold=False,
+        position=dict({k: held[k] for k in ('qty', 'avg', 'stage')}, stopPrice=None, day=None) if held else {} if unknown else None,
+        pnl=dict.fromkeys(('realized', 'unrealized', 'day', 'total')), limits=dict.fromkeys(('dayLoss', 'totalLoss', 'hit')),
+        halt=dict(reason='오류가 이어져 실행기가 시작하지 못했습니다. 자동 매도가 돌고 있지 않습니다.', at=now.isoformat()),
+        lastReconcile=dict(at=None, ok=None, since=None)))
 
 
 def retryable_inquiry(exc):
