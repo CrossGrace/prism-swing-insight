@@ -10,6 +10,7 @@ from tools.swing_preflight import alert, h, save
 
 AT = datetime.fromisoformat('2026-12-23T08:55:00+09:00')
 DAY = AT.date().isoformat()
+CLOCK = p.clock
 
 
 class Broker:
@@ -198,6 +199,19 @@ def test_sleep_and_wsl_keepalive(monkeypatch):
         assert p.pc_sleep()[0] is expected
     text = text.replace('0x00000000 '*5,'0x00000000 '*3+'0x00000030 0x00000000 ')
     assert p.pc_sleep()[0] is False
+
+
+@pytest.mark.parametrize('elapsed, synced, expected', [
+    (72, '08:56:10', True), (72, '08:55:40', True), (72, '08:56:30', None), (0, '08:56:10', None), (72, '08:10:00', None)])
+def test_a_sync_during_a_slow_check_is_recent_not_missing(case, monkeypatch, elapsed, synced, expected):
+    """12/24: the login took 72 seconds, the clock was synced meanwhile and the check called it missing."""
+    monkeypatch.setattr(p, 'clock', CLOCK)
+    monkeypatch.setattr(p, 'output', lambda *args: f'Offset: +616ms DestinationTimestamp=Wed 2026-12-23 {synced} KST')
+    ticks = iter([100])
+    monkeypatch.setattr(p, 'time', SimpleNamespace(monotonic=lambda: next(ticks, 100+elapsed)), raising=False)
+    doc = case.run()
+    assert row(doc, 'clock')['ok'] is expected
+    assert doc['decision'] == ('GO' if expected else 'NO_GO')
 
 
 def test_clock_and_disk_limits(monkeypatch, tmp_path):

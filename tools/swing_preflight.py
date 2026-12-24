@@ -15,6 +15,7 @@ import shutil
 import math
 import stat
 import subprocess
+import time
 
 from mi_service.dbv1.core import Store
 from mi_service.store import instant
@@ -406,7 +407,7 @@ def ai_decision(day, at, price, policy=None):
 
 def evaluate(at, connect, root):
     """Run every check. One failure never hides another, and an error is unknown, not a pass."""
-    day, rows, known = at.date().isoformat(), {}, {}
+    day, rows, known, started = at.date().isoformat(), {}, {}, time.monotonic()
 
     def check(key, fn):
         try:
@@ -575,7 +576,8 @@ def evaluate(at, connect, root):
     check('alert', alerts)
     check('sleep', pc_sleep)
     check('disk', lambda: disk(root))
-    check('clock', lambda: clock(at))
+    # The broker login can take a minute. A sync made meanwhile must not look like one from the future.
+    check('clock', lambda: clock(at+timedelta(seconds=time.monotonic()-started)))
     return [rows[key] for key in IDS]
 
 
