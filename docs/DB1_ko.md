@@ -11,6 +11,7 @@ DB1은 상태 폴더의 `prism-agent-db1` 하나입니다. 수집기마다 SQLit
 | `research` | 연구 종목 분봉 | `stores/research` | `prism-minute-archive-research/market` |
 | `chart` | 과거 시황·차트 시계열 | `stores/chart` | 차트 보관소(`PRISM_CHART_ARCHIVE`) |
 | `feed` | 수급과 실시간 시세 기록 | `stores/feed` | `prism-feed/flows.sqlite3` |
+| `company` | 관심종목 공시와 분기·연간 주요 실적 | `stores/company` | 없음(처음부터 DB1) |
 
 ## 전환 설정
 `prism-agent-db1/unified.json`이 있으면 모든 읽기와 쓰기가 DB1로 갑니다. 없으면 옛 위치를 씁니다. Python은 `mi_service/locate.py`, 화면은 `tools/db1_locate.mjs`가 같은 규칙을 적용합니다. 설정을 읽지 못하면 추측하지 않고 멈춥니다. 자료가 두 곳으로 갈라지는 일을 막기 위해서입니다.
@@ -39,3 +40,15 @@ R5의 최근 5일 분봉, 전일 기준가, 거래일 달력은 관심종목 저
 
 ## 실시간 시세
 주문은 전과 같이 `prism-feed/latest.json`을 읽습니다. `prism-db1-feed`가 옆에서 1초마다 시세를, 10초마다 수급을 DB1에 적습니다. 이 기록이 멈춰도 주문과 시세 수신에는 영향이 없습니다. 화면의 수급만 늦어집니다. 1초 사이의 중간 체결은 저장하지 않습니다.
+
+## 관심종목 공시와 실적
+`tools.company_filings`가 금융감독원 OpenDART(무료)에서 2023년 이후 공시 목록과 분기·연간 주요 실적을 받아 `stores/company/company.sqlite3`에 적습니다. 평일 07:48과 19:08에 실행합니다(`tools/prism-company-filings.service`, `.timer`). 종목은 관심종목 목록을 따라갑니다.
+```bash
+python -B -m tools.company_filings sync      # 새 공시와 실적만 받음. 두 번째부터 종목당 1~2회 조회
+python -B -m tools.company_filings status
+```
+- 접속 키는 `~/.config/prism-research/opendart.key`(본인만 읽기)에서 읽고 화면이나 기록에 적지 않습니다.
+- 행은 추가만 합니다. 정정 보고서는 접수번호가 다르므로 처음 값과 고친 값이 모두 남습니다. `filed`는 공시일(DART는 시각을 주지 않음), `seen`은 이 프로그램이 받은 시각입니다. 처음 받은 과거 자료는 `seen`이 늦습니다.
+- 한 종목이 실패하면 그 종목은 아무것도 적지 않고 다음 실행에서 다시 받습니다. 12월 결산이 아닌 회사는 `FISCAL_YEAR`로 멈춥니다.
+- 화면은 거시·기업의 '종목별 자료'에 최근 8개 분기와 공시 20건을 보여 줍니다. 임원·대주주 지분 보고는 저장하지만 화면에서는 뺍니다. **매매 규칙과 장전 판단은 이 자료를 읽지 않습니다.**
+- 매일 백업에 `company.sqlite`로 들어갑니다. `tools.db1`의 `copy`, `on`, `off`는 이 파일을 건드리지 않습니다.

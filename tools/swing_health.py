@@ -17,7 +17,7 @@ from time import monotonic, sleep
 from urllib.parse import urlencode
 from urllib.request import Request, HTTPRedirectHandler, ProxyHandler, build_opener
 
-from mi_service.locate import locate, setting
+from mi_service.locate import DB1, locate, setting
 from tools import watchlist as watch
 from tools.oci_preopen import tick
 from tools.pointb_local import minute_client, save
@@ -359,7 +359,8 @@ def local(port, path, **params):
 
 
 CLOSE_JOBS = {'swing-evening': '야간 연구', 'oci-feed': 'OCI 시세', 'oci-report': 'OCI 마감 보고',
-              'oci-flows': 'OCI 수급', 'db1-close': 'DB1 마감', 'db1-feed': 'DB1 시세 기록'}
+              'oci-flows': 'OCI 수급', 'db1-close': 'DB1 마감', 'db1-feed': 'DB1 시세 기록',
+              'company-filings': '공시·실적'}
 
 
 def services():
@@ -371,8 +372,10 @@ def services():
     if (watch.HOME/OCI/'forward/selection.json').exists():
         units=[u for u in units if u not in ('prism-oci-r3-report.timer','prism-oci-r4-report.timer','prism-pointb-hourly.timer')]
         units.extend(['prism-selected-paper.timer','prism-paper-morning@005850.timer','prism-paper-morning@005930.timer'])
-    # The feed recorder exists only while DB1 is in use.
-    timers = [job for job in CLOSE_JOBS if job != 'db1-feed' or setting(watch.HOME)]
+    # The feed recorder exists only while DB1 is in use, the filings job once it has been installed and run.
+    absent = {'db1-feed': not setting(watch.HOME),
+              'company-filings': not (watch.HOME.parent/DB1/'stores/company/company.sqlite3').exists()}
+    timers = [job for job in CLOSE_JOBS if not absent.get(job)]
     units.extend('prism-'+job+'.timer' for job in timers)
     # Completed oneshots normally become inactive. A timer can stay active after its job failed.
     jobs = ['prism-'+job+'.service' for job in timers]

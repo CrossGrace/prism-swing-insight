@@ -677,6 +677,15 @@ button.header-status { border: 0; background: var(--tint); color: var(--accent);
 .company-articles summary { cursor:pointer; color:var(--green); font-weight:650; font-size:13px; }
 .company-articles details { margin-top:12px; padding:10px 14px; background:#f6f9f7; border-radius:8px; }
 .company-articles .watch-refs { margin-top:10px; font-size:12px; }
+.filings-box small { display:block; margin:6px 0; color:#52685c; font-size:12px; line-height:1.5; }
+.filings-table { max-height:none; }
+.filings-table :is(th,td),.filings-table tr > :last-child { min-width:0; padding:8px 4px; text-align:right; white-space:nowrap; }
+.filings-table thead :is(th,th:last-child) { white-space:normal; word-break:keep-all; vertical-align:bottom; }
+.filings-table :is(th,td):first-child { text-align:left; }
+.filings-list { margin:8px 0 0; padding:0; list-style:none; }
+.filings-list li { padding:8px 0; border-bottom:1px solid var(--line); }
+.filings-list a { color:var(--green); font-weight:650; }
+.filings-list small { margin:2px 0 0; }
 @media(max-width:900px) {
   .brief-cards { grid-template-columns:1fr; padding:0 18px; }
   .brief-cards article { padding:16px 0; }

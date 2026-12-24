@@ -132,7 +132,8 @@ def verified_backup(folder):
         if any(f.is_symlink() or not f.is_file() for f in files):
             return False
         manifest = read(folder/'manifest.json')
-        return (isinstance(manifest, dict) and set(manifest) in (LEGACY_FILES, BACKUP_FILES)
+        return (isinstance(manifest, dict)
+                and set(manifest) in (LEGACY_FILES, BACKUP_FILES, BACKUP_FILES | {'company.sqlite'})
                 and names == set(manifest) | {'manifest.json'}
                 and all(checksum(folder/name) == sha for name, sha in manifest.items()))
     except (OSError, ValueError):
@@ -216,6 +217,9 @@ def backup(root=None):
     databases = {'prices': locate(HOME/'market/mi.sqlite3'), 'reference': ROOT/'local-feed/reference/mi.sqlite3',
                  'legacy': ROOT/'archive/mi.sqlite3', 'flows': locate(HOME.parent/'prism-feed/flows.sqlite3'),
                  'minutes': locate(HOME.parent/'prism-minute-archive/market/mi.sqlite3')}
+    company = ROOT/'stores/company/company.sqlite3'
+    if company.is_file():        # Not before the first tools.company_filings run.
+        databases['company'] = company
     for path in databases.values():
         if path.resolve() != path or not path.is_file() or path.stat().st_size == 0:
             raise ValueError('INVALID_BACKUP_SOURCE')
@@ -246,7 +250,7 @@ def backup(root=None):
                 json.load(archive.extractfile(entry))
         manifest={f.name:checksum(f) for f in d.iterdir()}
         save(d/'manifest.json',manifest)
-        if set(manifest) != BACKUP_FILES or not verified_backup(d) or os.path.lexists(out):
+        if set(manifest) != {name+'.sqlite' for name in databases} | {'records.tar.gz', 'ledger.tar.gz'} or not verified_backup(d) or os.path.lexists(out):
             raise ValueError('BACKUP_PUBLICATION')
         d.rename(out)
     retire_backups(root)

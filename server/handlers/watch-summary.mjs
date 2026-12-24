@@ -7,6 +7,7 @@ import {modelLabel} from '../../dashboard/swing/policy-lab/runtime/agentic-decis
 import {archiveRuns,dailyRun,sessions} from './watch-paper.mjs';
 import {flowSnapshot} from './flow.mjs';
 import {olderBars} from './daily-history.mjs';
+import {companyFilings} from './company-filings.mjs';
 import {prepared,stats} from '../../tools/pointb_session.mjs';
 import {replayR4} from '../../tools/oci_r4.mjs';
 import {DatabaseSync} from 'node:sqlite';
@@ -350,6 +351,7 @@ export async function watchSnapshot(root,query) {
            (v.report_date && v.report_date>new Date(Date.now()+32400000).toISOString().slice(0,10))) return null;
         return company(v);
       });
+      watch.filings=await companyFilings(root,ticker);
       watch.history=await companyHistory(dir,item).catch(error=>error.code==='ENOENT'?[]:null);
     }
   } else {
