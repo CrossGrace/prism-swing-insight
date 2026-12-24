@@ -201,7 +201,7 @@ def legacy_reconcile(text):
 
 
 def routine_count(state, at):
-    return sum(d['kind'] != 'critical' and at-datetime.fromisoformat(d['at']) < timedelta(hours=1)
+    return sum(d['kind'] not in ('critical', 'fill') and at-datetime.fromisoformat(d['at']) < timedelta(hours=1)
                for d in state['deliveries'])
 
 
@@ -369,6 +369,57 @@ def update(faults, at, sender=None, *, outcome=None):
             else:
                 result = False
         return result
+
+
+SOLD = dict(TARGET='목표가 익절', STOP='손절', EMERGENCY_STOP='비상 손절', TIME='보유 기한 종료', TOTAL_LOSS='누적 손실 한도')
+
+
+def filled(at, seen):
+    """Lines for real fills recorded after `seen`, and the last event read. Prices and quantities stay out."""
+    from tools.swing_live_ledger import read_lines
+    events, _ = read_lines(LIVE/at.date().isoformat()/'events.jsonl')
+    orders, anchor, last, news = {}, {}, seen, {}
+    for e in events:
+        key = e['book'], e.get('id')
+        if e['type'] == 'plan':
+            anchor[e['book']] = e['anchor']
+        elif e['type'] == 'intent':
+            orders[key] = dict(e, anchor=anchor.get(e['book']))
+        elif e['type'] == 'fill' and e['seq'] > seen and e['book'].startswith('LIVE/'):
+            news[key] = e       # fills are cumulative, so the newest one tells the whole story
+        last = max(last, e['seq'])
+    lines = []
+    for key, e in news.items():
+        o = orders[key]
+        done = '모두' if e['filled'] == o['qty'] else '일부'
+        clock = datetime.fromisoformat(e['at']).astimezone(h.KST).strftime('%H:%M')
+        if o['side'] == 'buy':
+            level = f" (기준가 대비 {(o['limit']/o['anchor']-1)*100:+.1f}%)" if o['anchor'] else ''
+            lines.append(f"[체결] {clock} {o['stage']}차 매수가 {done} 체결됐습니다.{level}")
+        else:
+            stage = f"{o['stage']}차 " if o['stage'] else ''
+            lines.append(f"[체결] {clock} {stage}매도가 {done} 체결됐습니다. ({SOLD.get(o['reason'], '기타')})")
+    return lines, last
+
+
+def fills(at, sender=None):
+    """Tell the user about new real fills, once each. An unsent message is repeated with the next check."""
+    if channel():
+        return False
+    day = at.date().isoformat()
+    with record() as state:
+        saved = state.get('fills')
+        seen = saved['seq'] if saved and saved['day'] == day else 0
+        lines, last = filled(at, seen)
+        failed = sum(d['kind'] == 'fill' and d['delivered'] is not True and at-datetime.fromisoformat(d['at']) < timedelta(hours=1)
+                     for d in state['deliveries'])
+        if lines and failed >= HOURLY_LIMIT:
+            suppress(state, at, 'fill', [], 'hourly_limit')
+            return True
+        if lines and not deliver(state, at, 'fill', [], '\n'.join([title(at)+' OCI홀딩스', *lines]), sender):
+            return False
+        state['fills'] = dict(day=day, seq=last)
+    return True
 
 
 def recent(value, at, limit):
