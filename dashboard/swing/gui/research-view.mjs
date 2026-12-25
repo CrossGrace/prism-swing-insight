@@ -138,12 +138,6 @@ export function renderResearch(ui,{ticker,name}) {
     loaders.push(load);
     load(params);
   }
-  if(!retired) {
-    const link=add(ui.content,'a',null,'report-link');
-    link.href='#/policy-report';
-    add(link,'b','정책 비교 리포트');
-    add(link,'span','네 방식의 장단점, 그래프, 연구가 어디까지 왔는지 한 화면에서 봅니다.');
-  }
   const main=panel(retired?name+' · 과거 기록':'정책 비교 · '+name);
   main.className='research-policies';
   if(retired) add(main,'p','더 이상 운용하지 않는 종목입니다. 저장된 결과만 봅니다.');

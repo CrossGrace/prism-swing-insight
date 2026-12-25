@@ -137,6 +137,12 @@ async function open() {
   const file=await screen();
   if(!file) return;
   content.replaceChildren();
+  if(page==='research' && !old) {
+    const link=add(content,'a',null,'report-link');
+    link.href='#/policy-report';
+    add(link,'b','정책 비교 리포트');
+    add(link,'span','네 방식의 장단점, 그래프, 연구가 어디까지 왔는지 한 화면에서 봅니다.');
+  }
   observer=page==='research'?file.renderResearch(ui,old??symbols.find(row=>row.ticker===ticker)):
     file.renderSymbol({add,button},content,{ticker,mode,symbols,navigate:(next,kind)=>{
       location.hash='#/symbol/'+next+(kind==='price'?'':'/'+kind);
