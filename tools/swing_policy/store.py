@@ -66,7 +66,7 @@ def lookup(db, key):
     return dict(policy=decode(row[0]), grade=grade, replay=decode(run), fixed=key == 'R4')
 
 
-LAB, MOST = 'swing-policy-v2', 5
+LAB, MOST = 'swing-policy-v2', 6
 
 
 def lab_policies(db):
@@ -87,7 +87,7 @@ def register(db, policy, compute, busy):
     if parent:
         require(lookup(db, parent), 6, '바탕 정책을 먼저 등록하십시오.')
     if policy['contract'] == LAB:
-        require(len(lab_policies(db)) < MOST, 4, '나란히 돌리는 정책은 5개까지입니다.')
+        require(len(lab_policies(db)) < MOST, 4, '나란히 돌리는 정책은 6개까지입니다.')
         grade, run = '모의 전용', None
     elif policy['rules']['dips'] is not None or policy['rules']['maxHoldDays'] != 3:
         grade, run = '엔진 미지원', None
