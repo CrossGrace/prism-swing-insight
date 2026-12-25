@@ -73,7 +73,7 @@ export function indicatorSummary(id,r,status) {
     status?.latest?originLabel(r??status)+' 최근 관측일 '+status.latest:'최근 관측일 미확인',
     status?.received&&'최근 수집 '+kst(status.received),
     status?.checkedAt&&status.error&&'최근 시도 '+kst(status.checkedAt),
-    (status?.awaiting||beforeClose)&&'이전 평일 기준 '+status.expectedDate+' (미국 휴장 미반영)',
+    (status?.awaiting||beforeClose)&&'최근 미국장 마감일 '+status.expectedDate+' 기준',
     r&&r.origin!=='display'&&'DB1 보관 자료를 표시합니다.'];
   return {state,warning:!!checks.length,text:details.filter(Boolean).join(' · ')};
 }

@@ -308,7 +308,7 @@ test('FRED distinguishes daily closes, source dates, Korean collection time and 
   assert.equal(show({error:'missing'}).state,'수집 미확인');
   assert.equal(show({awaiting:null,expectedDate:'2026-12-21'}).state,'종가 후 수집 대기');
   assert.equal(show({awaiting:true,expectedDate:'2026-12-21'}).state,'원본 갱신 대기');
-  assert.match(show({awaiting:true,expectedDate:'2026-12-21'}).text,/2026-12-21.*미국 휴장 미반영/);
+  assert.match(show({awaiting:true,expectedDate:'2026-12-21'}).text,/최근 미국장 마감일 2026-12-21 기준/);
   const legacy=indicatorSummary('FRED.UNRATE',{origin:'observed'});
   assert.match(legacy.text,/월별 통계.*수집 미확인.*DB1/);
   assert.doesNotMatch(legacy.text,/종가|수집 정상/);

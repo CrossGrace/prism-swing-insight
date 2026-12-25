@@ -19,6 +19,7 @@ from prism_core import ops_alert
 from prism_core.log_redaction import redact
 from tools import swing_health as h
 from tools.pointb_local import save
+from tools.swing_events import CALENDAR
 from tools.swing_live_ledger import CAUSES
 
 HOME = h.HOME.parent/'prism-swing-alert'
@@ -634,14 +635,21 @@ def decision(at, opened):
         data = read(path)
         if data['date'] != at.date().isoformat():
             raise ValueError('date')
+        # A planned day without buying is no fault. The reason comes from the reviewed calendar in this repository.
+        resting = CALENDAR['noBuyDates'].get(data['date'])
+        reason = resting and '\n'+resting.split('. ')[0].rstrip('.')+'.'
         if data['decision'] == 'GO':
             from tools.swing_preflight import decision as verified
             if verified(at, LIVE) == 'GO':
+                if resting:
+                    return {'preflight': '[장전 판정] 모든 점검을 통과했습니다. 오늘은 새로 사지 않고 가진 주식만 관리합니다.'+reason}
                 return {'preflight': '[장전 판정] 실행 가능. 모든 점검을 통과했습니다.'}
             return {'preflight': '[장전 판정] 실행 금지. 당일 승인과 점검 기록을 다시 확인하십시오.'}
         if opened or any(c['ok'] is not None for c in data['checks']):
             # Never relay free text from files, including preflight reasons.
             blocked = [CHECK_NAMES.get(c['id'], '기타 점검') for c in data['checks'] if c['ok'] is not True]
+            if resting and blocked == [CHECK_NAMES['events']]:
+                return {'preflight': '[장전 판정] 오늘은 새로 사지 않는 날입니다. 따로 하실 일은 없습니다.'+reason}
             return {'preflight': '[장전 판정] 실행 금지. 다음 항목을 확인하십시오.\n'+', '.join(blocked)}
     except (OSError, ValueError, KeyError, TypeError):
         if opened:

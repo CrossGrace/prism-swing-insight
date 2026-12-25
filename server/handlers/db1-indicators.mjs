@@ -68,12 +68,21 @@ export async function db1Indicators(root,blocks,asOf) {
 const closes=new Set(['FRED.NASDAQCOM','FRED.SP500','FRED.VIXCLS']);
 const ny=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',
   day:'2-digit',hour:'2-digit',hourCycle:'h23'});
-// A weekday estimate for the UI only. No inference about exchange holidays.
+// The latest weekday whose close can exist. A row dated later than this is not believed.
 function priorClose(time) {
   const parts=Object.fromEntries(ny.formatToParts(new Date(time)).map(p=>[p.type,p.value]));
   const date=new Date(Date.UTC(+parts.year,+parts.month-1,+parts.day-(+parts.hour<16?1:0)));
   while([0,6].includes(date.getUTCDay()))date.setUTCDate(date.getUTCDate()-1);
   return date.toISOString().slice(0,10);
+}
+// Full-day closures of the New York exchange. Past the end of this list the screen only goes back to
+// waiting for a close that never comes; no order reads it.
+const usHolidays=new Set(['2026-12-25','2027-01-01','2027-01-18','2027-02-15','2027-03-26','2027-05-31',
+  '2027-06-18','2027-07-05','2027-09-06','2027-11-25','2027-12-24']);
+function expectedClose(time) {
+  let day=priorClose(time);
+  while(usHolidays.has(day))day=priorClose(day+'T12:00:00Z');
+  return day;
 }
 
 const stamp=s=>typeof s==='string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(s)
@@ -119,7 +128,7 @@ function mergeCloses(id,byDate,entry,checkedAt,asOf,expected,fred) {
   if(source==='FRED'&&fred?.received===received&&fred.checkedAt>checkedAt)checkedAt=fred.checkedAt;
   const delayed=Date.parse(asOf)-Date.parse(checkedAt)>10*3600000;
   const error=entry.error?'partial':null;
-  const known=latest&&!error&&!delayed&&priorClose(checkedAt)===expected;
+  const known=latest&&!error&&!delayed&&expectedClose(checkedAt)===expected;
   const awaiting=known?latest<expected:null;
   if(awaiting)first.status='stale';
   return {rows,status:{source,fallback,latest,received,checkedAt,error,delayed,expectedDate:expected,awaiting}};
@@ -139,7 +148,7 @@ export async function displayHistory(displayRoot,asOf=new Date().toISOString(),i
   const visible=!checkedAt||Date.parse(checkedAt)<=Date.parse(asOf);
   if(!visible&&!indices)return {};
   const delayed=checkedAt?Date.parse(asOf)-Date.parse(checkedAt)>10*3600000:null;
-  const expected=priorClose(asOf), indicatorStatus={}, merged={};
+  const expected=expectedClose(asOf), indicatorStatus={}, merged={};
   for(const id of ids) {
     const close=closes.has(id), item=visible?cache.series?.[id]:null;
     const byDate=new Map((indicators?.[id]??[]).map(row=>[row.date,row]));
@@ -148,7 +157,7 @@ export async function displayHistory(displayRoot,asOf=new Date().toISOString(),i
     const received=valid?item.received:null;
     const error=valid?item.error:cache.error??(item?'invalid':'missing');
     // A failed/stale attempt is not evidence that the publisher is late.
-    const known=close&&latest&&!error&&!delayed&&priorClose(received)===expected;
+    const known=close&&latest&&!error&&!delayed&&expectedClose(received)===expected;
     const awaiting=known?latest<expected:null;
     if(visible)indicatorStatus[id]={latest,received,checkedAt,error,delayed,expectedDate:close?expected:null,awaiting};
     if(valid)for(const {date,value} of item.rows) {

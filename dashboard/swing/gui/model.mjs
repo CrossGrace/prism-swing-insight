@@ -352,6 +352,10 @@ function quoteView(feed,now,inSession,resting) {
     note:'호가 수신 '+stampText(feed.bookAt,now)+' · '+(feed.vi==null?'VI 미확인 · ':'')+last};
   if(inSession&&closingCall(feed,now))return {value:'마감 시세 확인 필요',tone:'warn',current:false,
     note:(feed.halted?'거래 정지 중':feed.vi?'VI 발동 중':'호가 또는 연결 확인 필요')+' · '+last};
+  // Trades start with the opening. Before it a live connection without a price is how every morning looks.
+  const session=feed.session, lagging=now-Date.parse(feed.at)>15000;
+  if(connected===true && !price && !lagging && session?.date===kstTime(now).day && kstTime(now).clock<session.open)
+    return {value:'개장 전',tone:'',current:false,note:'시세 연결 정상 · 가격은 '+session.open+'에 장이 열리면 나옵니다.'};
   // No collector runs on a closed day or before the morning start. The last trade is the price to know then.
   const early=connected===false && kstTime(Date.parse(feed.at)).day<kstTime(now).day && beforeStart('feed',now);
   if((resting || early) && price && lastAt) return {value:money(price),price,tone:'',current:false,
@@ -362,7 +366,7 @@ function quoteView(feed,now,inSession,resting) {
   if(connected===false) return {value:'연결 끊김',note:last,tone:'bad',current:false};
   if(connected!==true || !price || !receivedAt || !tradeAt) return {value:unknown,note:last,tone:'warn',current:false};
   const lag=now-Math.min(Date.parse(receivedAt),Date.parse(tradeAt));
-  if(lag>60000 || now-Date.parse(feed.at)>15000) return {value:'오래된 시세',note:last,tone:'warn',current:false};
+  if(lag>60000 || lagging) return {value:'오래된 시세',note:last,tone:'warn',current:false};
   const stop=feed.halted===true?'거래 정지 중':feed.vi===true?'VI 발동 중':
     feed.vi!==false || feed.halted!==false?'거래 정지·VI 확인 안 됨':'';
   return {value:money(price),price,note:(stop?stop+' · ':'')+stampText(receivedAt,now)+rate,tone:stop?'warn':'',current:!stop};

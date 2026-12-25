@@ -911,6 +911,21 @@ test('before the morning jobs start the page says so, and a late start is a faul
   assert.equal((await load(false)).view.mode.label,'확인 안 됨');
 });
 
+test('a connected feed without a price is calm only before the opening',async t=>{
+  const {put,load,at}=await planFiles(t);
+  const wait=(clock,change={})=>put('feed/latest.json',feed({at:kst(clock),session:{date:today,open:'09:00',continuousEnd:'15:20',close:'15:30'},...change},
+    {price:null,changePct:null,receivedAt:null,tradeAt:null}));
+  const quote=async(clock,...rest)=>{ at(clock); wait(clock,...rest); return (await load(false)).view.quote; };
+  const calm=await quote('08:55:00');
+  assert.deepEqual([calm.value,calm.tone,calm.current],['개장 전','',false]);
+  assert.match(calm.note,/09:00에 장이 열리면/);
+  // Late opening, an outage, an old record and an open market.
+  assert.equal((await quote('09:30:00',{session:{date:today,open:'10:00',continuousEnd:'15:20',close:'15:30'}})).value,'개장 전');
+  assert.equal((await quote('08:55:00',{connected:false})).value,'연결 끊김');
+  assert.equal((await quote('08:55:00',{at:kst('08:54:00')})).tone,'warn');
+  assert.deepEqual([(await quote('09:01:00')).value,(await quote('09:01:00')).tone],['확인 안 됨','warn']);
+});
+
 // The saved health answer carries the exchange calendar of the day.
 const calendar=(day,trading,previous,next,more={})=>({date:day,session:trading,calendarUnknown:false,
   observation:{calendar:{day,previous,next,open:null,close:null}},...more});
