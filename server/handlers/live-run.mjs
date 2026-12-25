@@ -209,7 +209,7 @@ function consentStatus(v,now) {
   if(event==='PREPARED') requireValue(standingAt && (!revokedAt || standingAt>revokedAt));
   // Records from before the policy was written stay valid. Their policy is unknown.
   return {event,at,policy:POLICIES.includes(v.policy)?v.policy:null,
-    share:Number.isInteger(v.share) && v.share>=10 && v.share<=95?v.share:null,standingAt,dailyAt,revokedAt,verifiedAt,
+    share:event!=='INVALIDATED' && Number.isInteger(v.share) && v.share>=10 && v.share<=95?v.share:null,standingAt,dailyAt,revokedAt,verifiedAt,
     reason:['REVOKED','TOTAL_LOSS','KILL_SWITCH','MISMATCH','ACCOUNT','CONFIG','REVIEWED'].includes(v.reason)?v.reason:null};
 }
 

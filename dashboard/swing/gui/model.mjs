@@ -713,8 +713,9 @@ export function planView(run,now) {
   const refused=run.preflight?.state==='ok' && run.preflight.decision==='NO_GO' && kstTime(Date.parse(run.preflight.at)).day===run.today;
   if(refused) view.notes.push((plannedRest(run.preflight)?'오늘은 새로 사지 않기로 정한 날입니다.':'장전 점검을 통과하지 못했습니다.')+' 아래 가격에 새로 사지 않습니다.');
   const minus=v=>'-'+num(v,'%');
+  const consent=run.evidence?.consent, share=consent?.state==='ok'?consent.share:null;
   view.stamp=(using===day?'AI가 '+stampText(day.at,now).split(' · ')[0]+'에 정함 · ':'')+'기준가 '+money(using.anchor)+
-    (using===day?'(전 거래일 15:19 가격)':'(처음 산 날 기준)')+' · 모두 사면 평가금의 '+using.total+'%';
+    (using===day?'(전 거래일 15:19 가격)':'(처음 산 날 기준)')+' · 모두 사면 '+(share?'쓰기로 정한 돈(계좌의 '+share+'%)의 ':'평가금의 ')+using.total+'%';
   // Stages and orders belong to the account. A restricted or old record leaves them out.
   const mine=s && !run.restricted && morningPlan && s.mode==='LIVE'?s:null;
   // Before the open and after the last order was withdrawn, "no order" would read as a fault.
