@@ -32,7 +32,7 @@ export function standing(policy,run) {
   if(run.next!==policy.id) return used?{state:'앞서 실전에 쓴 방식',now:policies[0].now}:{state:'준비됨 · 승인 전',now:policy.now};
   return used?{state:'지금 실전',now:'지금 이 방식입니다'}:{state:'승인됨 · 첫 매매 전',now:startsOn(run)+'부터 이 방식으로 매매합니다'};
 }
-const startsOn=run=>run.startsToday?'오늘':'다음 거래일';
+const startsOn=run=>run.startsToday?'오늘':run.startsToday===null?'가장 가까운 거래일':'다음 거래일';
 
 // 그래프에만 나오는 R7의 바뀐 모습들
 export const variants={R7_20:'R7 · 20%·4%',R7_30:'R7 · 30%·5%',R7_10D:'R7 · 열흘 기다리면 한 단계 사기',R7_MA:'R7 · 200일 평균 위에서만'};

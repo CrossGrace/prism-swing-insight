@@ -394,7 +394,7 @@ export function livePolicy(run) {
   const real=s?.state==='ok' && !s.synthetic && (s.mode==='LIVE' || s.mode==='HALTED' && !s.practiceHalt && !s.halt?.reason?.startsWith('[연습]'))?name(s.policy):null;
   const revoked=c?.state==='ok' && c.event==='INVALIDATED', next=revoked?null:(c?.state==='ok' && name(c.policy))||name(run?.next)||(s?.date===run?.today?real:null);
   if(!Number.isFinite(now) || !revoked && !next) return null;
-  return {next,sure:Array.isArray(run.ran),ran:[...new Set([...(run.ran??[]).map(name),real])].filter(Boolean),startsToday:beforeStart('executor',now) && tradingDay(run,kstTime(now).day)===true};
+  return {next,sure:Array.isArray(run.ran),ran:[...new Set([...(run.ran??[]).map(name),real])].filter(Boolean),startsToday:beforeStart('executor',now) && tradingDay(run,kstTime(now).day)};
 }
 
 export const modes={DRY_RUN:'연습',LIVE:'실전',HALTED:'정지'};

@@ -166,6 +166,8 @@ test('the report says which policy is approved and which one has traded, and fol
     assert.equal(choice(),'남는 돈에 이자 받게 하기');
     assert.match(r7(),new RegExp('R7 실전 기록 쌓기.*진행 중.*'+day+'부터 실제 돈으로.*먼저 팔리지 않으면'));
   }
+  await p.view.again(live({next:'r7',at:'2026-12-28T08:15:00',calendar:null}));
+  assert.match(cards().R7[1],/^가장 가까운 거래일부터/);
   // The first day with it.
   await p.view.again(live({next:'r7',last:'r7',date:'2026-12-28',ran:['r5','r7']}));
   assert.deepEqual(cards(),{...idle,R7:on});
