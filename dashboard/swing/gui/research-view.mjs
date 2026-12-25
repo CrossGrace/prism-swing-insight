@@ -1,5 +1,6 @@
 import {actionNames,holdReturn,holdText,isArchived,paperRuns,policyModelLabel,policyNotice,preferredPaperRuns,riskNames,selectionLoader} from './model.mjs';
 import {studies} from './research-notes.mjs';
+import {renderLab} from './lab-view.mjs';
 
 const unknown='미확인';
 const num=(n,unit='')=>Number.isFinite(n)?n.toLocaleString('ko-KR',{maximumFractionDigits:2})+unit:unknown;
@@ -180,6 +181,7 @@ export function renderResearch(ui,{ticker,name}) {
   main.className='research-policies';
   if(retired) add(main,'p','더 이상 운용하지 않는 종목입니다. 저장된 결과만 봅니다.');
   read(main,{view:'paper-policy',ticker},data=>retired?savedRuns(ui,main,data.runs):comparison(ui,main,data));
+  if(!retired) loaders.push(renderLab(ui,{ticker,name}));
   if(!retired) {
     const check=panel('검증 결과 · '+name);
     read(check,{view:'live-policy'},data=>validation(ui,check,data.live.items.find(row=>row.ticker===ticker)));

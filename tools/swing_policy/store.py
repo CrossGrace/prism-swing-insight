@@ -24,7 +24,8 @@ def transaction(root):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise Failure(5, '다른 정책 작업이 진행 중입니다.') from None
-        db = sqlite3.connect(path, timeout=0)
+        # The file lock already keeps other writers out. This wait is for a page that is reading.
+        db = sqlite3.connect(path, timeout=10)
         try:
             with db:
                 db.executescript("""
@@ -34,6 +35,15 @@ def transaction(root):
                     CREATE TABLE IF NOT EXISTS selections(revision INTEGER PRIMARY KEY, id TEXT, previous INTEGER);
                     CREATE TABLE IF NOT EXISTS shadow(day TEXT, id TEXT, body TEXT, PRIMARY KEY(day,id));
                     CREATE TABLE IF NOT EXISTS events(at TEXT, uid INTEGER, action TEXT, id TEXT);
+                    CREATE TABLE IF NOT EXISTS lab(id TEXT NOT NULL, ticker TEXT NOT NULL, day TEXT NOT NULL,
+                        revision INTEGER NOT NULL, body TEXT NOT NULL, at TEXT NOT NULL,
+                        PRIMARY KEY(id,ticker,day,revision));
+                    CREATE TABLE IF NOT EXISTS lab_runs(at TEXT NOT NULL, ticker TEXT NOT NULL, through TEXT,
+                        waiting TEXT, reason TEXT, added INTEGER NOT NULL, revised INTEGER NOT NULL);
+                    CREATE TRIGGER IF NOT EXISTS lab_fixed BEFORE UPDATE ON lab
+                        BEGIN SELECT RAISE(ABORT,'append only'); END;
+                    CREATE TRIGGER IF NOT EXISTS lab_kept BEFORE DELETE ON lab
+                        BEGIN SELECT RAISE(ABORT,'append only'); END;
                 """)
                 yield db
         finally:
@@ -55,6 +65,16 @@ def lookup(db, key):
     return dict(policy=decode(row[0]), grade=grade, replay=decode(run), fixed=key == 'R4')
 
 
+LAB, MOST = 'swing-policy-v2', 5
+
+
+def lab_policies(db):
+    """[(policy, registered at)] of the ladders that run side by side."""
+    return [(policy, at) for body, at in db.execute(
+        'SELECT body,(SELECT min(at) FROM runs r WHERE r.id=p.id) FROM policies p ORDER BY rowid')
+        if (policy := decode(body))['contract'] == LAB]
+
+
 def register(db, policy, compute, busy):
     key = policy['id']
     found = lookup(db, key)
@@ -65,7 +85,10 @@ def register(db, policy, compute, busy):
     parent = policy['parent']
     if parent:
         require(lookup(db, parent), 6, '바탕 정책을 먼저 등록하십시오.')
-    if policy['rules']['dips'] is not None or policy['rules']['maxHoldDays'] != 3:
+    if policy['contract'] == LAB:
+        require(len(lab_policies(db)) < MOST, 4, '나란히 돌리는 정책은 5개까지입니다.')
+        grade, run = '모의 전용', None
+    elif policy['rules']['dips'] is not None or policy['rules']['maxHoldDays'] != 3:
         grade, run = '엔진 미지원', None
     elif busy:
         grade, run = '대기', None
@@ -95,7 +118,7 @@ def choose(db, key, expected):
         previous = revision
     item = lookup(db, key)
     require(item, 6, '등록된 정책이 없습니다.')
-    require(item['grade'] not in ('대기', '엔진 미지원'), 4, '지금은 선택할 수 없습니다.')
+    require(item['grade'] not in ('대기', '엔진 미지원', '모의 전용'), 4, '지금은 선택할 수 없습니다.')
     require(lookup(db, 'R4') and lookup(db, 'R4')['replay'], 6, '고정 비교 정책의 검증이 필요합니다.')
     if key != current:
         revision += 1

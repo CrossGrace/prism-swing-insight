@@ -1,0 +1,79 @@
+// Read-only view of the policies that run side by side. tools/swing_policy calculated and stored every result once a day.
+import {lstat} from 'node:fs/promises';
+import {dirname,join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {roundTrips} from '../../dashboard/swing/gui/model.mjs';
+import {tally} from '../../tools/swing_policy/lab.mjs';
+import {todayPlan} from './r5-plan.mjs';
+import {paperState} from './selected-paper.mjs';
+import {registry} from './watch-summary.mjs';
+
+const REFERENCE='R5', FIXED='R5F';      // the live policy and the fixed distances it has to beat
+const period=(from,to,{days,net,drawdown,count,winRate,avgWin,avgLoss,payoff,open,stopped})=>
+  ({from,to,days,net,drawdown,count,winRate,avgWin,avgLoss,payoff,open,stopped});
+
+function read(file,ticker) {
+  const db=new DatabaseSync(file,{readOnly:true,timeout:1000});
+  try {
+    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='lab'").get()) return null;
+    const policies=db.prepare('SELECT body,(SELECT min(at) FROM runs r WHERE r.id=p.id) AS at FROM policies p ORDER BY rowid').all()
+      .map(({body,at})=>({...JSON.parse(body),registered:at})).filter(p=>p.contract==='swing-policy-v2' && p.tickers.includes(ticker));
+    const days=db.prepare(`SELECT id,revision,body FROM lab l WHERE ticker=? AND revision=
+      (SELECT max(revision) FROM lab WHERE id=l.id AND ticker=l.ticker AND day=l.day) ORDER BY day`).all(ticker)
+      .map(({id,revision,body})=>({id,revision,...JSON.parse(body)}));
+    const checked=db.prepare('SELECT at,through,waiting,reason FROM lab_runs WHERE ticker=? ORDER BY rowid DESC LIMIT 1').get(ticker);
+    return {policies,days,checked:checked?{...checked}:null};
+  } finally { db.close(); }
+}
+
+// The live policy is not calculated a second time: its finished days come from its own paper book.
+async function reference(root,ticker,today,now) {
+  const book=(await paperState(root,ticker))?.items.find(row=>row.policy==='r5')?.book;
+  const days=(book?.days??[]).filter(day=>day.status==='MARKED'), to=days.at(-1)?.date;
+  const fills=(book?.fills??[]).filter(fill=>fill.date<=to).reverse();
+  const plan=await todayPlan(join(dirname(root),'prism-r5'),ticker,today,now,()=>null);
+  return {days,fills,forward:to?period(days[0].date,to,{...tally(days.map(day=>day.net),fills),
+    open:days.at(-1).shares>0,stopped:fills.some(fill=>fill.reason==='TOTAL_LOSS')}):null,
+    next:plan.state==='ok'?{date:today,first:plan.stages[0].level,last:plan.stages[5].level,allow:plan.status==='ALLOW',
+      reason:plan.status==='ALLOW'?null:'AI_WAIT'}:plan.state==='missing'?{reason:'MORNING'}:null};
+}
+
+// Both sides over the same days. Before the first common day there is nothing to compare.
+function difference(fixed,ai) {
+  const from=fixed[0]?.date, common=fixed.filter(row=>ai.days.some(day=>day.date===row.date)), last=common.at(-1);
+  if(!last) return {from:from??null,through:null};
+  const net=date=>100+(ai.days.findLast(day=>day.date<=date)?.net??0);
+  const before=100+(ai.days.findLast(day=>day.date<from)?.net??0);
+  const trades=roundTrips(ai.fills.filter(fill=>fill.date<=last.date))?.filter(trip=>trip.closed && trip.rows.at(-1).date>=from).length;
+  return {from,through:last.date,ai:{net:100*(net(last.date)/before-1),count:trades??null},fixed:{net:last.total.net,count:last.total.count}};
+}
+
+export async function policyLab(root,query,now=Date.now()) {
+  const ticker=query.get('ticker');
+  if(!/^\d{6}$/.test(ticker??'') || query.size!==1) return {status:400,body:{state:'invalid'}};
+  const item=(await registry(root)).find(row=>row.ticker===ticker);
+  if(!item) return {status:404,body:{state:'unregistered'}};
+  const file=join(dirname(root),'prism-swing-policy/policy.sqlite3');
+  const stat=await lstat(file).catch(error=>{ if(error.code==='ENOENT') return null; throw error; });
+  if(stat && !stat.isFile()) throw Error('INVALID_STORE');
+  const saved=stat && read(file,ticker);
+  if(!saved?.policies.length) return {status:200,body:{...item,state:'missing',policies:[]}};
+  const today=new Date(now+32400000).toISOString().slice(0,10), books=new Map();
+  const live=saved.policies.some(p=>p.id===REFERENCE)?await reference(root,ticker,today,now):null;
+  const policies=saved.policies.map(({id,note,registered,rules})=>{
+    const base={id,note,registered,distances:rules.distances,reference:id===REFERENCE};
+    if(base.reference) return {...base,lookback:null,forward:live.forward,next:live.next,revised:0};
+    const days=saved.days.filter(day=>day.id===id);
+    books.set(id,days.filter(day=>day.phase==='forward'));
+    const part=name=>{
+      const rows=days.filter(day=>day.phase===name);
+      return rows.length?period(rows[0].date,rows.at(-1).date,rows.at(-1).total):null;
+    };
+    const last=days.at(-1), next=last?.next;
+    // Without a run for the newest close the plan on file belongs to a day that is over.
+    return {...base,lookback:part('lookback'),forward:part('forward'),next:next && next.date>=today?next:null,
+      revised:days.filter(day=>day.revision>1).length};
+  });
+  return {status:200,body:{...item,state:'ok',today,checked:saved.checked,policies,
+    gap:live && books.has(FIXED)?difference(books.get(FIXED),live):null}};
+}

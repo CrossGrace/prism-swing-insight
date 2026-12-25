@@ -224,6 +224,7 @@ test('a paper symbol shows its one answer and never reads as a live decision',t=
 async function research(t,ticker,answers) {
   const asked=[];
   globals(t,{...local,fetch:async url=>{
+    if(url.includes('/policy-lab')) return new Response('{}',{status:503});     // tests/gui-policy-lab.test.mjs
     const query=Object.fromEntries(new URL(url,'http://localhost').searchParams);
     asked.push(query.view);
     return answers[query.view]?Response.json({...query,...answers[query.view]}):new Response('{}',{status:503});
@@ -287,7 +288,7 @@ test('research notes put the verdict and the conclusion before the numbers and l
     assert.ok(row.numbers===null || (row.numbers.avgLossPct??-1)<=0 && (row.numbers.mddPct??0)>=0,row.id);
   }
   const {content}=await research(t,'005930',{});
-  const log=content.children[2], cards=()=>log.all().filter(el=>el.tag==='article');
+  const log=content.children.find(el=>el.textContent.startsWith('연구 기록')), cards=()=>log.all().filter(el=>el.tag==='article');
   assert.match(log.shown,/실전에 쓰기로 통과한 방법은 아직 없습니다/);
   assert.equal(cards().length,5);
   log.all().find(el=>/나머지 \d+건 보기/.test(el.textContent) && el.tag==='button').onclick();
