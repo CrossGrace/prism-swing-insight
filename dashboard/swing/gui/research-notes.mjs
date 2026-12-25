@@ -2,6 +2,15 @@
 // numbers는 표의 대표 줄 하나이며, 결과 파일에 없는 값은 null입니다. avgLossPct는 음수, mddPct는 양수, cagrPct는 연 수익률만 적습니다.
 export const studies = [
   {
+    id: "N1225-20",
+    date: "2026-12-25",
+    topic: "계좌 운용",
+    verdict: "방법 확정",
+    question: "여섯 번째 매수 가격에 닿으면 프로그램이 여섯 번째를 사고 곧바로 전부 팝니다. 그 매도는 실제로 얼마에 됩니까?",
+    conclusion: "보통 여섯 번째 매수 가격보다 0.2% 아래에 팔리고, 스무 번에 한 번은 1% 넘게 아래에 팔립니다. 이 값을 넣으면 1년 안에 10%를 잃을 확률은 돈을 100% 넣을 때 21~25%, 75%는 9~11%, 70%는 7~9%, 60%는 4~5%, 50%는 약 2%입니다. 그날 저가에 팔린다고 본 40%는 지나친 걱정이었습니다.",
+    numbers: {"trades":null,"winPct":null,"avgWinPct":null,"avgLossPct":null,"payoff":null,"cagrPct":null,"mddPct":null},
+  },
+  {
     id: "N1225-19",
     date: "2026-12-25",
     topic: "매수 기준",
