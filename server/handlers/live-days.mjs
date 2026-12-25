@@ -12,8 +12,15 @@ const rows=(v,max)=>Array.isArray(v) && v.length<=max?v:[];
 const side=v=>({planned:number(v?.planned),ordered:minute(v?.ordered),price:number(v?.price),minute:minute(v?.minute),
   share:number(v?.share),partial:v?.partial===true,note:text(v?.note)});
 
-function project(day,v) {
+async function load(file,day) {
+  const stat=await lstat(file);
+  if(!stat.isFile() || stat.size>1_000_000 || stat.mode&0o077 || stat.uid!==process.getuid()) throw Error('INVALID_DAILY');
+  const v=JSON.parse(await readFile(file,'utf8'));
   if(v?.date!==day) throw Error('INVALID_DAILY');
+  return v;
+}
+
+function project(day,v) {
   const s=v.share, d=v.paperDiff;
   return {date:day,
     share:s && {orders:count(s.orders),cancels:count(s.cancels),otherOrders:count(s.otherOrders),percent:count(s.percent),
@@ -28,11 +35,11 @@ function project(day,v) {
 export async function liveDays(root,today) {
   const names=(await readdir(root)).filter(d=>/^\d{4}-\d\d-\d\d$/.test(d) && d<=today).sort().reverse().slice(0,DAYS);
   const days=await Promise.all(names.map(async day=>{
-    const file=join(root,day,'daily.json');
     try {
-      const stat=await lstat(file);
-      if(!stat.isFile() || stat.size>1_000_000 || stat.mode&0o077 || stat.uid!==process.getuid()) throw Error('INVALID_DAILY');
-      return project(day,JSON.parse(await readFile(file,'utf8')));
+      const daily=await load(join(root,day,'daily.json'),day);
+      // The comparison with paper comes after the report and is kept next to the dated folders.
+      const later=await load(join(root,'compare',day+'.json'),day).catch(error=>error.code==='ENOENT'?{}:{paperDiff:null});
+      return project(day,{...daily,...later});
     } catch(error) { return error.code==='ENOENT'?null:{date:day,share:null,diff:null}; }
   }));
   return days.filter(Boolean);

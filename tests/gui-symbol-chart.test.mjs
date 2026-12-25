@@ -457,8 +457,13 @@ test('the close reports leave the server without anything but shares, prices and
     await mkdir(join(root,day),{mode:0o700});
     if(value) await writeFile(join(root,day,'daily.json'),typeof value==='string'?value:JSON.stringify(value),{mode});
   };
-  await write('2026-01-05',report('2026-01-05',{percent:'100',hand:[{time:'08:10',step:'상시 승인 입력'},{time:'09:00',step:'주문 0000012345'}]},missed));
+  await write('2026-01-05',report('2026-01-05',{percent:'100',hand:[{time:'08:10',step:'상시 승인 입력'},{time:'09:00',step:'주문 0000012345'}]},{state:'PENDING'}));
   await write('2026-01-06',{date:'2026-01-06',state:'COMPLETE'});
+  // The comparison came later than the report and is kept next to the dated folders.
+  await mkdir(join(root,'compare'),{mode:0o700});
+  const {date,paperDiff}=report('2026-01-05',null,missed);
+  await writeFile(join(root,'compare','2026-01-05.json'),JSON.stringify({date,paperDiff,private:1}),{mode:0o600});
+  await writeFile(join(root,'compare','2026-01-06.json'),'{broken',{mode:0o600});
   await write('2026-01-07','{broken');
   await write('2026-01-08',report('2026-01-08',{},{}),0o644);
   await write('2026-01-09',null);

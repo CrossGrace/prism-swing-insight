@@ -190,14 +190,17 @@ def report(root, session, at, paper=PAPER):
 
 
 def finish(path, at, paper):
-    data = control(path)
-    if data and data.get('date') == path.parent.name and not compared(data):
+    data, day = control(path), path.parent.name
+    later = path.parent.parent/'compare'/f'{day}.json'
+    if data and data.get('date') == day and not compared(data) and not later.exists():
         more = additions(path.parent, 540, paper)
         if compared(more):
-            save(path, {'share': more['share'], **data, 'paperDiff': more['paperDiff'], 'comparedAt': at.isoformat()})
+            save(later, dict(date=day, comparedAt=at.isoformat(), share=data.get('share', more['share']),
+                             paperDiff=more['paperDiff']))
 
 
 def complete(root, at, paper=PAPER):
-    """The paper book closes after the 15:42 report. Add the comparison then, and never write a finished one again."""
+    """The paper book closes after the 15:42 report. Write the comparison then, once, and next to the dated folders:
+    swing_offline_guard stops a switch of the version when anything in those changes."""
     for path in sorted(root.glob('20[0-9][0-9]-*/daily.json'), reverse=True)[:10]:
         judged(lambda: finish(path, at, paper), None)

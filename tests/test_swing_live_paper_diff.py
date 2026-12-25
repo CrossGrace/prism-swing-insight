@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from tools import swing_alert, swing_daily
+from tools import swing_alert, swing_daily, swing_offline_guard
 from tools.swing_paper_diff import paper_diff
 
 DAY, NEXT = '2027-01-05', '2027-01-06'
@@ -191,7 +191,9 @@ def test_a_day_of_another_policy_is_not_compared(root, name, state):
 
 
 def saved(root):
-    return json.loads((root/'live'/DAY/'daily.json').read_text())
+    """The report of the day with the comparison that came later, as the screen reads them."""
+    later = root/'live'/'compare'/f'{DAY}.json'
+    return json.loads((root/'live'/DAY/'daily.json').read_text()) | (json.loads(later.read_text()) if later.exists() else {})
 
 
 def at(time='15:42:00', day=DAY):
@@ -203,6 +205,9 @@ def test_the_comparison_waits_for_the_paper_book_and_is_written_once(root, monke
     live, paper = root/'live', root/'paper'
     ledger(root, [session(), planned(), *order(1), *END])
     swing_daily.report(live, SESSION, at(), paper)
+    write(live/'standing.json', {})
+    (live/'standing.json').chmod(0o600)
+    before = swing_offline_guard.snapshot(live)
     first = saved(root)
     assert first['paperDiff']['state'] == 'PENDING' and first['share']['orders'] == 1 and first['state'] == 'REVIEW'
     book(root, [(DAY, 571, 'buy', BUY1, 10)], low=94_000, status='INTRADAY')
@@ -217,11 +222,12 @@ def test_the_comparison_waits_for_the_paper_book_and_is_written_once(root, monke
     book(root)
     swing_daily.complete(live, at('20:21:00'), paper)
     assert saved(root) == done
+    assert swing_offline_guard.snapshot(live) == before     # a switch of the version may run at the same time
     swing_daily.report(live, SESSION, at('20:30:00'), paper)
     assert saved(root)['paperDiff'] == done['paperDiff'] and saved(root)['comparedAt'] == done['comparedAt']
     monkeypatch.setattr(swing_alert, 'LIVE', live)
     text = swing_alert.daily_review(at('20:31:00'))['daily.review'].splitlines()
-    assert len(text) == 2 and text[1] == 'OCI 모의와 실제가 다릅니다. 모의는 1차 매수, 실제는 미체결(가격은 닿았지만 체결 안 됨).'
+    assert len(text) == 2 and text[0].startswith('[확인] OCI 마감') and text[1] == '[확인] OCI 모의와 실제가 다릅니다. 모의는 1차 매수, 실제는 미체결(가격은 닿았지만 체결 안 됨).'
     assert swing_alert.daily_review(at(day=NEXT)) == {}
 
 
@@ -234,7 +240,7 @@ def test_a_report_of_the_old_version_gets_both_parts_and_keeps_its_own(root):
     new = saved(root)
     assert {k: new[k] for k in old} == old and new['share']['orders'] == 1 and new['paperDiff']['state'] == 'DONE'
     # A day that the paper book skipped will not come any more.
-    write(root/'live'/DAY/'daily.json', old)
+    (root/'live'/'compare'/f'{DAY}.json').unlink()
     book(root, date=NEXT)
     swing_daily.complete(root/'live', at(day=NEXT), root/'paper')
     assert saved(root)['paperDiff']['state'] == 'NO_PAPER'
