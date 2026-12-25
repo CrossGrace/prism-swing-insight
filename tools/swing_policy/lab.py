@@ -39,8 +39,8 @@ def sessions(db, ticker, at):
 def daily(db, ticker, seen, bars):
     """{day: (high, low, close)}. The close is the regular-session close where it was collected separately.
 
-    DB1 leaves the daily bar out on an ex-dividend day. The minutes of that day then give the same three numbers.
-    Without this the average range would be unknown for 14 sessions after every year-end.
+    DB1 leaves out a daily bar that is not confirmed, as on the ex-dividend day 2025-12-29. The minutes of that day
+    then give the same three numbers. Without this the average range would be unknown for the next 14 sessions.
     """
     closes = {}
     if db.execute("SELECT 1 FROM watch.sqlite_schema WHERE name='watch_closes'").fetchone():
