@@ -32,10 +32,10 @@ export const studies = [
     id: "N1225-12",
     date: "2026-12-25",
     topic: "종목 고르기",
-    verdict: "진행 중",
-    question: "강한 업종의 대장주를 들면 다른 업종의 대장주보다 낫습니까?",
-    conclusion: null,
-    numbers: {"trades":null,"winPct":null,"avgWinPct":null,"avgLossPct":null,"payoff":null,"cagrPct":null,"mddPct":null},
+    verdict: "탈락",
+    question: "최근 6~12개월 동안 강했던 업종에서 가장 큰 회사(대장주)를 들고 있으면, 다른 업종의 대장주보다 다음 한 달이 낫습니까?",
+    conclusion: "낫다는 증거가 없습니다. 2021~2023년에는 강한 업종의 대장주가 오히려 더 나빴고, 2024년부터는 더 좋았습니다. 두 결과가 서로 지워서 업종을 고른 덕은 우연과 구별되지 않았습니다. 12가지 방법 모두 2021~2023년에 손실이었고, 가장 크게 번 거래 10건을 빼면 모두 손실입니다. 가장 많이 빠졌을 때의 손실도 39~77%로 목표 15%보다 훨씬 컸습니다.",
+    numbers: {"trades":52,"winPct":30.8,"avgWinPct":36.4,"avgLossPct":-11.3,"payoff":3.23,"cagrPct":7.4,"mddPct":67.1},
   },
   {
     id: "N1225-11",
@@ -268,7 +268,7 @@ export const studies = [
     topic: "매수 간격",
     verdict: "신호만",
     question: "첫 매수 거리, 매수 간격, 익절 폭을 바꾸면 지금 방식보다 나아집니까?",
-    conclusion: "값만 바꾼 30가지 중 기준을 모두 채운 것은 없었습니다. 다만 주가가 200일 평균보다 높을 때만 사면 시험한 16가지 모두에서 계좌가 줄어드는 폭이 작아졌고, 우연과 구별되지는 않아 안전장치 후보로만 봅니다.",
+    conclusion: "값만 바꾼 30가지 중 기준을 모두 채운 것은 없었습니다. 다만 주가가 200일 평균보다 높을 때만 사면 시험한 16가지 모두에서 계좌가 줄어드는 폭이 작아졌고, 우연과 구별되지는 않아 덜 잃는 장치로만 봅니다.",
     numbers: {"trades":2814,"winPct":56.8,"avgWinPct":5.7,"avgLossPct":-3.5,"payoff":1.66,"cagrPct":0.2,"mddPct":13.2},
   },
   {
