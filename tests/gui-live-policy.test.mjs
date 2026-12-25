@@ -965,6 +965,38 @@ test('a connected feed without a price is calm only before the opening',async t=
   assert.deepEqual([(await quote('09:01:00')).value,(await quote('09:01:00')).tone],['확인 안 됨','warn']);
 });
 
+test('a day without buying and without shares is told as such, and nothing else is hidden behind it',async t=>{
+  const {put,load,at,plan}=await planFiles(t);
+  const before='2026-12-21';
+  const last=(change={})=>put('live/'+before+'/status.json',{...live(change),date:before,at:before+'T15:32:00+09:00'});
+  const refused=(...ids)=>put('live/'+today+'/preflight.json',preflight({decision:'NO_GO',at:kst('08:50:00'),
+    checks:preflight().checks.map(c=>ids.includes(c.id)?{...c,ok:false,reason:'이유'}:c)}));
+  put('feed/latest.json',feed());
+  plan(); last(); refused('events');
+  for(const clock of ['08:52:00','10:30:15']) {
+    at(clock);
+    const {view}=await load();
+    assert.deepEqual([view.mode.key,view.mode.label,view.preflight.value,view.preflight.tone],['WAITING','쉬는 날','새로 사지 않는 날',''],clock);
+    assert.match(view.mode.text,/새로 사지 않기로 정한 날.*주문 프로그램도 쉽니다/);
+    assert.equal(view.plan.buying,false);
+    assert.match(view.plan.notes.join(),/아래 가격에 새로 사지 않습니다/);
+    assert.doesNotMatch(view.mode.text+view.next.text+view.todo.text,/확인 안 됨|상태를 확인|주문합니다/);
+  }
+  // Another failed check is no planned rest and keeps its color.
+  refused('events','disk');
+  let {view}=await load();
+  assert.deepEqual([view.mode.label,view.preflight.value,view.preflight.tone,view.todo.tone],['쉬는 중','실행 금지','bad','warn']);
+  assert.match(view.mode.text,/통과하지 못해/);
+  assert.equal(view.plan.buying,false);
+  // Shares, a passed preflight or no preflight: a silent executor is still a fault.
+  last({position:{qty:5,avg:190000,stage:1,stopPrice:null,day:1}});
+  refused('events');
+  assert.equal((await load()).view.mode.label,'확인 안 됨');
+  last();
+  put('live/'+today+'/preflight.json',preflight());
+  assert.equal((await load()).view.mode.label,'확인 안 됨');
+});
+
 // The saved health answer carries the exchange calendar of the day.
 const calendar=(day,trading,previous,next,more={})=>({date:day,session:trading,calendarUnknown:false,
   observation:{calendar:{day,previous,next,open:null,close:null}},...more});
