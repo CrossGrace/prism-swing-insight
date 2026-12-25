@@ -31,15 +31,25 @@ export function terms(p,anchor) {
 }
 
 // R6 and R7 write into the ledger book of R5 and trade the same morning plan, but the sixth price sells everything and the
-// last day ends in the closing auction. See tools/swing_live_r6.py. R7 has its own money, read from its rules, and
-// keeps winners longer: FIRST_LOOK and LAST_DAY of tools/swing_live_r7.py.
+// last day ends in the closing auction. See tools/swing_live_r6.py. R7 keeps winners longer: FIRST_LOOK and LAST_DAY of
+// tools/swing_live_r7.py. A held plan carries its money. For the plan of this morning it is read from those rules, and a
+// folder without them shows no plan instead of the weights of the AI.
 const r6=p=>({...p,stages:p.stages.slice(0,5),total:p.total-p.stages[5].weight,stopFrom:1,sellAll:p.stages[5].price});
-const money=/^MONEY = \(([\d, ]+)\)/m.exec(readFileSync(new URL('../../tools/swing_live_r7.py',import.meta.url),'utf8'))[1].split(',').map(Number);
-const r7=p=>({...r6(p),stages:p.stages.slice(0,5).map((s,i)=>({...s,weight:money[i]})),total:money.reduce((a,b)=>a+b),
-  targets:[],hold:10,exitAt:'close',winnersUntil:40});
+const r7=p=>({...r6(p),targets:[],hold:10,exitAt:'close',winnersUntil:40});
 const adapt={r6,r7};
+function money(plan) {
+  try {
+    const rules=readFileSync(new URL('../../tools/swing_live_r7.py',import.meta.url),'utf8');
+    const percent=[.../^MONEY = \(([\d, ]+)\)/m.exec(rules)[1].split(',').map(Number),0];
+    return {...plan,stages:plan.stages.map((s,i)=>({...s,weight:percent[i]})),total:percent.reduce((a,b)=>a+b)};
+  } catch { return null; }
+}
 export const bookOf=policy=>policy in adapt?'r5':policy;
-export const planOf=(policy,plan)=>policy in adapt && plan.state==='ok'?adapt[policy](plan):plan;
+export function planOf(policy,plan) {
+  if(!(policy in adapt) || plan.state!=='ok') return plan;
+  const own=policy==='r7'?money(plan):plan;
+  return own?adapt[policy](own):{state:'invalid'};
+}
 
 function opinion(v,text) {
   const a=v.answer, name=[/astra/i.test(v.model)?'Astra':/luna/i.test(v.model)?'Luna':'AI',text(v.effort,16)].filter(Boolean).join(' ');
