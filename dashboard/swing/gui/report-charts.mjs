@@ -320,7 +320,7 @@ export function startLines(ui,box,{months,rows,title,zero}) {
 }
 
 export function paths(ui,box,{id,name,months,bands}) {
-  const fig=figure(ui,box,'paths',name+': 100으로 시작한 계좌 500개의 5년 반',250,{id}), {svg,w}=fig, left=34, right=w-8, top=10, bottom=216;
+  const fig=figure(ui,box,'paths',name+': 100으로 시작한 계좌들이 지나온 길',250,{id}), {svg,w}=fig, left=34, right=w-8, top=10, bottom=216;
   // The same scale for every policy, unless one leaves it, so that switching between them compares.
   const low=Math.min(60,...bands.p10), high=Math.max(145,...bands.p90), X=i=>left+4+i/Math.max(1,months.length-1)*(right-left-4), Y=n=>top+(high-n)/(high-low)*(bottom-top);
   grid(svg,ticks(low,high),Y,left,right,n=>num(n),100);
@@ -351,7 +351,7 @@ export function trades(ui,box,{rows}) {
     draw(svg,'text',{x:mid-down-6,y:y+39,'text-anchor':'end',class:'rc-value'},signed(t.avgLoss));
     draw(svg,'text',{x:mid+up+6,y:y+39,class:'rc-value'},signed(t.avgWin));
     draw(svg,'line',{x1:mid,x2:mid,y1:y+24,y2:y+46,class:'rc-zero'});
-    items.push({x:mid,y:y+35,box:[mid-1-down,y+26,down+up+2,18],title:name,lines:[[pct(t.win),'이긴 거래의 비율',id],[signed(t.avgWin),'이긴 거래의 평균'],[signed(t.avgLoss),'진 거래의 평균'],[num(t.payoff)+'배','이익이 손실의(손익비)']]});
+    items.push({x:mid,y:y+35,box:[mid-1-down,y+26,down+up+2,18],title:name,lines:[[pct(t.win),'이긴 거래의 비율',id],[signed(t.avgWin),'이긴 거래의 평균'],[signed(t.avgLoss),'진 거래의 평균'],[num(t.payoff),'손익비(평균 이익 ÷ 평균 손실)']]});
   });
   explore(ui,fig,items,{weight:[0,1]});
   numbers(ui,fig,['방식','승률','건수','평균 이익','평균 손실','손익비','한 해에'],rows.map(({name,s:{trades:t}})=>[name,pct(t.win),num(t.n,'건'),signed(t.avgWin),signed(t.avgLoss),num(t.payoff),num(t.perYear,'번')]));
