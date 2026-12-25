@@ -66,8 +66,8 @@ test('watch publication follows enrollment, isolates issuers, revisions and priv
     }
   }
   const list=async()=>(await (await get('snapshot?view=watchlist')).json()).items.sort((a,b)=>a.ticker.localeCompare(b.ticker));
-  assert.deepEqual(await list(),[{ticker:'010060',name:'OCI홀딩스',error:'missing',close:null,regular:null,change:null,date:null,line:[],paper:null},
-    {ticker,name,error:null,close:2,regular:null,change:null,date:'2025-01-02',line:[2],paper:null}]);
+  assert.deepEqual(await list(),[{ticker:'010060',name:'OCI홀딩스',error:'missing',close:null,regular:null,change:null,basis:null,date:null,line:[],paper:null},
+    {ticker,name,error:null,close:2,regular:null,change:null,basis:null,date:'2025-01-02',line:[2],paper:null}]);
   // The daily close may be an after-hours trade, so a different regular close of the same day is sent too.
   for(const [daily,regular] of [[{regularClose:1.5},1.5],[{regularClose:2},null],[{},null]]) {
     save(ticker+'/prices',{...row,daily:{...row.daily,...daily}});
@@ -89,6 +89,35 @@ test('watch publication follows enrollment, isolates issuers, revisions and priv
   assert.equal((await (await get(summary.replace(ticker,'010120'))).json()).watch.name,'LS ELECTRIC');
   save('symbols',{'../':'bad'});
   assert.equal((await get('watchlist')).status,503);
+});
+
+test('every page compares a day with the regular close of the day before, and says so when it cannot',async t=>{
+  const {DatabaseSync}=await import('node:sqlite');
+  const {lastChange,regularResults}=await import('../server/handlers/watch-summary.mjs');
+  const state=mkdtempSync(join(tmpdir(),'regular-')), root=join(state,'prism-watchlist'), summary=join(state,'prism-agent-db1/stores/summary');
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const bars=[{day:'2026-01-06',close:112},{day:'2026-01-05',close:104}], daily={through:'2026-01-06',regularClose:110};
+  const book={'2026-01-06':{change:7,fills:1},'2026-01-05':{change:3,fills:0}};
+  // Without the daily summary only the two daily bars are left.
+  assert.deepEqual(await lastChange(root,'012345',daily,bars),{regular:110,change:100*(112/104-1),basis:'bars'});
+  assert.deepEqual(await regularResults(root,'012345',book),
+    {'2026-01-06':{change:7,fills:1,basis:'1519'},'2026-01-05':{change:3,fills:0,basis:'1519'}});
+  mkdirSync(summary,{recursive:true});
+  const db=new DatabaseSync(join(summary,'summary.sqlite3'));
+  t.after(()=>db.close());
+  db.exec('CREATE TABLE latest(symbol,day,body)');
+  const save=(day,price)=>db.prepare('INSERT INTO latest VALUES(?,?,?)').run('012345',day,JSON.stringify({price}));
+  save('2026-01-05',{close:100,change:null});
+  // The evening summary has not reached the last day: its regular close, or the running price, against the regular close before.
+  const last=async(price=daily,rows=bars)=>{const r=await lastChange(root,'012345',price,rows);return [r.regular,Math.round(r.change*100)/100,r.basis];};
+  assert.deepEqual(await last(),[110,10,'regular']);
+  assert.deepEqual(await last({through:'2026-01-05',regularClose:100}),[null,12,'regular']);
+  assert.deepEqual(await lastChange(root,'012345',{},[{day:'2026-01-06',close:20},bars[1]]),{regular:null,change:null,basis:null});     // a split
+  save('2026-01-06',{close:109,change:9});
+  assert.deepEqual(await last(),[109,9,'regular']);
+  assert.deepEqual(await regularResults(root,'012345',book),
+    {'2026-01-06':{change:9,fills:1,basis:'regular'},'2026-01-05':{change:3,fills:0,basis:'1519'}});
+  assert.deepEqual(await lastChange(root,'999999',null,[bars[0]]),{regular:null,change:null,basis:null});
 });
 
 test('archived graph requires matching minute bytes, issuer, inventory, cash and settlements',async t=>{

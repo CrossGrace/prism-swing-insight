@@ -4,7 +4,7 @@ import {dirname,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {locate,newest} from '../../tools/db1_locate.mjs';
 import {liveDays} from './live-days.mjs';
-import {registry} from './watch-summary.mjs';
+import {lastChange,registry,savedPrices} from './watch-summary.mjs';
 import {paperState} from './selected-paper.mjs';
 import {TICKER as LIVE_TICKER,liveRun} from './live-run.mjs';
 import {heldPlan,todayPlan} from './r5-plan.mjs';
@@ -200,7 +200,9 @@ export async function symbolChart(root,query,{env=process.env,trusted=false,now=
   if(!minutesFrom) missing.push({part:'minutes',reason:'EMPTY'});
   const paper=await paperState(root,ticker).catch(()=>null);
   if(!paper) missing.push({part:'paper',reason:'EMPTY'});
+  const bars=(daily?.rows??[]).slice(-2).reverse().map(row=>({day:row[0],close:row[4]}));
+  const last=bars.length?await lastChange(root,ticker,(await savedPrices(root,item).catch(()=>null))?.daily,bars):null;
   const own=ticker===LIVE_TICKER?await live(env,trusted,now).catch(()=>({state:'invalid'})):null;
-  return {status:200,body:{...item,daily,minutesFrom,paper:paper && {policy:paper.policy,revision:paper.revision,
+  return {status:200,body:{...item,daily,last,minutesFrom,paper:paper && {policy:paper.policy,revision:paper.revision,
     items:paper.items.filter(row=>row.book || row.policy===paper.policy)},live:own,missing}};
 }

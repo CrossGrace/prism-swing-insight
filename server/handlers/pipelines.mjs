@@ -36,7 +36,7 @@ export const jobs = [
   ['pre','final','watch@preopen','모의투자 최종 대조','시세와 모의 계획이 갖춰졌는지 확인합니다.',noOrder+'모의투자 결과를 믿기 전에 빠진 항목을 확인하십시오.',{side:true,session:true}],
   ['day','feed','oci-feed','실시간 시세 수신','OCI의 체결가와 호가를 장 마감까지 받습니다.',
     '시세가 끊긴 동안에는 사고파는 주문이 나가지 않습니다. 손절도 늦어질 수 있습니다.',{session:true}],
-  ['day','dbfeed','db1-feed','시세를 DB1에 기록','실시간 시세와 수급을 연구용 기록으로 남깁니다.',noOrder+'멈춘 동안의 체결 기록이 DB1에서 빠집니다.'],
+  ['day','dbfeed','db1-feed','시세를 DB1에 기록','실시간 시세와 수급을 연구용 기록으로 남깁니다.',noOrder+'멈춘 동안의 체결 기록이 DB1에서 빠집니다.',{weekday:true}],
   ['day','live','oci-live','OCI 주문 실행기','정한 가격에 실제 돈으로 사고, 기한과 손절에 맞춰 팝니다.',
     '멈춰 있으면 사고파는 주문이 모두 나가지 않습니다. 증권사 앱에서 잔고와 미체결 주문을 확인하십시오.',{order:true,session:true}],
   ['day','sync','watch@sync','관심종목 시세 저장','OCI, 에스엘, 삼성전자의 일봉과 분봉을 채웁니다.',
@@ -292,7 +292,9 @@ export function dayTable({timers,services,runs,cal,since,now}) {
     return {id:job.id,group:job.group,name:job.name,purpose:job.purpose,impact:job.impact,order:!!job.order,side:!!job.side,
       windows:!!job.windows,unit:job.unit.slice(6,-8),schedule:plan?.label ?? null,every:plan?.every ?? null,
       time:times.find(t=>t>=from) ?? times[0] ?? null,state,reason,at:result?.at ?? null,end:result?.end ?? null,
-      next:plan?.every ? null : next,rests:!!job.session && closed(today)===true,runs:real.slice(-5).reverse()};
+      next:plan?.every ? null : next,rests:!!job.session && closed(today)===true,
+      // Started on every weekday. On a closed one it only waits, because no price arrives.
+      idle:!!job.weekday && closed(today)===true && state==='running',runs:real.slice(-5).reverse()};
   }
   const rows = [...jobs,...extra].map(view);
   const order = r => (r.side?1:0)+(r.time??'99');

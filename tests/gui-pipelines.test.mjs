@@ -148,6 +148,17 @@ test('running now, an end that nobody recorded and a refused version',()=>{
   assert.match(refused.job.feed.reason,/승인한 것과 달라/);
 });
 
+test('the recorder of every weekday waits on a closed day and works on a trading day',()=>{
+  const seen=(cal,now)=>{
+    const day=now.slice(0,10), started=at(day+'T08:47:00');
+    return table({cal,now,timers:[timer('db1-feed',[weekdays('08:47')])],lines:[line('db1-feed',day+'T08:47:00','start')],
+      services:'Id=prism-db1-feed.service\nActiveState=active\nResult=success\nExecMainStatus=0\nExecMainStartTimestamp=@'+started/1000+'\nExecMainExitTimestamp='}).job;
+  };
+  const closed=seen(holiday,'2026-12-25T10:00:00');
+  assert.deepEqual([closed.dbfeed.state,closed.dbfeed.idle,closed.feed.idle],['running',true,false]);
+  assert.equal(seen(monday,'2026-12-28T10:00:00').dbfeed.idle,false);
+});
+
 test('raw output, paths and unknown words never leave the server',()=>{
   const lines=[];
   for (const [job,text] of [['oci-r5','token=secret'],['kis-titles','FileNotFoundError: /home/private/plan.json'],

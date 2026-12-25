@@ -272,8 +272,9 @@ def verify(root):
                 rows=page.locator('.symbol-row')
                 expect(rows).to_have_count(3)
                 expect(rows.last).to_contain_text('모의투자 기록 없음')
-                # The stored daily close may hold an after-hours trade, so the regular close stands beside it.
-                expect(rows.last).to_contain_text('시간외 거래 포함 · 정규장 종가 12,345원')
+                # The regular close stands first. The stored daily close may hold an after-hours trade and is named so.
+                expect(rows.last.locator('.symbol-price b')).to_have_text('12,345원')
+                expect(rows.last).to_contain_text('시간외 포함 마지막 가격')
                 assert min(rows.locator('.symbol-name').evaluate_all('els=>els.map(e=>e.offsetWidth)'))>=100
                 del registry[ticker]
                 save('symbols.json',registry)

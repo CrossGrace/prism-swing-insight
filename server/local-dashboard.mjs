@@ -14,7 +14,7 @@ import marketIntelligence from './handlers/market-intelligence.mjs';
 import pointBReplay from './handlers/point-b-replay.mjs';
 import minuteDataset from './handlers/minute-dataset.mjs';
 import simulationRuns from './handlers/simulation-runs.mjs';
-import {registry,watchRows,watchSnapshot} from './handlers/watch-summary.mjs';
+import {registry,regularResults,watchRows,watchSnapshot} from './handlers/watch-summary.mjs';
 import {guiSnapshot} from './handlers/gui-snapshot.mjs';
 import {liveControl,canChange} from './handlers/live-policy.mjs';
 import {attachLive,calendarToday,decisionDays} from './handlers/live-run.mjs';
@@ -193,6 +193,7 @@ export function createLocalDashboardServer() {
           result.body.decisionModel=modelSnapshot(process.env.PRISM_WATCH_ROOT,!!process.env.PRISM_PAPER_PYTHON,result.body.ticker);
         if (result.status===200 && result.body.view==='agentic-decision') {
           const state=await paperDecision(process.env.PRISM_WATCH_ROOT,result.body.ticker);
+          if (state?.results) state.results=await regularResults(process.env.PRISM_WATCH_ROOT,result.body.ticker,state.results);
           if (state) result.body.paperDecision=state;
           result.body.today=new Date(Date.now()+32400000).toISOString().slice(0,10);
           result.body.calendar=await calendarToday();

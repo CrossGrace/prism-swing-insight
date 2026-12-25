@@ -84,9 +84,12 @@ function pastDays(add,box,days,results) {
       opinionCards(add,item,[{...day.extra,name:'장전 판단'}]);
     } else add(item,'p',day.reason??'확인된 판단이 없습니다.');
     if(answered(day.extra) && day.inputs) add(item,'small','08:40 자료: '+inputText(day.inputs));
-    if(r) add(item,'small','결과는 모의 '+r.policy.toUpperCase()+' 체결 수와 전 거래일 15:19 대비 등락입니다.');
+    if(r) add(item,'small','체결 수는 모의 '+r.policy.toUpperCase()+' 기준입니다.');
   };
   days.slice(0,10).forEach(row);
+  const early=days.filter(day=>results?.[day.date] && results[day.date].basis!=='regular').map(day=>day.date.slice(5).replace('-','/'));
+  add(box,'small','등락은 정규장 종가를 전날 정규장 종가와 비교한 값입니다.'+
+    (early.length?' '+early.slice(0,3).join(', ')+(early.length>3?' 등 '+early.length+'일':'')+'은 정규장 종가 기록이 없어 전 거래일 15:19 가격과 비교했습니다.':''));
   if(days.length>10) {
     const more=add(box,'button','이전 '+(days.length-10)+'일 더 보기');
     more.type='button';

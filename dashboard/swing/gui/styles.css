@@ -547,7 +547,9 @@ button.header-status { display:flex; align-items:center; gap:9px; min-width:0; m
 .sym-facts b.buy { color:#b8323a; }
 .sym-facts b.sell { color:#215eb4; }
 .sym-curve[data-day] .chart-read { display:none; }
-.sym-table { overflow-x:auto; }
+.sym-table { overflow-x:auto; /* a shadow on the side that hides more columns */
+  background:linear-gradient(90deg,#fff 40%,transparent) 0/28px 100% local, linear-gradient(270deg,#fff 40%,transparent) 100%/28px 100% local,
+    linear-gradient(90deg,#15392f33,transparent) 0/12px 100%, linear-gradient(270deg,#15392f33,transparent) 100%/12px 100%; background-repeat:no-repeat; }
 .sym table { width:100%; border-collapse:collapse; font-size:13px; font-variant-numeric:tabular-nums; white-space:nowrap; text-align:right; }
 .sym :is(th,td) { padding:8px; border-bottom:1px solid #e8edea; }
 .sym :is(th,td):first-child { padding-left:0; text-align:left; }
@@ -580,9 +582,16 @@ button.header-status { display:flex; align-items:center; gap:9px; min-width:0; m
   .sym :is(th,td) { padding:8px 4px; }
   .sym :is(th,td):last-child { padding-right:0; }
   .sym td a { display:inline-flex; min-height:44px; align-items:center; }
+  /* one day takes two lines, under a heading of the same two lines */
+  .day-pairs :is(thead,tbody), .sym .day-pairs { display:block; }
+  .day-pairs tr { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.05fr) minmax(0,.74fr) minmax(0,1.04fr); gap:3px 4px; padding:7px 0; border-bottom:1px solid #e8edea; }
+  .sym .day-pairs :is(th,td) { padding:0; border:0; }
+  .sym .day-pairs td { font-weight:400; }
+  .day-pairs :is(th,td):nth-child(5) { text-align:left; }
 }
 /* large text on a phone leaves about 300px */
 @media(max-width:345px) {
   .plan-table :is(th,td) { padding:7px 2px; font-size:12px; }
   .plan-table thead th:nth-child(n+2) { white-space:normal; word-break:keep-all; }
+  .sym .day-pairs { font-size:11px; }
 }

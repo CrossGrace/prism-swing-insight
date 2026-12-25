@@ -1,6 +1,6 @@
 // Local watchlist publication only. Never dispatch collectors or share DB reader credentials.
 import {lstat, readFile, readdir} from 'node:fs/promises';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {modelLabel} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
@@ -122,20 +122,59 @@ async function companyHistory(dir,item) {
   return result;
 }
 
+// {day: {close,change}} of the regular session from the daily summary (tools/symbol_days.py). Empty without a summary.
+export async function regularCloses(root,ticker,days) {
+  const file=join(dirname(root),'prism-agent-db1/stores/summary/summary.sqlite3');
+  let db;
+  try {
+    if(!(await lstat(file)).isFile()) return new Map();
+    db=new DatabaseSync(file,{readOnly:true,timeout:1000});
+    return new Map(db.prepare(`SELECT day,body->>'$.price.close' AS close,body->>'$.price.change' AS change FROM latest
+      WHERE symbol=? AND day IN (SELECT value FROM json_each(?))`).all(ticker,JSON.stringify(days))
+      .filter(r=>r.close>0).map(({day,close,change})=>[day,{close,change}]));
+  } catch { return new Map(); }
+  finally { db?.close(); }
+}
+
+// Every page compares a day in one way: against the regular close of the trading day before. `regular` is the regular close
+// of the day itself, null while nobody knows it. Without the earlier regular close only two daily bars are left ('bars').
+export async function lastChange(root,ticker,daily,[now,before]) {
+  const closes=await regularCloses(root,ticker,[now.day,before?.day].filter(Boolean)), known=closes.get(now.day);
+  const regular=known?.close??(daily?.through===now.day?daily.regularClose:null)??null;
+  if(known) return {regular,change:known.change,basis:known.change===null?null:'regular'};
+  const prior=closes.get(before?.day)?.close, base=prior??before?.close, change=base?100*((prior && regular || now.close)/base-1):null;
+  // Beyond the daily price limit the two prices are on different scales, as after a split.
+  if(change===null || Math.abs(change)>32) return {regular,change:null,basis:null};
+  return {regular,change,basis:prior?'regular':'bars'};
+}
+
+// The result of a day beside a decision. It keeps the 15:19 comparison of the paper book until the regular close is saved.
+export async function regularResults(root,ticker,results) {
+  const closes=await regularCloses(root,ticker,Object.keys(results));
+  return Object.fromEntries(Object.entries(results).map(([day,r])=>{
+    const change=closes.get(day)?.change;
+    return [day,Number.isFinite(change)?{...r,change,basis:'regular'}:{...r,basis:'1519'}];
+  }));
+}
+
+export async function savedPrices(root,item) {
+  const saved=await json(join(root,item.ticker),'prices');
+  if((saved.symbol??saved.ticker)!==item.ticker || saved.decisionEligible!==false || saved.synthetic) throw Error('INVALID_PUBLICATION');
+  return prices(saved);
+}
+
 // One row per symbol: the last daily close and the line of the last 60 sessions.
 export async function watchRows(root) {
   return Promise.all((await registry(root)).map(async item=>{
-    const row={...item,error:null,close:null,regular:null,change:null,date:null,line:[]};
+    const row={...item,error:null,close:null,regular:null,change:null,basis:null,date:null,line:[]};
     try {
-      const saved=await json(join(root,item.ticker),'prices');
-      if((saved.symbol??saved.ticker)!==item.ticker || saved.decisionEligible!==false || saved.synthetic) throw Error('INVALID_PUBLICATION');
-      const p=prices(saved), bars=(await charts(root,item.ticker,p,true))?.['1d'] ?? [];
+      const p=await savedPrices(root,item), bars=(await charts(root,item.ticker,p,true))?.['1d'] ?? [];
       const line=bars.slice(0,60).reverse().map(b=>b.payload.close);
       if(p.status==='ERROR') row.error='collect';
       if(!line.length) return {...row,error:'missing'};
       // The daily close may be an after-hours trade. The regular close is sent beside it when the two differ.
-      const regular=p.daily.through===bars[0].day && p.daily.regularClose!==line.at(-1)?p.daily.regularClose:null;
-      return {...row,line,regular,date:bars[0].day,close:line.at(-1),change:line.length>1?100*(line.at(-1)/line.at(-2)-1):null};
+      const last=await lastChange(root,item.ticker,p.daily,bars.map(b=>({day:b.day,close:b.payload.close})));
+      return {...row,line,...last,regular:last.regular===line.at(-1)?null:last.regular,date:bars[0].day,close:line.at(-1)};
     } catch { return {...row,error:'missing'}; }
   }));
 }

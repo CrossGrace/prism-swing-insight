@@ -345,7 +345,7 @@ function quoteView(feed,now,inSession,resting) {
   const {price,receivedAt,tradeAt,connected}=feed;
   const lastAt=receivedAt??tradeAt;
   const last=price && lastAt?'마지막 값 '+money(price)+' · '+stampText(lastAt,now):'받은 가격이 없습니다.';
-  const rate=Number.isFinite(feed.changePct)?' · 전일 대비 '+num(feed.changePct,'%',true):'';
+  const rate=Number.isFinite(feed.changePct)?' · 전날 종가 대비 '+num(feed.changePct,'%',true):'';
   if(closingTrade(feed,now))return {value:money(price),price,tone:'',current:false,
     note:'장 마감 · 마지막 체결 '+kstTime(Date.parse(tradeAt)).clock+rate};
   if(waitingForClose(feed,now))return {value:'마감 동시호가',tone:'',current:false,
@@ -456,7 +456,12 @@ export function liveView(run,now) {
   const missed=calendarOf(run,today)?.previous;
   if(resting && missed>s.date) warnings.push('직전 거래일 '+dayText(missed)+'의 실행 기록이 없습니다. 마지막 기록은 '+dayText(s.date)+'입니다.');
   if(s?.policy==='one-share-test') warnings.push('OCI 1주 시험입니다.');
+  // After the close every order of the day has ended, so a leftover order asks for nothing any more.
+  const stop=fresh?buyStop(now<close?s:{...s,buyBlocks:s.buyBlocks?.filter(k=>k!=='FOREIGN_ORDER')??null}):buyStop(null);
+  const buying=fresh && s.mode==='LIVE' && now<close;
   if(run?.restricted) {
+    if(buying) mode.text=stop.loss??stop.text??mode.text;
+    warnings.push(...stop.tasks.map(([what])=>what));
     view.notes.push('이 연결에서는 보유 내역, 손익과 상세 사유를 표시하지 않습니다. PC의 로컬 화면에서 확인하십시오.');
     if(s?.mode==='HALTED') view.halt={reason:'새 주문을 멈췄습니다.',stamp:s.halt?.at?stampText(s.halt.at,now):unknown};
     return view;
@@ -517,14 +522,11 @@ export function liveView(run,now) {
       text:left===null?(limit===null?'한도 '+unknown:'한도 '+money(limit)+' · 손익 '+unknown):
         used===0?(resting && key==='day'?lastDay+'에 잃은 돈이 없습니다.':'아직 잃은 돈이 없습니다.'):'한도 '+money(limit)+(resting && key==='day'?' · '+lastDay+' 기준':'')+' ·',result});
   }
-  // After the close every order of the day has ended, so a leftover order asks for nothing any more.
-  const stop=fresh?buyStop(now<close?s:{...s,buyBlocks:s.buyBlocks?.filter(k=>k!=='FOREIGN_ORDER')??null}):buyStop(null);
-  if(fresh && s.mode==='LIVE' && now<close) {
+  if(buying) {
     const rest=p.held && s.lastReconcile.ok===true && !stop.calm?' 가진 주식은 계속 관리합니다.':'';
     if(/total/i.test(limits.hit)) mode.text='더는 새로 사지 않습니다.'+(p.held?' 가진 주식을 모두 파는 주문을 냅니다.':'');
     else if(limits.hit) mode.text='오늘은 새로 사지 않습니다.'+(p.held?' 가진 주식은 계속 관리합니다.':'');
-    else if(stop.tasks.length) mode.text='새 매수를 멈췄습니다.'+rest;
-    else if(stop.calm) mode.text=stop.calm;
+    else if(stop.text) mode.text=stop.text+(stop.tasks.length?rest:'');
   }
   view.stop=stop.tasks[0]?.[1]??null;
   if(limits.hit) view.hit=/day/i.test(limits.hit)?(resting?lastDay+'에':'오늘')+' 하루 손실 한도에 닿았습니다.':/total/i.test(limits.hit)?'누적 손실 한도에 닿았습니다.':
@@ -568,13 +570,19 @@ const buyStops={
   DATE:['오늘은 새로 사지 않기로 정한 날입니다.'],
   SELLING:['가진 주식을 파는 중이라 새로 사지 않습니다.'],
   EXITED:['오늘 모두 팔아 더 사지 않습니다.'],
+  PRIVATE:['지금은 새로 사지 않습니다. 이유는 PC의 로컬 화면에서 확인하십시오.'],
 };
+// The card with amounts reads these two from the limits. A reader without amounts has only the word.
+const lossStops={TOTAL_LOSS:'누적 손실 한도에 닿아 더는 새로 사지 않습니다.',DAY_LOSS:'하루 손실 한도에 닿아 오늘은 새로 사지 않습니다.'};
 function buyStop(s) {
-  if(s?.mode!=='LIVE' && s?.mode!=='DRY_RUN' || s.halt) return {tasks:[],calm:null,any:false};
+  if(s?.mode!=='LIVE' && s?.mode!=='DRY_RUN' || s.halt) return {tasks:[],calm:null,text:null,loss:null,any:false};
   // A live record without the list cannot tell that buying is open.
   const codes=s.buyBlocks?s.buyBlocks.filter(k=>k!=='NOT_ARMED' || s.armed===true):s.mode==='LIVE'?['MISSING']:[];
   const found=Object.keys(buyStops).filter(k=>codes.includes(k)).map(k=>buyStops[k]);
-  return {tasks:found.filter(row=>row[1]),calm:found.find(row=>!row[1])?.[0]??null,any:found.length>0};
+  const tasks=found.filter(row=>row[1]), calm=found.find(row=>!row[1])?.[0]??null;
+  const loss=lossStops[Object.keys(lossStops).find(k=>codes.includes(k))]??null;
+  return {tasks,calm,loss,any:found.length>0 || !!loss,
+    text:codes[0]==='MISSING'?'새로 살 수 있는 상태인지 확인이 필요합니다.':tasks.length?'새 매수를 멈췄습니다.':calm};
 }
 
 // The fixed clock times of a trading day. A weekday that nobody confirmed keeps its "if".
