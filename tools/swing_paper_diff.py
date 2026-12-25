@@ -13,7 +13,8 @@ FAR = .5            # percent between the two prices that needs attention
 THROUGH = .999      # the paper book needs a trade this far below a buy price (tools/r5_paper.mjs)
 SOLD = dict(TARGET='목표가', STOP='손절', EMERGENCY_STOP='비상 손절', TIME='보유 기한', TOTAL_LOSS='누적 손실 한도')
 BLOCKED = (('HALTED', '정지 상태'), ('NOT_ARMED PREFLIGHT SYSTEM APPROVAL_ERROR UNTRACKED_FILES', '사전 점검에서 막힘'),
-           ('DAY_LOSS TOTAL_LOSS', '손실 한도에 걸림'), ('DECISION DATE MA200 MA200_UNKNOWN HOLD_ONLY', '오늘은 매수 보류'),
+           ('DAY_LOSS TOTAL_LOSS', '손실 한도에 걸림'),
+           ('REBASED', '거래소 기준가가 어제 종가와 크게 다름'), ('DECISION DATE MA200 MA200_UNKNOWN HOLD_ONLY', '오늘은 매수 보류'),
            ('FOREIGN_ORDER', '프로그램 밖의 주문이 있어 멈춤'), ('EXITED SELLING', '이미 팔았거나 파는 중'),
            ('BUY_REJECTED EXECUTOR_ERROR PNL_UNKNOWN REVIEWED', '실행기가 매수를 멈춤'),
            ('FEED VI_OR_HALT UNRECONCILED ORDER_UNKNOWN', '시세나 잔고 확인을 기다림'))
