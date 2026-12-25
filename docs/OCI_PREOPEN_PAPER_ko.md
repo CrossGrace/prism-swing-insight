@@ -16,8 +16,8 @@
 ```sh
 umask 077
 python3 -m pytest -q tests/test_oci_preopen.py
-timeout 180 python3 -m tools.oci_preopen_snapshot "$SNAPSHOT" "$SHA256" "$PRIVATE_LEDGER" --calibration --offset-bp -20 >early.json
-timeout 180 python3 -m tools.oci_preopen_snapshot "$SNAPSHOT" "$SHA256" "$PRIVATE_LEDGER" --offset-bp 0 --max-distance-bp 100 --band-bp 300 >frozen.json
+timeout 180 python3 -B -m tools.oci_preopen_snapshot "$SNAPSHOT" "$SHA256" "$PRIVATE_LEDGER" --calibration --offset-bp -20 >early.json
+timeout 180 python3 -B -m tools.oci_preopen_snapshot "$SNAPSHOT" "$SHA256" "$PRIVATE_LEDGER" --offset-bp 0 --max-distance-bp 100 --band-bp 300 >frozen.json
 ```
 
 - 거래일은 도구 전용 고정 목록입니다. KIND 11637 및 수능 공지 20261105000216을 반영한 저장소 달력과 12월 16일까지 대조했습니다. 12월 17일은 별도 XKRX 사본으로 확인했습니다. 11월 19일 10시~16시 30분에도 판단은 서울 08시 40분으로 유지합니다. 실행 시계를 변경하지 않습니다.

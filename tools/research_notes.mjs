@@ -74,7 +74,7 @@ function doubts(note,topics) {
   if(rows.length && Object.values(note.numbers).some(value=>value!==null) && !rows.some(same)) out.push('요약 숫자와 같은 줄이 표에 없습니다');
   for(const row of [note.numbers,...rows]) if(row.payoff!==null && row.avgWinPct!==null && row.avgLossPct && Math.abs(row.payoff-row.avgWinPct/-row.avgLossPct)>.06+.06*row.payoff)
     out.push('손익비가 평균 이익 ÷ 평균 손실과 다릅니다: '+(row.name??'요약')+' '+row.payoff);
-  if(note.verdict==='탈락' && note.numbers.cagrPct>=high && note.numbers.mddPct!==null && !falls[note.id]) out.push('연 '+note.numbers.cagrPct+'%로 보입니다. 다시 확인했을 때의 연 수익이 있으면 research-overview.mjs의 falls에 적으면 그림에 나옵니다');
+  if(['탈락','신호만'].includes(note.verdict) && note.numbers.cagrPct>=high && note.numbers.mddPct!==null && !falls[note.id]) out.push('연 '+note.numbers.cagrPct+'%로 보입니다. 다시 확인했을 때의 연 수익이 있으면 research-overview.mjs의 falls에 적으면 그림에 나옵니다');
   return out;
 }
 

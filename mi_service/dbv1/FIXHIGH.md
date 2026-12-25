@@ -5,7 +5,7 @@
 두 서비스의 기동 표준 출력에서 실제 주소, 작업 트리 SHA와 열린 파일의 db_id를 대조합니다. db_id는 같은 호스트에서 파일 장치와 inode를 구분하는 값입니다. 복사본 동일성은 닫힌 백업 파일의 SHA-256으로 확인합니다. 기동 기록을 확인할 수 없으면 서비스 연결은 미검증입니다.
 
 ```bash
-python3 -m mi_service.dbv1.diagnose --legacy-root "$LEGACY_FIXTURE" --legacy-port "$LEGACY_PORT" \
+python3 -B -m mi_service.dbv1.diagnose --legacy-root "$LEGACY_FIXTURE" --legacy-port "$LEGACY_PORT" \
   --api-root "$DB1_FIXTURE" --api-port "$DB1_PORT" --symbol 010060 --as-of 2026-12-17T08:30:00+09:00
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PRISM_DISABLE_SIGNAL_PUBLISH=1 python3 tools/dbv1_cycle.py local-001
 ```
