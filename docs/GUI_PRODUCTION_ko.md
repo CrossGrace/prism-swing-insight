@@ -35,6 +35,11 @@
 - 휴대폰 접속은 `tools/quick_access/gateway.py`의 허용 주소에, 사설 주소는 전용 프록시의 허용 주소에 이 경로와 두 화면 파일이 있어야 합니다.
 - 화면 검사: `node --test tests/gui-symbol-chart.test.mjs tests/gui-chart-indicators.test.mjs`, 격리 브라우저는 `python tools/verify_watch_dashboard.py`, 배포 뒤에는 `prism-watch verify <종목코드>`입니다.
 
+## Policy Lab · 2026-12-25
+
+- 연구 화면의 'Policy Lab · 나란히 돌리는 정책'은 `/gui/lab-view.mjs`가 그리고 `GET /api/gui/v1/policy-lab?ticker=<6자리>`만 읽습니다. 저장소가 없으면 한 줄로 알리고 나머지 화면은 그대로입니다. 설명은 `docs/SWING_POLICY_CLI_ko.md`에 있습니다.
+- 사설 프록시의 허용 주소에 이 두 경로가 있어야 합니다. `/gui/lab-view.mjs`가 빠지면 사설 주소에서 화면 전체가 열리지 않습니다.
+
 ## 화면 회귀 검사
 
 - `python3 tools/verify_gui_bookmarks.py`는 격리된 SQLite와 임시 포트에서 모바일 터치·PC 클릭, 과거 주소·저장 실행·V3 보고서, 예전 탭 주소의 이동과 GET 전용 통신을 확인합니다. 공유 Stage 검증과 분리합니다.

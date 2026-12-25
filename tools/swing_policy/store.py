@@ -13,7 +13,8 @@ from .contract import Failure, require
 def transaction(root):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = root.lstat()
-    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077)
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077, 2,
+            '정책 저장소 폴더는 본인만 읽을 수 있어야 합니다(권한 700).')
     path = root / 'policy.sqlite3'
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:

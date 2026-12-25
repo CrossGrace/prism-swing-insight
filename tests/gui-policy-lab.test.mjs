@@ -1,0 +1,169 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {once} from 'node:events';
+import {mkdtemp,mkdir,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {documentStub,globals,page,settle} from './fixtures/fake-dom.mjs';
+import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
+import {policyLab} from '../server/handlers/policy-lab.mjs';
+import {renderLab} from '../dashboard/swing/gui/lab-view.mjs';
+import {calculate} from '../tools/selected_paper.mjs';
+
+const now=Date.parse('2026-12-29T18:00:00+09:00'), at='2026-12-25T03:00:00.000000+00:00';
+const ask=(root,ticker)=>policyLab(root,new URLSearchParams({ticker}),now);
+const none={days:1,net:0,drawdown:0,count:0,wins:0,losses:0,winRate:null,avgWin:null,avgLoss:null,payoff:null,open:false,stopped:false};
+const plan={reason:null,allow:true,width:5,first:5.635,last:17.105};
+
+// The store as tools/swing_policy writes it, with made-up results.
+async function store(t,policies,days) {
+  const state=await mkdtemp(join(tmpdir(),'lab-')), root=join(state,'prism-watchlist'), folder=join(state,'prism-swing-policy');
+  t.after(()=>rm(state,{recursive:true}));
+  await mkdir(root);
+  await writeFile(join(root,'symbols.json'),JSON.stringify({'010060':'OCI홀딩스','005850':'에스엘','005930':'삼성전자'}));
+  if(!policies) return root;
+  await mkdir(folder);
+  const db=new DatabaseSync(join(folder,'policy.sqlite3'));
+  db.exec(`CREATE TABLE policies(id,body);CREATE TABLE runs(id,at);
+    CREATE TABLE lab(id,ticker,day,revision INTEGER,body);CREATE TABLE lab_runs(at,ticker,through,waiting,reason,added,revised)`);
+  for(const [id,distances,tickers] of policies) {
+    db.prepare('INSERT INTO policies VALUES(?,?)').run(id,JSON.stringify({contract:'swing-policy-v2',id,tickers,note:id+' 설명',rules:{distances}}));
+    for(const time of [at,'2026-12-29T00:00:00.000000+00:00']) db.prepare('INSERT INTO runs VALUES(?,?)').run(id,time);
+  }
+  db.prepare('INSERT INTO policies VALUES(?,?)').run('OLD',JSON.stringify({contract:'swing-policy-v1',id:'OLD',ticker:'010060'}));
+  for(const [id,ticker,day,revision,phase,total,next] of days)
+    db.prepare('INSERT INTO lab VALUES(?,?,?,?,?)').run(id,ticker,day,revision,JSON.stringify({date:day,phase,plan,total:{...none,...total},next:next??null}));
+  db.prepare('INSERT INTO lab_runs VALUES(?,?,?,?,?,?,?)').run('2026-12-29T08:50:00.000000+00:00','010060','2026-12-29',null,null,1,0);
+  db.close();
+  return root;
+}
+const next={...plan,date:'2026-12-30'}, all=['010060','005850','005930'];
+const policies=[['R5F-5','range',all],['R5','ai',['010060']],['R5F','range',all]];
+const days=['010060','005930'].flatMap(ticker=>[
+  ['R5F',ticker,'2026-12-24',1,'lookback',{days:70,net:-4,drawdown:9,count:12,wins:7,losses:5,winRate:58.3,avgWin:1,avgLoss:-2,payoff:.5}],
+  ['R5F',ticker,'2026-12-28',1,'forward',{net:9}],['R5F',ticker,'2026-12-28',2,'forward',{net:.4,open:true}],
+  ['R5F',ticker,'2026-12-29',1,'forward',{days:2,net:-.5,drawdown:.9,count:1,wins:0,losses:1,winRate:0,avgLoss:-1.2},next]]);
+
+// A real R5 book: bought on 24 December, sold at a loss after the sixth step on the 28th.
+async function book(root) {
+  const r5={levels:[3,5,7,9,11,13],weights:[10,10,10,10,10,10],targets:[],stop:2,stopFrom:6,hold:10,exitAt:'close'};
+  const bar=(minute,price,low=price)=>({minute,open:price,high:price,low,close:price,volume:1});
+  const rows=[['2026-12-24',[bar(540,200000),bar(600,195000,193000),bar(919,195000)]],['2026-12-28',[bar(540,195000),...[189000,185000,181000,177000,173000].map((low,i)=>bar(600+i,low)),bar(605,160000),bar(919,160000)]],
+    ['2026-12-29',[bar(540,160000),bar(919,160000)]]].map(([date,bars],i)=>({date,bars,sessionStartMinute:540,continuousLast:919,gaps:0,allow:i<2,
+    priorCompleteClose:[200000,195000,160000][i],r5}));
+  const result=calculate('r5',rows,'010060'), dir=join(root,'010060/forward');
+  await mkdir(dir,{recursive:true});
+  const meta={ticker:'010060',policy:'r5',mode:'PAPER_ONLY',decisionEligible:false,revision:1,automatic:true,updated:'2025-01-02T03:00:00Z',status:'MARKED'};
+  const put=(name,data)=>writeFile(join(dir,name+'.json'),JSON.stringify(data));
+  await put('selection',meta);
+  await put('r5-status',meta);
+  await put('r5',{...meta,...result,startedOn:'2026-12-24',date:'2026-12-29',asOf:'2025-01-02T02:00:00Z',lastMinute:919,
+    sources:rows.map(()=>'x'),gaps:0,missingHours:0,missingDecisions:[]});
+  return result;
+}
+
+test('without a store every symbol says so and unknown symbols are refused',async t=>{
+  const root=await store(t);
+  assert.deepEqual(await ask(root,'005930'),{status:200,body:{ticker:'005930',name:'삼성전자',state:'missing',policies:[]}});
+  assert.equal((await ask(root,'999999')).status,404);
+  for(const query of ['','ticker=x','ticker=005930&all=1','ticker=005930&ticker=010060'])
+    assert.equal((await policyLab(root,new URLSearchParams(query),now)).status,400);
+});
+
+test('the server answers GET only and hides the reason of a failure',async t=>{
+  const root=await store(t,policies,days), saved=process.env.PRISM_WATCH_ROOT, server=createLocalDashboardServer();
+  process.env.PRISM_WATCH_ROOT=root;
+  t.after(()=>{ server.close(); if(saved===undefined) delete process.env.PRISM_WATCH_ROOT; else process.env.PRISM_WATCH_ROOT=saved; });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  const url='http://127.0.0.1:'+server.address().port+'/api/gui/v1/policy-lab?ticker=005930';
+  assert.equal((await fetch(url)).status,200);
+  assert.ok((await fetch(url,{method:'POST'})).status>=400);
+  await writeFile(join(root,'../prism-swing-policy/policy.sqlite3'),'broken');
+  const failed=await fetch(url);
+  assert.equal(failed.status,503);
+  assert.doesNotMatch(await failed.text(),/database|sqlite|\/tmp/);
+});
+
+test('both periods stay apart, the newest revision counts and the live policy comes from its own book',async t=>{
+  const root=await store(t,policies,days), result=await book(root), {status,body}=await ask(root,'010060');
+  assert.equal(status,200);
+  assert.deepEqual(body.policies.map(p=>[p.id,p.reference,p.registered]),[['R5',true,at],['R5F',false,at],['R5F-5',false,at]]);
+  const [live,fixed,five]=body.policies;
+  assert.deepEqual([fixed.lookback.count,fixed.lookback.from,fixed.lookback.days],[12,'2026-12-24',70]);
+  assert.deepEqual([fixed.forward.net,fixed.forward.from,fixed.forward.to,fixed.revised],[-.5,'2026-12-28','2026-12-29',1]);
+  assert.deepEqual(fixed.next,next);
+  assert.deepEqual([five.lookback,five.forward,five.next],[null,null,null]);
+  assert.deepEqual([live.lookback,live.forward.from,live.forward.days,live.forward.net,live.forward.count,live.next],
+    [null,'2026-12-24',3,result.net,1,{reason:'MORNING'}]);
+  // R5 is measured over the same days as R5F: what it made on the 24th is left out.
+  const start=1+result.days[0].net/100;
+  assert.ok(result.days[0].net!==0 && result.net<0);
+  assert.ok(Math.abs(body.gap.ai.net-100*((1+result.net/100)/start-1))<1e-9);
+  assert.ok(Math.abs(body.gap.fixed.net+.5)<1e-9);
+  assert.deepEqual({...body.gap,ai:body.gap.ai.count,fixed:body.gap.fixed.count},{from:'2026-12-28',through:'2026-12-29',days:2,ai:1,fixed:1});
+  assert.deepEqual(body.compared,['R5','R5F']);
+  assert.doesNotMatch(JSON.stringify(body),/cash|shares|equity/);
+  const other=(await ask(root,'005930')).body;
+  assert.deepEqual([other.policies.map(p=>p.id),other.compared,other.gap],[['R5F','R5F-5'],null,null]);
+});
+
+test('a formula book that is older than the live book counts from the first common day',async t=>{
+  const early=[['R5F','010060','2026-12-23',1,'forward',{net:10,count:4}],['R5F','010060','2026-12-24',1,'forward',{net:21,count:5}]];
+  const root=await store(t,policies,early), result=await book(root), {gap}=(await ask(root,'010060')).body;
+  assert.deepEqual([gap.from,gap.through,gap.days,gap.fixed.count,gap.ai.count],['2026-12-24','2026-12-24',1,1,0]);
+  assert.ok(Math.abs(gap.fixed.net-10)<1e-9);
+  assert.ok(Math.abs(gap.ai.net-result.days[0].net)<1e-9);
+});
+
+test('a plan for a day that is over is not shown, and a missing live book stays unknown',async t=>{
+  const root=await store(t,policies,days), late=Date.parse('2027-01-04T10:00:00+09:00');
+  const {body}=await policyLab(root,new URLSearchParams({ticker:'010060'}),late);
+  assert.equal(body.policies[1].next,null);
+  assert.equal(body.policies[0].forward,null);
+  assert.deepEqual(body.gap,{from:'2026-12-28',through:null});
+});
+
+async function draw(t,answer) {
+  globals(t,{document:documentStub(),fetch:async url=>{ assert.match(url,/policy-lab\?ticker=010060$/); return answer?Response.json(answer):new Response('{}',{status:503}); }});
+  const ui=page(), view=renderLab(ui,{ticker:'010060',name:'OCI홀딩스'});
+  await settle();
+  view.cancel();
+  return ui.content;
+}
+const cells=table=>table.all().find(el=>el.tag==='tbody').children.map(row=>row.children.map(el=>el.textContent.trim()));
+
+test('the section starts with R5 next to R5F and says what cannot be judged yet',async t=>{
+  const root=await store(t,policies,days);
+  await book(root);
+  const content=await draw(t,(await ask(root,'010060')).body), tables=content.all().filter(el=>el.tag==='table');
+  assert.match(content.shown,/Policy Lab · 나란히 돌리는 정책 · OCI홀딩스.*AI 간격과 고정 간격 비교.*같은 날끼리 비교합니다.*R5 · AI가 정함.*R5F · 고정 배수.*AI 간격과 고정 간격의 차이 -?\+?[\d.]+%p · 거래가 30건이 안 되어 아직 판단할 수 없습니다\./s);
+  const [first,second]=cells(tables[0]);
+  assert.deepEqual([first[2],first[3],first[4]],['1건','아침에 정함','2일 · 26.12.28 ~ 26.12.29']);
+  assert.deepEqual(second.slice(1),['-0.50%','1건','-5.63% ~ -17.11%','2일 · 26.12.28 ~ 26.12.29']);
+  const fixed=cells(tables[2]);
+  assert.deepEqual(fixed[0],['되돌려 본 기간참고','-4.00%','58.30% · 12건','1.00%','-2.00%','0.50','9.00%','보유 없음','70일 · 26.12.24 ~ 26.12.24']);
+  assert.deepEqual(fixed[1].slice(0,6),['등록 뒤근거','-0.50%','0.00% · 1건','없음','-1.20%','없음']);
+  assert.match(content.shown,/시세가 바로잡혀 다시 계산한 날 1일/);
+  assert.match(content.shown,/R5F-5 설명.*다음 매수 간격 · 미확인.*등록 뒤 · 아직 계산한 거래일이 없습니다/s);
+  assert.equal(content.all().filter(el=>['button','input','select','form'].includes(el.tag)).length,0);
+});
+
+test('no trades, no days, no store and a failed read are four different texts',async t=>{
+  const base={ticker:'010060',name:'OCI홀딩스',state:'ok',today:'2026-12-28',checked:{at,through:'2026-12-24',waiting:'2026-12-28',reason:null},compared:['R5','R5F'],gap:{from:null,through:null}};
+  const card=change=>({id:'R5F',note:'설명',distances:'range',reference:false,lookback:null,forward:null,next:null,revised:0,...change});
+  const body={...base,policies:[card({id:'R5',reference:true,next:{reason:'MORNING'}}),
+    card({forward:{from:'2026-12-28',to:'2026-12-28',...none},next:{...plan,date:'2026-12-28',allow:false,reason:'BELOW_MEAN'}})]};
+  let shown=(await draw(t,body)).shown;
+  assert.match(shown,/거래 없음/);
+  assert.match(shown,/오늘 매수 간격 · 전날 기준가에서 첫 매수 -5\.63%, 마지막 매수 -17\.11% · 전날 종가가 200일 평균 아래라 새로 사지 않습니다/);
+  assert.match(shown,/아직 비교할 날이 없습니다. 등록한 다음 거래일부터 셉니다/);
+  assert.match(shown,/26\.12\.28 분봉이 아직 모자라 그 전날까지만 계산했습니다/);
+  assert.match(shown,/모의 장부를 확인하지 못했습니다/);
+  shown=(await draw(t,{...body,compared:null,gap:null,policies:[card()]})).shown;
+  assert.match(shown,/이 종목은 AI가 매수 간격을 정하지 않아 비교할 값이 없습니다/);
+  shown=(await draw(t,{...base,state:'missing',policies:[]})).shown;
+  assert.match(shown,/아직 등록한 정책이 없습니다/);
+  assert.match((await draw(t,null)).shown,/자료를 읽지 못했습니다/);
+});

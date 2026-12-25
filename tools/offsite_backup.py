@@ -31,6 +31,7 @@ SHARED = {'prices.sqlite', 'legacy.sqlite', 'reference.sqlite', 'flows.sqlite', 
           'summary.sqlite', 'records.tar.gz'}
 KEEP = 7
 BLOCK = 1024*1024
+SHARED.add('policy.sqlite')      # Registered policies and their paper results. No account data.
 
 
 class Refused(Exception):

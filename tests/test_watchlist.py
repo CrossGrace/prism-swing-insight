@@ -71,7 +71,7 @@ def test_enroll_checks_local_and_private_dashboard(monkeypatch,tmp_path,capsys):
              winRate=None,wins=0,losses=0,payoff=None,avgWin=None,avgLoss=None,drawdown=0)
     watch.update(asOf='a',dailyStatus='COMPLETE',runs=[run])
     monkeypatch.setattr(w,'verify_render',lambda _:True)
-    private_ok=False
+    private_ok,lab=False,'missing'
     daily=['2026-12-17','2026-12-18']
     def get(host,path):
         if path=='watchlist':
@@ -82,6 +82,8 @@ def test_enroll_checks_local_and_private_dashboard(monkeypatch,tmp_path,capsys):
             return
         if path=='symbol-chart?ticker='+ticker:
             return dict(**item,daily=dict(rows=[[day,1,1,1,1,1] for day in daily]))
+        if path=='policy-lab?ticker='+ticker:
+            return dict(**item,state=lab)
         return dict(view=path.split('=')[1].split('&')[0],ticker=ticker,watch=watch)
     monkeypatch.setattr(w,'dashboard_get',get)
     assert w.main()==1
@@ -96,6 +98,9 @@ def test_enroll_checks_local_and_private_dashboard(monkeypatch,tmp_path,capsys):
     last=daily.pop()
     assert w.main()==1 and '"local": "symbol-chart"' in capsys.readouterr().out
     daily.append(last)
+    lab='invalid'
+    assert w.main()==1 and '"local": "policy-lab"' in capsys.readouterr().out
+    lab='ok'
     watch['dailyStatus']='GAP'
     assert w.main()==1 and 'PAPER_PENDING' in capsys.readouterr().out
     watch['dailyStatus']='COMPLETE'
@@ -205,6 +210,20 @@ def test_backup_takes_the_later_stores_when_they_exist(backup_inputs, tmp_path, 
     assert w.verified_backup(snapshot) and name+'.sqlite' in w.read(snapshot/'manifest.json')
     with sqlite3.connect(snapshot/(name+'.sqlite')) as db:
         assert db.execute('SELECT * FROM filings').fetchall() == [('20261116001175',)]
+
+
+def test_backup_takes_the_policy_store_when_it_exists(backup_inputs, tmp_path):
+    file = backup_inputs/'prism-swing-policy/policy.sqlite3'
+    file.parent.mkdir(mode=0o700)
+    with sqlite3.connect(file) as db:
+        db.execute('CREATE TABLE lab(id)')
+        db.execute("INSERT INTO lab VALUES ('R5F')")
+    root = tmp_path/'private'
+    w.backup(root)
+    snapshot, = root.iterdir()
+    assert w.verified_backup(snapshot) and 'policy.sqlite' in w.read(snapshot/'manifest.json')
+    with sqlite3.connect(snapshot/'policy.sqlite') as db:
+        assert db.execute('SELECT * FROM lab').fetchall() == [('R5F',)]
 
 
 @pytest.mark.parametrize('mode', ['missing', 'symlink', 'torn', 'busy', 'wrongdb', 'incomplete'])

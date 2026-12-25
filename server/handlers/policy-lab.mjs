@@ -38,14 +38,17 @@ async function reference(root,ticker,today,now) {
       reason:plan.status==='ALLOW'?null:'AI_WAIT'}:plan.state==='missing'?{reason:'MORNING'}:null};
 }
 
-// Both sides over the same days. Before the first common day there is nothing to compare.
+// Both sides from their first common day to the last one. What either made before that day is left out.
 function difference(fixed,ai) {
-  const from=fixed[0]?.date, common=fixed.filter(row=>ai.days.some(day=>day.date===row.date)), last=common.at(-1);
-  if(!last) return {from:from??null,through:null};
-  const net=date=>100+(ai.days.findLast(day=>day.date<=date)?.net??0);
-  const before=100+(ai.days.findLast(day=>day.date<from)?.net??0);
-  const trades=roundTrips(ai.fills.filter(fill=>fill.date<=last.date))?.filter(trip=>trip.closed && trip.rows.at(-1).date>=from).length;
-  return {from,through:last.date,ai:{net:100*(net(last.date)/before-1),count:trades??null},fixed:{net:last.total.net,count:last.total.count}};
+  const common=fixed.filter(row=>ai.days.some(day=>day.date===row.date)).map(row=>row.date), from=common[0], through=common.at(-1);
+  if(!through) return {from:fixed[0]?.date??null,through:null};
+  const part=(days,net)=>{
+    const before=days.findLast(day=>day.date<from), last=days.findLast(day=>day.date<=through);
+    return 100*((100+net(last))/(100+(before?net(before):0))-1);
+  };
+  const trades=roundTrips(ai.fills.filter(fill=>fill.date<=through))?.filter(trip=>trip.closed && trip.rows.at(-1).date>=from).length;
+  return {from,through,days:common.length,ai:{net:part(ai.days,day=>day.net),count:trades??null},
+    fixed:{net:part(fixed,day=>day.total.net),count:fixed.findLast(row=>row.date===through).total.count-(fixed.findLast(row=>row.date<from)?.total.count??0)}};
 }
 
 export async function policyLab(root,query,now=Date.now()) {
@@ -74,6 +77,9 @@ export async function policyLab(root,query,now=Date.now()) {
     return {...base,lookback:part('lookback'),forward:part('forward'),next:next && next.date>=today?next:null,
       revised:days.filter(day=>day.revision>1).length};
   });
+  // The live policy and the formula it has to beat always stand first.
+  const place=({id})=>[REFERENCE,FIXED].includes(id)?[REFERENCE,FIXED].indexOf(id):2;
+  policies.sort((a,b)=>place(a)-place(b));
   return {status:200,body:{...item,state:'ok',today,checked:saved.checked,policies,
-    gap:live && books.has(FIXED)?difference(books.get(FIXED),live):null}};
+    compared:live && books.has(FIXED)?[REFERENCE,FIXED]:null,gap:live && books.has(FIXED)?difference(books.get(FIXED),live):null}};
 }

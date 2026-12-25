@@ -25,8 +25,8 @@ REPLAY = HOME.parent/'prism-pointb-pattern-20261219'/'loops'
 REGISTRY = HOME/'symbols.json'
 LEGACY_FILES = frozenset({'prices.sqlite', 'legacy.sqlite', 'reference.sqlite', 'records.tar.gz'})
 BACKUP_FILES = LEGACY_FILES | {'ledger.tar.gz', 'flows.sqlite', 'minutes.sqlite'}
-# Stores of DB1 that exist only after the first run of their collector.
-LATER_FILES = frozenset(name+'.sqlite' for name in BORN)
+# Stores of DB1 that exist only after the first run of their collector, and the policies of tools.swing_policy.
+LATER_FILES = frozenset(name+'.sqlite' for name in [*BORN, 'policy'])
 
 
 def read(path):
@@ -221,6 +221,8 @@ def backup(root=None):
                  'legacy': ROOT/'archive/mi.sqlite3', 'flows': locate(HOME.parent/'prism-feed/flows.sqlite3'),
                  'minutes': locate(HOME.parent/'prism-minute-archive/market/mi.sqlite3')}
     databases.update({name: ROOT/file for name, file in BORN.items() if (ROOT/file).is_file()})
+    if (policy := HOME.parent/'prism-swing-policy/policy.sqlite3').is_file():
+        databases['policy'] = policy
     for path in databases.values():
         if path.resolve() != path or not path.is_file() or path.stat().st_size == 0:
             raise ValueError('INVALID_BACKUP_SOURCE')
@@ -413,6 +415,7 @@ ASSETS = {'/':('text/html',b'id="watch-state"'),
           '/gui/watch-view.mjs':('text/javascript',b'export function renderStatus'),
           '/gui/oci-view.mjs':('text/javascript',b'export function renderDecision'),
           '/gui/research-view.mjs':('text/javascript',b'export function renderResearch'),
+          '/gui/lab-view.mjs':('text/javascript',b'export function renderLab'),
           '/gui/symbol-view.mjs':('text/javascript',b'export function renderSymbol'),
           '/gui/chart.mjs':('text/javascript',b'export function plot')}
 
@@ -518,6 +521,10 @@ def verify_dashboard(ticker):
             # The chart may already hold a later day than the watchlist summary, never an earlier one.
             if ticker!='010060' and data['daily']['rows'][-1][0]<read(HOME/ticker/'prices.json')['daily']['through']:
                 raise ValueError('PROJECTION')
+            step='policy-lab'
+            data=dashboard_get(host,step+'?ticker='+ticker)
+            if (data['ticker'],data['name'])!=(ticker,name) or data['state'] not in ('ok','missing'):
+                raise ValueError('IDENTITY')
             for step in VIEWS:
                 data=dashboard_get(host,'snapshot?view='+step+'&ticker='+ticker)
                 if (data['ticker'],data['view'])!=(ticker,step):

@@ -17,31 +17,47 @@ export function planLine(next,today) {
 }
 
 export function gapLine(gap) {
-  if(!gap) return '이 종목은 AI가 매수 간격을 정하지 않아 비교할 값이 없습니다.';
-  if(!gap.through) return '아직 비교할 날이 없습니다. '+(gap.from?short(gap.from)+'부터 셉니다.':'등록한 다음 거래일부터 셉니다.');
-  const {ai,fixed}=gap, trades='끝난 거래 AI '+count(ai.count)+', 고정 '+count(fixed.count);
-  const known=[ai.count,fixed.count].every(Number.isFinite);
-  return short(gap.from)+' ~ '+short(gap.through)+' · AI '+signed(ai.net)+', 고정 '+signed(fixed.net)+' · 차이 '+
-    (Number.isFinite(ai.net-fixed.net)?signed(ai.net-fixed.net)+'p':unknown)+' ('+trades+'). '+
+  if(!gap?.through) return '아직 비교할 날이 없습니다. '+(gap?.from?short(gap.from)+'부터 셉니다.':'등록한 다음 거래일부터 셉니다.');
+  const {ai,fixed}=gap, known=[ai.count,fixed.count].every(Number.isFinite);
+  return 'AI 간격과 고정 간격의 차이 '+(Number.isFinite(ai.net-fixed.net)?signed(ai.net-fixed.net)+'p':unknown)+' · '+
     (!known?'거래 수를 확인하지 못했습니다.':Math.min(ai.count,fixed.count)<ENOUGH?'거래가 '+ENOUGH+'건이 안 되어 아직 판단할 수 없습니다.':
       '거래가 '+ENOUGH+'건을 넘었습니다. 수익률 차이만으로 정하지 말고 손익비와 낙폭을 함께 보십시오.');
 }
 
-function results(add,box,rows) {
-  const heads=['기간','수익률','승률 · 건수','평균 이익','평균 손실','손익비','최대 낙폭','지금','계산한 날'];
+// The live policy next to the formula, over the same days. This is what the whole section is for.
+function versus(add,box,data) {
+  add(box,'h3','AI 간격과 고정 간격 비교');
+  if(!data.compared) return add(box,'p',data.policies.some(p=>p.reference)?'R5F를 등록하면 AI 간격과 비교합니다.':
+    '이 종목은 AI가 매수 간격을 정하지 않아 비교할 값이 없습니다.');
+  add(box,'p','AI가 아침마다 정한 간격으로 산 결과(R5)와, 최근 변동폭에 정해진 배수를 곱한 간격으로 산 결과(R5F)를 같은 날끼리 비교합니다.');
+  const {gap}=data, plans=data.compared.map(id=>data.policies.find(p=>p.id===id).next);
+  const depth=next=>Number.isFinite(next?.first)?'-'+pct(next.first)+' ~ -'+pct(next.last):next?.reason==='MORNING'?'아침에 정함':unknown;
+  grid(add,box,['정책','수익률','끝난 거래','매수 간격','비교한 날'],[['R5 · AI가 정함',gap?.ai],['R5F · 고정 배수',gap?.fixed]].map(([name,r],i)=>[name,'',
+    gap?.through?[signed(r.net),tone(r.net)]:['아직 없음'],[gap?.through?r.count===0?'거래 없음':count(r.count):'아직 없음'],[depth(plans[i])],
+    [gap?.through?gap.days+'일 · '+short(gap.from)+' ~ '+short(gap.through):'아직 없음']]));
+  add(box,'p',gapLine(gap),'research-now');
+  add(box,'small','R5는 비중과 손절 폭도 AI가 정합니다. 그래서 차이가 모두 간격에서 나온 것은 아닙니다.');
+}
+
+function grid(add,box,heads,rows) {
   const table=add(box,'table',null,'result-table'), head=add(add(table,'thead'),'tr');
   for(const name of heads) add(head,'th',name).setAttribute('scope','col');
   const body=add(table,'tbody');
-  for(const [name,tag,r] of rows) {
+  for(const [name,tag,...cells] of rows) {
     const line=add(body,'tr'), title=add(line,'th',name);
     title.setAttribute('scope','row');
-    add(title,'small',tag);
-    const none=(n,text)=>n===null && Number.isFinite(r.count)?'없음':text(n);
-    const cells=[[signed(r.net),tone(r.net)],[r.count===0?'거래 없음':pct(r.winRate)+' · '+count(r.count)],[none(r.avgWin,pct)],[none(r.avgLoss,pct)],
-      [none(r.payoff,n=>Number.isFinite(n)?n.toFixed(2):unknown)],[pct(r.drawdown)],
-      [r.stopped?'누적 -10%로 멈춤':r.open?'보유 중':'보유 없음'],[r.days+'일 · '+short(r.from)+' ~ '+short(r.to)]];
+    if(tag) add(title,'small',tag);
     cells.forEach(([text,cls],i)=>{ add(line,'td',text,cls).setAttribute('data-label',heads[i+1]); });
   }
+}
+
+function results(add,box,rows) {
+  grid(add,box,['기간','수익률','승률 · 건수','평균 이익','평균 손실','손익비','최대 낙폭','지금','계산한 날'],rows.map(([name,tag,r])=>{
+    const none=(n,text)=>n===null && Number.isFinite(r.count)?'없음':text(n);
+    return [name,tag,[signed(r.net),tone(r.net)],[r.count===0?'거래 없음':pct(r.winRate)+' · '+count(r.count)],[none(r.avgWin,pct)],[none(r.avgLoss,pct)],
+      [none(r.payoff,n=>Number.isFinite(n)?n.toFixed(2):unknown)],[pct(r.drawdown)],
+      [r.stopped?'누적 -10%로 멈춤':r.open?'보유 중':'보유 없음'],[r.days+'일 · '+short(r.from)+' ~ '+short(r.to)]];
+  }));
 }
 
 export function drawLab({add},box,data) {
@@ -52,8 +68,7 @@ export function drawLab({add},box,data) {
   if(!checked) add(box,'p','등록만 했고 아직 계산하지 않았습니다.','mi-warning');
   else if(checked.reason) add(box,'p','마지막 계산에 실패했습니다. 아래는 그 전 결과입니다.','mi-warning');
   else if(checked.waiting) add(box,'p',short(checked.waiting)+' 분봉이 아직 모자라 그 전날까지만 계산했습니다.','mi-warning');
-  add(box,'h3','AI 간격과 고정 간격의 차이');
-  add(box,'p',gapLine(data.gap),'research-now');
+  versus(add,box,data);
   for(const policy of data.policies) {
     const card=add(box,'article');
     card.className='lab-policy';

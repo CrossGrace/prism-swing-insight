@@ -141,6 +141,7 @@ export function grouped(body,oci,trading){
   if(body.stale||body.calendarUnknown)add('stale','unknown','점검 시각 또는 거래일 미확인',null,body.at);
   return [...groups.values()].sort((a,b)=>priority.indexOf(a.state)-priority.indexOf(b.state));
 }
+jobNames['policy-lab']='나란히 모의';
 
 // Match tools/kis_titles.py for the three daily symbols only.
 const titleWords={'010060':['oci','폴리실리콘'],'005850':['에스엘','자동차부품','헤드램프'],'005930':['삼성전자','반도체']};

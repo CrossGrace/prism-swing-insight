@@ -237,16 +237,18 @@ def test_a_second_run_adds_nothing_and_a_missed_day_is_caught_up(state, root):
 
 
 def test_a_run_stopped_in_the_middle_keeps_whole_symbols_and_continues(state, root, monkeypatch):
+    seal(state, OCI, '2026-06-01', '2026-06-02')        # made-up prices in this store
     monkeypatch.setattr(lab, 'STARTS', {SAMSUNG: '2026-07-09', OCI: '2026-07-09'})
     with transaction(root) as db:
         register(db, policy('P2', [OCI, SAMSUNG]), None, False)
     real, calls = lab.save, []
 
     def stop(db, ticker, shown):
-        real(db, ticker, shown)
+        counts = real(db, ticker, shown)
         calls.append(ticker)
         if ticker == OCI:
             raise KeyboardInterrupt     # after the rows were written, before they were committed
+        return counts
     monkeypatch.setattr(lab, 'save', stop)
     with pytest.raises(KeyboardInterrupt):
         lab.run(root, AT, state)
