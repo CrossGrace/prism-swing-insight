@@ -15,6 +15,12 @@ import re
 import sys
 import time
 
+# A person types these commands in the release folder, and launch.sh refuses a folder with cache files. Without -B
+# Python has already saved this module before its first line runs.
+sys.dont_write_bytecode = True
+if __name__ == '__main__' and __spec__ and os.path.lexists(__spec__.cached):
+    os.unlink(__spec__.cached)
+
 from mi_service.dbv1.core import Fault
 from mi_service.store import KST, digest, encode, require
 from tools import swing_health as h

@@ -191,9 +191,9 @@ python3 -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN" --confirm "$CONFI
 
 ```sh
 python3 -m mi_service.dbv1 serve --root "$ROOT" --port 18787 --reference-root "$LEGACY" --plan "$PLAN"
-python3 -m tools.agent_db update "$REQUEST"
-python3 -m tools.agent_db status "$RUN_ID"
-python3 -m tools.agent_db inputs "$OUTPUT" --from 2026-12-01 --reference
+python3 -B -m tools.agent_db update "$REQUEST"
+python3 -B -m tools.agent_db status "$RUN_ID"
+python3 -B -m tools.agent_db inputs "$OUTPUT" --from 2026-12-01 --reference
 ```
 
 KIS 수신본 갱신은 별도 네트워크 호출 없이 기존 [수신 검증](PATTERN.md)의 고정된 해시를 재검증합니다. 비공개 계획의 request는 mode=backfill, sources=["kis"], symbols=["010060"], target_date와 UTC 마이크로초 cutoff_at으로 고정합니다. pages는 빈 객체, max_units와 max_requests는 0입니다. receipt_batch에는 directory(보관 경로)와 pages(페이지 번호 배열)를 지정합니다. HTTP 본문은 request에 idempotency_key만 추가합니다. 새 자료는 검증된 해시와 새 계획이 필요합니다. 요청자가 경로나 원문을 지정할 수 없습니다. 실행 결과에서 receipts의 inserted, duplicates, quarantined와 상태를 확인합니다. 202는 접수만 의미합니다. 한 페이지라도 검증에 실패하면 배치 전체를 되돌립니다. 종목 이벤트 표시 02는 격리하며 부분 처리로 보고합니다.

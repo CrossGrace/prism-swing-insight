@@ -73,8 +73,8 @@ NUMBA_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 python3 -m pytest --confcutdir=mi_ser
 
 ```sh
 python3 -m pytest --confcutdir=mi_service -q mi_service/tests/test_dbv1_{pattern,intervals,get}.py mi_service/tests/test_dbv1.py
-python3 -m tools.dbv1_pattern_audit "$POC_DATASETS"
-"$TALIB_PYTHON" -m tools.dbv1_pattern_audit "$POC_DATASETS" --talib
+python3 -B -m tools.dbv1_pattern_audit "$POC_DATASETS"
+"$TALIB_PYTHON" -B -m tools.dbv1_pattern_audit "$POC_DATASETS" --talib
 ```
 
 기존 manifest.json과 CSV 해시를 대조합니다. 각 시간축 앞 2/3의 날짜만 후보로 고정하고 뒤 1/3에서 분봉은 14시, 일봉은 5거래일마다, 주봉은 매주 검사했습니다. 질의는 직전 이력도 보지만 후보의 후속 봉은 질의 시작까지 끝나야 합니다. 가장 가까운 한 사례의 후속 상승 여부와 실제 후속 상승 여부가 같은지 셌습니다. 보합은 비상승입니다. 대조군은 그 사례와 겹치지 않는 가장 최근의 같은 시각(분봉) 또는 같은 구간 상승 여부(일·주봉)의 사례입니다. 둘 다 있는 시점에서만 정확도를 비교했습니다. 결과 구간끼리는 겹치지 않지만 질의나 과거 사례는 여러 시점에 재사용됩니다.
@@ -170,7 +170,7 @@ GET /api/pattern/search?symbol=010060&origin=receipt&as_of=2026-12-17T10:00:00%2
    `.validation`, 전진(forward)은 기존 종목의 `.forward`만 전달합니다. 신규 원본 추출은 별도 단계입니다.
    개발 첫 61거래일은 준비 전용입니다. 신규 검증은 5월 13일부터 8월 10일까지
    61거래일이 있고 62번째가 8월 11일일 때만 허용합니다. 최종 봉인 구간 조회는 지원하지 않습니다.
-2. `python -m tools.pointb_patterns --v2`에 입력 바이트를 표준 입력으로 보냅니다.
+2. `python -B -m tools.pointb_patterns --v2`에 입력 바이트를 표준 입력으로 보냅니다.
    표준 출력 바이트와 별도로 고정한 SHA-256을 보존합니다. 기존 OCI 파일 인수 방식은 v1입니다.
 3. `readPatternV2(bytes, input, pinnedSha256)`는 저장한 Python 결과·입력 해시와 버전을 대조합니다.
    출력 해시는 읽는 시점에 다시 정하지 않습니다. 반환 행의 ticker·date·at·entryMinute·close와

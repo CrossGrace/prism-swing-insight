@@ -176,17 +176,40 @@ def test_drop_records_a_gap_resubscribes_and_stays_stale(tmp_path):
     assert gap['from'] < gap['to'] and current(seen[-1])
 
 
-@pytest.mark.parametrize('when', [1, 2])
-def test_key_in_use_stops_instead_of_fighting(tmp_path, when):
+def test_key_in_use_stops_the_first_connection_of_the_day(tmp_path):
     async def script(ws, n):
         await ws.close()
-    broker = Broker(script, {(when, p.PRICE): ('OPSP8996', 'ALREADY IN USE appkey')})
+    broker = Broker(script, {(1, p.PRICE): ('OPSP8996', 'ALREADY IN USE appkey')})
     with pytest.raises(sf.Stop) as stopped:
         asyncio.run(play(tmp_path, broker, lambda v: False))
     assert stopped.value.code == sf.IN_USE and 'in use' in str(stopped.value)
-    assert len(broker.subscribed) == when
+    assert len(broker.subscribed) == 1
     after = sf.load(tmp_path/'latest.json')
     assert after['connected'] is False and current(after) is None
+
+
+@pytest.mark.parametrize('case', ['reconnect', 'restarted process'])
+def test_key_in_use_later_in_the_day_waits_for_our_own_lost_connection(tmp_path, monkeypatch, caplog, case):
+    """The broker may still know the connection that was lost. Held shares have no exit without prices."""
+    assert 30 <= sf.IN_USE_WAIT <= 60
+    monkeypatch.setattr(sf, 'IN_USE_WAIT', .05)
+    first = 1 if case == 'restarted process' else 2
+    if first == 1:      # killed while it was connected
+        sf.save(tmp_path/'latest.json', dict(version=1, at='2026-12-23T09:59:50.000+09:00', connected=True, symbols={}))
+    states = []
+
+    async def script(ws, n):
+        if n < first:
+            await ws.close()
+        else:
+            await ws.send(frame(p.PRICE))
+    refused = {(n, p.PRICE): ('OPSP8996', 'ALREADY IN USE appkey') for n in range(first, first+3)}
+    broker = Broker(script, refused)
+    until = lambda v: len(broker.subscribed) > first+2 and current(v) or states.append(v.get('connected')) and False  # noqa: E731
+    assert asyncio.run(play(tmp_path, broker, until)) == 0
+    assert len(broker.subscribed) == first+3 and set(broker.keys) == {'approval-1'}
+    assert caplog.text.count('approval key in use, retry in 0.05s') == 3
+    assert False in states          # meanwhile the feed says that it is disconnected, and the monitor tells the user
 
 
 def test_rejected_approval_key_is_replaced(tmp_path):
