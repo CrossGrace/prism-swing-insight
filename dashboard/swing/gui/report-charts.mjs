@@ -1,6 +1,6 @@
 // Pictures of the policy report. Every function draws one figure into `box` and returns it.
 // Rows: outcomes, trades and waits take [{id,name,s}] with s = one policy of report-data.mjs; timeline takes [{id,name}];
-// pairs takes [{id,name,a,b}] (from and to are the names of a and b); compare takes any [{id,name,…}] with value(row) and show(number).
+// pairs takes [{id,name,a,b}] (from and to are the names of a and b, which may be below zero); compare takes any [{id,name,…}] with value(row) and show(number).
 // Colours come from report.css by data-id. Missing numbers read 미확인.
 const known=Number.isFinite, clamp=(n,low,high)=>Math.min(high,Math.max(low,n)), sum=list=>list.reduce((a,b)=>a+b,0);
 const num=(n,unit='',digits=1)=>known(n)?n.toLocaleString('ko-KR',{maximumFractionDigits:digits})+unit:'미확인';
@@ -88,8 +88,9 @@ function explore(ui,{plot,svg,w,h,name},items,{cross,weight=[1,1]}={}) {
       ui.add(line,'strong',value);
       if(text) ui.add(line,'span',text);
     }
-    const right=x>w/2, low=!cross && y>h/2;
-    Object.assign(tip.style,{left:right?'auto':(x+12)/w*100+'%',right:right?(w-x+12)/w*100+'%':'auto',
+    // Beside the mark, and never past an edge of the picture: near the middle of a phone neither side has room for a long line.
+    const low=!cross && y>h/2, room=plot.clientWidth||w, at=x/w*room, size=tip.offsetWidth||0;
+    Object.assign(tip.style,{left:clamp(x>w/2?at-12-size:at+12,0,Math.max(0,room-size))+'px',
       top:low?'auto':(cross?cross[0]:y)/h*100+'%',bottom:low?(h-y)/h*100+'%':'auto'});
   }
   function nearest(event) {
@@ -232,7 +233,7 @@ export function outcomes(ui,box,{rows,first,step}) {
   const row=92, bins=rows[0]?.s.hist.length??0, end=first+(bins-1)*step, bottom=22+rows.length*row;
   const fig=figure(ui,box,'outcomes','1년 결과가 퍼진 모양',bottom+32), {svg,w}=fig, low=first-3*step, X=n=>6+(n-low)/(end+step-low)*(w-14);
   const share=rows.map(({s})=>{ const all=sum(s.hist)||1; return s.hist.map(n=>n/all*(100-(s.hit||0))); }), top=Math.max(1,...share.flat(),...rows.map(({s})=>s.hit||0));
-  const range=i=>i===bins-1?signed(end)+' 이상':signed(first+i*step)+' ~ '+signed(first+(i+1)*step);
+  const range=i=>i===bins-1?signed(end)+' 이상':signed(first+i*step)+' ~ '+signed(first+(i+1)*step), part=n=>n>0 && n<.05?'0.1% 미만':pct(n);
   draw(svg,'line',{x1:X(0),x2:X(0),y1:20,y2:bottom,class:'rc-zero'});
   draw(svg,'text',{x:0,y:12,class:'rc-value'},'10% 잃고 멈춤');
   draw(svg,'text',{x:X(0)+4,y:12},'이익으로 끝남 →');
@@ -248,7 +249,7 @@ export function outcomes(ui,box,{rows,first,step}) {
     share[r].forEach((n,i)=>{
       const from=X(first+i*step), size=X(first+(i+1)*step)-from;
       if(n) draw(svg,'rect',{x:from+.5,y:Y(n),width:size-1,height:base-Y(n),class:'rc-bar','data-id':id});
-      items.push({x:from+size/2,y:base-30,box:[from,Y(n),size,base-Y(n)],title:name+' · '+range(i),lines:[[pct(n),'의 계좌가 이 칸에서 끝남',id]]});
+      items.push({x:from+size/2,y:base-30,box:[from,Y(n),size,base-Y(n)],title:name+' · '+range(i),lines:[[part(n),'의 계좌가 이 칸에서 끝남',id]]});
     });
     draw(svg,'path',{d:`M${x-5} ${base+9}L${x+5} ${base+9}L${x} ${base+1}Z`,class:'rc-middle'});
   });
@@ -256,7 +257,7 @@ export function outcomes(ui,box,{rows,first,step}) {
   draw(svg,'text',{x:w-2,y:bottom+17,'text-anchor':'end'},signed(end)+' 이상');
   draw(svg,'text',{x:w/2,y:bottom+31,'text-anchor':'middle'},'1년 결과(%) · ▲는 한가운데 계좌');
   explore(ui,fig,items,{weight:[1,50]});
-  numbers(ui,fig,['1년 결과',...rows.map(row=>row.name)],[['10%를 잃고 멈춤',...rows.map(({s})=>pct(s.hit))],...share[0]?.map((_,i)=>[range(i),...share.map(list=>pct(list[i]))])??[],['한가운데 계좌',...rows.map(({s})=>signed(s.median))]]);
+  numbers(ui,fig,['1년 결과',...rows.map(row=>row.name)],[['10%를 잃고 멈춤',...rows.map(({s})=>pct(s.hit))],...share[0]?.map((_,i)=>[range(i),...share.map(list=>part(list[i]))])??[],['한가운데 계좌',...rows.map(({s})=>signed(s.median))]]);
   return fig.el;
 }
 
@@ -284,7 +285,7 @@ export function riskMap(ui,box,{points}) {
     draw(svg,'text',{x:spot[0]+2,y:spot[1]+11,class:p.main?'rc-name':'rc-small'},p.name);
   });
   for(const p of [...spots].reverse()) draw(svg,'circle',{cx:p.px,cy:p.py,r:p.main?6:5,class:'rc-mark'+(p.main?'':' is-hollow'),'data-id':p.id});
-  explore(ui,fig,spots.map(p=>({x:p.px,y:p.py,title:p.name,lines:[[pct(p.x),'멈출 확률',p.id],[signed(p.y),'보통의 1년'],...[p.detail??[]].flat().map(text=>['',text])]})));
+  explore(ui,fig,spots.map(p=>({x:p.px,y:p.py,title:p.name,lines:[[pct(p.x),'멈출 확률',p.id],[signed(p.y),'보통의 1년'],...p.detail??[]]})));
   numbers(ui,fig,['방식','멈출 확률','보통의 1년'],points.map(p=>[p.name,pct(p.x),signed(p.y)]));
   return fig.el;
 }
@@ -384,10 +385,11 @@ export function waits(ui,box,{rows}) {
   return fig.el;
 }
 
-export function pairs(ui,box,{rows,from,to,unit='%'}) {
-  const row=56, bottom=rows.length*row, fig=figure(ui,box,'pairs',from+' → '+to,bottom+18), {svg,w}=fig, most=Math.max(1,highest(rows,r=>r.a),highest(rows,r=>r.b)), X=n=>10+(n||0)/most*(w-62), show=n=>num(n,unit);
-  for(const n of ticks(0,most)) {
-    draw(svg,'line',{x1:X(n),x2:X(n),y1:22,y2:bottom,class:'rc-grid'});
+export function pairs(ui,box,{rows,from,to,unit='%',label}) {
+  const row=56, bottom=rows.length*row, fig=figure(ui,box,'pairs',(label?label+': ':'')+from+' → '+to,bottom+18), {svg,w}=fig, ends=rows.flatMap(r=>[r.a,r.b]).filter(known);
+  const most=Math.max(1,...ends), least=Math.min(0,...ends), start=least?54:10, X=n=>start+((n||0)-least)/(most-least)*(w-start-52), show=n=>(least && n>0?'+':'')+num(n,unit);
+  for(const n of ticks(least,most)) {
+    draw(svg,'line',{x1:X(n),x2:X(n),y1:22,y2:bottom,class:least && !n?'rc-zero':'rc-grid'});
     draw(svg,'text',{x:X(n),y:bottom+14,'text-anchor':'middle'},show(n));
   }
   const items=rows.map(({id,name,a,b},i)=>{

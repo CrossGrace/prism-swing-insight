@@ -19,13 +19,14 @@ function drawAll(ui,S,group) {
   }
   put('timeline',{rows});
   put('outcomes',{rows,...report.hist});
-  put('riskMap',{points:Object.keys(report.lines).map(id=>({id,name:'이름 '+id,x:S(id).hit,y:S(id).median,main:main.includes(id),detail:['한 줄']}))});
+  put('riskMap',{points:Object.keys(report.lines).map(id=>({id,name:'이름 '+id,x:S(id).hit,y:S(id).median,main:main.includes(id),detail:[['11.5%','한 줄']]}))});
   put('sizeCurve',{curves:Object.entries(report.sizes[group]).map(([id,points])=>({id,name:id,points}))});
   put('startLines',{months:report.starts,rows:rows.map(row=>({...row,values:row.s.hitByStart})),title:'멈출 확률'});
   put('startLines',{months:report.starts,rows:rows.map(row=>({...row,values:row.s.yearByStart})),title:'1년 결과',zero:true});
   put('trades',{rows});
   put('waits',{rows});
   put('pairs',{rows:report.three[group].map(({id,one,thirds})=>({id,name:id,a:one.hit,b:thirds.hit})),from:'한 종목',to:'세 종목',unit:'%'});
+  put('pairs',{rows:report.idle[group].map(({id,without,interest})=>({id,name:id,a:without.median,b:interest.median})),from:'이자 없음',to:'이자 받음',label:'보통의 1년'});
   put('compare',{rows:report.sameMoney[group].map(row=>({...row,name:row.id})),value:row=>row.year,show:n=>n+'%',label:'1년 결과'});
   put('tally',{rows:[{name:'주제 하나',parts:[{name:'탈락',count:7,kind:'탈락'},{name:'진행 중',count:0,kind:'진행 중'}]},{name:'빈 주제',parts:[]}]});
   return made;
@@ -99,4 +100,34 @@ test('the ladder shows the running total and where everything is sold',t=>{
   assert.match(text('R5'),/60%.*6번째까지 사면 바로 모두 팜.*모두 팜 6번째를 산 직후/s);
   assert.match(text('R7'),/-10\.9%.*더 사지 않고 모두 팜/);
   assert.match(text('R7'),/26%/);
+});
+
+test('the box with the numbers of a mark stays inside the picture on a phone',t=>{
+  globals(t,{document:documentStub()});
+  const ui=page(), fig=charts.outcomes(ui,ui.panel('결과'),{rows:[{id:'R7',name:'R7',s:report.lines.R7.new}],...report.hist});
+  const svg=fig.querySelector('svg'), tip=fig.all().find(el=>el.className==='rc-tip'), plot=fig.all().find(el=>el.className==='rc-plot');
+  Object.assign(plot,{clientWidth:340});
+  Object.assign(tip,{offsetWidth:214});
+  svg.onfocus();
+  for(let i=0;i<report.lines.R7.new.hist.length+1;i++) {
+    const left=parseFloat(tip.style.left);
+    assert.ok(left>=0 && left+214<=340,tip.shown+' '+left);
+    svg.onkeydown({key:'ArrowRight',preventDefault(){}});
+  }
+});
+
+test('a share that rounds to nothing is not called 0%',t=>{
+  globals(t,{document:documentStub()});
+  const ui=page(), few={...report.lines.R5_60.new,hist:report.lines.R5_60.new.hist.map((n,i)=>i===20?3:i===21?0:n)};
+  const row=charts.outcomes(ui,ui.panel('결과'),{rows:[{id:'R5_60',name:'R5 · 돈 60%',s:few}],...report.hist}).all().filter(el=>el.tag==='td').map(el=>el.textContent);
+  assert.deepEqual([row[21],row[22]],['0.1% 미만','0%']);
+});
+
+test('pairs below zero start at the left of the zero line and carry their sign',t=>{
+  globals(t,{document:documentStub()});
+  const ui=page(), fig=charts.pairs(ui,ui.panel('이자'),{rows:[{id:'R7',name:'R7',a:-1.9,b:.6}],from:'이자 없음',to:'이자 받음',label:'보통의 1년'});
+  const [a,b]=fig.all().filter(el=>el.tag==='circle').map(el=>Number(el.attrs.cx)), zero=Number(fig.all().find(el=>el.attrs.class==='rc-zero').attrs.x1);
+  assert.ok(a<zero && zero<b);
+  assert.equal(fig.getAttribute('aria-label'),'보통의 1년: 이자 없음 → 이자 받음');
+  assert.deepEqual(fig.all().filter(el=>el.tag==='td').map(el=>el.textContent),['-1.9%','+0.6%']);
 });

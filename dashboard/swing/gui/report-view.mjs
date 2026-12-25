@@ -204,7 +204,7 @@ export function renderReport(ui,ticker) {
     const all=[...main,...Object.keys(variants)].filter(id=>d[id]), safest=least(all,id=>d[id].hit), risky=least(all,id=>-d[id].hit);
     lead(box,'왼쪽 위일수록 덜 위험하고 보통의 1년이 낫습니다. 멈출 확률은 '+nameOf(safest)+'('+pct(d[safest].hit)+')부터 '+nameOf(risky)+'('+pct(d[risky].hit)+')까지입니다.');
     charts.riskMap(ui,box,{points:all.map(id=>({id,name:nameOf(id),x:d[id].hit,y:d[id].median,main:main.includes(id),
-      detail:['멈출 확률 '+pct(d[id].hit),'보통의 1년 '+signed(d[id].median),'주식에 들어간 돈 '+pct(d[id].money)]}))});
+      detail:[[pct(d[id].money),'주식에 들어간 돈']]}))});
     const sizes=report.sizes[group], points=[...sizes.R5].sort((a,b)=>a.k-b.k), small=points[0], full=points.find(p=>p.k===1), other=sizes.R7.find(p=>p.k===1);
     if(small && full && other) lead(box,'R5는 돈을 '+share(small.k*100)+'만 쓰면 멈출 확률이 '+pct(small.hit)+', 모두 쓰면 '+pct(full.hit)+'입니다. 비슷한 돈이 들어가는 R7은 '+pct(other.hit)+'입니다.');
     charts.sizeCurve(ui,box,{curves:Object.entries(sizes).map(([id,points])=>({id,name:nameOf(id),points}))});
@@ -269,6 +269,15 @@ export function renderReport(ui,ticker) {
     add(box,'small','하루가 끝난 값으로 재고 돈도 다시 맞추었으므로 위의 다른 그림과 확률이 다릅니다.');
     const hold=rows.find(row=>row.id==='HOLD');
     if(hold) lead(box,'다만 들고만 있기에는 손절이 없습니다. 진 거래는 평균 '+signed(hold.avgLoss)+', 가장 나쁜 거래는 '+signed(hold.worst)+'였습니다. 이 연구(N1225-42)는 기준을 아슬아슬하게 넘었습니다.');
+  });
+
+  question('남는 돈에 이자를 받으면?',box=>{
+    const {rate}=report.idle, rows=report.idle[group], best=least(rows.map(row=>row.id),id=>-rows.find(row=>row.id===id).share), row=rows.find(row=>row.id===best), both={from:'이자 없음',to:'이자 받음'};
+    lead(box,'늘 쓰지 않는 돈을 CD금리 상품에 한 번 사 두고 건드리지 않은 경우입니다. 돈을 가장 적게 쓰는 '+nameOf(best)+'이 가장 많이('+row.share+'%) 맡길 수 있어 보통의 1년이 '+signed(row.without.median)+'에서 '+signed(row.interest.median)+'로 올라갑니다.');
+    charts.pairs(ui,box,{...both,label:'보통의 1년',rows:rows.map(row=>({id:row.id,name:nameOf(row.id)+' ('+row.share+'% 맡김)',a:row.without.median,b:row.interest.median}))});
+    charts.pairs(ui,box,{...both,label:'이익으로 끝난 해',rows:rows.map(row=>({id:row.id,name:nameOf(row.id),a:row.without.win,b:row.interest.win}))});
+    add(box,'small','지금 금리(연 '+one(rate)+'%)가 이어진다고 보고 비용과 세금을 뺐습니다. 멈출 확률은 그대로입니다. 매매를 더 잘한 것이 아니라 놀던 돈이 이자를 받은 것입니다.');
+    lead(box,'아직 쓸 수 없습니다. 주문 프로그램은 현금과 OCI홀딩스만 계좌의 돈으로 셉니다. 같은 계좌에서 미리 사시면 매수 금액이 줄어듭니다.');
   });
 
   // 4. What has been studied and what comes next
