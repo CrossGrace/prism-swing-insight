@@ -4,20 +4,30 @@ import {readFileSync} from 'node:fs';
 import {Element,documentStub,globals,page,settle} from './fixtures/fake-dom.mjs';
 import {ranks,renderReport,topicRows} from '../dashboard/swing/gui/report-view.mjs';
 import {report} from '../dashboard/swing/gui/report-data.mjs';
-import {answers,doing,limits,measures,policies} from '../dashboard/swing/gui/report-text.mjs';
+import {livePolicy} from '../dashboard/swing/gui/model.mjs';
+import {answers,doing,limits,measures,policies,standing} from '../dashboard/swing/gui/report-text.mjs';
 import {studies} from '../dashboard/swing/gui/research-notes.mjs';
 
 const ids=policies.map(policy=>policy.id);
-function draw(t) {
-  globals(t,{document:documentStub()});
+// What 현황 reads, too: the approval on display and the last day the executor wrote. No amounts.
+const live=({next='r5',event='STANDING',last='r5',ran=[last],at='2026-12-28T10:00:00',date='2026-12-24',...run}={})=>({now:at+'+09:00',today:at.slice(0,10),
+  status:{state:'ok',date,mode:'LIVE',policy:last},evidence:{consent:next==='?'?{state:'missing'}:{state:'ok',event,policy:event==='INVALIDATED'?null:next}},
+  calendar:{day:at.slice(0,10),trading:true},ran,...run});
+const R5=live();
+async function draw(t,run=R5) {
+  const asked=[], view={run};
+  globals(t,{document:documentStub(),setInterval:fn=>{ view.again=async next=>{ view.run=next; fn(); await settle(); }; return {}; },clearInterval(){},
+    fetch:async url=>{ asked.push(url); return view.run?Response.json({view:'live-status',live:{run:view.run}}):new Response('{}',{status:503}); }});
   const ui=page();
   renderReport(ui,'010060');
+  view.before=ui.content.textContent;
+  await settle();
   const all=tag=>ui.content.all().filter(el=>el.tag===tag), press=text=>all('button').find(el=>el.textContent.trim()===text).onclick();
-  return {content:ui.content,all,press,group:row=>press(row.name),named:name=>ui.content.all().filter(el=>el.className===name)};
+  return {view,asked,content:ui.content,all,press,group:row=>press(row.name),named:name=>ui.content.all().filter(el=>el.className===name)};
 }
 const lines=group=>Object.fromEntries(Object.entries(report.lines).map(([id,line])=>[id,line[group]]));
 
-test('the first view does not import the files of the report, and nothing on the page is fetched',()=>{
+test('the first view does not import the files of the report, and the page has no reader of its own',()=>{
   const read=name=>readFileSync(new URL('../dashboard/swing/gui/'+name,import.meta.url),'utf8');
   assert.match(read('app.mjs'),/import\('\.\/report-view\.mjs'\)/);
   for(const name of ['index.html','research-view.mjs','watch-view.mjs']) assert.doesNotMatch(read(name),/report-(?:view|charts|data|text)|report\.css/);
@@ -44,7 +54,8 @@ test('the address opens the report under 연구, and the 연구 page leads to it
   assert.deepEqual(current(),['research']);
   assert.equal(nodes['#symbol-tabs'].hidden,true);
   assert.match(nodes['#content'].textContent,/한눈에 비교.*장단점.*그래프.*연구 현황.*읽는 법과 한계/s);
-  assert.equal(sent.filter(url=>/snapshot|watchlist/.test(url)).length,0);
+  assert.deepEqual(sent.filter(url=>/snapshot|watchlist/.test(url)),['/api/gui/v1/snapshot?view=live-status']);
+  assert.match(nodes['#content'].textContent,/상태 미확인/);
   const link=()=>nodes['#content'].all().find(el=>el.className==='report-link');
   const go=async hash=>{ location.hash=hash; change(); await settle(); };
   await go(nodes['#content'].all().find(el=>el.tag==='a').href);
@@ -57,26 +68,26 @@ test('the address opens the report under 연구, and the 연구 page leads to it
   assert.equal(link(),undefined);
 });
 
-test('both groups show all four policies with what speaks for and against them, and no broken value',t=>{
-  const {content,group,named,all}=draw(t);
+test('both groups show all four policies with what speaks for and against them, and no broken value',async t=>{
+  const {content,group,named,all}=await draw(t), run=livePolicy(R5);
   for(const row of [...report.groups].reverse()) {
     group(row);
     const d=lines(row.id), cards=named('rp-cards')[0].children;
     assert.deepEqual(cards.map(card=>card.attrs['data-policy']),ids);
     policies.forEach((policy,i)=>{
       const text=cards[i].textContent;
-      for(const line of [...policy.pros,...policy.cons]) assert.ok(text.includes(line(d)),policy.id);
-      assert.ok(policy.pros.length && policy.cons.length && text.includes(policy.name) && text.includes('지금 고르면: '+policy.now));
+      for(const line of [...policy.pros,...policy.cons]) assert.ok(text.includes(line(d,run)),policy.id);
+      assert.ok(policy.pros.length && policy.cons.length && text.includes(policy.name) && text.includes('지금 고르면: '+standing(policy,run).now));
     });
     assert.ok(content.textContent.includes(row.note));
     assert.doesNotMatch(content.textContent,/undefined|NaN|null|미확인|Infinity/);
     assert.deepEqual(all('button').filter(el=>report.groups.some(one=>one.name===el.textContent) && el.attrs['aria-pressed']==='true').map(el=>el.textContent),[row.name]);
   }
-  for(const text of [...limits,...doing.flatMap(row=>[row.name,row.text])]) assert.ok(content.textContent.includes(text));
+  for(const text of [...limits,...doing(run).flatMap(row=>[row.name,row.text])]) assert.ok(content.textContent.includes(text));
 });
 
-test('best and worst agree with the data, and what reads the same is marked the same',t=>{
-  const {group,named}=draw(t);
+test('best and worst agree with the data, and what reads the same is marked the same',async t=>{
+  const {group,named}=await draw(t);
   for(const {id} of report.groups) {
     group(report.groups.find(row=>row.id===id));
     const d=lines(id), rows=named('rp-matrix')[0].children[1].children;
@@ -97,8 +108,8 @@ test('best and worst agree with the data, and what reads the same is marked the 
   assert.deepEqual(of(2,2,2),[null,null,null]);
 });
 
-test('a measure explains itself on a tap and stays open when the group changes',t=>{
-  const {all,press,group}=draw(t), note=()=>all('small').find(el=>el.textContent===measures[0].note);
+test('a measure explains itself on a tap and stays open when the group changes',async t=>{
+  const {all,press,group}=await draw(t), note=()=>all('small').find(el=>el.textContent===measures[0].note);
   assert.equal(note().hidden,true);
   press(measures[0].name);
   assert.equal(note().hidden,false);
@@ -108,10 +119,10 @@ test('a measure explains itself on a tap and stays open when the group changes',
   assert.equal(note().hidden,true);
 });
 
-test('every topic of the notes has an answer, and the counts add up to all studies',t=>{
+test('every topic of the notes has an answer, and the counts add up to all studies',async t=>{
   const topics=new Set(studies.map(study=>study.topic));
   assert.deepEqual([...topics].filter(topic=>!answers.some(row=>row.topic===topic)),[]);
-  const {named}=draw(t), items=named('rp-answers')[0].children;
+  const {named}=await draw(t), items=named('rp-answers')[0].children;
   assert.equal(items.length,answers.length);
   let sum=0;
   items.forEach((item,i)=>{
@@ -128,4 +139,73 @@ test('every topic of the notes has an answer, and the counts add up to all studi
   const rows=topicRows([...studies,{...studies[0],topic:'새 주제'}]);
   assert.equal(rows.at(-1).topic,'새 주제');
   assert.equal(rows.reduce((n,row)=>n+row.studies.length,0),studies.length+1);
+});
+
+test('the report says which policy is approved and which one has traded, and follows a change while it stays open',async t=>{
+  const p=await draw(t);
+  const cards=()=>Object.fromEntries(p.named('rp-cards')[0].children.map(card=>{
+    const own=name=>card.all().find(el=>el.className===name);
+    return [card.attrs['data-policy'],[own('rp-chip').textContent,own('rp-now').hidden?null:own('rp-now').textContent.replace('지금 고르면: ','')]];
+  }));
+  const choice=()=>{ const tile=p.all('div').find(el=>el.children[0]?.tag==='dt' && el.children[0].textContent==='다음 결정'); return tile.children[1].textContent; };
+  const r7=()=>p.named('rp-doing')[0].children.map(el=>el.textContent).find(text=>/^\s*R7/.test(text));
+  const idle={R5:['앞서 실전에 쓴 방식','다시 승인하시면 이 방식으로 돌아갑니다'],R5_60:['R5와 같은 규칙','돈만 줄이면 됩니다'],
+    R6:['준비됨 · 승인 전','당분간 사지 않습니다'],R7:['준비됨 · 승인 전','승인하시면 시작합니다']}, on=['지금 실전','지금 이 방식입니다'];
+  // Everything but the state was there before the answer.
+  assert.match(p.view.before,/상태 확인 중.*여섯 번 나누어 사고/s);
+  assert.doesNotMatch(p.view.before,/지금 실전|승인 전/);
+  assert.deepEqual([cards(),choice()],[{...idle,R5:on},'R7을 실전에 쓸지']);
+  assert.match(r7(),/결정 대기.*R5가 그대로 이어집니다/);
+  assert.doesNotMatch(p.content.textContent,/12월 24일부터 실전|확률은 지금/);
+  assert.match(p.content.textContent,/아직 돌려 보지 않았습니다/);
+
+  // Approved, but the executor has not started with it. The morning of the approval says today.
+  for(const [at,day] of [['2026-12-28T08:15:00','오늘'],['2026-12-28T17:00:00','다음 거래일']]) {
+    await p.view.again(live({next:'r7',at}));
+    assert.deepEqual(cards(),{...idle,R7:['승인됨 · 첫 매매 전',day+'부터 이 방식으로 매매합니다']});
+    assert.equal(choice(),'남는 돈에 이자 받게 하기');
+    assert.match(r7(),new RegExp('R7 실전 기록 쌓기.*진행 중.*'+day+'부터 실제 돈으로.*먼저 팔리지 않으면'));
+  }
+  await p.view.again(live({next:'r7',at:'2026-12-28T08:15:00',calendar:null}));
+  assert.match(cards().R7[1],/^가장 가까운 거래일부터/);
+  // The first day with it.
+  await p.view.again(live({next:'r7',last:'r7',date:'2026-12-28',ran:['r5','r7']}));
+  assert.deepEqual(cards(),{...idle,R7:on});
+  assert.match(r7(),/승인하신 뒤로 실제 돈으로 매매합니다/);
+  assert.match(p.content.textContent,/기록이 아직 짧습니다/);
+  p.group(report.groups[1]);
+  assert.deepEqual(cards(),{...idle,R7:on});
+  // Back to R5: R7 has traded, so it is not "before the approval" any more.
+  await p.view.again(live({next:'r5',ran:['r5','r7'],date:'2026-12-29',at:'2026-12-29T10:00:00'}));
+  assert.deepEqual(cards(),{...idle,R5:on,R7:idle.R5});
+  // A withdrawn approval leaves nobody in charge.
+  await p.view.again(live({event:'INVALIDATED'}));
+  assert.deepEqual(cards(),idle);
+  assert.doesNotMatch(r7(),/그대로 이어집니다/);
+
+  // No answer, an answer without the approval, and a reader who may not see the account.
+  for(const run of [null,live({next:'?'})]) {
+    await p.view.again(run);
+    assert.deepEqual(cards(),{...idle,...Object.fromEntries(['R5','R6','R7'].map(id=>[id,['상태 미확인',null]]))});
+    assert.equal(choice(),'미확인');
+    assert.match(p.content.textContent,/여섯 번 나누어 사고.*1년을 하면 어떻게 끝날까/s);
+  }
+  await p.view.again({...live({next:'r7',ran:['r5']}),restricted:true});
+  assert.equal(cards().R7[0],'승인됨 · 첫 매매 전');
+  assert.ok(p.asked.every(url=>url==='/api/gui/v1/snapshot?view=live-status'));
+});
+
+test('a policy whose past cannot be read is neither new nor used, and a practice run is no real one',()=>{
+  const of=run=>Object.fromEntries(policies.map(policy=>[policy.id,standing(policy,livePolicy(run)).state]));
+  assert.deepEqual([of(live({next:'r7',ran:null})).R7,of(live({next:'r7',ran:null})).R6],['승인됨','상태 미확인']);
+  for(const change of [{mode:'DRY_RUN'},{mode:'HALTED',practiceHalt:true},{synthetic:true}]) {
+    const run=live({next:'r7',last:'r7',ran:[]});
+    assert.equal(of({...run,status:{...run.status,...change}}).R7,'승인됨 · 첫 매매 전');
+  }
+  // Without the copy of the approval, the executor of today still knows. An older day does not.
+  assert.equal(livePolicy(live({next:'?',last:'r7',date:'2026-12-28'})).next,'R7');
+  assert.equal(livePolicy(live({next:'?',last:'r7'})),null);
+  // The approval of 12/24 was saved without a name. The run after it tells, a run before it does not.
+  const unnamed=at=>{ const run=live({next:null}); run.evidence.consent.at=at; run.status.at='2026-12-24T06:30:00.000Z'; return livePolicy(run)?.next; };
+  assert.deepEqual([unnamed('2026-12-23T23:46:02.000Z'),unnamed('2026-12-27T23:12:00.000Z')],['R5',undefined]);
 });

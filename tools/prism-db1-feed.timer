@@ -2,6 +2,7 @@
 Description=PRISM feed record into DB1 on weekdays
 [Timer]
 OnCalendar=Mon..Fri *-*-* 08:47:00 Asia/Seoul
+OnStartupSec=90
 AccuracySec=1s
 Persistent=false
 [Install]

@@ -125,3 +125,9 @@ def test_market_hours_are_not_a_failure(monkeypatch, capsys):
             assert o.main(['--to', '/mnt/d/PRISM/db1', '--apply']) == code
         finally:
             os.umask(mask)
+
+
+def test_a_failed_copy_is_tried_again_three_times_in_two_hours_at_most():
+    unit, service = (o.Path(o.__file__).with_name('prism-offsite-backup.service').read_text().split('[Service]'))
+    assert 'StartLimitIntervalSec=2h\nStartLimitBurst=3\n' in unit
+    assert 'Restart=on-failure\nRestartSec=20min\n' in service

@@ -4,23 +4,35 @@ const n1=n=>n.toLocaleString('ko-KR',{maximumFractionDigits:1}), sign=n=>(n>0?'+
 
 export const asOf='2026-12-25';
 export const headline='돈을 벌어 준다고 증명된 방식은 아직 없습니다. 지금까지 찾은 것은 덜 잃는 방법입니다.';
-export const summary=d=>'1년 안에 계좌의 10%를 잃고 멈출 확률은 지금 R5가 '+share(d.R5.hit)+', R7이 '+share(d.R7.hit)+'입니다. 주식에 들어가 있는 돈은 비슷합니다. 보통의 1년은 네 방식 모두 작은 손실입니다.';
+export const summary=d=>'1년 안에 계좌의 10%를 잃고 멈출 확률은 R5가 '+share(d.R5.hit)+', R7이 '+share(d.R7.hit)+'입니다. 주식에 들어가 있는 돈은 비슷합니다. 보통의 1년은 네 방식 모두 작은 손실입니다.';
 
 // 카드와 표에 나오는 네 방식. 첫 매수부터 단계마다 넣는 돈(계좌의 %)은 report-data.mjs의 ladder.money입니다.
+// 실전 상태는 여기에 적지 않습니다. 아래 standing()이 승인과 실행 기록에서 정합니다. used: 이미 실전에 쓴 방식
 export const policies=[
-  {id:'R5',name:'R5',state:'12월 24일부터 실전',how:'내려갈 때마다 여섯 번 나누어 사고, 열째 거래일 마감에 팝니다.',
+  {id:'R5',name:'R5',used:true,how:'내려갈 때마다 여섯 번 나누어 사고, 열째 거래일 마감에 팝니다.',
     pros:[d=>'거래 두 번에 한 번은 이익으로 끝납니다(승률 '+share(d.R5.trades.win)+').',()=>'열흘이면 반드시 팔아 돈이 오래 묶이지 않습니다.',()=>'실제 계좌로 돌려 본 방식입니다.'],
-    cons:[d=>'10%를 잃고 멈출 확률이 '+share(d.R5.hit)+'로 가장 높습니다.',()=>'여섯째까지 사면 바로 모두 팝니다. 돈이 가장 많이 들어간 때에 손실이 정해집니다.',()=>'크게 오르는 종목도 열흘이면 팝니다.'],now:'지금 이 방식입니다'},
+    cons:[d=>'10%를 잃고 멈출 확률이 '+share(d.R5.hit)+'로 가장 높습니다.',()=>'여섯째까지 사면 바로 모두 팝니다. 돈이 가장 많이 들어간 때에 손실이 정해집니다.',()=>'크게 오르는 종목도 열흘이면 팝니다.'],now:'다시 승인하시면 이 방식으로 돌아갑니다'},
   {id:'R5_60',name:'R5 · 돈 60%',state:'R5와 같은 규칙',how:'R5와 똑같이 사고팔되 돈의 60%만 씁니다.',
     pros:[d=>'멈출 확률이 '+share(d.R5_60.hit)+'로 줄어듭니다.',()=>'규칙을 바꾸지 않아 가장 간단합니다.',()=>'남는 40%는 이자를 받는 곳에 둘 수 있습니다.'],
     cons:[d=>'이익인 해에도 '+sign(d.R5_60.avgWin)+'로 가장 적게 법니다.',()=>'R5의 약점은 그대로이고 크기만 작아집니다.'],now:'돈만 줄이면 됩니다'},
-  {id:'R6',name:'R6',state:'준비됨 · 승인 전',how:'주가가 200일 평균 위일 때만 다섯 번 나누어 삽니다. 여섯째 가격에 닿으면 모두 팝니다.',
+  {id:'R6',name:'R6',how:'주가가 200일 평균 위일 때만 다섯 번 나누어 삽니다. 여섯째 가격에 닿으면 모두 팝니다.',
     pros:[d=>'멈출 확률이 '+share(d.R6.hit)+'로 가장 낮습니다.',()=>'하락장에서는 사지 않고 쉽니다.'],
     cons:[d=>'오래 기다립니다. 열 번에 한 번은 첫 매수까지 '+d.R6.wait.p90+'거래일이 넘게 걸립니다.',d=>'1년 내내 한 번도 사지 못한 계좌가 '+share(d.R6.flat)+'입니다.',()=>'12월 24일에 세 관심종목이 모두 200일 평균 아래라 당분간 사지 않습니다.'],now:'당분간 사지 않습니다'},
-  {id:'R7',name:'R7',state:'준비됨 · 승인 전',how:'첫 매수에 많이(14%), 그 뒤에는 조금씩(3%) 삽니다. 열째 거래일부터 이익이면 마흔째까지 들고, 아니면 팝니다.',
+  {id:'R7',name:'R7',how:'첫 매수에 많이(14%), 그 뒤에는 조금씩(3%) 삽니다. 열째 거래일부터 이익이면 마흔째까지 들고, 아니면 팝니다.',
     pros:[d=>'R5와 비슷한 돈을 굴리면서 멈출 확률이 '+share(d.R7.hit)+'입니다.',d=>'크게 오를 때 따라갑니다. 이긴 거래는 평균 '+sign(d.R7.trades.avgWin)+'(R5는 '+sign(d.R5.trades.avgWin)+')입니다.',d=>'이익으로 끝난 해가 '+share(d.R7.win)+'로 가장 많습니다.'],
-    cons:[d=>'거래 네 번에 세 번은 작은 손실로 끝납니다(승률 '+share(d.R7.trades.win)+').',d=>'보통의 1년은 여전히 작은 손실('+sign(d.R7.median)+')입니다.',()=>'실제 계좌로는 아직 돌려 보지 않았습니다.'],now:'승인하시면 시작합니다'},
+    cons:[d=>'거래 네 번에 세 번은 작은 손실로 끝납니다(승률 '+share(d.R7.trades.win)+').',d=>'보통의 1년은 여전히 작은 손실('+sign(d.R7.median)+')입니다.',(d,run)=>run?.ran.includes('R7')?'실제 계좌로 돌린 기록이 아직 짧습니다.':'실제 계좌로는 아직 돌려 보지 않았습니다.'],now:'승인하시면 시작합니다'},
 ];
+
+// run은 model.mjs의 livePolicy() 답입니다. undefined: 읽는 중, null: 읽지 못함
+export function standing(policy,run) {
+  if(policy.state) return policy;
+  if(!run) return {state:run===null?'상태 미확인':'상태 확인 중',now:null};
+  const used=policy.used || run.ran.includes(policy.id);
+  if(!used && !run.sure) return {state:run.next===policy.id?'승인됨':'상태 미확인',now:null};
+  if(run.next!==policy.id) return used?{state:'앞서 실전에 쓴 방식',now:policies[0].now}:{state:'준비됨 · 승인 전',now:policy.now};
+  return used?{state:'지금 실전',now:'지금 이 방식입니다'}:{state:'승인됨 · 첫 매매 전',now:startsOn(run)+'부터 이 방식으로 매매합니다'};
+}
+const startsOn=run=>run.startsToday?'오늘':run.startsToday===null?'가장 가까운 거래일':'다음 거래일';
 
 // 그래프에만 나오는 R7의 바뀐 모습들
 export const variants={R7_20:'R7 · 20%·4%',R7_30:'R7 · 30%·5%',R7_10D:'R7 · 열흘 기다리면 한 단계 사기',R7_MA:'R7 · 200일 평균 위에서만'};
@@ -49,14 +61,25 @@ export const answers=[
   {topic:'검증 방법',question:'좋아 보이는 결과를 믿어도 될까?',state:'방법을 정함',answer:'처음 보는 종목에서 다시 재고, 별도의 계산기로 한 번 더 셉니다. 좋아 보이던 결과가 이 과정에서 대부분 사라졌습니다.'},
 ];
 
+// R7을 승인하셨는지에 따라 달라지는 줄. 상태를 읽지 못하면 지금 쓰는 방식을 적지 않습니다.
+function chooseR7(run) {
+  if(run?.next==='R7') return {state:'진행 중',name:'R7 실전 기록 쌓기',
+    text:(run.ran.includes('R7')?'승인하신 뒤로 실제 돈으로 매매합니다.':'승인하셨습니다. '+startsOn(run)+'부터 실제 돈으로 매매합니다.')+' 먼저 팔리지 않으면 첫 결과는 빨라도 첫 매수 뒤 열째 거래일에 나옵니다.'};
+  return {state:run?'결정 대기':run===null?'미확인':'확인 중',name:'R7을 실전에 쓸지',text:'12월 28일부터 거래일 08:10~08:40에 직접 승인하시면 그날부터 시작합니다.'+
+    (run?.next?' 승인하지 않으시면 '+(run.next==='R5'?'R5가':'지금 방식('+run.next+')이')+' 그대로 이어집니다.':'')};
+}
+
 // 지금 하고 있는 일과 다음에 정할 일. state: 진행 중 / 결정 대기 / 개발 필요
-export const doing=[
+const plans=[
   {state:'진행 중',name:'정책 아홉 개 모의투자',text:'거래일마다 17:48에 같은 가격으로 나란히 돌립니다. AI가 정한 간격과 계산식 간격을 앞으로의 가격으로 견줍니다. 거래가 30건 쌓이기 전에는 판정하지 않습니다.'},
-  {state:'결정 대기',name:'R7을 실전에 쓸지',text:'12월 28일부터 거래일 08:10~08:40에 직접 승인하시면 그날부터 시작합니다. 승인하지 않으시면 R5가 그대로 이어집니다.'},
+  chooseR7,
   {state:'개발 필요',name:'세 종목에 나누기',text:'연구에서는 덜 흔들렸습니다. 지금 주문 프로그램은 한 종목만 다루므로 먼저 만들어야 합니다.'},
   {state:'결정 대기',name:'남는 돈에 이자 받게 하기',text:'R7은 가장 많이 샀을 때도 계좌의 74%가 남습니다. 이자를 받는 상품에 두는 방법을 재어 보았습니다. 쓰려면 주문 프로그램을 고치고 새로 승인하셔야 합니다.'},
   {state:'결정 대기',name:'AI의 앞날 예측 시험',text:'준비는 끝났습니다. 시작하면 날마다 AI의 답을 적어 두었다가 실제 가격과 견줍니다.'},
 ];
+
+export const doing=run=>plans.map(row=>typeof row==='function'?row(run):row);
+export const nextChoice=run=>run?doing(run).find(row=>row.state==='결정 대기')?.name??'없음':run===null?'미확인':'확인 중';
 
 export const limits=[
   '과거 가격으로 한 계산이며 앞날의 약속이 아닙니다.',

@@ -1,16 +1,18 @@
 import {report} from './report-data.mjs';
-import {answers,asOf,doing,headline,limits,measures,policies,summary,variants} from './report-text.mjs';
+import {answers,asOf,doing,headline,limits,measures,nextChoice,policies,standing,summary,variants} from './report-text.mjs';
+import {livePolicy,selectionLoader} from './model.mjs';
 import * as charts from './report-charts.mjs';
 import {studies} from './research-notes.mjs';
 import {verdictName,verdicts} from './research-record.mjs';
 
 // This page only composes. Claims come from report-text.mjs, numbers from report-data.mjs, studies from research-notes.mjs.
+// The one thing it reads is which policy is approved. Everything is drawn before that answer, and stays without it.
 const unknown='미확인', main=policies.map(policy=>policy.id), hollow=['R5_60'];
 const known=n=>Number.isFinite(n), one=n=>n.toLocaleString('ko-KR',{maximumFractionDigits:1});
 const pct=n=>known(n)?one(n)+'%':unknown, share=n=>known(n)?Math.round(n)+'%':unknown, signed=n=>known(n)?(n>0?'+':'')+one(n)+'%':unknown;
 const day=text=>Number(text.slice(5,7))+'월 '+Number(text.slice(8))+'일';
 const nameOf=id=>policies.find(policy=>policy.id===id)?.name??variants[id]??id;
-const safe=(value,s)=>{ try { const text=String(value(s)); return /undefined|NaN|null/.test(text)?unknown:text; } catch { return unknown; } };
+const safe=(value,s,run)=>{ try { const text=String(value(s,run)); return /undefined|NaN|null/.test(text)?unknown:text; } catch { return unknown; } };
 
 // The page is drawn once its styles are there. Without them it is still readable, so a failure does not stop it.
 export function loadStyle() {
@@ -43,7 +45,11 @@ export function topicRows(notes=studies) {
 
 export function renderReport(ui,ticker) {
   const {add,button,panel,content}=ui, redraws=[];
-  let group=report.groups[0].id, path=main[0];
+  const told=new Map();
+  let group=report.groups[0].id, path=main[0], approved;
+  // Texts that depend on the approval. Only these change when the answer arrives, so an open picture stays as it is.
+  const tell=(key,fill)=>{ told.set(key,fill); fill(approved); };
+  const say=(key,el,text)=>tell(key,run=>{ const now=text(run); el.textContent=now??''; el.hidden=!now; });
   const lines=()=>Object.fromEntries(Object.entries(report.lines).map(([id,line])=>[id,line[group]]));
   const mark=(box,id)=>{ const el=add(box,'i',null,'rp-mark'); el.setAttribute('data-policy',id); el.setAttribute('aria-hidden','true'); };
   const title=(box,tag,id)=>{ const el=add(box,tag,null,'rp-name'); mark(el,id); add(el,'span',nameOf(id)); return el; };
@@ -58,7 +64,8 @@ export function renderReport(ui,ticker) {
     for(const [name,value,note] of rows) {
       const tile=add(list,'div');
       add(tile,'dt',name);
-      add(tile,'dd',value);
+      const box=add(tile,'dd');
+      if(typeof value==='function') say(name,box,value); else box.textContent=value;
       if(note) add(tile,'small',note);
     }
   };
@@ -78,7 +85,7 @@ export function renderReport(ui,ticker) {
   live(add(head,'div'),(box,d)=>{
     add(box,'p',summary(d));
     tiles(box,[['1년 안에 10%를 잃고 멈출 확률',share(d.R5.hit)+' → '+share(d.R7.hit),nameOf('R5')+' → '+nameOf('R7')],
-      ['끝난 연구',done.length+'건','돈을 번다고 확인된 것 '+passed+'건'],['다음 결정',doing.find(row=>row.state==='결정 대기')?.name??'없음','']]);
+      ['끝난 연구',done.length+'건','돈을 번다고 확인된 것 '+passed+'건'],['다음 결정',nextChoice,'']]);
   });
 
   const bar=add(content,'div',null,'rp-bar'), jumps=add(bar,'nav',null,'rp-jumps');
@@ -158,7 +165,8 @@ export function renderReport(ui,ticker) {
       const card=add(box,'article'), line=add(card,'div',null,'rp-card-head');
       card.setAttribute('data-policy',policy.id);
       title(line,'h3',policy.id);
-      add(line,'small',policy.state,'rp-chip');
+      const badge=add(line,'small',null,'rp-chip');
+      tell(policy.id,run=>{ badge.textContent=standing(policy,run).state; badge.setAttribute('data-state',badge.textContent); });
       const how=add(card,'div',null,'rp-how');
       add(how,'p',policy.how);
       ladder(how,policy.id,true);
@@ -166,13 +174,13 @@ export function renderReport(ui,ticker) {
         const side=add(card,'div',null,name==='장점'?'rp-pros':'rp-cons');
         add(side,'h4',name);
         const list=add(side,'ul');
-        for(const text of rows) {
+        rows.forEach((text,i)=>{
           const item=add(list,'li');
           add(item,'b',sign).setAttribute('aria-hidden','true');
-          add(item,'span',safe(text,d));
-        }
+          say(policy.id+name+i,add(item,'span'),run=>safe(text,d,run));
+        });
       }
-      add(card,'p','지금 고르면: '+policy.now,'rp-now');
+      say(policy.id+'now',add(card,'p',null,'rp-now'),run=>{ const {now}=standing(policy,run); return now && '지금 고르면: '+now; });
     }
   });
 
@@ -287,12 +295,15 @@ export function renderReport(ui,ticker) {
   const chip=(box,text)=>add(box,'small',text,'rp-chip').setAttribute('data-state',text);
   add(state,'h3','지금 하고 있는 일과 다음에 정할 일');
   const next=add(state,'div',null,'rp-doing');
-  for(const row of [...doing,...running.map(row=>({state:row.verdict,name:row.question,text:row.topic+' · '+row.id+' · 아직 결론이 없습니다.'}))]) {
-    const item=add(next,'article'), line=add(item,'div',null,'rp-card-head');
-    add(line,'h4',row.name);
-    chip(line,row.state);
-    add(item,'p',row.text);
-  }
+  tell('doing',run=>{
+    next.replaceChildren();
+    for(const row of [...doing(run),...running.map(row=>({state:row.verdict,name:row.question,text:row.topic+' · '+row.id+' · 아직 결론이 없습니다.'}))]) {
+      const item=add(next,'article'), line=add(item,'div',null,'rp-card-head');
+      add(line,'h4',row.name);
+      chip(line,row.state);
+      add(item,'p',row.text);
+    }
+  });
   add(state,'h3','질문마다 지금까지의 답');
   const topics=topicRows();
   charts.tally(ui,state,{rows:topics.map(row=>({name:row.topic,parts:verdicts.map(name=>({name:verdictName(name),count:row.studies.filter(study=>study.verdict===name).length,kind:name})).filter(part=>part.count)}))});
@@ -320,5 +331,22 @@ export function renderReport(ui,ticker) {
   const rules=add(read,'ul',null,'rp-limits');
   for(const text of limits) add(rules,'li',text);
   add(read,'small','계산한 기간 '+report.period.join(' ~ ')+' · 1년 계좌 '+one(report.accounts)+'개 · 이어 간 계좌 '+one(report.paths)+'개');
-  return {disconnect() {}};
+
+  // A phone keeps the page open for days, so it asks again. Without an answer the approval reads as unknown.
+  const settle=run=>{
+    if(JSON.stringify(run)===JSON.stringify(approved)) return;
+    approved=run;
+    for(const fill of told.values()) fill(run);
+  };
+  const load=selectionLoader(data=>settle(livePolicy(data.live?.run)),()=>settle(null));
+  const ask=()=>{ if(!document.hidden) load({view:'live-status'}); };
+  const timer=setInterval(ask,60000);
+  timer.unref?.();
+  document.addEventListener?.('visibilitychange',ask);
+  ask();
+  return {disconnect() {
+    clearInterval(timer);
+    document.removeEventListener?.('visibilitychange',ask);
+    load.cancel();
+  }};
 }

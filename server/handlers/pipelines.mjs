@@ -74,6 +74,7 @@ const words = {
   CLOSE_PRICE_MISMATCH:['warn','증권사 종가와 체결 종가가 달라 저장하지 않았습니다.'],
   CLOSE_MISMATCH:['warn','증권사 종가와 체결 종가가 달라 저장하지 않았습니다.'],
   WAITING_NEXT_SESSION:['ok','시간외 거래가 정리되는 다음 거래일 아침에 저장합니다.'],
+  LAB_WAITING:['wait','분봉이 모자라 멈췄습니다. 다음 실행에서 이어 계산합니다.'],
   BACKUP_VERIFIED:['ok','되살리는 시험까지 통과했습니다.'], COPY_VERIFIED:['ok','사본이 원본과 같은지 확인했습니다.'],
 };
 // One line of the price sync: which finished minutes KIS did not return for a symbol, and whether the rest is complete.
@@ -86,7 +87,15 @@ function priceRow(text) {
       status==='PARTIAL' && daily.through===daily.expected && daily.gaps.length===0 && daily.sma121>0 && isDay(minute.through)};
   } catch { return null; }
 }
+// One line of the policy comparison, a row for each symbol. Bars that are late are no failure, a reason is.
+function labWaits(text) {
+  try {
+    const rows = JSON.parse(text);
+    return rows.some(r=>r.status==='WAITING') && rows.every(r=>['OK','WAITING'].includes(r.status) && r.reason===null);
+  } catch { return false; }
+}
 function word(text) {
+  if (text.startsWith('[{')) return labWaits(text) ? 'LAB_WAITING' : null;
   if (text.startsWith('{')) { try { return JSON.parse(text).status; } catch { return null; } }
   if (/^\d{4}-\d\d-\d\d KRX closed$/.test(text)) return 'CLOSED';
   if (/^\d{4}-\d\d-\d\d no plan\b/.test(text)) return 'NO_PLAN';
@@ -249,9 +258,11 @@ export function dayTable({timers,services,runs,cal,since,now}) {
       const bad = said.find(w=>w[0]==='fail') ?? said.find(w=>w[0]==='warn');
       if (run.skipped) return out('warn','설치된 프로그램이 승인한 것과 달라 실행하지 않았습니다.');
       if (bad) return out(...bad);
+      if (job.id==='lab' && run.code===6 && run.words.includes('LAB_WAITING')) return out(...words.LAB_WAITING);
       if (run.failed) return out('fail',['timeout','watchdog'].includes(run.result) ? '정해진 시간 안에 끝나지 않아 멈췄습니다.'
         : gated && run.code===6 ? '시작 조건을 통과하지 못해 실행하지 않았습니다.'
-        : '오류로 끝났습니다.'+(run.code>0 ? ' 종료 코드는 '+run.code+'입니다.' : ''));
+        : '오류로 끝났습니다.'+(run.code>0 ? ' 종료 코드는 '+run.code+'입니다.' : '')+
+          (latest && service.SubState==='auto-restart' ? ' 잠시 뒤 스스로 다시 합니다.' : ''));
       if (run.words.includes('CLOSED') || job.session && closed(at.slice(0,10))) return out('skip');
       // Without an end record the manager must have watched the whole run, or the PC may have stopped in between.
       if (!run.end && !(latest ? live : since && since<=run.at)) return out('warn','끝난 기록이 없습니다. 실행 중에 PC가 꺼졌을 수 있습니다.');
@@ -270,7 +281,8 @@ export function dayTable({timers,services,runs,cal,since,now}) {
     }
     const installed = job.windows ? 0 : unix(timer?.ActiveEnterTimestamp) ?? Infinity;
     // Due before the timer was switched on counts only when the PC started later than that and the job is not new.
-    const missed = due && (list.at(-1)?.at??0)<due-60000 && !running && (due>=installed || list.length && since>due);
+    // A run that began early, after a restart of the PC, covers the time itself.
+    const missed = due && !list.some(r=>r.at<due && r.end>=due) && (list.at(-1)?.at??0)<due-60000 && !running && (due>=installed || list.length && since>due);
 
     const systemNext = Math.min(...(timer?.TimersCalendar??[]).map(r=>unix(r.match(/next_elapse=(@\d+)/)?.[1]) ?? Infinity));
     let next = Number.isFinite(systemNext) ? kst(systemNext) : null;
@@ -324,7 +336,7 @@ export async function inspectPipelines(root) {
   // A job that repeats every few minutes would flood the journal query. Its service state is enough.
   const slow = units.filter(unit=>!Object.values(timers).some(t=>t.Unit===unit && schedule(t)?.every));
   const [services,runs] = await Promise.all([
-    show(units,['ActiveState','Result','ExecMainStartTimestamp','ExecMainExitTimestamp','ExecMainStatus']),
+    show(units,['ActiveState','SubState','Result','ExecMainStartTimestamp','ExecMainExitTimestamp','ExecMainStatus']),
     // Matches on exact fields are about ten times faster than -u. These jobs print long lists nobody reads here.
     attempt('journal',command('journalctl',['-o','json','--since','@'+Math.floor(ms(addDays(day,-7)+'T00:00:00')/1000),
       '--output-fields=USER_UNIT,_SYSTEMD_USER_UNIT,MESSAGE_ID,MESSAGE',

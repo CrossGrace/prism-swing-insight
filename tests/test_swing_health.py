@@ -1,5 +1,6 @@
 from datetime import datetime
 import json
+import sqlite3
 
 import pytest
 
@@ -817,3 +818,48 @@ def test_first_retry_saved_separately(tmp_path,monkeypatch):
     latest=h.read(tmp_path/'latest.json')
     assert waits==[61] and 'firstRetry' not in original and original['rows']==latest['rows']
     assert latest['firstRetry']['firstAuth']['at']==later.isoformat()
+
+
+def test_a_wait_for_bars_is_no_failed_job_and_a_retry_does_not_hide_one(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    home = tmp_path/'prism-watchlist'
+    policy = tmp_path/'prism-swing-policy'
+    policy.mkdir()
+    monkeypatch.setattr(h.watch, 'HOME', home)
+    monkeypatch.setattr(h.Path, 'home', lambda: tmp_path)
+    for name in ('policy-lab', 'offsite-backup'):
+        timer = tmp_path/f'.config/systemd/user/prism-{name}.timer'
+        timer.parent.mkdir(parents=True, exist_ok=True)
+        timer.touch()
+    now = dict(states={}, code=6, sub='dead')
+
+    def run(cmd, **_):
+        if cmd[2] == 'show':
+            return SimpleNamespace(stdout=f"SubState={now['sub']}\nExecMainStatus={now['code']}\nExecMainStartTimestamp=@1798361280\n")
+        return SimpleNamespace(stdout=''.join(
+            now['states'].get(u, 'inactive' if u.endswith('.service') else 'active')+'\n' for u in cmd[3:]))
+    monkeypatch.setattr(h.subprocess, 'run', run)
+    start = datetime.fromtimestamp(1798361280, h.timezone.utc)
+
+    def lab(*rows, at=start, code=6):
+        (policy/'policy.sqlite3').unlink(missing_ok=True)
+        with sqlite3.connect(policy/'policy.sqlite3') as db:
+            db.execute('CREATE TABLE lab_runs(at,ticker,through,waiting,reason,added,revised)')
+            db.executemany('INSERT INTO lab_runs VALUES(?,?,NULL,?,?,0,0)',
+                           [(at.isoformat(timespec='microseconds'), str(i), *row) for i, row in enumerate(rows)])
+        now.update(states={'prism-policy-lab.service': 'failed'}, code=code)
+        row = h.services()
+        return row['state'], row['values'].get('failedJobs', []), row['values'].get('waitingJobs')
+    waits = ('2026-12-28', None)
+    assert lab((None, None), waits) == ('ok', [], ['policy-lab'])
+    red = ('error', ['policy-lab'], None)
+    assert lab(waits, (None, 'ValueError')) == red and lab((None, None)) == red and lab() == red
+    # Rows of an earlier run say nothing about this one, and neither does another exit code.
+    assert lab(waits, at=start-h.timedelta(days=1)) == red and lab(waits, code=1) == red
+    (policy/'policy.sqlite3').unlink()
+    assert h.services()['values']['failedJobs'] == ['policy-lab']
+
+    now.update(states={'prism-offsite-backup.service': 'activating'}, code=1, sub='auto-restart')
+    assert h.services()['values']['failedJobs'] == ['offsite-backup']
+    now['sub'] = 'start'
+    assert h.services()['state'] == 'ok'

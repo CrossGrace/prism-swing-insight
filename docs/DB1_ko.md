@@ -75,7 +75,7 @@ python -B -m tools.db1 expand --apply     # 작은 형식을 원래 형식으로
 R5의 최근 5일 분봉, 전일 기준가, 거래일 달력은 관심종목 저장소에서 읽으므로 전환하면 DB1을 따라갑니다. 미국 지표(`prism-display-fred`), R5 판단 기록(`prism-r5`), 보유 주식의 저장된 전일 종가(`prism-agent-db1/paper/prices`)는 옮기지 않습니다. 앞의 두 가지는 사본만 `gathered`에 둡니다. R5와 실행기는 사본을 읽지 않습니다. 실행기는 시작할 때 거래일 달력이 필요합니다. `unified.json`이 깨져 있으면 저장소를 읽지 못할 때처럼 시작하지 못합니다. 이미 시작한 날의 매도는 이 파일을 다시 읽지 않습니다.
 
 ## 실시간 시세
-주문은 전과 같이 `prism-feed/latest.json`을 읽습니다. `prism-db1-feed`가 옆에서 1초마다 시세를, 10초마다 수급을 DB1에 적습니다. 이 기록이 멈춰도 주문과 시세 수신에는 영향이 없습니다. 화면의 수급만 늦어집니다. 1초 사이의 중간 체결은 저장하지 않습니다.
+주문은 전과 같이 `prism-feed/latest.json`을 읽습니다. `prism-db1-feed`가 옆에서 1초마다 시세를, 10초마다 수급을 DB1에 적습니다. 이 기록이 멈춰도 주문과 시세 수신에는 영향이 없습니다. 화면의 수급만 늦어집니다. PC가 다시 켜지면 90초 뒤에 스스로 다시 시작하고, 휴장일에는 바로 끝납니다. 1초 사이의 중간 체결은 저장하지 않습니다.
 
 ## 관심종목 공시와 실적
 `tools.company_filings`가 금융감독원 OpenDART(무료)에서 2023년 이후 공시 목록과 분기·연간 주요 실적을 받아 `stores/company/company.sqlite3`에 적습니다. 평일 07:48과 19:08에 실행합니다(`tools/prism-company-filings.service`, `.timer`). 종목은 관심종목 목록을 따라갑니다.
@@ -145,7 +145,7 @@ python -B -m tools.symbol_days status    # 종목별 날짜 수, 수정 횟수, 
 이 파일은 D드라이브에도 가므로 계좌 금액, 주문, 접속 키, 승인 파일이 있는 폴더는 `tools/watchlist.py`의 `COPIED`에 넣지 않습니다. 12/25에 위 다섯 폴더의 파일 220개를 확인했고 그런 내용은 없었습니다. 연구 AI의 대화 원문(`runs`, `raw`)과 원본 시세(`data`)는 넣지 않습니다.
 
 ## 다른 디스크의 백업 사본
-매일 16:30 백업이 끝나면 16:52에 `prism-offsite-backup`이 가장 최근의 검증된 백업을 `D:\PRISM\db1`에 압축해 한 벌 더 둡니다. 매일 백업에 없는 연구 분봉과 차트 저장소도 함께 넣습니다.
+매일 16:30 백업이 끝나면 16:52에 `prism-offsite-backup`이 가장 최근의 검증된 백업을 `D:\PRISM\db1`에 압축해 한 벌 더 둡니다. 매일 백업에 없는 연구 분봉과 차트 저장소도 함께 넣습니다. 실패하면 20분 뒤에 스스로 다시 합니다. 두 시간에 모두 세 번까지 하고, 그 사이에도 건강 창과 작업표에는 실패로 남습니다.
 ```bash
 python -B -m tools.offsite_backup --to /mnt/d/PRISM/db1           # 무엇을 복사할지만 표시
 python -B -m tools.offsite_backup --to /mnt/d/PRISM/db1 --apply

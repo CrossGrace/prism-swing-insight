@@ -83,7 +83,7 @@ function summary(id, {values:v, state, reason, recoveredAt}) {
   if (reason === 'close') return won(v.price)+' / '+won(v.regular);
   if ((id === 'nxt' || id === 'firstNxt') && state === 'ok') return won(v.price);
   if (v.limit) return won(v.limit);
-  if (v.total) return v.count+'/'+v.total;
+  if (v.total) return v.count+'/'+v.total+(v.labWaiting?' · 대기 1':'');
   if (v.free != null) return v.free+' GB';
   if (reason === 'closed') return '휴장';
   if (v.day) return v.day.slice(5);
@@ -364,6 +364,7 @@ export function mountHealth(add) {
         if (r.recoveredAt) lines.push(r.recoveredAt.slice(11,16)+' 재검사에서 정상으로 확인했습니다.');
         if (id === 'mcp') lines.push('로컬 HTTPS 인증과 조회 전용 도구 4개, 관심종목 응답을 점검합니다. 외부 연결과 증권사 조회는 검사하지 않습니다.');
         if ((id === 'nxt' || id === 'firstNxt') && r.state === 'ok') lines.push('매수 1호가 '+won(v.bid)+' · 매도 1호가 '+won(v.ask));
+        if (v.labWaiting) lines.push('매매 방법 모의 비교는 모자란 분봉을 기다립니다. 다음 실행에서 이어 계산합니다.');
         if (pennyAccount) lines.push('한국토지신탁 · 대창 · 신원 각 1주 기준입니다. OCI홀딩스는 시세와 모의 판단만 확인합니다.');
         if (v.continuous) lines.push('15:19 연속매매 '+won(v.continuous));
         if (r.reason === 'sessions' || r.reason === 'close')

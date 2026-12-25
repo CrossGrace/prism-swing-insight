@@ -387,6 +387,16 @@ function beforeStart(job,now) {
   return ![0,6].includes(new Date(day).getUTCDay()) && clock<late;
 }
 
+// Which policy is approved and which ones have run with real money. Names only, so a page without amounts can say it, too.
+// next: null when nothing is approved. An approval without a name is an old one, and the run that followed it names it. sure: every past day could be read, so a policy that is not in ran never ran. The whole answer is null when nobody can tell.
+export function livePolicy(run) {
+  const now=Date.parse(run?.now), c=run?.evidence?.consent, s=run?.status, name=id=>/^r[4-7]$/.test(id)?id.toUpperCase():null;
+  const real=s?.state==='ok' && !s.synthetic && (s.mode==='LIVE' || s.mode==='HALTED' && !s.practiceHalt && !s.halt?.reason?.startsWith('[연습]'))?name(s.policy):null;
+  const revoked=c?.state==='ok' && c.event==='INVALIDATED', next=revoked?null:(c?.state==='ok' && name(c.policy))||name(run?.next)||(s?.date===run?.today || c?.state==='ok' && Date.parse(c.at)<=Date.parse(s?.at)?real:null);
+  if(!Number.isFinite(now) || !revoked && !next) return null;
+  return {next,sure:Array.isArray(run.ran),ran:[...new Set([...(run.ran??[]).map(name),real])].filter(Boolean),startsToday:beforeStart('executor',now) && tradingDay(run,kstTime(now).day)};
+}
+
 export const modes={DRY_RUN:'연습',LIVE:'실전',HALTED:'정지'};
 const noStatus={
   unconfigured:'실행기 기록이 이 서버에 연결되지 않았습니다.',
@@ -601,6 +611,9 @@ const buyStops={
 };
 // The card with amounts reads these two from the limits. A reader without amounts has only the word.
 const lossStops={TOTAL_LOSS:'누적 손실 한도에 닿아 더는 새로 사지 않습니다.',DAY_LOSS:'하루 손실 한도에 닿아 오늘은 새로 사지 않습니다.'};
+// Reasons that end the buying of the whole day, as the executor wrote them. A buying step still to come is then not waiting.
+const ends=new Set(['HOLD_ONLY','EXITED','SELLING','DAY_LOSS','TOTAL_LOSS','DATE','REVIEWED','MA200','MA200_UNKNOWN','DECISION']);
+export const doneBuying=s=>!!s?.buyBlocks?.some(k=>ends.has(k));
 function buyStop(s) {
   if(s?.mode!=='LIVE' && s?.mode!=='DRY_RUN' || s.halt) return {tasks:[],calm:null,text:null,loss:null,any:false};
   // A live record without the list cannot tell that buying is open.
@@ -706,8 +719,8 @@ export function planView(run,now) {
   const mine=s && !run.restricted && morningPlan && s.mode==='LIVE'?s:null;
   // Before the open and after the last order was withdrawn, "no order" would read as a fault.
   const session=run.feed?.session?.date===run.today?run.feed.session:null, {clock}=kstTime(now);
-  const idle=clock<(session?.open??'09:00')?'대기':clock>=(session?.close??'15:30')?'체결 안 됨':'주문 없음';
-  view.buying=idle!=='체결 안 됨' && !view.tone && !refused && s?.mode!=='HALTED' && !s?.halt && !s?.limits?.hit && !buyStop(s).any;
+  const idle=doneBuying(mine)?'더 사지 않음':clock<(session?.open??'09:00')?'대기':clock>=(session?.close??'15:30')?'체결 안 됨':'주문 없음';
+  view.buying=clock<(session?.close??'15:30') && !view.tone && !refused && s?.mode!=='HALTED' && !s?.halt && !s?.limits?.hit && !buyStop(s).any;
   view.rows=using.stages.map(x=>{
     const o=mine?.openOrders?.find(o=>o.side==='buy' && o.stage===x.stage);
     const done=mine?.position.held && mine.position.stage>=x.stage;

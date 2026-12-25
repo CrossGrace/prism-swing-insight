@@ -8,7 +8,7 @@ import {lastChange,registry,savedPrices} from './watch-summary.mjs';
 import {paperState} from './selected-paper.mjs';
 import {TICKER as LIVE_TICKER,liveRun} from './live-run.mjs';
 import {heldPlan,planOf,todayPlan} from './r5-plan.mjs';
-import {roundTrips,tripStats} from '../../dashboard/swing/gui/model.mjs';
+import {doneBuying,roundTrips,tripStats} from '../../dashboard/swing/gui/model.mjs';
 
 const BARS=750, MINUTES=800, LIVE_DAYS=120;
 const isDay=v=>/^\d{4}-\d\d-\d\d$/.test(v) && new Date(v).toJSON()?.startsWith(v);
@@ -74,7 +74,7 @@ async function minuteStart(root,ticker) {
 async function ledger(root,day) {
   const file=join(root,day,'events.jsonl');
   const stat=await lstat(file).catch(error=>{ if(error.code==='ENOENT') return null; throw error; });
-  if(!stat) return {live:false,fills:[],orders:[]};
+  if(!stat) return {live:false,policies:[],fills:[],orders:[]};
   if(!stat.isFile() || stat.size>16_000_000 || stat.mode&0o077 || stat.uid!==process.getuid()) throw Error('INVALID_LEDGER');
   // The status page asks every five seconds, and a file of an earlier day never changes.
   const key=stat.mtimeMs+'/'+stat.size, saved=ledgers.get(file);
@@ -87,7 +87,7 @@ async function ledger(root,day) {
 const ledgers=new Map();
 
 function dayBook(day,events) {
-  const orders=new Map(), fills=[], rates=new Map(), held=new Map();
+  const orders=new Map(), fills=[], rates=new Map(), held=new Map(), policies=new Set();
   const policyOf=book=>rates.get(book)?.policy??book.slice(5);      // R6 and R7 write into the book of R5
   const move=(book,side,qty)=>held.set(book,(held.get(book)??0)+(side==='buy'?qty:-qty));
   let live=false;
@@ -95,6 +95,7 @@ function dayBook(day,events) {
     if(!e.book?.startsWith('LIVE/')) continue;
     if(e.type==='session') { rates.set(e.book,e); held.set(e.book,e.position?.qty??0); }
     live=true;
+    policies.add(policyOf(e.book));
     if(e.type==='manual') {
       // Trades the user made by hand and confirmed. The executor's own ledger counts them at this point, too.
       const {fee,tax}=rates.get(e.book)??{};
@@ -125,13 +126,21 @@ function dayBook(day,events) {
     } else if(e.type==='accepted') order.state='OPEN';
     else if(e.type==='closed') order.state=e.state==='not_submitted'?'NOT_SENT':e.state==='rejected'?'REJECTED':'CANCELLED';
   }
-  return {live,fills,orders:[...orders.values()].filter(order=>order.state!=='NOT_SENT').map(({amount,...order})=>order)};
+  return {live,policies:[...policies],fills,orders:[...orders.values()].filter(order=>order.state!=='NOT_SENT').map(({amount,...order})=>order)};
+}
+
+const ledgerDays=async (root,today)=>(await readdir(root)).filter(d=>isDay(d) && d<=today).sort().slice(-LIVE_DAYS);
+
+// The policies that have run with real money. Names only. Null when a day cannot be read, because a name could be missing.
+export async function ranPolicies(root,today) {
+  try { return [...new Set((await Promise.all((await ledgerDays(root,today)).map(day=>ledger(root,day)))).flatMap(book=>book.policies))].sort(); }
+  catch { return null; }
 }
 
 // Orders and fills of real money, without broker numbers or our own order names.
 export async function liveBook(root,today) {
   const book={from:null,fills:[],orders:[],unread:[]};
-  const days=(await readdir(root)).filter(d=>isDay(d) && d<=today).sort().slice(-LIVE_DAYS);
+  const days=await ledgerDays(root,today);
   for(const day of days) {
     try {
       const {live,fills,orders}=await ledger(root,day);
@@ -172,7 +181,7 @@ async function live(env,trusted,now) {
     view.plan.stages=using.stages.map(stage=>{
       const order=s.openOrders?.find(o=>o.side==='buy' && o.stage===stage.stage);
       return {...stage,state:order?'OPEN':held && s.position.stage>=stage.stage?'FILLED':
-        s.openOrders===null || s.position.held===null?null:'WAIT'};
+        s.openOrders===null || s.position.held===null?null:doneBuying(s)?'DONE':'WAIT'};
     });
   return {...view,position:s?.position??{held:null},pnl:s?.pnl??null,book,days:await liveDays(root,run.today).catch(()=>null)};
 }

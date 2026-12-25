@@ -343,6 +343,29 @@ def test_feed_is_recorded_beside_the_order_path(state):
         assert db.execute('SELECT count(*) FROM prices').fetchone()[0] == 2
 
 
+def test_the_recorder_rests_on_a_closed_day_and_leaves_a_running_one_alone(state, monkeypatch, capsys):
+    switch_on(state)
+    root, seen = state/'prism-feed', []
+    monkeypatch.setattr(db1_feed, 'ROOT', root)
+    monkeypatch.setattr(db1_feed, 'record', lambda *a: seen.append(a) or [0, 0])
+
+    def start(session):
+        monkeypatch.setattr(db1_feed, 'calendar_info', session)
+        return db1_feed.main(), len(seen), capsys.readouterr().out
+    code, runs, text = start(lambda at: ('2026-12-24', None, '2026-12-28'))
+    assert (code, runs) == (0, 0) and text.endswith(' KRX closed\n')
+    # A calendar that does not know the day records as before.
+    def unknown(at):
+        raise ValueError('calendar')
+    assert start(unknown)[:2] == (0, 1)
+    assert start(lambda at: ('2026-12-24', dict(open='09:00', close='15:30'), None))[:2] == (0, 2)
+    # The start of 08:47 finds the one that came up with the PC.
+    with (locate(root/'flows.sqlite3').parent/'recorder.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert start(lambda at: ('2026-12-24', dict(open='09:00', close='15:30'), None)) == (0, 2, 'already recording\n')
+    assert 'OnStartupSec=90' in (Path(db1.__file__).parent/'prism-db1-feed.timer').read_text()
+
+
 def test_the_recorder_stops_when_the_two_flow_stores_differ(state):
     switch_on(state)
     with closing(sqlite3.connect(state/'prism-feed/flows.sqlite3')) as db, db:

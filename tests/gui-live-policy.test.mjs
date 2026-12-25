@@ -957,6 +957,7 @@ test('R7 shows its own money, the looks from the tenth day on, and shares held f
   assert.deepEqual([view.plan.rows.length,/보유분/.test(view.plan.title)],[5,true]);
   assert.match(view.tiles[0].note,/5회 중 2회/);
   assert.match(view.mode.text,/더 사지 않고/);
+  assert.deepEqual(view.plan.rows.map(r=>r.state),['체결','체결','더 사지 않음','더 사지 않음','더 사지 않음']);
   assert.equal((await load(false)).run.status.policy,'r7');
 });
 
