@@ -30,7 +30,7 @@ def test_deduplicated_revision_and_quarantine(store):
     assert w.append(store, SL, '1d', [(D, record(100))], T) == 1
     assert w.append(store, SL, '1d', [(D, record(100))], w.shift(T, 1)) == 0
     assert w.append(store, OCI, '1d', [(D, record(200))], T) == 1
-    assert w.append(store, SL, '1d', [(D, record(110, '02'))], w.shift(T, 2)) == 1
+    assert w.append(store, SL, '1d', [(D, record(110, '01'))], w.shift(T, 2)) == 1
     assert w.prices(store, SL, '1d', T) == []
     assert w.prices(store, SL, '1d', store.clock()) == []
     assert len(w.prices(store, OCI, '1d', store.clock())) == 1
@@ -296,7 +296,7 @@ def test_new_issuer_registered_once_replayed_and_refreshed_without_paid_data(tmp
 
     def page(client,code,days,name=None):
         assert code==ticker and name in (None,'신규')
-        return {day:dict(record(100),stck_bsop_date=day.replace('-','')) for day in days}
+        return {day:dict(record(100,'02' if day==dates[-2] else '00'),stck_bsop_date=day.replace('-','')) for day in days}
 
     def sync(symbols,issuer=None):
         monkeypatch.setattr(sys,'argv',['watch_prices','sync',*symbols]+(['--issuer',issuer] if issuer else []))
@@ -313,6 +313,7 @@ def test_new_issuer_registered_once_replayed_and_refreshed_without_paid_data(tmp
     assert daily['as_of']==report['as_of']==T and daily['days']==121
     assert daily['status']=='COMPLETE' and daily['trades']==[]
     assert set(report['patterns'])=={'1m','5m','1d','1w'}
+    assert report['daily']['gaps']==[] and report['daily']['sma121']==100      # the ex-dividend day counts
     assert registry.read(folder/'diagnostic.json')['dates']==dates[-2:]
     assert not (folder/'company.enabled').exists()
     sync([ticker])
@@ -321,10 +322,11 @@ def test_new_issuer_registered_once_replayed_and_refreshed_without_paid_data(tmp
     assert len(w.prices(fixture,ticker,'1m',T))==760
 
 
+@pytest.mark.parametrize('flag', ['02', '05'])
 @pytest.mark.parametrize('change', [dict(prtt_rate='1.00'), dict(revl_issu_reas='01'), dict(acml_vol='0'),
                                     dict(flng_cls_code='06'), dict(flng_cls_code='07')])
-def test_unadjusted_interim_dividend_restores_only_traded_bars(store, change):
-    raw = record(272500, '05')
+def test_unadjusted_ex_dividend_day_restores_only_traded_bars(store, change, flag):
+    raw = record(272500, flag)
     assert w.append(store, SL, '1d', [(D, dict(raw, mod_yn='Y'))], T) == 1
     assert not w.prices(store, SL, '1d', store.clock())
     assert w.append(store, SL, '1d', [(D, raw)], w.shift(T, 1)) == 1

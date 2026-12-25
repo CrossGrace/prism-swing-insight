@@ -74,6 +74,16 @@ def test_delayed_close_repair_replay_and_cutoff(source, tmp_path):
             read(store, db, '010060', shift(T, -1), 'receipt', {'bars': '1'})
 
 
+@pytest.mark.parametrize('flag', ['02', '05'])
+def test_ex_dividend_day_keeps_its_close(source, flag, tmp_path):
+    store, daily, _, _ = source
+    daily['output2'][0]['flng_cls_code'] = flag
+    assert close.sync(store, DAY, tmp_path, True) == 'INSERTED'
+    assert close.sync(store, DAY, tmp_path, True) == 'PRESENT'
+    with store.read() as db:
+        assert read(store, db, '010060', T, 'receipt', {'bars': '1'})['points'][0]['close'] == '105'
+
+
 @pytest.mark.parametrize('error', ['missing', 'conflict', 'issuer', 'date', 'flag', 'double', 'volume'])
 def test_reject_ambiguous_or_unconfirmed(source, error, tmp_path):
     store, day, auction, _ = source
@@ -86,7 +96,7 @@ def test_reject_ambiguous_or_unconfirmed(source, error, tmp_path):
     if error == 'date':
         day['output2'][0]['stck_bsop_date'] = '20261218'
     if error == 'flag':
-        day['output2'][0]['flng_cls_code'] = '02'
+        day['output2'][0]['flng_cls_code'] = '01'
     if error == 'double':
         auction['output2'] *= 2
     if error == 'volume':
@@ -185,7 +195,7 @@ def test_close_failure_reasons_remain_strict(source, tmp_path, case, code):
     elif case == 'duplicate':
         rows.append(dict(rows[0]))
     elif case == 'flag':
-        rows[0]['flng_cls_code'] = '02'
+        rows[0]['flng_cls_code'] = '01'
     elif case == 'missing_flag':
         del rows[0]['flng_cls_code']
     elif case == 'price':
