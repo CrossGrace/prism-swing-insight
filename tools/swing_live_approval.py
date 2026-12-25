@@ -176,7 +176,7 @@ def approve(cfg, account, clock, again, ask=input, share=100, *, frozen, starts)
         print('수익이 입증되지 않은 방식이며, 네 가지 모두 실전에서 처음 시험합니다. 나중에 승인한 방식만 신규 매수합니다. 지금 승인하면 R7이 매매합니다.')
     print('누적 한도와 비상 정지로 상시 승인이 무효가 됩니다. 해제 후에도 보유분 매도는 계속합니다.')
     snapshot = rules(cfg, share)
-    if ask(f'동의하시면 “{phrase}”를 입력해 주십시오. ').strip() != phrase:
+    if ask(f'동의하시면 “{phrase}”을 입력해 주십시오. ').strip() != phrase:
         raise SystemExit('승인하지 않았습니다.')
     now = clock()
     today = cfg.root/now.date().isoformat()/'arm.json'

@@ -108,6 +108,7 @@ def approve(policy, share):
         print('지금은 승인을 받지 않습니다.', f'오늘은 {name(*valid[:2])}로 진행됩니다.' if valid else '오늘은 새로 사지 않습니다.',
               f'{ready}부터 다시 하시면 다음 거래일부터 적용됩니다.')
         return 1
+    print(f'지금 방식: {name(*valid[:2]) if valid else "유효한 승인 없음"}. 승인하시면 {name(policy, share)}로 바뀝니다.', flush=True)
     wait()
     try:
         executor(['approve', '--policy', policy]+(['--share', str(share)] if share != 100 else []))

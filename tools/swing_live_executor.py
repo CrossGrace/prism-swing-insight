@@ -1716,7 +1716,7 @@ def manual(cfg, broker, clock, ask=input):
         print(f"  {f['date']} {t[:2]}:{t[2:4]}:{t[4:]} 주문  {'매수' if f['side'] == BUY else '매도'} {f['filled']}주  "
               f"평균 {f['amount']/f['filled']:,.2f}원  합계 {f['amount']:,}원")
     phrase = f'{cfg.ticker} 직접 매매 {len(fills)}건 반영'
-    if ask(f'주문은 내지 않고 기록만 맞춥니다. 모두 본인이 낸 주문이면 “{phrase}”를 입력해 주십시오. ').strip() != phrase:
+    if ask(f'주문은 내지 않고 기록만 맞춥니다. 모두 본인이 낸 주문이면 “{phrase}”을 입력해 주십시오. ').strip() != phrase:
         raise SystemExit('아무것도 기록하지 않았습니다.')
     if checked() != first:
         raise SystemExit('확인하는 동안 증권사 기록이 바뀌어 아무것도 기록하지 않았습니다. 다시 실행해 주십시오.')
@@ -1747,7 +1747,7 @@ def acknowledge(cfg, broker, clock, ask=input):
     checked()
     print(f"{folder.name} {cfg.name} 정지 사유와 증권사 주문·잔고를 직접 대조해 주십시오. {HALTS[state.halt['reason']]}")
     phrase = f'{cfg.ticker} {state.qty}주 정지 확인'
-    if ask(f'매수 승인은 복원되지 않습니다. “{phrase}”를 입력해 주십시오. ').strip() != phrase:
+    if ask(f'매수 승인은 복원되지 않습니다. “{phrase}”을 입력해 주십시오. ').strip() != phrase:
         raise SystemExit('정지 상태를 유지합니다.')
     for o in checked():
         ledger.log('closed', id=o.id, state='not_submitted' if o.state == 'unknown' else 'cancelled', reason='REVIEWED')
