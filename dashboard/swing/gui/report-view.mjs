@@ -187,6 +187,9 @@ export function renderReport(ui,ticker) {
     matrix(box,main,measures,id=>d[id],ranks,(measure,row)=>measure.text?safe(measure.text,row):known(measure.value(row))?measure.show(measure.value(row)):unknown,open);
   });
 
+  // The same four ways without (a) and with (b) the rule that buys one step at the close after ten days of waiting.
+  const hurry=report.choices.hurry??{}, hurried=rowsOf(choices.map(choice=>choice.id),id=>hurry.rows?.find(row=>row.id===id)), riskier=hurried.filter(({a,b})=>known(a) && b>a).length;
+
   // 1b. The four ways to trade 010060 from 12/28. One group of stocks, so the switch does not change it.
   const four=block('고르실 수 있는 네 가지','네 가지');
   four.setAttribute('data-spot','');
@@ -199,7 +202,8 @@ export function renderReport(ui,ticker) {
     const worst=marked('worst','멈출 확률 '), best=marked('best',''), ends=[worst && '가장 위험한 것은 '+worst,best && '가장 덜 위험한 것은 '+best].filter(Boolean).join('이고, ');
     lead(box,report.swing.now[0].name+'처럼 1년 내내 크게 흔들려 온 종목으로 잰 값입니다.'+(ends?' '+ends+'입니다.':'')+
       (marks.filter(kind=>kind==='best').length===2?' 이 둘은 매수 간격에 따라 순서가 바뀌어, 어느 쪽이 덜 위험한지 가를 수 없습니다.':''));
-    lead(box,'R5와 R7의 차이는 성격입니다. R5는 작은 이익이 자주 나고, R7은 작은 손실이 길게 이어지다가 드물게 크게 법니다. 첫 매수까지 기다리는 날은 어느 것이나 보통 '+days(wait.middle)+'거래일이고, 간격이 넓으면 열 번에 한 번은 '+wait.late+'거래일이 넘었습니다.');
+    lead(box,'R5와 R7의 차이는 성격입니다. R5는 작은 이익이 자주 나고, R7은 작은 손실이 길게 이어지다가 드물게 크게 법니다. 첫 매수까지 기다리는 날은 어느 것이나 보통 '+days(wait.middle)+'거래일이고, 간격이 넓으면 열 번에 한 번은 '+wait.late+'거래일이 넘었습니다.'+
+      (riskier===hurried.length?' 기다리다 못 사면 먼저 사는 규칙은 더 위험해져 넣지 않았습니다.':''));
     signs(box);
     matrix(box,ids,choiceMeasures,of,caseRanks,(measure,row)=>measure.show(measure.value(row)),new Set());
     add(box,'small','매수 간격과 사는 방법을 바꾸어 가며 여러 번 재었습니다. 늘 앞서면 ‘가장 좋음’, 늘 뒤지면 ‘가장 나쁨’으로 표시했고, 순서가 바뀌면 같은 것으로 보았습니다.');
@@ -379,6 +383,21 @@ export function renderReport(ui,ticker) {
     const slow=least(main,id=>-d[id].wait.p90);
     lead(box,'절반은 '+[...new Set(main.map(id=>d[id].wait.mid))].sort((a,b)=>a-b).filter((n,i,all)=>!i || i===all.length-1).join('~')+'거래일 안에 삽니다. 가장 오래 기다리는 것은 '+nameOf(slow)+'입니다.');
     charts.waits(ui,box,{rows:rowsOf(main,id=>({s:d[id]}))});
+  });
+
+  question('오래 못 사면 먼저 사는 것은?',box=>{
+    const {accounts,stocks,lot}=report.choices, ways=['R5_50','R7_75'], of=(key,id)=>hurry[key]?.find(row=>row.id===id)??{}, two=n=>Math.abs(n).toLocaleString('ko-KR',{maximumFractionDigits:2});
+    const wins=ways.map(id=>of('wins',id)), costs=ways.map(id=>of('cost',id)), range=({low,high})=>known(low) && known(high)?two(high)+'~'+two(low)+'%포인트':unknown;
+    lead(box,report.swing.now[0].name+'처럼 1년 내내 크게 흔들려 온 종목에서 날마다 바뀌는 AI의 간격으로 재면 첫 매수까지 보통 '+days([hurry.wait])+'거래일을 기다렸고, 열 번에 한 번은 '+days([hurry.late])+
+      '거래일이 넘었습니다. 열 거래일이 되도록 못 사면 그날 종가에 첫 단계만 사는 규칙을 더하면 거의 모두 '+days([hurry.days])+'거래일 안에 삽니다.');
+    lead(box,hurried.every(({a,b})=>known(a) && known(b))?'그 대신 1년 안에 10%를 잃고 멈출 확률이 네 가지 '+(riskier===hurried.length?'모두':'가운데 '+riskier+'가지에서')+' 높아졌습니다.':'1년 안에 10%를 잃고 멈출 확률이 네 가지 모두에서 높아졌는지는 '+unknown+'입니다.');
+    charts.pairs(ui,box,{rows:hurried,from:'규칙 없이',to:'열흘 규칙',label:'10%를 잃고 멈출 확률'});
+    lead(box,(wins.every(row=>known(row.hurried) && row.hurried<row.usual)?'서둘러 산 거래는 더 자주 졌습니다. ':'')+'이긴 비율은 '+ways.map((id,i)=>nameOf(id)+' '+share(wins[i].hurried)+'(보통 거래 '+share(wins[i].usual)+')').join(', ')+'입니다.'+
+      (costs.every(row=>known(row.mean) && row.mean<0)?' 위험이 비슷해지도록 돈을 줄여 견주면 1년 평균은 '+ways.map((id,i)=>nameOf(id)+'이 '+one(-costs[i].mean)+'%포인트').join(', ')+' 낮았습니다. 그래서 이 규칙을 넣지 않았습니다.':''));
+    lead(box,'며칠씩 못 사는 것은 고장이 아닙니다. 기다리는 동안 계좌의 돈은 줄지 않습니다.');
+    // A range that reaches zero is no "how much lower".
+    add(box,'small','한 주 값을 계좌의 '+lot+'%로 놓고 잰 값입니다(1년 평균의 견줌은 소수점까지 사는 계산). 계좌 '+one(accounts)+'개, 종목 '+one(stocks)+'개를 재었고 위의 종목 묶음 단추와 상관없습니다.'+
+      (costs.some(row=>[row.mean,row.high].some(n=>known(n) && n>=0))?'':' 1년 평균이 낮아진 폭은 '+ways.map((id,i)=>nameOf(id)+' '+range(costs[i])).join(', ')+'이며(90% 범위), 주로 작은 회사와 2021~2023년에서 나와 크기는 확실하지 않습니다.'));
   });
 
   question('세 종목에 나누면?',box=>{
