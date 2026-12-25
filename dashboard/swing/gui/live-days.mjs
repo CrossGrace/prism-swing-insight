@@ -8,15 +8,15 @@ const clock=m=>known(m)?String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60
 
 function shareView(s) {
   if(!s) return null;
-  const done=s.orders+s.cancels;
+  const done=s.orders+s.cancels, starts=[['실행기 재시작 ',s.restarts],['장이 열린 뒤 시작 ',s.lateStarts]].flatMap(([name,n])=>n===0?[]:[name+times(n)]);
   return {tiles:[['프로그램이 한 비율',s.percent!==null?s.percent+'%':s.orders===0 && s.otherOrders===0?'주문 없음':missing,
       s.percent!==null?(done+s.hand.length)+'번 중 '+done+'번':''],
     ['프로그램 주문',known(s.orders)?s.orders+'건':missing,known(s.cancels)?'취소 '+s.cancels+'건':'취소 '+missing],
     ['다른 주문',s.otherOrders===0?'없음':known(s.otherOrders)?s.otherOrders+'건':missing,''],
     ['사람이 한 일',s.hand.length?s.hand.length+'번':'없음','기록에 있는 것만']],
   lines:[s.hand.length?'사람이 한 일: '+s.hand.map(h=>(h.time??'')+' '+(h.step??missing)).join(', ')+'.':'',
-    s.restarts || s.lateStarts?'실행기 재시작 '+times(s.restarts)+', 장이 열린 뒤 시작 '+times(s.lateStarts)+'. 누가 했는지는 기록에 없어 비율에 넣지 않았습니다.':'',
-    '비율은 프로그램의 주문과 취소를 사람이 한 일과 합쳐 센 값입니다.'+(s.unseen.length?' 기록이 없어 세지 못한 일: '+s.unseen.filter(Boolean).join(', ')+'.':'')].filter(Boolean)};
+    starts.length?starts.join(', ')+'. 누가 했는지는 기록에 없어 비율에 넣지 않았습니다.':'',
+    '프로그램의 주문·취소와 사람이 한 일을 합쳐 센 비율입니다.'+(s.unseen.length?' 기록이 없어 세지 못한 일: '+s.unseen.filter(Boolean).join(', ')+'.':'')].filter(Boolean)};
 }
 
 function sideText(side,order) {
@@ -25,13 +25,14 @@ function sideText(side,order) {
   return side.note==='이전에 매수'?side.note:(!order?'':side.ordered===null?'주문 없음, ':clock(side.ordered)+' 주문, ')+'미체결'+why;
 }
 
-const later=n=>n===0?'같은 시각':'실제가 '+Math.abs(n)+'분 '+(n>0?'늦음':'빠름');
+const later=n=>!known(n)?'시각 '+missing:n===0?'같은 시각':'실제가 '+Math.abs(n)+'분 '+(n>0?'늦음':'빠름');
+const dearer=n=>n===0?'같은 가격':'가격 '+(n>0?'+':'')+n+'%';
 function stepLines(r) {
   const {live,paper}=r, same=live.planned===paper.planned;
   return {name:r.step??missing,
     plan:[live.planned===null?'':'계획 '+won(live.planned)+(same?'':' (모의 '+won(paper.planned)+')'),known(r.weight)?'비중 '+r.weight+'%':''].filter(Boolean).join(' · '),
     lines:['모의: '+sideText(paper,false),'실제: '+sideText(live,true),
-      ...(!known(r.gapPct)?[]:['차이: 가격 '+(r.gapPct>0?'+':'')+r.gapPct+'%, '+(known(r.gapMinutes)?later(r.gapMinutes):'시각 '+missing)])]};
+      ...(!known(r.gapPct)?[]:['차이: '+dearer(r.gapPct)+', '+later(r.gapMinutes)])]};
 }
 
 export function drawDays({add,button},root,days,my) {

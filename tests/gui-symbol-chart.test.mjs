@@ -415,7 +415,7 @@ test('the live panel shows one close at a time: the share of the program and the
   assert.match(p.text(),/실제: 899원 10:01 체결, 계좌의 7\.1% \(일부만 체결\) +차이: 가격 -0\.11%, 실제가 1분 늦음/);
   assert.equal(p.find(e=>e.tag==='details' && /단계별 비교 2건/.test(e.textContent))[0].open,true);
   go();
-  assert.match(p.text(),/92% +13번 중 12번.*사람이 한 일: 08:10 상시 승인 입력\..*실행기 재시작 1번.*누가 했는지는 기록에 없어.*모의와 같습니다\./s);
+  assert.match(p.text(),/92% +13번 중 12번.*사람이 한 일: 08:10 상시 승인 입력\..*실행기 재시작 1번\. 누가 했는지는 기록에 없어.*모의와 같습니다\./s);
   go();
   assert.match(p.text(),/프로그램이 한 비율 +주문 없음.*아직 비교할 체결이 없습니다\./s);
   go();
