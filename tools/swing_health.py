@@ -532,8 +532,11 @@ def archive(day, at):
 
 def schedule(day):
     d = local(18789, '/status.json')
-    enabled = {r['task'] for r in d['rows'] if r['enabled'] == '켜짐'}
-    if d['date'] != day or not {'collect', 'verify', 'decision'} <= enabled:
+    found = {r['task']: r['enabled'] for r in d['rows']}
+    needed = {found.get(task) for task in ('collect', 'verify', 'decision')}
+    if d['date'] == day and '확인 불가' in needed and needed <= {'켜짐', '확인 불가'}:
+        return result('warn', 'offline')    # Windows could not be asked. That does not say the job is off.
+    if d['date'] != day or needed != {'켜짐'}:
         return result('error', 'schedule')
     return result()
 

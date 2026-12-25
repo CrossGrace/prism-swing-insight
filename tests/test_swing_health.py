@@ -70,6 +70,21 @@ def test_one_failure_does_not_skip_next_symbol(monkeypatch):
     assert rows['account']['state'] == 'unknown'
 
 
+def test_an_unreadable_windows_schedule_is_not_told_as_off(monkeypatch):
+    def told(*enabled, date='2026-12-28'):
+        rows = [dict(task=t, enabled=e) for t, e in zip(('collect', 'verify', 'decision', 'final'), enabled)]
+        monkeypatch.setattr(h, 'local', lambda *a: dict(date=date, rows=rows))
+        row = h.schedule('2026-12-28')
+        return row['state'], row['reason']
+    on, off, unknown = '켜짐', '꺼짐', '확인 불가'
+    assert told(on, on, on, off) == ('ok', 'checked')
+    assert told(on, unknown, on, on) == told(unknown, unknown, unknown, on) == ('warn', 'offline')
+    # One that is known to be off, changed, absent or from another day is still a fault.
+    for rows in ((off, unknown, on), (on, '설정 확인', on), (on, unknown), (on, on)):
+        assert told(*rows) == ('error', 'schedule')
+    assert told(on, unknown, on, date='2026-12-24') == ('error', 'schedule')
+
+
 def test_timer_isolated_daily(monkeypatch, tmp_path):
     monkeypatch.setattr(h, 'HOME', tmp_path)
     monkeypatch.setattr(h.watch, 'HOME', tmp_path)

@@ -125,7 +125,20 @@ def need(value, kind):
 
 
 def command(*argv):
-    return subprocess.run(argv, timeout=10, capture_output=True, check=False, env=dict(os.environ, LC_ALL='C'))
+    """A Windows program sometimes cannot be started from WSL. It is asked once more, and never counted as an answer.
+
+    WSL then waits ten seconds, prints its own error and ends with 1, the code `reg` uses for "not found".
+    """
+    for last in (False, True) if argv[0].startswith(WINDOWS) else (True,):
+        try:
+            run = subprocess.run(argv, timeout=10, capture_output=True, check=False, env=dict(os.environ, LC_ALL='C'))
+        except subprocess.TimeoutExpired:
+            if last:
+                raise
+            continue
+        if not re.search(rb'WSL \([^)]*\) ERROR', run.stderr or b''):
+            return run
+    raise ValueError('not started')
 
 
 def output(*argv):
