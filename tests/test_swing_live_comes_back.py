@@ -157,7 +157,7 @@ def test_a_finished_one_share_test_is_not_repeated(market, monkeypatch):  # noqa
     assert len(ex.s.orders) == len(ex.broker.orders(ex.day)) == 2
 
 
-def test_a_busy_calendar_store_is_tried_again(monkeypatch):
+def test_a_busy_calendar_store_is_tried_again(pc, monkeypatch):  # noqa: F811
     import sqlite3
 
     def broken(error):
