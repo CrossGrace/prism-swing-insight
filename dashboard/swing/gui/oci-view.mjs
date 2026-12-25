@@ -1,4 +1,4 @@
-import {actionNames,planView,policyModelLabel,riskNames} from './model.mjs';
+import {actionNames,dayText,planView,policyModelLabel,riskNames,tradingDay} from './model.mjs';
 
 const unknown='미확인';
 const signed=n=>Number.isFinite(n)?(n>0?'+':'')+n.toLocaleString('ko-KR',{maximumFractionDigits:2,minimumFractionDigits:2})+'%':unknown;
@@ -14,14 +14,14 @@ export function drawPlan(add,box,p) {
   for(const line of p.notes) add(box,'p',line,p.tone==='warn'?'run-alert':'run-info');
   if(!p.rows.length) return;
   const table=add(box,'table',null,'plan-table'), states=p.rows.some(r=>r.state);
-  const head=add(add(table,'thead'),'tr');
-  for(const label of ['매수','가격','기준가 대비','비중',...(states?['상태']:[])]) add(head,'th',label).setAttribute('scope','col');
+  const head=add(add(table,'thead'),'tr'), shares=p.rows.some(r=>r.shares);
+  for(const label of ['매수','가격','기준가 대비','비중',...(states?[shares?'상태 · 수량':'상태']:[])]) add(head,'th',label).setAttribute('scope','col');
   const rows=add(table,'tbody');
   for(const r of p.rows) {
     const row=add(rows,'tr');
     if(r.tone) row.setAttribute('data-tone',r.tone);
     add(row,'th',r.stage+'차').setAttribute('scope','row');
-    for(const v of [r.price,r.drop,r.weight,...(states?[r.state]:[])]) add(row,'td',v);
+    for(const v of [r.price,r.drop,r.weight,...(states?[r.shares?r.state+' '+r.shares:r.state]:[])]) add(row,'td',v);
   }
   const terms=add(box,'dl',null,'plan-terms');
   for(const [name,value] of p.facts) { add(terms,'dt',name); add(terms,'dd',value); }
@@ -102,9 +102,15 @@ function jobLine(add,box,schedule) {
   add(box,'small','08:40 확인 준비 · '+schedule.rows.map(text).join(' · '));
 }
 
+// A confirmed closed day, with the next morning that decides. A saved answer of today is still shown.
+const shutDay=data=>tradingDay({calendar:data.calendar},data.today)===false || data.oci?.schedule?.rows.every(row=>row.status==='CLOSED');
+const shutText=(data,time)=>'오늘은 장이 열리지 않습니다. 다음 결정은 '+(data.calendar?.day===data.today && data.calendar.next?dayText(data.calendar.next):'다음 거래일')+' '+time+'입니다.';
+
 function today({add,panel},data,day) {
   const box=panel('오늘의 결정 · '+data.today.slice(5).replace('-','/'));
   box.className='decision-today';
+  if(shutDay(data) && day.plan.state==='missing' && !answered(day.extra))
+    return add(box,'p',shutText(data,'08:20'),'run-info');
   const {plan,extra}=day;
   // The page shows the plan itself. Orders and holdings stay on the status and symbol pages.
   const view=planView({today:data.today,status:{state:'missing'},plan:{today:plan,extra,policy:null,blocked:null}},Date.now());
@@ -121,8 +127,7 @@ function today({add,panel},data,day) {
     opinionCards(add,box,plan.opinions);
     if(view.rule) add(box,'small',view.rule);
   } else {
-    const shut=[0,6].includes(new Date(data.today).getUTCDay()) || data.oci?.schedule?.rows.every(row=>row.status==='CLOSED');
-    add(box,'p',plan.state==='invalid'?'오늘의 계획을 읽을 수 없습니다. 계획이 없으면 새로 사지 않습니다.':shut?'오늘은 장이 열리지 않습니다.':
+    add(box,'p',plan.state==='invalid'?'오늘의 계획을 읽을 수 없습니다. 계획이 없으면 새로 사지 않습니다.':
       '오늘의 계획이 아직 없습니다. 거래일에는 08:20부터 08:50 사이에 정하며, 계획이 없으면 새로 사지 않습니다.',
       plan.state==='invalid'?'run-alert':'run-info');
     const buys=data.oci?.schedule?.plan?.buys;
@@ -167,7 +172,7 @@ export function renderDecision(data,ui) {
     if(answered(now?.extra)) {
       opinionCards(add,box,[{...now.extra,name:now.extra.name+' · '+kst(now.completed)+' 완료'}]);
       if(rules[paper.policy]) add(box,'small',rules[paper.policy]);
-    } else add(box,'p',!paper?'정기 모의 판단을 확인할 수 없습니다.':now?.reason??'오늘 저장된 장전 판단이 없습니다.','run-info');
+    } else add(box,'p',!paper?'정기 모의 판단을 확인할 수 없습니다.':now?.reason??(shutDay(data)?shutText(data,'아침'):'오늘 저장된 장전 판단이 없습니다.'),'run-info');
     add(box,'small','모의투자에만 쓰는 판단입니다. 이 종목은 실전 주문을 하지 않습니다.');
   }
   if(paper?.scheduled?.noPlan) add(panel('모의투자'),'p','장전 판단이 없어 오늘 모의 매수를 하지 않았습니다.','mi-warning');
