@@ -794,12 +794,12 @@ test('a reader without amounts hears why buying stopped, and gets fixed words on
     if(why) assert.match(view.warnings.join('\n'),why); else assert.deepEqual(view.warnings,[]);
     if(!/주문할 수/.test(text.source)) assert.doesNotMatch(view.mode.text+view.next.text+view.plan?.buying,/주문할 수 있는|매수 주문을 냅니다|true/);
   }
-  // Selling and sold out tell of held shares, so this reader learns only that buying has stopped.
-  for(const code of ['SELLING','EXITED']) {
+  // Selling, sold out and only holding on tell of held shares, so this reader learns only that buying has stopped.
+  for(const code of ['SELLING','EXITED','HOLD_ONLY']) {
     const {run,view}=await seen({buyBlocks:[code]});
     assert.deepEqual(run.status.buyBlocks,['PRIVATE']);
     assert.match(view.mode.text,/^지금은 새로 사지 않습니다\. 이유는 PC의 로컬 화면에서/);
-    assert.match((await seen({buyBlocks:[code]},true)).view.mode.text,/파는 중|모두 팔아/);
+    assert.match((await seen({buyBlocks:[code]},true)).view.mode.text,/파는 중|모두 팔아|열 번째 거래일/);
   }
 });
 

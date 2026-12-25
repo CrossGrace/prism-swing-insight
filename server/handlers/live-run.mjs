@@ -365,8 +365,8 @@ export async function attachLive(body,env=process.env,trusted=false) {
       run.restricted=true;
       if(run.plan)delete run.plan.held;
       const {state,date,at,mode,armed,policy,halt}=run.status;
-      // Why buying stopped, as fixed words only. The two that tell of held shares become one word that does not.
-      const buyBlocks=run.status.buyBlocks && [...new Set(run.status.buyBlocks.map(k=>['SELLING','EXITED'].includes(k)?'PRIVATE':k))];
+      // Why buying stopped, as fixed words only. Those that tell of held shares become one word that does not.
+      const buyBlocks=run.status.buyBlocks && [...new Set(run.status.buyBlocks.map(k=>['SELLING','EXITED','HOLD_ONLY'].includes(k)?'PRIVATE':k))];
       if(state==='ok') run.status={state,date,at,mode,armed,buyBlocks,...(run.status.synthetic?{synthetic:true}:{}),
         policy:['r4','r5','r6','r7','one-share-test'].includes(policy)?policy:null,
         practiceHalt:mode==='HALTED' && !armed && !!halt?.reason?.startsWith('[연습]'),
