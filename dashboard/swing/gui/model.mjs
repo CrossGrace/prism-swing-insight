@@ -496,7 +496,11 @@ export function liveView(run,now) {
   if(s.mode!=='HALTED' && s.halt) warnings.push('정지 기록이 있는데 상태는 '+modes[s.mode]+'으로 적혀 있습니다.');
   if(!['r4','r5','r6','r7','one-share-test'].includes(s.policy)) warnings.push('정책이 R4, R5, R6, R7 중 하나로 확인되지 않습니다.');
   const {position:p,pnl,limits}=s;
-  if(p.held && inSession && !quote.current) warnings.push('현재 시세를 확인할 수 없어 평가손익이 지금과 다를 수 있습니다.');
+  // No trade for ten minutes is how every closing auction looks. The executor counts no open profit then.
+  if(p.held && inSession && !quote.current) {
+    if(quote.tone) warnings.push('현재 시세를 확인할 수 없어 평가손익이 지금과 다를 수 있습니다.');
+    else view.notes.push('마감 동시호가에는 체결이 없어 '+(session?.close??'15:30')+'까지 평가손익을 계산하지 않습니다.');
+  }
 
   if(s.lastReconcile.ok===false) warnings.push('마지막 잔고 대조가 맞지 않습니다. 보유 수량이 실제와 다를 수 있습니다.');
 

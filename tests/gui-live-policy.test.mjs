@@ -1297,3 +1297,29 @@ test('a sale in the closing auction explains its low price, and a sale is not to
   assert.equal((await shown('15:25:00',session)).view.orders[0].note,undefined);
   assert.match((await shown('16:21:00',session)).view.orders[0].note,/16:30에 정해지는/);
 });
+
+test('a normal closing auction is no alarm for shares in hand, a silent feed stays one',async t=>{
+  const {save,load,at}=await planFiles(t);
+  const session={date:today,open:'09:00',continuousEnd:'15:20',close:'15:30'};
+  const calm=/마감 동시호가에는 체결이 없어 15:30까지 평가손익을 계산하지 않습니다\./, alarm=/현재 시세를 확인할 수 없어/;
+  const shown=async(clock,{held=position,change={},quote={}}={})=>{
+    at(clock);
+    await save(live({policy:'r7',at:kst(clock),position:held,lastReconcile:{ok:true,at:kst(clock)}}),preflight(),
+      feed({session,at:kst(clock),...change},{bid1:189900,ask1:190000,bidQty1:5,askQty1:5,bookAt:kst(clock),receivedAt:kst('15:19:58'),tradeAt:kst('15:19:58'),...quote}));
+    const {view}=await load();
+    return {value:view.quote.value,notes:view.notes.join(),warnings:view.warnings.join()};
+  };
+  const usual=await shown('15:24:00');
+  assert.equal(usual.value,'마감 동시호가');
+  assert.match(usual.notes,calm);
+  assert.doesNotMatch(usual.warnings,alarm);
+  const flat=await shown('15:24:00',{held:null});
+  assert.doesNotMatch(flat.notes+flat.warnings,/평가손익/);
+  // The same minutes without an order book, without a connection or in a halt, and a stale price at noon.
+  for(const [clock,more] of [['15:24:00',{quote:{bookAt:kst('15:22:00')}}],['15:24:00',{change:{connected:false}}],['15:24:00',{quote:{halted:true}}],
+    ['12:00:00',{quote:{receivedAt:kst('11:50:00'),tradeAt:kst('11:50:00')}}]]) {
+    const odd=await shown(clock,more);
+    assert.match(odd.warnings,alarm);
+    assert.doesNotMatch(odd.notes,calm);
+  }
+});
