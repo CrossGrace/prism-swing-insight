@@ -35,12 +35,6 @@
 - 휴대폰 접속은 `tools/quick_access/gateway.py`의 허용 주소에, 사설 주소는 전용 프록시의 허용 주소에 이 경로와 두 화면 파일이 있어야 합니다.
 - 화면 검사: `node --test tests/gui-symbol-chart.test.mjs tests/gui-chart-indicators.test.mjs`, 격리 브라우저는 `python tools/verify_watch_dashboard.py`, 배포 뒤에는 `prism-watch verify <종목코드>`입니다.
 
-## 화면 파일을 읽는 순서 · 2026-12-25
-
-- 첫 화면은 현황과 AI 판단에 필요한 파일만 기다립니다. `index.html`의 `modulepreload` 목록과 `app.mjs`의 정적 import가 같아야 하며 `tests/gui-pages.test.mjs`가 검사합니다. 종목, 시황, 연구 파일은 첫 화면 1초 뒤에 이어서 받습니다.
-- 관심종목 목록은 처음 한 번만 기다리고 그 뒤에는 화면을 먼저 연 다음 다시 확인합니다. 목록에서 빠진 종목은 확인이 끝나는 대로 화면을 닫습니다.
-- 휴대폰 경로(`tools/quick_access/gateway.py`)는 압축 없이 보내고 저장도 금지합니다. 그래서 파일과 응답의 크기가 그대로 기다리는 시간이 됩니다.
-
 ## 화면 회귀 검사
 
 - `python3 tools/verify_gui_bookmarks.py`는 격리된 SQLite와 임시 포트에서 모바일 터치·PC 클릭, 과거 주소·저장 실행·V3 보고서, 예전 탭 주소의 이동과 GET 전용 통신을 확인합니다. 공유 Stage 검증과 분리합니다.
@@ -129,3 +123,9 @@ models 배열의 각 항목은 normal과 stress에 metrics와 fills를 저장합
 digest는 `JSON.stringify(['005930.S1', profile.digest, normal, stress])`의 UTF-8 SHA-256입니다.
 날짜별 매수 허용과 장전 배수는 각 R4 입력과 같으며 최초 하락률은 7% 기준입니다.
 두 모델의 장부와 분봉·비용 정산을 모두 대조한 경우에만 S1을 추가합니다. 검증 실패 시 R4 자료는 유지합니다.
+
+## 화면 파일을 읽는 순서 · 2026-12-25
+
+- 첫 화면은 현황과 AI 판단에 필요한 파일만 기다립니다. `index.html`의 `modulepreload` 목록과 `app.mjs`의 정적 import가 같아야 하며 `tests/gui-pages.test.mjs`가 검사합니다. 종목, 시황, 연구 파일은 첫 화면 1초 뒤에 이어서 받습니다.
+- 관심종목 목록은 처음 한 번만 기다리고 그 뒤에는 화면을 먼저 연 다음 다시 확인합니다. 목록에서 빠진 종목은 확인이 끝나는 대로 화면을 닫습니다.
+- 휴대폰 경로(`tools/quick_access/gateway.py`)는 압축 없이 보내고 저장도 금지합니다. 그래서 파일과 응답의 크기가 그대로 기다리는 시간이 됩니다.

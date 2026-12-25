@@ -328,7 +328,7 @@ export function mountHealth(add) {
     add(banner,'span',clock(checkedAt)+' KST');
     if(data.stale)add(body,'p','저장된 검사 결과가 오래됐습니다.','health-note');
     if(note) add(body,'p',note,'health-note');
-    add(body,'p',(data.calendarUnknown||data.stale?'거래일 미확인':data.session?'거래일':'휴장일')+(state==='ok'?' · 확인하실 문제가 없습니다.':'')+' · 이 화면은 조회 전용입니다.','health-note');
+    add(body,'p',(data.calendarUnknown||data.stale?'거래일 미확인':data.session?'거래일':'휴장일')+(state==='ok'?' · 확인하실 문제가 없습니다':'')+' · 이 화면은 조회 전용입니다.','health-note');
     showEvidence(add,body,data,panel,opened);
     const references=new Set(data.system?.groups.filter(g=>g.state==='info').flatMap(g=>g.rows));
     function group(label, ids) {
