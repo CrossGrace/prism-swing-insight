@@ -1,5 +1,5 @@
 import {drawPlan} from './oci-view.mjs';
-import {ageText,liveView,selectionLoader} from './model.mjs';
+import {ageText,lineName,liveView,selectionLoader} from './model.mjs';
 
 const value=(n,suffix='')=>Number.isFinite(n)?n.toLocaleString('ko-KR',{maximumFractionDigits:2})+suffix:'미확인';
 const won=n=>value(n,'원'), signed=n=>Number.isFinite(n)?(n>0?'+':'')+n.toFixed(2)+'%':'미확인';
@@ -241,7 +241,7 @@ const paperStates={MISSING:'갱신 보류',UNKNOWN:'갱신 미확인'};
 function renderSymbols({add,panel},first) {
   const box=panel('관심종목');
   box.className='symbol-list';
-  const body=add(box,'div'), note=add(box,'small','최근 60거래일 일봉 종가(시간외 거래가 섞일 수 있음)와 지금 쓰는 모의 정책의 누적 수익률입니다.');
+  const body=add(box,'div'), note=add(box,'small','최근 60거래일 일봉 종가(시간외 거래가 섞일 수 있음)와 모의투자 누적 수익률입니다. →는 정책을 바꾼 뒤에도 이어 계산했다는 뜻입니다.');
   let run=first, labels=[];
   const update=next=>{ run=next; for(const [el,ticker] of labels) el.textContent=executionLabel(ticker,run); };
   function draw({items}) {
@@ -265,7 +265,7 @@ function renderSymbols({add,panel},first) {
         chart.append(spark(row.line));
       }
       const paper=add(link,'span',null,'symbol-paper'), p=row.paper;
-      add(paper,'b',p?'모의 '+p.policy.toUpperCase()+' '+(p.net===null?'수익률 미확인':signed(p.net)):'모의투자 기록 없음');
+      add(paper,'b',p?'모의 '+lineName(p.policies??[p.policy])+' '+(p.net===null?'수익률 미확인':signed(p.net)):'모의투자 기록 없음');
       add(paper,'small',[row.date?row.date.slice(5).replace('-','/')+(row.regular?'':' 종가'):'종가 미확인',
         p?.start && '모의 '+p.start.slice(5).replace('-','/')+' 시작'].filter(Boolean).join(' · '));
       if(row.regular) add(link,'small','가격은 시간외 거래 포함 · 정규장 종가 '+won(row.regular),'symbol-note');

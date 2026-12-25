@@ -1,6 +1,6 @@
 // The page of one symbol: one chart, and below it what the chosen filter needs. It reads only and has no order control.
 import {chartView, lineChart, mountChart} from './chart.mjs';
-import {R5_MODELS, holdReturn, holdText, journalGroups, paperRuns, policyModelLabel, policyNotice, roundTrips, ruleLabel, tripStats} from './model.mjs';
+import {R5_MODELS, holdReturn, holdText, journalGroups, lineName, paperLine, paperRuns, policyModelLabel, policyNotice, roundTrips, ruleLabel, tripStats} from './model.mjs';
 
 const modes={price:'시세',paper:'모의투자',live:'실전투자'};
 const directions={buy:'매수',sell:'매도'};
@@ -36,23 +36,33 @@ const bar=([date,open,high,low,close,volume])=>({date,open,high,low,close,volume
 
 // ---- accounts: one shape for the current books, the saved replays and the live record ----
 
-function bookAccount(row,policy) {
-  const b=row.book, days=b.days??[], fills=b.fills.toReversed().map(f=>({...f,time:clock(f.minute)}));
-  const label=policy==='r5'?R5_MODELS:days.findLast(d=>d.modelLabel)?.modelLabel.replace(/ · (\w+)$/,(_,level)=>' '+level.toUpperCase());
-  const trips=roundTrips(fills), split=b.historyThrough && days.find(d=>d.date>b.historyThrough), linked=split && b.reconstructedDecisions?.length;
-  const notes=[];
-  if(b.missingDecisions?.length) notes.push('장전 판단 누락 '+b.missingDecisions.length+'일: '+b.missingDecisions.join(', ')+'. 이날은 새로 사지 않고 보유분만 관리했습니다.');
+function bookNotes({policy,book:b,from,to},joined) {
+  const own=dates=>(dates??[]).filter(d=>d>=from && d<=to), notes=[];
+  const [missed,invalid,rebuilt]=[b.missingDecisions,b.invalidDates,b.historyThrough && b.reconstructedDecisions].map(own);
+  if(missed.length) notes.push('장전 판단 누락 '+missed.length+'일: '+missed.join(', ')+'. 이날은 새로 사지 않고 보유분만 관리했습니다.');
   if(b.missingBeforeStart?.length) notes.push('시작 전 판단 누락: '+b.missingBeforeStart.join(', '));
-  if(b.invalidDates?.length) notes.push('장전 판단 검증 실패로 매수를 막은 날: '+b.invalidDates.join(', '));
-  if(linked) notes.push('나중에 재구성한 판단이 실적에 들어 있는 날: '+b.reconstructedDecisions.join(', '));
+  if(invalid.length) notes.push('장전 판단 검증 실패로 매수를 막은 날: '+invalid.join(', '));
+  if(rebuilt.length) notes.push('나중에 재구성한 판단이 실적에 들어 있는 날: '+rebuilt.join(', '));
   if(b.gaps || b.missingHours) notes.push('분봉 공백 '+b.gaps+'개, 시간별 신호 누락 '+b.missingHours+'건이 있습니다.');
-  if(b.count!==fills.length) notes.push('전체 체결 내역을 확인하지 못했습니다.');
-  return {name:policy.toUpperCase()+(label?' | '+label:''),start:b.start,end:b.date,fills,trips,stats:trips && tripStats(trips),days,net:b.net,book:b,
+  return joined?notes.map(note=>policy.toUpperCase()+': '+note):notes;
+}
+
+// One paper book, or several that follow each other. The joined line keeps the policy of every day and fill.
+function bookAccount(line,ticker) {
+  const {runs,days}=line, {policy,book}=runs.at(-1), joined=runs.length>1;
+  const fills=line.fills.map(f=>({...f,time:clock(f.minute)})), trips=roundTrips(fills);
+  const label=policy==='r5'?R5_MODELS:days.findLast(d=>d.modelLabel)?.modelLabel.replace(/ · (\w+)$/,(_,level)=>' '+level.toUpperCase());
+  const replayed=runs.findLast(r=>r.book.historyThrough), split=replayed && days.find(d=>d.date>replayed.book.historyThrough);
+  const notes=runs.flatMap(r=>bookNotes(r,joined));
+  if((joined?days.at(-1).count:book.count)!==fills.length) notes.push('전체 체결 내역을 확인하지 못했습니다.');
+  const changes=runs.slice(1).map((r,i)=>({date:r.from,text:lineName([runs[i].policy,r.policy]),change:true}));
+  return {name:joined?lineName(line.policies)+' | 이어서':policy.toUpperCase()+(label?' | '+label:''),joined,runs,
+    start:line.start,end:line.date,fills,trips,stats:trips && tripStats(trips),days,net:line.net,book,
     curve:days.map(d=>({date:d.date,value:d.net})),hold:holdReturn(days.filter(d=>d.close)),notes,
     average:trips?.[0]?.average??null,
-    splits:[{date:b.start,text:policy.toUpperCase()+' 모의 시작'},...(split?[{date:split.date,text:'여기부터 당일 자료'}]:[])],
-    lead:split?b.historyThrough+'까지는 과거 가격으로 재생한 기록이고, 그 뒤는 날마다 이어 간 기록입니다.':
-      '모의투자는 '+b.start+'에 가상 자금 1,000만 원으로 시작했습니다.'};
+    splits:[{date:line.start,text:runs[0].policy.toUpperCase()+' 모의 시작'},...(split?[{date:split.date,text:'여기부터 당일 자료'}]:[]),...changes],
+    lead:split?short(replayed.book.historyThrough)+'까지는 지난 가격으로 재생한 기록이고, '+short(split.date)+'부터는 날마다 이어 간 기록입니다. '+policyNotice(replayed.policy,ticker):
+      '모의투자는 '+line.start+'에 가상 자금 1,000만 원으로 시작했습니다.'};
 }
 
 function runAccount(run,ticker) {
@@ -186,7 +196,7 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
       add(parent,'p','보유 수량이 이어지지 않아 거래로 묶지 못했습니다. 체결만 표시합니다.','sym-warning');
       return fillTable(parent,fills.toReversed());
     }
-    add(parent,'small','▲ 매수, ▼ 매도 횟수와 평균 가격입니다. 누르면 차트가 그 구간으로 갑니다.');
+    add(parent,'small','▲ 매수, ▼ 매도 횟수와 평균 가격입니다. 누르면 차트가 그 구간으로 갑니다.'+(account.joined?' 수량과 금액은 정책마다 1,000만 원으로 시작한 원장 그대로입니다.':''));
     const list=add(parent,'div',null,'sym-trades');
     let left=trips.length;
     const show=count=>{
@@ -195,7 +205,7 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
         const from=trip.rows[0].date, to=trip.rows.at(-1).date;
         const row=button(list,'',()=>openTrip(trip));
         row.className='sym-trade';
-        add(row,'span',short(from)+(to===from?'':' ~ '+short(to)));
+        add(row,'span',short(from)+(to===from?'':' ~ '+short(to))+(account.joined?' · '+trip.rows[0].policy.toUpperCase():''));
         add(row,'b',trip.closed?signed(trip.net):trip.dayOnly?'하루 체결':'보유 중',tone(trip.net));
         add(row,'small',[buys.length?'▲ '+buys.length+'회 '+won(average(buys)):'',sells.length?'▼ '+sells.length+'회 '+won(average(sells)):''].filter(Boolean).join('   '));
         add(row,'small',trip.closed?gain(trip.pnl):'',tone(trip.pnl));
@@ -341,13 +351,17 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
     const main=body.paper?.policy, items=(body.paper?.items??[]).filter(row=>row.book).sort((a,b)=>(b.policy===main)-(a.policy===main));
     const picker=group(panel,'sym-picker','모의투자 정책');
     const run=my.run && pastData?.runs.find(r=>r.id===my.run);
-    const row=run?null:items.find(r=>r.policy===my.policy)??items.find(r=>r.policy===main)??items[0];
-    account=run?runAccount(run,ticker):row?bookAccount(row,row.policy):null;
-    for(const item of items) {
-      const b=pressed(button(picker,'',()=>choosePaper(item.policy,null)),item===row);
-      add(b,'b',item.policy.toUpperCase()+(item.policy===main?' · 대표':''));
-      if(item!==row) add(b,'span',signed(item.book.net),tone(item.book.net));
-    }
+    // The representative policy follows on from the earlier ones unless the reader picks one policy alone.
+    const line=paperLine(body.paper), joined=line?.runs.length>1, alone=items.find(r=>r.policy===my.policy);
+    const row=run?null:alone??items.find(r=>r.policy===main)??items[0], whole=joined && !run && !alone;
+    account=run?runAccount(run,ticker):row?bookAccount(whole?line:paperLine({policy:row.policy,items:[row]}),ticker):null;
+    const choice=(policy,name,net,on)=>{
+      const b=pressed(button(picker,'',()=>choosePaper(policy,null)),on);
+      add(b,'b',name);
+      if(!on) add(b,'span',signed(net),tone(net));
+    };
+    if(joined) choice(null,'이어서 '+lineName(line.policies),line.net,whole);
+    for(const item of items) choice(item.policy,item.policy.toUpperCase()+(joined?'만':'')+(item.policy===main?' · 대표':''),item.book.net,item===row && !whole);
     past(items.length);
     if(!account) {
       chart.update({fills:[],levels:[],splits:[],trade:null});
@@ -359,6 +373,10 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
       levels:account.average?[{name:'모의 평균가',price:account.average,color:'#1c2924',strong:true}]:[]});
     add(panel,'h3',account.name);
     if(row) state(row);
+    if(whole) add(panel,'p',account.runs.map(r=>short(r.from)+'부터 '+(r.policy===main?'':short(r.to)+'까지 ')+r.policy.toUpperCase()).join(', ')+
+      ' 기록입니다. 바꿀 때 보유한 주식이 없어 평가금을 그대로 이어 계산했습니다.');
+    if(line?.stopped && row?.policy===main) add(panel,'p',line.stopped.policy.toUpperCase()+' 기록은 '+(line.stopped.shares?
+      '바꾸기 전 거래일('+short(line.stopped.date)+')에 '+text(line.stopped.shares,'주')+'를 들고 있어':'날짜별 자료를 확인하지 못해')+' 잇지 않았습니다.','sym-state');
     const tiles=add(panel,'div');
     tiles.setAttribute('aria-live','polite');
     const {run:saved,book:b,days}=account;
@@ -366,6 +384,7 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
       ['체결',saved.fills?saved.fills.length+'건':missing],['마지막 날 보유',saved.held===undefined?missing:text(saved.held,'주')]]);
     results(panel,account.stats);
     if(Number.isFinite(account.net) && Number.isFinite(account.hold)) add(panel,'p',holdText(account.net,account.hold));
+    add(panel,'small',account.lead+(account.warning?' '+account.warning:''));
     // The return line and the day picker move together. The tiles show the account at the end of that day.
     if(days.length || account.curve.length) {
       const title=add(panel,'div',null,'sym-row');
@@ -388,9 +407,9 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
           next.disabled=day===days.at(-1);
           tiles.replaceChildren();
           facts(tiles,[['수익률',signed(day.net),'매도 비용 반영',tone(day.net)],['평가금',won(day.equity),'현금 '+won(day.cash)],
-            ['체결',text(day.count,'건'),short(account.start)+'부터 '+short(day.date)+'까지'],['보유',text(day.shares,'주'),'평가 기준가 '+won(day.mark)]]);
+            ['체결',text(day.count,'건'),short(account.start)+'부터 '+short(day.date)+'까지'],['보유',text(day.shares,'주'),(account.joined && day.shares?day.policy.toUpperCase()+' 원장 · ':'')+'평가 기준가 '+won(day.mark)]]);
           const model=day.modelLabel?.replace(/ · (\w+)$/,(_,level)=>' '+level.toUpperCase());
-          add(tiles,'p',short(day.date)+' 장전 판단: '+(day.decisionStatus==='MISSING'?'장전 판단 누락':
+          add(tiles,'p',short(day.date)+(account.joined?' '+day.policy.toUpperCase():'')+' 장전 판단: '+(day.decisionStatus==='MISSING'?'장전 판단 누락':
             {RECONSTRUCTED:'사후 재구성, ',PRICE_ONLY:'가격·거래량 보완, '}[day.decisionStatus]??'')+(day.decisionStatus==='MISSING'?'':model??'모델 '+missing)+
             (day.lastMinute===null?' · 당일 시세를 기다립니다.':' · '+clock(day.lastMinute)+' 가격으로 평가'));
           if(!quiet) curve?.select(day.date);
@@ -402,7 +421,7 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
         const box=add(panel,'div',null,'sym-curve');
         // The tiles already show the chosen day.
         if(days.length) box.dataset.day='1';
-        curve=lineChart(add,box,account.curve,{label:'일별 누적 수익률',format:signed,zero:true,splits:account.splits.slice(1).map(({date})=>({date})),
+        curve=lineChart(add,box,account.curve,{label:'일별 누적 수익률',format:signed,zero:true,splits:account.splits.slice(1).map(({date,text,change})=>({date,text:change?text:null})),
           onSelect:r=>{ const d=days.find(d=>d.date===r.date); if(d) select(d,true); }});
         if(my.day) curve.select(my.day);
       } else add(panel,'p','수익률 선은 두 번째 거래일부터 그립니다.');
@@ -411,7 +430,6 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
       add(panel,'p','날짜별 시세와 평가 기록을 확인하지 못했습니다.','sym-warning');
     }
     tradeList(panel,'아직 체결이 없습니다.');
-    add(panel,'small',account.lead+(account.warning?' '+account.warning:''));
     if(account.notes.length) {
       const box=fold(panel,'기록에서 확인할 점 '+account.notes.length+'건');
       for(const note of account.notes) add(box,'p',note);

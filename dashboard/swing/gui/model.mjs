@@ -220,6 +220,40 @@ export function tripStats(trips) {
     avgWin,avgLoss,payoff:avgWin && avgLoss?avgWin/-avgLoss:null};
 }
 
+// One line across policy changes: each earlier paper book until the next policy started, then the representative book.
+// Returns are chained, and money is on the scale of the first book. The books themselves stay as they are.
+// An earlier book that still held shares at the change, or whose days are unknown, is not joined and `stopped` says why.
+export function paperLine(paper) {
+  const books=(paper?.items??[]).filter(row=>row.book), main=books.find(row=>row.policy===paper.policy);
+  if(!main) return null;
+  const parts=[main];
+  let stopped=null;
+  while(main.book.days?.length) {
+    const from=parts[0].book.start;
+    const earlier=books.filter(row=>row.book.start<from).sort((a,b)=>b.book.start.localeCompare(a.book.start))[0];
+    if(!earlier) break;
+    const last=earlier.book.days?.findLast(d=>d.date<from);
+    if(last?.shares!==0) { stopped={policy:earlier.policy,date:last?.date??null,shares:last?.shares??null}; break; }
+    parts.unshift(earlier);
+  }
+  const both=(a,b,calc)=>Number.isFinite(a) && Number.isFinite(b)?calc(a,b):null;
+  const days=[], fills=[], runs=[];
+  for(const [i,{policy,book}] of parts.entries()) {
+    const until=parts[i+1]?.book.start, inside=row=>!until || row.date<until, before=days.at(-1);
+    const own=(book.days??[]).filter(inside);
+    // What one won of this book is worth on the line.
+    const scale=before?both(before.equity,both(own[0].equity,own[0].net,(equity,net)=>equity/(1+net/100)),(a,b)=>a/b):1;
+    const money=(a,b)=>a*b;
+    days.push(...(before?own.map(d=>({...d,net:both(before.net,d.net,(a,b)=>((1+a/100)*(1+b/100)-1)*100),
+      equity:both(d.equity,scale,money),cash:both(d.cash,scale,money),count:both(before.count,d.count,(a,b)=>a+b)})):own).map(d=>({...d,policy})));
+    fills.push(...book.fills.filter(inside).toReversed().map(f=>({...f,policy})));
+    runs.push({policy,book,from:book.start,to:until?own.at(-1).date:book.date});
+  }
+  const {date,net}=parts.length>1?days.at(-1):main.book;
+  return {policies:parts.map(row=>row.policy),runs,days,fills,start:parts[0].book.start,date,net,stopped};
+}
+export const lineName=policies=>policies.map(policy=>policy.toUpperCase()).join(' → ');
+
 // First to last served close, without costs. This is what doing nothing would have returned.
 export function holdReturn(prices) {
   const first=prices?.[0]?.close, last=prices?.at(-1)?.close;
