@@ -84,6 +84,24 @@ test('source publication, refresh failures and the 10-hour collection delay are 
   }
 });
 
+test('a New York holiday is not a close the screen waits for',async t=>{
+  const {save,read,env}=fixture(t);
+  const check=async(asOf,received,last,expected,awaiting)=>{
+    save({[id]:entry([row(last,5)],{received})},{checkedAt:received});
+    indices(env.PRISM_DISPLAY_FRED_ROOT,{SP500:feed(close(last,6,'KIS',received)),
+      NASDAQCOM:feed(close(last,5,'KIS',received))},received);
+    const {indicatorStatus}=await read(asOf);
+    for(const key of [id,'FRED.SP500'])
+      assert.deepEqual([indicatorStatus[key].expectedDate,indicatorStatus[key].awaiting],[expected,awaiting]);
+  };
+  // The Monday after Christmas and the first trading day of the year, seen in the Korean morning.
+  await check('2026-12-28T00:00:00Z','2026-12-27T23:28:00Z','2026-12-24','2026-12-24',false);
+  await check('2027-01-04T01:00:00Z','2027-01-03T23:28:00Z','2026-12-31','2026-12-31',false);
+  // A close that is really missing is still reported.
+  await check('2026-12-28T00:00:00Z','2026-12-27T23:28:00Z','2026-12-23','2026-12-24',true);
+  await check('2026-12-29T00:00:00Z','2026-12-28T23:28:00Z','2026-12-24','2026-12-28',true);
+});
+
 test('untrusted display records cannot replace DB1 or disclose paths or arbitrary error messages',async t=>{
   const {save,read,history}=fixture(t);
   for(const value of [entry([row('2026-12-22',6)]),entry([row('2026-12-18','bad')]),
