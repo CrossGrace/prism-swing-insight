@@ -16,7 +16,7 @@ DB1은 상태 폴더의 `prism-agent-db1` 하나입니다. 수집기마다 SQLit
 | `gathered` | 미국 지표·지수, 코스피 종가, 뉴스 제목, 아침 AI 결정의 사본 | `stores/gathered` | 없음(처음부터 DB1) |
 
 ## 전환 설정
-`prism-agent-db1/unified.json`이 있으면 모든 읽기와 쓰기가 DB1로 갑니다. 없으면 옛 위치를 씁니다. Python은 `mi_service/locate.py`, 화면은 `tools/db1_locate.mjs`가 같은 규칙을 적용합니다. 설정을 읽지 못하면 추측하지 않고 멈춥니다. 자료가 두 곳으로 갈라지는 일을 막기 위해서입니다.
+`prism-agent-db1/unified.json`이 있으면 모든 읽기와 쓰기가 DB1로 갑니다. 없으면 옛 위치를 씁니다. 운영은 2026-12-24 저녁부터 이 설정으로 돌아갑니다. 옮긴 저장소의 옛 파일은 그대로 남아 있고 더는 갱신되지 않습니다. Python은 `mi_service/locate.py`, 화면은 `tools/db1_locate.mjs`가 같은 규칙을 적용합니다. 설정을 읽지 못하면 추측하지 않고 멈춥니다. 자료가 두 곳으로 갈라지는 일을 막기 위해서입니다.
 
 종목 목록은 `prism-agent-db1/registry.json`입니다. 역할 `watch`만 화면에 나옵니다. `research` 종목은 봉인 기간과 함께 저장하고 화면에는 나오지 않습니다.
 
