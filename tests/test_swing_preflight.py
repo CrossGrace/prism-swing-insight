@@ -201,6 +201,36 @@ def test_sleep_and_wsl_keepalive(monkeypatch):
     assert p.pc_sleep()[0] is False
 
 
+def test_a_windows_program_that_could_not_start_is_asked_once_more(monkeypatch):
+    """12/25: under load WSL waited ten seconds, printed its own error and ended with 1, which `reg` uses for "not found"."""
+    asked = []
+    broken = SimpleNamespace(returncode=1, stdout=b'', stderr=b'<3>WSL (3687703 - ) ERROR: UtilAcceptVsock:281: accept4 failed 110\n')
+    late = p.subprocess.TimeoutExpired('reg', 10)
+
+    def run(argv, **options):
+        asked.append(argv[0])
+        found = answers.pop(0)
+        if isinstance(found, Exception):
+            raise found
+        return found
+    monkeypatch.setattr(p.subprocess, 'run', run)
+    good = SimpleNamespace(returncode=1, stdout=b'', stderr=b'ERROR: The system was unable to find the specified registry key.')
+    for first in (broken, late):
+        answers = [first, good]
+        assert p.command(p.WINDOWS+'reg.exe', 'query') is good and not answers
+    for answers in ([broken, broken], [late, broken]):
+        with pytest.raises(ValueError):
+            p.command(p.WINDOWS+'reg.exe', 'query')
+    answers = [broken, late]
+    with pytest.raises(p.subprocess.TimeoutExpired):
+        p.command(p.WINDOWS+'reg.exe', 'query')
+    asked.clear()
+    answers = [late, good]
+    with pytest.raises(p.subprocess.TimeoutExpired):      # a program of this system is asked once, as before
+        p.command('timedatectl', 'timesync-status')
+    assert asked == ['timedatectl']
+
+
 @pytest.mark.parametrize('elapsed, synced, expected', [
     (72, '08:56:10', True), (72, '08:55:40', True), (72, '08:56:30', None), (0, '08:56:10', None), (72, '08:10:00', None)])
 def test_a_sync_during_a_slow_check_is_recent_not_missing(case, monkeypatch, elapsed, synced, expected):
