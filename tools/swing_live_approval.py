@@ -129,7 +129,8 @@ def revoke(cfg, clock, ask=input):
     print('신규 매수 승인을 해제했습니다.')
 
 
-def approve(cfg, account, clock, again, ask=input, share=100):
+def approve(cfg, account, clock, again, ask=input, share=100, *, frozen, starts):
+    """`frozen` are the daily files from when the screen was opened. `starts` is the first day of an approval given ahead."""
     interactive()
     require(cfg.policy in STANDING)
     phrase = f'{cfg.ticker} {cfg.policy.upper()} ' + ('' if share == 100 else f'{share}% ') + '상시 ' + ('재승인' if again else '승인')
@@ -174,9 +175,14 @@ def approve(cfg, account, clock, again, ask=input, share=100):
     if ask(f'동의하시면 “{phrase}”를 입력해 주십시오. ').strip() != phrase:
         raise SystemExit('승인하지 않았습니다.')
     now = clock()
+    today = cfg.root/now.date().isoformat()/'arm.json'
+    if os.path.lexists(today) and today not in frozen:      # a new approval would make the amount of today invalid
+        raise SystemExit('입력하시는 사이에 오늘 금액이 정해졌습니다. 승인하지 않았습니다. 장이 끝난 뒤에 다시 해 주십시오.')
     require(snapshot == rules(cfg, share))
     active_since(cfg.root, now, now.isoformat())
     save(cfg.root/STANDING[cfg.policy], dict(version=1, at=now.isoformat(), rules=snapshot,
                                         binding=account, reapproved=again))
     publish_authority(cfg.root, now, 'STANDING', policy=cfg.policy, share=share)
+    if starts:
+        print(f'{starts}부터 적용됩니다.')
     print('상시 승인을 기록했습니다. 당일 금액 확정과 모든 장전 점검 통과가 필요합니다.')

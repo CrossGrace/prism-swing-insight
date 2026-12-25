@@ -47,6 +47,7 @@ AFTER_TRIAL = 'arm-r4.json'     # R4 approval on a day whose arm.json was the fi
 RECONCILE_RETRY_DELAY = .35     # Match the broker client's minimum request interval.
 SLOW_READ = 1.5                 # seconds. A late answer holds up the whole loop, so it is recorded like a failure.
 BALANCE_EVERY = 10              # seconds, while nothing is held and the order list has not changed
+SETTLE = 15                     # minutes after the close in which the executor and the daily report finish the ledger
 ORDER_QUOTE_MAX_DELAY = 15      # Buys only: maximum seconds from reading a decision quote to submitting.
 NO_AUCTION_SELL = 'NO_AUCTION_SELL'     # A file with this name beside KILL turns the closing auction sale off.
 MAX_REJECTED = 3                # Rejections of one side: buys stop for the day, sells halt everything.
@@ -1461,15 +1462,26 @@ def retryable_inquiry(exc):
 
 
 def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, action='arm', share=100):
-    """Interactive approval, or a daily cash snapshot under an existing standing approval."""
+    """Interactive approval, or a daily cash snapshot under an existing standing approval.
+
+    While the market is closed, `approve` is checked and given for the next session. The others are refused.
+    """
     require(action in ('arm', 'approve', 'prepare') and (action == 'arm' or policy in LADDERS))
     require(share == 100 or action == 'approve')        # the daily preparation reads it from the approval
     if action != 'prepare':
         interactive()
     now = clock()
-    day, session = now.date().isoformat(), calendar(now)[1]
-    if not session or now.hour*60+now.minute >= minutes(session)[1]:
-        raise SystemExit('오늘은 거래할 수 있는 시간이 아닙니다.')
+    _, session, coming = calendar(now)
+    day, minute, frozen = now.date().isoformat(), now.hour*60+now.minute, set(cfg.root.glob('*/arm.json'))
+    ahead = not session or minute >= minutes(session)[1]
+    if ahead:
+        if action != 'approve':
+            raise SystemExit('오늘은 거래할 수 있는 시간이 아닙니다.')
+        if session and minute < (ready := minutes(session)[1]+SETTLE):
+            raise SystemExit(f'장 마감 정리 중입니다. {ready//60:02}:{ready%60:02}부터 다시 해 주십시오.')
+        if not coming:
+            raise SystemExit('다음 거래일을 확인하지 못했습니다. 승인하지 않았습니다.')
+        day, session = coming, calendar(datetime.fromisoformat(coming+'T00:00:00+09:00'))[1]
     book = book_of(LIVE, policy)
     tested = policy == R4 and action != 'prepare' and finished_trial(cfg.root/day, clock)
     path = cfg.root/day/(AFTER_TRIAL if tested else 'arm.json')
@@ -1537,15 +1549,20 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
             raise SystemExit('장전 준비 시간이 지났습니다.')
         return freeze(cfg, path, stamp, account, policy, cash, held, funds['price'], again, consent)
     base = state.session['baseCap'] if state.session and not again else cap
-    print(f'날짜 {day} · 종목 {cfg.name}({cfg.ticker})')
+    print(f'적용 {day}(다음 거래일)부터 · 종목 {cfg.name}({cfg.ticker})' if ahead else f'날짜 {day} · 종목 {cfg.name}({cfg.ticker})')
     print('방식 '+({R4: 'R4 분할 매수', R5: 'R5 매일 아침 AI가 정하는 분할 매수',
                     R6: 'R6 매일 아침 AI가 정하는 다섯 번 분할 매수',
                     R7: 'R7 매일 아침 AI가 정하는 다섯 번 분할 매수(처음에 많이)'}[policy] if policy in LADDERS else '1주 실주문 시험 (매도 1호가에 1주를 사고 확인 후 바로 팝니다)'))
+    amount = f'{"지금 계좌로 계산한" if ahead else "오늘"} 기준 금액 {cap:,}원'
     if share == 100:
-        print(f'오늘 기준 금액 {cap:,}원 = 미수 없는 현금 {cash:,}원 + 보유 {held}주 평가 {value:,}원')
+        print(f'{amount} = 미수 없는 현금 {cash:,}원 + 보유 {held}주 평가 {value:,}원')
     else:
-        print(f'오늘 기준 금액 {cap:,}원 = 계좌 평가금 {whole:,}원의 {share}%' if value <= whole*share//100 else
-              f'오늘 기준 금액 {cap:,}원 = 보유분 평가액 (계좌 평가금 {whole:,}원의 {share}%보다 많아 새로 사지 않습니다)')
+        print(f'{amount} = 계좌 평가금 {whole:,}원의 {share}%' if value <= whole*share//100 else
+              f'{amount} = 보유분 평가액 (계좌 평가금 {whole:,}원의 {share}%보다 많아 새로 사지 않습니다)')
+    if ahead:
+        fixed = minutes(session)[0]-14      # START['preflight'] in tools/swing_session.py
+        print(f'실제 금액은 그날 아침 {fixed//60:02}:{fixed%60:02}에 계좌를 다시 읽어 정합니다. 그 전에 계좌의 돈이 바뀌면 금액도 바뀝니다.')
+    if share != 100:
         print(f'나눔: 쓸 현금 {cash:,}원 + 보유 {held}주 평가 {value:,}원')
         if state.session and not again:
             print('누적 손실 한도의 기준은 처음 시작한 날의 금액이고, 비중을 줄여도 바뀌지 않습니다.')
@@ -1556,11 +1573,11 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
     print('비상 손절 '+(f'평균 매수가 −{cfg.emergency_stop_pct}%' if cfg.emergency_stop_pct else
                     '사용 안 함 (여섯 번째 가격에 닿으면 모두 파는 규칙은 따로 있습니다)' if policy in SIXTH else '사용 안 함 (6회 매수 전에는 손절이 없습니다)'))
     if day in cfg.no_buy_dates:
-        print('오늘은 신규 매수를 막은 날입니다. 보유분만 관리합니다.')
+        print(f'{day}에는 신규 매수를 막았습니다. 보유분만 관리합니다.' if ahead else '오늘은 신규 매수를 막은 날입니다. 보유분만 관리합니다.')
     if again:
-        print('누적 손실 한도에 도달해 끝난 기록이 있습니다. 승인하면 오늘 금액으로 한도를 새로 계산합니다.')
+        print(f'누적 손실 한도에 도달해 끝난 기록이 있습니다. 승인하면 {"첫 거래일의" if ahead else "오늘"} 금액으로 한도를 새로 계산합니다.')
     if action == 'approve':
-        return approve(cfg, account, clock, again, ask, share)
+        return approve(cfg, account, clock, again, ask, share, frozen=frozen, starts=day if ahead else None)
     if policy == R4:
         print('현금 기준 배분의 수익성 검증 근거는 부족합니다.')
     phrase = f'{day} {cfg.ticker} {cap}'+(' 재승인' if again else '')

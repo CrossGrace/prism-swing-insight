@@ -1253,6 +1253,7 @@ test('an approval for a part of the account says which part, a damaged part is l
   let page=await seen();
   assert.equal(page.run.evidence.consent.share,50);
   assert.match(page.text,/R5 · 계좌의 50% 상시 승인 기록 · 당일 금액 미확정/);
+  assert.match(page.view.plan.stamp,/ · 모두 사면 쓰기로 정한 돈\(계좌의 50%\)의 \d+%$/);
   approval({policy:'r7',share:75,event:'PREPARED',at:kst('08:21:00'),dailyAt:kst('08:21:00')});
   assert.match((await seen()).text,/R7 · 계좌의 75% 상시 승인 기록 · 당일 금액 확정/);
   for(const share of [undefined,null,0,5,50.5,96,100,'50',true,{}]) {
@@ -1260,6 +1261,7 @@ test('an approval for a part of the account says which part, a damaged part is l
     page=await seen();
     assert.equal(page.run.evidence.consent.share,null);
     assert.match(page.text,/R5 상시 승인 기록 · 당일 금액 미확정/);
+    assert.match(page.view.plan.stamp,/ · 모두 사면 평가금의 \d+%$/);
     assert.doesNotMatch(page.text,/계좌의/);
   }
   approval({policy:'r5',share:50,event:'INVALIDATED',reason:'REVOKED',at:kst('08:20:00'),revokedAt:kst('08:20:00')});
