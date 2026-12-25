@@ -12,6 +12,19 @@ from mi_service.store import decode, encode, require
 
 PRACTICE, LIVE = 'DRY_RUN', 'LIVE'
 BUY, SELL = 'buy', 'sell'
+# Why nothing can start, and what the user has to restore. Alerts repeat these texts, so they hold no number.
+CAUSES = dict(
+    LEDGER='실행기의 거래 기록 파일이 손상되었습니다. 백업에 있는 같은 날짜의 기록으로 되돌려야 합니다.',
+    ACCOUNT='계좌 설정이나 계좌 표식 파일이 이 주식을 산 때와 다릅니다. 원래 설정과 파일로 되돌려야 합니다.',
+    OTHER_BOOK='다른 운용 방식의 기록에 보유분이나 미확인 주문이 남아 있습니다. 그 기록을 먼저 정리해야 합니다.')
+
+
+class Stopped(ValueError):
+    """A condition that only the user can end. `cause` is a key of CAUSES."""
+
+    def __init__(self, cause, day=None):
+        super().__init__(cause)
+        self.cause, self.text = cause, (day+' ' if day else '')+CAUSES[cause]
 
 
 @dataclass
@@ -153,6 +166,11 @@ def apply(s, e):
         s.hits.append(e['hit'])
     elif kind == 'halt':
         s.halt = s.halt or dict(reason=e['reason'], at=e['at'])
+    elif kind == 'manual':      # finished orders that this program did not send, confirmed by the user
+        for f in e['fills']:
+            require(s.position and (f['side'] == BUY or f['filled'] <= s.qty))
+            _fill(s, Order('manual', f['side'], None, 0, f['filled'], 'MANUAL', 0, at), f['filled'], f['amount'])
+        require(s.qty == e['qty'])
     elif kind == 'reviewed':
         require(s.halt and e['halt'] == s.halt and not s.open() and e['qty'] == s.qty)
         s.halt = None
@@ -171,13 +189,16 @@ class Ledger:
         self.reload()
 
     def reload(self):
-        self.events, self.torn = read_lines(self.path)
-        require([e['seq'] for e in self.events] == list(range(1, len(self.events)+1)))
+        try:
+            self.events, self.torn = read_lines(self.path)
+            require([e['seq'] for e in self.events] == list(range(1, len(self.events)+1)))
+        except (KeyError, TypeError, ValueError):
+            raise Stopped('LEDGER', self.folder.name) from None
         self.state = State()
         for e in self.events:
             if e['book'] == self.book:
                 apply(self.state, e)
-        rows, self.refs_torn = read_lines(self.ref_path)
+        rows, self.refs_torn = read_lines(self.ref_path, skip=True)
         self.refs = {(r['book'], r['id']): r['ref'] for r in rows}
 
     def log(self, kind, **data):
@@ -197,14 +218,24 @@ class Ledger:
         return self.refs.get((self.book, order.id))
 
 
-def read_lines(path):
-    """A line cut short by a crash was never acted on. Anything else unreadable stops the caller."""
+def read_lines(path, skip=False):
+    """A line cut short by a crash was never acted on. Anything else unreadable stops the caller.
+
+    `skip` leaves such a line out. A lost order number is found again in the broker's list.
+    """
     if not os.path.lexists(path):
         return [], False
     require(not path.is_symlink())
     *lines, tail = path.read_bytes().split(b'\n')
+    rows = []
     # A torn line is closed with CAN+newline before the next append, never rewritten.
-    return [decode(x) for x in lines if not x.endswith(b'\x18')], bool(tail)
+    for line in (x for x in lines if not x.endswith(b'\x18')):
+        try:
+            rows.append(decode(line))
+        except ValueError:
+            if not skip:
+                raise
+    return rows, bool(tail)
 
 
 def _append(path, value, torn):
@@ -235,10 +266,45 @@ def books(root, before=None, through=None):
             yield folder
 
 
+def named(folder):
+    """The books that the still readable lines of a damaged day name, and that day's last status."""
+    status = control(folder/'status.json') or {}
+    names = {str(e['book']) for e in read_lines(folder/'events.jsonl', skip=True)[0] if isinstance(e, dict) and 'book' in e}
+    if status.get('mode') in (LIVE, 'HALTED'):
+        names.add(f"{LIVE}/{status.get('policy')}")
+    return names, status
+
+
+def closed(folder, newer=()):
+    """Whether a past day can be left out although its events cannot be read.
+
+    A newer day of the same book took everything over, or the last status after the last event shows that nothing was
+    left. Any other real book of that day was the one-share test, which has to end flat before R4 or practice starts.
+    """
+    try:
+        names, status = named(folder)
+        left = {name for name in names if name.startswith(LIVE)}-set(newer)
+        if names and not left:
+            return True
+        last = decode(folder.joinpath('events.jsonl').read_bytes().rstrip(b'\n').rsplit(b'\n', 1)[-1])
+        return (status['version'] == 1 and status['date'] == folder.name and status['mode'] in (LIVE, PRACTICE)
+                and status['halt'] is None and status['position'] is None and status['openOrders'] == []
+                and datetime.fromisoformat(last['at']) <= datetime.fromisoformat(status['at'])
+                and left <= {f"{LIVE}/{status['policy']}", f'{LIVE}/one-share-test'})
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def previous(root, day, book, clock):
     """The latest earlier day of the same book. Practice and real money never inherit from each other."""
     for folder in books(root, before=day):
-        ledger = Ledger(folder, book, clock)
+        try:
+            ledger = Ledger(folder, book, clock)
+        except Stopped:
+            names = named(folder)[0]
+            if not names or book in names:
+                raise               # today goes on from the result of that day
+            continue
         if ledger.state.session:
             return ledger
     return None
@@ -248,7 +314,13 @@ def exposed(root, day, clock, but=None):
     """Real books that still hold shares or have an open or unanswered order."""
     seen, found = set(), []
     for folder in books(root, through=day):
-        for book in {e['book'] for e in read_lines(folder/'events.jsonl')[0]}-seen:
+        try:
+            names = {e['book'] for e in Ledger(folder, None, clock).events}
+        except Stopped:
+            if folder.name < day and closed(folder, seen):
+                continue
+            raise
+        for book in names-seen:
             state = Ledger(folder, book, clock).state
             if not state.session:
                 continue

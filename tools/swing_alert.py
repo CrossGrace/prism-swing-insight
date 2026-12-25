@@ -19,6 +19,7 @@ from prism_core import ops_alert
 from prism_core.log_redaction import redact
 from tools import swing_health as h
 from tools.pointb_local import save
+from tools.swing_live_ledger import CAUSES
 
 HOME = h.HOME.parent/'prism-swing-alert'
 LIVE = h.HOME.parent/'prism-live-oci'
@@ -31,9 +32,10 @@ OPENING = timedelta(minutes=2)      # The first trade of the day may take this l
 STALE = timedelta(minutes=5)
 RECONCILE_DELAY = timedelta(minutes=2)
 CRITICAL = frozenset(('live', 'live.halt', 'live.limit', 'live.order', 'live.reconcile',
-                      'live.stale', 'live.error', 'live.failing', 'live.unmanaged'))
+                      'live.stale', 'live.error', 'live.failing', 'live.cause', 'live.unmanaged', 'live.foreign'))
 # Evaluated only during the session, so they disappear at the close without being fixed.
-SESSION_ONLY = frozenset(('live.feed', 'live.stale', 'live.executor', 'live.reconcile_pending', 'live.unmanaged'))
+SESSION_ONLY = frozenset(('live.feed', 'live.stale', 'live.executor', 'live.reconcile_pending', 'live.unmanaged',
+                          'live.foreign'))
 # One day's record. It is sent once that day, and its absence is not a recovery.
 ONCE = frozenset(('preflight', 'daily.review', 'daily.read', 'live.unsold'))
 # Critical while real shares or orders are open, because nothing can sell them. Without any it can wait its turn.
@@ -321,12 +323,19 @@ def session_over(at):
         return True
 
 
+def settling(at):
+    """From the close until the executor's final check, two minutes later, is surely on record."""
+    return session_over(at) and not session_over(at-timedelta(minutes=3))
+
+
 def recovery(key, text, faults, at):
     """Say what is true now, or return None to keep an alert whose state is unknown."""
     if key.startswith('job.'):
         return job_recovery(key.removeprefix('job.'), text)
     if (key in SESSION_ONLY or key == NO_TRADE) and session_over(at):
         return '[종료] 장이 끝나 더 확인하지 않습니다: '+text
+    if key == 'live.reconcile' and settling(at):
+        return None
     # A process that was started again may end again at once. Only its record shows that it works.
     if key == 'live.executor' and not publishing(at):
         return None
@@ -519,6 +528,14 @@ def health(at):
         return {'health': '상태 점검 결과를 읽지 못했습니다.'}
 
 
+# Conditions that end by themselves. Until then nothing is sold.
+WAITING = dict(
+    ORDER_UNSEEN='가 낸 주문이 증권사 주문 목록에 보이지 않거나 읽을 수 없어 매도와 매수를 멈추고 기다립니다. 다시 보이면 스스로 이어집니다. '
+                 '증권사 앱에서 주문과 보유 수량을 확인하십시오.',
+    LOCKED='가 보유한 주식 일부가 증권사에서 묶여 있어 매도와 매수를 멈추고 기다립니다. 풀리면 스스로 이어집니다. '
+           '증권사 앱에서 매도 가능 수량과 직접 내신 주문을 확인하십시오.')
+
+
 def executor(at, trading):
     """Read the executor's public status. Its free text never reaches a message."""
     folder = LIVE/at.date().isoformat()
@@ -536,12 +553,15 @@ def executor(at, trading):
             data['mode'] == 'HALTED' and isinstance(data['halt'], dict)
             and str(data['halt'].get('reason')).startswith('[연습]'))
         name = '연습 실행기' if practice else '실전 실행기'
+        cause = CAUSES[data['cause']]+' ' if data.get('cause') in CAUSES else ''
         if data.get('failing') is True:     # Written instead of a normal record. Nothing below was measured.
             held = data['position']
             return {'live.failing': name+'가 오류로 시작하지 못해 자동 매도가 돌고 있지 않습니다. '+(
                 '기록상 보유한 주식이 없습니다.' if held is None else '기록상 보유한 주식이 있습니다.' if held.get('qty')
-                else '주식을 보유하고 있는지도 확인하지 못했습니다.')+' 증권사 앱에서 보유와 주문을 직접 확인하십시오.'}
+                else '주식을 보유하고 있는지도 확인하지 못했습니다.')+' '+cause+'증권사 앱에서 보유와 주문을 직접 확인하십시오.'}
         found = {}
+        if cause:
+            found['live.cause'] = name+'가 다시 시작하지 못해 자동 매도가 돌고 있지 않습니다. '+cause+'증권사 앱에서 보유와 주문을 직접 확인하십시오.'
         if data['mode'] == 'HALTED' or data['halt'] is not None:
             found['live.halt'] = name+'가 정지했습니다. 대시보드에서 사유를 확인하십시오.'
         if 'UNTRACKED_FILES' in data.get('buyBlocks', []):
@@ -550,13 +570,20 @@ def executor(at, trading):
             found['live.error'] = name+'가 반복 오류로 매수를 멈췄습니다. 잔고 대조 후 매도만 허용합니다.'
         if 'BUY_REJECTED' in data.get('buyBlocks', []):
             found['live.rejected'] = name+'의 매수 주문이 여러 번 거절되거나 증권사에 접수되지 않아 오늘 신규 매수를 멈췄습니다. 매도는 계속합니다.'
+        if trading and 'FOREIGN_ORDER' in data.get('buyBlocks', []):
+            found['live.foreign'] = (name+'가 내지 않은 주문이 증권사에 남아 있거나 읽을 수 없어 신규 매수를 멈췄습니다. 보유분 매도는 계속합니다. '
+                                     '직접 내신 주문이면 취소하십시오. 체결되면 보유 수량이 달라져 매도까지 멈춥니다.')
         if data['limits']['hit'] is not None:
             found['live.limit'] = name+'가 손실 한도에 걸렸습니다.'
         if data.get('unsold') is True:      # Absent in records written by the old version.
             found['live.unsold'] = name+'가 팔기로 한 주식이 마감까지 다 팔리지 않았습니다. 다음 거래일에 이어서 팝니다.'
         comparison = data['lastReconcile']
-        if comparison and comparison['ok'] is False:
-            found['live.reconcile'] = name+'의 잔고가 내부 기록과 다릅니다.'
+        problems = comparison.get('problems', []) if comparison else []
+        if problems == ['ORDER_UNSEEN'] and settling(at):
+            pass        # the list of the orders that have just ended is not complete yet
+        elif comparison and comparison['ok'] is False:
+            found['live.reconcile'] = name+next((text for code, text in WAITING.items() if code in problems),
+                                                '의 잔고가 내부 기록과 다릅니다.')
         elif trading and reconcile_unconfirmed(comparison, at):
             found['live.reconcile_pending'] = name+'의 잔고 대조 결과를 2분 이상 확인하지 못했습니다.'
         if any(str(o['state']).lower() == 'unknown' for o in data['openOrders']):

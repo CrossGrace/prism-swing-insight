@@ -59,21 +59,24 @@ def test_a_rest_listed_after_the_close_has_expired(market, monkeypatch, filled, 
 
 
 @pytest.mark.parametrize('sellable', [1, 40])
-def test_any_other_sellable_quantity_after_the_close_is_a_mismatch(market, monkeypatch, sellable):  # noqa: F811
+def test_shares_locked_after_the_close_are_waited_for_the_next_morning(market, monkeypatch, sellable):  # noqa: F811
     ex = resting_sale(market, monkeypatch)
     monkeypatch.setattr(ex.broker, '_sellable', lambda book: sellable)
     at(market, ex, '15:32:00')
-    assert not ex.s.halt and not ex.s.ended
-    wait(market, ex, 16, RESTING)
-    assert ex.s.halt['reason'] == 'MISMATCH'
+    assert ex.s.ended and not ex.s.halt
+    nxt = tomorrow(market, ex, 9, 0)
+    wait(market, nxt, 60)
+    assert nxt.ok is False and not nxt.s.halt and not sales(nxt)
+    monkeypatch.setattr(nxt.broker, '_sellable', lambda book: book['qty'])
+    wait(market, nxt, 6)
+    assert not nxt.s.qty and not nxt.s.halt and [o.qty for o in sales(nxt)] == [41]
 
 
-def test_a_strange_rest_on_the_same_day_is_still_foreign(market, monkeypatch):  # noqa: F811
+def test_a_strange_rest_after_the_close_has_expired_as_well(market, monkeypatch):  # noqa: F811
     ex = resting_sale(market, monkeypatch)
     extra(ex, monkeypatch)
     at(market, ex, '15:32:00')
-    wait(market, ex, 16, RESTING)
-    assert ex.s.halt['reason'] == 'MISMATCH'
+    assert ex.s.ended and not ex.s.halt and closings(ex.ledger)[-1] == ('cancelled', 'EXPIRED')
 
 
 @pytest.mark.parametrize('answer', [TimeoutError, None])
