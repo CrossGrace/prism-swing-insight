@@ -203,6 +203,19 @@ test('today shows the decision, the six prices and three opinions side by side',
   assert.doesNotMatch(content.textContent,/undefined|NaN|null/);
 });
 
+test('a plan that sells at the sixth price is told as five buys, and only R7 sets its own money',t=>{
+  const five=plan({sellAll:168000,stages:plan().stages.slice(0,5)});
+  const show=p=>decide(t,{days:[{date:today,plan:p,extra:missing}]}).children[0].shown;
+  const r6=show(five), r7=show({...five,winnersUntil:40});
+  for(const text of [r6,r7]) {
+    assert.match(text,/아래 다섯 가격에 나누어 사고, 여섯 번째 가격에 닿으면 모두 파는 계획입니다\. 실제 주문과 정지 여부는 현황에서 확인하십시오\./);
+    assert.match(text,/다섯 번 매수 계획/);
+    assert.doesNotMatch(text,/여섯 단계/);
+  }
+  assert.match(r7,/비중은 AI가 아니라 R7 규칙이 정합니다/);
+  assert.doesNotMatch(r6,/비중은 AI가 아니라/);
+});
+
 test('the 08:40 check blocks only on a ban or a high risk, and its absence blocks nothing',t=>{
   for(const [extra,blocked] of [[answer({action:'AVOID'}),true],[answer({risk:'HIGH'}),true],[answer({action:'WAIT'}),false],[missing,false],[{state:'invalid'},false]]) {
     const box=decide(t,{days:[{date:today,plan:plan(),extra}]}).children[0];

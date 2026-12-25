@@ -794,12 +794,12 @@ test('a reader without amounts hears why buying stopped, and gets fixed words on
     if(why) assert.match(view.warnings.join('\n'),why); else assert.deepEqual(view.warnings,[]);
     if(!/주문할 수/.test(text.source)) assert.doesNotMatch(view.mode.text+view.next.text+view.plan?.buying,/주문할 수 있는|매수 주문을 냅니다|true/);
   }
-  // Selling and sold out tell of held shares, so this reader learns only that buying has stopped.
-  for(const code of ['SELLING','EXITED']) {
+  // Selling, sold out and only holding on tell of held shares, so this reader learns only that buying has stopped.
+  for(const code of ['SELLING','EXITED','HOLD_ONLY']) {
     const {run,view}=await seen({buyBlocks:[code]});
     assert.deepEqual(run.status.buyBlocks,['PRIVATE']);
     assert.match(view.mode.text,/^지금은 새로 사지 않습니다\. 이유는 PC의 로컬 화면에서/);
-    assert.match((await seen({buyBlocks:[code]},true)).view.mode.text,/파는 중|모두 팔아/);
+    assert.match((await seen({buyBlocks:[code]},true)).view.mode.text,/파는 중|모두 팔아|열 번째 거래일/);
   }
 });
 
@@ -1202,4 +1202,124 @@ test('an order that stands on the plan is listed once, any other order keeps its
   assert.match(await shown([on,{...on,side:'sell',stage:null,limit:200000}]),/계획표 밖의 미체결 주문 · 1건.*매도 · 200,000원/);
   assert.match(await shown([{...on,filled:null}]),/계획표 밖의 미체결 주문 · 1건/);
   assert.match(await shown('x'),/주문 기록을 읽을 수 없어/);
+});
+
+// Yesterday ended under R5 and the user approves another policy before the executor starts.
+async function morning(t) {
+  const files=await planFiles(t), before='2026-12-21';
+  files.put('live/'+before+'/status.json',{...live(),date:before,at:before+'T15:32:00+09:00'});
+  files.put('feed/latest.json',feed({connected:false,at:before+'T15:45:00+09:00'},{receivedAt:null,tradeAt:before+'T15:30:00+09:00'}));
+  files.plan({completed:kst('08:21:00')});
+  files.at('08:30:00');
+  const approval=(change={})=>files.secret('live/approval-status.json',{version:1,ticker:'010060',event:'STANDING',at:kst('08:12:00'),
+    standingAt:kst('08:12:00'),dailyAt:before+'T08:46:00+09:00',revokedAt:null,verifiedAt:kst('08:12:00'),...change});
+  const {executionLabel,renderStatus}=await import('../dashboard/swing/gui/watch-view.mjs');
+  globals(t,{document:documentStub({hidden:true}),location:{hostname:'127.0.0.1',hash:''},fetch:async()=>{throw Error('offline');}});
+  const seen=async()=>{
+    const {run,view}=await files.load(), ui=page();
+    renderStatus({live:{run}},ui).disconnect();
+    return {run,view,label:executionLabel('010060',run),text:ui.content.textContent,days:await decisionDays(files.env,Date.now())};
+  };
+  return {...files,approval,seen};
+}
+
+test('an approval of R7 shows on every page before the executor starts',async t=>{
+  const {approval,seen,load,secret}=await morning(t);
+  approval({policy:'r7'});
+  secret('prism-r5/010060/2026-12-21/plan.json',r5Plan({date:'2026-12-21',completed:'2026-12-21T08:23:00+09:00'}));
+  const {run,view,label,text,days}=await seen();
+  assert.deepEqual([run.next,run.plan.policy,run.status.policy],['r7',null,'r5']);
+  assert.equal(view.mode.tag,'실제 돈 · R7');
+  assert.equal(view.mode.text,'승인된 방식은 R7입니다. 거래일에는 08:51에 주문 프로그램이 시작합니다.');
+  assert.deepEqual(view.plan.rows.map(r=>r.weight),['14%','3%','3%','3%','3%']);
+  assert.match(view.plan.facts[0][1],/여섯 번째 가격 137,500원에 닿으면 사지 않고 모두 팝니다/);
+  assert.equal(label,'실전 R7 · 시작 전');
+  assert.match(text,/R7 상시 승인 기록 · 당일 금액 미확정/);
+  // Only the morning of today follows the approval.
+  assert.deepEqual(days.map(d=>[d.date,d.plan.stages.length]),[[today,5],['2026-12-21',6]]);
+  assert.equal((await load(false)).view.mode.tag,'실제 돈 · R7');
+  approval({policy:'r7',event:'PREPARED',at:kst('08:21:00'),dailyAt:kst('08:21:00')});
+  assert.match((await seen()).text,/R7 상시 승인 기록 · 당일 금액 확정/);
+  approval({policy:'r7',event:'DAILY',at:kst('08:21:00'),dailyAt:kst('08:21:00')});
+  assert.match((await seen()).text,/R7 당일 승인 기록/);
+  approval({policy:'r4'});
+  assert.match((await seen()).view.plan.notes.join(),/오늘 실전은 R4/);
+});
+
+test('an approval without a known policy, a withdrawn one and a record of today change nothing',async t=>{
+  const {approval,seen,save}=await morning(t);
+  const old=({run,view,label,days})=>{
+    assert.equal('next' in run,false);
+    assert.deepEqual([view.mode.tag,label,view.plan.rows.length,days[0].plan.stages.length],['실제 돈 · R5','실전 R5 · 시작 전',6,6]);
+    assert.equal(view.mode.text,'거래일에는 08:51에 주문 프로그램이 시작합니다.');
+  };
+  for(const change of [{},{policy:null},{policy:'r9'},{policy:'one-share-test'}]) {
+    approval(change);
+    const page=await seen();
+    old(page);
+    assert.equal(page.run.evidence.consent.state,'ok');
+    assert.match(page.text,/운영 기록과 승인\s*상시 승인 기록 · 당일 금액 미확정/);
+  }
+  approval({policy:'r7',event:'INVALIDATED',reason:'REVOKED',at:kst('08:20:00'),revokedAt:kst('08:20:00')});
+  old(await seen());
+  approval({policy:'r7'});
+  await save(live({at:kst('08:30:00')}));
+  const {run,view,label,days}=await seen();
+  assert.equal('next' in run,false);
+  assert.deepEqual([run.plan.policy,view.mode.tag,view.plan.rows.length,days[0].plan.stages.length],['r5','실제 돈 · R5',6,6]);
+  assert.doesNotMatch(label,/R7/);
+});
+
+test('a sale in the closing auction explains its low price, and a sale is not told as holding on',async t=>{
+  const {renderStatus}=await import('../dashboard/swing/gui/watch-view.mjs');
+  const {save,load,at}=await planFiles(t);
+  globals(t,{document:documentStub({hidden:true}),location:{hostname:'127.0.0.1',hash:''},fetch:async()=>{throw Error('offline');}});
+  const sell={side:'sell',stage:null,limit:132700,qty:20,filled:0,state:'accepted'}, buy={...sell,side:'buy',stage:1};
+  const shown=async(clock,session)=>{
+    at(clock);
+    await save(live({policy:'r7',at:kst(clock),position,buyBlocks:['HOLD_ONLY','SELLING'],openOrders:[sell,buy]}),preflight(),feed({at:kst(clock),...(session?{session}:{})}));
+    const {run,view}=await load(), ui=page();
+    renderStatus({live:{run}},ui).disconnect();
+    return {view,text:ui.content.textContent};
+  };
+  const early=await shown('15:19:59');
+  assert.ok(early.view.orders.every(o=>!o.note));
+  assert.doesNotMatch(early.text,/마감 동시호가 주문입니다/);
+  assert.match(early.view.mode.text,/파는 중/);
+  assert.doesNotMatch(early.view.mode.text,/더 들고 갈지/);
+  const late=await shown('15:20:00');
+  assert.equal(late.view.orders[0].note,'마감 동시호가 주문입니다. 적힌 가격은 이보다 싸게는 팔지 않는다는 뜻이고, 실제로는 15:30에 정해지는 한 가격에 팔립니다.');
+  assert.equal(late.view.orders[1].note,undefined);
+  assert.match(late.text,/마감 동시호가 주문입니다/);
+  assert.equal((await shown('15:30:00')).view.orders[0].note,undefined);
+  // A day with other hours uses its own.
+  const session={date:today,open:'10:00',continuousEnd:'16:20',close:'16:30'};
+  assert.equal((await shown('15:25:00',session)).view.orders[0].note,undefined);
+  assert.match((await shown('16:21:00',session)).view.orders[0].note,/16:30에 정해지는/);
+});
+
+test('a normal closing auction is no alarm for shares in hand, a silent feed stays one',async t=>{
+  const {save,load,at}=await planFiles(t);
+  const session={date:today,open:'09:00',continuousEnd:'15:20',close:'15:30'};
+  const calm=/마감 동시호가에는 체결이 없어 15:30까지 평가손익을 계산하지 않습니다\./, alarm=/현재 시세를 확인할 수 없어/;
+  const shown=async(clock,{held=position,change={},quote={}}={})=>{
+    at(clock);
+    await save(live({policy:'r7',at:kst(clock),position:held,lastReconcile:{ok:true,at:kst(clock)}}),preflight(),
+      feed({session,at:kst(clock),...change},{bid1:189900,ask1:190000,bidQty1:5,askQty1:5,bookAt:kst(clock),receivedAt:kst('15:19:58'),tradeAt:kst('15:19:58'),...quote}));
+    const {view}=await load();
+    return {value:view.quote.value,notes:view.notes.join(),warnings:view.warnings.join()};
+  };
+  const usual=await shown('15:24:00');
+  assert.equal(usual.value,'마감 동시호가');
+  assert.match(usual.notes,calm);
+  assert.doesNotMatch(usual.warnings,alarm);
+  const flat=await shown('15:24:00',{held:null});
+  assert.doesNotMatch(flat.notes+flat.warnings,/평가손익/);
+  // The same minutes without an order book, without a connection or in a halt, and a stale price at noon.
+  for(const [clock,more] of [['15:24:00',{quote:{bookAt:kst('15:22:00')}}],['15:24:00',{change:{connected:false}}],['15:24:00',{quote:{halted:true}}],
+    ['12:00:00',{quote:{receivedAt:kst('11:50:00'),tradeAt:kst('11:50:00')}}]]) {
+    const odd=await shown(clock,more);
+    assert.match(odd.warnings,alarm);
+    assert.doesNotMatch(odd.notes,calm);
+  }
 });

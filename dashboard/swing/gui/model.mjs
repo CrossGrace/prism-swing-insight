@@ -416,9 +416,9 @@ export function liveView(run,now) {
   const approved=!!s && (!!run.funding || kstTime(Date.parse(run.evidence?.consent?.dailyAt)||0).day===s.date);
   const kind=s?practice?'practice':s.mode==='LIVE' || s.armed===true || approved?'real':'unknown':'unknown';
   const quote=quoteView(run?.feed,now,inSession,closed);
-  const warnings=[];
+  const warnings=[], policy=older?run.next??s.policy:s?.policy;
   const mode={key:fresh?s.mode:'UNKNOWN',label:fresh?modes[s.mode]:unknown,kind,
-    tag:{practice:'가짜 주문 · 실제 돈 아님',real:'실제 돈'+(['r4','r5','r6','r7'].includes(s?.policy)?' · '+s.policy.toUpperCase():''),unknown:'실제 돈인지 '+unknown}[kind]};
+    tag:{practice:'가짜 주문 · 실제 돈 아님',real:'실제 돈'+(['r4','r5','r6','r7'].includes(policy)?' · '+policy.toUpperCase():''),unknown:'실제 돈인지 '+unknown}[kind]};
   if(!s) {
     mode.text=(noStatus[run?.status?.state]??'실행기 기록을 받지 못했습니다.')+' 실전 매매가 켜져 있는지 이 화면으로는 알 수 없습니다.';
     mode.stamp='';
@@ -450,7 +450,7 @@ export function liveView(run,now) {
     } else if(older && !s.halt && beforeStart('executor',now)) {
       mode.key='WAITING';
       mode.label='시작 전';
-      mode.text=(tradingDay(run,today)?'오늘 ':'거래일에는 ')+morning.executor+'에 주문 프로그램이 시작합니다.';
+      mode.text=(run.next?'승인된 방식은 '+run.next.toUpperCase()+'입니다. ':'')+(tradingDay(run,today)?'오늘 ':'거래일에는 ')+morning.executor+'에 주문 프로그램이 시작합니다.';
       mode.stamp='아래 숫자는 '+rest;
     }
   }
@@ -496,7 +496,11 @@ export function liveView(run,now) {
   if(s.mode!=='HALTED' && s.halt) warnings.push('정지 기록이 있는데 상태는 '+modes[s.mode]+'으로 적혀 있습니다.');
   if(!['r4','r5','r6','r7','one-share-test'].includes(s.policy)) warnings.push('정책이 R4, R5, R6, R7 중 하나로 확인되지 않습니다.');
   const {position:p,pnl,limits}=s;
-  if(p.held && inSession && !quote.current) warnings.push('현재 시세를 확인할 수 없어 평가손익이 지금과 다를 수 있습니다.');
+  // No trade for ten minutes is how every closing auction looks. The executor counts no open profit then.
+  if(p.held && inSession && !quote.current) {
+    if(quote.tone) warnings.push('현재 시세를 확인할 수 없어 평가손익이 지금과 다를 수 있습니다.');
+    else view.notes.push('마감 동시호가에는 체결이 없어 '+(session?.close??'15:30')+'까지 평가손익을 계산하지 않습니다.');
+  }
 
   if(s.lastReconcile.ok===false) warnings.push('마지막 잔고 대조가 맞지 않습니다. 보유 수량이 실제와 다를 수 있습니다.');
 
@@ -548,6 +552,8 @@ export function liveView(run,now) {
   view.stop=stop.tasks[0]?.[1]??null;
   if(limits.hit) view.hit=/day/i.test(limits.hit)?(resting?lastDay+'에':'오늘')+' 하루 손실 한도에 닿았습니다.':/total/i.test(limits.hit)?'누적 손실 한도에 닿았습니다.':
     '손실 한도 도달 여부: '+limits.hit;
+  // The auction price is one for everybody. The limit near the daily floor only makes sure that the sale takes part.
+  const auction=!older && now>=Date.parse(today+'T'+(session?.continuousEnd??'15:20')+':00+09:00') && now<close;
   if(s.openOrders) view.orders=s.openOrders.map(o=>{
     if(!o.side) return {title:'주문 내용 '+unknown,progress:'',tone:'bad'};
     const state=o.state?.toUpperCase();
@@ -555,6 +561,7 @@ export function liveView(run,now) {
     return {title:(o.side==='buy'?'매수':'매도')+(o.stage?' '+o.stage+'차':'')+' · '+money(o.limit),
       progress:o.qty+'주 중 '+(o.filled===null?'체결 수량 '+unknown:o.filled+'주 체결'),
       state:orderStates[state]??(o.state?'상태 '+o.state:'상태 '+unknown),tone:odd?'bad':o.filled>0?'part':'',
+      ...(auction && o.side==='sell'?{note:'마감 동시호가 주문입니다. 적힌 가격은 이보다 싸게는 팔지 않는다는 뜻이고, 실제로는 '+(session?.close??'15:30')+'에 정해지는 한 가격에 팔립니다.'}:{}),
       // The plan table already shows an order that stands exactly where the plan puts it.
       planned:!odd && o.side==='buy' && !!view.plan?.rows.some(r=>r.stage===o.stage && r.price===money(o.limit) && r.shares)};
   });
@@ -587,9 +594,9 @@ const buyStops={
   DATE:['오늘은 새로 사지 않기로 정한 날입니다.'],
   MA200:['전 거래일 종가가 200일 평균보다 높지 않아 오늘은 새로 사지 않습니다.'],
   MA200_UNKNOWN:['200일 평균을 계산할 자료가 모자라거나 오래돼 오늘은 새로 사지 않습니다.','PC에서 저장된 일봉을 확인하십시오.'],
-  HOLD_ONLY:['산 지 열 번째 거래일이 되어 더 사지 않고, 가진 주식을 더 들고 갈지만 봅니다.'],
   SELLING:['가진 주식을 파는 중이라 새로 사지 않습니다.'],
   EXITED:['오늘 모두 팔아 더 사지 않습니다.'],
+  HOLD_ONLY:['산 지 열 번째 거래일이 되어 더 사지 않고, 가진 주식을 더 들고 갈지만 봅니다.'],
   PRIVATE:['지금은 새로 사지 않습니다. 이유는 PC의 로컬 화면에서 확인하십시오.'],
 };
 // The card with amounts reads these two from the limits. A reader without amounts has only the word.
@@ -674,7 +681,7 @@ export function planView(run,now) {
     if(held) view.notes.push('보유분에 적용 중인 계획도 확인하지 못했습니다.');
     return view;
   }
-  if(p.policy==='r4') view.notes.push('오늘 실전은 R4입니다. 아래 R5 계획은 실제 주문에 쓰지 않습니다.');
+  if((p.policy??run.next)==='r4') view.notes.push('오늘 실전은 R4입니다. 아래 R5 계획은 실제 주문에 쓰지 않습니다.');
   if(held?.state==='ok') {
     view.title='보유분에 적용 중인 분할매수 계획';
     if(held.date!==run.today || day.state==='ok' && held.anchor!==day.anchor)
