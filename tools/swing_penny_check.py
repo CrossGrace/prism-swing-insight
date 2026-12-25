@@ -89,6 +89,9 @@ class Broker:
         def send(req, timeout):
             response = opener.open(req, timeout=min(5,timeout))
             if req.get_method() == 'GET' and response.headers.get('tr_cont','').strip() in ('F','M'):
+                if hasattr(req, 'more'):        # this caller reads the following pages
+                    req.more = True
+                    return response
                 response.close()
                 raise ValueError('pagination')
             return response

@@ -31,9 +31,10 @@ OPENING = timedelta(minutes=2)      # The first trade of the day may take this l
 STALE = timedelta(minutes=5)
 RECONCILE_DELAY = timedelta(minutes=2)
 CRITICAL = frozenset(('live', 'live.halt', 'live.limit', 'live.order', 'live.reconcile',
-                      'live.stale', 'live.error', 'live.failing', 'live.unmanaged'))
+                      'live.stale', 'live.error', 'live.failing', 'live.unmanaged', 'live.foreign'))
 # Evaluated only during the session, so they disappear at the close without being fixed.
-SESSION_ONLY = frozenset(('live.feed', 'live.stale', 'live.executor', 'live.reconcile_pending', 'live.unmanaged'))
+SESSION_ONLY = frozenset(('live.feed', 'live.stale', 'live.executor', 'live.reconcile_pending', 'live.unmanaged',
+                          'live.foreign'))
 # One day's record. It is sent once that day, and its absence is not a recovery.
 ONCE = frozenset(('preflight', 'daily.review', 'daily.read', 'live.unsold'))
 JOB_FAILED = ' 작업이 실패했습니다.'
@@ -514,6 +515,9 @@ def executor(at, trading):
             found['live.error'] = name+'가 반복 오류로 매수를 멈췄습니다. 잔고 대조 후 매도만 허용합니다.'
         if 'BUY_REJECTED' in data.get('buyBlocks', []):
             found['live.rejected'] = name+'의 매수 주문이 여러 번 거절되거나 증권사에 접수되지 않아 오늘 신규 매수를 멈췄습니다. 매도는 계속합니다.'
+        if trading and 'FOREIGN_ORDER' in data.get('buyBlocks', []):
+            found['live.foreign'] = (name+'가 내지 않은 주문이 증권사에 남아 있거나 읽을 수 없어 신규 매수를 멈췄습니다. 보유분 매도는 계속합니다. '
+                                     '직접 내신 주문이면 취소하십시오. 체결되면 보유 수량이 달라져 매도까지 멈춥니다.')
         if data['limits']['hit'] is not None:
             found['live.limit'] = name+'가 손실 한도에 걸렸습니다.'
         if data.get('unsold') is True:      # Absent in records written by the old version.

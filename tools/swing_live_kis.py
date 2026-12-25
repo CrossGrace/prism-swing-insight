@@ -3,6 +3,7 @@
 Never retry a POST. A transport error or incomplete acknowledgement has unknown
 outcome. Querying the broker again is the executor's only recovery path.
 """
+from collections import Counter
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 import json
@@ -15,6 +16,7 @@ from tools.swing_penny_check import check, request
 
 SIDE = {'buy': penny.BUY, 'sell': penny.SELL}
 FIRST_WAIT = 2      # seconds for each network step of a repeatable inquiry. A normal answer takes about 0.1.
+MAX_PAGES = 20      # of 100 orders each
 
 
 def reference(branch, number):
@@ -23,22 +25,37 @@ def reference(branch, number):
     return [branch, number]
 
 
+def field(row, key, read=h.number):
+    """One value of a broker row, or None if it is missing or unreadable."""
+    try:
+        return read(row[key])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def original(row):
+    """Which order a row belongs to when it is a cancel request with readable quantities."""
+    if (field(row, 'orgn_odno') and '취소' in str(row.get('sll_buy_dvsn_cd_name')) and field(row, 'tot_ccld_qty') == 0
+            and None not in (field(row, 'ord_qty'), field(row, 'rjct_qty'))):
+        return field(row, 'orgn_odno'), row.get('sll_buy_dvsn_cd')
+    return None
+
+
 def cancellations(rows):
     """Split off the separate rows KIS adds for cancel requests, as requested quantity per original order.
 
     In a real 2026-12-23 cancel neither row confirmed a quantity: the original dropped to nothing remaining and
-    the new row, naming it in orgn_odno, repeated only the requested quantity.
+    the new row, naming it in orgn_odno, repeated only the requested quantity. A request whose order is not listed
+    stays an order row, and daily_orders() then reports it as odd.
     """
+    known = {(field(row, 'odno'), row.get('sll_buy_dvsn_cd')) for row in rows if original(row) is None}
     orders, requests = [], {}
     for row in rows:
-        if int(row.get('orgn_odno') or 0) and '취소' in row.get('sll_buy_dvsn_cd_name', ''):
-            check(h.number(row['tot_ccld_qty']) == 0, 'cancel_row')
-            key = int(row['orgn_odno']), row['sll_buy_dvsn_cd']
+        key = original(row)
+        if key in known:
             requests[key] = requests.get(key, 0)+h.number(row['ord_qty'])-h.number(row['rjct_qty'])
         else:
             orders.append(row)
-    known = {(int(row['odno']), row['sll_buy_dvsn_cd']) for row in orders}
-    check(set(requests) <= known, 'cancel_without_order')
     return orders, requests
 
 
@@ -79,22 +96,54 @@ def daily_order(row, requested=0, day=None):
                 amount=amount, remaining=remaining, rejected=rejected, time=stamp)
 
 
+def odd_order(row):
+    """A row that is no order of this program or cannot be read. What could not be read is None.
+
+    This program sends KRX limit orders only. A market order, another venue or an amendment was placed by hand.
+    """
+    side = {v: k for k, v in SIDE.items()}.get(row.get('sll_buy_dvsn_cd'))
+    quantities = dict(qty='ord_qty', limit='ord_unpr', filled='tot_ccld_qty', amount='tot_ccld_amt',
+                      remaining='rmn_qty', rejected='rjct_qty')
+    data = dict({k: field(row, name) for k, name in quantities.items()}, side=side, odd=True,
+                ref=field(row, 'odno', lambda number: reference(row['ord_gno_brno'], number)),
+                time=field(row, 'ord_tmd', lambda t: datetime.strptime(t, '%H%M%S').strftime('%H%M%S')))
+    if original(row):
+        data.update(qty=None, limit=None)       # the order behind it is unknown
+    return data
+
+
 def daily_orders(get, ticker, day):
+    """All orders of one day. One that does not follow the rules of daily_order() is marked odd and hides no other."""
     stamp = date.fromisoformat(day).strftime('%Y%m%d')
-    rows = get('inquire-daily-ccld', 'TTTC0081R', INQR_STRT_DT=stamp, INQR_END_DT=stamp,
-                         SLL_BUY_DVSN_CD='00', INQR_DVSN='00', PDNO=ticker, CCLD_DVSN='00',
-                         INQR_DVSN_3='00', ORD_GNO_BRNO='', ODNO='', INQR_DVSN_1='',
-                         EXCG_ID_DVSN_CD='ALL', CTX_AREA_FK100='', CTX_AREA_NK100='')['output1']
-    check(isinstance(rows, list) and all(r['pdno'] == ticker and r['ord_dt'] == stamp for r in rows),
-          'daily_scope')
-    rows, requested = cancellations(rows)
-    orders = [daily_order(r, requested.get((int(r['odno']), r['sll_buy_dvsn_cd']), 0), day) for r in rows]
-    check(len({int(o['ref'][1]) for o in orders}) == len(orders), 'ambiguous_order')
-    return orders
+    rows, cursor = [], dict(CTX_AREA_FK100='', CTX_AREA_NK100='')
+    for page in range(MAX_PAGES):
+        body = get('inquire-daily-ccld', 'TTTC0081R', INQR_STRT_DT=stamp, INQR_END_DT=stamp,
+                   SLL_BUY_DVSN_CD='00', INQR_DVSN='00', PDNO=ticker, CCLD_DVSN='00',
+                   INQR_DVSN_3='00', ORD_GNO_BRNO='', ODNO='', INQR_DVSN_1='',
+                   EXCG_ID_DVSN_CD='ALL', **cursor)
+        check(isinstance(body['output1'], list) and all(isinstance(r, dict) for r in body['output1']), 'daily_scope')
+        rows += body['output1']
+        if not body.get('more'):
+            break
+        following = {k: body[k.lower()] for k in cursor}
+        check(following != cursor and page+1 < MAX_PAGES, 'pagination')     # half a list is no list
+        cursor = following
+    # Another symbol is certainly not ours. Any other row could be, so it is kept.
+    rows, requested = cancellations([r for r in rows if field(r, 'pdno') is None or r['pdno'] == ticker])
+    orders = []
+    for r in rows:
+        try:
+            check(r['pdno'] == ticker and r['ord_dt'] == stamp, 'daily_scope')
+            check(original(r) is None, 'cancel_without_order')
+            orders.append(daily_order(r, requested.get((int(r['odno']), r['sll_buy_dvsn_cd']), 0), day))
+        except (KeyError, TypeError, ValueError):
+            orders.append(odd_order(r))
+    numbers = Counter(int(o['ref'][1]) for o in orders if o['ref'])
+    return [dict(o, odd=True) if o['ref'] and numbers[int(o['ref'][1])] > 1 else o for o in orders]
 
 
 class KisBroker:
-    """Reuse the existing authenticated, pagination-rejecting client, not its dated order route."""
+    """Reuse the existing authenticated client, not its dated order route. Only the order list may have more pages."""
 
     authorize = None
     diagnosis = staticmethod(penny.diagnosis)
@@ -106,13 +155,22 @@ class KisBroker:
         self.ids = self._api.ids
         self.day = datetime.now(h.KST).date()
         self._hurry = False
+        self._page = None       # while the order list is read: whether this is a following page, and whether more follow
         client = self._api.client
         client._opener = self._limited(client._opener)
 
     def _limited(self, opener):
         def send(req, timeout):
+            page = self._page if req.get_method() == 'GET' else None
+            if page:
+                req.more = False
+                if page['following']:
+                    req.add_header('tr_cont', 'N')
             # An order keeps the full wait. Giving up on it early would leave more unknown outcomes.
-            return opener(req, min(FIRST_WAIT, timeout) if self._hurry and req.get_method() == 'GET' else timeout)
+            response = opener(req, min(FIRST_WAIT, timeout) if self._hurry and req.get_method() == 'GET' else timeout)
+            if page:
+                page['more'] = req.more
+            return response
         return send
 
     @contextmanager
@@ -165,6 +223,16 @@ class KisBroker:
         check(all(h.number(data[k]) == 0 for k in ('loans', 'credit', 'unpaid', 'cmaLoan')), 'debt')
         return data
 
+    def _paged(self, get):
+        """The same inquiry, but its answer says whether another page follows instead of failing."""
+        def read(api, tr, **params):
+            self._page = page = dict(following=bool(params['CTX_AREA_NK100']), more=False)
+            try:
+                return dict(get(api, tr, **params), more=page['more'])
+            finally:
+                self._page = None
+        return read
+
     def _get_once(self, api, tr, **params):
         # Broker.get has its own retry. Reconciliation owns the retry for each snapshot.
         return penny.request(api, h.kis, self._api.client, 'trading/'+api, tr, dict(**self.ids, **params))
@@ -172,11 +240,11 @@ class KisBroker:
     def orders_once(self, day):
         # One GET per snapshot. The reconciliation caller owns any retry.
         self._account()
-        return daily_orders(self._get_once, self.ticker, day)
+        return daily_orders(self._paged(self._get_once), self.ticker, day)
 
     def orders(self, day):
         self._account()
-        return daily_orders(self._api.get, self.ticker, day)
+        return daily_orders(self._paged(self._api.get), self.ticker, day)
 
     def _validate(self, side, limit, qty):
         check(side in SIDE and type(qty) is int and qty > 0 and type(limit) is int and limit > 0

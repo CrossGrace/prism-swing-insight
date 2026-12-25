@@ -229,9 +229,10 @@ def preflight(now, root):
 
 
 def lookalikes(ledger, rows, o):
-    """Listed orders that belong to none of ours and equal this one in side, limit and quantity."""
+    """Listed orders that belong to none of ours and equal this one in side, limit and quantity, as far as they can be read."""
     claimed = {int(ref[1]) for (book, _), ref in ledger.refs.items() if book == ledger.book}
-    return [r for r in rows if int(r['ref'][1]) not in claimed and (r['side'], r['limit'], r['qty']) == (o.side, o.limit, o.qty)]
+    return [r for r in rows if not (r['ref'] and int(r['ref'][1]) in claimed)
+            and all(r[k] in (None, getattr(o, k)) for k in ('side', 'limit', 'qty'))]
 
 
 def unanswered(state):
@@ -244,18 +245,19 @@ def match_orders(ledger, rows, now, cfg, final=False, closed=False):
     A day order cannot rest after the close. In the final check a rest that is still listed has therefore expired.
     """
     s, problems = ledger.state, []
-    listed = {int(r['ref'][1]): r for r in rows}
-    require(len(listed) == len(rows))
+    orders = [r for r in rows if 'odd' not in r]
+    listed = {int(r['ref'][1]): r for r in orders}
+    require(len(listed) == len(orders))
     claimed = {int(ref[1]) for (book, _), ref in ledger.refs.items() if book == ledger.book}
     require(len(claimed) == sum(book == ledger.book for book, _ in ledger.refs))
     for o in list(s.orders.values()):
         if o.state in ('intent', 'unknown'):
             if ledger.ref(o) is None:
                 first, last = ((o.at+timedelta(seconds=x)).strftime('%H%M%S') for x in (-5, cfg.unknown_wait))
-                found = [r for r in lookalikes(ledger, rows, o) if first <= r['time'] <= last]
+                found = [r for r in lookalikes(ledger, rows, o) if r['time'] is None or first <= r['time'] <= last]
                 # A single order like ours from those seconds is taken as ours. Even if somebody placed it by hand,
                 # the ledger then describes the account: it exists, its fills change the holdings, it can be cancelled.
-                if len(found) != 1:
+                if len(found) != 1 or 'odd' in found[0]:
                     if o.state == 'intent':
                         ledger.log('unknown', id=o.id, error='INTERRUPTED')
                     continue        # Executor.settle() judges the other evidence
@@ -292,7 +294,7 @@ def match_orders(ledger, rows, now, cfg, final=False, closed=False):
             ledger.log('cancel_open', id=o.id)      # still resting, so asking again is not blind
     # On a past day a stranger's rest has expired as well. On the same day it still tells of trading by hand.
     past = final and s.session['date'] < now.date().isoformat()
-    if not past and any(r['remaining'] for n, r in listed.items() if n not in claimed):
+    if not past and any(r['remaining'] != 0 for r in rows if not (r['ref'] and int(r['ref'][1]) in claimed)):
         problems.append('FOREIGN_ORDER')
     return problems
 
@@ -301,6 +303,7 @@ class Executor:
     steady = None       # the order list and time of the last complete check without a problem
     absent = None       # since when, and in how many complete checks in a row, an unanswered order left no trace
     unclear = None      # since when the records contradict each other about an unanswered order
+    foreign = False     # an order that this program did not send rests at the broker, or cannot be read
 
     def __init__(self, cfg, mode, broker, *, clock, calendar=h.calendar_info, decide=stored_decision, practice=None, alert=None):
         self.cfg, self.mode, self.broker, self.clock = cfg, mode, broker, clock
@@ -495,6 +498,7 @@ class Executor:
             DECISION=not self.valid_decision(), DAY_LOSS='DAY' in s.hits, TOTAL_LOSS='TOTAL' in s.hits,
             EXECUTOR_ERROR='ERROR' in s.hits, REVIEWED='REVIEWED' in s.hits,
             DATE=self.day in s.session['noBuyDates'], EXITED=s.exited, BUY_REJECTED=self.rejected(BUY),
+            FOREIGN_ORDER=self.foreign,
             HOURS=not self.opened <= minute <= self.last, PNL_UNKNOWN=s.session['openingTotal'] is None,
             SELLING=bool(s.exit or s.open(SELL) or s.position and s.position['sold'])).items() if on]
 
@@ -747,7 +751,7 @@ class Executor:
             # A fill between the two endpoints makes either snapshot unsafe to apply.
             def snapshot():
                 orders = getattr(self.broker, 'orders_once', self.broker.orders)
-                return sorted(read(lambda: orders(self.day)), key=lambda row: row['ref'])
+                return sorted(read(lambda: orders(self.day)), key=lambda row: row['ref'] or [])
 
             rows = snapshot()
             # Without shares or a pending request only a fill or a foreign order can change the balance, and the order
@@ -769,7 +773,7 @@ class Executor:
             self.note('reconcile', ok=None, problems=[type(exc).__name__], **self.why(exc))
             return
         # The broker may release the shares of expired sales only in its evening run.
-        if final and sellable == held-sum(r['remaining'] for r in rows if r['side'] == SELL):
+        if final and sellable == held-sum(r['remaining'] or 0 for r in rows if r['side'] == SELL):
             sellable = held
         # The list can arrive after the close although it was asked for before. Allow the broker's clock five seconds.
         seen = self.clock()+timedelta(seconds=5)
@@ -785,12 +789,18 @@ class Executor:
             problems.append('POSITION')
         elif not s.unresolved and sellable != held-sum(o.rest for o in s.open(SELL)):
             problems.append('SELLABLE')
+        # An order placed by hand ends the buys. The exits go on while our own orders and the holdings are certain.
+        # After a buy that seemed lost, the stranger may be that buy.
+        self.foreign = 'FOREIGN_ORDER' in problems
+        noted = sorted(set(problems))
+        if noted == ['FOREIGN_ORDER'] and not s.unresolved and 'NOT_LISTED' not in s.hits:
+            problems = []
         self.mark_reconcile(False if problems else None if s.unresolved else True)
         self.sellable = sellable
-        self.note('reconcile', ok=self.ok, problems=sorted(set(problems)))
+        self.note('reconcile', ok=self.ok, problems=noted)
         if not problems:
             self.suspect = None
-            self.steady = (rows, now) if self.ok else None
+            self.steady = (rows, now) if self.ok and not self.foreign else None
         else:
             signature = (sorted(problems), rows, held, sellable, s.qty)
             if not self.suspect or self.suspect[0] != signature:
