@@ -13,11 +13,11 @@ export const studies = [
   {
     id: "N1225-14",
     date: "2026-12-25",
-    topic: "종목 고르기",
-    verdict: "진행 중",
+    topic: "계좌 운용",
+    verdict: "탈락",
     question: "좋은 종목을 몇 개 들어야 운이 아니라 실력이 됩니까?",
-    conclusion: null,
-    numbers: {"trades":null,"winPct":null,"avgWinPct":null,"avgLossPct":null,"payoff":null,"cagrPct":null,"mddPct":null},
+    conclusion: "20개를 들어도 두 기간 모두에서 실력이 운보다 크지는 않았습니다. 다만 종목 수를 3개에서 20개로 늘리면 연 수익의 가운데 값은 15.3%에서 22.2%로 오르고, 낙폭은 57.8%에서 39.9%로, 1년 손실 확률은 45%에서 29%로 줄었습니다. 여러 기준을 합친 점수로 고르는 방법도 지수를 두 기간 모두 이기지 못했습니다.",
+    numbers: {"trades":88,"winPct":44.3,"avgWinPct":63.2,"avgLossPct":-17.9,"payoff":3.53,"cagrPct":13.7,"mddPct":56.9},
   },
   {
     id: "N1225-13",
