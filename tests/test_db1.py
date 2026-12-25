@@ -278,7 +278,7 @@ def test_one_answer_per_bar_conflicts_stay_visible_and_sealed_days_stay_closed(s
 def test_an_excluded_bar_is_not_brought_back_by_a_lower_store(state):
     switch_on(state)
     w.append(w.Store(state/'prism-watchlist/market'), OCI, '1d',
-             [(DAY, dict(bar(100), stck_bsop_date=DAY.replace('-', ''), flng_cls_code='02'))], '2026-12-21T00:00:00.000000+00:00')
+             [(DAY, dict(bar(100), stck_bsop_date=DAY.replace('-', ''), flng_cls_code='01'))], '2026-12-21T00:00:00.000000+00:00')
     with db1.connect(state) as db:
         assert db1.bars(db, OCI, '1d', w.now()) == []
         assert len(db1.bars(db, OCI, '1d', SEEN)) == 0      # Written later than this moment.
