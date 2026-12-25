@@ -28,7 +28,7 @@ from tools.watchlist import read, verified_backup, verify_copy
 NAME = re.compile(r'([0-9]{8})-[0-9]{6}')
 # Named one by one, so that a new file in the daily set is not copied before someone decides it may be.
 SHARED = {'prices.sqlite', 'legacy.sqlite', 'reference.sqlite', 'flows.sqlite', 'minutes.sqlite', 'company.sqlite',
-          'summary.sqlite', 'gathered.sqlite', 'policy.sqlite', 'records.tar.gz'}
+          'summary.sqlite', 'gathered.sqlite', 'policy.sqlite', 'news.sqlite', 'records.tar.gz'}
 KEEP = 7
 BLOCK = 1024*1024
 

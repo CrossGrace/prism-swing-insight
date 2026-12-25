@@ -13,6 +13,8 @@ const names={R5:'지금 실전 정책',R5F:'계산식 간격','R5F-MA200':'계�
   R6F:'R6 후보 · 계산식',R6A:'R6 후보 · AI 간격',
   R7F:'R7 후보 · 계산식','R7F-MA200':'R7 후보 · 계산식 · 200일 평균 위에서만',R7A:'R7 후보 · AI 간격'};
 
+const title=id=>names[id]?names[id]+' ('+id+')':id;
+
 const nth=n=>({10:'열째',40:'마흔째'})[n]??n+'번째';
 // What the note of a policy means by "이긴 거래는 마흔째 거래일까지". An AI plan can also set the first day.
 export const winnersLine=({from,until})=>'‘이긴 거래는 '+nth(until)+' 거래일까지’는 '+(from?nth(from)+' 거래일':'보유 기간의 마지막 날')+
@@ -68,20 +70,46 @@ function grid(add,box,heads,rows) {
   for(const name of heads) add(head,'th',name).setAttribute('scope','col');
   const body=add(table,'tbody');
   for(const [name,tag,...cells] of rows) {
-    const line=add(body,'tr'), title=add(line,'th',name);
-    title.setAttribute('scope','row');
-    if(tag) add(title,'small',tag);
-    cells.forEach(([text,cls],i)=>{ add(line,'td',text,cls).setAttribute('data-label',heads[i+1]); });
+    const line=add(body,'tr'), side=add(line,'th',name);
+    side.setAttribute('scope','row');
+    if(tag) add(side,'small',tag);
+    cells.forEach(([text,cls],i)=>{
+      const lines=Array.isArray(text), cell=add(line,'td',lines?null:text,cls);
+      cell.setAttribute('data-label',heads[i+1]);
+      if(lines) for(const part of text) add(cell,'div',part);
+    });
   }
 }
 
+// The return, the trades and the deepest fall, in the order of RESULT. Trades on a side without an average are unknown, not absent.
+const RESULT=['승률 · 건수','평균 이익','평균 손실','손익비','최대 낙폭'];
+function result(r) {
+  const none=(n,text,...sides)=>n===null && Number.isFinite(r.count) && sides.some(side=>[0,undefined].includes(r[side]))?'없음':text(n);
+  return [[signed(r.net),tone(r.net)],[r.count===0?'거래 없음':(Number.isFinite(r.winRate)?r.winRate.toFixed(1)+'%':unknown)+' · '+count(r.count)],
+    [none(r.avgWin,pct,'wins')],[none(r.avgLoss,pct,'losses')],[none(r.payoff,n=>Number.isFinite(n)?n.toFixed(2):unknown,'wins','losses')],[pct(r.drawdown)]];
+}
+
 function results(add,box,rows) {
-  grid(add,box,['기간','수익률','승률 · 건수','평균 이익','평균 손실','손익비','최대 낙폭','지금','계산한 날'],rows.map(([name,tag,r])=>{
-    const none=(n,text)=>n===null && Number.isFinite(r.count)?'없음':text(n);
-    return [name,tag,[signed(r.net),tone(r.net)],[r.count===0?'거래 없음':(Number.isFinite(r.winRate)?r.winRate.toFixed(1)+'%':unknown)+' · '+count(r.count)],[none(r.avgWin,pct)],[none(r.avgLoss,pct)],
-      [none(r.payoff,n=>Number.isFinite(n)?n.toFixed(2):unknown)],[pct(r.drawdown)],
-      [r.stopped?'누적 -10%로 멈춤':r.open?'보유 중':'보유 없음'],[r.days+'일 · '+short(r.from)+' ~ '+short(r.to)+(r.idle?' · 계획이나 자료가 없어 쉰 날 '+r.idle+'일':'')]];
-  }));
+  grid(add,box,['기간','수익률',...RESULT,'지금','계산한 날'],rows.map(([name,tag,r])=>[name,tag,...result(r),
+    [r.stopped?'누적 -10%로 멈춤':r.open?'보유 중':'보유 없음'],[r.days+'일 · '+short(r.from)+' ~ '+short(r.to)+(r.idle?' · 계획이나 자료가 없어 쉰 날 '+r.idle+'일':'')]]));
+}
+
+// 받침 decides between 이 and 가. A name that does not end in Hangul gets both.
+const subject=name=>{ const c=name.charCodeAt(name.length-1)-0xac00; return name+(c>=0 && c<11172?c%28?'이':'가':'이(가)'); };
+
+// The same formula on every stock, each with its own equal share of the money. Three stocks are not traded live.
+function shares(add,box,data) {
+  if(!data) return;
+  const {tickers,rows}=data, n=tickers.length, many=({2:'두',3:'세'}[n]??n+'개')+' 종목', done=rows.filter(r=>r.days), wait=rows.filter(r=>!r.days);
+  add(box,'h3',many+'에 1/'+n+'씩 나누면');
+  add(box,'p',subject(tickers.map(row=>row.name).join(', '))+' 각자 돈의 1/'+n+'만 쓴다고 보고 더한 모의 성적입니다. 실전은 지금 한 종목만 매매합니다.');
+  if(!done.length) return add(box,'p','등록한 다음 거래일부터 셉니다. 첫 결과는 그날 저녁 계산 뒤에 나옵니다.');
+  const now=r=>[r.held===null?'보유 '+unknown:r.held?many+' 가운데 '+r.held+'개 보유 중':'보유 없음',
+    ...(r.stopped===null?['멈춤 '+unknown]:r.stopped?[r.stopped+'개 종목은 누적 -10%로 멈춤']:[])];
+  grid(add,box,['정책','등록 뒤',...RESULT,'종목별','지금'],done.map(r=>[title(r.id),r.days+'일 · '+short(r.from)+' ~ '+short(r.through),...result(r),
+    [r.each.map(row=>row.name+' '+signed(row.net))],[now(r)]]));
+  if(wait.length) add(box,'p','아직 첫 결과가 없는 정책 · '+wait.map(r=>title(r.id)).join(', '));
+  if(!done.some(r=>r.count>=ENOUGH)) add(box,'p','거래가 '+ENOUGH+'건이 쌓이기 전에는 판단하지 않습니다.','research-now');
 }
 
 // The line of a closed card.
@@ -99,13 +127,14 @@ export function drawLab({add},box,data) {
   else if(checked.reason) add(box,'p','마지막 계산에 실패했습니다. 아래는 그 전 결과입니다.','mi-warning');
   else if(checked.waiting) add(box,'p',short(checked.waiting)+' 분봉이 아직 모자라 그 전날까지만 계산했습니다.','mi-warning');
   versus(add,box,data);
+  shares(add,box,data.thirds);
   for(const policy of data.policies) {
-    const card=add(box,'details'), title=add(card,'summary');
+    const card=add(box,'details'), top=add(card,'summary');
     card.className='lab-policy';
     // The two sides of the comparison stay open. The others open on a tap, so the page stays short on a phone.
     card.open=['R5','R5F'].includes(policy.id);
-    add(title,'b',names[policy.id]?names[policy.id]+' ('+policy.id+')':policy.id);
-    add(title,'small',brief(policy));
+    add(top,'b',title(policy.id));
+    add(top,'small',brief(policy));
     add(card,'p',policy.note);
     if(policy.winners) add(card,'p',winnersLine(policy.winners));
     add(card,'p',planLine(policy.next,data.today));

@@ -220,3 +220,64 @@ test('the two sentences at the top use the numbers of the page and call a look b
   assert.equal(headline({policies:[{id:'R5F',lookback:past,forward:{days:3,net:.2}}],compared:null}),'이 종목은 AI가 간격을 정하지 않아 비교할 R5가 없습니다. 변동폭으로 계산한 간격(R5F)은 등록 뒤 3거래일 동안 +0.20%입니다.');
   assert.equal(headline({policies:[policies[0]],compared:null,gap:null}),'계산한 간격(R5F)을 등록하면 AI가 정한 간격(R5)과 비교합니다.');
 });
+
+// Three accounts over three days. The averages are +1, -2 and -1, so the deepest fall is from 101 to 98.
+const trio=(id='R5F')=>[['010060',[3,-3,6],{count:2,wins:2,avgWin:3}],
+  ['005850',[0,-3,-10.5],{count:4,wins:1,losses:3,avgWin:6,avgLoss:-4,stopped:true}],['005930',[0,0,1.5],{count:1,losses:1,avgLoss:-2,open:true}]]
+  .flatMap(([ticker,nets,total])=>nets.map((net,i)=>[id,ticker,['2026-12-28','2026-12-29','2026-12-30'][i],1,'forward',{...total,net}]));
+const thirds=async(t,list,rows)=>(await ask(await store(t,list,rows),'005930')).body.thirds;
+
+test('a third for each stock is the average of the three accounts',async t=>{
+  const early=all.map(ticker=>['R5F',ticker,'2026-12-24',1,'lookback',{net:50,count:9}]);
+  const {tickers,rows}=await thirds(t,[...policies,['R6A','ai',all]],[...early,...trio()]);
+  assert.deepEqual(tickers.map(row=>row.name),['OCI홀딩스','에스엘','삼성전자']);
+  assert.deepEqual(rows.map(row=>row.id),['R5F','R5F-5']);      // neither an AI policy nor a policy of one stock
+  assert.deepEqual(rows[1],{id:'R5F-5',from:null,through:null,days:0});
+  const {drawdown,winRate,payoff,...rest}=rows[0], near=(a,b)=>assert.ok(Math.abs(a-b)<1e-9,a+' '+b);
+  near(drawdown,300/101); near(winRate,300/7); near(payoff,4/3.5);
+  assert.deepEqual(rest,{id:'R5F',from:'2026-12-28',through:'2026-12-30',days:3,net:-1,count:7,wins:3,losses:4,avgWin:4,avgLoss:-3.5,held:1,stopped:1,
+    each:[{ticker:'010060',name:'OCI홀딩스',net:6},{ticker:'005850',name:'에스엘',net:-10.5},{ticker:'005930',name:'삼성전자',net:1.5}]});
+});
+
+test('thirds stop before a hole, use the newest revision and need every stock',async t=>{
+  const rows=trio(), without=(ticker,day)=>rows.filter(row=>row[1]!==ticker || row[2]!==day);
+  const [hole]=(await thirds(t,policies,without('005850','2026-12-29'))).rows;
+  assert.deepEqual([hole.from,hole.through,hole.days,hole.net],['2026-12-28','2026-12-28',1,1]);
+  const [late]=(await thirds(t,policies,without('005850','2026-12-30'))).rows;
+  assert.deepEqual([late.through,late.days,late.net],['2026-12-29',2,-2]);
+  const [revised]=(await thirds(t,policies,[...rows,['R5F','010060','2026-12-30',2,'forward',{net:12}]])).rows;
+  assert.deepEqual([revised.net,revised.each[0].net,revised.count],[1,12,5]);
+  assert.equal((await thirds(t,policies,rows.filter(row=>row[1]!=='005850'))).rows[0].days,0);
+  assert.equal((await thirds(t,policies,days.filter(row=>row[4]==='lookback'))).rows[0].days,0);
+  assert.equal(await thirds(t,[['R5F','range',['005930']],['R6A','ai',all]],[]),null);
+});
+
+test('a broken number stays unknown in thirds, on the server and on the screen',async t=>{
+  const broken=change=>trio().map((row,i)=>i===8?[...row.slice(0,5),{...row[5],...change}]:row);
+  const body=(await ask(await store(t,policies,broken({net:null,avgLoss:null,open:null})),'010060')).body, [row]=body.thirds.rows;
+  assert.deepEqual([row.net,row.drawdown,row.avgLoss,row.payoff,row.held,row.each[2].net],[null,null,null,null,null,null]);
+  assert.deepEqual([row.count,row.avgWin,row.stopped],[7,4,1]);
+  const line=cells((await draw(t,body)).all().find(el=>el.tag==='table' && el.textContent.includes('종목별')))[0];
+  assert.deepEqual(line.slice(1),['미확인','42.9% · 7건','4.00%','미확인','미확인','미확인','OCI홀딩스 +6.00% 에스엘 -10.50% 삼성전자 미확인',
+    '보유 미확인 1개 종목은 누적 -10%로 멈춤']);
+  const [none]=(await thirds(t,policies,broken({count:null,wins:'x',stopped:undefined}))).rows;
+  assert.deepEqual([none.count,none.wins,none.winRate,none.avgWin,none.payoff,none.stopped],[null,null,null,null,null,null]);
+});
+
+test('the screen shows thirds between the comparison and the cards',async t=>{
+  let body=(await ask(await store(t,policies,trio()),'010060')).body, content=await draw(t,body);
+  assert.match(content.shown,/AI 간격과 고정 간격 비교.*세 종목에 1\/3씩 나누면\s+OCI홀딩스, 에스엘, 삼성전자가 각자 돈의 1\/3만 쓴다고 보고 더한 모의 성적입니다\. 실전은 지금 한 종목만 매매합니다\..*아직 첫 결과가 없는 정책 · 계산식 간격 · 다섯 번만 \(R5F-5\)\s+거래가 30건이 쌓이기 전에는 판단하지 않습니다\..*지금 실전 정책 \(R5\)/s);
+  assert.deepEqual(cells(content.all().filter(el=>el.tag==='table')[1]),[['계산식 간격 (R5F)3일 · 26.12.28 ~ 26.12.30','-1.00%','42.9% · 7건','4.00%','-3.50%','1.14','2.97%',
+    'OCI홀딩스 +6.00% 에스엘 -10.50% 삼성전자 +1.50%','세 종목 가운데 1개 보유 중 1개 종목은 누적 -10%로 멈춤']]);
+  const [row]=body.thirds.rows, change=more=>({...body,thirds:{...body.thirds,rows:[{...row,...more}]}});
+  assert.doesNotMatch((await draw(t,change({count:30}))).shown,/쌓이기 전에는/);
+  assert.match((await draw(t,change({count:0,wins:0,losses:0,winRate:null,avgWin:null,avgLoss:null,payoff:null,held:0,stopped:0}))).shown,/거래 없음\s+없음\s+없음\s+없음\s+2\.97%.*보유 없음\s+거래가 30건/s);
+  body=(await ask(await store(t,policies,[]),'010060')).body;
+  content=await draw(t,body);
+  assert.match(content.shown,/등록한 다음 거래일부터 셉니다\. 첫 결과는 그날 저녁 계산 뒤에 나옵니다\./);
+  assert.doesNotMatch(content.textContent,/종목별|쌓이기 전에는/);
+  const two=await store(t,[['R5F','range',['010060','005850']]],trio().filter(row=>row[1]!=='005930'));
+  content=await draw(t,(await ask(two,'010060')).body);
+  assert.match(content.shown,/두 종목에 1\/2씩 나누면\s+OCI홀딩스, 에스엘이 각자 돈의 1\/2만.*보유 없음/s);
+  assert.doesNotMatch((await draw(t,{...body,thirds:null})).shown,/씩 나누면/);
+});

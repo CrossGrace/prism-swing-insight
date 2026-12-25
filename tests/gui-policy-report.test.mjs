@@ -108,6 +108,66 @@ test('best and worst agree with the data, and what reads the same is marked the 
   assert.deepEqual(of(2,2,2),[null,null,null]);
 });
 
+test('at the same risk all seven ways are drawn, and the words follow the numbers',async t=>{
+  const {group,named}=await draw(t);
+  const box=()=>named('rp-question').find(el=>el.children[0].textContent==='잃을 위험을 똑같이 맞추면?');
+  const names=()=>box().all().filter(el=>/^rc-name/.test(el.attrs.class??'')).map(el=>el.textContent);
+  const held=/오래 들고 있는 쪽이 앞섰습니다/, [first,second]=report.groups;
+  for(const row of [second,first]) {
+    group(row);
+    const seen=names(), text=box().textContent;
+    assert.equal(seen.length,14);
+    assert.equal(new Set(seen).size,7);
+    assert.deepEqual(seen.slice(0,7),seen.slice(7));
+    assert.deepEqual([seen[0],seen[6]],['코스피200 ETF 들고 있기','R5']);
+    assert.match(text,/모두 10%가 되도록.*가장 나은 것은 ‘코스피200 ETF 들고 있기’\(\+3%\), 가장 나쁜 것은 ‘R5’\(-2\.\d%\)/);
+    assert.match(text,/7가지 모두 손실이고 가장 나쁜 것은 ‘코스피200 ETF 들고 있기’입니다/);
+    assert.match(text,held);
+    assert.match(text,row===first?/R7이 R5보다 1%포인트 높았습니다\. 시작한 달을 달리 뽑아 보아도 0\.5~1\.5%포인트였습니다\..*모두 같은 방향입니다/:/R7이 R5보다 2\.1%포인트 높았습니다\./);
+    assert.match(text,/몫은 코스피200 ETF 38%, R7 2\d%, R5 \d\d%입니다.*보통의 1년은 코스피200 ETF \+4\.4%, R7 [+-]0\.\d%, R5 -(1|0\.9)%가 됩니다/);
+    assert.doesNotMatch(text,/undefined|NaN|null|미확인/);
+    assert.deepEqual([...new Set(box().all().map(el=>el.attrs['data-id']).filter(Boolean))].sort(),['R5','R7']);
+  }
+  // Made up: R7 is the best of the later years, and one way did not lose in the early ones.
+  const real=report.sameRisk[second.id];
+  t.after(()=>{ report.sameRisk[second.id]=real; });
+  report.sameRisk[second.id]=real.map(row=>row.id==='R7'?{...row,first:1,later:50}:row);
+  group(second);
+  assert.match(box().textContent,/7가지 가운데 6가지가 손실/);
+  assert.doesNotMatch(box().textContent,held);
+  const gain=report.sameRisk.gain[second.id];
+  t.after(()=>{ report.sameRisk.gain[second.id]=gain; });
+  report.sameRisk.gain[second.id]={mean:-.4,low:-1.2,high:.3,first:.2,later:-.6};
+  group(first);
+  group(second);
+  assert.match(box().textContent,/R7이 R5보다 0\.4%포인트 낮았습니다\. 시작한 달을 달리 뽑으면 방향이 바뀌므로 뚜렷한 차이는 아닙니다\./);
+  assert.doesNotMatch(box().textContent,/모두 같은 방향/);
+});
+
+test('how an account begins: the strip shows the numbers, and a year without a winner is said as one',async t=>{
+  const {group,named}=await draw(t), kinds=['R5','R6','R7'], pct=n=>n<.5?'<1%':Math.round(n)+'%';
+  const box=()=>named('rp-question').find(el=>el.children[0].textContent==='처음 몇 번은 어떤 모습일까?');
+  const [first,second]=report.groups;
+  for(const row of [second,first]) {
+    group(row);
+    const d=report.begin[row.id], text=box().textContent, strip=box().all().find(el=>el.className==='rc rc-streaks');
+    const cells=strip.all().filter(el=>/^rc-value/.test(el.attrs.class??''));
+    assert.deepEqual(cells.map(el=>el.textContent),kinds.flatMap(id=>d[id].lost.map(pct)));
+    for(const id of kinds) {
+      assert.ok(d[id].lost.every((n,i,all)=>n>=0 && (!i || n<=all[i-1])) && d[id].then<0 && d[id].most>=d[id].longest,id);
+      for(const part of [id+'('+pct(d[id].lost[4])+')',id+'('+d[id].win+'거래일)',id+'('+pct(d[id].never)+')',id+'('+d[id].longest+'번)',id+'('+d[id].most+'번)']) assert.ok(text.includes(part),part);
+    }
+    assert.match(text,/R7에서 작은 손실이 잇따르는 것은 고장이 아니라.*가장 덜 줄어드는 것은 R7\(-4\.\d%\)/);
+    assert.doesNotMatch(text,/undefined|NaN|null|미확인|Infinity/);
+  }
+  // Half of the accounts without a winner within the year: no number of days is claimed.
+  const real=report.begin[second.id];
+  t.after(()=>{ report.begin[second.id]=real; });
+  report.begin[second.id]={...real,R6:{...real.R6,win:null}};
+  group(second);
+  assert.match(box().textContent,/R6\(1년 넘게\).*가장 오래 걸리는 것은 R6입니다/);
+});
+
 test('a measure explains itself on a tap and stays open when the group changes',async t=>{
   const {all,press,group}=await draw(t), note=()=>all('small').find(el=>el.textContent===measures[0].note);
   assert.equal(note().hidden,true);

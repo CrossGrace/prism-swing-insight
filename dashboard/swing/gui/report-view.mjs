@@ -218,6 +218,27 @@ export function renderReport(ui,ticker) {
     charts.sizeCurve(ui,box,{curves:Object.entries(sizes).map(([id,points])=>({id,name:nameOf(id),points}))});
   });
 
+  question('잃을 위험을 똑같이 맞추면?',box=>{
+    const names={R7_HOLD:'R7 절반 + 늘 들고 있기',HOLD:'한 종목을 늘 들고 있기',R7_3:'R7을 세 종목에',HOLD_3:'세 종목을 늘 들고 있기',ETF:'코스피200 ETF 들고 있기'};
+    const {target}=report.sameRisk, rows=[...report.sameRisk[group]].sort((a,b)=>b.year-a.year).map(row=>({...row,name:names[row.id]??nameOf(row.id)}));
+    const best=rows[0], worst=rows.at(-1), early=least(rows,row=>row.first), late=least(rows,row=>-row.later), lost=rows.filter(row=>row.first<0).length;
+    // Only a policy has a colour of its own.
+    const drawn=rows.map(row=>({...row,id:main.includes(row.id)?row.id:null}));
+    lead(box,'1년 안에 10%를 잃고 멈출 확률이 모두 '+target+'%가 되도록 돈의 크기를 맞췄습니다. 보통의 1년이 가장 나은 것은 ‘'+best.name+'’('+signed(best.year)+'), 가장 나쁜 것은 ‘'+worst.name+'’('+signed(worst.year)+')입니다.');
+    charts.compare(ui,box,{rows:drawn,value:row=>row.year,show:signed,label:'보통의 1년'});
+    const {mean,low,high,first,later}=report.sameRisk.gain[group];
+    lead(box,'고르실 수 있는 둘만 견주면 1년 평균은 R7이 R5보다 '+one(Math.abs(mean))+'%포인트 '+(mean>0?'높았습니다':'낮았습니다')+'. '+
+      (low*high>0?'시작한 달을 달리 뽑아 보아도 '+one(low)+'~'+one(high)+'%포인트였습니다.':'시작한 달을 달리 뽑으면 방향이 바뀌므로 뚜렷한 차이는 아닙니다.')+
+      (first*mean>0 && later*mean>0?' 2021~2023년에 끝난 해와 2024년부터 시작한 해 모두 같은 방향입니다.':''));
+    lead(box,'일곱 가지의 순서는 시기에 따라 바뀝니다. 2021~2023년에 끝난 해만 보면 '+rows.length+'가지 '+(lost===rows.length?'모두 손실이고':'가운데 '+lost+'가지가 손실이고')+' 가장 나쁜 것은 ‘'+early.name+'’입니다.'+
+      (['HOLD','HOLD_3','ETF'].includes(late.id)?' 2024년 뒤의 상승에서는 오래 들고 있는 쪽이 앞섰습니다.':''));
+    // The unit is in the title: with a % sign the longest number does not fit on a phone.
+    charts.pairs(ui,box,{rows:drawn.map(row=>({id:row.id,name:row.name,a:row.first,b:row.later})),from:'2021~2023년에 끝난 해',to:'2024년부터 시작한 해',unit:'',label:'보통의 1년(%)'});
+    const some=text=>rows.filter(row=>['R5','R7','ETF'].includes(row.id)).map(row=>(row.id==='ETF'?'코스피200 ETF':row.name)+' '+text(row)).join(', ');
+    lead(box,'가장 많이 샀을 때 계좌에서 주식이 차지하는 몫은 '+some(row=>share(row.top))+'입니다. 남는 돈에 지금 금리의 이자를 더하면 보통의 1년은 '+some(row=>signed(row.interest))+'가 됩니다.');
+    add(box,'small','지금 승인하실 수 있는 것은 R5와 R7뿐입니다. 나머지는 재어 보기만 했고 주문 프로그램에 없습니다. 이웃한 방법끼리는 차이가 작아 순위 하나하나에는 뜻이 없습니다. ETF는 가격이 하나뿐이라 운이 크게 섞인 값입니다.');
+  });
+
   question('언제 시작하느냐에 따라 다를까?',(box,d)=>{
     const span=(id,key)=>{ const values=d[id][key].filter(known); return [Math.min(...values),Math.max(...values)]; };
     lead(box,'크게 다릅니다. 시작한 달에 따라 멈출 확률의 가장 낮은 값과 가장 높은 값은 '+each(three,id=>span(id,'hitByStart').map(share).join('~'))+'입니다.');
@@ -252,6 +273,18 @@ export function renderReport(ui,ticker) {
     const often=least(three,id=>-d[id].trades.win), big=least(three,id=>-d[id].trades.avgWin);
     lead(box,'가장 자주 이기는 것은 '+nameOf(often)+'('+share(d[often].trades.win)+'), 이길 때 가장 크게 버는 것은 '+nameOf(big)+'('+signed(d[big].trades.avgWin)+')입니다.');
     charts.trades(ui,box,{rows:rowsOf(main,id=>({s:d[id]}))});
+  });
+
+  question('처음 몇 번은 어떤 모습일까?',box=>{
+    const start=report.begin[group], often=least(three,id=>-start[id].lost[4]), light=least(three,id=>-start[id].then), slow=least(three,id=>-(start[id].win??Infinity));
+    lead(box,'처음 다섯 번이 모두 손실로 끝날 확률은 '+each(three,id=>share(start[id].lost[4]))+'입니다. '+nameOf(often)+'에서 작은 손실이 잇따르는 것은 고장이 아니라 보통의 모습입니다.');
+    charts.streaks(ui,box,{rows:rowsOf(three,id=>({lost:start[id].lost}))});
+    lead(box,'처음 다섯 번을 모두 졌을 때 계좌가 가장 덜 줄어드는 것은 '+nameOf(light)+'('+signed(start[light].then)+')입니다.');
+    charts.compare(ui,box,{rows:rowsOf(three,id=>({then:start[id].then})),value:row=>row.then,show:signed,label:'처음 다섯 번을 모두 졌을 때의 계좌'});
+    lead(box,'1년에 가장 길게 이어진 손실은 보통 '+each(three,id=>start[id].longest+'번')+'입니다. 열 계좌 가운데 아홉은 '+each(three,id=>start[id].most+'번')+'을 넘지 않았습니다. 그보다 길어지면 방식을 다시 살펴볼 때입니다.');
+    charts.pairs(ui,box,{rows:three.map(id=>({id,name:nameOf(id),a:start[id].longest,b:start[id].most})),from:'보통',to:'열 계좌 가운데 아홉은 이 안',unit:'번',label:'가장 길게 이어진 손실'});
+    lead(box,'절반의 계좌가 첫 이익을 손에 쥐기까지 걸린 날은 '+each(three,id=>known(start[id].win)?start[id].win+'거래일':'1년 넘게')+'입니다. 가장 오래 걸리는 것은 '+nameOf(slow)+'입니다. 1년 안에 한 번도 이익이 없던 계좌는 '+each(three,id=>share(start[id].never))+'입니다.');
+    add(box,'small','끝난 거래만 셉니다. R5 · 돈 60%는 R5와 같은 모양이고 잃는 돈만 적습니다.');
   });
 
   question('첫 매수까지 얼마나 기다릴까?',(box,d)=>{

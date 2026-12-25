@@ -259,6 +259,34 @@ test('past days take one line each and keep an unknown result unknown',t=>{
   assert.match(content.textContent,/등락은 정규장 종가를 전날 정규장 종가와 비교한 값입니다\. 12\/21은 정규장 종가 기록이 없어 전 거래일 15:19 가격과/);
 });
 
+test('filings since the last trading day stand between today and the past, and unknown is never none',t=>{
+  const row=(kind,title)=>({date:'2026-12-22',title,filer:'시험 회사',link:'https://dart.fss.or.kr/x',kind});
+  const calendar={day:today,trading:true,previous:'2026-12-21',next:'2026-12-23'}, warning=/0\.8%포인트 나빴습니다\. 참고만 하며/;
+  const show=(rows,checked=kst('07:48:00'),more={})=>decide(t,{calendar,filings:{since:'2026-12-21',checked,rows},...more});
+  const page=show([]), box=page.children[1];
+  assert.deepEqual(page.children.slice(0,3).map(el=>el.children[0].textContent),['오늘의 결정 · 12/22','지난 거래일 뒤 회사 공시','지난 결정']);
+  assert.match(box.shown,/12월 21일부터 지금까지 새 공시가 없습니다\./);
+  assert.match(box.shown,/DART · 마지막 확인 12\/22 07:48 · 임원과 대주주의 지분 보고는 뺐습니다\./);
+  assert.doesNotMatch(box.shown,/확인 전입니다|0\.8%/);
+  const news=show([row('news','가나 계약'),row('bad','다라 소송'),row('routine','마바 보고')]).children[1];
+  assert.match(news.shown,/가나 계약.*12\/22 · 회사 소식.*다라 소송.*12\/22 · 회사 소식 · 주의할 내용.*마바 보고.*12\/22 · 일상 공시/s);
+  assert.match(news.shown,warning);
+  assert.equal(news.all().find(el=>el.tag==='a').href,'https://dart.fss.or.kr/x');
+  assert.match(show([row('bad','다라 소송')]).children[1].shown,warning);
+  assert.doesNotMatch(show([row('routine','마바 보고')]).children[1].shown,/0\.8%/);
+  // Ten are listed. The rest is counted, and still decides whether the sentence about news is shown.
+  const many=show([...Array.from({length:12},(_,i)=>row('routine','보고 '+(i+1))),row('news','가나 계약')]).children[1];
+  assert.deepEqual([many.all().filter(el=>el.tag==='li').length,/이 밖에 3건이 더 있습니다\./.test(many.shown),warning.test(many.shown),/가나 계약/.test(many.shown)],[10,true,true,false]);
+  // A check from before today: said on a trading day, and an empty list is told up to that check only.
+  const late='2026-12-21T19:08:00+09:00';
+  assert.match(show([],late).children[1].shown,/마지막 확인까지 새 공시가 없습니다\..*오늘 아침 확인 전입니다\. 금융감독원/s);
+  assert.doesNotMatch(show([],late,{calendar:{...calendar,trading:false}}).children[1].shown,/확인 전입니다|지금까지/);
+  for(const content of [decide(t,{filings:null}),decide(t,{}),show([],'2026-12-18T19:08:00+09:00')]) {
+    assert.match(content.children[1].shown,/회사 공시를 확인하지 못했습니다/);
+    assert.doesNotMatch(content.children[1].shown,/없습니다/);
+  }
+});
+
 test('a paper symbol shows its one answer and never reads as a live decision',t=>{
   globals(t,local);
   const draw=paperDecision=>{ const ui=page(); renderDecision({view:'agentic-decision',ticker:'005930',today,paperDecision},ui); return ui.content; };

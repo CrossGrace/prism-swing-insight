@@ -24,6 +24,7 @@ function drawAll(ui,S,group) {
   put('startLines',{months:report.starts,rows:rows.map(row=>({...row,values:row.s.hitByStart})),title:'멈출 확률'});
   put('startLines',{months:report.starts,rows:rows.map(row=>({...row,values:row.s.yearByStart})),title:'1년 결과',zero:true});
   put('trades',{rows});
+  put('streaks',{rows:Object.entries(report.begin[group]).map(([id,{lost}])=>({id,name:'이름 '+id,lost:S(id)===zeros?none(6):lost}))});
   put('waits',{rows});
   put('pairs',{rows:report.three[group].map(({id,one,thirds})=>({id,name:id,a:one.hit,b:thirds.hit})),from:'한 종목',to:'세 종목',unit:'%'});
   put('pairs',{rows:report.idle[group].map(({id,without,interest})=>({id,name:id,a:without.median,b:interest.median})),from:'이자 없음',to:'이자 받음',label:'보통의 1년'});

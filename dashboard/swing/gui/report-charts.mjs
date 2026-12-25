@@ -1,5 +1,6 @@
 // Pictures of the policy report. Every function draws one figure into `box` and returns it.
 // Rows: outcomes, trades and waits take [{id,name,s}] with s = one policy of report-data.mjs; timeline takes [{id,name}];
+// streaks takes [{id,name,lost}] with lost = the chance in % that the first 1, 2, 3 … trades all lose;
 // pairs takes [{id,name,a,b}] (from and to are the names of a and b, which may be below zero); compare takes any [{id,name,…}] with value(row) and show(number).
 // Colours come from report.css by data-id. Missing numbers read 미확인.
 const known=Number.isFinite, clamp=(n,low,high)=>Math.min(high,Math.max(low,n)), sum=list=>list.reduce((a,b)=>a+b,0);
@@ -361,6 +362,26 @@ export function trades(ui,box,{rows}) {
   });
   explore(ui,fig,items,{weight:[0,1]});
   numbers(ui,fig,['방식','승률','건수','평균 이익','평균 손실','손익비','한 해에'],rows.map(({name,s:{trades:t}})=>[name,pct(t.win),num(t.n,'건'),signed(t.avgWin),signed(t.avgLoss),num(t.payoff),num(t.perYear,'번')]));
+  return fig.el;
+}
+
+// A strip per policy, darker where a losing start is more likely.
+export function streaks(ui,box,{rows}) {
+  const row=38, top=20, count=Math.max(...rows.map(r=>r.lost.length)), fig=figure(ui,box,'streaks','처음부터 잇달아 손실로 끝날 확률',top+rows.length*row), {svg,w}=fig;
+  const left=Math.max(...rows.map(r=>wide(r.name)))+8, one=(w-left)/count, share=n=>n>0 && n<.5?'<1%':num(n,'%',0), items=[];
+  for(let k=0;k<count;k++) draw(svg,'text',{x:left+(k+.5)*one,y:12,'text-anchor':'middle'},k+1+'번');
+  rows.forEach(({id,name,lost},i)=>{
+    const y=top+i*row;
+    draw(svg,'text',{x:0,y:y+21,class:'rc-name'},name);
+    lost.forEach((n,k)=>{
+      const x=left+k*one+1, box=[x,y+1,one-2,row-4];
+      draw(svg,'rect',{x,y:box[1],width:box[2],height:box[3],rx:4,class:'rc-heat','fill-opacity':known(n)?(n*.008).toFixed(3):0});
+      draw(svg,'text',{x:x+box[2]/2,y:y+21,'text-anchor':'middle',class:'rc-value'},share(n));
+      items.push({x:x+box[2]/2,y:y+17,box,title:name+' · '+(k?'처음 '+(k+1)+'번이 모두 손실':'첫 거래가 손실'),lines:[[share(n),'1년 안에 이렇게 시작한 계좌',id]]});
+    });
+  });
+  explore(ui,fig,items);
+  numbers(ui,fig,['방식',...rows[0].lost.map((_,k)=>k+1+'번')],rows.map(({name,lost})=>[name,...lost.map(share)]));
   return fig.el;
 }
 

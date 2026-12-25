@@ -30,6 +30,7 @@
 .rc-gain { fill:var(--up); }
 .rc-loss { fill:#a9c5ea; }
 .rc-down, .rc-stop { fill:var(--down); }
+.rc-heat { fill:var(--down); stroke:#d5dde8; }
 .rc-flat { fill:#fff; stroke:#a3aea8; stroke-width:1.5; }
 .rc-x { stroke:#fff; stroke-width:1.6; stroke-linecap:round; }
 .rc-now { pointer-events:none; }
