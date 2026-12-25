@@ -26,8 +26,10 @@ REPLAY = HOME.parent/'prism-pointb-pattern-20261219'/'loops'
 REGISTRY = HOME/'symbols.json'
 LEGACY_FILES = frozenset({'prices.sqlite', 'legacy.sqlite', 'reference.sqlite', 'records.tar.gz'})
 BACKUP_FILES = LEGACY_FILES | {'ledger.tar.gz', 'flows.sqlite', 'minutes.sqlite'}
-# Stores that exist only after the first run of their collector: those of DB1 and the policies of tools.swing_policy.
-LATER_FILES = frozenset(name+'.sqlite' for name in [*BORN, 'policy'])
+# Stores outside DB1 that a PC has only once they were used: the policies of tools.swing_policy, and the past news
+# rebuilt by research/swing_news, which no program can collect a second time.
+EXTRA = {'policy': 'prism-swing-policy/policy.sqlite3', 'news': 'prism-swing-news-reconstructed/reconstructed.sqlite3'}
+LATER_FILES = frozenset(name+'.sqlite' for name in [*BORN, *EXTRA])
 # Text files of other jobs, copied as they are. The set also goes to a disk without private permissions: add only
 # folders without a key, an approval, an account amount or an order.
 NIGHT = Path.home()/'prism-night'
@@ -241,8 +243,7 @@ def backup(root=None):
                  'legacy': ROOT/'archive/mi.sqlite3', 'flows': locate(HOME.parent/'prism-feed/flows.sqlite3'),
                  'minutes': locate(HOME.parent/'prism-minute-archive/market/mi.sqlite3')}
     databases.update({name: ROOT/file for name, file in BORN.items() if (ROOT/file).is_file()})
-    if (policy := HOME.parent/'prism-swing-policy/policy.sqlite3').is_file():
-        databases['policy'] = policy
+    databases.update({name: HOME.parent/file for name, file in EXTRA.items() if (HOME.parent/file).is_file()})
     for path in databases.values():
         if path.resolve() != path or not path.is_file() or path.stat().st_size == 0:
             raise ValueError('INVALID_BACKUP_SOURCE')

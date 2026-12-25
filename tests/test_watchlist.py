@@ -173,8 +173,9 @@ def backup_inputs(tmp_path, monkeypatch):
     return state
 
 
-def test_backup_takes_the_policy_store_when_it_exists(backup_inputs, tmp_path):
-    file = backup_inputs/'prism-swing-policy/policy.sqlite3'
+@pytest.mark.parametrize('name', w.EXTRA)
+def test_backup_takes_a_store_outside_db1_when_it_exists(backup_inputs, tmp_path, name):
+    file = backup_inputs/w.EXTRA[name]
     file.parent.mkdir(mode=0o700)
     with sqlite3.connect(file) as db:
         db.execute('CREATE TABLE lab(id)')
@@ -182,8 +183,8 @@ def test_backup_takes_the_policy_store_when_it_exists(backup_inputs, tmp_path):
     root = tmp_path/'private'
     w.backup(root)
     snapshot, = root.iterdir()
-    assert w.verified_backup(snapshot) and 'policy.sqlite' in w.read(snapshot/'manifest.json')
-    with sqlite3.connect(snapshot/'policy.sqlite') as db:
+    assert w.verified_backup(snapshot) and set(w.read(snapshot/'manifest.json')) == w.BACKUP_FILES | {name+'.sqlite'}
+    with sqlite3.connect(snapshot/(name+'.sqlite')) as db:
         assert db.execute('SELECT * FROM lab').fetchall() == [('R5F',)]
 
 

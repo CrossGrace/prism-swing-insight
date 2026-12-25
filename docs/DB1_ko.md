@@ -136,6 +136,8 @@ python -B -m tools.symbol_days status    # 종목별 날짜 수, 수정 횟수, 
 - 새 정책을 대표로 세우면 `policy()`에 시작일을 추가해야 합니다.
 
 ## 매일 백업에 함께 넣는 파일
+DB1 밖의 저장소 두 개도 파일이 있으면 넣습니다. `policy.sqlite`는 정책 실험실, `news.sqlite`는 다시 모을 수 없는 과거 뉴스(`prism-swing-news-reconstructed`)입니다. 목록은 `tools/watchlist.py`의 `EXTRA`입니다.
+
 매일 16:30 백업의 `records.tar.gz`에는 DB가 아닌 원본 파일도 들어갑니다. 그대로 복사하고 해시를 비교합니다.
 - `prism-r5`: 아침 R5 세션의 입력, 답, 계획
 - `prism-kis-titles`: 08:33 뉴스 자료
