@@ -425,6 +425,13 @@ class Executor:
             self.notes[kind] = data
             self.ledger.log(kind, **data)
 
+    def wait(self, reason):
+        """Show why the day has not begun. It writes no live record, because prepare refuses once there is one."""
+        data = dict(orders=[], buys=[reason], waiting=True)     # never equal to a note(), which must still be recorded
+        if self.notes.get('blocked') != data:
+            self.notes['blocked'] = data
+            print(self.day, self.mode, 'WAITING', reason, flush=True)
+
     def halt(self, reason):
         if self.s.session and not self.s.halt:
             self.ledger.log('halt', reason=reason)
@@ -596,6 +603,14 @@ class Executor:
                 return None
         return a
 
+    def awaited(self, now):
+        """Whether today's amount can still come: only under a valid standing approval, given last, of this very policy."""
+        try:
+            return (standing_policy(self.cfg.root, self.clock) == self.policy
+                    and standing(replace(self.cfg, policy=self.policy), now)['binding'] == binding(self.cfg.root, self.broker))
+        except (OSError, TypeError, ValueError, KeyError):
+            return False
+
     def live_gate(self, side=BUY):
         """Approval, readiness and preflight authorize new risk only."""
         if side == SELL:
@@ -746,6 +761,11 @@ class Executor:
                 return False
             if exposed(self.cfg.root, self.day, self.clock, but=self.ledger.book):
                 raise Stopped('OTHER_BOOK')
+            if not candidate and not old.halt and minute < self.opened-1 and self.awaited(now):
+                # Shares are held, and the preparation is repeated until two minutes before the open. Nothing can be
+                # sold before the open, so this wait delays no sale either.
+                self.wait('NOT_ARMED')
+                return False
             if gate == ['PREFLIGHT'] and candidate['qty'] == old.qty and not old.halt and minute < self.opened-1:
                 # The check runs again until two minutes before the open, and a session that begins without a GO never
                 # buys. Nothing can be sold before the open, so waiting for the last check delays no sale.
