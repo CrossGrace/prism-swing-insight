@@ -114,6 +114,41 @@ def test_calls_count_token_and_both_attempts(tmp_path):
     assert waits == [60]
 
 
+def answered(root):
+    return json.loads((root/'answered'/(DAY+'.json')).read_text())['answered']
+
+
+def test_only_fully_answered_queries_are_recorded(tmp_path):
+    def kis(client, api, tr, params):
+        code = params['FID_INPUT_ISCD']
+        if tr != k.PROVIDER:
+            return dict(output2=[])
+        if code in ('005850', '009830'):
+            raise TimeoutError
+        if code in ('005930', '012330'):            # The page limit ends the query before the start of the window.
+            tm = str(int(params['FID_INPUT_HOUR_1'])-100).zfill(6)
+            return dict(output=[article(i, 'unrelated', tm=tm) for i in range(40)])
+        if code == '000660':                        # A full page that goes back to the start of the window is enough.
+            return dict(output=[article(0, code), *(article(i, 'unrelated', day='20261218') for i in range(1, 40))])
+        return dict(output=[])
+    assert k.daily(tmp_path, PREV, Client(), kis, lambda: NOW, lambda _: None) == 1
+    packets = {p.stem: json.loads(p.read_text()) for p in (tmp_path/DAY).iterdir()}
+    assert {code: len(body['titles']) for code, body in packets.items()} == {
+        '010060': 0, '005850': 0, '005930': 0, '000660': 1, '012330': 0}
+    assert answered(tmp_path) == {code: packets[code]['inputHash'] for code in ('010060', '000660')}
+
+
+@pytest.mark.parametrize('fail,code', [((), 0), (('005850',), 1)])
+def test_a_failed_record_changes_neither_packets_nor_exit_code(tmp_path, capsys, fail, code):
+    good, bad = tmp_path/'good', tmp_path/'bad'
+    bad.mkdir()
+    (bad/'answered').write_text('')     # The folder of the records cannot be created.
+    for root in (good, bad):
+        assert k.daily(root, PREV, Client(), provider([], fail), lambda: NOW, lambda _: None) == code
+    assert 'answered '+DAY in capsys.readouterr().out and (bad/'answered').read_text() == ''
+    assert ({p.name: p.read_bytes() for p in (good/DAY).iterdir()} == {p.name: p.read_bytes() for p in (bad/DAY).iterdir()} != {})
+
+
 def provider(log, fail=()):
     def kis(client, api, tr, params):
         code = params['FID_INPUT_ISCD']
@@ -139,6 +174,7 @@ def test_extra_symbols_follow_saved_primary_packets(tmp_path, monkeypatch):
     files = [c+'.json' for c in k.DAILY]
     first = min(log.index(c) for c in k.EXTRA)
     assert log[first-3:first] == files and waits == []
+    assert log[-1] == DAY+'.json'       # The record of the answered queries comes after all packets.
     assert set(log[:first]) <= {*k.DAILY, *files, '0001'}
     for code in (*k.DAILY, *k.EXTRA):
         row = json.loads((tmp_path/DAY/(code+'.json')).read_text())
@@ -210,6 +246,7 @@ def test_failed_token_only_retried_once(tmp_path):
     assert k.daily(tmp_path, PREV, client, lambda *_: pytest.fail(), lambda: NOW, waits.append) == 1
     assert waits == [60] and client.calls == 2
     assert json.loads((tmp_path/DAY/'010060.json').read_text())['receivedAt'] is None
+    assert answered(tmp_path) == {}
 
 
 def test_cli_pipeline_shared_transport(tmp_path, monkeypatch):
@@ -309,6 +346,7 @@ def test_empty_then_failure_is_still_a_failure(tmp_path, capsys, mode):
     log = capsys.readouterr().out
     assert ('TIMEOUT' if mode=='timeout' else 'INVALID_RESPONSE') in log
     assert 'sensitive' not in log and count == 2
+    assert '010060' not in answered(tmp_path) and '005850' in answered(tmp_path)
 
 
 @pytest.mark.parametrize('scenario', ['budget','deadline','timestamp'])
