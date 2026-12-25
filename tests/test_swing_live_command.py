@@ -128,6 +128,14 @@ def test_the_record_is_the_one_of_the_executor(owner, capsys, line, same, file, 
     assert owner.logins == 2 and owner.asked[0] == owner.asked[1] and not owner.slept
 
 
+def test_the_change_is_named_before_the_question(owner, capsys):
+    assert owner.run('approve r5 50', SATURDAY) == 0
+    assert capsys.readouterr().out.splitlines()[0] == '지금 방식: 유효한 승인 없음. 승인하시면 R5(계좌의 50%)로 바뀝니다.'
+    assert owner.run('approve r7') == 0
+    assert capsys.readouterr().out.splitlines()[0] == '지금 방식: R5(계좌의 50%). 승인하시면 R7(계좌 전체)로 바뀝니다.'
+    assert owner.asked[-1].endswith('“010060 R7 상시 승인”을 입력해 주십시오. ')
+
+
 @pytest.mark.parametrize('line', ['approve', 'approve r4', 'approve one-share-test', 'approve r5 5', 'approve r5 52',
                                   'approve r5 105', 'approve r5 0', 'approve r5 050', 'approve r5 50.0', 'approve r5 half', 'approve r5 50%%',
                                   'approve r5 50 r7', 'stop', 'arm', 'prepare', 'run --live'])
