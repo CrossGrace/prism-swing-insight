@@ -262,6 +262,17 @@ def unanswered(state):
     return [o for o in state.open() if o.state == 'unknown']
 
 
+def expired(ledger, rows):
+    """Whether every order that an earlier day left open is known and shows neither a rest nor a new fill."""
+    s = ledger.state
+    refs = {o.id: ledger.ref(o) for o in s.open()}
+    if s.unresolved or None in refs.values():
+        return False
+    filled = {int(ref[1]): s.orders[key].filled for key, ref in refs.items()}
+    return all((r['remaining'], r['filled']) == (0, filled[int(r['ref'][1])]) for r in rows
+               if r['ref'] and int(r['ref'][1]) in filled)
+
+
 def match_orders(ledger, rows, now, cfg, final=False, closed=False):
     """Bring one day's orders in line with the broker's list. Returns what cannot be explained.
 
@@ -847,7 +858,7 @@ class Executor:
         self.foreign = 'FOREIGN_ORDER' in problems
         noted = sorted(set(problems))
         lost = unanswered(s)+[s.orders[e['id']] for e in self.ledger.events
-                              if e['book'] == self.ledger.book and e.get('reason') == 'NOT_LISTED']
+                              if e.get('reason') == 'NOT_LISTED' and e['book'] == self.ledger.book]
         stranger = set() if any(lookalikes(self.ledger, rows, o) for o in lost) else {'FOREIGN_ORDER'}
         if set(problems) <= stranger and not s.unresolved:
             problems = []
@@ -1350,8 +1361,10 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
         trial = (Ledger(path.parent, f'{LIVE}/{ONE_SHARE}', clock) if tested
                  else previous(cfg.root, day, f'{LIVE}/{ONE_SHARE}', clock))
         require(not trial or trial.state.session['binding'] == account)
-        require(not old or old.state.session['binding'] == account and not state.open())
+        require(not old or old.state.session['binding'] == account)
         try:
+            # The executor finishes what an earlier day left open, but only after the daily amount is fixed.
+            require(not state.open() or action == 'prepare' and expired(old, broker.orders(state.session['date'])))
             funds = broker.funds()
             held = broker.holdings()[0]
         except (OSError, ValueError) as exc:

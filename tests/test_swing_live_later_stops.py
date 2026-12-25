@@ -542,7 +542,9 @@ def test_a_sale_by_hand_that_rests_only_makes_the_exits_wait(market, monkeypatch
     assert not ex.s.qty and [o.qty for o in sales(ex)] == [41]
 
 
-@pytest.mark.parametrize('changes,ours', [(dict(), False), (dict(side=None, limit=None, qty=None), True)])
+@pytest.mark.parametrize('changes,ours', [
+    (dict(), False), (dict(limit=120000, odd=False), False),
+    (dict(side=None, limit=None, qty=None), True), (dict(side=SELL, qty=41, limit=None), True)])
 def test_a_lost_sale_beside_a_stranger(market, monkeypatch, changes, ours):  # noqa: F811
     """The proof that the broker never got it goes on, unless the stranger could be that sale."""
     ex = holding(market, monkeypatch)
@@ -557,3 +559,86 @@ def test_a_lost_sale_beside_a_stranger(market, monkeypatch, changes, ours):  # n
     else:
         assert closings(ex.ledger) == [('not_submitted', 'NOT_LISTED')] and len(sent) == 2
         assert not ex.s.qty and not ex.s.halt
+
+
+@pytest.mark.parametrize('same', [False, True])
+def test_a_sale_that_arrived_without_an_answer_beside_a_stranger(market, monkeypatch, same):  # noqa: F811
+    """It is never sent again, not even if somebody placed the very same order."""
+    ex = holding(market, monkeypatch)
+    if not same:
+        by_hand(ex, monkeypatch, limit=120000, odd=False)
+    sent = lose(ex, monkeypatch, accepted=True)
+    if same:
+        extra(ex, monkeypatch)
+    for _ in range(45):
+        market.tick(ex, 148000)
+    assert len(sent) == 1
+    if same:
+        assert ex.s.halt
+    else:
+        assert not ex.s.qty and not ex.s.halt
+
+
+# The PC was off at the close. The daily amount is fixed before the executor finishes yesterday's orders
+
+def prepare(market, ex, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(live, 'standing', lambda *_: dict(binding=live.binding(ex.cfg.root, ex.broker), reapproved=False,
+                                                          at=market.now.isoformat()))
+    monkeypatch.setattr(live, 'control', lambda path, real=live.control: None if path.name == 'arm.json' else real(path))
+    monkeypatch.setattr(ex.broker, 'submit', lambda *_: pytest.fail('an order'))
+    live.confirm(ex.cfg, ex.broker, R4, clock=market.clock, calendar=market.calendar, action='prepare')
+
+
+def next_morning(market, monkeypatch):  # noqa: F811
+    ex, _ = fake_live(market, monkeypatch, R4)
+    ex.tick()
+    assert len(ex.s.open(BUY)) == 6
+    market.now = (market.now+timedelta(days=1)).replace(hour=8, minute=46)
+    market.quote()
+    return ex, ex.cfg.root/market.now.date().isoformat()/'arm.json'
+
+
+def test_the_daily_amount_is_fixed_although_yesterdays_buys_look_open(market, monkeypatch):  # noqa: F811
+    ex, amount = next_morning(market, monkeypatch)
+    before = ex.ledger.path.read_bytes()
+    prepare(market, ex, monkeypatch)
+    assert amount.exists() and ex.ledger.path.read_bytes() == before
+
+
+@pytest.mark.parametrize('changes', [dict(remaining=1), dict(remaining=None), dict(filled=1, amount=150000)])
+def test_no_daily_amount_while_an_order_of_yesterday_may_still_count(market, monkeypatch, changes):  # noqa: F811
+    ex, amount = next_morning(market, monkeypatch)
+    orders = ex.broker.orders
+    monkeypatch.setattr(ex.broker, 'orders', lambda day: [*orders(day)[:-1], dict(orders(day)[-1], **changes)])
+    with pytest.raises(SystemExit):
+        prepare(market, ex, monkeypatch)
+    assert not amount.exists()
+
+
+def test_no_daily_amount_with_an_unanswered_order_or_other_holdings(market, monkeypatch):  # noqa: F811
+    ex, amount = next_morning(market, monkeypatch)
+    with monkeypatch.context() as other:
+        other.setattr(ex.broker, 'holdings', lambda: (1, 1))
+        with pytest.raises(SystemExit):
+            prepare(market, ex, other)
+    ex.ledger.log('cancel_intent', id=ex.s.open(BUY)[0].id)
+    with pytest.raises(SystemExit):
+        prepare(market, ex, monkeypatch)
+    assert not amount.exists()
+
+
+def test_the_list_may_be_incomplete_for_two_minutes_after_the_close(market, monkeypatch):  # noqa: F811
+    """No alarm then, and no false all-clear for an alarm from before. Afterwards it is an alarm again."""
+    ex = holding(market, monkeypatch)
+    monkeypatch.setattr(swing_alert, 'LIVE', market.cfg.root)
+    monkeypatch.setattr(swing_alert.h, 'calendar_info', market.calendar)
+
+    def alarm(clock, problem):
+        late(market, clock)
+        save(ex.folder/'status.json', dict(control(ex.folder/'status.json'), lastReconcile=dict(ok=False, problems=[problem])))
+        quiet = swing_alert.recovery('live.reconcile', '', {}, market.now) is None
+        return 'live.reconcile' in swing_alert.executor(market.now, clock < '15:30'), quiet
+    assert alarm('15:29:59', 'ORDER_UNSEEN') == (True, False)
+    assert alarm('15:30:05', 'MISMATCH') == (True, True)
+    assert alarm('15:30:05', 'ORDER_UNSEEN') == alarm('15:32:30', 'ORDER_UNSEEN') == (False, True)
+    assert alarm('15:33:00', 'ORDER_UNSEEN') == (True, False)

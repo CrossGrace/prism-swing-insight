@@ -323,12 +323,19 @@ def session_over(at):
         return True
 
 
+def settling(at):
+    """From the close until the executor's final check, two minutes later, is surely on record."""
+    return session_over(at) and not session_over(at-timedelta(minutes=3))
+
+
 def recovery(key, text, faults, at):
     """Say what is true now, or return None to keep an alert whose state is unknown."""
     if key.startswith('job.'):
         return job_recovery(key.removeprefix('job.'), text)
     if (key in SESSION_ONLY or key == NO_TRADE) and session_over(at):
         return '[종료] 장이 끝나 더 확인하지 않습니다: '+text
+    if key == 'live.reconcile' and settling(at):
+        return None
     # A process that was started again may end again at once. Only its record shows that it works.
     if key == 'live.executor' and not publishing(at):
         return None
@@ -571,8 +578,11 @@ def executor(at, trading):
         if data.get('unsold') is True:      # Absent in records written by the old version.
             found['live.unsold'] = name+'가 팔기로 한 주식이 마감까지 다 팔리지 않았습니다. 다음 거래일에 이어서 팝니다.'
         comparison = data['lastReconcile']
-        if comparison and comparison['ok'] is False:
-            found['live.reconcile'] = name+next((text for code, text in WAITING.items() if code in comparison.get('problems', [])),
+        problems = comparison.get('problems', []) if comparison else []
+        if problems == ['ORDER_UNSEEN'] and settling(at):
+            pass        # the list of the orders that have just ended is not complete yet
+        elif comparison and comparison['ok'] is False:
+            found['live.reconcile'] = name+next((text for code, text in WAITING.items() if code in problems),
                                                 '의 잔고가 내부 기록과 다릅니다.')
         elif trading and reconcile_unconfirmed(comparison, at):
             found['live.reconcile_pending'] = name+'의 잔고 대조 결과를 2분 이상 확인하지 못했습니다.'
