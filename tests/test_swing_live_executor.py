@@ -1,6 +1,7 @@
 """Offline executor fault injection. No real adapter, account, approval files or external calls."""
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 import json
 import socket
 import sys
@@ -1079,6 +1080,45 @@ def test_prepare_read_failure_returns_retry_code_before_freeze(market, monkeypat
     else:
         with pytest.raises(SystemExit):
             prepare()
+
+
+@pytest.mark.parametrize('command', [['arm'], ['approve', '--policy', 'r5', '--share', '50'], ['acknowledge'], ['manual'], ['prepare']],
+                         ids=lambda c: c[0])
+@pytest.mark.parametrize('error,cut', [
+    (TimeoutError(), True), (ValueError('KIS_TRANSPORT_FAILED'), True), (live.h.KISHTTPError(403, 'EGW00133'), True),
+    (ValueError('settlement'), False),
+])
+def test_a_failed_login_is_one_sentence_and_changes_nothing(market, monkeypatch, command, error, cut):
+    """At the weekend the broker may be down. Whoever types an approval must not read a traceback."""
+    from tools import swing_live_approval as authority
+    root, screen = market.cfg.root, SimpleNamespace(isatty=lambda: True)
+    monkeypatch.setattr(authority, 'sys', SimpleNamespace(stdin=screen, stdout=screen))
+    monkeypatch.setattr(live, 'Config', lambda: market.cfg)
+    live.Config.no_buy_dates = market.cfg.no_buy_dates
+    monkeypatch.setattr(live, 'system_ready', lambda *_: True)
+    monkeypatch.setattr(live, 'confirm', lambda *_, **__: pytest.fail('no login, no approval'))
+
+    def login(ticker):
+        raise error
+    monkeypatch.setitem(sys.modules, 'tools.swing_live_kis', SimpleNamespace(KisBroker=login))
+    if command == ['prepare']:
+        monkeypatch.setattr(live, 'standing_policy', lambda *_: R4)
+        monkeypatch.setattr(live, 'standing', lambda *_: {})
+        (root/'standing.json').write_text('{}')
+
+    def files():
+        return {p: p.read_bytes() for p in root.rglob('*') if p.is_file() and p.name != 'run.lock'}
+    before = files()
+    if not cut:
+        with pytest.raises(ValueError, match='settlement'):
+            live.main(command)
+    elif command == ['prepare']:
+        assert live.main(command) == 75
+    else:
+        with pytest.raises(SystemExit) as stopped:
+            live.main(command)
+        assert stopped.value.code == '증권사에 연결하지 못했습니다. 바꾼 것은 없습니다. 1분 뒤 같은 명령을 다시 실행해 주십시오.'
+    assert files() == before
 
 
 @pytest.mark.parametrize('reported', [True, False])

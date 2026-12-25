@@ -399,8 +399,9 @@ def test_the_emergency_page_uses_real_commands(tmp_path):
     page = (REPO/'docs/EMERGENCY_ko.md').read_text()
     blocks = [part.split('```')[0] for part in page.split('```bash\n')[1:]]
     assert all(len(line) <= 48 for block in blocks for line in block.splitlines())       # a phone shows it whole
-    typed = [line.removeprefix('live ').split() for block in blocks for line in block.splitlines() if line.startswith('live ')]
-    assert typed == [['revoke'], ['manual'], ['acknowledge'], ['approve', '--policy', 'r5']]
+    typed = [line.removeprefix('prism-swing live ') for block in blocks for line in block.splitlines() if line.startswith('prism-swing')]
+    assert typed == ['revoke', 'manual', 'acknowledge', 'approve r5'] and '`prism-swing live approve r5 50`' in page
+    assert '`live approve --policy r5`' in page         # the function below reaches the executor, which knows only this form
     python, release = tmp_path/'.local/share/prism-swing/venv/bin/python', tmp_path/'release dir'
     python.parent.mkdir(parents=True)
     release.mkdir()

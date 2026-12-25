@@ -55,8 +55,8 @@ def approve(account, at, policy='r5', share=100, answer=None, typed=None, meanwh
         if meanwhile:
             meanwhile()
         return answer or f'010060 {policy.upper()} {"" if share == 100 else f"{share}% "}상시 승인'
-    live.confirm(replace(account.market.cfg, policy=policy), account.broker, policy, clock=account.market.clock,
-                 calendar=account.market.calendar, action=action, share=share, ask=ask)
+    account.begins = live.confirm(replace(account.market.cfg, policy=policy), account.broker, policy, clock=account.market.clock,
+                                  calendar=account.market.calendar, action=action, share=share, ask=ask)
     return {p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file() and before.get(p) != p.read_bytes()
             and p != account.broker.path}
 
@@ -88,6 +88,7 @@ def test_the_next_session_starts_with_it(ahead, capsys, at, policy, share):
     assert approve(ahead, at, policy, share) == {FILES[policy], 'approval-status.json'}
     shown = capsys.readouterr().out.splitlines()
     assert ('적용 2026-12-28(다음 거래일)부터 · 종목 OCI홀딩스(010060)' in shown) is ('28T' not in at)       # after midnight it is today
+    assert ahead.begins == MONDAY
     ahead.broker.begin(9_000_000)           # money moved away after the approval
     used, checked, ex = morning(ahead, MONDAY, PRICE)
     assert (used, checked['decision'], missed(checked)) == (policy, 'GO', {})

@@ -15,7 +15,7 @@ from tests.test_swing_live_first_days import days, missed, morning as checked_mo
 from tests.test_swing_live_r5 import DAY, r5_market, write_plan  # noqa: F401
 from tests.test_swing_live_r6 import PLAN, Account, account, resting, sales  # noqa: F401
 from tests.test_swing_live_r7 import remembered  # noqa: F401
-from tools import swing_live_approval as approval, swing_live_executor as live, swing_offline_guard as guard
+from tools import swing_alert as alert, swing_live_approval as approval, swing_live_executor as live, swing_offline_guard as guard
 from tools.pointb_local import save
 from tools.swing_live_ledger import BUY, SELL, control
 from tools.swing_live_policy import REPO
@@ -177,6 +177,40 @@ def test_only_these_shares_and_only_in_the_approval(account, monkeypatch):
         with pytest.raises(ValueError):
             approval.rules(replace(account.market.cfg, policy=policy), share) if action == 'approve' else live.confirm(
                 account.market.cfg, account.broker, policy, clock=account.market.clock, action=action, share=share)
+
+
+@pytest.mark.parametrize('sent', [True, False, None], ids=['sent', 'failed', 'no channel'])
+def test_the_phone_hears_of_a_typed_approval_and_of_its_end(account, capsys, monkeypatch, tmp_path, sent):
+    """The approval is recorded by then, so whatever happens to the message changes nothing."""
+    told = []
+    monkeypatch.setattr(live, 'Config', lambda: account.market.cfg)
+    live.Config.no_buy_dates = account.market.cfg.no_buy_dates
+    monkeypatch.setitem(sys.modules, 'tools.swing_live_kis', SimpleNamespace(KisBroker=lambda ticker: account.broker))
+    monkeypatch.setattr(live, 'system_ready', lambda *_: True)
+    monkeypatch.setattr(live, 'interactive', lambda: None)
+    monkeypatch.setattr(live, 'confirm', lambda *_, action, **__: NEXT if action == 'approve' else None)
+    monkeypatch.setattr(live, 'revoke', lambda *_: None)
+    monkeypatch.setattr(alert, 'HOME', tmp_path/'alert')
+    monkeypatch.setattr(alert, 'channel', lambda: None if sent is not None else '알림 발송이 꺼져 있습니다.')
+    monkeypatch.setattr(alert.ops_alert, 'send_ops_alert_sync', lambda text: told.append(text) or sent)
+    for command in (['approve', '--policy', 'r5', '--share', '50'], ['approve', '--policy', 'r7'], ['revoke'], ['arm']):
+        assert live.main(command) is None
+    shown, mine = capsys.readouterr().out, ' 직접 하신 것이 아니면 PC에서 바로 확인해 주십시오.'
+    assert [text.partition('\n')[2] for text in told] == ([] if sent is None else [
+        f'R5 · 계좌의 50% 상시 승인을 기록했습니다. {NEXT}부터 적용됩니다.'+mine,
+        f'R7 · 계좌 전체 상시 승인을 기록했습니다. {NEXT}부터 적용됩니다.'+mine,
+        '신규 매수 승인을 해제했습니다. 보유한 주식의 매도는 계속합니다.'+mine])
+    assert (shown.count('휴대폰으로도 알렸습니다.'), shown.count('휴대폰 알림은 보내지 못했습니다.')) == {
+        True: (3, 0), False: (0, 3), None: (0, 0)}[sent]
+    assert not alert.HOME.exists()          # a failed message here must not count as a failed alert test of the day
+
+    def stop(*_, **__):
+        raise SystemExit('승인하지 않았습니다.')
+    monkeypatch.setattr(live, 'confirm', stop)
+    told.clear()
+    with pytest.raises(SystemExit):
+        live.main(['approve', '--policy', 'r5'])
+    assert not told
 
 
 # The amount of the day

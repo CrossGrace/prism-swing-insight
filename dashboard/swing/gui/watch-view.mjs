@@ -177,10 +177,7 @@ function recordText(r) {
 
 const shortStamp=at=>received(at).replace(/^\d{4}-/,'').replace(' KST','');
 
-// Resolve the installed release without embedding a workstation path or a confirmation.
-// An empty answer must stop here, because cd "" would stay in the current folder.
-export const revokeCommand='d="$(systemctl --user show prism-oci-live.service -p WorkingDirectory --value)" && cd -- "${d:?}" && '+
-  'PRISM_DISABLE_SIGNAL_PUBLISH=1 "$HOME/.local/share/prism-swing/venv/bin/python" -B -m tools.swing_live_executor revoke';
+export const revokeCommand='prism-swing live revoke';
 
 // Times, approval and the revoke command. Closed on a normal day, open by itself when one of them needs a look.
 function records(parent,run,view,saved,add) {

@@ -50,6 +50,10 @@ BALANCE_EVERY = 10              # seconds, while nothing is held and the order l
 SETTLE = 15                     # minutes after the close in which the executor and the daily report finish the ledger
 ORDER_QUOTE_MAX_DELAY = 15      # Buys only: maximum seconds from reading a decision quote to submitting.
 NO_AUCTION_SELL = 'NO_AUCTION_SELL'     # A file with this name beside KILL turns the closing auction sale off.
+# Percent between the exchange's base price and the stored 15:19 price beyond which nothing new is bought that day (ex-rights
+# day, split, capital reduction). On 815 ordinary days of six symbols the official close was -2.02% to +5.41% from it.
+# A base below the stored price puts the planned buys above the market. Above it they only lie further away.
+REBASED_BELOW, REBASED_ABOVE = 5, 10
 MAX_REJECTED = 3                # Rejections of one side: buys stop for the day, sells halt everything.
 # An order whose answer was lost is never sent again while its result is unknown. The broker's records decide.
 # All 14 real orders of 2026-12-23 and 24 were in the first complete list after their answer. An accepted sale also lowers
@@ -637,7 +641,7 @@ class Executor:
         return [key for key, on in dict(
             UNTRACKED_FILES=os.environ.get('PRISM_SWING_UNTRACKED') == '1',
             DECISION=not self.valid_decision(), DAY_LOSS='DAY' in s.hits, TOTAL_LOSS='TOTAL' in s.hits,
-            EXECUTOR_ERROR='ERROR' in s.hits, REVIEWED='REVIEWED' in s.hits,
+            EXECUTOR_ERROR='ERROR' in s.hits, REVIEWED='REVIEWED' in s.hits, REBASED='REBASED' in s.hits,
             DATE=self.day in s.session['noBuyDates'], EXITED=s.exited, BUY_REJECTED=self.rejected(BUY),
             FOREIGN_ORDER=self.foreign, MA200=s.session.get('aboveAverage') is False,
             MA200_UNKNOWN=s.session.get('aboveAverage', True) is None,
@@ -1019,6 +1023,10 @@ class Executor:
         if money['day'] is not None and 'DAY' not in s.hits and (
                 money['day'] <= -s.session['capitalCap']*cfg.day_loss_pct/100):
             self.ledger.log('limit', hit='DAY')
+        base, prior = q and q['base'], s.session['priorClose']
+        if base and 'REBASED' not in s.hits and not (
+                (100-REBASED_BELOW)*prior <= 100*base <= (100+REBASED_ABOVE)*prior):
+            self.ledger.log('limit', hit='REBASED')
 
     # Decisions
 
@@ -1766,6 +1774,17 @@ def practice_executor(cfg, amount, clock, **options):
     return ex
 
 
+NO_LOGIN = '증권사에 연결하지 못했습니다. 바꾼 것은 없습니다. 1분 뒤 같은 명령을 다시 실행해 주십시오.'
+
+
+def announce(text):
+    """The phone hears of every approval typed on this PC, also of one that its owner did not type. Nothing waits for it."""
+    from tools import swing_alert as alert
+    if alert.channel() is None:
+        sent = alert.announce(text+' 직접 하신 것이 아니면 PC에서 바로 확인해 주십시오.', datetime.now(KST))
+        print('휴대폰으로도 알렸습니다.' if sent else '휴대폰 알림은 보내지 못했습니다. 위의 결과는 그대로입니다.')
+
+
 def main(argv=None):
     os.umask(0o077)
     parser = argparse.ArgumentParser(description='기본은 연습(DRY_RUN)입니다.')
@@ -1797,7 +1816,8 @@ def main(argv=None):
         return verify_system(Config(), datetime.now(KST), args.practice_date, args.one_share_date,
                              short=args.accept_short_trial)
     if args.action == 'revoke':
-        return revoke(Config(), lambda: datetime.now(KST))
+        revoke(Config(), lambda: datetime.now(KST))
+        return announce('신규 매수 승인을 해제했습니다. 보유한 주식의 매도는 계속합니다.')
     if args.action in ('acknowledge', 'manual'):
         interactive()
         from tools.swing_live_kis import KisBroker
@@ -1805,7 +1825,13 @@ def main(argv=None):
         with (cfg.root/'run.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             review = acknowledge if args.action == 'acknowledge' else manual
-            return review(cfg, KisBroker(cfg.ticker), lambda: datetime.now(KST))
+            try:
+                broker = KisBroker(cfg.ticker)
+            except (OSError, ValueError) as exc:
+                if not retryable_inquiry(exc):
+                    raise
+                raise SystemExit(NO_LOGIN) from None
+            return review(cfg, broker, lambda: datetime.now(KST))
     width = args.emergency_stop_pct
     if width is not None and not 0 < width < 30:
         parser.error('비상 손절은 0보다 크고 30보다 작아야 합니다.')
@@ -1841,10 +1867,15 @@ def main(argv=None):
         try:
             broker = KisBroker(cfg.ticker)
         except (OSError, ValueError) as exc:
-            if args.action == 'prepare' and retryable_inquiry(exc):
+            if not retryable_inquiry(exc):
+                raise
+            if args.action == 'prepare':
                 return os.EX_TEMPFAIL
-            raise
-        return confirm(cfg, broker, policy, clock=clock, action=args.action, share=share)
+            raise SystemExit(NO_LOGIN) from None
+        done = confirm(cfg, broker, policy, clock=clock, action=args.action, share=share)
+        if args.action != 'approve':
+            return done
+        return announce(f'{policy.upper()} · {"계좌 전체" if share == 100 else f"계좌의 {share}%"} 상시 승인을 기록했습니다. {done}부터 적용됩니다.')
     if args.live == (args.practice_amount is not None) or args.practice_amount is not None and args.practice_amount <= 0:
         parser.error('연습은 --practice-amount 금액, 실전은 --live 중 하나만 지정해 주십시오.')
     now = clock()

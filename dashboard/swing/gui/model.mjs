@@ -616,6 +616,7 @@ const buyStops={
   PNL_UNKNOWN:['이전 거래일까지의 손익을 확인하지 못했습니다.','PC에서 지난 거래 기록을 확인하십시오.'],
   MISSING:['새 매수가 열려 있는지 기록이 없어 확인하지 못했습니다.','PC에서 주문 프로그램의 상태를 확인하십시오.'],
   UNKNOWN:['매수를 멈춘 이유 중에 이 화면이 모르는 것이 있습니다.','PC에서 주문 프로그램의 상태를 확인하십시오.'],
+  REBASED:['오늘 거래소 기준가가 어제 종가와 크게 다릅니다(증자·분할 가능). 새로 사지 않습니다.'],
   REVIEWED:['정지를 확인하고 푼 날이라 오늘은 새로 사지 않습니다.'],
   DATE:['오늘은 새로 사지 않기로 정한 날입니다.'],
   MA200:['전 거래일 종가가 200일 평균보다 높지 않아 오늘은 새로 사지 않습니다.'],
@@ -628,7 +629,7 @@ const buyStops={
 // The card with amounts reads these two from the limits. A reader without amounts has only the word.
 const lossStops={TOTAL_LOSS:'누적 손실 한도에 닿아 더는 새로 사지 않습니다.',DAY_LOSS:'하루 손실 한도에 닿아 오늘은 새로 사지 않습니다.'};
 // Reasons that end the buying of the whole day, as the executor wrote them. A buying step still to come is then not waiting.
-const ends=new Set(['HOLD_ONLY','EXITED','SELLING','DAY_LOSS','TOTAL_LOSS','DATE','REVIEWED','MA200','MA200_UNKNOWN','DECISION']);
+const ends=new Set(['HOLD_ONLY','EXITED','SELLING','DAY_LOSS','TOTAL_LOSS','DATE','REVIEWED','REBASED','MA200','MA200_UNKNOWN','DECISION']);
 export const doneBuying=s=>!!s?.buyBlocks?.some(k=>ends.has(k));
 function buyStop(s) {
   if(s?.mode!=='LIVE' && s?.mode!=='DRY_RUN' || s.halt) return {tasks:[],calm:null,text:null,loss:null,any:false};

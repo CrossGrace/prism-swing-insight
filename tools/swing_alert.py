@@ -38,7 +38,7 @@ CRITICAL = frozenset(('live', 'live.halt', 'live.limit', 'live.order', 'live.rec
 SESSION_ONLY = frozenset(('live.feed', 'live.stale', 'live.executor', 'live.reconcile_pending', 'live.unmanaged',
                           'live.foreign'))
 # One day's record. It is sent once that day, and its absence is not a recovery.
-ONCE = frozenset(('preflight', 'daily.review', 'daily.read', 'live.unsold', 'live.unseen'))
+ONCE = frozenset(('preflight', 'daily.review', 'daily.read', 'live.unsold', 'live.unseen', 'live.rebased'))
 # Critical while real shares or orders are open, because nothing can sell them. Without any it can wait its turn.
 WHILE_HELD = frozenset(('live.feed', 'live.executor', 'health.calendar'))
 FEED_LOST = 'OCI 실시간 시세가 끊겼습니다. 시세가 돌아올 때까지 자동 매수와 매도를 하지 못합니다.'
@@ -271,6 +271,14 @@ def tested(state, at):
         if event['kind'] == 'test':
             return True
     return None
+
+
+def announce(text, at):
+    """Tell the phone what somebody just typed on this PC. It is no fault and leaves no record that tested() would read."""
+    try:
+        return channel() is None and ops_alert.send_ops_alert_sync(clean(title(at)+'\n'+text)) is True
+    except Exception:
+        return False
 
 
 def unit_state(unit, *names):
@@ -575,6 +583,9 @@ def executor(at, trading):
             found['live.rejected'] = name+'의 매수 주문이 여러 번 거절되거나 증권사에 접수되지 않아 오늘 신규 매수를 멈췄습니다. 매도는 계속합니다.'
         if 'MA200_UNKNOWN' in data.get('buyBlocks', []):
             found['live.average'] = name+'가 200일 평균을 계산할 자료가 모자라거나 오래돼 오늘은 새로 사지 않습니다. 매도는 계속합니다.'
+        if 'REBASED' in data.get('buyBlocks', []):
+            found['live.rebased'] = '오늘 거래소 기준가가 어제 종가와 크게 다릅니다(증자·분할 가능). '+name+'가 새로 사지 않습니다.'+(
+                ' 보유 주식의 손익은 실제와 다르게 계산될 수 있으니 증권사 앱에서 확인하십시오.' if (data['position'] or {}).get('qty') else '')
         if trading and 'FOREIGN_ORDER' in data.get('buyBlocks', []):
             found['live.foreign'] = (name+'가 내지 않은 주문이 증권사에 남아 있거나 읽을 수 없어 신규 매수를 멈췄습니다. 보유분 매도는 계속합니다. '
                                      '직접 내신 주문이면 취소하십시오. 체결되면 보유 수량이 달라져 매도까지 멈춥니다.')
