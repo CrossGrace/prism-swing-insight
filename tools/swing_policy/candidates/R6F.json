@@ -1,0 +1,18 @@
+{
+ "contract": "swing-policy-v2",
+ "id": "R6F",
+ "parent": "R5F",
+ "tickers": ["010060", "005850", "005930"],
+ "createdAt": "2026-12-25T12:00:00+09:00",
+ "rules": {
+  "distances": "range",
+  "multiples": [1.127, 1.405, 1.743, 2.18, 2.735, 3.421],
+  "weights": [10, 10, 10, 10, 10],
+  "stopMultiple": null,
+  "stopFrom": null,
+  "holdDays": 10,
+  "ma200": true,
+  "sixthIsStop": true
+ },
+ "note": "R6 후보이며 아직 정하지 않았습니다. R5F의 계산식 간격으로 다섯 번만 사고 여섯 번째 가격에 닿으면 모두 팔며, 전날 종가가 200거래일 평균보다 높은 날에만 삽니다."
+}

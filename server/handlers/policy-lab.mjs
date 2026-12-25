@@ -9,8 +9,10 @@ import {paperState} from './selected-paper.mjs';
 import {registry} from './watch-summary.mjs';
 
 const REFERENCE='R5', FIXED='R5F';      // the live policy and the fixed distances it has to beat
-const period=(from,to,{days,net,drawdown,count,winRate,avgWin,avgLoss,payoff,open,stopped})=>
-  ({from,to,days,net,drawdown,count,winRate,avgWin,avgLoss,payoff,open,stopped});
+// `idle` counts the days without a morning plan or without the prices a formula needs. They never buy.
+const NOTHING=['NO_PLAN','NO_RANGE','NO_MEAN'];
+const period=(from,to,{days,net,drawdown,count,winRate,avgWin,avgLoss,payoff,open,stopped},idle)=>
+  ({from,to,days,idle,net,drawdown,count,winRate,avgWin,avgLoss,payoff,open,stopped});
 
 function read(file,ticker) {
   const db=new DatabaseSync(file,{readOnly:true,timeout:1000});
@@ -33,7 +35,7 @@ async function reference(root,ticker,today,now) {
   const fills=(book?.fills??[]).filter(fill=>fill.date<=to).reverse();
   const plan=await todayPlan(join(dirname(root),'prism-r5'),ticker,today,now,()=>null);
   return {days,fills,forward:to?period(days[0].date,to,{...tally(days.map(day=>day.net),fills),
-    open:days.at(-1).shares>0,stopped:fills.some(fill=>fill.reason==='TOTAL_LOSS')}):null,
+    open:days.at(-1).shares>0,stopped:fills.some(fill=>fill.reason==='TOTAL_LOSS')},days.filter(day=>day.decisionStatus==='MISSING').length):null,
     next:plan.state==='ok'?{date:today,first:plan.stages[0].level,last:plan.stages[5].level,allow:plan.status==='ALLOW',
       reason:plan.status==='ALLOW'?null:'AI_WAIT'}:plan.state==='missing'?{reason:'MORNING'}:null};
 }
@@ -70,11 +72,11 @@ export async function policyLab(root,query,now=Date.now()) {
     books.set(id,days.filter(day=>day.phase==='forward'));
     const part=name=>{
       const rows=days.filter(day=>day.phase===name);
-      return rows.length?period(rows[0].date,rows.at(-1).date,rows.at(-1).total):null;
+      return rows.length?period(rows[0].date,rows.at(-1).date,rows.at(-1).total,rows.filter(row=>NOTHING.includes(row.plan.reason)).length):null;
     };
-    const last=days.at(-1), next=last?.next;
+    const next=days.at(-1)?.next;
     // Without a run for the newest close the plan on file belongs to a day that is over.
-    return {...base,lookback:part('lookback'),forward:part('forward'),next:next && next.date>=today?next:null,
+    return {...base,lookback:part('lookback'),forward:part('forward'),next:rules.distances==='ai'?{reason:'MORNING'}:next && next.date>=today?next:null,
       revised:days.filter(day=>day.revision>1).length};
   });
   // The live policy and the formula it has to beat always stand first.

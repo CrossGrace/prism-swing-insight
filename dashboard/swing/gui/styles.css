@@ -396,7 +396,7 @@ button.header-status { display:flex; align-items:center; gap:9px; min-width:0; m
 .result-table th small { display:block; font-weight:450; }
 .result-table thead th { font-size:12px; font-weight:600; color:var(--sub); }
 .result-table td:nth-child(2) { font-weight:700; }
-.lab-policy { margin-top:18px; padding-top:14px; border-top:1px solid var(--line); }
+.lab-policy { margin-top:12px; padding-top:4px; border-top:1px solid var(--line); }
 .research-now,.research-verdict { font-weight:650; color:var(--ink); }
 .chips button { min-height:36px; padding:4px 11px; border-radius:18px; font-size:13px; }
 .note-list article { padding:12px 0; border-bottom:1px solid var(--line); }
@@ -416,6 +416,7 @@ button.header-status { display:flex; align-items:center; gap:9px; min-width:0; m
   .result-table th { grid-column:1/-1; display:flex; flex-wrap:wrap; gap:0 8px; align-items:baseline; font-size:14px; }
   .result-table td::before { content:attr(data-label); display:block; color:var(--sub); font-size:11px; font-weight:400; }
   .result-table td:last-child,.result-table td:nth-last-child(2) { grid-column:span 2; }
+  .lab-policy .result-table td:last-child { grid-column:1/-1; }
 }
 
 /* Research record: start */

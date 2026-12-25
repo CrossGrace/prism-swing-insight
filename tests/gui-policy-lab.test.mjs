@@ -144,11 +144,28 @@ test('the section starts with R5 next to R5F and says what cannot be judged yet'
   assert.deepEqual([first[2],first[3],first[4]],['1건','아침에 정함','2일 · 26.12.28 ~ 26.12.29']);
   assert.deepEqual(second.slice(1),['-0.50%','1건','-5.63% ~ -17.11%','2일 · 26.12.28 ~ 26.12.29']);
   const fixed=cells(tables[2]);
-  assert.deepEqual(fixed[0],['되돌려 본 기간참고','-4.00%','58.30% · 12건','1.00%','-2.00%','0.50','9.00%','보유 없음','70일 · 26.12.24 ~ 26.12.24']);
-  assert.deepEqual(fixed[1].slice(0,6),['등록 뒤근거','-0.50%','0.00% · 1건','없음','-1.20%','없음']);
+  assert.deepEqual(fixed[0],['되돌려 본 기간참고','-4.00%','58.3% · 12건','1.00%','-2.00%','0.50','9.00%','보유 없음','70일 · 26.12.24 ~ 26.12.24']);
+  assert.deepEqual(fixed[1].slice(0,6),['등록 뒤근거','-0.50%','0.0% · 1건','없음','-1.20%','없음']);
   assert.match(content.shown,/시세가 바로잡혀 다시 계산한 날 1일/);
-  assert.match(content.shown,/R5F-5 설명.*다음 매수 간격 · 미확인.*등록 뒤 · 아직 계산한 거래일이 없습니다/s);
+  const cards=content.all().filter(el=>el.className==='lab-policy');
+  assert.deepEqual(cards.map(el=>[el.children[0].textContent.trim(),el.open]),[['지금 실전 정책 (R5) 첫 실전일부터 '+cells(tables[1])[0][1]+' · 1건',true],
+    ['계산식 간격 (R5F) 등록 뒤 -0.50% · 1건 · 참고 -4.00%',true],['계산식 간격 · 다섯 번만 (R5F-5) 등록 뒤 계산 전',false]]);
+  assert.match(cards[2].textContent,/R5F-5 설명.*다음 매수 간격 · 미확인.*등록 뒤 · 아직 계산한 거래일이 없습니다/s);
   assert.equal(content.all().filter(el=>['button','input','select','form'].includes(el.tag)).length,0);
+});
+
+test('both R6 candidates are named as candidates and days without a plan are counted',async t=>{
+  const ticker='010060', rows=['NO_PLAN','NO_PLAN','BELOW_MEAN'].map((reason,i)=>['2026-12-2'+(i+2),{date:'2026-12-2'+(i+2),phase:'lookback',
+    plan:{...plan,reason},total:{...none,days:i+1},next:null}]);
+  const root=await store(t,[['R5','ai',[ticker]],['R6F','range',all],['R6A','ai',[ticker]]],[]);
+  const db=new DatabaseSync(join(root,'../prism-swing-policy/policy.sqlite3'));
+  for(const [day,body] of rows) db.prepare("INSERT INTO lab VALUES('R6A',?,?,1,?)").run(ticker,day,JSON.stringify(body));
+  db.close();
+  const {body}=await ask(root,ticker), r6=body.policies.find(p=>p.id==='R6A');
+  assert.deepEqual([r6.lookback.days,r6.lookback.idle,r6.next],[3,2,{reason:'MORNING'}]);
+  const text=(await draw(t,body)).textContent;
+  assert.match(text,/R6 후보 · 계산식 \(R6F\)/);
+  assert.match(text,/R6 후보 · AI 간격 \(R6A\)\s*등록 뒤 계산 전 · 참고 거래 없음.*3일 · 26\.12\.22 ~ 26\.12\.24 · 계획이나 자료가 없어 쉰 날 2일/s);
 });
 
 test('no trades, no days, no store and a failed read are four different texts',async t=>{
