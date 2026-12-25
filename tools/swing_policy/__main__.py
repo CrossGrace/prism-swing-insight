@@ -168,7 +168,7 @@ def run_shadow(db, days, at):
 
 
 def dispatch(args, at, root):
-    require(not getattr(args, 'live', False), 4, '실전 연결 전입니다.')
+    require(not getattr(args, 'live', False), 4, '실전 승인은 prism-swing live approve 로 합니다.')
     require(getattr(args, 'ticker', '010060') == '010060')
     if hasattr(args, 'id'):
         require(ID.fullmatch(args.id))

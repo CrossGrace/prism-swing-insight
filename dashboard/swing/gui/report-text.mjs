@@ -51,10 +51,10 @@ export const measures=[
 
 // 12월 28일부터 고르실 수 있는 네 가지. 숫자는 report-data.mjs의 choices에 있습니다. 어느 방식이 승인되어 있어도 참인 말만 적습니다.
 export const choices=[
-  {id:'R5',name:'R5',phrase:'R5에 돈을 모두 쓰는 것',todo:'R5를 승인합니다. 돈은 그대로 둡니다.'},
-  {id:'R5_50',name:'R5 · 절반',phrase:'R5에 절반만 쓰는 것',todo:'R5를 “계좌의 50%”로 승인합니다. 또는 R5를 승인하고 돈의 절반을 다른 계좌로 옮깁니다.'},
-  {id:'R7',name:'R7',phrase:'R7에 돈을 모두 쓰는 것',todo:'R7을 승인합니다. 돈은 그대로 둡니다.'},
-  {id:'R7_75',name:'R7 · 4분의 3',phrase:'R7에 4분의 3만 쓰는 것',todo:'R7을 “계좌의 75%”로 승인합니다. 또는 R7을 승인하고 돈의 4분의 1을 다른 계좌로 옮깁니다.'},
+  {id:'R5',name:'R5',phrase:'R5에 돈을 모두 쓰는 것',todo:'R5를 승인합니다. 돈은 그대로 둡니다.',command:'prism-swing live approve r5'},
+  {id:'R5_50',name:'R5 · 절반',phrase:'R5에 절반만 쓰는 것',todo:'R5를 “계좌의 50%”로 승인합니다. 또는 R5를 승인하고 돈의 절반을 다른 계좌로 옮깁니다.',command:'prism-swing live approve r5 50'},
+  {id:'R7',name:'R7',phrase:'R7에 돈을 모두 쓰는 것',todo:'R7을 승인합니다. 돈은 그대로 둡니다.',command:'prism-swing live approve r7'},
+  {id:'R7_75',name:'R7 · 4분의 3',phrase:'R7에 4분의 3만 쓰는 것',todo:'R7을 “계좌의 75%”로 승인합니다. 또는 R7을 승인하고 돈의 4분의 1을 다른 계좌로 옮깁니다.',command:'prism-swing live approve r7 75'},
 ];
 
 // 규칙은 tools/r5_session.py와 tools/swing_live_r7.py에 있습니다. 시험이 이 문장과 견줍니다.

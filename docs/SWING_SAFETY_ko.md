@@ -26,6 +26,7 @@ SK하이닉스(000660)·한화솔루션(009830)·현대모비스(012330)는 연�
 ## 사용자가 직접 하는 확인
 
 아래는 WSL의 `python -B -m tools.swing_live_executor` 뒤에 오는 명령입니다. 실계좌 승인은 사용자가 직접 입력하며 서버와 대시보드에서는 승인할 수 없습니다. 문서의 명령을 설치나 시험 목적으로 자동 실행하지 않습니다.
+`approve`, `revoke`, `manual`, `acknowledge`는 `prism-swing live …`로도 쓸 수 있습니다. 승인은 `prism-swing live approve r5 50`처럼 적습니다.
 
 | 명령 | 동작 |
 |---|---|

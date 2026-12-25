@@ -3,4 +3,8 @@ set -eu
 PRISM_SWING_CWD=$PWD
 export PRISM_SWING_CWD
 cd "$(dirname "$(readlink -f "$0")")/../.."
+if [ "${1-}" = live ]; then
+    shift
+    exec python3 -B -m tools.swing_live_command "$@"
+fi
 exec python3 -B -m tools.swing_policy "$@"

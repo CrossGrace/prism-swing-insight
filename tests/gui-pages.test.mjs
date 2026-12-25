@@ -159,8 +159,8 @@ test('operating records open by themselves when something is wrong, and alerts n
   const calm=draw(run());
   assert.equal(fold(calm).open,false);
   assert.match(calm.shown,/운영 기록과 승인.*상시 승인 기록 · 당일 금액 확정/s);
-  assert.doesNotMatch(calm.shown,/swing_live_executor revoke/);
-  assert.match(calm.textContent,/swing_live_executor revoke/);
+  assert.doesNotMatch(calm.shown,/prism-swing live revoke/);
+  assert.match(calm.textContent,/prism-swing live revoke/);
   const consent=change=>evidence({consent:{...evidence().consent,...change}});
   for(const [change,text] of [[{evidence:consent({event:'INVALIDATED',reason:'REVOKED'})},/승인 무효 · 사용자 해제/],
     [{evidence:consent({event:'INVALIDATED',reason:'TOTAL_LOSS'})},/승인 무효 · 누적 손실 도달/],[{evidence:evidence({consent:missing})},/승인 기록 미확인/],
