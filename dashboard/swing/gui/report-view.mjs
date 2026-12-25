@@ -184,12 +184,14 @@ export function renderReport(ui,ticker) {
     add(box,'h3',name);
     live(add(box,'div'),draw);
   }
-  const lead=(box,text)=>add(box,'p',text,'rp-lead'), each=(ids,text)=>ids.map(id=>nameOf(id)+' '+text(id)).join(', ');
+  const lead=(box,text)=>add(box,'p',text,'rp-lead'), each=(ids,text)=>ids.map(id=>nameOf(id)+'('+text(id)+')').join(', ');
   const rowsOf=(ids,more)=>ids.map(id=>({id,name:nameOf(id),...more(id)}));
   const three=main.filter(id=>!hollow.includes(id)), least=(ids,value)=>ids.reduce((a,b)=>value(b)<value(a)?b:a);
 
   question('1년을 하면 어떻게 끝날까?',(box,d)=>{
-    lead(box,'계좌 100개로 1년을 시작하면 10%를 잃고 멈추는 계좌는 '+each(main,id=>Math.round(d[id].hit)+'개')+'입니다.');
+    // Rounded the way the picture rounds, so that both say the same number.
+    const stopped=({win,flat,loss,hit})=>charts.hundred([win,flat,loss-hit,hit])[3];
+    lead(box,'계좌 100개로 1년을 시작하면 10%를 잃고 멈추는 계좌는 '+each(main,id=>stopped(d[id])+'개')+'입니다.');
     const grid=add(box,'div',null,'rp-people');
     for(const id of main) charts.people(ui,grid,{id,name:nameOf(id),line:d[id]});
     const negative=main.filter(id=>d[id].median<0).length;
@@ -199,7 +201,7 @@ export function renderReport(ui,ticker) {
 
   question('얼마나 위험할까?',(box,d)=>{
     const all=[...main,...Object.keys(variants)].filter(id=>d[id]), safest=least(all,id=>d[id].hit), risky=least(all,id=>-d[id].hit);
-    lead(box,'왼쪽 위일수록 덜 위험하고 보통의 1년이 낫습니다. 멈출 확률은 '+nameOf(safest)+' '+pct(d[safest].hit)+'부터 '+nameOf(risky)+' '+pct(d[risky].hit)+'까지입니다.');
+    lead(box,'왼쪽 위일수록 덜 위험하고 보통의 1년이 낫습니다. 멈출 확률은 '+nameOf(safest)+'('+pct(d[safest].hit)+')부터 '+nameOf(risky)+'('+pct(d[risky].hit)+')까지입니다.');
     charts.riskMap(ui,box,{points:all.map(id=>({id,name:nameOf(id),x:d[id].hit,y:d[id].median,main:main.includes(id),
       detail:['멈출 확률 '+pct(d[id].hit),'보통의 1년 '+signed(d[id].median),'주식에 들어간 돈 '+pct(d[id].money)]}))});
     const sizes=report.sizes[group], points=[...sizes.R5].sort((a,b)=>a.k-b.k), small=points[0], full=points.find(p=>p.k===1), other=sizes.R7.find(p=>p.k===1);
@@ -209,7 +211,7 @@ export function renderReport(ui,ticker) {
 
   question('언제 시작하느냐에 따라 다를까?',(box,d)=>{
     const span=(id,key)=>{ const values=d[id][key].filter(known); return [Math.min(...values),Math.max(...values)]; };
-    lead(box,'크게 다릅니다. 시작한 달에 따라 멈출 확률이 '+each(three,id=>span(id,'hitByStart').map(share).join('~'))+'였습니다.');
+    lead(box,'크게 다릅니다. 시작한 달에 따라 멈출 확률의 가장 낮은 값과 가장 높은 값은 '+each(three,id=>span(id,'hitByStart').map(share).join('~'))+'입니다.');
     charts.startLines(ui,box,{months:report.starts,rows:rowsOf(three,id=>({values:d[id].hitByStart})),title:'시작한 달마다 멈출 확률',zero:false});
     lead(box,'1년 평균 결과가 이익이었던 시작 달은 '+report.starts.length+'달 가운데 '+each(three,id=>d[id].yearByStart.filter(n=>n>0).length+'달')+'입니다.');
     charts.startLines(ui,box,{months:report.starts,rows:rowsOf(three,id=>({values:d[id].yearByStart})),title:'시작한 달마다 1년 평균 결과',zero:true});
@@ -232,7 +234,7 @@ export function renderReport(ui,ticker) {
     lead(box,'하루에 보통 '+report.ladder.range+'% 움직이는 종목의 예입니다. 끝까지 내려가면 계좌에서 주식이 차지하는 몫은 '+each(main,id=>total(id)+'%')+'입니다.');
     const grid=add(box,'div',null,'rp-ladders');
     for(const id of main) ladder(grid,id,false);
-    lead(box,'파는 날은 첫 매수부터 거래일로 셉니다. 그 전에 맨 아래 선에 닿으면 바로 모두 팝니다.');
+    lead(box,'파는 날은 산 날부터 거래일로 셉니다. 그 전에 맨 아래 선에 닿으면 바로 모두 팝니다.');
     charts.timeline(ui,box,{rows:rowsOf(main,()=>({}))});
   });
 
@@ -249,10 +251,10 @@ export function renderReport(ui,ticker) {
   });
 
   question('세 종목에 나누면?',box=>{
-    const rows=report.three[group], names={'R5형':'R5와 같은 방식','처음 30%·그 뒤 5%':'처음 30%, 그 뒤 5%씩'};
+    const rows=report.three[group], kinds={'R5형':['R5','R5와 같은 방식'],'처음 30%·그 뒤 5%':['R7_30','처음 30%, 그 뒤 5%씩']};
     const less=rows.filter(row=>row.thirds.hit<row.one.hit).length;
     lead(box,'같은 돈을 세 종목에 1/3씩 나누면 '+rows.length+'가지 방식 가운데 '+less+'가지에서 멈출 확률이 줄었습니다.');
-    charts.pairs(ui,box,{rows:rows.map(row=>({id:row.id,name:names[row.id]??row.id,a:row.one.hit,b:row.thirds.hit})),from:'한 종목',to:'세 종목에 1/3씩',unit:'%'});
+    charts.pairs(ui,box,{rows:rows.map(row=>({id:kinds[row.id]?.[0],name:kinds[row.id]?.[1]??row.id,a:row.one.hit,b:row.thirds.hit})),from:'한 종목',to:'세 종목에 1/3씩',unit:'%'});
     add(box,'small','하루가 끝난 값으로 잰 확률이라 위의 다른 그림과 조금 다릅니다.');
   });
 
