@@ -26,16 +26,13 @@ REPLAY = HOME.parent/'prism-pointb-pattern-20261219'/'loops'
 REGISTRY = HOME/'symbols.json'
 LEGACY_FILES = frozenset({'prices.sqlite', 'legacy.sqlite', 'reference.sqlite', 'records.tar.gz'})
 BACKUP_FILES = LEGACY_FILES | {'ledger.tar.gz', 'flows.sqlite', 'minutes.sqlite'}
-# Stores of DB1 that exist only after the first run of their collector.
-LATER_FILES = frozenset(name+'.sqlite' for name in BORN)
+# Stores that exist only after the first run of their collector: those of DB1 and the policies of tools.swing_policy.
+LATER_FILES = frozenset(name+'.sqlite' for name in [*BORN, 'policy'])
 # Text files of other jobs, copied as they are. The set also goes to a disk without private permissions: add only
 # folders without a key, an approval, an account amount or an order.
 NIGHT = Path.home()/'prism-night'
 COPIED = {'state': ('prism-r5', 'prism-kis-titles', 'prism-display-fred'), 'night': ('results', 'cards')}
 TEXT = {'.json', '.md', '.py', '.mjs', '.txt'}
-
-# The policies of tools.swing_policy and their paper results. The store is not part of DB1.
-LATER_FILES |= {'policy.sqlite'}
 
 
 def read(path):

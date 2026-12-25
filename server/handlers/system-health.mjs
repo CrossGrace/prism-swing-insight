@@ -78,7 +78,7 @@ const penny=['034830','012800','009270'];
 // Same ids and names as CLOSE_JOBS in tools/swing_health.py.
 export const jobNames={'swing-evening':'야간 연구','oci-feed':'OCI 시세','oci-report':'OCI 마감 보고','oci-flows':'OCI 수급',
   'db1-close':'DB1 마감','db1-feed':'DB1 시세 기록','company-filings':'공시·실적','db1-gather':'DB1 지표·뉴스·AI 결정',
-  'symbol-days':'하루 요약','offsite-backup':'D드라이브 사본'};
+  'symbol-days':'하루 요약','policy-lab':'나란히 모의','offsite-backup':'D드라이브 사본'};
 export function grouped(body,oci,trading){
   const {rows,calendar}=body, groups=new Map();
   function add(id,state,label,row,at){
@@ -142,7 +142,6 @@ export function grouped(body,oci,trading){
   if(body.stale||body.calendarUnknown)add('stale','unknown','점검 시각 또는 거래일 미확인',null,body.at);
   return [...groups.values()].sort((a,b)=>priority.indexOf(a.state)-priority.indexOf(b.state));
 }
-jobNames['policy-lab']='나란히 모의';
 
 // Match tools/kis_titles.py for the three daily symbols only.
 const titleWords={'010060':['oci','폴리실리콘'],'005850':['에스엘','자동차부품','헤드램프'],'005930':['삼성전자','반도체']};

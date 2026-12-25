@@ -359,10 +359,9 @@ def local(port, path, **params):
 
 
 CLOSE_JOBS = {'swing-evening': '야간 연구', 'oci-feed': 'OCI 시세', 'oci-report': 'OCI 마감 보고',
-              'policy-lab': '나란히 모의',
               'oci-flows': 'OCI 수급', 'db1-close': 'DB1 마감', 'db1-feed': 'DB1 시세 기록',
               'company-filings': '공시·실적', 'db1-gather': 'DB1 지표·뉴스·AI 결정',
-              'symbol-days': '하루 요약', 'offsite-backup': 'D드라이브 사본'}
+              'symbol-days': '하루 요약', 'policy-lab': '나란히 모의', 'offsite-backup': 'D드라이브 사본'}
 
 
 def services():
