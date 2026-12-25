@@ -253,16 +253,16 @@ def last_live(root, day, *, warnings=None):
         book = live_book if data['mode'] == LIVE else f"{PRACTICE}/{policy}"
 
         def record(state):
-            # An order can be closed after the last status, by a review or by the next session. The ledger answers for an
-            # order only if it has it. Trades by hand can be recorded later as well. Otherwise the position stays as the
-            # running version wrote it.
-            listed = data['openOrders']
-            if isinstance(listed, list) and all(o.get('id') in state.orders for o in listed):
-                listed = [dict(id=o.id, state=o.state) for o in state.open()]
-            held, booked = data['position'], [e['at'] for e in ledger.events if e['book'] == live_book and e['type'] == 'manual']
-            if booked and booked[-1] > data['at']:
-                held = state.position and {k: state.position[k] for k in ('qty', 'avg', 'stage')}
-            return check_prior_halts(root, dict(data, position=held, openOrders=listed), state)
+            # The next morning or a review can finish the orders of a day after its last status. Then the ledger answers,
+            # unless the status shows an order that it does not have.
+            finished = any(e['book'] == live_book and e['type'] in ('fill', 'closed', 'manual')
+                           and datetime.fromisoformat(e['at']) > datetime.fromisoformat(data['at']) for e in ledger.events)
+            listed, held = data['openOrders'], state.position
+            if not finished or not isinstance(listed, list) or any(o.get('id') not in state.orders for o in listed):
+                return check_prior_halts(root, data, state)
+            return check_prior_halts(root, dict(
+                data, position=held and {k: held[k] for k in ('qty', 'avg', 'stage')},
+                openOrders=[dict(id=o.id, state=o.state) for o in state.open()]), state)
         try:
             ledger = Ledger(folder, book, lambda: None)
         except Stopped:

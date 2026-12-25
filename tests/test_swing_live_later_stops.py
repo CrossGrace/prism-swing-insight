@@ -351,6 +351,7 @@ def test_the_ledger_answers_only_for_an_order_that_it_has(market, monkeypatch, k
     assert ids and ids == [o.id for o in ex.s.open()]
     if known == 'open':
         ids = ids[1:]
+    market.now += timedelta(seconds=1)
     for i in ids:
         ex.ledger.log('closed', id=i, state='cancelled', reason='EXPIRED')
     if known is False:                  # the ledger was lost with this order in it
@@ -362,6 +363,36 @@ def test_the_ledger_answers_only_for_an_order_that_it_has(market, monkeypatch, k
     past = last_live(ex.cfg.root, later)
     assert reconcile((0, 0), 0, past, later)[0] is passes
     assert bool(past['openOrders']) is not passes
+
+
+@pytest.mark.parametrize('held', [False, True])
+def test_orders_that_ended_while_the_pc_was_off_do_not_stop_the_buys_for_good(market, monkeypatch, held):  # noqa: F811
+    """The next morning finishes them in the ledger. Without a session that day, no new status replaced the old one."""
+    if held:        # the sale fills completely
+        ex = holding(market, monkeypatch)
+        market.tick(ex, 148000)
+        market.quote(RESTING)
+        ex.publish(None, market.now)
+        market.quote(148000)
+        assert ex.s.qty == 41 and not ex.broker._sync()['qty']
+    else:           # the buys expire
+        ex, _ = fake_live(market, monkeypatch, R4)
+        ex.tick()
+        assert len(ex.s.open(BUY)) == 6
+    day = ex.day
+    with pytest.raises(AssertionError):         # as long as nothing has finished them, they are a difference
+        flat(ex, day)
+    monkeypatch.setattr(live, 'preflight', lambda *args: False)
+    nxt = tomorrow(market, ex)
+    for _ in range(60):
+        market.tick(nxt)
+    assert not nxt.s.session and not live.exposed(ex.cfg.root, nxt.day, market.clock)
+    for days in (1, 2, 7):
+        flat(ex, (market.now+timedelta(days=days)).date().isoformat())
+
+
+def flat(ex, day):
+    assert reconcile((0, 0), 0, last_live(ex.cfg.root, day), day)[0] is True
 
 
 # 4. The user traded in the broker's app: `manual` records those fills, `acknowledge` releases the halt
@@ -494,3 +525,35 @@ def test_manual_needs_a_terminal(monkeypatch):
     monkeypatch.setattr('sys.stdin.isatty', lambda: False, raising=False)
     with pytest.raises(SystemExit):
         live.main(['manual'])
+
+
+# Several at once
+
+def test_a_sale_by_hand_that_rests_only_makes_the_exits_wait(market, monkeypatch):  # noqa: F811
+    ex = holding(market, monkeypatch)
+    back = ex.broker.orders
+    by_hand(ex, monkeypatch, side=SELL, qty=10, limit=170000, remaining=10, odd=False)
+    monkeypatch.setattr(ex.broker, '_sellable', lambda book: book['qty']-10)
+    wait(market, ex, 60)
+    assert not ex.s.halt and not sales(ex) and '묶여' in alert(market, ex, monkeypatch)
+    monkeypatch.setattr(ex.broker, 'orders', back)      # the user cancels it
+    monkeypatch.setattr(ex.broker, '_sellable', lambda book: book['qty'])
+    wait(market, ex, 6)
+    assert not ex.s.qty and [o.qty for o in sales(ex)] == [41]
+
+
+@pytest.mark.parametrize('changes,ours', [(dict(), False), (dict(side=None, limit=None, qty=None), True)])
+def test_a_lost_sale_beside_a_stranger(market, monkeypatch, changes, ours):  # noqa: F811
+    """The proof that the broker never got it goes on, unless the stranger could be that sale."""
+    ex = holding(market, monkeypatch)
+    by_hand(ex, monkeypatch, **changes)
+    sent = lose(ex, monkeypatch, accepted=False)
+    market.tick(ex, 148000)
+    wait(market, ex, 12)
+    assert len(sent) == 1 and not ex.s.halt
+    wait(market, ex, 60)
+    if ours:
+        assert ex.s.halt['reason'] == 'MISMATCH' and len(sent) == 1
+    else:
+        assert closings(ex.ledger) == [('not_submitted', 'NOT_LISTED')] and len(sent) == 2
+        assert not ex.s.qty and not ex.s.halt

@@ -741,6 +741,7 @@ class Executor:
         shows that it ended without another fill. Its shares may still be locked then.
         """
         s, lost = ledger.state, unanswered(ledger.state)
+        problems = [p for p in problems if p != 'FOREIGN_ORDER']        # contradicted() tells whether it may be ours
         free = s.qty-sum(o.rest for o in s.open(SELL) if o not in lost)
         agreed = holdings == (s.qty, free) if lost else holdings[0] == s.qty
         if ended:
@@ -842,10 +843,13 @@ class Executor:
         elif not s.unresolved and not (final or over) and sellable != free:
             problems.append('LOCKED' if sellable < free else 'SELLABLE')
         # An order placed by hand ends the buys. The exits go on while our own orders and the holdings are certain.
-        # After a buy that seemed lost, the stranger may be that buy.
+        # The stranger may also be an order of ours whose answer was lost.
         self.foreign = 'FOREIGN_ORDER' in problems
         noted = sorted(set(problems))
-        if noted == ['FOREIGN_ORDER'] and not s.unresolved and 'NOT_LISTED' not in s.hits:
+        lost = unanswered(s)+[s.orders[e['id']] for e in self.ledger.events
+                              if e['book'] == self.ledger.book and e.get('reason') == 'NOT_LISTED']
+        stranger = set() if any(lookalikes(self.ledger, rows, o) for o in lost) else {'FOREIGN_ORDER'}
+        if set(problems) <= stranger and not s.unresolved:
             problems = []
         self.mark_reconcile(False if problems else None if s.unresolved else True)
         self.sellable = sellable
@@ -861,7 +865,7 @@ class Executor:
             if reason in problems:
                 self.halt(reason)
         limit = UNCLEAR_LIMIT if 'ORDER_UNSEEN' in problems else self.cfg.mismatch_wait
-        if self.suspect and not set(problems) <= WAITS and seconds(now, self.suspect[1]) >= limit:
+        if self.suspect and not set(problems) <= WAITS | stranger and seconds(now, self.suspect[1]) >= limit:
             self.halt('MISMATCH')
 
     def pnl(self, price):
