@@ -11,7 +11,7 @@ from urllib.request import build_opener, HTTPRedirectHandler
 
 from mi_service.dbv1.core import Fault, Store, check, shift, stamp
 from mi_service.dbv1.intake import preserve
-from mi_service.dbv1.kis_receipt import SYMBOL, _insert_page, _rows
+from mi_service.dbv1.kis_receipt import SYMBOL, TRADED, _insert_page, _rows
 from mi_service.dbv1.market import materialize
 from mi_service.store import backup, decode, digest, encode, local_day
 from mi_service.kis_collector import SessionCalendar
@@ -45,7 +45,7 @@ def _check_close(body, auction):
     """Keep the three independent close checks identifiable without logging prices."""
     rows = body.get('output2') if isinstance(body, dict) else None
     check(isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
-          and rows[0].get('flng_cls_code') == '00', 'CLOSE_DAILY_RESPONSE')
+          and rows[0].get('flng_cls_code') in TRADED, 'CLOSE_DAILY_RESPONSE')
     row = rows[0]
     price = row.get('stck_clpr')
     check(_positive_integer(price) and price == auction.get('stck_prpr'), 'CLOSE_PRICE_MISMATCH')

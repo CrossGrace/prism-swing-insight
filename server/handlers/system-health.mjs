@@ -77,7 +77,8 @@ const penny=['034830','012800','009270'];
 
 // Same ids and names as CLOSE_JOBS in tools/swing_health.py.
 export const jobNames={'swing-evening':'야간 연구','oci-feed':'OCI 시세','oci-report':'OCI 마감 보고','oci-flows':'OCI 수급',
-  'db1-close':'DB1 마감','db1-feed':'DB1 시세 기록','company-filings':'공시·실적','symbol-days':'하루 요약','offsite-backup':'D드라이브 사본'};
+  'db1-close':'DB1 마감','db1-feed':'DB1 시세 기록','company-filings':'공시·실적','db1-gather':'DB1 지표·뉴스·AI 결정',
+  'symbol-days':'하루 요약','offsite-backup':'D드라이브 사본'};
 export function grouped(body,oci,trading){
   const {rows,calendar}=body, groups=new Map();
   function add(id,state,label,row,at){

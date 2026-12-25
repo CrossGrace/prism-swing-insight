@@ -1,5 +1,6 @@
 import {actionNames,holdReturn,holdText,isArchived,lineName,paperLine,paperRuns,policyModelLabel,policyNotice,preferredPaperRuns,riskNames,selectionLoader} from './model.mjs';
 import {studies} from './research-notes.mjs';
+import {renderRecord,resultTable} from './research-record.mjs';
 
 const unknown='미확인';
 const num=(n,unit='')=>Number.isFinite(n)?n.toLocaleString('ko-KR',{maximumFractionDigits:2})+unit:unknown;
@@ -8,21 +9,12 @@ const won=n=>num(n,'원'), short=day=>day?day.slice(2).replaceAll('-','.'):unkno
 const tone=n=>n>0?'is-up':n<0?'is-down':'';
 
 // Win rate, average win, average loss and payoff stay apart. Zero trades have none of them.
-function resultTable(add,box,rows,last) {
-  const heads=['정책','수익률','승률 · 건수','평균 이익','평균 손실','손익비','최대 낙폭',last,'기간'];
-  const table=add(box,'table',null,'result-table');
-  const head=add(add(table,'thead'),'tr');
-  for(const name of heads) add(head,'th',name).setAttribute('scope','col');
-  const body=add(table,'tbody');
-  for(const r of rows) {
-    const line=add(body,'tr'), none=n=>n===null && Number.isFinite(r.count)?'없음':null;
-    const name=add(line,'th',r.name);
-    name.setAttribute('scope','row');
-    if(r.tag) add(name,'small',r.tag);
-    const cells=[[signed(r.net),tone(r.net)],[r.count===0?'0건':(Number.isFinite(r.winRate)?r.winRate.toFixed(1)+'%':unknown)+' · '+num(r.count,'건')],[none(r.avgWin)??pct(r.avgWin)],
-      [none(r.avgLoss)??pct(r.avgLoss)],[none(r.payoff)??num(r.payoff)],[pct(r.drawdown)],r.last,[short(r.from)+' ~ '+short(r.to)]];
-    cells.forEach(([text,cls],i)=>{ add(line,'td',text,cls).setAttribute('data-label',heads[i+1]); });
-  }
+function policyTable(add,box,rows,last) {
+  resultTable(add,box,['정책','수익률','승률 · 건수','평균 이익','평균 손실','손익비','최대 낙폭',last,'기간'],rows.map(r=>{
+    const none=n=>n===null && Number.isFinite(r.count)?'없음':null;
+    return {name:r.name,tag:r.tag,cells:[[signed(r.net),tone(r.net)],[r.count===0?'0건':(Number.isFinite(r.winRate)?r.winRate.toFixed(1)+'%':unknown)+' · '+num(r.count,'건')],[none(r.avgWin)??pct(r.avgWin)],
+      [none(r.avgLoss)??pct(r.avgLoss)],[none(r.payoff)??num(r.payoff)],[pct(r.drawdown)],r.last,[short(r.from)+' ~ '+short(r.to)]]};
+  }));
 }
 
 // One line per policy at the base cost. The same policy at the higher cost is a column of that line.
@@ -54,11 +46,11 @@ function comparison({add},box,data) {
   if(!rows.length) return add(box,'p',data.oci || w?'저장된 비교 결과를 확인하지 못했습니다.':'저장된 비교 결과가 없습니다.');
   const now=rows.filter(row=>!isArchived(row.policy)), past=rows.filter(row=>isArchived(row.policy));
   const first=now[0]??past[0];
-  resultTable(add,box,now.length?now:past,'비용 상승 때');
+  policyTable(add,box,now.length?now:past,'비용 상승 때');
   if(now.length && past.length) {
     const more=add(box,'details');
     add(more,'summary','지난 정책 '+past.length+'개 비교');
-    resultTable(add,more,past,'비용 상승 때');
+    policyTable(add,more,past,'비용 상승 때');
   }
   if(first.prices) add(box,'p',holdText(first.net,holdReturn(first.prices)));
   add(box,'small',policyNotice(first.policy,data.ticker));
@@ -84,45 +76,14 @@ export function validation({add},box,row) {
   for(const [title,part] of parts) if(!part?.results?.price)
     add(box,'p',title+' · '+(({insufficient:'입력 자료 부족',invalid:'자료 검증 실패',missing:'기록 없음',unconfigured:'자료 경로 미설정'})[part?.state]??'성적 '+unknown)+
       (part?.missingMinutes>0?' · 분봉 '+num(part.missingMinutes,'개')+' 누락':''),'mi-warning');
-  if(lines('price').length) resultTable(add,box,lines('price'),'판정');
+  if(lines('price').length) policyTable(add,box,lines('price'),'판정');
   const others=Object.keys(trials).filter(id=>id!=='price' && lines(id).length);
   if(others.length) {
     const more=add(box,'details');
     add(more,'summary','비교 정책 '+others.length+'개 · 모두 합격 보류');
-    resultTable(add,more,others.flatMap(lines),'판정');
+    policyTable(add,more,others.flatMap(lines),'판정');
   }
   add(box,'small','최종 검증 기간은 잠겨 있습니다. 과거 모의 수익만으로 실전 합격을 판정하지 않습니다.');
-}
-
-// Several rejected studies have a high yearly return, so the verdict and the conclusion always come before the numbers.
-export function noteNumbers(n) {
-  return n?[['거래',n.trades,'건'],['승률',n.winPct,'%'],['평균 이익',n.avgWinPct,'%'],['평균 손실',n.avgLossPct,'%'],['손익비',n.payoff,''],
-    ['연 수익률',n.cagrPct,'%'],['최대 낙폭',n.mddPct,'%']].filter(([,value])=>Number.isFinite(value))
-    .map(([name,value,unit])=>name+' '+num(value,unit)).join(' · '):'';
-}
-export const verdicts=['실전 시험','신호만','방법 확정','탈락','진행 중'];
-
-function notes({add,button},box) {
-  const filters=add(box,'div',null,'chips'), list=add(box,'div',null,'note-list');
-  const choices=[['전체',studies],...verdicts.map(name=>[name,studies.filter(row=>row.verdict===name)])].filter(([,rows])=>rows.length);
-  const buttons=choices.map(([name,rows])=>button(filters,name+' '+rows.length,()=>show(name,rows,5)));
-  function show(name,rows,limit) {
-    buttons.forEach((el,i)=>el.setAttribute('aria-pressed',String(choices[i][0]===name)));
-    list.replaceChildren();
-    for(const row of rows.slice(0,limit)) {
-      const card=add(list,'article');
-      card.setAttribute('data-verdict',row.verdict);
-      const head=add(card,'div',null,'note-head');
-      add(head,'b',row.verdict,'note-badge');
-      add(head,'small',row.topic+' · '+short(row.date)+' · '+row.id);
-      add(card,'h3',row.question);
-      add(card,'p',row.conclusion??'아직 결론이 없습니다.');
-      const numbers=noteNumbers(row.numbers);
-      if(numbers) add(card,'small',numbers);
-    }
-    if(rows.length>limit) button(list,'나머지 '+(rows.length-limit)+'건 보기',()=>show(name,rows,Infinity));
-  }
-  show(...choices[0],5);
 }
 
 // The 66 replayed mornings and the late answers. None of them was a scheduled decision.
@@ -186,7 +147,7 @@ export function renderResearch(ui,{ticker,name}) {
   }
   const log=panel('연구 기록');
   add(log,'p','실전에 쓰기로 통과한 방법은 아직 없습니다. 탈락한 연구의 숫자는 이익의 근거가 아닙니다.');
-  notes(ui,log);
+  renderRecord(ui,log,studies);
   if(!retired) {
     const past=add(panel('과거 기록'),'details');
     add(past,'summary','과거 재현과 보완 판단 보기');

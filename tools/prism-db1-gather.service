@@ -1,0 +1,14 @@
+[Unit]
+Description=PRISM copy of US closes, news titles and AI decisions into DB1 (local files only)
+[Service]
+Type=oneshot
+Environment=PRISM_DISABLE_SIGNAL_PUBLISH=1 TZ=Asia/Seoul
+UnsetEnvironment=PYTHONPATH PYTHONHOME
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateNetwork=yes
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=120s
+ExecStart=%h/.local/share/prism-swing/venv/bin/python -B -m tools.db1_gather sync

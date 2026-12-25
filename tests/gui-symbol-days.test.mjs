@@ -8,6 +8,7 @@ import test from 'node:test';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
 
 const price={open:1,high:1,low:1,close:1,volume:1,change:null,volumeRatio:null};
+const us={sp500:{day:'2026-12-23',value:7001.5,change:.5,basis:'KNOWN'},nasdaq:null,vix:null,usdkrw:null};
 const body=extra=>JSON.stringify({price,flow:null,kospi:null,filings:null,news:null,plan:null,paper:null,
   missing:['flow','kospi','filings','news','plan','paper'],...extra});
 
@@ -42,7 +43,7 @@ test('serves the stored days newest last, read-only, without sealed days', async
   add('005930','2026-12-22',1);
   add('005930','2026-12-23',1);
   add('005930','2026-12-23',2,{news:{count:3}});
-  add('005930','2026-12-24',1,{account:{cash:1},missing:['flow'],
+  add('005930','2026-12-24',1,{account:{cash:1},missing:['flow'],us,
     filings:{count:1,ownership:0,titles:[{receipt:'20261224000001',title:'분기보고서'}]}});
   add('005930','2999-01-04',1);
   add('010060','2026-09-10',1);
@@ -54,6 +55,7 @@ test('serves the stored days newest last, read-only, without sealed days', async
   assert.deepEqual(data.days.map(d=>[d.date,d.revision,d.news?.count??null]),[['2026-12-23',2,3],['2026-12-24',1,null]]);
   assert.deepEqual(data.days[1].filings.titles,[{title:'분기보고서',link:'https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20261224000001'}]);
   assert.deepEqual(data.missing,['flow','kospi','plan','paper']);
+  assert.deepEqual(data.days.map(d=>d.us),[null,us]);
   assert.equal(data.days[1].account,undefined);
   assert.deepEqual(Object.keys(data),['ticker','name','days','missing','sealed','checked']);
   assert.deepEqual((await get('?ticker=010060'))[1].days.map(d=>d.date),['2026-09-11']);

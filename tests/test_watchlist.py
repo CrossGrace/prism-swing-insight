@@ -144,6 +144,7 @@ def backup_inputs(tmp_path, monkeypatch):
     monkeypatch.setattr(w, 'HOME', home)
     monkeypatch.setattr(w, 'ROOT', root)
     monkeypatch.setattr(w, 'REPLAY', state/'loops')
+    monkeypatch.setattr(w, 'NIGHT', tmp_path/'night')
     monkeypatch.setattr(w, 'REGISTRY', home/'symbols.json')
     w.save(w.REGISTRY, {'005850': 'SL'})
     for folder in (root/'archive', root/'local-feed/reference', home/'market',
@@ -192,7 +193,7 @@ def test_extended_backup_round_trip(backup_inputs, tmp_path):
     assert not w.verified_backup(snapshot)
 
 
-@pytest.mark.parametrize('name', ['company', 'summary'])
+@pytest.mark.parametrize('name', ['company', 'summary', 'gathered'])
 def test_backup_takes_the_later_stores_when_they_exist(backup_inputs, tmp_path, name):
     file = backup_inputs/'prism-agent-db1'/w.BORN[name]
     file.parent.mkdir(parents=True, mode=0o700)
@@ -205,6 +206,27 @@ def test_backup_takes_the_later_stores_when_they_exist(backup_inputs, tmp_path, 
     assert w.verified_backup(snapshot) and name+'.sqlite' in w.read(snapshot/'manifest.json')
     with sqlite3.connect(snapshot/(name+'.sqlite')) as db:
         assert db.execute('SELECT * FROM filings').fetchall() == [('20261116001175',)]
+
+
+def test_backup_takes_the_text_files_of_other_jobs_unchanged(backup_inputs, tmp_path):
+    texts = {backup_inputs/'prism-r5/010060/2026-12-24/h/answer.json': '{"answer":1}',
+             backup_inputs/'prism-kis-titles/2026-12-24/010060.json': '{"titles":["제목"]}',
+             backup_inputs/'prism-display-fred/history.json': '{ half written',         # It must not stop the backup.
+             tmp_path/'night/results/N1224-1/result.md': '# 결과', tmp_path/'night/cards/N1224-1.md': '# 카드'}
+    others = [backup_inputs/'prism-r5/010060/2026-12-24/session.lock', tmp_path/'night/raw/session.json',
+              backup_inputs/'prism-live-oci/2026-12-21/arm.json']
+    for path, text in {**texts, **dict.fromkeys(others, '{}')}.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    (tmp_path/'night/results/link.md').symlink_to(others[1])
+    w.backup(tmp_path/'private')
+    snapshot, = (tmp_path/'private').iterdir()
+    assert w.verified_backup(snapshot)
+    with w.tarfile.open(snapshot/'records.tar.gz') as archive:
+        saved = {name: archive.extractfile(name).read().decode() for name in archive.getnames() if name[:6] in ('state/', 'night/')}
+    assert saved == {('night/' if path.is_relative_to(tmp_path/'night') else 'state/')
+                     + str(path.relative_to(tmp_path/'night' if path.is_relative_to(tmp_path/'night') else backup_inputs)): text
+                     for path, text in texts.items()}
 
 
 @pytest.mark.parametrize('mode', ['missing', 'symlink', 'torn', 'busy', 'wrongdb', 'incomplete'])

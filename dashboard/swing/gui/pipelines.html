@@ -2,292 +2,199 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
 <meta name="robots" content="noindex,nofollow">
-<title>일일 파이프라인 · PRISM</title>
+<title>PRISM · 하루 작업표</title>
+<link rel="stylesheet" href="/gui/styles.css">
 <style>
-:root{--ink:#182f2b;--muted:#5c716c;--line:#dce5e1;--accent:#126b52;--bg:#f3f6f4;color:var(--ink);background:var(--bg);font:14px/1.55 "Pretendard","Malgun Gothic",system-ui,sans-serif;font-variant-numeric:tabular-nums}
-*{box-sizing:border-box}body,h1,h2,h3,p{margin:0}button,select,a{font:inherit;color:inherit}button,select{cursor:pointer;background:white;border:1px solid var(--line);border-radius:9px;padding:8px 12px}button:hover,a:hover,select:hover{border-color:var(--accent);color:var(--accent)}button:focus-visible,a:focus-visible,select:focus-visible{outline:3px solid #508dc9;outline-offset:2px}button:disabled{opacity:.55}
-.wrap{width:min(1500px,94%);margin:auto}nav{background:white;border-bottom:1px solid var(--line)}nav .wrap,.row,.tools,.heading,.brand,.stats,.legend,summary{display:flex;align-items:center;gap:10px}.row,.heading,summary{justify-content:space-between}nav .wrap{min-height:62px}.brand{letter-spacing:1.5px}.brand b{background:var(--accent);color:white;border-radius:10px;width:32px;height:32px;display:grid;place-items:center;font-size:18px}.brand strong{font-size:14px}nav a{margin-left:auto;text-decoration:none;font-weight:650;font-size:13px}.tag{font-size:11px;font-weight:700;background:#edf4f1;color:#346551;border-radius:5px;padding:3px 8px}
-main{padding:24px 0 48px}h1{font-size:clamp(22px,2.3vw,32px);letter-spacing:-1.4px}h2{font-size:17px;letter-spacing:-.5px}h3{font-size:14px}small,.sub,footer{font-size:12px;color:var(--muted)}.tools{font-size:13px;font-weight:650;flex-wrap:wrap}.tools>button{background:var(--accent);color:white;border-color:var(--accent)}.stats{flex-wrap:wrap;gap:8px;margin:16px 0}.stats button{display:flex;align-items:center;gap:10px;padding:6px 13px;font-size:12px;font-weight:bold;color:var(--tone,var(--ink))}.stats b{font-size:17px}.stats [aria-pressed=true]{border-color:var(--tone,var(--ink));box-shadow:0 0 0 1px var(--tone,var(--ink))}.stats small{margin-left:auto}
-[data-state=ok]{--tone:#147354;--wash:#e5f4ec}[data-state=fail]{--tone:#af3534;--wash:#fceae7}[data-state=warn]{--tone:#92590b;--wash:#fff2d6}[data-state=running]{--tone:#285fa8;--wash:#e7f0ff}[data-state=wait],[data-state=skip],[data-state=unknown]{--tone:#596a75;--wash:#ecf0f3}
-.panel{background:#fff;border:1px solid var(--line);border-radius:16px;box-shadow:0 2px 4px #1c443204}.layout{display:grid;grid-template-columns:minmax(0,1fr) clamp(340px,28vw,425px);gap:16px;align-items:start}.board,aside{padding:20px;min-width:0}.board>.row{margin-bottom:14px}.lane{display:grid;grid-template-columns:86px minmax(0,1fr);gap:10px;padding:14px 0;border-top:1px solid #e6ece9;align-items:center}.lane:last-child{padding-bottom:0}.lane small{display:block;font-size:11px}.label{font-size:13px;font-weight:750}.label i{display:block;color:#758982;font:600 11px monospace;letter-spacing:1px;margin-bottom:4px}.nodes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
-.node{position:relative;display:flex;flex-direction:column;align-items:flex-start;text-align:left;min-width:0;padding:11px 10px;gap:4px;transition:background .12s}.node strong{font-size:14px;letter-spacing:-.6px}.node small{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.node:hover{background:#f8faf9}.node[aria-current=true]{box-shadow:0 0 0 1px var(--tone);border-color:var(--tone);background:color-mix(in srgb,var(--wash) 42%,white)}.node[data-dim=true]{opacity:.43}.node[data-dim=true]:hover{opacity:1}
-.arrow:not(:last-child)::after{content:"→";position:absolute;right:-16px;top:calc(50% - 12px);color:#879b93;font-size:15px}.badge{display:inline-flex;align-items:center;gap:5px;line-height:1.45;color:var(--tone);background:var(--wash);font-weight:700;font-size:11px;border-radius:6px;padding:3px 7px;white-space:nowrap}.badge::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}.clock{font:600 11px ui-monospace,monospace;color:var(--muted)}.node .row{width:100%;flex-wrap:wrap;gap:4px;margin-bottom:3px}
-aside{position:sticky;top:10px;max-height:calc(100vh - 20px);overflow:auto;scrollbar-width:thin}aside h2{font-size:19px}aside h3{margin:15px 0 7px}.meta{margin:12px 0;padding:12px 0;border-block:1px solid var(--line);display:grid;grid-template-columns:62px 1fr;gap:6px 10px;font-size:12px}.meta b{font-weight:500;color:var(--muted)}.meta span{overflow-wrap:anywhere}.callout{font-size:13px;background:#f3f7f5;border-radius:9px;padding:12px;word-break:keep-all}.log{margin:7px 0;border-radius:10px;border:1px solid var(--line);padding:10px 12px;font-size:12px}.log .row{gap:4px;flex-wrap:wrap}.log p{margin-top:4px;overflow-wrap:anywhere}.log strong{font:600 12px monospace}.note{color:var(--tone);font-weight:650}.log a{color:var(--accent)}.notes{padding-left:12px;border-left:2px solid var(--tone);margin-top:8px}summary{cursor:pointer;font-size:13px;font-weight:650;min-height:32px}summary::after{content:"＋"}details[open]>summary::after{content:"−"}details{border-top:1px solid var(--line);margin-top:10px;padding-top:6px}.event{display:flex;justify-content:space-between;gap:8px;border-bottom:1px solid #edf2ef;padding:6px 0;font-size:12px;flex-wrap:wrap}code{font:11px/1.65 ui-monospace,monospace;overflow-wrap:anywhere;white-space:pre-wrap;display:block;padding:9px;background:#f1f5f3;border-radius:8px}
-#alert{display:flex;align-items:center;gap:12px;flex-wrap:wrap;border-left:3px solid #bc463e;background:#fff8f6;padding:10px 14px;margin-bottom:14px;border-radius:4px 10px 10px 4px;color:#903428;font-size:13px}
-#alert span{flex:1;min-width:180px;word-break:keep-all}#alert button{padding:4px 9px;font-size:12px}
-#notice:not(:empty){padding:10px 14px;color:#79480a;background:#fff2d9;border-radius:10px;margin-bottom:12px;font-size:13px}.timeline{padding:14px 18px;margin-bottom:16px}.timeline .row{margin-bottom:10px;flex-wrap:wrap}.rail{display:flex;gap:4px;position:relative}.rail button{flex:1;min-width:0;border:0;font:600 11px monospace;color:#546961;padding:4px 0;background:transparent}.rail button:hover,.rail [aria-pressed=true]{background:#eaf2ee;color:#125b47}.rail span{display:flex;gap:2px;align-items:flex-end;height:30px;border-bottom:1px solid var(--line);padding:0 2px 3px;margin-bottom:4px}.rail i{flex:1;border-radius:3px 3px 1px 1px;background:var(--tone);min-height:5px}.rail .empty{background:#e9efec;height:3px;min-height:0}.legend{font-size:11px;color:var(--muted);gap:7px;flex-wrap:wrap}.legend b{color:var(--tone)}#hourly{display:flex;flex-wrap:wrap;gap:6px}#hourly:not(:empty){margin-top:10px}#hourly button{font-size:12px;color:var(--tone);background:var(--wash);padding:5px 9px;border:0}
-footer{margin-top:14px}#back{display:none}.muted{font-weight:500;color:var(--muted)}[hidden]{display:none!important}
-@media(max-width:1200px){.lane{display:block}.label{display:flex;gap:7px;align-items:center;margin-bottom:8px}.label i{margin:0}.nodes{gap:14px}.node{padding:9px}.board,aside{padding:15px}.node strong{font-size:13px}.node .row{gap:2px}.node .badge{padding:2px 5px}}
-@media(max-width:1000px){.layout{grid-template-columns:1fr}aside{position:static;max-height:none;scroll-margin-top:8px}#back{display:block;font-size:12px;padding:5px 10px}.stats small{margin-left:0}.wrap{width:94%}}
-@media(max-width:650px){nav .wrap{min-height:52px}.brand{gap:6px}.brand b{width:28px;height:28px;font-size:16px}.brand strong{font-size:12px}.heading{align-items:flex-start;flex-direction:column}main{padding-top:16px}.tools{width:100%;justify-content:space-between}.stats{gap:5px;margin:12px 0}.stats button{gap:5px;padding:5px 8px}.stats b{font-size:14px}.stats small{width:100%}.board,aside,.timeline{padding:13px}.nodes{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px}.node{gap:2px}.node .row{margin-bottom:0}.arrow:nth-child(2)::after{content:"↙";top:auto;bottom:-16px;right:calc(100% + 1px)}.rail{gap:1px}.rail button{font-size:10px}.rail span{gap:1px;padding-inline:1px}.timeline .row{gap:3px}.board>.row{align-items:flex-start;flex-direction:column;gap:0}.lane{padding:11px 0}.legend{gap:5px}h2{font-size:16px}.sub{font-size:11px}.tag{font-size:10px}nav a{font-size:12px}}
+.topbar a{min-height:44px}
+.back{display:inline-flex;align-items:center;color:var(--green);font-weight:650;text-decoration:none}
+.day-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.day-head h1{position:static;width:auto;height:auto;clip-path:none;margin:0;font-size:22px}
+#groups{display:grid;grid-template-columns:minmax(0,1fr);gap:0 16px;align-items:start}
+section h2{margin:0}
+.next{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:10px 0 0;padding:0;list-style:none}
+.next li{display:contents}
+.job,.fold{border-top:1px solid var(--line)}
+.job{scroll-margin-top:12px}
+h2+.job{border-top:0}
+.job>summary{display:grid;grid-template-columns:50px minmax(0,1fr) auto;gap:2px 8px;align-items:start;padding:12px 0;font-weight:400;list-style:none}
+.job>summary::after{display:none}
+.job>summary::-webkit-details-marker,.fold>summary::-webkit-details-marker{display:none}
+.job time{font-weight:700}
+.job time.often{font-size:12px;line-height:22px}
+.job .name{font-size:15px;font-weight:700}
+.job .what,.job .when,.job .why{grid-column:2/-1}
+.job .what{color:#475952}
+.job .when{font-size:12px;color:var(--sub)}
+.job .when span{white-space:nowrap}
+.job .why{color:var(--tone);font-weight:650}
+.more{margin:0 0 12px;padding:10px 12px;border-radius:10px;background:var(--canvas);font-size:13px}
+.more ul{margin:6px 0;padding:0;list-style:none}
+.more li{padding:3px 0}
+.fold>summary{color:var(--sub)}
+[data-state]{--tone:#56655d;--tint:#eef1ef}
+[data-state=ok]{--tone:var(--green);--tint:var(--green-soft)}
+[data-state=running]{--tone:var(--blue);--tint:var(--blue-soft)}
+[data-state=warn]{--tone:var(--amber);--tint:var(--amber-soft)}
+[data-state=fail]{--tone:var(--red);--tint:var(--red-soft)}
+.chip{padding:1px 9px;border-radius:10px;font-size:12px;font-weight:700;white-space:nowrap;color:var(--tone);background:var(--tint)}
+.money{margin-left:6px;padding:1px 8px;border:1px solid var(--red);border-radius:10px;color:var(--red);font-size:11px;font-weight:700;white-space:nowrap}
+#check article{padding:10px 0;border-top:1px solid var(--line)}
+#check a{display:inline-flex;align-items:center;gap:8px;min-height:44px;font-weight:700}
+#check p{margin:2px 0}
+@media(max-width:700px){.app-main{padding-bottom:28px}}
+@media(min-width:1000px){#groups{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style>
 </head>
 <body>
-<nav><div class="wrap"><div class="brand"><b>P</b><strong>PRISM</strong></div><span class="tag" id="mode"></span><a id="home" href="/">← 대시보드</a></div></nav>
-<main class="wrap">
-  <div class="heading"><div><h1>일일 파이프라인</h1><p class="sub" id="stamp">기록을 확인하고 있습니다.</p></div>
-    <div class="tools"><select id="day" aria-label="기록 날짜"></select><button id="refresh">↻ 다시 조회</button></div>
-  </div>
-  <div id="stats" class="stats" aria-label="상태별 강조"></div>
-  <div id="notice" role="status"></div>
-  <div id="alert" hidden></div>
-  <section id="timeline" class="timeline panel" hidden>
-    <div class="row"><h3>시간대별 실행 <small>· 시각을 누르면 기록을 펼칩니다</small></h3><span class="legend">장전·장중·자료 관리 기준 · 반복 점검 제외</span></div>
-    <div class="rail" id="rail"></div><div id="hourly"></div>
-  </section>
-  <div class="layout" id="layout" hidden>
-    <section class="panel board" id="board"><div class="row"><h2>전체 흐름</h2><small>화살표는 진행 순서입니다. 각 단계를 눌러 로그를 확인하세요.</small></div><div id="lanes"></div></section>
-    <aside id="detail" class="panel" aria-label="실행 상세" tabindex="-1"></aside>
-  </div>
-  <details id="resident" class="panel" style="padding:10px 18px" hidden></details>
-  <footer id="foot"></footer>
+<header class="topbar">
+  <a class="brand" href="/" aria-label="PRISM 현황"><span aria-hidden="true">P</span><strong>PRISM</strong></a>
+  <a class="back" href="/">현황으로 ›</a>
+</header>
+<main class="app-main">
+  <div class="day-head"><h1>하루 작업표</h1><button id="refresh" type="button">다시 읽기</button></div>
+  <small id="stamp" role="status">작업 기록을 읽고 있습니다.</small>
+  <section id="today" hidden></section>
+  <section id="check" hidden></section>
+  <div id="groups"></div>
 </main>
 <script>
 'use strict';
-const snapshot = /*SNAPSHOT*/null;
 const $ = id => document.getElementById(id);
-const esc = s => String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
-const fmt = t => t ? t.replace('T',' ').slice(5,19) : '미확인';
-const states = {ok:'완료',fail:'실패',warn:'주의',running:'실행 중',unknown:'미확인',wait:'예정',skip:'건너뜀'};
-const badge = (key,text=states[key]) => '<span class="badge" data-state="'+key+'">'+esc(text)+'</span>';
-const lanes = [
-  ['장전 판단',['collect','verify','decision','final']],
-  ['모의 운용',['hourly','r3','r4']],
-  ['자료 관리',['sync','company','archive','backup']],
-  ['운영 점검',['runtime','health','memory']],
-  ['별도 작업',['cloud','penny']]
-];
-const hours = (a,b,m) => Array.from({length:b-a+1},(_,i)=>String(a+i).padStart(2,'0')+':'+m);
-const reports = ['08:52',...hours(10,16,'12'),'15:26','16:26'].sort();
-const jobs = {
-  collect:['거시·기업 수집',['08:10'],'하위 저장과 상위 검사를 따로 확인합니다. 일부 자료가 저장돼도 필수 항목이 빠지면 수집은 실패할 수 있습니다.'],
-  insert:['원문 저장',[],'수집 중 호출된 저장 작업입니다.'],
-  verify:['입력 검증',['08:35'],'글로벌 일정과 기업 자료가 판단 전에 갖춰졌는지 검사합니다. 수집 시각과 누락 항목을 확인하세요.'],
-  decision:['장전 계획',['08:40'],'검증된 입력으로 OCI 모의 계획을 만듭니다. 이후에 들어온 자료는 당시 판단에 사용할 수 없습니다.'],
-  final:['최종 대조',['08:55'],'시세·수집·검증·모의 기록을 대조합니다. HOLD는 준비 조건을 통과하지 못했다는 뜻입니다.'],
-  slPlan:['에스엘 장전',['08:00'],'거래일 한 번, 직전 20거래일의 가격·거래량으로 장전 판단을 저장합니다.'],
-  samsungPlan:['삼성전자 장전',['08:12'],'거래일 한 번, 직전 20거래일의 가격·거래량으로 장전 판단을 저장합니다.'],
-  selected:['선택 모의',['08:52',...hours(9,16,'12'),'15:46','16:46','20:20'].sort(),'종목별 지정 정책만 자동 계산합니다. 장중에는 저장된 장전 판단과 확정 분봉을 사용합니다. 다른 정책은 요청 시 한 번만 계산합니다.'],
-  hourly:['Point B 장중',[...hours(10,16,'01'),'15:21','16:21'].sort(),'장전 계획과 같은 세션에서 장중 판단과 마감 가격을 기록합니다. 파일 누락 시 장전 계획부터 확인하세요.'],
-  r3:['R3 비교',reports,'저장된 장전·장중 신호로 독립 모의 결과를 계산합니다. 장전 08:52와 장중 후속 실행을 구분하세요.'],
-  r4:['R4 평가금',reports,'현금과 보유 주식 평가액을 기준으로 모의 원장을 계산합니다. MISSING이면 계산 결과가 확인되지 않습니다.'],
-  sync:['시세 동기화',['07:30',...hours(9,16,'04'),'15:40','16:40','20:10'].sort(),'관심종목의 일봉과 분봉을 저장합니다. 누적 공백은 전체 보관 기간 기준이며 오늘 누락된 개수와 다릅니다.'],
-  company:['에스엘 기업',['08:18'],'에스엘 기업 참고 자료의 장전 수집 결과입니다.'],
-  archive:['차트 갱신',['07:55','16:55','20:25'],'OCI 과거 차트 자료의 반영 일수를 확인합니다.'],
-  backup:['백업 검증',['16:30'],'관심종목 자료를 백업하고 복원 검사를 수행합니다. BACKUP_VERIFIED가 기록됐는지 확인하세요.'],
-  runtime:['WSL 유지',['07:20'],'Windows 로그인과 평일 07:20에 시작합니다. 실행 중 상태와 마지막 시작 요청의 결과 코드는 다를 수 있습니다.'],
-  health:['시스템 점검',[],'5분마다 저장한 점검 기록입니다. 거래일 08:30 호가·계좌 조회와 08:38 사전 점검은 지연 개장일에 한 시간 늦춰집니다.'],
-  memory:['메모리',[],'WSL 메모리 표본 수집 서비스의 실행 기록입니다. 사용량 판정은 포함하지 않습니다.'],
-  cloud:['외부 분봉 저장',[],'GitHub Actions에서 KIS 분봉을 Supabase에 저장합니다. 로컬 자료와 별개입니다. 예약 간격과 실제 기동 간격은 다를 수 있습니다.'],
-  penny:['일회 주문 점검',[],'Windows 단발 예약입니다. 034830 실계좌 주문 정정 점검과 관련된 작업이며 이 화면에는 실행 기능이 없습니다.']
-};
-const sources = {runtime:'Windows 작업 스케줄러',cloud:'GitHub Actions',penny:'Windows 단발 예약'};
-const schedules = {runtime:'로그인 · 평일 07:20',health:'부팅 45초 후 · 매 5분 15초 · 평일 08:18/35/38/52/55/56 및 09:38의 35초 · 09~16시 04분 50초',memory:'시작 30초 후 · 30초마다',cloud:'평일 09:00~15:55 · 5분 간격'};
-const notes = {journal:'주요 작업 로그 조회 실패',sampling:'반복 점검 로그 조회 실패',timers:'타이머 조회 실패',services:'실행 상태 조회 실패',limit:'로그 조회 상한에 도달했습니다.',stale:'점검 결과가 7분 경과했거나 날짜가 바뀌었습니다.',health:'점검 결과 파일 미확인'};
-const dependencies={verify:['collect'],decision:['collect','verify'],final:['sync','collect','verify','decision','r3'],hourly:['decision'],r3:['decision','hourly'],r4:['decision','hourly']};
-const serviceNames={'agent-db1':'판단 자료 DB','agent-paper-status':'장전 상태판','watch-reader':'관심종목 조회','pointb-quotes':'모의 호가','approved-release-mi':'차트 보관소','approved-release-dashboard':'운영 대시보드','private-release-proxy':'내부 조회 프록시','tailscale-web':'Tailscale · 조회 웹','status-mcp':'조회 전용 MCP','local-stage':'검증 대시보드'};
-const checkLabels = {auth:'인증',account:'계좌 조회',early:'사전 점검',final:'최종 대조',bars:'분봉',db1:'판단 자료',gui:'화면',services:'서비스',storage:'저장소',disk:'디스크',schedule:'예약',archive:'차트',watch:'관심종목',collect:'수집',company:'기업',verify:'검증',decision:'장전 계획',r3:'R3',r4:'R4',close005850:'에스엘 종가',close010060:'OCI 종가'};
-let data, day, focus='verify', filter='', hour='', model;
-const dateOf = t => t?.slice(0,10);
-let ids = lanes.flatMap(l=>l[1]);
-const external = id => ['runtime','cloud','penny'].includes(id);
-const ms = t => Date.parse(t+'+09:00');
-function summarize(id){
-  const job=data.jobs[id], task=id==='penny'?null:data.extra?.tasks[id];
-  let all=job?.runs||[];
-  if(id==='cloud') all=(data.extra?.cloud||[]).map(r=>({...r,state:({success:'ok',failure:'fail',pending:'running',cancelled:'skip'})[r.result],notes:r.bars!=null?[r.sessions+'거래일 · 분봉 '+r.bars.toLocaleString('ko-KR')+'개']:[]}));
-  if(id==='runtime'&&task?.last) all=[{at:task.last,state:task.state==='Running'?'running':task.code===0?'ok':'unknown',notes:['마지막 시작 요청 코드 '+task.code]}];
-  const today=day===dateOf(data.at), runs=all.filter(r=>dateOf(r.at)===day);
-  const scheduled=id==='backup'||(data.calendar?.day===day?Boolean(data.calendar.open):![0,6].includes(new Date(day+'T00:00:00Z').getUTCDay()));
-  const slots=scheduled?jobs[id][1]:[];
-  const due=slots.filter(t=>ms(day+'T'+t+':00')<=ms(data.at));
-  const gaps=due.filter(t=>!runs.some(r=>Math.abs(ms(r.at)-ms(day+'T'+t+':00'))<120000));
-  const last=runs[0], next=job?.next||task?.next;
-  let state=last?.state || (today && slots.length && !due.length ? 'wait':'unknown');
+const states = {ok:'성공',fail:'실패',warn:'확인 필요',running:'실행 중',never:'아직 없음',skip:'쉬는 날',off:'꺼짐',absent:'설치 안 됨'};
+let data;
+const shift = (day,n) => new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
+const weekday = day => '일월화수목금토'[new Date(day+'T00:00:00Z').getUTCDay()];
+const dayText = day => Number(day.slice(5,7))+'월 '+Number(day.slice(8))+'일('+weekday(day)+')';
+function when(at) {
+  const day=at.slice(0,10);
+  const name={[data.day]:'오늘',[shift(data.day,-1)]:'어제',[shift(data.day,1)]:'내일'}[day] ?? Number(day.slice(5,7))+'/'+Number(day.slice(8))+'('+weekday(day)+')';
+  return name+' '+at.slice(11,16);
+}
+// A run of a minute or more shows when it ended as well.
+const span = run => when(run.at)+(run.end && run.end.slice(0,16)>run.at.slice(0,16) ? '~'+run.end.slice(11,16) : '');
+function lastText(job) {
+  if (job.state==='running') return when(job.at)+'부터 실행 중입니다';
+  return job.at ? '마지막 '+span(job) : ['off','absent','skip'].includes(job.state) ? '' : '실행 기록이 없습니다';
+}
+const resting = job => job.rests && job.state!=='running';
 
-  if(!last && !scheduled && jobs[id][1].length)state='skip';
-  if(today && task?.state==='Disabled' && !last)state='unknown';
-  if(today && job && !task && !job.next && state==='wait')state='unknown';
-  if(last && gaps.length && state==='ok')state='warn';
-  if(today && ['health','memory'].includes(id) && last && ms(data.at)-ms(last.at)>(id==='memory'?100000:420000))state='unknown';
-  if(today && id==='health' && data.issues.some(x=>['health','stale'].includes(x)))state='unknown';
-  const stale=external(id)&&today&&(!data.extra || ms(data.at)-ms(data.extra.at)>900000);
-  if(stale)state='unknown';
+function add(parent,tag,text,className) {
+  const node=document.createElement(tag);
+  if (text!=null) node.textContent=text;
+  if (className) node.className=className;
+  parent.append(node);
+  return node;
+}
+function chip(parent,state) { add(parent,'span',states[state],'chip').dataset.state=state; }
 
-  if(id==='runtime' && !scheduled && !last)state='unknown';
-  let hint=last?.notes?.[0] || (last ? '기록 '+runs.length+'회' : state==='wait'?'예약 대기':state==='skip'?'비예약일':'기록 없음');
-  if(id==='runtime' && last)hint='Windows · '+task.state;
-  if(id==='hourly' && last?.notes.includes('FileNotFoundError'))hint='파일 누락';
+function row(parent,job) {
+  const box=add(parent,'details',null,'job'), head=add(box,'summary');
+  box.id='job-'+job.id;
+  box.dataset.state=job.state;
+  add(head,'time',job.every ?? job.time ?? '—',job.every?'often':'');
+  const name=add(head,'span',job.name,'name');
+  if (job.order) add(name,'span','실제 주문','money');
+  chip(head,job.state);
+  add(head,'span',job.purpose,'what');
+  if (['fail','warn'].includes(job.state)) add(head,'span',job.reason,'why');
+  const parts=[resting(job)?'휴장일이라 쉽니다':'',lastText(job),job.next?'다음 '+when(job.next):''].filter(Boolean);
+  if (parts.length) {
+    const line=add(head,'span',null,'when');
+    parts.forEach((part,i)=>{ if(i)line.append(' · '); add(line,'span',part); });
+  }
+  const more=add(box,'div',null,'more');
+  add(more,'strong','이 작업이 실패하면');
+  add(more,'p',job.impact);
+  if (job.reason && !['fail','warn'].includes(job.state)) add(more,'p','마지막 결과: '+job.reason);
+  if (job.runs.length && !job.every) {
+    add(more,'strong','최근 실행');
+    const list=add(more,'ul');
+    for (const run of job.runs) {
+      const item=add(list,'li',span(run)+' ');
+      chip(item,run.state);
+      if (['fail','warn'].includes(run.state)) add(item,'span',' '+run.reason);
+    }
+  }
+  add(more,'small',[job.schedule ?? '예약 시각 미확인',job.windows?'Windows 작업 스케줄러가 시작합니다':'',
+    '작업 이름 '+job.unit].filter(Boolean).join(' · '));
+}
 
-  if(id==='cloud' && last)hint='GitHub → Supabase';
-  if(stale)hint='저장본 · '+fmt(data.extra?.at);
-  if(id==='penny'){
-    const r=data.orderSchedule;
-    if(today){
-      state=({SCHEDULED:'wait',RUNNING:'running',EXPIRED:'skip',REVIEW:'fail',ROUND_TRIP_CONFIRMED:'ok',
-        ROUND_TRIP_EARLY_FILL:'warn',BUY_UNFILLED:'warn'})[r?.state]||'unknown';
-      hint=({SCHEDULED:fmt(r?.scheduledAt),RUNNING:'실행 중',EXPIRED:'예약일 경과',REVIEW:'잔량 확인 필요',
-        ROUND_TRIP_CONFIRMED:'왕복 체결 확인 기록',ROUND_TRIP_EARLY_FILL:'조기 체결 · 정정 확인 필요',BUY_UNFILLED:'매수 미체결'})[r?.state]||'예약 미확인';
-    }else{state=last?.state||'unknown';hint=last?'당시 프로세스 기록':'기록 미확인';}
+function draw() {
+  const opened=new Set([...document.querySelectorAll('details[open]')].map(d=>d.id));
+  const jobs=data.groups.flatMap(g=>g.jobs);
+  const today=$('today'), check=$('check'), groups=$('groups');
+  for (const box of [today,check,groups]) box.replaceChildren();
+  $('stamp').textContent=when(data.at)+' 기준 · 이 화면은 보기만 합니다.';
+
+  add(today,'h2','오늘 '+dayText(data.day)+(data.open==null?' · 거래일 미확인':data.open?' · 거래일':' · 휴장일'));
+  if (data.open==null) add(today,'p','오늘이 거래일인지 확인하지 못했습니다. 현황 화면의 시스템 점검을 확인하십시오.');
+  if (data.open===false) add(today,'p','판단, 시세, 주문 작업은 휴장일이라 쉽니다.'+(data.nextDay?' 다음 거래일은 '+dayText(data.nextDay)+'입니다.':''));
+  const running=jobs.filter(j=>j.state==='running' && !j.every);
+  if (running.length) add(today,'p','지금 실행 중: '+running.map(j=>j.name).join(', '));
+  const coming=jobs.filter(j=>j.next).sort((a,b)=>a.next.localeCompare(b.next));
+  if (coming.length) {
+    add(today,'strong','다음 작업');
+    const list=add(today,'ul',null,'next');
+    for (const job of coming.slice(0,4)) {
+      const item=add(list,'li');
+      add(item,'b',when(job.next));
+      const name=add(item,'span',job.name);
+      if (job.order) add(name,'span','실제 주문','money');
+    }
   }
-  return {state,runs,all,last,next,gaps,hint,task,job};
-}
-function select(id){
-  focus=id;
-  filter='';
-  draw();
-  if(matchMedia('(max-width:1000px)').matches || $('detail').getBoundingClientRect().top>innerHeight*0.55) $('detail').scrollIntoView({block:'start'});
-}
-function timeline(){
-  const events=ids.slice(0,11).flatMap(id=>model[id].runs.map(r=>({...r,id}))).sort((a,b)=>a.at.localeCompare(b.at));
-  const bins=Array.from({length:15},(_,i)=>String(7+i).padStart(2,'0'));
-  const visible=bins;
-  const extra=[...new Set(events.map(e=>e.at.slice(11,13)).filter(h=>!visible.includes(h)))];
-  $('rail').innerHTML=[...bins,...extra].sort().map(h=>{
-    const rows=events.filter(e=>e.at.slice(11,13)===h);
-    const bars=rows.map(r=>'<i data-state="'+r.state+'" style="height:'+Math.min(26,7+rows.length*3)+'px"></i>').join('');
-    return '<button data-hour="'+h+'" aria-pressed="'+(hour===h)+'" '+(rows.length?'':'disabled')+' title="'+h+'시 · '+rows.length+'회"><span>'+(bars||'<i class="empty"></i>')+'</span>'+h+'</button>';
-  }).join('');
-  $('hourly').innerHTML=events.filter(e=>e.at.slice(11,13)===hour).map(r=>'<button data-id="'+r.id+'" data-state="'+r.state+'">'+r.at.slice(11,16)+' '+jobs[r.id][0]+' · '+states[r.state]+'</button>').join('');
-}
-function draw(){
-  model=Object.fromEntries(ids.map(id=>[id,summarize(id)]));
-  const first=ids.slice(0,11).flatMap(id=>model[id].runs.filter(r=>r.state==='fail').map(r=>({...r,id}))).sort((a,b)=>a.at.localeCompare(b.at))[0];
-  $('alert').hidden=!first;
-  if(first){
-    const sequence=lanes[0][1].map(id=>model[id].runs.find(r=>r.state==='fail')).filter(Boolean);
-    const context=sequence.some(r=>r.notes.includes('글로벌 일정 누락 · events'))?'입력 검증에서 글로벌 일정 누락을 확인했습니다.':'';
-    const missing=model.r4?.last?.notes.includes('MISSING')?'R4 결과가 누락됐습니다.':'';
-    $('alert').innerHTML='<strong>첫 실패 · '+first.at.slice(11,16)+' '+jobs[first.id][0]+'</strong><span>'+esc([first.notes[0],context,missing].filter(Boolean).join(' · '))+'</span><button data-id="'+first.id+'">로그 보기 →</button>';
+  today.hidden=false;
+
+  const bad=jobs.filter(j=>['fail','warn'].includes(j.state)).sort((a,b)=>a.state.localeCompare(b.state));
+  const good=jobs.filter(j=>['ok','running'].includes(j.state)).length;
+  add(check,'h2',bad.length ? '확인할 작업 '+bad.length+'개' : '확인할 작업이 없습니다');
+  add(check,'p','작업 '+jobs.length+'개 중 '+good+'개는 마지막 실행이 정상입니다.'+
+    (jobs.length-good-bad.length ? ' '+(jobs.length-good-bad.length)+'개는 오늘 쉬거나 아직 결과가 없습니다.' : ''));
+  if (data.issues.length) add(check,'p','실행 기록 일부를 읽지 못했습니다. 결과가 덜 보일 수 있습니다.','mi-warning');
+  for (const job of bad) {
+    const item=add(check,'article'), link=add(item,'a',job.name);
+    link.href='#'+job.id;
+    link.onclick=()=>setTimeout(reveal);
+    chip(link,job.state);
+    add(item,'p',[job.reason,job.at?'마지막 실행은 '+span(job)+'입니다.':''].filter(Boolean).join(' '));
+    add(item,'p',job.impact);
   }
-  const groups=[['','전체'],['fail','실패'],['warn','주의'],['ok','완료'],['running','실행 중'],['wait','예정'],['unknown','미확인'],['skip','건너뜀']];
-  $('stats').innerHTML=groups.map(([s,label])=>{
-    const count=ids.filter(id=>!s||model[id].state===s).length;
-    return count?'<button data-state="'+s+'" data-filter="'+s+'" aria-pressed="'+(filter===s)+'">'+label+' <b>'+count+'</b></button>':'';
-  }).join('')+'<small>단계별 마지막 기록 기준 · WSL 타이머 '+(data.timers??'미확인')+'개</small>';
-  $('lanes').innerHTML=lanes.map(([title,keys],i)=>'<div class="lane"><div class="label"><i>0'+(i+1)+'</i>'+title+'</div><div class="nodes">'+keys.map(id=>{
-    const {state,last,next,hint}=model[id];
-    const when=last?.at.slice(11,16)||(state==='wait'&&next?next.slice(11,16):jobs[id][1][0]||'—');
-    return '<button class="node '+(i===0?'arrow':'')+'" data-state="'+state+'" data-id="'+id+'" aria-current="'+(id===focus)+'" data-dim="'+Boolean(filter&&state!==filter)+'"><span class="row"><span class="clock">'+when+'</span>'+badge(state)+'</span><strong>'+jobs[id][0]+'</strong><small>'+esc(hint)+'</small></button>';
-  }).join('')+'</div></div>').join('');
-  timeline();
-  detail();
+  check.hidden=false;
+
+  for (const [index,group] of data.groups.entries()) {
+    const box=add(groups,'section');
+    add(box,'h2',group.name);
+    for (const job of group.jobs.filter(j=>!j.side)) row(box,job);
+    const side=group.jobs.filter(j=>j.side);
+    if (!side.length) continue;
+    const fold=add(box,'details',null,'fold'), wrong=side.filter(j=>['fail','warn'].includes(j.state)).length;
+    fold.id='side'+index;
+    add(fold,'summary','모의·참고 작업 '+side.length+'개'+(wrong?' · 확인할 작업 '+wrong+'개':''));
+    for (const job of side) row(fold,job);
+  }
+  for (const id of opened) if ($(id)) $(id).open=true;
 }
-function log(r){
-  const duration=r.end?ms(r.end)-ms(r.at):null;
-  const end=r.end?' → '+r.end.slice(11)+' · '+duration/1000+'초':'';
-  const proc=r.process?'<p class="muted">프로세스 '+(r.process==='ok'?'정상 종료':'실패')+(r.exit!=null?' · 종료 코드 '+r.exit:'')+'</p>':'';
-  const link=r.id?'<a target="_blank" rel="noopener noreferrer" href="https://github.com/CrossGrace/prism-swing-insight/actions/runs/'+r.id+'">GitHub 실행 기록 ↗</a>':'';
-  return '<div class="log" data-state="'+r.state+'"><div class="row"><strong>'+fmt(r.at)+end+'</strong>'+badge(r.state)+'</div>'+proc+'<div class="notes">'+r.notes.map(n=>'<p>'+esc(n)+'</p>').join('')+'</div>'+link+'</div>';
+function reveal() {
+  const target=$('job-'+location.hash.slice(1));
+  if (!target) return;
+  for (let node=target; node; node=node.parentElement) if (node.tagName==='DETAILS') node.open=true;
+  target.scrollIntoView();
 }
-function detail(){
-  const id=focus, [name,slots,help]=jobs[id], {job,runs,last,all,state,task,next,gaps}=model[id];
-  const source=sources[id]||(task?'Windows → WSL':'WSL · systemd');
-  const schedule=id==='penny'?fmt(data.orderSchedule?.scheduledAt):schedules[id]||((id==='backup'?'매일 ':'평일 ')+slots.join(' · '));
-  const previous=all.filter(r=>dateOf(r.at)<day);
-  const field=(k,v)=>'<b>'+k+'</b><span>'+esc(v)+'</span>';
-  let html='<div class="row"><h2>'+name+'</h2>'+badge(state)+'<button id="back">흐름 ↑</button></div><div class="meta">'+field('실행 환경',source)+field('예약 시각',schedule);
-  if(job)html+=field('서비스',job.unit);
-  if(job?.lastTrigger)html+=field('최근 기동',fmt(job.lastTrigger));
-  if(next)html+=field('다음 예약',fmt(next));
-  if(task)html+=field('최근 예약 상태',task.state+(task.last?' · '+fmt(task.last)+' · 코드 '+task.code:' · 실행 기록 없음'));
-  if(id==='penny')html+=field('예약 조회',fmt(data.orderSchedule?.checkedAt))+field('최종 실행 근거',fmt(data.orderSchedule?.eventAt));
-  else if(task||external(id))html+=field('저장 시각',fmt(data.extra?.at));
-  html+='</div><p class="callout">'+help+'</p>';
-  if(gaps.length)html+='<p class="note" data-state="warn">예약 전후 2분 내 시작 미확인 · '+gaps.join(', ')+'</p>';
-  if(dependencies[id])html+='<h3>관련 작업 · 선택일 최종 상태</h3><div class="legend">'+dependencies[id].map(k=>'<button data-id="'+k+'" style="padding:5px 7px">'+jobs[k][0]+' '+badge(model[k].state)+'</button>').join('')+'</div>';
-  if(id==='cloud')html+='<p><a href="https://github.com/CrossGrace/prism-swing-insight/actions/workflows/supabase-minute-ingest.yml" target="_blank" rel="noopener noreferrer">최신 외부 실행 목록 ↗</a></p>';
-  html+='<h3>'+day+' 실행 로그 <small>· '+runs.length+'회</small></h3>';
-  if(!last)html+='<p class="sub">이 날짜에 확인된 실행 기록이 없습니다.</p>';
-  const shown=hour?runs.filter(r=>r.at.slice(11,13)===hour):[];
-  const first=shown.length?shown:runs.slice(0,3);
-  html+=first.map(log).join('');
-  const more=runs.filter(r=>!first.includes(r));
-  if(more.length)html+='<details><summary>같은 날 다른 실행 '+more.length+'회</summary>'+more.map(log).join('')+'</details>';
-  if(id==='selected' && day===dateOf(data.at) && data.symbols){
-    const states={NO_PLAN:'장전 계획 없음',UNKNOWN:'미확인',FAILED:'실패',UNVERIFIED:'검증 보류',OK:'정상',WAIT:'예정',RUNNING:'진행 중',CLOSED:'휴장',PREOPEN:'장전',MARKED:'마감',INTRADAY:'장중'};
-    html+='<h3>종목별 정기 원장</h3>'+Object.entries(data.symbols).map(([code,v])=>'<p>'+esc(code)+' · '+(states[v.book.state]||'미확인')+' · '+fmt(v.book.attemptAt)+'</p>').join('');
-  }
-  if(id==='selected'){
-    html+='<details><summary>이전 예약 실행 기록</summary>'+['hourly','r3','r4'].map(k=>'<h3>'+jobs[k][0]+'</h3>'+data.jobs[k].runs.filter(r=>dateOf(r.at)===day).map(log).join('')).join('')+'</details>';
-  }
-  if(id==='collect'){
-    const rows=data.jobs.insert.runs.filter(r=>dateOf(r.at)===day);
-    html+='<h3>하위 작업 · 원문 저장</h3><small>'+data.jobs.insert.unit+'</small>'+(rows.map(log).join('')||'<p>기록 미확인</p>');
-  }
-  if(id==='health' && day===dateOf(data.at)){
-    html+='<h3>현재 점검 항목</h3>'+data.checks.map(c=>'<div class="event"><span>'+esc(checkLabels[c.key]||c.key)+' · '+(c.at?.slice(11)||'미확인')+'</span>'+badge(c.state==='error'?'fail':c.state,c.reason)+'</div>').join('');
-  }
-  if(previous.length)html+='<details><summary>이전 날짜 기록 '+previous.length+'회</summary>'+previous.map(log).join('')+'</details>';
-  if(job)html+='<details><summary>WSL 원본 로그 조회 명령</summary><code>journalctl --user -u '+job.unit+' --since "'+day+' 00:00:00" --until "'+day+' 23:59:59.999999" --no-pager</code><small>원본에는 민감한 정보가 있을 수 있습니다. 외부 공유 전 확인하세요.</small></details>';
-  $('detail').innerHTML=html;
-  $('detail').scrollTop=0;
-  $('back').onclick=()=>$('board').scrollIntoView();
-}
-async function load(){
+async function load() {
   $('refresh').disabled=true;
-  try{
-    if(snapshot)data=snapshot;
-    else{
-      const res=await fetch('/api/gui/v1/pipelines',{cache:'no-store',signal:AbortSignal.timeout(7000)});
-      if(!res.ok)throw Error();
-      data=await res.json();
-    }
-    if(data.selectedMode){
-      lanes[1][1]=['slPlan','samsungPlan','selected'];
-      dependencies.selected=['decision','slPlan','samsungPlan','sync'];
-      dependencies.final=['sync','collect','verify','decision','selected'];
-      ids=lanes.flatMap(l=>l[1]);
-      if(!ids.includes(focus))focus='selected';
-    }
-    const dates=Array.from({length:7},(_,i)=>new Date(Date.parse(dateOf(data.at)+'T00:00:00Z')-i*86400000).toISOString().slice(0,10));
-    if(!dates.includes(day)){
-      day=dates[0];
-      focus=['verify',...ids].find(id=>summarize(id).state==='fail')||ids.find(id=>summarize(id).state==='warn')||'collect';
-    }
-    const target=location.hash.slice(1);
-    if(ids.includes(target))focus=target;
-    $('day').disabled=false;
-    $('day').innerHTML=dates.map(d=>'<option>'+d+'</option>').join('');
-    $('day').value=day;
-    $('stamp').textContent=data.at.replace('T',' ')+' KST 기준 · '+(snapshot?'저장된 기록':'로컬 로그 조회')+' · 조회 전용';
-    const issues=data.issues.map(x=>notes[x]);
-    if(data.untracked)issues.push('분류되지 않은 WSL 타이머 '+data.untracked+'개');
-    if(!data.extra)issues.push('Windows·GitHub 저장본 미확인');
-    else if(ms(data.at)-ms(data.extra.at)>900000)issues.push('Windows·GitHub는 '+fmt(data.extra.at)+' 저장본입니다. 최신 상태는 미확인입니다.');
-    $('notice').textContent=issues.join(' / ');
-    $('resident').innerHTML='<summary>상시 서비스 · 현재 상태 '+Object.values(data.resident).filter(v=>v==='active').length+' / '+Object.keys(data.resident).length+' 가동</summary>'+Object.entries(data.resident).map(([k,v])=>'<div class="event"><span>'+esc(serviceNames[k])+'</span>'+badge(v==='active'?'running':v==='failed'?'fail':'unknown',v)+'</div>').join('');
-    $('layout').hidden=$('timeline').hidden=$('resident').hidden=false;
-    $('foot').textContent='WSL 기록은 최근 7일, 반복 점검은 최근 24시간 중 각각 최대 240회입니다. 수동 실행도 포함됩니다. 완료는 프로세스 종료 기준입니다. 누락·보류 결과는 별도로 표시합니다. Windows와 GitHub는 '+fmt(data.extra?.at)+' 저장본입니다. 시간은 모두 한국 기준입니다.';
+  try {
+    const response=await fetch('/api/gui/v1/pipelines',{cache:'no-store',signal:AbortSignal.timeout(8000)});
+    if (!response.ok) throw Error();
+    data=await response.json();
     draw();
-    if(ids.includes(target))$('detail').scrollIntoView();
-  }catch{
-    $('notice').textContent='기록을 불러오지 못했습니다. 대시보드의 로그 조회 설정과 연결을 확인하세요.';
-    $('layout').hidden=$('timeline').hidden=$('resident').hidden=$('alert').hidden=true;
-    $('stats').replaceChildren();
-    $('foot').replaceChildren();
-    $('day').disabled=true;
-    $('stamp').textContent='조회 실패 · 현재 상태 미확인';
-  }finally{$('refresh').disabled=false;}
+  } catch {
+    $('stamp').textContent='작업 기록을 읽지 못했습니다. '+(data?'아래는 '+when(data.at)+'에 읽은 내용입니다.':'잠시 뒤 다시 읽기를 누르십시오.');
+  } finally { $('refresh').disabled=false; }
 }
-$('mode').textContent=snapshot?'저장본':'운영 기록';
-$('home').hidden=$('refresh').hidden=Boolean(snapshot);
 $('refresh').onclick=load;
-$('day').onchange=e=>{day=e.target.value;filter=hour='';draw()};
-document.addEventListener('click',event=>{
-  const b=event.target.closest('button');
-  if(!b)return;
-  if(b.dataset.id){if(!b.closest('#hourly'))hour='';select(b.dataset.id)}
-  if(b.dataset.hour){hour=hour===b.dataset.hour?'':b.dataset.hour;draw()}
-  if(b.dataset.filter!==undefined){
-    filter=filter===b.dataset.filter?'':b.dataset.filter;
-    if(filter)focus=ids.find(id=>model[id].state===filter)||focus;
-    draw();
-  }
-});
-load();
+load().then(reveal);
 </script>
 </body>
 </html>
