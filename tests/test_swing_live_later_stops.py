@@ -143,8 +143,10 @@ def test_an_order_that_never_comes_back_ends_with_its_day(market, monkeypatch, n
     if night:       # nobody looked after the close
         market.now = market.now.replace(hour=15, minute=33)
     else:
-        for second in range(0, 60, 5):
-            late(market, f'15:32:{second:02}')
+        # The broker may free the shares before the last check of the day.
+        monkeypatch.setattr(ex.broker, '_sellable', lambda book: book['qty'])
+        for second in range(5, 180, 5):
+            late(market, f'15:3{second//60}:{second%60:02}')
             ex.tick()
         assert ex.s.ended and not ex.s.halt and closings(ex.ledger)[-1] == ('cancelled', 'EXPIRED')
     nxt = tomorrow(market, ex, 9, 0)

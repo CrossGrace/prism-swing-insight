@@ -827,7 +827,8 @@ class Executor:
         # The list can arrive after the close although it was asked for before. Allow the broker's clock five seconds.
         seen = self.clock()+timedelta(seconds=5)
         s, known = self.s, len(self.ledger.events)
-        problems = match_orders(self.ledger, rows, now, self.cfg, final, seen.hour*60+seen.minute >= self.close)
+        over = seen.hour*60+seen.minute >= self.close
+        problems = match_orders(self.ledger, rows, now, self.cfg, final, over)
         for side in {s.orders[e['id']].side for e in self.ledger.events[known:] if e.get('reason') == 'REFUSED'}:
             self.after[side] = now+timedelta(seconds=10)        # like a refusal at submit
             if side == SELL and self.rejected(SELL):
@@ -838,7 +839,7 @@ class Executor:
         if not s.unresolved and held != s.qty:
             problems.append('POSITION')
         # After the close nothing can be sold. The next morning waits until the shares are free.
-        elif not s.unresolved and not final and sellable != free:
+        elif not s.unresolved and not (final or over) and sellable != free:
             problems.append('LOCKED' if sellable < free else 'SELLABLE')
         # An order placed by hand ends the buys. The exits go on while our own orders and the holdings are certain.
         # After a buy that seemed lost, the stranger may be that buy.
