@@ -10,6 +10,9 @@
   또는 08시 이전만 허용합니다. 특별 장 마감일에는 마감 15분 뒤부터 허용합니다.
 - 실전·연습 실행기가 모두 중지돼 있어야 합니다. 상시 승인과 해제 상태는
   기존 승인 검증기를 사용합니다. 정책 파일 네 개는 기존 버전과 내용이 같아야 합니다.
+  R5·R6·R7로 승인한 동안에는 승인 검증기가 `tools/swing_live_r5.py`·`tools/r5_session.py`·
+  `tools/r5_packet.py`(R6·R7은 `tools/swing_live_r6.py`, R7은 `tools/swing_live_r7.py`까지)와
+  새로 사지 않는 날의 목록도 승인할 때와 같은지 봅니다. 다르면 전환을 멈춥니다.
 - 실제 전환 직전에 기존 조회 전용 증권사 경로로 계좌 연결, 미체결과 보유 수량을
   대조합니다. 계좌 전체 미체결은 0이어야 합니다. 조회 오류와 달라진 결과는 차단합니다.
 - 주식을 보유한 채로 배포할 수 있습니다. 증권사 수량과 평균 매수가가 실행기 기록과
@@ -169,6 +172,17 @@ test -f "$WAVE/prior/$UNIT.service"
 install -m600 "$WAVE/prior/$UNIT.service" "$SYS/$UNIT.service"
 systemctl --user daemon-reload
 systemctl --user show "$UNIT.service" -p WorkingDirectory -p ExecCondition -p ExecStart -p DropInPaths
+```
+
+새 버전이 예약 시각을 바꿨으면 같은 이름의 `.timer`도 `candidate`와 같은지 본 뒤 `prior`의 것으로
+되돌리고, 다음 실행 시각이 이전 예약과 맞는지 확인합니다.
+
+```bash
+cmp "$WAVE/candidate/$UNIT.timer" "$SYS/$UNIT.timer"
+test -f "$WAVE/prior/$UNIT.timer"
+install -m600 "$WAVE/prior/$UNIT.timer" "$SYS/$UNIT.timer"
+systemctl --user daemon-reload
+systemctl --user show "$UNIT.timer" -p ActiveState -p UnitFileState -p NextElapseUSecRealtime
 ```
 
 ### 사후 검사 실패
