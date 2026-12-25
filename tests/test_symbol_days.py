@@ -191,6 +191,17 @@ def test_a_rebuilt_packet_without_titles_is_a_day_without_news(state):
     assert read(state, SAMSUNG, '2026-12-22')['kospi']['close'] == 4900.0
 
 
+def test_an_empty_live_packet_is_0_only_with_the_recorded_answer(state):
+    packet(state, DAY, PRIOR, 0)
+    collected(state, EVENING)
+    assert read(state, SAMSUNG, DAY)['news'] is None and 'news' in read(state, SAMSUNG, DAY)['missing']
+    folder = state/'prism-kis-titles'
+    hash = json.loads((folder/DAY/(SAMSUNG+'.json')).read_bytes())['inputHash']
+    write(folder/'answered'/(DAY+'.json'), dict(version=1, day=DAY, answered={SAMSUNG: hash}))
+    collected(state, EVENING)
+    assert read(state, SAMSUNG, DAY)['news'] == dict(count=0) and 'news' not in read(state, SAMSUNG, DAY)['missing']
+
+
 def test_values_stay_when_the_gathered_store_is_missing_and_an_old_row_gets_the_new_part(state):
     packet(state, DAY, PRIOR, 3)
     assert collected(state, EVENING) == 0

@@ -1,8 +1,5 @@
 import {renderStatus} from './watch-view.mjs';
-import {renderSymbol} from './symbol-view.mjs';
 import {renderDecision} from './oci-view.mjs';
-import {renderMarket} from './mi-view.mjs';
-import {renderResearch} from './research-view.mjs';
 import {mountHealth} from './health.mjs';
 import {movedTo,selectionLoader} from './model.mjs';
 
@@ -29,10 +26,13 @@ function button(parent, label, click) {
 const ui={add,panel,button,content};
 
 const pages={'live-status':'현황',symbol:'종목','agentic-decision':'AI 판단','market-intelligence':'시황',research:'연구'};
-const views={'live-status':renderStatus,'agentic-decision':renderDecision,'market-intelligence':renderMarket};
+const views={'live-status':renderStatus,'agentic-decision':renderDecision};
+// Two thirds of the code belong to these pages. The first view does not wait for them, they are fetched behind it.
+const files={symbol:()=>Promise.all([import('./symbol-view.mjs'),import('./chart.mjs'),import('./indicators.mjs')]).then(([file])=>file),
+  'market-intelligence':()=>import('./mi-view.mjs'),research:()=>import('./research-view.mjs')};
 // Not operated any more. Its saved results open from an old bookmark, on the research page only.
 const retired=[{ticker:'010120',name:'LS ELECTRIC'}];
-let symbols=[{ticker:'010060',name:'OCI홀딩스'}], ticker='010060', turn=0, observer;
+let symbols=[{ticker:'010060',name:'OCI홀딩스'}], listed=false, reads=0, ticker='010060', turn=0, observer;
 
 const load=selectionLoader(data=>{
   content.replaceChildren();
@@ -42,16 +42,20 @@ const load=selectionLoader(data=>{
 });
 
 async function readSymbols() {
-  const state=$('#watch-state');
+  // A slow older answer must not replace what a newer one said.
+  const state=$('#watch-state'), mine=++reads;
   try {
     const response=await fetch('/api/gui/v1/watchlist',{method:'GET',credentials:'same-origin',cache:'no-store',redirect:'error'});
     if(!response.ok) throw Error('watchlist');
     const {items}=await response.json();
-    const listed=items.filter(row=>/^[0-9]{6}$/.test(row.ticker) && typeof row.name==='string');
+    if(mine!==reads) return;
+    const rows=items.filter(row=>/^[0-9]{6}$/.test(row.ticker) && typeof row.name==='string');
     // The account symbol stays first in every row of buttons.
-    symbols=[...symbols.filter(row=>row.ticker==='010060'),...listed.filter(row=>row.ticker!=='010060')];
+    const next=[...symbols.filter(row=>row.ticker==='010060'),...rows.filter(row=>row.ticker!=='010060')];
+    if(JSON.stringify(next)!==JSON.stringify(symbols)) symbols=next;
+    listed=true;
     state.textContent='';
-  } catch { state.textContent='관심종목 목록을 읽지 못했습니다. 잠시 후 다시 여십시오.'; }
+  } catch { if(mine===reads) state.textContent='관심종목 목록을 읽지 못했습니다. 잠시 후 다시 여십시오.'; }
 }
 
 function symbolTabs(page) {
@@ -88,25 +92,46 @@ async function open() {
     }
   };
   links();
-  if(shared) return load({view:page});
-  await readSymbols();
-  if(current!==turn) return;
-  const old=page==='research'?retired.find(row=>row.ticker===code):null;
-  if(code && !old && !symbols.some(row=>row.ticker===code)) {
+  const waiting=Promise.resolve(files[page]?.() ?? {}).catch(()=>null);
+  const screen=async()=>{
+    const file=await waiting;
+    if(current===turn && !file) content.textContent='화면 파일을 읽지 못했습니다. 새로고침한 뒤 다시 여십시오.';
+    return current===turn && file;
+  };
+  if(shared) {
+    const file=await screen();
+    if(!file) return;
+    if(file.renderMarket) views[page]=file.renderMarket;
+    return load({view:page});
+  }
+  // The list rarely changes. After the first answer a page opens at once and the list is refreshed behind it.
+  const chosen=row=>row.ticker===code, before=symbols, reading=readSymbols();
+  const old=page==='research'?retired.find(chosen):null;
+  const lost=()=>{
+    if(!code || old || symbols.some(chosen)) return false;
+    observer?.disconnect();
+    observer=null;
+    load.cancel();
     $('#symbol-tabs').hidden=true;
     content.textContent='선택한 종목을 찾을 수 없습니다. 관심종목 등록 상태를 확인하십시오.';
-    return;
-  }
+    return true;
+  };
+  if(!listed || code && !old && !symbols.some(chosen)) await reading;
+  else reading.then(()=>{ if(current===turn && !lost() && symbols!==before && page!=='symbol') symbolTabs(page); });
+  if(current!==turn || lost()) return;
   if(code && !old) ticker=code;
   links();
   if(page!=='symbol') symbolTabs(page);
   if(page==='agentic-decision') return load({view:page,ticker});
+  const file=await screen();
+  if(!file) return;
   content.replaceChildren();
-  observer=page==='research'?renderResearch(ui,old??symbols.find(row=>row.ticker===ticker)):
-    renderSymbol({add,button},content,{ticker,mode,symbols,navigate:(next,kind)=>{
+  observer=page==='research'?file.renderResearch(ui,old??symbols.find(row=>row.ticker===ticker)):
+    file.renderSymbol({add,button},content,{ticker,mode,symbols,navigate:(next,kind)=>{
       location.hash='#/symbol/'+next+(kind==='price'?'':'/'+kind);
     }});
 }
 window.addEventListener('hashchange',()=>{ window.scrollTo?.(0,0); open(); });
-open();
+// A page that stays open keeps the files of one version, so the rest is fetched soon and not at the first tap.
+open().then(()=>setTimeout(()=>{ for(const file of Object.values(files)) file().catch(()=>{}); },1000).unref?.());
 mountHealth(add);

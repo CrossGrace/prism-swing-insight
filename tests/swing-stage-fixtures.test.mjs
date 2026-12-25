@@ -54,7 +54,7 @@ test('synthetic scenarios pass the live projection and render the real read-only
     const panelNode=ui.content.children[0];
     assert.equal(panelNode.className,'run-panel');
     assert.match(panelNode.textContent,new RegExp(label));
-    assert.match(panelNode.textContent,held?/2주/:/보유한 주식이 없습니다/);
+    assert.match(panelNode.textContent,held?/2주/:/보유 ?없음/);
     if(scenario==='halted') assert.match(panelNode.textContent,/정지 사유.*비상 정지/s);
     if(scenario==='closed') assert.match(panelNode.textContent,/미체결 주문.*없음/s);
     assert.equal(panelNode.all().filter(e=>['button','input','select','form'].includes(e.tag)).length,0);

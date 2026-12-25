@@ -196,7 +196,7 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
             signal.setitimer(signal.ITIMER_REAL, 0)
 
     def fetch(api, tr, params):
-        nonlocal raw_count
+        nonlocal raw_count, whole
         body = invoke(kis, client, 'quotations/'+api, tr, params)
         rows = body['output' if tr == PROVIDER else 'output2']
         if tr == PROVIDER:
@@ -211,6 +211,9 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
                     raise ValueError('PAGE')
                 datetime.strptime(stamp, '%Y%m%d%H%M%S')
             raw_count += len(rows)
+            # The whole window was read once a page is not full or goes back to its lower bound.
+            lower = cutoff(previous).strftime('%Y%m%d%H%M%S')
+            whole = len(rows) < 40 or min(r['data_dt']+r['data_tm'] for r in rows) <= lower
         return rows
 
     def diagnostic(kind, code, reason):
@@ -227,6 +230,7 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
 
     jobs = [('titles', c) for c in DAILY] + [('daily', c) for c in (*DAILY, None)]
     values, received, empty = {}, {}, set()
+    whole, read, answered = False, set(), {}  # Symbols whose title window was read to its end, and their packets.
     for attempt in range(2):
         if attempt:
             if not jobs or calls >= CALLS or (deadline-clock()).total_seconds() <= 60:
@@ -249,7 +253,10 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
             empty.discard(job)
             try:
                 if kind == 'titles':
+                    read.discard(code)
                     value = headlines(fetch, code, day, previous)
+                    if whole:
+                        read.add(code)
                 else:
                     value = previous_value(fetch, previous, code)
                 if kind == 'titles' and not value:
@@ -270,6 +277,11 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
                 pending.append(job)
         jobs = pending
 
+    def keep(code, body):
+        save(folder/(code+'.json'), body)
+        if code in read:
+            answered[code] = body['inputHash']
+
     # Finish and persist all primary packets before spending the extra budget.
     # A failed extra headline query must never create a live packet.
     def save_extra(code):
@@ -277,6 +289,8 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
         kind, raw_count, flow = 'titles', 0, (None, None)
         try:
             titles = headlines(fetch, code, day, previous)
+            if whole:
+                read.add(code)
             seen = clock()
             if not titles:
                 diagnostic(kind, code, 'NO_MATCH' if raw_count else 'EMPTY')
@@ -287,8 +301,7 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
             except Exception as exc:
                 diagnostic(kind, code, failure(exc))
             kind = 'packet'
-            save(folder/(code+'.json'), packet(code, day, previous, titles, values.get(('daily', None)),
-                                               flow, live=True, received=seen))
+            keep(code, packet(code, day, previous, titles, values.get(('daily', None)), flow, live=True, received=seen))
         except Exception as exc:
             diagnostic(kind, code, failure(exc))
 
@@ -302,7 +315,13 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
         body = packet(code, day, previous, values.get(('titles', code), []),
                       values.get(('daily', None)), values.get(('daily', code), (None, None)),
                       live=True, received=latest)
-        save(folder/(code+'.json'), body)
+        keep(code, body)
+    # An empty packet alone can also mean a failed query. This record beside the day folders tells the two apart.
+    # It comes after all packets, and an error here changes neither them nor the exit code.
+    try:
+        save(root/'answered'/(day+'.json'), dict(version=1, day=day, answered=answered))
+    except Exception as exc:
+        diagnostic('answered', day, type(exc).__name__)
     # Budget or deadline may prevent a retry. Only successful empty
     # responses qualify as no news, never a failed last attempt.
     return int(bool(set(jobs) - empty))

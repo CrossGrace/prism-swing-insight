@@ -322,6 +322,14 @@ async function plans(env,run,now) {
   if(s.state==='ok' && s.policy==='r5' && s.position.held)run.plan.held=await heldPlan(root,run.today);
 }
 
+// The exchange calendar of today, as the health check saved it. Null means that nobody confirmed the day.
+export async function calendarToday(env=process.env,now=Date.now()) {
+  const today=kstDay(now), v=env.PRISM_SWING_HEALTH?await json(join(env.PRISM_SWING_HEALTH,'latest.json'),false).catch(()=>null):null;
+  const c=v?.observation?.calendar;
+  if(v?.date!==today || c?.day!==today || v.calendarUnknown || typeof v.session!=='boolean')return null;
+  return {day:today,trading:v.session,previous:day(c.previous)?c.previous:null,next:day(c.next)?c.next:null};
+}
+
 // Every morning with a saved plan or an 08:40 answer, newest first. Today is always listed, even when both are missing.
 export async function decisionDays(env=process.env,now=Date.now()) {
   const live=env.PRISM_LIVE_OCI_ROOT, board=env.PRISM_OCI_BOARD_ROOT, today=kstDay(now), none={state:'missing'};
@@ -341,6 +349,7 @@ export async function attachLive(body,env=process.env,trusted=false) {
     run.evidence=await evidence(env,run,now);
     await sessionSummary(run,env.PRISM_LIVE_OCI_ROOT,now,trusted);
     await plans(env,run,now);
+    run.calendar=await calendarToday(env,now);
     if(!trusted) {
       run.restricted=true;
       if(run.plan)delete run.plan.held;
@@ -354,7 +363,7 @@ export async function attachLive(body,env=process.env,trusted=false) {
     }
     body.live.run=run;
   }
-  if(!body.live.items.length)return;
+  if(!body.live.items?.length)return;
   const root=env.PRISM_SWING_RESEARCH_ROOT,today=kstDay(Date.now());
   const [dev,fwd]=await Promise.all(['development','forward'].map(mode=>research(root,mode,today)));
   for(const row of body.live.items) {

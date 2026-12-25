@@ -383,16 +383,16 @@ test('market cards, chart history and refreshed selection retain the actual inde
   const find=tag=>content.all().find(e=>e.tag===tag);
   const source=()=>content.all().find(e=>e.className==='mi-source').textContent;
   const card=content.all().find(e=>e.tag==='button'&&e['aria-pressed']==='true'&&e.children.length);
-  assert.match(card.children.map(e=>e.textContent).join(' '),/S&P 500.*100.*2026-12-21.*KIS.*기본.*13:12 KST/);
+  assert.match(card.children.map(e=>e.textContent).join(' '),/S&P 500.*100.*직전 대비.*2026-12-21.*KIS.*13:12 KST/);
   assert.doesNotMatch(find('svg')['aria-label'],/FRED/);
-  assert.match(source(),/KIS.*기본.*13:12 KST/);
+  assert.match(source(),/^KIS · .*13:12 KST/);
   find('svg').onkeydown({key:'Home',preventDefault(){}});
   await tick();
   assert.equal(find('svg')['data-observation'],'2026-12-18');
-  assert.match(source(),/FRED.*대체.*13:13 KST/);
+  assert.match(source(),/FRED · 대체 자료.*13:13 KST/);
   find('svg').onkeydown({key:'End',preventDefault(){}});
   assert.match(find('svg')['aria-valuetext'],/101/);
-  assert.match(source(),/KIS.*기본/);
+  assert.match(source(),/^KIS · /);
 });
 
 test('past macro summaries omit later receipts and current source checks without mutating the latest view',async()=>{
@@ -404,4 +404,12 @@ test('past macro summaries omit later receipts and current source checks without
   assert.deepEqual(reportIndicators(latest,cutoff),{indicators:{[id]:[before]},cutoff});
   assert.equal(reportIndicators(latest,null),latest);
   assert.equal(latest.indicators[id][0],late);
+});
+
+test('an indicator tile says how far it moved, rates in points and prices in percent',async()=>{
+  const {indicatorStep}=await import('../dashboard/swing/gui/mi-view.mjs'), rows=(...v)=>v.map(value=>({value}));
+  assert.deepEqual(indicatorStep('FRED.SP500',rows(102,100)),{text:'직전 대비 +2.00%',tone:'is-up'});
+  assert.deepEqual(indicatorStep('FRED.DGS10',rows(4.1,4.25)),{text:'직전 대비 -0.15%p',tone:'is-down'});
+  assert.deepEqual(indicatorStep('FRED.DFEDTARU',rows(4.25,4.25)),{text:'직전 대비 0.00%p',tone:''});
+  for(const bad of [undefined,[],rows(1),rows(1,null),rows(1,0)]) assert.equal(indicatorStep('FRED.SP500',bad),null);
 });
