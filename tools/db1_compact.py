@@ -20,8 +20,7 @@ import shutil
 import sqlite3
 from time import monotonic
 
-from mi_service.dbv1.market import small
-from mi_service.locate import DB1, setting
+from mi_service.locate import DB1, setting, small
 from tools.db1 import INNER, STORES, VIEWS, Refused, content, need, reader, sound
 
 FORM = Path(__file__).resolve().parents[1]/'mi_service/dbv1/compact.sql'

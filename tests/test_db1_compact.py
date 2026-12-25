@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from mi_service.dbv1 import market
-from mi_service.locate import locate
+from mi_service.locate import locate, small
 from tests.test_db1 import DAY, OCI, SEALED_DAY, SEEN, SL, WRITER, bar, chart, closes, quiet, state, switch_on  # noqa: F401
 from tools import db1, db1_compact, swing_minute_archive, watch_prices as w, watchlist
 
@@ -73,7 +73,7 @@ def test_there_and_back_every_row_and_statement_is_equal(large):
     convert(large, 'compact')
     for name, old in before.items():
         with closing(db1.reader(file(large, name))) as db:
-            assert market.small(db) and db1.content(db)['tables'] == old['tables']
+            assert small(db) and db1.content(db)['tables'] == old['tables']
             assert file(large, name).stat().st_mode & 0o777 == 0o600
     kept = sorted((large/'prism-agent-db1/stores/before').iterdir())
     assert [k.name.rsplit('-', 2)[0] for k in kept] == ['minutes', 'research', 'watch']
@@ -221,7 +221,7 @@ def test_a_kill_anywhere_leaves_a_whole_store_and_the_next_run_finishes(large, t
             killed += 1
             assert tables(file(large)) == wanted
             with closing(db1.reader(file(large))) as db:
-                swapped += market.small(db) == (action == 'compact')
+                swapped += small(db) == (action == 'compact')
             assert minutes(w.Store(large/WATCH), 100, LATER, labels=('090000',)) == 0     # The collector still works.
             convert(large, action, 'watch')
             assert tables(file(large)) == wanted and not list(stores.glob('.new-*'))

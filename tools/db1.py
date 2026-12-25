@@ -27,8 +27,7 @@ import subprocess
 import sys
 from time import monotonic
 
-from mi_service.locate import DB1, REGISTRY, SWITCH, replace, setting
-from mi_service.dbv1.market import small
+from mi_service.locate import DB1, REGISTRY, SWITCH, replace, setting, small
 from mi_service.store import APP, encode, now
 
 STATE = Path.home()/'.local/state'

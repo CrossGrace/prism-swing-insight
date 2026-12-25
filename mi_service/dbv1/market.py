@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
 from itertools import groupby
 from functools import lru_cache
 
+from ..locate import small
 from ..store import decode, digest, encode, local_day
 from .core import Fault, check, shift
 from .intake import candle
@@ -19,11 +20,6 @@ RENDER = 'close-ohlc-ordinal.v1'
 BAR = 'b.id,b.symbol,b.interval,b.start,b.end,b.basis,b.revision,b.ohlcv,b.confirmed,b.available,b.origin,b.written'
 RECEIVED = f"""(SELECT {BAR},b.rowid AS seq,r.seen,r.published,r.source,r.origin AS raw_origin,
     r.available AS raw_available FROM db1_bars b JOIN db1_raw r USING(id))"""
-
-
-def small(db):
-    """The store is in the small form of compact.sql: db1_raw, db1_bars and db1_sets are views without a rowid."""
-    return db.execute("SELECT 1 FROM sqlite_schema WHERE type='view' AND name='db1_received'").fetchone() is not None
 
 
 def received(db):
