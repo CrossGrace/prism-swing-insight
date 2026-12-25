@@ -124,8 +124,8 @@ def test_candidates_in_the_repository_are_valid_and_only_the_live_policy_is_the_
     assert items['R6F']['rules'] == dict(items['R5F-5']['rules'], ma200=True) and items['R6F']['tickers'] == list(STARTS)
     assert items['R6A']['rules'] == dict(LIVE, ma200=True, sixthIsStop=True) and items['R6A']['tickers'] == [OCI]
     assert all('후보' in items[key]['note'] and '아직 정하지 않았습니다' in items[key]['note'] for key in ('R6F', 'R6A'))
-    # R7: 30% first, then four times 5%, and winners stay until day 40. Not decided either.
-    seven = dict(items['R5F-5']['rules'], weights=[30, 5, 5, 5, 5], holdWinnersUntil=40)
+    # R7: 14% first, then four times 3% (on average the money of R5), and winners stay until day 40. Not decided either.
+    seven = dict(items['R5F-5']['rules'], weights=[14, 3, 3, 3, 3], holdWinnersUntil=40)
     assert items['R7F']['rules'] == seven and items['R7F-MA200']['rules'] == dict(seven, ma200=True)
     assert items['R7A']['rules'] == dict(seven, distances='ai', multiples=None)
     assert [(items[key]['parent'], items[key]['tickers']) for key in ('R7F', 'R7F-MA200', 'R7A')] == [
@@ -184,12 +184,12 @@ def test_the_winners_rule_is_a_whole_number_of_days_after_the_last_possible_hold
             engine(dict(WINNER, **change), [[[540, *[200000]*4]]])
 
 
-def test_registration_is_for_paper_only_and_has_room_for_nine(tmp_path):
+def test_registration_is_for_paper_only_and_has_room_for_ten(tmp_path):
     with transaction(tmp_path/'policy') as db:
         for n in range(saved.MOST):
             assert register(db, policy(f'P{n}'), None, True)['grade'] == '모의 전용'
         assert register(db, policy('P0'), None, True)['duplicate'] is True
-        with pytest.raises(Failure, match='9개') as full:
+        with pytest.raises(Failure, match='10개') as full:
             register(db, policy('P10'), None, True)
         with pytest.raises(Failure) as chosen:
             choose(db, 'P0', None)
@@ -209,7 +209,7 @@ def test_distances_follow_the_definition_of_the_study():
     # R7 on the AI plan keeps its distances only. Without a value the rule changes nothing.
     seven = read_submission(CANDIDATES['R7A'])['rules']
     assert lab.ladder(seven, None, dict(ai, targets=[3, 5, 7], exitAt='open')) == dict(
-        ai, weights=[30, 5, 5, 5, 5, 1], hold=10, sixthIsStop=True, holdWinnersUntil=40)
+        ai, weights=[14, 3, 3, 3, 3, 1], hold=10, sixthIsStop=True, holdWinnersUntil=40)
     assert lab.ladder(dict(LIVE, holdWinnersUntil=None), None, ai) == ai
 
 
@@ -259,7 +259,7 @@ def test_the_sixth_price_sells_instead_of_buying():
 
 
 # Bought on day 1 at 197,010. With 0.3% to buy and 0.5% to sell, 198,594 returns exactly what was paid.
-WINNER = dict(levels=[1, 7, 9, 12, 16, 20], weights=[30, 5, 5, 5, 5, 1], targets=[], stop=15, stopFrom=6, hold=10, exitAt='close',
+WINNER = dict(levels=[1, 7, 9, 12, 16, 20], weights=[14, 3, 3, 3, 3, 1], targets=[], stop=15, stopFrom=6, hold=10, exitAt='close',
               sixthIsStop=True, holdWinnersUntil=40)
 EVEN, AHEAD = 198594, 198595
 
@@ -402,7 +402,7 @@ def test_new_policies_next_to_the_registered_ones_revise_nothing(state, root, mo
     assert (before['status'], before['added'], after['status'], after['added'], after['revised']) == ('OK', 40, 'OK', 20, 0)
     assert {key: rows(root, key) for key in REGISTERED} == kept
     fill = next(body for _, body in rows(root, 'R7F') if body['date'] == '2026-07-10')['fills'][0]
-    assert (fill['side'], fill['price'], fill['qty']) == ('buy', 95400, int(1e7*.3//(95400*1.003)))
+    assert (fill['side'], fill['price'], fill['qty']) == ('buy', 95400, int(1e7*.14//(95400*1.003)))
 
 
 def test_a_run_stopped_in_the_middle_keeps_whole_symbols_and_continues(state, root, monkeypatch):

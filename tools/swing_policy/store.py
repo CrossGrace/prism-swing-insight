@@ -66,7 +66,7 @@ def lookup(db, key):
     return dict(policy=decode(row[0]), grade=grade, replay=decode(run), fixed=key == 'R4')
 
 
-MOST = 9        # a phone page and one evening run still have room for this many
+MOST = 10       # a phone page and one evening run still have room for this many
 
 
 def lab_policies(db):
