@@ -194,6 +194,7 @@ export function renderReport(ui,ticker) {
     lead(box,'계좌 100개로 1년을 시작하면 10%를 잃고 멈추는 계좌는 '+each(main,id=>stopped(d[id])+'개')+'입니다.');
     const grid=add(box,'div',null,'rp-people');
     for(const id of main) charts.people(ui,grid,{id,name:nameOf(id),line:d[id]});
+    add(box,'small','네 갈래를 더해 100개가 되도록 맞추어, 표의 비율과 하나쯤 다를 수 있습니다.');
     const negative=main.filter(id=>d[id].median<0).length;
     lead(box,'한가운데 해가 손실인 방식은 '+main.length+'개 가운데 '+negative+'개입니다. 오른쪽으로 길게 뻗은 꼬리가 크게 번 해입니다.');
     charts.outcomes(ui,box,{rows:rowsOf(main,id=>({s:d[id]})),first:report.hist.first,step:report.hist.step});
