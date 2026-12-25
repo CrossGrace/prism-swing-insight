@@ -4,7 +4,7 @@
     python -B -m tools.swing_feed flows    # one round of REST investor and program flows
 
 Exit codes: 0 finished or stopped on request, 1 fault (safe to restart), 2 usage, 3 the approval key is in use
-by another client, 4 another collector is running, 5 login refused, 6 setup is incomplete.
+by another client at the first connection of the day, 4 another collector is running, 5 login refused, 6 setup is incomplete.
 Codes 2-6 need a person, so a service manager must not restart on them.
 """
 import argparse
@@ -37,6 +37,7 @@ TICK = 5                # Seconds between liveness checks while nothing arrives.
 SILENCE = 60            # No frame at all, not even PINGPONG, for this long is an outage.
 ANSWER = 15             # Longest wait for all subscriptions to be answered.
 WAITS = (1, 2, 4, 8, 15, 30)
+IN_USE_WAIT = 45        # Seconds until the broker is asked again whether it has dropped our lost connection.
 BEFORE, AFTER = timedelta(minutes=60), timedelta(minutes=15)
 
 log = logging.getLogger('swing_feed')
@@ -54,6 +55,10 @@ class Retry(Exception):
 
 
 class KeyRejected(Retry):
+    pass
+
+
+class KeyInUse(Retry):
     pass
 
 
@@ -164,7 +169,7 @@ async def listen(ws, feed, key, wanted, notify):
         if answer['tr'] == 'PINGPONG':
             await ws.pong(raw)
         elif answer['inUse']:
-            raise Stop(IN_USE, 'approval key in use by another client')
+            raise KeyInUse('approval key in use')
         elif answer['badKey']:
             raise KeyRejected('approval key rejected')
         elif not waiting or not answer['matches']:
@@ -185,8 +190,14 @@ async def listen(ws, feed, key, wanted, notify):
                 await ws.send(p.subscription(key, *waiting[0]))
 
 
-async def collect(feed, wanted, approve, notify, url):
-    """Keep one connection open. Ends only by Stop, cancellation or a bug."""
+async def collect(feed, wanted, approve, notify, url, known=False):
+    """Keep one connection open. Ends only by Stop, cancellation or a bug.
+
+    `known`: a collector was already running today. If the key is in use then, it may be our own lost connection, which
+    the broker has not dropped yet. Giving up would leave held shares without prices for the rest of the day. Another
+    client is still noticed: the feed stays disconnected, and the alert monitor says so. Only a key that is taken at the
+    first connection of the day ends the collector.
+    """
     from websockets import connect
     from websockets.exceptions import WebSocketException
     # Recent websockets releases otherwise send the approval key via environment proxies.
@@ -201,10 +212,14 @@ async def collect(feed, wanted, approve, notify, url):
         except (Retry, OSError, WebSocketException, TimeoutError, asyncio.TimeoutError) as exc:
             if isinstance(exc, KeyRejected):
                 key = None
+            known = known or feed.connected
+            if isinstance(exc, KeyInUse) and not known:
+                raise Stop(IN_USE, 'approval key in use by another client') from None
+            pause = IN_USE_WAIT if isinstance(exc, KeyInUse) else None
             failures = 0 if feed.connected else failures+1
             reason = str(exc) if isinstance(exc, Retry) else type(exc).__name__
         feed.disconnect()
-        wait = WAITS[min(failures, len(WAITS)-1)]
+        wait = pause or WAITS[min(failures, len(WAITS)-1)]
         log.warning('outage: %s, retry in %ss', reason, wait)
         await asyncio.sleep(wait)
 
@@ -277,7 +292,8 @@ async def day(symbols, root, login=credentials, url=URL, calendar=h.calendar_inf
     async def work():
         await asyncio.sleep(max(0, (opened-BEFORE-now()).total_seconds()))
         feed.heard = now()
-        await collect(feed, wanted, approve, notifier(root/'reconcile.json') if user else lambda *_: None, url)
+        await collect(feed, wanted, approve, notifier(root/'reconcile.json') if user else lambda *_: None, url,
+                      known=str(previous.get('at', ''))[:10] == today)
 
     stopped = asyncio.Event()
     loop = asyncio.get_running_loop()
