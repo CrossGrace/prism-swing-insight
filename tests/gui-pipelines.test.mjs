@@ -2,75 +2,143 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {readFile} from 'node:fs/promises';
-import {runInNewContext} from 'node:vm';
-import {attachEvidence,parseJournal,supplement} from '../server/handlers/pipelines.mjs';
+import {dayTable,jobs,parseJournal,parseShow,schedule} from '../server/handlers/pipelines.mjs';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
 
-const base = Date.parse('2026-12-21T08:52:00+09:00');
-const events = {start:'7d4958e842da4a758f6c1cdc7b36dcc5',finish:'39f53479d3a045ac8e11786248231fbf',
-  fail:'d9b373ed55a64feb8242e02dbe79a49c', duplicate:'be02cf6855d2428ba40df7e9d022f03d'};
-function row(unit, event, seconds=0) {
-  const name='prism-'+unit+'.service';
-  return {__REALTIME_TIMESTAMP:String((base+seconds*1000)*1000),
-    ...(events[event] ? {USER_UNIT:name,_SYSTEMD_USER_UNIT:'init.scope',MESSAGE_ID:events[event]}
-      : {_SYSTEMD_USER_UNIT:name,MESSAGE:event})};
+const at = text => Date.parse(text+'+09:00');
+const ids = {start:'7d4958e842da4a758f6c1cdc7b36dcc5',done:'39f53479d3a045ac8e11786248231fbf',
+  fail:'d9b373ed55a64feb8242e02dbe79a49c',exit:'98e322203f7a4ed290d09fe03c09fe15',skipped:'0e4284a0caca4bfc81c0bb6786972673'};
+const texts = {start:'Starting x',done:'Finished x',fail:'Failed with result',skipped:'Skipped'};
+// line('oci-r5','2026-12-28T08:20:00','start') is the user manager, any other text is the job itself.
+function line(job,time,what) {
+  const unit='prism-'+job+'.service', id=ids[what.split(' ')[0]];
+  return {__REALTIME_TIMESTAMP:String(at(time)*1000),MESSAGE:what.startsWith('exit') ?
+      'Main process exited, code=exited, status='+what.split(' ')[1]+'/FAILURE' : texts[what] ?? what,
+    ...(id ? {USER_UNIT:unit,_SYSTEMD_USER_UNIT:'init.scope',MESSAGE_ID:id} : {_SYSTEMD_USER_UNIT:unit})};
+}
+const timer = (job,calendars,more={}) => {
+  const all={Id:'prism-'+job.replace('@sync','-sync')+'.timer',Unit:'prism-'+job+'.service',LoadState:'loaded',ActiveState:'active',
+    UnitFileState:'enabled',ActiveEnterTimestamp:'@'+at('2026-12-20T00:00:00')/1000,...more};
+  return [...calendars.map(c=>'TimersCalendar={ OnCalendar='+c+' Asia/Seoul ; next_elapse=(null) }'),
+    ...Object.entries(all).map(([k,v])=>k+'='+v)].join('\n');
+};
+const monday = {day:'2026-12-28',previous:'2026-12-24',next:'2026-12-29',open:true};
+const holiday = {day:'2026-12-25',previous:'2026-12-24',next:'2026-12-28',open:false};
+const weekdays = time => 'Mon..Fri *-*-* '+time+':00';
+function table({timers=[],lines=[],services='',cal=monday,now='2026-12-28T10:00:00'}) {
+  const body=dayTable({timers:parseShow(timers.join('\n\n')),services:parseShow(services),runs:parseJournal(lines),
+    cal,since:at('2026-12-20T00:00:00'),now:at(now)});
+  return {body,job:Object.fromEntries(body.groups.flatMap(g=>g.jobs).map(j=>[j.id,j]))};
 }
 
-test('interleaved jobs, multiple attempts and incomplete starts stay separate',()=>{
-  const rows=parseJournal([row('oci-r4-report','start'),row('oci-r3-report','start'),
-    row('oci-r4-report','2026-12-21 MISSING'),row('oci-r4-report','finish',4),
-    row('oci-r3-report','Main process exited, code=exited, status=1/FAILURE'),
-    row('oci-r3-report','fail',5),row('oci-r3-report','duplicate',5),row('oci-r3-report','start',60)]);
-  assert.equal(rows.r3.length,2);
-  assert.equal(rows.r3[0].exit,1);
-  assert.equal(rows.r3[0].state,'fail');
-  assert.equal(rows.r3[1].state,'unknown');
-  assert.equal(rows.r4[0].process,'ok');
-  assert.equal(rows.r4[0].state,'warn');
-  assert.deepEqual(rows.r4[0].notes,['MISSING']);
+test('every known job has a sentence, a money sentence and its own link; absent ones say so',()=>{
+  const {body,job}=table({timers:jobs.filter(j=>!j.windows).map(j=>timer(j.unit.slice(6,-8),[weekdays('08:20')]))});
+  assert.equal(Object.keys(job).length,jobs.length);
+  assert.ok(!body.groups.some(g=>g.name==='이름 없는 작업'));
+  for (const j of jobs) assert.ok(j.name && /다\.$/.test(j.purpose) && /[다오]\.$/.test(j.impact),j.id);
+  assert.deepEqual(jobs.filter(j=>j.order).map(j=>j.id),['live']);
+  assert.equal(table({}).job.r5.state,'absent');
+  assert.equal(table({}).job.collect.windows,true);
 });
 
-test('allowlist preserves actionable details and drops secrets, foreign units and arbitrary JSON',()=>{
-  const records = [];
-  for (const [unit,message] of [
-    ['watch@sync','{"status":"PARTIAL","symbol":"010060","minute":{"gaps":71},"secret":"private"}'],
-    ['watch@preopen','{"status":"HOLD","checks":{"verified":false,"secret":false}}'],
-    ['agent-reference-collect','2026-12-21 macro inserted 1'],
-    ['agent-reference-verify',"2026-12-21 GLOBAL items 2 missing ['events']"],
-    ['agent-reference-refresh','2026-12-21 collect FAILED ValueError'],
-    ['watch@backup','BACKUP_VERIFIED 20261221-163001'],
-    ['pointb-hourly','FileNotFoundError: /home/private/plan.json'],
-    ['swing-archive','{"status":"<script>private</script>"}'],
-    ['foreign','private']]) {
-    records.push(row(unit,'start'),row(unit,message),row(unit,'token=secret'),row(unit,'finish',4));
+test('an installed job without a sentence is shown as unnamed, a disabled one is not',()=>{
+  const {body}=table({timers:[timer('swing-new',['*-*-* 17:48:00'],{ActiveEnterTimestamp:'@'+at('2026-12-28T09:00:00')/1000}),timer('swing-old',['*-*-* 17:48:00'],{ActiveState:'inactive',UnitFileState:'disabled'}),
+    timer('oci-live',[weekdays('08:51')],{ActiveState:'inactive',UnitFileState:'disabled'})]});
+  const unnamed=body.groups.find(g=>g.name==='이름 없는 작업').jobs;
+  assert.deepEqual(unnamed.map(j=>[j.unit,j.state,j.next]),[['swing-new','never','2026-12-28T17:48:00']]);
+  const live=body.groups.flatMap(g=>g.jobs).find(j=>j.id==='live');
+  assert.deepEqual([live.state,live.order],['warn',true]);
+});
+
+test('schedules come from the timers and unreadable ones stay unknown',()=>{
+  const read=calendars=>schedule({TimersCalendar:calendars.map(c=>'{ OnCalendar='+c+' Asia/Seoul ; next_elapse=(null) }')});
+  assert.equal(read([weekdays('16:40'),weekdays('09..16:04'),weekdays('07:30')]).label,'평일 07:30 · 09:04~16:04 매시간 · 16:40');
+  assert.equal(read(['*-*-* 08:35:20']).label,'매일 08:35');
+  assert.equal(read(['Sat *-*-* 10:00:00']).label,'토 10:00');
+  assert.equal(read(['*-*-* *:00/5:15']).every,'5분마다');
+  assert.equal(read(['Mon..Fri *-*-* 08..23:*:00']).every,'1분마다');
+  assert.equal(read(['*-01-01 00:00:00']),null);
+  assert.equal(schedule({TimersMonotonic:['{ OnUnitActiveUSec=30s ; next_elapse=0 }']}).every,'30초마다');
+});
+
+test('success, failure and the last answer of a repeated check',()=>{
+  const {job}=table({timers:['oci-r5','oci-preflight','oci-report','db1-close','kis-titles'].map(u=>timer(u,[weekdays('08:20')])),lines:[
+    line('oci-r5','2026-12-28T08:20:00','start'),line('oci-r5','2026-12-28T08:22:00','2026-12-28 no plan mh'),
+    line('oci-r5','2026-12-28T08:22:01','exit 1'),line('oci-r5','2026-12-28T08:22:01','fail'),
+    line('oci-preflight','2026-12-28T08:46:00','start'),line('oci-preflight','2026-12-28T08:47:00','2026-12-28 NO_GO'),
+    line('oci-preflight','2026-12-28T08:51:00','2026-12-28 GO'),line('oci-preflight','2026-12-28T08:51:00','done'),
+    line('db1-close','2026-12-28T08:20:00','start'),line('db1-close','2026-12-28T08:20:02','2026-12-24 PRESENT'),
+    line('db1-close','2026-12-28T08:20:02','DB1_CLOSE_FAILED CLOSE_PRICE_MISMATCH'),line('db1-close','2026-12-28T08:20:02','fail'),
+    line('kis-titles','2026-12-28T08:33:00','start'),line('kis-titles','2026-12-28T08:33:05','exit 7'),line('kis-titles','2026-12-28T08:33:05','fail')]});
+  assert.deepEqual([job.r5.state,job.r5.end],['fail','2026-12-28T08:22:01']);
+  assert.match(job.r5.reason,/계획을 만들지 못했습니다/);
+  assert.equal(job.preflight.state,'ok');
+  assert.equal(job.db1close.state,'warn');
+  assert.deepEqual([job.titles.state,job.titles.reason],['fail','오류로 끝났습니다. 종료 코드는 7입니다.']);
+});
+
+test('a job that did not start is not reported by its older success, and a new job is not late',()=>{
+  const lines=[line('oci-r5','2026-12-24T08:20:00','start'),line('oci-r5','2026-12-24T08:23:00','done')];
+  const timers=[timer('oci-r5',[weekdays('08:20')]),timer('oci-flows',[weekdays('08:20')],{ActiveEnterTimestamp:'@'+at('2026-12-28T09:30:00')/1000})];
+  const late=table({timers,lines}).job;
+  assert.deepEqual([late.r5.state,late.r5.reason],['warn','12-28 08:20에 시작한 기록이 없습니다.']);
+  assert.equal(late.flows.state,'never');
+  assert.equal(late.collect.state,'warn');      // started by Windows, whose own schedule is not visible here
+  assert.equal(table({timers,lines,now:'2026-12-28T08:21:00'}).job.r5.state,'ok');
+  assert.equal(table({timers,lines,cal:null}).job.r5.state,'ok');     // an unknown trading day proves nothing
+});
+
+test('a closed day rests: no warning, the last real result and the next trading day',()=>{
+  const lines=[line('oci-r5','2026-12-24T08:20:00','start'),line('oci-r5','2026-12-24T08:23:00','2026-12-24 ALLOW'),
+    line('oci-r5','2026-12-24T08:23:00','done'),line('oci-r5','2026-12-25T08:20:00','start'),line('oci-r5','2026-12-25T08:20:00','done')];
+  const timers=[timer('oci-r5',[weekdays('08:20')]),timer('oci-feed',[weekdays('08:45')])];
+  for (const [cal,now] of [[holiday,'2026-12-25T10:00:00'],[{...holiday,day:'2026-12-26'},'2026-12-26T10:00:00']]) {
+    const {body,job}=table({timers,lines,cal,now});
+    assert.equal(body.open,false);
+    assert.deepEqual([job.r5.state,job.r5.at,job.r5.next,job.r5.rests],['ok','2026-12-24T08:20:00','2026-12-28T08:20:00',true]);
+    assert.deepEqual([job.collect.next,job.collect.rests],['2026-12-28T08:10:00',true]);
   }
-  const d=parseJournal(records);
-  const output=JSON.stringify(d);
-  assert.doesNotMatch(output,/secret|private|foreign|script|home|token/);
-  for(const mark of ['events','ValueError','71개','복원 검증','파일 없음','verified','저장 1건']) assert.ok(output.includes(mark));
-  assert.equal(d.collect[0].state,'fail');
-  assert.equal(d.sync[0].state,'warn');
+  // A failure on a closed day is still a failure.
+  assert.equal(table({timers,lines:[...lines,line('oci-r5','2026-12-25T08:20:00','fail')],cal:holiday,now:'2026-12-25T10:00:00'}).job.r5.state,'fail');
+  assert.equal(table({cal:null,now:'2026-12-25T10:00:00'}).body.open,null);
 });
 
-test('a later retry cannot replace missing evidence in an earlier invocation',()=>{
-  const run={at:'2026-12-21T10:01:00',end:'2026-12-21T10:01:04',notes:[],state:'fail'};
-  const file={date:'2026-12-21',status:'FAILED',error:'FileNotFoundError',
-    start:'2026-12-21T01:01:01.000Z',end:'2026-12-21T02:01:03.000Z'};
-  attachEvidence(run,file);
-  assert.deepEqual(run.notes,[]);
-  attachEvidence(run,{...file,end:'2026-12-21T01:01:03.000Z'});
-  assert.deepEqual(run.notes,['FAILED','FileNotFoundError']);
+test('running now, an end that nobody recorded and a refused version',()=>{
+  const started=[line('oci-live','2026-12-28T08:51:00','start'),{...line('oci-live','2026-12-28T08:51:00','done'),MESSAGE:'Started x'}];
+  const timers=[timer('oci-live',[weekdays('08:51')]),timer('oci-feed',[weekdays('08:45')])];
+  const state=(active,exit='')=>'Id=prism-oci-live.service\nActiveState='+active+'\nResult=success\nExecMainStatus=0\n'+
+    'ExecMainStartTimestamp=@'+at('2026-12-28T08:51:00')/1000+'\nExecMainExitTimestamp='+exit;
+  const live=services=>table({timers,lines:started,services}).job.live;
+  assert.deepEqual([live(state('active')).state,live(state('active')).end],['running',null]);
+  assert.equal(live(state('inactive','@'+at('2026-12-28T09:30:00')/1000)).state,'ok');
+  assert.match(live('').reason,/끝난 기록이 없습니다/);
+  // The state of the last run is known even when its journal lines are gone.
+  assert.equal(table({timers,services:state('failed').replace('success','watchdog')}).job.live.state,'fail');
+  const refused=table({timers,lines:[line('oci-feed','2026-12-28T08:45:00','start'),line('oci-feed','2026-12-28T08:45:00','skipped')]});
+  assert.match(refused.job.feed.reason,/승인한 것과 달라/);
 });
-test('supplement projects only recognised scheduler fields and numeric workflow counters',()=>{
-  const at='2026-12-21T12:05:00';
-  const s=supplement({at,tasks:{collect:{state:'Ready',code:1,next:'private',token:'secret'}},
-    cloud:[null,{at,result:'success',id:42,bars:123,sessions:4,private:true},{at,result:'secret',id:43}]});
-  assert.equal(s.cloud.length,1);
-  assert.equal(s.cloud[0].bars,123);
-  assert.equal(s.tasks.collect.code,1);
-  assert.doesNotMatch(JSON.stringify(s),/secret|private/);
-  assert.equal(supplement({at:'invalid'}),null);
+
+test('raw output, paths and unknown words never leave the server',()=>{
+  const lines=[];
+  for (const [job,text] of [['oci-r5','token=secret'],['kis-titles','FileNotFoundError: /home/private/plan.json'],
+    ['watch@preopen','{"status":"HOLD","checks":{"secret":false}}'],['swing-archive','{"status":"<script>private</script>"}'],
+    ['oci-preflight','2026-12-28 SECRET_WORD'],['foreign','private']])
+    lines.push(line(job,'2026-12-28T08:55:00','start'),line(job,'2026-12-28T08:55:01',text),line(job,'2026-12-28T08:55:02','done'));
+  // A job that prints the manager's own words does not become a lifecycle record.
+  lines.push({...line('oci-r5','2026-12-28T08:55:01','Failed with result'),MESSAGE_ID:ids.fail});
+  const {body,job}=table({lines,timers:[timer('watch@preopen',[weekdays('08:55')]),timer('oci-r5',[weekdays('08:55')])]});
+  assert.doesNotMatch(JSON.stringify(body),/secret|private|script|\/home|SECRET/);
+  assert.equal(job.final.state,'warn');
+  assert.equal(job.r5.state,'ok');
 });
+
+test('the health page links to jobs that exist',async()=>{
+  const health=await readFile(new URL('../dashboard/swing/gui/health.mjs',import.meta.url),'utf8');
+  const targets=health.match(/const pipeline=[\s\S]*?;\n/)[0].match(/:'(\w+)'|\|\|'(\w+)'/g).map(s=>s.match(/\w+/)[0]);
+  assert.equal(targets.length,8);
+  for (const id of targets) assert.ok(jobs.some(j=>j.id===id),id);
+});
+
 test('dashboard has a read-only, opt-in endpoint with no path or unit parameters',async t=>{
   const prior=process.env.PRISM_PIPELINE_ROOT;
   delete process.env.PRISM_PIPELINE_ROOT;
@@ -84,24 +152,4 @@ test('dashboard has a read-only, opt-in endpoint with no path or unit parameters
   assert.equal((await fetch(url,{method:'POST'})).status,405);
   assert.match(await (await fetch(root)).text(),/href="\/gui\/pipelines.html"/);
   assert.equal((await fetch(root+'/gui/pipelines.html')).status,200);
-});
-test('day view distinguishes unobserved slots, future schedules and successful retries',async()=>{
-  const page=await readFile(new URL('../dashboard/swing/gui/pipelines.html',import.meta.url),'utf8');
-  const js=page.split('<script>')[1].split('</script>')[0].split("$('mode').textContent")[0];
-  const result=runInNewContext(js+`
-    data={at:'2026-12-21T12:50:00',jobs:{hourly:{runs:[{at:'2026-12-21T12:01:00',state:'ok',notes:[]}]}}};
-    day='2026-12-21';
-    [summarize('hourly').state,summarize('verify').state,summarize('backup').state];
-  `);
-  assert.deepEqual(Array.from(result),['warn','unknown','wait']);
-});
-
-test('a stale Windows export cannot announce a one-off reservation', async()=>{
-  const page=await readFile(new URL('../dashboard/swing/gui/pipelines.html',import.meta.url),'utf8');
-  const js=page.split('<script>')[1].split('</script>')[0].split("$('mode').textContent")[0];
-  assert.equal(runInNewContext(js+`
-    day='2026-12-21';data={at:day+'T18:00:00',jobs:{},extra:{at:day+'T14:00:00',
-      tasks:{penny:{state:'Ready',next:'2026-12-22T08:58:45'}}}};
-    summarize('penny').state;
-  `),'unknown');
 });
