@@ -560,6 +560,18 @@ test('the real result counts finished trades of the policy only and is unknown w
   assert.equal((await liveRecord(root,'2026-01-09')).count,2);
   await write('2026-01-08',trade('2026-01-08','r5',1000,1200));
   assert.equal((await liveRecord(root,'2026-01-09')).count,3);
+  assert.equal((await liveRecord(root,'2026-01-09')).manual,false);
+  // A sale by hand that the user confirmed closes the trade at its own price. One that does not add up leaves the result unknown.
+  const bought=trade('2026-01-08','r5',1000), hand={book:'LIVE/r5',type:'manual',at:'2026-01-09T09:30:00+09:00',qty:0,
+    fills:[{date:'2026-01-08',time:'101502',side:'sell',filled:1,amount:900}]};
+  await write('2026-01-08',[...bought,hand]);
+  const own=await liveRecord(root,'2026-01-09'), {fills}=await liveBook(root,'2026-01-09');
+  assert.deepEqual([own.count,own.wins,own.losses,own.manual],[3,1,2,true]);
+  assert.deepEqual(fills.at(-1),{date:'2026-01-08',time:'10:15',side:'sell',stage:null,price:900,qty:1,cost:0,policy:'r5',reason:'MANUAL'});
+  for(const wrong of [{qty:1},{fills:[{...hand.fills[0],filled:2}]},{fills:[{...hand.fills[0],amount:null}]},{fills:[{...hand.fills[0],side:null}]},{fills:null}]) {
+    await write('2026-01-08',[...bought,{...hand,...wrong}]);
+    assert.deepEqual(await liveRecord(root,'2026-01-09'),{state:'unknown'});
+  }
   await write('2026-01-09',[],0o600);
   await writeFile(join(root,'2026-01-09','events.jsonl'),'broken\n');
   assert.deepEqual(await liveRecord(root,'2026-01-09'),{state:'unknown'});

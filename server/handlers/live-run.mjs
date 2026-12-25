@@ -60,9 +60,10 @@ function order(v) {
     filled:filled!==null && filled<=qty?filled:null,state:text(v.state,32)};
 }
 
-// Only executor-defined block codes may leave the status file.
+// Only executor-defined block codes may leave the status file. A code this page does not know yet reads UNKNOWN,
+// so it neither hides the known ones nor passes for "no block".
 const buyBlocks=new Set(('NOT_ARMED PREFLIGHT SYSTEM APPROVAL_ERROR UNTRACKED_FILES DECISION DAY_LOSS TOTAL_LOSS '+
-  'EXECUTOR_ERROR REVIEWED DATE EXITED BUY_REJECTED HOURS PNL_UNKNOWN SELLING').split(' '));
+  'EXECUTOR_ERROR REVIEWED DATE EXITED BUY_REJECTED FOREIGN_ORDER HOURS PNL_UNKNOWN SELLING').split(' '));
 
 export function projectStatus(v,date,now) {
   requireValue(isObject(v) && v.version===1 && v.date===date && v.ticker===TICKER &&
@@ -72,8 +73,8 @@ export function projectStatus(v,date,now) {
   const pnl=isObject(v.pnl)?v.pnl:{}, limits=isObject(v.limits)?v.limits:{};
   const reconcile=isObject(v.lastReconcile)?v.lastReconcile:{};
   return {date,at,...(v.synthetic===true?{synthetic:true}:{}),mode:v.mode,armed:bool(v.armed),policy:text(v.policy,16),capitalCap:positive(v.capitalCap),
-    buyBlocks:Array.isArray(v.buyBlocks)&&v.buyBlocks.length<=buyBlocks.size&&v.buyBlocks.every(k=>buyBlocks.has(k))
-      ?v.buyBlocks:null,
+    buyBlocks:Array.isArray(v.buyBlocks) && v.buyBlocks.length<=50?
+      [...new Set(v.buyBlocks.map(k=>buyBlocks.has(k)?k:'UNKNOWN'))]:null,
     position:position(v.position),
     openOrders:Array.isArray(v.openOrders) && v.openOrders.length<=50?v.openOrders.map(order):null,
     pnl:Object.fromEntries(['realized','unrealized','day','total'].map(k=>[k,num(pnl[k])])),

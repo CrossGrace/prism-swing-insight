@@ -63,7 +63,7 @@ function runtime(run,day,now,trading,log,alert,cal){
   const hit=s.limits?.hit;
   const monitor={held:fresh?bool(s.position?.held):null,
     limitHit:!fresh?null:hit===null?'NONE':['DAY','TOTAL'].includes(hit)?hit:null,
-    buyBlocks:fresh?s.buyBlocks:null};
+    buyBlocks:fresh && !s.buyBlocks?.includes('UNKNOWN')?s.buyBlocks:null};
   return {feed,executor,preflight,ledger:log,alert,monitor};
 }
 

@@ -398,7 +398,7 @@ button.header-status { display:flex; align-items:center; gap:9px; min-width:0; m
 .result-table td:nth-child(2) { font-weight:700; }
 .lab-policy { margin-top:12px; padding-top:4px; border-top:1px solid var(--line); }
 .research-now,.research-verdict { font-weight:650; color:var(--ink); }
-.chips button { min-height:36px; padding:4px 11px; border-radius:18px; font-size:13px; }
+.chips button { min-height:44px; padding:4px 11px; border-radius:22px; font-size:13px; }
 .note-list article { padding:12px 0; border-bottom:1px solid var(--line); }
 .note-list h3 { margin:4px 0; }
 .note-list p { margin:2px 0 4px; }
@@ -428,7 +428,7 @@ button.header-status { display:flex; align-items:center; gap:9px; min-width:0; m
 .record-lessons li { padding:8px 0; }
 .record-lessons p { margin:2px 0; font-size:13px; }
 .lesson-from { display:flex; flex-wrap:wrap; align-items:center; gap:0 4px; }
-.lesson-from button { min-height:32px; padding:2px 6px; border:0; background:none; font-size:12px; color:var(--blue); text-decoration:underline; }
+.lesson-from button { min-height:44px; padding:2px 6px; border:0; background:none; font-size:12px; color:var(--blue); text-decoration:underline; }
 .record-running details { border-bottom:1px solid var(--line); }
 .record-running summary { flex-wrap:nowrap; padding:6px 0; font-size:14px; font-weight:550; }
 .study-plot { display:grid; gap:4px 24px; align-items:start; }
@@ -497,10 +497,10 @@ button.header-status { display:flex; align-items:center; gap:9px; min-width:0; m
 
 .chart-bar { justify-content:space-between; }
 .chart-set { gap:4px; }
-.chart-bar button, .chart-chips button { min-width:36px; min-height:36px; padding:4px 9px; font-size:13px; white-space:nowrap; }
-.chart-bar select { min-height:36px; padding:4px 8px; font-size:13px; }
+.chart-bar button, .chart-chips button { min-width:36px; min-height:44px; padding:4px 9px; font-size:13px; white-space:nowrap; }
+.chart-bar select { min-height:44px; padding:4px 8px; font-size:13px; }
 .chart-chips { margin-top:4px; }
-.chart-chips button { border-radius:18px; padding:4px 11px; }
+.chart-chips button { border-radius:22px; padding:4px 11px; }
 .chart-read { display:flex; flex-wrap:wrap; gap:0 12px; margin:6px 0 0; min-height:22px; color:#506459; font-size:13px; line-height:1.6; font-variant-numeric:tabular-nums; }
 .chart-read b { color:var(--ink); font-weight:650; }
 .sym .chart-read b.buy { color:#b8323a; }
@@ -573,15 +573,14 @@ button.header-status { display:flex; align-items:center; gap:9px; min-width:0; m
   .sym-tabs { flex-wrap:nowrap; overflow-x:auto; }
   .sym-tabs button { flex-shrink:0; }
   .chart-read { gap:0 10px; min-height:40px; font-size:12px; line-height:20px; }
-  .chart-bar { gap:4px; flex-wrap:nowrap; }
-  .chart-bar .chart-set { flex-wrap:nowrap; }
+  .chart-bar { gap:4px; }
   .chart-bar button { min-width:34px; padding:4px 7px; }
   .sym-facts { grid-template-columns:1fr 1fr; }
   .sym table { font-size:12px; }
   .sym :is(th,td) { padding:8px 4px; }
   .sym :is(th,td):last-child { padding-right:0; }
+  .sym td a { display:inline-flex; min-height:44px; align-items:center; }
 }
-@media(max-width:370px) { .chart-bar { flex-wrap:wrap; } }
 /* large text on a phone leaves about 300px */
 @media(max-width:345px) {
   .plan-table :is(th,td) { padding:7px 2px; font-size:12px; }

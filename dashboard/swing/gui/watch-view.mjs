@@ -167,7 +167,7 @@ const wholeDay=day=>day.slice(5).replace('-','/');
 // Wins and losses stay apart, as one average would hide both.
 function recordText(r) {
   if(r.state!=='ok') return '실전 거래 성적 미확인';
-  const since='실전 거래 성적'+(r.from?'('+wholeDay(r.from)+'부터'+(r.trial?', 1주 시험 제외':'')+')':'');
+  const since='실전 거래 성적'+(r.from?'('+wholeDay(r.from)+'부터'+(r.trial?', 1주 시험 제외':'')+(r.manual?', 직접 매매 포함':'')+')':'');
   if(!r.count) return since+' · 끝난 거래 없음';
   return since+' · 승률 '+value(r.winRate,'%')+' · '+r.count+'건\n평균 이익 '+(r.wins?signed(r.avgWin):'없음')+' · 평균 손실 '+(r.losses?signed(r.avgLoss):'없음')+
     ' · 손익비 '+(r.payoff===null?'계산 전':value(r.payoff));
