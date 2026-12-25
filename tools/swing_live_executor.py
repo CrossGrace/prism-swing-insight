@@ -6,8 +6,9 @@ fresh quotes, safe trading conditions, reconciliation and durable order intents.
 """
 import argparse
 from contextlib import nullcontext
+from copy import deepcopy
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 import fcntl
 import hmac
 import os
@@ -22,7 +23,7 @@ from tools import pointb_local, swing_live_r5
 from tools.pointb_local import save
 from tools.swing_live_approval import STANDING, active_since, approve, interactive, invalidate, private, publish_authority, revoke, standing
 from tools.swing_live_broker import NotSubmitted, PracticeBroker
-from tools.swing_live_ledger import (BUY, LIVE, PRACTICE, SELL, Ledger, State, Stopped, books, control, exposed,
+from tools.swing_live_ledger import (BUY, LIVE, PRACTICE, SELL, Ledger, State, Stopped, apply, books, control, exposed,
                                      finished_trial, previous, read_lines)
 from tools.swing_live_policy import ONE_SHARE, R4, Config, engine, minutes, stored_decision
 from tools.swing_live_r5 import R5
@@ -1422,11 +1423,9 @@ def freeze(cfg, path, now, account, policy, cash, held, price, again, consent=No
     print('오늘 승인을 기록했습니다. 장전 판정이 GO여야 주문이 나갑니다.')
 
 
-def acknowledge(cfg, broker, clock, ask=input):
-    """Explicit review under run.lock. This cannot restore a revoked buy authorization."""
-    interactive()
-    day = clock().date().isoformat()
-    for folder in books(cfg.root, through=day):
+def halted(cfg, clock):
+    """The newest real session, which has to be halted."""
+    for folder in books(cfg.root, through=clock().date().isoformat()):
         candidates = [Ledger(folder, f'{LIVE}/{policy}', clock) for policy in (*LADDERS, ONE_SHARE)]
         ledgers = [ledger for ledger in candidates if ledger.state.session]
         if ledgers:
@@ -1437,14 +1436,92 @@ def acknowledge(cfg, broker, clock, ask=input):
     if not ledgers:
         raise SystemExit('확인할 정지 기록이 없습니다.')
     require(len(ledgers) == 1)
-    ledger = ledgers[0]
-    state = ledger.state
+    return ledgers[0]
+
+
+def reviewable(cfg, broker, ledger, day, clock):
+    require(not os.path.lexists(cfg.root/'KILL') and not exposed(cfg.root, day, clock, but=ledger.book))
+    require(binding(cfg.root, broker) == ledger.state.session['binding'])
+    at = clock()
+    require(at.date().isoformat() == day)
+    return at
+
+
+def unrecorded(cfg, broker, ledger, today, clock):
+    """Every fill since the session before this one that no ledger knows. Anything unclear raises."""
+    before = previous(cfg.root, ledger.folder.name, ledger.book, clock) or ledger
+    day, found, known = before.folder.name, [], []
+    require((date.fromisoformat(today)-date.fromisoformat(day)).days <= 31)
+    while day <= today:
+        own, folder = {}, cfg.root/day
+        for book in {e['book'] for e in Ledger(folder, None, clock).events if e['book'].startswith(LIVE)}:
+            one = Ledger(folder, book, clock)
+            known += [f for e in one.events if e['book'] == book and e['type'] == 'manual' for f in e['fills']]
+            for o in one.state.orders.values():
+                ref = one.ref(o)
+                require(ref or o.state in ('rejected', 'not_submitted'))       # its fills would look like a stranger's
+                if ref:
+                    own[int(ref[1])] = o.filled, o.amount
+        for r in broker.orders(day):
+            require(r['ref'] and None not in (r['filled'], r['amount'], r['remaining']))
+            if int(r['ref'][1]) in own:
+                require((r['filled'], r['amount']) == own[int(r['ref'][1])])
+                continue
+            require(r['remaining'] == 0 and (r['filled'] > 0) == (r['amount'] > 0))
+            if r['filled']:
+                require(r['side'] and r['time'])
+                found.append(dict(date=day, time=r['time'], side=r['side'], filled=r['filled'], amount=r['amount']))
+        day = (date.fromisoformat(day)+timedelta(days=1)).isoformat()
+    for f in known:
+        if f in found:
+            found.remove(f)
+    return sorted(found, key=lambda f: (f['date'], f['time']))
+
+
+def manual(cfg, broker, clock, ask=input):
+    """Record the fills behind a halt that this program did not send, if they explain the holdings exactly.
+
+    It sends nothing and releases nothing. acknowledge() still has to compare everything again.
+    """
+    interactive()
+    day, ledger = clock().date().isoformat(), halted(cfg, clock)
 
     def checked():
-        require(not os.path.lexists(cfg.root/'KILL') and not exposed(cfg.root, day, clock, but=ledger.book))
-        require(binding(cfg.root, broker) == state.session['binding'])
-        at = clock()
-        require(at.date().isoformat() == day)
+        try:
+            at = reviewable(cfg, broker, ledger, day, clock)
+            problems = match_orders(ledger, broker.orders(ledger.folder.name), at, cfg, final=ledger.folder.name < day)
+            require(not problems and not ledger.state.open())
+            fills, (held, free) = unrecorded(cfg, broker, ledger, day, clock), broker.holdings()
+            require(fills and held == free)
+            trial = apply(deepcopy(ledger.state), dict(type='manual', at=at.isoformat(), fills=fills, qty=held))
+            return fills, held, trial.position and trial.position['avg']
+        except ValueError:
+            raise SystemExit('조회가 실패했거나 체결 기록만으로 수량 차이를 정확히 설명할 수 없어 아무것도 기록하지 않았습니다. '
+                             '남은 주문이 있는지, 보유분이 모두 매도 가능한지 증권사 앱에서 확인해 주십시오.') from None
+
+    first = fills, held, _ = checked()
+    print(f'실행기 기록은 {ledger.state.qty}주, 증권사 보유는 {held}주입니다. 아래는 실행기 기록에 없는 체결입니다.')
+    for f in fills:
+        t = f['time']
+        print(f"  {f['date']} {t[:2]}:{t[2:4]}:{t[4:]} 주문  {'매수' if f['side'] == BUY else '매도'} {f['filled']}주  "
+              f"평균 {f['amount']/f['filled']:,.2f}원  합계 {f['amount']:,}원")
+    phrase = f'{cfg.ticker} 직접 매매 {len(fills)}건 반영'
+    if ask(f'주문은 내지 않고 기록만 맞춥니다. 모두 본인이 낸 주문이면 “{phrase}”를 입력해 주십시오. ').strip() != phrase:
+        raise SystemExit('아무것도 기록하지 않았습니다.')
+    if checked() != first:
+        raise SystemExit('확인하는 동안 증권사 기록이 바뀌어 아무것도 기록하지 않았습니다. 다시 실행해 주십시오.')
+    ledger.log('manual', fills=fills, qty=held)
+    print('체결을 기록했습니다. 정지는 그대로입니다. 이어서 acknowledge 를 실행해 주십시오.')
+
+
+def acknowledge(cfg, broker, clock, ask=input):
+    """Explicit review under run.lock. This cannot restore a revoked buy authorization."""
+    interactive()
+    day, ledger = clock().date().isoformat(), halted(cfg, clock)
+    folder, state = ledger.folder, ledger.state
+
+    def checked():
+        at = reviewable(cfg, broker, ledger, day, clock)
         past, rows = folder.name < day, broker.orders(folder.name)
         problems = match_orders(ledger, rows, at, cfg, final=past)
         # An unanswered order may remain, and one of an earlier day that the broker no longer shows.
@@ -1500,7 +1577,8 @@ def main(argv=None):
     run.add_argument('--practice-amount', type=int)
     arm.add_argument('--one-share-test', action='store_true')
     sub.add_parser('revoke')
-    sub.add_parser('acknowledge')
+    for name in ('acknowledge', 'manual'):
+        sub.add_parser(name)
     allow = sub.add_parser('approve')
     allow.add_argument('--policy', choices=LADDERS, default=R4)
     for p in (run, arm, allow, sub.add_parser('prepare')):
@@ -1514,13 +1592,14 @@ def main(argv=None):
                              short=args.accept_short_trial)
     if args.action == 'revoke':
         return revoke(Config(), lambda: datetime.now(KST))
-    if args.action == 'acknowledge':
+    if args.action in ('acknowledge', 'manual'):
         interactive()
         from tools.swing_live_kis import KisBroker
         cfg = Config()
         with (cfg.root/'run.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return acknowledge(cfg, KisBroker(cfg.ticker), lambda: datetime.now(KST))
+            review = acknowledge if args.action == 'acknowledge' else manual
+            return review(cfg, KisBroker(cfg.ticker), lambda: datetime.now(KST))
     width = args.emergency_stop_pct
     if width is not None and not 0 < width < 30:
         parser.error('비상 손절은 0보다 크고 30보다 작아야 합니다.')

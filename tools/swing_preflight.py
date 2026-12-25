@@ -253,8 +253,13 @@ def last_live(root, day, *, warnings=None):
         book = live_book if data['mode'] == LIVE else f"{PRACTICE}/{policy}"
 
         def record(state):
-            # An order can be closed after the last status, by a review or by the next session.
-            return check_prior_halts(root, dict(data, openOrders=[dict(side=o.side, state=o.state) for o in state.open()]), state)
+            # An order can be closed after the last status, by a review or by the next session. Trades by hand can be
+            # recorded after it as well. Otherwise the position stays as the running version wrote it.
+            held, booked = data['position'], [e['at'] for e in ledger.events if e['book'] == live_book and e['type'] == 'manual']
+            if booked and booked[-1] > data['at']:
+                held = state.position and {k: state.position[k] for k in ('qty', 'avg', 'stage')}
+            return check_prior_halts(root, dict(data, position=held, openOrders=[
+                dict(side=o.side, state=o.state) for o in state.open()]), state)
         try:
             ledger = Ledger(folder, book, lambda: None)
         except Stopped:

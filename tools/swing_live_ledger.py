@@ -166,6 +166,11 @@ def apply(s, e):
         s.hits.append(e['hit'])
     elif kind == 'halt':
         s.halt = s.halt or dict(reason=e['reason'], at=e['at'])
+    elif kind == 'manual':      # finished orders that this program did not send, confirmed by the user
+        for f in e['fills']:
+            require(s.position and (f['side'] == BUY or f['filled'] <= s.qty))
+            _fill(s, Order('manual', f['side'], None, 0, f['filled'], 'MANUAL', 0, at), f['filled'], f['amount'])
+        require(s.qty == e['qty'])
     elif kind == 'reviewed':
         require(s.halt and e['halt'] == s.halt and not s.open() and e['qty'] == s.qty)
         s.halt = None

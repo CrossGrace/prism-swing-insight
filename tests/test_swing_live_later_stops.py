@@ -338,3 +338,135 @@ def test_a_review_after_the_close_lets_the_next_day_trade(market, monkeypatch, r
             last_live(ex.cfg.root, later)
     with pytest.raises(ValueError):             # the status of the running day still shows the halt
         last_live(ex.cfg.root, nxt.day)
+
+
+# 4. The user traded in the broker's app: `manual` records those fills, `acknowledge` releases the halt
+
+def app(ex, monkeypatch):
+    """Orders from the broker's app. `trade` adds a finished one, on `day` or on the ledger's day."""
+    orders, holdings, rows = ex.broker.orders, ex.broker.holdings, []
+
+    def trade(side, qty, price=149000, day=ex.day, **changes):
+        rows.append((day, dict(dict(ref=['1', str(900+len(rows))], side=side, qty=qty, limit=0, filled=qty, amount=qty*price,
+                                    remaining=0, rejected=0, time='093000', odd=True), **changes)))
+        moved = sum(f['filled']*(1 if f['side'] == BUY else -1) for _, f in rows if f['filled'] and f['side'])
+        monkeypatch.setattr(ex.broker, 'holdings', lambda: tuple(n+moved for n in holdings()))
+    monkeypatch.setattr(ex.broker, 'orders', lambda day: [*orders(day), *(dict(r) for d, r in rows if d == day)])
+    return trade
+
+
+def record(market, ex, count):  # noqa: F811
+    live.manual(ex.cfg, ex.broker, market.clock, ask=lambda _: f'010060 직접 매매 {count}건 반영')
+
+
+def stopped(market, monkeypatch, *trades):  # noqa: F811
+    ex = holding(market, monkeypatch)
+    trade = app(ex, monkeypatch)
+    for t in trades:
+        trade(*t)
+    wait(market, ex, 60, 158000)
+    assert ex.s.halt['reason'] == 'MISMATCH'
+    terminal(monkeypatch)
+    return ex, trade
+
+
+def test_shares_sold_by_hand_are_recorded_and_the_rest_is_managed(market, monkeypatch, capsys):  # noqa: F811
+    ex, _ = stopped(market, monkeypatch, (SELL, 10, 160000), (BUY, 2, 150000))
+    with pytest.raises(ValueError):
+        acknowledge(market, ex, 33)         # the only way out before this command
+    cash, realized, average = ex.s.cash, ex.s.realized, ex.s.position['avg']
+    record(market, ex, 2)
+    text = capsys.readouterr().out
+    assert '41주' in text and '33주' in text and '160,000.00원' in text and '900' not in text.replace('09:30:00', '')
+    nxt = restart(market, ex)
+    fee, tax = nxt.s.session['fee'], nxt.s.session['tax']
+    assert nxt.s.halt and nxt.s.qty == 33 and not sales(nxt)
+    assert nxt.s.cash == pytest.approx(cash+1600000*(1-fee-tax)-300000*(1+fee))
+    assert nxt.s.realized == pytest.approx(realized+1600000*(1-fee-tax)-10*average*(1+fee))
+    assert nxt.s.position['avg'] == pytest.approx((31*average+300000)/33)
+    acknowledge(market, nxt, 33)
+    nxt = restart(market, nxt)
+    wait(market, nxt, 10)
+    assert not nxt.s.qty and [o.qty for o in sales(nxt)] == [33] and not nxt.s.halt
+    with pytest.raises(SystemExit):
+        record(market, nxt, 2)              # nothing is recorded twice
+
+
+def test_everything_sold_by_hand_lets_the_next_day_trade(market, monkeypatch):  # noqa: F811
+    ex, _ = stopped(market, monkeypatch, (SELL, 41, 160000))
+    market.now = market.now.replace(hour=16)
+    record(market, ex, 1)
+    acknowledge(market, ex, 0)
+    later = (market.now+timedelta(days=1)).date().isoformat()
+    past = last_live(ex.cfg.root, later)
+    assert control(ex.folder/'status.json')['position']['qty'] == 41        # written before the review
+    assert past['position'] is None and reconcile((0, 0), 0, past, later)[0] is True
+    assert not live.exposed(ex.cfg.root, later, market.clock)
+
+
+def test_a_sale_after_the_close_is_found_the_next_day(market, monkeypatch):  # noqa: F811
+    ex = holding(market, monkeypatch)
+    trade = app(ex, monkeypatch)
+    trade(SELL, 10, day=ex.day)
+    nxt = tomorrow(market, ex, 9, 0)
+    wait(market, nxt, 40)
+    assert nxt.s.halt and nxt.s.qty == 41
+    terminal(monkeypatch)
+    record(market, nxt, 1)
+    acknowledge(market, nxt, 31)
+    trade(SELL, 1, day=nxt.day)             # and again: only the new one is recorded
+    nxt = restart(market, nxt)
+    wait(market, nxt, 60, 158000)
+    assert nxt.s.halt
+    record(market, nxt, 1)
+    acknowledge(market, nxt, 30)
+    assert [len(e['fills']) for e in nxt.ledger.events if e['type'] == 'manual'] == [1]
+    nxt = restart(market, nxt)
+    assert nxt.s.qty == 30 and [len(e['fills']) for e in nxt.ledger.events if e['type'] == 'manual'] == [1, 1]
+
+
+@pytest.mark.parametrize('fault', ['no side', 'other quantity', 'unreadable', 'resting', 'locked', 'own order', 'flat buy', 'phrase',
+                                   'changed', 'KILL', 'account', 'lost number'])
+def test_a_difference_that_is_not_explained_exactly_is_never_recorded(market, monkeypatch, fault):  # noqa: F811
+    ex, trade = stopped(market, monkeypatch, (SELL, 10))
+    if fault == 'no side':
+        trade(None, 1)
+    holdings, asked = ex.broker.holdings(), []
+    if fault == 'other quantity':
+        monkeypatch.setattr(ex.broker, 'holdings', lambda: (30, 30))
+    elif fault == 'unreadable':
+        trade(SELL, 1, filled=None)
+    elif fault == 'resting':
+        trade(SELL, 5, filled=0, amount=0, remaining=5)
+    elif fault == 'locked':
+        monkeypatch.setattr(ex.broker, 'holdings', lambda: (holdings[0], 0))
+    elif fault == 'own order':
+        ex.ledger.log('intent', id='sell-9', side=SELL, stage=1, limit=148000, qty=1, reason='STOP', plan=0)
+    elif fault == 'flat buy':
+        trade(SELL, 31)
+        trade(BUY, 3, time='100000')
+    elif fault == 'KILL':
+        (ex.cfg.root/'KILL').touch()
+    elif fault == 'account':
+        monkeypatch.setattr(live, 'binding', lambda *a: 'other')
+    elif fault == 'lost number':
+        ex.ledger.ref_path.unlink()
+    before = ex.ledger.path.read_text()
+
+    def answer(text):
+        asked.append(text)
+        if fault == 'changed':
+            trade(SELL, 1)
+        return '예' if fault == 'phrase' else text.split('“')[1].split('”')[0]
+    with pytest.raises(SystemExit):
+        live.manual(ex.cfg, ex.broker, market.clock, ask=answer)
+    lines = live.Ledger(ex.folder, ex.ledger.book, market.clock)
+    assert not any(e['type'] == 'manual' for e in lines.events) and lines.state.halt and lines.state.qty == 41
+    assert bool(asked) is (fault in ('phrase', 'changed'))
+    assert fault == 'own order' or ex.ledger.path.read_text() == before
+
+
+def test_manual_needs_a_terminal(monkeypatch):
+    monkeypatch.setattr('sys.stdin.isatty', lambda: False, raising=False)
+    with pytest.raises(SystemExit):
+        live.main(['manual'])

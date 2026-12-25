@@ -37,7 +37,7 @@ def order_state(rows):
     state = State()
     try:
         for e in rows:
-            if e['type'] in ('session', 'intent', 'accepted', 'unknown', 'fill', 'closed') or e['type'].startswith('cancel_'):
+            if e['type'] in ('session', 'intent', 'accepted', 'unknown', 'fill', 'closed', 'manual') or e['type'].startswith('cancel_'):
                 apply(state, e)
         return bool(state.open() or state.unresolved), False
     except (KeyError, TypeError, ValueError, AttributeError, ZeroDivisionError):
