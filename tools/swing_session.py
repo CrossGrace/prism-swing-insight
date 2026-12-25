@@ -180,7 +180,7 @@ def main(job):
         if intraday and now >= start+timedelta(minutes=1) and not active('feed'):
             faults['live.feed'] = swing_alert.FEED_LOST
         # An executor that says itself that it cannot start needs no second alert.
-        if (intraday and now >= start+timedelta(minutes=7) and 'live.failing' not in faults
+        if (intraday and now >= start+timedelta(minutes=7) and not {'live.failing', 'live.cause'} & faults.keys()
                 and (enabled('practice') or swing_alert.awaited(now))):
             if not (active('practice') or active('live')):
                 faults['live.executor'] = 'OCI 실행기가 중지되었습니다.'

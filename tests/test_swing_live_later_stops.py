@@ -340,6 +340,28 @@ def test_a_review_after_the_close_lets_the_next_day_trade(market, monkeypatch, r
         last_live(ex.cfg.root, nxt.day)
 
 
+@pytest.mark.parametrize('known,passes', [(True, True), (False, False), ('no number', False), ('open', False)])
+def test_the_ledger_answers_only_for_an_order_that_it_has(market, monkeypatch, known, passes):  # noqa: F811
+    ex, _ = fake_live(market, monkeypatch, R4)
+    ex.tick()
+    status = control(ex.folder/'status.json')
+    ids = [o['id'] for o in status['openOrders']]
+    assert ids and ids == [o.id for o in ex.s.open()]
+    if known == 'open':
+        ids = ids[1:]
+    for i in ids:
+        ex.ledger.log('closed', id=i, state='cancelled', reason='EXPIRED')
+    if known is False:                  # the ledger was lost with this order in it
+        status['openOrders'][0]['id'] = 'buy-99'
+    elif known == 'no number':          # written by an older version
+        del status['openOrders'][0]['id']
+    save(ex.folder/'status.json', status)
+    later = (market.now+timedelta(days=1)).date().isoformat()
+    past = last_live(ex.cfg.root, later)
+    assert reconcile((0, 0), 0, past, later)[0] is passes
+    assert bool(past['openOrders']) is not passes
+
+
 # 4. The user traded in the broker's app: `manual` records those fills, `acknowledge` releases the halt
 
 def app(ex, monkeypatch):

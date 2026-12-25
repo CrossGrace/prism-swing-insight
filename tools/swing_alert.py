@@ -32,7 +32,7 @@ OPENING = timedelta(minutes=2)      # The first trade of the day may take this l
 STALE = timedelta(minutes=5)
 RECONCILE_DELAY = timedelta(minutes=2)
 CRITICAL = frozenset(('live', 'live.halt', 'live.limit', 'live.order', 'live.reconcile',
-                      'live.stale', 'live.error', 'live.failing', 'live.unmanaged', 'live.foreign'))
+                      'live.stale', 'live.error', 'live.failing', 'live.cause', 'live.unmanaged', 'live.foreign'))
 # Evaluated only during the session, so they disappear at the close without being fixed.
 SESSION_ONLY = frozenset(('live.feed', 'live.stale', 'live.executor', 'live.reconcile_pending', 'live.unmanaged',
                           'live.foreign'))
