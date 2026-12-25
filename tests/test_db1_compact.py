@@ -13,7 +13,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from mi_service.dbv1 import market
 from mi_service.locate import locate, small
 from tests.test_db1 import DAY, OCI, SEALED_DAY, SEEN, SL, WRITER, bar, chart, closes, quiet, state, switch_on  # noqa: F401
 from tools import db1, db1_compact, swing_minute_archive, watch_prices as w, watchlist
