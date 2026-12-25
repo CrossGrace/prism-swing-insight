@@ -186,7 +186,7 @@ function readBars(db, ticker, interval, first, last, now, zeros, blocked, calend
     AND c.verified >= b.written AND c.verified <= ?
     AND c.verified < c.day||'T15:00:00.000000+00:00'`
     : '';
-  const rawById = (zeros || calendar) && db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='db1_raw'").get()
+  const rawById = (zeros || calendar) && db.prepare("SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name='db1_raw'").get()
     ? db.prepare("SELECT * FROM db1_raw WHERE id=? AND origin='receipt' AND source='kis'") : null;
   if (calendar) assert(rawById, 'DEVELOPMENT_RECEIPT');
   const extra = calendar ? ',b.end,b.id,b.available,b.written,b.ties,b.revision' : rawById ? ',b.end,b.id,b.available' : '';

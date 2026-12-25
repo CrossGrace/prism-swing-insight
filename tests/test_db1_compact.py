@@ -9,13 +9,14 @@ import signal
 import sqlite3
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
 from mi_service.dbv1 import market
 from mi_service.locate import locate
 from tests.test_db1 import DAY, OCI, SEALED_DAY, SEEN, SL, WRITER, bar, chart, closes, quiet, state, switch_on  # noqa: F401
-from tools import db1, db1_compact, watch_prices as w, watchlist
+from tools import db1, db1_compact, swing_minute_archive, watch_prices as w, watchlist
 
 LATER = '2026-12-20T00:00:00.000000+00:00'
 WATCH = 'prism-watchlist/market'
@@ -248,6 +249,33 @@ def test_the_way_back_to_the_old_places_needs_the_large_form(large):
     convert(large, 'expand')
     db1.off(large, chart(large), True, quiet)
     assert locate(large/WATCH) == large/WATCH and tables(large/WATCH/'mi.sqlite3') == wanted
+
+
+def test_the_research_reader_proves_a_minute_without_trades_in_both_forms(tmp_path):
+    """Without the source record a minute of zero volume is a gap, and the development study stops."""
+    day = '2026-05-13'
+    cfg = w.calendar(dict(source='KRX.test', coverage={'from': '2026-01-01', 'to': '2026-12-31'},
+                          sessions=[dict(date=day, open='09:00', close='15:30')]), swing_minute_archive.TICKERS)
+    store = swing_minute_archive.open_archive(tmp_path, SimpleNamespace(config=cfg))
+    w.append(store, OCI, '1m', [(day, ['090000', 10., 12., 9., 11., 5.]), (day, ['090100', 11., 11., 11., 11., 0.]),
+                                (day, ['090200', 11, 12, 10, 12, 7])], w.instant('2026-05-14T17:45:00+09:00'))
+    large = tmp_path/'market/mi.sqlite3'
+    (tmp_path/'small').mkdir()
+    db1_compact.build(large, tmp_path/'small/mi.sqlite3', 'compact')
+    answers = [subprocess.run(['node', '--no-warnings', '--input-type=module', '-e', """
+        import {bars} from './research/swing/archive.mjs';
+        import {DatabaseSync} from 'node:sqlite';
+        const db = new DatabaseSync(process.argv[1], {readOnly: true}), day = process.argv[2];
+        const sessions = new Map([[day, {date: day, open: '09:00', close: '15:30'}]]);
+        for (const calendar of [undefined, sessions]) {
+          const zeros = new Map(), found = bars(db, '010060', '1m', day, day, new Date(), zeros, calendar);
+          console.log(JSON.stringify([[...found], [...zeros]]));
+        }
+    """, path, day], check=True, capture_output=True, text=True).stdout.splitlines() for path in (large, tmp_path/'small/mi.sqlite3')]
+    assert answers[0] == answers[1] and len(answers[0]) == 2
+    for line in answers[1]:
+        found, zeros = json.loads(line)
+        assert [b['minute'] for b in found[0][1]] == [540, 542] and [z['minute'] for _, z in zeros] == [541]
 
 
 def test_the_nightly_copy_restores_and_reads(large, tmp_path):
