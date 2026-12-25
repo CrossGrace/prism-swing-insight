@@ -1,3 +1,99 @@
 /* Pictures of the policy report (report-charts.mjs). */
 .rc { margin: 0; min-width: 0; }
 .rc svg { display: block; width: 100%; height: auto; }
+
+/* === Page of the policy report (report-view.mjs): start. The pictures above belong to report-charts.mjs. === */
+.rp-top { display:flex; justify-content:space-between; align-items:center; gap:4px 12px; }
+.rp-top a { display:inline-flex; align-items:center; min-height:44px; color:var(--green); font-weight:650; text-decoration:none; }
+.rp-head h2 { max-width:26em; margin:4px 0 8px; font-size:clamp(20px,2.6vw,28px); line-height:1.4; }
+.rp-head p { max-width:52em; font-size:15px; }
+.rp-tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px; margin:12px 0 0; }
+.rp-tiles div { padding:10px 12px; border-radius:12px; background:var(--canvas); }
+.rp-tiles dt { font-size:12px; color:var(--sub); }
+.rp-tiles dd { margin:0; font-size:20px; font-weight:700; line-height:1.35; }
+.rp-bar { position:sticky; top:0; z-index:4; display:flex; flex-wrap:wrap; gap:6px 16px; margin:0 -4px; padding:6px 4px; background:var(--canvas); border-bottom:1px solid var(--line); }
+.rp-jumps,.rp-groups { display:flex; gap:4px; }
+.rp-jumps button { border-color:transparent; background:none; color:var(--green); font-weight:650; white-space:nowrap; }
+.rp-groups { margin-left:auto; }
+.rp-groups button { white-space:nowrap; font-size:13px; }
+.rp-groups button[aria-pressed=true] { background:var(--green); color:#fff; font-weight:650; }
+.rp-group-note { display:block; margin:8px 2px 0; }
+.rp-block { scroll-margin-top:62px; }
+.rp-mark { flex:none; display:inline-block; width:11px; height:11px; border:2px solid var(--rp,#89938d); border-radius:50%; background:var(--rp,#89938d); }
+[data-policy=R5] { --rp:#6a4ce2; }
+[data-policy=R5_60] { --rp:#6a4ce2; }
+[data-policy=R6] { --rp:#f47230; }
+[data-policy=R7] { --rp:#00b894; }
+.rp-mark[data-policy=R5_60] { background:#fff; }
+.rp-name > span,.rp-pick button > span { margin-left:6px; }
+.rp-hear { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+.rp-key { display:flex; flex-wrap:wrap; gap:2px 14px; margin:0 0 8px; font-size:12px; color:var(--sub); }
+.rp-key-best b,.rp-matrix .is-best b { color:var(--green); }
+.rp-key-worst b,.rp-matrix .is-worst b { color:var(--amber); }
+.rp-matrix { width:100%; border-collapse:separate; border-spacing:4px 0; table-layout:fixed; }
+.rp-matrix thead th { padding:6px 4px; font-size:14px; white-space:nowrap; }
+.rp-matrix tbody :is(th,td) { border-bottom:1px solid var(--line); }
+.rp-matrix tbody th { padding:0; text-align:left; font-weight:400; }
+.rp-matrix tbody th button { min-height:44px; padding:0; border:0; background:none; text-align:left; font-weight:600; }
+.rp-matrix tbody th button::after { content:'ⓘ'; margin-left:5px; color:var(--quiet); font-weight:400; }
+.rp-matrix tbody th small { display:block; padding-bottom:8px; }
+.rp-matrix td { position:relative; padding:9px 4px; text-align:center; font-size:15px; font-weight:600; }
+.rp-matrix td b { margin-right:4px; font-size:11px; }
+.rp-matrix .is-best { background:var(--green-soft); }
+.rp-matrix .is-worst { background:var(--amber-soft); }
+.rp-cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr)); gap:12px; }
+.rp-cards article { display:flex; flex-direction:column; padding:14px 16px; border:1px solid var(--line); border-top:4px solid var(--rp); border-radius:14px; }
+.rp-cards article[data-policy=R5_60] { border-top-style:dashed; }
+.rp-card-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:4px 10px; }
+.rp-card-head :is(h3,h4) { margin:0; }
+.rp-cards h3 { font-size:18px; }
+.rp-chip { flex:none; padding:2px 10px; border-radius:11px; background:#edf1ef; color:#4b5b53; font-weight:600; }
+.rp-chip:is([data-state='쓸 답을 찾음'],[data-state='일부 답을 찾음'],[data-state='방법을 정함']) { background:var(--green-soft); color:var(--green); }
+.rp-chip:is([data-state='확인하는 중'],[data-state='진행 중']) { background:var(--blue-soft); color:var(--blue); }
+.rp-chip:is([data-state='결정 대기'],[data-state='개발 필요']) { background:var(--amber-soft); color:var(--amber); }
+.rp-how { display:grid; grid-template-columns:minmax(0,1fr) 150px; align-items:center; gap:6px 14px; margin:6px 0; }
+.rp-cards h4 { margin:8px 0 2px; font-size:13px; color:var(--sub); }
+.rp-cards ul { margin:0; padding:0; list-style:none; }
+.rp-cards li { display:grid; grid-template-columns:18px minmax(0,1fr); padding:3px 0; line-height:1.5; }
+.rp-pros b { color:var(--green); }
+.rp-cons b { color:var(--red); }
+.rp-now { margin:auto 0 0; padding-top:10px; font-weight:650; color:var(--ink); }
+.rp-question { padding:18px 0 8px; border-top:1px solid var(--line); scroll-margin-top:62px; }
+.rp-question:first-of-type { padding-top:0; border-top:0; }
+.rp-question h3 { margin:0 0 4px; font-size:17px; }
+.rp-lead { max-width:52em; margin:4px 0 10px; }
+.rp-question .rc + .rp-lead,.rp-question div + .rp-lead { margin-top:22px; }
+.rp-question small { display:block; margin-top:6px; }
+.rp-people { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px 20px; }
+.rp-ladders { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px 20px; }
+.rp-pick { margin-bottom:8px; }
+.rp-pick button { display:inline-flex; align-items:center; }
+.rp-answers article,.rp-doing article { padding:12px 0; border-bottom:1px solid var(--line); }
+.rp-answers h4,.rp-doing h4 { font-size:15px; }
+.rp-answers p,.rp-doing p { max-width:60em; margin:4px 0; }
+.rp-answers summary { font-size:13px; color:var(--green); }
+.rp-answers .note-list article:last-child { border-bottom:0; }
+.rp-limits { margin:0; padding-left:20px; color:#475952; }
+.rp-limits li { padding:3px 0; }
+@media(max-width:1100px) { .rp-ladders { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:760px) {
+  .rp-tiles { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .rp-head .rp-tiles div:nth-child(3) { grid-column:1/-1; }
+  .rp-bar { gap:4px; margin:0 -10px; padding:4px 10px; }
+  .rp-jumps,.rp-groups { flex:1 0 100%; display:grid; grid-template-columns:repeat(4,1fr); margin:0; }
+  .rp-groups { grid-template-columns:1fr 1fr; }
+  .rp-jumps button { padding:0 2px; }
+  .rp-block,.rp-question { scroll-margin-top:104px; }
+  .rp-people { grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px 12px; }
+  .rp-matrix,.rp-matrix :is(thead,tbody) { display:block; }
+  .rp-matrix tr { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:0 4px; padding-bottom:8px; border-bottom:1px solid var(--line); }
+  .rp-matrix tbody :is(th,td) { border:0; }
+  .rp-matrix tbody th { grid-column:1/-1; }
+  .rp-corner { display:none; }
+  .rp-matrix thead th { padding:0; font-size:12px; letter-spacing:-.03em; }
+  .rp-matrix thead .rp-mark { width:9px; height:9px; }
+  .rp-matrix .rp-name > span { margin-left:3px; }
+  .rp-matrix td { padding:7px 2px; border-radius:8px; font-size:14px; }
+}
+@media(max-width:560px) { .rp-ladders { grid-template-columns:minmax(0,1fr); } }
+/* === Page of the policy report: end === */

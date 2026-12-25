@@ -390,6 +390,11 @@ button.header-status { display:flex; align-items:center; gap:9px; min-width:0; m
 }
 
 /* Research */
+.report-link { display:grid; grid-template-columns:1fr auto; align-items:center; gap:2px 12px; margin:14px 0; padding:14px clamp(14px,2vw,24px); border:1px solid var(--green); border-radius:16px; background:var(--green-soft); text-decoration:none; word-break:keep-all; }
+.report-link b { font-size:16px; color:var(--green); }
+.report-link span { grid-column:1; font-size:13px; color:#475952; }
+.report-link::after { content:'›'; grid-area:1/2/3/3; color:var(--green); font-size:24px; }
+.report-link:hover { background:#dcede4; }
 .result-table { width:100%; border-collapse:collapse; font-size:13px; }
 .result-table :is(th,td) { padding:9px 8px; border-bottom:1px solid var(--line); text-align:right; }
 .result-table th:first-child { text-align:left; }
