@@ -10,7 +10,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {liveBook,symbolChart} from '../server/handlers/symbol-chart.mjs';
 import {liveDays} from '../server/handlers/live-days.mjs';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
-import {roundTrips,tripStats} from '../dashboard/swing/gui/model.mjs';
+import {paperLine,roundTrips,tripStats} from '../dashboard/swing/gui/model.mjs';
 import {chartView,lineChart,mountChart} from '../dashboard/swing/gui/chart.mjs';
 import {renderSymbol} from '../dashboard/swing/gui/symbol-view.mjs';
 
@@ -366,6 +366,80 @@ test('paper shows the leading book, its trades by round trip and the other books
   assert.equal(p.asked.length,1);                       // The replays of the past wait for the reader.
   p.find(e=>e.tag==='button' && /^ ?R4/.test(e.textContent))[0].onclick();
   assert.match(p.text(),/수익률.*-3\.00%/s);
+});
+
+// Three policies in a row under made-up names. x1 kept running after the change, as the comparison book does.
+const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,a+' '+b);
+const buy=(i,price,qty)=>({date:dayOf(i),minute:600,side:'buy',price,qty,cost:10}), sell=(i,price,qty)=>({...buy(i,price,qty),side:'sell'});
+const flat=(i,net,count)=>day(dayOf(i),net,{shares:0,cash:1e7*(1+net/100),count});
+const paper=(policy,days,fills,extra)=>({policy,status:'MARKED',at:stamp(days.at(-1).date),revision:1,book:{start:days[0].date,date:days.at(-1).date,asOf:stamp(days.at(-1).date),
+  cash:days.at(-1).cash,shares:days.at(-1).shares,equity:days.at(-1).equity,mark:1000,net:days.at(-1).net,gaps:0,missingHours:0,count:fills.length,fills:fills.toReversed(),days,...extra}});
+const x1=paper('x1',[flat(280,0,0),flat(281,10,2),flat(282,20,4),flat(290,50,6)],
+  [buy(281,1000,10),sell(281,1100,10),buy(282,1000,10),sell(282,900,10),buy(290,1000,10),sell(290,1500,10)],{historyThrough:dayOf(280),reconstructedDecisions:[dayOf(281)]});
+const x2=paper('x2',[flat(290,0,0),flat(291,-10,2)],[buy(291,1000,10),sell(291,1200,10)]);
+const x3=paper('x3',[flat(292,0,0),day(dayOf(293),5,{shares:3,cash:7e6,count:1})],[buy(293,1000,3)]);
+
+test('the paper line chains returns, money, counts and fills over every change of policy',()=>{
+  const items=[x3,x1,x2], line=paperLine({policy:'x3',items});
+  assert.deepEqual(line.policies,['x1','x2','x3']);
+  assert.deepEqual(line.days.map(d=>[d.date,d.policy,d.count]),[[dayOf(280),'x1',0],[dayOf(281),'x1',2],[dayOf(282),'x1',4],
+    [dayOf(290),'x2',4],[dayOf(291),'x2',6],[dayOf(292),'x3',6],[dayOf(293),'x3',7]]);
+  [0,10,20,20,8,8,13.4].forEach((net,i)=>near(line.days[i].net,net));
+  near(line.net,(1.2*.9*1.05-1)*100);
+  for(const d of line.days) near(d.equity,1e7*(1+d.net/100));
+  near(line.days.at(-1).cash,7e6*1.08);
+  assert.equal(line.days.at(-1).shares,3);
+  assert.deepEqual([line.start,line.date,line.stopped],[dayOf(280),dayOf(293),null]);
+  // The fill of x1 after the change belongs to the comparison only.
+  assert.deepEqual(line.fills.map(f=>f.policy+' '+f.side),['x1 buy','x1 sell','x1 buy','x1 sell','x2 buy','x2 sell','x3 buy']);
+  const stats=tripStats(roundTrips(line.fills));
+  assert.deepEqual([stats.count,stats.wins,stats.losses],[3,2,1]);
+  assert.deepEqual(x1.book.days[1],flat(281,10,2));      // The books are not touched.
+});
+
+test('the paper line stops at a held position or unknown days and never fills an unknown value',()=>{
+  const only=paperLine({policy:'x1',items:[x1,x2]});
+  assert.deepEqual([only.policies,only.days,only.net,only.stopped],[['x1'],x1.book.days.map(d=>({...d,policy:'x1'})),50,null]);
+  const with1=book=>paperLine({policy:'x3',items:[{...x1,book:{...x1.book,...book}},x2,x3]});
+  const held=with1({days:[flat(280,0,0),day(dayOf(282),20,{shares:7})]});
+  assert.deepEqual([held.policies,held.stopped],[['x2','x3'],{policy:'x1',date:dayOf(282),shares:7}]);
+  near(held.net,(.9*1.05-1)*100);
+  assert.deepEqual(with1({days:undefined}).stopped,{policy:'x1',date:null,shares:null});
+  assert.deepEqual(with1({days:[{...flat(282,20,4),shares:null}]}).policies,['x2','x3']);
+  const unknown=with1({days:[flat(280,0,0),{...flat(282,20,4),net:null,equity:null,count:null}]});
+  assert.deepEqual(unknown.policies,['x1','x2','x3']);
+  assert.ok(unknown.days.slice(1).every(d=>d.net===null && d.equity===null && d.count===null));
+  assert.equal(unknown.net,null);
+  assert.equal(paperLine({policy:'x9',items:[x1]}),null);
+  assert.equal(paperLine(null),null);
+});
+
+test('paper opens with the joined record, names the change and still shows one policy alone',async t=>{
+  const joined={...answer,paper:{policy:'x2',revision:1,items:[x2,x1]}}, p=await open(t,'paper',{'symbol-chart':joined});
+  const picks=()=>p.find(e=>e.className==='sym-picker')[0].children.map(e=>[e.textContent.trim().replace(/ +/g,' '),e.attrs['aria-pressed']]);
+  assert.deepEqual(picks(),[['이어서 X1 → X2','true'],['X2만 · 대표 -10.00%','false'],['X1만 +50.00%','false']]);
+  assert.match(p.text(),/수익률 +\+8\.00%.*평가금 +10,800,000원/s);
+  assert.match(p.text(),/승률 +66\.67%.*3건 중 2건/s);
+  assert.match(p.text(),/바꿀 때 보유한 주식이 없어/);
+  assert.match(p.text(),/까지는 지난 가격으로 재생한 기록이고.*앞으로의 수익을 뜻하지 않습니다/s);
+  assert.match(p.text(),/X1: 나중에 재구성한 판단/);
+  assert.deepEqual(p.find(e=>e.className==='sym-trade').map(e=>e.children[0].textContent.split(' · ')[1]),['X2','X1','X1']);
+  // The change is marked on the price chart and on the return line.
+  assert.equal(p.find(e=>e.attrs['data-split']===dayOf(290)).length,2);
+  assert.equal(p.find(e=>e.attrs.class==='chart-note' && e.textContent==='X1 → X2').length,2);
+  p.button('X1만 +50.00%').onclick();
+  assert.match(p.text(),/수익률 +\+50\.00%/);
+  assert.equal(p.find(e=>e.attrs['data-split']===dayOf(290)).length,0);
+  p.button('이어서 X1 → X2 +8.00%').onclick();
+  assert.match(p.text(),/수익률 +\+8\.00%/);
+});
+
+test('a policy change with shares in hand shows the new book only and says why',async t=>{
+  const holding={...x1,book:{...x1.book,days:[flat(280,0,0),day(dayOf(282),20,{shares:7})]}};
+  const p=await open(t,'paper',{'symbol-chart':{...answer,paper:{policy:'x2',revision:1,items:[x2,holding]}}});
+  assert.match(p.text(),/X1 기록은 바꾸기 전 거래일\(\d\d\/\d\d\)에 7주를 들고 있어 잇지 않았습니다/);
+  assert.match(p.text(),/수익률 +-10\.00%/);
+  assert.doesNotMatch(p.text(),/이어서/);
 });
 
 const report=(date,share,diff)=>({date,state:'COMPLETE',books:{private:1},

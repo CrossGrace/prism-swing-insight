@@ -5,8 +5,7 @@ import {Element,documentStub,globals,page,settle} from './fixtures/fake-dom.mjs'
 import {movedTo} from '../dashboard/swing/gui/model.mjs';
 import {renderStatus,spark} from '../dashboard/swing/gui/watch-view.mjs';
 import {renderDecision} from '../dashboard/swing/gui/oci-view.mjs';
-import {noteNumbers,renderResearch,verdicts} from '../dashboard/swing/gui/research-view.mjs';
-import {studies} from '../dashboard/swing/gui/research-notes.mjs';
+import {renderResearch} from '../dashboard/swing/gui/research-view.mjs';
 
 const today='2026-12-22', kst=time=>today+'T'+time+'+09:00';
 const answer=(change={})=>({state:'ok',name:'Astra high',action:'ALLOW',risk:'MEDIUM',firstDip:3,rationale:'시험용 이유',warning:'시험용 주의',...change});
@@ -81,7 +80,7 @@ test('five menu items open five pages, and an old bookmark ends at its new addre
   assert.deepEqual(replaced,legacy.map(hash=>'/index.html'+hash));
 });
 
-const rows=[{ticker:'005930',name:'삼성전자',close:110,change:10,date:'2026-12-21',error:null,line:[90,100,110],paper:{policy:'s1',status:'COMPLETE',noPlan:false,net:-11,date:'2026-12-21',start:'2026-07-09'}},
+const rows=[{ticker:'005930',name:'삼성전자',close:110,change:10,date:'2026-12-21',error:null,line:[90,100,110],paper:{policy:'s1',policies:['r4','s1'],status:'COMPLETE',noPlan:false,net:-11,date:'2026-12-21',start:'2026-07-09'}},
   {ticker:'005850',name:'에스엘',close:null,change:null,date:null,error:'missing',line:[],paper:null},
   {ticker:'010060',name:'OCI홀딩스',close:90,regular:91,change:-10,date:'2026-12-21',error:'collect',line:[120,100,90],paper:{policy:'r5',status:'MISSING',noPlan:true,net:null,date:null,start:null}}];
 const evidence=(change={})=>({success:{},delivered:true,consent:{state:'ok',event:'PREPARED',at:kst('08:04:00'),standingAt:kst('08:01:00'),dailyAt:kst('08:04:00'),verifiedAt:kst('08:04:00')},...change});
@@ -100,7 +99,7 @@ test('the status page lists every symbol with its line and paper result, and nam
   assert.deepEqual(links.map(el=>el.href),['#/symbol/010060','#/symbol/005930','#/symbol/005850']);
   assert.match(links[0].textContent,/OCI홀딩스.*실전 R5.*90원.*-10\.00%.*모의 R5 수익률 미확인.*최근 시세 수집에 실패했습니다.*장전 판단 누락/s);
   assert.match(links[0].textContent,/가격은 시간외 거래 포함 · 정규장 종가 91원/);
-  assert.match(links[1].textContent,/삼성전자.*모의투자만.*110원.*\+10\.00%.*모의 S1 -11\.00%.*12\/21 종가 · 모의 07\/09 시작/s);
+  assert.match(links[1].textContent,/삼성전자.*모의투자만.*110원.*\+10\.00%.*모의 R4 → S1 -11\.00%.*12\/21 종가 · 모의 07\/09 시작/s);
   // Nothing saved reads as unknown, never as zero.
   assert.match(links[2].textContent,/미확인.*등락 미확인.*모의투자 기록 없음.*종가 미확인.*저장된 시세를 읽지 못했습니다/s);
   assert.doesNotMatch(links[2].textContent,/0원|0\.00%/);
@@ -238,10 +237,16 @@ test('the comparison uses one table, one line per policy, with the higher cost a
   const result={count:3,winRate:66.67,avgWin:3.4,avgLoss:-4.1,payoff:.83,drawdown:5.4,prices};
   const runs=[{id:'normal-r4',net:-8,...result},{id:'stress-r4',net:-9.5,...result},{id:'normal-s1-0',net:15.09,...result},{id:'stress-s1-0',net:12.6,...result},
     {id:'normal-fixed',net:0,...result,count:0,winRate:null,avgWin:null,avgLoss:null,payoff:null}];
-  const {content,asked}=await research(t,'005930',{'paper-policy':{forward:{policy:'s1',items:[{policy:'s1',book:{start:'2026-07-09',net:15.09}}]},
+  const {content,asked}=await research(t,'005930',{'paper-policy':{forward:{policy:'s1',items:[{policy:'s1',book:{start:'2026-07-09',net:15.09,fills:[]}}]},
     watch:{runs,s1:[{candidatePolicy:'S1',modelLabel:'Astra 6.3 Low'}],r4:{candidatePolicy:'R4',modelLabel:'Luna 6 Max'}}}});
   const box=content.children[0], [now,past]=box.all().filter(el=>el.tag==='table');
   assert.match(box.shown,/지금 모의로 운용 중: S1 · 26\.07\.09부터 \+15\.09%/);
+  // After a change of policy the number is the joined one of the symbol page.
+  const day=(date,net,shares=0)=>({date,net,shares,equity:1e7*(1+net/100),cash:1e7*(1+net/100),count:0});
+  const changed={policy:'s1',items:[{policy:'r4',book:{start:'2026-07-09',date:'2026-12-22',net:30,fills:[],days:[day('2026-07-09',0),day('2026-12-21',20),day('2026-12-22',30)]}},
+    {policy:'s1',book:{start:'2026-12-22',date:'2026-12-22',net:10,fills:[],days:[day('2026-12-22',10)]}}]};
+  const joined=await research(t,'005930',{'paper-policy':{forward:changed,watch:{runs,s1:[]}}});
+  assert.match(joined.content.shown,/지금 모의로 운용 중: S1 · R4 → S1 이어서 26\.07\.09부터 \+32\.00%/);
   const cells=table=>table.all().find(el=>el.tag==='tbody').children.map(row=>row.children.map(el=>el.textContent.trim()));
   assert.deepEqual(now.all().find(el=>el.tag==='tr').children.map(el=>el.textContent),['정책','수익률','승률 · 건수','평균 이익','평균 손실','손익비','최대 낙폭','비용 상승 때','기간']);
   assert.deepEqual(cells(now)[0].slice(1),['+15.09%','66.7% · 3건','3.40%','-4.10%','0.83','5.40%','+12.60%','26.07.09 ~ 26.12.18']);
@@ -272,34 +277,4 @@ test('saved runs of a retired symbol keep an unknown count unknown',async t=>{
   const {content,asked}=await research(t,'010120',{'paper-policy':{runs:[{name:'요약',start:'2026-11-01',end:'2026-11-26',net:3,count:5},{name:'옛 실행',start:null,end:null,net:null,count:null}]}});
   assert.match(content.shown,/요약 · 26\.11\.01 ~ 26\.11\.26 · \+3\.00% · 완료 5건.*옛 실행 · 미확인 ~ 미확인 · 미확인 · 완료 미확인/s);
   assert.deepEqual(asked,['paper-policy']);
-});
-
-test('research notes put the verdict and the conclusion before the numbers and leave gaps out',async t=>{
-  assert.equal(noteNumbers(null),'');
-  assert.equal(noteNumbers({trades:null,winPct:null,avgWinPct:null,avgLossPct:null,payoff:null,cagrPct:null,mddPct:null}),'');
-  assert.equal(noteNumbers({trades:86,winPct:38.4,avgWinPct:null,avgLossPct:-10.7,payoff:null,cagrPct:0,mddPct:49}),'거래 86건 · 승률 38.4% · 평균 손실 -10.7% · 연 수익률 0% · 최대 낙폭 49%');
-  // Nothing has passed the adoption rules, so no badge may say so.
-  assert.equal(verdicts.some(name=>/채택|합격|통과/.test(name)),false);
-  assert.equal(new Set(studies.map(row=>row.id)).size,studies.length);
-  for(const row of studies) {
-    assert.ok(verdicts.includes(row.verdict),row.id);
-    assert.equal(row.conclusion===null,row.verdict==='진행 중',row.id);
-    assert.ok(row.numbers===null || (row.numbers.avgLossPct??-1)<=0 && (row.numbers.mddPct??0)>=0,row.id);
-  }
-  const {content}=await research(t,'005930',{});
-  const log=content.children[2], cards=()=>log.all().filter(el=>el.tag==='article');
-  assert.match(log.shown,/실전에 쓰기로 통과한 방법은 아직 없습니다/);
-  assert.equal(cards().length,5);
-  log.all().find(el=>/나머지 \d+건 보기/.test(el.textContent) && el.tag==='button').onclick();
-  assert.equal(cards().length,studies.length);
-  cards().forEach((card,i)=>{
-    const [head,question,conclusion]=card.children;
-    assert.equal(head.children[0].textContent,studies[i].verdict);
-    assert.equal(question.textContent,studies[i].question);
-    assert.equal(conclusion.textContent,studies[i].conclusion??'아직 결론이 없습니다.');
-    // A high yearly return of a rejected study gets no colour of success.
-    assert.ok(card.all().every(el=>!/is-up/.test(el.className)));
-  });
-  log.all().find(el=>el.textContent.startsWith('탈락 ')).onclick();
-  assert.ok(cards().every(card=>card.attrs['data-verdict']==='탈락'));
 });
