@@ -32,8 +32,8 @@ python3 tools/dbv1_cycle.py cycle-001
 
 ```sh
 work=$(mktemp -d)
-python3 -m mi_service.dbv1 init --root "$work/db" --calendar "$CALENDAR"
-python3 -m mi_service.dbv1 serve --root "$work/db" --port 0
+python3 -B -m mi_service.dbv1 init --root "$work/db" --calendar "$CALENDAR"
+python3 -B -m mi_service.dbv1 serve --root "$work/db" --port 0
 ```
 
 상위 프로세스가 PRISM_DB_READER에 독립적인 32자 이상 영숫자 토큰을 전달합니다. 읽기는 GET 전용 프로세스로 분리합니다. 쓰기는 별도 PRISM_DB_WRITER와 --plan 인자가 모두 있어야 합니다. 각 요청은 해당 역할의 Bearer 인증을 사용합니다. 외부 호출은 검토된 격리 계획에만 --network를 별도 지정합니다. 실행 로그에 인증 헤더와 원문을 남기지 않습니다.
@@ -115,11 +115,11 @@ Search 결과의 제목과 검색용 발췌는 원문을 찾기 위한 정보입
 ```
 
 ```sh
-python3 -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN"
+python3 -B -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN"
 # Only after local approval of the exact source and current release
-python3 -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN" --network
+python3 -B -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN" --network
 # Offline, only after independent review
-python3 -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN" --confirm "$CONFIRM"
+python3 -B -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN" --confirm "$CONFIRM"
 ```
 
 1. 기본 동작은 오프라인입니다. 당일 macro 캡처에서 정확히 같은 URL의 검색 결과와 응답 핀을 확인합니다. PREFLIGHT는 수신 성공을 뜻하지 않습니다. 공식 발표가 검색보다 늦거나 세션이 다르면 중지합니다. PPI나 다른 링크로 대체하지 않습니다.
@@ -190,7 +190,7 @@ python3 -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN" --confirm "$CONFI
 서버는 서로 다른 PRISM_DB_READER와 PRISM_DB_WRITER로 시작합니다. 읽기 클라이언트에는 reader만, 업데이트와 상태 확인에는 writer만 전달합니다. 원본 응답은 새 폴더에 저장하며 실패 본문도 보존합니다.
 
 ```sh
-python3 -m mi_service.dbv1 serve --root "$ROOT" --port 18787 --reference-root "$LEGACY" --plan "$PLAN"
+python3 -B -m mi_service.dbv1 serve --root "$ROOT" --port 18787 --reference-root "$LEGACY" --plan "$PLAN"
 python3 -B -m tools.agent_db update "$REQUEST"
 python3 -B -m tools.agent_db status "$RUN_ID"
 python3 -B -m tools.agent_db inputs "$OUTPUT" --from 2026-12-01 --reference

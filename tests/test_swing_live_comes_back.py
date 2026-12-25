@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -389,7 +390,7 @@ def test_documented_commands_do_not_write_a_cache():
     found = []
     for path in [REPO/'CODEX.MD', *(REPO/'docs').glob('*.md'), *(REPO/'mi_service').rglob('*.md'), *(REPO/'tools').rglob('*.md')]:
         found += [f'{path.name}: {line.strip()[:80]}' for line in path.read_text(errors='replace').splitlines()
-                  if 'python -m tools.' in line or 'python3 -m tools.' in line]
+                  if re.search(r'python3? -m (tools|mi_service)', line)]
     assert [line for line in found if 'tools.status_mcp.server' not in line] == []      # a service with its own folder
 
 

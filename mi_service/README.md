@@ -9,15 +9,15 @@ Python 3.12와 Linux 표준 라이브러리만 사용합니다. 앱 경로·환�
 ```bash
 umask 077
 work=$(mktemp -d)
-python3 -m mi_service --root "$work/db" init
-python3 -m mi_service --root "$work/db" serve --port 0
+python3 -B -m mi_service --root "$work/db" init
+python3 -B -m mi_service --root "$work/db" serve --port 0
 ```
 
 출력 JSON의 port를 같은 호스트에서 사용합니다. Ctrl-C로 종료하고 같은 root에서 serve를 다시 실행합니다. init은 반복하지 않습니다. 다른 터미널에서 같은 work 값을 사용하면 실행 중에도 아래 명령으로 백업할 수 있습니다.
 
 ```bash
-python3 -m mi_service --root "$work/db" backup "$work/snapshot"
-python3 -m mi_service --root "$work/snapshot" serve --port 0
+python3 -B -m mi_service --root "$work/db" backup "$work/snapshot"
+python3 -B -m mi_service --root "$work/snapshot" serve --port 0
 ```
 
 SQLite 온라인 백업 후 integrity_check를 확인합니다. 복구 시험은 새 포트에서 상태·최근 영수증·대표 이력을 원본과 대조합니다. 실제 복구 시에는 독립 writer와 API를 중단하고 백업에서 다시 새 디렉터리로 backup한 뒤 두 프로세스의 root를 함께 교체합니다. 기존 root 및 WAL을 보존합니다. 문제가 있으면 두 프로세스를 멈추고 이전 코드와 이전 root로 되돌립니다. WAL 파일을 개별 복사하거나 삭제하지 않습니다. 실수로 중단된 요청은 아래 영수증 규칙을 따릅니다.
@@ -38,7 +38,7 @@ API 버전과 SQLite user_version은 독립입니다. 새 DB와 기존 저장소
 
 ## 입력과 점진 갱신
 
-`python3 -m mi_service --root "$work/db" import "$work/input.json"`으로 8MiB 이하 JSON을 원자적으로 읽습니다. 다음은 서로 다른 두 입력 형식입니다. 수치는 형식 검증용 모의 값입니다.
+`python3 -B -m mi_service --root "$work/db" import "$work/input.json"`으로 8MiB 이하 JSON을 원자적으로 읽습니다. 다음은 서로 다른 두 입력 형식입니다. 수치는 형식 검증용 모의 값입니다.
 
 ```json
 {"ticker":"010060","version":1,"sessions":[["2026-01-05",[["090000",2,3,1,2,10]]]]}
@@ -57,7 +57,7 @@ sessions는 서울 시간, 시가·고가·저가·종가·거래량 순서입�
 
 DAILY의 sections와 executive_summary를 버전별로 보관합니다. 숫자만 있는 행으로 요약을 지우지 않습니다. 새 AI 요약을 생성하지 않습니다.
 
-`python3 -m mi_service --root "$work/db" fixture-update "$work/pass.json"`의 입력 예시는 아래와 같습니다.
+`python3 -B -m mi_service --root "$work/db" fixture-update "$work/pass.json"`의 입력 예시는 아래와 같습니다.
 
 ```json
 {"max_requests":2,"budget":2,"costs":{"fred":1,"ohlcv":1},"items":[
@@ -97,10 +97,10 @@ DAILY의 sections와 executive_summary를 버전별로 보관합니다. 숫자�
 
 ## WS0017 KIS OHLCV 수집기 (opt-in, 미활성)
 
-`python -m mi_service kis-collect`는 실행하지 않으면 KIS 인증·네트워크를 초기화하지 않습니다. 실제 호출에는 기존 `KisSource` 읽기 어댑터를 재사용합니다. 쓰기 전용 MI `archive` 루트와 다음 두 플래그가 모두 필요합니다. 자동 실행기/서비스를 설치하거나 활성화하지 않습니다.
+`python -B -m mi_service kis-collect`는 실행하지 않으면 KIS 인증·네트워크를 초기화하지 않습니다. 실제 호출에는 기존 `KisSource` 읽기 어댑터를 재사용합니다. 쓰기 전용 MI `archive` 루트와 다음 두 플래그가 모두 필요합니다. 자동 실행기/서비스를 설치하거나 활성화하지 않습니다.
 
 ```bash
-python3 -m mi_service --root "$private_mi_archive" kis-collect \
+python3 -B -m mi_service --root "$private_mi_archive" kis-collect \
   --calendar "$verified_krx_sessions.json" \
   --enable-kis-read --confirm-private-archive-write \
   --lookback-days 240 --repeat-seconds 300 --max-runs 8

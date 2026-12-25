@@ -44,7 +44,7 @@ GET /api/pattern/search?symbol=010060&interval=5m&as_of=2026-12-11T15:20:00%2B09
 격리 DB에서 기존 수집 경로로 원본을 저장한 뒤 명시적으로 실행합니다. 아래 명령은 지정한 DB에 씁니다. 운영 대상은 별도 승인이 필요합니다.
 
 ```sh
-python3 -m mi_service.dbv1.pattern --root "$ISOLATED_DB" --as-of "$CUTOFF" --origin reconstructed
+python3 -B -m mi_service.dbv1.pattern --root "$ISOLATED_DB" --as-of "$CUTOFF" --origin reconstructed
 ```
 
 Store.write 한 트랜잭션에서 각 시간축의 최신 유효 경계 한 건씩만 db1_sets에 저장합니다. 기본 origin은 live입니다. 마지막 원본 bar, 순서대로 나열한 inputs, 계산식 version, 시간축 render, 실제 계산 시각 ready를 남깁니다. 키에는 계산식·달력·시간축·묶음별 원본 ID가 포함됩니다. 같은 입력은 재사용하고 정정 후에는 다시 갱신해 새 판본을 추가합니다. 원본·과거 판본·기존 시장 지표는 수정하지 않습니다. 스키마 변경이나 자동 예약은 없습니다.
@@ -106,8 +106,8 @@ python3 -B -m tools.dbv1_pattern_audit "$POC_DATASETS"
 - 로컬에서만 아래처럼 입력하고 지표를 갱신합니다. 같은 페이지 재생은 최초 저장을 유지합니다. 다른 수신 시각의 판본은 별도로 보존하고 동일 시각의 내용 충돌은 거부합니다. 원문 바이트 해시는 db1_runs.request의 receipt.sha256에 있으며 db1_pages.sha는 정규화 응답 해시입니다. HTTP로 자료나 증빙을 제출할 수 없습니다.
 
 ```bash
-python -m mi_service.dbv1.kis_receipt "$ROOT" "$CAPTURE" 1
-python -m mi_service.dbv1.pattern --root "$ROOT" --origin receipt --as-of "$AS_OF"
+python -B -m mi_service.dbv1.kis_receipt "$ROOT" "$CAPTURE" 1
+python -B -m mi_service.dbv1.pattern --root "$ROOT" --origin receipt --as-of "$AS_OF"
 ```
 
 패턴 GET에서만 `origin=receipt&interval=1d&context=1w` 또는 `origin=receipt&interval=1w`를 명시합니다. 봉 종료·실제 페이지 수신·DB 저장 시각이 모두 as_of 이내여야 합니다. 지표는 준비 시각도 적용합니다. 공개 시각은 미상으로 유지하며 과거 공개 시점 복원, 기본 live, 일반 차트, 모델 입력과 분리됩니다. 과거 봉을 오늘 수신했다면 과거 당시의 관측이나 예측 근거로 사용할 수 없습니다.
