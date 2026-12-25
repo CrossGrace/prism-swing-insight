@@ -1,6 +1,6 @@
 ---
 name: prism-watchlist
-description: Manage the existing PRISM local WSL watchlist, price and pattern DB updates, recovery, preopen checks, daily paper replay, trade charts, and two-session minute diagnostics. Use for 기존 관심종목 점검, 빠른 모의투자, 모의 그래프, 대시보드 누락, Cloudflare 표시 확인, 장전 점검, DB 누락 복구, 종목별 분봉 진단. Excludes broker trading and strategy promotion.
+description: Manage the existing PRISM local WSL watchlist, price and pattern DB updates, recovery, preopen checks, daily paper replay, trade charts, and two-session minute diagnostics. Use for 기존 관심종목 점검, 빠른 모의투자, 모의 그래프, 대시보드 누락, 휴대폰 표시 확인, 장전 점검, DB 누락 복구, 종목별 분봉 진단. Excludes broker trading and strategy promotion.
 ---
 
 # PRISM local watchlist

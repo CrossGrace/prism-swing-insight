@@ -14,7 +14,7 @@
 
 사전등록한 시험 기간은 2026년 12월 22일에 끝나며 `FORWARD_BASE`와 `reconstruct.LAST`는 그대로 둡니다.
 12월 23일부터는 `python -B -m tools.swing_research_bars`가 종료일 없이 1분봉, 일봉과 15시 30분 마감 체결을
-`~/.local/state/prism-minute-archive-research/`에 쌓습니다. 예약은 `prism-kis-research.timer`(평일 17시 35분)입니다.
+[DB1](../../docs/DB1_ko.md)의 `stores/research`에 쌓습니다. 예약은 `prism-kis-research.timer`(평일 17시 35분)입니다.
 
 - 최신 거래일부터 받고 빠진 날은 다음 실행에서 채웁니다. 한 종목의 실패는 다른 종목에 영향을 주지 않습니다.
 - 정상일은 16회(인증 1회, 종목당 분봉 4회와 일봉 1회), 하루 상한은 48회입니다. 누적 상한은 없습니다.
