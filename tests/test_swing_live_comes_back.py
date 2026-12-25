@@ -400,7 +400,7 @@ def test_the_emergency_page_uses_real_commands(tmp_path):
     blocks = [part.split('```')[0] for part in page.split('```bash\n')[1:]]
     assert all(len(line) <= 48 for block in blocks for line in block.splitlines())       # a phone shows it whole
     typed = [line.removeprefix('live ').split() for block in blocks for line in block.splitlines() if line.startswith('live ')]
-    assert typed == [['revoke'], ['acknowledge'], ['approve', '--policy', 'r5']]
+    assert typed == [['revoke'], ['manual'], ['acknowledge'], ['approve', '--policy', 'r5']]
     python, release = tmp_path/'.local/share/prism-swing/venv/bin/python', tmp_path/'release dir'
     python.parent.mkdir(parents=True)
     release.mkdir()

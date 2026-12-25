@@ -662,12 +662,18 @@ class Executor:
             if not candidate and not old.qty:
                 return False
             account = binding(self.cfg.root, self.broker)
-            if candidate and candidate['binding'] == account and not self.live_gate():
+            gate = self.live_gate() if candidate and candidate['binding'] == account else None
+            if gate == []:
                 arm = candidate
             if not arm and not old.qty:
                 return False
             if exposed(self.cfg.root, self.day, self.clock, but=self.ledger.book):
                 raise Stopped('OTHER_BOOK')
+            if gate == ['PREFLIGHT'] and candidate['qty'] == old.qty and not old.halt and minute < self.opened-1:
+                # The check runs again until two minutes before the open, and a session that begins without a GO never
+                # buys. Nothing can be sold before the open, so waiting for the last check delays no sale.
+                self.note('blocked', orders=[], buys=gate)
+                return False
         planned = self.row
         prior = planned.get('priorCompleteClose') if planned and planned.get('date') == self.day else None
         known = type(prior) in (int, float) and 0 < prior < 2**53 and int(prior) == prior
@@ -1214,7 +1220,8 @@ class Executor:
                              state='cancelling' if o.cancel else o.state) for o in s.open()],
             pnl=self.pnl(self.mark(q, now)) if self.s.session else dict.fromkeys(('realized', 'unrealized', 'day', 'total')),
             limits=dict(dayLoss=cap and cap*self.cfg.day_loss_pct/100, totalLoss=base and base*self.cfg.total_loss_pct/100,
-                        hit='TOTAL' if 'TOTAL' in s.hits else 'DAY' if 'DAY' in s.hits else None),
+                        # The day limit of the last session is over. Only the total one still holds before today's session.
+                        hit='TOTAL' if 'TOTAL' in s.hits else 'DAY' if 'DAY' in self.s.hits else None),
             unsold=bool(self.s.ended and self.due()),
             halt=halt and dict(reason=label+HALTS[halt['reason']], at=halt['at']),
             lastReconcile=dict(at=self.checked and self.checked.isoformat(), ok=self.ok,
