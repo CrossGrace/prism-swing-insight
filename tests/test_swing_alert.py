@@ -86,6 +86,29 @@ def test_missing_decision_cannot_announce_go(sent):
     assert '실행 금지' in a.decision(AT, True)['preflight']
 
 
+def test_a_planned_day_without_buying_is_not_told_as_a_fault(monkeypatch):
+    from tools import swing_preflight
+    day = '2026-12-29'
+    at = datetime.fromisoformat(day+'T08:52:00+09:00')
+    path = a.LIVE/day/'preflight.json'
+    ok, events = dict(id='session', ok=True), dict(id='events', ok=False, reason='비공개')
+
+    def told(decision, *checks):
+        a.save(path, dict(date=day, decision=decision, checks=list(checks)))
+        return a.decision(at, False)['preflight']
+    # No shares: the calendar alone stops the day.
+    text = told('NO_GO', ok, events)
+    assert '새로 사지 않는 날' in text and '하실 일은 없습니다' in text and '배당락일입니다.' in text
+    assert '실행 금지' not in text and '비공개' not in text
+    # Anything else that failed is still named.
+    text = told('NO_GO', events, dict(id='disk', ok=False))
+    assert '실행 금지' in text and a.CHECK_NAMES['disk'] in text
+    # Shares are held: everything passed, and still nothing is bought.
+    monkeypatch.setattr(swing_preflight, 'decision', lambda *_: 'GO')
+    text = told('GO', ok)
+    assert '통과' in text and '새로 사지 않고' in text and '실행 가능' not in text
+
+
 def test_halted_practice_is_never_reported_as_real():
     a.save(a.LIVE/DAY/'status.json', dict(date=DAY, ticker=a.h.OCI, mode='HALTED', at=AT.isoformat(),
         halt=dict(reason='[연습] 중단했습니다.'), lastReconcile=dict(ok=False),
