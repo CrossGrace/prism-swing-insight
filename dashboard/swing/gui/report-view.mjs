@@ -1,5 +1,5 @@
 import {report} from './report-data.mjs';
-import {answers,asOf,doing,headline,limits,measures,nextChoice,policies,standing,summary,variants} from './report-text.mjs';
+import {answers,asOf,choiceMeasures,choices,days,doing,headline,limits,measures,nextChoice,policies,standing,summary,variants} from './report-text.mjs';
 import {livePolicy,selectionLoader} from './model.mjs';
 import * as charts from './report-charts.mjs';
 import {studies} from './research-notes.mjs';
@@ -11,7 +11,7 @@ const unknown='미확인', main=policies.map(policy=>policy.id), hollow=['R5_60'
 const known=n=>Number.isFinite(n), one=n=>n.toLocaleString('ko-KR',{maximumFractionDigits:1});
 const pct=n=>known(n)?one(n)+'%':unknown, share=n=>known(n)?Math.round(n)+'%':unknown, signed=n=>known(n)?(n>0?'+':'')+one(n)+'%':unknown;
 const day=text=>Number(text.slice(5,7))+'월 '+Number(text.slice(8))+'일';
-const nameOf=id=>policies.find(policy=>policy.id===id)?.name??variants[id]??id;
+const nameOf=id=>[...policies,...choices].find(row=>row.id===id)?.name??variants[id]??id;
 const safe=(value,s,run)=>{ try { const text=String(value(s,run)); return /undefined|NaN|null/.test(text)?unknown:text; } catch { return unknown; } };
 
 // The page is drawn once its styles are there. Without them it is still readable, so a failure does not stop it.
@@ -33,6 +33,17 @@ export function ranks(measure,rows) {
   if(new Set(seen.filter(Boolean)).size<2) return rows.map(()=>null);
   const low=measure.show(Math.min(...real)), high=measure.show(Math.max(...real)), [best,worst]=measure.better==='low'?[low,high]:[high,low];
   return seen.map(text=>text===best?'best':text===worst?'worst':null);
+}
+
+// The same for values that are a range [low,high]: the best and the worst by their middle, and every range that touches one of them.
+export function rangeRanks(measure,rows) {
+  const spans=rows.map(measure.value).map(span=>span?.length===2 && span.every(known)?span:null), none=rows.map(()=>null);
+  const real=spans.filter(Boolean).sort((a,b)=>a[0]+a[1]-b[0]-b[1]);
+  if(!measure.better || !real.length) return none;
+  const ends=[real[0],real.at(-1)], [best,worst]=measure.better==='low'?ends:ends.reverse(), meet=(a,b)=>a[0]<=b[1] && b[0]<=a[1];
+  // Nothing can be the best and the worst.
+  if(real.some(span=>meet(span,best) && meet(span,worst))) return none;
+  return spans.map(span=>!span?null:meet(span,best)?'best':meet(span,worst)?'worst':null);
 }
 
 // Studies per topic in the order of the answers. A topic nobody has answered yet still gets a row, so every study is counted.
@@ -83,10 +94,10 @@ export function renderReport(ui,ticker) {
   add(when,'span',day(asOf)+' 기준');
   add(head,'h2',headline);
   live(add(head,'div'),(box,d)=>{
-    const {swing,steady}=report, {R5,R7,R7_75}=steady.always, {name,range}=swing.now[0], times=range/swing.typical, both=nameOf('R5')+' → '+nameOf('R7');
+    const {swing,steady}=report, {R5,R7}=steady.always, {name,range}=swing.now[0], times=range/swing.typical, both=nameOf('R5')+' → '+nameOf('R7');
     add(box,'p',summary(d));
     add(box,'p','이 숫자는 코스피 종목 평균입니다. '+name+'는 하루에 보통 '+pct(range)+' 움직여 평균 종목('+pct(swing.typical)+')의 '+(times>=1.75 && times<=2.25?'두 배쯤':one(times)+'배')+
-      ' 흔들립니다. 지난 1년 내내 그만큼 흔들린 종목만 재면 멈출 확률은 R5 '+share(R5[0])+', R7 '+share(R7[0])+'이고, R7에 돈을 4분의 3만 쓰면 '+share(R7_75[0])+'입니다.');
+      ' 흔들립니다. 지난 1년 내내 그만큼 흔들린 종목만 재면 멈출 확률은 R5 '+share(R5[0])+', R7 '+share(R7[0])+'입니다. 돈을 줄이면 낮아집니다. 아래 ‘고르실 수 있는 네 가지’에서 견주어 보십시오.');
     tiles(box,[['1년 안에 10%를 잃고 멈출 확률',share(d.R5.hit)+' → '+share(d.R7.hit),both+' · 종목 평균'],
       ['OCI처럼 흔들려 온 종목이면',share(R5[0])+' → '+share(R7[0]),both],
       ['끝난 연구',done.length+'건','돈을 번다고 확인된 것 '+passed+'건'],['다음 결정',nextChoice,'']]);
@@ -126,39 +137,81 @@ export function renderReport(ui,ticker) {
   }
   press();
 
-  // 1. One table
-  const glance=block('한눈에 비교','한눈에');
-  glance.setAttribute('data-spot','');
-  const key=add(glance,'p',null,'rp-key');
-  for(const [kind,sign,text] of [['best','●','가장 좋음'],['worst','○','가장 나쁨']]) {
-    const item=add(key,'span',null,'rp-key-'+kind);
-    add(item,'b',sign);
-    add(item,'span',' '+text);
+  const lead=(box,text)=>add(box,'p',text,'rp-lead'), each=(ids,text)=>ids.map(id=>nameOf(id)+'('+text(id)+')').join(', ');
+  const rowsOf=(ids,more)=>ids.map(id=>({id,name:nameOf(id),...more(id)}));
+  const least=(ids,value)=>ids.reduce((a,b)=>value(b)<value(a)?b:a);
+  function signs(box) {
+    const key=add(box,'p',null,'rp-key');
+    for(const [kind,sign,text] of [['best','●','가장 좋음'],['worst','○','가장 나쁨']]) {
+      const item=add(key,'span',null,'rp-key-'+kind);
+      add(item,'b',sign);
+      add(item,'span',' '+text);
+    }
+    add(key,'span','항목을 누르면 뜻이 나옵니다.');
   }
-  add(key,'span','항목을 누르면 뜻이 나옵니다.');
-  const open=new Set();
-  live(add(glance,'div'),(box,d)=>{
+  // One column per id, one row per measure. of(id): the values of a column; open: the measures whose note is shown.
+  function matrix(box,ids,measures,of,rankOf,read,open) {
     const table=add(box,'table',null,'rp-matrix'), first=add(add(table,'thead'),'tr');
     add(first,'td','','rp-corner');
-    for(const id of main) title(first,'th',id).setAttribute('scope','col');
+    for(const id of ids) title(first,'th',id).setAttribute('scope','col');
     const body=add(table,'tbody');
     for(const measure of measures) {
-      const row=add(body,'tr'), name=add(row,'th',null), rank=ranks(measure,main.map(id=>d[id]));
+      const row=add(body,'tr'), name=add(row,'th',null), rank=rankOf(measure,ids.map(of));
       name.setAttribute('scope','row');
       const more=button(name,measure.name,()=>{ const show=text.hidden; text.hidden=!show; more.setAttribute('aria-expanded',String(show)); open[show?'add':'delete'](measure.name); });
       const text=add(name,'small',measure.note);
       text.hidden=!open.has(measure.name);
       more.setAttribute('aria-expanded',String(!text.hidden));
-      main.forEach((id,i)=>{
+      ids.forEach((id,i)=>{
         const cell=add(row,'td',null,rank[i]?'is-'+rank[i]:'');
         if(rank[i]) {
           add(cell,'b',rank[i]==='best'?'●':'○').setAttribute('aria-hidden','true');
           add(cell,'span',rank[i]==='best'?'가장 좋음':'가장 나쁨','rp-hear');
         }
-        add(cell,'span',measure.text?safe(measure.text,d[id]):known(measure.value(d[id]))?measure.show(measure.value(d[id])):unknown);
+        add(cell,'span',read(measure,of(id)));
       });
     }
+  }
+
+  // 1. One table
+  const glance=block('한눈에 비교','한눈에');
+  glance.setAttribute('data-spot','');
+  signs(glance);
+  const open=new Set();
+  live(add(glance,'div'),(box,d)=>{
+    matrix(box,main,measures,id=>d[id],ranks,(measure,row)=>measure.text?safe(measure.text,row):known(measure.value(row))?measure.show(measure.value(row)):unknown,open);
   });
+
+  // 1b. The four ways to trade 010060 from 12/28. One group of stocks, so the switch does not change it.
+  const four=block('고르실 수 있는 네 가지','네 가지');
+  four.setAttribute('data-spot','');
+  {
+    const box=add(four,'div',null,'rp-question'), {rows,gain,lot,accounts,stocks,trades}=report.choices, ids=choices.map(choice=>choice.id);
+    const of=id=>rows.find(row=>row.id===id)??{}, [risk]=choiceMeasures, middle=id=>(of(id).hit?.[0]+of(id).hit?.[1])/2;
+    const sized=ids.filter(id=>known(middle(id))), phrase=(id,name)=>choices.find(choice=>choice.id===id).phrase+'('+name+risk.show(of(id).hit)+')';
+    const {mean,low,high}=gain, buy=days(of(ids[0]).buy);
+    lead(box,report.swing.now[0].name+'처럼 1년 내내 크게 흔들려 온 종목으로 잰 값입니다.'+(sized.length>1?' 가장 위험한 것은 '+phrase(least(sized,id=>-middle(id)),'멈출 확률 ')+'이고, 가장 덜 위험한 것은 '+phrase(least(sized,middle),'')+'입니다.':''));
+    lead(box,'R5와 R7의 차이는 성격입니다. R5는 작은 이익이 자주 나고, R7은 작은 손실이 길게 이어지다가 드물게 크게 법니다. 첫 매수까지 기다리는 날은 어느 것이나 보통 '+buy+'거래일로 같습니다.');
+    signs(box);
+    matrix(box,ids,choiceMeasures,of,rangeRanks,(measure,row)=>measure.show(measure.value(row)),new Set());
+    add(box,'small','범위가 겹치면 같은 것으로 보고 같은 표시를 했습니다.');
+    charts.pairs(ui,box,{rows:rowsOf(ids,id=>({a:of(id).hit?.[0],b:of(id).hit?.[1]})),from:'가장 낮게 재면',to:'가장 높게 재면',label:'10%를 잃고 멈출 확률'});
+    lead(box,'거래 한 건은 첫 매수부터 모두 팔 때까지입니다. 돈을 줄여도 이 모습은 거의 같고 금액만 작아집니다.');
+    charts.trades(ui,box,{rows:rowsOf(['R5','R7'],id=>({s:{trades:trades[id]}}))});
+    add(box,'h3','하실 일');
+    const list=add(box,'ul',null,'rp-todo');
+    for(const {id,todo} of choices) {
+      const item=add(list,'li');
+      title(item,'b',id);
+      add(item,'span',todo);
+    }
+    say('approvedNow',add(box,'p'),run=>run?.next && '지금 승인된 방식은 '+run.next+'입니다. 이미 승인된 방식은 다시 승인하지 않으셔도 됩니다.');
+    add(box,'small','돈은 장이 쉬는 날에 옮기시는 편이 좋습니다. 옮긴 돈은 손실로 세지 않으며, 10%를 잃고 멈추는 기준은 처음 시작한 날의 금액 그대로입니다.');
+    add(box,'small','위험을 똑같이 맞추어 견주면 R7의 1년 평균이 R5보다 '+one(Math.abs(mean))+'%포인트 '+(mean>0?'높았습니다':'낮았습니다')+'. 시작한 달을 달리 뽑으면 '+one(low)+'~'+one(high)+'%포인트'+
+      (low*high>0?'였습니다.':'로 0을 지나므로, 이런 종목에서 어느 쪽이 더 번다고 말할 수 없습니다.'));
+    add(box,'small','범위는 매수 간격을 계산식으로 정한 경우와 AI가 12월 24일에 실제로 정한 모양, 소수점까지 사는 경우와 한 주 값이 계좌의 '+lot+'%인 경우를 모두 넣은 것입니다. 앞으로의 결과는 이 범위를 벗어날 수 있습니다. 계좌 '+
+      one(accounts)+'개, 종목 '+one(stocks)+'개를 재었고 위의 종목 묶음 단추와 상관없습니다.');
+  }
 
   // 2. For and against
   const cards=block('장단점','장단점');
@@ -196,9 +249,7 @@ export function renderReport(ui,ticker) {
     add(box,'h3',name);
     live(add(box,'div'),draw);
   }
-  const lead=(box,text)=>add(box,'p',text,'rp-lead'), each=(ids,text)=>ids.map(id=>nameOf(id)+'('+text(id)+')').join(', ');
-  const rowsOf=(ids,more)=>ids.map(id=>({id,name:nameOf(id),...more(id)}));
-  const three=main.filter(id=>!hollow.includes(id)), least=(ids,value)=>ids.reduce((a,b)=>value(b)<value(a)?b:a);
+  const three=main.filter(id=>!hollow.includes(id));
 
   question('1년을 하면 어떻게 끝날까?',(box,d)=>{
     // Rounded the way the picture rounds, so that both say the same number.

@@ -49,6 +49,31 @@ export const measures=[
   {name:'이긴 거래 / 진 거래',note:'거래 한 건의 평균',text:s=>sign(s.trades.avgWin)+' / '+sign(s.trades.avgLoss)},
 ];
 
+// 12월 28일부터 고르실 수 있는 네 가지. 숫자는 report-data.mjs의 choices에 있습니다. 어느 방식이 승인되어 있어도 참인 말만 적습니다.
+export const choices=[
+  {id:'R5',name:'R5',phrase:'R5에 돈을 모두 쓰는 것',todo:'R5를 승인합니다. 돈은 그대로 둡니다.'},
+  {id:'R5_50',name:'R5 · 절반',phrase:'R5에 절반만 쓰는 것',todo:'R5를 승인하고, 돈의 절반을 다른 계좌로 옮깁니다.'},
+  {id:'R7',name:'R7',phrase:'R7에 돈을 모두 쓰는 것',todo:'R7을 승인합니다. 돈은 그대로 둡니다.'},
+  {id:'R7_75',name:'R7 · 4분의 3',phrase:'R7에 4분의 3만 쓰는 것',todo:'R7을 승인하고, 돈의 4분의 1을 다른 계좌로 옮깁니다.'},
+];
+
+// 값이 [낮은 값, 높은 값]인 표의 줄. 두 끝이 같게 읽히면 하나만 적습니다.
+const whole=n=>String(Math.sign(n)*Math.round(Math.abs(n))||0), plus=n=>(Math.round(n)>0?'+':'')+whole(n);
+const span=(text,unit='')=>range=>{
+  if(!range || range.length!==2 || !range.every(Number.isFinite)) return '미확인';
+  const [low,high]=range.map(text);
+  return (low===high?low:low+'~'+high)+unit;
+};
+export const days=span(whole);
+export const choiceMeasures=[
+  {name:'10%를 잃고 멈출 확률',note:'1년 안에 계좌가 10% 줄어 자동으로 모두 팔고 멈추는 경우',value:row=>row.hit,show:span(whole,'%'),better:'low'},
+  {name:'보통의 1년',note:'1년 결과를 줄 세웠을 때 한가운데',value:row=>row.year,show:span(plus,'%'),better:'high'},
+  {name:'이익으로 끝난 해의 평균',note:'이익으로 끝난 해는 어느 쪽이나 세 번에 한 번쯤입니다',value:row=>row.good,show:span(plus,'%'),better:'high'},
+  {name:'첫 이익까지 걸린 거래일',note:'절반의 계좌가 이 안에 첫 이익을 손에 쥐었습니다',value:row=>row.win,show:days,better:'low'},
+  {name:'1년 내내 이익이 없던 계좌',note:'100개 가운데',value:row=>row.never,show:span(whole,'%'),better:'low'},
+  {name:'잇단 손실',note:'앞은 1년에 가장 길게 이어진 손실의 보통, 뒤는 열 계좌 가운데 아홉이 넘지 않은 횟수',value:row=>row.lost,show:span(whole,'번')},
+];
+
 // 연구 기록의 주제마다 지금까지의 답. 건수는 연구 기록에서 셉니다.
 export const answers=[
   {topic:'계좌 운용',question:'돈을 얼마나, 어떻게 나누어 넣을까?',state:'쓸 답을 찾음',answer:'가장 큰 차이를 만든 곳입니다. 처음에 많이 사기, 이긴 거래만 오래 들기, 세 종목에 나누기는 같은 돈으로 덜 잃었습니다. 앞의 둘을 모은 것이 R7입니다. 정해진 크기에서는 어느 종목 묶음과 시기에서도 R7이 R5보다 덜 위험했습니다. 위험을 똑같이 맞추면 큰 회사와 중간 회사에서는 R7이 나았고, 작은 회사와 OCI홀딩스처럼 1년 내내 크게 흔들려 온 종목에서는 차이가 뚜렷하지 않았습니다. 크기는 종목의 흔들림에 맞춰야 합니다. 1년 내내 크게 흔들린 종목은 훨씬 더 위험했습니다. 시작을 미루거나, 10%를 잃고 멈춘 뒤 쉬거나 종목을 바꾸는 것은 뚜렷한 도움이 되지 않았습니다. 남는 돈에 이자를 받으면 보통의 1년이 1~2%포인트 올라갑니다. 매매하는 PC가 가끔 하루 꺼지는 것은 1년 결과를 뚜렷이 바꾸지 않았습니다.'},

@@ -382,7 +382,8 @@ export function trades(ui,box,{rows}) {
     items.push({x:mid,y:y+35,box:[mid-1-down,y+26,down+up+2,18],title:name,lines:[[pct(t.win),'이긴 거래의 비율',id],[signed(t.avgWin),'이긴 거래의 평균'],[signed(t.avgLoss),'진 거래의 평균'],[num(t.payoff),'손익비(평균 이익 ÷ 평균 손실)']]});
   });
   explore(ui,fig,items,{weight:[0,1]});
-  numbers(ui,fig,['방식','승률','건수','평균 이익','평균 손실','손익비','한 해에'],rows.map(({name,s:{trades:t}})=>[name,pct(t.win),num(t.n,'건'),signed(t.avgWin),signed(t.avgLoss),num(t.payoff),num(t.perYear,'번')]));
+  const yearly=rows.some(({s})=>known(s.trades.perYear));
+  numbers(ui,fig,['방식','승률','건수','평균 이익','평균 손실','손익비',...(yearly?['한 해에']:[])],rows.map(({name,s:{trades:t}})=>[name,pct(t.win),num(t.n,'건'),signed(t.avgWin),signed(t.avgLoss),num(t.payoff),...(yearly?[num(t.perYear,'번')]:[])]));
   return fig.el;
 }
 

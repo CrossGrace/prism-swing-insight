@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {Element,documentStub,globals,page,settle} from './fixtures/fake-dom.mjs';
-import {ranks,renderReport,topicRows} from '../dashboard/swing/gui/report-view.mjs';
+import {rangeRanks,ranks,renderReport,topicRows} from '../dashboard/swing/gui/report-view.mjs';
 import {report} from '../dashboard/swing/gui/report-data.mjs';
 import {livePolicy} from '../dashboard/swing/gui/model.mjs';
-import {answers,doing,limits,measures,policies,standing} from '../dashboard/swing/gui/report-text.mjs';
+import {answers,choiceMeasures,choices,doing,limits,measures,policies,standing} from '../dashboard/swing/gui/report-text.mjs';
 import {studies} from '../dashboard/swing/gui/research-notes.mjs';
 
 const ids=policies.map(policy=>policy.id);
@@ -108,6 +108,51 @@ test('best and worst agree with the data, and what reads the same is marked the 
   assert.deepEqual(of(2,2,2),[null,null,null]);
 });
 
+test('the four choices stand side by side, and the words follow the numbers and the approval',async t=>{
+  const real=report.choices, draws=async(change={},run=R5)=>{ report.choices={...real,...change}; const p=await draw(t,run); return {...p,box:p.named('rp-question').find(el=>el.all().some(one=>one.textContent==='하실 일'))}; };
+  t.after(()=>{ report.choices=real; });
+  const table=box=>box.all().find(el=>el.className==='rp-matrix').children[1].children.map(row=>row.children.slice(1).map(cell=>cell.children.at(-1).textContent));
+  const marks=box=>box.all().find(el=>el.className==='rp-matrix').children[1].children.map(row=>row.children.slice(1).map(cell=>({'is-best':'+','is-worst':'-'})[cell.className]??'.').join(''));
+  const p=await draws(), text=p.box.textContent;
+  assert.deepEqual(real.rows.map(row=>row.id),choices.map(choice=>choice.id));
+  assert.deepEqual(table(p.box),[['34~46%','4~11%','16~29%','6~14%'],['-7~-5%','-2%','-4~-3%','-3~-2%'],['+7~+10%','+3~+5%','+7~+9%','+5~+7%'],
+    ['31~36','31~36','102~117','102~117'],['5~9%','1~3%','17~21%','14~18%'],['3~5번','3~5번','5~9번','5~9번']]);
+  assert.deepEqual(marks(p.box),['-+.+','-+.+','+-+.','++--','.+--','....']);
+  assert.match(text,/가장 위험한 것은 R5에 돈을 모두 쓰는 것\(멈출 확률 34~46%\)이고, 가장 덜 위험한 것은 R5에 절반만 쓰는 것\(4~11%\)입니다\..*보통 11~14거래일로 같습니다/);
+  assert.match(text,/0\.4%포인트 높았습니다\. 시작한 달을 달리 뽑으면 -0\.2~1%포인트로 0을 지나므로.*말할 수 없습니다/);
+  for(const {name,todo} of choices) assert.ok(text.includes(name) && text.includes(todo));
+  assert.deepEqual(p.box.all().filter(el=>el.tag==='figure').map(el=>el.className),['rc rc-pairs','rc rc-trades']);
+  assert.doesNotMatch(text,/undefined|NaN|null|미확인|한 해에/);
+  // The group of stocks does not change it, the approval changes one line.
+  p.group(report.groups[1]);
+  assert.equal(p.box.textContent,text);
+  const line=()=>{ const el=p.box.all().find(el=>el.tag==='p' && (el.hidden || /^지금 승인된/.test(el.textContent))); return el.hidden?null:el.textContent; };
+  assert.match(line(),/^지금 승인된 방식은 R5입니다\./);
+  await p.view.again(live({next:'r7'}));
+  assert.match(line(),/^지금 승인된 방식은 R7입니다\./);
+  await p.view.again(null);
+  assert.equal(line(),null);
+  // Made up: a gain that is one in every month, a loss, and a way that was not measured.
+  assert.match((await draws({gain:{mean:.6,low:.2,high:1.1}})).box.textContent,/0\.6%포인트 높았습니다\. 시작한 달을 달리 뽑으면 0\.2~1\.1%포인트였습니다\./);
+  assert.match((await draws({gain:{mean:-.6,low:-1.1,high:-.2}})).box.textContent,/0\.6%포인트 낮았습니다\. 시작한 달을 달리 뽑으면 -1\.1~-0\.2%포인트였습니다\./);
+  const less=(await draws({rows:real.rows.filter(row=>row.id!=='R5')})).box;
+  assert.deepEqual(table(less).map(row=>row[0]),choiceMeasures.map(()=>'미확인'));
+  assert.match(less.textContent,/가장 위험한 것은 R7에 돈을 모두 쓰는 것/);
+  assert.doesNotMatch(less.textContent,/undefined|NaN|null/);
+});
+
+test('ranges that touch or overlap get the same mark',()=>{
+  const of=(better,...list)=>rangeRanks({value:row=>row.v,better},list.map(v=>({v})));
+  assert.deepEqual(of('low',[1,2],[2,3],[4,5],[6,7]),['best','best',null,'worst']);
+  assert.deepEqual(of('high',[1,2],[2,3],[4,5],[6,7]),['worst','worst',null,'best']);
+  assert.deepEqual(of('low',[1,2],[1,2],[1,2]),[null,null,null]);
+  // One range that touches both ends: nothing can be the best and the worst.
+  assert.deepEqual(of('low',[1,2],[2,6],[6,7]),[null,null,null]);
+  assert.deepEqual(of('low',[1,2],undefined,[4,null],[6,7]),['best',null,null,'worst']);
+  assert.deepEqual(of('low',undefined,undefined),[null,null]);
+  assert.deepEqual(of(undefined,[1,2],[6,7]),[null,null]);
+});
+
 test('at the same risk all seven ways are drawn, and the words follow the numbers',async t=>{
   const {group,named}=await draw(t);
   const box=()=>named('rp-question').find(el=>el.children[0].textContent==='잃을 위험을 똑같이 맞추면?');
@@ -156,7 +201,7 @@ test('a stock that has swung as much as OCI all year: the head and the question 
     group(row);
     const d=swing[row.id], head=content.children[0].textContent, text=box().textContent, sizes=[always.R7,always.R7_75,always.R7_50];
     assert.match(head,/두 배쯤 흔들립니다/);
-    assert.ok(head.includes('멈출 확률은 R5 '+whole(always.R5[0])+', R7 '+whole(always.R7[0])+'이고, R7에 돈을 4분의 3만 쓰면 '+whole(always.R7_75[0])+'입니다.') && head.includes(whole(always.R5[0])+' → '+whole(always.R7[0])));
+    assert.ok(head.includes('멈출 확률은 R5 '+whole(always.R5[0])+', R7 '+whole(always.R7[0])+'입니다. 돈을 줄이면 낮아집니다. 아래 ‘고르실 수 있는 네 가지’에서') && head.includes(whole(always.R5[0])+' → '+whole(always.R7[0])));
     for(const part of [swing.fullStop.here+'%쯤입니다','1년 내내 흔들린 종목이 '+always.R7[0]+'%, 요즘에만 흔들리는 종목이 '+lately.R7[0]+'%입니다','7월 10일까지 1년 동안 하루 평균 '+steady.oci.range+'% 움직여','정한 돈을 모두 쓰면 '+always.R7[0]+'%, 4분의 3만 쓰면 '+always.R7_75[0]+'%, 절반만 쓰면 '+always.R7_50[0]+'%입니다',
       '계좌의 '+steady.lot+'%라면 차례로 '+each(sizes,1).join(', ')+'입니다','보통의 1년은 차례로 '+steady.year.map(n=>n+'%').join(', ')+'였습니다','확인에만 쓴 작은 회사들만 보아도 '+unused.always.R7[0]+'%와 '+unused.lately.R7[0]+'%로',d.stopCost.typical+'%와 '+d.stopCost.here+'%였습니다','계좌는 '+d.accounts[swing.here]+'개, 종목은 '+d.stocks[swing.here]+'개라'])
       assert.ok(text.includes(part),part);
