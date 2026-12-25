@@ -141,3 +141,12 @@ test('pairs below zero start at the left of the zero line and carry their sign',
   assert.equal(fig.getAttribute('aria-label'),'보통의 1년: 이자 없음 → 이자 받음');
   assert.deepEqual(fig.all().filter(el=>el.tag==='td').map(el=>el.textContent),['-1.9%','+0.6%']);
 });
+
+test('a pair close to zero has room for its number on the left',t=>{
+  globals(t,{document:documentStub()});
+  const ui=page(), draw=rows=>charts.pairs(ui,ui.panel('크기'),{rows:rows.map(([a,b])=>({id:'R7',name:'R7',a,b})),from:'앞',to:'뒤',label:'확률'});
+  const lefts=fig=>fig.all().filter(el=>el.tag==='text' && el.attrs['text-anchor']==='end').map(el=>Number(el.attrs.x)-7*el.textContent.length), zero=fig=>Number(fig.all().find(el=>el.attrs.class==='rc-grid').attrs.x1);
+  const close=draw([[23.2,16.1],[1.9,.6]]), far=draw([[23.2,16.1],[11.5,6.2]]);
+  assert.ok(lefts(close).every(x=>x>=0) && lefts(far).every(x=>x>=0));
+  assert.ok(zero(close)>zero(far),'the room is only taken where it is needed');
+});

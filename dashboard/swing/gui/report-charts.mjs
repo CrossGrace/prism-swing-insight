@@ -429,7 +429,9 @@ export function waits(ui,box,{rows}) {
 
 export function pairs(ui,box,{rows,from,to,unit='%',label}) {
   const row=56, bottom=rows.length*row, fig=figure(ui,box,'pairs',(label?label+': ':'')+from+' → '+to,bottom+18), {svg,w}=fig, ends=rows.flatMap(r=>[r.a,r.b]).filter(known);
-  const most=Math.max(1,...ends), least=Math.min(0,...ends), start=least?54:10, X=n=>start+((n||0)-least)/(most-least)*(w-start-52), show=n=>(least && n>0?'+':'')+num(n,unit);
+  const most=Math.max(1,...ends), least=Math.min(0,...ends), show=n=>(least && n>0?'+':'')+num(n,unit), from0=start=>n=>start+((n||0)-least)/(most-least)*(w-start-52);
+  // A number next to a mark close to zero needs room on its left.
+  const tight=rows.some(({a,b})=>known(a) && known(b) && from0(10)(Math.min(a,b))-15<wide(show(Math.min(a,b)))), X=from0(least || tight?54:10);
   for(const n of ticks(least,most)) {
     draw(svg,'line',{x1:X(n),x2:X(n),y1:22,y2:bottom,class:least && !n?'rc-zero':'rc-grid'});
     draw(svg,'text',{x:X(n),y:bottom+14,'text-anchor':'middle'},show(n));
