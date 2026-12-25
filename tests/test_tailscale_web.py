@@ -1,5 +1,6 @@
 """Synthetic Serve, tunnel and upstream. No user configuration or account access."""
 import asyncio
+import gzip
 import json
 import secrets
 
@@ -114,6 +115,76 @@ async def web():
         remote = httpx.ASGITransport(app,client=(IP,8888))
         async with httpx.AsyncClient(base_url=ORIGIN,transport=remote,headers=HEADERS) as c:
             assert (await c.get("/")).status_code == 403
+
+
+def test_gzip_changes_only_the_size():
+    asyncio.run(zipped())
+
+
+async def zipped():
+    long = "가나다 0123456789 " * 400
+    pages = {"/":("text/html; charset=utf-8", "<dialog></dialog>"+long), "/gui/app.mjs":("text/javascript; charset=utf-8", long),
+             "/gui/styles.css":("text/css; charset=utf-8", long), "/gui/a.svg":("image/svg+xml", long),
+             "/api/gui/v1/watchlist":("application/json; charset=utf-8", json.dumps([long])),
+             "/gui/edge.mjs":("text/javascript", "a"*1024), "/gui/over.mjs":("text/javascript", "a"*1025),
+             "/gui/a.png":("image/png", long), "/gui/a.bin":("application/octet-stream", long), "/gui/gone.mjs":("text/javascript", long)}
+
+    def reads(r):
+        kind, text = pages[r.url.path]
+        return httpx.Response(404 if "gone" in r.url.path else 200, content=text.encode(), headers={"Content-Type":kind})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reads)) as client:
+        app = gateway.Gateway(HOST,WEB,None,client,mode="tailscale",login=LOGIN)
+        async with httpx.AsyncClient(base_url=ORIGIN,transport=httpx.ASGITransport(app),headers=HEADERS) as c:
+            async def raw(path, accept, method="GET", **more):
+                headers = {"Accept-Encoding":accept, "X-Prism-Challenge":"0"*32, **more.pop("headers",{})}
+                async with c.stream(method, path, headers=headers, **more) as r:
+                    return r, b"".join([part async for part in r.aiter_raw()])
+
+            async def pair(path):
+                (plain, body), (small, packed) = await raw(path,"identity"), await raw(path,"gzip, deflate, br, zstd")
+                rest = [{k:v for k,v in r.headers.items() if k not in ("content-encoding","content-length")} for r in (plain,small)]
+                assert rest[0] == rest[1] and rest[0]["cache-control"] == "private, no-store" and rest[0]["x-prism-proof"]
+                assert [int(r.headers["content-length"]) for r in (plain,small)] == [len(body),len(packed)]
+                assert "content-encoding" not in plain.headers
+                return body, small.headers, packed
+
+            # The short sign-in page, a refusal and a redirect stay as they are.
+            body, head, packed = await pair("/")
+            assert packed == body and b"password" in body and not {"content-encoding","vary"} & set(head)
+            r, body = await raw("/api/gui/v1/watchlist","gzip")
+            assert (r.status_code, body) == (401, b"") and not {"content-encoding","vary"} & set(r.headers)
+            r, _ = await raw("/login","gzip","POST",data={"token":"bad"},headers={"Origin":ORIGIN})
+            assert r.status_code == 401 and "content-encoding" not in r.headers
+            r, _ = await raw("/login","gzip","POST",data={"token":WEB},headers={"Origin":ORIGIN})
+            assert r.status_code == 303 and "content-encoding" not in r.headers and "vary" not in r.headers
+
+            for path in ("/","/gui/app.mjs","/gui/styles.css","/gui/a.svg","/api/gui/v1/watchlist","/gui/over.mjs"):
+                body, head, packed = await pair(path)
+                assert head["content-encoding"] == "gzip" and head["vary"] == "Accept-Encoding", path
+                assert gzip.decompress(packed) == body and len(packed) < len(body)
+                expected = pages[path][1].encode()
+                assert path == "/" and "로그아웃".encode() in body or body == expected
+            for path in ("/gui/edge.mjs","/gui/a.png","/gui/a.bin"):
+                body, head, packed = await pair(path)
+                assert not {"content-encoding","vary"} & set(head) and packed == body == pages[path][1].encode()
+            r, body = await raw("/gui/gone.mjs","gzip")
+            assert (r.status_code, body) == (404, b"") and "content-encoding" not in r.headers
+            for accept, expected in [("gzip;q=0",False),("gzip; q=0.0",False),("br",False),("",False),("*",False),("xgzip",False),
+                                     ("gzip;q=abc",False),("br;q=1, GZIP; q=0.5",True),("gzip;q=1.0",True)]:
+                r, _ = await raw("/gui/app.mjs",accept)
+                assert (r.headers.get("content-encoding") == "gzip") is expected, accept
+                assert r.headers["vary"] == "Accept-Encoding"
+
+            # The self-check asks for gzip too. The proof covers the request, not the bytes of the answer.
+            async def serve(req):
+                req.headers.update({**HEADERS, "Cookie":f"{gateway.COOKIE}={c.cookies[gateway.COOKIE]}"})
+                sent = await httpx.ASGITransport(app).handle_async_request(req)
+                assert sent.headers.get("content-encoding") == ("gzip" if req.method == "GET" else None)
+                return sent
+            async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as probe:
+                assert await run.probe(probe,app,"/gui/app.mjs","GET",200,ip=IP)
+                assert await run.probe(probe,app,"/mcp","POST",404,ip=IP)
 
 
 def test_mcp_only():

@@ -134,4 +134,4 @@ digest는 `JSON.stringify(['005930.S1', profile.digest, normal, stress])`의 UTF
 
 - 첫 화면은 현황과 AI 판단에 필요한 파일만 기다립니다. `index.html`의 `modulepreload` 목록과 `app.mjs`의 정적 import가 같아야 하며 `tests/gui-pages.test.mjs`가 검사합니다. 종목, 시황, 연구 파일은 첫 화면 1초 뒤에 이어서 받습니다.
 - 관심종목 목록은 처음 한 번만 기다리고 그 뒤에는 화면을 먼저 연 다음 다시 확인합니다. 목록에서 빠진 종목은 확인이 끝나는 대로 화면을 닫습니다.
-- 휴대폰 경로(`tools/quick_access/gateway.py`)는 압축 없이 보내고 저장도 금지합니다. 그래서 파일과 응답의 크기가 그대로 기다리는 시간이 됩니다.
+- 휴대폰 경로(`tools/quick_access/gateway.py`)는 저장을 금지하므로 열 때마다 모든 파일을 다시 받습니다. 브라우저가 gzip을 받을 수 있으면 1KB가 넘는 글자 파일과 조회 응답을 압축해서 보냅니다. PC 경로는 압축하지 않습니다.
