@@ -1766,6 +1766,9 @@ def practice_executor(cfg, amount, clock, **options):
     return ex
 
 
+NO_LOGIN = '증권사에 연결하지 못했습니다. 바꾼 것은 없습니다. 1분 뒤 같은 명령을 다시 실행해 주십시오.'
+
+
 def main(argv=None):
     os.umask(0o077)
     parser = argparse.ArgumentParser(description='기본은 연습(DRY_RUN)입니다.')
@@ -1805,7 +1808,13 @@ def main(argv=None):
         with (cfg.root/'run.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             review = acknowledge if args.action == 'acknowledge' else manual
-            return review(cfg, KisBroker(cfg.ticker), lambda: datetime.now(KST))
+            try:
+                broker = KisBroker(cfg.ticker)
+            except (OSError, ValueError) as exc:
+                if not retryable_inquiry(exc):
+                    raise
+                raise SystemExit(NO_LOGIN) from None
+            return review(cfg, broker, lambda: datetime.now(KST))
     width = args.emergency_stop_pct
     if width is not None and not 0 < width < 30:
         parser.error('비상 손절은 0보다 크고 30보다 작아야 합니다.')
@@ -1841,9 +1850,11 @@ def main(argv=None):
         try:
             broker = KisBroker(cfg.ticker)
         except (OSError, ValueError) as exc:
-            if args.action == 'prepare' and retryable_inquiry(exc):
+            if not retryable_inquiry(exc):
+                raise
+            if args.action == 'prepare':
                 return os.EX_TEMPFAIL
-            raise
+            raise SystemExit(NO_LOGIN) from None
         return confirm(cfg, broker, policy, clock=clock, action=args.action, share=share)
     if args.live == (args.practice_amount is not None) or args.practice_amount is not None and args.practice_amount <= 0:
         parser.error('연습은 --practice-amount 금액, 실전은 --live 중 하나만 지정해 주십시오.')
