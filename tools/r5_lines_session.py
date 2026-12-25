@@ -1,12 +1,12 @@
-"""R7 candidate, paper only: one AI session in the evening reads the chart lines and picks tomorrow's buying prices.
+"""R5-LINES, paper only: one AI session in the evening reads the chart lines and picks tomorrow's buying prices.
 
-    python -B -m tools.r7_session packet 005930     print the packet of one symbol, without asking an AI
-    python -B -m tools.r7_session run               the session of this evening
+    python -B -m tools.r5_lines_session packet 005930     print the packet of one symbol, without asking an AI
+    python -B -m tools.r5_lines_session run               the session of this evening
 
-`run` does nothing until R7 is registered in the Policy Lab. It starts at most one Codex session per trading day for all
+`run` does nothing until R5-LINES is registered in the Policy Lab. It starts at most one Codex session per trading day for all
 symbols together. An answer is stored once, and one that breaks the rules is kept and not asked again. A failure or a used-up
-limit ends the evening: R7 then does not buy the next day. No order, approval or account is reachable from here, and the
-live program knows only R4 and R5.
+limit ends the evening: R5-LINES then does not buy the next day. No order, approval or account is reachable from here, and the
+live program does not know this policy.
 """
 import argparse
 from contextlib import closing
@@ -21,13 +21,13 @@ import sys
 import tempfile
 
 from mi_service.store import KST, decode, encode, instant, require
-from tools import db1, r5_packet, r7_answers
+from tools import db1, r5_packet, r5_lines_answers
 from tools.local_luna import sha, stamp, write
 from tools.oci_preopen import tick
-from tools.r7_lines import NEAR, average_range, packet
+from tools.r5_lines import NEAR, average_range, packet
 from tools.swing_policy import lab
 
-POLICY_ID, STATE = 'R7', Path.home()/'.local/state'
+POLICY_ID, STATE = 'R5-LINES', Path.home()/'.local/state'
 # After the last bar collection (20:47) and the archive run of 21:20, before the one of 22:50. Never in the morning of R5.
 WINDOW, TIMEOUT = ('21:40', '22:20'), 400
 MODEL = ('gpt-6.3-astra', 'high')       # the deep session of R5
@@ -113,7 +113,7 @@ def problem(a, seen):
 
 
 def plan(a, close):
-    """The checked answer as the paper engine reads it (tools/r7_paper.mjs)."""
+    """The checked answer as the paper engine reads it (tools/r5_lines_paper.mjs)."""
     if a['action'] != 'BUY':
         return dict(action=a['action'])
     return dict(action='BUY', close=close, prices=[s['price'] for s in a['steps']], weights=[s['share'] for s in a['steps']],
@@ -186,7 +186,7 @@ def book(state, ticker, evening):
                 entry, cost, steps = n, 0, 0
             qty, cost, steps = qty+fill['qty'], cost+fill['qty']*fill['price'], steps+1
     require(qty == last['shares'])
-    own = r7_answers.read(state)[rows[entry]['date']]['symbols'][ticker]['plan']
+    own = r5_lines_answers.read(state)[rows[entry]['date']]['symbols'][ticker]['plan']
     value, average = qty*last['mark'], cost/qty
     return dict(averagePrice=round(average), profitPct=round(100*(last['mark']/average-1), 2),
                 investedPct=round(100*value/(last['cash']+value), 1), stepsFilled=steps, stepsLeft=own['prices'][steps:],
@@ -194,7 +194,7 @@ def book(state, ticker, evening):
 
 
 def registered(state):
-    """The symbols of R7 in the Policy Lab, or nothing. This registration is the switch."""
+    """The symbols of R5-LINES in the Policy Lab, or nothing. This registration is the switch."""
     file = state/'prism-swing-policy/policy.sqlite3'
     if not file.is_file():
         return []
@@ -260,7 +260,7 @@ def run(state, at, asking=ask):
     """0 when the evening is done or nothing is to do, 6 when no usable answer came."""
     tickers = registered(state)
     if not tickers:
-        print('R7 is not registered: nothing is asked')
+        print('R5-LINES is not registered: nothing is asked')
         return 0
     if not WINDOW[0] <= at.strftime('%H:%M') <= WINDOW[1]:
         print('only from', *WINDOW)
@@ -290,10 +290,10 @@ def run(state, at, asking=ask):
     if not packets or len(prompt.encode()) > MOST_BYTES:
         print(day, 'nothing asked', len(prompt.encode()), *(f"{t} {e['reason']}" for t, e in entries.items()))
         return 6
-    if not r7_answers.claim(state, day, prompt):
+    if not r5_lines_answers.claim(state, day, prompt):
         print(day, 'already asked')
         return 0
-    result = asking(state/'prism-r7'/day, prompt)
+    result = asking(state/'prism-r5-lines'/day, prompt)
     answer = result.pop('answer')
     if not result['failure']:
         found = answer.get('symbols') if type(answer) is dict else None
@@ -304,7 +304,7 @@ def run(state, at, asking=ask):
         wrong = result['failure'] or problem(a, packets[ticker])
         entries[ticker] = dict(plan=None if wrong else plan(a, packets[ticker]['CLOSE']), status='REFUSED' if wrong else a['action'],
                                reason=wrong, answer=a)
-    r7_answers.put(state, day, dict(policy=POLICY_ID, paperOnly=True, day=day, evening=evening, completed=instant(stamp()),
+    r5_lines_answers.put(state, day, dict(policy=POLICY_ID, paperOnly=True, day=day, evening=evening, completed=instant(stamp()),
                                     session=result, raw=answer if result['failure'] else None, symbols=entries))
     print(day, result['failure'] or 'answered', *(f"{t} {e['status']} {e['reason'] or ''}".strip() for t, e in entries.items()))
     return 6 if result['failure'] else 0

@@ -1,6 +1,6 @@
-"""R7 candidate, paper only: the chart lines of one symbol after the close, as numbers for the evening AI session.
+"""R5-LINES, paper only: the chart lines of one symbol after the close, as numbers for the evening AI session.
 
-The formulas are those of dashboard/swing/gui/indicators.mjs, and tests/test_r7_lines.py compares the two. value(i) of a
+The formulas are those of dashboard/swing/gui/indicators.mjs, and tests/test_r5_lines.py compares the two. value(i) of a
 line uses the sessions before session i only, so index len(rows) is tomorrow. A line without enough history is named in
 `missing` and never estimated. No network, file, broker or model is reachable from here.
 """

@@ -1,4 +1,4 @@
-// R7 candidate, paper only: one to five buys at the prices of the evening answer and one price that sells everything.
+// R5-LINES, paper only: one to five buys at the prices of the evening answer and one price that sells everything.
 // The fills are those of replayR5 in r5_paper.mjs. No broker, model or approval is reachable from here.
 import {pointBPolicy,researchLimit} from './point_b_agentic.mjs';
 
@@ -11,7 +11,7 @@ function terms(plan) {
     prices.every((x,i)=>price(x) && x<=close && x>=close*.7 && (!i || x<prices[i-1])) && price(sell) && sell<prices.at(-1) && sell>=close*.7 &&
     weights.length===prices.length && weights.every(w=>Number.isInteger(w) && w>0) && weights.reduce((a,b)=>a+b)<=100 &&
     Number.isInteger(hold) && hold>=2 && hold<=10 && targets.length===0 && sixthIsStop===true;
-  if(!ok) throw Error('INVALID_R7_PAPER');
+  if(!ok) throw Error('INVALID_R5_LINES_PAPER');
   return plan;
 }
 
@@ -34,4 +34,4 @@ function restingBuys({cash,shares,position},{priorCompleteClose:prior,allow,plan
 
 const exitTerms=({plan},_,age)=>({stop:plan.sell,lastDay:age+1>=plan.hold,atOpen:age+1>plan.hold,target:null});
 
-export const R7={terms,restingBuys,exitTerms};
+export const LINES={terms,restingBuys,exitTerms};

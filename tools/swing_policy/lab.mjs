@@ -5,7 +5,7 @@ import {POINT_A} from '../../dashboard/swing/policy-lab/runtime/point-a.mjs';
 import {roundTrips,tripStats} from '../../dashboard/swing/gui/model.mjs';
 import {pointBPolicy} from '../point_b_agentic.mjs';
 import {replayR5} from '../r5_paper.mjs';
-import {R7} from '../r7_paper.mjs';
+import {LINES} from '../r5_lines_paper.mjs';
 
 // The result of a book at the end of its last day. `nets` are the daily account returns in percent, `fills` oldest first.
 export function tally(nets,fills) {
@@ -45,7 +45,7 @@ function main() {
   const days=plans=>tape.map((row,i)=>plans[i].plan?{...row,allow:plans[i].allow,r5:plans[i].plan}:{...row,missingDecision:true});
   // The days after the registration start with an empty account, so no trade of the look back reaches them.
   console.log(JSON.stringify(Object.fromEntries(Object.entries(books).map(([id,{plans,forward,lines}])=>{
-    const all=days(plans), rules=lines?R7:undefined;
+    const all=days(plans), rules=lines?LINES:undefined;
     return [id,[...book(all.slice(0,forward),rules),...book(all.slice(forward),rules)]];
   }))));
 }

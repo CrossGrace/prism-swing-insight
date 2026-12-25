@@ -49,7 +49,7 @@ export function exitTerms({plan,avg,stage,sold,anchor},shares,age) {
 
 const R5={terms,restingBuys,exitTerms};
 
-// Another paper policy may use the same fills with its own orders and exits (r7_paper.mjs).
+// Another paper policy may use the same fills with its own orders and exits (r5_lines_paper.mjs).
 export function replayR5(rows,{terms,restingBuys,exitTerms}=R5) {
   const events=[];
   let cash=POINT_A.initialCapital, shares=0, position=null, completed=0, ended=false;

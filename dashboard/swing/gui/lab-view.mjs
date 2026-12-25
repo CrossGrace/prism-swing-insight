@@ -10,7 +10,7 @@ const blocked={NO_RANGE:'최근 변동폭을 계산할 자료가 모자라 사�
 
 // R6 is not decided, so its two candidates are never called R6 alone.
 const names={R5:'지금 실전 정책',R5F:'계산식 간격','R5F-MA200':'계산식 간격 · 200일 평균 위에서만','R5F-5':'계산식 간격 · 다섯 번만',
-  R6F:'R6 후보 · 계산식',R6A:'R6 후보 · AI 간격',R7:'R7 후보 · 모의 전용 · AI가 차트의 선에서 고른 가격'};
+  R6F:'R6 후보 · 계산식',R6A:'R6 후보 · AI 간격','R5-LINES':'R5-선(모의) · AI가 차트의 선에서 고른 가격'};
 
 export function planLine(next,today) {
   if(next?.reason==='MORNING') return '오늘 매수 간격 · 거래일 아침에 AI가 정합니다.';

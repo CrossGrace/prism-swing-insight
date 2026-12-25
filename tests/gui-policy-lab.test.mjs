@@ -168,11 +168,11 @@ test('both R6 candidates are named as candidates and days without a plan are cou
   assert.match(text,/R6 후보 · AI 간격 \(R6A\)\s*등록 뒤 계산 전 · 참고 거래 없음.*3일 · 26\.12\.22 ~ 26\.12\.24 · 계획이나 자료가 없어 쉰 날 2일/s);
 });
 
-test('R7 is named a paper-only candidate whose prices come the evening before',async t=>{
-  const root=await store(t,[['R7','lines',all]],[['R7','010060','2026-12-29',1,'forward',{}]]);
+test('R5-LINES is named a paper policy whose prices come the evening before',async t=>{
+  const root=await store(t,[['R5-LINES','lines',all]],[['R5-LINES','010060','2026-12-29',1,'forward',{}]]);
   const {body}=await ask(root,'010060');
   assert.deepEqual(body.policies[0].next,{reason:'EVENING'});
-  assert.match((await draw(t,body)).textContent,/R7 후보 · 모의 전용 · AI가 차트의 선에서 고른 가격 \(R7\).*다음 매수 가격 · 거래일 전날 밤에 AI가 정합니다\./s);
+  assert.match((await draw(t,body)).textContent,/R5-선\(모의\) · AI가 차트의 선에서 고른 가격 \(R5-LINES\).*다음 매수 가격 · 거래일 전날 밤에 AI가 정합니다\./s);
 });
 
 test('no trades, no days, no store and a failed read are four different texts',async t=>{

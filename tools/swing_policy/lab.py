@@ -13,7 +13,7 @@ import shutil
 import subprocess
 
 from mi_service.store import KST, decode, digest, encode, instant, now
-from tools import db1, r7_answers
+from tools import db1, r5_lines_answers
 from tools.swing_events import CALENDAR
 from .contract import LINES, REFERENCE, STARTS, Failure, require
 from .store import lab_policies, transaction
@@ -156,7 +156,7 @@ def decide(rules, ticker, market, state, i, prior, answers=None):
     day, average, saved, reason = days[i]['date'], width(days, sealed, prices, i), None, None
     no_buy = ticker == CALENDAR['ticker'] and day in CALENDAR['noBuyDates']     # the live program holds new buys as well
     if rules['distances'] == LINES:
-        plan = r7_answers.plan(answers, ticker, day, instant(f"{day}T{days[i]['open']}:00+09:00"))
+        plan = r5_lines_answers.plan(answers, ticker, day, instant(f"{day}T{days[i]['open']}:00+09:00"))
         reason = 'NO_PLAN' if plan is None else 'AI_WAIT' if plan['action'] == 'NO_ENTRY' else 'NO_BUY_DATE' if no_buy else None
         first, last = (100*(1-plan['prices'][n]/prior) for n in (0, -1)) if plan and plan['action'] == 'BUY' else (None, None)
         return plan, dict(reason=reason, allow=reason is None, first=first, last=last, width=average)
@@ -206,7 +206,7 @@ def calculate(source, state, ticker, policies, at):
     for policy, registered in policies:
         rules, key, plans = policy['rules'], policy['id'], []
         shown[key] = []
-        answers = r7_answers.read(state) if rules['distances'] == LINES else None
+        answers = r5_lines_answers.read(state) if rules['distances'] == LINES else None
         for n, row in enumerate(rows):
             plan, view = decide(rules, ticker, (days, sealed, prices), state, first+n, row['priorCompleteClose'], answers)
             plans.append(dict(allow=view['allow'], plan=plan))

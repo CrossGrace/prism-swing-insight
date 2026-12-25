@@ -1,4 +1,4 @@
-"""R7 candidate, paper only: the evening answers. One row per trading day, written once and never changed.
+"""R5-LINES, paper only: the evening answers. One row per trading day, written once and never changed.
 
 `asked` is written before the AI session starts, so a second session for the same day is impossible even after a crash.
 Every answer carries the digest of the one before it. No network, broker or model is reachable from here.
@@ -9,7 +9,7 @@ import sqlite3
 
 from mi_service.store import decode, digest, encode, now, require
 
-FILE = 'prism-r7/answers.sqlite3'
+FILE = 'prism-r5-lines/answers.sqlite3'
 SCHEMA = 'BEGIN IMMEDIATE;CREATE TABLE IF NOT EXISTS asked(day TEXT PRIMARY KEY, at TEXT NOT NULL, packets TEXT NOT NULL);' \
     'CREATE TABLE IF NOT EXISTS answers(day TEXT PRIMARY KEY REFERENCES asked(day), body TEXT NOT NULL, digest TEXT NOT NULL);' + ''.join(
         f"CREATE TRIGGER IF NOT EXISTS {t}_{do.lower()} BEFORE {do} ON {t} BEGIN SELECT RAISE(ABORT,'written once'); END;"
