@@ -166,6 +166,49 @@ test('the four choices stand side by side, and the words follow the numbers and 
   assert.match(alone.textContent,/잰 값입니다\. 가장 덜 위험한 것은 R5에 절반만 쓰는 것\(2~11%\)입니다\./);
 });
 
+test('buying after ten days of waiting: the question says what it costs, and the words follow the numbers',async t=>{
+  const real=report.choices, {hurry}=real, name='오래 못 사면 먼저 사는 것은?', refused=/ 기다리다 못 사면 먼저 사는 규칙은 더 위험해져 넣지 않았습니다\./;
+  t.after(()=>{ report.choices=real; });
+  const draws=async next=>{ report.choices={...real,hurry:next}; const p=await draw(t), all=p.named('rp-question'); return {...p,box:()=>p.named('rp-question').find(el=>el.children[0].textContent===name),four:all.find(el=>el.all().some(one=>one.textContent==='하실 일'))}; };
+  const p=await draws(hurry), text=p.box().textContent;
+  // The rule is written out as '열 거래일' and '열흘'.
+  assert.equal(hurry.days,10);
+  const names=p.named('rp-question').map(el=>el.children[0].textContent);
+  assert.equal(names[names.indexOf('첫 매수까지 얼마나 기다릴까?')+1],name);
+  for(const part of ['OCI홀딩스처럼 1년 내내 크게 흔들려 온 종목에서 날마다 바뀌는 AI의 간격으로 재면 첫 매수까지 보통 27거래일을 기다렸고, 열 번에 한 번은 93거래일이 넘었습니다. 열 거래일이 되도록 못 사면 그날 종가에 첫 단계만 사는 규칙을 더하면 거의 모두 10거래일 안에 삽니다.',
+    '그 대신 1년 안에 10%를 잃고 멈출 확률이 네 가지 모두 높아졌습니다.',
+    '서둘러 산 거래는 더 자주 졌습니다. 이긴 비율은 R5 · 절반 45%(보통 거래 55%), R7 · 4분의 3 16%(보통 거래 21%)입니다. 위험이 비슷해지도록 돈을 줄여 견주면 1년 평균은 R5 · 절반이 0.3%포인트, R7 · 4분의 3이 0.4%포인트 낮았습니다. 그래서 이 규칙을 넣지 않았습니다.',
+    '며칠씩 못 사는 것은 고장이 아닙니다. 기다리는 동안 계좌의 돈은 줄지 않습니다.',
+    '계좌의 2%로 놓고 잰 값입니다(1년 평균의 견줌은 소수점까지 사는 계산). 계좌 1,271개, 종목 304개를 재었고 위의 종목 묶음 단추와 상관없습니다. 1년 평균이 낮아진 폭은 R5 · 절반 0.09~0.49%포인트, R7 · 4분의 3 0.05~0.66%포인트이며(90% 범위), 주로 작은 회사와 2021~2023년에서 나와 크기는 확실하지 않습니다.'])
+    assert.ok(text.includes(part),part);
+  const figures=box=>box.all().filter(el=>el.tag==='figure'), shown=box=>figures(box)[0].all().filter(el=>el.tag==='tr').slice(1).map(row=>row.children.map(cell=>cell.textContent));
+  assert.deepEqual(figures(p.box()).map(el=>[el.className,el.attrs['aria-label']]),[['rc rc-pairs','10%를 잃고 멈출 확률: 규칙 없이 → 열흘 규칙']]);
+  assert.deepEqual(shown(p.box()),[['R5','21.9%','25%'],['R5 · 절반','2.2%','3.4%'],['R7','7.1%','14.2%'],['R7 · 4분의 3','2.5%','5.3%']]);
+  assert.match(p.four.textContent,refused);
+  p.group(report.groups[1]);
+  assert.equal(p.box().textContent,text);
+  // Made up: the rule helps in one way, one year is better with it, and its trades win as often.
+  const helps=await draws({...hurry,rows:hurry.rows.map(row=>row.id==='R7'?{...row,b:row.a-1}:row),cost:hurry.cost.map((row,i)=>i?{...row,mean:.1,high:.4}:row),wins:hurry.wins.map((row,i)=>i?{...row,hurried:row.usual}:row)}), other=helps.box().textContent;
+  assert.match(other,/멈출 확률이 네 가지 가운데 3가지에서 높아졌습니다\./);
+  assert.match(other,/이긴 비율은 R5 · 절반 45%/);
+  assert.doesNotMatch(other,/네 가지 모두|더 자주 졌습니다|그래서 이 규칙을 넣지 않았습니다|돈을 줄여 견주면|낮아진 폭/);
+  assert.doesNotMatch(helps.four.textContent,refused);
+  // Made up: a hole in every list, and a data file without the study.
+  const hole=(rows,key)=>rows.map((row,i)=>i===1?{...row,[key]:null}:row);
+  const holes=await draws({...hurry,late:undefined,rows:hole(hurry.rows,'b'),cost:hole(hurry.cost,'low'),wins:hole(hurry.wins,'usual')});
+  assert.deepEqual(shown(holes.box())[1],['R5 · 절반','2.2%','미확인']);
+  assert.match(holes.box().textContent,/열 번에 한 번은 미확인거래일.*높아졌는지는 미확인입니다.*R7 · 4분의 3 16%\(보통 거래 미확인\).*R7 · 4분의 3 미확인이며/s);
+  // A missing first number is not a zero that everything beats.
+  const start=await draws({...hurry,rows:hole(hurry.rows,'a'),cost:hole(hurry.cost,'mean'),wins:hole(hurry.wins,'hurried')});
+  assert.doesNotMatch(start.box().textContent,/그래서 이 규칙을/);
+  const none=await draws(undefined);
+  assert.deepEqual(shown(none.box()),choices.map(choice=>[choice.name,'미확인','미확인']));
+  for(const {box,four} of [holes,start,none]) {
+    assert.doesNotMatch(box().textContent,/undefined|NaN|null|Infinity|네 가지 모두 높아졌습니다|더 자주 졌습니다/);
+    assert.doesNotMatch(four.textContent,refused);
+  }
+});
+
 test('the sentence about the money says what the programs allow',()=>{
   const source=name=>readFileSync(new URL('../tools/'+name,import.meta.url),'utf8');
   const [,low,high]=source('r5_session.py').match(/not (\d+) <= sum\(a\['weights'\]\) <= (\d+)/), steps=source('swing_live_r7.py').match(/^MONEY = \(([\d, ]+)\)/m)[1].split(',').map(Number);
