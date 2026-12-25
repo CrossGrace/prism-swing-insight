@@ -10,7 +10,7 @@ A part that is not known is null and named in `missing`. It is never 0. Days in 
 import argparse
 from collections import Counter
 from contextlib import closing
-from datetime import datetime
+from datetime import date, datetime, timedelta
 import fcntl
 import hashlib
 import json
@@ -20,17 +20,20 @@ import sqlite3
 import sys
 
 from mi_service.locate import DB1
-from mi_service.store import digest, encode, instant, local_day, now, require
+from mi_service.store import encode, instant, local_day, now, require
 from tools import db1, paper_supplement, selected_paper as paper, swing_live_r5
+from tools.db1_gather import Files, Stopped, store
 from tools.pointb_quotes import OCI_INPUTS, morning
 from tools.swing_events import CALENDAR
 
 STATE = Path.home()/'.local/state'
 FILE = DB1+'/'+db1.SUMMARY
 APP = 0x50534459
-PARTS = ('price', 'flow', 'kospi', 'filings', 'news', 'plan', 'paper')
-# These come from files that may be moved away later. A value once stored is then kept, not turned into unknown.
-FROM_FILES = ('news', 'plan', 'paper')
+PARTS = ('price', 'flow', 'kospi', 'us', 'filings', 'news', 'plan', 'paper')
+# A source of these may be missing in a later run. A value once stored is then kept, not turned into unknown.
+KEPT = ('flow', 'kospi', 'us', 'news', 'plan', 'paper')
+# name: (series, days until a value is public). The delays are those of tools/r5_packet.py.
+US = {'sp500': ('SP500', 1), 'nasdaq': ('NASDAQCOM', 1), 'vix': ('VIXCLS', 1), 'usdkrw': ('DEXKOUS', 8)}
 OWNERSHIP = ('소유상황보고서', '대량보유상황보고서', '소유주식변동신고서')     # the dashboard leaves them out as well
 TITLES = 3
 LIMIT = 30.5        # percent. A larger move than the daily price limit means a split: the prices are not comparable.
@@ -46,34 +49,6 @@ CREATE VIEW latest AS SELECT * FROM days d WHERE revision=
 CREATE TABLE runs(at TEXT NOT NULL, result TEXT NOT NULL, added INTEGER NOT NULL, revised INTEGER NOT NULL);
 PRAGMA application_id={APP};
 COMMIT;"""
-
-
-class Stopped(Exception):
-    """The run is not possible. Nothing was written."""
-
-
-class Files:
-    """Reads files of other programs. A damaged one leaves its part unknown and is reported by name."""
-    def __init__(self):
-        self.damaged = []
-
-    def __call__(self, name, read, *args):
-        try:
-            return read(*args)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error) as exc:
-            self.damaged.append(name+' '+type(exc).__name__)
-
-
-def store(file):
-    file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    db = sqlite3.connect(file, timeout=10)
-    file.chmod(0o600)
-    if not db.execute('SELECT count(*) FROM sqlite_schema').fetchone()[0]:
-        db.executescript(SCHEMA)
-    if db.execute('PRAGMA application_id').fetchone()[0] != APP:
-        db.close()
-        raise Stopped('INVALID_STORE')
-    return db
 
 
 def percent(new, old):
@@ -124,7 +99,7 @@ def flow_days(db, symbol):
 
 def filing_days(db, symbol):
     """({day: filings}, last complete run). A day without a row had no filing if a run came after its last filing."""
-    if 'company' not in {row[1] for row in db.execute('PRAGMA database_list')}:
+    if not attached(db, 'company'):
         return {}, ''
     rows = {}
     for day, receipt, title in db.execute(
@@ -138,45 +113,63 @@ def filing_days(db, symbol):
     return result, last or ''
 
 
-# ------------------------------------------------------------------ parts from files
+def attached(db, name):
+    return name in {row[1] for row in db.execute('PRAGMA database_list')}
 
-def packets(state, symbols, files):
-    """The 08:33 packets: (news, flows, index closes). Rebuilt packets cover the days before the live ones."""
+
+def packets(db):
+    """The 08:33 packets: (news, flows, index closes). The live packet of a day goes before the rebuilt one."""
     news, flows, index = {}, {}, {}
-
-    def take(symbol, body, source):
-        day, flow, number = body['day'], body['flows'][0], body['numbers'][0]
-        require(body['ticker'] == symbol and number['id'] == 'KIS.0001')
-        # An empty list can also be a failed request, so it is not evidence of a day without news.
-        if body['titles']:
-            news[symbol, day] = dict(count=len(body['titles'])), source
-        if type(flow['foreign']) is type(flow['institution']) is int:
-            flows[symbol, flow['day']] = dict(foreign=flow['foreign'], institution=flow['institution']), source
-        if number['value']:
-            index[number['observedDay']] = float(number['value']), source
-
-    def live(file):
-        body = json.loads(file.read_bytes())
-        require(body['inputHash'] == digest({k: v for k, v in body.items() if k != 'inputHash'}))
-        take(file.stem, body, 'kis-titles/'+file.parent.name)
-
-    def rebuilt(file):
-        with closing(sqlite3.connect(file.as_uri()+'?mode=ro', uri=True)) as db:
-            for symbol in symbols:
-                for day, raw in db.execute('SELECT day,payload FROM packets WHERE ticker=? ORDER BY day', (symbol,)):
-                    take(symbol, json.loads(raw), 'rebuilt/'+day)
-            if db.execute("SELECT 1 FROM sqlite_schema WHERE name='index_repairs'").fetchone():
-                for day, observed, value in db.execute('SELECT day,observed_day,value FROM index_repairs ORDER BY day'):
-                    index[observed] = value, 'rebuilt/'+day
-
-    old = state/'prism-swing-news-reconstructed/reconstructed.sqlite3'
-    if old.is_file():
-        files('rebuilt packets', rebuilt, old)
-    for file in sorted((state/'prism-kis-titles').glob('????-??-??/*.json')):
-        if file.stem in symbols:
-            files('packet '+file.parent.name+' '+file.stem, live, file)
+    if attached(db, 'gathered'):
+        for symbol, day, titles, answered, flow_day, *flow in db.execute(
+                """SELECT symbol,day,titles,answered,flow_day,foreign_qty,institution_qty FROM gathered.packets
+                   ORDER BY origin='live',revision"""):
+            # Without an answer an empty list can also be a failed request. It is no evidence of a day without news.
+            if answered:
+                news[symbol, day] = dict(count=titles), 'gathered'
+            if None not in flow:
+                flows[symbol, flow_day] = dict(zip(('foreign', 'institution'), flow)), 'gathered'
+        index = {day: (value, 'gathered') for day, value in db.execute(
+            "SELECT day,value FROM gathered.series WHERE series='KOSPI' ORDER BY day,revision")}
     return news, flows, index
 
+
+def us_days(db, sessions):
+    """{day: (US closes, source)}: the newest values this computer had received before 09:00 of the day (KNOWN).
+    For the days before the collection the value that was public by its usual delay, received later (LATER)."""
+    if not attached(db, 'gathered'):
+        return {}
+    saved = {}
+    for name, (series, _) in US.items():        # The checked index closes go before FRED, a newer revision before an older one.
+        rows = saved[name] = {}
+        for day, value, received in db.execute("""SELECT day,value,received FROM gathered.series WHERE series=?
+                                                  ORDER BY day,source!='FRED',source='CBOE',revision""", (series,)):
+            rows.setdefault(day, []).append((value, received))
+
+    def newest(name, today, back, until):
+        """[(day, value)] of the newest observation at least `back` days old and the one before it. Empty if too old."""
+        found = []
+        for age in range(back, back+24):
+            day = (today-timedelta(age)).isoformat()
+            if known := [value for value, received in saved[name].get(day, []) if received <= until]:
+                found.append((day, known[-1]))
+        oldest = (today-timedelta(US[name][1]+8)).isoformat()
+        return found[:2] if found and found[0][0] >= oldest else []
+
+    result = {}
+    for day in sessions:
+        body, today, opening = {}, date.fromisoformat(day), instant(day+'T09:00:00+09:00')
+        for name, (_, delay) in US.items():
+            known = newest(name, today, 1, opening)
+            found = known or newest(name, today, delay, '9999')
+            body[name] = dict(day=found[0][0], value=found[0][1], basis='KNOWN' if known else 'LATER',
+                              change=percent(found[0][1], found[1][1]) if found[1:] else None) if found else None
+        if any(body.values()):
+            result[day] = body, 'gathered'
+    return result
+
+
+# ------------------------------------------------------------------ parts from files
 
 def policy(symbol, day):
     """The policy that represents the symbol on that day. A new policy needs its first day here."""
@@ -258,20 +251,21 @@ def paper_days(state, symbol, name):
 
 def missing(body):
     names = [part for part in PARTS if body[part] is None]
-    for part, field in (('price', 'change'), ('price', 'volumeRatio'), ('kospi', 'change'), ('plan', 'confirm')):
+    for part, field in (('price', 'change'), ('price', 'volumeRatio'), ('kospi', 'change'), *(('us', name) for name in US),
+                        ('plan', 'confirm')):
         if body[part] and field in body[part] and body[part][field] is None:
             names.append(part+'.'+field)
     return names
 
 
 def keep_known(body, sources, old, old_sources):
-    for part in FROM_FILES:
+    for part in KEPT:
         lost = body[part] is None or part == 'plan' and body[part].get('confirm', 1) is None and (old[part] or {}).get('confirm')
-        if lost and old[part]:
+        if lost and old.get(part):
             body[part], sources[part] = old[part], old_sources[part]
 
 
-def rows(db, state, symbol, sessions, at, packed, files):
+def rows(db, state, symbol, sessions, at, packed, us, files):
     """(day, body, sources) of every closed session since the first stored price."""
     news, flows, index = packed
     prices, published = price_days(db, symbol, sessions, at), flow_days(db, symbol)
@@ -283,7 +277,8 @@ def rows(db, state, symbol, sessions, at, packed, files):
     for before, day in zip([None, *sessions], sessions):
         if day < first or any(low <= day <= high for low, high in sealed):
             continue
-        found = dict(price=prices.get(day), flow=published.get(day) or flows.get((symbol, day)), news=news.get((symbol, day)),
+        found = dict(price=prices.get(day), flow=published.get(day) or flows.get((symbol, day)), us=us.get(day),
+                     news=news.get((symbol, day)),
                      plan=files('plan '+day+' '+symbol, plan, state, symbol, day, at, files))
         if day in index:
             value, source = index[day]
@@ -308,7 +303,8 @@ def save(out, symbol, items, at):
         if old:
             keep_known(body, sources, old, old_sources)
         body['missing'] = missing(body)
-        changed = [part for part in PARTS if old and old[part] != body[part]]
+        # A part that did not exist when the row was written counts as changed, so that `missing` names it.
+        changed = [part for part in PARTS if old and (part not in old or old[part] != body[part])]
         if old and not changed:
             continue
         out.execute('INSERT INTO days VALUES(?,?,?,?,?,?,?)',
@@ -330,12 +326,12 @@ def sync(state, at):
         with db1.connect(state) as db:
             sessions = closed_sessions(db, at)
             symbols = [r[0] for r in db.execute("SELECT symbol FROM temp.symbols WHERE role='watch' ORDER BY symbol")]
-            packed = packets(state, symbols, files)
-            found = {symbol: list(rows(db, state, symbol, sessions, at, packed, files)) for symbol in symbols}
+            packed, us = packets(db), us_days(db, sessions)
+            found = {symbol: list(rows(db, state, symbol, sessions, at, packed, us, files)) for symbol in symbols}
     except db1.Refused as exc:
         raise Stopped(str(exc)) from None
     file = state/FILE
-    with closing(store(file)) as out, open(file.with_name('sync.lock'), 'a') as lock:
+    with closing(store(file, APP, SCHEMA)) as out, open(file.with_name('sync.lock'), 'a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

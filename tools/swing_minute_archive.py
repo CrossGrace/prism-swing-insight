@@ -188,7 +188,7 @@ def _daily_dates(store, code, at):
             if row['confirmed']:
                 if day < FORWARD_BASE or row['id'] in checked:
                     present.add(day)
-            elif w.decode(row['body']).get('flng_cls_code') == '02':
+            elif w.decode(row['body']).get('flng_cls_code') not in w.TRADED:
                 excluded.add(day)
     return present, excluded
 

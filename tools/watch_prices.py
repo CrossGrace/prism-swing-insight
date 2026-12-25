@@ -16,7 +16,7 @@ from mi_service.store import KST, decode, digest, encode, instant, local_day, no
 from mi_service.dbv1 import market, pattern
 from mi_service.dbv1.core import Store, Fault, check, initialize, shift, stamp
 from mi_service.dbv1.intake import FIELDS, candle
-from mi_service.dbv1.kis_receipt import WIRE
+from mi_service.dbv1.kis_receipt import TRADED, WIRE
 from swing_insight.kis_minutes import BASE_URL, KISHTTPError
 from tools import watch_calendar
 from tools.decision_model import WATCH_ROOT as HOME
@@ -104,8 +104,7 @@ def append(store, ticker, interval, records, seen):
                 check(raw['stck_bsop_date'] == day.replace('-', ''), 'DATE_MISMATCH')
                 start, end = session.open_at, session.close_at
                 values = [raw[k] for k in WIRE]
-                # KIS 05 is an interim cash dividend. Keep the raw flag and unadjusted trades.
-                valid = (raw['flng_cls_code'] in ('00', '05') and
+                valid = (raw['flng_cls_code'] in TRADED and
                          (raw['prtt_rate'], raw['mod_yn'], raw['revl_issu_reas']) == ('0.00', 'N', ''))
             else:
                 label, *values = raw
