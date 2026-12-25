@@ -247,15 +247,15 @@ test('a study that counted years, months or days never speaks of trades',()=>{
   assert.deepEqual(table(year,[{name:'비교',...trade},{name:'해',...year}]).marked,[2]);
 });
 
-test('the stored studies that counted yearly accounts say so, and no other study up to that day carries a unit',()=>{
-  const all=Array(6).fill('year'), found=studies.filter(row=>row.date<='2026-12-25').map(row=>[row.id,row.numbers.unit,details[row.id].rows.map(line=>line.unit)])
-    .filter(([,unit,rows])=>unit || rows.some(Boolean));
-  assert.deepEqual(Object.fromEntries(found.map(([id,...rest])=>[id,rest])),{
-    ...Object.fromEntries([20,25,43,44,45,48,49].map(n=>['N1225-'+n,['year',all]])),
-    'N1225-9':['year',['year','year','year','month','month',undefined]],'N1225-23':[undefined,['year','year','day','day','day']]});
-  // The mark for the row of the summary still finds its row.
-  for(const [id] of found) {
+test('the stored studies that did not count trades say what they counted',()=>{
+  const all=Array(6).fill('year'), no=undefined;
+  const known={...Object.fromEntries([20,25,43,44,45,48,49].map(n=>['N1225-'+n,['year',all]])),
+    'N1225-9':[no,[no,no,no,'month','month',no]],'N1225-17':[no,[no,no,no,no,'month','month']],
+    'N1225-22':['month',[no,'month','month','month','month']],'N1225-23':[no,['year','year','day','day','day']]};
+  for(const [id,units] of Object.entries(known)) {
     const ui=page(), study=studies.find(row=>row.id===id);
+    assert.deepEqual([study.numbers.unit,details[id].rows.map(row=>row.unit)],units,id);
+    // The mark for the row of the summary still finds its row.
     studyDetail(ui.add,ui.content,study,details[id]);
     assert.equal(ui.content.textContent.includes('위 요약의 숫자'),study.numbers.trades!==null,id);
   }

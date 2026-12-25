@@ -242,7 +242,7 @@ export const studies = [
     verdict: "탈락",
     question: "계좌에서 쓰지 않는 돈을 이자 대신 여러 자산 ETF로 나누어 굴리면, 낙폭을 크게 늘리지 않고 더 벌 수 있습니까?",
     conclusion: "ETF 일곱 개에 똑같이 나누고 12개월 수익이 플러스인 것만 드는 방법은 과거 14년에서는 미리 정한 조건을 채웠지만, 마지막에 한 번만 본 최근 다섯 달 반(2026-07-11~12-24)에서 13.7%를 잃었습니다(이자는 +1.1%). 2012년부터 이은 낙폭이 21.7%로 15% 조건을 넘어 탈락입니다. 덜 흔들리는 것을 더 많이 드는 방법은 6.4%를 잃어 \"신호만\"입니다. 노는 돈은 이자를 받는 곳에 두는 지금 추천을 바꾸지 않습니다.",
-    numbers: {"trades":173,"winPct":64.7,"avgWinPct":1.68,"avgLossPct":-1.28,"payoff":1.31,"cagrPct":6.3,"mddPct":21.7},
+    numbers: {"trades":173,"winPct":64.7,"avgWinPct":1.68,"avgLossPct":-1.28,"payoff":1.31,"cagrPct":6.3,"mddPct":21.7,"unit":"month"},
   },
   {
     id: "N1225-20",
@@ -350,7 +350,7 @@ export const studies = [
     verdict: "신호만",
     question: "돈을 언제 크게 넣고 언제 작게 넣어야 덜 잃고 더 법니까?",
     conclusion: "시장이 거칠 때 돈을 줄이는 방법 7가지는 늘 똑같은 돈을 넣는 것보다 낫지 않았고, 날짜에 맞추는 방법 5가지도 우연과 구별되지 않았습니다. 계좌가 5% 줄면 절반으로 줄이는 방법만 위험을 낮췄지만, 처음부터 70%만 넣어도 같은 효과가 납니다.",
-    numbers: {"trades":346112,"winPct":52.5,"avgWinPct":6.4,"avgLossPct":-3.7,"payoff":1.73,"cagrPct":-2.4,"mddPct":7.5,"unit":"year"},
+    numbers: {"trades":346112,"winPct":52.5,"avgWinPct":6.4,"avgLossPct":-3.7,"payoff":1.73,"cagrPct":-2.4,"mddPct":7.5},
   },
   {
     id: "N1225-8",
