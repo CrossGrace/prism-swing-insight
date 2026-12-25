@@ -63,7 +63,7 @@ export function picturePoints(rows,shaken=falls) {
 }
 export const reached=points=>points.filter(p=>!p.shaken && p.cagr>=goal.cagr && p.mdd<=goal.mdd);
 
-const view={w:360,h:330,left:42,right:8,top:12,bottom:36};
+const view={w:360,h:330,left:42,right:16,top:12,bottom:36};
 
 function picture({add,button},box,studies,open) {
   const points=picturePoints(studies), inside=reached(points), pressed=points.map(()=>null);
@@ -120,11 +120,10 @@ function picture({add,button},box,studies,open) {
     add(item,'span',' '+text);
   }
   const card=add(wrap,'div',null,'plot-card'), steps=add(card,'div',null,'chips'), out=add(card,'div');
-  let now=-1;
-  button(steps,'‹ 이전',()=>choose((Math.max(now,0)+points.length-1)%points.length));
+  let now=0;
+  button(steps,'‹ 이전',()=>choose((now+points.length-1)%points.length));
   button(steps,'다음 ›',()=>choose((now+1)%points.length));
   out.setAttribute('aria-live','polite');
-  add(out,'p','표시를 누르거나 ‘다음’을 누르십시오.');
   function choose(i) {
     now=i;
     const p=points[i];
@@ -135,9 +134,11 @@ function picture({add,button},box,studies,open) {
     add(head,'b',p.study.verdict,'note-badge');
     add(head,'small',p.study.id);
     add(out,'b',p.study.question);
-    add(out,'p','연 '+signed(p.cagr)+' · 최대 낙폭 '+num(p.mdd,'%')+(p.why?' → '+p.why:''));
+    add(out,'p','연 '+signed(p.cagr)+' · 최대 낙폭 '+num(p.mdd,'%')+(p.why?'\n'+p.why:''));
     button(out,'이 연구 자세히 보기',()=>open(p.study.id));
   }
+  // Starts at the highest claim, which is also the best example of how to read the picture.
+  if(points.length) choose(points.reduce((best,p,i)=>p.cagr>points[best].cagr?i:best,0));
   const trial=studies.filter(study=>study.verdict==='실전 시험' && !points.some(p=>p.study===study));
   add(box,'small','연 수익과 최대 낙폭이 모두 있는 연구 '+points.length+'건입니다. 연구마다 기간과 종목이 달라 자리는 어림으로만 봅니다.'+
     (trial.length?' 실전 시험 중인 '+trial.map(study=>study.id).join(', ')+'은 시험 기간이 짧아 연 수익이 없으므로 그림에 없습니다.':''));

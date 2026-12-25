@@ -178,7 +178,7 @@ test('the picture says whether anything reached the goal and what was left of th
   assert.equal(marks.length,points.length);
   // Every mark lies inside the picture, however far a new study falls.
   const far=draw(t,[note({numbers:{...numbers,cagrPct:120,mddPct:97}}),...studies]).box.all().filter(el=>el.tag==='circle');
-  assert.ok(far.length>marks.length && far.every(el=>el.attrs.cx>=42 && el.attrs.cx<=352 && el.attrs.cy>=12 && el.attrs.cy<=294));
+  assert.ok(far.length>marks.length && far.every(el=>el.attrs.cx>=42 && el.attrs.cx<=344 && el.attrs.cy>=12 && el.attrs.cy<=294));
   assert.equal(/목표 칸 안에 들어온 연구가 아직 없습니다/.test(box.textContent),reached(points).length===0);
   const at=points.findIndex(p=>p.study.id==='N1224-C1');
   assert.match(marks[at].attrs['aria-label'],/N1224-C1 탈락.*하루 늦게 사면 연 15\.9% 손실/);
