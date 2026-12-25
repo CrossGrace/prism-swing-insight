@@ -12,6 +12,9 @@ const REFERENCE='R5', FIXED='R5F';      // the live policy and the fixed distanc
 // `idle` counts the days without a morning plan or without the prices a formula needs. They never buy.
 const NOTHING=['NO_PLAN','NO_RANGE','NO_MEAN'];
 const LADDERS=['swing-policy-v2','swing-policy-v3'];     // the same names as in tools/swing_policy/contract.py
+// The live policy and the formula it has to beat always stand first.
+const place=({id})=>[REFERENCE,FIXED].includes(id)?[REFERENCE,FIXED].indexOf(id):2;
+const over=(a,b)=>a===null || !b?null:a/b;
 const period=(from,to,{days,net,drawdown,count,winRate,avgWin,avgLoss,payoff,open,stopped},idle)=>
   ({from,to,days,idle,net,drawdown,count,winRate,avgWin,avgLoss,payoff,open,stopped});
 
@@ -20,12 +23,15 @@ function read(file,ticker) {
   try {
     if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='lab'").get()) return null;
     const policies=db.prepare('SELECT body,(SELECT min(at) FROM runs r WHERE r.id=p.id) AS at FROM policies p ORDER BY rowid').all()
-      .map(({body,at})=>({...JSON.parse(body),registered:at})).filter(p=>LADDERS.includes(p.contract) && p.tickers.includes(ticker));
+      .map(({body,at})=>({...JSON.parse(body),registered:at})).filter(p=>LADDERS.includes(p.contract));
     const days=db.prepare(`SELECT id,revision,body FROM lab l WHERE ticker=? AND revision=
       (SELECT max(revision) FROM lab WHERE id=l.id AND ticker=l.ticker AND day=l.day) ORDER BY day`).all(ticker)
       .map(({id,revision,body})=>({id,revision,...JSON.parse(body)}));
     const checked=db.prepare('SELECT at,through,waiting,reason FROM lab_runs WHERE ticker=? ORDER BY rowid DESC LIMIT 1').get(ticker);
-    return {policies,days,checked:checked?{...checked}:null};
+    const after=db.prepare(`SELECT id,ticker,day,json_extract(body,'$.total') AS total FROM lab l WHERE json_extract(body,'$.phase')='forward'
+      AND revision=(SELECT max(revision) FROM lab WHERE id=l.id AND ticker=l.ticker AND day=l.day) ORDER BY day`).all()
+      .map(row=>({...row,total:JSON.parse(row.total)}));
+    return {policies:policies.filter(p=>p.tickers.includes(ticker)),all:policies,after,days,checked:checked?{...checked}:null};
   } finally { db.close(); }
 }
 
@@ -54,10 +60,32 @@ function difference(fixed,ai) {
     fixed:{net:part(fixed,day=>day.total.net),count:fixed.findLast(row=>row.date===through).total.count-(fixed.findLast(row=>row.date<from)?.total.count??0)}};
 }
 
+// Every stock with the same share of the money: the average of the accounts, which all start at 100 on the same day.
+// A number that one account does not know is unknown for all of them together.
+function thirds(names,policies,after) {
+  const tickers=[...new Set(policies.flatMap(p=>p.tickers))].filter(ticker=>names.has(ticker));
+  const rows=tickers.length<2?[]:policies.filter(p=>p.rules.distances!=='ai' && tickers.every(ticker=>p.tickers.includes(ticker))).map(({id})=>{
+    const own=after.filter(row=>row.id===id), books=tickers.map(ticker=>new Map(own.filter(row=>row.ticker===ticker).map(row=>[row.day,row.total])));
+    const days=[...new Set(own.map(row=>row.day))], shared=day=>books.every(book=>book.has(day)), first=days.findIndex(shared);
+    if(first<0) return {id,from:null,through:null,days:0};
+    const hole=days.findIndex((day,i)=>i>first && !shared(day)), common=days.slice(first,hole<0?days.length:hole), through=common.at(-1);
+    const sum=values=>values.every(Number.isFinite)?values.reduce((a,b)=>a+b,0):null;
+    const net=day=>{ const total=sum(books.map(book=>book.get(day)?.net)); return total===null?null:total/books.length; };
+    const last=books.map(book=>book.get(through)), add=key=>sum(last.map(total=>total?.[key])), nets=common.map(net);
+    const mean=(key,side)=>{ const n=add(side); return n?over(sum(last.filter(total=>total[side]).map(total=>Number.isFinite(total[key])?total[key]*total[side]:null)),n):null; };
+    const number=key=>last.every(total=>typeof total?.[key]==='boolean')?last.filter(total=>total[key]).length:null;
+    const count=add('count'), wins=add('wins'), losses=add('losses'), avgWin=mean('avgWin','wins'), avgLoss=mean('avgLoss','losses');
+    return {id,from:common[0],through,days:common.length,net:nets.at(-1),drawdown:nets.includes(null)?null:tally(nets,[]).drawdown,
+      count,wins,losses,winRate:wins===null?null:over(100*wins,count),avgWin,avgLoss,payoff:avgWin===null?null:over(avgWin,avgLoss===null?null:-avgLoss),
+      held:number('open'),stopped:number('stopped'),each:tickers.map((ticker,i)=>({ticker,name:names.get(ticker),net:sum([last[i]?.net])}))};
+  });
+  return rows.length?{tickers:tickers.map(ticker=>({ticker,name:names.get(ticker)})),rows:rows.sort((a,b)=>place(a)-place(b))}:null;
+}
+
 export async function policyLab(root,query,now=Date.now()) {
   const ticker=query.get('ticker');
   if(!/^\d{6}$/.test(ticker??'') || query.size!==1) return {status:400,body:{state:'invalid'}};
-  const item=(await registry(root)).find(row=>row.ticker===ticker);
+  const watched=await registry(root), item=watched.find(row=>row.ticker===ticker);
   if(!item) return {status:404,body:{state:'unregistered'}};
   const file=join(dirname(root),'prism-swing-policy/policy.sqlite3');
   const stat=await lstat(file).catch(error=>{ if(error.code==='ENOENT') return null; throw error; });
@@ -81,9 +109,8 @@ export async function policyLab(root,query,now=Date.now()) {
     return {...base,lookback:part('lookback'),forward:part('forward'),next:rules.distances==='ai'?{reason:'MORNING'}:next && next.date>=today?next:null,
       revised:days.filter(day=>day.revision>1).length};
   });
-  // The live policy and the formula it has to beat always stand first.
-  const place=({id})=>[REFERENCE,FIXED].includes(id)?[REFERENCE,FIXED].indexOf(id):2;
   policies.sort((a,b)=>place(a)-place(b));
   return {status:200,body:{...item,state:'ok',today,checked:saved.checked,policies,
+    thirds:thirds(new Map(watched.map(row=>[row.ticker,row.name])),saved.all,saved.after),
     compared:live && books.has(FIXED)?[REFERENCE,FIXED]:null,gap:live && books.has(FIXED)?difference(books.get(FIXED),live):null}};
 }
