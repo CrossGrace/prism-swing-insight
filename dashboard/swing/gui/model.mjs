@@ -345,7 +345,15 @@ export function tradingDay(run,today) {
   return [0,6].includes(new Date(today).getUTCDay())?false:calendarOf(run,today)?.trading??null;
 }
 
-function quoteView(feed,now,inSession,resting) {
+// The running collector knows the hours of today best. Before it starts the saved exchange calendar tells them.
+const earlier=(clock,minutes)=>new Date(Date.parse('1970-01-01T'+clock+'Z')-minutes*60000).toISOString().slice(11,16);
+function hoursOf(run,day) {
+  const own=run?.feed?.session?.date===day?run.feed.session:calendarOf(run,day);
+  const open=own?.open??'09:00', close=own?.close??'15:30';
+  return {open,close,auction:own?.continuousEnd??earlier(close,10)};
+}
+
+function quoteView(feed,now,inSession,resting,opens) {
   const silent={unconfigured:'시세 수집기 기록이 이 서버에 연결되지 않았습니다.',missing:'시세 수집기 기록이 없습니다.',
     invalid:'시세 기록을 읽을 수 없습니다.'}[feed?.state];
   if(feed?.state!=='ok') return {value:unknown,note:silent??'시세 기록을 받지 못했습니다.',tone:'warn',current:false};
@@ -364,10 +372,10 @@ function quoteView(feed,now,inSession,resting) {
   if(connected===true && !price && !lagging && session?.date===kstTime(now).day && kstTime(now).clock<session.open)
     return {value:'개장 전',tone:'',current:false,note:'시세 연결 정상 · 가격은 '+session.open+'에 장이 열리면 나옵니다.'};
   // No collector runs on a closed day or before the morning start. The last trade is the price to know then.
-  const early=connected===false && kstTime(Date.parse(feed.at)).day<kstTime(now).day && beforeStart('feed',now);
+  const early=connected===false && kstTime(Date.parse(feed.at)).day<kstTime(now).day && beforeStart('feed',now,opens);
   if((resting || early) && price && lastAt) return {value:money(price),price,tone:'',current:false,
     note:kstTime(Date.parse(lastAt)).day.slice(5).replace('-','/')+' '+kstTime(Date.parse(lastAt)).clock+' 거래'+rate+
-      (resting?'':' · 새 시세는 '+morning.feed+'부터 받습니다')};
+      (resting?'':' · 새 시세는 '+startOf('feed',opens)+'부터 받습니다')};
   if(!inSession && price && receivedAt) return {value:money(price),price,tone:'',current:false,
     note:stampText(receivedAt,now)+rate+' · 장 시간이 아닙니다'+(connected===true?'':' · 시세 연결 '+(connected===false?'끊김':unknown))};
   if(connected===false) return {value:'연결 끊김',note:last,tone:'bad',current:false};
@@ -379,12 +387,13 @@ function quoteView(feed,now,inSession,resting) {
   return {value:money(price),price,note:(stop?stop+' · ':'')+stampText(receivedAt,now)+rate,tone:stop?'warn':'',current:!stop};
 }
 
-// Clock times of the morning jobs. They run on trading days only, so the wording never promises a start.
-const morning={plan:'08:20',feed:'08:45',preflight:'08:46',executor:'08:51'};
-function beforeStart(job,now) {
+// The AI plans at a fixed time. The other jobs start this many minutes before the opening, as START in tools/swing_session.py,
+// so all of them come an hour later on the first trading day of a year. They run on trading days only, so the wording never promises a start.
+const planAt='08:20', lead={feed:15,preflight:14,executor:9};
+const startOf=(job,opens)=>earlier(opens,lead[job]);
+function beforeStart(job,now,opens) {
   const {day,clock}=kstTime(now);
-  const [h,m]=morning[job].split(':'), late=h+':'+String(Number(m)+3).padStart(2,'0');
-  return ![0,6].includes(new Date(day).getUTCDay()) && clock<late;
+  return ![0,6].includes(new Date(day).getUTCDay()) && clock<earlier(opens,lead[job]-3);
 }
 
 // Which policy is approved and which ones have run with real money. Names only, so a page without amounts can say it, too.
@@ -394,7 +403,7 @@ export function livePolicy(run) {
   const real=s?.state==='ok' && !s.synthetic && (s.mode==='LIVE' || s.mode==='HALTED' && !s.practiceHalt && !s.halt?.reason?.startsWith('[연습]'))?name(s.policy):null;
   const revoked=c?.state==='ok' && c.event==='INVALIDATED', next=revoked?null:(c?.state==='ok' && name(c.policy))||name(run?.next)||(s?.date===run?.today || c?.state==='ok' && Date.parse(c.at)<=Date.parse(s?.at)?real:null);
   if(!Number.isFinite(now) || !revoked && !next) return null;
-  return {next,sure:Array.isArray(run.ran),ran:[...new Set([...(run.ran??[]).map(name),real])].filter(Boolean),startsToday:beforeStart('executor',now) && tradingDay(run,kstTime(now).day)};
+  return {next,sure:Array.isArray(run.ran),ran:[...new Set([...(run.ran??[]).map(name),real])].filter(Boolean),startsToday:beforeStart('executor',now,hoursOf(run,run.today).open) && tradingDay(run,kstTime(now).day)};
 }
 
 export const modes={DRY_RUN:'연습',LIVE:'실전',HALTED:'정지'};
@@ -411,9 +420,8 @@ const orderStates={INTENT:'전송 결과 확인 중',CANCELLING:'취소 확인 �
 export function liveView(run,now) {
   const s=run?.status?.state==='ok'?run.status:null;
   const today=kstTime(now).day;
-  const session=run?.feed?.session?.date===today?run.feed.session:null;
-  const open=Date.parse(today+'T'+(session?.open??'09:00')+':00+09:00');
-  const close=Date.parse(today+'T'+(session?.close??'15:30')+':00+09:00');
+  const hours=hoursOf(run,today), time=clock=>Date.parse(today+'T'+clock+':00+09:00');
+  const open=time(hours.open), close=time(hours.close);
   const closed=tradingDay(run,today)===false;
   const inSession=!closed && now>=open && now<close;
   const at=s?Date.parse(s.at):null;
@@ -425,7 +433,7 @@ export function liveView(run,now) {
   // A halt withdraws the approval. The day's approval or funding record still tells that the money was real.
   const approved=!!s && (!!run.funding || kstTime(Date.parse(run.evidence?.consent?.dailyAt)||0).day===s.date);
   const kind=s?practice?'practice':s.mode==='LIVE' || s.armed===true || approved?'real':'unknown':'unknown';
-  const quote=quoteView(run?.feed,now,inSession,closed);
+  const quote=quoteView(run?.feed,now,inSession,closed,hours.open);
   const warnings=[], policy=older?run.next??s.policy:s?.policy;
   const mode={key:fresh?s.mode:'UNKNOWN',label:fresh?modes[s.mode]:unknown,kind,
     tag:{practice:'가짜 주문 · 실제 돈 아님',real:'실제 돈'+(['r4','r5','r6','r7'].includes(policy)?' · '+policy.toUpperCase():''),unknown:'실제 돈인지 '+unknown}[kind]};
@@ -451,16 +459,16 @@ export function liveView(run,now) {
       mode.key='HALTED';
       mode.label=modes.HALTED;
       mode.text='마지막 거래일에 멈춘 상태입니다. 오늘은 장이 열리지 않습니다.';
-    } else if(stood && (plannedRest(run.preflight) || !beforeStart('executor',now))) {
+    } else if(stood && (plannedRest(run.preflight) || !beforeStart('executor',now,hours.open))) {
       mode.key='WAITING';
       mode.label=plannedRest(run.preflight)?'쉬는 날':'쉬는 중';
       mode.text=(plannedRest(run.preflight)?'오늘은 새로 사지 않기로 정한 날입니다.':'장전 점검을 통과하지 못해 오늘은 새로 사지 않습니다.')+
         ' 가진 주식이 없어 주문 프로그램도 쉽니다.';
       mode.stamp='아래 숫자는 '+rest;
-    } else if(older && !s.halt && beforeStart('executor',now)) {
+    } else if(older && !s.halt && beforeStart('executor',now,hours.open)) {
       mode.key='WAITING';
       mode.label='시작 전';
-      mode.text=(run.next?'승인된 방식은 '+run.next.toUpperCase()+'입니다. ':'')+(tradingDay(run,today)?'오늘 ':'거래일에는 ')+morning.executor+'에 주문 프로그램이 시작합니다.';
+      mode.text=(run.next?'승인된 방식은 '+run.next.toUpperCase()+'입니다. ':'')+(tradingDay(run,today)?'오늘 ':'거래일에는 ')+startOf('executor',hours.open)+'에 주문 프로그램이 시작합니다.';
       mode.stamp='아래 숫자는 '+rest;
     }
   }
@@ -475,10 +483,9 @@ export function liveView(run,now) {
     if(fresh && s.mode==='LIVE' && now<close)mode.text='합성 자료로 실전 화면을 점검하고 있습니다.';
   }
   const resting=['CLOSED','WAITING'].includes(mode.key);
-  const preflight=preflightView(run?.preflight,now,closed);
+  const preflight=preflightView(run?.preflight,now,closed,(closed && calendarOf(run,today)?.nextOpen) || hours.open);
   const view={mode,fresh,closed,stale:!!s && !fresh && !resting,warnings,notes:[],plan:closed?null:planView(run,now),quote,preflight,tiles:[],limits:[],orders:null,halt:null,reconcile:null,
     next:nextStep(run,now,s),reach:[],todo:null};
-  if(mode.label==='쉬는 날' && now<open) view.next={when:'오늘 '+(session?.open??'09:00'),text:'장이 열립니다. 오늘은 새로 사지 않습니다.'};
   // A calm "closed" must not cover a trading day without any record.
   const missed=calendarOf(run,today)?.previous;
   if(resting && missed>s.date) warnings.push('직전 거래일 '+dayText(missed)+'의 실행 기록이 없습니다. 마지막 기록은 '+dayText(s.date)+'입니다.');
@@ -499,9 +506,10 @@ export function liveView(run,now) {
     return view;
   }
 
+  // The executor also runs without an approval or a passed preflight, to manage held shares. Only what it does not know itself is odd.
   if(s.mode==='LIVE') {
-    if(s.armed!==true) warnings.push('실전 상태인데 당일 승인이 확인되지 않습니다.');
-    if(!older && run.preflight?.decision!=='GO') warnings.push('실전 상태인데 사전점검이 통과로 확인되지 않습니다.');
+    if(s.armed!==true && !withdrawn(run)) warnings.push('실전 상태인데 당일 승인이 확인되지 않습니다.');
+    if(!older && run.preflight?.decision!=='GO' && !s.buyBlocks?.includes('PREFLIGHT')) warnings.push('실전 상태인데 사전점검이 통과로 확인되지 않습니다.');
   }
   if(s.mode!=='HALTED' && s.halt) warnings.push('정지 기록이 있는데 상태는 '+modes[s.mode]+'으로 적혀 있습니다.');
   if(!['r4','r5','r6','r7','one-share-test'].includes(s.policy)) warnings.push('정책이 R4, R5, R6, R7 중 하나로 확인되지 않습니다.');
@@ -509,7 +517,7 @@ export function liveView(run,now) {
   // No trade for ten minutes is how every closing auction looks. The executor counts no open profit then.
   if(p.held && inSession && !quote.current) {
     if(quote.tone) warnings.push('현재 시세를 확인할 수 없어 평가손익이 지금과 다를 수 있습니다.');
-    else view.notes.push('마감 동시호가에는 체결이 없어 '+(session?.close??'15:30')+'까지 평가손익을 계산하지 않습니다.');
+    else view.notes.push('마감 동시호가에는 체결이 없어 '+hours.close+'까지 평가손익을 계산하지 않습니다.');
   }
 
   if(s.lastReconcile.ok===false) warnings.push('마지막 잔고 대조가 맞지 않습니다. 보유 수량이 실제와 다를 수 있습니다.');
@@ -558,13 +566,15 @@ export function liveView(run,now) {
     if(/total/i.test(limits.hit)) mode.text='더는 새로 사지 않습니다.'+(p.held?' 가진 주식을 모두 파는 주문을 냅니다.':'');
     else if(limits.hit) mode.text='오늘은 새로 사지 않습니다.'+(p.held?' 가진 주식은 계속 관리합니다.':'');
     else if(stop.text) mode.text=stop.text+(stop.tasks.length?rest:'');
+    else if(withdrawn(run)) mode.text='새로 사지 않습니다.'+rest;
+    else if(s.buyBlocks?.includes('PREFLIGHT') && run.preflight?.decision==='NO_GO') mode.text='장전 점검을 통과하지 못해 오늘은 새로 사지 않습니다.'+rest;
   }
   view.stop=stop.tasks[0]?.[1]??null;
   if(run.sold && p.held===false) view.sold=soldText(run.sold,now);
   if(limits.hit) view.hit=/day/i.test(limits.hit)?(resting?lastDay+'에':'오늘')+' 하루 손실 한도에 닿았습니다.':/total/i.test(limits.hit)?'누적 손실 한도에 닿았습니다.':
     '손실 한도 도달 여부: '+limits.hit;
   // The auction price is one for everybody. The limit near the daily floor only makes sure that the sale takes part.
-  const auction=!older && now>=Date.parse(today+'T'+(session?.continuousEnd??'15:20')+':00+09:00') && now<close;
+  const auction=!older && now>=time(hours.auction) && now<close;
   if(s.openOrders) view.orders=s.openOrders.map(o=>{
     if(!o.side) return {title:'주문 내용 '+unknown,progress:'',tone:'bad'};
     const state=o.state?.toUpperCase();
@@ -572,7 +582,7 @@ export function liveView(run,now) {
     return {title:(o.side==='buy'?'매수':'매도')+(o.stage?' '+o.stage+'차':'')+' · '+money(o.limit),
       progress:o.qty+'주 중 '+(o.filled===null?'체결 수량 '+unknown:o.filled+'주 체결'),
       state:orderStates[state]??(o.state?'상태 '+o.state:'상태 '+unknown),tone:odd?'bad':o.filled>0?'part':'',
-      ...(auction && o.side==='sell'?{note:'마감 동시호가 주문입니다. 적힌 가격은 이보다 싸게는 팔지 않는다는 뜻이고, 실제로는 '+(session?.close??'15:30')+'에 정해지는 한 가격에 팔립니다.'}:{}),
+      ...(auction && o.side==='sell'?{note:'마감 동시호가 주문입니다. 적힌 가격은 이보다 싸게는 팔지 않는다는 뜻이고, 실제로는 '+hours.close+'에 정해지는 한 가격에 팔립니다.'}:{}),
       // The plan table already shows an order that stands exactly where the plan puts it.
       planned:!odd && o.side==='buy' && !!view.plan?.rows.some(r=>r.stage===o.stage && r.price===money(o.limit) && r.shares)};
   });
@@ -631,18 +641,28 @@ function buyStop(s) {
     text:codes[0]==='MISSING'?'새로 살 수 있는 상태인지 확인이 필요합니다.':tasks.length?'새 매수를 멈췄습니다.':calm};
 }
 
+const withdrawn=run=>run?.evidence?.consent?.state==='ok' && run.evidence.consent.event==='INVALIDATED';
+const againFirst='다시 승인하시기 전에는 새로 사지 않습니다.';
+
+// Why nothing new is bought today or on the next trading day, for the days fixed long before.
+const noBuy=(run,today,day)=>calendarOf(run,today)?.noBuy?.[day];
+
 // The fixed clock times of a trading day. A weekday that nobody confirmed keeps its "if".
 function nextStep(run,now,s) {
-  const {day,clock}=kstTime(now), calendar=calendarOf(run,day), trading=tradingDay(run,day), session=run?.feed?.session?.date===day?run.feed.session:null;
-  const open=session?.open??'09:00', auction=session?.continuousEnd??'15:20', close=session?.close??'15:30';
-  const stopped=s?.mode==='HALTED' || !!s?.halt, when=trading===null && s?.date!==day?'거래일이면 오늘 ':'오늘 ';
-  const morningText=stopped?'장이 열리는 날입니다. 정지를 풀기 전에는 새로 사지 않습니다.':
-    'AI가 매수 가격을 정합니다. '+morning.executor+'에 주문 프로그램이 시작하고 '+(trading===false || clock>=close?'':open+'에 ')+'장이 열리면 주문합니다.';
-  if(trading===false || clock>=close) return {when:(calendar?.next?dayText(calendar.next):'다음 거래일')+(stopped?'':' '+morning.plan),text:morningText};
-  if(stopped) return {when:when+(clock<open?open:close),text:clock<open?'장이 열립니다. 정지를 풀기 전에는 새로 사지 않습니다.':'장이 끝납니다.'};
-  if(clock<morning.plan) return {when:when+morning.plan,text:morningText};
-  if(clock<morning.executor) return {when:when+morning.executor,text:'주문 프로그램이 시작합니다. 장은 '+open+'에 열립니다.'};
-  const plan=run?.plan?.today, buying=plan?.state==='ok' && plan.status==='ALLOW' && run.plan.blocked!==true && run.preflight?.decision==='GO' && !stopped && !buyStop(s).any;
+  const {day,clock}=kstTime(now), calendar=calendarOf(run,day), trading=tradingDay(run,day), {open,auction,close}=hoursOf(run,day);
+  const over=trading===false || clock>=close, opens=over?calendar?.nextOpen:open;
+  const when=trading===null && s?.date!==day?'거래일이면 오늘 ':'오늘 ';
+  const rest=noBuy(run,day,over?calendar?.next:day)??(!over && plannedRest(run?.preflight)?'':null);
+  // A morning without an approval, after a stop or on such a day must not promise an order.
+  const stopped=s?.mode==='HALTED' || s?.halt?'정지를 풀기 전에는 새로 사지 않습니다.':withdrawn(run)?againFirst:'';
+  const quiet=stopped?(over?'장이 열리는 날입니다. ':'장이 열립니다. ')+stopped:rest===null?'':(rest+' 장은 열리지만 새로 사지 않습니다.').trim();
+  const morningText='AI가 매수 가격을 정합니다. '+startOf('executor',opens??'09:00')+'에 주문 프로그램이 시작하고 '+(opens?opens+'에 ':'')+'장이 열리면 주문합니다.';
+  if(over) return {when:(calendar?.next?dayText(calendar.next):'다음 거래일')+(quiet?'':' '+planAt),text:quiet||morningText};
+  if(quiet) return {when:when+(clock<open?open:close),text:clock<open?quiet:'장이 끝납니다.'};
+  if(clock<planAt) return {when:when+planAt,text:morningText};
+  const start=startOf('executor',open);
+  if(clock<start) return {when:when+start,text:'주문 프로그램이 시작합니다. 장은 '+open+'에 열립니다.'};
+  const plan=run?.plan?.today, buying=plan?.state==='ok' && plan.status==='ALLOW' && run.plan.blocked!==true && run.preflight?.decision==='GO' && !buyStop(s).any;
   if(clock<open) return {when:when+open,text:'장이 열립니다. '+(buying?'계획한 가격에 매수 주문을 냅니다.':'')};
   if(clock<auction && s?.openOrders?.some(o=>o.side==='buy')) return {when:when+auction,text:'체결되지 않은 매수 주문을 거둡니다. 장은 '+close+'에 끝납니다.'};
   return {when:when+close,text:'장이 끝납니다.'};
@@ -663,7 +683,8 @@ function reachView({quote,plan,fresh,mode},p) {
 function todoView(run,v) {
   const c=run?.evidence?.consent, approval=c?.state==='ok' && c.event!=='INVALIDATED';
   if(v.halt) return {text:'정지 사유를 읽고 PC에서 상태를 확인하십시오.',tone:'bad'};
-  if(c?.state==='ok' && !approval) return {text:'승인이 풀렸습니다. PC에서 확인하십시오.',tone:'bad'};
+  if(withdrawn(run)) return c.reason==='REVOKED'?{text:'승인을 해제하셨습니다. '+againFirst,tone:'warn'}:
+    {text:c.reason==='TOTAL_LOSS'?'누적 손실 한도에 닿아 승인이 풀렸습니다. '+againFirst:'승인이 풀렸습니다. PC에서 확인하십시오.',tone:'bad'};
   if(v.mode.key==='UNKNOWN') return {text:'PC에서 주문 프로그램의 상태를 확인하십시오.',tone:'warn'};
   if(v.stop) return {text:v.stop,tone:'warn'};
   if(v.hit) return {text:'따로 누르실 것은 없습니다. 아래 손익을 확인하십시오.',tone:'warn'};
@@ -716,8 +737,9 @@ export function planView(run,now) {
     view.tone='warn';
     view.notes.push(day.state==='ok'?'08:40 추가 확인 결과에 따라 오늘은 새로 사지 않습니다.':'오늘 계획이 없어 새로 사지 않습니다.');
   }
-  const refused=run.preflight?.state==='ok' && run.preflight.decision==='NO_GO' && kstTime(Date.parse(run.preflight.at)).day===run.today;
-  if(refused) view.notes.push((plannedRest(run.preflight)?'오늘은 새로 사지 않기로 정한 날입니다.':'장전 점검을 통과하지 못했습니다.')+' 아래 가격에 새로 사지 않습니다.');
+  const failed=run.preflight?.state==='ok' && run.preflight.decision==='NO_GO' && kstTime(Date.parse(run.preflight.at)).day===run.today;
+  const rests=failed && plannedRest(run.preflight) || !!noBuy(run,run.today,run.today), refused=failed || rests;
+  if(refused) view.notes.push((rests?'오늘은 새로 사지 않기로 정한 날입니다.':'장전 점검을 통과하지 못했습니다.')+' 아래 가격에 새로 사지 않습니다.');
   const minus=v=>'-'+num(v,'%');
   const consent=run.evidence?.consent, share=consent?.state==='ok'?consent.share:null;
   view.stamp=(using===day?'AI가 '+stampText(day.at,now).split(' · ')[0]+'에 정함 · ':'')+'기준가 '+money(using.anchor)+
@@ -725,9 +747,9 @@ export function planView(run,now) {
   // Stages and orders belong to the account. A restricted or old record leaves them out.
   const mine=s && !run.restricted && morningPlan && s.mode==='LIVE'?s:null;
   // Before the open and after the last order was withdrawn, "no order" would read as a fault.
-  const session=run.feed?.session?.date===run.today?run.feed.session:null, {clock}=kstTime(now);
-  const idle=doneBuying(mine)?'더 사지 않음':clock<(session?.open??'09:00')?'대기':clock>=(session?.close??'15:30')?'체결 안 됨':'주문 없음';
-  view.buying=clock<(session?.close??'15:30') && !view.tone && !refused && s?.mode!=='HALTED' && !s?.halt && !s?.limits?.hit && !buyStop(s).any;
+  const {open,close}=hoursOf(run,run.today), {clock}=kstTime(now);
+  const idle=doneBuying(mine)?'더 사지 않음':clock<open?'대기':clock>=close?'체결 안 됨':'주문 없음';
+  view.buying=clock<close && !view.tone && !refused && s?.mode!=='HALTED' && !s?.halt && !s?.limits?.hit && !buyStop(s).any;
   view.rows=using.stages.map(x=>{
     const o=mine?.openOrders?.find(o=>o.side==='buy' && o.stage===x.stage);
     const done=mine?.position.held && mine.position.stage>=x.stage;
@@ -763,10 +785,11 @@ export const preflightName=id=>preflightNames.get(id);
 // The calendar alone holds new buys back: an ex-dividend day or the last day of the year. Nothing failed.
 const plannedRest=p=>p?.decision==='NO_GO' && p.failed?.length===1 && p.failed[0].id==='events' && p.failed[0].ok===false;
 
-function preflightView(p,now,closed) {
-  if(closed && p?.state!=='ok') return {key:'CLOSED',value:'휴장',tone:'',checks:[],note:'거래일 '+morning.preflight+'에 점검합니다.'};
-  if(p?.state==='missing' && beforeStart('preflight',now)) return {key:'WAITING',value:'점검 전',tone:'',checks:[],
-    note:'거래일에는 '+morning.preflight+'에 점검합니다.'};
+function preflightView(p,now,closed,opens) {
+  const at=startOf('preflight',opens);
+  if(closed && p?.state!=='ok') return {key:'CLOSED',value:'휴장',tone:'',checks:[],note:'거래일 '+at+'에 점검합니다.'};
+  if(p?.state==='missing' && beforeStart('preflight',now,opens)) return {key:'WAITING',value:'점검 전',tone:'',checks:[],
+    note:'거래일에는 '+at+'에 점검합니다.'};
   if(p?.state!=='ok') return {key:'UNKNOWN',value:unknown,tone:'warn',checks:[],
     note:{missing:'오늘 사전점검 기록이 없습니다.',invalid:'오늘 사전점검 기록을 읽을 수 없습니다.',
       unconfigured:'사전점검 기록이 이 서버에 연결되지 않았습니다.'}[p?.state]??'사전점검 기록을 받지 못했습니다.'};

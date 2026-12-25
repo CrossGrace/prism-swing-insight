@@ -1,5 +1,6 @@
 // Read-only projection of the files written by the executor, the preflight and the price feed.
 // It never writes, never opens arm.json, and never turns an unknown value into 0 or a pass.
+import {readFileSync} from 'node:fs';
 import {lstat,readFile,readdir} from 'node:fs/promises';
 import {dirname,join} from 'node:path';
 import {attachBoard} from './oci-board.mjs';
@@ -336,12 +337,17 @@ async function plans(env,run,now) {
   if(s.state==='ok' && ['r5','r6','r7'].includes(s.policy) && s.position.held)run.plan.held=await heldPlan(root,run.today);
 }
 
+// The days without new buys that the executor obeys, too. The first sentence says why.
+const {noBuyDates}=JSON.parse(readFileSync(new URL('../../tools/swing_events.json',import.meta.url),'utf8'));
+
 // The exchange calendar of today, as the health check saved it. Null means that nobody confirmed the day.
 export async function calendarToday(env=process.env,now=Date.now()) {
   const today=kstDay(now), v=env.PRISM_SWING_HEALTH?await json(join(env.PRISM_SWING_HEALTH,'latest.json'),false).catch(()=>null):null;
   const c=v?.observation?.calendar;
   if(v?.date!==today || c?.day!==today || v.calendarUnknown || typeof v.session!=='boolean')return null;
-  return {day:today,trading:v.session,previous:day(c.previous)?c.previous:null,next:day(c.next)?c.next:null};
+  const next=day(c.next)?c.next:null, clock=t=>/^([01]\d|2[0-3]):[0-5]\d$/.test(t)?t:null;
+  return {day:today,trading:v.session,previous:day(c.previous)?c.previous:null,next,open:clock(c.open),close:clock(c.close),nextOpen:clock(v.nextOpen),
+    noBuy:Object.fromEntries([today,next].filter(d=>noBuyDates[d]).map(d=>[d,noBuyDates[d].match(/^.*?\.(?=\s|$)/)?.[0]??noBuyDates[d]]))};
 }
 
 // Every morning with a saved plan or an 08:40 answer, newest first. Today is always listed, even when both are missing.

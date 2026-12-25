@@ -71,6 +71,38 @@ def test_one_failure_does_not_skip_next_symbol(monkeypatch):
     assert rows['account']['state'] == 'unknown'
 
 
+def test_the_record_tells_when_the_next_trading_day_opens(monkeypatch, tmp_path):
+    monkeypatch.setattr(h, 'HOME', tmp_path)
+    monkeypatch.setattr(h.watch, 'HOME', tmp_path)
+    (tmp_path/'market').mkdir()
+
+    def store(**late):
+        rows = [dict(date=day, open='09:00', close='15:30') for day in ('2026-12-28', '2026-12-29', '2026-12-30', '2027-01-05')]
+        rows.append(dict(dict(date='2027-01-04', open='10:00', close='15:30'), **late))
+        calendar = dict(sessions=rows, coverage={'from': '2026-12-01', 'to': '2027-01-31'})
+        with sqlite3.connect(tmp_path/'market/mi.sqlite3') as db:
+            db.executescript('DROP TABLE IF EXISTS db1_config; CREATE TABLE db1_config(calendar)')
+            db.execute('INSERT INTO db1_config VALUES(?)', (json.dumps(calendar),))
+
+    store()
+    # The first trading day of a year opens an hour late.
+    assert [h.opening(day) for day in ('2026-12-30', '2027-01-04', '2027-01-05')] == ['09:00', '10:00', '09:00']
+    # Nobody knows: after the last stored day, on a closed day, outside the calendar and with a broken row.
+    assert [h.opening(day) for day in (None, '2027-01-01', '2027-02-01')] == [None]*3
+    store(open='열 시')
+    assert h.opening('2027-01-04') is None
+    for name in ('services', 'dashboard', 'mcp_status', 'storage', 'market', 'archive', 'schedule', 'quality', 'research',
+                 'automation', 'first_preflight', 'probe', 'early'):
+        monkeypatch.setattr(h, name, lambda *args, **kwargs: h.result())
+    monkeypatch.setattr('tools.swing_observation.observe', lambda *args: {})
+    # A broken row of the next day is no reason to doubt today.
+    report = h.collect(sample('2026-12-30', '16:05'), {})
+    assert report['session'] and report['nextOpen'] is None and 'calendarUnknown' not in report
+    store()
+    assert [h.collect(sample(day, '11:00'), {})['nextOpen'] for day in ('2026-12-29', '2026-12-30', '2027-01-02')] == [
+        '09:00', '10:00', '10:00']
+
+
 def test_an_unreadable_windows_schedule_is_not_told_as_off(monkeypatch):
     def told(*enabled, date='2026-12-28'):
         rows = [dict(task=t, enabled=e) for t, e in zip(('collect', 'verify', 'decision', 'final'), enabled)]

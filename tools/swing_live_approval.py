@@ -87,7 +87,8 @@ def invalidate(root, now, reason):
         private(path)
         last = control(path)
         require(last and datetime.fromisoformat(last['at']) <= now)
-        if last['reason'] == reason and not any(
+        # The morning check only sees that the approval no longer counts. Whoever ended it has already said why.
+        if reason in (last['reason'], 'CONFIG_OR_REVOKED') and not any(
                 f.exists() and (control(f) or {}).get('at', '') > last['at'] for f in (
                 *(root/n for n in STANDING.values()), *(root/now.date().isoformat()/n for n in ('arm.json', 'arm-r4.json')))):
             return
