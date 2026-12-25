@@ -253,6 +253,8 @@ def last_live(root, day, *, warnings=None):
         book = live_book if data['mode'] == LIVE else f"{PRACTICE}/{policy}"
 
         def record(state):
+            if not state.session:       # figures without a session: the ledger was lost and proves nothing
+                return check_prior_halts(root, data, state)
             # An order can be closed after the last status, by a review or by the next session. Trades by hand can be
             # recorded after it as well. Otherwise the position stays as the running version wrote it.
             held, booked = data['position'], [e['at'] for e in ledger.events if e['book'] == live_book and e['type'] == 'manual']
