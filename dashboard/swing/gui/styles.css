@@ -254,6 +254,10 @@ button.header-status { display:flex; align-items:center; gap:9px; min-width:0; m
 .run-panel[data-mode=LIVE] { border-top-color:var(--green); }
 .run-panel[data-mode=LIVE] .run-mode { border-color:var(--green); background:var(--green-soft); }
 .run-panel[data-mode=LIVE] .run-badge { color:var(--green); }
+/* green only when nothing needs a look */
+.run-panel[data-mode=LIVE]:has(.run-mode strong:is([data-tone=warn],[data-tone=bad])) { border-top-color:var(--amber); }
+.run-panel[data-mode=LIVE]:has(.run-mode strong:is([data-tone=warn],[data-tone=bad])) .run-mode { border-color:var(--amber); background:var(--amber-soft); }
+.run-panel[data-mode=LIVE]:has(.run-mode strong:is([data-tone=warn],[data-tone=bad])) .run-badge { color:var(--amber); }
 .run-panel[data-mode=HALTED],.run-panel[data-mode=UNKNOWN] { border-top-color:var(--red); }
 .run-panel[data-mode=HALTED] .run-mode { border-style:solid; border-color:var(--red); background:var(--red-soft); }
 .run-panel[data-mode=HALTED] .run-badge { color:var(--red); }
