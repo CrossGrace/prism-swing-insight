@@ -58,29 +58,37 @@ export const choices=[
 ];
 
 // 규칙은 tools/r5_session.py와 tools/swing_live_r7.py에 있습니다. 시험이 이 문장과 견줍니다.
-export const choiceMoney='R5에 들어가는 돈은 AI가 날마다 정합니다. 규칙은 계좌의 40~100%이고 12월 24일에는 55%였습니다. R7은 늘 26%까지만 씁니다.';
+export const choiceMoney=([low,high])=>'R5에 들어가는 돈은 AI가 날마다 정합니다. 규칙은 계좌의 40~100%이고 12월 24일에는 55%였습니다. 앞서 받아 둔 AI의 답으로는 열 번에 여덟 번이 '+low+'~'+high+'%였습니다. R7은 늘 26%까지만 씁니다.';
 
-// 값이 [낮은 값, 높은 값]인 표의 줄. 두 끝이 같게 읽히면 하나만 적습니다.
+// 매수 간격의 세 가지. choices에 있는 값의 순서와 같습니다. wait: 첫 매수까지 보통 걸린 거래일
+export const choiceSteps=[
+  {name:'계산식 간격',note:wait=>'하루에 움직이는 폭으로 계산합니다. 첫 매수까지 보통 '+wait+'거래일이었습니다'},
+  {name:'AI가 12월 24일에 정한 간격',note:wait=>'첫 매수가 계산식보다 조금 가깝습니다. 첫 매수까지 보통 '+wait+'거래일이었습니다'},
+  {name:'날마다 바뀌는 AI의 간격',note:(wait,answers)=>'AI가 앞서 낸 답 '+answers+'개를 날마다 섞어 썼습니다. 첫 매수가 멀어 보통 '+wait+'거래일을 기다렸습니다'},
+];
+
+// 값이 여러 경우의 목록인 표의 줄. 가장 낮은 값과 가장 높은 값을 적고, 둘이 같게 읽히면 하나만 적습니다.
 const whole=n=>String(Math.sign(n)*Math.round(Math.abs(n))||0), plus=n=>(Math.round(n)>0?'+':'')+whole(n);
-const span=(text,unit='')=>range=>{
-  if(!range || range.length!==2 || !range.every(Number.isFinite)) return '미확인';
-  const [low,high]=range.map(text);
+const span=(text,unit='')=>cases=>{
+  if(!cases?.length || !cases.every(Number.isFinite)) return '미확인';
+  const low=text(Math.min(...cases)), high=text(Math.max(...cases));
   return (low===high?low:low+'~'+high)+unit;
 };
 export const days=span(whole);
 export const choiceMeasures=[
   {name:'10%를 잃고 멈출 확률',note:'1년 안에 계좌가 10% 줄어 자동으로 모두 팔고 멈추는 경우',value:row=>row.hit,show:span(whole,'%'),better:'low'},
   {name:'보통의 1년',note:'1년 결과를 줄 세웠을 때 한가운데',value:row=>row.year,show:span(plus,'%'),better:'high'},
-  {name:'이익으로 끝난 해의 평균',note:'이익으로 끝난 해는 어느 쪽이나 세 번에 한 번쯤입니다',value:row=>row.good,show:span(plus,'%'),better:'high'},
+  {name:'이익으로 끝난 해',note:'100번 가운데',value:row=>row.wins,show:span(whole,'%'),better:'high'},
+  {name:'이익으로 끝난 해의 평균',note:'이익으로 끝난 해만 모아 낸 평균',value:row=>row.good,show:span(plus,'%'),better:'high'},
   {name:'첫 이익까지 걸린 거래일',note:'절반의 계좌가 이 안에 첫 이익을 손에 쥐었습니다',value:row=>row.win,show:days,better:'low'},
   {name:'1년 내내 이익이 없던 계좌',note:'100개 가운데',value:row=>row.never,show:span(whole,'%'),better:'low'},
-  {name:'잇단 손실',note:'앞은 1년에 가장 길게 이어진 손실의 보통, 뒤는 열 계좌 가운데 아홉이 넘지 않은 횟수',value:row=>row.lost,show:span(whole,'번')},
+  {name:'잇단 손실',note:'1년에 가장 길게 이어진 손실입니다. 열 계좌 가운데 아홉은 이 안에 그쳤습니다',value:row=>row.lost,show:span(whole,'번'),better:'low'},
 ];
 
 // 연구 기록의 주제마다 지금까지의 답. 건수는 연구 기록에서 셉니다.
 export const answers=[
   {topic:'계좌 운용',question:'돈을 얼마나, 어떻게 나누어 넣을까?',state:'쓸 답을 찾음',answer:'가장 큰 차이를 만든 곳입니다. 처음에 많이 사기, 이긴 거래만 오래 들기, 세 종목에 나누기는 같은 돈으로 덜 잃었습니다. 앞의 둘을 모은 것이 R7입니다. 정해진 크기에서는 어느 종목 묶음과 시기에서도 R7이 R5보다 덜 위험했습니다. 위험을 똑같이 맞추면 큰 회사와 중간 회사에서는 R7이 나았고, 작은 회사와 OCI홀딩스처럼 1년 내내 크게 흔들려 온 종목에서는 차이가 뚜렷하지 않았습니다. 크기는 종목의 흔들림에 맞춰야 합니다. 1년 내내 크게 흔들린 종목은 훨씬 더 위험했습니다. 시작을 미루거나, 10%를 잃고 멈춘 뒤 쉬거나 종목을 바꾸는 것은 뚜렷한 도움이 되지 않았습니다. 남는 돈에 이자를 받으면 보통의 1년이 1~2%포인트 올라갑니다. 매매하는 PC가 가끔 하루 꺼지는 것은 1년 결과를 뚜렷이 바꾸지 않았습니다.'},
-  {topic:'매수 간격',question:'얼마나 내렸을 때 살까?',state:'더 나은 답 없음',answer:'간격을 좁히고 넓히고 아침마다 다시 정해도 결과가 거의 같았습니다. 첫 매수를 앞당기는 방법들은 오히려 나빴습니다.'},
+  {topic:'매수 간격',question:'얼마나 내렸을 때 살까?',state:'더 나은 답 없음',answer:'간격을 좁히고 넓히고 아침마다 다시 정해도 결과가 거의 같았습니다. 첫 매수를 앞당기는 방법들은 오히려 나빴습니다. AI가 내는 간격은 날마다 크게 달랐습니다. 첫 매수를 멀리 잡으면 덜 위험했지만, 덜 자주 샀기 때문으로 보이며 더 버는 자리라는 증거는 없습니다.'},
   {topic:'매수 기준',question:'추세선, 이동평균, 일목 구름에서 사면 나을까?',state:'더 나은 답 없음',answer:'차트의 선, 미국 업종, 공시, 하루 안의 짧은 매매까지 가장 많이 시험했습니다. 같은 돈의 지금 방식보다 뚜렷이 나은 자리는 없었습니다. 선에 닿을 때 한 단계 앞당겨 사면 기다림은 짧아지지만 더 벌지는 못했습니다. R7을 200일 평균 위에서만 사면 같은 위험에서 조금 나아 보였지만 확인되지 않았습니다. 모의투자로 R7과 나란히 기록하고 있습니다.'},
   {topic:'손절·매도',question:'언제 팔까?',state:'일부 답을 찾음',answer:'이긴 거래만 오래 드는 것과 마감 동시호가에 파는 것은 도움이 됩니다. 다만 마흔째가 아니라 여든째 거래일까지 들면 작은 회사에서는 오히려 나빴습니다. 손절 뒤 쉬기와 한 단계씩 팔고 다시 사기는 도움이 되지 않았습니다. 이긴 거래가 고점에서 내려올 때 파는 규칙 일곱 가지도 모두 탈락했습니다. 열째 날에 이익이던 거래의 절반이 본전 근처에서 끝나는 것은 R7의 보통 모습입니다.'},
   {topic:'시장 국면',question:'시장이 좋을 때만 들어가면?',state:'더 나은 답 없음',answer:'환율, 공포지수, 나스닥, 미국 금리로 들어갈 때를 정하는 방법은 통하지 않았습니다. 오르는 종목이 얼마나 많은지를 보고 시장이 좋을 때만 사는 방법 다섯 가지도 모두 탈락했습니다.'},
@@ -111,7 +119,7 @@ export const nextChoice=run=>run?doing(run).find(row=>row.state==='결정 대기
 
 export const limits=[
   '과거 가격으로 한 계산이며 앞날의 약속이 아닙니다.',
-  '매수 간격은 계산식입니다. 실전에서는 AI가 매일 아침 정합니다.',
+  '매수 간격은 계산식입니다. 실전에서는 AI가 매일 아침 정합니다. AI의 간격으로 잰 값은 ‘고르실 수 있는 네 가지’에만 있습니다.',
   '코스피 종목을 무작위로 골라 잰 값이며 OCI홀딩스의 성적이 아닙니다. OCI홀딩스는 평균보다 많이 흔들리므로 ‘많이 흔들리는 종목이면?’의 숫자로 보십시오.',
   '시작한 달 55개는 서로 겹칩니다. 따로 떨어진 해로 치면 대여섯 해뿐입니다.',
   '살 때 0.10%, 팔 때 0.30%의 비용을 뺐습니다. 쓰지 않은 돈의 이자는 ‘남는 돈에 이자를 받으면?’에서만 넣었습니다.',
