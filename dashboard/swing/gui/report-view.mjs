@@ -1,0 +1,308 @@
+import {report} from './report-data.mjs';
+import {answers,asOf,doing,headline,limits,measures,policies,summary,variants} from './report-text.mjs';
+import * as charts from './report-charts.mjs';
+import {studies} from './research-notes.mjs';
+import {verdictName,verdicts} from './research-record.mjs';
+
+// This page only composes. Claims come from report-text.mjs, numbers from report-data.mjs, studies from research-notes.mjs.
+const unknown='미확인', main=policies.map(policy=>policy.id), hollow=['R5_60'];
+const known=n=>Number.isFinite(n), one=n=>n.toLocaleString('ko-KR',{maximumFractionDigits:1});
+const pct=n=>known(n)?one(n)+'%':unknown, share=n=>known(n)?Math.round(n)+'%':unknown, signed=n=>known(n)?(n>0?'+':'')+one(n)+'%':unknown;
+const day=text=>Number(text.slice(5,7))+'월 '+Number(text.slice(8))+'일';
+const nameOf=id=>policies.find(policy=>policy.id===id)?.name??variants[id]??id;
+const safe=(value,s)=>{ try { const text=String(value(s)); return /undefined|NaN|null/.test(text)?unknown:text; } catch { return unknown; } };
+
+// The page is drawn once its styles are there. Without them it is still readable, so a failure does not stop it.
+export function loadStyle() {
+  return new Promise(done=>{
+    if(document.querySelector('link[href="/gui/report.css"]')) return done();
+    const link=document.createElement('link');
+    link.rel='stylesheet';
+    link.href='/gui/report.css';
+    link.onload=link.onerror=()=>done();
+    document.head.append(link);
+  });
+}
+
+// Best and worst as the reader sees them: two cells with the same text get the same mark.
+export function ranks(measure,rows) {
+  if(!measure.better) return rows.map(()=>null);
+  const values=rows.map(measure.value), seen=values.map(n=>known(n)?measure.show(n):null), real=values.filter(known);
+  if(new Set(seen.filter(Boolean)).size<2) return rows.map(()=>null);
+  const low=measure.show(Math.min(...real)), high=measure.show(Math.max(...real)), [best,worst]=measure.better==='low'?[low,high]:[high,low];
+  return seen.map(text=>text===best?'best':text===worst?'worst':null);
+}
+
+// Studies per topic in the order of the answers. A topic nobody has answered yet still gets a row, so every study is counted.
+export function topicRows(notes=studies) {
+  const rows=answers.map(answer=>({...answer,studies:notes.filter(study=>study.topic===answer.topic)}));
+  for(const topic of new Set(notes.map(study=>study.topic))) if(!answers.some(answer=>answer.topic===topic))
+    rows.push({topic,question:topic,state:unknown,answer:'아직 답을 정리하지 않은 주제입니다.',studies:notes.filter(study=>study.topic===topic)});
+  return rows;
+}
+
+export function renderReport(ui,ticker) {
+  const {add,button,panel,content}=ui, redraws=[];
+  let group=report.groups[0].id, path=main[0];
+  const lines=()=>Object.fromEntries(Object.entries(report.lines).map(([id,line])=>[id,line[group]]));
+  const mark=(box,id)=>{ const el=add(box,'i',null,'rp-mark'); el.setAttribute('data-policy',id); el.setAttribute('aria-hidden','true'); };
+  const title=(box,tag,id)=>{ const el=add(box,tag,null,'rp-name'); mark(el,id); add(el,'span',nameOf(id)); return el; };
+  // What depends on the stock group registers here and is drawn again by the switch.
+  function live(box,draw) {
+    const run=()=>{ box.replaceChildren(); draw(box,lines()); };
+    redraws.push(run);
+    run();
+  }
+  const tiles=(box,rows)=>{
+    const list=add(box,'dl',null,'rp-tiles');
+    for(const [name,value,note] of rows) {
+      const tile=add(list,'div');
+      add(tile,'dt',name);
+      add(tile,'dd',value);
+      if(note) add(tile,'small',note);
+    }
+  };
+
+  const done=studies.filter(study=>study.verdict!=='진행 중'), running=studies.filter(study=>study.verdict==='진행 중');
+  const count=name=>done.filter(study=>study.verdict===name).length;
+  // No verdict means "passed" (see research-record.mjs), so this counts to zero until one is added there.
+  const passed=done.filter(study=>/통과|합격|채택/.test(study.verdict)).length;
+
+  const head=panel(headline);
+  head.className='rp-head';
+  const top=add(head,'div',null,'rp-top'), back=add(top,'a','‹ 연구로 돌아가기');
+  back.href='#/research/'+ticker;
+  add(top,'small',day(asOf)+' 기준');
+  live(add(head,'div'),(box,d)=>{
+    add(box,'p',summary(d));
+    tiles(box,[['1년 안에 10%를 잃고 멈출 확률',share(d.R5.hit)+' → '+share(d.R7.hit),nameOf('R5')+' → '+nameOf('R7')],
+      ['끝난 연구',done.length+'건','실전에 쓰기로 통과 '+passed+'건'],['다음 결정',doing.find(row=>row.state==='결정 대기')?.name??'없음','']]);
+  });
+
+  const bar=add(content,'div',null,'rp-bar'), jumps=add(bar,'nav',null,'rp-jumps');
+  jumps.setAttribute('aria-label','리포트 안에서 이동');
+  function block(name,label) {
+    const box=panel(name);
+    box.className='rp-block';
+    button(jumps,label,()=>box.scrollIntoView?.({block:'start'}));
+    return box;
+  }
+  const choice=add(bar,'div',null,'rp-groups');
+  choice.setAttribute('role','group');
+  choice.setAttribute('aria-label','어떤 종목으로 잰 결과인지');
+  const groupButtons=report.groups.map(row=>[row.id,button(choice,row.name,()=>choose(row.id))]);
+  const note=add(content,'small',null,'rp-group-note');
+  note.setAttribute('role','status');
+  function press() {
+    for(const [id,el] of groupButtons) el.setAttribute('aria-pressed',String(id===group));
+    const row=report.groups.find(row=>row.id===group);
+    note.textContent=row.name+'로 잰 결과입니다. '+row.note;
+  }
+  function choose(id) {
+    if(id===group) return;
+    group=id;
+    press();
+    // Keep what the reader is looking at in place: the pictures of the other group can be a little taller or shorter.
+    const spots=content.querySelectorAll?.('[data-spot]')??[], limit=bar.getBoundingClientRect?.().bottom??0;
+    const spot=[...spots].filter(el=>el.getBoundingClientRect().top<=limit+8).at(-1), before=spot?.getBoundingClientRect().top;
+    if(spot) content.style.minHeight=content.offsetHeight+'px';
+    for(const draw of redraws) draw();
+    if(!spot) return;
+    window.scrollBy({top:spot.getBoundingClientRect().top-before,behavior:'instant'});
+    content.style.minHeight='';
+  }
+  press();
+
+  // 1. One table
+  const glance=block('한눈에 비교','한눈에');
+  glance.setAttribute('data-spot','');
+  const key=add(glance,'p',null,'rp-key');
+  for(const [kind,sign,text] of [['best','●','가장 좋음'],['worst','○','가장 나쁨']]) {
+    const item=add(key,'span',null,'rp-key-'+kind);
+    add(item,'b',sign);
+    add(item,'span',' '+text);
+  }
+  add(key,'span','항목을 누르면 뜻이 나옵니다.');
+  const open=new Set();
+  live(add(glance,'div'),(box,d)=>{
+    const table=add(box,'table',null,'rp-matrix'), first=add(add(table,'thead'),'tr');
+    add(first,'td','','rp-corner');
+    for(const id of main) title(first,'th',id).setAttribute('scope','col');
+    const body=add(table,'tbody');
+    for(const measure of measures) {
+      const row=add(body,'tr'), name=add(row,'th',null), rank=ranks(measure,main.map(id=>d[id]));
+      name.setAttribute('scope','row');
+      const more=button(name,measure.name,()=>{ const show=text.hidden; text.hidden=!show; more.setAttribute('aria-expanded',String(show)); open[show?'add':'delete'](measure.name); });
+      const text=add(name,'small',measure.note);
+      text.hidden=!open.has(measure.name);
+      more.setAttribute('aria-expanded',String(!text.hidden));
+      main.forEach((id,i)=>{
+        const cell=add(row,'td',null,rank[i]?'is-'+rank[i]:'');
+        if(rank[i]) {
+          add(cell,'b',rank[i]==='best'?'●':'○').setAttribute('aria-hidden','true');
+          add(cell,'span',rank[i]==='best'?'가장 좋음':'가장 나쁨','rp-hear');
+        }
+        add(cell,'span',measure.text?safe(measure.text,d[id]):known(measure.value(d[id]))?measure.show(measure.value(d[id])):unknown);
+      });
+    }
+  });
+
+  // 2. For and against
+  const cards=block('장단점','장단점');
+  cards.setAttribute('data-spot','');
+  const ladder=(box,id,mini)=>charts.ladder(ui,box,{id,name:nameOf(id),money:report.ladder.money[id],falls:report.ladder.falls,stop:report.ladder.stop,mini});
+  live(add(cards,'div',null,'rp-cards'),(box,d)=>{
+    for(const policy of policies) {
+      const card=add(box,'article'), line=add(card,'div',null,'rp-card-head');
+      card.setAttribute('data-policy',policy.id);
+      title(line,'h3',policy.id);
+      add(line,'small',policy.state,'rp-chip');
+      const how=add(card,'div',null,'rp-how');
+      add(how,'p',policy.how);
+      ladder(how,policy.id,true);
+      for(const [name,sign,rows] of [['장점','✓',policy.pros],['단점','✕',policy.cons]]) {
+        const side=add(card,'div',null,name==='장점'?'rp-pros':'rp-cons');
+        add(side,'h4',name);
+        const list=add(side,'ul');
+        for(const text of rows) {
+          const item=add(list,'li');
+          add(item,'b',sign).setAttribute('aria-hidden','true');
+          add(item,'span',safe(text,d));
+        }
+      }
+      add(card,'p','지금 고르면: '+policy.now,'rp-now');
+    }
+  });
+
+  // 3. Pictures under the question they answer. The sentence above each picture is built from the numbers in it.
+  const pictures=block('그래프','그래프');
+  function question(name,draw) {
+    const box=add(pictures,'div',null,'rp-question');
+    box.setAttribute('data-spot','');
+    add(box,'h3',name);
+    live(add(box,'div'),draw);
+  }
+  const lead=(box,text)=>add(box,'p',text,'rp-lead'), each=(ids,text)=>ids.map(id=>nameOf(id)+' '+text(id)).join(', ');
+  const rowsOf=(ids,more)=>ids.map(id=>({id,name:nameOf(id),...more(id)}));
+  const three=main.filter(id=>!hollow.includes(id)), least=(ids,value)=>ids.reduce((a,b)=>value(b)<value(a)?b:a);
+
+  question('1년을 하면 어떻게 끝날까?',(box,d)=>{
+    lead(box,'계좌 100개로 1년을 시작하면 10%를 잃고 멈추는 계좌는 '+each(main,id=>Math.round(d[id].hit)+'개')+'입니다.');
+    const grid=add(box,'div',null,'rp-people');
+    for(const id of main) charts.people(ui,grid,{id,name:nameOf(id),line:d[id]});
+    const negative=main.filter(id=>d[id].median<0).length;
+    lead(box,'한가운데 해가 손실인 방식은 '+main.length+'개 가운데 '+negative+'개입니다. 오른쪽으로 길게 뻗은 꼬리가 크게 번 해입니다.');
+    charts.outcomes(ui,box,{rows:rowsOf(main,id=>({s:d[id]})),first:report.hist.first,step:report.hist.step});
+  });
+
+  question('얼마나 위험할까?',(box,d)=>{
+    const all=[...main,...Object.keys(variants)].filter(id=>d[id]), safest=least(all,id=>d[id].hit), risky=least(all,id=>-d[id].hit);
+    lead(box,'왼쪽 위일수록 덜 위험하고 보통의 1년이 낫습니다. 멈출 확률은 '+nameOf(safest)+' '+pct(d[safest].hit)+'부터 '+nameOf(risky)+' '+pct(d[risky].hit)+'까지입니다.');
+    charts.riskMap(ui,box,{points:all.map(id=>({id,name:nameOf(id),x:d[id].hit,y:d[id].median,main:main.includes(id),
+      detail:['멈출 확률 '+pct(d[id].hit),'보통의 1년 '+signed(d[id].median),'주식에 들어간 돈 '+pct(d[id].money)]}))});
+    const sizes=report.sizes[group], points=[...sizes.R5].sort((a,b)=>a.k-b.k), small=points[0], full=points.find(p=>p.k===1), other=sizes.R7.find(p=>p.k===1);
+    if(small && full && other) lead(box,'R5는 돈을 '+share(small.k*100)+'만 쓰면 멈출 확률이 '+pct(small.hit)+', 모두 쓰면 '+pct(full.hit)+'입니다. 비슷한 돈이 들어가는 R7은 '+pct(other.hit)+'입니다.');
+    charts.sizeCurve(ui,box,{curves:Object.entries(sizes).map(([id,points])=>({id,name:nameOf(id),points}))});
+  });
+
+  question('언제 시작하느냐에 따라 다를까?',(box,d)=>{
+    const span=(id,key)=>{ const values=d[id][key].filter(known); return [Math.min(...values),Math.max(...values)]; };
+    lead(box,'크게 다릅니다. 시작한 달에 따라 멈출 확률이 '+each(three,id=>span(id,'hitByStart').map(share).join('~'))+'였습니다.');
+    charts.startLines(ui,box,{months:report.starts,rows:rowsOf(three,id=>({values:d[id].hitByStart})),title:'시작한 달마다 멈출 확률',zero:false});
+    lead(box,'1년 평균 결과가 이익이었던 시작 달은 '+report.starts.length+'달 가운데 '+each(three,id=>d[id].yearByStart.filter(n=>n>0).length+'달')+'입니다.');
+    charts.startLines(ui,box,{months:report.starts,rows:rowsOf(three,id=>({values:d[id].yearByStart})),title:'시작한 달마다 1년 평균 결과',zero:true});
+    const text=lead(box,''), chips=add(box,'div',null,'chips rp-pick'), out=add(box,'div');
+    chips.setAttribute('role','group');
+    chips.setAttribute('aria-label','볼 방식');
+    const buttons=main.map(id=>{ const el=button(chips,'',()=>{ path=id; show(); }); mark(el,id); add(el,'span',nameOf(id)); return [id,el]; });
+    function show() {
+      const bands=d[path].bands;
+      for(const [id,el] of buttons) el.setAttribute('aria-pressed',String(id===path));
+      text.textContent=nameOf(path)+' 방식으로 100을 넣고 '+report.months.length+'달을 이어 가면 한가운데 계좌는 '+(known(bands.p50.at(-1))?Math.round(bands.p50.at(-1)):unknown)+'이 됩니다. 진한 띠 안에 계좌의 절반이 있습니다.';
+      out.replaceChildren();
+      charts.paths(ui,out,{id:path,name:nameOf(path),months:report.months,bands});
+    }
+    show();
+  });
+
+  question('어떻게 사고 언제 팔까?',box=>{
+    const total=id=>report.ladder.money[id].reduce((a,b)=>a+b,0);
+    lead(box,'하루에 보통 '+report.ladder.range+'% 움직이는 종목의 예입니다. 끝까지 내려가면 계좌에서 주식이 차지하는 몫은 '+each(main,id=>total(id)+'%')+'입니다.');
+    const grid=add(box,'div',null,'rp-ladders');
+    for(const id of main) ladder(grid,id,false);
+    lead(box,'파는 날은 첫 매수부터 거래일로 셉니다. 그 전에 맨 아래 선에 닿으면 바로 모두 팝니다.');
+    charts.timeline(ui,box,{rows:rowsOf(main,()=>({}))});
+  });
+
+  question('거래 한 건은 어떻게 끝날까?',(box,d)=>{
+    const often=least(three,id=>-d[id].trades.win), big=least(three,id=>-d[id].trades.avgWin);
+    lead(box,'가장 자주 이기는 것은 '+nameOf(often)+'('+share(d[often].trades.win)+'), 이길 때 가장 크게 버는 것은 '+nameOf(big)+'('+signed(d[big].trades.avgWin)+')입니다.');
+    charts.trades(ui,box,{rows:rowsOf(main,id=>({s:d[id]}))});
+  });
+
+  question('첫 매수까지 얼마나 기다릴까?',(box,d)=>{
+    const slow=least(main,id=>-d[id].wait.p90);
+    lead(box,'절반은 '+[...new Set(main.map(id=>d[id].wait.mid))].sort((a,b)=>a-b).filter((n,i,all)=>!i || i===all.length-1).join('~')+'거래일 안에 삽니다. 가장 오래 기다리는 것은 '+nameOf(slow)+'입니다.');
+    charts.waits(ui,box,{rows:rowsOf(main,id=>({s:d[id]}))});
+  });
+
+  question('세 종목에 나누면?',box=>{
+    const rows=report.three[group], names={'R5형':'R5와 같은 방식','처음 30%·그 뒤 5%':'처음 30%, 그 뒤 5%씩'};
+    const less=rows.filter(row=>row.thirds.hit<row.one.hit).length;
+    lead(box,'같은 돈을 세 종목에 1/3씩 나누면 '+rows.length+'가지 방식 가운데 '+less+'가지에서 멈출 확률이 줄었습니다.');
+    charts.pairs(ui,box,{rows:rows.map(row=>({id:row.id,name:names[row.id]??row.id,a:row.one.hit,b:row.thirds.hit})),from:'한 종목',to:'세 종목에 1/3씩',unit:'%'});
+    add(box,'small','하루가 끝난 값으로 잰 확률이라 위의 다른 그림과 조금 다릅니다.');
+  });
+
+  question('사고팔지 않고 그냥 들고 있으면?',box=>{
+    const names={HOLD:'처음 사서 들고만 있기',R7_HOLD:'R7 옆에 일부를 늘 들고 있기'};
+    const rows=report.sameMoney[group].map(row=>({...row,name:names[row.id]??nameOf(row.id)})), calm=rows.reduce((a,b)=>b.hit<a.hit?b:a);
+    lead(box,'주식에 들어간 돈을 평균 '+pct(rows[0]?.money)+'로 똑같이 맞추면 멈출 확률이 가장 낮은 것은 ‘'+calm.name+'’입니다.');
+    charts.compare(ui,box,{rows,value:row=>row.hit,show:pct,label:'10%를 잃고 멈출 확률'});
+    charts.compare(ui,box,{rows,value:row=>row.year,show:signed,label:'연 수익률'});
+    add(box,'small','하루가 끝난 값으로 재고 돈도 다시 맞추었으므로 위의 다른 그림과 확률이 다릅니다.');
+    add(box,'small','들고만 있기에는 손절이 없고, 이 연구(N1225-42)는 기준을 아슬아슬하게 넘었습니다.');
+  });
+
+  // 4. What has been studied and what comes next
+  const state=block('연구 현황','연구 현황');
+  state.setAttribute('data-spot','');
+  tiles(state,[['끝난 연구',done.length+'건',''],['탈락',count('탈락')+'건',''],['측정 연구',count('방법 확정')+'건','위험이나 실행 방법을 잰 연구'],['실전에 쓰기로 통과',passed+'건','']]);
+  const topics=topicRows();
+  charts.tally(ui,state,{rows:topics.map(row=>({name:row.topic,parts:verdicts.map(name=>({name:verdictName(name),count:row.studies.filter(study=>study.verdict===name).length,kind:name})).filter(part=>part.count)}))});
+  add(state,'h3','질문마다 지금까지의 답');
+  const list=add(state,'div',null,'rp-answers');
+  function study(box,row) {
+    const el=add(box,'article'), line=add(el,'div',null,'note-head');
+    el.setAttribute('data-verdict',row.verdict);
+    add(line,'b',verdictName(row.verdict),'note-badge');
+    add(line,'small',row.id);
+    add(el,'b',row.question);
+    add(el,'p',row.conclusion??'아직 결론이 없습니다.');
+  }
+  const chip=(box,text)=>add(box,'small',text,'rp-chip').setAttribute('data-state',text);
+  for(const row of topics) {
+    const item=add(list,'article'), line=add(item,'div',null,'rp-card-head');
+    add(line,'h4',row.question);
+    chip(line,row.state);
+    add(item,'p',row.answer);
+    const more=add(item,'details');
+    add(more,'summary',row.topic+' 연구 '+row.studies.length+'건 보기');
+    more.ontoggle=()=>{ more.ontoggle=null; const box=add(more,'div',null,'note-list'); for(const each of row.studies) study(box,each); };
+  }
+  add(state,'h3','지금 하고 있는 일과 다음에 정할 일');
+  const next=add(state,'div',null,'rp-doing');
+  for(const row of [...doing,...running.map(row=>({state:row.verdict,name:row.question,text:row.topic+' · '+row.id+' · 아직 결론이 없습니다.'}))]) {
+    const item=add(next,'article'), line=add(item,'div',null,'rp-card-head');
+    add(line,'h4',row.name);
+    chip(line,row.state);
+    add(item,'p',row.text);
+  }
+
+  const read=panel('읽는 법과 한계');
+  read.setAttribute('data-spot','');
+  const rules=add(read,'ul',null,'rp-limits');
+  for(const text of limits) add(rules,'li',text);
+  add(read,'small','계산한 기간 '+report.period.join(' ~ ')+' · 1년 계좌 '+one(report.accounts)+'개 · 이어 간 계좌 '+one(report.paths)+'개');
+  return {disconnect() {}};
+}
