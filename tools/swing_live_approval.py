@@ -13,6 +13,7 @@ from tools.swing_live_r6 import MORNING, R5, R6, R7, SIXTH
 # One approval file per policy. Approving one leaves the others as they are.
 STANDING = {R4: 'standing.json', R5: 'standing-r5.json', R6: 'standing-r6.json', R7: 'standing-r7.json'}
 FUNDING = 'min(cash,available,noMargin,nextCash,settlement)+OCI_mark;daily_freeze;shrink_only_v1'
+SHARES = range(10, 101, 5)       # percent of the account that an approval of R5, R6 or R7 may use
 
 
 def private(path):
@@ -20,8 +21,12 @@ def private(path):
     require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077)
 
 
-def rules(cfg):
-    """Pin executable policy and funding calculations as well as the configured risk limits."""
+def rules(cfg, share=100):
+    """Pin executable policy and funding calculations as well as the configured risk limits.
+
+    `share` is written only when it is not the whole account, so every approval from before it existed stays as it is.
+    """
+    require(share == 100 or type(share) is int and share in SHARES and cfg.policy in MORNING)
     sources = ('tools/swing_live_policy.py', 'tools/oci_r4.mjs', 'tools/point_b_agentic.mjs',
                'server/handlers/live-policy.mjs')
     if cfg.policy in MORNING:
@@ -32,10 +37,24 @@ def rules(cfg):
         sources += ('tools/swing_live_r7.py',)
     return dict(ticker=cfg.ticker, policy=cfg.policy, funding=FUNDING, dayLoss=cfg.day_loss_pct,
                 totalLoss=cfg.total_loss_pct, noBuyDates=list(cfg.no_buy_dates), emergency=cfg.emergency_stop_pct,
-                revision=digest([digest((REPO/name).read_text()) for name in sources]))
+                revision=digest([digest((REPO/name).read_text()) for name in sources]),
+                **({} if share == 100 else dict(share=share)))
 
 
-def publish_authority(root, now, event, *, reason=None, policy=None):
+def share_of(record):
+    """The percent of the account in an approval file. None is written for the whole account, so 100 is damage.
+
+    Only standing() decides whether the record is valid. It refuses one without rules.
+    """
+    pinned = record.get('rules', {})
+    if 'share' not in pinned:
+        return 100
+    share = pinned['share']
+    require(type(share) is int and share in SHARES and share != 100)
+    return share
+
+
+def publish_authority(root, now, event, *, reason=None, policy=None, share=100):
     """Display evidence only, with the name of the approved policy. No account, rule, token or amount. Never a trading input."""
     path = root/'approval-status.json'
     old = control(path) or {}
@@ -53,7 +72,7 @@ def publish_authority(root, now, event, *, reason=None, policy=None):
                   standingAt=prior('standingAt'), dailyAt=prior('dailyAt'), revokedAt=prior('revokedAt'),
                   verifiedAt=prior('verifiedAt'))
     if event in ('STANDING', 'PREPARED', 'DAILY'):
-        record.update(verifiedAt=now.isoformat(), policy=policy)
+        record.update(verifiedAt=now.isoformat(), policy=policy, **({} if share == 100 else dict(share=share)))
         record['standingAt' if event == 'STANDING' else 'dailyAt'] = now.isoformat()
     else:
         require(event == 'INVALIDATED')
@@ -91,7 +110,7 @@ def standing(cfg, now):
     path = cfg.root/STANDING[cfg.policy]
     private(path)
     record = control(path)
-    require(record and record['version'] == 1 and record['rules'] == rules(cfg))
+    require(record and record['version'] == 1 and record['rules'] == rules(cfg, share_of(record)))
     active_since(cfg.root, now, record['at'])
     return record
 
@@ -110,12 +129,13 @@ def revoke(cfg, clock, ask=input):
     print('신규 매수 승인을 해제했습니다.')
 
 
-def approve(cfg, account, clock, again, ask=input):
+def approve(cfg, account, clock, again, ask=input, share=100):
     interactive()
     require(cfg.policy in STANDING)
-    phrase = f'{cfg.ticker} {cfg.policy.upper()} 상시 ' + ('재승인' if again else '승인')
+    phrase = f'{cfg.ticker} {cfg.policy.upper()} ' + ('' if share == 100 else f'{share}% ') + '상시 ' + ('재승인' if again else '승인')
     print('상시 승인은 해제할 때까지 매 거래일 적용됩니다. 계좌·정책·운용금 규칙 변경 시 다시 승인해야 합니다.')
-    print('매일 미수 없는 주문 가능 현금 전액과 OCI 보유분 평가액으로 기준 금액을 새로 정합니다.')
+    print('매일 미수 없는 주문 가능 현금 전액과 OCI 보유분 평가액으로 기준 금액을 새로 정합니다.' if share == 100 else
+          f'매일 미수 없는 주문 가능 현금 전액과 OCI 보유분 평가액을 더한 돈의 {share}%로 기준 금액을 새로 정합니다. 나머지는 쓰지 않고 계좌에 둡니다.')
     print('입금하면 다음 거래일 운용금도 늘어날 수 있습니다. 현금 기준 배분의 수익성 검증 근거는 부족합니다.')
     if cfg.policy == R5:
         from tools.r5_session import SUMMARY
@@ -139,7 +159,7 @@ def approve(cfg, account, clock, again, ask=input):
         from tools.r5_session import SUMMARY
         from tools.swing_live_r7 import FIRST_LOOK, LAST_DAY, MONEY
         print(SUMMARY[0], '첫 매수 깊이와 추가 매수 간격은 AI 답의 2배로 넓힙니다. 익절 주문은 없습니다. 여기까지는 R5와 같습니다.', 'R5와 다른 점은 네 가지입니다.', sep='\n')
-        print(f'1. 다섯 번까지만 삽니다. 한 번에 쓰는 돈은 계좌 평가금의 {", ".join(map(str, MONEY))}%로 정해져 있고 AI가 정한 비중은 쓰지 않습니다.')
+        print(f'1. 다섯 번까지만 삽니다. 한 번에 쓰는 돈은 {"계좌 평가금" if share == 100 else "기준 금액"}의 {", ".join(map(str, MONEY))}%로 정해져 있고 AI가 정한 비중은 쓰지 않습니다.')
         print('2. 여섯 번째 가격에 닿으면 사지 않고 모두 팝니다. 첫 매수부터 다 팔 때까지 작동하고, 새로 사지 않는 날에도 작동합니다.')
         print(f'3. 산 날을 포함해 {FIRST_LOOK}번째 거래일부터 날마다 마감 직전(15:19)의 가격을 봅니다. 비용을 빼고 이익이면 더 들고 가고, 아니면 모두 팝니다. '
               f'{LAST_DAY}번째 거래일에는 이익이어도 모두 팝니다. {FIRST_LOOK}번째 거래일이 지나면 더 사지 않습니다.')
@@ -150,13 +170,13 @@ def approve(cfg, account, clock, again, ask=input):
         print('누적 손실 한도는 새로 시작하지 않습니다. R5 때의 기준 금액과 손익을 이어서 셉니다.')
         print('수익이 입증되지 않은 방식이며, 네 가지 모두 실전에서 처음 시험합니다. 나중에 승인한 방식만 신규 매수합니다. 지금 승인하면 R7이 매매합니다.')
     print('누적 한도와 비상 정지로 상시 승인이 무효가 됩니다. 해제 후에도 보유분 매도는 계속합니다.')
-    snapshot = rules(cfg)
+    snapshot = rules(cfg, share)
     if ask(f'동의하시면 “{phrase}”를 입력해 주십시오. ').strip() != phrase:
         raise SystemExit('승인하지 않았습니다.')
     now = clock()
-    require(snapshot == rules(cfg))
+    require(snapshot == rules(cfg, share))
     active_since(cfg.root, now, now.isoformat())
     save(cfg.root/STANDING[cfg.policy], dict(version=1, at=now.isoformat(), rules=snapshot,
                                         binding=account, reapproved=again))
-    publish_authority(cfg.root, now, 'STANDING', policy=cfg.policy)
+    publish_authority(cfg.root, now, 'STANDING', policy=cfg.policy, share=share)
     print('상시 승인을 기록했습니다. 당일 금액 확정과 모든 장전 점검 통과가 필요합니다.')

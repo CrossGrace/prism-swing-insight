@@ -1247,6 +1247,25 @@ test('an approval of R7 shows on every page before the executor starts',async t=
   assert.match((await seen()).view.plan.notes.join(),/오늘 실전은 R4/);
 });
 
+test('an approval for a part of the account says which part, a damaged part is left out',async t=>{
+  const {approval,seen}=await morning(t);
+  approval({policy:'r5',share:50});
+  let page=await seen();
+  assert.equal(page.run.evidence.consent.share,50);
+  assert.match(page.text,/R5 · 계좌의 50% 상시 승인 기록 · 당일 금액 미확정/);
+  approval({policy:'r7',share:75,event:'PREPARED',at:kst('08:21:00'),dailyAt:kst('08:21:00')});
+  assert.match((await seen()).text,/R7 · 계좌의 75% 상시 승인 기록 · 당일 금액 확정/);
+  for(const share of [undefined,null,0,5,50.5,96,100,'50',true,{}]) {
+    approval({policy:'r5',share});
+    page=await seen();
+    assert.equal(page.run.evidence.consent.share,null);
+    assert.match(page.text,/R5 상시 승인 기록 · 당일 금액 미확정/);
+    assert.doesNotMatch(page.text,/계좌의/);
+  }
+  approval({policy:'r5',share:50,event:'INVALIDATED',reason:'REVOKED',at:kst('08:20:00'),revokedAt:kst('08:20:00')});
+  assert.doesNotMatch((await seen()).text,/계좌의/);
+});
+
 test('an approval without a known policy, a withdrawn one and a record of today change nothing',async t=>{
   const {approval,seen,save}=await morning(t);
   const old=({run,view,label,days})=>{

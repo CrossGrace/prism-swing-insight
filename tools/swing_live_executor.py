@@ -27,7 +27,8 @@ from mi_service.store import KST, digest, encode, require
 from tools import swing_health as h
 from tools import pointb_local, swing_live_r5, swing_live_r6, swing_live_r7
 from tools.pointb_local import save
-from tools.swing_live_approval import STANDING, active_since, approve, interactive, invalidate, private, publish_authority, revoke, standing
+from tools.swing_live_approval import (SHARES, STANDING, active_since, approve, interactive, invalidate, private, publish_authority, revoke,
+                                       share_of, standing)
 from tools.swing_live_broker import NotSubmitted, PracticeBroker
 from tools.swing_live_ledger import (BUY, LIVE, PRACTICE, SELL, Ledger, State, Stopped, apply, books, control, exposed,
                                      finished_trial, previous, read_lines)
@@ -114,6 +115,7 @@ def approval(folder, now, ticker):
             cfg = Config(root=folder.parent, ticker=ticker, policy=a['policy'], no_buy_dates=tuple(a['noBuyDates']),
                          emergency_stop_pct=pct)
             consent = standing(cfg, now)
+            require(a.get('share', 100) == share_of(consent))
             require(a['standing'] == digest(consent) and a['binding'] == consent['binding']
                     and datetime.fromisoformat(consent['at']) <= datetime.fromisoformat(a['at']))
         return a
@@ -1438,9 +1440,10 @@ def retryable_inquiry(exc):
             or type(exc) is ValueError and exc.args in (('KIS_TRANSPORT_FAILED',), ('KIS_INVALID_JSON_RESPONSE',)))
 
 
-def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, action='arm'):
+def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, action='arm', share=100):
     """Interactive approval, or a daily cash snapshot under an existing standing approval."""
     require(action in ('arm', 'approve', 'prepare') and (action == 'arm' or policy in LADDERS))
+    require(share == 100 or action == 'approve')        # the daily preparation reads it from the approval
     if action != 'prepare':
         interactive()
     now = clock()
@@ -1494,6 +1497,10 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
         raise SystemExit('증권사 보유 수량과 내부 기록이 다릅니다. 증권사 화면과 원장을 확인해 주십시오.')
     value = held*funds['price']
     cash = capital['limit']
+    whole = cash+value
+    share = share_of(consent) if consent else share
+    if share != 100:        # Shares count first and are never sold for it. More of them than the share: no cash to buy with.
+        cash = max(0, min(cash, whole*share//100-value))
     cap = cash+value
     if cap <= 0:
         raise SystemExit('주문할 수 있는 현금이 없습니다.')
@@ -1514,7 +1521,16 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
     print('방식 '+({R4: 'R4 분할 매수', R5: 'R5 매일 아침 AI가 정하는 분할 매수',
                     R6: 'R6 매일 아침 AI가 정하는 다섯 번 분할 매수',
                     R7: 'R7 매일 아침 AI가 정하는 다섯 번 분할 매수(처음에 많이)'}[policy] if policy in LADDERS else '1주 실주문 시험 (매도 1호가에 1주를 사고 확인 후 바로 팝니다)'))
-    print(f'오늘 기준 금액 {cap:,}원 = 미수 없는 현금 {cash:,}원 + 보유 {held}주 평가 {value:,}원')
+    if share == 100:
+        print(f'오늘 기준 금액 {cap:,}원 = 미수 없는 현금 {cash:,}원 + 보유 {held}주 평가 {value:,}원')
+    else:
+        print(f'오늘 기준 금액 {cap:,}원 = 계좌 평가금 {whole:,}원의 {share}%' if value <= whole*share//100 else
+              f'오늘 기준 금액 {cap:,}원 = 보유분 평가액 (계좌 평가금 {whole:,}원의 {share}%보다 많아 새로 사지 않습니다)')
+        print(f'나눔: 쓸 현금 {cash:,}원 + 보유 {held}주 평가 {value:,}원')
+        if state.session and not again:
+            print('누적 손실 한도의 기준은 처음 시작한 날의 금액이고, 비중을 줄여도 바뀌지 않습니다.')
+        print('한 단계의 돈이 한 주 값보다 적으면 그 단계와 그 아래 단계는 그날 사지 않습니다. '
+              f"지금 한 주는 기준 금액의 {funds['price']*100/cap:.1f}%입니다.")
     print(f'하루 손실 한도 {cap*cfg.day_loss_pct//100:,}원 (−{cfg.day_loss_pct}%): 신규 매수를 멈춥니다.')
     print(f'누적 손실 한도 {base*cfg.total_loss_pct//100:,}원 (−{cfg.total_loss_pct}%): 신규 매수를 중단하고 보유분 청산을 시도합니다.')
     print('비상 손절 '+(f'평균 매수가 −{cfg.emergency_stop_pct}%' if cfg.emergency_stop_pct else
@@ -1524,7 +1540,7 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
     if again:
         print('누적 손실 한도에 도달해 끝난 기록이 있습니다. 승인하면 오늘 금액으로 한도를 새로 계산합니다.')
     if action == 'approve':
-        return approve(cfg, account, clock, again, ask)
+        return approve(cfg, account, clock, again, ask, share)
     if policy == R4:
         print('현금 기준 배분의 수익성 검증 근거는 부족합니다.')
     phrase = f'{day} {cfg.ticker} {cap}'+(' 재승인' if again else '')
@@ -1553,14 +1569,15 @@ def freeze(cfg, path, now, account, policy, cash, held, price, again, consent=No
     snapshot = dict(version=1, date=path.parent.name, at=now.isoformat(), ticker=cfg.ticker, policy=policy,
                     capitalCap=cash+held*price, cash=cash, qty=held, price=price, binding=account,
                     reapproved=again, noBuyDates=list(cfg.no_buy_dates), emergencyStopPct=cfg.emergency_stop_pct)
+    share = share_of(consent) if consent else 100
     if consent:
-        snapshot.update(version=2, standing=digest(consent))
+        snapshot.update(version=2, standing=digest(consent), **({} if share == 100 else dict(share=share)))
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as f:
         f.write(encode(snapshot))
         f.flush()
         os.fsync(f.fileno())
-    publish_authority(cfg.root, now, 'PREPARED' if consent else 'DAILY', policy=policy)
+    publish_authority(cfg.root, now, 'PREPARED' if consent else 'DAILY', policy=policy, share=share)
     print('오늘 승인을 기록했습니다. 장전 판정이 GO여야 주문이 나갑니다.')
 
 
@@ -1729,10 +1746,14 @@ def main(argv=None):
         sub.add_parser(name)
     allow = sub.add_parser('approve')
     allow.add_argument('--policy', choices=LADDERS, default=R4)
+    allow.add_argument('--share', type=int, default=100, metavar='N', help='계좌의 몇 %%만 쓸지 정합니다. 10~100, 5 단위입니다.')
     for p in (run, arm, allow, sub.add_parser('prepare')):
         p.add_argument('--emergency-stop-pct', type=float)
         p.add_argument('--no-buy-dates', default=','.join(Config.no_buy_dates))
     args = parser.parse_args(argv)
+    share = getattr(args, 'share', 100)
+    if share not in SHARES or share != 100 and args.policy not in MORNING:
+        parser.error('--share 는 r5, r6, r7에서만 쓰며 10부터 100까지 5 단위입니다.')
     if args.action == 'verify':
         if args.accept_short_trial and not args.one_share_date:
             parser.error('--accept-short-trial 은 --one-share-date 와 함께 지정해 주십시오.')
@@ -1786,7 +1807,7 @@ def main(argv=None):
             if args.action == 'prepare' and retryable_inquiry(exc):
                 return os.EX_TEMPFAIL
             raise
-        return confirm(cfg, broker, policy, clock=clock, action=args.action)
+        return confirm(cfg, broker, policy, clock=clock, action=args.action, share=share)
     if args.live == (args.practice_amount is not None) or args.practice_amount is not None and args.practice_amount <= 0:
         parser.error('연습은 --practice-amount 금액, 실전은 --live 중 하나만 지정해 주십시오.')
     now = clock()

@@ -143,7 +143,7 @@ test('the four choices stand side by side, and the words follow the numbers and 
   p.group(report.groups[1]);
   assert.equal(p.box.textContent,text);
   const line=()=>{ const el=p.box.all().find(el=>el.tag==='p' && (el.hidden || /^지금 승인된/.test(el.textContent))); return el.hidden?null:el.textContent; };
-  assert.match(line(),/^지금 승인된 방식은 R5입니다\./);
+  assert.match(line(),/^지금 승인된 방식은 R5입니다\. 그대로 쓰시려면 다시 승인하지 않으셔도 됩니다\. 비중을 새로 정하실 때는 다시 승인하셔야 합니다\.$/);
   await p.view.again(live({next:'r7'}));
   assert.match(line(),/^지금 승인된 방식은 R7입니다\./);
   await p.view.again(null);
@@ -213,8 +213,13 @@ test('the sentence about the money says what the programs allow',()=>{
   const source=name=>readFileSync(new URL('../tools/'+name,import.meta.url),'utf8');
   const [,low,high]=source('r5_session.py').match(/not (\d+) <= sum\(a\['weights'\]\) <= (\d+)/), steps=source('swing_live_r7.py').match(/^MONEY = \(([\d, ]+)\)/m)[1].split(',').map(Number);
   const text=choiceMoney(report.choices.money);
-  assert.ok(text.includes('계좌의 '+low+'~'+high+'%') && text.includes('늘 '+steps.reduce((a,b)=>a+b)+'%까지만'));
+  assert.ok(text.includes('쓰기로 정하신 돈의 '+low+'~'+high+'%') && text.includes('늘 '+steps.reduce((a,b)=>a+b)+'%까지만'));
   assert.ok(text.includes('열 번에 여덟 번이 55~69%였습니다'));
+  // An approval takes the shares that the page names, and its phrase names the policy and the share.
+  const [first,end,step]=source('swing_live_approval.py').match(/^SHARES = range\((\d+), (\d+), (\d+)\)/m).slice(1).map(Number);
+  const named=choices.flatMap(({name,todo})=>[...todo.matchAll(/^(R\d)[을를] “계좌의 (\d+)%”로 승인합니다\./g)].map(([,policy,share])=>[name,policy,+share]));
+  assert.deepEqual(named,[['R5 · 절반','R5',50],['R7 · 4분의 3','R7',75]]);
+  for(const [,,share] of named) assert.ok(share>=first && share<end && (share-first)%step===0);
 });
 
 test('one way is better than another only when it is so in every case',()=>{
