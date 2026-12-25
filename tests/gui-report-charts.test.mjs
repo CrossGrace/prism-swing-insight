@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {documentStub,globals,page} from './fixtures/fake-dom.mjs';
+import {Element,documentStub,globals,page} from './fixtures/fake-dom.mjs';
 import * as charts from '../dashboard/swing/gui/report-charts.mjs';
 import {report} from '../dashboard/swing/gui/report-data.mjs';
 
@@ -102,6 +102,26 @@ test('the results show the stopped accounts apart from the others, and the last 
     assert.equal(s.hist.length,26,id);
     assert.ok(Math.abs(s.hist.reduce((a,b)=>a+b)/report.accounts*100+s.hit-100)<.06,id);
   }
+});
+
+test('on a small phone the numbers of the results stay inside the picture and apart from each other',t=>{
+  globals(t,{document:documentStub()});
+  t.after(()=>{ delete Element.prototype.clientWidth; });
+  const drawn=width=>{
+    Object.defineProperty(Element.prototype,'clientWidth',{configurable:true,get:()=>width});
+    const ui=page(), fig=charts.outcomes(ui,ui.panel('결과'),{rows:main.map(id=>({id,name:id,s:report.lines[id].new})),...report.hist}), lines=new Map();
+    assert.ok(fig.querySelector('svg').attrs.viewBox.startsWith('0 0 '+width+' '));
+    // Digits need 7 and Korean letters 12, as in the charts.
+    for(const {attrs,textContent:text} of fig.all().filter(el=>el.tag==='text')) {
+      const size=[...text].reduce((n,c)=>n+(c>'\u1100'?12:7),0), from=Number(attrs.x)-size*({middle:.5,end:1}[attrs['text-anchor']]??0);
+      lines.set(attrs.y,[...lines.get(attrs.y)??[],[from,from+size,text]]);
+    }
+    for(const line of lines.values()) line.sort((a,b)=>a[0]-b[0]).forEach(([from,to,text],i)=>{
+      assert.ok(from>=(line[i-1]?.[1]??0) && to<=width,width+' '+text);
+    });
+    return fig.all().some(el=>el.tag==='text' && el.textContent==='+30');
+  };
+  assert.deepEqual([270,310,340,600].map(drawn),[false,false,true,true]);
 });
 
 test('the ladder shows the running total and where everything is sold',t=>{

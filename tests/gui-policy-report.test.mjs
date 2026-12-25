@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {Element,documentStub,globals,page,settle} from './fixtures/fake-dom.mjs';
-import {ranks,renderReport,topicRows} from '../dashboard/swing/gui/report-view.mjs';
+import {caseRanks,ranks,renderReport,topicRows} from '../dashboard/swing/gui/report-view.mjs';
 import {report} from '../dashboard/swing/gui/report-data.mjs';
 import {livePolicy} from '../dashboard/swing/gui/model.mjs';
-import {answers,doing,limits,measures,policies,standing} from '../dashboard/swing/gui/report-text.mjs';
+import {answers,choiceMeasures,choiceMoney,choices,choiceSteps,doing,limits,measures,policies,standing} from '../dashboard/swing/gui/report-text.mjs';
 import {studies} from '../dashboard/swing/gui/research-notes.mjs';
 
 const ids=policies.map(policy=>policy.id);
@@ -108,6 +108,91 @@ test('best and worst agree with the data, and what reads the same is marked the 
   assert.deepEqual(of(2,2,2),[null,null,null]);
 });
 
+test('the four choices stand side by side, and the words follow the numbers and the approval',async t=>{
+  const real=report.choices, draws=async(change={},run=R5)=>{ report.choices={...real,...change}; const p=await draw(t,run); return {...p,box:p.named('rp-question').find(el=>el.all().some(one=>one.textContent==='하실 일'))}; };
+  t.after(()=>{ report.choices=real; });
+  const body=(box,at)=>box.all().filter(el=>el.className==='rp-matrix')[at].children[1].children;
+  const table=(box,at=0)=>body(box,at).map(row=>row.children.slice(1).map(cell=>cell.children.at(-1).textContent));
+  const marks=(box,at=0)=>body(box,at).map(row=>row.children.slice(1).map(cell=>({'is-best':'+','is-worst':'-'})[cell.className]??'.').join(''));
+  const p=await draws(), text=p.box.textContent;
+  assert.deepEqual(real.rows.map(row=>row.id),choices.map(choice=>choice.id));
+  assert.deepEqual(table(p.box),[['22~46%','2~11%','7~28%','2~14%'],['-7~-2%','-2~0%','-4~-1%','-3~-1%'],['29~42%','33~45%','30~36%','31~36%'],['+6~+10%','+3~+5%','+6~+9%','+4~+7%'],
+    ['31~64','31~63','102~192','102~188'],['5~12%','1~6%','17~39%','14~38%'],['3~5번','3~5번','5~9번','6~9번']]);
+  assert.deepEqual(marks(p.box),['-+.+','-+-+','.+..','+-+.','++--','.+-.','++--']);
+  const both=/ 이 둘은 매수 간격에 따라 순서가 바뀌어, 어느 쪽이 덜 위험한지 가를 수 없습니다\./;
+  assert.match(text,/가장 위험한 것은 R5에 돈을 모두 쓰는 것\(멈출 확률 22~46%\)이고, 가장 덜 위험한 것은 R5에 절반만 쓰는 것\(2~11%\)과 R7에 4분의 3만 쓰는 것\(2~14%\)입니다\. 이 둘은/);
+  assert.match(text,both);
+  assert.match(text,/보통 11~27거래일이고, 간격이 넓으면 열 번에 한 번은 93거래일이 넘었습니다\./);
+  // One row per kind of steps, and the order of the two reduced ways changes from row to row.
+  assert.deepEqual(table(p.box,1),[['40%','7%','16%','6%'],['34%','4%','21%','9%'],['22%','2%','7%','2%']]);
+  assert.deepEqual(marks(p.box,1),['-..+','-+..','-+.+']);
+  const notes=body(p.box,1).map(row=>row.children[0].children);
+  assert.deepEqual(notes.map(([name])=>name.textContent),choiceSteps.map(step=>step.name));
+  assert.deepEqual(notes.map(([,note])=>[note.hidden,note.textContent.match(/보통 (\d+)거래일/)[1]]),[[true,'14'],[true,'11'],[true,'27']]);
+  assert.match(notes[2][1].textContent,/앞서 낸 답 482개/);
+  notes[2][0].onclick();
+  assert.equal(notes[2][1].hidden,false);
+  notes[2][0].onclick();
+  assert.match(text,/0\.4%포인트 높았습니다\. 시작한 달을 달리 뽑으면 -0\.2~1%포인트로 0을 지나므로.*말할 수 없습니다/);
+  for(const {name,todo} of choices) assert.ok(text.includes(name) && text.includes(todo));
+  assert.deepEqual(p.box.all().filter(el=>el.tag==='figure').map(el=>el.className),['rc rc-pairs','rc rc-trades']);
+  // 13.847%: the picture says what the study says.
+  assert.match(p.box.all().find(el=>el.className==='rc rc-pairs').textContent,/13\.8%/);
+  assert.doesNotMatch(text,/undefined|NaN|null|미확인|한 해에/);
+  // The group of stocks does not change it, the approval changes one line.
+  p.group(report.groups[1]);
+  assert.equal(p.box.textContent,text);
+  const line=()=>{ const el=p.box.all().find(el=>el.tag==='p' && (el.hidden || /^지금 승인된/.test(el.textContent))); return el.hidden?null:el.textContent; };
+  assert.match(line(),/^지금 승인된 방식은 R5입니다\./);
+  await p.view.again(live({next:'r7'}));
+  assert.match(line(),/^지금 승인된 방식은 R7입니다\./);
+  await p.view.again(null);
+  assert.equal(line(),null);
+  // Made up: a gain that is one in every month, a loss, and a way that was not measured.
+  assert.match((await draws({gain:{mean:.6,low:.2,high:1.1}})).box.textContent,/0\.6%포인트 높았습니다\. 시작한 달을 달리 뽑으면 0\.2~1\.1%포인트였습니다\./);
+  assert.match((await draws({gain:{mean:-.6,low:-1.1,high:-.2}})).box.textContent,/0\.6%포인트 낮았습니다\. 시작한 달을 달리 뽑으면 -1\.1~-0\.2%포인트였습니다\./);
+  const less=(await draws({rows:real.rows.filter(row=>row.id!=='R5')})).box;
+  assert.deepEqual([0,1].map(at=>table(less,at).map(row=>row[0])),[choiceMeasures,choiceSteps].map(rows=>rows.map(()=>'미확인')));
+  assert.match(less.textContent,/가장 위험한 것은 R7에 돈을 모두 쓰는 것/);
+  assert.doesNotMatch(less.textContent,/undefined|NaN|null|Infinity/);
+  // Made up: only one way is best, so there is no pair to tell apart.
+  const single=(await draws({rows:real.rows.map(row=>row.id==='R7_75'?{...row,hit:real.rows.find(other=>other.id==='R7').hit}:row)})).box;
+  assert.equal(marks(single)[0],'-+..');
+  assert.match(single.textContent,/가장 덜 위험한 것은 R5에 절반만 쓰는 것\(2~11%\)입니다\./);
+  assert.doesNotMatch(single.textContent,both);
+  // Made up: three are equally bad, which says nothing about them.
+  const alone=(await draws({rows:real.rows.map(row=>row.id==='R5_50'?row:{...row,hit:real.rows[0].hit})})).box;
+  assert.equal(marks(alone)[0],'.+..');
+  assert.match(alone.textContent,/잰 값입니다\. 가장 덜 위험한 것은 R5에 절반만 쓰는 것\(2~11%\)입니다\./);
+});
+
+test('the sentence about the money says what the programs allow',()=>{
+  const source=name=>readFileSync(new URL('../tools/'+name,import.meta.url),'utf8');
+  const [,low,high]=source('r5_session.py').match(/not (\d+) <= sum\(a\['weights'\]\) <= (\d+)/), steps=source('swing_live_r7.py').match(/^MONEY = \(([\d, ]+)\)/m)[1].split(',').map(Number);
+  const text=choiceMoney(report.choices.money);
+  assert.ok(text.includes('계좌의 '+low+'~'+high+'%') && text.includes('늘 '+steps.reduce((a,b)=>a+b)+'%까지만'));
+  assert.ok(text.includes('열 번에 여덟 번이 55~69%였습니다'));
+});
+
+test('one way is better than another only when it is so in every case',()=>{
+  const of=(better,...list)=>caseRanks({value:row=>row.v,show:([n])=>Math.round(n)+'%',better},list.map(v=>({v})));
+  // The ranges overlap, but the first is lower in both cases.
+  assert.deepEqual(of('low',[1,5],[3,8],[2,9]),['best',null,null]);
+  assert.deepEqual(of('low',[1,5],[3,8],[4,9]),['best',null,'worst']);
+  assert.deepEqual(of('high',[1,5],[3,8],[4,9]),['worst',null,'best']);
+  // What reads the same in one case is no better, and neither is an order that changes.
+  assert.deepEqual(of('low',[1,5.1],[3,5.4]),[null,null]);
+  assert.deepEqual(of('low',[1,5],[2,4],[6,7]),[null,null,'worst']);
+  assert.deepEqual(of('low',[1,5],[2,4],[6,7],[7,6]),['best','best','worst','worst']);
+  // A mark that more than half would get says nothing.
+  assert.deepEqual(of('low',[1,1],[5,6],[6,5],[5,5]),['best',null,null,null]);
+  // A way without a list, with a hole in it or with fewer cases has no mark and is not counted.
+  assert.deepEqual(of('low',[1,2],undefined,[4,null],[0],[],[6,7]),['best',null,null,null,null,'worst']);
+  assert.deepEqual(of('low',undefined,undefined),[null,null]);
+  assert.deepEqual(of('low',[1,2],[1,2]),[null,null]);
+  assert.deepEqual(of(undefined,[1,2],[6,7]),[null,null]);
+});
+
 test('at the same risk all seven ways are drawn, and the words follow the numbers',async t=>{
   const {group,named}=await draw(t);
   const box=()=>named('rp-question').find(el=>el.children[0].textContent==='잃을 위험을 똑같이 맞추면?');
@@ -146,7 +231,7 @@ test('at the same risk all seven ways are drawn, and the words follow the number
 });
 
 test('a stock that has swung as much as OCI all year: the head and the question say its numbers, whichever group is chosen',async t=>{
-  const {content,group,named}=await draw(t), {steady,swing}=report, {always,lately,unused}=steady, whole=n=>Math.round(n)+'%', each=(rows,at)=>rows.map(row=>row[at]+'%');
+  const {content,group,named}=await draw(t), {steady,swing}=report, {always,lately,unused}=steady, each=(rows,at)=>rows.map(row=>row[at]+'%');
   const box=()=>named('rp-question').find(el=>el.children[0].textContent==='많이 흔들리는 종목이면?');
   // More money is more risk, whole shares are less, and the stocks that always swung are the riskier ones: also in the stocks used only to check it.
   for(const at of [0,1]) assert.ok(always.R7[at]>always.R7_75[at] && always.R7_75[at]>always.R7_50[at] && always.R7[at]>lately.R7[at] && unused.always.R7[at]>unused.lately.R7[at]);
@@ -156,7 +241,8 @@ test('a stock that has swung as much as OCI all year: the head and the question 
     group(row);
     const d=swing[row.id], head=content.children[0].textContent, text=box().textContent, sizes=[always.R7,always.R7_75,always.R7_50];
     assert.match(head,/두 배쯤 흔들립니다/);
-    assert.ok(head.includes('멈출 확률은 R5 '+whole(always.R5[0])+', R7 '+whole(always.R7[0])+'이고, R7에 돈을 4분의 3만 쓰면 '+whole(always.R7_75[0])+'입니다.') && head.includes(whole(always.R5[0])+' → '+whole(always.R7[0])));
+    // The head says the same range as the four choices below it.
+    assert.ok(head.includes('멈출 확률은 R5 22~46%, R7 7~28%입니다.') && /22~46% → 7~28%\s*R5 → R7/.test(head));
     for(const part of [swing.fullStop.here+'%쯤입니다','1년 내내 흔들린 종목이 '+always.R7[0]+'%, 요즘에만 흔들리는 종목이 '+lately.R7[0]+'%입니다','7월 10일까지 1년 동안 하루 평균 '+steady.oci.range+'% 움직여','정한 돈을 모두 쓰면 '+always.R7[0]+'%, 4분의 3만 쓰면 '+always.R7_75[0]+'%, 절반만 쓰면 '+always.R7_50[0]+'%입니다',
       '계좌의 '+steady.lot+'%라면 차례로 '+each(sizes,1).join(', ')+'입니다','보통의 1년은 차례로 '+steady.year.map(n=>n+'%').join(', ')+'였습니다','확인에만 쓴 작은 회사들만 보아도 '+unused.always.R7[0]+'%와 '+unused.lately.R7[0]+'%로',d.stopCost.typical+'%와 '+d.stopCost.here+'%였습니다','계좌는 '+d.accounts[swing.here]+'개, 종목은 '+d.stocks[swing.here]+'개라'])
       assert.ok(text.includes(part),part);
@@ -234,13 +320,13 @@ test('the report says which policy is approved and which one has traded, and fol
     return [card.attrs['data-policy'],[own('rp-chip').textContent,own('rp-now').hidden?null:own('rp-now').textContent.replace('지금 고르면: ','')]];
   }));
   const choice=()=>{ const tile=p.all('div').find(el=>el.children[0]?.tag==='dt' && el.children[0].textContent==='다음 결정'); return tile.children[1].textContent; };
-  const r7=()=>p.named('rp-doing')[0].children.map(el=>el.textContent).find(text=>/^\s*R7/.test(text));
+  const r7=()=>p.named('rp-doing')[0].children.map(el=>el.textContent).find(text=>/^\s*(?:R7|네 가지)/.test(text));
   const idle={R5:['앞서 실전에 쓴 방식','다시 승인하시면 이 방식으로 돌아갑니다'],R5_60:['R5와 같은 규칙','돈만 줄이면 됩니다'],
     R6:['준비됨 · 승인 전','당분간 사지 않습니다'],R7:['준비됨 · 승인 전','승인하시면 시작합니다']}, on=['지금 실전','지금 이 방식입니다'];
   // Everything but the state was there before the answer.
   assert.match(p.view.before,/상태 확인 중.*여섯 번 나누어 사고/s);
   assert.doesNotMatch(p.view.before,/지금 실전|승인 전/);
-  assert.deepEqual([cards(),choice()],[{...idle,R5:on},'R7을 실전에 쓸지']);
+  assert.deepEqual([cards(),choice()],[{...idle,R5:on},'네 가지 가운데 고르기']);
   assert.match(r7(),/결정 대기.*R5가 그대로 이어집니다/);
   assert.doesNotMatch(p.content.textContent,/12월 24일부터 실전|확률은 지금/);
   assert.match(p.content.textContent,/아직 돌려 보지 않았습니다/);
