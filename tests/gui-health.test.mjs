@@ -48,6 +48,20 @@ test('a daily close that is not final yet is shown as a wait and explained, not 
   assert.match(await readFile(new URL('../dashboard/swing/gui/health.mjs',import.meta.url),'utf8'),/^  closeWait:'.+',$/m);
 });
 
+test('the hour after the close is a wait for the close and the chart store, and later a warning', async () => {
+  const d=sample(), usual=projectHealth(sample(),now), off={executor:{state:'wait'},feed:{state:'wait'},ledger:{}};
+  const set=state=>{for(const id of ['close010060','close005850','archive'])
+    Object.assign(d.rows[id],{state,reason:state==='wait'?'settling':'partial',values:{day:'2026-12-18'}});return projectHealth(d,now);};
+  const waits=set('wait');
+  assert.deepEqual([waits.state,waits.issues,waits.rows.archive.reason],[usual.state,usual.issues,'settling']);
+  assert.deepEqual(grouped({calendar:null,rows:waits.rows},off,false).filter(g=>/종가|보관소/.test(g.label)),[]);
+  const late=set('warn');
+  assert.deepEqual([late.state,late.issues],['warn',usual.issues+3]);
+  assert.deepEqual(grouped({calendar:null,rows:late.rows},off,false).map(g=>g.label).filter(l=>/종가|보관소/.test(l)).sort(),
+    ['OCI홀딩스 종가·분봉','시황 보관소','에스엘 종가·분봉']);
+  assert.match(await readFile(new URL('../dashboard/swing/gui/health.mjs',import.meta.url),'utf8'),/^  settling:'.+',$/m);
+});
+
 test('health requires all penny quotes, independently verifies OCI and expires', () => {
   const d = sample(), check = () => projectHealth(d,now);
   assert.equal(check().count,3);

@@ -201,7 +201,8 @@ def price(home,code,day,due,at,session,active):
     elif session and hm>='07:40' and seen<stamp(day+'T07:30:00+09:00'):
         row['state']='STALE'
     elif daily['through']!=due or daily.get('closeVerified') is not True:
-        row['state']='CLOSE'
+        # The close of today is published late. Until 17:00 that alone is a wait, as in swing_health.collect.
+        row['state']='WAIT' if daily['through']==due==day and hm<'17:00' else 'CLOSE'
     elif session and hm>=session['open'][:2]+':04':
         end=stamp(day+'T'+session['close']+':00+09:00')
         cycle=min(at,end).replace(minute=4,second=0,microsecond=0)
@@ -210,7 +211,7 @@ def price(home,code,day,due,at,session,active):
         if (not last or minute['through']!=day or seen<cycle or
                 min(at,end)-datetime.strptime(day+last,'%Y-%m-%d%H%M%S').replace(tzinfo=KST)>timedelta(minutes=70)):
             row['state']='RUNNING' if 'prism-watch@sync.service' in active else 'STALE'
-    if row['state']=='OK' and (row['dayGaps'] or row['dueGaps'] or daily.get('gaps')):
+    if row['state'] in ('OK','WAIT') and (row['dayGaps'] or row['dueGaps'] or daily.get('gaps')):
         row['state']='PARTIAL'
     return row
 
@@ -293,7 +294,7 @@ def observe(home,root,at,previous,session,following,rows,old,manual=False):
             first='plan'
         elif state not in ('OK','WAIT','CLOSED'):
             first='book'
-        elif q['state']!='OK':
+        elif q['state'] not in ('OK','WAIT'):
             first='price'
         else:
             first=None
