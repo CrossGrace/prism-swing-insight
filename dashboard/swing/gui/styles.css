@@ -407,6 +407,7 @@ button.header-status { display:flex; align-items:center; gap:9px; min-width:0; m
 .note-list article { padding:12px 0; border-bottom:1px solid var(--line); }
 .note-list h3 { margin:4px 0; }
 .note-list p { margin:2px 0 4px; }
+.note-list article > small { display:block; }
 .note-list > button { width:100%; margin-top:10px; }
 .note-head { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; }
 .note-badge { padding:1px 9px; border-radius:10px; font-size:12px; background:var(--red-soft); color:var(--red); }

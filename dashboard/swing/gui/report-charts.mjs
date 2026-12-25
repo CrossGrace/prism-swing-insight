@@ -2,6 +2,7 @@
 // Rows: outcomes, trades and waits take [{id,name,s}] with s = one policy of report-data.mjs; timeline takes [{id,name}];
 // streaks takes [{id,name,lost}] with lost = the chance in % that the first 1, 2, 3 … trades all lose;
 // pairs takes [{id,name,a,b}] (from and to are the names of a and b, which may be below zero); compare takes any [{id,name,…}] with value(row) and show(number).
+// swings takes [{id,name,values}] with one chance in % per band; `here` is the band with `label` above it.
 // Colours come from report.css by data-id. Missing numbers read 미확인.
 const known=Number.isFinite, clamp=(n,low,high)=>Math.min(high,Math.max(low,n)), sum=list=>list.reduce((a,b)=>a+b,0);
 const num=(n,unit='',digits=1)=>known(n)?n.toLocaleString('ko-KR',{maximumFractionDigits:digits})+unit:'미확인';
@@ -312,6 +313,26 @@ export function sizeCurve(ui,box,{curves}) {
   return fig.el;
 }
 
+export function swings(ui,box,{rows,bands,here,label}) {
+  const fig=figure(ui,box,'swings','하루에 움직이는 폭과 10%를 잃고 멈출 확률',274), {svg,w}=fig, left=40, right=w-4, top=22, bottom=208, one=(right-left)/bands.length;
+  const high=highest(rows.flatMap(row=>row.values),n=>n,5)*1.08, X=i=>left+(i+.5)*one, Y=n=>bottom-n/high*(bottom-top), half=wide(label)/2;
+  draw(svg,'rect',{x:left+here*one,y:top-4,width:one,height:bottom-top+4,class:'rc-here'});
+  draw(svg,'text',{x:clamp(X(here),left+half,w-half),y:12,'text-anchor':'middle',class:'rc-value'},label);
+  draw(svg,'text',{x:0,y:12},'멈출 확률');
+  grid(svg,ticks(0,high),Y,left,right,pct,0);
+  bands.forEach((text,i)=>(wide(text)>one-4?text.split(' '):[text]).forEach((part,k)=>draw(svg,'text',{x:X(i),y:bottom+16+k*14,'text-anchor':'middle'},part)));
+  draw(svg,'text',{x:(left+right)/2,y:bottom+50,'text-anchor':'middle'},'종목이 하루에 움직이는 폭(고가와 저가의 차이)');
+  for(const {id,values} of rows) {
+    // A missing value leaves a gap.
+    values.forEach((n,i)=>{ if(i && known(n) && known(values[i-1])) draw(svg,'path',{d:path([[X(i-1),Y(values[i-1])],[X(i),Y(n)]]),class:'rc-line','data-id':id}); });
+    values.forEach((n,i)=>{ if(known(n)) draw(svg,'circle',{cx:X(i),cy:Y(n),r:5,class:'rc-mark','data-id':id}); });
+  }
+  explore(ui,fig,bands.map((text,i)=>({x:X(i),y:top,title:'하루에 '+text,lines:rows.map(row=>[pct(row.values[i]),row.name,row.id])})),{cross:[top,bottom],weight:[1,0]});
+  legend(ui,fig,rows.map(row=>[row.id,row.name,'line']));
+  numbers(ui,fig,['하루에 움직이는 폭',...rows.map(row=>row.name)],bands.map((text,i)=>[text,...rows.map(row=>pct(row.values[i]))]));
+  return fig.el;
+}
+
 export function startLines(ui,box,{months,rows,title,zero}) {
   const fig=figure(ui,box,'starts',title,230), {svg,w}=fig, left=40, right=w-8, top=10, bottom=196, show=zero?signed:pct;
   const values=rows.flatMap(row=>row.values).filter(known), low=Math.min(0,...values)*1.08, high=Math.max(zero?0:5,...values)*1.08+.01;
@@ -408,7 +429,9 @@ export function waits(ui,box,{rows}) {
 
 export function pairs(ui,box,{rows,from,to,unit='%',label}) {
   const row=56, bottom=rows.length*row, fig=figure(ui,box,'pairs',(label?label+': ':'')+from+' → '+to,bottom+18), {svg,w}=fig, ends=rows.flatMap(r=>[r.a,r.b]).filter(known);
-  const most=Math.max(1,...ends), least=Math.min(0,...ends), start=least?54:10, X=n=>start+((n||0)-least)/(most-least)*(w-start-52), show=n=>(least && n>0?'+':'')+num(n,unit);
+  const most=Math.max(1,...ends), least=Math.min(0,...ends), show=n=>(least && n>0?'+':'')+num(n,unit), from0=start=>n=>start+((n||0)-least)/(most-least)*(w-start-52);
+  // A number next to a mark close to zero needs room on its left.
+  const tight=rows.some(({a,b})=>known(a) && known(b) && from0(10)(Math.min(a,b))-15<wide(show(Math.min(a,b)))), X=from0(least || tight?54:10);
   for(const n of ticks(least,most)) {
     draw(svg,'line',{x1:X(n),x2:X(n),y1:22,y2:bottom,class:least && !n?'rc-zero':'rc-grid'});
     draw(svg,'text',{x:X(n),y:bottom+14,'text-anchor':'middle'},show(n));

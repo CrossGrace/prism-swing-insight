@@ -124,6 +124,7 @@ test('at the same risk all seven ways are drawn, and the words follow the number
     assert.match(text,/7가지 모두 손실이고 가장 나쁜 것은 ‘코스피200 ETF 들고 있기’입니다/);
     assert.match(text,held);
     assert.match(text,row===first?/R7이 R5보다 1%포인트 높았습니다\. 시작한 달을 달리 뽑아 보아도 0\.5~1\.5%포인트였습니다\..*모두 같은 방향입니다/:/R7이 R5보다 2\.1%포인트 높았습니다\./);
+    assert.match(text,/작은 회사 348종목에서는 그 차이가 0\.\d%포인트\(-0\.\d~0\.\d\)에 그쳐, 더 낫다고 말할 수 없습니다\. .*R7이 덜 위험했습니다\(멈출 확률 R5 3\d\.\d%, R7 1\d\.\d%\)/);
     assert.match(text,/몫은 코스피200 ETF 38%, R7 2\d%, R5 \d\d%입니다.*보통의 1년은 코스피200 ETF \+4\.4%, R7 [+-]0\.\d%, R5 -(1|0\.9)%가 됩니다/);
     assert.doesNotMatch(text,/undefined|NaN|null|미확인/);
     assert.deepEqual([...new Set(box().all().map(el=>el.attrs['data-id']).filter(Boolean))].sort(),['R5','R7']);
@@ -142,6 +143,31 @@ test('at the same risk all seven ways are drawn, and the words follow the number
   group(second);
   assert.match(box().textContent,/R7이 R5보다 0\.4%포인트 낮았습니다\. 시작한 달을 달리 뽑으면 방향이 바뀌므로 뚜렷한 차이는 아닙니다\./);
   assert.doesNotMatch(box().textContent,/모두 같은 방향/);
+});
+
+test('a stock that has swung as much as OCI all year: the head and the question say its numbers, whichever group is chosen',async t=>{
+  const {content,group,named}=await draw(t), {steady,swing}=report, {always,lately,unused}=steady, whole=n=>Math.round(n)+'%', each=(rows,at)=>rows.map(row=>row[at]+'%');
+  const box=()=>named('rp-question').find(el=>el.children[0].textContent==='많이 흔들리는 종목이면?');
+  // More money is more risk, whole shares are less, and the stocks that always swung are the riskier ones: also in the stocks used only to check it.
+  for(const at of [0,1]) assert.ok(always.R7[at]>always.R7_75[at] && always.R7_75[at]>always.R7_50[at] && always.R7[at]>lately.R7[at] && unused.always.R7[at]>unused.lately.R7[at]);
+  assert.ok(steady.oci.range>=steady.limit && steady.year.every((n,i,all)=>n<0 && (!i || n>all[i-1])));
+  for(const row of [always,lately]) for(const id of ['R5','R7']) assert.ok(row[id][0]>row[id][1]);
+  for(const row of [...report.groups].reverse()) {
+    group(row);
+    const d=swing[row.id], head=content.children[0].textContent, text=box().textContent, sizes=[always.R7,always.R7_75,always.R7_50];
+    assert.match(head,/두 배쯤 흔들립니다/);
+    assert.ok(head.includes('멈출 확률은 R5 '+whole(always.R5[0])+', R7 '+whole(always.R7[0])+'이고, R7에 돈을 4분의 3만 쓰면 '+whole(always.R7_75[0])+'입니다.') && head.includes(whole(always.R5[0])+' → '+whole(always.R7[0])));
+    for(const part of [swing.fullStop.here+'%쯤입니다','1년 내내 흔들린 종목이 '+always.R7[0]+'%, 요즘에만 흔들리는 종목이 '+lately.R7[0]+'%입니다','7월 10일까지 1년 동안 하루 평균 '+steady.oci.range+'% 움직여','정한 돈을 모두 쓰면 '+always.R7[0]+'%, 4분의 3만 쓰면 '+always.R7_75[0]+'%, 절반만 쓰면 '+always.R7_50[0]+'%입니다',
+      '계좌의 '+steady.lot+'%라면 차례로 '+each(sizes,1).join(', ')+'입니다','보통의 1년은 차례로 '+steady.year.map(n=>n+'%').join(', ')+'였습니다','확인에만 쓴 작은 회사들만 보아도 '+unused.always.R7[0]+'%와 '+unused.lately.R7[0]+'%로',d.stopCost.typical+'%와 '+d.stopCost.here+'%였습니다','계좌는 '+d.accounts[swing.here]+'개, 종목은 '+d.stocks[swing.here]+'개라'])
+      assert.ok(text.includes(part),part);
+    assert.deepEqual(box().all().filter(el=>el.tag==='figure').map(el=>el.className),['rc rc-swings','rc rc-compare','rc rc-pairs']);
+    assert.doesNotMatch(text,/undefined|NaN|null|미확인/);
+  }
+  const real=swing.now;
+  t.after(()=>{ swing.now=real; });
+  swing.now=[{...real[0],range:4.96},...real.slice(1)];
+  group(report.groups[1]);
+  assert.match(content.children[0].textContent,/의 1\.6배 흔들립니다/);
 });
 
 test('how an account begins: the strip shows the numbers, and a year without a winner is said as one',async t=>{

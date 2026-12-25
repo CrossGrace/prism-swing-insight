@@ -23,6 +23,8 @@ function drawAll(ui,S,group) {
   put('sizeCurve',{curves:Object.entries(report.sizes[group]).map(([id,points])=>({id,name:id,points}))});
   put('startLines',{months:report.starts,rows:rows.map(row=>({...row,values:row.s.hitByStart})),title:'멈출 확률'});
   put('startLines',{months:report.starts,rows:rows.map(row=>({...row,values:row.s.yearByStart})),title:'1년 결과',zero:true});
+  for(const gap of [false,true]) put('swings',{rows:['R5','R7','R7_50'].map(id=>({id,name:'이름 '+id,values:report.swing[group].hit[id].map((n,i)=>gap && i===2?null:S(id==='R5'?'R6':'R7')===zeros?0:n)})),
+    bands:report.swing.bands,here:report.swing.here,label:'종목 하나 · 종목 둘'});
   put('trades',{rows});
   put('streaks',{rows:Object.entries(report.begin[group]).map(([id,{lost}])=>({id,name:'이름 '+id,lost:S(id)===zeros?none(6):lost}))});
   put('waits',{rows});
@@ -82,6 +84,13 @@ test('a missing number reads 미확인, never 0',t=>{
   assert.doesNotMatch(fig.textContent,/null|NaN/);
 });
 
+test('a band without a number leaves a gap in the line and reads 미확인',t=>{
+  globals(t,{document:documentStub()});
+  const ui=page(), fig=charts.swings(ui,ui.panel('흔들림'),{rows:[{id:'R7',name:'R7',values:[4,8,null,16,21]}],bands:report.swing.bands,here:3,label:'OCI홀딩스'}), of=kind=>fig.all().filter(el=>el.attrs.class===kind);
+  assert.deepEqual([of('rc-line').length,of('rc-mark').length,of('rc-here').length],[2,4,1]);
+  assert.deepEqual(fig.all().filter(el=>el.tag==='td').map(el=>el.textContent),['4%','8%','미확인','16%','21%']);
+});
+
 test('the results show the stopped accounts apart from the others, and the last bin is open ended',t=>{
   globals(t,{document:documentStub()});
   const ui=page(), fig=charts.outcomes(ui,ui.panel('결과'),{rows:[{id:'R7',name:'R7',s:report.lines.R7.old}],...report.hist});
@@ -131,4 +140,13 @@ test('pairs below zero start at the left of the zero line and carry their sign',
   assert.ok(a<zero && zero<b);
   assert.equal(fig.getAttribute('aria-label'),'보통의 1년: 이자 없음 → 이자 받음');
   assert.deepEqual(fig.all().filter(el=>el.tag==='td').map(el=>el.textContent),['-1.9%','+0.6%']);
+});
+
+test('a pair close to zero has room for its number on the left',t=>{
+  globals(t,{document:documentStub()});
+  const ui=page(), draw=rows=>charts.pairs(ui,ui.panel('크기'),{rows:rows.map(([a,b])=>({id:'R7',name:'R7',a,b})),from:'앞',to:'뒤',label:'확률'});
+  const lefts=fig=>fig.all().filter(el=>el.tag==='text' && el.attrs['text-anchor']==='end').map(el=>Number(el.attrs.x)-7*el.textContent.length), zero=fig=>Number(fig.all().find(el=>el.attrs.class==='rc-grid').attrs.x1);
+  const close=draw([[23.2,16.1],[1.9,.6]]), far=draw([[23.2,16.1],[11.5,6.2]]);
+  assert.ok(lefts(close).every(x=>x>=0) && lefts(far).every(x=>x>=0));
+  assert.ok(zero(close)>zero(far),'the room is only taken where it is needed');
 });

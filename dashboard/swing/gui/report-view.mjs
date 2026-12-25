@@ -83,8 +83,12 @@ export function renderReport(ui,ticker) {
   add(when,'span',day(asOf)+' 기준');
   add(head,'h2',headline);
   live(add(head,'div'),(box,d)=>{
+    const {swing,steady}=report, {R5,R7,R7_75}=steady.always, {name,range}=swing.now[0], times=range/swing.typical, both=nameOf('R5')+' → '+nameOf('R7');
     add(box,'p',summary(d));
-    tiles(box,[['1년 안에 10%를 잃고 멈출 확률',share(d.R5.hit)+' → '+share(d.R7.hit),nameOf('R5')+' → '+nameOf('R7')],
+    add(box,'p','이 숫자는 코스피 종목 평균입니다. '+name+'는 하루에 보통 '+pct(range)+' 움직여 평균 종목('+pct(swing.typical)+')의 '+(times>=1.75 && times<=2.25?'두 배쯤':one(times)+'배')+
+      ' 흔들립니다. 지난 1년 내내 그만큼 흔들린 종목만 재면 멈출 확률은 R5 '+share(R5[0])+', R7 '+share(R7[0])+'이고, R7에 돈을 4분의 3만 쓰면 '+share(R7_75[0])+'입니다.');
+    tiles(box,[['1년 안에 10%를 잃고 멈출 확률',share(d.R5.hit)+' → '+share(d.R7.hit),both+' · 종목 평균'],
+      ['OCI처럼 흔들려 온 종목이면',share(R5[0])+' → '+share(R7[0]),both],
       ['끝난 연구',done.length+'건','돈을 번다고 확인된 것 '+passed+'건'],['다음 결정',nextChoice,'']]);
   });
 
@@ -218,18 +222,38 @@ export function renderReport(ui,ticker) {
     charts.sizeCurve(ui,box,{curves:Object.entries(sizes).map(([id,points])=>({id,name:nameOf(id),points}))});
   });
 
-  question('잃을 위험을 똑같이 맞추면?',box=>{
+  question('많이 흔들리는 종목이면?',box=>{
+    const {swing,steady}=report, {bands,here,now,fullStop}=swing, {hit,stopCost,accounts,stocks}=swing[group], {always,lately,unused,lot,year}=steady, oci=now[0].name;
+    lead(box,'매수 간격은 종목이 하루에 움직이는 폭에 맞춰 넓어지는데, 넣는 돈은 그대로입니다. 그래서 많이 흔들리는 종목일수록 손절 한 번이 아픕니다. R7이 다섯 번을 모두 산 뒤 여섯째 가격에서 팔면 계좌에서 잃는 돈은 보통 종목이 '+
+      pct(fullStop.typical)+', '+oci+'의 지금 흔들림이면 '+pct(fullStop.here)+'쯤입니다.');
+    charts.swings(ui,box,{rows:[['R5','R5'],['R7','R7'],['R7_50','R7 절반']].map(([id,name])=>({id,name,values:hit[id]})),bands,here,label:now.slice(0,2).map(row=>row.name).join(' · ')});
+    lead(box,'지금 똑같이 흔들려도 지난 1년 내내 그래 온 종목이 더 위험했습니다. R7이 멈출 확률은 1년 내내 흔들린 종목이 '+pct(always.R7[0])+', 요즘에만 흔들리는 종목이 '+pct(lately.R7[0])+'입니다. '+oci+'는 '+day(steady.oci.until)+'까지 1년 동안 하루 평균 '+pct(steady.oci.range)+' 움직여 1년 내내 흔들린 쪽입니다.');
+    charts.compare(ui,box,{rows:[[always,'1년 내내 흔들린 종목'],[lately,'요즘에만 흔들리는 종목']].flatMap(([row,name])=>['R5','R7'].map(id=>({id,name:nameOf(id)+' · '+name,hit:row[id][0]}))),value:row=>row.hit,show:pct,label:'10%를 잃고 멈출 확률'});
+    const sizes=[['R7','정한 돈 모두'],['R7_75','4분의 3만'],['R7_50','절반만']].map(([key,name])=>({id:'R7',name,a:always[key][0],b:always[key][1]}));
+    lead(box,oci+' 같은 종목이라면 돈의 크기가 중요합니다. R7의 멈출 확률은 정한 돈을 모두 쓰면 '+pct(always.R7[0])+', 4분의 3만 쓰면 '+pct(always.R7_75[0])+', 절반만 쓰면 '+pct(always.R7_50[0])+'입니다. 주식은 한 주 단위로만 살 수 있어 실제로 들어가는 돈은 조금 더 적습니다. 예를 들어 한 주 값이 계좌의 '+lot+'%라면 차례로 '+sizes.map(row=>pct(row.b)).join(', ')+'입니다.');
+    charts.pairs(ui,box,{rows:sizes,from:'소수점까지 사는 계산',to:'한 주 값이 계좌의 '+lot+'%일 때',label:'R7이 10%를 잃고 멈출 확률'});
+    lead(box,'덜 넣어서 덜 위험한 것이지 더 버는 방법은 아닙니다. 이런 종목에서 보통의 1년은 차례로 '+year.map(signed).join(', ')+'였습니다.');
+    add(box,'small','1년 내내 흔들린 종목은 시작하기 전 246거래일의 평균 변동폭이 '+steady.limit+'% 이상인 종목으로, 계좌 '+one(always.accounts)+'개와 종목 '+one(always.stocks)+
+      '개입니다. 큰 회사부터 작은 회사까지 세 묶음을 합쳤습니다. 확인에만 쓴 작은 회사들만 보아도 '+pct(unused.always.R7[0])+'와 '+pct(unused.lately.R7[0])+'로 같은 모습이었습니다.');
+    add(box,'small','변동폭은 (고가-저가)를 종가로 나눈 값의 최근 14거래일 평균이고, '+day(swing.asOf)+' 기준입니다. 삼성전자는 '+pct(now.find(row=>row.name==='삼성전자')?.range)+
+      '입니다. 1년 동안에는 흔들림이 줄어드는 때가 많아, 여섯째 가격에서 실제로 잃은 돈의 평균은 '+pct(stopCost.typical)+'와 '+pct(stopCost.here)+'였습니다. 실전의 간격은 AI가 정하므로 조금 다릅니다. 첫 그림에서 '+oci+'가 있는 칸의 계좌는 '+one(accounts[here])+'개, 종목은 '+one(stocks[here])+'개라 다른 그림보다 적습니다.');
+  });
+
+  question('잃을 위험을 똑같이 맞추면?',(box,d)=>{
     const names={R7_HOLD:'R7 절반 + 늘 들고 있기',HOLD:'한 종목을 늘 들고 있기',R7_3:'R7을 세 종목에',HOLD_3:'세 종목을 늘 들고 있기',ETF:'코스피200 ETF 들고 있기'};
     const {target}=report.sameRisk, rows=[...report.sameRisk[group]].sort((a,b)=>b.year-a.year).map(row=>({...row,name:names[row.id]??nameOf(row.id)}));
     const best=rows[0], worst=rows.at(-1), early=least(rows,row=>row.first), late=least(rows,row=>-row.later), lost=rows.filter(row=>row.first<0).length;
     // Only a policy has a colour of its own.
     const drawn=rows.map(row=>({...row,id:main.includes(row.id)?row.id:null}));
-    lead(box,'1년 안에 10%를 잃고 멈출 확률이 모두 '+target+'%가 되도록 돈의 크기를 맞췄습니다. 보통의 1년이 가장 나은 것은 ‘'+best.name+'’('+signed(best.year)+'), 가장 나쁜 것은 ‘'+worst.name+'’('+signed(worst.year)+')입니다.');
+    lead(box,'돈을 적게 넣으면 어떤 방식이든 덜 위험합니다. R5도 돈을 60%만 쓰면 멈출 확률이 '+pct(d.R5_60.hit)+'로 R7('+pct(d.R7.hit)+')과 비슷해집니다. 그래서 1년 안에 10%를 잃고 멈출 확률이 모두 '+target+'%가 되도록 돈의 크기를 맞춰 견주었습니다. 보통의 1년이 가장 나은 것은 ‘'+best.name+'’('+signed(best.year)+'), 가장 나쁜 것은 ‘'+worst.name+'’('+signed(worst.year)+')입니다.');
     charts.compare(ui,box,{rows:drawn,value:row=>row.year,show:signed,label:'보통의 1년'});
     const {mean,low,high,first,later}=report.sameRisk.gain[group];
     lead(box,'고르실 수 있는 둘만 견주면 1년 평균은 R7이 R5보다 '+one(Math.abs(mean))+'%포인트 '+(mean>0?'높았습니다':'낮았습니다')+'. '+
       (low*high>0?'시작한 달을 달리 뽑아 보아도 '+one(low)+'~'+one(high)+'%포인트였습니다.':'시작한 달을 달리 뽑으면 방향이 바뀌므로 뚜렷한 차이는 아닙니다.')+
       (first*mean>0 && later*mean>0?' 2021~2023년에 끝난 해와 2024년부터 시작한 해 모두 같은 방향입니다.':''));
+    const {small}=report.sameRisk;
+    lead(box,'규칙을 고를 때 한 번도 쓰지 않은 작은 회사 '+one(small.stocks)+'종목에서는 그 차이가 '+one(small.mean)+'%포인트('+one(small.low)+'~'+one(small.high)+')'+(small.low*small.high>0?'였습니다.':'에 그쳐, 더 낫다고 말할 수 없습니다.')+
+      ' 정해진 크기로 견주면 작은 회사에서도 R7이 덜 위험했습니다(멈출 확률 '+['R5','R7'].map(id=>nameOf(id)+' '+pct(small.hit[id])).join(', ')+').');
     lead(box,'일곱 가지의 순서는 시기에 따라 바뀝니다. 2021~2023년에 끝난 해만 보면 '+rows.length+'가지 '+(lost===rows.length?'모두 손실이고':'가운데 '+lost+'가지가 손실이고')+' 가장 나쁜 것은 ‘'+early.name+'’입니다.'+
       (['HOLD','HOLD_3','ETF'].includes(late.id)?' 2024년 뒤의 상승에서는 오래 들고 있는 쪽이 앞섰습니다.':''));
     // The unit is in the title: with a % sign the longest number does not fit on a phone.
