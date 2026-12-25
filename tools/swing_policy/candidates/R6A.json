@@ -1,0 +1,18 @@
+{
+ "contract": "swing-policy-v2",
+ "id": "R6A",
+ "parent": "R5",
+ "tickers": ["010060"],
+ "createdAt": "2026-12-25T12:00:00+09:00",
+ "rules": {
+  "distances": "ai",
+  "multiples": null,
+  "weights": null,
+  "stopMultiple": null,
+  "stopFrom": null,
+  "holdDays": null,
+  "ma200": true,
+  "sixthIsStop": true
+ },
+ "note": "R6 후보이며 아직 정하지 않았습니다. R5의 AI 간격과 비중으로 다섯 번만 사고 여섯 번째 가격에 닿으면 모두 팔며, 전날 종가가 200거래일 평균보다 높은 날에만 삽니다."
+}

@@ -100,7 +100,7 @@ def seal(state, code, *period):
 
 
 def test_candidates_in_the_repository_are_valid_and_only_the_live_policy_is_the_reference():
-    assert sorted(CANDIDATES) == ['R5', 'R5F', 'R5F-5', 'R5F-MA200'] and len(CANDIDATES) <= saved.MOST
+    assert sorted(CANDIDATES) == ['R5', 'R5F', 'R5F-5', 'R5F-MA200', 'R6A', 'R6F'] and len(CANDIDATES) <= saved.MOST
     items = {key: read_submission(path) for key, path in CANDIDATES.items()}
     assert all(key == item['id'] for key, item in items.items())
     assert items[REFERENCE]['rules'] == LIVE and items[REFERENCE]['tickers'] == [OCI]
@@ -111,6 +111,10 @@ def test_candidates_in_the_repository_are_valid_and_only_the_live_policy_is_the_
     assert (fixed['weights'], fixed['stopMultiple'], fixed['stopFrom'], fixed['holdDays']) == ([10]*6, 1.032, 6, 10)
     assert items['R5F-MA200']['rules'] == dict(fixed, ma200=True)
     assert items['R5F-5']['rules'] == dict(fixed, weights=[10]*5, stopMultiple=None, stopFrom=None, sixthIsStop=True)
+    # Two candidates for R6, which is not decided: the filter and the five buys on the formula and on the AI plan.
+    assert items['R6F']['rules'] == dict(items['R5F-5']['rules'], ma200=True) and items['R6F']['tickers'] == list(STARTS)
+    assert items['R6A']['rules'] == dict(LIVE, ma200=True, sixthIsStop=True) and items['R6A']['tickers'] == [OCI]
+    assert all('후보' in items[key]['note'] and '아직 정하지 않았습니다' in items[key]['note'] for key in ('R6F', 'R6A'))
 
 
 @pytest.mark.parametrize('change', [dict(target=3), dict(distances='x'), dict(multiples=None), dict(multiples=[1, 2, 3, 4, 5]),
@@ -141,12 +145,12 @@ def test_ai_rules_take_the_plan_or_replace_a_whole_part():
     assert validate(deepcopy(ai)) == ai
 
 
-def test_registration_is_for_paper_only_and_has_room_for_five(tmp_path):
+def test_registration_is_for_paper_only_and_has_room_for_six(tmp_path):
     with transaction(tmp_path/'policy') as db:
         for n in range(saved.MOST):
             assert register(db, policy(f'P{n}'), None, True)['grade'] == '모의 전용'
         assert register(db, policy('P0'), None, True)['duplicate'] is True
-        with pytest.raises(Failure, match='5개') as full:
+        with pytest.raises(Failure, match='6개') as full:
             register(db, policy('P9'), None, True)
         with pytest.raises(Failure) as chosen:
             choose(db, 'P0', None)
@@ -203,6 +207,11 @@ def test_the_sixth_price_sells_instead_of_buying():
     days = [fall[:2], [[540, 170000, 170000, 158000, 158000]]]
     assert engine(dict(plan, sixthIsStop=True), days, (True, False))[0][-1] == ['2026-12-22', 540, 'sell', 160000, 'STOP']
     assert engine(plan, days, (True, False))[1] > 0
+    # A day that opens at or below the sixth price buys nothing, with or without shares. Everything held is sold at the open.
+    gap = [[540, 158000, 170000, 157000, 170000]]
+    assert engine(dict(plan, sixthIsStop=True), [gap]) == [[], 0]
+    assert engine(dict(plan, sixthIsStop=True), [fall[:2], gap])[0][2:] == [['2026-12-22', 540, 'sell', 158000, 'STOP']]
+    assert {f[2] for f in engine(plan, [gap])[0]} == {'buy'}
 
 
 def crash(state, day, low, seen=None):
@@ -311,12 +320,13 @@ def test_start_days_lie_after_every_sealed_period_of_db1():
     assert all(last < STARTS[code] for code in STARTS for _, last in db1.SEALED.get(code, ()))
 
 
-def morning(state, day, allow=True, **change):
-    plan = dict(levels=[3, 5, 7, 9, 11, 13], weights=[10]*6, targets=[], stop=5, stopFrom=6, hold=10, exitAt='close')
+def morning(state, day, allow=True, weights=(10,)*6, **change):
+    plan = dict(levels=[3, 5, 7, 9, 11, 13], weights=list(weights), targets=[], stop=5, stopFrom=6, hold=10, exitAt='close')
     row = dict(date=day, allow=allow, plan=plan, priorCompleteClose=100000.0, key='x', **change)
     file = state/'prism-watchlist'/SAMSUNG/'forward/days'/(day+'.json')
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(encode(dict(ticker=SAMSUNG, date=day, decision=row, digest=digest(row))))
+    return file
 
 
 def test_ai_distances_exist_only_on_days_with_a_saved_plan(state, root):
@@ -334,6 +344,23 @@ def test_ai_distances_exist_only_on_days_with_a_saved_plan(state, root):
     file = state/'prism-watchlist'/SAMSUNG/'forward/days/2026-07-14.json'
     file.write_text(file.read_text().replace('"hold":10', '"hold":9'))
     assert lab.run(root, AT, state)[0]['status'] == 'FAILED'
+
+
+def test_the_ai_candidate_uses_the_first_five_weights_of_the_plan_and_sells_at_its_sixth_price(state, root):
+    with transaction(root) as db:
+        register(db, dict(policy('R6A'), rules=dict(LIVE, sixthIsStop=True)), None, False)
+        register(db, dict(policy('R6A-MA'), rules=dict(LIVE, sixthIsStop=True, ma200=True)), None, False)
+    file = morning(state, '2026-07-14', weights=[5, 6, 7, 8, 9, 60])
+    minutes(state, SAMSUNG, '2026-07-14', [(f'10{n:02}00', *[price]*4) for n, price in enumerate((96500, 94500, 92500, 90500, 88500, 87500, 86500))], EVENING)
+    result, = lab.run(root, AT, state)
+    assert result['status'] == 'OK' and file.exists()
+    (_, day), = rows(root, 'R6A', day='2026-07-14')
+    assert [(f['side'], f['price']) for f in day['fills']] == [('buy', 96500), ('buy', 94500), ('buy', 92500), ('buy', 90500), ('buy', 88500), ('sell', 86500)]
+    assert [f['qty'] for f in day['fills'][:5]] == [int(1e7*w//(100*p*1.003)) for w, p in zip((5, 6, 7, 8, 9), (97000, 95000, 93000, 91000, 89000))]
+    assert day['fills'][-1]['reason'] == 'STOP' and (day['plan']['first'], day['plan']['last']) == (3, 11)
+    # 24 closes are not 200: the filter cannot say yes, so it does not buy.
+    (_, day), = rows(root, 'R6A-MA', day='2026-07-14')
+    assert day['plan']['reason'] == 'NO_MEAN' and day['fills'] == []
 
 
 def test_a_day_without_a_confirmed_daily_bar_uses_its_minutes(state, root):
