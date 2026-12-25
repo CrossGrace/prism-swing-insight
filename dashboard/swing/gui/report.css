@@ -5,6 +5,7 @@
 /* === Page of the policy report (report-view.mjs): start. The pictures above belong to report-charts.mjs. === */
 .rp-top { display:flex; justify-content:space-between; align-items:center; gap:4px 12px; }
 .rp-top a { display:inline-flex; align-items:center; min-height:44px; color:var(--green); font-weight:650; text-decoration:none; }
+.rp-top small { text-align:right; }
 .rp-head h2 { max-width:26em; margin:4px 0 8px; font-size:clamp(20px,2.6vw,28px); line-height:1.4; }
 .rp-head p { max-width:52em; font-size:15px; }
 .rp-tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px; margin:12px 0 0; }
@@ -75,6 +76,7 @@
 .rp-answers .note-list article:last-child { border-bottom:0; }
 .rp-limits { margin:0; padding-left:20px; color:#475952; }
 .rp-limits li { padding:3px 0; }
+@media(min-width:701px) { .rp-phone { display:none; } }
 @media(max-width:1100px) { .rp-ladders { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media(max-width:760px) {
   .rp-tiles { grid-template-columns:repeat(2,minmax(0,1fr)); }
@@ -90,6 +92,8 @@
   .rp-matrix tbody :is(th,td) { border:0; }
   .rp-matrix tbody th { grid-column:1/-1; }
   .rp-corner { display:none; }
+  .rp-matrix thead { position:sticky; top:101px; z-index:1; background:#fff; }
+  .rp-matrix thead tr { padding:8px 0; }
   .rp-matrix thead th { padding:0; font-size:12px; letter-spacing:-.03em; }
   .rp-matrix thead .rp-mark { width:9px; height:9px; }
   .rp-matrix .rp-name > span { margin-left:3px; }

@@ -68,11 +68,13 @@ export function renderReport(ui,ticker) {
   // No verdict means "passed" (see research-record.mjs), so this counts to zero until one is added there.
   const passed=done.filter(study=>/통과|합격|채택/.test(study.verdict)).length;
 
-  const head=panel(headline);
-  head.className='rp-head';
-  const top=add(head,'div',null,'rp-top'), back=add(top,'a','‹ 연구로 돌아가기');
+  const head=add(content,'section',null,'rp-head'), top=add(head,'div',null,'rp-top'), back=add(top,'a','‹ 연구로 돌아가기');
   back.href='#/research/'+ticker;
-  add(top,'small',day(asOf)+' 기준');
+  const when=add(top,'small');
+  // The heading of the page is hidden on a phone.
+  add(when,'span','정책 비교 리포트 · ','rp-phone');
+  add(when,'span',day(asOf)+' 기준');
+  add(head,'h2',headline);
   live(add(head,'div'),(box,d)=>{
     add(box,'p',summary(d));
     tiles(box,[['1년 안에 10%를 잃고 멈출 확률',share(d.R5.hit)+' → '+share(d.R7.hit),nameOf('R5')+' → '+nameOf('R7')],
