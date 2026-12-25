@@ -100,7 +100,7 @@ def seal(state, code, *period):
 
 
 def test_candidates_in_the_repository_are_valid_and_only_the_live_policy_is_the_reference():
-    assert sorted(CANDIDATES) == ['R5', 'R5F', 'R5F-5', 'R5F-MA200', 'R6A', 'R6F'] and len(CANDIDATES) <= saved.MOST
+    assert sorted(CANDIDATES) == ['R5', 'R5F', 'R5F-5', 'R5F-MA200', 'R6A', 'R6F', 'R7'] and len(CANDIDATES) <= saved.MOST
     items = {key: read_submission(path) for key, path in CANDIDATES.items()}
     assert all(key == item['id'] for key, item in items.items())
     assert items[REFERENCE]['rules'] == LIVE and items[REFERENCE]['tickers'] == [OCI]
@@ -145,12 +145,12 @@ def test_ai_rules_take_the_plan_or_replace_a_whole_part():
     assert validate(deepcopy(ai)) == ai
 
 
-def test_registration_is_for_paper_only_and_has_room_for_six(tmp_path):
+def test_registration_is_for_paper_only_and_has_room_for_seven(tmp_path):
     with transaction(tmp_path/'policy') as db:
         for n in range(saved.MOST):
             assert register(db, policy(f'P{n}'), None, True)['grade'] == '모의 전용'
         assert register(db, policy('P0'), None, True)['duplicate'] is True
-        with pytest.raises(Failure, match='6개') as full:
+        with pytest.raises(Failure, match='7개') as full:
             register(db, policy('P9'), None, True)
         with pytest.raises(Failure) as chosen:
             choose(db, 'P0', None)
@@ -395,7 +395,7 @@ def test_no_order_ai_or_network_module_is_loaded_and_the_unit_has_no_network():
     script = 'import sys, tools.swing_policy.__main__; print(" ".join(sys.modules))'
     loaded = subprocess.run([sys.executable, '-B', '-c', script], capture_output=True, text=True, check=True).stdout.split()
     ours = {name for name in loaded if name.split('.')[0] in ('tools', 'trading', 'cores', 'swing_insight', 'research', 'server', 'mi_service')}
-    assert ours == {'tools', 'tools.db1', 'tools.swing_events', 'tools.swing_policy', 'tools.swing_policy.__main__', 'tools.swing_policy.contract',
+    assert ours == {'tools', 'tools.db1', 'tools.r7_answers', 'tools.swing_events', 'tools.swing_policy', 'tools.swing_policy.__main__', 'tools.swing_policy.contract',
                     'tools.swing_policy.lab', 'tools.swing_policy.store', 'mi_service', 'mi_service.locate', 'mi_service.store'}
     assert not {'socket', 'http.client', 'urllib.request', 'requests', 'httpx', 'openai'} & set(loaded)
     unit = Path('tools/prism-policy-lab.service').read_text().splitlines()

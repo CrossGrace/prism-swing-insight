@@ -14,6 +14,8 @@ STARTS = {'010060': '2026-09-14', '005850': '2026-09-14', '005930': '2026-07-09'
 REFERENCE = 'R5'
 LIVE = dict(distances='ai', multiples=None, weights=None, stopMultiple=None, stopFrom=None, holdDays=None,
             ma200=False, sixthIsStop=False)
+# R7 candidate: the evening session picks prices at the chart lines. Paper only, in docs/R7_LINES_DRAFT_ko.md.
+LINES = 'lines'
 ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,47}')
 
 
@@ -62,6 +64,9 @@ def validate_ladder(p):
             and p['tickers'] == [t for t in STARTS if t in p['tickers']])
     r = p['rules']
     fields(r, 'distances multiples weights stopMultiple stopFrom holdDays ma200 sixthIsStop')
+    if p['id'] == 'R7' or r['distances'] == LINES:
+        require(p['id'] == 'R7' and r == dict(LIVE, distances=LINES))
+        return p
     require(r['distances'] in ('ai', 'range') and type(r['ma200']) is bool and type(r['sixthIsStop']) is bool)
     ai = r['distances'] == 'ai'
     require((r['multiples'] is None) == ai)
