@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {sma, rsi, macd, cloud, nearest, stacked, turns, trend, volumeByPrice, zones} from '../dashboard/swing/gui/indicators.mjs';
+import {sma, rsi, macd, cloud, dailyRange, linesBelow, nearest, stacked, turns, trend, volumeByPrice, zones} from '../dashboard/swing/gui/indicators.mjs';
 
 let seed = 7;
 const random = () => (seed = seed*16807%2147483647)/2147483647;
@@ -84,4 +84,32 @@ test('only the closest zones are drawn, named by their side of the price',()=>{
   const list=[10,20,30,40,50,60].map(v=>({low:v,high:v+1,touches:2}));
   assert.deepEqual(nearest(list,40.5).map(z=>[z.low,z.name]),[[20,'지지'],[30,'지지'],[40,'현재가'],[50,'저항'],[60,'저항']]);
   assert.deepEqual(nearest([],40),[]);
+});
+
+test('the daily range is the mean of 14 full days and unknown with fewer',()=>{
+  const wide = Array.from({length:20},(_,i) => ({close:100,high:i < 6 ? 150 : 103,low:99}));
+  near(dailyRange(wide),4);
+  assert.equal(dailyRange(wide.slice(0,13)),null);
+  assert.equal(dailyRange([...wide.slice(0,19),{close:0,high:1,low:0}]),null);
+});
+
+test('the lines below a price come nearest first, at most five, and a missing one is named and never 0',()=>{
+  // Rises by 1 a day, with a dip every ten days that makes the lows and a peak that makes the highs.
+  const up = Array.from({length:240},(_,i) => { const close = 1000+i-(i%10 === 5 ? 12 : 0); return {close,high:close+2,low:close-2}; });
+  const price = up.at(-1).close, {rows,none} = linesBelow(up,up.slice(-120),price);
+  assert.equal(rows.length,5);
+  assert.ok(rows.every((l,i) => l.price > 0 && l.price < price && (!i || l.price <= rows[i-1].price)));
+  near(rows.find(l => l.name === '5일 평균').price,sma(up.map(b => b.close),5).at(-1));
+  const trendLine = linesBelow(up,up.slice(-120),price,99).rows.find(l => l.name === '상승 추세선');
+  near(trendLine.price,trend(turns(up.slice(-120)),'low').at(119));
+  assert.deepEqual(none.filter(n => n.name.endsWith('평균')),[]);
+  // Falling prices: every line is above, and a falling line through the lows is no rising trend line.
+  const down = up.map(b => b).toReversed(), below = linesBelow(down,down.slice(-120),900);
+  assert.deepEqual(below.rows,[]);
+  assert.deepEqual(below.none.map(n => [n.name,n.why]),[['상승 추세선','없음'],['구름대','가격보다 위에 있음'],['5일 평균','가격보다 위에 있음'],
+    ['20일 평균','가격보다 위에 있음'],['60일 평균','가격보다 위에 있음'],['120일 평균','가격보다 위에 있음'],['지지 가격대','없음']]);
+  const short = linesBelow(up.slice(0,30),up.slice(0,30),5000);
+  assert.deepEqual(short.none.filter(n => n.why.includes('자료 부족')).map(n => n.name),['구름대','60일 평균','120일 평균']);
+  assert.deepEqual(linesBelow([],[],1000),{rows:[],none:[]});
+  assert.deepEqual(linesBelow(up,up,NaN),{rows:[],none:[]});
 });
