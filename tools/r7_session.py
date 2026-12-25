@@ -241,6 +241,7 @@ def ask(folder, prompt):
             code, text, errors = out.returncode, out.stdout, out.stderr
         except subprocess.TimeoutExpired as exc:
             code, text, errors = 'TIMEOUT', exc.stdout or b'', b''
+    (folder/'events.jsonl').write_bytes(text)       # also what could not be read
     result = dict(answer=None, failure=None, usage=None)
     try:
         require(not code)

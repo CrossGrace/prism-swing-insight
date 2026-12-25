@@ -330,6 +330,7 @@ def test_one_start_whatever_happens(tmp_path, monkeypatch, out, code, failure):
         return subprocess.CompletedProcess(cmd, code, out, b'')
     monkeypatch.setattr(r7.subprocess, 'run', fake)
     result = r7.ask(tmp_path/'day', 'x')
+    assert (tmp_path/'day/events.jsonl').read_bytes() == (out or b'')
     assert result['failure'] == failure and len(calls) == 1 and (result['answer'] is None) == bool(failure)
     assert 'read-only' in calls[0] and 'web_search="disabled"' in calls[0] and '--ephemeral' in calls[0]
     assert (result['usage'] == dict(input_tokens=5)) == (failure is None)
