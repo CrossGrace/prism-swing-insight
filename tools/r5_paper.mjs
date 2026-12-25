@@ -47,7 +47,10 @@ export function exitTerms({plan,avg,stage,sold,anchor},shares,age) {
     target:n?{stage:i+1,price:researchLimit(avg*(1+plan.targets[i]/100),true),qty:Math.ceil(shares/(n-i))}:null};
 }
 
-export function replayR5(rows) {
+const R5={terms,restingBuys,exitTerms};
+
+// Another paper policy may use the same fills with its own orders and exits (r5_lines_paper.mjs).
+export function replayR5(rows,{terms,restingBuys,exitTerms}=R5) {
   const events=[];
   let cash=POINT_A.initialCapital, shares=0, position=null, completed=0, ended=false;
   const value=price=>cash+shares*price*(1-fee-tax-slip);

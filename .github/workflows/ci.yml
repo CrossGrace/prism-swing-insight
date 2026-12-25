@@ -42,7 +42,7 @@ jobs:
           python -m pytest --confcutdir=tests -q tests/test_swing_preflight.py tests/test_swing_alert.py tests/test_swing_daily_review.py tests/test_swing_session.py
           python -m pytest --confcutdir=tests -q tests/test_swing_live_*.py
           python -m pytest --confcutdir=tests -q tests/test_swing_feed*.py tests/test_swing_stage_fixtures.py
-          python -m pytest --confcutdir=tests -q tests/test_swing_policy_cli.py tests/test_swing_policy_lab.py
+          python -m pytest --confcutdir=tests -q tests/test_swing_policy_cli.py tests/test_swing_policy_lab.py tests/test_r5_lines.py
       - name: Offline Swing research and practice parity on synthetic inputs
         run: |
           python -m pytest --confcutdir=tests -q tests/test_swing_study.py tests/test_db1.py tests/test_db1_compact.py tests/test_db1_r5.py tests/test_company_filings.py tests/test_db1_gather.py tests/test_symbol_days.py tests/test_offsite_backup.py

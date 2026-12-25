@@ -76,7 +76,8 @@ export async function policyLab(root,query,now=Date.now()) {
     };
     const next=days.at(-1)?.next;
     // Without a run for the newest close the plan on file belongs to a day that is over.
-    return {...base,lookback:part('lookback'),forward:part('forward'),next:rules.distances==='ai'?{reason:'MORNING'}:next && next.date>=today?next:null,
+    return {...base,lookback:part('lookback'),forward:part('forward'),next:rules.distances==='ai'?{reason:'MORNING'}:
+      rules.distances==='lines'?{reason:'EVENING'}:next && next.date>=today?next:null,
       revised:days.filter(day=>day.revision>1).length};
   });
   // The live policy and the formula it has to beat always stand first.

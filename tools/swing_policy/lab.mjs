@@ -5,6 +5,7 @@ import {POINT_A} from '../../dashboard/swing/policy-lab/runtime/point-a.mjs';
 import {roundTrips,tripStats} from '../../dashboard/swing/gui/model.mjs';
 import {pointBPolicy} from '../point_b_agentic.mjs';
 import {replayR5} from '../r5_paper.mjs';
+import {LINES} from '../r5_lines_paper.mjs';
 
 // The result of a book at the end of its last day. `nets` are the daily account returns in percent, `fills` oldest first.
 export function tally(nets,fills) {
@@ -16,10 +17,10 @@ export function tally(nets,fills) {
   return {days:nets.length,net:nets.at(-1),drawdown,...tripStats(roundTrips(fills))};
 }
 
-function book(rows) {
+function book(rows,rules) {
   if(!rows.length) return [];
   const {fee,tax,slip}=pointBPolicy(), left=1-(fee+tax+slip)/10000;
-  const run=replayR5(rows), fills=[], nets=[], days=[];
+  const run=replayR5(rows,rules), fills=[], nets=[], days=[];
   let cash=POINT_A.initialCapital, shares=0, stopped=false;
   for(const {date,bars} of rows) {
     const today=run.events.filter(e=>e.date===date).map(({minute,side,price,qty,cash:after,reason})=>{
@@ -43,9 +44,9 @@ function main() {
   const tape=rows.map(row=>({...row,bars:row.bars.map(([minute,open,high,low,close,volume])=>({minute,open,high,low,close,volume}))}));
   const days=plans=>tape.map((row,i)=>plans[i].plan?{...row,allow:plans[i].allow,r5:plans[i].plan}:{...row,missingDecision:true});
   // The days after the registration start with an empty account, so no trade of the look back reaches them.
-  console.log(JSON.stringify(Object.fromEntries(Object.entries(books).map(([id,{plans,forward}])=>{
-    const all=days(plans);
-    return [id,[...book(all.slice(0,forward)),...book(all.slice(forward))]];
+  console.log(JSON.stringify(Object.fromEntries(Object.entries(books).map(([id,{plans,forward,lines}])=>{
+    const all=days(plans), rules=lines?LINES:undefined;
+    return [id,[...book(all.slice(0,forward),rules),...book(all.slice(forward),rules)]];
   }))));
 }
 

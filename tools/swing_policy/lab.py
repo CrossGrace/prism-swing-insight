@@ -13,9 +13,9 @@ import shutil
 import subprocess
 
 from mi_service.store import KST, decode, digest, encode, instant, now
-from tools import db1
+from tools import db1, r5_lines_answers
 from tools.swing_events import CALENDAR
-from .contract import REFERENCE, STARTS, Failure, require
+from .contract import LINES, REFERENCE, STARTS, Failure, require
 from .store import lab_policies, transaction
 
 WIDTH, MEAN = 14, 200       # sessions of the average daily range and of the long average
@@ -150,10 +150,16 @@ def morning(state, ticker, day, prior):
     return row
 
 
-def decide(rules, ticker, market, state, i, prior):
+def decide(rules, ticker, market, state, i, prior, answers=None):
     """(what the engine may do that day, the same for the page). Everything here was known before the open."""
     days, sealed, prices = market
     day, average, saved, reason = days[i]['date'], width(days, sealed, prices, i), None, None
+    no_buy = ticker == CALENDAR['ticker'] and day in CALENDAR['noBuyDates']     # the live program holds new buys as well
+    if rules['distances'] == LINES:
+        plan = r5_lines_answers.plan(answers, ticker, day, instant(f"{day}T{days[i]['open']}:00+09:00"))
+        reason = 'NO_PLAN' if plan is None else 'AI_WAIT' if plan['action'] == 'NO_ENTRY' else 'NO_BUY_DATE' if no_buy else None
+        first, last = (100*(1-plan['prices'][n]/prior) for n in (0, -1)) if plan and plan['action'] == 'BUY' else (None, None)
+        return plan, dict(reason=reason, allow=reason is None, first=first, last=last, width=average)
     if rules['distances'] == 'ai':
         saved = morning(state, ticker, day, prior)
         reason = 'NO_PLAN' if saved is None else None if saved['allow'] else 'AI_WAIT'
@@ -164,8 +170,8 @@ def decide(rules, ticker, market, state, i, prior):
     plan = ladder(rules, average, saved and saved['plan'])
     if rules['ma200'] and not reason:
         reason = {None: 'NO_MEAN', False: 'BELOW_MEAN', True: None}[above_mean(days, sealed, prices, i)]
-    if ticker == CALENDAR['ticker'] and day in CALENDAR['noBuyDates']:
-        reason = reason or 'NO_BUY_DATE'    # the live program holds new buys on these days as well
+    if no_buy:
+        reason = reason or 'NO_BUY_DATE'
     return plan, dict(reason=reason, allow=reason is None, first=plan['levels'][0],
                       last=plan['levels'][4 if rules['sixthIsStop'] else 5], width=average)
 
@@ -200,8 +206,9 @@ def calculate(source, state, ticker, policies, at):
     for policy, registered in policies:
         rules, key, plans = policy['rules'], policy['id'], []
         shown[key] = []
+        answers = r5_lines_answers.read(state) if rules['distances'] == LINES else None
         for n, row in enumerate(rows):
-            plan, view = decide(rules, ticker, (days, sealed, prices), state, first+n, row['priorCompleteClose'])
+            plan, view = decide(rules, ticker, (days, sealed, prices), state, first+n, row['priorCompleteClose'], answers)
             plans.append(dict(allow=view['allow'], plan=plan))
             upcoming = None
             if rules['distances'] == 'range' and first+n+1 < len(days):
@@ -210,7 +217,7 @@ def calculate(source, state, ticker, policies, at):
             opened = instant(f"{row['date']}T{days[first+n]['open']}:00+09:00")
             shown[key].append(dict(date=row['date'], phase='forward' if opened > registered else 'lookback', plan=view,
                                    next=upcoming, gaps=row['gaps'], input=digest([row, plan, view])))
-        books[key] = dict(plans=plans, forward=next(
+        books[key] = dict(plans=plans, lines=rules['distances'] == LINES, forward=next(
             (n for n, d in enumerate(shown[key]) if d['phase'] == 'forward'), len(rows)))
     results = replay(rows, books) if rows and books else {}
     for key, bodies in shown.items():
