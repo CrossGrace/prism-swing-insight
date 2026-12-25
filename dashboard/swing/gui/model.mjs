@@ -523,6 +523,8 @@ export function liveView(run,now) {
   if(s.lastReconcile.ok===false) warnings.push('마지막 잔고 대조가 맞지 않습니다. 보유 수량이 실제와 다를 수 있습니다.');
 
   const prefix=kind==='practice'?'연습 ':'';
+  if(p.held && !older && s.buyBlocks?.includes('REBASED'))
+    warnings.push('증자나 분할이면 가진 주식의 수량, 평균과 손익이 실제와 다르게 보일 수 있습니다. 증권사 앱에서 확인하십시오.');
   if(s.unsold) warnings.push((kind==='practice'?'연습: ':'')+'팔기로 한 주식이 마감까지 다 팔리지 않았습니다. 다음 거래일에 이어서 팝니다.');
   const tile=(label,value,note='',tone='')=>view.tiles.push({label:prefix+label,value,note,tone});
   if(p.held===null) {
@@ -633,8 +635,10 @@ const ends=new Set(['HOLD_ONLY','EXITED','SELLING','DAY_LOSS','TOTAL_LOSS','DATE
 export const doneBuying=s=>!!s?.buyBlocks?.some(k=>ends.has(k));
 function buyStop(s) {
   if(s?.mode!=='LIVE' && s?.mode!=='DRY_RUN' || s.halt) return {tasks:[],calm:null,text:null,loss:null,any:false};
-  // A live record without the list cannot tell that buying is open.
-  const codes=s.buyBlocks?s.buyBlocks.filter(k=>k!=='NOT_ARMED' || s.armed===true):s.mode==='LIVE'?['MISSING']:[];
+  // A live record without the list cannot tell that buying is open. After a failed preflight the program starts without the approval
+  // of the day, only to manage held shares. That approval is fine, so the preflight alone is named.
+  const own=s.armed===true && !s.buyBlocks?.includes('PREFLIGHT');
+  const codes=s.buyBlocks?s.buyBlocks.filter(k=>k!=='NOT_ARMED' || own):s.mode==='LIVE'?['MISSING']:[];
   const found=Object.keys(buyStops).filter(k=>codes.includes(k)).map(k=>buyStops[k]);
   const tasks=found.filter(row=>row[1]), calm=found.find(row=>!row[1])?.[0]??null;
   const loss=lossStops[Object.keys(lossStops).find(k=>codes.includes(k))]??null;

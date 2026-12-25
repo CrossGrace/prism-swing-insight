@@ -732,6 +732,10 @@ test('a stop of the buys says why and what to do, a normal one stays calm, and a
     assert.match(view.mode.text,text);
     assert.deepEqual(view.warnings,[]);
   }
+  // Shares held over a moved base price: their count and average may be old, as the message on the phone says.
+  const moved=await card({buyBlocks:['REBASED'],position});
+  assert.match(moved.warnings.join(),/수량, 평균과 손익이 실제와 다르게.*증권사 앱에서 확인/);
+  assert.match(moved.mode.text,/^오늘 거래소 기준가가 어제 종가와 크게 다릅니다/);
   // The order of a stranger ends with the day. A halt tells its own reason.
   assert.deepEqual((await card({buyBlocks:['HOURS','FOREIGN_ORDER'],at:kst('15:31:00')},'15:32:00')).warnings,[]);
   const halted=await card({mode:'HALTED',armed:false,buyBlocks:['EXECUTOR_ERROR'],halt:{reason:'주문 상태 불명',at:kst('10:20:00')}});
@@ -1271,9 +1275,12 @@ test('without an approval no line promises an order, and a known reason is not t
   // The program knows that the morning check failed. Only a record that says nothing about it is odd.
   approval({});
   const refused=async buyBlocks=>{ await save(live({position,buyBlocks}),preflight({decision:'NO_GO'})); return (await load()).view; };
-  let day=await refused(['PREFLIGHT']);
-  assert.deepEqual([day.mode.text,day.warnings],['장전 점검을 통과하지 못해 오늘은 새로 사지 않습니다. 가진 주식은 계속 관리합니다.',[]]);
-  day=await refused([]);
+  // It then manages the shares without the approval of the day, and writes both codes although the approval is fine.
+  for(const codes of [['PREFLIGHT'],['NOT_ARMED','PREFLIGHT'],['NOT_ARMED','PREFLIGHT','HOURS']]) {
+    const {mode,warnings,todo}=await refused(codes);
+    assert.deepEqual([mode.text,warnings,todo.text],['장전 점검을 통과하지 못해 오늘은 새로 사지 않습니다. 가진 주식은 계속 관리합니다.',[],'아래에 색으로 표시한 항목을 확인하십시오.']);
+  }
+  const day=await refused([]);
   assert.match(day.warnings.join(),/사전점검이 통과로 확인되지 않습니다/);
   assert.match(day.mode.text,/확인하지 못했습니다/);
 });
