@@ -5,7 +5,7 @@ import {spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {documentStub,globals,page,settle} from './fixtures/fake-dom.mjs';
-import {goal,noteNumbers,picturePoints,reached,renderRecord,studyDetail,verdicts} from '../dashboard/swing/gui/research-record.mjs';
+import {goal,noteNumbers,picturePoints,reached,renderRecord,studyDetail,verdictName,verdicts} from '../dashboard/swing/gui/research-record.mjs';
 import {falls,lessons,rechecks} from '../dashboard/swing/gui/research-overview.mjs';
 import {studies} from '../dashboard/swing/gui/research-notes.mjs';
 import {details} from '../dashboard/swing/gui/research-details.mjs';
@@ -112,7 +112,10 @@ test('topic, verdict and words narrow the list together',t=>{
   assert.equal(cards().length,done.length);
   cards().forEach((card,i)=>{
     const [head,question,conclusion]=card.children;
-    assert.equal(head.children[0].textContent,done[i].verdict);
+    assert.equal(head.children[0].textContent,verdictName(done[i].verdict));
+    // A measurement never reads as a way to earn.
+    assert.equal(/이익을 내는 방법이 아닙니다/.test(card.textContent),done[i].verdict==='방법 확정');
+    assert.doesNotMatch(card.textContent,/방법 확정/);
     assert.equal(question.textContent,done[i].question);
     assert.equal(conclusion.textContent,done[i].conclusion);
     // A high yearly return of a rejected study gets no colour of success.
@@ -165,7 +168,7 @@ test('details are read when a study is opened, with the comparison first and gap
   for(const [id,result] of Object.entries(rechecks)) {
     const again=page();
     studyDetail(again.add,again.content,studies.find(row=>row.id===id),details[id]);
-    assert.ok(again.content.textContent.includes('다른 계산기로 다시 센 결과: '+result),id);
+    assert.ok(again.content.textContent.includes('별도의 계산으로 다시 센 결과: '+result),id);
   }
 });
 
