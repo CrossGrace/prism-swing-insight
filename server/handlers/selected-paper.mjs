@@ -8,6 +8,7 @@ import {lstat,readFile,readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {dailyMarks,sessionPrice} from '../../tools/selected_paper.mjs';
 import {POINT_A} from '../../dashboard/swing/policy-lab/runtime/point-a.mjs';
+import {paperLine} from '../../dashboard/swing/gui/model.mjs';
 import {micros} from '../../tools/point_b_cutoff.mjs';
 import {promisify} from 'node:util';
 
@@ -229,15 +230,12 @@ export async function changePaper(root,python,body){
   valid(out.policy===policy && out.ticker===ticker && out.mode==='PAPER_ONLY');
 }
 
-// The selected paper policy and its last result, for the list of symbols.
+// The selected paper policy and the result of its line, as the symbol page shows it, for the list of symbols.
 export async function paperSummary(root,ticker) {
-  if(!root || !tickers.includes(ticker))return null;
-  const dir=join(root,ticker,'forward');
-  try {
-    const {policy}=await record(join(dir,'selection.json'),ticker);
-    const {status,noPlan,book}=await result(dir,ticker,policy);
-    return {policy,status,noPlan:noPlan===true,net:book?.net??null,date:book?.date??null,start:book?.start??null};
-  }catch{return null;}
+  const paper=await paperState(root,ticker);
+  if(!paper)return null;
+  const {policy}=paper, {status,noPlan}=paper.items.find(row=>row.policy===policy), line=paperLine(paper);
+  return {policy,policies:line?.policies??[policy],status,noPlan:noPlan===true,net:line?.net??null,date:line?.date??null,start:line?.start??null};
 }
 
 // Read the original price-only turns, independently of the live selector.
