@@ -1,6 +1,6 @@
 import {actionNames,holdReturn,holdText,isArchived,lineName,paperLine,paperRuns,policyModelLabel,policyNotice,preferredPaperRuns,riskNames,selectionLoader} from './model.mjs';
-import {studies} from './research-notes.mjs';
 import {renderLab} from './lab-view.mjs';
+import {studies} from './research-notes.mjs';
 
 const unknown='미확인';
 const num=(n,unit='')=>Number.isFinite(n)?n.toLocaleString('ko-KR',{maximumFractionDigits:2})+unit:unknown;

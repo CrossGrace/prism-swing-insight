@@ -336,9 +336,9 @@ def test_ai_distances_exist_only_on_days_with_a_saved_plan(state, root):
     assert lab.run(root, AT, state)[0]['status'] == 'FAILED'
 
 
-def test_an_ex_dividend_day_without_a_daily_bar_uses_its_minutes(state, root):
+def test_a_day_without_a_confirmed_daily_bar_uses_its_minutes(state, root):
     seen = DAYS[10]+'T08:00:00.000000+00:00'
-    daily(state, SAMSUNG, DAYS[10], 102000, 98000, 100000, seen, flng_cls_code='02')
+    daily(state, SAMSUNG, DAYS[10], 102000, 98000, 100000, seen, flng_cls_code='01')
     lab.run(root, AT, state)
     # That day's two saved minutes are flat: a range of 0 instead of 4%.
     assert rows(root)[0][1]['plan']['width'] == pytest.approx(4*13/14)
