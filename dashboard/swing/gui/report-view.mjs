@@ -218,6 +218,21 @@ export function renderReport(ui,ticker) {
     charts.sizeCurve(ui,box,{curves:Object.entries(sizes).map(([id,points])=>({id,name:nameOf(id),points}))});
   });
 
+  question('잃을 위험을 똑같이 맞추면?',box=>{
+    const names={R7_HOLD:'R7 절반 + 늘 들고 있기',HOLD:'한 종목을 늘 들고 있기',R7_3:'R7을 세 종목에',HOLD_3:'세 종목을 늘 들고 있기',ETF:'코스피200 ETF 들고 있기'};
+    const {target}=report.sameRisk, rows=[...report.sameRisk[group]].sort((a,b)=>b.year-a.year).map(row=>({...row,name:names[row.id]??nameOf(row.id)}));
+    const best=rows[0], worst=rows.at(-1), early=least(rows,row=>row.first), late=least(rows,row=>-row.later);
+    // Only a policy has a colour of its own.
+    const drawn=rows.map(row=>({...row,id:main.includes(row.id)?row.id:null}));
+    lead(box,'1년 안에 10%를 잃고 멈출 확률이 모두 '+target+'%가 되도록 돈의 크기를 맞췄습니다. 보통의 1년이 가장 나은 것은 ‘'+best.name+'’('+signed(best.year)+'), 가장 나쁜 것은 ‘'+worst.name+'’('+signed(worst.year)+')입니다.');
+    charts.compare(ui,box,{rows:drawn,value:row=>row.year,show:signed,label:'보통의 1년'});
+    lead(box,'하지만 순서는 시기에 따라 바뀝니다. 2021~2023년에 끝난 해만 보면 '+rows.length+'가지 가운데 '+rows.filter(row=>row.first<0).length+'가지가 손실이고 가장 나쁜 것은 ‘'+early.name+'’입니다.'+
+      (['HOLD','HOLD_3','ETF'].includes(late.id)?' 2024년 뒤의 상승에서는 오래 들고 있는 쪽이 앞섰습니다.':''));
+    // The unit is in the title: with a % sign the longest number does not fit on a phone.
+    charts.pairs(ui,box,{rows:drawn.map(row=>({id:row.id,name:row.name,a:row.first,b:row.later})),from:'2021~2023년에 끝난 해',to:'2024년부터 시작한 해',unit:'',label:'보통의 1년(%)'});
+    add(box,'small','지금 승인하실 수 있는 것은 R5와 R7뿐입니다. 나머지는 재어 보기만 했고 주문 프로그램에 없습니다. ETF는 가격이 하나뿐이라 운이 크게 섞인 값입니다.');
+  });
+
   question('언제 시작하느냐에 따라 다를까?',(box,d)=>{
     const span=(id,key)=>{ const values=d[id][key].filter(known); return [Math.min(...values),Math.max(...values)]; };
     lead(box,'크게 다릅니다. 시작한 달에 따라 멈출 확률의 가장 낮은 값과 가장 높은 값은 '+each(three,id=>span(id,'hitByStart').map(share).join('~'))+'입니다.');

@@ -108,6 +108,33 @@ test('best and worst agree with the data, and what reads the same is marked the 
   assert.deepEqual(of(2,2,2),[null,null,null]);
 });
 
+test('at the same risk all seven ways are drawn, and the words follow the numbers',async t=>{
+  const {group,named}=await draw(t);
+  const box=()=>named('rp-question').find(el=>el.children[0].textContent==='잃을 위험을 똑같이 맞추면?');
+  const names=()=>box().all().filter(el=>/^rc-name/.test(el.attrs.class??'')).map(el=>el.textContent);
+  const held=/오래 들고 있는 쪽이 앞섰습니다/, [first,second]=report.groups;
+  for(const row of [second,first]) {
+    group(row);
+    const seen=names(), text=box().textContent;
+    assert.equal(seen.length,14);
+    assert.equal(new Set(seen).size,7);
+    assert.deepEqual(seen.slice(0,7),seen.slice(7));
+    assert.deepEqual([seen[0],seen[6]],['코스피200 ETF 들고 있기','R5']);
+    assert.match(text,/모두 10%가 되도록.*가장 나은 것은 ‘코스피200 ETF 들고 있기’\(\+3%\), 가장 나쁜 것은 ‘R5’\(-2\.\d%\)/);
+    assert.match(text,/7가지 가운데 7가지가 손실이고 가장 나쁜 것은 ‘코스피200 ETF 들고 있기’입니다/);
+    assert.match(text,held);
+    assert.doesNotMatch(text,/undefined|NaN|null|미확인/);
+    assert.deepEqual([...new Set(box().all().map(el=>el.attrs['data-id']).filter(Boolean))].sort(),['R5','R7']);
+  }
+  // Made up: R7 is the best of the later years, and one way did not lose in the early ones.
+  const real=report.sameRisk[second.id];
+  t.after(()=>{ report.sameRisk[second.id]=real; });
+  report.sameRisk[second.id]=real.map(row=>row.id==='R7'?{...row,first:1,later:50}:row);
+  group(second);
+  assert.match(box().textContent,/7가지 가운데 6가지가 손실/);
+  assert.doesNotMatch(box().textContent,held);
+});
+
 test('a measure explains itself on a tap and stays open when the group changes',async t=>{
   const {all,press,group}=await draw(t), note=()=>all('small').find(el=>el.textContent===measures[0].note);
   assert.equal(note().hidden,true);
