@@ -157,7 +157,7 @@ const rules={s1:'S1은 매수 보류 의견에도 지정가 매수를 허용합�
 // For reference only: no rule and no answer of the AI reads these filings.
 const filingKinds={news:'회사 소식',bad:'회사 소식 · 주의할 내용',routine:'일상 공시'};
 function recentFilings({add,panel},data) {
-  const box=panel('지난 거래일 뒤 회사 공시'), f=data.filings, dot=date=>date.slice(5).replace('-','.');
+  const box=panel('지난 거래일 뒤 회사 공시'), f=data.filings, short=date=>date.slice(5).replace('-','/'), most=10;
   const checked=f && new Date(Date.parse(f.checked)+32400000).toISOString().slice(0,10);
   // A check from before that day says nothing about the days after it.
   if(!f || !f.rows.length && checked<f.since) add(box,'p','회사 공시를 확인하지 못했습니다.','run-info');
@@ -165,16 +165,17 @@ function recentFilings({add,panel},data) {
     (checked<data.today?'마지막 확인':'지금')+'까지 새 공시가 없습니다.');
   else {
     const list=add(box,'ul',null,'sym-list');
-    for(const r of f.rows) {
+    for(const r of f.rows.slice(0,most)) {
       const item=add(list,'li');
       Object.assign(add(item,'a',r.title),{href:r.link,target:'_blank',rel:'noopener noreferrer'});
-      add(item,'small',dot(r.date)+' · '+(filingKinds[r.kind]??unknown));
+      add(item,'small',short(r.date)+' · '+(filingKinds[r.kind]??unknown));
     }
+    if(f.rows.length>most) add(box,'small','이 밖에 '+(f.rows.length-most)+'건이 더 있습니다.');
     if(f.rows.some(r=>r.kind==='news' || r.kind==='bad'))
       add(box,'p','과거 시험에서 회사 소식 다음 날의 급락은 소식 없는 급락보다 하루 뒤 0.8%포인트 나빴습니다. 참고만 하며 매수와 매도 규칙은 바뀌지 않습니다.');
   }
   if(f) add(box,'small',(checked<data.today && tradingDay({calendar:data.calendar},data.today)?'오늘 아침 확인 전입니다. ':'')+
-    '금융감독원 DART · 마지막 확인 '+dot(checked)+' '+kst(f.checked)+' · 임원과 대주주의 지분 보고는 뺐습니다.');
+    '금융감독원 DART · 마지막 확인 '+short(checked)+' '+kst(f.checked)+' · 임원과 대주주의 지분 보고는 뺐습니다.');
 }
 
 // 010060 has the plan of three sessions and the 08:40 check. The other symbols have one answer a day.

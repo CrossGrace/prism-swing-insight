@@ -120,5 +120,5 @@ test('the decision page gets the filings since the last trading day, over a holi
   for(let i=10;i<22;i++) file('202612280001'+i,'분기보고서');
   db.close();
   const many=(await recentFilings(root,'005930',since,now)).rows;
-  assert.deepEqual([many.length,many[0].link.slice(-14)],[10,'20261228000121']);
+  assert.deepEqual([many.length,many[0].link.slice(-14)],[15,'20261228000121']);
 });

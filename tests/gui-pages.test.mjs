@@ -266,14 +266,17 @@ test('filings since the last trading day stand between today and the past, and u
   const page=show([]), box=page.children[1];
   assert.deepEqual(page.children.slice(0,3).map(el=>el.children[0].textContent),['오늘의 결정 · 12/22','지난 거래일 뒤 회사 공시','지난 결정']);
   assert.match(box.shown,/12월 21일부터 지금까지 새 공시가 없습니다\./);
-  assert.match(box.shown,/DART · 마지막 확인 12\.22 07:48 · 임원과 대주주의 지분 보고는 뺐습니다\./);
+  assert.match(box.shown,/DART · 마지막 확인 12\/22 07:48 · 임원과 대주주의 지분 보고는 뺐습니다\./);
   assert.doesNotMatch(box.shown,/확인 전입니다|0\.8%/);
   const news=show([row('news','가나 계약'),row('bad','다라 소송'),row('routine','마바 보고')]).children[1];
-  assert.match(news.shown,/가나 계약.*12\.22 · 회사 소식.*다라 소송.*12\.22 · 회사 소식 · 주의할 내용.*마바 보고.*12\.22 · 일상 공시/s);
+  assert.match(news.shown,/가나 계약.*12\/22 · 회사 소식.*다라 소송.*12\/22 · 회사 소식 · 주의할 내용.*마바 보고.*12\/22 · 일상 공시/s);
   assert.match(news.shown,warning);
   assert.equal(news.all().find(el=>el.tag==='a').href,'https://dart.fss.or.kr/x');
   assert.match(show([row('bad','다라 소송')]).children[1].shown,warning);
   assert.doesNotMatch(show([row('routine','마바 보고')]).children[1].shown,/0\.8%/);
+  // Ten are listed. The rest is counted, and still decides whether the sentence about news is shown.
+  const many=show([...Array.from({length:12},(_,i)=>row('routine','보고 '+(i+1))),row('news','가나 계약')]).children[1];
+  assert.deepEqual([many.all().filter(el=>el.tag==='li').length,/이 밖에 3건이 더 있습니다\./.test(many.shown),warning.test(many.shown),/가나 계약/.test(many.shown)],[10,true,true,false]);
   // A check from before today: said on a trading day, and an empty list is told up to that check only.
   const late='2026-12-21T19:08:00+09:00';
   assert.match(show([],late).children[1].shown,/마지막 확인까지 새 공시가 없습니다\..*오늘 아침 확인 전입니다\. 금융감독원/s);

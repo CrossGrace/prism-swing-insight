@@ -88,5 +88,5 @@ export async function companyFilings(watchRoot,ticker,now=Date.now()) {
 // The filings dated from the last trading day on, for the decision page. Null when that day or the store is unknown.
 export async function recentFilings(watchRoot,ticker,since,now=Date.now()) {
   const all=since?await companyFilings(watchRoot,ticker,now):null;
-  return all && {since,checked:all.checked,rows:all.filings.filter(r=>r.date>=since).slice(0,10).map(r=>({...r,kind:filingKind(r.title)}))};
+  return all && {since,checked:all.checked,rows:all.filings.filter(r=>r.date>=since).map(r=>({...r,kind:filingKind(r.title)}))};
 }
