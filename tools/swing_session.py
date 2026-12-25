@@ -144,6 +144,8 @@ def main(job):
         return preflight_window(stop)
     if job == 'monitor':
         from tools import swing_alert, swing_events, watch_prices
+        from tools.swing_daily import complete
+        complete(swing_alert.LIVE, now)
         store = watch_prices.Store(watch_prices.HOME/'market')
         faults = swing_alert.faults(now)
         if swing_events.review_due(store.cal.sessions, session['date']):

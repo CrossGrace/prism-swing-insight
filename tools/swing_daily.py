@@ -2,9 +2,14 @@
 from collections import Counter
 from datetime import datetime
 
-from tools.swing_live_ledger import State, apply, read_lines
+from tools import selected_paper
+from tools.swing_live_ledger import State, apply, control, read_lines
 from tools.swing_live_policy import minutes
+from tools.swing_paper_diff import minute, paper_diff, without
 from tools.pointb_local import save
+
+PAPER = selected_paper.HOME/'010060'/'forward'
+UNSEEN = ('프로그램 수정과 배포', '사람이 지켜본 일', '실행기를 다시 시작한 사람')     # no record says it
 
 
 def reconciliation(rows):
@@ -91,11 +96,102 @@ def summarize(events, session, torn):
     return dict(state='COMPLETE' if ok else 'REVIEW', expected=len(wanted), books=reports)
 
 
-def report(root, session, at):
+def by_hand(folder, rows, opened):
+    """What people did on this day as far as a record shows it: (time, step)."""
+    day, found = folder.name, []
+
+    def record(path, name, key='at'):
+        data = control(path)
+        if data and str(data.get(key)).startswith(day):
+            found.append((data[key], name(data)))
+    # The scheduled preparation writes the standing approval that it used. Without one a person typed the phrase.
+    for path in folder.glob('arm*.json'):
+        record(path, lambda a: None if 'standing' in a else '당일 승인 입력')
+    for path in folder.parent.glob('standing*.json'):
+        record(path, lambda a: '상시 승인 입력')
+    record(folder.parent/'approval-status.json', lambda a: dict(
+        REVOKED='승인 해제', KILL_SWITCH='비상 정지', REVIEWED='정지 확인 입력').get(a.get('reason')), 'revokedAt')
+    # The scheduled preflight ends at the open.
+    record(folder/'preflight.json', lambda p: '장중 최종 점검' if minute(p['at']) >= opened else None)
+    for e in rows:
+        found.append((e['at'], '비상 정지' if e['type'] == 'halt' and e['reason'] == 'KILL_SWITCH' else
+                      '정지 확인 입력' if e['type'] == 'reviewed' else
+                      '프로그램 밖에서 취소' if e['type'] == 'closed' and e.get('reason') == 'EXTERNAL' else None))
+    # A kill switch and a review are in both records.
+    return [dict(time=time, step=step) for time, step in sorted({(at[11:16], step) for at, step in found if step})]
+
+
+def share(folder, rows, opened):
+    """How much of the day the program did by itself. What no record shows stays unknown and is named."""
+    rows = [e for e in rows if e['book'].startswith('LIVE/')]
+    kinds = Counter(e['type'] for e in rows)
+    orders = {(e['book'], e['id']) for e in rows if e['type'] == 'intent'}-{
+        (e['book'], e['id']) for e in rows if e['type'] == 'closed' and e['state'] == 'not_submitted'}
+    cancels = {(e['book'], e['id']) for e in rows if e['type'] == 'cancel_intent'}
+    matched = {e['book']: e['ok'] for e in rows if e['type'] == 'reconcile'}      # the last answer of each book
+    foreign = any('FOREIGN_ORDER' in e['problems'] for e in rows if e['type'] == 'reconcile')
+    # The ledger notes that somebody else's order rests at the broker, but not how many there were.
+    known = not foreign and bool(matched) and all(ok is True for ok in matched.values())
+    hand = by_hand(folder, rows, opened)
+    done = len(orders)+len(cancels)
+    if foreign:
+        text = f'프로그램이 낸 주문은 {len(orders)}건입니다. 다른 주문도 있었으나 건수는 기록에 없습니다'
+    elif not known:
+        text = f'프로그램이 낸 주문은 {len(orders)}건입니다. 다른 주문이 있었는지는 확인하지 못했습니다'
+    else:
+        text = f'주문 {len(orders)}건을 모두 프로그램이 냈습니다' if orders else '주문 없음'
+    return dict(orders=len(orders), cancels=len(cancels), otherOrders=0 if known else None, hand=hand,
+                percent=100*done//(done+len(hand)) if orders and known else None, summary=text,
+                restarts=kinds['restart'], lateStarts=sum(e['type'] == 'session' and not e['beforeOpen'] for e in rows),
+                unseen=list(UNSEEN))
+
+
+def judged(work, unknown):
+    """A record that does not add up leaves that part unknown. It never stops the close report or the monitor."""
+    try:
+        return work()
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, StopIteration, ZeroDivisionError) as exc:
+        print('unreadable', type(exc).__name__)
+        return unknown
+
+
+def additions(folder, opened, paper):
+    """The two parts that this file adds to the reconciliation evidence."""
+    rows, torn = read_lines(folder/'events.jsonl')
+    lost = without('UNKNOWN')
+    if torn or [e['seq'] for e in rows] != list(range(1, len(rows)+1)):
+        return dict(share=None, paperDiff=lost)
+    return dict(share=judged(lambda: share(folder, rows, opened), None),
+                paperDiff=judged(lambda: paper_diff(folder, rows, paper), lost))
+
+
+def compared(data):
+    return data.get('paperDiff', {}).get('state', 'PENDING') != 'PENDING'
+
+
+def report(root, session, at, paper=PAPER):
     folder = root/session['date']
     rows, torn = read_lines(folder/'events.jsonl')
-    data = summarize(rows, session, torn)
-    save(folder/'daily.json', dict(data, date=session['date'], at=at.isoformat()))
+    data = dict(summarize(rows, session, torn), date=session['date'], at=at.isoformat(),
+                **additions(folder, minutes(session)[0], paper))
+    old = control(folder/'daily.json') or {}
+    if compared(old):
+        data.update({k: old[k] for k in ('paperDiff', 'comparedAt') if k in old})
+    save(folder/'daily.json', data)
     print(session['date'], data['state'])
     # A saved report requiring review is delivered separately by the alert monitor.
     return int(data['state'] == 'MISSING')
+
+
+def finish(path, at, paper):
+    data = control(path)
+    if data and data.get('date') == path.parent.name and not compared(data):
+        more = additions(path.parent, 540, paper)
+        if compared(more):
+            save(path, {'share': more['share'], **data, 'paperDiff': more['paperDiff'], 'comparedAt': at.isoformat()})
+
+
+def complete(root, at, paper=PAPER):
+    """The paper book closes after the 15:42 report. Add the comparison then, and never write a finished one again."""
+    for path in sorted(root.glob('20[0-9][0-9]-*/daily.json'), reverse=True)[:10]:
+        judged(lambda: finish(path, at, paper), None)

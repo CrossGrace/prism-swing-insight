@@ -592,9 +592,13 @@ def daily_review(at):
         return {}
     except (OSError, ValueError):
         return {'daily.read': 'OCI 마감 보고를 읽지 못했습니다.'}
-    if data.get('date') == at.date().isoformat() and data.get('state') == 'REVIEW':
-        return {'daily.review': 'OCI 마감 보고에 확인할 항목이 있습니다. 잔고와 주문 기록을 확인하십시오.'}
-    return {}
+    if data.get('date') != at.date().isoformat():
+        return {}
+    lines = ['OCI 마감 보고에 확인할 항목이 있습니다. 잔고와 주문 기록을 확인하십시오.'] if data.get('state') == 'REVIEW' else []
+    difference = data.get('paperDiff') or {}
+    if difference.get('attention') is True:
+        lines.append('OCI 모의와 실제가 다릅니다. '+clean(str(difference.get('summary'))[:120])+'.')
+    return {'daily.review': '\n'.join(lines)} if lines else {}
 
 
 def faults(at):

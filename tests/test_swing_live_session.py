@@ -112,9 +112,10 @@ def test_retry_only_preparation_read_failure(monkeypatch, code, start, expected)
     assert calls == [at(start)+timedelta(minutes=i) for i in range(expected)]
 
 
-def test_monitor_after_close_skips_intraday_services(monkeypatch):
+def test_monitor_after_close_skips_intraday_services(monkeypatch, tmp_path):
     from types import SimpleNamespace
     from tools import swing_alert, swing_health, swing_events, watch_prices
+    monkeypatch.setattr(swing_alert, 'LIVE', tmp_path)      # the monitor also completes the close reports in it
     install_clock(monkeypatch, at('23:59'))
     session = dict(date='2027-01-04', open='09:00', close='15:30')
     monkeypatch.setattr(swing_health, 'calendar_info', lambda _: (None, session, None))
