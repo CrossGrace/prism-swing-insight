@@ -121,8 +121,9 @@ test('at the same risk all seven ways are drawn, and the words follow the number
     assert.deepEqual(seen.slice(0,7),seen.slice(7));
     assert.deepEqual([seen[0],seen[6]],['코스피200 ETF 들고 있기','R5']);
     assert.match(text,/모두 10%가 되도록.*가장 나은 것은 ‘코스피200 ETF 들고 있기’\(\+3%\), 가장 나쁜 것은 ‘R5’\(-2\.\d%\)/);
-    assert.match(text,/7가지 가운데 7가지가 손실이고 가장 나쁜 것은 ‘코스피200 ETF 들고 있기’입니다/);
+    assert.match(text,/7가지 모두 손실이고 가장 나쁜 것은 ‘코스피200 ETF 들고 있기’입니다/);
     assert.match(text,held);
+    assert.match(text,/몫은 코스피200 ETF 38%, R7 2\d%, R5 \d\d%입니다.*보통의 1년은 코스피200 ETF \+4\.4%, R7 [+-]0\.\d%, R5 -(1|0\.9)%가 됩니다/);
     assert.doesNotMatch(text,/undefined|NaN|null|미확인/);
     assert.deepEqual([...new Set(box().all().map(el=>el.attrs['data-id']).filter(Boolean))].sort(),['R5','R7']);
   }
