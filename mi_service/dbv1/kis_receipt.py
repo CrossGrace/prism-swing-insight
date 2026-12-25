@@ -10,6 +10,8 @@ from .intake import FIELDS, candle, preserve
 
 SYMBOL = '010060'
 WIRE = ('stck_oprc','stck_hgpr','stck_lwpr','stck_clpr','acml_vol')
+# KIS flng_cls_code: ordinary, year-end ex-dividend and interim ex-dividend days. Prices are real, unadjusted trades.
+TRADED = ('00','02','05')
 
 
 def _page(root, page, pins, now):
@@ -48,7 +50,7 @@ def _rows(store, rec, requested, seen, body):
         check(d.replace('-','')==raw['stck_bsop_date'] and rec['start']<=d<=rec['end']
               and d not in dates, 'SESSION_DATE')
         dates.add(d)
-        check(raw['flng_cls_code'] in ('00','02')
+        check(raw['flng_cls_code'] in TRADED
               and (raw['prtt_rate'],raw['mod_yn'],raw.get('revl_issu_reas',''))==('0.00','N','')
               and all(isinstance(raw[k],str) and raw[k].isascii() and raw[k].isdigit()
                       and 0 < len(raw[k]) <= 20 and int(raw[k]) > 0 for k in WIRE), 'UNCONFIRMED')
@@ -56,12 +58,7 @@ def _rows(store, rec, requested, seen, body):
         item = dict(symbol=SYMBOL, interval='1d', basis='unadjusted', date=d,
                     revision=digest([digest(raw),seen]), confirmed=True, status='traded',
                     **dict(zip(FIELDS, (raw[k] for k in WIRE))))
-        # Validate the calendar and prices even when the row will be withheld.
-        row = candle(store, item, {'symbols':[SYMBOL]}, requested)
-        if raw['flng_cls_code']=='02':
-            # A dated, price-free revision prevents fallback to an older quote.
-            row = (*row[:6], None, 0)
-        yield raw, row
+        yield raw, candle(store, item, {'symbols':[SYMBOL]}, requested)
 
 
 def import_page(store, directory, page):
@@ -78,7 +75,9 @@ def _import(store, db, directory, page, cutoff):
     started = store.clock()
     try:
         pin, rec, requested, seen, body, wire = _page(Path(directory), page, pins, started)
-        rows = list(_rows(store, rec, requested, seen, body))
+        # Nothing else confirms an old flagged day. A dated, price-free revision prevents fallback to an older quote.
+        rows = [(raw, (*row[:6], None, 0) if raw['flng_cls_code']=='02' else row)
+                for raw,row in _rows(store, rec, requested, seen, body)]
         # A backfill can arrive later. Limit bar ends without moving receipt or write clocks.
         check(cutoff is None or all(row[3] <= cutoff for _,row in rows), 'RECEIPT_CUTOFF')
     except (KeyError,TypeError,ValueError,OSError,AttributeError) as exc:
