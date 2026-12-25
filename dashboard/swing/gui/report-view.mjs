@@ -98,12 +98,13 @@ export function renderReport(ui,ticker) {
   add(when,'span',day(asOf)+' 기준');
   add(head,'h2',headline);
   live(add(head,'div'),(box,d)=>{
-    const {swing,steady}=report, {R5,R7}=steady.always, {name,range}=swing.now[0], times=range/swing.typical, both=nameOf('R5')+' → '+nameOf('R7');
+    const {swing,choices:{rows}}=report, {name,range}=swing.now[0], times=range/swing.typical, both=nameOf('R5')+' → '+nameOf('R7');
+    const [R5,R7]=['R5','R7'].map(id=>choiceMeasures[0].show(rows.find(row=>row.id===id)?.hit));
     add(box,'p',summary(d));
     add(box,'p','이 숫자는 코스피 종목 평균입니다. '+name+'는 하루에 보통 '+pct(range)+' 움직여 평균 종목('+pct(swing.typical)+')의 '+(times>=1.75 && times<=2.25?'두 배쯤':one(times)+'배')+
-      ' 흔들립니다. 지난 1년 내내 그만큼 흔들린 종목만 재면 멈출 확률은 R5 '+share(R5[0])+', R7 '+share(R7[0])+'입니다. 돈을 줄이면 낮아집니다. 아래 ‘고르실 수 있는 네 가지’에서 견주어 보십시오.');
+      ' 흔들립니다. 지난 1년 내내 그만큼 흔들린 종목만 재면 멈출 확률은 R5 '+R5+', R7 '+R7+'입니다. 매수 간격을 어떻게 정하느냐에 따라 크게 달라지고, 돈을 줄이면 낮아집니다. 아래 ‘고르실 수 있는 네 가지’에서 견주어 보십시오.');
     tiles(box,[['1년 안에 10%를 잃고 멈출 확률',share(d.R5.hit)+' → '+share(d.R7.hit),both+' · 종목 평균'],
-      ['OCI처럼 흔들려 온 종목이면',share(R5[0])+' → '+share(R7[0]),both],
+      ['OCI처럼 흔들려 온 종목이면',R5+' → '+R7,both],
       ['끝난 연구',done.length+'건','돈을 번다고 확인된 것 '+passed+'건'],['다음 결정',nextChoice,'']]);
   });
 
@@ -299,7 +300,7 @@ export function renderReport(ui,ticker) {
     add(box,'small','1년 내내 흔들린 종목은 시작하기 전 246거래일의 평균 변동폭이 '+steady.limit+'% 이상인 종목으로, 계좌 '+one(always.accounts)+'개와 종목 '+one(always.stocks)+
       '개입니다. 큰 회사부터 작은 회사까지 세 묶음을 합쳤습니다. 확인에만 쓴 작은 회사들만 보아도 '+pct(unused.always.R7[0])+'와 '+pct(unused.lately.R7[0])+'로 같은 모습이었습니다.');
     add(box,'small','변동폭은 (고가-저가)를 종가로 나눈 값의 최근 14거래일 평균이고, '+day(swing.asOf)+' 기준입니다. 삼성전자는 '+pct(now.find(row=>row.name==='삼성전자')?.range)+
-      '입니다. 1년 동안에는 흔들림이 줄어드는 때가 많아, 여섯째 가격에서 실제로 잃은 돈의 평균은 '+pct(stopCost.typical)+'와 '+pct(stopCost.here)+'였습니다. 실전의 간격은 AI가 정하므로 조금 다릅니다. 첫 그림에서 '+oci+'가 있는 칸의 계좌는 '+one(accounts[here])+'개, 종목은 '+one(stocks[here])+'개라 다른 그림보다 적습니다.');
+      '입니다. 1년 동안에는 흔들림이 줄어드는 때가 많아, 여섯째 가격에서 실제로 잃은 돈의 평균은 '+pct(stopCost.typical)+'와 '+pct(stopCost.here)+'였습니다. 여기는 모두 계산식 간격으로 잰 값입니다. AI가 정한 간격으로 잰 값은 ‘고르실 수 있는 네 가지’에 있습니다. 첫 그림에서 '+oci+'가 있는 칸의 계좌는 '+one(accounts[here])+'개, 종목은 '+one(stocks[here])+'개라 다른 그림보다 적습니다.');
   });
 
   question('잃을 위험을 똑같이 맞추면?',(box,d)=>{

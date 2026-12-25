@@ -231,7 +231,7 @@ test('at the same risk all seven ways are drawn, and the words follow the number
 });
 
 test('a stock that has swung as much as OCI all year: the head and the question say its numbers, whichever group is chosen',async t=>{
-  const {content,group,named}=await draw(t), {steady,swing}=report, {always,lately,unused}=steady, whole=n=>Math.round(n)+'%', each=(rows,at)=>rows.map(row=>row[at]+'%');
+  const {content,group,named}=await draw(t), {steady,swing}=report, {always,lately,unused}=steady, each=(rows,at)=>rows.map(row=>row[at]+'%');
   const box=()=>named('rp-question').find(el=>el.children[0].textContent==='많이 흔들리는 종목이면?');
   // More money is more risk, whole shares are less, and the stocks that always swung are the riskier ones: also in the stocks used only to check it.
   for(const at of [0,1]) assert.ok(always.R7[at]>always.R7_75[at] && always.R7_75[at]>always.R7_50[at] && always.R7[at]>lately.R7[at] && unused.always.R7[at]>unused.lately.R7[at]);
@@ -241,7 +241,8 @@ test('a stock that has swung as much as OCI all year: the head and the question 
     group(row);
     const d=swing[row.id], head=content.children[0].textContent, text=box().textContent, sizes=[always.R7,always.R7_75,always.R7_50];
     assert.match(head,/두 배쯤 흔들립니다/);
-    assert.ok(head.includes('멈출 확률은 R5 '+whole(always.R5[0])+', R7 '+whole(always.R7[0])+'입니다. 돈을 줄이면 낮아집니다. 아래 ‘고르실 수 있는 네 가지’에서') && head.includes(whole(always.R5[0])+' → '+whole(always.R7[0])));
+    // The head says the same range as the four choices below it.
+    assert.ok(head.includes('멈출 확률은 R5 22~46%, R7 7~28%입니다.') && /22~46% → 7~28%\s*R5 → R7/.test(head));
     for(const part of [swing.fullStop.here+'%쯤입니다','1년 내내 흔들린 종목이 '+always.R7[0]+'%, 요즘에만 흔들리는 종목이 '+lately.R7[0]+'%입니다','7월 10일까지 1년 동안 하루 평균 '+steady.oci.range+'% 움직여','정한 돈을 모두 쓰면 '+always.R7[0]+'%, 4분의 3만 쓰면 '+always.R7_75[0]+'%, 절반만 쓰면 '+always.R7_50[0]+'%입니다',
       '계좌의 '+steady.lot+'%라면 차례로 '+each(sizes,1).join(', ')+'입니다','보통의 1년은 차례로 '+steady.year.map(n=>n+'%').join(', ')+'였습니다','확인에만 쓴 작은 회사들만 보아도 '+unused.always.R7[0]+'%와 '+unused.lately.R7[0]+'%로',d.stopCost.typical+'%와 '+d.stopCost.here+'%였습니다','계좌는 '+d.accounts[swing.here]+'개, 종목은 '+d.stocks[swing.here]+'개라'])
       assert.ok(text.includes(part),part);
