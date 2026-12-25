@@ -481,8 +481,8 @@ class Executor:
     def waits_for_auction(self, now=None):
         """R6: the last day of these shares is sold in the closing auction, from 15:10 on. A stop never waits for it."""
         s, now = self.s, now or self.clock()
-        if (not s.position or s.position.get('r5', {}).get('policy') != R6 or s.exit not in (None, 'TIME')
-                or not self.close-20 <= now.hour*60+now.minute < self.close):
+        if (not self.close-20 <= now.hour*60+now.minute < self.close or not s.position
+                or s.position.get('r5', {}).get('policy') != R6 or s.exit not in (None, 'TIME')):
             return False
         lv = self.levels(s)
         return lv['lastDay'] and not lv['atOpen']
