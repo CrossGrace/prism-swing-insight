@@ -1220,7 +1220,8 @@ class Executor:
                              state='cancelling' if o.cancel else o.state) for o in s.open()],
             pnl=self.pnl(self.mark(q, now)) if self.s.session else dict.fromkeys(('realized', 'unrealized', 'day', 'total')),
             limits=dict(dayLoss=cap and cap*self.cfg.day_loss_pct/100, totalLoss=base and base*self.cfg.total_loss_pct/100,
-                        hit='TOTAL' if 'TOTAL' in s.hits else 'DAY' if 'DAY' in s.hits else None),
+                        # The day limit of the last session is over. Only the total one still holds before today's session.
+                        hit='TOTAL' if 'TOTAL' in s.hits else 'DAY' if 'DAY' in self.s.hits else None),
             unsold=bool(self.s.ended and self.due()),
             halt=halt and dict(reason=label+HALTS[halt['reason']], at=halt['at']),
             lastReconcile=dict(at=self.checked and self.checked.isoformat(), ok=self.ok,

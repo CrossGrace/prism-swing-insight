@@ -91,6 +91,17 @@ def test_a_check_that_never_passes_manages_only_from_a_minute_before_the_open(r5
     assert session(rows) == (one.opened-MINUTE, 'CARRY_ONLY') and not sent(rows, BUY) and one.ex.ok is True
 
 
+@pytest.mark.parametrize('hit,told', [('DAY', None), ('TOTAL', 'TOTAL')])
+def test_the_day_limit_of_yesterday_is_not_told_as_todays_while_it_waits(r5_market, monkeypatch, hit, told):  # noqa: F811
+    one = Morning(r5_market, monkeypatch, '2026-12-24')
+    live.Ledger(r5_market.cfg.root/FIRST, one.ex.ledger.book, r5_market.clock).log('limit', hit=hit)
+    one.ex = restart(r5_market, one.ex)
+    one.run(one.opened-8*MINUTE)
+    status = control(one.ex.folder/'status.json')
+    assert not one.ex.s.session and hit in one.ex.carried.hits and status['position']['qty'] == one.held
+    assert status['limits']['hit'] == told
+
+
 @pytest.mark.parametrize('case', ['amount', 'qty', 'system', 'halt', 'account'])
 def test_only_a_failed_check_is_waited_for(r5_market, monkeypatch, case):  # noqa: F811
     one = Morning(r5_market, monkeypatch, '2026-12-24')
