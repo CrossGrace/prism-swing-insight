@@ -727,7 +727,7 @@ test('a stop of the buys says why and what to do, a normal one stays calm, and a
   for(const buyBlocks of [[],['HOURS'],['PREFLIGHT'],['DECISION'],['HOURS','PREFLIGHT','DECISION']])
     assert.deepEqual([(await card({buyBlocks})).warnings,(await card({buyBlocks})).mode.text],[[],'실제 돈으로 주문할 수 있는 상태입니다.']);
   for(const [code,text] of [['DATE',/새로 사지 않기로 정한 날/],['EXITED',/모두 팔아/],['SELLING',/파는 중/],['REVIEWED',/정지를 확인하고 푼 날/],
-    ['MA200',/200일 평균보다 높지 않아/],['HOLD_ONLY',/열 번째 거래일이 되어 더 사지 않고/]]) {
+    ['REBASED',/^오늘 거래소 기준가가 어제 종가와 크게 다릅니다\(증자·분할 가능\)\. 새로 사지 않습니다\./],['MA200',/200일 평균보다 높지 않아/],['HOLD_ONLY',/열 번째 거래일이 되어 더 사지 않고/]]) {
     const view=await card({buyBlocks:[code]});
     assert.match(view.mode.text,text);
     assert.deepEqual(view.warnings,[]);
@@ -745,7 +745,7 @@ test('a reader without amounts hears why buying stopped, and gets fixed words on
   const {env,save,read}=liveFiles(t);
   t.mock.method(Date,'now',()=>now);
   const words=new Set(('NOT_ARMED PREFLIGHT SYSTEM APPROVAL_ERROR UNTRACKED_FILES DECISION DAY_LOSS TOTAL_LOSS EXECUTOR_ERROR REVIEWED '+
-    'DATE BUY_REJECTED FOREIGN_ORDER HOURS PNL_UNKNOWN PRIVATE UNKNOWN').split(' '));
+    'REBASED DATE BUY_REJECTED FOREIGN_ORDER HOURS PNL_UNKNOWN PRIVATE UNKNOWN').split(' '));
   const seen=async(change,trusted=false)=>{
     await save(live({position:{qty:7319,avg:187654,stage:2,stopPrice:176543,day:3},pnl:{realized:-81234,unrealized:-91234,day:-172468,total:-172468},
       openOrders:[{side:'buy',stage:3,limit:165432,qty:6417,filled:0,state:'OPEN'}],...change}),preflight(),feed());
@@ -765,7 +765,7 @@ test('a reader without amounts hears why buying stopped, and gets fixed words on
   for(const [codes,text,why] of [[[],/주문할 수 있는 상태/],[['HOURS','DECISION'],/주문할 수 있는 상태/],
     [['FOREIGN_ORDER'],/^새 매수를 멈췄습니다\.$/,/프로그램이 내지 않은 주문/],[['DAY_LOSS'],/^하루 손실 한도에 닿아/],[['DAY_LOSS','TOTAL_LOSS'],/^누적 손실 한도에 닿아/],
     [undefined,/확인이 필요합니다\.$/,/기록이 없어 확인하지 못했습니다/],[['0001234567','매수 6417주',165432],/^새 매수를 멈췄습니다\.$/,/이 화면이 모르는 것/],
-    [['REVIEWED'],/정지를 확인하고 푼 날/]]) {
+    [['REVIEWED'],/정지를 확인하고 푼 날/],[['REBASED'],/기준가가 어제 종가와 크게 다릅니다/]]) {
     const {view}=await seen({buyBlocks:codes});
     assert.match(view.mode.text,text,String(codes));
     if(why) assert.match(view.warnings.join('\n'),why); else assert.deepEqual(view.warnings,[]);

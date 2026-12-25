@@ -50,6 +50,10 @@ BALANCE_EVERY = 10              # seconds, while nothing is held and the order l
 SETTLE = 15                     # minutes after the close in which the executor and the daily report finish the ledger
 ORDER_QUOTE_MAX_DELAY = 15      # Buys only: maximum seconds from reading a decision quote to submitting.
 NO_AUCTION_SELL = 'NO_AUCTION_SELL'     # A file with this name beside KILL turns the closing auction sale off.
+# Percent between the exchange's base price and the stored 15:19 price beyond which nothing new is bought that day (ex-rights
+# day, split, capital reduction). On 815 ordinary days of six symbols the official close was -2.02% to +5.41% from it.
+# A base below the stored price puts the planned buys above the market. Above it they only lie further away.
+REBASED_BELOW, REBASED_ABOVE = 5, 10
 MAX_REJECTED = 3                # Rejections of one side: buys stop for the day, sells halt everything.
 # An order whose answer was lost is never sent again while its result is unknown. The broker's records decide.
 # All 14 real orders of 2026-12-23 and 24 were in the first complete list after their answer. An accepted sale also lowers
@@ -637,7 +641,7 @@ class Executor:
         return [key for key, on in dict(
             UNTRACKED_FILES=os.environ.get('PRISM_SWING_UNTRACKED') == '1',
             DECISION=not self.valid_decision(), DAY_LOSS='DAY' in s.hits, TOTAL_LOSS='TOTAL' in s.hits,
-            EXECUTOR_ERROR='ERROR' in s.hits, REVIEWED='REVIEWED' in s.hits,
+            EXECUTOR_ERROR='ERROR' in s.hits, REVIEWED='REVIEWED' in s.hits, REBASED='REBASED' in s.hits,
             DATE=self.day in s.session['noBuyDates'], EXITED=s.exited, BUY_REJECTED=self.rejected(BUY),
             FOREIGN_ORDER=self.foreign, MA200=s.session.get('aboveAverage') is False,
             MA200_UNKNOWN=s.session.get('aboveAverage', True) is None,
@@ -1019,6 +1023,10 @@ class Executor:
         if money['day'] is not None and 'DAY' not in s.hits and (
                 money['day'] <= -s.session['capitalCap']*cfg.day_loss_pct/100):
             self.ledger.log('limit', hit='DAY')
+        base, prior = q and q['base'], s.session['priorClose']
+        if base and 'REBASED' not in s.hits and not (
+                (100-REBASED_BELOW)*prior <= 100*base <= (100+REBASED_ABOVE)*prior):
+            self.ledger.log('limit', hit='REBASED')
 
     # Decisions
 

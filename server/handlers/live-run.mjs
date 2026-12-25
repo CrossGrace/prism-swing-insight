@@ -63,7 +63,7 @@ function order(v) {
 // Only executor-defined block codes may leave the status file. A code this page does not know yet reads UNKNOWN,
 // so it neither hides the known ones nor passes for "no block".
 const buyBlocks=new Set(('NOT_ARMED PREFLIGHT SYSTEM APPROVAL_ERROR UNTRACKED_FILES DECISION DAY_LOSS TOTAL_LOSS '+
-  'EXECUTOR_ERROR REVIEWED DATE MA200 MA200_UNKNOWN HOLD_ONLY EXITED BUY_REJECTED FOREIGN_ORDER HOURS PNL_UNKNOWN SELLING').split(' '));
+  'EXECUTOR_ERROR REVIEWED REBASED DATE MA200 MA200_UNKNOWN HOLD_ONLY EXITED BUY_REJECTED FOREIGN_ORDER HOURS PNL_UNKNOWN SELLING').split(' '));
 
 export function projectStatus(v,date,now) {
   requireValue(isObject(v) && v.version===1 && v.date===date && v.ticker===TICKER &&
