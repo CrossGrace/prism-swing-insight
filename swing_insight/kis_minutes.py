@@ -57,7 +57,7 @@ def _json_body(request: Request, opener: Callable[..., Any]) -> dict[str, Any]:
         with exc:
             try:
                 code = _safe_code(json.loads(exc.read(4096)))
-            except (OSError, ValueError):
+            except (OSError, ValueError, HTTPException):
                 code = "UNKNOWN"
         raise KISHTTPError(exc.code, code) from None
     except (URLError, TimeoutError, OSError, HTTPException):     # HTTPException: the body was cut

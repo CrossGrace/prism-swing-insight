@@ -346,6 +346,24 @@ def test_kis_answer_cut_in_the_middle_is_a_transport_failure():
         client._minute_page("010060", "20260928", "153000")
 
 
+def test_kis_refusal_cut_in_the_middle_keeps_its_status():
+    from http.client import IncompleteRead
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    from swing_insight.kis_minutes import KISHTTPError, _json_body
+
+    class Cut(BytesIO):
+        def read(self, *_):
+            raise IncompleteRead(b'{"msg_cd":')
+
+    def refuse(*_, **__):
+        raise HTTPError("https://example.invalid", 502, "", None, Cut())
+
+    with pytest.raises(KISHTTPError, match="^KIS_HTTP_FAILED_502_UNKNOWN$"):
+        _json_body(None, refuse)
+
+
 def test_same_day_export_uses_actual_calendar_close():
     from datetime import datetime
     from zoneinfo import ZoneInfo
