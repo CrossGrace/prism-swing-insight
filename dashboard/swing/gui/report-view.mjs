@@ -83,8 +83,12 @@ export function renderReport(ui,ticker) {
   add(when,'span',day(asOf)+' 기준');
   add(head,'h2',headline);
   live(add(head,'div'),(box,d)=>{
+    const {swing}=report, {hit}=swing[group], {name,range}=swing.now[0], times=range/swing.typical, both=nameOf('R5')+' → '+nameOf('R7');
     add(box,'p',summary(d));
-    tiles(box,[['1년 안에 10%를 잃고 멈출 확률',share(d.R5.hit)+' → '+share(d.R7.hit),nameOf('R5')+' → '+nameOf('R7')],
+    add(box,'p','이 숫자는 코스피 종목 평균입니다. '+name+'는 하루에 보통 '+pct(range)+' 움직여 평균 종목('+pct(swing.typical)+')의 '+(times>=1.75 && times<=2.25?'두 배쯤':one(times)+'배')+
+      ' 흔들립니다. 그만큼 흔들리는 종목만 재면 멈출 확률은 R5 '+share(hit.R5[swing.here])+', R7 '+share(hit.R7[swing.here])+'입니다.');
+    tiles(box,[['1년 안에 10%를 잃고 멈출 확률',share(d.R5.hit)+' → '+share(d.R7.hit),both+' · 종목 평균'],
+      ['OCI만큼 흔들리는 종목이면',share(hit.R5[swing.here])+' → '+share(hit.R7[swing.here]),both],
       ['끝난 연구',done.length+'건','돈을 번다고 확인된 것 '+passed+'건'],['다음 결정',nextChoice,'']]);
   });
 
@@ -216,6 +220,18 @@ export function renderReport(ui,ticker) {
     const sizes=report.sizes[group], points=[...sizes.R5].sort((a,b)=>a.k-b.k), small=points[0], full=points.find(p=>p.k===1), other=sizes.R7.find(p=>p.k===1);
     if(small && full && other) lead(box,'R5는 돈을 '+share(small.k*100)+'만 쓰면 멈출 확률이 '+pct(small.hit)+', 모두 쓰면 '+pct(full.hit)+'입니다. 비슷한 돈이 들어가는 R7은 '+pct(other.hit)+'입니다.');
     charts.sizeCurve(ui,box,{curves:Object.entries(sizes).map(([id,points])=>({id,name:nameOf(id),points}))});
+  });
+
+  question('많이 흔들리는 종목이면?',box=>{
+    const {swing}=report, {bands,here,now,fullStop}=swing, {hit,sizes,stopCost,factor,accounts,stocks}=swing[group], at=k=>pct(sizes.find(row=>row.k===k)?.hit);
+    lead(box,'매수 간격은 종목이 하루에 움직이는 폭에 맞춰 넓어지는데, 넣는 돈은 그대로입니다. 그래서 많이 흔들리는 종목일수록 손절 한 번이 아픕니다. R7이 다섯 번을 모두 산 뒤 여섯째 가격에서 팔면 계좌에서 잃는 돈은 보통 종목이 '+
+      pct(fullStop.typical)+', OCI홀딩스의 지금 흔들림이면 '+pct(fullStop.here)+'쯤입니다.');
+    charts.swings(ui,box,{rows:[['R5','R5'],['R7','R7'],['R7_50','R7 절반']].map(([id,name])=>({id,name,values:hit[id]})),bands,here,label:now.slice(0,2).map(row=>row.name).join(' · ')});
+    lead(box,'OCI만큼 흔들리는 종목에서 R7의 멈출 확률은 정한 돈을 모두 쓰면 '+at(1)+', 절반만 쓰면 '+at(.5)+'입니다. 10%로 맞추려면 정한 돈의 '+pct(factor)+'쯤만 써야 합니다.');
+    const names={1:'정한 돈 모두',.75:'4분의 3',.5:'절반',.35:'3분의 1쯤'};
+    charts.compare(ui,box,{rows:sizes.map(row=>({...row,id:'R7',name:names[row.k]})),value:row=>row.hit,show:pct,label:'10%를 잃고 멈출 확률'});
+    add(box,'small','1년 동안에는 흔들림이 줄어드는 때가 많아, 여섯째 가격에서 실제로 잃은 돈의 평균은 '+pct(stopCost.typical)+'와 '+pct(stopCost.here)+'였습니다. 변동폭은 (고가-저가)를 종가로 나눈 값의 최근 14거래일 평균이고, '+day(swing.asOf)+
+      ' 기준입니다. 삼성전자는 '+pct(now.find(row=>row.name==='삼성전자')?.range)+'입니다. 실전의 간격은 AI가 정하므로 조금 다릅니다. 이 칸의 계좌는 '+one(accounts[here])+'개, 종목은 '+one(stocks[here])+'개라 다른 그림보다 적습니다.');
   });
 
   question('잃을 위험을 똑같이 맞추면?',box=>{

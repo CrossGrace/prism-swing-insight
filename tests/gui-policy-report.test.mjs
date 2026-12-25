@@ -144,6 +144,26 @@ test('at the same risk all seven ways are drawn, and the words follow the number
   assert.doesNotMatch(box().textContent,/모두 같은 방향/);
 });
 
+test('a stock that moves as much as OCI: the head and the question say the numbers of its band',async t=>{
+  const {content,group,named}=await draw(t), {here,fullStop}=report.swing, whole=n=>Math.round(n)+'%';
+  const box=()=>named('rp-question').find(el=>el.children[0].textContent==='많이 흔들리는 종목이면?');
+  for(const row of [...report.groups].reverse()) {
+    group(row);
+    const d=report.swing[row.id], [r5,r7]=['R5','R7'].map(id=>whole(d.hit[id][here])), head=content.children[0].textContent, text=box().textContent;
+    assert.match(head,/두 배쯤 흔들립니다/);
+    assert.ok(head.includes('멈출 확률은 R5 '+r5+', R7 '+r7+'입니다.') && head.includes(r5+' → '+r7));
+    for(const part of [fullStop.here+'%쯤입니다','모두 쓰면 '+d.hit.R7[here]+'%, 절반만 쓰면 '+d.hit.R7_50[here]+'%입니다','정한 돈의 '+d.factor+'%쯤만',d.stopCost.typical+'%와 '+d.stopCost.here+'%였습니다','계좌는 '+d.accounts[here]+'개, 종목은 '+d.stocks[here]+'개라'])
+      assert.ok(text.includes(part),part);
+    assert.deepEqual(box().all().filter(el=>el.tag==='figure').map(el=>el.className),['rc rc-swings','rc rc-compare']);
+    assert.doesNotMatch(text,/undefined|NaN|null|미확인/);
+  }
+  const real=report.swing.now;
+  t.after(()=>{ report.swing.now=real; });
+  report.swing.now=[{...real[0],range:4.96},...real.slice(1)];
+  group(report.groups[1]);
+  assert.match(content.children[0].textContent,/의 1\.6배 흔들립니다/);
+});
+
 test('how an account begins: the strip shows the numbers, and a year without a winner is said as one',async t=>{
   const {group,named}=await draw(t), kinds=['R5','R6','R7'], pct=n=>n<.5?'<1%':Math.round(n)+'%';
   const box=()=>named('rp-question').find(el=>el.children[0].textContent==='처음 몇 번은 어떤 모습일까?');

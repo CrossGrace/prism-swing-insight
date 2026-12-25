@@ -14,11 +14,12 @@
 .rc-zero { stroke:#8b9a92; }
 .rc-axis { fill:none; stroke:#8b9a92; }
 .rc-limit { stroke:#3c4a43; stroke-width:1.5; stroke-dasharray:6 4; }
+.rc-here { fill:#eef3f0; }
 .rc-lead { stroke:#a9b5ae; }
 .rc-line { fill:none; stroke:var(--c); stroke-width:2; stroke-linejoin:round; stroke-linecap:round; }
-.rc-line[data-id=R5_60] { stroke-dasharray:5 4; opacity:.75; }
+.rc-line:is([data-id=R5_60],[data-id=R7_50]) { stroke-dasharray:5 4; opacity:.75; }
 .rc-mark { fill:var(--c); stroke:#fff; stroke-width:2; }
-.rc-mark.is-hollow, .rc-mark[data-id=R5_60] { fill:#fff; stroke:var(--c); }
+.rc-mark.is-hollow, .rc-mark:is([data-id=R5_60],[data-id=R7_50]) { fill:#fff; stroke:var(--c); }
 .rc-bar { fill:var(--c); }
 .rc-bar[data-id*=_] { fill:color-mix(in srgb,var(--c) 45%,#fff); }
 .rc-before { fill:color-mix(in srgb,var(--c) 22%,#fff); }
@@ -46,7 +47,7 @@
 .rc-key[data-id=R5_60] { background:#fff; border:2px solid var(--c); }
 .rc-key.is-ring { background:#fff; border:2px solid var(--c); }
 .rc-key.is-line { width:14px; height:0; border:0; border-top:2.5px solid var(--c); border-radius:0; background:none; vertical-align:middle; margin-right:5px; }
-.rc-key.is-line[data-id=R5_60] { border-top-style:dashed; }
+.rc-key.is-line:is([data-id=R5_60],[data-id=R7_50]) { border-top-style:dashed; }
 .rc-key:is(.is-inner,.is-outer) { width:14px; border-radius:2px; border:0; background:color-mix(in srgb,var(--c) 32%,#fff); }
 .rc-key.is-outer { background:color-mix(in srgb,var(--c) 13%,#fff); }
 .rc-legend { display:flex; flex-wrap:wrap; gap:2px 14px; margin:6px 0 0; font-size:12px; color:var(--sub); }
@@ -158,7 +159,6 @@
 @media(max-width:1100px) { .rp-ladders { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media(max-width:760px) {
   .rp-tiles { grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .rp-head .rp-tiles div:nth-child(3) { grid-column:1/-1; }
   .rp-bar { gap:4px; margin:0 -10px; padding:4px 10px; }
   .rp-jumps,.rp-groups { flex:1 0 100%; display:grid; grid-template-columns:repeat(4,1fr); margin:0; }
   .rp-groups { grid-template-columns:1fr 1fr; }
