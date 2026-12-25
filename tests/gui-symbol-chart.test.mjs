@@ -143,6 +143,8 @@ test('real fills and orders keep no broker number, practice and unsent orders st
     {...live,type:'intent',at:at('09:04'),id:'b',side:'buy',stage:2,limit:900,qty:1},{...live,type:'closed',at:at('09:05'),id:'b',state:'cancelled'},
     {...live,type:'intent',at:at('10:00'),id:'c',side:'sell',stage:1,limit:1100,qty:3,reason:'TAKE'},
     {...live,type:'fill',at:at('10:01'),id:'c',filled:3,amount:3300},'{"torn":\x18']);
+  await write('2026-01-08',[{...live,type:'session',policy:'r6',at:at('08:55'),fee:0,tax:0},      // R6 writes into the same book
+    {...live,type:'intent',at:at('09:01'),id:'d',side:'buy',stage:1,limit:1000,qty:3},{...live,type:'fill',at:at('09:02'),id:'d',filled:3,amount:3000}]);
   await write('2026-01-06',[],0o644);
   await write('2026-01-07',[]);
   const book=await liveBook(root,'2026-01-06');
@@ -151,6 +153,7 @@ test('real fills and orders keep no broker number, practice and unsent orders st
   assert.deepEqual(book.unread,['2026-01-06']);
   assert.deepEqual(book.fills.map(f=>[f.time,f.side,f.qty,f.price]),[['09:02','buy',1,1000],['09:03','buy',2,995],['10:01','sell',3,1100]]);
   assert.ok(Math.abs(book.fills[2].cost-3300*0.003)<1e-9);
+  assert.deepEqual((await liveBook(root,'2026-01-08')).fills.map(f=>f.policy),['r5','r5','r5','r6']);
   assert.deepEqual(book.orders.map(o=>[o.stage,o.side,o.state,o.filled]),[[1,'buy','FILLED',3],[2,'buy','CANCELLED',0],[1,'sell','FILLED',3]]);
 });
 

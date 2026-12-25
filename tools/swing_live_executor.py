@@ -25,16 +25,16 @@ if __name__ == '__main__' and __spec__ and os.path.lexists(__spec__.cached):
 from mi_service.dbv1.core import Fault
 from mi_service.store import KST, digest, encode, require
 from tools import swing_health as h
-from tools import pointb_local, swing_live_r5
+from tools import pointb_local, swing_live_r5, swing_live_r6, swing_live_r7
 from tools.pointb_local import save
 from tools.swing_live_approval import STANDING, active_since, approve, interactive, invalidate, private, publish_authority, revoke, standing
 from tools.swing_live_broker import NotSubmitted, PracticeBroker
 from tools.swing_live_ledger import (BUY, LIVE, PRACTICE, SELL, Ledger, State, Stopped, apply, books, control, exposed,
                                      finished_trial, previous, read_lines)
 from tools.swing_live_policy import ONE_SHARE, R4, Config, engine, minutes, stored_decision
-from tools.swing_live_r5 import R5
+from tools.swing_live_r6 import MORNING, R5, R6, R7, SIXTH, book as book_of
 
-LADDERS = (R4, R5)      # policies that trade the whole account under a standing approval
+LADDERS = (R4, *MORNING)        # policies that trade the whole account under a standing approval
 HALTS = dict(KILL_SWITCH='비상 정지 파일이 있습니다.', TOTAL_LOSS='누적 손실 한도에 도달했습니다.',
              ORDER_UNKNOWN='주문 결과를 확인하지 못했습니다. 증권사 화면을 확인해 주십시오.',
              MISMATCH='증권사 기록과 내부 기록이 다릅니다. 증권사 화면을 확인해 주십시오.',
@@ -98,7 +98,7 @@ def approval(folder, now, ticker):
         private(path)
         a = control(path)
         require(not after or a['policy'] == R4)
-        require(a['version'] == 2 or a['policy'] != R5)      # R5 trades only under its standing approval
+        require(a['version'] == 2 or a['policy'] not in MORNING)     # they trade only under a standing approval
         require(a['version'] in (1, 2) and a['date'] == now.date().isoformat() and same_day(a['at'], now)
                 and a['ticker'] == ticker and a['policy'] in (*LADDERS, ONE_SHARE)
                 and all(type(a[k]) is int for k in ('cash', 'qty', 'price', 'capitalCap'))
@@ -142,10 +142,10 @@ def system_ready(now, root, policy, *, proof=None):
     that recovered from an unanswered cancel, and both on the day R4 starts. A halt, an error, a real mismatch or an
     incomplete round trip still disqualifies.
 
-    R5 sends, fills, reconciles and exits through the same code, so it needs the evidence R4 needed. Its own rules have
-    no trial. The R5 approval text says so.
+    R5, R6 and R7 send, fill, reconcile and exit through the same code, so they need the evidence R4 needed. Their own rules
+    have no trial. Their approval texts say so.
     """
-    policy = R4 if policy == R5 else policy
+    policy = R4 if policy in MORNING else policy
     try:
         if proof is None:
             path = root/'system-ready.json'
@@ -387,6 +387,11 @@ class Executor:
                     policy = carried_books[0].split('/')[1]
                 elif arm:
                     policy = arm['policy']
+            if policy in MORNING:       # one book: today's approval names the rules for new buys, else the last session does
+                old = Ledger(self.folder, book_of(LIVE, policy), clock).state.session
+                if not old and not arm and any(os.path.lexists(cfg.root/STANDING[p]) for p in SIXTH):
+                    old = getattr(previous(cfg.root, self.day, book_of(LIVE, policy), clock), 'state', State()).session
+                policy = old['policy'] if old else arm['policy'] if arm and arm['policy'] in MORNING else policy
         self.use(policy)
         if self.s.session:
             if mode == LIVE:
@@ -406,7 +411,7 @@ class Executor:
 
     def use(self, policy):
         self.policy = policy
-        self.ledger = Ledger(self.folder, f'{self.mode}/{policy}', self.clock)
+        self.ledger = Ledger(self.folder, book_of(self.mode, policy), self.clock)
 
     @property
     def s(self):
@@ -473,6 +478,70 @@ class Executor:
             return None
         return s.exit or ('TOTAL_LOSS' if 'TOTAL' in s.hits else 'TIME' if self.levels(s)['lastDay'] else None)
 
+    def waits_for_auction(self, now=None):
+        """R6 and R7: the closing auction ends these shares, from 15:10 on. A stop or a loss limit never waits for it."""
+        s, now = self.s, now or self.clock()
+        if (not self.close-20 <= now.hour*60+now.minute < self.close or not s.position
+                or s.position.get('r5', {}).get('policy') not in SIXTH or s.exit not in (None, 'TIME')):
+            return False
+        lv = self.levels(s)
+        return lv['lastDay'] and not lv['atOpen'] or bool(lv.get('look')) and self.due() in (None, 'TIME')
+
+    def looking(self, minute):
+        """R7 from the tenth day on, and nothing else ends the shares: this close decides whether they stay."""
+        s = self.s
+        return (bool(s.position) and s.position.get('r5', {}).get('policy') == R7 and self.levels(s)['look']
+                and minute >= self.last and not s.halt and not self.due())
+
+    def judge(self, last, now, minute):
+        """The last normal price of continuous trading decides. It is saved, so a restart decides the same.
+
+        Until 15:20 the answer can change, so nothing is sold before. Only where no closing auction can take the order
+        the first loss of the last minute sells at once. Without a price of that minute the shares stay, the user is told,
+        and the next close asks again. The sixth price goes on selling everything.
+        """
+        s = self.s
+        if not self.looking(minute) or minute >= self.close:
+            return
+        if (minute == self.last and last and last['vi'] is False and last['halted'] is False and last['price'] != s.seen):
+            self.ledger.log('seen', price=last['price'])
+        if s.seen is None:
+            if minute > self.last and 'unseen' not in self.notes:
+                self.note('unseen')
+                self.notify = True
+        elif not swing_live_r7.ahead(s.position, s.seen, s.session['fee'], s.session['tax']) and (
+                minute > self.last or not self.session.get('continuousEnd')
+                or os.path.lexists(self.cfg.root/NO_AUCTION_SELL)):
+            self.ledger.log('exit', reason='TIME')
+
+    def closing_price(self, now):
+        """The limit for that sale. Everybody gets the one final price, so the lowest allowed limit costs nothing.
+
+        It needs no quote. It starts a minute after continuous trading, where such a limit would sweep the bids, and is
+        repeated until 15:29 only when no trace of the last order is left. A refusal may mean that the estimated lower
+        limit was too low, so the next one is 1% below the last price. The third refusal would halt the executor.
+        """
+        minute, end = now.hour*60+now.minute, self.close-10
+        refused = sum(o.side == SELL and o.state == 'rejected' for o in self.s.orders.values())
+        if (not self.session.get('continuousEnd') or not end < minute < self.close-1 or refused >= MAX_REJECTED-1
+                or os.path.lexists(self.cfg.root/NO_AUCTION_SELL)):
+            return None
+        try:
+            data = control(self.cfg.feed)
+            q = data['symbols'][self.cfg.ticker]
+            require(same_day(q['tradeAt'], now))
+            fresh = max(seconds(now, datetime.fromisoformat(x)) for x in (data['at'], q['bookAt'])) <= self.cfg.quote_age
+            if fresh and q['halted'] is True:
+                return None
+            base, price = base_price(q['price'], q.get('changePct')), q['price']
+            continuous = fresh and (q.get('auction') or {}).get('phase') == '0'
+        except (TypeError, KeyError, ValueError):
+            base = price = continuous = None
+        if price and (refused or continuous):
+            return self.down(price, base)
+        low = self.lower or (lower_limit(base) if base else lower_limit(self.s.session['priorClose'])*1.03)
+        return swing_live_r5.limit(low*1.03 if refused else low, up=True)
+
     def auction(self):
         """The expected price of the closing auction, only to finish an exit that is already due. Otherwise None.
 
@@ -480,6 +549,9 @@ class Executor:
         judged here: the approved rules judge it during continuous trading only.
         """
         now, end = self.clock(), self.session.get('continuousEnd')
+        if self.waits_for_auction(now):
+            limit = self.due() and self.closing_price(now)      # nothing is due while R7 keeps the shares
+            return dict(limit=limit) if limit else None
         if (not end or not end <= now.strftime('%H:%M') < self.session['close'] or not self.due()
                 or os.path.lexists(self.cfg.root/NO_AUCTION_SELL)
                 # One refusal ends it. The usual three would halt the executor and withdraw the approval.
@@ -539,16 +611,19 @@ class Executor:
     def valid_decision(self):
         return (self.row and self.row.get('date') == self.day
                 and self.row.get('priorCompleteClose') == self.s.session['priorClose']
-                and (self.policy != R5 or self.row['key'] == self.s.session['key']))
+                and (self.policy not in MORNING or self.row['key'] == self.s.session['key']))
 
     def buy_blocks(self, minute):
         s = self.s
+        lv = self.levels(s) if s.position and s.position.get('r5', {}).get('policy') == R7 else {}
         return [key for key, on in dict(
             UNTRACKED_FILES=os.environ.get('PRISM_SWING_UNTRACKED') == '1',
             DECISION=not self.valid_decision(), DAY_LOSS='DAY' in s.hits, TOTAL_LOSS='TOTAL' in s.hits,
             EXECUTOR_ERROR='ERROR' in s.hits, REVIEWED='REVIEWED' in s.hits,
             DATE=self.day in s.session['noBuyDates'], EXITED=s.exited, BUY_REJECTED=self.rejected(BUY),
-            FOREIGN_ORDER=self.foreign,
+            FOREIGN_ORDER=self.foreign, MA200=s.session.get('aboveAverage') is False,
+            MA200_UNKNOWN=s.session.get('aboveAverage', True) is None,
+            HOLD_ONLY=lv.get('full') or lv.get('look') and minute >= self.close-20,
             HOURS=not self.opened <= minute <= self.last, PNL_UNKNOWN=s.session['openingTotal'] is None,
             SELLING=bool(s.exit or s.open(SELL) or s.position and s.position['sold'])).items() if on]
 
@@ -606,7 +681,7 @@ class Executor:
             return
         self.looked = minute
         try:
-            decide = swing_live_r5.decision if self.policy == R5 else self.decide
+            decide = {R5: swing_live_r5.decision, R6: swing_live_r6.decision, R7: swing_live_r7.decision}.get(self.policy, self.decide)
             self.row = decide(self.cfg, now, self.session)
         except Exception as exc:
             self.row = None
@@ -678,7 +753,7 @@ class Executor:
         prior = planned.get('priorCompleteClose') if planned and planned.get('date') == self.day else None
         known = type(prior) in (int, float) and 0 < prior < 2**53 and int(prior) == prior
         # Shares from an earlier day are managed at the stored close, not at the price a plan file claims.
-        if old.qty and (self.policy == R5 or not known):
+        if old.qty and (self.policy in MORNING or not known):
             self.row = None
             try:
                 previous_day = self.calendar(now)[0]
@@ -734,12 +809,21 @@ class Executor:
                         emergencyStopPct=(old.session['emergencyStopPct'] if managing else
                                           arm['emergencyStopPct'] if arm else self.cfg.emergency_stop_pct),
                         noBuyDates=arm['noBuyDates'] if arm else list(self.cfg.no_buy_dates),
-                        **(dict(key=self.row['key'] if self.row else None) if self.policy == R5 else {}), **costs)
+                        **(dict(aboveAverage=self.above_average(now)) if self.policy == R6 else {}),
+                        **(dict(key=self.row['key'] if self.row else None) if self.policy in MORNING else {}), **costs)
         if stop:
             self.ledger.log('halt', reason=stop)
             self.notify = True
             invalidate(self.cfg.root, self.clock(), stop)
         return True
+
+    def above_average(self, now):
+        """R6 buys only above the 200-day average. Whatever goes wrong here leaves it unknown and touches no sale."""
+        try:
+            return swing_live_r6.above_average(self.cfg.ticker, self.day, now)
+        except Exception as exc:
+            self.note('average', error=type(exc).__name__)
+            return None
 
     # Account truth
 
@@ -919,7 +1003,7 @@ class Executor:
         if key != self.level_key:
             have = dict(qty=p['qty'], avg=p['avg'], stage=p['stage'], sold=p['sold'], age=age)
             out = (dict(stop=None, target=None, lastDay=False) if self.policy == ONE_SHARE else
-                   swing_live_r5.exits(p['r5'], **have) if self.policy == R5 else engine('exits', **have))
+                   swing_live_r7.exits(p['r5'], anchor=p.get('anchor'), **have) if self.policy in MORNING else engine('exits', **have))
             width = s.session['emergencyStopPct']
             self.level_key, self.level = key, dict(out, age=age, emergency=width and p['avg']*(1-width/100))
         return self.level
@@ -934,14 +1018,19 @@ class Executor:
         if not s.exit:
             reason = ('STOP' if lv['stop'] and price <= lv['stop'] else
                       'EMERGENCY_STOP' if lv['emergency'] and price <= lv['emergency'] else
-                      'TIME' if lv['lastDay'] and (lv.get('atOpen') or minute >= self.close-20) else
+                      'TIME' if lv['lastDay'] and (lv.get('atOpen') or minute >= self.close-20)
+                      and not self.waits_for_auction(now) else
                       'TEST' if self.policy == ONE_SHARE else None)
             if reason:
                 self.ledger.log('exit', reason=reason)
+        if self.waits_for_auction(now) and (not s.exit or minute >= self.close-10):
+            if s.signal != 0:
+                self.ledger.log('signal', signal=0)     # withdraws the buys
+            return self.finish(now)
         selling = s.open(SELL)
         if s.exit:
-            for o in s.open(BUY) if self.policy == R5 else ():
-                self.cancel(o, now)     # R5 can stop out above its own resting buys
+            for o in s.open(BUY) if self.policy in MORNING else ():
+                self.cancel(o, now)     # they can stop out above their own resting buys
             touch = min(q['bid1'] or price, price)
             for o in selling:
                 if o.reason == 'TARGET' or seconds(now, o.at) >= self.cfg.chase and o.limit > touch:
@@ -962,7 +1051,7 @@ class Executor:
         for o in s.open(BUY):
             self.cancel(o, now)
         if not s.open(SELL):
-            self.send(SELL, None, self.down(q['price'], q['base']), s.qty, s.exit)
+            self.send(SELL, None, q.get('limit') or self.down(q['price'], q['base']), s.qty, s.exit)
 
     def down(self, touch, base):
         """One percent through the bid fills at the bids above it but still caps the slippage.
@@ -979,7 +1068,7 @@ class Executor:
         s = self.s
         if self.policy == ONE_SHARE and (s.qty or any(o.side == BUY for o in s.orders.values())):
             return      # one attempt, one share
-        if self.policy == R5 and s.signal == 0:
+        if self.policy in MORNING and s.signal == 0:
             return
         if s.plan is None:
             if s.open(BUY):
@@ -1012,6 +1101,11 @@ class Executor:
                 break
             power -= qty*unit
 
+    def touched(self, q, minute):
+        """R6 and R7 without shares: the price is already at the one that sells everything, so nothing is bought."""
+        stop = swing_live_r6.sixth(self.row['plan'], self.s.session['priorClose'])
+        return bool(stop and not self.s.position and q and minute >= self.opened and q['price'] <= stop)
+
     def replan(self, q):
         s = self.s
         if self.policy == ONE_SHARE:
@@ -1023,8 +1117,8 @@ class Executor:
         seed = dict(cash=max(0, s.cash), shares=s.qty, position=p and dict(
             {k: p[k] for k in ('anchor', 'weights', 'stage', 'sold', 'avg', 'lastLimit', 'r5') if k in p},
             budget=0, age=self.levels(s)['age']))
-        if self.policy == R5:
-            self.ledger.log('plan', **swing_live_r5.ladder(self.row, seed, s.session['fee'], s.session['slip']))
+        if self.policy in MORNING:
+            self.ledger.log('plan', **swing_live_r6.ladder(self.row, seed, s.session['fee'], s.session['slip']))
             return
         self.ledger.log('plan', **engine('ladder', row=self.row, seed=seed))
 
@@ -1069,13 +1163,19 @@ class Executor:
             wait.append('UNRECONCILED')
         if s.unresolved:
             wait.append('ORDER_UNKNOWN')
+        self.judge(last, now, minute)
+        if (not s.exit and not s.halt and minute < self.close-10 and self.waits_for_auction(now) and self.levels(s)['lastDay']
+                and (hard or wait or q is None or self.sellable != s.qty or not self.session.get('continuousEnd')
+                     or os.path.lexists(cfg.root/NO_AUCTION_SELL))):
+            self.ledger.log('exit', reason='TIME')      # anything odd before the auction: sell from 15:10 like R5
         if not hard and not wait:
             self.exits(last, now, minute)
         elif not {'HALTED', 'UNRECONCILED', 'ORDER_UNKNOWN'}.intersection(hard+wait):
             self.finish(now)        # The closing auction never passes the price checks above and has its own.
         stop += self.buy_blocks(minute)
         self.note('blocked', orders=hard+wait, buys=stop)
-        if self.policy == R5 and s.signal != 0 and self.row and self.row['date'] == self.day and not self.row['allow']:
+        if self.policy in MORNING and s.signal != 0 and self.row and self.row['date'] == self.day and (
+                not self.row['allow'] or self.touched(last, minute)):
             self.ledger.log('signal', signal=0)     # no buys for the rest of the day, also when the reason disappears
         if not hard and not stop and self.policy == R4 and digest(self.row) != self.row_key:
             change = engine('signal', row=self.row)
@@ -1223,6 +1323,8 @@ class Executor:
                         # The day limit of the last session is over. Only the total one still holds before today's session.
                         hit='TOTAL' if 'TOTAL' in s.hits else 'DAY' if 'DAY' in self.s.hits else None),
             unsold=bool(self.s.ended and self.due()),
+            unseen=bool(self.s.session and self.s.seen is None and now.hour*60+now.minute > self.last
+                        and self.looking(now.hour*60+now.minute)),
             halt=halt and dict(reason=label+HALTS[halt['reason']], at=halt['at']),
             lastReconcile=dict(at=self.checked and self.checked.isoformat(), ok=self.ok,
                                problems=self.notes.get('reconcile', {}).get('problems', []),
@@ -1305,8 +1407,8 @@ def report_failure(cfg, clock, policy=None, exc=None):
     try:
         for folder in books(cfg.root, through=day):
             for book in {e['book'] for e in read_lines(folder/'events.jsonl')[0] if e['book'].startswith(LIVE)}-seen:
-                policy = policy or book.split('/')[1]
                 s = Ledger(folder, book, clock).state
+                policy = policy or (s.session or {}).get('policy') or book.split('/')[1]
                 if s.session:
                     seen.add(book)
                     held, unknown = held or s.position, unknown or bool(s.open())
@@ -1340,7 +1442,7 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
     day, session = now.date().isoformat(), calendar(now)[1]
     if not session or now.hour*60+now.minute >= minutes(session)[1]:
         raise SystemExit('오늘은 거래할 수 있는 시간이 아닙니다.')
-    book = f'{LIVE}/{policy}'
+    book = book_of(LIVE, policy)
     tested = policy == R4 and action != 'prepare' and finished_trial(cfg.root/day, clock)
     path = cfg.root/day/(AFTER_TRIAL if tested else 'arm.json')
     if os.path.lexists(cfg.root/'KILL'):
@@ -1404,11 +1506,14 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
         return freeze(cfg, path, stamp, account, policy, cash, held, funds['price'], again, consent)
     base = state.session['baseCap'] if state.session and not again else cap
     print(f'날짜 {day} · 종목 {cfg.name}({cfg.ticker})')
-    print('방식 '+({R4: 'R4 분할 매수', R5: 'R5 매일 아침 AI가 정하는 분할 매수'}[policy] if policy in LADDERS else '1주 실주문 시험 (매도 1호가에 1주를 사고 확인 후 바로 팝니다)'))
+    print('방식 '+({R4: 'R4 분할 매수', R5: 'R5 매일 아침 AI가 정하는 분할 매수',
+                    R6: 'R6 매일 아침 AI가 정하는 다섯 번 분할 매수',
+                    R7: 'R7 매일 아침 AI가 정하는 다섯 번 분할 매수(처음에 많이)'}[policy] if policy in LADDERS else '1주 실주문 시험 (매도 1호가에 1주를 사고 확인 후 바로 팝니다)'))
     print(f'오늘 기준 금액 {cap:,}원 = 미수 없는 현금 {cash:,}원 + 보유 {held}주 평가 {value:,}원')
     print(f'하루 손실 한도 {cap*cfg.day_loss_pct//100:,}원 (−{cfg.day_loss_pct}%): 신규 매수를 멈춥니다.')
     print(f'누적 손실 한도 {base*cfg.total_loss_pct//100:,}원 (−{cfg.total_loss_pct}%): 신규 매수를 중단하고 보유분 청산을 시도합니다.')
-    print('비상 손절 '+(f'평균 매수가 −{cfg.emergency_stop_pct}%' if cfg.emergency_stop_pct else '사용 안 함 (6회 매수 전에는 손절이 없습니다)'))
+    print('비상 손절 '+(f'평균 매수가 −{cfg.emergency_stop_pct}%' if cfg.emergency_stop_pct else
+                    '사용 안 함 (여섯 번째 가격에 닿으면 모두 파는 규칙은 따로 있습니다)' if policy in SIXTH else '사용 안 함 (6회 매수 전에는 손절이 없습니다)'))
     if day in cfg.no_buy_dates:
         print('오늘은 신규 매수를 막은 날입니다. 보유분만 관리합니다.')
     if again:
@@ -1427,13 +1532,13 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
 
 def standing_policy(root, clock):
     """The approval given last decides, but shares or orders that R4 left behind are finished by R4 first."""
-    left = exposed(root, clock().date().isoformat(), clock, but=f'{LIVE}/{R5}')
-    if not os.path.lexists(root/STANDING[R5]) or f'{LIVE}/{R4}' in left:
+    left = exposed(root, clock().date().isoformat(), clock, but=book_of(LIVE, R5))
+    if not any(os.path.lexists(root/STANDING[p]) for p in MORNING) or f'{LIVE}/{R4}' in left:
         return R4
     try:
         given = {p: datetime.fromisoformat(control(root/name)['at']) for p, name in STANDING.items()
                  if os.path.lexists(root/name)}
-        return max(given, key=lambda p: (given[p], p == R5))
+        return max(given, key=lambda p: (given[p], LADDERS.index(p)))
     except (OSError, TypeError, ValueError, KeyError):
         raise ValueError('STANDING') from None      # which one was given last is unknown, so neither is used
 
@@ -1457,7 +1562,7 @@ def freeze(cfg, path, now, account, policy, cash, held, price, again, consent=No
 def halted(cfg, clock):
     """The newest real session, which has to be halted."""
     for folder in books(cfg.root, through=clock().date().isoformat()):
-        candidates = [Ledger(folder, f'{LIVE}/{policy}', clock) for policy in (*LADDERS, ONE_SHARE)]
+        candidates = [Ledger(folder, f'{LIVE}/{policy}', clock) for policy in (R4, R5, ONE_SHARE)]      # R6 and R7 are in the book of R5
         ledgers = [ledger for ledger in candidates if ledger.state.session]
         if ledgers:
             break

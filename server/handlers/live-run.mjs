@@ -5,7 +5,7 @@ import {dirname,join} from 'node:path';
 import {attachBoard} from './oci-board.mjs';
 import {watchSnapshot} from './watch-summary.mjs';
 import {ledger} from './live-session-log.mjs';
-import {extraOpinion,heldPlan,todayPlan} from './r5-plan.mjs';
+import {bookOf,extraOpinion,heldPlan,planOf,todayPlan} from './r5-plan.mjs';
 import {closingTrade,holdReturn,paperRuns} from '../../dashboard/swing/gui/model.mjs';
 
 export const TICKER='010060';
@@ -63,7 +63,7 @@ function order(v) {
 // Only executor-defined block codes may leave the status file. A code this page does not know yet reads UNKNOWN,
 // so it neither hides the known ones nor passes for "no block".
 const buyBlocks=new Set(('NOT_ARMED PREFLIGHT SYSTEM APPROVAL_ERROR UNTRACKED_FILES DECISION DAY_LOSS TOTAL_LOSS '+
-  'EXECUTOR_ERROR REVIEWED DATE EXITED BUY_REJECTED FOREIGN_ORDER HOURS PNL_UNKNOWN SELLING').split(' '));
+  'EXECUTOR_ERROR REVIEWED DATE MA200 MA200_UNKNOWN HOLD_ONLY EXITED BUY_REJECTED FOREIGN_ORDER HOURS PNL_UNKNOWN SELLING').split(' '));
 
 export function projectStatus(v,date,now) {
   requireValue(isObject(v) && v.version===1 && v.date===date && v.ticker===TICKER &&
@@ -295,8 +295,8 @@ async function research(root,mode,today) {
 // A status alone is not evidence of fresh funding or a normal session end.
 async function sessionSummary(run,root,now,local) {
   const {status:s,today,feed}=run;
-  if(!root || s.state!=='ok' || s.date!==today || !['r4','r5'].includes(s.policy) || !['LIVE','HALTED'].includes(s.mode))return;
-  const {r4Session,r4Ended,unresolved}=await ledger(root,today,now,s.policy);
+  if(!root || s.state!=='ok' || s.date!==today || !['r4','r5','r6','r7'].includes(s.policy) || !['LIVE','HALTED'].includes(s.mode))return;
+  const {r4Session,r4Ended,unresolved}=await ledger(root,today,now,bookOf(s.policy),s.policy);
   if(local && r4Session && s.capitalCap===r4Session.capitalCap && Date.parse(r4Session.at)<=Date.parse(s.at)+2000) {
     const c=run.evidence.consent;
     const confirmed=['DAILY','PREPARED'].includes(c.event) && kstDay(Date.parse(c.dailyAt))===today &&
@@ -315,12 +315,12 @@ async function plans(env,run,now) {
   const root=env.PRISM_LIVE_OCI_ROOT, s=run.status;
   if(!root)return;
   const current=s.state==='ok' && s.date===run.today;
-  run.plan={today:await todayPlan(join(dirname(root),'prism-r5'),TICKER,run.today,now,text),
-    policy:current && ['r4','r5'].includes(s.policy)?s.policy:null,
+  const policy=current && ['r4','r5','r6','r7'].includes(s.policy)?s.policy:null;
+  run.plan={today:planOf(policy,await todayPlan(join(dirname(root),'prism-r5'),TICKER,run.today,now,text)),policy,
     extra:env.PRISM_OCI_BOARD_ROOT?await extraOpinion(join(env.PRISM_OCI_BOARD_ROOT,'paper'),TICKER,run.today,now,text):null,
     // DECISION also covers a missing plan. Null means that the executor has not said anything today.
     blocked:current && s.buyBlocks?s.buyBlocks.includes('DECISION'):null};
-  if(s.state==='ok' && s.policy==='r5' && s.position.held)run.plan.held=await heldPlan(root,run.today);
+  if(s.state==='ok' && ['r5','r6','r7'].includes(s.policy) && s.position.held)run.plan.held=await heldPlan(root,run.today);
 }
 
 // The exchange calendar of today, as the health check saved it. Null means that nobody confirmed the day.
@@ -358,7 +358,7 @@ export async function attachLive(body,env=process.env,trusted=false) {
       // Why buying stopped, as fixed words only. The two that tell of held shares become one word that does not.
       const buyBlocks=run.status.buyBlocks && [...new Set(run.status.buyBlocks.map(k=>['SELLING','EXITED'].includes(k)?'PRIVATE':k))];
       if(state==='ok') run.status={state,date,at,mode,armed,buyBlocks,...(run.status.synthetic?{synthetic:true}:{}),
-        policy:['r4','r5','one-share-test'].includes(policy)?policy:null,
+        policy:['r4','r5','r6','r7','one-share-test'].includes(policy)?policy:null,
         practiceHalt:mode==='HALTED' && !armed && !!halt?.reason?.startsWith('[연습]'),
         halt:halt?{at:halt.at,reason:null}:null};
       if(run.preflight.failed) run.preflight.failed=run.preflight.failed.map(({id,ok})=>({

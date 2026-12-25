@@ -7,7 +7,7 @@ import {liveDays} from './live-days.mjs';
 import {lastChange,registry,savedPrices} from './watch-summary.mjs';
 import {paperState} from './selected-paper.mjs';
 import {TICKER as LIVE_TICKER,liveRun} from './live-run.mjs';
-import {heldPlan,todayPlan} from './r5-plan.mjs';
+import {heldPlan,planOf,todayPlan} from './r5-plan.mjs';
 import {roundTrips,tripStats} from '../../dashboard/swing/gui/model.mjs';
 
 const BARS=750, MINUTES=800, LIVE_DAYS=120;
@@ -88,6 +88,7 @@ const ledgers=new Map();
 
 function dayBook(day,events) {
   const orders=new Map(), fills=[], rates=new Map(), held=new Map();
+  const policyOf=book=>rates.get(book)?.policy??book.slice(5);      // R6 and R7 write into the book of R5
   const move=(book,side,qty)=>held.set(book,(held.get(book)??0)+(side==='buy'?qty:-qty));
   let live=false;
   for(const e of events) {
@@ -104,14 +105,14 @@ function dayBook(day,events) {
         move(e.book,f.side,f.filled);
         if(held.get(e.book)<0) throw Error('INVALID_MANUAL');
         fills.push({date:f.date,time:f.time.slice(0,2)+':'+f.time.slice(2,4),side:f.side,stage:null,price:f.amount/f.filled,qty:f.filled,
-          cost,policy:e.book.slice(5),reason:'MANUAL'});
+          cost,policy:policyOf(e.book),reason:'MANUAL'});
       }
       if(held.get(e.book)!==e.qty) throw Error('INVALID_MANUAL');
       continue;
     }
     const key=e.book+e.id, order=orders.get(key);
     if(e.type==='intent') orders.set(key,{date:day,time:kst(e.at).slice(11,16),side:e.side,stage:e.stage??null,price:positive(e.limit),
-      qty:e.qty,policy:e.book.slice(5),reason:typeof e.reason==='string'?e.reason.slice(0,32):null,filled:0,amount:0,state:'SENDING'});
+      qty:e.qty,policy:policyOf(e.book),reason:typeof e.reason==='string'?e.reason.slice(0,32):null,filled:0,amount:0,state:'SENDING'});
     else if(!order) continue;
     else if(e.type==='fill') {
       // Both numbers are running totals of the order.
@@ -157,17 +158,17 @@ async function live(env,trusted,now) {
   const root=env.PRISM_LIVE_OCI_ROOT;
   if(!root) return {state:'unconfigured'};
   const run=await liveRun(env,now), s=run.status.state==='ok'?run.status:null, held=s?.position.held===true;
-  const none=()=>null, plan=await todayPlan(join(dirname(root),'prism-r5'),LIVE_TICKER,run.today,now,none);
+  const none=()=>null, plan=planOf(s?.date===run.today?s.policy:null,await todayPlan(join(dirname(root),'prism-r5'),LIVE_TICKER,run.today,now,none));
   // A position keeps the plan of the day it was opened.
-  const kept=trusted && held && s.policy==='r5'?await heldPlan(root,run.today):null;
+  const kept=trusted && held && ['r5','r6','r7'].includes(s.policy)?await heldPlan(root,run.today):null;
   const using=kept?.state==='ok'?{...kept,held:true}:plan.state==='ok'?plan:null;
   const view={state:run.status.state,today:run.today,date:s?.date??null,at:s?.at??null,mode:s?.mode??null,
-    policy:['r4','r5','one-share-test'].includes(s?.policy)?s.policy:null,...(s?.synthetic?{synthetic:true}:{}),
+    policy:['r4','r5','r6','r7','one-share-test'].includes(s?.policy)?s.policy:null,...(s?.synthetic?{synthetic:true}:{}),
     plan:using && {date:using.date??run.today,held:!!using.held,status:using.held?null:using.status,anchor:using.anchor,
-      stop:using.stop,stopFrom:using.stopFrom,hold:using.hold,targets:using.targets,stages:using.stages}};
+      stop:using.stop,stopFrom:using.stopFrom,hold:using.hold,targets:using.targets,stages:using.stages,...(using.sellAll?{sellAll:using.sellAll}:{}),...(using.winnersUntil?{winnersUntil:using.winnersUntil}:{})}};
   if(!trusted) return {...view,restricted:true};
   const book=await liveBook(root,run.today).catch(()=>null);
-  if(view.plan && s?.policy==='r5' && s.mode==='LIVE' && s.date===run.today)
+  if(view.plan && ['r5','r6','r7'].includes(s?.policy) && s.mode==='LIVE' && s.date===run.today)
     view.plan.stages=using.stages.map(stage=>{
       const order=s.openOrders?.find(o=>o.side==='buy' && o.stage===stage.stage);
       return {...stage,state:order?'OPEN':held && s.position.stage>=stage.stage?'FILLED':

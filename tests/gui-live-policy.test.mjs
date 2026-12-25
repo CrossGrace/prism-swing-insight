@@ -372,6 +372,15 @@ test('same-day live session evidence is required for funding and a clean close',
     put('live/'+today+'/status.json',{...final,...change});
     assert.equal((await load()).endedAt,undefined);
   }
+  // R6 and R7 write into the ledger book of R5 under their own names.
+  for(const policy of ['r5','r6','r7']) {
+    put('live/'+today+'/status.json',{...final,policy});
+    put('live/'+today+'/events.jsonl',[{seq:1,book:'LIVE/r5',date:today,policy,type:'session',at:kst('08:51:00'),capitalCap:final.capitalCap,
+      capitalSource:'USER_CONFIRMED'},{seq:2,book:'LIVE/r5',type:'session_end',at:kst('15:32:01')}].map(x=>JSON.stringify(x)).join('\n')+'\n');
+    chmodSync(join(root,'live/'+today+'/events.jsonl'),0o600);
+    const run=await load();
+    assert.deepEqual([run.funding.amount,!!run.endedAt],[final.capitalCap,true],policy);
+  }
 });
 
 test('live files that are absent, broken, foreign or future are unknown, never 0 or normal',async t=>{
@@ -723,7 +732,7 @@ test('a stop of the buys says why and what to do, a normal one stays calm, and a
   // Every cause that needs a look: its reason below, its task in the status box, and no "nothing to do".
   for(const [code,why,task] of [['FOREIGN_ORDER',/프로그램이 내지 않은 주문.*매도까지 멈춥니다/,/증권사 앱에서 취소/],['BUY_REJECTED',/거절되거나 증권사에 접수되지/,/주문 내역/],
     ['EXECUTOR_ERROR',/오류가 반복/,/오류 기록/],['UNTRACKED_FILES',/배포하지 않은 파일/,/배포 폴더/],['SYSTEM',/시스템 준비/,/시스템 준비/],
-    ['APPROVAL_ERROR',/승인 기록/,/승인 상태/],['NOT_ARMED',/오늘 승인이/,/승인 상태/],['PNL_UNKNOWN',/손익을 확인하지/,/거래 기록/],['A_NEW_CODE',/이 화면이 모르는/,/상태를 확인/]]) {
+    ['APPROVAL_ERROR',/승인 기록/,/승인 상태/],['NOT_ARMED',/오늘 승인이/,/승인 상태/],['PNL_UNKNOWN',/손익을 확인하지/,/거래 기록/],['MA200_UNKNOWN',/200일 평균을 계산할 자료가 모자라거나/,/저장된 일봉/],['A_NEW_CODE',/이 화면이 모르는/,/상태를 확인/]]) {
     const view=await card({buyBlocks:['HOURS',code]});
     assert.match(view.warnings.join('\n'),why,code);
     assert.match(view.mode.text,/^새 매수를 멈췄습니다\./,code);
@@ -740,7 +749,8 @@ test('a stop of the buys says why and what to do, a normal one stays calm, and a
   // Codes of every normal day.
   for(const buyBlocks of [[],['HOURS'],['PREFLIGHT'],['DECISION'],['HOURS','PREFLIGHT','DECISION']])
     assert.deepEqual([(await card({buyBlocks})).warnings,(await card({buyBlocks})).mode.text],[[],'실제 돈으로 주문할 수 있는 상태입니다.']);
-  for(const [code,text] of [['DATE',/새로 사지 않기로 정한 날/],['EXITED',/모두 팔아/],['SELLING',/파는 중/],['REVIEWED',/정지를 확인하고 푼 날/]]) {
+  for(const [code,text] of [['DATE',/새로 사지 않기로 정한 날/],['EXITED',/모두 팔아/],['SELLING',/파는 중/],['REVIEWED',/정지를 확인하고 푼 날/],
+    ['MA200',/200일 평균보다 높지 않아/],['HOLD_ONLY',/열 번째 거래일이 되어 더 사지 않고/]]) {
     const view=await card({buyBlocks:[code]});
     assert.match(view.mode.text,text);
     assert.deepEqual(view.warnings,[]);
@@ -891,6 +901,63 @@ test('a held position shows the plan of its entry day, and a remote view never l
   assert.match(unsure[1].note,/손절가 기록이 없어/);
   assert.equal(lost.tone,'warn');
   assert.match(lost.notes.join(),/확인하지 못했습니다/);
+});
+
+test('R6 shows five buys, the price that sells everything and its own name, and shares of R5 keep their six',async t=>{
+  const {save,load,plan,secret}=await planFiles(t);
+  plan();
+  await save(live({policy:'r6',openOrders:[{side:'buy',stage:1,limit:169000,qty:4,filled:0,state:'accepted'}]}));
+  const flat=(await load()).view, {rows,facts,stamp}=flat.plan;
+  assert.match(flat.mode.tag,/R6/);
+  assert.deepEqual(flat.warnings,[]);
+  assert.deepEqual(rows.map(r=>[r.stage,r.state]),[[1,'주문 중'],[2,'주문 없음'],[3,'주문 없음'],[4,'주문 없음'],[5,'주문 없음']]);
+  assert.match(stamp,/모두 사면 평가금의 45%/);
+  assert.match(facts[0][1],/여섯 번째 가격 137,500원에 닿으면 사지 않고 모두 팝니다 · 1차 매수부터/);
+  assert.match(facts[2][1],/마감 동시호가/);
+
+  const held=(day,r5,change)=>{
+    secret('live/'+day+'/events.jsonl',JSON.stringify({type:'plan',book:'LIVE/r5',anchor:181100,r5})+'\n');
+    return save(live({policy:'r6',position:{...position,stage:2,...change}}));
+  };
+  await held('2026-12-20',ladder,{stopPrice:null});       // bought under R5
+  let {view}=await load();
+  assert.equal(view.plan.rows.length,6);
+  assert.match(view.tiles[0].note,/6회 중 2회/);
+  assert.match(view.tiles[1].note,/6차 매수 뒤에/);
+  await held('2026-12-21',{...ladder,policy:'r6'},{stopPrice:137500});
+  ({view}=await load());
+  assert.deepEqual([view.plan.rows.length,/보유분/.test(view.plan.title)],[5,true]);
+  assert.match(view.tiles[0].note,/5회 중 2회/);
+  assert.match(view.tiles[1].note,/손절가 137,500원/);
+  const remote=await load(false);
+  assert.equal(remote.run.status.policy,'r6');
+  assert.equal(remote.view.plan.rows.length,5);
+});
+
+test('R7 shows its own money, the looks from the tenth day on, and shares held for weeks keep their plan',async t=>{
+  const {save,load,plan,secret}=await planFiles(t);
+  plan();
+  await save(live({policy:'r7'}));
+  const flat=(await load()).view, {rows,facts,stamp}=flat.plan;
+  assert.match(flat.mode.tag,/R7/);
+  assert.deepEqual(flat.warnings,[]);
+  assert.deepEqual(rows.map(r=>[r.stage,r.weight]),[[1,'14%'],[2,'3%'],[3,'3%'],[4,'3%'],[5,'3%']]);
+  assert.match(stamp,/모두 사면 평가금의 26%/);
+  assert.match(facts[0][1],/여섯 번째 가격 137,500원에 닿으면 사지 않고 모두 팝니다/);
+  assert.equal(facts[1][1],'목표가 없음');
+  assert.match(facts[2][1],/10거래일째부터 날마다 .*비용을 빼고 이익이면 더 들고.*40거래일째에는 모두 팝니다/);
+
+  // The ladder of the entry day is the last one written, more than thirty day folders ago.
+  const entry='2026-11-02';
+  secret('live/'+entry+'/events.jsonl',JSON.stringify({type:'plan',book:'LIVE/r5',anchor:181100,
+    r5:{...ladder,policy:'r7',weights:[14,3,3,3,3,1],targets:[]}})+'\n');
+  for(let i=1;i<=36;i++) secret('live/'+new Date(Date.parse(entry)+i*86400000).toISOString().slice(0,10)+'/events.jsonl','');
+  await save(live({policy:'r7',buyBlocks:['HOLD_ONLY'],position:{...position,stage:2,stopPrice:137500}}));
+  const {view}=await load();
+  assert.deepEqual([view.plan.rows.length,/보유분/.test(view.plan.title)],[5,true]);
+  assert.match(view.tiles[0].note,/5회 중 2회/);
+  assert.match(view.mode.text,/더 사지 않고/);
+  assert.equal((await load(false)).run.status.policy,'r7');
 });
 
 test('a plan that is absent, damaged, blocked or not in use is never shown as today\'s orders',async t=>{

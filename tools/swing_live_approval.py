@@ -8,10 +8,10 @@ from mi_service.store import digest, require
 from tools.pointb_local import save
 from tools.swing_live_ledger import control
 from tools.swing_live_policy import R4, REPO
-from tools.swing_live_r5 import R5
+from tools.swing_live_r6 import MORNING, R5, R6, R7, SIXTH
 
-# One approval file per policy. Approving R5 leaves the R4 approval as it is.
-STANDING = {R4: 'standing.json', R5: 'standing-r5.json'}
+# One approval file per policy. Approving one leaves the others as they are.
+STANDING = {R4: 'standing.json', R5: 'standing-r5.json', R6: 'standing-r6.json', R7: 'standing-r7.json'}
 FUNDING = 'min(cash,available,noMargin,nextCash,settlement)+OCI_mark;daily_freeze;shrink_only_v1'
 
 
@@ -24,8 +24,12 @@ def rules(cfg):
     """Pin executable policy and funding calculations as well as the configured risk limits."""
     sources = ('tools/swing_live_policy.py', 'tools/oci_r4.mjs', 'tools/point_b_agentic.mjs',
                'server/handlers/live-policy.mjs')
-    if cfg.policy == R5:
+    if cfg.policy in MORNING:
         sources += ('tools/swing_live_r5.py', 'tools/r5_session.py', 'tools/r5_packet.py')
+    if cfg.policy in SIXTH:
+        sources += ('tools/swing_live_r6.py',)
+    if cfg.policy == R7:
+        sources += ('tools/swing_live_r7.py',)
     return dict(ticker=cfg.ticker, policy=cfg.policy, funding=FUNDING, dayLoss=cfg.day_loss_pct,
                 totalLoss=cfg.total_loss_pct, noBuyDates=list(cfg.no_buy_dates), emergency=cfg.emergency_stop_pct,
                 revision=digest([digest((REPO/name).read_text()) for name in sources]))
@@ -120,6 +124,31 @@ def approve(cfg, account, clock, again, ask=input):
         print('주문 기능은 R4 시험으로 확인했지만 R5 방식 자체는 연습 없이 실전에서 처음 시험합니다.')
         print('R4와 R5 중 나중에 승인한 방식만 신규 매수합니다. 지금 승인하면 R5가 매매합니다.')
         print('누적 손실 한도는 R5를 시작한 날의 기준 금액부터 새로 셉니다. R4 때의 손익은 합치지 않습니다.')
+    if cfg.policy == R6:
+        from tools.r5_session import SUMMARY
+        print(*SUMMARY[:2], sep='\n')
+        print('익절 주문은 없습니다. 여기까지는 R5와 같습니다. R5와 다른 점은 세 가지입니다.')
+        print('1. 전일 종가가 최근 200거래일 평균보다 높은 날에만 새로 삽니다. 평균을 모르는 날에도 새로 사지 않습니다. 매도는 그대로 합니다.')
+        print('2. 다섯 번까지만 삽니다. 여섯 번째 가격에 닿으면 사지 않고 모두 팝니다. 첫 매수부터 작동하고, 새로 사지 않는 날에도 작동합니다.')
+        print('3. 열 번째 거래일의 매도는 마감 동시호가(15:20~15:30)에 냅니다. 15:10부터 조회·시세·잔고 가운데 하나라도 이상하면 R5처럼 바로 팝니다. '
+              '못 팔면 다음 거래일 아침에 팝니다. 손절과 누적 −10% 매도는 기다리지 않습니다.')
+        print('R5로 산 주식은 팔지 않고 이어받아 R5 규칙으로 끝냅니다. 새로 사는 것부터 R6 규칙을 씁니다.')
+        print('누적 손실 한도는 새로 시작하지 않습니다. R5 때의 기준 금액과 손익을 이어서 셉니다.')
+        print('수익이 입증되지 않은 방식이며, 세 가지 모두 실전에서 처음 시험합니다. 나중에 승인한 방식만 신규 매수합니다. 지금 승인하면 R6가 매매합니다.')
+    if cfg.policy == R7:
+        from tools.r5_session import SUMMARY
+        from tools.swing_live_r7 import FIRST_LOOK, LAST_DAY, MONEY
+        print(SUMMARY[0], '첫 매수 깊이와 추가 매수 간격은 AI 답의 2배로 넓힙니다. 익절 주문은 없습니다. 여기까지는 R5와 같습니다.', 'R5와 다른 점은 네 가지입니다.', sep='\n')
+        print(f'1. 다섯 번까지만 삽니다. 한 번에 쓰는 돈은 계좌 평가금의 {", ".join(map(str, MONEY))}%로 정해져 있고 AI가 정한 비중은 쓰지 않습니다.')
+        print('2. 여섯 번째 가격에 닿으면 사지 않고 모두 팝니다. 첫 매수부터 다 팔 때까지 작동하고, 새로 사지 않는 날에도 작동합니다.')
+        print(f'3. 산 날을 포함해 {FIRST_LOOK}번째 거래일부터 날마다 마감 직전(15:19)의 가격을 봅니다. 비용을 빼고 이익이면 더 들고 가고, 아니면 모두 팝니다. '
+              f'{LAST_DAY}번째 거래일에는 이익이어도 모두 팝니다. {FIRST_LOOK}번째 거래일이 지나면 더 사지 않습니다.')
+        print('4. 이 매도는 마감 동시호가(15:20~15:30)에 냅니다. 15:19의 정상 시세가 없으면 그날은 팔지 않고 알린 뒤 다음 거래일 마감에 다시 봅니다. '
+              f'{LAST_DAY}번째 거래일에는 15:10부터 하나라도 이상하면 바로 팝니다. 못 팔면 다음 거래일 아침에 팝니다.')
+        print('오래 들고 가는 동안 가격이 내려 이익이던 주식이 손실로 끝날 수 있습니다.')
+        print('R5로 산 주식은 팔지 않고 이어받아 R5 규칙으로 끝냅니다. 새로 사는 것부터 R7 규칙을 씁니다.')
+        print('누적 손실 한도는 새로 시작하지 않습니다. R5 때의 기준 금액과 손익을 이어서 셉니다.')
+        print('수익이 입증되지 않은 방식이며, 네 가지 모두 실전에서 처음 시험합니다. 나중에 승인한 방식만 신규 매수합니다. 지금 승인하면 R7이 매매합니다.')
     print('누적 한도와 비상 정지로 상시 승인이 무효가 됩니다. 해제 후에도 보유분 매도는 계속합니다.')
     snapshot = rules(cfg)
     if ask(f'동의하시면 “{phrase}”를 입력해 주십시오. ').strip() != phrase:

@@ -105,6 +105,7 @@ systemctl --user start prism-oci-live
 live approve --policy r5
 ```
 
+R6나 R7로 승인해 쓰고 계셨으면 `r5` 자리에 `r6`나 `r7`을 적습니다. 나중에 승인한 방식이 삽니다.
 설명을 읽고 화면에 나온 문구를 직접 입력합니다. 그날 장전 점검을 통과해야 삽니다.
 
 ## 6. PC가 꺼졌거나 다시 켜졌을 때
