@@ -9,6 +9,11 @@ from mi_service.store import decode
 R4 = dict(firstDip=10, dips=None, gap=.75, weights=[10,10,10,20,20,30], targets=[7,9,11],
           pattern=True, aiFactor=True, stopAfterSix=5, emergencyStop=None, maxInvested=100, maxHoldDays=3)
 COSTS = dict(feePct=.1, slipPct=.2, taxPct=.2)
+# The first day of each symbol is the first day of its existing paper book, after every sealed period.
+STARTS = {'010060': '2026-09-14', '005850': '2026-09-14', '005930': '2026-07-09'}
+REFERENCE = 'R5'
+LIVE = dict(distances='ai', multiples=None, weights=None, stopMultiple=None, stopFrom=None, holdDays=None,
+            ma200=False, sixthIsStop=False)
 ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,47}')
 
 
@@ -39,16 +44,60 @@ def series(values, count, *, ordered=False):
         require(all(a < b for a, b in zip(values, values[1:])))
 
 
-def validate(p):
-    fields(p, 'contract id parent ticker createdAt tool rules evidence note')
-    require(p['contract'] == 'swing-policy-v1' and p['ticker'] == '010060')
+def identity(p):
     require(ID.fullmatch(p['id']) and (p['parent'] is None or ID.fullmatch(p['parent']) and p['parent'] != p['id']))
     require(datetime.fromisoformat(p['createdAt']).tzinfo is not None)
+    require(re.fullmatch(r'[가-힣A-Za-z0-9 ,.%·±+−!?-]{0,512}', p['note'])
+            and not re.search(r'(?i)\b(?:sh|bash|cmd|powershell|curl|wget|sudo|rm|exec|import|python|node)\b|[a-z0-9]\.[a-z]', p['note']))
+
+
+def validate_ladder(p):
+    """swing-policy-v2: the R5 ladder. Distances come from the morning AI plan or from the recent daily range.
+
+    A null means "as the AI plan says" and is only possible with the AI distances.
+    """
+    fields(p, 'contract id parent tickers createdAt rules note')
+    identity(p)
+    require(p['id'] != 'R4' and type(p['tickers']) is list and p['tickers']
+            and p['tickers'] == [t for t in STARTS if t in p['tickers']])
+    r = p['rules']
+    fields(r, 'distances multiples weights stopMultiple stopFrom holdDays ma200 sixthIsStop')
+    require(r['distances'] in ('ai', 'range') and type(r['ma200']) is bool and type(r['sixthIsStop']) is bool)
+    ai = r['distances'] == 'ai'
+    require((r['multiples'] is None) == ai)
+    if not ai:
+        series(r['multiples'], [6], ordered=True)
+        require(.1 <= r['multiples'][0] and r['multiples'][-1] <= 20)
+    if not (ai and r['weights'] is None):
+        # One weight per buy. The engine counts the sixth price that only sells as 1%.
+        buys = 5 if r['sixthIsStop'] else 6
+        require(type(r['weights']) is list and len(r['weights']) == buys)
+        for w in r['weights']:
+            number(w, 1, 100, integer=True)
+        require(sum(r['weights']) <= 94+buys)
+    if not (ai and r['holdDays'] is None):
+        number(r['holdDays'], 2, 10, integer=True)
+    # The sixth price replaces the stop below the average price. Two stops at once are not one rule.
+    require((r['stopMultiple'] is None) == (r['stopFrom'] is None))
+    if r['stopMultiple'] is not None:
+        require(not r['sixthIsStop'] and r['stopFrom'] in (1, 6))
+        number(r['stopMultiple'], .1, 10)
+    else:
+        require(ai or r['sixthIsStop'])
+    # The live policy already has a paper book. It is registered as the reference and never calculated here.
+    require(p['id'] != REFERENCE or r == LIVE and p['tickers'] == ['010060'])
+    return p
+
+
+def validate(p):
+    if type(p) is dict and p.get('contract') == 'swing-policy-v2':
+        return validate_ladder(p)
+    fields(p, 'contract id parent ticker createdAt tool rules evidence note')
+    require(p['contract'] == 'swing-policy-v1' and p['ticker'] == '010060')
+    identity(p)
     fields(p['tool'], 'name version')
     require(ID.fullmatch(p['tool']['name']) and re.fullmatch(r'[A-Za-z0-9_-]+(?:[.][A-Za-z0-9_-]+)*',
                                                            p['tool']['version']) and len(p['tool']['version']) <= 64)
-    require(re.fullmatch(r'[가-힣A-Za-z0-9 ,.%·±+−!?-]{0,512}', p['note'])
-            and not re.search(r'(?i)\b(?:sh|bash|cmd|powershell|curl|wget|sudo|rm|exec|import|python|node)\b|[a-z0-9]\.[a-z]', p['note']))
     r = p['rules']
     require(type(r) is dict and r.keys() == R4.keys())
     number(r['firstDip'], .01, 30)

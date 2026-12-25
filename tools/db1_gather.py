@@ -105,7 +105,7 @@ def closes(file):
             for part in (saved['collected'], chosen) for code, rows in part.items() for row in rows]
 
 
-def packet(body, symbol, day, origin, received):
+def packet(body, symbol, day, origin, received, known=()):
     """(series rows, packet row, news rows) of one 08:33 packet."""
     hash = body['inputHash']
     require(hash == digest({k: v for k, v in body.items() if k != 'inputHash'}))
@@ -113,16 +113,24 @@ def packet(body, symbol, day, origin, received):
     require(body['ticker'] == symbol and body['day'] == day and index['id'] == 'KIS.0001')
     titles = body['titles']
     # A rebuilt packet was saved only after its title query had been answered. The daily job also saves a packet
-    # after a failed query, so there an empty list is no evidence of a day without news.
-    answered = bool(titles) or origin == 'rebuilt'
+    # after a failed query. There an empty list means a day without news only if the job recorded the answer.
+    answered = bool(titles) or origin == 'rebuilt' or hash in known
     return ([('KOSPI', index['observedDay'], 'KIS', float(index['value']), received)] if index['value'] else [],
             (symbol, day, origin, hash, len(titles), answered, flow['day'], flow['foreign'], flow['institution'], received),
             [(symbol, row['id'], row['title'], day, instant(row['publishedAt']), 'KIS', origin, received) for row in titles])
 
 
-def live(file):
+def answers(file):
+    """The hashes of the packets whose title query the daily job recorded as answered in full."""
     body = json.loads(file.read_bytes())
-    return packet(body, file.stem, file.parent.name, 'live', instant(body['receivedAt']) if body['receivedAt'] else written(file))
+    require(body['day'] == file.stem)
+    return set(body['answered'].values())
+
+
+def live(file, known):
+    body = json.loads(file.read_bytes())
+    received = instant(body['receivedAt']) if body['receivedAt'] else written(file)
+    return packet(body, file.stem, file.parent.name, 'live', received, known)
 
 
 def rebuilt(file):
@@ -162,14 +170,14 @@ def decision(symbol, day, file):
 # ------------------------------------------------------------------ rows
 
 def add(db, table, key, value, rest, seen, newer=lambda old: True):
-    """1 if `value` differs from the newest stored revision of `key`, else 0. `value` is the first column after it."""
+    """1 if `value` differs from the newest stored revision of `key`, else 0. `value` is the columns after the revision."""
     names = [row[1] for row in db.execute(f'PRAGMA table_info({table})')]
     where = ' AND '.join(name+'=?' for name in names[:len(key)])
-    old = db.execute(f'SELECT revision,{names[len(key)+1]},received FROM {table} WHERE {where} ORDER BY revision DESC LIMIT 1',
-                     key).fetchone()
-    if old and (old[1] == value or not newer(old[2])):
+    columns = ','.join(names[len(key)+1:len(key)+1+len(value)])
+    old = db.execute(f'SELECT revision,received,{columns} FROM {table} WHERE {where} ORDER BY revision DESC LIMIT 1', key).fetchone()
+    if old and (old[2:] == value or not newer(old[1])):
         return 0
-    row = (*key, old[0]+1 if old else 1, value, *rest, seen)
+    row = (*key, old[0]+1 if old else 1, *value, *rest, seen)
     db.execute(f"INSERT INTO {table} VALUES({','.join('?'*len(row))})", row)
     return 1
 
@@ -183,8 +191,11 @@ def collect(state, sealed, files):
     found, old = [], state/'prism-swing-news-reconstructed/reconstructed.sqlite3'
     if old.is_file():
         found.extend(files('rebuilt packets', rebuilt, old) or [])
-    for file in sorted((state/'prism-kis-titles').glob(DAY+'/*.json')):
-        found.append(files('packet '+file.parent.name+' '+file.stem, live, file) or ([], None, []))
+    folder, known = state/'prism-kis-titles', set()
+    for file in (folder/'answered').glob(DAY+'.json'):
+        known.update(files('title answers '+file.stem, answers, file) or ())
+    for file in sorted(folder.glob(DAY+'/*.json')):
+        found.append(files('packet '+file.parent.name+' '+file.stem, live, file, known) or ([], None, []))
     packets, news, held = [], [], 0
     for index, row, titles in found:
         series.extend(index)
@@ -214,12 +225,12 @@ def sync(state, at=None):
         with db:
             db.execute('BEGIN IMMEDIATE')
             # In the order of receipt. An old file read again is not newer than the stored value, so it changes nothing.
-            count = [sum(add(db, 'series', row[:3], row[3], (UNITS.get(row[0], ''), row[4]), at,
+            count = [sum(add(db, 'series', row[:3], row[3:4], (UNITS.get(row[0], ''), row[4]), at,
                              lambda known, received=row[4]: received > known)
                          for row in sorted(series, key=lambda row: row[4])),
                      sum(db.execute('INSERT OR IGNORE INTO news VALUES(?,?,?,?,?,?,?,?,?)', (*row, at)).rowcount for row in news),
-                     sum(add(db, 'packets', row[:3], row[3], row[4:], at) for row in packets),
-                     sum(add(db, 'decisions', row[:4], row[4], row[5:], at) for row in decisions)]
+                     sum(add(db, 'packets', row[:3], row[3:6], row[6:], at) for row in packets),
+                     sum(add(db, 'decisions', row[:4], row[4:5], row[5:], at) for row in decisions)]
             db.execute('INSERT INTO runs VALUES(?,?,?,?,?,?)', (at, 'DAMAGED_INPUT' if files.damaged else 'OK', *count))
     print('new', *(f'{name} {n}' for name, n in zip(('series', 'news', 'packets', 'decisions'), count)), 'sealed packets left out', held)
     for name in files.damaged:

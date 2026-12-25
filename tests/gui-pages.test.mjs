@@ -223,6 +223,7 @@ test('a paper symbol shows its one answer and never reads as a live decision',t=
 async function research(t,ticker,answers) {
   const asked=[];
   globals(t,{...local,fetch:async url=>{
+    if(url.includes('/policy-lab')) return new Response('{}',{status:503});     // tests/gui-policy-lab.test.mjs
     const query=Object.fromEntries(new URL(url,'http://localhost').searchParams);
     asked.push(query.view);
     return answers[query.view]?Response.json({...query,...answers[query.view]}):new Response('{}',{status:503});

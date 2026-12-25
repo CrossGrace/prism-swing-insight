@@ -3,6 +3,7 @@ import {lstat,readFile,readdir} from 'node:fs/promises';
 import {dirname,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {locate} from '../../tools/db1_locate.mjs';
+import {liveDays} from './live-days.mjs';
 import {registry} from './watch-summary.mjs';
 import {paperState} from './selected-paper.mjs';
 import {TICKER as LIVE_TICKER,liveRun} from './live-run.mjs';
@@ -132,7 +133,7 @@ async function live(env,trusted,now) {
       return {...stage,state:order?'OPEN':held && s.position.stage>=stage.stage?'FILLED':
         s.openOrders===null || s.position.held===null?null:'WAIT'};
     });
-  return {...view,position:s?.position??{held:null},pnl:s?.pnl??null,book};
+  return {...view,position:s?.position??{held:null},pnl:s?.pnl??null,book,days:await liveDays(root,run.today).catch(()=>null)};
 }
 
 export async function symbolChart(root,query,{env=process.env,trusted=false,now=Date.now()}={}) {

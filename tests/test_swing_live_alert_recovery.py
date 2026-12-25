@@ -1,5 +1,6 @@
 """Synthetic recovery wording and reminder tests. No channel, systemctl or private state."""
 from datetime import datetime, timedelta
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -139,6 +140,18 @@ def test_calendar_reminder_is_a_daily_notice(world):
     assert len(world.sent) == 1 and not a.load()['active']
     assert update(world, EVENTS, AT+timedelta(days=1))
     assert len(world.sent) == 2 and '[장애]' not in ''.join(world.sent)
+
+
+def test_the_close_report_asks_for_a_look_and_is_no_fault(world):
+    day = a.LIVE/AT.date().isoformat()
+    day.mkdir(parents=True)
+    difference = dict(attention=True, summary='모의는 1차 매수, 실제는 미체결(주문이 늦음)')
+    (day/'daily.json').write_text(json.dumps(dict(date=day.name, state='REVIEW', paperDiff=difference)))
+    for i in range(3):
+        assert update(world, a.daily_review(AT), minutes(60*i))
+    assert update(world, {}, minutes(200)) and len(world.sent) == 1
+    assert world.sent[0].splitlines()[1:] == ['[확인] OCI 마감 보고에 확인할 항목이 있습니다. 잔고와 주문 기록을 확인하십시오.',
+                                              '[확인] OCI 모의와 실제가 다릅니다. '+difference['summary']+'.']
 
 
 def test_failed_reminder_is_retried_within_the_hourly_limit(world):
@@ -295,6 +308,6 @@ def test_daily_report_alert_is_sent_once_a_day(world, key):
     assert update(world, found, at+timedelta(minutes=1))
     for faults, hours in ((found, 7), ({}, 7.5), (found, 8), ({}, 9)):
         assert update(world, faults, at+timedelta(hours=hours))
-    assert len(world.sent) == 2 and '[장애]' in world.sent[-1]
+    assert len(world.sent) == 2 and ('[장애]' in world.sent[-1]) is (key == 'daily.read')   # a review is no fault
     assert update(world, found, at+timedelta(days=1))
     assert len(world.sent) == 3 and '[복구]' not in ''.join(world.sent)

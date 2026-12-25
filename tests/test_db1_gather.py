@@ -1,11 +1,13 @@
 """tools.db1_gather on small made-up source files. No network, no real prices."""
 from contextlib import closing
+from datetime import datetime
 import fcntl
 import hashlib
 import json
 import sqlite3
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -41,6 +43,10 @@ def titles(n, day=PRIOR):
 def packet(state, symbol, count, value=5000.5):
     body = kis_titles.packet(symbol, DAY, PRIOR, titles(count), value, (1, None), live=True)
     return write(state/'prism-kis-titles'/DAY/(symbol+'.json'), body)
+
+
+def answered(state, **hashes):
+    write(state/'prism-kis-titles/answered'/(DAY+'.json'), dict(version=1, day=DAY, answered=hashes))
 
 
 def rebuilt(state, *packets):
@@ -126,6 +132,31 @@ def test_a_repeated_run_adds_nothing_and_a_changed_value_is_a_new_revision(state
     assert [json.loads(body)['reason'] for body, in read(state, "SELECT body FROM decisions WHERE policy='r5' AND kind='plan' ORDER BY revision")] == ['근거', '고침']
 
 
+def test_a_recorded_answer_makes_an_empty_packet_a_day_without_news(state):
+    query = f"SELECT revision,titles,answered FROM packets WHERE symbol='{OCI}' AND day='{DAY}'"
+    g.sync(state, AT)                                       # A day without the record, as before this record existed.
+    answered(state, **{OCI: 'hash of another packet'})
+    g.sync(state, AT)
+    assert read(state, query) == [(1, 0, 0)]
+    answered(state, **{OCI: json.loads((state/'prism-kis-titles'/DAY/(OCI+'.json')).read_bytes())['inputHash']})
+    assert g.sync(state, AT) == g.sync(state, AT) == 0      # The packet is the same. Only the answer is new.
+    assert read(state, query) == [(1, 0, 0), (2, 0, 1)]
+    assert read(state, 'SELECT packets,news FROM runs') == [(3, 3), (0, 0), (1, 0), (0, 0)]
+
+
+def test_the_record_written_by_the_daily_job_is_understood(state):
+    def kis(client, api, tr, params):
+        if params['FID_INPUT_ISCD'] == '005850':
+            raise TimeoutError
+        return dict(output=[], output2=[])
+
+    at = datetime(2026, 12, 28, 8, 33, 5, tzinfo=kis_titles.KST)
+    assert kis_titles.daily(state/'prism-kis-titles', DAY, SimpleNamespace(token='x'), kis, lambda: at, lambda _: None) == 1
+    assert g.sync(state, AT) == 0
+    assert read(state, "SELECT symbol,titles,answered FROM packets WHERE day='2026-12-28' ORDER BY symbol") == [
+        (HYNIX, 0, 1), ('005850', 0, 0), (SAMSUNG, 0, 1), ('009830', 0, 1), (OCI, 0, 1), ('012330', 0, 1)]
+
+
 def test_old_receipts_read_again_never_bring_an_old_value_back(state):
     receipt(state, '2026-12-24T09:36:00Z', 'SP500', PRIOR, 7003.5)
     g.sync(state, AT)
@@ -142,12 +173,14 @@ def test_old_receipts_read_again_never_bring_an_old_value_back(state):
     ('prism-display-fred/history.json', '{'), ('prism-display-fred/history.json', None),
     ('prism-display-fred/index-receipts/bad.json', '{"snapshot":{"series":{}},"collected":{"SP500":[{"date":"2026-12-23","value":NaN,'
      '"source":"KIS","received":"2026-12-23T23:28:00Z"}]}}'),
-    (f'prism-kis-titles/{DAY}/{SAMSUNG}.json', '{"inputHash":"0"}'), (f'prism-r5/{OCI}/{DAY}/plan.json', '{"date":"2026-12-22"}'),
+    (f'prism-kis-titles/{DAY}/{SAMSUNG}.json', '{"inputHash":"0"}'),
+    (f'prism-kis-titles/answered/{DAY}.json', '{"day":"2026-12-24","answered":[]}'), (f'prism-r5/{OCI}/{DAY}/plan.json', '{"date":"2026-12-22"}'),
     (f'prism-r5/{OCI}/{DAY}/plan.json', '[]'), ('prism-swing-news-reconstructed/reconstructed.sqlite3', 'broken')])
 def test_a_bad_source_is_named_and_the_others_are_stored(state, capsys, name, text):
     if text is None:
         (state/name).unlink()
     else:
+        (state/name).parent.mkdir(exist_ok=True)
         (state/name).write_text(text)
     assert g.sync(state, AT) == 1
     assert capsys.readouterr().err.count('UNREADABLE') == 1

@@ -23,6 +23,7 @@ import {changeModel,modelSnapshot} from '../tools/decision_model.mjs';
 import {paperState,changePaper,paperDecision,paperSummary} from './handlers/selected-paper.mjs';
 import {pipelineSnapshot} from './handlers/pipelines.mjs';
 import {symbolDays} from './handlers/symbol-days.mjs';
+import {policyLab} from './handlers/policy-lab.mjs';
 import {swingHealth} from './handlers/swing-health.mjs';
 import {symbolChart} from './handlers/symbol-chart.mjs';
 import {attachBoard, studySession} from './handlers/oci-board.mjs';
@@ -136,11 +137,12 @@ export function createLocalDashboardServer() {
       }
       return json(outgoing,503,{state:'disabled'});
     }
-    if (url.pathname === '/api/gui/v1/symbol-days' || url.pathname === '/api/gui/v1/symbol-chart') {
+    if (['/api/gui/v1/symbol-days','/api/gui/v1/symbol-chart','/api/gui/v1/policy-lab'].includes(url.pathname)) {
       if (incoming.method !== 'GET') return json(outgoing,405,{state:'read-only'});
       try {
         const root=process.env.PRISM_WATCH_ROOT;
-        const {status,body}=await (url.pathname.endsWith('days')?symbolDays(root,url.searchParams):symbolChart(root,url.searchParams,{trusted}));
+        const {status,body}=await (url.pathname.endsWith('days')?symbolDays(root,url.searchParams):
+          url.pathname.endsWith('lab')?policyLab(root,url.searchParams):symbolChart(root,url.searchParams,{trusted}));
         return json(outgoing,status,body);
       } catch { return json(outgoing,503,{state:'unavailable'}); }
     }

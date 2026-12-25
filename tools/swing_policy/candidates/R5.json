@@ -1,0 +1,18 @@
+{
+ "contract": "swing-policy-v2",
+ "id": "R5",
+ "parent": null,
+ "tickers": ["010060"],
+ "createdAt": "2026-12-25T12:00:00+09:00",
+ "rules": {
+  "distances": "ai",
+  "multiples": null,
+  "weights": null,
+  "stopMultiple": null,
+  "stopFrom": null,
+  "holdDays": null,
+  "ma200": false,
+  "sixthIsStop": false
+ },
+ "note": "지금 실전에 쓰는 정책입니다. 매일 아침 AI가 사는 간격과 비중, 손절 폭을 정합니다."
+}
