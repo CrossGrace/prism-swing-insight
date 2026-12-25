@@ -375,7 +375,7 @@ test('the report says which policy is approved and which one has traded, and fol
   assert.match(p.view.before,/상태 확인 중.*여섯 번 나누어 사고/s);
   assert.doesNotMatch(p.view.before,/지금 실전|승인 전/);
   assert.deepEqual([cards(),choice()],[{...idle,R5:on},'네 가지 가운데 고르기']);
-  assert.match(r7(),/결정 대기.*R5가 그대로 이어집니다/);
+  assert.match(r7(),/결정 대기.*08:10~08:40에 승인하시면 그날부터, 장이 끝난 뒤 15:45부터나 쉬는 날에 승인하시면 다음 거래일부터.*R5가 그대로 이어집니다/);
   assert.doesNotMatch(p.content.textContent,/12월 24일부터 실전|확률은 지금/);
   assert.match(p.content.textContent,/아직 돌려 보지 않았습니다/);
 
