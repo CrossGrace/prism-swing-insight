@@ -5,7 +5,7 @@ import {R5_MODELS, holdReturn, holdText, journalGroups, lineName, paperLine, pap
 
 const modes={price:'시세',paper:'모의투자',live:'실전투자'};
 const directions={buy:'매수',sell:'매도'};
-const reasons={STOP_GAP:'시가 하락 손절',TAKE_GAP_CAPPED:'시가 상승 목표가',STOP_FIRST_OR_COLLISION:'손절 우선',TAKE:'목표가 도달',TARGET:'목표가 도달',
+const reasons={MANUAL:'직접 매매',STOP_GAP:'시가 하락 손절',TAKE_GAP_CAPPED:'시가 상승 목표가',STOP_FIRST_OR_COLLISION:'손절 우선',TAKE:'목표가 도달',TARGET:'목표가 도달',
   STOP:'손절',TIME:'보유 기한 종료',TIME_EXIT:'보유 기한 종료',POLICY_SIGNAL:'매수 신호',PYRAMID_ADD:'추가 매수',TEST:'1주 시험'};
 const missing='미확인';
 const text=(n,unit='')=>Number.isFinite(n)?n.toLocaleString('ko-KR',{maximumFractionDigits:2})+unit:missing;

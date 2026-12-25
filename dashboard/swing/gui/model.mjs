@@ -513,7 +513,16 @@ export function liveView(run,now) {
       text:left===null?(limit===null?'한도 '+unknown:'한도 '+money(limit)+' · 손익 '+unknown):
         used===0?(resting && key==='day'?lastDay+'에 잃은 돈이 없습니다.':'아직 잃은 돈이 없습니다.'):'한도 '+money(limit)+(resting && key==='day'?' · '+lastDay+' 기준':'')+' ·',result});
   }
-  if(fresh && s.mode==='LIVE' && limits.hit && now<close) mode.text='오늘은 새로 사지 않습니다.'+(p.held?' 가진 주식은 계속 관리합니다.':'');
+  // After the close every order of the day has ended, so a leftover order asks for nothing any more.
+  const stop=fresh?buyStop(now<close?s:{...s,buyBlocks:s.buyBlocks?.filter(k=>k!=='FOREIGN_ORDER')??null}):buyStop(null);
+  if(fresh && s.mode==='LIVE' && now<close) {
+    const rest=p.held && s.lastReconcile.ok===true && !stop.calm?' 가진 주식은 계속 관리합니다.':'';
+    if(/total/i.test(limits.hit)) mode.text='더는 새로 사지 않습니다.'+(p.held?' 가진 주식을 모두 파는 주문을 냅니다.':'');
+    else if(limits.hit) mode.text='오늘은 새로 사지 않습니다.'+(p.held?' 가진 주식은 계속 관리합니다.':'');
+    else if(stop.tasks.length) mode.text='새 매수를 멈췄습니다.'+rest;
+    else if(stop.calm) mode.text=stop.calm;
+  }
+  view.stop=stop.tasks[0]?.[1]??null;
   if(limits.hit) view.hit=/day/i.test(limits.hit)?(resting?lastDay+'에':'오늘')+' 하루 손실 한도에 닿았습니다.':/total/i.test(limits.hit)?'누적 손실 한도에 닿았습니다.':
     '손실 한도 도달 여부: '+limits.hit;
   if(s.openOrders) view.orders=s.openOrders.map(o=>{
@@ -533,7 +542,35 @@ export function liveView(run,now) {
     tone:r.ok===true && r.at?'':r.ok===false?'bad':'warn'};
   view.reach=reachView(view,p);
   view.todo=todoView(run,view);
+  // The first task stands in the status box. A line below keeps its own task only when the box says something else.
+  warnings.unshift(...stop.tasks.map(([what,task])=>what+(task===view.todo.text?'':' '+task)));
   return view;
+}
+
+// Why the executor buys nothing. An entry with a task needs a look. One without it is a normal day and only changes the sentence.
+// HOURS, PREFLIGHT and DECISION are left out: the clock, the preflight and the plan on the same card already tell them.
+const buyStops={
+  FOREIGN_ORDER:['프로그램이 내지 않은 주문이 증권사에 남아 있거나 읽을 수 없습니다. 체결되면 보유 수량이 달라져 매도까지 멈춥니다.','직접 내신 주문이 있으면 증권사 앱에서 취소하십시오.'],
+  BUY_REJECTED:['매수 주문이 여러 번 거절되거나 증권사에 접수되지 않았습니다.','증권사 앱에서 오늘 주문 내역을 확인하십시오.'],
+  EXECUTOR_ERROR:['주문 프로그램에 오류가 반복됐습니다. 잔고가 맞을 때 매도만 합니다.','PC에서 주문 프로그램의 오류 기록을 확인하십시오.'],
+  UNTRACKED_FILES:['프로그램 폴더에 배포하지 않은 파일이 있습니다.','PC에서 배포 폴더를 확인하십시오.'],
+  SYSTEM:['시스템 준비 확인이 통과되지 않았습니다.','PC에서 시스템 준비 기록을 확인하십시오.'],
+  APPROVAL_ERROR:['승인 기록을 확인하는 중에 오류가 났습니다.','PC에서 승인 상태를 확인하십시오.'],
+  NOT_ARMED:['오늘 승인이 주문 프로그램의 기록과 맞지 않습니다.','PC에서 승인 상태를 확인하십시오.'],
+  PNL_UNKNOWN:['이전 거래일까지의 손익을 확인하지 못했습니다.','PC에서 지난 거래 기록을 확인하십시오.'],
+  MISSING:['새 매수가 열려 있는지 기록이 없어 확인하지 못했습니다.','PC에서 주문 프로그램의 상태를 확인하십시오.'],
+  UNKNOWN:['매수를 멈춘 이유 중에 이 화면이 모르는 것이 있습니다.','PC에서 주문 프로그램의 상태를 확인하십시오.'],
+  REVIEWED:['정지를 확인하고 푼 날이라 오늘은 새로 사지 않습니다.'],
+  DATE:['오늘은 새로 사지 않기로 정한 날입니다.'],
+  SELLING:['가진 주식을 파는 중이라 새로 사지 않습니다.'],
+  EXITED:['오늘 모두 팔아 더 사지 않습니다.'],
+};
+function buyStop(s) {
+  if(s?.mode!=='LIVE' && s?.mode!=='DRY_RUN' || s.halt) return {tasks:[],calm:null,any:false};
+  // A live record without the list cannot tell that buying is open.
+  const codes=s.buyBlocks?s.buyBlocks.filter(k=>k!=='NOT_ARMED' || s.armed===true):s.mode==='LIVE'?['MISSING']:[];
+  const found=Object.keys(buyStops).filter(k=>codes.includes(k)).map(k=>buyStops[k]);
+  return {tasks:found.filter(row=>row[1]),calm:found.find(row=>!row[1])?.[0]??null,any:found.length>0};
 }
 
 // The fixed clock times of a trading day. A weekday that nobody confirmed keeps its "if".
@@ -547,7 +584,7 @@ function nextStep(run,now,s) {
   if(stopped) return {when:when+(clock<open?open:close),text:clock<open?'장이 열립니다. 정지를 풀기 전에는 새로 사지 않습니다.':'장이 끝납니다.'};
   if(clock<morning.plan) return {when:when+morning.plan,text:morningText};
   if(clock<morning.executor) return {when:when+morning.executor,text:'주문 프로그램이 시작합니다. 장은 '+open+'에 열립니다.'};
-  const plan=run?.plan?.today, buying=plan?.state==='ok' && plan.status==='ALLOW' && run.plan.blocked!==true && run.preflight?.decision==='GO';
+  const plan=run?.plan?.today, buying=plan?.state==='ok' && plan.status==='ALLOW' && run.plan.blocked!==true && run.preflight?.decision==='GO' && !stopped && !buyStop(s).any;
   if(clock<open) return {when:when+open,text:'장이 열립니다. '+(buying?'계획한 가격에 매수 주문을 냅니다.':'')};
   if(clock<auction && s?.openOrders?.some(o=>o.side==='buy')) return {when:when+auction,text:'체결되지 않은 매수 주문을 거둡니다. 장은 '+close+'에 끝납니다.'};
   return {when:when+close,text:'장이 끝납니다.'};
@@ -570,6 +607,7 @@ function todoView(run,v) {
   if(v.halt) return {text:'정지 사유를 읽고 PC에서 상태를 확인하십시오.',tone:'bad'};
   if(c?.state==='ok' && !approval) return {text:'승인이 풀렸습니다. PC에서 확인하십시오.',tone:'bad'};
   if(v.mode.key==='UNKNOWN') return {text:'PC에서 주문 프로그램의 상태를 확인하십시오.',tone:'warn'};
+  if(v.stop) return {text:v.stop,tone:'warn'};
   if(v.hit) return {text:'따로 누르실 것은 없습니다. 아래 손익을 확인하십시오.',tone:'warn'};
   if(v.warnings.length || v.preflight.tone || v.quote.tone || v.reconcile?.tone!=='' || !approval || run.evidence.delivered===false)
     return {text:'아래에 색으로 표시한 항목을 확인하십시오.',tone:'warn'};
@@ -628,7 +666,7 @@ export function planView(run,now) {
   // Before the open and after the last order was withdrawn, "no order" would read as a fault.
   const session=run.feed?.session?.date===run.today?run.feed.session:null, {clock}=kstTime(now);
   const idle=clock<(session?.open??'09:00')?'대기':clock>=(session?.close??'15:30')?'체결 안 됨':'주문 없음';
-  view.buying=idle!=='체결 안 됨' && !view.tone && s?.mode!=='HALTED' && !s?.halt && !s?.limits?.hit;
+  view.buying=idle!=='체결 안 됨' && !view.tone && s?.mode!=='HALTED' && !s?.halt && !s?.limits?.hit && !buyStop(s).any;
   view.rows=using.stages.map(x=>{
     const o=mine?.openOrders?.find(o=>o.side==='buy' && o.stage===x.stage);
     const done=mine?.position.held && mine.position.stage>=x.stage;

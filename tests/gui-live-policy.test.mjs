@@ -191,7 +191,7 @@ test('live board is independent of ticker and paper DB, with existing balance pr
 const today='2026-12-22', kst=time=>today+'T'+time+'+09:00', now=Date.parse(kst('10:30:20'));
 const position={qty:20,avg:200000,stage:2,stopPrice:null,day:3};
 const status=(change={})=>({version:1,date:today,at:kst('10:30:00'),mode:'DRY_RUN',armed:false,policy:'r4',ticker:'010060',
-  capitalCap:7000000,position:null,openOrders:[],pnl:{realized:0,unrealized:0,day:0,total:0},
+  buyBlocks:[],capitalCap:7000000,position:null,openOrders:[],pnl:{realized:0,unrealized:0,day:0,total:0},
   limits:{dayLoss:350000,totalLoss:700000,hit:null},halt:null,lastReconcile:{at:kst('10:29:00'),ok:true},...change});
 const preflight=(change={})=>({version:1,date:today,at:kst('08:50:00'),decision:'GO',checks:
   'session events stock daily_bar preopen_data broker_login broker_balance broker_cash broker_debt broker_orders reconcile ai_decision loss_limit kill_switch alert sleep disk clock approval system_ready'
@@ -712,7 +712,47 @@ async function planFiles(t,at=now) {
   const plan=(change,text)=>secret('prism-r5/010060/'+today+'/plan.json',text??r5Plan(change));
   return {...files,secret,load,plan,at:v=>clock.mock.mockImplementation(()=>Date.parse(kst(v)))};
 }
-const live=(change={})=>status({mode:'LIVE',armed:true,policy:'r5',buyBlocks:[],...change});
+const live=(change={})=>status({mode:'LIVE',armed:true,policy:'r5',...change});
+
+test('a stop of the buys says why and what to do, a normal one stays calm, and an unknown code never reads as fine',async t=>{
+  const {save,read}=liveFiles(t);
+  const at=clock=>Date.parse(kst(clock)), card=async(change,clock='10:30:15')=>{
+    const {view}=await save(live(change),preflight(),feed());
+    return clock==='10:30:15'?view:(await read(at(clock))).view;
+  };
+  // Every cause that needs a look: its reason below, its task in the status box, and no "nothing to do".
+  for(const [code,why,task] of [['FOREIGN_ORDER',/프로그램이 내지 않은 주문.*매도까지 멈춥니다/,/증권사 앱에서 취소/],['BUY_REJECTED',/거절되거나 증권사에 접수되지/,/주문 내역/],
+    ['EXECUTOR_ERROR',/오류가 반복/,/오류 기록/],['UNTRACKED_FILES',/배포하지 않은 파일/,/배포 폴더/],['SYSTEM',/시스템 준비/,/시스템 준비/],
+    ['APPROVAL_ERROR',/승인 기록/,/승인 상태/],['NOT_ARMED',/오늘 승인이/,/승인 상태/],['PNL_UNKNOWN',/손익을 확인하지/,/거래 기록/],['A_NEW_CODE',/이 화면이 모르는/,/상태를 확인/]]) {
+    const view=await card({buyBlocks:['HOURS',code]});
+    assert.match(view.warnings.join('\n'),why,code);
+    assert.match(view.mode.text,/^새 매수를 멈췄습니다\./,code);
+    assert.doesNotMatch(view.mode.text+view.reach.join(),/주문할 수 있는|차 매수까지/,code);
+  }
+  // Two causes at once: known ones survive an unknown one, and each keeps its own task.
+  const two=await card({buyBlocks:['A_NEW_CODE','FOREIGN_ORDER'],position});
+  assert.equal(two.warnings.length,2);
+  assert.match(two.warnings.join('\n'),/PC에서 주문 프로그램의 상태를 확인하십시오/);
+  assert.equal(two.mode.text,'새 매수를 멈췄습니다. 가진 주식은 계속 관리합니다.');
+  // A list that is absent or broken is not an empty list.
+  for(const buyBlocks of [undefined,null,'FOREIGN_ORDER',Array(51).fill('HOURS')])
+    assert.match((await card({buyBlocks})).warnings.join('\n'),/열려 있는지 기록이 없어/);
+  // Codes of every normal day.
+  for(const buyBlocks of [[],['HOURS'],['PREFLIGHT'],['DECISION'],['HOURS','PREFLIGHT','DECISION']])
+    assert.deepEqual([(await card({buyBlocks})).warnings,(await card({buyBlocks})).mode.text],[[],'실제 돈으로 주문할 수 있는 상태입니다.']);
+  for(const [code,text] of [['DATE',/새로 사지 않기로 정한 날/],['EXITED',/모두 팔아/],['SELLING',/파는 중/],['REVIEWED',/정지를 확인하고 푼 날/]]) {
+    const view=await card({buyBlocks:[code]});
+    assert.match(view.mode.text,text);
+    assert.deepEqual(view.warnings,[]);
+  }
+  // The order of a stranger ends with the day. A halt tells its own reason.
+  assert.deepEqual((await card({buyBlocks:['HOURS','FOREIGN_ORDER'],at:kst('15:31:00')},'15:32:00')).warnings,[]);
+  const halted=await card({mode:'HALTED',armed:false,buyBlocks:['EXECUTOR_ERROR'],halt:{reason:'주문 상태 불명',at:kst('10:20:00')}});
+  assert.doesNotMatch(halted.warnings.join('\n'),/오류가 반복/);
+  // The loss limits keep their own sentence.
+  assert.match((await card({buyBlocks:['DAY_LOSS'],position,limits:{dayLoss:350000,totalLoss:700000,hit:'DAY'}})).mode.text,/^오늘은 새로 사지 않습니다\. 가진 주식은 계속/);
+  assert.match((await card({buyBlocks:['TOTAL_LOSS'],position,limits:{dayLoss:350000,totalLoss:700000,hit:'TOTAL'}})).mode.text,/^더는 새로 사지 않습니다\. 가진 주식을 모두 파는/);
+});
 
 test('shares left after a decided sale are a warning, also the next morning, and an old record without the field says nothing',async t=>{
   const {save,read}=liveFiles(t);
@@ -967,6 +1007,11 @@ test('nothing to do is said only when every check is known and good',async t=>{
   assert.equal((await todo()).tone,'warn');
   approve('PREPARED');
   assert.deepEqual(await todo(),{text:'지금 하실 일은 없습니다.',tone:''});
+  const task='직접 내신 주문이 있으면 증권사 앱에서 취소하십시오.', lines=async()=>(await load()).view.warnings.filter(w=>w.includes(task)).length;
+  await save(live({buyBlocks:['FOREIGN_ORDER']}));
+  assert.deepEqual([await todo(),await lines()],[{text:task,tone:'warn'},0]);
+  await save(live({buyBlocks:['DATE']}));
+  assert.equal((await todo()).tone,'');
   for(const [s,p,f] of [[live({armed:false})],[live({lastReconcile:{at:null,ok:null}})],[live({unsold:true})],
     [live(),preflight({decision:'NO_GO'})],[live(),preflight(),feed({connected:false})],
     [live({limits:{dayLoss:350000,totalLoss:700000,hit:'DAY'}})],[live({at:kst('10:00:00')})]]) {
@@ -978,6 +1023,9 @@ test('nothing to do is said only when every check is known and good',async t=>{
   await save(live());
   approve('INVALIDATED');
   assert.match((await todo()).text,/승인이 풀렸습니다/);
+  await save(live({buyBlocks:['FOREIGN_ORDER']}));
+  assert.match((await todo()).text,/승인이 풀렸습니다/);
+  assert.equal(await lines(),1);
   // Another reader gets no private fact and no verdict built on one.
   assert.equal((await load(false)).view.todo,null);
 });
