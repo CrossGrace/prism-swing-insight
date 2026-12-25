@@ -53,12 +53,13 @@ export function studyDetail(add,box,study,detail) {
 }
 
 // Studies with both a yearly return and a deepest fall. `to` is what was left after a harder check.
-// A high return of a rejected study never stands there as if it held, even before somebody writes down its fall.
+// A high return of a study that did not pass never stands there as if it held, even before somebody writes down its fall.
+const doubtful=(study,cagr)=>['탈락','신호만'].includes(study.verdict) && cagr>=high;
 export function picturePoints(rows,shaken=falls) {
   return rows.flatMap(study=>{
     const fall=shaken[study.id], [mdd,cagr]=fall?.point??[study.numbers.mddPct,study.numbers.cagrPct];
     return Number.isFinite(mdd) && Number.isFinite(cagr)?[{study,mdd,cagr,to:fall?.to??null,
-      why:fall?.why??(study.verdict==='탈락' && cagr>=high?'그러나 기준을 넘지 못했습니다.':''),shaken:!!fall || study.verdict==='탈락' && cagr>=high}]:[];
+      why:fall?.why??(doubtful(study,cagr)?'그러나 기준을 넘지 못했습니다.':''),shaken:!!fall || doubtful(study,cagr)}]:[];
   }).sort((a,b)=>a.mdd-b.mdd || b.cagr-a.cagr);
 }
 export const reached=points=>points.filter(p=>!p.shaken && p.cagr>=goal.cagr && p.mdd<=goal.mdd);
@@ -114,7 +115,7 @@ function picture({add,button},box,studies,open) {
     choose(points.reduce((best,p,i)=>far(p)<far(points[best])?i:best,0));
   };
   const legend=add(wrap,'p',null,'plot-legend');
-  for(const [mark,text] of [['✕','탈락'],['○','신호만'],['흐린 표시 ┄ ✕','높아 보였지만 다시 확인하니 아래 ✕까지 내려간 연구']]) {
+  for(const [mark,text] of [['✕','탈락'],['○','신호만'],['흐린 표시','높아 보였지만 기준을 넘지 못한 연구(점선 끝 ✕는 다시 확인한 수익)']]) {
     const item=add(legend,'span');
     add(item,'b',mark);
     add(item,'span',' '+text);

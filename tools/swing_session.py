@@ -2,13 +2,17 @@
 from datetime import datetime, timedelta
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
 from zoneinfo import ZoneInfo
 
+from tools.swing_services.units import SLOTS, WITH_PC
+
 KST = ZoneInfo('Asia/Seoul')
 START = {'feed': -15, 'practice': -9, 'live': -9, 'preflight': -14, 'monitor': -15}
+EARLY = 5       # minutes before its timer from which a job that started with the PC waits for its time
 
 
 def watchdog():
@@ -26,6 +30,9 @@ def window(job, now, session):
     opened, closed = (datetime.fromisoformat(day+'T'+session[k]+':00+09:00') for k in ('open', 'close'))
     if session['date'] != day or closed-opened <= timedelta(minutes=10):
         raise ValueError('calendar')
+    if job == 'r5':
+        from tools.r5_session import LAST_START     # no question to the AI from then on
+        return tuple(datetime.fromisoformat(f'{day}T{clock}:00+09:00') for clock in (SLOTS[job], LAST_START))
     if job in ('report','flows'):
         return closed+timedelta(minutes=10), closed+timedelta(hours=5)
     if job == 'monitor':
@@ -112,31 +119,52 @@ def live_start(opened):
     if not live.exposed(root, now.date().isoformat(), lambda: datetime.now(KST)):
         while now < opened and not live.preflight(now, root):
             now = wait_until(min(now+timedelta(seconds=10), opened))
-        if not live_enabled() or now.date() != opened.date() or not live.preflight(now, root):
+        if not live_enabled() or now.date() != opened.date():
             return 6
+        if not live.preflight(now, root):
+            return 0        # Nothing is held and nothing may be bought: a planned day without trades, not a fault.
     return live.main(['run','--live'])
+
+
+def r5_start(day, late):
+    """A start that failed before the first question, for example on one web page, is repeated by systemd.
+
+    r5_session keeps every answer and never asks for a second one. Once it has asked, another start changes nothing.
+    """
+    from tools import r5_session, swing_live_r5
+    from tools.swing_live_policy import Config
+    if late:
+        return 0 if swing_live_r5.saved(Config.ticker, day) else 6
+    return 6 if r5_session.main() else 0
 
 
 def main(job):
     from tools import swing_health
     now = datetime.now(KST)
+    if job in WITH_PC:
+        hour, minute = map(int, SLOTS[job].split(':'))
+        if now.hour*60+now.minute < hour*60+minute-EARLY:
+            return 0        # Started with the PC. The timer of the day is still to come.
     try:
         session = swing_health.calendar_info(now)[1]
         limits = window(job, now, session)
-    except Exception:
+    except Exception as exc:
         print('Session calendar unavailable', file=sys.stderr)
-        return 6
+        return 1 if isinstance(exc, (OSError, sqlite3.Error)) else 6     # a busy store is worth another try
     if not limits:
         return 0
     start, stop = limits
     if job == 'monitor' and now < start:
         return 0
     now = wait_until(start)
+    if job == 'r5':
+        return r5_start(session['date'], now >= stop)
     if now >= stop:
         return 0
     if job == 'report':
         from tools import swing_daily, swing_alert
-        return swing_daily.report(swing_alert.LIVE, session, now)
+        missing = swing_daily.report(swing_alert.LIVE, session, now)
+        return missing if enabled('practice') or swing_alert.awaited(now) else 0
     if job == 'flows':
         from tools import swing_feed
         return swing_feed.main(['flows','--symbols','010060','005850','005930'])
@@ -152,11 +180,14 @@ def main(job):
             faults['events'] = '신규 매수 제한 일정을 갱신하십시오. 검토 기한 '+swing_events.CALENDAR['through']
         intraday = now < window('feed', now, session)[1]
         if intraday and now >= start+timedelta(minutes=1) and not active('feed'):
-            faults['live.feed'] = 'OCI 실시간 시세 서비스가 중지되었습니다.'
-        if intraday and now >= start+timedelta(minutes=7) and not (active('practice') or active('live')):
-            faults['live.executor'] = 'OCI 실행기가 중지되었습니다.'
-        if intraday and now >= start+timedelta(minutes=16) and not (swing_alert.LIVE/session['date']/'status.json').is_file():
-            faults['live.executor'] = 'OCI 실행기 상태 기록이 없습니다.'
+            faults['live.feed'] = swing_alert.FEED_LOST
+        # An executor that says itself that it cannot start needs no second alert.
+        if (intraday and now >= start+timedelta(minutes=7) and 'live.failing' not in faults
+                and (enabled('practice') or swing_alert.awaited(now))):
+            if not (active('practice') or active('live')):
+                faults['live.executor'] = 'OCI 실행기가 중지되었습니다.'
+            elif now >= start+timedelta(minutes=16) and not (swing_alert.LIVE/session['date']/'status.json').is_file():
+                faults['live.executor'] = 'OCI 실행기 상태 기록이 없습니다.'
         if swing_alert.channel():
             print('Alert channel unavailable', *sorted(faults))
             return 0
