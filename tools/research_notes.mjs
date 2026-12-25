@@ -2,9 +2,10 @@
 //   node tools/research_notes.mjs check <note.json>…   파일만 검사
 //   node tools/research_notes.mjs add <note.json>…     검사한 뒤 넣거나 같은 번호를 바꿈
 //   node tools/research_notes.mjs check                저장된 기록 전체를 검사
+// 거래가 아닌 것을 세었으면 numbers와 표의 줄에 unit을 적습니다: year(1년 계좌), month(달), day(날). 거래를 세었으면 적지 않습니다.
 import {readFileSync,renameSync,writeFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
-import {high,verdicts} from '../dashboard/swing/gui/research-record.mjs';
+import {high,units,verdicts} from '../dashboard/swing/gui/research-record.mjs';
 import {falls} from '../dashboard/swing/gui/research-overview.mjs';
 
 const dir=new URL('../dashboard/swing/gui/',import.meta.url);
@@ -14,18 +15,20 @@ const keys={note:['id','date','topic','verdict','question','conclusion','numbers
   detail:['tried','data','period','why','meaning','rows']};
 const bounds={trades:[0,Infinity],winPct:[0,100],avgWinPct:[0,Infinity],avgLossPct:[-100,0],payoff:[0,Infinity],cagrPct:[-100,Infinity],mddPct:[0,100]};
 const plain=value=>value!==null && typeof value==='object' && !Array.isArray(value);
+const filled=numbers=>keys.numbers.some(name=>(numbers[name]??null)!==null);
 const korean=value=>typeof value==='string' && /[가-힣]/.test(value) && value===value.trim();
 
 // Returns every problem at once, so one run shows all that must be fixed.
 export function check(note) {
   const errors=[], fail=(path,text)=>errors.push(path+': '+text);
-  function shape(value,names,path) {
+  function shape(value,names,path,optional=[]) {
     if(!plain(value)) { fail(path,'묶음({})이 아닙니다'); return false; }
     for(const name of names) if(!(name in value)) fail(path+'.'+name,'항목이 없습니다. 모르는 값은 null로 적습니다');
-    for(const name of Object.keys(value)) if(!names.includes(name)) fail(path+'.'+name,'모르는 항목입니다');
+    for(const name of Object.keys(value)) if(![...names,...optional].includes(name)) fail(path+'.'+name,'모르는 항목입니다');
     return true;
   }
   function numbers(value,path) {
+    if('unit' in value && !Object.hasOwn(units,value.unit)) fail(path+'.unit','무엇을 세었는지는 다음 가운데 하나여야 합니다: '+Object.keys(units).join(', ')+'. 거래를 세었으면 이 항목을 지웁니다');
     for(const [name,[low,high]] of Object.entries(bounds)) {
       const n=value[name];
       if(n===null || n===undefined) continue;
@@ -44,9 +47,9 @@ export function check(note) {
   text(note.question,'question');
   if(open && note.conclusion!==null) fail('conclusion','진행 중인 연구에는 결론을 적지 않습니다(null)');
   if(!open) text(note.conclusion,'conclusion');
-  if(shape(note.numbers,keys.numbers,'numbers')) {
+  if(shape(note.numbers,keys.numbers,'numbers',['unit'])) {
     numbers(note.numbers,'numbers');
-    if(open && Object.values(note.numbers).some(value=>value!==null)) fail('numbers','진행 중인 연구에는 숫자를 적지 않습니다(모두 null)');
+    if(open && filled(note.numbers)) fail('numbers','진행 중인 연구에는 숫자를 적지 않습니다(모두 null)');
   }
   const d=note.detail;
   if(!shape(d,keys.detail,'detail')) return errors;
@@ -57,7 +60,7 @@ export function check(note) {
     if(open && d.rows.length) fail('detail.rows','진행 중인 연구에는 표를 넣지 않습니다([])');
     d.rows.forEach((row,i)=>{
       const path='detail.rows['+i+']';
-      if(!shape(row,['name',...keys.numbers],path)) return;
+      if(!shape(row,['name',...keys.numbers],path,['unit'])) return;
       text(row.name,path+'.name');
       numbers(row,path);
     });
@@ -67,11 +70,12 @@ export function check(note) {
 
 // Things that are allowed but usually mean a slip.
 function doubts(note,topics) {
-  const out=[], rows=note.detail.rows, same=row=>keys.numbers.every(name=>row[name]===note.numbers[name]);
+  const out=[], rows=note.detail.rows, same=row=>row.unit===note.numbers.unit && keys.numbers.every(name=>row[name]===note.numbers[name]);
   if(!topics.has(note.topic)) out.push('새 주제입니다: '+note.topic+' (지금 있는 주제: '+[...topics].join(', ')+')');
   if(rows.length && !rows[0].name.includes('비교')) out.push('표의 첫 줄에는 비교 대상을 적고 이름에 (비교)를 붙입니다');
   if(rows.length>6) out.push('표가 '+rows.length+'줄입니다. 휴대폰에서는 3~6줄이 읽기 좋습니다');
-  if(rows.length && Object.values(note.numbers).some(value=>value!==null) && !rows.some(same)) out.push('요약 숫자와 같은 줄이 표에 없습니다');
+  if(rows.length && filled(note.numbers) && !rows.some(same)) out.push('요약 숫자와 같은 줄이 표에 없습니다');
+  if(JSON.stringify(note).includes('1년 계좌') && !rows.some(row=>row.unit==='year')) out.push('글에 1년 계좌가 나오지만 표에 unit: "year"인 줄이 없습니다. 1년 계좌를 센 줄이면 적습니다');
   for(const row of [note.numbers,...rows]) if(row.payoff!==null && row.avgWinPct!==null && row.avgLossPct && Math.abs(row.payoff-row.avgWinPct/-row.avgLossPct)>.06+.06*row.payoff)
     out.push('손익비가 평균 이익 ÷ 평균 손실과 다릅니다: '+(row.name??'요약')+' '+row.payoff);
   if(['탈락','신호만'].includes(note.verdict) && note.numbers.cagrPct>=high && note.numbers.mddPct!==null && !falls[note.id]) out.push('연 '+note.numbers.cagrPct+'%로 보입니다. 다시 확인했을 때의 연 수익이 있으면 research-overview.mjs의 falls에 적으면 그림에 나옵니다');

@@ -8,7 +8,7 @@ export const studies = [
     verdict: "탈락",
     question: "분할 매수(R5, R7)를 종목 대신 지수 ETF에 쓰면 나아집니까? 그 ETF를 그냥 들고 있는 것보다 낫습니까?",
     conclusion: "탈락입니다. 1년 안에 전체 돈의 10%를 잃고 멈출 확률을 10%로 똑같이 맞추면, 코스피200 ETF에서 R7의 1년 평균은 그냥 보유보다 2.3%포인트 낮았습니다(90% 범위 -3.9 ~ -0.7). 코스닥150, 나스닥100, S&P500, 세 ETF에 나눈 것까지 다섯 짝 모두 보유가 앞섰습니다. 차이의 대부분은 지수가 크게 오른 해에서 왔고, 지수가 내린 해에는 둘이 비슷하게 잃었습니다. 종목에 쓰는 R7보다는 평균이 3.8~5.4%포인트 높았지만 우연과 가릴 수 없고, 2021~2023년에 끝난 해에는 오히려 3%포인트 넘게 낮았습니다.",
-    numbers: {"trades":261,"winPct":55.9,"avgWinPct":7.7,"avgLossPct":-4.5,"payoff":1.7,"cagrPct":1.3,"mddPct":25.5},
+    numbers: {"trades":261,"winPct":55.9,"avgWinPct":7.7,"avgLossPct":-4.5,"payoff":1.7,"cagrPct":1.3,"mddPct":25.5,"unit":"year"},
   },
   {
     id: "N1225-48",
@@ -17,7 +17,7 @@ export const studies = [
     verdict: "신호만",
     question: "매매 프로그램이 도는 PC가 꺼지는 날이 있으면 얼마나 더 잃고, 무엇으로 막을 수 있습니까?",
     conclusion: "합격과 불합격을 가린 것이 아니라 재는 연구입니다. 꺼지는 날이 무작위라면 1년 결과는 뚜렷이 나빠지지 않았습니다. 한 달에 하루 아침부터 꺼지면 전체 돈의 10%를 잃고 멈출 확률이 새 종목에서 R5 31.3%에서 29.3%로, R7 9.7%에서 8.8%로 오히려 내려갔습니다. 손절도 못 하지만 새로 사지도 않기 때문입니다. 주문을 낸 뒤 꺼지면 조금 올라가지만 0.2%p 안쪽입니다. 증권사에 손절을 걸어 두거나 직접 팔아도 이 숫자는 거의 달라지지 않았습니다. 별도의 계산기로 두 묶음 500계좌씩을 다시 세어 같은 결과를 얻었습니다.",
-    numbers: {"trades":27500,"winPct":37.5,"avgWinPct":5.8,"avgLossPct":-4.8,"payoff":1.2,"cagrPct":-1.8,"mddPct":null},
+    numbers: {"trades":27500,"winPct":37.5,"avgWinPct":5.8,"avgLossPct":-4.8,"payoff":1.2,"cagrPct":-1.8,"mddPct":null,"unit":"year"},
   },
   {
     id: "N1225-47",
@@ -44,7 +44,7 @@ export const studies = [
     verdict: "신호만",
     question: "잃을 위험을 똑같이 맞추면 R5, R7, 그냥 들고 있기, 세 종목, 코스피200 ETF 가운데 어느 쪽의 1년이 낫습니까?",
     conclusion: "합격과 불합격을 가린 것이 아니라 재는 연구입니다. 1년 안에 전체 돈의 10%를 잃고 멈출 확률을 10%로 똑같이 맞췄습니다. 보통의 1년은 코스피200 ETF가 +3.0%로 가장 낫고, 지금 R5가 새 종목 -2.4%, 옛 종목 -2.2%로 가장 나빴습니다. R7은 -2.0%와 -1.2%로 일곱 가운데 다섯째입니다. 1년 평균으로는 R7이 R5보다 새 종목 1.0%포인트, 옛 종목 2.1%포인트 높았고 앞 시기와 뒤 시기 모두 같은 방향이었습니다. 다만 2021~2023년에 끝난 해만 보면 ETF가 꼴찌이고 일곱 줄 모두 손실이라, 이 순서는 2024년 이후의 큰 상승 덕이 큽니다.",
-    numbers: {"trades":27500,"winPct":36.6,"avgWinPct":6,"avgLossPct":-5,"payoff":1.2,"cagrPct":-2,"mddPct":18.7},
+    numbers: {"trades":27500,"winPct":36.6,"avgWinPct":6,"avgLossPct":-5,"payoff":1.2,"cagrPct":-2,"mddPct":18.7,"unit":"year"},
   },
   {
     id: "N1225-44",
@@ -53,7 +53,7 @@ export const studies = [
     verdict: "방법 확정",
     question: "매매에 쓰지 않고 늘 남는 돈을 이자 받는 상품에 두면 1년 결과가 얼마나 올라갑니까?",
     conclusion: "합격과 불합격을 가린 연구가 아니라 견준 표입니다. R7은 가장 많이 샀을 때도 계좌의 26%만 쓰므로 70%를 CD금리 상품에 한 번 사 두고 건드리지 않는 것으로 셌습니다. 비용과 세금을 빼고 1년에 계좌의 1.7%p가 더해져, 보통의 1년이 새 종목에서 -1.9%에서 -0.2%로, 옛 종목에서 -1.1%에서 +0.6%로 바뀝니다. 매매 실력이 좋아진 것이 아니라 놀던 돈이 이자를 받은 것입니다. 새 종목에서는 그래도 0에 조금 못 미칩니다.",
-    numbers: {"trades":27500,"winPct":48.2,"avgWinPct":6,"avgLossPct":-4.1,"payoff":1.46,"cagrPct":-0.2,"mddPct":null},
+    numbers: {"trades":27500,"winPct":48.2,"avgWinPct":6,"avgLossPct":-4.1,"payoff":1.46,"cagrPct":-0.2,"mddPct":null,"unit":"year"},
   },
   {
     id: "N1225-43",
@@ -62,7 +62,7 @@ export const studies = [
     verdict: "방법 확정",
     question: "실전 프로그램이 재는 방식으로 R7을 재면, 지금 R5와 돈을 줄인 R5, R6에 견주어 얼마나 위험합니까?",
     conclusion: "합격과 불합격을 가린 연구가 아니라 같은 자로 견준 표입니다. 1년 안에 전체 돈의 10%를 잃을 확률은 새 종목에서 지금 R5 31.3%, 돈을 60%만 넣은 R5 7.7%, R6 4.5%, R7 9.7%입니다. 옛 종목에서는 28.7, 5.5, 4.4, 6.9%입니다. R7은 지금 R5보다 훨씬 덜 위험하지만 돈을 줄인 R5보다는 조금 더 위험합니다. 모든 방법의 1년 수익 가운데값이 두 묶음에서 0보다 아래이므로 돈을 늘릴 근거는 아닙니다.",
-    numbers: {"trades":27500,"winPct":36.7,"avgWinPct":5.9,"avgLossPct":-4.9,"payoff":1.2,"cagrPct":-1.9,"mddPct":18.5},
+    numbers: {"trades":27500,"winPct":36.7,"avgWinPct":5.9,"avgLossPct":-4.9,"payoff":1.2,"cagrPct":-1.9,"mddPct":18.5,"unit":"year"},
   },
   {
     id: "N1225-42",
@@ -224,7 +224,7 @@ export const studies = [
     verdict: "방법 확정",
     question: "실제로 팔리는 값과 실전 프로그램이 재는 방식으로 다시 계산하면, 돈을 줄이는 것과 R6로 바꾸는 것 가운데 어느 쪽이 얼마나 덜 잃습니까?",
     conclusion: "합격과 불합격을 가린 연구가 아니라 네 방법을 같은 자로 견준 표입니다. 1년 안에 전체 돈의 10%를 잃을 확률은 지금 R5에 돈을 100% 넣으면 28.7%, 60%만 넣으면 5.5%, R6 묶음에 100%를 넣으면 4.9%입니다. 두 길은 위험이 비슷합니다. 1년 수익의 가운데값은 -1.9%와 -1.3%로 R6가 조금 덜 나쁩니다. 네 방법과 네 비중 모두 가운데값이 0보다 아래이므로 돈을 늘릴 근거는 아닙니다.",
-    numbers: {"trades":null,"winPct":null,"avgWinPct":null,"avgLossPct":null,"payoff":null,"cagrPct":null,"mddPct":null},
+    numbers: {"trades":null,"winPct":null,"avgWinPct":null,"avgLossPct":null,"payoff":null,"cagrPct":null,"mddPct":null,"unit":"year"},
   },
   {
     id: "N1225-23",
@@ -251,7 +251,7 @@ export const studies = [
     verdict: "방법 확정",
     question: "여섯 번째 매수 가격에 닿으면 프로그램이 여섯 번째를 사고 곧바로 전부 팝니다. 그 매도는 실제로 얼마에 됩니까?",
     conclusion: "보통 여섯 번째 매수 가격보다 0.2% 아래에 팔리고, 스무 번에 한 번은 약 1% 이상 아래에 팔립니다. 이 값을 넣고 실전처럼 장중에 재면, 1년 안에 전체 돈의 10%를 잃을 확률은 돈을 100% 넣을 때 28.7%, 75%는 13.5%, 70%는 10.4%, 60%는 5.5%, 50%는 2.7%입니다. 하루 종가로만 재면 24.6%, 11.2%, 8.5%, 4.7%, 2.2%입니다.",
-    numbers: {"trades":null,"winPct":null,"avgWinPct":null,"avgLossPct":null,"payoff":null,"cagrPct":null,"mddPct":null},
+    numbers: {"trades":null,"winPct":null,"avgWinPct":null,"avgLossPct":null,"payoff":null,"cagrPct":null,"mddPct":null,"unit":"year"},
   },
   {
     id: "N1225-19",
@@ -350,7 +350,7 @@ export const studies = [
     verdict: "신호만",
     question: "돈을 언제 크게 넣고 언제 작게 넣어야 덜 잃고 더 법니까?",
     conclusion: "시장이 거칠 때 돈을 줄이는 방법 7가지는 늘 똑같은 돈을 넣는 것보다 낫지 않았고, 날짜에 맞추는 방법 5가지도 우연과 구별되지 않았습니다. 계좌가 5% 줄면 절반으로 줄이는 방법만 위험을 낮췄지만, 처음부터 70%만 넣어도 같은 효과가 납니다.",
-    numbers: {"trades":346112,"winPct":52.5,"avgWinPct":6.4,"avgLossPct":-3.7,"payoff":1.73,"cagrPct":-2.4,"mddPct":7.5},
+    numbers: {"trades":346112,"winPct":52.5,"avgWinPct":6.4,"avgLossPct":-3.7,"payoff":1.73,"cagrPct":-2.4,"mddPct":7.5,"unit":"year"},
   },
   {
     id: "N1225-8",

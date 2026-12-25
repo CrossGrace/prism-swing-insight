@@ -53,6 +53,11 @@ test('the checker names every fault of a note and accepts gaps',()=>{
   bad(note({},{rows:[{name:'시험한 방법',...numbers,sharpe:1}]}),/detail\.rows\[0\]\.sharpe: 모르는 항목/);
   bad({...running,conclusion:'아직 모릅니다.'},/진행 중인 연구에는 결론/);
   bad({...running,numbers},/진행 중인 연구에는 숫자/);
+  // What was counted: absent means trades, and only the known names may stand there.
+  for(const unit of ['year','month','day']) assert.deepEqual(check(note({numbers:{...numbers,unit}},{rows:[{name:'시험한 방법',...numbers,unit}]})),[]);
+  bad(note({numbers:{...numbers,unit:'week'}}),/numbers\.unit: .*year, month, day/);
+  bad(note({numbers:{...numbers,unit:null}}),/numbers\.unit/);
+  bad(note({},{rows:[{name:'시험한 방법',...numbers,unit:'toString'}]}),/detail\.rows\[0\]\.unit: .*다음 가운데 하나/);
   bad(null,/note/);
   const {detail,...open}=note();
   bad(open,/note\.detail: 항목이 없습니다/);
@@ -88,6 +93,18 @@ test('the builder adds, replaces and keeps the newest first, and writes nothing 
   assert.match(replaced.stderr,/새 주제입니다/);
   assert.equal(read('research-notes.mjs').split('N1299-2').length,2);
   assert.match(run('check').stdout,new RegExp((studies.length+1)+'건'));
+
+  // The unit is kept where it was given and never written where it was not.
+  const yearly={rows:[{name:'지금 방식(비교)',...none,cagrPct:1},{name:'시험한 방법',...numbers,unit:'year'}],why:'1년 계좌를 세었습니다.'};
+  const kept=run('add',note({id:'N1299-3',numbers:{...numbers,unit:'year'}},yearly));
+  assert.equal(kept.status,0,kept.stderr);
+  assert.doesNotMatch(kept.stderr,/같은 줄이 표에 없습니다|unit/);
+  const units=name=>read(name).split('"unit"').length, stock=name=>readFileSync(join(gui,name),'utf8').split('"unit"').length;
+  for(const name of ['research-notes.mjs','research-details.mjs']) assert.equal(units(name),stock(name)+1,name);
+  // Slips: the text speaks of yearly accounts but the table does not, and a summary that counts something else than its row.
+  assert.match(run('check',note({},{why:yearly.why})).stderr,/글에 1년 계좌가 나오지만/);
+  assert.match(run('check',note({},yearly)).stderr,/같은 줄이 표에 없습니다/);
+  assert.doesNotMatch(run('check',note({numbers:{...none,unit:'year'}},yearly)).stderr,/같은 줄이 표에 없습니다/);
 });
 
 test('the overview counts the studies and every lesson names its source',t=>{
@@ -201,4 +218,45 @@ test('the short line of numbers leaves gaps out',()=>{
   assert.equal(noteNumbers(null),'');
   assert.equal(noteNumbers(none),'');
   assert.equal(noteNumbers({...none,trades:86,winPct:38.4,avgLossPct:-10.7,cagrPct:0,mddPct:49}),'거래 86건 · 승률 38.4% · 평균 손실 -10.7% · 연 수익률 0% · 최대 낙폭 49%');
+});
+
+test('a study that counted years, months or days never speaks of trades',()=>{
+  const year={trades:27500,winPct:36.7,avgWinPct:5.9,avgLossPct:-4.9,payoff:1.2,cagrPct:-1.9,mddPct:18.5,unit:'year'};
+  assert.equal(noteNumbers(year),'1년 계좌 27,500개 · 이익 난 해 36.7% · 이익 난 해 평균 5.9% · 손실 난 해 평균 -4.9% · 손익비 1.2 · 가운데 해 -1.9% · 최대 낙폭 18.5%');
+  assert.equal(noteNumbers({...none,unit:'year'}),'');
+  assert.equal(noteNumbers({...none,trades:130,winPct:58.5,cagrPct:15.5,unit:'month'}),'130달 · 이익 난 달 58.5% · 연 수익률 15.5%');
+  assert.equal(noteNumbers({...none,trades:35253,winPct:66.1,avgLossPct:-.27,unit:'day'}),'35,253일 · 이익 난 날 66.1% · 손실 난 날 평균 -0.27%');
+
+  const table=(numbers,rows)=>{
+    const ui=page(), study=note({numbers},{rows});
+    studyDetail(ui.add,ui.content,study,study.detail);
+    const all=ui.content.all(), text=tag=>all.filter(el=>el.tag===tag).map(el=>el.textContent);
+    return {heads:text('th').slice(0,7),first:all.filter(el=>el.tag==='tr').slice(1).map(el=>el.children[1].textContent),
+      marked:all.filter(el=>el.tag==='tr').flatMap((el,i)=>el.textContent.includes('위 요약의 숫자')?[i]:[])};
+  };
+  const yearly=table(year,[{name:'비교',...year,winPct:30.1},{name:'시험한 방법',...year}]);
+  assert.deepEqual(yearly.heads,['방법','이익 난 해 · 계좌','이익 난 해 평균','손실 난 해 평균','손익비','가운데 해','최대 낙폭']);
+  assert.deepEqual(yearly.first,['30.1% · 27,500개','36.7% · 27,500개']);
+  assert.deepEqual(yearly.marked,[2]);
+
+  // The same numbers with another unit are not the row of the summary.
+  const {unit,...trade}=year, mixed=table(trade,[{name:'비교',...year},{name:'달',...year,trades:130,unit:'month'},{name:'날',...year,trades:35253,unit:'day'},{name:'거래',...trade}]);
+  assert.deepEqual(mixed.heads,['방법','승률 · 건수','평균 이익','평균 손실','손익비','연 수익','최대 낙폭']);
+  assert.deepEqual(mixed.first,['36.7% · 1년 계좌 27,500개','36.7% · 130달','36.7% · 35,253일','36.7% · 27,500건']);
+  assert.deepEqual(mixed.marked,[4]);
+  assert.deepEqual(table(year,[{name:'비교',...trade},{name:'해',...year}]).marked,[2]);
+});
+
+test('the stored studies that counted yearly accounts say so, and no other study up to that day carries a unit',()=>{
+  const all=Array(6).fill('year'), found=studies.filter(row=>row.date<='2026-12-25').map(row=>[row.id,row.numbers.unit,details[row.id].rows.map(line=>line.unit)])
+    .filter(([,unit,rows])=>unit || rows.some(Boolean));
+  assert.deepEqual(Object.fromEntries(found.map(([id,...rest])=>[id,rest])),{
+    ...Object.fromEntries([20,25,43,44,45,48,49].map(n=>['N1225-'+n,['year',all]])),
+    'N1225-9':['year',['year','year','year','month','month',undefined]],'N1225-23':[undefined,['year','year','day','day','day']]});
+  // The mark for the row of the summary still finds its row.
+  for(const [id] of found) {
+    const ui=page(), study=studies.find(row=>row.id===id);
+    studyDetail(ui.add,ui.content,study,details[id]);
+    assert.equal(ui.content.textContent.includes('위 요약의 숫자'),study.numbers.trades!==null,id);
+  }
 });
