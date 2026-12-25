@@ -372,6 +372,7 @@ button.header-status { display:flex; align-items:center; gap:9px; min-width:0; m
 .result-table th small { display:block; font-weight:450; }
 .result-table thead th { font-size:12px; font-weight:600; color:var(--sub); }
 .result-table td:nth-child(2) { font-weight:700; }
+.lab-policy { margin-top:18px; padding-top:14px; border-top:1px solid var(--line); }
 .research-now,.research-verdict { font-weight:650; color:var(--ink); }
 .chips button { min-height:36px; padding:4px 11px; border-radius:18px; font-size:13px; }
 .note-list article { padding:12px 0; border-bottom:1px solid var(--line); }

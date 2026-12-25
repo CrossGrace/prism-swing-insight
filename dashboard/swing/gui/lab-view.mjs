@@ -1,0 +1,119 @@
+// The policies that run side by side on paper. Read only: this page never chooses or starts one.
+const unknown='미확인', ENOUGH=30;
+const pct=n=>Number.isFinite(n)?n.toFixed(2)+'%':unknown, signed=n=>(n>0?'+':'')+pct(n);
+const count=n=>Number.isFinite(n)?n.toLocaleString('ko-KR')+'건':unknown;
+const short=day=>day?day.slice(2).replaceAll('-','.'):unknown;
+const tone=n=>n>0?'is-up':n<0?'is-down':'';
+const blocked={NO_RANGE:'최근 변동폭을 계산할 자료가 모자라 사지 않습니다',NO_MEAN:'200일 평균을 확인하지 못해 새로 사지 않습니다',
+  BELOW_MEAN:'전날 종가가 200일 평균 아래라 새로 사지 않습니다',NO_BUY_DATE:'매수 금지일이라 새로 사지 않습니다',
+  NO_PLAN:'아침 계획이 없어 사지 않습니다',AI_WAIT:'AI가 새 매수를 막았습니다'};
+
+export function planLine(next,today) {
+  if(next?.reason==='MORNING') return '오늘 매수 간격 · 거래일 아침에 AI가 정합니다.';
+  if(!Number.isFinite(next?.first)) return '다음 매수 간격 · '+(blocked[next?.reason]??unknown)+'.';
+  const day=next.date===today?'오늘':short(next.date);
+  return day+' 매수 간격 · 전날 기준가에서 첫 매수 -'+pct(next.first)+', 마지막 매수 -'+pct(next.last)+
+    (next.allow?'':' · '+(blocked[next.reason]??unknown));
+}
+
+export function gapLine(gap) {
+  if(!gap?.through) return '아직 비교할 날이 없습니다. '+(gap?.from?short(gap.from)+'부터 셉니다.':'등록한 다음 거래일부터 셉니다.');
+  const {ai,fixed}=gap, known=[ai.count,fixed.count].every(Number.isFinite);
+  return 'AI 간격과 고정 간격의 차이 '+(Number.isFinite(ai.net-fixed.net)?signed(ai.net-fixed.net)+'p':unknown)+' · '+
+    (!known?'거래 수를 확인하지 못했습니다.':Math.min(ai.count,fixed.count)<ENOUGH?'거래가 '+ENOUGH+'건이 안 되어 아직 판단할 수 없습니다.':
+      '거래가 '+ENOUGH+'건을 넘었습니다. 수익률 차이만으로 정하지 말고 손익비와 낙폭을 함께 보십시오.');
+}
+
+// Two short sentences for a reader who sees nothing else. A look back is only ever called 참고.
+export function headline({policies,compared,gap}) {
+  const fixed=policies.find(p=>p.id==='R5F'), past=fixed?.lookback, live=policies.some(p=>p.reference);
+  const before=past?' 지난 '+past.days+'거래일을 되돌려 계산한 R5F는 '+signed(past.net)+'이며 참고 값입니다.':'';
+  if(!compared) return live?'계산한 간격(R5F)을 등록하면 AI가 정한 간격(R5)과 비교합니다.':'이 종목은 AI가 간격을 정하지 않아 비교할 R5가 없습니다.'+
+    (fixed?.forward?' 변동폭으로 계산한 간격(R5F)은 등록 뒤 '+fixed.forward.days+'거래일 동안 '+signed(fixed.forward.net)+'입니다.':before);
+  if(!gap?.through) return 'AI가 정한 간격(R5)과 변동폭으로 계산한 간격(R5F) 중 어느 쪽이 더 버는지 '+
+    (gap?.from?short(gap.from):'등록한 다음 거래일')+'부터 잽니다.'+before;
+  const {ai,fixed:{net,count:trades}}=gap;
+  return gap.days+'거래일 동안 AI가 정한 간격(R5)은 '+signed(ai.net)+', 변동폭으로 계산한 간격(R5F)은 '+signed(net)+'입니다. '+
+    (![ai.count,trades].every(Number.isFinite)?'끝난 거래 수를 확인하지 못해 아직 판단할 수 없습니다.':
+      ai.count+trades===0?'두 쪽 모두 끝난 거래가 없어 어느 쪽이 나은지 아직 알 수 없습니다.':
+      '끝난 거래가 R5 '+count(ai.count)+', R5F '+count(trades)+(Math.min(ai.count,trades)<ENOUGH?'뿐이라 어느 쪽이 나은지 아직 알 수 없습니다.':'입니다.'));
+}
+
+// The live policy next to the formula, over the same days. This is what the whole section is for.
+function versus(add,box,data) {
+  if(!data.compared) return;
+  add(box,'h3','AI 간격과 고정 간격 비교');
+  add(box,'p','AI가 아침마다 정한 간격으로 산 결과(R5)와, 최근 변동폭에 정해진 배수를 곱한 간격으로 산 결과(R5F)를 같은 날끼리 비교합니다.');
+  const {gap}=data, plans=data.compared.map(id=>data.policies.find(p=>p.id===id).next);
+  const depth=next=>Number.isFinite(next?.first)?'-'+pct(next.first)+' ~ -'+pct(next.last):next?.reason==='MORNING'?'아침에 정함':unknown;
+  grid(add,box,['정책','수익률','끝난 거래','매수 간격','비교한 날'],[['R5 · AI가 정함',gap?.ai],['R5F · 고정 배수',gap?.fixed]].map(([name,r],i)=>[name,'',
+    gap?.through?[signed(r.net),tone(r.net)]:['아직 없음'],[gap?.through?r.count===0?'거래 없음':count(r.count):'아직 없음'],[depth(plans[i])],
+    [gap?.through?gap.days+'일 · '+short(gap.from)+' ~ '+short(gap.through):'아직 없음']]));
+  add(box,'p',gapLine(gap),'research-now');
+  add(box,'small','R5는 비중과 손절 폭도 AI가 정합니다. 그래서 차이가 모두 간격에서 나온 것은 아닙니다.');
+}
+
+function grid(add,box,heads,rows) {
+  const table=add(box,'table',null,'result-table'), head=add(add(table,'thead'),'tr');
+  for(const name of heads) add(head,'th',name).setAttribute('scope','col');
+  const body=add(table,'tbody');
+  for(const [name,tag,...cells] of rows) {
+    const line=add(body,'tr'), title=add(line,'th',name);
+    title.setAttribute('scope','row');
+    if(tag) add(title,'small',tag);
+    cells.forEach(([text,cls],i)=>{ add(line,'td',text,cls).setAttribute('data-label',heads[i+1]); });
+  }
+}
+
+function results(add,box,rows) {
+  grid(add,box,['기간','수익률','승률 · 건수','평균 이익','평균 손실','손익비','최대 낙폭','지금','계산한 날'],rows.map(([name,tag,r])=>{
+    const none=(n,text)=>n===null && Number.isFinite(r.count)?'없음':text(n);
+    return [name,tag,[signed(r.net),tone(r.net)],[r.count===0?'거래 없음':pct(r.winRate)+' · '+count(r.count)],[none(r.avgWin,pct)],[none(r.avgLoss,pct)],
+      [none(r.payoff,n=>Number.isFinite(n)?n.toFixed(2):unknown)],[pct(r.drawdown)],
+      [r.stopped?'누적 -10%로 멈춤':r.open?'보유 중':'보유 없음'],[r.days+'일 · '+short(r.from)+' ~ '+short(r.to)]];
+  }));
+}
+
+export function drawLab({add},box,data) {
+  if(data.state==='missing') return add(box,'p','아직 등록한 정책이 없습니다. 등록하면 다음 계산 뒤에 표시합니다.');
+  add(box,'p',headline(data),'research-now');
+  add(box,'p','여러 정책을 같은 시세로 매일 장 마감 뒤 계산하는 모의투자입니다. 주문을 내지 않습니다.');
+  add(box,'p','‘등록 뒤’만 근거로 씁니다. ‘되돌려 본 기간’은 이미 지난 시세로 계산한 참고 값입니다.');
+  const {checked}=data;
+  if(!checked) add(box,'p','등록만 했고 아직 계산하지 않았습니다.','mi-warning');
+  else if(checked.reason) add(box,'p','마지막 계산에 실패했습니다. 아래는 그 전 결과입니다.','mi-warning');
+  else if(checked.waiting) add(box,'p',short(checked.waiting)+' 분봉이 아직 모자라 그 전날까지만 계산했습니다.','mi-warning');
+  versus(add,box,data);
+  for(const policy of data.policies) {
+    const card=add(box,'article');
+    card.className='lab-policy';
+    add(card,'h3',policy.id+(policy.reference?' · 지금 실전 정책':''));
+    add(card,'p',policy.note);
+    add(card,'p',planLine(policy.next,data.today));
+    const rows=[['되돌려 본 기간','참고',policy.lookback],[policy.reference?'첫 실전일부터':'등록 뒤','근거',policy.forward]].filter(row=>row[2]);
+    if(rows.length) results(add,card,rows);
+    if(!policy.forward) add(card,'p',policy.reference?'모의 장부를 확인하지 못했습니다.':'등록 뒤 · 아직 계산한 거래일이 없습니다.');
+    if(policy.revised) add(card,'small','시세가 바로잡혀 다시 계산한 날 '+policy.revised+'일. 처음 결과도 남아 있습니다.');
+  }
+  add(box,'small','수수료·세금과 밀리는 값을 뺀 결과입니다. 최대 낙폭은 하루 끝 평가액으로 잽니다.'+
+    (checked?' 마지막 계산 '+new Date(checked.at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):''));
+}
+
+export function renderLab(ui,{ticker,name}) {
+  const box=ui.panel('Policy Lab · 나란히 돌리는 정책 · '+name), stop=new AbortController();
+  const wait=ui.add(box,'p','읽고 있습니다.');
+  fetch('/api/gui/v1/policy-lab?'+new URLSearchParams({ticker}),
+    {method:'GET',signal:stop.signal,credentials:'same-origin',redirect:'error',cache:'no-store'}).then(async response=>{
+    if(!response.ok) throw Error('not-ready');
+    const data=await response.json();
+    if(data.ticker!==ticker) throw Error('mismatch');
+    if(stop.signal.aborted) return;
+    wait.remove();
+    drawLab(ui,box,data);
+  }).catch(()=>{
+    if(stop.signal.aborted) return;
+    wait.className='mi-warning';
+    wait.textContent='자료를 읽지 못했습니다. 잠시 후 다시 여십시오.';
+  });
+  return {cancel() { stop.abort(); }};
+}

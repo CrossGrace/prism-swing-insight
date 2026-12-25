@@ -136,18 +136,16 @@ test('topic, verdict and words narrow the list together',t=>{
 });
 
 test('details are read when a study is opened, with the comparison first and gaps left open',async t=>{
-  const {cards,all,box}=draw(t), more=cards()[0].querySelector('details');
+  const {cards,box}=draw(t,[note(),running,...studies]), more=cards()[1].querySelector('details');
   assert.equal(more.children.length,1);
   more.ontoggle();
   await settle();
-  assert.match(more.textContent,/해 본 것.*자료.*기간.*결과.*비교.*탈락한 까닭.*지금 운용에 주는 뜻/s);
+  assert.match(more.textContent,/해 본 것.*자료.*기간.*결과.*비교.*까닭.*지금 운용에 주는 뜻/s);
   // Studies that run today have no conclusion and no number.
   const now=box.all().find(el=>el.className==='record-running').children;
-  assert.equal(now.length,studies.filter(row=>row.verdict==='진행 중').length);
-  now[0].ontoggle();
-  await settle();
-  assert.match(now[0].textContent,/아직 결론이 없습니다.*해 본 것/s);
-  assert.doesNotMatch(now[0].textContent,/%/);
+  assert.equal(now.length,1+studies.filter(row=>row.verdict==='진행 중').length);
+  for(const item of now) assert.match(item.textContent,/아직 결론이 없습니다/);
+  assert.doesNotMatch(now.map(item=>item.textContent).join(),/%/);
   assert.doesNotMatch(box.textContent,/undefined|NaN|null/);
 
   const ui=page(), study=note(), empty=page();
@@ -167,8 +165,8 @@ test('details are read when a study is opened, with the comparison first and gap
 test('the picture says whether anything reached the goal and what was left of the high returns',t=>{
   const points=picturePoints(studies);
   for(const id of Object.keys(falls)) assert.ok(points.some(p=>p.study.id===id),id);
-  // No rejected study may stand there with a high return as if it held, not even one that has no line in falls yet.
-  for(const p of points) if(p.cagr>=10 && p.study.verdict==='탈락') assert.ok(p.shaken && p.why && (p.to===null || p.to<p.cagr),p.study.id);
+  // No study that did not pass may stand there with a high return as if it held, not even one that has no line in falls yet.
+  for(const p of points) if(p.cagr>=10 && ['탈락','신호만'].includes(p.study.verdict)) assert.ok(p.shaken && p.why && (p.to===null || p.to<p.cagr),p.study.id);
   assert.equal(picturePoints([note({numbers:{...numbers,cagrPct:95,mddPct:12}})],{})[0].shaken,true);
   const good={study:note(),cagr:goal.cagr,mdd:goal.mdd,shaken:false};
   assert.deepEqual(reached([good,{...good,shaken:true},{...good,cagr:19.9},{...good,mdd:15.1}]),[good]);

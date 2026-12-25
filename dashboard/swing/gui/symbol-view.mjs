@@ -1,4 +1,5 @@
 // The page of one symbol: one chart, and below it what the chosen filter needs. It reads only and has no order control.
+import {drawDays} from './live-days.mjs';
 import {chartView, lineChart, mountChart} from './chart.mjs';
 import {R5_MODELS, holdReturn, holdText, journalGroups, lineName, paperLine, paperRuns, policyModelLabel, policyNotice, roundTrips, ruleLabel, tripStats} from './model.mjs';
 
@@ -519,6 +520,7 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
       add(panel,'small','기준가 '+won(plan.anchor)+' · 손절은 평균가보다 '+text(plan.stop,'%')+' 아래'+(plan.stopFrom===6?'(6차 매수 뒤부터)':'')+' · 산 날을 포함해 '+plan.hold+'거래일까지 보유');
     }
     if(l.restricted) return;
+    if('days' in l) drawDays({add,button},panel,l.days,my);
     if(!l.book) return add(panel,'p','실전 체결 기록을 읽지 못했습니다.','sym-warning');
     if(trips?.length) results(panel,tripStats(trips));
     tradeList(panel,'아직 실전 체결이 없습니다.');

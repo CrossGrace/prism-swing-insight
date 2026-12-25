@@ -361,7 +361,7 @@ def local(port, path, **params):
 CLOSE_JOBS = {'swing-evening': '야간 연구', 'oci-feed': 'OCI 시세', 'oci-report': 'OCI 마감 보고',
               'oci-flows': 'OCI 수급', 'db1-close': 'DB1 마감', 'db1-feed': 'DB1 시세 기록',
               'company-filings': '공시·실적', 'db1-gather': 'DB1 지표·뉴스·AI 결정',
-              'symbol-days': '하루 요약', 'offsite-backup': 'D드라이브 사본'}
+              'symbol-days': '하루 요약', 'policy-lab': '나란히 모의', 'offsite-backup': 'D드라이브 사본'}
 
 
 def services():
@@ -375,10 +375,12 @@ def services():
         units.extend(['prism-selected-paper.timer','prism-paper-morning@005850.timer','prism-paper-morning@005930.timer'])
     # The feed recorder exists only while DB1 is in use, the jobs with their own store in DB1 once they have run,
     # the second backup copy where another disk has been set up for it.
+    # The paper policies side by side count once their timer is installed.
     absent = {'db1-feed': not setting(watch.HOME),
               'company-filings': not (watch.HOME.parent/DB1/'stores/company/company.sqlite3').exists(),
               'db1-gather': not (watch.HOME.parent/DB1/'stores/gathered/gathered.sqlite3').exists(),
               'symbol-days': not (watch.HOME.parent/DB1/'stores/summary/summary.sqlite3').exists(),
+              'policy-lab': not (Path.home()/'.config/systemd/user/prism-policy-lab.timer').exists(),
               'offsite-backup': not (Path.home()/'.config/systemd/user/prism-offsite-backup.timer').exists()}
     timers = [job for job in CLOSE_JOBS if not absent.get(job)]
     units.extend('prism-'+job+'.timer' for job in timers)
