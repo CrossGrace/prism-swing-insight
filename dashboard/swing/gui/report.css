@@ -1,6 +1,82 @@
-/* Pictures of the policy report (report-charts.mjs). */
-.rc { margin: 0; min-width: 0; }
-.rc svg { display: block; width: 100%; height: auto; }
+/* Pictures of the policy report (report-charts.mjs). A policy keeps its colour everywhere; the name always stands beside it. */
+.rc { --c:#6b7a72; margin:0; min-width:0; }
+.rc [data-id^=R5] { --c:#6a4ce2; }
+.rc [data-id^=R6] { --c:#f47230; }
+.rc [data-id^=R7] { --c:#00b894; }
+.rc figcaption { display:flex; align-items:center; gap:7px; margin:0 0 6px; font-weight:650; color:var(--ink); }
+.rc-plot { position:relative; }
+.rc svg { display:block; width:100%; height:auto; overflow:visible; touch-action:pan-y; -webkit-user-select:none; user-select:none; }
+.rc svg text { font-size:11px; fill:var(--sub); font-variant-numeric:tabular-nums; }
+.rc svg .rc-name { fill:var(--ink); font-size:12px; font-weight:650; }
+.rc svg .rc-value { fill:var(--ink); font-weight:650; }
+.rc svg .rc-back { paint-order:stroke; stroke:#fff; stroke-width:4px; stroke-linejoin:round; }
+.rc-grid { stroke:#e8edea; }
+.rc-zero { stroke:#8b9a92; }
+.rc-axis { fill:none; stroke:#8b9a92; }
+.rc-limit { stroke:#3c4a43; stroke-width:1.5; stroke-dasharray:6 4; }
+.rc-lead { stroke:#a9b5ae; }
+.rc-line { fill:none; stroke:var(--c); stroke-width:2; stroke-linejoin:round; stroke-linecap:round; }
+.rc-line[data-id=R5_60] { stroke-dasharray:5 4; opacity:.75; }
+.rc-mark { fill:var(--c); stroke:#fff; stroke-width:2; }
+.rc-mark.is-hollow, .rc-mark[data-id=R5_60] { fill:#fff; stroke:var(--c); }
+.rc-bar { fill:var(--c); }
+.rc-bar[data-id*=_] { fill:color-mix(in srgb,var(--c) 45%,#fff); }
+.rc-before { fill:color-mix(in srgb,var(--c) 22%,#fff); }
+.rc-area { fill:var(--c); }
+.rc-area.is-outer { opacity:.12; }
+.rc-area.is-inner { opacity:.2; }
+.rc-step { fill:#5c6862; }
+.rc-middle { fill:var(--ink); }
+.rc-gain { fill:var(--up); }
+.rc-loss { fill:#a9c5ea; }
+.rc-down, .rc-stop { fill:var(--down); }
+.rc-flat { fill:#fff; stroke:#a3aea8; stroke-width:1.5; }
+.rc-x { stroke:#fff; stroke-width:1.6; stroke-linecap:round; }
+.rc-now { pointer-events:none; }
+.rc-now > * { fill:none; stroke:var(--ink); stroke-width:1.5; }
+.rc-now line { stroke-width:1; }
+
+.rc-tip { position:absolute; z-index:2; width:max-content; max-width:min(64%,250px); padding:8px 10px; border:1px solid var(--line); border-radius:10px; background:#fff; box-shadow:0 4px 16px rgb(24 42 33 / 14%); font-size:12px; line-height:1.45; pointer-events:none; }
+.rc-tip b, .rc-tip > span { display:block; }
+.rc-tip b { color:var(--ink); }
+.rc-tip > span { color:var(--sub); }
+.rc-tip strong { color:var(--ink); margin-right:5px; }
+.rc-key { display:inline-block; flex:none; width:10px; height:10px; border-radius:50%; background:var(--c); }
+.rc-key[data-id=R5_60] { background:#fff; border:2px solid var(--c); }
+.rc-key.is-ring { background:#fff; border:2px solid var(--c); }
+.rc-key.is-line { width:14px; height:0; border:0; border-top:2.5px solid var(--c); border-radius:0; background:none; vertical-align:middle; margin-right:5px; }
+.rc-key.is-line[data-id=R5_60] { border-top-style:dashed; }
+.rc-key:is(.is-inner,.is-outer) { width:14px; border-radius:2px; border:0; background:color-mix(in srgb,var(--c) 32%,#fff); }
+.rc-key.is-outer { background:color-mix(in srgb,var(--c) 13%,#fff); }
+.rc-legend { display:flex; flex-wrap:wrap; gap:2px 14px; margin:6px 0 0; font-size:12px; color:var(--sub); }
+.rc-legend > span { display:inline-flex; align-items:center; gap:5px; }
+.rc-legend .rc-key { margin:0; }
+.rc-note { margin:6px 0 0; font-size:12px; }
+
+.rc-people .rc-plot { max-width:210px !important; }
+.rc-counts { list-style:none; margin:8px 0 0; padding:0; max-width:210px; font-size:12px; }
+.rc-counts li { display:flex; align-items:center; gap:6px; line-height:1.7; }
+.rc-counts b { margin-left:auto; color:var(--ink); }
+.rc-dot { flex:none; width:10px; height:10px; border-radius:50%; background:var(--up); }
+.rc-dot.is-loss { background:#a9c5ea; }
+.rc-dot.is-stop { background:var(--down); }
+.rc-dot.is-flat { background:#fff; border:1.5px solid #a3aea8; }
+
+[data-verdict='실전 시험']:is(.rc-part,.rc-key) { --c:#d99a2b; }
+[data-verdict='측정 연구']:is(.rc-part,.rc-key) { --c:#157451; }
+[data-verdict='신호만']:is(.rc-part,.rc-key) { --c:#7da7dd; }
+[data-verdict='탈락']:is(.rc-part,.rc-key) { --c:#c3ccc7; }
+[data-verdict='진행 중']:is(.rc-part,.rc-key) { --c:#65736b; }
+.rc-part { fill:var(--c); }
+.rc svg .rc-inside { fill:var(--ink); font-weight:650; pointer-events:none; }
+.rc svg .rc-inside:is([data-verdict='측정 연구'],[data-verdict='진행 중']) { fill:#fff; }
+
+.rc-numbers summary { min-height:44px; font-size:12px; font-weight:500; color:var(--sub); }
+.rc-numbers > div { max-height:320px; overflow:auto; border:1px solid var(--line); border-radius:10px; }
+.rc-numbers table { width:100%; border-collapse:collapse; font-size:12px; }
+.rc-numbers :is(th,td) { padding:6px 8px; text-align:right; border-bottom:1px solid #edf0ed; white-space:nowrap; font-weight:400; }
+.rc-numbers th:first-child { text-align:left; }
+.rc-numbers thead th { position:sticky; top:0; background:var(--canvas); font-weight:650; }
 
 /* === Page of the policy report (report-view.mjs): start. The pictures above belong to report-charts.mjs. === */
 .rp-top { display:flex; justify-content:space-between; align-items:center; gap:4px 12px; }
