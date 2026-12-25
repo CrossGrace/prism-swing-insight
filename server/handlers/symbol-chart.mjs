@@ -88,7 +88,7 @@ const ledgers=new Map();
 
 function dayBook(day,events) {
   const orders=new Map(), fills=[], rates=new Map(), held=new Map();
-  const policyOf=book=>rates.get(book)?.policy??book.slice(5);      // R6 writes into the book of R5
+  const policyOf=book=>rates.get(book)?.policy??book.slice(5);      // R6 and R7 write into the book of R5
   const move=(book,side,qty)=>held.set(book,(held.get(book)??0)+(side==='buy'?qty:-qty));
   let live=false;
   for(const e of events) {
@@ -160,15 +160,15 @@ async function live(env,trusted,now) {
   const run=await liveRun(env,now), s=run.status.state==='ok'?run.status:null, held=s?.position.held===true;
   const none=()=>null, plan=planOf(s?.date===run.today?s.policy:null,await todayPlan(join(dirname(root),'prism-r5'),LIVE_TICKER,run.today,now,none));
   // A position keeps the plan of the day it was opened.
-  const kept=trusted && held && ['r5','r6'].includes(s.policy)?await heldPlan(root,run.today):null;
+  const kept=trusted && held && ['r5','r6','r7'].includes(s.policy)?await heldPlan(root,run.today):null;
   const using=kept?.state==='ok'?{...kept,held:true}:plan.state==='ok'?plan:null;
   const view={state:run.status.state,today:run.today,date:s?.date??null,at:s?.at??null,mode:s?.mode??null,
-    policy:['r4','r5','r6','one-share-test'].includes(s?.policy)?s.policy:null,...(s?.synthetic?{synthetic:true}:{}),
+    policy:['r4','r5','r6','r7','one-share-test'].includes(s?.policy)?s.policy:null,...(s?.synthetic?{synthetic:true}:{}),
     plan:using && {date:using.date??run.today,held:!!using.held,status:using.held?null:using.status,anchor:using.anchor,
-      stop:using.stop,stopFrom:using.stopFrom,hold:using.hold,targets:using.targets,stages:using.stages,...(using.sellAll?{sellAll:using.sellAll}:{})}};
+      stop:using.stop,stopFrom:using.stopFrom,hold:using.hold,targets:using.targets,stages:using.stages,...(using.sellAll?{sellAll:using.sellAll}:{}),...(using.winnersUntil?{winnersUntil:using.winnersUntil}:{})}};
   if(!trusted) return {...view,restricted:true};
   const book=await liveBook(root,run.today).catch(()=>null);
-  if(view.plan && ['r5','r6'].includes(s?.policy) && s.mode==='LIVE' && s.date===run.today)
+  if(view.plan && ['r5','r6','r7'].includes(s?.policy) && s.mode==='LIVE' && s.date===run.today)
     view.plan.stages=using.stages.map(stage=>{
       const order=s.openOrders?.find(o=>o.side==='buy' && o.stage===stage.stage);
       return {...stage,state:order?'OPEN':held && s.position.stage>=stage.stage?'FILLED':

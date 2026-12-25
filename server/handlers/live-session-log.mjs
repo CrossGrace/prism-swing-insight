@@ -10,7 +10,7 @@ function today(value,day,now){
     ?new Date(ms).toISOString():null;
 }
 
-export async function ledger(root,day,now,policy='r4'){
+export async function ledger(root,day,now,policy='r4',named=policy){
   if(!root)return unknown();
   try{
     const path=join(root,day,'events.jsonl'),s=await lstat(path);
@@ -30,7 +30,7 @@ export async function ledger(root,day,now,policy='r4'){
         // A later event from this book invalidates the earlier ending.
         if(endSeen)r4Ended=null;
         if(event.type==='session'){
-          sawR4Session=event.date===day&&event.policy===policy;
+          sawR4Session=event.date===day&&event.policy===named;
           r4SessionAt=sawR4Session?at:null;
           r4Session=sawR4Session&&event.capitalSource==='USER_CONFIRMED'
             &&Number.isSafeInteger(event.capitalCap)&&event.capitalCap>0

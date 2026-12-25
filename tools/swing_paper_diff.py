@@ -13,14 +13,14 @@ FAR = .5            # percent between the two prices that needs attention
 THROUGH = .999      # the paper book needs a trade this far below a buy price (tools/r5_paper.mjs)
 SOLD = dict(TARGET='목표가', STOP='손절', EMERGENCY_STOP='비상 손절', TIME='보유 기한', TOTAL_LOSS='누적 손실 한도')
 BLOCKED = (('HALTED', '정지 상태'), ('NOT_ARMED PREFLIGHT SYSTEM APPROVAL_ERROR UNTRACKED_FILES', '사전 점검에서 막힘'),
-           ('DAY_LOSS TOTAL_LOSS', '손실 한도에 걸림'), ('DECISION DATE MA200 MA200_UNKNOWN', '오늘은 매수 보류'),
+           ('DAY_LOSS TOTAL_LOSS', '손실 한도에 걸림'), ('DECISION DATE MA200 MA200_UNKNOWN HOLD_ONLY', '오늘은 매수 보류'),
            ('FOREIGN_ORDER', '프로그램 밖의 주문이 있어 멈춤'), ('EXITED SELLING', '이미 팔았거나 파는 중'),
            ('BUY_REJECTED EXECUTOR_ERROR PNL_UNKNOWN REVIEWED', '실행기가 매수를 멈춤'),
            ('FEED VI_OR_HALT UNRECONCILED ORDER_UNKNOWN', '시세나 잔고 확인을 기다림'))
 SAID = dict(PENDING='그날의 모의 기록을 기다립니다', NO_PAPER='그날의 모의 기록이 없습니다',
             NO_LIVE='그날의 실전 실행 기록이 없습니다', UNKNOWN='기록을 읽지 못해 비교하지 못했습니다',
             R4='그날의 실전은 R4여서 R5 모의와 비교하지 않습니다',
-            R6='그날의 실전은 R6여서 R5 모의와 비교하지 않습니다', TEST='그날의 실전은 1주 시험이어서 비교하지 않습니다')
+            R6='그날의 실전은 R6여서 R5 모의와 비교하지 않습니다', R7='그날의 실전은 R7이어서 R5 모의와 비교하지 않습니다', TEST='그날의 실전은 1주 시험이어서 비교하지 않습니다')
 
 
 def minute(at):
@@ -224,8 +224,9 @@ def paper_diff(folder, rows, paper):
     if real and BOOK not in real:
         return without('OTHER_POLICY', 'R4' if 'LIVE/r4' in real else 'TEST')
     named = {(control(folder/'arm.json') or {}).get('policy'), *(e.get('policy') for e in rows if e['type'] == 'session' and e['book'] == BOOK)}
-    if 'r6' in named:       # the same book, other rules
-        return without('OTHER_POLICY', 'R6')
+    for policy in swing_live_r6.SIXTH:       # the same book, other rules
+        if policy in named:
+            return without('OTHER_POLICY', policy.upper())
     if not real and 'r5' not in named:
         return without('NO_LIVE')
     saved = paper_day(paper, folder.name)

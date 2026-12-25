@@ -4,21 +4,22 @@
 2. Five buys. The sixth price sells everything, from the first buy on and on days without buys too.
 3. The sale of the last day goes into the closing auction. The executor sells from 15:10 on when anything is odd before.
 
-R6 goes on with the ledger book of R5. The plan of a position says whose rules end it: `policy` is only in a plan of R6,
-so shares bought under R5 end by the rules of R5 whichever policy is approved later.
+R6 goes on with the ledger book of R5. The plan of a position says whose rules end it: `policy` is only in a plan of R6 or
+R7, so shares bought under R5 end by the rules of R5 whichever policy is approved later.
 """
 from mi_service.store import instant
 from tools import swing_live_r5 as r5
 from tools.swing_live_r5 import R5
 
-R6 = 'r6'
-MORNING = (R5, R6)      # trade the saved plan of the morning session, in one book
+R6, R7 = 'r6', 'r7'
+SIXTH = (R6, R7)        # five buys, the sixth price sells everything, the closing auction ends the shares. See also swing_live_r7.py
+MORNING = (R5, *SIXTH)  # trade the saved plan of the morning session, in one book
 MEAN = 200
 JUMP = .305             # more than the daily price limit: a split that nobody adjusted
 
 
 def book(mode, policy):
-    return f'{mode}/{R5 if policy == R6 else policy}'
+    return f'{mode}/{R5 if policy in MORNING else policy}'
 
 
 def decision(cfg, at, session):
@@ -28,19 +29,19 @@ def decision(cfg, at, session):
 
 def sixth(plan, anchor):
     """The price that sells everything. None under R5."""
-    return r5.limit(anchor*(1-plan['levels'][5]/100)) if plan.get('policy') == R6 else None
+    return r5.limit(anchor*(1-plan['levels'][5]/100)) if plan.get('policy') in SIXTH else None
 
 
 def ladder(row, seed, fee, slip):
     held = seed['position']
     out = r5.ladder(row, seed, fee, slip)
-    last = 5 if (held['r5'] if held else row['plan']).get('policy') == R6 else 6
+    last = 5 if (held['r5'] if held else row['plan']).get('policy') in SIXTH else 6
     return dict(out, buys=[b for b in out['buys'] if b['stage'] <= last])
 
 
 def exits(plan, *, anchor=None, **have):
     out = r5.exits(plan, **have)
-    return dict(out, stop=sixth(plan, anchor)) if plan.get('policy') == R6 else out
+    return dict(out, stop=sixth(plan, anchor)) if plan.get('policy') in SIXTH else out
 
 
 def above(days, sealed, closes):

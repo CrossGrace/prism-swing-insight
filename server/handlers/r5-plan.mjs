@@ -1,5 +1,6 @@
 // Read-only projection of the R5 plan. Prices and weights are policy, so every view may show them.
 // Quantities, cash and holdings are never read into the result.
+import {readFileSync} from 'node:fs';
 import {lstat,readFile,readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {researchLimit} from '../../tools/point_b_agentic.mjs';
@@ -26,14 +27,19 @@ export function terms(p,anchor) {
   need(['open','close'].includes(p.exitAt));
   const plan={anchor,total,stop:p.stop,stopFrom:p.stopFrom,targets:p.targets,hold:p.hold,exitAt:p.exitAt,
     stages:p.levels.map((level,i)=>({stage:i+1,level,weight:p.weights[i],price:researchLimit(anchor*(1-level/100))}))};
-  return p.policy==='r6'?r6(plan):plan;
+  return adapt[p.policy]?.(plan)??plan;
 }
 
-// R6 writes into the ledger book of R5 and trades the same morning plan, but the sixth price sells everything and the
-// last day ends in the closing auction. See tools/swing_live_r6.py.
+// R6 and R7 write into the ledger book of R5 and trade the same morning plan, but the sixth price sells everything and the
+// last day ends in the closing auction. See tools/swing_live_r6.py. R7 has its own money, read from its rules, and
+// keeps winners longer: FIRST_LOOK and LAST_DAY of tools/swing_live_r7.py.
 const r6=p=>({...p,stages:p.stages.slice(0,5),total:p.total-p.stages[5].weight,stopFrom:1,sellAll:p.stages[5].price});
-export const bookOf=policy=>policy==='r6'?'r5':policy;
-export const planOf=(policy,plan)=>policy==='r6' && plan.state==='ok'?r6(plan):plan;
+const money=/^MONEY = \(([\d, ]+)\)/m.exec(readFileSync(new URL('../../tools/swing_live_r7.py',import.meta.url),'utf8'))[1].split(',').map(Number);
+const r7=p=>({...r6(p),stages:p.stages.slice(0,5).map((s,i)=>({...s,weight:money[i]})),total:money.reduce((a,b)=>a+b),
+  targets:[],hold:10,exitAt:'close',winnersUntil:40});
+const adapt={r6,r7};
+export const bookOf=policy=>policy in adapt?'r5':policy;
+export const planOf=(policy,plan)=>policy in adapt && plan.state==='ok'?adapt[policy](plan):plan;
 
 function opinion(v,text) {
   const a=v.answer, name=[/astra/i.test(v.model)?'Astra':/luna/i.test(v.model)?'Luna':'AI',text(v.effort,16)].filter(Boolean).join(' ');
@@ -68,10 +74,11 @@ export async function extraOpinion(paper,ticker,today,now,text) {
   } catch(err) { return {name:'AI',state:err.code==='ENOENT'?'missing':'invalid'}; }
 }
 
-// A position keeps the plan of its entry day, and the executor repeats it in each ladder it writes.
+// A position keeps the plan of its entry day, and the executor repeats it in each ladder it writes. R7 writes none after
+// the tenth day and can hold for forty.
 export async function heldPlan(root,today) {
   try {
-    const days=(await readdir(root)).filter(d=>/^\d{4}-\d\d-\d\d$/.test(d) && d<=today).sort().reverse().slice(0,30);
+    const days=(await readdir(root)).filter(d=>/^\d{4}-\d\d-\d\d$/.test(d) && d<=today).sort().reverse().slice(0,60);
     for(const date of days) {
       const log=await own(join(root,date,'events.jsonl'),16_000_000).catch(err=>{if(err.code==='ENOENT') return ''; throw err;});
       for(const line of log.split('\n').reverse()) {

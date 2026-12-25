@@ -38,7 +38,7 @@ CRITICAL = frozenset(('live', 'live.halt', 'live.limit', 'live.order', 'live.rec
 SESSION_ONLY = frozenset(('live.feed', 'live.stale', 'live.executor', 'live.reconcile_pending', 'live.unmanaged',
                           'live.foreign'))
 # One day's record. It is sent once that day, and its absence is not a recovery.
-ONCE = frozenset(('preflight', 'daily.review', 'daily.read', 'live.unsold'))
+ONCE = frozenset(('preflight', 'daily.review', 'daily.read', 'live.unsold', 'live.unseen'))
 # Critical while real shares or orders are open, because nothing can sell them. Without any it can wait its turn.
 WHILE_HELD = frozenset(('live.feed', 'live.executor'))
 FEED_LOST = 'OCI 실시간 시세가 끊겼습니다. 시세가 돌아올 때까지 자동 매수와 매도를 하지 못합니다.'
@@ -580,6 +580,9 @@ def executor(at, trading):
             found['live.limit'] = name+'가 손실 한도에 걸렸습니다.'
         if data.get('unsold') is True:      # Absent in records written by the old version.
             found['live.unsold'] = name+'가 팔기로 한 주식이 마감까지 다 팔리지 않았습니다. 다음 거래일에 이어서 팝니다.'
+        if data.get('unseen') is True:
+            found['live.unseen'] = (name+'가 정규 거래가 끝나기 직전의 정상 시세를 받지 못해 오늘은 팔지 판단하지 않았습니다. '
+                                    '주식은 그대로 있고 다음 거래일 마감에 다시 봅니다. 여섯 번째 가격에 모두 파는 규칙은 계속 작동합니다.')
         comparison = data['lastReconcile']
         problems = comparison.get('problems', []) if comparison else []
         if problems == ['ORDER_UNSEEN'] and settling(at):

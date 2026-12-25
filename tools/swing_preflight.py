@@ -432,7 +432,7 @@ def r5_decision(day, at, price, name='R5'):
 
 
 def ai_decision(day, at, price, policy=None):
-    if policy in ('r5', 'r6'):
+    if policy in ('r5', 'r6', 'r7'):
         return r5_decision(day, at, price, policy.upper())
     state = observation.plan(h.watch.HOME, h.PAPER, OCI, day, at, set())['state']
     if state in ('WAIT', 'UNKNOWN'):
@@ -507,7 +507,7 @@ def evaluate(at, connect, root):
     def events():
         if day in EVENTS:
             arm = known.get('arm')
-            if arm and arm['qty'] > 0 and arm['policy'] in ('r4', 'r5', 'r6') and day in arm['noBuyDates']:
+            if arm and arm['qty'] > 0 and arm['policy'] in ('r4', 'r5', 'r6', 'r7') and day in arm['noBuyDates']:
                 return True, EVENTS[day]+' 보유분 관리만 허용합니다.'
             return False, EVENTS[day]+' 신규 매수를 중지합니다.'
         if not EVENTS_REVIEWED[0] <= day <= EVENTS_REVIEWED[1]:

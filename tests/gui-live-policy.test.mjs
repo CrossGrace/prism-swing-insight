@@ -372,6 +372,15 @@ test('same-day live session evidence is required for funding and a clean close',
     put('live/'+today+'/status.json',{...final,...change});
     assert.equal((await load()).endedAt,undefined);
   }
+  // R6 and R7 write into the ledger book of R5 under their own names.
+  for(const policy of ['r5','r6','r7']) {
+    put('live/'+today+'/status.json',{...final,policy});
+    put('live/'+today+'/events.jsonl',[{seq:1,book:'LIVE/r5',date:today,policy,type:'session',at:kst('08:51:00'),capitalCap:final.capitalCap,
+      capitalSource:'USER_CONFIRMED'},{seq:2,book:'LIVE/r5',type:'session_end',at:kst('15:32:01')}].map(x=>JSON.stringify(x)).join('\n')+'\n');
+    chmodSync(join(root,'live/'+today+'/events.jsonl'),0o600);
+    const run=await load();
+    assert.deepEqual([run.funding.amount,!!run.endedAt],[final.capitalCap,true],policy);
+  }
 });
 
 test('live files that are absent, broken, foreign or future are unknown, never 0 or normal',async t=>{
@@ -741,7 +750,7 @@ test('a stop of the buys says why and what to do, a normal one stays calm, and a
   for(const buyBlocks of [[],['HOURS'],['PREFLIGHT'],['DECISION'],['HOURS','PREFLIGHT','DECISION']])
     assert.deepEqual([(await card({buyBlocks})).warnings,(await card({buyBlocks})).mode.text],[[],'실제 돈으로 주문할 수 있는 상태입니다.']);
   for(const [code,text] of [['DATE',/새로 사지 않기로 정한 날/],['EXITED',/모두 팔아/],['SELLING',/파는 중/],['REVIEWED',/정지를 확인하고 푼 날/],
-    ['MA200',/200일 평균보다 높지 않아/]]) {
+    ['MA200',/200일 평균보다 높지 않아/],['HOLD_ONLY',/열 번째 거래일이 되어 더 사지 않고/]]) {
     const view=await card({buyBlocks:[code]});
     assert.match(view.mode.text,text);
     assert.deepEqual(view.warnings,[]);
@@ -923,6 +932,32 @@ test('R6 shows five buys, the price that sells everything and its own name, and 
   const remote=await load(false);
   assert.equal(remote.run.status.policy,'r6');
   assert.equal(remote.view.plan.rows.length,5);
+});
+
+test('R7 shows its own money, the looks from the tenth day on, and shares held for weeks keep their plan',async t=>{
+  const {save,load,plan,secret}=await planFiles(t);
+  plan();
+  await save(live({policy:'r7'}));
+  const flat=(await load()).view, {rows,facts,stamp}=flat.plan;
+  assert.match(flat.mode.tag,/R7/);
+  assert.deepEqual(flat.warnings,[]);
+  assert.deepEqual(rows.map(r=>[r.stage,r.weight]),[[1,'14%'],[2,'3%'],[3,'3%'],[4,'3%'],[5,'3%']]);
+  assert.match(stamp,/모두 사면 평가금의 26%/);
+  assert.match(facts[0][1],/여섯 번째 가격 137,500원에 닿으면 사지 않고 모두 팝니다/);
+  assert.equal(facts[1][1],'목표가 없음');
+  assert.match(facts[2][1],/10거래일째부터 날마다 .*비용을 빼고 이익이면 더 들고.*40거래일째에는 모두 팝니다/);
+
+  // The ladder of the entry day is the last one written, more than thirty day folders ago.
+  const entry='2026-11-02';
+  secret('live/'+entry+'/events.jsonl',JSON.stringify({type:'plan',book:'LIVE/r5',anchor:181100,
+    r5:{...ladder,policy:'r7',weights:[14,3,3,3,3,1],targets:[]}})+'\n');
+  for(let i=1;i<=36;i++) secret('live/'+new Date(Date.parse(entry)+i*86400000).toISOString().slice(0,10)+'/events.jsonl','');
+  await save(live({policy:'r7',buyBlocks:['HOLD_ONLY'],position:{...position,stage:2,stopPrice:137500}}));
+  const {view}=await load();
+  assert.deepEqual([view.plan.rows.length,/보유분/.test(view.plan.title)],[5,true]);
+  assert.match(view.tiles[0].note,/5회 중 2회/);
+  assert.match(view.mode.text,/더 사지 않고/);
+  assert.equal((await load(false)).run.status.policy,'r7');
 });
 
 test('a plan that is absent, damaged, blocked or not in use is never shown as today\'s orders',async t=>{

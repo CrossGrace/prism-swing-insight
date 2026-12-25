@@ -11,6 +11,7 @@ import re
 from mi_service.store import decode, encode, require
 
 PRACTICE, LIVE = 'DRY_RUN', 'LIVE'
+ONE_BOOK = ('r5', 'r6', 'r7')     # these policies go on in the book of R5 (tools/swing_live_r6.py)
 BUY, SELL = 'buy', 'sell'
 # Why nothing can start, and what the user has to restore. Alerts repeat these texts, so they hold no number.
 CAUSES = dict(
@@ -68,6 +69,7 @@ class State:
     plan: dict | None = None
     plans: int = 0
     signal: int | None = None
+    seen: int | None = None         # R7: the last normal price just before the closing auction
     orders: dict = field(default_factory=dict)
     exit: str | None = None
     exited: bool = False
@@ -125,7 +127,7 @@ def _fill(s, o, filled, amount):
         p['sold'] = max(p['sold'], o.stage)
     if not p['qty']:
         # R5 can sell out while a buy below is still being withdrawn. Shares from that buy are sold for the same reason.
-        s.position, s.exited, s.exit = None, True, s.exit if s.session.get('policy') in ('r5', 'r6') else None
+        s.position, s.exited, s.exit = None, True, s.exit if s.session.get('policy') in ONE_BOOK else None
 
 
 def apply(s, e):
@@ -146,6 +148,8 @@ def apply(s, e):
         s.basis = {k: e[k] for k in ('anchor', 'weights', 'r5') if k in e}
     elif kind == 'signal':
         s.plan, s.signal = None, e['signal']
+    elif kind == 'seen':
+        s.seen = e['price']
     elif kind == 'intent':
         s.orders[e['id']] = Order(e['id'], e['side'], e['stage'], e['limit'], e['qty'], e['reason'], e['plan'], at)
     elif kind == 'accepted':
@@ -266,12 +270,16 @@ def books(root, before=None, through=None):
             yield folder
 
 
+def real_book(policy):
+    return f"{LIVE}/{'r5' if policy in ONE_BOOK else policy}"
+
+
 def named(folder):
     """The books that the still readable lines of a damaged day name, and that day's last status."""
     status = control(folder/'status.json') or {}
     names = {str(e['book']) for e in read_lines(folder/'events.jsonl', skip=True)[0] if isinstance(e, dict) and 'book' in e}
     if status.get('mode') in (LIVE, 'HALTED'):
-        names.add(f"{LIVE}/{status.get('policy')}")
+        names.add(real_book(status.get('policy')))
     return names, status
 
 
@@ -290,7 +298,7 @@ def closed(folder, newer=()):
         return (status['version'] == 1 and status['date'] == folder.name and status['mode'] in (LIVE, PRACTICE)
                 and status['halt'] is None and status['position'] is None and status['openOrders'] == []
                 and datetime.fromisoformat(last['at']) <= datetime.fromisoformat(status['at'])
-                and left <= {f"{LIVE}/{status['policy']}", f'{LIVE}/one-share-test'})
+                and left <= {real_book(status['policy']), f'{LIVE}/one-share-test'})
     except (KeyError, TypeError, ValueError):
         return False
 

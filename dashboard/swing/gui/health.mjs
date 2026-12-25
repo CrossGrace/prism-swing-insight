@@ -194,7 +194,7 @@ function showSystem(add,body,{groups,oci,indicators},opened,closed){
     '시세 수신 '+clock(f.receivedAt)+' · 마지막 체결 '+clock(f.tradeAt),
     '변동성 완화장치 '+status(f.vi,'발동','미발동')+' · 거래 정지 '+status(f.halted,'해당','없음')]);
   details('oci-executor','주문 실행기',states[e.state]+' · '+(modes[e.mode]||'모드 미확인'),e.state,[
-    '기록 '+clock(e.at)+' · '+({r4:'R4',r5:'R5',r6:'R6','one-share-test':'1주 시험'}[e.policy]||'정책 미확인'),
+    '기록 '+clock(e.at)+' · '+({r4:'R4',r5:'R5',r6:'R6',r7:'R7','one-share-test':'1주 시험'}[e.policy]||'정책 미확인'),
     '잔고 대조 '+status(e.reconciled,'일치','불일치')+' · 당일 승인 '+status(e.armed,'확인','없음'),
     '원장 오류 '+(l.errors==null?'미확인':l.errors+'건')+' · 미해결 '+status(l.unresolved,'있음','없음'),
     ...(l.lastErrorAt?['최근 오류 '+clock(l.lastErrorAt)]:[]),
