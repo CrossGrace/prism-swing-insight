@@ -87,12 +87,13 @@ async def web():
             for url in views:
                 assert (await c.get(url,headers=forged)).status_code == 200
             files = ["/gui/new-view.mjs","/policy-lab/runtime/market.mjs","/api/gui/v1/watchlist","/api/gui/v1/pipelines",
-                     "/api/gui/v1/symbol-days","/api/gui/v1/symbol-chart"]
+                     "/api/gui/v1/symbol-days","/api/gui/v1/symbol-chart","/api/gui/v1/policy-lab"]
             for url in files:
                 assert (await c.get(url)).status_code == 200
             assert (await c.get("/api/gui/v1/symbol-days?ticker=005930&limit=20")).status_code == 200
             assert (await c.get("/api/gui/v1/symbol-chart?ticker=005930&day=2026-01-05")).status_code == 200
             assert (await c.get("/api/gui/v1/symbol-chart?ticker="+"0"*250)).status_code == 400
+            assert (await c.get("/api/gui/v1/policy-lab?ticker=005930")).status_code == 200
             assert (await c.get("/api/gui/v1/watchlist?ticker=005930")).status_code == 400
             for url in ["/api/simulation-runs","/api/minute-dataset","/api/gui/v1/kis-account","/api/gui/v1/live-policy",
                         "/api/gui/v1/health/x","/gui/","/index.html","/gui/%2e%2e/index.html","/gui/a%2fb"]:
@@ -106,7 +107,7 @@ async def web():
             await c.post("/login",data={"token":WEB})
             assert (await c.post("/logout")).status_code == 303
             assert not app.sessions and (await c.get(path)).status_code == 401
-            assert calls == ["/",path]+["/api/gui/v1/snapshot"]*3+files+["/api/gui/v1/symbol-days","/api/gui/v1/symbol-chart"]
+            assert calls == ["/",path]+["/api/gui/v1/snapshot"]*3+files+["/api/gui/v1/symbol-days","/api/gui/v1/symbol-chart","/api/gui/v1/policy-lab"]
             for i in range(10):
                 r = await c.post("/login",data={"token":"bad"},headers={"cf-connecting-ip":f"192.0.2.{i}"})
             assert r.status_code == 429

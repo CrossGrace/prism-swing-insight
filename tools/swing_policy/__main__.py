@@ -1,4 +1,4 @@
-"""Policy registry and isolated, post-close paper comparisons for OCI."""
+"""Policy registry and isolated, post-close paper comparisons."""
 import argparse
 from datetime import datetime
 import os
@@ -13,6 +13,7 @@ import sys
 from mi_service.locate import locate
 from mi_service.store import KST, decode, digest, encode, local_day
 from .contract import Failure, ID, R4, read_submission, require, verify
+from . import lab
 from .store import choose, lookup, register, selection, shadow, shadow_gap, shadow_records, transaction
 
 STATE = Path.home()/'.local/state'
@@ -175,6 +176,9 @@ def dispatch(args, at, root):
     busy = '08:30' <= at.strftime('%H:%M') <= '15:40'
     # The launcher changes directory, so resolve a relative file where the user typed it.
     policy = read_submission(Path(os.environ.get('PRISM_SWING_CWD', '.'))/args.file) if cmd == 'register' else None
+    if cmd == 'lab' and args.operation == 'run':
+        require(not busy, 6, '장중에는 계산하지 않습니다.')
+        return lab.run(root, at)
     with transaction(root) as db:
         if cmd == 'register':
             return register(db, policy, compute, busy)
@@ -189,6 +193,8 @@ def dispatch(args, at, root):
             return dict(fixedPolicy='R4', connectedToLive=False, paper=key, revision=rev)
         if cmd in ('select','rollback'):
             return choose(db, getattr(args, 'id', None), args.revision)
+        if cmd == 'lab':
+            return lab.report(db)
         if args.operation == 'report':
             return [decode(body) for body, in db.execute('SELECT body FROM shadow ORDER BY day,id')]
         require(at.strftime('%H:%M') > '15:40', 6, '장 마감 후에만 모의 계산을 실행합니다.')
@@ -199,7 +205,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog='prism-swing')
     parser.add_argument('group', choices=['policy'])
     commands = parser.add_subparsers(dest='command', required=True)
-    for cmd in ('register', 'list', 'show', 'status', 'select', 'rollback', 'shadow'):
+    for cmd in ('register', 'list', 'show', 'status', 'select', 'rollback', 'shadow', 'lab'):
         sub = commands.add_parser(cmd)
         sub.add_argument('--json', action='store_true')
         if cmd == 'register':
@@ -210,7 +216,7 @@ def main(argv=None):
             sub.add_argument('--live', action='store_true')
         if cmd in ('show','select'):
             sub.add_argument('id')
-        if cmd == 'shadow':
+        if cmd in ('shadow','lab'):
             sub.add_argument('operation', choices=['run','report'])
     args = parser.parse_args(argv)
     try:
@@ -229,7 +235,10 @@ def main(argv=None):
                 print(item['policy']['id'], item['grade'], '· 사용 중 · 사용자 결정(12/23)' if item['fixed'] else '',
                       '· 이미 있음' if item.get('duplicate') else '')
             print(encode(item))
-    return 6 if args.command == 'shadow' and args.operation == 'run' and result.get('status') in ('GAP', 'PENDING') else 0
+    if args.command in ('shadow', 'lab') and args.operation == 'run':
+        rows = result if isinstance(result, list) else [result]
+        return 6 if any(row.get('status') in ('GAP', 'PENDING', 'WAITING', 'FAILED') for row in rows) else 0
+    return 0
 
 
 if __name__ == '__main__':

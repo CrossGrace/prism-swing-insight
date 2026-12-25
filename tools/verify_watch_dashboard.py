@@ -259,6 +259,8 @@ def verify(root):
                 expect(page.locator('.research-policies tbody tr')).to_have_count(1)
                 expect(page.locator('.research-policies')).to_contain_text('일봉 빠른 모의')
                 expect(page.locator('#content')).to_contain_text('이 종목은 아직 검증 대상이 아닙니다')
+                # The policies side by side: without their store one line says so and the page keeps working.
+                expect(page.locator('#content')).to_contain_text('아직 등록한 정책이 없습니다')
                 assert page.evaluate(FITS)
                 # The chosen symbol stays chosen on the other pages and after a reload.
                 page.click('[data-tab-id="agentic-decision"]')

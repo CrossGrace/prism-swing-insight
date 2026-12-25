@@ -1,0 +1,8 @@
+[Unit]
+Description=PRISM paper policies side by side after the last bar collection of the day
+[Timer]
+OnCalendar=Mon..Fri *-*-* 17:48:00 Asia/Seoul
+AccuracySec=5s
+Persistent=false
+[Install]
+WantedBy=timers.target

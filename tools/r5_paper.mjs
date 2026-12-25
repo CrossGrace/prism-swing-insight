@@ -15,17 +15,19 @@ function terms(plan) {
   check([0,3].includes(plan.targets?.length) && up(plan.targets,.5,29));
   check(plan.stop>=2 && plan.stop<=15 && [1,6].includes(plan.stopFrom));
   check(Number.isInteger(plan.hold) && plan.hold>=2 && plan.hold<=10 && ['open','close'].includes(plan.exitAt));
+  // Research option, never set by a saved morning plan: five buys, and the sixth price sells everything.
+  check([undefined,true].includes(plan.sixthIsStop));
   return plan;
 }
 
 // Stages that are not filled yet, sized from marked equity at the open. A later plan can only stop further buys.
 export function restingBuys({cash,shares,position},{priorCompleteClose:prior,allow,plan}) {
   if(!allow || position?.sold) return [];
-  const {levels,weights}=terms(position?.plan??plan), anchor=position?.anchor??prior;
+  const {levels,weights,sixthIsStop}=terms(position?.plan??plan), anchor=position?.anchor??prior;
   const equity=cash+shares*prior, orders=[];
   let left=cash;
   check(Number.isFinite(equity) && equity>=0);
-  for(let i=position?.stage??0;i<6;i++) {
+  for(let i=position?.stage??0;i<(sixthIsStop?5:6);i++) {
     const limit=researchLimit(anchor*(1-levels[i]/100));
     if(limit>prior || limit<prior*.7) break;      // the exchange refuses a price below the daily limit
     const unit=limit*(1+fee+slip), qty=Math.floor(Math.min(left,equity*weights[i]/100)/unit);
@@ -36,10 +38,11 @@ export function restingBuys({cash,shares,position},{priorCompleteClose:prior,all
   return orders;
 }
 
-export function exitTerms({plan,avg,stage,sold},shares,age) {
+export function exitTerms({plan,avg,stage,sold,anchor},shares,age) {
   terms(plan);
   const n=plan.targets.length, i=Math.min(sold,n-1);
-  return {stop:stage>=plan.stopFrom?Math.round(avg*(1-plan.stop/100)*1e6)/1e6:null,
+  return {stop:plan.sixthIsStop?researchLimit(anchor*(1-plan.levels[5]/100)):
+    stage>=plan.stopFrom?Math.round(avg*(1-plan.stop/100)*1e6)/1e6:null,
     lastDay:age+1>=plan.hold, atOpen:plan.exitAt==='open' || age+1>plan.hold,
     target:n?{stage:i+1,price:researchLimit(avg*(1+plan.targets[i]/100),true),qty:Math.ceil(shares/(n-i))}:null};
 }
