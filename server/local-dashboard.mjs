@@ -27,6 +27,7 @@ import {policyLab} from './handlers/policy-lab.mjs';
 import {swingHealth} from './handlers/swing-health.mjs';
 import {liveRecord,ranPolicies,symbolChart} from './handlers/symbol-chart.mjs';
 import {attachBoard, studySession} from './handlers/oci-board.mjs';
+import {recentFilings} from './handlers/company-filings.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const staticRoot = path.join(projectRoot, 'dashboard', 'swing');
@@ -198,6 +199,7 @@ export function createLocalDashboardServer() {
           if (state) result.body.paperDecision=state;
           result.body.today=new Date(Date.now()+32400000).toISOString().slice(0,10);
           result.body.calendar=await calendarToday();
+          result.body.filings=await recentFilings(process.env.PRISM_WATCH_ROOT,result.body.ticker,result.body.calendar?.previous);
           if (result.body.ticker==='010060') result.body.days=await decisionDays();
         }
         if (result.status===200 && result.body.view==='paper-policy' && !url.searchParams.has('date')) {
