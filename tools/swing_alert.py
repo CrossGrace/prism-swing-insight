@@ -19,6 +19,7 @@ from prism_core import ops_alert
 from prism_core.log_redaction import redact
 from tools import swing_health as h
 from tools.pointb_local import save
+from tools.swing_live_ledger import CAUSES
 
 HOME = h.HOME.parent/'prism-swing-alert'
 LIVE = h.HOME.parent/'prism-live-oci'
@@ -509,12 +510,15 @@ def executor(at, trading):
             data['mode'] == 'HALTED' and isinstance(data['halt'], dict)
             and str(data['halt'].get('reason')).startswith('[연습]'))
         name = '연습 실행기' if practice else '실전 실행기'
+        cause = CAUSES[data['cause']]+' ' if data.get('cause') in CAUSES else ''
         if data.get('failing') is True:     # Written instead of a normal record. Nothing below was measured.
             held = data['position']
             return {'live.failing': name+'가 오류로 시작하지 못해 자동 매도가 돌고 있지 않습니다. '+(
                 '기록상 보유한 주식이 없습니다.' if held is None else '기록상 보유한 주식이 있습니다.' if held.get('qty')
-                else '주식을 보유하고 있는지도 확인하지 못했습니다.')+' 증권사 앱에서 보유와 주문을 직접 확인하십시오.'}
+                else '주식을 보유하고 있는지도 확인하지 못했습니다.')+' '+cause+'증권사 앱에서 보유와 주문을 직접 확인하십시오.'}
         found = {}
+        if cause:
+            found['live.cause'] = name+'가 다시 시작하지 못해 자동 매도가 돌고 있지 않습니다. '+cause+'증권사 앱에서 보유와 주문을 직접 확인하십시오.'
         if data['mode'] == 'HALTED' or data['halt'] is not None:
             found['live.halt'] = name+'가 정지했습니다. 대시보드에서 사유를 확인하십시오.'
         if 'UNTRACKED_FILES' in data.get('buyBlocks', []):

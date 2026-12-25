@@ -262,6 +262,7 @@ def test_any_doubt_or_holding_needs_the_complete_check(rig, monkeypatch):
     settle()
     ex.ledger.state.open = lambda *args: []
     assert look(ex, clock, calls, final=True) == FULL
+    resting(ex)
     settle()
     replies[ORDERS] = [ValueError('invalid')]
     assert look(ex, clock, calls) == [ORDERS] and ex.ok is None

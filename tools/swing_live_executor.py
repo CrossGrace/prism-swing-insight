@@ -22,8 +22,8 @@ from tools import pointb_local, swing_live_r5
 from tools.pointb_local import save
 from tools.swing_live_approval import STANDING, active_since, approve, interactive, invalidate, private, publish_authority, revoke, standing
 from tools.swing_live_broker import NotSubmitted, PracticeBroker
-from tools.swing_live_ledger import (BUY, LIVE, PRACTICE, SELL, Ledger, State, books, control, exposed, finished_trial,
-                                     previous, read_lines)
+from tools.swing_live_ledger import (BUY, LIVE, PRACTICE, SELL, Ledger, State, Stopped, books, control, exposed,
+                                     finished_trial, previous, read_lines)
 from tools.swing_live_policy import ONE_SHARE, R4, Config, engine, minutes, stored_decision
 from tools.swing_live_r5 import R5
 
@@ -355,14 +355,16 @@ class Executor:
             books = {e['book'].split('/')[1] for e in Ledger(self.folder, '', clock).events if e['book'].startswith(LIVE)}
             # R4 may follow the one-share test on the same day, but an unfinished test keeps its own book and exits.
             tested = ONE_SHARE in books and finished_trial(self.folder, clock)
-            require(len(books) <= 1 or books == {ONE_SHARE, R4} and tested)
+            if len(books) > 1 and not (books == {ONE_SHARE, R4} and tested):
+                raise Stopped('OTHER_BOOK')
             if R4 in books or tested and arm and arm['policy'] == R4:
                 policy = R4
             elif books:
                 policy = books.pop()
             else:
                 carried_books = exposed(cfg.root, self.day, clock)
-                require(len(carried_books) <= 1)
+                if len(carried_books) > 1:
+                    raise Stopped('OTHER_BOOK')
                 if carried_books:
                     policy = carried_books[0].split('/')[1]
                 elif arm:
@@ -370,11 +372,19 @@ class Executor:
         self.use(policy)
         if self.s.session:
             if mode == LIVE:
-                require(self.s.session['binding'] == binding(cfg.root, broker))
+                self.same_account(self.s.session)
             self.ledger.log('restart')
             if mode == LIVE and self.s.halt:
                 self.notify = True
                 invalidate(self.cfg.root, self.clock(), self.s.halt['reason'])
+
+    def same_account(self, session):
+        try:
+            same = session['binding'] == binding(self.cfg.root, self.broker)
+        except (OSError, ValueError):       # the key file is missing or unreadable
+            same = False
+        if not same:
+            raise Stopped('ACCOUNT')
 
     def use(self, policy):
         self.policy = policy
@@ -595,7 +605,7 @@ class Executor:
         if self.carried is None:
             old = previous(self.cfg.root, self.day, self.ledger.book, self.clock)
             if old and self.mode == LIVE:
-                require(old.state.session['binding'] == binding(self.cfg.root, self.broker))
+                self.same_account(old.state.session)
             if old and old.state.open():
                 now, rows = self.clock(), self.broker.orders(old.state.session['date'])
                 problems = match_orders(old, rows, now, self.cfg, final=True)
@@ -638,7 +648,8 @@ class Executor:
                 arm = candidate
             if not arm and not old.qty:
                 return False
-            require(not exposed(self.cfg.root, self.day, self.clock, but=self.ledger.book))
+            if exposed(self.cfg.root, self.day, self.clock, but=self.ledger.book):
+                raise Stopped('OTHER_BOOK')
         planned = self.row
         prior = planned.get('priorCompleteClose') if planned and planned.get('date') == self.day else None
         known = type(prior) in (int, float) and 0 < prior < 2**53 and int(prior) == prior
@@ -1250,11 +1261,11 @@ class Executor:
             if self.errors >= 5 and 'ERROR' not in self.s.hits:
                 self.ledger.log('limit', hit='ERROR')
             if self.mode == LIVE and not self.s.session and self.errors % 5 == 0:
-                report_failure(self.cfg, self.clock, self.policy)       # publish() was never reached
+                report_failure(self.cfg, self.clock, self.policy, exc)      # publish() was never reached
             return self.clock().date().isoformat() != self.day
 
 
-def report_failure(cfg, clock, policy=None):
+def report_failure(cfg, clock, policy=None, exc=None):
     """Publish today's status for an executor that cannot start, so that somebody is told. It decides nothing.
 
     The newest records say whether shares are held. A position of {} means that they could not tell.
@@ -1278,7 +1289,9 @@ def report_failure(cfg, clock, policy=None):
         ticker=cfg.ticker, buyBlocks=['EXECUTOR_ERROR'], capitalCap=None, openOrders=None, unsold=False,
         position=dict({k: held[k] for k in ('qty', 'avg', 'stage')}, stopPrice=None, day=None) if held else {} if unknown else None,
         pnl=dict.fromkeys(('realized', 'unrealized', 'day', 'total')), limits=dict.fromkeys(('dayLoss', 'totalLoss', 'hit')),
-        halt=dict(reason='오류가 이어져 실행기가 시작하지 못했습니다. 자동 매도가 돌고 있지 않습니다.', at=now.isoformat()),
+        cause=exc.cause if isinstance(exc, Stopped) else None,
+        halt=dict(reason='오류가 이어져 실행기가 시작하지 못했습니다. 자동 매도가 돌고 있지 않습니다.'+(
+            ' '+exc.text if isinstance(exc, Stopped) else ''), at=now.isoformat()),
         lastReconcile=dict(at=None, ok=None, since=None)))
 
 
@@ -1440,7 +1453,7 @@ def acknowledge(cfg, broker, clock, ask=input):
         require(not set(problems)-({'ORDER_UNSEEN'} if past else set()))
         require(not any(contradicted(ledger, rows, o) for o in lost if o.state != 'unknown'))
         require(len(state.open()) == len(lost) and all(seconds(at, o.at) >= cfg.unknown_wait for o in lost))
-        require(not any(o['remaining'] for o in broker.orders(day)))
+        require(all(o['remaining'] == 0 for o in broker.orders(day)))
         require(broker.holdings() == (state.qty, state.qty))
         return lost
 

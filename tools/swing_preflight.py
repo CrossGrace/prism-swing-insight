@@ -207,15 +207,20 @@ def system_ready(at, root, policy):
 
 def check_prior_halts(root, record, state):
     """Only an explicit review in the same live book can clear a carried halt."""
-    from tools.swing_live_ledger import LIVE, Ledger, books, read_lines
+    from tools.swing_live_ledger import LIVE, Ledger, Stopped, books, closed
     reviewed = set()
     if 'REVIEWED' in state.hits:
         reviewed.add(f"{LIVE}/{record['policy']}")
     for folder in books(root, before=record['date']):
-        events, torn = read_lines(folder/'events.jsonl')
-        if torn:
+        try:
+            ledger = Ledger(folder, None, lambda: None)
+        except Stopped:
+            if closed(folder, {f"{LIVE}/{record['policy']}"}):
+                continue
+            raise
+        if ledger.torn:
             raise ValueError('incomplete ledger')
-        affected = {e['book'] for e in events if e['book'].startswith(LIVE+'/')
+        affected = {e['book'] for e in ledger.events if e['book'].startswith(LIVE+'/')
                     and (e['type'] == 'halt' or e.get('carryHalt'))}
         for book in affected - reviewed:
             old = Ledger(folder, book, lambda: None).state
@@ -238,7 +243,7 @@ def last_live(root, day, *, warnings=None):
             continue
         if data['version'] != 1 or data['date'] != folder.name or data['ticker'] != OCI or data['mode'] not in ('DRY_RUN', 'LIVE', 'HALTED'):
             raise ValueError('status')
-        from tools.swing_live_ledger import LIVE, PRACTICE, Ledger, finished_trial
+        from tools.swing_live_ledger import LIVE, PRACTICE, Ledger, Stopped, closed, finished_trial
         from tools.swing_live_policy import ONE_SHARE, R4
         from tools.swing_live_r5 import R5
         # Both executors publish to the same file. A stale status must never
@@ -246,7 +251,12 @@ def last_live(root, day, *, warnings=None):
         policy = data.get('policy')
         live_book = f"{LIVE}/{policy}"
         book = live_book if data['mode'] == LIVE else f"{PRACTICE}/{policy}"
-        ledger = Ledger(folder, book, lambda: None)
+        try:
+            ledger = Ledger(folder, book, lambda: None)
+        except Stopped:
+            if data['mode'] == PRACTICE and folder.name < day and closed(folder):
+                continue
+            raise
         books = {event['book'] for event in ledger.events}
         real = {name for name in books if not name.startswith(PRACTICE+'/')}
         # A one-share test that ended flat leaves nothing for practice, R4 or R5 to manage later the same day.
@@ -412,6 +422,7 @@ def ai_decision(day, at, price, policy=None):
 
 def evaluate(at, connect, root):
     """Run every check. One failure never hides another, and an error is unknown, not a pass."""
+    from tools.swing_live_ledger import Stopped
     day, rows, known, started = at.date().isoformat(), {}, {}, time.monotonic()
 
     def check(key, fn):
@@ -419,6 +430,8 @@ def evaluate(at, connect, root):
             ok, reason = fn()
         except (h.KISHTTPError, h.BrokerRejected) as exc:
             ok, reason = False, f'증권사 조회에 실패했습니다(코드 {h.broker_code(exc.code)}).'
+        except Stopped as exc:
+            ok, reason = None, exc.text
         except Exception as exc:
             # Exception text can carry private details. Keep the type only.
             ok, reason = None, f'확인하지 못했습니다({type(exc).__name__}).'

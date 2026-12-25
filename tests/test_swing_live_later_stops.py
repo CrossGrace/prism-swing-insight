@@ -1,13 +1,20 @@
 """Conditions that used to end the exits for good although the shares were still held (LATER_STOPS of 2026-12-23)."""
+from datetime import timedelta
+import shutil
+from types import SimpleNamespace
+
 import pytest
 
 from tests.test_swing_live_auction_sell import late
 from tests.test_swing_live_executor import fake_live, market, restart  # noqa: F401
+from tests.test_swing_live_failing_start import break_line, crash
 from tests.test_swing_live_lost_answer import RESTING, acknowledge, closings, extra, lose, terminal, tomorrow, wait
 from tests.test_swing_live_sell_path import holding, sales
-from tools import swing_alert
+from tools import swing_alert, swing_live_executor as live
+from tools.pointb_local import save
 from tools.swing_live_ledger import BUY, SELL, control
 from tools.swing_live_policy import R4
+from tools.swing_preflight import last_live
 
 
 def by_hand(ex, monkeypatch, **changes):
@@ -88,7 +95,8 @@ def hide(ex, monkeypatch, change=lambda row: None, side=None):
 
 def alert(market, ex, monkeypatch):  # noqa: F811
     monkeypatch.setattr(swing_alert, 'LIVE', market.cfg.root)
-    return swing_alert.executor(market.now, True).get('live.reconcile', '')
+    found = swing_alert.executor(market.now, True)
+    return ' '.join(text for key, text in found.items() if key.startswith('live.') and key != 'live.feed')
 
 
 @pytest.mark.parametrize('change', [lambda row: None, lambda row: dict(row, odd=True, qty=None)])
@@ -202,3 +210,101 @@ def test_shares_that_the_broker_still_holds_back_are_waited_for(market, monkeypa
     monkeypatch.setattr(ex.broker, '_sellable', lambda book: book['qty'])
     wait(market, ex, 6)
     assert not ex.s.qty and not ex.s.halt and [o.qty for o in sales(ex)] == [41]
+
+
+# 8 to 10. A damaged record, another account, another book
+
+def damaged(ex, day, book=None, **status):
+    """An older day with the same events, one of them unreadable."""
+    folder = ex.cfg.root/day
+    shutil.copytree(ex.folder, folder)
+    events = folder/'events.jsonl'
+    if book:
+        events.write_text(events.read_text().replace(ex.ledger.book, book))
+    break_line(folder)
+    save(folder/'status.json', dict(control(ex.folder/'status.json'), date=day, **status))
+    return folder
+
+
+CLOSED = dict(position=None, openOrders=[], halt=None)
+
+
+@pytest.mark.parametrize('book,status', [
+    (None, {}),                                                             # a newer day took everything over
+    ('LIVE/one-share-test', dict(CLOSED, policy='one-share-test')),         # its last status shows that nothing was left
+    ('DRY_RUN/r4', dict(CLOSED, mode='DRY_RUN'))])
+def test_a_damaged_old_day_that_was_closed_does_not_stop_today(market, monkeypatch, book, status):  # noqa: F811
+    ex = holding(market, monkeypatch)
+    damaged(ex, '2026-12-22', book, **status)
+    nxt = tomorrow(market, ex, 9, 0)
+    wait(market, nxt, 20)
+    assert not nxt.s.qty and [o.qty for o in sales(nxt)] == [41]
+    assert last_live(ex.cfg.root, nxt.day)['date'] == nxt.day
+
+
+@pytest.mark.parametrize('changes', [
+    dict(position=dict(qty=1)), dict(openOrders=[{}]), dict(halt=dict(reason='MISMATCH')), dict(failing=True, openOrders=None),
+    dict(at='2026-12-20T09:00:00+09:00'), dict(policy='r5')])
+def test_a_damaged_old_day_that_may_hold_shares_is_told(market, monkeypatch, changes):  # noqa: F811
+    ex = holding(market, monkeypatch)
+    folder = damaged(ex, '2026-12-22', 'LIVE/one-share-test', **dict(dict(CLOSED, policy='one-share-test'), **changes))
+    if 'policy' in changes:         # the last status belongs to a third book
+        events = folder/'events.jsonl'
+        events.write_text(events.read_text().replace('LIVE/one-share-test', 'LIVE/other'))
+    market.now = (market.now+timedelta(days=1)).replace(hour=8, minute=52)
+    cannot_start(market, monkeypatch, ex)
+    assert '손상' in alert(market, ex, monkeypatch)
+    with pytest.raises(ValueError):
+        last_live(ex.cfg.root, ex.day)
+
+
+def fails(market, ex):  # noqa: F811
+    for _ in range(5):
+        market.now += timedelta(seconds=2)
+        ex.step()
+
+
+def cannot_start(market, monkeypatch, ex):  # noqa: F811
+    with pytest.raises(ValueError) as error:
+        restart(market, ex)
+    with monkeypatch.context() as patch, pytest.raises(ValueError):
+        crash(market, patch, error.value)
+
+
+@pytest.mark.parametrize('cause,word', [('LEDGER', '백업'), ('ACCOUNT', '계좌 설정'), ('KEY', '계좌 표식'), ('OTHER_BOOK', '다른 운용 방식')])
+def test_the_cause_of_a_failing_start_is_told(market, monkeypatch, cause, word):  # noqa: F811
+    ex = holding(market, monkeypatch)
+    other = ex.cfg.root/'2026-12-22'
+    if cause == 'LEDGER':
+        break_line(ex.folder)
+    elif cause == 'KEY':
+        (ex.cfg.root/'account.key').unlink()
+    elif cause == 'OTHER_BOOK':
+        shutil.copytree(ex.folder, other)
+        (other/'events.jsonl').write_text((other/'events.jsonl').read_text().replace(ex.ledger.book, 'LIVE/one-share-test'))
+    else:
+        monkeypatch.setattr(live, 'binding', lambda *a: 'other')
+    if cause in ('LEDGER', 'OTHER_BOOK'):       # the constructor already stops
+        market.now = (market.now+timedelta(days=1)).replace(hour=8, minute=52)
+        cannot_start(market, monkeypatch, ex)
+    else:
+        nxt = tomorrow(market, ex)
+        fails(market, nxt)
+        assert not nxt.s.session
+    text = alert(market, SimpleNamespace(cfg=ex.cfg), monkeypatch)
+    assert '자동 매도가 돌고 있지 않습니다' in text and word in text and '증권사 앱' in text
+    assert not any(c.isdigit() for c in text)
+
+
+def test_a_restart_that_cannot_read_today_keeps_the_figures(market, monkeypatch):  # noqa: F811
+    ex = holding(market, monkeypatch)
+    before = control(ex.folder/'status.json')
+    text = (ex.folder/'events.jsonl').read_text()
+    break_line(ex.folder)
+    cannot_start(market, monkeypatch, ex)
+    assert control(ex.folder/'status.json') == dict(before, cause='LEDGER')
+    assert '손상' in alert(market, ex, monkeypatch)
+    (ex.folder/'events.jsonl').write_text(text)         # from the backup
+    ex = restart(market, ex)
+    wait(market, ex, 6)
+    assert not ex.s.qty and 'cause' not in control(ex.folder/'status.json')
