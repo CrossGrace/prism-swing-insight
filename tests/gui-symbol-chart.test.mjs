@@ -9,7 +9,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {watchSnapshot} from '../server/handlers/watch-summary.mjs';
-import {liveBook,liveRecord,symbolChart} from '../server/handlers/symbol-chart.mjs';
+import {liveBook,liveRecord,ranPolicies,symbolChart} from '../server/handlers/symbol-chart.mjs';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
 import {paperLine,roundTrips,tripStats} from '../dashboard/swing/gui/model.mjs';
 import {chartView,lineChart,mountChart} from '../dashboard/swing/gui/chart.mjs';
@@ -596,6 +596,38 @@ test('live draws average, stop and the six levels; a restricted reader sees no a
   for(const same of [{},{next:'r5'}]) assert.doesNotMatch(await early(same),/승인된 방식은/);
 });
 
+test('a buying step that will not come today does not say that it waits',async t=>{
+  const {root}=await setup(t), files=await mkdtemp(join(tmpdir(),'live-steps-')), day='2027-01-12', at=day+'T10:00:00+09:00';
+  t.after(()=>rm(files,{recursive:true,force:true}));
+  const env={PRISM_LIVE_OCI_ROOT:join(files,'live')}, put=async(name,value)=>{
+    const file=join(env.PRISM_LIVE_OCI_ROOT,name);
+    await mkdir(join(file,'..'),{recursive:true,mode:0o700});
+    await writeFile(file,JSON.stringify(value)+'\n',{mode:0o600});
+  };
+  // Bought on 12/28. The executor of R7 stops buying from the eleventh trading day on and says so with HOLD_ONLY.
+  const entry={book:'LIVE/r5',at:'2026-12-28T09:01:00+09:00'};
+  await put('2026-12-28/events.jsonl',{...entry,type:'plan',anchor:100000,r5:{policy:'r7',levels:[2,3,4,5,6,7],weights:[14,3,3,3,3,1],
+    targets:[],stop:6,stopFrom:6,hold:10,exitAt:'close'}});
+  const ask=async (buyBlocks,change)=>{
+    await put(day+'/status.json',{version:1,date:day,at,mode:'LIVE',armed:true,policy:'r7',ticker:'010060',buyBlocks,capitalCap:1000000,
+      position:{qty:2,avg:97500,stage:2,stopPrice:93000,day:11},openOrders:[],pnl:{},limits:{},halt:null,lastReconcile:{at,ok:true},...change});
+    return (await symbolChart(root,new URLSearchParams({ticker:'010060'}),{env,trusted:true,now:Date.parse(at)})).body.live;
+  };
+  const states=async (...given)=>(await ask(...given)).plan.stages.map(s=>s.state).join();
+  assert.equal(await states(['HOLD_ONLY']),'FILLED,FILLED,DONE,DONE,DONE');
+  assert.equal(await states([]),'FILLED,FILLED,WAIT,WAIT,WAIT');
+  // Before the open and with a passing trouble the steps are still to come.
+  assert.equal(await states(['HOURS','PREFLIGHT','SYSTEM']),'FILLED,FILLED,WAIT,WAIT,WAIT');
+  for(const reason of ['DAY_LOSS','DATE','SELLING','REVIEWED','DECISION']) assert.equal(await states([reason]),'FILLED,FILLED,DONE,DONE,DONE',reason);
+  // An order that still stands is an order.
+  assert.equal(await states(['HOLD_ONLY'],{openOrders:[{side:'buy',stage:3,limit:96000,qty:1,filled:0,state:'OPEN'}]}),'FILLED,FILLED,OPEN,DONE,DONE');
+  const p=await open(t,'live',{'symbol-chart':{...answer,ticker:'010060',live:await ask(['HOLD_ONLY'])}},'010060');
+  assert.match(p.text(),/3차 .*더 사지 않음/s);
+  assert.doesNotMatch(p.text(),/대기/);
+  const card=entryView({daily:even,last:null,live:await ask(['HOLD_ONLY']),paper:null});
+  assert.equal(card.head,'오늘은 더 사지 않음');
+});
+
 test('the real result counts finished trades of the policy only and is unknown when a day cannot be read',async t=>{
   const root=await mkdtemp(join(tmpdir(),'live-record-'));
   t.after(()=>rm(root,{recursive:true,force:true}));
@@ -623,6 +655,9 @@ test('the real result counts finished trades of the policy only and is unknown w
   await write('2026-01-08',trade('2026-01-08','r5',1000,1200));
   assert.equal((await liveRecord(root,'2026-01-09')).count,3);
   assert.equal((await liveRecord(root,'2026-01-09')).manual,false);
+  // R7 writes into the book of R5, so the session names it. A day with a session and no order counts, too.
+  await write('2026-01-09',[{book:'LIVE/r5',type:'session',policy:'r7',at:'2026-01-09T08:55:00+09:00',fee:0,tax:0}]);
+  assert.deepEqual([await ranPolicies(root,'2026-01-08'),await ranPolicies(root,'2026-01-09')],[['one-share-test','r5'],['one-share-test','r5','r7']]);
   // A sale by hand that the user confirmed closes the trade at its own price. One that does not add up leaves the result unknown.
   const bought=trade('2026-01-08','r5',1000), hand={book:'LIVE/r5',type:'manual',at:'2026-01-09T09:30:00+09:00',qty:0,
     fills:[{date:'2026-01-08',time:'101502',side:'sell',filled:1,amount:900}]};
@@ -638,6 +673,7 @@ test('the real result counts finished trades of the policy only and is unknown w
   await writeFile(join(root,'2026-01-09','events.jsonl'),'broken\n');
   assert.deepEqual(await liveRecord(root,'2026-01-09'),{state:'unknown'});
   assert.deepEqual(await liveRecord(undefined,'2026-01-09'),{state:'unknown'});
+  assert.deepEqual([await ranPolicies(root,'2026-01-09'),await ranPolicies(undefined,'2026-01-09')],[null,null]);
 });
 
 // ---- how far the price is from the next buying step ----

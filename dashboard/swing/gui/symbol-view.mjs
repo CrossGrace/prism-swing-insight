@@ -140,6 +140,7 @@ export function entryView({daily,last,live,paper}) {
     if(!steps.length) { notes.push('남은 매수 단계가 없습니다.'); pause='남은 매수 단계 없음'; }
     if(held!==true && held!==false) notes.push('이미 산 단계가 있는지 이 화면에서는 확인하지 못했습니다.');
     if(plan.status==='WAIT') { notes.push('AI가 오늘은 새로 사지 않기로 했습니다. 가격은 참고입니다.'); pause='오늘은 새로 사지 않음'; }
+    else if(plan.stages.some(s=>s.state==='DONE')) { notes.push('오늘은 더 사지 않습니다. 가격은 참고입니다.'); pause='오늘은 더 사지 않음'; }
     else if(!plan.held) notes.push('장전 점검 결과로 오늘 사지 않을 수도 있습니다. 현황에서 확인하십시오.');
   } else {
     title='다음 거래일의 매수 단계';
@@ -561,7 +562,7 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
       return button(box,'모의투자 보기',()=>navigate(ticker,'paper'));
     }
     const plan=l.plan, p=l.position, fills=l.book?.fills??[], levels=[], held=p?.held===true;
-    const states={OPEN:'주문됨',FILLED:'체결',WAIT:'대기'};
+    const states={OPEN:'주문됨',FILLED:'체결',WAIT:'대기',DONE:'더 사지 않음'};
     if(held && p.avg) levels.push({name:'평균가',price:p.avg,color:'#1c2924',strong:true});
     if(held && p.stopPrice) levels.push({name:'손절',price:p.stopPrice,color:'#8a2be2',strong:true});
     for(const s of plan?.stages??[]) if(s.price) levels.push({name:s.stage+'차',price:s.price,color:s.state==='FILLED'?'#657871':'#0b6b8a',note:states[s.state]});

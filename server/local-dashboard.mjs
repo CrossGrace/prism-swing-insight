@@ -25,7 +25,7 @@ import {pipelineSnapshot} from './handlers/pipelines.mjs';
 import {symbolDays} from './handlers/symbol-days.mjs';
 import {policyLab} from './handlers/policy-lab.mjs';
 import {swingHealth} from './handlers/swing-health.mjs';
-import {liveRecord,symbolChart} from './handlers/symbol-chart.mjs';
+import {liveRecord,ranPolicies,symbolChart} from './handlers/symbol-chart.mjs';
 import {attachBoard, studySession} from './handlers/oci-board.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -184,6 +184,7 @@ export function createLocalDashboardServer() {
         }
         if (board) {
           await attachLive(result.body,process.env,trusted);
+          if (status) result.body.live.run.ran=await ranPolicies(process.env.PRISM_LIVE_OCI_ROOT,result.body.live.run.today);
           if (status && trusted) result.body.live.run.record=await liveRecord(process.env.PRISM_LIVE_OCI_ROOT,result.body.live.run.today);
           // The page may show amounts under another host name. Changes still need a local address.
           if (owner) result.body.live.mirror=true;

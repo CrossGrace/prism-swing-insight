@@ -126,8 +126,8 @@
 .rp-card-head :is(h3,h4) { margin:0; }
 .rp-cards h3 { font-size:18px; }
 .rp-chip { flex:none; padding:2px 10px; border-radius:11px; background:#edf1ef; color:#4b5b53; font-weight:600; }
-.rp-chip:is([data-state='쓸 답을 찾음'],[data-state='일부 답을 찾음'],[data-state='방법을 정함']) { background:var(--green-soft); color:var(--green); }
-.rp-chip:is([data-state='확인하는 중'],[data-state='진행 중']) { background:var(--blue-soft); color:var(--blue); }
+.rp-chip:is([data-state='쓸 답을 찾음'],[data-state='일부 답을 찾음'],[data-state='방법을 정함'],[data-state='지금 실전']) { background:var(--green-soft); color:var(--green); }
+.rp-chip:is([data-state='확인하는 중'],[data-state='진행 중'],[data-state='승인됨 · 첫 매매 전']) { background:var(--blue-soft); color:var(--blue); }
 .rp-chip:is([data-state='결정 대기'],[data-state='개발 필요']) { background:var(--amber-soft); color:var(--amber); }
 .rp-how { display:grid; grid-template-columns:minmax(0,1fr) 150px; align-items:center; gap:6px 14px; margin:6px 0; }
 .rp-cards h4 { margin:8px 0 2px; font-size:13px; color:var(--sub); }
