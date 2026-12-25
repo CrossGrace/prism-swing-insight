@@ -110,8 +110,8 @@ def minute_receipt(data, code, day, auction, received=()):
     allowed = set(labels)
     changed = 'MINUTE_RECEIPT_CHANGED'
     with data.read() as db:
-        rows = db.execute("""WITH ranked AS (
-            SELECT *, row_number() OVER (PARTITION BY end ORDER BY available DESC,rowid DESC) AS rank
+        rows = db.execute(f"""WITH ranked AS (
+            SELECT *, row_number() OVER (PARTITION BY end ORDER BY {w.market.newest(db)}) AS rank
             FROM db1_bars WHERE symbol=? AND interval='1m' AND origin='receipt' AND end>? AND end<=?)
             SELECT b.*,r.body,r.hash,r.natural_key,r.seen,r.source,r.revision AS raw_revision
             FROM ranked b LEFT JOIN db1_raw r ON r.id=b.id AND r.origin='receipt'

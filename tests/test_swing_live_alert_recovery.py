@@ -111,7 +111,6 @@ def test_market_hour_faults_end_at_the_close(world, key, time, session, ended):
     at = datetime.fromisoformat(f'2026-12-23T{time}:00+09:00')
     update(world, {key: '원래 문구입니다.'}, at-timedelta(minutes=5))
     world.session = session
-    a.save(a.LIVE/at.date().isoformat()/'status.json', dict(at=at.isoformat()))       # the executor works again
     assert update(world, {}, at)
     line = '[종료] 장이 끝나 더 확인하지 않습니다: ' if ended else '[복구] 해결됨: '
     assert world.sent[-1].endswith('\n'+line+'원래 문구입니다.') and not a.load()['active']

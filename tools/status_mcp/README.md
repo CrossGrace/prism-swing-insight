@@ -77,6 +77,6 @@ PRISM_TEST_KIS_READ=1과 PRISM_LOCAL_MCP_TEST=1을 함께 지정하여 검증합
 - `preopen`에는 OCI의 수집·검증·판단·마지막 대조 결과가 표시됩니다. `evening`은 장 마감 전에는
   직전 거래일, 마감 후에는 당일 야간 연구의 게시 결과입니다. 자료 부족과 게시 누락을 구분합니다.
   `serviceFailed=true`는 점검 시 야간 서비스 실패가 관측된 경우입니다. 연구 자료가 게시돼도 서비스는 실패할 수 있습니다.
-- `python -B -m tools.status_mcp.check --monitor`는 감시 권한만으로 로컬 통신과 도구 목록을 검사합니다.
+- `python -m tools.status_mcp.check --monitor`는 감시 권한만으로 로컬 통신과 도구 목록을 검사합니다.
   최신 응답이 정상 또는 문제 상태이면 종료 코드 0입니다. 연결 실패, 누락, 오래된 응답이면 1입니다.
   기존 인자 없는 검사는 일반 조회 권한으로 관심종목을 확인합니다.

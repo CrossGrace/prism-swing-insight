@@ -67,7 +67,7 @@ done
 
 ### 미국 지수와 장전 입력 확인
 
-- 운영 Python에서 `python -m pip check`와 `python -B -m tools.market_intelligence_calendar --start YYYY-MM-DD --end YYYY-MM-DD`를 모두 실행해 다음 거래일과 미국 직전 거래일을 확인합니다. 달력 모듈 설치 여부도 확인합니다.
+- 운영 Python에서 `python -m pip check`와 `python -m tools.market_intelligence_calendar --start YYYY-MM-DD --end YYYY-MM-DD`를 모두 실행해 다음 거래일과 미국 직전 거래일을 확인합니다. 달력 모듈 설치 여부도 확인합니다.
 - `tools/prism-swing-indices.service`에 배포 경로와 SHA 확인 조건을 지정합니다. 수집기, 장전 요약, 장전 판단, 대시보드에서 같은 `PRISM_DISPLAY_FRED_ROOT`를 사용합니다. Stage도 같은 자료를 읽기만 합니다.
 - 한국 시각 07시 54분과 08시 28분에 현물 종가를 받습니다. S&P 500과 나스닥 종합은 한국투자증권, VIX는 Cboe를 먼저 사용합니다. 대체 출처와 실제 기준일, 수집 시각을 함께 점검합니다. 기존 FRED 자료와 과거 판단은 보존합니다.
 - 08시 34분에 두 수집 기록과 08시 10분 요약의 indexCloses를 확인합니다. 08시 40분 이후 OCI 판단 입력과 화면의 종가를 다시 확인합니다. 각 실행 시각 이후의 자료로 과거 결과를 채우지 않습니다. 가격 전용 판단은 기존 범위를 유지합니다.

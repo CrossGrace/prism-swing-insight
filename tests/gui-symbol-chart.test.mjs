@@ -2,12 +2,14 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {liveBook,symbolChart} from '../server/handlers/symbol-chart.mjs';
+import {watchSnapshot} from '../server/handlers/watch-summary.mjs';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
 import {paperLine,roundTrips,tripStats} from '../dashboard/swing/gui/model.mjs';
 import {chartView,lineChart,mountChart} from '../dashboard/swing/gui/chart.mjs';
@@ -70,6 +72,45 @@ test('daily bars come from both stores, newest receipt first, at most 750 and wi
   for(const query of [{},{ticker:'5930'},{ticker:'005930',day:'2026-02-30'},{ticker:'005930',day:''},{ticker:'005930',view:'x'}])
     assert.equal((await ask(query)).status,400);
   assert.equal((await ask({ticker:'000660'})).status,404);
+});
+
+test('the large and the small form of a store give the same chart, day and summary',async t=>{
+  const hash=text=>createHash('sha256').update(text).digest('hex'), answers=[];
+  for(const form of ['schema.sql','compact.sql']) {
+    const {root,ask}=await setup(t);
+    await mkdir(join(root,'market'));
+    const db=new DatabaseSync(join(root,'market/mi.sqlite3'));
+    db.exec(await readFile(new URL('../mi_service/dbv1/'+form,import.meta.url),'utf8'));
+    if(form==='compact.sql') db.exec('CREATE TABLE db1_config(calendar)');
+    db.prepare(`INSERT INTO db1_config VALUES(?${form==='compact.sql'?'':",'','fixture'"})`)
+      .run(JSON.stringify({watch_prices:1,symbols:['005930']}));
+    const save=(day,time,close,at,confirmed=1)=>{
+      const start=stamp(day,time||'09:00'), minutes=time?1:390, seen=stamp(at);
+      const end=new Date(Date.parse(start)+minutes*60000).toISOString().replace('Z','000+00:00'), interval=time?'1m':'1d';
+      const natural=JSON.stringify(['005930',interval,start,end,'unadjusted']), [open,high,low]=[close-1,close+2,close-3];
+      const body=JSON.stringify(time?[time.replace(':','')+'00',open,high,low,close,7]:{stck_clpr:String(close)});
+      const revision=hash(natural+body+seen), id=hash('kis'+revision);
+      db.prepare("INSERT INTO db1_raw VALUES(?,'kis',?,?,?,?,NULL,?,?,'receipt')").run(id,natural,revision,hash(body),body,seen,seen);
+      db.prepare("INSERT INTO db1_bars VALUES(?,'005930',?,?,?,'unadjusted',?,?,?,?,'receipt',?)").run(id,interval,start,end,revision,
+        confirmed?JSON.stringify({close:String(close),high:String(high),low:String(low),open:String(open),volume:'7'}):null,confirmed,seen,seen);
+    };
+    for(let i=0;i<9;i++) save(dayOf(i),null,1000+i,dayOf(i+1));
+    save(dayOf(4),null,1100,dayOf(8)); save(dayOf(5),null,1005,dayOf(8),0);        // Corrected and withdrawn.
+    for(const time of ['09:00','09:01','15:19']) save(dayOf(8),time,1010,dayOf(9));
+    save(dayOf(8),'09:01',1020,dayOf(10)); save(dayOf(7),'15:19',900,dayOf(8));
+    db.close();
+    const row={ticker:'005930',decisionEligible:false,as_of:stamp(dayOf(11)),daily:{through:dayOf(8)},minute:{through:dayOf(8)}};
+    await mkdir(join(root,'005930'));
+    await writeFile(join(root,'005930/prices.json'),JSON.stringify(row));
+    const chart=await ask({ticker:'005930'}), day=await ask({ticker:'005930',day:dayOf(8)});
+    assert.deepEqual(chart.body.daily.rows.map(r=>r[4]),[1000,1001,1002,1003,1100,1006,1007,1008]);
+    assert.equal(chart.body.minutesFrom,dayOf(7));
+    assert.deepEqual(day.body.rows.map(r=>[r[0],r[4]]),[['09:00',1010],['09:01',1020],['15:19',1010]]);
+    const summary=await watchSnapshot(root,new URLSearchParams({ticker:'005930',view:'live-status'}));
+    assert.match(JSON.stringify(summary),/1100/);
+    answers.push(JSON.stringify([chart,day,summary]));
+  }
+  assert.equal(answers[0],answers[1]);
 });
 
 test('a split cuts the older scale, and an empty store says what is missing',async t=>{

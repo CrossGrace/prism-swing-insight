@@ -167,10 +167,10 @@ def test_limit_and_kill(case):
 def test_calendar_and_event_dates(case, monkeypatch):
     monkeypatch.setattr(h, 'calendar_info', lambda at: ('2026-12-22', None, None))
     assert row(case.run(), 'session')['ok'] is False
-    for date, reason in {'2026-12-29': '배당락일', '2026-12-30': '연말'}.items():
+    for date in ['2026-12-29','2026-12-30']:
         rows = p.evaluate(datetime.fromisoformat(date+'T08:55:00+09:00'), Broker, alert.LIVE)
         event = row(dict(checks=rows), 'events')
-        assert event['ok'] is False and reason in event['reason'] and '신규 매수를 중지' in event['reason']
+        assert event['ok'] is False and '추정' in event['reason'] and '거래소' in event['reason']
 
 
 def test_alert_failure_or_missing_configuration(case, monkeypatch):

@@ -120,8 +120,7 @@ def test_us_legacy_seed_evidence_migrates_without_reconstruction():
 
 def test_slow_provider_attempts_outcome_before_twenty_active_watches(tmp_path, monkeypatch):
     from importlib import import_module
-    # Keep cold provider imports outside the scheduling assertion. One second, half of the provider's delay below:
-    # with 100 ms a busy CI machine had not even started the reader yet.
+    # Keep cold provider imports outside the 100ms scheduling assertion.
     import_module("cores.kis_market_snapshot")
     import_module("cores.market_data.kis_source")
     from observability import oneil_watchlist as capture
@@ -158,7 +157,7 @@ def test_slow_provider_attempts_outcome_before_twenty_active_watches(tmp_path, m
     collect = worker.collect_kr_bounded
     master = SimpleNamespace(observed_date="20260916", markets={t: "KOSPI" for t in tickers+pending})
     monkeypatch.setattr(worker, "collect_kr_bounded", lambda symbols, date: collect(
-        symbols, date, source=SlowSource(), master=master, cache_dir=tmp_path / "cache", budget=1))
+        symbols, date, source=SlowSource(), master=master, cache_dir=tmp_path / "cache", budget=.1))
     try:
         capture.observe_batch({}, "20260916", "b1", market="KR", state_path=state_path)
         assert attempts and attempts[0] in pending

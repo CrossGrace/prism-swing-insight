@@ -2,7 +2,7 @@
 import {lstat,readFile,readdir} from 'node:fs/promises';
 import {dirname,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {locate} from '../../tools/db1_locate.mjs';
+import {locate,newest} from '../../tools/db1_locate.mjs';
 import {registry} from './watch-summary.mjs';
 import {paperState} from './selected-paper.mjs';
 import {TICKER as LIVE_TICKER,liveRun} from './live-run.mjs';
@@ -18,19 +18,19 @@ const stores=root=>[join(dirname(root),'prism-minute-archive','market'),join(roo
 
 async function open(folder) {
   const file=join(locate(folder),'mi.sqlite3');
-  try { if((await lstat(file)).isFile()) return new DatabaseSync(file,{readOnly:true}); }
+  try { if((await lstat(file)).isFile()) return new DatabaseSync(file,{readOnly:true,timeout:1000}); }
   catch(error) { if(error.code!=='ENOENT') throw error; }
 }
 
 // The last receipt of a bar counts, and a bar withdrawn later does not come back.
+// The index holds the end of a bar. A bar of the range starts at or after `from` and ends at `to` at the latest.
 function bars(db,ticker,interval,from,to,limit) {
   return db.prepare(`WITH versions AS (
-    SELECT b.start,b.ohlcv,b.confirmed,b.available,
-      row_number() OVER(PARTITION BY b.end ORDER BY b.available DESC,r.seen DESC,b.rowid DESC) AS n
-    FROM db1_bars b JOIN db1_raw r USING(id) WHERE b.symbol=? AND b.interval=? AND b.origin='receipt' AND b.basis='unadjusted'
-    AND b.start>=? AND b.start<?)
+    SELECT start,ohlcv,confirmed,available,row_number() OVER(PARTITION BY end ORDER BY ${newest(db)}) AS n
+    FROM db1_bars WHERE symbol=? AND interval=? AND origin='receipt' AND basis='unadjusted'
+    AND start>=? AND start<? AND end>? AND end<=?)
     SELECT start,ohlcv,available FROM versions WHERE n=1 AND confirmed=1 ORDER BY start DESC LIMIT ?`)
-    .all(ticker,interval,from,to,limit).flatMap(row=>{
+    .all(ticker,interval,from,to,from,to,limit).flatMap(row=>{
       const raw=JSON.parse(row.ohlcv), [open,high,low,close,volume]=['open','high','low','close','volume'].map(k=>Number(raw[k]));
       if(![open,high,low,close].every(n=>Number.isFinite(n) && n>0) || !(volume>=0) ||
         low>Math.min(open,close) || high<Math.max(open,close)) return [];
@@ -62,7 +62,7 @@ async function minuteStart(root,ticker) {
     const db=await open(folder);
     if(!db) continue;
     try {
-      const start=db.prepare("SELECT min(start) AS start FROM db1_bars WHERE symbol=? AND interval='1m'").get(ticker).start;
+      const start=db.prepare("SELECT start FROM db1_bars WHERE symbol=? AND interval='1m' ORDER BY end LIMIT 1").get(ticker)?.start;
       if(start && (!first || start<first)) first=start;
     } finally { db.close(); }
   }

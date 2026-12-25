@@ -11,14 +11,14 @@
 
 GitHub Actions > Swing predeploy > 해당 main 실행 > Artifacts에서
 `swing-dashboard-<SHA>`를 받는다(7일 보존). BUILD_COMMIT.txt에서 정확한 SHA를 확인한다.
-CI에서는 운영용 정적 산출물을 만드는 `python -B tools/build_swing_dashboard.py`를 실행한다.
+CI에서는 운영용 정적 산출물을 만드는 `python tools/build_swing_dashboard.py`를 실행한다.
 운영 비밀값을 주입하지 않으므로 선택적 OCI 과거 차트와 실운영 API/DB 검증은 포함되지 않는다.
 
 로컬에서 main checkout 후:
 
 ```bash
-python -B tools/build_swing_dashboard.py
-python -B tools/verify_swing_preview.py --serve
+python tools/build_swing_dashboard.py
+python tools/verify_swing_preview.py --serve
 ```
 
 브라우저에서 http://127.0.0.1:8765/#dashboard 접속. 서버는 loopback에만 열리며
@@ -29,8 +29,8 @@ python -B tools/verify_swing_preview.py --serve
 ```bash
 python -m pip install playwright
 python -m playwright install chromium
-python -B tools/verify_pointa_replay.py
-python -B tools/verify_swing_preview.py
+python tools/verify_pointa_replay.py
+python tools/verify_swing_preview.py
 ```
 
 ## Release gate
@@ -39,7 +39,7 @@ GitHub CLI 로그인 및 저장소 접근 권한 필요. main의 full SHA를 명
 기본 동작은 읽기 전용이다.
 
 ```bash
-python -B tools/swing_release_gate.py <40-character-main-SHA>
+python tools/swing_release_gate.py <40-character-main-SHA>
 ```
 
 CI / Report data safety / Swing predeploy가 정확한 main push SHA에 대해 성공하고
@@ -50,7 +50,7 @@ artifact가 만료되면 해당 main push의 Swing predeploy 실행을 GitHub Ac
 로컬 Stage에서 해당 SHA를 검증하고 운영 배포 승인을 받은 경우에만 다음 명령을 실행한다.
 
 ```bash
-python -B tools/swing_release_gate.py <40-character-main-SHA> --promote
+python tools/swing_release_gate.py <40-character-main-SHA> --promote
 ```
 
 이 명령은 GitHub의 `release` 브랜치만 순방향으로 갱신한다.

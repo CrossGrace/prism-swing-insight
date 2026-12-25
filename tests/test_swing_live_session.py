@@ -72,8 +72,7 @@ def test_live_service_waits_for_preflight_except_for_existing_exposure(hour, cas
     monkeypatch.setattr(live, "main", lambda argv: calls.append((Clock.current, argv)) or 0)
     result = jobs.main("live")
     if case in ("disabled", "blocked"):
-        # NO_GO without shares is a normal day without work, not a failed service.
-        assert result == (6 if case == "disabled" else 0) and not calls
+        assert result == 6 and not calls
     else:
         expected = opened-timedelta(seconds=90) if case == "late" else start
         assert result == 0 and calls == [(expected, ["run", "--live"])]

@@ -44,7 +44,7 @@ GET /api/pattern/search?symbol=010060&interval=5m&as_of=2026-12-11T15:20:00%2B09
 격리 DB에서 기존 수집 경로로 원본을 저장한 뒤 명시적으로 실행합니다. 아래 명령은 지정한 DB에 씁니다. 운영 대상은 별도 승인이 필요합니다.
 
 ```sh
-python3 -B -m mi_service.dbv1.pattern --root "$ISOLATED_DB" --as-of "$CUTOFF" --origin reconstructed
+python3 -m mi_service.dbv1.pattern --root "$ISOLATED_DB" --as-of "$CUTOFF" --origin reconstructed
 ```
 
 Store.write 한 트랜잭션에서 각 시간축의 최신 유효 경계 한 건씩만 db1_sets에 저장합니다. 기본 origin은 live입니다. 마지막 원본 bar, 순서대로 나열한 inputs, 계산식 version, 시간축 render, 실제 계산 시각 ready를 남깁니다. 키에는 계산식·달력·시간축·묶음별 원본 ID가 포함됩니다. 같은 입력은 재사용하고 정정 후에는 다시 갱신해 새 판본을 추가합니다. 원본·과거 판본·기존 시장 지표는 수정하지 않습니다. 스키마 변경이나 자동 예약은 없습니다.
@@ -73,8 +73,8 @@ NUMBA_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 python3 -m pytest --confcutdir=mi_ser
 
 ```sh
 python3 -m pytest --confcutdir=mi_service -q mi_service/tests/test_dbv1_{pattern,intervals,get}.py mi_service/tests/test_dbv1.py
-python3 -B -m tools.dbv1_pattern_audit "$POC_DATASETS"
-"$TALIB_PYTHON" -B -m tools.dbv1_pattern_audit "$POC_DATASETS" --talib
+python3 -m tools.dbv1_pattern_audit "$POC_DATASETS"
+"$TALIB_PYTHON" -m tools.dbv1_pattern_audit "$POC_DATASETS" --talib
 ```
 
 기존 manifest.json과 CSV 해시를 대조합니다. 각 시간축 앞 2/3의 날짜만 후보로 고정하고 뒤 1/3에서 분봉은 14시, 일봉은 5거래일마다, 주봉은 매주 검사했습니다. 질의는 직전 이력도 보지만 후보의 후속 봉은 질의 시작까지 끝나야 합니다. 가장 가까운 한 사례의 후속 상승 여부와 실제 후속 상승 여부가 같은지 셌습니다. 보합은 비상승입니다. 대조군은 그 사례와 겹치지 않는 가장 최근의 같은 시각(분봉) 또는 같은 구간 상승 여부(일·주봉)의 사례입니다. 둘 다 있는 시점에서만 정확도를 비교했습니다. 결과 구간끼리는 겹치지 않지만 질의나 과거 사례는 여러 시점에 재사용됩니다.
@@ -106,8 +106,8 @@ python3 -B -m tools.dbv1_pattern_audit "$POC_DATASETS"
 - 로컬에서만 아래처럼 입력하고 지표를 갱신합니다. 같은 페이지 재생은 최초 저장을 유지합니다. 다른 수신 시각의 판본은 별도로 보존하고 동일 시각의 내용 충돌은 거부합니다. 원문 바이트 해시는 db1_runs.request의 receipt.sha256에 있으며 db1_pages.sha는 정규화 응답 해시입니다. HTTP로 자료나 증빙을 제출할 수 없습니다.
 
 ```bash
-python -B -m mi_service.dbv1.kis_receipt "$ROOT" "$CAPTURE" 1
-python -B -m mi_service.dbv1.pattern --root "$ROOT" --origin receipt --as-of "$AS_OF"
+python -m mi_service.dbv1.kis_receipt "$ROOT" "$CAPTURE" 1
+python -m mi_service.dbv1.pattern --root "$ROOT" --origin receipt --as-of "$AS_OF"
 ```
 
 패턴 GET에서만 `origin=receipt&interval=1d&context=1w` 또는 `origin=receipt&interval=1w`를 명시합니다. 봉 종료·실제 페이지 수신·DB 저장 시각이 모두 as_of 이내여야 합니다. 지표는 준비 시각도 적용합니다. 공개 시각은 미상으로 유지하며 과거 공개 시점 복원, 기본 live, 일반 차트, 모델 입력과 분리됩니다. 과거 봉을 오늘 수신했다면 과거 당시의 관측이나 예측 근거로 사용할 수 없습니다.
@@ -170,7 +170,7 @@ GET /api/pattern/search?symbol=010060&origin=receipt&as_of=2026-12-17T10:00:00%2
    `.validation`, 전진(forward)은 기존 종목의 `.forward`만 전달합니다. 신규 원본 추출은 별도 단계입니다.
    개발 첫 61거래일은 준비 전용입니다. 신규 검증은 5월 13일부터 8월 10일까지
    61거래일이 있고 62번째가 8월 11일일 때만 허용합니다. 최종 봉인 구간 조회는 지원하지 않습니다.
-2. `python -B -m tools.pointb_patterns --v2`에 입력 바이트를 표준 입력으로 보냅니다.
+2. `python -m tools.pointb_patterns --v2`에 입력 바이트를 표준 입력으로 보냅니다.
    표준 출력 바이트와 별도로 고정한 SHA-256을 보존합니다. 기존 OCI 파일 인수 방식은 v1입니다.
 3. `readPatternV2(bytes, input, pinnedSha256)`는 저장한 Python 결과·입력 해시와 버전을 대조합니다.
    출력 해시는 읽는 시점에 다시 정하지 않습니다. 반환 행의 ticker·date·at·entryMinute·close와

@@ -5,6 +5,8 @@
     python -B -m tools.db1 on    [--apply]         move every reader and writer to DB1
     python -B -m tools.db1 off   [--apply]         bring new rows back and return to the old places
     python -B -m tools.db1 conflicts               bars whose value differs between two stores
+    python -B -m tools.db1 compact [--apply] [store ...]   store the bars in the small form (tools/db1_compact.py)
+    python -B -m tools.db1 expand  [--apply] [store ...]   back to the large form, with the rows written since
 
 Without --apply nothing is written. `copy` and `on` never change an old store. DB1 is the folder
 prism-agent-db1. Each collector keeps its own SQLite file in it, so that collectors do not wait for
@@ -26,6 +28,7 @@ import sys
 from time import monotonic
 
 from mi_service.locate import DB1, REGISTRY, SWITCH, replace, setting
+from mi_service.dbv1.market import small
 from mi_service.store import APP, encode, now
 
 STATE = Path.home()/'.local/state'
@@ -53,6 +56,10 @@ MUTABLE = {'db1_config', 'db1_runs'}
 # One-time test periods (KST days, inclusive). `bars` never returns them.
 SEALED = {**dict.fromkeys(('010060', '005850'), [['2026-07-13', '2026-09-10']]),
           **dict.fromkeys(('000660', '009830', '012330'), [['2026-08-11', '2026-12-22']])}
+# The small form of a bar store (mi_service/dbv1/compact.sql): these names are views on the table that
+# holds their row numbers. The tables behind them are not content of their own.
+VIEWS = {'db1_bars': 'bar_rows', 'db1_raw': 'bar_rows', 'db1_sets': 'set_rows'}
+INNER = {'bar_rows', 'large_schema', 'set_rows', 'times'}
 PRICES = """CREATE TABLE IF NOT EXISTS prices(
   symbol TEXT NOT NULL, trade_at TEXT NOT NULL, volume INTEGER NOT NULL, price INTEGER NOT NULL,
   received_at TEXT NOT NULL, observed_at TEXT NOT NULL, quote TEXT NOT NULL,
@@ -106,15 +113,19 @@ def reader(file):
 
 
 def tables(db):
-    return [r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' "
-                                     "ORDER BY name")]
+    """The names that hold rows. They are the same in the large and the small form."""
+    names = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+    return sorted(names-INNER | VIEWS.keys() if small(db) else names)
 
 
 def fingerprint(db, table, through=None):
     """(rows, hash) of one table in the order of writing, optionally only its first rows."""
     h, count = hashlib.sha256(), 0
-    limit = '' if through is None else f' WHERE rowid<={int(through)}'
-    for row in db.execute(f'SELECT rowid,* FROM "{table}"{limit} ORDER BY rowid'):
+    source, number = f'"{table}" t', 't.rowid'
+    if table in VIEWS and small(db):
+        source, number = f'{VIEWS[table]} n CROSS JOIN {table} t ON t.id=n.id', 'n.n'
+    limit = '' if through is None else f' WHERE {number}<={int(through)}'
+    for row in db.execute(f'SELECT {number},t.* FROM {source}{limit} ORDER BY {number}'):
         h.update(repr(row).encode())
         count += 1
     return [count, h.hexdigest()]
@@ -248,7 +259,7 @@ def quiet(state, chart):
         yield
 
 
-def old_versions():
+def old_versions(known='mi_service/locate.py'):
     """Services whose code does not know DB1. They would keep using the old places after the switch."""
     # Loaded units include every instance that a timer starts, such as prism-watch@sync.
     names = subprocess.run(['systemctl', '--user', 'list-units', '--all', '--no-legend', '--plain', 'prism-*.service'],
@@ -259,7 +270,7 @@ def old_versions():
                                capture_output=True, text=True, check=True, timeout=20).stdout.split()
         paths = {Path(word.lstrip('!').rstrip(';')) for word in shown if word.lstrip('!').startswith('/')}
         # Stage names its version folder as an argument. The code is in main below it.
-        if any((folder/'mi_service/store.py').is_file() and not (folder/'mi_service/locate.py').is_file()
+        if any((folder/'mi_service/store.py').is_file() and not (folder/known).is_file()
                for path in paths for folder in (path, path/'main')):
             result.append(name.removesuffix('.service'))
     return result
@@ -305,6 +316,8 @@ def off(state, chart, apply, out=print):
         for name, (old, new) in places(state, chart).items():
             if name == 'feed':
                 continue            # The old file is still written by the collector and is complete.
+            with closing(reader(new)) as db:
+                need(not small(db), 'SMALL_FORM '+name+': run expand --apply first')
             need(old.is_file(), 'MISSING_STORE '+name)
             extra = newer(name, old, new)
             out(name, 'new rows in DB1:', sum(extra.values()) if extra else 0)
@@ -341,7 +354,8 @@ def status(state, chart, out=print):
             continue
         with closing(reader(file)) as db:
             rows = {t: db.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0] for t in tables(db)}
-        out(name, sum(rows.values()), 'rows', file.stat().st_size//1024**2, 'MB')
+            form = ('small form',) if small(db) else ()
+        out(name, sum(rows.values()), 'rows', file.stat().st_size//1024**2, 'MB', *form)
         if active and name != 'feed' and old.is_file():
             with closing(reader(old)) as db:
                 now_rows = {t: db.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0] for t in tables(db)}
@@ -383,9 +397,12 @@ def connect(state=STATE):
             db.execute('INSERT INTO symbols VALUES(?,?,?)', (code, row['name'], row['role']))
             db.executemany('INSERT INTO sealed VALUES(?,?,?)', [(code, *period) for period in row['sealed']])
         db.commit()
+        # (view with the row number, its column) of the small form, (table, rowid) of the large form.
+        rows = {name: ('db1_received', 'seq') if db.execute(
+            f"SELECT 1 FROM {name}.sqlite_schema WHERE name='db1_received'").fetchone() else ('db1_bars', 'rowid') for name in BARS}
         db.execute('CREATE TEMP VIEW bars AS '+' UNION ALL '.join(
-            f"""SELECT '{name}' AS store,{rank} AS rank,b.rowid AS seq,b.id,b.symbol,b.interval,b.start,b.end,b.basis,
-            b.revision,b.ohlcv,b.confirmed,b.available,b.origin,b.written FROM {name}.db1_bars b
+            f"""SELECT '{name}' AS store,{rank} AS rank,b.{rows[name][1]} AS seq,b.id,b.symbol,b.interval,b.start,b.end,b.basis,
+            b.revision,b.ohlcv,b.confirmed,b.available,b.origin,b.written FROM {name}.{rows[name][0]} b
             WHERE NOT EXISTS (SELECT 1 FROM temp.sealed s WHERE s.symbol=b.symbol
                               AND date(b.start,'+9 hours') BETWEEN s.first AND s.last)"""
             for rank, name in enumerate(BARS)))
@@ -430,13 +447,14 @@ def conflicts(db, at):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('action', choices=('status', 'copy', 'on', 'off', 'conflicts'))
+    parser.add_argument('action', choices=('status', 'copy', 'on', 'off', 'conflicts', 'compact', 'expand'))
+    parser.add_argument('stores', nargs='*', metavar='store', help='for compact and expand: watch, minutes, research')
     parser.add_argument('--apply', action='store_true')
     parser.add_argument('--state', type=Path, default=STATE)
     parser.add_argument('--chart', help='old folder of the chart archive')
     parser.add_argument('--unaffected', nargs='+', default=[], metavar='SERVICE',
                         help='services checked by hand: they do not use a moved store')
-    args = parser.parse_args(argv)
+    args = parser.parse_intermixed_args(argv)           # Store names before or after --apply.
     os.umask(0o077)
     try:
         state = args.state.resolve(strict=True)
@@ -445,13 +463,21 @@ def main(argv=None):
                 for row in conflicts(db, now()):
                     print(*row[:5], ','.join(row[5]), *row[6:])
             return 0
+        # A rehearsal folder is not used by any service.
+        def behind(*known):
+            return sorted(set(old_versions(*known))-set(args.unaffected)) if state == STATE.resolve() else []
+        need(not args.stores or args.action in ('compact', 'expand'), 'STORES: only compact and expand take store names')
+        if args.action in ('compact', 'expand'):
+            from tools import db1_compact
+            db1_compact.convert(state, args.action, args.stores, args.apply, versions=behind)
+            if not args.apply:
+                print('Nothing was changed. Add --apply to do it.')
+            return 0
         chart = chart_place(state, args.chart)
         if args.action == 'status':
             return status(state, chart)
         if args.action == 'on':
-            # A rehearsal folder is not used by any service.
-            on(state, chart, args.apply, versions=lambda: sorted(set(old_versions())-set(args.unaffected))
-               if state == STATE.resolve() else [])
+            on(state, chart, args.apply, versions=behind)
         else:
             {'copy': copy, 'off': off}[args.action](state, chart, args.apply)
         if not args.apply:

@@ -45,7 +45,7 @@ jobs:
           python -m pytest --confcutdir=tests -q tests/test_swing_policy_cli.py
       - name: Offline Swing research and practice parity on synthetic inputs
         run: |
-          python -m pytest --confcutdir=tests -q tests/test_swing_study.py tests/test_db1.py tests/test_db1_r5.py tests/test_company_filings.py tests/test_db1_gather.py tests/test_symbol_days.py tests/test_offsite_backup.py
+          python -m pytest --confcutdir=tests -q tests/test_swing_study.py tests/test_db1.py tests/test_db1_compact.py tests/test_db1_r5.py tests/test_company_filings.py tests/test_db1_gather.py tests/test_symbol_days.py tests/test_offsite_backup.py
           node --no-warnings --test research/swing/study.test.mjs research/swing/parity.test.mjs
 
   license-compliance:

@@ -32,8 +32,8 @@ python3 tools/dbv1_cycle.py cycle-001
 
 ```sh
 work=$(mktemp -d)
-python3 -B -m mi_service.dbv1 init --root "$work/db" --calendar "$CALENDAR"
-python3 -B -m mi_service.dbv1 serve --root "$work/db" --port 0
+python3 -m mi_service.dbv1 init --root "$work/db" --calendar "$CALENDAR"
+python3 -m mi_service.dbv1 serve --root "$work/db" --port 0
 ```
 
 상위 프로세스가 PRISM_DB_READER에 독립적인 32자 이상 영숫자 토큰을 전달합니다. 읽기는 GET 전용 프로세스로 분리합니다. 쓰기는 별도 PRISM_DB_WRITER와 --plan 인자가 모두 있어야 합니다. 각 요청은 해당 역할의 Bearer 인증을 사용합니다. 외부 호출은 검토된 격리 계획에만 --network를 별도 지정합니다. 실행 로그에 인증 헤더와 원문을 남기지 않습니다.
@@ -115,11 +115,11 @@ Search 결과의 제목과 검색용 발췌는 원문을 찾기 위한 정보입
 ```
 
 ```sh
-python3 -B -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN"
+python3 -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN"
 # Only after local approval of the exact source and current release
-python3 -B -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN" --network
+python3 -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN" --network
 # Offline, only after independent review
-python3 -B -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN" --confirm "$CONFIRM"
+python3 -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN" --confirm "$CONFIRM"
 ```
 
 1. 기본 동작은 오프라인입니다. 당일 macro 캡처에서 정확히 같은 URL의 검색 결과와 응답 핀을 확인합니다. PREFLIGHT는 수신 성공을 뜻하지 않습니다. 공식 발표가 검색보다 늦거나 세션이 다르면 중지합니다. PPI나 다른 링크로 대체하지 않습니다.
@@ -190,10 +190,10 @@ python3 -B -m mi_service.dbv1.bls_cpi --root "$DB" --plan "$PLAN" --confirm "$CO
 서버는 서로 다른 PRISM_DB_READER와 PRISM_DB_WRITER로 시작합니다. 읽기 클라이언트에는 reader만, 업데이트와 상태 확인에는 writer만 전달합니다. 원본 응답은 새 폴더에 저장하며 실패 본문도 보존합니다.
 
 ```sh
-python3 -B -m mi_service.dbv1 serve --root "$ROOT" --port 18787 --reference-root "$LEGACY" --plan "$PLAN"
-python3 -B -m tools.agent_db update "$REQUEST"
-python3 -B -m tools.agent_db status "$RUN_ID"
-python3 -B -m tools.agent_db inputs "$OUTPUT" --from 2026-12-01 --reference
+python3 -m mi_service.dbv1 serve --root "$ROOT" --port 18787 --reference-root "$LEGACY" --plan "$PLAN"
+python3 -m tools.agent_db update "$REQUEST"
+python3 -m tools.agent_db status "$RUN_ID"
+python3 -m tools.agent_db inputs "$OUTPUT" --from 2026-12-01 --reference
 ```
 
 KIS 수신본 갱신은 별도 네트워크 호출 없이 기존 [수신 검증](PATTERN.md)의 고정된 해시를 재검증합니다. 비공개 계획의 request는 mode=backfill, sources=["kis"], symbols=["010060"], target_date와 UTC 마이크로초 cutoff_at으로 고정합니다. pages는 빈 객체, max_units와 max_requests는 0입니다. receipt_batch에는 directory(보관 경로)와 pages(페이지 번호 배열)를 지정합니다. HTTP 본문은 request에 idempotency_key만 추가합니다. 새 자료는 검증된 해시와 새 계획이 필요합니다. 요청자가 경로나 원문을 지정할 수 없습니다. 실행 결과에서 receipts의 inserted, duplicates, quarantined와 상태를 확인합니다. 202는 접수만 의미합니다. 한 페이지라도 검증에 실패하면 배치 전체를 되돌립니다. 종목 이벤트 표시 02는 격리하며 부분 처리로 보고합니다.

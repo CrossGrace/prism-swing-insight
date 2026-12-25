@@ -79,9 +79,12 @@ def refresh(store, t, origin='live', *, ticker='010060'):
             run = runs[-1]
             key, ids = _snapshot(store, interval, run)
             points = _points([b['price'] for b in run[-6:]])
-            added = db.execute('INSERT OR IGNORE INTO db1_sets VALUES(?,?,?,?,?,?,?)',
-                               (key,ids[-1],encode(ids),FORMULA,encode(points),interval,store.clock()))
-            results[interval] = 'created' if added.rowcount else 'unchanged'
+            if db.execute('SELECT 1 FROM db1_sets WHERE id=?',(key,)).fetchone():
+                results[interval] = 'unchanged'
+                continue
+            db.execute('INSERT INTO db1_sets VALUES(?,?,?,?,?,?,?)',
+                       (key,ids[-1],encode(ids),FORMULA,encode(points),interval,store.clock()))
+            results[interval] = 'created'
     return results
 
 

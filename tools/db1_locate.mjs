@@ -30,6 +30,13 @@ export function locate(path) {
   return path;
 }
 
+// ORDER BY of the receipts of one bar. The small form (mi_service/dbv1/compact.sql) has no rowid
+// and allows only one receipt per bar and time.
+export function newest(db) {
+  return db.prepare("SELECT 1 FROM sqlite_schema WHERE type='view' AND name='db1_bars'").get()
+    ? 'available DESC' : 'available DESC,rowid DESC';
+}
+
 // {code: name} of the dashboard's symbols. `path` is the watchlist's symbols.json, `read` loads it when DB1 is not in use.
 export async function symbols(path,read) {
   const found=setting(path);
