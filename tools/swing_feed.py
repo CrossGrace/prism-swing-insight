@@ -91,8 +91,8 @@ def approval(kis):
     try:
         key = kis._get_json(request).get('approval_key')
     except h.KISHTTPError as exc:
-        # EGW00133 is the one-per-minute issue limit, not a refusal.
-        if exc.status in (401, 403) and exc.code != 'EGW00133':
+        # EGW00133 is the one-per-minute issue limit, not a refusal. Without a broker code a firewall may have answered.
+        if exc.status in (401, 403) and h.broker_code(exc.code) not in ('EGW00133', 'UNKNOWN'):
             raise Stop(REFUSED, 'login refused '+h.broker_code(exc.code)) from None
         raise Retry('approval '+h.broker_code(exc.code)) from None
     except ValueError:
@@ -193,26 +193,27 @@ async def listen(ws, feed, key, wanted, notify):
 async def collect(feed, wanted, approve, notify, url, known=False):
     """Keep one connection open. Ends only by Stop, cancellation or a bug.
 
-    `known`: a collector was already running today. If the key is in use then, it may be our own lost connection, which
-    the broker has not dropped yet. Giving up would leave held shares without prices for the rest of the day. Another
-    client is still noticed: the feed stays disconnected, and the alert monitor says so. Only a key that is taken at the
-    first connection of the day ends the collector.
+    `known`: a collector was already running today, or a connection of this one was open and then lost. If the key is in
+    use then, it may be our own lost connection, which the broker has not dropped yet. Giving up would leave held shares
+    without prices for the rest of the day. Another client is still noticed: the feed stays disconnected, and the alert
+    monitor says so. Only a key that is taken in the first answer of the day's first connection ends the collector.
     """
     from websockets import connect
     from websockets.exceptions import WebSocketException
     # Recent websockets releases otherwise send the approval key via environment proxies.
     options = {'proxy': None} if 'proxy' in inspect.signature(connect).parameters else {}
-    key, failures = None, 0
+    key, failures, opened = None, 0, False
     while True:
         try:
             if key is None:
                 key = await asyncio.to_thread(approve)
             async with connect(url, open_timeout=10, close_timeout=2, **options) as ws:
+                opened = True
                 await listen(ws, feed, key, wanted, notify)
         except (Retry, OSError, WebSocketException, TimeoutError, asyncio.TimeoutError) as exc:
             if isinstance(exc, KeyRejected):
                 key = None
-            known = known or feed.connected
+            known = known or feed.connected or opened and not isinstance(exc, KeyInUse)
             if isinstance(exc, KeyInUse) and not known:
                 raise Stop(IN_USE, 'approval key in use by another client') from None
             pause = IN_USE_WAIT if isinstance(exc, KeyInUse) else None

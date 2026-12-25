@@ -12,6 +12,7 @@ from test_swing_live_executor import market
 def test_sixth_buy_uses_limit_without_changing_mark(monkeypatch):
     ids = {'CANO': 'fixture'}
     api = Mock(ids=ids)
+    fetch = api.client._get_json        # KisBroker wraps it
     monkeypatch.setattr(kis.penny, 'Broker', lambda: api)
     monkeypatch.setattr(kis.h, 'inquiry_ids', lambda: ids)
     broker = kis.KisBroker(kis.h.OCI)
@@ -43,7 +44,7 @@ def test_sixth_buy_uses_limit_without_changing_mark(monkeypatch):
     assert broker.funds() == mark
     with pytest.raises(ValueError):
         broker._validate(BUY, 181700, 16)
-    api.client._get_json.assert_not_called()
+    fetch.assert_not_called()
 
 
 def test_missing_funds_block_without_false_reduction(market, monkeypatch):

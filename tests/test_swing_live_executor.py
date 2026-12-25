@@ -1022,6 +1022,14 @@ def test_final_orders_with_and_without_reported_remainder(market, remaining):
     assert {o.state for o in ex.s.orders.values()} == {'cancelled'}
 
 
+@pytest.mark.parametrize('error,retry', [
+    (ValueError('KIS_TRANSPORT_FAILED'), True), (ValueError('KIS_INVALID_JSON_RESPONSE'), True),
+    (ValueError('KIS_INVALID_RESPONSE_SHAPE'), False), (ValueError('settlement'), False),
+])
+def test_only_a_failed_or_cut_answer_is_a_retryable_inquiry(error, retry):
+    assert live.retryable_inquiry(error) is retry
+
+
 @pytest.mark.parametrize('method', ['funds', 'holdings'])
 @pytest.mark.parametrize('error,retry', [
     (TimeoutError(), True), (ValueError('KIS_TRANSPORT_FAILED'), True),

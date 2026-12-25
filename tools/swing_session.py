@@ -69,24 +69,29 @@ def wait_until(target):
     return now
 
 
+def prepare(opened, limit):
+    """The exit code, 'timeout', or None after the open."""
+    left = (opened-datetime.now(KST)).total_seconds()
+    if left <= 0:
+        return None
+    try:
+        result = subprocess.run([sys.executable, '-B', '-m', 'tools.swing_live_executor', 'prepare'],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=min(left, limit))
+    except subprocess.TimeoutExpired:
+        print('Daily preparation timed out', file=sys.stderr)
+        return 'timeout'
+    return getattr(result, 'returncode', None)
+
+
 def preflight_window(opened):
     """One cash freeze. A late decision or recovered alert must pass a fresh complete daily check."""
     from tools import swing_preflight
-    retry = live_enabled()
+    retry, code = live_enabled(), None
     if retry:
         for attempt in range(3):
-            left = (opened-datetime.now(KST)).total_seconds()
-            if left <= 0:
-                break
-            try:
-                result = subprocess.run([sys.executable, '-B', '-m', 'tools.swing_live_executor', 'prepare'],
-                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=min(left, 90))
-            except subprocess.TimeoutExpired:
-                # The daily file may have been written. Do not repeat the preparation.
-                print('Daily preparation timed out', file=sys.stderr)
-                break
+            code = prepare(opened, 90)
             # EX_TEMPFAIL is reserved for a failed inquiry before any freeze.
-            if getattr(result, 'returncode', None) != os.EX_TEMPFAIL or attempt == 2:
+            if code != os.EX_TEMPFAIL or attempt == 2:
                 break
             target = datetime.now(KST)+timedelta(seconds=60)
             if target >= opened or wait_until(target) >= opened or not live_enabled():
@@ -99,6 +104,10 @@ def preflight_window(opened):
             wait_until(target)
             if not live_enabled():
                 break
+            # The broker may be back. After a timeout the daily file may exist, but a second preparation cannot
+            # change it: confirm() refuses an existing file and freeze() creates it only with O_EXCL.
+            if code in (os.EX_TEMPFAIL, 'timeout'):
+                code = prepare(opened, 40)      # short, so that the check two minutes before the open still runs
         at = datetime.now(KST)
         if at >= opened:
             break

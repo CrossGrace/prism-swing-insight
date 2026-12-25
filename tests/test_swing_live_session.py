@@ -152,3 +152,63 @@ def test_prepare_timeout_never_repeats(monkeypatch):
     monkeypatch.setattr(jobs.subprocess, 'run', timeout)
     jobs.preflight_window(at('09:00'))
     assert calls == [('prepare', 15)]
+
+
+def window(monkeypatch, opened, codes, go=99, disabled=0):
+    """Every call as (what, minutes before the open, time limit). Code None is a timeout, `go` the check that passes."""
+    from types import SimpleNamespace
+    from tools import swing_preflight
+    clock = install_clock(monkeypatch, opened-timedelta(minutes=14))
+    calls, codes = [], iter(codes)
+
+    def left():
+        return (opened-clock.current).total_seconds()/60
+
+    def run(cmd, timeout, **kwargs):
+        calls.append((cmd[-1], left(), timeout))
+        code = next(codes)
+        if code is None:
+            clock.sleep(timeout)
+            raise jobs.subprocess.TimeoutExpired(cmd, timeout)
+        return SimpleNamespace(returncode=code)
+
+    def check(now):
+        calls.append(('check', left(), None))
+        return dict(date='fixture', decision='GO' if sum(c[0] == 'check' for c in calls) == go else 'NO_GO')
+
+    monkeypatch.setattr(jobs, 'live_enabled', lambda: left() > disabled)
+    monkeypatch.setattr(jobs, 'watchdog', lambda: None)
+    monkeypatch.setattr(jobs.subprocess, 'run', run)
+    monkeypatch.setattr(swing_preflight, 'run', check)
+    assert jobs.preflight_window(opened) == 0
+    return calls
+
+
+FAILED_READS = [('prepare', 14, 90), ('prepare', 13, 90), ('prepare', 12, 90), ('check', 12, None)]
+
+
+@pytest.mark.parametrize('opened', ['09:00', '10:00'])
+def test_preparation_goes_on_when_the_broker_comes_back_late(monkeypatch, opened):
+    assert window(monkeypatch, at(opened), [75, 75, 75, 0], go=2) == FAILED_READS+[
+        ('prepare', 9, 40), ('check', 9, None)]
+
+
+@pytest.mark.parametrize('code', [0, 1])
+def test_a_final_answer_ends_the_preparation(monkeypatch, code):
+    assert window(monkeypatch, at('09:00'), [code]) == [
+        ('prepare', 14, 90), *(('check', left, None) for left in (14, 9, 5, 2))]
+    assert window(monkeypatch, at('09:00'), [75, 75, 75, code]) == FAILED_READS+[
+        ('prepare', 9, 40), *(('check', left, None) for left in (9, 5, 2))]
+
+
+def test_prepare_timeout_is_repeated_only_before_the_next_check(monkeypatch):
+    assert window(monkeypatch, at('09:00'), [None, 0], go=2) == [
+        ('prepare', 14, 90), ('check', 12.5, None), ('prepare', 9, 40), ('check', 9, None)]
+    # Even the last slow attempt leaves time for its check.
+    calls = window(monkeypatch, at('09:00'), [None]*4)
+    assert [c[1:] for c in calls if c[0] == 'prepare'] == [(14, 90), (9, 40), (5, 40), (2, 40)]
+    assert [round(c[1]*60) for c in calls if c[0] == 'check'] == [750, 500, 260, 80]
+
+
+def test_no_late_preparation_after_live_is_switched_off(monkeypatch):
+    assert window(monkeypatch, at('09:00'), [75]*3, disabled=10) == FAILED_READS

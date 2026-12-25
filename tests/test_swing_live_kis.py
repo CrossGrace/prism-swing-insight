@@ -29,7 +29,9 @@ def broker(monkeypatch):
     monkeypatch.setattr(k.h, 'inquire_balance', lambda *a: dict(output1=[dict(pdno=k.h.OCI, hldg_qty='3',
         loan_amt='0', ord_psbl_qty='2')], output2=[dict(tot_loan_amt='0')]))
     monkeypatch.setattr(k, 'ended', lambda day: False)      # these answers are from trading hours
-    return k.KisBroker(k.h.OCI)
+    fetch, live = client._get_json, k.KisBroker(k.h.OCI)
+    client._get_json = fetch        # the bare mock again. The login renewal is tested over the real client.
+    return live
 
 
 def row(**data):
@@ -375,3 +377,85 @@ def test_the_limit_reaches_the_real_client_connection(monkeypatch):
             else:
                 live._api.client._get_json(k.Request('https://example.invalid/a'))
     assert seen == [k.FIRST_WAIT, 5]
+
+
+@pytest.fixture(params=[False, True], ids=['plain', 'watchdog'])
+def wire(request, monkeypatch):
+    """The production client over canned answers: a body, a (status, code) or an exception. The login is called old."""
+    from urllib.error import HTTPError
+    from swing_insight.kis_minutes import KISMinuteClient
+    from tools import swing_session
+    state = SimpleNamespace(answers={}, sent=[], now=1000.0)
+
+    class Opener:
+        def open(self, req, timeout):
+            kind = 'login' if req.full_url.endswith('/tokenP') else req.get_method()
+            state.sent.append((kind, req.get_header('Authorization')))
+            answer = state.answers[kind]
+            if isinstance(answer, Exception):
+                raise answer
+            if isinstance(answer, tuple):
+                raise HTTPError(req.full_url, answer[0], '', None, BytesIO(json.dumps(dict(msg_cd=answer[1])).encode()))
+            reply = BytesIO(json.dumps(answer).encode())
+            reply.headers = {}
+            return reply
+
+    monkeypatch.setattr(k.h, 'build_opener', lambda *a: Opener())
+    monkeypatch.setattr(k.h, 'inquiry_ids', lambda: {'CANO': 'fixture'})
+    monkeypatch.setattr(k.h, 'minute_client', lambda: KISMinuteClient(
+        app_key='a', app_secret='b', access_token='old', sleeper=lambda _: None))
+    monkeypatch.setattr(k.penny, 'token', lambda client: None)
+    monkeypatch.setattr(k, 'monotonic', lambda: state.now, raising=False)
+    monkeypatch.setattr(swing_session, 'watchdog', lambda: None)
+    state.live = k.KisBroker(k.h.OCI)
+    if request.param:
+        state.live.enable_watchdog()
+
+    def ask():
+        state.sent.clear()
+        try:
+            return state.live._get_once('inquire-balance', 'X')
+        except ValueError as exc:
+            assert 'old' not in str(exc) and 'new' not in str(exc)
+            return exc
+
+    state.ask = ask
+    return state
+
+
+@pytest.mark.parametrize('answer', [(500, 'EGW00123'), (401, 'EGW00122'), dict(rt_cd='1', msg_cd='EGW00121')])
+def test_an_ended_login_is_renewed_for_the_next_inquiry(wire, answer):
+    wire.answers = dict(GET=answer, login=dict(access_token='new'))
+    exc = wire.ask()
+    assert exc.code == (answer['msg_cd'] if isinstance(answer, dict) else answer[1])
+    assert wire.sent == [('GET', 'Bearer old'), ('login', None)]        # the inquiry itself is not repeated here
+    wire.answers['GET'] = dict(rt_cd='0')
+    assert wire.ask() == dict(rt_cd='0') and wire.sent == [('GET', 'Bearer new')]
+
+
+@pytest.mark.parametrize('refusal', [(403, 'EGW00133'), TimeoutError(), dict(msg_cd='EGW00133')])
+def test_a_failed_login_keeps_the_old_one_and_waits_a_minute(wire, refusal):
+    wire.answers = dict(GET=(500, 'EGW00123'), login=refusal)
+    for seconds, logins in ((0, 1), (60, 0), (1, 1), (60.9, 0)):
+        wire.now += seconds
+        assert wire.ask().code == 'EGW00123'
+        assert wire.sent == [('GET', 'Bearer old')]+[('login', None)]*logins
+        assert wire.live._api.client.token == 'old'
+
+
+@pytest.mark.parametrize('answer', [(500, 'EGW00123'), dict(rt_cd='1', msg_cd='EGW00121')])
+def test_an_order_never_logs_in_or_goes_out_twice(wire, monkeypatch, answer):
+    wire.answers = dict(POST=answer, login=dict(access_token='new'))
+    monkeypatch.setattr(wire.live, '_validate', lambda *_: None)
+    wire.live.authorize = lambda: True
+    with pytest.raises(ValueError):
+        wire.live.submit('sell', 2000, 1)
+    assert wire.sent == [('POST', 'Bearer old')]
+
+
+@pytest.mark.parametrize('answer', [(500, 'EGW00300'), (403, None), ConnectionResetError(),
+                                    dict(rt_cd='1', msg_cd='OPSQ0002')])
+def test_other_failures_do_not_log_in(wire, answer):
+    wire.answers = dict(GET=answer, login=dict(access_token='new'))
+    assert isinstance(wire.ask(), ValueError)
+    assert wire.sent == [('GET', 'Bearer old')]

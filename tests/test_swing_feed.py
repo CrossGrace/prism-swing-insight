@@ -212,6 +212,22 @@ def test_key_in_use_later_in_the_day_waits_for_our_own_lost_connection(tmp_path,
     assert False in states          # meanwhile the feed says that it is disconnected, and the monitor tells the user
 
 
+def test_key_in_use_after_a_first_connection_that_was_cut_early(tmp_path, monkeypatch, caplog):
+    """Cut after the first subscription, before the feed was connected. The broker may still hold that connection."""
+    monkeypatch.setattr(sf, 'IN_USE_WAIT', .05)
+
+    async def script(ws, n):
+        if n == 1:
+            broker.subscriptions = 6
+            await ws.close()
+        else:
+            await ws.send(frame(p.PRICE))
+    broker = Broker(script, {(n, p.PRICE): ('OPSP8996', 'ALREADY IN USE appkey') for n in (2, 3)}, subscriptions=1)
+    assert asyncio.run(play(tmp_path, broker, current)) == 0
+    assert [len(seen) for seen in broker.subscribed] == [1, 1, 1, 6]
+    assert caplog.text.count('approval key in use, retry in 0.05s') == 2
+
+
 def test_rejected_approval_key_is_replaced(tmp_path):
     async def script(ws, n):
         await ws.send(frame(p.PRICE))
@@ -322,6 +338,7 @@ def test_approval_errors_are_sorted_and_silent():
             return self.answer
     assert sf.approval(Kis(dict(approval_key='approval-1'))) == 'approval-1'
     for answer, kind in ((sf.h.KISHTTPError(403, 'EGW00105'), sf.Stop), (sf.h.KISHTTPError(403, 'EGW00133'), sf.Retry),
+                         (sf.h.KISHTTPError(403, 'UNKNOWN'), sf.Retry), (sf.h.KISHTTPError(401, 'UNKNOWN'), sf.Retry),
                          (sf.h.KISHTTPError(500, 'EGW00300'), sf.Retry), (ValueError('KIS_TRANSPORT_FAILED'), sf.Retry),
                          ({}, sf.Retry), (dict(approval_key=''), sf.Retry)):
         with pytest.raises(kind) as caught:
