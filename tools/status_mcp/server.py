@@ -162,8 +162,9 @@ async def snapshot(ticker: str, view: View, section: str = "", offset: int = 0,
 
 @mcp.tool(annotations=READ)
 async def symbol_days(ticker: str, limit: int = 20, section: str = "", offset: int = 0) -> dict[str, Any]:
-    """One saved row per trading day, newest last: price, investor flow, KOSPI, filings, number of news titles,
-    morning AI plan and practice result. No account data and no real fills. Null is unknown and named in missing.
+    """One saved row per trading day, newest last: price, investor flow, KOSPI, US closes and won per dollar as known
+    before the open (basis KNOWN) or collected afterwards (LATER), filings, number of news titles, morning AI plan
+    and practice result. No account data and no real fills. Null is unknown and named in missing.
     Use a dotted section with zero-based indexes, such as days.0.plan. Continue fragments as in snapshot.
     """
     if not re.fullmatch("[0-9]{6}", ticker) or not 1 <= limit <= 250:

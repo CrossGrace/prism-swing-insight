@@ -1,0 +1,10 @@
+[Unit]
+Description=PRISM DB1 gathering after the 08:33 packet, after the last morning decision and before the evening summary
+[Timer]
+OnCalendar=Mon..Fri *-*-* 08:35:20 Asia/Seoul
+OnCalendar=Mon..Fri *-*-* 08:57:00 Asia/Seoul
+OnCalendar=Mon..Fri *-*-* 20:41:00 Asia/Seoul
+AccuracySec=5s
+Persistent=true
+[Install]
+WantedBy=timers.target
