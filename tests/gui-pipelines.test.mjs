@@ -61,6 +61,36 @@ test('schedules come from the timers and unreadable ones stay unknown',()=>{
   assert.equal(schedule({TimersMonotonic:['{ OnUnitActiveUSec=30s ; next_elapse=0 }']}).every,'30초마다');
 });
 
+test('only a new hole in the minute bars is a warning; old ones are named and today is still open',()=>{
+  // The price rows of the real job, with made-up holes. {day: minutes that KIS did not return}
+  const row=(symbol,gapDays={},daily={},expected='2026-12-24')=>JSON.stringify({symbol,status:'PARTIAL',phase:'CLOSED',
+    daily:{expected,through:expected,gaps:[],sma121:100,close:77777,closeVerified:true,...daily},minute:{through:expected,gapDays}});
+  const run=(time,rows)=>[line('watch@sync',time,'start'),...rows.map(r=>line('watch@sync',time,r)),line('watch@sync',time,'done')];
+  const sync=(rows,now='2026-12-28T10:30:00',time='2026-12-28T10:04:00',more=[])=>{
+    const {body,job}=table({timers:[timer('watch@sync',[weekdays('09..16:04')])],lines:[...run(time,rows),...more],now});
+    assert.doesNotMatch(JSON.stringify(body),/77777|gapDays/);
+    return [job.sync.state,job.sync.reason];
+  };
+  const rest=[row('005850'),row('005930')], known='예전 분봉의 빈칸 OCI홀딩스 2일은 다시 받을 수 없습니다.';
+  const old={'2026-11-06':29,'2026-12-21':1};
+  assert.deepEqual(sync([row('010060'),...rest]),['ok',null]);
+  assert.deepEqual(sync([row('010060',old),...rest]),['ok',known]);
+  // The last three weekdays up to the last finished session.
+  assert.deepEqual(sync([row('010060',{...old,'2026-12-22':3}),...rest]),['warn','최근 분봉에 빈칸이 있습니다. OCI홀딩스 12/22 3분. '+known]);
+  assert.deepEqual(sync([row('010060',{'2026-12-28':1}),...rest]),['ok','오늘 분봉의 빈칸은 다음 실행 때 다시 받습니다.']);
+  // Anything else that is missing stays a warning, whatever the holes are.
+  for (const daily of [{gaps:['2026-09-29']},{sma121:null},{through:'2026-12-23'}])
+    assert.deepEqual(sync([row('010060',old,daily),...rest]),['warn','자료 일부가 빠졌습니다. '+known]);
+  assert.deepEqual(sync([row('010060',{},{closeVerified:false}),...rest]),['warn','OCI홀딩스 종가를 확인하지 못했습니다.']);
+  assert.equal(sync(['{"symbol":"010060","status":"PARTIAL"}',...rest])[0],'warn');
+  assert.deepEqual(sync(rest),['ok','분봉의 빈칸이 몇 개인지 확인하지 못했습니다.']);
+  // The close of the same day may be late until 17:00.
+  const late=['010060','005850','005930'].map(s=>row(s,{},{closeVerified:false},'2026-12-28'));
+  assert.deepEqual(sync(late,'2026-12-28T16:59:00','2026-12-28T16:40:00'),['ok','오늘 종가는 시간외 거래가 끝난 뒤 확정합니다.']);
+  assert.equal(sync(late,'2026-12-28T17:00:00','2026-12-28T16:40:00')[0],'warn');
+  assert.equal(sync(late,'2026-12-28T16:59:00','2026-12-28T16:40:00',[line('watch@sync','2026-12-28T16:40:01','fail')])[0],'fail');
+});
+
 test('success, failure and the last answer of a repeated check',()=>{
   const {job}=table({timers:['oci-r5','oci-preflight','oci-report','db1-close','kis-titles'].map(u=>timer(u,[weekdays('08:20')])),lines:[
     line('oci-r5','2026-12-28T08:20:00','start'),line('oci-r5','2026-12-28T08:22:00','2026-12-28 no plan mh'),

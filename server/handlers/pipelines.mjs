@@ -76,6 +76,16 @@ const words = {
   WAITING_NEXT_SESSION:['ok','시간외 거래가 정리되는 다음 거래일 아침에 저장합니다.'],
   BACKUP_VERIFIED:['ok','되살리는 시험까지 통과했습니다.'], COPY_VERIFIED:['ok','사본이 원본과 같은지 확인했습니다.'],
 };
+// One line of the price sync: which finished minutes KIS did not return for a symbol, and whether the rest is complete.
+const symbols = {'010060':'OCI홀딩스','005850':'에스엘','005930':'삼성전자'};
+function priceRow(text) {
+  try {
+    const {symbol,status,daily,minute} = JSON.parse(text), holes = Object.entries(minute.gapDays);
+    if (!Object.hasOwn(symbols,symbol) || !isDay(daily.expected) || !holes.every(([day,n])=>isDay(day) && Number.isSafeInteger(n) && n>0)) return null;
+    return {symbol,expected:daily.expected,holes,close:daily.closeVerified===true,complete:status==='READY' ||
+      status==='PARTIAL' && daily.through===daily.expected && daily.gaps.length===0 && daily.sma121>0 && isDay(minute.through)};
+  } catch { return null; }
+}
 function word(text) {
   if (text.startsWith('{')) { try { return JSON.parse(text).status; } catch { return null; } }
   if (/^\d{4}-\d\d-\d\d KRX closed$/.test(text)) return 'CLOSED';
@@ -87,6 +97,7 @@ function word(text) {
 const kst = ms => new Date(ms+32400000).toISOString().slice(0,19);
 const ms = local => Date.parse(local+'+09:00');
 const weekday = day => (new Date(day+'T00:00:00Z').getUTCDay()+6)%7;
+const isDay = text => /^\d{4}-\d\d-\d\d$/.test(text);
 const addDays = (day,n) => new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
 const unix = text => /^@\d+$/.test(text??'') ? Number(text.slice(1))*1000 : null;
 
@@ -111,6 +122,8 @@ export function parseJournal(entries) {
     else if (kind==='usage' || kind==='done' && text.startsWith('Finished')) run.end ??= at;
     else if (kind==='exit') run.code = Number(text.match(/status=(\d{1,3})\//)?.[1] ?? NaN);
     else if (!e.USER_UNIT) {
+      const row = priceRow(text);
+      if (row) { (run.prices ??= {})[row.symbol] = row; continue; }
       const found = word(text);
       if (!Object.hasOwn(words,found??'')) continue;
       // The preflight repeats until the open. Its last answer counts.
@@ -119,6 +132,25 @@ export function parseJournal(entries) {
     }
   }
   return runs;
+}
+
+// The sync asks KIS again on every later day, and between 12/20 and 12/25 none of 46 days with holes was filled that way. So a
+// hole of the last three weekdays is news, and an older one stays and is only named. Today's come and go until the close.
+function priceVerdict(run,latest,now) {
+  const rows = Object.values(run.prices ?? {}), day = kst(run.at).slice(0,10), short = d => d.slice(5).replace('-','/');
+  if (rows.length<Object.keys(symbols).length) return ['ok','분봉의 빈칸이 몇 개인지 확인하지 못했습니다.'];
+  const since = expected => { let from = expected; for (let n=2; n;) if (weekday(from = addDays(from,-1))<5) n--; return from; };
+  const of = pick => rows.map(r=>[symbols[r.symbol],r.holes.filter(([d])=>pick(d,r))]).filter(([,holes])=>holes.length);
+  const fresh = of((d,r)=>d<=r.expected && d>=since(r.expected)), old = of((d,r)=>d<since(r.expected));
+  // The close of today is published late, while after-hours trading goes on.
+  const open = rows.filter(r=>!r.close), waits = open.every(r=>r.expected===day) && (!latest || kst(now)<day+'T17');
+  const bad = [rows.every(r=>r.complete) ? '' : '자료 일부가 빠졌습니다.',
+    fresh.length ? '최근 분봉에 빈칸이 있습니다. '+fresh.map(([name,holes])=>name+' '+holes.map(([d,n])=>short(d)+' '+n+'분').join(', ')).join(', ')+'.' : '',
+    open.length && !waits ? open.map(r=>symbols[r.symbol]).join(', ')+' 종가를 확인하지 못했습니다.' : ''].filter(Boolean);
+  const notes = [open.length && waits && latest ? '오늘 종가는 시간외 거래가 끝난 뒤 확정합니다.' : '',
+    of((d,r)=>d>r.expected).length ? '오늘 분봉의 빈칸은 다음 실행 때 다시 받습니다.' : '',
+    old.length ? '예전 분봉의 빈칸 '+old.map(([name,holes])=>name+' '+holes.length+'일').join(', ')+'은 다시 받을 수 없습니다.' : ''].filter(Boolean);
+  return [bad.length ? 'warn' : 'ok',[...bad,...notes].join(' ') || null];
 }
 
 // systemctl show: one block per unit. Repeated keys are joined, because a timer can hold several schedules.
@@ -223,7 +255,7 @@ export function dayTable({timers,services,runs,cal,since,now}) {
       if (run.words.includes('CLOSED') || job.session && closed(at.slice(0,10))) return out('skip');
       // Without an end record the manager must have watched the whole run, or the PC may have stopped in between.
       if (!run.end && !(latest ? live : since && since<=run.at)) return out('warn','끝난 기록이 없습니다. 실행 중에 PC가 꺼졌을 수 있습니다.');
-      return out('ok',said.find(w=>w[1])?.[1]);
+      return job.id==='sync' ? out(...priceVerdict(run,latest,now)) : out('ok',said.find(w=>w[1])?.[1]);
     };
     const all = list.map((run,i)=>verdict(run,i===list.length-1));
     const real = all.filter(r=>r.state!=='skip'), result = real.at(-1);
@@ -295,7 +327,7 @@ export async function inspectPipelines(root) {
     attempt('journal',command('journalctl',['-o','json','--since','@'+Math.floor(ms(addDays(day,-7)+'T00:00:00')/1000),
       '--output-fields=USER_UNIT,_SYSTEMD_USER_UNIT,MESSAGE_ID,MESSAGE',
       ...slow.map(u=>'USER_UNIT='+u),...Object.keys(event).map(id=>'MESSAGE_ID='+id),'+',
-      ...slow.filter(u=>!/@sync|evening|display-fred|indices|filings/.test(u)).map(u=>'_SYSTEMD_USER_UNIT='+u)])
+      ...slow.filter(u=>!/evening|display-fred|indices|filings/.test(u)).map(u=>'_SYSTEMD_USER_UNIT='+u)])
       .then(text=>parseJournal(text.split('\n').filter(Boolean).map(line=>JSON.parse(line)))),{}),
   ]);
   const body = health.status===200 ? health.body : null;

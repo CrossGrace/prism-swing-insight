@@ -674,10 +674,22 @@ def collect(at, old, manual=False):
     pending = due_day == day or not session or hm < '07:25'
     add('db1', lambda: market(18787, due_day, at.isoformat(), pending=pending))
     add('watch', lambda: market(18790, due_day, at.isoformat()))
-    add('archive', lambda: archive(due_day, at))
+    # The close is published late while after-hours trading goes on, and the chart store is filled at 16:55. When only
+    # that is missing it is a wait until 17:00. quality() says "close" only after everything else was in place.
+    settling = due_day == day and hm < '17:00'
+
+    def stored():
+        row = archive(due_day, at)
+        waits = settling and row['state'] != 'ok' and archive(previous, at)['state'] == 'ok'
+        return result('wait', 'settling', day=previous) if waits else row
+
+    def close(code):
+        row = quality(code, due_day, at, session)
+        return dict(row, state='wait', reason='settling') if settling and row['reason'] == 'close' else row
+    add('archive', stored)
     add('schedule', lambda: schedule(day))
     for code in (OCI, '005850'):
-        add('close'+code, lambda: quality(code, due_day, at, session))
+        add('close'+code, lambda: close(code))
     # Bars are collected at 17:35, headlines at 08:33.
     add('research', lambda: research(day if session and hm >= '18:10' else previous,
                                      day if session and hm >= '08:36' else previous))

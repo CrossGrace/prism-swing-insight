@@ -153,6 +153,52 @@ def test_only_the_db1_row_may_wait_for_the_close(monkeypatch, tmp_path, day, tim
     assert seen == [((18787, due), dict(pending=pending)), ((18790, due), {})]
 
 
+@pytest.mark.parametrize('time,close,copied,expected', [
+    ('15:45', 'close', '2026-12-23', ('wait', 'wait')), ('16:55', 'close', '2026-12-23', ('wait', 'wait')),
+    ('17:00', 'close', '2026-12-23', ('warn', 'warn')), ('15:45', 'incomplete', None, ('warn', 'warn')),
+    ('15:45', None, '2026-12-24', ('ok', 'ok')),
+])
+def test_only_a_confirmed_wait_after_the_close_is_calm_and_only_until_17(monkeypatch, tmp_path, time, close, copied, expected):
+    from tools import swing_alert
+    monkeypatch.setattr(h, 'HOME', tmp_path)
+    monkeypatch.setattr(h, 'calendar_info', lambda at: ('2026-12-23', dict(open='09:00', close='15:30'), '2026-12-28'))
+    for name in ('services', 'dashboard', 'mcp_status', 'storage', 'market', 'schedule', 'research', 'automation',
+                 'first_preflight', 'probe', 'early'):
+        monkeypatch.setattr(h, name, lambda *args, **kwargs: h.result())
+    monkeypatch.setattr('tools.swing_observation.observe', lambda *args: {})
+    monkeypatch.setattr(h, 'quality', lambda *args: h.result('warn', close, price=1) if close else h.result())
+    # The chart store answers for one day only: the last one that was copied, or none that is complete.
+    monkeypatch.setattr(h, 'archive', lambda day, at: h.result('ok' if day == copied else 'warn', 'partial', day=copied))
+    at = sample('2026-12-24', time)
+    report = h.collect(at, {})
+    rows = report['rows']
+    assert (rows['close'+h.OCI]['state'], rows['archive']['state']) == expected and rows['close005850']['state'] == expected[0]
+    if expected[0] == 'wait':
+        assert rows['archive']['reason'] == rows['close'+h.OCI]['reason'] == 'settling' and rows['archive']['values']['day'] == '2026-12-23'
+    # Telegram names errors only, so neither the wait nor the warning is sent. A check that breaks still is.
+    h.save(tmp_path/'latest.json', report)
+    assert not {'health.archive', 'health.close'+h.OCI} & swing_alert.health(at).keys()
+    monkeypatch.setattr(h, 'archive', lambda day, at: 1/0)
+    h.save(tmp_path/'latest.json', h.collect(at, {}))
+    assert 'health.archive' in swing_alert.health(at)
+
+
+def test_the_price_of_a_symbol_waits_for_the_close_until_17_unless_minutes_are_missing(tmp_path):
+    from tools import swing_observation as o
+    session = dict(open='09:00', close='15:30')
+    (tmp_path/'005930').mkdir()
+
+    def state(time, holes=None, **daily):
+        h.save(tmp_path/'005930/prices.json', dict(symbol='005930', decisionEligible=False, as_of='2026-12-24T15:40:30+09:00',
+            lastAttempt=dict(status='OK', as_of='2026-12-24T15:40:31+09:00'),
+            daily=dict(dict(through='2026-12-24', gaps=[], closeVerified=False), **daily),
+            minute=dict(through='2026-12-24', last='151900', gaps=0, gapDays=holes or {})))
+        return o.price(tmp_path, '005930', '2026-12-24', '2026-12-24', sample('2026-12-24', time), session, set())['state']
+    assert [state('15:45'), state('16:59'), state('17:00')] == ['WAIT', 'WAIT', 'CLOSE']
+    assert state('15:45', {'2026-12-24': 2}) == 'PARTIAL' and state('15:45', through='2026-12-23') == 'CLOSE'
+    assert state('15:45', closeVerified=True) == 'OK'
+
+
 def test_before_decision_guard_is_advisory():
     rows = {k: h.result() for k in h.EARLY}
     assert h.early(rows)['state'] == 'ok'
