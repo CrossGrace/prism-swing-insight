@@ -5,6 +5,7 @@ from datetime import datetime
 import fcntl
 import hashlib
 import http.client
+import io
 import json
 import os
 from pathlib import Path
@@ -27,6 +28,11 @@ LEGACY_FILES = frozenset({'prices.sqlite', 'legacy.sqlite', 'reference.sqlite', 
 BACKUP_FILES = LEGACY_FILES | {'ledger.tar.gz', 'flows.sqlite', 'minutes.sqlite'}
 # Stores of DB1 that exist only after the first run of their collector.
 LATER_FILES = frozenset(name+'.sqlite' for name in BORN)
+# Text files of other jobs, copied as they are. The set also goes to a disk without private permissions: add only
+# folders without a key, an approval, an account amount or an order.
+NIGHT = Path.home()/'prism-night'
+COPIED = {'state': ('prism-r5', 'prism-kis-titles', 'prism-display-fred'), 'night': ('results', 'cards')}
+TEXT = {'.json', '.md', '.py', '.mjs', '.txt'}
 
 
 def read(path):
@@ -213,6 +219,20 @@ def _ledger_copy(source, dest):
         raise ValueError('LEDGER_RESTORE_FAILED')
 
 
+def _copy_texts(archive):
+    """{name in the archive: hash}. The bytes are read first: a file that grows meanwhile cannot break the archive."""
+    copied = {}
+    for label, base in (('state', HOME.parent), ('night', NIGHT)):
+        for path in sorted(path for name in COPIED[label] for path in (base/name).rglob('*')):
+            if path.suffix in TEXT and path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(base):
+                raw = path.read_bytes()
+                info = tarfile.TarInfo(str(Path(label)/path.relative_to(base)))
+                info.size, info.mode, info.mtime = len(raw), 0o600, int(path.stat().st_mtime)
+                archive.addfile(info, io.BytesIO(raw))
+                copied[info.name] = hashlib.sha256(raw).hexdigest()
+    return copied
+
+
 def backup(root=None):
     root = root or HOME/'backups'
     root.mkdir(exist_ok=True, mode=0o700)
@@ -246,9 +266,16 @@ def backup(root=None):
                     for file in files:
                         if file.is_file() and not file.is_symlink() and file.resolve().is_relative_to(base):
                             archive.add(file,arcname=str(Path(label)/file.relative_to(base)),recursive=False)
+            copied = _copy_texts(archive)
         with tarfile.open(d/'records.tar.gz') as archive:
             for entry in archive:
-                json.load(archive.extractfile(entry))
+                raw = archive.extractfile(entry).read()
+                if entry.name not in copied:
+                    json.loads(raw)
+                elif hashlib.sha256(raw).hexdigest() != copied.pop(entry.name):
+                    raise ValueError('RECORDS_DIFFER')
+        if copied:
+            raise ValueError('RECORDS_MISSING')
         manifest={f.name:checksum(f) for f in d.iterdir()}
         save(d/'manifest.json',manifest)
         if set(manifest) != {name+'.sqlite' for name in databases} | {'records.tar.gz', 'ledger.tar.gz'} or not verified_backup(d) or os.path.lexists(out):
