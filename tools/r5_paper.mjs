@@ -62,6 +62,10 @@ export function replayR5(rows) {
     const atOpen=position && (({lastDay,atOpen})=>lastDay && atOpen)(exitTerms(position,shares,age));
     // Without a plan of its own the day never buys. Exits follow the plan of the entry day.
     let orders=ended || atOpen || missingDecision?[]:restingBuys({cash,shares,position},{priorCompleteClose:prior,allow:row.allow,plan:row.r5});
+    // With the sixth price as the stop, a day that opens at or below it buys nothing: no order may be sold at once.
+    const active=position??{plan:row.r5,anchor:prior,avg:0,stage:0,sold:0};
+    if(orders.length && active.plan.sixthIsStop &&
+      bars.find(bar=>bar.minute>=start && bar.volume>0)?.open<=exitTerms(active,shares,age).stop) orders=[];
     let blocked=ended, pending=null;
     for(const bar of bars) {
       if(bar.minute<start) continue;

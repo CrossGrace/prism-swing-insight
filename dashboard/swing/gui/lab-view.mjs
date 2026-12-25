@@ -8,6 +8,10 @@ const blocked={NO_RANGE:'최근 변동폭을 계산할 자료가 모자라 사�
   BELOW_MEAN:'전날 종가가 200일 평균 아래라 새로 사지 않습니다',NO_BUY_DATE:'매수 금지일이라 새로 사지 않습니다',
   NO_PLAN:'아침 계획이 없어 사지 않습니다',AI_WAIT:'AI가 새 매수를 막았습니다'};
 
+// R6 is not decided, so its two candidates are never called R6 alone.
+const names={R5:'지금 실전 정책',R5F:'계산식 간격','R5F-MA200':'계산식 간격 · 200일 평균 위에서만','R5F-5':'계산식 간격 · 다섯 번만',
+  R6F:'R6 후보 · 계산식',R6A:'R6 후보 · AI 간격'};
+
 export function planLine(next,today) {
   if(next?.reason==='MORNING') return '오늘 매수 간격 · 거래일 아침에 AI가 정합니다.';
   if(!Number.isFinite(next?.first)) return '다음 매수 간격 · '+(blocked[next?.reason]??unknown)+'.';
@@ -68,11 +72,16 @@ function grid(add,box,heads,rows) {
 function results(add,box,rows) {
   grid(add,box,['기간','수익률','승률 · 건수','평균 이익','평균 손실','손익비','최대 낙폭','지금','계산한 날'],rows.map(([name,tag,r])=>{
     const none=(n,text)=>n===null && Number.isFinite(r.count)?'없음':text(n);
-    return [name,tag,[signed(r.net),tone(r.net)],[r.count===0?'거래 없음':pct(r.winRate)+' · '+count(r.count)],[none(r.avgWin,pct)],[none(r.avgLoss,pct)],
+    return [name,tag,[signed(r.net),tone(r.net)],[r.count===0?'거래 없음':(Number.isFinite(r.winRate)?r.winRate.toFixed(1)+'%':unknown)+' · '+count(r.count)],[none(r.avgWin,pct)],[none(r.avgLoss,pct)],
       [none(r.payoff,n=>Number.isFinite(n)?n.toFixed(2):unknown)],[pct(r.drawdown)],
-      [r.stopped?'누적 -10%로 멈춤':r.open?'보유 중':'보유 없음'],[r.days+'일 · '+short(r.from)+' ~ '+short(r.to)]];
+      [r.stopped?'누적 -10%로 멈춤':r.open?'보유 중':'보유 없음'],[r.days+'일 · '+short(r.from)+' ~ '+short(r.to)+(r.idle?' · 계획이나 자료가 없어 쉰 날 '+r.idle+'일':'')]];
   }));
 }
+
+// The line of a closed card.
+const brief=({reference,forward,lookback})=>(reference?'첫 실전일부터 ':'등록 뒤 ')+
+  (forward?signed(forward.net)+' · '+(forward.count===0?'거래 없음':count(forward.count)):reference?unknown:'계산 전')+
+  (lookback?' · 참고 '+(lookback.count===0?'거래 없음':signed(lookback.net)):'');
 
 export function drawLab({add},box,data) {
   if(data.state==='missing') return add(box,'p','아직 등록한 정책이 없습니다. 등록하면 다음 계산 뒤에 표시합니다.');
@@ -85,9 +94,12 @@ export function drawLab({add},box,data) {
   else if(checked.waiting) add(box,'p',short(checked.waiting)+' 분봉이 아직 모자라 그 전날까지만 계산했습니다.','mi-warning');
   versus(add,box,data);
   for(const policy of data.policies) {
-    const card=add(box,'article');
+    const card=add(box,'details'), title=add(card,'summary');
     card.className='lab-policy';
-    add(card,'h3',policy.id+(policy.reference?' · 지금 실전 정책':''));
+    // The two sides of the comparison stay open. The others open on a tap, so the page stays short on a phone.
+    card.open=['R5','R5F'].includes(policy.id);
+    add(title,'b',names[policy.id]?names[policy.id]+' ('+policy.id+')':policy.id);
+    add(title,'small',brief(policy));
     add(card,'p',policy.note);
     add(card,'p',planLine(policy.next,data.today));
     const rows=[['되돌려 본 기간','참고',policy.lookback],[policy.reference?'첫 실전일부터':'등록 뒤','근거',policy.forward]].filter(row=>row[2]);
