@@ -1,4 +1,6 @@
 // Pictures of the policy report. Every function draws one figure into `box` and returns it.
+// Rows: outcomes, trades and waits take [{id,name,s}] with s = one policy of report-data.mjs; timeline takes [{id,name}];
+// pairs takes [{id,name,a,b}] (from and to are the names of a and b); compare takes any [{id,name,…}] with value(row) and show(number).
 function figure(ui,box,kind,name) {
   const el=ui.add(box,'figure',null,'rc rc-'+kind);
   el.setAttribute('aria-label',name);
