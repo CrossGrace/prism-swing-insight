@@ -111,10 +111,13 @@ def approve(policy, share):
     wait()
     try:
         executor(['approve', '--policy', policy]+(['--share', str(share)] if share != 100 else []))
-    except SystemExit as stopped:
-        print(stopped.code, file=sys.stderr, flush=True)
+    except (SystemExit, KeyboardInterrupt, EOFError) as stopped:
+        print(getattr(stopped, 'code', '\n중간에 멈추셨습니다.'), file=sys.stderr, flush=True)
         now = clock()
         valid = present(Config(), now)
+        if valid and valid[:2] == (policy, share):      # stopped after the record was written
+            print(f'{name(policy, share)} 승인은 이미 기록됐습니다.')
+            return 0
         print(f'승인되지 않았습니다. 앞의 상태 그대로입니다: {name(*valid[:2]) if valid else "유효한 승인 없음"}.')
         closed = hours(now)
         if closed and minute(now) < closed[0]:
@@ -137,17 +140,21 @@ def main(argv=None):
     sub.add_parser('acknowledge', help='멈춘 뒤 대조를 확인합니다.')
     args = parser.parse_args(argv)
     if args.action == 'approve':
-        if args.policy not in MORNING:
+        policy = (args.policy or '').lower()
+        if policy not in MORNING:
             allow.error('방식은 r5, r6, r7 가운데 하나를 적어 주십시오.')
         if not re.fullmatch('[1-9][0-9]{1,2}%?', args.share) or (share := int(args.share.rstrip('%'))) not in SHARES:
             allow.error('비중은 10부터 100까지 5 단위로 적어 주십시오. 예: prism-swing live approve r5 50')
-        return approve(args.policy, share)
+        return approve(policy, share)
     if args.action in (None, 'status'):
         return status()
     if args.action != 'revoke' and not installed():
         print(OTHER, '바꾼 것은 없습니다.')
         return 1
-    executor([args.action])
+    try:
+        executor([args.action])
+    except (KeyboardInterrupt, EOFError):
+        raise SystemExit('\n중간에 멈추셨습니다. 지금 상태는 prism-swing live 로 확인해 주십시오.') from None
     return 0
 
 

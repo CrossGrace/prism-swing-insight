@@ -114,7 +114,7 @@ def refused(owner, capsys, line, at, *shown, logins=0):
 @pytest.mark.parametrize('line,same,file,row', [
     ('approve r5', ['--policy', 'r5'], FILES['r5'], 'R5 상시 승인 기록'),
     ('approve r5 50', ['--policy', 'r5', '--share', '50'], FILES['r5'], 'R5 · 계좌의 50% 상시 승인 기록'),
-    ('approve r7 75%', ['--policy', 'r7', '--share', '75'], FILES['r7'], 'R7 · 계좌의 75% 상시 승인 기록')])
+    ('approve R7 75%', ['--policy', 'r7', '--share', '75'], FILES['r7'], 'R7 · 계좌의 75% 상시 승인 기록')])
 def test_the_record_is_the_one_of_the_executor(owner, capsys, line, same, file, row):
     move(owner.account, SATURDAY)
     live.main(['approve', *same])
@@ -128,7 +128,7 @@ def test_the_record_is_the_one_of_the_executor(owner, capsys, line, same, file, 
     assert owner.logins == 2 and owner.asked[0] == owner.asked[1] and not owner.slept
 
 
-@pytest.mark.parametrize('line', ['approve', 'approve r4', 'approve R5', 'approve one-share-test', 'approve r5 5', 'approve r5 52',
+@pytest.mark.parametrize('line', ['approve', 'approve r4', 'approve one-share-test', 'approve r5 5', 'approve r5 52',
                                   'approve r5 105', 'approve r5 0', 'approve r5 050', 'approve r5 50.0', 'approve r5 half', 'approve r5 50%%',
                                   'approve r5 50 r7', 'stop', 'arm', 'prepare', 'run --live'])
 def test_wrong_usage(owner, capsys, line):
@@ -299,6 +299,32 @@ def test_a_refusal_leaves_the_old_approval(owner, capsys, at, more, why):
     owner.run('approve r7 75')
     shown = capsys.readouterr()
     assert shown.err == text+'\n' and ('까지 승인되지 않으면' in shown.out) is bool(more) and '이 보이면 됩니다' not in shown.out
+
+
+@pytest.mark.parametrize('stop', [KeyboardInterrupt, EOFError])
+def test_whoever_stops_at_the_question_reads_a_sentence(owner, capsys, monkeypatch, stop):
+    owner.run('approve r5', SATURDAY)
+
+    def leave(text):
+        raise stop
+    monkeypatch.setattr(live, 'confirm', partial(live.confirm, ask=leave))
+    monkeypatch.setattr(live, 'revoke', partial(live.revoke, ask=leave))
+    refused(owner, capsys, 'approve r7 75', SATURDAY, '중간에 멈추셨습니다.', '승인되지 않았습니다. 앞의 상태 그대로입니다: R5(계좌 전체).', logins=1)
+    before = files(owner.root)
+    with pytest.raises(SystemExit, match='중간에 멈추셨습니다. 지금 상태는 prism-swing live 로'):
+        owner.run('revoke')
+    assert files(owner.root) == before
+
+
+def test_whoever_stops_after_the_record_is_not_told_the_opposite(owner, capsys, monkeypatch):
+    executor = command.executor
+
+    def late(line):
+        executor(line)
+        raise KeyboardInterrupt
+    monkeypatch.setattr(command, 'executor', late)
+    assert owner.run('approve r5 50', SATURDAY) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == 'R5(계좌의 50%) 승인은 이미 기록됐습니다.'
 
 
 def test_a_refusal_without_an_old_approval(owner, capsys):
