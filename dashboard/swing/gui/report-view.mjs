@@ -1,5 +1,5 @@
 import {report} from './report-data.mjs';
-import {answers,asOf,choiceMeasures,choices,days,doing,headline,limits,measures,nextChoice,policies,standing,summary,variants} from './report-text.mjs';
+import {answers,asOf,choiceMeasures,choiceMoney,choices,days,doing,headline,limits,measures,nextChoice,policies,standing,summary,variants} from './report-text.mjs';
 import {livePolicy,selectionLoader} from './model.mjs';
 import * as charts from './report-charts.mjs';
 import {studies} from './research-notes.mjs';
@@ -187,10 +187,11 @@ export function renderReport(ui,ticker) {
   four.setAttribute('data-spot','');
   {
     const box=add(four,'div',null,'rp-question'), {rows,gain,lot,accounts,stocks,trades}=report.choices, ids=choices.map(choice=>choice.id);
-    const of=id=>rows.find(row=>row.id===id)??{}, [risk]=choiceMeasures, middle=id=>(of(id).hit?.[0]+of(id).hit?.[1])/2;
-    const sized=ids.filter(id=>known(middle(id))), phrase=(id,name)=>choices.find(choice=>choice.id===id).phrase+'('+name+risk.show(of(id).hit)+')';
+    const of=id=>rows.find(row=>row.id===id)??{}, [risk]=choiceMeasures, marks=rangeRanks(risk,ids.map(of));
+    // The words name the same ways as the marks of the table.
+    const marked=(kind,word)=>choices.filter((_,i)=>marks[i]===kind).map(({id,phrase})=>phrase+'('+word+risk.show(of(id).hit)+')').join('과 ');
     const {mean,low,high}=gain, buy=days(of(ids[0]).buy);
-    lead(box,report.swing.now[0].name+'처럼 1년 내내 크게 흔들려 온 종목으로 잰 값입니다.'+(sized.length>1?' 가장 위험한 것은 '+phrase(least(sized,id=>-middle(id)),'멈출 확률 ')+'이고, 가장 덜 위험한 것은 '+phrase(least(sized,middle),'')+'입니다.':''));
+    lead(box,report.swing.now[0].name+'처럼 1년 내내 크게 흔들려 온 종목으로 잰 값입니다.'+(marks.includes('best')?' 가장 위험한 것은 '+marked('worst','멈출 확률 ')+'이고, 가장 덜 위험한 것은 '+marked('best','')+'입니다.':''));
     lead(box,'R5와 R7의 차이는 성격입니다. R5는 작은 이익이 자주 나고, R7은 작은 손실이 길게 이어지다가 드물게 크게 법니다. 첫 매수까지 기다리는 날은 어느 것이나 보통 '+buy+'거래일로 같습니다.');
     signs(box);
     matrix(box,ids,choiceMeasures,of,rangeRanks,(measure,row)=>measure.show(measure.value(row)),new Set());
@@ -206,10 +207,11 @@ export function renderReport(ui,ticker) {
       add(item,'span',todo);
     }
     say('approvedNow',add(box,'p'),run=>run?.next && '지금 승인된 방식은 '+run.next+'입니다. 이미 승인된 방식은 다시 승인하지 않으셔도 됩니다.');
+    add(box,'small',choiceMoney);
     add(box,'small','돈은 장이 쉬는 날에 옮기시는 편이 좋습니다. 옮긴 돈은 손실로 세지 않으며, 10%를 잃고 멈추는 기준은 처음 시작한 날의 금액 그대로입니다.');
     add(box,'small','위험을 똑같이 맞추어 견주면 R7의 1년 평균이 R5보다 '+one(Math.abs(mean))+'%포인트 '+(mean>0?'높았습니다':'낮았습니다')+'. 시작한 달을 달리 뽑으면 '+one(low)+'~'+one(high)+'%포인트'+
       (low*high>0?'였습니다.':'로 0을 지나므로, 이런 종목에서 어느 쪽이 더 번다고 말할 수 없습니다.'));
-    add(box,'small','범위는 매수 간격을 계산식으로 정한 경우와 AI가 12월 24일에 실제로 정한 모양, 소수점까지 사는 경우와 한 주 값이 계좌의 '+lot+'%인 경우를 모두 넣은 것입니다. 앞으로의 결과는 이 범위를 벗어날 수 있습니다. 계좌 '+
+    add(box,'small','범위는 매수 간격을 계산식으로 정한 경우와 AI가 12월 24일에 실제로 정한 모양, 소수점까지 사는 경우와 한 주 값을 계좌의 '+lot+'%로 놓은 경우를 모두 넣은 것입니다. 앞으로의 결과는 이 범위를 벗어날 수 있습니다. 계좌 '+
       one(accounts)+'개, 종목 '+one(stocks)+'개를 재었고 위의 종목 묶음 단추와 상관없습니다.');
   }
 

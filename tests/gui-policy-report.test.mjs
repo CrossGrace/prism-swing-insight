@@ -5,7 +5,7 @@ import {Element,documentStub,globals,page,settle} from './fixtures/fake-dom.mjs'
 import {rangeRanks,ranks,renderReport,topicRows} from '../dashboard/swing/gui/report-view.mjs';
 import {report} from '../dashboard/swing/gui/report-data.mjs';
 import {livePolicy} from '../dashboard/swing/gui/model.mjs';
-import {answers,choiceMeasures,choices,doing,limits,measures,policies,standing} from '../dashboard/swing/gui/report-text.mjs';
+import {answers,choiceMeasures,choiceMoney,choices,doing,limits,measures,policies,standing} from '../dashboard/swing/gui/report-text.mjs';
 import {studies} from '../dashboard/swing/gui/research-notes.mjs';
 
 const ids=policies.map(policy=>policy.id);
@@ -118,7 +118,7 @@ test('the four choices stand side by side, and the words follow the numbers and 
   assert.deepEqual(table(p.box),[['34~46%','4~11%','16~29%','6~14%'],['-7~-5%','-2%','-4~-3%','-3~-2%'],['+7~+10%','+3~+5%','+7~+9%','+5~+7%'],
     ['31~36','31~36','102~117','102~117'],['5~9%','1~3%','17~21%','14~18%'],['3~5번','3~5번','5~9번','5~9번']]);
   assert.deepEqual(marks(p.box),['-+.+','-+.+','+-+.','++--','.+--','....']);
-  assert.match(text,/가장 위험한 것은 R5에 돈을 모두 쓰는 것\(멈출 확률 34~46%\)이고, 가장 덜 위험한 것은 R5에 절반만 쓰는 것\(4~11%\)입니다\..*보통 11~14거래일로 같습니다/);
+  assert.match(text,/가장 위험한 것은 R5에 돈을 모두 쓰는 것\(멈출 확률 34~46%\)이고, 가장 덜 위험한 것은 R5에 절반만 쓰는 것\(4~11%\)과 R7에 4분의 3만 쓰는 것\(6~14%\)입니다\..*보통 11~14거래일로 같습니다/);
   assert.match(text,/0\.4%포인트 높았습니다\. 시작한 달을 달리 뽑으면 -0\.2~1%포인트로 0을 지나므로.*말할 수 없습니다/);
   for(const {name,todo} of choices) assert.ok(text.includes(name) && text.includes(todo));
   assert.deepEqual(p.box.all().filter(el=>el.tag==='figure').map(el=>el.className),['rc rc-pairs','rc rc-trades']);
@@ -139,6 +139,12 @@ test('the four choices stand side by side, and the words follow the numbers and 
   assert.deepEqual(table(less).map(row=>row[0]),choiceMeasures.map(()=>'미확인'));
   assert.match(less.textContent,/가장 위험한 것은 R7에 돈을 모두 쓰는 것/);
   assert.doesNotMatch(less.textContent,/undefined|NaN|null/);
+});
+
+test('the sentence about the money says what the programs allow',()=>{
+  const source=name=>readFileSync(new URL('../tools/'+name,import.meta.url),'utf8');
+  const [,low,high]=source('r5_session.py').match(/not (\d+) <= sum\(a\['weights'\]\) <= (\d+)/), steps=source('swing_live_r7.py').match(/^MONEY = \(([\d, ]+)\)/m)[1].split(',').map(Number);
+  assert.ok(choiceMoney.includes('계좌의 '+low+'~'+high+'%') && choiceMoney.includes('늘 '+steps.reduce((a,b)=>a+b)+'%까지만'));
 });
 
 test('ranges that touch or overlap get the same mark',()=>{
@@ -279,13 +285,13 @@ test('the report says which policy is approved and which one has traded, and fol
     return [card.attrs['data-policy'],[own('rp-chip').textContent,own('rp-now').hidden?null:own('rp-now').textContent.replace('지금 고르면: ','')]];
   }));
   const choice=()=>{ const tile=p.all('div').find(el=>el.children[0]?.tag==='dt' && el.children[0].textContent==='다음 결정'); return tile.children[1].textContent; };
-  const r7=()=>p.named('rp-doing')[0].children.map(el=>el.textContent).find(text=>/^\s*R7/.test(text));
+  const r7=()=>p.named('rp-doing')[0].children.map(el=>el.textContent).find(text=>/^\s*(?:R7|네 가지)/.test(text));
   const idle={R5:['앞서 실전에 쓴 방식','다시 승인하시면 이 방식으로 돌아갑니다'],R5_60:['R5와 같은 규칙','돈만 줄이면 됩니다'],
     R6:['준비됨 · 승인 전','당분간 사지 않습니다'],R7:['준비됨 · 승인 전','승인하시면 시작합니다']}, on=['지금 실전','지금 이 방식입니다'];
   // Everything but the state was there before the answer.
   assert.match(p.view.before,/상태 확인 중.*여섯 번 나누어 사고/s);
   assert.doesNotMatch(p.view.before,/지금 실전|승인 전/);
-  assert.deepEqual([cards(),choice()],[{...idle,R5:on},'R7을 실전에 쓸지']);
+  assert.deepEqual([cards(),choice()],[{...idle,R5:on},'네 가지 가운데 고르기']);
   assert.match(r7(),/결정 대기.*R5가 그대로 이어집니다/);
   assert.doesNotMatch(p.content.textContent,/12월 24일부터 실전|확률은 지금/);
   assert.match(p.content.textContent,/아직 돌려 보지 않았습니다/);
