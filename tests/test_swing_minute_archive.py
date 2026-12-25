@@ -103,7 +103,7 @@ def test_unverified_not_published(archives, fault):
     close(source, code, 99 if fault == 'close' else 100, '151900' if fault == 'auction' else '153000')
     d = PRIOR if fault == 'date' else DAY
     w.append(source, a.TICKERS[1] if fault == 'symbol' else code, '1d',
-             [(d, daily(d, flag='02' if fault == 'event' else '00'))], stamp)
+             [(d, daily(d, flag='01' if fault == 'event' else '00'))], stamp)
     if fault == 'raw':
         with source.write() as db:
             db.execute("UPDATE db1_raw SET hash='invalid'")
@@ -119,7 +119,7 @@ def test_historical_corporate_action_is_reported_once(archives, monkeypatch):
     def page(client, code, dates):
         assert dates == [PRIOR]
         calls.append(code)
-        return {PRIOR: daily(PRIOR, flag='02' if code == a.TICKERS[0] else '00')}
+        return {PRIOR: daily(PRIOR, flag='01' if code == a.TICKERS[0] else '00')}
 
     monkeypatch.setattr(w, 'daily_page', page)
     sessions = [store.cal.session(PRIOR)]
@@ -130,6 +130,27 @@ def test_historical_corporate_action_is_reported_once(archives, monkeypatch):
     assert data[a.TICKERS[0]]['dailyExcluded'] == [PRIOR]
     assert data[a.TICKERS[0]]['daily'] == 0
     assert data[a.TICKERS[1]]['daily'] == 1
+
+
+def test_ex_dividend_day_left_empty_earlier_is_read_again_once(archives, monkeypatch):
+    store, source = archives
+    calls = []
+
+    def page(client, code, dates):
+        calls.append(code)
+        return {PRIOR: daily(PRIOR, flag='02')}
+
+    monkeypatch.setattr(w, 'daily_page', page)
+    sessions = [store.cal.session(PRIOR)]
+    with monkeypatch.context() as earlier:
+        earlier.setattr(w, 'TRADED', ('00', '05'))
+        assert a.collect_daily(store, source, None, sessions, w.shift(NOW, 2)) == 0
+    assert not w.prices(store, a.TICKERS[0], '1d', NOW)
+    monkeypatch.setattr(w, 'now', lambda: w.shift(NOW, 60))
+    for _ in range(2):
+        assert a.collect_daily(store, source, None, sessions, w.shift(NOW, 60)) == 0
+    assert calls == list(a.TICKERS)*2
+    assert len(w.prices(store, a.TICKERS[0], '1d', w.shift(NOW, 60))) == 1
 
 
 def test_roll_calendar_replays_verified_prefix_only(archives):
