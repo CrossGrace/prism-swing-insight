@@ -7,6 +7,7 @@ import {registry} from './watch-summary.mjs';
 import {paperState} from './selected-paper.mjs';
 import {TICKER as LIVE_TICKER,liveRun} from './live-run.mjs';
 import {heldPlan,todayPlan} from './r5-plan.mjs';
+import {roundTrips,tripStats} from '../../dashboard/swing/gui/model.mjs';
 
 const BARS=750, MINUTES=800, LIVE_DAYS=120;
 const isDay=v=>/^\d{4}-\d\d-\d\d$/.test(v) && new Date(v).toJSON()?.startsWith(v);
@@ -72,10 +73,40 @@ async function minuteStart(root,ticker) {
 async function ledger(root,day) {
   const file=join(root,day,'events.jsonl');
   const stat=await lstat(file).catch(error=>{ if(error.code==='ENOENT') return null; throw error; });
-  if(!stat) return [];
+  if(!stat) return {live:false,fills:[],orders:[]};
   if(!stat.isFile() || stat.size>16_000_000 || stat.mode&0o077 || stat.uid!==process.getuid()) throw Error('INVALID_LEDGER');
+  // The status page asks every five seconds, and a file of an earlier day never changes.
+  const key=stat.mtimeMs+'/'+stat.size, saved=ledgers.get(file);
+  if(saved?.key===key) return saved.book;
   // A line that ends in \x18 was torn while it was written and does not count.
-  return (await readFile(file,'utf8')).split('\n').filter(line=>line && !line.endsWith('\x18')).map(line=>JSON.parse(line));
+  const book=dayBook(day,(await readFile(file,'utf8')).split('\n').filter(line=>line && !line.endsWith('\x18')).map(line=>JSON.parse(line)));
+  ledgers.set(file,{key,book});
+  return book;
+}
+const ledgers=new Map();
+
+function dayBook(day,events) {
+  const orders=new Map(), fills=[], rates=new Map();
+  let live=false;
+  for(const e of events) {
+    if(!e.book?.startsWith('LIVE/')) continue;
+    if(e.type==='session') rates.set(e.book,e);
+    live=true;
+    const key=e.book+e.id, order=orders.get(key);
+    if(e.type==='intent') orders.set(key,{date:day,time:kst(e.at).slice(11,16),side:e.side,stage:e.stage??null,price:positive(e.limit),
+      qty:e.qty,policy:e.book.slice(5),reason:typeof e.reason==='string'?e.reason.slice(0,32):null,filled:0,amount:0,state:'SENDING'});
+    else if(!order) continue;
+    else if(e.type==='fill') {
+      // Both numbers are running totals of the order.
+      const qty=e.filled-order.filled, amount=e.amount-order.amount;
+      const {fee,tax}=rates.get(e.book)??{}, cost=amount*(fee+(order.side==='sell'?tax:0));
+      if(qty>0) fills.push({date:day,time:kst(e.at).slice(11,16),side:order.side,stage:order.stage,price:amount/qty,qty,
+        cost:Number.isFinite(cost)?cost:null,policy:order.policy,reason:order.reason});
+      Object.assign(order,{filled:e.filled,amount:e.amount,state:e.filled>=order.qty?'FILLED':'PARTIAL'});
+    } else if(e.type==='accepted') order.state='OPEN';
+    else if(e.type==='closed') order.state=e.state==='not_submitted'?'NOT_SENT':e.state==='rejected'?'REJECTED':'CANCELLED';
+  }
+  return {live,fills,orders:[...orders.values()].filter(order=>order.state!=='NOT_SENT').map(({amount,...order})=>order)};
 }
 
 // Orders and fills of real money, without broker numbers or our own order names.
@@ -83,32 +114,23 @@ export async function liveBook(root,today) {
   const book={from:null,fills:[],orders:[],unread:[]};
   const days=(await readdir(root)).filter(d=>isDay(d) && d<=today).sort().slice(-LIVE_DAYS);
   for(const day of days) {
-    let events;
-    try { events=await ledger(root,day); }
-    catch { book.unread.push(day); continue; }
-    const orders=new Map(), fills=[], rates=new Map();
-    for(const e of events) {
-      if(!e.book?.startsWith('LIVE/')) continue;
-      if(e.type==='session') rates.set(e.book,e);
-      book.from??=day;
-      const key=e.book+e.id, order=orders.get(key);
-      if(e.type==='intent') orders.set(key,{date:day,time:kst(e.at).slice(11,16),side:e.side,stage:e.stage??null,price:positive(e.limit),
-        qty:e.qty,policy:e.book.slice(5),reason:typeof e.reason==='string'?e.reason.slice(0,32):null,filled:0,amount:0,state:'SENDING'});
-      else if(!order) continue;
-      else if(e.type==='fill') {
-        // Both numbers are running totals of the order.
-        const qty=e.filled-order.filled, amount=e.amount-order.amount;
-        const {fee,tax}=rates.get(e.book)??{}, cost=amount*(fee+(order.side==='sell'?tax:0));
-        if(qty>0) fills.push({date:day,time:kst(e.at).slice(11,16),side:order.side,stage:order.stage,price:amount/qty,qty,
-          cost:Number.isFinite(cost)?cost:null,policy:order.policy,reason:order.reason});
-        Object.assign(order,{filled:e.filled,amount:e.amount,state:e.filled>=order.qty?'FILLED':'PARTIAL'});
-      } else if(e.type==='accepted') order.state='OPEN';
-      else if(e.type==='closed') order.state=e.state==='not_submitted'?'NOT_SENT':e.state==='rejected'?'REJECTED':'CANCELLED';
-    }
-    book.fills.push(...fills);
-    for(const {amount,...order} of orders.values()) if(order.state!=='NOT_SENT') book.orders.push(order);
+    try {
+      const {live,fills,orders}=await ledger(root,day);
+      if(live) book.from??=day;
+      book.fills.push(...fills);
+      book.orders.push(...orders);
+    } catch { book.unread.push(day); }
   }
   return book;
+}
+
+// Finished trades of the running policy since its first order. The one-share trial of the order path is no result of it.
+export async function liveRecord(root,today) {
+  try {
+    const {fills,orders,unread}=await liveBook(root,today), own=row=>row.policy!=='one-share-test';
+    const trips=unread.length?null:roundTrips(fills.filter(own)), stats=trips && tripStats(trips);
+    return stats?{state:'ok',from:orders.find(own)?.date??null,trial:orders.some(row=>!own(row)),...stats}:{state:'unknown'};
+  } catch { return {state:'unknown'}; }
 }
 
 // Account figures go only to the owner: the same rule as the live status page. Prices of the plan are policy.

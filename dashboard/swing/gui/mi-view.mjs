@@ -39,7 +39,7 @@ function datedBrief(ui,box,title,rows,draw) {
     prev.disabled=i===rows.length-1;
     next.disabled=i===0;
     chosen.day=i===0?null:row.date;
-    meta.textContent=row.label+' · 저장 '+kst(row.received)+' · '+rows.length+'일분';
+    meta.textContent=row.label+'저장 '+kst(row.received)+' · '+rows.length+'일분';
     body.replaceChildren();
     draw(body,row);
   }
@@ -49,11 +49,11 @@ function datedBrief(ui,box,title,rows,draw) {
 
 function originLabel(r) {
   if(!r?.source)return 'FRED';
-  return r.source+(r.fallback?' · 대체':' · 기본');
+  return r.source+(r.fallback?' · 대체 자료':'');
 }
 
 function observationInfo({payload:r}) {
-  return [originLabel(r),r.origin!=='display'&&'DB1 · '+(r.origin==='reconstructed'?'사후 복원':'수신 자료'),
+  return [originLabel(r),r.origin!=='display'&&'DB1 · '+(r.origin==='reconstructed'?'나중에 복원한 자료':'받은 자료'),
     r.report&&'자료 기준일 '+r.report,(r.origin==='display'?'수신 ':'저장 ')+kst(r.received)].filter(Boolean).join(' · ');
 }
 
@@ -76,6 +76,15 @@ export function indicatorSummary(id,r,status) {
     (status?.awaiting||beforeClose)&&'이전 평일 기준 '+status.expectedDate+' (미국 휴장 미반영)',
     r&&r.origin!=='display'&&'DB1 보관 자료를 표시합니다.'];
   return {state,warning:!!checks.length,text:details.filter(Boolean).join(' · ')};
+}
+
+// The move since the observation before. A rate moves in points, everything else in percent.
+export function indicatorStep(id,rows) {
+  const [now,before]=(rows??[]).map(r=>r.value);
+  if(!Number.isFinite(now)||!Number.isFinite(before)||!before)return null;
+  const rate=/^FRED\.(DGS2|DGS10|UNRATE|DFEDTARU)$/.test(id), n=rate?now-before:(now/before-1)*100;
+  const text=n.toFixed(2).replace(/^-(?=0\.00$)/,'');
+  return {text:'직전 대비 '+(n>0&&text!=='0.00'?'+':'')+text+(rate?'%p':'%'),tone:text==='0.00'?'':n>0?'is-up':'is-down'};
 }
 
 // Poll the saved snapshot only while the latest macro view remains open.
@@ -150,6 +159,8 @@ function indicatorBoard(ui,root,latest,cutoff) {
       add(item,'span',seriesOptions[id]);
       const unit=id==='FRED.DEXKOUS'?'원':/^FRED\.(DGS2|DGS10|UNRATE|DFEDTARU)$/.test(id)?'%':'';
       add(item,'b',r?r.value.toLocaleString('ko-KR',{maximumFractionDigits:4})+unit:'미수록');
+      const step=indicatorStep(id,w.indicators?.[id]);
+      if(step)add(item,'small',step.text,step.tone);
       add(item,'small',[r?.date,r&&originLabel(r)].filter(Boolean).join(' · '));
       if(r?.source)add(item,'small','수신 '+kst(r.received),'index-received');
       if(!w.cutoff&&status.warning)add(item,'small',status.state,'is-stale');
@@ -178,7 +189,7 @@ export function renderMarket({watch:w},ui) {
   const {add}=ui, root=add(ui.content,'div',null,'market');
   const box=add(root,'section',null,'brief-box');
   const rows=w.macro?.filter(b=>b.scope==='GLOBAL').map(b=>({date:b.market_date,received:b.inserted_at,
-    label:b.origin==='reconstructed'?'사후 복원':'공통 자료',items:b.items})).sort((a,b)=>b.date.localeCompare(a.date));
+    label:b.origin==='reconstructed'?'나중에 복원한 자료 · ':'',items:b.items})).sort((a,b)=>b.date.localeCompare(a.date));
   let board,cutoff;
   if(rows?.length) datedBrief(ui,box,'거시경제 요약',rows,(body,row)=>{
     cutoff=chosen.day?row.received:null;

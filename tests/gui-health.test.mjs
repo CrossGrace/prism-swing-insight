@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {projectHealth} from '../server/handlers/swing-health.mjs';
 import {grouped} from '../server/handlers/system-health.mjs';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
+import {Element,add,documentStub,globals,settle} from './fixtures/fake-dom.mjs';
 
 const at = '2026-12-21T08:56:15+09:00', now = Date.parse(at);
 function sample() {
@@ -405,4 +406,41 @@ test('public system health excludes session details and keeps critical deliverie
   await write([{kind:'test',at,delivered:true},critical]);
   system=await report();
   assert.equal(system.oci.alert.delivered,true);
+});
+
+test('fine groups fold into one line, a fault opens its group, and a closed day is not a list of missing records',async t=>{
+  const {mountHealth,headline}=await import('../dashboard/swing/gui/health.mjs');
+  const nodes=Object.fromEntries(['#health-toggle','#health','#health-body','#health-refresh','#health-close','#stage-status'].map(k=>[k,new Element(k)]));
+  nodes['#health'].showModal=()=>{};
+  let data;
+  globals(t,{document:documentStub({querySelector:key=>nodes[key]??null}),fetch:async()=>Response.json(data)});
+  t.mock.method(globalThis,'setInterval',()=>0);
+  const shown=async next=>{ data=next; await settle(); nodes['#health-refresh'].onclick?.(); await settle(); return nodes['#health-body']; };
+  const fine=()=>{ const d=sample(); for(const id of ['tailscale','mcp']) d.rows[id]={state:'ok',at,lastOk:at,ms:3,reason:'checked',values:{}}; return d; };
+  data=projectHealth(fine(),now);
+  mountHealth(add);
+  const group=(body,name)=>body.all().find(el=>el.className==='health-group' && el.children[0].textContent.includes(name));
+  let body=await shown(data);
+  assert.equal(group(body,'프로그램 및 데이터').open,false);
+  assert.match(group(body,'프로그램 및 데이터').shown,/정상 \d+/);
+  const bad=fine();
+  Object.assign(bad.rows.disk,{state:'error',reason:'space'});
+  body=await shown(projectHealth(bad,now));
+  assert.equal(group(body,'프로그램 및 데이터').open,true);
+  assert.match(group(body,'프로그램 및 데이터').shown,/확인 필요.*디스크 여유/s);
+  assert.equal(group(body,'동전주').open,false);
+
+  const closed={...projectHealth(fine(),now),session:false,calendarUnknown:false,stale:false,paperReady:false};
+  closed.system={state:'ok',at,counts:{error:0,warn:0,unknown:0,info:0},groups:[],kisTitles:{'010060':null,'005850':null,'005930':null},
+    oci:{feed:{state:'wait'},executor:{state:'wait',at:null},preflight:{at:null,total:2,failed:[],unknown:['a','b']},ledger:{},alert:{}}};
+  body=await shown(closed);
+  assert.equal(headline(closed),'휴장');
+  assert.match(body.shown,/휴장일 · 확인하실 문제가 없습니다/);
+  assert.match(body.shown,/08:33 한투\(KIS\) 뉴스 제목.*휴장일에는 받지 않습니다/s);
+  assert.match(body.shown,/주문 실행기, 사전점검은 쉽니다/);
+  assert.doesNotMatch(body.shown,/수집 미확인|모드 미확인|항목 미확인/);
+  // A record that exists on a closed day is shown, and an old or unconfirmed answer is never called closed.
+  closed.system.oci.executor={state:'error',at,mode:'HALTED'};
+  assert.doesNotMatch((await shown(closed)).shown,/사전점검은 쉽니다/);
+  for(const change of [{stale:true},{calendarUnknown:true}]) assert.notEqual(headline({...closed,...change}),'휴장');
 });

@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
-import {liveBook,symbolChart} from '../server/handlers/symbol-chart.mjs';
+import {liveBook,liveRecord,symbolChart} from '../server/handlers/symbol-chart.mjs';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
 import {paperLine,roundTrips,tripStats} from '../dashboard/swing/gui/model.mjs';
 import {chartView,lineChart,mountChart} from '../dashboard/swing/gui/chart.mjs';
@@ -466,4 +466,36 @@ test('live draws average, stop and the six levels; a restricted reader sees no a
   const q=await open(t,'live',{'symbol-chart':{...own,live:{...plan,restricted:true}}},'010060');
   assert.match(q.text(),/보유, 손익, 체결을 표시하지 않습니다/);
   assert.doesNotMatch(q.text(),/평균 1,290원|평가 손익/);
+});
+
+test('the real result counts finished trades of the policy only and is unknown when a day cannot be read',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'live-record-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const write=async(day,events,mode=0o600)=>{
+    await mkdir(join(root,day),{mode:0o700,recursive:true});
+    await writeFile(join(root,day,'events.jsonl'),events.map(e=>JSON.stringify(e)).join('\n')+'\n',{mode});
+  };
+  const trade=(day,policy,buy,sell)=>{
+    const book='LIVE/'+policy, at=time=>day+'T'+time+':00+09:00';
+    return [{book,type:'session',at:at('08:55'),fee:0,tax:0},
+      {book,type:'intent',at:at('09:01'),id:policy+day,side:'buy',stage:1,limit:buy,qty:1},{book,type:'fill',at:at('09:02'),id:policy+day,filled:1,amount:buy},
+      ...(sell?[{book,type:'intent',at:at('10:00'),id:'s'+policy+day,side:'sell',stage:1,limit:sell,qty:1},{book,type:'fill',at:at('10:01'),id:'s'+policy+day,filled:1,amount:sell}]:[])];
+  };
+  await write('2026-01-05',trade('2026-01-05','one-share-test',1000,900));
+  const none=await liveRecord(root,'2026-01-09');
+  assert.deepEqual([none.state,none.from,none.trial,none.count,none.winRate],['ok',null,true,0,null]);
+  await write('2026-01-06',trade('2026-01-06','r5',1000,1100));
+  await write('2026-01-07',trade('2026-01-07','r5',1000,950));
+  const two=await liveRecord(root,'2026-01-09');
+  assert.deepEqual([two.from,two.count,two.wins,two.losses,two.winRate],['2026-01-06',2,1,1,50]);
+  assert.ok(Math.abs(two.avgWin-10)<1e-9 && Math.abs(two.avgLoss+5)<1e-9 && Math.abs(two.payoff-2)<1e-9);
+  // Shares still held are not a finished trade. A changed file is read again.
+  await write('2026-01-08',trade('2026-01-08','r5',1000));
+  assert.equal((await liveRecord(root,'2026-01-09')).count,2);
+  await write('2026-01-08',trade('2026-01-08','r5',1000,1200));
+  assert.equal((await liveRecord(root,'2026-01-09')).count,3);
+  await write('2026-01-09',[],0o600);
+  await writeFile(join(root,'2026-01-09','events.jsonl'),'broken\n');
+  assert.deepEqual(await liveRecord(root,'2026-01-09'),{state:'unknown'});
+  assert.deepEqual(await liveRecord(undefined,'2026-01-09'),{state:'unknown'});
 });

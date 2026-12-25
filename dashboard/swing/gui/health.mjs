@@ -136,12 +136,15 @@ function paperState(d){
   return (waiting?'대기':'보류')+' · '+labels.slice(0,2).join(' · ')
     +(labels.length>2?' 외 '+(labels.length-2)+'건':'');
 }
+// A closed day that the calendar confirmed. Nothing runs, so its empty records are no news.
+const resting=d=>!!d&&!d.stale&&!d.calendarUnknown&&d.session===false;
 // The morning check says nothing new once every paper book of the day has been written.
 export function headline(d){
+  if(resting(d))return '휴장';
   const s=d?.paperSummary,done=['INTRADAY','MARKED'].includes(s?.phase)&&s.total>0&&s.ready===s.total;
   return summaryText(s)+(d&&!done?' · OCI '+readiness(d):'');
 }
-function showSystem(add,body,{groups,oci,indicators},opened){
+function showSystem(add,body,{groups,oci,indicators},opened,closed){
   function details(key,label,value,state,lines){
     const item=add(body,'details');
     const head=add(item,'summary');
@@ -174,13 +177,16 @@ function showSystem(add,body,{groups,oci,indicators},opened){
     details('fred','시장 지표 · 출처와 수신 시각','미국 관측일 기준',issue?.state||'info',
       ['지수는 미국 일별 종가입니다. 발표 대기는 직전 미국 평일 기준이며 휴장일은 반영하지 않습니다.',
       ...entries.map(([id,r])=>[names[id.slice(5)]||id,r.latest||'관측일 미확인',
-        r.source?(r.source+(r.fallback?' 대체':' 기본')):r.latest?'FRED':null,
+        r.source?r.source+(r.fallback?' 대체 자료':''):r.latest?'FRED':null,
         r.received?'수신 '+clock(r.received)+' KST':'수신 미확인',
         r.error?'수집 실패':r.delayed?'수집 지연':r.awaiting?'발표 대기':null].filter(Boolean).join(' · '))]);
   }
   if(!oci)return;
-  add(body,'h3','OCI홀딩스 · 실시간 시세와 실주문 준비');
   const {feed:f,executor:e,preflight:p,ledger:l,alert:a}=oci;
+  add(body,'h3','OCI홀딩스 · 실시간 시세와 실주문 준비');
+  // The records of a closed day are empty on purpose. One that is not still gets its rows.
+  if(closed&&f.state==='wait'&&e.state==='wait'&&!e.at&&!p.at)
+    return add(body,'p','휴장일이라 실시간 시세, 주문 실행기, 사전점검은 쉽니다.','health-note');
   const status=(value,yes,no)=>value==null?'미확인':value?yes:no;
   details('oci-feed','실시간 시세',states[f.state],f.state,[
     '연결 '+status(f.connected,'정상','끊김')+' · 호가 '+status(f.depth,'확인','없음'),
@@ -222,15 +228,16 @@ function showEvidence(add,body,data,panel,opened){
       '예약 조회 '+clock(r?.checkedAt)+(r?.startedAt?' · 시작 '+clock(r.startedAt):'')+(r?.eventAt?' · 기록 '+clock(r.eventAt):'')+
       '\n모의 보류와 별개로 실행될 수 있습니다.');
   }
-  if(data.system)showSystem(add,body,data.system,opened);
+  if(data.system)showSystem(add,body,data.system,opened,resting(data));
   if(data.system?.kisTitles){
     const [heading,...rows]=titleSummary(data.system.kisTitles,!data.stale&&oci?.collect==='FAILED');
     add(body,'h3',heading);
-    for(const row of rows)add(body,'p',row,'health-note');
-    add(body,'p','한국 시간 기준입니다. 모의 판단과 매매에는 사용하지 않습니다.','health-note');
+    const none=resting(data)&&!Object.values(data.system.kisTitles).some(Boolean);
+    for(const row of none?['휴장일에는 받지 않습니다.']:rows)add(body,'p',row,'health-note');
+    if(!none)add(body,'p','한국 시간 기준입니다. 모의 판단과 매매에는 사용하지 않습니다.','health-note');
   }
   if(!s)return;
-  add(body,'h3',summaryText(s)+' · OCI '+readiness(data));
+  add(body,'h3',resting(data)?'종목별 자료 · 휴장':summaryText(s)+' · OCI '+readiness(data));
   const table=add(body,'section',null,'evidence');
   const keys=Object.keys(names);
   const header=add(table,'div',null,'evidence-row');
@@ -289,7 +296,7 @@ export function mountHealth(add) {
   const toggle = $('#health-toggle');
   if (!toggle) return;
   const panel = $('#health'), body = $('#health-body'), refresh = $('#health-refresh');
-  const opened = new Set();
+  const opened = new Set(), choices = new Map();
   let pending = false;
 
   function paint(data) {
@@ -321,19 +328,29 @@ export function mountHealth(add) {
     add(banner,'span',clock(checkedAt)+' KST');
     if(data.stale)add(body,'p','저장된 검사 결과가 오래됐습니다.','health-note');
     if(note) add(body,'p',note,'health-note');
-    add(body,'p',(data.calendarUnknown||data.stale?'거래일 미확인':data.session?'거래일':'휴장일')+' · 이 화면은 조회 전용입니다.','health-note');
+    add(body,'p',(data.calendarUnknown||data.stale?'거래일 미확인':data.session?'거래일':'휴장일')+(state==='ok'?' · 확인하실 문제가 없습니다.':'')+' · 이 화면은 조회 전용입니다.','health-note');
     showEvidence(add,body,data,panel,opened);
     const references=new Set(data.system?.groups.filter(g=>g.state==='info').flatMap(g=>g.rows));
     function group(label, ids) {
       if (data.rows.paper010060 && ids.includes('r3')) {
         ids=ids.flatMap(id=>id==='r3'?['paper010060','paper005850','paper005930']:id==='r4'?[]:[id]);
       }
-      add(body,'h3',label);
+      // A group without a fault stays one line. A fault opens it, and a choice of the reader stays.
+      const rows=ids.map(id=>data.rows[id]).filter(Boolean), calm=rows.every(r=>r.recoveredAt||['ok','wait'].includes(r.state));
+      const key='group:'+ids[0], fold=add(body,'details',null,'health-group'), top=add(fold,'summary');
+      const waiting=rows.filter(r=>!r.recoveredAt&&r.state==='wait').length;
+      top.dataset.check=key;
+      top.dataset.state=calm?waiting===rows.length?'wait':'ok':data.stale?'unknown':['error','warn','unknown'].find(s=>rows.some(r=>!r.recoveredAt&&r.state===s))??'unknown';
+      add(top,'span',label);
+      add(top,'b',!calm?'확인 필요':waiting===rows.length?resting(data)?'휴장':'대기 '+waiting:'정상 '+(rows.length-waiting)+(waiting?' · '+(resting(data)?'휴장 ':'대기 ')+waiting:''));
+      fold.open=choices.get(key)??!calm;
+      fold.ontoggle=()=>{if(fold.isConnected&&fold.open!==(choices.get(key)??!calm))choices.set(key,fold.open);};
+      if (focused === key) top.focus({preventScroll:true});
       for (const id of ids) {
         const r = data.rows[id];
         if (!r) continue;
         const v = r.values;
-        const item = add(body,'details');
+        const item = add(fold,'details');
         const head = add(item,'summary');
         head.dataset.state = r.recoveredAt ? 'ok' : references.has(id) ? 'info' : r.state;
         head.dataset.check = id;
@@ -375,7 +392,7 @@ export function mountHealth(add) {
         if (focused === id) head.focus({preventScroll:true});
       }
     }
-    group('OCI 모의 준비 · '+paperState(data), ['close010060','010060']);
+    group('OCI 모의 준비'+(resting(data)?'':' · '+paperState(data)), ['close010060','010060']);
     if(!data.stale&&data.session&&!data.paperReady){
       const issues=readinessIssues(data);
       if(issues.length){
@@ -387,7 +404,7 @@ export function mountHealth(add) {
     }
     if (data.rows.firstNxt) group('08:05 1차 점검 · 조회 전용', ['firstAuth','firstNxt','firstBalance']);
     if (data.rows.nxt) group('NXT 장전 시세 · 조회 전용', ['nxt']);
-    group('동전주 시세 · '+(data.sampled ? data.count+'/3 통과' : '미검증'), ['034830','012800','009270','auth','account']);
+    group('동전주 시세'+(resting(data) ? '' : data.sampled ? ' · '+data.count+'/3 통과' : ' · 미검증'), ['034830','012800','009270','auth','account']);
     group('프로그램 및 데이터', ['tailscale','services','mcp','disk','storage','gui','db1','watch','archive','close005850']);
     group('자동화 및 판단', ['schedule','collect','company','verify','early','decision',...(data.calendar?[]:['r3','r4']),'final','bars']);
     add(body,'p','화면은 1분마다 갱신됩니다. 새로고침은 저장된 결과만 읽습니다.','health-note');

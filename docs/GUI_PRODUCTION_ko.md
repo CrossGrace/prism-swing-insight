@@ -35,6 +35,12 @@
 - 휴대폰 접속은 `tools/quick_access/gateway.py`의 허용 주소에, 사설 주소는 전용 프록시의 허용 주소에 이 경로와 두 화면 파일이 있어야 합니다.
 - 화면 검사: `node --test tests/gui-symbol-chart.test.mjs tests/gui-chart-indicators.test.mjs`, 격리 브라우저는 `python tools/verify_watch_dashboard.py`, 배포 뒤에는 `prism-watch verify <종목코드>`입니다.
 
+## 화면 파일을 읽는 순서 · 2026-12-25
+
+- 첫 화면은 현황과 AI 판단에 필요한 파일만 기다립니다. `index.html`의 `modulepreload` 목록과 `app.mjs`의 정적 import가 같아야 하며 `tests/gui-pages.test.mjs`가 검사합니다. 종목, 시황, 연구 파일은 첫 화면 1초 뒤에 이어서 받습니다.
+- 관심종목 목록은 처음 한 번만 기다리고 그 뒤에는 화면을 먼저 연 다음 다시 확인합니다. 목록에서 빠진 종목은 확인이 끝나는 대로 화면을 닫습니다.
+- 휴대폰 경로(`tools/quick_access/gateway.py`)는 압축 없이 보내고 저장도 금지합니다. 그래서 파일과 응답의 크기가 그대로 기다리는 시간이 됩니다.
+
 ## 화면 회귀 검사
 
 - `python3 tools/verify_gui_bookmarks.py`는 격리된 SQLite와 임시 포트에서 모바일 터치·PC 클릭, 과거 주소·저장 실행·V3 보고서, 예전 탭 주소의 이동과 GET 전용 통신을 확인합니다. 공유 Stage 검증과 분리합니다.
@@ -87,7 +93,11 @@
 
 ## 현황 화면
 
-- 현황과 정책은 종목 코드 없이 각각 `GET /api/gui/v1/snapshot?view=live-status`, `GET /api/gui/v1/snapshot?view=live-policy`를 사용합니다. 사설 프록시에 `deploy/live-overview-proxy.patch`를 적용합니다. 현황의 관심종목 목록은 `?view=watchlist`, 시황은 종목 없는 `?view=market-intelligence`를 읽습니다. 실전투자 정책 화면은 없앴으며 `live-policy` 조회는 연구 화면의 검증 결과에만 씁니다.
+- 현황과 정책은 종목 코드 없이 각각 `GET /api/gui/v1/snapshot?view=live-status`, `GET /api/gui/v1/snapshot?view=live-policy`를 사용합니다. 사설 프록시에 `deploy/live-overview-proxy.patch`를 적용합니다. 현황의 관심종목 목록은 `?view=watchlist`, 시황은 종목 없는 `?view=market-intelligence`를 읽습니다. 실전투자 정책 화면은 없앴으며 `live-policy` 조회는 연구 화면의 검증 결과에만 씁니다. 종목 없는 `live-status`는 5초마다 읽으므로 실행 기록(`live.run`)만 돌려주고 정책 목록은 `live-policy`에만 있습니다.
+- 맨 위 상자는 상태, 사용자가 할 일, 다음 일정을 차례로 말합니다. '지금 하실 일은 없습니다'는 승인, 사전점검, 시세, 증권사 잔고 비교, 알림이 모두 확인되고 정상일 때만 나옵니다. 하나라도 모르거나 어긋나면 무엇을 볼지 말합니다.
+- 휴장일은 `PRISM_SWING_HEALTH/latest.json`의 거래소 달력(`run.calendar`)으로 정합니다. 주말은 달력이 없어도 휴장입니다. 달력을 확인하지 못한 평일은 휴장이라고 하지 않습니다. 휴장일과 시작 전에는 마지막 거래일의 숫자를 날짜와 함께 보여 주며, 전날의 정지는 휴장일에도 정지로 남습니다. 직전 거래일의 기록이 없으면 경고합니다.
+- 다음 매수와 손절까지 남은 거리는 정상 수신 중인 현재가가 있을 때만 계산합니다. 계획표의 가격과 같은 미체결 매수 주문은 계획표에 수량으로 한 번만 보여 주고, 그 밖의 주문은 따로 보여 줍니다.
+- 실전 거래 성적(`run.record`)은 실행기 원장의 끝난 매매만 세어 승률·건수, 평균 이익, 평균 손실, 손익비로 나눕니다. 1주 시험은 뺍니다. 하루라도 원장을 읽지 못하면 미확인입니다. 계좌 금액과 같은 조건에서만 보냅니다.
 - 현황은 실행기 기록, 한도, 미체결 주문, 오늘 계획과 점검을 보여 줍니다. 마지막 성공 시각, 승인 상태, 승인 해제 명령은 '운영 기록과 승인'에 접혀 있으며 승인 무효·미확인, 확정 운용금 모름, 알림 실패 때는 저절로 펼쳐집니다. 빨간 경고는 접힌 곳에 두지 않습니다.
 - 계좌 금액은 로컬 동일 출처와 로그인한 휴대폰에만 보냅니다. 화면에는 증권사 조회, 정책 변경, 승인, 주문 단추가 없습니다.
 
