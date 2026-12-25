@@ -13,7 +13,7 @@ import {liveBook,liveRecord,symbolChart} from '../server/handlers/symbol-chart.m
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
 import {paperLine,roundTrips,tripStats} from '../dashboard/swing/gui/model.mjs';
 import {chartView,lineChart,mountChart} from '../dashboard/swing/gui/chart.mjs';
-import {renderSymbol} from '../dashboard/swing/gui/symbol-view.mjs';
+import {entryView,renderSymbol} from '../dashboard/swing/gui/symbol-view.mjs';
 import {liveDays} from '../server/handlers/live-days.mjs';
 
 // ---- the stores ----
@@ -619,4 +619,89 @@ test('the real result counts finished trades of the policy only and is unknown w
   await writeFile(join(root,'2026-01-09','events.jsonl'),'broken\n');
   assert.deepEqual(await liveRecord(root,'2026-01-09'),{state:'unknown'});
   assert.deepEqual(await liveRecord(undefined,'2026-01-09'),{state:'unknown'});
+});
+
+// ---- how far the price is from the next buying step ----
+// 200 even days: a close of 1,000 and a range of 2%.
+const even=Array.from({length:200},(_,i)=>({date:dayOf(i),open:1000,high:1010,low:990,close:1000,volume:5}));
+const six=over=>[1,2,3,4,5,6].map(stage=>({stage,level:stage,weight:10,price:1000-stage*10,...over?.(stage)}));
+const liveOf=over=>({state:'ok',today:dayOf(200),date:dayOf(200),mode:'LIVE',policy:'r5',position:{held:false},
+  plan:{date:dayOf(200),held:false,status:'ALLOW',stages:six()},...over});
+const seen=v=>v.steps.map(s=>[s.name,Math.round(s.price*100)/100,Math.round(s.distance*1000)/1000]);
+
+test('without a plan the card shows the five formula steps of the next trading day and says that they are expected',()=>{
+  const v=entryView({daily:even,last:null,live:null,paper:null});
+  assert.deepEqual(seen(v),[['1차',977.46,-2.254],['2차',971.9,-2.81],['3차',965.14,-3.486],['4차',956.4,-4.36],['5차',945.3,-5.47]]);
+  assert.equal(v.head,'1차 -2.25%');
+  assert.match(v.notes[0],/^공식 간격 기준 예상, 실제 값은 매일 아침 정해집니다\./);
+  assert.match(v.when,/시간외 포함/);
+  // The regular close is the base when it is known.
+  const regular=entryView({daily:even,last:{regular:990},live:null,paper:null});
+  assert.deepEqual([regular.price,Math.round(regular.steps[0].price*100)/100],[990,967.69]);
+  assert.match(regular.when,/정규장 종가/);
+  // Lines that are not there are named.
+  assert.ok(v.none.some(n=>n.name==='상승 추세선' && n.why==='없음'));
+  assert.ok(v.lines.every(l=>l.price>0 && l.price<v.price));
+});
+
+test('missing bars leave the steps unknown and never 0',()=>{
+  assert.equal(entryView({daily:[],last:null,live:null,paper:null}),null);
+  const v=entryView({daily:even.slice(0,10),last:null,live:null,paper:null});
+  assert.deepEqual([v.steps,v.head],[[],'매수 단계 미확인']);
+  assert.match(v.notes.join(' '),/일봉 14개가 없어 미확인/);
+});
+
+test('the plan of today comes before the formula and ends when the bar of that day is stored',()=>{
+  const v=entryView({daily:even,last:null,live:liveOf(),paper:null});
+  assert.equal(v.steps.length,6);
+  assert.deepEqual(v.steps[0],{name:'1차',price:990,distance:100*(990/1000-1)});
+  assert.doesNotMatch(v.notes.join(' '),/공식 간격|확인하지 못/);
+  const later=entryView({daily:[...even,{...even[0],date:dayOf(200)}],last:null,live:liveOf(),paper:null});
+  assert.equal(later.steps.length,5);
+  assert.match(later.notes[0],/공식 간격/);
+  const wait=entryView({daily:even,last:null,live:liveOf({plan:{...liveOf().plan,status:'WAIT'}}),paper:null});
+  assert.equal(wait.head,'오늘은 새로 사지 않음');
+  assert.match(entryView({daily:even,last:null,live:liveOf({plan:null}),paper:null}).notes.join(' '),/오늘은 계획이 없어 새로 사지 않습니다/);
+  assert.equal(entryView({daily:even,last:null,live:liveOf({mode:'HALTED'}),paper:null}).head,'실전 정지 중');
+  // Another reader does not learn whether shares are held, and the card says that it does not know.
+  const {position,...other}=liveOf();
+  assert.match(entryView({daily:even,last:null,live:{...other,restricted:true},paper:null}).notes.join(' '),/확인하지 못했습니다/);
+});
+
+test('an open position shows only the steps that are left',()=>{
+  const plan={date:dayOf(150),held:true,status:null,stages:six()};
+  const names=(position,over)=>{ const v=entryView({daily:even,last:null,live:liveOf({position,plan:{...plan,...over}}),paper:null}); return [v.steps.map(s=>s.name).join(),v.head]; };
+  assert.deepEqual(names({held:true,stage:2}),['3차,4차,5차,6차','3차 -3.00%']);
+  assert.deepEqual(names({held:true,stage:1},{stages:six(stage=>({state:stage<4?'FILLED':'WAIT'}))}),['4차,5차,6차','4차 -4.00%']);
+  assert.deepEqual(names({held:true,stage:6}),['','남은 매수 단계 없음']);
+  // Shares in hand without their plan: no guess from the formula.
+  assert.deepEqual(names({held:true,stage:2},{held:false}),['','남은 단계 미확인']);
+  const book={policy:'s1',items:[{policy:'s1',book:{shares:7,days:[]}}]};
+  assert.match(entryView({daily:even,last:null,live:null,paper:book}).notes.join(' '),/모의투자\(S1\)는 매수 간격이 이와 다릅니다.*7주를 보유/);
+});
+
+test('a price already below a step says so, with the newer price of the paper book',()=>{
+  const items=[{policy:'r5',book:{shares:0,days:[{date:dayOf(200),close:975,lastMinute:615}]}}];
+  const v=entryView({daily:even,last:null,live:liveOf(),paper:{policy:'r5',items}});
+  assert.deepEqual([v.price,v.head],[975,'2차 이미 닿음']);
+  assert.match(v.when,/10:15$/);
+  assert.deepEqual(v.steps.map(s=>s.distance>=0),[true,true,false,false,false,false]);
+  // An older price or a morning without a price does not replace the stored close.
+  for(const old of [{date:dayOf(199),close:975,lastMinute:919},{date:dayOf(200),close:null,lastMinute:null}])
+    assert.equal(entryView({daily:even,last:null,live:null,paper:{policy:'r5',items:[{policy:'r5',book:{days:[old]}}]}}).price,1000);
+});
+
+test('the card stands folded above the trading days of the price page only, and stays as the reader left it',async t=>{
+  const p=await open(t,'price',{'symbol-chart':answer});
+  const card=()=>p.find(e=>e.tag==='details' && /^ ?진입까지/.test(e.textContent))[0];
+  assert.equal(card().open,false);
+  assert.match(card().textContent,/진입까지 얼마나 남았나 · 1차 -\d+\.\d\d%/);
+  for(const said of [/마지막 가격 [\d,]+원/,/공식 간격 기준 예상, 실제 값은 매일 아침 정해집니다/,/100일 중 8~9일.*7~8거래일.*26거래일.*398종목/,/매수에는 쓰지 않습니다/,/(없음|위에 있음): [가-힣0-9]/])
+    assert.match(card().textContent,said);
+  assert.doesNotMatch(card().textContent,/NaN|undefined|null|(?<![\d,.])0원/);
+  assert.ok(p.text().indexOf('진입까지')<p.text().indexOf('최근 거래일'));
+  card().open=true; card().ontoggle();
+  const again=await open(t,'price',{'symbol-chart':answer});
+  assert.equal(again.find(e=>e.tag==='details' && /진입까지/.test(e.textContent))[0].open,true);
+  assert.doesNotMatch((await open(t,'paper',{'symbol-chart':answer})).text(),/진입까지/);
 });

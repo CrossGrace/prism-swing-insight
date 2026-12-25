@@ -1,3 +1,10 @@
+export function monthsBefore(date, n) {
+  if (!date) return null;
+  const d = new Date(date);
+  d.setUTCMonth(d.getUTCMonth()-n);
+  return d.toISOString().slice(0,10);
+}
+
 export function weekStart(date) {
   const day = new Date(date);
   day.setUTCDate(day.getUTCDate() - (day.getUTCDay() + 6) % 7);

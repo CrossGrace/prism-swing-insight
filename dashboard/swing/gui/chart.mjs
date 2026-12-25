@@ -1,8 +1,8 @@
 // The one chart of every page. `paint` draws; the exported forms add what a page needs around it:
 // `mountChart` a symbol with frames, zoom, indicators and trades, `lineChart` one plain series, `plot` a stored market series.
 import {isDomesticIndex} from './mi-options.mjs';
-import {averages, averageColors, cloud, macd, nearest, rsi, sma, stacked, trend, turns, volumeByPrice, zones} from './indicators.mjs';
-import {groupBars, weekStart} from './model.mjs';
+import {averages, averageColors, cloud, macd, rsi, shapes, sma, stacked} from './indicators.mjs';
+import {groupBars, monthsBefore, weekStart} from './model.mjs';
 
 const number = new Intl.NumberFormat('ko-KR', {maximumSignificantDigits: 10});
 const fmt = value => Number.isFinite(value) ? number.format(value) : '미확인';
@@ -452,11 +452,6 @@ function series(bars) {
   const closes = bars.map(b => b.close);
   return {averages:averages.map(n => sma(closes,n)), rsi:rsi(closes), macd:macd(closes), cloud:cloud(bars,LEAD,LEAD)};
 }
-// Lines and price zones of the bars on screen only. A wide window needs wider turning points.
-function shapes(bars) {
-  const points = turns(bars,Math.max(3,Math.round(bars.length/40)));
-  return {trends:['high','low'].map(kind => trend(points,kind)).filter(Boolean), zones:nearest(zones(points),bars.at(-1).close), profile:volumeByPrice(bars)};
-}
 
 // source: {name, daily:[{date,open,high,low,close,volume}], minutesFrom, fills:[{date,time:'HH:MM'|null,side,price,qty}],
 //   levels:[{price,name,color,strong,note}], splits:[{date,text}], trade:{from,to,buy,sell} in dates}.
@@ -502,12 +497,6 @@ export function mountChart({add,button}, box, view, {loadDay, onPick}) {
     Object.assign(view,{range:key,to:null,from:key === 'all' ? source.daily[0]?.date : monthsBefore(source.daily.at(-1)?.date,key)});
     cursor = null;
     refresh();
-  }
-  function monthsBefore(date, n) {
-    if (!date) return null;
-    const d = new Date(date);
-    d.setUTCMonth(d.getUTCMonth()-n);
-    return d.toISOString().slice(0,10);
   }
   function setDay(day) { view.day = day; cursor = null; refresh(); }
   function moveDay(delta) {

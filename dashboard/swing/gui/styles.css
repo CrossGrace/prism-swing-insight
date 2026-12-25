@@ -555,6 +555,8 @@ button.header-status { display:flex; align-items:center; gap:9px; min-width:0; m
 .sym :is(th,td):first-child { padding-left:0; text-align:left; }
 .sym thead th { color:#506459; font-size:12px; font-weight:600; }
 .sym tbody th { font-weight:600; }
+@media(min-width:900px) { .sym-entry { display:grid; grid-template-columns:1fr 1fr; gap:0 32px; } }
+.sym-entry h3 { margin-top:10px; }
 .sym-trades { border-top:1px solid var(--line); }
 .sym .sym-trade { width:100%; display:grid; grid-template-columns:1fr auto; gap:0 12px; padding:9px 4px; border:0; border-bottom:1px solid #e8edea; border-radius:0; background:none; color:var(--ink); text-align:left; }
 .sym .sym-trade:hover, .sym .sym-trade[aria-expanded=true] { background:#f3f7f5; }
