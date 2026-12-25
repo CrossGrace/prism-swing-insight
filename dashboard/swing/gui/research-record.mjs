@@ -1,7 +1,9 @@
-import {falls,lessons} from './research-overview.mjs';
+import {falls,lessons,rechecks} from './research-overview.mjs';
 
 // None of these means "passed". A study that passes for real money needs a new name here and a new line on the page.
 export const verdicts=['실전 시험','신호만','방법 확정','탈락','진행 중'];
+// '방법 확정' only fixes how something is done or how large a risk is. The page calls it a measurement, so that nobody reads it as a way to earn.
+export const verdictName=name=>name==='방법 확정'?'측정 연구':name;
 export const goal={cagr:20,mdd:15}, high=10;
 
 const num=(n,unit='')=>n.toLocaleString('ko-KR',{maximumFractionDigits:2})+unit;
@@ -48,6 +50,7 @@ export function studyDetail(add,box,study,detail) {
       cells:shown.map(([,names,text])=>{ if(known(row,names)) return [text(row)]; gap=true; return ['–','is-none']; })})),'study-table');
     if(gap) add(box,'small','–: 결과 파일에 없거나 해당하지 않는 값입니다.');
   }
+  if(rechecks[study.id]) add(box,'p','별도의 계산으로 다시 센 결과: '+rechecks[study.id]);
   part(study.verdict==='탈락'?'탈락한 까닭':'이렇게 판단한 까닭',detail.why);
   part('지금 운용에 주는 뜻',detail.meaning);
 }
@@ -132,7 +135,7 @@ function picture({add,button},box,studies,open) {
     out.replaceChildren();
     out.setAttribute('data-verdict',p.study.verdict);
     const head=add(out,'div',null,'note-head');
-    add(head,'b',p.study.verdict,'note-badge');
+    add(head,'b',verdictName(p.study.verdict),'note-badge');
     add(head,'small',p.study.id);
     add(out,'b',p.study.question);
     add(out,'p','연 '+signed(p.cagr)+' · 최대 낙폭 '+num(p.mdd,'%')+(p.why?'\n'+p.why:''));
@@ -185,7 +188,7 @@ export function renderRecord(ui,box,studies) {
   const topics=[...new Set(done.map(study=>study.topic))].map(name=>[name,done.filter(study=>study.topic===name)]).sort((a,b)=>b[1].length-a[1].length);
   const pick={topic:null,verdict:null,words:'',limit:5};
   const topicBox=add(box,'div',null,'record-topics');
-  const breakdown=rows=>verdicts.map(name=>[name,rows.filter(study=>study.verdict===name).length]).filter(([,n])=>n).map(([name,n])=>name+' '+n).join(' · ');
+  const breakdown=rows=>verdicts.map(name=>[name,rows.filter(study=>study.verdict===name).length]).filter(([,n])=>n).map(([name,n])=>verdictName(name)+' '+n).join(' · ');
   const topicButtons=[[null,done],...topics].map(([name,rows])=>{
     const el=button(topicBox,'',()=>{ pick.topic=name; pick.limit=5; refresh(); });
     add(el,'b',(name??'모든 주제')+' '+rows.length);
@@ -203,7 +206,7 @@ export function renderRecord(ui,box,studies) {
   found.setAttribute('aria-live','polite');
 
   const matches=({topic,verdict,words})=>done.filter(study=>(!topic || study.topic===topic) && (!verdict || study.verdict===verdict) &&
-    words.toLowerCase().split(/\s+/).every(word=>[study.id,study.topic,study.verdict,study.question,study.conclusion].join(' ').toLowerCase().includes(word)));
+    words.toLowerCase().split(/\s+/).every(word=>[study.id,study.topic,verdictName(study.verdict),study.question,study.conclusion].join(' ').toLowerCase().includes(word)));
 
   // Read only when somebody opens a study.
   async function fill(item,study) {
@@ -221,10 +224,11 @@ export function renderRecord(ui,box,studies) {
   function card(study) {
     const el=add(list,'article'), head=add(el,'div',null,'note-head');
     el.setAttribute('data-verdict',study.verdict);
-    add(head,'b',study.verdict,'note-badge');
+    add(head,'b',verdictName(study.verdict),'note-badge');
     add(head,'small',study.topic+' · '+short(study.date)+' · '+study.id);
     add(el,'h3',study.question);
     add(el,'p',study.conclusion);
+    if(study.verdict==='방법 확정') add(el,'small','실행 방법, 위험, 시험 방법 가운데 하나를 잰 연구입니다. 이익을 내는 방법이 아닙니다.');
     const numbers=noteNumbers(study.numbers);
     if(numbers) add(el,'small',numbers);
     const more=add(el,'details');
@@ -237,7 +241,7 @@ export function renderRecord(ui,box,studies) {
     for(const [name,el] of topicButtons) el.setAttribute('aria-pressed',String(name===pick.topic));
     for(const [name,el] of verdictButtons) {
       const n=matches({...pick,verdict:name}).length;
-      el.textContent=(name??'모든 판정')+' '+n;
+      el.textContent=(name?verdictName(name):'모든 판정')+' '+n;
       el.setAttribute('aria-pressed',String(name===pick.verdict));
       el.disabled=!n && name!==pick.verdict;
     }
