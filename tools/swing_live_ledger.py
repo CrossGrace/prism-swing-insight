@@ -177,7 +177,7 @@ class Ledger:
         for e in self.events:
             if e['book'] == self.book:
                 apply(self.state, e)
-        rows, self.refs_torn = read_lines(self.ref_path)
+        rows, self.refs_torn = read_lines(self.ref_path, skip=True)
         self.refs = {(r['book'], r['id']): r['ref'] for r in rows}
 
     def log(self, kind, **data):
@@ -197,14 +197,24 @@ class Ledger:
         return self.refs.get((self.book, order.id))
 
 
-def read_lines(path):
-    """A line cut short by a crash was never acted on. Anything else unreadable stops the caller."""
+def read_lines(path, skip=False):
+    """A line cut short by a crash was never acted on. Anything else unreadable stops the caller.
+
+    `skip` leaves such a line out. A lost order number is found again in the broker's list.
+    """
     if not os.path.lexists(path):
         return [], False
     require(not path.is_symlink())
     *lines, tail = path.read_bytes().split(b'\n')
+    rows = []
     # A torn line is closed with CAN+newline before the next append, never rewritten.
-    return [decode(x) for x in lines if not x.endswith(b'\x18')], bool(tail)
+    for line in (x for x in lines if not x.endswith(b'\x18')):
+        try:
+            rows.append(decode(line))
+        except ValueError:
+            if not skip:
+                raise
+    return rows, bool(tail)
 
 
 def _append(path, value, torn):

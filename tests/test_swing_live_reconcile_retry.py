@@ -260,6 +260,7 @@ def test_any_doubt_or_holding_needs_the_complete_check(rig, monkeypatch):
     monkeypatch.setattr(live, 'control', lambda path: dict(seq=7))      # the feed asks for a check
     assert look(ex, clock, calls) == FULL
     settle()
+    ex.ledger.state.open = lambda *args: []
     assert look(ex, clock, calls, final=True) == FULL
     settle()
     replies[ORDERS] = [ValueError('invalid')]

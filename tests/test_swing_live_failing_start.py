@@ -34,7 +34,9 @@ def alerts(market, monkeypatch, tmp_path):  # noqa: F811
 
 
 def break_order_list(ex, monkeypatch):
-    monkeypatch.setattr(ex.broker, 'orders', lambda day: [])
+    def fail(day):
+        raise ValueError
+    monkeypatch.setattr(ex.broker, 'orders', fail)
 
 
 def bought(market, monkeypatch):  # noqa: F811

@@ -484,6 +484,14 @@ def health(at):
         return {'health': '상태 점검 결과를 읽지 못했습니다.'}
 
 
+# Conditions that end by themselves. Until then nothing is sold.
+WAITING = dict(
+    ORDER_UNSEEN='가 낸 주문이 증권사 주문 목록에 보이지 않거나 읽을 수 없어 매도와 매수를 멈추고 기다립니다. 다시 보이면 스스로 이어집니다. '
+                 '증권사 앱에서 주문과 보유 수량을 확인하십시오.',
+    LOCKED='가 보유한 주식 일부가 증권사에서 묶여 있어 매도와 매수를 멈추고 기다립니다. 풀리면 스스로 이어집니다. '
+           '증권사 앱에서 매도 가능 수량과 직접 내신 주문을 확인하십시오.')
+
+
 def executor(at, trading):
     """Read the executor's public status. Its free text never reaches a message."""
     folder = LIVE/at.date().isoformat()
@@ -524,7 +532,8 @@ def executor(at, trading):
             found['live.unsold'] = name+'가 팔기로 한 주식이 마감까지 다 팔리지 않았습니다. 다음 거래일에 이어서 팝니다.'
         comparison = data['lastReconcile']
         if comparison and comparison['ok'] is False:
-            found['live.reconcile'] = name+'의 잔고가 내부 기록과 다릅니다.'
+            found['live.reconcile'] = name+next((text for code, text in WAITING.items() if code in comparison.get('problems', [])),
+                                                '의 잔고가 내부 기록과 다릅니다.')
         elif trading and reconcile_unconfirmed(comparison, at):
             found['live.reconcile_pending'] = name+'의 잔고 대조 결과를 2분 이상 확인하지 못했습니다.'
         if any(str(o['state']).lower() == 'unknown' for o in data['openOrders']):
