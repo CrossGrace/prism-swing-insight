@@ -130,7 +130,10 @@ def revoke(cfg, clock, ask=input):
 
 
 def approve(cfg, account, clock, again, ask=input, share=100, *, frozen, starts):
-    """`frozen` are the daily files from when the screen was opened. `starts` is the first day of an approval given ahead."""
+    """`frozen` are the daily files from when the screen was opened. `starts` is the first day of an approval given ahead.
+
+    Returns the first day it counts for.
+    """
     interactive()
     require(cfg.policy in STANDING)
     phrase = f'{cfg.ticker} {cfg.policy.upper()} ' + ('' if share == 100 else f'{share}% ') + '상시 ' + ('재승인' if again else '승인')
@@ -186,3 +189,4 @@ def approve(cfg, account, clock, again, ask=input, share=100, *, frozen, starts)
     if starts:
         print(f'{starts}부터 적용됩니다.')
     print('상시 승인을 기록했습니다. 당일 금액 확정과 모든 장전 점검 통과가 필요합니다.')
+    return starts or now.date().isoformat()

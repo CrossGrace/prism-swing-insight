@@ -1769,6 +1769,14 @@ def practice_executor(cfg, amount, clock, **options):
 NO_LOGIN = '증권사에 연결하지 못했습니다. 바꾼 것은 없습니다. 1분 뒤 같은 명령을 다시 실행해 주십시오.'
 
 
+def announce(text):
+    """The phone hears of every approval typed on this PC, also of one that its owner did not type. Nothing waits for it."""
+    from tools import swing_alert as alert
+    if alert.channel() is None:
+        sent = alert.announce(text+' 직접 하신 것이 아니면 PC에서 바로 확인해 주십시오.', datetime.now(KST))
+        print('휴대폰으로도 알렸습니다.' if sent else '휴대폰 알림은 보내지 못했습니다. 위의 결과는 그대로입니다.')
+
+
 def main(argv=None):
     os.umask(0o077)
     parser = argparse.ArgumentParser(description='기본은 연습(DRY_RUN)입니다.')
@@ -1800,7 +1808,8 @@ def main(argv=None):
         return verify_system(Config(), datetime.now(KST), args.practice_date, args.one_share_date,
                              short=args.accept_short_trial)
     if args.action == 'revoke':
-        return revoke(Config(), lambda: datetime.now(KST))
+        revoke(Config(), lambda: datetime.now(KST))
+        return announce('신규 매수 승인을 해제했습니다. 보유한 주식의 매도는 계속합니다.')
     if args.action in ('acknowledge', 'manual'):
         interactive()
         from tools.swing_live_kis import KisBroker
@@ -1855,7 +1864,10 @@ def main(argv=None):
             if args.action == 'prepare':
                 return os.EX_TEMPFAIL
             raise SystemExit(NO_LOGIN) from None
-        return confirm(cfg, broker, policy, clock=clock, action=args.action, share=share)
+        done = confirm(cfg, broker, policy, clock=clock, action=args.action, share=share)
+        if args.action != 'approve':
+            return done
+        return announce(f'{policy.upper()} · {"계좌 전체" if share == 100 else f"계좌의 {share}%"} 상시 승인을 기록했습니다. {done}부터 적용됩니다.')
     if args.live == (args.practice_amount is not None) or args.practice_amount is not None and args.practice_amount <= 0:
         parser.error('연습은 --practice-amount 금액, 실전은 --live 중 하나만 지정해 주십시오.')
     now = clock()
