@@ -11,6 +11,7 @@ import {registry} from './watch-summary.mjs';
 const REFERENCE='R5', FIXED='R5F';      // the live policy and the fixed distances it has to beat
 // `idle` counts the days without a morning plan or without the prices a formula needs. They never buy.
 const NOTHING=['NO_PLAN','NO_RANGE','NO_MEAN'];
+const LADDERS=['swing-policy-v2','swing-policy-v3'];     // the same names as in tools/swing_policy/contract.py
 const period=(from,to,{days,net,drawdown,count,winRate,avgWin,avgLoss,payoff,open,stopped},idle)=>
   ({from,to,days,idle,net,drawdown,count,winRate,avgWin,avgLoss,payoff,open,stopped});
 
@@ -19,7 +20,7 @@ function read(file,ticker) {
   try {
     if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='lab'").get()) return null;
     const policies=db.prepare('SELECT body,(SELECT min(at) FROM runs r WHERE r.id=p.id) AS at FROM policies p ORDER BY rowid').all()
-      .map(({body,at})=>({...JSON.parse(body),registered:at})).filter(p=>p.contract==='swing-policy-v2' && p.tickers.includes(ticker));
+      .map(({body,at})=>({...JSON.parse(body),registered:at})).filter(p=>LADDERS.includes(p.contract) && p.tickers.includes(ticker));
     const days=db.prepare(`SELECT id,revision,body FROM lab l WHERE ticker=? AND revision=
       (SELECT max(revision) FROM lab WHERE id=l.id AND ticker=l.ticker AND day=l.day) ORDER BY day`).all(ticker)
       .map(({id,revision,body})=>({id,revision,...JSON.parse(body)}));
@@ -66,7 +67,8 @@ export async function policyLab(root,query,now=Date.now()) {
   const today=new Date(now+32400000).toISOString().slice(0,10), books=new Map();
   const live=saved.policies.some(p=>p.id===REFERENCE)?await reference(root,ticker,today,now):null;
   const policies=saved.policies.map(({id,note,registered,rules})=>{
-    const base={id,note,registered,distances:rules.distances,reference:id===REFERENCE};
+    const base={id,note,registered,distances:rules.distances,reference:id===REFERENCE,
+      winners:rules.holdWinnersUntil?{from:rules.holdDays,until:rules.holdWinnersUntil}:null};
     if(base.reference) return {...base,lookback:null,forward:live.forward,next:live.next,revised:0};
     const days=saved.days.filter(day=>day.id===id);
     books.set(id,days.filter(day=>day.phase==='forward'));

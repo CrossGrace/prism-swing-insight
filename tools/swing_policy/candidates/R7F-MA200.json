@@ -1,0 +1,19 @@
+{
+ "contract": "swing-policy-v3",
+ "id": "R7F-MA200",
+ "parent": "R7F",
+ "tickers": ["010060", "005850", "005930"],
+ "createdAt": "2026-12-25T17:00:00+09:00",
+ "rules": {
+  "distances": "range",
+  "multiples": [1.127, 1.405, 1.743, 2.18, 2.735, 3.421],
+  "weights": [30, 5, 5, 5, 5],
+  "stopMultiple": null,
+  "stopFrom": null,
+  "holdDays": 10,
+  "ma200": true,
+  "sixthIsStop": true,
+  "holdWinnersUntil": 40
+ },
+ "note": "강화한 분할매수 후보이며 아직 정하지 않았습니다. R7F와 같습니다. 다만 전날 종가가 최근 200거래일 평균보다 높은 날에만 새로 삽니다. R5와 다른 점은 간격을 계산식으로 정하는 것, 처음에 30%를 사고 다섯 번만 사는 것, 여섯 번째 가격에서 모두 파는 것, 이긴 거래는 마흔째 거래일까지 들고 가는 것입니다."
+}

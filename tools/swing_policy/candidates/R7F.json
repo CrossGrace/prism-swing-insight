@@ -1,0 +1,19 @@
+{
+ "contract": "swing-policy-v3",
+ "id": "R7F",
+ "parent": "R5F",
+ "tickers": ["010060", "005850", "005930"],
+ "createdAt": "2026-12-25T17:00:00+09:00",
+ "rules": {
+  "distances": "range",
+  "multiples": [1.127, 1.405, 1.743, 2.18, 2.735, 3.421],
+  "weights": [30, 5, 5, 5, 5],
+  "stopMultiple": null,
+  "stopFrom": null,
+  "holdDays": 10,
+  "ma200": false,
+  "sixthIsStop": true,
+  "holdWinnersUntil": 40
+ },
+ "note": "강화한 분할매수 후보이며 아직 정하지 않았습니다. R5와 다른 점은 이렇습니다. 간격은 AI가 아니라 R5F의 계산식으로 정합니다. 처음에 계좌의 30%, 그다음 네 번은 5%씩 모두 다섯 번만 삽니다. 여섯 번째 가격에 닿으면 사지 않고 모두 팝니다. 이긴 거래는 마흔째 거래일까지 들고 가고, 나머지는 열째 거래일부터 마감 무렵에 모두 팝니다. 익절은 없습니다."
+}
