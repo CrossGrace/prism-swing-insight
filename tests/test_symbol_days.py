@@ -9,7 +9,8 @@ import pytest
 from mi_service.store import digest, encode
 from research.swing_news.store import KST
 from tests.test_db1 import CHART, HYNIX, OCI, bar, quiet
-from tools import company_filings, db1, kis_titles, swing_feed_flow, symbol_days as d, watch_prices as w
+from tests.test_db1_gather import fred, rebuilt, receipt
+from tools import company_filings, db1, db1_gather, kis_titles, swing_feed_flow, symbol_days as d, watch_prices as w
 
 SAMSUNG = '005930'
 START = date(2026, 11, 23)
@@ -56,6 +57,7 @@ def state(tmp_path):
     db1.copy(state, state/CHART, True, quiet)
     db1.on(state, state/CHART, True, quiet, versions=list)
     seal(state, OCI, '2026-12-14', '2026-12-18')
+    fred(state, '2026-12-24T01:18:00Z', SP500=[])
     return state
 
 
@@ -101,6 +103,12 @@ def filings(state, rows, ran):
         db.execute("INSERT INTO runs VALUES(?,?,'OK',1,1,1)", (SAMSUNG, ran))
 
 
+def collected(state, at):
+    """The gathering job runs before the summary, as its timer does."""
+    db1_gather.sync(state)
+    return d.sync(state, at)
+
+
 def read(state, code, day=None):
     with closing(sqlite3.connect(state/d.FILE)) as db:
         rows = {x: json.loads(body) for x, body in db.execute('SELECT day,body FROM latest WHERE symbol=?', (code,))}
@@ -113,7 +121,7 @@ def test_a_full_day_and_every_unknown_part_is_named(state):
     packet(state, DAY, PRIOR, 3)
     filings(state, [('20261224000001', DAY, '임원ㆍ주요주주특정증권등소유상황보고서'), ('20261224000002', DAY, '분기보고서')],
             '2026-12-24T10:08:00.000000+00:00')
-    assert d.sync(state, EVENING) == 0
+    assert collected(state, EVENING) == 0
     row = read(state, SAMSUNG, DAY)
     assert row['price'] == dict(open=110, high=110, low=110, close=110, volume=110, change=10.0, volumeRatio=1.1)
     assert row['flow'] == dict(foreign=-5, institution=7) and row['news'] == dict(count=3)
@@ -121,22 +129,22 @@ def test_a_full_day_and_every_unknown_part_is_named(state):
     assert row['plan'] == dict(policy='s1', stance='WAIT', risk='MEDIUM', allow=True, weights=[10, 10, 10, 20, 20, 30],
                                levels=[7.7, 8.39, 9.08, 9.76, 10.44, 11.11])
     assert row['paper'] == dict(policy='s1', basis='FORWARD', fills=2, change=-.98)
-    assert row['kospi'] is None and row['missing'] == ['kospi']
+    assert row['kospi'] is None and row['us'] is None and row['missing'] == ['kospi', 'us']
     before = read(state, SAMSUNG, PRIOR)
     assert before['kospi'] == dict(close=5000.0, change=None) and before['flow'] == dict(foreign=1, institution=2)
     assert before['paper'] == dict(policy='s1', basis='REPLAY', fills=0, change=2.0)
     assert before['filings'] == dict(count=0, ownership=0, titles=[])           # A run after the day proves that there was none.
-    assert before['missing'] == ['news', 'plan', 'kospi.change']
+    assert before['missing'] == ['us', 'news', 'plan', 'kospi.change']
     assert read(state, SAMSUNG, DAYS[0])['price']['change'] is None
 
 
 def test_nothing_known_is_unknown_and_not_zero(state):
     packet(state, DAY, PRIOR, 0)
     book(state, SAMSUNG, 's1', [(PRIOR, 0, 'MARKED'), (DAY, 0, 'INTRADAY')])
-    assert d.sync(state, EVENING) == 0
+    assert collected(state, EVENING) == 0
     row = read(state, SAMSUNG, DAY)
-    assert all(row[part] is None for part in ('kospi', 'filings', 'news', 'plan', 'paper'))
-    assert row['missing'] == ['kospi', 'filings', 'news', 'plan', 'paper']
+    assert all(row[part] is None for part in ('kospi', 'us', 'filings', 'news', 'plan', 'paper'))
+    assert row['missing'] == ['kospi', 'us', 'filings', 'news', 'plan', 'paper']
     filings(state, [], '2026-12-24T03:00:00.000000+00:00')                      # Noon: more can still be filed today.
     d.sync(state, EVENING)
     assert read(state, SAMSUNG, DAY)['filings'] is None and read(state, SAMSUNG, PRIOR)['filings']['count'] == 0
@@ -150,12 +158,52 @@ def test_a_repeated_run_adds_nothing_and_a_late_value_is_a_new_revision(state):
         assert db.execute('SELECT added,revised FROM runs').fetchall()[1] == (0, 0)
     add(state, SAMSUNG, [DAY], 111, '2026-12-27T22:30:00.000000+00:00')
     packet(state, NEXT, DAY, 4)
-    assert d.sync(state, MORNING) == 0
+    assert collected(state, MORNING) == 0
     with closing(sqlite3.connect(state/d.FILE)) as db:
         rows = db.execute('SELECT revision,body,changed FROM days WHERE symbol=? AND day=?', (SAMSUNG, DAY)).fetchall()
     assert [(r, json.loads(body)['price']['close'], json.loads(changed)) for r, body, changed in rows] == [
         (1, 110, []), (2, 111, ['price', 'kospi'])]
     assert NEXT not in read(state, SAMSUNG)
+
+
+def test_us_values_are_those_known_before_the_open(state):
+    fred(state, '2026-12-24T01:18:00Z', SP500=[(PRIOR, 7100.0), ('2026-12-22', 7000.0), ('2026-12-21', 6900.0)],
+         DEXKOUS=[('2026-12-18', 1340.0), ('2026-12-16', 1356.0), ('2026-12-15', 1300.0)])
+    receipt(state, '2026-12-22T23:28:00Z', 'SP500', '2026-12-22', 7001.0)
+    receipt(state, '2026-12-23T23:28:00Z', 'SP500', PRIOR, 7101.0)
+    receipt(state, '2026-12-24T00:30:00Z', 'SP500', PRIOR, 7105.0)         # 09:30 in Seoul: after the open
+    assert collected(state, EVENING) == 0
+    row = read(state, SAMSUNG, DAY)
+    assert row['us'] == dict(sp500=dict(day=PRIOR, value=7101.0, change=1.43, basis='KNOWN'), nasdaq=None, vix=None,
+                             usdkrw=dict(day='2026-12-16', value=1356.0, change=4.31, basis='LATER'))
+    assert row['missing'][:4] == ['kospi', 'filings', 'news', 'plan'] and row['missing'][-2:] == ['us.nasdaq', 'us.vix']
+    # Nothing had been received on that computer by the 22nd: the value that was public by then, marked as later.
+    assert read(state, SAMSUNG, '2026-12-22')['us']['sp500'] == dict(day='2026-12-21', value=6900.0, change=None, basis='LATER')
+    assert read(state, SAMSUNG, DAYS[0])['us'] is None
+
+
+def test_a_rebuilt_packet_without_titles_is_a_day_without_news(state):
+    rebuilt(state, (SAMSUNG, PRIOR, '2026-12-22', 0, 4900.0))
+    packet(state, PRIOR, '2026-12-22', 0, None)                            # The live query may have failed.
+    assert collected(state, EVENING) == 0
+    row = read(state, SAMSUNG, PRIOR)
+    assert row['news'] == dict(count=0) and 'news' not in row['missing']
+    assert read(state, SAMSUNG, '2026-12-22')['kospi']['close'] == 4900.0
+
+
+def test_values_stay_when_the_gathered_store_is_missing_and_an_old_row_gets_the_new_part(state):
+    packet(state, DAY, PRIOR, 3)
+    assert collected(state, EVENING) == 0
+    before = read(state, SAMSUNG)
+    (state/db1_gather.FILE).unlink()
+    assert d.sync(state, EVENING) == 0 and read(state, SAMSUNG) == before
+    with closing(sqlite3.connect(state/d.FILE)) as db, db:                  # A row written before the part `us` existed.
+        old = {k: v for k, v in before[PRIOR].items() if k != 'us'} | dict(missing=['news'])
+        db.execute('UPDATE days SET body=? WHERE symbol=? AND day=?', (encode(old), SAMSUNG, PRIOR))
+    assert d.sync(state, EVENING) == d.sync(state, EVENING) == 0
+    assert read(state, SAMSUNG) == before
+    with closing(sqlite3.connect(state/d.FILE)) as db:
+        assert db.execute('SELECT day,changed FROM days WHERE revision>1').fetchall() == [(PRIOR, '["us"]')]
 
 
 def test_the_regular_close_counts_and_not_the_after_hours_price(state):
