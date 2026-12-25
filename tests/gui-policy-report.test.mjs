@@ -205,4 +205,7 @@ test('a policy whose past cannot be read is neither new nor used, and a practice
   // Without the copy of the approval, the executor of today still knows. An older day does not.
   assert.equal(livePolicy(live({next:'?',last:'r7',date:'2026-12-28'})).next,'R7');
   assert.equal(livePolicy(live({next:'?',last:'r7'})),null);
+  // The approval of 12/24 was saved without a name. The run after it tells, a run before it does not.
+  const unnamed=at=>{ const run=live({next:null}); run.evidence.consent.at=at; run.status.at='2026-12-24T06:30:00.000Z'; return livePolicy(run)?.next; };
+  assert.deepEqual([unnamed('2026-12-23T23:46:02.000Z'),unnamed('2026-12-27T23:12:00.000Z')],['R5',undefined]);
 });

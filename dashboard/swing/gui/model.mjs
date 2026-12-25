@@ -388,11 +388,11 @@ function beforeStart(job,now) {
 }
 
 // Which policy is approved and which ones have run with real money. Names only, so a page without amounts can say it, too.
-// next: null when nothing is approved. sure: every past day could be read, so a policy that is not in ran never ran. The whole answer is null when nobody can tell.
+// next: null when nothing is approved. An approval without a name is an old one, and the run that followed it names it. sure: every past day could be read, so a policy that is not in ran never ran. The whole answer is null when nobody can tell.
 export function livePolicy(run) {
   const now=Date.parse(run?.now), c=run?.evidence?.consent, s=run?.status, name=id=>/^r[4-7]$/.test(id)?id.toUpperCase():null;
   const real=s?.state==='ok' && !s.synthetic && (s.mode==='LIVE' || s.mode==='HALTED' && !s.practiceHalt && !s.halt?.reason?.startsWith('[연습]'))?name(s.policy):null;
-  const revoked=c?.state==='ok' && c.event==='INVALIDATED', next=revoked?null:(c?.state==='ok' && name(c.policy))||name(run?.next)||(s?.date===run?.today?real:null);
+  const revoked=c?.state==='ok' && c.event==='INVALIDATED', next=revoked?null:(c?.state==='ok' && name(c.policy))||name(run?.next)||(s?.date===run?.today || c?.state==='ok' && Date.parse(c.at)<=Date.parse(s?.at)?real:null);
   if(!Number.isFinite(now) || !revoked && !next) return null;
   return {next,sure:Array.isArray(run.ran),ran:[...new Set([...(run.ran??[]).map(name),real])].filter(Boolean),startsToday:beforeStart('executor',now) && tradingDay(run,kstTime(now).day)};
 }
