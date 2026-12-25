@@ -635,6 +635,25 @@ def test_the_days_of_r7():
 
 # Changes of the approval with shares in hand
 
+def test_the_display_record_names_the_policy_of_the_last_approval(account):
+    ex = account.morning(approve='r5')
+    root = account.market.cfg.root
+
+    def shown():
+        record = control(root/'approval-status.json')
+        return record['event'], record.get('policy')
+    assert shown() == ('PREPARED', 'r5')
+    account.close(ex, UP)
+    account.market.now = datetime.fromisoformat(session(2)+'T08:12:00+09:00')
+    account.market.quote(UP)
+    account.confirm('r7', 'approve')
+    assert shown() == ('STANDING', 'r7')
+    account.confirm('r7', 'prepare')
+    assert shown() == ('PREPARED', 'r7')
+    live.revoke(account.market.cfg, account.market.clock, lambda _: '010060 승인 해제')
+    assert shown() == ('INVALIDATED', None)
+
+
 def test_r5_shares_end_by_r5_after_an_approval_of_r7(account):
     ex = on(account, 10, 178800, policy='r5', approve='r7')
     base = ex.s.session['baseCap']

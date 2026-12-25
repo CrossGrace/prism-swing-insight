@@ -574,7 +574,8 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
     if(l.state==='ok') {
       const now={LIVE:'실전',HALTED:'정지',DRY_RUN:'연습(가짜 주문)'}[l.mode]??missing;
       const policy={r4:'R4',r5:'R5',r6:'R6',r7:'R7','one-share-test':'1주 시험'}[l.policy]??'정책 '+missing;
-      add(panel,'p',policy+' · '+now+' · 마지막 기록 '+stamp(l.at)+(l.date===l.today?'':' · 오늘 기록은 없습니다.'),l.mode==='HALTED'?'sym-warning':'sym-state');
+      add(panel,'p',policy+' · '+now+' · 마지막 기록 '+stamp(l.at)+(l.date===l.today?'':' · 오늘 기록은 없습니다.')+
+        (l.next && l.next!==l.policy?' 승인된 방식은 '+l.next.toUpperCase()+'입니다.':''),l.mode==='HALTED'?'sym-warning':'sym-state');
     }
     if(l.restricted) add(panel,'p','이 연결에서는 보유, 손익, 체결을 표시하지 않습니다. PC나 로그인한 휴대폰에서 확인하십시오.','sym-warning');
     else if(l.state==='ok') facts(panel,[['보유',held?text(p.qty,'주'):p?.held===false?'없음':missing,held?'평균 '+won(p.avg):''],

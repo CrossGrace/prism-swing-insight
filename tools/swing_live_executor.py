@@ -1555,7 +1555,7 @@ def freeze(cfg, path, now, account, policy, cash, held, price, again, consent=No
         f.write(encode(snapshot))
         f.flush()
         os.fsync(f.fileno())
-    publish_authority(cfg.root, now, 'PREPARED' if consent else 'DAILY')
+    publish_authority(cfg.root, now, 'PREPARED' if consent else 'DAILY', policy=policy)
     print('오늘 승인을 기록했습니다. 장전 판정이 GO여야 주문이 나갑니다.')
 
 

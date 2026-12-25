@@ -35,8 +35,8 @@ def rules(cfg):
                 revision=digest([digest((REPO/name).read_text()) for name in sources]))
 
 
-def publish_authority(root, now, event, *, reason=None):
-    """Display evidence only. No account, rule, token or amount. Never a trading input."""
+def publish_authority(root, now, event, *, reason=None, policy=None):
+    """Display evidence only, with the name of the approved policy. No account, rule, token or amount. Never a trading input."""
     path = root/'approval-status.json'
     old = control(path) or {}
 
@@ -53,7 +53,7 @@ def publish_authority(root, now, event, *, reason=None):
                   standingAt=prior('standingAt'), dailyAt=prior('dailyAt'), revokedAt=prior('revokedAt'),
                   verifiedAt=prior('verifiedAt'))
     if event in ('STANDING', 'PREPARED', 'DAILY'):
-        record['verifiedAt'] = now.isoformat()
+        record.update(verifiedAt=now.isoformat(), policy=policy)
         record['standingAt' if event == 'STANDING' else 'dailyAt'] = now.isoformat()
     else:
         require(event == 'INVALIDATED')
@@ -158,5 +158,5 @@ def approve(cfg, account, clock, again, ask=input):
     active_since(cfg.root, now, now.isoformat())
     save(cfg.root/STANDING[cfg.policy], dict(version=1, at=now.isoformat(), rules=snapshot,
                                         binding=account, reapproved=again))
-    publish_authority(cfg.root, now, 'STANDING')
+    publish_authority(cfg.root, now, 'STANDING', policy=cfg.policy)
     print('상시 승인을 기록했습니다. 당일 금액 확정과 모든 장전 점검 통과가 필요합니다.')

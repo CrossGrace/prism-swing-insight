@@ -102,6 +102,7 @@ function renderRun(first,{add,panel},onRun) {
         add(row,'b',o.title);
         add(row,'span',o.progress);
         if(o.state) add(row,'small',o.state);
+        if(o.note) add(row,'small',o.note);
       }
     }
     if(v.plan) {
@@ -185,9 +186,10 @@ function records(parent,run,view,saved,add) {
   const {success={},consent:c,delivered}=run?.evidence??{};
   const labels={REVOKED:'사용자 해제',TOTAL_LOSS:'누적 손실 도달',KILL_SWITCH:'비상 정지',MISMATCH:'수량 불일치',
     ACCOUNT:'계좌 변경',CONFIG:'설정 변경',REVIEWED:'정지 확인 후 재승인 대기'};
+  const name=c?.policy?c.policy.toUpperCase()+' ':'';
   const state=c?.state!=='ok'?'승인 기록 미확인':c.event==='INVALIDATED'?'승인 무효 · '+(labels[c.reason]??'재승인 필요'):
-    c.event==='STANDING'?'상시 승인 기록 · 당일 금액 미확정':
-    c.event==='PREPARED'?'상시 승인 기록 · 당일 금액 확정':'당일 승인 기록';
+    c.event==='STANDING'?name+'상시 승인 기록 · 당일 금액 미확정':
+    c.event==='PREPARED'?name+'상시 승인 기록 · 당일 금액 확정':name+'당일 승인 기록';
   const f=run?.funding, trouble=c?.state!=='ok' || c.event==='INVALIDATED' || delivered===false ||
     view.fresh && run.status.mode==='LIVE' && !run.restricted && !f;
   if(trouble!==saved.trouble) Object.assign(saved,{trouble,choice:null});
@@ -233,8 +235,8 @@ export function executionLabel(ticker,run) {
   const s=run?.status;
   if(s?.synthetic) return '합성 화면 시험';
   if(run?.restricted) return '로컬 화면에서 확인';
-  const at=Date.parse(run?.now), view=Number.isFinite(at)?liveView(run,at):null;
-  if(['CLOSED','WAITING'].includes(view?.mode.key) && ['r4','r5','r6','r7'].includes(s.policy)) return '실전 '+s.policy.toUpperCase()+' · '+view.mode.label;
+  const at=Date.parse(run?.now), view=Number.isFinite(at)?liveView(run,at):null, policy=run?.next??s?.policy;
+  if(['CLOSED','WAITING'].includes(view?.mode.key) && ['r4','r5','r6','r7'].includes(policy)) return '실전 '+policy.toUpperCase()+' · '+view.mode.label;
   if(s?.state!=='ok' || !run.today || s.date!==run.today) return '오늘 운용 기록 미확인';
   if(s.mode==='HALTED') return '실행기 정지';
   // Use the same freshness as the panel above. A crashed executor leaves its last LIVE status behind.

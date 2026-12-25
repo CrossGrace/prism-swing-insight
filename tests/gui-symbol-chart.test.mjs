@@ -172,6 +172,18 @@ test('account figures leave the server for the owner only',async t=>{
   assert.equal(other.restricted,true);
   for(const key of ['position','pnl','book','days']) assert.equal(key in other,false,key);
   assert.equal(await ask('005930',true),null);
+  // The next morning has no record yet, so the approval names the policy.
+  const early=Date.parse('2026-12-24T08:30:00+09:00'), approved='2026-12-24T08:12:00+09:00';
+  await writeFile(join(env.PRISM_LIVE_OCI_ROOT,'approval-status.json'),JSON.stringify({version:1,ticker:'010060',event:'STANDING',
+    at:approved,standingAt:approved,policy:'r7'}),{mode:0o600});
+  const morning=join(live,'prism-r5','010060','2026-12-24');
+  await mkdir(morning,{recursive:true});
+  await writeFile(join(morning,'plan.json'),JSON.stringify({version:1,policy:'r5',ticker:'010060',date:'2026-12-24',completed:'2026-12-24T08:21:00+09:00',
+    priorClose:181100,status:'ALLOW',recipe:'mhl/2/2/own/none/c10/six/both',levels:[7,9,11,15,19,24],weights:[7,7,8,11,12,10],targets:[],
+    stop:6,stopFrom:6,hold:10,exitAt:'close'}),{mode:0o600});
+  const next=(await symbolChart(root,new URLSearchParams({ticker:'010060'}),{env,trusted:false,now:early})).body.live;
+  assert.deepEqual([next.next,next.plan.stages.map(s=>s.weight)],['r7',[14,3,3,3,3]]);
+  assert.equal('next' in await ask('010060',true),false);
 
   // The route decides trust as the live status page does.
   const keep={...process.env}, server=createLocalDashboardServer().listen(0,'127.0.0.1');
@@ -578,6 +590,10 @@ test('live draws average, stop and the six levels; a restricted reader sees no a
   const q=await open(t,'live',{'symbol-chart':{...own,live:{...plan,restricted:true}}},'010060');
   assert.match(q.text(),/보유, 손익, 체결을 표시하지 않습니다/);
   assert.doesNotMatch(q.text(),/평균 1,290원|평가 손익/);
+  // Before the executor starts, the approval may already name another policy.
+  const early=async next=>(await open(t,'live',{'symbol-chart':{...own,live:{...live,date:dayOf(298),...next}}},'010060')).text();
+  assert.match(await early({next:'r7'}),/R5 · 실전 .*오늘 기록은 없습니다\. 승인된 방식은 R7입니다\./);
+  for(const same of [{},{next:'r5'}]) assert.doesNotMatch(await early(same),/승인된 방식은/);
 });
 
 test('the real result counts finished trades of the policy only and is unknown when a day cannot be read',async t=>{

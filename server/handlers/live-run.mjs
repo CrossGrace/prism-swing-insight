@@ -146,7 +146,8 @@ async function latestDay(root,today) {
   }
 }
 
-export async function liveRun(env=process.env,now=Date.now(),strict=false) {
+const POLICIES=['r4','r5','r6','r7'];
+export async function liveRun(env=process.env,now=Date.now(),strict=false,saved=null) {
   const root=env.PRISM_LIVE_OCI_ROOT, feedRoot=env.PRISM_FEED_ROOT, today=kstDay(now);
   const run={now:new Date(now).toISOString(),today,status:{state:'unconfigured'},
     preflight:{state:'unconfigured'},feed:{state:'unconfigured'}};
@@ -156,6 +157,11 @@ export async function liveRun(env=process.env,now=Date.now(),strict=false) {
       run.status=date?{...await read(join(root,date,'status.json'),v=>projectStatus(v,date,now),strict),date}:{state:'missing'};
     } catch(err) { run.status={state:err.code==='ENOENT'?'missing':'invalid'}; }
     run.preflight=await read(join(root,today,'preflight.json'),v=>projectPreflight(v,today,now),strict);
+    // Until the executor writes today, the display copy of the approval names the policy that it will start with.
+    if(run.status.date?run.status.date!==today:run.status.state==='missing') {
+      const c=saved??await consentOf(env,now);
+      if(c.state==='ok' && c.event!=='INVALIDATED' && c.policy)run.next=c.policy;
+    }
   }
   if(feedRoot) run.feed=await read(join(feedRoot,'latest.json'),v=>projectFeed(v,now));
   return run;
@@ -201,14 +207,17 @@ function consentStatus(v,now) {
   requireValue([standingAt,dailyAt,revokedAt,verifiedAt].every(t=>!t || t<=at));
   requireValue(at===(event==='STANDING'?standingAt:event==='INVALIDATED'?revokedAt:dailyAt));
   if(event==='PREPARED') requireValue(standingAt && (!revokedAt || standingAt>revokedAt));
-  return {event,at,standingAt,dailyAt,revokedAt,verifiedAt,
+  // Records from before the policy was written stay valid. Their policy is unknown.
+  return {event,at,policy:POLICIES.includes(v.policy)?v.policy:null,standingAt,dailyAt,revokedAt,verifiedAt,
     reason:['REVOKED','TOTAL_LOSS','KILL_SWITCH','MISMATCH','ACCOUNT','CONFIG','REVIEWED'].includes(v.reason)?v.reason:null};
 }
 
-async function evidence(env,run,now) {
+const consentOf=async(env,now)=>env.PRISM_LIVE_OCI_ROOT?
+  read(join(env.PRISM_LIVE_OCI_ROOT,'approval-status.json'),v=>consentStatus(v,now),true):{state:'unconfigured'};
+
+async function evidence(env,run,now,consent) {
   const root=env.PRISM_LIVE_OCI_ROOT, alerts=env.PRISM_SWING_ALERT_ROOT;
   const {feed,status,preflight,today}=run;
-  const consent=root?await read(join(root,'approval-status.json'),v=>consentStatus(v,now),true):{state:'unconfigured'};
   const success={feed:feed.price && feed.receivedAt && feed.tradeAt?feed.tradeAt:closingTrade(feed,now),
     preflight:preflight.decision==='GO'?preflight.at:null,
     executor:status.lastReconcile?.ok===true?status.lastReconcile.at:null,
@@ -316,7 +325,7 @@ async function plans(env,run,now) {
   if(!root)return;
   const current=s.state==='ok' && s.date===run.today;
   const policy=current && ['r4','r5','r6','r7'].includes(s.policy)?s.policy:null;
-  run.plan={today:planOf(policy,await todayPlan(join(dirname(root),'prism-r5'),TICKER,run.today,now,text)),policy,
+  run.plan={today:planOf(policy??run.next,await todayPlan(join(dirname(root),'prism-r5'),TICKER,run.today,now,text)),policy,
     extra:env.PRISM_OCI_BOARD_ROOT?await extraOpinion(join(env.PRISM_OCI_BOARD_ROOT,'paper'),TICKER,run.today,now,text):null,
     // DECISION also covers a missing plan. Null means that the executor has not said anything today.
     blocked:current && s.buyBlocks?s.buyBlocks.includes('DECISION'):null};
@@ -338,16 +347,17 @@ export async function decisionDays(env=process.env,now=Date.now()) {
   const folders=await Promise.all([root && join(root,TICKER),paper && join(paper,'sessions')]
     .map(dir=>dir?readdir(dir).catch(()=>[]):[]));
   const dates=[...new Set([today,...folders.flat()])].filter(d=>day(d) && d<=today).sort().reverse().slice(0,30);
+  const run=await liveRun(env,now), policy=run.status.date===today?run.status.policy:run.next;
   return Promise.all(dates.map(async date=>({date,
-    plan:root?await todayPlan(root,TICKER,date,now,text):none,
+    plan:root?planOf(date===today?policy:null,await todayPlan(root,TICKER,date,now,text)):none,
     extra:paper?await extraOpinion(paper,TICKER,date,now,text):none})));
 }
 
 // Trusted means the local page or the owner's signed-in phone. Every other reader gets the restricted run.
 export async function attachLive(body,env=process.env,trusted=false) {
   if(body.view==='live-status') {
-    const now=Date.now(),run=await liveRun(env,now);
-    run.evidence=await evidence(env,run,now);
+    const now=Date.now(),consent=await consentOf(env,now),run=await liveRun(env,now,false,consent);
+    run.evidence=await evidence(env,run,now,consent);
     await sessionSummary(run,env.PRISM_LIVE_OCI_ROOT,now,trusted);
     await plans(env,run,now);
     run.calendar=await calendarToday(env,now);

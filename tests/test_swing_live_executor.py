@@ -766,11 +766,13 @@ def test_standing_approval_freeze_revocation(market, monkeypatch, capsys):
     original = path.read_bytes()
     public = cfg.root/"approval-status.json"
     assert control(public)["event"] == "STANDING" and control(public)["dailyAt"] is None
+    assert control(public)["policy"] == R4
     assert not live.approval(folder, now, cfg.ticker)
     run("prepare")
     arm = live.approval(folder, now, cfg.ticker)
     assert arm["version"] == 2 and arm["capitalCap"] == 7000000
     assert control(public)["event"] == "PREPARED" and control(public)["dailyAt"] == now.isoformat()
+    assert control(public)["policy"] == R4
     broker.begin(9000000)
     with pytest.raises(SystemExit):
         run("prepare")
@@ -786,7 +788,7 @@ def test_standing_approval_freeze_revocation(market, monkeypatch, capsys):
     live.revoke(cfg, market.clock, lambda _: "010060 승인 해제")
     assert not live.approval(folder, market.now, cfg.ticker) and original == path.read_bytes()
     evidence = control(public)
-    assert evidence["event"] == "INVALIDATED" and evidence["reason"] == "REVOKED"
+    assert evidence["event"] == "INVALIDATED" and evidence["reason"] == "REVOKED" and "policy" not in evidence
     assert evidence["standingAt"] == evidence["dailyAt"] == evidence["verifiedAt"] == now.isoformat()
     assert evidence["revokedAt"] == market.now.isoformat()
     assert not any(key in public.read_text() for key in ("cash", "binding", "7000000", "synthetic", "rules"))

@@ -158,12 +158,12 @@ async function live(env,trusted,now) {
   const root=env.PRISM_LIVE_OCI_ROOT;
   if(!root) return {state:'unconfigured'};
   const run=await liveRun(env,now), s=run.status.state==='ok'?run.status:null, held=s?.position.held===true;
-  const none=()=>null, plan=planOf(s?.date===run.today?s.policy:null,await todayPlan(join(dirname(root),'prism-r5'),LIVE_TICKER,run.today,now,none));
+  const none=()=>null, plan=planOf(s?.date===run.today?s.policy:run.next??null,await todayPlan(join(dirname(root),'prism-r5'),LIVE_TICKER,run.today,now,none));
   // A position keeps the plan of the day it was opened.
   const kept=trusted && held && ['r5','r6','r7'].includes(s.policy)?await heldPlan(root,run.today):null;
   const using=kept?.state==='ok'?{...kept,held:true}:plan.state==='ok'?plan:null;
   const view={state:run.status.state,today:run.today,date:s?.date??null,at:s?.at??null,mode:s?.mode??null,
-    policy:['r4','r5','r6','r7','one-share-test'].includes(s?.policy)?s.policy:null,...(s?.synthetic?{synthetic:true}:{}),
+    policy:['r4','r5','r6','r7','one-share-test'].includes(s?.policy)?s.policy:null,...(run.next?{next:run.next}:{}),...(s?.synthetic?{synthetic:true}:{}),
     plan:using && {date:using.date??run.today,held:!!using.held,status:using.held?null:using.status,anchor:using.anchor,
       stop:using.stop,stopFrom:using.stopFrom,hold:using.hold,targets:using.targets,stages:using.stages,...(using.sellAll?{sellAll:using.sellAll}:{}),...(using.winnersUntil?{winnersUntil:using.winnersUntil}:{})}};
   if(!trusted) return {...view,restricted:true};
