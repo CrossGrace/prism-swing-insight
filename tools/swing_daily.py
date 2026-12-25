@@ -97,20 +97,24 @@ def summarize(events, session, torn):
 
 
 def by_hand(folder, rows, opened):
-    """What people did on this day as far as a record shows it: (time, step)."""
+    """What people did for this day as far as a record shows it: (time, step)."""
     day, found = folder.name, []
+    # An approval typed after the last close report, in the evening or on a closed day, is a step of this day.
+    last = max((p for p in folder.parent.glob('20[0-9][0-9]-*') if p.name < day), default=None)
+    after = str((control(last/'daily.json') or {}).get('at') or last.name+'T15:42') if last else day
 
-    def record(path, name, key='at'):
+    def record(path, name, key='at', since=day):
         data = control(path)
-        if data and str(data.get(key)).startswith(day):
-            found.append((data[key], name(data)))
+        at = str(data.get(key)) if data else ''
+        if at > since and at[:10] <= day:
+            found.append((at, name(data)))
     # The scheduled preparation writes the standing approval that it used. Without one a person typed the phrase.
     for path in folder.glob('arm*.json'):
         record(path, lambda a: None if 'standing' in a else '당일 승인 입력')
     for path in folder.parent.glob('standing*.json'):
-        record(path, lambda a: '상시 승인 입력')
+        record(path, lambda a: '상시 승인 입력', since=after)
     record(folder.parent/'approval-status.json', lambda a: dict(
-        REVOKED='승인 해제', KILL_SWITCH='비상 정지', REVIEWED='정지 확인 입력').get(a.get('reason')), 'revokedAt')
+        REVOKED='승인 해제', KILL_SWITCH='비상 정지', REVIEWED='정지 확인 입력').get(a.get('reason')), 'revokedAt', after)
     # The scheduled preflight ends at the open.
     record(folder/'preflight.json', lambda p: '장중 최종 점검' if minute(p['at']) >= opened else None)
     for e in rows:
@@ -119,7 +123,8 @@ def by_hand(folder, rows, opened):
                       '직접 매매 기록 입력' if e['type'] == 'manual' else
                       '프로그램 밖에서 취소' if e['type'] == 'closed' and e.get('reason') == 'EXTERNAL' else None))
     # A kill switch and a review are in both records.
-    return [dict(time=time, step=step) for time, step in sorted({(at[11:16], step) for at, step in found if step})]
+    return [dict(time=at[11:16], step=step if at[:10] == day else f'{step}({int(at[5:7])}월 {int(at[8:10])}일)')
+            for at, step in sorted({(at[:16], step) for at, step in found if step})]
 
 
 def share(folder, rows, opened):

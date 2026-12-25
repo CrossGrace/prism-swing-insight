@@ -287,6 +287,32 @@ def test_share_counts_the_program_and_what_people_did(root):
     assert (result['percent'], result['restarts'], result['lateStarts']) == (33, 1, 1)
 
 
+@pytest.mark.parametrize('report', ['2027-01-04T15:42:07+09:00', None, 'broken'])
+def test_an_approval_given_ahead_is_a_step_of_the_next_trading_day(root, report):
+    live = root/'live'
+    for day in ('2026-12-30', '2027-01-04'):
+        (live/day).mkdir()
+    if report:
+        write(live/'2027-01-04'/'daily.json', 'broken' if report == 'broken' else dict(at=report))
+    day = [session(), planned(), *order(1), *END]
+
+    def steps(at, name='standing-r5.json', key='at', **more):
+        write(live/name, {key: at+'+09:00', **more})
+        found = [(h['time'], h['step']) for h in share(root, *day)['hand']]
+        (live/name).unlink()
+        return found
+    assert steps('2027-01-04T15:46:10') == [('15:46', '상시 승인 입력(1월 4일)')]
+    assert steps('2027-01-04T21:05:00') == [('21:05', '상시 승인 입력(1월 4일)')]
+    assert steps(f'{DAY}T08:10:00') == [('08:10', '상시 승인 입력')]
+    # Counted before, or for a later day.
+    assert steps('2027-01-04T08:10:00') == steps('2027-01-01T12:00:00') == steps(f'{NEXT}T08:10:00') == []
+    assert steps('2027-01-04T20:00:00', 'approval-status.json', 'revokedAt', reason='REVOKED') == [('20:00', '승인 해제(1월 4일)')]
+    assert steps('2027-01-04T14:00:00', 'approval-status.json', 'revokedAt', reason='KILL_SWITCH') == []
+    # In the order in which they happened.
+    write(live/'standing-r7.json', dict(at='2027-01-04T19:30:00+09:00'))
+    assert steps(f'{DAY}T08:10:00') == [('19:30', '상시 승인 입력(1월 4일)'), ('08:10', '상시 승인 입력')]
+
+
 def test_orders_of_somebody_else_make_the_share_unknown_not_a_guess(root):
     foreign = dict(type='reconcile', at='10:00:00', ok=False, problems=['FOREIGN_ORDER'])
     result = share(root, session(), planned(), *order(1), foreign, *END)
