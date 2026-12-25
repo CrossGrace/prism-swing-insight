@@ -41,6 +41,13 @@
 - 연구 화면의 'Policy Lab · 나란히 돌리는 정책'은 `/gui/lab-view.mjs`가 그리고 `GET /api/gui/v1/policy-lab?ticker=<6자리>`만 읽습니다. 저장소가 없으면 한 줄로 알리고 나머지 화면은 그대로입니다. 설명은 `docs/SWING_POLICY_CLI_ko.md`에 있습니다.
 - 사설 프록시의 허용 주소에 이 두 경로가 있어야 합니다. `/gui/lab-view.mjs`가 빠지면 사설 주소에서 화면 전체가 열리지 않습니다.
 
+## 정책 비교 리포트 · 2026-12-25
+
+- 주소는 `/#/policy-report`이고 연구 화면 맨 위의 '정책 비교 리포트'에서 들어갑니다. 메뉴에서는 연구가 켜집니다. 저장된 글과 숫자만 보여 주며 조회 API를 읽지 않습니다.
+- 화면은 `/gui/report-view.mjs`, 그림은 `/gui/report-charts.mjs`, 숫자는 `/gui/report-data.mjs`, 주장이 담긴 글은 `/gui/report-text.mjs`, 모양은 `/gui/report.css`입니다. 연구 건수는 `/gui/research-notes.mjs`에서 셉니다. 화면 파일에는 숫자를 적지 않습니다.
+- 사설 프록시의 허용 주소에 이 다섯 파일이 있어야 합니다. `report.css`는 이 화면을 열 때만 받고, 나머지는 다른 화면 파일처럼 첫 화면 뒤에 받습니다.
+- 숫자나 글을 고칠 때는 두 파일의 기준일(`asOf`)을 함께 고칩니다. 화면 검사는 `node --test tests/gui-policy-report.test.mjs tests/gui-report-charts.test.mjs`입니다.
+
 ## 화면 회귀 검사
 
 - `python3 tools/verify_gui_bookmarks.py`는 격리된 SQLite와 임시 포트에서 모바일 터치·PC 클릭, 과거 주소·저장 실행·V3 보고서, 예전 탭 주소의 이동과 GET 전용 통신을 확인합니다. 공유 Stage 검증과 분리합니다.
