@@ -172,6 +172,20 @@ def backup_inputs(tmp_path, monkeypatch):
     return state
 
 
+def test_backup_takes_the_policy_store_when_it_exists(backup_inputs, tmp_path):
+    file = backup_inputs/'prism-swing-policy/policy.sqlite3'
+    file.parent.mkdir(mode=0o700)
+    with sqlite3.connect(file) as db:
+        db.execute('CREATE TABLE lab(id)')
+        db.execute("INSERT INTO lab VALUES ('R5F')")
+    root = tmp_path/'private'
+    w.backup(root)
+    snapshot, = root.iterdir()
+    assert w.verified_backup(snapshot) and 'policy.sqlite' in w.read(snapshot/'manifest.json')
+    with sqlite3.connect(snapshot/'policy.sqlite') as db:
+        assert db.execute('SELECT * FROM lab').fetchall() == [('R5F',)]
+
+
 def test_extended_backup_round_trip(backup_inputs, tmp_path):
     state = backup_inputs
     root = tmp_path/'private'
@@ -210,20 +224,6 @@ def test_backup_takes_the_later_stores_when_they_exist(backup_inputs, tmp_path, 
     assert w.verified_backup(snapshot) and name+'.sqlite' in w.read(snapshot/'manifest.json')
     with sqlite3.connect(snapshot/(name+'.sqlite')) as db:
         assert db.execute('SELECT * FROM filings').fetchall() == [('20261116001175',)]
-
-
-def test_backup_takes_the_policy_store_when_it_exists(backup_inputs, tmp_path):
-    file = backup_inputs/'prism-swing-policy/policy.sqlite3'
-    file.parent.mkdir(mode=0o700)
-    with sqlite3.connect(file) as db:
-        db.execute('CREATE TABLE lab(id)')
-        db.execute("INSERT INTO lab VALUES ('R5F')")
-    root = tmp_path/'private'
-    w.backup(root)
-    snapshot, = root.iterdir()
-    assert w.verified_backup(snapshot) and 'policy.sqlite' in w.read(snapshot/'manifest.json')
-    with sqlite3.connect(snapshot/'policy.sqlite') as db:
-        assert db.execute('SELECT * FROM lab').fetchall() == [('R5F',)]
 
 
 @pytest.mark.parametrize('mode', ['missing', 'symlink', 'torn', 'busy', 'wrongdb', 'incomplete'])

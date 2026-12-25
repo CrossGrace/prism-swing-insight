@@ -25,8 +25,11 @@ REPLAY = HOME.parent/'prism-pointb-pattern-20261219'/'loops'
 REGISTRY = HOME/'symbols.json'
 LEGACY_FILES = frozenset({'prices.sqlite', 'legacy.sqlite', 'reference.sqlite', 'records.tar.gz'})
 BACKUP_FILES = LEGACY_FILES | {'ledger.tar.gz', 'flows.sqlite', 'minutes.sqlite'}
-# Stores of DB1 that exist only after the first run of their collector, and the policies of tools.swing_policy.
-LATER_FILES = frozenset(name+'.sqlite' for name in [*BORN, 'policy'])
+# Stores of DB1 that exist only after the first run of their collector.
+LATER_FILES = frozenset(name+'.sqlite' for name in BORN)
+
+# The policies of tools.swing_policy and their paper results. The store is not part of DB1.
+LATER_FILES |= {'policy.sqlite'}
 
 
 def read(path):
