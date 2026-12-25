@@ -1,4 +1,4 @@
-"""Every swing-policy-v2 ladder on the same minute bars, once a day after the close.
+"""Every ladder policy (swing-policy-v2 and v3) on the same minute bars, once a day after the close.
 
 Reads DB1 and the saved morning plans, writes only the policy store. No network, broker, model or order module.
 One row per policy, symbol and day. A row is never changed: a revised price adds a revision and the old one stays.
@@ -132,6 +132,8 @@ def ladder(rules, average, saved=None):
         plan['hold'] = rules['holdDays']
     if rules['stopMultiple']:
         plan.update(stop=min(15, max(2, average*rules['stopMultiple'])), stopFrom=rules['stopFrom'])
+    if rules.get('holdWinnersUntil'):       # winners run: whatever an AI plan says about profit taking or the open is left out
+        plan.update(targets=[], exitAt='close', holdWinnersUntil=rules['holdWinnersUntil'])
     return dict(plan, sixthIsStop=True) if rules['sixthIsStop'] else plan
 
 

@@ -6,7 +6,7 @@ import sqlite3
 import stat
 
 from mi_service.store import decode, digest, encode, now
-from .contract import Failure, require
+from .contract import LADDERS, Failure, require
 
 
 @contextmanager
@@ -66,14 +66,14 @@ def lookup(db, key):
     return dict(policy=decode(row[0]), grade=grade, replay=decode(run), fixed=key == 'R4')
 
 
-LAB, MOST = 'swing-policy-v2', 6
+MOST = 10       # a phone page and one evening run still have room for this many
 
 
 def lab_policies(db):
     """[(policy, registered at)] of the ladders that run side by side."""
     return [(policy, at) for body, at in db.execute(
         'SELECT body,(SELECT min(at) FROM runs r WHERE r.id=p.id) FROM policies p ORDER BY rowid')
-        if (policy := decode(body))['contract'] == LAB]
+        if (policy := decode(body))['contract'] in LADDERS]
 
 
 def register(db, policy, compute, busy):
@@ -86,8 +86,8 @@ def register(db, policy, compute, busy):
     parent = policy['parent']
     if parent:
         require(lookup(db, parent), 6, '바탕 정책을 먼저 등록하십시오.')
-    if policy['contract'] == LAB:
-        require(len(lab_policies(db)) < MOST, 4, '나란히 돌리는 정책은 6개까지입니다.')
+    if policy['contract'] in LADDERS:
+        require(len(lab_policies(db)) < MOST, 4, f'나란히 돌리는 정책은 {MOST}개까지입니다.')
         grade, run = '모의 전용', None
     elif policy['rules']['dips'] is not None or policy['rules']['maxHoldDays'] != 3:
         grade, run = '엔진 미지원', None

@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {mkdtemp,mkdir,rm,writeFile} from 'node:fs/promises';
+import {mkdtemp,mkdir,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {documentStub,globals,page,settle} from './fixtures/fake-dom.mjs';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
 import {policyLab} from '../server/handlers/policy-lab.mjs';
-import {headline,renderLab} from '../dashboard/swing/gui/lab-view.mjs';
+import {headline,renderLab,winnersLine} from '../dashboard/swing/gui/lab-view.mjs';
 import {calculate} from '../tools/selected_paper.mjs';
 
 const now=Date.parse('2026-12-29T18:00:00+09:00'), at='2026-12-25T03:00:00.000000+00:00';
@@ -166,6 +166,26 @@ test('both R6 candidates are named as candidates and days without a plan are cou
   const text=(await draw(t,body)).textContent;
   assert.match(text,/R6 후보 · 계산식 \(R6F\)/);
   assert.match(text,/R6 후보 · AI 간격 \(R6A\)\s*등록 뒤 계산 전 · 참고 거래 없음.*3일 · 26\.12\.22 ~ 26\.12\.24 · 계획이나 자료가 없어 쉰 날 2일/s);
+});
+
+test('the three R7 candidates are named as candidates and explain how long a winner stays',async t=>{
+  const root=await store(t,[['R5','ai',['010060']],['R5F','range',all]],[]), db=new DatabaseSync(join(root,'../prism-swing-policy/policy.sqlite3'));
+  for(const id of ['R7F','R7F-MA200','R7A']) {
+    const body=await readFile(new URL('../tools/swing_policy/candidates/'+id+'.json',import.meta.url),'utf8');
+    db.prepare('INSERT INTO policies VALUES(?,?)').run(id,body);
+    db.prepare('INSERT INTO runs VALUES(?,?)').run(id,at);
+  }
+  db.close();
+  const {body}=await ask(root,'010060');
+  assert.deepEqual(body.policies.map(p=>[p.id,p.winners]),[['R5',null],['R5F',null],...['R7F','R7F-MA200','R7A'].map(id=>[id,{from:10,until:40}])]);
+  const content=await draw(t,body), cards=content.all().filter(el=>el.className==='lab-policy');
+  assert.deepEqual(cards.slice(2).map(el=>[el.children[0].children[0].textContent,el.open]),[['R7 후보 · 계산식 (R7F)',false],
+    ['R7 후보 · 계산식 · 200일 평균 위에서만 (R7F-MA200)',false],['R7 후보 · AI 간격 (R7A)',false]]);
+  const line='‘이긴 거래는 마흔째 거래일까지’는 열째 거래일부터 날마다 마감 직전에 보아, 지금 팔면 비용을 빼고도 이익일 때는 들고 가고 아니면 모두 팔며, 마흔째 거래일에는 이익이어도 모두 판다는 뜻입니다.';
+  for(const [i,card] of cards.entries()) assert.equal(card.textContent.includes(line),i>1);
+  for(const card of cards.slice(2)) assert.match(card.textContent,/강화한 분할매수 후보이며 아직 정하지 않았습니다\./);
+  assert.match(winnersLine({from:null,until:30}),/^‘이긴 거래는 30번째 거래일까지’는 보유 기간의 마지막 날부터/);
+  assert.deepEqual((await ask(root,'005930')).body.policies.map(p=>p.id),['R5F','R7F','R7F-MA200']);
 });
 
 test('no trades, no days, no store and a failed read are four different texts',async t=>{
