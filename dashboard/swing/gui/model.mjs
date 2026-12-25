@@ -363,14 +363,14 @@ function quoteView(feed,now,inSession,resting,opens) {
   const rate=Number.isFinite(feed.changePct)?' · 전날 종가 대비 '+num(feed.changePct,'%',true):'';
   if(closingTrade(feed,now))return {value:money(price),price,tone:'',current:false,
     note:'장 마감 · 마지막 체결 '+kstTime(Date.parse(tradeAt)).clock+rate};
-  if(waitingForClose(feed,now))return {value:'마감 동시호가',tone:'',current:false,
+  if(waitingForClose(feed,now))return {value:'마감 동시호가',tone:'',current:false,idle:true,
     note:'호가 수신 '+stampText(feed.bookAt,now)+' · '+(feed.vi==null?'VI 미확인 · ':'')+last};
   if(inSession&&closingCall(feed,now))return {value:'마감 시세 확인 필요',tone:'warn',current:false,
     note:(feed.halted?'거래 정지 중':feed.vi?'VI 발동 중':'호가 또는 연결 확인 필요')+' · '+last};
   // Trades start with the opening. Before it a live connection without a price is how every morning looks.
   const session=feed.session, lagging=now-Date.parse(feed.at)>15000;
   if(connected===true && !price && !lagging && session?.date===kstTime(now).day && kstTime(now).clock<session.open)
-    return {value:'개장 전',tone:'',current:false,note:'시세 연결 정상 · 가격은 '+session.open+'에 장이 열리면 나옵니다.'};
+    return {value:'개장 전',tone:'',current:false,idle:true,note:'시세 연결 정상 · 가격은 '+session.open+'에 장이 열리면 나옵니다.'};
   // No collector runs on a closed day or before the morning start. The last trade is the price to know then.
   const early=connected===false && kstTime(Date.parse(feed.at)).day<kstTime(now).day && beforeStart('feed',now,opens);
   if((resting || early) && price && lastAt) return {value:money(price),price,tone:'',current:false,
@@ -516,11 +516,10 @@ export function liveView(run,now) {
   if(s.mode!=='HALTED' && s.halt) warnings.push('정지 기록이 있는데 상태는 '+modes[s.mode]+'으로 적혀 있습니다.');
   if(!['r4','r5','r6','r7','one-share-test'].includes(s.policy)) warnings.push('정책이 R4, R5, R6, R7 중 하나로 확인되지 않습니다.');
   const {position:p,pnl,limits}=s;
-  // No trade for ten minutes is how every closing auction looks. The executor counts no open profit then.
-  if(p.held && inSession && !quote.current) {
-    if(quote.tone) warnings.push('현재 시세를 확인할 수 없어 평가손익이 지금과 다를 수 있습니다.');
-    else view.notes.push('마감 동시호가에는 체결이 없어 '+hours.close+'까지 평가손익을 계산하지 않습니다.');
-  }
+  // No trade for ten minutes is how every closing auction looks, and there is none before the opening. The executor values no share then.
+  const idle=p.held && fresh && quote.idle===true, later=v=>idle && v===null;
+  if(idle) view.notes.push((inSession?'마감 동시호가에는 체결이 없어 '+hours.close:'장이 열리기 전이라 '+hours.open)+'까지 평가손익을 계산하지 않습니다.');
+  else if(p.held && inSession && !quote.current && quote.tone) warnings.push('현재 시세를 확인할 수 없어 평가손익이 지금과 다를 수 있습니다.');
 
   if(s.lastReconcile.ok===false) warnings.push('마지막 잔고 대조가 맞지 않습니다. 보유 수량이 실제와 다를 수 있습니다.');
 
@@ -548,9 +547,10 @@ export function liveView(run,now) {
   }
   const sign=n=>n===null?'warn':n<0?'loss':n>0?'gain':'';
   const lastDay=dayText(s.date).slice(0,5);
-  tile(resting?lastDay+' 손익':'오늘 손익',change(pnl.day),'',sign(pnl.day));
+  tile(resting?lastDay+' 손익':'오늘 손익',later(pnl.day)?'계산 전':change(pnl.day),'',later(pnl.day)?'':sign(pnl.day));
   // Without open shares the realized part is the whole, so it is not written twice.
-  tile('누적 손익',change(pnl.total),p.held===false && pnl.unrealized===0 && pnl.realized===pnl.total?'':'실현 '+change(pnl.realized)+' · 평가 '+change(pnl.unrealized),sign(pnl.total));
+  tile('누적 손익',later(pnl.total)?'계산 전':change(pnl.total),p.held===false && pnl.unrealized===0 && pnl.realized===pnl.total?'':
+    '실현 '+change(pnl.realized)+(later(pnl.unrealized)?'':' · 평가 '+change(pnl.unrealized)),later(pnl.total)?'':sign(pnl.total));
 
   for(const [key,label,result] of [['day','하루 손실 한도','여기에 닿으면 그날은 새로 사지 않습니다.'],['total','누적 손실 한도','여기에 닿으면 가진 주식을 모두 파는 주문을 내고 멈춥니다.']]) {
     // The cumulative limit is based on the first approved capital, not today's cap.
@@ -559,6 +559,10 @@ export function liveView(run,now) {
     const used=pnl[key]===null?null:Math.max(0,-pnl[key]);
     const left=limit===null || used===null?null:Math.max(0,limit-used);
     const ratio=left===null?null:Math.min(1,used/limit);
+    if(limit!==null && later(pnl[key])) {
+      view.limits.push({label:prefix+label,ratio,tone:'wait',value:'계산 전',text:'한도 '+money(limit)+' ·',result});
+      continue;
+    }
     view.limits.push({label:prefix+label,left:money(left),ratio,tone:ratio===null?'warn':ratio>=1?'bad':ratio>=.7?'warn':'',
       // With nothing lost the limit and the rest are the same number, so it stands there once.
       value:left===null?'남은 금액 '+unknown:used===0?money(limit):money(left)+' 남음',

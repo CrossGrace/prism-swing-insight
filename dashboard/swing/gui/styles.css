@@ -285,6 +285,7 @@ button.header-status { display:flex; align-items:center; gap:9px; min-width:0; m
 .run-limits small { grid-column:1/-1; }
 .run-meter { grid-column:1/-1; height:10px; border-radius:4px; background:#d3e6dc; overflow:hidden; }
 .run-meter i { display:block; height:100%; min-width:2px; border-radius:0 4px 4px 0; background:var(--green); }
+[data-tone=wait] > .run-meter { background:#e4e8e5; }
 [data-tone=warn] > .run-meter { background:#f1e3c4; }
 [data-tone=warn] > .run-meter i { background:#b0741a; }
 [data-tone=bad] > .run-meter { background:#f0d5d2; }

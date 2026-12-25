@@ -1436,6 +1436,36 @@ test('a sale in the closing auction explains its low price, and a sale is not to
   assert.match((await shown('16:21:00',session)).view.orders[0].note,/16:30에 정해지는/);
 });
 
+test('without a trade yet the profit waits, and only then',async t=>{
+  const {save,load,at}=await planFiles(t);
+  const session={date:today,open:'09:00',continuousEnd:'15:20',close:'15:30'}, none={price:null,changePct:null,receivedAt:null,tradeAt:null};
+  const call={bid1:189900,ask1:190000,bidQty1:5,askQty1:5,receivedAt:kst('15:19:58'),tradeAt:kst('15:19:58')};
+  const shown=async(clock,quote,{change={},held=position,pnl={realized:0,unrealized:null,day:null,total:null}}={})=>{
+    at(clock);
+    await save(live({at:kst(clock),position:held,pnl,lastReconcile:{ok:true,at:kst(clock)}}),preflight(),feed({session,at:kst(clock),...change},{bookAt:kst(clock),...quote}));
+    const {view}=await load(), tile=name=>view.tiles.find(x=>x.label===name);
+    return {notes:view.notes.join(),today:tile('오늘 손익'),total:tile('누적 손익'),limits:view.limits,warnings:view.warnings.join()};
+  };
+  for(const [clock,quote,why] of [['08:55:00',none,/장이 열리기 전이라 09:00까지 평가손익을 계산하지 않습니다\./],['15:24:00',call,/마감 동시호가에는 체결이 없어 15:30까지/]]) {
+    const {notes,today,total,limits,warnings}=await shown(clock,quote);
+    assert.match(notes,why);
+    assert.deepEqual([today.value,today.tone,total.value,total.tone,total.note],['계산 전','','계산 전','','실현 0원']);
+    assert.deepEqual(limits.map(x=>[x.value,x.tone,x.ratio,x.text]),[['계산 전','wait',null,'한도 350,000원 ·'],['계산 전','wait',null,'한도 700,000원 ·']]);
+    assert.doesNotMatch(warnings,/평가손익/);
+    // Numbers that are there stay, and a limit that cannot be read is still named.
+    const known=await shown(clock,quote,{pnl:{realized:-1000,unrealized:null,day:-1000,total:null}});
+    assert.deepEqual([known.today.value,known.today.tone,known.total.value,known.total.note],['-1,000원','loss','계산 전','실현 -1,000원']);
+    assert.deepEqual(known.limits.map(x=>x.tone),['','wait']);
+  }
+  // A broken line before the opening, the open market, and an account without shares keep the plain "unknown".
+  for(const [clock,quote,more] of [['08:55:00',none,{change:{connected:false}}],['10:00:00',none],['08:55:00',none,{held:null}]]) {
+    const {notes,today,total,limits}=await shown(clock,quote,more);
+    assert.doesNotMatch(notes,/계산하지 않습니다/);
+    assert.deepEqual([today.value,today.tone,total.value,total.tone],['확인 안 됨','warn','확인 안 됨','warn']);
+    assert.ok(limits.every(x=>x.tone==='warn' && x.value==='남은 금액 확인 안 됨'));
+  }
+});
+
 test('a normal closing auction is no alarm for shares in hand, a silent feed stays one',async t=>{
   const {save,load,at}=await planFiles(t);
   const session={date:today,open:'09:00',continuousEnd:'15:20',close:'15:30'};
