@@ -273,7 +273,7 @@ const paperStates={MISSING:'갱신 보류',UNKNOWN:'갱신 미확인'};
 function renderSymbols({add,panel},first) {
   const box=panel('관심종목');
   box.className='symbol-list';
-  const body=add(box,'div'), note=add(box,'small','최근 60거래일 일봉 종가(시간외 거래가 섞일 수 있음)와 모의투자 누적 수익률입니다. →는 정책을 바꾼 뒤에도 이어 계산했다는 뜻입니다.');
+  const body=add(box,'div'), note=add(box,'small','등락은 전날 정규장 종가와 비교한 값입니다. 그림은 최근 60거래일 일봉이고 시간외 거래가 섞일 수 있습니다. 모의는 누적 수익률이며, →는 정책을 바꾼 뒤에도 이어 계산했다는 뜻입니다.');
   let run=first, labels=[];
   const update=next=>{ run=next; for(const [el,ticker] of labels) el.textContent=executionLabel(ticker,run); };
   function draw({items}) {
@@ -288,7 +288,7 @@ function renderSymbols({add,panel},first) {
       add(name,'b',row.name);
       labels.push([add(name,'small',executionLabel(row.ticker,run)),row.ticker]);
       const price=add(link,'span',null,'symbol-price');
-      add(price,'b',won(row.close));
+      add(price,'b',won(row.regular??row.close));
       const tone=row.change>0?'is-up':row.change<0?'is-down':'';
       add(price,'small',row.change===null?'등락 미확인':signed(row.change),tone);
       const chart=add(link,'span',null,'symbol-line');
@@ -298,9 +298,10 @@ function renderSymbols({add,panel},first) {
       }
       const paper=add(link,'span',null,'symbol-paper'), p=row.paper;
       add(paper,'b',p?'모의 '+lineName(p.policies??[p.policy])+' '+(p.net===null?'수익률 미확인':signed(p.net)):'모의투자 기록 없음');
-      add(paper,'small',[row.date?row.date.slice(5).replace('-','/')+(row.regular?'':' 종가'):'종가 미확인',
+      add(paper,'small',[row.date?row.date.slice(5).replace('-','/')+(row.regular?' 정규장 종가':' 종가'):'종가 미확인',
         p?.start && '모의 '+p.start.slice(5).replace('-','/')+' 시작'].filter(Boolean).join(' · '));
-      if(row.regular) add(link,'small','가격은 시간외 거래 포함 · 정규장 종가 '+won(row.regular),'symbol-note');
+      const notes=[row.regular && '시간외 포함 마지막 가격 '+won(row.close),row.basis==='bars' && '전날 정규장 종가가 없어 앞 일봉과 비교'].filter(Boolean);
+      if(notes.length) add(link,'small',notes.join(' · '),'symbol-note');
       const issues=[{collect:'최근 시세 수집에 실패했습니다. 이전 저장값입니다.',missing:'저장된 시세를 읽지 못했습니다.'}[row.error],
         p?.noPlan?'모의: 장전 판단 누락':p && paperStates[p.status] && '모의: '+paperStates[p.status]].filter(Boolean);
       if(issues.length) add(link,'small',issues.join(' · '),'mi-warning');

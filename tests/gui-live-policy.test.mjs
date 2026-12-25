@@ -754,6 +754,45 @@ test('a stop of the buys says why and what to do, a normal one stays calm, and a
   assert.match((await card({buyBlocks:['TOTAL_LOSS'],position,limits:{dayLoss:350000,totalLoss:700000,hit:'TOTAL'}})).mode.text,/^더는 새로 사지 않습니다\. 가진 주식을 모두 파는/);
 });
 
+test('a reader without amounts hears why buying stopped, and gets fixed words only',async t=>{
+  const {env,save,read}=liveFiles(t);
+  t.mock.method(Date,'now',()=>now);
+  const words=new Set(('NOT_ARMED PREFLIGHT SYSTEM APPROVAL_ERROR UNTRACKED_FILES DECISION DAY_LOSS TOTAL_LOSS EXECUTOR_ERROR REVIEWED '+
+    'DATE BUY_REJECTED FOREIGN_ORDER HOURS PNL_UNKNOWN PRIVATE UNKNOWN').split(' '));
+  const seen=async(change,trusted=false)=>{
+    await save(live({position:{qty:7319,avg:187654,stage:2,stopPrice:176543,day:3},pnl:{realized:-81234,unrealized:-91234,day:-172468,total:-172468},
+      openOrders:[{side:'buy',stage:3,limit:165432,qty:6417,filled:0,state:'OPEN'}],...change}),preflight(),feed());
+    const body={view:'live-status',live:{items:[]}};
+    await attachLive(body,env,trusted);
+    const run=JSON.parse(JSON.stringify(body.live.run));
+    if(!trusted) {
+      // The account part has no number at all: every value is a fixed word, a date, a time or a yes or no.
+      const {buyBlocks,halt,...rest}=run.status;
+      assert.deepEqual(Object.keys(rest).sort(),['armed','at','date','mode','policy','practiceHalt','state']);
+      assert.ok(Object.values(rest).every(v=>typeof v!=='number'));
+      assert.ok(buyBlocks===null || buyBlocks.every(k=>words.has(k)),String(buyBlocks));
+      assert.doesNotMatch(JSON.stringify(run),/7319|187654|176543|81234|91234|172468|165432|6417|350000|700000|0001234567/);
+    }
+    return {run,view:liveView(run,now)};
+  };
+  for(const [codes,text,why] of [[[],/주문할 수 있는 상태/],[['HOURS','DECISION'],/주문할 수 있는 상태/],
+    [['FOREIGN_ORDER'],/^새 매수를 멈췄습니다\.$/,/프로그램이 내지 않은 주문/],[['DAY_LOSS'],/^하루 손실 한도에 닿아/],[['DAY_LOSS','TOTAL_LOSS'],/^누적 손실 한도에 닿아/],
+    [undefined,/확인이 필요합니다\.$/,/기록이 없어 확인하지 못했습니다/],[['0001234567','매수 6417주',165432],/^새 매수를 멈췄습니다\.$/,/이 화면이 모르는 것/],
+    [['REVIEWED'],/정지를 확인하고 푼 날/]]) {
+    const {view}=await seen({buyBlocks:codes});
+    assert.match(view.mode.text,text,String(codes));
+    if(why) assert.match(view.warnings.join('\n'),why); else assert.deepEqual(view.warnings,[]);
+    if(!/주문할 수/.test(text.source)) assert.doesNotMatch(view.mode.text+view.next.text+view.plan?.buying,/주문할 수 있는|매수 주문을 냅니다|true/);
+  }
+  // Selling and sold out tell of held shares, so this reader learns only that buying has stopped.
+  for(const code of ['SELLING','EXITED']) {
+    const {run,view}=await seen({buyBlocks:[code]});
+    assert.deepEqual(run.status.buyBlocks,['PRIVATE']);
+    assert.match(view.mode.text,/^지금은 새로 사지 않습니다\. 이유는 PC의 로컬 화면에서/);
+    assert.match((await seen({buyBlocks:[code]},true)).view.mode.text,/파는 중|모두 팔아/);
+  }
+});
+
 test('shares left after a decided sale are a warning, also the next morning, and an old record without the field says nothing',async t=>{
   const {save,read}=liveFiles(t);
   const left=view=>view.warnings.filter(w=>w.includes('마감까지 다 팔리지 않았습니다'));

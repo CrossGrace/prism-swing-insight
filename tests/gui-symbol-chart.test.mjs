@@ -377,6 +377,8 @@ test('the page asks with GET only, keeps the filter in the address and shows the
   assert.ok(p.asked.every(([url,method])=>method==='GET' && url.startsWith('/api/gui/v1/')));
   assert.match(p.text(),/마지막 가격\(시간외 포함\) · 20:00 저장/);
   assert.match(p.text(),/최근 거래일.*-1\.00%.*-10.*미확인.*2건/s);
+  const closed=await open(t,'price',{'symbol-chart':{...answer,last:{regular:1290,change:-1.5,basis:'regular'}},'symbol-days':days});
+  assert.match(closed.text(),/1,290원.*-1\.50%.*정규장 종가 · 전날 정규장 종가 대비 · 시간외 포함 [\d,]+원 · 20:00 저장/s);
   assert.match(p.text(),/수급, 실적, 공시를 읽지 못했습니다/);
   assert.match(p.text(),/저장된 분봉이 없어/);
   p.button('모의투자').onclick();

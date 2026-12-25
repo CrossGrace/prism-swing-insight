@@ -76,7 +76,7 @@ function when(at) {
 // A run of a minute or more shows when it ended as well.
 const span = run => when(run.at)+(run.end && run.end.slice(0,16)>run.at.slice(0,16) ? '~'+run.end.slice(11,16) : '');
 function lastText(job) {
-  if (job.state==='running') return when(job.at)+'부터 실행 중입니다';
+  if (job.state==='running') return when(job.at)+(job.idle ? '부터 켜져 있습니다' : '부터 실행 중입니다');
   return job.at ? '마지막 '+span(job) : ['off','absent','skip'].includes(job.state) ? '' : '실행 기록이 없습니다';
 }
 const resting = job => job.rests && job.state!=='running';
@@ -88,7 +88,7 @@ function add(parent,tag,text,className) {
   parent.append(node);
   return node;
 }
-function chip(parent,state) { add(parent,'span',states[state],'chip').dataset.state=state; }
+function chip(parent,state,idle) { add(parent,'span',idle ? '대기 중' : states[state],'chip').dataset.state=state; }
 
 function row(parent,job) {
   const box=add(parent,'details',null,'job'), head=add(box,'summary');
@@ -97,7 +97,7 @@ function row(parent,job) {
   add(head,'time',job.every ?? job.time ?? '—',job.every?'often':'');
   const name=add(head,'span',job.name,'name');
   if (job.order) add(name,'span','실제 주문','money');
-  chip(head,job.state);
+  chip(head,job.state,job.idle);
   add(head,'span',job.purpose,'what');
   if (['fail','warn'].includes(job.state)) add(head,'span',job.reason,'why');
   const parts=[resting(job)?'휴장일이라 쉽니다':'',lastText(job),job.next?'다음 '+when(job.next):''].filter(Boolean);
@@ -132,7 +132,8 @@ function draw() {
   add(today,'h2','오늘 '+dayText(data.day)+(data.open==null?' · 거래일 미확인':data.open?' · 거래일':' · 휴장일'));
   if (data.open==null) add(today,'p','오늘이 거래일인지 확인하지 못했습니다. 현황 화면의 시스템 점검을 확인하십시오.');
   if (data.open===false) add(today,'p','판단, 시세, 주문 작업은 휴장일이라 쉽니다.'+(data.nextDay?' 다음 거래일은 '+dayText(data.nextDay)+'입니다.':''));
-  const running=jobs.filter(j=>j.state==='running' && !j.every);
+  for (const job of jobs.filter(j=>j.idle)) add(today,'p',job.name+': 평일이면 늘 켜 두는 프로그램입니다. 오늘은 받을 시세가 없어 기다리기만 합니다.');
+  const running=jobs.filter(j=>j.state==='running' && !j.every && !j.idle);
   if (running.length) add(today,'p','지금 실행 중: '+running.map(j=>j.name).join(', '));
   const coming=jobs.filter(j=>j.next).sort((a,b)=>a.next.localeCompare(b.next));
   if (coming.length) {

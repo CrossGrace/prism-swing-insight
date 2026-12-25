@@ -1,4 +1,5 @@
 """Read-only local paper board, with no access to API keys or provider payloads."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -95,14 +96,17 @@ def history_row(root, daydir, at, *, show_model=False):
 def summary(root,at,query=enabled):
     today=at.date().isoformat()
     rows=[]
-    for name,scheduled,label,end in TASKS:
+    # Each question starts a Windows program from WSL, about 0.1 seconds. Together they take as long as one.
+    with ThreadPoolExecutor(len(TASKS)) as pool:
+        switched=list(pool.map(query,[name for name,*_ in TASKS]))
+    for (name,scheduled,label,end),on in zip(TASKS,switched):
         rec=load(root/'status'/today/(name+'.json'))
         state=rec.get('status')
         if not state:
             state='CLOSED' if at.weekday()>=5 else 'PENDING' if at.strftime('%H:%M')<scheduled else 'MISSING'
         if state in ('RUNNING','MISSING') and (at.hour,at.minute)>=(8,end):
             state='OVERDUE'
-        rows.append(dict(task=name,name=label,time=scheduled,enabled=query(name),status=state,
+        rows.append(dict(task=name,name=label,time=scheduled,enabled=on,status=state,
             started=local(rec.get('start')),ended=local(rec.get('end')),error=rec.get('error')))
     plan=load(root/'sessions'/today/'plan.json')
     details={}

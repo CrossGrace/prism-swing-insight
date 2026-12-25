@@ -122,6 +122,7 @@ async def snapshot(ticker: str, view: View, section: str = "", offset: int = 0,
                    as_of: str = "") -> dict[str, Any]:
     """Saved data only. live-status: mock account, account.now, account.fills, account.daily, series.
     OCI (010060) live-status: live.run for the restricted run, preflight and feed.
+    live.run.status.buyBlocks names why new buys are stopped. null or absent means unknown, not open.
     live-policy/paper-policy: runs and ledgers (optional run UUID or paper day YYYY-MM-DD).
     agentic-decision: decisions. market-intelligence: mi.current, mi.previous, mi.chart,
     optional day, UTC as_of, series and source offsets (chart multiple of 100).

@@ -147,9 +147,10 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
     }
     return box;
   }
-  function table(parent,label,columns,rows) {
+  function table(parent,label,columns,rows,cls) {
     const el=add(add(parent,'div',null,'sym-table'),'table');
     el.setAttribute('aria-label',label);
+    if(cls) el.className=cls;
     const top=add(add(el,'thead'),'tr'), lines=add(el,'tbody');
     for(const name of columns) add(top,'th',name).setAttribute('scope','col');
     for(const [first,...cells] of rows) {
@@ -276,9 +277,9 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
     const move=n=>[signed(n??NaN),tone(n)], shares=n=>Number.isFinite(n)?[(n>0?'+':'')+n.toLocaleString('ko-KR'),tone(n)]:missing;
     table(box,'최근 거래일',['날짜','종가','등락','거래량','외국인','기관','코스피','공시'],rows.slice(0,count).map(d=>
       [short(d.date),text(d.price?.close),move(d.price?.change),text(d.price?.volume),shares(d.flow?.foreign),shares(d.flow?.institution),
-        move(d.kospi?.change),text(d.filings?.count,'건')]));
+        move(d.kospi?.change),text(d.filings?.count,'건')]),'day-pairs');
     if(rows.length>count) button(box,'이전 거래일 더 보기',()=>dayTable(box,count+20));
-    add(box,'small','외국인과 기관은 순매수 수량(주)이며 나중에 정정될 수 있습니다.'+
+    add(box,'small','종가는 정규장 기준입니다. 위 차트의 등락은 일봉끼리 비교한 값이라 시간외 거래가 섞일 수 있습니다. 외국인과 기관은 순매수 수량(주)이며 나중에 정정될 수 있습니다.'+
       (summary.sealed.length?' 연구 검증용으로 따로 둔 '+summary.sealed.map(r=>r.join('~')).join(', ')+' 기간은 이 표에 없습니다.':''));
   }
   function flowNow(f) {
@@ -540,11 +541,12 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
     account=null;
     const folds=new Set([...panel.querySelectorAll?.('details[open] > summary')??[]].map(el=>el.textContent));
     panel.replaceChildren();
-    const last=body.daily.at(-1), before=body.daily.at(-2), change=last && before?100*(last.close/before.close-1):null;
+    const last=body.daily.at(-1), {regular=null,change=null,basis=null}=body.last??{};
     quote.replaceChildren();
-    add(quote,'strong',last?won(last.close):'시세 '+missing);
+    add(quote,'strong',last?won(regular??last.close):'시세 '+missing);
     if(change!==null) add(quote,'b',signed(change),tone(change));
-    if(last) add(quote,'small',short(last.date)+' 마지막 가격(시간외 포함) · '+(kst(body.asOf)?.slice(0,10)===last.date?kst(body.asOf).slice(11):stamp(body.asOf))+' 저장');
+    if(last) add(quote,'small',short(last.date)+(regular?' 정규장 종가':' 마지막 가격(시간외 포함)')+
+      (basis==='regular'?' · 전날 정규장 종가 대비':basis?' · 앞 일봉 대비':'')+(regular && regular!==last.close?' · 시간외 포함 '+won(last.close):'')+' · '+(kst(body.asOf)?.slice(0,10)===last.date?kst(body.asOf).slice(11):stamp(body.asOf))+' 저장');
     ({price:pricePanel,paper:paperPanel,live:livePanel})[mode]();
     for(const el of panel.querySelectorAll?.('details')??[]) if(folds.has(el.querySelector('summary').textContent)) el.open=true;
   }
