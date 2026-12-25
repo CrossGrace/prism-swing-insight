@@ -429,7 +429,7 @@ button.header-status { display:flex; align-items:center; gap:9px; min-width:0; m
 .chart-plot svg { display:block; width:100%; margin:0; touch-action:pan-y; cursor:crosshair; user-select:none; -webkit-user-select:none; }
 .chart-plot svg text { font:11px system-ui; fill:#52685c; font-variant-numeric:tabular-nums; }
 .chart-plot svg .chart-tag { fill:#fff; font-weight:650; }
-.chart-plot svg .chart-note { fill:#344c99; }
+.chart-plot svg .chart-note { fill:#344c99; stroke:#fff; stroke-width:4px; paint-order:stroke; }
 .chart-plot svg .chart-label { fill:var(--ink); font-weight:600; }
 .chart-plot svg [data-beyond] { paint-order:stroke; stroke:#fff; stroke-width:3.5px; stroke-linejoin:round; }
 .chart-legend { gap:2px 14px; margin-top:6px; color:#42574f; font-size:13px; font-variant-numeric:tabular-nums; }

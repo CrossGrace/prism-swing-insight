@@ -1,4 +1,4 @@
-import {actionNames,holdReturn,holdText,isArchived,paperRuns,policyModelLabel,policyNotice,preferredPaperRuns,riskNames,selectionLoader} from './model.mjs';
+import {actionNames,holdReturn,holdText,isArchived,lineName,paperLine,paperRuns,policyModelLabel,policyNotice,preferredPaperRuns,riskNames,selectionLoader} from './model.mjs';
 import {studies} from './research-notes.mjs';
 
 const unknown='미확인';
@@ -45,8 +45,8 @@ export function policyRows(data) {
 function comparison({add},box,data) {
   const rows=preferredPaperRuns(policyRows(data),data).map(run=>({...run,from:run.prices?.[0]?.date,to:run.prices?.at(-1)?.date,
     last:[Number.isFinite(run.stress)?signed(run.stress):'계산 안 함',tone(run.stress)],tag:isArchived(run.policy)?'과거 기록':''}));
-  const forward=data.forward, item=forward?.items.find(row=>row.policy===forward.policy), book=item?.book;
-  if(forward) add(box,'p','지금 모의로 운용 중: '+forward.policy.toUpperCase()+(book?' · '+short(book.start)+'부터 '+signed(book.net):' · 결과 '+unknown),'research-now');
+  const forward=data.forward, line=paperLine(forward);
+  if(forward) add(box,'p','지금 모의로 운용 중: '+forward.policy.toUpperCase()+(line?' · '+(line.runs.length>1?lineName(line.policies)+' 이어서 ':'')+short(line.start)+'부터 '+signed(line.net):' · 결과 '+unknown),'research-now');
   const w=data.watch;
   for(const [bad,text] of [[w?.s1Status==='UNVERIFIED','S1 원장이 일치하지 않아 S1 결과를 숨겼습니다.'],
     [w?.comparisonStatus==='UNVERIFIED','모델별 비교 자료가 일치하지 않아 추가 결과를 숨겼습니다.'],

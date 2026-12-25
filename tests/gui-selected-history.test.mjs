@@ -72,7 +72,7 @@ test('selected book projects the frozen first session before the next refresh an
   assert.doesNotMatch(JSON.stringify(book),/private|secret|rationale/);
   // The list of symbols and the past decisions repeat the same book, and never its amounts.
   assert.ok(Math.abs(book.days[0].change+.5)<1e-9);
-  assert.deepEqual(await paperSummary(root,ticker),{policy:'r4',status:'MARKED',noPlan:false,net:0,date,start:date});
+  assert.deepEqual(await paperSummary(root,ticker),{policy:'r4',policies:['r4'],status:'MARKED',noPlan:false,net:0,date,start:date});
   assert.deepEqual((await paperDecision(root,ticker)).results,{[date]:{date,policy:'r4',change:book.days[0].change,fills:0}});
   for(const other of ['005930','../']) assert.equal(await paperSummary(root,other),null);
   await put(morning,'plan',{...plan,decisionModel:{...profile,effort:'high'}});
@@ -220,6 +220,23 @@ test('the R5 book is the OCI representative with its own label and never backdat
   assert.deepEqual(shown.missingDecisions,['2026-12-28']);
   assert.deepEqual(shown.days.map(d=>d.modelLabel),['아침 AI 3개 의견 평균',null]);
   assert.equal(shown.start,'2026-12-24');
+  // The list of symbols shows the joined result: the R4 days before 12/24 and then R5.
+  assert.deepEqual(await paperSummary(root,'010060'),{policy:'r5',policies:['r5'],status:'MARKED',noPlan:false,net:0,date:'2026-12-28',start:'2026-12-24'});
+  const before=[{...tape,signals:[],bars:[bar(540,200000),bar(600,178000),bar(919,178000)]},
+    {...tape,date:'2026-12-23',priorCompleteClose:178000,bars:[bar(540,178000),bar(600,199000),bar(919,199000)]}];
+  const earlier=async rows=>{
+    const old=calculate('r4',rows.map(r=>({...r,ids:['PRICE'],answer:{...answer,action:'ALLOW'}})),'010060'), end=rows.at(-1).date;
+    const at={updated:end+'T16:46:00+09:00',asOf:end+'T16:40:00+09:00',policy:'r4'};
+    await put('r4-status',{...meta,...at});
+    await put('r4',{...book,...old,...at,days:old.days.map(d=>({...d,decisionModel:profile})),startedOn:'2026-12-22',date:end,sources:rows.map(r=>r.date)});
+    return old;
+  };
+  const flat=await earlier(before);
+  assert.ok(flat.net>0 && flat.shares===0);
+  assert.deepEqual(await paperSummary(root,'010060'),{policy:'r5',policies:['r4','r5'],status:'MARKED',noPlan:false,net:flat.net,date:'2026-12-28',start:'2026-12-22'});
+  const held=await earlier(before.slice(0,1));
+  assert.ok(held.shares>0);
+  assert.deepEqual((await paperSummary(root,'010060')).policies,['r5']);
   await put('r5',{...book,startedOn:'2026-12-23'});
   assert.equal((await read()).days,undefined);
   await put('r5',{...book,missingDecisions:[]});
