@@ -258,7 +258,7 @@ const run=replayR5(days.map((bars,i)=>({date:'2026-12-2'+(i+1),priorCompleteClos
 console.log(JSON.stringify(run.events.map(e=>[+e.date.slice(-1),e.side,e.price,e.reason??null])));"""
     out = subprocess.run([shutil.which('node'), '--no-warnings', '--input-type=module', '-e', script], text=True, capture_output=True,
                          input=json.dumps(dict(plans=plans, days=bars)))
-    assert out.returncode == 0, out.stderr[-300:]
+    assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
 
 
