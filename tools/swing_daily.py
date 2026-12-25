@@ -116,6 +116,7 @@ def by_hand(folder, rows, opened):
     for e in rows:
         found.append((e['at'], '비상 정지' if e['type'] == 'halt' and e['reason'] == 'KILL_SWITCH' else
                       '정지 확인 입력' if e['type'] == 'reviewed' else
+                      '직접 매매 기록 입력' if e['type'] == 'manual' else
                       '프로그램 밖에서 취소' if e['type'] == 'closed' and e.get('reason') == 'EXTERNAL' else None))
     # A kill switch and a review are in both records.
     return [dict(time=time, step=step) for time, step in sorted({(at[11:16], step) for at, step in found if step})]
@@ -130,18 +131,23 @@ def share(folder, rows, opened):
     cancels = {(e['book'], e['id']) for e in rows if e['type'] == 'cancel_intent'}
     matched = {e['book']: e['ok'] for e in rows if e['type'] == 'reconcile'}      # the last answer of each book
     foreign = any('FOREIGN_ORDER' in e['problems'] for e in rows if e['type'] == 'reconcile')
-    # The ledger notes that somebody else's order rests at the broker, but not how many there were.
-    known = not foreign and bool(matched) and all(ok is True for ok in matched.values())
+    # The ledger notes that somebody else's order rests at the broker or that the holdings do not add up, but not how
+    # many orders there were. Only the fills that the user confirmed afterwards can be counted.
+    others = sum(f['date'] == folder.name for e in rows if e['type'] == 'manual' for f in e['fills'])
+    strange = foreign or any(e['type'] == 'halt' and e['reason'] == 'MISMATCH' for e in rows)
+    known = bool(others or not strange) and bool(matched) and all(ok is True for ok in matched.values())
     hand = by_hand(folder, rows, opened)
     done = len(orders)+len(cancels)
-    if foreign:
+    if known and others:
+        text = f'프로그램이 낸 주문은 {len(orders)}건, 사람이 직접 내서 체결된 주문은 {others}건입니다'
+    elif foreign:
         text = f'프로그램이 낸 주문은 {len(orders)}건입니다. 다른 주문도 있었으나 건수는 기록에 없습니다'
     elif not known:
         text = f'프로그램이 낸 주문은 {len(orders)}건입니다. 다른 주문이 있었는지는 확인하지 못했습니다'
     else:
         text = f'주문 {len(orders)}건을 모두 프로그램이 냈습니다' if orders else '주문 없음'
-    return dict(orders=len(orders), cancels=len(cancels), otherOrders=0 if known else None, hand=hand,
-                percent=100*done//(done+len(hand)) if orders and known else None, summary=text,
+    return dict(orders=len(orders), cancels=len(cancels), otherOrders=others if known else None, hand=hand,
+                percent=100*done//(done+others+len(hand)) if known and (orders or others) else None, summary=text,
                 restarts=kinds['restart'], lateStarts=sum(e['type'] == 'session' and not e['beforeOpen'] for e in rows),
                 unseen=list(UNSEEN))
 

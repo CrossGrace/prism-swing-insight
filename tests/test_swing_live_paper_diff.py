@@ -287,6 +287,14 @@ def test_orders_of_somebody_else_make_the_share_unknown_not_a_guess(root):
     assert result['otherOrders'] is None and result['percent'] is None and '다른 주문도 있었으나' in result['summary']
     result = share(root, session(), planned(), *order(1), dict(type='reconcile', at='15:31:00', ok=False, problems=['POSITION']))
     assert result['otherOrders'] is None and result['percent'] is None and '확인하지 못했습니다' in result['summary']
+    # Holdings that did not add up stay in doubt after the review, until the user has confirmed whose fills they were.
+    halt = [dict(type='halt', at='10:01:00', reason='MISMATCH'), dict(type='reviewed', at='10:30:00', halt=dict(reason='MISMATCH'), qty=0)]
+    assert share(root, session(), planned(), *order(1), *halt, *END)['otherOrders'] is None
+    fills = [dict(date=day, time='095900', side='buy', filled=1, amount=950) for day in (DAY, DAY, '2027-01-04')]
+    typed = dict(type='manual', at='10:29:00', fills=fills, qty=0)
+    result = share(root, session(), planned(), *order(1), foreign, *halt, typed, *END)
+    assert (result['otherOrders'], result['percent'], [h['step'] for h in result['hand']]) == (2, 20, ['직접 매매 기록 입력', '정지 확인 입력'])
+    assert result['summary'] == '프로그램이 낸 주문은 1건, 사람이 직접 내서 체결된 주문은 2건입니다'
     outside = dict(type='closed', at='11:00:00', id='buy-1-09:00:05', state='cancelled', reason='EXTERNAL')
     assert share(root, session(), planned(), *order(1), outside, *END)['hand'] == [dict(time='11:00', step='프로그램 밖에서 취소')]
 
