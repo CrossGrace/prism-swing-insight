@@ -10,6 +10,7 @@ import os
 import re
 import time
 from datetime import date, datetime, timedelta
+from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -59,7 +60,7 @@ def _json_body(request: Request, opener: Callable[..., Any]) -> dict[str, Any]:
             except (OSError, ValueError):
                 code = "UNKNOWN"
         raise KISHTTPError(exc.code, code) from None
-    except (URLError, TimeoutError, OSError):
+    except (URLError, TimeoutError, OSError, HTTPException):     # HTTPException: the body was cut
         raise ValueError("KIS_TRANSPORT_FAILED") from None
     try:
         payload = json.loads(raw.decode("utf-8"))

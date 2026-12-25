@@ -332,6 +332,20 @@ def test_kis_minute_retries_rate_limit_delivered_as_http_500():
     assert sleeps == [61]
 
 
+def test_kis_answer_cut_in_the_middle_is_a_transport_failure():
+    from http.client import IncompleteRead
+    from io import BytesIO
+
+    class Cut(BytesIO):
+        def read(self, *_):
+            raise IncompleteRead(b'{"rt_cd":')
+
+    client = KISMinuteClient(app_key="key", app_secret="secret", access_token="token",
+                             opener=lambda *_, **__: Cut(), request_interval=0)
+    with pytest.raises(ValueError, match="^KIS_TRANSPORT_FAILED$"):
+        client._minute_page("010060", "20260928", "153000")
+
+
 def test_same_day_export_uses_actual_calendar_close():
     from datetime import datetime
     from zoneinfo import ZoneInfo

@@ -1433,9 +1433,9 @@ def report_failure(cfg, clock, policy=None, exc=None):
 
 
 def retryable_inquiry(exc):
-    # The minute client normalizes socket failures to this exact ValueError.
+    # The minute client normalizes socket failures and cut answers to these exact ValueErrors.
     return (isinstance(exc, (OSError, h.KISHTTPError, h.BrokerRejected))
-            or type(exc) is ValueError and exc.args == ('KIS_TRANSPORT_FAILED',))
+            or type(exc) is ValueError and exc.args in (('KIS_TRANSPORT_FAILED',), ('KIS_INVALID_JSON_RESPONSE',)))
 
 
 def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, action='arm'):
