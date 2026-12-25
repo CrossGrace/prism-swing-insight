@@ -576,7 +576,8 @@ def executor(at, trading):
         if 'MA200_UNKNOWN' in data.get('buyBlocks', []):
             found['live.average'] = name+'가 200일 평균을 계산할 자료가 모자라거나 오래돼 오늘은 새로 사지 않습니다. 매도는 계속합니다.'
         if 'REBASED' in data.get('buyBlocks', []):
-            found['live.rebased'] = '오늘 거래소 기준가가 어제 종가와 크게 다릅니다(증자·분할 가능). '+name+'가 새로 사지 않습니다.'
+            found['live.rebased'] = '오늘 거래소 기준가가 어제 종가와 크게 다릅니다(증자·분할 가능). '+name+'가 새로 사지 않습니다.'+(
+                ' 보유 주식의 손익은 실제와 다르게 계산될 수 있으니 증권사 앱에서 확인하십시오.' if (data['position'] or {}).get('qty') else '')
         if trading and 'FOREIGN_ORDER' in data.get('buyBlocks', []):
             found['live.foreign'] = (name+'가 내지 않은 주문이 증권사에 남아 있거나 읽을 수 없어 신규 매수를 멈췄습니다. 보유분 매도는 계속합니다. '
                                      '직접 내신 주문이면 취소하십시오. 체결되면 보유 수량이 달라져 매도까지 멈춥니다.')

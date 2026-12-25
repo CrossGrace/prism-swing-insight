@@ -217,6 +217,21 @@ def test_the_user_is_told_once(world, policy, monkeypatch, tmp_path):
     assert len(sent) == 1 and '기준가' in sent[0]
 
 
+def test_a_holder_is_asked_to_look_at_the_account(world, policy, monkeypatch):
+    """The new shares are not in the balance yet, so the profit of that day can be wrong."""
+    account = world()
+    ex = start(account, None, price=PRIOR, approve=policy, targets=[])
+    for _ in range(2):
+        account.market.tick(ex, 176000)
+    assert ex.s.qty
+    account.close(ex, 176400)
+    ex = start(account, 162000, price=172000, day=NEXT, prior=176400, targets=[])
+    account.market.tick(ex, 172000)
+    monkeypatch.setattr(swing_alert, 'LIVE', account.market.cfg.root)
+    text = swing_alert.executor(account.market.now, False)['live.rebased']
+    assert ex.s.qty and text.startswith('오늘 거래소 기준가가') and text.endswith('증권사 앱에서 확인하십시오.')
+
+
 def test_every_reader_of_the_reasons_knows_the_word(world, policy):
     ex = start(world(), 153000, approve=policy)
     assert set(ex.buy_blocks(600)) <= set(BLOCKS)
