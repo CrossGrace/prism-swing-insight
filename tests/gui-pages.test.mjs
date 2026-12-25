@@ -5,8 +5,7 @@ import {Element,documentStub,globals,page,settle} from './fixtures/fake-dom.mjs'
 import {movedTo} from '../dashboard/swing/gui/model.mjs';
 import {renderStatus,spark} from '../dashboard/swing/gui/watch-view.mjs';
 import {renderDecision} from '../dashboard/swing/gui/oci-view.mjs';
-import {noteNumbers,renderResearch,verdicts} from '../dashboard/swing/gui/research-view.mjs';
-import {studies} from '../dashboard/swing/gui/research-notes.mjs';
+import {renderResearch} from '../dashboard/swing/gui/research-view.mjs';
 
 const today='2026-12-22', kst=time=>today+'T'+time+'+09:00';
 const answer=(change={})=>({state:'ok',name:'Astra high',action:'ALLOW',risk:'MEDIUM',firstDip:3,rationale:'시험용 이유',warning:'시험용 주의',...change});
@@ -272,34 +271,4 @@ test('saved runs of a retired symbol keep an unknown count unknown',async t=>{
   const {content,asked}=await research(t,'010120',{'paper-policy':{runs:[{name:'요약',start:'2026-11-01',end:'2026-11-26',net:3,count:5},{name:'옛 실행',start:null,end:null,net:null,count:null}]}});
   assert.match(content.shown,/요약 · 26\.11\.01 ~ 26\.11\.26 · \+3\.00% · 완료 5건.*옛 실행 · 미확인 ~ 미확인 · 미확인 · 완료 미확인/s);
   assert.deepEqual(asked,['paper-policy']);
-});
-
-test('research notes put the verdict and the conclusion before the numbers and leave gaps out',async t=>{
-  assert.equal(noteNumbers(null),'');
-  assert.equal(noteNumbers({trades:null,winPct:null,avgWinPct:null,avgLossPct:null,payoff:null,cagrPct:null,mddPct:null}),'');
-  assert.equal(noteNumbers({trades:86,winPct:38.4,avgWinPct:null,avgLossPct:-10.7,payoff:null,cagrPct:0,mddPct:49}),'거래 86건 · 승률 38.4% · 평균 손실 -10.7% · 연 수익률 0% · 최대 낙폭 49%');
-  // Nothing has passed the adoption rules, so no badge may say so.
-  assert.equal(verdicts.some(name=>/채택|합격|통과/.test(name)),false);
-  assert.equal(new Set(studies.map(row=>row.id)).size,studies.length);
-  for(const row of studies) {
-    assert.ok(verdicts.includes(row.verdict),row.id);
-    assert.equal(row.conclusion===null,row.verdict==='진행 중',row.id);
-    assert.ok(row.numbers===null || (row.numbers.avgLossPct??-1)<=0 && (row.numbers.mddPct??0)>=0,row.id);
-  }
-  const {content}=await research(t,'005930',{});
-  const log=content.children[2], cards=()=>log.all().filter(el=>el.tag==='article');
-  assert.match(log.shown,/실전에 쓰기로 통과한 방법은 아직 없습니다/);
-  assert.equal(cards().length,5);
-  log.all().find(el=>/나머지 \d+건 보기/.test(el.textContent) && el.tag==='button').onclick();
-  assert.equal(cards().length,studies.length);
-  cards().forEach((card,i)=>{
-    const [head,question,conclusion]=card.children;
-    assert.equal(head.children[0].textContent,studies[i].verdict);
-    assert.equal(question.textContent,studies[i].question);
-    assert.equal(conclusion.textContent,studies[i].conclusion??'아직 결론이 없습니다.');
-    // A high yearly return of a rejected study gets no colour of success.
-    assert.ok(card.all().every(el=>!/is-up/.test(el.className)));
-  });
-  log.all().find(el=>el.textContent.startsWith('탈락 ')).onclick();
-  assert.ok(cards().every(card=>card.attrs['data-verdict']==='탈락'));
 });

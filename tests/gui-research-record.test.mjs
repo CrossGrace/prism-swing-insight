@@ -1,0 +1,196 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {cpSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {documentStub,globals,page,settle} from './fixtures/fake-dom.mjs';
+import {goal,noteNumbers,picturePoints,reached,renderRecord,studyDetail,verdicts} from '../dashboard/swing/gui/research-record.mjs';
+import {falls,lessons} from '../dashboard/swing/gui/research-overview.mjs';
+import {studies} from '../dashboard/swing/gui/research-notes.mjs';
+import {details} from '../dashboard/swing/gui/research-details.mjs';
+import {check} from '../tools/research_notes.mjs';
+
+const none={trades:null,winPct:null,avgWinPct:null,avgLossPct:null,payoff:null,cagrPct:null,mddPct:null};
+const numbers={trades:120,winPct:55.5,avgWinPct:3.1,avgLossPct:-2.9,payoff:1.07,cagrPct:4.2,mddPct:18};
+const note=(change={},more={})=>({id:'N1299-1',date:'2026-12-25',topic:'계좌 운용',verdict:'탈락',question:'시험용 질문입니까?',conclusion:'시험용 결론입니다.',numbers,
+  detail:{tried:'시험해 봤습니다.',data:'시험용 자료입니다.',period:'2021-01 ~ 2026-07-10',why:'기준에 못 미쳤습니다.',meaning:'쓰지 않습니다.',
+    rows:[{name:'지금 방식(비교)',...none,cagrPct:1},{name:'시험한 방법',...numbers}],...more},...change});
+const running=note({id:'N1299-2',verdict:'진행 중',conclusion:null,numbers:none},{data:null,period:null,why:null,meaning:null,rows:[]});
+
+function draw(t,rows=studies) {
+  globals(t,{document:documentStub()});
+  const ui=page(), box=ui.panel('연구 기록');
+  renderRecord(ui,box,rows);
+  const all=tag=>box.all().filter(el=>el.tag===tag), press=text=>all('button').find(el=>el.textContent.startsWith(text));
+  return {box,all,press,cards:()=>all('article'),search:box.all().find(el=>el.tag==='input')};
+}
+
+test('every stored study passes the checker and has its details',()=>{
+  assert.equal(new Set(studies.map(row=>row.id)).size,studies.length);
+  assert.deepEqual(Object.keys(details).sort(),studies.map(row=>row.id).sort());
+  for(const row of studies) assert.deepEqual(check({...row,detail:details[row.id]}),[],row.id);
+  // Newest first, and no badge may say that something passed.
+  assert.ok(studies.every((row,i)=>!i || row.date<=studies[i-1].date));
+  assert.equal(verdicts.some(name=>/채택|합격|통과/.test(name)),false);
+});
+
+test('the checker names every fault of a note and accepts gaps',()=>{
+  assert.deepEqual(check(note()),[]);
+  assert.deepEqual(check(running),[]);
+  assert.deepEqual(check(note({numbers:none},{rows:[]})),[]);
+  const bad=(value,pattern)=>assert.match(check(value).join('\n'),pattern);
+  bad(note({verdict:'합격'}),/verdict: 다음 가운데 하나/);
+  bad(note({extra:1}),/note\.extra: 모르는 항목/);
+  bad(note({numbers:{...numbers,avgLossPct:2.9}}),/numbers\.avgLossPct: .*음수/);
+  bad(note({numbers:{...numbers,mddPct:-18}}),/numbers\.mddPct: .*양수/);
+  bad(note({numbers:{...numbers,winPct:'55.5'}}),/numbers\.winPct: 숫자나 null/);
+  bad(note({numbers:{...numbers,trades:12.5}}),/numbers\.trades: 건수는 정수/);
+  bad(note({question:'Does it work?'}),/question: .*한국어/);
+  bad(note({conclusion:null}),/conclusion/);
+  bad(note({date:'2026-13-40'}),/date/);
+  bad(note({},{why:undefined}),/detail\.why/);
+  bad(note({},{rows:[{name:'시험한 방법',...numbers,sharpe:1}]}),/detail\.rows\[0\]\.sharpe: 모르는 항목/);
+  bad({...running,conclusion:'아직 모릅니다.'},/진행 중인 연구에는 결론/);
+  bad({...running,numbers},/진행 중인 연구에는 숫자/);
+  bad(null,/note/);
+  const {detail,...open}=note();
+  bad(open,/note\.detail: 항목이 없습니다/);
+});
+
+test('the builder adds, replaces and keeps the newest first, and writes nothing when a note is wrong',t=>{
+  const root=mkdtempSync(join(tmpdir(),'research-notes-')), gui='dashboard/swing/gui';
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  mkdirSync(join(root,gui),{recursive:true});
+  mkdirSync(join(root,'tools'));
+  cpSync('tools/research_notes.mjs',join(root,'tools/research_notes.mjs'));
+  for(const name of readdirSync(gui).filter(name=>/^research-(notes|details|overview|record)\.mjs$/.test(name))) cpSync(join(gui,name),join(root,gui,name));
+  const run=(command,...notes)=>spawnSync(process.execPath,['tools/research_notes.mjs',command,...notes.map((value,i)=>{
+    writeFileSync(join(root,i+'.json'),JSON.stringify(value));
+    return i+'.json';
+  })],{cwd:root,encoding:'utf8'});
+  const read=name=>readFileSync(join(root,gui,name),'utf8'), before=read('research-notes.mjs');
+  // Nothing changes when the stored notes are written again.
+  assert.equal(run('add',{...studies[0],detail:details[studies[0].id]}).status,0);
+  assert.equal(read('research-notes.mjs'),before);
+  assert.equal(read('research-details.mjs'),readFileSync(join(gui,'research-details.mjs'),'utf8'));
+
+  const wrong=run('add',note(),{...running,numbers});
+  assert.equal(wrong.status,1);
+  assert.match(wrong.stderr,/아무것도 쓰지 않았습니다/);
+  assert.equal(read('research-notes.mjs'),before);
+
+  const added=run('add',{...running,date:'2027-01-02'});
+  assert.match(added.stdout,/넣음 N1299-2 · 진행 중/);
+  assert.ok(read('research-notes.mjs').indexOf('N1299-2')<read('research-notes.mjs').indexOf(studies[0].id));
+  const replaced=run('add',note({id:'N1299-2',date:'2027-01-02',topic:'새로운 주제'}));
+  assert.match(replaced.stdout,/바꿈 N1299-2 · 탈락/);
+  assert.match(replaced.stderr,/새 주제입니다/);
+  assert.equal(read('research-notes.mjs').split('N1299-2').length,2);
+  assert.match(run('check').stdout,new RegExp((studies.length+1)+'건'));
+});
+
+test('the overview counts the studies and every lesson names its source',t=>{
+  const {box,press,cards}=draw(t), done=studies.filter(row=>row.verdict!=='진행 중');
+  const tiles=box.all().find(el=>el.tag==='dl').textContent;
+  assert.match(tiles,new RegExp('끝난 연구 '+done.length+'건.*통과 0건.*실전 시험 중 1건 R5.*지금 연구 중 '+(studies.length-done.length)+'건','s'));
+  assert.ok(lessons.length<=6);
+  for(const lesson of lessons) for(const id of lesson.ids) assert.ok(done.some(row=>row.id===id),id);
+  // A source opens its study, even when another filter was on.
+  press('신호만 ').onclick();
+  press('N1224-5').onclick();
+  assert.equal(cards().length,done.length);
+  const open=cards().filter(card=>card.querySelector('details').open);
+  assert.equal(open.length,1);
+  assert.match(open[0].textContent,/N1224-5/);
+});
+
+test('topic, verdict and words narrow the list together',t=>{
+  const {box,cards,press,search}=draw(t), done=studies.filter(row=>row.verdict!=='진행 중');
+  assert.equal(cards().length,5);
+  press('나머지 '+(done.length-5)+'건 보기').onclick();
+  assert.equal(cards().length,done.length);
+  cards().forEach((card,i)=>{
+    const [head,question,conclusion]=card.children;
+    assert.equal(head.children[0].textContent,done[i].verdict);
+    assert.equal(question.textContent,done[i].question);
+    assert.equal(conclusion.textContent,done[i].conclusion);
+    // A high yearly return of a rejected study gets no colour of success.
+    assert.ok(card.all().every(el=>!/is-up/.test(el.className)));
+  });
+  const topic='AI 판단', rows=done.filter(row=>row.topic===topic), rejected=rows.filter(row=>row.verdict==='탈락');
+  const tile=box.all().find(el=>el.tag==='button' && el.children[0]?.textContent===topic+' '+rows.length);
+  assert.match(tile.textContent,new RegExp('탈락 '+rejected.length));
+  tile.onclick();
+  assert.equal(tile.attrs['aria-pressed'],'true');
+  press('탈락 '+rejected.length).onclick();
+  assert.equal(cards().length,Math.min(5,rejected.length));
+  assert.ok(cards().every(card=>card.attrs['data-verdict']==='탈락' && card.textContent.includes(topic)));
+  search.value='최저가';
+  search.oninput();
+  assert.ok(cards().length && cards().every(card=>card.textContent.includes('최저가')));
+  search.value='없는낱말';
+  search.oninput();
+  assert.equal(cards().length,0);
+  assert.match(box.textContent,/맞는 연구가 없습니다/);
+});
+
+test('details are read when a study is opened, with the comparison first and gaps left open',async t=>{
+  const {cards,all,box}=draw(t), more=cards()[0].querySelector('details');
+  assert.equal(more.children.length,1);
+  more.ontoggle();
+  await settle();
+  assert.match(more.textContent,/해 본 것.*자료.*기간.*결과.*비교.*탈락한 까닭.*지금 운용에 주는 뜻/s);
+  // Studies that run today have no conclusion and no number.
+  const now=box.all().find(el=>el.className==='record-running').children;
+  assert.equal(now.length,studies.filter(row=>row.verdict==='진행 중').length);
+  now[0].ontoggle();
+  await settle();
+  assert.match(now[0].textContent,/아직 결론이 없습니다.*해 본 것/s);
+  assert.doesNotMatch(now[0].textContent,/%/);
+  assert.doesNotMatch(box.textContent,/undefined|NaN|null/);
+
+  const ui=page(), study=note(), empty=page();
+  studyDetail(ui.add,ui.content,study,study.detail);
+  const heads=ui.content.all().filter(el=>el.tag==='th').map(el=>el.textContent), cells=ui.content.all().filter(el=>el.tag==='td').map(el=>el.textContent);
+  assert.deepEqual(heads.slice(0,7),['방법','승률 · 건수','평균 이익','평균 손실','손익비','연 수익','최대 낙폭']);
+  assert.deepEqual(cells,['–','–','–','–','+1%','–','55.5% · 120건','+3.1%','-2.9%','1.07','+4.2%','18%']);
+  assert.match(ui.content.textContent,/–: 결과 파일에 없거나/);
+  // A column without a single value is left out. A study without a table has text only.
+  studyDetail(empty.add,empty.content,study,{...study.detail,rows:study.detail.rows.map(row=>({...row,cagrPct:null,mddPct:null}))});
+  assert.doesNotMatch(empty.content.textContent,/연 수익|최대 낙폭/);
+  const text=page();
+  studyDetail(text.add,text.content,study,{...study.detail,rows:[]});
+  assert.equal(text.content.all().some(el=>el.tag==='table'),false);
+});
+
+test('the picture says whether anything reached the goal and what was left of the high returns',t=>{
+  const points=picturePoints(studies);
+  for(const id of Object.keys(falls)) assert.ok(points.some(p=>p.study.id===id),id);
+  // No rejected study may stand there with a high return as if it held, not even one that has no line in falls yet.
+  for(const p of points) if(p.cagr>=10 && p.study.verdict==='탈락') assert.ok(p.shaken && p.why && (p.to===null || p.to<p.cagr),p.study.id);
+  assert.equal(picturePoints([note({numbers:{...numbers,cagrPct:95,mddPct:12}})],{})[0].shaken,true);
+  const good={study:note(),cagr:goal.cagr,mdd:goal.mdd,shaken:false};
+  assert.deepEqual(reached([good,{...good,shaken:true},{...good,cagr:19.9},{...good,mdd:15.1}]),[good]);
+  assert.deepEqual(picturePoints([note({numbers:{...numbers,cagrPct:null}}),running],{}),[]);
+
+  const {box,press}=draw(t), marks=box.all().filter(el=>el.tag==='g'), chosen=()=>marks.filter(el=>el.attrs['aria-pressed']==='true');
+  assert.equal(marks.length,points.length);
+  // Every mark lies inside the picture, however far a new study falls.
+  const far=draw(t,[note({numbers:{...numbers,cagrPct:120,mddPct:97}}),...studies]).box.all().filter(el=>el.tag==='circle');
+  assert.ok(far.length>marks.length && far.every(el=>el.attrs.cx>=42 && el.attrs.cx<=352 && el.attrs.cy>=12 && el.attrs.cy<=294));
+  assert.equal(/목표 칸 안에 들어온 연구가 아직 없습니다/.test(box.textContent),reached(points).length===0);
+  const at=points.findIndex(p=>p.study.id==='N1224-C1');
+  assert.match(marks[at].attrs['aria-label'],/N1224-C1 탈락.*하루 늦게 사면 연 15\.9% 손실/);
+  marks[at].onfocus();
+  assert.deepEqual(chosen(),[marks[at]]);
+  press('다음').onclick();
+  assert.deepEqual(chosen(),[marks[at+1]]);
+  assert.equal(box.all().filter(el=>el.textContent==='이 연구 자세히 보기').length,1);
+});
+
+test('the short line of numbers leaves gaps out',()=>{
+  assert.equal(noteNumbers(null),'');
+  assert.equal(noteNumbers(none),'');
+  assert.equal(noteNumbers({...none,trades:86,winPct:38.4,avgLossPct:-10.7,cagrPct:0,mddPct:49}),'거래 86건 · 승률 38.4% · 평균 손실 -10.7% · 연 수익률 0% · 최대 낙폭 49%');
+});
