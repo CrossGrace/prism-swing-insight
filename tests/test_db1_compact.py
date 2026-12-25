@@ -14,7 +14,7 @@ import pytest
 
 from mi_service.dbv1 import market
 from mi_service.locate import locate
-from tests.test_db1 import DAY, OCI, SEALED_DAY, SEEN, SL, WRITER, add, bar, chart, closes, quiet, state, switch_on  # noqa: F401
+from tests.test_db1 import DAY, OCI, SEALED_DAY, SEEN, SL, WRITER, bar, chart, closes, quiet, state, switch_on  # noqa: F401
 from tools import db1, db1_compact, watch_prices as w, watchlist
 
 LATER = '2026-12-20T00:00:00.000000+00:00'
@@ -257,8 +257,13 @@ def test_the_nightly_copy_restores_and_reads(large, tmp_path):
 
 
 def test_both_forms_through_db1_and_the_command_line(large, capsys):
+    for place in db1.BORN.values():                         # With them DB1 has the ten files SQLite can open at once.
+        (large/'prism-agent-db1'/place).parent.mkdir(parents=True)
+        (large/'prism-agent-db1'/place).touch()
+
     def answers():
         with db1.connect(large) as db:
+            assert len({row[1] for row in db.execute('PRAGMA database_list')} - {'main', 'temp'}) == 10
             return ([dict(r) for i in ('1d', '1m') for r in db1.bars(db, OCI, i, w.now())], db1.conflicts(db, w.now()),
                     [tuple(r) for r in db.execute('SELECT * FROM bars ORDER BY symbol,end,store')])
     before = answers()
@@ -269,4 +274,6 @@ def test_both_forms_through_db1_and_the_command_line(large, capsys):
     assert 'Nothing was changed.' in capsys.readouterr().out
     assert answers() == before
     assert db1.main(['compact', 'watch', '--apply', *args]) == 0 and 'already done' in capsys.readouterr().out
+    assert db1.main(['status', *args]) == 0 and 'gathered' in capsys.readouterr().out
     assert db1.main(['status', 'watch', *args]) == 2
+    assert db1.main(['expand', '--apply', *args]) == 0 and answers() == before
