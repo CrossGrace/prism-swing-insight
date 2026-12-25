@@ -435,8 +435,10 @@ export function liveView(run,now) {
   const kind=s?practice?'practice':s.mode==='LIVE' || s.armed===true || approved?'real':'unknown':'unknown';
   const quote=quoteView(run?.feed,now,inSession,closed,hours.open);
   const warnings=[], policy=older?run.next??s.policy:s?.policy;
+  // The part of the account that the approval allows. One given after the close counts from the next session, not for the one shown.
+  const consent=run?.evidence?.consent, part=consent?.state==='ok' && consent.policy===policy && (older || consent.event!=='STANDING')?consent.share:null;
   const mode={key:fresh?s.mode:'UNKNOWN',label:fresh?modes[s.mode]:unknown,kind,
-    tag:{practice:'가짜 주문 · 실제 돈 아님',real:'실제 돈'+(['r4','r5','r6','r7'].includes(policy)?' · '+policy.toUpperCase():''),unknown:'실제 돈인지 '+unknown}[kind]};
+    tag:{practice:'가짜 주문 · 실제 돈 아님',real:'실제 돈'+(['r4','r5','r6','r7'].includes(policy)?' · '+policy.toUpperCase()+(part?' '+part+'%':''):''),unknown:'실제 돈인지 '+unknown}[kind]};
   if(!s) {
     mode.text=(noStatus[run?.status?.state]??'실행기 기록을 받지 못했습니다.')+' 실전 매매가 켜져 있는지 이 화면으로는 알 수 없습니다.';
     mode.stamp='';
@@ -468,7 +470,7 @@ export function liveView(run,now) {
     } else if(older && !s.halt && beforeStart('executor',now,hours.open)) {
       mode.key='WAITING';
       mode.label='시작 전';
-      mode.text=(run.next?'승인된 방식은 '+run.next.toUpperCase()+'입니다. ':'')+(tradingDay(run,today)?'오늘 ':'거래일에는 ')+startOf('executor',hours.open)+'에 주문 프로그램이 시작합니다.';
+      mode.text=(run.next?'승인된 방식은 '+run.next.toUpperCase()+(part?'(계좌의 '+part+'%)':'')+'입니다. ':'')+(tradingDay(run,today)?'오늘 ':'거래일에는 ')+startOf('executor',hours.open)+'에 주문 프로그램이 시작합니다.';
       mode.stamp='아래 숫자는 '+rest;
     }
   }

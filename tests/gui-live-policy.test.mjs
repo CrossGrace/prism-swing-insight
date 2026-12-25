@@ -1349,11 +1349,13 @@ test('an approval of R7 shows on every page before the executor starts',async t=
 });
 
 test('an approval for a part of the account says which part, a damaged part is left out',async t=>{
-  const {approval,seen}=await morning(t);
+  const {approval,seen,put,at}=await morning(t);
   approval({policy:'r5',share:50});
   let page=await seen();
   assert.equal(page.run.evidence.consent.share,50);
   assert.match(page.text,/R5 · 계좌의 50% 상시 승인 기록 · 당일 금액 미확정/);
+  assert.equal(page.view.mode.tag,'실제 돈 · R5 50%');
+  assert.equal(page.view.mode.text,'승인된 방식은 R5(계좌의 50%)입니다. 거래일에는 08:51에 주문 프로그램이 시작합니다.');
   assert.match(page.view.plan.stamp,/ · 모두 사면 쓰기로 정한 돈\(계좌의 50%\)의 \d+%$/);
   approval({policy:'r7',share:75,event:'PREPARED',at:kst('08:21:00'),dailyAt:kst('08:21:00')});
   assert.match((await seen()).text,/R7 · 계좌의 75% 상시 승인 기록 · 당일 금액 확정/);
@@ -1363,10 +1365,23 @@ test('an approval for a part of the account says which part, a damaged part is l
     assert.equal(page.run.evidence.consent.share,null);
     assert.match(page.text,/R5 상시 승인 기록 · 당일 금액 미확정/);
     assert.match(page.view.plan.stamp,/ · 모두 사면 평가금의 \d+%$/);
+    assert.equal(page.view.mode.tag,'실제 돈 · R5');
     assert.doesNotMatch(page.text,/계좌의/);
   }
   approval({policy:'r5',share:50,event:'INVALIDATED',reason:'REVOKED',at:kst('08:20:00'),revokedAt:kst('08:20:00')});
   assert.doesNotMatch((await seen()).text,/계좌의/);
+  // The session of today keeps its own amount. An approval given after the close belongs to the next one.
+  const day=status=>put('live/'+today+'/status.json',{...live(),policy:'r7',...status});
+  at('15:50:00');
+  day({at:kst('15:32:00')});
+  approval({policy:'r7',share:75,event:'PREPARED',at:kst('08:46:00'),dailyAt:kst('08:46:00')});
+  assert.equal((await seen()).view.mode.tag,'실제 돈 · R7 75%');
+  approval({policy:'r7',share:50,at:kst('15:48:00'),standingAt:kst('15:48:00'),dailyAt:kst('08:46:00'),verifiedAt:kst('15:48:00')});
+  page=await seen();
+  assert.equal(page.view.mode.tag,'실제 돈 · R7');
+  assert.match(page.text,/R7 · 계좌의 50% 상시 승인 기록/);
+  approval({policy:'r5',share:50,at:kst('15:48:00'),standingAt:kst('15:48:00'),dailyAt:kst('08:46:00'),verifiedAt:kst('15:48:00')});
+  assert.equal((await seen()).view.mode.tag,'실제 돈 · R7');
 });
 
 test('an approval without a known policy, a withdrawn one and a record of today change nothing',async t=>{
