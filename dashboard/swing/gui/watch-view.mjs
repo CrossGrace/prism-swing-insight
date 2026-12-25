@@ -124,7 +124,7 @@ function renderRun(first,{add,panel},onRun) {
       const list=add(body,'details',null,'run-checks');
       list.open=open;
       list.ontoggle=()=>{if(list.isConnected) open=list.open;};
-      add(list,'summary','통과하지 못한 점검 '+checks.length+'개');
+      add(list,'summary',v.preflight.tone?'통과하지 못한 점검 '+checks.length+'개':'오늘 새로 사지 않는 이유');
       for(const c of checks) {
         const row=add(list,'p');
         row.setAttribute('data-tone',c.tone);

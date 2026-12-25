@@ -422,6 +422,9 @@ export function liveView(run,now) {
       HALTED:'새 주문을 멈췄습니다.'}[s.mode]:
       (older?'오늘 기록이 없습니다.':'실행기 기록이 멈췄습니다.')+' 마지막 기록은 '+modes[s.mode]+' 상태였고, 지금 상태는 '+unknown+'.';
     const rest=stampText(s.at,now).split(' · ')[0]+' 기록입니다.';
+    // Without shares and without a passed preflight the executor ends by itself and leaves no record of the day.
+    const stood=older && !s.halt && !closed && s.position?.held===false && s.lastReconcile?.ok===true &&
+      run.preflight?.state==='ok' && run.preflight.decision==='NO_GO' && kstTime(Date.parse(run.preflight.at)).day===today;
     if(older && !s.halt && closed) {
       mode.key='CLOSED';
       mode.label='휴장';
@@ -431,6 +434,12 @@ export function liveView(run,now) {
       mode.key='HALTED';
       mode.label=modes.HALTED;
       mode.text='마지막 거래일에 멈춘 상태입니다. 오늘은 장이 열리지 않습니다.';
+    } else if(stood && (plannedRest(run.preflight) || !beforeStart('executor',now))) {
+      mode.key='WAITING';
+      mode.label=plannedRest(run.preflight)?'쉬는 날':'쉬는 중';
+      mode.text=(plannedRest(run.preflight)?'오늘은 새로 사지 않기로 정한 날입니다.':'장전 점검을 통과하지 못해 오늘은 새로 사지 않습니다.')+
+        ' 가진 주식이 없어 주문 프로그램도 쉽니다.';
+      mode.stamp='아래 숫자는 '+rest;
     } else if(older && !s.halt && beforeStart('executor',now)) {
       mode.key='WAITING';
       mode.label='시작 전';
@@ -452,6 +461,7 @@ export function liveView(run,now) {
   const preflight=preflightView(run?.preflight,now,closed);
   const view={mode,fresh,closed,stale:!!s && !fresh && !resting,warnings,notes:[],plan:closed?null:planView(run,now),quote,preflight,tiles:[],limits:[],orders:null,halt:null,reconcile:null,
     next:nextStep(run,now,s),reach:[],todo:null};
+  if(mode.label==='쉬는 날' && now<open) view.next={when:'오늘 '+(session?.open??'09:00'),text:'장이 열립니다. 오늘은 새로 사지 않습니다.'};
   // A calm "closed" must not cover a trading day without any record.
   const missed=calendarOf(run,today)?.previous;
   if(resting && missed>s.date) warnings.push('직전 거래일 '+dayText(missed)+'의 실행 기록이 없습니다. 마지막 기록은 '+dayText(s.date)+'입니다.');
@@ -662,6 +672,8 @@ export function planView(run,now) {
     view.tone='warn';
     view.notes.push(day.state==='ok'?'08:40 추가 확인 결과에 따라 오늘은 새로 사지 않습니다.':'오늘 계획이 없어 새로 사지 않습니다.');
   }
+  const refused=run.preflight?.state==='ok' && run.preflight.decision==='NO_GO' && kstTime(Date.parse(run.preflight.at)).day===run.today;
+  if(refused) view.notes.push((plannedRest(run.preflight)?'오늘은 새로 사지 않기로 정한 날입니다.':'장전 점검을 통과하지 못했습니다.')+' 아래 가격에 새로 사지 않습니다.');
   const minus=v=>'-'+num(v,'%');
   view.stamp=(using===day?'AI가 '+stampText(day.at,now).split(' · ')[0]+'에 정함 · ':'')+'기준가 '+money(using.anchor)+
     (using===day?'(전 거래일 15:19 가격)':'(처음 산 날 기준)')+' · 모두 사면 평가금의 '+using.total+'%';
@@ -670,7 +682,7 @@ export function planView(run,now) {
   // Before the open and after the last order was withdrawn, "no order" would read as a fault.
   const session=run.feed?.session?.date===run.today?run.feed.session:null, {clock}=kstTime(now);
   const idle=clock<(session?.open??'09:00')?'대기':clock>=(session?.close??'15:30')?'체결 안 됨':'주문 없음';
-  view.buying=idle!=='체결 안 됨' && !view.tone && s?.mode!=='HALTED' && !s?.halt && !s?.limits?.hit && !buyStop(s).any;
+  view.buying=idle!=='체결 안 됨' && !view.tone && !refused && s?.mode!=='HALTED' && !s?.halt && !s?.limits?.hit && !buyStop(s).any;
   view.rows=using.stages.map(x=>{
     const o=mine?.openOrders?.find(o=>o.side==='buy' && o.stage===x.stage);
     const done=mine?.position.held && mine.position.stage>=x.stage;
@@ -702,6 +714,9 @@ const preflightNames=new Map(Object.entries({session:'개장 일정',events:'배
     kill_switch:'비상 정지',alert:'장애 알림',sleep:'절전 설정',disk:'디스크 여유',clock:'시계',approval:'당일 승인',system_ready:'시스템 정상 확인'}));
 export const preflightName=id=>preflightNames.get(id);
 
+// The calendar alone holds new buys back: an ex-dividend day or the last day of the year. Nothing failed.
+const plannedRest=p=>p?.decision==='NO_GO' && p.failed?.length===1 && p.failed[0].id==='events' && p.failed[0].ok===false;
+
 function preflightView(p,now,closed) {
   if(closed && p?.state!=='ok') return {key:'CLOSED',value:'휴장',tone:'',checks:[],note:'거래일 '+morning.preflight+'에 점검합니다.'};
   if(p?.state==='missing' && beforeStart('preflight',now)) return {key:'WAITING',value:'점검 전',tone:'',checks:[],
@@ -713,6 +728,8 @@ function preflightView(p,now,closed) {
     return {key:'UNKNOWN',value:unknown,tone:'warn',checks:[],note:'오늘 사전점검 기록이 없습니다.'};
   const checks=p.failed.map(c=>({name:preflightName(c.id)??c.id??'이름 없는 항목',text:c.reason??'사유 없음',
     state:c.ok===false?'실패':unknown,tone:c.ok===false?'bad':'warn'}));
+  if(plannedRest(p)) return {key:p.decision,value:'새로 사지 않는 날',tone:'',checks:checks.map(c=>({...c,state:'쉬는 날',tone:''})),
+    note:stampText(p.at,now)+' · 나머지 '+p.passed+'개 통과'};
   return {key:p.decision,value:p.decision==='GO'?'통과':'실행 금지',tone:p.decision==='GO'?'':'bad',checks,
     note:stampText(p.at,now)+' · '+p.total+'개 중 '+p.passed+'개 통과'+
       (p.conflict?' · 통과로 적혀 있지만 확인되지 않은 항목이 있어 실행 금지로 봅니다.':'')};
