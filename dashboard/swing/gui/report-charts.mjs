@@ -12,7 +12,7 @@ const wide=text=>sum([...text].map(c=>c>'\u1100'?12:7));
 
 function draw(parent,tag,attrs={},text) {
   const el=document.createElementNS('http://www.w3.org/2000/svg',tag);
-  for(const [name,value] of Object.entries(attrs)) el.setAttribute(name,value);
+  for(const [name,value] of Object.entries(attrs)) if(value!=null) el.setAttribute(name,value);
   if(text!=null) el.textContent=text;
   parent.append(el);
   return el;
@@ -33,7 +33,7 @@ function figure(ui,box,kind,name,height,{id,width,title=name}={}) {
   return {el,plot,svg,w,h:height,name};
 }
 
-function key(ui,parent,id,shape='dot') { ui.add(parent,'i',null,'rc-key is-'+shape).setAttribute('data-id',id); }
+function key(ui,parent,id,shape='dot') { ui.add(parent,'i',null,'rc-key is-'+shape).setAttribute('data-id',id??''); }
 
 function legend(ui,{el},items) {
   const list=ui.add(el,'p',null,'rc-legend');
@@ -275,7 +275,7 @@ export function riskMap(ui,box,{points}) {
     }
     const spot=tries.find(spot=>free(spot,own))??tries[0];
     taken.push(spot);
-    if(spot[6]>20) draw(svg,'line',{x1:p.px,y1:p.py,x2:spot[4],y2:spot[5],class:'rc-lead'});
+    if(spot[6]>14) draw(svg,'line',{x1:p.px,y1:p.py,x2:spot[4],y2:spot[5],class:'rc-lead'});
     draw(svg,'text',{x:spot[0]+2,y:spot[1]+11,class:p.main?'rc-name':'rc-small'},p.name);
   });
   for(const p of [...spots].reverse()) draw(svg,'circle',{cx:p.px,cy:p.py,r:p.main?6:5,class:'rc-mark'+(p.main?'':' is-hollow'),'data-id':p.id});
