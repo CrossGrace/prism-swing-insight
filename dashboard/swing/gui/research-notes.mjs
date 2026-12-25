@@ -2,6 +2,42 @@
 // numbers는 표의 대표 줄 하나이며, 결과 파일에 없는 값은 null입니다. avgLossPct는 음수, mddPct는 양수, cagrPct는 연 수익률만 적습니다.
 export const studies = [
   {
+    id: "N1225-19",
+    date: "2026-12-25",
+    topic: "매수 기준",
+    verdict: "진행 중",
+    question: "밤사이 미국의 같은 업종이 움직이면 한국 주식은 어떻게 움직입니까?",
+    conclusion: null,
+    numbers: {"trades":null,"winPct":null,"avgWinPct":null,"avgLossPct":null,"payoff":null,"cagrPct":null,"mddPct":null},
+  },
+  {
+    id: "N1225-18",
+    date: "2026-12-25",
+    topic: "매수 기준",
+    verdict: "진행 중",
+    question: "회사 소식이 있는 날의 급락은 사지 말아야 합니까?",
+    conclusion: null,
+    numbers: {"trades":null,"winPct":null,"avgWinPct":null,"avgLossPct":null,"payoff":null,"cagrPct":null,"mddPct":null},
+  },
+  {
+    id: "N1225-17",
+    date: "2026-12-25",
+    topic: "계좌 운용",
+    verdict: "탈락",
+    question: "계좌에서 쓰지 않는 돈은 그냥 두기, 이자 받기, 지수 ETF 가운데 어디에 두는 것이 좋습니까? 지수 ETF는 24년 동안 무엇을 보여 주었습니까?",
+    conclusion: "이자 받는 곳에 두면 1년에 계좌의 약 2.3~2.5%p가 더해지고 낙폭도 줄었습니다. 지수 ETF를 200일선 위일 때만 드는 방법은 연 18~22%로 보이지만 전부 2025~26년 상승장에서 나왔고, 2024년 말까지는 그냥 둔 것보다 나빴습니다. 미리 정한 조건을 모두 채운 방법은 없습니다.",
+    numbers: {"trades":35649,"winPct":52.5,"avgWinPct":6.78,"avgLossPct":-3.51,"payoff":1.93,"cagrPct":2.3,"mddPct":7.1},
+  },
+  {
+    id: "N1225-16",
+    date: "2026-12-25",
+    topic: "계좌 운용",
+    verdict: "진행 중",
+    question: "지금 방식(R5)에 세 가지를 함께 더한 다음 판(R6)이 덜 잃습니까?",
+    conclusion: null,
+    numbers: {"trades":null,"winPct":null,"avgWinPct":null,"avgLossPct":null,"payoff":null,"cagrPct":null,"mddPct":null},
+  },
+  {
     id: "N1225-15",
     date: "2026-12-25",
     topic: "매수 간격",
@@ -25,7 +61,7 @@ export const studies = [
     topic: "매수 기준",
     verdict: "신호만",
     question: "거래세가 없는 ETF라면 변동성 돌파, 미국 장 다음 날, 높거나 낮게 시작한 날의 짧은 매매가 비용을 빼고도 남습니까?",
-    conclusion: "대부분 남지 않았습니다. 28가지 가운데 한 가지만 미리 정한 조건을 모두 채웠습니다. 미국이 조용했는데 코스닥150 ETF가 1% 넘게 높게 시작한 날 시가에 사서 그날 종가에 파는 방법입니다. 그러나 이익의 거의 전부가 가장 좋은 10건에서 나왔고 연 5.7%라서 실전에는 쓰지 않습니다. 돈 없이 신호만 적어 볼 만합니다.",
+    conclusion: "대부분 남지 않았습니다. 28가지 가운데 한 가지, 미국이 조용했는데 코스닥150 ETF가 1% 넘게 높게 시작한 날 시가에 사서 그날 종가에 파는 방법만 미리 정한 조건을 채웠습니다. 그러나 공매도 금지 첫날인 2023년 11월 6일 하루를 빼면 이 방법도 조건을 채우지 못합니다. 날은 고르는 듯하지만 번다고는 아직 말할 수 없습니다. 실전에는 쓰지 않습니다.",
     numbers: {"trades":114,"winPct":59.6,"avgWinPct":1.96,"avgLossPct":-1.53,"payoff":1.28,"cagrPct":5.7,"mddPct":22.1},
   },
   {
@@ -79,7 +115,7 @@ export const studies = [
     topic: "매수 기준",
     verdict: "신호만",
     question: "주가는 밤사이와 장중 가운데 언제 오르고, 그 차이로 비용을 빼고도 이익이 남습니까?",
-    conclusion: "오르는 것은 거의 밤사이였습니다. 그러나 그 차이로 종목을 사고파는 방법은 비용을 이기지 못했고, 비용이 작은 ETF로 하는 방법도 2023년까지는 손실이었습니다. 다만 어차피 팔아야 하는 10거래일째 매도는 그날 종가보다 다음 날 시가가 평균 0.15% 나았습니다. 하룻밤 위험을 더 지는 대가이고 계좌로는 1년에 약 0.5%라서 지금 실전 규칙은 바꾸지 않습니다.",
+    conclusion: "오르는 것은 거의 밤사이였습니다. 그러나 그 차이로 종목을 사고파는 방법은 비용을 이기지 못했고, 비용이 작은 ETF로 하는 방법도 2023년까지는 손실이었습니다. 10거래일째 매도를 다음 날 시가로 미루면 평균 0.15%가 더 남았지만, 더 나은 매도 시각을 찾은 것은 아닙니다. 같은 밤 상위 200종목도 평균 0.14% 올랐으므로, 시장 위험을 하룻밤 더 지고 받은 평균 대가입니다. 지금 실전 규칙은 바꾸지 않습니다.",
     numbers: {"trades":28861,"winPct":45.7,"avgWinPct":1.23,"avgLossPct":-1.13,"payoff":1.09,"cagrPct":-14.1,"mddPct":82.6},
   },
   {

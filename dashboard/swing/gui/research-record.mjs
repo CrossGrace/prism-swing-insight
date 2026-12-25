@@ -1,4 +1,4 @@
-import {falls,lessons} from './research-overview.mjs';
+import {falls,lessons,rechecks} from './research-overview.mjs';
 
 // None of these means "passed". A study that passes for real money needs a new name here and a new line on the page.
 export const verdicts=['실전 시험','신호만','방법 확정','탈락','진행 중'];
@@ -48,6 +48,7 @@ export function studyDetail(add,box,study,detail) {
       cells:shown.map(([,names,text])=>{ if(known(row,names)) return [text(row)]; gap=true; return ['–','is-none']; })})),'study-table');
     if(gap) add(box,'small','–: 결과 파일에 없거나 해당하지 않는 값입니다.');
   }
+  if(rechecks[study.id]) add(box,'p','다른 계산기로 다시 센 결과: '+rechecks[study.id]);
   part(study.verdict==='탈락'?'탈락한 까닭':'이렇게 판단한 까닭',detail.why);
   part('지금 운용에 주는 뜻',detail.meaning);
 }

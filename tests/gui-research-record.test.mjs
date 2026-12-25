@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {documentStub,globals,page,settle} from './fixtures/fake-dom.mjs';
 import {goal,noteNumbers,picturePoints,reached,renderRecord,studyDetail,verdicts} from '../dashboard/swing/gui/research-record.mjs';
-import {falls,lessons} from '../dashboard/swing/gui/research-overview.mjs';
+import {falls,lessons,rechecks} from '../dashboard/swing/gui/research-overview.mjs';
 import {studies} from '../dashboard/swing/gui/research-notes.mjs';
 import {details} from '../dashboard/swing/gui/research-details.mjs';
 import {check} from '../tools/research_notes.mjs';
@@ -160,6 +160,13 @@ test('details are read when a study is opened, with the comparison first and gap
   const text=page();
   studyDetail(text.add,text.content,study,{...study.detail,rows:[]});
   assert.equal(text.content.all().some(el=>el.tag==='table'),false);
+  // Only a study that somebody counted again says so.
+  assert.doesNotMatch(text.content.textContent,/다시 센 결과/);
+  for(const [id,result] of Object.entries(rechecks)) {
+    const again=page();
+    studyDetail(again.add,again.content,studies.find(row=>row.id===id),details[id]);
+    assert.ok(again.content.textContent.includes('다른 계산기로 다시 센 결과: '+result),id);
+  }
 });
 
 test('the picture says whether anything reached the goal and what was left of the high returns',t=>{
