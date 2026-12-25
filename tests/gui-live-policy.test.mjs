@@ -812,6 +812,31 @@ test('shares left after a decided sale are a warning, also the next morning, and
   assert.equal(left((await read(Date.parse('2026-12-23T08:30:00+09:00'))).view).length,1);
 });
 
+test('a sold-out day says when and why, also the next morning, and only to the owner',async t=>{
+  const {save,secret,load,at}=await planFiles(t);
+  const day=(reason,filled=4)=>secret('live/'+today+'/events.jsonl',[{type:'session',position:{qty:4}},{type:'intent',id:'s',side:'sell',qty:4,reason},{type:'fill',id:'s',filled}]
+    .map((e,i)=>JSON.stringify({seq:i+1,book:'LIVE/r5',at:kst('09:3'+i+':00'),...e})).join('\n')+'\n');
+  const line=async local=>(await load(local)).view.sold;
+  await save(live({position:null,buyBlocks:['EXITED']}));
+  assert.equal(await line(),undefined);
+  for(const [reason,text] of [['STOP','손절 가격에 닿아'],['TIME','보유 기한이 끝나'],['TOTAL_LOSS','누적 손실 한도에 닿아'],['A_NEW_ONE','이유는 확인되지 않지만']]) {
+    day(reason);
+    assert.equal(await line(),'09:32 '+text+' 가진 주식을 모두 팔았습니다.');
+  }
+  const other=await load(false);
+  assert.equal(other.view.sold,undefined);
+  assert.equal('sold' in other.run,false);
+  day('STOP',3);
+  assert.equal(await line(),undefined);
+  // Shares in the status file and an empty record contradict each other, so the page claims no sale.
+  day('STOP');
+  await save(live({position}));
+  assert.equal(await line(),undefined);
+  await save(live({position:null}));
+  t.mock.method(Date,'now',()=>Date.parse('2026-12-23T07:30:00+09:00'));
+  assert.equal(await line(),today.slice(5).replace('-','/')+' 09:32 손절 가격에 닿아 가진 주식을 모두 팔았습니다.');
+});
+
 test('the plan says that the sixth buy sells at once only when the stop is above it',async t=>{
   const {save,load,plan}=await planFiles(t);
   const stop=async()=>(await load()).view.plan?.facts.find(f=>f[0]==='손절')?.[1];

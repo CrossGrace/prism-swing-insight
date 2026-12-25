@@ -305,8 +305,11 @@ async function research(root,mode,today) {
 // A status alone is not evidence of fresh funding or a normal session end.
 async function sessionSummary(run,root,now,local) {
   const {status:s,today,feed}=run;
-  if(!root || s.state!=='ok' || s.date!==today || !['r4','r5','r6','r7'].includes(s.policy) || !['LIVE','HALTED'].includes(s.mode))return;
-  const {r4Session,r4Ended,unresolved}=await ledger(root,today,now,bookOf(s.policy),s.policy);
+  if(!root || s.state!=='ok' || !['r4','r5','r6','r7'].includes(s.policy) || !['LIVE','HALTED'].includes(s.mode))return;
+  const {r4Session,r4Ended,unresolved,sold}=await ledger(root,s.date,now,bookOf(s.policy),s.policy);
+  // Also of the last trading day, because the page still shows its numbers. It tells of held shares, so only the owner gets it.
+  if(local && sold)run.sold=sold;
+  if(s.date!==today)return;
   if(local && r4Session && s.capitalCap===r4Session.capitalCap && Date.parse(r4Session.at)<=Date.parse(s.at)+2000) {
     const c=run.evidence.consent;
     const confirmed=['DAILY','PREPARED'].includes(c.event) && kstDay(Date.parse(c.dailyAt))===today &&

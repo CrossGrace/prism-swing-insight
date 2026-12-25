@@ -560,6 +560,7 @@ export function liveView(run,now) {
     else if(stop.text) mode.text=stop.text+(stop.tasks.length?rest:'');
   }
   view.stop=stop.tasks[0]?.[1]??null;
+  if(run.sold && p.held===false) view.sold=soldText(run.sold,now);
   if(limits.hit) view.hit=/day/i.test(limits.hit)?(resting?lastDay+'에':'오늘')+' 하루 손실 한도에 닿았습니다.':/total/i.test(limits.hit)?'누적 손실 한도에 닿았습니다.':
     '손실 한도 도달 여부: '+limits.hit;
   // The auction price is one for everybody. The limit near the daily floor only makes sure that the sale takes part.
@@ -586,6 +587,11 @@ export function liveView(run,now) {
   warnings.unshift(...stop.tasks.map(([what,task])=>what+(task===view.todo.text?'':' '+task)));
   return view;
 }
+
+// Why the last share went. An empty position alone explains nothing.
+const soldWhy={TARGET:'목표 가격에 닿아',STOP:'손절 가격에 닿아',EMERGENCY_STOP:'비상 손절 가격에 닿아',TIME:'보유 기한이 끝나',TOTAL_LOSS:'누적 손실 한도에 닿아'};
+const soldText=({at,reason},now)=>stampText(at,now).split(' · ')[0]+' '+(reason==='MANUAL'?'직접 파신 주식을 기록에 맞췄습니다.':
+  (soldWhy[reason]??'이유는 확인되지 않지만')+' 가진 주식을 모두 팔았습니다.');
 
 // Why the executor buys nothing. An entry with a task needs a look. One without it is a normal day and only changes the sentence.
 // HOURS, PREFLIGHT and DECISION are left out: the clock, the preflight and the plan on the same card already tell them.

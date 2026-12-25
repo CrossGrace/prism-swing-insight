@@ -395,7 +395,36 @@ test('private session ledger proves a clean end and only confirms an approved r4
   }
   await write([session,end]);
   await chmod(path,0o644);
-  assert.deepEqual(await read(),{errors:null,lastErrorAt:null,unresolved:null,r4Ended:null,r4Session:null});
+  assert.deepEqual(await read(),{errors:null,lastErrorAt:null,unresolved:null,r4Ended:null,r4Session:null,sold:null});
+});
+
+test('the day\'s record tells when and why the last share went, and nothing while shares are held',async t=>{
+  const {ledger}=await import('../server/handlers/live-session-log.mjs');
+  const {mkdir}=await import('node:fs/promises');
+  const root=await mkdtemp(join(tmpdir(),'swing-session-sold-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const day='2026-12-21', at=n=>day+'T09:00:'+String(n).padStart(2,'0')+'+09:00', iso=n=>new Date(at(n)).toISOString();
+  await mkdir(join(root,day));
+  const sold=async(...events)=>{
+    await writeFile(join(root,day,'events.jsonl'),events.map((e,i)=>JSON.stringify({seq:i+1,at:at(i+1),book:'LIVE/r5',...e})).join('\n')+'\n',{mode:0o600});
+    return (await ledger(root,day,Date.parse(day+'T21:00:00+09:00'),'r5')).sold;
+  };
+  const open={type:'session',position:{qty:4}}, none={type:'session',position:null};
+  const order=(id,side,qty,reason=null)=>({type:'intent',id,side,qty,reason}), fill=(id,filled)=>({type:'fill',id,filled});
+  const stopped=[open,order('s','sell',4,'STOP'),fill('s',3)];
+  assert.equal(await sold(none),null);
+  assert.equal(await sold(open),null);
+  assert.equal(await sold(none,order('b','buy',2),fill('b',2)),null);
+  assert.equal(await sold(...stopped),null);
+  assert.deepEqual(await sold(...stopped,fill('s',4)),{at:iso(4),reason:'STOP'});
+  // A repeated notice changes nothing, and another book is another account.
+  assert.deepEqual(await sold(...stopped,fill('s',4),fill('s',4),{...fill('s',9),book:'DRY_RUN/r5'}),{at:iso(4),reason:'STOP'});
+  // A buy that was still resting fills after the sale. Its shares go for the same reason a little later.
+  const late=[open,order('b','buy',2),...stopped.slice(1),fill('s',4),fill('b',2)];
+  assert.equal(await sold(...late),null);
+  assert.deepEqual(await sold(...late,order('r','sell',2,'STOP'),fill('r',2)),{at:iso(8),reason:'STOP'});
+  assert.deepEqual(await sold(open,{type:'manual',fills:[],qty:0}),{at:iso(2),reason:'MANUAL'});
+  assert.equal(await sold(open,{type:'manual',fills:[],qty:1}),null);
 });
 
 // A critical delivery must never masquerade as the separate test notification.
