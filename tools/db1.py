@@ -41,9 +41,11 @@ STORES = {
 # Already part of DB1. They stay where the morning decision reads them.
 FIXED = {'ai': 'archive/mi.sqlite3', 'reference': 'local-feed/reference/mi.sqlite3'}
 # Born inside DB1: they have no old place. Each exists after the first run of its collector.
+# `connect` opens every store at once and SQLite allows 10: one more store needs another way to be read.
 COMPANY = 'stores/company/company.sqlite3'      # tools.company_filings
 SUMMARY = 'stores/summary/summary.sqlite3'      # tools.symbol_days
-BORN = {'company': COMPANY, 'summary': SUMMARY}
+GATHERED = 'stores/gathered/gathered.sqlite3'   # tools.db1_gather
+BORN = {'company': COMPANY, 'summary': SUMMARY, 'gathered': GATHERED}
 # When two stores hold the same bar, the first store named here answers. All values stay stored.
 BARS = ('watch', 'ai', 'minutes', 'research')
 # Rows of these tables may change. Every other table only grows.
@@ -360,7 +362,8 @@ def status(state, chart, out=print):
 def connect(state=STATE):
     """All of DB1 in one read-only connection, with the views bars, series, flows and prices.
     Company filings are in company.filings and company.accounts once they have been collected,
-    the row per symbol and day of tools.symbol_days is in summary.latest.
+    the row per symbol and day of tools.symbol_days is in summary.latest, and US closes, news titles and
+    AI decisions are in gathered.series, gathered.news and gathered.decisions.
 
     Each file is attached under its store name for anything the views leave out. `bars` holds every
     stored version of every bar. Use the function bars() for one answer per bar.

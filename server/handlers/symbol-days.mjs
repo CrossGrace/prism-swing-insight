@@ -8,7 +8,7 @@ import {setting} from '../../tools/db1_locate.mjs';
 import {registry} from './watch-summary.mjs';
 
 const APP=0x50534459, MOST=250;
-const parts=['price','flow','kospi','filings','news','plan','paper'];
+const parts=['price','flow','kospi','us','filings','news','plan','paper'];
 
 function project({day,revision,body,sources,as_of}) {
   const row=JSON.parse(body), known=Object.fromEntries(parts.map(part=>[part,row[part]??null]));

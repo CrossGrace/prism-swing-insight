@@ -192,7 +192,7 @@ def test_extended_backup_round_trip(backup_inputs, tmp_path):
     assert not w.verified_backup(snapshot)
 
 
-@pytest.mark.parametrize('name', ['company', 'summary'])
+@pytest.mark.parametrize('name', ['company', 'summary', 'gathered'])
 def test_backup_takes_the_later_stores_when_they_exist(backup_inputs, tmp_path, name):
     file = backup_inputs/'prism-agent-db1'/w.BORN[name]
     file.parent.mkdir(parents=True, mode=0o700)
