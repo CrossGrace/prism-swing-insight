@@ -83,6 +83,15 @@ export const studies = [
     numbers: {"trades":37251,"winPct":50.9,"avgWinPct":6.8,"avgLossPct":-4,"payoff":1.69,"cagrPct":-1.1,"mddPct":24},
   },
   {
+    id: "N1225-34",
+    date: "2026-12-25",
+    topic: "매수 기준",
+    verdict: "탈락",
+    question: "다음 매수 가격에 아직 안 왔어도 추세선이나 일목 구름에 먼저 닿으면 한 단계 앞당겨 사는 편이 낫습니까?",
+    conclusion: "기다리는 날은 줄지만 더 벌지는 못합니다. 첫 매수까지 열에 아홉 번이 들어가는 날이 29거래일에서 13~25일로 줄었습니다. 그러나 스무 가지 모두 같은 돈의 지금 방식과 1년 차이가 -0.39~+0.01%포인트였습니다. 가장 나은 일목 구름도 우연과 구별되지 않았습니다.",
+    numbers: {"trades":41618,"winPct":49.1,"avgWinPct":6.5,"avgLossPct":-3.8,"payoff":1.71,"cagrPct":-2.3,"mddPct":26.7},
+  },
+  {
     id: "N1225-33",
     date: "2026-12-25",
     topic: "손절·매도",
