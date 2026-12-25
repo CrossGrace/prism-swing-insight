@@ -5,7 +5,7 @@ import * as charts from '../dashboard/swing/gui/report-charts.mjs';
 import {report} from '../dashboard/swing/gui/report-data.mjs';
 
 const {hundred}=charts, main=['R5','R5_60','R6','R7'], none=n=>Array(n).fill(0);
-const zeros={hit:0,median:0,win:0,loss:0,flat:0,trades:{n:0,win:0,avgWin:0,avgLoss:0,payoff:0,perYear:0},wait:{mid:0,p90:0,max:0},hist:none(46),hitByStart:none(55),yearByStart:none(55),
+const zeros={hit:0,median:0,win:0,loss:0,flat:0,trades:{n:0,win:0,avgWin:0,avgLoss:0,payoff:0,perYear:0},wait:{mid:0,p90:0,max:0},hist:none(26),hitByStart:none(55),yearByStart:none(55),
   bands:Object.fromEntries(['p10','p25','p50','p75','p90'].map(name=>[name,none(67)]))};
 
 // Every chart with one set of numbers. S gives the numbers of a policy.
@@ -80,19 +80,23 @@ test('a missing number reads 미확인, never 0',t=>{
   assert.doesNotMatch(fig.textContent,/null|NaN/);
 });
 
-test('the last bin of the results is open ended',t=>{
+test('the results show the stopped accounts apart from the others, and the last bin is open ended',t=>{
   globals(t,{document:documentStub()});
   const ui=page(), fig=charts.outcomes(ui,ui.panel('결과'),{rows:[{id:'R7',name:'R7',s:report.lines.R7.old}],...report.hist});
   const names=fig.all().filter(el=>el.tag==='th' && el.attrs.scope==='row').map(el=>el.textContent);
-  assert.equal(names[45],'+60% 이상');
-  assert.equal(names[10],'-10% ~ -8%');
-  assert.ok(fig.all().some(el=>el.tag==='text' && el.textContent==='+60% 이상'));
+  assert.deepEqual([names[0],names[1],names[26],names.length],['10%를 잃고 멈춤','-10% ~ -8%','+40% 이상',28]);
+  assert.ok(fig.all().some(el=>el.tag==='text' && el.textContent==='+40% 이상'));
+  // The stopped ones and the rest are all accounts: the same number as in the text and in the picture of 100 accounts.
+  for(const [id,line] of Object.entries(report.lines)) for(const s of Object.values(line)) {
+    assert.equal(s.hist.length,26,id);
+    assert.ok(Math.abs(s.hist.reduce((a,b)=>a+b)/report.accounts*100+s.hit-100)<.06,id);
+  }
 });
 
 test('the ladder shows the running total and where everything is sold',t=>{
   globals(t,{document:documentStub()});
   const ui=page(), box=ui.panel('사는 방법'), {falls,stop,money}=report.ladder, text=id=>charts.ladder(ui,box,{id,name:id,money:money[id],falls,stop}).textContent;
-  assert.match(text('R5'),/60%.*다 산 뒤 평균보다 3\.3% 아래면 모두 팜/);
+  assert.match(text('R5'),/60%.*6번째까지 사면 바로 모두 팜.*모두 팜 6번째를 산 직후/s);
   assert.match(text('R7'),/-10\.9%.*더 사지 않고 모두 팜/);
   assert.match(text('R7'),/26%/);
 });

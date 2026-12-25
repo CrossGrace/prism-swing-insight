@@ -78,7 +78,7 @@ export function renderReport(ui,ticker) {
   live(add(head,'div'),(box,d)=>{
     add(box,'p',summary(d));
     tiles(box,[['1년 안에 10%를 잃고 멈출 확률',share(d.R5.hit)+' → '+share(d.R7.hit),nameOf('R5')+' → '+nameOf('R7')],
-      ['끝난 연구',done.length+'건','실전에 쓰기로 통과 '+passed+'건'],['다음 결정',doing.find(row=>row.state==='결정 대기')?.name??'없음','']]);
+      ['끝난 연구',done.length+'건','돈을 번다고 확인된 것 '+passed+'건'],['다음 결정',doing.find(row=>row.state==='결정 대기')?.name??'없음','']]);
   });
 
   const bar=add(content,'div',null,'rp-bar'), jumps=add(bar,'nav',null,'rp-jumps');
@@ -232,9 +232,10 @@ export function renderReport(ui,ticker) {
 
   question('어떻게 사고 언제 팔까?',box=>{
     const total=id=>report.ladder.money[id].reduce((a,b)=>a+b,0);
-    lead(box,'하루에 보통 '+report.ladder.range+'% 움직이는 종목의 예입니다. 끝까지 내려가면 계좌에서 주식이 차지하는 몫은 '+each(main,id=>total(id)+'%')+'입니다.');
+    lead(box,'하루에 보통 '+report.ladder.range+'% 움직이는 종목의 예입니다. 기준은 처음 산 날의 전날 종가입니다. 끝까지 내려가면 계좌에서 주식이 차지하는 몫은 '+each(main,id=>total(id)+'%')+'입니다.');
     const grid=add(box,'div',null,'rp-ladders');
-    for(const id of main) ladder(grid,id,false);
+    for(const id of three) ladder(grid,id,false);
+    for(const id of hollow) add(box,'small',nameOf(id)+'는 R5와 같은 모양이고 넣는 돈만 '+total(id)+'%까지입니다.');
     lead(box,'파는 날은 산 날부터 거래일로 셉니다. 그 전에 맨 아래 선에 닿으면 바로 모두 팝니다.');
     charts.timeline(ui,box,{rows:rowsOf(main,()=>({}))});
   });
@@ -266,16 +267,26 @@ export function renderReport(ui,ticker) {
     charts.compare(ui,box,{rows,value:row=>row.hit,show:pct,label:'10%를 잃고 멈출 확률'});
     charts.compare(ui,box,{rows,value:row=>row.year,show:signed,label:'연 수익률'});
     add(box,'small','하루가 끝난 값으로 재고 돈도 다시 맞추었으므로 위의 다른 그림과 확률이 다릅니다.');
-    add(box,'small','들고만 있기에는 손절이 없고, 이 연구(N1225-42)는 기준을 아슬아슬하게 넘었습니다.');
+    const hold=rows.find(row=>row.id==='HOLD');
+    if(hold) lead(box,'다만 들고만 있기에는 손절이 없습니다. 진 거래는 평균 '+signed(hold.avgLoss)+', 가장 나쁜 거래는 '+signed(hold.worst)+'였습니다. 이 연구(N1225-42)는 기준을 아슬아슬하게 넘었습니다.');
   });
 
   // 4. What has been studied and what comes next
   const state=block('연구 현황','연구 현황');
   state.setAttribute('data-spot','');
-  tiles(state,[['끝난 연구',done.length+'건',''],['탈락',count('탈락')+'건',''],['측정 연구',count('방법 확정')+'건','위험이나 실행 방법을 잰 연구'],['실전에 쓰기로 통과',passed+'건','']]);
+  tiles(state,[['끝난 연구',done.length+'건',''],['탈락',count('탈락')+'건',''],['측정 연구',count('방법 확정')+'건','위험을 재거나 덜 잃는 방법을 찾은 연구'],['돈을 번다고 확인된 것',passed+'건','']]);
+  const chip=(box,text)=>add(box,'small',text,'rp-chip').setAttribute('data-state',text);
+  add(state,'h3','지금 하고 있는 일과 다음에 정할 일');
+  const next=add(state,'div',null,'rp-doing');
+  for(const row of [...doing,...running.map(row=>({state:row.verdict,name:row.question,text:row.topic+' · '+row.id+' · 아직 결론이 없습니다.'}))]) {
+    const item=add(next,'article'), line=add(item,'div',null,'rp-card-head');
+    add(line,'h4',row.name);
+    chip(line,row.state);
+    add(item,'p',row.text);
+  }
+  add(state,'h3','질문마다 지금까지의 답');
   const topics=topicRows();
   charts.tally(ui,state,{rows:topics.map(row=>({name:row.topic,parts:verdicts.map(name=>({name:verdictName(name),count:row.studies.filter(study=>study.verdict===name).length,kind:name})).filter(part=>part.count)}))});
-  add(state,'h3','질문마다 지금까지의 답');
   const list=add(state,'div',null,'rp-answers');
   function study(box,row) {
     const el=add(box,'article'), line=add(el,'div',null,'note-head');
@@ -285,7 +296,6 @@ export function renderReport(ui,ticker) {
     add(el,'b',row.question);
     add(el,'p',row.conclusion??'아직 결론이 없습니다.');
   }
-  const chip=(box,text)=>add(box,'small',text,'rp-chip').setAttribute('data-state',text);
   for(const row of topics) {
     const item=add(list,'article'), line=add(item,'div',null,'rp-card-head');
     add(line,'h4',row.question);
@@ -294,14 +304,6 @@ export function renderReport(ui,ticker) {
     const more=add(item,'details');
     add(more,'summary',row.topic+' 연구 '+row.studies.length+'건 보기');
     more.ontoggle=()=>{ more.ontoggle=null; const box=add(more,'div',null,'note-list'); for(const each of row.studies) study(box,each); };
-  }
-  add(state,'h3','지금 하고 있는 일과 다음에 정할 일');
-  const next=add(state,'div',null,'rp-doing');
-  for(const row of [...doing,...running.map(row=>({state:row.verdict,name:row.question,text:row.topic+' · '+row.id+' · 아직 결론이 없습니다.'}))]) {
-    const item=add(next,'article'), line=add(item,'div',null,'rp-card-head');
-    add(line,'h4',row.name);
-    chip(line,row.state);
-    add(item,'p',row.text);
   }
 
   const read=panel('읽는 법과 한계');

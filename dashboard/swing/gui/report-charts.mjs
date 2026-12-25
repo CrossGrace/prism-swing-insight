@@ -162,9 +162,10 @@ export function people(ui,box,{id,name,line}) {
 
 export function ladder(ui,box,{id,name,money,falls,stop,mini}) {
   const all=money.map((_,i)=>sum(money.slice(0,i+1))), last=money.length-1, buysAll=money.length===falls.length, top=Math.max(60,all[last]);
-  // The average price after the last buy, as a fall from the first price; R5 sells `stop`% below it.
-  const average=100*(1-all[last]/sum(money.map((n,i)=>n/(1-falls[i]/100)))), limit=100-(100-average)*(1-stop/100);
-  const rule=buysAll?'다 산 뒤 평균 매수가보다 '+pct(stop)+' 아래면 모두 팝니다':pct(-falls[last+1])+'에 닿으면 모두 팝니다';
+  // With every step bought, R5 sells `stop`% below the average price. The last buy itself is already lower than that, so it is followed by selling everything.
+  const average=100*(1-all[last]/sum(money.map((n,i)=>n/(1-falls[i]/100)))), limit=100-(100-average)*(1-stop/100), atOnce=falls[last]>=limit;
+  const sold=!buysAll?'더 사지 않고 모두 팜':atOnce?(last+1)+'번째까지 사면 바로 모두 팜':'다 산 뒤 평균보다 '+pct(stop)+' 아래면 모두 팜';
+  const rule=buysAll?sold+'(평균 매수가보다 '+pct(stop)+' 아래면 팔기 때문)':pct(-falls[last+1])+'에 닿으면 모두 팝니다';
   const label=name+' 사는 방법: '+money.map((n,i)=>pct(-falls[i])+'에 '+pct(n)).join(', ')+'. '+rule;
   if(mini) {
     const fig=figure(ui,box,'mini',label,70,{width:150,title:''}), Y=fall=>6+(fall-falls[0])/(falls.at(-1)-falls[0])*50, X=n=>8+n/top*138;
@@ -179,7 +180,7 @@ export function ladder(ui,box,{id,name,money,falls,stop,mini}) {
   }
   const foot=30+(falls.at(-1)-falls[0])*25, sellY=buysAll?foot+26:foot, fig=figure(ui,box,'ladder',label,sellY+24,{id,title:name}), {svg,w}=fig;
   const Y=fall=>30+(fall-falls[0])*25, X=n=>58+n/top*(w-58-78);
-  draw(svg,'text',{x:0,y:10},'처음보다');
+  draw(svg,'text',{x:0,y:10},'기준보다');
   draw(svg,'text',{x:58,y:10},'넣는 돈(계좌의 %)');
   draw(svg,'text',{x:w,y:10,'text-anchor':'end'},'지금까지');
   draw(svg,'path',{d:`M50 18V${sellY}M46.5 ${sellY-5}L50 ${sellY}L53.5 ${sellY-5}`,class:'rc-axis'});
@@ -194,11 +195,11 @@ export function ladder(ui,box,{id,name,money,falls,stop,mini}) {
   });
   draw(svg,'line',{x1:46,x2:w,y1:sellY,y2:sellY,class:'rc-limit'});
   if(!buysAll) draw(svg,'text',{x:42,y:sellY+4,'text-anchor':'end'},pct(-falls[last+1]));
-  draw(svg,'text',{x:58,y:sellY+15,class:'rc-value'},buysAll?'다 산 뒤 평균보다 '+pct(stop)+' 아래면 모두 팜':'더 사지 않고 모두 팜');
+  draw(svg,'text',{x:58,y:sellY+15,class:'rc-value'},sold);
   explore(ui,fig,money.map((n,i)=>({x:X(all[i]),y:Y(falls[i]),box:[58,Y(falls[i])-6,X(all[i])-58,12],title:(i+1)+'번째 매수',
     lines:[[pct(-falls[i]),'처음 가격보다'],[pct(n),'이번에 넣는 돈',id],[pct(all[i]),'지금까지 넣은 돈']]})));
-  numbers(ui,fig,['단계','처음보다','넣는 돈','지금까지'],[...money.map((n,i)=>[(i+1)+'번째 매수',pct(-falls[i]),pct(n),pct(all[i])]),
-    ['모두 팜',pct(buysAll?-limit:-falls[last+1]),'–','–']]);
+  numbers(ui,fig,['단계','기준보다','넣는 돈','지금까지'],[...money.map((n,i)=>[(i+1)+'번째 매수',pct(-falls[i]),pct(n),pct(all[i])]),
+    ['모두 팜',buysAll && atOnce?(last+1)+'번째를 산 직후':pct(buysAll?-limit:-falls[last+1]),'–','–']]);
   return fig.el;
 }
 
@@ -226,32 +227,36 @@ export function timeline(ui,box,{rows}) {
   return fig.el;
 }
 
+// s.hist holds the accounts that finished their year. The stopped ones (s.hit) get a bar of their own, left of everything.
 export function outcomes(ui,box,{rows,first,step}) {
   const row=92, bins=rows[0]?.s.hist.length??0, end=first+(bins-1)*step, bottom=22+rows.length*row;
-  const fig=figure(ui,box,'outcomes','1년 결과가 퍼진 모양',bottom+32), {svg,w}=fig, X=n=>12+(n-first)/(end+step-first)*(w-24);
-  const share=rows.map(({s})=>{ const all=sum(s.hist)||1; return s.hist.map(n=>n/all*100); }), top=Math.max(1,...share.flat());
+  const fig=figure(ui,box,'outcomes','1년 결과가 퍼진 모양',bottom+32), {svg,w}=fig, low=first-3*step, X=n=>6+(n-low)/(end+step-low)*(w-14);
+  const share=rows.map(({s})=>{ const all=sum(s.hist)||1; return s.hist.map(n=>n/all*(100-(s.hit||0))); }), top=Math.max(1,...share.flat(),...rows.map(({s})=>s.hit||0));
   const range=i=>i===bins-1?signed(end)+' 이상':signed(first+i*step)+' ~ '+signed(first+(i+1)*step);
-  for(const n of [-10,0]) draw(svg,'line',{x1:X(n),x2:X(n),y1:20,y2:bottom,class:n?'rc-limit':'rc-zero'});
-  draw(svg,'text',{x:X(-10)-4,y:14,'text-anchor':'end',class:'rc-value'},'여기서 멈춤');
-  draw(svg,'text',{x:X(0)+4,y:14},'0% 위는 이익');
+  draw(svg,'line',{x1:X(0),x2:X(0),y1:20,y2:bottom,class:'rc-zero'});
+  draw(svg,'text',{x:0,y:12,class:'rc-value'},'10% 잃고 멈춤');
+  draw(svg,'text',{x:X(0)+4,y:12},'이익으로 끝남 →');
   const items=[];
   rows.forEach(({id,name,s},r)=>{
-    const base=22+(r+1)*row-4, Y=n=>base-n/top*62, x=X(clamp(s.median,first,end+step));
+    const base=22+(r+1)*row-4, Y=n=>base-n/top*56, x=X(clamp(s.median,first,end+step)), left=X(low), width=X(low+2*step)-left;
     draw(svg,'text',{x:w-2,y:base-52,'text-anchor':'end',class:'rc-name rc-back'},name);
     draw(svg,'text',{x:w-2,y:base-36,'text-anchor':'end',class:'rc-back'},'가운데 '+signed(s.median));
-    draw(svg,'line',{x1:X(first),x2:X(end+step),y1:base,y2:base,class:'rc-grid'});
+    draw(svg,'line',{x1:left,x2:X(end+step),y1:base,y2:base,class:'rc-grid'});
+    draw(svg,'rect',{x:left,y:Y(s.hit||0),width,height:base-Y(s.hit||0),class:'rc-stop'});
+    draw(svg,'text',{x:left+width/2,y:Y(s.hit||0)-4,'text-anchor':'middle',class:'rc-value rc-back'},pct(s.hit));
+    items.push({x:left+width/2,y:base-30,box:[left,Y(s.hit||0),width,base-Y(s.hit||0)],title:name+' · 10%를 잃고 멈춤',lines:[[pct(s.hit),'의 계좌가 해를 마치기 전에 멈춤',id]]});
     share[r].forEach((n,i)=>{
-      const left=X(first+i*step), width=X(first+(i+1)*step)-left;
-      if(n) draw(svg,'rect',{x:left+.5,y:Y(n),width:width-1,height:base-Y(n),class:'rc-bar','data-id':id});
-      items.push({x:left+width/2,y:base-30,box:[left,Y(n),width,base-Y(n)],title:name+' · '+range(i),lines:[[pct(n),'의 계좌가 이 칸에서 끝남',id]]});
+      const from=X(first+i*step), size=X(first+(i+1)*step)-from;
+      if(n) draw(svg,'rect',{x:from+.5,y:Y(n),width:size-1,height:base-Y(n),class:'rc-bar','data-id':id});
+      items.push({x:from+size/2,y:base-30,box:[from,Y(n),size,base-Y(n)],title:name+' · '+range(i),lines:[[pct(n),'의 계좌가 이 칸에서 끝남',id]]});
     });
     draw(svg,'path',{d:`M${x-5} ${base+9}L${x+5} ${base+9}L${x} ${base+1}Z`,class:'rc-middle'});
   });
-  for(const n of [-30,-20,-10,0,10,20,30,40]) if(n>=first && n<end) draw(svg,'text',{x:X(n),y:bottom+17,'text-anchor':'middle'},(n>0?'+':'')+n);
+  for(const n of [-10,0,10,20,30]) if(n>=first && n<end) draw(svg,'text',{x:X(n),y:bottom+17,'text-anchor':'middle'},(n>0?'+':'')+n);
   draw(svg,'text',{x:w-2,y:bottom+17,'text-anchor':'end'},signed(end)+' 이상');
   draw(svg,'text',{x:w/2,y:bottom+31,'text-anchor':'middle'},'1년 결과(%) · ▲는 한가운데 계좌');
   explore(ui,fig,items,{weight:[1,50]});
-  numbers(ui,fig,['1년 결과',...rows.map(row=>row.name)],[...share[0]?.map((_,i)=>[range(i),...share.map(list=>pct(list[i]))])??[],['한가운데 계좌',...rows.map(({s})=>signed(s.median))]]);
+  numbers(ui,fig,['1년 결과',...rows.map(row=>row.name)],[['10%를 잃고 멈춤',...rows.map(({s})=>pct(s.hit))],...share[0]?.map((_,i)=>[range(i),...share.map(list=>pct(list[i]))])??[],['한가운데 계좌',...rows.map(({s})=>signed(s.median))]]);
   return fig.el;
 }
 
@@ -380,7 +385,7 @@ export function waits(ui,box,{rows}) {
 }
 
 export function pairs(ui,box,{rows,from,to,unit='%'}) {
-  const row=56, bottom=rows.length*row, fig=figure(ui,box,'pairs',from+'에서 '+to+'로 바꾸면',bottom+18), {svg,w}=fig, most=Math.max(1,highest(rows,r=>r.a),highest(rows,r=>r.b)), X=n=>10+(n||0)/most*(w-62), show=n=>num(n,unit);
+  const row=56, bottom=rows.length*row, fig=figure(ui,box,'pairs',from+' → '+to,bottom+18), {svg,w}=fig, most=Math.max(1,highest(rows,r=>r.a),highest(rows,r=>r.b)), X=n=>10+(n||0)/most*(w-62), show=n=>num(n,unit);
   for(const n of ticks(0,most)) {
     draw(svg,'line',{x1:X(n),x2:X(n),y1:22,y2:bottom,class:'rc-grid'});
     draw(svg,'text',{x:X(n),y:bottom+14,'text-anchor':'middle'},show(n));
