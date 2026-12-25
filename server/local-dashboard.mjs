@@ -17,7 +17,7 @@ import simulationRuns from './handlers/simulation-runs.mjs';
 import {registry,watchRows,watchSnapshot} from './handlers/watch-summary.mjs';
 import {guiSnapshot} from './handlers/gui-snapshot.mjs';
 import {liveControl,canChange} from './handlers/live-policy.mjs';
-import {attachLive,decisionDays} from './handlers/live-run.mjs';
+import {attachLive,calendarToday,decisionDays} from './handlers/live-run.mjs';
 import {accountResponse} from './handlers/kis-account.mjs';
 import {changeModel,modelSnapshot} from '../tools/decision_model.mjs';
 import {paperState,changePaper,paperDecision,paperSummary} from './handlers/selected-paper.mjs';
@@ -25,7 +25,7 @@ import {pipelineSnapshot} from './handlers/pipelines.mjs';
 import {symbolDays} from './handlers/symbol-days.mjs';
 import {policyLab} from './handlers/policy-lab.mjs';
 import {swingHealth} from './handlers/swing-health.mjs';
-import {symbolChart} from './handlers/symbol-chart.mjs';
+import {liveRecord,symbolChart} from './handlers/symbol-chart.mjs';
 import {attachBoard, studySession} from './handlers/oci-board.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -169,21 +169,22 @@ export function createLocalDashboardServer() {
         if (view==='watchlist' && url.searchParams.size===1)
           return json(outgoing,200,{view,items:await Promise.all((await watchRows(watch)).map(async row=>
             ({...row,paper:await paperSummary(watch,row.ticker)})))});
-        const result = board ? {status:200,body:{view,live:{items:[],mode:'UNAVAILABLE'}}}
+        // The status page is read every five seconds and shows the run only. The policy board stays in its own view.
+        const status=board && view==='live-status';
+        const result = board ? {status:200,body:{view,live:status?{}:{items:[],mode:'UNAVAILABLE'}}}
           : view === "paper-policy" && url.searchParams.has("date")
             ? process.env.PRISM_WATCH_ROOT && url.searchParams.get('ticker')!=='010060'
               ? await watchSnapshot(process.env.PRISM_WATCH_ROOT,url.searchParams)
               : await studySession(url.searchParams)
             : await attachBoard(await guiSnapshot(url.searchParams));
-        if (controls && result.status===200 && ['live-status','live-policy'].includes(result.body.view)) {
+        if (controls && board && !status) {
           result.body.live=controls.snapshot();
-          // Keep account figures on the operator's status page, here or mirrored on the phone.
-          if (result.body.view!=='live-status' || !trusted) {
-            for (const row of result.body.live.items) row.estimate=null;
-          }
+          // Account figures stay on the operator's status page, here or mirrored on the phone.
+          for (const row of result.body.live.items) row.estimate=null;
         }
         if (board) {
           await attachLive(result.body,process.env,trusted);
+          if (status && trusted) result.body.live.run.record=await liveRecord(process.env.PRISM_LIVE_OCI_ROOT,result.body.live.run.today);
           // The page may show amounts under another host name. Changes still need a local address.
           if (owner) result.body.live.mirror=true;
         }
@@ -194,6 +195,7 @@ export function createLocalDashboardServer() {
           const state=await paperDecision(process.env.PRISM_WATCH_ROOT,result.body.ticker);
           if (state) result.body.paperDecision=state;
           result.body.today=new Date(Date.now()+32400000).toISOString().slice(0,10);
+          result.body.calendar=await calendarToday();
           if (result.body.ticker==='010060') result.body.days=await decisionDays();
         }
         if (result.status===200 && result.body.view==='paper-policy' && !url.searchParams.has('date')) {

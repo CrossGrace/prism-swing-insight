@@ -30,7 +30,7 @@ function renderRun(first,{add,panel},onRun) {
     if(!closed && Number.isFinite(base)) onRun({...run,now:new Date(base+gap).toISOString()});
     const view=liveView(Number.isFinite(base)?run:null,(Number.isFinite(base)?base:received)+gap);
     const lost=gap>15000?(gap<60000?Math.floor(gap/1000)+'초 전':ageText(gap)):'';
-    const signature=JSON.stringify([view,lost,run?.evidence,run?.funding]);
+    const signature=JSON.stringify([view,lost,run?.evidence,run?.funding,run?.record]);
     if(closed || signature===painted) return;
     painted=signature;
     draw(view,lost);
@@ -45,16 +45,27 @@ function renderRun(first,{add,panel},onRun) {
     add(head,'span',v.mode.tag,'run-money');
     if(v.mode.stamp) add(head,'small',v.mode.stamp);
     add(head,'p',v.mode.text);
+    if(v.todo) add(head,'strong',v.todo.text).setAttribute('data-tone',v.todo.tone);
+    const next=add(head,'p',null,'run-next');
+    add(next,'span','다음 일정');
+    add(next,'b',v.next.when);
+    add(next,'span',v.next.text);
     if(v.halt) {
       const halt=add(body,'div',null,'run-alert');
       add(halt,'b','정지 사유');
       add(halt,'p',v.halt.reason);
       add(halt,'small',v.halt.stamp);
     }
-    if(v.hit) add(body,'p',v.hit,'run-alert');
+    if(v.hit && !v.halt?.reason.includes('손실 한도')) add(body,'p',v.hit,'run-alert');
     for(const line of v.warnings) add(body,'p',line,'run-alert');
     for(const line of v.notes) add(body,'p',line,'run-info');
     const old=v.stale?' is-old':'';
+    const price=add(body,'div',null,'run-price');
+    price.setAttribute('data-tone',v.quote.tone);
+    add(price,'span',v.quote.current || v.quote.tone?'현재가':'마지막 가격');
+    add(price,'b',v.quote.value);
+    add(price,'small',v.quote.note);
+    if(v.reach.length) add(price,'em',v.reach.join(' · '));
     if(v.tiles.length) {
       const grid=add(body,'div',null,'run-tiles'+old);
       for(const t of v.tiles) {
@@ -69,18 +80,23 @@ function renderRun(first,{add,panel},onRun) {
         const row=add(limits,'div');
         row.setAttribute('data-tone',l.tone);
         add(row,'span',l.label);
-        add(row,'b',l.ratio===null?'남은 금액 '+l.left:l.left+' 남음');
+        add(row,'b',l.value);
         const track=add(row,'div',null,'run-meter');
         track.setAttribute('role','img');
         track.setAttribute('aria-label',l.text);
         if(l.ratio!==null) add(track,'i').style.width=100*l.ratio+'%';
-        add(row,'small',l.text+' · '+l.result);
+        add(row,'small',l.text+' '+l.result);
       }
+      if(run.record) add(body,'p',recordText(run.record),'run-record');
+    }
+    // Orders that stand exactly on the plan are in the table below. Only the others need their own line.
+    const loose=v.orders?.filter(o=>!o.planned);
+    if(v.tiles.length && (!loose || loose.length || !v.closed && !v.plan?.rows.length)) {
       const orders=add(body,'div',null,'run-orders'+old);
-      add(orders,'h3','미체결 주문'+(v.orders?.length?' · '+v.orders.length+'건':''));
-      if(!v.orders) add(orders,'p','주문 기록을 읽을 수 없어 미체결 주문이 있는지 확인하지 못했습니다.','run-alert');
-      else if(!v.orders.length) add(orders,'p','없음');
-      for(const o of v.orders??[]) {
+      add(orders,'h3',(loose && v.plan?.rows.length?'계획표 밖의 미체결 주문':'미체결 주문')+(loose?.length?' · '+loose.length+'건':''));
+      if(!loose) add(orders,'p','주문 기록을 읽을 수 없어 미체결 주문이 있는지 확인하지 못했습니다.','run-alert');
+      else if(!loose.length) add(orders,'p','없음');
+      for(const o of loose??[]) {
         const row=add(orders,'div',null,'run-order');
         row.setAttribute('data-tone',o.tone);
         add(row,'b',o.title);
@@ -101,9 +117,8 @@ function renderRun(first,{add,panel},onRun) {
       add(cell,'b',value);
       add(cell,'small',note);
     };
-    fact('현재가',v.quote);
-    if(v.reconcile) fact('마지막 잔고 대조',v.reconcile);
-    fact('오늘 사전점검',v.preflight);
+    if(v.reconcile) fact('증권사 잔고와 비교',v.reconcile);
+    fact('아침 사전점검',v.preflight);
     const {checks}=v.preflight;
     if(checks.length) {
       const list=add(body,'details',null,'run-checks');
@@ -148,6 +163,16 @@ function renderRun(first,{add,panel},onRun) {
   }};
 }
 
+const wholeDay=day=>day.slice(5).replace('-','/');
+// Wins and losses stay apart, as one average would hide both.
+function recordText(r) {
+  if(r.state!=='ok') return '실전 거래 성적 미확인';
+  const since='실전 거래 성적'+(r.from?'('+wholeDay(r.from)+'부터'+(r.trial?', 1주 시험 제외':'')+')':'');
+  if(!r.count) return since+' · 끝난 거래 없음';
+  return since+' · 승률 '+value(r.winRate,'%')+' · '+r.count+'건\n평균 이익 '+(r.wins?signed(r.avgWin):'없음')+' · 평균 손실 '+(r.losses?signed(r.avgLoss):'없음')+
+    ' · 손익비 '+(r.payoff===null?'계산 전':value(r.payoff));
+}
+
 const shortStamp=at=>received(at).replace(/^\d{4}-/,'').replace(' KST','');
 
 // Resolve the installed release without embedding a workstation path or a confirmation.
@@ -178,7 +203,8 @@ function records(parent,run,view,saved,add) {
     add(item,'span',label);
     add(item,'b',shortStamp(success[key]));
   }
-  if(!run?.restricted) add(box,'p','당일 확정 운용금 '+(f?won(f.amount)+' · '+received(f.at)+(f.confirmed?' 확정':' 실행기 시작 기준'):'모름 · 확정 기록을 확인할 수 없습니다.'));
+  const rest=view.mode.key==='CLOSED';
+  if(!run?.restricted && !rest) add(box,'p','당일 확정 운용금 '+(f?won(f.amount)+' · '+received(f.at)+(f.confirmed?' 확정':' 실행기 시작 기준'):'모름 · 확정 기록을 확인할 수 없습니다.'));
   const active=c?.state==='ok' && c.event!=='INVALIDATED';
   const sameDay=at=>at&&received(at).startsWith(run.today);
   const current=active && sameDay(c.dailyAt) && c.event!=='STANDING';
@@ -186,14 +212,19 @@ function records(parent,run,view,saved,add) {
     && Date.parse(run.status.at)>=Date.parse(c.dailyAt) && Date.parse(run.now)-Date.parse(run.status.at)<180000;
   const line=add(box,'div',null,'audit-consent');
   if(c?.state==='ok')add(line,'small',received(c.at)+' 기준');
-  add(line,'p',run.endedAt?'장 마감으로 실행기 종료':confirmed?'오늘 실행기가 승인 기록을 확인했습니다. 매수 가능 여부는 점검과 한도를 함께 확인하십시오.':
+  add(line,'p',rest?'휴장일입니다. 금액은 거래일 아침에 확정합니다.':run.endedAt?'장 마감으로 실행기 종료':confirmed?'오늘 실행기가 승인 기록을 확인했습니다. 매수 가능 여부는 점검과 한도를 함께 확인하십시오.':
     current?'오늘 승인 기록이 있습니다. 실행기의 승인 확인은 미확인입니다.':
     active && c.dailyAt && !sameDay(c.dailyAt)?'이전 거래일 승인은 만료됐습니다. 오늘 금액 확정은 미확인입니다.':'오늘 매수 승인을 확인하지 못했습니다.');
   add(line,'small','상시 승인 '+shortStamp(c?.standingAt)+' · 당일 승인·확정 '+shortStamp(c?.dailyAt));
   add(line,'small','승인 시 계좌 대조 '+shortStamp(c?.verifiedAt)+' · 현재 상태는 잔고 대조를 확인하십시오.');
-  if(run?.status?.synthetic)return;
-  add(line,'small','승인 해제는 WSL 터미널에서 다음 명령을 직접 실행합니다. 보유분 관리는 계속합니다.');
-  add(line,'code',revokeCommand);
+  if(run?.status?.synthetic || c?.event==='INVALIDATED')return;
+  // The panel is drawn again every few seconds, so an opened command must stay open.
+  const revoke=add(line,'details');
+  revoke.open=!!saved.revoke;
+  revoke.ontoggle=()=>{if(revoke.isConnected) saved.revoke=revoke.open;};
+  add(revoke,'summary','승인을 해제하는 방법');
+  add(revoke,'small','PC의 WSL 터미널에서 다음 명령을 직접 실행합니다. 가진 주식은 계속 관리합니다.');
+  add(revoke,'code',revokeCommand);
 }
 
 // The executor trades OCI only. Every other symbol is paper.
@@ -202,11 +233,12 @@ export function executionLabel(ticker,run) {
   const s=run?.status;
   if(s?.synthetic) return '합성 화면 시험';
   if(run?.restricted) return '로컬 화면에서 확인';
+  const at=Date.parse(run?.now), view=Number.isFinite(at)?liveView(run,at):null;
+  if(['CLOSED','WAITING'].includes(view?.mode.key) && ['r4','r5'].includes(s.policy)) return '실전 '+s.policy.toUpperCase()+' · '+view.mode.label;
   if(s?.state!=='ok' || !run.today || s.date!==run.today) return '오늘 운용 기록 미확인';
   if(s.mode==='HALTED') return '실행기 정지';
   // Use the same freshness as the panel above. A crashed executor leaves its last LIVE status behind.
-  const at=Date.parse(run.now);
-  if(!Number.isFinite(at) || !liveView(run,at).fresh) return '실행기 상태 미확인';
+  if(!view?.fresh) return '실행기 상태 미확인';
   if(s.mode==='DRY_RUN') return '실행기 연습';
   if(s.mode!=='LIVE') return '운용 방식 미확인';
   if(s.policy==='one-share-test') return '실전 1주 시험';
@@ -214,7 +246,7 @@ export function executionLabel(ticker,run) {
   const live='실전 '+s.policy.toUpperCase();
   if(s.armed!==true) return live+' · 승인 미확인';
   const close=Date.parse(run.today+'T'+(run.feed?.session?.close??'15:30')+':00+09:00');
-  return at<close || run.endedAt ? live+' · 100%' : '실행기 종료 미확인';
+  return run.endedAt?live+' · 오늘 종료':at<close?live+' · 운용 중':'실행기 종료 미확인';
 }
 
 // Sixty daily closes without axes. The numbers next to it carry the values.

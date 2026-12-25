@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync,readdirSync} from 'node:fs';
 import {Element,documentStub,globals,page,settle} from './fixtures/fake-dom.mjs';
 import {movedTo} from '../dashboard/swing/gui/model.mjs';
 import {renderStatus,spark} from '../dashboard/swing/gui/watch-view.mjs';
@@ -23,6 +23,16 @@ test('old addresses lead to the page that holds their content now',()=>{
     assert.equal(movedTo(now),null,now);
 });
 
+test('the first answer names every file of the first view, and the other pages are not waited for',()=>{
+  const gui=new URL('../dashboard/swing/gui/',import.meta.url), read=name=>readFileSync(new URL(name,gui),'utf8');
+  const listed=[...read('index.html').matchAll(/<link rel="modulepreload" href="\/gui\/([a-z-]+\.mjs)">/g)].map(m=>m[1]);
+  const wanted=new Set(), follow=name=>{ for(const [,next] of read(name).matchAll(/from '\.\/([a-z-]+\.mjs)'/g)) if(!wanted.has(next)) { wanted.add(next); follow(next); } };
+  follow('app.mjs');
+  assert.deepEqual(listed.sort(),[...wanted].sort());
+  const later=[...read('app.mjs').matchAll(/import\('\.\/([a-z-]+\.mjs)'\)/g)].map(m=>m[1]);
+  assert.ok(later.length && later.every(name=>readdirSync(gui).includes(name) && !wanted.has(name)));
+});
+
 test('five menu items open five pages, and an old bookmark ends at its new address',async t=>{
   const html=readFileSync(new URL('../dashboard/swing/gui/index.html',import.meta.url),'utf8');
   const ids=[...html.matchAll(/data-tab-id="([a-z-]+)"/g)].map(m=>m[1]);
@@ -39,12 +49,13 @@ test('five menu items open five pages, and an old bookmark ends at its new addre
     document:documentStub({querySelector:key=>nodes[key] ?? null,querySelectorAll:()=>tabs}),
     fetch:async url=>{
       sent.push(url);
-      if(url.endsWith('/watchlist')) return listed?Response.json({items}):new Response('{}',{status:503});
+      if(url.endsWith('/watchlist')) return await listed?Response.json({items}):new Response('{}',{status:503});
       if(!url.includes('/snapshot')) return new Response('{}',{status:503});
       const query=new URL(url,'http://localhost').searchParams, view=query.get('view'), ticker=query.get('ticker') ?? undefined;
       return Response.json({view,ticker,live:{items:[],run:{now:kst('10:00:00'),today,status:missing,preflight:missing,feed:missing}},items:[],
         watch:{decisionEligible:false},today,days:[]});
     }});
+  for(const name of ['symbol-view','mi-view','research-view']) await import('../dashboard/swing/gui/'+name+'.mjs');
   await import('../dashboard/swing/gui/app.mjs');
   await settle();
   const current=()=>tabs.filter(tab=>tab.attrs['aria-current']==='page').map(tab=>tab.dataset.tabId);
@@ -72,6 +83,17 @@ test('five menu items open five pages, and an old bookmark ends at its new addre
     await go(hash);
     assert.match(nodes['#content'].textContent,/선택한 종목을 찾을 수 없습니다/);
   }
+  // Once the list is known, a slow answer does not hold the next page back.
+  let release;
+  listed=new Promise(resolve=>{ release=resolve; });
+  await go('#/agentic-decision/005850');
+  assert.match(nodes['#content'].textContent,/지난 결정/);
+  assert.equal(nodes['#symbol-tabs'].children.length,2);
+  release(true);
+  // A symbol that has left the list since then is not kept open.
+  items.shift();
+  await go('#/agentic-decision/005850');
+  assert.match(nodes['#content'].textContent,/선택한 종목을 찾을 수 없습니다/);
   listed=false;
   await go('#/research/010060');
   assert.match(nodes['#watch-state'].textContent,/관심종목 목록을 읽지 못했습니다/);
@@ -153,7 +175,7 @@ test('operating records open by themselves when something is wrong, and alerts n
     status:{...status,mode:'HALTED',armed:false,halt:{reason:'주문 상태 불명',at:kst('10:20:00')},position:{held:true,qty:20,avg:192000,stage:2,stopPrice:null,day:1},
       limits:{...status.limits,hit:'day'},lastReconcile:{at:kst('10:29:00'),ok:false},buyBlocks:['DECISION']}}));
   for(const details of bad.all().filter(el=>el.tag==='details')) details.open=false;
-  for(const text of ['정지','주문 상태 불명','오늘 손실 한도에 닿았습니다','보유 수량이 실제와 다를 수 있습니다','평가손익이 지금과 다를 수 있습니다','연결 끊김','불일치','실행 금지','최근 알림 전송에 실패했습니다'])
+  for(const text of ['정지','주문 상태 불명','오늘 하루 손실 한도에 닿았습니다','보유 수량이 실제와 다를 수 있습니다','평가손익이 지금과 다를 수 있습니다','연결 끊김','불일치','실행 금지','최근 알림 전송에 실패했습니다'])
     assert.ok(bad.shown.includes(text),text);
   assert.ok(bad.all().filter(el=>el.tag==='details').every(el=>!el.all().some(x=>x.className==='run-alert')));
 });
@@ -198,6 +220,16 @@ test('a missing, damaged or waiting plan never shows prices as orders',t=>{
   assert.match(decide(t,{days:[{date:today,plan:plan({status:'WAIT'}),extra:missing}]}).children[0].shown,/매수 보류.*새로 사지 않기로/s);
   assert.match(decide(t,{days:[{date:today,plan:plan({opinions:[answer(),missing,{state:'invalid'}]}),extra:missing}]}).children[0].shown,/답변 없음.*쓸 수 없는 답변/s);
   assert.match(decide(t,{oci:{schedule:{rows:[{time:'08:40',name:'AI 모의 판단',status:'FAILED'}],history:[]}}}).children[0].shown,/08:40 AI 모의 판단 실패/);
+});
+
+test('a closed day names the next decision instead of a missing answer',t=>{
+  const calendar={day:today,trading:false,previous:'2026-12-21',next:'2026-12-23'}, days=[{date:today,plan:missing,extra:missing}];
+  const closed=decide(t,{calendar,days}).children[0];
+  assert.match(closed.shown,/오늘은 장이 열리지 않습니다\. 다음 결정은 12\/23\(수\) 08:20입니다/);
+  assert.doesNotMatch(closed.shown,/답변 없음|추가 확인|휴장 ·/);
+  // A calendar of another day proves nothing, and an unreadable plan is never hidden.
+  assert.match(decide(t,{calendar:{...calendar,day:'2026-12-21'},days}).children[0].shown,/계획이 아직 없습니다/);
+  assert.match(decide(t,{calendar,days:[{date:today,plan:{state:'invalid'},extra:missing}]}).children[0].shown,/읽을 수 없습니다/);
 });
 
 test('past days take one line each and keep an unknown result unknown',t=>{

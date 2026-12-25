@@ -175,7 +175,8 @@ export async function attachBoard(result, env = process.env, read = readDb) {
   const board = {};
   const tasks = [];
   const include = (key, fn) => tasks.push(optional(fn).then(value => { board[key] = value; }));
-  if (['paper-policy','agentic-decision'].includes(body.view))
+  // 40 KB that only the paper view draws.
+  if (body.view==='paper-policy')
     include('study', () => readStudy(env.PRISM_OCI_STUDY));
   if (['live-status','agentic-decision'].includes(body.view))
     include('schedule', async () => boardStatus(await localJson(18789, '/status.json'), day(asOf)));
