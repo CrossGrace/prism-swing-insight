@@ -364,6 +364,30 @@ CLOSE_JOBS = {'swing-evening': '야간 연구', 'oci-feed': 'OCI 시세', 'oci-r
               'symbol-days': '하루 요약', 'policy-lab': '나란히 모의', 'offsite-backup': 'D드라이브 사본'}
 
 
+def shown(job):
+    """What systemd says about the last run of one job. is-active alone hides a failure behind the next attempt."""
+    text = subprocess.run(['systemctl', '--user', 'show', f'prism-{job}.service', '--timestamp=unix', '-p',
+                           'SubState,ExecMainStatus,ExecMainStartTimestamp'], timeout=4,
+                          capture_output=True, text=True, check=False).stdout
+    return dict(line.split('=', 1) for line in text.splitlines() if '=' in line)
+
+
+def lab_waits():
+    """The paper policies ended with code 6 only because minute bars are not complete yet. The next run continues."""
+    try:
+        run = shown('policy-lab')
+        if run['ExecMainStatus'] != '6':
+            return False
+        start = datetime.fromtimestamp(int(run['ExecMainStartTimestamp'].removeprefix('@')), timezone.utc)
+        with closing(sqlite3.connect((watch.HOME.parent/'prism-swing-policy/policy.sqlite3').as_uri()+'?mode=ro',
+                                     uri=True, timeout=2)) as db:
+            rows = db.execute('SELECT waiting,reason FROM lab_runs WHERE at>=?',
+                              (start.isoformat(timespec='microseconds'),)).fetchall()
+        return any(waiting for waiting, _ in rows) and not any(reason for _, reason in rows)
+    except (OSError, ValueError, KeyError, sqlite3.Error, subprocess.SubprocessError):
+        return False
+
+
 def services():
     units = ['prism-'+s for s in (
         'approved-release-dashboard', 'approved-release-mi-20874fbb', 'watch-reader', 'agent-db1',
@@ -390,13 +414,18 @@ def services():
                             capture_output=True, text=True, check=False).stdout.splitlines()
     count = states[:len(units)].count('active')
     failed = [job for job, state in zip(timers, states[len(units):])
-              if state not in ('active', 'inactive', 'activating', 'deactivating', 'reloading')]
+              if state not in ('active', 'inactive', 'activating', 'deactivating', 'reloading')
+              or job == 'offsite-backup' and state == 'activating' and shown(job).get('SubState') == 'auto-restart']
+    waiting = {}
+    if 'policy-lab' in failed and lab_waits():
+        failed.remove('policy-lab')
+        waiting = dict(waitingJobs=['policy-lab'])
     if count != len(units) or failed or len(states) != len(units)+len(jobs):
         # Name units only when every state was returned. Short output cannot be matched to units.
         named = {} if len(states) != len(units)+len(jobs) else dict(
             stopped=[unit.removeprefix('prism-') for unit, state in zip(units, states) if state != 'active'])
-        return result('error', 'service', count=count, total=len(units), failedJobs=failed, **named)
-    return result(count=count, total=len(units))
+        return result('error', 'service', count=count, total=len(units), failedJobs=failed, **named, **waiting)
+    return result(count=count, total=len(units), **waiting)
 
 
 def storage(at):

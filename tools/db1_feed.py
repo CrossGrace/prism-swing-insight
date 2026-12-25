@@ -17,6 +17,7 @@ from time import sleep
 
 from mi_service.locate import locate
 from mi_service.store import KST
+from tools.swing_health import calendar_info
 
 ROOT = Path.home()/'.local/state/prism-feed'
 UNTIL = '16:10'         # After the 15:45 flow round. Later rows arrive with the next start.
@@ -84,14 +85,30 @@ def record(root, target, running, pause=sleep):
             pause(1)
 
 
+def closed(at):
+    """No trading today, by the calendar of the collector. An unknown calendar records as on a trading day."""
+    try:
+        return calendar_info(at)[1] is None
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+        return False
+
+
 def main():
     os.umask(0o077)
     target = locate(ROOT/'flows.sqlite3')
     if target == ROOT/'flows.sqlite3':
         print('DB1 is not in use')
         return 0
+    now = datetime.now(KST)
+    if closed(now):
+        print(now.date(), 'KRX closed')
+        return 0
     with (target.parent/'recorder.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print('already recording')
+            return 0
         count = record(ROOT, target, lambda: datetime.now(KST).strftime('%H:%M') < UNTIL)
         print('recorded prices', count[0], 'flows', count[1])
     return 0

@@ -357,6 +357,9 @@ test('failed jobs are named from a fixed list and only when unit states could be
   assert.deepEqual(values(),{eveningFailed:true,count:0,total:20});
   d.rows.services.values={count:20,total:20,failedJobs:'db1-close',stopped:[]};
   assert.deepEqual(values(),{count:20,total:20});
+  // Waiting for minute bars is told beside the count and is no failure.
+  d.rows.services={...d.rows.services,state:'ok',reason:'checked',values:{count:20,total:20,waitingJobs:['policy-lab','/private/path']}};
+  assert.deepEqual(values(),{labWaiting:true,count:20,total:20});
 });
 
 test('private session ledger proves a clean end and only confirms an approved r4 capital',async t=>{

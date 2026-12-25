@@ -1,7 +1,11 @@
 [Unit]
 Description=PRISM second copy of the daily backup on the other disk
+StartLimitIntervalSec=2h
+StartLimitBurst=3
 [Service]
 Type=oneshot
+Restart=on-failure
+RestartSec=20min
 Environment=PRISM_DISABLE_SIGNAL_PUBLISH=1 TZ=Asia/Seoul
 UnsetEnvironment=PYTHONPATH PYTHONHOME
 UMask=0077

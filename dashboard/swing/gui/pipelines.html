@@ -63,7 +63,7 @@ h2+.job{border-top:0}
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
-const states = {ok:'성공',fail:'실패',warn:'확인 필요',running:'실행 중',never:'아직 없음',skip:'쉬는 날',off:'꺼짐',absent:'설치 안 됨'};
+const states = {ok:'성공',fail:'실패',warn:'확인 필요',running:'실행 중',wait:'자료 기다림',never:'아직 없음',skip:'쉬는 날',off:'꺼짐',absent:'설치 안 됨'};
 let data;
 const shift = (day,n) => new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
 const weekday = day => '일월화수목금토'[new Date(day+'T00:00:00Z').getUTCDay()];
@@ -99,7 +99,8 @@ function row(parent,job) {
   if (job.order) add(name,'span','실제 주문','money');
   chip(head,job.state,job.idle);
   add(head,'span',job.purpose,'what');
-  if (['fail','warn'].includes(job.state)) add(head,'span',job.reason,'why');
+  const told=['fail','warn','wait'].includes(job.state);
+  if (told) add(head,'span',job.reason,'why');
   const parts=[resting(job)?'휴장일이라 쉽니다':'',lastText(job),job.next?'다음 '+when(job.next):''].filter(Boolean);
   if (parts.length) {
     const line=add(head,'span',null,'when');
@@ -108,7 +109,7 @@ function row(parent,job) {
   const more=add(box,'div',null,'more');
   add(more,'strong','이 작업이 실패하면');
   add(more,'p',job.impact);
-  if (job.reason && !['fail','warn'].includes(job.state)) add(more,'p','마지막 결과: '+job.reason);
+  if (job.reason && !told) add(more,'p','마지막 결과: '+job.reason);
   if (job.runs.length && !job.every) {
     add(more,'strong','최근 실행');
     const list=add(more,'ul');
@@ -152,7 +153,7 @@ function draw() {
   const good=jobs.filter(j=>['ok','running'].includes(j.state)).length;
   add(check,'h2',bad.length ? '확인할 작업 '+bad.length+'개' : '확인할 작업이 없습니다');
   add(check,'p','작업 '+jobs.length+'개 중 '+good+'개는 마지막 실행이 정상입니다.'+
-    (jobs.length-good-bad.length ? ' '+(jobs.length-good-bad.length)+'개는 오늘 쉬거나 아직 결과가 없습니다.' : ''));
+    (jobs.length-good-bad.length ? ' '+(jobs.length-good-bad.length)+'개는 오늘 쉬거나'+(jobs.some(j=>j.state==='wait') ? ', 자료를 기다리거나,' : '')+' 아직 결과가 없습니다.' : ''));
   if (data.issues.length) add(check,'p','실행 기록 일부를 읽지 못했습니다. 결과가 덜 보일 수 있습니다.','mi-warning');
   for (const job of bad) {
     const item=add(check,'article'), link=add(item,'a',job.name);

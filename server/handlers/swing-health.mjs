@@ -59,6 +59,7 @@ function checkRows(data,now,stale,checks,required) {
         if(failed.length && Array.isArray(values.stopped))safe.failedJobs=failed;
         if(failed.includes('swing-evening'))safe.eveningFailed=true;
       }
+      if(id==='services' && Array.isArray(values.waitingJobs) && values.waitingJobs.includes('policy-lab'))safe.labWaiting=true;
       const nxt = id === 'nxt' || id === 'firstNxt';
       if (id in firstChecks && state !== 'wait' && reason !== 'missing')
         valid(data.session && at.slice(11,16)==='08:05' && Date.parse(at)<=Date.parse(data.at));

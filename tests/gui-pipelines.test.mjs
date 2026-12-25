@@ -194,3 +194,31 @@ test('dashboard has a read-only, opt-in endpoint with no path or unit parameters
   assert.match(await (await fetch(root)).text(),/href="\/gui\/pipelines.html"/);
   assert.equal((await fetch(root+'/gui/pipelines.html')).status,200);
 });
+
+test('the policy comparison that waits for minute bars is no failure, and a real one stays a failure',()=>{
+  const lab=(rows,code=6,end='fail')=>table({timers:[timer('policy-lab',[weekdays('17:48')])],now:'2026-12-28T18:10:00',lines:[
+    line('policy-lab','2026-12-28T17:48:00','start'),line('policy-lab','2026-12-28T17:48:20',JSON.stringify(rows)),
+    ...(code ? [line('policy-lab','2026-12-28T17:48:21','exit '+code)] : []),line('policy-lab','2026-12-28T17:48:21',end)]}).job.lab;
+  const row=(status,reason=null)=>({ticker:'010060',status,through:'2026-12-24',waiting:status==='WAITING'?'2026-12-28':null,reason,added:0,revised:0});
+  const wait=lab([row('OK'),row('WAITING')]);
+  assert.deepEqual([wait.state,wait.reason,wait.runs[0].state],['wait','분봉이 모자라 멈췄습니다. 다음 실행에서 이어 계산합니다.','wait']);
+  for(const bad of [lab([row('WAITING'),row('FAILED','ValueError')]),lab([row('WAITING','ValueError')]),lab([row('FAILED','ValueError')]),lab([]),
+    lab({error:'저장 또는 재계산에 필요한 자료를 확인하십시오.',code:6}),lab([row('WAITING')],1)]) assert.equal(bad.state,'fail');
+  assert.equal(lab([row('OK')],0,'done').state,'ok');
+});
+
+test('a failed copy stays a failure while the next attempt is awaited',()=>{
+  const at1652=at('2026-12-28T16:52:00')/1000, job=sub=>table({timers:[timer('offsite-backup',['*-*-* 16:52:00'])],now:'2026-12-28T17:00:00',
+    lines:[line('offsite-backup','2026-12-28T16:52:00','start'),line('offsite-backup','2026-12-28T16:52:06','exit 1'),line('offsite-backup','2026-12-28T16:52:06','fail')],
+    services:'Id=prism-offsite-backup.service\nActiveState=activating\nSubState='+sub+'\nResult=exit-code\nExecMainStatus=1\nExecMainStartTimestamp=@'+
+      at1652+'\nExecMainExitTimestamp=@'+(at1652+6)}).job.offsite;
+  assert.deepEqual([job('auto-restart').state,job('auto-restart').reason],['fail','오류로 끝났습니다. 종료 코드는 1입니다. 잠시 뒤 스스로 다시 합니다.']);
+});
+
+test('a recorder that started with the PC covers its later clock time, and one that ended before does not',()=>{
+  const state=(end,now='2026-12-28T17:00:00')=>table({timers:[timer('db1-feed',[weekdays('08:47')])],now,
+    lines:[line('db1-feed','2026-12-28T07:10:00','start'),line('db1-feed',end,'usage')].map(e=>e.MESSAGE==='usage' ?
+      {...e,MESSAGE:'Consumed',USER_UNIT:'prism-db1-feed.service',_SYSTEMD_USER_UNIT:'init.scope',MESSAGE_ID:'ae8f7b866b0347b9af31fe1c80b127c0'} : e)}).job.dbfeed.state;
+  assert.equal(state('2026-12-28T16:10:00'),'ok');
+  assert.equal(state('2026-12-28T07:20:00'),'warn');
+});
