@@ -8,11 +8,11 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {liveBook,symbolChart} from '../server/handlers/symbol-chart.mjs';
-import {liveDays} from '../server/handlers/live-days.mjs';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
 import {paperLine,roundTrips,tripStats} from '../dashboard/swing/gui/model.mjs';
 import {chartView,lineChart,mountChart} from '../dashboard/swing/gui/chart.mjs';
 import {renderSymbol} from '../dashboard/swing/gui/symbol-view.mjs';
+import {liveDays} from '../server/handlers/live-days.mjs';
 
 // ---- the stores ----
 const stamp=(day,time='00:00')=>new Date(day+'T'+time+':00+09:00').toISOString().replace('Z','000+00:00');
