@@ -2,6 +2,15 @@
 // numbers는 표의 대표 줄 하나이며, 결과 파일에 없는 값은 null입니다. avgLossPct는 음수, mddPct는 양수, cagrPct는 연 수익률만 적습니다.
 export const studies = [
   {
+    id: "N1225-25",
+    date: "2026-12-25",
+    topic: "계좌 운용",
+    verdict: "방법 확정",
+    question: "실제로 팔리는 값과 실전 프로그램이 재는 방식으로 다시 계산하면, 돈을 줄이는 것과 R6로 바꾸는 것 가운데 어느 쪽이 얼마나 덜 잃습니까?",
+    conclusion: "합격과 불합격을 가린 연구가 아니라 네 방법을 같은 자로 견준 표입니다. 1년 안에 전체 돈의 10%를 잃을 확률은 지금 R5에 돈을 100% 넣으면 28.7%, 60%만 넣으면 5.5%, R6 묶음에 100%를 넣으면 4.9%입니다. 두 길은 위험이 비슷합니다. 1년 수익의 가운데값은 -1.9%와 -1.3%로 R6가 조금 덜 나쁩니다. 네 방법과 네 비중 모두 가운데값이 0보다 아래이므로 돈을 늘릴 근거는 아닙니다.",
+    numbers: {"trades":null,"winPct":null,"avgWinPct":null,"avgLossPct":null,"payoff":null,"cagrPct":null,"mddPct":null},
+  },
+  {
     id: "N1225-23",
     date: "2026-12-25",
     topic: "손절·매도",
