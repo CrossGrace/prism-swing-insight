@@ -36,6 +36,10 @@ CRITICAL = frozenset(('live', 'live.halt', 'live.limit', 'live.order', 'live.rec
 SESSION_ONLY = frozenset(('live.feed', 'live.stale', 'live.executor', 'live.reconcile_pending', 'live.unmanaged'))
 # One day's record. It is sent once that day, and its absence is not a recovery.
 ONCE = frozenset(('preflight', 'daily.review', 'daily.read', 'live.unsold'))
+# Critical while real shares or orders are open, because nothing can sell them. Without any it can wait its turn.
+WHILE_HELD = frozenset(('live.feed', 'live.executor'))
+FEED_LOST = 'OCI 실시간 시세가 끊겼습니다. 시세가 돌아올 때까지 자동 매수와 매도를 하지 못합니다.'
+NO_TRADE = 'live.trades'        # Common in this stock. The quotes still arrive, so it is never critical.
 JOB_FAILED = ' 작업이 실패했습니다.'
 UNIT_NAME = re.compile(r'[a-z][a-z0-9-]{0,50}(@\d{6})?(\.timer)?')
 UNIT_SYMBOLS = {'005850': '에스엘', '005930': '삼성전자'}  # clean() hides ticker digits.
@@ -143,9 +147,37 @@ def title(at):
     return f'[PRISM 스윙] {at:%m/%d %H:%M}'
 
 
-def critical(key):
+def critical(key, held=False):
     """Safety incidents have a separate delivery budget from routine alerts."""
-    return key in CRITICAL
+    return key in CRITICAL or held and key in WHILE_HELD
+
+
+def exposed(at):
+    """Whether the executor's books show real shares or open orders. Unreadable books count as yes."""
+    from tools import swing_live_ledger as ledger
+    try:
+        return bool(ledger.exposed(LIVE, at.date().isoformat(), lambda: at))
+    except Exception:
+        return True
+
+
+def awaited(at):
+    """Whether the real executor has work today. Only a recorded NO_GO without open shares or orders says no."""
+    day = at.date().isoformat()
+    try:
+        record = read(LIVE/day/'preflight.json')
+        return record['date'] != day or record['decision'] != 'NO_GO' or exposed(at)
+    except (OSError, ValueError, KeyError):
+        return True
+
+
+def publishing(at):
+    """Whether an executor has written a normal record within the last minute."""
+    try:
+        data = read(LIVE/at.date().isoformat()/'status.json')
+        return data.get('failing') is not True and recent(data['at'], at, timedelta(minutes=1))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def suppress(state, at, kind, keys, reason):
@@ -158,7 +190,7 @@ def critical_history(state, at):
     failures = []
     for f in state.get('criticalFailures', []):
         try:
-            if (f['key'] in CRITICAL and f['phase'] in ('fault', 'recovery')
+            if (critical(f['key'], True) and f['phase'] in ('fault', 'recovery')
                     and at-datetime.fromisoformat(f['at']) < CRITICAL_WINDOW):
                 failures.append(f)
         except (KeyError, TypeError, ValueError):
@@ -293,8 +325,11 @@ def recovery(key, text, faults, at):
     """Say what is true now, or return None to keep an alert whose state is unknown."""
     if key.startswith('job.'):
         return job_recovery(key.removeprefix('job.'), text)
-    if key in SESSION_ONLY and session_over(at):
+    if (key in SESSION_ONLY or key == NO_TRADE) and session_over(at):
         return '[종료] 장이 끝나 더 확인하지 않습니다: '+text
+    # A process that was started again may end again at once. Only its record shows that it works.
+    if key == 'live.executor' and not publishing(at):
+        return None
     # These faults mean the source of the others could not be read.
     if (key.startswith('health.') and 'health' in faults or key.startswith('live.') and 'live' in faults
             or key.split('.')[0] == 'live' and 'health.calendar' in faults):
@@ -326,10 +361,11 @@ def update(faults, at, sender=None, *, outcome=None):
                  or k not in ONCE and at-datetime.fromisoformat(active[k]['at']) >= REPEAT}
         gone = {k: recovery(k, active[k]['text'], faults, at)
                 for k in active if k not in faults and k not in ONCE}
+        held = bool(WHILE_HELD & {*fresh, *gone}) and exposed(at)
         result = True
         for urgent in (True, False):
-            new = {k: text for k, text in fresh.items() if critical(k) == urgent}
-            recovered = [k for k, line in gone.items() if line and critical(k) == urgent]
+            new = {k: text for k, text in fresh.items() if critical(k, held) == urgent}
+            recovered = [k for k, line in gone.items() if line and critical(k, held) == urgent]
             if urgent:
                 ready = critical_ready(state, at, new, 'fault')
                 ready_recovered = critical_ready(state, at, recovered, 'recovery')
@@ -342,13 +378,13 @@ def update(faults, at, sender=None, *, outcome=None):
             if not urgent and routine_count(state, at) >= HOURLY_LIMIT:
                 # The user already has the fault. Its recovery must not wait for the hour to end,
                 # unless the channel itself is failing.
-                held = [] if state['deliveries'][-1]['delivered'] else recovered
-                if new or held:
-                    suppress(state, at, 'fault', [*new, *held], 'hourly_limit')
+                kept = [] if state['deliveries'][-1]['delivered'] else recovered
+                if new or kept:
+                    suppress(state, at, 'fault', [*new, *kept], 'hourly_limit')
                     if outcome is not None:
                         outcome['limited'] = True
                 new = {}
-                recovered = [k for k in recovered if k not in held]
+                recovered = [k for k in recovered if k not in kept]
                 # A recorded rate limit is an expected skip, not a failed delivery.
                 if not recovered:
                     continue
@@ -489,7 +525,7 @@ def executor(at, trading):
     try:
         data = read(folder/'status.json')
     except FileNotFoundError:
-        started = trading and (folder/'arm.json').exists()
+        started = trading and (folder/'arm.json').exists() and awaited(at)
         return {'live': '당일 승인이 있지만 실행기 기록이 없습니다.'} if started else {}
     except (OSError, ValueError):
         return {'live': '실행기 상태를 읽지 못했습니다.'}
@@ -557,9 +593,11 @@ def feed(at):
             if recent(quote['receivedAt'], at, timedelta(seconds=60)) and recent(
                     quote['tradeAt'], at, timedelta(seconds=60)):
                 return {}
+            if recent(quote['bookAt'], at, timedelta(seconds=60)):
+                return {NO_TRADE: '1분 넘게 OCI 체결이 없습니다. 호가는 들어오고 있습니다.'}
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    return {'live.feed': '최근 OCI 체결 시세를 확인하지 못했습니다. 거래 공백과 연결 상태를 확인하십시오.'}
+    return {'live.feed': FEED_LOST}
 
 
 def decision(at, opened):
