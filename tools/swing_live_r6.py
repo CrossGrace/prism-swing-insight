@@ -38,7 +38,7 @@ def ladder(row, seed, fee, slip):
     return dict(out, buys=[b for b in out['buys'] if b['stage'] <= last])
 
 
-def exits(plan, *, anchor, **have):
+def exits(plan, *, anchor=None, **have):
     out = r5.exits(plan, **have)
     return dict(out, stop=sixth(plan, anchor)) if plan.get('policy') == R6 else out
 

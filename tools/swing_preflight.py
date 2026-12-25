@@ -222,7 +222,7 @@ def check_prior_halts(root, record, state):
     """Only an explicit review in the same live book can clear a carried halt."""
     from tools.swing_live_ledger import LIVE, Ledger, Stopped, books, closed
     from tools.swing_live_r6 import book as book_of
-    own = book_of(LIVE, record['policy'])
+    own = book_of(LIVE, record.get('policy'))
     reviewed = set()
     if 'REVIEWED' in state.hits:
         reviewed.add(own)
