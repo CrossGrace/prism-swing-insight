@@ -12,6 +12,7 @@ from tools.swing_services.units import SLOTS, WITH_PC
 
 KST = ZoneInfo('Asia/Seoul')
 START = {'feed': -15, 'practice': -9, 'live': -9, 'preflight': -14, 'monitor': -15}
+CALENDAR_RETRIES = 3     # of the monitor, 5 seconds apart. A store that is busy for a moment is no fault.
 EARLY = 5       # minutes before its timer from which a job that started with the PC waits for its time
 
 
@@ -138,6 +139,18 @@ def r5_start(day, late):
     return 6 if r5_session.main() else 0
 
 
+def calendar_lost(now):
+    """No job can work without the calendar. Only the monitor can tell the user."""
+    try:
+        from tools import swing_alert
+        if swing_alert.channel():
+            print('Alert channel unavailable', file=sys.stderr)
+        else:
+            swing_alert.update(swing_alert.faults(now), now)
+    except Exception as exc:
+        print('Calendar alert failed', type(exc).__name__, file=sys.stderr)
+
+
 def main(job):
     from tools import swing_health
     now = datetime.now(KST)
@@ -145,12 +158,21 @@ def main(job):
         hour, minute = map(int, SLOTS[job].split(':'))
         if now.hour*60+now.minute < hour*60+minute-EARLY:
             return 0        # Started with the PC. The timer of the day is still to come.
-    try:
-        session = swing_health.calendar_info(now)[1]
-        limits = window(job, now, session)
-    except Exception as exc:
-        print('Session calendar unavailable', file=sys.stderr)
-        return 1 if isinstance(exc, (OSError, sqlite3.Error)) else 6     # a busy store is worth another try
+    left = CALENDAR_RETRIES if job == 'monitor' else 0       # systemd does not repeat the monitor
+    while True:
+        try:
+            session = swing_health.calendar_info(now)[1]
+            limits = window(job, now, session)
+            break
+        except Exception as exc:
+            if left:
+                left -= 1
+                now = wait_until(datetime.now(KST)+timedelta(seconds=5))
+                continue
+            print('Session calendar unavailable', file=sys.stderr)
+            if job == 'monitor':
+                calendar_lost(now)
+            return 1 if isinstance(exc, (OSError, sqlite3.Error)) else 6     # a busy store is worth another try
     if not limits:
         return 0
     start, stop = limits

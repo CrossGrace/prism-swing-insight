@@ -987,7 +987,12 @@ class Executor:
                 money['total'] <= -s.session['baseCap']*cfg.total_loss_pct/100):
             self.ledger.log('limit', hit='TOTAL')
         if self.mode == LIVE and 'TOTAL' in s.hits and not s.halt:
-            invalidate(cfg.root, self.clock(), 'TOTAL_LOSS')
+            try:
+                invalidate(cfg.root, self.clock(), 'TOTAL_LOSS')
+            except Exception as exc:
+                # The sale must not wait for it. A file that is damaged or ahead of the clock ends every approval as
+                # well (active_since), the limit ends today's buys, and the next tick tries again.
+                self.note('revoke_error', error=type(exc).__name__)
         if money['day'] is not None and 'DAY' not in s.hits and (
                 money['day'] <= -s.session['capitalCap']*cfg.day_loss_pct/100):
             self.ledger.log('limit', hit='DAY')
@@ -1584,8 +1589,15 @@ def reviewable(cfg, broker, ledger, day, clock):
 
 
 def unrecorded(cfg, broker, ledger, today, clock):
-    """Every fill since the session before this one that no ledger knows. Anything unclear raises."""
-    before = previous(cfg.root, ledger.folder.name, ledger.book, clock) or ledger
+    """Every fill that no ledger knows, since the last session that was not halted. Anything unclear raises.
+
+    A halt is carried into a new session every day, so the fills behind it can be older than the newest session.
+    A review compared everything, so nothing before the day of a review is searched.
+    """
+    before = ledger
+    while (before.state.halt and 'REVIEWED' not in before.state.hits
+           and (older := previous(cfg.root, before.folder.name, ledger.book, clock))):
+        before = older
     day, found, known = before.folder.name, [], []
     require((date.fromisoformat(today)-date.fromisoformat(day)).days <= 31)
     while day <= today:

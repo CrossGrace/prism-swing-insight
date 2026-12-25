@@ -40,7 +40,7 @@ SESSION_ONLY = frozenset(('live.feed', 'live.stale', 'live.executor', 'live.reco
 # One day's record. It is sent once that day, and its absence is not a recovery.
 ONCE = frozenset(('preflight', 'daily.review', 'daily.read', 'live.unsold', 'live.unseen'))
 # Critical while real shares or orders are open, because nothing can sell them. Without any it can wait its turn.
-WHILE_HELD = frozenset(('live.feed', 'live.executor'))
+WHILE_HELD = frozenset(('live.feed', 'live.executor', 'health.calendar'))
 FEED_LOST = 'OCI 실시간 시세가 끊겼습니다. 시세가 돌아올 때까지 자동 매수와 매도를 하지 못합니다.'
 NO_TRADE = 'live.trades'        # Common in this stock. The quotes still arrive, so it is never critical.
 JOB_FAILED = ' 작업이 실패했습니다.'
@@ -333,6 +333,9 @@ def recovery(key, text, faults, at):
     """Say what is true now, or return None to keep an alert whose state is unknown."""
     if key.startswith('job.'):
         return job_recovery(key.removeprefix('job.'), text)
+    # Without the calendar nobody looked at the executor, and nobody knows whether the session is over.
+    if key.split('.')[0] == 'live' and 'health.calendar' in faults:
+        return None
     if (key in SESSION_ONLY or key == NO_TRADE) and session_over(at):
         return '[종료] 장이 끝나 더 확인하지 않습니다: '+text
     if key == 'live.reconcile' and settling(at):
@@ -341,8 +344,7 @@ def recovery(key, text, faults, at):
     if key == 'live.executor' and not publishing(at):
         return None
     # These faults mean the source of the others could not be read.
-    if (key.startswith('health.') and 'health' in faults or key.startswith('live.') and 'live' in faults
-            or key.split('.')[0] == 'live' and 'health.calendar' in faults):
+    if key.startswith('health.') and 'health' in faults or key.startswith('live.') and 'live' in faults:
         return None
     return '[복구] 해결됨: '+text
 
@@ -690,7 +692,10 @@ def faults(at):
     try:
         session = h.calendar_info(at)[1]
     except Exception:
-        return {**found, 'health.calendar': '거래일 달력을 읽지 못했습니다.'}
+        text = '거래일 달력을 읽지 못했습니다.'
+        if exposed(at) and not publishing(at):      # an executor that is already running does not need it any more
+            text += ' 고칠 때까지 보유한 주식의 자동 매도가 시작되지 않습니다. 증권사 앱에서 보유와 주문을 직접 확인하십시오.'
+        return {**found, 'health.calendar': text}
     if session:
         now = at.strftime('%H:%M')
         found.update(executor(at, session['open'] <= now < session['close']))
