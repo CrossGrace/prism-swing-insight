@@ -8,9 +8,15 @@ const blocked={NO_RANGE:'최근 변동폭을 계산할 자료가 모자라 사�
   BELOW_MEAN:'전날 종가가 200일 평균 아래라 새로 사지 않습니다',NO_BUY_DATE:'매수 금지일이라 새로 사지 않습니다',
   NO_PLAN:'아침 계획이 없어 사지 않습니다',AI_WAIT:'AI가 새 매수를 막았습니다'};
 
-// R6 is not decided, so its two candidates are never called R6 alone.
+// R6 and R7 are not decided, so their candidates are never called R6 or R7 alone.
 const names={R5:'지금 실전 정책',R5F:'계산식 간격','R5F-MA200':'계산식 간격 · 200일 평균 위에서만','R5F-5':'계산식 간격 · 다섯 번만',
-  R6F:'R6 후보 · 계산식',R6A:'R6 후보 · AI 간격'};
+  R6F:'R6 후보 · 계산식',R6A:'R6 후보 · AI 간격',
+  R7F:'R7 후보 · 계산식','R7F-MA200':'R7 후보 · 계산식 · 200일 평균 위에서만',R7A:'R7 후보 · AI 간격'};
+
+const nth=n=>({10:'열째',40:'마흔째'})[n]??n+'번째';
+// What the note of a policy means by "이긴 거래는 마흔째 거래일까지". An AI plan can also set the first day.
+export const winnersLine=({from,until})=>'‘이긴 거래는 '+nth(until)+' 거래일까지’는 '+(from?nth(from)+' 거래일':'보유 기간의 마지막 날')+
+  '부터 날마다 마감 직전에 보아, 지금 팔면 비용을 빼고도 이익일 때는 들고 가고 아니면 모두 팔며, '+nth(until)+' 거래일에는 이익이어도 모두 판다는 뜻입니다.';
 
 export function planLine(next,today) {
   if(next?.reason==='MORNING') return '오늘 매수 간격 · 거래일 아침에 AI가 정합니다.';
@@ -101,6 +107,7 @@ export function drawLab({add},box,data) {
     add(title,'b',names[policy.id]?names[policy.id]+' ('+policy.id+')':policy.id);
     add(title,'small',brief(policy));
     add(card,'p',policy.note);
+    if(policy.winners) add(card,'p',winnersLine(policy.winners));
     add(card,'p',planLine(policy.next,data.today));
     const rows=[['되돌려 본 기간','참고',policy.lookback],[policy.reference?'첫 실전일부터':'등록 뒤','근거',policy.forward]].filter(row=>row[2]);
     if(rows.length) results(add,card,rows);

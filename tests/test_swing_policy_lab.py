@@ -2,6 +2,7 @@
 from copy import deepcopy
 from datetime import date, datetime, timedelta
 import json
+import random
 from pathlib import Path
 import shutil
 import sqlite3
@@ -14,10 +15,18 @@ from mi_service.store import digest, encode
 from tests.test_db1 import CHART, HYNIX, OCI, bar, quiet
 from tools import db1, swing_feed_flow, watch_prices as w
 from tools.swing_policy import __main__ as cli, lab, store as saved
-from tools.swing_policy.contract import LIVE, REFERENCE, STARTS, Failure, read_submission, validate
+from tools.swing_policy.contract import LIVE, WINNERS, REFERENCE, STARTS, Failure, read_submission, validate
 from tools.swing_policy.store import choose, lookup, register, transaction
 
 SAMSUNG = '005930'
+# sha256 of the registered text of the policies that already have results.
+REGISTERED = {
+    'R5': '987cd7da0077d285e284d65dc64c8374f3a1db347dcef1e7fcb02e1e056ae301',
+    'R5F': '7bc7eff291a0cb4210798e9cb0f9a2cd83bc1f952e4500e8a76eb1a0b291ea49',
+    'R5F-MA200': 'f7c4a826baf125c79ffd7f2dd3dfbcc178e918bfb31a3e05a9e369e70a539685',
+    'R5F-5': '28303b712c4c89e9a51587167cca68733615efa1f6190aac39ac8fd35f9a804b',
+    'R6F': '1ba6608bfe2d369447c807995b702ffc33a8fbe61f4d2b256b16222a0a66cad4',
+    'R6A': 'd2e0a75ba1da8551f4345464d3a0b5f76fa54bfd96b18564ec257bf1ed35e33a'}
 CANDIDATES = {p.stem: p for p in Path(lab.__file__).with_name('candidates').glob('*.json')}
 # 20 sessions before the first paper day of 005930, then 10 more. The market was closed on 17 July.
 DAYS = [d.isoformat() for n in range(43) if (d := date(2026, 6, 11)+timedelta(n)).weekday() < 5 and d != date(2026, 7, 17)]
@@ -100,7 +109,7 @@ def seal(state, code, *period):
 
 
 def test_candidates_in_the_repository_are_valid_and_only_the_live_policy_is_the_reference():
-    assert sorted(CANDIDATES) == ['R5', 'R5F', 'R5F-5', 'R5F-MA200', 'R6A', 'R6F'] and len(CANDIDATES) <= saved.MOST
+    assert sorted(CANDIDATES) == sorted([*REGISTERED, 'R7A', 'R7F', 'R7F-MA200']) and len(CANDIDATES) <= saved.MOST
     items = {key: read_submission(path) for key, path in CANDIDATES.items()}
     assert all(key == item['id'] for key, item in items.items())
     assert items[REFERENCE]['rules'] == LIVE and items[REFERENCE]['tickers'] == [OCI]
@@ -115,13 +124,26 @@ def test_candidates_in_the_repository_are_valid_and_only_the_live_policy_is_the_
     assert items['R6F']['rules'] == dict(items['R5F-5']['rules'], ma200=True) and items['R6F']['tickers'] == list(STARTS)
     assert items['R6A']['rules'] == dict(LIVE, ma200=True, sixthIsStop=True) and items['R6A']['tickers'] == [OCI]
     assert all('후보' in items[key]['note'] and '아직 정하지 않았습니다' in items[key]['note'] for key in ('R6F', 'R6A'))
+    # R7: 14% first, then four times 3% (on average the money of R5), and winners stay until day 40. Not decided either.
+    seven = dict(items['R5F-5']['rules'], weights=[14, 3, 3, 3, 3], holdWinnersUntil=40)
+    assert items['R7F']['rules'] == seven and items['R7F-MA200']['rules'] == dict(seven, ma200=True)
+    assert items['R7A']['rules'] == dict(seven, distances='ai', multiples=None)
+    assert [(items[key]['parent'], items[key]['tickers']) for key in ('R7F', 'R7F-MA200', 'R7A')] == [
+        ('R5F', list(STARTS)), ('R7F', list(STARTS)), ('R5', [OCI])]
+    assert all(items[key]['note'].startswith('강화한 분할매수 후보이며 아직 정하지 않았습니다. ') for key in ('R7F', 'R7F-MA200', 'R7A'))
+
+
+def test_the_six_registered_policies_keep_their_text():
+    # The text under which each one has been registered since 2026-12-25. A changed file could not be registered again.
+    assert {key: digest(read_submission(CANDIDATES[key])) for key in REGISTERED} == REGISTERED
+    assert all('holdWinnersUntil' not in read_submission(CANDIDATES[key])['rules'] for key in REGISTERED)
 
 
 @pytest.mark.parametrize('change', [dict(target=3), dict(distances='x'), dict(multiples=None), dict(multiples=[1, 2, 3, 4, 5]),
     dict(multiples=[2, 1, 3, 4, 5, 6]), dict(multiples=[1, 2, 3, 4, 5, float('nan')]), dict(multiples=[1, 2, 3, 4, 5, 21]),
     dict(weights=[10]*5), dict(weights=[20]*6), dict(weights=[10.5]*6), dict(weights=None), dict(stopMultiple=None),
     dict(stopMultiple=0), dict(stopFrom=3), dict(stopFrom=None), dict(holdDays=11), dict(holdDays=True), dict(holdDays=None),
-    dict(ma200=1), dict(sixthIsStop=True), dict(distances='ai')])
+    dict(ma200=1), dict(sixthIsStop=True), dict(distances='ai'), dict(holdWinnersUntil=40), dict(holdWinnersUntil=None)])
 def test_rules_outside_the_contract_are_refused(tmp_path, change):
     path = tmp_path/'test.json'
     path.write_text(json.dumps(policy(**change)))
@@ -130,7 +152,7 @@ def test_rules_outside_the_contract_are_refused(tmp_path, change):
 
 
 @pytest.mark.parametrize('change', [dict(id='R4'), dict(id=REFERENCE), dict(tickers=[]), dict(tickers=[HYNIX]), dict(tickers=[SAMSUNG, OCI]),
-    dict(tickers=[OCI, OCI]), dict(evidence={}), dict(note='curl example.com'), dict(createdAt='2026-12-25'), dict(contract='swing-policy-v3')])
+    dict(tickers=[OCI, OCI]), dict(evidence={}), dict(note='curl example.com'), dict(createdAt='2026-12-25'), dict(contract='swing-policy-v3'), dict(contract='swing-policy-v4')])
 def test_other_fields_outside_the_contract_are_refused(tmp_path, change):
     path = tmp_path/'test.json'
     path.write_text(json.dumps(dict(policy(), **change)))
@@ -145,16 +167,33 @@ def test_ai_rules_take_the_plan_or_replace_a_whole_part():
     assert validate(deepcopy(ai)) == ai
 
 
-def test_registration_is_for_paper_only_and_has_room_for_six(tmp_path):
+def test_the_winners_rule_is_a_whole_number_of_days_after_the_last_possible_hold_day(tmp_path):
+    path, item = tmp_path/'test.json', json.loads(CANDIDATES['R7F'].read_text())
+    for until in (11, 40, 60, None):
+        path.write_text(json.dumps(dict(item, rules=dict(item['rules'], holdWinnersUntil=until))))
+        assert read_submission(path)['contract'] == WINNERS
+    # Never at or before the hold days (at most 10), and never together with profit targets, which no policy file can name.
+    for change in (*(dict(holdWinnersUntil=until) for until in (0, 9, 10, 61, 40.0, True, '40')), dict(targets=[3, 5, 7]), dict(id='R5')):
+        head = dict(id=change.pop('id')) if 'id' in change else {}
+        path.write_text(json.dumps(dict(item, **head, rules=dict(item['rules'], **change))))
+        with pytest.raises(Failure):
+            read_submission(path)
+    # The engine refuses the same nonsense in a plan.
+    for change in (dict(holdWinnersUntil=10), dict(holdWinnersUntil=61), dict(targets=[3, 5, 7]), dict(exitAt='open')):
+        with pytest.raises(subprocess.CalledProcessError):
+            engine(dict(WINNER, **change), [[[540, *[200000]*4]]])
+
+
+def test_registration_is_for_paper_only_and_has_room_for_ten(tmp_path):
     with transaction(tmp_path/'policy') as db:
         for n in range(saved.MOST):
             assert register(db, policy(f'P{n}'), None, True)['grade'] == '모의 전용'
         assert register(db, policy('P0'), None, True)['duplicate'] is True
-        with pytest.raises(Failure, match='6개') as full:
-            register(db, policy('P9'), None, True)
+        with pytest.raises(Failure, match='10개') as full:
+            register(db, policy('P10'), None, True)
         with pytest.raises(Failure) as chosen:
             choose(db, 'P0', None)
-        assert full.value.code == chosen.value.code == 4 and lookup(db, 'P9') is None
+        assert full.value.code == chosen.value.code == 4 and lookup(db, 'P10') is None
 
 
 def test_distances_follow_the_definition_of_the_study():
@@ -167,6 +206,11 @@ def test_distances_follow_the_definition_of_the_study():
     assert five['weights'] == [10]*5+[1] and five['sixthIsStop'] is True and five['levels'] == plan['levels']
     ai = dict(levels=[1, 2, 3, 4, 5, 6], weights=[7, 7, 8, 11, 12, 10], targets=[], stop=6, stopFrom=6, hold=9, exitAt='close')
     assert lab.ladder(LIVE, None, ai) == ai
+    # R7 on the AI plan keeps its distances only. Without a value the rule changes nothing.
+    seven = read_submission(CANDIDATES['R7A'])['rules']
+    assert lab.ladder(seven, None, dict(ai, targets=[3, 5, 7], exitAt='open')) == dict(
+        ai, weights=[14, 3, 3, 3, 3, 1], hold=10, sixthIsStop=True, holdWinnersUntil=40)
+    assert lab.ladder(dict(LIVE, holdWinnersUntil=None), None, ai) == ai
 
 
 def test_range_and_long_average_never_use_a_sealed_day_or_another_price_scale():
@@ -188,8 +232,8 @@ def engine(plan, bars, allow=(True, True)):
     script = """import {replayR5} from './tools/r5_paper.mjs';
 import {readFileSync} from 'node:fs';
 const {plan,days,allow}=JSON.parse(readFileSync(0,'utf8'));
-const rows=days.map((bars,i)=>({date:'2026-12-2'+(i+1),priorCompleteClose:200000,continuousLast:919,sessionStartMinute:540,allow:allow[i],r5:plan,
-  bars:[...bars,[919,...Array(4).fill(bars.at(-1)?.[4]??200000)]].map(([minute,open,high,low,close])=>({minute,open,high,low,close,volume:1}))}));
+const rows=days.map((bars,i)=>({date:new Date(Date.UTC(2026,11,21+i)).toISOString().slice(0,10),priorCompleteClose:200000,continuousLast:919,sessionStartMinute:540,allow:allow[i],r5:plan,
+  bars:(bars.at(-1)?.[0]===919?bars:[...bars,[919,...Array(4).fill(bars.at(-1)?.[4]??200000)]]).map(([minute,open,high,low,close,volume=1])=>({minute,open,high,low,close,volume}))}));
 const {events,account}=replayR5(rows);
 console.log(JSON.stringify([events.map(e=>[e.date,e.minute,e.side,e.price,e.reason??null]),account.shares]));"""
     return json.loads(subprocess.run([shutil.which('node'), '--no-warnings', '--input-type=module', '-e', script], check=True, text=True,
@@ -212,6 +256,99 @@ def test_the_sixth_price_sells_instead_of_buying():
     assert engine(dict(plan, sixthIsStop=True), [gap]) == [[], 0]
     assert engine(dict(plan, sixthIsStop=True), [fall[:2], gap])[0][2:] == [['2026-12-22', 540, 'sell', 158000, 'STOP']]
     assert {f[2] for f in engine(plan, [gap])[0]} == {'buy'}
+
+
+# Bought on day 1 at 197,010. With 0.3% to buy and 0.5% to sell, 198,594 returns exactly what was paid.
+WINNER = dict(levels=[1, 7, 9, 12, 16, 20], weights=[14, 3, 3, 3, 3, 1], targets=[], stop=15, stopFrom=6, hold=10, exitAt='close',
+              sixthIsStop=True, holdWinnersUntil=40)
+EVEN, AHEAD = 198594, 198595
+
+
+def winner(days, change=None, plan=None):
+    """Fills after the first buy as (day, minute, side, price, reason) and the shares left. Every day trades at AHEAD unless said."""
+    tape = [[[540, *[200000]*4], [600, 197010, 197010, 197000, 197010]]]+[[[540, *[AHEAD]*4]] for _ in range(days-1)]
+    for day, bars in (change or {}).items():
+        tape[day-1] = bars
+    fills, held = engine(plan or WINNER, tape, [True]*days)
+    assert fills[0] == ['2026-12-21', 600, 'buy', 197010, None]
+    return [((date.fromisoformat(f[0])-date(2026, 12, 21)).days+1, *f[1:]) for f in fills[1:]], held
+
+
+def at_close(price):
+    return [[540, *[AHEAD]*4], [918, *[AHEAD]*4], [919, *[price]*4]]
+
+
+def test_a_winner_is_kept_from_day_ten_and_sold_when_it_is_no_longer_ahead():
+    assert winner(39) == ([], winner(1)[1]) and winner(1)[1] > 0
+    # One won above what was paid stays. Exactly what was paid is not more, so it is sold.
+    assert winner(10, {10: at_close(AHEAD)})[0] == [] and winner(12, {10: at_close(EVEN)}) == ([(10, 919, 'sell', EVEN, 'TIME')], 0)
+    assert winner(12, {9: at_close(EVEN)})[0] == []             # nobody looks before day 10
+    assert winner(25, {20: at_close(190000)}) == ([(20, 919, 'sell', 190000, 'TIME')], 0)
+    assert winner(42) == ([(40, 919, 'sell', AHEAD, 'TIME')], 0)        # ahead or not
+    # Without the rule the same days end on day 10.
+    plan = {k: v for k, v in WINNER.items() if k != 'holdWinnersUntil'}
+    assert winner(12, plan=plan) == ([(10, 919, 'sell', AHEAD, 'TIME')], 0)
+
+
+def test_the_last_trade_of_the_closing_minutes_decides():
+    early = [[540, *[AHEAD]*4], [912, *[EVEN]*4], [919, *[AHEAD]*4]]
+    assert winner(10, {10: early})[0] == []
+    # No trade in the last minute: the one before it counts. No trade in all of them: the next day decides, on day 41 the open.
+    quiet_end, silent = [919, *[AHEAD]*4, 0], [[540, *[EVEN]*4], [919, *[EVEN]*4, 0]]
+    assert winner(10, {10: [[540, *[AHEAD]*4], [915, *[EVEN]*4], quiet_end]})[0] == [(10, 915, 'sell', EVEN, 'TIME')]
+    assert winner(11, {10: silent})[0] == [] and winner(11, {10: silent, 11: at_close(EVEN)})[0] == [(11, 919, 'sell', EVEN, 'TIME')]
+    assert winner(41, {40: silent})[0] == [(41, 540, 'sell', AHEAD, 'TIME')]
+
+
+def test_after_day_ten_there_is_no_buy_and_the_sixth_price_still_sells_at_once():
+    dip = [[540, *[AHEAD]*4], [600, AHEAD, AHEAD, 185000, 185000], [919, *[AHEAD]*4]]
+    fills, held = winner(12, {10: dip})
+    assert [f[:4] for f in fills] == [(10, 600, 'buy', 186000)] and held > winner(1)[1]
+    assert winner(12, {11: dip}) == ([], winner(1)[1])
+    fall = [[540, *[AHEAD]*4], [600, AHEAD, AHEAD, 159000, 159000], [919, *[AHEAD]*4]]
+    assert winner(30, {25: fall}) == ([(25, 600, 'sell', 160000, 'STOP')], 0)
+
+
+def random_market(seed, sessions=260):
+    """Made-up days with gaps, silent minutes and moves large enough for every buy, stop, target and limit."""
+    rnd, price, rows = random.Random(seed), 200000, []
+    for n in range(sessions):
+        prior, bars = price, []
+        for minute in sorted({540, 919, *rnd.sample(range(541, 910), 24), *rnd.sample(range(910, 919), 4)}):
+            opened = max(1000, round(price*(1+rnd.gauss(0, .006)), -2))
+            price = max(1000, round(opened*(1+rnd.gauss(.0004, .012)), -2))
+            bars.append([minute, opened, max(opened, price)+100*rnd.randint(0, 9), min(opened, price)-100*rnd.randint(0, 9), price, rnd.choice((0, 5, 5, 5))])
+        rows.append(dict(date=(date(2024, 1, 1)+timedelta(n)).isoformat(), priorCompleteClose=prior, sessionStartMinute=540,
+                         continuousLast=919, bars=bars, gaps=0))
+    return rows
+
+
+def random_books(seed, sessions=260):
+    """The plans of the registered policies on those days, and random AI plans with targets and a sale at the open."""
+    rnd, books = random.Random(1000+seed), {}
+    saved_plans = [dict(levels=[round(x*.5, 1) for x in sorted(rnd.sample(range(2, 40), 6))], weights=[rnd.randint(1, 16) for _ in range(6)],
+                        targets=rnd.choice(([], [3, 5.5, 7])), stop=rnd.choice((2, 5, 7.5)), stopFrom=rnd.choice((1, 6)),
+                        hold=rnd.randint(2, 10), exitAt=rnd.choice(('open', 'close'))) for _ in range(sessions)]
+    for key in REGISTERED:
+        rules = json.loads(CANDIDATES[key].read_text())['rules']
+        plans = [dict(allow=rnd.random() < .9, plan=lab.ladder(rules, rnd.uniform(1, 6), saved_plans[n] if rules['distances'] == 'ai' else None))
+                 for n in range(sessions)]
+        for n in rnd.sample(range(sessions), 12):
+            plans[n] = dict(allow=False, plan=None)
+        books[key] = dict(plans=plans, forward=sessions//2)
+    return books
+
+
+def test_plans_without_the_new_rule_give_the_results_from_before_it():
+    results, seen = [], set()
+    for seed in range(1, 7):
+        rows, books = random_market(seed), random_books(seed)
+        found = lab.replay(rows, books)
+        results.append([books, found])
+        seen |= {(f['side'], f.get('reason')) for days in found.values() for day in days for f in day['fills']}
+    assert seen == {('buy', None), *(('sell', reason) for reason in ('STOP', 'TARGET', 'TIME', 'TOTAL_LOSS'))}
+    # Calculated with the release before the rule (9334cad7). Another value means that stored results would be revised.
+    assert digest(results) == '52a6abb03bc3c282d311e239b362f4d5f459220bf1e04cbbe569fe1bd6ca3b9b'
 
 
 def crash(state, day, low, seen=None):
@@ -243,6 +380,29 @@ def test_a_second_run_adds_nothing_and_a_missed_day_is_caught_up(state, root):
     first = rows(root)
     assert [lab.run(root, AT, state)[0]['added'] for _ in range(2)] == [3, 0]
     assert rows(root)[:7] == first and len(rows(root)) == 10
+
+
+def test_new_policies_next_to_the_registered_ones_revise_nothing(state, root, monkeypatch):
+    monkeypatch.setattr(lab, 'STARTS', {SAMSUNG: STARTS[SAMSUNG]})
+    crash(state, '2026-07-10', 95000)
+    crash(state, '2026-07-21', 95000)
+    six = [json.loads(CANDIDATES[key].read_text()) for key in REGISTERED]
+    with transaction(root) as db:
+        db.execute('DELETE FROM policies')
+        for item in six:
+            register(db, item, None, False)
+        text = db.execute('SELECT * FROM policies').fetchall()
+    before = lab.run(root, AT, state)[-1]
+    kept = {key: rows(root, key) for key in REGISTERED}
+    with transaction(root) as db:
+        for key in ('R7F', 'R7F-MA200', 'R7A'):
+            assert register(db, json.loads(CANDIDATES[key].read_text()), None, False)['grade'] == '모의 전용'
+        assert db.execute('SELECT * FROM policies LIMIT 6').fetchall() == text
+    after = lab.run(root, AT, state)[-1]
+    assert (before['status'], before['added'], after['status'], after['added'], after['revised']) == ('OK', 40, 'OK', 20, 0)
+    assert {key: rows(root, key) for key in REGISTERED} == kept
+    fill = next(body for _, body in rows(root, 'R7F') if body['date'] == '2026-07-10')['fills'][0]
+    assert (fill['side'], fill['price'], fill['qty']) == ('buy', 95400, int(1e7*.14//(95400*1.003)))
 
 
 def test_a_run_stopped_in_the_middle_keeps_whole_symbols_and_continues(state, root, monkeypatch):

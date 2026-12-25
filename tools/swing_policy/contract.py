@@ -14,6 +14,8 @@ STARTS = {'010060': '2026-09-14', '005850': '2026-09-14', '005930': '2026-07-09'
 REFERENCE = 'R5'
 LIVE = dict(distances='ai', multiples=None, weights=None, stopMultiple=None, stopFrom=None, holdDays=None,
             ma200=False, sixthIsStop=False)
+WINNERS = 'swing-policy-v3'
+LADDERS = ('swing-policy-v2', WINNERS)      # what the lab runs side by side
 ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,47}')
 
 
@@ -55,13 +57,16 @@ def validate_ladder(p):
     """swing-policy-v2: the R5 ladder. Distances come from the morning AI plan or from the recent daily range.
 
     A null means "as the AI plan says" and is only possible with the AI distances.
+    swing-policy-v3 is the same with one more rule, `holdWinnersUntil`. The older name keeps its fields, so a registered
+    policy never changes, and a release that does not know the rule leaves these policies out instead of selling early.
     """
     fields(p, 'contract id parent tickers createdAt rules note')
     identity(p)
     require(p['id'] != 'R4' and type(p['tickers']) is list and p['tickers']
             and p['tickers'] == [t for t in STARTS if t in p['tickers']])
     r = p['rules']
-    fields(r, 'distances multiples weights stopMultiple stopFrom holdDays ma200 sixthIsStop')
+    winners = p['contract'] == WINNERS
+    fields(r, 'distances multiples weights stopMultiple stopFrom holdDays ma200 sixthIsStop'+' holdWinnersUntil'*winners)
     require(r['distances'] in ('ai', 'range') and type(r['ma200']) is bool and type(r['sixthIsStop']) is bool)
     ai = r['distances'] == 'ai'
     require((r['multiples'] is None) == ai)
@@ -77,6 +82,10 @@ def validate_ladder(p):
         require(sum(r['weights']) <= 94+buys)
     if not (ai and r['holdDays'] is None):
         number(r['holdDays'], 2, 10, integer=True)
+    # From day `holdDays` on a trade that is ahead after costs may stay until this day. Null: everything is sold on day
+    # `holdDays`. The lowest value lies above every possible `holdDays`, also above the one of an AI plan.
+    if winners and r['holdWinnersUntil'] is not None:
+        number(r['holdWinnersUntil'], 11, 60, integer=True)
     # The sixth price replaces the stop below the average price. Two stops at once are not one rule.
     require((r['stopMultiple'] is None) == (r['stopFrom'] is None))
     if r['stopMultiple'] is not None:
@@ -90,7 +99,7 @@ def validate_ladder(p):
 
 
 def validate(p):
-    if type(p) is dict and p.get('contract') == 'swing-policy-v2':
+    if type(p) is dict and p.get('contract') in LADDERS:
         return validate_ladder(p)
     fields(p, 'contract id parent ticker createdAt tool rules evidence note')
     require(p['contract'] == 'swing-policy-v1' and p['ticker'] == '010060')

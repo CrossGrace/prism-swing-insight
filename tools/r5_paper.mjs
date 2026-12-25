@@ -17,8 +17,16 @@ function terms(plan) {
   check(Number.isInteger(plan.hold) && plan.hold>=2 && plan.hold<=10 && ['open','close'].includes(plan.exitAt));
   // Research option, never set by a saved morning plan: five buys, and the sixth price sells everything.
   check([undefined,true].includes(plan.sixthIsStop));
+  // Research option as well: from day `hold` on a trade that is ahead may stay, at the longest until this later day.
+  const until=plan.holdWinnersUntil;
+  check(until===undefined || Number.isInteger(until) && until>=11 && until<=60 && !plan.targets.length && plan.exitAt==='close');
   return plan;
 }
+
+// Would selling everything now leave more than the shares cost, with every cost of this book on both sides? Equal is not more.
+// Whole won times 10,000, so the border is exact. Only for a position without partial sales.
+export const ahead=(shares,avg,price)=>
+  Math.round(shares*price*(10000-p.fee-p.tax-p.slip))>Math.round(shares*avg*(10000+p.fee+p.slip));
 
 // Stages that are not filled yet, sized from marked equity at the open. A later plan can only stop further buys.
 export function restingBuys({cash,shares,position},{priorCompleteClose:prior,allow,plan}) {
@@ -40,10 +48,10 @@ export function restingBuys({cash,shares,position},{priorCompleteClose:prior,all
 
 export function exitTerms({plan,avg,stage,sold,anchor},shares,age) {
   terms(plan);
-  const n=plan.targets.length, i=Math.min(sold,n-1);
+  const n=plan.targets.length, i=Math.min(sold,n-1), end=plan.holdWinnersUntil??plan.hold;
   return {stop:plan.sixthIsStop?researchLimit(anchor*(1-plan.levels[5]/100)):
     stage>=plan.stopFrom?Math.round(avg*(1-plan.stop/100)*1e6)/1e6:null,
-    lastDay:age+1>=plan.hold, atOpen:plan.exitAt==='open' || age+1>plan.hold,
+    lastDay:age+1>=end, atOpen:plan.exitAt==='open' || age+1>end,
     target:n?{stage:i+1,price:researchLimit(avg*(1+plan.targets[i]/100),true),qty:Math.ceil(shares/(n-i))}:null};
 }
 
@@ -60,8 +68,12 @@ export function replayR5(rows) {
     const age=position?i-position.day:0;
     // A last day that was missed is sold at the first chance of the next one, before any further buy.
     const atOpen=position && (({lastDay,atOpen})=>lastDay && atOpen)(exitTerms(position,shares,age));
+    // A winner that is kept after day `hold` is looked at once a day, at the last trade of the closing minutes.
+    // A day without a trade there, or a day that is not over yet, decides nothing.
+    const kept=position?.plan.holdWinnersUntil && age>=position.plan.hold;
+    const look=bars.at(-1)?.minute===last?bars.findLast(bar=>bar.volume>0 && bar.minute>=expiry)?.minute:undefined;
     // Without a plan of its own the day never buys. Exits follow the plan of the entry day.
-    let orders=ended || atOpen || missingDecision?[]:restingBuys({cash,shares,position},{priorCompleteClose:prior,allow:row.allow,plan:row.r5});
+    let orders=ended || atOpen || kept || missingDecision?[]:restingBuys({cash,shares,position},{priorCompleteClose:prior,allow:row.allow,plan:row.r5});
     // With the sixth price as the stop, a day that opens at or below it buys nothing: no order may be sold at once.
     const active=position??{plan:row.r5,anchor:prior,avg:0,stage:0,sold:0};
     if(orders.length && active.plan.sixthIsStop &&
@@ -101,7 +113,10 @@ export function replayR5(rows) {
         } else if(atOpen) sell(shares,open,'TIME');
         // After a buy in this minute the price is already at or below the buy price, so the stop cannot sell higher.
         else if(stop!==null && low<=stop) { position.exit='STOP'; sell(shares,Math.min(stop,bought??open),'STOP'); }
-        else if(!bought && liquid) {
+        // The look comes after every trade of its minute, so it also counts shares bought in that minute.
+        else if(position.plan.holdWinnersUntil) {
+          if(minute===look && i-position.day+1>=position.plan.hold && (lastDay || !ahead(shares,position.avg,close))) sell(shares,close,'TIME');
+        } else if(!bought && liquid) {
           while(position && position.sold<position.plan.targets.length) {
             const {target}=exitTerms(position,shares,i-position.day);
             if(high*(1-slip)<target.price) break;

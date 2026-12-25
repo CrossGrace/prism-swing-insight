@@ -1,7 +1,8 @@
 // The page of one symbol: one chart, and below it what the chosen filter needs. It reads only and has no order control.
 import {drawDays} from './live-days.mjs';
 import {chartView, lineChart, mountChart} from './chart.mjs';
-import {R5_MODELS, holdReturn, holdText, journalGroups, lineName, paperLine, paperRuns, policyModelLabel, policyNotice, roundTrips, ruleLabel, tripStats} from './model.mjs';
+import {dailyRange, linesBelow} from './indicators.mjs';
+import {R5_MODELS, holdReturn, holdText, journalGroups, lineName, monthsBefore, paperLine, paperRuns, policyModelLabel, policyNotice, roundTrips, ruleLabel, tripStats} from './model.mjs';
 
 const modes={price:'시세',paper:'모의투자',live:'실전투자'};
 const directions={buy:'매수',sell:'매도'};
@@ -23,7 +24,7 @@ const hhmm=time=>/^\d{6}$/.test(time??'')?time.slice(0,2)+':'+time.slice(2,4):nu
 // What the reader chose stays while the page is open: zoom per symbol, indicators for all of them.
 const memory=new Map(), answers=new Map(), indicators=chartView().shown;
 const remembered=ticker=>{
-  if(!memory.has(ticker)) memory.set(ticker,{chart:{...chartView(),shown:indicators},policy:null,run:null,trade:null,day:null,past:false});
+  if(!memory.has(ticker)) memory.set(ticker,{chart:{...chartView(),shown:indicators},policy:null,run:null,trade:null,day:null,past:false,entry:null});
   return memory.get(ticker);
 };
 
@@ -111,6 +112,56 @@ function pastRuns(data) {
   if(d) notes.push('분봉 진단 '+(d.dates??[]).join(' ~ ')+': '+(d.status==='INSUFFICIENT'?'분봉 자료가 부족합니다.':'신호 '+text(d.signals,'건')+', 청산 '+text(d.count,'건')));
   return {runs:watchRuns(w),notes};
 }
+
+// ---- how far the price is from the next buying step and from the chart lines. Display only, no buying rule reads it. ----
+// The fixed gaps of the policy R5F in docs/SWING_POLICY_CLI_ko.md, five steps, as multiples of the mean daily range.
+const FORMULA=[1.127,1.405,1.743,2.18,2.735];
+export function entryView({daily,last,live,paper}) {
+  const bar=daily.at(-1);
+  if(!bar) return null;
+  const regular=last?.regular??null, anchor=regular??bar.close;
+  let price=anchor, when=short(bar.date)+(regular?' 정규장 종가':' 마지막 가격(시간외 포함)');
+  // During a session only the paper books know a newer price.
+  for(const d of (paper?.items??[]).map(row=>row.book?.days?.at(-1))) if(d?.date>bar.date && d.close>0 && Number.isFinite(d.lastMinute)) {
+    price=d.close;
+    when=short(d.date)+' '+clock(d.lastMinute);
+  }
+  const far=rows=>rows.map(row=>({...row,distance:100*(row.price/price-1)}));
+  const plan=live?.plan, held=live?.position?.held, notes=[];
+  let title, steps=[], pause='';
+  if(held===true && !plan?.held) {
+    title='남은 매수 단계';
+    notes.push('보유 중이지만 산 날의 계획을 읽지 못해 남은 단계는 '+missing+'입니다.');
+    pause='남은 단계 '+missing;
+  } else if(plan && (plan.held || plan.date===live.today && plan.date>bar.date)) {
+    title=plan.held?'보유분의 남은 매수 단계':short(plan.date)+' 계획의 매수 단계';
+    const done=held===true?live.position.stage:0;
+    steps=plan.stages.filter(s=>s.price>0 && s.state!=='FILLED' && !(s.stage<=done)).map(s=>({name:s.stage+'차',price:s.price}));
+    if(!steps.length) { notes.push('남은 매수 단계가 없습니다.'); pause='남은 매수 단계 없음'; }
+    if(held!==true && held!==false) notes.push('이미 산 단계가 있는지 이 화면에서는 확인하지 못했습니다.');
+    if(plan.status==='WAIT') { notes.push('AI가 오늘은 새로 사지 않기로 했습니다. 가격은 참고입니다.'); pause='오늘은 새로 사지 않음'; }
+    else if(!plan.held) notes.push('장전 점검 결과로 오늘 사지 않을 수도 있습니다. 현황에서 확인하십시오.');
+  } else {
+    title='다음 거래일의 매수 단계';
+    const range=dailyRange(daily);
+    if(range===null) { notes.push('하루 변동폭을 계산할 일봉 14개가 없어 '+missing+'입니다.'); pause='매수 단계 '+missing; }
+    else {
+      steps=FORMULA.map((x,i)=>({name:i+1+'차',price:anchor*(1-x*range/100)}));
+      notes.push('공식 간격 기준 예상, 실제 값은 매일 아침 정해집니다. '+short(bar.date)+' 종가에서 최근 14일 하루 변동폭 평균('+pct(range)+')의 '+FORMULA[0]+'~'+FORMULA.at(-1)+'배 내린 가격입니다.');
+      if(live?.date && live.date===live.today && live.today>bar.date) notes.push('오늘은 계획이 없어 새로 사지 않습니다.');
+      if(live && held!==false) notes.push('보유 중인지는 이 화면에서 확인하지 못했습니다.');
+      const book=paper?.items?.find(row=>row.policy===paper.policy)?.book;
+      if(!live && book) notes.push('이 종목의 모의투자('+paper.policy.toUpperCase()+')는 매수 간격이 이와 다릅니다.'+
+        (book.shares>0?' 지금 '+text(book.shares,'주')+'를 보유하고 있어 이 단계대로 새로 사지 않습니다.':''));
+    }
+  }
+  if(live?.mode==='HALTED') { notes.push('실전이 정지되어 있어 이 가격에 닿아도 사지 않습니다.'); pause='실전 정지 중'; }
+  steps=far(steps);
+  const reached=steps.findLast(s=>s.distance>=0), recent=daily.filter(b=>b.date>=monthsBefore(bar.date,6)), lines=linesBelow(daily,recent,price);
+  return {price,when,title,steps,notes,lines:far(lines.rows),none:lines.none,
+    head:pause || (reached?reached.name+' 이미 닿음':steps[0].name+' '+pct(steps[0].distance))};
+}
+const waited='지난 기록에서 공식 간격으로는 주식이 없는 날 100일 중 8~9일에 첫 매수가 나왔습니다. 보통 7~8거래일, 열 번 중 아홉 번은 26거래일 안이었습니다(코스피 398종목, 2021년~2026-07-10).';
 
 export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
   const my=remembered(ticker), stop=new AbortController(), {signal}=stop;
@@ -243,8 +294,27 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
   }
 
   // ---- 시세 ----
+  function entry() {
+    const v=entryView(body);
+    if(!v) return;
+    // Folded on a phone, where the first line already answers. What the reader chose stays.
+    const box=fold(panel,'진입까지 얼마나 남았나 · '+v.head,my.entry??globalThis.matchMedia?.('(min-width:701px)').matches??false);
+    box.ontoggle=()=>{ my.entry=box.open; };
+    add(box,'p','마지막 가격 '+won(v.price)+' · '+v.when);
+    const columns=add(box,'div',null,'sym-entry'), steps=add(columns,'div'), lines=add(columns,'div');
+    const rows=list=>list.map(r=>[r.name,won(r.price),r.distance>=0?'이미 닿음':pct(r.distance)]);
+    add(steps,'h3',v.title);
+    if(v.steps.length) table(steps,v.title,['단계','가격','남은 거리'],rows(v.steps));
+    for(const note of v.notes) add(steps,'small',note);
+    add(lines,'h3','바로 아래의 차트 선');
+    if(v.lines.length) table(lines,'바로 아래의 차트 선',['선','가격','남은 거리'],rows(v.lines));
+    for(const [why,all] of Map.groupBy(v.none,n=>n.why)) add(lines,'small',why+': '+all.map(n=>n.name).join(', '));
+    add(lines,'small','선은 차트를 읽는 참고이며 매수에는 쓰지 않습니다. 추세선과 지지 가격대는 최근 6개월 일봉으로 그린 값입니다.');
+    add(box,'small',waited);
+  }
   function pricePanel() {
     chart.update({fills:[],levels:[],splits:[],trade:null});
+    entry();
     add(panel,'h3','최근 거래일');
     dayTable(add(panel,'div'));
     const w=extra?.watch;
