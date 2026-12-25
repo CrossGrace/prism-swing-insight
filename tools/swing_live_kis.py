@@ -7,6 +7,7 @@ from collections import Counter
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 import json
+from time import monotonic
 from urllib.request import Request
 
 from tools import swing_health as h, swing_penny_check as penny
@@ -17,6 +18,8 @@ from tools.swing_penny_check import check, request
 SIDE = {'buy': penny.BUY, 'sell': penny.SELL}
 FIRST_WAIT = 2      # seconds for each network step of a repeatable inquiry. A normal answer takes about 0.1.
 MAX_PAGES = 20      # of 100 orders each
+LOGIN_ENDED = ('EGW00121', 'EGW00122', 'EGW00123')      # the login is invalid, unknown or expired
+LOGIN_EVERY = 61    # seconds. The broker issues one login a minute.
 
 
 def reference(branch, number):
@@ -158,6 +161,7 @@ class KisBroker:
         self._page = None       # while the order list is read: whether this is a following page, and whether more follow
         client = self._api.client
         client._opener = self._limited(client._opener)
+        client._get_json = self._renewing(client, client._get_json)
 
     def _limited(self, opener):
         def send(req, timeout):
@@ -172,6 +176,34 @@ class KisBroker:
                 page['more'] = req.more
             return response
         return send
+
+    @staticmethod
+    def _renewing(client, fetch):
+        """Log in again after an inquiry was refused because the login has ended. The caller's next inquiry uses it.
+
+        Nothing is sent again here, and an order never starts a login.
+        """
+        tried = None
+
+        def read(req):
+            nonlocal tried
+            code = None
+            try:
+                body = fetch(req)
+                code = body.get('msg_cd') if body.get('rt_cd') != '0' else None
+                return body
+            except h.KISHTTPError as exc:
+                code = exc.code
+                raise
+            finally:
+                if (req.get_method() == 'GET' and code in LOGIN_ENDED
+                        and (tried is None or monotonic()-tried >= LOGIN_EVERY)):
+                    tried, old, client.token = monotonic(), client.token, ''
+                    try:
+                        client.ensure_token()
+                    except Exception:
+                        client.token = old      # the refusal of the inquiry is reported, not this one
+        return read
 
     @contextmanager
     def hurry(self):
