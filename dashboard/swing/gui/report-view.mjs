@@ -275,6 +275,18 @@ export function renderReport(ui,ticker) {
     charts.trades(ui,box,{rows:rowsOf(main,id=>({s:d[id]}))});
   });
 
+  question('처음 몇 번은 어떤 모습일까?',box=>{
+    const start=report.begin[group], often=least(three,id=>-start[id].lost[4]), light=least(three,id=>-start[id].then), slow=least(three,id=>-(start[id].win??Infinity));
+    lead(box,'처음 다섯 번이 모두 손실로 끝날 확률은 '+each(three,id=>share(start[id].lost[4]))+'입니다. '+nameOf(often)+'에서 작은 손실이 잇따르는 것은 고장이 아니라 보통의 모습입니다.');
+    charts.streaks(ui,box,{rows:rowsOf(three,id=>({lost:start[id].lost}))});
+    lead(box,'처음 다섯 번을 모두 졌을 때 계좌가 가장 덜 줄어드는 것은 '+nameOf(light)+'('+signed(start[light].then)+')입니다.');
+    charts.compare(ui,box,{rows:rowsOf(three,id=>({then:start[id].then})),value:row=>row.then,show:signed,label:'처음 다섯 번을 모두 졌을 때의 계좌'});
+    lead(box,'1년에 가장 길게 이어진 손실은 보통 '+each(three,id=>start[id].longest+'번')+'입니다. 열 계좌 가운데 아홉은 '+each(three,id=>start[id].most+'번')+'을 넘지 않았습니다. 그보다 길어지면 방식을 다시 살펴볼 때입니다.');
+    charts.pairs(ui,box,{rows:three.map(id=>({id,name:nameOf(id),a:start[id].longest,b:start[id].most})),from:'보통',to:'열 계좌 가운데 아홉은 이 안',unit:'번',label:'가장 길게 이어진 손실'});
+    lead(box,'절반의 계좌가 첫 이익을 손에 쥐기까지 걸린 날은 '+each(three,id=>known(start[id].win)?start[id].win+'거래일':'1년 넘게')+'입니다. 가장 오래 걸리는 것은 '+nameOf(slow)+'입니다. 1년 안에 한 번도 이익이 없던 계좌는 '+each(three,id=>share(start[id].never))+'입니다.');
+    add(box,'small','끝난 거래만 셉니다. R5 · 돈 60%는 R5와 같은 모양이고 잃는 돈만 적습니다.');
+  });
+
   question('첫 매수까지 얼마나 기다릴까?',(box,d)=>{
     const slow=least(main,id=>-d[id].wait.p90);
     lead(box,'절반은 '+[...new Set(main.map(id=>d[id].wait.mid))].sort((a,b)=>a-b).filter((n,i,all)=>!i || i===all.length-1).join('~')+'거래일 안에 삽니다. 가장 오래 기다리는 것은 '+nameOf(slow)+'입니다.');

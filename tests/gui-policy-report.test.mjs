@@ -144,6 +144,30 @@ test('at the same risk all seven ways are drawn, and the words follow the number
   assert.doesNotMatch(box().textContent,/모두 같은 방향/);
 });
 
+test('how an account begins: the strip shows the numbers, and a year without a winner is said as one',async t=>{
+  const {group,named}=await draw(t), kinds=['R5','R6','R7'], pct=n=>n<.5?'<1%':Math.round(n)+'%';
+  const box=()=>named('rp-question').find(el=>el.children[0].textContent==='처음 몇 번은 어떤 모습일까?');
+  const [first,second]=report.groups;
+  for(const row of [second,first]) {
+    group(row);
+    const d=report.begin[row.id], text=box().textContent, strip=box().all().find(el=>el.className==='rc rc-streaks');
+    const cells=strip.all().filter(el=>/^rc-value/.test(el.attrs.class??''));
+    assert.deepEqual(cells.map(el=>el.textContent),kinds.flatMap(id=>d[id].lost.map(pct)));
+    for(const id of kinds) {
+      assert.ok(d[id].lost.every((n,i,all)=>n>=0 && (!i || n<=all[i-1])) && d[id].then<0 && d[id].most>=d[id].longest,id);
+      for(const part of [id+'('+pct(d[id].lost[4])+')',id+'('+d[id].win+'거래일)',id+'('+pct(d[id].never)+')',id+'('+d[id].longest+'번)',id+'('+d[id].most+'번)']) assert.ok(text.includes(part),part);
+    }
+    assert.match(text,/R7에서 작은 손실이 잇따르는 것은 고장이 아니라.*가장 덜 줄어드는 것은 R7\(-4\.\d%\)/);
+    assert.doesNotMatch(text,/undefined|NaN|null|미확인|Infinity/);
+  }
+  // Half of the accounts without a winner within the year: no number of days is claimed.
+  const real=report.begin[second.id];
+  t.after(()=>{ report.begin[second.id]=real; });
+  report.begin[second.id]={...real,R6:{...real.R6,win:null}};
+  group(second);
+  assert.match(box().textContent,/R6\(1년 넘게\).*가장 오래 걸리는 것은 R6입니다/);
+});
+
 test('a measure explains itself on a tap and stays open when the group changes',async t=>{
   const {all,press,group}=await draw(t), note=()=>all('small').find(el=>el.textContent===measures[0].note);
   assert.equal(note().hidden,true);
