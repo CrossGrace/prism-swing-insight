@@ -8,7 +8,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {documentStub,globals,page,settle} from './fixtures/fake-dom.mjs';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
 import {policyLab} from '../server/handlers/policy-lab.mjs';
-import {renderLab} from '../dashboard/swing/gui/lab-view.mjs';
+import {headline,renderLab} from '../dashboard/swing/gui/lab-view.mjs';
 import {calculate} from '../tools/selected_paper.mjs';
 
 const now=Date.parse('2026-12-29T18:00:00+09:00'), at='2026-12-25T03:00:00.000000+00:00';
@@ -138,7 +138,8 @@ test('the section starts with R5 next to R5F and says what cannot be judged yet'
   const root=await store(t,policies,days);
   await book(root);
   const content=await draw(t,(await ask(root,'010060')).body), tables=content.all().filter(el=>el.tag==='table');
-  assert.match(content.shown,/Policy Lab · 나란히 돌리는 정책 · OCI홀딩스.*AI 간격과 고정 간격 비교.*같은 날끼리 비교합니다.*R5 · AI가 정함.*R5F · 고정 배수.*AI 간격과 고정 간격의 차이 -?\+?[\d.]+%p · 거래가 30건이 안 되어 아직 판단할 수 없습니다\./s);
+  assert.match(content.shown,/^Policy Lab · 나란히 돌리는 정책 · OCI홀딩스\s+2거래일 동안 AI가 정한 간격\(R5\)은 -[\d.]+%, 변동폭으로 계산한 간격\(R5F\)은 -0\.50%입니다\. 끝난 거래가 R5 1건, R5F 1건뿐이라 어느 쪽이 나은지 아직 알 수 없습니다\./);
+  assert.match(content.shown,/AI 간격과 고정 간격 비교.*같은 날끼리 비교합니다.*R5 · AI가 정함.*R5F · 고정 배수.*AI 간격과 고정 간격의 차이 -?\+?[\d.]+%p · 거래가 30건이 안 되어 아직 판단할 수 없습니다\./s);
   const [first,second]=cells(tables[0]);
   assert.deepEqual([first[2],first[3],first[4]],['1건','아침에 정함','2일 · 26.12.28 ~ 26.12.29']);
   assert.deepEqual(second.slice(1),['-0.50%','1건','-5.63% ~ -17.11%','2일 · 26.12.28 ~ 26.12.29']);
@@ -162,8 +163,23 @@ test('no trades, no days, no store and a failed read are four different texts',a
   assert.match(shown,/26\.12\.28 분봉이 아직 모자라 그 전날까지만 계산했습니다/);
   assert.match(shown,/모의 장부를 확인하지 못했습니다/);
   shown=(await draw(t,{...body,compared:null,gap:null,policies:[card()]})).shown;
-  assert.match(shown,/이 종목은 AI가 매수 간격을 정하지 않아 비교할 값이 없습니다/);
+  assert.match(shown,/이 종목은 AI가 간격을 정하지 않아 비교할 R5가 없습니다\.\s+여러 정책을/);
+  assert.doesNotMatch(shown,/AI 간격과 고정 간격 비교/);
   shown=(await draw(t,{...base,state:'missing',policies:[]})).shown;
   assert.match(shown,/아직 등록한 정책이 없습니다/);
   assert.match((await draw(t,null)).shown,/자료를 읽지 못했습니다/);
+});
+
+test('the two sentences at the top use the numbers of the page and call a look back a reference value',()=>{
+  const past={days:70,net:-4.297}, policies=[{id:'R5',reference:true},{id:'R5F',lookback:past,forward:null}], compared=['R5','R5F'];
+  const gap=(a,b)=>({from:'2026-12-28',through:'2027-03-31',days:60,ai:{net:3,count:a},fixed:{net:1.5,count:b}});
+  assert.equal(headline({policies,compared,gap:{from:null,through:null}}),'AI가 정한 간격(R5)과 변동폭으로 계산한 간격(R5F) 중 어느 쪽이 더 버는지 등록한 다음 거래일부터 잽니다. 지난 70거래일을 되돌려 계산한 R5F는 -4.30%이며 참고 값입니다.');
+  const start='60거래일 동안 AI가 정한 간격(R5)은 +3.00%, 변동폭으로 계산한 간격(R5F)은 +1.50%입니다. ';
+  assert.equal(headline({policies,compared,gap:gap(0,0)}),start+'두 쪽 모두 끝난 거래가 없어 어느 쪽이 나은지 아직 알 수 없습니다.');
+  assert.equal(headline({policies,compared,gap:gap(31,29)}),start+'끝난 거래가 R5 31건, R5F 29건뿐이라 어느 쪽이 나은지 아직 알 수 없습니다.');
+  assert.equal(headline({policies,compared,gap:gap(31,30)}),start+'끝난 거래가 R5 31건, R5F 30건입니다.');
+  assert.equal(headline({policies,compared,gap:gap(null,30)}),start+'끝난 거래 수를 확인하지 못해 아직 판단할 수 없습니다.');
+  assert.equal(headline({policies:[policies[1]],compared:null,gap:null}),'이 종목은 AI가 간격을 정하지 않아 비교할 R5가 없습니다. 지난 70거래일을 되돌려 계산한 R5F는 -4.30%이며 참고 값입니다.');
+  assert.equal(headline({policies:[{id:'R5F',lookback:past,forward:{days:3,net:.2}}],compared:null}),'이 종목은 AI가 간격을 정하지 않아 비교할 R5가 없습니다. 변동폭으로 계산한 간격(R5F)은 등록 뒤 3거래일 동안 +0.20%입니다.');
+  assert.equal(headline({policies:[policies[0]],compared:null,gap:null}),'계산한 간격(R5F)을 등록하면 AI가 정한 간격(R5)과 비교합니다.');
 });

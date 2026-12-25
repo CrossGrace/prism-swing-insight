@@ -24,11 +24,25 @@ export function gapLine(gap) {
       '거래가 '+ENOUGH+'건을 넘었습니다. 수익률 차이만으로 정하지 말고 손익비와 낙폭을 함께 보십시오.');
 }
 
+// Two short sentences for a reader who sees nothing else. A look back is only ever called 참고.
+export function headline({policies,compared,gap}) {
+  const fixed=policies.find(p=>p.id==='R5F'), past=fixed?.lookback, live=policies.some(p=>p.reference);
+  const before=past?' 지난 '+past.days+'거래일을 되돌려 계산한 R5F는 '+signed(past.net)+'이며 참고 값입니다.':'';
+  if(!compared) return live?'계산한 간격(R5F)을 등록하면 AI가 정한 간격(R5)과 비교합니다.':'이 종목은 AI가 간격을 정하지 않아 비교할 R5가 없습니다.'+
+    (fixed?.forward?' 변동폭으로 계산한 간격(R5F)은 등록 뒤 '+fixed.forward.days+'거래일 동안 '+signed(fixed.forward.net)+'입니다.':before);
+  if(!gap?.through) return 'AI가 정한 간격(R5)과 변동폭으로 계산한 간격(R5F) 중 어느 쪽이 더 버는지 '+
+    (gap?.from?short(gap.from):'등록한 다음 거래일')+'부터 잽니다.'+before;
+  const {ai,fixed:{net,count:trades}}=gap;
+  return gap.days+'거래일 동안 AI가 정한 간격(R5)은 '+signed(ai.net)+', 변동폭으로 계산한 간격(R5F)은 '+signed(net)+'입니다. '+
+    (![ai.count,trades].every(Number.isFinite)?'끝난 거래 수를 확인하지 못해 아직 판단할 수 없습니다.':
+      ai.count+trades===0?'두 쪽 모두 끝난 거래가 없어 어느 쪽이 나은지 아직 알 수 없습니다.':
+      '끝난 거래가 R5 '+count(ai.count)+', R5F '+count(trades)+(Math.min(ai.count,trades)<ENOUGH?'뿐이라 어느 쪽이 나은지 아직 알 수 없습니다.':'입니다.'));
+}
+
 // The live policy next to the formula, over the same days. This is what the whole section is for.
 function versus(add,box,data) {
+  if(!data.compared) return;
   add(box,'h3','AI 간격과 고정 간격 비교');
-  if(!data.compared) return add(box,'p',data.policies.some(p=>p.reference)?'R5F를 등록하면 AI 간격과 비교합니다.':
-    '이 종목은 AI가 매수 간격을 정하지 않아 비교할 값이 없습니다.');
   add(box,'p','AI가 아침마다 정한 간격으로 산 결과(R5)와, 최근 변동폭에 정해진 배수를 곱한 간격으로 산 결과(R5F)를 같은 날끼리 비교합니다.');
   const {gap}=data, plans=data.compared.map(id=>data.policies.find(p=>p.id===id).next);
   const depth=next=>Number.isFinite(next?.first)?'-'+pct(next.first)+' ~ -'+pct(next.last):next?.reason==='MORNING'?'아침에 정함':unknown;
@@ -62,6 +76,7 @@ function results(add,box,rows) {
 
 export function drawLab({add},box,data) {
   if(data.state==='missing') return add(box,'p','아직 등록한 정책이 없습니다. 등록하면 다음 계산 뒤에 표시합니다.');
+  add(box,'p',headline(data),'research-now');
   add(box,'p','여러 정책을 같은 시세로 매일 장 마감 뒤 계산하는 모의투자입니다. 주문을 내지 않습니다.');
   add(box,'p','‘등록 뒤’만 근거로 씁니다. ‘되돌려 본 기간’은 이미 지난 시세로 계산한 참고 값입니다.');
   const {checked}=data;
