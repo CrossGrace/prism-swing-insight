@@ -338,7 +338,9 @@ async function plans(env,run,now) {
 }
 
 // The days without new buys that the executor obeys, too. The first sentence says why.
-const {noBuyDates}=JSON.parse(readFileSync(new URL('../../tools/swing_events.json',import.meta.url),'utf8'));
+// The pages must open without this list as well: the pre-open check still reports such a day.
+let noBuyDates={};
+try { noBuyDates=Object(JSON.parse(readFileSync(new URL('../../tools/swing_events.json',import.meta.url),'utf8')).noBuyDates); } catch {}
 
 // The exchange calendar of today, as the health check saved it. Null means that nobody confirmed the day.
 export async function calendarToday(env=process.env,now=Date.now()) {
