@@ -723,7 +723,7 @@ test('a stop of the buys says why and what to do, a normal one stays calm, and a
   // Every cause that needs a look: its reason below, its task in the status box, and no "nothing to do".
   for(const [code,why,task] of [['FOREIGN_ORDER',/프로그램이 내지 않은 주문.*매도까지 멈춥니다/,/증권사 앱에서 취소/],['BUY_REJECTED',/거절되거나 증권사에 접수되지/,/주문 내역/],
     ['EXECUTOR_ERROR',/오류가 반복/,/오류 기록/],['UNTRACKED_FILES',/배포하지 않은 파일/,/배포 폴더/],['SYSTEM',/시스템 준비/,/시스템 준비/],
-    ['APPROVAL_ERROR',/승인 기록/,/승인 상태/],['NOT_ARMED',/오늘 승인이/,/승인 상태/],['PNL_UNKNOWN',/손익을 확인하지/,/거래 기록/],['A_NEW_CODE',/이 화면이 모르는/,/상태를 확인/]]) {
+    ['APPROVAL_ERROR',/승인 기록/,/승인 상태/],['NOT_ARMED',/오늘 승인이/,/승인 상태/],['PNL_UNKNOWN',/손익을 확인하지/,/거래 기록/],['MA200_UNKNOWN',/200일 평균을 계산할 자료가 모자라거나/,/저장된 일봉/],['A_NEW_CODE',/이 화면이 모르는/,/상태를 확인/]]) {
     const view=await card({buyBlocks:['HOURS',code]});
     assert.match(view.warnings.join('\n'),why,code);
     assert.match(view.mode.text,/^새 매수를 멈췄습니다\./,code);
@@ -740,7 +740,8 @@ test('a stop of the buys says why and what to do, a normal one stays calm, and a
   // Codes of every normal day.
   for(const buyBlocks of [[],['HOURS'],['PREFLIGHT'],['DECISION'],['HOURS','PREFLIGHT','DECISION']])
     assert.deepEqual([(await card({buyBlocks})).warnings,(await card({buyBlocks})).mode.text],[[],'실제 돈으로 주문할 수 있는 상태입니다.']);
-  for(const [code,text] of [['DATE',/새로 사지 않기로 정한 날/],['EXITED',/모두 팔아/],['SELLING',/파는 중/],['REVIEWED',/정지를 확인하고 푼 날/]]) {
+  for(const [code,text] of [['DATE',/새로 사지 않기로 정한 날/],['EXITED',/모두 팔아/],['SELLING',/파는 중/],['REVIEWED',/정지를 확인하고 푼 날/],
+    ['MA200',/200일 평균보다 높지 않아/]]) {
     const view=await card({buyBlocks:[code]});
     assert.match(view.mode.text,text);
     assert.deepEqual(view.warnings,[]);
@@ -891,6 +892,37 @@ test('a held position shows the plan of its entry day, and a remote view never l
   assert.match(unsure[1].note,/손절가 기록이 없어/);
   assert.equal(lost.tone,'warn');
   assert.match(lost.notes.join(),/확인하지 못했습니다/);
+});
+
+test('R6 shows five buys, the price that sells everything and its own name, and shares of R5 keep their six',async t=>{
+  const {save,load,plan,secret}=await planFiles(t);
+  plan();
+  await save(live({policy:'r6',openOrders:[{side:'buy',stage:1,limit:169000,qty:4,filled:0,state:'accepted'}]}));
+  const flat=(await load()).view, {rows,facts,stamp}=flat.plan;
+  assert.match(flat.mode.tag,/R6/);
+  assert.deepEqual(flat.warnings,[]);
+  assert.deepEqual(rows.map(r=>[r.stage,r.state]),[[1,'주문 중'],[2,'주문 없음'],[3,'주문 없음'],[4,'주문 없음'],[5,'주문 없음']]);
+  assert.match(stamp,/모두 사면 평가금의 45%/);
+  assert.match(facts[0][1],/여섯 번째 가격 137,500원에 닿으면 사지 않고 모두 팝니다 · 1차 매수부터/);
+  assert.match(facts[2][1],/마감 동시호가/);
+
+  const held=(day,r5,change)=>{
+    secret('live/'+day+'/events.jsonl',JSON.stringify({type:'plan',book:'LIVE/r5',anchor:181100,r5})+'\n');
+    return save(live({policy:'r6',position:{...position,stage:2,...change}}));
+  };
+  await held('2026-12-20',ladder,{stopPrice:null});       // bought under R5
+  let {view}=await load();
+  assert.equal(view.plan.rows.length,6);
+  assert.match(view.tiles[0].note,/6회 중 2회/);
+  assert.match(view.tiles[1].note,/6차 매수 뒤에/);
+  await held('2026-12-21',{...ladder,policy:'r6'},{stopPrice:137500});
+  ({view}=await load());
+  assert.deepEqual([view.plan.rows.length,/보유분/.test(view.plan.title)],[5,true]);
+  assert.match(view.tiles[0].note,/5회 중 2회/);
+  assert.match(view.tiles[1].note,/손절가 137,500원/);
+  const remote=await load(false);
+  assert.equal(remote.run.status.policy,'r6');
+  assert.equal(remote.view.plan.rows.length,5);
 });
 
 test('a plan that is absent, damaged, blocked or not in use is never shown as today\'s orders',async t=>{

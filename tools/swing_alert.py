@@ -571,6 +571,8 @@ def executor(at, trading):
             found['live.error'] = name+'가 반복 오류로 매수를 멈췄습니다. 잔고 대조 후 매도만 허용합니다.'
         if 'BUY_REJECTED' in data.get('buyBlocks', []):
             found['live.rejected'] = name+'의 매수 주문이 여러 번 거절되거나 증권사에 접수되지 않아 오늘 신규 매수를 멈췄습니다. 매도는 계속합니다.'
+        if 'MA200_UNKNOWN' in data.get('buyBlocks', []):
+            found['live.average'] = name+'가 200일 평균을 계산할 자료가 모자라거나 오래돼 오늘은 새로 사지 않습니다. 매도는 계속합니다.'
         if trading and 'FOREIGN_ORDER' in data.get('buyBlocks', []):
             found['live.foreign'] = (name+'가 내지 않은 주문이 증권사에 남아 있거나 읽을 수 없어 신규 매수를 멈췄습니다. 보유분 매도는 계속합니다. '
                                      '직접 내신 주문이면 취소하십시오. 체결되면 보유 수량이 달라져 매도까지 멈춥니다.')

@@ -234,7 +234,7 @@ export function executionLabel(ticker,run) {
   if(s?.synthetic) return '합성 화면 시험';
   if(run?.restricted) return '로컬 화면에서 확인';
   const at=Date.parse(run?.now), view=Number.isFinite(at)?liveView(run,at):null;
-  if(['CLOSED','WAITING'].includes(view?.mode.key) && ['r4','r5'].includes(s.policy)) return '실전 '+s.policy.toUpperCase()+' · '+view.mode.label;
+  if(['CLOSED','WAITING'].includes(view?.mode.key) && ['r4','r5','r6'].includes(s.policy)) return '실전 '+s.policy.toUpperCase()+' · '+view.mode.label;
   if(s?.state!=='ok' || !run.today || s.date!==run.today) return '오늘 운용 기록 미확인';
   if(s.mode==='HALTED') return '실행기 정지';
   // Use the same freshness as the panel above. A crashed executor leaves its last LIVE status behind.
@@ -242,7 +242,7 @@ export function executionLabel(ticker,run) {
   if(s.mode==='DRY_RUN') return '실행기 연습';
   if(s.mode!=='LIVE') return '운용 방식 미확인';
   if(s.policy==='one-share-test') return '실전 1주 시험';
-  if(!['r4','r5'].includes(s.policy)) return '실전 정책 미확인';
+  if(!['r4','r5','r6'].includes(s.policy)) return '실전 정책 미확인';
   const live='실전 '+s.policy.toUpperCase();
   if(s.armed!==true) return live+' · 승인 미확인';
   const close=Date.parse(run.today+'T'+(run.feed?.session?.close??'15:30')+':00+09:00');

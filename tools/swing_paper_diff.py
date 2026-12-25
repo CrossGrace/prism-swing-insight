@@ -5,7 +5,7 @@ prices, minutes and shares of each account in percent, and never an amount, a qu
 """
 from datetime import datetime
 
-from tools import swing_live_r5
+from tools import swing_live_r5, swing_live_r6
 from tools.swing_live_ledger import BUY, SELL, State, apply, control
 
 BOOK = 'LIVE/r5'
@@ -13,13 +13,14 @@ FAR = .5            # percent between the two prices that needs attention
 THROUGH = .999      # the paper book needs a trade this far below a buy price (tools/r5_paper.mjs)
 SOLD = dict(TARGET='목표가', STOP='손절', EMERGENCY_STOP='비상 손절', TIME='보유 기한', TOTAL_LOSS='누적 손실 한도')
 BLOCKED = (('HALTED', '정지 상태'), ('NOT_ARMED PREFLIGHT SYSTEM APPROVAL_ERROR UNTRACKED_FILES', '사전 점검에서 막힘'),
-           ('DAY_LOSS TOTAL_LOSS', '손실 한도에 걸림'), ('DECISION DATE', '오늘은 매수 보류'),
+           ('DAY_LOSS TOTAL_LOSS', '손실 한도에 걸림'), ('DECISION DATE MA200 MA200_UNKNOWN', '오늘은 매수 보류'),
            ('FOREIGN_ORDER', '프로그램 밖의 주문이 있어 멈춤'), ('EXITED SELLING', '이미 팔았거나 파는 중'),
            ('BUY_REJECTED EXECUTOR_ERROR PNL_UNKNOWN REVIEWED', '실행기가 매수를 멈춤'),
            ('FEED VI_OR_HALT UNRECONCILED ORDER_UNKNOWN', '시세나 잔고 확인을 기다림'))
 SAID = dict(PENDING='그날의 모의 기록을 기다립니다', NO_PAPER='그날의 모의 기록이 없습니다',
             NO_LIVE='그날의 실전 실행 기록이 없습니다', UNKNOWN='기록을 읽지 못해 비교하지 못했습니다',
-            R4='그날의 실전은 R4여서 R5 모의와 비교하지 않습니다', TEST='그날의 실전은 1주 시험이어서 비교하지 않습니다')
+            R4='그날의 실전은 R4여서 R5 모의와 비교하지 않습니다',
+            R6='그날의 실전은 R6여서 R5 모의와 비교하지 않습니다', TEST='그날의 실전은 1주 시험이어서 비교하지 않습니다')
 
 
 def minute(at):
@@ -34,7 +35,7 @@ def ladder(plan, anchor):
 
 def sale_price(plan, reason, **held):
     """The price that sets off a sale. A sale by date has none."""
-    terms = swing_live_r5.exits(plan, age=0, **held)
+    terms = swing_live_r6.exits(plan, age=0, **held)
     return terms['stop'] if reason == 'STOP' else terms['target']['price'] if reason == 'TARGET' and terms['target'] else None
 
 
@@ -104,7 +105,7 @@ def live_day(rows):
             closed[e['id']] = at, e.get('reason')
         elif kind == 'intent':
             p, buy = state.position, e['side'] == BUY
-            planned = e['limit'] if buy else sale_price(p['r5'], e['reason'], **{k: p[k] for k in ('avg', 'qty', 'stage', 'sold')})
+            planned = e['limit'] if buy else sale_price(p['r5'], e['reason'], anchor=p['anchor'], **{k: p[k] for k in ('avg', 'qty', 'stage', 'sold')})
             legs.setdefault((BUY, e['stage']) if buy else (SELL, e['reason'], e['stage']),
                             dict(ids=[], minute=None, planned=planned))['ids'].append(e['id'])
         elif kind == 'fill':
@@ -222,7 +223,10 @@ def paper_diff(folder, rows, paper):
     real = {e['book'] for e in rows if e['book'].startswith('LIVE/')}
     if real and BOOK not in real:
         return without('OTHER_POLICY', 'R4' if 'LIVE/r4' in real else 'TEST')
-    if not real and (control(folder/'arm.json') or {}).get('policy') != 'r5':
+    named = {(control(folder/'arm.json') or {}).get('policy'), *(e.get('policy') for e in rows if e['type'] == 'session' and e['book'] == BOOK)}
+    if 'r6' in named:       # the same book, other rules
+        return without('OTHER_POLICY', 'R6')
+    if not real and 'r5' not in named:
         return without('NO_LIVE')
     saved = paper_day(paper, folder.name)
     if isinstance(saved, str):

@@ -125,7 +125,7 @@ def _fill(s, o, filled, amount):
         p['sold'] = max(p['sold'], o.stage)
     if not p['qty']:
         # R5 can sell out while a buy below is still being withdrawn. Shares from that buy are sold for the same reason.
-        s.position, s.exited, s.exit = None, True, s.exit if s.session.get('policy') == 'r5' else None
+        s.position, s.exited, s.exit = None, True, s.exit if s.session.get('policy') in ('r5', 'r6') else None
 
 
 def apply(s, e):

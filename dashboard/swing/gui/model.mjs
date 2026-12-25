@@ -411,7 +411,7 @@ export function liveView(run,now) {
   const quote=quoteView(run?.feed,now,inSession,closed);
   const warnings=[];
   const mode={key:fresh?s.mode:'UNKNOWN',label:fresh?modes[s.mode]:unknown,kind,
-    tag:{practice:'가짜 주문 · 실제 돈 아님',real:'실제 돈'+(['r4','r5'].includes(s?.policy)?' · '+s.policy.toUpperCase():''),unknown:'실제 돈인지 '+unknown}[kind]};
+    tag:{practice:'가짜 주문 · 실제 돈 아님',real:'실제 돈'+(['r4','r5','r6'].includes(s?.policy)?' · '+s.policy.toUpperCase():''),unknown:'실제 돈인지 '+unknown}[kind]};
   if(!s) {
     mode.text=(noStatus[run?.status?.state]??'실행기 기록을 받지 못했습니다.')+' 실전 매매가 켜져 있는지 이 화면으로는 알 수 없습니다.';
     mode.stamp='';
@@ -487,7 +487,7 @@ export function liveView(run,now) {
     if(!older && run.preflight?.decision!=='GO') warnings.push('실전 상태인데 사전점검이 통과로 확인되지 않습니다.');
   }
   if(s.mode!=='HALTED' && s.halt) warnings.push('정지 기록이 있는데 상태는 '+modes[s.mode]+'으로 적혀 있습니다.');
-  if(!['r4','r5','one-share-test'].includes(s.policy)) warnings.push('정책이 R4나 R5로 확인되지 않습니다.');
+  if(!['r4','r5','r6','one-share-test'].includes(s.policy)) warnings.push('정책이 R4, R5, R6 중 하나로 확인되지 않습니다.');
   const {position:p,pnl,limits}=s;
   if(p.held && inSession && !quote.current) warnings.push('현재 시세를 확인할 수 없어 평가손익이 지금과 다를 수 있습니다.');
 
@@ -503,12 +503,12 @@ export function liveView(run,now) {
     tile('보유','없음');
   } else {
     const cost=p.avg?p.qty*p.avg:null;
-    tile('보유',p.qty.toLocaleString('ko-KR')+'주',['평균 '+money(p.avg),p.stage?'6회 중 '+p.stage+'회 매수':'매수 회차 '+unknown,
+    tile('보유',p.qty.toLocaleString('ko-KR')+'주',['평균 '+money(p.avg),p.stage?(run.plan?.held?.sellAll?5:6)+'회 중 '+p.stage+'회 매수':'매수 회차 '+unknown,
       p.day===null?'':'보유 '+p.day+'일째'].filter(Boolean).join(' · '));
     const risk=p.stopPrice && p.avg?(p.stopPrice-p.avg)*p.qty:null;
     if(risk!==null) tile('손절 때 예상 손실',change(risk),'손절가 '+money(p.stopPrice)+' · 매수 금액 '+money(cost)+' · 비용 제외',risk<0?'loss':'');
     else {
-      const later=p.stage && p.stage<6 && (s.policy==='r4' || s.policy==='r5' && run.plan?.held?.stopFrom===6);
+      const later=p.stage && p.stage<6 && (s.policy==='r4' || run.plan?.held?.stopFrom===6);
       tile('잃을 수 있는 돈',cost===null?unknown:'최대 '+money(cost),p.stopPrice?'손절가 '+money(p.stopPrice):
         later?'산 금액 전체입니다. 손절가는 6차 매수 뒤에 생깁니다.':'손절가 기록이 없어 산 금액 전체로 표시합니다.',later?'':'warn');
     }
@@ -578,6 +578,8 @@ const buyStops={
   UNKNOWN:['매수를 멈춘 이유 중에 이 화면이 모르는 것이 있습니다.','PC에서 주문 프로그램의 상태를 확인하십시오.'],
   REVIEWED:['정지를 확인하고 푼 날이라 오늘은 새로 사지 않습니다.'],
   DATE:['오늘은 새로 사지 않기로 정한 날입니다.'],
+  MA200:['전 거래일 종가가 200일 평균보다 높지 않아 오늘은 새로 사지 않습니다.'],
+  MA200_UNKNOWN:['200일 평균을 계산할 자료가 모자라거나 오래돼 오늘은 새로 사지 않습니다.','PC에서 저장된 일봉을 확인하십시오.'],
   SELLING:['가진 주식을 파는 중이라 새로 사지 않습니다.'],
   EXITED:['오늘 모두 팔아 더 사지 않습니다.'],
   PRIVATE:['지금은 새로 사지 않습니다. 이유는 PC의 로컬 화면에서 확인하십시오.'],
@@ -644,7 +646,7 @@ export function planView(run,now) {
   const p=run?.plan, day=p?.today;
   if(!day) return null;
   const s=run.status?.state==='ok' && run.status.date===run.today?run.status:null;
-  const held=p.held, using=held?.state==='ok'?held:day.state==='ok'?day:null;
+  const morningPlan=['r5','r6'].includes(p.policy), held=p.held, using=held?.state==='ok'?held:day.state==='ok'?day:null;
   const view={title:'오늘의 분할매수 계획',notes:[],rows:[],facts:[],opinions:[],tone:''};
   const said=o=>o.state!=='ok'?{invalid:'쓸 수 없는 답변',missing:'답변 없음'}[o.state]??'답변 '+unknown:
     [actionNames[o.action]??'의견 '+unknown,'위험 '+(riskNames[o.risk]??unknown),o.firstDip===null?'':'첫 매수 -'+num(o.firstDip,'%')].filter(Boolean).join(' · ');
@@ -654,7 +656,7 @@ export function planView(run,now) {
   if(!using) {
     if(p.policy==='r4') return null;
     const waiting=day.state==='missing' && kstTime(now).clock<'08:50';
-    if(day.state==='missing' && p.policy!=='r5') {
+    if(day.state==='missing' && !morningPlan) {
       if(!waiting) return null;
       view.notes.push('거래일에는 08:20부터 08:50 사이에 AI가 오늘의 계획을 정합니다. 아직 계획이 없습니다.');
     } else {
@@ -676,7 +678,7 @@ export function planView(run,now) {
   if(day.state==='ok' && day.status==='WAIT') {
     view.tone='warn';
     view.notes.push('AI가 오늘은 새로 사지 않기로 했습니다.');
-  } else if(p.blocked===true && p.policy==='r5') {
+  } else if(p.blocked===true && morningPlan) {
     view.tone='warn';
     view.notes.push(day.state==='ok'?'08:40 추가 확인 결과에 따라 오늘은 새로 사지 않습니다.':'오늘 계획이 없어 새로 사지 않습니다.');
   }
@@ -686,7 +688,7 @@ export function planView(run,now) {
   view.stamp=(using===day?'AI가 '+stampText(day.at,now).split(' · ')[0]+'에 정함 · ':'')+'기준가 '+money(using.anchor)+
     (using===day?'(전 거래일 15:19 가격)':'(처음 산 날 기준)')+' · 모두 사면 평가금의 '+using.total+'%';
   // Stages and orders belong to the account. A restricted or old record leaves them out.
-  const mine=s && !run.restricted && p.policy==='r5' && s.mode==='LIVE'?s:null;
+  const mine=s && !run.restricted && morningPlan && s.mode==='LIVE'?s:null;
   // Before the open and after the last order was withdrawn, "no order" would read as a fault.
   const session=run.feed?.session?.date===run.today?run.feed.session:null, {clock}=kstTime(now);
   const idle=clock<(session?.open??'09:00')?'대기':clock>=(session?.close??'15:30')?'체결 안 됨':'주문 없음';
@@ -703,12 +705,12 @@ export function planView(run,now) {
   const last=using.stages.at(-1), sum=of=>using.stages.reduce((n,x)=>n+of(x),0);
   const stop=sum(x=>x.weight)/sum(x=>x.weight/x.price)*(1-using.stop/100);
   const sellsAtOnce=using.stopFrom===6 && last.stage===6 && stop>=last.price && !(mine?.position.held && mine.position.stage>=6);
-  view.facts=[['손절','평균 매수가보다 '+num(using.stop,'%')+' 낮은 가격'+(using.stopFrom===6?' · 6차 매수가 체결된 뒤부터':' · 1차 매수부터')+
+  view.facts=[['손절',using.sellAll?'여섯 번째 가격 '+money(using.sellAll)+'에 닿으면 사지 않고 모두 팝니다 · 1차 매수부터':'평균 매수가보다 '+num(using.stop,'%')+' 낮은 가격'+(using.stopFrom===6?' · 6차 매수가 체결된 뒤부터':' · 1차 매수부터')+
       (sellsAtOnce?'. 6차가 체결되면 바로 모두 팝니다. 그때 손절선(약 '+money(Math.round(stop))+')이 6차 매수가보다 높기 때문입니다.':'')],
     ['익절',using.targets.length?using.targets.map(t=>'+'+num(t,'%')).join(' · '):'목표가 없음'],
-    ['보유 기한','산 날을 포함해 '+using.hold+'거래일 · 마지막 날 '+(using.exitAt==='open'?'장 시작':'마감 무렵')+' 매도']];
+    ['보유 기한','산 날을 포함해 '+using.hold+'거래일 · 마지막 날 '+(using.exitAt==='open'?'장 시작':using.sellAll?'마감 동시호가(15:20~15:30)':'마감 무렵')+' 매도']];
   // The executor alone knows whether the later web-search check blocks new buys.
-  if(p.policy==='r5' && day.state==='ok' && day.status==='ALLOW')
+  if(morningPlan && day.state==='ok' && day.status==='ALLOW')
     view.facts.push(['추가 확인',(extra?'08:40 의견 '+said(extra)+' → ':'')+(p.blocked===null?'반영 여부 '+unknown:p.blocked?'새 매수를 막음':
       '막지 않음 (매수 금지나 고위험일 때만 막습니다)')]);
   view.opinions=opinions;

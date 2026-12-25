@@ -221,14 +221,16 @@ def system_ready(at, root, policy):
 def check_prior_halts(root, record, state):
     """Only an explicit review in the same live book can clear a carried halt."""
     from tools.swing_live_ledger import LIVE, Ledger, Stopped, books, closed
+    from tools.swing_live_r6 import book as book_of
+    own = book_of(LIVE, record['policy'])
     reviewed = set()
     if 'REVIEWED' in state.hits:
-        reviewed.add(f"{LIVE}/{record['policy']}")
+        reviewed.add(own)
     for folder in books(root, before=record['date']):
         try:
             ledger = Ledger(folder, None, lambda: None)
         except Stopped:
-            if closed(folder, {f"{LIVE}/{record['policy']}"}):
+            if closed(folder, {own}):
                 continue
             raise
         if ledger.torn:
@@ -258,12 +260,12 @@ def last_live(root, day, *, warnings=None):
             raise ValueError('status')
         from tools.swing_live_ledger import LIVE, PRACTICE, Ledger, Stopped, closed, finished_trial
         from tools.swing_live_policy import ONE_SHARE, R4
-        from tools.swing_live_r5 import R5
+        from tools.swing_live_r6 import MORNING, book as book_of
         # Both executors publish to the same file. A stale status must never
         # conceal a real halt, even after the approval expired.
         policy = data.get('policy')
-        live_book = f"{LIVE}/{policy}"
-        book = live_book if data['mode'] == LIVE else f"{PRACTICE}/{policy}"
+        live_book = book_of(LIVE, policy)
+        book = live_book if data['mode'] == LIVE else book_of(PRACTICE, policy)
 
         def record(state):
             # The next morning or a review can finish the orders of a day after its last status. Then the ledger answers,
@@ -284,9 +286,9 @@ def last_live(root, day, *, warnings=None):
             raise
         books = {event['book'] for event in ledger.events}
         real = {name for name in books if not name.startswith(PRACTICE+'/')}
-        # A one-share test that ended flat leaves nothing for practice, R4 or R5 to manage later the same day.
+        # A one-share test that ended flat leaves nothing for practice or another policy to manage later the same day.
         trial = f"{LIVE}/{ONE_SHARE}"
-        if trial in real and (data['mode'] == PRACTICE or policy in (R4, R5)) and finished_trial(folder, lambda: None):
+        if trial in real and (data['mode'] == PRACTICE or policy in (R4, *MORNING)) and finished_trial(folder, lambda: None):
             real.discard(trial)
             books.discard(trial)
         if ledger.torn or real - {live_book}:
@@ -303,7 +305,7 @@ def last_live(root, day, *, warnings=None):
             if real:
                 raise ValueError('ambiguous status')
             continue
-        if policy not in (ONE_SHARE, R4, R5):
+        if policy not in (ONE_SHARE, R4, *MORNING):
             raise ValueError('unknown policy')
         if not need(data['armed'], bool) and books == {book} and ledger.state.halt:
             if warnings is not None and not warnings:
@@ -414,24 +416,24 @@ def preopen_data(day):
     return True, '오늘 장전 자료를 모두 수집하고 검증했습니다.'
 
 
-def r5_decision(day, at, price):
+def r5_decision(day, at, price, name='R5'):
     from tools.swing_live_r5 import saved
     try:
         plan = saved(OCI, day)
     except (KeyError, TypeError, ValueError):
-        return False, 'R5의 오늘 계획이 유효하지 않습니다.'
+        return False, f'{name}의 오늘 계획이 유효하지 않습니다.'
     if plan is None or instant(plan['completed']) > instant(at.isoformat()):
-        return None, 'R5의 오늘 계획이 없습니다.'
+        return None, f'{name}의 오늘 계획이 없습니다.'
     if price is None:
-        return None, '전일 기준가를 몰라 R5 계획의 기준가와 비교하지 못했습니다.'
+        return None, f'전일 기준가를 몰라 {name} 계획의 기준가와 비교하지 못했습니다.'
     if plan['priorClose'] != price:
-        return False, 'R5 계획에 쓴 기준가가 오늘 검증한 값과 다릅니다.'
-    return True, 'R5의 오늘 계획이 유효합니다.'+(' 오늘은 신규 매수를 쉽니다.' if plan['status'] != 'ALLOW' else '')
+        return False, f'{name} 계획에 쓴 기준가가 오늘 검증한 값과 다릅니다.'
+    return True, f'{name}의 오늘 계획이 유효합니다.'+(' 오늘은 신규 매수를 쉽니다.' if plan['status'] != 'ALLOW' else '')
 
 
 def ai_decision(day, at, price, policy=None):
-    if policy == 'r5':
-        return r5_decision(day, at, price)
+    if policy in ('r5', 'r6'):
+        return r5_decision(day, at, price, policy.upper())
     state = observation.plan(h.watch.HOME, h.PAPER, OCI, day, at, set())['state']
     if state in ('WAIT', 'UNKNOWN'):
         return None, '오늘 AI 판단 기록이 없습니다.'
@@ -505,7 +507,7 @@ def evaluate(at, connect, root):
     def events():
         if day in EVENTS:
             arm = known.get('arm')
-            if arm and arm['qty'] > 0 and arm['policy'] in ('r4', 'r5') and day in arm['noBuyDates']:
+            if arm and arm['qty'] > 0 and arm['policy'] in ('r4', 'r5', 'r6') and day in arm['noBuyDates']:
                 return True, EVENTS[day]+' 보유분 관리만 허용합니다.'
             return False, EVENTS[day]+' 신규 매수를 중지합니다.'
         if not EVENTS_REVIEWED[0] <= day <= EVENTS_REVIEWED[1]:
