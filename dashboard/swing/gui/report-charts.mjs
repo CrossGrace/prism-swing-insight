@@ -8,7 +8,7 @@ const pct=n=>num(n,'%'), signed=n=>(n>0?'+':'')+pct(n), day=n=>num(n,'거래일'
 const month=text=>text.slice(0,4)+'년 '+Number(text.slice(5))+'월';
 const highest=(rows,value,least=0)=>Math.max(least,...rows.map(value).filter(known));
 // Room a text needs in an 11 px label: Korean letters are about twice as wide as digits.
-const wide=text=>sum([...text].map(c=>c>'\u1100'?11:6.4));
+const wide=text=>sum([...text].map(c=>c>'\u1100'?12:7));
 
 function draw(parent,tag,attrs={},text) {
   const el=document.createElementNS('http://www.w3.org/2000/svg',tag);
@@ -247,7 +247,7 @@ export function outcomes(ui,box,{rows,first,step}) {
     });
     draw(svg,'path',{d:`M${x-5} ${base+9}L${x+5} ${base+9}L${x} ${base+1}Z`,class:'rc-middle'});
   });
-  for(const n of [-30,-20,-10,0,10,20,30,40,50]) if(n>=first && n<end) draw(svg,'text',{x:X(n),y:bottom+17,'text-anchor':'middle'},(n>0?'+':'')+n);
+  for(const n of [-30,-20,-10,0,10,20,30,40]) if(n>=first && n<end) draw(svg,'text',{x:X(n),y:bottom+17,'text-anchor':'middle'},(n>0?'+':'')+n);
   draw(svg,'text',{x:w-2,y:bottom+17,'text-anchor':'end'},signed(end)+' 이상');
   draw(svg,'text',{x:w/2,y:bottom+31,'text-anchor':'middle'},'1년 결과(%) · ▲는 한가운데 계좌');
   explore(ui,fig,items,{weight:[1,50]});
@@ -264,20 +264,20 @@ export function riskMap(ui,box,{points}) {
   draw(svg,'text',{x:(left+right)/2,y:bottom+34,'text-anchor':'middle'},'1년 안에 10%를 잃고 멈출 확률');
   draw(svg,'text',{x:0,y:12},'보통의 1년');
   draw(svg,'text',{x:right,y:12,'text-anchor':'end',class:'rc-value'},'↖ 왼쪽 위일수록 낫습니다');
-  const spots=points.filter(p=>known(p.x) && known(p.y)).sort((a,b)=>!!b.main-!!a.main).map(p=>({...p,px:X(p.x),py:Y(p.y)})), taken=spots.map(p=>[p.px-8,p.py-8,16,16]);
-  const free=([x,y,width,height])=>x>=left+2 && x+width<=right && y>=top-4 && y+height<=bottom && !taken.some(b=>x<b[0]+b[2] && b[0]<x+width && y<b[1]+b[3] && b[1]<y+height);
+  const spots=points.filter(p=>known(p.x) && known(p.y)).sort((a,b)=>!!b.main-!!a.main).map(p=>({...p,px:X(p.x),py:Y(p.y)})), dots=spots.map(p=>[p.px-14,p.py-8,28,16]), taken=[];
+  const free=([x,y,width,height],own)=>x>=left+2 && x+width<=right && y>=top-4 && y+height<=bottom && ![...taken,...dots.filter((_,i)=>i!==own)].some(b=>x<b[0]+b[2] && b[0]<x+width && y<b[1]+b[3] && b[1]<y+height);
   // Names go beside their mark. Where marks crowd together they step away and a thin line leads back.
-  for(const p of spots) {
+  spots.forEach((p,own)=>{
     const width=wide(p.name)+4, tries=[];
     for(let r=11;r<150;r+=9) for(const a of [0,180,-45,45,-90,90,-135,135,-20,20]) {
       const cx=p.px+r*Math.cos(a*Math.PI/180), cy=p.py+r*Math.sin(a*Math.PI/180), c=Math.cos(a*Math.PI/180);
       tries.push([c>.1?cx:c<-.1?cx-width:cx-width/2,cy-7,width,14,cx,cy,r]);
     }
-    const spot=tries.find(free)??tries[0];
+    const spot=tries.find(spot=>free(spot,own))??tries[0];
     taken.push(spot);
     if(spot[6]>20) draw(svg,'line',{x1:p.px,y1:p.py,x2:spot[4],y2:spot[5],class:'rc-lead'});
     draw(svg,'text',{x:spot[0]+2,y:spot[1]+11,class:p.main?'rc-name':'rc-small'},p.name);
-  }
+  });
   for(const p of [...spots].reverse()) draw(svg,'circle',{cx:p.px,cy:p.py,r:p.main?6:5,class:'rc-mark'+(p.main?'':' is-hollow'),'data-id':p.id});
   explore(ui,fig,spots.map(p=>({x:p.px,y:p.py,title:p.name,lines:[[pct(p.x),'멈출 확률',p.id],[signed(p.y),'보통의 1년'],...[p.detail??[]].flat().map(text=>['',text])]})));
   numbers(ui,fig,['방식','멈출 확률','보통의 1년'],points.map(p=>[p.name,pct(p.x),signed(p.y)]));
@@ -339,7 +339,7 @@ export function paths(ui,box,{id,name,months,bands}) {
 
 export function trades(ui,box,{rows}) {
   const row=68, fig=figure(ui,box,'trades','거래 열 번 가운데 이기는 횟수와 평균 이익·손실',rows.length*row+4), {svg,w}=fig;
-  const loss=highest(rows,({s})=>-s.trades.avgLoss,1), win=highest(rows,({s})=>s.trades.avgWin,1), one=(w-100)/(loss+win), mid=50+loss*one;
+  const loss=highest(rows,({s})=>-s.trades.avgLoss,1), win=highest(rows,({s})=>s.trades.avgWin,1), one=(w-108)/(loss+win), mid=50+loss*one;
   const items=[];
   rows.forEach(({id,name,s:{trades:t}},i)=>{
     const y=i*row, wins=clamp(Math.round((t.win||0)/10),0,10), down=Math.max(0,-t.avgLoss||0)*one, up=Math.max(0,t.avgWin||0)*one;
@@ -418,7 +418,7 @@ export function compare(ui,box,{rows,value,show=signed,label}) {
 }
 
 export function tally(ui,box,{rows}) {
-  const row=42, fig=figure(ui,box,'tally','주제마다 끝난 연구와 그 판정',rows.length*row), {svg,w}=fig, total=r=>sum(r.parts.map(p=>p.count)), one=(w-4)/highest(rows,total,1), items=[];
+  const row=42, fig=figure(ui,box,'tally','주제마다 연구의 수와 판정',rows.length*row), {svg,w}=fig, total=r=>sum(r.parts.map(p=>p.count)), one=(w-4)/highest(rows,total,1), items=[];
   const kinds=[...new Set(rows.flatMap(r=>r.parts.filter(p=>p.count).map(p=>p.name)))], order=['실전 시험','측정 연구','신호만','탈락','진행 중'], place=name=>(order.indexOf(name)+1)||99;
   kinds.sort((a,b)=>place(a)-place(b));
   rows.forEach((r,i)=>{
