@@ -8,7 +8,7 @@ import fcntl
 import os
 from pathlib import Path
 
-from mi_service.locate import locate
+from mi_service.locate import locate, small
 from tools import watch_prices as w
 from research.swing.universe import PRIMARY as TICKERS, TARGETS, REGISTRY_HASH
 
@@ -196,8 +196,9 @@ def _daily_dates(store, code, at):
 def collect_daily(store, source, client, sessions, at):
     w.check(store.config.get('minute_research') == 1, 'ARCHIVE_ID')
     with store.write() as db:
-        db.execute("""CREATE TABLE IF NOT EXISTS research_closes(
-            bar_id TEXT PRIMARY KEY REFERENCES db1_bars(id), symbol TEXT, day TEXT, price INTEGER,
+        link = '' if small(db) else 'REFERENCES db1_bars(id)'          # A view cannot be the target.
+        db.execute(f"""CREATE TABLE IF NOT EXISTS research_closes(
+            bar_id TEXT PRIMARY KEY {link}, symbol TEXT, day TEXT, price INTEGER,
             source_id TEXT, received TEXT, auction_received TEXT, verified TEXT)""")
     failures = 0
     for code in TICKERS:
@@ -248,8 +249,8 @@ def forward_rows(store, code, at):
     # Use exactly the revision eligible for the JS study. Later repairs must never
     # conceal a mismatch in the frozen, before-midnight version.
     with store.read() as db:
-        rows = db.execute("""SELECT id,start,end,available,written,confirmed,ohlcv FROM (
-            SELECT *,row_number() OVER (PARTITION BY start ORDER BY available DESC,rowid DESC) rn
+        rows = db.execute(f"""SELECT id,start,end,available,written,confirmed,ohlcv FROM (
+            SELECT *,row_number() OVER (PARTITION BY start ORDER BY {w.market.newest(db)}) rn
             FROM db1_bars WHERE symbol=? AND interval='1m' AND origin='receipt' AND basis='unadjusted'
             AND start>='2026-12-23' AND end<=available AND available<=written AND written<=?
             AND written<substr(start,1,10)||'T15:00:00.000000+00:00')

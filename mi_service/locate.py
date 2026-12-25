@@ -46,6 +46,11 @@ def locate(path):
     return path
 
 
+def small(db):
+    """The store is in the small form of dbv1/compact.sql: db1_raw, db1_bars and db1_sets are views without a rowid."""
+    return db.execute("SELECT 1 FROM sqlite_schema WHERE type='view' AND name='db1_received'").fetchone() is not None
+
+
 def symbols(path):
     """{code: name} shown and traded on the dashboard. `path` is the watchlist's symbols.json.
 
