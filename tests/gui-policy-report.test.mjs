@@ -123,6 +123,7 @@ test('at the same risk all seven ways are drawn, and the words follow the number
     assert.match(text,/모두 10%가 되도록.*가장 나은 것은 ‘코스피200 ETF 들고 있기’\(\+3%\), 가장 나쁜 것은 ‘R5’\(-2\.\d%\)/);
     assert.match(text,/7가지 모두 손실이고 가장 나쁜 것은 ‘코스피200 ETF 들고 있기’입니다/);
     assert.match(text,held);
+    assert.match(text,row===first?/R7이 R5보다 1%포인트 높았습니다\. 시작한 달을 달리 뽑아 보아도 0\.5~1\.5%포인트였습니다\..*모두 같은 방향입니다/:/R7이 R5보다 2\.1%포인트 높았습니다\./);
     assert.match(text,/몫은 코스피200 ETF 38%, R7 2\d%, R5 \d\d%입니다.*보통의 1년은 코스피200 ETF \+4\.4%, R7 [+-]0\.\d%, R5 -(1|0\.9)%가 됩니다/);
     assert.doesNotMatch(text,/undefined|NaN|null|미확인/);
     assert.deepEqual([...new Set(box().all().map(el=>el.attrs['data-id']).filter(Boolean))].sort(),['R5','R7']);
@@ -134,6 +135,13 @@ test('at the same risk all seven ways are drawn, and the words follow the number
   group(second);
   assert.match(box().textContent,/7가지 가운데 6가지가 손실/);
   assert.doesNotMatch(box().textContent,held);
+  const gain=report.sameRisk.gain[second.id];
+  t.after(()=>{ report.sameRisk.gain[second.id]=gain; });
+  report.sameRisk.gain[second.id]={mean:-.4,low:-1.2,high:.3,first:.2,later:-.6};
+  group(first);
+  group(second);
+  assert.match(box().textContent,/R7이 R5보다 0\.4%포인트 낮았습니다\. 시작한 달을 달리 뽑으면 방향이 바뀌므로 뚜렷한 차이는 아닙니다\./);
+  assert.doesNotMatch(box().textContent,/모두 같은 방향/);
 });
 
 test('a measure explains itself on a tap and stays open when the group changes',async t=>{

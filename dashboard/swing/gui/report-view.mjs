@@ -226,13 +226,17 @@ export function renderReport(ui,ticker) {
     const drawn=rows.map(row=>({...row,id:main.includes(row.id)?row.id:null}));
     lead(box,'1년 안에 10%를 잃고 멈출 확률이 모두 '+target+'%가 되도록 돈의 크기를 맞췄습니다. 보통의 1년이 가장 나은 것은 ‘'+best.name+'’('+signed(best.year)+'), 가장 나쁜 것은 ‘'+worst.name+'’('+signed(worst.year)+')입니다.');
     charts.compare(ui,box,{rows:drawn,value:row=>row.year,show:signed,label:'보통의 1년'});
-    lead(box,'하지만 순서는 시기에 따라 바뀝니다. 2021~2023년에 끝난 해만 보면 '+rows.length+'가지 '+(lost===rows.length?'모두 손실이고':'가운데 '+lost+'가지가 손실이고')+' 가장 나쁜 것은 ‘'+early.name+'’입니다.'+
+    const {mean,low,high,first,later}=report.sameRisk.gain[group];
+    lead(box,'고르실 수 있는 둘만 견주면 1년 평균은 R7이 R5보다 '+one(Math.abs(mean))+'%포인트 '+(mean>0?'높았습니다':'낮았습니다')+'. '+
+      (low*high>0?'시작한 달을 달리 뽑아 보아도 '+one(low)+'~'+one(high)+'%포인트였습니다.':'시작한 달을 달리 뽑으면 방향이 바뀌므로 뚜렷한 차이는 아닙니다.')+
+      (first*mean>0 && later*mean>0?' 2021~2023년에 끝난 해와 2024년부터 시작한 해 모두 같은 방향입니다.':''));
+    lead(box,'일곱 가지의 순서는 시기에 따라 바뀝니다. 2021~2023년에 끝난 해만 보면 '+rows.length+'가지 '+(lost===rows.length?'모두 손실이고':'가운데 '+lost+'가지가 손실이고')+' 가장 나쁜 것은 ‘'+early.name+'’입니다.'+
       (['HOLD','HOLD_3','ETF'].includes(late.id)?' 2024년 뒤의 상승에서는 오래 들고 있는 쪽이 앞섰습니다.':''));
     // The unit is in the title: with a % sign the longest number does not fit on a phone.
     charts.pairs(ui,box,{rows:drawn.map(row=>({id:row.id,name:row.name,a:row.first,b:row.later})),from:'2021~2023년에 끝난 해',to:'2024년부터 시작한 해',unit:'',label:'보통의 1년(%)'});
     const some=text=>rows.filter(row=>['R5','R7','ETF'].includes(row.id)).map(row=>(row.id==='ETF'?'코스피200 ETF':row.name)+' '+text(row)).join(', ');
     lead(box,'가장 많이 샀을 때 계좌에서 주식이 차지하는 몫은 '+some(row=>share(row.top))+'입니다. 남는 돈에 지금 금리의 이자를 더하면 보통의 1년은 '+some(row=>signed(row.interest))+'가 됩니다.');
-    add(box,'small','지금 승인하실 수 있는 것은 R5와 R7뿐입니다. 나머지는 재어 보기만 했고 주문 프로그램에 없습니다. ETF는 가격이 하나뿐이라 운이 크게 섞인 값입니다.');
+    add(box,'small','지금 승인하실 수 있는 것은 R5와 R7뿐입니다. 나머지는 재어 보기만 했고 주문 프로그램에 없습니다. 이웃한 방법끼리는 차이가 작아 순위 하나하나에는 뜻이 없습니다. ETF는 가격이 하나뿐이라 운이 크게 섞인 값입니다.');
   });
 
   question('언제 시작하느냐에 따라 다를까?',(box,d)=>{
