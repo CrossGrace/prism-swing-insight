@@ -186,7 +186,7 @@ function records(parent,run,view,saved,add) {
   const {success={},consent:c,delivered}=run?.evidence??{};
   const labels={REVOKED:'사용자 해제',TOTAL_LOSS:'누적 손실 도달',KILL_SWITCH:'비상 정지',MISMATCH:'수량 불일치',
     ACCOUNT:'계좌 변경',CONFIG:'설정 변경',REVIEWED:'정지 확인 후 재승인 대기'};
-  const name=c?.policy?c.policy.toUpperCase()+' ':'';
+  const name=(c?.policy?c.policy.toUpperCase()+' ':'')+(c?.share?(c.policy?'· ':'')+'계좌의 '+c.share+'% ':'');
   const state=c?.state!=='ok'?'승인 기록 미확인':c.event==='INVALIDATED'?'승인 무효 · '+(labels[c.reason]??'재승인 필요'):
     c.event==='STANDING'?name+'상시 승인 기록 · 당일 금액 미확정':
     c.event==='PREPARED'?name+'상시 승인 기록 · 당일 금액 확정':name+'당일 승인 기록';
