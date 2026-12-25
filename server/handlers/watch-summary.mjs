@@ -10,7 +10,7 @@ import {companyFilings} from './company-filings.mjs';
 import {prepared,stats} from '../../tools/pointb_session.mjs';
 import {replayR4} from '../../tools/oci_r4.mjs';
 import {DatabaseSync} from 'node:sqlite';
-import {locate,symbols} from '../../tools/db1_locate.mjs';
+import {locate,newest,symbols} from '../../tools/db1_locate.mjs';
 
 const views = new Set(['live-status','live-policy','paper-policy','market-intelligence','agentic-decision']);
 const symbol = value => typeof value==='string' && /^[0-9]{6}$/.test(value);
@@ -59,22 +59,21 @@ async function charts(root,ticker,p,dailyOnly=false) {
   const folder=locate(join(root,'market')), file=join(folder,'mi.sqlite3');
   if(!p || !Number.isFinite(Date.parse(p.asOf)) || Date.parse(p.asOf)>Date.now() ||
       !(await lstat(folder)).isDirectory() || !(await lstat(file)).isFile()) return null;
-  const db=new DatabaseSync(file,{readOnly:true});
+  const db=new DatabaseSync(file,{readOnly:true,timeout:1000});
   try {
     db.exec('PRAGMA query_only=ON; BEGIN');
     const cfg=JSON.parse(db.prepare('SELECT calendar FROM db1_config').get().calendar);
     if(cfg.watch_prices!==1 || !cfg.symbols.includes(ticker)) return null;
     const query=db.prepare(`WITH versions AS (
-      SELECT b.start,b.ohlcv,b.confirmed,b.written,
-        row_number() OVER(PARTITION BY b.end ORDER BY b.available DESC,r.seen DESC,b.rowid DESC) AS n
-      FROM db1_bars b JOIN db1_raw r USING(id) WHERE b.symbol=? AND b.interval=? AND b.origin='receipt' AND b.basis='unadjusted'
-      AND b.start>=? AND b.end<=? AND b.written<=? AND b.available<=?)
+      SELECT start,ohlcv,confirmed,written,row_number() OVER(PARTITION BY end ORDER BY ${newest(db)}) AS n
+      FROM db1_bars WHERE symbol=? AND interval=? AND origin='receipt' AND basis='unadjusted'
+      AND start>=? AND end>? AND end<=? AND written<=? AND available<=?)
       SELECT start,ohlcv,written FROM versions WHERE n=1 AND confirmed=1 ORDER BY start DESC LIMIT ?`);
     const chart=(interval,through,limit)=>{
       if(!through) return [];
       const minute=interval==='1m';
       const since=minute?through+'T00:00:00.000000+00:00':'';
-      return query.all(ticker,interval,since,p.asOf,p.asOf,p.asOf,limit).map(r=>{
+      return query.all(ticker,interval,since,since,p.asOf,p.asOf,p.asOf,limit).map(r=>{
         const kst=new Date(Date.parse(r.start)+9*3600000).toISOString(), date=kst.slice(0,10);
         const raw=JSON.parse(r.ohlcv);
         const payload=Object.fromEntries(['open','high','low','close','volume'].map(k=>[k,Number(raw[k])]));

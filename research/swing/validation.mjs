@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { consumeClaim, bindValidation } from './evaluation-lock.mjs';
 import { DatabaseSync } from 'node:sqlite';
-import { locate } from '../../tools/db1_locate.mjs';
+import { locate, newest } from '../../tools/db1_locate.mjs';
 import { canonicalTime, codes, gapsFor, ingest, sessionRange, start, usable, verifiedCalendar } from './archive.mjs';
 import { patternV2Input } from './patterns.mjs';
 
@@ -123,7 +123,7 @@ function validationSets(db, receipts, sessions, asOf) {
   assert.deepEqual(cfg.symbols, targets, 'RESEARCH_SYMBOLS');
   assert.deepEqual(sessionRange(cfg,first,last),sessions,'RESEARCH_CALENDAR');
   const query = db.prepare(`WITH ranked AS (
-    SELECT *,row_number() OVER (PARTITION BY end ORDER BY available DESC,rowid DESC) AS rn,
+    SELECT *,row_number() OVER (PARTITION BY end ORDER BY ${newest(db)}) AS rn,
       count(*) OVER (PARTITION BY end,available) AS ties
     FROM db1_bars WHERE symbol=? AND interval='1m' AND origin='receipt'
       AND end>? AND end<=? AND start>=? AND start<?)

@@ -182,7 +182,7 @@ def main(job):
         if intraday and now >= start+timedelta(minutes=1) and not active('feed'):
             faults['live.feed'] = swing_alert.FEED_LOST
         # An executor that says itself that it cannot start needs no second alert.
-        if (intraday and now >= start+timedelta(minutes=7) and 'live.failing' not in faults
+        if (intraday and now >= start+timedelta(minutes=7) and not {'live.failing', 'live.cause'} & faults.keys()
                 and (enabled('practice') or swing_alert.awaited(now))):
             if not (active('practice') or active('live')):
                 faults['live.executor'] = 'OCI 실행기가 중지되었습니다.'
@@ -207,12 +207,16 @@ def main(job):
             return live_start(start-timedelta(minutes=START['live']))
         except BlockingIOError:
             raise       # another executor is running and reports for itself
-        except Exception:
-            # Nobody else would say that no executor is running. A status it did publish today shows its age instead.
+        except Exception as exc:
+            # Nobody else would say that no executor is running. A status it did publish today keeps its figures and
+            # shows its age instead. Only a known cause is added.
             cfg = live.Config()
             status = cfg.root/session['date']/'status.json'
-            if not status.exists() or (live.control(status) or {}).get('failing') is True:
-                live.report_failure(cfg, lambda: datetime.now(KST))
+            published = live.control(status) or {}
+            if not status.exists() or published.get('failing') is True:
+                live.report_failure(cfg, lambda: datetime.now(KST), exc=exc)
+            elif published and isinstance(exc, live.Stopped):
+                live.save(status, dict(published, cause=exc.cause))
             raise
     if job == 'feed':
         from tools import swing_feed as feed

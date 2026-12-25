@@ -6,8 +6,9 @@ fresh quotes, safe trading conditions, reconciliation and durable order intents.
 """
 import argparse
 from contextlib import nullcontext
+from copy import deepcopy
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 import fcntl
 import hmac
 import os
@@ -28,8 +29,8 @@ from tools import pointb_local, swing_live_r5
 from tools.pointb_local import save
 from tools.swing_live_approval import STANDING, active_since, approve, interactive, invalidate, private, publish_authority, revoke, standing
 from tools.swing_live_broker import NotSubmitted, PracticeBroker
-from tools.swing_live_ledger import (BUY, LIVE, PRACTICE, SELL, Ledger, State, books, control, exposed, finished_trial,
-                                     previous, read_lines)
+from tools.swing_live_ledger import (BUY, LIVE, PRACTICE, SELL, Ledger, State, Stopped, apply, books, control, exposed,
+                                     finished_trial, previous, read_lines)
 from tools.swing_live_policy import ONE_SHARE, R4, Config, engine, minutes, stored_decision
 from tools.swing_live_r5 import R5
 
@@ -55,6 +56,9 @@ MAX_REJECTED = 3                # Rejections of one side: buys stop for the day,
 NOT_LISTED_CHECKS = 3           # complete checks in a row that show no trace of it
 NOT_LISTED_SPAN = {SELL: 20, BUY: 60}       # seconds between the first and the last of them
 UNCLEAR_LIMIT = 60              # seconds of contradicting records before a halt. Finding a sale takes about 25.
+# Not a contradiction: the broker does not show an order of ours, or has not released all shares yet. Nothing is sent
+# meanwhile, the user is told, and it goes on by itself as soon as the records are complete.
+WAITS = {'ORDER_UNSEEN', 'LOCKED'}
 VALUE_REASONS = ('KIS_TRANSPORT_FAILED', 'KIS_INVALID_JSON_RESPONSE', 'KIS_INVALID_RESPONSE_SHAPE', 'pagination')
 
 
@@ -235,13 +239,38 @@ def preflight(now, root):
 
 
 def lookalikes(ledger, rows, o):
-    """Listed orders that belong to none of ours and equal this one in side, limit and quantity."""
+    """Listed orders that belong to none of ours and equal this one in side, limit and quantity, as far as they can be read."""
     claimed = {int(ref[1]) for (book, _), ref in ledger.refs.items() if book == ledger.book}
-    return [r for r in rows if int(r['ref'][1]) not in claimed and (r['side'], r['limit'], r['qty']) == (o.side, o.limit, o.qty)]
+    return [r for r in rows if not (r['ref'] and int(r['ref'][1]) in claimed)
+            and all(r[k] in (None, getattr(o, k)) for k in ('side', 'limit', 'qty'))]
+
+
+def unseen(ledger, rows):
+    """Accepted orders that are open here and that the broker's list does not show, or not in a readable way."""
+    listed = {int(r['ref'][1]) for r in rows if 'odd' not in r}
+    return [o for o in ledger.state.open() if o.state not in ('intent', 'unknown')
+            and not (ledger.ref(o) and int(ledger.ref(o)[1]) in listed)]
+
+
+def contradicted(ledger, rows, o):
+    """Whether the list may show this order after all, or shows it with fills that this ledger does not have."""
+    return bool(lookalikes(ledger, rows, o)) or any(
+        'odd' in r and r['ref'] and r['ref'] == ledger.ref(o) and r['filled'] != o.filled for r in rows)
 
 
 def unanswered(state):
     return [o for o in state.open() if o.state == 'unknown']
+
+
+def expired(ledger, rows):
+    """Whether every order that an earlier day left open is known and shows neither a rest nor a new fill."""
+    s = ledger.state
+    refs = {o.id: ledger.ref(o) for o in s.open()}
+    if s.unresolved or None in refs.values():
+        return False
+    filled = {int(ref[1]): s.orders[key].filled for key, ref in refs.items()}
+    return all((r['remaining'], r['filled']) == (0, filled[int(r['ref'][1])]) for r in rows
+               if r['ref'] and int(r['ref'][1]) in filled)
 
 
 def match_orders(ledger, rows, now, cfg, final=False, closed=False):
@@ -250,29 +279,36 @@ def match_orders(ledger, rows, now, cfg, final=False, closed=False):
     A day order cannot rest after the close. In the final check a rest that is still listed has therefore expired.
     """
     s, problems = ledger.state, []
-    listed = {int(r['ref'][1]): r for r in rows}
-    require(len(listed) == len(rows))
+    orders = [r for r in rows if 'odd' not in r]
+    listed = {int(r['ref'][1]): r for r in orders}
+    require(len(listed) == len(orders))
     claimed = {int(ref[1]) for (book, _), ref in ledger.refs.items() if book == ledger.book}
     require(len(claimed) == sum(book == ledger.book for book, _ in ledger.refs))
     for o in list(s.orders.values()):
+        if o.live and ledger.ref(o) is None:
+            first, last = ((o.at+timedelta(seconds=x)).strftime('%H%M%S') for x in (-5, cfg.unknown_wait))
+            found = [r for r in lookalikes(ledger, rows, o) if r['time'] is None or first <= r['time'] <= last]
+            # A single order like ours from those seconds is taken as ours. Even if somebody placed it by hand,
+            # the ledger then describes the account: it exists, its fills change the holdings, it can be cancelled.
+            if len(found) != 1 or 'odd' in found[0]:
+                if o.state == 'intent':
+                    ledger.log('unknown', id=o.id, error='INTERRUPTED')
+                elif o.state != 'unknown':
+                    problems.append('ORDER_UNSEEN')     # accepted, but its number is lost
+                continue        # Executor.settle() judges the other evidence
+            ledger.save_ref(o.id, found[0]['ref'])
+            claimed.add(int(found[0]['ref'][1]))
         if o.state in ('intent', 'unknown'):
-            if ledger.ref(o) is None:
-                first, last = ((o.at+timedelta(seconds=x)).strftime('%H%M%S') for x in (-5, cfg.unknown_wait))
-                found = [r for r in lookalikes(ledger, rows, o) if first <= r['time'] <= last]
-                # A single order like ours from those seconds is taken as ours. Even if somebody placed it by hand,
-                # the ledger then describes the account: it exists, its fills change the holdings, it can be cancelled.
-                if len(found) != 1:
-                    if o.state == 'intent':
-                        ledger.log('unknown', id=o.id, error='INTERRUPTED')
-                    continue        # Executor.settle() judges the other evidence
-                ledger.save_ref(o.id, found[0]['ref'])
-                claimed.add(int(found[0]['ref'][1]))
             ledger.log('accepted', id=o.id, recovered=True)
         ref = ledger.ref(o)
         if ref is None:     # definitely rejected, so the broker has nothing to list
             continue
         r = listed.get(int(ref[1]))
-        if (r is None or list(r['ref']) != list(ref)
+        if r is None:
+            if o.live or not final:
+                problems.append('ORDER_UNSEEN')
+            continue
+        if (list(r['ref']) != list(ref)
                 or (r['side'], r['qty'], r['limit']) != (o.side, o.qty, o.limit)
                 or not o.filled <= r['filled'] <= o.qty or not 0 <= r['remaining'] <= o.qty-r['filled']
                 or (not o.live and (r['remaining'] and not final or r['filled'] != o.filled))
@@ -298,7 +334,7 @@ def match_orders(ledger, rows, now, cfg, final=False, closed=False):
             ledger.log('cancel_open', id=o.id)      # still resting, so asking again is not blind
     # On a past day a stranger's rest has expired as well. On the same day it still tells of trading by hand.
     past = final and s.session['date'] < now.date().isoformat()
-    if not past and any(r['remaining'] for n, r in listed.items() if n not in claimed):
+    if not past and any(r['remaining'] != 0 for r in rows if not (r['ref'] and int(r['ref'][1]) in claimed)):
         problems.append('FOREIGN_ORDER')
     return problems
 
@@ -307,6 +343,7 @@ class Executor:
     steady = None       # the order list and time of the last complete check without a problem
     absent = None       # since when, and in how many complete checks in a row, an unanswered order left no trace
     unclear = None      # since when the records contradict each other about an unanswered order
+    foreign = False     # an order that this program did not send rests at the broker, or cannot be read
 
     def __init__(self, cfg, mode, broker, *, clock, calendar=h.calendar_info, decide=stored_decision, practice=None, alert=None):
         self.cfg, self.mode, self.broker, self.clock = cfg, mode, broker, clock
@@ -336,14 +373,16 @@ class Executor:
             books = {e['book'].split('/')[1] for e in Ledger(self.folder, '', clock).events if e['book'].startswith(LIVE)}
             # R4 may follow the one-share test on the same day, but an unfinished test keeps its own book and exits.
             tested = ONE_SHARE in books and finished_trial(self.folder, clock)
-            require(len(books) <= 1 or books == {ONE_SHARE, R4} and tested)
+            if len(books) > 1 and not (books == {ONE_SHARE, R4} and tested):
+                raise Stopped('OTHER_BOOK')
             if R4 in books or tested and arm and arm['policy'] == R4:
                 policy = R4
             elif books:
                 policy = books.pop()
             else:
                 carried_books = exposed(cfg.root, self.day, clock)
-                require(len(carried_books) <= 1)
+                if len(carried_books) > 1:
+                    raise Stopped('OTHER_BOOK')
                 if carried_books:
                     policy = carried_books[0].split('/')[1]
                 elif arm:
@@ -351,11 +390,19 @@ class Executor:
         self.use(policy)
         if self.s.session:
             if mode == LIVE:
-                require(self.s.session['binding'] == binding(cfg.root, broker))
+                self.same_account(self.s.session)
             self.ledger.log('restart')
             if mode == LIVE and self.s.halt:
                 self.notify = True
                 invalidate(self.cfg.root, self.clock(), self.s.halt['reason'])
+
+    def same_account(self, session):
+        try:
+            same = session['binding'] == binding(self.cfg.root, self.broker)
+        except (OSError, ValueError):       # the key file is missing or unreadable
+            same = False
+        if not same:
+            raise Stopped('ACCOUNT')
 
     def use(self, policy):
         self.policy = policy
@@ -501,6 +548,7 @@ class Executor:
             DECISION=not self.valid_decision(), DAY_LOSS='DAY' in s.hits, TOTAL_LOSS='TOTAL' in s.hits,
             EXECUTOR_ERROR='ERROR' in s.hits, REVIEWED='REVIEWED' in s.hits,
             DATE=self.day in s.session['noBuyDates'], EXITED=s.exited, BUY_REJECTED=self.rejected(BUY),
+            FOREIGN_ORDER=self.foreign,
             HOURS=not self.opened <= minute <= self.last, PNL_UNKNOWN=s.session['openingTotal'] is None,
             SELLING=bool(s.exit or s.open(SELL) or s.position and s.position['sold'])).items() if on]
 
@@ -570,27 +618,26 @@ class Executor:
     def carry(self):
         """Yesterday's book, after completing any order it left open from the broker's own list.
 
-        None while the result of an unanswered order is still being checked.
+        None while the result of an order is still being checked. An order that stays unclear starts the day halted.
         """
         if self.carried is None:
             old = previous(self.cfg.root, self.day, self.ledger.book, self.clock)
             if old and self.mode == LIVE:
-                require(old.state.session['binding'] == binding(self.cfg.root, self.broker))
+                self.same_account(old.state.session)
             if old and old.state.open():
                 now, rows = self.clock(), self.broker.orders(old.state.session['date'])
                 problems = match_orders(old, rows, now, self.cfg, final=True)
-                if unanswered(old.state):
-                    stuck = self.settle(old, rows, self.broker.holdings(), problems, now)
-                    if unanswered(old.state) and not stuck:
+                if problems or old.state.open():
+                    stuck = self.settle(old, rows, self.broker.holdings(), problems, now, ended=True)
+                    if (set(problems)-{'ORDER_UNSEEN'} or old.state.open()) and not stuck:
                         self.note('blocked', orders=['ORDER_UNKNOWN'], buys=[])
                         return None
                     if stuck and not old.state.halt:
-                        old.log('halt', reason='ORDER_UNKNOWN')     # begin() carries it into today's session
+                        reason = 'ORDER_UNKNOWN' if unanswered(old.state) else 'MISMATCH'
+                        old.log('halt', reason=reason)      # begin() carries it into today's session
                         if self.mode == LIVE:
                             self.notify = True
-                            invalidate(self.cfg.root, now, 'ORDER_UNKNOWN')
-                else:
-                    require(not problems and not old.state.open())
+                            invalidate(self.cfg.root, now, reason)
             self.carried = old.state if old else State()
         return self.carried
 
@@ -619,7 +666,8 @@ class Executor:
                 arm = candidate
             if not arm and not old.qty:
                 return False
-            require(not exposed(self.cfg.root, self.day, self.clock, but=self.ledger.book))
+            if exposed(self.cfg.root, self.day, self.clock, but=self.ledger.book):
+                raise Stopped('OTHER_BOOK')
         planned = self.row
         prior = planned.get('priorCompleteClose') if planned and planned.get('date') == self.day else None
         known = type(prior) in (int, float) and 0 < prior < 2**53 and int(prior) == prior
@@ -697,14 +745,23 @@ class Executor:
         else:
             self.unknown_since = None
 
-    def settle(self, ledger, rows, holdings, problems, now):
-        """Judge an unanswered order by one more complete check. True if the records have contradicted for too long."""
+    def settle(self, ledger, rows, holdings, problems, now, ended=False):
+        """Judge an unanswered order by one more complete check. True if the records have contradicted for too long.
+
+        Once its day has ended, an accepted order rests no more. If the broker does not list it, the same proof
+        shows that it ended without another fill. Its shares may still be locked then.
+        """
         s, lost = ledger.state, unanswered(ledger.state)
-        if not lost:
+        problems = [p for p in problems if p != 'FOREIGN_ORDER']        # contradicted() tells whether it may be ours
+        free = s.qty-sum(o.rest for o in s.open(SELL) if o not in lost)
+        agreed = holdings == (s.qty, free) if lost else holdings[0] == s.qty
+        if ended:
+            lost += unseen(ledger, rows)
+            problems = [p for p in problems if p != 'ORDER_UNSEEN']
+        if not lost and not (problems and ledger is not self.ledger):
             self.absent = self.unclear = None
             return False
-        free = s.qty-sum(o.rest for o in s.open(SELL) if o not in lost)
-        if problems or holdings != (s.qty, free) or any(lookalikes(ledger, rows, o) for o in lost):
+        if problems or not agreed or any(contradicted(ledger, rows, o) for o in lost):
             self.absent, self.unclear = None, self.unclear or now
             return seconds(now, self.unclear) >= UNCLEAR_LIMIT
         first, count = self.absent or (now, 0)
@@ -712,7 +769,9 @@ class Executor:
         if count+1 >= NOT_LISTED_CHECKS and seconds(now, first) >= max(NOT_LISTED_SPAN[o.side] for o in lost):
             self.absent = None
             for o in lost:
-                ledger.log('closed', id=o.id, state='not_submitted', reason='NOT_LISTED', checks=count+1)
+                never = o.state == 'unknown'
+                ledger.log('closed', id=o.id, state='not_submitted' if never else 'cancelled',
+                           reason='NOT_LISTED' if never else 'EXPIRED', checks=count+1)
         return False
 
     def reconcile(self, now, final=False):
@@ -753,7 +812,7 @@ class Executor:
             # A fill between the two endpoints makes either snapshot unsafe to apply.
             def snapshot():
                 orders = getattr(self.broker, 'orders_once', self.broker.orders)
-                return sorted(read(lambda: orders(self.day)), key=lambda row: row['ref'])
+                return sorted(read(lambda: orders(self.day)), key=lambda row: row['ref'] or [])
 
             rows = snapshot()
             # Without shares or a pending request only a fill or a foreign order can change the balance, and the order
@@ -775,28 +834,40 @@ class Executor:
             self.note('reconcile', ok=None, problems=[type(exc).__name__], **self.why(exc))
             return
         # The broker may release the shares of expired sales only in its evening run.
-        if final and sellable == held-sum(r['remaining'] for r in rows if r['side'] == SELL):
+        if final and sellable == held-sum(r['remaining'] or 0 for r in rows if r['side'] == SELL):
             sellable = held
         # The list can arrive after the close although it was asked for before. Allow the broker's clock five seconds.
         seen = self.clock()+timedelta(seconds=5)
         s, known = self.s, len(self.ledger.events)
-        problems = match_orders(self.ledger, rows, now, self.cfg, final, seen.hour*60+seen.minute >= self.close)
+        over = seen.hour*60+seen.minute >= self.close
+        problems = match_orders(self.ledger, rows, now, self.cfg, final, over)
         for side in {s.orders[e['id']].side for e in self.ledger.events[known:] if e.get('reason') == 'REFUSED'}:
             self.after[side] = now+timedelta(seconds=10)        # like a refusal at submit
             if side == SELL and self.rejected(SELL):
                 self.halt('ORDER_REJECTED')
-        if self.settle(self.ledger, rows, (held, sellable), problems, now):
+        if self.settle(self.ledger, rows, (held, sellable), problems, now, ended=final):
             problems.append('ORDER_UNKNOWN')
+        free = held-sum(o.rest for o in s.open(SELL))
         if not s.unresolved and held != s.qty:
             problems.append('POSITION')
-        elif not s.unresolved and sellable != held-sum(o.rest for o in s.open(SELL)):
-            problems.append('SELLABLE')
+        # After the close nothing can be sold. The next morning waits until the shares are free.
+        elif not s.unresolved and not (final or over) and sellable != free:
+            problems.append('LOCKED' if sellable < free else 'SELLABLE')
+        # An order placed by hand ends the buys. The exits go on while our own orders and the holdings are certain.
+        # The stranger may also be an order of ours whose answer was lost.
+        self.foreign = 'FOREIGN_ORDER' in problems
+        noted = sorted(set(problems))
+        lost = unanswered(s)+[s.orders[e['id']] for e in self.ledger.events
+                              if e.get('reason') == 'NOT_LISTED' and e['book'] == self.ledger.book]
+        stranger = set() if any(lookalikes(self.ledger, rows, o) for o in lost) else {'FOREIGN_ORDER'}
+        if set(problems) <= stranger and not s.unresolved:
+            problems = []
         self.mark_reconcile(False if problems else None if s.unresolved else True)
         self.sellable = sellable
-        self.note('reconcile', ok=self.ok, problems=sorted(set(problems)))
+        self.note('reconcile', ok=self.ok, problems=noted)
         if not problems:
             self.suspect = None
-            self.steady = (rows, now) if self.ok else None
+            self.steady = (rows, now) if self.ok and not self.foreign else None
         else:
             signature = (sorted(problems), rows, held, sellable, s.qty)
             if not self.suspect or self.suspect[0] != signature:
@@ -804,7 +875,8 @@ class Executor:
         for reason in ('ORDER_UNKNOWN', 'EXTERNAL_CANCEL'):
             if reason in problems:
                 self.halt(reason)
-        if self.suspect and seconds(now, self.suspect[1]) >= self.cfg.mismatch_wait:
+        limit = UNCLEAR_LIMIT if 'ORDER_UNSEEN' in problems else self.cfg.mismatch_wait
+        if self.suspect and not set(problems) <= WAITS | stranger and seconds(now, self.suspect[1]) >= limit:
             self.halt('MISMATCH')
 
     def pnl(self, price):
@@ -1138,7 +1210,7 @@ class Executor:
             buyBlocks=self.notes.get('blocked', {}).get('buys', []),
             capitalCap=cap, position=p and dict(qty=p['qty'], avg=p['avg'], stage=p['stage'],
                                                 stopPrice=max(stops, default=None), day=lv['age']+1),
-            openOrders=[dict(side=o.side, stage=o.stage, limit=o.limit, qty=o.qty, filled=o.filled,
+            openOrders=[dict(id=o.id, side=o.side, stage=o.stage, limit=o.limit, qty=o.qty, filled=o.filled,
                              state='cancelling' if o.cancel else o.state) for o in s.open()],
             pnl=self.pnl(self.mark(q, now)) if self.s.session else dict.fromkeys(('realized', 'unrealized', 'day', 'total')),
             limits=dict(dayLoss=cap and cap*self.cfg.day_loss_pct/100, totalLoss=base and base*self.cfg.total_loss_pct/100,
@@ -1146,6 +1218,7 @@ class Executor:
             unsold=bool(self.s.ended and self.due()),
             halt=halt and dict(reason=label+HALTS[halt['reason']], at=halt['at']),
             lastReconcile=dict(at=self.checked and self.checked.isoformat(), ok=self.ok,
+                               problems=self.notes.get('reconcile', {}).get('problems', []),
                                since=self.unknown_since and self.unknown_since.isoformat())))
 
     def tick(self):
@@ -1211,11 +1284,11 @@ class Executor:
             if self.errors >= 5 and 'ERROR' not in self.s.hits:
                 self.ledger.log('limit', hit='ERROR')
             if self.mode == LIVE and not self.s.session and self.errors % 5 == 0:
-                report_failure(self.cfg, self.clock, self.policy)       # publish() was never reached
+                report_failure(self.cfg, self.clock, self.policy, exc)      # publish() was never reached
             return self.clock().date().isoformat() != self.day
 
 
-def report_failure(cfg, clock, policy=None):
+def report_failure(cfg, clock, policy=None, exc=None):
     """Publish today's status for an executor that cannot start, so that somebody is told. It decides nothing.
 
     The newest records say whether shares are held. A position of {} means that they could not tell.
@@ -1239,7 +1312,9 @@ def report_failure(cfg, clock, policy=None):
         ticker=cfg.ticker, buyBlocks=['EXECUTOR_ERROR'], capitalCap=None, openOrders=None, unsold=False,
         position=dict({k: held[k] for k in ('qty', 'avg', 'stage')}, stopPrice=None, day=None) if held else {} if unknown else None,
         pnl=dict.fromkeys(('realized', 'unrealized', 'day', 'total')), limits=dict.fromkeys(('dayLoss', 'totalLoss', 'hit')),
-        halt=dict(reason='오류가 이어져 실행기가 시작하지 못했습니다. 자동 매도가 돌고 있지 않습니다.', at=now.isoformat()),
+        cause=exc.cause if isinstance(exc, Stopped) else None,
+        halt=dict(reason='오류가 이어져 실행기가 시작하지 못했습니다. 자동 매도가 돌고 있지 않습니다.'+(
+            ' '+exc.text if isinstance(exc, Stopped) else ''), at=now.isoformat()),
         lastReconcile=dict(at=None, ok=None, since=None)))
 
 
@@ -1286,8 +1361,10 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
         trial = (Ledger(path.parent, f'{LIVE}/{ONE_SHARE}', clock) if tested
                  else previous(cfg.root, day, f'{LIVE}/{ONE_SHARE}', clock))
         require(not trial or trial.state.session['binding'] == account)
-        require(not old or old.state.session['binding'] == account and not state.open())
+        require(not old or old.state.session['binding'] == account)
         try:
+            # The executor finishes what an earlier day left open, but only after the daily amount is fixed.
+            require(not state.open() or action == 'prepare' and expired(old, broker.orders(state.session['date'])))
             funds = broker.funds()
             held = broker.holdings()[0]
         except (OSError, ValueError) as exc:
@@ -1370,11 +1447,9 @@ def freeze(cfg, path, now, account, policy, cash, held, price, again, consent=No
     print('오늘 승인을 기록했습니다. 장전 판정이 GO여야 주문이 나갑니다.')
 
 
-def acknowledge(cfg, broker, clock, ask=input):
-    """Explicit review under run.lock. This cannot restore a revoked buy authorization."""
-    interactive()
-    day = clock().date().isoformat()
-    for folder in books(cfg.root, through=day):
+def halted(cfg, clock):
+    """The newest real session, which has to be halted."""
+    for folder in books(cfg.root, through=clock().date().isoformat()):
         candidates = [Ledger(folder, f'{LIVE}/{policy}', clock) for policy in (*LADDERS, ONE_SHARE)]
         ledgers = [ledger for ledger in candidates if ledger.state.session]
         if ledgers:
@@ -1385,19 +1460,101 @@ def acknowledge(cfg, broker, clock, ask=input):
     if not ledgers:
         raise SystemExit('확인할 정지 기록이 없습니다.')
     require(len(ledgers) == 1)
-    ledger = ledgers[0]
-    state = ledger.state
+    return ledgers[0]
+
+
+def reviewable(cfg, broker, ledger, day, clock):
+    require(not os.path.lexists(cfg.root/'KILL') and not exposed(cfg.root, day, clock, but=ledger.book))
+    require(binding(cfg.root, broker) == ledger.state.session['binding'])
+    at = clock()
+    require(at.date().isoformat() == day)
+    return at
+
+
+def unrecorded(cfg, broker, ledger, today, clock):
+    """Every fill since the session before this one that no ledger knows. Anything unclear raises."""
+    before = previous(cfg.root, ledger.folder.name, ledger.book, clock) or ledger
+    day, found, known = before.folder.name, [], []
+    require((date.fromisoformat(today)-date.fromisoformat(day)).days <= 31)
+    while day <= today:
+        own, folder = {}, cfg.root/day
+        for book in {e['book'] for e in Ledger(folder, None, clock).events if e['book'].startswith(LIVE)}:
+            one = Ledger(folder, book, clock)
+            known += [f for e in one.events if e['book'] == book and e['type'] == 'manual' for f in e['fills']]
+            for o in one.state.orders.values():
+                ref = one.ref(o)
+                require(ref or o.state in ('rejected', 'not_submitted'))       # its fills would look like a stranger's
+                if ref:
+                    own[int(ref[1])] = o.filled, o.amount
+        for r in broker.orders(day):
+            require(r['ref'] and None not in (r['filled'], r['amount'], r['remaining']))
+            if int(r['ref'][1]) in own:
+                require((r['filled'], r['amount']) == own[int(r['ref'][1])])
+                continue
+            require(r['remaining'] == 0 and (r['filled'] > 0) == (r['amount'] > 0))
+            if r['filled']:
+                require(r['side'] and r['time'])
+                found.append(dict(date=day, time=r['time'], side=r['side'], filled=r['filled'], amount=r['amount']))
+        day = (date.fromisoformat(day)+timedelta(days=1)).isoformat()
+    for f in known:
+        if f in found:
+            found.remove(f)
+    return sorted(found, key=lambda f: (f['date'], f['time']))
+
+
+def manual(cfg, broker, clock, ask=input):
+    """Record the fills behind a halt that this program did not send, if they explain the holdings exactly.
+
+    It sends nothing and releases nothing. acknowledge() still has to compare everything again.
+    """
+    interactive()
+    day, ledger = clock().date().isoformat(), halted(cfg, clock)
 
     def checked():
-        require(not os.path.lexists(cfg.root/'KILL') and not exposed(cfg.root, day, clock, but=ledger.book))
-        require(binding(cfg.root, broker) == state.session['binding'])
-        at = clock()
-        require(at.date().isoformat() == day)
-        require(not match_orders(ledger, broker.orders(folder.name), at, cfg, final=folder.name < day))
-        # An unanswered order may remain. Nothing rests and the holdings are the ledger's, so it changed nothing.
-        lost = unanswered(state)
+        try:
+            at = reviewable(cfg, broker, ledger, day, clock)
+            problems = match_orders(ledger, broker.orders(ledger.folder.name), at, cfg, final=ledger.folder.name < day)
+            require(not problems and not ledger.state.open())
+            fills, (held, free) = unrecorded(cfg, broker, ledger, day, clock), broker.holdings()
+            require(fills and held == free)
+            trial = apply(deepcopy(ledger.state), dict(type='manual', at=at.isoformat(), fills=fills, qty=held))
+            return fills, held, trial.position and trial.position['avg']
+        except ValueError:
+            raise SystemExit('조회가 실패했거나 체결 기록만으로 수량 차이를 정확히 설명할 수 없어 아무것도 기록하지 않았습니다. '
+                             '남은 주문이 있는지, 보유분이 모두 매도 가능한지 증권사 앱에서 확인해 주십시오.') from None
+
+    first = fills, held, _ = checked()
+    print(f'실행기 기록은 {ledger.state.qty}주, 증권사 보유는 {held}주입니다. 아래는 실행기 기록에 없는 체결입니다.')
+    for f in fills:
+        t = f['time']
+        print(f"  {f['date']} {t[:2]}:{t[2:4]}:{t[4:]} 주문  {'매수' if f['side'] == BUY else '매도'} {f['filled']}주  "
+              f"평균 {f['amount']/f['filled']:,.2f}원  합계 {f['amount']:,}원")
+    phrase = f'{cfg.ticker} 직접 매매 {len(fills)}건 반영'
+    if ask(f'주문은 내지 않고 기록만 맞춥니다. 모두 본인이 낸 주문이면 “{phrase}”를 입력해 주십시오. ').strip() != phrase:
+        raise SystemExit('아무것도 기록하지 않았습니다.')
+    if checked() != first:
+        raise SystemExit('확인하는 동안 증권사 기록이 바뀌어 아무것도 기록하지 않았습니다. 다시 실행해 주십시오.')
+    ledger.log('manual', fills=fills, qty=held)
+    print('체결을 기록했습니다. 정지는 그대로입니다. 이어서 acknowledge 를 실행해 주십시오.')
+
+
+def acknowledge(cfg, broker, clock, ask=input):
+    """Explicit review under run.lock. This cannot restore a revoked buy authorization."""
+    interactive()
+    day, ledger = clock().date().isoformat(), halted(cfg, clock)
+    folder, state = ledger.folder, ledger.state
+
+    def checked():
+        at = reviewable(cfg, broker, ledger, day, clock)
+        past, rows = folder.name < day, broker.orders(folder.name)
+        problems = match_orders(ledger, rows, at, cfg, final=past)
+        # An unanswered order may remain, and one of an earlier day that the broker no longer shows.
+        # Nothing rests and the holdings are the ledger's, so they changed nothing.
+        lost = unanswered(state)+(unseen(ledger, rows) if past else [])
+        require(not set(problems)-({'ORDER_UNSEEN'} if past else set()))
+        require(not any(contradicted(ledger, rows, o) for o in lost if o.state != 'unknown'))
         require(len(state.open()) == len(lost) and all(seconds(at, o.at) >= cfg.unknown_wait for o in lost))
-        require(not any(o['remaining'] for o in broker.orders(day)))
+        require(all(o['remaining'] == 0 for o in broker.orders(day)))
         require(broker.holdings() == (state.qty, state.qty))
         return lost
 
@@ -1407,7 +1564,7 @@ def acknowledge(cfg, broker, clock, ask=input):
     if ask(f'매수 승인은 복원되지 않습니다. “{phrase}”를 입력해 주십시오. ').strip() != phrase:
         raise SystemExit('정지 상태를 유지합니다.')
     for o in checked():
-        ledger.log('closed', id=o.id, state='not_submitted', reason='REVIEWED')
+        ledger.log('closed', id=o.id, state='not_submitted' if o.state == 'unknown' else 'cancelled', reason='REVIEWED')
     invalidate(cfg.root, clock(), 'REVIEWED')
     ledger.log('reviewed', halt=state.halt, qty=state.qty)
     print('대조를 확인했습니다. 보유분 관리를 재개할 수 있습니다. 신규 매수는 별도 승인과 점검이 필요합니다.')
@@ -1444,7 +1601,8 @@ def main(argv=None):
     run.add_argument('--practice-amount', type=int)
     arm.add_argument('--one-share-test', action='store_true')
     sub.add_parser('revoke')
-    sub.add_parser('acknowledge')
+    for name in ('acknowledge', 'manual'):
+        sub.add_parser(name)
     allow = sub.add_parser('approve')
     allow.add_argument('--policy', choices=LADDERS, default=R4)
     for p in (run, arm, allow, sub.add_parser('prepare')):
@@ -1458,13 +1616,14 @@ def main(argv=None):
                              short=args.accept_short_trial)
     if args.action == 'revoke':
         return revoke(Config(), lambda: datetime.now(KST))
-    if args.action == 'acknowledge':
+    if args.action in ('acknowledge', 'manual'):
         interactive()
         from tools.swing_live_kis import KisBroker
         cfg = Config()
         with (cfg.root/'run.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return acknowledge(cfg, KisBroker(cfg.ticker), lambda: datetime.now(KST))
+            review = acknowledge if args.action == 'acknowledge' else manual
+            return review(cfg, KisBroker(cfg.ticker), lambda: datetime.now(KST))
     width = args.emergency_stop_pct
     if width is not None and not 0 < width < 30:
         parser.error('비상 손절은 0보다 크고 30보다 작아야 합니다.')

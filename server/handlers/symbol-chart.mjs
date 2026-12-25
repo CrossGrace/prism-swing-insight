@@ -2,7 +2,7 @@
 import {lstat,readFile,readdir} from 'node:fs/promises';
 import {dirname,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {locate} from '../../tools/db1_locate.mjs';
+import {locate,newest} from '../../tools/db1_locate.mjs';
 import {liveDays} from './live-days.mjs';
 import {registry} from './watch-summary.mjs';
 import {paperState} from './selected-paper.mjs';
@@ -20,19 +20,19 @@ const stores=root=>[join(dirname(root),'prism-minute-archive','market'),join(roo
 
 async function open(folder) {
   const file=join(locate(folder),'mi.sqlite3');
-  try { if((await lstat(file)).isFile()) return new DatabaseSync(file,{readOnly:true}); }
+  try { if((await lstat(file)).isFile()) return new DatabaseSync(file,{readOnly:true,timeout:1000}); }
   catch(error) { if(error.code!=='ENOENT') throw error; }
 }
 
 // The last receipt of a bar counts, and a bar withdrawn later does not come back.
+// The index holds the end of a bar. A bar of the range starts at or after `from` and ends at `to` at the latest.
 function bars(db,ticker,interval,from,to,limit) {
   return db.prepare(`WITH versions AS (
-    SELECT b.start,b.ohlcv,b.confirmed,b.available,
-      row_number() OVER(PARTITION BY b.end ORDER BY b.available DESC,r.seen DESC,b.rowid DESC) AS n
-    FROM db1_bars b JOIN db1_raw r USING(id) WHERE b.symbol=? AND b.interval=? AND b.origin='receipt' AND b.basis='unadjusted'
-    AND b.start>=? AND b.start<?)
+    SELECT start,ohlcv,confirmed,available,row_number() OVER(PARTITION BY end ORDER BY ${newest(db)}) AS n
+    FROM db1_bars WHERE symbol=? AND interval=? AND origin='receipt' AND basis='unadjusted'
+    AND start>=? AND start<? AND end>? AND end<=?)
     SELECT start,ohlcv,available FROM versions WHERE n=1 AND confirmed=1 ORDER BY start DESC LIMIT ?`)
-    .all(ticker,interval,from,to,limit).flatMap(row=>{
+    .all(ticker,interval,from,to,from,to,limit).flatMap(row=>{
       const raw=JSON.parse(row.ohlcv), [open,high,low,close,volume]=['open','high','low','close','volume'].map(k=>Number(raw[k]));
       if(![open,high,low,close].every(n=>Number.isFinite(n) && n>0) || !(volume>=0) ||
         low>Math.min(open,close) || high<Math.max(open,close)) return [];
@@ -64,7 +64,7 @@ async function minuteStart(root,ticker) {
     const db=await open(folder);
     if(!db) continue;
     try {
-      const start=db.prepare("SELECT min(start) AS start FROM db1_bars WHERE symbol=? AND interval='1m'").get(ticker).start;
+      const start=db.prepare("SELECT start FROM db1_bars WHERE symbol=? AND interval='1m' ORDER BY end LIMIT 1").get(ticker)?.start;
       if(start && (!first || start<first)) first=start;
     } finally { db.close(); }
   }
@@ -87,12 +87,28 @@ async function ledger(root,day) {
 const ledgers=new Map();
 
 function dayBook(day,events) {
-  const orders=new Map(), fills=[], rates=new Map();
+  const orders=new Map(), fills=[], rates=new Map(), held=new Map();
+  const move=(book,side,qty)=>held.set(book,(held.get(book)??0)+(side==='buy'?qty:-qty));
   let live=false;
   for(const e of events) {
     if(!e.book?.startsWith('LIVE/')) continue;
-    if(e.type==='session') rates.set(e.book,e);
+    if(e.type==='session') { rates.set(e.book,e); held.set(e.book,e.position?.qty??0); }
     live=true;
+    if(e.type==='manual') {
+      // Trades the user made by hand and confirmed. The executor's own ledger counts them at this point, too.
+      const {fee,tax}=rates.get(e.book)??{};
+      for(const f of e.fills) {
+        const cost=f.amount*(fee+(f.side==='sell'?tax:0));
+        if(!isDay(f.date) || !/^\d{6}$/.test(f.time) || !['buy','sell'].includes(f.side) || !(Number.isSafeInteger(f.filled) && f.filled>0) ||
+          !positive(f.amount) || !Number.isFinite(cost)) throw Error('INVALID_MANUAL');
+        move(e.book,f.side,f.filled);
+        if(held.get(e.book)<0) throw Error('INVALID_MANUAL');
+        fills.push({date:f.date,time:f.time.slice(0,2)+':'+f.time.slice(2,4),side:f.side,stage:null,price:f.amount/f.filled,qty:f.filled,
+          cost,policy:e.book.slice(5),reason:'MANUAL'});
+      }
+      if(held.get(e.book)!==e.qty) throw Error('INVALID_MANUAL');
+      continue;
+    }
     const key=e.book+e.id, order=orders.get(key);
     if(e.type==='intent') orders.set(key,{date:day,time:kst(e.at).slice(11,16),side:e.side,stage:e.stage??null,price:positive(e.limit),
       qty:e.qty,policy:e.book.slice(5),reason:typeof e.reason==='string'?e.reason.slice(0,32):null,filled:0,amount:0,state:'SENDING'});
@@ -103,6 +119,7 @@ function dayBook(day,events) {
       const {fee,tax}=rates.get(e.book)??{}, cost=amount*(fee+(order.side==='sell'?tax:0));
       if(qty>0) fills.push({date:day,time:kst(e.at).slice(11,16),side:order.side,stage:order.stage,price:amount/qty,qty,
         cost:Number.isFinite(cost)?cost:null,policy:order.policy,reason:order.reason});
+      if(qty>0) move(e.book,order.side,qty);
       Object.assign(order,{filled:e.filled,amount:e.amount,state:e.filled>=order.qty?'FILLED':'PARTIAL'});
     } else if(e.type==='accepted') order.state='OPEN';
     else if(e.type==='closed') order.state=e.state==='not_submitted'?'NOT_SENT':e.state==='rejected'?'REJECTED':'CANCELLED';
@@ -130,7 +147,8 @@ export async function liveRecord(root,today) {
   try {
     const {fills,orders,unread}=await liveBook(root,today), own=row=>row.policy!=='one-share-test';
     const trips=unread.length?null:roundTrips(fills.filter(own)), stats=trips && tripStats(trips);
-    return stats?{state:'ok',from:orders.find(own)?.date??null,trial:orders.some(row=>!own(row)),...stats}:{state:'unknown'};
+    return stats?{state:'ok',from:orders.find(own)?.date??null,trial:orders.some(row=>!own(row)),
+      manual:trips.some(trip=>trip.closed && trip.rows.some(row=>row.reason==='MANUAL')),...stats}:{state:'unknown'};
   } catch { return {state:'unknown'}; }
 }
 

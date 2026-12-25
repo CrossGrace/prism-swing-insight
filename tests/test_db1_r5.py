@@ -9,7 +9,7 @@ from mi_service.locate import locate
 from tests.test_db1 import OCI, SL, CHART, bar, quiet
 from tests.test_swing_live_executor import market  # noqa: F401
 from tests.test_swing_live_r5 import ANSWER, r5_market, quotes_until, rows, write_plan  # noqa: F401
-from tools import db1, r5_packet, r5_session, swing_health, swing_live_executor as live, swing_live_r5, swing_preflight
+from tools import db1, db1_compact, r5_packet, r5_session, swing_health, swing_live_executor as live, swing_live_r5, swing_preflight
 from tools import watch_prices as w
 from tools.swing_live_ledger import BUY, SELL
 
@@ -19,7 +19,7 @@ SEEN = '2026-12-19T00:00:00.000000+00:00'
 MORNING = datetime.fromisoformat(MONDAY+'T08:20:00+09:00')
 
 
-@pytest.fixture(params=['old places', 'DB1'])
+@pytest.fixture(params=['old places', 'DB1', 'small form'])
 def place(request):
     return request.param
 
@@ -56,12 +56,14 @@ def state(tmp_path, monkeypatch, place):
     monkeypatch.setattr(w, 'HOME', state/'prism-watchlist')
     monkeypatch.setattr(swing_health.watch, 'HOME', state/'prism-watchlist')
     monkeypatch.setattr(live.pointb_local, 'STATE', paper)
-    if place == 'DB1':
+    if place != 'old places':
         db1.copy(state, state/CHART, True, quiet)
         db1.on(state, state/CHART, True, quiet, versions=list)
         # Only DB1 can answer from here on.
         for old in ('prism-watchlist/market', 'prism-minute-archive/market', CHART, 'prism-feed/flows.sqlite3'):
             (state/old).rename(state/(old.replace('/', '-')+'-put-away'))
+    if place == 'small form':
+        db1_compact.convert(state, 'compact', (), True, quiet)
     return state
 
 

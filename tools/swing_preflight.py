@@ -109,7 +109,7 @@ class KisReader:
             return self.ask(h.kis, self.client, 'trading/' + api, tr, dict(**self.ids, **params))
 
         cancellable = sum(r['pdno'] == OCI and h.number(r['psbl_qty']) > 0 for r in rows)
-        resting = sum(o['remaining'] > 0 for o in daily_orders(get, OCI, day))
+        resting = sum(o['remaining'] != 0 for o in daily_orders(get, OCI, day))     # None: could not be read
         if resting != cancellable:
             raise ValueError('order lists disagree')
         return resting
@@ -207,15 +207,20 @@ def system_ready(at, root, policy):
 
 def check_prior_halts(root, record, state):
     """Only an explicit review in the same live book can clear a carried halt."""
-    from tools.swing_live_ledger import LIVE, Ledger, books, read_lines
+    from tools.swing_live_ledger import LIVE, Ledger, Stopped, books, closed
     reviewed = set()
     if 'REVIEWED' in state.hits:
         reviewed.add(f"{LIVE}/{record['policy']}")
     for folder in books(root, before=record['date']):
-        events, torn = read_lines(folder/'events.jsonl')
-        if torn:
+        try:
+            ledger = Ledger(folder, None, lambda: None)
+        except Stopped:
+            if closed(folder, {f"{LIVE}/{record['policy']}"}):
+                continue
+            raise
+        if ledger.torn:
             raise ValueError('incomplete ledger')
-        affected = {e['book'] for e in events if e['book'].startswith(LIVE+'/')
+        affected = {e['book'] for e in ledger.events if e['book'].startswith(LIVE+'/')
                     and (e['type'] == 'halt' or e.get('carryHalt'))}
         for book in affected - reviewed:
             old = Ledger(folder, book, lambda: None).state
@@ -238,7 +243,7 @@ def last_live(root, day, *, warnings=None):
             continue
         if data['version'] != 1 or data['date'] != folder.name or data['ticker'] != OCI or data['mode'] not in ('DRY_RUN', 'LIVE', 'HALTED'):
             raise ValueError('status')
-        from tools.swing_live_ledger import LIVE, PRACTICE, Ledger, finished_trial
+        from tools.swing_live_ledger import LIVE, PRACTICE, Ledger, Stopped, closed, finished_trial
         from tools.swing_live_policy import ONE_SHARE, R4
         from tools.swing_live_r5 import R5
         # Both executors publish to the same file. A stale status must never
@@ -246,7 +251,24 @@ def last_live(root, day, *, warnings=None):
         policy = data.get('policy')
         live_book = f"{LIVE}/{policy}"
         book = live_book if data['mode'] == LIVE else f"{PRACTICE}/{policy}"
-        ledger = Ledger(folder, book, lambda: None)
+
+        def record(state):
+            # The next morning or a review can finish the orders of a day after its last status. Then the ledger answers,
+            # unless the status shows an order that it does not have.
+            finished = any(e['book'] == live_book and e['type'] in ('fill', 'closed', 'manual')
+                           and datetime.fromisoformat(e['at']) > datetime.fromisoformat(data['at']) for e in ledger.events)
+            listed, held = data['openOrders'], state.position
+            if not finished or not isinstance(listed, list) or any(o.get('id') not in state.orders for o in listed):
+                return check_prior_halts(root, data, state)
+            return check_prior_halts(root, dict(
+                data, position=held and {k: held[k] for k in ('qty', 'avg', 'stage')},
+                openOrders=[dict(id=o.id, state=o.state) for o in state.open()]), state)
+        try:
+            ledger = Ledger(folder, book, lambda: None)
+        except Stopped:
+            if data['mode'] == PRACTICE and folder.name < day and closed(folder):
+                continue
+            raise
         books = {event['book'] for event in ledger.events}
         real = {name for name in books if not name.startswith(PRACTICE+'/')}
         # A one-share test that ended flat leaves nothing for practice, R4 or R5 to manage later the same day.
@@ -263,7 +285,7 @@ def last_live(root, day, *, warnings=None):
             # a session mean that the ledger was lost. Such a day is never skipped.
             if not ledger.state.session and data['pnl']['total'] is None:
                 continue
-            return check_prior_halts(root, data, ledger.state)
+            return record(ledger.state)
         if data['mode'] == PRACTICE:
             if real:
                 raise ValueError('ambiguous status')
@@ -274,12 +296,14 @@ def last_live(root, day, *, warnings=None):
             if warnings is not None and not warnings:
                 warnings.append(f'{folder.name} 연습 중 정지 기록이 있습니다.')
             continue
-        if folder.name == day or not real or ledger.state.halt:
-            raise ValueError('unresolved halt')
         state = Ledger(folder, live_book, lambda: None).state
-        if state.halt or 'REVIEWED' not in state.hits or state.open():
+        if folder.name == day or ledger.state.halt:
             raise ValueError('unresolved halt')
-        return check_prior_halts(root, data, state)
+        if not state.session and not state.halt and data['pnl']['total'] is None:
+            continue        # No session. It showed the halt of the day before, which must be reviewed there.
+        if not real or state.halt or 'REVIEWED' not in state.hits or state.open():
+            raise ValueError('unresolved halt')
+        return record(state)
     return None
 
 
@@ -412,6 +436,7 @@ def ai_decision(day, at, price, policy=None):
 
 def evaluate(at, connect, root):
     """Run every check. One failure never hides another, and an error is unknown, not a pass."""
+    from tools.swing_live_ledger import Stopped
     day, rows, known, started = at.date().isoformat(), {}, {}, time.monotonic()
 
     def check(key, fn):
@@ -419,6 +444,8 @@ def evaluate(at, connect, root):
             ok, reason = fn()
         except (h.KISHTTPError, h.BrokerRejected) as exc:
             ok, reason = False, f'증권사 조회에 실패했습니다(코드 {h.broker_code(exc.code)}).'
+        except Stopped as exc:
+            ok, reason = None, exc.text
         except Exception as exc:
             # Exception text can carry private details. Keep the type only.
             ok, reason = None, f'확인하지 못했습니다({type(exc).__name__}).'

@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
 from itertools import groupby
 from functools import lru_cache
 
+from ..locate import small
 from ..store import decode, digest, encode, local_day
 from .core import Fault, check, shift
 from .intake import candle
@@ -16,13 +17,28 @@ FORMULA = 'sma-decimal-half-even-8.v1'
 RENDER = 'close-ohlc-ordinal.v1'
 
 
+BAR = 'b.id,b.symbol,b.interval,b.start,b.end,b.basis,b.revision,b.ohlcv,b.confirmed,b.available,b.origin,b.written'
+RECEIVED = f"""(SELECT {BAR},b.rowid AS seq,r.seen,r.published,r.source,r.origin AS raw_origin,
+    r.available AS raw_available FROM db1_bars b JOIN db1_raw r USING(id))"""
+
+
+def received(db):
+    """Every bar with its source record. The small form keeps both in one row and has a view for them."""
+    return 'db1_received' if small(db) else RECEIVED
+
+
+def newest(db):
+    """ORDER BY of the receipts of one bar. The small form allows only one receipt per bar and time."""
+    return 'available DESC' if small(db) else 'available DESC,rowid DESC'
+
+
 def prices(db, s, interval, t, origin, *, since=None, end_cap=None, watch=False):
     # Calendar limits bar ends only. Revisions remain visible through the requested as_of.
     end_at = min(t, end_cap) if end_cap is not None else t
-    clock = 'r.published' if origin == 'reconstructed' else 'b.available'
+    clock = 'b.published' if origin == 'reconstructed' else 'b.available'
     # Bound the search before ranking. Existing chart reads keep their full history.
     scope = '' if since is None else ' AND b.end>?'
-    ties = 'r.published' if origin=='reconstructed' else 'b.available,r.seen'
+    ties = 'b.published' if origin=='reconstructed' else 'b.available,b.seen'
     # Rank visible receipt revisions before dropping quarantined dates. An older
     # confirmed value must not resurface after a later exclusion is written.
     confirmed = '' if origin=='receipt' else ' AND b.confirmed=1'
@@ -31,24 +47,24 @@ def prices(db, s, interval, t, origin, *, since=None, end_cap=None, watch=False)
               (origin=='receipt' and s=='010060' and interval=='1d') or
               (origin=='receipt' and watch and interval in ('1m', '1d')))
         # Allow two full 62-session vintages. Never silently truncate revisions.
-        visible = 'r.published<=?' if origin=='reconstructed' else 'b.available<=? AND b.written<=?'
+        visible = 'b.published<=?' if origin=='reconstructed' else 'b.available<=? AND b.written<=?'
         bounds = (s,interval,origin,since,end_at,t) + (() if origin=='reconstructed' else (t,))
         count = db.execute(f"""SELECT count(*) FROM (
-            SELECT 1 FROM db1_bars b JOIN db1_raw r USING(id)
+            SELECT 1 FROM {received(db)} b
             WHERE b.symbol=? AND b.interval=? AND b.origin=?
             {confirmed} AND b.end>? AND b.end<=? AND {visible}
             LIMIT 50001)""", bounds).fetchone()[0]
         check(count <= 50000, 'PATTERN_RANGE_LIMIT', 422)
     args = (s,interval,origin,end_at,t,t) + (() if since is None else (since,))
-    extra = '' if since is None else f"""r.source,r.origin AS raw_origin,r.available AS raw_available,
+    extra = '' if since is None else f"""b.source,b.raw_origin,b.raw_available,
         count(*) OVER (PARTITION BY b.end,{ties}) AS simultaneous,"""
     if since is not None and origin=='reconstructed':
         extra += '''EXISTS(SELECT 1 FROM db1_proofs p WHERE p.raw=b.id
-                    AND p.published_at=r.published AND p.proof_id IS NOT NULL) AS verified,'''
+                    AND p.published_at=b.published AND p.proof_id IS NOT NULL) AS verified,'''
     return db.execute(f"""WITH eligible AS (
-        SELECT b.*,r.seen,r.published,{extra}row_number() OVER (
-         PARTITION BY b.end ORDER BY {clock} DESC,r.seen DESC,b.rowid DESC) AS n
-        FROM db1_bars b JOIN db1_raw r USING(id)
+        SELECT {BAR},b.seen,b.published,{extra}row_number() OVER (
+         PARTITION BY b.end ORDER BY {clock} DESC,b.seen DESC,b.seq DESC) AS n
+        FROM {received(db)} b
         WHERE b.symbol=? AND b.interval=? AND b.origin=?{confirmed}
           AND b.end<=? AND {clock}<=? AND (b.origin='reconstructed' OR b.written<=?){scope})
         SELECT * FROM eligible WHERE n=1 AND confirmed=1 ORDER BY end""", args).fetchall()
@@ -56,14 +72,14 @@ def prices(db, s, interval, t, origin, *, since=None, end_cap=None, watch=False)
 
 def _receipt_minutes(db, symbol, since, end, t):
     """Stream visible revisions in db1_prices order. No window sort or second count scan."""
-    rows = db.execute("""SELECT b.end,b.start,b.available,r.seen,b.confirmed,b.id,b.written,b.ohlcv,
-                r.source='kis' AND r.origin=b.origin AND r.available=b.available
-                AND r.published IS NULL AND r.seen=b.available AND b.basis='unadjusted'
-                AND b.end<=r.seen AND b.available<=b.written AS receipt_valid
-        FROM db1_bars b JOIN db1_raw r USING(id)
+    rows = db.execute(f"""SELECT b.end,b.start,b.available,b.seen,b.confirmed,b.id,b.written,b.ohlcv,
+                b.source='kis' AND b.raw_origin=b.origin AND b.raw_available=b.available
+                AND b.published IS NULL AND b.seen=b.available AND b.basis='unadjusted'
+                AND b.end<=b.seen AND b.available<=b.written AS receipt_valid
+        FROM {received(db)} b
         WHERE b.symbol=? AND b.interval='1m' AND b.origin='receipt'
           AND b.end>? AND b.end<=? AND b.available<=? AND b.written<=?
-        ORDER BY b.end,b.available,b.rowid LIMIT 50001""", (symbol,since,end,t,t))
+        ORDER BY b.end,b.available,b.seq LIMIT 50001""", (symbol,since,end,t,t))
     prior = best = None
     tied = False
     for n, row in enumerate(rows):

@@ -2,6 +2,7 @@
 MCP requests have a separate credential and a closed tool list.
 """
 import asyncio
+import gzip
 import hmac
 import ipaddress
 import os
@@ -34,6 +35,7 @@ MIRROR = re.compile(r"/|/(?:gui|policy-lab)/[a-zA-Z0-9_./-]+|/api/gui/v1/(?:snap
 QUERIES = ("/api/gui/v1/snapshot", "/api/gui/v1/symbol-days", "/api/gui/v1/symbol-chart",
            "/api/gui/v1/policy-lab")
 TTL = 8 * 3600
+TEXT = {"text/html", "text/css", "text/javascript", "application/javascript", "application/json", "image/svg+xml"}
 LOGIN = """<!doctype html><html lang="ko"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PRISM · 개인 접속</title>
@@ -60,6 +62,19 @@ def tail_ip(value):
     if "%" in value or not any(address in network for network in TAIL_NETS):
         raise ValueError("invalid tailnet IP")
     return str(address)
+
+
+def compress(req, response):
+    """Shrink a readable GET answer for a browser that asks for gzip. Everything else stays byte for byte."""
+    kind = response.headers.get("content-type","").split(";")[0].strip().lower()
+    if req.method != "GET" or response.status_code != 200 or kind not in TEXT or len(response.body) <= 1024:
+        return
+    response.headers["Vary"] = "Accept-Encoding"
+    asked = [v.strip().lower().replace(" ","") for v in ",".join(req.headers.getlist("accept-encoding")).split(",")]
+    if any(re.fullmatch(r"gzip(;q=(1(\.0{0,3})?|0?\.\d*[1-9]\d*))?", v) for v in asked):
+        response.body = gzip.compress(response.body, 6, mtime=0)
+        response.headers["Content-Encoding"] = "gzip"
+        response.headers["Content-Length"] = str(len(response.body))
 
 
 class Gateway:
@@ -112,6 +127,8 @@ class Gateway:
         challenge = req.headers.get("x-prism-challenge","")
         if re.fullmatch("[a-f0-9]{32}",challenge):
             response.headers["X-Prism-Proof"] = hmac.digest(self.proof, challenge.encode(), "sha256").hex()
+        if self.mode == "tailscale":
+            compress(req, response)
         await response(scope, receive, send)
 
     async def handle(self, req):

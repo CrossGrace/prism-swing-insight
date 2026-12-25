@@ -1,8 +1,10 @@
 """Offline protocol fixtures only. No credentials, HTTP, account or arm files."""
 from datetime import timedelta
+from io import BytesIO
 import json
 from types import SimpleNamespace
 from unittest.mock import Mock
+from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from tools import swing_live_kis as k
@@ -128,12 +130,21 @@ def test_cancel_race_or_wrong_order(broker, change):
     broker._api.client._get_json.assert_not_called()
 
 
+def odd(broker):
+    """How many listed orders are marked as not understood. A good order beside them is listed as always."""
+    listed = broker.orders('2026-12-23')
+    rows = broker._api.get.return_value['output1']
+    broker._api.get.return_value = dict(output1=[*rows, row(odno='77')])
+    assert broker.orders('2026-12-23')[-1] == k.daily_order(row(odno='77'))
+    broker._api.get.return_value = dict(output1=rows)
+    return sum('odd' in o for o in listed)
+
+
 @pytest.mark.parametrize('rows', [[row(rmn_qty='')], [row(ord_dt='20261222')], [row(tot_ccld_amt='0')],
                                   [row(), row()], [row(cncl_cfrm_qty='1')], [row(ord_tmd='250000')]])
 def test_unusable_reconciliation(broker, rows):
     broker._api.get.return_value = dict(output1=rows)
-    with pytest.raises(ValueError):
-        broker.orders('2026-12-23')
+    assert odd(broker) == len(rows)
 
 
 def test_real_filled_order_response(broker):
@@ -167,8 +178,7 @@ def test_real_cancelled_order_response(broker):
     order, = broker.orders('2026-12-23')
     assert (order['ref'], order['filled'], order['remaining']) == (['1', '2'], 0, 0)
     broker._api.get.return_value = dict(output1=[original])
-    with pytest.raises(ValueError):
-        broker.orders('2026-12-23')
+    assert odd(broker) == 1
 
 
 @pytest.mark.parametrize('original,request_row', [
@@ -197,8 +207,7 @@ def test_cancel_not_yet_effective_leaves_the_order_open(broker, request_row):
     [row(rmn_qty='0'), cancel_row(sll_buy_dvsn_cd_name='매수정정*', ord_unpr='2000')]])   # an amendment
 def test_unexplained_cancel_rows_block(broker, rows):
     broker._api.get.return_value = dict(output1=rows)
-    with pytest.raises(ValueError):
-        broker.orders('2026-12-23')
+    assert odd(broker) and 'odd' in broker.orders('2026-12-23')[0]
 
 
 @pytest.mark.parametrize('now,close,usable', [
@@ -213,13 +222,11 @@ def test_a_rest_may_disappear_without_a_reason_only_after_the_close(broker, monk
     broker._api.get.return_value = dict(output1=[row(rmn_qty='0')])
     if usable:
         order, = broker.orders('2026-12-23')
-        assert (order['filled'], order['remaining']) == (1, 0)
+        assert (order['filled'], order['remaining'], 'odd' in order) == (1, 0, False)
     else:
-        with pytest.raises(ValueError):
-            broker.orders('2026-12-23')
+        assert odd(broker) == 1
     broker._api.get.return_value = dict(output1=[row(rmn_qty='1')])     # part of it still rests
-    with pytest.raises(ValueError):
-        broker.orders('2026-12-23')
+    assert odd(broker) == 1
 
 
 @pytest.mark.parametrize('answer,refused', [
@@ -234,8 +241,7 @@ def test_a_refused_order_is_reported_only_when_the_quantities_add_up(broker, ans
     # Synthetic: no refused order has been seen in a real answer yet.
     broker._api.get.return_value = dict(output1=[row(**answer)])
     if refused is None:
-        with pytest.raises(ValueError):
-            broker.orders('2026-12-23')
+        assert odd(broker) == 1
     else:
         order, = broker.orders('2026-12-23')
         assert (order['rejected'], order['remaining'], order['filled']) == (refused, 0, 4-refused)
@@ -253,10 +259,56 @@ def test_post_is_never_retried(broker):
         assert send.call_count == count and 'private' not in str(broker.diagnosis(caught.value))
 
 
-def test_daily_query_rejects_other_venues(broker):
-    broker._api.get.return_value = dict(output1=[row(excg_id_dvsn_cd='NXT')])
-    with pytest.raises(ValueError, match='unexpected_venue'):
-        broker.orders('2026-12-23')
+@pytest.mark.parametrize('change,seen', [
+    (dict(excg_id_dvsn_cd='NXT'), dict(limit=2000, remaining=3)),
+    (dict(ord_dvsn_cd='01', ord_unpr='0'), dict(limit=0, remaining=3)),
+    (dict(odno='x'), dict(ref=None, side='buy')),
+    (dict(rmn_qty='?'), dict(ref=['1', '2'], remaining=None))])
+def test_an_order_placed_by_hand_hides_no_other(broker, change, seen):
+    broker._api.get.return_value = dict(output1=[row(**change), row(odno='3')])
+    strange, ours = broker.orders('2026-12-23')
+    assert strange['odd'] and {k: strange[k] for k in seen} == seen
+    assert ours == k.daily_order(row(odno='3'))
+
+
+def test_another_symbol_is_left_out_and_an_unreadable_one_is_kept(broker):
+    broker._api.get.return_value = dict(output1=[row(pdno='000001'), row(odno='3', pdno=None)])
+    order, = broker.orders('2026-12-23')
+    assert order['ref'] == ['1', '3'] and order['odd']
+
+
+def test_a_long_list_is_read_to_its_end(monkeypatch):
+    """A thin market can make more than 100 orders and cancels in one day."""
+    from swing_insight.kis_minutes import KISMinuteClient
+    pages = {'': ('M', ' key1 '), ' key1 ': ('M', 'key2'), 'key2': ('D', 'key2')}
+    asked = []
+
+    class Opener:
+        def open(self, req, timeout):
+            query = {key: v[0] for key, v in parse_qs(urlsplit(req.full_url).query, keep_blank_values=True).items()}
+            cursor = query['CTX_AREA_NK100']
+            asked.append((req.get_header('Tr_cont'), cursor))
+            more, following = pages[cursor]
+            body = dict(rt_cd='0', output1=[row(odno=str(len(asked)))], ctx_area_fk100='', ctx_area_nk100=following)
+            reply = BytesIO(json.dumps(body).encode())
+            reply.headers = {'tr_cont': more}
+            return reply
+
+    monkeypatch.setattr(k.h, 'build_opener', lambda *a: Opener())
+    monkeypatch.setattr(k.h, 'inquiry_ids', lambda: {'CANO': 'fixture'})
+    monkeypatch.setattr(k.h, 'minute_client', lambda: KISMinuteClient(app_key='a', app_secret='b', access_token='c'))
+    monkeypatch.setattr(k.penny, 'token', lambda client: None)
+    monkeypatch.setattr(k, 'ended', lambda day: False)
+    live = k.KisBroker(k.h.OCI)
+    for read in (live.orders_once, live.orders):
+        asked.clear()
+        assert [o['ref'][1] for o in read('2026-12-23')] == ['1', '2', '3']
+        assert asked == [(None, ''), ('N', ' key1 '), ('N', 'key2')]
+    pages['key2'] = ('M', 'key2')               # no end: half a list is no list
+    with pytest.raises(ValueError, match='pagination'):
+        live.orders('2026-12-23')
+    with pytest.raises(ValueError, match='pagination'):     # every other inquiry still refuses a second page
+        live._get_once('inquire-daily-ccld', 'X', CTX_AREA_NK100='')
 
 
 @pytest.mark.parametrize("ok", [False, True])

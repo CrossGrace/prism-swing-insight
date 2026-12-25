@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { readFileSync, lstatSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { locate } from '../../tools/db1_locate.mjs';
+import { locate, newest } from '../../tools/db1_locate.mjs';
 
 const registry = JSON.parse(readFileSync(new URL('./universe.json', import.meta.url), 'utf8'));
 assert.equal(registry.version, 1);
@@ -86,7 +86,7 @@ function blockedDays(db, ticker, now, audit) {
   const row = audit[ticker];
   if (!row) return [];
   const query = db.prepare(`SELECT id,start,end,available,written,confirmed,ohlcv FROM (
-    SELECT *,row_number() OVER (PARTITION BY start ORDER BY available DESC,rowid DESC) rn
+    SELECT *,row_number() OVER (PARTITION BY start ORDER BY ${newest(db)}) rn
     FROM db1_bars WHERE symbol=? AND interval='1m' AND origin='receipt' AND basis='unadjusted'
     AND start>='2026-12-23' AND end<=available AND available<=written AND written<=?
     AND written<substr(start,1,10)||'T15:00:00.000000+00:00')
@@ -186,12 +186,12 @@ function readBars(db, ticker, interval, first, last, now, zeros, blocked, calend
     AND c.verified >= b.written AND c.verified <= ?
     AND c.verified < c.day||'T15:00:00.000000+00:00'`
     : '';
-  const rawById = (zeros || calendar) && db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='db1_raw'").get()
+  const rawById = (zeros || calendar) && db.prepare("SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name='db1_raw'").get()
     ? db.prepare("SELECT * FROM db1_raw WHERE id=? AND origin='receipt' AND source='kis'") : null;
   if (calendar) assert(rawById, 'DEVELOPMENT_RECEIPT');
   const extra = calendar ? ',b.end,b.id,b.available,b.written,b.ties,b.revision' : rawById ? ',b.end,b.id,b.available' : '';
   const query = db.prepare(`SELECT b.start,b.ohlcv,b.confirmed${extra} FROM (
-    SELECT *,row_number() OVER (PARTITION BY start ORDER BY available DESC,rowid DESC) AS rn
+    SELECT *,row_number() OVER (PARTITION BY start ORDER BY ${newest(db)}) AS rn
     ${calendar ? ',count(*) OVER (PARTITION BY start,available) AS ties' : ''}
     FROM db1_bars WHERE symbol=? AND interval=? AND origin='receipt' AND basis='unadjusted'
     AND start>=? AND start<? ${timely}
