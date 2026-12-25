@@ -109,7 +109,7 @@ class KisReader:
             return self.ask(h.kis, self.client, 'trading/' + api, tr, dict(**self.ids, **params))
 
         cancellable = sum(r['pdno'] == OCI and h.number(r['psbl_qty']) > 0 for r in rows)
-        resting = sum(o['remaining'] > 0 for o in daily_orders(get, OCI, day))
+        resting = sum(o['remaining'] != 0 for o in daily_orders(get, OCI, day))     # None: could not be read
         if resting != cancellable:
             raise ValueError('order lists disagree')
         return resting
@@ -251,6 +251,10 @@ def last_live(root, day, *, warnings=None):
         policy = data.get('policy')
         live_book = f"{LIVE}/{policy}"
         book = live_book if data['mode'] == LIVE else f"{PRACTICE}/{policy}"
+
+        def record(state):
+            # An order can be closed after the last status, by a review or by the next session.
+            return check_prior_halts(root, dict(data, openOrders=[dict(side=o.side, state=o.state) for o in state.open()]), state)
         try:
             ledger = Ledger(folder, book, lambda: None)
         except Stopped:
@@ -273,7 +277,7 @@ def last_live(root, day, *, warnings=None):
             # a session mean that the ledger was lost. Such a day is never skipped.
             if not ledger.state.session and data['pnl']['total'] is None:
                 continue
-            return check_prior_halts(root, data, ledger.state)
+            return record(ledger.state)
         if data['mode'] == PRACTICE:
             if real:
                 raise ValueError('ambiguous status')
@@ -284,12 +288,14 @@ def last_live(root, day, *, warnings=None):
             if warnings is not None and not warnings:
                 warnings.append(f'{folder.name} 연습 중 정지 기록이 있습니다.')
             continue
-        if folder.name == day or not real or ledger.state.halt:
-            raise ValueError('unresolved halt')
         state = Ledger(folder, live_book, lambda: None).state
-        if state.halt or 'REVIEWED' not in state.hits or state.open():
+        if folder.name == day or ledger.state.halt:
             raise ValueError('unresolved halt')
-        return check_prior_halts(root, data, state)
+        if not state.session and not state.halt and data['pnl']['total'] is None:
+            continue        # No session. It showed the halt of the day before, which must be reviewed there.
+        if not real or state.halt or 'REVIEWED' not in state.hits or state.open():
+            raise ValueError('unresolved halt')
+        return record(state)
     return None
 
 

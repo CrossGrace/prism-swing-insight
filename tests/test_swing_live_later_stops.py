@@ -14,7 +14,7 @@ from tools import swing_alert, swing_live_executor as live
 from tools.pointb_local import save
 from tools.swing_live_ledger import BUY, SELL, control
 from tools.swing_live_policy import R4
-from tools.swing_preflight import last_live
+from tools.swing_preflight import last_live, loss_limit, reconcile
 
 
 def by_hand(ex, monkeypatch, **changes):
@@ -308,3 +308,33 @@ def test_a_restart_that_cannot_read_today_keeps_the_figures(market, monkeypatch)
     ex = restart(market, ex)
     wait(market, ex, 6)
     assert not ex.s.qty and 'cause' not in control(ex.folder/'status.json')
+
+
+# 14. The order was closed by a review after the last status had been written
+
+@pytest.mark.parametrize('reviewed', [True, False])
+def test_a_review_after_the_close_lets_the_next_day_trade(market, monkeypatch, reviewed):  # noqa: F811
+    ex, _ = fake_live(market, monkeypatch, R4)
+    lose(ex, monkeypatch, accepted=True)
+    ex.tick()
+    book = ex.broker._load()
+    book['orders'][-1]['time'] = '120000'       # it cannot be told whether this is ours
+    save(ex.broker.path, book)
+    nxt = tomorrow(market, ex)
+    wait(market, nxt, 80)
+    assert control(nxt.folder/'status.json')['mode'] == 'HALTED' and not nxt.s.session
+    assert [o['state'] for o in control(ex.folder/'status.json')['openOrders']] == ['unknown']
+    market.now = market.now.replace(hour=16, minute=0)
+    if reviewed:
+        terminal(monkeypatch)
+        acknowledge(market, nxt, 0)
+    later = (market.now+timedelta(days=1)).date().isoformat()
+    if reviewed:
+        record = last_live(ex.cfg.root, later)
+        assert record['date'] == ex.day and reconcile((0, 0), 0, record, later)[0] is True
+        assert loss_limit(record, later, None)[0] is True
+    else:
+        with pytest.raises(ValueError):
+            last_live(ex.cfg.root, later)
+    with pytest.raises(ValueError):             # the status of the running day still shows the halt
+        last_live(ex.cfg.root, nxt.day)
