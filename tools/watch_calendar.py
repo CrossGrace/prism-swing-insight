@@ -1,11 +1,11 @@
 """Bounded extension of the private KRX calendar with the KIS open-day register."""
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from urllib.parse import urlencode
 from urllib.request import Request
 
 from mi_service.dbv1.core import Fault, Store, check, continuous_phases
 from mi_service.kis_collector import SessionCalendar
-from mi_service.store import decode, digest, encode, local_day, now
+from mi_service.store import KST, decode, digest, encode, local_day, now
 from swing_insight.kis_minutes import BASE_URL
 from tools.pointb_local import save
 
@@ -61,6 +61,9 @@ def register(client, get_token, start):
 def recheck(cal, client, get_token, path):
     """Once a day, record the saved days that the register opens or closes now. The calendar stays as it is."""
     at = now()
+    # The broker gives one permission a minute. During these hours it belongs to the live preparation and executor.
+    if '08:00' <= datetime.fromisoformat(at).astimezone(KST).strftime('%H:%M') < '15:45':
+        return
     today = local_day(at)
     try:
         if local_day(decode(path.read_bytes())['at']) == today:

@@ -2,7 +2,7 @@
 
 Made-up data and clocks. No network, no broker, no systemd.
 """
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 import json
 import shutil
 import sys
@@ -195,6 +195,17 @@ def test_an_unchanged_register_is_asked_once_a_day(register):
     assert len(register.asked) == 1
     register.now = '2026-12-28T15:01:00.000000+00:00'
     assert register.run()['from'] == '2026-12-30' and len(register.asked) == 2
+
+
+@pytest.mark.parametrize('at,asked', [
+    ('2026-12-28T07:59:59+09:00', 1), ('2026-12-28T08:00:00+09:00', 0), ('2026-12-28T08:46:00+09:00', 0),
+    ('2027-01-04T09:51:00+09:00', 0), ('2026-12-28T15:44:59+09:00', 0), ('2026-12-28T15:45:00+09:00', 1)])
+def test_a_question_never_takes_the_permission_of_the_live_logins(register, at, asked):
+    """The preparation and the executor log in between 08:46 and the close. A second login in the same minute is refused."""
+    register.now = datetime.fromisoformat(at).astimezone(timezone.utc).isoformat(timespec='microseconds')
+    register.fail = True                                    # nothing was answered yet: the next collection would ask again
+    assert watch_calendar.maintain(register.store, register.client(), lambda client: 'fixture', register.path) is register.store
+    assert len(register.asked) == asked
 
 
 def test_changed_days_are_recorded_and_the_calendar_stays(register):
