@@ -158,7 +158,7 @@ function picture({add,button},box,studies,open) {
   if(points.length) choose(points.reduce((best,p,i)=>p.cagr>points[best].cagr?i:best,0));
   const trial=studies.filter(study=>study.verdict==='실전 시험' && !points.some(p=>p.study===study));
   add(box,'small','연 수익과 최대 낙폭이 모두 있는 연구 '+points.length+'건입니다. 연구마다 기간과 종목이 달라 자리는 어림으로만 봅니다.'+
-    (trial.length?' 실전 시험 중인 '+trial.map(study=>study.id).join(', ')+'은 시험 기간이 짧아 연 수익이 없으므로 그림에 없습니다.':''));
+    (trial.length?' 실전 시험 연구 '+trial.map(study=>study.id).join(', ')+'은 시험 기간이 짧아 연 수익이 없으므로 그림에 없습니다.':''));
 }
 
 export function renderRecord(ui,box,studies) {
@@ -166,7 +166,7 @@ export function renderRecord(ui,box,studies) {
   const count=name=>done.filter(study=>study.verdict===name).length;
   const tiles=add(box,'dl',null,'record-tiles');
   for(const [name,value,note] of [['끝난 연구',done.length+'건','탈락 '+count('탈락')+'건'],['실전에 쓰기로 통과','0건','아직 없습니다'],
-    ['실전 시험 중',count('실전 시험')+'건','R5 · 증명된 방법 아님'],['지금 연구 중',running.length+'건','결론 없음']]) {
+    ['실전 시험',count('실전 시험')+'건','R5를 정한 연구 · 증명된 방법 아님'],['지금 연구 중',running.length+'건','결론 없음']]) {
     const tile=add(tiles,'div');
     add(tile,'dt',name);
     add(tile,'dd',value);

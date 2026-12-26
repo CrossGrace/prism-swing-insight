@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {mkdtemp,mkdir,readFile,rm,writeFile} from 'node:fs/promises';
+import {mkdtemp,mkdir,readFile,readdir,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -148,13 +148,13 @@ test('the section starts with R5 next to R5F and says what cannot be judged yet'
   assert.deepEqual(fixed[1].slice(0,6),['등록 뒤근거','-0.50%','0.0% · 1건','없음','-1.20%','없음']);
   assert.match(content.shown,/자료나 계산이 바로잡혀 다시 계산한 날 1일/);
   const cards=content.all().filter(el=>el.className==='lab-policy');
-  assert.deepEqual(cards.map(el=>[el.children[0].textContent.trim(),el.open]),[['지금 실전 정책 (R5) 첫 실전일부터 '+cells(tables[1])[0][1]+' · 1건',true],
+  assert.deepEqual(cards.map(el=>[el.children[0].textContent.trim(),el.open]),[['AI 간격 (R5) 첫 실전일부터 '+cells(tables[1])[0][1]+' · 1건',true],
     ['계산식 간격 (R5F) 등록 뒤 -0.50% · 1건 · 참고 -4.00%',true],['계산식 간격 · 다섯 번만 (R5F-5) 등록 뒤 계산 전',false]]);
   assert.match(cards[2].textContent,/R5F-5 설명.*다음 매수 간격 · 미확인.*등록 뒤 · 아직 계산한 거래일이 없습니다/s);
   assert.equal(content.all().filter(el=>['button','input','select','form'].includes(el.tag)).length,0);
 });
 
-test('both R6 candidates are named as candidates and days without a plan are counted',async t=>{
+test('both R6 lines are named by their spacing and days without a plan are counted',async t=>{
   const ticker='010060', rows=['NO_PLAN','NO_PLAN','BELOW_MEAN'].map((reason,i)=>['2026-12-2'+(i+2),{date:'2026-12-2'+(i+2),phase:'lookback',
     plan:{...plan,reason},total:{...none,days:i+1},next:null}]);
   const root=await store(t,[['R5','ai',[ticker]],['R6F','range',all],['R6A','ai',[ticker]]],[]);
@@ -164,11 +164,11 @@ test('both R6 candidates are named as candidates and days without a plan are cou
   const {body}=await ask(root,ticker), r6=body.policies.find(p=>p.id==='R6A');
   assert.deepEqual([r6.lookback.days,r6.lookback.idle,r6.next],[3,2,{reason:'MORNING'}]);
   const text=(await draw(t,body)).textContent;
-  assert.match(text,/R6 후보 · 계산식 \(R6F\)/);
-  assert.match(text,/R6 후보 · AI 간격 \(R6A\)\s*등록 뒤 계산 전 · 참고 거래 없음.*3일 · 26\.12\.22 ~ 26\.12\.24 · 계획이나 자료가 없어 쉰 날 2일/s);
+  assert.match(text,/R6 · 계산식 간격 \(R6F\)/);
+  assert.match(text,/R6 · AI 간격 \(R6A\)\s*등록 뒤 계산 전 · 참고 거래 없음.*3일 · 26\.12\.22 ~ 26\.12\.24 · 계획이나 자료가 없어 쉰 날 2일/s);
 });
 
-test('the three R7 candidates are named as candidates and explain how long a winner stays',async t=>{
+test('the three R7 lines are named by their spacing and explain how long a winner stays',async t=>{
   const root=await store(t,[['R5','ai',['010060']],['R5F','range',all]],[]), db=new DatabaseSync(join(root,'../prism-swing-policy/policy.sqlite3'));
   for(const id of ['R7F','R7F-MA200','R7A']) {
     const body=await readFile(new URL('../tools/swing_policy/candidates/'+id+'.json',import.meta.url),'utf8');
@@ -179,11 +179,11 @@ test('the three R7 candidates are named as candidates and explain how long a win
   const {body}=await ask(root,'010060');
   assert.deepEqual(body.policies.map(p=>[p.id,p.winners]),[['R5',null],['R5F',null],...['R7F','R7F-MA200','R7A'].map(id=>[id,{from:10,until:40}])]);
   const content=await draw(t,body), cards=content.all().filter(el=>el.className==='lab-policy');
-  assert.deepEqual(cards.slice(2).map(el=>[el.children[0].children[0].textContent,el.open]),[['R7 후보 · 계산식 (R7F)',false],
-    ['R7 후보 · 계산식 · 200일 평균 위에서만 (R7F-MA200)',false],['R7 후보 · AI 간격 (R7A)',false]]);
+  assert.deepEqual(cards.slice(2).map(el=>[el.children[0].children[0].textContent,el.open]),[['R7 · 계산식 간격 (R7F)',false],
+    ['R7 · 계산식 간격 · 200일 평균 위에서만 (R7F-MA200)',false],['R7 · AI 간격 (R7A)',false]]);
   const line='‘이긴 거래는 마흔째 거래일까지’는 열째 거래일부터 날마다 마감 직전에 보아, 지금 팔면 비용을 빼고도 이익일 때는 들고 가고 아니면 모두 팔며, 마흔째 거래일에는 이익이어도 모두 판다는 뜻입니다.';
   for(const [i,card] of cards.entries()) assert.equal(card.textContent.includes(line),i>1);
-  for(const card of cards.slice(2)) assert.match(card.textContent,/강화한 분할매수 후보이며 아직 정하지 않았습니다\./);
+  for(const card of cards.slice(2)) assert.match(card.textContent,/처음에 계좌의 14%|R7F와 같습니다\./);
   assert.match(winnersLine({from:null,until:30}),/^‘이긴 거래는 30번째 거래일까지’는 보유 기간의 마지막 날부터/);
   assert.deepEqual((await ask(root,'005930')).body.policies.map(p=>p.id),['R5F','R7F','R7F-MA200']);
 });
@@ -252,6 +252,27 @@ test('thirds stop before a hole, use the newest revision and need every stock',a
   assert.equal(await thirds(t,[['R5F','range',['005930']],['R6A','ai',all]],[]),null);
 });
 
+test('no line of the lab says which policy trades or what is undecided',async t=>{
+  // The registered notes keep the words of 25 December for ever. Only the rules after them are shown.
+  const folder=new URL('../tools/swing_policy/candidates/',import.meta.url), bodies=[];
+  for(const file of await readdir(folder)) bodies.push(await readFile(new URL(file,folder),'utf8'));
+  const root=await store(t,[],[]), db=new DatabaseSync(join(root,'../prism-swing-policy/policy.sqlite3'));
+  for(const body of bodies) {
+    db.prepare('INSERT INTO policies VALUES(?,?)').run(JSON.parse(body).id,body);
+    db.prepare('INSERT INTO runs VALUES(?,?)').run(JSON.parse(body).id,at);
+  }
+  db.close();
+  const content=await draw(t,(await ask(root,'010060')).body), cards=content.all().filter(el=>el.className==='lab-policy');
+  assert.equal(cards.length,bodies.length);
+  assert.ok(bodies.filter(body=>/지금 실전|아직 정하지 않았/.test(body)).length>=6);
+  assert.doesNotMatch(content.textContent,/지금 실전|아직 정하지|후보이며|한 종목만/);
+  // Nothing else of a note is lost.
+  for(const body of bodies) {
+    const {note}=JSON.parse(body), rest=note.slice(note.match(/^(?:지금 실전에 쓰는|R6 후보이며|강화한 분할매수 후보이며)/)?note.indexOf('. ')+2:0);
+    assert.ok(rest.length>30 && cards.some(card=>card.textContent.includes(rest)),rest);
+  }
+});
+
 test('a broken number stays unknown in thirds, on the server and on the screen',async t=>{
   const broken=change=>trio().map((row,i)=>i===8?[...row.slice(0,5),{...row[5],...change}]:row);
   const body=(await ask(await store(t,policies,broken({net:null,avgLoss:null,open:null})),'010060')).body, [row]=body.thirds.rows;
@@ -266,7 +287,7 @@ test('a broken number stays unknown in thirds, on the server and on the screen',
 
 test('the screen shows thirds between the comparison and the cards',async t=>{
   let body=(await ask(await store(t,policies,trio()),'010060')).body, content=await draw(t,body);
-  assert.match(content.shown,/AI 간격과 고정 간격 비교.*세 종목에 1\/3씩 나누면\s+OCI홀딩스, 에스엘, 삼성전자가 각자 돈의 1\/3만 쓴다고 보고 더한 모의 성적입니다\. 실전은 지금 한 종목만 매매합니다\..*아직 첫 결과가 없는 정책 · 계산식 간격 · 다섯 번만 \(R5F-5\)\s+거래가 30건이 쌓이기 전에는 판단하지 않습니다\..*지금 실전 정책 \(R5\)/s);
+  assert.match(content.shown,/AI 간격과 고정 간격 비교.*세 종목에 1\/3씩 나누면\s+OCI홀딩스, 에스엘, 삼성전자가 각자 돈의 1\/3만 쓴다고 보고 더한 모의 성적입니다\. 실전의 종목과 비중은 현황에 있습니다\..*아직 첫 결과가 없는 정책 · 계산식 간격 · 다섯 번만 \(R5F-5\)\s+거래가 30건이 쌓이기 전에는 판단하지 않습니다\..*AI 간격 \(R5\)/s);
   assert.deepEqual(cells(content.all().filter(el=>el.tag==='table')[1]),[['계산식 간격 (R5F)3일 · 26.12.28 ~ 26.12.30','-1.00%','42.9% · 7건','4.00%','-3.50%','1.14','2.97%',
     'OCI홀딩스 +6.00% 에스엘 -10.50% 삼성전자 +1.50%','세 종목 가운데 1개 보유 중 1개 종목은 누적 -10%로 멈춤']]);
   const [row]=body.thirds.rows, change=more=>({...body,thirds:{...body.thirds,rows:[{...row,...more}]}});
@@ -310,7 +331,7 @@ test('a policy without a stop always shows the trade it still holds next to the 
   assert.deepEqual(body.thirds.rows.map(row=>row.id),['R5F']);          // that table has no room for the open trade
   assert.doesNotMatch(JSON.stringify(body),/cash|shares|equity/);
   const content=await draw(t,body), card=content.all().filter(el=>el.className==='lab-policy').at(-1);
-  assert.match(card.children[0].textContent,/^\s*R8 후보 · 손절 없이 나눠 사고팔기 \(R8F\) 등록 뒤 -1\.50% \(들고 있는 거래 -13\.69%\) · 참고 -1\.50% \(들고 있는 거래 -10\.72%\)$/);
+  assert.match(card.children[0].textContent,/^\s*R8 · 손절 없이 나눠 사고팔기 \(R8F\) 등록 뒤 -1\.50% \(들고 있는 거래 -13\.69%\) · 참고 -1\.50% \(들고 있는 거래 -10\.72%\)$/);
   assert.match(card.textContent,/손실 중인 거래는 팔지 않고 남습니다.*들고 있는 거래를 꼭 함께 보십시오/);
   assert.match(card.textContent,/다음 매수 자리 · 3번째 82,000원 · 다음 매도 가격 101,500원\(평균 단가 \+10%, 남은 주식의 1\/3\).*정한 자리 · 1번째 95,400원 샀음, 2번째 88,700원 샀음, 3번째 82,000원,/s);
   assert.match(card.textContent,/100\.0% · 1건 \(끝난 거래만\).*등록 뒤 · 들고 있는 거래 · 평가 손익 -13\.69% · 1거래일째 · 산 비율 계좌의 34%\(6번 중 2번\)/s);

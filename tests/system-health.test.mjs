@@ -31,7 +31,7 @@ test('one failed source groups only known downstream failures, with historical e
 
 test('a failed job is named and stays apart from a stopped service',async()=>{
   const services=values=>grouped({...base,rows:{services:row('service','error',values)}},off,false)[0].label;
-  assert.equal(services({count:20,total:20,failedJobs:['db1-close','oci-flows']}),'예약 작업 실패 · DB1 마감, OCI 수급');
+  assert.equal(services({count:20,total:20,failedJobs:['db1-close','oci-flows']}),'예약 작업 실패 · DB1 마감, 수급 저장');
   assert.equal(services({count:19,total:20,failedJobs:['db1-close']}),'운영 서비스 중지 · 예약 작업 실패 · DB1 마감');
   assert.equal(services({count:19,total:20}),'운영 서비스');
   const source=await readFile(new URL('../tools/swing_health.py',import.meta.url),'utf8');

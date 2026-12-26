@@ -345,7 +345,7 @@ export function renderReport(ui,ticker) {
     lead(box,'돈을 적게 넣으면 어떤 방식이든 덜 위험합니다. R5도 돈을 60%만 쓰면 멈출 확률이 '+pct(d.R5_60.hit)+'로 R7('+pct(d.R7.hit)+')과 비슷해집니다. 그래서 1년 안에 10%를 잃고 멈출 확률이 모두 '+target+'%가 되도록 돈의 크기를 맞춰 견주었습니다. 보통의 1년이 가장 나은 것은 ‘'+best.name+'’('+signed(best.year)+'), 가장 나쁜 것은 ‘'+worst.name+'’('+signed(worst.year)+')입니다.');
     charts.compare(ui,box,{rows:drawn,value:row=>row.year,show:signed,label:'보통의 1년'});
     const {mean,low,high,first,later}=report.sameRisk.gain[group];
-    lead(box,'고르실 수 있는 둘만 견주면 1년 평균은 R7이 R5보다 '+one(Math.abs(mean))+'%포인트 '+(mean>0?'높았습니다':'낮았습니다')+'. '+
+    lead(box,'둘만 견주면 1년 평균은 R7이 R5보다 '+one(Math.abs(mean))+'%포인트 '+(mean>0?'높았습니다':'낮았습니다')+'. '+
       (low*high>0?'시작한 달을 달리 뽑아 보아도 '+one(low)+'~'+one(high)+'%포인트였습니다.':'시작한 달을 달리 뽑으면 방향이 바뀌므로 뚜렷한 차이는 아닙니다.')+
       (first*mean>0 && later*mean>0?' 2021~2023년에 끝난 해와 2024년부터 시작한 해 모두 같은 방향입니다.':''));
     const {small}=report.sameRisk;
@@ -357,7 +357,7 @@ export function renderReport(ui,ticker) {
     charts.pairs(ui,box,{rows:drawn.map(row=>({id:row.id,name:row.name,a:row.first,b:row.later})),from:'2021~2023년에 끝난 해',to:'2024년부터 시작한 해',unit:'',label:'보통의 1년(%)'});
     const some=text=>rows.filter(row=>['R5','R7','ETF'].includes(row.id)).map(row=>(row.id==='ETF'?'코스피200 ETF':row.name)+' '+text(row)).join(', ');
     lead(box,'가장 많이 샀을 때 계좌에서 주식이 차지하는 몫은 '+some(row=>share(row.top))+'입니다. 남는 돈에 지금 금리의 이자를 더하면 보통의 1년은 '+some(row=>signed(row.interest))+'가 됩니다.');
-    add(box,'small','지금 승인하실 수 있는 것은 R5와 R7뿐입니다. 나머지는 재어 보기만 했고 주문 프로그램에 없습니다. 이웃한 방법끼리는 차이가 작아 순위 하나하나에는 뜻이 없습니다. ETF는 가격이 하나뿐이라 운이 크게 섞인 값입니다.');
+    add(box,'small','이 가운데 주문 프로그램이 할 수 있는 것은 R5와 R7입니다. 나머지는 재어 보기만 했습니다. 이웃한 방법끼리는 차이가 작아 순위 하나하나에는 뜻이 없습니다. ETF는 가격이 하나뿐이라 운이 크게 섞인 값입니다.');
   });
 
   question('언제 시작하느냐에 따라 다를까?',(box,d)=>{
@@ -454,7 +454,7 @@ export function renderReport(ui,ticker) {
     charts.pairs(ui,box,{...both,label:'보통의 1년',rows:rows.map(row=>({id:row.id,name:nameOf(row.id)+' ('+row.share+'% 맡김)',a:row.without.median,b:row.interest.median}))});
     charts.pairs(ui,box,{...both,label:'이익으로 끝난 해',rows:rows.map(row=>({id:row.id,name:nameOf(row.id),a:row.without.win,b:row.interest.win}))});
     add(box,'small','지금 금리(연 '+one(rate)+'%)가 이어진다고 보고 비용과 세금을 뺐습니다. 멈출 확률은 그대로입니다. 매매를 더 잘한 것이 아니라 놀던 돈이 이자를 받은 것입니다.');
-    lead(box,'아직 쓸 수 없습니다. 주문 프로그램은 현금과 OCI홀딩스만 계좌의 돈으로 셉니다. 같은 계좌에서 미리 사시면 매수 금액이 줄어듭니다.');
+    lead(box,'아직 쓸 수 없습니다. 주문 프로그램은 현금과 실전 종목의 주식만 계좌의 돈으로 셉니다. 같은 계좌에서 미리 사시면 매수 금액이 줄어듭니다.');
   });
 
   // 4. What has been studied and what comes next

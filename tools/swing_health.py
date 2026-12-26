@@ -364,8 +364,8 @@ def local(port, path, **params):
         return json.loads(reply.read(4_000_000))
 
 
-CLOSE_JOBS = {'swing-evening': '야간 연구', 'oci-feed': 'OCI 시세', 'oci-report': 'OCI 마감 보고',
-              'oci-flows': 'OCI 수급', 'db1-close': 'DB1 마감', 'db1-feed': 'DB1 시세 기록',
+CLOSE_JOBS = {'swing-evening': '야간 연구', 'oci-feed': '실시간 시세', 'oci-report': '마감 보고',
+              'oci-flows': '수급 저장', 'db1-close': 'DB1 마감', 'db1-feed': 'DB1 시세 기록',
               'company-filings': '공시·실적', 'db1-gather': 'DB1 지표·뉴스·AI 결정',
               'symbol-days': '하루 요약', 'policy-lab': '나란히 모의', 'offsite-backup': 'D드라이브 사본'}
 
