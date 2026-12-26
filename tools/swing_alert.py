@@ -273,6 +273,14 @@ def tested(state, at):
     return None
 
 
+def announce(text, at):
+    """Tell the phone what somebody just typed on this PC. It is no fault and leaves no record that tested() would read."""
+    try:
+        return channel() is None and ops_alert.send_ops_alert_sync(clean(title(at)+'\n'+text)) is True
+    except Exception:
+        return False
+
+
 def unit_state(unit, *names):
     """Read one unit's systemd properties. An empty result means unknown."""
     try:
