@@ -646,6 +646,17 @@ def feed(at):
     return {'live.feed': FEED_LOST}
 
 
+def approval_change(root, since):
+    """What happened to the approval after `since`: STANDING for a new one, else the reason why it ended. None: nothing."""
+    try:
+        last = read(root/'approval-status.json')
+        if last['event'] in ('STANDING', 'INVALIDATED') and datetime.fromisoformat(last['at']) > datetime.fromisoformat(since):
+            return last.get('reason') or last['event']
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
 def decision(at, opened):
     """Report the saved decision. An unfinished one is only reported once the market is open."""
     path = LIVE/at.date().isoformat()/'preflight.json'
@@ -662,6 +673,12 @@ def decision(at, opened):
                 if resting:
                     return {'preflight': '[장전 판정] 모든 점검을 통과했습니다. 오늘은 새로 사지 않고 가진 주식만 관리합니다.'+reason}
                 return {'preflight': '[장전 판정] 실행 가능. 모든 점검을 통과했습니다.'}
+            change = approval_change(LIVE, data['at'])
+            if change in ('STANDING', 'REVOKED'):
+                return {}       # Typed by the user after the check and confirmed on the phone at once. No check has failed.
+            if change:
+                return {'preflight': '[승인] 오늘 점검을 통과한 뒤에 승인이 끝나 더 사지 않습니다. '
+                                     '까닭을 확인하고 PC에서 새로 승인하셔야 다시 삽니다.'}
             return {'preflight': '[장전 판정] 실행 금지. 당일 승인과 점검 기록을 다시 확인하십시오.'}
         if opened or any(c['ok'] is not None for c in data['checks']):
             # Never relay free text from files, including preflight reasons.
