@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
+import pandas_market_calendars as mcal
 import pytest
 import yfinance as yf
 
@@ -174,8 +175,10 @@ def test_profile_employee_zero_is_valid_and_not_all_staff(monkeypatch):
 
 def test_dated_historical_flow_fallback_never_claims_current_institutional_flow(monkeypatch):
     prefetch = load("data_prefetch")
-    end = pd.Timestamp.now(tz="America/New_York").normalize().tz_localize(None) - pd.Timedelta(days=1)
-    index = pd.bdate_range(end=end, periods=60)
+    today = pd.Timestamp.now(tz="America/New_York").normalize().tz_localize(None)
+    # Exchange sessions, not weekdays: on the days after a market holiday the holiday is not a row.
+    sessions = mcal.get_calendar("NYSE").valid_days(today - pd.Timedelta(days=120), today - pd.Timedelta(days=1))
+    index = sessions.tz_localize(None)[-60:]
     data = pd.DataFrame({"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "volume": 1000}, index=index)
     data.loc[index[-1], "close"] = np.nan
     calls = []
