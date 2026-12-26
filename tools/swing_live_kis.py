@@ -1,4 +1,4 @@
-"""Cash-only OCI transport. The executor owns intents, authorization and recovery.
+"""Cash-only transport for one stock. The executor owns intents, authorization and recovery.
 
 Never retry a POST. A transport error or incomplete acknowledgement has unknown
 outcome. Querying the broker again is the executor's only recovery path.
@@ -12,6 +12,7 @@ from urllib.request import Request
 
 from tools import swing_health as h, swing_penny_check as penny
 from tools.swing_live_broker import NotSubmitted
+from tools.swing_live_symbols import NAMES
 from tools.swing_equity import inspect_equity, settlement_matches
 from tools.swing_penny_check import check, request
 
@@ -115,8 +116,8 @@ def odd_order(row):
     return data
 
 
-def daily_orders(get, ticker, day):
-    """All orders of one day. One that does not follow the rules of daily_order() is marked odd and hides no other."""
+def daily_rows(get, day, ticker):
+    """The broker's rows of one day, from every page."""
     stamp = date.fromisoformat(day).strftime('%Y%m%d')
     rows, cursor = [], dict(CTX_AREA_FK100='', CTX_AREA_NK100='')
     for page in range(MAX_PAGES):
@@ -131,6 +132,12 @@ def daily_orders(get, ticker, day):
         following = {k: body[k.lower()] for k in cursor}
         check(following != cursor and page+1 < MAX_PAGES, 'pagination')     # half a list is no list
         cursor = following
+    return rows
+
+
+def own_orders(rows, ticker, day):
+    """The orders of one symbol. One that does not follow the rules of daily_order() is marked odd and hides no other."""
+    stamp = date.fromisoformat(day).strftime('%Y%m%d')
     # Another symbol is certainly not ours. Any other row could be, so it is kept.
     rows, requested = cancellations([r for r in rows if field(r, 'pdno') is None or r['pdno'] == ticker])
     orders = []
@@ -145,6 +152,10 @@ def daily_orders(get, ticker, day):
     return [dict(o, odd=True) if o['ref'] and numbers[int(o['ref'][1])] > 1 else o for o in orders]
 
 
+def daily_orders(get, ticker, day):
+    return own_orders(daily_rows(get, day, ticker), ticker, day)
+
+
 class KisBroker:
     """Reuse the existing authenticated client, not its dated order route. Only the order list may have more pages."""
 
@@ -152,7 +163,7 @@ class KisBroker:
     diagnosis = staticmethod(penny.diagnosis)
 
     def __init__(self, ticker):
-        check(ticker == h.OCI, 'ticker')
+        check(ticker in NAMES, 'ticker')
         self.ticker = ticker
         self._api = penny.Broker()
         self.ids = self._api.ids
@@ -234,11 +245,15 @@ class KisBroker:
     def _account(self):
         check(h.inquiry_ids() == self.ids and self.ids, 'account_changed')
 
-    def holdings(self):
+    def balance(self):
+        """The answer about the whole account. Money that was lent stops everything."""
         self._account()
         body = penny.request('inquire-balance', h.inquire_balance, self._api.client, self.ids)
         check(isinstance(body['output1'], list) and len(body['output2']) == 1, 'balance')
         check(h.number(body['output2'][0]['tot_loan_amt']) == 0, 'loans')
+        return body
+
+    def held(self, body):
         rows = [r for r in body['output1'] if r['pdno'] == self.ticker]
         if not rows:
             return 0, 0
@@ -246,6 +261,13 @@ class KisBroker:
         qty, free = (h.number(rows[0][key]) for key in ('hldg_qty', 'ord_psbl_qty'))
         check(free <= qty, 'sellable')
         return qty, free
+
+    def holdings(self):
+        return self.held(self.balance())
+
+    def values(self):
+        """What the shares of each symbol in the account are worth."""
+        return {r['pdno']: h.number(r['evlu_amt']) for r in self.balance()['output1']}
 
     def funds(self, limit=None):
         self._account()

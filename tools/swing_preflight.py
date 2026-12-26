@@ -6,6 +6,7 @@ The eight checks of the plan map to these ids:
 6 loss_limit kill_switch / 7 alert sleep disk clock / 8 approval
 """
 import argparse
+import copy
 from datetime import datetime, timedelta
 import fcntl
 import os
@@ -20,7 +21,7 @@ import time
 from mi_service.dbv1.core import Store
 from mi_service.store import instant
 from tools import selected_paper as paper
-from tools.swing_events import CALENDAR
+from tools.swing_events import CALENDAR, reviewed
 from tools import swing_alert as alert
 from tools import swing_health as h
 from tools import swing_observation as observation
@@ -34,6 +35,10 @@ IDS = ('session', 'events', 'stock', 'daily_bar', 'preopen_data', 'broker_login'
        'disk', 'clock', 'approval', 'system_ready')
 EVENTS = CALENDAR['noBuyDates']
 EVENTS_REVIEWED = (CALENDAR['from'], CALENDAR['through'])
+# About the PC and the day, not about a stock. Asked once, for OCI, and copied to every other stock.
+COMMON = ('alert', 'sleep', 'disk', 'clock')
+PACKET = dict(flow='수급', kospi='코스피', kosdaq='코스닥', fred='미국 자료')      # blocks r5_packet.load() can do without
+NO_LOGIN = '한투에 접속하지 않아 확인하지 못했습니다.'
 MIN_FREE_GB = 5
 MAX_CLOCK_OFFSET = 2.0
 WINDOWS = '/mnt/c/Windows/System32/'
@@ -42,6 +47,7 @@ STANDBY, HIBERNATE = '29f6c1db-86da-48c5-9fdb-f2b67b1f44da', '9d7815a6-7ee4-497e
 
 class KisReader:
     """The only production broker client here. The transport refuses anything but OAuth and GET."""
+    ticker = OCI
 
     def __init__(self):
         self.ids = h.inquiry_ids()
@@ -52,6 +58,12 @@ class KisReader:
         self.client._opener = self.read_only(opener)
         self.client._request_interval = .35
         token(self.client)
+
+    def other(self, ticker):
+        """The same login for another stock."""
+        reader = copy.copy(self)
+        reader.ticker = ticker
+        return reader
 
     @staticmethod
     def read_only(opener):
@@ -77,13 +89,13 @@ class KisReader:
             return fn(*args)
 
     def restricted(self):
-        error = self.ask(h.snapshot, self.client, OCI, 'J')[2]
+        error = self.ask(h.snapshot, self.client, self.ticker, 'J')[2]
         if error and error['reason'] != 'restricted':
             raise ValueError('identity')
         return error is not None
 
     def holding(self):
-        rows = [r for r in self.ask(h.inquire_balance, self.client, self.ids)['output1'] if r['pdno'] == OCI]
+        rows = [r for r in self.ask(h.inquire_balance, self.client, self.ids)['output1'] if r['pdno'] == self.ticker]
         if not rows:
             return 0, None
         if len(rows) != 1 or not re.fullmatch(r'\d+(\.\d+)?', rows[0]['pchs_avg_pric']):
@@ -95,7 +107,7 @@ class KisReader:
         return binding(root, self) == arm['binding']
 
     def money(self):
-        return self.ask(inspect_equity, self.client, OCI)
+        return self.ask(inspect_equity, self.client, self.ticker)
 
     def open_orders(self, day):
         rows = self.ask(h.kis, self.client, 'trading/inquire-psbl-rvsecncl', 'TTTC0084R', dict(
@@ -108,11 +120,25 @@ class KisReader:
         def get(api, tr, **params):
             return self.ask(h.kis, self.client, 'trading/' + api, tr, dict(**self.ids, **params))
 
-        cancellable = sum(r['pdno'] == OCI and h.number(r['psbl_qty']) > 0 for r in rows)
-        resting = sum(o['remaining'] != 0 for o in daily_orders(get, OCI, day))     # None: could not be read
+        cancellable = sum(r['pdno'] == self.ticker and h.number(r['psbl_qty']) > 0 for r in rows)
+        resting = sum(o['remaining'] != 0 for o in daily_orders(get, self.ticker, day))     # None: could not be read
         if resting != cancellable:
             raise ValueError('order lists disagree')
         return resting
+
+
+class Login:
+    """The reader of one check of OCI, kept for the other stocks. None when nobody logged in."""
+    reader = None
+
+    def __call__(self):
+        self.reader = KisReader()
+        return self.reader
+
+
+def label(ticker):
+    from tools.swing_live_symbols import NAMES
+    return 'OCI' if ticker == OCI else NAMES[ticker]
 
 
 def need(value, kind):
@@ -210,7 +236,8 @@ def clock(at):
 def read_approval(folder, at):
     # The executor owns the complete private approval schema. No fallback for missing modules.
     from tools.swing_live_executor import approval
-    return approval(folder, at, OCI)
+    from tools.swing_live_symbols import ticker_of
+    return approval(folder, at, ticker_of(folder.parent))
 
 
 def system_ready(at, root, policy):
@@ -248,6 +275,7 @@ def check_prior_halts(root, record, state):
 
 def last_live(root, day, *, warnings=None):
     """Newest executor record that could have moved real money, or None if there has never been one."""
+    from tools.swing_live_symbols import ticker_of
     folders = [p for p in root.iterdir() if p.is_dir() and re.fullmatch(r'\d{4}-\d\d-\d\d', p.name) and p.name <= day]
     for folder in sorted(folders, reverse=True):
         try:
@@ -256,7 +284,7 @@ def last_live(root, day, *, warnings=None):
             if (folder/'events.jsonl').exists():
                 raise ValueError('status missing') from None
             continue
-        if data['version'] != 1 or data['date'] != folder.name or data['ticker'] != OCI or data['mode'] not in ('DRY_RUN', 'LIVE', 'HALTED'):
+        if data['version'] != 1 or data['date'] != folder.name or data['ticker'] != ticker_of(root) or data['mode'] not in ('DRY_RUN', 'LIVE', 'HALTED'):
             raise ValueError('status')
         from tools.swing_live_ledger import LIVE, PRACTICE, Ledger, Stopped, closed, finished_trial
         from tools.swing_live_policy import ONE_SHARE, R4
@@ -322,19 +350,19 @@ def last_live(root, day, *, warnings=None):
     return None
 
 
-def reconcile(holding, orders, record, day):
+def reconcile(holding, orders, record, day, ticker=OCI):
     qty, average = holding
     position = record['position'] if record else None
     expected = need(position['qty'], int) if position is not None else 0
     if qty != expected:
-        return False, '증권사의 OCI 보유 수량이 실행기 기록과 다릅니다.'
+        return False, f'증권사의 {label(ticker)} 보유 수량이 실행기 기록과 다릅니다.'
     if qty and abs(average-need(position['avg'], (int, float))) > average*.005:
-        return False, '증권사의 OCI 평균 매수가가 실행기 기록과 다릅니다.'
+        return False, f'증권사의 {label(ticker)} 평균 매수가가 실행기 기록과 다릅니다.'
     # Every order must be resolved before a fresh approval. Equal counts do not establish identity.
     if record and not isinstance(record['openOrders'], list):
         raise ValueError('orders')
     if orders or record and record['openOrders']:
-        return False, '증권사의 OCI 미체결 주문이 실행기 기록과 다릅니다.'
+        return False, f'증권사의 {label(ticker)} 미체결 주문이 실행기 기록과 다릅니다.'
     return True, '증권사 보유분과 미체결 주문이 실행기 기록과 같습니다.'
 
 
@@ -361,7 +389,8 @@ def loss_limit(record, day, arm):
 
 
 def kill_switch(root, day):
-    if os.path.lexists(root/'KILL'):
+    from tools.swing_live_approval import killed
+    if killed(root):
         return False, '비상 정지가 켜져 있습니다.'
     # lexists() also hides permission errors, so prove that the folder is readable.
     os.listdir(root)
@@ -375,11 +404,11 @@ def kill_switch(root, day):
     return True, '비상 정지가 꺼져 있습니다.'
 
 
-def anchor(previous, at):
+def anchor(previous, at, ticker=OCI):
     """R4 and R5 price the ladder from the last continuous minute (15:19) of the watchlist store, not the daily close."""
     store, cutoff = Store(h.watch.HOME/'market'), instant(at.isoformat())
     session = store.cal.session(previous)
-    bars = paper.history(store, OCI, [session], cutoff)[previous]
+    bars = paper.history(store, ticker, [session], cutoff)[previous]
     if paper.validate_span(bars, labels(session, cutoff)):
         raise ValueError('minute gaps')
     return bars[-1][4]
@@ -416,10 +445,10 @@ def preopen_data(day):
     return True, '오늘 장전 자료를 모두 수집하고 검증했습니다.'
 
 
-def r5_decision(day, at, price, name='R5'):
+def r5_decision(day, at, price, name='R5', ticker=OCI):
     from tools.swing_live_r5 import saved
     try:
-        plan = saved(OCI, day)
+        plan = saved(ticker, day)
     except (KeyError, TypeError, ValueError):
         return False, f'{name}의 오늘 계획이 유효하지 않습니다.'
     if plan is None or instant(plan['completed']) > instant(at.isoformat()):
@@ -431,9 +460,25 @@ def r5_decision(day, at, price, name='R5'):
     return True, f'{name}의 오늘 계획이 유효합니다.'+(' 오늘은 신규 매수를 쉽니다.' if plan['status'] != 'ALLOW' else '')
 
 
-def ai_decision(day, at, price, policy=None):
+def packet_data(ticker, day, at):
+    """The issuer records belong to R4. Another stock needs what its own morning session was given today."""
+    from tools.swing_live_r5 import path
+    try:
+        status = alert.read(path(ticker, day).parent/'packet-status.json')
+    except FileNotFoundError:
+        return None, '오늘 아침 AI에게 준 자료의 기록이 없습니다.'
+    written = datetime.fromisoformat(status['at']).astimezone(h.KST)
+    if written.date().isoformat() != day or written > at:
+        return None, '아침 AI에게 준 자료의 기록이 오늘 것이 아닙니다.'
+    gone = [PACKET[block.partition(':')[0]] for block in status['missing']]
+    return True, '오늘 아침 AI에게 준 자료가 있습니다.'+(f" 빠진 참고 자료: {', '.join(gone)}." if gone else '')
+
+
+def ai_decision(day, at, price, policy=None, ticker=OCI):
     if policy in ('r5', 'r6', 'r7'):
-        return r5_decision(day, at, price, policy.upper())
+        return r5_decision(day, at, price, policy.upper(), ticker)
+    if ticker != OCI:
+        return False, f'{label(ticker)} 종목은 R5, R6, R7로만 매매합니다.'
     state = observation.plan(h.watch.HOME, h.PAPER, OCI, day, at, set())['state']
     if state in ('WAIT', 'UNKNOWN'):
         return None, '오늘 AI 판단 기록이 없습니다.'
@@ -449,12 +494,20 @@ def ai_decision(day, at, price, policy=None):
     return True, 'AI 판단이 오늘 것이고 유효합니다.'
 
 
-def evaluate(at, connect, root):
-    """Run every check. One failure never hides another, and an error is unknown, not a pass."""
+def evaluate(at, connect, root, ticker=OCI, shared=()):
+    """Run every check. One failure never hides another, and an error is unknown, not a pass.
+
+    `shared` are the finished rows of OCI in a check of another stock.
+    """
     from tools.swing_live_ledger import Stopped
     day, rows, known, started = at.date().isoformat(), {}, {}, time.monotonic()
 
+    copied = {row['id']: row for row in shared if row['id'] in COMMON}
+
     def check(key, fn):
+        if key in copied:
+            rows[key] = copied[key]
+            return
         try:
             ok, reason = fn()
         except (h.KISHTTPError, h.BrokerRejected) as exc:
@@ -470,7 +523,7 @@ def evaluate(at, connect, root):
         arm = known['arm'] = read_approval(root/day, at)
         if not arm:
             return False, '사용자의 유효한 당일 실행 승인이 없습니다.'
-        if (datetime.fromisoformat(arm['at']) > at or arm['date'] != day or arm['ticker'] != OCI
+        if (datetime.fromisoformat(arm['at']) > at or arm['date'] != day or arm['ticker'] != ticker
                 or arm['cash'] + arm['qty']*arm['price'] != arm['capitalCap']):
             return False, '승인 시각, 종목 또는 승인 금액 확인에 실패했습니다.'
         return True, '사용자의 당일 실행 승인이 있습니다.'
@@ -505,11 +558,17 @@ def evaluate(at, connect, root):
         return True, f"오늘 거래 시간은 {today['open']}~{today['close']}입니다."
 
     def events():
-        if day in EVENTS:
+        dates = EVENTS
+        if ticker != OCI:
+            own = reviewed(ticker)
+            if not own or not max(own['from'], EVENTS_REVIEWED[0]) <= day <= min(own['through'], EVENTS_REVIEWED[1]):
+                return None, '이 종목의 배당락일과 행사 일정을 아직 확인하지 않았습니다.'
+            dates = {**own['noBuyDates'], **EVENTS}
+        if day in dates:
             arm = known.get('arm')
             if arm and arm['qty'] > 0 and arm['policy'] in ('r4', 'r5', 'r6', 'r7') and day in arm['noBuyDates']:
-                return True, EVENTS[day]+' 보유분 관리만 허용합니다.'
-            return False, EVENTS[day]+' 신규 매수를 중지합니다.'
+                return True, dates[day]+' 보유분 관리만 허용합니다.'
+            return False, dates[day]+' 신규 매수를 중지합니다.'
         if not EVENTS_REVIEWED[0] <= day <= EVENTS_REVIEWED[1]:
             return None, '이 날짜의 배당락과 행사 일정을 아직 확인하지 않았습니다.'
         return True, '확인한 일정에 배당락이나 신규 매수 금지일이 없습니다.'
@@ -517,37 +576,39 @@ def evaluate(at, connect, root):
     def daily_bar():
         if 'session' not in known:
             return None, '거래일을 확인하지 못해 전일 시세를 검사하지 않았습니다.'
-        bar = h.quality(OCI, known['previous'], at, known['session'])
+        bar = h.quality(ticker, known['previous'], at, known['session'])
         if bar['state'] != 'ok':
             return False, '전일 일봉이 없거나 마감 확인, 최신 동기화를 통과하지 못했습니다.'
         if bar['values']['day'] != known['previous'] or need(bar['values']['price'], (float, int)) <= 0:
             raise ValueError('bar')
-        known['anchor'] = anchor(known['previous'], at)
+        known['anchor'] = anchor(known['previous'], at, ticker)
         return True, '전일 일봉과 매수 기준가를 내는 전일 분봉이 모두 정상입니다.'
 
     check('session', session)
     check('events', events)
     check('daily_bar', daily_bar)
-    check('preopen_data', lambda: preopen_data(day))
+    check('preopen_data', lambda: preopen_data(day) if ticker == OCI else packet_data(ticker, day, at))
     check('ai_decision', lambda: ai_decision(day, at, known.get('anchor'),
-                                              (known.get('arm') or {}).get('policy')))
+                                              (known.get('arm') or {}).get('policy'), ticker))
 
     def login():
         if 'session' not in known:
             return None, '거래일이 아니거나 확인되지 않아 증권사에 접속하지 않았습니다.'
         broker = connect()
         if broker is None:
+            if ticker != OCI:
+                return None, NO_LOGIN
             raise ValueError('broker')
         known['broker'] = broker
         return True, '한투 로그인이 정상입니다.'
 
     def asked(fn):
-        return lambda: fn(known['broker']) if 'broker' in known else (None, '한투에 접속하지 않아 확인하지 못했습니다.')
+        return lambda: fn(known['broker']) if 'broker' in known else (None, NO_LOGIN)
 
     def stock(broker):
         if need(broker.restricted(), bool):
-            return False, 'OCI가 거래정지, 관리종목 또는 투자경고 대상입니다.'
-        return True, 'OCI에 거래정지나 투자경고가 없습니다.'
+            return False, f"{'OCI가' if ticker == OCI else label(ticker)+' 종목이'} 거래정지, 관리종목 또는 투자경고 대상입니다."
+        return True, f"{'OCI에' if ticker == OCI else label(ticker)+' 종목에'} 거래정지나 투자경고가 없습니다."
 
     def balance(broker):
         qty, average = broker.holding()
@@ -600,7 +661,7 @@ def evaluate(at, connect, root):
             return None, '증권사 잔고나 미체결을 조회하지 못해 비교하지 못했습니다.'
         warnings = []
         record = last_live(root, day, warnings=warnings)
-        ok, reason = reconcile(known['holding'], known['orders'], record, day)
+        ok, reason = reconcile(known['holding'], known['orders'], record, day, ticker)
         return ok, ' '.join([reason, *warnings])
 
     def alerts():
@@ -637,7 +698,7 @@ def report(at, checks):
 
 
 def decision(at, root=None):
-    """Read today's saved decision. Anything but a complete GO written today is NO_GO."""
+    """Read today's saved decision of the stock whose folder this is. Anything but a complete GO written today is NO_GO."""
     day = at.date().isoformat()
     try:
         folder = (root or alert.LIVE)/day
@@ -658,19 +719,35 @@ def decision(at, root=None):
     return 'NO_GO'
 
 
-def run(at, connect=KisReader, sender=None):
-    root = alert.LIVE
+def saved_check(root, at, work):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = root/at.date().isoformat()/'preflight.json'
     with (root/'preflight.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         # Replace any earlier GO first. An interrupted run then leaves NO_GO behind.
         save(path, report(at, [dict(id=key, ok=None, reason='점검이 끝나지 않았습니다.') for key in IDS]))
-        if alert.channel() is None and date_is_open(at):
-            alert.test(at, sender)
-        result = report(at, evaluate(at, connect, root))
+        result = report(at, work())
         save(path, result)
     return result
+
+
+def run(at, connect=KisReader, sender=None):
+    """The check of OCI."""
+    def work():
+        if alert.channel() is None and date_is_open(at):
+            alert.test(at, sender)
+        return evaluate(at, connect, alert.LIVE)
+    return saved_check(alert.LIVE, at, work)
+
+
+def run_other(ticker, at, reader, shared):
+    """The check of another live stock with the login and the finished rows of the last check of OCI.
+
+    `reader` is None when that login failed. Nobody logs in a second time.
+    """
+    from tools.swing_live_symbols import config
+    root = config(ticker, alert.LIVE).root
+    return saved_check(root, at, lambda: evaluate(at, lambda: reader and reader.other(ticker), root, ticker, shared))
 
 
 def date_is_open(at):

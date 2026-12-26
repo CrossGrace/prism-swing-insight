@@ -795,6 +795,14 @@ def test_storage_proves_single_previous_minute_gap(monkeypatch):
     assert 'minuteGapSymbol' not in h.storage(sample())['values']
 
 
+def test_storage_asks_for_the_ledger_of_every_live_stock(monkeypatch):
+    data = dict(integrity=True, foreignKeys=True, uniqueRevisions=True, calendarCovers=True,
+                checksumVerified=True, backup='20261221-070000', storage='CHECK', symbols={})
+    monkeypatch.setattr(h.watch, 'audit', lambda at: data)
+    monkeypatch.setattr(h.watch, 'ledger_missing', lambda name: name == '20261221-070000')
+    assert (h.storage(sample())['state'], h.storage(sample())['reason']) == ('error', 'backup')
+
+
 def test_recheck_preserves_first_observation(monkeypatch):
     from types import SimpleNamespace
     at = sample(time='08:05')

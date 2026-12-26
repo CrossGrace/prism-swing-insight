@@ -27,13 +27,16 @@ from mi_service.store import KST, digest, encode, require
 from tools import swing_health as h
 from tools import pointb_local, swing_live_r5, swing_live_r6, swing_live_r7
 from tools.pointb_local import save
-from tools.swing_live_approval import (SHARES, STANDING, active_since, approve, interactive, invalidate, private, publish_authority, revoke,
-                                       share_of, standing)
+from tools.swing_live_approval import (SHARES, STANDING, active_since, approve, interactive, invalidate, killed, private, publish_authority,
+                                       revoke, rules, share_of, standing)
 from tools.swing_live_broker import NotSubmitted, PracticeBroker
 from tools.swing_live_ledger import (BUY, LIVE, PRACTICE, SELL, Ledger, State, Stopped, apply, books, control, exposed,
                                      finished_trial, previous, read_lines)
 from tools.swing_live_policy import ONE_SHARE, R4, Config, engine, minutes, stored_decision
 from tools.swing_live_r6 import MORNING, R5, R6, R7, SIXTH, book as book_of
+from tools.swing_live_symbols import (NAMES, allotted, base_of, config, history, main_root, missing, own_days,
+                                      taking_part)
+from tools.swing_services.units import SLOTS
 
 LADDERS = (R4, *MORNING)        # policies that trade the whole account under a standing approval
 HALTS = dict(KILL_SWITCH='비상 정지 파일이 있습니다.', TOTAL_LOSS='누적 손실 한도에 도달했습니다.',
@@ -111,7 +114,9 @@ def approval(folder, now, ticker):
                 and a['qty'] >= 0 and a['cash'] >= 0 and a['price'] > 0
                 and a['capitalCap'] == a['cash'] + a['qty']*a['price'] > 0
                 and type(a['reapproved']) is bool and re.fullmatch('[a-f0-9]{64}', a['binding'])
-                and isinstance(a['noBuyDates'], list) and set(Config.no_buy_dates) <= set(a['noBuyDates']))
+                and isinstance(a['noBuyDates'], list)
+                and ('accountBase' not in a or type(a['accountBase']) is int and a['accountBase'] > 0)
+                and set(Config.no_buy_dates) | own_days(ticker) <= set(a['noBuyDates']))
         pct = a['emergencyStopPct']
         require(pct is None or type(pct) in (float, int) and 0 < pct < 30)
         active_since(folder.parent, now, a['at'])
@@ -150,8 +155,9 @@ def system_ready(now, root, policy, *, proof=None):
     incomplete round trip still disqualifies.
 
     R5, R6 and R7 send, fill, reconcile and exit through the same code, so they need the evidence R4 needed. Their own rules
-    have no trial. Their approval texts say so.
+    have no trial. Their approval texts say so. The trials proved the program, so those of OCI count for every stock.
     """
+    root = main_root(root)
     policy = R4 if policy in MORNING else policy
     try:
         if proof is None:
@@ -351,6 +357,7 @@ class Executor:
     absent = None       # since when, and in how many complete checks in a row, an unanswered order left no trace
     unclear = None      # since when the records contradict each other about an unanswered order
     foreign = False     # an order that this program did not send rests at the broker, or cannot be read
+    batch = None        # how many buys one step may send. None is all of them
 
     def __init__(self, cfg, mode, broker, *, clock, calendar=h.calendar_info, decide=stored_decision, practice=None, alert=None):
         self.cfg, self.mode, self.broker, self.clock = cfg, mode, broker, clock
@@ -690,7 +697,7 @@ class Executor:
         minute = now.hour*60+now.minute
         return (now.date().isoformat() == self.day and self.opened <= minute < self.close
                 and (side != BUY or minute <= self.last)
-                and not os.path.lexists(self.cfg.root/'KILL')
+                and not killed(self.cfg.root)
                 and (q is not None
                      and (side == SELL or self.order_quote_fresh(q, now)
                           and (self.order_quote is None or self.order_quote_fresh(self.order_quote, now)))
@@ -745,6 +752,17 @@ class Executor:
             count += 1
         return count
 
+    def stored(self, now):
+        """The last continuous price of the day before, from the local store. Any problem raises."""
+        previous_day = self.calendar(now)[0]
+        data = pointb_local.prices(self.day, local_previous=previous_day)
+        day, bars = data['sessions'][-1]
+        require(data['ticker'] == self.cfg.ticker and day == previous_day)
+        from swing_insight.minute_simulator import continuous_session_last_minute
+        closing = self.calendar(datetime.fromisoformat(day).replace(tzinfo=KST))[1]['close']
+        require(bars[-1][0] == continuous_session_last_minute(closing.replace(':','')+'00'))
+        return bars[-1][4]
+
     def begin(self, now, minute):
         if self.s.session:
             return True
@@ -783,14 +801,7 @@ class Executor:
         if old.qty and (self.policy in MORNING or not known):
             self.row = None
             try:
-                previous_day = self.calendar(now)[0]
-                data = pointb_local.prices(self.day, local_previous=previous_day)
-                day, bars = data['sessions'][-1]
-                require(data['ticker'] == self.cfg.ticker and day == previous_day)
-                from swing_insight.minute_simulator import continuous_session_last_minute
-                closing = self.calendar(datetime.fromisoformat(day).replace(tzinfo=KST))[1]['close']
-                require(bars[-1][0] == continuous_session_last_minute(closing.replace(':','')+'00'))
-                stored = bars[-1][4]
+                stored = self.stored(now)
                 require(type(stored) in (int, float) and 0 < stored < 2**53 and int(stored) == stored)
                 if known and prior == stored:
                     self.row = planned
@@ -818,8 +829,10 @@ class Executor:
         cash = arm['cash'] if arm else old.cash if managing else max(0, cap-(p['qty']*prior if p else 0))
         probe = State(session=costs, position=p)
         opening = old.realized+probe.worth(prior)
-        fresh = 'TOTAL' in old.hits and not old.qty and arm is not None and arm['reapproved']
+        # The total limit can have been reached by all stocks together while this one had no session.
+        fresh = (not old.qty and arm is not None and arm['reapproved'] and ('TOTAL' in old.hits or 'accountBase' in arm))
         first = old.session is None or fresh
+        shared = arm and arm.get('accountBase') or (None if first else old.session.get('accountBase'))
         if self.mode == PRACTICE:
             self.broker.begin(cash)
         stop = old.halt['reason'] if old.halt and self.mode == LIVE else None
@@ -836,6 +849,7 @@ class Executor:
                         emergencyStopPct=(old.session['emergencyStopPct'] if managing else
                                           arm['emergencyStopPct'] if arm else self.cfg.emergency_stop_pct),
                         noBuyDates=arm['noBuyDates'] if arm else list(self.cfg.no_buy_dates),
+                        **(dict(accountBase=shared) if shared else {}),
                         **(dict(aboveAverage=self.above_average(now)) if self.policy == R6 else {}),
                         **(dict(key=self.row['key'] if self.row else None) if self.policy in MORNING else {}), **costs)
         if stop:
@@ -1005,13 +1019,20 @@ class Executor:
                     total=None if total is None else total-s.session['totalFrom'],
                     day=None if None in (total, opening) else total-opening)
 
+    def total_base(self, session):
+        """The amount whose tenth is the total loss limit."""
+        return base_of(session)
+
+    def lost(self, total):
+        """Whether the total limit is reached. `total` is the result of this stock, None without a price."""
+        return total is not None and total <= -self.total_base(self.s.session)*self.cfg.total_loss_pct/100
+
     def watch(self, q):
         s, cfg = self.s, self.cfg
-        if os.path.lexists(cfg.root/'KILL'):
+        if killed(cfg.root):
             self.halt('KILL_SWITCH')
         money = self.pnl(self.mark(q, self.clock()))
-        if money['total'] is not None and 'TOTAL' not in s.hits and (
-                money['total'] <= -s.session['baseCap']*cfg.total_loss_pct/100):
+        if 'TOTAL' not in s.hits and self.lost(money['total']):
             self.ledger.log('limit', hit='TOTAL')
         if self.mode == LIVE and 'TOTAL' in s.hits and not s.halt:
             try:
@@ -1125,7 +1146,7 @@ class Executor:
         if power is None:
             self.after[BUY] = now+timedelta(seconds=10)
             return
-        for b, need in todo:
+        for b, need in todo[:self.batch]:
             unit = b['limit']*(1+s.session['fee'])
             qty = min(need, int(max(0, min(power, s.cash-s.reserved()))//unit))
             sent = qty and self.send(BUY, b['stage'], b['limit'], qty)
@@ -1344,7 +1365,7 @@ class Executor:
         cap = self.s.session and self.s.session['capitalCap']
         p, lv = s.position, self.levels(s) if s.position else None
         stops = [x for x in (lv['stop'], lv['emergency']) if x] if lv else []
-        base = s.session and s.session['baseCap']
+        base = s.session and self.total_base(s.session)
         label = '[연습] ' if self.mode == PRACTICE else ''
         save(self.folder/'status.json', dict(
             version=1, date=self.day, at=now.isoformat(), mode='HALTED' if halt else self.mode,
@@ -1371,7 +1392,7 @@ class Executor:
         if now.date().isoformat() != self.day:
             return True
         minute = now.hour*60+now.minute
-        if self.mode == LIVE and os.path.lexists(self.cfg.root/'KILL') and not self.s.session:
+        if self.mode == LIVE and killed(self.cfg.root) and not self.s.session:
             invalidate(self.cfg.root, now, 'KILL_SWITCH')
         self.look(now)
         if self.begin(now, minute) and not self.s.ended:
@@ -1469,13 +1490,54 @@ def retryable_inquiry(exc):
             or type(exc) is ValueError and exc.args in (('KIS_TRANSPORT_FAILED',), ('KIS_INVALID_JSON_RESPONSE',)))
 
 
-def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, action='arm', share=100):
+def part_of(cfg, now, clock):
+    """The percent of the account that the valid standing approval of a stock gives it. None if its records are damaged."""
+    try:
+        given = replace(cfg, policy=standing_policy(cfg.root, clock))
+        return share_of(standing(given, now))
+    except Stopped:
+        return None
+    except (OSError, TypeError, ValueError, KeyError):
+        return 0
+
+
+def group_base(cfg, state, whole, day, now, clock):
+    """The base of the one total limit of all stocks, and when that limit was reached without this stock's own record.
+
+    A stock keeps its base. A new one joins the others. After the limit was reached the account value starts anew.
+    """
+    own, reached, bases, damaged = state.session and base_of(state.session), history(cfg.root, clock)[1], [], False
+    for other in (config(ticker, main_root(cfg.root)) for ticker in NAMES if ticker != cfg.ticker):
+        today = approval(other.root/day, now, other.ticker) or {}
+        try:
+            last, over = history(other.root, clock)
+        except Stopped:
+            damaged = True
+            continue
+        for base, at in over.items():
+            reached[base] = max(at, reached.get(base, at), key=datetime.fromisoformat)
+        bases += [today.get('accountBase'), last and base_of(last.session), today.get('capitalCap')]
+    ended = None if 'TOTAL' in state.hits else reached.get(own)
+    if own and own not in reached:
+        return own, None
+    if damaged:
+        raise SystemExit('다른 종목의 거래 기록을 읽지 못해 누적 손실 한도의 기준을 정하지 못했습니다. 승인하지 않았습니다.')
+    base = next((b for b in bases if b and b not in reached), whole)
+    while base in reached:      # the same amount as before must not look like the limit that is over
+        base -= 1
+    return base, ended
+
+
+def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, action='arm', share=100, others=()):
     """Interactive approval, or a daily cash snapshot under an existing standing approval.
+
+    `others` are the other stocks that take part in live trading.
 
     While the market is closed, `approve` is checked and given for the next session. The others are refused.
     """
     require(action in ('arm', 'approve', 'prepare') and (action == 'arm' or policy in LADDERS))
     require(share == 100 or action == 'approve')        # the daily preparation reads it from the approval
+    require(cfg.ticker == h.OCI or policy in MORNING)
     if action != 'prepare':
         interactive()
     now = clock()
@@ -1493,11 +1555,28 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
     book = book_of(LIVE, policy)
     tested = policy == R4 and action != 'prepare' and finished_trial(cfg.root/day, clock)
     path = cfg.root/day/(AFTER_TRIAL if tested else 'arm.json')
-    if os.path.lexists(cfg.root/'KILL'):
+    if killed(cfg.root):
         invalidate(cfg.root, now, 'KILL_SWITCH')
         raise SystemExit('비상 정지 상태입니다.')
     if system_ready(now, cfg.root, policy) is not True:
         raise SystemExit('시스템 정상 확인이 필요합니다.')
+    parts = {other.ticker: part_of(other, now, clock) for other in others}
+    if action != 'prepare':
+        if None in parts.values():
+            raise SystemExit('다른 종목의 거래 기록을 읽지 못해 비중을 확인하지 못했습니다. 승인하지 않았습니다.')
+        given = {**{NAMES[t]: part for t, part in parts.items() if part}, cfg.name: share}
+        if sum(given.values()) > 100:
+            most = max(parts, key=parts.get)
+            raise SystemExit(' + '.join(f'{name} {part}%' for name, part in given.items())+f' = {sum(given.values())}%입니다. '
+                             f'먼저 {NAMES[most]}의 비중을 줄여 다시 승인해 주십시오.')
+        if cfg.ticker != h.OCI:
+            try:
+                rules(cfg, share)
+            except FileNotFoundError:
+                raise SystemExit('이 종목의 아침 준비 프로그램이 아직 없어 승인할 수 없습니다.') from None
+            if needed := missing(cfg.ticker, now, day):
+                raise SystemExit('\n- '.join([f'{cfg.name}에 아직 없는 것이 있어 승인할 수 없습니다.', *needed]))
+            cfg.root.mkdir(mode=0o700, parents=True, exist_ok=True)
     if any(e['book'].startswith(LIVE) and not (tested and e['book'] == f'{LIVE}/{ONE_SHARE}')
            for e in Ledger(path.parent, book, clock).events):
         raise SystemExit('오늘 실전 기록이 이미 있습니다. 재승인할 수 없습니다.')
@@ -1524,6 +1603,7 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
             require(not state.open() or action == 'prepare' and expired(old, broker.orders(state.session['date'])))
             funds = broker.funds()
             held = broker.holdings()[0]
+            values = broker.values() if others else {}
         except (OSError, ValueError) as exc:
             if action == 'prepare' and retryable_inquiry(exc):
                 return os.EX_TEMPFAIL
@@ -1537,16 +1617,27 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
         raise SystemExit('증권사 보유 수량과 내부 기록이 다릅니다. 증권사 화면과 원장을 확인해 주십시오.')
     value = held*funds['price']
     cash = capital['limit']
-    whole = cash+value
+    whole = cash+value+sum(values.get(other.ticker, 0) for other in others)
     share = share_of(consent) if consent else share
-    if share != 100:        # Shares count first and are never sold for it. More of them than the share: no cash to buy with.
-        cash = max(0, min(cash, whole*share//100-value))
+    # Shares count first and are never sold for the share. More of them than the share: no cash to buy with.
+    cash = allotted(cash, value, share, [
+        (parts[other.ticker] or 0, values.get(other.ticker, 0), (approval(other.root/day, now, other.ticker) or {}).get('cash'))
+        for other in others])
     cap = cash+value
     if cap <= 0:
-        raise SystemExit('주문할 수 있는 현금이 없습니다.')
+        raise SystemExit('주문할 수 있는 현금이 없습니다.'+(
+            ' 다른 종목의 보유분이나 오늘 금액이 계좌의 돈을 모두 쓰고 있습니다. 그 종목을 팔아 현금이 생긴 뒤에 다시 승인해 주십시오.'
+            if others and action == 'approve' and whole > 0 else ''))
     again = 'TOTAL' in state.hits
     if state.halt:
         raise SystemExit('이전 정지 기록을 먼저 대조하고 확인해야 합니다.')
+    base = None
+    if others:
+        base, ended = group_base(cfg, state, whole, day, now, clock)
+        if ended and consent and datetime.fromisoformat(consent['at']) <= datetime.fromisoformat(ended):
+            invalidate(cfg.root, now, 'TOTAL_LOSS')
+            raise SystemExit('모든 종목을 합친 누적 손실이 한도에 도달해 상시 승인을 해제했습니다.')
+        again = again or bool(ended)
     if again and (held or consent and not consent['reapproved']):
         raise SystemExit('누적 손실 이후 청산과 사용자 재승인이 필요합니다.')
     if consent:
@@ -1555,8 +1646,8 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
         # Do not let a pre-open inquiry cross the opening auction.
         if stamp.date() != now.date() or now.hour*60+now.minute < minutes(session)[0] <= stamp.hour*60+stamp.minute:
             raise SystemExit('장전 준비 시간이 지났습니다.')
-        return freeze(cfg, path, stamp, account, policy, cash, held, funds['price'], again, consent)
-    base = state.session['baseCap'] if state.session and not again else cap
+        return freeze(cfg, path, stamp, account, policy, cash, held, funds['price'], again, consent, base)
+    limit = base if others else base_of(state.session) if state.session and not again else cap
     print(f'적용 {day}(다음 거래일)부터 · 종목 {cfg.name}({cfg.ticker})' if ahead else f'날짜 {day} · 종목 {cfg.name}({cfg.ticker})')
     print('방식 '+({R4: 'R4 분할 매수', R5: 'R5 매일 아침 AI가 정하는 분할 매수',
                     R6: 'R6 매일 아침 AI가 정하는 다섯 번 분할 매수',
@@ -1564,20 +1655,27 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
     amount = f'{"지금 계좌로 계산한" if ahead else "오늘"} 기준 금액 {cap:,}원'
     if share == 100:
         print(f'{amount} = 미수 없는 현금 {cash:,}원 + 보유 {held}주 평가 {value:,}원')
+    elif cap < whole*share//100:        # only with other stocks
+        print(f'{amount} (계좌 평가금 {whole:,}원의 {share}%보다 적습니다. 다른 종목이 쓰고 있어 현금이 모자랍니다)')
     else:
         print(f'{amount} = 계좌 평가금 {whole:,}원의 {share}%' if value <= whole*share//100 else
               f'{amount} = 보유분 평가액 (계좌 평가금 {whole:,}원의 {share}%보다 많아 새로 사지 않습니다)')
     if ahead:
         fixed = minutes(session)[0]-14      # START['preflight'] in tools/swing_session.py
         print(f'실제 금액은 그날 아침 {fixed//60:02}:{fixed%60:02}에 계좌를 다시 읽어 정합니다. 그 전에 계좌의 돈이 바뀌면 금액도 바뀝니다.')
+    if others:
+        print('종목별 비중: '+', '.join(f'{name} {part}%' for name, part in given.items())
+              + (f'. 나머지 {100-sum(given.values())}%는 새로 쓰지 않습니다.' if sum(given.values()) < 100 else ''))
+        print(f'계좌 평가금 {whole:,}원에는 모든 실전 종목의 보유분이 들어 있습니다.')
     if share != 100:
         print(f'나눔: 쓸 현금 {cash:,}원 + 보유 {held}주 평가 {value:,}원')
-        if state.session and not again:
+        if state.session and not again and not others:
             print('누적 손실 한도의 기준은 처음 시작한 날의 금액이고, 비중을 줄여도 바뀌지 않습니다.')
         print('한 단계의 돈이 한 주 값보다 적으면 그 단계와 그 아래 단계는 그날 사지 않습니다. '
               f"지금 한 주는 기준 금액의 {funds['price']*100/cap:.1f}%입니다.")
     print(f'하루 손실 한도 {cap*cfg.day_loss_pct//100:,}원 (−{cfg.day_loss_pct}%): 신규 매수를 멈춥니다.')
-    print(f'누적 손실 한도 {base*cfg.total_loss_pct//100:,}원 (−{cfg.total_loss_pct}%): 신규 매수를 중단하고 보유분 청산을 시도합니다.')
+    print(f'누적 손실 한도 {limit*cfg.total_loss_pct//100:,}원 (−{cfg.total_loss_pct}%): '
+          + ('모든 실전 종목의 손익을 합쳐 셉니다. 닿으면 모든 종목의 ' if others else '')+'신규 매수를 중단하고 보유분 청산을 시도합니다.')
     print('비상 손절 '+(f'평균 매수가 −{cfg.emergency_stop_pct}%' if cfg.emergency_stop_pct else
                     '사용 안 함 (여섯 번째 가격에 닿으면 모두 파는 규칙은 따로 있습니다)' if policy in SIXTH else '사용 안 함 (6회 매수 전에는 손절이 없습니다)'))
     if day in cfg.no_buy_dates:
@@ -1585,7 +1683,10 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
     if again:
         print(f'누적 손실 한도에 도달해 끝난 기록이 있습니다. 승인하면 {"첫 거래일의" if ahead else "오늘"} 금액으로 한도를 새로 계산합니다.')
     if action == 'approve':
-        return approve(cfg, account, clock, again, ask, share, frozen=frozen, starts=day if ahead else None)
+        if cfg.ticker != h.OCI and not ahead and f'{now:%H:%M}' >= SLOTS['r5'] and not has_plan(cfg.ticker, day):
+            print('오늘 아침 AI 판단이 없어 다음 거래일부터 삽니다.')
+        return approve(cfg, account, clock, again, ask, share, frozen=frozen, starts=day if ahead else None,
+                       several=bool(others))
     if policy == R4:
         print('현금 기준 배분의 수익성 검증 근거는 부족합니다.')
     phrase = f'{day} {cfg.ticker} {cap}'+(' 재승인' if again else '')
@@ -1593,7 +1694,7 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
         raise SystemExit('승인하지 않았습니다.')
     if clock().date() != now.date() or clock().hour*60+clock().minute >= minutes(session)[1]:
         raise SystemExit('승인 시간이 지났습니다.')
-    freeze(cfg, path, clock(), account, policy, cash, held, funds['price'], again)
+    freeze(cfg, path, clock(), account, policy, cash, held, funds['price'], again, base=base)
 
 
 def standing_policy(root, clock):
@@ -1609,11 +1710,12 @@ def standing_policy(root, clock):
         raise ValueError('STANDING') from None      # which one was given last is unknown, so neither is used
 
 
-def freeze(cfg, path, now, account, policy, cash, held, price, again, consent=None):
-    require(path.parent.name == now.date().isoformat() and not os.path.lexists(cfg.root/'KILL'))
+def freeze(cfg, path, now, account, policy, cash, held, price, again, consent=None, base=None):
+    require(path.parent.name == now.date().isoformat() and not killed(cfg.root))
     snapshot = dict(version=1, date=path.parent.name, at=now.isoformat(), ticker=cfg.ticker, policy=policy,
                     capitalCap=cash+held*price, cash=cash, qty=held, price=price, binding=account,
-                    reapproved=again, noBuyDates=list(cfg.no_buy_dates), emergencyStopPct=cfg.emergency_stop_pct)
+                    reapproved=again, noBuyDates=list(cfg.no_buy_dates), emergencyStopPct=cfg.emergency_stop_pct,
+                    **(dict(accountBase=base) if base else {}))
     share = share_of(consent) if consent else 100
     if consent:
         snapshot.update(version=2, standing=digest(consent), **({} if share == 100 else dict(share=share)))
@@ -1643,7 +1745,7 @@ def halted(cfg, clock):
 
 
 def reviewable(cfg, broker, ledger, day, clock):
-    require(not os.path.lexists(cfg.root/'KILL') and not exposed(cfg.root, day, clock, but=ledger.book))
+    require(not killed(cfg.root) and not exposed(cfg.root, day, clock, but=ledger.book))
     require(binding(cfg.root, broker) == ledger.state.session['binding'])
     at = clock()
     require(at.date().isoformat() == day)
@@ -1774,6 +1876,37 @@ def practice_executor(cfg, amount, clock, **options):
     return ex
 
 
+def preparable(cfg, clock):
+    """The config with the policy of the standing approval that the daily preparation follows."""
+    try:
+        cfg = replace(cfg, policy=standing_policy(cfg.root, clock))
+    except ValueError:
+        raise SystemExit('상시 승인 파일을 읽지 못했습니다. 신규 매수를 준비하지 않습니다.') from None
+    if not os.path.lexists(cfg.root/STANDING[cfg.policy]):
+        raise SystemExit('상시 승인이 없습니다.')
+    try:
+        standing(cfg, clock())
+    except (OSError, ValueError, KeyError, TypeError):
+        invalidate(cfg.root, clock(), 'CONFIG_OR_REVOKED')
+        raise SystemExit('상시 승인이 유효하지 않습니다.') from None
+    return cfg
+
+
+def has_plan(ticker, day):
+    """Whether the morning session of this day left a valid plan."""
+    try:
+        return bool(swing_live_r5.saved(ticker, day))
+    except (OSError, KeyError, TypeError, ValueError):
+        return False
+
+
+def symbol(text):
+    ticker = next((t for t, name in NAMES.items() if text in (t, name)), None)
+    if ticker is None:
+        raise argparse.ArgumentTypeError('실전 매매를 할 수 있는 종목은 '+', '.join(NAMES.values())+'입니다.')
+    return ticker
+
+
 NO_LOGIN = '증권사에 연결하지 못했습니다. 바꾼 것은 없습니다. 1분 뒤 같은 명령을 다시 실행해 주십시오.'
 
 
@@ -1797,10 +1930,9 @@ def main(argv=None):
     run.add_argument('--live', action='store_true')
     run.add_argument('--practice-amount', type=int)
     arm.add_argument('--one-share-test', action='store_true')
-    sub.add_parser('revoke')
-    for name in ('acknowledge', 'manual'):
-        sub.add_parser(name)
     allow = sub.add_parser('approve')
+    for p in (allow, *(sub.add_parser(name) for name in ('revoke', 'acknowledge', 'manual'))):
+        p.add_argument('--symbol', type=symbol, default=h.OCI, help='종목 번호나 이름입니다. 기본은 OCI홀딩스입니다.')
     allow.add_argument('--policy', choices=LADDERS, default=R4)
     allow.add_argument('--share', type=int, default=100, metavar='N', help='계좌의 몇 %%만 쓸지 정합니다. 10~100, 5 단위입니다.')
     for p in (run, arm, allow, sub.add_parser('prepare')):
@@ -1810,18 +1942,26 @@ def main(argv=None):
     share = getattr(args, 'share', 100)
     if share not in SHARES or share != 100 and args.policy not in MORNING:
         parser.error('--share 는 r5, r6, r7에서만 쓰며 10부터 100까지 5 단위입니다.')
+    ticker = getattr(args, 'symbol', h.OCI)
+    if ticker != h.OCI and getattr(args, 'policy', R5) not in MORNING:
+        parser.error(f'{NAMES[ticker]}의 방식은 r5, r6, r7 중에서 고릅니다.')
+
+    def chosen(cfg):
+        own = config(ticker, cfg.root, no_buy_dates=cfg.no_buy_dates)
+        return replace(cfg, ticker=ticker, name=own.name, root=own.root, no_buy_dates=own.no_buy_dates) if ticker != h.OCI else cfg
+    which = '' if ticker == h.OCI else NAMES[ticker]+' · '       # The phone messages about OCI stay as they are.
     if args.action == 'verify':
         if args.accept_short_trial and not args.one_share_date:
             parser.error('--accept-short-trial 은 --one-share-date 와 함께 지정해 주십시오.')
         return verify_system(Config(), datetime.now(KST), args.practice_date, args.one_share_date,
                              short=args.accept_short_trial)
     if args.action == 'revoke':
-        revoke(Config(), lambda: datetime.now(KST))
-        return announce('신규 매수 승인을 해제했습니다. 보유한 주식의 매도는 계속합니다.')
+        revoke(chosen(Config()), lambda: datetime.now(KST))
+        return announce(which+'신규 매수 승인을 해제했습니다. 보유한 주식의 매도는 계속합니다.')
     if args.action in ('acknowledge', 'manual'):
         interactive()
         from tools.swing_live_kis import KisBroker
-        cfg = Config()
+        cfg = chosen(Config())
         with (cfg.root/'run.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             review = acknowledge if args.action == 'acknowledge' else manual
@@ -1842,25 +1982,22 @@ def main(argv=None):
 
     def clock():
         return datetime.now(KST)
+    stocks = taking_part(cfg.root, clock, counted=True, feed=cfg.feed)
+    several = [replace(stock, emergency_stop_pct=width, no_buy_dates=tuple(sorted({*dates, *stock.no_buy_dates})))
+               for stock in stocks] if len(stocks) > 1 else None
     if args.action in ('arm', 'approve', 'prepare'):
-        policy = ONE_SHARE if getattr(args, 'one_share_test', False) else getattr(args, 'policy', R4)
+        cfg = chosen(cfg)
         if args.action == 'prepare':
-            try:
-                policy = standing_policy(cfg.root, clock)
-            except ValueError:
-                raise SystemExit('상시 승인 파일을 읽지 못했습니다. 신규 매수를 준비하지 않습니다.') from None
-        if policy in LADDERS:
-            cfg = replace(cfg, policy=policy)
-        if args.action != 'prepare':
-            interactive()
-        elif os.path.lexists(cfg.root/STANDING[policy]):
-            try:
-                standing(cfg, clock())
-            except (OSError, ValueError, KeyError, TypeError):
-                invalidate(cfg.root, clock(), 'CONFIG_OR_REVOKED')
-                raise SystemExit('상시 승인이 유효하지 않습니다.') from None
+            if several:
+                from tools import swing_live_many
+                return swing_live_many.prepare(several, clock)
+            cfg = preparable(cfg, clock)
+            policy = cfg.policy
         else:
-            raise SystemExit('상시 승인이 없습니다.')
+            policy = ONE_SHARE if getattr(args, 'one_share_test', False) else getattr(args, 'policy', R4)
+            if policy in LADDERS:
+                cfg = replace(cfg, policy=policy)
+            interactive()
         if system_ready(clock(), cfg.root, policy) is not True:
             raise SystemExit('시스템 정상 확인이 필요합니다.')
         from tools.swing_live_kis import KisBroker
@@ -1872,10 +2009,11 @@ def main(argv=None):
             if args.action == 'prepare':
                 return os.EX_TEMPFAIL
             raise SystemExit(NO_LOGIN) from None
-        done = confirm(cfg, broker, policy, clock=clock, action=args.action, share=share)
+        done = confirm(cfg, broker, policy, clock=clock, action=args.action, share=share,
+                       others=[other for other in stocks if other.ticker != cfg.ticker])
         if args.action != 'approve':
             return done
-        return announce(f'{policy.upper()} · {"계좌 전체" if share == 100 else f"계좌의 {share}%"} 상시 승인을 기록했습니다. {done}부터 적용됩니다.')
+        return announce(f'{which}{policy.upper()} · {"계좌 전체" if share == 100 else f"계좌의 {share}%"} 상시 승인을 기록했습니다. {done}부터 적용됩니다.')
     if args.live == (args.practice_amount is not None) or args.practice_amount is not None and args.practice_amount <= 0:
         parser.error('연습은 --practice-amount 금액, 실전은 --live 중 하나만 지정해 주십시오.')
     now = clock()
@@ -1883,13 +2021,16 @@ def main(argv=None):
     if not session or now.hour*60+now.minute >= minutes(session)[1]:
         print(now.date(), '거래 시간이 아닙니다.')
         return 0
+    if args.live and several:
+        from tools import swing_live_many
+        return swing_live_many.run(several, clock)
     cfg.root.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (cfg.root/'run.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.live:
             from tools.swing_live_kis import KisBroker
             day = now.date().isoformat()
-            if os.path.lexists(cfg.root/'KILL'):
+            if killed(cfg.root):
                 invalidate(cfg.root, now, 'KILL_SWITCH')
             if not exposed(cfg.root, day, clock) and (
                     not approval(cfg.root/day, now, cfg.ticker) or not preflight(now, cfg.root)):

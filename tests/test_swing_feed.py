@@ -52,7 +52,7 @@ class Broker:
             tr, key = message['body']['input']['tr_id'], message['body']['input']['tr_key']
             self.keys.append(message['header']['approval_key'])
             seen.append((tr, key))
-            code, text = self.refuse.get((n, tr), self.refuse.get(tr, ('OPSP0000', 'SUBSCRIBE SUCCESS')))
+            code, text = self.refuse.get((tr, key), self.refuse.get((n, tr), self.refuse.get(tr, ('OPSP0000', 'SUBSCRIBE SUCCESS'))))
             output = dict(output=dict(key=KEY, iv=IV)) if tr == p.NOTICE else {}
             await ws.send(json.dumps(dict(header=dict(tr_id=tr, tr_key=key, encrypt='N'), body=dict(
                 rt_cd='0' if code == 'OPSP0000' else '9', msg_cd=code, msg1=text, **output))))
@@ -60,7 +60,7 @@ class Broker:
                 await self.script(ws, n)
 
 
-async def play(root, broker, until, user='FAKEUSER', approve=None, stop=None):
+async def play(root, broker, until, user='FAKEUSER', approve=None, stop=None, symbols=(OCI,)):
     """Run one day against the fake until `until(latest)` holds, then stop it as systemd would."""
     issued = []
 
@@ -69,7 +69,7 @@ async def play(root, broker, until, user='FAKEUSER', approve=None, stop=None):
         return f'approval-{len(issued)}'
     async with serve(broker, '127.0.0.1', 0) as server:
         url = f'ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/tryitout'
-        task = asyncio.create_task(sf.day([OCI], root, lambda: (approve or approval, user), url, calendar()))
+        task = asyncio.create_task(sf.day(list(symbols), root, lambda: (approve or approval, user), url, calendar()))
         try:
             for _ in range(500):
                 await asyncio.sleep(.01)
@@ -246,6 +246,64 @@ def test_refused_subscription(tmp_path, caplog):
     states = []
     asyncio.run(play(tmp_path, broker, lambda v: states.append(v['connected']) or len(broker.subscribed) > 2))
     assert not any(states)
+
+
+def test_a_refused_second_symbol_leaves_the_prices_of_the_first(tmp_path, caplog, monkeypatch):
+    second, states, asked = '005850', [], []
+    monkeypatch.setattr(sf, 'REFUSED_WAIT', .4)
+
+    class Twice(Broker):
+        async def __call__(self, ws):
+            send = ws.send
+
+            async def noted(raw):
+                if '"H0STASP0", "tr_key": "005850"' in raw:
+                    asked.append(time.monotonic())
+                    if len(asked) == 2:
+                        self.refuse.clear()        # the third answer is a yes
+                await send(raw)
+            ws.send = noted
+            await super().__call__(ws)
+
+    async def script(ws, n):
+        await ws.send(frame(p.PRICE))
+        await ws.send(frame(p.PRICE, dict(MKSC_SHRN_ISCD=second)))
+    broker = Twice(script, {(p.BOOK, second): ('OPSP0009', 'no right')}, subscriptions=10)
+
+    def until(latest):
+        states.append((latest.get('connected'), price(latest)))
+        return len(asked) >= 3 and time.monotonic()-asked[2] > .8       # nothing more is asked after a yes
+    assert asyncio.run(play(tmp_path, broker, until, symbols=(OCI, second))) == 0
+    assert len(broker.subscribed) == 1 and broker.subscribed[0][10:] == [(p.BOOK, second)]*2 and len(asked) == 3
+    assert all(b-a >= .4 for a, b in zip(asked[1:], asked[2:])) and asked[1]-asked[0] >= .35
+    connected = states[next(i for i, state in enumerate(states) if state == (True, 164300)):]
+    assert set(connected) == {(True, 164300)}
+    assert sf.load(tmp_path/'reconcile.json')['seq'] == 1
+    assert caplog.text.count('no H0STASP0 of 005850, asked again') == 2
+
+
+def test_an_unanswered_second_question_does_not_end_the_connection(tmp_path, monkeypatch):
+    second, silent = '005850', []
+    monkeypatch.setattr(sf, 'REFUSED_WAIT', .2)
+    monkeypatch.setattr(sf, 'ANSWER', .1)
+
+    async def script(ws, n):
+        await ws.send(frame(p.PRICE))
+        broker.refuse.clear()
+        async for raw in ws:        # from here on the broker says nothing
+            silent.append(json.loads(raw)['body']['input']['tr_id'])
+    broker = Broker(script, {(p.PRICE, second): ('OPSP0009', 'x'), (p.BOOK, second): ('OPSP0009', 'x')}, subscriptions=10)
+    assert asyncio.run(play(tmp_path, broker, lambda latest: len(silent) >= 3, symbols=(OCI, second))) == 0
+    assert len(broker.subscribed) == 1 and set(silent) == {p.PRICE, p.BOOK}
+
+
+@pytest.mark.parametrize('tr', [p.PRICE, p.BOOK])
+def test_a_refused_first_symbol_ends_the_connection_at_once(tmp_path, tr):
+    async def script(ws, n):
+        pytest.fail('all subscriptions were sent')
+    states, broker = [], Broker(script, {(tr, OCI): ('OPSP0009', 'no right')}, subscriptions=10)
+    asyncio.run(play(tmp_path, broker, lambda v: states.append(v['connected']) or len(broker.subscribed) > 2, symbols=(OCI, '005850')))
+    assert not any(states) and {key for seen in broker.subscribed for _, key in seen} == {OCI}
 
 
 def test_fill_notice_only_asks_for_reconciliation(tmp_path, caplog):

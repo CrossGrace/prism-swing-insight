@@ -66,6 +66,16 @@ def test_copy_holds_the_same_bytes_and_no_account_records(place, tmp_path, capsy
     assert capsys.readouterr().out == 'ALREADY_COPIED 20261224-163002\n'
 
 
+def test_the_ledger_of_another_stock_stays_at_home_too(place):
+    home, target = place
+    folder = home/'backups/20261224-163002'
+    (folder/'ledger-005850.tar.gz').write_bytes(b'orders')
+    (folder/'manifest.json').unlink()
+    w.save(folder/'manifest.json', {f.name: w.checksum(f) for f in folder.iterdir()})
+    assert w.verified_backup(folder) and o.copy(target, apply=True, home=home, at=EVENING) == 0
+    assert not [name for name in files(target/folder.name) if 'ledger' in name]
+
+
 def test_a_copy_that_differs_is_not_published_and_the_next_run_recovers(place, monkeypatch):
     home, target = place
     with monkeypatch.context() as m:

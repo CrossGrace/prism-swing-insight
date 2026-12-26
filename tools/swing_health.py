@@ -438,7 +438,7 @@ def storage(at):
     data = watch.audit(at)
     if not all(data[k] for k in ('integrity', 'foreignKeys', 'uniqueRevisions', 'calendarCovers')):
         return result('error', 'integrity')
-    if not data['checksumVerified']:
+    if not data['checksumVerified'] or watch.ledger_missing(data['backup']):
         return result('error', 'backup')
     backup = datetime.strptime(data['backup'], '%Y%m%d-%H%M%S').replace(tzinfo=KST)
     if not timedelta(0) <= at-backup <= timedelta(hours=26):

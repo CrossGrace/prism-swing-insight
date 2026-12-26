@@ -35,6 +35,7 @@ LIMIT = 40              # Subscriptions per connection, as in trading/kis_auth.p
 BEAT = .5               # Seconds between writes of latest.json.
 TICK = 5                # Seconds between liveness checks while nothing arrives.
 SILENCE = 60            # No frame at all, not even PINGPONG, for this long is an outage.
+REFUSED_WAIT = 300      # Seconds until a refused price or quote of another symbol than the first is asked for again.
 ANSWER = 15             # Longest wait for all subscriptions to be answered.
 WAITS = (1, 2, 4, 8, 15, 30)
 IN_USE_WAIT = 45        # Seconds until the broker is asked again whether it has dropped our lost connection.
@@ -121,9 +122,13 @@ def auction(feed, code):
 
 
 async def listen(ws, feed, key, wanted, notify):
-    """Subscribe one by one, then read until the connection fails. `feed.connected` needs the needed ones."""
+    """Subscribe one by one, then read until the connection fails. `feed.connected` needs the needed ones.
+
+    Only the first symbol is worth a new connection. A refused price or quote of another one is asked for again on this
+    connection, so that the prices of the first go on meanwhile.
+    """
     needed, optional = wanted
-    waiting = needed+optional
+    waiting, refused, again = needed+optional, [], False
     secret, started = None, now()
     await ws.send(p.subscription(key, *waiting[0]))
     while True:
@@ -132,10 +137,15 @@ async def listen(ws, feed, key, wanted, notify):
         except (TimeoutError, asyncio.TimeoutError):
             raw = None
         at = now()
+        if refused and not waiting and at-started > timedelta(seconds=REFUSED_WAIT):
+            waiting, refused, started, again = refused, [], at, True
+            await ws.send(p.subscription(key, *waiting[0]))
         # Wall-clock time, so a PC that slept is noticed on waking.
         if raw is None or waiting:
             if waiting and at-started > timedelta(seconds=ANSWER):
-                raise Retry('subscription not answered')
+                if not again:
+                    raise Retry('subscription not answered')
+                waiting, refused = [], refused+waiting[1:]+waiting[:1]      # later once more, this one last
             if raw is None:
                 if at-feed.heard > timedelta(seconds=SILENCE):
                     raise Retry('silent')
@@ -175,14 +185,17 @@ async def listen(ws, feed, key, wanted, notify):
         elif not waiting or not answer['matches']:
             log.warning('control message %s', answer['code'])
         else:
-            tr, _ = waiting.pop(0)
+            tr, code = waiting.pop(0)
             if not answer['ok']:
                 log.warning('subscription %s refused %s', tr, answer['code'])
                 if tr in (p.PRICE, p.BOOK):
-                    raise Retry('needed subscription refused')
+                    if code == needed[0][1]:
+                        raise Retry('needed subscription refused')
+                    log.warning('no %s of %s, asked again in %ss', tr, code, REFUSED_WAIT)
+                    refused.append((tr, code))
             elif tr == p.NOTICE:
                 secret = answer['secret']
-            if len(waiting) == len(optional):
+            if len(waiting) == len(optional) and not again:
                 feed.connect(at)
                 log.info('connected')
                 notify('gap', None, at)             # Notices may have been missed while away.
