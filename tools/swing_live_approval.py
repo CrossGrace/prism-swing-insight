@@ -29,25 +29,30 @@ def private(path):
     require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077)
 
 
+def sources(ticker, policy):
+    """The files with the trading rules that an approval of this stock and policy is bound to."""
+    files = ('tools/swing_live_policy.py', 'tools/oci_r4.mjs', 'tools/point_b_agentic.mjs',
+             'server/handlers/live-policy.mjs')
+    if policy in MORNING:
+        files += ('tools/swing_live_r5.py', 'tools/r5_session.py', 'tools/r5_packet.py')
+    if policy in SIXTH:
+        files += ('tools/swing_live_r6.py',)
+    if policy == R7:
+        files += ('tools/swing_live_r7.py',)
+    if ticker != OCI:
+        files += ('tools/swing_morning.py',)      # without its morning session no other stock can be approved
+    return files
+
+
 def rules(cfg, share=100):
     """Pin executable policy and funding calculations as well as the configured risk limits.
 
     `share` is written only when it is not the whole account, so every approval from before it existed stays as it is.
     """
     require(share == 100 or type(share) is int and share in SHARES and cfg.policy in MORNING)
-    sources = ('tools/swing_live_policy.py', 'tools/oci_r4.mjs', 'tools/point_b_agentic.mjs',
-               'server/handlers/live-policy.mjs')
-    if cfg.policy in MORNING:
-        sources += ('tools/swing_live_r5.py', 'tools/r5_session.py', 'tools/r5_packet.py')
-    if cfg.policy in SIXTH:
-        sources += ('tools/swing_live_r6.py',)
-    if cfg.policy == R7:
-        sources += ('tools/swing_live_r7.py',)
-    if cfg.ticker != OCI:
-        sources += ('tools/swing_morning.py',)      # without its morning session no other stock can be approved
     return dict(ticker=cfg.ticker, policy=cfg.policy, funding=FUNDING if cfg.ticker == OCI else FUNDING_OTHER, dayLoss=cfg.day_loss_pct,
                 totalLoss=cfg.total_loss_pct, noBuyDates=list(cfg.no_buy_dates), emergency=cfg.emergency_stop_pct,
-                revision=digest([digest((REPO/name).read_text()) for name in sources]),
+                revision=digest([digest((REPO/name).read_text()) for name in sources(cfg.ticker, cfg.policy)]),
                 **({} if share == 100 else dict(share=share)))
 
 

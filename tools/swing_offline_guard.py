@@ -1,4 +1,4 @@
-"""Read-only checks for a Swing release while a standing approval is in force.
+"""Read-only checks for a Swing release, whether or not a standing approval is in force.
 
 The operator must explicitly run begin at the production switch. No order,
 approval, service or configuration writes are available here. Only a private
@@ -22,6 +22,7 @@ KST = ZoneInfo('Asia/Seoul')
 REPO = Path(__file__).resolve().parents[1]
 PROTECTED = ('tools/swing_live_policy.py', 'tools/oci_r4.mjs',
              'tools/point_b_agentic.mjs', 'server/handlers/live-policy.mjs')
+RULES = tuple('rule:' + key for key in ('funding', 'dayLoss', 'totalLoss', 'noBuyDates', 'emergency'))
 SHA = re.compile(r'[0-9a-f]{40}')
 DAY = re.compile(r'\d{4}-\d{2}-\d{2}')
 
@@ -35,25 +36,54 @@ def require(ok, code):
         raise GuardError(code)
 
 
-def git(repo, *args):
+def refuse(code, names):
+    """Block when there are names. Only file names and rule keys, never a value."""
+    require(not names, ' '.join((code, *names)))
+
+
+def git_text(repo, *args):
     try:
         result = subprocess.run(['git', '-C', str(repo), *args], capture_output=True,
                                 text=True, timeout=15, check=False)
     except (OSError, subprocess.TimeoutExpired):
         raise GuardError('GIT_UNAVAILABLE') from None
     require(result.returncode == 0, 'GIT_CHECK')
-    return result.stdout.strip()
+    return result.stdout
 
 
-def revision(old, new, repo=REPO):
+def git(repo, *args):
+    return git_text(repo, *args).strip()
+
+
+def blobs(repo, commit, names):
+    """{name: blob ID} of those files that this commit has."""
+    rows = [line.split('\t') for line in git(repo, 'ls-tree', '-r', '--full-tree', commit, '--', *names).splitlines()]
+    return {name: info.split()[2] for info, name in rows}
+
+
+def bound_files():
+    """Every file that an approval of any stock and policy is bound to."""
+    from tools.swing_live_approval import STANDING, sources
+    from tools.swing_live_symbols import NAMES
+    return list(dict.fromkeys([*PROTECTED, *(name for policy in STANDING for ticker in NAMES
+                                             for name in sources(ticker, policy))]))
+
+
+def revision(old, new, repo=REPO, changes=()):
+    """`changes` must name exactly the bound files that differ."""
     require(SHA.fullmatch(old or '') and SHA.fullmatch(new or '') and old != new, 'SHA')
     require(git(repo, 'rev-parse', 'HEAD') == new, 'CANDIDATE_HEAD')
     require(not git(repo, 'status', '--porcelain', '--untracked-files=all', '--ignored=matching'), 'CANDIDATE_DIRTY')
     git(repo, 'merge-base', '--is-ancestor', old, new)
-    # Comparing blob IDs also rejects deletion of a protected file.
-    for name in PROTECTED:
-        require(git(repo, 'rev-parse', '--verify', f'{old}:{name}') ==
-                git(repo, 'rev-parse', '--verify', f'{new}:{name}'), 'PROTECTED_POLICY_CHANGED')
+    files = bound_files()
+    require(set(changes) <= {*files, *RULES}, 'CHANGES_LIST')      # an unknown name is not repeated
+    before, after = blobs(repo, old, files), blobs(repo, new, files)
+    require(all(name in before and name in after for name in PROTECTED), 'GIT_CHECK')
+    # A file that is new is not a change. One that is gone blocks also when it is named.
+    changed = [name for name in files if name in before and after.get(name) != before[name]]
+    unnamed = [name for name in changed if name not in changes or name not in after]
+    refuse('PROTECTED_POLICY_CHANGED' if set(unnamed) & set(PROTECTED) else 'RULES_CHANGED', unnamed)
+    refuse('CHANGES_LIST', [name for name in changes if name in files and name not in changed])
 
 
 def service_state(unit):
@@ -111,6 +141,12 @@ def deployment_time(now, calendar):
     evening_start = max(closed + timedelta(minutes=15),
                         datetime.combine(now.date(), time(15, 45), KST))
     require(now < morning_end or now >= evening_start, 'MARKET_OR_RELEASE_WINDOW')
+
+
+def approval_time(now, calendar):
+    """In the morning of a trading day the user could not approve again in time."""
+    now = now.astimezone(KST)
+    require(calendar(now)[1] is None or now.time() >= time(8), 'APPROVAL_TIME')
 
 
 def _identity(info):
@@ -203,26 +239,35 @@ def read_proof(path, limit=4096):
         raise GuardError('PROOF_READ') from None
 
 
-def validate_proof(path, root, old, new, others=()):
+def validate_proof(path, root, old, new, others=(), extra=None):
+    """`extra`: the named changes and the approvals that end, as stated() gives them."""
     data = read_proof(path)
     require(isinstance(data, dict) and data.get('version') == 1 and data.get('old') == old
             and data.get('new') == new and data.get('snapshot') == snapshot(root)
-            and data.get('others', {}) == snapshots(others), 'PROOF_MISMATCH')
+            and data.get('others', {}) == snapshots(others)
+            and {key: data[key] for key in ('changes', 'ends') if key in data} == (extra or {}), 'PROOF_MISMATCH')
 
 
-def static_check(root, old, new, now):
+def static_check(root, old, new, now, changes=()):
+    """(config, approval) of OCI. The approval is None when it is not in force."""
     # Imports are deliberately confined to execution. Importing the module is
     # safe in tests and cannot contact the broker or read live state.
     from tools.swing_health import calendar_info
 
-    revision(old, new)
+    revision(old, new, REPO, changes)
     deployment_time(now, calendar_info)
     stopped_services()
-    return approved(root, now)
+    if ended(root, now):
+        from tools.swing_live_policy import Config
+        return Config(root=root), None
+    return approved(root, now, None, old, changes)
 
 
-def approved(root, now, ticker=None):
-    """The config and the valid standing approval of the stock in this folder. `ticker` is None for OCI."""
+def approved(root, now, ticker=None, old=None, changes=()):
+    """The config and the standing approval of the stock in this folder. `ticker` is None for OCI.
+
+    The approval fits this version, or the named changes end it. Then it has the entry `differs`, see ending().
+    """
     from tools.swing_live_approval import STANDING, private, standing
     from tools.swing_live_executor import standing_policy
     from tools.swing_live_ledger import control
@@ -237,43 +282,97 @@ def approved(root, now, ticker=None):
     require(isinstance(record, dict) and isinstance(record.get('rules'), dict), 'STANDING')
     dates = record['rules'].get('noBuyDates')
     width = record['rules'].get('emergency')
+    days = set(Config.no_buy_dates) | (own_days(ticker) if ticker else set())
+    dated = 'rule:noBuyDates' in changes
     require(isinstance(dates, list) and all(isinstance(d, str) and
             date.fromisoformat(d).isoformat() == d for d in dates) and
-            dates == sorted(set(dates)) and set(Config.no_buy_dates) <= set(dates)
-            and (not ticker or own_days(ticker) <= set(dates)), 'STANDING_DATES')
+            dates == sorted(set(dates)) and (dated or days <= set(dates)), 'STANDING_DATES')
     require(width is None or type(width) in (int, float) and 0 < width < 30, 'STANDING_STOP')
+    # A named value is compared with that of this version. Any other one is taken from the approval.
+    if dated:
+        dates = sorted(days)
+    if 'rule:emergency' in changes:
+        width = Config.emergency_stop_pct
     cfg = Config(root=root, policy=policy, no_buy_dates=tuple(dates), emergency_stop_pct=width,
                  **(dict(ticker=ticker, name=NAMES[ticker]) if ticker else {}))
-    consent = standing(cfg, now)
+    try:
+        consent = standing(cfg, now)
+    except ValueError:
+        consent = ending(cfg, record, now, old, changes)
+        if not consent:
+            raise
     require(isinstance(consent.get('binding'), str) and
             re.fullmatch(r'[a-f0-9]{64}', consent['binding']), 'STANDING_BINDING')
     return cfg, consent
 
 
-def other_stocks(root, now):
+def ending(cfg, record, now, old, changes):
+    """The approval that ends with this release, with the rules that differ. None if something else is wrong with it.
+
+    Its files must be those of the old version. Otherwise it did not count in the running version either.
+    """
+    from mi_service.store import digest
+    from tools.swing_live_approval import active_since, rules, share_of, sources
+
+    its, new = record['rules'], rules(cfg, share_of(record))
+    differs = sorted('rule:' + key for key in new if its.get(key) != new[key])
+    if record['version'] != 1 or set(its) != set(new) or not differs or not set(differs) <= {'rule:revision', *RULES}:
+        return None
+    active_since(cfg.root, now, record['at'])
+    files = sources(cfg.ticker, cfg.policy)
+    kept = blobs(REPO, old, files)
+    require(its['revision'] == digest([digest(git_text(REPO, 'cat-file', 'blob', kept[name])) for name in files if name in kept]),
+            'STANDING_OLD')
+    refuse('RULES_CHANGED', [name for name in differs if name in RULES and name not in changes])
+    # A newly bound file alone ends no approval: nobody has named a change.
+    require('rule:revision' not in differs or set(files) & set(changes),
+            ' '.join(('RULES_CHANGED', *(name for name in files if name not in kept))))
+    return dict(record, differs=differs)
+
+
+def ended(root, now):
+    """Whether the approval given last was ended: the emergency stop, or taken back since by the user or the program.
+
+    What cannot be read is not an ended approval. approved() then blocks.
+    """
+    try:
+        from tools.swing_live_approval import STANDING, killed
+        from tools.swing_live_executor import standing_policy
+        from tools.swing_live_ledger import control
+        from tools.swing_live_symbols import given
+        if killed(root) or not given(root):
+            return True
+        at = control(root / STANDING[standing_policy(root, lambda: now)])['at']
+        revoked = control(root / 'revoked.json')
+        return bool(revoked) and datetime.fromisoformat(revoked['at']) >= datetime.fromisoformat(at)
+    except Exception:
+        return False
+
+
+def other_stocks(root, now, old=None, changes=()):
     """(config, approval) of every other live stock that is approved or holds shares. The approval is None without one.
 
-    An approval that was ended needs no version. One that does not fit this version blocks, as that of OCI does.
+    An approval that was ended needs no version. One that does not fit this version is treated as that of OCI.
     """
-    from tools.swing_live_approval import STANDING, active_since, killed
-    from tools.swing_live_executor import standing_policy
-    from tools.swing_live_ledger import control, exposed
-    from tools.swing_live_symbols import given, taking_part
+    from tools.swing_live_ledger import exposed
+    from tools.swing_live_symbols import taking_part
 
     found = []
     for cfg in taking_part(root, lambda: now)[1:]:
-        ended = killed(cfg.root) or not given(cfg.root)
-        if not ended:
-            at = control(cfg.root / STANDING[standing_policy(cfg.root, lambda: now)])['at']
-            revoked = control(cfg.root / 'revoked.json')
-            ended = bool(revoked) and datetime.fromisoformat(revoked['at']) >= datetime.fromisoformat(at)
-            if not ended:
-                active_since(cfg.root, now, at)
-        if not ended:
-            found.append(approved(cfg.root, now, cfg.ticker))
+        if not ended(cfg.root, now):
+            found.append(approved(cfg.root, now, cfg.ticker, old, changes))
         elif exposed(cfg.root, now.astimezone(KST).date().isoformat(), lambda: now):
             found.append((cfg, None))
     return found
+
+
+def stated(stocks, changes):
+    """What the proof says about a change of rules: the names and {ticker: policy} of the approvals that end."""
+    ends = {cfg.ticker: (cfg.policy, given['differs']) for cfg, given in stocks if given and 'differs' in given}
+    refuse('CHANGES_LIST', [name for name in changes if name in RULES and
+                            not any(name in differs for _, differs in ends.values())])
+    return dict(**(dict(changes=sorted(changes)) if changes else {}),
+                **(dict(ends={ticker: policy for ticker, (policy, _) in ends.items()}) if ends else {}))
 
 
 def snapshots(others):
@@ -359,35 +458,44 @@ def observe_account(reader, pending, account_ids, reconcile, record, carried, da
     require(holding[0] == (carried['qty'] if carried else 0), 'UNMATCHED_HOLDING')
 
 
-def run(action, root, old, new, proof, production):
+def run(action, root, old, new, proof, production, changes=()):
+    """Returns {ticker: policy} of the approvals that end with this release."""
     require(production.is_absolute() and production.resolve() == production, 'PRODUCTION_PATH')
     proof_path(proof, root, production=production)
     now = datetime.now(KST)
-    cfg, consent = static_check(root, old, new, now)
-    others = other_stocks(root, now)
+    cfg, consent = static_check(root, old, new, now, changes)
+    others = other_stocks(root, now, old, changes)
+    extra = stated([(cfg, consent), *others], changes)
+    ends = extra.get('ends', {})
     require(not any(proof.is_relative_to(other.root) for other, _ in others), 'PROOF_LOCATION')
     if action == 'begin':
         timer_services()
         require(not os.path.lexists(proof), 'PROOF_EXISTS')
+        if ends:
+            from tools.swing_health import calendar_info
+            approval_time(now, calendar_info)
         before, beside = snapshot(root), snapshots(others)
         login = broker_check(cfg, consent, now)
         for other, given in others:
             broker_check(other, given, now, login)
         # Recheck the clock, approval, executor and records after inquiries.
-        _, current = static_check(root, old, new, datetime.now(KST))
-        again = other_stocks(root, datetime.now(KST))
+        _, current = static_check(root, old, new, datetime.now(KST), changes)
+        again = other_stocks(root, datetime.now(KST), old, changes)
         require(consent == current and before == snapshot(root) and beside == snapshots(again)
                 and [given for _, given in others] == [given for _, given in again], 'STATE_CHANGED')
-        save_proof(proof, dict(version=1, old=old, new=new, snapshot=before, **(dict(others=beside) if beside else {})))
+        if ends:
+            approval_time(datetime.now(KST), calendar_info)
+        save_proof(proof, dict(version=1, old=old, new=new, snapshot=before, **(dict(others=beside) if beside else {}), **extra))
     elif action == 'check':
         if os.path.lexists(proof):
-            validate_proof(proof, root, old, new, others)
+            validate_proof(proof, root, old, new, others, extra)
     elif action in ('verify', 'end'):
-        validate_proof(proof, root, old, new, others)
+        validate_proof(proof, root, old, new, others, extra)
         if action == 'end':
             completed_services(production, new)
     else:
         raise GuardError('ACTION')
+    return ends
 
 
 def main(argv=None):
@@ -397,17 +505,21 @@ def main(argv=None):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--old', required=True)
     parser.add_argument('--new', required=True)
+    parser.add_argument('--changes', default='', help='the changed files and rule:<key>, separated by commas')
     args = parser.parse_args(argv)
+    changes = sorted(set(args.changes.split(','))) if args.changes else ()
     try:
         # Broker or library diagnostics must never expose private values.
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            run(args.action, args.root, args.old, args.new, args.proof, args.production)
+            ends = run(args.action, args.root, args.old, args.new, args.proof, args.production, changes)
     except GuardError as exc:
         print('SWING_GUARD_BLOCKED', str(exc), file=sys.stderr)
         return 1
     except Exception:
         print('SWING_GUARD_BLOCKED UNKNOWN', file=sys.stderr)
         return 1
+    if ends:
+        print('SWING_GUARD_ENDS', *(f'{ticker}:{policy}' for ticker, policy in ends.items()))
     print('SWING_GUARD_OK', args.action)
     return 0
 
