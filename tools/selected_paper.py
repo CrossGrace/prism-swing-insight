@@ -284,6 +284,12 @@ def observed(store,ticker,sessions,cutoff,attempt=None,saved=()):
                 continuousLast=end-1,bars=bars,signals=signals,gaps=gaps),revised
 
 
+def finished(store,ticker,session,cutoff):
+    """Whether the prices received until `cutoff` hold the first and the last minute of a past session."""
+    rows,expected = history(store,ticker,[session],cutoff).get(session.date),labels(session,cutoff)
+    return bool(rows) and [rows[0][0],rows[-1][0]]==[expected[0],expected[-1]]
+
+
 def compute(policy,rows,ticker):
     result = subprocess.run([NODE,'--no-warnings','tools/selected_paper.mjs'],
         input=encode(dict(policy=policy,rows=rows,ticker=ticker)).encode(),capture_output=True,check=True,timeout=90,
@@ -432,6 +438,10 @@ def replay(home,ticker,policy,at,store,previous,initial=None):
             row = frozen['row']
         else:
             asof = min(cutoff,instant(day+'T20:30:00+09:00'))
+            # The PC was off that evening. What it received later completes the day, and the record says so.
+            late = day<today and asof<cutoff and not finished(store,ticker,session,asof)
+            if late:
+                asof = cutoff
             row,revised = observed(store,ticker,sessions[:i+1],asof,collected(home,ticker,day) if day==today else None,
                                    frozen['row']['bars'] if frozen else ())
             revised = sorted({*revised,*(frozen or {}).get('revised',())})
@@ -444,7 +454,8 @@ def replay(home,ticker,policy,at,store,previous,initial=None):
                         and row['priorCompleteClose']==old['priorCompleteClose'])
             closed = bool(row['bars'] and row['bars'][-1]['minute']==row['continuousLast'])
             require(closed or day==today)
-            save(path,dict(ticker=ticker,asOf=asof,closed=closed,row=row,digest=digest(row),**({'revised':revised} if revised else {})))
+            save(path,dict(ticker=ticker,asOf=asof,closed=closed,row=row,digest=digest(row),
+                           **({'revised':revised} if revised else {}),**({'late':True} if late else {})))
         require(row['date']==day)
         if seed:
             require(rows[-1]['bars'][-1]['close']==row['priorCompleteClose'])

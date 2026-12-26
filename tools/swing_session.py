@@ -309,6 +309,23 @@ def other_report(cfg, session, now):
         return 1
 
 
+def late_reports(stocks, now, session):
+    """The close report of the last day with a record, when the PC was off at its time and perhaps for days after it. The
+    executor settles the orders of that day until the open, so not before."""
+    from tools import swing_alert, swing_daily, swing_health
+    from tools.swing_live_ledger import books
+    if now.strftime('%H:%M') < session['open']:
+        return
+    for root, paper in [(swing_alert.LIVE, swing_daily.PAPER), *((cfg.root, paper_of(cfg)) for cfg in stocks)]:
+        try:
+            last = next(books(root, before=session['date']), None)
+            if last and not os.path.lexists(last/'daily.json'):
+                hours = swing_health.calendar_info(datetime.fromisoformat(last.name+'T12:00:00+09:00'))[1]
+                swing_daily.report_late(root, hours, now, paper)
+        except Exception as exc:        # must not hold up the alerts
+            print('late report failed', type(exc).__name__, file=sys.stderr)
+
+
 def executor_missing(cfg, faults, now, start, session):
     """What the monitor says when nobody trades for a stock that needs it. `cfg` is None for OCI alone."""
     from tools import swing_alert as alert
@@ -374,8 +391,10 @@ def main(job):
     if job == 'monitor':
         from tools import swing_alert, swing_events, watch_prices
         from tools.swing_daily import complete
+        books = recorded()
+        late_reports(books, now, session)
         complete(swing_alert.LIVE, now)
-        for cfg in recorded():
+        for cfg in books:
             try:
                 complete(cfg.root, now, paper_of(cfg))
             except Exception as exc:

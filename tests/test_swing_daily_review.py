@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+import json
 
 import pytest
 
@@ -112,3 +113,80 @@ def test_alert_read_error_is_visible_without_private_details(tmp_path, monkeypat
     folder.mkdir()
     (folder / 'daily.json').write_text('invalid private bytes')
     assert set(swing_alert.daily_review(START)) == {'daily.read'}
+
+
+# The PC was off when the report of the day was due.
+
+NEXT = '2027-01-05'
+MORNING = datetime.fromisoformat(NEXT + 'T09:00:05+09:00')
+
+
+def cut_day(root, *more):
+    """A day that ends in the middle: one filled order and one that the executor closes the next morning."""
+    def order(name):
+        return [dict(type='intent', id=name, side='buy', stage=1, limit=100, qty=1, reason=None, plan=1), dict(type='accepted', id=name)]
+    rows = [dict(type='session', date=SESSION['date'], policy='r5', beforeOpen=True, cash=1000, realized=0, position=None, fee=0, tax=0),
+            dict(rec(True), problems=[]), *order('a'), *order('b'), dict(type='fill', id='a', filled=1, amount=100)]
+    rows = [dict(e, at=f"{SESSION['date']}T10:00:{i:02}+09:00") for i, e in enumerate(rows)]
+    rows += [dict(type='closed', id='b', state='cancelled', reason='EXPIRED', at=NEXT + 'T08:52:00+09:00'), *more]
+    folder = root / SESSION['date']
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / 'events.jsonl').write_text(''.join(
+        json.dumps(dict(e, seq=i, book='LIVE/r5')) + '\n' for i, e in enumerate(rows, 1)))
+    return folder / 'daily.json'
+
+
+def test_the_missed_report_is_made_once_and_says_so(tmp_path):
+    path = cut_day(tmp_path)
+    swing_daily.report_late(tmp_path, SESSION, MORNING, tmp_path / 'paper')
+    data = json.loads(path.read_text())
+    assert (data['date'], data['at'], data['late'], data['state']) == (SESSION['date'], MORNING.isoformat(), True, 'REVIEW')
+    assert data['books']['LIVE/r5']['reasons'] == ['SESSION_NOT_ENDED']     # the order that was open has its end
+    assert (data['share']['orders'], data['share']['percent'], data['share']['hand']) == (2, 100, [])
+    before = path.read_bytes()
+    swing_daily.report_late(tmp_path, SESSION, MORNING + timedelta(minutes=1), tmp_path / 'paper')
+    assert path.read_bytes() == before
+    # The report of the day itself still refuses rows of another day, and has no such mark.
+    path.unlink()
+    swing_daily.report(tmp_path, SESSION, START, tmp_path / 'paper')
+    data = json.loads(path.read_text())
+    assert data['state'] == 'MISSING' and 'late' not in data
+
+
+@pytest.mark.parametrize('content', [None, b'', b'{"seq":'])
+def test_a_day_without_a_record_gets_no_late_report(tmp_path, content):
+    folder = tmp_path / SESSION['date']
+    folder.mkdir()
+    if content is not None:
+        (folder / 'events.jsonl').write_bytes(content)
+    swing_daily.report_late(tmp_path, SESSION, MORNING, tmp_path / 'paper')
+    swing_daily.report_late(tmp_path / 'nowhere', SESSION, MORNING, tmp_path / 'paper')
+    assert not (folder / 'daily.json').exists() and not (tmp_path / 'nowhere').exists()
+
+
+@pytest.mark.parametrize('damage', ['damaged\n', '{"seq":1}\n', '{"seq":1,"at":"2027-01-04T10:00:00+09:00","book":"?","type":"x"}\n'])
+def test_a_damaged_record_is_tried_once(tmp_path, capsys, damage):
+    path = cut_day(tmp_path)
+    (path.parent / 'events.jsonl').write_text(damage)
+    for _ in range(3):
+        swing_daily.report_late(tmp_path, SESSION, MORNING, tmp_path / 'paper')
+    data = json.loads(path.read_text())
+    assert (data['state'], data['late'], data['share'], data['paperDiff']['state']) == ('MISSING', True, None, 'UNKNOWN')
+    assert capsys.readouterr().out.count('unreadable') == 1
+
+
+def test_what_was_typed_in_the_evening_of_the_cut_day_counts_once_on_the_next_day(tmp_path):
+    path = cut_day(tmp_path, dict(type='halt', reason='KILL_SWITCH', at=NEXT + 'T08:53:00+09:00'))
+    approval = tmp_path / 'standing-r5.json'
+
+    def steps(at):
+        """In the late report, and in that of the next day."""
+        approval.write_text(json.dumps(dict(at=at)))
+        path.unlink(missing_ok=True)
+        swing_daily.report_late(tmp_path, SESSION, MORNING, tmp_path / 'paper')
+        (tmp_path / NEXT).mkdir(exist_ok=True)
+        return [[(h['time'], h['step']) for h in hand] for hand in (
+            json.loads(path.read_text())['share']['hand'], swing_daily.by_hand(tmp_path / NEXT, [], 540))]
+    assert steps('2027-01-04T20:10:00+09:00') == [[], [('20:10', '상시 승인 입력(1월 4일)')]]
+    assert steps('2027-01-04T08:10:00+09:00') == [[('08:10', '상시 승인 입력')], []]
+    assert steps('2027-01-05T08:10:00+09:00') == [[], [('08:10', '상시 승인 입력')]]

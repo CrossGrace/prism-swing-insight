@@ -51,12 +51,13 @@ export function drawDays({add,button},root,days,my) {
   picker.onchange=()=>show(days.findIndex(d=>d.date===picker.value));
   function show(i) {
     at=i;
-    const {date,share,diff}=days[i], view=shareView(share);
+    const {date,late,share,diff}=days[i], view=shareView(share);
     my.liveDay=i?date:null;         // the newest day stays the newest one tomorrow
     picker.value=date;
     prev.disabled=i===days.length-1;
     next.disabled=i===0;
     box.replaceChildren();
+    if(late) add(box,'small','다음 거래일에 만든 보고입니다.');
     if(view) {
       const tiles=add(box,'div',null,'sym-facts');
       for(const [name,value,note] of view.tiles) {

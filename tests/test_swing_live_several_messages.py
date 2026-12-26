@@ -527,7 +527,7 @@ def test_the_close_report_of_every_stock_with_a_record(desk, clock, capsys):
     before = (desk.root/DAY/'daily.json').read_bytes()
     ledger(desk.folder(SL), session, checked, end)
     seen, real = [], swing_daily.additions
-    swing_daily.additions = lambda folder, opened, paper: seen.append(paper) or real(folder, opened, paper)
+    swing_daily.additions = lambda folder, opened, paper, *more: seen.append(paper) or real(folder, opened, paper, *more)
     try:
         assert clock.run('report', '15:42:00')[0] == 0
     finally:

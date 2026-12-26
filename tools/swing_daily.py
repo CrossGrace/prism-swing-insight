@@ -1,6 +1,7 @@
 """Post-close reconciliation evidence. Only ledger metadata is included in the local report."""
 from collections import Counter
 from datetime import datetime
+import os
 
 from tools import selected_paper
 from tools.swing_live_ledger import State, apply, control, read_lines
@@ -8,6 +9,7 @@ from tools.swing_live_policy import minutes
 from tools.swing_paper_diff import minute, paper_diff, without
 from tools.pointb_local import save
 
+CLOSING = 'T15:42'      # when the report of a day is due
 PAPER = selected_paper.HOME/'010060'/'forward'
 UNSEEN = ('프로그램 수정과 배포', '사람이 지켜본 일', '실행기를 다시 시작한 사람')     # no record says it
 
@@ -49,10 +51,11 @@ def order_state(rows):
         return False, True
 
 
-def summarize(events, session, torn):
+def summarize(events, session, torn, late=False):
     opened, close = minutes(session)
     wanted = set(range(opened, close-10))
-    if not events or torn or any(e['seq'] != i or e['at'][:10]!=session['date']
+    # The next morning the executor writes the end of the open orders into the record of the day before.
+    if not events or torn or any(e['seq'] != i or e['at'][:10]!=session['date'] and not (late and e['at'][:10]>session['date'])
                                  for i,e in enumerate(events,1)):
         return dict(state='MISSING', expected=len(wanted))
     reports = {}
@@ -96,13 +99,15 @@ def summarize(events, session, torn):
     return dict(state='COMPLETE' if ok else 'REVIEW', expected=len(wanted), books=reports)
 
 
-def by_hand(folder, rows, opened):
-    """What people did for this day as far as a record shows it: (time, step)."""
+def by_hand(folder, rows, opened, until=None):
+    """What people did for this day as far as a record shows it: (time, step). A late report counts only `until`."""
     day, found = folder.name, []
     # An approval typed after the last close report, in the evening or on a closed day, is a step of this day.
     # The first day of a stock has no such report, and everything typed before belongs to it.
     last = max((p for p in folder.parent.glob('20[0-9][0-9]-*') if p.name < day), default=None)
-    after = str((control(last/'daily.json') or {}).get('at') or last.name+'T15:42') if last else ''
+    after = str((control(last/'daily.json') or {}).get('at') or '') if last else ''
+    if last and after[:10] != last.name:    # no report, or one made on the next trading day
+        after = last.name+CLOSING
 
     def record(path, name, key='at', since=day):
         data = control(path)
@@ -125,10 +130,10 @@ def by_hand(folder, rows, opened):
                       '프로그램 밖에서 취소' if e['type'] == 'closed' and e.get('reason') == 'EXTERNAL' else None))
     # A kill switch and a review are in both records.
     return [dict(time=at[11:16], step=step if at[:10] == day else f'{step}({int(at[5:7])}월 {int(at[8:10])}일)')
-            for at, step in sorted({(at[:16], step) for at, step in found if step})]
+            for at, step in sorted({(at[:16], step) for at, step in found if step and (until is None or at <= until)})]
 
 
-def share(folder, rows, opened):
+def share(folder, rows, opened, until=None):
     """How much of the day the program did by itself. What no record shows stays unknown and is named."""
     rows = [e for e in rows if e['book'].startswith('LIVE/')]
     kinds = Counter(e['type'] for e in rows)
@@ -142,7 +147,7 @@ def share(folder, rows, opened):
     others = sum(f['date'] == folder.name for e in rows if e['type'] == 'manual' for f in e['fills'])
     strange = foreign or any(e['type'] == 'halt' and e['reason'] == 'MISMATCH' for e in rows)
     known = bool(others or not strange) and bool(matched) and all(ok is True for ok in matched.values())
-    hand = by_hand(folder, rows, opened)
+    hand = by_hand(folder, rows, opened, until)
     done = len(orders)+len(cancels)
     if known and others:
         text = f'프로그램이 낸 주문은 {len(orders)}건, 사람이 직접 내서 체결된 주문은 {others}건입니다'
@@ -167,13 +172,13 @@ def judged(work, unknown):
         return unknown
 
 
-def additions(folder, opened, paper):
+def additions(folder, opened, paper, until=None):
     """The two parts that this file adds to the reconciliation evidence."""
     rows, torn = read_lines(folder/'events.jsonl')
     lost = without('UNKNOWN')
     if torn or [e['seq'] for e in rows] != list(range(1, len(rows)+1)):
         return dict(share=None, paperDiff=lost)
-    return dict(share=judged(lambda: share(folder, rows, opened), None),
+    return dict(share=judged(lambda: share(folder, rows, opened, until), None),
                 paperDiff=judged(lambda: paper_diff(folder, rows, paper), lost))
 
 
@@ -181,11 +186,11 @@ def compared(data):
     return data.get('paperDiff', {}).get('state', 'PENDING') != 'PENDING'
 
 
-def report(root, session, at, paper=PAPER):
+def report(root, session, at, paper=PAPER, late=False):
     folder = root/session['date']
     rows, torn = read_lines(folder/'events.jsonl')
-    data = dict(summarize(rows, session, torn), date=session['date'], at=at.isoformat(),
-                **additions(folder, minutes(session)[0], paper))
+    data = dict(summarize(rows, session, torn, late), date=session['date'], at=at.isoformat(), **({'late': True} if late else {}),
+                **additions(folder, minutes(session)[0], paper, session['date']+CLOSING if late else None))
     old = control(folder/'daily.json') or {}
     if compared(old):
         data.update({k: old[k] for k in ('paperDiff', 'comparedAt') if k in old})
@@ -193,6 +198,20 @@ def report(root, session, at, paper=PAPER):
     print(session['date'], data['state'])
     # A saved report requiring review is delivered separately by the alert monitor.
     return int(data['state'] == 'MISSING')
+
+
+def report_late(root, session, at, paper=PAPER):
+    """The report of a past day whose evening the PC missed. Made once, also of a record that cannot be read."""
+    folder = root/session['date']
+    if os.path.lexists(folder/'daily.json') or not (folder/'events.jsonl').exists():
+        return
+    try:
+        if read_lines(folder/'events.jsonl')[0]:
+            report(root, session, at, paper, late=True)
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        print('unreadable', type(exc).__name__)
+        save(folder/'daily.json', dict(state='MISSING', date=session['date'], at=at.isoformat(), late=True,
+                                       share=None, paperDiff=without('UNKNOWN')))
 
 
 def finish(path, at, paper):

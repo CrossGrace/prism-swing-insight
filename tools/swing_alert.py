@@ -761,6 +761,24 @@ def approval_change(root, since):
     return None
 
 
+def left_open(at, since, cfg=None):
+    """Whether the last live day before today still had open orders at the check of `since`. The executor settles them."""
+    from tools import swing_live_ledger as ledger
+    try:
+        for folder in ledger.books(folder_of(cfg), before=at.date().isoformat()):
+            states = {}
+            for e in ledger.read_lines(folder/'events.jsonl')[0]:
+                if e['book'].startswith(ledger.LIVE):
+                    state = states.setdefault(e['book'], ledger.State())
+                    if datetime.fromisoformat(e['at']) <= datetime.fromisoformat(since):
+                        ledger.apply(state, e)
+            if states:
+                return any(state.open() for state in states.values())
+    except Exception:
+        pass        # the executor reports a ledger that it cannot read
+    return False
+
+
 def decision(at, opened, cfg=None):
     """Report the saved decision. An unfinished one is only reported once the market is open."""
     root = folder_of(cfg)
@@ -797,6 +815,12 @@ def decision(at, opened, cfg=None):
             blocked = [CHECK_NAMES.get(c['id'], '기타 점검') for c in data['checks'] if c['ok'] is not True]
             if resting and blocked == [CHECK_NAMES['events']]:
                 return {'preflight': '[장전 판정] 오늘은 새로 사지 않는 날입니다. 따로 하실 일은 없습니다.'+reason}
+            if not opened and blocked == [CHECK_NAMES['reconcile']] and left_open(at, data.get('at'), cfg):
+                begins = h.opening(data['date'])
+                if begins:
+                    again = datetime.fromisoformat(f"{data['date']}T{begins}")-timedelta(minutes=5)
+                    return {'preflight': '[장전 판정] 아직 실행 금지입니다. 지난 거래일에 남은 주문을 실행기가 정리한 뒤 '
+                                         f'{again:%H:%M}에 다시 점검합니다.'}
             return {'preflight': '[장전 판정] 실행 금지. 다음 항목을 확인하십시오.\n'+', '.join(blocked)}
     except (OSError, ValueError, KeyError, TypeError):
         if opened:
