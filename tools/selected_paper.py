@@ -17,7 +17,7 @@ from tools.local_luna import POLICY, decide, sha
 from tools.oci_r4 import FIRST
 from tools.pointb_blind import packet
 from tools.pointb_local import NODE, STATE, save
-from tools.swing_events import CALENDAR
+from tools.swing_events import no_buy_days
 from tools.pointb_patterns import assess, minute
 from tools.pointb_quotes import OCI_INPUTS, morning
 from tools.watch_prices import HOME, labels, local_time
@@ -231,7 +231,7 @@ def r5_decision(home,ticker,day,at):
         row = swing_live_r5.decision(SimpleNamespace(ticker=ticker),ready,None)
     except (ValueError,KeyError,TypeError):
         row = None      # the live program does not buy on a damaged plan either
-    if row and day in CALENDAR['noBuyDates']:
+    if row and day in no_buy_days(ticker):
         row = dict(row,allow=False)     # the live program holds new buys on these days as well
     save(path,dict(ticker=ticker,date=day,mode='PAPER_ONLY',decisionEligible=False,decision=row,digest=digest(row)))
     return row

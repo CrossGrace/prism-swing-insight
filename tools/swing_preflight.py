@@ -21,7 +21,7 @@ import time
 from mi_service.dbv1.core import Store
 from mi_service.store import instant
 from tools import selected_paper as paper
-from tools.swing_events import CALENDAR, reviewed
+from tools.swing_events import CALENDAR, later_days, no_buy_days, reviewed
 from tools import swing_alert as alert
 from tools import swing_health as h
 from tools import swing_observation as observation
@@ -33,7 +33,6 @@ OCI = h.OCI
 IDS = ('session', 'events', 'stock', 'daily_bar', 'preopen_data', 'broker_login', 'broker_balance', 'broker_cash',
        'broker_debt', 'broker_orders', 'reconcile', 'ai_decision', 'loss_limit', 'kill_switch', 'alert', 'sleep',
        'disk', 'clock', 'approval', 'system_ready')
-EVENTS = CALENDAR['noBuyDates']
 EVENTS_REVIEWED = (CALENDAR['from'], CALENDAR['through'])
 # About the PC and the day, not about a stock. Asked once, for OCI, and copied to every other stock.
 COMMON = ('alert', 'sleep', 'disk', 'clock')
@@ -558,15 +557,16 @@ def evaluate(at, connect, root, ticker=OCI, shared=()):
         return True, f"오늘 거래 시간은 {today['open']}~{today['close']}입니다."
 
     def events():
-        dates = EVENTS
+        dates = no_buy_days(ticker)
         if ticker != OCI:
             own = reviewed(ticker)
             if not own or not max(own['from'], EVENTS_REVIEWED[0]) <= day <= min(own['through'], EVENTS_REVIEWED[1]):
                 return None, '이 종목의 배당락일과 행사 일정을 아직 확인하지 않았습니다.'
-            dates = {**own['noBuyDates'], **EVENTS}
         if day in dates:
             arm = known.get('arm')
-            if arm and arm['qty'] > 0 and arm['policy'] in ('r4', 'r5', 'r6', 'r7') and day in arm['noBuyDates']:
+            # The executor of this version adds the later days to those of the approval by itself.
+            if (arm and arm['qty'] > 0 and arm['policy'] in ('r4', 'r5', 'r6', 'r7')
+                    and (day in arm['noBuyDates'] or day in later_days(ticker))):
                 return True, dates[day]+' 보유분 관리만 허용합니다.'
             return False, dates[day]+' 신규 매수를 중지합니다.'
         if not EVENTS_REVIEWED[0] <= day <= EVENTS_REVIEWED[1]:

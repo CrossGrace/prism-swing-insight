@@ -19,7 +19,7 @@ from prism_core import ops_alert
 from prism_core.log_redaction import redact
 from tools import swing_health as h
 from tools.pointb_local import save
-from tools.swing_events import CALENDAR, reviewed
+from tools.swing_events import CALENDAR, no_buy_days, reviewed  # noqa: F401  The phone notifier reads all three here.
 from tools.swing_live_ledger import CAUSES
 
 HOME = h.HOME.parent/'prism-swing-alert'
@@ -689,8 +689,7 @@ def next_day(at, cfgs):
     if opens != '09:00':
         hour, minute = map(int, opens.split(':'))
         text += f' {hour}시{f" {minute}분" if minute else ""}에 엽니다.'
-    resting = [name_of(cfg) for cfg in cfgs if day in CALENDAR['noBuyDates'] or cfg and cfg.ticker != h.OCI
-               and day in (reviewed(cfg.ticker) or {}).get('noBuyDates', {})]
+    resting = [name_of(cfg) for cfg in cfgs if day in no_buy_days(cfg.ticker if cfg else h.OCI)]
     if len(resting) == len(cfgs):
         text += ' 새로 사지 않는 날입니다.'
     elif resting:
@@ -998,8 +997,7 @@ def decision(at, opened, cfg=None):
         if data['date'] != at.date().isoformat():
             raise ValueError('date')
         # A planned day without buying is no fault. The reason comes from the reviewed calendar in this repository.
-        own = reviewed(cfg.ticker) if cfg and cfg.ticker != h.OCI else None
-        resting = {**(own or {}).get('noBuyDates', {}), **CALENDAR['noBuyDates']}.get(data['date'])
+        resting = no_buy_days(cfg.ticker if cfg else h.OCI).get(data['date'])
         reason = resting and '\n'+resting.split('. ')[0].rstrip('.')+'.'
         if data['decision'] == 'GO':
             from tools.swing_preflight import decision as verified

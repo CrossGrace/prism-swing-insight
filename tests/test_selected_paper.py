@@ -815,10 +815,12 @@ def test_r5_paper_uses_the_same_morning_veto(tmp_path,r5_book,store,monkeypatch,
     assert p.r5_decision(tmp_path,p.OCI,R5_DAY,at(R5_DAY))['allow'] is allow
 
 
-def test_r5_paper_holds_new_buys_on_the_live_no_buy_dates(tmp_path,r5_book,store,monkeypatch):
+@pytest.mark.parametrize('name',['noBuyDates','laterNoBuyDates'])
+def test_r5_paper_holds_new_buys_on_the_live_no_buy_dates(tmp_path,r5_book,store,monkeypatch,name):
+    from tools.swing_events import CALENDAR
     from tools.swing_live_policy import Config
-    assert set(p.CALENDAR['noBuyDates'])==set(Config.no_buy_dates)
-    monkeypatch.setitem(p.CALENDAR['noBuyDates'],R5_DAY,'example')
+    assert set(p.no_buy_days(p.OCI))==set(Config.no_buy_dates)
+    monkeypatch.setitem(CALENDAR[name],R5_DAY,'example')
     assert p.r5_decision(tmp_path,p.OCI,R5_DAY,at(R5_DAY))['allow'] is False
 
 
