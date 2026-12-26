@@ -230,9 +230,7 @@ test('execution labels do not promote an inquiry selection or a practice run',as
   for (const change of [{mode:'DRY_RUN'},{state:'invalid'},{date:'2026-12-21'},{policy:'one-share-test'},{policy:null}])
     assert.doesNotMatch(executionLabel('010060',{...run,status:{...run.status,...change}}),/실전 R4/);
   assert.doesNotMatch(executionLabel('010060',null),/운용 중/);
-  assert.match(revokeCommand,/systemctl --user show prism-oci-live\.service.*WorkingDirectory.*&& cd -- .*&&/);
-  assert.ok(revokeCommand.includes('"$HOME/.local/share/prism-swing/venv/bin/python" -B -m tools.swing_live_executor revoke'));
-  assert.doesNotMatch(revokeCommand,/승인 해제|[<>]|\n/);
+  assert.equal(revokeCommand,'prism-swing live revoke');
 });
 
 const liveLabel=async(change={},more={})=>{
@@ -259,27 +257,6 @@ test('a revoked approval is not shown as running',async()=>{
 test('a synthetic record is never labelled as live',async()=>{
   assert.equal(await liveLabel({synthetic:true}),'합성 화면 시험');
   assert.equal(await liveLabel({synthetic:true},{restricted:true}),'합성 화면 시험');
-});
-
-test('the revoke command stops when systemd gives no folder',async t=>{
-  const {revokeCommand}=await import('../dashboard/swing/gui/watch-view.mjs');
-  const {spawnSync}=await import('node:child_process');
-  const root=mkdtempSync(join(tmpdir(),'prism-revoke-'));
-  t.after(()=>rmSync(root,{force:true,recursive:true}));
-  // Both programs are stand-ins. The real executor is never reached.
-  const bin=join(root,'.local/share/prism-swing/venv/bin'), release=join(root,'release dir');
-  mkdirSync(bin,{recursive:true});
-  mkdirSync(release);
-  writeFileSync(join(root,'systemctl'),'#!/bin/sh\nprintf "%s\\n" "$FAKE_DIR"\n',{mode:0o700});
-  writeFileSync(join(bin,'python'),'#!/bin/sh\necho "RAN $PWD $*"\n',{mode:0o700});
-  const run=dir=>spawnSync('/bin/bash',['--noprofile','--norc','-c',revokeCommand],
-    {cwd:root,encoding:'utf8',env:{HOME:root,PATH:root+':/usr/bin:/bin',FAKE_DIR:dir}});
-  const ok=run(release);
-  assert.equal(ok.status,0);
-  assert.equal(ok.stdout,'RAN '+release+' -B -m tools.swing_live_executor revoke\n');
-  const empty=run('');
-  assert.notEqual(empty.status,0);
-  assert.equal(empty.stdout,'');
 });
 
 test('a feed fault before the close never becomes a normal close',async t=>{

@@ -1,0 +1,416 @@
+"""`prism-swing live`: the short command for what the owner types about real trading.
+
+Made-up amounts, a pretend broker and the sessions of tests/test_swing_live_ahead.py. The release folder is a new
+repository in a temporary folder and systemctl is a stand-in: no network, approval file or real program.
+"""
+from datetime import datetime, timedelta
+from functools import partial
+from pathlib import Path
+from types import SimpleNamespace
+import os
+import re
+import subprocess
+import sys
+
+import pytest
+
+from tests.test_swing_live_ahead import ahead, move  # noqa: F401
+from tests.test_swing_live_executor import market  # noqa: F401
+from tests.test_swing_live_first_days import days  # noqa: F401
+from tests.test_swing_live_r5 import r5_market  # noqa: F401
+from tests.test_swing_live_r6 import account  # noqa: F401
+from tests.test_swing_live_r7 import remembered  # noqa: F401
+from tests.test_swing_live_share import FILES
+from tools import swing_live_approval as approval, swing_live_command as command, swing_live_executor as live
+from tools.pointb_local import save
+from tools.swing_live_ledger import control
+from tools.swing_preflight import alert
+from tools.swing_services.units import SLOTS
+
+REPO = Path(__file__).resolve().parents[1]
+LAUNCHER = REPO/'tools/swing_policy/prism-swing'
+SATURDAY, MONDAY = '2026-12-26T14:00:00', '2026-12-28T'
+OTHER = '매매하는 버전의 명령이 아닙니다.'
+OPEN = '지금 승인을 받습니다.'
+
+
+@pytest.fixture
+def owner(ahead, monkeypatch, tmp_path):  # noqa: F811
+    """What the owner types with `run`, and what happened. A test may change `answer`, `folder` and `login`."""
+    m, release, programs = ahead.market, tmp_path/'release', tmp_path/'programs'
+    release.mkdir()
+    programs.mkdir()
+    (release/'file').write_text('one')
+    for args in (['init', '-q'], ['add', 'file'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'one']):
+        subprocess.run(['git', *args], cwd=release, check=True)
+    (programs/'systemctl').write_text(
+        '#!/bin/sh\n[ "$*" = "--user show prism-oci-live.service -p WorkingDirectory --value" ] || exit 1\nprintf "%s\\n" "$FAKE_FOLDER"\n')
+    (programs/'systemctl').chmod(0o700)
+    monkeypatch.setenv('PATH', f'{programs}:{os.environ["PATH"]}')
+    monkeypatch.setenv('GIT_OPTIONAL_LOCKS', '1')
+    world = SimpleNamespace(account=ahead, root=m.cfg.root, release=release, answer=None, folder=str(release), logins=0, asked=[], slept=[])
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return m.now
+
+    def ask(text):
+        world.asked.append(text)
+        return re.search('“(.+?)”', text)[1] if world.answer is None else world.answer
+
+    def login(ticker):
+        world.logins += 1
+        return ahead.broker
+
+    def sleep(seconds):
+        world.slept.append(f'{m.now:%H:%M:%S}')
+        m.now += timedelta(seconds=seconds)
+        m.quote()
+    world.login = login
+
+    def config():
+        return m.cfg
+    config.no_buy_dates = m.cfg.no_buy_dates
+    monkeypatch.setitem(sys.modules, 'tools.swing_live_kis', SimpleNamespace(KisBroker=lambda ticker: world.login(ticker)))
+    monkeypatch.setattr(alert, 'channel', lambda: '알림 발송이 꺼져 있습니다.')
+    for module in (live, command):
+        monkeypatch.setattr(module, 'datetime', Clock)
+        monkeypatch.setattr(module, 'Config', config)
+    monkeypatch.setattr(live, 'confirm', partial(live.confirm, calendar=m.calendar, ask=ask))
+    monkeypatch.setattr(live, 'revoke', partial(live.revoke, ask=ask))
+    monkeypatch.setattr(command, 'calendar_info', m.calendar)
+    monkeypatch.setattr(command, 'time', SimpleNamespace(sleep=sleep))
+    monkeypatch.setattr(command, 'REPO', release)
+
+    def run(line, at=None):
+        if at:
+            move(ahead, at)
+        monkeypatch.setenv('FAKE_FOLDER', world.folder)
+        return command.main(line.split())
+    world.run = run
+    return world
+
+
+def files(root):
+    """All but the quotes and the book of the pretend broker, which the tests write themselves."""
+    return {p.relative_to(root).as_posix(): (p.stat().st_size, p.read_bytes() if p.is_file() else None)
+            for p in root.rglob('*') if 'feed' not in p.parts and p.name != 'practice-broker.json'}
+
+
+def refused(owner, capsys, line, at, *shown, logins=0):
+    """Nothing in the state folder changed. The broker was asked only when `logins` says so."""
+    move(owner.account, at)
+    before, owner.logins = files(owner.root), 0
+    capsys.readouterr()
+    assert owner.run(line) == 1
+    out = capsys.readouterr()
+    assert out.out.splitlines() == list(shown) if not logins else set(shown) <= set((out.out+out.err).splitlines())
+    assert files(owner.root) == before and owner.logins == logins
+
+
+# Approve
+
+@pytest.mark.parametrize('line,same,file,row', [
+    ('approve r5', ['--policy', 'r5'], FILES['r5'], 'R5 상시 승인 기록'),
+    ('approve r5 50', ['--policy', 'r5', '--share', '50'], FILES['r5'], 'R5 · 계좌의 50% 상시 승인 기록'),
+    ('approve R7 75%', ['--policy', 'r7', '--share', '75'], FILES['r7'], 'R7 · 계좌의 75% 상시 승인 기록')])
+def test_the_record_is_the_one_of_the_executor(owner, capsys, line, same, file, row):
+    move(owner.account, SATURDAY)
+    live.main(['approve', *same])
+    wanted = (owner.root/file).read_bytes()
+    (owner.root/file).unlink()
+    status = (owner.root/'approval-status.json').read_bytes()
+    capsys.readouterr()
+    assert owner.run(line) == 0
+    assert (owner.root/file).read_bytes() == wanted and (owner.root/'approval-status.json').read_bytes() == status
+    assert capsys.readouterr().out.splitlines()[-1] == f'휴대폰 현황의 “운영 기록과 승인”에 “{row}”이 보이면 됩니다.'
+    assert owner.logins == 2 and owner.asked[0] == owner.asked[1] and not owner.slept
+
+
+def test_the_change_is_named_before_the_question(owner, capsys):
+    assert owner.run('approve r5 50', SATURDAY) == 0
+    assert capsys.readouterr().out.splitlines()[0] == '지금 방식: 유효한 승인 없음. 승인하시면 R5(계좌의 50%)로 바뀝니다.'
+    assert owner.run('approve r7') == 0
+    assert capsys.readouterr().out.splitlines()[0] == '지금 방식: R5(계좌의 50%). 승인하시면 R7(계좌 전체)로 바뀝니다.'
+    assert owner.asked[-1].endswith('“010060 R7 상시 승인”을 입력해 주십시오. ')
+
+
+@pytest.mark.parametrize('line', ['approve', 'approve r4', 'approve one-share-test', 'approve r5 5', 'approve r5 52',
+                                  'approve r5 105', 'approve r5 0', 'approve r5 050', 'approve r5 50.0', 'approve r5 half', 'approve r5 50%%',
+                                  'approve r5 50 r7', 'stop', 'arm', 'prepare', 'run --live'])
+def test_wrong_usage(owner, capsys, line):
+    before = files(owner.root)
+    with pytest.raises(SystemExit) as error:
+        owner.run(line, SATURDAY)
+    shown = capsys.readouterr().err
+    assert error.value.code == 2 and files(owner.root) == before and not owner.logins
+    if line.startswith('approve') and line != 'approve r5 50 r7':
+        assert ('비중은 10부터 100까지 5 단위로' if ' r5 ' in line else '방식은 r5, r6, r7 가운데 하나를') in shown
+
+
+@pytest.mark.parametrize('line', ['approve r5', 'revoke', 'manual', 'acknowledge'])
+@pytest.mark.parametrize('stream', ['stdin', 'stdout'])
+def test_only_at_a_terminal(owner, monkeypatch, line, stream):
+    monkeypatch.setattr(approval.sys, stream, SimpleNamespace(isatty=lambda: False))
+    before = files(owner.root)
+    with pytest.raises(SystemExit, match='대화형 터미널에서 직접'):
+        owner.run(line, SATURDAY)
+    assert files(owner.root) == before and not owner.logins and not owner.asked
+
+
+def elsewhere(owner, how, tmp_path):
+    if how == 'other folder':
+        owner.folder = str(tmp_path)
+    elif how == 'empty answer':
+        owner.folder = ''
+    elif how == 'changed file':
+        (owner.release/'file').write_text('two')
+    elif how == 'new file':
+        (owner.release/'more.py').touch()
+    elif how == 'no repository':
+        (owner.release/'.git').rename(tmp_path/'away')
+    else:
+        (tmp_path/'programs/systemctl').write_text(f'#!/bin/sh\necho "{owner.release}"\nexit 1\n')
+
+
+@pytest.mark.parametrize('how', ['other folder', 'empty answer', 'changed file', 'new file', 'no repository', 'systemctl fails'])
+def test_only_the_untouched_release_approves(owner, capsys, monkeypatch, tmp_path, how):
+    owner.run('approve r5', SATURDAY)
+    assert command.installed()
+    monkeypatch.chdir(owner.release)            # an empty answer must not mean the folder where one stands
+    elsewhere(owner, how, tmp_path)
+    refused(owner, capsys, 'approve r5 50', SATURDAY, OTHER+' 승인하지 않았습니다.')
+    for line in ('manual', 'acknowledge'):
+        refused(owner, capsys, line, SATURDAY, OTHER+' 바꾼 것은 없습니다.')
+    before = files(owner.root)
+    capsys.readouterr()
+    assert owner.run('status') == 0
+    assert capsys.readouterr().out.splitlines()[:2] == [OTHER+' 이 명령으로는 승인할 수 없습니다.', '아래 내용은 실제 매매와 다를 수 있습니다.']
+    assert files(owner.root) == before and not owner.logins
+
+
+def test_the_way_to_the_same_folder_does_not_matter(owner, tmp_path, monkeypatch):
+    (tmp_path/'link').symlink_to(owner.release)
+    monkeypatch.setenv('FAKE_FOLDER', str(tmp_path/'link'))
+    assert command.installed()
+
+
+def test_nothing_is_written_into_the_release_folder(owner):
+    os.utime(owner.release/'file', (1, 1))      # git would like to remember this in its index
+    index = (owner.release/'.git/index').read_bytes()
+    owner.run('status', SATURDAY)
+    owner.run('approve r5')
+    assert (owner.release/'.git/index').read_bytes() == index
+
+
+def test_nothing_to_do_when_the_same_one_is_valid(owner, capsys):
+    owner.run('approve r5 50', SATURDAY)
+    for at in (SATURDAY, MONDAY+'10:00:00'):    # also while no approval is taken
+        before = files(owner.root)
+        capsys.readouterr()
+        assert owner.run('approve r5 50%', at) == 0
+        assert capsys.readouterr().out == '이미 R5(계좌의 50%)로 승인되어 있습니다. 더 할 일이 없습니다.\n'
+        assert files(owner.root) == before and owner.logins == 1
+
+
+@pytest.mark.parametrize('how', ['share', 'whole', 'policy', 'later', 'revoked', 'damaged', 'rules'])
+def test_what_is_not_the_same_is_asked(owner, how):
+    owner.run('approve r5 50', SATURDAY)
+    path, line = owner.root/FILES['r5'], 'approve r5 50'
+    move(owner.account, '2026-12-26T14:10:00')
+    if how in ('share', 'whole', 'policy'):
+        line = dict(share='approve r5 45', whole='approve r5', policy='approve r7 50')[how]
+    elif how == 'later':
+        owner.run('approve r7 50')
+        move(owner.account, '2026-12-26T14:20:00')
+    elif how == 'revoked':
+        owner.run('revoke')
+        move(owner.account, '2026-12-26T14:20:00')
+    elif how == 'damaged':
+        path.write_text('{')
+        path.chmod(0o600)
+        with pytest.raises(ValueError):
+            live.standing_policy(owner.root, owner.account.market.clock)
+    else:
+        record = control(path)
+        save(path, dict(record, rules=dict(record['rules'], revision='0'*64)))
+    logins = owner.logins
+    assert owner.run(line) == 0 and owner.logins == logins+1
+    assert command.present(owner.account.market.cfg, owner.account.market.now)[:2] == (line.split()[1], int((line+' 100').split()[2]))
+
+
+# The times
+
+@pytest.mark.parametrize('at,ready', [
+    (MONDAY+'00:00:00', None), (MONDAY+'08:39:59', None), (MONDAY+'08:40:00', '15:45'), (MONDAY+'15:44:59', '15:45'), (MONDAY+'15:45:00', None),
+    ('2026-12-25T10:00:00', None), ('2027-01-04T08:45:00', None), ('2027-01-04T09:39:59', None), ('2027-01-04T09:40:00', '15:45'),
+    ('2027-01-04T15:44:59', '15:45'), ('2027-01-04T15:45:00', None)])
+def test_when_an_approval_is_taken(owner, capsys, at, ready):
+    owner.run('approve r5', '2026-12-24T20:00:00')
+    move(owner.account, at)
+    assert command.shut(owner.account.market.now) == ready
+    capsys.readouterr()
+    owner.run('status')
+    assert capsys.readouterr().out.splitlines()[-1] == (f'지금은 승인을 받지 않습니다. {ready}부터 됩니다.' if ready else OPEN)
+    if ready:
+        end = '15:45부터 다시 하시면 다음 거래일부터 적용됩니다.'
+        refused(owner, capsys, 'approve r7', at, '지금은 승인을 받지 않습니다. 오늘은 R5(계좌 전체)로 진행됩니다. '+end)
+        (owner.root/FILES['r5']).unlink()
+        refused(owner, capsys, 'approve r7', at, '지금은 승인을 받지 않습니다. 오늘은 새로 사지 않습니다. '+end)
+    else:
+        assert owner.run('approve r7') == 0
+
+
+@pytest.mark.parametrize('at,until', [
+    ('07:16:59', None), ('07:17:00', '07:21:00'), ('07:20:59', '07:21:29'), ('07:21:00', None), ('07:53:10', '07:57:10'), ('07:57:00', None),
+    ('08:26:59', None), ('08:28:00', '08:31:00'), ('08:31:00', None), ('08:32:00', '08:36:00'), ('08:36:00', None)])
+def test_it_waits_while_a_job_logs_in(owner, capsys, at, until):
+    seen, login = [], owner.login
+    owner.login = lambda ticker: seen.append(f'{owner.account.market.now:%H:%M:%S}') or login(ticker)
+    assert owner.run('approve r5', MONDAY+at) == 0
+    assert seen == [until or at] and bool(owner.slept) is bool(until)
+    assert capsys.readouterr().out.count('다른 자동 작업이 끝날 때까지 기다립니다 (최대 4분).') == bool(until)
+
+
+def test_it_does_not_wait_on_a_closed_day(owner):
+    assert owner.run('approve r5', '2026-12-27T08:28:00') == 0 and not owner.slept
+
+
+def test_the_logins_are_the_times_of_the_units():
+    for unit in set(command.LOGINS.values()):
+        mine = {at for at, name in command.LOGINS.items() if name == unit}
+        if unit == 'prism-kis-titles':
+            assert mine == {SLOTS['kis-titles']}
+        else:
+            times = re.findall(r'^OnCalendar=.* (\d\d:\d\d):00 Asia/Seoul$', (REPO/f'tools/{unit}.timer').read_text(), re.M)
+            assert mine == {at for at in times if at < '08:40'}
+
+
+# The executor refuses
+
+@pytest.mark.parametrize('at,more', [
+    (SATURDAY, ()), (MONDAY+'08:10:00', ('08:40까지 승인되지 않으면 오늘은 앞의 상태로 진행됩니다.',)),
+    ('2027-01-04T09:30:00', ('09:40까지 승인되지 않으면 오늘은 앞의 상태로 진행됩니다.',)), (MONDAY+'16:00:00', ())])
+@pytest.mark.parametrize('why', ['phrase', 'broker'])
+def test_a_refusal_leaves_the_old_approval(owner, capsys, at, more, why):
+    owner.run('approve r5', '2026-12-24T20:00:00')
+    if why == 'phrase':
+        owner.answer, text = '010060 R7 상시 승인', '승인하지 않았습니다.'
+    else:
+        def down(ticker):
+            owner.logins += 1
+            raise TimeoutError
+        owner.login, text = down, live.NO_LOGIN
+    refused(owner, capsys, 'approve r7 75', at, text, '승인되지 않았습니다. 앞의 상태 그대로입니다: R5(계좌 전체).', *more, logins=1)
+    move(owner.account, at)
+    owner.run('approve r7 75')
+    shown = capsys.readouterr()
+    assert shown.err == text+'\n' and ('까지 승인되지 않으면' in shown.out) is bool(more) and '이 보이면 됩니다' not in shown.out
+
+
+@pytest.mark.parametrize('stop', [KeyboardInterrupt, EOFError])
+def test_whoever_stops_at_the_question_reads_a_sentence(owner, capsys, monkeypatch, stop):
+    owner.run('approve r5', SATURDAY)
+
+    def leave(text):
+        raise stop
+    monkeypatch.setattr(live, 'confirm', partial(live.confirm, ask=leave))
+    monkeypatch.setattr(live, 'revoke', partial(live.revoke, ask=leave))
+    refused(owner, capsys, 'approve r7 75', SATURDAY, '중간에 멈추셨습니다.', '승인되지 않았습니다. 앞의 상태 그대로입니다: R5(계좌 전체).', logins=1)
+    before = files(owner.root)
+    with pytest.raises(SystemExit, match='중간에 멈추셨습니다. 지금 상태는 prism-swing live 로'):
+        owner.run('revoke')
+    assert files(owner.root) == before
+
+
+def test_whoever_stops_after_the_record_is_not_told_the_opposite(owner, capsys, monkeypatch):
+    executor = command.executor
+
+    def late(line):
+        executor(line)
+        raise KeyboardInterrupt
+    monkeypatch.setattr(command, 'executor', late)
+    assert owner.run('approve r5 50', SATURDAY) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == 'R5(계좌의 50%) 승인은 이미 기록됐습니다.'
+
+
+def test_a_refusal_without_an_old_approval(owner, capsys):
+    owner.answer = ''
+    assert owner.run('approve r5', SATURDAY) == 1
+    assert '승인되지 않았습니다. 앞의 상태 그대로입니다: 유효한 승인 없음.' in capsys.readouterr().out.splitlines()
+
+
+def test_an_unexpected_error_is_not_hidden(owner):
+    def wrong(ticker):
+        raise ValueError('settlement')
+    owner.login = wrong
+    with pytest.raises(ValueError, match='settlement'):
+        owner.run('approve r5', SATURDAY)
+
+
+# Status
+
+@pytest.mark.parametrize('line', ['', 'status'])
+def test_the_status_only_reads(owner, capsys, monkeypatch, line):
+    head = subprocess.run(['git', 'rev-parse', '--short=8', 'HEAD'], cwd=owner.release, capture_output=True, text=True).stdout.strip()
+    monkeypatch.setattr(approval, 'sys', SimpleNamespace(stdin=None, stdout=None))      # it needs no terminal
+    none = '새로 사지 않습니다. 보유한 주식은 계속 관리합니다.'
+    assert owner.run(line, SATURDAY) == 0
+    assert capsys.readouterr().out.splitlines() == [f'운영 버전 {head} · 지금 새로 사는 방식: 유효한 승인 없음', none, OPEN]
+    monkeypatch.setattr(approval, 'interactive', lambda: None)
+    monkeypatch.setattr(command, 'interactive', lambda: None)
+    monkeypatch.setattr(live, 'interactive', lambda: None)
+    for approved, name in (('r5', 'R5(계좌 전체)'), ('r7 75', 'R7(계좌의 75%)')):
+        owner.run('approve '+approved)
+        before, owner.logins = files(owner.root), 0
+        capsys.readouterr()
+        assert owner.run(line) == 0
+        assert capsys.readouterr().out.splitlines() == [f'운영 버전 {head} · 지금 새로 사는 방식: {name}', '승인한 때: 2026-12-26 14:00', OPEN]
+        assert files(owner.root) == before and not owner.logins
+        move(owner.account, SATURDAY)
+    (owner.root/'KILL').touch()
+    owner.run(line)
+    assert '유효한 승인 없음' in capsys.readouterr().out
+
+
+# The stopping side
+
+def test_revoke_works_anywhere_and_at_any_time(owner, capsys, tmp_path):
+    owner.run('approve r5', SATURDAY)
+    owner.logins = 0
+    owner.folder = str(tmp_path)
+    (owner.release/'file').write_text('two')
+    assert owner.run('revoke', MONDAY+'10:00:00') == 0
+    assert '신규 매수 승인을 해제했습니다.' in capsys.readouterr().out
+    assert control(owner.root/'revoked.json')['reason'] == 'REVOKED' and not owner.logins
+    assert command.present(owner.account.market.cfg, owner.account.market.now) is None
+
+
+def test_a_wrong_phrase_revokes_nothing(owner):
+    owner.run('approve r5', SATURDAY)
+    before, owner.answer = files(owner.root), 'yes'
+    with pytest.raises(SystemExit, match='승인을 변경하지 않았습니다'):
+        owner.run('revoke')
+    assert files(owner.root) == before
+
+
+@pytest.mark.parametrize('line', ['manual', 'acknowledge'])
+def test_after_a_halt_the_executor_reviews(owner, monkeypatch, line):
+    seen = []
+    monkeypatch.setattr(live, line, lambda cfg, broker, clock: seen.append((line, broker)))
+    assert owner.run(line, MONDAY+'10:00:00') == 0 and seen == [(line, owner.account.broker)]
+
+
+# The shell file
+
+@pytest.mark.parametrize('typed,module,left', [
+    (['live'], 'swing_live_command', []), (['live', 'approve', 'r5', '50 %'], 'swing_live_command', ['approve', 'r5', '50 %']),
+    (['live', 'live', '', '*'], 'swing_live_command', ['live', '', '*']), ([], 'swing_policy', []), (['alive'], 'swing_policy', ['alive']),
+    (['policy', 'register', 'a b.json', 'live', ''], 'swing_policy', ['policy', 'register', 'a b.json', 'live', ''])])
+def test_the_launcher(tmp_path, typed, module, left):
+    (tmp_path/'python3').write_text('#!/bin/sh\nprintf "%s\\n" "$PWD" "$PRISM_SWING_CWD"\nprintf "<%s>\\n" "$@"\n')
+    (tmp_path/'python3').chmod(0o700)
+    done = subprocess.run([str(LAUNCHER), *typed], cwd=tmp_path, env=dict(PATH=f'{tmp_path}:/usr/bin:/bin'), capture_output=True, text=True)
+    assert (done.returncode, done.stderr) == (0, '')
+    assert done.stdout.splitlines() == [str(REPO), str(tmp_path), *(f'<{arg}>' for arg in ('-B', '-m', 'tools.'+module, *left))]

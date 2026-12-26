@@ -135,6 +135,9 @@ test('the four choices stand side by side, and the words follow the numbers and 
   notes[2][0].onclick();
   assert.match(text,/0\.4%포인트 높았습니다\. 시작한 달을 달리 뽑으면 -0\.2~1%포인트로 0을 지나므로.*말할 수 없습니다/);
   for(const {name,todo} of choices) assert.ok(text.includes(name) && text.includes(todo));
+  const typed=p.box.all().find(el=>el.className==='rp-todo').children.map(item=>item.children.at(-1));
+  assert.deepEqual(typed.map(el=>[el.tag,el.textContent]),['r5','r5 50','r7','r7 75'].map(way=>['code','prism-swing live approve '+way]));
+  assert.match(text,/직접 입력하셔야 승인됩니다\. 이 화면에서는 승인할 수 없습니다\./);
   assert.match(text,/^\s*이 표는 위험만 견준 것입니다\. 12월 26일에 1년 평균으로 다시 견주니 R6이 앞섰습니다\.\s+모의고사 성적표 보기/);
   assert.equal(p.box.querySelector('a').href,'#/policy-exams');
   assert.deepEqual(p.box.all().filter(el=>el.tag==='figure').map(el=>el.className),['rc rc-pairs','rc rc-trades']);
@@ -221,6 +224,7 @@ test('the sentence about the money says what the programs allow',()=>{
   const [first,end,step]=source('swing_live_approval.py').match(/^SHARES = range\((\d+), (\d+), (\d+)\)/m).slice(1).map(Number);
   const named=choices.flatMap(({name,todo})=>[...todo.matchAll(/^(R\d)[을를] “계좌의 (\d+)%”로 승인합니다\./g)].map(([,policy,share])=>[name,policy,+share]));
   assert.deepEqual(named,[['R5 · 절반','R5',50],['R7 · 4분의 3','R7',75]]);
+  for(const {id,command} of choices) assert.equal(command,'prism-swing live approve '+id.toLowerCase().replace('_',' '));
   for(const [,,share] of named) assert.ok(share>=first && share<end && (share-first)%step===0);
 });
 

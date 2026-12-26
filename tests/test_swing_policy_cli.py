@@ -154,6 +154,7 @@ def test_cli_live_closed_market_queued(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli, 'ROOT', root)
     monkeypatch.setattr(cli, 'compute', lambda _: pytest.fail('intraday'))
     assert cli.main(['policy','select','010060','R4','--live','--json']) == 4
+    assert 'prism-swing live approve' in capsys.readouterr().out
     assert not root.exists()
     submit(tmp_path, packet())
     class Morning(datetime):

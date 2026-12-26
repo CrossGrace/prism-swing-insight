@@ -218,11 +218,13 @@ export function renderReport(ui,ticker) {
     charts.trades(ui,box,{rows:rowsOf(['R5','R7'],id=>({s:{trades:trades[id]}}))});
     add(box,'h3','하실 일');
     const list=add(box,'ul',null,'rp-todo');
-    for(const {id,todo} of choices) {
+    for(const {id,todo,command} of choices) {
       const item=add(list,'li');
       title(item,'b',id);
       add(item,'span',todo);
+      add(item,'code',command);
     }
+    add(box,'small','명령은 이 PC의 Ubuntu 창에 입력합니다. 화면에 나온 문구를 직접 입력하셔야 승인됩니다. 이 화면에서는 승인할 수 없습니다.');
     say('approvedNow',add(box,'p'),run=>run?.next && '지금 승인된 방식은 '+run.next+'입니다. 그대로 쓰시려면 다시 승인하지 않으셔도 됩니다. 비중을 새로 정하실 때는 다시 승인하셔야 합니다.');
     add(box,'small',choiceMoney(money));
     add(box,'small','비중을 정해 승인하시면 나머지 돈은 쓰지 않고 계좌에 남깁니다. 비중은 날마다 계좌 전체로 다시 계산합니다. 남는 돈을 이자 받는 곳에 두시려면 옮기셔야 합니다.');

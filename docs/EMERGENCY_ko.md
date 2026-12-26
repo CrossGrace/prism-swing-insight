@@ -11,8 +11,9 @@
 
 ## 0. 명령을 쓰기 전에
 
-Windows에서 **Ubuntu** 창을 엽니다.
-아래를 통째로 한 번 붙여 넣습니다. 창을 새로 열 때마다 필요합니다.
+Windows에서 **Ubuntu** 창을 엽니다. 뒤에 나오는 `prism-swing live …`를 그대로 입력합니다.
+
+`command not found`나 `invalid choice`라고 나올 때만 아래를 통째로 붙여 넣습니다. 창을 새로 열 때마다 필요합니다.
 
 ```bash
 live() (
@@ -27,13 +28,13 @@ live() (
 )
 ```
 
-이 명령만으로는 아무 일도 일어나지 않습니다. 뒤에 나오는 `live …`를 쓸 수 있게 됩니다.
+그다음에는 `prism-swing live …` 대신 `live …`를 입력합니다. 5번만 `live approve --policy r5`로 적습니다(절반만 쓰려면 뒤에 `--share 50`).
 직접 고쳐 쓰실 때도 `-B`는 빼지 마십시오. 빼면 배포 폴더에 임시 파일이 생겨 다음 날 모든 작업이 멈출 수 있습니다.
 
 ## 1. 새로 사는 것만 멈추기
 
 ```bash
-live revoke
+prism-swing live revoke
 ```
 
 화면에 나온 문구 `010060 승인 해제`를 그대로 입력합니다.
@@ -65,7 +66,7 @@ touch ~/.local/state/prism-live-oci/KILL
 3. 앱에서 팝니다.
 
 - 앱에서 직접 사거나 팔면 프로그램 기록과 계좌의 수량이 달라집니다. 프로그램은 이것을 보고 스스로 멈춥니다.
-- 다시 시작하려면 기록을 계좌에 맞춰야 합니다. 4번의 `live manual`이 그 일을 합니다.
+- 다시 시작하려면 기록을 계좌에 맞춰야 합니다. 4번의 `prism-swing live manual`이 그 일을 합니다.
 - 기록 파일을 직접 지우거나 고치지 마십시오.
 
 ## 4. 멈춘 뒤 다시 시작하기
@@ -80,7 +81,7 @@ systemctl --user stop prism-oci-live
 앱에서 직접 사거나 팔았을 때만 다음을 합니다.
 
 ```bash
-live manual
+prism-swing live manual
 ```
 
 - 기록에 없는 체결을 보여 줍니다. 모두 직접 내신 주문이면 화면에 나온 문구를 입력합니다.
@@ -89,11 +90,11 @@ live manual
 이어서 다시 시작합니다.
 
 ```bash
-live acknowledge
+prism-swing live acknowledge
 systemctl --user start prism-oci-live
 ```
 
-- `live acknowledge`가 보유 수량과 주문을 증권사와 대조하고, 입력할 문구를 보여 줍니다.
+- `prism-swing live acknowledge`가 보유 수량과 주문을 증권사와 대조하고, 입력할 문구를 보여 줍니다.
 - "확인할 정지 기록이 없습니다"라고 나오면 그대로 다음 줄로 가십시오.
 - 시작한 뒤 몇 분 안에 다시 멈췄다는 알림이 오면, 프로그램이 그제야 수량 차이를 본 것입니다. 4번을 처음부터 한 번 더 하십시오.
 - 여기까지 하면 **파는 것만** 다시 시작합니다. 사는 것은 5번입니다.
@@ -106,8 +107,10 @@ systemctl --user start prism-oci-live
 - 장이 끝난 뒤 **15:45부터**, 그리고 쉬는 날: 다음 거래일부터 삽니다. 금액은 그날 아침에 다시 정합니다.
 
 ```bash
-live approve --policy r5
+prism-swing live approve r5
 ```
+
+계좌의 절반만 쓰려면 `prism-swing live approve r5 50`으로 입력합니다.
 
 R6나 R7로 승인해 쓰고 계셨으면 `r5` 자리에 `r6`나 `r7`을 적습니다. 나중에 승인한 방식이 삽니다.
 설명을 읽고 화면에 나온 문구를 직접 입력합니다. 그날 장전 점검을 통과해야 삽니다.
