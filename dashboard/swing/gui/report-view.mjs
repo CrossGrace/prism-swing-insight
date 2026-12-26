@@ -196,6 +196,8 @@ export function renderReport(ui,ticker) {
   {
     const box=add(four,'div',null,'rp-question'), {rows,gain,lot,accounts,stocks,trades,answers,wait,money}=report.choices, ids=choices.map(choice=>choice.id);
     const of=id=>rows.find(row=>row.id===id)??{}, [risk]=choiceMeasures, marks=caseRanks(risk,ids.map(of));
+    const newer=add(box,'p','이 표는 위험만 견준 것입니다. 12월 26일에 1년 평균으로 다시 견주니 R6이 앞섰습니다. ','rp-lead'), exams=add(newer,'a','모의고사 성적표 보기','ex-link');
+    exams.href='#/policy-exams';
     // The words name the same ways as the marks of the table.
     const marked=(kind,word)=>choices.filter((_,i)=>marks[i]===kind).map(({id,phrase})=>phrase+'('+word+risk.show(of(id).hit)+')').join('과 ');
     const {mean,low,high}=gain;
