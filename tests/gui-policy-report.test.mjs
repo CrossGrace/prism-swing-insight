@@ -56,16 +56,16 @@ test('the address opens the report under 연구, and the 연구 page leads to it
   assert.match(nodes['#content'].textContent,/한눈에 비교.*장단점.*그래프.*연구 현황.*읽는 법과 한계/s);
   assert.deepEqual(sent.filter(url=>/snapshot|watchlist/.test(url)),['/api/gui/v1/snapshot?view=live-status']);
   assert.match(nodes['#content'].textContent,/상태 미확인/);
-  const link=()=>nodes['#content'].all().find(el=>el.className==='report-link');
+  const links=()=>nodes['#content'].all().filter(el=>el.className==='report-link'), link=()=>links().find(el=>el.href==='#/policy-report');
   const go=async hash=>{ location.hash=hash; change(); await settle(); };
   await go(nodes['#content'].all().find(el=>el.tag==='a').href);
   assert.equal(nodes.h1.textContent,'연구');
-  assert.equal(link().href,'#/policy-report');
+  assert.deepEqual(links().map(el=>el.href),['#/policy-exams','#/policy-report']);
   await go(link().href);
   assert.equal(nodes.h1.textContent,'정책 비교 리포트');
   assert.equal(styles.length,1);
   await go('#/research/010120');
-  assert.equal(link(),undefined);
+  assert.deepEqual(links(),[]);
 });
 
 test('both groups show all four policies with what speaks for and against them, and no broken value',async t=>{
@@ -138,6 +138,8 @@ test('the four choices stand side by side, and the words follow the numbers and 
   const typed=p.box.all().find(el=>el.className==='rp-todo').children.map(item=>item.children.at(-1));
   assert.deepEqual(typed.map(el=>[el.tag,el.textContent]),['r5','r5 50','r7','r7 75'].map(way=>['code','prism-swing live approve '+way]));
   assert.match(text,/직접 입력하셔야 승인됩니다\. 이 화면에서는 승인할 수 없습니다\./);
+  assert.match(text,/^\s*이 표는 위험만 견준 것입니다\. 12월 26일에 1년 평균으로 다시 견주니 R6이 앞섰습니다\.\s+모의고사 성적표 보기/);
+  assert.equal(p.box.querySelector('a').href,'#/policy-exams');
   assert.deepEqual(p.box.all().filter(el=>el.tag==='figure').map(el=>el.className),['rc rc-pairs','rc rc-trades']);
   // 13.847%: the picture says what the study says.
   assert.match(p.box.all().find(el=>el.className==='rc rc-pairs').textContent,/13\.8%/);
@@ -372,13 +374,14 @@ test('the report says which policy is approved and which one has traded, and fol
     return [card.attrs['data-policy'],[own('rp-chip').textContent,own('rp-now').hidden?null:own('rp-now').textContent.replace('지금 고르면: ','')]];
   }));
   const choice=()=>{ const tile=p.all('div').find(el=>el.children[0]?.tag==='dt' && el.children[0].textContent==='다음 결정'); return tile.children[1].textContent; };
-  const r7=()=>p.named('rp-doing')[0].children.map(el=>el.textContent).find(text=>/^\s*(?:R7|네 가지)/.test(text));
+  const r7=()=>p.named('rp-doing')[0].children.map(el=>el.textContent).find(text=>/^\s*(?:R[67]|다음 정책)/.test(text));
   const idle={R5:['앞서 실전에 쓴 방식','다시 승인하시면 이 방식으로 돌아갑니다'],R5_60:['R5와 같은 규칙','돈만 줄이면 됩니다'],
-    R6:['준비됨 · 승인 전','당분간 사지 않습니다'],R7:['준비됨 · 승인 전','승인하시면 시작합니다']}, on=['지금 실전','지금 이 방식입니다'];
+    R6:['준비됨 · 승인 전','당분간 사지 않습니다'],R7:['준비됨 · 승인 전','승인하시면 시작합니다']}, on=['지금 실전','지금 이 방식입니다'], best=/1년 평균으로 견주면 R6, OCI홀딩스 50%와 에스엘 50%가 앞섰습니다\. 모의고사 성적표에서 보실 수 있습니다\. R6과 R7은 직접 승인하시면 시작합니다\./;
   // Everything but the state was there before the answer.
   assert.match(p.view.before,/상태 확인 중.*여섯 번 나누어 사고/s);
   assert.doesNotMatch(p.view.before,/지금 실전|승인 전/);
-  assert.deepEqual([cards(),choice()],[{...idle,R5:on},'네 가지 가운데 고르기']);
+  assert.deepEqual([cards(),choice()],[{...idle,R5:on},'다음 정책 정하기']);
+  assert.match(r7(),best);
   assert.match(r7(),/결정 대기.*08:10~08:40에 승인하시면 그날부터, 장이 끝난 뒤 15:45부터나 쉬는 날에 승인하시면 다음 거래일부터.*R5가 그대로 이어집니다/);
   assert.doesNotMatch(p.content.textContent,/12월 24일부터 실전|확률은 지금/);
   assert.match(p.content.textContent,/아직 돌려 보지 않았습니다/);
@@ -399,6 +402,15 @@ test('the report says which policy is approved and which one has traded, and fol
   assert.match(p.content.textContent,/기록이 아직 짧습니다/);
   p.group(report.groups[1]);
   assert.deepEqual(cards(),{...idle,R7:on});
+  // R6 says the same two things about itself, and that it waits for the average.
+  for(const [at,day] of [['2026-12-28T08:15:00','오늘'],['2026-12-28T17:00:00','다음 거래일']]) {
+    await p.view.again(live({next:'r6',at}));
+    assert.deepEqual([cards(),choice()],[{...idle,R6:['승인됨 · 첫 매매 전',day+'부터 이 방식으로 매매합니다']},'남는 돈에 이자 받게 하기']);
+    assert.match(r7(),new RegExp('^\\s*R6 실전 기록 쌓기\\s+진행 중\\s+승인하셨습니다\\. '+day+'부터 이 방식으로 매매합니다\\. 주가가 200일 평균 위로 올라오기 전에는 사지 않습니다\\.$'));
+  }
+  await p.view.again(live({next:'r6',last:'r6',date:'2026-12-28',ran:['r5','r6']}));
+  assert.deepEqual(cards(),{...idle,R6:on});
+  assert.match(r7(),/진행 중\s+승인하신 뒤로 실제 돈으로 매매합니다\. 주가가 200일 평균 위로 올라오기 전에는 사지 않습니다\.$/);
   // Back to R5: R7 has traded, so it is not "before the approval" any more.
   await p.view.again(live({next:'r5',ran:['r5','r7'],date:'2026-12-29',at:'2026-12-29T10:00:00'}));
   assert.deepEqual(cards(),{...idle,R5:on,R7:idle.R5});
