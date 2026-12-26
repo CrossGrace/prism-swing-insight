@@ -250,3 +250,57 @@ def test_shares_left_after_the_close_are_reported():
     for unsold, found in ((True, {'live.unsold'}), (False, set())):
         a.save(a.LIVE/DAY/'status.json', dict(status, unsold=unsold))
         assert set(a.executor(AT, False)) == found
+
+
+def test_orders_left_by_a_cut_day_are_no_fault_before_the_open(monkeypatch):
+    """The record of the day on which the PC went off holds an open order until the executor settles it at 08:51."""
+    import json
+    from types import SimpleNamespace
+    opens = {DAY: '09:00'}
+    monkeypatch.setattr(a.h, 'opening', opens.get)
+    folder = a.LIVE/'2026-12-22'
+    order = [dict(type='intent', id='a', side='buy', stage=1, limit=100, qty=1, reason=None, plan=1), dict(type='accepted', id='a')]
+    closed = dict(type='closed', id='a', state='cancelled', reason='EXPIRED', at=DAY+'T08:52:00+09:00')
+
+    def ledger(*events, book='LIVE/r5', folder=folder):
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder/'events.jsonl').write_text(''.join(json.dumps(
+            {'seq': i, 'book': book, 'at': '2026-12-22T12:00:00+09:00', **e})+'\n' for i, e in enumerate(events, 1)))
+
+    def told(clock, *failed, opened=False, cfg=None, checked='08:46:10'):
+        a.save(a.folder_of(cfg)/DAY/'preflight.json', dict(date=DAY, at=f'{DAY}T{checked}+09:00', decision='NO_GO', checks=[
+            dict(id='session', ok=True), *(dict(id=key, ok=False, reason='비공개') for key in failed)]))
+        return a.decision(datetime.fromisoformat(f'{DAY}T{clock}+09:00'), opened, cfg)['preflight']
+    usual = '[장전 판정] 실행 금지. 다음 항목을 확인하십시오.\n보유분 대조'
+    softer = ('[장전 판정] 아직 실행 금지입니다. 지난 거래일에 남은 주문을 실행기가 정리한 뒤 08:55에 다시 점검합니다.')
+    assert told('08:47:00', 'reconcile') == usual       # no record at all
+    ledger(*order)
+    assert told('08:47:00', 'reconcile') == softer
+    # The executor has settled it, and the check of 08:55 is still to come. No second message until then.
+    ledger(*order, closed)
+    assert told('08:53:00', 'reconcile') == softer
+    assert told('08:55:30', 'reconcile', checked='08:55:05') == usual       # the difference has another reason
+    ledger(*order)
+    assert told('09:00:00', 'reconcile', opened=True) == usual
+    assert told('08:47:00', 'reconcile', 'disk') == usual+', '+a.CHECK_NAMES['disk']
+    assert told('08:47:00', 'disk').endswith(a.CHECK_NAMES['disk'])
+    # The first trading day of the year opens an hour later.
+    opens[DAY] = '10:00'
+    assert '09:55에 다시' in told('09:47:00', 'reconcile', checked='09:46:10')
+    opens.clear()
+    assert told('08:47:00', 'reconcile') == usual       # nobody knows when the market opens
+    opens[DAY] = '09:00'
+    # Only the last live day counts. Practice, a day without open orders and a damaged record change nothing.
+    ledger(*order, dict(closed, at='2026-12-22T13:00:00+09:00'))
+    ledger(*order, folder=a.LIVE/'2026-12-21')
+    assert told('08:47:00', 'reconcile') == usual
+    ledger(*order, book='DRY_RUN/r5')
+    assert told('08:47:00', 'reconcile') == softer      # of 12/21
+    (a.LIVE/'2026-12-21/events.jsonl').write_text('damaged\n')
+    assert told('08:47:00', 'reconcile') == usual
+    # Another stock has its own record, and its name stands in front.
+    cfg = SimpleNamespace(root=a.LIVE.parent/'other', ticker='005850', name='에스엘')
+    ledger(*order, folder=cfg.root/'2026-12-22')
+    assert told('08:47:00', 'reconcile', cfg=cfg) == softer
+    found = a.about(datetime.fromisoformat(DAY+'T08:47:00+09:00'), dict(date=DAY, open='09:00', close='15:30'), cfg)
+    assert found['preflight@005850'] == '[에스엘] '+softer

@@ -22,7 +22,7 @@ async function load(file,day) {
 
 function project(day,v) {
   const s=v.share, d=v.paperDiff;
-  return {date:day,
+  return {date:day,...(v.late===true?{late:true}:{}),
     share:s && {orders:count(s.orders),cancels:count(s.cancels),otherOrders:count(s.otherOrders),percent:count(s.percent),
       hand:rows(s.hand,50).map(h=>({time:text(h?.time),step:text(h?.step)})),restarts:count(s.restarts),lateStarts:count(s.lateStarts),
       summary:text(s.summary),unseen:rows(s.unseen,10).map(text)},

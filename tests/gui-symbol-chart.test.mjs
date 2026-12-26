@@ -516,7 +516,7 @@ test('the close reports leave the server without anything but shares, prices and
     if(value) await writeFile(join(root,day,'daily.json'),typeof value==='string'?value:JSON.stringify(value),{mode});
   };
   await write('2026-01-05',report('2026-01-05',{percent:'100',hand:[{time:'08:10',step:'상시 승인 입력'},{time:'09:00',step:'주문 0000012345'}]},{state:'PENDING'}));
-  await write('2026-01-06',{date:'2026-01-06',state:'COMPLETE'});
+  await write('2026-01-06',{date:'2026-01-06',state:'COMPLETE',late:true});
   // The comparison came later than the report and is kept next to the dated folders.
   await mkdir(join(root,'compare'),{mode:0o700});
   const {date,paperDiff}=report('2026-01-05',null,missed);
@@ -529,6 +529,7 @@ test('the close reports leave the server without anything but shares, prices and
   const days=await liveDays(root,'2026-01-09');
   assert.deepEqual(days.map(d=>d.date),['2026-01-08','2026-01-07','2026-01-06','2026-01-05']);
   for(const day of days.slice(0,3)) assert.ok(!day.share && !day.diff,day.date);
+  assert.deepEqual(days.map(d=>d.late),[undefined,undefined,true,undefined]);
   const [old]=days.slice(-1);
   assert.doesNotMatch(JSON.stringify(old),/12345|77777|private|secret|amount/);
   assert.equal(old.share.percent,null);                 // Not a number, so it is unknown and not 0 or 100.
@@ -539,7 +540,7 @@ test('the close reports leave the server without anything but shares, prices and
 test('the live panel shows one close at a time: the share of the program and the difference to paper',async t=>{
   const share=date=>report(date,{percent:92,hand:[{time:'08:10',step:'상시 승인 입력'}],restarts:1});
   const days=[{date:dayOf(299),share:report(dayOf(299),{}).share,diff:report('',null,missed).paperDiff},
-    {date:dayOf(298),share:share(dayOf(298)).share,diff:report('',null,{}).paperDiff},
+    {date:dayOf(298),late:true,share:share(dayOf(298)).share,diff:report('',null,{}).paperDiff},
     {date:dayOf(297),share:{...share(dayOf(297)).share,orders:0,cancels:0,percent:null,hand:[],summary:'주문 없음'},diff:report('',null,{summary:'아직 비교할 체결이 없습니다'}).paperDiff},
     {date:dayOf(296),share:{...share(dayOf(296)).share,otherOrders:null,percent:null},diff:null},{date:dayOf(295),share:null,diff:null}];
   const live={state:'ok',today:dayOf(299),date:dayOf(299),at:stamp(dayOf(299)),mode:'LIVE',policy:'r5',plan:null,position:{held:false},pnl:{},
@@ -547,11 +548,13 @@ test('the live panel shows one close at a time: the share of the program and the
   const shown=async value=>open(t,'live',{'symbol-chart':{...answer,ticker:'010060',name:'OCI홀딩스',live:value}},'010060');
   const p=await shown({...live,days}), prev=p.find(e=>e.attrs['aria-label']==='이전 마감 기록')[0], go=()=>prev.onclick();
   assert.match(p.text(),/프로그램이 한 비율 +100% +12번 중 12번/);
+  assert.doesNotMatch(p.text(),/다음 거래일에 만든/);
   assert.match(p.text(),/모의는 1차 매수, 실제는 미체결\(주문이 늦음\)\./);
   assert.match(p.text(),/1차 매수 +계획 950원 · 비중 10% +모의: 950원 09:31 체결, 계좌의 9\.9% +실제: 09:35 주문, 미체결 \(주문이 늦음\)/);
   assert.match(p.text(),/실제: 899원 10:01 체결, 계좌의 7\.1% \(일부만 체결\) +차이: 가격 -0\.11%, 실제가 1분 늦음/);
   assert.equal(p.find(e=>e.tag==='details' && /단계별 비교 2건/.test(e.textContent))[0].open,true);
   go();
+  assert.match(p.text(),/다음 거래일에 만든 보고입니다\./);
   assert.match(p.text(),/92% +13번 중 12번.*사람이 한 일: 08:10 상시 승인 입력\..*실행기 재시작 1번\. 누가 했는지는 기록에 없어.*모의와 같습니다\./s);
   go();
   assert.match(p.text(),/프로그램이 한 비율 +주문 없음.*아직 비교할 체결이 없습니다\./s);
