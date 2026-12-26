@@ -1110,3 +1110,396 @@ def test_the_proof_of_oci_alone_has_the_old_form(holding):
     assert json.loads(holding.proof.read_text()) == dict(
         version=1, old=SWITCH[0], new=SWITCH[1], snapshot=guard.snapshot(holding.root))
     holding.guard('verify')
+
+
+# A release that changes the rules, and one while an approval is not in force
+
+REVISION = guard.revision       # before a fixture replaces it
+POLICY, SESSION, MORNING_FILE = guard.PROTECTED[0], 'tools/r5_session.py', 'tools/swing_morning.py'
+SIXTH_FILE, SEVENTH_FILE = 'tools/swing_live_r6.py', 'tools/swing_live_r7.py'
+NOON, BEFORE_OPEN = moment('2026-12-25T12:00:00'), moment('2026-12-24T07:30:00')
+
+
+class Release:
+    """Two versions of the bound files in a real repository and the whole command, on the records of `holding`."""
+
+    def __init__(self, world, repo, git, production, capsys):
+        self.world, self.repo, self.git, self.production, self.capsys = world, repo, git, production, capsys
+        (repo / 'plain.txt').write_text('bound to nothing')
+        self.old = commit(git, 'old')
+        self.change('notes.txt')
+
+    def change(self, *names, gone=()):
+        for name in names:
+            with (self.repo / name).open('a') as f:
+                f.write('\n# changed\n')
+        for name in gone:
+            (self.repo / name).unlink()
+        self.new = commit(self.git, 'new')
+
+    def ask(self, action, *changes):
+        """The line that says it, without its first word. Nothing private may be in any output."""
+        self.capsys.readouterr()
+        code = guard.main([action, '--root', str(self.world.root), '--proof', str(self.world.proof), '--production', str(self.production),
+                           '--old', self.old, '--new', self.new, *(['--changes', ','.join(changes)] if changes else [])])
+        out, err = self.capsys.readouterr()
+        secret = [str(self.world.root.parent), 'fixture', '35', '+09:00', *(
+            json.loads(path.read_text())[key] for path in self.world.root.parent.glob('prism-live-*/standing-*.json')
+            for key in ('at', 'binding') if '"binding"' in path.read_text())]
+        assert not [text for text in secret if text and text in out + err]
+        if code:
+            assert not out and err.count('\n') == 1 and err.startswith('SWING_GUARD_BLOCKED ')
+            return err.removeprefix('SWING_GUARD_BLOCKED ').strip()
+        *ends, ok = out.splitlines()
+        assert not err and ok == 'SWING_GUARD_OK ' + action and len(ends) <= 1
+        return ends[0].removeprefix('SWING_GUARD_ENDS ') if ends else 'OK'
+
+    def proof(self):
+        return json.loads(self.world.proof.read_text())
+
+    def meanwhile(self, monkeypatch, action):
+        """Something happens after the first look at the approvals."""
+        real = guard.broker_check
+        done = []
+
+        def slow(*args):
+            if not done:
+                done.append(action())
+            return real(*args)
+        monkeypatch.setattr(guard, 'broker_check', slow)
+
+
+@pytest.fixture
+def release(holding, monkeypatch, tmp_path, capsys):
+    from tools import swing_live_approval as approval
+    repo = approval.REPO
+    monkeypatch.setattr(guard, 'REPO', repo)
+    monkeypatch.setattr(guard, 'revision', REVISION)
+    return Release(holding, repo, fake_git(repo), tmp_path / 'production', capsys)
+
+
+def held_by_oci(world):
+    """The next day OCI buys as well."""
+    assert world.morning('2026-12-24') == 0
+    world.at('09:01:00', world.move, OCI, below(OCI, 2))
+    world.at('15:30:30')
+    world.at('15:33:00')
+    world.run()
+    world.now = moment('2026-12-24T18:00:00')
+    world.averages = {t: world.book(t).state.position['avg'] for t in (OCI, SL)}
+    assert world.held[OCI] and world.held[SL]
+
+
+def edited(world, ticker, /, **rules):
+    """The approval as if the running version had these rules."""
+    from tools.swing_live_ledger import control
+    path = world.cfg(ticker).root / 'standing-r5.json'
+    record = control(path)
+    private_file(path, json.dumps(dict(record, rules={**record['rules'], **rules})))
+
+
+def test_the_files_of_every_approval():
+    from tools.swing_live_approval import sources
+    five = (*guard.PROTECTED, 'tools/swing_live_r5.py', SESSION, 'tools/r5_packet.py')
+    seven = (*five, SIXTH_FILE, SEVENTH_FILE)
+    assert [sources(OCI, p) for p in ('r4', 'r5', 'r6', 'r7')] == [guard.PROTECTED, five, seven[:-1], seven]
+    assert [sources(SL, p) for p in ('r5', 'r6', 'r7')] == [(*names, MORNING_FILE) for names in (five, seven[:-1], seven)]
+    assert set(guard.bound_files()) == {*seven, MORNING_FILE} and len(guard.bound_files()) == 10
+
+
+def test_a_release_that_changes_no_rule_needs_no_names(release):
+    assert release.ask('begin') == 'OK'
+    assert set(release.proof()) == {'version', 'old', 'new', 'snapshot', 'others'}
+    assert release.ask('verify') == release.ask('end') == release.ask('check') == 'OK'
+    assert release.ask('verify', SESSION) == 'CHANGES_LIST ' + SESSION
+
+
+@pytest.mark.parametrize('name,ends', [
+    (SESSION, {OCI: 'r5', SL: 'r5'}), (POLICY, {OCI: 'r5', SL: 'r5'}), (MORNING_FILE, {SL: 'r5'}), (SEVENTH_FILE, {})])
+def test_a_changed_rule_file_has_to_be_named_and_ends_what_depends_on_it(release, name, ends):
+    before = {p: p.read_bytes() for p in release.world.root.parent.glob('prism-live-*/*') if p.is_file()}
+    release.change(name)
+    code = 'PROTECTED_POLICY_CHANGED ' if name == POLICY else 'RULES_CHANGED '
+    said = ' '.join(f'{ticker}:{policy}' for ticker, policy in ends.items()) or 'OK'
+    for action in ('check', 'begin'):
+        assert release.ask(action) == code + name
+        assert not release.world.proof.exists()
+    assert release.ask('check', name) == release.ask('begin', name) == said
+    proof = release.proof()
+    assert proof['changes'] == [name] and proof.get('ends', {}) == ends and ('ends' in proof) == bool(ends)
+    for action in ('check', 'verify', 'end'):
+        assert release.ask(action, name) == said
+        assert release.ask(action) == code + name
+        assert release.ask(action, name, POLICY if name != POLICY else SESSION).startswith('CHANGES_LIST ')
+    assert before == {p: p.read_bytes() for p in before}        # it writes nothing but its proof
+
+
+def test_the_names_have_to_be_exact(release):
+    release.change(SESSION, MORNING_FILE, POLICY)
+    assert release.ask('begin', POLICY, SESSION) == 'RULES_CHANGED ' + MORNING_FILE
+    assert release.ask('begin', MORNING_FILE) == f'PROTECTED_POLICY_CHANGED {POLICY} {SESSION}'
+    assert release.ask('begin', POLICY, SESSION, MORNING_FILE, SIXTH_FILE) == 'CHANGES_LIST ' + SIXTH_FILE
+    for unknown in ('notes.txt', 'rule:share', 'rule:revision', 'rule:', ' ' + SESSION, '', '../' + SESSION):
+        assert release.ask('begin', POLICY, SESSION, MORNING_FILE, unknown) == 'CHANGES_LIST'
+    assert release.ask('begin', MORNING_FILE, POLICY, SESSION, SESSION) == f'{OCI}:r5 {SL}:r5'
+    assert release.proof()['changes'] == sorted([POLICY, SESSION, MORNING_FILE])
+
+
+def test_a_rule_file_that_is_gone_always_blocks(release):
+    release.change(gone=[SEVENTH_FILE])
+    assert release.ask('begin') == release.ask('begin', SEVENTH_FILE) == 'RULES_CHANGED ' + SEVENTH_FILE
+    release.change(gone=[POLICY])
+    assert release.ask('begin', POLICY) == 'GIT_CHECK'
+
+
+def test_the_file_of_a_new_policy_is_not_a_change(release):
+    release.change(gone=[SEVENTH_FILE])
+    release.old = release.new
+    (release.repo / SEVENTH_FILE).write_text('# new policy')
+    release.change('notes.txt')
+    assert release.ask('begin', SEVENTH_FILE) == 'CHANGES_LIST ' + SEVENTH_FILE
+    assert release.ask('begin') == 'OK'
+
+
+def test_a_newly_bound_file_alone_does_not_end_an_approval(release, monkeypatch):
+    from tools import swing_live_approval as approval
+    real, name = approval.sources, 'tools/new_rules.py'
+    (release.repo / name).write_text('# new')
+    release.change('notes.txt')
+    monkeypatch.setattr(approval, 'sources', lambda *of: (*real(*of), name))
+    assert release.ask('begin') == 'RULES_CHANGED ' + name
+    release.change(SESSION)
+    assert release.ask('begin', SESSION) == f'{OCI}:r5 {SL}:r5'
+    release.world.proof.unlink()
+    monkeypatch.setattr(approval, 'sources', lambda *of: (*real(*of), 'plain.txt'))
+    assert release.ask('begin', SESSION) == 'STANDING_OLD'      # it was there before, but not bound
+
+
+def test_a_changed_rule_has_to_be_named(release, monkeypatch):
+    from tools import swing_live_approval as approval
+    assert release.ask('begin', 'rule:funding') == 'CHANGES_LIST rule:funding'
+    monkeypatch.setattr(approval, 'FUNDING', 'another way to count')
+    assert release.ask('begin') == release.ask('begin', 'rule:noBuyDates') == 'RULES_CHANGED rule:funding'
+    assert release.ask('begin', 'rule:funding', 'rule:totalLoss') == 'CHANGES_LIST rule:totalLoss'
+    assert release.ask('begin', 'rule:funding') == f'{OCI}:r5'
+    assert release.proof()['changes'] == ['rule:funding'] and release.proof()['ends'] == {OCI: 'r5'}
+    assert release.ask('verify') == 'RULES_CHANGED rule:funding'
+    assert release.ask('end', 'rule:funding') == f'{OCI}:r5'
+
+
+@pytest.mark.parametrize('key,before', [('dayLoss', 4), ('totalLoss', 9), ('emergency', 8)])
+def test_every_other_rule_can_be_named(release, key, before):
+    edited(release.world, SL, **{key: before})
+    if key != 'emergency':      # the width is an option of the approval, so without a name its own one is taken
+        assert release.ask('begin') == 'RULES_CHANGED rule:' + key
+    assert release.ask('begin', 'rule:' + key) == f'{SL}:r5'
+
+
+def test_new_days_without_buys(release, monkeypatch):
+    from tools import swing_live_symbols as symbols
+    from tools.swing_live_policy import Config
+    assert release.ask('begin', 'rule:noBuyDates') == 'CHANGES_LIST rule:noBuyDates'
+    monkeypatch.setattr(symbols, 'own_days', lambda ticker: {'2027-03-02'} if ticker == SL else set())
+    assert release.ask('begin') == 'STANDING_DATES'
+    assert release.ask('check', 'rule:noBuyDates') == f'{SL}:r5'
+    monkeypatch.setattr(Config, 'no_buy_dates', ('2027-03-03', *Config.no_buy_dates))
+    assert release.ask('begin') == 'STANDING_DATES'
+    assert release.ask('begin', 'rule:noBuyDates') == f'{OCI}:r5 {SL}:r5'
+
+
+def test_an_approval_that_did_not_fit_the_old_version_either_blocks(release):
+    release.change(SESSION)
+    edited(release.world, OCI, revision='0'*64)
+    assert release.ask('begin', SESSION) == 'STANDING_OLD'
+    assert not release.world.proof.exists()
+
+
+@pytest.mark.parametrize('damage,said', [
+    (dict(rules=None), 'STANDING'), (dict(version=2), 'UNKNOWN'), (dict(binding='x'), 'STANDING_BINDING'), (dict(at=None), 'UNKNOWN'),
+    (dict(at='2027-06-01T18:00:00+09:00'), 'UNKNOWN'), ('extra', 'UNKNOWN'), ('ticker', 'UNKNOWN'), ('share', 'UNKNOWN'),
+    ('open', 'UNKNOWN'), ('width', 'STANDING_STOP')])
+@pytest.mark.parametrize('ticker', [OCI, SL])
+def test_a_damaged_approval_blocks_also_with_names(release, ticker, damage, said):
+    release.change(SESSION)
+    path = release.world.cfg(ticker).root / 'standing-r5.json'
+    changed = dict(extra=dict(source='x'), ticker=dict(ticker='005930'), share=dict(share=100), width=dict(emergency=30))
+    if damage == 'open':
+        path.chmod(0o644)
+    elif isinstance(damage, str):
+        edited(release.world, ticker, **changed[damage])
+    else:
+        private_file(path, json.dumps({**json.loads(path.read_text()), **damage}))
+    assert release.ask('begin', SESSION) == said and not release.world.proof.exists()
+
+
+def test_an_approval_that_ends_keeps_all_checks_of_its_account(release):
+    release.change(SESSION)
+    release.world.held[SL] += 1
+    assert release.ask('begin', SESSION) == 'POSITION_MISMATCH'
+    release.world.held[SL] -= 1
+    for ticker in (OCI, SL):
+        path = release.world.cfg(ticker).root / 'standing-r5.json'
+        before = path.read_text()
+        private_file(path, json.dumps(dict(json.loads(before), binding='0'*64)))
+        assert release.ask('begin', SESSION) == 'ACCOUNT_BINDING'
+        private_file(path, before)
+    assert release.ask('begin', SESSION) == f'{OCI}:r5 {SL}:r5'
+
+
+@pytest.mark.parametrize('how', ['taken back', 'limit', 'emergency stop'])
+@pytest.mark.parametrize('shares', [False, True])
+def test_a_release_while_oci_has_no_approval(release, how, shares):
+    from tools.swing_live_approval import invalidate
+    world = release.world
+    if shares:
+        held_by_oci(world)
+    if how == 'taken back':
+        world.end(OCI)
+    elif how == 'limit':
+        invalidate(world.root, world.now, 'TOTAL_LOSS')
+    else:
+        (world.root / 'KILL').touch()
+    assert release.ask('check') == release.ask('begin') == release.ask('verify') == release.ask('end') == 'OK'
+    assert set(release.proof()) == {'version', 'old', 'new', 'snapshot', 'others'}
+    world.proof.unlink()
+    world.averages.setdefault(OCI, 1000)
+    world.held[OCI] += 1
+    assert release.ask('begin') == 'POSITION_MISMATCH'
+    world.held[OCI] -= 1
+    world.add(ticker='005930', side='02', qty=1, limit=1000, rest=1)
+    assert release.ask('begin') == 'BROKER_CHANGED_OR_OPEN'
+    world.orders.pop()
+    key = world.root / 'account.key'
+    before = key.read_bytes()
+    key.write_bytes(bytes(32))
+    assert release.ask('begin') == 'ACCOUNT_BINDING'
+    key.write_bytes(before)
+    if shares and how != 'emergency stop':      # that one ends the second approval too
+        release.change(SESSION)
+        assert release.ask('begin', SESSION) == f'{SL}:r5'      # the one of OCI has ended before
+
+
+def test_an_approval_ended_in_its_own_second_is_not_in_force(release):
+    record = json.loads((release.world.root / 'standing-r5.json').read_text())
+    private_file(release.world.root / 'revoked.json', json.dumps(dict(at=record['at'], reason='KILL_SWITCH')))
+    assert release.ask('begin') == 'OK'
+    release.change(SESSION)
+    assert release.ask('check', SESSION) == 'PROOF_MISMATCH'
+    release.world.proof.unlink()
+    assert release.ask('check', SESSION) == f'{SL}:r5'
+
+
+def test_a_named_change_ends_no_approval_that_is_not_in_force(release):
+    release.world.end(OCI)
+    release.world.end(SL)
+    release.change(SESSION)
+    assert release.ask('begin') == 'RULES_CHANGED ' + SESSION
+    assert release.ask('begin', SESSION) == 'OK'
+    assert release.proof()['changes'] == [SESSION] and 'ends' not in release.proof()
+    assert release.ask('verify', SESSION) == release.ask('end', SESSION) == 'OK'
+
+
+@pytest.mark.parametrize('damage', ['halt', 'torn', 'open order', 'no session'])
+def test_without_an_approval_the_records_of_oci_still_block(release, damage):
+    world = release.world
+    held_by_oci(world)
+    world.end(OCI)
+    folder = world.root / '2026-12-24'
+    if damage == 'halt':
+        world.book(OCI).log('halt', reason='MISMATCH')
+    elif damage == 'torn':
+        with (folder / 'events.jsonl').open('a') as f:
+            f.write('{"type":')
+    elif damage == 'open order':
+        world.book(OCI).log('intent', id='late', side='buy', stage=2, limit=1000, qty=1, reason='ENTRY', plan=1)
+    else:
+        for path in world.root.glob('2026-*'):
+            shutil.rmtree(path)
+    assert release.ask('begin') in ('HOLDING_UNRESOLVED', 'UNMATCHED_HOLDING', 'UNKNOWN') and not world.proof.exists()
+    assert release.ask('check') == 'OK'     # only begin looks at the shares
+
+
+@pytest.mark.parametrize('now,changed,said', [
+    (BEFORE_OPEN, True, 'APPROVAL_TIME'), (BEFORE_OPEN, False, 'OK'), (moment('2026-12-24T00:00:00'), True, 'APPROVAL_TIME'),
+    (moment('2026-12-23T23:59:00'), True, f'{OCI}:r5 {SL}:r5'), (NOON, True, f'{OCI}:r5 {SL}:r5'),
+    (moment('2026-12-25T07:30:00'), True, f'{OCI}:r5 {SL}:r5'), (moment('2026-12-24T12:00:00'), True, 'MARKET_OR_RELEASE_WINDOW')])
+def test_approvals_do_not_end_in_the_morning_of_a_trading_day(release, now, changed, said):
+    names = [SESSION] if changed else []
+    release.change(*names or ['notes.txt'])
+    release.world.now, logins = now, release.world.logins
+    assert release.ask('begin', *names) == said
+    assert release.world.logins == logins + release.world.proof.exists()     # nothing is asked in vain
+    assert release.world.proof.exists() == (said not in ('APPROVAL_TIME', 'MARKET_OR_RELEASE_WINDOW'))
+
+
+def test_midnight_during_the_inquiries(release, monkeypatch):
+    release.change(SESSION)
+    release.world.now = moment('2026-12-23T23:59:59')
+    release.meanwhile(monkeypatch, lambda: setattr(release.world, 'now', moment('2026-12-24T00:00:01')))
+    assert release.ask('begin', SESSION) == 'APPROVAL_TIME' and not release.world.proof.exists()
+    release.world.now = moment('2026-12-23T23:59:00')
+    assert release.ask('begin', SESSION) == f'{OCI}:r5 {SL}:r5'
+    release.world.now = moment('2026-12-24T00:10:00')       # what has begun may be finished
+    assert release.ask('verify', SESSION) == release.ask('end', SESSION) == f'{OCI}:r5 {SL}:r5'
+
+
+@pytest.mark.parametrize('ticker', [OCI, SL])
+@pytest.mark.parametrize('what', ['taken back', 'approved again', 'record'])
+def test_nothing_may_change_during_the_inquiries(release, monkeypatch, ticker, what):
+    world = release.world
+    if what == 'approved again':
+        world.end(ticker)
+        world.now = moment('2026-12-23T18:05:00')
+    release.change(SESSION)
+    release.meanwhile(monkeypatch, {
+        'taken back': lambda: world.end(ticker), 'record': lambda: (world.cfg(ticker).root / '2026-12-24').mkdir(),
+        'approved again': lambda: world.approve(ticker, 35)}[what])
+    assert release.ask('begin', SESSION) == 'STATE_CHANGED' and not world.proof.exists()
+
+
+def test_the_approvals_that_end_must_stay_the_same_until_the_end(release):
+    world, said = release.world, f'{OCI}:r5 {SL}:r5'
+    release.change(SESSION)
+    assert release.ask('begin', SESSION) == said
+    good = world.proof.read_text()
+    for wrong in (dict(ends={OCI: 'r5'}), dict(ends={OCI: 'r7', SL: 'r5'}), dict(changes=[])):
+        private_file(world.proof, json.dumps({**json.loads(good), **wrong}))
+        assert release.ask('verify', SESSION) == release.ask('end', SESSION) == release.ask('check', SESSION) == 'PROOF_MISMATCH'
+    private_file(world.proof, good)
+    assert release.ask('verify', SESSION) == said
+    world.end(SL)
+    assert release.ask('verify', SESSION) == 'PROOF_MISMATCH'
+
+
+def test_an_unread_list_of_files_is_an_error_and_not_a_missing_file(release):
+    release.old = 'c'*40
+    assert release.ask('begin', SESSION) == 'GIT_CHECK'
+
+
+@pytest.mark.skipif(not shutil.which('bash'), reason='bash')
+def test_the_wave_hands_over_the_names_of_changed_rules(tmp_path):
+    repo, migration, _, wave, sha = wave_fixture(tmp_path)
+    adapter.integrate(wave, 6, repo, migration, tmp_path / 'guard-ops-source.py')
+    runner, log = tmp_path / 'runner', tmp_path / 'calls'
+    runner.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$CALLS"\n')
+    runner.chmod(0o700)
+    env = dict(os.environ, first=str(tmp_path), runner=str(runner), st=str(tmp_path / 'state'), proof=str(tmp_path / 'proof'),
+               old='a'*40, sha=sha, prod=str(tmp_path / 'prod'), CALLS=str(log))
+
+    def call():
+        log.unlink(missing_ok=True)
+        done = subprocess.run(['bash', '-c', 'set -euo pipefail; source "$1"; offline_verify || exit 1', '_', str(wave / 'env.sh')], env=env,
+                              capture_output=True)
+        return log.read_text().splitlines() if not done.returncode else None
+    plain, names = call(), wave / 'rule-changes'
+    assert plain[-2:] == ['--production', env['prod']] and '--changes' not in plain
+    for text in ('', '\n'):
+        names.write_text(text)
+        assert call() == plain
+    names.write_text(f'{SESSION},rule:noBuyDates\n')
+    assert call() == [*plain, '--changes', f'{SESSION},rule:noBuyDates']
+    names.write_text(f'{SESSION} *')        # stays one word, and the guard does not know it
+    assert call() == [*plain, '--changes', f'{SESSION} *']
+    names.unlink()
+    names.mkdir()
+    assert call() is None
