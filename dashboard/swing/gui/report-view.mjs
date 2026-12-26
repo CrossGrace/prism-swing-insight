@@ -1,17 +1,18 @@
 import {report} from './report-data.mjs';
-import {answers,asOf,choiceMeasures,choiceMoney,choices,choiceSteps,days,doing,headline,limits,measures,nextChoice,policies,standing,summary,variants} from './report-text.mjs';
+import {exams} from './exam-data.mjs';
+import {answers,asOf,choiceMeasures,choiceMoney,choices,choiceSteps,days,doing,headline,limits,measures,nextChoice,picks,policies,scored,scoreMeasures,standing,summary,variants} from './report-text.mjs';
 import {livePolicy,selectionLoader} from './model.mjs';
 import * as charts from './report-charts.mjs';
 import {studies} from './research-notes.mjs';
 import {verdictName,verdicts} from './research-record.mjs';
 
-// This page only composes. Claims come from report-text.mjs, numbers from report-data.mjs, studies from research-notes.mjs.
+// This page only composes. Claims come from report-text.mjs, numbers from report-data.mjs and exam-data.mjs, studies from research-notes.mjs.
 // The one thing it reads is which policy is approved. Everything is drawn before that answer, and stays without it.
 const unknown='미확인', main=policies.map(policy=>policy.id), hollow=['R5_60'];
 const known=n=>Number.isFinite(n), one=n=>n.toLocaleString('ko-KR',{maximumFractionDigits:1});
 const pct=n=>known(n)?one(n)+'%':unknown, share=n=>known(n)?Math.round(n)+'%':unknown, signed=n=>known(n)?(n>0?'+':'')+one(n)+'%':unknown;
 const day=text=>Number(text.slice(5,7))+'월 '+Number(text.slice(8))+'일';
-const nameOf=id=>[...policies,...choices].find(row=>row.id===id)?.name??variants[id]??id;
+const nameOf=id=>[...policies,...picks].find(row=>row.id===id)?.name??variants[id]??id;
 const safe=(value,s,run)=>{ try { const text=String(value(s,run)); return /undefined|NaN|null/.test(text)?unknown:text; } catch { return unknown; } };
 
 // The page is drawn once its styles are there. Without them it is still readable, so a failure does not stop it.
@@ -102,7 +103,7 @@ export function renderReport(ui,ticker) {
     const [R5,R7]=['R5','R7'].map(id=>choiceMeasures[0].show(rows.find(row=>row.id===id)?.hit));
     add(box,'p',summary(d));
     add(box,'p','이 숫자는 코스피 종목 평균입니다. '+name+'는 하루에 보통 '+pct(range)+' 움직여 평균 종목('+pct(swing.typical)+')의 '+(times>=1.75 && times<=2.25?'두 배쯤':one(times)+'배')+
-      ' 흔들립니다. 지난 1년 내내 그만큼 흔들린 종목만 재면 멈출 확률은 R5 '+R5+', R7 '+R7+'입니다. 매수 간격을 어떻게 정하느냐에 따라 크게 달라지고, 돈을 줄이면 낮아집니다. 아래 ‘고르실 수 있는 네 가지’에서 견주어 보십시오.');
+      ' 흔들립니다. 지난 1년 내내 그만큼 흔들린 종목만 재면 멈출 확률은 R5 '+R5+', R7 '+R7+'입니다. 매수 간격을 어떻게 정하느냐에 따라 크게 달라지고, 돈을 줄이면 낮아집니다. 아래 ‘고르실 수 있는 방식’에서 견주어 보십시오.');
     tiles(box,[['1년 안에 10%를 잃고 멈출 확률',share(d.R5.hit)+' → '+share(d.R7.hit),both+' · 종목 평균'],
       ['OCI처럼 흔들려 온 종목이면',R5+' → '+R7,both],
       ['끝난 연구',done.length+'건','돈을 번다고 확인된 것 '+passed+'건'],['다음 결정',nextChoice,'']]);
@@ -190,14 +191,48 @@ export function renderReport(ui,ticker) {
   // The same four ways without (a) and with (b) the rule that buys one step at the close after ten days of waiting.
   const hurry=report.choices.hurry??{}, hurried=rowsOf(choices.map(choice=>choice.id),id=>hurry.rows?.find(row=>row.id===id)), riskier=hurried.filter(({a,b})=>known(a) && b>a).length;
 
-  // 1b. The four ways to trade 010060 from 12/28. One group of stocks, so the switch does not change it.
-  const four=block('고르실 수 있는 네 가지','네 가지');
-  four.setAttribute('data-spot','');
+  // 1b. The ways to trade 010060. One group of stocks, so the switch does not change it.
+  const pick=block('고르실 수 있는 방식','고르기');
+  pick.setAttribute('data-spot','');
   {
-    const box=add(four,'div',null,'rp-question'), {rows,gain,lot,accounts,stocks,trades,answers,wait,money}=report.choices, ids=choices.map(choice=>choice.id);
+    // What a year brought on average comes first, in whole shares.
+    const box=add(pick,'div',null,'rp-question'), of=id=>{ const [,way,part]=scored.find(row=>row[0]===id); return exams.sizes.find(row=>row.id===way && row.share===part)??{}; };
+    const ids=scored.map(([id])=>id), [year]=scoreMeasures, read=ids.map(id=>year.value(of(id))), best=ids.find((_,i)=>known(read[i]) && read[i]===Math.max(...read.filter(known)));
+    const ready=['R5','R6','R7'], groups=Object.values(exams.scores), first=groups.filter(row=>ready.every(id=>known(row[id]?.mean)) && ready.every(id=>row.R6.mean>=row[id].mean)).length;
+    add(box,'h3','1년 평균으로 견주면');
+    if(best) lead(box,'1년 평균이 가장 나은 것은 ‘'+nameOf(best)+'’('+year.show(year.value(of(best)))+')입니다.'+(read.every(n=>known(n) && n<0)?' 그래도 '+ids.length+'가지 모두 평균은 손실입니다. 돈을 번다고 확인된 방식은 없습니다.':''));
+    const [six,five]=['R6_50','R5_50'].map(id=>year.value(of(id)));
+    const more=lead(box,(six>five?'돈의 크기만 다른 것이 아닙니다. 똑같이 절반을 써도 R5는 '+year.show(five)+', R6은 '+year.show(six)+'입니다. ':'')+
+      '위험을 똑같이 맞추어도 R5·R6·R7 가운데 R6이 종목 묶음 '+groups.length+'개 중 '+first+'개에서 1등이었습니다. ');
+    add(more,'a','모의고사 성적표 보기','ex-link').href='#/policy-exams';
+    signs(box);
+    matrix(box,ids,scoreMeasures,of,ranks,(measure,row)=>known(measure.value(row))?measure.show(measure.value(row)):unknown,new Set());
+    lead(box,'R6이 덜 잃는 가장 큰 까닭은 거래가 적기 때문입니다. 주가가 200일 평균 아래면 사지 않고 기다립니다.');
+    const [,risk]=scoreMeasures, pairs=['R6','R7'].map(id=>exams.pairs.find(row=>row.id===id && row.parts.join()==='50,50')).filter(row=>known(row?.mean) && known(row.hit));
+    if(pairs.length) lead(box,'두 종목에 50%씩 쓰면 1년 평균과 10%를 잃고 멈출 확률은 '+pairs.map(row=>row.id+'이 '+year.show(row.mean)+'와 '+risk.show(row.hit)).join(', ')+'였습니다. 한 종목에 절반만 쓸 때보다 돈을 두 배 넣은 값입니다. 나누면 덜 흔들릴 뿐 더 벌지는 않았습니다.');
+    add(box,'small',report.swing.now[0].name+'처럼 1년 내내 크게 흔들려 온 종목을 계산식 간격으로, 한 주 값을 계좌의 '+report.choices.lot+'%로 놓고 살 수 있는 주식 수만큼 사고판 값입니다.');
+  }
+  {
+    const box=add(pick,'div',null,'rp-question');
+    add(box,'h3','하실 일');
+    const list=add(box,'ul',null,'rp-todo');
+    for(const {id,todo,command,then} of picks) {
+      const item=add(list,'li');
+      title(item,'b',id);
+      add(item,'span',todo);
+      add(item,'code',command);
+      if(then) add(item,'code',then);
+    }
+    add(box,'small','명령은 이 PC의 Ubuntu 창에 입력합니다. 화면에 나온 문구를 직접 입력하셔야 승인됩니다. 이 화면에서는 승인할 수 없습니다.');
+    say('approvedNow',add(box,'p'),run=>run?.next && '지금 승인된 방식은 '+run.next+'입니다. 그대로 쓰시려면 다시 승인하지 않으셔도 됩니다. 비중을 새로 정하실 때는 다시 승인하셔야 합니다.');
+    add(box,'small',choiceMoney(report.choices.money));
+    add(box,'small','비중을 정해 승인하시면 나머지 돈은 쓰지 않고 계좌에 남깁니다. 비중은 날마다 계좌 전체로 다시 계산합니다. 남는 돈을 이자 받는 곳에 두시려면 옮기셔야 합니다.');
+    add(box,'small','돈은 장이 쉬는 날에 옮기시는 편이 좋습니다. 옮긴 돈은 손실로 세지 않습니다. 비중을 줄이든 돈을 옮기든, 10%를 잃고 멈추는 기준은 처음 시작한 날의 금액 그대로입니다.');
+  }
+  {
+    const box=add(pick,'div',null,'rp-question'), {rows,gain,lot,accounts,stocks,trades,answers,wait}=report.choices, ids=choices.map(choice=>choice.id);
     const of=id=>rows.find(row=>row.id===id)??{}, [risk]=choiceMeasures, marks=caseRanks(risk,ids.map(of));
-    const newer=add(box,'p','이 표는 위험만 견준 것입니다. 12월 26일에 1년 평균으로 다시 견주니 R6이 앞섰습니다. ','rp-lead'), exams=add(newer,'a','모의고사 성적표 보기','ex-link');
-    exams.href='#/policy-exams';
+    add(box,'h3','R5와 R7, AI가 간격을 정하면 얼마나 위험할까?');
     // The words name the same ways as the marks of the table.
     const marked=(kind,word)=>choices.filter((_,i)=>marks[i]===kind).map(({id,phrase})=>phrase+'('+word+risk.show(of(id).hit)+')').join('과 ');
     const {mean,low,high}=gain;
@@ -216,19 +251,6 @@ export function renderReport(ui,ticker) {
     matrix(box,ids,steps,of,ranks,(measure,row)=>measure.show(measure.value(row)),new Set());
     lead(box,'거래 한 건은 첫 매수부터 모두 팔 때까지입니다. 돈을 줄여도 이 모습은 거의 같고 금액만 작아집니다. 계산식 간격으로 잰 값입니다.');
     charts.trades(ui,box,{rows:rowsOf(['R5','R7'],id=>({s:{trades:trades[id]}}))});
-    add(box,'h3','하실 일');
-    const list=add(box,'ul',null,'rp-todo');
-    for(const {id,todo,command} of choices) {
-      const item=add(list,'li');
-      title(item,'b',id);
-      add(item,'span',todo);
-      add(item,'code',command);
-    }
-    add(box,'small','명령은 이 PC의 Ubuntu 창에 입력합니다. 화면에 나온 문구를 직접 입력하셔야 승인됩니다. 이 화면에서는 승인할 수 없습니다.');
-    say('approvedNow',add(box,'p'),run=>run?.next && '지금 승인된 방식은 '+run.next+'입니다. 그대로 쓰시려면 다시 승인하지 않으셔도 됩니다. 비중을 새로 정하실 때는 다시 승인하셔야 합니다.');
-    add(box,'small',choiceMoney(money));
-    add(box,'small','비중을 정해 승인하시면 나머지 돈은 쓰지 않고 계좌에 남깁니다. 비중은 날마다 계좌 전체로 다시 계산합니다. 남는 돈을 이자 받는 곳에 두시려면 옮기셔야 합니다.');
-    add(box,'small','돈은 장이 쉬는 날에 옮기시는 편이 좋습니다. 옮긴 돈은 손실로 세지 않습니다. 비중을 줄이든 돈을 옮기든, 10%를 잃고 멈추는 기준은 처음 시작한 날의 금액 그대로입니다.');
     add(box,'small','위험을 똑같이 맞추어 견주면 R7의 1년 평균이 R5보다 '+one(Math.abs(mean))+'%포인트 '+(mean>0?'높았습니다':'낮았습니다')+'. 시작한 달을 달리 뽑으면 '+one(low)+'~'+one(high)+'%포인트'+
       (low*high>0?'였습니다.':'로 0을 지나므로, 이런 종목에서 어느 쪽이 더 번다고 말할 수 없습니다.'));
     add(box,'small','범위에는 매수 간격 세 가지(계산식, AI가 12월 24일에 정한 것, 날마다 바뀌는 AI의 것)와 사는 방법 두 가지(소수점까지 사는 경우, 한 주 값을 계좌의 '+lot+'%로 놓은 경우)를 모두 넣었습니다. 앞으로의 결과는 이 범위를 벗어날 수 있습니다. 계좌 '+
@@ -309,7 +331,7 @@ export function renderReport(ui,ticker) {
     add(box,'small','1년 내내 흔들린 종목은 시작하기 전 246거래일의 평균 변동폭이 '+steady.limit+'% 이상인 종목으로, 계좌 '+one(always.accounts)+'개와 종목 '+one(always.stocks)+
       '개입니다. 큰 회사부터 작은 회사까지 세 묶음을 합쳤습니다. 확인에만 쓴 작은 회사들만 보아도 '+pct(unused.always.R7[0])+'와 '+pct(unused.lately.R7[0])+'로 같은 모습이었습니다.');
     add(box,'small','변동폭은 (고가-저가)를 종가로 나눈 값의 최근 14거래일 평균이고, '+day(swing.asOf)+' 기준입니다. 삼성전자는 '+pct(now.find(row=>row.name==='삼성전자')?.range)+
-      '입니다. 1년 동안에는 흔들림이 줄어드는 때가 많아, 여섯째 가격에서 실제로 잃은 돈의 평균은 '+pct(stopCost.typical)+'와 '+pct(stopCost.here)+'였습니다. 여기는 모두 계산식 간격으로 잰 값입니다. AI가 정한 간격으로 잰 값은 ‘고르실 수 있는 네 가지’에 있습니다. 첫 그림에서 '+oci+'가 있는 칸의 계좌는 '+one(accounts[here])+'개, 종목은 '+one(stocks[here])+'개라 다른 그림보다 적습니다.');
+      '입니다. 1년 동안에는 흔들림이 줄어드는 때가 많아, 여섯째 가격에서 실제로 잃은 돈의 평균은 '+pct(stopCost.typical)+'와 '+pct(stopCost.here)+'였습니다. 여기는 모두 계산식 간격으로 잰 값입니다. AI가 정한 간격으로 잰 값은 ‘고르실 수 있는 방식’에 있습니다. 첫 그림에서 '+oci+'가 있는 칸의 계좌는 '+one(accounts[here])+'개, 종목은 '+one(stocks[here])+'개라 다른 그림보다 적습니다.');
   });
 
   question('잃을 위험을 똑같이 맞추면?',(box,d)=>{
@@ -483,7 +505,10 @@ export function renderReport(ui,ticker) {
     approved=run;
     for(const fill of told.values()) fill(run);
   };
-  const load=selectionLoader(data=>settle(livePolicy(data.live?.run)),()=>settle(null));
+  const load=selectionLoader(({live})=>{
+    const now=livePolicy(live?.run);
+    settle(now && {...now,others:(live.others??[]).filter(row=>livePolicy(row.run)?.next).map(row=>row.name)});
+  },()=>settle(null));
   const ask=()=>{ if(!document.hidden) load({view:'live-status'}); };
   const timer=setInterval(ask,60000);
   timer.unref?.();

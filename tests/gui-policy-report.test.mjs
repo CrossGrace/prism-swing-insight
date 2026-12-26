@@ -4,8 +4,9 @@ import {readFileSync} from 'node:fs';
 import {Element,documentStub,globals,page,settle} from './fixtures/fake-dom.mjs';
 import {caseRanks,ranks,renderReport,topicRows} from '../dashboard/swing/gui/report-view.mjs';
 import {report} from '../dashboard/swing/gui/report-data.mjs';
+import {exams} from '../dashboard/swing/gui/exam-data.mjs';
 import {livePolicy} from '../dashboard/swing/gui/model.mjs';
-import {answers,choiceMeasures,choiceMoney,choices,choiceSteps,doing,limits,measures,policies,standing} from '../dashboard/swing/gui/report-text.mjs';
+import {answers,choiceMeasures,choiceMoney,choices,choiceSteps,doing,limits,measures,picks,policies,scored,scoreMeasures,standing} from '../dashboard/swing/gui/report-text.mjs';
 import {studies} from '../dashboard/swing/gui/research-notes.mjs';
 
 const ids=policies.map(policy=>policy.id);
@@ -17,7 +18,7 @@ const R5=live();
 async function draw(t,run=R5) {
   const asked=[], view={run};
   globals(t,{document:documentStub(),setInterval:fn=>{ view.again=async next=>{ view.run=next; fn(); await settle(); }; return {}; },clearInterval(){},
-    fetch:async url=>{ asked.push(url); return view.run?Response.json({view:'live-status',live:{run:view.run}}):new Response('{}',{status:503}); }});
+    fetch:async url=>{ asked.push(url); return view.run?Response.json({view:'live-status',live:{run:view.run,others:view.others}}):new Response('{}',{status:503}); }});
   const ui=page();
   renderReport(ui,'010060');
   view.before=ui.content.textContent;
@@ -108,8 +109,48 @@ test('best and worst agree with the data, and what reads the same is marked the 
   assert.deepEqual(of(2,2,2),[null,null,null]);
 });
 
+test('the ways to choose from are compared by what a year brought on average, and the best of them is the first to do',async t=>{
+  const real=exams.sizes, scores=exams.scores, draws=async(sizes=real)=>{ exams.sizes=sizes; const p=await draw(t); return p.named('rp-question').find(el=>el.children[0].textContent==='1년 평균으로 견주면'); };
+  t.after(()=>{ exams.sizes=real; exams.scores=scores; });
+  const table=box=>box.all().find(el=>el.className==='rp-matrix').children[1].children.map(row=>row.children.slice(1).map(cell=>cell.children.at(-1).textContent));
+  const size=(id,share,change)=>real.map(row=>row.id===id && row.share===share?{...row,...change}:row);
+  const box=await draws(), text=box.textContent;
+  // The way of the table is the way of the study: the policy and the share of its command.
+  for(const [id,way,part] of scored) {
+    assert.ok(real.some(row=>row.id===way && row.share===part),id);
+    assert.equal(picks.find(row=>row.id===id).command,'prism-swing live approve '+way.toLowerCase()+(part===100?'':' '+part));
+  }
+  assert.deepEqual(table(box),[['-0.3%','-2.7%','-1.5%','-1.2%'],['0.3%','40%','7.2%','6.2%'],['29%','31%','35%','32%'],['+2.6%','+8.7%','+3.9%','+5.4%'],['-2%','-7.7%','-4.3%','-4.3%'],['19%','0%','0%','0%']]);
+  assert.equal(table(box).length,scoreMeasures.length);
+  assert.match(text,/1년 평균이 가장 나은 것은 ‘R6 · 절반’\(-0\.3%\)입니다\. 그래도 4가지 모두 평균은 손실입니다\. 돈을 번다고 확인된 방식은 없습니다\./);
+  assert.match(text,/똑같이 절반을 써도 R5는 -1\.5%, R6은 -0\.3%입니다\. 위험을 똑같이 맞추어도 R5·R6·R7 가운데 R6이 종목 묶음 4개 중 3개에서 1등이었습니다\.\s+모의고사 성적표 보기/);
+  assert.equal(box.querySelector('a').href,'#/policy-exams');
+  assert.equal(picks[0].id,'R6_50');
+  // Two stocks come from the other test, with their own share of the account.
+  assert.match(text,/두 종목에 50%씩 쓰면 1년 평균과 10%를 잃고 멈출 확률은 R6이 -0\.6%와 1\.3%, R7이 -1\.5%와 7\.9%였습니다\. 한 종목에 절반만 쓸 때보다 돈을 두 배 넣은 값입니다\./);
+  const {pairs}=exams;
+  t.after(()=>{ exams.pairs=pairs; });
+  exams.pairs=pairs.filter(row=>row.id!=='R6');
+  assert.match((await draws()).textContent,/멈출 확률은 R7이 -1\.5%와 7\.9%였습니다/);
+  exams.pairs=[];
+  assert.doesNotMatch((await draws()).textContent,/두 종목에 50%씩|undefined|NaN/);
+  exams.pairs=pairs;
+  // Made up: another best way, one that gained, one that was not measured, and other places in the four groups.
+  assert.match((await draws(size('R7',75,{mean:-.1}))).textContent,/가장 나은 것은 ‘R7 · 4분의 3’\(-0\.1%\)입니다\. 그래도/);
+  const gained=(await draws(size('R6',50,{mean:.4}))).textContent;
+  assert.match(gained,/가장 나은 것은 ‘R6 · 절반’\(\+0\.4%\)입니다\./);
+  assert.doesNotMatch(gained,/모두 평균은 손실|확인된 방식은 없습니다/);
+  assert.doesNotMatch((await draws(size('R6',50,{mean:-1.6}))).textContent,/똑같이 절반을 써도/);
+  const hole=await draws(size('R6',50,{mean:undefined,hit:undefined}));
+  assert.deepEqual(table(hole).map(row=>row[0]).slice(0,2),['미확인','미확인']);
+  assert.match(hole.textContent,/가장 나은 것은 ‘R7 · 4분의 3’/);
+  assert.doesNotMatch(hole.textContent,/undefined|NaN|null|Infinity|모두 평균은 손실|똑같이 절반을 써도/);
+  exams.scores={...scores,new:{...scores.new,R7:{...scores.new.R7,mean:0}}};
+  assert.match((await draws()).textContent,/4개 중 2개에서 1등/);
+});
+
 test('the four choices stand side by side, and the words follow the numbers and the approval',async t=>{
-  const real=report.choices, draws=async(change={},run=R5)=>{ report.choices={...real,...change}; const p=await draw(t,run); return {...p,box:p.named('rp-question').find(el=>el.all().some(one=>one.textContent==='하실 일'))}; };
+  const real=report.choices, draws=async(change={},run=R5)=>{ report.choices={...real,...change}; const p=await draw(t,run), box=name=>p.named('rp-question').find(el=>el.children[0].textContent===name); return {...p,box:box('R5와 R7, AI가 간격을 정하면 얼마나 위험할까?'),todo:box('하실 일')}; };
   t.after(()=>{ report.choices=real; });
   const body=(box,at)=>box.all().filter(el=>el.className==='rp-matrix')[at].children[1].children;
   const table=(box,at=0)=>body(box,at).map(row=>row.children.slice(1).map(cell=>cell.children.at(-1).textContent));
@@ -134,20 +175,19 @@ test('the four choices stand side by side, and the words follow the numbers and 
   assert.equal(notes[2][1].hidden,false);
   notes[2][0].onclick();
   assert.match(text,/0\.4%포인트 높았습니다\. 시작한 달을 달리 뽑으면 -0\.2~1%포인트로 0을 지나므로.*말할 수 없습니다/);
-  for(const {name,todo} of choices) assert.ok(text.includes(name) && text.includes(todo));
-  const typed=p.box.all().find(el=>el.className==='rp-todo').children.map(item=>item.children.at(-1));
-  assert.deepEqual(typed.map(el=>[el.tag,el.textContent]),['r5','r5 50','r7','r7 75'].map(way=>['code','prism-swing live approve '+way]));
-  assert.match(text,/직접 입력하셔야 승인됩니다\. 이 화면에서는 승인할 수 없습니다\./);
-  assert.match(text,/^\s*이 표는 위험만 견준 것입니다\. 12월 26일에 1년 평균으로 다시 견주니 R6이 앞섰습니다\.\s+모의고사 성적표 보기/);
-  assert.equal(p.box.querySelector('a').href,'#/policy-exams');
+  const told=p.todo.textContent;
+  for(const {name,todo} of picks) assert.ok(told.includes(name) && told.includes(todo));
+  const typed=p.todo.all().find(el=>el.className==='rp-todo').children.flatMap(item=>item.children.filter(el=>el.tag==='code'));
+  assert.deepEqual(typed.map(el=>[el.tag,el.textContent]),['r6 50','r6 50','r6 50 에스엘','r7 50','r7 50 에스엘','r5','r5 50','r7','r7 75'].map(way=>['code','prism-swing live approve '+way]));
+  assert.match(told,/직접 입력하셔야 승인됩니다\. 이 화면에서는 승인할 수 없습니다\./);
   assert.deepEqual(p.box.all().filter(el=>el.tag==='figure').map(el=>el.className),['rc rc-pairs','rc rc-trades']);
   // 13.847%: the picture says what the study says.
   assert.match(p.box.all().find(el=>el.className==='rc rc-pairs').textContent,/13\.8%/);
-  assert.doesNotMatch(text,/undefined|NaN|null|미확인|한 해에/);
+  assert.doesNotMatch(text+told,/undefined|NaN|null|미확인|한 해에/);
   // The group of stocks does not change it, the approval changes one line.
   p.group(report.groups[1]);
   assert.equal(p.box.textContent,text);
-  const line=()=>{ const el=p.box.all().find(el=>el.tag==='p' && (el.hidden || /^지금 승인된/.test(el.textContent))); return el.hidden?null:el.textContent; };
+  const line=()=>{ const el=p.todo.all().find(el=>el.tag==='p' && (el.hidden || /^지금 승인된/.test(el.textContent))); return el.hidden?null:el.textContent; };
   assert.match(line(),/^지금 승인된 방식은 R5입니다\. 그대로 쓰시려면 다시 승인하지 않으셔도 됩니다\. 비중을 새로 정하실 때는 다시 승인하셔야 합니다\.$/);
   await p.view.again(live({next:'r7'}));
   assert.match(line(),/^지금 승인된 방식은 R7입니다\./);
@@ -174,7 +214,7 @@ test('the four choices stand side by side, and the words follow the numbers and 
 test('buying after ten days of waiting: the question says what it costs, and the words follow the numbers',async t=>{
   const real=report.choices, {hurry}=real, name='오래 못 사면 먼저 사는 것은?', refused=/ 기다리다 못 사면 먼저 사는 규칙은 더 위험해져 넣지 않았습니다\./;
   t.after(()=>{ report.choices=real; });
-  const draws=async next=>{ report.choices={...real,hurry:next}; const p=await draw(t), all=p.named('rp-question'); return {...p,box:()=>p.named('rp-question').find(el=>el.children[0].textContent===name),four:all.find(el=>el.all().some(one=>one.textContent==='하실 일'))}; };
+  const draws=async next=>{ report.choices={...real,hurry:next}; const p=await draw(t), all=p.named('rp-question'); return {...p,box:()=>p.named('rp-question').find(el=>el.children[0].textContent===name),four:all.find(el=>el.children[0].textContent==='R5와 R7, AI가 간격을 정하면 얼마나 위험할까?')}; };
   const p=await draws(hurry), text=p.box().textContent;
   // The rule is written out as '열 거래일' and '열흘'.
   assert.equal(hurry.days,10);
@@ -220,11 +260,15 @@ test('the sentence about the money says what the programs allow',()=>{
   const text=choiceMoney(report.choices.money);
   assert.ok(text.includes('쓰기로 정하신 돈의 '+low+'~'+high+'%') && text.includes('늘 '+steps.reduce((a,b)=>a+b)+'%까지만'));
   assert.ok(text.includes('열 번에 여덟 번이 55~69%였습니다'));
+  assert.ok(text.includes('다섯째까지만') && /last = 5 if .* in SIXTH else 6/.test(source('swing_live_r6.py')));
   // An approval takes the shares that the page names, and its phrase names the policy and the share.
   const [first,end,step]=source('swing_live_approval.py').match(/^SHARES = range\((\d+), (\d+), (\d+)\)/m).slice(1).map(Number);
-  const named=choices.flatMap(({name,todo})=>[...todo.matchAll(/^(R\d)[을를] “계좌의 (\d+)%”로 승인합니다\./g)].map(([,policy,share])=>[name,policy,+share]));
-  assert.deepEqual(named,[['R5 · 절반','R5',50],['R7 · 4분의 3','R7',75]]);
-  for(const {id,command} of choices) assert.equal(command,'prism-swing live approve '+id.toLowerCase().replace('_',' '));
+  const named=picks.flatMap(({name,todo})=>[...todo.matchAll(/^(R\d)[을를] “계좌의 (\d+)%”로 승인합니다\./g)].map(([,policy,share])=>[name,policy,+share]));
+  assert.deepEqual(named,[['R6 · 절반','R6',50],['R5 · 절반','R5',50],['R7 · 4분의 3','R7',75]]);
+  for(const {id,command,then} of picks) {
+    const [way,part]=id.toLowerCase().split('_'), line='prism-swing live approve '+way;
+    assert.deepEqual([command,then],part==='two'?[line+' 50',line+' 50 에스엘']:[line+(part?' '+part:''),undefined]);
+  }
   for(const [,,share] of named) assert.ok(share>=first && share<end && (share-first)%step===0);
 });
 
@@ -390,7 +434,7 @@ test('the report says which policy is approved and which one has traded, and fol
   for(const [at,day] of [['2026-12-28T08:15:00','오늘'],['2026-12-28T17:00:00','다음 거래일']]) {
     await p.view.again(live({next:'r7',at}));
     assert.deepEqual(cards(),{...idle,R7:['승인됨 · 첫 매매 전',day+'부터 이 방식으로 매매합니다']});
-    assert.equal(choice(),'남는 돈에 이자 받게 하기');
+    assert.equal(choice(),'두 종목을 함께 매매하기');
     assert.match(r7(),new RegExp('R7 실전 기록 쌓기.*진행 중.*'+day+'부터 실제 돈으로.*먼저 팔리지 않으면'));
   }
   await p.view.again(live({next:'r7',at:'2026-12-28T08:15:00',calendar:null}));
@@ -405,7 +449,7 @@ test('the report says which policy is approved and which one has traded, and fol
   // R6 says the same two things about itself, and that it waits for the average.
   for(const [at,day] of [['2026-12-28T08:15:00','오늘'],['2026-12-28T17:00:00','다음 거래일']]) {
     await p.view.again(live({next:'r6',at}));
-    assert.deepEqual([cards(),choice()],[{...idle,R6:['승인됨 · 첫 매매 전',day+'부터 이 방식으로 매매합니다']},'남는 돈에 이자 받게 하기']);
+    assert.deepEqual([cards(),choice()],[{...idle,R6:['승인됨 · 첫 매매 전',day+'부터 이 방식으로 매매합니다']},'두 종목을 함께 매매하기']);
     assert.match(r7(),new RegExp('^\\s*R6 실전 기록 쌓기\\s+진행 중\\s+승인하셨습니다\\. '+day+'부터 이 방식으로 매매합니다\\. 주가가 200일 평균 위로 올라오기 전에는 사지 않습니다\\.$'));
   }
   await p.view.again(live({next:'r6',last:'r6',date:'2026-12-28',ran:['r5','r6']}));
@@ -429,6 +473,22 @@ test('the report says which policy is approved and which one has traded, and fol
   await p.view.again({...live({next:'r7',ran:['r5']}),restricted:true});
   assert.equal(cards().R7[0],'승인됨 · 첫 매매 전');
   assert.ok(p.asked.every(url=>url==='/api/gui/v1/snapshot?view=live-status'));
+});
+
+test('the second stock is to be decided until it is approved, and what cannot be read is not taken for an approval',async t=>{
+  const p=await draw(t,live({next:'r6'})), row=()=>p.named('rp-doing')[0].children.map(el=>el.textContent).find(text=>/종목을 함께 매매하기/.test(text));
+  const waits=/^\s*두 종목을 함께 매매하기\s+결정 대기\s+.*준비되었습니다\. 종목마다 직접 승인하셔야 시작합니다\. 명령은 ‘고르실 수 있는 방식’에 있습니다\.$/;
+  assert.match(row(),waits);
+  for(const run of [{},live({next:'?',last:'?'}),live({next:'r6',event:'INVALIDATED'})]) {
+    p.view.others=[{ticker:'005850',name:'에스엘',run}];
+    await p.view.again(live({next:'r6'}));
+    assert.match(row(),waits);
+  }
+  p.view.others=[{ticker:'005850',name:'에스엘',run:live({next:'r6',ran:[]})}];
+  await p.view.again(live({next:'r6'}));
+  assert.match(row(),/^\s*여러 종목을 함께 매매하기\s+진행 중\s+OCI홀딩스와 함께 에스엘도 승인하셨습니다\..*누적 손실 한도 -10%는 모든 종목을 합쳐서 셉니다\.$/);
+  await p.view.again(null);
+  assert.match(row(),/^\s*두 종목을 함께 매매하기\s+미확인\s/);
 });
 
 test('a policy whose past cannot be read is neither new nor used, and a practice run is no real one',()=>{

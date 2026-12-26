@@ -102,9 +102,9 @@
 .rp-mark { flex:none; display:inline-block; width:11px; height:11px; border:2px solid var(--rp,#89938d); border-radius:50%; background:var(--rp,#89938d); }
 [data-policy=R5] { --rp:#6a4ce2; }
 :is([data-policy=R5_60],[data-policy=R5_50]) { --rp:#6a4ce2; }
-[data-policy=R6] { --rp:#f47230; }
-:is([data-policy=R7],[data-policy=R7_75]) { --rp:#00b894; }
-.rp-mark:is([data-policy=R5_60],[data-policy=R5_50],[data-policy=R7_75]) { background:#fff; }
+:is([data-policy=R6],[data-policy=R6_50],[data-policy=R6_TWO]) { --rp:#f47230; }
+:is([data-policy=R7],[data-policy=R7_75],[data-policy=R7_TWO]) { --rp:#00b894; }
+.rp-mark:is([data-policy=R5_60],[data-policy=R5_50],[data-policy=R6_50],[data-policy=R7_75]) { background:#fff; }
 .rp-name > span,.rp-pick button > span { margin-left:6px; }
 .rp-hear { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
 .rp-key { display:flex; flex-wrap:wrap; gap:2px 14px; margin:0 0 8px; font-size:12px; color:var(--sub); }
