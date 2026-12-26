@@ -14,7 +14,7 @@ import subprocess
 
 from mi_service.store import KST, decode, digest, encode, instant, now
 from tools import db1
-from tools.swing_events import CALENDAR, no_buy_days
+from tools.swing_events import no_buy_days
 from .contract import REFERENCE, STARTS, Failure, require
 from .store import lab_policies, transaction
 
@@ -156,7 +156,7 @@ def decide(rules, ticker, market, state, i, prior):
     """(what the engine may do that day, the same for the page). Everything here was known before the open."""
     days, sealed, prices = market
     day, average, saved, reason = days[i]['date'], width(days, sealed, prices, i), None, None
-    rest = ticker == CALENDAR['ticker'] and day in no_buy_days(ticker)    # the live program holds new buys on these days as well
+    rest = day in no_buy_days(ticker)    # the live program and the paper books hold new buys on these days as well
     if 'buys' in rules:
         return hold_plan(rules, average, rest)
     if rules['distances'] == 'ai':

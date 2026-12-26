@@ -162,7 +162,7 @@ export function drawLab({add},box,data) {
     const rows=[['되돌려 본 기간','참고',policy.lookback],[policy.reference?'첫 실전일부터':'등록 뒤','근거',policy.forward]].filter(row=>row[2]);
     if(rows.length) results(add,card,rows,policy.hold);
     if(!policy.forward) add(card,'p',policy.reference?'모의 장부를 확인하지 못했습니다.':'등록 뒤 · 아직 계산한 거래일이 없습니다.');
-    if(policy.revised) add(card,'small','시세가 바로잡혀 다시 계산한 날 '+policy.revised+'일. 처음 결과도 남아 있습니다.');
+    if(policy.revised) add(card,'small','자료나 계산이 바로잡혀 다시 계산한 날 '+policy.revised+'일. 처음 결과도 남아 있습니다.');
   }
   add(box,'small','수수료·세금과 밀리는 값을 뺀 결과입니다. 최대 낙폭은 하루 끝 평가액으로 잽니다.'+
     (checked?' 마지막 계산 '+new Date(checked.at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):''));

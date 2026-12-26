@@ -146,7 +146,7 @@ test('the section starts with R5 next to R5F and says what cannot be judged yet'
   const fixed=cells(tables[2]);
   assert.deepEqual(fixed[0],['되돌려 본 기간참고','-4.00%','58.3% · 12건','1.00%','-2.00%','0.50','9.00%','보유 없음','70일 · 26.12.24 ~ 26.12.24']);
   assert.deepEqual(fixed[1].slice(0,6),['등록 뒤근거','-0.50%','0.0% · 1건','없음','-1.20%','없음']);
-  assert.match(content.shown,/시세가 바로잡혀 다시 계산한 날 1일/);
+  assert.match(content.shown,/자료나 계산이 바로잡혀 다시 계산한 날 1일/);
   const cards=content.all().filter(el=>el.className==='lab-policy');
   assert.deepEqual(cards.map(el=>[el.children[0].textContent.trim(),el.open]),[['지금 실전 정책 (R5) 첫 실전일부터 '+cells(tables[1])[0][1]+' · 1건',true],
     ['계산식 간격 (R5F) 등록 뒤 -0.50% · 1건 · 참고 -4.00%',true],['계산식 간격 · 다섯 번만 (R5F-5) 등록 뒤 계산 전',false]]);
