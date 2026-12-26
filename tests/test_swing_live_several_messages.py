@@ -477,6 +477,7 @@ def test_the_monitor_misses_the_executor_of_every_stock_that_needs_it(desk, cloc
     clock.running = {'feed'}
     assert not any('실행기' in text for text in clock.run('monitor', '09:10:30')[1])
     desk.hold(SL)
+    Ledger(desk.folder(SL)/'2027-01-04', 'LIVE/r5', lambda: at('15:32:00', '2027-01-04')).log('session_end')
     code, (text,) = clock.run('monitor', '09:10:30')
     assert not code and body(text) == '[장애] [에스엘] 에스엘 실행기가 중지되었습니다.'
     assert alert.load()['deliveries'][-1]['kind'] == 'critical'

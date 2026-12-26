@@ -38,9 +38,10 @@ CRITICAL = frozenset(('live', 'live.halt', 'live.limit', 'live.order', 'live.rec
                       'live.stale', 'live.error', 'live.failing', 'live.cause', 'live.unmanaged', 'live.foreign'))
 # Evaluated only during the session, so they disappear at the close without being fixed.
 SESSION_ONLY = frozenset(('live.feed', 'live.stale', 'live.executor', 'live.reconcile_pending', 'live.unmanaged',
-                          'live.foreign'))
+                          'live.foreign', 'live.other'))
 # One day's record. It is sent once that day, and its absence is not a recovery.
-ONCE = frozenset(('preflight', 'daily.review', 'daily.read', 'live.unsold', 'live.unseen', 'live.rebased'))
+ONCE = frozenset(('preflight', 'daily.review', 'daily.read', 'live.unsold', 'live.unseen', 'live.rebased',
+                  'live.lastday'))
 # Critical while real shares or orders are open, because nothing can sell them. Without any it can wait its turn.
 WHILE_HELD = frozenset(('live.feed', 'live.executor', 'health.calendar'))
 FEED_LOST = 'OCI 실시간 시세가 끊겼습니다. 시세가 돌아올 때까지 자동 매수와 매도를 하지 못합니다.'
@@ -578,6 +579,21 @@ def unit_label(name):
     return re.sub(r'@(\d{6})', lambda m: '@'+UNIT_SYMBOLS.get(m[1], '기타 종목'), name)
 
 
+def opening(at):
+    """Days ahead that the exchange opens or closes now, unlike the saved calendar. Written by tools/watch_calendar.py."""
+    try:
+        data = read(h.watch.HOME/'calendar-check.json')
+        old = at-datetime.fromisoformat(data['at']) > timedelta(days=5)
+        days = [f"{int(r['date'][5:7])}/{int(r['date'][8:])} {'개장' if r['now'] else '휴장'}으로 바뀜"
+                for r in data['changed'] if r['date'] >= at.date().isoformat()]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    more = f' 외 {len(days)-3}일' if len(days) > 3 else ''
+    lines = [f"거래소 개장일이 저장한 달력과 다릅니다({', '.join(days[:3])}{more}). 그날이 오기 전에 달력을 고쳐야 합니다."]*bool(days)
+    lines += ['거래소 개장일을 닷새 넘게 다시 확인하지 못했습니다.']*old
+    return {'health.opening': ' '.join(lines)} if lines else {}
+
+
 def health(at):
     try:
         data = read(h.HOME/'latest.json')
@@ -601,7 +617,7 @@ def health(at):
                                             f"({', '.join(map(unit_label, stopped))}).")
             elif stopped == [] and failed and all(job in h.CLOSE_JOBS for job in failed):
                 del found['health.services']  # Each failed job already has its own line.
-        return found
+        return {**found, **opening(at)}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {'health': '상태 점검 결과를 읽지 못했습니다.'}
 
@@ -657,6 +673,8 @@ def executor(at, trading, cfg=None):
         if trading and 'FOREIGN_ORDER' in data.get('buyBlocks', []):
             found['live.foreign'] = (name+'가 내지 않은 주문이 증권사에 남아 있거나 읽을 수 없어 신규 매수를 멈췄습니다. 보유분 매도는 계속합니다. '
                                      '직접 내신 주문이면 취소하십시오. 체결되면 보유 수량이 달라져 매도까지 멈춥니다.')
+        if trading and 'OTHER_RECORD' in data.get('buyBlocks', []):
+            found['live.other'] = '다른 종목의 거래 기록을 읽지 못해 새로 사지 않습니다. 가진 주식의 매도는 계속합니다. PC에서 기록을 확인하십시오.'
         if data['limits']['hit'] is not None:
             found['live.limit'] = name+'가 손실 한도에 걸렸습니다.'
         if data.get('unsold') is True:      # Absent in records written by the old version.
@@ -849,13 +867,50 @@ def daily_review(at, cfg=None):
     return {'daily.review': '\n'.join(lines)} if lines else {}
 
 
-def about(at, session, cfg):
+def last_day(at, day, cfg=None):
+    """Tell that nothing looked after the real shares until the close of `day`, the trading day before."""
+    from tools import swing_live_ledger as ledger
+    root = folder_of(cfg)
+
+    def clock():
+        return at
+    try:
+        real = [e for e in ledger.read_lines(root/day/'events.jsonl')[0] if e['book'].startswith(ledger.LIVE)]
+        if real and {e['book'] for e in real} == {e['book'] for e in real if e['type'] == 'session_end'}:
+            return {}       # the usual day needs no look at the older ones
+        for book in sorted(ledger.exposed(root, day, clock)):
+            last = ledger.previous(root, at.date().isoformat(), book, clock)
+            ran, since = '돌지 않았습니다', '그날은'
+            if last.folder.name == day:
+                # Today's executor can still halt that day. Only a halt of the day itself has been told.
+                if last.state.ended or last.state.halt and last.state.halt['at'][:10] == day:
+                    continue
+                ran, since = '마감까지 돌지 못했습니다', '그 뒤로는'
+            close = h.calendar_info(datetime.fromisoformat(day+'T12:00:00+09:00'))[1]['close']
+            try:        # nobody writes the status of a past day again
+                status = read(root/day/'status.json')
+                if status['mode'] != ledger.PRACTICE and status.get('failing') is not True:
+                    until = datetime.fromisoformat(status['at']).astimezone(h.KST)
+                    if until >= datetime.fromisoformat(f'{day}T{close}:00+09:00'):
+                        continue        # what was wrong until the close has been told that day
+                    ran, since = f'{until:%H:%M}까지만 돌았습니다', '그 뒤로는'
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+            return {'live.lastday': f'지난 거래일({int(day[5:7])}/{int(day[8:])})에 실전 프로그램이 {ran}. '
+                                    f'{since} 손절과 매도 판단이 없었습니다. 남은 주식은 오늘 이어서 관리합니다.'}
+    except Exception:
+        pass        # the executor reports a ledger that it cannot read
+    return {}
+
+
+def about(at, session, cfg, before=None):
     """The faults of one stock. With several stocks every text about one begins with its name."""
     now = at.strftime('%H:%M')
     try:
         found = executor(at, session['open'] <= now < session['close'], cfg)
         found.update(decision(at, now >= session['open'], cfg))
         found.update(daily_review(at, cfg))
+        found.update(last_day(at, before, cfg) if before else {})
     except Exception:
         if cfg is None:
             raise
@@ -871,7 +926,7 @@ def faults(at):
     if os.environ.get('PRISM_SWING_UNTRACKED') == '1':
         found['release.extra'] = '배포 폴더에 미추적 파일이 있습니다. 신규 매수 제한 상태를 확인하십시오.'
     try:
-        session = h.calendar_info(at)[1]
+        before, session = h.calendar_info(at)[:2]
     except Exception:
         text = '거래일 달력을 읽지 못했습니다.'
         # An executor that is already running does not need it any more.
@@ -880,7 +935,7 @@ def faults(at):
         return {**found, 'health.calendar': text}
     if session:
         for cfg in stocks(at):
-            found.update(about(at, session, cfg))
+            found.update(about(at, session, cfg, before))
     return found
 
 

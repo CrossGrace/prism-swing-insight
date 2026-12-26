@@ -16,7 +16,8 @@ from tools.swing_live_policy import REPO
 from tools.swing_live_symbols import NAMES, config, given, taking_part
 
 # The morning jobs that log in at the broker, which allows one login a minute for all programs together.
-LOGINS = {'07:18': 'prism-db1-close', '07:54': 'prism-swing-indices', '08:28': 'prism-swing-indices', '08:33': 'prism-kis-titles'}
+LOGINS = {'07:18': 'prism-db1-close', '07:30': 'prism-watch-sync', '07:54': 'prism-swing-indices',
+          '08:28': 'prism-swing-indices', '08:33': 'prism-kis-titles'}
 OCI = next(iter(NAMES))
 OTHER = '매매하는 버전의 명령이 아닙니다.'
 
