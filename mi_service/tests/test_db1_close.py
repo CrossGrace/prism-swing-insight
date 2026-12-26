@@ -1,6 +1,9 @@
 """DB1 missing daily receipts. Local HTTP doubles, real archive schema and locks."""
+from datetime import date, timedelta
 import fcntl
 from io import BytesIO
+import shutil
+from types import SimpleNamespace
 
 import pytest
 
@@ -8,7 +11,7 @@ from mi_service.dbv1.core import Fault, Store, initialize, shift
 from mi_service.dbv1.market import read
 from mi_service.store import decode, encode, instant
 from swing_insight.kis_minutes import KISMinuteClient
-from tools import db1_close as close
+from tools import db1_close as close, watch_calendar
 
 DAY = '2026-12-21'
 T = instant(DAY+'T15:45:00+09:00')
@@ -139,9 +142,7 @@ def test_next_morning_changed_volume_creates_one_revision(source, tmp_path):
 
 
 def test_verified_calendar_extension_preserves_pins_and_hours(source, tmp_path):
-    from datetime import date, timedelta
     from mi_service.store import digest
-    from tools import watch_calendar
 
     store, _, _, requests = source
     base = dict(store.config, watch_prices=1)
@@ -176,6 +177,165 @@ def test_verified_calendar_extension_preserves_pins_and_hours(source, tmp_path):
     assert not requests and current.config['kis_receipts'] == store.config['kis_receipts']
     assert current.cal.session('2027-01-04').open == '10:00'
     assert current.cal.last == '2027-01-04' and not current.cal.session('2027-01-01')
+
+
+def weekdays(first, last):
+    days = [date.fromisoformat(first)+timedelta(days=n) for n in range((date.fromisoformat(last)-date.fromisoformat(first)).days+1)]
+    return [d.isoformat() for d in days if d.weekday() < 5 and d.isoformat() != '2027-01-04']
+
+
+def page(first, days, closed=()):
+    """A page of the register that opens Monday to Friday but the days of `closed`."""
+    days = [date.fromisoformat(first)+timedelta(days=n) for n in range(days)]
+    return [dict(bass_dt=d.strftime('%Y%m%d'), opnd_yn='NY'[d.weekday() < 5 and d.isoformat() not in closed]) for d in days]
+
+
+@pytest.fixture
+def calendars(tmp_path, monkeypatch):
+    """DB1's archive through 1/29 and a watch store through 1/8. `put` writes a page as the daily collection does."""
+    late = {'2027-01-04': dict(start='2027-01-04T10:00:00+09:00', end='2027-01-04T15:20:00+09:00')}
+
+    def config(last, **more):
+        days = sorted([*weekdays(DAY, last), *late])
+        return dict(source='KRX.test', revision='fixture', coverage={'from': DAY, 'to': last}, symbols=['010060'], continuous=late,
+                    sessions=[dict(date=d, sequence=n, open='10:00' if d in late else '09:00', close='15:30')
+                              for n, d in enumerate(days)], **more)
+    box = SimpleNamespace(now=T, config=config, last='2027-01-29')
+    monkeypatch.setattr(watch_calendar, 'now', lambda: box.now)
+    monkeypatch.setattr(close, 'ROOT', tmp_path)
+    monkeypatch.setattr(close, 'HOME', tmp_path)
+    initialize(tmp_path/'archive', config(box.last, kis_receipts=[{}]), 'fixture')
+    initialize(tmp_path/'market', config('2027-01-08', watch_prices=1), 'fixture')
+    clock = lambda: shift(box.now, 60)
+    box.archive, box.watch = (lambda: Store(tmp_path/'archive', clock)), (lambda: Store(tmp_path/'market', clock))
+
+    def put(change, opened=None):
+        store = box.watch()
+        store.lane = 'archive'
+        if opened is not None:
+            change = dict(date=change, opened=opened, first=T, after=store.config['revision'])
+        watch_calendar.write(store, change)
+
+    def follow(apply=True):
+        return close.correct_calendar(box.archive(), box.watch(), tmp_path, apply)
+    box.put, box.follow = put, follow
+    box.history = lambda: decode_all(box.archive())
+    return box
+
+
+def decode_all(store):
+    with store.read() as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='db1_calendar_history'").fetchone():
+            return []
+        return [(rev, decode(calendar), decode(proof)) for rev, calendar, proof in
+                db.execute('SELECT revision,calendar,proof FROM db1_calendar_history ORDER BY rowid')]
+
+
+def same(calendars):
+    """Both calendars agree as far as the shorter one reaches."""
+    archive, watch = calendars.archive().cal, calendars.watch().cal
+    last = min(archive.last, watch.last)
+    return archive.between(DAY, last) == watch.between(DAY, last)
+
+
+def test_the_archive_takes_over_only_the_last_correction_of_a_day(calendars, tmp_path, monkeypatch):
+    with monkeypatch.context() as quiet:
+        quiet.setattr(close, 'backup', lambda *a: pytest.fail('copy'))
+        assert calendars.follow() == 'PRESENT'                          # no page at all
+        calendars.put(page('2027-01-05', 20))
+        calendars.put('2027-01-14', False)
+        calendars.put('2027-01-14', True)
+        assert calendars.follow() == 'PRESENT'                          # nothing is different in the end
+    calendars.put('2027-01-13', False)
+    calendars.put('2027-01-15', False)
+    before = calendars.archive()
+    assert calendars.follow(apply=False) == 'VERIFIED' and calendars.archive().rev == before.rev
+    assert calendars.follow() == 'CORRECTED' and calendars.follow() == 'PRESENT' and same(calendars)
+    after = calendars.archive()
+    assert after.cal.last == '2027-01-29' and not after.cal.session('2027-01-13') and after.cal.session('2027-01-14')
+    (rev, config, proof), = calendars.history()
+    assert (rev, config) == (before.rev, before.config) and [p['rows']['date'] for p in proof] == ['2027-01-13', '2027-01-15']
+    assert after.config['revision'] == 'krx.'+close.digest([before.rev, proof])
+    assert {k: v for k, v in after.config.items() if k not in ('sessions', 'revision')} == {
+        k: v for k, v in before.config.items() if k not in ('sessions', 'revision')}
+    calendars.put('2027-01-13', True)
+    assert calendars.follow() == 'CORRECTED' and same(calendars) and len(calendars.history()) == 2
+
+
+def test_the_archive_refuses_a_correction_that_its_own_bars_deny(calendars):
+    calendars.put(DAY, False)
+    store = calendars.archive()
+    with store.write() as db:
+        db.execute("INSERT INTO db1_raw(id) VALUES('x')")
+        db.execute("INSERT INTO db1_bars(id,symbol,interval,end) VALUES('x','010060','1d',?)", (store.cal.session(DAY).close_at,))
+    with pytest.raises(Fault, match='CALENDAR_BARS'):
+        calendars.follow()
+    assert calendars.archive().cal.session(DAY)
+
+
+@pytest.mark.parametrize('damage,code', [('page', 'CALENDAR_PAGE'), ('time', 'CALENDAR_PAGE'), ('drift', 'DRIFT')])
+def test_the_archive_takes_over_nothing_that_the_watch_calendar_denies(calendars, tmp_path, damage, code):
+    calendars.put('2027-01-07', False)
+    watch = calendars.watch()
+    with watch.write() as db:
+        if damage == 'page':
+            db.execute("UPDATE watch_calendar SET page=replace(page,'01-07','01-06')")
+        elif damage == 'time':
+            db.execute('UPDATE watch_calendar SET received=?', (shift(T, 61),))
+        else:
+            db.execute("UPDATE db1_config SET revision='other'")
+    with pytest.raises(Fault, match=code):
+        close.correct_calendar(calendars.archive(), watch, tmp_path, True)
+    assert calendars.history() == []
+
+
+@pytest.mark.parametrize('ends', ['2027-01-08', '2027-01-24', '2027-02-10'])
+def test_the_archive_is_extended_over_corrected_days(calendars, tmp_path, ends):
+    """Wherever the archive ends, with corrections before and after, in the overlap of two pages, and taken back."""
+    calendars.put(page('2027-01-05', 20))                               # through 1/24
+    calendars.put('2027-01-22', False)
+    calendars.put('2027-01-07', False)
+    calendars.put(page('2027-01-21', 21, {'2027-01-22'}))               # through 2/10
+    calendars.put('2027-01-22', True)
+    calendars.put('2027-01-21', False)
+    calendars.put(page('2027-02-07', 10))                               # through 2/16
+    calendars.put('2027-02-09', False)
+    calendars.put('2027-02-15', False)
+    shutil.rmtree(tmp_path/'archive')
+    initialize(tmp_path/'archive', calendars.config(ends, kis_receipts=[{}]), 'fixture')
+    with pytest.raises(Fault, match='CALENDAR_BASE'):
+        close.extend_calendar(calendars.archive(), calendars.watch(), tmp_path, True)
+    assert calendars.follow() == 'CORRECTED'
+    assert close.extend_calendar(calendars.archive(), calendars.watch(), tmp_path, True) == 'EXTENDED'
+    archive, watch = calendars.archive(), calendars.watch()
+    assert archive.cal.sessions == watch.cal.sessions and archive.cal.last == '2027-02-16' and 'watch_prices' not in archive.config
+    assert close.extend_calendar(archive, watch, tmp_path, True) == calendars.follow() == 'PRESENT'
+
+
+@pytest.mark.parametrize('case', ['nothing', 'corrected', 'refused', 'no watch store'])
+def test_the_evening_corrects_the_calendar_before_the_days(calendars, tmp_path, monkeypatch, capsys, case):
+    if case in ('corrected', 'refused'):
+        calendars.put('2027-01-07', False)
+    if case == 'refused':
+        monkeypatch.setattr(close, '_rehearse', lambda *a: close.check(False, 'SPACE'))
+    if case == 'no watch store':
+        shutil.rmtree(tmp_path/'market')
+    done = []
+    real = close.Store
+
+    def opened(root, clock=lambda: shift(T, 60)):
+        store = real(root, clock)
+        store.lane = 'archive'
+        return store
+    monkeypatch.setattr(close, 'Store', opened)
+    monkeypatch.setattr(close, 'due', lambda store: [DAY])
+    monkeypatch.setattr(close, 'attempt', lambda store, day, *a, **k: done.append(bool(store.cal.session('2027-01-07'))) or 'PRESENT')
+    monkeypatch.setattr('sys.argv', ['db1_close', '--apply'])
+    assert close.main() == (case in ('refused', 'no watch store'))
+    out = capsys.readouterr().out.splitlines()
+    assert done == [case != 'corrected'] and out[-1] == DAY+' PRESENT'
+    assert out[:-1] == {'nothing': [], 'corrected': ['calendar CORRECTED'], 'refused': ['DB1_CLOSE_FAILED SPACE'],
+                        'no watch store': ['DB1_CLOSE_FAILED STORAGE']}[case]
 
 
 @pytest.mark.parametrize('case,code', [

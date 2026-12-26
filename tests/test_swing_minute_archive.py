@@ -178,6 +178,73 @@ def test_roll_calendar_replays_verified_prefix_only(archives):
         a.roll_calendar(revised, w.Store(source.root, source.clock))
 
 
+def rows(start, days, closed=()):
+    """A page of the register that opens Monday to Friday but the days of `closed`."""
+    days = [a.date.fromisoformat(start)+a.timedelta(days=i) for i in range(days)]
+    return [dict(bass_dt=d.strftime('%Y%m%d'), opnd_yn='NY'[d.weekday() < 5 and d.isoformat() not in closed]) for d in days]
+
+
+@pytest.fixture
+def chain(archives, monkeypatch):
+    """The watch store after an extension, two corrections, an extension and a correction. One archive from before each."""
+    store, source = archives
+    monkeypatch.setattr(w.watch_calendar, 'now', lambda: NOW)
+    shut = {'2026-12-23', '2026-12-24', '2026-12-25', '2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', '2027-01-01'}
+    pages = [rows('2026-12-28', 20, shut), ('2027-01-14', False), ('2027-01-13', False), ('2027-01-13', True),
+             rows('2027-01-13', 20, {'2027-01-14'}), ('2027-01-14', True), ('2027-01-28', False)]
+    made = [store]
+    for i, page in enumerate(pages):
+        if isinstance(page, tuple):
+            page = dict(date=page[0], opened=page[1], first=NOW, after=source.config['revision'])
+        source.lane = 'archive'                 # only there the calendar is written
+        source = w.Store(w.watch_calendar.write(source, page).root, lambda: w.shift(NOW, 60))
+        w.initialize(store.root.parent/f'market{i}', dict(source.config, minute_research=1), 'fixture')
+        made.append(w.Store(store.root.parent/f'market{i}', source.clock))
+    store.clock = source.clock
+    return made, source
+
+
+def test_every_archive_ends_with_the_calendar_of_the_watch_store(chain):
+    made, source = chain
+    for n, store in enumerate(made):
+        rolled = a.roll_calendar(store, source)
+        assert rolled.cal.sessions == source.cal.sessions and rolled.config['revision'] == source.config['revision']
+        assert a.roll_calendar(rolled, source) is rolled
+        with rolled.read() as db:
+            applied = [len(w.decode(p)) for p, in db.execute('SELECT pages FROM research_calendars')] if n < 7 else []
+        assert applied == [7-n]*(n < 7)         # nothing twice, nothing left out
+    assert not source.cal.session('2027-01-28') and source.cal.session('2027-01-13') and source.cal.session('2027-01-14')
+
+
+def test_an_archive_that_followed_half_way_follows_the_rest(archives, monkeypatch):
+    store, source = archives
+    monkeypatch.setattr(w.watch_calendar, 'now', lambda: NOW)
+    pages = [rows('2026-12-28', 20), ('2027-01-14', False), ('2027-01-14', True), ('2027-01-15', False), ('2027-01-14', False)]
+    for i, change in enumerate(pages):
+        if i:
+            change = dict(date=change[0], opened=change[1], first=NOW, after=source.config['revision'])
+        else:                                   # the stored days end on 12/22, nothing is open until the last one
+            change = [dict(r, opnd_yn='N') if r['bass_dt'] <= '20261231' else r for r in change]
+        source.lane = 'archive'
+        source = w.Store(w.watch_calendar.write(source, change).root, lambda: w.shift(NOW, 60))
+        store = a.roll_calendar(w.Store(store.root, source.clock), source)
+        assert store.cal.sessions == source.cal.sessions
+    with source.read() as db:
+        received = [r for r, in db.execute('SELECT received FROM watch_calendar ORDER BY received')]
+    assert len(set(received)) == 5 and received[0] == NOW       # one clock, but every page has its own time
+
+
+def test_a_correction_that_is_missing_or_changed_is_not_followed(chain):
+    made, source = chain
+    with source.write() as db:
+        rev, page = db.execute('SELECT revision,page FROM watch_calendar ORDER BY received LIMIT 1 OFFSET 1').fetchone()
+        db.execute('UPDATE watch_calendar SET page=? WHERE revision=?', (page.replace('01-14', '01-15'), rev))
+    with pytest.raises(w.Fault):
+        a.roll_calendar(made[1], source)
+    assert w.Store(made[1].root).rev == made[1].rev
+    assert a.roll_calendar(made[2], source).cal.sessions == source.cal.sessions
+
+
 def test_collection_continues_after_one_issuer_error(archives, monkeypatch):
     store, source = archives
 

@@ -1,26 +1,21 @@
-"""Rare conditions that nobody told the user about: a day the PC was off, and an opening day that was changed.
+"""Rare conditions that nobody told the user about: a day the PC was off.
 
 Made-up data and clocks. No network, no broker, no systemd.
 """
-from datetime import date, datetime, timedelta, timezone
-import json
+from datetime import datetime, timedelta
 import shutil
-import sys
 from types import SimpleNamespace
 
 import pytest
 
-from tests.test_swing_alert import private  # noqa: F401
 from tests.test_swing_live_comes_back import pc  # noqa: F401
 from tests.test_swing_live_executor import fake_live, market  # noqa: F401
 from tests.test_swing_live_many import (DAY, NEXT, OCI, SL, THIRD, below, damage, two, world)  # noqa: F401
 from tests.test_swing_live_sell_path import holding
-from tests.test_watch_prices import store  # noqa: F401
-from tools import swing_alert, swing_health, swing_live_executor as live, swing_live_r5 as r5, watch_calendar, watch_prices
+from tools import swing_alert, swing_health, swing_live_executor as live, swing_live_r5 as r5
 from tools.swing_live_ledger import control
 from tools.swing_live_policy import R4
 
-OLD = '거래소 개장일을 닷새 넘게 다시 확인하지 못했습니다.'
 REST = ' 손절과 매도 판단이 없었습니다. 남은 주식은 오늘 이어서 관리합니다.'
 
 
@@ -231,158 +226,6 @@ def test_a_damaged_ledger_does_not_stop_the_other_alerts(market, pc, days, monke
     monkeypatch.setattr(swing_alert, 'health', lambda at: {'health.disk': '디스크'})
     sent = pc.monitor()
     assert any('디스크' in text for text in sent) and not told(sent)
-
-
-# 2. The register changes a day that is already saved
-
-@pytest.fixture
-def register(store, monkeypatch, tmp_path):  # noqa: F811
-    """A calendar saved through February 2027, and the register's answer from tomorrow on."""
-    box = SimpleNamespace(now='2026-12-28T08:00:00.000000+00:00', asked=[], flip=set(), fail=False, drop=None,
-                          path=tmp_path/'calendar-check.json')
-    first, last = date(2026, 12, 21), date(2027, 2, 26)
-    dates = [first+timedelta(days=n) for n in range((last-first).days+1)]
-    saved = {d.isoformat() for d in dates if d.weekday() < 5 and d.isoformat() != '2027-01-01'}
-    old = store.config['sessions']
-    config = dict(store.config, coverage=dict(store.config['coverage'], to=last.isoformat()), sessions=[
-        *old, *(dict(date=d, sequence=len(old)+n, open='09:00', close='15:30') for n, d in enumerate(sorted(saved)))])
-    box.config = config
-    box.store = SimpleNamespace(config=config, cal=watch_calendar.SessionCalendar(config))
-    monkeypatch.setattr(watch_calendar, 'now', lambda: box.now)
-    monkeypatch.setattr(swing_health.watch, 'HOME', tmp_path)
-    monkeypatch.setattr(watch_prices, 'HOME', tmp_path)
-
-    class Client:
-        app_key = app_secret = 'fixture'
-
-        def _get_json(self, request):
-            box.asked.append(request.full_url)
-            if box.fail:
-                raise OSError
-            start = datetime.strptime(request.full_url.split('BASS_DT=')[1][:8], '%Y%m%d').date()
-            page = [start+timedelta(days=n) for n in range(24)]
-            rows = [dict(bass_dt=d.strftime('%Y%m%d'), bzdy_yn='Y',
-                         opnd_yn='NY'[(d.isoformat() in saved) != (d.isoformat() in box.flip)]) for d in page]
-            if box.drop is not None:
-                del rows[box.drop]
-            return dict(rt_cd='0', msg_cd='KIOK0500', output=rows)
-
-    def run():
-        assert watch_calendar.maintain(box.store, Client(), lambda client: 'fixture', box.path) is box.store
-        return json.loads(box.path.read_text())
-    box.run, box.client = run, Client
-    return box
-
-
-def test_an_unchanged_register_is_asked_once_a_day(register):
-    assert register.run() == {'version': 1, 'at': register.now, 'from': '2026-12-29', 'through': '2027-01-21', 'changed': []}
-    assert register.path.stat().st_mode & 0o777 == 0o600
-    assert len(register.asked) == 1 and 'chk-holiday' in register.asked[0] and 'BASS_DT=20261229' in register.asked[0]
-    register.now = '2026-12-28T14:59:00.000000+00:00'       # 23:59 in Seoul
-    register.run()
-    assert len(register.asked) == 1
-    register.now = '2026-12-28T15:01:00.000000+00:00'
-    assert register.run()['from'] == '2026-12-30' and len(register.asked) == 2
-
-
-@pytest.mark.parametrize('at,asked', [
-    ('2026-12-28T07:59:59+09:00', 1), ('2026-12-28T08:00:00+09:00', 0), ('2026-12-28T08:46:00+09:00', 0),
-    ('2027-01-04T09:51:00+09:00', 0), ('2026-12-28T15:44:59+09:00', 0), ('2026-12-28T15:45:00+09:00', 1)])
-def test_a_question_never_takes_the_permission_of_the_live_logins(register, at, asked):
-    """The preparation and the executor log in between 08:46 and the close. A second login in the same minute is refused."""
-    register.now = datetime.fromisoformat(at).astimezone(timezone.utc).isoformat(timespec='microseconds')
-    register.fail = True                                    # nothing was answered yet: the next collection would ask again
-    assert watch_calendar.maintain(register.store, register.client(), lambda client: 'fixture', register.path) is register.store
-    assert len(register.asked) == asked
-
-
-def test_changed_days_are_recorded_and_the_calendar_stays(register):
-    before = json.dumps(register.config)
-    register.flip = {'2027-01-14', '2027-01-01'}
-    assert register.run()['changed'] == [dict(date='2027-01-01', stored=False, now=True),
-                                         dict(date='2027-01-14', stored=True, now=False)]
-    assert json.dumps(register.config) == before
-
-
-def test_a_failed_question_is_repeated_and_keeps_the_record(register):
-    register.flip = {'2027-01-14'}
-    before = register.run()
-    register.now, register.fail = '2026-12-29T08:00:00.000000+00:00', True
-    for _ in range(2):
-        assert register.run() == before
-    register.fail = False
-    assert register.run()['at'] == register.now and len(register.asked) == 4
-
-
-def test_an_answer_with_a_missing_day_is_refused(register, capsys):
-    register.drop = 5
-    with pytest.raises(FileNotFoundError):
-        register.run()
-    assert json.loads(capsys.readouterr().out) == {'calendar-check': 'ERROR', 'reason': 'CALENDAR_SEQUENCE'}
-
-
-def test_an_extension_needs_no_second_question(register, monkeypatch):
-    """Less than 30 days are left. The page of the extension compares the last saved days itself."""
-    register.now = '2027-02-01T08:00:00.000000+00:00'
-    def extend(config, rows):
-        raise ValueError(rows[0]['bass_dt'])
-    monkeypatch.setattr(watch_calendar, 'extend', extend)
-    with pytest.raises(ValueError, match='20270223'):
-        register.run()
-    assert len(register.asked) == 1 and not register.path.exists()
-
-
-@pytest.mark.parametrize('extending', [False, True])
-def test_only_a_failed_extension_fails_the_collection(register, monkeypatch, capsys, extending):
-    """The morning practice asks for this collection and stops with it (tools/paper_supplement.py)."""
-    register.fail = True
-    if extending:
-        register.now = '2027-02-01T08:00:00.000000+00:00'
-    done = []
-    monkeypatch.setattr(sys, 'argv', ['watch_prices', 'sync', '005850'])
-    monkeypatch.setattr(watch_prices, 'open_store', lambda *_: register.store)
-    monkeypatch.setattr(watch_prices, 'minute_client', register.client)
-    monkeypatch.setattr(watch_prices, 'token', lambda client: 'fixture')
-    monkeypatch.setattr(watch_prices, 'synchronize', lambda *a: done.append(a[2]) or dict(symbol=a[2]))
-    monkeypatch.setitem(sys.modules, 'tools.watch_paper', SimpleNamespace(publish=lambda *a: None))
-    if extending:
-        with pytest.raises(SystemExit, match='FAILED: calendar'):
-            watch_prices.main()
-    else:
-        watch_prices.main()
-    out = capsys.readouterr().out.replace(' ', '')
-    assert done == ['005850'] and len(register.asked) == 1
-    assert ('"calendar":"ERROR"' in out) is extending and ('"calendar-check":"ERROR"' in out) is not extending
-
-
-def test_the_alert_names_the_days_ahead(register, private):  # noqa: F811
-    def text(day):
-        at = datetime.fromisoformat(day+'T09:20:00+09:00')
-        swing_alert.save(swing_health.HOME/'latest.json', dict(at=at.isoformat(), rows={}))
-        found = swing_alert.health(at).get('health.opening')
-        return found and found.removesuffix(' '+OLD)
-    assert text('2026-12-29') is None
-    register.flip = {'2027-01-14'}
-    register.run()
-    assert text('2027-01-14') == ('거래소 개장일이 저장한 달력과 다릅니다(1/14 휴장으로 바뀜). '
-                                  '그날이 오기 전에 달력을 고쳐야 합니다.')
-    assert text('2027-01-15') == OLD
-    register.path.unlink()
-    register.flip = {'2027-01-01', '2027-01-12', '2027-01-13', '2027-01-14', '2027-01-15'}
-    register.run()
-    assert '(1/1 개장으로 바뀜, 1/12 휴장으로 바뀜, 1/13 휴장으로 바뀜 외 2일)' in text('2026-12-29')
-    register.path.write_text('{')
-    assert text('2026-12-29') is None
-
-
-def test_a_comparison_that_is_older_than_five_days_is_told(register, private):  # noqa: F811
-    def text(at):
-        swing_alert.save(swing_health.HOME/'latest.json', dict(at=at, rows={}))
-        return swing_alert.health(datetime.fromisoformat(at)).get('health.opening')
-    assert text('2027-01-15T09:20:00+09:00') is None        # never compared: nothing to tell
-    register.run()                                          # 12/28 17:00 in Seoul
-    assert text('2027-01-02T17:00:00+09:00') is None
-    assert text('2027-01-02T17:01:00+09:00') == OLD
 
 
 # Several stocks in one process. The real executors write the records of the day, and the next morning reads them.

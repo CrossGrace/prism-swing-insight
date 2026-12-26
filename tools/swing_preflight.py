@@ -493,6 +493,16 @@ def ai_decision(day, at, price, policy=None, ticker=OCI):
     return True, 'AI 판단이 오늘 것이고 유효합니다.'
 
 
+def closed_today(at):
+    """Whether today's look at the broker's register calls the exchange closed today. Written by tools/watch_calendar.py."""
+    try:
+        look = alert.read(h.watch.HOME/'calendar-check.json')
+        return (datetime.fromisoformat(look['at']).astimezone(at.tzinfo).date() == at.date()
+                and any(r['date'] == at.date().isoformat() and r['now'] is False for r in look['changed']))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def evaluate(at, connect, root, ticker=OCI, shared=()):
     """Run every check. One failure never hides another, and an error is unknown, not a pass.
 
@@ -546,6 +556,8 @@ def evaluate(at, connect, root, ticker=OCI, shared=()):
         if today['date'] != day or not previous < day:
             raise ValueError('session dates')
         known['session'] = today
+        if closed_today(at):
+            return False, '증권사의 개장일 안내에 따르면 오늘은 거래소가 쉬는 날입니다.'
         opened, closed = (datetime.strptime(today[k], '%H:%M') for k in ('open','close'))
         end = today.get('continuousEnd')
         if closed-opened != timedelta(minutes=390) and not end:
