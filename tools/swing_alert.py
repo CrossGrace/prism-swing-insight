@@ -79,6 +79,15 @@ CHECK_NAMES = {
     'clock': '시계 오차', 'approval': '당일 승인', 'system_ready': '시스템 시험'}
 
 
+# Checks that only matter for new buys and fail by themselves without an approval.
+FOR_BUYS = frozenset(('approval', 'system_ready', 'loss_limit', 'preopen_data', 'ai_decision', 'daily_bar', 'events'))
+CHANGED = ('승인이 지금 프로그램과 맞지 않아 새로 사지 않습니다. 가진 주식은 계속 관리합니다. '
+           '다시 승인하시려면 PC에서 prism-swing live approve 를 입력해 주십시오.')
+ENDED = dict(REVOKED='승인을 해제하신 상태라 새로 사지 않습니다. 가진 주식은 계속 관리합니다.',
+             CONFIG=CHANGED, CONFIG_OR_REVOKED=CHANGED,
+             TOTAL_LOSS='누적 손실 한도에 닿아 승인이 끝난 상태입니다. 새로 사지 않습니다.')
+
+
 def settings():
     """Load the private file. The environment wins, and values are never returned or logged."""
     try:
@@ -529,13 +538,13 @@ def filled(at, seen, cfg=None):
     """Lines for real fills recorded after `seen`, and the last event read. Prices and quantities stay out."""
     from tools.swing_live_ledger import read_lines
     events, _ = read_lines(folder_of(cfg)/at.date().isoformat()/'events.jsonl')
-    orders, anchor, last, news = {}, {}, seen, {}
+    orders, prior, last, news = {}, {}, seen, {}
     for e in events:
         key = e['book'], e.get('id')
-        if e['type'] == 'plan':
-            anchor[e['book']] = e['anchor']
+        if e['type'] == 'session':
+            prior[e['book']] = e.get('priorClose')
         elif e['type'] == 'intent':
-            orders[key] = dict(e, anchor=anchor.get(e['book']))
+            orders[key] = dict(e, prior=prior.get(e['book']))
         elif e['type'] == 'fill' and e['seq'] > seen and e['book'].startswith('LIVE/'):
             news[key] = e       # fills are cumulative, so the newest one tells the whole story
         last = max(last, e['seq'])
@@ -545,7 +554,7 @@ def filled(at, seen, cfg=None):
         done = '모두' if e['filled'] == o['qty'] else '일부'
         clock = datetime.fromisoformat(e['at']).astimezone(h.KST).strftime('%H:%M')
         if o['side'] == 'buy':
-            level = f" (기준가 대비 {(o['limit']/o['anchor']-1)*100:+.1f}%)" if o['anchor'] else ''
+            level = f" (전 거래일 종가 대비 {percent(o['limit']/o['prior']-1)})" if o['prior'] else ''
             lines.append(f"[체결] {clock} {o['stage']}차 매수가 {done} 체결됐습니다.{level}")
         else:
             stage = f"{o['stage']}차 " if o['stage'] else ''
@@ -591,23 +600,30 @@ def traded(at, cfg):
 
 
 def ordered(at, cfg):
-    """The accepted buys of today and, where one price sells everything, that price. None without a buy."""
-    from tools.swing_live_r6 import sixth
-    plan, sent, buys = None, {}, {}
+    """The accepted buys of today and, where one price sells everything, that price. Shares with such a price are told
+    without a buy too. None when there is nothing to say. Every percent counts from yesterday's close, as in a stock app.
+    """
+    from tools.swing_live_ledger import State, apply
+    from tools.swing_live_r6 import SIXTH, sixth
+    state, plan, sent, buys = State(), None, {}, {}
     for e in traded(at, cfg):
+        apply(state, e)
         if e['type'] == 'plan':
             plan = e
         elif e['type'] == 'intent' and e['side'] == 'buy':
-            sent[e['id']] = e, plan
+            sent[e['id']] = e, state.session['priorClose']
         elif e['type'] == 'accepted' and e['id'] in sent:
             buys[sent[e['id']][0]['stage']] = sent[e['id']]
         elif e['type'] == 'closed' and e['state'] == 'rejected' and e['id'] in sent:      # refused after all
             buys.pop(sent[e['id']][0]['stage'], None)
-    if not buys:
+    # A halt, the end of the day and a changed base price have their own messages.
+    held = state.qty and (state.position.get('r5') or {}).get('policy') in SIXTH
+    if state.halt or state.ended or 'REBASED' in state.hits or not (buys or held):
         return None
-    text = ', '.join(f"{stage}차 {percent(o['limit']/p['anchor']-1)}" for stage, (o, p) in sorted(buys.items()))
-    stop = sixth(plan.get('r5') or {}, plan['anchor'])
-    return f'매수 {text}'+(f" · 손절 {percent(stop/plan['anchor']-1)}" if stop else '')
+    text = '매수 '+', '.join(f"{stage}차 {percent(o['limit']/prior-1)}" for stage, (o, prior) in sorted(buys.items()))
+    terms = state.position if held else plan        # shares keep the stop of the day on which they were first bought
+    stop = sixth(terms.get('r5') or {}, terms['anchor'])
+    return (text if buys else '보유 중')+(f" · 손절 {percent(stop/state.session['priorClose']-1)}" if stop else '')
 
 
 def bought(orders):
@@ -731,7 +747,10 @@ def daily(at, session, cfgs, sender=None):
             lines.append(f'[{word}] {name_of(cfg)}: {text}')
     if not lines:
         return True
-    lines += ['기준가에서 잰 값입니다. 닿지 않으면 사지 않습니다.'] if word == '주문' else next_day(at, told)
+    if word == '주문':
+        lines.append('전 거래일 종가에서 잰 값입니다.'+(' 닿지 않으면 사지 않습니다.' if any(': 매수 ' in line for line in lines) else ''))
+    else:
+        lines += next_day(at, told)
     with record() as state:
         failed = sum(key in d['keys'] and d['delivered'] is not True and
                      at-datetime.fromisoformat(d['at']) < timedelta(hours=1) for d in state['deliveries'])
@@ -970,6 +989,15 @@ def approval_change(root, since):
     return None
 
 
+def approval_end(root, ticker):
+    """Why the approval of this stock has ended. None while it counts, and when the record is damaged or not its own."""
+    try:
+        last = read(root/'approval-status.json')
+        return str(last['reason']) if last['event'] == 'INVALIDATED' and last['ticker'] == ticker else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def left_open(at, since, cfg=None):
     """Whether the last live day before today still had open orders at the check of `since`. The executor settles them."""
     from tools import swing_live_ledger as ledger
@@ -1020,7 +1048,19 @@ def decision(at, opened, cfg=None):
             return {'preflight': '[장전 판정] 실행 금지. 당일 승인과 점검 기록을 다시 확인하십시오.'}
         if opened or any(c['ok'] is not None for c in data['checks']):
             # Never relay free text from files, including preflight reasons.
-            blocked = [CHECK_NAMES.get(c['id'], '기타 점검') for c in data['checks'] if c['ok'] is not True]
+            failed = [c['id'] for c in data['checks'] if c['ok'] is not True]
+            blocked = [CHECK_NAMES.get(key, '기타 점검') for key in failed]
+            if 'approval' in failed:
+                if approval_change(root, data.get('at')) in ('STANDING', 'REVOKED'):
+                    return {}       # typed by the user after this check and confirmed at once, as above
+                why = approval_end(root, cfg.ticker if cfg else h.OCI)
+                more = [CHECK_NAMES.get(key, '기타 점검') for key in failed if key not in FOR_BUYS]
+                # With shares the executor says itself, minutes later, that the limit is reached. Not twice.
+                if why == 'TOTAL_LOSS' and not more and (
+                        'live.limit' in executor(at, False, cfg) or not opened and exposed(at, cfg)):
+                    return {}
+                if why in ENDED:
+                    return {'preflight': '[장전 판정] '+ENDED[why]+(f"\n그 밖에 확인할 항목: {', '.join(more)}" if more else '')}
             if resting and blocked == [CHECK_NAMES['events']]:
                 return {'preflight': '[장전 판정] 오늘은 새로 사지 않는 날입니다. 따로 하실 일은 없습니다.'+reason}
             if not opened and blocked == [CHECK_NAMES['reconcile']] and left_open(at, data.get('at'), cfg):

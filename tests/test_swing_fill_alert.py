@@ -32,12 +32,13 @@ def book(tmp_path, monkeypatch):
     return write
 
 
-PLAN = dict(type='plan', signal=1, anchor=181100, buys=[])
+DAY = dict(type='session', date='2026-12-24', priorClose=181100)
+PLAN = dict(type='plan', signal=1, anchor=200000, buys=[])
 BUY = dict(type='intent', id='buy-1', side='buy', stage=1, limit=169000, qty=3, reason=None)
 
 
 def test_each_fill_is_told_once_without_prices_or_quantities(book):
-    book(PLAN, BUY)
+    book(DAY, PLAN, BUY)
     assert alert.fills(AT, book.send) and book.sent == []
     book(dict(type='fill', id='buy-1', filled=1, amount=169000))
     assert alert.fills(AT, book.send)
@@ -45,7 +46,7 @@ def test_each_fill_is_told_once_without_prices_or_quantities(book):
     assert alert.fills(AT+timedelta(minutes=1), book.send)
     assert alert.fills(AT+timedelta(minutes=2), book.send)
     assert len(book.sent) == 2
-    assert '09:30 1차 매수가 일부 체결됐습니다. (기준가 대비 -6.7%)' in book.sent[0]
+    assert '09:30 1차 매수가 일부 체결됐습니다. (전 거래일 종가 대비 -6.7%)' in book.sent[0]
     assert book.sent[1].count('[체결]') == 1 and '1차 매수가 모두 체결' in book.sent[1]
     assert not any(x in ''.join(book.sent) for x in ('169', '507', '원', '3주', 'buy-1'))
 
@@ -58,6 +59,12 @@ def test_a_sale_names_its_reason(book, reason, stage, text):
          dict(type='fill', id='sell-1', filled=2, amount=380000))
     assert alert.fills(AT, book.send)
     assert text in book.sent[0]
+
+
+@pytest.mark.parametrize('session', [[], [dict(type='session', date='2026-12-24')]])
+def test_without_the_last_close_there_is_no_percent(book, session):
+    book(*session, PLAN, BUY, dict(type='fill', id='buy-1', filled=3, amount=507000))
+    assert alert.fills(AT, book.send) and book.sent[0].endswith('1차 매수가 모두 체결됐습니다.')
 
 
 def test_practice_fills_are_silent_and_an_absent_ledger_is_normal(book):
