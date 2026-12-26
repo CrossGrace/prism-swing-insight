@@ -336,3 +336,79 @@ def test_unadjusted_ex_dividend_day_restores_only_traded_bars(store, change, fla
         assert db.execute("SELECT count(*) FROM db1_raw").fetchone()[0] == 2
     w.append(store, SL, '1d', [(D, dict(raw, **change))], w.shift(T, 3))
     assert not w.prices(store, SL, '1d', store.clock())
+
+
+@pytest.fixture
+def shared(tmp_path, monkeypatch):
+    """`sync` with a pretend clock and a second job that holds the lock until `free` seconds have passed."""
+    import fcntl
+    import sys
+    from types import SimpleNamespace
+    state = SimpleNamespace(clock=100., slept=[], steps=[], free=None)
+    other = (tmp_path/'watch-prices.lock').open('a')
+
+    def hold(free):
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        state.free = 100+free
+
+    def sleep(seconds):
+        state.slept.append(seconds)
+        state.clock += seconds
+        if state.free is not None and state.clock >= state.free:
+            fcntl.flock(other, fcntl.LOCK_UN)
+
+    def run(*options):
+        monkeypatch.setattr(sys, 'argv', ['watch_prices', 'sync', OCI, *options])
+        w.main()
+
+    def step(name, result):
+        def call(*args, **kwargs):
+            with (tmp_path/'watch-prices.lock').open('a') as probe, pytest.raises(BlockingIOError):
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)       # this job holds it
+            state.steps.append(name)
+            return result
+        return call
+    tmp_path.chmod(0o700)
+    monkeypatch.setattr(w, 'HOME', tmp_path)
+    monkeypatch.setattr(w, 'time', SimpleNamespace(monotonic=lambda: state.clock, sleep=sleep))
+    monkeypatch.setattr(w, 'open_store', step('store', 'store'))
+    monkeypatch.setattr(w, 'minute_client', step('client', 'client'))
+    monkeypatch.setattr(w.watch_calendar, 'maintain', step('calendar', 'store'))
+    monkeypatch.setattr(w, 'now', step('now', T))
+    monkeypatch.setattr(w, 'synchronize', step('prices', dict(ticker=OCI)))
+    state.hold, state.run = hold, run
+    yield state
+    other.close()
+
+
+ORDER = ['store', 'client', 'calendar', 'prices', 'now']
+
+
+@pytest.mark.parametrize('options', [(), ('--wait', '300')])
+def test_a_free_lock_is_taken_without_waiting(shared, options):
+    shared.run(*options)
+    assert shared.slept == [] and shared.steps == ORDER
+
+
+def test_the_price_job_goes_on_when_the_backup_is_done(shared):
+    """The store, the calendar and the clock are read only then, so a wait over midnight uses no old date."""
+    shared.hold(22)
+    shared.run('--wait', '300')
+    assert shared.slept == [1]*22 and shared.steps == ORDER
+
+
+@pytest.mark.parametrize('options, waited', [((), 0), (('--wait', '0'), 0), (('--wait', '300'), 300)])
+def test_a_lock_that_stays_taken_ends_the_job_before_any_login(shared, options, waited):
+    shared.hold(10_000)
+    with pytest.raises(BlockingIOError):
+        shared.run(*options)
+    assert sum(shared.slept) == waited and shared.steps == []
+
+
+def test_only_the_scheduled_price_job_waits(monkeypatch):
+    from tools import paper_supplement, watchlist
+    calls = []
+    monkeypatch.setattr(watchlist.subprocess, 'run', lambda cmd, **kwargs: calls.append(cmd))
+    watchlist.sync([SL])
+    paper_supplement.refresh(paper_supplement.p.HOME, SL, 60)
+    assert calls[0][-3:] == [SL, '--wait', '300'] and calls[1][-2:] == ['sync', SL]

@@ -464,6 +464,18 @@ def failed(path, ticker, exc):
     return dict(symbol=ticker, decisionEligible=False, **error)
 
 
+def lock_prices(lock, wait):
+    """Take the lock at once, or try once a second for `wait` seconds."""
+    until = time.monotonic()+wait
+    while True:
+        try:
+            return fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if time.monotonic() >= until:
+                raise
+        time.sleep(1)
+
+
 def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
@@ -472,6 +484,7 @@ def main():
     p.add_argument('--issuer',help='Require matching KIS issuer name for enrollment')
     p.add_argument('--offline', action='store_true', help='Skip provider calls, process local seeds')
     p.add_argument('--repair', action='store_true', help='Recheck known intraday holes today')
+    p.add_argument('--wait', type=int, default=0, metavar='SECONDS', help='Wait for another job, such as the backup')
     p.add_argument('--as-of', help='Explicit receipt cutoff for pattern or quote queries')
     p.add_argument('--interval', choices=tuple(pattern.PROFILES), default='1d')
     args = p.parse_args()
@@ -503,7 +516,7 @@ def main():
     check(not HOME.is_symlink() and HOME.stat().st_uid == os.getuid()
           and not HOME.stat().st_mode & 0o077, 'PERMISSIONS')
     with (HOME/'watch-prices.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock_prices(lock, args.wait)
         store = open_store(HOME, tickers)
         client = None
         errors = []
