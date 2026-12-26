@@ -18,6 +18,7 @@ from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime
 import fcntl
 import hashlib
+from itertools import combinations, groupby
 import json
 import os
 from pathlib import Path
@@ -432,15 +433,17 @@ def conflicts(db, at):
     result = []
     for symbol, in db.execute('SELECT symbol FROM symbols ORDER BY symbol').fetchall():
         for interval in ('1d', '1m'):
-            pairs = db.execute(f"""WITH {NEWEST} SELECT a.end,a.store,b.store,a.ohlcv,b.ohlcv FROM newest a JOIN newest b
-                ON a.end=b.end AND a.rank<b.rank WHERE a.confirmed=1 AND b.confirmed=1 AND a.ohlcv!=b.ohlcv
-                ORDER BY a.end""", dict(symbol=symbol, interval=interval, at=at))
-            for end, one, two, left, right in pairs:
-                x, y = json.loads(left), json.loads(right)
-                fields = sorted(k for k in x.keys() | y.keys() if x.get(k) != y.get(k))
-                value = [k for k in fields if x.get(k) is None or y.get(k) is None or float(x[k]) != float(y[k])]
-                result.append((symbol, interval, end, one, two, value or fields, 'value' if value else 'format',
-                               *(hashlib.sha256(v.encode()).hexdigest()[:12] for v in (left, right))))
+            rows = db.execute(f'WITH {NEWEST} SELECT end,store,ohlcv FROM newest WHERE confirmed=1 ORDER BY end,rank',
+                              dict(symbol=symbol, interval=interval, at=at))
+            for end, same in groupby(rows, lambda row: row['end']):     # one pass: joining the stores took twenty minutes
+                for (_, one, left), (_, two, right) in combinations(same, 2):
+                    if left == right:
+                        continue
+                    x, y = json.loads(left), json.loads(right)
+                    fields = sorted(k for k in x.keys() | y.keys() if x.get(k) != y.get(k))
+                    value = [k for k in fields if x.get(k) is None or y.get(k) is None or float(x[k]) != float(y[k])]
+                    result.append((symbol, interval, end, one, two, value or fields, 'value' if value else 'format',
+                                   *(hashlib.sha256(v.encode()).hexdigest()[:12] for v in (left, right))))
     return result
 
 
