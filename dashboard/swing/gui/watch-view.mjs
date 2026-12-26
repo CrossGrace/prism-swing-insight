@@ -1,5 +1,5 @@
 import {drawPlan} from './oci-view.mjs';
-import {ageText,lineName,liveView,selectionLoader} from './model.mjs';
+import {ageText,lineName,liveView,selectionLoader,stockBadge,totalText} from './model.mjs';
 
 const value=(n,suffix='')=>Number.isFinite(n)?n.toLocaleString('ko-KR',{maximumFractionDigits:2})+suffix:'미확인';
 const won=n=>value(n,'원'), signed=n=>Number.isFinite(n)?(n>0?'+':'')+n.toFixed(2)+'%':'미확인';
@@ -9,34 +9,47 @@ const received=t=>Number.isFinite(Date.parse(t))
 export function renderStatus(data,ui) {
   // The live run comes first and never depends on the list of symbols below it.
   let update=()=>{};
-  const run=renderRun(data.live.run,ui,next=>update(next));
-  const list=renderSymbols(ui,data.live.run);
+  const run=renderRun(data.live,ui,next=>update(next));
+  const list=renderSymbols(ui,data.live);
   update=list.update;
   return {disconnect() { run.disconnect(); list.disconnect(); }};
 }
 
+const OCI={ticker:'010060',name:'OCI홀딩스'};
+let chosen=OCI.ticker;      // stays while the page is open, also after a look at another page
+
 // The executor's own files, re-read every 15 seconds. This panel has no control that changes anything.
-function renderRun(first,{add,panel},onRun) {
-  const box=panel('OCI홀딩스 자동매매');
+function renderRun(first,{add,panel,button,content},onRun) {
+  const box=panel(OCI.name+' 자동매매');
   box.className='run-panel';
   box.setAttribute('aria-live','off');
   const body=add(box,'div');
-  let run=first, received=Date.now(), painted, closed=false, busy=false, open=false;
-  const record={trouble:null,choice:null};
+  let live=first, run, stock, received=Date.now(), painted, closed=false, busy=false;
+  const opened={}, picker=stockPicker({add,button,content},ticker=>{ chosen=ticker; paint(); });
   function paint() {
+    const stocks=[{...OCI,run:live.run},...live.others??[]];
+    stock=stocks.find(row=>row.ticker===chosen)??stocks[0];
+    run=stock.run;
     // Elapsed time is added to the server clock, so a wrong phone clock cannot make old data look new.
     const gap=Math.max(0,Date.now()-received), base=Date.parse(run?.now);
     // Labels age with the panel, so a lost connection cannot keep an old one.
-    if(!closed && Number.isFinite(base)) onRun({...run,now:new Date(base+gap).toISOString()});
-    const view=liveView(Number.isFinite(base)?run:null,(Number.isFinite(base)?base:received)+gap);
+    const aged=row=>({...row,now:new Date(Date.parse(row.now)+gap).toISOString()});
+    if(!closed && Number.isFinite(base)) onRun({run:aged(live.run),others:live.others?.map(row=>({...row,run:aged(row.run)}))});
+    const now=(Number.isFinite(base)?base:received)+gap;
+    // The sum has the age of its oldest part, so a lost connection makes it unknown.
+    const total=live.total && {...live.total,complete:live.total.complete && gap<=180000};
+    const view=liveView(Number.isFinite(base)?run:null,now,total?.tickers.includes(stock.ticker)?total:null);
+    if(!closed) picker(stocks,stock,total,now);
     const lost=gap>15000?(gap<60000?Math.floor(gap/1000)+'초 전':ageText(gap)):'';
-    const signature=JSON.stringify([view,lost,run?.evidence,run?.funding,run?.record]);
+    const signature=JSON.stringify([stock.ticker,stocks.length,view,lost,run?.evidence,run?.funding,run?.record]);
     if(closed || signature===painted) return;
     painted=signature;
-    draw(view,lost);
+    draw(view,lost,stocks.length>1);
   }
-  function draw(v,lost) {
+  function draw(v,lost,several) {
+    const saved=opened[stock.ticker]??={checks:false,record:{trouble:null,choice:null}};
     body.replaceChildren();
+    box.querySelector('h2').textContent=stock.name+' 자동매매';
     box.setAttribute('data-mode',v.mode.key);
     box.setAttribute('data-money',v.mode.kind);
     if(lost) add(body,'p','화면 갱신이 끊겼습니다. 마지막 확인은 '+lost+'입니다. 연결과 로그인을 확인하십시오.','run-alert');
@@ -109,7 +122,7 @@ function renderRun(first,{add,panel},onRun) {
     if(v.plan) {
       const plan=add(body,'section',null,'run-plan');
       drawPlan(add,plan,v.plan);
-      if(v.plan.opinions.length) add(plan,'a','AI 의견 '+v.plan.opinions.length+'개와 이유 보기 ›').href='#/agentic-decision/010060';
+      if(v.plan.opinions.length) add(plan,'a','AI 의견 '+v.plan.opinions.length+'개와 이유 보기 ›').href='#/agentic-decision/'+stock.ticker;
     }
     const facts=add(body,'div',null,'run-facts');
     const fact=(label,{value,note,tone})=>{
@@ -124,8 +137,8 @@ function renderRun(first,{add,panel},onRun) {
     const {checks}=v.preflight;
     if(checks.length) {
       const list=add(body,'details',null,'run-checks');
-      list.open=open;
-      list.ontoggle=()=>{if(list.isConnected) open=list.open;};
+      list.open=saved.checks;
+      list.ontoggle=()=>{if(list.isConnected) saved.checks=list.open;};
       add(list,'summary',v.preflight.tone?'통과하지 못한 점검 '+checks.length+'개':'오늘 새로 사지 않는 이유');
       for(const c of checks) {
         const row=add(list,'p');
@@ -135,7 +148,7 @@ function renderRun(first,{add,panel},onRun) {
       }
     }
     if(run?.evidence?.delivered===false) add(body,'p','최근 알림 전송에 실패했습니다. 시험 발송 성공을 다시 확인해야 합니다.','run-alert');
-    records(body,run,v,record,add);
+    records(body,run,v,saved.record,add,several?revokeCommand+' '+stock.name:revokeCommand);
     add(body,'small','보기 전용 · 현금만 사용 · 주문, 취소, 당일 승인은 이 화면에서 할 수 없습니다.','run-note');
   }
   async function poll() {
@@ -145,9 +158,9 @@ function renderRun(first,{add,panel},onRun) {
       const response=await fetch('/api/gui/v1/snapshot?view=live-status',{method:'GET',cache:'no-store',
         credentials:'same-origin',redirect:'error',signal:AbortSignal.timeout(10000)});
       if(!response.ok) throw Error('not-ready');
-      const next=(await response.json()).live.run;
-      if(!Number.isFinite(Date.parse(next.now))) throw Error('invalid');
-      run=next;
+      const next=(await response.json()).live;
+      if(!Number.isFinite(Date.parse(next.run.now))) throw Error('invalid');
+      live=next;
       received=Date.now();
     } catch { /* The gap since the last good answer is shown instead. */ }
     finally { busy=false; }
@@ -165,6 +178,42 @@ function renderRun(first,{add,panel},onRun) {
   }};
 }
 
+// With several stocks: their common result and one button for each. The buttons stay the same elements, so that a refresh
+// takes neither the focus nor a tap that is under way.
+function stockPicker({add,button,content},choose) {
+  let box, sum, row, buttons=new Map();
+  return (stocks,chosen,total,now)=>{
+    if(stocks.length<2 && !total) { box?.remove(); box=null; return; }
+    if(!box) {
+      box=add(content,'div',null,'run-stocks');
+      box.setAttribute('aria-live','off');
+      content.prepend(box);
+      sum=add(box,'p');
+      row=add(box,'div');
+      row.setAttribute('role','group');
+      row.setAttribute('aria-label','실전 종목');
+      buttons=new Map();
+    }
+    const text=total?totalText(total):'';
+    if(sum.textContent!==text) sum.textContent=text;
+    sum.hidden=!total;
+    row.hidden=stocks.length<2;
+    for(const [ticker,{el}] of buttons) if(!stocks.some(s=>s.ticker===ticker)) { el.remove(); buttons.delete(ticker); }
+    for(const {ticker,name,run} of stocks) {
+      if(!buttons.has(ticker)) buttons.set(ticker,{el:button(row,'',()=>choose(ticker))});
+      const saved=buttons.get(ticker), badge=stockBadge(run,now), key=JSON.stringify(badge);
+      saved.el.setAttribute('aria-pressed',String(ticker===chosen.ticker));
+      if(saved.key===key) continue;
+      saved.key=key;
+      saved.el.setAttribute('data-tone',badge.tone);
+      saved.el.replaceChildren();
+      add(saved.el,'b',name);
+      add(saved.el,'span',badge.word);
+      if(badge.day) add(saved.el,'small',badge.day).setAttribute('data-tone',badge.dayTone);
+    }
+  };
+}
+
 const wholeDay=day=>day.slice(5).replace('-','/');
 // Wins and losses stay apart, as one average would hide both.
 function recordText(r) {
@@ -180,7 +229,7 @@ const shortStamp=at=>received(at).replace(/^\d{4}-/,'').replace(' KST','');
 export const revokeCommand='prism-swing live revoke';
 
 // Times, approval and the revoke command. Closed on a normal day, open by itself when one of them needs a look.
-function records(parent,run,view,saved,add) {
+function records(parent,run,view,saved,add,command) {
   const {success={},consent:c,delivered}=run?.evidence??{};
   const labels={REVOKED:'사용자 해제',TOTAL_LOSS:'누적 손실 도달',KILL_SWITCH:'비상 정지',MISMATCH:'수량 불일치',
     ACCOUNT:'계좌 변경',CONFIG:'설정 변경',REVIEWED:'정지 확인 후 재승인 대기'};
@@ -224,12 +273,15 @@ function records(parent,run,view,saved,add) {
   revoke.ontoggle=()=>{if(revoke.isConnected) saved.revoke=revoke.open;};
   add(revoke,'summary','승인을 해제하는 방법');
   add(revoke,'small','PC의 WSL 터미널에서 다음 명령을 직접 실행합니다. 가진 주식은 계속 관리합니다.');
-  add(revoke,'code',revokeCommand);
+  add(revoke,'code',command);
 }
 
-// The executor trades OCI only. Every other symbol is paper.
-export function executionLabel(ticker,run) {
-  if(ticker!=='010060') return '모의투자만';
+// Every live stock from its own run. Any other symbol is paper.
+export function executionLabel(ticker,run,others=[]) {
+  if(ticker!==OCI.ticker) {
+    run=others.find(row=>row.ticker===ticker)?.run;
+    if(!run) return '모의투자만';
+  }
   const s=run?.status;
   if(s?.synthetic) return '합성 화면 시험';
   if(run?.restricted) return '로컬 화면에서 확인';
@@ -274,19 +326,21 @@ function renderSymbols({add,panel},first) {
   const box=panel('관심종목');
   box.className='symbol-list';
   const body=add(box,'div'), note=add(box,'small','등락은 전날 정규장 종가와 비교한 값입니다. 그림은 최근 60거래일 일봉이고 시간외 거래가 섞일 수 있습니다. 모의는 누적 수익률이며, →는 정책을 바꾼 뒤에도 이어 계산했다는 뜻입니다.');
-  let run=first, labels=[];
-  const update=next=>{ run=next; for(const [el,ticker] of labels) el.textContent=executionLabel(ticker,run); };
+  let live=first, labels=[];
+  const label=ticker=>executionLabel(ticker,live.run,live.others);
+  const update=next=>{ live=next; for(const [el,ticker] of labels) el.textContent=label(ticker); };
   function draw({items}) {
     body.replaceChildren();
     labels=[];
     if(!items.length) add(body,'p','등록된 관심종목을 확인할 수 없습니다.');
-    // The symbol with real money comes first.
-    for(const row of items.toSorted((a,b)=>(b.ticker==='010060')-(a.ticker==='010060'))) {
+    // The symbols with real money come first.
+    const real=[OCI,...live.others??[]].map(row=>row.ticker).reverse();
+    for(const row of items.toSorted((a,b)=>real.indexOf(b.ticker)-real.indexOf(a.ticker))) {
       const link=add(body,'a',null,'symbol-row');
       link.href='#/symbol/'+row.ticker;
       const name=add(link,'span',null,'symbol-name');
       add(name,'b',row.name);
-      labels.push([add(name,'small',executionLabel(row.ticker,run)),row.ticker]);
+      labels.push([add(name,'small',label(row.ticker)),row.ticker]);
       const price=add(link,'span',null,'symbol-price');
       add(price,'b',won(row.regular??row.close));
       const tone=row.change>0?'is-up':row.change<0?'is-down':'';

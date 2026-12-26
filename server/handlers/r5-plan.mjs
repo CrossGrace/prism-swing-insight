@@ -75,11 +75,11 @@ export async function todayPlan(root,ticker,today,now,text) {
   } catch(err) { return {state:err.code==='ENOENT'?'missing':'invalid'}; }
 }
 
-// The 08:40 session also searches the web. The executor reads the same file for its veto.
-export async function extraOpinion(paper,ticker,today,now,text) {
+// OCI's 08:40 session also searches the web. The executor reads the same file for its veto.
+export async function extraOpinion(folder,ticker,today,now,text) {
   try {
-    const v=JSON.parse(await own(join(paper,'sessions',today,'plan.json'))), done=Date.parse(v.completed);
-    need(v.date===today && v.mode==='PAPER_ONLY' && v.decisionEligible===false && done<=now+5000 && kstDay(done)===today && v.answer);
+    const v=JSON.parse(await own(join(folder,today,'plan.json'))), done=Date.parse(v.completed);
+    need(v.date===today && (v.ticker??ticker)===ticker && v.mode==='PAPER_ONLY' && v.decisionEligible===false && done<=now+5000 && kstDay(done)===today && v.answer);
     return opinion({invalid:null,model:v.decisionModel?.model,effort:v.decisionModel?.effort,answer:v.answer},text);
   } catch(err) { return {name:'AI',state:err.code==='ENOENT'?'missing':'invalid'}; }
 }

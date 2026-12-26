@@ -17,7 +17,7 @@ import simulationRuns from './handlers/simulation-runs.mjs';
 import {registry,regularResults,watchRows,watchSnapshot} from './handlers/watch-summary.mjs';
 import {guiSnapshot} from './handlers/gui-snapshot.mjs';
 import {liveControl,canChange} from './handlers/live-policy.mjs';
-import {attachLive,calendarToday,decisionDays} from './handlers/live-run.mjs';
+import {NAMES,attachLive,calendarToday,decisionDays,liveRoot,otherRuns} from './handlers/live-run.mjs';
 import {accountResponse} from './handlers/kis-account.mjs';
 import {changeModel,modelSnapshot} from '../tools/decision_model.mjs';
 import {paperState,changePaper,paperDecision,paperSummary} from './handlers/selected-paper.mjs';
@@ -187,6 +187,8 @@ export function createLocalDashboardServer() {
           await attachLive(result.body,process.env,trusted);
           if (status) result.body.live.run.ran=await ranPolicies(process.env.PRISM_LIVE_OCI_ROOT,result.body.live.run.today);
           if (status && trusted) result.body.live.run.record=await liveRecord(process.env.PRISM_LIVE_OCI_ROOT,result.body.live.run.today);
+          if (status && trusted) for (const {ticker,run} of result.body.live.others??[])
+            run.record=await liveRecord(liveRoot(process.env,ticker),run.today);
           // The page may show amounts under another host name. Changes still need a local address.
           if (owner) result.body.live.mirror=true;
         }
@@ -200,7 +202,11 @@ export function createLocalDashboardServer() {
           result.body.today=new Date(Date.now()+32400000).toISOString().slice(0,10);
           result.body.calendar=await calendarToday();
           result.body.filings=await recentFilings(process.env.PRISM_WATCH_ROOT,result.body.ticker,result.body.calendar?.previous);
-          if (result.body.ticker==='010060') result.body.days=await decisionDays();
+          const {ticker}=result.body;
+          // Another stock that trades real money shows its own plans in place of the paper answer.
+          if (Object.hasOwn(NAMES,ticker) && (await otherRuns(process.env,Date.now(),trusted)).some(row=>row.ticker===ticker && row.part))
+            result.body.traded=true;
+          if (ticker==='010060' || result.body.traded) result.body.days=await decisionDays(process.env,Date.now(),ticker);
         }
         if (result.status===200 && result.body.view==='paper-policy' && !url.searchParams.has('date')) {
           const paper=await paperState(process.env.PRISM_WATCH_ROOT,result.body.ticker);

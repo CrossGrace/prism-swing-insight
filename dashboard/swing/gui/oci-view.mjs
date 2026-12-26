@@ -1,4 +1,4 @@
-import {actionNames,dayText,planView,policyModelLabel,riskNames,tradingDay} from './model.mjs';
+import {actionNames,checkName,dayText,planView,policyModelLabel,riskNames,tradingDay} from './model.mjs';
 
 const unknown='미확인';
 const signed=n=>Number.isFinite(n)?(n>0?'+':'')+n.toLocaleString('ko-KR',{maximumFractionDigits:2,minimumFractionDigits:2})+'%':unknown;
@@ -65,7 +65,7 @@ const riskOf=({plan,extra})=>{
 export const inputText=i=>i?(i.mode==='PRICE_ONLY'?'가격·거래량만 사용':i.mode==='PRICE_INDEX'?'가격·거래량과 지수 종가':
   (i.indexClose?'지수 종가 · ':'')+'당일 요약 '+i.today+'개 · 직전 거래일 요약 '+i.prior+'개')+' · 이전 판단 '+i.history+'건 참고':'';
 
-function pastDays(add,box,days,results) {
+function pastDays(add,box,days,results,check) {
   if(!days.length) return add(box,'p','저장된 지난 판단이 없습니다.');
   const list=add(box,'div',null,'day-list');
   const row=day=>{
@@ -78,7 +78,7 @@ function pastDays(add,box,days,results) {
     add(head,'span',r?signed(r.change):unknown,r?.change>0?'is-up':r?.change<0?'is-down':'');
     if(day.plan?.state==='ok') {
       add(item,'small','아침 '+kst(day.plan.at)+' · AI 3개 의견 평균으로 정한 계획');
-      opinionCards(add,item,[...day.plan.opinions,...(answered(day.extra)?[{...day.extra,name:'08:40 추가 확인 · '+day.extra.name}]:[])]);
+      opinionCards(add,item,[...day.plan.opinions,...(answered(day.extra)?[{...day.extra,name:check+' · '+day.extra.name}]:[])]);
     } else if(answered(day.extra)) {
       add(item,'small',day.extra.name+(day.completed?' · '+kst(day.completed)+' 완료':''));
       opinionCards(add,item,[{...day.extra,name:'장전 판단'}]);
@@ -110,20 +110,21 @@ const shutDay=data=>tradingDay({calendar:data.calendar},data.today)===false || d
 const shutText=(data,time)=>'오늘은 장이 열리지 않습니다. 다음 결정은 '+(data.calendar?.day===data.today && data.calendar.next?dayText(data.calendar.next):'다음 거래일')+' '+time+'입니다.';
 
 function today({add,panel},data,day) {
+  const oci=data.ticker==='010060', check=checkName(oci);
   const box=panel('오늘의 결정 · '+data.today.slice(5).replace('-','/'));
   box.className='decision-today';
   if(shutDay(data) && day.plan.state==='missing' && !answered(day.extra))
     return add(box,'p',shutText(data,'08:20'),'run-info');
   const {plan,extra}=day;
   // The page shows the plan itself. Orders and holdings stay on the status and symbol pages.
-  const view=planView({today:data.today,status:{state:'missing'},plan:{today:plan,extra,policy:null,blocked:null}},Date.now());
+  const view=planView({today:data.today,status:{state:'missing'},plan:{today:plan,extra,policy:null,blocked:null,...(oci?{}:{paperCheck:true})}},Date.now());
   if(data.paperDecision && data.paperDecision.policy!=='r5')
     add(box,'p','지금 모의 정책은 '+data.paperDecision.policy.toUpperCase()+'입니다. 아래 R5 계획은 참고용이며, 실전 정책은 현황에서 확인하십시오.','run-info');
   if(plan.state==='ok') {
     const line=add(box,'p',null,'decision-line');
     add(line,'b',verdict(day)).setAttribute('data-action',verdict(day)==='매수 허용'?'ALLOW':'AVOID');
     add(line,'span',plan.status==='WAIT'?'세 AI의 의견을 모아 오늘은 새로 사지 않기로 했습니다.':
-      blocks(extra)?'08:40 추가 확인이 '+(extra.action==='AVOID'?'매수 금지':'고위험')+'라서 오늘은 새로 사지 않습니다.':
+      blocks(extra)?check+'이 '+(extra.action==='AVOID'?'매수 금지':'고위험')+'라서 오늘은 새로 사지 않습니다.':
       (plan.sellAll?'아래 다섯 가격에 나누어 사고, 여섯 번째 가격에 닿으면 모두 파는 계획입니다.':'아래 여섯 가격에 나누어 사는 계획입니다.')+' 실제 주문과 정지 여부는 현황에서 확인하십시오.');
     drawPlan(add,box,{...view,title:plan.sellAll?'다섯 번 매수 계획':'여섯 단계 매수 계획',notes:plan.winnersUntil?['비중은 AI가 아니라 R7 규칙이 정합니다.']:[]});
     add(box,'h3','AI 의견 '+plan.opinions.length+'개');
@@ -137,7 +138,7 @@ function today({add,panel},data,day) {
     if(buys?.length && data.paperDecision?.policy==='r4')
       add(box,'p','모의 R4 매수 호가 '+buys.map(b=>b.limit.toLocaleString('ko-KR')+'원 × '+b.qty+'주').join(' · '));
   }
-  add(box,'h3','08:40 추가 확인');
+  add(box,'h3',check);
   add(box,'p',answered(extra)?(actionNames[extra.action]??unknown)+' · 위험 '+(riskNames[extra.risk]??unknown)+' → '+
     (blocks(extra)?'오늘 새 매수를 막습니다.':'새 매수를 막지 않습니다.'):
     noAnswer(extra)+' · 답이 없으면 새 매수를 막지 않습니다.',blocks(extra)?'run-alert':'');
@@ -147,8 +148,8 @@ function today({add,panel},data,day) {
     if(extra.rationale) add(why,'p',extra.rationale);
     if(extra.warning) add(why,'p','주의: '+extra.warning);
   }
-  add(box,'small','웹 검색까지 한 다른 AI가 매수 금지나 고위험이라고 하면 실전과 모의 모두 그날은 새로 사지 않습니다. 가격 계산에는 넣지 않습니다.');
-  jobLine(add,box,data.oci?.schedule);
+  add(box,'small',(oci?'웹 검색까지 한':'가격만 본')+' 다른 AI가 매수 금지나 고위험이라고 하면 실전과 모의 모두 그날은 새로 사지 않습니다. 가격 계산에는 넣지 않습니다.');
+  if(oci) jobLine(add,box,data.oci?.schedule);
 }
 
 const rules={s1:'S1은 매수 보류 의견에도 지정가 매수를 허용합니다. 매수 금지나 고위험이면 막습니다.',
@@ -178,21 +179,21 @@ function recentFilings({add,panel},data) {
     '금융감독원 DART · 마지막 확인 '+short(checked)+' '+kst(f.checked)+' · 임원과 대주주의 지분 보고는 뺐습니다.');
 }
 
-// 010060 has the plan of three sessions and the 08:40 check. The other symbols have one answer a day.
+// A live stock has the plan of three sessions and one more answer. The other symbols have one answer a day.
 export function renderDecision(data,ui) {
-  const {add,panel}=ui, paper=data.paperDecision, oci=data.ticker==='010060';
+  const {add,panel}=ui, paper=data.paperDecision, live=data.ticker==='010060' || data.traded===true;
   // The 08:40 job also records why it did not answer.
   const jobsByDay=new Map((data.oci?.schedule?.history??[]).map(row=>[row.date,row]));
   const single=(paper?.history??[]).map(row=>({date:row.date,completed:row.completed,
     extra:row.action?{state:'ok',name:row.modelLabel??'모델 '+unknown,action:row.action,risk:row.risk,rationale:row.rationale,warning:row.warning}:{state:'missing'},
     reason:row.status==='UNKNOWN'?'판단 기록을 검증하지 못했습니다.':null}));
-  const days=oci?(data.days??[]).map(row=>{
+  const days=live?(data.days??[]).map(row=>{
     const job=jobsByDay.get(row.date);
     return {...row,completed:job?.completed,inputs:job?.inputs,reason:job?.reason==='VERIFY_FAILED'?'자료 검증에 실패해 판단하지 않았습니다.':
       job && failed.includes(job.status)?'장전 판단 '+jobs[job.status]:null};
   }):single;
   const now=days.find(row=>row.date===data.today);
-  if(oci) today(ui,data,now??{plan:{state:'missing'},extra:{state:'missing'}});
+  if(live) today(ui,data,now??{plan:{state:'missing'},extra:{state:'missing'}});
   else {
     const box=panel('오늘의 결정 · '+(data.today??unknown).slice(5).replace('-','/'));
     box.className='decision-today';
@@ -205,7 +206,7 @@ export function renderDecision(data,ui) {
   if(paper?.scheduled?.noPlan) add(panel('모의투자'),'p','장전 판단이 없어 오늘 모의 매수를 하지 않았습니다.','mi-warning');
   recentFilings(ui,data);
   const past=panel('지난 결정');
-  pastDays(add,past,days.filter(row=>row!==now),paper?.results);
+  pastDays(add,past,days.filter(row=>row!==now),paper?.results,checkName(data.ticker==='010060'));
   if(data.decisionModel) modelSetting(ui,data.decisionModel,paper?.policy,data.ticker);
 }
 

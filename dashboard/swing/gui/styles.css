@@ -228,6 +228,22 @@ button.header-status { display:flex; align-items:center; gap:9px; min-width:0; m
 }
 
 /* Live run. Practice is dashed and striped, real money is solid, so the two cannot be mistaken. */
+.run-stocks > p { margin:14px 2px 8px; font-weight:650; }
+.run-stocks > div { display:flex; gap:8px; margin-top:14px; }
+.run-stocks > p:not([hidden]) + div { margin-top:0; }
+.run-stocks > div[hidden] { display:none; }
+.run-stocks button { flex:1 1 0; min-width:0; max-width:300px; padding:8px 10px; display:grid; gap:2px; align-content:start; text-align:left; line-height:1.35; word-break:keep-all; overflow-wrap:anywhere; border-top:4px solid var(--line); }
+.run-stocks button[aria-pressed=true] { box-shadow:0 0 0 1px var(--green); }
+.run-stocks button b { color:var(--ink); }
+.run-stocks button span { font-size:13px; font-weight:650; color:#506459; }
+.run-stocks button small { font-size:12px; color:#506459; font-variant-numeric:tabular-nums; }
+.run-stocks small[data-tone=gain] { color:#b42e2b; }
+.run-stocks small[data-tone=loss] { color:#1c56ad; }
+.run-stocks button[data-tone=held] { border-top-color:var(--green); }
+.run-stocks button[data-tone=warn] { border-top-color:var(--amber); background:var(--amber-soft); }
+.run-stocks button[data-tone=warn] span { color:var(--amber); }
+.run-stocks button[data-tone=bad] { border-top-color:var(--red); background:var(--red-soft); }
+.run-stocks button[data-tone=bad] span { color:var(--red); }
 .run-panel { border-top:4px solid var(--quiet); }
 .run-panel p { margin:0; }
 .run-panel small,.run-panel span { color:#506459; }

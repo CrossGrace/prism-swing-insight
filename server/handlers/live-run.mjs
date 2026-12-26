@@ -7,9 +7,20 @@ import {attachBoard} from './oci-board.mjs';
 import {watchSnapshot} from './watch-summary.mjs';
 import {ledger} from './live-session-log.mjs';
 import {bookOf,extraOpinion,heldPlan,planOf,todayPlan} from './r5-plan.mjs';
-import {closingTrade,holdReturn,paperRuns} from '../../dashboard/swing/gui/model.mjs';
+import {closingTrade,holdReturn,hoursOf,paperRuns,tradingDay} from '../../dashboard/swing/gui/model.mjs';
 
 export const TICKER='010060';
+// The stocks that may trade real money, as NAMES in tools/swing_live_symbols.py. Each has its own folder beside OCI's.
+export const NAMES={[TICKER]:'OCI홀딩스','005850':'에스엘','005930':'삼성전자'};
+export const liveRoot=(env,ticker=TICKER)=>!env.PRISM_LIVE_OCI_ROOT || ticker===TICKER?env.PRISM_LIVE_OCI_ROOT:
+  Object.hasOwn(NAMES,ticker)?join(dirname(env.PRISM_LIVE_OCI_ROOT),'prism-live-'+ticker):undefined;
+// Null when this stock has no live folder. A link or a folder of somebody else is not opened.
+export async function ownFolder(root) {
+  try {
+    const stat=await lstat(root);
+    return stat.isDirectory() && stat.uid===process.getuid();
+  } catch(err) { if(err.code==='ENOENT') return null; throw err; }
+}
 const SKEW=5000;
 const requireValue=ok=>{if(!ok) throw Error('INVALID_LIVE_FILE');};
 const isObject=v=>v!==null && typeof v==='object' && !Array.isArray(v);
@@ -64,10 +75,10 @@ function order(v) {
 // Only executor-defined block codes may leave the status file. A code this page does not know yet reads UNKNOWN,
 // so it neither hides the known ones nor passes for "no block".
 const buyBlocks=new Set(('NOT_ARMED PREFLIGHT SYSTEM APPROVAL_ERROR UNTRACKED_FILES DECISION DAY_LOSS TOTAL_LOSS '+
-  'EXECUTOR_ERROR REVIEWED REBASED DATE MA200 MA200_UNKNOWN HOLD_ONLY EXITED BUY_REJECTED FOREIGN_ORDER HOURS PNL_UNKNOWN SELLING').split(' '));
+  'EXECUTOR_ERROR REVIEWED REBASED DATE MA200 MA200_UNKNOWN HOLD_ONLY EXITED BUY_REJECTED FOREIGN_ORDER HOURS PNL_UNKNOWN SELLING OTHER_RECORD').split(' '));
 
-export function projectStatus(v,date,now) {
-  requireValue(isObject(v) && v.version===1 && v.date===date && v.ticker===TICKER &&
+export function projectStatus(v,date,now,ticker=TICKER) {
+  requireValue(isObject(v) && v.version===1 && v.date===date && v.ticker===ticker &&
     ['DRY_RUN','LIVE','HALTED'].includes(v.mode));
   const at=time(v.at,now);
   requireValue(at && kstDay(Date.parse(at))===date);
@@ -112,11 +123,11 @@ export function projectPreflight(v,date,now) {
     total:checks.length,passed:checks.filter(c=>c.ok===true).length,failed:checks.filter(c=>c.ok!==true)};
 }
 
-export function projectFeed(v,now) {
+export function projectFeed(v,now,ticker=TICKER) {
   requireValue(isObject(v) && v.version===1);
   const at=time(v.at,now);
   requireValue(at);
-  const q=isObject(v.symbols?.[TICKER])?v.symbols[TICKER]:{};
+  const q=isObject(v.symbols?.[ticker])?v.symbols[ticker]:{};
   const s=v.session, bookAt=time(q.bookAt,now);
   const valid=s?.date===kstDay(now)&&[s.open,s.continuousEnd,s.close].every(x=>/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(x))
     &&s.open<s.continuousEnd&&s.continuousEnd<=s.close;
@@ -148,23 +159,24 @@ async function latestDay(root,today) {
 }
 
 const POLICIES=['r4','r5','r6','r7'];
-export async function liveRun(env=process.env,now=Date.now(),strict=false,saved=null) {
-  const root=env.PRISM_LIVE_OCI_ROOT, feedRoot=env.PRISM_FEED_ROOT, today=kstDay(now);
+const feedOf=(env,now,ticker)=>read(join(env.PRISM_FEED_ROOT,'latest.json'),v=>projectFeed(v,now,ticker));
+export async function liveRun(env=process.env,now=Date.now(),strict=false,saved=null,ticker=TICKER) {
+  const root=liveRoot(env,ticker), today=kstDay(now);
   const run={now:new Date(now).toISOString(),today,status:{state:'unconfigured'},
     preflight:{state:'unconfigured'},feed:{state:'unconfigured'}};
   if(root) {
     try {
       const date=await latestDay(root,today);
-      run.status=date?{...await read(join(root,date,'status.json'),v=>projectStatus(v,date,now),strict),date}:{state:'missing'};
+      run.status=date?{...await read(join(root,date,'status.json'),v=>projectStatus(v,date,now,ticker),strict),date}:{state:'missing'};
     } catch(err) { run.status={state:err.code==='ENOENT'?'missing':'invalid'}; }
     run.preflight=await read(join(root,today,'preflight.json'),v=>projectPreflight(v,today,now),strict);
     // Until the executor writes today, the display copy of the approval names the policy that it will start with.
     if(run.status.date?run.status.date!==today:run.status.state==='missing') {
-      const c=saved??await consentOf(env,now);
+      const c=saved??await consentOf(env,now,ticker);
       if(c.state==='ok' && c.event!=='INVALIDATED' && c.policy)run.next=c.policy;
     }
   }
-  if(feedRoot) run.feed=await read(join(feedRoot,'latest.json'),v=>projectFeed(v,now));
+  if(env.PRISM_FEED_ROOT) run.feed=await feedOf(env,now,ticker);
   return run;
 }
 
@@ -199,9 +211,9 @@ export async function pastResults(ticker,env=process.env,now=Date.now()) {
 }
 
 // Keep the public health schema unchanged. Only the display copy is opened here.
-function consentStatus(v,now) {
+function consentStatus(v,now,ticker) {
   const at=time(v.at,now), event=v.event;
-  requireValue(v.version===1 && v.ticker===TICKER && at &&
+  requireValue(v.version===1 && v.ticker===ticker && at &&
     ['STANDING','DAILY','PREPARED','INVALIDATED'].includes(event));
   const stamp=k=>time(v[k],Date.parse(at));
   const standingAt=stamp('standingAt'),dailyAt=stamp('dailyAt'),revokedAt=stamp('revokedAt'),verifiedAt=stamp('verifiedAt');
@@ -214,11 +226,11 @@ function consentStatus(v,now) {
     reason:['REVOKED','TOTAL_LOSS','KILL_SWITCH','MISMATCH','ACCOUNT','CONFIG','REVIEWED'].includes(v.reason)?v.reason:null};
 }
 
-const consentOf=async(env,now)=>env.PRISM_LIVE_OCI_ROOT?
-  read(join(env.PRISM_LIVE_OCI_ROOT,'approval-status.json'),v=>consentStatus(v,now),true):{state:'unconfigured'};
+const consentOf=async(env,now,ticker=TICKER)=>env.PRISM_LIVE_OCI_ROOT?
+  read(join(liveRoot(env,ticker),'approval-status.json'),v=>consentStatus(v,now,ticker),true):{state:'unconfigured'};
 
-async function evidence(env,run,now,consent) {
-  const root=env.PRISM_LIVE_OCI_ROOT, alerts=env.PRISM_SWING_ALERT_ROOT;
+async function evidence(env,run,now,consent,ticker) {
+  const root=liveRoot(env,ticker), alerts=env.PRISM_SWING_ALERT_ROOT;
   const {feed,status,preflight,today}=run;
   const success={feed:feed.price && feed.receivedAt && feed.tradeAt?feed.tradeAt:closingTrade(feed,now),
     preflight:preflight.decision==='GO'?preflight.at:null,
@@ -251,7 +263,7 @@ async function evidence(env,run,now,consent) {
         if(p.decision==='GO')success.preflight=p.at;
       }
       if(!success.executor) {
-        const s=await read(join(root,date,'status.json'),v=>projectStatus(v,date,now),true);
+        const s=await read(join(root,date,'status.json'),v=>projectStatus(v,date,now,ticker),true);
         if(s.lastReconcile?.ok===true) success.executor=s.lastReconcile.at;
       }
       if(success.preflight && success.executor)break;
@@ -324,14 +336,19 @@ async function sessionSummary(run,root,now,local) {
      Math.abs(Date.parse(s.at)-end)<=180000 && end-checked<=180000)run.endedAt=r4Ended;
 }
 
+// The other morning answer that can hold back new buys: OCI's comes from 08:40, the one of another stock from its own paper job.
+const extraFolder=(env,ticker)=>ticker===TICKER?env.PRISM_OCI_BOARD_ROOT && join(env.PRISM_OCI_BOARD_ROOT,'paper','sessions'):
+  env.PRISM_WATCH_ROOT && join(env.PRISM_WATCH_ROOT,ticker,'forward','morning');
+
 // The morning session writes next to the executor's folder.
-async function plans(env,run,now) {
-  const root=env.PRISM_LIVE_OCI_ROOT, s=run.status;
+async function plans(env,run,now,ticker) {
+  const root=liveRoot(env,ticker), extra=extraFolder(env,ticker), s=run.status;
   if(!root)return;
   const current=s.state==='ok' && s.date===run.today;
   const policy=current && ['r4','r5','r6','r7'].includes(s.policy)?s.policy:null;
-  run.plan={today:planOf(policy??run.next,await todayPlan(join(dirname(root),'prism-r5'),TICKER,run.today,now,text)),policy,
-    extra:env.PRISM_OCI_BOARD_ROOT?await extraOpinion(join(env.PRISM_OCI_BOARD_ROOT,'paper'),TICKER,run.today,now,text):null,
+  run.plan={today:planOf(policy??run.next,await todayPlan(join(dirname(root),'prism-r5'),ticker,run.today,now,text)),policy,
+    extra:extra?await extraOpinion(extra,ticker,run.today,now,text):null,
+    ...(ticker===TICKER?{}:{paperCheck:true}),
     // DECISION also covers a missing plan. Null means that the executor has not said anything today.
     blocked:current && s.buyBlocks?s.buyBlocks.includes('DECISION'):null};
   if(s.state==='ok' && ['r5','r6','r7'].includes(s.policy) && s.position.held)run.plan.held=await heldPlan(root,run.today);
@@ -339,11 +356,12 @@ async function plans(env,run,now) {
 
 // The days without new buys that the executor obeys, too. The first sentence says why.
 // The pages must open without this list as well: the pre-open check still reports such a day.
-let noBuyDates={};
-try { noBuyDates=Object(JSON.parse(readFileSync(new URL('../../tools/swing_events.json',import.meta.url),'utf8')).noBuyDates); } catch {}
+export let events={};
+try { events=Object(JSON.parse(readFileSync(new URL('../../tools/swing_events.json',import.meta.url),'utf8'))); } catch {}
 
 // The exchange calendar of today, as the health check saved it. Null means that nobody confirmed the day.
-export async function calendarToday(env=process.env,now=Date.now()) {
+export async function calendarToday(env=process.env,now=Date.now(),ticker=TICKER) {
+  const noBuyDates={...events.stocks?.[ticker]?.noBuyDates,...events.noBuyDates};      // OCI's days hold for every stock
   const today=kstDay(now), v=env.PRISM_SWING_HEALTH?await json(join(env.PRISM_SWING_HEALTH,'latest.json'),false).catch(()=>null):null;
   const c=v?.observation?.calendar;
   if(v?.date!==today || c?.day!==today || v.calendarUnknown || typeof v.session!=='boolean')return null;
@@ -353,40 +371,96 @@ export async function calendarToday(env=process.env,now=Date.now()) {
 }
 
 // Every morning with a saved plan or an 08:40 answer, newest first. Today is always listed, even when both are missing.
-export async function decisionDays(env=process.env,now=Date.now()) {
-  const live=env.PRISM_LIVE_OCI_ROOT, board=env.PRISM_OCI_BOARD_ROOT, today=kstDay(now), none={state:'missing'};
-  const root=live && join(dirname(live),'prism-r5'), paper=board && join(board,'paper');
-  const folders=await Promise.all([root && join(root,TICKER),paper && join(paper,'sessions')]
+export async function decisionDays(env=process.env,now=Date.now(),ticker=TICKER) {
+  const live=liveRoot(env,ticker), extra=extraFolder(env,ticker), today=kstDay(now), none={state:'missing'};
+  const root=live && join(dirname(live),'prism-r5');
+  const folders=await Promise.all([root && join(root,ticker),extra]
     .map(dir=>dir?readdir(dir).catch(()=>[]):[]));
   const dates=[...new Set([today,...folders.flat()])].filter(d=>day(d) && d<=today).sort().reverse().slice(0,30);
-  const run=await liveRun(env,now), policy=run.status.date===today?run.status.policy:run.next;
+  const run=await liveRun(env,now,ticker!==TICKER,null,ticker), policy=run.status.date===today?run.status.policy:run.next;
   return Promise.all(dates.map(async date=>({date,
-    plan:root?planOf(date===today?policy:null,await todayPlan(root,TICKER,date,now,text)):none,
-    extra:paper?await extraOpinion(paper,TICKER,date,now,text):none})));
+    plan:root?planOf(date===today?policy:null,await todayPlan(root,ticker,date,now,text)):none,
+    extra:extra?await extraOpinion(extra,ticker,date,now,text):none})));
+}
+
+// Everything about one stock that a reader without amounts may see.
+function restrict(run) {
+  run.restricted=true;
+  if(run.plan)delete run.plan.held;
+  const {state,date,at,mode,armed,policy,halt}=run.status;
+  // Why buying stopped, as fixed words only. Those that tell of held shares become one word that does not.
+  const buyBlocks=run.status.buyBlocks && [...new Set(run.status.buyBlocks.map(k=>['SELLING','EXITED','HOLD_ONLY'].includes(k)?'PRIVATE':k))];
+  if(state==='ok') run.status={state,date,at,mode,armed,buyBlocks,...(run.status.synthetic?{synthetic:true}:{}),
+    policy:['r4','r5','r6','r7','one-share-test'].includes(policy)?policy:null,
+    practiceHalt:mode==='HALTED' && !armed && !!halt?.reason?.startsWith('[연습]'),
+    halt:halt?{at:halt.at,reason:null}:null};
+  if(run.preflight.failed) run.preflight.failed=run.preflight.failed.map(({id,ok})=>({
+    id:requiredChecks.includes(id)?id:null,ok,reason:null}));
+}
+
+async function stockRun(env,now,trusted,ticker=TICKER) {
+  const consent=await consentOf(env,now,ticker),run=await liveRun(env,now,ticker!==TICKER,consent,ticker);
+  run.evidence=await evidence(env,run,now,consent,ticker);
+  await sessionSummary(run,liveRoot(env,ticker),now,trusted);
+  await plans(env,run,now,ticker);
+  run.calendar=await calendarToday(env,now,ticker);
+  return run;
+}
+
+// The other stocks with a live folder. `part`: approved, at work today, still holding shares, or not to be read.
+// An approval that the owner took back ends it, any other end is still shown, as given() in tools/swing_live_symbols.py.
+export async function otherRuns(env,now,trusted) {
+  if(!env.PRISM_LIVE_OCI_ROOT)return [];
+  const rows=await Promise.all(Object.keys(NAMES).filter(ticker=>ticker!==TICKER).map(async ticker=>{
+    const own=await ownFolder(liveRoot(env,ticker)).catch(()=>false);
+    if(own===null)return null;
+    const invalid={state:'invalid'}, run=own && await stockRun(env,now,trusted,ticker).catch(()=>null) ||
+      {now:new Date(now).toISOString(),today:kstDay(now),status:invalid,preflight:invalid,
+        feed:env.PRISM_FEED_ROOT?await feedOf(env,now,ticker):{state:'unconfigured'},
+        evidence:{consent:invalid,success:{},delivered:null},calendar:await calendarToday(env,now,ticker)};
+    const s=run.status, c=run.evidence.consent;
+    const given=c.state==='ok' && c.reason!=='REVOKED' && (c.event!=='DAILY' || kstDay(Date.parse(c.at))===run.today);
+    // Without amounts a stock that is listed only for its shares would tell of them.
+    const holds=trusted && s.state==='ok' && !(s.position.held===false && s.openOrders?.length===0);
+    return {ticker,name:NAMES[ticker],run,part:given || holds || s.date===run.today || [s.state,c.state].includes('invalid')};
+  }));
+  return rows.filter(Boolean);
+}
+
+// The result since the start of the total limit, or null when it is not known at this moment.
+function knownTotal({run,part},now) {
+  const s=run.status, value=s.pnl?.total??null, {open,close}=hoursOf(run,run.today);
+  if(s.state!=='ok' || s.mode==='DRY_RUN' || s.lastReconcile.ok===false)return null;
+  const at=Date.parse(s.at), time=clock=>Date.parse(run.today+'T'+clock+':00+09:00'), opened=now>=time(open);
+  if(s.date===run.today)return opened && Math.min(now,time(close))-at>180000?null:value;
+  // An earlier record without shares and orders is final when nothing could start today.
+  const flat=s.position.held===false && s.openOrders?.length===0;
+  if(flat && (!part || run.preflight.decision==='NO_GO'))return value;
+  if(opened && tradingDay(run,run.today)!==false)return null;
+  // Held shares need the last price of the last trading day.
+  return flat || !(run.calendar?.previous>s.date) && new Date(at+32400000).toISOString().slice(11,16)>='15:27'?value:null;
+}
+
+// Stocks with the same limit share it, also one that has left. A stock whose limit is unknown may belong to it, too.
+function together(rows,now) {
+  const limitOf=row=>row.run.status.limits?.totalLoss??null;
+  const groups=rows.filter(limitOf).map(row=>rows.filter(other=>limitOf(other)===limitOf(row) || other.part && !limitOf(other)));
+  const group=groups.sort((a,b)=>b.length-a.length)[0];
+  if(!(group?.length>1))return null;
+  const values=group.map(row=>limitOf(row) && knownTotal(row,now)), complete=!values.includes(null);
+  return {tickers:group.map(row=>row.ticker),left:group.filter(row=>!row.part).map(row=>row.name),complete,
+    sum:complete?values.reduce((a,b)=>a+b):null,limit:limitOf(group.find(limitOf)),
+    hit:group.some(row=>row.run.status.limits?.hit==='TOTAL')};
 }
 
 // Trusted means the local page or the owner's signed-in phone. Every other reader gets the restricted run.
 export async function attachLive(body,env=process.env,trusted=false) {
   if(body.view==='live-status') {
-    const now=Date.now(),consent=await consentOf(env,now),run=await liveRun(env,now,false,consent);
-    run.evidence=await evidence(env,run,now,consent);
-    await sessionSummary(run,env.PRISM_LIVE_OCI_ROOT,now,trusted);
-    await plans(env,run,now);
-    run.calendar=await calendarToday(env,now);
-    if(!trusted) {
-      run.restricted=true;
-      if(run.plan)delete run.plan.held;
-      const {state,date,at,mode,armed,policy,halt}=run.status;
-      // Why buying stopped, as fixed words only. Those that tell of held shares become one word that does not.
-      const buyBlocks=run.status.buyBlocks && [...new Set(run.status.buyBlocks.map(k=>['SELLING','EXITED','HOLD_ONLY'].includes(k)?'PRIVATE':k))];
-      if(state==='ok') run.status={state,date,at,mode,armed,buyBlocks,...(run.status.synthetic?{synthetic:true}:{}),
-        policy:['r4','r5','r6','r7','one-share-test'].includes(policy)?policy:null,
-        practiceHalt:mode==='HALTED' && !armed && !!halt?.reason?.startsWith('[연습]'),
-        halt:halt?{at:halt.at,reason:null}:null};
-      if(run.preflight.failed) run.preflight.failed=run.preflight.failed.map(({id,ok})=>({
-        id:requiredChecks.includes(id)?id:null,ok,reason:null}));
-    }
-    body.live.run=run;
+    const now=Date.now(),run=await stockRun(env,now,trusted),rows=await otherRuns(env,now,trusted);
+    const total=trusted?together([{ticker:TICKER,name:NAMES[TICKER],run,part:true},...rows],now):null;
+    const others=rows.filter(row=>row.part).map(({ticker,name,run})=>({ticker,name,run}));
+    if(!trusted) for(const row of [{run},...others]) restrict(row.run);
+    Object.assign(body.live,{run},others.length?{others}:{},total?{total}:{});
   }
   if(!body.live.items?.length)return;
   const root=env.PRISM_SWING_RESEARCH_ROOT,today=kstDay(Date.now());
