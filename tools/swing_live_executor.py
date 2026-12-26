@@ -445,7 +445,7 @@ class Executor:
 
     def held_back(self, side, word):
         """Say in the output why no order was sent. The ledger keeps its format, so that older versions can read it."""
-        print(self.day, self.mode, 'HELD_BACK', side, word, flush=True)
+        print(self.day, self.mode, 'HELD_BACK', self.cfg.ticker, side, word, flush=True)
 
     def halt(self, reason):
         if self.s.session and not self.s.halt:

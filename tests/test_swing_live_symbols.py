@@ -149,7 +149,7 @@ def test_a_gap_nobody_explains_holds_the_buy_back_and_says_so(world, gaps, capsy
     world.run()
     assert {at.strftime('%H:%M') for *_, at in world.sent} == {'09:01'} and len(world.buys(OCI)) == len(world.buys(SL)) == 6
     lines = held_back(capsys)
-    assert len(lines) > 2 and set(lines) == {f'{DAY} LIVE HELD_BACK buy settlement'}
+    assert set(lines) == {f'{DAY} LIVE HELD_BACK {ticker} buy settlement' for ticker in (OCI, SL)}
 
 
 def test_a_buy_stopped_right_before_it_is_sent_says_why(world, gaps, capsys):  # noqa: F811
@@ -157,7 +157,7 @@ def test_a_buy_stopped_right_before_it_is_sent_says_why(world, gaps, capsys):  #
     world.at('09:00:00')
     world.at('09:01:00')
     world.run()
-    assert held_back(capsys) == [f'{DAY} LIVE HELD_BACK buy settlement']
+    assert held_back(capsys) == [f'{DAY} LIVE HELD_BACK {OCI} buy settlement']
     first, *others = world.buys(OCI)
     assert first.state == 'not_submitted' and len(others) == 6 and all(o.state == 'accepted' for o in others)
     closed, = [e for e in world.book(OCI).events if e.get('reason') == 'PRE_SEND_GUARD']
