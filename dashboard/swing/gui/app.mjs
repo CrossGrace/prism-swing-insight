@@ -25,12 +25,12 @@ function button(parent, label, click) {
 }
 const ui={add,panel,button,content};
 
-const pages={'live-status':'현황',symbol:'종목','agentic-decision':'AI 판단','market-intelligence':'시황',research:'연구','policy-report':'정책 비교 리포트'};
+const pages={'live-status':'현황',symbol:'종목','agentic-decision':'AI 판단','market-intelligence':'시황',research:'연구','policy-report':'정책 비교 리포트','policy-exams':'모의고사 성적표'};
 const views={'live-status':renderStatus,'agentic-decision':renderDecision};
 // Two thirds of the code belong to these pages. The first view does not wait for them, they are fetched behind it.
 const files={symbol:()=>Promise.all([import('./symbol-view.mjs'),import('./chart.mjs'),import('./indicators.mjs')]).then(([file])=>file),
   'market-intelligence':()=>import('./mi-view.mjs'),research:()=>import('./research-view.mjs'),
-  'policy-report':()=>import('./report-view.mjs')};
+  'policy-report':()=>import('./report-view.mjs'),'policy-exams':()=>import('./exam-view.mjs')};
 // Not operated any more. Its saved results open from an old bookmark, on the research page only.
 const retired=[{ticker:'010120',name:'LS ELECTRIC'}];
 let symbols=[{ticker:'010060',name:'OCI홀딩스'}], listed=false, reads=0, ticker='010060', turn=0, observer;
@@ -83,7 +83,7 @@ async function open() {
   document.title='PRISM · '+pages[page];
   $('h1').textContent=pages[page];
   content.textContent='저장 자료를 읽고 있습니다.';
-  const shared=['live-status','market-intelligence'].includes(page), report=page==='policy-report';
+  const shared=['live-status','market-intelligence'].includes(page), report=['policy-report','policy-exams'].includes(page);
   $('#symbol-tabs').hidden=shared || report || page==='symbol';
   const links=()=>{
     for(const link of document.querySelectorAll('[data-tab-id]')) {
@@ -99,14 +99,14 @@ async function open() {
     if(current===turn && !file) content.textContent='화면 파일을 읽지 못했습니다. 새로고침한 뒤 다시 여십시오.';
     return current===turn && file;
   };
-  // Opened from the research page. It reads nothing, so it does not wait for the list of symbols either.
+  // Opened from the research page. They do not need the watchlist, so they do not wait for the list of symbols either.
   if(report) {
     const file=await screen();
     if(!file) return;
     await file.loadStyle();
     if(current!==turn) return;
     content.replaceChildren();
-    observer=file.renderReport(ui,ticker);
+    observer=(file.renderExams??file.renderReport)(ui,ticker);
     return;
   }
   if(shared) {
@@ -138,10 +138,13 @@ async function open() {
   if(!file) return;
   content.replaceChildren();
   if(page==='research' && !old) {
-    const link=add(content,'a',null,'report-link');
-    link.href='#/policy-report';
-    add(link,'b','정책 비교 리포트');
-    add(link,'span','네 방식의 장단점, 그래프, 연구가 어디까지 왔는지 한 화면에서 봅니다.');
+    for(const [id,text] of [['policy-exams','방식마다 과거 시험의 성적과 지금 모의투자의 성적을 한 화면에서 봅니다.'],
+      ['policy-report','네 방식의 장단점, 그래프, 연구가 어디까지 왔는지 한 화면에서 봅니다.']]) {
+      const link=add(content,'a',null,'report-link');
+      link.href='#/'+id;
+      add(link,'b',pages[id]);
+      add(link,'span',text);
+    }
   }
   observer=page==='research'?file.renderResearch(ui,old??symbols.find(row=>row.ticker===ticker)):
     file.renderSymbol({add,button},content,{ticker,mode,symbols,navigate:(next,kind)=>{
