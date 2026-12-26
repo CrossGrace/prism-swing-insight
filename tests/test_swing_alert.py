@@ -81,6 +81,22 @@ def test_executor_health_feed_and_private_text(sent):
     assert 'live.feed' in a.feed(AT+timedelta(minutes=3))
 
 
+def test_a_wrong_clock_is_told_with_the_way_to_mend_it(sent):
+    def told(at, **checks):
+        a.save(a.LIVE/DAY/'preflight.json', dict(date=DAY, at=DAY+'T08:46:10+09:00', decision='NO_GO', checks=[
+            dict(id='session', ok=True), *(dict(id=key, ok=ok, reason='비공개') for key, ok in checks.items())]))
+        a.update(a.decision(at, at.hour >= 9), at, lambda text: not sent.append(text))
+        return sent[-1].split('\n', 1)[1]
+    usual, early = '[장전 판정] 실행 금지. 다음 항목을 확인하십시오.\n', AT.replace(hour=8, minute=47)
+    text = told(early, disk=False, clock=False)
+    assert text == usual+'디스크 여유, 시계 오차'+a.SET_CLOCK and '"지금 동기화"를 한 번' in text and a.clean(text) == text
+    assert told(AT, disk=False, clock=False) == text and len(sent) == 1      # not again after the open
+    assert told(AT, disk=False) == usual+'디스크 여유'
+    # Nobody knows the difference without a recent answer of the time server. One click does not mend that.
+    assert told(AT, clock=None) == usual+'시계 오차'
+    assert told(AT, clock=False) == usual+'시계 오차'+a.SET_CLOCK
+
+
 def test_missing_decision_cannot_announce_go(sent):
     a.save(a.LIVE/DAY/'preflight.json', dict(date=DAY,decision='GO',checks=[]))
     assert '실행 금지' in a.decision(AT, True)['preflight']

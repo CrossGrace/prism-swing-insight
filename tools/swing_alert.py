@@ -85,6 +85,8 @@ CHECK_NAMES = {
 
 # Checks that only matter for new buys and fail by themselves without an approval.
 FOR_BUYS = frozenset(('approval', 'system_ready', 'loss_limit', 'preopen_data', 'ai_decision', 'daily_bar', 'events'))
+SET_CLOCK = ('\nPC 시계는 윈도우 설정 → 시간 및 언어 → 날짜 및 시간에서 "지금 동기화"를 한 번 누르시면 됩니다. '
+             '개장 전이면 몇 분 안에 다시 점검합니다.')      # The same words after the open, or they would be sent again.
 CHANGED = ('승인이 지금 프로그램과 맞지 않아 새로 사지 않습니다. 가진 주식은 계속 관리합니다. '
            '다시 승인하시려면 PC에서 prism-swing live approve 를 입력해 주십시오.')
 ENDED = dict(REVOKED='승인을 해제하신 상태라 새로 사지 않습니다. 가진 주식은 계속 관리합니다.',
@@ -1102,7 +1104,9 @@ def decision(at, opened, cfg=None):
                     again = datetime.fromisoformat(f"{data['date']}T{begins}")-timedelta(minutes=5)
                     return {'preflight': '[장전 판정] 아직 실행 금지입니다. 지난 거래일에 남은 주문을 실행기가 정리한 뒤 '
                                          f'{again:%H:%M}에 다시 점검합니다.'}
-            return {'preflight': '[장전 판정] 실행 금지. 다음 항목을 확인하십시오.\n'+', '.join(blocked)}
+            # The check is repeated until the open, and a clock that is known to be wrong is mended with one click.
+            slow = any(c['id'] == 'clock' and c['ok'] is False for c in data['checks'])
+            return {'preflight': '[장전 판정] 실행 금지. 다음 항목을 확인하십시오.\n'+', '.join(blocked)+SET_CLOCK*slow}
     except (OSError, ValueError, KeyError, TypeError):
         if opened:
             return {'preflight': '[장전 판정] 실행 금지: 오늘 판정 기록이 없습니다.'}
