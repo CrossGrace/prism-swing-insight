@@ -3,7 +3,7 @@ import hashlib
 import io
 from png_check import decode_rgb
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event
 from datetime import date, timedelta
 from types import SimpleNamespace
 from urllib.parse import urlencode
@@ -636,3 +636,36 @@ def test_markdown_reconstructed_fred(lab,value,unit,shown):
     assert code==200 and f'- [fact] DGS2 {shown}' in body.decode().splitlines()
     assert detail['published_at'] in body.decode() and detail['first_seen_at'] in body.decode()
     assert lab.get(**dict(q,as_of=shift(T,-1)))[0]==404
+
+
+def test_a_new_run_takes_the_corrected_calendar_and_a_running_one_keeps_its_own(lab):
+    """The calendar changes while one collection runs and the next one waits for it."""
+    lab.pages = dict(macro=[[news()]])
+    lab.server.worker = worker = Worker(lab.store,lab,sleep=lambda _:None)
+    old,entered,go,seen = lab.store,Event(),Event(),[]
+    apply,run = worker.apply_page,worker.run
+
+    def watched(lease,store=None):
+        run(lease,store)
+        seen.append((worker.store.rev,'end'))
+
+    def held(*args):
+        entered.set()
+        assert go.wait(5)
+        seen.append((worker.store.rev,'page'))
+        return apply(*args)
+    worker.run,worker.apply_page = watched,held
+    try:
+        assert lab.http(POST,lab.body(),'write')[0]==202 and entered.wait(5)
+        cfg = dict(old.config,revision='corrected')
+        with old.write() as db:
+            db.execute('UPDATE db1_config SET calendar=?,revision=?',(encode(cfg),digest(cfg)))
+        assert lab.http(POST,lab.body('two'),'write')[0]==202       # no reading request came in between
+        new = lab.server.store
+        assert new.rev==digest(cfg)!=old.rev and worker.store is old
+    finally:
+        go.set()
+        worker.pool.shutdown()
+    assert seen==[(old.rev,'page'),(old.rev,'end'),(new.rev,'page'),(new.rev,'end')] and worker.store is new
+    assert [decode(r['request'])['calendar'] for r in lab.rows('runs')]==[old.rev,new.rev]
+    assert {r['status'] for r in lab.rows('runs')}=={'SUCCEEDED'}

@@ -59,16 +59,18 @@ class Worker:
         self.capture = getattr(adapter,'capture',False)
         self.pool = None if inline else ThreadPoolExecutor(max_workers=1)
 
-    def submit(self, body):
+    def submit(self, body, store=None):
+        """`store` is the one of the server when its calendar has changed. A running collection keeps its own."""
+        store = store or self.store
         if getattr(self.adapter,'receipt_batch',None) is not None and hasattr(self.adapter,'plan'):
             expected = self.adapter.plan['request']
             check(all(body.get(k)==v for k,v in expected.items()),'PLAN',403)
-        lease = self.store.reserve(body,self.adapter.version)
+        lease = store.reserve(body,self.adapter.version)
         if lease[1]:
             if self.pool:
-                self.pool.submit(self.run,lease)
+                self.pool.submit(self.run,lease,store)
             else:
-                self.run(lease)
+                self.run(lease,store)
         return lease[0]
 
     def apply_page(self,lease,req,source,page):
@@ -156,8 +158,9 @@ class Worker:
                     self.sleep(exc.delay)
         return 'PAGE_LIMIT'
 
-    def run(self, lease):
-        store = self.store
+    def run(self, lease, store=None):
+        # One run at a time: here no other one still uses the old store.
+        store = self.store = store or self.store
         failed,ok = {},0
         publications = {}
         with store.read() as db:

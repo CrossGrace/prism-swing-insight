@@ -814,17 +814,17 @@ def opening(at):
     return {'health.opening': ' '.join(lines)} if lines else {}
 
 
-def corrected_days(at):
-    """A line about each opening day that was corrected today. A reminder, not a fault."""
+def corrected_days(at, since):
+    """A line about each opening day that was corrected after `since`. A reminder, not a fault."""
     lines = []
     try:
         for r in read(h.watch.HOME/'calendar-check.json')['corrected']:
-            when = datetime.fromisoformat(r['at']).astimezone(at.tzinfo).date()
+            when = datetime.fromisoformat(r['at']).astimezone(at.tzinfo)
             day, opened = date.fromisoformat(r['date']), r['opened']
-            if when != at.date():
+            if not since < when <= at:
                 continue
             name = f'{day.month}/{day.day}'
-            if day < when:
+            if day < when.date():
                 lines.append(f"{name}에 거래소가 {'연' if opened else '쉰'} 것을 확인해 저장한 개장일을 고쳤습니다.")
             else:
                 lines.append(f"거래소가 {name}을 {'여는' if opened else '쉬는'} 날로 바꿔 저장한 개장일을 고쳤습니다. "

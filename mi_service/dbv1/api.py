@@ -6,7 +6,18 @@ from urllib.parse import parse_qsl, urlsplit
 
 from ..store import decode, digest, encode, local_day
 from . import market, pattern, read, reference_job
-from .core import Fault, check, stamp, status, symbol
+from .core import Fault, Store, check, stamp, status, symbol
+
+
+def current(server, db):
+    """The store of this request. tools/db1_close.py may have corrected the calendar since the server opened it."""
+    store = server.store
+    try:
+        if db.execute('SELECT revision FROM db1_config').fetchone()[0] != store.rev:
+            store = server.store = Store(store.root,store.clock)
+    except Exception:       # never go on with the old calendar
+        raise Fault('STORAGE',503) from None
+    return store
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -52,11 +63,14 @@ class Handler(BaseHTTPRequestHandler):
             check(0<n<=8192)
             body = decode(self.rfile.read(n))
             check(isinstance(body,dict))
+            with server.store.read() as db:
+                store = current(server,db)
             if is_reference:
                 return reference_job.refresh(server,body)
-            rid = server.worker.submit(body)
+            rid = server.worker.submit(body,store)
             return 202,dict(run_id=rid,location='/api/collection/runs/'+rid)
         with server.store.read() as db:
+            store = server.store if watch else current(server,db)
             if writer:
                 check(url.path.startswith('/api/collection/runs/') and not q)
                 return 200,status(db,url.path.rsplit('/',1)[1])
@@ -69,10 +83,10 @@ class Handler(BaseHTTPRequestHandler):
             check(origin in ('live','reconstructed') or
                   (origin=='receipt' and (pattern_path or (market_path and (reference or watch)))) or
                   (origin=='reference' and reference and not market_path and not pattern_path))
-            check(t<=server.store.clock())
+            check(t<=store.clock())
             # Archived text is dated by receipt and insertion, independent of KIS coverage.
-            check(origin=='reference' or server.store.cal.session(local_day(t)) or
-                  ((reference or watch) and origin=='receipt' and server.store.cal.covers(local_day(t))),'NOT_SESSION',404)
+            check(origin=='reference' or store.cal.session(local_day(t)) or
+                  ((reference or watch) and origin=='receipt' and store.cal.covers(local_day(t))),'NOT_SESSION',404)
             if pattern_path:
                 check(fmt=='json')
                 fn = pattern.read
@@ -80,15 +94,15 @@ class Handler(BaseHTTPRequestHandler):
                 check(set(q)<={'bars','indicators','interval'} and fmt in ('json','png'))
                 if origin=='receipt' and not watch:
                     check(s=='010060' and q.get('interval','1d') in ('1d','1w') and
-                          server.store.config.get('kis_receipts'))
+                          store.config.get('kis_receipts'))
                 fn = market.read
             else:
                 check(set(q)<={'from','track'} and fmt in ('json','markdown'))
                 fn = read.intelligence
             if origin=='reference':
-                data = read.reference(server.store,reference,s,t,q)
+                data = read.reference(store,reference,s,t,q)
             else:
-                data = fn(server.store,db,s,t,origin,q)
+                data = fn(store,db,s,t,origin,q)
             if origin=='receipt':
                 data['decisionEligible'] = False
         if watch and data.get('interval')=='1d':
@@ -97,9 +111,9 @@ class Handler(BaseHTTPRequestHandler):
             if pattern_path and q.get('score') == 'v2':
                 data['closeCheck'] = dict(closeStatus='MISSING', closeVerified=False)
             else:
-                data['closeCheck'] = server.latest_close(server.store,s,t)
+                data['closeCheck'] = server.latest_close(store,s,t)
         data.update(symbol=s,as_of=t,origin=origin,retrospective=origin in ('reconstructed','reference'),
-                    calendar=server.store.rev,lane=server.store.lane)
+                    calendar=store.rev,lane=store.lane)
         data['version'] = digest([url.path,q,data])
         self.fmt = fmt
         if pattern_path and data['status']=='no_data':
