@@ -304,3 +304,13 @@ def test_orders_left_by_a_cut_day_are_no_fault_before_the_open(monkeypatch):
     assert told('08:47:00', 'reconcile', cfg=cfg) == softer
     found = a.about(datetime.fromisoformat(DAY+'T08:47:00+09:00'), dict(date=DAY, open='09:00', close='15:30'), cfg)
     assert found['preflight@005850'] == '[에스엘] '+softer
+
+
+def test_only_a_day_cut_short_is_shared_and_keeps_its_own_label():
+    assert a.worded({'live.lastday': '[OCI홀딩스] 같은 글', 'live.halt': '[OCI홀딩스] 정지', 'live.halt@005850': '[에스엘] 정지',
+                     'live.lastday@005850': '[에스엘] 같은 글', 'preflight': '[장전 판정] 가능'}) == [
+        '[안내] [OCI홀딩스, 에스엘] 같은 글', '[장애] [OCI홀딩스] 정지', '[장애] [에스엘] 정지', '[장전 판정] 가능']
+    assert a.worded({'live.lastday': '[OCI홀딩스] 가', 'live.lastday@005850': '[에스엘] 나'}) == [
+        '[안내] [OCI홀딩스] 가', '[안내] [에스엘] 나']
+    assert a.worded({'live.cut': '이름 없는 글', 'health.a': '같음', 'health.b': '같음'}) == [
+        '[장애] 이름 없는 글', '[장애] 같음', '[장애] 같음']

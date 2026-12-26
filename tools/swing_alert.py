@@ -34,6 +34,7 @@ OPENING = timedelta(minutes=2)      # The first trade of the day may take this l
 STALE = timedelta(minutes=5)
 DECIDES = timedelta(minutes=8)      # From the check before the open until the executor knows whether R6 may buy.
 RECONCILE_DELAY = timedelta(minutes=2)
+SETTLED = timedelta(minutes=3)     # After the close the executor's final check, two minutes later, is surely on record.
 CRITICAL = frozenset(('live', 'live.halt', 'live.limit', 'live.order', 'live.reconcile',
                       'live.stale', 'live.error', 'live.failing', 'live.cause', 'live.unmanaged', 'live.foreign'))
 # Evaluated only during the session, so they disappear at the close without being fixed.
@@ -41,7 +42,8 @@ SESSION_ONLY = frozenset(('live.feed', 'live.stale', 'live.executor', 'live.reco
                           'live.foreign', 'live.other'))
 # One day's record. It is sent once that day, and its absence is not a recovery.
 ONCE = frozenset(('preflight', 'daily.review', 'daily.read', 'live.unsold', 'live.unseen', 'live.rebased',
-                  'live.lastday'))
+                  'live.lastday', 'live.cut'))
+CUT = ('live.lastday', 'live.cut')     # A day that ended before its close, told the next morning and the same evening.
 # Critical while real shares or orders are open, because nothing can sell them. Without any it can wait its turn.
 WHILE_HELD = frozenset(('live.feed', 'live.executor', 'health.calendar'))
 FEED_LOST = 'OCI 실시간 시세가 끊겼습니다. 시세가 돌아올 때까지 자동 매수와 매도를 하지 못합니다.'
@@ -390,8 +392,7 @@ def session_over(at):
 
 
 def settling(at):
-    """From the close until the executor's final check, two minutes later, is surely on record."""
-    return session_over(at) and not session_over(at-timedelta(minutes=3))
+    return session_over(at) and not session_over(at-SETTLED)
 
 
 def recovery(key, text, faults, at):
@@ -414,6 +415,20 @@ def recovery(key, text, faults, at):
             or key.startswith('live.') and 'live'+stock in faults and text != FEED_DOWN):
         return None
     return '[복구] 해결됨: '+text
+
+
+def worded(new):
+    """The lines of new faults. Stocks whose day was cut short alike share one line."""
+    lines = {}
+    for key, text in new.items():
+        name, mark = plain(key), '[장애] '
+        if name in ('preflight', 'daily.review'):
+            mark = ''
+        elif name == 'live.lastday':
+            mark = '[안내] '
+        stock, end, rest = text[1:].partition('] ') if name in CUT and text.startswith('[') else ('', '', text)
+        lines.setdefault((mark, name if end else key, rest), []).append(stock)
+    return [mark+(f"[{', '.join(names)}] " if names[0] else '')+rest for (mark, _, rest), names in lines.items()]
 
 
 def update(faults, at, sender=None, *, outcome=None):
@@ -473,8 +488,7 @@ def update(faults, at, sender=None, *, outcome=None):
                 # A recorded rate limit is an expected skip, not a failed delivery.
                 if not recovered:
                     continue
-            lines = [text if plain(k) in ('preflight', 'daily.review') else '[장애] '+text for k, text in new.items()]
-            lines += [gone[k] for k in recovered]
+            lines = worded(new)+[gone[k] for k in recovered]
             ok = deliver(state, at, 'critical' if urgent else 'fault', [*new, *recovered],
                          '\n'.join([title(at), *lines]), sender)
             if urgent:
@@ -903,12 +917,51 @@ def last_day(at, day, cfg=None):
     return {}
 
 
+def stop_told(at, until, closed, cfg=None):
+    """Whether the phone got a message during the session that this executor had stopped. Up to a minute after its last
+    record it can also be the recovery from an earlier stop."""
+    keys = {tag(key, cfg) for key in ('live.executor', 'live.stale')}
+    return any(d['delivered'] is True and keys & {*d['keys']}
+               and until+timedelta(minutes=1) <= datetime.fromisoformat(d['at']) < closed+SETTLED
+               for d in load()['deliveries'])
+
+
+def cut_short(at, close, cfg=None):
+    """Tell in the evening that nothing looked after the real shares from some time until the close of today."""
+    from tools import swing_live_ledger as ledger
+    root, day = folder_of(cfg), at.date().isoformat()
+
+    def clock():
+        return at
+    try:
+        closed = datetime.fromisoformat(f'{day}T{close}:00+09:00')
+        if at < closed+SETTLED:
+            return {}
+        status = read(root/day/'status.json')
+        until = datetime.fromisoformat(status['at']).astimezone(h.KST)
+        # One that could not start has its own alert.
+        if until >= closed or status['mode'] == ledger.PRACTICE or status.get('failing') is True or status.get('cause') in CAUSES:
+            return {}
+        for book in sorted(ledger.exposed(root, day, clock)):
+            last = ledger.previous(root, (at+timedelta(days=1)).date().isoformat(), book, clock)
+            if last.folder.name == day and (last.state.ended or last.state.halt):
+                continue
+            if stop_told(at, until, closed, cfg) or unit_state('prism-oci-live.service', 'ActiveState').get('ActiveState') == 'active':
+                break
+            return {'live.cut': f'오늘 실전 프로그램이 {until:%H:%M}까지만 돌았습니다. 그 뒤로는 손절과 매도 판단이 없었습니다. '
+                                '가진 주식은 다음 거래일 아침부터 이어서 관리합니다.'}
+    except Exception:
+        pass        # executor() reports a record that cannot be read
+    return {}
+
+
 def about(at, session, cfg, before=None):
     """The faults of one stock. With several stocks every text about one begins with its name."""
     now = at.strftime('%H:%M')
     try:
         found = executor(at, session['open'] <= now < session['close'], cfg)
         found.update(decision(at, now >= session['open'], cfg))
+        found.update(cut_short(at, session['close'], cfg))
         found.update(daily_review(at, cfg))
         found.update(last_day(at, before, cfg) if before else {})
     except Exception:
