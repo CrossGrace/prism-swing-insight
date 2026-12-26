@@ -13,7 +13,7 @@ const names={R5:'지금 실전 정책',R5F:'계산식 간격','R5F-MA200':'계�
   R6F:'R6 후보 · 계산식',R6A:'R6 후보 · AI 간격',
   R7F:'R7 후보 · 계산식','R7F-MA200':'R7 후보 · 계산식 · 200일 평균 위에서만',R7A:'R7 후보 · AI 간격'};
 
-const title=id=>names[id]?names[id]+' ('+id+')':id;
+export const title=id=>names[id]?names[id]+' ('+id+')':id;
 
 const nth=n=>({10:'열째',40:'마흔째'})[n]??n+'번째';
 // What the note of a policy means by "이긴 거래는 마흔째 거래일까지". An AI plan can also set the first day.
