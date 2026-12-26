@@ -86,6 +86,26 @@ def test_missing_decision_cannot_announce_go(sent):
     assert '실행 금지' in a.decision(AT, True)['preflight']
 
 
+@pytest.mark.parametrize('event,reason,at,told', [
+    (None, None, None, '실행 금지'),                                   # no such record
+    ('PREPARED', None, '08:46:02', '실행 금지'),                       # the approval is still the one of the morning
+    ('INVALIDATED', 'TOTAL_LOSS', '08:00:00', '실행 금지'),            # older than the verdict
+    ('INVALIDATED', 'TOTAL_LOSS', '10:00:00', '[승인]'),
+    ('INVALIDATED', None, '10:00:00', '[승인]'),
+    ('INVALIDATED', 'REVOKED', '10:00:00', None),                      # the user did it and was told at once
+    ('STANDING', None, '15:50:00', None)])
+def test_what_happened_to_the_approval_after_the_verdict(monkeypatch, event, reason, at, told):
+    from tools import swing_preflight
+    monkeypatch.setattr(swing_preflight, 'decision', lambda *_: 'NO_GO')
+    a.save(a.LIVE/DAY/'preflight.json', dict(date=DAY, at=DAY+'T08:46:20+09:00', decision='GO', checks=[]))
+    if event:
+        a.save(a.LIVE/'approval-status.json', dict(event=event, at=f'{DAY}T{at}+09:00', **(dict(reason=reason) if reason else {})))
+    said = a.decision(AT.replace(hour=16), True)
+    assert said == {} if told is None else told in said['preflight']
+    monkeypatch.setattr(swing_preflight, 'decision', lambda *_: 'GO')
+    assert '실행 가능' in a.decision(AT, True)['preflight']
+
+
 def test_a_planned_day_without_buying_is_not_told_as_a_fault(monkeypatch):
     from tools import swing_preflight
     day = '2026-12-29'

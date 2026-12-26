@@ -15,7 +15,7 @@ from tests.test_swing_live_r5 import r5_market  # noqa: F401
 from tests.test_swing_live_r6 import account, sales  # noqa: F401
 from tests.test_swing_live_r7 import remembered  # noqa: F401
 from tests.test_swing_live_share import FILES, PRICE
-from tools import swing_live_approval as approval, swing_live_executor as live
+from tools import swing_alert as alert, swing_live_approval as approval, swing_live_executor as live
 from tools.swing_live_ledger import control
 from tools.swing_preflight import h
 
@@ -78,6 +78,13 @@ def thursday(account, *prices, close=PRICE):
     return ex
 
 
+def phone(account):
+    """What the alarm of this minute sends about the check of the morning."""
+    now, sent = account.market.now, []
+    assert alert.update(alert.decision(now, True), now, lambda text: not sent.append(text))
+    return '\n'.join(sent)
+
+
 # From the approval to the next morning
 
 @pytest.mark.parametrize('at', ['2026-12-26T14:00:00', '2026-12-27T09:30:00', '2026-12-25T10:00:00', '2026-12-24T15:45:00', '2026-12-28T00:10:00'])
@@ -121,6 +128,20 @@ def test_the_evening_keeps_the_files_of_the_day(ahead):
     used, checked, ex = morning(ahead, MONDAY, 180000)
     assert (used, checked['decision'], missed(checked)) == ('r7', 'GO', {})
     assert control(ex.folder/'arm.json')['qty'] == ex.s.qty == held and not sales(ex)
+
+
+@pytest.mark.parametrize('policy,share', [('r5', 50), ('r5', 100), ('r6', 50)])
+def test_the_phone_does_not_call_it_a_failed_check(ahead, policy, share):
+    """The amount of the day belongs to the old approval. The day is over, and the command has already told the phone."""
+    thursday(ahead)
+    assert '실행 가능' in phone(ahead)
+    approve(ahead, '2026-12-24T15:50:00', policy, share)
+    assert not phone(ahead)
+    move(ahead, '2026-12-24T18:00:00')
+    approval.revoke(ahead.market.cfg, ahead.market.clock, ask=lambda _: '010060 승인 해제')
+    assert not phone(ahead)
+    approve(ahead, '2026-12-24T18:30:00', policy, share)
+    assert not phone(ahead)
 
 
 def test_an_order_that_is_still_open_is_refused(ahead):
@@ -199,10 +220,13 @@ def test_kill_and_revocation(ahead):
 def test_after_the_total_limit(ahead, capsys):
     _, _, ex = morning(ahead, THURSDAY, PRICE, approve='r5')
     trade(ahead, ex, PRICE, 178800)
+    assert '실행 가능' in phone(ahead)
     ex.cfg = replace(ex.cfg, total_loss_pct=2)      # one purchase is too small for the limit of 10 %
     low = next(p for p in range(178000, 90000, -100) if ex.s.worth(p) <= -200_000)
     trade(ahead, ex, low, low, low)
     assert 'TOTAL' in ex.s.hits and not ex.s.qty
+    said = phone(ahead)         # not that a check has failed, but what it means
+    assert '[승인]' in said and '새로 승인' in said and '실행 금지' not in said and not phone(ahead)
     ahead.close(ex, low)
     refused(ahead, '승인하지 않았습니다.', '2026-12-26T10:00:00', policy='r7')       # not the phrase after a limit
     capsys.readouterr()
