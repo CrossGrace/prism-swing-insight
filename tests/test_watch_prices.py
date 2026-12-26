@@ -164,6 +164,83 @@ def test_calendar_overlap_and_special_hours(store):
         w.watch_calendar.extend(cfg,rows)
 
 
+@pytest.fixture
+def stored():
+    """Weekdays from 2026-12-14 to 2027-01-08. New Year is closed and 1/4 opens late. The numbers start at 7."""
+    from datetime import date, timedelta
+    days = [(date(2026,12,14)+timedelta(days=i)) for i in range(26)]
+    days = [d.isoformat() for d in days if d.weekday()<5 and d!=date(2027,1,1)]
+    late = '2027-01-04'
+    return dict(source='KRX.test', revision='watch.test', watch_prices=1, symbols=[OCI, SL], other='kept',
+                coverage={'from':'2026-12-14','to':'2027-01-08'},
+                continuous={late: dict(start=late+'T10:00:00+09:00',end=late+'T15:20:00+09:00')},
+                sessions=[dict(date=d, sequence=7+i, open='10:00' if d==late else '09:00', close='15:30')
+                          for i,d in enumerate(days)])
+
+
+def change(day, opened, after='watch.test'):
+    return dict(date=day, opened=opened, first=T, after=after)
+
+
+@pytest.mark.parametrize('day,opened', [
+    ('2026-12-14',False), ('2027-01-08',False), ('2026-12-24',False), ('2027-01-01',True)])
+def test_a_stored_day_is_closed_or_opened(stored, day, opened):
+    before = w.encode(stored)
+    config = w.watch_calendar.correct(stored, change(day, opened))
+    cal = w.watch_calendar.SessionCalendar(config)
+    days = {s['date'] for s in stored['sessions']}
+    assert {s.date for s in cal.sessions} == (days|{day} if opened else days-{day})
+    assert [s.sequence for s in cal.sessions] == list(range(7, 7+len(cal.sessions)))
+    assert not opened or (cal.session(day).open, cal.session(day).close) == ('09:00','15:30')
+    assert cal.session('2027-01-04').open == '10:00' and w.encode(stored) == before
+    assert {k:v for k,v in config.items() if k not in ('sessions','revision')} == {
+        k:v for k,v in stored.items() if k not in ('sessions','revision')}
+    assert config['revision'] == 'watch.'+w.digest(['watch.test', change(day, opened)])
+    back = w.watch_calendar.correct(config, change(day, not opened, config['revision']))
+    assert back['sessions'] == stored['sessions'] and back['revision'] not in (stored['revision'], config['revision'])
+
+
+@pytest.mark.parametrize('page,code', [
+    (change('2026-12-13',False),'COVERAGE'), (change('2027-01-11',False),'COVERAGE'),
+    (change('2026-12-24',True),'UNCHANGED'), (change('2027-01-01',False),'UNCHANGED'),
+    (change('2026-12-26',True),'WEEKEND'), (change('2026-12-27',True),'WEEKEND'),
+    (change('2027-01-04',False),'SPECIAL'), (dict(change('2026-12-24',False),more=1),'PAGE'),
+    (dict(date='2026-12-24',opened=False,first=T),'PAGE'), (change('2026-12-24',0),'PAGE')])
+def test_a_correction_refuses(stored, page, code):
+    with pytest.raises(w.Fault,match=code):
+        w.watch_calendar.correct(stored, page)
+
+
+def test_a_day_with_other_hours_is_not_corrected(stored, monkeypatch):
+    row = next(s for s in stored['sessions'] if s['date']=='2026-12-24')
+    row['close'] = '12:00'                                      # not in SPECIAL and without a phase of its own
+    with pytest.raises(w.Fault,match='SPECIAL'):
+        w.watch_calendar.correct(stored, change('2026-12-24',False))
+    del stored['continuous']['2027-01-04']
+    with pytest.raises(w.Fault,match='SPECIAL'):
+        w.watch_calendar.correct(stored, change('2027-01-04',False))
+    monkeypatch.setattr(w.watch_calendar,'SPECIAL',{})
+    stored['continuous']['2026-12-31'] = dict(start='2026-12-31T09:00:00+09:00',end='2026-12-31T15:20:00+09:00')
+    with pytest.raises(w.Fault,match='SPECIAL'):
+        w.watch_calendar.correct(stored, change('2026-12-31',False))
+
+
+def test_an_extension_over_a_corrected_day(stored):
+    from datetime import date, timedelta
+    step = w.watch_calendar.step
+    rows = [dict(bass_dt=(date(2027,1,5)+timedelta(days=i)).strftime('%Y%m%d'),
+                 opnd_yn='Y' if i in (0,1,3,6,7) else 'N') for i in range(8)]       # Thursday 1/7 is closed now
+    with pytest.raises(w.Fault,match='CONFLICT'):
+        step(stored, rows)
+    closed = step(stored, change('2027-01-07',False))
+    longer = step(closed, rows)
+    cal = w.watch_calendar.SessionCalendar(longer)
+    assert cal.last=='2027-01-12' and not cal.session('2027-01-07') and cal.session('2027-01-12')
+    again = step(longer, change('2027-01-11',False,longer['revision']))
+    assert [s['sequence'] for s in again['sessions']] == list(range(7, 7+len(again['sessions'])))
+    assert again['coverage']['to']=='2027-01-12' and again['sessions'][-1]['date']=='2027-01-12'
+
+
 def test_local_reader_only_registered_receipts(store):
     from http.client import HTTPConnection
     from threading import Thread

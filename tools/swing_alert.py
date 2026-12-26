@@ -796,18 +796,42 @@ def unit_label(name):
 
 
 def opening(at):
-    """Days ahead that the exchange opens or closes now, unlike the saved calendar. Written by tools/watch_calendar.py."""
+    """Days that the exchange opens or closes now, unlike the saved calendar, and that tools/watch_calendar.py leaves to a person."""
     try:
-        data = read(h.watch.HOME/'calendar-check.json')
-        old = at-datetime.fromisoformat(data['at']) > timedelta(days=5)
+        data, today = read(h.watch.HOME/'calendar-check.json'), at.date().isoformat()
+        looked = datetime.fromisoformat(data['at'])
+        old = at-looked > timedelta(days=5)
+        # A day that had passed when it was looked at stays a problem. Records of the old version have no `first`.
         days = [f"{int(r['date'][5:7])}/{int(r['date'][8:])} {'개장' if r['now'] else '휴장'}으로 바뀜"
-                for r in data['changed'] if r['date'] >= at.date().isoformat()]
+                for r in data['changed'] if (r.get('stuck') or 'first' not in r)
+                and (r['date'] >= today or r['date'] < looked.astimezone(at.tzinfo).date().isoformat())]
     except (OSError, ValueError, KeyError, TypeError):
         return {}
     more = f' 외 {len(days)-3}일' if len(days) > 3 else ''
-    lines = [f"거래소 개장일이 저장한 달력과 다릅니다({', '.join(days[:3])}{more}). 그날이 오기 전에 달력을 고쳐야 합니다."]*bool(days)
+    lines = [f"거래소 개장일이 저장한 달력과 다릅니다({', '.join(days[:3])}{more}). "
+             '스스로 고칠 수 없는 경우라 달력을 직접 고쳐야 합니다.']*bool(days)
     lines += ['거래소 개장일을 닷새 넘게 다시 확인하지 못했습니다.']*old
     return {'health.opening': ' '.join(lines)} if lines else {}
+
+
+def corrected_days(at):
+    """A line about each opening day that was corrected today. A reminder, not a fault."""
+    lines = []
+    try:
+        for r in read(h.watch.HOME/'calendar-check.json')['corrected']:
+            when = datetime.fromisoformat(r['at']).astimezone(at.tzinfo).date()
+            day, opened = date.fromisoformat(r['date']), r['opened']
+            if when != at.date():
+                continue
+            name = f'{day.month}/{day.day}'
+            if day < when:
+                lines.append(f"{name}에 거래소가 {'연' if opened else '쉰'} 것을 확인해 저장한 개장일을 고쳤습니다.")
+            else:
+                lines.append(f"거래소가 {name}을 {'여는' if opened else '쉬는'} 날로 바꿔 저장한 개장일을 고쳤습니다. "
+                             +('그날도 매매합니다.' if opened else '그날은 매매하지 않습니다.'))
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return lines
 
 
 def cause(row):
