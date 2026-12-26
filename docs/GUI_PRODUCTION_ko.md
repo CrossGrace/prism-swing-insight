@@ -48,10 +48,11 @@
 - 사설 프록시의 허용 주소에 이 다섯 파일이 있어야 합니다. `report.css`는 이 화면을 열 때만 받고, 나머지는 다른 화면 파일처럼 첫 화면 뒤에 받습니다.
 - 숫자나 글을 고칠 때는 두 파일의 기준일(`asOf`)을 함께 고칩니다. 화면 검사는 `node --test tests/gui-policy-report.test.mjs tests/gui-report-charts.test.mjs`입니다.
 
-### 모의고사 성적표 · 2026-12-26
+### 모의고사 성적표 · 2026-12-27
 
 - 주소는 `/#/policy-exams`이고 연구 화면 맨 위의 '모의고사 성적표'에서 들어갑니다. 메뉴에서는 연구가 켜집니다. 승인 상태(`snapshot?view=live-status`)와 세 종목의 `policy-lab`을 GET으로 읽으며, 읽지 못해도 과거 시험의 성적은 보입니다.
-- 화면은 `/gui/exam-view.mjs`, 숫자는 `/gui/exam-data.mjs`, 모양은 `/gui/report.css`의 `ex-` 부분입니다. 숫자는 연구 N1226-9와 N1226-10의 `rows.json`에서 프로그램으로 옮겼으므로 손으로 고치지 않습니다.
+- 화면은 `/gui/exam-view.mjs`, 숫자는 `/gui/exam-data.mjs`, 모양은 `/gui/report.css`의 `ex-` 부분입니다. 숫자는 연구 N1226-9, N1226-10(2021~2026년)과 N1226-12·13·14·16(2008~2019년)의 `rows.json`에서 프로그램으로 옮겼으므로 손으로 고치지 않습니다.
+- 맨 위의 '처음 보는 해로 치른 시험'에는 2008~2019년에 R7이 다른 방식보다 나았는지, 방식마다 1년에 벌었는지를 95% 범위와 함께 그린 그림 셋과, 두 종목에 절반씩 나누었을 때의 성적표가 있습니다. '과거 시험 성적표'의 다섯째 묶음도 같은 해입니다.
 - 사설 프록시의 허용 주소에 `/gui/exam-view.mjs`와 `/gui/exam-data.mjs`가 있어야 합니다. 빠지면 이 화면만 열리지 않습니다.
 - 화면 검사는 `node --test tests/gui-policy-exams.test.mjs`입니다.
 
