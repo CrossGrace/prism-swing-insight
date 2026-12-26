@@ -29,7 +29,7 @@ from tools import pointb_local, swing_live_r5, swing_live_r6, swing_live_r7
 from tools.pointb_local import save
 from tools.swing_live_approval import (SHARES, STANDING, active_since, approve, interactive, invalidate, killed, private, publish_authority,
                                        revoke, rules, share_of, standing)
-from tools.swing_live_broker import NotSubmitted, PracticeBroker
+from tools.swing_live_broker import VALUE_REASONS, NotSubmitted, PracticeBroker, held_back
 from tools.swing_live_ledger import (BUY, LIVE, PRACTICE, SELL, Ledger, State, Stopped, apply, books, control, exposed,
                                      finished_trial, previous, read_lines)
 from tools.swing_live_policy import ONE_SHARE, R4, Config, engine, minutes, stored_decision
@@ -68,7 +68,6 @@ UNCLEAR_LIMIT = 60              # seconds of contradicting records before a halt
 # Not a contradiction: the broker does not show an order of ours, or has not released all shares yet. Nothing is sent
 # meanwhile, the user is told, and it goes on by itself as soon as the records are complete.
 WAITS = {'ORDER_UNSEEN', 'LOCKED'}
-VALUE_REASONS = ('KIS_TRANSPORT_FAILED', 'KIS_INVALID_JSON_RESPONSE', 'KIS_INVALID_RESPONSE_SHAPE', 'pagination')
 
 
 def seconds(now, then):
@@ -443,6 +442,10 @@ class Executor:
         if self.notes.get('blocked') != data:
             self.notes['blocked'] = data
             print(self.day, self.mode, 'WAITING', reason, flush=True)
+
+    def held_back(self, side, word):
+        """Say in the output why no order was sent. The ledger keeps its format, so that older versions can read it."""
+        print(self.day, self.mode, 'HELD_BACK', side, word, flush=True)
 
     def halt(self, reason):
         if self.s.session and not self.s.halt:
@@ -1185,9 +1188,11 @@ class Executor:
             funds = self.broker.funds() if limit is None else self.broker.funds(limit)
             out = engine('capital', ticker=self.cfg.ticker, funds=funds)
             self.lower = funds.get('lower') or self.lower
-        except Exception:
+        except Exception as exc:
+            self.held_back(BUY, held_back(exc))
             return None
         if out['blocked']:
+            self.held_back(BUY, out['blocked'])
             return None
         if limit is not None and qty > funds['maxQty']:
             # A known broker cap must not produce a stream of unsent intents.
@@ -1285,7 +1290,7 @@ class Executor:
         self.ledger.log('intent', id=order, side=side, stage=stage, limit=limit, qty=qty, reason=reason, plan=s.plans)
         try:
             ref = self.broker.submit(side, limit, qty)
-        except NotSubmitted:
+        except NotSubmitted as exc:
             # No POST. Reconcile the account and re-evaluate the guards before another intent.
             self.ledger.log('closed', id=order, state='not_submitted', reason='PRE_SEND_GUARD')
             self.ok, self.checked = None, None
@@ -1293,6 +1298,7 @@ class Executor:
                 self.unknown_since = self.clock()
             # A sell waits for that clean check only. Nothing was sent, so it cannot use up the rejections.
             self.after[side] = self.clock()+timedelta(seconds=10 if side == BUY else 0)
+            self.held_back(side, exc)
             return False
         except h.BrokerRejected as exc:
             self.ledger.log('closed', id=order, state='rejected', brokerCode=exc.code)

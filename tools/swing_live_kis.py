@@ -11,7 +11,7 @@ from time import monotonic
 from urllib.request import Request
 
 from tools import swing_health as h, swing_penny_check as penny
-from tools.swing_live_broker import NotSubmitted
+from tools.swing_live_broker import NotSubmitted, held_back
 from tools.swing_live_symbols import NAMES
 from tools.swing_equity import inspect_equity, settlement_matches
 from tools.swing_penny_check import check, request
@@ -316,7 +316,7 @@ class KisBroker:
         try:
             self._validate(side, limit, qty)
         except Exception as exc:
-            raise NotSubmitted(type(exc).__name__) from None
+            raise NotSubmitted(held_back(exc)) from None
         return self._post('order-cash', 'TTTC0012U' if side == 'buy' else 'TTTC0011U',
                           PDNO=self.ticker, SLL_TYPE='' if side == 'buy' else '01',
                           ORD_QTY=str(qty), ORD_UNPR=str(limit))
@@ -355,7 +355,7 @@ class KisBroker:
         try:
             req = self._prepare(api, tr, fields)
         except Exception as exc:
-            raise NotSubmitted(type(exc).__name__) from None
+            raise NotSubmitted(held_back(exc)) from None
         # Any exception from here on, including malformed acknowledgements, is ambiguous.
         result = request(api, self._api.client._get_json, req)
         if result.get('rt_cd') == '1' and h.broker_code(result.get('msg_cd')) != 'UNKNOWN':

@@ -8,6 +8,7 @@ from mi_service.store import digest
 from tools import swing_health as h, swing_live_approval as approval, swing_live_executor as live, swing_live_symbols as symbols
 from tools.swing_equity import inspect_equity
 from tools.swing_live_policy import Config
+from test_swing_live_many import two, world  # noqa: F401
 
 OCI, SL, SAM = '010060', '005850', '005930'
 DAY = '2026-12-23'
@@ -105,3 +106,59 @@ def test_the_trials_are_read_in_the_folder_of_oci(tmp_path, monkeypatch):
     root = tmp_path/'prism-live-oci'
     now = datetime.fromisoformat(DAY+'T10:00:00+09:00')
     assert live.system_ready(now, symbols.config(SL, root).root, 'r5') is None and read == [root/'system-ready.json']
+
+
+@pytest.fixture
+def gaps(world, monkeypatch):  # noqa: F811
+    """Shares are held, and the total of the account differs from the balance by these amounts, one per inquiry."""
+    two(world)
+    world.held[SAM] = 3
+    left, ask = [], h.kis
+
+    def kis(client, api, tr, params):
+        body = ask(client, api, tr, params)
+        if tr == 'CTRP6548R' and left:
+            gap = left[0] if len(left) == 1 else left.pop(0)
+            body['output2']['tot_asst_amt'] = str(int(body['output2']['tot_asst_amt'])+gap)
+        return body
+    monkeypatch.setattr(h, 'kis', kis)
+    return left
+
+
+def held_back(capsys):
+    return [line for line in capsys.readouterr().out.splitlines() if 'HELD_BACK' in line]
+
+
+def test_a_buy_goes_out_at_once_when_only_a_tick_moved(world, gaps, capsys):  # noqa: F811
+    gaps.append(3*100)
+    world.at('09:00:00')
+    world.run()
+    for ticker in (OCI, SL):
+        orders = world.buys(ticker)
+        assert len(orders) == 6 and all(o.state == 'accepted' for o in orders)
+        # One order per pass of two seconds, as without any gap.
+        assert [at.strftime('%H:%M:%S') for _, t, at in world.sent if t == ticker] == [f'09:00:{n:02}' for n in range(0, 12, 2)]
+    assert not held_back(capsys)
+
+
+def test_a_gap_nobody_explains_holds_the_buy_back_and_says_so(world, gaps, capsys):  # noqa: F811
+    gaps.append(3*100+1)
+    world.at('09:00:00')
+    world.at('09:01:00', gaps.clear)
+    world.at('09:02:00')
+    world.run()
+    assert {at.strftime('%H:%M') for *_, at in world.sent} == {'09:01'} and len(world.buys(OCI)) == len(world.buys(SL)) == 6
+    lines = held_back(capsys)
+    assert len(lines) > 2 and set(lines) == {f'{DAY} LIVE HELD_BACK buy settlement'}
+
+
+def test_a_buy_stopped_right_before_it_is_sent_says_why(world, gaps, capsys):  # noqa: F811
+    gaps.extend((0, 0, 1, 0))       # the ladder, the order and the last check of the first stock
+    world.at('09:00:00')
+    world.at('09:01:00')
+    world.run()
+    assert held_back(capsys) == [f'{DAY} LIVE HELD_BACK buy settlement']
+    first, *others = world.buys(OCI)
+    assert first.state == 'not_submitted' and len(others) == 6 and all(o.state == 'accepted' for o in others)
+    closed, = [e for e in world.book(OCI).events if e.get('reason') == 'PRE_SEND_GUARD']
+    assert set(closed) == {'type', 'at', 'seq', 'book', 'id', 'state', 'reason'}       # the ledger keeps its format
