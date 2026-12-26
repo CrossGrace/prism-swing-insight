@@ -5,7 +5,7 @@ one message per new fault, a recovery message, an hourly limit and a record of c
 """
 import argparse
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 import fcntl
 from importlib.util import find_spec
 import json
@@ -68,6 +68,10 @@ REASONS = {
     'timeout': '응답이 늦습니다', 'offline': '연결하지 못했습니다', 'invalid': '응답이 올바르지 않습니다',
     'service': '중지된 항목이 있습니다', 'missing': '작업이 실패했습니다', 'identity': '다른 종목이 응답했습니다',
     'integrity': 'DB 검사를 통과하지 못했습니다', 'backup': '백업 검증에 실패했습니다', 'schedule': '예약이 꺼져 있습니다'}
+# The broker grants the use of its API for one year. A renewal gives a new key.
+KEY_REFUSED = ('증권사가 API 키를 받지 않았습니다. 이용 기간(1년)이 끝났거나 키를 새로 받으셨을 수 있습니다. '
+               '그대로 두면 조회와 주문, 가진 주식의 손절이 되지 않습니다. 증권사 앱에서 보유와 주문을 직접 확인하십시오')
+SERVICE_END = Path.home()/'.config/prism-kis/service-end'      # the last day of that year, e.g. 2027-12-17
 
 
 CHECK_NAMES = {
@@ -804,6 +808,35 @@ def opening(at):
     return {'health.opening': ' '.join(lines)} if lines else {}
 
 
+def cause(row):
+    """The reason of a failed check in words."""
+    # EGW00133 and EGW00201 are limits of the broker that pass by themselves. Without a code a firewall may have answered.
+    if ((row.get('httpStatus') in (401, 403) or row.get('failureKind') == 'REJECTED')
+            and row.get('brokerCode', 'UNKNOWN') not in ('EGW00133', 'EGW00201', 'UNKNOWN')):
+        return KEY_REFUSED
+    return REASONS.get(row['reason'], '확인이 필요합니다')
+
+
+def service_year(at):
+    """A line about the end of the broker's API year: weekly in its last 30 days, daily in the last 7 and after it.
+
+    Without a recorded day nothing is said.
+    """
+    try:
+        end = date.fromisoformat(SERVICE_END.read_text().strip())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return '한국투자증권 API 이용 기간의 기록을 읽지 못했습니다.'
+    left, day = (end-at.date()).days, f'{end.month}/{end.day}'
+    if left < 0:
+        return f'한국투자증권 API 이용 기간이 {day}에 끝난 것으로 적혀 있습니다. 연장하셨으면 새 날짜를 적어야 합니다.'
+    if left > 30 or left > 7 and at.weekday():
+        return None
+    return (f"한국투자증권 API 이용 기간이 {f'{left}일 남았습니다({day}까지)' if left else '오늘 끝납니다'}. "
+            '끝나면 조회와 주문, 손절이 모두 멈춥니다. 연장하면 키가 바뀌므로 장이 끝난 뒤에 하십시오.')
+
+
 def health(at):
     try:
         data = read(h.HOME/'latest.json')
@@ -813,7 +846,7 @@ def health(at):
         # The 08:30 check supersedes 08:05. Practice penny quotes and the NXT sample are not faults.
         skip = {*h.PENNY, 'nxt', 'firstNxt', *(first for first, later in (('firstAuth', 'auth'),
                 ('firstBalance', 'account')) if rows.get(later, {}).get('state') == 'ok')}
-        found = {'health.'+k: f"{LABELS.get(k, '기타 점검')}: {REASONS.get(r['reason'], '확인이 필요합니다')}."
+        found = {'health.'+k: f"{LABELS.get(k, '기타 점검')}: {cause(r)}."
                 for k, r in rows.items() if r['state'] == 'error' and k not in skip}
         if 'health.services' in found:
             values = rows['services'].get('values', {})

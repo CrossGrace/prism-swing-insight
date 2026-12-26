@@ -403,8 +403,10 @@ def main(job):
         faults = swing_alert.faults(now)
         stocks = swing_alert.stocks(now)       # [None] for OCI alone
         through = swing_events.review_due(store.cal.sessions, session['date'], [cfg.ticker for cfg in stocks if cfg])
-        if through:
-            faults['events'] = '신규 매수 제한 일정을 갱신하십시오. 검토 기한 '+through
+        notes = ['신규 매수 제한 일정을 갱신하십시오. 검토 기한 '+through] if through else []
+        notes += filter(None, [swing_alert.service_year(now)])
+        if notes:
+            faults['events'] = '\n[안내] '.join(notes)
         intraday = now < window('feed', now, session)[1]
         if intraday and now >= start+timedelta(minutes=1) and not active('feed'):
             faults['live.feed'] = swing_alert.FEED_DOWN if stocks[0] else swing_alert.FEED_LOST
