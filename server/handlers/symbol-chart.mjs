@@ -6,7 +6,7 @@ import {locate,newest} from '../../tools/db1_locate.mjs';
 import {liveDays} from './live-days.mjs';
 import {lastChange,registry,savedPrices} from './watch-summary.mjs';
 import {paperState} from './selected-paper.mjs';
-import {TICKER as LIVE_TICKER,liveRun} from './live-run.mjs';
+import {TICKER as LIVE_TICKER,liveRoot,liveRun,ownFolder} from './live-run.mjs';
 import {heldPlan,planOf,todayPlan} from './r5-plan.mjs';
 import {doneBuying,roundTrips,tripStats} from '../../dashboard/swing/gui/model.mjs';
 
@@ -163,11 +163,15 @@ export async function liveRecord(root,today) {
 }
 
 // Account figures go only to the owner: the same rule as the live status page. Prices of the plan are policy.
-async function live(env,trusted,now) {
-  const root=env.PRISM_LIVE_OCI_ROOT;
+async function live(env,trusted,now,ticker) {
+  const root=liveRoot(env,ticker);
+  if(ticker!==LIVE_TICKER) {
+    const own=root?await ownFolder(root):null;
+    if(!own) return own===null?null:{state:'invalid'};
+  }
   if(!root) return {state:'unconfigured'};
-  const run=await liveRun(env,now), s=run.status.state==='ok'?run.status:null, held=s?.position.held===true;
-  const none=()=>null, plan=planOf(s?.date===run.today?s.policy:run.next??null,await todayPlan(join(dirname(root),'prism-r5'),LIVE_TICKER,run.today,now,none));
+  const run=await liveRun(env,now,ticker!==LIVE_TICKER,null,ticker), s=run.status.state==='ok'?run.status:null, held=s?.position.held===true;
+  const none=()=>null, plan=planOf(s?.date===run.today?s.policy:run.next??null,await todayPlan(join(dirname(root),'prism-r5'),ticker,run.today,now,none));
   // A position keeps the plan of the day it was opened.
   const kept=trusted && held && ['r5','r6','r7'].includes(s.policy)?await heldPlan(root,run.today):null;
   const using=kept?.state==='ok'?{...kept,held:true}:plan.state==='ok'?plan:null;
@@ -212,7 +216,7 @@ export async function symbolChart(root,query,{env=process.env,trusted=false,now=
   if(!paper) missing.push({part:'paper',reason:'EMPTY'});
   const bars=(daily?.rows??[]).slice(-2).reverse().map(row=>({day:row[0],close:row[4]}));
   const last=bars.length?await lastChange(root,ticker,(await savedPrices(root,item).catch(()=>null))?.daily,bars):null;
-  const own=ticker===LIVE_TICKER?await live(env,trusted,now).catch(()=>({state:'invalid'})):null;
+  const own=await live(env,trusted,now,ticker).catch(()=>({state:'invalid'}));
   return {status:200,body:{...item,daily,last,minutesFrom,paper:paper && {policy:paper.policy,revision:paper.revision,
     items:paper.items.filter(row=>row.book || row.policy===paper.policy)},live:own,missing}};
 }

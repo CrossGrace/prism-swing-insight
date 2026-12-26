@@ -4,6 +4,7 @@ export class Element {
     Object.assign(this,{tag,children:[],style:{},dataset:{},attrs:{},classList:{add(){}},isConnected:true,open:false,hidden:false,className:''});
   }
   append(...items) { this.children.push(...items.map(x=>typeof x==='string'?Object.assign(new Element('#text'),{text:x}):x)); }
+  prepend(item) { this.children=[item,...this.children.filter(x=>x!==item)]; }
   replaceChildren(...items) { this.children=[]; this.text=''; this.append(...items); }
   remove() { this.removed=true; }
   set textContent(v) { this.replaceChildren(); this.text=String(v); }

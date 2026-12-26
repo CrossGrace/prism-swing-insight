@@ -347,7 +347,7 @@ export function tradingDay(run,today) {
 
 // The running collector knows the hours of today best. Before it starts the saved exchange calendar tells them.
 const earlier=(clock,minutes)=>new Date(Date.parse('1970-01-01T'+clock+'Z')-minutes*60000).toISOString().slice(11,16);
-function hoursOf(run,day) {
+export function hoursOf(run,day) {
   const own=run?.feed?.session?.date===day?run.feed.session:calendarOf(run,day);
   const open=own?.open??'09:00', close=own?.close??'15:30';
   return {open,close,auction:own?.continuousEnd??earlier(close,10)};
@@ -417,7 +417,8 @@ const orderStates={INTENT:'전송 결과 확인 중',CANCELLING:'취소 확인 �
 
 // Everything the phone needs to answer: is real trading on, what is held, what could be lost,
 // and is it current. An unknown, old or contradictory record never becomes 0 or a normal state.
-export function liveView(run,now) {
+// `total`: the result of all stocks that share the total loss limit, for the card of one of them.
+export function liveView(run,now,total=null) {
   const s=run?.status?.state==='ok'?run.status:null;
   const today=kstTime(now).day;
   const hours=hoursOf(run,today), time=clock=>Date.parse(today+'T'+clock+':00+09:00');
@@ -555,6 +556,10 @@ export function liveView(run,now) {
   for(const [key,label,result] of [['day','하루 손실 한도','여기에 닿으면 그날은 새로 사지 않습니다.'],['total','누적 손실 한도','여기에 닿으면 가진 주식을 모두 파는 주문을 내고 멈춥니다.']]) {
     // The cumulative limit is based on the first approved capital, not today's cap.
     const saved=limits[key+'Loss'];
+    if(key==='total' && total) {
+      view.limits.push(sharedLimit(total,prefix+label));
+      continue;
+    }
     const limit=saved>0 && (key==='total' || s.capitalCap && Math.abs(saved-s.capitalCap*.05)<1)?saved:null;
     const used=pnl[key]===null?null:Math.max(0,-pnl[key]);
     const left=limit===null || used===null?null:Math.max(0,limit-used);
@@ -606,6 +611,37 @@ export function liveView(run,now) {
   return view;
 }
 
+const several=total=>({2:'두',3:'세'})[total.tickers.length]+' 종목';
+function sharedLimit({complete,sum,limit,...total},label) {
+  const all=several(total), result='여기에 닿으면 모든 종목의 주식을 파는 주문을 내고 멈춥니다.';
+  if(!complete) return {label,ratio:null,tone:'wait',value:'확인 중',text:'한도 '+money(limit)+' · '+all+'의 합계를 확인하는 중입니다.',result};
+  const used=Math.max(0,-sum), ratio=Math.min(1,used/limit);
+  return {label,left:money(Math.max(0,limit-used)),ratio,tone:ratio>=1?'bad':ratio>=.7?'warn':'',
+    value:used===0?money(limit):money(Math.max(0,limit-used))+' 남음',
+    text:all+' 합계 '+change(sum)+' · 한도 '+money(limit)+' ·',result};
+}
+
+// The limit is a tenth of the shared base (total_loss_pct in tools/swing_live_policy.py), so it also gives the percent.
+export function totalText(total) {
+  const name=several(total)+' 합계', left=total.left.length?' (정리한 '+total.left.join(', ')+' 포함)':'';
+  const percent=Math.round(100*total.sum/total.limit)/10+0, one=n=>n.toFixed(1);
+  const result=(percent>0?' +':' ')+one(percent)+'% · 누적 한도 -10%';
+  return name+(total.hit?'가 누적 한도 -10%에 닿았습니다':!total.complete?'를 확인하는 중입니다':
+    total.sum<=-total.limit?result+'에 닿았습니다':result+'까지 '+one(10+percent)+'%p')+left;
+}
+
+// One stock on its button: a word, the result of the day, and whether it needs a look while another one is open.
+export function stockBadge(run,now) {
+  const v=liveView(run,now), s=run?.status?.state==='ok'?run.status:null, day=v.tiles.find(t=>/(오늘|\d) 손익$/.test(t.label));
+  const order=!!s && !run.restricted && (!v.orders || v.orders.some(o=>o.tone==='bad'));
+  // A price that is a minute old asks for nothing, so not every colour of the card counts here.
+  const word=v.halt?modes.HALTED:s?.lastReconcile?.ok===false?'잔고 불일치':order?'주문 확인 필요':v.hit?'손실 한도 도달':
+    v.mode.key==='UNKNOWN' || v.stop || (v.todo?v.todo.tone==='bad':v.warnings.length)?'확인 필요':v.preflight.tone==='bad'?'점검 미통과':'';
+  const calm=s?.position?.held?'보유 중':['CLOSED','WAITING'].includes(v.mode.key) || run.endedAt?v.mode.label:
+    s?.mode==='DRY_RUN'?modes.DRY_RUN:s?.buyBlocks?.includes('MA200')?'200일 평균 아래':run.restricted?'운용 중':doneBuying(s)?'매수 쉼':'주문 대기';
+  return {word:word||calm,tone:v.halt?'bad':word?'warn':s?.position?.held?'held':'',day:day && day.label+' '+(v.stale?'확인 중':day.value),dayTone:v.stale?'':day?.tone};
+}
+
 // Why the last share went. An empty position alone explains nothing.
 const soldWhy={TARGET:'목표 가격에 닿아',STOP:'손절 가격에 닿아',EMERGENCY_STOP:'비상 손절 가격에 닿아',TIME:'보유 기한이 끝나',TOTAL_LOSS:'누적 손실 한도에 닿아'};
 const soldText=({at,reason},now)=>stampText(at,now).split(' · ')[0]+' '+(reason==='MANUAL'?'직접 파신 주식을 기록에 맞췄습니다.':
@@ -624,6 +660,7 @@ const buyStops={
   PNL_UNKNOWN:['이전 거래일까지의 손익을 확인하지 못했습니다.','PC에서 지난 거래 기록을 확인하십시오.'],
   MISSING:['새 매수가 열려 있는지 기록이 없어 확인하지 못했습니다.','PC에서 주문 프로그램의 상태를 확인하십시오.'],
   UNKNOWN:['매수를 멈춘 이유 중에 이 화면이 모르는 것이 있습니다.','PC에서 주문 프로그램의 상태를 확인하십시오.'],
+  OTHER_RECORD:['다른 종목의 거래 기록을 읽지 못해 새로 사지 않습니다. 가진 것을 파는 일은 그대로 합니다.','PC에서 다른 종목의 거래 기록을 확인하십시오.'],
   REBASED:['오늘 거래소 기준가가 어제 종가와 크게 다릅니다(증자·분할 가능). 새로 사지 않습니다.'],
   REVIEWED:['정지를 확인하고 푼 날이라 오늘은 새로 사지 않습니다.'],
   DATE:['오늘은 새로 사지 않기로 정한 날입니다.'],
@@ -707,6 +744,9 @@ function todoView(run,v) {
 export const actionNames={ALLOW:'매수 허용',WAIT:'매수 보류',AVOID:'매수 금지'};
 export const riskNames={LOW:'낮음',MEDIUM:'보통',HIGH:'높음'};
 
+// OCI's second look comes at 08:40 and searches the web. Another stock has the earlier answer of its own paper job.
+export const checkName=oci=>oci?'08:40 추가 확인':'아침 추가 확인';
+
 // The ladder of the day. While shares are held, the plan of the entry day stays in force.
 export function planView(run,now) {
   const p=run?.plan, day=p?.today;
@@ -716,7 +756,7 @@ export function planView(run,now) {
   const view={title:'오늘의 분할매수 계획',notes:[],rows:[],facts:[],opinions:[],tone:''};
   const said=o=>o.state!=='ok'?{invalid:'쓸 수 없는 답변',missing:'답변 없음'}[o.state]??'답변 '+unknown:
     [actionNames[o.action]??'의견 '+unknown,'위험 '+(riskNames[o.risk]??unknown),o.firstDip===null?'':'첫 매수 -'+num(o.firstDip,'%')].filter(Boolean).join(' · ');
-  const extra=p.extra && {...p.extra,name:'08:40 추가 확인'};
+  const check=checkName(!p.paperCheck), extra=p.extra && {...p.extra,name:check};
   const opinions=[...(day.opinions??[]),...(extra?.state==='ok'?[extra]:[])]
     .map(o=>({name:o.name,text:said(o),why:o.rationale,warning:o.warning}));
   if(!using) {
@@ -746,7 +786,7 @@ export function planView(run,now) {
     view.notes.push('AI가 오늘은 새로 사지 않기로 했습니다.');
   } else if(p.blocked===true && morningPlan) {
     view.tone='warn';
-    view.notes.push(day.state==='ok'?'08:40 추가 확인 결과에 따라 오늘은 새로 사지 않습니다.':'오늘 계획이 없어 새로 사지 않습니다.');
+    view.notes.push(day.state==='ok'?check+' 결과에 따라 오늘은 새로 사지 않습니다.':'오늘 계획이 없어 새로 사지 않습니다.');
   }
   const failed=run.preflight?.state==='ok' && run.preflight.decision==='NO_GO' && kstTime(Date.parse(run.preflight.at)).day===run.today;
   const rests=failed && plannedRest(run.preflight) || !!noBuy(run,run.today,run.today), refused=failed || rests;
@@ -780,10 +820,10 @@ export function planView(run,now) {
       using.winnersUntil+'거래일째에는 모두 팝니다':'산 날을 포함해 '+using.hold+'거래일 · 마지막 날 '+(using.exitAt==='open'?'장 시작':using.sellAll?'마감 동시호가(15:20~15:30)':'마감 무렵')+' 매도']];
   // The executor alone knows whether the later web-search check blocks new buys.
   if(morningPlan && day.state==='ok' && day.status==='ALLOW')
-    view.facts.push(['추가 확인',(extra?'08:40 의견 '+said(extra)+' → ':'')+(p.blocked===null?'반영 여부 '+unknown:p.blocked?'새 매수를 막음':
+    view.facts.push(['추가 확인',(extra?check.split(' ')[0]+' 의견 '+said(extra)+' → ':'')+(p.blocked===null?'반영 여부 '+unknown:p.blocked?'새 매수를 막음':
       '막지 않음 (매수 금지나 고위험일 때만 막습니다)')]);
   view.opinions=opinions;
-  if(using===day && day.scale!==null && day.opinions.length) view.rule='첫 매수 폭과 간격은 세 AI 의견 평균의 '+day.scale+'배로 정합니다. 08:40 추가 확인은 계산에 넣지 않습니다.';
+  if(using===day && day.scale!==null && day.opinions.length) view.rule='첫 매수 폭과 간격은 세 AI 의견 평균의 '+day.scale+'배로 정합니다. '+check+'은 계산에 넣지 않습니다.';
   return view;
 }
 
