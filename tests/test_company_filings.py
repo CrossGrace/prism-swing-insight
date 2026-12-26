@@ -16,6 +16,12 @@ TODAY = date(2026, 12, 24)
 NAMES = {'010060': 'OCI홀딩스'}
 
 
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    """The stored times belong to TODAY too. The next run asks from ten days before the last one."""
+    monkeypatch.setattr(c, 'now', lambda: f'{TODAY}T10:30:00.000000+00:00')
+
+
 def filing(receipt, title, corp='00117212', symbol='010060'):
     return dict(corp_code=corp, stock_code=symbol, report_nm=title, rcept_no=receipt, flr_nm='OCI홀딩스',
                 rcept_dt=receipt[:8], rm='')
@@ -64,12 +70,6 @@ def told(monkeypatch):
     texts = []
     monkeypatch.setattr(swing_alert, 'announce', lambda text, at: texts.append(text) or True)
     return texts
-
-
-@pytest.fixture(autouse=True)
-def clock(monkeypatch):
-    """The stored times belong to TODAY too. The next run asks from ten days before the last one."""
-    monkeypatch.setattr(c, 'now', lambda: f'{TODAY}T10:30:00.000000+00:00')
 
 
 def run(tmp_path, site, today=TODAY, names=NAMES):
