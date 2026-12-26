@@ -54,7 +54,7 @@ test('the checker names every fault of a note and accepts gaps',()=>{
   bad({...running,conclusion:'아직 모릅니다.'},/진행 중인 연구에는 결론/);
   bad({...running,numbers},/진행 중인 연구에는 숫자/);
   // What was counted: absent means trades, and only the known names may stand there.
-  for(const unit of ['year','month','day']) assert.deepEqual(check(note({numbers:{...numbers,unit}},{rows:[{name:'시험한 방법',...numbers,unit}]})),[]);
+  for(const unit of ['year','yearMean','month','day']) assert.deepEqual(check(note({numbers:{...numbers,unit}},{rows:[{name:'시험한 방법',...numbers,unit}]})),[]);
   bad(note({numbers:{...numbers,unit:'week'}}),/numbers\.unit: .*year, month, day/);
   bad(note({numbers:{...numbers,unit:null}}),/numbers\.unit/);
   bad(note({},{rows:[{name:'시험한 방법',...numbers,unit:'toString'}]}),/detail\.rows\[0\]\.unit: .*다음 가운데 하나/);
@@ -239,6 +239,11 @@ test('a study that counted years, months or days never speaks of trades',()=>{
   assert.deepEqual(yearly.first,['30.1% · 27,500개','36.7% · 27,500개']);
   assert.deepEqual(yearly.marked,[2]);
 
+  // The same accounts, told by their average instead of the one in the middle.
+  const mean={...year,unit:'yearMean'}, average=table(mean,[{name:'비교',...mean,winPct:30.1},{name:'시험한 방법',...mean}]);
+  assert.equal(noteNumbers(mean),noteNumbers(year).replace('가운데 해','1년 평균'));
+  assert.deepEqual([average.heads,average.first,average.marked],[yearly.heads.map(head=>head==='가운데 해'?'1년 평균':head),yearly.first,yearly.marked]);
+
   // The same numbers with another unit are not the row of the summary.
   const {unit,...trade}=year, mixed=table(trade,[{name:'비교',...year},{name:'달',...year,trades:130,unit:'month'},{name:'날',...year,trades:35253,unit:'day'},{name:'거래',...trade}]);
   assert.deepEqual(mixed.heads,['방법','승률 · 건수','평균 이익','평균 손실','손익비','연 수익','최대 낙폭']);
@@ -248,8 +253,9 @@ test('a study that counted years, months or days never speaks of trades',()=>{
 });
 
 test('the stored studies that did not count trades say what they counted',()=>{
-  const all=Array(6).fill('year'), no=undefined;
+  const all=Array(6).fill('year'), no=undefined, mean=n=>['yearMean',Array(n).fill('yearMean')];
   const known={...Object.fromEntries([20,25,43,44,45,48,49].map(n=>['N1225-'+n,['year',all]])),
+    'N1226-9':mean(6),'N1226-10':mean(6),'N1226-12':mean(5),'N1226-13':mean(4),'N1226-14':mean(3),
     'N1225-9':[no,[no,no,no,'month','month',no]],'N1225-17':[no,[no,no,no,no,'month','month']],
     'N1225-22':['month',[no,'month','month','month','month']],'N1225-23':[no,['year','year','day','day','day']]};
   for(const [id,units] of Object.entries(known)) {

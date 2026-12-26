@@ -1,6 +1,7 @@
 // 모의고사 성적표의 숫자입니다. 결과 파일에서 프로그램으로 옮겼으므로 손으로 고치지 않습니다.
-// 출처: N1226-9(한 종목, 같은 위험, 실제 크기), N1226-10(200일 평균 아래에서 시작한 해, 두 종목).
-export const exams={"asOf":"2026-12-26","target":10,"scores":{
+// 출처: N1226-9(한 종목, 같은 위험, 실제 크기), N1226-10(200일 평균 아래에서 시작한 해, 두 종목),
+// N1226-12·13·14·16(past: 처음 보는 2008~2019년. differences: a를 b와 견준 1년 %포인트와 95% 범위, free: 비용이 없었다면, alone: 방식 하나의 1년 %).
+export const exams={"asOf":"2026-12-27","target":10,"scores":{
 "new":{
 "R5":{"mean":-2.03,"first":-3.1,"second":-0.72,"double":-2.74,"win":46.3,"avgWin":1.09,"avgLoss":-1.27,"payoff":0.86,"count":100234,"perYear":12.0,"even":53.9,"yearWin":31.1,"yearUp":4.41,"yearDown":-4.93,"never":0.0,"need":78.6,"rose":38.5,"accounts":8622,"stocks":234,"below":{"mean":-2.15,"wait":8,"never":0.0,"accounts":4946}},
 "R6":{"mean":-0.77,"first":-1.44,"second":0.76,"double":-1.29,"win":48.2,"avgWin":2.3,"avgLoss":-2.48,"payoff":0.93,"count":40987,"perYear":4.9,"even":51.9,"yearWin":29.6,"yearUp":6.9,"yearDown":-4.84,"never":12.4,"need":58.0,"rose":38.5,"accounts":8622,"stocks":234,"below":{"mean":-0.57,"wait":107,"never":20.7,"accounts":4946}},
@@ -28,7 +29,14 @@ export const exams={"asOf":"2026-12-26","target":10,"scores":{
 "R7":{"mean":-1.69,"first":-2.27,"second":-0.78,"double":-2.13,"win":19.9,"avgWin":2.5,"avgLoss":-0.95,"payoff":2.64,"count":74627,"perYear":8.9,"even":27.5,"yearWin":30.6,"yearUp":5.51,"yearDown":-4.87,"never":0.1,"need":51.7,"rose":26.6,"accounts":8873,"stocks":332,"below":{"mean":-1.53,"wait":10,"never":0.1,"accounts":5613}},
 "R7_200":{"mean":-1.37,"first":-1.31,"second":-1.17,"double":-1.63,"win":16.0,"avgWin":5.98,"avgLoss":-1.88,"payoff":3.18,"count":24137,"perYear":2.9,"even":23.9,"yearWin":19.0,"yearUp":9.17,"yearDown":-4.72,"never":15.2,"need":52.5,"rose":26.6,"accounts":8873,"stocks":332,"below":{"mean":-1.01,"wait":117,"never":22.7,"accounts":5613}},
 "R7_200_80":{"mean":-1.48,"first":-1.37,"second":-1.32,"double":-1.75,"win":10.4,"avgWin":7.12,"avgLoss":-1.82,"payoff":3.92,"count":21421,"perYear":2.6,"even":20.3,"yearWin":16.5,"yearUp":10.3,"yearDown":-4.65,"never":15.2,"need":52.9,"rose":26.6,"accounts":8873,"stocks":332,"below":{"mean":-1.13,"wait":117,"never":22.7,"accounts":5613}},
-"R7_HOLD":{"mean":-1.88,"first":-2.47,"second":-0.81,"double":-2.21,"win":null,"avgWin":null,"avgLoss":null,"payoff":null,"count":null,"perYear":null,"even":null,"yearWin":27.8,"yearUp":5.76,"yearDown":-4.83,"never":0.0,"need":48.3,"rose":26.6,"accounts":8873,"stocks":332,"below":null}}},
+"R7_HOLD":{"mean":-1.88,"first":-2.47,"second":-0.81,"double":-2.21,"win":null,"avgWin":null,"avgLoss":null,"payoff":null,"count":null,"perYear":null,"even":null,"yearWin":27.8,"yearUp":5.76,"yearDown":-4.83,"never":0.0,"need":48.3,"rose":26.6,"accounts":8873,"stocks":332,"below":null}},
+"past":{
+"R5":{"mean":-1.36,"first":-1.19,"second":-1.56,"double":-1.99,"win":49.8,"avgWin":1.07,"avgLoss":-1.3,"payoff":0.82,"count":36437,"perYear":12.1,"even":55.0,"yearWin":35.6,"yearUp":4.3,"yearDown":-4.49,"never":0.1,"need":71.3,"rose":44.6,"accounts":3111,"stocks":129,"below":{"mean":-1.33,"wait":9,"never":0.1,"accounts":1715}},
+"R6":{"mean":0.03,"first":0.92,"second":-0.95,"double":-0.56,"win":51.9,"avgWin":2.4,"avgLoss":-2.62,"payoff":0.92,"count":16660,"perYear":5.5,"even":52.1,"yearWin":35.8,"yearUp":7.85,"yearDown":-4.82,"never":6.4,"need":44.0,"rose":44.6,"accounts":3111,"stocks":129,"below":{"mean":0.9,"wait":81,"never":11.1,"accounts":1715}},
+"R7":{"mean":-0.32,"first":-0.44,"second":-0.2,"double":-0.84,"win":20.7,"avgWin":2.77,"avgLoss":-0.86,"payoff":3.23,"count":26380,"perYear":9.0,"even":23.6,"yearWin":39.4,"yearUp":6.04,"yearDown":-4.47,"never":0.1,"need":48.9,"rose":44.6,"accounts":3111,"stocks":129,"below":{"mean":-0.14,"wait":9,"never":0.1,"accounts":1715}},
+"R7_200":{"mean":0.23,"first":0.24,"second":0.22,"double":-0.32,"win":19.2,"avgWin":6.96,"avgLoss":-1.78,"payoff":3.9,"count":11960,"perYear":4.1,"even":20.4,"yearWin":29.7,"yearUp":11.61,"yearDown":-5.03,"never":6.4,"need":41.8,"rose":44.6,"accounts":3111,"stocks":129,"below":{"mean":0.91,"wait":81,"never":11.1,"accounts":1715}},
+"R7_200_80":{"mean":0.47,"first":0.59,"second":0.33,"double":0.05,"win":13.5,"avgWin":9.09,"avgLoss":-1.71,"payoff":5.33,"count":10312,"perYear":3.6,"even":15.8,"yearWin":27.4,"yearUp":13.83,"yearDown":-5.0,"never":6.4,"need":39.3,"rose":44.6,"accounts":3111,"stocks":129,"below":{"mean":1.06,"wait":81,"never":11.1,"accounts":1715}},
+"R7_HOLD":{"mean":0.07,"first":-0.16,"second":0.32,"double":-0.3,"win":null,"avgWin":null,"avgLoss":null,"payoff":null,"count":null,"perYear":null,"even":null,"yearWin":40.9,"yearUp":6.63,"yearDown":-4.47,"never":0.0,"need":43.9,"rose":44.6,"accounts":3111,"stocks":129,"below":null}}},
 "sizes":[
 {"id":"R5","share":100,"hit":40.0,"mean":-2.65,"yearWin":30.6,"yearUp":8.73,"yearDown":-7.67,"never":0.1},
 {"id":"R5","share":75,"hit":23.4,"mean":-2.09,"yearWin":32.9,"yearUp":6.38,"yearDown":-6.24,"never":0.1},
@@ -70,4 +78,25 @@ export const exams={"asOf":"2026-12-26","target":10,"scores":{
 {"id":"R7_200_80","parts":[75,50],"hit":0.6,"mean":0.12,"yearWin":28.1,"yearUp":7.06,"yearDown":-2.79,"wait":93,"never":15.1,"drop":5.7},
 {"id":"R7_200_80","parts":[75,75],"hit":1.7,"mean":0.18,"yearWin":27.9,"yearUp":8.85,"yearDown":-3.42,"wait":93,"never":15.1,"drop":5.7},
 {"id":"R7_200_80","parts":[100,100],"hit":7.7,"mean":0.19,"yearWin":27.4,"yearUp":12.17,"yearDown":-4.66,"wait":93,"never":15.1,"drop":7.5}],
-"redraw":{"draws":40,"hit":[1.3,2.4],"mean":[-0.92,-0.52],"wait":[65,100],"never":[13,19]}};
+"redraw":{"draws":40,"hit":[1.3,2.4],"mean":[-0.92,-0.52],"wait":[65,100],"never":[13,19]},
+"differences":[
+{"id":"A1","a":"R7","b":"R5","value":1.15,"lo":0.1,"hi":2.15,"free":0.42,"sure":true},
+{"id":"C2","a":"R7","b":"R6","value":-0.12,"lo":-1.42,"hi":1.11,"free":-0.42,"sure":false},
+{"id":"D2","a":"R7","b":"HELD","value":-0.71,"lo":-1.76,"hi":0.25,"free":0.01,"sure":false},
+{"id":"A2","a":"R7_200","b":"R7","value":0.44,"lo":-0.69,"hi":1.61,"free":0.54,"sure":false},
+{"id":"C1","a":"R7_200_80","b":"R7","value":0.94,"lo":-0.53,"hi":2.44,"free":0.82,"sure":false},
+{"id":"D1","a":"R7_HOLD","b":"R7","value":0.23,"lo":-0.13,"hi":0.63,"free":0.02,"sure":false}],
+"alone":[
+{"id":"R5","value":-1.4,"lo":-2.37,"hi":-0.42,"sure":-1},
+{"id":"R6","value":-0.13,"lo":-1.3,"hi":1.04,"sure":0},
+{"id":"R7","value":-0.25,"lo":-1.95,"hi":1.34,"sure":0},
+{"id":"R7_200","value":0.19,"lo":-1.57,"hi":2.02,"sure":0},
+{"id":"R7_200_80","value":0.69,"lo":-1.31,"hi":2.84,"sure":0},
+{"id":"R7_HOLD","value":-0.02,"lo":-1.95,"hi":1.79,"sure":0},
+{"id":"HELD","value":0.46,"lo":-1.8,"hi":2.62,"sure":0}],
+"chosen":[
+{"id":"R7","parts":[50,50],"hit":6.8,"mean":-0.39,"yearWin":41.7,"yearUp":4.27,"yearDown":-3.71,"crash":20.8},
+{"id":"R5","parts":[100],"hit":34.1,"mean":-2.66,"yearWin":32.0,"yearUp":7.13,"yearDown":-7.26,"crash":46.9},
+{"id":"R6","parts":[50,50],"hit":0.2,"mean":-0.01,"yearWin":40.1,"yearUp":3.47,"yearDown":-2.37,"crash":0.3},
+{"id":"R7_200","parts":[50,50],"hit":0.0,"mean":0.17,"yearWin":36.3,"yearUp":3.27,"yearDown":-1.62,"crash":0.0},
+{"id":"R7_200_80","parts":[50,50],"hit":0.0,"mean":0.26,"yearWin":34.9,"yearUp":3.81,"yearDown":-1.65,"crash":0.0}]};
