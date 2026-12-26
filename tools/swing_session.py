@@ -423,6 +423,11 @@ def main(job):
                 # A damaged ledger has its own alerts. It must not stop the checks below.
                 print('Fill alert failed', type(exc).__name__, file=sys.stderr)
                 ok = False
+        try:
+            ok = swing_alert.daily(now, session, stocks) and ok
+        except Exception as exc:
+            print('Day message failed', type(exc).__name__, file=sys.stderr)
+            ok = False
         if swing_alert.tested(swing_alert.load(), now) is False:
             ok = swing_alert.test(now) and ok
         return int(not ok)
