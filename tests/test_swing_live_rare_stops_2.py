@@ -61,7 +61,7 @@ def test_a_day_that_was_cut_short_is_told_once(market, pc, days, monkeypatch):  
     ex = holding(market, monkeypatch)
     stop(ex, '13:20')
     assert morning(market, pc, '2026-12-24') == [
-        '[장애] 지난 거래일(12/23)에 실전 프로그램이 13:20까지만 돌았습니다. 그 뒤로는'+REST]
+        '[안내] 지난 거래일(12/23)에 실전 프로그램이 13:20까지만 돌았습니다. 그 뒤로는'+REST]
     # The next checks say nothing more, also when the shares are gone.
     assert not told(pc.monitor(minute=47)) and not told(pc.monitor(hour=15, minute=10))
     monkeypatch.setattr(swing_alert, 'last_day', lambda *_: {})
@@ -77,7 +77,7 @@ def test_a_whole_day_that_was_missed_is_told(market, pc, days, monkeypatch, shut
     ex.ledger.log('session_end')
     days.shut.update(shut)
     assert morning(market, pc, day) == [
-        f'[장애] 지난 거래일({name})에 실전 프로그램이 돌지 않았습니다. 그날은'+REST]
+        f'[안내] 지난 거래일({name})에 실전 프로그램이 돌지 않았습니다. 그날은'+REST]
 
 
 def test_a_holiday_alone_is_not_a_missed_day(market, pc, days, monkeypatch):  # noqa: F811
@@ -112,6 +112,94 @@ def test_other_days_are_quiet(market, pc, days, monkeypatch, case):  # noqa: F81
     assert morning(market, pc, '2026-12-24') == []
 
 
+def cut(ran):
+    return (f'[장애] 오늘 실전 프로그램이 {ran}까지만 돌았습니다. 그 뒤로는 손절과 매도 판단이 없었습니다. '
+            '가진 주식은 다음 거래일 아침부터 이어서 관리합니다.')
+
+
+def tonight(pc, *clocks):  # noqa: F811
+    """What the monitor says about today at these times."""
+    return [text for clock in clocks for sent in pc.monitor(hour=int(clock[:2]), minute=int(clock[3:]))
+            for text in sent.split('\n') if '오늘 실전 프로그램' in text]
+
+
+@pytest.fixture
+def evening(market, pc, days, monkeypatch):  # noqa: F811
+    """The executor of the day bought and ended with the PC at 12:59. `unit` is the state of its service."""
+    ex, unit = holding(market, monkeypatch), {'ActiveState': 'inactive'}
+    monkeypatch.setattr(swing_alert, 'unit_state', lambda *_: unit)
+    stop(ex, '12:59')
+    pc.running.clear()
+    return SimpleNamespace(ex=ex, unit=unit)
+
+
+def test_a_day_that_was_cut_short_is_told_that_evening_and_the_next_morning(market, pc, evening):  # noqa: F811
+    assert tonight(pc, '15:31', '15:32') == []
+    assert tonight(pc, '15:33', '15:34', '20:50', '23:59') == [cut('12:59')]
+    assert morning(market, pc, '2026-12-24') == [
+        '[안내] 지난 거래일(12/23)에 실전 프로그램이 12:59까지만 돌았습니다. 그 뒤로는'+REST]
+
+
+def test_the_evening_message_is_never_taken_back(pc, evening):  # noqa: F811
+    assert tonight(pc, '20:50') == [cut('12:59')]
+    evening.ex.ledger.log('session_end')
+    assert pc.monitor(minute=51) == []
+
+
+def test_an_open_order_without_shares_is_told_too(market, pc, days, monkeypatch):  # noqa: F811
+    ex, _ = fake_live(market, monkeypatch, R4)
+    monkeypatch.setattr(swing_alert, 'unit_state', lambda *_: {})
+    ex.tick()
+    assert ex.s.open() and not ex.s.qty
+    stop(ex, '12:59')
+    assert tonight(pc, '20:50') == [cut('12:59')]
+
+
+@pytest.mark.parametrize('case', ['ended', 'after the close', 'halted', 'nothing left', 'practice', 'failing', 'unreadable', 'running'])
+def test_other_evenings_are_quiet(market, pc, evening, case):  # noqa: F811
+    path = evening.ex.folder/'status.json'
+    if case == 'ended':
+        evening.ex.ledger.log('session_end')
+    elif case == 'after the close':
+        stop(evening.ex, '15:30')
+    elif case == 'halted':
+        evening.ex.ledger.log('halt', reason='MISMATCH')
+    elif case == 'nothing left':
+        shutil.rmtree(evening.ex.folder)
+        evening.ex.folder.mkdir()
+        live.save(path, dict(date=evening.ex.day, mode='LIVE', at=evening.ex.day+'T12:59:00+09:00'))
+    elif case == 'unreadable':
+        path.write_text('{')
+    elif case == 'running':
+        evening.unit['ActiveState'] = 'active'
+    else:
+        live.save(path, dict(control(path), **(dict(mode='DRY_RUN') if case == 'practice' else dict(failing=True))))
+    assert tonight(pc, '20:50') == []
+
+
+def test_a_stop_that_was_told_during_the_session_is_not_told_again(pc, evening):  # noqa: F811
+    sent = pc.monitor(hour=13, minute=0)+pc.monitor(hour=13, minute=5)
+    assert any('실행기가 중지되었습니다' in text for text in sent)
+    assert tonight(pc, '15:30', '15:33', '20:50') == []
+
+
+@pytest.mark.parametrize('clock', ['12:30', '12:59'])
+def test_an_earlier_stop_does_not_hide_that_the_pc_went_off(pc, evening, clock):  # noqa: F811
+    """It ran again after that message, or the PC went off right after it: nobody has told the time."""
+    with swing_alert.record() as state:
+        state['deliveries'] = [dict(at=f'{evening.ex.day}T{clock}:30+09:00', kind='critical', keys=['live.executor'], delivered=True)]
+    assert tonight(pc, '20:50', '20:51') == [cut('12:59')]
+
+
+def test_an_unsent_evening_message_is_tried_again(pc, evening, monkeypatch):  # noqa: F811
+    good = swing_alert.ops_alert.send_ops_alert_sync
+    monkeypatch.setattr(swing_alert.ops_alert, 'send_ops_alert_sync', lambda text: False)
+    now = datetime.fromisoformat(evening.ex.day+'T20:50:00+09:00')
+    assert not swing_alert.update(swing_alert.faults(now), now)
+    monkeypatch.setattr(swing_alert.ops_alert, 'send_ops_alert_sync', good)
+    assert tonight(pc, '20:51', '20:52') == [cut('12:59')]
+
+
 def test_the_close_is_that_of_the_day_itself(market, pc, days, monkeypatch):  # noqa: F811
     days.hours['2026-12-23'] = '10:00', '16:30'
     ex, at = holding(market, monkeypatch), datetime.fromisoformat('2026-12-24T08:46:00+09:00')
@@ -131,7 +219,7 @@ def test_a_day_without_its_last_record_has_no_time(market, pc, days, monkeypatch
     else:
         path.write_text('{' if damage == 'unreadable' else '{}')
     assert morning(market, pc, '2026-12-24') == [
-        '[장애] 지난 거래일(12/23)에 실전 프로그램이 마감까지 돌지 못했습니다. 그 뒤로는'+REST]
+        '[안내] 지난 거래일(12/23)에 실전 프로그램이 마감까지 돌지 못했습니다. 그 뒤로는'+REST]
 
 
 def test_a_damaged_ledger_does_not_stop_the_other_alerts(market, pc, days, monkeypatch):  # noqa: F811
@@ -361,7 +449,8 @@ def test_both_stocks_are_told_once_when_the_pc_went_off(pair, monkeypatch, tmp_p
         swing_alert.update(swing_alert.faults(at), at)
     at += timedelta(minutes=1)
     swing_alert.update({k: v for k, v in swing_alert.faults(at).items() if 'lastday' not in k}, at)
-    assert len(told(sent)) == 2 and not any('지난 거래일' in text for text in sent[1:])
+    assert told(sent) == ['[안내] '+line('OCI홀딩스, 에스엘', '13:20까지만 돌았습니다')]
+    assert not any('지난 거래일' in text for text in sent[1:])
 
 
 def test_only_the_stock_with_shares_is_told(pair):
@@ -471,3 +560,18 @@ def test_a_damaged_record_of_the_other_stock_is_told_during_the_session(pair):
     late = pair.now.replace(hour=15, minute=31)
     assert 'live.other' not in swing_alert.faults(late)
     assert swing_alert.recovery('live.other', text, {}, late).startswith('[종료]')
+
+
+def test_the_evening_names_both_stocks_in_one_line(pair, monkeypatch, tmp_path):
+    two(pair)
+    pair.buy(OCI, SL)
+    pair.cut('13:20:00')
+    sent = []
+    for name, value in (('HOME', tmp_path/'alerts'), ('channel', lambda: None), ('unit_state', lambda *_: {})):
+        monkeypatch.setattr(swing_alert, name, value)
+    monkeypatch.setattr(swing_alert.ops_alert, 'send_ops_alert_sync', lambda text: not sent.append(text))
+    for clock in ('20:50', '20:51', '23:59'):
+        at = datetime.fromisoformat(f'{DAY}T{clock}:00+09:00')
+        swing_alert.update(swing_alert.faults(at), at)
+    assert [text for text in '\n'.join(sent).split('\n') if '실전 프로그램' in text] == [
+        cut('13:20').replace('[장애] ', '[장애] [OCI홀딩스, 에스엘] ')]
