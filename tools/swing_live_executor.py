@@ -1956,7 +1956,7 @@ def main(argv=None):
     def chosen(cfg):
         own = config(ticker, cfg.root, no_buy_dates=cfg.no_buy_dates)
         return replace(cfg, ticker=ticker, name=own.name, root=own.root, no_buy_dates=own.no_buy_dates) if ticker != h.OCI else cfg
-    which = '' if ticker == h.OCI else NAMES[ticker]+' · '       # The phone messages about OCI stay as they are.
+    which = NAMES[ticker]+' · '      # On the phone nothing else says which stock was meant.
     if args.action == 'verify':
         if args.accept_short_trial and not args.one_share_date:
             parser.error('--accept-short-trial 은 --one-share-date 와 함께 지정해 주십시오.')

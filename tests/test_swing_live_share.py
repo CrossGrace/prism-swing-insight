@@ -197,9 +197,9 @@ def test_the_phone_hears_of_a_typed_approval_and_of_its_end(account, capsys, mon
         assert live.main(command) is None
     shown, mine = capsys.readouterr().out, ' 직접 하신 것이 아니면 PC에서 바로 확인해 주십시오.'
     assert [text.partition('\n')[2] for text in told] == ([] if sent is None else [
-        f'R5 · 계좌의 50% 상시 승인을 기록했습니다. {NEXT}부터 적용됩니다.'+mine,
-        f'R7 · 계좌 전체 상시 승인을 기록했습니다. {NEXT}부터 적용됩니다.'+mine,
-        '신규 매수 승인을 해제했습니다. 보유한 주식의 매도는 계속합니다.'+mine])
+        f'OCI홀딩스 · R5 · 계좌의 50% 상시 승인을 기록했습니다. {NEXT}부터 적용됩니다.'+mine,
+        f'OCI홀딩스 · R7 · 계좌 전체 상시 승인을 기록했습니다. {NEXT}부터 적용됩니다.'+mine,
+        'OCI홀딩스 · 신규 매수 승인을 해제했습니다. 보유한 주식의 매도는 계속합니다.'+mine])
     assert (shown.count('휴대폰으로도 알렸습니다.'), shown.count('휴대폰 알림은 보내지 못했습니다.')) == {
         True: (3, 0), False: (0, 3), None: (0, 0)}[sent]
     assert not alert.HOME.exists()          # a failed message here must not count as a failed alert test of the day
