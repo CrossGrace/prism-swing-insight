@@ -56,7 +56,8 @@ function renderRun(first,{add,panel},onRun) {
       add(halt,'p',v.halt.reason);
       add(halt,'small',v.halt.stamp);
     }
-    if(v.hit && !v.halt?.reason.includes('손실 한도')) add(body,'p',v.hit,'run-alert');
+    if(v.sold) add(body,'p',v.sold,'run-info');
+    if(v.hit && !(v.halt?.reason??v.todo?.text)?.includes('손실 한도')) add(body,'p',v.hit,'run-alert');
     for(const line of v.warnings) add(body,'p',line,'run-alert');
     for(const line of v.notes) add(body,'p',line,'run-info');
     const old=v.stale?' is-old':'';

@@ -797,6 +797,28 @@ def test_standing_approval_freeze_revocation(market, monkeypatch, capsys):
     assert ex.s.open(SELL)[0].reason == "STOP"
 
 
+def test_the_morning_check_keeps_the_reason_of_whoever_ended_the_approval(market, monkeypatch):
+    from tools.swing_live_approval import invalidate, save
+    _, run = standing_fixture(market, monkeypatch)
+    root = market.cfg.root
+    run("approve")
+    live.revoke(market.cfg, market.clock, lambda _: "010060 승인 해제")
+    ended = control(root/"revoked.json"), control(root/"approval-status.json")
+    assert ended[0]["reason"] == ended[1]["reason"] == "REVOKED"
+    market.now += timedelta(minutes=1)
+    invalidate(root, market.now, "CONFIG_OR_REVOKED")
+    assert ended == (control(root/"revoked.json"), control(root/"approval-status.json"))
+    # Another cause is news, and so is a newer approval that does not count.
+    invalidate(root, market.now, "KILL_SWITCH")
+    assert control(root/"approval-status.json")["reason"] == "KILL_SWITCH"
+    market.now += timedelta(minutes=1)
+    save(root/"standing.json", dict(control(root/"standing.json"), at=market.now.isoformat()))
+    market.now += timedelta(minutes=1)
+    invalidate(root, market.now, "CONFIG_OR_REVOKED")
+    assert control(root/"revoked.json") == dict(at=market.now.isoformat(), reason="CONFIG_OR_REVOKED")
+    assert control(root/"approval-status.json")["reason"] == "CONFIG_OR_REVOKED"
+
+
 @pytest.mark.parametrize("reason", ["policy", "emergency", "risk", "days", "account", "kill", "total", "funding"])
 def test_standing_authority_drift(market, monkeypatch, reason):
     from tools import swing_live_approval as authority

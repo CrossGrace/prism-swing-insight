@@ -732,6 +732,10 @@ test('a stop of the buys says why and what to do, a normal one stays calm, and a
     assert.match(view.mode.text,text);
     assert.deepEqual(view.warnings,[]);
   }
+  // Shares held over a moved base price: their count and average may be old, as the message on the phone says.
+  const moved=await card({buyBlocks:['REBASED'],position});
+  assert.match(moved.warnings.join(),/수량, 평균과 손익이 실제와 다르게.*증권사 앱에서 확인/);
+  assert.match(moved.mode.text,/^오늘 거래소 기준가가 어제 종가와 크게 다릅니다/);
   // The order of a stranger ends with the day. A halt tells its own reason.
   assert.deepEqual((await card({buyBlocks:['HOURS','FOREIGN_ORDER'],at:kst('15:31:00')},'15:32:00')).warnings,[]);
   const halted=await card({mode:'HALTED',armed:false,buyBlocks:['EXECUTOR_ERROR'],halt:{reason:'주문 상태 불명',at:kst('10:20:00')}});
@@ -787,6 +791,31 @@ test('shares left after a decided sale are a warning, also the next morning, and
   const {view}=await save(status({mode:'LIVE',armed:true,position,unsold:true}));
   assert.deepEqual(left(view),['팔기로 한 주식이 마감까지 다 팔리지 않았습니다. 다음 거래일에 이어서 팝니다.']);
   assert.equal(left((await read(Date.parse('2026-12-23T08:30:00+09:00'))).view).length,1);
+});
+
+test('a sold-out day says when and why, also the next morning, and only to the owner',async t=>{
+  const {save,secret,load,at}=await planFiles(t);
+  const day=(reason,filled=4)=>secret('live/'+today+'/events.jsonl',[{type:'session',position:{qty:4}},{type:'intent',id:'s',side:'sell',qty:4,reason},{type:'fill',id:'s',filled}]
+    .map((e,i)=>JSON.stringify({seq:i+1,book:'LIVE/r5',at:kst('09:3'+i+':00'),...e})).join('\n')+'\n');
+  const line=async local=>(await load(local)).view.sold;
+  await save(live({position:null,buyBlocks:['EXITED']}));
+  assert.equal(await line(),undefined);
+  for(const [reason,text] of [['STOP','손절 가격에 닿아'],['TIME','보유 기한이 끝나'],['TOTAL_LOSS','누적 손실 한도에 닿아'],['A_NEW_ONE','이유는 확인되지 않지만']]) {
+    day(reason);
+    assert.equal(await line(),'09:32 '+text+' 가진 주식을 모두 팔았습니다.');
+  }
+  const other=await load(false);
+  assert.equal(other.view.sold,undefined);
+  assert.equal('sold' in other.run,false);
+  day('STOP',3);
+  assert.equal(await line(),undefined);
+  // Shares in the status file and an empty record contradict each other, so the page claims no sale.
+  day('STOP');
+  await save(live({position}));
+  assert.equal(await line(),undefined);
+  await save(live({position:null}));
+  t.mock.method(Date,'now',()=>Date.parse('2026-12-23T07:30:00+09:00'));
+  assert.equal(await line(),today.slice(5).replace('-','/')+' 09:32 손절 가격에 닿아 가진 주식을 모두 팔았습니다.');
 });
 
 test('the plan says that the sixth buy sells at once only when the stop is above it',async t=>{
@@ -1043,8 +1072,8 @@ test('a day without buying and without shares is told as such, and nothing else 
 });
 
 // The saved health answer carries the exchange calendar of the day.
-const calendar=(day,trading,previous,next,more={})=>({date:day,session:trading,calendarUnknown:false,
-  observation:{calendar:{day,previous,next,open:null,close:null}},...more});
+const calendar=(day,trading,previous,next,{open=null,close=null,...more}={})=>({date:day,session:trading,calendarUnknown:false,
+  observation:{calendar:{day,previous,next,open,close}},...more});
 
 test('a closed day is calm, names the next morning and keeps the last numbers with their date',async t=>{
   const {put,load,env,root}=await planFiles(t);
@@ -1054,7 +1083,7 @@ test('a closed day is calm, names the next morning and keeps the last numbers wi
   put('live/2026-12-24/status.json',{...live(),date:'2026-12-24',at:'2026-12-24T15:32:00+09:00'});
   put('feed/latest.json',feed({connected:false,at:'2026-12-24T15:45:00+09:00'},{receivedAt:null,tradeAt:'2026-12-24T15:30:00+09:00'}));
   let {run,view}=await load();
-  assert.deepEqual(run.calendar,{day:'2026-12-25',trading:false,previous:'2026-12-24',next:'2026-12-28'});
+  assert.deepEqual(run.calendar,{day:'2026-12-25',trading:false,previous:'2026-12-24',next:'2026-12-28',open:null,close:null,nextOpen:null,noBuy:{}});
   assert.deepEqual([view.mode.key,view.mode.label,view.plan,view.preflight.value],['CLOSED','휴장',null,'휴장']);
   assert.match(view.mode.stamp,/12\/24 15:32 기록/);
   assert.deepEqual([view.quote.value,view.quote.tone],['190,000원','']);
@@ -1084,6 +1113,69 @@ test('a closed day is calm, names the next morning and keeps the last numbers wi
   put('live/2026-12-24/status.json',{...live(),date:'2026-12-24',at:'2026-12-24T15:32:00+09:00'});
   ({view}=await load());
   assert.deepEqual([view.mode.key,view.next.when],['CLOSED','다음 거래일 08:20']);
+});
+
+// The last record is one of an earlier day. Each step then looks at the page at another moment.
+async function moments(t,last) {
+  const {put,secret,env,root,load}=await planFiles(t), clock=t.mock.method(Date,'now');
+  env.PRISM_SWING_HEALTH=join(root,'health');
+  put('live/'+last+'/status.json',{...live(),date:last,at:last+'T15:32:00+09:00'});
+  put('feed/latest.json',feed({connected:false,at:last+'T15:45:00+09:00'},{receivedAt:null,tradeAt:last+'T15:30:00+09:00'}));
+  return {put,secret,health:(...args)=>put('health/latest.json',calendar(...args)),see:async(day,time,...rest)=>{
+    clock.mock.mockImplementation(()=>Date.parse(day+'T'+time+':00+09:00'));
+    return (await load(...rest)).view;
+  }};
+}
+
+test('on a day that opens late nothing is missing before its time, and the days before name the real hours',async t=>{
+  const day='2027-01-04', {health,see}=await moments(t,'2026-12-30');
+  health('2027-01-03',false,'2026-12-30',day,{nextOpen:'10:00'});
+  let view=await see('2027-01-03','11:00');
+  assert.deepEqual(view.next,{when:'01/04(월) 08:20',text:'AI가 매수 가격을 정합니다. 09:51에 주문 프로그램이 시작하고 10:00에 장이 열리면 주문합니다.'});
+  assert.match(view.preflight.note,/09:46에 점검/);
+  health(day,true,'2026-12-30','2027-01-05',{open:'10:00',close:'15:30',nextOpen:'09:00'});
+  for(const [time,when] of [['07:00','08:20'],['08:55','09:51'],['09:20','09:51'],['09:47','09:51'],['09:53','10:00']]) {
+    view=await see(day,time);
+    assert.deepEqual([view.mode.label,view.warnings,view.next.when],['시작 전',[],'오늘 '+when],time);
+    assert.match(view.mode.text,/오늘 09:51에 주문 프로그램이 시작합니다/);
+    // Prices and the check have three minutes from their own start on.
+    if(time>'09:48') { assert.deepEqual([view.quote.value,view.preflight.value],['연결 끊김','확인 안 됨']); continue; }
+    assert.deepEqual([view.quote.value,view.quote.tone,view.preflight.value,view.preflight.note],['190,000원','','점검 전','거래일에는 09:46에 점검합니다.'],time);
+    assert.match(view.quote.note,/새 시세는 09:45부터/);
+  }
+  // After its own time a silent program is a fault as on any other day.
+  assert.equal((await see(day,'09:55')).mode.label,'확인 안 됨');
+  assert.match((await see(day,'16:00')).next.text,/08:51에 주문 프로그램이 시작하고 09:00에/);
+  // Without the hour nobody promises one, and a usual day keeps its times.
+  health('2027-01-03',false,'2026-12-30',day,{nextOpen:'25:00'});
+  assert.match((await see('2027-01-03','11:00')).next.text,/08:51에 주문 프로그램이 시작하고 장이 열리면/);
+  health('2027-01-05',true,day,'2027-01-06',{open:'09:00',close:'15:30',nextOpen:'09:00'});
+  assert.deepEqual([(await see('2027-01-05','08:52')).mode.label,(await see('2027-01-05','08:55')).mode.label],['시작 전','확인 안 됨']);
+});
+
+test('a day chosen long before as one without new buys is named in time and never promised an order',async t=>{
+  const {put,secret,health,see}=await moments(t,'2026-12-28');
+  const dividend='12월 결산 배당락일입니다. 장은 열리지만 새로 사지 않습니다.';
+  health('2026-12-28',true,'2026-12-24','2026-12-29',{open:'09:00',close:'15:30',nextOpen:'09:00'});
+  assert.deepEqual((await see('2026-12-28','16:05')).next,{when:'12/29(화)',text:dividend});
+  assert.deepEqual((await see('2026-12-28','16:05',false)).next.text,dividend);
+  health('2026-12-29',true,'2026-12-28','2026-12-30',{open:'09:00',close:'15:30',nextOpen:'09:00'});
+  secret('prism-r5/010060/2026-12-29/plan.json',r5Plan({date:'2026-12-29',completed:'2026-12-29T08:23:00+09:00'}));
+  for(const time of ['07:00','08:30','08:52']) {
+    const view=await see('2026-12-29',time);
+    assert.deepEqual(view.next,{when:'오늘 09:00',text:dividend},time);
+    if(time<'08:23') continue;
+    assert.equal(view.plan.buying,false);
+    assert.match(view.plan.notes.join(),/새로 사지 않기로 정한 날입니다. 아래 가격에 새로 사지 않습니다/);
+  }
+  assert.deepEqual((await see('2026-12-29','10:00')).next,{when:'오늘 15:30',text:'장이 끝납니다.'});
+  assert.equal((await see('2026-12-29','16:05')).next.text,'연말 마지막 거래일입니다. 장은 열리지만 새로 사지 않습니다.');
+  // A stop or an ended approval says more, and the day after such a day is a usual one.
+  put('live/2026-12-29/status.json',{...live({mode:'HALTED',halt:{reason:'수량 불일치',at:'2026-12-29T10:00:00+09:00'}}),date:'2026-12-29',at:'2026-12-29T15:32:00+09:00'});
+  assert.match((await see('2026-12-29','16:05')).next.text,/정지를 풀기 전에는/);
+  health('2026-12-30',true,'2026-12-29','2027-01-04',{open:'09:00',close:'15:30',nextOpen:'10:00'});
+  put('live/2026-12-30/status.json',{...live(),date:'2026-12-30',at:'2026-12-30T15:32:00+09:00'});
+  assert.match((await see('2026-12-30','16:05')).next.text,/09:51에 주문 프로그램이 시작하고 10:00에 장이 열리면 주문합니다/);
 });
 
 test('the next step follows the fixed times of the day',async t=>{
@@ -1131,7 +1223,7 @@ test('the distance to the next buy and to the stop needs a current price and kno
 test('nothing to do is said only when every check is known and good',async t=>{
   const {save,load,plan,secret,env,root}=await planFiles(t);
   plan();
-  const approve=event=>secret('live/approval-status.json',{version:1,ticker:'010060',event,...(event==='INVALIDATED'?{reason:'REVOKED',revokedAt:kst('10:18:00')}:{}),
+  const approve=(event,reason='REVOKED')=>secret('live/approval-status.json',{version:1,ticker:'010060',event,...(event==='INVALIDATED'?{reason,revokedAt:kst('10:18:00')}:{}),
     at:kst(event==='INVALIDATED'?'10:18:00':'08:04:00'),standingAt:kst('08:01:00'),dailyAt:kst('08:04:00'),verifiedAt:kst('08:04:00')});
   const todo=async()=>(await load()).view.todo;
   await save(live());
@@ -1152,13 +1244,45 @@ test('nothing to do is said only when every check is known and good',async t=>{
   await save(live({mode:'HALTED',halt:{reason:'수량 불일치',at:kst('10:00:00')}}));
   assert.equal((await todo()).tone,'bad');
   await save(live());
-  approve('INVALIDATED');
-  assert.match((await todo()).text,/승인이 풀렸습니다/);
+  const again=' 다시 승인하시기 전에는 새로 사지 않습니다.';
+  for(const [reason,text,tone] of [['REVOKED','승인을 해제하셨습니다.'+again,'warn'],['TOTAL_LOSS','누적 손실 한도에 닿아 승인이 풀렸습니다.'+again,'bad'],
+    ['MISMATCH','승인이 풀렸습니다. PC에서 확인하십시오.','bad'],['A_NEW_ONE','승인이 풀렸습니다. PC에서 확인하십시오.','bad']]) {
+    approve('INVALIDATED',reason);
+    assert.deepEqual(await todo(),{text,tone});
+  }
   await save(live({buyBlocks:['FOREIGN_ORDER']}));
   assert.match((await todo()).text,/승인이 풀렸습니다/);
   assert.equal(await lines(),1);
   // Another reader gets no private fact and no verdict built on one.
   assert.equal((await load(false)).view.todo,null);
+});
+
+test('without an approval no line promises an order, and a known reason is not told as a contradiction',async t=>{
+  const {save,load,plan,secret,at}=await planFiles(t);
+  plan();
+  const approval=change=>secret('live/approval-status.json',{version:1,ticker:'010060',event:'PREPARED',at:kst('08:46:00'),standingAt:kst('08:01:00'),dailyAt:kst('08:46:00'),...change});
+  const next=async()=>(await load()).view.next, held={position,buyBlocks:['NOT_ARMED']};
+  approval({});
+  await save(live(held));
+  at('18:00:00');
+  assert.match((await next()).text,/장이 열리면 주문합니다/);
+  approval({event:'INVALIDATED',reason:'REVOKED',at:kst('10:18:00'),revokedAt:kst('10:18:00')});
+  assert.deepEqual([(await next()).text,/08:20/.test((await next()).when)],['장이 열리는 날입니다. 다시 승인하시기 전에는 새로 사지 않습니다.',false]);
+  at('10:30:15');
+  await save(live({...held,armed:false}));
+  const {view}=await load();
+  assert.deepEqual([view.mode.text,view.warnings,view.next.text],['새로 사지 않습니다. 가진 주식은 계속 관리합니다.',[],'장이 끝납니다.']);
+  // The program knows that the morning check failed. Only a record that says nothing about it is odd.
+  approval({});
+  const refused=async buyBlocks=>{ await save(live({position,buyBlocks}),preflight({decision:'NO_GO'})); return (await load()).view; };
+  // It then manages the shares without the approval of the day, and writes both codes although the approval is fine.
+  for(const codes of [['PREFLIGHT'],['NOT_ARMED','PREFLIGHT'],['NOT_ARMED','PREFLIGHT','HOURS']]) {
+    const {mode,warnings,todo}=await refused(codes);
+    assert.deepEqual([mode.text,warnings,todo.text],['장전 점검을 통과하지 못해 오늘은 새로 사지 않습니다. 가진 주식은 계속 관리합니다.',[],'아래에 색으로 표시한 항목을 확인하십시오.']);
+  }
+  const day=await refused([]);
+  assert.match(day.warnings.join(),/사전점검이 통과로 확인되지 않습니다/);
+  assert.match(day.mode.text,/확인하지 못했습니다/);
 });
 
 test('an order that stands on the plan is listed once, any other order keeps its own line',async t=>{
@@ -1225,11 +1349,13 @@ test('an approval of R7 shows on every page before the executor starts',async t=
 });
 
 test('an approval for a part of the account says which part, a damaged part is left out',async t=>{
-  const {approval,seen}=await morning(t);
+  const {approval,seen,put,at}=await morning(t);
   approval({policy:'r5',share:50});
   let page=await seen();
   assert.equal(page.run.evidence.consent.share,50);
   assert.match(page.text,/R5 · 계좌의 50% 상시 승인 기록 · 당일 금액 미확정/);
+  assert.equal(page.view.mode.tag,'실제 돈 · R5 50%');
+  assert.equal(page.view.mode.text,'승인된 방식은 R5(계좌의 50%)입니다. 거래일에는 08:51에 주문 프로그램이 시작합니다.');
   assert.match(page.view.plan.stamp,/ · 모두 사면 쓰기로 정한 돈\(계좌의 50%\)의 \d+%$/);
   approval({policy:'r7',share:75,event:'PREPARED',at:kst('08:21:00'),dailyAt:kst('08:21:00')});
   assert.match((await seen()).text,/R7 · 계좌의 75% 상시 승인 기록 · 당일 금액 확정/);
@@ -1239,10 +1365,23 @@ test('an approval for a part of the account says which part, a damaged part is l
     assert.equal(page.run.evidence.consent.share,null);
     assert.match(page.text,/R5 상시 승인 기록 · 당일 금액 미확정/);
     assert.match(page.view.plan.stamp,/ · 모두 사면 평가금의 \d+%$/);
+    assert.equal(page.view.mode.tag,'실제 돈 · R5');
     assert.doesNotMatch(page.text,/계좌의/);
   }
   approval({policy:'r5',share:50,event:'INVALIDATED',reason:'REVOKED',at:kst('08:20:00'),revokedAt:kst('08:20:00')});
   assert.doesNotMatch((await seen()).text,/계좌의/);
+  // The session of today keeps its own amount. An approval given after the close belongs to the next one.
+  const day=status=>put('live/'+today+'/status.json',{...live(),policy:'r7',...status});
+  at('15:50:00');
+  day({at:kst('15:32:00')});
+  approval({policy:'r7',share:75,event:'PREPARED',at:kst('08:46:00'),dailyAt:kst('08:46:00')});
+  assert.equal((await seen()).view.mode.tag,'실제 돈 · R7 75%');
+  approval({policy:'r7',share:50,at:kst('15:48:00'),standingAt:kst('15:48:00'),dailyAt:kst('08:46:00'),verifiedAt:kst('15:48:00')});
+  page=await seen();
+  assert.equal(page.view.mode.tag,'실제 돈 · R7');
+  assert.match(page.text,/R7 · 계좌의 50% 상시 승인 기록/);
+  approval({policy:'r5',share:50,at:kst('15:48:00'),standingAt:kst('15:48:00'),dailyAt:kst('08:46:00'),verifiedAt:kst('15:48:00')});
+  assert.equal((await seen()).view.mode.tag,'실제 돈 · R7');
 });
 
 test('an approval without a known policy, a withdrawn one and a record of today change nothing',async t=>{
@@ -1295,6 +1434,36 @@ test('a sale in the closing auction explains its low price, and a sale is not to
   const session={date:today,open:'10:00',continuousEnd:'16:20',close:'16:30'};
   assert.equal((await shown('15:25:00',session)).view.orders[0].note,undefined);
   assert.match((await shown('16:21:00',session)).view.orders[0].note,/16:30에 정해지는/);
+});
+
+test('without a trade yet the profit waits, and only then',async t=>{
+  const {save,load,at}=await planFiles(t);
+  const session={date:today,open:'09:00',continuousEnd:'15:20',close:'15:30'}, none={price:null,changePct:null,receivedAt:null,tradeAt:null};
+  const call={bid1:189900,ask1:190000,bidQty1:5,askQty1:5,receivedAt:kst('15:19:58'),tradeAt:kst('15:19:58')};
+  const shown=async(clock,quote,{change={},held=position,pnl={realized:0,unrealized:null,day:null,total:null}}={})=>{
+    at(clock);
+    await save(live({at:kst(clock),position:held,pnl,lastReconcile:{ok:true,at:kst(clock)}}),preflight(),feed({session,at:kst(clock),...change},{bookAt:kst(clock),...quote}));
+    const {view}=await load(), tile=name=>view.tiles.find(x=>x.label===name);
+    return {notes:view.notes.join(),today:tile('오늘 손익'),total:tile('누적 손익'),limits:view.limits,warnings:view.warnings.join()};
+  };
+  for(const [clock,quote,why] of [['08:55:00',none,/장이 열리기 전이라 09:00까지 평가손익을 계산하지 않습니다\./],['15:24:00',call,/마감 동시호가에는 체결이 없어 15:30까지/]]) {
+    const {notes,today,total,limits,warnings}=await shown(clock,quote);
+    assert.match(notes,why);
+    assert.deepEqual([today.value,today.tone,total.value,total.tone,total.note],['계산 전','','계산 전','','실현 0원']);
+    assert.deepEqual(limits.map(x=>[x.value,x.tone,x.ratio,x.text]),[['계산 전','wait',null,'한도 350,000원 ·'],['계산 전','wait',null,'한도 700,000원 ·']]);
+    assert.doesNotMatch(warnings,/평가손익/);
+    // Numbers that are there stay, and a limit that cannot be read is still named.
+    const known=await shown(clock,quote,{pnl:{realized:-1000,unrealized:null,day:-1000,total:null}});
+    assert.deepEqual([known.today.value,known.today.tone,known.total.value,known.total.note],['-1,000원','loss','계산 전','실현 -1,000원']);
+    assert.deepEqual(known.limits.map(x=>x.tone),['','wait']);
+  }
+  // A broken line before the opening, the open market, and an account without shares keep the plain "unknown".
+  for(const [clock,quote,more] of [['08:55:00',none,{change:{connected:false}}],['10:00:00',none],['08:55:00',none,{held:null}]]) {
+    const {notes,today,total,limits}=await shown(clock,quote,more);
+    assert.doesNotMatch(notes,/계산하지 않습니다/);
+    assert.deepEqual([today.value,today.tone,total.value,total.tone],['확인 안 됨','warn','확인 안 됨','warn']);
+    assert.ok(limits.every(x=>x.tone==='warn' && x.value==='남은 금액 확인 안 됨'));
+  }
 });
 
 test('a normal closing auction is no alarm for shares in hand, a silent feed stays one',async t=>{

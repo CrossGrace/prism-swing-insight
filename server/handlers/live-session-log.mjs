@@ -2,7 +2,7 @@
 import {lstat,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 
-const unknown=()=>({errors:null,lastErrorAt:null,unresolved:null,r4Ended:null,r4Session:null});
+const unknown=()=>({errors:null,lastErrorAt:null,unresolved:null,r4Ended:null,r4Session:null,sold:null});
 function today(value,day,now){
   if(typeof value!=='string'||!/(Z|[+-]\d{2}:\d{2})$/.test(value))return null;
   const ms=Date.parse(value);
@@ -19,7 +19,8 @@ export async function ledger(root,day,now,policy='r4',named=policy){
     if(!text.endsWith('\n'))return unknown();
     const pending=new Set(),open=new Set(),sizes=new Map();
     let errors=0,lastErrorAt=null,seq=0,r4Ended=null,r4Session=null;
-    let sawR4Session=false,r4SessionAt=null,endSeen=false;
+    let sawR4Session=false,r4SessionAt=null,endSeen=false,held=0,sold=null;
+    const orders=new Map();
     for(const line of text.slice(0,-1).split('\n')){
       if(line.endsWith('\x18'))continue;
       const event=JSON.parse(line),at=today(event.at,day,now+2000);
@@ -40,6 +41,15 @@ export async function ledger(root,day,now,policy='r4',named=policy){
           r4Ended=!endSeen&&sawR4Session&&Date.parse(at)>=Date.parse(r4SessionAt)?at:null;
           endSeen=true;
         }
+        // When and why the last share went. Fills are cumulative per order, and a later buy means shares again.
+        if(event.type==='session')held=event.position?.qty??0;
+        if(event.type==='intent')orders.set(event.id,{side:event.side,reason:event.reason,filled:0});
+        const order=event.type==='fill'?orders.get(event.id):null;
+        if(order?.filled<event.filled||event.type==='manual'){
+          held=order?held+(order.side==='sell'?-1:1)*(event.filled-order.filled):event.qty;
+          if(order)order.filled=event.filled;
+          sold=held===0?{at,reason:order?order.reason:'MANUAL'}:null;
+        }
       }
       if(event.book.startsWith('LIVE/')){
         if(['intent','unknown','cancel_intent','cancel_unknown'].includes(event.type)&&!event.id)return unknown();
@@ -56,6 +66,6 @@ export async function ledger(root,day,now,policy='r4',named=policy){
     }
     if(!seq)return unknown();
     if(errors||pending.size||open.size)r4Ended=null;
-    return {errors,lastErrorAt,unresolved:pending.size>0,r4Ended,r4Session};
+    return {errors,lastErrorAt,unresolved:pending.size>0,r4Ended,r4Session,sold};
   }catch{return unknown();}
 }

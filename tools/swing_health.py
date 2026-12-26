@@ -1,6 +1,6 @@
 """Local health snapshots. Never dispatch a model, modify a watchlist or place an order."""
 import argparse
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import datetime, timedelta, timezone
 import fcntl
 from http.client import HTTPConnection
@@ -68,6 +68,12 @@ def calendar_info(at):
 
 def calendar(at):
     return calendar_info(at)[:2]
+
+
+def opening(day):
+    """When the exchange opens on another trading day. None when its stored row cannot be read."""
+    with suppress(ValueError, OSError, sqlite3.Error, KeyError, TypeError, IndexError):
+        return calendar_info(datetime.fromisoformat(day+'T12:00:00+09:00'))[1]['open']
 
 
 def result(state='ok', reason='checked', **values):
@@ -738,7 +744,8 @@ def collect(at, old, manual=False):
     else:
         add('early', lambda: result('wait', 'waiting' if session else 'closed'))
     report = dict(version=1, date=day, at=at.isoformat(timespec='seconds'), session=bool(session),
-                probed=bool(session and hm == test_at or today and old.get('probed')), rows=rows)
+                probed=bool(session and hm == test_at or today and old.get('probed')), rows=rows,
+                nextOpen=opening(following))
     if today and 'firstRetry' in old:
         report['firstRetry'] = old['firstRetry']
     if previous:
