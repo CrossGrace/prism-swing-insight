@@ -49,7 +49,7 @@ export const measures=[
   {name:'이긴 거래 / 진 거래',note:'거래 한 건의 평균',text:s=>sign(s.trades.avgWin)+' / '+sign(s.trades.avgLoss)},
 ];
 
-// 12월 28일부터 고르실 수 있는 네 가지. 숫자는 report-data.mjs의 choices에 있습니다. 어느 방식이 승인되어 있어도 참인 말만 적습니다.
+// 위험을 AI의 매수 간격까지 넣어 잰 네 가지. 숫자는 report-data.mjs의 choices에 있습니다. 어느 방식이 승인되어 있어도 참인 말만 적습니다.
 export const choices=[
   {id:'R5',name:'R5',phrase:'R5에 돈을 모두 쓰는 것',todo:'R5를 승인합니다. 돈은 그대로 둡니다.',command:'prism-swing live approve r5'},
   {id:'R5_50',name:'R5 · 절반',phrase:'R5에 절반만 쓰는 것',todo:'R5를 “계좌의 50%”로 승인합니다. 또는 R5를 승인하고 돈의 절반을 다른 계좌로 옮깁니다.',command:'prism-swing live approve r5 50'},
@@ -57,8 +57,25 @@ export const choices=[
   {id:'R7_75',name:'R7 · 4분의 3',phrase:'R7에 4분의 3만 쓰는 것',todo:'R7을 “계좌의 75%”로 승인합니다. 또는 R7을 승인하고 돈의 4분의 1을 다른 계좌로 옮깁니다.',command:'prism-swing live approve r7 75'},
 ];
 
-// 규칙은 tools/r5_session.py와 tools/swing_live_r7.py에 있습니다. 시험이 이 문장과 견줍니다.
-export const choiceMoney=([low,high])=>'R5에 들어가는 돈은 AI가 날마다 정합니다. 규칙은 쓰기로 정하신 돈의 40~100%이고 12월 24일에는 55%였습니다. 앞서 받아 둔 AI의 답으로는 열 번에 여덟 번이 '+low+'~'+high+'%였습니다. R7은 늘 26%까지만 씁니다.';
+// 고르실 수 있는 방식. 1년 평균으로 앞선 것이 맨 앞입니다.
+export const picks=[
+  {id:'R6_50',name:'R6 · 절반',todo:'R6을 “계좌의 50%”로 승인합니다. 주가가 200일 평균 위로 올라오기 전에는 사지 않습니다.',command:'prism-swing live approve r6 50'},
+  ...choices,
+];
+
+// 1년 평균으로 견준 표. 숫자는 exam-data.mjs의 sizes(실제 크기로 치른 시험)에 있습니다. 한 표에 넷까지 들어갑니다.
+export const scored=[['R6_50','R6',50],['R5','R5',100],['R5_50','R5',50],['R7_75','R7',75]];
+export const scoreMeasures=[
+  {name:'1년 평균',note:'모든 계좌의 1년 결과를 더해 나눈 값입니다. 기대수익입니다',value:row=>row.mean,show:sign,better:'high'},
+  {name:'10%를 잃고 멈출 확률',note:'1년 안에 계좌가 10% 줄어 자동으로 모두 팔고 멈추는 경우',value:row=>row.hit,show:n=>n1(n)+'%',better:'low'},
+  {name:'돈을 번 해',note:'100번 가운데',value:row=>row.yearWin,show:share,better:'high'},
+  {name:'번 해의 평균',note:'돈을 번 해만 모아 낸 평균',value:row=>row.yearUp,show:sign,better:'high'},
+  {name:'잃은 해의 평균',note:'돈을 잃은 해만 모아 낸 평균',value:row=>row.yearDown,show:sign,better:'high'},
+  {name:'1년 내내 못 산 계좌',note:'100개 가운데',value:row=>row.never,show:share,better:'low'},
+];
+
+// 규칙은 tools/r5_session.py, tools/swing_live_r6.py, tools/swing_live_r7.py에 있습니다. 시험이 이 문장과 견줍니다.
+export const choiceMoney=([low,high])=>'R5에 들어가는 돈은 AI가 날마다 정합니다. 규칙은 쓰기로 정하신 돈의 40~100%이고 12월 24일에는 55%였습니다. 앞서 받아 둔 AI의 답으로는 열 번에 여덟 번이 '+low+'~'+high+'%였습니다. R6은 AI가 정한 여섯 단계 가운데 다섯째까지만 삽니다. R7은 늘 26%까지만 씁니다.';
 
 // 매수 간격의 세 가지. choices에 있는 값의 순서와 같습니다. wait: 첫 매수까지 보통 걸린 거래일
 export const choiceSteps=[
@@ -121,7 +138,7 @@ export const nextChoice=run=>run?doing(run).find(row=>row.state==='결정 대기
 
 export const limits=[
   '과거 가격으로 한 계산이며 앞날의 약속이 아닙니다.',
-  '매수 간격은 계산식입니다. 실전에서는 AI가 매일 아침 정합니다. AI의 간격으로 잰 값은 ‘고르실 수 있는 네 가지’에만 있습니다.',
+  '매수 간격은 계산식입니다. 실전에서는 AI가 매일 아침 정합니다. AI의 간격으로 잰 값은 ‘고르실 수 있는 방식’에만 있습니다.',
   '코스피 종목을 무작위로 골라 잰 값이며 OCI홀딩스의 성적이 아닙니다. OCI홀딩스는 평균보다 많이 흔들리므로 ‘많이 흔들리는 종목이면?’의 숫자로 보십시오.',
   '시작한 달 55개는 서로 겹칩니다. 따로 떨어진 해로 치면 대여섯 해뿐입니다.',
   '살 때 0.10%, 팔 때 0.30%의 비용을 뺐습니다. 쓰지 않은 돈의 이자는 ‘남는 돈에 이자를 받으면?’에서만 넣었습니다.',
