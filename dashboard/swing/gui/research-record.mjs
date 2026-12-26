@@ -25,7 +25,9 @@ export function resultTable(add,box,heads,rows,className='') {
 }
 
 // What a study counted when it did not count trades. `one` names a single one of them. A row or summary without `unit` counts trades.
-export const units={year:{one:'해',count:n=>'1년 계좌 '+num(n,'개')},month:{one:'달',count:n=>num(n,'달')},day:{one:'날',count:n=>num(n,'일')}};
+// `result` is what cagrPct says about yearly accounts: the one in the middle, or the average of all.
+const years={one:'해',count:n=>'1년 계좌 '+num(n,'개')};
+export const units={year:{...years,result:'가운데 해'},month:{one:'달',count:n=>num(n,'달')},day:{one:'날',count:n=>num(n,'일')},yearMean:{...years,result:'1년 평균'}};
 const sides=unit=>unit?['이익 난 '+unit.one,'이익 난 '+unit.one+' 평균','손실 난 '+unit.one+' 평균']:['승률','평균 이익','평균 손실'];
 
 // Several rejected studies have a high yearly return, so the verdict and the conclusion always come before the numbers.
@@ -33,17 +35,17 @@ export function noteNumbers(n) {
   if(!n) return '';
   const unit=units[n.unit], [win,gain,loss]=sides(unit), count=unit?.count ?? (trades=>'거래 '+num(trades,'건'));
   return [[n.trades,count],...[[win,n.winPct,'%'],[gain,n.avgWinPct,'%'],[loss,n.avgLossPct,'%'],['손익비',n.payoff,''],
-    [n.unit==='year'?'가운데 해':'연 수익률',n.cagrPct,'%'],['최대 낙폭',n.mddPct,'%']].map(([name,value,sign])=>[value,()=>name+' '+num(value,sign)])]
+    [unit?.result??'연 수익률',n.cagrPct,'%'],['최대 낙폭',n.mddPct,'%']].map(([name,value,sign])=>[value,()=>name+' '+num(value,sign)])]
     .filter(([value])=>Number.isFinite(value)).map(([value,text])=>text(value)).join(' · ');
 }
 
 // When every row counts yearly accounts, the heads say so. In a mixed table each cell names what it counts.
 function columns(rows) {
-  const yearly=rows.every(row=>row.unit==='year'), [win,gain,loss]=sides(yearly && units.year);
+  const yearly=rows.every(row=>row.unit===rows[0].unit) && units[rows[0].unit]?.result, [win,gain,loss]=sides(yearly && years);
   const count=row=>yearly || !row.unit?num(row.trades,yearly?'개':'건'):units[row.unit].count(row.trades);
   return [[win+(yearly?' · 계좌':' · 건수'),['winPct','trades'],row=>[row.winPct===null?null:num(row.winPct,'%'),row.trades===null?null:count(row)].filter(Boolean).join(' · ')],
     [gain,['avgWinPct'],row=>signed(row.avgWinPct)],[loss,['avgLossPct'],row=>signed(row.avgLossPct)],['손익비',['payoff'],row=>num(row.payoff)],
-    [yearly?'가운데 해':'연 수익',['cagrPct'],row=>signed(row.cagrPct)],['최대 낙폭',['mddPct'],row=>num(row.mddPct,'%')]];
+    [yearly||'연 수익',['cagrPct'],row=>signed(row.cagrPct)],['최대 낙폭',['mddPct'],row=>num(row.mddPct,'%')]];
 }
 
 export function studyDetail(add,box,study,detail) {

@@ -2,6 +2,7 @@
 // Rows: outcomes, trades and waits take [{id,name,s}] with s = one policy of report-data.mjs; timeline takes [{id,name}];
 // streaks takes [{id,name,lost}] with lost = the chance in % that the first 1, 2, 3 … trades all lose;
 // pairs takes [{id,name,a,b}] (from and to are the names of a and b, which may be below zero); compare takes any [{id,name,…}] with value(row) and show(number).
+// ranges takes [{id,name,value,lo,hi,sure,verdict,more}]: a value with the range it may lie in; low and high are the ends of the axis, more the extra cells of the table, foot the place for the one legend of several figures.
 // swings takes [{id,name,values}] with one chance in % per band; `here` is the band with `label` above it.
 // Colours come from report.css by data-id. Missing numbers read 미확인.
 const known=Number.isFinite, clamp=(n,low,high)=>Math.min(high,Math.max(low,n)), sum=list=>list.reduce((a,b)=>a+b,0);
@@ -453,6 +454,31 @@ export function pairs(ui,box,{rows,from,to,unit='%',label}) {
   explore(ui,fig,items,{weight:[0,1]});
   legend(ui,fig,[['',from,'ring'],['',to,'dot']]);
   numbers(ui,fig,['방식',from,to],rows.map(({name,a,b})=>[name,show(a),show(b)]));
+  return fig.el;
+}
+
+export function ranges(ui,box,{name,rows,low,high,sides,unit,axis,heads,foot}) {
+  const row=44, top=20, bottom=top+rows.length*row, fig=figure(ui,box,'ranges',name,bottom+32), {svg,w}=fig, X=n=>8+(n-low)/((high-low)||1)*(w-16);
+  const show=n=>known(n)?(n>0?'+':'')+n.toFixed(2):'미확인', full=n=>show(n)+(known(n)?unit:''), range=({lo,hi})=>known(lo) && known(hi)?show(lo)+' ~ '+show(hi):'미확인';
+  for(const n of ticks(low,high,6)) {
+    draw(svg,'line',{x1:X(n),x2:X(n),y1:n?top:0,y2:bottom,class:n?'rc-grid':'rc-zero'});
+    draw(svg,'text',{x:X(n),y:bottom+14,'text-anchor':'middle'},(n>0?'+':'')+n);
+  }
+  draw(svg,'text',{x:X(0)-7,y:11,'text-anchor':'end'},sides[0]);
+  draw(svg,'text',{x:X(0)+7,y:11},sides[1]);
+  draw(svg,'text',{x:w/2,y:bottom+29,'text-anchor':'middle'},axis);
+  const items=rows.map(r=>({...r,verdict:known(r.value)?r.verdict:'미확인'})).map((r,i)=>{
+    const {id,value,lo,hi,sure}=r, y=top+i*row+32, there=known(value), wide=there && known(lo) && known(hi);
+    draw(svg,'text',{x:0,y:y-16,class:'rc-name rc-back'},r.name);
+    draw(svg,'text',{x:w,y:y-16,'text-anchor':'end',class:'rc-value rc-back'},show(value)+(there && sure?' 확인':''));
+    if(wide) draw(svg,'line',{x1:X(lo),x2:X(hi),y1:y,y2:y,class:'rc-line','data-id':id});
+    if(there) draw(svg,'circle',{cx:X(value),cy:y,r:6,class:'rc-mark'+(sure?'':' is-hollow'),'data-id':id});
+    const from=wide?X(lo):X(there?value:0)-8;
+    return {r,x:X(there?value:0),y,box:[from,y-9,wide?X(hi)-from:16,18],title:r.name,lines:there?[[full(value),heads[1],id],[range(r),heads[2]],[r.verdict]]:[['미확인']]};
+  });
+  explore(ui,fig,items,{weight:[0,1]});
+  numbers(ui,fig,heads,items.map(({r})=>[r.name,full(r.value),known(r.value)?range(r):'미확인',...(r.more??[]).map(full),r.verdict]));
+  if(foot) legend(ui,{el:foot},[['','확인됨','dot'],['','우연과 가릴 수 없음','ring'],['','참값이 있을 만한 범위(95%)','line']]);
   return fig.el;
 }
 
