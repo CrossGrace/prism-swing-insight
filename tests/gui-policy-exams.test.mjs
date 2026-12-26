@@ -72,7 +72,9 @@ test('places follow the average of the group, and an opened row stays open when 
     p.rows().forEach((row,i)=>assert.ok(row.children[0].textContent.includes((values[i]>0?'+':'')+values[i].toFixed(2)+'%')));
     assert.equal(ids[0],id==='old'?'R7':'R6');
     assert.deepEqual(p.rows().filter(row=>row.open).map(row=>row.attrs['data-id']).sort(),['R6','R7_HOLD']);
-    assert.ok(p.content.textContent.includes(note));
+    const {stocks,accounts}=scores[id].R5;
+    assert.ok(ways.every(way=>scores[id][way.id].stocks===stocks && scores[id][way.id].accounts===accounts));
+    assert.equal(p.named('ex-note')[0].textContent,note+' '+stocks+'종목으로 1년짜리 시험을 '+accounts.toLocaleString('ko-KR')+'번 치렀습니다.');
     assert.deepEqual(p.all().filter(el=>el.tag==='button' && el.attrs['aria-pressed']==='true').map(el=>el.textContent),[name]);
     assert.doesNotMatch(p.content.textContent,/undefined|NaN|null|미확인|Infinity/);
   }
@@ -88,7 +90,7 @@ test('an opened row shows the values of the study, and what was not measured say
   p.group('OCI처럼 흔들리는 종목');
   const r6=p.facts('R6'), hold=p.facts('R7_HOLD');
   assert.deepEqual([r6['승률 · 건수'],r6['본전이 되는 승률'],r6['평균 이익'],r6['평균 손실'],r6['손익비']],[['47.1% · 4,827건'],['51.3%'],['+2.60%'],['-2.74%'],['0.95']]);
-  assert.deepEqual([r6['번 해'],r6['200일 평균 아래에서 시작한 해'],r6['본전이 되는 종목 적중률']],
+  assert.deepEqual([r6['돈을 번 해'],r6['200일 평균 아래에서 시작한 해'],r6['본전이 되는 종목 적중률']],
     [['100개 가운데 27개'],['-0.59% · 첫 매수까지 보통 152거래일 · 한 번도 못 산 해 37.3%'],['46.4% (실제로 오른 비율 26.7%)']]);
   assert.deepEqual(Object.entries(hold).filter(([,[text]])=>text==='재지 않음').map(([name])=>name),
     ['승률 · 건수','본전이 되는 승률','평균 이익','평균 손실','손익비','200일 평균 아래에서 시작한 해']);
@@ -181,7 +183,7 @@ test('the scores stand there before the approval is known, and without it',async
   let p=await draw(t);
   assert.match(p.before,/상태 확인 중.*-0\.77%/s);
   assert.deepEqual(chips(p),['준비됨 · 승인 전','준비됨 · 승인 전','지금 실전']);
-  p.group('큰 회사 147');
+  p.group('큰 회사');
   assert.deepEqual([p.ids()[2],chips(p)[2]],['R5','지금 실전']);
   p=await draw(t,{live:null});
   assert.deepEqual(chips(p),['상태 미확인','상태 미확인','상태 미확인']);

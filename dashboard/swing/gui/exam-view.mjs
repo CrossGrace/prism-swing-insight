@@ -10,10 +10,10 @@ export {loadStyle} from './report-view.mjs';
 export const headline='R5·R6·R7 가운데 R6이 네 묶음 중 세 묶음에서 1등입니다. 네 묶음 모두에서 돈을 번 방식은 없습니다.';
 const summary='모든 방식에 같은 시험을 치렀습니다. 1년 안에 계좌의 10%를 잃을 확률이 똑같이 10%가 되도록 돈의 크기를 맞춘 뒤 1년 평균을 견줍니다. 1등은 가장 많이 번 방식이 아니라 가장 덜 잃은 방식입니다.';
 export const groups=[
-  {id:'new',name:'가운데 회사 251',note:'OCI홀딩스와 에스엘이 든 묶음입니다.'},
-  {id:'oci',name:'OCI처럼 흔들리는 종목',note:'지난 1년 내내 OCI홀딩스만큼 크게 흔들린 304종목입니다. OCI홀딩스 자신의 성적은 아닙니다.'},
-  {id:'old',name:'큰 회사 147',note:'삼성전자가 든 묶음입니다. 규칙을 고를 때 쓴 종목이라 실제보다 좋게 나올 수 있습니다.'},
-  {id:'third',name:'작은 회사 348',note:'규칙을 고를 때 한 번도 쓰지 않은 작은 회사들입니다.'},
+  {id:'new',name:'가운데 회사',note:'OCI홀딩스와 에스엘이 든 묶음입니다.'},
+  {id:'oci',name:'OCI처럼 흔들리는 종목',note:'시작할 때까지 1년 내내 OCI홀딩스만큼 크게 흔들린 종목입니다. OCI홀딩스 자신의 성적은 아닙니다.'},
+  {id:'old',name:'큰 회사',note:'삼성전자가 든 묶음입니다. 규칙을 고를 때 쓴 종목이라 실제보다 좋게 나올 수 있습니다.'},
+  {id:'third',name:'작은 회사',note:'규칙을 고를 때 한 번도 쓰지 않은 종목입니다.'},
 ];
 export const ways=[
   {id:'R5',name:'R5',ready:true,rule:'언제나 삽니다. 내려갈 때마다 여섯 번 나누어 사고 늦어도 열째 거래일에 모두 팝니다.'},
@@ -46,13 +46,18 @@ export function order(group,scores=exams.scores) {
   return [...sorted(true),...sorted(false)];
 }
 
+// Every way took the test with the same stocks and the same years.
+const taken=group=>{
+  const row=exams.scores[group]?.R5;
+  return count(row?.stocks,'종목')+'으로 1년짜리 시험을 '+count(row?.accounts,'번')+' 치렀습니다.';
+};
 const facts=row=>[
   ['승률 · 건수',both(row.win,row.count,n=>n===row.win?pct(n):count(n,'건'))],
   ['본전이 되는 승률',pct(row.even)],
   ['평균 이익',...number(row.avgWin)],
   ['평균 손실',...number(row.avgLoss)],
   ['손익비',fixed(row.payoff,2)],
-  ['번 해',known(row.yearWin)?'100개 가운데 '+Math.round(row.yearWin)+'개':none(row.yearWin)],
+  ['돈을 번 해',known(row.yearWin)?'100개 가운데 '+Math.round(row.yearWin)+'개':none(row.yearWin)],
   ['번 해 평균 · 잃은 해 평균',both(row.yearUp,row.yearDown,signed)],
   ['2023년까지 · 2024년부터',both(row.first,row.second,signed)],
   ['비용이 두 배면',...number(row.double)],
@@ -116,7 +121,7 @@ export function renderExams(ui,ticker) {
   function draw() {
     const now=groups.find(row=>row.id===group), rows=order(group);
     for(const [id,el] of buttons) el.setAttribute('aria-pressed',String(id===group));
-    note.textContent=now.note;
+    note.textContent=now.note+' '+taken(group);
     table.replaceChildren();
     badges=[];
     const ready=add(table,'div'), others=add(table,'div');
@@ -142,7 +147,7 @@ export function renderExams(ui,ticker) {
     add(folded,'summary',more(rest.length));
     resultTable(add,folded,heads,rest.map(line),look);
   }
-  const year=row=>[[pct(row.hit)],number(row.mean),[pct(row.yearWin)],number(row.yearUp),number(row.yearDown)], yearHeads=['10%를 잃을 확률','1년 평균','번 해','번 해 평균','잃은 해 평균'];
+  const year=row=>[[pct(row.hit)],number(row.mean),[pct(row.yearWin)],number(row.yearUp),number(row.yearDown)], yearHeads=['10%를 잃을 확률','1년 평균','돈을 번 해','번 해 평균','잃은 해 평균'];
 
   // 2. Whole shares
   const real=panel('실제 크기로 치른 시험'), part={100:'전액',75:'4분의 3',50:'절반'};
