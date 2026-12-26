@@ -17,7 +17,7 @@ import pytest
 from tests.test_swing_live_ahead import ahead, move  # noqa: F401
 from tests.test_swing_live_executor import market  # noqa: F401
 from tests.test_swing_live_first_days import days  # noqa: F401
-from tests.test_swing_live_many import OCI, SAM, SL, world  # noqa: F401
+from tests.test_swing_live_many import DAY, NEXT, OCI, SAM, SL, below, crash, world  # noqa: F401
 from tests.test_swing_live_r5 import r5_market  # noqa: F401
 from tests.test_swing_live_r6 import account  # noqa: F401
 from tests.test_swing_live_r7 import remembered  # noqa: F401
@@ -25,6 +25,7 @@ from tests.test_swing_live_share import FILES
 from tools import swing_live_approval as approval, swing_live_command as command, swing_live_executor as live
 from tools.pointb_local import save
 from tools.swing_live_ledger import control
+from tools.swing_live_policy import Config
 from tools.swing_preflight import alert
 from tools.swing_services.units import SLOTS
 
@@ -537,6 +538,333 @@ def test_a_review_takes_the_stock_too(desk, monkeypatch, line):
     desk.run(line)
     desk.run(line+' 에스엘')
     assert seen == [(OCI, 'prism-live-oci', OCI), (SL, 'prism-live-005850', SL)]
+
+
+# Approve again after a change of the program
+
+HINT = '다시 승인하시려면 prism-swing live approve 를 입력해 주십시오.'
+LOGIN = '증권사 접속은 1분에 한 번만 됩니다. 1분쯤 기다릴 수 있습니다.'
+NOTHING = '새로 승인할 것이 없습니다.'
+
+
+def later(desk, **more):
+    desk.world.now += timedelta(**(more or dict(minutes=10)))
+
+
+def change(desk):
+    """Another version of a file that every approval is bound to."""
+    with (approval.REPO/'tools/swing_live_policy.py').open('a') as file:
+        file.write('\n# another version\n')
+    later(desk)
+
+
+def end(desk, ticker, reason):
+    approval.invalidate(desk.world.cfg(ticker).root, desk.world.now, reason)
+    later(desk)
+
+
+def phrases(desk):
+    return [re.search('“(.+?)”', text)[1] for text in desk.asked]
+
+
+def both(desk, first='r5 40', second='r7 50'):
+    desk.run('approve '+first)
+    desk.run(f'approve {second} 에스엘')
+    later(desk)
+    desk.asked.clear()
+
+
+def no_terminal():
+    raise SystemExit('terminal')
+
+
+def renewed(desk, capsys, line='approve'):
+    """What it returned and printed."""
+    capsys.readouterr()
+    code = desk.run(line)
+    return code, capsys.readouterr().out.splitlines()
+
+
+@pytest.mark.parametrize('how', ['nothing written', 'morning', 'CONFIG', 'CONFIG_OR_REVOKED'])
+def test_both_are_asked_again_in_their_order(desk, capsys, how):
+    both(desk)
+    change(desk)
+    if how == 'morning':
+        for ticker in (OCI, SL):
+            with pytest.raises(SystemExit, match='유효하지 않습니다'):
+                live.preparable(desk.world.cfg(ticker), desk.world.clock)
+            assert control(desk.world.cfg(ticker).root/'revoked.json')['reason'] == 'CONFIG_OR_REVOKED'
+        later(desk)
+    elif how != 'nothing written':
+        for ticker in (OCI, SL):
+            end(desk, ticker, how)
+    code, out = renewed(desk, capsys)
+    assert code == 0 and phrases(desk) == ['010060 R5 40% 상시 승인', '005850 R7 50% 상시 승인'] and desk.approved(OCI, SL) == [OCI, SL]
+    assert out[:6] == ['프로그램이 바뀌어 승인이 끝난 종목을 다시 승인합니다. 방식과 비중은 전과 같습니다.', 'OCI홀딩스: R5(계좌의 40%)', '에스엘: R7(계좌의 50%)',
+                       '종목마다 문구를 한 번씩 직접 입력하셔야 합니다. 그만두려면 Ctrl+C를 누르십시오.', '', '[OCI홀딩스]']
+    second = out.index('[에스엘]')
+    assert out[second+1:second+3] == [LOGIN, '종목: 에스엘'] and out.count(LOGIN) == 1
+    assert out[-4:-1] == ['', *(f'{name} · 승인한 때 {desk.world.now:%Y-%m-%d %H:%M}' for name in ('OCI홀딩스: R5(계좌의 40%)', '에스엘: R7(계좌의 50%)'))]
+    assert renewed(desk, capsys) == (0, ['OCI홀딩스: R5(계좌의 40%)로 이미 승인되어 있습니다.', '에스엘: R7(계좌의 50%)로 이미 승인되어 있습니다.', NOTHING])
+    assert len(desk.asked) == 2
+
+
+@pytest.mark.parametrize('answers,left', [(['', '005850 R7 50% 상시 승인'], [SL]), (['010060 R5 상시 승인', '005850 R7 50% 상시 승인'], [SL]),
+                                          (['010060 R5 40% 상시 승인', 'yes'], [OCI]), (['', ''], [])])
+def test_a_wrong_phrase_does_not_keep_the_next_stock(desk, capsys, answers, left):
+    both(desk)
+    change(desk)
+    desk.answers = list(answers)
+    code, out = renewed(desk, capsys)
+    assert code == 1 and len(desk.asked) == 2 and desk.approved(OCI, SL) == left
+    assert sum('유효한 승인 없음 · 새로 사지 않습니다.' in line for line in out) == 2-len(left)
+
+
+@pytest.mark.parametrize('where,stop', [('phrase', KeyboardInterrupt), ('phrase', EOFError), ('login', KeyboardInterrupt), ('wait', KeyboardInterrupt)])
+def test_whoever_stops_is_not_asked_for_the_next_stock(desk, capsys, monkeypatch, stop, where):
+    both(desk)
+    change(desk)
+    seen, before = [], files(desk.root.parent)
+
+    def leave(*_, **__):
+        seen.append(1)
+        raise stop
+    at, name = dict(phrase=(live, 'confirm'), login=(live, 'taking_part'), wait=(command, 'wait'))[where]
+    monkeypatch.setattr(at, name, leave)
+    capsys.readouterr()
+    assert desk.run('approve') == 1
+    shown = capsys.readouterr()
+    assert len(seen) == 1 and '[에스엘]' not in shown.out and shown.err == '\n중간에 멈추셨습니다.\n' and files(desk.root.parent) == before
+    assert shown.out.count('유효한 승인 없음 · 새로 사지 않습니다.') == 2
+
+
+def test_an_error_does_not_keep_the_next_stock(desk, capsys, monkeypatch):
+    both(desk)
+    change(desk)
+    real = command.executor
+
+    def broken(line):
+        if '--symbol' not in line:
+            raise ValueError('settlement')
+        return real(line)
+    monkeypatch.setattr(command, 'executor', broken)
+    code, out = renewed(desk, capsys)
+    assert code == 1 and desk.approved(OCI, SL) == [SL] and 'OCI홀딩스의 승인을 마치지 못했습니다. PC에서 기록을 확인해 주십시오. ValueError' in out
+
+
+def test_a_valid_stock_is_not_asked(desk, capsys):
+    both(desk)
+    change(desk)
+    desk.run('approve r6 40')
+    later(desk)
+    desk.asked.clear()
+    code, out = renewed(desk, capsys)
+    assert code == 0 and phrases(desk) == ['005850 R7 50% 상시 승인'] and LOGIN not in out
+    assert out[0] == 'OCI홀딩스: R6(계좌의 40%)로 이미 승인되어 있습니다.' and out[2:4] == ['에스엘: R7(계좌의 50%)', out[3]] and desk.approved(OCI, SL) == [OCI, SL]
+
+
+WHYS = [('REVOKED', '승인을 해제하셨습니다.'), ('TOTAL_LOSS', '누적 손실 한도에 닿아 승인이 풀렸습니다.'), ('KILL_SWITCH', '비상 정지로 승인이 풀렸습니다.'),
+        ('MISMATCH', '승인이 풀렸습니다. 증권사 기록과 내부 기록이 다릅니다. 증권사 화면을 확인해 주십시오.'), ('ACCOUNT', '승인한 계좌가 달라 승인이 풀렸습니다.'),
+        ('REVIEWED', '정지를 확인하신 뒤 아직 다시 승인하지 않으셨습니다.'), ('A_NEW_ONE', '승인이 풀렸습니다. 이유는 확인되지 않았습니다.')]
+
+
+@pytest.mark.parametrize('order', ['before the change', 'after the change'])
+@pytest.mark.parametrize('reason,text', WHYS)
+def test_what_ended_for_another_reason_is_never_asked(desk, capsys, reason, text, order):
+    both(desk)
+    if order == 'after the change':
+        change(desk)
+    end(desk, OCI, reason)
+    if order == 'before the change':
+        change(desk)
+        with pytest.raises(SystemExit):         # the next morning
+            live.preparable(desk.world.cfg(OCI), desk.world.clock)
+        later(desk)
+    code, out = renewed(desk, capsys)
+    assert code == 0 and phrases(desk) == ['005850 R7 50% 상시 승인'] and desk.approved(OCI, SL) == [SL]
+    assert out[0] == f'OCI홀딩스: {text} 다시 사시려면 prism-swing live approve r5 40 을 입력해 주십시오.'
+    end(desk, SL, 'MISMATCH')
+    code, out = renewed(desk, capsys)
+    assert code == 1 and len(desk.asked) == 1 and out[-1] == NOTHING and HINT not in out
+    assert out[1].endswith('다시 사시려면 prism-swing live approve r7 50 에스엘 을 입력해 주십시오.')
+    assert HINT not in renewed(desk, capsys, 'status')[1]
+
+
+@pytest.mark.parametrize('reason', ['CONFIG', 'CONFIG_OR_REVOKED'])
+def test_the_same_rules_are_no_change_of_the_program(desk, capsys, reason):
+    """The executor writes these also when the account differs or an emergency stop was there in the morning."""
+    both(desk)
+    end(desk, OCI, reason)
+    code, out = renewed(desk, capsys)
+    assert code == 0 and not desk.asked and out == [
+        'OCI홀딩스: 승인이 풀렸습니다. 이유는 확인되지 않았습니다. 다시 사시려면 prism-swing live approve r5 40 을 입력해 주십시오.',
+        '에스엘: R7(계좌의 50%)로 이미 승인되어 있습니다.', NOTHING]
+
+
+def test_an_older_end_does_not_count(desk, capsys):
+    both(desk)
+    end(desk, OCI, 'REVOKED')
+    desk.run('approve r6 40')
+    change(desk)
+    desk.asked.clear()
+    assert renewed(desk, capsys)[0] == 0 and phrases(desk) == ['010060 R6 40% 상시 승인', '005850 R7 50% 상시 승인']
+
+
+def test_a_loss_of_the_other_stock_counts_for_both(desk, capsys, monkeypatch):
+    """A stock that did not run when the common limit was reached has no record of it in its own folder."""
+    both(desk)
+    hit = desk.world.now.isoformat()
+    change(desk)
+    monkeypatch.setattr(command, 'history', lambda root, clock: (None, {1: hit} if root == desk.root else {}))
+    code, out = renewed(desk, capsys)
+    assert code == 1 and not desk.asked and [WHYS[1][1] in line for line in out] == [True, True, False]
+    monkeypatch.setattr(command, 'history', lambda root, clock: (None, {1: '2026-12-23T17:00:00+09:00'}))      # approved again since
+    assert renewed(desk, capsys)[0] == 0 and len(desk.asked) == 2
+
+
+def test_the_common_limit_in_the_real_records(desk, capsys, monkeypatch):
+    """As in test_a_stock_that_did_not_run_when_the_limit_was_reached_needs_a_new_approval, then the program changes."""
+    w = desk.world
+    with monkeypatch.context() as scene:
+        scene.setattr(live, 'Config', Config)       # the executor makes its own ones
+        assert w.morning(DAY, (OCI, 45), (SL, 30), (SAM, 20)) == 0
+        w.at('09:01:00')
+        w.run()
+        assert w.morning(NEXT) == 0
+        w.go.remove(SAM)
+        crash(w, 25)
+        w.at('09:04:00', w.move, OCI, below(OCI, 29))
+        w.at('09:05:00')
+        w.run()
+    assert not (w.cfg(SAM).root/'revoked.json').exists()
+    w.now = datetime.fromisoformat(NEXT+'T18:00:00+09:00')
+    change(desk)
+    code, out = renewed(desk, capsys)
+    assert code == 1 and not desk.asked and [WHYS[1][1] in line for line in out] == [True, True, True, False]
+
+
+@pytest.mark.parametrize('where', [OCI, SL])
+def test_the_emergency_stop(desk, capsys, where):
+    both(desk)
+    change(desk)
+    (desk.world.cfg(where).root/'KILL').touch()
+    code, out = renewed(desk, capsys)
+    stop = '비상 정지가 켜져 있습니다. 먼저 비상 정지를 끝내셔야 합니다. 다시 사시려면 prism-swing live approve '
+    assert ('OCI홀딩스: '+stop+'r5 40 을 입력해 주십시오.' in out) is (where == OCI) and '에스엘: '+stop+'r7 50 에스엘 을 입력해 주십시오.' in out
+    assert (code, desk.approved(OCI, SL), len(desk.asked)) == ((1, [], 0) if where == OCI else (0, [OCI], 1))
+
+
+def test_nothing_was_ever_approved(desk, capsys):
+    with pytest.raises(SystemExit) as stopped:
+        desk.run('approve')
+    assert stopped.value.code == 2 and '처음 승인하실 때는 방식과 비중을 적어 주십시오. 예: prism-swing live approve r6 50' in capsys.readouterr().err
+    with pytest.raises(SystemExit) as stopped:          # the first word stays the policy
+        desk.run('approve 에스엘')
+    assert stopped.value.code == 2 and '처음' not in capsys.readouterr().err and not desk.asked
+
+
+def test_one_stock_alone(owner, capsys):
+    owner.run('approve r5 50', SATURDAY)
+    path = owner.root/FILES['r5']
+    record = control(path)
+    save(path, dict(record, rules=dict(record['rules'], revision='0'*64)))
+    move(owner.account, '2026-12-26T14:10:00')
+    capsys.readouterr()
+    owner.run('')
+    assert capsys.readouterr().out.splitlines()[-2:] == [OPEN, HINT]
+    assert owner.run('approve') == 0 and control(path)['rules'] == record['rules']
+    out = capsys.readouterr().out.splitlines()
+    assert out[1:3] == ['OCI홀딩스: R5(계좌의 50%)', '종목마다 문구를 한 번씩 직접 입력하셔야 합니다. 그만두려면 Ctrl+C를 누르십시오.']
+    assert LOGIN not in out and out[-2] == 'OCI홀딩스: R5(계좌의 50%) · 승인한 때 2026-12-26 14:10'
+    owner.run('')
+    assert HINT not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('newer', ['r5', 'r4'])
+def test_r4_beside_r5(desk, capsys, newer):
+    for policy in ('r4', 'r5') if newer == 'r5' else ('r5', 'r4'):
+        live.main(['approve', '--policy', policy])
+        later(desk)
+    change(desk)
+    desk.asked.clear()
+    if newer == 'r5':
+        assert renewed(desk, capsys)[0] == 0 and phrases(desk) == ['010060 R5 상시 승인']
+    else:
+        code, out = renewed(desk, capsys)
+        assert code == 1 and not desk.asked and out == [
+            'OCI홀딩스: 프로그램이 바뀌어 승인이 끝났습니다. 마지막에 승인하신 방식은 R4이고 이 명령으로는 승인할 수 없습니다. '
+            '방식을 골라 적어 주십시오. 예: prism-swing live approve r6 100', NOTHING]
+
+
+@pytest.mark.parametrize('line,phrase', [(('r5 30', 'r7 40'), 'R7 40%'), (('r7 40', 'r5 30'), 'R5 30%')])
+def test_the_newest_of_two_records_counts(desk, capsys, line, phrase):
+    for one in line:
+        desk.run('approve '+one)
+        later(desk)
+    change(desk)
+    desk.asked.clear()
+    assert renewed(desk, capsys)[0] == 0 and phrases(desk) == [f'010060 {phrase} 상시 승인']
+
+
+def damage(path, how):
+    record = control(path)
+    if how == 'text':
+        path.write_text('{')
+    elif how == 'mode':
+        path.chmod(0o644)
+    elif how == 'link':
+        path.rename(path.with_name('elsewhere'))
+        path.symlink_to(path.with_name('elsewhere'))
+    elif how == 'revoked':
+        (path.parent/'revoked.json').write_text('{')
+        (path.parent/'revoked.json').chmod(0o600)
+    else:
+        save(path, dict(record, **dict(version=dict(version=2), time=dict(at='2027-01-01T00:00:00+09:00'), stock=dict(
+            rules=dict(record['rules'], ticker=SL)), share=dict(rules=dict(record['rules'], share=33)))[how]))
+
+
+@pytest.mark.parametrize('how', ['text', 'mode', 'link', 'revoked', 'version', 'time', 'stock', 'share'])
+def test_a_damaged_record_is_named_and_left_out(desk, capsys, how):
+    both(desk)
+    change(desk)
+    damage(desk.root/FILES['r5'], how)
+    code, out = renewed(desk, capsys)
+    assert out[0].startswith('OCI홀딩스: 승인 기록을 읽지 못했습니다. 이 종목은 묻지 않습니다. PC에서 기록을 확인해 주십시오.')
+    assert code == 0 and phrases(desk) == ['005850 R7 50% 상시 승인'] and desk.approved(OCI, SL) == [SL]
+
+
+def test_the_guards_come_first(desk, capsys, monkeypatch):
+    both(desk)
+    change(desk)
+    before = files(desk.root.parent)
+    desk.world.now = datetime.fromisoformat(MONDAY+'10:00:00+09:00')
+    assert renewed(desk, capsys) == (1, ['지금은 승인을 받지 않습니다. 15:45부터 다시 하시면 다음 거래일부터 적용됩니다.'])
+    assert HINT not in renewed(desk, capsys, '')[1]
+    monkeypatch.setattr(command, 'installed', lambda: False)
+    assert renewed(desk, capsys) == (1, [OTHER+' 승인하지 않았습니다.'])
+    monkeypatch.setattr(command, 'interactive', no_terminal)
+    with pytest.raises(SystemExit, match='terminal'):
+        desk.run('approve')
+    assert not desk.asked and files(desk.root.parent) == before
+
+
+def test_the_status_says_how(desk, capsys, monkeypatch):
+    both(desk)
+    assert HINT not in renewed(desk, capsys, '')[1]
+    change(desk)
+    before, logins = files(desk.root.parent), desk.world.logins
+    monkeypatch.setattr(command, 'interactive', no_terminal)
+    out = renewed(desk, capsys, '')[1]
+    assert out[-2:] == [OPEN, HINT] and files(desk.root.parent) == before and desk.world.logins == logins
+    monkeypatch.setattr(command, 'sorted_out', lambda *_: 1/0)
+    assert renewed(desk, capsys, '') == (0, out[:-1])
+
+
+def test_the_status_of_another_version_does_not_say_it(desk, capsys, monkeypatch):
+    both(desk)
+    change(desk)
+    monkeypatch.setattr(command, 'installed', lambda: False)
+    assert HINT not in renewed(desk, capsys, '')[1]
 
 
 # The shell file
