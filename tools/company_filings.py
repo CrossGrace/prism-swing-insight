@@ -4,13 +4,14 @@
     python -B -m tools.company_filings status    what is stored
 
 Reference material for the dashboard and later research. No trading rule reads it.
+A new filing that matters is also told once by phone (see `note`). The message changes nothing.
 Rows are only added: a corrected report has its own receipt number, so both versions stay.
 `filed` is the public filing date (DART gives no time of day), `seen` is when this program received the row.
 For the past, use `filed`; what an earlier program run could know is decided by `seen`.
 """
 import argparse
 from contextlib import closing
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import fcntl
 import io
 import json
@@ -37,6 +38,20 @@ APP = 0x50434f4d
 FIRST = '20230101'
 REPORTS = {('분기', '03'): '11013', ('반기', '06'): '11012', ('분기', '09'): '11014', ('사업', '12'): '11011'}
 PERIODIC = re.compile(r'(사업|반기|분기)보고서 \((\d{4})\.(\d\d)\)')
+TOLD, SHOWN = timedelta(3), 3       # A first fill or a long gap must not send old filings.
+SUBSIDIARY = re.compile('(종속회사|자회사)의주요경영사항')
+SUBSIDIARY_DANGER = re.compile('부도|회생절차|파산|영업정지|횡령|배임')
+# The first match counts. Titles are compared without spaces.
+KINDS = [(kind, re.compile(pattern), sentence) for kind, pattern, sentence in (
+    ('scale', '무상증자결정|감자결정|주식분할결정|주식병합결정|회사분할결정|회사분할합병결정',        # Also 유무상증자결정.
+     '주식 수와 가격 기준이 바뀔 수 있습니다. 보유 중이면 기준일 전에 확인해 주십시오.'),
+    ('shares', '유상증자결정', '과거 자료에서는 이런 공시 뒤 60거래일 동안 비슷한 종목보다 평균 6.2%p 더 내렸습니다.'),
+    ('shares', '전환사채권발행결정|신주인수권부사채권발행결정|교환사채권발행결정', '주식 수가 늘어날 수 있습니다.'),
+    ('danger', '매매거래정지(?!.*해제)|관리종목|^(?!.*해외증권시장).*상장폐지|상장적격성|부도|회생절차|파산|해산사유|'
+     '영업정지|횡령|배임|불성실공시|감사의견|채권은행', '거래가 멈추거나 어려워질 수 있습니다.'),
+    ('merger', '회사합병결정|주식교환|주식이전', '주식 수나 거래 일정이 바뀔 수 있습니다.'),
+    ('record', r'배당을위한주주명부폐쇄\(기준일\)결정',
+     '배당 기준일이 정해졌습니다. 배당락일은 신규 매수를 쉬는 날에 넣어야 합니다.'))]
 SCHEMA = f"""
 BEGIN IMMEDIATE;
 CREATE TABLE companies(symbol TEXT PRIMARY KEY, corp TEXT NOT NULL, name TEXT NOT NULL, seen TEXT NOT NULL);
@@ -144,19 +159,21 @@ def day(text):
 
 
 def filings(db, dart, symbol, corp, today):
-    """Add new filings. Asks again from ten days before the last complete run."""
+    """Add new filings and return them as [(title, filed)]. Asks again from ten days before the last complete run."""
     last = db.execute("SELECT max(at) FROM runs WHERE symbol=? AND result='OK'", (symbol,)).fetchone()[0]
     since = (date.fromisoformat(last[:10])-timedelta(10)).strftime('%Y%m%d') if last else FIRST
-    page, pages, added = 1, 1, 0
+    page, pages, added = 1, 1, []
     while page <= pages:
         rows, pages = dart.rows('list.json', corp_code=corp, bgn_de=since, end_de=today.strftime('%Y%m%d'),
                                 last_reprt_at='N', page_no=page, page_count=100)
         for row in rows:
             if row['stock_code'] != symbol or row['corp_code'] != corp or not re.fullmatch(r'\d{14}', row['rcept_no']):
                 raise Stopped('WRONG_COMPANY')
-            added += db.execute('INSERT OR IGNORE INTO filings VALUES(?,?,?,?,?,?,?)', (
-                row['rcept_no'], symbol, re.sub(r'\s+', ' ', row['report_nm']).strip(), row['flr_nm'].strip(),
-                day(row['rcept_dt']), (row.get('rm') or '').strip(), now())).rowcount
+            title, filed = re.sub(r'\s+', ' ', row['report_nm']).strip(), day(row['rcept_dt'])
+            if db.execute('INSERT OR IGNORE INTO filings VALUES(?,?,?,?,?,?,?)', (
+                    row['rcept_no'], symbol, title, row['flr_nm'].strip(), filed, (row.get('rm') or '').strip(),
+                    now())).rowcount:
+                added.append((title, filed))
         page += 1
     return added
 
@@ -197,9 +214,50 @@ def accounts(db, dart, symbol, corp, today):
     return added
 
 
+def matter(title):
+    """(kind, sentence) of a title that the owner should know about, or None."""
+    text = re.sub(r'\s', '', title)
+    if re.match(r'\[첨부(정정|추가)\]|(\[기재정정\])?합병등종료보고서', text):
+        return None                     # Only an attachment changed, or the decision is long known.
+    if SUBSIDIARY.search(text):
+        # Its shares are not ours. Only its serious trouble counts.
+        found = SUBSIDIARY_DANGER.search(text)
+        text = found[0] if found else ''
+    return next(((kind, sentence) for kind, pattern, sentence in KINDS if pattern.search(text)), None)
+
+
+def note(new, today):
+    """One message about the recent filings that matter in [(symbol, name, title, filed)], or None."""
+    from tools.swing_health import OCI
+    found = [(symbol, name, title, date.fromisoformat(filed), *kind) for symbol, name, title, filed in new
+             if today-date.fromisoformat(filed) <= TOLD and (kind := matter(title))]
+    if not found:
+        return None
+    lines = ['중요 공시가 나왔습니다.']
+    for _, name, title, filed, _, sentence in found[:SHOWN]:
+        shown = re.sub(r'^\[기재정정\]\s*', '', title)
+        mark = '정정: ' if shown != title else ''
+        shown = re.sub(r'^주요사항보고서\s*\(((?:[^()]|\([^()]*\))*)\)', r'\1', shown).strip()
+        lines += [f'{mark}{name} · {shown} ({filed:%m/%d})', sentence]
+    if len(found) > SHOWN:
+        lines.append(f'외 {len(found)-SHOWN}건은 대시보드에서 확인해 주십시오.')
+    # Only this stock trades real money. The record date needs a calendar entry, not a stop.
+    if name := next((name for symbol, name, _, _, kind, _ in found if symbol == OCI and kind != 'record'), None):
+        lines.append(f'자동 매매는 공시를 판단에 쓰지 않습니다. {name}를 새로 사는 것을 멈추시려면 PC에서 '
+                     'prism-swing live revoke 를 실행해 주십시오. 보유한 주식의 매도는 계속합니다.')
+    return '\n'.join(lines)
+
+
+def tell(text):
+    """announce() leaves no delivery record, so the daily alert test does not read this message."""
+    from tools import swing_alert, swing_health
+    if not swing_alert.announce(text, datetime.now(swing_health.KST)):
+        print('중요 공시 알림을 보내지 못했습니다.')
+
+
 def sync(state, dart, names, today):
     """One transaction per company: a stopped run leaves no half-written company."""
-    file, failed = state/FILE, []
+    file, failed, fresh = state/FILE, [], []
     with closing(store(file)) as db, open(file.with_name('sync.lock'), 'a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -213,8 +271,9 @@ def sync(state, dart, names, today):
                     if symbol in listed:
                         db.execute('INSERT INTO companies VALUES(?,?,?,?)', (symbol, *listed[symbol], now()))
                         known[symbol] = listed[symbol][0]
+        called = dict(db.execute('SELECT symbol,name FROM companies'))
         for symbol in sorted(names):
-            calls, new, figures = dart.calls, 0, 0
+            calls, new, figures = dart.calls, [], 0
             try:
                 if symbol not in known:
                     raise Stopped('UNKNOWN_COMPANY')
@@ -223,14 +282,21 @@ def sync(state, dart, names, today):
                     figures = accounts(db, dart, symbol, known[symbol], today)
                 result = 'OK'
             except Stopped as exc:
-                result, new, figures = str(exc), 0, 0
+                result, new, figures = str(exc), [], 0
             except (KeyError, TypeError, ValueError):
-                result, new, figures = 'INVALID_REPLY', 0, 0
+                result, new, figures = 'INVALID_REPLY', [], 0
             with db:
-                db.execute('INSERT INTO runs VALUES(?,?,?,?,?,?)', (symbol, now(), result, dart.calls-calls, new, figures))
-            print(symbol, result, 'filings', new, 'accounts', figures, 'calls', dart.calls-calls)
+                db.execute('INSERT INTO runs VALUES(?,?,?,?,?,?)', (
+                    symbol, now(), result, dart.calls-calls, len(new), figures))
+            fresh += [(symbol, called[symbol], *row) for row in new]
+            print(symbol, result, 'filings', len(new), 'accounts', figures, 'calls', dart.calls-calls)
             if result != 'OK':
                 failed.append(symbol)
+    try:
+        if text := note(fresh, today):
+            tell(text)
+    except Exception as exc:            # The filings are stored. That matters more than the message.
+        print(type(exc).__name__)
     return 1 if failed else 0
 
 

@@ -9,7 +9,7 @@ import zipfile
 
 import pytest
 
-from tools import company_filings as c
+from tools import company_filings as c, swing_alert
 
 KEY = 'a'*40
 TODAY = date(2026, 12, 24)
@@ -56,6 +56,14 @@ class Site:
 @pytest.fixture
 def site():
     return Site()
+
+
+@pytest.fixture(autouse=True)
+def told(monkeypatch):
+    """Every message, instead of the real Telegram channel of this PC."""
+    texts = []
+    monkeypatch.setattr(swing_alert, 'announce', lambda text, at: texts.append(text) or True)
+    return texts
 
 
 def run(tmp_path, site, today=TODAY, names=NAMES):
@@ -133,3 +141,121 @@ def test_the_key_file_must_be_private(tmp_path):
         c.access_key(file)
     file.chmod(0o600)
     assert c.access_key(file) == KEY
+
+
+@pytest.mark.parametrize('title,kind', [
+    ('주요사항보고서(유상증자결정)', 'shares'),
+    ('[기재정정]주요사항보고서(유상증자결정)', 'shares'),
+    ('주요사항보고서(전환사채권발행결정)', 'shares'),
+    ('주요사항보고서(유무상증자결정)', 'scale'),
+    ('주요사항보고서(무상증자결정)', 'scale'),
+    ('주요사항보고서(감자결정)', 'scale'),
+    ('주요사항보고서(회사분할결정)', 'scale'),
+    ('주요사항보고서(회사분할합병결정)', 'scale'),
+    ('[첨부정정]주요사항보고서(회사분할결정)', None),
+    ('[첨부추가]주요사항보고서(회사합병결정)', None),
+    ('주요사항보고서(감자결정)(자회사의 주요경영사항)', None),
+    ('유상증자결정(종속회사의주요경영사항)', None),
+    ('주요사항보고서(영업정지)(자회사의 주요경영사항)', 'danger'),
+    ('해산사유발생(자회사의 주요경영사항)', None),
+    ('해산사유발생', 'danger'),
+    ('주권매매거래정지', 'danger'),
+    ('주권매매거래정지해제', None),
+    ('주요사항보고서(해외증권시장주권등상장폐지결정)', None),
+    ('상장폐지결정', 'danger'),
+    ('횡령ㆍ배임사실확인', 'danger'),
+    ('주요사항보고서(회사합병결정)', 'merger'),
+    ('주요사항보고서(주식교환ㆍ이전결정)', 'merger'),
+    ('주요사항보고서(주식교환·이전결정)', 'merger'),
+    ('합병등종료보고서(주식의포괄적교환ㆍ이전)', None),
+    ('[기재정정]합병등종료보고서(회사합병결정)', None),
+    ('현금ㆍ현물배당을위한주주명부폐쇄(기준일)결정', 'record'),
+    ('현금·현물배당을위한주주명부폐쇄(기준일)결정', 'record'),
+    ('현금ㆍ현물배당을위한주주명부폐쇄(기준일)결정(자회사의 주요경영사항)', None),
+    ('주주명부폐쇄기간또는기준일설정', None),
+    ('현금ㆍ현물배당결정', None),
+    ('주요사항보고서(자기주식취득결정)', None),
+    ('조회공시요구(풍문또는보도)', None),
+])
+def test_only_titles_that_matter_have_a_kind(title, kind):
+    assert (c.matter(title) or (None,))[0] == kind
+
+
+def test_a_new_filing_is_told_once_and_old_ones_never(tmp_path, site, told):
+    site.filings = [filing('20260301000001', '주요사항보고서(유상증자결정)')]
+    run(tmp_path, site)
+    assert told == []
+    site.filings += [filing('20261224000001', '주요사항보고서(감자결정)'), filing('20261224000002', '금전대여결정')]
+    run(tmp_path, site)
+    assert len(told) == 1 and '감자결정 (12/24)' in told[0] and '유상증자' not in told[0] and '금전' not in told[0]
+    run(tmp_path, site)
+    assert len(told) == 1
+
+
+def test_a_filing_that_arrives_after_more_than_three_days_is_not_told(tmp_path, site, told):
+    site.filings = [filing('20261220000001', '주요사항보고서(유상증자결정)')]
+    _, db = run(tmp_path, site)
+    assert told == [] and db.execute('SELECT count(*) FROM filings').fetchone() == (1,)
+    site.filings.append(filing('20261221000001', '주요사항보고서(감자결정)'))
+    run(tmp_path, site)
+    assert len(told) == 1 and '유상증자' not in told[0]
+
+
+def test_a_filing_of_a_failed_company_is_not_told(tmp_path, site, told):
+    with c.store(tmp_path/c.FILE) as db:
+        db.execute("INSERT INTO companies VALUES('005930','00126380','삼성전자','x')")
+    site.filings = [filing('20261224000001', '주요사항보고서(감자결정)')]
+
+    def send(url):
+        if 'corp_code=00126380' not in url:
+            return site(url)
+        # The first row is good. The second one stops the company after it.
+        return json.dumps(dict(status='000', total_page=1, list=[
+            filing('20261224000003', '주요사항보고서(유상증자결정)', '00126380', '005930'),
+            filing('20261224000004', '주요사항보고서(유상증자결정)')])).encode()
+    code, db = run(tmp_path, send, names={**NAMES, '005930': '삼성전자'})
+    assert code == 1 and db.execute('SELECT symbol FROM filings').fetchall() == [('010060',)]
+    assert len(told) == 1 and 'OCI홀딩스 · 감자결정' in told[0] and '삼성전자' not in told[0]
+
+
+@pytest.mark.parametrize('broken,printed', [(False, '중요 공시 알림을 보내지 못했습니다.'), (True, 'RuntimeError')])
+def test_a_failed_message_changes_neither_the_store_nor_the_exit_code(tmp_path, site, monkeypatch, capsys, broken, printed):
+    def announce(text, at):
+        if broken:
+            raise RuntimeError(KEY)
+        return False
+    monkeypatch.setattr(swing_alert, 'announce', announce)
+    site.filings = [filing('20261224000001', '주요사항보고서(유상증자결정)')]
+    code, db = run(tmp_path, site)
+    assert code == 0 and db.execute('SELECT count(*) FROM filings').fetchone() == (1,)
+    output = capsys.readouterr()
+    assert output.out.splitlines()[-1] == printed and KEY not in output.out+output.err
+
+
+def test_the_fourth_filing_is_only_counted():
+    text = c.note([('005930', '삼성전자', '주요사항보고서(감자결정)', '2026-12-24')]*4, TODAY)
+    assert text.count('삼성전자 · 감자결정 (12/24)') == 3
+    assert text.splitlines()[-1] == '외 1건은 대시보드에서 확인해 주십시오.'
+
+
+def test_the_exact_message_survives_the_guard_before_sending():
+    text = c.note([('010060', 'OCI홀딩스', '주요사항보고서(유상증자결정)', '2026-12-28')], date(2026, 12, 28))
+    assert swing_alert.clean(text) == """중요 공시가 나왔습니다.
+OCI홀딩스 · 유상증자결정 (12/28)
+과거 자료에서는 이런 공시 뒤 60거래일 동안 비슷한 종목보다 평균 6.2%p 더 내렸습니다.
+자동 매매는 공시를 판단에 쓰지 않습니다. OCI홀딩스를 새로 사는 것을 멈추시려면 PC에서 prism-swing live revoke 를 실행해 주십시오. \
+보유한 주식의 매도는 계속합니다."""
+
+
+def test_a_correction_is_marked_and_a_subsidiary_stays_visible():
+    text = c.note([('005930', '삼성전자', '[기재정정]주요사항보고서(영업정지)(자회사의 주요경영사항)', '2026-12-24')], TODAY)
+    assert text.splitlines()[1] == '정정: 삼성전자 · 영업정지(자회사의 주요경영사항) (12/24)'
+
+
+@pytest.mark.parametrize('symbol,title,shown', [
+    ('010060', '주요사항보고서(감자결정)', True),
+    ('010060', '현금ㆍ현물배당을위한주주명부폐쇄(기준일)결정', False),
+    ('005930', '주요사항보고서(감자결정)', False),
+])
+def test_only_the_stock_with_real_money_gets_the_command(symbol, title, shown):
+    assert ('prism-swing live revoke' in c.note([(symbol, 'x', title, '2026-12-24')], TODAY)) is shown
