@@ -1290,10 +1290,13 @@ test('without an approval no line promises an order, and a known reason is not t
   assert.match((await next()).text,/장이 열리면 주문합니다/);
   approval({event:'INVALIDATED',reason:'REVOKED',at:kst('10:18:00'),revokedAt:kst('10:18:00')});
   assert.deepEqual([(await next()).text,/08:20/.test((await next()).when)],['장이 열리는 날입니다. 다시 승인하시기 전에는 새로 사지 않습니다.',false]);
+  // Between the sessions this line alone says what happens to the shares. During one the status box says it.
+  assert.equal((await load()).view.todo.text,'승인을 해제하셨습니다. 다시 승인하시기 전에는 새로 사지 않습니다. 가진 주식은 계속 관리하고 규칙대로 팝니다.');
   at('10:30:15');
   await save(live({...held,armed:false}));
   const {view}=await load();
   assert.deepEqual([view.mode.text,view.warnings,view.next.text],['새로 사지 않습니다. 가진 주식은 계속 관리합니다.',[],'장이 끝납니다.']);
+  assert.equal(view.todo.text,'승인을 해제하셨습니다. 다시 승인하시기 전에는 새로 사지 않습니다.');
   // The program knows that the morning check failed. Only a record that says nothing about it is odd.
   approval({});
   const refused=async buyBlocks=>{ await save(live({position,buyBlocks}),preflight({decision:'NO_GO'})); return (await load()).view; };
