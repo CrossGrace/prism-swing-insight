@@ -287,7 +287,7 @@ def correct_calendar(store, watch, directory, apply):
             continue
         check(stamp(received) == received <= store.clock()
               and bool(watch.cal.session(day)) == page['opened'], 'CALENDAR_PAGE')
-        check(page['opened'] or not watch_calendar.traded(store, day), 'CALENDAR_BARS')
+        check(page['opened'] or not watch_calendar.traded(store, day, day), 'CALENDAR_BARS')
         cfg = watch_calendar.correct(cfg, page)
         proof.append(dict(revision=rev, received=received, rows=page))
     if not proof:

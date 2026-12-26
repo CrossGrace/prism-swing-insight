@@ -62,7 +62,7 @@ def register(monkeypatch, tmp_path):
                 del rows[box.drop]
             return dict(rt_cd='0', msg_cd='KIOK0500', output=rows)
 
-    def bar(day, symbol='005850', interval='1m'):
+    def bar(day, symbol='005850', interval='1d'):
         end = instant(day+'T09:01:00+09:00')
         with box.store.write() as db:
             key = f'{symbol}/{interval}/{day}'
@@ -269,6 +269,57 @@ def test_a_recorded_day_is_corrected_also_when_other_days_have_passed(register):
     assert not register.open(TUE) and register.asked == ['20261229', '20270105']
 
 
+@pytest.mark.parametrize('answer,later,closed', [
+    ('none', '1d', True), ('none', None, False), ('none', '1m', False), ('open', '1d', False), ('closed', None, True)])
+@pytest.mark.parametrize('by_hand', [False, True])
+def test_the_bars_around_a_passed_day_decide_only_when_the_register_is_silent(register, hand, answer, later, closed, by_hand):
+    """TUE has no bar. WED was open, and Thursday morning is the look."""
+    thursday = '2026-12-31'
+    for day in ('2026-12-24', '2026-12-25', MON):
+        register.bar(day)
+    register.quiet = {TUE, WED}
+    register.silent = {'20261229', '20261230'} if answer == 'none' else set()
+    register.flip = {TUE} if answer == 'closed' else set()
+    if later:
+        register.bar(WED, interval=later)
+    if by_hand:
+        register.now = utc(thursday)
+        code, out = hand('--day', TUE, '--closed', '--apply')
+        assert code == (not closed) and ('CALENDAR_REGISTER' in out) is not closed
+        assert ('"calendar-check":"ERROR"' in out) is (answer == 'none')
+    else:
+        register.look(thursday)
+        # The answer for one day is asked once, and WED only when it has no bar either.
+        assert register.asked == ['20261231', *([] if later else ['20261230']), '20261229']
+    assert register.open(TUE) is not closed and register.open(WED)
+
+
+def test_a_day_before_the_first_collection_is_not_closed_by_later_bars(register, hand):
+    register.silent, register.now = {'20261222'}, utc(WED)
+    register.bar(MON)
+    assert hand('--day', '2026-12-22', '--closed', '--apply')[0] == 1 and register.open('2026-12-22')
+    register.bar('2026-12-21')
+    assert hand('--day', '2026-12-22', '--closed', '--apply')[0] == 0
+
+
+def test_a_passed_day_is_opened_by_hand_only_by_the_register(register, hand):
+    register.now, register.silent = utc('2027-01-06'), {'20270101'}
+    register.bar('2026-12-31')
+    register.bar('2027-01-05')
+    assert hand('--day', '2027-01-01', '--open', '--apply')[0] == 1 and not register.open('2027-01-01')
+    register.silent, register.flip = set(), {'2027-01-01'}
+    assert hand('--day', '2027-01-01', '--open', '--apply')[0] == 0 and register.open('2027-01-01')
+
+
+@pytest.mark.parametrize('days', [4, 7])
+def test_a_pc_that_was_off_over_trading_days_closes_none_and_asks_five_times_at_most(register, days):
+    passed = [s.date for s in register.store.cal.sessions if s.date < '2027-01-13']
+    register.quiet = set(passed[-days:])
+    assert register.look('2027-01-13')['changed'] == [] and not register.pages()
+    assert register.asked == ['20270113', *(d.replace('-', '') for d in passed[:-6:-1] if d in register.quiet)]
+    assert len(register.asked) == 1+min(days, 5)
+
+
 # 3. The correction must not disturb anything else
 
 @pytest.mark.parametrize('fails', ['changed store', 'no file'])
@@ -362,8 +413,11 @@ def fault(day, clock='09:20'):
     return swing_alert.health(at).get('health.opening')
 
 
-def notes(day, clock='09:20'):
-    return swing_alert.corrected_days(datetime.fromisoformat(f'{day}T{clock}:00+09:00'))
+def notes(day, clock='09:20', before=None):
+    """`before` is the trading day before, here the last day that is no Saturday or Sunday."""
+    at = datetime.fromisoformat(f'{day}T{clock}:00+09:00')
+    before = before or next(d for d in (at.date()-timedelta(days=n) for n in range(1, 4)) if d.weekday() < 5).isoformat()
+    return swing_alert.corrected_days(at, datetime.fromisoformat(before+'T08:00:00+09:00'))
 
 
 def test_a_day_that_corrects_itself_is_told_once_as_a_reminder(register, private):  # noqa: F811
@@ -373,7 +427,7 @@ def test_a_day_that_corrects_itself_is_told_once_as_a_reminder(register, private
     register.look(TUE)
     assert fault(TUE) is None and notes(TUE) == notes(TUE, '23:59') == [
         '거래소가 1/14을 쉬는 날로 바꿔 저장한 개장일을 고쳤습니다. 그날은 매매하지 않습니다.']
-    assert notes(WED, '00:00') == [] and fault(WED) is None
+    assert notes(WED, '08:00') == [] and fault(WED) is None and notes(TUE, '07:29') == []
 
 
 def test_the_reminder_for_an_opened_and_for_a_passed_day(register):
@@ -430,15 +484,26 @@ def test_a_comparison_that_is_older_than_five_days_is_told(register, private):  
     assert fault('2027-01-02', '17:01') == OLD
 
 
-def test_the_monitor_sends_the_reminder_once(register, desk, clock, monkeypatch, tmp_path):  # noqa: F811
+@pytest.mark.parametrize('before,written,told', [
+    ('2027-01-04', '2027-01-05T07:30', True), ('2027-01-04', '2027-01-04T07:30', False),
+    ('2027-01-04', '2027-01-04T16:00', True),           # after the reminder of that day
+    ('2026-12-31', '2027-01-01T07:30', True),           # on a closed weekday
+    ('2027-01-04', '2027-01-05T10:02', False)])         # not yet written
+def test_the_monitor_sends_the_reminder_once(register, desk, clock, monkeypatch, tmp_path, before, written, told):  # noqa: F811
     day = '2027-01-05'
+    monkeypatch.setattr(watch_prices, 'Store', lambda _: SimpleNamespace(cal=SimpleNamespace(sessions=[
+        SimpleNamespace(date=d) for d in ('2026-12-30', before, day, '2027-01-06')])))
     monkeypatch.setattr(swing_alert, 'SERVICE_END', tmp_path/'service-end')
     monkeypatch.setattr(swing_events, 'review_due', lambda *_: None)
     now = datetime.fromisoformat(day+'T10:01:00+09:00')
     register.path.write_text(encode(dict(version=1, at=utc(day), changed=[], corrected=[
-        dict(date='2027-01-14', opened=False, at=utc(day))])))
+        dict(date='2027-01-14', opened=False, at=utc(*written.split('T')))])))
     fine(desk, now)
-    text = clock.run('monitor', '10:01:00')[1][-1]
+    sent = clock.run('monitor', '10:01:00')[1]
+    if not told:
+        assert not any('개장일' in text for text in sent)
+        return
+    text = sent[-1]
     assert text.split('\n', 1)[1] == '[안내] 거래소가 1/14을 쉬는 날로 바꿔 저장한 개장일을 고쳤습니다. 그날은 매매하지 않습니다.'
     fine(desk, now+timedelta(minutes=1))
     assert not clock.run('monitor', '10:02:00')[1]
@@ -481,7 +546,7 @@ def test_a_stuck_day_is_corrected_by_hand(register, hand, private):  # noqa: F81
     register.flip = {'2027-01-12', '2027-01-13', '2027-01-14'}
     register.look()
     first, register.now = register.now, utc(TUE)
-    shown = dict(day='2027-01-13', stored=True, register=False, sessions=[49, 48], written=False)
+    shown = dict(day='2027-01-13', stored=True, now=False, sessions=[49, 48], written=False)
     assert hand('--day', '2027-01-13', '--closed') == (0, encode(shown))
     assert register.open('2027-01-13') and register.asked[1:] == ['20270113']
     assert hand('--day', '2027-01-13', '--closed', '--apply') == (0, encode(dict(shown, written=True)))

@@ -103,13 +103,30 @@ def says(client, get_token, day):
     return row['opnd_yn'] == 'Y'
 
 
-def traded(store, day):
-    """Whether the store holds any bar of this day, also a quarantined one."""
-    start = instant(day+'T00:00:00+09:00')
+def traded(store, first, last, intervals=('1d','1m')):
+    """Whether the store holds any bar from the first to the last day, also a quarantined one."""
+    start, end = instant(first+'T00:00:00+09:00'), shift(instant(last+'T00:00:00+09:00'), 86400)
     with store.read() as db:
         return any(db.execute('SELECT 1 FROM db1_bars WHERE symbol=? AND interval=? AND end>=? AND end<? LIMIT 1',
-                              (symbol, interval, start, shift(start, 86400))).fetchone()
-                   for symbol in store.config['symbols'] for interval in ('1d','1m'))
+                              (symbol, interval, start, end)).fetchone()
+                   for symbol in store.config['symbols'] for interval in intervals)
+
+
+def rested(store, client, get_token, day):
+    """Whether the exchange was closed on a passed stored open day of which the store has no bar at all.
+
+    The register decides. When it gives no usable answer the bars may: the daily bars are always asked for the whole
+    range, so a day that is missing between daily bars that are there had no trading. Without later ones they were
+    perhaps only not collected yet, and without earlier ones the day may lie before the first collection.
+    """
+    try:
+        return not says(client, get_token, day)
+    except Exception as exc:
+        failed(exc)
+    after = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+    before = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+    return (traded(store, store.cal.first, before, ('1d',))
+            and traded(store, after, local_day(now()), ('1d',)))
 
 
 def reserved(at):
@@ -167,17 +184,13 @@ def recheck(store, client, get_token, path):
         if cal.covers(key) and bool(cal.session(key)) != opened:
             found.append((key, opened))
     seen = {(r['date'], r['now']): r.get('first', at) for r in old.get('changed', [])}
-    # A day that has passed without any bar was closed when the register says so, in the last record or now.
+    # Days that have passed without any bar: those that the last record calls closed, and the last five after a question.
     passed = [s.date for s in cal.sessions if s.date < today]
     for day in reversed(passed):
         named = (day, False) in seen
-        if not (named or day == passed[-1]) or traded(store, day):
-            continue
-        try:
-            if named or not says(client, get_token, day):
-                found.insert(0, (day, False))
-        except Exception as exc:        # must not spoil the look of today
-            failed(exc)
+        if (named or day in passed[-5:]) and not traded(store, day, day) and (
+                named or rested(store, client, get_token, day)):
+            found.insert(0, (day, False))
     changed = [dict(date=day, stored=not opened, now=opened, first=min(seen.get((day, opened), at), at))
                for day, opened in found]
     for row in changed:
@@ -248,20 +261,23 @@ def by_hand(day, opened, apply):
         change = dict(date=day, opened=opened, first=first, after=store.config['revision'])
         count = len(correct(store.config, change)['sessions'])
         check(day != local_day(at), 'CALENDAR_TODAY')       # as in the daily look, which takes it tomorrow
-        check(day > local_day(at) or not traded(store, day), 'CALENDAR_BARS')
-        check(says(prices.minute_client(), prices.token, day) == opened, 'CALENDAR_REGISTER')
+        passed = day < local_day(at)
+        check(not passed or not traded(store, day, day), 'CALENDAR_BARS')
+        client = prices.minute_client()
+        check(rested(store, client, prices.token, day) if passed and not opened
+              else says(client, prices.token, day) == opened, 'CALENDAR_REGISTER')
         if apply:
             write(store, change)
             if look:
                 settle(look, change)
                 with suppress(OSError):         # the next look finds no difference
                     save(path, look)
-    return dict(day=day, stored=not opened, register=opened, sessions=[len(store.config['sessions']), count], written=apply)
+    return dict(day=day, stored=not opened, now=opened, sessions=[len(store.config['sessions']), count], written=apply)
 
 
 def main():
     os.umask(0o077)
-    parser = argparse.ArgumentParser(description='Correct one stored opening day after the register has confirmed it.')
+    parser = argparse.ArgumentParser(description='Correct one stored opening day after the register, or the bars around a passed day, have confirmed it.')
     parser.add_argument('--day', required=True)
     state = parser.add_mutually_exclusive_group(required=True)
     state.add_argument('--open', action='store_true')

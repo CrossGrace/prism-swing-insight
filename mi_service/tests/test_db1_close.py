@@ -1,9 +1,12 @@
 """DB1 missing daily receipts. Local HTTP doubles, real archive schema and locks."""
 from datetime import date, timedelta
 import fcntl
+from http.client import HTTPConnection
 from io import BytesIO
 import shutil
+import threading
 from types import SimpleNamespace
+from urllib.parse import urlencode
 
 import pytest
 
@@ -310,6 +313,75 @@ def test_the_archive_is_extended_over_corrected_days(calendars, tmp_path, ends):
     archive, watch = calendars.archive(), calendars.watch()
     assert archive.cal.sessions == watch.cal.sessions and archive.cal.last == '2027-02-16' and 'watch_prices' not in archive.config
     assert close.extend_calendar(archive, watch, tmp_path, True) == calendars.follow() == 'PRESENT'
+
+
+@pytest.fixture
+def served(calendars, monkeypatch):
+    """A running reader on the archive, which has daily bars of 12/21 and 12/23 but none of 12/22."""
+    from mi_service.api import Server
+    from mi_service.dbv1 import api
+    with calendars.archive().write() as db:
+        for n, day in enumerate((DAY, '2026-12-23')):
+            start, end = instant(day+'T09:00:00+09:00'), instant(day+'T15:30:00+09:00')
+            db.execute('INSERT INTO db1_raw(id,source,seen,available,origin) VALUES(?,?,?,?,?)', (str(n), 'kis', end, end, 'receipt'))
+            db.execute('INSERT INTO db1_bars VALUES(?,?,?,?,?,?,?,?,1,?,?,?)', (
+                str(n), '010060', '1d', start, end, 'unadjusted', 'fixture',
+                encode(dict(open='10', high='10', low='10', close='10', volume='1')), end, 'receipt', end))
+    calendars.now = instant('2026-12-24T07:30:00+09:00')
+    opened = []
+
+    class Counted(Store):
+        def __init__(self, *args):
+            opened.append(args)
+            super().__init__(*args)
+    monkeypatch.setattr(api, 'Store', Counted)
+    with Server(calendars.archive().root, 0) as server:
+        server.RequestHandlerClass = api.Handler
+        server.store, server.worker, server.reader, server.writer = calendars.archive(), None, 'read', 'write'
+        server.reference_root = calendars.archive().root
+        thread = threading.Thread(target=server.serve_forever, args=(.02,), daemon=True)
+        thread.start()
+
+        def ask():
+            conn = HTTPConnection('127.0.0.1', server.server_port, timeout=5)
+            conn.request('GET', '/api/market/read?'+urlencode(dict(symbol='010060', as_of=calendars.now, origin='receipt', bars=3)),
+                         headers={'Authorization': 'Bearer read'})
+            answer = conn.getresponse()
+            body = decode(answer.read())
+            conn.close()
+            return answer.status, body
+        try:
+            yield SimpleNamespace(ask=ask, opened=opened, server=server)
+        finally:
+            server.shutdown()
+            thread.join(2)
+
+
+def test_a_running_reader_follows_a_corrected_calendar(calendars, served):
+    before = calendars.archive().rev
+    for _ in range(2):
+        code, data = served.ask()
+        assert code == 200 and data['calendar'] == before and '2026-12-22' in data['gaps']
+    assert served.opened == []
+    calendars.put('2026-12-22', False)
+    assert calendars.follow() == 'CORRECTED'
+    for _ in range(2):
+        code, data = served.ask()
+        assert code == 200 and data['calendar'] == calendars.archive().rev != before
+        assert '2026-12-22' not in data['gaps'] and '2026-12-23' not in data['gaps']
+    assert len(served.opened) == 1 and served.server.store.rev == calendars.archive().rev
+
+
+def test_a_reader_that_cannot_open_the_new_calendar_does_not_answer_with_the_old(calendars, served):
+    before = calendars.archive()
+    with before.write() as db:
+        db.execute("UPDATE db1_config SET revision='damaged'")
+    for _ in range(2):
+        code, data = served.ask()
+        assert code == 503 and data['error_code'] == 'STORAGE'
+    with before.write() as db:
+        db.execute('UPDATE db1_config SET revision=?', (before.rev,))
+    assert served.ask()[0] == 200
 
 
 @pytest.mark.parametrize('case', ['nothing', 'corrected', 'refused', 'no watch store'])
