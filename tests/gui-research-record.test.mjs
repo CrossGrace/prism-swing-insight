@@ -110,7 +110,7 @@ test('the builder adds, replaces and keeps the newest first, and writes nothing 
 test('the overview counts the studies and every lesson names its source',t=>{
   const {box,press,cards}=draw(t), done=studies.filter(row=>row.verdict!=='진행 중');
   const tiles=box.all().find(el=>el.tag==='dl').textContent;
-  assert.match(tiles,new RegExp('끝난 연구 '+done.length+'건.*통과 0건.*실전 시험 중 1건 R5.*지금 연구 중 '+(studies.length-done.length)+'건','s'));
+  assert.match(tiles,new RegExp('끝난 연구 '+done.length+'건.*통과 0건.*실전 시험 1건 R5.*지금 연구 중 '+(studies.length-done.length)+'건','s'));
   assert.ok(lessons.length<=6);
   for(const lesson of lessons) for(const id of lesson.ids) assert.ok(done.some(row=>row.id===id),id);
   // A source opens its study, even when another filter was on.

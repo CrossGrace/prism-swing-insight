@@ -75,7 +75,7 @@ const names={auth:'한투 인증',account:'주문 가능 조회',firstAuth:'첫 
 const penny=['034830','012800','009270'];
 
 // Same ids and names as CLOSE_JOBS in tools/swing_health.py.
-export const jobNames={'swing-evening':'야간 연구','oci-feed':'OCI 시세','oci-report':'OCI 마감 보고','oci-flows':'OCI 수급',
+export const jobNames={'swing-evening':'야간 연구','oci-feed':'실시간 시세','oci-report':'마감 보고','oci-flows':'수급 저장',
   'db1-close':'DB1 마감','db1-feed':'DB1 시세 기록','company-filings':'공시·실적','db1-gather':'DB1 지표·뉴스·AI 결정',
   'symbol-days':'하루 요약','policy-lab':'나란히 모의','offsite-backup':'D드라이브 사본'};
 export function grouped(body,oci,trading){
@@ -133,8 +133,8 @@ export function grouped(body,oci,trading){
   }
   const {feed,executor,preflight,ledger}=oci;
   if(executor.state==='error'||executor.state==='warn'||(trading&&executor.state==='unknown'))
-    add('executor',executor.state,'OCI 실행기 상태 확인',null,executor.at);
-  if(trading&&!['ok','wait'].includes(feed.state))add('feed',feed.state,'OCI 실시간 시세 확인',null,feed.tradeAt);
+    add('executor',executor.state,'주문 실행기 상태 확인',null,executor.at);
+  if(trading&&!['ok','wait'].includes(feed.state))add('feed',feed.state,'실시간 시세 확인',null,feed.tradeAt);
   if(ledger.errors>0)add('history','info','당일 실행 오류 기록',null,ledger.lastErrorAt);
   if(executor.mode==='LIVE'&&preflight.decision!=='GO')
     add('live-block','error','실전 실행 중 사전점검 미통과',null,preflight.at);

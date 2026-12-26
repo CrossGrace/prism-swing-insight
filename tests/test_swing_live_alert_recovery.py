@@ -9,7 +9,7 @@ from tools import swing_alert as a
 
 AT = datetime.fromisoformat('2026-12-23T19:20:00+09:00')
 JOB = {'job.swing-evening': '야간 연구 작업이 실패했습니다.'}
-FEED = {'job.oci-feed': 'OCI 시세 작업이 실패했습니다.'}
+FEED = {'job.oci-feed': '실시간 시세 작업이 실패했습니다.'}
 EVENTS = {'events': '신규 매수 제한 일정을 갱신하십시오. 검토 기한 2026-12-31'}
 OLD_TEXT = '서비스·예약: 중지된 항목이 있습니다.'
 
@@ -101,7 +101,7 @@ def test_long_running_feed_recovers_when_active(world):
     assert len(world.sent) == 1
     world.unit = unit('active', sub='running', exited='0')
     update(world, {}, minutes(2))
-    assert world.sent[-1].endswith('\n[복구] OCI 시세 작업이 다시 실행 중입니다.')
+    assert world.sent[-1].endswith('\n[복구] 실시간 시세 작업이 다시 실행 중입니다.')
 
 
 @pytest.mark.parametrize('key', ['live.feed', 'live.stale', 'live.executor', 'live.reconcile_pending'])
@@ -296,7 +296,7 @@ def test_waiting_db1_close_hides_neither_a_line_nor_another_fault(world):
     assert update(world, snapshot(failedJobs=['db1-close'], stopped=[]), AT) and not world.sent
     found = snapshot(failedJobs=['db1-close', 'oci-flows'], stopped=['quick-access'])
     assert update(world, found, AT)
-    assert 'OCI 수급' in world.sent[0] and '(quick-access)' in world.sent[0] and 'DB1' not in world.sent[0]
+    assert '수급 저장' in world.sent[0] and '(quick-access)' in world.sent[0] and 'DB1' not in world.sent[0]
 
 
 @pytest.mark.parametrize('key', ['daily.review', 'daily.read'])
