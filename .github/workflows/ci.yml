@@ -283,6 +283,13 @@ jobs:
       - name: Verify browser minute policy replay
         run: node --test tests/fast_trade_policy_lab.test.mjs tests/swing_v2_execution_stress.test.mjs tests/swing_forward_paper.test.mjs tests/swing_v3.test.mjs tests/swing_v3_providers.test.mjs tests/swing_v4.test.mjs tests/market_intelligence.test.mjs tests/agentic_decisions.test.mjs tests/agent_order_plans.test.mjs tests/agent_policy_reviews.test.mjs
 
+      - name: Verify saved decisions, monitoring and history pages
+        run: node --max-old-space-size=256 --test --test-concurrency=1 tests/agentic_contract.test.mjs tests/agentic_ui.test.mjs tests/kis-account.test.mjs tests/linked-paper.test.mjs tests/local-mi-schedule.test.mjs tests/local-midnight.test.mjs tests/local_agent_journal.test.mjs tests/paper-history.test.mjs tests/swing-monitor.test.mjs tests/watch_company.test.mjs
+
+      - name: Verify that a workflow runs every page test
+        run: |
+          for f in tests/*.test.mjs; do grep -qF "$f" .github/workflows/*.yml || { echo "No workflow runs $f"; exit 1; }; done
+
       - name: Verify PointA replay in mobile and desktop Chromium
         run: |
           python -m pip install playwright
