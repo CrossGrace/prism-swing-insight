@@ -543,7 +543,7 @@ test('the live panel draws the state in words and offers no control',async t=>{
   globalThis.location={hostname:'device.example.net',hash:'#/live-status'};
   assert.equal(paint(run).textContent,local);
   const other=paint({...run,restricted:true}).textContent;
-  assert.doesNotMatch(other,/당일 확정 운용금|손실 한도/);
+  assert.doesNotMatch(other,/당일 확정 운용금|두 거래일 뒤|손실 한도/);
 });
 
 test('Samsung stays paper-only with S1 replay values while existing live policies remain valid',async t=>{
