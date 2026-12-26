@@ -51,8 +51,7 @@ def active():
 
 
 def sync(symbols, repair=False, issuer=None):
-    # After an evening start of the PC the backup begins in the same second and holds the lock for a while.
-    cmd = [sys.executable,'-B','-m','tools.watch_prices','sync',*symbols,'--wait','300']
+    cmd = [sys.executable,'-B','-m','tools.watch_prices','sync',*symbols]
     if issuer:
         cmd.extend(['--issuer',issuer])
     subprocess.run(cmd + (['--repair'] if repair else []),check=True)
