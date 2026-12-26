@@ -227,6 +227,39 @@ button.header-status { display:flex; align-items:center; gap:9px; min-width:0; m
   .indicator-head { gap:4px; margin-bottom:8px; }
 }
 
+/* The live account beside the accounts of the tests (live-range.mjs). */
+.range-panel .range-head { max-width:46em; margin:0 0 10px; font-size:18px; font-weight:700; line-height:1.5; color:var(--ink); word-break:keep-all; }
+.range-head[data-tone=warn] { padding:10px 12px; border-radius:10px; background:var(--amber-soft); color:var(--amber) !important; }
+.range-figure { margin:0 0 6px; min-width:0; }
+.range-plot { position:relative; }
+.range-plot svg { display:block; width:100%; height:auto; overflow:visible; touch-action:pan-y; -webkit-user-select:none; user-select:none; }
+.range-plot text { font-size:11px; fill:var(--sub); font-variant-numeric:tabular-nums; }
+.range-outer,.range-inner { fill:var(--sub); opacity:.12; }
+.range-inner { opacity:.2; }
+.range-grid { stroke:#dfe6e2; }
+.range-zero { stroke:#8b9a92; }
+.range-mine { fill:none; stroke:var(--green); stroke-width:2; stroke-linejoin:round; stroke-linecap:round; }
+.range-one { fill:var(--green); }
+.range-point { fill:var(--green); stroke:#fff; stroke-width:2; }
+.range-now { pointer-events:none; }
+.range-now line { stroke:var(--ink); }
+.range-tip { position:absolute; z-index:2; width:max-content; max-width:min(64%,250px); padding:8px 10px; border:1px solid var(--line); border-radius:10px; background:#fff; box-shadow:0 4px 16px rgb(24 42 33 / 14%); font-size:12px; line-height:1.45; pointer-events:none; }
+.range-tip b,.range-tip > span { display:block; }
+.range-tip > span { color:var(--sub); }
+.range-tip strong { margin-right:5px; color:var(--ink); }
+.range-legend { display:flex; flex-wrap:wrap; gap:2px 14px; font-size:12px; color:var(--sub); }
+.range-legend > span { display:inline-flex; align-items:center; gap:5px; }
+.range-legend i { width:14px; height:10px; border-radius:2px; background:color-mix(in srgb,var(--sub) 12%,#fff); }
+.range-legend .is-inner { background:color-mix(in srgb,var(--sub) 30%,#fff); }
+.range-legend .is-mine { height:0; border-top:2px solid var(--green); border-radius:0; background:none; }
+.range-numbers summary { min-height:44px; font-size:12px; font-weight:500; color:var(--sub); }
+.range-numbers > div { max-height:320px; overflow:auto; border:1px solid var(--line); border-radius:10px; }
+.range-numbers table { width:100%; border-collapse:collapse; font-size:12px; }
+.range-numbers :is(th,td) { padding:6px 5px; text-align:right; border-bottom:1px solid #edf0ed; white-space:nowrap; font-weight:400; }
+.range-numbers th:first-child { text-align:left; }
+.range-numbers thead th { position:sticky; top:0; background:var(--canvas); font-weight:650; }
+@media (max-width:480px) { .range-numbers table { font-size:11px; } .range-numbers :is(th,td) { padding:6px 2px; } }
+
 /* Live run. Practice is dashed and striped, real money is solid, so the two cannot be mistaken. */
 .run-stocks > p { margin:14px 2px 8px; font-weight:650; }
 .run-stocks > div { display:flex; gap:8px; margin-top:14px; }

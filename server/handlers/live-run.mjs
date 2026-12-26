@@ -7,7 +7,7 @@ import {attachBoard} from './oci-board.mjs';
 import {watchSnapshot} from './watch-summary.mjs';
 import {ledger} from './live-session-log.mjs';
 import {bookOf,extraOpinion,heldPlan,planOf,todayPlan} from './r5-plan.mjs';
-import {closingTrade,holdReturn,hoursOf,paperRuns,tradingDay} from '../../dashboard/swing/gui/model.mjs';
+import {closingTrade,holdReturn,hoursOf,paperRuns,roundTrips,tradingDay} from '../../dashboard/swing/gui/model.mjs';
 
 export const TICKER='010060';
 // The stocks that may trade real money, as NAMES in tools/swing_live_symbols.py. Each has its own folder beside OCI's.
@@ -453,11 +453,104 @@ function together(rows,now) {
     hit:group.some(row=>row.run.status.limits?.hit==='TOTAL')};
 }
 
+// The ways and shares that went through the finished tests (range-data.mjs).
+const WAYS={'r7 50+r7 50':'R7_TWO','r6 50+r6 50':'R6_TWO','r7 50':'R7_HALF','r5 100':'R5_ALL'};
+const dayFiles=new Map();
+// The last status of one day. The page asks every five seconds, so an unchanged file is not read again.
+async function dayStatus(root,date,now,ticker) {
+  const file=join(root,date,'status.json');
+  try {
+    const stat=await lstat(file), key=stat.mtimeMs+'/'+stat.size, saved=dayFiles.get(file);
+    if(saved?.key===key) return saved.value;
+    const value=await read(file,v=>projectStatus(v,date,now,ticker),ticker!==TICKER);
+    if(value.state==='ok') dayFiles.set(file,{key,value});
+    return value;
+  } catch(err) { return {state:err.code==='ENOENT'?'missing':'invalid'}; }
+}
+const folders=async(root,today)=>(await readdir(root,{withFileTypes:true})).filter(e=>e.isDirectory() && day(e.name) && e.name<=today).map(e=>e.name).sort();
+const isFlat=s=>s.position.held===false && s.openOrders?.length===0;
+// A day with a session of real money. Without a session there is no limit either.
+const isReal=s=>s.state==='ok' && !s.synthetic && s.limits.totalLoss!==null &&
+  (s.mode==='LIVE' || s.mode==='HALTED' && !(!s.armed && s.halt?.reason?.startsWith('[연습]')));
+
+// The finished trades that began since `from` (the test accounts start without shares), counted as liveRecord does. liveBook ends 120 folders before its last day, so older ones are asked for in turn.
+async function finished(root,dates,from) {
+  const {liveBook}=await import('./symbol-chart.mjs');
+  const fills=[];
+  for(let i=dates.length;i>0;i-=120) {
+    const book=await liveBook(root,dates[i-1]);
+    if(book.unread.length)return null;
+    fills.unshift(...book.fills);
+  }
+  const nets=roundTrips(fills.filter(f=>f.policy!=='one-share-test'))?.filter(trip=>trip.closed && trip.rows[0].date>=from).map(trip=>trip.net);
+  return nets?.every(Number.isFinite)?{ended:nets.length,wins:nets.filter(n=>n>0).length}:null;
+}
+
+// Where the live account stands since its present way began, in % of the account. Unknown values stay null.
+// approved: how many stocks have an approval. started: null when the first day cannot be told.
+async function soFar(rows,env,now) {
+  const today=kstDay(now), out={approved:null,revoked:false,way:null,started:null,from:null,sessions:null,days:null,ended:null,wins:null};
+  const given=({run:{evidence:{consent:c}}})=>c.state==='missing'?false:c.state!=='ok'?null:
+    c.event==='INVALIDATED' || c.event==='DAILY' && kstDay(Date.parse(c.at))!==today?false:c.policy?true:null;
+  const states=rows.map(given), live=rows.filter((_,i)=>states[i]);
+  if(states.includes(null))return out;
+  Object.assign(out,{approved:live.length,revoked:!live.length && rows.some(row=>row.run.evidence.consent.event==='INVALIDATED')});
+  if(!live.length)return {...out,started:false};
+  out.way=WAYS[live.map(({run:{evidence:{consent:c}}})=>c.policy+' '+(c.share??100)).join('+')]??null;
+  if(!out.way)return out;
+  try {
+    const stocks=await Promise.all(live.map(async row=>{
+      const {ticker,run}=row, c=run.evidence.consent, root=liveRoot(env,ticker), dates=await folders(root,today), since=Date.parse(c.standingAt);
+      requireValue(c.event!=='DAILY' && Number.isFinite(since));
+      const stock={row,root,dates,start:null,status:date=>dayStatus(root,date,now,ticker)};
+      // Approved before noon and at work after it: that day already belongs to the approval. An evening approval begins with the next day.
+      for(const date of dates.filter(date=>Date.parse(date+'T12:00:00+09:00')>since)) {
+        const s=await stock.status(date);
+        requireValue(s.state!=='invalid');
+        if(isReal(s) && s.policy===c.policy && Date.parse(s.at)>since) { stock.start=date; break; }
+      }
+      return stock;
+    }));
+    if(stocks.some(stock=>!stock.start))return {...out,started:false};
+    const from=stocks.map(stock=>stock.start).sort().at(-1), all=[...new Set(stocks.flatMap(stock=>stock.dates.filter(date=>date>=stock.start)))].sort();
+    const opened=now>=Date.parse(today+'T'+hoursOf(live[0].run,today).open+':00+09:00');
+    const lines=await Promise.all(stocks.map(async stock=>{
+      const line={zero:null,at:new Map()};
+      let last=null;
+      for(const date of all.filter(date=>date>=stock.start)) {
+        const s=await stock.status(date);
+        // The result before the first session, on the scale of that session: a new approval can start the total again at 0.
+        if(date===from) line.zero=s.state==='missing'?last?.flat?last.total:null:isReal(s) && s.pnl.total!==null && s.pnl.day!==null?s.pnl.total-s.pnl.day:null;
+        if(s.state==='missing') last=last?.flat?last:null;      // nothing ran, so without shares nothing changed
+        else {
+          const flat=isReal(s) && isFlat(s), end=isReal(s) && (flat || new Date(Date.parse(s.at)+32400000).toISOString().slice(11,16)>='15:27');
+          const total=!isReal(s) || s.lastReconcile.ok===false?null:date===today?knownTotal(stock.row,now):end?s.pnl.total:null;
+          last=total===null?null:{total,flat,base:s.limits.totalLoss*10};
+        }
+        line.at.set(date,{...last,seen:s.state!=='missing'});
+      }
+      return line;
+    }));
+    // Before the opening a folder of today is only prepared.
+    const dates=all.filter(date=>date>=from && (date!==today || opened || lines.some(line=>line.at.get(date)?.seen)));
+    const zero=lines.every(line=>line.zero!==null)?lines.reduce((sum,line)=>sum+line.zero,0):null;
+    const days=dates.map(date=>{
+      const parts=lines.map(line=>line.at.get(date)), base=parts[0].base;
+      const sure=zero!==null && parts.every(part=>Number.isFinite(part.total) && part.base===base);
+      return {date,percent:sure?100*(parts.reduce((sum,part)=>sum+part.total,0)-zero)/base:null};
+    });
+    const books=await Promise.all(stocks.map(stock=>finished(stock.root,stock.dates,from).catch(()=>null)));
+    const sum=key=>books.every(Boolean)?books.reduce((n,book)=>n+book[key],0):null;
+    return {...out,started:true,from,sessions:days.length,days,ended:sum('ended'),wins:sum('wins')};
+  } catch { return out; }
+}
+
 // Trusted means the local page or the owner's signed-in phone. Every other reader gets the restricted run.
 export async function attachLive(body,env=process.env,trusted=false) {
   if(body.view==='live-status') {
     const now=Date.now(),run=await stockRun(env,now,trusted),rows=await otherRuns(env,now,trusted);
-    const total=trusted?together([{ticker:TICKER,name:NAMES[TICKER],run,part:true},...rows],now):null;
+    const every=[{ticker:TICKER,name:NAMES[TICKER],run,part:true},...rows], total=trusted?together(every,now):null;
+    if(trusted && env.PRISM_LIVE_OCI_ROOT) body.live.sofar=await soFar(every,env,now);
     const others=rows.filter(row=>row.part).map(({ticker,name,run})=>({ticker,name,run}));
     if(!trusted) for(const row of [{run},...others]) restrict(row.run);
     Object.assign(body.live,{run},others.length?{others}:{},total?{total}:{});
