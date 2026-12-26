@@ -16,6 +16,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
+from tests.test_swing_live_many import OCI, SL, below, two, world  # noqa: F401
 from tools import swing_book_guard as books
 from tools import swing_offline_guard as guard
 from tools import swing_wave_adapter as adapter
@@ -959,3 +960,153 @@ def test_install_precheck_rejects_new_dropin_and_changed_prior(tmp_path):
     (system / 'other.service').write_text('same')
     (wave / 'paths.tsv').write_text('')
     assert check() != 0
+
+
+# Several live stocks
+
+EVENING = moment('2026-12-23T18:00:00')
+SWITCH = ('a'*40, 'b'*40)
+
+
+@pytest.fixture
+def holding(world, monkeypatch, tmp_path):  # noqa: F811
+    """OCI is flat, 에스엘 holds shares after a day. `guard` runs with the real records, approvals and comparison."""
+    from tools import swing_live_approval as approval, swing_live_kis as kis, swing_preflight as preflight
+    old = os.umask(0o077)
+    two(world)
+    world.at('09:01:00', world.move, SL, below(SL, 2))
+    world.at('15:30:30')
+    world.at('15:33:00')
+    world.run()
+    world.now, answer = EVENING, world.answer
+
+    def broker(req):
+        data = answer(req)
+        for row in data.get('output1', []) if 'hldg_qty' in str(data) else []:
+            row['pchs_avg_pric'] = str(world.averages[row['pdno']])
+        return data
+
+    class Reader(preflight.KisReader):
+        def __init__(self):
+            login = kis.penny.Broker()
+            self.ids, self.client = login.ids, login.client
+            self.client._get_json = broker
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return world.now
+    world.averages = {SL: world.book(SL).state.position['avg']}
+    for at, name, value in ((preflight, 'KisReader', Reader), (guard, 'datetime', Clock),
+                            (guard, 'revision', lambda *a: None),
+                            (guard, 'stopped_services', lambda: None), (guard, 'timer_services', lambda: None),
+                            (guard, 'completed_services', lambda *a: None)):
+        monkeypatch.setattr(at, name, value)
+    private_file(world.root / 'standing.json', json.dumps(dict(at='2026-12-01T18:00:00+09:00')))
+    proof = tmp_path / 'proof' / 'snapshot.json'
+    proof.parent.mkdir(mode=0o700)
+    world.proof, world.logins = proof, 0
+    world.guard = lambda action, at=proof: guard.run(action, world.root, *SWITCH, at, tmp_path / 'production')
+    world.folder = world.cfg(SL).root
+
+    def end(ticker):
+        approval.revoke(world.cfg(ticker), world.clock, ask=lambda _: f'{ticker} 승인 해제')
+    world.end = end
+    assert world.held[SL] and not world.held[OCI]
+    yield world
+    os.umask(old)
+
+
+def test_every_stock_is_checked_over_one_login(holding):
+    holding.guard('begin')
+    assert holding.logins == 1
+    proof = json.loads(holding.proof.read_text())
+    assert set(proof) == {'version', 'old', 'new', 'snapshot', 'others'} and set(proof['others']) == {SL}
+    assert set(proof['snapshot']) == {'standing', 'daily'} and set(proof['others'][SL]) == {'daily'}
+    for action in ('check', 'verify', 'end'):
+        holding.guard(action)
+    assert holding.logins == 1
+
+
+@pytest.mark.parametrize('change', ['events', 'approval', 'new day', 'left'])
+def test_a_changed_folder_of_the_second_stock_stops_the_guard(holding, change):
+    holding.guard('begin')
+    if change == 'events':
+        with (holding.folder / '2026-12-23/events.jsonl').open('a') as f:
+            f.write(' ')
+    elif change == 'approval':
+        os.utime(holding.folder / 'standing-r5.json')
+        holding.guard('verify')         # the same bytes
+        (holding.folder / 'standing-r5.json').write_text((holding.folder / 'standing-r5.json').read_text() + ' ')
+    elif change == 'new day':
+        (holding.folder / '2026-12-24').mkdir()
+    else:
+        shutil.move(holding.folder, holding.root.parent / 'elsewhere')
+    with fails('PROOF_MISMATCH'):
+        holding.guard('verify')
+
+
+def test_the_folder_of_the_second_stock_must_not_change_during_the_inquiries(holding, monkeypatch):
+    real = guard.broker_check
+
+    def slow(cfg, *rest):
+        (holding.folder / '2026-12-24').mkdir(exist_ok=True)
+        return real(cfg, *rest)
+    monkeypatch.setattr(guard, 'broker_check', slow)
+    with fails('STATE_CHANGED'):
+        holding.guard('begin')
+    assert not holding.proof.exists()
+
+
+def test_the_broker_must_agree_for_the_second_stock(holding):
+    holding.held[SL] += 1
+    with fails('POSITION_MISMATCH'):
+        holding.guard('begin')
+    holding.held[SL] -= 1
+    holding.averages[SL] *= 1.01
+    with fails('POSITION_MISMATCH'):
+        holding.guard('begin')
+    assert not holding.proof.exists()
+
+
+def test_shares_without_an_approval_are_checked_and_a_finished_stock_is_not(holding):
+    holding.end(SL)
+    holding.guard('begin')
+    assert set(json.loads(holding.proof.read_text())['others']) == {SL}
+    holding.proof.unlink()
+    holding.held[SL] += 1
+    with fails('POSITION_MISMATCH'):
+        holding.guard('begin')
+    record = holding.folder / '2026-12-23/arm.json'
+    shutil.move(holding.folder, holding.root.parent / 'elsewhere')
+    holding.guard('begin')              # approved by nobody and without shares in its records
+    assert not record.exists() and 'others' not in json.loads(holding.proof.read_text())
+
+
+def test_an_approval_that_does_not_fit_the_new_version_blocks(holding, monkeypatch):
+    from tools import swing_live_symbols as symbols
+    from tools.swing_live_ledger import control
+    path = holding.folder / 'standing-r5.json'
+    record = control(path)
+    path.write_text(json.dumps(dict(record, rules=dict(record['rules'], source='x'))))
+    with pytest.raises(ValueError):
+        holding.guard('begin')
+    path.write_text(json.dumps(record))
+    monkeypatch.setattr(symbols, 'own_days', lambda ticker: {'2027-03-02'} if ticker == SL else set())
+    with fails('STANDING_DATES'):       # a day that only this stock has came with the new version
+        holding.guard('begin')
+    assert not holding.proof.exists()
+
+
+def test_the_proof_is_not_kept_in_the_folder_of_another_stock(holding):
+    with fails('PROOF_LOCATION'):
+        holding.guard('begin', holding.folder / 'proof.json')
+    assert not (holding.folder / 'proof.json').exists()
+
+
+def test_the_proof_of_oci_alone_has_the_old_form(holding):
+    shutil.move(holding.folder, holding.root.parent / 'elsewhere')
+    holding.guard('begin')
+    assert json.loads(holding.proof.read_text()) == dict(
+        version=1, old=SWITCH[0], new=SWITCH[1], snapshot=guard.snapshot(holding.root))
+    holding.guard('verify')

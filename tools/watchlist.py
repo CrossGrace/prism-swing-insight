@@ -30,6 +30,7 @@ BACKUP_FILES = LEGACY_FILES | {'ledger.tar.gz', 'flows.sqlite', 'minutes.sqlite'
 # rebuilt by research/swing_news, which no program can collect a second time.
 EXTRA = {'policy': 'prism-swing-policy/policy.sqlite3', 'news': 'prism-swing-news-reconstructed/reconstructed.sqlite3'}
 LATER_FILES = frozenset(name+'.sqlite' for name in [*BORN, *EXTRA])
+OTHER_LEDGER = re.compile(r'ledger-[0-9]{6}\.tar\.gz')       # the live folder of another stock than OCI
 # Text files of other jobs, copied as they are. The set also goes to a disk without private permissions: add only
 # folders without a key, an approval, an account amount or an order.
 NIGHT = Path.home()/'prism-night'
@@ -143,8 +144,11 @@ def verified_backup(folder):
         if any(f.is_symlink() or not f.is_file() for f in files):
             return False
         manifest = read(folder/'manifest.json')
+        # A set can lack the ledger of one stock that could not be copied, but never all of them.
+        others = {name for name in manifest if OTHER_LEDGER.fullmatch(name)}
+        needed = BACKUP_FILES-({'ledger.tar.gz'} if others else set())
         return (isinstance(manifest, dict)
-                and (set(manifest) == LEGACY_FILES or BACKUP_FILES <= set(manifest) <= BACKUP_FILES | LATER_FILES)
+                and (set(manifest) == LEGACY_FILES or needed <= set(manifest)-others <= BACKUP_FILES | LATER_FILES)
                 and names == set(manifest) | {'manifest.json'}
                 and all(checksum(folder/name) == sha for name, sha in manifest.items()))
     except (OSError, ValueError):
@@ -221,6 +225,50 @@ def _ledger_copy(source, dest):
         raise ValueError('LEDGER_RESTORE_FAILED')
 
 
+def _ledgers():
+    """{name in the set: live folder}: OCI, and every other stock that has a ledger."""
+    from tools.swing_live_ledger import books
+    root = HOME.parent
+    found = {'ledger.tar.gz': root/'prism-live-oci'}
+    for folder in sorted(root.glob('prism-live-*')):
+        ticker = folder.name.removeprefix('prism-live-')
+        if not re.fullmatch('[0-9]{6}', ticker):
+            continue
+        try:
+            used = any(True for _ in books(folder))
+        except OSError:
+            used = True         # _ledger_copy() says what is wrong
+        if used:
+            found[f'ledger-{ticker}.tar.gz'] = folder
+    return found
+
+
+def _copy_ledgers(target):
+    """The names of the copies, and the first error. A damaged ledger must not cost the other stocks their backup."""
+    ledgers, copied, error = _ledgers(), [], None
+    for name, source in ledgers.items():
+        try:
+            _ledger_copy(source, target/name)
+            copied.append(name)
+        except Exception as exc:
+            if len(ledgers) == 1:
+                raise
+            (target/name).unlink(missing_ok=True)
+            print('LEDGER_NOT_COPIED', name, type(exc).__name__)
+            error = error or exc
+    if not copied:
+        raise error
+    return copied, error
+
+
+def ledger_missing(name):
+    """Whether this set lacks the ledger of a stock that had one before that day. Never with OCI alone."""
+    from tools.swing_live_ledger import books
+    day, ledgers = f'{name[:4]}-{name[4:6]}-{name[6:8]}', _ledgers()
+    copied = read(HOME/'backups'/name/'manifest.json') if len(ledgers) > 1 else ledgers
+    return any(file not in copied and any(True for _ in books(folder, before=day)) for file, folder in ledgers.items())
+
+
 def _copy_texts(archive):
     """{name in the archive: hash}. The bytes are read first: a file that grows meanwhile cannot break the archive."""
     copied = {}
@@ -253,7 +301,7 @@ def backup(root=None):
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         d = Path(tmp)/'set'
         d.mkdir(mode=0o700)
-        _ledger_copy(HOME.parent/'prism-live-oci', d/'ledger.tar.gz')
+        ledgers, broken = _copy_ledgers(d)
         for name, src in databases.items():
             verify_copy(src, d/(name+'.sqlite'), kind=name)
         paths = [(HOME, 'watch', ['symbols.json',*active()]),(ROOT,'db1',['paper','registry.json','unified.json']),
@@ -281,11 +329,14 @@ def backup(root=None):
             raise ValueError('RECORDS_MISSING')
         manifest={f.name:checksum(f) for f in d.iterdir()}
         save(d/'manifest.json',manifest)
-        if set(manifest) != {name+'.sqlite' for name in databases} | {'records.tar.gz', 'ledger.tar.gz'} or not verified_backup(d) or os.path.lexists(out):
+        if set(manifest) != {name+'.sqlite' for name in databases} | {'records.tar.gz', *ledgers} \
+                or not verified_backup(d) or os.path.lexists(out):
             raise ValueError('BACKUP_PUBLICATION')
         d.rename(out)
     retire_backups(root)
     print('BACKUP_VERIFIED',out.name)
+    if broken:
+        raise broken        # so that the job fails and somebody is told
 
 
 def status():

@@ -213,6 +213,88 @@ def test_extended_backup_round_trip(backup_inputs, tmp_path):
     assert not w.verified_backup(snapshot)
 
 
+def missing(snapshot):
+    """What the health check asks of the set in the usual place."""
+    place = w.HOME/'backups'/snapshot.name
+    place.mkdir(parents=True)
+    w.save(place/'manifest.json', w.read(snapshot/'manifest.json'))
+    return w.ledger_missing(snapshot.name)
+
+
+def other_stock(state, day='2026-12-21'):
+    """The live folder of a second stock, with one finished day."""
+    folder = state/'prism-live-005850'/day
+    folder.parent.mkdir(mode=0o700, exist_ok=True)
+    folder.mkdir(mode=0o700)
+    for name in ('run.lock', 'preflight.lock'):
+        (folder.parent/name).touch()
+    (folder/'events.jsonl').write_bytes(b'{"seq":1,"stock":"005850"}\n')
+    w.save(folder/'status.json', {'fixture': True})
+    return folder
+
+
+def test_backup_takes_the_ledger_of_every_live_stock(backup_inputs, tmp_path):
+    root = tmp_path/'private'
+    other_stock(backup_inputs)
+    (backup_inputs/'prism-live-005930').mkdir()                      # never traded
+    (backup_inputs/'prism-live-notes/2026-12-21').mkdir(parents=True)
+    (backup_inputs/'prism-live-notes/2026-12-21/events.jsonl').touch()
+    w.backup(root)
+    snapshot, = root.iterdir()
+    assert w.verified_backup(snapshot) and not missing(snapshot)
+    assert {name for name in w.read(snapshot/'manifest.json') if 'ledger' in name} == {
+        'ledger.tar.gz', 'ledger-005850.tar.gz'}
+    for name, source in (('ledger.tar.gz', 'prism-live-oci'), ('ledger-005850.tar.gz', 'prism-live-005850')):
+        with w.tarfile.open(snapshot/name) as archive:
+            assert '2026-12-21/events.jsonl' in archive.getnames()
+            for item in archive:
+                assert archive.extractfile(item).read() == (backup_inputs/source/item.name).read_bytes()
+    whole = (snapshot/'ledger-005850.tar.gz').read_bytes()
+    (snapshot/'ledger-005850.tar.gz').write_bytes(b'broken')
+    assert not w.verified_backup(snapshot)
+    (snapshot/'ledger-005850.tar.gz').write_bytes(whole)
+    (snapshot/'ledger-5850.tar.gz').write_bytes(b'')
+    w.save(snapshot/'manifest.json', {f.name: w.checksum(f) for f in snapshot.iterdir() if f.name != 'manifest.json'})
+    assert not w.verified_backup(snapshot)                            # not a name of ours
+
+
+@pytest.mark.parametrize('damaged,kept', [('prism-live-005850', 'ledger.tar.gz'),
+                                          ('prism-live-oci', 'ledger-005850.tar.gz')])
+def test_a_damaged_ledger_costs_only_its_own_copy(backup_inputs, tmp_path, capsys, damaged, kept):
+    root = tmp_path/'private'
+    other_stock(backup_inputs)
+    (backup_inputs/damaged/'2026-12-21/events.jsonl').write_bytes(b'{"seq":')
+    with pytest.raises(ValueError, match='LEDGER_INCOMPLETE'):        # the job fails, so that somebody is told
+        w.backup(root)
+    snapshot, = root.iterdir()
+    assert w.verified_backup(snapshot) and missing(snapshot)
+    assert {name for name in w.read(snapshot/'manifest.json') if 'ledger' in name} == {kept}
+    assert 'LEDGER_NOT_COPIED ' in capsys.readouterr().out
+    (snapshot/kept).unlink()
+    w.save(snapshot/'manifest.json', {f.name: w.checksum(f) for f in snapshot.iterdir() if f.name != 'manifest.json'})
+    assert not w.verified_backup(snapshot)                            # never without any ledger
+
+
+def test_no_ledger_can_be_read(backup_inputs, tmp_path):
+    other_stock(backup_inputs)
+    for name in ('oci', '005850'):
+        (backup_inputs/f'prism-live-{name}/2026-12-21/events.jsonl').write_bytes(b'{"seq":')
+    with pytest.raises(ValueError, match='LEDGER_INCOMPLETE'):
+        w.backup(tmp_path/'private')
+    assert not list((tmp_path/'private').glob('????????-??????'))
+
+
+def test_a_set_from_before_the_second_stock_is_not_missing_its_ledger(backup_inputs):
+    w.backup(w.HOME/'backups')
+    name, = [f.name for f in (w.HOME/'backups').iterdir()]
+    assert not w.ledger_missing(name)
+    today = f'{name[:4]}-{name[4:6]}-{name[6:8]}'
+    other_stock(backup_inputs, today)
+    assert not w.ledger_missing(name)
+    other_stock(backup_inputs)
+    assert w.ledger_missing(name)
+
+
 @pytest.mark.parametrize('name', ['company', 'summary', 'gathered'])
 def test_backup_takes_the_later_stores_when_they_exist(backup_inputs, tmp_path, name):
     file = backup_inputs/'prism-agent-db1'/w.BORN[name]

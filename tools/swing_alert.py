@@ -19,7 +19,7 @@ from prism_core import ops_alert
 from prism_core.log_redaction import redact
 from tools import swing_health as h
 from tools.pointb_local import save
-from tools.swing_events import CALENDAR
+from tools.swing_events import CALENDAR, reviewed
 from tools.swing_live_ledger import CAUSES
 
 HOME = h.HOME.parent/'prism-swing-alert'
@@ -29,8 +29,10 @@ CONFIG = Path.home()/'.config/prism-alert/telegram.env'
 KEYS = ('PRISM_SWING_ALERTS', 'OPS_ALERT_BOT_TOKEN', 'OPS_ALERT_CHAT_ID')
 REPEAT = timedelta(hours=6)  # Same interval as tools/ops_watchdog.py.
 HOURLY_LIMIT = 6
+HOURLY_MORE = 3         # for every other live stock
 OPENING = timedelta(minutes=2)      # The first trade of the day may take this long.
 STALE = timedelta(minutes=5)
+DECIDES = timedelta(minutes=8)      # From the check before the open until the executor knows whether R6 may buy.
 RECONCILE_DELAY = timedelta(minutes=2)
 CRITICAL = frozenset(('live', 'live.halt', 'live.limit', 'live.order', 'live.reconcile',
                       'live.stale', 'live.error', 'live.failing', 'live.cause', 'live.unmanaged', 'live.foreign'))
@@ -42,6 +44,8 @@ ONCE = frozenset(('preflight', 'daily.review', 'daily.read', 'live.unsold', 'liv
 # Critical while real shares or orders are open, because nothing can sell them. Without any it can wait its turn.
 WHILE_HELD = frozenset(('live.feed', 'live.executor', 'health.calendar'))
 FEED_LOST = 'OCI 실시간 시세가 끊겼습니다. 시세가 돌아올 때까지 자동 매수와 매도를 하지 못합니다.'
+# With several live stocks a lost connection is one fault that names none of them.
+FEED_DOWN = '실시간 시세가 끊겼습니다. 시세가 돌아올 때까지 자동 매수와 매도를 하지 못합니다.'
 NO_TRADE = 'live.trades'        # Common in this stock. The quotes still arrive, so it is never critical.
 JOB_FAILED = ' 작업이 실패했습니다.'
 UNIT_NAME = re.compile(r'[a-z][a-z0-9-]{0,50}(@\d{6})?(\.timer)?')
@@ -150,34 +154,86 @@ def title(at):
     return f'[PRISM 스윙] {at:%m/%d %H:%M}'
 
 
+# Several live stocks. `cfg` is None as long as OCI is the only one: then keys and texts name no stock.
+
+def stocks(at):
+    """The live stocks to report about: [None] for OCI alone, else the config of each, OCI first."""
+    try:
+        from tools.swing_live_symbols import taking_part
+        found = [cfg for cfg in taking_part(LIVE, lambda: at) if cfg.root == LIVE or not begins_later(cfg, at)]
+    except Exception as exc:        # must not hold up the alerts about OCI
+        print('Other live stocks unknown', type(exc).__name__)
+        found = []
+    return found if len(found) > 1 else [None]
+
+
+def begins_later(cfg, at):
+    """Approved after today's open. The checks and jobs of today did not know this stock, so nothing is missing."""
+    from tools.swing_live_approval import STANDING
+    from tools.swing_live_ledger import control
+    day = at.date().isoformat()
+    try:
+        session = h.calendar_info(at)[1]
+        given = max((control(cfg.root/name)['at'] for name in STANDING.values() if (cfg.root/name).exists()),
+                    default='')
+        return bool(session) and not (cfg.root/day).exists() and given[:16] >= f"{day}T{session['open']}"
+    except Exception:
+        return False
+
+
+def folder_of(cfg):
+    return cfg.root if cfg else LIVE
+
+
+def label(cfg):
+    return 'OCI' if cfg is None or cfg.ticker == h.OCI else cfg.name
+
+
+def tag(key, cfg):
+    """OCI has the plain key. That of another stock ends with its number."""
+    return key if cfg is None or cfg.ticker == h.OCI else f'{key}@{cfg.ticker}'
+
+
+def plain(key):
+    return key.partition('@')[0]
+
+
+def owner(key):
+    """The config of the stock in a key, None for a plain one."""
+    ticker = key.partition('@')[2]
+    if ticker:
+        from tools.swing_live_symbols import config
+        return config(ticker, LIVE)
+
+
 def critical(key, held=False):
     """Safety incidents have a separate delivery budget from routine alerts."""
-    return key in CRITICAL or held and key in WHILE_HELD
+    return plain(key) in CRITICAL or held and plain(key) in WHILE_HELD
 
 
-def exposed(at):
+def exposed(at, cfg=None):
     """Whether the executor's books show real shares or open orders. Unreadable books count as yes."""
     from tools import swing_live_ledger as ledger
     try:
-        return bool(ledger.exposed(LIVE, at.date().isoformat(), lambda: at))
+        return bool(ledger.exposed(folder_of(cfg), at.date().isoformat(), lambda: at))
     except Exception:
         return True
 
 
-def awaited(at):
+def awaited(at, cfg=None):
     """Whether the real executor has work today. Only a recorded NO_GO without open shares or orders says no."""
     day = at.date().isoformat()
     try:
-        record = read(LIVE/day/'preflight.json')
-        return record['date'] != day or record['decision'] != 'NO_GO' or exposed(at)
+        record = read(folder_of(cfg)/day/'preflight.json')
+        return record['date'] != day or record['decision'] != 'NO_GO' or exposed(at, cfg)
     except (OSError, ValueError, KeyError):
         return True
 
 
-def publishing(at):
+def publishing(at, cfg=None):
     """Whether an executor has written a normal record within the last minute."""
     try:
-        data = read(LIVE/at.date().isoformat()/'status.json')
+        data = read(folder_of(cfg)/at.date().isoformat()/'status.json')
         return data.get('failing') is not True and recent(data['at'], at, timedelta(minutes=1))
     except (OSError, ValueError, KeyError, TypeError):
         return False
@@ -341,18 +397,20 @@ def recovery(key, text, faults, at):
     """Say what is true now, or return None to keep an alert whose state is unknown."""
     if key.startswith('job.'):
         return job_recovery(key.removeprefix('job.'), text)
+    name, stock = plain(key), key[len(plain(key)):]
     # Without the calendar nobody looked at the executor, and nobody knows whether the session is over.
-    if key.split('.')[0] == 'live' and 'health.calendar' in faults:
+    if name.split('.')[0] == 'live' and 'health.calendar' in faults:
         return None
-    if (key in SESSION_ONLY or key == NO_TRADE) and session_over(at):
+    if (name in SESSION_ONLY or name == NO_TRADE) and session_over(at):
         return '[종료] 장이 끝나 더 확인하지 않습니다: '+text
-    if key == 'live.reconcile' and settling(at):
+    if name == 'live.reconcile' and settling(at):
         return None
     # A process that was started again may end again at once. Only its record shows that it works.
-    if key == 'live.executor' and not publishing(at):
+    if name == 'live.executor' and not publishing(at, owner(key)):
         return None
-    # These faults mean the source of the others could not be read.
-    if key.startswith('health.') and 'health' in faults or key.startswith('live.') and 'live' in faults:
+    # These faults mean the source of the others could not be read. The connection of all stocks has its own source.
+    if (key.startswith('health.') and 'health' in faults
+            or key.startswith('live.') and 'live'+stock in faults and text != FEED_DOWN):
         return None
     return '[복구] 해결됨: '+text
 
@@ -365,6 +423,9 @@ def update(faults, at, sender=None, *, outcome=None):
     # The calendar reminder is a to-do that only the monitor passes. It has no recovery.
     faults = dict(faults)
     notice = faults.pop('events', None)
+    live = stocks(at)
+    tickers = {cfg.ticker for cfg in live if cfg}
+    hourly = HOURLY_LIMIT+HOURLY_MORE*(len(live)-1)
     with record() as state:
         state['active'].pop('events', None)
         if 'job.db1-close' in faults and db1_retry_ahead(at):
@@ -378,14 +439,17 @@ def update(faults, at, sender=None, *, outcome=None):
         if 'live.reconcile' in active and legacy_reconcile(active['live.reconcile']['text']):
             del active['live.reconcile']
         fresh = {k: text for k, text in faults.items() if k not in active or active[k]['text'] != text
-                 or k not in ONCE and at-datetime.fromisoformat(active[k]['at']) >= REPEAT}
-        gone = {k: recovery(k, active[k]['text'], faults, at)
-                for k in active if k not in faults and k not in ONCE}
-        held = bool(WHILE_HELD & {*fresh, *gone}) and exposed(at)
+                 or plain(k) not in ONCE and at-datetime.fromisoformat(active[k]['at']) >= REPEAT}
+        # Nobody looked at a stock that is not in the list of this moment.
+        gone = {k: recovery(k, active[k]['text'], faults, at) if '@' not in k or k.partition('@')[2] in tickers else None
+                for k in active if k not in faults and plain(k) not in ONCE}
+        # A plain key can concern all stocks.
+        held = {k for k in {*fresh, *gone} if plain(k) in WHILE_HELD and any(
+            exposed(at, cfg) for cfg in live if '@' not in k or cfg and cfg.ticker == k.partition('@')[2])}
         result = True
         for urgent in (True, False):
-            new = {k: text for k, text in fresh.items() if critical(k, held) == urgent}
-            recovered = [k for k, line in gone.items() if line and critical(k, held) == urgent]
+            new = {k: text for k, text in fresh.items() if critical(k, k in held) == urgent}
+            recovered = [k for k, line in gone.items() if line and critical(k, k in held) == urgent]
             if urgent:
                 ready = critical_ready(state, at, new, 'fault')
                 ready_recovered = critical_ready(state, at, recovered, 'recovery')
@@ -395,7 +459,7 @@ def update(faults, at, sender=None, *, outcome=None):
                 recovered = ready_recovered
             if not new and not recovered:
                 continue
-            if not urgent and routine_count(state, at) >= HOURLY_LIMIT:
+            if not urgent and routine_count(state, at) >= hourly:
                 # The user already has the fault. Its recovery must not wait for the hour to end,
                 # unless the channel itself is failing.
                 kept = [] if state['deliveries'][-1]['delivered'] else recovered
@@ -408,7 +472,7 @@ def update(faults, at, sender=None, *, outcome=None):
                 # A recorded rate limit is an expected skip, not a failed delivery.
                 if not recovered:
                     continue
-            lines = [text if k in ('preflight', 'daily.review') else '[장애] '+text for k, text in new.items()]
+            lines = [text if plain(k) in ('preflight', 'daily.review') else '[장애] '+text for k, text in new.items()]
             lines += [gone[k] for k in recovered]
             ok = deliver(state, at, 'critical' if urgent else 'fault', [*new, *recovered],
                          '\n'.join([title(at), *lines]), sender)
@@ -424,7 +488,7 @@ def update(faults, at, sender=None, *, outcome=None):
                 result = False
         # Faults go first. A reminder must not use their hourly budget on a failing channel.
         if notice and result and state.get('noticeDay') != day:
-            if routine_count(state, at) >= HOURLY_LIMIT:
+            if routine_count(state, at) >= hourly:
                 suppress(state, at, 'notice', ['events'], 'hourly_limit')
                 if outcome is not None:
                     outcome['limited'] = True
@@ -438,10 +502,10 @@ def update(faults, at, sender=None, *, outcome=None):
 SOLD = dict(TARGET='목표가 익절', STOP='손절', EMERGENCY_STOP='비상 손절', TIME='보유 기한 종료', TOTAL_LOSS='누적 손실 한도')
 
 
-def filled(at, seen):
+def filled(at, seen, cfg=None):
     """Lines for real fills recorded after `seen`, and the last event read. Prices and quantities stay out."""
     from tools.swing_live_ledger import read_lines
-    events, _ = read_lines(LIVE/at.date().isoformat()/'events.jsonl')
+    events, _ = read_lines(folder_of(cfg)/at.date().isoformat()/'events.jsonl')
     orders, anchor, last, news = {}, {}, seen, {}
     for e in events:
         key = e['book'], e.get('id')
@@ -466,23 +530,26 @@ def filled(at, seen):
     return lines, last
 
 
-def fills(at, sender=None):
-    """Tell the user about new real fills, once each. An unsent message is repeated with the next check."""
+def fills(at, sender=None, cfg=None):
+    """Tell the user about new real fills of one stock, once each. An unsent message is repeated with the next check."""
     if channel():
         return False
-    day = at.date().isoformat()
+    day, name = at.date().isoformat(), tag('fills', cfg)
+    keys = [name]*(name != 'fills')
     with record() as state:
-        saved = state.get('fills')
+        saved = state.get(name)
         seen = saved['seq'] if saved and saved['day'] == day else 0
-        lines, last = filled(at, seen)
-        failed = sum(d['kind'] == 'fill' and d['delivered'] is not True and at-datetime.fromisoformat(d['at']) < timedelta(hours=1)
+        lines, last = filled(at, seen, cfg)
+        failed = sum(d['kind'] == 'fill' and d['keys'] == keys and d['delivered'] is not True and
+                     at-datetime.fromisoformat(d['at']) < timedelta(hours=1)
                      for d in state['deliveries'])
         if lines and failed >= HOURLY_LIMIT:
-            suppress(state, at, 'fill', [], 'hourly_limit')
+            suppress(state, at, 'fill', keys, 'hourly_limit')
             return True
-        if lines and not deliver(state, at, 'fill', [], '\n'.join([title(at)+' OCI홀딩스', *lines]), sender):
+        who = cfg.name if cfg else 'OCI홀딩스'
+        if lines and not deliver(state, at, 'fill', keys, '\n'.join([title(at)+' '+who, *lines]), sender):
             return False
-        state['fills'] = dict(day=day, seq=last)
+        state[name] = dict(day=day, seq=last)
     return True
 
 
@@ -547,18 +614,19 @@ WAITING = dict(
            '증권사 앱에서 매도 가능 수량과 직접 내신 주문을 확인하십시오.')
 
 
-def executor(at, trading):
+def executor(at, trading, cfg=None):
     """Read the executor's public status. Its free text never reaches a message."""
-    folder = LIVE/at.date().isoformat()
+    folder = folder_of(cfg)/at.date().isoformat()
     try:
         data = read(folder/'status.json')
     except FileNotFoundError:
-        started = trading and (folder/'arm.json').exists() and awaited(at)
+        started = trading and (folder/'arm.json').exists() and awaited(at, cfg)
         return {'live': '당일 승인이 있지만 실행기 기록이 없습니다.'} if started else {}
     except (OSError, ValueError):
         return {'live': '실행기 상태를 읽지 못했습니다.'}
     try:
-        if data['date'] != at.date().isoformat() or data['ticker'] != h.OCI or data['mode'] not in ('HALTED','LIVE','DRY_RUN'):
+        if data['date'] != at.date().isoformat() or data['ticker'] != (cfg.ticker if cfg else h.OCI) or \
+                data['mode'] not in ('HALTED','LIVE','DRY_RUN'):
             raise ValueError('identity')
         practice = data['mode'] == 'DRY_RUN' or (
             data['mode'] == 'HALTED' and isinstance(data['halt'], dict)
@@ -613,17 +681,19 @@ def executor(at, trading):
         if trading and not recent(data['at'], at, STALE):
             found['live.stale'] = name+' 기록이 멈췄습니다.'
         if trading:
-            found.update(feed(at))
+            found.update(feed(at, cfg, bool((data['position'] or {}).get('qty'))) if cfg else feed(at))
         return found
     except (ValueError, KeyError, TypeError, AttributeError):
         return {'live': '실행기 상태를 읽지 못했습니다.'}
 
 
-def feed(at):
+def feed(at, cfg=None, held=False):
+    connected = False
     try:
         data = read(FEED)
         if data['connected'] is True and recent(data['at'], at, timedelta(seconds=15)):
-            quote = data['symbols'][h.OCI]
+            connected = True
+            quote = data['symbols'][cfg.ticker if cfg else h.OCI]
             session = data.get('session')
             if (session and session.get('date') == at.date().isoformat()
                     and session.get('continuousEnd') and session['continuousEnd'] <= at.strftime('%H:%M') < session['close']):
@@ -640,10 +710,44 @@ def feed(at):
                     quote['tradeAt'], at, timedelta(seconds=60)):
                 return {}
             if recent(quote['bookAt'], at, timedelta(seconds=60)):
-                return {NO_TRADE: '1분 넘게 OCI 체결이 없습니다. 호가는 들어오고 있습니다.'}
+                return {NO_TRADE: f'1분 넘게 {label(cfg)} 체결이 없습니다. 호가는 들어오고 있습니다.'}
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    return {'live.feed': FEED_LOST}
+    if cfg is None:
+        return {'live.feed': FEED_LOST}
+    if not connected:
+        return {'live.feed': FEED_DOWN}
+    # The broker can refuse the prices of one stock while those of the others arrive. Right after the open and after a
+    # new connection the first trade may still come.
+    if at-priced(data, cfg.ticker) < OPENING:
+        return {}
+    # Without them the executor cannot sell either (Executor.quote).
+    return {'live.feed': '실시간 시세를 받지 못하고 있습니다. '+(
+        '새로 사지 않으며 보유한 주식의 자동 매도도 하지 못합니다. 증권사 앱에서 직접 확인하십시오.' if held else '새로 사지 않습니다.')}
+
+
+def priced(data, ticker):
+    """The last moment from which nothing was missing: the open, the start of this connection, or a trade or quote."""
+    found = [datetime.min.replace(tzinfo=h.KST)]
+    for time in (lambda: data['session']['date']+'T'+data['session']['open']+':00+09:00', lambda: data['gaps'][-1]['to'],
+                 lambda: data['symbols'][ticker]['receivedAt'], lambda: data['symbols'][ticker]['bookAt']):
+        try:
+            found.append(datetime.fromisoformat(time()))
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+    return max(found)
+
+
+def below_average(root, at):
+    """Whether R6 buys nothing today because of the 200-day average. None until its executor has said so."""
+    day = root/at.date().isoformat()
+    try:
+        if read(day/'arm.json')['policy'] == 'r6':
+            status = read(day/'status.json') if (day/'status.json').exists() else {}
+            return 'MA200' in status['buyBlocks'] if status.get('capitalCap') else None     # there is none before its day begins
+    except (OSError, ValueError, KeyError, TypeError):
+        pass        # executor() reports a record that cannot be read
+    return False
 
 
 def approval_change(root, since):
@@ -657,23 +761,31 @@ def approval_change(root, since):
     return None
 
 
-def decision(at, opened):
+def decision(at, opened, cfg=None):
     """Report the saved decision. An unfinished one is only reported once the market is open."""
-    path = LIVE/at.date().isoformat()/'preflight.json'
+    root = folder_of(cfg)
+    path = root/at.date().isoformat()/'preflight.json'
     try:
         data = read(path)
         if data['date'] != at.date().isoformat():
             raise ValueError('date')
         # A planned day without buying is no fault. The reason comes from the reviewed calendar in this repository.
-        resting = CALENDAR['noBuyDates'].get(data['date'])
+        own = reviewed(cfg.ticker) if cfg and cfg.ticker != h.OCI else None
+        resting = {**(own or {}).get('noBuyDates', {}), **CALENDAR['noBuyDates']}.get(data['date'])
         reason = resting and '\n'+resting.split('. ')[0].rstrip('.')+'.'
         if data['decision'] == 'GO':
             from tools.swing_preflight import decision as verified
-            if verified(at, LIVE) == 'GO':
+            if verified(at, root) == 'GO':
                 if resting:
                     return {'preflight': '[장전 판정] 모든 점검을 통과했습니다. 오늘은 새로 사지 않고 가진 주식만 관리합니다.'+reason}
+                low = below_average(root, at)
+                if low is None and (opened or at-datetime.fromisoformat(data['at']) < DECIDES):
+                    return {}       # one message with the answer. After the open a lost answer changes nothing.
+                if low:
+                    return {'preflight': '[장전 판정] 모든 점검을 통과했습니다. 전 거래일 종가가 200일 평균보다 높지 않아 '
+                                         '오늘은 새로 사지 않고 가진 주식만 관리합니다.'}
                 return {'preflight': '[장전 판정] 실행 가능. 모든 점검을 통과했습니다.'}
-            change = approval_change(LIVE, data['at'])
+            change = approval_change(root, data['at'])
             if change in ('STANDING', 'REVOKED'):
                 return {}       # Typed by the user after the check and confirmed on the phone at once. No check has failed.
             if change:
@@ -692,25 +804,42 @@ def decision(at, opened):
     return {}
 
 
-def daily_review(at):
+def daily_review(at, cfg=None):
     """Report review separately from a failed report job. Never expose ledger details."""
     try:
-        data = read(LIVE/at.date().isoformat()/'daily.json')
+        data = read(folder_of(cfg)/at.date().isoformat()/'daily.json')
     except FileNotFoundError:
         return {}
     except (OSError, ValueError):
-        return {'daily.read': 'OCI 마감 보고를 읽지 못했습니다.'}
+        return {'daily.read': label(cfg)+' 마감 보고를 읽지 못했습니다.'}
     if data.get('date') != at.date().isoformat():
         return {}
-    lines = ['[확인] OCI 마감 보고에 확인할 항목이 있습니다. 잔고와 주문 기록을 확인하십시오.'] if data.get('state') == 'REVIEW' else []
+    lines = [f'[확인] {label(cfg)} 마감 보고에 확인할 항목이 있습니다. 잔고와 주문 기록을 확인하십시오.'] if data.get('state') == 'REVIEW' else []
     try:
-        data = read(LIVE/'compare'/f"{data['date']}.json")      # written later than the report
+        data = read(folder_of(cfg)/'compare'/f"{data['date']}.json")      # written later than the report
     except (OSError, ValueError):
         pass
     difference = data.get('paperDiff') or {}
     if difference.get('attention') is True:
-        lines.append('[확인] OCI 모의와 실제가 다릅니다. '+clean(str(difference.get('summary'))[:120])+'.')
+        lines.append(f'[확인] {label(cfg)} 모의와 실제가 다릅니다. '+clean(str(difference.get('summary'))[:120])+'.')
     return {'daily.review': '\n'.join(lines)} if lines else {}
+
+
+def about(at, session, cfg):
+    """The faults of one stock. With several stocks every text about one begins with its name."""
+    now = at.strftime('%H:%M')
+    try:
+        found = executor(at, session['open'] <= now < session['close'], cfg)
+        found.update(decision(at, now >= session['open'], cfg))
+        found.update(daily_review(at, cfg))
+    except Exception:
+        if cfg is None:
+            raise
+        found = {'live': '실행기 상태를 읽지 못했습니다.'}      # a damaged folder of one stock must not hide the others
+    if cfg is None:
+        return found
+    return {key if (shared := key == 'release.extra' or text == FEED_DOWN) else tag(key, cfg):
+            text if shared else f'[{cfg.name}] {text}' for key, text in found.items()}
 
 
 def faults(at):
@@ -721,14 +850,13 @@ def faults(at):
         session = h.calendar_info(at)[1]
     except Exception:
         text = '거래일 달력을 읽지 못했습니다.'
-        if exposed(at) and not publishing(at):      # an executor that is already running does not need it any more
+        # An executor that is already running does not need it any more.
+        if any(exposed(at, cfg) and not publishing(at, cfg) for cfg in stocks(at)):
             text += ' 고칠 때까지 보유한 주식의 자동 매도가 시작되지 않습니다. 증권사 앱에서 보유와 주문을 직접 확인하십시오.'
         return {**found, 'health.calendar': text}
     if session:
-        now = at.strftime('%H:%M')
-        found.update(executor(at, session['open'] <= now < session['close']))
-        found.update(decision(at, now >= session['open']))
-        found.update(daily_review(at))
+        for cfg in stocks(at):
+            found.update(about(at, session, cfg))
     return found
 
 

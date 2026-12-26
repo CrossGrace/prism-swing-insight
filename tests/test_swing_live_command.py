@@ -17,6 +17,7 @@ import pytest
 from tests.test_swing_live_ahead import ahead, move  # noqa: F401
 from tests.test_swing_live_executor import market  # noqa: F401
 from tests.test_swing_live_first_days import days  # noqa: F401
+from tests.test_swing_live_many import OCI, SAM, SL, world  # noqa: F401
 from tests.test_swing_live_r5 import r5_market  # noqa: F401
 from tests.test_swing_live_r6 import account  # noqa: F401
 from tests.test_swing_live_r7 import remembered  # noqa: F401
@@ -400,6 +401,141 @@ def test_after_a_halt_the_executor_reviews(owner, monkeypatch, line):
     seen = []
     monkeypatch.setattr(live, line, lambda cfg, broker, clock: seen.append((line, broker)))
     assert owner.run(line, MONDAY+'10:00:00') == 0 and seen == [(line, owner.account.broker)]
+
+
+# Several stocks
+
+@pytest.fixture
+def desk(world, monkeypatch):  # noqa: F811
+    """The same command with several live stocks, each with its real folder. `answers` are typed one after the other."""
+    box = SimpleNamespace(world=world, root=world.root, asked=[], answers=[])
+    world.now = datetime.fromisoformat('2026-12-23T18:00:00+09:00')
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return world.now
+
+    def ask(text):
+        box.asked.append(text)
+        return box.answers.pop(0) if box.answers else re.search('“(.+?)”', text)[1]
+
+    def config():
+        return world.cfg(OCI)
+    config.no_buy_dates = live.Config.no_buy_dates
+    monkeypatch.setattr(alert, 'channel', lambda: '알림 발송이 꺼져 있습니다.')
+    for module in (live, command):
+        monkeypatch.setattr(module, 'datetime', Clock)
+        monkeypatch.setattr(module, 'Config', config)
+    monkeypatch.setattr(live, 'confirm', partial(live.confirm, calendar=world.calendar, ask=ask))
+    monkeypatch.setattr(live, 'revoke', partial(live.revoke, ask=ask))
+    for name, value in (('calendar_info', world.calendar), ('installed', lambda: True), ('interactive', lambda: None)):
+        monkeypatch.setattr(command, name, value)
+
+    def approved(*tickers):
+        return [ticker for ticker in tickers if command.present(world.cfg(ticker), world.now)]
+    box.run, box.approved = lambda line: command.main(line.split()), approved
+    return box
+
+
+@pytest.mark.parametrize('word', ['에스엘', SL])
+def test_a_second_stock_is_approved_by_name_or_number(desk, capsys, word):
+    assert desk.run('approve r5 65') == 0
+    assert '종목' not in capsys.readouterr().out.splitlines()[0]
+    assert desk.run(f'approve r5 35 {word}') == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[:2] == ['종목: 에스엘', '지금 방식: 유효한 승인 없음. 승인하시면 R5(계좌의 35%)로 바뀝니다.']
+    assert out[-1] == '휴대폰 현황의 “운영 기록과 승인”에 “R5 · 계좌의 35% 상시 승인 기록”이 보이면 됩니다.'
+    assert '“005850 R5 35% 상시 승인”' in desk.asked[-1] and '“010060 R5 65% 상시 승인”' in desk.asked[0]
+    assert command.present(desk.world.cfg(SL), desk.world.now)[:2] == ('r5', 35)
+    assert command.present(desk.world.cfg(OCI), desk.world.now)[:2] == ('r5', 65)
+    assert desk.run(f'approve r5 35 {word}') == 0
+    assert capsys.readouterr().out.splitlines()[1] == '이미 R5(계좌의 35%)로 승인되어 있습니다. 더 할 일이 없습니다.'
+
+
+def test_more_than_the_whole_account_is_refused(desk, capsys):
+    desk.run('approve r5 70')
+    capsys.readouterr()
+    assert desk.run('approve r5 35 에스엘') == 1
+    out = capsys.readouterr()
+    assert 'OCI홀딩스 70% + 에스엘 35% = 105%입니다. 먼저 OCI홀딩스의 비중을 줄여 다시 승인해 주십시오.' in out.err
+    assert desk.approved(OCI, SL) == [OCI] and '지금 방식: 유효한 승인 없음' in out.out
+
+
+@pytest.mark.parametrize('line', ['approve r5 35 없는종목', 'revoke 삼천리', 'manual 1', 'acknowledge x',
+                                  'approve r5 35 에스엘 005930'])
+def test_an_unknown_stock_is_refused(desk, line):
+    with pytest.raises(SystemExit) as stopped:
+        desk.run(line)
+    assert stopped.value.code == 2 and not desk.asked
+
+
+def test_the_status_lists_every_stock(desk, capsys):
+    desk.run('approve r5 35')
+    desk.run('approve r7 40 에스엘')
+    capsys.readouterr()
+    assert desk.run('') == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith('운영 버전 ') and '지금' not in out[0]
+    assert out[1:] == ['OCI홀딩스: R5(계좌의 35%) · 승인한 때 2026-12-23 18:00', '에스엘: R7(계좌의 40%) · 승인한 때 2026-12-23 18:00',
+                       '비중 합계 75% · 나머지 25%는 새로 쓰지 않습니다.', OPEN]
+    desk.run('approve r5 60 에스엘')
+    (desk.root/'KILL').touch()
+    capsys.readouterr()
+    desk.run('')
+    out = capsys.readouterr().out.splitlines()
+    stop = '비상 정지가 켜져 있습니다. 사고파는 일을 모두 멈춥니다.'
+    none = '유효한 승인 없음 · 새로 사지 않습니다. 보유한 주식은 계속 관리합니다.'
+    assert out[1:] == [f'OCI홀딩스: {none}', f'에스엘: {none}', '비중 합계 0% · 나머지 100%는 새로 쓰지 않습니다.',
+                       f'OCI홀딩스: {stop}', f'에스엘: {stop}', OPEN]
+
+
+@pytest.mark.parametrize('answers,left,code', [
+    (['', '005850 승인 해제', '005930 승인 해제'], [OCI], 0), (['010060 승인 해제', '', ''], [SL, SAM], 0),
+    (['', '', ''], [OCI, SL, SAM], 1), ([], [], 0), (['', '에스엘', '005930 승인 해제'], [OCI, SL], 0)])
+def test_revoke_asks_for_every_approved_stock(desk, capsys, answers, left, code):
+    for line in ('approve r5 30', 'approve r5 30 에스엘', 'approve r5 30 삼성전자'):
+        desk.run(line)
+    desk.asked.clear()
+    desk.answers = list(answers)
+    capsys.readouterr()
+    assert desk.run('revoke') == code
+    assert [re.search('“(.+?)”', text)[1] for text in desk.asked] == [f'{t} 승인 해제' for t in (OCI, SL, SAM)]
+    assert desk.approved(OCI, SL, SAM) == left
+    out = capsys.readouterr().out
+    assert out.count('승인을 변경하지 않았습니다.') == len(left) and out.count('\n[') == 3
+
+
+def test_a_stock_that_cannot_be_ended_does_not_keep_the_next(desk, capsys, monkeypatch):
+    desk.run('approve r5 30')
+    desk.run('approve r5 30 에스엘')
+    real = approval.invalidate
+
+    def broken(root, *rest):
+        if root == desk.root:
+            raise OSError('disk')
+        return real(root, *rest)
+    monkeypatch.setattr(approval, 'invalidate', broken)
+    assert desk.run('revoke') == 0 and desk.approved(OCI, SL) == [OCI]
+    assert 'OCI홀딩스의 승인을 해제하지 못했습니다. PC에서 기록을 확인해 주십시오. OSError' in capsys.readouterr().out
+
+
+def test_revoke_with_a_name_asks_only_for_this_one(desk):
+    desk.run('approve r5 30')
+    desk.run('approve r5 30 에스엘')
+    desk.asked.clear()
+    assert desk.run('revoke 에스엘') == 0 and len(desk.asked) == 1 and desk.approved(OCI, SL) == [OCI]
+    assert desk.run('revoke') == 0 and len(desk.asked) == 2 and not desk.approved(OCI, SL)       # OCI alone again
+
+
+@pytest.mark.parametrize('line', ['manual', 'acknowledge'])
+def test_a_review_takes_the_stock_too(desk, monkeypatch, line):
+    seen = []
+    monkeypatch.setattr(live, line, lambda cfg, broker, clock: seen.append((cfg.ticker, cfg.root.name, broker.ticker)))
+    desk.run('approve r5 30 에스엘')
+    desk.run(line)
+    desk.run(line+' 에스엘')
+    assert seen == [(OCI, 'prism-live-oci', OCI), (SL, 'prism-live-005850', SL)]
 
 
 # The shell file

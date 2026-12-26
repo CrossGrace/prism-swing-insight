@@ -7,13 +7,21 @@ import sys
 from mi_service.store import digest, require
 from tools.pointb_local import save
 from tools.swing_live_ledger import control
-from tools.swing_live_policy import R4, REPO
+from tools.swing_live_policy import R4, REPO, Config
 from tools.swing_live_r6 import MORNING, R5, R6, R7, SIXTH
+from tools.swing_live_symbols import main_root, ticker_of
 
+OCI = Config.ticker
 # One approval file per policy. Approving one leaves the others as they are.
 STANDING = {R4: 'standing.json', R5: 'standing-r5.json', R6: 'standing-r6.json', R7: 'standing-r7.json'}
 FUNDING = 'min(cash,available,noMargin,nextCash,settlement)+OCI_mark;daily_freeze;shrink_only_v1'
+FUNDING_OTHER = 'min(cash,available,noMargin,nextCash,settlement)+live_marks;daily_freeze;shrink_only_v1'
 SHARES = range(10, 101, 5)       # percent of the account that an approval of R5, R6 or R7 may use
+
+
+def killed(root):
+    """The emergency stop of this stock, or the one in OCI's folder, which stops every stock."""
+    return any(os.path.lexists(folder/'KILL') for folder in (root, main_root(root)))
 
 
 def private(path):
@@ -35,7 +43,9 @@ def rules(cfg, share=100):
         sources += ('tools/swing_live_r6.py',)
     if cfg.policy == R7:
         sources += ('tools/swing_live_r7.py',)
-    return dict(ticker=cfg.ticker, policy=cfg.policy, funding=FUNDING, dayLoss=cfg.day_loss_pct,
+    if cfg.ticker != OCI:
+        sources += ('tools/swing_morning.py',)      # without its morning session no other stock can be approved
+    return dict(ticker=cfg.ticker, policy=cfg.policy, funding=FUNDING if cfg.ticker == OCI else FUNDING_OTHER, dayLoss=cfg.day_loss_pct,
                 totalLoss=cfg.total_loss_pct, noBuyDates=list(cfg.no_buy_dates), emergency=cfg.emergency_stop_pct,
                 revision=digest([digest((REPO/name).read_text()) for name in sources]),
                 **({} if share == 100 else dict(share=share)))
@@ -68,7 +78,7 @@ def publish_authority(root, now, event, *, reason=None, policy=None, share=100):
             pass
         return None
 
-    record = dict(version=1, ticker='010060', at=now.isoformat(), event=event,
+    record = dict(version=1, ticker=ticker_of(root), at=now.isoformat(), event=event,
                   standingAt=prior('standingAt'), dailyAt=prior('dailyAt'), revokedAt=prior('revokedAt'),
                   verifiedAt=prior('verifiedAt'))
     if event in ('STANDING', 'PREPARED', 'DAILY'):
@@ -98,7 +108,7 @@ def invalidate(root, now, reason):
 
 def active_since(root, now, at):
     issued = datetime.fromisoformat(at)
-    require(issued <= now and not os.path.lexists(root/'KILL'))
+    require(issued <= now and not killed(root))
     path = root/'revoked.json'
     if os.path.lexists(path):
         private(path)
@@ -130,8 +140,9 @@ def revoke(cfg, clock, ask=input):
     print('신규 매수 승인을 해제했습니다.')
 
 
-def approve(cfg, account, clock, again, ask=input, share=100, *, frozen, starts):
+def approve(cfg, account, clock, again, ask=input, share=100, *, frozen, starts, several=False):
     """`frozen` are the daily files from when the screen was opened. `starts` is the first day of an approval given ahead.
+    `several`: other stocks trade real money too.
 
     Returns the first day it counts for.
     """
@@ -139,18 +150,24 @@ def approve(cfg, account, clock, again, ask=input, share=100, *, frozen, starts)
     require(cfg.policy in STANDING)
     phrase = f'{cfg.ticker} {cfg.policy.upper()} ' + ('' if share == 100 else f'{share}% ') + '상시 ' + ('재승인' if again else '승인')
     print('상시 승인은 해제할 때까지 매 거래일 적용됩니다. 계좌·정책·운용금 규칙 변경 시 다시 승인해야 합니다.')
-    print('매일 미수 없는 주문 가능 현금 전액과 OCI 보유분 평가액으로 기준 금액을 새로 정합니다.' if share == 100 else
+    print(f'매일 미수 없는 주문 가능 현금과 모든 실전 종목의 보유분 평가액을 더한 돈의 {share}%로 이 종목의 기준 금액을 새로 정합니다. '
+          '현금이 모자라면 그만큼 줄어듭니다.' if several else
+          '매일 미수 없는 주문 가능 현금 전액과 OCI 보유분 평가액으로 기준 금액을 새로 정합니다.' if share == 100 else
           f'매일 미수 없는 주문 가능 현금 전액과 OCI 보유분 평가액을 더한 돈의 {share}%로 기준 금액을 새로 정합니다. 나머지는 쓰지 않고 계좌에 둡니다.')
     print('입금하면 다음 거래일 운용금도 늘어날 수 있습니다. 현금 기준 배분의 수익성 검증 근거는 부족합니다.')
+    from tools.r5_session import SUMMARY
+    if cfg.ticker != OCI:
+        print('이 종목으로는 시험하지 않은 방식입니다. 주문 기능은 OCI홀딩스로 시험한 것을 그대로 씁니다.')
+        SUMMARY = (SUMMARY[0], SUMMARY[1].partition(' 연구 기간 OCI')[0], *SUMMARY[2:])
     if cfg.policy == R5:
-        from tools.r5_session import SUMMARY
         print(*SUMMARY, sep='\n')
-        print('과거 5개월 반의 자료로 고른 방식이며 수익이 입증되지 않았습니다.')
+        print('과거 5개월 반의 '+('' if cfg.ticker == OCI else 'OCI홀딩스 ')+'자료로 고른 방식이며 수익이 입증되지 않았습니다.')
         print('주문 기능은 R4 시험으로 확인했지만 R5 방식 자체는 연습 없이 실전에서 처음 시험합니다.')
-        print('R4와 R5 중 나중에 승인한 방식만 신규 매수합니다. 지금 승인하면 R5가 매매합니다.')
-        print('누적 손실 한도는 R5를 시작한 날의 기준 금액부터 새로 셉니다. R4 때의 손익은 합치지 않습니다.')
+        if cfg.ticker == OCI:
+            print('R4와 R5 중 나중에 승인한 방식만 신규 매수합니다. 지금 승인하면 R5가 매매합니다.')
+        if not several:
+            print('누적 손실 한도는 R5를 시작한 날의 기준 금액부터 새로 셉니다. R4 때의 손익은 합치지 않습니다.')
     if cfg.policy == R6:
-        from tools.r5_session import SUMMARY
         print(*SUMMARY[:2], sep='\n')
         print('익절 주문은 없습니다. 여기까지는 R5와 같습니다. R5와 다른 점은 세 가지입니다.')
         print('1. 전일 종가가 최근 200거래일 평균보다 높은 날에만 새로 삽니다. 평균을 모르는 날에도 새로 사지 않습니다. 매도는 그대로 합니다.')
@@ -158,10 +175,10 @@ def approve(cfg, account, clock, again, ask=input, share=100, *, frozen, starts)
         print('3. 열 번째 거래일의 매도는 마감 동시호가(15:20~15:30)에 냅니다. 15:10부터 조회·시세·잔고 가운데 하나라도 이상하면 R5처럼 바로 팝니다. '
               '못 팔면 다음 거래일 아침에 팝니다. 손절과 누적 −10% 매도는 기다리지 않습니다.')
         print('R5로 산 주식은 팔지 않고 이어받아 R5 규칙으로 끝냅니다. 새로 사는 것부터 R6 규칙을 씁니다.')
-        print('누적 손실 한도는 새로 시작하지 않습니다. R5 때의 기준 금액과 손익을 이어서 셉니다.')
+        if not several:
+            print('누적 손실 한도는 새로 시작하지 않습니다. R5 때의 기준 금액과 손익을 이어서 셉니다.')
         print('수익이 입증되지 않은 방식이며, 세 가지 모두 실전에서 처음 시험합니다. 나중에 승인한 방식만 신규 매수합니다. 지금 승인하면 R6가 매매합니다.')
     if cfg.policy == R7:
-        from tools.r5_session import SUMMARY
         from tools.swing_live_r7 import FIRST_LOOK, LAST_DAY, MONEY
         print(SUMMARY[0], '첫 매수 깊이와 추가 매수 간격은 AI 답의 2배로 넓힙니다. 익절 주문은 없습니다. 여기까지는 R5와 같습니다.', 'R5와 다른 점은 네 가지입니다.', sep='\n')
         print(f'1. 다섯 번까지만 삽니다. 한 번에 쓰는 돈은 {"계좌 평가금" if share == 100 else "기준 금액"}의 {", ".join(map(str, MONEY))}%로 정해져 있고 AI가 정한 비중은 쓰지 않습니다.')
@@ -172,8 +189,11 @@ def approve(cfg, account, clock, again, ask=input, share=100, *, frozen, starts)
               f'{LAST_DAY}번째 거래일에는 15:10부터 하나라도 이상하면 바로 팝니다. 못 팔면 다음 거래일 아침에 팝니다.')
         print('오래 들고 가는 동안 가격이 내려 이익이던 주식이 손실로 끝날 수 있습니다.')
         print('R5로 산 주식은 팔지 않고 이어받아 R5 규칙으로 끝냅니다. 새로 사는 것부터 R7 규칙을 씁니다.')
-        print('누적 손실 한도는 새로 시작하지 않습니다. R5 때의 기준 금액과 손익을 이어서 셉니다.')
+        if not several:
+            print('누적 손실 한도는 새로 시작하지 않습니다. R5 때의 기준 금액과 손익을 이어서 셉니다.')
         print('수익이 입증되지 않은 방식이며, 네 가지 모두 실전에서 처음 시험합니다. 나중에 승인한 방식만 신규 매수합니다. 지금 승인하면 R7이 매매합니다.')
+    if several:
+        print('누적 손실 한도는 모든 실전 종목의 손익을 합쳐서 셉니다. 닿으면 모든 종목의 보유분을 팔고 승인이 모두 끝납니다.')
     print('누적 한도와 비상 정지로 상시 승인이 무효가 됩니다. 해제 후에도 보유분 매도는 계속합니다.')
     snapshot = rules(cfg, share)
     if ask(f'동의하시면 “{phrase}”을 입력해 주십시오. ').strip() != phrase:

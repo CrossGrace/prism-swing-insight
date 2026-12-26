@@ -17,6 +17,7 @@ BLOCKED = (('HALTED', '정지 상태'), ('NOT_ARMED PREFLIGHT SYSTEM APPROVAL_ER
            ('REBASED', '거래소 기준가가 어제 종가와 크게 다름'), ('DECISION DATE MA200 MA200_UNKNOWN HOLD_ONLY', '오늘은 매수 보류'),
            ('FOREIGN_ORDER', '프로그램 밖의 주문이 있어 멈춤'), ('EXITED SELLING', '이미 팔았거나 파는 중'),
            ('BUY_REJECTED EXECUTOR_ERROR PNL_UNKNOWN REVIEWED', '실행기가 매수를 멈춤'),
+           ('OTHER_RECORD', '다른 종목의 거래 기록을 읽지 못해 멈춤'),
            ('FEED VI_OR_HALT UNRECONCILED ORDER_UNKNOWN', '시세나 잔고 확인을 기다림'))
 SAID = dict(PENDING='그날의 모의 기록을 기다립니다', NO_PAPER='그날의 모의 기록이 없습니다',
             NO_LIVE='그날의 실전 실행 기록이 없습니다', UNKNOWN='기록을 읽지 못해 비교하지 못했습니다',

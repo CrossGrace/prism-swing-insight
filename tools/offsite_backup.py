@@ -4,7 +4,8 @@
 
 Takes the newest verified set of `tools.watchlist backup`, adds snapshots of the two stores that set leaves out
 (research minutes, chart series), compresses them and compares every file with its source after writing.
-Account and order records, keys and approval files are never copied: the other disk has no private permissions.
+Account and order records of any stock, keys and approval files are never copied: the other disk has no private
+permissions.
 Keeps the last 7 sets and the last set of every week. Without --apply nothing is written.
 A failure here changes neither the daily backup nor any store. Output has names and sizes only.
 """

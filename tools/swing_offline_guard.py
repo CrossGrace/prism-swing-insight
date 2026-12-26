@@ -147,14 +147,15 @@ def _tree(path, base, rows):
     require(_identity(path.lstat()) == _identity(info), 'RECORD_CHANGED')
 
 
-def snapshot(root):
-    """Hash the standing approvals and all dated record names and bytes."""
+def snapshot(root, main=True):
+    """Hash the standing approvals and all dated record names and bytes. Only OCI (`main`) has an approval of R4."""
     require(root.is_absolute() and root.resolve() == root and root.is_dir(), 'STATE_ROOT')
-    standing = root / 'standing.json'
-    info = standing.lstat()
-    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
-            and not info.st_mode & 0o077, 'STANDING_PERMISSIONS')
-    approval = file_digest(standing)
+    if main:
+        standing = root / 'standing.json'
+        info = standing.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                and not info.st_mode & 0o077, 'STANDING_PERMISSIONS')
+        approval = file_digest(standing)
     rows = [(name, file_digest(root / f'{name}.json')) for name in ('standing-r5', 'standing-r6', 'standing-r7')
             if os.path.lexists(root / f'{name}.json')]
     for child in sorted(root.iterdir()):
@@ -165,7 +166,7 @@ def snapshot(root):
                 raise GuardError('RECORD_DATE') from None
             _tree(child, root, rows)
     encoded = json.dumps(rows, separators=(',', ':'), ensure_ascii=True).encode()
-    return dict(standing=approval, daily=hashlib.sha256(encoded).hexdigest())
+    return dict(**(dict(standing=approval) if main else {}), daily=hashlib.sha256(encoded).hexdigest())
 
 
 def proof_path(path, root, repo=REPO, production=None):
@@ -202,24 +203,31 @@ def read_proof(path, limit=4096):
         raise GuardError('PROOF_READ') from None
 
 
-def validate_proof(path, root, old, new):
+def validate_proof(path, root, old, new, others=()):
     data = read_proof(path)
     require(isinstance(data, dict) and data.get('version') == 1 and data.get('old') == old
-            and data.get('new') == new and data.get('snapshot') == snapshot(root), 'PROOF_MISMATCH')
+            and data.get('new') == new and data.get('snapshot') == snapshot(root)
+            and data.get('others', {}) == snapshots(others), 'PROOF_MISMATCH')
 
 
 def static_check(root, old, new, now):
     # Imports are deliberately confined to execution. Importing the module is
     # safe in tests and cannot contact the broker or read live state.
     from tools.swing_health import calendar_info
-    from tools.swing_live_approval import STANDING, private, standing
-    from tools.swing_live_executor import standing_policy
-    from tools.swing_live_ledger import control
-    from tools.swing_live_policy import Config
 
     revision(old, new)
     deployment_time(now, calendar_info)
     stopped_services()
+    return approved(root, now)
+
+
+def approved(root, now, ticker=None):
+    """The config and the valid standing approval of the stock in this folder. `ticker` is None for OCI."""
+    from tools.swing_live_approval import STANDING, private, standing
+    from tools.swing_live_executor import standing_policy
+    from tools.swing_live_ledger import control
+    from tools.swing_live_policy import Config
+    from tools.swing_live_symbols import NAMES, own_days
     # Reconstruct only the explicitly supported approval options. The existing
     # standing() validator still checks every rule, source revision and revocation.
     policy = standing_policy(root, lambda: now)
@@ -231,17 +239,60 @@ def static_check(root, old, new, now):
     width = record['rules'].get('emergency')
     require(isinstance(dates, list) and all(isinstance(d, str) and
             date.fromisoformat(d).isoformat() == d for d in dates) and
-            dates == sorted(set(dates)) and set(Config.no_buy_dates) <= set(dates), 'STANDING_DATES')
+            dates == sorted(set(dates)) and set(Config.no_buy_dates) <= set(dates)
+            and (not ticker or own_days(ticker) <= set(dates)), 'STANDING_DATES')
     require(width is None or type(width) in (int, float) and 0 < width < 30, 'STANDING_STOP')
-    cfg = Config(root=root, policy=policy, no_buy_dates=tuple(dates), emergency_stop_pct=width)
+    cfg = Config(root=root, policy=policy, no_buy_dates=tuple(dates), emergency_stop_pct=width,
+                 **(dict(ticker=ticker, name=NAMES[ticker]) if ticker else {}))
     consent = standing(cfg, now)
     require(isinstance(consent.get('binding'), str) and
             re.fullmatch(r'[a-f0-9]{64}', consent['binding']), 'STANDING_BINDING')
     return cfg, consent
 
 
-def broker_check(cfg, consent, now):
-    """One read-only broker session, with repeated balance and pending checks."""
+def other_stocks(root, now):
+    """(config, approval) of every other live stock that is approved or holds shares. The approval is None without one.
+
+    An approval that was ended needs no version. One that does not fit this version blocks, as that of OCI does.
+    """
+    from tools.swing_live_approval import STANDING, active_since, killed
+    from tools.swing_live_executor import standing_policy
+    from tools.swing_live_ledger import control, exposed
+    from tools.swing_live_symbols import given, taking_part
+
+    found = []
+    for cfg in taking_part(root, lambda: now)[1:]:
+        ended = killed(cfg.root) or not given(cfg.root)
+        if not ended:
+            at = control(cfg.root / STANDING[standing_policy(cfg.root, lambda: now)])['at']
+            revoked = control(cfg.root / 'revoked.json')
+            ended = bool(revoked) and datetime.fromisoformat(revoked['at']) >= datetime.fromisoformat(at)
+            if not ended:
+                active_since(cfg.root, now, at)
+        if not ended:
+            found.append(approved(cfg.root, now, cfg.ticker))
+        elif exposed(cfg.root, now.astimezone(KST).date().isoformat(), lambda: now):
+            found.append((cfg, None))
+    return found
+
+
+def snapshots(others):
+    return {cfg.ticker: snapshot(cfg.root, main=False) for cfg, _ in others}
+
+
+def session_binding(root, record, clock):
+    """The account in which the shares were bought."""
+    from tools.swing_live_ledger import LIVE, Ledger
+    from tools.swing_live_r6 import book as book_of
+    require(record is not None, 'UNMATCHED_HOLDING')
+    return Ledger(root / record['date'], book_of(LIVE, record['policy']), clock).state.session['binding']
+
+
+def broker_check(cfg, consent, now, login=None):
+    """One read-only broker session, with repeated balance and pending checks.
+
+    `login` is that of OCI, for another stock.
+    """
     from tools import swing_health as h
     from tools.swing_live_executor import binding
     from tools.swing_live_ledger import exposed
@@ -250,9 +301,12 @@ def broker_check(cfg, consent, now):
     day = now.astimezone(KST).date().isoformat()
     record = last_live(cfg.root, day)
     exposure = exposed(cfg.root, day, lambda: now)
-    carried = carried_position(cfg.root, record, exposure, cfg.policy, lambda: now)
-    reader = KisReader()  # Its transport permits only inquiries and OAuth.
-    require(binding(cfg.root, reader) == consent['binding'], 'ACCOUNT_BINDING')
+    # Shares without an approval are managed by the policy that bought them.
+    account = consent['binding'] if consent else session_binding(cfg.root, record, lambda: now)
+    carried = carried_position(cfg.root, record, exposure, cfg.policy if consent else record['policy'], lambda: now)
+    # Its transport permits only inquiries and OAuth.
+    reader = login.other(cfg.ticker) if login else KisReader()
+    require(binding(cfg.root, reader) == account, 'ACCOUNT_BINDING')
 
     def pending():
         rows = reader.ask(h.kis, reader.client, 'trading/inquire-psbl-rvsecncl', 'TTTC0084R',
@@ -262,6 +316,7 @@ def broker_check(cfg, consent, now):
         return sum(h.number(row['psbl_qty']) > 0 for row in rows)
 
     observe_account(reader, pending, h.inquiry_ids, reconcile, record, carried, day)
+    return reader
 
 
 def carried_position(root, record, exposure, policy, clock):
@@ -309,20 +364,26 @@ def run(action, root, old, new, proof, production):
     proof_path(proof, root, production=production)
     now = datetime.now(KST)
     cfg, consent = static_check(root, old, new, now)
+    others = other_stocks(root, now)
+    require(not any(proof.is_relative_to(other.root) for other, _ in others), 'PROOF_LOCATION')
     if action == 'begin':
         timer_services()
         require(not os.path.lexists(proof), 'PROOF_EXISTS')
-        before = snapshot(root)
-        broker_check(cfg, consent, now)
+        before, beside = snapshot(root), snapshots(others)
+        login = broker_check(cfg, consent, now)
+        for other, given in others:
+            broker_check(other, given, now, login)
         # Recheck the clock, approval, executor and records after inquiries.
         _, current = static_check(root, old, new, datetime.now(KST))
-        require(consent == current and before == snapshot(root), 'STATE_CHANGED')
-        save_proof(proof, dict(version=1, old=old, new=new, snapshot=before))
+        again = other_stocks(root, datetime.now(KST))
+        require(consent == current and before == snapshot(root) and beside == snapshots(again)
+                and [given for _, given in others] == [given for _, given in again], 'STATE_CHANGED')
+        save_proof(proof, dict(version=1, old=old, new=new, snapshot=before, **(dict(others=beside) if beside else {})))
     elif action == 'check':
         if os.path.lexists(proof):
-            validate_proof(proof, root, old, new)
+            validate_proof(proof, root, old, new, others)
     elif action in ('verify', 'end'):
-        validate_proof(proof, root, old, new)
+        validate_proof(proof, root, old, new, others)
         if action == 'end':
             completed_services(production, new)
     else:

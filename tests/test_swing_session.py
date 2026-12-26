@@ -91,3 +91,16 @@ def test_expiry_uses_trading_days():
     days=[SimpleNamespace(date=f'2026-12-{i:02d}') for i in range(16,31)]
     assert not swing_events.review_due(days,'2026-12-19')
     assert swing_events.review_due(days,'2026-12-20')
+
+
+def test_the_review_of_another_live_stock_may_end_first(monkeypatch):
+    from types import SimpleNamespace
+    from tools import swing_events
+    days, both = [SimpleNamespace(date=f'2027-01-{i:02d}') for i in range(4, 30)], ['010060', '005850']
+    monkeypatch.setitem(swing_events.CALENDAR, 'through', '2027-02-04')
+    monkeypatch.setitem(swing_events.CALENDAR, 'stocks', {
+        '005850': {'from': '2026-12-26', 'through': '2027-01-20', 'noBuyDates': {}}})
+    assert swing_events.review_due(days, '2027-01-09', both) is None
+    assert swing_events.review_due(days, '2027-01-10', both) == '2027-01-20'
+    assert swing_events.review_due(days, '2027-01-10') is None
+    assert swing_events.review_due([], '2027-01-10', both[:1]) == '2027-02-04'
