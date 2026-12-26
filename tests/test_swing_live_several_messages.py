@@ -295,7 +295,8 @@ def test_the_executor_sells_nothing_without_prices_of_its_stock(world, refused):
 
 # Fills
 
-BUY = [dict(type='plan', signal=1, anchor=100, buys=[]), dict(type='intent', id='b', side='buy', stage=1, limit=90, qty=3, reason=None)]
+BUY = [dict(type='session', date=DAY, priorClose=100), dict(type='plan', signal=1, anchor=120, buys=[]),
+       dict(type='intent', id='b', side='buy', stage=1, limit=90, qty=3, reason=None)]
 
 
 def ledger(folder, *events, day=DAY):
@@ -311,10 +312,10 @@ def test_fills_of_two_stocks_are_two_messages_each_once(desk):
         ledger(cfg.root, *BUY, dict(type='fill', id='b', filled=3, amount=1))
     for cfg in [*cfgs, *cfgs]:
         assert alert.fills(now, cfg=cfg)
-    line = '[체결] 10:00 1차 매수가 모두 체결됐습니다. (기준가 대비 -10.0%)'
+    line = '[체결] 10:00 1차 매수가 모두 체결됐습니다. (전 거래일 종가 대비 -10.0%)'
     assert desk.sent == [f'[PRISM 스윙] 01/05 10:01 {name}\n{line}' for name in ('OCI홀딩스', '에스엘')]
     state = alert.load()
-    assert state['fills'] == state['fills@005850'] == dict(day=DAY, seq=3)
+    assert state['fills'] == state['fills@005850'] == dict(day=DAY, seq=4)
     assert [d['keys'] for d in state['deliveries']] == [[], ['fills@005850']]
 
 
@@ -428,6 +429,101 @@ def test_a_new_or_ended_approval_is_no_failed_check_of_its_stock(desk, monkeypat
     assert '[OCI홀딩스] [승인] ' in first[0] and '[에스엘] [승인] ' in second[0] and '실행 금지' not in first[0]+second[0]
 
 
+CHANGED = ('[장전 판정] 승인이 지금 프로그램과 맞지 않아 새로 사지 않습니다. 가진 주식은 계속 관리합니다. '
+           '다시 승인하시려면 PC에서 prism-swing live approve 를 입력해 주십시오.')
+WHY = dict(REVOKED='[장전 판정] 승인을 해제하신 상태라 새로 사지 않습니다. 가진 주식은 계속 관리합니다.', CONFIG=CHANGED,
+           CONFIG_OR_REVOKED=CHANGED, TOTAL_LOSS='[장전 판정] 누적 손실 한도에 닿아 승인이 끝난 상태입니다. 새로 사지 않습니다.')
+GENERAL = '[장전 판정] 실행 금지. 다음 항목을 확인하십시오.\n당일 승인'
+FAILED = ('approval', 'system_ready')
+
+
+def verdict(desk, ticker, *failed, clock='08:46:20'):
+    live.save(desk.folder(ticker)/DAY/'preflight.json', dict(date=DAY, at=f'{DAY}T{clock}+09:00', decision='NO_GO', checks=[
+        dict(id='session', ok=True), *(dict(id=key, ok=False, reason='비공개') for key in failed)]))
+
+
+def ended(desk, stock, reason, when='2027-01-04T18:00:00', event='INVALIDATED', ticker=None):
+    live.save(desk.folder(stock)/'approval-status.json', dict(ticker=ticker or stock, event=event, at=when+'+09:00', reason=reason))
+
+
+@pytest.mark.parametrize('reason', WHY)
+def test_the_morning_says_why_there_is_no_approval(desk, reason):
+    ended(desk, OCI, reason)
+    verdict(desk, OCI, *FAILED)
+    assert [body(text) for text in desk.look(at('08:47:00'))] == [WHY[reason]]
+    desk.join(SL)
+    ended(desk, SL, reason)
+    verdict(desk, SL, *FAILED, 'preopen_data', 'ai_decision')
+    text, = desk.look(at('08:48:00'))
+    assert body(text).split('\n') == ['[OCI홀딩스] '+WHY[reason], '[에스엘] '+WHY[reason]]
+    assert '생략' not in ''.join(desk.sent) and '비공개' not in ''.join(desk.sent)
+
+
+def test_checks_that_follow_from_the_missing_approval_bring_no_second_message(desk):
+    desk.join(SL)
+    for ticker in (OCI, SL):
+        ended(desk, ticker, 'CONFIG_OR_REVOKED', DAY+'T08:46:02')
+    verdict(desk, OCI, *FAILED)
+    verdict(desk, SL, 'preopen_data', 'ai_decision', *FAILED)
+    assert len(desk.look(at('08:52:00'))) == 1
+    verdict(desk, OCI, 'loss_limit', *FAILED, clock='08:55:10')
+    verdict(desk, SL, 'daily_bar', 'preopen_data', 'ai_decision', 'loss_limit', *FAILED, clock='08:58:10')
+    assert desk.look(at('08:58:30')) == []
+    # Another failed check is news.
+    verdict(desk, OCI, 'loss_limit', 'disk', 'clock', *FAILED, clock='08:58:10')
+    text, = desk.look(at('08:59:00'))
+    assert body(text) == f'[OCI홀딩스] {CHANGED}\n그 밖에 확인할 항목: 디스크 여유, 시계 오차'
+
+
+def test_an_ended_approval_on_a_day_without_buying(desk, monkeypatch):
+    monkeypatch.setitem(swing_events.CALENDAR, 'noBuyDates', {DAY: '연말입니다.'})
+    ended(desk, OCI, 'CONFIG')
+    verdict(desk, OCI, 'events', *FAILED)
+    assert alert.decision(at('08:47:00'), False) == {'preflight': CHANGED}
+
+
+@pytest.mark.parametrize('case', ['damaged', 'another stock', 'other reason', 'no reason', 'valid', 'missing', 'approval passed'])
+def test_the_usual_list_when_the_reason_is_not_certain(desk, case):
+    ended(desk, OCI, 'CONFIG')
+    verdict(desk, OCI, 'disk' if case == 'approval passed' else 'approval')
+    if case == 'damaged':
+        (desk.root/'approval-status.json').write_text('{')
+    elif case == 'missing':
+        (desk.root/'approval-status.json').unlink()
+    elif case != 'approval passed':
+        ended(desk, OCI, **{'another stock': dict(reason='CONFIG', ticker=SL), 'other reason': dict(reason='MISMATCH'),
+                            'no reason': dict(reason=None), 'valid': dict(reason='CONFIG', event='PREPARED')}[case])
+    text = alert.decision(at('08:47:00'), False)['preflight']
+    assert text == (GENERAL if case != 'approval passed' else GENERAL.replace('당일 승인', '디스크 여유'))
+
+
+def test_an_approval_typed_after_the_check_brings_no_list(desk):
+    ended(desk, OCI, 'CONFIG')
+    verdict(desk, OCI, *FAILED)
+    assert len(desk.look(at('08:47:00'))) == 1
+    ended(desk, OCI, None, DAY+'T15:50:00', event='STANDING')
+    assert desk.look(at('15:51:00')) == []
+    ended(desk, OCI, 'REVOKED', DAY+'T16:00:00')
+    assert desk.look(at('16:01:00')) == []
+
+
+def test_the_total_limit_is_told_once_when_shares_are_left(desk):
+    """The executor of the shares says it at 08:51. Without it the verdict says it at the open."""
+    desk.hold(OCI)
+    ended(desk, OCI, 'TOTAL_LOSS')
+    verdict(desk, OCI, *FAILED)
+    assert alert.decision(at('08:47:00'), False) == {}
+    assert alert.decision(at('09:00:00'), True) == {'preflight': WHY['TOTAL_LOSS']}
+    desk.status(OCI, at('08:52:00'), limits=dict(hit='TOTAL'))
+    assert alert.executor(at('08:52:00'), False) == {'live.limit': '실전 실행기가 손실 한도에 걸렸습니다.'}
+    assert alert.decision(at('09:00:00'), True) == {}
+    ended(desk, OCI, 'CONFIG')
+    assert alert.decision(at('08:47:00'), False) == {'preflight': CHANGED}      # shares silence no other reason
+    ended(desk, OCI, 'TOTAL_LOSS')
+    verdict(desk, OCI, *FAILED, 'disk')
+    assert alert.decision(at('09:00:00'), True) == {'preflight': WHY['TOTAL_LOSS']+'\n그 밖에 확인할 항목: 디스크 여유'}
+
+
 def test_a_stock_approved_after_the_open_is_not_missing_today(desk):
     fine(desk, at('10:00:00'), OCI)
     desk.join(SL, given=DAY+'T15:50:00+09:00')
@@ -522,7 +618,7 @@ def test_a_damaged_ledger_of_one_stock_does_not_stop_the_fills_of_the_other(desk
     ledger(desk.folder(SL), *BUY, dict(type='fill', id='b', filled=3, amount=1))
     (desk.root/DAY/'events.jsonl').write_text('damaged\n')
     code, texts = clock.run('monitor', '10:01:00')
-    assert code == 1 and any(text.endswith('체결됐습니다. (기준가 대비 -10.0%)') and '에스엘\n' in text for text in texts)
+    assert code == 1 and any(text.endswith('체결됐습니다. (전 거래일 종가 대비 -10.0%)') and '에스엘\n' in text for text in texts)
 
 
 def test_the_close_report_of_every_stock_with_a_record(desk, clock, capsys):

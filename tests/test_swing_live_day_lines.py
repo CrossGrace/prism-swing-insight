@@ -17,7 +17,8 @@ FEE, TAX = .001, .002
 R7 = dict(levels=[4, 6, 8.5, 11, 13, 16], weights=[14, 3, 3, 3, 3, 1], targets=[], stop=15, stopFrom=6, hold=10,
           exitAt='close', policy='r7')
 R5 = {k: v for k, v in R7.items() if k != 'policy'}
-ENDS = '기준가에서 잰 값입니다. 닿지 않으면 사지 않습니다.'
+BASE = '전 거래일 종가에서 잰 값입니다.'
+ENDS = BASE+' 닿지 않으면 사지 않습니다.'
 NEXT = '다음 거래일은 12/29(화)입니다.'
 
 
@@ -66,8 +67,9 @@ def desk(tmp_path, monkeypatch):
     return box
 
 
-def session(position=None, realized=0):
-    return dict(type='session', date=DAY, policy='r7', cash=10000, realized=realized, fee=FEE, tax=TAX, position=position)
+def session(position=None, realized=0, prior=100):
+    return dict(type='session', date=DAY, policy='r7', cash=10000, realized=realized, fee=FEE, tax=TAX, position=position,
+                priorClose=prior)
 
 
 def plan(terms=R7, anchor=100):
@@ -84,8 +86,8 @@ def fill(id, qty, amount):
     return dict(type='fill', id=id, filled=qty, amount=amount)
 
 
-def shares(qty=10, avg=100, stage=1):
-    return dict(qty=qty, avg=avg, stage=stage, sold=0, lastLimit=avg, entry='2026-12-24', anchor=100, weights=[], r5=R7)
+def shares(qty=10, avg=100, stage=1, anchor=100, terms=R7):
+    return dict(qty=qty, avg=avg, stage=stage, sold=0, lastLimit=avg, entry='2026-12-24', anchor=anchor, weights=[], r5=terms)
 
 
 END = dict(type='session_end')
@@ -144,6 +146,59 @@ def test_a_fill_or_a_second_order_does_not_change_the_line(desk):
 def test_the_orders_are_not_told_after_the_close(desk):
     desk.write(session(), plan(), *order(1, 96))
     assert desk.look('15:30:00') == desk.look('20:00:00') == []
+
+
+# Bought from an anchor of 60,000. Yesterday's close is 56,200. The stop is 16 % below the anchor, at 50,400.
+# 55,300/56,200 = 0.98399, 54,100/56,200 = 0.96263, 50,400/56,200 = 0.89680
+OLD = dict(position=shares(avg=57000, stage=3, anchor=60000), prior=56200)
+
+
+def test_a_held_stock_counts_from_yesterday_and_not_from_its_first_day(desk):
+    desk.write(session(**OLD), plan(anchor=60000), *order(4, 55300), *order(5, 54100))
+    assert desk.look('09:02:00') == [['[주문] OCI홀딩스: 매수 4차 -1.6%, 5차 -3.7% · 손절 -10.3%', ENDS]]
+    desk.write(fill('buy-4', 10, 553000))
+    assert alert.fills(at('09:03:00'))
+    assert desk.sent[-1].endswith('4차 매수가 모두 체결됐습니다. (전 거래일 종가 대비 -1.6%)')
+
+
+def test_a_held_stock_is_told_without_a_buy(desk):
+    desk.two()
+    desk.write(session(**OLD))
+    desk.write(session(), plan(), *order(1, 96), ticker=SL)
+    assert desk.look('09:02:00') == [['[주문] OCI홀딩스: 보유 중 · 손절 -10.3%', '[주문] 에스엘: 매수 1차 -4.0% · 손절 -16.0%', ENDS]]
+
+
+def test_a_day_without_any_buy_tells_the_stops_once(desk):
+    desk.two()
+    desk.write(session(**OLD))
+    desk.write(session(), ticker=SL)         # nothing held, nothing ordered
+    assert desk.look('09:02:00') == [['[주문] OCI홀딩스: 보유 중 · 손절 -10.3%', BASE]]
+    assert desk.look('09:03:00') == []
+
+
+def test_the_shares_keep_their_stop_whatever_plan_is_the_newest(desk):
+    desk.write(session(**OLD), plan(R5, anchor=56200), *order(4, 55300))
+    assert desk.look('09:02:00')[0][0] == '[주문] OCI홀딩스: 매수 4차 -1.6% · 손절 -10.3%'
+
+
+def test_held_shares_of_r5_have_no_stop_to_tell(desk):
+    desk.write(session(shares(terms=R5)), plan(R5))
+    assert desk.look('09:02:00') == [] and desk.result
+    desk.write(*order(2, 94))
+    assert desk.look('09:03:00') == [['[주문] OCI홀딩스: 매수 2차 -6.0%', ENDS]]
+
+
+@pytest.mark.parametrize('event', [dict(type='limit', hit='REBASED'), dict(type='halt', reason='MISMATCH'), END])
+def test_a_stock_with_a_message_of_its_own_is_left_out(desk, event):
+    desk.write(session(**OLD), plan(anchor=60000), *order(4, 55300), event)
+    assert desk.look('09:02:00') == [] and desk.result
+
+
+def test_the_newest_session_before_the_order_counts(desk):
+    desk.write(session(prior=200), session(**OLD), plan(anchor=60000), *order(4, 55300), fill('buy-4', 10, 553000), session(prior=300),
+               *order(5, 291))
+    assert desk.look('09:02:00')[0][0].startswith('[주문] OCI홀딩스: 매수 4차 -1.6%, 5차 -3.0%')
+    assert alert.fills(at('09:03:00')) and '종가 대비 -1.6%)' in desk.sent[-1]
 
 
 @pytest.mark.parametrize('book', ['DRY_RUN/r7', 'LIVE/one-share-test'])
@@ -348,7 +403,7 @@ def test_the_switch_turns_off_only_these_two(desk, monkeypatch):
     monkeypatch.setenv('PRISM_SWING_DAILY', '')     # restored after the test
     monkeypatch.delenv('PRISM_SWING_DAILY')
     alert.settings()
-    desk.write(session(), plan(), *order(1, 96), fill('buy-1', 10, 960), END)
+    desk.write(session(), plan(), *order(1, 96), fill('buy-1', 10, 960))
     assert desk.look('09:02:00') == desk.look('15:45:00') == [] and desk.result
     assert alert.fills(at('09:03:00')) and '[체결]' in desk.sent[0]
     monkeypatch.setenv('PRISM_SWING_DAILY', 'no')
@@ -358,8 +413,9 @@ def test_the_switch_turns_off_only_these_two(desk, monkeypatch):
 def test_a_damaged_ledger_of_one_stock_leaves_the_other(desk, capsys):
     desk.two()
     (desk.folder()/'events.jsonl').write_text('{"private\n')
-    desk.write(session(), plan(), *order(1, 96), END, ticker=SL)
+    desk.write(session(), plan(), *order(1, 96), ticker=SL)
     assert desk.look('09:02:00')[0][0].startswith('[주문] 에스엘')
+    desk.write(END, ticker=SL)
     assert desk.look('15:45:00')[0][0] == '[마감] 에스엘: 사고판 것이 없습니다.'
     assert 'private' not in capsys.readouterr().out
 
@@ -368,9 +424,12 @@ def test_nothing_is_cut_by_the_last_guard(desk):
     desk.two()
     desk.next, desk.opens = '2027-01-04', {'2027-01-04': '10:00'}
     for ticker, avg in ((OCI, 181100), (SL, 61000)):
-        desk.write(session(), plan(anchor=avg), *[e for n in range(1, 6) for e in (*order(n, avg*(100-3*n)//100), fill(
-            f'buy-{n}', 10, avg*(100-3*n)//10))], *order(None, avg, 50, 'sell', 'TIME'), fill('sell-None', 50, 50*avg), END, ticker=ticker)
-    desk.look('09:02:00'), desk.look('15:45:00')
+        desk.write(session(prior=avg), plan(anchor=avg), *[e for n in range(1, 6) for e in (*order(n, avg*(100-3*n)//100), fill(
+            f'buy-{n}', 10, avg*(100-3*n)//10))], ticker=ticker)
+    desk.look('09:02:00')
+    for ticker, avg in ((OCI, 181100), (SL, 61000)):
+        desk.write(*order(None, avg, 50, 'sell', 'TIME'), fill('sell-None', 50, 50*avg), END, ticker=ticker)
+    desk.look('15:45:00')
     text = '\n'.join(desk.sent)
     assert len(desk.sent) == 2 and '생략' not in text and not any(x in text for x in ('181', '61000', '10주', 'buy-'))
 
@@ -412,5 +471,18 @@ def test_a_day_of_the_real_executor(account, desk, monkeypatch):  # noqa: F811
     orders, result = desk.sent
     s, p = ex.s.session, ex.s.position
     gain = (180000*(1-s['fee']-s['tax'])/(p['avg']*(1+s['fee']))-1)*100
-    assert orders.count('차 -') == 5 and ' · 손절 -' in orders
+    assert orders.count('차 -') == 5 and ' · 손절 -' in orders and type(s['priorClose']) is int
     assert f'[마감] OCI홀딩스: 1차 매수가 체결됐습니다. 보유 1일째, 산 값보다 {gain:+.1f}%.' in result
+
+
+def test_the_second_day_of_the_real_executor(account, desk, monkeypatch):  # noqa: F811
+    """The shares of the first day at another close, on a day whose plan buys nothing."""
+    ex = account.morning(approve='r7')
+    account.market.tick(ex, 178800)
+    account.close(ex, 180000)
+    ex = account.morning('2026-12-24', 175000, status='WAIT')
+    monkeypatch.setattr(alert, 'LIVE', account.market.cfg.root)
+    assert ex.s.qty and not ex.s.orders
+    assert alert.daily(account.market.now.replace(minute=2), dict(open='09:00', close='15:30'), [None])
+    stop = ex.levels(ex.s)['stop']
+    assert desk.sent[0].split('\n')[1:] == [f'[주문] OCI홀딩스: 보유 중 · 손절 {(stop/175000-1)*100:+.1f}%', BASE]
