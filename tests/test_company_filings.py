@@ -66,6 +66,12 @@ def told(monkeypatch):
     return texts
 
 
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    """The stored times belong to TODAY too. The next run asks from ten days before the last one."""
+    monkeypatch.setattr(c, 'now', lambda: f'{TODAY}T10:30:00.000000+00:00')
+
+
 def run(tmp_path, site, today=TODAY, names=NAMES):
     code = c.sync(tmp_path, c.Dart(KEY, site, lambda _: None), names, today)
     return code, sqlite3.connect(tmp_path/c.FILE)
