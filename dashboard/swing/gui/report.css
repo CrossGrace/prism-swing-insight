@@ -187,3 +187,52 @@
 }
 @media(max-width:560px) { .rp-ladders { grid-template-columns:minmax(0,1fr); } }
 /* === Page of the policy report: end === */
+
+/* === Page of the exam scores (exam-view.mjs): start === */
+.ex-link { display:inline-flex; align-items:center; min-height:44px; color:var(--green); font-weight:650; }
+.ex-head .rp-top :is(a,span) { flex:none; white-space:nowrap; }
+.ex-groups { display:flex; flex-wrap:wrap; gap:6px; }
+.ex-groups button[aria-pressed=true] { background:var(--green); color:#fff; font-weight:650; }
+.ex-note { margin:8px 0 0; }
+.ex-ways { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 32px; align-items:start; }
+.ex-ways h3 { margin:14px 0 2px; font-size:13px; color:var(--sub); }
+.ex-way { --c:#00b894; border-bottom:1px solid var(--line); }
+.ex-way[data-id=R5] { --c:#6a4ce2; }
+.ex-way[data-id=R6] { --c:#f47230; }
+.ex-way[data-id*=_] { --c:#8cdfcd; }
+.ex-way > summary { flex-wrap:nowrap; gap:10px; min-height:76px; padding:8px 0; }
+.ex-way > summary::after { margin-left:0; }
+.ex-place { flex:none; font-size:22px; line-height:1; color:var(--ink); }
+.ex-name { flex:1; min-width:0; display:flex; flex-wrap:wrap; align-items:center; gap:2px 8px; line-height:1.4; }
+.ex-name b { font-size:16px; }
+.ex-value { flex:none; width:104px; text-align:right; line-height:1.2; }
+.ex-value > small { display:block; font-weight:450; }
+.ex-value > b { font-size:22px; }
+.ex-bar { display:block; position:relative; height:8px; margin-top:4px; background:linear-gradient(#8b9a92,#8b9a92) center/1px 100% no-repeat; }
+.ex-bar > i { position:absolute; top:1px; bottom:1px; border-radius:2px; background:var(--c); }
+.ex-more { padding:0 0 14px; }
+.ex-more small { display:block; margin-top:6px; }
+.ex-casino .rc-numbers th { white-space:normal; }
+.ex-table td { white-space:nowrap; }
+.ex-table td:nth-child(2) { font-weight:400; }
+.ex-table:not(.ex-paper) td:nth-child(3) { font-weight:700; }
+@media(max-width:1000px) { .ex-ways { grid-template-columns:minmax(0,1fr); } }
+@media(max-width:760px) {
+  .ex-groups { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .ex-groups button { padding:4px 6px; font-size:13px; }
+  .result-table.ex-table tr { grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px 8px; }
+  .result-table.ex-table td { grid-column:auto; white-space:normal; }
+  /* Seven values: three, two and two, because the last ones are long. */
+  .result-table.ex-pairs tr { grid-template-columns:repeat(12,minmax(0,1fr)); gap:6px 0; }
+  .result-table.ex-pairs td { grid-column:span 4; }
+  .result-table.ex-pairs td:is(:nth-child(5),:nth-child(7)) { grid-column:span 7; }
+  .result-table.ex-pairs td:is(:nth-child(6),:nth-child(8)) { grid-column:span 5; }
+  .result-table.ex-table td::before { font-size:12px; }
+  .result-table.ex-facts { display:table; }
+  .result-table.ex-facts tbody { display:table-row-group; }
+  .result-table.ex-facts tr { display:table-row; }
+  .result-table.ex-facts :is(th,td) { display:table-cell; padding:8px 0; border-bottom:1px solid var(--line); font-size:13px; }
+  .result-table.ex-facts td { padding-left:10px; text-align:right; }
+  .result-table.ex-facts td::before { content:none; }
+}
+/* === Page of the exam scores: end === */
