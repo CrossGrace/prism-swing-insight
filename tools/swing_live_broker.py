@@ -9,8 +9,21 @@ from tools.swing_health import BrokerRejected
 from tools.swing_live_ledger import BUY, SELL, control
 
 
+VALUE_REASONS = ('KIS_TRANSPORT_FAILED', 'KIS_INVALID_JSON_RESPONSE', 'KIS_INVALID_RESPONSE_SHAPE', 'pagination')
+# What the checks before an order call themselves, in tools/swing_live_kis.py, swing_equity.py and swing_health.py.
+HELD_BACK = (*VALUE_REASONS, 'limit_order', 'not_authorized', 'account_changed', 'day_changed', 'settlement', 'debt',
+             'insufficient_cash', 'quantity', 'loans', 'balance', 'position', 'sellable', 'limit', 'ticker', 'configuration',
+             'overseas', 'quote', 'price', 'number')
+
+
 class NotSubmitted(ValueError):
-    """The adapter stopped before dispatching any order request."""
+    """The adapter stopped before dispatching any order request. Its text is the word of held_back()."""
+
+
+def held_back(exc):
+    """The fixed word of the check that stopped an order, or the type of the error. Never any other text of it."""
+    word = exc.args[0] if len(exc.args) == 1 else None
+    return word if type(word) is str and word in HELD_BACK else type(exc).__name__
 
 
 class PracticeBroker:

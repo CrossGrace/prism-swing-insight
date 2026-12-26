@@ -486,6 +486,131 @@ def test_overseas_holding_is_outside_the_domestic_settlement(monkeypatch):
     assert settlement_matches(inspect_equity(None,'005850'))
 
 
+class TwoInquiries:
+    """A made-up account whose prices can move between the balance and the total."""
+
+    def __init__(self, monkeypatch, *held, cash=1_000_000, overseas='0'):
+        self.held, self.cash, self.overseas, self.gap = held, cash, overseas, 0
+        self.rows = [dict(hldg_qty=str(q), prpr=str(p), evlu_amt=str(q*p)) for q, p in held]
+        self.stock = sum(q*p for q, p in held)
+        both = str(cash+self.stock)
+        self.totals = dict(tot_evlu_amt=both, nass_amt=both, scts_evlu_amt=str(self.stock), tot_loan_amt='0',
+                           **dict.fromkeys(('dnca_tot_amt', 'nxdy_excc_amt', 'prvs_rcdl_excc_amt'), str(cash)),
+                           **{p+k: '0' for p in ('bfdy', 'thdt') for k in ('_buy_amt', '_sll_amt', '_tlex_amt')})
+        monkeypatch.setattr(h, 'inquiry_ids', lambda: {'CANO': 'PRIVATE'})
+        monkeypatch.setattr(h, 'kis', self.answer)
+
+    def answer(self, client, path, tr, params):
+        if tr == 'TTTC8434R':
+            return dict(output1=self.rows, output2=[self.totals])
+        if tr == 'CTRP6548R':
+            return dict(output2=dict(tot_asst_amt=str(self.cash+self.stock+self.gap), tot_dncl_amt=str(self.cash),
+                                     crdt_fncg_amt='0', thdt_rcvb_amt='0', cma_auto_loan_amt='0',
+                                     ovrs_stck_evlu_amt1=self.overseas))
+        if tr == 'FHKST01010100':
+            return dict(output=dict(stck_shrn_iscd=params['FID_INPUT_ISCD'], temp_stop_yn='N', stck_prpr='50000'))
+        return dict(output=dict(ord_psbl_cash='1000000', nrcvb_buy_amt='1000000', nrcvb_buy_qty='20'))
+
+    def look(self, gap=0):
+        from tools.swing_equity import inspect_equity
+        self.gap = gap
+        return inspect_equity(None, '005850')
+
+    def explained(self, gap):
+        from tools.swing_equity import settlement_matches
+        money = self.look(gap)
+        if settlement_matches(money):
+            assert money == self.look(0 if self.overseas == '0' else round(float(self.overseas)))
+            assert money['total'] == self.cash+self.stock
+            return True
+        assert money['settlementProof'] is None and money['total'] == self.cash+self.stock+gap
+        return False
+
+
+@pytest.mark.parametrize('held,overseas,gap', [
+    ([(3, 60000)], '0', 300), ([(3, 60000)], '0', -300), ([(3, 60000)], '0', 1500),
+    ([(3, 60000), (7, 180000)], '0', 3*200-7*100), ([(3, 60000), (7, 180000), (2, 9000)], '0', 3*100-7*300+2*10),
+    # The tick changes at 200,000 and 2,000 won: 199,900 -> 200,500 -> 201,000 and 2,005 -> 1,999.
+    ([(3, 199900)], '0', 3*600), ([(3, 199900)], '0', 3*1100), ([(4, 2005)], '0', -4*6), ([(3, 200000)], '0', -3*100),
+    ([(3, 60000)], '990.400000', 990+300), ([(3, 60000)], '990.400000', 991-300), ([(3, 60000)], '990.000000', 990-300),
+])
+def test_a_price_that_moved_between_the_inquiries_is_explained(monkeypatch, held, overseas, gap):
+    account = TwoInquiries(monkeypatch, *held, overseas=overseas)
+    before = set(account.look())
+    assert account.explained(gap) and set(account.look(gap)) == before
+
+
+@pytest.mark.parametrize('held,overseas,gap', [
+    ([(3, 60000)], '0', 1), ([(3, 60000)], '0', 301), ([(3, 60000)], '0', 100),     # not to the won, not a whole tick
+    ([(3, 60000)], '0', 3*700), ([(3, 60000)], '0', -3*700),                        # further than 1%
+    ([(3, 199900)], '0', 3*200),                                                    # 200,100 is no price
+    ([], '0', 100), ([(0, 60000)], '0', 100),                                       # nothing held
+    ([(1, 60000)]*4, '0', 100),                                                     # too many
+    ([(3, 60050)], '0', 150), ([(3, 60050)], '0', 300),                             # not on its tick
+    ([(1, 20_000_000)], '0', 1000),
+    ([(3, 60000)], '990.000000', 991+300), ([(3, 60000)], '990.400000', 992+300), ([(3, 60000)], '990.400000', 989),
+])
+def test_any_other_gap_still_blocks(monkeypatch, held, overseas, gap):
+    assert not TwoInquiries(monkeypatch, *held, overseas=overseas).explained(gap)
+
+
+def test_a_tick_never_covers_another_difference(monkeypatch):
+    account = TwoInquiries(monkeypatch, (3, 60000), (2, 9000))
+    assert account.explained(300)
+    for key in ('nxdy_excc_amt', 'prvs_rcdl_excc_amt', 'nass_amt', 'tot_evlu_amt', 'scts_evlu_amt', 'dnca_tot_amt',
+                'thdt_buy_amt', 'bfdy_sll_amt'):
+        value = account.totals[key]
+        account.totals[key] = str(int(value)+1)
+        assert account.look(300)['settlementProof'] is None
+        account.totals[key] = value
+    for key, values in dict(evlu_amt=('179999',), prpr=('60100', '', None), hldg_qty=('2', '', None)).items():
+        value = account.rows[0].pop(key)
+        for wrong in values:
+            account.rows[0][key] = wrong
+            assert not account.explained(300)
+        del account.rows[0][key]
+        if key != 'evlu_amt':       # that one has always been needed
+            assert not account.explained(300)
+        account.rows[0][key] = value
+    assert account.explained(300)
+    account.totals['tot_loan_amt'] = '1'
+    assert account.look(300)['loans'] == 1      # the caller refuses it, as before
+
+
+def test_random_accounts_with_moved_prices(monkeypatch):
+    from itertools import product
+    import random
+
+    def walk(price):
+        """Step by step along the ticks, up and down, as far as 1% goes."""
+        found, up, down = [price], price+h.tick(price), price-h.tick(price-1)
+        while (up-price)*100 <= price:
+            found.append(up)
+            up += h.tick(up)
+        while (price-down)*100 <= price:
+            found.append(down)
+            down -= h.tick(down-1)
+        return found
+
+    rnd, wrong = random.Random(7), 0
+    for _ in range(2000):
+        edge = rnd.choice((2000, 5000, 20000, 50000, 200000, 500000))
+        held = []
+        for _ in range(rnd.choice((1, 1, 2, 2, 2, 3))):
+            price = rnd.choice((rnd.randrange(1000, 700000), edge+rnd.randrange(-edge//100, edge//100)))
+            held.append((rnd.randint(1, 60), price-price % h.tick(price)))
+        overseas = rnd.choice(('0', f'{rnd.randrange(1, 900000)/100:.6f}'))
+        extra = float(overseas)
+        account = TwoInquiries(monkeypatch, *held, overseas=overseas)
+        moves = [[q*(new-p) for new in walk(p)] for q, p in held]
+        gap = sum(map(rnd.choice, moves))+int(extra)+(extra % 1 > 0 and rnd.randint(0, 1))
+        assert account.explained(gap)
+        found = any(abs(gap+1-extra-total) < 1-1e-6 or total == gap+1 for total in map(sum, product(*moves)))
+        assert account.explained(gap+1) == found
+        wrong += not found
+    assert wrong > 500
+
+
 def test_connector_health_requires_serve_and_local_mcp_only(monkeypatch, tmp_path):
     from types import SimpleNamespace
     monkeypatch.setattr(h, "HOME", tmp_path)
