@@ -618,7 +618,7 @@ test('a buying step that will not come today does not say that it waits',async t
   assert.equal(await states([]),'FILLED,FILLED,WAIT,WAIT,WAIT');
   // Before the open and with a passing trouble the steps are still to come.
   assert.equal(await states(['HOURS','PREFLIGHT','SYSTEM']),'FILLED,FILLED,WAIT,WAIT,WAIT');
-  for(const reason of ['DAY_LOSS','DATE','SELLING','REVIEWED','DECISION']) assert.equal(await states([reason]),'FILLED,FILLED,DONE,DONE,DONE',reason);
+  for(const reason of ['DAY_LOSS','DATE','SELLING','REVIEWED','REBASED','DECISION']) assert.equal(await states([reason]),'FILLED,FILLED,DONE,DONE,DONE',reason);
   // An order that still stands is an order.
   assert.equal(await states(['HOLD_ONLY'],{openOrders:[{side:'buy',stage:3,limit:96000,qty:1,filled:0,state:'OPEN'}]}),'FILLED,FILLED,OPEN,DONE,DONE');
   const p=await open(t,'live',{'symbol-chart':{...answer,ticker:'010060',live:await ask(['HOLD_ONLY'])}},'010060');

@@ -43,6 +43,8 @@ def test_monitor_uses_only_allowlisted_current_health():
     alarm = project()
     assert alarm["status"] == "PROBLEM" and alarm["limitHit"] == "DAY" and alarm["held"] is True
     assert alarm["buyBlocks"] == ["DAY_LOSS"] and alarm["unresolved"] is True
+    d["system"]["oci"]["monitor"].update(buyBlocks=["REBASED"])
+    assert project()["buyBlocks"] == ["REBASED"]
     d["system"]["oci"]["monitor"].update(buyBlocks=["PRIVATE"], limitHit="PRIVATE", held=1)
     d["system"]["oci"]["ledger"]["unresolved"] = 0
     d["system"]["evening"]["forward"] = "PRIVATE"
