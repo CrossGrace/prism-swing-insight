@@ -272,6 +272,7 @@ function records(parent,run,view,saved,add,command) {
   }
   const rest=view.mode.key==='CLOSED';
   if(!run?.restricted && !rest) add(box,'p','당일 확정 운용금 '+(f?won(f.amount)+' · '+received(f.at)+(f.confirmed?' 확정':' 실행기 시작 기준'):'모름 · 확정 기록을 확인할 수 없습니다.'));
+  if(!run?.restricted && !rest && f) add(box,'small','주식을 판 돈은 두 거래일 뒤에 들어옵니다. 그때까지는 그 돈을 빼고 계산하므로 운용금이 작게 보입니다.');
   const active=c?.state==='ok' && c.event!=='INVALIDATED';
   const sameDay=at=>at&&received(at).startsWith(run.today);
   const current=active && sameDay(c.dailyAt) && c.event!=='STANDING';
