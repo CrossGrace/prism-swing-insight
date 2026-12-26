@@ -531,9 +531,10 @@ def test_a_day_without_a_confirmed_daily_bar_uses_its_minutes(state, root):
     assert rows(root)[0][1]['plan']['width'] == pytest.approx(4*13/14)
 
 
-def test_no_buys_on_the_dates_the_live_program_skips(state, root, monkeypatch):
+@pytest.mark.parametrize('name', ['noBuyDates', 'laterNoBuyDates'])
+def test_no_buys_on_the_dates_the_live_program_skips(state, root, monkeypatch, name):
     monkeypatch.setitem(lab.CALENDAR, 'ticker', SAMSUNG)
-    monkeypatch.setitem(lab.CALENDAR, 'noBuyDates', {'2026-07-10': 'x'})
+    monkeypatch.setitem(lab.CALENDAR, name, {'2026-07-10': 'x'})
     crash(state, '2026-07-10', 95000)
     lab.run(root, AT, state)
     day, = rows(root, day='2026-07-10')

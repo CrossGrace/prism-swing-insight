@@ -57,7 +57,7 @@ def case(tmp_path, monkeypatch):
     state = SimpleNamespace(broker=Broker(), ready=True, sent=[],
                             arm=dict(version=1, date=DAY, at=(AT-timedelta(minutes=1)).isoformat(),
                                      policy='r4', qty=0, price=100, capitalCap=10000, cash=10000,
-                                     ticker=h.OCI, reapproved=False, noBuyDates=list(p.EVENTS)))
+                                     ticker=h.OCI, reapproved=False, noBuyDates=list(p.CALENDAR['noBuyDates'])))
     monkeypatch.setattr(p, 'read_approval', lambda *args: state.arm)
     monkeypatch.setattr(p, 'system_ready', lambda *args: state.ready)
     state.run = lambda: p.run(AT, lambda: state.broker, lambda msg: not state.sent.append(msg))

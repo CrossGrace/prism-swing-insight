@@ -99,6 +99,65 @@ def test_unsafe_funds(broker, monkeypatch, field, value):
     broker._api.client._get_json.assert_not_called()
 
 
+def test_the_word_of_the_check_comes_along(broker, monkeypatch):
+    """Why an order was held back. Only fixed words leave the adapter, never another text of the error."""
+    broker.authorize = lambda: True
+    funds = broker.funds()
+
+    def word(side='buy', limit=2000, qty=1, **change):
+        with monkeypatch.context() as patch:
+            patch.setattr(k, 'inspect_equity', lambda *a: dict(funds, **change))
+            with pytest.raises(k.NotSubmitted) as stopped:
+                broker.submit(side, limit, qty)
+        return str(stopped.value)
+    assert word(settlementProof=None) == 'settlement' and word(loans=1) == 'debt' and word(maxQty=0) == 'quantity'
+    assert word(available=0) == 'insufficient_cash' and word('sell', qty=3) == 'sellable' and word(limit=2001) == 'limit_order'
+    for error, shown in ((ValueError('account 12345'), 'ValueError'), (KeyError('settlement_12345'), 'KeyError'),
+                         (ValueError(), 'ValueError'), (ValueError('KIS_TRANSPORT_FAILED'), 'KIS_TRANSPORT_FAILED'),
+                         (ValueError(['settlement']), 'ValueError'), (k.h.BrokerRejected('APBK0001'), 'BrokerRejected')):
+        with monkeypatch.context() as patch:
+            patch.setattr(k, 'inspect_equity', Mock(side_effect=error))
+            with pytest.raises(k.NotSubmitted) as stopped:
+                broker.submit('buy', 2000, 1)
+        assert str(stopped.value) == shown
+    broker.day -= timedelta(days=1)
+    assert word('sell') == 'day_changed'
+    broker.authorize = lambda: False
+    assert word() == 'not_authorized'
+    broker._api.client._get_json.assert_not_called()
+
+
+def test_every_word_of_the_checks_before_an_order_is_known():
+    import ast
+    import inspect
+    from textwrap import dedent
+    from tools import swing_equity
+    from tools.swing_live_broker import HELD_BACK
+    live = k.KisBroker
+    for part in (live._validate, live.funds, live.balance, live.held, live._account, live._prepare,
+                 swing_equity.inspect_equity, swing_equity.domestic_total, k.h.number):
+        calls = [n for n in ast.walk(ast.parse(dedent(inspect.getsource(part))))
+                 if isinstance(n, ast.Call) and getattr(n.func, 'id', None) in ('check', 'ValueError')]
+        assert calls and {n.args[-1].value for n in calls} <= set(HELD_BACK)
+
+
+def test_a_tick_between_the_inquiries_does_not_hold_back_a_buy(broker, monkeypatch):
+    from test_swing_health import TwoInquiries
+    from tools.swing_equity import inspect_equity
+    monkeypatch.setattr(k, 'inspect_equity', inspect_equity)
+    account = TwoInquiries(monkeypatch, (3, 60000))
+    monkeypatch.setattr(k.h, 'inquire_balance', lambda client, ids: account.answer(client, None, 'TTTC8434R', None))
+    broker.ids = k.h.inquiry_ids()
+    broker.authorize = lambda: True
+    account.gap = 300
+    assert broker.submit('buy', 50000, 1) == ['1', '2']
+    for gap, loan, word in ((301, '0', 'settlement'), (300, '1', 'debt')):
+        account.gap, account.totals['tot_loan_amt'] = gap, loan
+        with pytest.raises(k.NotSubmitted, match=f'^{word}$'):
+            broker.submit('buy', 50000, 1)
+    broker._api.client._get_json.assert_called_once()
+
+
 def test_account_changed(broker, monkeypatch):
     broker.authorize = lambda: True
     monkeypatch.setattr(k.h, 'inquiry_ids', lambda: {'CANO': 'different'})

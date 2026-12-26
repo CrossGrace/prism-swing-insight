@@ -10,9 +10,27 @@ export function renderStatus(data,ui) {
   // The live run comes first and never depends on the list of symbols below it.
   let update=()=>{};
   const run=renderRun(data.live,ui,next=>update(next));
+  const range=renderRange(ui,data.live.sofar);
   const list=renderSymbols(ui,data.live);
-  update=list.update;
-  return {disconnect() { run.disconnect(); list.disconnect(); }};
+  update=next=>{ range.update(next); list.update(next); };
+  return {disconnect() { run.disconnect(); range.disconnect(); list.disconnect(); }};
+}
+
+// The account beside the finished tests: one card for all stocks. A reader without amounts gets none.
+// Its numbers are loaded only here, and nothing else on the page waits for them.
+function renderRange({add,panel},sofar) {
+  if(!sofar) return {update(){},disconnect(){}};
+  const box=panel('시험과 견주기');
+  box.className='range-panel';
+  const body=add(box,'div'), wait=add(body,'p','시험 자료를 읽고 있습니다.');
+  let now={sofar}, card, closed=false;
+  import('./live-range.mjs').then(({rangeCard})=>{
+    if(closed) return;
+    wait.remove();
+    card=rangeCard(body,add);
+    card(now.sofar,now.lost);
+  }).catch(()=>{ wait.textContent='시험 자료를 읽지 못했습니다. 잠시 후 다시 여십시오.'; });
+  return {update(next) { now=next; card?.(now.sofar,now.lost); },disconnect() { closed=true; }};
 }
 
 const OCI={ticker:'010060',name:'OCI홀딩스'};
@@ -34,7 +52,7 @@ function renderRun(first,{add,panel,button,content},onRun) {
     const gap=Math.max(0,Date.now()-received), base=Date.parse(run?.now);
     // Labels age with the panel, so a lost connection cannot keep an old one.
     const aged=row=>({...row,now:new Date(Date.parse(row.now)+gap).toISOString()});
-    if(!closed && Number.isFinite(base)) onRun({run:aged(live.run),others:live.others?.map(row=>({...row,run:aged(row.run)}))});
+    if(!closed && Number.isFinite(base)) onRun({run:aged(live.run),others:live.others?.map(row=>({...row,run:aged(row.run)})),sofar:live.sofar,lost:gap>180000});
     const now=(Number.isFinite(base)?base:received)+gap;
     // The sum has the age of its oldest part, so a lost connection makes it unknown.
     const total=live.total && {...live.total,complete:live.total.complete && gap<=180000};
@@ -254,6 +272,7 @@ function records(parent,run,view,saved,add,command) {
   }
   const rest=view.mode.key==='CLOSED';
   if(!run?.restricted && !rest) add(box,'p','당일 확정 운용금 '+(f?won(f.amount)+' · '+received(f.at)+(f.confirmed?' 확정':' 실행기 시작 기준'):'모름 · 확정 기록을 확인할 수 없습니다.'));
+  if(!run?.restricted && !rest && f) add(box,'small','주식을 판 돈은 두 거래일 뒤에 들어옵니다. 그때까지는 그 돈을 빼고 계산하므로 운용금이 작게 보입니다.');
   const active=c?.state==='ok' && c.event!=='INVALIDATED';
   const sameDay=at=>at&&received(at).startsWith(run.today);
   const current=active && sameDay(c.dailyAt) && c.event!=='STANDING';

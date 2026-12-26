@@ -203,8 +203,10 @@ export function renderReport(ui,ticker) {
     if(best) lead(box,'1년 평균이 가장 나은 것은 ‘'+nameOf(best)+'’('+year.show(year.value(of(best)))+')입니다.'+(read.every(n=>known(n) && n<0)?' 그래도 '+ids.length+'가지 모두 평균은 손실입니다. 돈을 번다고 확인된 방식은 없습니다.':''));
     const [six,five]=['R6_50','R5_50'].map(id=>year.value(of(id)));
     const more=lead(box,(six>five?'돈의 크기만 다른 것이 아닙니다. 똑같이 절반을 써도 R5는 '+year.show(five)+', R6은 '+year.show(six)+'입니다. ':'')+
-      '위험을 똑같이 맞추어도 R5·R6·R7 가운데 R6이 종목 묶음 '+groups.length+'개 중 '+first+'개에서 1등이었습니다. ');
+      '위험을 똑같이 맞추어도 R5·R6·R7 가운데 R6이 묶음 '+groups.length+'개 중 '+first+'개에서 1등이었습니다. ');
     add(more,'a','모의고사 성적표 보기','ex-link').href='#/policy-exams';
+    const [seven,close]=['A1','C2'].map(id=>exams.differences.find(row=>row.id===id));
+    if(seven?.sure && known(seven.value)) lead(box,'규칙을 고를 때 쓰지 않은 2008~2019년에도 R7이 R5보다 1년에 '+seven.value.toFixed(2)+'%포인트 덜 잃었고, 이 차이는 확인됐습니다.'+(close?.sure===false?' R6과 R7의 차이는 우연과 가릴 수 없었습니다.':''));
     signs(box);
     matrix(box,ids,scoreMeasures,of,ranks,(measure,row)=>known(measure.value(row))?measure.show(measure.value(row)):unknown,new Set());
     lead(box,'R6이 덜 잃는 가장 큰 까닭은 거래가 적기 때문입니다. 주가가 200일 평균 아래면 사지 않고 기다립니다.');

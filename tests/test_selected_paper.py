@@ -815,8 +815,189 @@ def test_r5_paper_uses_the_same_morning_veto(tmp_path,r5_book,store,monkeypatch,
     assert p.r5_decision(tmp_path,p.OCI,R5_DAY,at(R5_DAY))['allow'] is allow
 
 
-def test_r5_paper_holds_new_buys_on_the_live_no_buy_dates(tmp_path,r5_book,store,monkeypatch):
+@pytest.mark.parametrize('name',['noBuyDates','laterNoBuyDates'])
+def test_r5_paper_holds_new_buys_on_the_live_no_buy_dates(tmp_path,r5_book,store,monkeypatch,name):
+    from tools.swing_events import CALENDAR
     from tools.swing_live_policy import Config
-    assert set(p.CALENDAR['noBuyDates'])==set(Config.no_buy_dates)
-    monkeypatch.setitem(p.CALENDAR['noBuyDates'],R5_DAY,'example')
+    assert set(p.no_buy_days(p.OCI))==set(Config.no_buy_dates)
+    monkeypatch.setitem(CALENDAR[name],R5_DAY,'example')
     assert p.r5_decision(tmp_path,p.OCI,R5_DAY,at(R5_DAY))['allow'] is False
+
+
+# The PC was off in the evening: the rest of the day arrives with the next morning's collection.
+
+@pytest.fixture
+def cut(tmp_path,store,monkeypatch):
+    """OCI with bars that carry the time at which they were received."""
+    ticker,received=p.OCI,{}
+    price=lambda day,t:[200000,200500,199000,200000+int(t[2:4])*5*(t<'151900'),10]
+
+    def tape(store,ticker,sessions,cutoff):
+        out={}
+        for s in sessions:
+            rows=[[t,*price(s.date,t)] for t in p.labels(s,cutoff)
+                  if received.get((s.date,t),'')<=cutoff and (s.date,t) not in gone]
+            if rows:
+                out[s.date]=rows
+        return out
+
+    gone=set()
+    monkeypatch.setattr(p,'history',tape)
+    dest=p.folder(tmp_path,ticker)
+
+    def off(day,since,back):
+        """Nothing from the minute `since` of that day on was received before `back`."""
+        session=next(s for s in store.cal.sessions if s.date==day)
+        for t in p.labels(session,p.instant(day+'T20:30:00+09:00')):
+            if t>=since:
+                received[day,t]=p.instant(back.isoformat())
+
+    def refresh(day,time):
+        when=at(day,time)
+        prices(tmp_path,ticker,when)
+        return p.update(tmp_path,ticker,when,store=store)['status']
+    return SimpleNamespace(off=off,refresh=refresh,gone=gone,home=tmp_path,dest=dest,book=lambda:p.read(dest/'r4.json'),
+                           path=lambda day:dest/'inputs'/(day+'.json'),input=lambda day:p.read(dest/'inputs'/(day+'.json')))
+
+
+def test_a_day_that_the_pc_missed_from_noon_is_completed_the_next_day(cut):
+    day,after='2026-12-21','2026-12-22'
+    ready(day),ready(after)
+    cut.off(day,'110400',at(after,'07:30'))
+    assert cut.refresh(day,'11:04')=='INTRADAY'
+    first=cut.input(day)
+    assert not first['closed'] and 'late' not in first and [s['at'] for s in first['row']['signals']]==[600,660]
+    assert cut.refresh(after,'08:52')=='PREOPEN'
+    book,saved=cut.book(),cut.input(day)
+    assert [(d['date'],d['status']) for d in book['days']]==[(day,'MARKED'),(after,'PREOPEN')]
+    assert saved['late'] is True and saved['closed'] and saved['asOf']==p.instant(at(after,'08:52').isoformat())
+    assert len(saved['row']['bars'])==380 and saved['row']['gaps']==0
+    assert saved['row']['bars'][:124]==first['row']['bars'] and saved['row']['signals'][:2]==first['row']['signals']
+    # Once complete it is frozen, and the day of today has no such mark.
+    frozen=cut.path(day).read_bytes()
+    assert cut.refresh(after,'15:46')=='MARKED' and cut.path(day).read_bytes()==frozen
+    assert set(cut.input(after))=={'ticker','asOf','closed','row','digest'}
+
+
+def test_a_day_that_was_complete_in_its_evening_keeps_the_prices_of_that_evening(cut,monkeypatch):
+    day,after='2026-12-21','2026-12-22'
+    ready(day),ready(after)
+    assert cut.refresh(day,'11:04')=='INTRADAY'
+    # Received at 16:00, but no paper run looked at it. One minute in the middle came only the next morning.
+    cut.off(day,'110400',at(day,'16:00'))
+    tape=p.history
+    monkeypatch.setattr(p,'history',lambda store,ticker,sessions,cutoff:{
+        d:[b for b in rows if (d,b[0])!=(day,'120000') or cutoff>=p.instant(at(after,'07:30').isoformat())]
+        for d,rows in tape(store,ticker,sessions,cutoff).items()})
+    assert cut.refresh(after,'08:52')=='PREOPEN'
+    saved=cut.input(day)
+    assert saved['asOf']==p.instant(day+'T20:30:00+09:00') and saved['row']['gaps']==1
+    assert set(saved)=={'ticker','asOf','closed','row','digest'}
+
+
+def test_a_past_day_that_is_still_incomplete_or_was_changed_stays_missing(cut,monkeypatch):
+    day,after='2026-12-21','2026-12-22'
+    ready(day),ready(after)
+    cut.off(day,'110400',at(after,'07:30'))
+    assert cut.refresh(day,'11:04')=='INTRADAY'
+    saved=cut.path(day).read_bytes(),(cut.dest/'r4.json').read_bytes()
+
+    def refused():
+        return cut.refresh(after,'08:52')=='MISSING' and saved==(cut.path(day).read_bytes(),(cut.dest/'r4.json').read_bytes())
+    cut.gone.add((day,'151900'))
+    assert refused()                    # the last minute never came
+    cut.gone.clear()
+    cut.gone.add((day,'100000'))
+    assert refused()                    # a saved minute is gone
+    cut.gone.clear()
+    tape=p.history
+
+    def revised(count):
+        minutes=['091500','091600','091700','091800'][:count]
+        return lambda *a:{d:[[t,o-100*(d==day and t in minutes),*rest] for t,o,*rest in rows] for d,rows in tape(*a).items()}
+    monkeypatch.setattr(p,'history',revised(4))
+    assert refused()                    # more than three minutes differ
+    monkeypatch.setattr(p,'history',revised(3))
+    assert cut.refresh(after,'08:52')=='PREOPEN'
+    assert cut.input(day)['revised']==[555,556,557] and cut.input(day)['late'] is True
+
+
+def test_a_day_of_which_nothing_came_is_completed_only_when_its_minutes_arrive(cut):
+    day,after='2026-12-21','2026-12-22'
+    ready(day),ready(after)
+    cut.off(day,'090000',at(after,'07:30'))
+    cut.gone.update((day,t) for t in p.labels(Session(day,1,'09:00','15:30'),p.instant(day+'T20:30:00+09:00')))
+    assert cut.refresh(after,'08:52')=='MISSING'
+    assert p.read(cut.dest/'r4-status.json')['reason']=='UNVERIFIED'
+    assert not cut.path(day).exists() and not (cut.dest/'r4.json').exists()
+    cut.gone.clear()
+    assert cut.refresh(after,'08:52')=='PREOPEN'
+    assert cut.input(day)['late'] is True and len(cut.input(day)['row']['bars'])==380
+
+
+def test_an_hour_that_arrived_late_is_graded_from_the_bars_before_it(cut,monkeypatch):
+    """The prices after an hour are changed completely. The grade of that hour stays the same."""
+    day,after='2026-12-21','2026-12-22'
+    ready(day),ready(after)
+    cut.off(day,'090000',at(after,'07:30'))
+    tape=p.history
+
+    def signals(change_from):
+        monkeypatch.setattr(p,'history',lambda *a:{d:[[t,*([150000]*4 if d==day and t>=change_from else ohlc),v]
+            for t,*ohlc,v in rows] for d,rows in tape(*a).items()})
+        for path in (cut.path(day),cut.path(after),cut.dest/'r4.json'):
+            path.unlink(missing_ok=True)
+        assert cut.refresh(after,'08:52')=='MISSING'        # the opening price of today does not fit the changed close
+        return cut.input(day)['row']['signals']
+    plain=signals('151900')
+    assert [s['at'] for s in plain]==[600,660,720,780,840,900] and {s['status'] for s in plain}=={'OK'}
+    for i,hour in enumerate(('100000','110000','120000','130000','140000','150000')):
+        changed=signals(hour)
+        assert changed[:i+1]==plain[:i+1]
+        assert all(new!=old for new,old in zip(changed[i+1:],plain[i+1:],strict=True))
+
+
+@pytest.mark.parametrize('days_off',[1,2])
+def test_whole_days_without_the_pc_end_with_the_books_of_today(cut,store,monkeypatch,days_off):
+    """Without a plan the linked book holds over those days. A book that was never linked stops, as before."""
+    first,*lost,after=['2026-12-21','2026-12-22','2026-12-23','2026-12-24'][:2+days_off]
+    store.cal.sessions.append(Session('2026-12-24',4,'09:00','15:30'))
+    ready(first),ready(after)
+    assert cut.refresh(first,'15:46')=='MARKED'
+    row=dict(date='2026-12-18',priorCompleteClose=200000,sessionStartMinute=540,continuousLast=919,
+             bars=[dict(minute=m,open=200000,high=200000,low=200000,close=200000,volume=20) for m in (540,919)],
+             signals=[],ids=['PRICE'],answer=answer(),gaps=378)
+    monkeypatch.setattr(p,'capture_origin',lambda home,ticker,policy,when,old:dict(ticker=ticker,policy=policy,rows=[row],
+        beforeLink=old,linkedAt=when.isoformat(),decisionModel=dict(model='gpt-6-luna',effort='max',revision=0)))
+    for day in lost:
+        cut.off(day,'090000',at(after,'07:30'))
+    alone=(cut.dest/'r4.json').read_bytes()
+    when=at(after)
+    prices(cut.home,p.OCI,when)
+    assert p.update(cut.home,p.OCI,when,store=store)['reason']=='NO_PLAN' and (cut.dest/'r4.json').read_bytes()==alone
+    prices(cut.home,p.OCI,at(first,'16:46'))
+    assert p.link(cut.home,p.OCI,at(first,'16:46'),store)['status']=='LINKED'
+    assert cut.refresh(after,'08:52')=='PREOPEN'
+    book=cut.book()
+    assert [(d['date'],d['status'],d.get('decisionStatus')) for d in book['days'][2:]]==[
+        *((day,'MARKED','MISSING') for day in lost),(after,'PREOPEN',None)]
+    assert book['missingDecisions']==lost and all(cut.input(day)['late'] is True for day in lost)
+    assert cut.refresh(after,'15:46')=='MARKED' and cut.book()['days'][:-1]==book['days'][:-1]
+
+
+def test_an_r5_day_without_the_pc_holds_no_new_buys(tmp_path,r5_book,store,monkeypatch):
+    """R5 has no plan of a day on which the PC was off. The day counts as one without a decision."""
+    after='2026-12-28'
+    store.cal.sessions.append(Session(after,5,'09:00','15:30'))
+    back=p.instant(after+'T07:30:00+09:00')
+    monkeypatch.setattr(p,'history',lambda store,ticker,sessions,cutoff:{s.date:[[t,200000,200000,150000,200000,10]
+        for t in p.labels(s,cutoff)] for s in sessions if s.open_at<cutoff and (s.date!=R5_DAY or cutoff>=back)})
+    from tools import swing_live_r5 as r5
+    r5.path(p.OCI,R5_DAY).unlink()
+    p.choose(tmp_path,p.OCI,'r5',1)
+    prices(tmp_path,p.OCI,at(after,'07:35'))
+    assert p.update(tmp_path,p.OCI,at(after),None,store)['status']=='PREOPEN'
+    dest=p.folder(tmp_path,p.OCI)
+    book=p.read(dest/'r5.json')
+    assert [d['status'] for d in book['days']]==['MARKED','PREOPEN'] and book['missingDecisions']==[R5_DAY,after]
+    assert book['fills']==[] and p.read(dest/'inputs'/(R5_DAY+'.json'))['late'] is True

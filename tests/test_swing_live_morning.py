@@ -17,12 +17,14 @@ from mi_service.store import digest
 from tests import test_swing_live_many as together
 from tests.test_db1 import bar
 from tests.test_db1_r5 import ENTRY, MONDAY, MORNING, place, state  # noqa: F401
-from tests.test_swing_live_many import DAY, OCI, SAM, SL, Enough, world  # noqa: F401
+from tests.test_swing_live_many import DAY, NEXT, OCI, PRIOR, SAM, SL, THIRD, Enough, world  # noqa: F401
 from tests.test_swing_live_r5 import ANSWER, rows
 from tests.test_swing_live_symbols import DIGESTS
 from tools import (db1, r5_packet, r5_session, swing_alert as alert, swing_events, swing_feed, swing_health as h,
                    swing_live_approval as approval, swing_live_executor as live, swing_live_many as many, swing_live_r5 as r5,
-                   swing_live_symbols as symbols, swing_morning, swing_preflight as p, swing_session as jobs, watch_prices as w)
+                   swing_live_symbols as symbols, swing_morning, swing_offline_guard as guard, swing_preflight as p, swing_session as jobs,
+                   watch_prices as w)
+from tools.swing_live_ledger import control
 from tools.swing_live_policy import REPO, Config
 
 PREFLIGHT, MISSING, RUN = live.preflight, symbols.missing, jobs.subprocess.run
@@ -536,7 +538,8 @@ def test_a_no_buy_day_of_one_stock_stops_only_its_buys(morning):
 
 
 @pytest.mark.parametrize('own', [None, 'text', {}, dict(OWN, through='2026-12-22'), dict(OWN, noBuyDates=[]),
-                                 dict(OWN, noBuyDates={DAY: ''}), dict(OWN, **{'from': 'x'})])
+                                 dict(OWN, noBuyDates={DAY: ''}), dict(OWN, **{'from': 'x'}), dict(OWN, laterNoBuyDates=None),
+                                 dict(OWN, laterNoBuyDates={DAY: ' '}), dict(OWN, laterNoBuyDates={'2027-02-05': 'x'})])
 def test_a_missing_or_damaged_review(morning, own):
     box = morning
     box.ready()
@@ -555,6 +558,155 @@ def test_the_file_of_the_events_has_a_whole_review_of_every_stock_in_it():
     for ticker in stocks:
         own = swing_events.reviewed(ticker)
         assert own and symbols.config(ticker).no_buy_dates == tuple(sorted({*Config().no_buy_dates, *own['noBuyDates']}))
+
+
+# 5b. The days that no approval records
+
+LATER = '나중에 정한 날입니다.'
+
+
+@pytest.fixture(params=['common', 'own'])
+def later(request, reviewed, monkeypatch):
+    """later(day) adds a day without new buys after the approval: for every stock, or for the other stock only."""
+    common, own = {}, reviewed[SL].setdefault('laterNoBuyDates', {})
+    monkeypatch.setitem(swing_events.CALENDAR, 'laterNoBuyDates', common)
+
+    def add(day):
+        (common if request.param == 'common' else own)[day] = LATER+' 더 긴 설명.'
+    add.stocks = {OCI, SL} if request.param == 'common' else {SL}
+    return add
+
+
+def test_the_later_days_of_the_file_are_empty():
+    data = json.loads((REPO/'tools/swing_events.json').read_text())
+    assert data['laterNoBuyDates'] == data['stocks'][SL]['laterNoBuyDates'] == {}
+    for ticker in symbols.NAMES:
+        own = data['stocks'].get(ticker, {}).get('noBuyDates', {})
+        assert swing_events.no_buy_days(ticker) == {**own, **data['noBuyDates']} and swing_events.later_days(ticker) == {}
+        assert set(swing_events.no_buy_days(ticker)) == set(symbols.config(ticker).no_buy_dates)
+
+
+def test_which_reason_of_a_day_is_told(reviewed, monkeypatch):
+    lists = [(reviewed[SL], 'laterNoBuyDates'), (swing_events.CALENDAR, 'laterNoBuyDates'), (reviewed[SL], 'noBuyDates'),
+             (swing_events.CALENDAR, 'noBuyDates')]
+    monkeypatch.setitem(swing_events.CALENDAR, 'noBuyDates', {})
+    for n, (review, name) in enumerate(lists):
+        monkeypatch.setitem(review, name, {DAY: str(n)})
+        assert swing_events.no_buy_days(SL) == {DAY: str(n)}
+    assert swing_events.later_days(SL) == swing_events.later_days(OCI) == {DAY: '1'}
+    # OCI has only the common days, and so has a stock whose review is damaged.
+    reviewed[OCI] = dict(OWN, noBuyDates={NEXT: 'x'}, laterNoBuyDates={NEXT: 'x'})
+    reviewed[SL] = dict(OWN, noBuyDates={NEXT: 'x'}, laterNoBuyDates=[])
+    assert swing_events.no_buy_days(OCI) == swing_events.no_buy_days(SL) == {DAY: '3'}
+
+
+@pytest.mark.parametrize('days', [None, [], {'2027-02-05': 'x'}, {'2026-12-21': 'x'}, {'x': 'x'}, {DAY: ''}, {DAY: 1}, {DAY: 'x'}])
+def test_the_loader_refuses_damaged_later_days(tmp_path, monkeypatch, days):
+    data = json.loads((REPO/'tools/swing_events.json').read_text())
+    monkeypatch.setattr(swing_events, '__file__', str(tmp_path/'events.py'))
+    (tmp_path/'events.json').write_text(json.dumps(dict(data, laterNoBuyDates=days)))
+    if days == {DAY: 'x'}:
+        assert swing_events.load()['laterNoBuyDates'] == days
+    else:
+        with pytest.raises(ValueError):
+            swing_events.load()
+
+
+def test_an_approval_outlives_a_later_day_but_no_other(morning, later, monkeypatch):
+    box, world = morning, morning.world  # noqa: F811
+    box.ready()
+
+    def accepted(ticker):
+        """The approval itself, that of the day, and the check of a deployment."""
+        cfg = world.cfg(ticker, policy='r5')
+        approval.standing(cfg, world.now)
+        assert live.approval(box.file(ticker).parent, world.now, ticker)
+        guard.approved(cfg.root, world.now, None if ticker == OCI else ticker)
+        return approval.rules(cfg, 35)
+    before = [accepted(OCI), accepted(SL)]
+    later(DAY)
+    later('2027-01-05')
+    assert [accepted(OCI), accepted(SL)] == before
+    # One more day in the list that the approval records still ends it, in both checks.
+    box.reviewed[SL]['noBuyDates'] = {'2027-01-05': 'x'}
+    accepted(OCI)
+    for days, ticker in ((None, SL), (('2027-01-05', *Config.no_buy_dates), OCI)):
+        if days:
+            monkeypatch.setattr(Config, 'no_buy_dates', days)
+        cfg = world.cfg(ticker, policy='r5', **(dict(no_buy_dates=days) if days else {}))
+        with pytest.raises(ValueError):
+            approval.standing(cfg, world.now)
+        with pytest.raises(guard.GuardError, match='STANDING_DATES'):
+            guard.approved(cfg.root, world.now, None if ticker == OCI else ticker)
+
+
+def test_the_executor_does_not_buy_on_a_later_day(world, later):  # noqa: F811
+    """With an approval and a GO for both stocks. What is held keeps its stop, and the day after buys again."""
+    def sides(day):
+        return {(o['ticker'], o['side']) for o in world.orders if o['day'] == day.replace('-', '') and 'of' not in o}
+
+    def close():
+        for clock in ('15:20:05', '15:32:05', '15:33:00'):
+            world.at(clock)
+        world.run()
+    world.morning(DAY, (OCI, 35), (SL, 35))
+    world.at('09:01:00', world.move, SL, together.below(SL, 8))
+    close()
+    assert world.held[SL] and not world.held[OCI]
+    later(NEXT)
+    assert world.morning(NEXT) == 0
+    world.at('09:03:00', world.move, SL, 45000)
+    close()
+    assert not world.held[SL] and sides(NEXT) == {(SL, '01')} | {(t, '02') for t in {OCI, SL}-later.stocks}
+    for ticker in (OCI, SL):
+        session, common = world.book(ticker).state.session, list(Config().no_buy_dates)
+        assert session['noBuyDates'] == ([NEXT, *common] if ticker in later.stocks else common)
+        assert world.arm(ticker)['noBuyDates'] == common
+        assert ('DATE' in control(world.cfg(ticker).root/NEXT/'status.json')['buyBlocks']) is (ticker in later.stocks)
+    world.prices.update(PRIOR)
+    assert world.morning(THIRD) == 0
+    world.at('09:03:00')
+    world.run()
+    assert sides(THIRD) == {(OCI, '02'), (SL, '02')}
+    assert world.book(SL).state.session['noBuyDates'] == sorted({*common, *swing_events.later_days(SL)})
+
+
+def test_the_approval_says_that_a_later_day_does_not_buy(world, later, capsys):  # noqa: F811
+    later(DAY)
+    for ticker in (OCI, SL):
+        capsys.readouterr()
+        world.morning(DAY, (ticker, 35))
+        assert ('오늘은 신규 매수를 막은 날입니다. 보유분만 관리합니다.' in capsys.readouterr().out) is (ticker in later.stocks)
+
+
+def test_the_check_before_the_open_on_a_later_day(morning, later):
+    box, world = morning, morning.world  # noqa: F811
+    box.ready()
+    later(DAY)
+    for ticker, doc in zip((OCI, SL), box.check()):
+        assert doc['decision'] == ('NO_GO' if ticker in later.stocks else 'GO')
+        assert failures(doc) == ({'events'} if ticker in later.stocks else set())
+        if ticker in later.stocks:
+            assert reason(doc, 'events') == LATER+' 더 긴 설명. 신규 매수를 중지합니다.'
+
+
+def test_held_shares_are_managed_on_a_later_day(morning, later):
+    """The approval of the day does not hold this day. The executor adds it by itself, so the answer is GO."""
+    box, world = morning, morning.world  # noqa: F811
+    box.ready()
+    box.check()
+    world.at('09:01:00', world.move, SL, together.below(SL, 8))
+    for clock in ('15:20:05', '15:32:05', '15:33:00'):
+        world.at(clock)
+    world.run()
+    world.average[SL] = world.book(SL).state.position['avg']
+    later(NEXT)
+    box.ready(NEXT)
+    first, second = box.check()
+    assert first['decision'] == ('NO_GO' if OCI in later.stocks else 'GO')
+    assert failures(second) == set() and second['decision'] == 'GO'
+    assert reason(second, 'events') == LATER+' 더 긴 설명. 보유분 관리만 허용합니다.'
+    assert NEXT not in world.arm(SL)['noBuyDates']
 
 
 # 6. The repeats before the open

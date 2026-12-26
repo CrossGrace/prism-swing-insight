@@ -10,15 +10,23 @@ import sys
 import time
 
 from tools.swing_health import calendar_info
-from tools.swing_live_approval import SHARES, interactive, killed, share_of, standing
-from tools.swing_live_executor import KST, MORNING, SETTLE, Config, main as executor, minutes, standing_policy, symbol
+from tools.swing_live_approval import SHARES, STANDING, interactive, killed, private, rules, share_of, standing
+from tools.swing_live_executor import (HALTS, KST, LADDERS, MORNING, SETTLE, Config, main as executor, minutes, require,
+                                       standing_policy, symbol)
+from tools.swing_live_ledger import control
 from tools.swing_live_policy import REPO
-from tools.swing_live_symbols import NAMES, config, given, taking_part
+from tools.swing_live_symbols import NAMES, config, given, history, taking_part
 
 # The morning jobs that log in at the broker, which allows one login a minute for all programs together.
-LOGINS = {'07:18': 'prism-db1-close', '07:54': 'prism-swing-indices', '08:28': 'prism-swing-indices', '08:33': 'prism-kis-titles'}
+LOGINS = {'07:18': 'prism-db1-close', '07:30': 'prism-watch-sync', '07:54': 'prism-swing-indices',
+          '08:28': 'prism-swing-indices', '08:33': 'prism-kis-titles'}
 OCI = next(iter(NAMES))
 OTHER = '매매하는 버전의 명령이 아닙니다.'
+CHANGED = 'CHANGED'     # an approval ended only because the rules it is bound to are not those of the program any more
+WHY = dict(CHANGED='프로그램이 바뀌어 승인이 끝났습니다.', KILL='비상 정지가 켜져 있습니다. 먼저 비상 정지를 끝내셔야 합니다.',
+           KILL_SWITCH='비상 정지로 승인이 풀렸습니다.', REVOKED='승인을 해제하셨습니다.',
+           TOTAL_LOSS='누적 손실 한도에 닿아 승인이 풀렸습니다.', ACCOUNT='승인한 계좌가 달라 승인이 풀렸습니다.',
+           REVIEWED='정지를 확인하신 뒤 아직 다시 승인하지 않으셨습니다.')
 
 
 def clock():
@@ -53,6 +61,69 @@ def present(cfg, now):
         return policy, share_of(record), datetime.fromisoformat(record['at'])
     except (OSError, ValueError, KeyError, TypeError):
         return None
+
+
+def latest(cfg, now):
+    """The approval given last, also one that has ended: its time, policy, share and rules. None without any."""
+    found = []
+    for policy in LADDERS:
+        path = cfg.root/STANDING[policy]
+        if os.path.lexists(path):
+            private(path)
+            record = control(path)
+            require(record and record['version'] == 1 and (record['rules']['ticker'], record['rules']['policy']) == (cfg.ticker, policy))
+            found.append((datetime.fromisoformat(record['at']), LADDERS.index(policy), policy, share_of(record), record['rules']))
+    if not found:
+        return None
+    at, _, *approved = max(found, key=lambda one: one[:2])
+    require(at <= now)
+    return at, *approved
+
+
+def cause(cfg, now, at, policy, share, bound):
+    """Why this approval does not count any more. CHANGED only if nothing but the program can be the reason."""
+    if killed(cfg.root):
+        return 'KILL'
+    path, reason = cfg.root/'revoked.json', None
+    if os.path.lexists(path):
+        private(path)
+        last = control(path)
+        require(datetime.fromisoformat(last['at']) <= now)
+        if datetime.fromisoformat(last['at']) >= at:
+            reason = last['reason']
+    # The executor writes these two for whatever makes an approval invalid, so the rules themselves have to differ as well.
+    if reason not in (None, 'CONFIG', 'CONFIG_OR_REVOKED') or bound == rules(replace(cfg, policy=policy), share):
+        return reason
+    # The limit counts all stocks together, but one that did not run that day has no record of it in its own folder.
+    if any(datetime.fromisoformat(hit) >= at for ticker in NAMES for hit in history(config(ticker, Config().root).root, clock)[1].values()):
+        return 'TOTAL_LOSS'
+    return CHANGED
+
+
+def sorted_out(several, now):
+    """The stocks to ask for again, each with policy and share, and one sentence for every other one that was approved before."""
+    again, told = [], []
+    for cfg in several:
+        if valid := present(cfg, now):
+            told.append(f'{cfg.name}: {name(*valid[:2])}로 이미 승인되어 있습니다.')
+            continue
+        try:
+            last = latest(cfg, now)
+            why = last and cause(cfg, now, *last)
+        except Exception as exc:
+            told.append(f'{cfg.name}: 승인 기록을 읽지 못했습니다. 이 종목은 묻지 않습니다. PC에서 기록을 확인해 주십시오. {type(exc).__name__}')
+            continue
+        if not last:
+            continue
+        policy, share = last[1:3]
+        if why == CHANGED and policy in MORNING:
+            again.append((cfg, policy, share))
+            continue
+        line = f'prism-swing live approve {policy if policy in MORNING else "r6"} {share}'+('' if cfg.ticker == OCI else f' {cfg.name}')
+        told.append(f'{cfg.name}: '+(WHY.get(why) or '승인이 풀렸습니다. '+HALTS.get(why, '이유는 확인되지 않았습니다.'))+' '+(
+            f'다시 사시려면 {line} 을 입력해 주십시오.' if policy in MORNING else
+            f'마지막에 승인하신 방식은 {policy.upper()}이고 이 명령으로는 승인할 수 없습니다. 방식을 골라 적어 주십시오. 예: {line}'))
+    return again, told
 
 
 def name(policy, share):
@@ -106,7 +177,7 @@ def listed(several, now):
 
 def status():
     now = clock()
-    if not installed():
+    if not (ours := installed()):
         print(OTHER, '이 명령으로는 승인할 수 없습니다.')
         print('아래 내용은 실제 매매와 다를 수 있습니다.')
     head = subprocess.run(['git', 'rev-parse', '--short=8', 'HEAD'], cwd=REPO, capture_output=True, text=True).stdout.strip()
@@ -119,10 +190,16 @@ def status():
         print(f'승인한 때: {valid[2]:%Y-%m-%d %H:%M}' if valid else '새로 사지 않습니다. 보유한 주식은 계속 관리합니다.')
     ready = shut(now)
     print(f'지금은 승인을 받지 않습니다. {ready}부터 됩니다.' if ready else '지금 승인을 받습니다.')
+    try:
+        if ours and not ready and sorted_out(several, now)[0]:
+            print('다시 승인하시려면 prism-swing live approve 를 입력해 주십시오.')
+    except Exception:
+        pass        # the lines above are the status
     return 0
 
 
-def approve(policy, share, ticker=OCI):
+def approve(policy, share, ticker=OCI, left=None):
+    """`left`: a list that receives Ctrl+C or the end of the input, for a caller that would go on with another stock."""
     interactive()
     cfg = Config() if ticker == OCI else config(ticker, Config().root)
     if ticker != OCI:
@@ -144,6 +221,8 @@ def approve(policy, share, ticker=OCI):
     try:
         executor(['approve', '--policy', policy]+(['--share', str(share)] if share != 100 else [])+chosen(ticker))
     except (SystemExit, KeyboardInterrupt, EOFError) as stopped:
+        if left is not None and not isinstance(stopped, SystemExit):
+            left.append(stopped)
         print(getattr(stopped, 'code', '\n중간에 멈추셨습니다.'), file=sys.stderr, flush=True)
         now = clock()
         valid = present(cfg, now)
@@ -157,6 +236,49 @@ def approve(policy, share, ticker=OCI):
         return 1
     print(f'휴대폰 현황의 “운영 기록과 승인”에 “{policy.upper()} {"" if share == 100 else f"· 계좌의 {share}% "}상시 승인 기록”이 보이면 됩니다.')
     return 0
+
+
+def renew():
+    """Ask again, stock by stock, for the approvals that a change of the program has ended. None if nothing was ever approved."""
+    interactive()
+    if not installed():
+        print(OTHER, '승인하지 않았습니다.')
+        return 1
+    now = clock()
+    if ready := shut(now):
+        print(f'지금은 승인을 받지 않습니다. {ready}부터 다시 하시면 다음 거래일부터 적용됩니다.')
+        return 1
+    several = stocks()
+    again, told = sorted_out(several, now)
+    if not again and not told:
+        return None
+    if told:
+        print(*told, sep='\n')
+    if not again:
+        print('새로 승인할 것이 없습니다.')
+        return int(not any(present(cfg, now) for cfg in several))
+    print('프로그램이 바뀌어 승인이 끝난 종목을 다시 승인합니다. 방식과 비중은 전과 같습니다.')
+    for cfg, policy, share in again:
+        print(f'{cfg.name}: {name(policy, share)}')
+    print('종목마다 문구를 한 번씩 직접 입력하셔야 합니다. 그만두려면 Ctrl+C를 누르십시오.')
+    left = []
+    for cfg, policy, share in again:
+        print(f'\n[{cfg.name}]', flush=True)
+        if cfg is not again[0][0]:      # the second login within a minute waits without a word
+            print('증권사 접속은 1분에 한 번만 됩니다. 1분쯤 기다릴 수 있습니다.', flush=True)
+        try:
+            approve(policy, share, cfg.ticker, left)
+        except KeyboardInterrupt as stopped:        # while it waits for another job
+            print('\n중간에 멈추셨습니다.', file=sys.stderr, flush=True)
+            left.append(stopped)
+        except Exception as exc:        # the next stock can still be approved
+            print(f'{cfg.name}의 승인을 마치지 못했습니다. PC에서 기록을 확인해 주십시오. {type(exc).__name__}', flush=True)
+        if left:
+            break
+    print()
+    now = clock()
+    listed(several, now)
+    return int(not all(present(cfg, now) for cfg, *_ in again))
 
 
 def chosen(ticker):
@@ -191,7 +313,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest='action')
     sub.add_parser('status', help='지금 상태만 봅니다.')
     allow = sub.add_parser('approve', help='새로 사는 방식을 승인합니다.')
-    allow.add_argument('policy', nargs='?', help='r5, r6, r7')
+    allow.add_argument('policy', nargs='?', help='r5, r6, r7. 적지 않으면 프로그램이 바뀌어 끝난 승인을 전과 같은 방식과 비중으로 다시 묻습니다.')
     allow.add_argument('share', nargs='?', default='100', help='계좌의 몇 %%만 쓸지 정합니다. 10~100, 5 단위입니다.')
     end = sub.add_parser('revoke', help='새로 사는 것만 멈춥니다.')
     for command, default in ((allow, OCI), (end, None), (sub.add_parser('manual', help='직접 사고판 것을 기록에 맞춥니다.'), OCI),
@@ -199,6 +321,10 @@ def main(argv=None):
         command.add_argument('stock', nargs='?', type=symbol, default=default, metavar='종목', help=
                              '이름이나 번호입니다. 예: 에스엘. 적지 않으면 '+('승인한 종목을 차례로 묻습니다.' if default is None else 'OCI홀딩스입니다.'))
     args = parser.parse_args(argv)
+    if args.action == 'approve' and args.policy is None:
+        if (code := renew()) is None:
+            allow.error('처음 승인하실 때는 방식과 비중을 적어 주십시오. 예: prism-swing live approve r6 50\n방식은 r5, r6, r7 가운데 하나를 적어 주십시오.')
+        return code
     if args.action == 'approve':
         policy = (args.policy or '').lower()
         if policy not in MORNING:

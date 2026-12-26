@@ -108,7 +108,7 @@ class World:
             rows = [self.row(o) for o in self.orders if o['day'] == q['INQR_STRT_DT'] and q['PDNO'] in ('', o['ticker'])]
             return dict(rt_cd='0', output1=rows[::-1])
         if api == 'inquire-balance':
-            rows = [dict(pdno=t, hldg_qty=str(n), loan_amt='0', evlu_amt=str(n*self.prices[t]), ord_psbl_qty=str(
+            rows = [dict(pdno=t, hldg_qty=str(n), loan_amt='0', prpr=str(self.prices[t]), evlu_amt=str(n*self.prices[t]), ord_psbl_qty=str(
                 n-sum(o['rest'] for o in self.orders if o['ticker'] == t and o['side'] == '01'))) for t, n in self.held.items() if n]
             zero = {f'{day}_{kind}_amt': '0' for day in ('bfdy', 'thdt') for kind in ('sll', 'buy', 'tlex')}
             both = str(self.cash+stock)
