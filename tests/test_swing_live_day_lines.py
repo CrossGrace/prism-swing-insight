@@ -9,7 +9,7 @@ from mi_service.store import encode
 from tests.test_swing_live_executor import market  # noqa: F401
 from tests.test_swing_live_r5 import r5_market  # noqa: F401
 from tests.test_swing_live_r6 import account  # noqa: F401
-from tools import swing_alert as alert, swing_live_symbols as symbols, swing_session as jobs
+from tools import swing_alert as alert, swing_events, swing_live_symbols as symbols, swing_session as jobs
 
 OCI, SL = '010060', '005850'
 DAY = '2026-12-28'
@@ -33,8 +33,8 @@ def desk(tmp_path, monkeypatch):
         monkeypatch.setattr(alert, name, value)
     monkeypatch.delenv('PRISM_SWING_DAILY', raising=False)
     monkeypatch.setattr(alert.ops_alert, 'send_ops_alert_sync', lambda text: box.sent.append(text) or box.ok)
-    monkeypatch.setattr(alert, 'CALENDAR', dict(noBuyDates={}))
-    monkeypatch.setattr(alert, 'reviewed', lambda ticker: dict(noBuyDates={}))
+    for name in ('noBuyDates', 'laterNoBuyDates', 'stocks'):
+        monkeypatch.setitem(swing_events.CALENDAR, name, {})
     monkeypatch.setattr(alert.h, 'calendar_info', lambda now: (
         None, box.session if now.date().isoformat() == DAY else dict(open=box.opens.get(now.date().isoformat(), '09:00')), box.next))
 
@@ -297,9 +297,11 @@ def test_an_end_written_in_the_evening_is_no_proper_end(desk):
 @pytest.mark.parametrize('common,own,text', [
     ({}, {}, NEXT), ({'2026-12-29': 'x'}, {}, NEXT+' 새로 사지 않는 날입니다.'),
     ({}, {'2026-12-29': 'x'}, NEXT+' 에스엘은 새로 사지 않습니다.')])
-def test_a_next_day_without_buying(desk, monkeypatch, common, own, text):
-    monkeypatch.setattr(alert, 'CALENDAR', dict(noBuyDates=common))
-    monkeypatch.setattr(alert, 'reviewed', lambda ticker: dict(noBuyDates=own))
+@pytest.mark.parametrize('name', ['noBuyDates', 'laterNoBuyDates'])
+def test_a_next_day_without_buying(desk, monkeypatch, name, common, own, text):
+    monkeypatch.setitem(swing_events.CALENDAR, name, common)
+    monkeypatch.setitem(swing_events.CALENDAR, 'stocks', {
+        SL: {'from': DAY, 'through': '2026-12-30', 'noBuyDates': {}, 'laterNoBuyDates': {}, name: own}})
     desk.two()
     for ticker in (OCI, SL):
         desk.write(session(), END, ticker=ticker)
@@ -374,7 +376,7 @@ def test_nothing_is_cut_by_the_last_guard(desk):
 
 
 def test_the_monitor_tells_the_day_after_the_faults_and_survives_it(desk, monkeypatch, capsys):
-    from tools import swing_events, swing_health, watch_prices
+    from tools import swing_health, watch_prices
     calls = []
     monkeypatch.setattr(jobs, 'wait_until', lambda _: at('15:45:00'))
     monkeypatch.setattr(jobs, 'datetime', type('Clock', (datetime,), dict(now=classmethod(lambda cls, zone=None: at('15:45:00')))))

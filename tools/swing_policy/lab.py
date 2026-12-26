@@ -14,7 +14,7 @@ import subprocess
 
 from mi_service.store import KST, decode, digest, encode, instant, now
 from tools import db1
-from tools.swing_events import CALENDAR
+from tools.swing_events import CALENDAR, no_buy_days
 from .contract import REFERENCE, STARTS, Failure, require
 from .store import lab_policies, transaction
 
@@ -166,7 +166,7 @@ def decide(rules, ticker, market, state, i, prior):
     plan = ladder(rules, average, saved and saved['plan'])
     if rules['ma200'] and not reason:
         reason = {None: 'NO_MEAN', False: 'BELOW_MEAN', True: None}[above_mean(days, sealed, prices, i)]
-    if ticker == CALENDAR['ticker'] and day in CALENDAR['noBuyDates']:
+    if ticker == CALENDAR['ticker'] and day in no_buy_days(ticker):
         reason = reason or 'NO_BUY_DATE'    # the live program holds new buys on these days as well
     return plan, dict(reason=reason, allow=reason is None, first=plan['levels'][0],
                       last=plan['levels'][4 if rules['sixthIsStop'] else 5], width=average)

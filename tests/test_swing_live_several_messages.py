@@ -344,7 +344,8 @@ def test_every_other_stock_adds_three_messages_an_hour(desk, others, limit):
 
 # The decision before the open and the evening
 
-def test_the_decision_of_each_stock(desk, monkeypatch):
+@pytest.mark.parametrize('name', ['noBuyDates', 'laterNoBuyDates'])
+def test_the_decision_of_each_stock(desk, monkeypatch, name):
     desk.join(SL)
     early = at('08:47:00')
     for ticker, checks in ((OCI, [dict(id='events', ok=False)]), (SL, [dict(id='events', ok=None)])):
@@ -353,7 +354,7 @@ def test_the_decision_of_each_stock(desk, monkeypatch):
     assert alert.faults(at('09:00:00'))['preflight@005850'].startswith('[에스엘] [장전 판정] 실행 금지.')
     # A no-buy day of one stock is a planned day for this stock only.
     monkeypatch.setitem(swing_events.CALENDAR, 'stocks', {SL: {
-        'from': '2026-12-22', 'through': '2027-02-04', 'noBuyDates': {DAY: '배당락일입니다. 더 긴 설명.'}}})
+        'from': '2026-12-22', 'through': '2027-02-04', 'noBuyDates': {}, name: {DAY: '배당락일입니다. 더 긴 설명.'}}})
     live.save(desk.folder(SL)/DAY/'preflight.json', dict(date=DAY, decision='NO_GO', checks=[dict(id='events', ok=False)]))
     found = alert.faults(early)
     assert found['preflight@005850'] == '[에스엘] [장전 판정] 오늘은 새로 사지 않는 날입니다. 따로 하실 일은 없습니다.\n배당락일입니다.'
@@ -361,7 +362,13 @@ def test_the_decision_of_each_stock(desk, monkeypatch):
     # The complete check is that of its own folder.
     live.save(desk.folder(SL)/DAY/'preflight.json', dict(date=DAY, decision='GO', checks=[]))
     monkeypatch.setattr(swing_preflight, 'decision', lambda at, root: 'GO' if root == desk.folder(SL) else 'NO_GO')
-    assert '모든 점검을 통과했습니다' in alert.faults(early)['preflight@005850']
+    assert alert.faults(early)['preflight@005850'] == ('[에스엘] [장전 판정] 모든 점검을 통과했습니다. '
+                                                      '오늘은 새로 사지 않고 가진 주식만 관리합니다.\n배당락일입니다.')
+    # A common day is one of both.
+    monkeypatch.setitem(swing_events.CALENDAR, name, {DAY: '연말입니다. 더 긴 설명.'})
+    found = alert.faults(early)
+    assert found['preflight'].endswith('새로 사지 않는 날입니다. 따로 하실 일은 없습니다.\n연말입니다.')
+    assert found['preflight@005850'].endswith('\n연말입니다.')
 
 
 def test_the_morning_message_of_r6_says_that_it_does_not_buy_below_the_average(desk, monkeypatch):

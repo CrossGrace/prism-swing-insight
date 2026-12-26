@@ -1,4 +1,7 @@
-"""Reviewed corporate events of the live stocks. Trading hours come from the independent KRX calendar."""
+"""Reviewed corporate events of the live stocks. Trading hours come from the independent KRX calendar.
+
+An approval records `noBuyDates`, so one more day there ends it. No approval records `laterNoBuyDates`: they only stop new buys.
+"""
 from datetime import date
 import json
 from pathlib import Path
@@ -6,11 +9,12 @@ from pathlib import Path
 
 def check(data):
     first, last = (date.fromisoformat(data[key]) for key in ('from', 'through'))
-    if last < first or not isinstance(data['noBuyDates'], dict):
-        raise ValueError('events')
-    for day, reason in data['noBuyDates'].items():
-        if not first <= date.fromisoformat(day) <= last or not isinstance(reason, str) or not reason.strip():
-            raise ValueError('event')
+    for days in (data['noBuyDates'], data.get('laterNoBuyDates', {})):
+        if last < first or not isinstance(days, dict):
+            raise ValueError('events')
+        for day, reason in days.items():
+            if not first <= date.fromisoformat(day) <= last or not isinstance(reason, str) or not reason.strip():
+                raise ValueError('event')
     return data
 
 
@@ -25,7 +29,7 @@ CALENDAR = load()
 
 
 def reviewed(ticker):
-    """The review of another stock under `stocks`: from, through and its own noBuyDates.
+    """The review of another stock under `stocks`: from, through and its own days without new buys.
 
     None when it is missing or damaged. Then this stock buys nothing, and OCI does not notice.
     """
@@ -33,6 +37,20 @@ def reviewed(ticker):
         return check(CALENDAR['stocks'][ticker])
     except (KeyError, TypeError, ValueError):
         return None
+
+
+def own_review(ticker):
+    return ticker != CALENDAR['ticker'] and reviewed(ticker) or {}
+
+
+def later_days(ticker):
+    """{day: reason} without new buys that no approval knows: the common ones and those of this stock."""
+    return {**own_review(ticker).get('laterNoBuyDates', {}), **CALENDAR.get('laterNoBuyDates', {})}
+
+
+def no_buy_days(ticker):
+    """{day: reason} of every day on which this stock buys nothing. A common reason comes before the stock's own."""
+    return {**later_days(ticker), **own_review(ticker).get('noBuyDates', {}), **CALENDAR['noBuyDates']}
 
 
 def review_due(sessions, day, tickers=()):

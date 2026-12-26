@@ -27,6 +27,7 @@ from mi_service.store import KST, digest, encode, require
 from tools import swing_health as h
 from tools import pointb_local, swing_live_r5, swing_live_r6, swing_live_r7
 from tools.pointb_local import save
+from tools.swing_events import later_days
 from tools.swing_live_approval import (SHARES, STANDING, active_since, approve, interactive, invalidate, killed, private, publish_authority,
                                        revoke, rules, share_of, standing)
 from tools.swing_live_broker import VALUE_REASONS, NotSubmitted, PracticeBroker, held_back
@@ -851,7 +852,7 @@ class Executor:
                         totalFrom=(opening or 0) if fresh else old.session['totalFrom'] if old.session else 0,
                         emergencyStopPct=(old.session['emergencyStopPct'] if managing else
                                           arm['emergencyStopPct'] if arm else self.cfg.emergency_stop_pct),
-                        noBuyDates=arm['noBuyDates'] if arm else list(self.cfg.no_buy_dates),
+                        noBuyDates=sorted({*(arm['noBuyDates'] if arm else self.cfg.no_buy_dates), *later_days(self.cfg.ticker)}),
                         **(dict(accountBase=shared) if shared else {}),
                         **(dict(aboveAverage=self.above_average(now)) if self.policy == R6 else {}),
                         **(dict(key=self.row['key'] if self.row else None) if self.policy in MORNING else {}), **costs)
@@ -1684,7 +1685,7 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
           + ('모든 실전 종목의 손익을 합쳐 셉니다. 닿으면 모든 종목의 ' if others else '')+'신규 매수를 중단하고 보유분 청산을 시도합니다.')
     print('비상 손절 '+(f'평균 매수가 −{cfg.emergency_stop_pct}%' if cfg.emergency_stop_pct else
                     '사용 안 함 (여섯 번째 가격에 닿으면 모두 파는 규칙은 따로 있습니다)' if policy in SIXTH else '사용 안 함 (6회 매수 전에는 손절이 없습니다)'))
-    if day in cfg.no_buy_dates:
+    if day in cfg.no_buy_dates or day in later_days(cfg.ticker):
         print(f'{day}에는 신규 매수를 막았습니다. 보유분만 관리합니다.' if ahead else '오늘은 신규 매수를 막은 날입니다. 보유분만 관리합니다.')
     if again:
         print(f'누적 손실 한도에 도달해 끝난 기록이 있습니다. 승인하면 {"첫 거래일의" if ahead else "오늘"} 금액으로 한도를 새로 계산합니다.')

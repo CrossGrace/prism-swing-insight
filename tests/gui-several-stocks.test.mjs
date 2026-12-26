@@ -318,9 +318,21 @@ test('a day without buying of one stock is told on its card, a common one on eve
   events.noBuyDates={[next]:'연말입니다. 더 긴 설명.'};
   [[oci],[sl]]=await cards();
   assert.deepEqual([oci,sl],[{[next]:'연말입니다.'},{[next]:'연말입니다.'}]);
+  // A day that was decided after the approval is told in the same way. noBuyDates comes first when both have it.
+  const own={noBuyDates:{},laterNoBuyDates:{[next]:'나중에 정한 날입니다. 더 긴 설명.'}};
+  Object.assign(events,{noBuyDates:{},laterNoBuyDates:{},stocks:{[SL]:own}});
+  [[oci,ociText],[sl,slText]]=await cards();
+  assert.deepEqual([oci,sl],[{},{[next]:'나중에 정한 날입니다.'}]);
+  assert.match(ociText,/다음 일정 01\/13\(수\) 08:20 AI가 매수 가격을 정합니다\./);
+  assert.match(slText,/다음 일정 01\/13\(수\) 나중에 정한 날입니다\. 장은 열리지만 새로 사지 않습니다\./);
+  events.laterNoBuyDates={[next]:'모두 쉬는 날입니다. 더 긴 설명.'};
+  [[oci],[sl]]=await cards();
+  assert.deepEqual([oci,sl],[{[next]:'모두 쉬는 날입니다.'},{[next]:'모두 쉬는 날입니다.'}]);
+  own.noBuyDates={[next]:'배당락일입니다.'};
+  [[oci],[sl]]=await cards();
+  assert.deepEqual([oci,sl],[{[next]:'모두 쉬는 날입니다.'},{[next]:'배당락일입니다.'}]);
   // Without a list the page still opens.
-  delete events.stocks;
-  delete events.noBuyDates;
+  for(const name of ['stocks','noBuyDates','laterNoBuyDates']) delete events[name];
   [[oci],[sl]]=await cards();
   assert.deepEqual([oci,sl],[{},{}]);
 });

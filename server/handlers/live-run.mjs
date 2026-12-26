@@ -361,7 +361,9 @@ try { events=Object(JSON.parse(readFileSync(new URL('../../tools/swing_events.js
 
 // The exchange calendar of today, as the health check saved it. Null means that nobody confirmed the day.
 export async function calendarToday(env=process.env,now=Date.now(),ticker=TICKER) {
-  const noBuyDates={...events.stocks?.[ticker]?.noBuyDates,...events.noBuyDates};      // OCI's days hold for every stock
+  const own=events.stocks?.[ticker];
+  // OCI's days hold for every stock. The same order as no_buy_days() in tools/swing_events.py.
+  const noBuyDates={...own?.laterNoBuyDates,...events.laterNoBuyDates,...own?.noBuyDates,...events.noBuyDates};
   const today=kstDay(now), v=env.PRISM_SWING_HEALTH?await json(join(env.PRISM_SWING_HEALTH,'latest.json'),false).catch(()=>null):null;
   const c=v?.observation?.calendar;
   if(v?.date!==today || c?.day!==today || v.calendarUnknown || typeof v.session!=='boolean')return null;
