@@ -425,7 +425,7 @@ def test_the_commands_take_a_stock(world, monkeypatch, capsys):
     live.main(['revoke'])
     assert seen == [(SL, 'prism-live-005850', SL), f'에스엘 · R5 · 계좌의 35% 상시 승인을 기록했습니다. {DAY}부터 적용됩니다.',
                     'prism-live-005850', '에스엘 · 신규 매수 승인을 해제했습니다. 보유한 주식의 매도는 계속합니다.',
-                    'prism-live-oci', '신규 매수 승인을 해제했습니다. 보유한 주식의 매도는 계속합니다.']
+                    'prism-live-oci', 'OCI홀딩스 · 신규 매수 승인을 해제했습니다. 보유한 주식의 매도는 계속합니다.']
     for wrong in (['approve', '--symbol', SL], ['approve', '--policy', 'r5', '--symbol', '000000'], ['arm', '--symbol', SL],
                   ['revoke', '--symbol', 'SL']):
         with pytest.raises(SystemExit) as error:
