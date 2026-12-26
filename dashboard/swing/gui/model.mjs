@@ -666,8 +666,8 @@ const buyStops={
   DATE:['오늘은 새로 사지 않기로 정한 날입니다.'],
   MA200:['전 거래일 종가가 200일 평균보다 높지 않아 오늘은 새로 사지 않습니다.'],
   MA200_UNKNOWN:['200일 평균을 계산할 자료가 모자라거나 오래돼 오늘은 새로 사지 않습니다.','PC에서 저장된 일봉을 확인하십시오.'],
-  SELLING:['가진 주식을 파는 중이라 새로 사지 않습니다.'],
   EXITED:['오늘 모두 팔아 더 사지 않습니다.'],
+  SELLING:['가진 주식을 파는 중이라 새로 사지 않습니다.'],
   HOLD_ONLY:['산 지 열 번째 거래일이 되어 더 사지 않고, 가진 주식을 더 들고 갈지만 봅니다.'],
   PRIVATE:['지금은 새로 사지 않습니다. 이유는 PC의 로컬 화면에서 확인하십시오.'],
 };
@@ -723,7 +723,7 @@ function reachView({quote,plan,fresh,mode},p) {
     const gap=100*(1-target/quote.price);
     return label+(gap>0?'까지 '+gap.toFixed(1)+'% 남음':' 가격에 닿음');
   };
-  const buy=plan?.buying && plan.rows.find(r=>!(p.held && p.stage>=r.stage));
+  const buy=plan?.buying && plan.rows.find(r=>!(p.held && p.stage>=r.stage) && !r.skipped);
   return [buy && away(buy.stage+'차 매수',buy.limit),p.held && p.stopPrice && away('손절',p.stopPrice)].filter(Boolean);
 }
 
@@ -800,15 +800,23 @@ export function planView(run,now) {
   // Before the open and after the last order was withdrawn, "no order" would read as a fault.
   const {open,close}=hoursOf(run,run.today), {clock}=kstTime(now);
   const idle=doneBuying(mine)?'더 사지 않음':clock<open?'대기':clock>=close?'체결 안 됨':'주문 없음';
+  // The executor leaves out a step whose money does not pay one share, and every deeper one. An order that is there all the same
+  // shows that this sum differs from the executor's, and then nothing is said.
+  const bought=mine?.position.held?mine.position.stage:0, buys=mine?.openOrders?.filter(o=>o.side==='buy');
+  const short=buys && mine.capitalCap>0 && mine.position.held!==null && !doneBuying(mine) &&
+    using.stages.find(x=>x.stage>bought && mine.capitalCap*x.weight/100<x.price)?.stage;
+  const small=short && !buys.some(o=>o.stage>=short)?short:Infinity;
   view.buying=clock<close && !view.tone && !refused && s?.mode!=='HALTED' && !s?.halt && !s?.limits?.hit && !buyStop(s).any;
   view.rows=using.stages.map(x=>{
     const o=mine?.openOrders?.find(o=>o.side==='buy' && o.stage===x.stage);
     const done=mine?.position.held && mine.position.stage>=x.stage;
-    const state=!mine?'':o?(o.filled>0?'일부 체결':'주문 중'):done?'체결':mine.openOrders===null || mine.position.held===null?unknown:idle;
-    return {stage:x.stage,limit:x.price,price:money(x.price),drop:minus(x.level),weight:x.weight+'%',state,
+    const state=!mine?'':o?(o.filled>0?'일부 체결':'주문 중'):done?'체결':mine.openOrders===null || mine.position.held===null?unknown:
+      x.stage>=small?'사지 않음':idle;
+    return {stage:x.stage,limit:x.price,price:money(x.price),drop:minus(x.level),weight:x.weight+'%',state,skipped:!done && x.stage>=small,
       shares:o && o.filled!==null?(o.filled>0?o.filled+'/':'')+o.qty+'주':'',tone:o?.filled>0?'part':o?'open':done?'done':''};
   });
   if(s?.mode==='HALTED') view.notes.push('지금은 멈춰 있어 아래 가격에 새로 사지 않습니다.');
+  else if(small<Infinity && !refused) view.notes.push(small===1?'정한 돈이 한 주 값보다 적어 오늘은 사지 않습니다.':small+'차부터는 정한 돈이 한 주 값보다 적어 사지 않습니다.');
   // The average after all six buys decides whether the stop is already above the price of the last buy.
   const last=using.stages.at(-1), sum=of=>using.stages.reduce((n,x)=>n+of(x),0);
   const stop=sum(x=>x.weight)/sum(x=>x.weight/x.price)*(1-using.stop/100);

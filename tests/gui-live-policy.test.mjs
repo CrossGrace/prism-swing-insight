@@ -732,6 +732,8 @@ test('a stop of the buys says why and what to do, a normal one stays calm, and a
     assert.match(view.mode.text,text);
     assert.deepEqual(view.warnings,[]);
   }
+  // Until the end of the day the program lists both once everything is sold.
+  assert.equal((await card({buyBlocks:['EXITED','SELLING']})).mode.text,'오늘 모두 팔아 더 사지 않습니다.');
   // Shares held over a moved base price: their count and average may be old, as the message on the phone says.
   const moved=await card({buyBlocks:['REBASED'],position});
   assert.match(moved.warnings.join(),/수량, 평균과 손익이 실제와 다르게.*증권사 앱에서 확인/);
@@ -1218,6 +1220,26 @@ test('the distance to the next buy and to the stop needs a current price and kno
   // A stopped program sells nothing at the stop price either.
   await save(live({mode:'HALTED',halt:{reason:'수량 불일치',at:kst('10:00:00')},position:{...position,stopPrice:180500}}),preflight(),feed());
   assert.deepEqual((await load()).view.reach,[]);
+});
+
+test('a step whose money does not pay one share says so and is never the next buy',async t=>{
+  const {save,load,plan}=await planFiles(t);
+  plan();
+  const seen=async change=>{
+    await save(live({policy:'r7',capitalCap:4000000,position:{...position,stage:1,stopPrice:137500},...change}),preflight(),feed());
+    const {view}=await load();
+    return [view.plan.rows.map(r=>r.state),view.reach,view.plan.notes.filter(x=>/한 주 값/.test(x))];
+  };
+  const none='사지 않음', all=Array(5).fill(none);
+  assert.deepEqual(await seen(),[['체결',...all.slice(1)],['손절까지 27.6% 남음'],['2차부터는 정한 돈이 한 주 값보다 적어 사지 않습니다.']]);
+  assert.deepEqual(await seen({position:null,capitalCap:1000000}),[all,[],['정한 돈이 한 주 값보다 적어 오늘은 사지 않습니다.']]);
+  const order={side:'buy',stage:2,limit:165200,qty:1,filled:0,state:'accepted'};
+  for(const change of [{capitalCap:7000000},{capitalCap:null},{openOrders:[order]},{openOrders:null},{position:{qty:'x'}}]) {
+    const [states,,notes]=await seen(change);
+    assert.deepEqual([states.includes(none),notes],[false,[]],JSON.stringify(change));
+  }
+  assert.deepEqual(await seen({buyBlocks:['HOLD_ONLY']}).then(([states,,notes])=>[states[1],notes]),['더 사지 않음',[]]);
+  assert.equal((await load(false)).view.plan?.notes.some(x=>/한 주 값/.test(x)),false);
 });
 
 test('nothing to do is said only when every check is known and good',async t=>{
