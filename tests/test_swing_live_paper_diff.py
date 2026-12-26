@@ -275,6 +275,7 @@ def test_share_counts_the_program_and_what_people_did(root):
     assert (result['orders'], result['cancels'], result['otherOrders'], result['hand'], result['percent']) == (1, 1, 0, [], 100)
     assert result['summary'] == '주문 1건을 모두 프로그램이 냈습니다' and result['unseen']
     # Typed approvals, a review and a kill switch of this day count. The scheduled preparation and other days do not.
+    (root/'live'/'2027-01-04').mkdir()
     write(root/'live'/'standing-r5.json', dict(at=f'{DAY}T08:10:00+09:00'))
     write(root/'live'/'standing.json', dict(at='2027-01-04T08:10:00+09:00'))
     write(root/'live'/DAY/'arm-r4.json', dict(at=f'{DAY}T10:48:00+09:00', policy='r4'))
@@ -311,6 +312,11 @@ def test_an_approval_given_ahead_is_a_step_of_the_next_trading_day(root, report)
     # In the order in which they happened.
     write(live/'standing-r7.json', dict(at='2027-01-04T19:30:00+09:00'))
     assert steps(f'{DAY}T08:10:00') == [('19:30', '상시 승인 입력(1월 4일)'), ('08:10', '상시 승인 입력')]
+
+
+def test_the_first_day_of_a_stock_counts_the_approval_typed_before_it(root):
+    write(root/'live'/'standing-r7.json', dict(at='2026-12-26T21:05:00+09:00'))
+    assert share(root, session(), planned(), *order(1), *END)['hand'] == [dict(time='21:05', step='상시 승인 입력(12월 26일)')]
 
 
 def test_orders_of_somebody_else_make_the_share_unknown_not_a_guess(root):

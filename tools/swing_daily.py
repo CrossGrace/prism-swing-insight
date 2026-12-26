@@ -100,8 +100,9 @@ def by_hand(folder, rows, opened):
     """What people did for this day as far as a record shows it: (time, step)."""
     day, found = folder.name, []
     # An approval typed after the last close report, in the evening or on a closed day, is a step of this day.
+    # The first day of a stock has no such report, and everything typed before belongs to it.
     last = max((p for p in folder.parent.glob('20[0-9][0-9]-*') if p.name < day), default=None)
-    after = str((control(last/'daily.json') or {}).get('at') or last.name+'T15:42') if last else day
+    after = str((control(last/'daily.json') or {}).get('at') or last.name+'T15:42') if last else ''
 
     def record(path, name, key='at', since=day):
         data = control(path)
