@@ -57,9 +57,13 @@ export const choices=[
   {id:'R7_75',name:'R7 · 4분의 3',phrase:'R7에 4분의 3만 쓰는 것',todo:'R7을 “계좌의 75%”로 승인합니다. 또는 R7을 승인하고 돈의 4분의 1을 다른 계좌로 옮깁니다.',command:'prism-swing live approve r7 75'},
 ];
 
-// 고르실 수 있는 방식. 1년 평균으로 앞선 것이 맨 앞입니다.
+// 고르실 수 있는 방식. 1년 평균으로 앞선 것이 맨 앞입니다. then: 앞의 승인이 끝난 뒤 한 번 더 입력할 명령
 export const picks=[
   {id:'R6_50',name:'R6 · 절반',todo:'R6을 “계좌의 50%”로 승인합니다. 주가가 200일 평균 위로 올라오기 전에는 사지 않습니다.',command:'prism-swing live approve r6 50'},
+  {id:'R6_TWO',name:'R6 · 두 종목',todo:'OCI홀딩스를 “계좌의 50%”로 승인한 뒤 에스엘도 50%로 승인합니다. 종목마다 200일 평균 위로 올라오기 전에는 사지 않습니다.',
+    command:'prism-swing live approve r6 50',then:'prism-swing live approve r6 50 에스엘'},
+  {id:'R7_TWO',name:'R7 · 두 종목',todo:'OCI홀딩스를 “계좌의 50%”로 승인한 뒤 에스엘도 50%로 승인합니다. 200일 평균을 보지 않으므로 가격이 내려오면 바로 삽니다.',
+    command:'prism-swing live approve r7 50',then:'prism-swing live approve r7 50 에스엘'},
   ...choices,
 ];
 
@@ -124,11 +128,18 @@ function choose(run) {
     (run?.next?' 승인하지 않으시면 '+(run.next==='R5'?'R5가':'지금 방식('+run.next+')이')+' 그대로 이어집니다.':'')};
 }
 
+// run.others: OCI홀딩스 말고 실전으로 승인하신 종목의 이름
+function second(run) {
+  const names=run?.others??[];
+  return names.length?{state:'진행 중',name:'여러 종목을 함께 매매하기',text:'OCI홀딩스와 함께 '+names.join(', ')+'도 승인하셨습니다. 종목마다의 상태는 현황에서 보실 수 있습니다. 누적 손실 한도 -10%는 모든 종목을 합쳐서 셉니다.'}:
+    {state:run?'결정 대기':run===null?'미확인':'확인 중',name:'두 종목을 함께 매매하기',text:'OCI홀딩스와 에스엘에 반씩 나누어 매매하는 기능이 준비되었습니다. 종목마다 직접 승인하셔야 시작합니다. 명령은 ‘고르실 수 있는 방식’에 있습니다.'};
+}
+
 // 지금 하고 있는 일과 다음에 정할 일. state: 진행 중 / 결정 대기 / 개발 필요
 const plans=[
   {state:'진행 중',name:'정책 아홉 개 모의투자',text:'거래일마다 17:48에 같은 가격으로 나란히 돌립니다. AI가 정한 간격과 계산식 간격을 앞으로의 가격으로 견줍니다. 거래가 30건 쌓이기 전에는 판정하지 않습니다.'},
   choose,
-  {state:'진행 중',name:'두 종목을 함께 매매하기',text:'OCI홀딩스와 에스엘에 반씩 나누어 매매하는 기능을 만들고 있습니다. 다 만들고 시험한 뒤, 직접 승인하셔야 시작합니다.'},
+  second,
   {state:'결정 대기',name:'남는 돈에 이자 받게 하기',text:'R7은 가장 많이 샀을 때도 계좌의 74%가 남습니다. 이자를 받는 상품에 두는 방법을 재어 보았습니다. 쓰려면 주문 프로그램을 고치고 새로 승인하셔야 합니다.'},
   {state:'결정 대기',name:'AI의 앞날 예측 시험',text:'준비는 끝났습니다. 시작하면 날마다 AI의 답을 적어 두었다가 실제 가격과 견줍니다.'},
 ];

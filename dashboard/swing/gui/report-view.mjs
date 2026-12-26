@@ -208,17 +208,20 @@ export function renderReport(ui,ticker) {
     signs(box);
     matrix(box,ids,scoreMeasures,of,ranks,(measure,row)=>known(measure.value(row))?measure.show(measure.value(row)):unknown,new Set());
     lead(box,'R6이 덜 잃는 가장 큰 까닭은 거래가 적기 때문입니다. 주가가 200일 평균 아래면 사지 않고 기다립니다.');
+    const [,risk]=scoreMeasures, pairs=['R6','R7'].map(id=>exams.pairs.find(row=>row.id===id && row.parts.join()==='50,50')).filter(row=>known(row?.mean) && known(row.hit));
+    if(pairs.length) lead(box,'두 종목에 50%씩 쓰면 1년 평균과 10%를 잃고 멈출 확률은 '+pairs.map(row=>row.id+'이 '+year.show(row.mean)+'와 '+risk.show(row.hit)).join(', ')+'였습니다. 한 종목에 절반만 쓸 때보다 돈을 두 배 넣은 값입니다. 나누면 덜 흔들릴 뿐 더 벌지는 않았습니다.');
     add(box,'small',report.swing.now[0].name+'처럼 1년 내내 크게 흔들려 온 종목을 계산식 간격으로, 한 주 값을 계좌의 '+report.choices.lot+'%로 놓고 살 수 있는 주식 수만큼 사고판 값입니다.');
   }
   {
     const box=add(pick,'div',null,'rp-question');
     add(box,'h3','하실 일');
     const list=add(box,'ul',null,'rp-todo');
-    for(const {id,todo,command} of picks) {
+    for(const {id,todo,command,then} of picks) {
       const item=add(list,'li');
       title(item,'b',id);
       add(item,'span',todo);
       add(item,'code',command);
+      if(then) add(item,'code',then);
     }
     add(box,'small','명령은 이 PC의 Ubuntu 창에 입력합니다. 화면에 나온 문구를 직접 입력하셔야 승인됩니다. 이 화면에서는 승인할 수 없습니다.');
     say('approvedNow',add(box,'p'),run=>run?.next && '지금 승인된 방식은 '+run.next+'입니다. 그대로 쓰시려면 다시 승인하지 않으셔도 됩니다. 비중을 새로 정하실 때는 다시 승인하셔야 합니다.');
@@ -502,7 +505,10 @@ export function renderReport(ui,ticker) {
     approved=run;
     for(const fill of told.values()) fill(run);
   };
-  const load=selectionLoader(data=>settle(livePolicy(data.live?.run)),()=>settle(null));
+  const load=selectionLoader(({live})=>{
+    const now=livePolicy(live?.run);
+    settle(now && {...now,others:(live.others??[]).filter(row=>livePolicy(row.run)?.next).map(row=>row.name)});
+  },()=>settle(null));
   const ask=()=>{ if(!document.hidden) load({view:'live-status'}); };
   const timer=setInterval(ask,60000);
   timer.unref?.();
