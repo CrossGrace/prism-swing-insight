@@ -265,6 +265,19 @@ def test_the_archive_takes_over_only_the_last_correction_of_a_day(calendars, tmp
     assert calendars.follow() == 'CORRECTED' and same(calendars) and len(calendars.history()) == 2
 
 
+def test_the_archive_takes_over_closed_days_that_came_with_an_extension(calendars, monkeypatch):
+    """A holiday that is declared long before is closed in the page that extends the watch calendar. No correction follows."""
+    monkeypatch.setattr(watch_calendar, 'HOURS_THROUGH', '2027-01-20')
+    calendars.put(page('2027-01-05', 20, {'2027-01-13', '2027-01-18', '2027-01-22'}))
+    calendars.put('2027-01-18', True)
+    assert calendars.watch().cal.last == '2027-01-20'
+    assert calendars.follow() == 'CORRECTED' and calendars.follow() == 'PRESENT' and same(calendars)
+    after = calendars.archive().cal
+    assert not after.session('2027-01-13') and after.session('2027-01-18') and after.session('2027-01-22')
+    (_, _, proof), = calendars.history()
+    assert [(p['rows']['date'], p['rows']['opened']) for p in proof] == [('2027-01-13', False)]
+
+
 def test_the_archive_refuses_a_correction_that_its_own_bars_deny(calendars):
     calendars.put(DAY, False)
     store = calendars.archive()
