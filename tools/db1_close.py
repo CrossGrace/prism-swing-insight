@@ -1,5 +1,6 @@
 """Local-only append of one missing OCI daily receipt after the KRX auction."""
 import argparse
+from datetime import date
 from functools import cache
 from hashlib import sha256
 from io import BytesIO
@@ -272,18 +273,24 @@ def _leads(parent, page, target):
 
 
 def correct_calendar(store, watch, directory, apply):
-    """Take over the days that the watch calendar corrected. The archive has its own calendar, which reaches further."""
+    """Take over the days that the watch calendar has otherwise. The archive's own calendar reaches further."""
     _calendar_scope(store, watch)
     with watch.read() as db:
         check(db.execute('SELECT revision FROM db1_config').fetchone()[0] == watch.rev, 'DRIFT')
         pages = [(rev, received, decode(page)) for rev, received, page in db.execute(
             'SELECT * FROM watch_calendar ORDER BY received')] if db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='watch_calendar'").fetchone() else []
-    last = {page['date']: (rev, received, page) for rev, received, page in pages if isinstance(page, dict)}
+    last = {}
+    for rev, received, page in pages:
+        # A day that was closed long before is no correction. It comes with the page that extended the watch calendar.
+        for row in [page] if isinstance(page, dict) else [
+                dict(date=date.fromisoformat(r['bass_dt']).isoformat(), opened=r['opnd_yn'] == 'Y',
+                     first=received, after=rev) for r in page]:
+            last[row['date']] = rev, received, row
     cfg = dict(store.config, watch_prices=1)
     proof = []
     for day, (rev, received, page) in last.items():
-        if not store.cal.covers(day) or bool(store.cal.session(day)) == page['opened']:
+        if not (store.cal.covers(day) and watch.cal.covers(day)) or bool(store.cal.session(day)) == page['opened']:
             continue
         check(stamp(received) == received <= store.clock()
               and bool(watch.cal.session(day)) == page['opened'], 'CALENDAR_PAGE')
