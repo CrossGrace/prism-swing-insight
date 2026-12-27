@@ -651,7 +651,9 @@ class Executor:
         lv = self.levels(s) if s.position and s.position.get('r5', {}).get('policy') == R7 else {}
         return [key for key, on in dict(
             UNTRACKED_FILES=os.environ.get('PRISM_SWING_UNTRACKED') == '1',
-            DECISION=not self.valid_decision(), DAY_LOSS='DAY' in s.hits, TOTAL_LOSS='TOTAL' in s.hits,
+            # A plan that says not to buy, or a warning of the other morning session, is named like a missing plan.
+            DECISION=not self.valid_decision() or self.policy in MORNING and not self.row['allow'],
+            DAY_LOSS='DAY' in s.hits, TOTAL_LOSS='TOTAL' in s.hits,
             EXECUTOR_ERROR='ERROR' in s.hits, REVIEWED='REVIEWED' in s.hits, REBASED='REBASED' in s.hits,
             DATE=self.day in s.session['noBuyDates'], EXITED=s.exited, BUY_REJECTED=self.rejected(BUY),
             FOREIGN_ORDER=self.foreign, MA200=s.session.get('aboveAverage') is False,

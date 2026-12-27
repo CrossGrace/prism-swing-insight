@@ -9,9 +9,10 @@ import pytest
 
 from mi_service.store import encode
 from tests.test_swing_live_many import PRIOR, below, two, world  # noqa: F401
+from tests.test_swing_live_r5 import write_plan
 from tools import (selected_paper, swing_alert as alert, swing_daily, swing_events, swing_feed_state as feed_state,
-                   swing_live_executor as live, swing_live_kis as kis, swing_live_many as many, swing_live_symbols as symbols,
-                   swing_paper_diff, swing_preflight, swing_session as jobs, watch_prices)
+                   swing_live_executor as live, swing_live_kis as kis, swing_live_many as many, swing_live_r5,
+                   swing_live_symbols as symbols, swing_paper_diff, swing_preflight, swing_session as jobs, watch_prices)
 from tools.status_mcp.monitor import BLOCKS
 from tools.swing_live_ledger import Ledger, control
 from tools.swing_live_policy import engine
@@ -376,6 +377,7 @@ def test_the_morning_message_of_r6_says_that_it_does_not_buy_below_the_average(d
     desk.join(SL)
     monkeypatch.setattr(swing_preflight, 'decision', lambda at, root: 'GO')
     monkeypatch.setattr(alert, 'executor', lambda *_: {})
+    monkeypatch.setattr(alert, 'declined', lambda *_: False)
     go, low = '[장전 판정] 실행 가능. 모든 점검을 통과했습니다.', ('[장전 판정] 모든 점검을 통과했습니다. 전 거래일 종가가 200일 평균보다 높지 않아 '
                                                  '오늘은 새로 사지 않고 가진 주식만 관리합니다.')
     for ticker, policy in ((OCI, 'r6'), (SL, 'r5')):
@@ -402,12 +404,58 @@ def test_the_morning_message_of_r6_says_that_it_does_not_buy_below_the_average(d
     (None, '08:54:05', '실행 가능'), (['MA200'], '08:54:05', '높지 않아')])
 def test_the_morning_message_of_r6_waits_only_a_few_minutes(desk, monkeypatch, blocks, clock, expected):
     monkeypatch.setattr(swing_preflight, 'decision', lambda at, root: 'GO')
+    monkeypatch.setattr(alert, 'declined', lambda *_: False)
     live.save(desk.root/DAY/'preflight.json', dict(date=DAY, at=DAY+'T08:46:05+09:00', decision='GO', checks=[]))
     live.save(desk.root/DAY/'arm.json', dict(policy='r6'))
     if blocks:
         desk.status(OCI, at(clock), buyBlocks=blocks)
     found = alert.decision(at(clock), False)
     assert expected in found['preflight'] if expected else found == {}
+
+
+@pytest.mark.parametrize('policy', ['r5', 'r6', 'r7'])
+def test_the_morning_message_says_that_the_ai_holds_back_the_buys(desk, monkeypatch, tmp_path, policy):
+    """The plan itself or the later warning of the other session. The other stock keeps its own answers."""
+    desk.join(SL)
+    monkeypatch.setattr(swing_live_r5, 'HOME', tmp_path/'r5')
+    monkeypatch.setattr(swing_preflight, 'decision', lambda at, root: 'GO')
+    monkeypatch.setattr(alert, 'executor', lambda *_: {})
+    monkeypatch.setattr(alert, 'below_average', lambda *_: False)
+    said, asked = {}, []
+
+    def opinion(home, ticker, day, now):
+        asked.append((home, ticker, day))
+        return said.get(ticker) and dict(answer=said[ticker])
+    monkeypatch.setattr(selected_paper, 'opinion', opinion)
+    for ticker in (OCI, SL):
+        live.save(desk.folder(ticker)/DAY/'preflight.json', dict(date=DAY, at=DAY+'T08:46:05+09:00', decision='GO', checks=[]))
+        live.save(desk.folder(ticker)/DAY/'arm.json', dict(policy=policy))
+    live.save(swing_live_r5.path(SL, DAY), write_plan(DAY, ticker=SL, veto=True))
+    write_plan(DAY, status='WAIT')
+    go = '[장전 판정] 실행 가능. 모든 점검을 통과했습니다.'
+    no = '[장전 판정] 모든 점검을 통과했습니다. AI가 오늘은 사지 말라고 답해 새로 사지 않고 가진 주식만 관리합니다.'
+    lost = '[장전 판정] 모든 점검을 통과했습니다. 아침에 받은 AI의 답을 읽지 못해 새로 사지 않고 가진 주식만 관리합니다.'
+
+    def told(clock):
+        return [line for text in desk.look(at(clock)) for line in text.split('\n')[1:]]
+    assert told('08:47:00') == ['[OCI홀딩스] '+no, '[에스엘] '+go] and asked == [(selected_paper.HOME, SL, DAY)]
+    for answer in (dict(action='ALLOW', risk='MEDIUM'), dict(action='WAIT', risk='MEDIUM')):
+        said[SL] = answer
+        assert told('08:48:00') == []           # only a warning holds the buys back
+    said[SL] = dict(action='ALLOW', risk='HIGH')        # came after the first message
+    assert told('08:49:00') == ['[에스엘] '+no]
+    said[SL] = dict(action='AVOID', risk='LOW')
+    assert told('08:50:00') == told('09:00:00') == told('15:00:00') == []
+    swing_live_r5.path(OCI, DAY).write_text('{')
+    assert told('15:01:00') == ['[OCI홀딩스] '+lost]
+
+
+def test_an_answer_that_no_rule_asks_for_is_not_read(desk, monkeypatch):
+    """R4 has a decision of its own, and a day without the approval of the day has no rule at all."""
+    monkeypatch.setattr(swing_live_r5, 'decision', lambda *_: pytest.fail('asked'))
+    assert alert.declined(at('08:47:00')) is False
+    live.save(desk.root/DAY/'arm.json', dict(policy='r4'))
+    assert alert.declined(at('08:47:00')) is False
 
 
 def test_a_new_or_ended_approval_is_no_failed_check_of_its_stock(desk, monkeypatch):

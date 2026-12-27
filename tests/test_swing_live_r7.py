@@ -96,6 +96,28 @@ def test_the_fixed_money_and_five_buys(account):
     assert [o.reason for o in sales(ex)] == ['STOP'] and not ex.s.qty and ex.s.exited
 
 
+@pytest.mark.parametrize('held', [False, True])
+@pytest.mark.parametrize('said', ['nothing', 'the plan', 'the other session'])
+def test_the_status_names_the_ai_that_holds_back_the_buys(account, monkeypatch, said, held):
+    """The pages and the phone read this reason. Before, the day looked like one on which orders could go out."""
+    def answers():
+        return dict(status='WAIT' if said == 'the plan' else 'ALLOW', veto=True)
+    warned = dict(answer=dict(action='AVOID', risk='HIGH')) if said == 'the other session' else None
+    if held:
+        ex = account.morning(approve='r7')
+        account.market.tick(ex, FIRST)
+        account.close(ex, FIRST)
+    monkeypatch.setattr(r5.selected_paper, 'opinion', lambda *_: warned)
+    ex = account.morning(session(2) if held else DAY, 178800 if held else 182600, approve='r7', **answers())
+    status = control(ex.folder/'status.json')
+    assert status['buyBlocks'] == ([] if said == 'nothing' else ['DECISION']) and bool(ex.s.qty) == held
+    assert bool(ex.s.open(BUY)) == ex.authorized(BUY) == (said == 'nothing')
+    # The sixth price still sells what is held.
+    account.market.tick(ex, SIXTH-100)
+    account.market.tick(ex, SIXTH-100)
+    assert bool(sales(ex)) == (held or said == 'nothing') and not ex.s.qty
+
+
 def test_the_money_follows_the_marked_equity_and_the_cash(account):
     ex = on(account, 2, 178800)
     equity, unit = ex.s.session['cash']+ex.s.qty*178800, 1+ex.s.session['fee']+ex.s.session['slip']
