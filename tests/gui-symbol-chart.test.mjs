@@ -814,6 +814,9 @@ test('paper offers R7 and R6, and a look back is never shown as a result',async 
   assert.equal(p.find(e=>'data-side' in e.attrs).length,0);
   p.button('S1 · 대표 +1.00%').onclick();
   assert.match(p.text(),/수익률 +\+1\.00%/);
+  // A number that nobody knows is not a record that has yet to begin.
+  const unknown=await open(t,'paper',{'symbol-chart':{...answer,lab:[labItem('R7F','range',labBook('forward',null))]}});
+  assert.ok(unknown.button('R7 · 계산식 간격 미확인'));
   const broken=await open(t,'paper',{'symbol-chart':{...answer,lab:null}});
   assert.match(broken.text(),/R6와 R7의 모의 기록을 읽지 못했습니다/);
 });

@@ -446,15 +446,15 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
     const tested=run?null:body.lab?.find(r=>r.id===my.policy);
     const row=run || tested?null:alone??items.find(r=>r.policy===main)??items[0], whole=joined && !run && !tested && !alone;
     account=run?runAccount(run,ticker):tested?labAccount(tested):row?bookAccount(whole?line:paperLine({policy:row.policy,items:[row]}),ticker):null;
-    const choice=(policy,name,net,on)=>{
+    const choice=(policy,name,net,on,waiting)=>{
       const b=pressed(button(picker,'',()=>choosePaper(policy,null)),on);
       add(b,'b',name);
-      if(!on) add(b,'span',net===null?'기록 대기':signed(net),tone(net));
+      if(!on) add(b,'span',waiting?'기록 대기':signed(net),waiting?'':tone(net));
     };
     if(joined) choice(null,'이어서 '+lineName(line.policies),line.net,whole);
     for(const item of items) choice(item.policy,item.policy.toUpperCase()+(joined?'만':'')+(item.policy===main?' · 대표':''),item.book.net,item===row && !whole);
     // A look back is never shown as the result of a policy.
-    for(const item of body.lab??[]) choice(item.id,labName(item),item.book?.phase==='forward'?item.book.total.net:null,item===tested);
+    for(const item of body.lab??[]) choice(item.id,labName(item),item.book?.total.net,item===tested,item.book?.phase!=='forward');
     if(body.lab===null) add(panel,'p','R6와 R7의 모의 기록을 읽지 못했습니다.','sym-warning');
     past(items.length || body.lab?.length);
     if(tested && !tested.book) {
