@@ -24,7 +24,7 @@ const hhmm=time=>/^\d{6}$/.test(time??'')?time.slice(0,2)+':'+time.slice(2,4):nu
 // What the reader chose stays while the page is open: zoom per symbol, indicators for all of them.
 const memory=new Map(), answers=new Map(), indicators=chartView().shown;
 const remembered=ticker=>{
-  if(!memory.has(ticker)) memory.set(ticker,{chart:{...chartView(),shown:indicators},policy:null,run:null,trade:null,day:null,past:false,entry:null});
+  if(!memory.has(ticker)) memory.set(ticker,{chart:{...chartView(),shown:indicators},policy:null,period:null,run:null,trade:null,day:null,past:false,entry:null});
   return memory.get(ticker);
 };
 
@@ -81,18 +81,18 @@ function runAccount(run,ticker) {
 
 // R6 and R7 of the policy lab. A program calculates them once a day after the close, each with an account of its own.
 const labName=({id,distances})=>id.slice(0,2)+' · '+(distances==='ai'?'AI 간격':'계산식 간격');
-function labAccount(item) {
-  const {book:b,distances,weights,ma200}=item, past=b?.phase==='lookback', name=labName(item);
+function labAccount(item,period) {
+  const {distances,weights,ma200}=item, past=period==='lookback', b=item[period], name=labName(item);
   const how=(distances==='ai'?'매수 간격은 아침마다 AI가 정한 값':'매수 간격은 AI가 정한 값이 아니라 최근 하루 변동폭으로 계산한 값')+'입니다.'+
     ' 다섯 번까지 나누어 사고'+(weights?'(계좌의 '+weights.join('·')+'%)':'')+', 여섯 번째 가격에 닿으면 모두 팝니다.'+
     (ma200?' 전날 종가가 200일 평균 아래면 새로 사지 않습니다.':'')+
     ' 하루 한 번 장 마감 뒤에 계산하므로 장중에는 바뀌지 않습니다.';
   if(!b) return {name,how};
   const fills=b.fills.map(f=>({...f,time:clock(f.minute)})), trips=roundTrips(fills), {days,total}=b;
-  return {name:name+(past?' | 되돌려 본 참고 값':''),how,past,start:days[0].date,end:days.at(-1).date,fills,trips,
+  return {name:name+(past?' | 지난 기간 모의':' | 이어 가는 모의'),how,past,start:days[0].date,end:days.at(-1).date,fills,trips,
     stats:Number.isSafeInteger(total.count)?total:null,days:[],net:total.net,run:{net:total.net,drawdown:total.drawdown,fills,held:b.shares},
     curve:days.map(d=>({date:d.date,value:d.net})),hold:holdReturn(days),notes:b.idle?['아침 계획이나 변동폭 자료가 없어 새로 사지 않은 날이 '+b.idle+'일 있습니다.']:[],
-    average:trips?.[0]?.average??null,splits:[{date:days[0].date,text:item.id.slice(0,2)+(past?' 되돌려 본 기간':' 모의 시작')}],
+    average:trips?.[0]?.average??null,splits:[{date:days[0].date,text:item.id.slice(0,2)+(past?' 지난 기간 모의':' 모의 시작')}],
     lead:'가상 자금 1,000만 원으로 계산합니다. '+how};
 }
 
@@ -431,8 +431,8 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
   }
 
   // ---- 모의투자 ----
-  function choosePaper(policy,run) {
-    Object.assign(my,{policy,run,trade:null,day:null});
+  function choosePaper(policy,run,period=null) {
+    Object.assign(my,{policy,run,period,trade:null,day:null});
     draw();
     // A saved replay fills the chart exactly, so its return line covers the same days.
     if(account) chart.show(account.start,account.end,run || account.past?0:20);
@@ -444,23 +444,27 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
     // The representative policy follows on from the earlier ones unless the reader picks one policy alone.
     const line=paperLine(body.paper), joined=line?.runs.length>1, alone=items.find(r=>r.policy===my.policy);
     const tested=run?null:body.lab?.find(r=>r.id===my.policy);
+    // The days after the registration come first as soon as there are any. The look back stays one press away.
+    const period=tested && (tested[my.period]?my.period:tested.forward || !tested.lookback?'forward':'lookback');
     const row=run || tested?null:alone??items.find(r=>r.policy===main)??items[0], whole=joined && !run && !tested && !alone;
-    account=run?runAccount(run,ticker):tested?labAccount(tested):row?bookAccount(whole?line:paperLine({policy:row.policy,items:[row]}),ticker):null;
-    const choice=(policy,name,net,on,waiting)=>{
+    account=run?runAccount(run,ticker):tested?labAccount(tested,period):row?bookAccount(whole?line:paperLine({policy:row.policy,items:[row]}),ticker):null;
+    const choice=(policy,name,net,on,state='')=>{
       const b=pressed(button(picker,'',()=>choosePaper(policy,null)),on);
       add(b,'b',name);
-      if(!on) add(b,'span',waiting?'기록 대기':signed(net),waiting?'':tone(net));
+      if(!on) add(b,'span',state==='기록 대기'?state:state+signed(net),state==='기록 대기'?'':tone(net));
     };
     if(joined) choice(null,'이어서 '+lineName(line.policies),line.net,whole);
     for(const item of items) choice(item.policy,item.policy.toUpperCase()+(joined?'만':'')+(item.policy===main?' · 대표':''),item.book.net,item===row && !whole);
-    // A look back is never shown as the result of a policy.
-    for(const item of body.lab??[]) choice(item.id,labName(item),item.book?.total.net,item===tested,item.book?.phase!=='forward');
+    // The number of a look back always says so.
+    for(const item of body.lab??[]) choice(item.id,labName(item),(item.forward??item.lookback)?.total.net,item===tested,item.forward?'':item.lookback?'지난 기간 ':'기록 대기');
     if(body.lab===null) add(panel,'p','R6와 R7의 모의 기록을 읽지 못했습니다.','sym-warning');
     past(items.length || body.lab?.length);
-    if(tested && !tested.book) {
+    if(tested && !tested[period]) {
       chart.update({fills:[],levels:[],splits:[],trade:null});
       add(panel,'h3',account.name);
-      add(panel,'p','아직 기록이 없습니다. 등록한 뒤 첫 거래일의 저녁(17:48)부터 날마다 쌓입니다. 지난 날에는 AI가 이 방식으로 정한 계획이 없어 되돌려 보지 않습니다.','sym-state');
+      add(panel,'p','아직 기록이 없습니다. 등록한 뒤 첫 거래일의 저녁(17:48)부터 날마다 쌓입니다.'+(tested.distances==='ai'?' 지난 날에는 AI가 정해 둔 간격이 없어 매수와 매도 위치를 그릴 수 없습니다.':''),'sym-state');
+      const formula=body.lab.find(r=>r.id===tested.id.slice(0,2)+'F' && r.lookback);
+      if(formula) button(panel,labName(formula)+'으로 지난 매매 보기',()=>choosePaper(formula.id,null,'lookback'));
       add(panel,'small',account.how);
       account=null;
       return;
@@ -475,7 +479,12 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
       levels:account.average?[{name:'모의 평균가',price:account.average,color:'#1c2924',strong:true}]:[]});
     add(panel,'h3',account.name);
     if(row) state(row);
-    if(account.past) add(panel,'p','모의투자 성적이 아닙니다. 등록하기 전 기간의 가격에 규칙을 다시 적용한 참고 값입니다. 등록한 뒤 첫 거래일의 저녁(17:48)부터 새 계좌로 기록합니다.','sym-warning');
+    if(tested?.lookback && tested.forward) {
+      const periods=group(panel,'sym-picker','모의 기간');
+      for(const [key,name] of [['forward','이어 가는 모의'],['lookback','지난 기간 모의']]) pressed(button(periods,name,()=>choosePaper(tested.id,null,key)),key===period);
+    }
+    if(account.past) add(panel,'p','지난 가격에서 날마다 그날 아침까지의 자료만 보고 사고판 것으로 계산했습니다. 규칙은 그 뒤에 정했으므로 참고 값입니다.'+
+      (tested.forward?'':' 규칙을 등록한 뒤의 기록은 첫 거래일의 저녁(17:48)부터 새 계좌로 쌓입니다.'),'sym-warning');
     else if(tested) add(panel,'p','마감 평가 · '+short(account.end)+' 장 마감까지','sym-state');
     if(whole) add(panel,'p',account.runs.map(r=>short(r.from)+'부터 '+(r.policy===main?'':short(r.to)+'까지 ')+r.policy.toUpperCase()).join(', ')+
       ' 기록입니다. 바꿀 때 보유한 주식이 없어 평가금을 그대로 이어 계산했습니다.');

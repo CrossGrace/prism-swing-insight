@@ -774,17 +774,19 @@ async function labStore(state,policies,days) {
   db.close();
 }
 
-test('R7 and R6 come from the lab store: forward days first, the newest revision, no AI look back',async t=>{
+test('R7 and R6 come from the lab store: both periods apart, the newest revision, no AI look back',async t=>{
   const {state,ask}=await setup(t), sold={minute:600,side:'sell',price:900,qty:2,cost:3,reason:'STOP'}, bought={minute:545,side:'buy',price:1000,qty:2,cost:1};
   assert.deepEqual((await ask({ticker:'005930'})).body.lab,[]);                       // no store yet
   await labStore(state,[['R5F',{distances:'range'}],['R6F',{distances:'range',ma200:true,weights:[10,10]}],['R7F',{distances:'range',weights:[14,3]}],['R7A',{distances:'ai',weights:[14,3]}]],[
     ['R7F',dayOf(1),1,'lookback',[bought],-9],['R7F',dayOf(2),1,'forward',[],7],['R7F',dayOf(2),2,'forward',[bought],1,{shares:2}],['R7F',dayOf(3),1,'forward',[sold],-2],
     ['R6F',dayOf(1),1,'lookback',[],-5,{reason:'NO_RANGE'}],['R7A',dayOf(1),1,'lookback',[],0,{reason:'NO_PLAN'}],['R5F',dayOf(1),1,'lookback',[],3]]);
   const {lab}=(await ask({ticker:'005930'})).body;
-  assert.deepEqual(lab.map(r=>[r.id,r.distances,r.ma200,r.book?.phase??null]),[['R7A','ai',false,null],['R7F','range',false,'forward'],['R6F','range',true,'lookback']]);
-  assert.deepEqual(lab[1].book.days,[{date:dayOf(2),close:1000,net:1},{date:dayOf(3),close:1000,net:-2}]);
-  assert.deepEqual(lab[1].book.fills,[{date:dayOf(2),...bought},{date:dayOf(3),...sold}]);
-  assert.equal(lab[2].book.idle,1);
+  assert.deepEqual(lab.map(r=>[r.id,r.distances,r.ma200,r.lookback?.total.net??null,r.forward?.total.net??null]),
+    [['R7F','range',false,-9,-2],['R7A','ai',false,null,null],['R6F','range',true,-5,null]]);
+  assert.deepEqual(lab[0].lookback.fills,[{date:dayOf(1),...bought}]);
+  assert.deepEqual(lab[0].forward.days,[{date:dayOf(2),close:1000,net:1},{date:dayOf(3),close:1000,net:-2}]);
+  assert.deepEqual(lab[0].forward.fills,[{date:dayOf(2),...bought},{date:dayOf(3),...sold}]);
+  assert.equal(lab[2].lookback.idle,1);
   assert.deepEqual((await ask({ticker:'010060'})).body.lab,[]);
   await writeFile(join(state,'prism-swing-policy/policy.sqlite3'),'damaged');
   const broken=(await ask({ticker:'005930'})).body;
@@ -792,31 +794,49 @@ test('R7 and R6 come from the lab store: forward days first, the newest revision
   assert.ok(broken.missing.some(m=>m.part==='lab' && m.reason==='UNREADABLE'));
 });
 
-const labItem=(id,distances,book,over)=>({id,distances,weights:[14,3,3,3,3],ma200:false,book,...over});
-const labBook=(phase,net)=>({phase,shares:0,idle:0,total:total(net,{days:2,drawdown:3,count:1,losses:1,winRate:0,avgLoss:-10.5}),
-  days:[{date:dayOf(290),close:1000,net:-1},{date:dayOf(291),close:900,net}],
-  fills:[{date:dayOf(290),minute:600,side:'buy',price:1000,qty:10,cost:10},{date:dayOf(291),minute:601,side:'sell',price:900,qty:10,cost:10,reason:'STOP'}]});
-test('paper offers R7 and R6, and a look back is never shown as a result',async t=>{
-  const lab=[labItem('R7A','ai',null),labItem('R7F','range',labBook('forward',-2)),labItem('R6F','range',labBook('lookback',-4),{weights:null,ma200:true})];
+const labItem=(id,distances,lookback,forward,over)=>({id,distances,weights:[14,3,3,3,3],ma200:false,lookback,forward,...over});
+const labBook=(net,from=290)=>({shares:0,idle:0,total:total(net,{days:2,drawdown:3,count:1,losses:1,winRate:0,avgLoss:-10.5}),
+  days:[{date:dayOf(from),close:1000,net:-1},{date:dayOf(from+1),close:900,net}],
+  fills:[{date:dayOf(from),minute:600,side:'buy',price:1000,qty:10,cost:10},{date:dayOf(from+1),minute:601,side:'sell',price:900,qty:10,cost:10,reason:'STOP'}]});
+test('paper offers the past trades of R7 and R6 and says that they are the past',async t=>{
+  const lab=[labItem('R7F','range',labBook(-2)),labItem('R7A','ai',null),labItem('R6F','range',labBook(-4),null,{weights:null,ma200:true})];
   const p=await open(t,'paper',{'symbol-chart':{...answer,lab}});
   const picks=()=>p.find(e=>e.className==='sym-picker')[0].children.map(e=>[e.textContent.trim().replace(/ +/g,' '),e.attrs['aria-pressed']]);
-  assert.deepEqual(picks(),[['S1 · 대표','true'],['R4 -3.00%','false'],['R7 · AI 간격 기록 대기','false'],['R7 · 계산식 간격 -2.00%','false'],['R6 · 계산식 간격 기록 대기','false']]);
-  p.button('R7 · 계산식 간격 -2.00%').onclick();
-  assert.match(p.text(),/마감 평가.*수익률 +-2\.00%.*최대 낙폭 +3\.00%.*승률 +0\.00%.*1건 중 0건.*평균 이익 +없음.*평균 손실 +-10\.50%/s);
-  assert.match(p.text(),/계좌의 14·3·3·3·3%.*장중에는 바뀌지 않습니다.*손절/s);
-  assert.doesNotMatch(p.text(),/참고 값/);
-  assert.deepEqual(p.find(e=>'data-side' in e.attrs).map(e=>e.attrs['data-side']).sort(),['buy','sell']);
-  p.button('R6 · 계산식 간격 기록 대기').onclick();
-  assert.match(p.text(),/R6 · 계산식 간격 \| 되돌려 본 참고 값.*모의투자 성적이 아닙니다.*200일 평균 아래면/s);
+  assert.deepEqual(picks(),[['S1 · 대표','true'],['R4 -3.00%','false'],['R7 · 계산식 간격 지난 기간 -2.00%','false'],['R7 · AI 간격 기록 대기','false'],['R6 · 계산식 간격 지난 기간 -4.00%','false']]);
   p.button('R7 · AI 간격 기록 대기').onclick();
   assert.match(p.text(),/아직 기록이 없습니다.*AI가 정한 값입니다/s);
   assert.doesNotMatch(p.text(),/수익률|0\.00%|거래 목록/);
   assert.equal(p.find(e=>'data-side' in e.attrs).length,0);
+  p.button('R7 · 계산식 간격으로 지난 매매 보기').onclick();
+  assert.match(p.text(),/R7 · 계산식 간격 \| 지난 기간 모의.*참고 값입니다.*수익률 +-2\.00%.*최대 낙폭 +3\.00%.*승률 +0\.00%.*1건 중 0건.*평균 이익 +없음.*평균 손실 +-10\.50%/s);
+  assert.match(p.text(),/계좌의 14·3·3·3·3%.*장중에는 바뀌지 않습니다.*손절/s);
+  assert.deepEqual(p.find(e=>'data-side' in e.attrs).map(e=>e.attrs['data-side']).sort(),['buy','sell']);
+  assert.equal(p.button('이어 가는 모의'),undefined);
+  p.button('R6 · 계산식 간격 지난 기간 -4.00%').onclick();
+  assert.match(p.text(),/R6 · 계산식 간격 \| 지난 기간 모의.*200일 평균 아래면/s);
   p.button('S1 · 대표 +1.00%').onclick();
   assert.match(p.text(),/수익률 +\+1\.00%/);
   // A number that nobody knows is not a record that has yet to begin.
-  const unknown=await open(t,'paper',{'symbol-chart':{...answer,lab:[labItem('R7F','range',labBook('forward',null))]}});
+  const unknown=await open(t,'paper',{'symbol-chart':{...answer,lab:[labItem('R7F','range',null,labBook(null))]}});
   assert.ok(unknown.button('R7 · 계산식 간격 미확인'));
   const broken=await open(t,'paper',{'symbol-chart':{...answer,lab:null}});
   assert.match(broken.text(),/R6와 R7의 모의 기록을 읽지 못했습니다/);
+});
+
+test('the record after the registration comes first and the past trades stay one press away',async t=>{
+  const p=await open(t,'paper',{'symbol-chart':{...answer,lab:[labItem('R7F','range',labBook(-2),labBook(1.5,295)),labItem('R7A','ai',null,labBook(.5,295))]}});
+  const marks=()=>p.find(e=>e.attrs['data-split']).map(e=>e.attrs['data-split']);
+  p.button('R7 · 계산식 간격 +1.50%').onclick();
+  assert.match(p.text(),/이어 가는 모의.*마감 평가.*수익률 +\+1\.50%/s);
+  assert.doesNotMatch(p.text(),/참고 값/);
+  assert.deepEqual(marks(),[dayOf(295)]);
+  p.button('지난 기간 모의').onclick();
+  assert.match(p.text(),/참고 값입니다.*수익률 +-2\.00%/s);
+  assert.deepEqual(marks(),[dayOf(290)]);
+  assert.equal(p.button('지난 기간 모의').attrs['aria-pressed'],'true');
+  p.button('이어 가는 모의').onclick();
+  assert.match(p.text(),/수익률 +\+1\.50%/);
+  p.button('R7 · AI 간격 +0.50%').onclick();
+  assert.match(p.text(),/수익률 +\+0\.50%/);
+  assert.equal(p.button('지난 기간 모의'),undefined);
 });
