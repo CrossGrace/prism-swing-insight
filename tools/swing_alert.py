@@ -36,6 +36,7 @@ STALE = timedelta(minutes=5)
 DECIDES = timedelta(minutes=8)      # From the check before the open until the executor knows whether R6 may buy.
 RECONCILE_DELAY = timedelta(minutes=2)
 ORDERED = timedelta(minutes=2)      # After the open the first buys are surely sent, also after a hold of ten seconds.
+NO_ORDER = timedelta(minutes=10)     # After the open. Until then a stock without its first order is waited for.
 RESULT = timedelta(minutes=15)      # after the close
 LATEST = timedelta(minutes=31)      # After the close. The executor tries for thirty minutes to end its day properly.
 SETTLED = timedelta(minutes=3)     # After the close the executor's final check, two minutes later, is surely on record.
@@ -636,6 +637,31 @@ def ordered(at, cfg):
     return (text if buys else '보유 중')+(f" · 손절 {percent(stop/state.session['priorClose']-1)}" if stop else '')
 
 
+def unordered(at, opened, cfg):
+    """Why a stock that may buy today has no order, so that silence never hides a fault. None: nothing to say. False: wait."""
+    from tools.swing_live_ledger import State, apply
+    from tools.swing_live_r6 import SIXTH
+    from tools.swing_preflight import decision as verified
+    root, state = folder_of(cfg), State()
+    for e in traded(at, cfg):
+        apply(state, e)
+    # Shares, a sale, a halt, a reached limit and a day on which nothing is bought anyway have their own messages.
+    if (state.qty or state.exited or state.halt or state.ended or state.hits
+            or at.date().isoformat() in no_buy_days(cfg.ticker if cfg else h.OCI)
+            or verified(at, root) != 'GO' or declined(at, cfg) is not False or below_average(root, at)):
+        return None
+    if state.plan and not state.plan['buys']:
+        return '정한 돈이 한 주 값보다 적어 오늘은 사지 않습니다.'
+    if state.signal == 0 and state.session['policy'] in SIXTH:
+        return '가격이 이미 모두 파는 가격에 닿아 오늘은 사지 않습니다.'
+    if at < opened+NO_ORDER:
+        return False
+    if executor(at, True, cfg):
+        return None         # told as a fault
+    return ('매수 주문이 접수되지 않았습니다. 증권사 앱의 오늘 주문 내역과 대시보드의 현황을 확인하십시오.' if state.orders else
+            '아직 매수 주문이 없습니다. 대시보드의 현황을 확인하십시오.')
+
+
 def bought(orders):
     """The stages of which shares were bought today. The last order of a stage tells whether it is complete."""
     stages = {}
@@ -733,7 +759,10 @@ def daily(at, session, cfgs, sender=None):
     if os.environ.get('PRISM_SWING_DAILY', '').strip().lower() == 'off':
         return True
     if opened+ORDERED <= at < closed:       # after the close no order rests any more
-        key, word, tell = 'day.orders', '주문', ordered
+        key, word = 'day.orders', '주문'
+
+        def tell(at, cfg):
+            return ordered(at, cfg) or unordered(at, opened, cfg)
     elif at >= closed+RESULT:
         key, word, tell = 'day.close', '마감', lambda at, cfg: closing(at, closed, cfg)
     else:
@@ -758,7 +787,9 @@ def daily(at, session, cfgs, sender=None):
     if not lines:
         return True
     if word == '주문':
-        lines.append('전 거래일 종가에서 잰 값입니다.'+(' 닿지 않으면 사지 않습니다.' if any(': 매수 ' in line for line in lines) else ''))
+        measured = [line for line in lines if '%' in line]
+        if measured:
+            lines.append('전 거래일 종가에서 잰 값입니다.'+(' 닿지 않으면 사지 않습니다.' if any(': 매수 ' in line for line in measured) else ''))
     else:
         lines += next_day(at, told)
     with record() as state:

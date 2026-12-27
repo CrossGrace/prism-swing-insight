@@ -9,7 +9,7 @@ from mi_service.store import encode
 from tests.test_swing_live_executor import market  # noqa: F401
 from tests.test_swing_live_r5 import r5_market  # noqa: F401
 from tests.test_swing_live_r6 import account  # noqa: F401
-from tools import swing_alert as alert, swing_events, swing_live_symbols as symbols, swing_session as jobs
+from tools import swing_alert as alert, swing_events, swing_live_symbols as symbols, swing_preflight, swing_session as jobs
 
 OCI, SL = '010060', '005850'
 DAY = '2026-12-28'
@@ -141,6 +141,79 @@ def test_a_fill_or_a_second_order_does_not_change_the_line(desk):
     desk.write(session(), plan(), *order(1, 96), *order(2, 94), fill('buy-1', 10, 960), plan(anchor=100),
                dict(type='closed', id='buy-2', state='cancelled', reason='REQUESTED'), *order(2, 93, id='again'))
     assert desk.look('09:02:00')[0][0] == '[주문] OCI홀딩스: 매수 1차 -4.0%, 2차 -7.0% · 손절 -16.0%'
+
+
+# A stock that may buy and has no order
+
+WAITING = '아직 매수 주문이 없습니다. 대시보드의 현황을 확인하십시오.'
+REFUSED = '매수 주문이 접수되지 않았습니다. 증권사 앱의 오늘 주문 내역과 대시보드의 현황을 확인하십시오.'
+
+
+@pytest.fixture
+def go(desk, monkeypatch):
+    """Both stocks passed the check and may buy. OCI has its order, the other one has none."""
+    desk.two()
+    desk.verdict, desk.no, desk.low, desk.faults = 'GO', False, False, {}
+    monkeypatch.setattr(swing_preflight, 'decision', lambda at, root: desk.verdict)
+    monkeypatch.setattr(alert, 'declined', lambda at, cfg: desk.no)
+    monkeypatch.setattr(alert, 'below_average', lambda root, at: desk.low)
+    monkeypatch.setattr(alert, 'executor', lambda at, trading, cfg: desk.faults if trading else pytest.fail('not trading'))
+    desk.write(session(), plan(), *order(1, 96))
+    return desk
+
+
+FIRST = '[주문] OCI홀딩스: 매수 1차 -4.0% · 손절 -16.0%'
+
+
+def test_a_late_first_order_is_waited_for_and_told_with_the_others(go):
+    go.write(session(), dict(plan(), buys=[dict(stage=1, limit=96, qty=1)]), ticker=SL)
+    assert go.look('09:02:00') == go.look('09:04:00') == [] and go.result
+    go.write(*order(1, 95.8), ticker=SL)
+    assert go.look('09:05:00') == [[FIRST, '[주문] 에스엘: 매수 1차 -4.2% · 손절 -16.0%', ENDS]]
+    assert go.look('09:11:00') == []
+
+
+@pytest.mark.parametrize('events,text', [
+    ([], WAITING), ([session()], WAITING), ([dict(session(), policy='r5'), dict(type='signal', signal=0)], WAITING),
+    ([session(), dict(plan(), buys=[dict(stage=1, limit=96, qty=1)])], WAITING),
+    ([session(), dict(plan(), buys=[dict(stage=1, limit=96, qty=1)]), order(1, 96)[0]], REFUSED),
+    ([session(), dict(plan(), buys=[dict(stage=1, limit=96, qty=1)]), *order(1, 96),
+      dict(type='closed', id='buy-1', state='rejected', reason='REFUSED')], REFUSED)])
+def test_a_stock_without_an_order_is_named_ten_minutes_after_the_open(go, events, text):
+    go.write(*events, ticker=SL)
+    assert go.look('09:02:00') == go.look('09:09:59') == [] and go.result
+    assert go.look('09:10:00') == [[FIRST, '[주문] 에스엘: '+text, ENDS]]
+    assert go.look('09:11:00') == go.look('14:00:00') == []
+
+
+@pytest.mark.parametrize('events,text', [
+    ([session(), plan()], '정한 돈이 한 주 값보다 적어 오늘은 사지 않습니다.'),
+    ([session(), dict(type='signal', signal=0)], '가격이 이미 모두 파는 가격에 닿아 오늘은 사지 않습니다.')])
+def test_a_known_reason_is_told_at_once(go, events, text):
+    go.write(*events, ticker=SL)
+    assert go.look('09:02:00') == [[FIRST, '[주문] 에스엘: '+text, ENDS]]
+
+
+def test_a_line_without_a_percentage_explains_none(go):
+    go.stocks = go.stocks[1:]
+    go.write(session(), order(1, 96)[0], ticker=SL)
+    assert go.look('09:10:00') == [['[주문] 에스엘: '+REFUSED]]
+
+
+@pytest.mark.parametrize('change', [
+    dict(verdict='NO_GO'), dict(no=True), dict(no=None), dict(low=True), 'resting', dict(faults={'live.rejected': 'x'}),
+    [session(shares(terms=R5)), plan(R5)], [session(), dict(type='halt', reason='MISMATCH')], [session(), dict(type='limit', hit='DAY')],
+    [session(shares()), *order(None, 110, side='sell', reason='STOP'), fill('sell-None', 10, 1100)], [session(), END]])
+def test_what_has_a_message_of_its_own_is_not_told_twice(go, monkeypatch, change):
+    if change == 'resting':
+        monkeypatch.setitem(swing_events.CALENDAR, 'stocks', {SL: {
+            'from': '2026-12-22', 'through': '2027-02-04', 'noBuyDates': {DAY: '배당락일입니다.'}}})
+    elif isinstance(change, list):
+        go.write(*change, ticker=SL)
+    else:
+        vars(go).update(change)
+    first = go.look('09:02:00')
+    assert (first or go.look('09:10:00')) == [[FIRST, ENDS]] and bool(first) == (change != dict(faults={'live.rejected': 'x'}))
 
 
 def test_the_orders_are_not_told_after_the_close(desk):
