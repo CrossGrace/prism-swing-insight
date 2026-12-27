@@ -371,8 +371,17 @@ def link(home,ticker,at,store=None,*,include_reconstructed=False):
         return dict(ticker=ticker,policy=policy,status='LINKED',start=dates[0],date=dates[-1],days=len(dates))
 
 
+def without_rest_days(book,sessions):
+    """The saved book without last days that the corrected calendar has as closed. They are in it only as before the open."""
+    known = {s.date for s in sessions}
+    while book and len(book.get('days',())) > 1 and book['date'] not in known and book['days'][-1]['status']=='PREOPEN':
+        book = dict(book,days=book['days'][:-1],sources=book['sources'][:-1],date=book['days'][-2]['date'])
+    return book
+
+
 def replay(home,ticker,policy,at,store,previous,initial=None):
     sessions = window(store,at)
+    previous = without_rest_days(previous,sessions)
     today = at.date().isoformat()
     if initial is not None:
         # Link the last marked session before the next open. Never invent a
