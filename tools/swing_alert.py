@@ -424,6 +424,15 @@ def settling(at):
     return session_over(at) and not session_over(at-SETTLED)
 
 
+def unlooked(key):
+    """The check of this row is still to come today, or it could not be made. Nobody knows whether its fault is over."""
+    try:
+        row = read(h.HOME/'latest.json')['rows'].get(key.removeprefix('health.'), {})
+        return row.get('state') == 'unknown' or row.get('state') == 'wait' and row['reason'] in ('waiting', 'closed')
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False    # A report that cannot be read is a fault of its own.
+
+
 def recovery(key, text, faults, at):
     """Say what is true now, or return None to keep an alert whose state is unknown."""
     if key.startswith('job.'):
@@ -441,7 +450,7 @@ def recovery(key, text, faults, at):
         return None
     # These faults mean the source of the others could not be read, or that its record measured nothing.
     # The connection of all stocks has its own source.
-    if (key.startswith('health.') and 'health' in faults
+    if (key.startswith('health.') and ('health' in faults or unlooked(key))
             or key.startswith('live.') and text != FEED_DOWN and {'live'+stock, 'live.failing'+stock} & faults.keys()):
         return None
     return '[복구] 해결됨: '+text

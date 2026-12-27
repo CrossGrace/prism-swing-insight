@@ -132,6 +132,24 @@ def test_unreadable_source_does_not_clear_its_faults(world, key, source):
     assert '[복구]' not in world.sent[-1] and key in a.load()['active']
 
 
+@pytest.mark.parametrize('state, reason, over', [
+    ('wait', 'waiting', False), ('wait', 'closed', False), ('unknown', 'auth', False), ('unknown', 'missing', False),
+    ('wait', 'closeWait', True), ('wait', 'settling', True), ('warn', 'hold', True), ('ok', 'checked', True)])
+def test_a_check_that_is_still_to_come_does_not_clear_its_fault(world, state, reason, over):
+    """The next morning the row waits for its check. Nobody has looked at the login again."""
+    def found(at, *row):
+        a.save(a.h.HOME/'latest.json', dict(at=at.isoformat(), rows=dict(auth=a.h.result(*row))))
+        return a.health(at)
+    assert update(world, found(AT, 'error', 'offline'), AT)
+    morning = AT+timedelta(hours=13)
+    assert update(world, found(morning, state, reason), morning)
+    assert len(world.sent) == 1+over and ('health.auth' in a.load()['active']) != over
+    checked = morning+timedelta(minutes=10)
+    assert update(world, found(checked), checked)
+    assert len(world.sent) == 2 and world.sent[1].endswith('[복구] 해결됨: 한투 인증: 연결하지 못했습니다.')
+    assert not a.load()['active']
+
+
 def test_calendar_reminder_is_a_daily_notice(world):
     assert update(world, EVENTS, AT)
     assert world.sent[0].endswith('\n[안내] '+EVENTS['events'])
