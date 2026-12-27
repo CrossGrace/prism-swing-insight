@@ -9,7 +9,7 @@ from socketserver import UnixStreamServer
 import subprocess
 
 from mi_service.store import KST, decode, digest, encode, instant, local_day, require
-from tools.pointb_local import NODE, STATE, save, minute_client
+from tools.pointb_local import NODE, STATE, calendar, save, minute_client
 from tools.pointb_patterns import minute
 
 SOCKET = STATE/'quotes.sock'
@@ -26,12 +26,11 @@ def schedule(at):
 
 @lru_cache(maxsize=3)
 def bounds_for(day):
-    from swing_insight.__main__ import _krx_minute_sessions
-    sessions = _krx_minute_sessions(day, day)
-    if not sessions:
+    session = calendar().session(day.isoformat())
+    if not session:
         return None
-    _, opening, closing = sessions[0]
-    return minute(opening), minute(closing)-10
+    opening, closing = (minute(t.replace(':','')) for t in (session.open,session.close))
+    return opening, closing-10
 
 
 def clock(n):
