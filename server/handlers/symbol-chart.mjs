@@ -6,6 +6,7 @@ import {locate,newest} from '../../tools/db1_locate.mjs';
 import {liveDays} from './live-days.mjs';
 import {lastChange,registry,savedPrices} from './watch-summary.mjs';
 import {paperState} from './selected-paper.mjs';
+import {labBooks} from './policy-lab.mjs';
 import {TICKER as LIVE_TICKER,liveRoot,liveRun,ownFolder} from './live-run.mjs';
 import {heldPlan,planOf,todayPlan} from './r5-plan.mjs';
 import {doneBuying,roundTrips,tripStats} from '../../dashboard/swing/gui/model.mjs';
@@ -214,9 +215,11 @@ export async function symbolChart(root,query,{env=process.env,trusted=false,now=
   if(!minutesFrom) missing.push({part:'minutes',reason:'EMPTY'});
   const paper=await paperState(root,ticker).catch(()=>null);
   if(!paper) missing.push({part:'paper',reason:'EMPTY'});
+  const lab=await labBooks(root,ticker).catch(()=>null);
+  if(!lab) missing.push({part:'lab',reason:'UNREADABLE'});
   const bars=(daily?.rows??[]).slice(-2).reverse().map(row=>({day:row[0],close:row[4]}));
   const last=bars.length?await lastChange(root,ticker,(await savedPrices(root,item).catch(()=>null))?.daily,bars):null;
   const own=await live(env,trusted,now,ticker).catch(()=>({state:'invalid'}));
   return {status:200,body:{...item,daily,last,minutesFrom,paper:paper && {policy:paper.policy,revision:paper.revision,
-    items:paper.items.filter(row=>row.book || row.policy===paper.policy)},live:own,missing}};
+    items:paper.items.filter(row=>row.book || row.policy===paper.policy)},lab,live:own,missing}};
 }

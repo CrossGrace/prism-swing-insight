@@ -82,15 +82,36 @@ function thirds(names,policies,after) {
   return rows.length?{tickers:tickers.map(ticker=>({ticker,name:names.get(ticker)})),rows:rows.sort((a,b)=>place(a)-place(b))}:null;
 }
 
+async function store(root,ticker) {
+  const file=join(dirname(root),'prism-swing-policy/policy.sqlite3');
+  const stat=await lstat(file).catch(error=>{ if(error.code==='ENOENT') return null; throw error; });
+  if(stat && !stat.isFile()) throw Error('INVALID_STORE');
+  return stat && read(file,ticker);
+}
+
+// The R6 and R7 accounts for the paper filter of the symbol page, R7 first. The days before the registration are only
+// a look back, and without a morning plan they say nothing about the AI distances: that account then has no book.
+const SHOWN=['R7A','R7F','R6A','R6F'];
+export async function labBooks(root,ticker) {
+  const saved=await store(root,ticker);
+  return SHOWN.flatMap(id=>{
+    const policy=saved?.policies.find(p=>p.id===id);
+    if(!policy) return [];
+    const {rules}=policy, own=saved.days.filter(day=>day.id===id), forward=own.filter(day=>day.phase==='forward');
+    const rows=forward.length?forward:rules.distances==='ai'?[]:own.filter(day=>day.phase==='lookback');
+    return [{id,distances:rules.distances,weights:rules.weights??null,ma200:rules.ma200===true,
+      book:rows.length?{phase:rows[0].phase,total:rows.at(-1).total,shares:rows.at(-1).shares,
+        idle:rows.filter(row=>NOTHING.includes(row.plan.reason)).length,fills:rows.flatMap(({date,fills})=>fills.map(fill=>({date,...fill}))),
+        days:rows.map(({date,mark,total})=>({date,close:mark,net:total.net}))}:null}];
+  });
+}
+
 export async function policyLab(root,query,now=Date.now()) {
   const ticker=query.get('ticker');
   if(!/^\d{6}$/.test(ticker??'') || query.size!==1) return {status:400,body:{state:'invalid'}};
   const watched=await registry(root), item=watched.find(row=>row.ticker===ticker);
   if(!item) return {status:404,body:{state:'unregistered'}};
-  const file=join(dirname(root),'prism-swing-policy/policy.sqlite3');
-  const stat=await lstat(file).catch(error=>{ if(error.code==='ENOENT') return null; throw error; });
-  if(stat && !stat.isFile()) throw Error('INVALID_STORE');
-  const saved=stat && read(file,ticker);
+  const saved=await store(root,ticker);
   if(!saved?.policies.length) return {status:200,body:{...item,state:'missing',policies:[]}};
   const today=new Date(now+32400000).toISOString().slice(0,10), books=new Map();
   const live=saved.policies.some(p=>p.id===REFERENCE)?await reference(root,ticker,today,now):null;

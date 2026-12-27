@@ -760,3 +760,60 @@ test('the card stands folded above the trading days of the price page only, and 
   assert.equal(again.find(e=>e.tag==='details' && /진입까지/.test(e.textContent))[0].open,true);
   assert.doesNotMatch((await open(t,'paper',{'symbol-chart':answer})).text(),/진입까지/);
 });
+
+// ---- R6 and R7 of the policy lab in the paper filter ----
+const total=(net,over)=>({days:1,net,drawdown:0,count:0,wins:0,losses:0,winRate:null,avgWin:null,avgLoss:null,payoff:null,open:false,stopped:false,...over});
+async function labStore(state,policies,days) {
+  await mkdir(join(state,'prism-swing-policy'));
+  const db=new DatabaseSync(join(state,'prism-swing-policy/policy.sqlite3'));
+  db.exec(`CREATE TABLE policies(id,body);CREATE TABLE runs(id,at);
+    CREATE TABLE lab(id,ticker,day,revision INTEGER,body);CREATE TABLE lab_runs(at,ticker,through,waiting,reason,added,revised)`);
+  for(const [id,rules] of policies) db.prepare('INSERT INTO policies VALUES(?,?)').run(id,JSON.stringify({contract:'swing-policy-v3',id,tickers:['005930'],rules}));
+  for(const [id,date,revision,phase,fills,net,over] of days) db.prepare('INSERT INTO lab VALUES(?,?,?,?,?)').run(id,'005930',date,revision,
+    JSON.stringify({date,phase,plan:{reason:over?.reason??null},fills,shares:over?.shares??0,cash:5,mark:over?.mark??1000,total:total(net,over?.total)}));
+  db.close();
+}
+
+test('R7 and R6 come from the lab store: forward days first, the newest revision, no AI look back',async t=>{
+  const {state,ask}=await setup(t), sold={minute:600,side:'sell',price:900,qty:2,cost:3,reason:'STOP'}, bought={minute:545,side:'buy',price:1000,qty:2,cost:1};
+  assert.deepEqual((await ask({ticker:'005930'})).body.lab,[]);                       // no store yet
+  await labStore(state,[['R5F',{distances:'range'}],['R6F',{distances:'range',ma200:true,weights:[10,10]}],['R7F',{distances:'range',weights:[14,3]}],['R7A',{distances:'ai',weights:[14,3]}]],[
+    ['R7F',dayOf(1),1,'lookback',[bought],-9],['R7F',dayOf(2),1,'forward',[],7],['R7F',dayOf(2),2,'forward',[bought],1,{shares:2}],['R7F',dayOf(3),1,'forward',[sold],-2],
+    ['R6F',dayOf(1),1,'lookback',[],-5,{reason:'NO_RANGE'}],['R7A',dayOf(1),1,'lookback',[],0,{reason:'NO_PLAN'}],['R5F',dayOf(1),1,'lookback',[],3]]);
+  const {lab}=(await ask({ticker:'005930'})).body;
+  assert.deepEqual(lab.map(r=>[r.id,r.distances,r.ma200,r.book?.phase??null]),[['R7A','ai',false,null],['R7F','range',false,'forward'],['R6F','range',true,'lookback']]);
+  assert.deepEqual(lab[1].book.days,[{date:dayOf(2),close:1000,net:1},{date:dayOf(3),close:1000,net:-2}]);
+  assert.deepEqual(lab[1].book.fills,[{date:dayOf(2),...bought},{date:dayOf(3),...sold}]);
+  assert.equal(lab[2].book.idle,1);
+  assert.deepEqual((await ask({ticker:'010060'})).body.lab,[]);
+  await writeFile(join(state,'prism-swing-policy/policy.sqlite3'),'damaged');
+  const broken=(await ask({ticker:'005930'})).body;
+  assert.equal(broken.lab,null);
+  assert.ok(broken.missing.some(m=>m.part==='lab' && m.reason==='UNREADABLE'));
+});
+
+const labItem=(id,distances,book,over)=>({id,distances,weights:[14,3,3,3,3],ma200:false,book,...over});
+const labBook=(phase,net)=>({phase,shares:0,idle:0,total:total(net,{days:2,drawdown:3,count:1,losses:1,winRate:0,avgLoss:-10.5}),
+  days:[{date:dayOf(290),close:1000,net:-1},{date:dayOf(291),close:900,net}],
+  fills:[{date:dayOf(290),minute:600,side:'buy',price:1000,qty:10,cost:10},{date:dayOf(291),minute:601,side:'sell',price:900,qty:10,cost:10,reason:'STOP'}]});
+test('paper offers R7 and R6, and a look back is never shown as a result',async t=>{
+  const lab=[labItem('R7A','ai',null),labItem('R7F','range',labBook('forward',-2)),labItem('R6F','range',labBook('lookback',-4),{weights:null,ma200:true})];
+  const p=await open(t,'paper',{'symbol-chart':{...answer,lab}});
+  const picks=()=>p.find(e=>e.className==='sym-picker')[0].children.map(e=>[e.textContent.trim().replace(/ +/g,' '),e.attrs['aria-pressed']]);
+  assert.deepEqual(picks(),[['S1 · 대표','true'],['R4 -3.00%','false'],['R7 · AI 간격 기록 대기','false'],['R7 · 계산식 간격 -2.00%','false'],['R6 · 계산식 간격 기록 대기','false']]);
+  p.button('R7 · 계산식 간격 -2.00%').onclick();
+  assert.match(p.text(),/마감 평가.*수익률 +-2\.00%.*최대 낙폭 +3\.00%.*승률 +0\.00%.*1건 중 0건.*평균 이익 +없음.*평균 손실 +-10\.50%/s);
+  assert.match(p.text(),/계좌의 14·3·3·3·3%.*장중에는 바뀌지 않습니다.*손절/s);
+  assert.doesNotMatch(p.text(),/참고 값/);
+  assert.deepEqual(p.find(e=>'data-side' in e.attrs).map(e=>e.attrs['data-side']).sort(),['buy','sell']);
+  p.button('R6 · 계산식 간격 기록 대기').onclick();
+  assert.match(p.text(),/R6 · 계산식 간격 \| 되돌려 본 참고 값.*모의투자 성적이 아닙니다.*200일 평균 아래면/s);
+  p.button('R7 · AI 간격 기록 대기').onclick();
+  assert.match(p.text(),/아직 기록이 없습니다.*AI가 정한 값입니다/s);
+  assert.doesNotMatch(p.text(),/수익률|0\.00%|거래 목록/);
+  assert.equal(p.find(e=>'data-side' in e.attrs).length,0);
+  p.button('S1 · 대표 +1.00%').onclick();
+  assert.match(p.text(),/수익률 +\+1\.00%/);
+  const broken=await open(t,'paper',{'symbol-chart':{...answer,lab:null}});
+  assert.match(broken.text(),/R6와 R7의 모의 기록을 읽지 못했습니다/);
+});
