@@ -157,6 +157,27 @@ def test_a_damaged_folder_of_one_stock_does_not_hide_the_other(desk, damage):
                                                    '[복구] 해결됨: [OCI홀딩스] 실전 실행기가 정지했습니다. 대시보드에서 사유를 확인하십시오.']
 
 
+@pytest.mark.parametrize('ticker', [OCI, SL])
+def test_an_executor_that_cannot_start_solves_nothing(desk, ticker):
+    """Its record then holds nothing it has measured, so what was wrong before may still be."""
+    now, name = at('10:00:00'), {OCI: 'OCI홀딩스', SL: '에스엘'}[ticker]
+    desk.join(SL)
+    fine(desk, now)
+    wrong = dict(mode='HALTED', halt=dict(reason='x'), lastReconcile=dict(ok=False, problems=['x']), limits=dict(hit='TOTAL'))
+    desk.status(ticker, now, **wrong)
+    told = '\n'.join(desk.look(now))
+    assert '정지했습니다' in told and '손실 한도에 걸렸습니다' in told and f'[장애] [{name}]' in told
+    before = {k for k in alert.load()['active'] if k.startswith('live.')}
+    desk.status(ticker, now, failing=True)
+    text, = desk.look(now)
+    assert body(text).startswith(f'[장애] [{name}] 실전 실행기가 오류로 시작하지 못해 자동 매도가 돌고 있지 않습니다.') and '[복구]' not in text
+    assert before < set(alert.load()['active']) and not desk.look(now)
+    desk.status(ticker, now)
+    text = '\n'.join(desk.look(now))       # now it has looked again
+    assert text.count('[복구] 해결됨: ') == len(before)+1 and '[장애]' not in text
+    assert not [k for k in alert.load()['active'] if k.startswith('live.')]
+
+
 def test_an_unexpected_error_about_one_stock_is_told_as_unreadable(desk, monkeypatch):
     now, real = at('10:00:00'), alert.executor
     desk.join(SL)
