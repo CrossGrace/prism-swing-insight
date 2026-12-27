@@ -87,6 +87,8 @@ CHECK_NAMES = {
 FOR_BUYS = frozenset(('approval', 'system_ready', 'loss_limit', 'preopen_data', 'ai_decision', 'daily_bar', 'events'))
 SET_CLOCK = ('\nPC 시계는 윈도우 설정 → 시간 및 언어 → 날짜 및 시간에서 "지금 동기화"를 한 번 누르시면 됩니다. '
              '개장 전이면 몇 분 안에 다시 점검합니다.')      # The same words after the open, or they would be sent again.
+FREE_MEMORY = ('\n윈도우가 제때 답하지 않아 절전 설정이나 디스크를 확인하지 못했습니다. 가상 휴대전화처럼 메모리를 많이 쓰는 '
+               '프로그램이 켜져 있으면 닫아 주십시오. 개장 전이면 몇 분 안에 다시 점검합니다.')
 CHANGED = ('승인이 지금 프로그램과 맞지 않아 새로 사지 않습니다. 가진 주식은 계속 관리합니다. '
            '다시 승인하시려면 PC에서 prism-swing live approve 를 입력해 주십시오.')
 ENDED = dict(REVOKED='승인을 해제하신 상태라 새로 사지 않습니다. 가진 주식은 계속 관리합니다.',
@@ -1130,7 +1132,10 @@ def decision(at, opened, cfg=None):
                                          f'{again:%H:%M}에 다시 점검합니다.'}
             # The check is repeated until the open, and a clock that is known to be wrong is mended with one click.
             slow = any(c['id'] == 'clock' and c['ok'] is False for c in data['checks'])
-            return {'preflight': '[장전 판정] 실행 금지. 다음 항목을 확인하십시오.\n'+', '.join(blocked)+SET_CLOCK*slow}
+            # Windows programs do not start from WSL while another program holds most of the memory.
+            silent = any(c['id'] in ('sleep', 'disk') and c['ok'] is None for c in data['checks'])
+            return {'preflight': '[장전 판정] 실행 금지. 다음 항목을 확인하십시오.\n'
+                                 + ', '.join(blocked)+SET_CLOCK*slow+FREE_MEMORY*silent}
     except (OSError, ValueError, KeyError, TypeError):
         if opened:
             return {'preflight': '[장전 판정] 실행 금지: 오늘 판정 기록이 없습니다.'}
