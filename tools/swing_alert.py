@@ -1002,6 +1002,9 @@ def feed(at, cfg=None, held=False):
                 return {NO_TRADE: f'1분 넘게 {label(cfg)} 체결이 없습니다. 호가는 들어오고 있습니다.'}
     except (OSError, ValueError, KeyError, TypeError):
         pass
+    from tools.swing_preflight import closed_today
+    if connected and closed_today(at):
+        return {}       # The broker's register calls this a day off, so no price will come.
     if cfg is None:
         return {'live.feed': FEED_LOST}
     if not connected:
@@ -1111,6 +1114,9 @@ def decision(at, opened, cfg=None):
             # Never relay free text from files, including preflight reasons.
             failed = [c['id'] for c in data['checks'] if c['ok'] is not True]
             blocked = [CHECK_NAMES.get(key, '기타 점검') for key in failed]
+            from tools.swing_preflight import closed_today
+            if 'session' in failed and closed_today(at):
+                return {'preflight': '[장전 판정] 증권사의 안내에 따르면 오늘은 거래소가 쉬는 날입니다. 새로 사지 않습니다.'}
             if 'approval' in failed:
                 if approval_change(root, data.get('at')) in ('STANDING', 'REVOKED'):
                     return {}       # typed by the user after this check and confirmed at once, as above
