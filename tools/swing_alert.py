@@ -47,7 +47,7 @@ SESSION_ONLY = frozenset(('live.feed', 'live.stale', 'live.executor', 'live.reco
                           'live.foreign', 'live.other'))
 # One day's record. It is sent once that day, and its absence is not a recovery.
 ONCE = frozenset(('preflight', 'daily.review', 'daily.read', 'live.unsold', 'live.unseen', 'live.rebased',
-                  'live.lastday', 'live.cut'))
+                  'live.lastday', 'live.cut', 'pc.disk'))
 DAILY = frozenset(('day.orders', 'day.close'))      # never use up the hourly budget of the faults
 CUT = ('live.lastday', 'live.cut')     # A day that ended before its close, told the next morning and the same evening.
 # Critical while real shares or orders are open, because nothing can sell them. Without any it can wait its turn.
@@ -64,13 +64,14 @@ CRITICAL_WINDOW = timedelta(minutes=5)
 LABELS = {
     'auth': '한투 인증', 'firstAuth': '08:05 한투 인증', 'account': '계좌 조회', 'firstBalance': '08:05 잔고 조회',
     h.OCI: 'OCI홀딩스 시세', 'services': '서비스·예약', 'storage': '시세 DB·백업', 'gui': '대시보드',
-    'mcp': 'MCP', 'db1': 'DB1 일봉', 'watch': '관심종목 시세', 'archive': '시황 보관소', 'schedule': '장전 작업 예약',
+    'mcp': 'MCP', 'disk': '디스크 여유', 'db1': 'DB1 일봉', 'watch': '관심종목 시세', 'archive': '시황 보관소', 'schedule': '장전 작업 예약',
     # The names of the page 작업 일정. The live plan of the morning is another job.
     'collect': '장전 자료 수집', 'verify': '장전 자료 검증', 'decision': 'OCI 모의 판단', 'final': '모의투자 최종 대조'}
 REASONS = {
     'timeout': '응답이 늦습니다', 'offline': '연결하지 못했습니다', 'invalid': '응답이 올바르지 않습니다',
     'service': '중지된 항목이 있습니다', 'missing': '작업이 실패했습니다', 'identity': '다른 종목이 응답했습니다',
-    'integrity': 'DB 검사를 통과하지 못했습니다', 'backup': '백업 검증에 실패했습니다', 'schedule': '예약이 꺼져 있습니다'}
+    'integrity': 'DB 검사를 통과하지 못했습니다', 'backup': '백업 검증에 실패했습니다', 'schedule': '예약이 꺼져 있습니다',
+    'space': '남은 공간이 5GB보다 적습니다. 이대로 두면 다음 장전 점검에서 막혀 새로 사지 않습니다. C 드라이브에서 쓰지 않는 파일을 지우십시오'}
 # The broker grants the use of its API for one year. A renewal gives a new key.
 KEY_REFUSED = ('증권사가 API 키를 받지 않았습니다. 이용 기간(1년)이 끝났거나 키를 새로 받으셨을 수 있습니다. '
                '그대로 두면 조회와 주문, 가진 주식의 손절이 되지 않습니다. 증권사 앱에서 보유와 주문을 직접 확인하십시오')
@@ -452,7 +453,7 @@ def worded(new):
         name, mark = plain(key), '[장애] '
         if name in ('preflight', 'daily.review'):
             mark = ''
-        elif name == 'live.lastday':
+        elif name in ('live.lastday', 'pc.disk'):
             mark = '[안내] '
         stock, end, rest = text[1:].partition('] ') if name in CUT and text.startswith('[') else ('', '', text)
         lines.setdefault((mark, name if end else key, rest), []).append(stock)
@@ -909,6 +910,9 @@ def health(at):
                 ('firstBalance', 'account')) if rows.get(later, {}).get('state') == 'ok')}
         found = {'health.'+k: f"{LABELS.get(k, '기타 점검')}: {cause(r)}."
                 for k, r in rows.items() if r['state'] == 'error' and k not in skip}
+        if rows.get('disk', {}).get('state') == 'warn':     # Once a day while there is still time to clear up.
+            found['pc.disk'] = ('PC 디스크에 남은 공간이 15GB보다 적습니다. 5GB 아래로 내려가면 새로 사지 않습니다. '
+                                'C 드라이브에서 쓰지 않는 파일을 지우십시오.')
         if 'health.services' in found:
             values = rows['services'].get('values', {})
             failed = values.get('failedJobs', [])

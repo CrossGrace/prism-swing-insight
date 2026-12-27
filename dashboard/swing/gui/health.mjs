@@ -41,7 +41,7 @@ const help = {
   schedule:'예약과 오늘 날짜를 확인하십시오.', missing:'당일 결과를 확인할 수 없습니다. 실행 기록을 확인하십시오.',
   hold:'장전 대조를 통과하지 못했습니다. 종가와 모의 원장을 확인하십시오.',
   waiting:'오늘 검사 시각까지 대기합니다.', closed:'휴장일입니다. 다음 거래일에 확인합니다.',
-  space:'디스크 여유가 5GB 미만입니다. 저장 공간을 확인하십시오.',
+  space:'남은 공간이 적습니다. 5GB 아래로 내려가면 새로 사지 않습니다. C 드라이브에서 쓰지 않는 파일을 지우십시오.',
 };
 // A job that failed while every service and timer still runs needs no look at WSL.
 const explain=r=>r.reason==='service'&&r.values?.failedJobs?.length&&r.values.count===r.values.total
