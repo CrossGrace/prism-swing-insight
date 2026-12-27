@@ -106,7 +106,7 @@ async function store(root,ticker) {
 
 // The R8, R7 and R6 accounts for the paper filter of the symbol page. The look back before the registration and the days
 // after it are two accounts. Without a morning plan the look back says nothing about the AI distances and is left out.
-const SHOWN=['R8','R7F','R7A','R6F','R6A'];
+const SHOWN=['R8F','R8F-3X','R7F','R7A','R6F','R6A'];
 export async function labBooks(root,ticker) {
   const saved=await store(root,ticker);
   return SHOWN.flatMap(id=>{

@@ -109,7 +109,7 @@ def seal(state, code, *period):
 
 
 def test_candidates_in_the_repository_are_valid_and_only_the_live_policy_is_the_reference():
-    assert sorted(CANDIDATES) == sorted([*REGISTERED, 'R7A', 'R7F', 'R7F-MA200']) and len(CANDIDATES) <= saved.MOST
+    assert sorted(CANDIDATES) == sorted([*REGISTERED, 'R7A', 'R7F', 'R7F-MA200', 'R8F', 'R8F-3X']) and len(CANDIDATES) <= saved.MOST
     items = {key: read_submission(path) for key, path in CANDIDATES.items()}
     assert all(key == item['id'] for key, item in items.items())
     assert items[REFERENCE]['rules'] == LIVE and items[REFERENCE]['tickers'] == [OCI]
@@ -184,16 +184,16 @@ def test_the_winners_rule_is_a_whole_number_of_days_after_the_last_possible_hold
             engine(dict(WINNER, **change), [[[540, *[200000]*4]]])
 
 
-def test_registration_is_for_paper_only_and_has_room_for_ten(tmp_path):
+def test_registration_is_for_paper_only_and_has_room_for_twelve(tmp_path):
     with transaction(tmp_path/'policy') as db:
         for n in range(saved.MOST):
             assert register(db, policy(f'P{n}'), None, True)['grade'] == '모의 전용'
         assert register(db, policy('P0'), None, True)['duplicate'] is True
-        with pytest.raises(Failure, match='10개') as full:
-            register(db, policy('P10'), None, True)
+        with pytest.raises(Failure, match='12개') as full:
+            register(db, policy('P12'), None, True)
         with pytest.raises(Failure) as chosen:
             choose(db, 'P0', None)
-        assert full.value.code == chosen.value.code == 4 and lookup(db, 'P10') is None
+        assert full.value.code == chosen.value.code == 4 and lookup(db, 'P12') is None
 
 
 def test_distances_follow_the_definition_of_the_study():
@@ -358,7 +358,7 @@ def test_the_r7_candidates_give_the_results_from_before_the_policy_without_a_sto
 
 
 # ---- swing-policy-v4: fixed places, no stop ----
-EIGHT = json.loads(Path('tests/fixtures/policy-r8.json').read_text())
+EIGHT = json.loads(CANDIDATES['R8F'].read_text())
 FLAT = [[540, *[100000]*4], [919, *[100000]*4]]
 
 
@@ -395,13 +395,13 @@ def test_every_place_below_the_first_fill_is_bought_once_with_the_money_of_the_f
     lows = [95400, 88700, 82000, 75300, 68600, 62000]       # 0, 7, 14, 21, 28 and 35% below 95,400, rounded down to 100 won
     days = [[[540, *[100000]*4], touch(600, 95400)], *([[540, *[low+300]*4], touch(600, low)] for low in lows[1:]), [touch(600, 50000)]]
     found = hold(days)
-    assert deals(found) == [(n, 600, 'buy', low, int(1.6e6//(low*1.003))) for n, low in enumerate(lows, 1)]
+    assert deals(found) == [(n, 600, 'buy', low, int(w*1e5//(low*1.003))) for n, (low, w) in enumerate(zip(lows, (17, 17, 17, 17, 16, 16)), 1)]
     assert [s['price'] for s in found[0]['state']['next']['steps']] == lows and found[0]['state']['plan'] is None
     assert [s['done'] for s in found[2]['state']['plan']['steps']] == [True]*2+[False]*4
     last = found[-1]
     # Down almost by half and nothing is sold: no stop, no last day and no loss limit.
     assert last['total']['count'] == 0 and last['total']['open'] and not last['total']['stopped'] and last['total']['net'] < -30
-    assert last['cash'] == pytest.approx(1e7-sum(q*p*1.003 for _, _, _, p, q in deals(found))) and last['cash'] > .04*1e7
+    assert last['cash'] == pytest.approx(1e7-sum(q*p*1.003 for _, _, _, p, q in deals(found))) and last['cash'] >= 0
     assert last['shares'] == sum(q for *_, q in deals(found))
 
 
@@ -427,13 +427,13 @@ def test_parts_are_sold_above_the_average_price_with_its_costs_and_the_ladder_st
     first = [[540, *[100000]*4], touch(600, 95400), touch(601, 95300)]
     found = hold([first, [[600, 100000, reach(up[0])-1, 100000, 100000]], [[600, 100000, reach(up[0]), 100000, 100000], touch(700, 98000)],
                   [[600, 110000, reach(up[2]), 110000, 110000], touch(700, 80000)], [touch(600, 76300)]])
-    qty = 16
-    assert deals(found)[:4] == [(1, 600, 'buy', 95400, qty), (3, 600, 'sell', up[0], 6), (4, 600, 'sell', up[1], 5), (4, 600, 'sell', up[2], 5)]
+    qty = 17
+    assert deals(found)[:4] == [(1, 600, 'buy', 95400, qty), (3, 600, 'sell', up[0], 6), (4, 600, 'sell', up[1], 6), (4, 600, 'sell', up[2], 5)]
     assert len(deals(found)) == 5 and deals(found)[4][0] == 5       # nothing on day 4 after the last share, a new ladder on day 5
     assert (found[2]['state']['next']['sell'], found[3]['state']['next']) == (dict(gain=20, part=2, price=up[1]), None)
     total = found[3]['total']
     assert (total['count'], total['wins'], total['losses'], total['open']) == (1, 1, 0, False)
-    paid, got = qty*95400*1.003, (6*up[0]+5*up[1]+5*up[2])*.995
+    paid, got = qty*95400*1.003, (6*up[0]+6*up[1]+5*up[2])*.995
     assert total['avgWin'] == pytest.approx(100*(got/paid-1)) and found[3]['cash'] == pytest.approx(1e7-paid+got)
 
 
@@ -441,14 +441,14 @@ def test_a_day_with_a_sale_and_a_buy_sells_only_the_shares_of_the_morning_and_st
     up = 105300
     both = [[600, 100000, 106000, 100000, 100000], touch(700, 88700)]
     found = hold([[touch(600, 95400)], both, [[600, 90000, 90000, 90000, 90000]]])
-    assert [d[1:] for d in deals(found)] == [(600, 'buy', 95400, 16), (600, 'sell', up, 6), (700, 'buy', 88700, 17)]
+    assert [d[1:] for d in deals(found)] == [(600, 'buy', 95400, 17), (600, 'sell', up, 6), (700, 'buy', 88700, 19)]
     sell = found[1]['state']['next']['sell']
-    average = (10*95400+17*88700)/27*1.003
+    average = (11*95400+19*88700)/30*1.003
     assert (sell['gain'], sell['part']) == (10, 3) and sell['price'] == -(-average*1.1//100)*100
-    # The buy comes first: the price fixed in the morning still holds for the 16 shares, and the 17 new ones stay.
+    # The buy comes first: the price fixed in the morning still holds for the 17 shares, and the 19 new ones stay.
     found = hold([[touch(600, 95400)], [touch(600, 88700), [700, 100000, 130000, 100000, 100000]]])
-    assert [d[1:] for d in deals(found)] == [(600, 'buy', 95400, 16), (600, 'buy', 88700, 17), (700, 'sell', up, 6), (700, 'sell', 114900, 5), (700, 'sell', 124400, 5)]
-    assert found[1]['shares'] == 17 and found[1]['state']['next']['sell']['gain'] == 10
+    assert [d[1:] for d in deals(found)] == [(600, 'buy', 95400, 17), (600, 'buy', 88700, 19), (700, 'sell', up, 6), (700, 'sell', 114900, 6), (700, 'sell', 124400, 5)]
+    assert found[1]['shares'] == 19 and found[1]['state']['next']['sell']['gain'] == 10
     # One minute never does both.
     assert [d[2] for d in deals(hold([[touch(600, 95400)], [[600, 88700, 130000, 88000, 100000], [919, *[100000]*4]]]))] == ['buy', 'buy']
 
@@ -462,6 +462,17 @@ def test_an_open_below_the_places_buys_at_the_price_of_each_minute():
     assert deals(hold([[[600, 95400, 95400, 95400, 95400]]])) == []
 
 
+def test_the_long_candidate_buys_half_first_and_waits_for_three_times_the_average_price():
+    rules = json.loads(CANDIDATES['R8F-3X'].read_text())['rules']
+    # 95,400 x 1.003 x 3.05 = 291,842.9, so 292,000 on steps of 500 won.
+    found = hold([[touch(600, 95400)], [touch(600, 88700)], [[600, *[200000]*4]], [[600, *[270000]*4]], [[600, *[280000]*4]]], rules)
+    assert deals(found) == [(1, 600, 'buy', 95400, 52), (2, 600, 'buy', 88700, 11)]
+    assert found[0]['state']['next']['sell'] == dict(gain=205, part=1, price=292000) and found[-1]['total']['winRate'] is None
+    price = found[-1]['state']['next']['sell']['price']
+    done = hold([[touch(600, 95400)], [touch(600, 88700)], [[600, *[280000]*4]], [[600, 280000, price*1.01, 280000, 280000]]], rules)
+    assert deals(done)[2:] == [(4, 600, 'sell', price, 63)] and done[-1]['total']['avgWin'] > 200
+
+
 def test_the_trail_sells_everything_at_the_next_open_and_only_in_profit():
     rules = eight(sells=[], trail=dict(arm=50, drop=25))
     rise = [[touch(600, 95400)], [[600, *[130000]*4]], [[600, *[150000]*4]]]
@@ -469,7 +480,7 @@ def test_the_trail_sells_everything_at_the_next_open_and_only_in_profit():
     found = hold([*rise, [[600, *[112500]*4]], [[600, *[112400]*4]], fall, [touch(600, 80000)]], rules)
     # 112,500 is exactly 25% below the highest close. Lower comes the sale, at the first trade of the next day, and no buy.
     assert found[3]['state']['next']['exit'] is False and found[4]['state']['next']['exit'] is True
-    assert deals(found)[1] == (6, 541, 'sell', 111000, 16) and found[5]['fills'][0]['reason'] == 'TRAIL' and found[5]['shares'] == 0
+    assert deals(found)[1] == (6, 541, 'sell', 111000, 17) and found[5]['fills'][0]['reason'] == 'TRAIL' and found[5]['shares'] == 0
     assert deals(found)[2][0] == 7
     # A high inside the day does not count, only closes do.
     assert len(deals(hold([rise[0], [[600, 100000, 160000, 100000, 100000]], [[600, *[99000]*4]], FLAT], rules))) == 1
@@ -482,8 +493,8 @@ def test_a_day_without_buys_rests_only_the_buys_and_an_unknown_range_only_the_fi
     assert deals(hold([[touch(600, 95400)], fall], rest=(1, 2))) == []
     found = hold([[touch(600, 95400)], fall, [[600, *[86000]*4]], [[600, *[120000]*4]]], rest=(2, 4))
     # The place at 88,700 was passed on the resting day and stays open: it is bought on day 3 at the lower price of that day.
-    # Average (16 x 95,400 + 17 x 86,000) / 33 x 1.003 = 90,829 won.
-    assert [d[:4] for d in deals(found)] == [(1, 600, 'buy', 95400), (3, 600, 'buy', 86000), *((4, 600, 'sell', p) for p in (100000, 109000, 118100))]
+    # Average (17 x 95,400 + 19 x 86,000) / 36 x 1.003 = 90,710 won.
+    assert [d[:4] for d in deals(found)] == [(1, 600, 'buy', 95400), (3, 600, 'buy', 86000), *((4, 600, 'sell', p) for p in (99800, 108900, 118000))]
     assert deals(hold([[touch(600, 95400)]], widths={1: None})) == []
     assert [d[:4] for d in deals(hold([[touch(600, 95400)], [touch(600, 88700)]], widths={2: None}))][1] == (2, 600, 'buy', 88700)
 
@@ -524,11 +535,11 @@ def test_the_policy_without_a_stop_runs_next_to_the_others_and_shows_its_places(
     with transaction(root) as db:
         assert register(db, EIGHT, None, False)['grade'] == '모의 전용'
         with pytest.raises(Failure):
-            choose(db, 'R8', None)
+            choose(db, 'R8F', None)
     result = lab.run(root, AT, state)[-1]
     assert (result['status'], result['added'], result['revised']) == ('OK', 10, 0) and rows(root) == kept
     assert lab.run(root, AT, state)[-1]['added'] == 0
-    old, new = ({body['date']: body for _, body in rows(root, key)} for key in ('R5F', 'R8'))
+    old, new = ({body['date']: body for _, body in rows(root, key)} for key in ('R5F', 'R8F'))
     assert set(new[LAST]) == set(old[LAST]) and set(new[LAST]['total']) == set(old[LAST]['total'])
     assert new['2026-07-10']['plan'] == dict(reason=None, allow=True, width=pytest.approx(4), first=pytest.approx(4.508), last=None)
     bought = new['2026-07-13']['plan']
@@ -536,12 +547,12 @@ def test_the_policy_without_a_stop_runs_next_to_the_others_and_shows_its_places(
     assert (bought['first'], bought['exit'], bought['reason']) == (None, False, None) and new['2026-07-10']['next'] == dict(bought, date='2026-07-13')
     # The look back still holds shares on its last evening, but the next day opens a new and empty account.
     last = new['2026-07-16']
-    assert (last['phase'], last['shares']) == ('lookback', 16) and 'steps' in last['plan'] and 'steps' not in last['next'] and last['next']['first'] == pytest.approx(4.508)
+    assert (last['phase'], last['shares']) == ('lookback', 17) and 'steps' in last['plan'] and 'steps' not in last['next'] and last['next']['first'] == pytest.approx(4.508)
     assert new['2026-07-20']['shares'] == 0 and [f['price'] for f in new['2026-07-21']['fills']] == [95400]
     # An unknown range blocks an empty account only.
     seal(state, SAMSUNG, DAYS[0], DAYS[7])
     lab.run(root, AT+timedelta(minutes=1), state)
-    first = {body['date']: body for _, body in rows(root, 'R8')}['2026-07-09']
+    first = {body['date']: body for _, body in rows(root, 'R8F')}['2026-07-09']
     assert (first['plan']['reason'], first['plan']['first'], first['plan']['allow']) == ('NO_RANGE', None, False)
     view = dict(reason='NO_RANGE', allow=False, first=None, last=None, width=None)
     assert lab.held(view, dict(steps=[], sell=None, exit=False))['reason'] is None and lab.held(view, None) is view

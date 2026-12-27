@@ -91,7 +91,7 @@ function holdRule({first,buys,ladder,sells,trail}) {
 }
 
 // R8, R7 and R6 of the policy lab. A program calculates them once a day after the close, each with an account of its own.
-const labName=({id,distances,hold})=>hold?id+' · 손절 없음':id.slice(0,2)+' · '+(distances==='ai'?'AI 간격':'계산식 간격');
+const labName=({id,distances,hold})=>hold?{R8F:'R8','R8F-3X':'R8 길게'}[id]??id:id.slice(0,2)+' · '+(distances==='ai'?'AI 간격':'계산식 간격');
 function labAccount(item,period) {
   const {distances,weights,ma200,hold}=item, past=period==='lookback', b=item[period], name=labName(item);
   const how=(hold?holdRule(hold):(distances==='ai'?'매수 간격은 아침마다 AI가 정한 값':'매수 간격은 AI가 정한 값이 아니라 최근 하루 변동폭으로 계산한 값')+'입니다.'+
@@ -103,7 +103,7 @@ function labAccount(item,period) {
   return {name:name+(past?' | 지난 기간 모의':' | 이어 가는 모의'),how,past,...(hold && {held:b.held}),start:days[0].date,end:days.at(-1).date,fills,trips,
     stats:Number.isSafeInteger(total.count)?total:null,days:[],net:total.net,run:{net:total.net,drawdown:total.drawdown,fills,held:b.shares},
     curve:days.map(d=>({date:d.date,value:d.net})),hold:holdReturn(days),notes:b.idle?['아침 계획이나 변동폭 자료가 없어 새로 사지 않은 날이 '+b.idle+'일 있습니다.']:[],
-    average:trips?.[0]?.average??null,splits:[{date:days[0].date,text:item.id.slice(0,2)+(past?' 지난 기간 모의':' 모의 시작')}],
+    average:trips?.[0]?.average??null,splits:[{date:days[0].date,text:(hold?name:item.id.slice(0,2))+(past?' 지난 기간 모의':' 모의 시작')}],
     lead:'가상 자금 1,000만 원으로 계산합니다. '+how};
 }
 
@@ -316,7 +316,7 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
   }
   function results(parent,stats,label='승률') {
     if(!stats) return add(parent,'p','거래별 손익을 확인할 수 없어 승률을 계산하지 않았습니다.');
-    if(!stats.count) return add(parent,'p','끝난 거래가 없어 승률을 계산하지 않았습니다.');
+    if(!stats.count) return add(parent,'p',label==='승률'?'끝난 거래가 없어 승률을 계산하지 않았습니다.':'끝난 거래 없음 · 승률을 계산하지 않았습니다.');
     facts(parent,[[label,pct(stats.winRate),stats.count+'건 중 '+stats.wins+'건 이익'],['평균 이익',signed(stats.wins?stats.avgWin:NaN)],
       ['평균 손실',pct(stats.losses?stats.avgLoss:NaN)],['손익비',stats.payoff?stats.payoff.toFixed(2):missing]].map(([name,value,note])=>
         [name,value===missing?'없음':value,note]),'sym-facts sym-results');

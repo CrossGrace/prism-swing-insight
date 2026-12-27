@@ -13,7 +13,7 @@ const blocked={NO_RANGE:'최근 변동폭을 계산할 자료가 모자라 사�
 // R6 and R7 are not decided, so their candidates are never called R6 or R7 alone.
 const names={R5:'지금 실전 정책',R5F:'계산식 간격','R5F-MA200':'계산식 간격 · 200일 평균 위에서만','R5F-5':'계산식 간격 · 다섯 번만',
   R6F:'R6 후보 · 계산식',R6A:'R6 후보 · AI 간격',
-  R8:'R8 후보 · 손절 없이 나눠 사고팔기',
+  R8F:'R8 후보 · 손절 없이 나눠 사고팔기','R8F-3X':'R8 길게 후보 · 손절 없이 크게 오를 때까지',
   R7F:'R7 후보 · 계산식','R7F-MA200':'R7 후보 · 계산식 · 200일 평균 위에서만',R7A:'R7 후보 · AI 간격'};
 
 export const title=id=>names[id]?names[id]+' ('+id+')':id;
