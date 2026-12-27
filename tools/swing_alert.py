@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+from types import SimpleNamespace
 
 from prism_core import ops_alert
 from prism_core.log_redaction import redact
@@ -1043,6 +1044,22 @@ def below_average(root, at):
     return False
 
 
+def declined(at, cfg=None):
+    """Whether a morning answer says not to buy today: the plan itself or the warning of the other session. The executor
+    asks the same question to the same saved answers. None when they cannot be read, and then it does not buy either."""
+    from tools import swing_live_r5
+    from tools.swing_live_r6 import MORNING
+    try:
+        if read(folder_of(cfg)/at.date().isoformat()/'arm.json')['policy'] not in MORNING:
+            return False
+    except (OSError, ValueError, KeyError, TypeError):
+        return False        # executor() reports a record that cannot be read
+    try:
+        return not swing_live_r5.decision(cfg or SimpleNamespace(ticker=h.OCI), at, None)['allow']
+    except Exception:
+        return None
+
+
 def approval_change(root, since):
     """What happened to the approval after `since`: STANDING for a new one, else the reason why it ended. None: nothing."""
     try:
@@ -1097,6 +1114,11 @@ def decision(at, opened, cfg=None):
             if verified(at, root) == 'GO':
                 if resting:
                     return {'preflight': '[장전 판정] 모든 점검을 통과했습니다. 오늘은 새로 사지 않고 가진 주식만 관리합니다.'+reason}
+                no = declined(at, cfg)
+                if no is not False:
+                    return {'preflight': '[장전 판정] 모든 점검을 통과했습니다. '+(
+                        'AI가 오늘은 사지 말라고 답해' if no else '아침에 받은 AI의 답을 읽지 못해')+
+                        ' 새로 사지 않고 가진 주식만 관리합니다.'}
                 low = below_average(root, at)
                 if low is None and (opened or at-datetime.fromisoformat(data['at']) < DECIDES):
                     return {}       # one message with the answer. After the open a lost answer changes nothing.
