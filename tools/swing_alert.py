@@ -63,7 +63,8 @@ LABELS = {
     'auth': '한투 인증', 'firstAuth': '08:05 한투 인증', 'account': '계좌 조회', 'firstBalance': '08:05 잔고 조회',
     h.OCI: 'OCI홀딩스 시세', 'services': '서비스·예약', 'storage': '시세 DB·백업', 'gui': '대시보드',
     'mcp': 'MCP', 'db1': 'DB1 일봉', 'watch': '관심종목 시세', 'archive': '시황 보관소', 'schedule': '장전 작업 예약',
-    'collect': '장전 자료 수집', 'verify': '장전 자료 검증', 'decision': 'AI 판단', 'final': '장전 최종 대조'}
+    # The names of the page 작업 일정. The live plan of the morning is another job.
+    'collect': '장전 자료 수집', 'verify': '장전 자료 검증', 'decision': 'OCI 모의 판단', 'final': '모의투자 최종 대조'}
 REASONS = {
     'timeout': '응답이 늦습니다', 'offline': '연결하지 못했습니다', 'invalid': '응답이 올바르지 않습니다',
     'service': '중지된 항목이 있습니다', 'missing': '작업이 실패했습니다', 'identity': '다른 종목이 응답했습니다',
