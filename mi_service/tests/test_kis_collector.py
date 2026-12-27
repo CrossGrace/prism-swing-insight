@@ -26,6 +26,12 @@ def calendar_payload(today=None, days=370):
                 sessions=sessions)
 
 
+def started():
+    """Now, but never inside the first minute of a session: no minute bar can be asked for then."""
+    clock = datetime.now(KST)
+    return (clock + timedelta(minutes=clock.strftime("%H:%M") == "09:00")).isoformat()
+
+
 class FixtureProvider:
     def __init__(self, calendar):
         self.calendar = calendar
@@ -160,7 +166,7 @@ def test_collector_atomic_append_revisions_idempotency_and_live_api_refresh(tmp_
     with connect(root, init="archive", write=True):
         pass
 
-    first = collect_once(root, calendar, provider, lookback_days=750)
+    first = collect_once(root, calendar, provider, lookback_days=750, started_at=started())
     assert first["schemaMigration"] is False
     assert first["indicators"] == "materialized_default_on_ingest"
     assert first["indicatorMaterializationRows"] > 0
@@ -200,7 +206,7 @@ def test_collector_atomic_append_revisions_idempotency_and_live_api_refresh(tmp_
         assert response["items"][0]["d"] == calendar.sessions[-2].date
         assert response["items"][0]["points"]["ma4"]["ready"]
 
-    second = collect_once(root, calendar, provider, lookback_days=750)
+    second = collect_once(root, calendar, provider, lookback_days=750, started_at=started())
     assert second["insertedRows"] == 0
     assert second["indicatorMaterializationRows"] == 0
     assert all(result["requestedFrom"] == calendar.sessions[-3].date for result in second["daily"])
@@ -216,7 +222,7 @@ def test_collector_atomic_append_revisions_idempotency_and_live_api_refresh(tmp_
             priceBasis="unadjusted", asOf=old_cutoff,
             **{"from": revised_day, "to": revised_day}))
     provider.revisions[("KR.010060", revised_day)] = 5.0
-    third = collect_once(root, calendar, provider, lookback_days=750)
+    third = collect_once(root, calendar, provider, lookback_days=750, started_at=started())
     assert third["insertedRows"] == 1
     assert third["indicatorMaterializationRows"] > 0
     with connect(root) as db:
