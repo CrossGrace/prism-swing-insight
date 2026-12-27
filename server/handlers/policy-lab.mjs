@@ -89,20 +89,22 @@ async function store(root,ticker) {
   return stat && read(file,ticker);
 }
 
-// The R6 and R7 accounts for the paper filter of the symbol page, R7 first. The days before the registration are only
-// a look back, and without a morning plan they say nothing about the AI distances: that account then has no book.
-const SHOWN=['R7A','R7F','R6A','R6F'];
+// The R6 and R7 accounts for the paper filter of the symbol page. The look back before the registration and the days
+// after it are two accounts. Without a morning plan the look back says nothing about the AI distances and is left out.
+const SHOWN=['R7F','R7A','R6F','R6A'];
 export async function labBooks(root,ticker) {
   const saved=await store(root,ticker);
   return SHOWN.flatMap(id=>{
     const policy=saved?.policies.find(p=>p.id===id);
     if(!policy) return [];
-    const {rules}=policy, own=saved.days.filter(day=>day.id===id), forward=own.filter(day=>day.phase==='forward');
-    const rows=forward.length?forward:rules.distances==='ai'?[]:own.filter(day=>day.phase==='lookback');
-    return [{id,distances:rules.distances,weights:rules.weights??null,ma200:rules.ma200===true,
-      book:rows.length?{phase:rows[0].phase,total:rows.at(-1).total,shares:rows.at(-1).shares,
+    const {rules}=policy, book=phase=>{
+      const rows=saved.days.filter(day=>day.id===id && day.phase===phase);
+      return rows.length?{total:rows.at(-1).total,shares:rows.at(-1).shares,
         idle:rows.filter(row=>NOTHING.includes(row.plan.reason)).length,fills:rows.flatMap(({date,fills})=>fills.map(fill=>({date,...fill}))),
-        days:rows.map(({date,mark,total})=>({date,close:mark,net:total.net}))}:null}];
+        days:rows.map(({date,mark,total})=>({date,close:mark,net:total.net}))}:null;
+    };
+    return [{id,distances:rules.distances,weights:rules.weights??null,ma200:rules.ma200===true,
+      lookback:rules.distances==='ai'?null:book('lookback'),forward:book('forward')}];
   });
 }
 
