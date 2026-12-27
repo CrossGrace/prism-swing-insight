@@ -439,9 +439,10 @@ def recovery(key, text, faults, at):
     # A process that was started again may end again at once. Only its record shows that it works.
     if name == 'live.executor' and not publishing(at, owner(key)):
         return None
-    # These faults mean the source of the others could not be read. The connection of all stocks has its own source.
+    # These faults mean the source of the others could not be read, or that its record measured nothing.
+    # The connection of all stocks has its own source.
     if (key.startswith('health.') and 'health' in faults
-            or key.startswith('live.') and 'live'+stock in faults and text != FEED_DOWN):
+            or key.startswith('live.') and text != FEED_DOWN and {'live'+stock, 'live.failing'+stock} & faults.keys()):
         return None
     return '[복구] 해결됨: '+text
 
