@@ -14,9 +14,9 @@ from mi_service.dbv1.core import Store, initialize, shift
 from mi_service.store import decode, encode, instant
 from tests.test_swing_alert import private  # noqa: F401
 from tests.test_swing_live_many import world  # noqa: F401
-from tests.test_swing_live_several_messages import clock, desk, fine  # noqa: F401
+from tests.test_swing_live_several_messages import DAY, OCI, SL, at, body, clock, desk, fine  # noqa: F401
 from tests.test_swing_preflight import case, row  # noqa: F401
-from tools import swing_alert, swing_events, swing_health, watch_calendar, watch_prices
+from tools import swing_alert, swing_events, swing_health, swing_preflight, watch_calendar, watch_prices
 
 OLD = '거래소 개장일을 닷새 넘게 다시 확인하지 못했습니다.'
 BY_HAND = ' 스스로 고칠 수 없는 경우라 달력을 직접 고쳐야 합니다.'
@@ -526,6 +526,51 @@ def test_the_pre_open_check_stops_new_buys_on_a_day_that_closed_too_late(case, m
     if closed:
         assert session['reason'] == '증권사의 개장일 안내에 따르면 오늘은 거래소가 쉬는 날입니다.'
     assert [c for c in doc['checks'] if c['id'] != 'session'] == [c for c in before['checks'] if c['id'] != 'session']
+
+
+@pytest.mark.parametrize('seen,hit,before,ok', [
+    ('2026-12-22', None, 0, True), ('2026-12-22', None, -1000, False), ('2026-12-22', 'TOTAL', 0, False),
+    ('2026-12-21', None, 0, None)])     # an open day without a price stays unknown
+def test_the_result_before_a_day_off_stands(case, monkeypatch, seen, hit, before, ok):  # noqa: F811
+    """12/22 was run as an open day and saw no price. The corrected calendar goes from 12/21 to 12/23."""
+    def last(root, day, **_):
+        date, total, reached = (seen, None, hit) if day == '2026-12-23' else (day, before, None)
+        return dict(date=date, position=None, openOrders=[], pnl=dict(day=None, total=total),
+                    limits=dict(totalLoss=1000, dayLoss=500, hit=reached))
+    monkeypatch.setattr(swing_health, 'calendar_info', lambda now: (
+        '2026-12-21', dict(date='2026-12-23', open='09:00', close='15:30'), None))
+    monkeypatch.setattr(swing_preflight, 'last_live', last)
+    assert row(case.run(), 'loss_limit')['ok'] is ok
+
+
+@pytest.mark.parametrize('alone', [False, True])
+def test_the_phone_names_the_day_off_and_misses_no_price(desk, monkeypatch, tmp_path, alone):  # noqa: F811
+    monkeypatch.setattr(swing_health.watch, 'HOME', tmp_path)
+    off = '[장전 판정] 증권사의 안내에 따르면 오늘은 거래소가 쉬는 날입니다. 새로 사지 않습니다.'
+    tickers = (OCI,) if alone else (OCI, SL)
+    if not alone:
+        desk.join(SL)
+    desk.hold(OCI)
+
+    def morning(clock, connected=True):
+        fine(desk, at(clock), *tickers)
+        for ticker in tickers:
+            swing_alert.save(desk.folder(ticker)/DAY/'preflight.json', dict(
+                date=DAY, at=DAY+'T08:46:10+09:00', decision='NO_GO',
+                checks=[dict(id='alert', ok=True, reason='x'), dict(id='session', ok=False, reason='x')]))
+        nothing = dict(receivedAt=None, tradeAt=None, bookAt=None, price=None)
+        desk.feed(at(clock), connected=connected, oci=nothing, sl=nothing)
+        # The shares were bought in a made-up yesterday without an end. That line is not the matter here.
+        return [line for text in desk.look(at(clock)) for line in body(text).split('\n') if '지난 거래일(1/4)' not in line]
+    (tmp_path/'calendar-check.json').write_text(encode(dict(version=1, at=utc(DAY), changed=[entry(DAY, False, utc(DAY))])))
+    assert morning('09:05:00') == ([off] if alone else ['[OCI홀딩스] '+off, '[에스엘] '+off])
+    assert not [key for key in swing_alert.load()['active'] if 'feed' in key]
+    # A lost connection is still a fault. Yesterday's look says nothing about today.
+    assert '끊겼습니다' in ''.join(morning('09:06:00', connected=False))
+    (tmp_path/'calendar-check.json').write_text(encode(dict(
+        version=1, at=utc('2027-01-04'), changed=[entry(DAY, False, utc('2027-01-04'))])))
+    assert '실행 금지' in ''.join(morning('09:12:00'))
+    assert len([key for key in swing_alert.load()['active'] if 'feed' in key]) == len(tickers)
 
 
 # 5. By hand

@@ -676,6 +676,15 @@ def evaluate(at, connect, root, ticker=OCI, shared=()):
         ok, reason = reconcile(known['holding'], known['orders'], record, day, ticker)
         return ok, ' '.join([reason, *warnings])
 
+    def losses():
+        record = last_live(root, day)
+        # A day that the exchange closed after all saw no price, so its result is unknown. The corrected calendar no
+        # longer has it, and the record before it stands.
+        if (record and record['pnl']['total'] is None and record['limits']['hit'] is None
+                and known.get('previous', day) < record['date'] < day):
+            record = last_live(root, known['previous'])
+        return loss_limit(record, day, known.get('arm'))
+
     def alerts():
         problem = alert.channel()
         if problem:
@@ -691,7 +700,7 @@ def evaluate(at, connect, root, ticker=OCI, shared=()):
     check('broker_debt', debt)
     check('broker_orders', asked(orders))
     check('reconcile', compare)
-    check('loss_limit', lambda: loss_limit(last_live(root, day), day, known.get('arm')))
+    check('loss_limit', losses)
     check('kill_switch', lambda: kill_switch(root, day))
     check('alert', alerts)
     check('sleep', pc_sleep)
