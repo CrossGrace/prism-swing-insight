@@ -1,34 +1,48 @@
 """The saved status must name why an OCI preopen step failed. No network, model or real state."""
-from datetime import datetime
+from datetime import date, datetime
 from types import SimpleNamespace
 import sys
 
 import pytest
 
+from mi_service.dbv1.core import Store, initialize
 from mi_service.dbv1.reference_job import inspect_job
 from mi_service.store import KST, connect, decode, encode
 from swing_insight.minute_simulator import normalize_minute_session
-from tools import pointb_local as pb
+from tools import pointb_local as pb, pointb_quotes, watch_calendar
 from tools.refresh_agent_references import EXPECTED, publish
 
 DAY='2026-12-22'
 ALL=[scope+'/'+s for scope,names in EXPECTED.items() for s in sorted(names)]
+OPEN=['2026-12-18','2026-12-21','2026-12-22','2026-12-23','2026-12-24','2026-12-28','2026-12-29','2026-12-30','2027-01-04','2027-01-05']
+
+
+def close(root,day):
+    """Take one day out of the stored calendar as the daily collection does it."""
+    store=Store(root/'market')
+    store.lane='archive'
+    watch_calendar.write(store,dict(date=day,opened=False,first='2026-12-01T00:00:00.000000+00:00',after=store.config['revision']))
 
 
 @pytest.fixture
 def lab(tmp_path,monkeypatch):
     monkeypatch.setattr(pb,'ROOT',tmp_path)
     monkeypatch.setattr(pb,'STATE',tmp_path/'paper')
+    monkeypatch.setattr(pb,'WATCH_ROOT',tmp_path)
+    initialize(tmp_path/'market',dict(source='KRX.test',revision='fixture',coverage={'from':'2026-09-11','to':'2027-01-08'},
+        symbols=['010060'],watch_prices=1,sessions=[dict(date=d,sequence=n,open='10:00' if d=='2027-01-04' else '09:00',close='15:30')
+                                                    for n,d in enumerate(OPEN)]),'fixture')
     (tmp_path/'local-feed').mkdir()
     with connect(tmp_path/'local-feed/reference',write=True,init='archive'):
         pass
-    clock=SimpleNamespace(at=datetime(2026,12,22,8,10,tzinfo=KST),open=True)
+    clock=SimpleNamespace(at=datetime(2026,12,22,8,10,tzinfo=KST))
     class Clock(datetime):
         @classmethod
         def now(cls,zone):
             return clock.at
     monkeypatch.setattr(pb,'datetime',Clock)
-    days=lambda start,end: [dict(date=str(end))] if clock.open else []
+    # The calendar library calls every day open. Only its American session is used.
+    days=lambda start,end: [dict(date=str(end),usSession='2026-12-21')]
     monkeypatch.setitem(sys.modules,'tools.market_intelligence_calendar',SimpleNamespace(sessions=days))
     def run(action):
         monkeypatch.setattr(sys,'argv',['pointb_local',action])
@@ -97,9 +111,12 @@ def test_calendar_disagreement_is_not_a_pass(lab,monkeypatch):
     assert code==1 and saved['reason']=='REFERENCE_CLOSED' and saved['missing']==ALL
 
 
-def test_year_end_closure_sends_nothing(lab,monkeypatch):
-    lab.clock.at=datetime(2026,12,31,8,10,tzinfo=KST)
-    lab.clock.open=False
+@pytest.mark.parametrize('day',['2026-12-31',DAY])
+def test_a_closed_day_sends_nothing(lab,monkeypatch,day):
+    """Also when the exchange closes a day that was open and the calendar library knows nothing of it."""
+    lab.clock.at=datetime.fromisoformat(day+'T08:10:00+09:00')
+    if day==DAY:
+        close(lab.root,day)
     monkeypatch.setattr(pb,'request',lambda *a,**kw: pytest.fail('request on a closed day'))
     for action in ('collect','verify','decision'):
         code,saved=lab.run(action)
@@ -115,6 +132,25 @@ def test_verify_names_what_the_decision_will_not_see(lab,monkeypatch):
     assert code==0 and saved['status']=='PARTIAL' and saved['missing']==['GLOBAL/domestic','FRED']
 
 
+def test_the_day_before_is_the_last_one_that_was_open(lab,monkeypatch):
+    lab.clock.at=datetime(2026,12,22,8,35,tzinfo=KST)
+    asked=[]
+    monkeypatch.setattr(pb,'evidence',lambda root,target,prior,at: asked.append(prior) or ({},{},dict(today=0,prior=0)))
+    pb.perform('verify',DAY,{})
+    close(lab.root,'2026-12-21')
+    pb.perform('verify',DAY,{})
+    assert asked==['2026-12-21','2026-12-18']
+
+
+@pytest.mark.parametrize('known',[True,False])
+def test_the_american_session_is_missing_when_the_library_calls_the_day_closed(lab,monkeypatch,known):
+    if not known:
+        monkeypatch.setitem(sys.modules,'tools.market_intelligence_calendar',SimpleNamespace(sessions=lambda *_: []))
+    asked=[]
+    monkeypatch.setattr(pb,'daily',lambda target,result,us: asked.append((target,us)) or 'PAPER_READY')
+    assert lab.run('decision')[1]['status']=='PAPER_READY' and asked==[(DAY,'2026-12-21' if known else None)]
+
+
 def test_decision_failures_are_named_without_leaking_messages(lab,monkeypatch):
     assert lab.run('decision')[1]['reason']=='OUTSIDE_WINDOW'
     lab.clock.at=datetime(2026,12,22,8,40,tzinfo=KST)
@@ -128,20 +164,33 @@ def test_decision_failures_are_named_without_leaking_messages(lab,monkeypatch):
         assert code==1 and saved['reason']==reason and 'private' not in encode(saved)
 
 
-def test_late_new_year_opening_does_not_block_the_next_decision(lab,monkeypatch):
-    # The calendar package reports 09:00 for 2027-01-04, but KRX opens at 10:00.
-    from swing_insight import __main__ as insight
-    monkeypatch.setattr(insight,'_krx_minute_sessions',lambda start,end:[
-        ('2026-12-30','090000','153000'),('2027-01-04','090000','153000')])
+@pytest.mark.parametrize('closed',[None,'2026-12-30'])
+def test_the_next_decision_gets_every_day_that_was_open(lab,monkeypatch,closed):
+    """With the late opening of 2027-01-04, and without a day that the exchange closed later. It has no minute at all."""
     def rows(opening):
         first=int(opening[:2])*60
         return [[f'{m//60:02}{m%60:02}00',10,11,9,10,5] for m in range(first,920)]
-    pb.save(pb.STATE/'seed.json',dict(ticker='010060',version=1,sessions=[['2026-12-30',rows('09')]]))
+    pb.save(pb.STATE/'seed.json',dict(ticker='010060',version=1,sessions=[[d,rows('09')] for d in OPEN[:-3]]))
+    if closed:
+        close(lab.root,closed)
+    else:
+        pb.save(pb.STATE/'prices/2026-12-30.json',rows('09'))
     class Client:
         def fetch_session_minute_bars(self,symbol,day,*,opening,closing,strict_coverage):
             assert day=='2027-01-04'
             raw=[dict(zip(('time','open','high','low','close','volume'),r)) for r in rows('10')]
             return normalize_minute_session(raw,day,opening=opening,closing=closing,strict_coverage=strict_coverage)
     monkeypatch.setattr(pb,'minute_client',Client)
-    day,bars=pb.prices('2027-01-05')['sessions'][-1]
-    assert day=='2027-01-04' and len(bars)==320 and (bars[0][0],bars[-1][0])==('100000','151900')
+    sessions=pb.prices('2027-01-05')['sessions']
+    assert [d for d,_ in sessions]==[d for d in OPEN[:-1] if d!=closed]
+    bars=sessions[-1][1]
+    assert len(bars)==320 and (bars[0][0],bars[-1][0])==('100000','151900')
+
+
+def test_the_quotes_know_the_hours_of_the_day(lab):
+    pointb_quotes.bounds_for.cache_clear()
+    try:
+        assert [pointb_quotes.bounds_for(date.fromisoformat(d)) for d in ('2026-12-30','2026-12-31','2027-01-04')]==[
+            (540,920),None,(600,920)]
+    finally:
+        pointb_quotes.bounds_for.cache_clear()

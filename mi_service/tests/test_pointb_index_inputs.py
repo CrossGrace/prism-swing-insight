@@ -30,6 +30,7 @@ def test_final_decision_and_saved_inputs_with_or_without_reference(tmp_path, mon
     monkeypatch.setenv('PRISM_DISPLAY_FRED_ROOT', str(tmp_path))
     monkeypatch.setattr(pb, 'STATE', tmp_path)
     monkeypatch.setattr(pb, 'WATCH_ROOT', tmp_path)
+    monkeypatch.setattr(pb, 'calendar', lambda: SimpleNamespace(session=lambda day: day==DAY))
     monkeypatch.setattr(selected_paper, 'STATE', tmp_path)
     at = datetime(2026,12,22,8,40,tzinfo=KST)
     class Morning(datetime):

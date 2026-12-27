@@ -1,6 +1,6 @@
 """WSL-only OCI paper scheduler. Every new session is isolated from broker access."""
 import argparse
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 import fcntl
 from http.client import HTTPException
 import sqlite3
@@ -11,7 +11,7 @@ import subprocess
 import sys
 from tempfile import NamedTemporaryFile
 
-from mi_service.dbv1.core import check
+from mi_service.dbv1.core import Store, check
 from mi_service.store import KST, decode, encode, instant, local_day, now, require, connect, digest
 from tools.agent_db import request
 from tools.decision_model import WATCH_ROOT, selection as decision_model
@@ -33,6 +33,11 @@ def save(path, value):
     with NamedTemporaryFile(dir=path.parent,delete=False) as f:
         f.write(encode(value).encode())
     os.replace(f.name,path)
+
+
+def calendar():
+    """The stored opening days. The calendar library misses late openings and closed days such as 2027-07-19."""
+    return Store(WATCH_ROOT/'market').cal
 
 
 def reader(endpoint, **query):
@@ -187,15 +192,14 @@ def prices(target, *, local_previous=None):
             check(data['ticker']=='010060' and data['version']==1,'SEED_INVALID')
             rows=dict(data['sessions'])[local_previous]
         return dict(ticker='010060',version=1,sessions=[[local_previous,rows]])
-    from swing_insight.__main__ import _krx_minute_sessions
-    from tools.watch_calendar import SPECIAL
-    schedule=_krx_minute_sessions(date(2026,9,11),date.fromisoformat(target)-timedelta(days=1))
+    schedule=[s for s in calendar().between('2026-09-11',target) if s.date<target]
     data=decode((STATE/'seed.json').read_bytes())
     by_date=dict(data['sessions'])
     check(data['ticker']=='010060' and data['version']==1 and max(by_date)<target,'SEED_INVALID')
     client=None
     sessions=[]
-    for day,opening,closing in schedule:
+    for session in schedule:
+        day=session.date
         if day in by_date:
             sessions.append([day,by_date[day]])
             continue
@@ -203,12 +207,10 @@ def prices(target, *, local_previous=None):
         if not path.exists():
             if client is None:
                 client=minute_client()
-            # The calendar package has no hours for openings that KRX delays by notice.
-            if day in SPECIAL:
-                opening,closing=(t.replace(':','')+'00' for t in SPECIAL[day])
+            opening,closing=(t.replace(':','')+'00' for t in (session.open,session.close))
             save(path,fetch_day(day,opening,closing,client))
         sessions.append([day,decode(path.read_bytes())])
-    check(sessions[-1][0]==schedule[-1][0],'PREVIOUS_SESSION_MISSING')
+    check(sessions[-1][0]==schedule[-1].date,'PREVIOUS_SESSION_MISSING')
     # Preserve the full ledger across Policy Lab input windows.
     return dict(ticker='010060',version=1,validationStart=sessions[1][0],sessions=sessions)
 
@@ -280,13 +282,14 @@ def daily(target,result=None,us_session=None):
 
 
 def perform(action,target,result):
-    from tools.market_intelligence_calendar import sessions
-    d=date.fromisoformat(target)
-    schedule=sessions(d,d)
-    if not schedule:
+    cal=calendar()
+    if not cal.session(target):
         return 'CLOSED'
     if action=='decision':
-        return daily(target,result,schedule[0].get('usSession'))
+        from tools.market_intelligence_calendar import sessions
+        d=date.fromisoformat(target)
+        us=[r.get('usSession') for r in sessions(d,d)] or [None]
+        return daily(target,result,us[0])
     check(window(action,datetime.now(KST)),'OUTSIDE_WINDOW')
     if action=='collect':
         code,mime,raw=request(18787,'/api/collection/reference',
@@ -301,7 +304,7 @@ def perform(action,target,result):
         # An incomplete reference stays a failure. Record which part is absent.
         check(response['status']=='COLLECTED','REFERENCE_'+response['status'])
         return 'COLLECTED'
-    prior=sessions(d-timedelta(days=30),d-timedelta(days=1))[-1]['date']
+    prior=[s.date for s in cal.sessions if s.date<target][-1]
     inputs,ids,info=evidence(ROOT,target,prior,now())
     check(window('verify',datetime.now(KST)),'OUTSIDE_WINDOW')
     result.update(records=ids,inputs=info)
