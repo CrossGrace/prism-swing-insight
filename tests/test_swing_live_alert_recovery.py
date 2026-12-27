@@ -185,6 +185,26 @@ def snapshot(**values):
     return a.health(AT)
 
 
+def test_little_room_is_told_once_a_day_and_too_little_is_a_fault(world):
+    def found(at, state, free):
+        a.save(a.h.HOME/'latest.json', dict(at=at.isoformat(), rows=dict(
+            disk=a.h.result(state, *['space']*(state != 'ok'), free=free))))
+        return a.health(at)
+    assert found(AT, 'ok', 23) == {}
+    for i, free in enumerate((14, 13, 9)):
+        assert update(world, found(minutes(60*i), 'warn', free), minutes(60*i))
+    assert len(world.sent) == 1 and '[안내] PC 디스크에 남은 공간이 15GB보다 적습니다.' in world.sent[0]
+    low = found(minutes(200), 'error', 4)
+    assert list(low) == ['health.disk'] and update(world, low, minutes(200))
+    assert '[장애] 디스크 여유: 남은 공간이 5GB보다 적습니다.' in world.sent[1]
+    assert update(world, found(minutes(260), 'warn', 6), minutes(260))
+    assert '[복구]' in world.sent[2] and '[안내]' not in world.sent[2]
+    # The next day tells it again while it lasts. More room is no news.
+    later = AT+timedelta(days=1)
+    assert update(world, found(later, 'warn', 6), later) and '[안내]' in world.sent[3]
+    assert update(world, found(later, 'ok', 90), later) and len(world.sent) == 4
+
+
 def services(monkeypatch, bad, drop=0):
     def run(cmd, **_):
         lines = [bad.get(u, 'inactive' if u.endswith('.service') else 'active') for u in cmd[3:]]

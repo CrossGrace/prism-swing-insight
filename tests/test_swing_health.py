@@ -842,6 +842,21 @@ def test_first_preflight_isolates_failures(monkeypatch,failure):
     assert all(row['state']=='wait' for row in manual.values())
 
 
+@pytest.mark.parametrize('linux,windows,state', [
+    (800, 23, 'ok'), (800, 15, 'ok'), (800, 14, 'warn'), (800, 5, 'warn'), (800, 4, 'error'), (9, 700, 'warn'),
+    (800, None, 'ok'), (3, None, 'error'), (800, OSError(), 'ok')])
+def test_free_space_counts_the_windows_drive_that_holds_this_disk(monkeypatch, linux, windows, state):
+    def usage(path):
+        free = windows if path == h.WINDOWS_DRIVE else linux
+        if isinstance(free, OSError):
+            raise free
+        return type('Usage', (), dict(free=free*2**30+1))
+    monkeypatch.setattr(h.os.path, 'ismount', lambda path: path == h.WINDOWS_DRIVE and windows is not None)
+    monkeypatch.setattr(h.shutil, 'disk_usage', usage)
+    row = h.disk()
+    assert row['state'] == state and row['values'] == dict(free=min(v for v in (linux, windows) if isinstance(v, int)))
+
+
 def test_first_balance_failure_keeps_safe_diagnostics(monkeypatch):
     from types import SimpleNamespace
     monkeypatch.setattr(h,'minute_client',lambda:SimpleNamespace(ensure_token=lambda:'test'))

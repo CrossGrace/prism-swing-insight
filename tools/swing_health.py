@@ -24,6 +24,8 @@ from tools.pointb_local import minute_client, save
 from tools.watch_prices import BASE_URL, KISHTTPError, daily_page
 
 HOME = watch.HOME.parent / 'prism-swing-health'
+WINDOWS_DRIVE = '/mnt/c'
+LOW_DISK = 15       # GB
 ACCOUNT = Path.home()/'.config/prism-kis/health-account.json'
 PAPER = watch.ROOT / 'paper'
 PENNY = {'034830': '한국토지신탁', '012800': '대창', '009270': '신원'}
@@ -394,6 +396,17 @@ def lab_waits():
         return False
 
 
+def disk():
+    """Free space in GB of this disk or, when that is less, of the Windows drive on which WSL keeps it.
+    Below 5 GB tools/swing_preflight.py stops new buys on the next morning."""
+    free = shutil.disk_usage(HOME).free
+    if os.path.ismount(WINDOWS_DRIVE):
+        with suppress(OSError):
+            free = min(free, shutil.disk_usage(WINDOWS_DRIVE).free)
+    free //= 2**30
+    return result(free=free) if free >= LOW_DISK else result('warn' if free >= 5 else 'error', 'space', free=free)
+
+
 def services():
     units = ['prism-'+s for s in (
         'approved-release-dashboard', 'approved-release-mi-20874fbb', 'watch-reader', 'agent-db1',
@@ -700,8 +713,7 @@ def collect(at, old, manual=False):
             add(key, lambda: result('unknown', 'missing'))
     due_day = day if session and hm >= '15:45' else previous
     add('services', services)
-    free = shutil.disk_usage(HOME).free // 2**30
-    add('disk', lambda: result(free=free) if free >= 5 else result('warn', 'space', free=free))
+    add('disk', disk)
     previous_storage = prior.get('storage', {})
     legacy_gap = (previous_storage.get('reason') == 'incomplete'
                   and not previous_storage.get('values'))
