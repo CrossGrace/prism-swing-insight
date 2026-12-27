@@ -113,6 +113,15 @@ def test_a_windows_that_does_not_answer_is_told_with_what_helps(sent):
     assert told(AT, sleep=None, clock=False) == usual+'절전·로그인, 시계 오차'+a.SET_CLOCK+a.FREE_MEMORY
 
 
+def test_the_old_paper_plan_is_not_called_the_decision_of_the_day():
+    """The page 작업 일정 has the names. The live plan is the job 아침 AI 판단."""
+    from pathlib import Path
+    page = (Path(__file__).parents[1]/'server/handlers/pipelines.mjs').read_text()
+    for key, unit in (('collect', 'agent-reference-refresh'), ('verify', 'agent-reference-verify'),
+                      ('decision', 'agent-reference-decision'), ('final', 'watch@preopen')):
+        assert f"'{key}','{unit}','{a.LABELS[key]}'," in page
+
+
 def test_missing_decision_cannot_announce_go(sent):
     a.save(a.LIVE/DAY/'preflight.json', dict(date=DAY,decision='GO',checks=[]))
     assert '실행 금지' in a.decision(AT, True)['preflight']
