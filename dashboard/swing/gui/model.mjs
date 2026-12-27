@@ -227,6 +227,14 @@ export function tripStats(trips) {
     avgWin,avgLoss,payoff:avgWin && avgLoss?avgWin/-avgLoss:null};
 }
 
+// The trade a policy without a stop still holds. Null means none, and a number nobody knows says so.
+export function heldText(held) {
+  if(held===null) return '들고 있는 거래 없음';
+  const known=(n,text)=>Number.isFinite(n)?text:'미확인';
+  return '들고 있는 거래 · 평가 손익 '+known(held?.net,num(held?.net,'%',true))+' · '+known(held?.days,held?.days+'거래일째')+' · 산 비율 '+
+    known(held?.weight,'계좌의 '+held?.weight+'%('+held?.places+'번 중 '+held?.bought+'번)');
+}
+
 // One line across policy changes: each earlier paper book until the next policy started, then the representative book.
 // Returns are chained, and money is on the scale of the first book. The books themselves stay as they are.
 // An earlier book that still held shares at the change, or whose days are unknown, is not joined and `stopped` says why.

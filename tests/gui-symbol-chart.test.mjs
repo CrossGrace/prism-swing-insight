@@ -840,3 +840,27 @@ test('the record after the registration comes first and the past trades stay one
   assert.match(p.text(),/수익률 +\+0\.50%/);
   assert.equal(p.button('지난 기간 모의'),undefined);
 });
+
+test('R8 stands first in the paper filter and shows the trade it still holds',async t=>{
+  const eight=JSON.parse(await readFile(new URL('./fixtures/policy-r8.json',import.meta.url),'utf8')), {rules}=eight;
+  const {state,ask}=await setup(t), buy=(minute,price,qty)=>({minute,side:'buy',price,qty,cost:price*qty*.003});
+  await labStore(state,[['R7F',{distances:'range',weights:[14,3]}],['R8',rules]],[
+    ['R8',dayOf(290),1,'lookback',[buy(600,1000,10)],-1,{shares:10,mark:900,total:{open:true}}],['R8',dayOf(291),1,'lookback',[buy(601,930,10)],-3,{shares:20,mark:800,total:{open:true}}],
+    ['R7F',dayOf(290),1,'lookback',[],0]]);
+  const {lab}=(await ask({ticker:'005930'})).body, [item]=lab, {held}=item.lookback;
+  assert.deepEqual(lab.map(r=>r.id),['R8','R7F']);
+  assert.deepEqual([item.hold,item.distances,'held' in lab[1].lookback],[rules,undefined,false]);
+  assert.deepEqual({...held,net:null},{net:null,days:2,bought:2,places:6,weight:32});
+  assert.ok(Math.abs(held.net-100*(20*800*.995/(19300*1.003)-1))<1e-9);
+  const p=await open(t,'paper',{'symbol-chart':{...answer,lab}});
+  p.button('R8 · 손절 없음 지난 기간 -3.00%').onclick();
+  assert.match(p.text(),/R8 · 손절 없음 \| 지난 기간 모의.*참고 값입니다.*끝난 거래가 없어 승률을 계산하지 않았습니다.*들고 있는 거래 +-17\.\d\d% +평가 손익, 비용 반영.*2거래일째.*산 비율 +32% +6번 중 2번/s);
+  assert.match(p.text(),/처음 산 가격에서 7·14·21·28·35% 내린 가격이며, 모두 팔 때까지 바꾸지 않습니다\. 6번까지 나누어 삽니다\(계좌의 16·16·16·16·16·16%\)\. 평균 단가보다 10·20·30% 오르면 나누어 팝니다\. 손절과 보유 기한이 없어/);
+  assert.deepEqual(p.find(e=>'data-side' in e.attrs).map(e=>e.attrs['data-side']),['buy','buy']);
+  // The choice stays while the page is open.
+  const closed={...item,lookback:{...labBook(4),held:null}}, trail={...item,hold:{...rules,ladder:'days',sells:[],trail:{arm:50,drop:25}}};
+  const q=await open(t,'paper',{'symbol-chart':{...answer,lab:[closed]}});
+  assert.match(q.text(),/승률\(끝난 거래만\).*들고 있는 거래가 없습니다/s);
+  const r=await open(t,'paper',{'symbol-chart':{...answer,lab:[trail]}});
+  assert.match(r.text(),/7·14·21·28·35번째 거래일의 시가.*가장 높은 종가가 평균 단가보다 50% 넘게 오른 뒤 거기서 25% 넘게 내리면, 이익일 때만/s);
+});

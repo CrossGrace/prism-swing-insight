@@ -1,0 +1,15 @@
+{
+ "contract": "swing-policy-v4",
+ "id": "R8",
+ "parent": null,
+ "tickers": ["010060", "005850", "005930"],
+ "createdAt": "2026-12-28T01:00:00+09:00",
+ "rules": {
+  "first": 1.127,
+  "buys": [{"at": 0, "weight": 16}, {"at": 7, "weight": 16}, {"at": 14, "weight": 16}, {"at": 21, "weight": 16}, {"at": 28, "weight": 16}, {"at": 35, "weight": 16}],
+  "ladder": "below",
+  "sells": [{"gain": 10, "part": 3}, {"gain": 20, "part": 2}, {"gain": 30, "part": 1}],
+  "trail": null
+ },
+ "note": "시험에서만 쓰는 예입니다. 손절 없이 여섯 번까지 나누어 사고 세 번에 나누어 팝니다."
+}

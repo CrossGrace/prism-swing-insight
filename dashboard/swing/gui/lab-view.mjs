@@ -1,4 +1,6 @@
 // The policies that run side by side on paper. Read only: this page never chooses or starts one.
+import {heldText} from './model.mjs';
+
 const unknown='미확인', ENOUGH=30;
 const pct=n=>Number.isFinite(n)?n.toFixed(2)+'%':unknown, signed=n=>(n>0?'+':'')+pct(n);
 const count=n=>Number.isFinite(n)?n.toLocaleString('ko-KR')+'건':unknown;
@@ -11,6 +13,7 @@ const blocked={NO_RANGE:'최근 변동폭을 계산할 자료가 모자라 사�
 // R6 and R7 are not decided, so their candidates are never called R6 or R7 alone.
 const names={R5:'지금 실전 정책',R5F:'계산식 간격','R5F-MA200':'계산식 간격 · 200일 평균 위에서만','R5F-5':'계산식 간격 · 다섯 번만',
   R6F:'R6 후보 · 계산식',R6A:'R6 후보 · AI 간격',
+  R8:'R8 후보 · 손절 없이 나눠 사고팔기',
   R7F:'R7 후보 · 계산식','R7F-MA200':'R7 후보 · 계산식 · 200일 평균 위에서만',R7A:'R7 후보 · AI 간격'};
 
 export const title=id=>names[id]?names[id]+' ('+id+')':id;
@@ -26,6 +29,19 @@ export function planLine(next,today) {
   const day=next.date===today?'오늘':short(next.date);
   return day+' 매수 간격 · 전날 기준가에서 첫 매수 -'+pct(next.first)+', 마지막 매수 -'+pct(next.last)+
     (next.allow?'':' · '+(blocked[next.reason]??unknown));
+}
+
+// A policy without a stop (swing-policy-v4). With shares its places are fixed, so prices are shown instead of distances.
+const won=n=>Number.isFinite(n)?n.toLocaleString('ko-KR')+'원':unknown;
+export function holdPlanLines(next,today) {
+  if(!next?.steps) return [Number.isFinite(next?.first)?(next.date===today?'오늘':short(next.date))+' 첫 매수 자리 · 전날 종가에서 -'+pct(next.first)+
+    (next.allow?'':' · '+(blocked[next.reason]??unknown)):'다음 매수 자리 · '+(blocked[next?.reason]??unknown)+'.'];
+  const day=next.date===today?'오늘':short(next.date), left=next.steps.findIndex(step=>!step.done), step=next.steps[left], {sell}=next;
+  if(next.exit) return [day+' 시가에 모두 팝니다. 가장 높은 종가에서 정한 만큼 내렸습니다.'];
+  return [(!step?'정한 자리를 모두 샀습니다':'다음 매수 자리 · '+(left+1)+'번째 '+(step.price===null?'처음 산 뒤 '+step.at+'번째 거래일 시가':won(step.price))+
+      (next.allow?'':' · '+(blocked[next.reason]??unknown)))+
+    ' · '+(sell?'다음 매도 가격 '+won(sell.price)+'(평균 단가 +'+sell.gain+'%, '+(sell.part===1?'모두':'남은 주식의 1/'+sell.part)+')':'정해 둔 매도 가격 없음'),
+    ...(next.steps.some((step,i)=>i && step.price!==null)?['정한 자리 · '+next.steps.map((step,i)=>(i+1)+'번째 '+won(step.price)+(step.done?' 샀음':'')).join(', ')]:[])];
 }
 
 export function gapLine(gap) {
@@ -83,15 +99,16 @@ function grid(add,box,heads,rows) {
 
 // The return, the trades and the deepest fall, in the order of RESULT. Trades on a side without an average are unknown, not absent.
 const RESULT=['승률 · 건수','평균 이익','평균 손실','손익비','최대 낙폭'];
-function result(r) {
+function result(r,hold) {
   const none=(n,text,...sides)=>n===null && Number.isFinite(r.count) && sides.some(side=>[0,undefined].includes(r[side]))?'없음':text(n);
-  return [[signed(r.net),tone(r.net)],[r.count===0?'거래 없음':(Number.isFinite(r.winRate)?r.winRate.toFixed(1)+'%':unknown)+' · '+count(r.count)],
+  return [[signed(r.net),tone(r.net)],[r.count===0?(hold?'끝난 거래 없음':'거래 없음'):(Number.isFinite(r.winRate)?r.winRate.toFixed(1)+'%':unknown)+' · '+count(r.count)+(hold?' (끝난 거래만)':'')],
     [none(r.avgWin,pct,'wins')],[none(r.avgLoss,pct,'losses')],[none(r.payoff,n=>Number.isFinite(n)?n.toFixed(2):unknown,'wins','losses')],[pct(r.drawdown)]];
 }
 
-function results(add,box,rows) {
-  grid(add,box,['기간','수익률',...RESULT,'지금','계산한 날'],rows.map(([name,tag,r])=>[name,tag,...result(r),
+function results(add,box,rows,hold) {
+  grid(add,box,['기간','수익률',...RESULT,'지금','계산한 날'],rows.map(([name,tag,r])=>[name,tag,...result(r,hold),
     [r.stopped?'누적 -10%로 멈춤':r.open?'보유 중':'보유 없음'],[r.days+'일 · '+short(r.from)+' ~ '+short(r.to)+(r.idle?' · 계획이나 자료가 없어 쉰 날 '+r.idle+'일':'')]]));
+  if(hold) for(const [name,,r] of rows) add(box,'p',name+' · '+heldText(r.held),'research-now');
 }
 
 // 받침 decides between 이 and 가. A name that does not end in Hangul gets both.
@@ -116,6 +133,7 @@ function shares(add,box,data) {
 const brief=({reference,forward,lookback})=>(reference?'첫 실전일부터 ':'등록 뒤 ')+
   (forward?signed(forward.net)+' · '+(forward.count===0?'거래 없음':count(forward.count)):reference?unknown:'계산 전')+
   (lookback?' · 참고 '+(lookback.count===0?'거래 없음':signed(lookback.net)):'');
+const holdBrief=({forward,lookback})=>[['등록 뒤',forward],['참고',lookback]].map(([name,r])=>name+' '+(r?signed(r.net)+(r.held?' (들고 있는 거래 '+signed(r.held.net)+')':''):'계산 전')).join(' · ');
 
 export function drawLab({add},box,data) {
   if(data.state==='missing') return add(box,'p','아직 등록한 정책이 없습니다. 등록하면 다음 계산 뒤에 표시합니다.');
@@ -134,12 +152,15 @@ export function drawLab({add},box,data) {
     // The two sides of the comparison stay open. The others open on a tap, so the page stays short on a phone.
     card.open=['R5','R5F'].includes(policy.id);
     add(top,'b',title(policy.id));
-    add(top,'small',brief(policy));
+    add(top,'small',policy.hold?holdBrief(policy):brief(policy));
     add(card,'p',policy.note);
     if(policy.winners) add(card,'p',winnersLine(policy.winners));
-    add(card,'p',planLine(policy.next,data.today));
+    if(policy.hold) {
+      add(card,'p','손절이 없어 손실 중인 거래는 팔지 않고 남습니다. 승률은 끝난 거래만 센 값이므로 들고 있는 거래를 꼭 함께 보십시오.');
+      for(const text of holdPlanLines(policy.next,data.today)) add(card,'p',text);
+    } else add(card,'p',planLine(policy.next,data.today));
     const rows=[['되돌려 본 기간','참고',policy.lookback],[policy.reference?'첫 실전일부터':'등록 뒤','근거',policy.forward]].filter(row=>row[2]);
-    if(rows.length) results(add,card,rows);
+    if(rows.length) results(add,card,rows,policy.hold);
     if(!policy.forward) add(card,'p',policy.reference?'모의 장부를 확인하지 못했습니다.':'등록 뒤 · 아직 계산한 거래일이 없습니다.');
     if(policy.revised) add(card,'small','시세가 바로잡혀 다시 계산한 날 '+policy.revised+'일. 처음 결과도 남아 있습니다.');
   }

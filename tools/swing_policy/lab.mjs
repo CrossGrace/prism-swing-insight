@@ -5,6 +5,7 @@ import {POINT_A} from '../../dashboard/swing/policy-lab/runtime/point-a.mjs';
 import {roundTrips,tripStats} from '../../dashboard/swing/gui/model.mjs';
 import {pointBPolicy} from '../point_b_agentic.mjs';
 import {replayR5} from '../r5_paper.mjs';
+import {replayHold} from './hold.mjs';
 
 // The result of a book at the end of its last day. `nets` are the daily account returns in percent, `fills` oldest first.
 export function tally(nets,fills) {
@@ -19,9 +20,9 @@ export function tally(nets,fills) {
 function book(rows) {
   if(!rows.length) return [];
   const {fee,tax,slip}=pointBPolicy(), left=1-(fee+tax+slip)/10000;
-  const run=replayR5(rows), fills=[], nets=[], days=[];
+  const run=(rows[0].hold?replayHold:replayR5)(rows), fills=[], nets=[], days=[];
   let cash=POINT_A.initialCapital, shares=0, stopped=false;
-  for(const {date,bars} of rows) {
+  for(const [i,{date,bars}] of rows.entries()) {
     const today=run.events.filter(e=>e.date===date).map(({minute,side,price,qty,cash:after,reason})=>{
       const cost=side==='buy'?cash-after-price*qty:price*qty-(after-cash);
       cash=after;
@@ -32,7 +33,7 @@ function book(rows) {
     const mark=bars.at(-1).close;
     fills.push(...today);
     nets.push(100*((cash+shares*mark*left)/POINT_A.initialCapital-1));
-    days.push({date,fills:today,cash,shares,mark,total:{...tally(nets,fills),open:shares>0,stopped}});
+    days.push({date,fills:today,cash,shares,mark,total:{...tally(nets,fills),open:shares>0,stopped},...(run.days?{state:run.days[i]}:{})});
   }
   if(cash!==run.account.cash || shares!==run.account.shares || Math.abs(nets.at(-1)-run.net)>1e-9) throw Error('INVALID_BOOK');
   return days;
@@ -41,7 +42,10 @@ function book(rows) {
 function main() {
   const {rows,books}=JSON.parse(readFileSync(0,'utf8'));
   const tape=rows.map(row=>({...row,bars:row.bars.map(([minute,open,high,low,close,volume])=>({minute,open,high,low,close,volume}))}));
-  const days=plans=>tape.map((row,i)=>plans[i].plan?{...row,allow:plans[i].allow,r5:plans[i].plan}:{...row,missingDecision:true});
+  const days=plans=>tape.map((row,i)=>{
+    const {allow,plan}=plans[i];
+    return plan?.buys?{...row,hold:plan}:plan?{...row,allow,r5:plan}:{...row,missingDecision:true};
+  });
   // The days after the registration start with an empty account, so no trade of the look back reaches them.
   console.log(JSON.stringify(Object.fromEntries(Object.entries(books).map(([id,{plans,forward}])=>{
     const all=days(plans);

@@ -1,4 +1,4 @@
-"""Every ladder policy (swing-policy-v2 and v3) on the same minute bars, once a day after the close.
+"""Every ladder policy (swing-policy-v2, v3 and v4) on the same minute bars, once a day after the close.
 
 Reads DB1 and the saved morning plans, writes only the policy store. No network, broker, model or order module.
 One row per policy, symbol and day. A row is never changed: a revised price adds a revision and the old one stays.
@@ -156,6 +156,9 @@ def decide(rules, ticker, market, state, i, prior):
     """(what the engine may do that day, the same for the page). Everything here was known before the open."""
     days, sealed, prices = market
     day, average, saved, reason = days[i]['date'], width(days, sealed, prices, i), None, None
+    rest = ticker == CALENDAR['ticker'] and day in CALENDAR['noBuyDates']    # the live program holds new buys on these days as well
+    if 'buys' in rules:
+        return hold_plan(rules, average, rest)
     if rules['distances'] == 'ai':
         saved = morning(state, ticker, day, prior)
         reason = 'NO_PLAN' if saved is None else None if saved['allow'] else 'AI_WAIT'
@@ -166,10 +169,25 @@ def decide(rules, ticker, market, state, i, prior):
     plan = ladder(rules, average, saved and saved['plan'])
     if rules['ma200'] and not reason:
         reason = {None: 'NO_MEAN', False: 'BELOW_MEAN', True: None}[above_mean(days, sealed, prices, i)]
-    if ticker == CALENDAR['ticker'] and day in CALENDAR['noBuyDates']:
-        reason = reason or 'NO_BUY_DATE'    # the live program holds new buys on these days as well
+    if rest:
+        reason = reason or 'NO_BUY_DATE'
     return plan, dict(reason=reason, allow=reason is None, first=plan['levels'][0],
                       last=plan['levels'][4 if rules['sixthIsStop'] else 5], width=average)
+
+
+def hold_plan(rules, average, rest):
+    """The same two answers for swing-policy-v4. Without an average range only the first buy is impossible."""
+    reason = 'NO_BUY_DATE' if rest else 'NO_RANGE' if average is None else None
+    return dict(rules, width=average, rest=rest), dict(
+        reason=reason, allow=reason is None, first=None if average is None else rules['first']*average, last=None, width=average)
+
+
+def held(view, state):
+    """What the page says about a day of swing-policy-v4: with shares the fixed places count, not the next first buy."""
+    if state is None:
+        return view
+    known = dict(reason=None, allow=True) if view['reason'] == 'NO_RANGE' else {}
+    return dict(view, first=None, **known, **state)
 
 
 def replay(rows, books):
@@ -198,6 +216,7 @@ def calculate(source, state, ticker, policies, at):
             waiting = days[i]['date']       # never skipped and never filled in: the run continues when it is complete
             break
         rows.append(row)
+    opened = lambda i: instant(f"{days[i]['date']}T{days[i]['open']}:00+09:00")
     books, shown = {}, {}
     for policy, registered in policies:
         rules, key, plans = policy['rules'], policy['id'], []
@@ -206,20 +225,26 @@ def calculate(source, state, ticker, policies, at):
             plan, view = decide(rules, ticker, (days, sealed, prices), state, first+n, row['priorCompleteClose'])
             plans.append(dict(allow=view['allow'], plan=plan))
             upcoming = None
-            if rules['distances'] == 'range' and first+n+1 < len(days):
+            if rules.get('distances') != 'ai' and first+n+1 < len(days):
                 _, upcoming = decide(rules, ticker, (days, sealed, prices), state, first+n+1, None)
                 upcoming['date'] = days[first+n+1]['date']
-            opened = instant(f"{row['date']}T{days[first+n]['open']}:00+09:00")
-            shown[key].append(dict(date=row['date'], phase='forward' if opened > registered else 'lookback', plan=view,
+            shown[key].append(dict(date=row['date'], phase='forward' if opened(first+n) > registered else 'lookback', plan=view,
                                    next=upcoming, gaps=row['gaps'], input=digest([row, plan, view])))
         books[key] = dict(plans=plans, forward=next(
             (n for n, d in enumerate(shown[key]) if d['phase'] == 'forward'), len(rows)))
     results = replay(rows, books) if rows and books else {}
+    since = {policy['id']: registered for policy, registered in policies}
     for key, bodies in shown.items():
         require(len(results.get(key, ())) == len(bodies), 6, '모의 계산 결과의 날짜가 맞지 않습니다.')
-        for body, result in zip(bodies, results.get(key, ())):
+        for n, (body, result) in enumerate(zip(bodies, results.get(key, ())), first):
             require(result['date'] == body['date'], 6, '모의 계산 결과의 날짜가 맞지 않습니다.')
+            state = result.pop('state', None)
             body.update(result)
+            if state:
+                body['plan'] = held(body['plan'], state['plan'])
+                # The first day after the registration starts with an empty account, whatever the look back still holds.
+                if body['next'] and (body['phase'] == 'forward' or opened(n+1) <= since[key]):
+                    body['next'] = held(body['next'], state['next'])
     return shown, rows[-1]['date'] if rows else None, waiting
 
 

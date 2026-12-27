@@ -8,7 +8,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {documentStub,globals,page,settle} from './fixtures/fake-dom.mjs';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
 import {policyLab} from '../server/handlers/policy-lab.mjs';
-import {headline,renderLab,winnersLine} from '../dashboard/swing/gui/lab-view.mjs';
+import {headline,holdPlanLines,renderLab,winnersLine} from '../dashboard/swing/gui/lab-view.mjs';
 import {calculate} from '../tools/selected_paper.mjs';
 
 const now=Date.parse('2026-12-29T18:00:00+09:00'), at='2026-12-25T03:00:00.000000+00:00';
@@ -280,4 +280,62 @@ test('the screen shows thirds between the comparison and the cards',async t=>{
   content=await draw(t,(await ask(two,'010060')).body);
   assert.match(content.shown,/두 종목에 1\/2씩 나누면\s+OCI홀딩스, 에스엘이 각자 돈의 1\/2만.*보유 없음/s);
   assert.doesNotMatch((await draw(t,{...body,thirds:null})).shown,/씩 나누면/);
+});
+
+// ---- the policy without a stop (swing-policy-v4) ----
+const eight=JSON.parse(await readFile(new URL('./fixtures/policy-r8.json',import.meta.url),'utf8'));
+const buy=(price,qty)=>({minute:600,side:'buy',price,qty,cost:price*qty*.003}), sale=(price,qty)=>({minute:601,side:'sell',price,qty,cost:price*qty*.005,reason:'TARGET'});
+const steps=(done,prices=[95400,88700,82000,75300,68600,62000])=>eight.rules.buys.map(({at,weight},i)=>({at,weight,price:prices[i],done:i<done}));
+async function eightStore(t,rows) {
+  const root=await store(t,[['R5F','range',all]],[]), db=new DatabaseSync(join(root,'../prism-swing-policy/policy.sqlite3'));
+  db.prepare('INSERT INTO policies VALUES(?,?)').run('R8',JSON.stringify(eight));
+  db.prepare('INSERT INTO runs VALUES(?,?)').run('R8',at);
+  for(const [day,phase,fills,mark,over,next] of rows) db.prepare("INSERT INTO lab VALUES('R8','010060',?,1,?)").run(day,
+    JSON.stringify({date:day,phase,plan,fills,mark,total:{...none,...over},next:next??null}));
+  db.close();
+  return root;
+}
+
+test('a policy without a stop always shows the trade it still holds next to the finished ones',async t=>{
+  const done={days:3,net:-1.5,count:1,wins:1,winRate:100,avgWin:9.5,open:true};
+  const root=await eightStore(t,[['2026-12-23','lookback',[buy(100000,10)],100000,{open:true}],['2026-12-24','lookback',[],90000,{days:2,net:-1.5,open:true}],
+    ['2026-12-28','forward',[buy(100000,10),sale(110000,10)],110000,{count:1}],['2026-12-29','forward',[buy(95400,16),buy(88700,17)],80000,done,
+      {date:'2026-12-30',reason:null,allow:true,first:null,last:null,width:5,exit:false,steps:steps(2),sell:{gain:10,part:3,price:101500}}]]);
+  const {body}=await ask(root,'010060'), policy=body.policies.find(p=>p.id==='R8'), paid=(95400*16+88700*17)*1.003;
+  assert.deepEqual({...policy.forward.held,net:null},{net:null,days:1,bought:2,places:6,weight:32});
+  assert.ok(Math.abs(policy.forward.held.net-100*(80000*33*.995/paid-1))<1e-9);
+  assert.deepEqual([policy.lookback.held.days,policy.lookback.held.weight],[2,16]);
+  assert.ok(Math.abs(policy.lookback.held.net-100*(90000*.995/100300-1))<1e-9);
+  assert.equal('held' in body.policies.find(p=>p.id==='R5F'),false);
+  assert.deepEqual(body.thirds.rows.map(row=>row.id),['R5F']);          // that table has no room for the open trade
+  assert.doesNotMatch(JSON.stringify(body),/cash|shares|equity/);
+  const content=await draw(t,body), card=content.all().filter(el=>el.className==='lab-policy').at(-1);
+  assert.match(card.children[0].textContent,/^\s*R8 후보 · 손절 없이 나눠 사고팔기 \(R8\) 등록 뒤 -1\.50% \(들고 있는 거래 -13\.69%\) · 참고 -1\.50% \(들고 있는 거래 -10\.72%\)$/);
+  assert.match(card.textContent,/손실 중인 거래는 팔지 않고 남습니다.*들고 있는 거래를 꼭 함께 보십시오/);
+  assert.match(card.textContent,/다음 매수 자리 · 3번째 82,000원 · 다음 매도 가격 101,500원\(평균 단가 \+10%, 남은 주식의 1\/3\).*정한 자리 · 1번째 95,400원 샀음, 2번째 88,700원 샀음, 3번째 82,000원,/s);
+  assert.match(card.textContent,/100\.0% · 1건 \(끝난 거래만\).*등록 뒤 · 들고 있는 거래 · 평가 손익 -13\.69% · 1거래일째 · 산 비율 계좌의 32%\(6번 중 2번\)/s);
+  assert.match(card.textContent,/끝난 거래 없음.*되돌려 본 기간 · 들고 있는 거래 · 평가 손익 -10\.72% · 2거래일째 · 산 비율 계좌의 16%\(6번 중 1번\)/s);
+  // The other cards keep their words.
+  assert.doesNotMatch(content.all().filter(el=>el.className==='lab-policy')[0].textContent,/들고 있는|끝난 거래만/);
+});
+
+test('without shares the policy says so, and what nobody knows is not a zero',async t=>{
+  const empty=await ask(await eightStore(t,[['2026-12-28','forward',[],100000,{},{...plan,date:'2026-12-30',last:null}]]),'010060');
+  assert.equal(empty.body.policies[1].forward.held,null);
+  assert.match((await draw(t,empty.body)).textContent,/26\.12\.30 첫 매수 자리 · 전날 종가에서 -5\.63%.*등록 뒤 · 들고 있는 거래 없음/s);
+  const broken=await ask(await eightStore(t,[['2026-12-28','forward',[{...buy(100000,10),cost:null}],null,{open:true}]]),'010060');
+  assert.deepEqual(broken.body.policies[1].forward.held,{net:null,days:1,bought:1,places:6,weight:16});
+  assert.match((await draw(t,broken.body)).textContent,/들고 있는 거래 · 평가 손익 미확인 · 1거래일째/);
+  const lost=await ask(await eightStore(t,[['2026-12-28','forward',[],100000,{open:true}]]),'010060');
+  assert.match((await draw(t,lost.body)).textContent,/평가 손익 미확인 · 미확인 · 산 비율 미확인/);
+});
+
+test('the lines about the next day name the place, the price or the reason',()=>{
+  const day='2026-12-30', base={date:day,allow:true,reason:null,first:null,exit:false,sell:{gain:30,part:1,price:120000}};
+  assert.deepEqual(holdPlanLines(null,day),['다음 매수 자리 · 미확인.']);
+  assert.deepEqual(holdPlanLines({...plan,date:day,first:null,allow:false,reason:'NO_RANGE'},day),['다음 매수 자리 · 최근 변동폭을 계산할 자료가 모자라 사지 않습니다.']);
+  assert.match(holdPlanLines({...base,steps:steps(6)},day)[0],/^정한 자리를 모두 샀습니다 · 다음 매도 가격 120,000원\(평균 단가 \+30%, 모두\)$/);
+  assert.match(holdPlanLines({...base,allow:false,reason:'NO_BUY_DATE',steps:steps(1)},day)[0],/^다음 매수 자리 · 2번째 88,700원 · 매수 금지일이라 새로 사지 않습니다 · /);
+  assert.deepEqual(holdPlanLines({...base,sell:null,steps:steps(1,[95400,null,null,null,null,null])},day),['다음 매수 자리 · 2번째 처음 산 뒤 7번째 거래일 시가 · 정해 둔 매도 가격 없음']);
+  assert.deepEqual(holdPlanLines({...base,exit:true,sell:null,steps:steps(1)},day),['오늘 시가에 모두 팝니다. 가장 높은 종가에서 정한 만큼 내렸습니다.']);
 });
