@@ -31,6 +31,7 @@ function drawAll(ui,S,group) {
   put('pairs',{rows:report.three[group].map(({id,one,thirds})=>({id,name:id,a:one.hit,b:thirds.hit})),from:'한 종목',to:'세 종목',unit:'%'});
   put('pairs',{rows:report.idle[group].map(({id,without,interest})=>({id,name:id,a:without.median,b:interest.median})),from:'이자 없음',to:'이자 받음',label:'보통의 1년'});
   put('compare',{rows:report.sameMoney[group].map(row=>({...row,name:row.id})),value:row=>row.year,show:n=>n+'%',label:'1년 결과'});
+  put('ranges',{name:'차이와 범위',rows:[{id:'R7',name:'이름',value:1.15,lo:.1,hi:2.15,sure:true,verdict:'확인'},{id:'R7',name:'빈 줄'}],low:-2,high:3,sides:['← 못함','나음 →'],unit:'%포인트',axis:'1년에 %포인트',heads:['견준 것','1년에 나은 만큼','95% 범위','판정']});
   put('tally',{rows:[{name:'주제 하나',parts:[{name:'탈락',count:7,kind:'탈락'},{name:'진행 중',count:0,kind:'진행 중'}]},{name:'빈 주제',parts:[]}]});
   return made;
 }

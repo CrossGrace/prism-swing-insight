@@ -196,6 +196,8 @@
 .ex-groups { display:flex; flex-wrap:wrap; gap:6px; }
 .ex-groups button[aria-pressed=true] { background:var(--green); color:#fff; font-weight:650; }
 .ex-note { margin:8px 0 0; }
+.ex-ranges { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px 32px; align-items:start; }
+.ex-ranges > div { display:grid; grid-template-columns:minmax(0,1fr); gap:14px; }
 .ex-ways { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 32px; align-items:start; }
 .ex-ways h3 { margin:14px 0 2px; font-size:13px; color:var(--sub); }
 .ex-way { --c:#00b894; border-bottom:1px solid var(--line); }
@@ -220,7 +222,9 @@
 .ex-table:not(.ex-paper) td:nth-child(3) { font-weight:700; }
 @media(max-width:1000px) { .ex-ways { grid-template-columns:minmax(0,1fr); } }
 @media(max-width:760px) {
+  .ex-ranges { grid-template-columns:minmax(0,1fr); }
   .ex-groups { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .ex-groups button:last-child { grid-column:1 / -1; }
   .ex-groups button { padding:4px 6px; font-size:13px; }
   .result-table.ex-table tr { grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px 8px; }
   .result-table.ex-table td { grid-column:auto; white-space:normal; }

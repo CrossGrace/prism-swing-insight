@@ -123,7 +123,7 @@ test('the ways to choose from are compared by what a year brought on average, an
   assert.deepEqual(table(box),[['-0.3%','-2.7%','-1.5%','-1.2%'],['0.3%','40%','7.2%','6.2%'],['29%','31%','35%','32%'],['+2.6%','+8.7%','+3.9%','+5.4%'],['-2%','-7.7%','-4.3%','-4.3%'],['19%','0%','0%','0%']]);
   assert.equal(table(box).length,scoreMeasures.length);
   assert.match(text,/1년 평균이 가장 나은 것은 ‘R6 · 절반’\(-0\.3%\)입니다\. 그래도 4가지 모두 평균은 손실입니다\. 돈을 번다고 확인된 방식은 없습니다\./);
-  assert.match(text,/똑같이 절반을 써도 R5는 -1\.5%, R6은 -0\.3%입니다\. 위험을 똑같이 맞추어도 R5·R6·R7 가운데 R6이 종목 묶음 4개 중 3개에서 1등이었습니다\.\s+모의고사 성적표 보기/);
+  assert.match(text,/똑같이 절반을 써도 R5는 -1\.5%, R6은 -0\.3%입니다\. 위험을 똑같이 맞추어도 R5·R6·R7 가운데 R6이 묶음 5개 중 4개에서 1등이었습니다\.\s+모의고사 성적표 보기/);
   assert.equal(box.querySelector('a').href,'#/policy-exams');
   assert.equal(picks[0].id,'R6_50');
   // Two stocks come from the other test, with their own share of the account.
@@ -146,7 +146,20 @@ test('the ways to choose from are compared by what a year brought on average, an
   assert.match(hole.textContent,/가장 나은 것은 ‘R7 · 4분의 3’/);
   assert.doesNotMatch(hole.textContent,/undefined|NaN|null|Infinity|모두 평균은 손실|똑같이 절반을 써도/);
   exams.scores={...scores,new:{...scores.new,R7:{...scores.new.R7,mean:0}}};
-  assert.match((await draws()).textContent,/4개 중 2개에서 1등/);
+  assert.match((await draws()).textContent,/5개 중 3개에서 1등/);
+  exams.scores=scores;
+  // The years no rule was chosen on: only a confirmed difference is told, and the other verdict is read, too.
+  const {differences}=exams, unseen=/규칙을 고를 때 쓰지 않은 2008~2019년에도 R7이 R5보다 1년에 1\.15%포인트 덜 잃었고, 이 차이는 확인됐습니다\./, change=(id,more)=>{ exams.differences=differences.map(row=>row.id===id?{...row,...more}:row); };
+  t.after(()=>{ exams.differences=differences; });
+  assert.match(text,new RegExp(unseen.source+' R6과 R7의 차이는 우연과 가릴 수 없었습니다\\.'));
+  for(const more of [{sure:false},{value:undefined}]) {
+    change('A1',more);
+    assert.doesNotMatch((await draws()).textContent,/2008~2019년|undefined|NaN/);
+  }
+  change('C2',{sure:true});
+  const both=(await draws()).textContent;
+  assert.match(both,unseen);
+  assert.doesNotMatch(both,/R6과 R7의 차이는/);
 });
 
 test('the four choices stand side by side, and the words follow the numbers and the approval',async t=>{
@@ -394,6 +407,14 @@ test('every topic of the notes has an answer, and the counts add up to all studi
   assert.deepEqual([...topics].filter(topic=>!answers.some(row=>row.topic===topic)),[]);
   const {named}=await draw(t), items=named('rp-answers')[0].children;
   assert.equal(items.length,answers.length);
+  // The numbers of the unseen years are typed in these texts: they are the ones of the study.
+  const text=topic=>answers.find(row=>row.topic===topic).answer, {value,free,sure}=exams.differences.find(row=>row.id==='A1');
+  assert.ok(sure && text('계좌 운용').includes('2008~2019년에서도 R7이 1년에 '+value.toFixed(2)+'%포인트 덜 잃었고 이 차이는 확인됐습니다. 그 가운데 '+(value-free).toFixed(2)+'%포인트는 덜 사고팔아 아낀 비용입니다.'));
+  assert.ok(exams.differences.every(row=>row.id==='A1' || !row.sure));
+  assert.match(text('매수 기준'),/나아 보였지만, 2008~2019년에서도 확인되지 않았습니다\./);
+  assert.match(text('손절·매도'),/오히려 나빴고, 2008~2019년에는 나아 보였지만 우연과 가릴 수 없었습니다\./);
+  assert.match(text('종목 고르기'),/외국인·기관·연기금이 많이 산 종목을 골라도 뚜렷이 낫지 않았습니다\. 임원이 자기 회사 주식을 산 종목도 확인되지 않았습니다\./);
+  assert.match(text('검증 방법'),/처음 보는 종목과 처음 보는 해에서 다시 재고,/);
   let sum=0;
   items.forEach((item,i)=>{
     const more=item.children.find(el=>el.tag==='details'), n=Number(more.textContent.match(/(\d+)건 보기/)[1]);
@@ -420,7 +441,7 @@ test('the report says which policy is approved and which one has traded, and fol
   const choice=()=>{ const tile=p.all('div').find(el=>el.children[0]?.tag==='dt' && el.children[0].textContent==='다음 결정'); return tile.children[1].textContent; };
   const r7=()=>p.named('rp-doing')[0].children.map(el=>el.textContent).find(text=>/^\s*(?:R[67]|다음 정책)/.test(text));
   const idle={R5:['앞서 실전에 쓴 방식','다시 승인하시면 이 방식으로 돌아갑니다'],R5_60:['R5와 같은 규칙','돈만 줄이면 됩니다'],
-    R6:['준비됨 · 승인 전','당분간 사지 않습니다'],R7:['준비됨 · 승인 전','승인하시면 시작합니다']}, on=['지금 실전','지금 이 방식입니다'], best=/1년 평균으로 견주면 R6, OCI홀딩스 50%와 에스엘 50%가 앞섰습니다\. 모의고사 성적표에서 보실 수 있습니다\. R6과 R7은 직접 승인하시면 시작합니다\./;
+    R6:['준비됨 · 승인 전','당분간 사지 않습니다'],R7:['준비됨 · 승인 전','승인하시면 시작합니다']}, on=['지금 실전','지금 이 방식입니다'], best=/R7로 OCI홀딩스 50%와 에스엘 50%를 매매할 준비가 끝났습니다\. 아직 승인 전입니다\. R6과 R7은 직접 승인하시면 시작합니다\./;
   // Everything but the state was there before the answer.
   assert.match(p.view.before,/상태 확인 중.*여섯 번 나누어 사고/s);
   assert.doesNotMatch(p.view.before,/지금 실전|승인 전/);
@@ -458,6 +479,7 @@ test('the report says which policy is approved and which one has traded, and fol
   // Back to R5: R7 has traded, so it is not "before the approval" any more.
   await p.view.again(live({next:'r5',ran:['r5','r7'],date:'2026-12-29',at:'2026-12-29T10:00:00'}));
   assert.deepEqual(cards(),{...idle,R5:on,R7:idle.R5});
+  assert.doesNotMatch(r7(),/아직 승인 전/);
   // A withdrawn approval leaves nobody in charge.
   await p.view.again(live({event:'INVALIDATED'}));
   assert.deepEqual(cards(),idle);

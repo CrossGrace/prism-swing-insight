@@ -3,6 +3,7 @@
 //   node tools/research_notes.mjs add <note.json>…     검사한 뒤 넣거나 같은 번호를 바꿈
 //   node tools/research_notes.mjs check                저장된 기록 전체를 검사
 // 거래가 아닌 것을 세었으면 numbers와 표의 줄에 unit을 적습니다: year(1년 계좌), month(달), day(날). 거래를 세었으면 적지 않습니다.
+// 1년 계좌의 cagrPct는 year면 가운데 해, yearMean이면 모든 해의 평균입니다. 화면의 이름이 그에 맞춰 바뀝니다.
 import {readFileSync,renameSync,writeFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {high,units,verdicts} from '../dashboard/swing/gui/research-record.mjs';
@@ -75,7 +76,7 @@ function doubts(note,topics) {
   if(rows.length && !rows[0].name.includes('비교')) out.push('표의 첫 줄에는 비교 대상을 적고 이름에 (비교)를 붙입니다');
   if(rows.length>6) out.push('표가 '+rows.length+'줄입니다. 휴대폰에서는 3~6줄이 읽기 좋습니다');
   if(rows.length && filled(note.numbers) && !rows.some(same)) out.push('요약 숫자와 같은 줄이 표에 없습니다');
-  if(JSON.stringify(note).includes('1년 계좌') && !rows.some(row=>row.unit==='year')) out.push('글에 1년 계좌가 나오지만 표에 unit: "year"인 줄이 없습니다. 1년 계좌를 센 줄이면 적습니다');
+  if(JSON.stringify(note).includes('1년 계좌') && !rows.some(row=>row.unit?.startsWith('year'))) out.push('글에 1년 계좌가 나오지만 표에 unit: "year"인 줄이 없습니다. 1년 계좌를 센 줄이면 적습니다');
   for(const row of [note.numbers,...rows]) if(row.payoff!==null && row.avgWinPct!==null && row.avgLossPct && Math.abs(row.payoff-row.avgWinPct/-row.avgLossPct)>.06+.06*row.payoff)
     out.push('손익비가 평균 이익 ÷ 평균 손실과 다릅니다: '+(row.name??'요약')+' '+row.payoff);
   if(['탈락','신호만'].includes(note.verdict) && note.numbers.cagrPct>=high && note.numbers.mddPct!==null && !falls[note.id]) out.push('연 '+note.numbers.cagrPct+'%로 보입니다. 다시 확인했을 때의 연 수익이 있으면 research-overview.mjs의 falls에 적으면 그림에 나옵니다');
