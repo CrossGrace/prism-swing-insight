@@ -10,10 +10,12 @@ import pytest
 
 from tests.test_swing_live_executor import market  # noqa: F401
 from tests.test_swing_live_r5 import r5_market, write_plan  # noqa: F401
-from tests.test_swing_live_r6 import PLAN, account, resting, sales  # noqa: F401
+from tests.test_swing_live_r6 import PLAN, account, rest, resting, sales  # noqa: F401
 from tests.test_swing_live_r7 import remembered  # noqa: F401
 from tools import swing_live_executor as live, swing_preflight as p
 from tools.pointb_local import save
+from tools.swing_events import CALENDAR
+from tools.swing_live_approval import standing
 from tools.swing_live_ledger import BUY, control
 from tools.swing_preflight import alert, h
 
@@ -21,6 +23,7 @@ SESSIONS = {'2026-12-24': '09:00', '2026-12-28': '09:00', '2026-12-29': '09:00',
             '2027-01-04': '10:00', '2027-01-05': '09:00', '2027-01-06': '09:00'}
 MONDAY, CLOSED, LATE = '2026-12-28', ('2026-12-29', '2026-12-30'), '2027-01-04'
 decided = live.preflight                # the account of the other tests always says GO
+
 
 
 class Reader:
@@ -109,7 +112,8 @@ def missed(checked):
 
 
 @pytest.mark.parametrize('policy,money', [('r7', [14, 3, 3, 3, 3]), ('r6', [10]*5), ('r5', [10]*6)])
-def test_the_first_days_of_a_new_approval(days, policy, money):
+def test_the_first_days_of_a_new_approval(days, monkeypatch, policy, money):
+    rest(days, monkeypatch, *CLOSED)
     used, checked, ex = morning(days, '2026-12-24', 182600, approve='r5')
     assert (used, checked['decision'], missed(checked)) == ('r5', 'GO', {})
     trade(days, ex, 182600, 182000)
@@ -149,7 +153,8 @@ def test_the_first_days_of_a_new_approval(days, policy, money):
 
 
 @pytest.mark.parametrize('policy', ['r7', 'r5'])
-def test_without_shares_the_closed_days_send_nothing(days, policy):
+def test_without_shares_the_closed_days_send_nothing(days, monkeypatch, policy):
+    rest(days, monkeypatch, *CLOSED)
     _, _, ex = morning(days, '2026-12-24', 182600, approve='r5')
     trade(days, ex, 182600)
     days.close(ex, 182600)
@@ -167,6 +172,40 @@ def test_without_shares_the_closed_days_send_nothing(days, policy):
     assert (used, checked['decision'], missed(checked)) == (policy, 'GO', {})
     trade(days, ex, 181000)
     assert len(resting(ex)) == (5 if policy == 'r7' else 6)
+
+
+def test_the_last_two_sessions_of_the_year_buy_like_any_other_day(days):
+    assert not CALENDAR['noBuyDates'] and not live.Config.no_buy_dates and not p.EVENTS
+    used, checked, ex = morning(days, MONDAY, 182600, approve='r7')
+    trade(days, ex, 182600)
+    days.close(ex, 181000)
+    steps = {}
+    for day, prices in zip(CLOSED, ((181000, 177000), (177000, 171000))):
+        used, checked, ex = morning(days, day, prices[0])
+        assert (used, checked['decision'], missed(checked)) == ('r7', 'GO', {})
+        assert '쉬는 날이 아닙니다' in next(c['reason'] for c in checked['checks'] if c['id'] == 'events')
+        trade(days, ex, *prices)
+        steps[day] = ex.s.position and ex.s.position['stage']
+        assert resting(ex) and not sales(ex) and not ex.s.halt
+        days.close(ex, prices[-1])
+    assert steps[CLOSED[0]] and steps[CLOSED[1]] > steps[CLOSED[0]]
+    held = ex.s.qty
+    used, checked, ex = morning(days, LATE, prices[-1])
+    assert (used, checked['decision'], missed(checked)) == ('r7', 'GO', {}) and ex.s.qty == held
+
+
+def test_an_approval_with_days_of_rest_ends_when_the_calendar_drops_them(days, monkeypatch):
+    """The user has agreed to the days, so the old approval is never read as one without them. A whole day: test_swing_live_rest_days.py."""
+    with monkeypatch.context() as old:
+        real = days.market.cfg
+        rest(days, old, *CLOSED)
+        days.market.now = datetime.fromisoformat(MONDAY+'T08:15:00+09:00')
+        days.market.quote(182600)
+        days.confirm('r7', 'approve')
+        assert standing(live.replace(days.market.cfg, policy='r7'), days.market.now)
+    days.market.cfg = real
+    with pytest.raises(ValueError):
+        standing(live.replace(real, policy='r7'), days.market.now)
 
 
 def test_no_approval_on_monday_means_r5(days):

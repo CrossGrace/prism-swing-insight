@@ -13,7 +13,7 @@ from mi_service.store import digest
 from tests.test_swing_live_executor import Market, market  # noqa: F401
 from tests.test_swing_live_first_days import days, missed, morning as checked_morning, trade  # noqa: F401
 from tests.test_swing_live_r5 import DAY, r5_market, write_plan  # noqa: F401
-from tests.test_swing_live_r6 import PLAN, Account, account, resting, sales  # noqa: F401
+from tests.test_swing_live_r6 import PLAN, Account, account, rest, resting, sales  # noqa: F401
 from tests.test_swing_live_r7 import remembered  # noqa: F401
 from tools import swing_alert as alert, swing_live_approval as approval, swing_live_executor as live, swing_offline_guard as guard
 from tools.pointb_local import save
@@ -410,8 +410,9 @@ def test_half_of_twice_the_money_is_the_money(tmp_path, monkeypatch, r5_market, 
 # The checks around the program
 
 @pytest.mark.parametrize('policy', ['r5', 'r7'])
-def test_the_morning_check_accepts_more_money_than_is_used(days, policy):  # noqa: F811
+def test_the_morning_check_accepts_more_money_than_is_used(days, monkeypatch, policy):  # noqa: F811
     """The whole way of the next days: approval at 08:15, the real check at 08:46, the start at 08:51, with shares and without."""
+    rest(days, monkeypatch, '2026-12-29', '2026-12-30')
     _, _, ex = checked_morning(days, '2026-12-24', PRICE, approve='r5')
     trade(days, ex, PRICE)
     days.close(ex, PRICE)

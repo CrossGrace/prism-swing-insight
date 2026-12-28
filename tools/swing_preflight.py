@@ -571,7 +571,7 @@ def evaluate(at, connect, root, ticker=OCI, shared=()):
             return False, dates[day]+' 신규 매수를 중지합니다.'
         if not EVENTS_REVIEWED[0] <= day <= EVENTS_REVIEWED[1]:
             return None, '이 날짜의 배당락과 행사 일정을 아직 확인하지 않았습니다.'
-        return True, '확인한 일정에 배당락이나 신규 매수 금지일이 없습니다.'
+        return True, '확인한 일정에서 오늘은 새 매수를 쉬는 날이 아닙니다.'
 
     def daily_bar():
         if 'session' not in known:

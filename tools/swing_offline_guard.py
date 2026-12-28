@@ -254,6 +254,7 @@ def other_stocks(root, now):
     """(config, approval) of every other live stock that is approved or holds shares. The approval is None without one.
 
     An approval that was ended needs no version. One that does not fit this version blocks, as that of OCI does.
+    Days without buying that this version no longer has do not block, see approved(). They still end the approval.
     """
     from tools.swing_live_approval import STANDING, active_since, killed
     from tools.swing_live_executor import standing_policy

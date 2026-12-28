@@ -109,6 +109,7 @@ def test_what_happened_to_the_approval_after_the_verdict(monkeypatch, event, rea
 def test_a_planned_day_without_buying_is_not_told_as_a_fault(monkeypatch):
     from tools import swing_preflight
     day = '2026-12-29'
+    monkeypatch.setitem(a.CALENDAR, 'noBuyDates', {day: '12월 결산 배당락일입니다. 더 긴 설명.'})
     at = datetime.fromisoformat(day+'T08:52:00+09:00')
     path = a.LIVE/day/'preflight.json'
     ok, events = dict(id='session', ok=True), dict(id='events', ok=False, reason='비공개')

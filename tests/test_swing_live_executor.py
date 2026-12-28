@@ -187,6 +187,7 @@ def test_quote_and_hours(market, fault):
         market.now = market.now.replace(hour=15, minute=20)
     if fault == 'date':
         market.now = market.now.replace(day=29)
+        market.cfg = live.replace(market.cfg, no_buy_dates=(market.now.date().isoformat(),))
     market.quote()
     ex = market.start()
     if fault == 'stale':
@@ -822,6 +823,8 @@ def test_the_morning_check_keeps_the_reason_of_whoever_ended_the_approval(market
 @pytest.mark.parametrize("reason", ["policy", "emergency", "risk", "days", "account", "kill", "total", "funding"])
 def test_standing_authority_drift(market, monkeypatch, reason):
     from tools import swing_live_approval as authority
+    if reason == "days":           # approved with a day of rest that the calendar drops later
+        market.cfg = live.replace(market.cfg, no_buy_dates=("2026-12-29",))
     broker, run = standing_fixture(market, monkeypatch)
     run("approve")
     cfg = market.cfg

@@ -226,8 +226,21 @@ function consentStatus(v,now,ticker) {
     reason:['REVOKED','TOTAL_LOSS','KILL_SWITCH','MISMATCH','ACCOUNT','CONFIG','REVIEWED'].includes(v.reason)?v.reason:null};
 }
 
-const consentOf=async(env,now,ticker=TICKER)=>env.PRISM_LIVE_OCI_ROOT?
-  read(join(liveRoot(env,ticker),'approval-status.json'),v=>consentStatus(v,now,ticker),true):{state:'unconfigured'};
+// The files of STANDING in tools/swing_live_approval.py.
+const STANDING={r4:'standing.json',r5:'standing-r5.json',r6:'standing-r6.json',r7:'standing-r7.json'};
+// The display copy does not notice that a new version has other days without buying, which ends the approval.
+// Only this list of the approval is read, and only whether it is still that of this version is kept.
+async function otherDays(file,ticker) {
+  const v=await json(file,true).catch(()=>null), dates=v?.rules?.noBuyDates;
+  const days=Object.keys({...events.stocks?.[ticker]?.noBuyDates,...events.noBuyDates}).sort();
+  return isObject(events.noBuyDates) && Array.isArray(dates) && JSON.stringify(dates)!==JSON.stringify(days);
+}
+async function consentOf(env,now,ticker=TICKER) {
+  if(!env.PRISM_LIVE_OCI_ROOT) return {state:'unconfigured'};
+  const root=liveRoot(env,ticker), c=await read(join(root,'approval-status.json'),v=>consentStatus(v,now,ticker),true);
+  return ['STANDING','PREPARED'].includes(c.event) && c.policy && await otherDays(join(root,STANDING[c.policy]),ticker)?
+    {...c,event:'INVALIDATED',reason:'DAYS',share:null}:c;
+}
 
 async function evidence(env,run,now,consent,ticker) {
   const root=liveRoot(env,ticker), alerts=env.PRISM_SWING_ALERT_ROOT;

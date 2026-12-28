@@ -18,7 +18,7 @@ from tests.test_swing_live_auction_sell import day as trading_day
 from tests.test_swing_live_executor import market, standing_fixture  # noqa: F401
 from tests.test_swing_live_r5 import DAY, r5_market, terms, write_plan  # noqa: F401
 from tests.test_swing_policy_lab import AT, DAYS, EVENING, SAMSUNG, seal, state  # noqa: F401
-from tools import db1, swing_alert, swing_live_executor as live, swing_live_r5 as r5, swing_live_r6 as r6
+from tools import db1, swing_alert, swing_live_executor as live, swing_live_r5 as r5, swing_live_r6 as r6, swing_preflight
 from tools.pointb_local import save
 from tools.swing_live_broker import NotSubmitted
 from tools.swing_live_ledger import BUY, SELL, control
@@ -273,9 +273,18 @@ def test_five_buys_and_no_sixth(account):
     assert not ex.s.qty and ex.s.exited and not ex.s.open()
 
 
+def rest(account, monkeypatch, *days):
+    """An example calendar with days on which nothing new is bought. The real one has none now."""
+    monkeypatch.setattr(swing_preflight, 'EVENTS', dict.fromkeys(days, '쉬는 날의 예입니다.'))
+    monkeypatch.setattr(live.Config, 'no_buy_dates', days)
+    account.market.cfg = live.replace(account.market.cfg, no_buy_dates=days)
+
+
 @pytest.mark.parametrize('why', ['2026-12-29', '2026-12-30', 'average', 'unknown', 'plan'])
 @pytest.mark.parametrize('stage,price', [(5, FIVE), (1, 178800)])
-def test_the_stop_works_on_a_day_without_buys(account, why, stage, price):
+def test_the_stop_works_on_a_day_without_buys(account, monkeypatch, why, stage, price):
+    if why[0] == '2':
+        rest(account, monkeypatch, why)
     ex = bought(account, price=price)
     account.close(ex, FIVE if stage == 5 else price)
     account.above = {'average': False, 'unknown': None}.get(why, True)
