@@ -66,6 +66,9 @@ def test_executor_health_feed_and_private_text(sent):
     a.save(a.h.HOME/'latest.json', dict(at=AT.isoformat(), rows={
         'collect':dict(state='error', reason='missing'), a.h.OCI:dict(state='wait',reason='emptyBook')}))
     assert list(a.health(AT)) == ['health.collect']
+    a.save(a.h.HOME/'latest.json', dict(at=AT.isoformat(), rows={        # Shown on the page. No message says that it failed.
+        'collect':dict(state='warn', reason='partial', values=dict(missing=['GLOBAL/domestic']))}))
+    assert a.health(AT) == {}
     a.save(a.LIVE/DAY/'status.json', dict(date=DAY, ticker=a.h.OCI, mode='HALTED', at=AT.isoformat(),
         halt=dict(reason=secret), lastReconcile=dict(ok=False), openOrders=[dict(state='unknown')],
         limits=dict(hit='DAY')))

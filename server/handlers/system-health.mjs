@@ -1,6 +1,6 @@
 // The dashboard, incident skill and MCP all read this public projection.
 // Never forward broker text, order references, positions, prices or approval files.
-import {closingCall,waitingForClose} from '../../dashboard/swing/gui/model.mjs';
+import {closingCall,missingReference,waitingForClose} from '../../dashboard/swing/gui/model.mjs';
 import {createHash} from 'node:crypto';
 import {lstat, readFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -92,7 +92,7 @@ export function grouped(body,oci,trading){
       &&['wait','warn'].includes(rows[id]?.state)
       &&!!calendar?.open&&rows[id].at?.slice(11,16)<calendar.open;
   const gap=rows.storage?.values?.minuteGapSymbol;
-  const source=active('collect')&&body.oci?.collect==='FAILED';
+  const source=active('collect')&&['FAILED','PARTIAL'].includes(body.oci?.collect);
   const dependent=body.oci?.failed?.length&&body.oci.failed.every(x=>['collect','verified'].includes(x));
   for(const [key,r] of Object.entries(rows)){
     if(r.recoveredAt||(!empty(key)&&!['warn','error','unknown'].includes(r.state)))continue;
@@ -111,7 +111,7 @@ export function grouped(body,oci,trading){
     }
     if(key==='collect'||(key==='verify'&&source&&r.state==='warn'&&body.oci.verify==='PARTIAL')||
        (key==='final'&&r.state==='warn'&&dependent&&source)){
-      put('collect','OCI 장전 자료 수집');continue;
+      put('collect','OCI 장전 자료 수집'+(rows.collect?.reason==='partial'?' · '+missingReference(rows.collect.values?.missing):''));continue;
     }
     if(key==='storage'&&gap&&r.state==='warn'&&r.reason==='incomplete'&&calendar?.previous===r.values.day
         &&body.symbols?.[gap]?.price?.daily===r.values.day&&body.symbols[gap].price.dueGaps>0){

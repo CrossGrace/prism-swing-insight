@@ -236,6 +236,9 @@ test('a missing, damaged or waiting plan never shows prices as orders',t=>{
   assert.match(decide(t,{days:[{date:today,plan:plan({status:'WAIT'}),extra:missing}]}).children[0].shown,/매수 보류.*새로 사지 않기로/s);
   assert.match(decide(t,{days:[{date:today,plan:plan({opinions:[answer(),missing,{state:'invalid'}]}),extra:missing}]}).children[0].shown,/답변 없음.*쓸 수 없는 답변/s);
   assert.match(decide(t,{oci:{schedule:{rows:[{time:'08:40',name:'AI 모의 판단',status:'FAILED'}],history:[]}}}).children[0].shown,/08:40 AI 모의 판단 실패/);
+  const partial=decide(t,{oci:{schedule:{rows:[{time:'08:10',name:'거시·기업 수집',status:'PARTIAL',missing:['GLOBAL/domestic']},
+    {time:'08:35',name:'조회 확인',status:'PARTIAL'}],history:[]}}}).children[0].shown;
+  assert.match(partial,/08:10 거시·기업 수집 · 자료 한 가지\(국내 경제 요약\)가 빠졌습니다\. 매매에는 영향이 없습니다\..*08:40 확인 준비 · 08:35 조회 확인 요약 일부 확인/s);
 });
 
 test('a closed day names the next decision instead of a missing answer',t=>{

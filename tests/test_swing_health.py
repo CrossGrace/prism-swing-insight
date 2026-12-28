@@ -909,18 +909,21 @@ def test_waiting_books_do_not_hide_other_faults(monkeypatch):
 
 
 @pytest.mark.parametrize('status,time,expected', [
-    ('FAILED','08:20','wait'), ('FAILED','08:30','error'), ('RUNNING','08:30','warn'), ('COLLECTED','08:30','ok')])
+    ('FAILED','08:20','wait'), ('FAILED','08:30','error'), ('RUNNING','08:30','warn'), ('COLLECTED','08:30','ok'),
+    ('PARTIAL','08:12','warn'), ('PARTIAL','08:30','warn')])
 def test_recorded_failure_is_a_fault(monkeypatch, tmp_path, status, time, expected):
     monkeypatch.setattr(h, 'PAPER', tmp_path)
     monkeypatch.setattr(h.watch, 'HOME', tmp_path)
     monkeypatch.setattr(h.watch, 'REPLAY', tmp_path)
     folder = tmp_path/'status/2026-12-22'
     folder.mkdir(parents=True)
-    (folder/'collect.json').write_text(json.dumps(dict(date='2026-12-22', status=status)))
+    (folder/'collect.json').write_text(json.dumps(dict(date='2026-12-22', status=status, missing=['GLOBAL/domestic'])))
     rows = {}
     h.automation(sample('2026-12-22', time), {'open':'09:00','close':'15:30'},
                  lambda key, fn: rows.update({key: h.measure(fn, sample(), {})}))
     assert rows['collect']['state'] == expected
+    if status == 'PARTIAL':
+        assert rows['collect']['reason'] == 'partial' and rows['collect']['values'] == dict(missing=['GLOBAL/domestic'])
     # Nothing recorded stays unverified, never a fault or a pass.
     assert rows['verify']['state'] == 'wait'
 

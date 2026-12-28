@@ -118,6 +118,18 @@ test('a job that did not start is not reported by its older success, and a new j
   assert.equal(table({timers,lines,cal:null}).job.r5.state,'ok');     // an unknown trading day proves nothing
 });
 
+test('a collection without optional parts is a warning that names them',()=>{
+  const job='agent-reference-refresh', run=text=>table({lines:[line(job,'2026-12-28T08:10:00','start'),
+    line(job,'2026-12-28T08:14:00',text),line(job,'2026-12-28T08:14:00',text.includes('FAILED')?'fail':'done')]}).job.collect;
+  const told=text=>[run(text).state,run(text).reason];
+  assert.deepEqual(told('2026-12-28 collect PARTIAL  GLOBAL/domestic'),
+    ['warn','자료 한 가지(국내 경제 요약)가 빠졌습니다. 매매에는 영향이 없습니다.']);
+  assert.deepEqual(told('2026-12-28 collect PARTIAL  GLOBAL/domestic GLOBAL/events'),
+    ['warn','자료 두 가지(주요 일정, 국내 경제 요약)가 빠졌습니다. 매매에는 영향이 없습니다.']);
+  assert.deepEqual(told('2026-12-28 collect FAILED REFERENCE_PARTIAL KR.010060/company'),['fail','오류로 끝났습니다.']);
+  assert.deepEqual(told('2026-12-28 collect COLLECTED '),['ok',null]);
+});
+
 test('a closed day rests: no warning, the last real result and the next trading day',()=>{
   const lines=[line('oci-r5','2026-12-24T08:20:00','start'),line('oci-r5','2026-12-24T08:23:00','2026-12-24 ALLOW'),
     line('oci-r5','2026-12-24T08:23:00','done'),line('oci-r5','2026-12-25T08:20:00','start'),line('oci-r5','2026-12-25T08:20:00','done')];

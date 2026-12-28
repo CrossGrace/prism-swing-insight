@@ -846,6 +846,14 @@ export function planView(run,now) {
   return view;
 }
 
+// Parts of the morning reference that trading does not need: OPTIONAL in tools/pointb_local.py. The collection saves no FRED part.
+const referenceNames={'GLOBAL/overnight':'해외 시장 요약','GLOBAL/events':'주요 일정','GLOBAL/domestic':'국내 경제 요약'};
+export const referenceParts=ids=>Object.keys(referenceNames).filter(id=>Array.isArray(ids)&&ids.includes(id));
+export const missingReference=ids=>{
+  const names=referenceParts(ids).map(id=>referenceNames[id]);
+  return names.length?'자료 '+['한','두','세'][names.length-1]+' 가지('+names.join(', ')+')가 빠졌습니다. 매매에는 영향이 없습니다.':'자료 일부가 빠졌습니다.';
+};
+
 const preflightNames=new Map(Object.entries({session:'개장 일정',events:'배당락·연말 일정',stock:'종목 거래 상태',daily_bar:'전일 일봉',
     preopen_data:'장전 자료',broker_login:'증권사 로그인',broker_balance:'잔고',broker_cash:'주문 가능 금액',
     broker_debt:'미수·융자',broker_orders:'미체결 주문',reconcile:'잔고 대조',ai_decision:'당일 판단',loss_limit:'손실 한도',

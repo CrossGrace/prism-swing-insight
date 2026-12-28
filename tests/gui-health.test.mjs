@@ -253,6 +253,21 @@ test('an unopened 08:30 book is waiting, while a recorded failure stays a fault'
   assert.equal(check().state,'error');
 });
 
+test('a partial collection stays a warning and only the known part names leave the server', async () => {
+  const d=sample();
+  Object.assign(d.rows.collect,{state:'warn',reason:'partial',values:{missing:['GLOBAL/domestic','private']}});
+  d.observation={oci:{collect:'PARTIAL',verify:'PARTIAL'}};
+  const body=projectHealth(d,now);
+  assert.deepEqual([body.rows.collect.state,body.rows.collect.values,body.state],['warn',{missing:['GLOBAL/domestic']},'warn']);
+  assert.equal(body.oci.collect,'PARTIAL');
+  const {missingReference,referenceParts}=await import('../dashboard/swing/gui/model.mjs');
+  assert.equal(missingReference(null),'자료 일부가 빠졌습니다.');
+  // The names cover the list that the pre-open check decides with, except FRED, which a collection never reports.
+  const source=await readFile(new URL('../tools/pointb_local.py',import.meta.url),'utf8');
+  const optional=[...source.match(/^OPTIONAL=frozenset\(\((.*)\)\)$/m)[1].matchAll(/'([^']+)'/g)].map(m=>m[1]);
+  assert.deepEqual(referenceParts(optional),optional.filter(id=>id!=='FRED'));
+});
+
 test('the badge uses shared causes, keeps unknowns visible and leaves reference records out',async()=>{
   const {healthTally}=await import('../dashboard/swing/gui/health.mjs');
   const d=sample();

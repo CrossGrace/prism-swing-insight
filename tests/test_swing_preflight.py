@@ -324,6 +324,19 @@ def test_partial_macro_requires_verified_company_and_named_gaps(case):
         assert p.preopen_data(DAY)[0] is False
 
 
+@pytest.mark.parametrize('verify,lost,allowed', [('PARTIAL', ['GLOBAL/domestic'], True), ('PARTIAL', ['GLOBAL/events'], False),
+                                                 ('VERIFIED', ['GLOBAL/domestic'], False)])
+def test_a_partial_collection_is_decided_like_the_failed_one_before(case, verify, lost, allowed):
+    folder = h.PAPER/'status'/DAY
+    save(folder/'verify.json', dict(date=DAY, status=verify, records={'KR.010060':'id'}, inputs=dict(today=6),
+                                    missing=['GLOBAL/domestic']))
+    answers = []
+    for status in ('FAILED', 'PARTIAL'):
+        save(folder/'collect.json', dict(date=DAY, status=status, missing=lost))
+        answers.append(p.preopen_data(DAY))
+    assert answers[0] == answers[1] and answers[0][0] is allowed
+
+
 @pytest.mark.parametrize('book', ['DRY_RUN', 'LIVE', 'mixed', 'missing'])
 def test_practice_halt_is_warning_only_with_exclusive_ledger(case, book):
     from tools.swing_live_ledger import Ledger

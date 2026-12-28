@@ -21,6 +21,8 @@ from mi_service.dbv1.read import reference_markdown
 from tools.pointb_status import history_row
 from tools.refresh_agent_references import EXPECTED, SCOPES, window
 
+# Trading does not need these parts of the morning reference. The pre-open check decides with this same list.
+OPTIONAL=frozenset(('GLOBAL/overnight','GLOBAL/events','GLOBAL/domestic','FRED'))
 REFERENCE_ERRORS=(OSError,HTTPException,sqlite3.Error,ValueError,KeyError,TypeError,AttributeError)
 
 ROOT=Path.home()/'.local/state/prism-agent-db1'
@@ -301,7 +303,9 @@ def perform(action,target,result):
         check(code==200,response.get('error_code') or 'UNEXPECTED_REPLY')
         check(response['target_date']==target and response['decisionEligible'] is False,'UNEXPECTED_REPLY')
         result['records']={k:v['id'] for k,v in response['records'].items()}
-        # An incomplete reference stays a failure. Record which part is absent.
+        # Without optional parts alone it is a partial result. Any other gap, or an unknown one, stays a failure.
+        if response['status']=='PARTIAL' and result['missing'] and set(result['missing'])<=OPTIONAL:
+            return 'PARTIAL'
         check(response['status']=='COLLECTED','REFERENCE_'+response['status'])
         return 'COLLECTED'
     prior=[s.date for s in cal.sessions if s.date<target][-1]
@@ -327,7 +331,10 @@ def main():
     path=STATE/'status'/target/(action+'.json')
     with (STATE/(action+'.lock')).open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        if path.exists() and decode(path.read_bytes())['status'] in ('COLLECTED','VERIFIED','PARTIAL','PRICE_ONLY','PAPER_READY','ALREADY_SAVED'):
+        saved=decode(path.read_bytes())['status'] if path.exists() else None
+        # A second start in the time of the collection may still get the absent part, as it does after a failure.
+        again=action=='collect' and saved=='PARTIAL' and window(action,datetime.now(KST))
+        if not again and saved in ('COLLECTED','VERIFIED','PARTIAL','PRICE_ONLY','PAPER_READY','ALREADY_SAVED'):
             print(target,action,'already completed')
             return
         result=dict(date=target,start=now(),status='RUNNING')

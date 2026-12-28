@@ -25,7 +25,7 @@ from tools.swing_events import CALENDAR, later_days, no_buy_days, reviewed
 from tools import swing_alert as alert
 from tools import swing_health as h
 from tools import swing_observation as observation
-from tools.pointb_local import save
+from tools.pointb_local import OPTIONAL, save
 from tools.swing_equity import inspect_equity, settlement_matches
 from tools.watch_prices import labels, token
 
@@ -416,7 +416,6 @@ def anchor(previous, at, ticker=OCI):
 def preopen_data(day):
     states = []
     records = {}
-    optional = {'GLOBAL/overnight', 'GLOBAL/events', 'GLOBAL/domestic', 'FRED'}
     for name, ready, title in (('collect', 'COLLECTED', '수집'), ('verify', 'VERIFIED', '검증')):
         try:
             row = alert.read(h.PAPER/'status'/day/(name+'.json'))
@@ -430,11 +429,11 @@ def preopen_data(day):
     gaps = verified.get('missing')
     # Only a validated, complete issuer block can survive a missing macro section.
     if (verified['status'] == 'PARTIAL' and isinstance(gaps, list) and gaps
-            and set(gaps) <= optional and verified.get('records', {}).get('KR.010060')
+            and set(gaps) <= OPTIONAL and verified.get('records', {}).get('KR.010060')
             and verified.get('inputs', {}).get('today') == 7-len(set(gaps)-{'FRED'})
             and not verified['inputs'].get('issue')
             and (collected['status'] == 'COLLECTED' or
-                 (collected['status'] == 'FAILED' and collected.get('missing')
+                 (collected['status'] in ('FAILED', 'PARTIAL') and collected.get('missing')
                   and set(collected['missing']) <= set(gaps)))):
         return True, '자료 부족 · 거시·해외 참고 자료 일부가 없습니다. 기업 자료 네 항목을 확인했습니다.'
     for ready, title, missing in states:

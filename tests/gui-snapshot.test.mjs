@@ -427,6 +427,8 @@ test('reference and price projections enforce scope, storage cutoff and field al
   status.rows[2].status='PAPER_READY';
   assert.equal(boardStatus(status,day).plan.action,'ALLOW');
   assert.doesNotMatch(JSON.stringify(boardStatus(status,day)),/private/);
+  for (const row of status.rows) Object.assign(row,{status:'PARTIAL',missing:['GLOBAL/domestic','private']});
+  assert.deepEqual(boardStatus(status,day).rows.map(row=>row.missing),[['GLOBAL/domestic'],undefined,undefined]);
 });
 
 test('on-demand minute detail is restricted to the exact OCI study calendar', async t => {

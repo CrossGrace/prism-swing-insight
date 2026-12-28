@@ -9,7 +9,7 @@ from mi_service.dbv1.core import Store, initialize
 from mi_service.dbv1.reference_job import inspect_job
 from mi_service.store import KST, connect, decode, encode
 from swing_insight.minute_simulator import normalize_minute_session
-from tools import pointb_local as pb, pointb_quotes, watch_calendar
+from tools import pointb_local as pb, pointb_quotes, pointb_status, watch_calendar
 from tools.refresh_agent_references import EXPECTED, publish
 
 DAY='2026-12-22'
@@ -76,14 +76,55 @@ def reply(lab,monkeypatch,code=200,body=None):
 
 # 2026-12-21 lost events and 2026-12-22 lost domestic. Both citations had no dated source.
 @pytest.mark.parametrize('lost',['events','domestic'])
-def test_partial_collection_fails_and_names_the_lost_section(lab,monkeypatch,lost):
+def test_a_collection_without_an_optional_section_is_partial_and_names_it(lab,monkeypatch,capsys,lost):
     store(lab,monkeypatch,'macro',EXPECTED['GLOBAL']-{lost})
     store(lab,monkeypatch,'company',EXPECTED['KR.010060'])
     reply(lab,monkeypatch)
     code,saved=lab.run('collect')
-    assert code==1 and saved['status']=='FAILED'
-    assert saved['reason']=='REFERENCE_PARTIAL' and saved['missing']==['GLOBAL/'+lost]
-    assert set(saved['records'])==set(EXPECTED)
+    assert code==0 and saved['status']=='PARTIAL' and 'reason' not in saved
+    assert saved['missing']==['GLOBAL/'+lost] and set(saved['records'])==set(EXPECTED)
+    # The page of the jobs reads this line.
+    assert capsys.readouterr().out==f'{DAY} collect PARTIAL  GLOBAL/{lost}\n'
+    # A second start in time may still get the part. A late one keeps the record.
+    lab.clock.at=lab.clock.at.replace(minute=31)
+    assert lab.run('collect')==(None,saved)
+    lab.clock.at=lab.clock.at.replace(minute=20)
+    reply(lab,monkeypatch,200,dict(target_date=DAY,decisionEligible=False,records={},status='COLLECTED'))
+    assert lab.run('collect')[1]['status']=='COLLECTED'
+
+
+@pytest.mark.parametrize('lost',[{'GLOBAL':{'domestic'},'KR.010060':{'policy'}},{'KR.010060':{'company'}}])
+def test_a_collection_without_a_required_section_fails(lab,monkeypatch,lost):
+    for kind,scope in pb.SCOPES.items():
+        store(lab,monkeypatch,kind,EXPECTED[scope]-lost.get(scope,set()))
+    reply(lab,monkeypatch)
+    code,saved=lab.run('collect')
+    assert code==1 and (saved['status'],saved['reason'])==('FAILED','REFERENCE_PARTIAL')
+    assert saved['missing']==[s for s in ALL if s.split('/')[1] in lost.get(s.split('/')[0],())]
+
+
+@pytest.mark.parametrize('missing',[None,[]])
+def test_a_partial_collection_with_an_unknown_gap_fails(lab,monkeypatch,missing):
+    reply(lab,monkeypatch,200,dict(target_date=DAY,decisionEligible=False,records={},status='PARTIAL'))
+    monkeypatch.setattr(pb,'missing_sections',lambda target:missing)
+    code,saved=lab.run('collect')
+    assert code==1 and (saved['status'],saved['reason'],saved['missing'])==('FAILED','REFERENCE_PARTIAL',missing)
+
+
+def test_a_partial_reply_for_another_day_fails(lab,monkeypatch):
+    store(lab,monkeypatch,'macro',EXPECTED['GLOBAL']-{'domestic'})
+    store(lab,monkeypatch,'company',EXPECTED['KR.010060'])
+    reply(lab,monkeypatch,200,dict(target_date='2026-12-21',decisionEligible=False,records={},status='PARTIAL'))
+    assert lab.run('collect')[1]['reason']=='UNEXPECTED_REPLY'
+
+
+def test_the_local_board_shows_a_partial_collection_as_a_warning(tmp_path):
+    for task in ('collect','verify'):
+        pb.save(tmp_path/'status'/DAY/(task+'.json'),dict(date=DAY,status='PARTIAL',missing=['GLOBAL/domestic']))
+    board=pointb_status.summary(tmp_path,datetime(2026,12,22,8,36,tzinfo=KST),lambda _:'켜짐')
+    assert board['rows'][0]['missing']==['GLOBAL/domestic'] and 'missing' not in board['rows'][1]
+    html=pointb_status.page(board)
+    assert html.count('<b class="bad">자료 일부 누락</b>')==1 and html.count('<b class="">요약 일부 확인</b>')==1
 
 
 def test_complete_collection_passes(lab,monkeypatch):

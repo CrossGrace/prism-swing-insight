@@ -1,4 +1,4 @@
-import {modes,preflightName} from './model.mjs';
+import {missingReference,modes,preflightName} from './model.mjs';
 
 const states = {ok:'정상',warn:'주의',error:'장애',unknown:'미확인',wait:'대기',info:'참고'};
 const titles = {
@@ -231,7 +231,7 @@ function showEvidence(add,body,data,panel,opened){
   }
   if(data.system)showSystem(add,body,data.system,opened,resting(data));
   if(data.system?.kisTitles){
-    const [heading,...rows]=titleSummary(data.system.kisTitles,!data.stale&&oci?.collect==='FAILED');
+    const [heading,...rows]=titleSummary(data.system.kisTitles,!data.stale&&['FAILED','PARTIAL'].includes(oci?.collect));
     add(body,'h3',heading);
     const none=resting(data)&&!Object.values(data.system.kisTitles).some(Boolean);
     for(const row of none?['휴장일에는 받지 않습니다.']:rows)add(body,'p',row,'health-note');
@@ -361,6 +361,7 @@ export function mountHealth(add) {
         const actual=data.oci?.[id];
         const lines = [actual && actual!=='UNKNOWN' ? labels[actual]+' · 저장된 작업 결과입니다.' : states[r.state]+' · '+explain(r)];
         if(actual && actual!=='UNKNOWN')head.lastElementChild.textContent=labels[actual];
+        if (id === 'collect' && r.reason === 'partial') lines.push(missingReference(v.missing));
         if (r.recoveredAt) lines.push(r.recoveredAt.slice(11,16)+' 재검사에서 정상으로 확인했습니다.');
         if (id === 'mcp') lines.push('로컬 HTTPS 인증과 조회 전용 도구 4개, 관심종목 응답을 점검합니다. 외부 연결과 증권사 조회는 검사하지 않습니다.');
         if ((id === 'nxt' || id === 'firstNxt') && r.state === 'ok') lines.push('매수 1호가 '+won(v.bid)+' · 매도 1호가 '+won(v.ask));

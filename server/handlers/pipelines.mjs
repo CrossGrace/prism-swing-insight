@@ -1,6 +1,7 @@
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {join} from 'node:path';
+import {missingReference} from '../../dashboard/swing/gui/model.mjs';
 import {swingHealth} from './swing-health.mjs';
 
 const execute = promisify(execFile);
@@ -135,7 +136,10 @@ export function parseJournal(entries) {
     else if (!e.USER_UNIT) {
       const row = priceRow(text);
       if (row) { (run.prices ??= {})[row.symbol] = row; continue; }
-      const found = word(text);
+      // The collection names the parts it could not get behind its result.
+      const lost = text.match(/^\d{4}-\d\d-\d\d collect PARTIAL((?: +[A-Z]+\/[a-z]+)+)$/);
+      if (lost) run.missing = lost[1].trim().split(/ +/);
+      const found = lost ? 'PARTIAL' : word(text);
       if (!Object.hasOwn(words,found??'')) continue;
       // The preflight repeats until the open. Its last answer counts.
       run.words = run.words.filter(w=>w!==found && !(['GO','NO_GO'].includes(w) && ['GO','NO_GO'].includes(found)));
@@ -259,6 +263,7 @@ export function dayTable({timers,services,runs,cal,since,now}) {
       const said = run.words.map(w=>words[w]);
       const bad = said.find(w=>w[0]==='fail') ?? said.find(w=>w[0]==='warn');
       if (run.skipped) return out('warn','설치된 프로그램이 승인한 것과 달라 실행하지 않았습니다.');
+      if (bad===words.PARTIAL && run.missing) return out('warn',missingReference(run.missing));
       if (bad) return out(...bad);
       if (job.id==='lab' && run.code===6 && run.words.includes('LAB_WAITING')) return out(...words.LAB_WAITING);
       if (run.failed) return out('fail',['timeout','watchdog'].includes(run.result) ? '정해진 시간 안에 끝나지 않아 멈췄습니다.'

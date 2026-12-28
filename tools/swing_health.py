@@ -594,6 +594,8 @@ def automation(at, session, add):
 
     def step(name, ready):
         d = read(PAPER/'status'/day/(name+'.json'))
+        if name == 'collect' and d.get('date') == day and d.get('status') == 'PARTIAL':
+            return result('warn', 'partial', missing=d['missing'])     # Only parts that trading does not need.
         if d.get('date') != day or d.get('status') not in ready:
             # A recorded failure is a fault. An absent or partial result is not proven to be one.
             failed = d.get('date') == day and d.get('status') == 'FAILED'
