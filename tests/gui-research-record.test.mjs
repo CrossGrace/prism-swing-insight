@@ -156,7 +156,9 @@ test('topic, verdict and words narrow the list together',t=>{
 });
 
 test('details are read when a study is opened, with the comparison first and gaps left open',async t=>{
-  const {cards,box}=draw(t,[note(),running,...studies]), more=cards()[1].querySelector('details');
+  // The newest study with a table: some have text only.
+  const full=studies.find(row=>details[row.id].rows.length>1), {cards,box}=draw(t,[note(),running,...studies]);
+  const more=cards().find(card=>card.textContent.includes(full.question)).querySelector('details');
   assert.equal(more.children.length,1);
   more.ontoggle();
   await settle();
