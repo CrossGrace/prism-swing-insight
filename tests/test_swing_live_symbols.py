@@ -1,4 +1,5 @@
 """The stocks that trade real money and their parts of one account. Made-up amounts, temporary folders, no broker."""
+from dataclasses import replace
 from datetime import datetime
 import random
 
@@ -62,11 +63,15 @@ def test_the_cash_is_never_given_out_twice():
         assert mine == slow(cash, values[0], parts[0], some) and mine <= max(0, cash-sum(c or 0 for *_, c in some))
 
 
-DIGESTS = dict(r4='30e3ffe2f26a599f', r5='7b62750dcd6fe052', r6='4b2849184eca80c4', r7='0aec474f09b41313')
+DIGESTS = dict(r4='3500206c8514b5a0', r5='47738b562751cffc', r6='31d8ffcba1487882', r7='1b304e6f4858cbd8')
+# The rules before 2026-12-29 and 2026-12-30 became usual days (#299). Nothing but these two days differs.
+WITH_REST = dict(r4='30e3ffe2f26a599f', r5='7b62750dcd6fe052', r6='4b2849184eca80c4', r7='0aec474f09b41313')
 
 
 def test_the_rules_of_oci_are_the_approved_ones():
     assert {p: digest(approval.rules(Config(policy=p)))[:16] for p in DIGESTS} == DIGESTS
+    rested = Config(no_buy_dates=('2026-12-29', '2026-12-30'))
+    assert {p: digest(approval.rules(replace(rested, policy=p)))[:16] for p in WITH_REST} == WITH_REST
 
 
 def test_the_folders_of_the_stocks(tmp_path, monkeypatch):

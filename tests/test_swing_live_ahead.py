@@ -12,7 +12,7 @@ import pytest
 from tests.test_swing_live_executor import market  # noqa: F401
 from tests.test_swing_live_first_days import CLOSED, LATE, MONDAY, SESSIONS, days, missed, morning, trade  # noqa: F401
 from tests.test_swing_live_r5 import r5_market  # noqa: F401
-from tests.test_swing_live_r6 import account, sales  # noqa: F401
+from tests.test_swing_live_r6 import account, rest, sales  # noqa: F401
 from tests.test_swing_live_r7 import remembered  # noqa: F401
 from tests.test_swing_live_share import FILES, PRICE
 from tools import swing_alert as alert, swing_live_approval as approval, swing_live_executor as live
@@ -274,7 +274,8 @@ def test_the_amount_of_the_morning_is_no_obstacle_in_the_evening(ahead):
 
 # The screen
 
-def test_the_screen_of_an_approval_ahead(ahead, capsys):
+def test_the_screen_of_an_approval_ahead(ahead, capsys, monkeypatch):
+    rest(ahead, monkeypatch, *CLOSED)
     thursday(ahead, 177000)          # two purchases, more than a tenth of the account
     capsys.readouterr()
     approve(ahead, '2026-12-26T10:00:00', 'r5')
@@ -298,7 +299,8 @@ def test_the_screen_of_an_approval_ahead(ahead, capsys):
     assert f'적용 {LATE}(다음 거래일)부터' in late and '그날 아침 09:46에' in late and '신규 매수를 막' not in late
 
 
-def test_the_screen_of_an_open_day_is_the_old_one(ahead, capsys):
+def test_the_screen_of_an_open_day_is_the_old_one(ahead, capsys, monkeypatch):
+    rest(ahead, monkeypatch, *CLOSED)
     ex = thursday(ahead)
     ex.ledger.log('limit', hit='TOTAL')
     capsys.readouterr()
