@@ -4,7 +4,7 @@ import {mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} fro
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {estimate,liveControl} from '../server/handlers/live-policy.mjs';
-import {attachLive,decisionDays,liveRun} from '../server/handlers/live-run.mjs';
+import {attachLive,decisionDays,events,liveRun} from '../server/handlers/live-run.mjs';
 import {Element,add,documentStub,globals,page} from './fixtures/fake-dom.mjs';
 import {ageText,holdReturn,holdText,isArchived,liveView,policyNotice} from '../dashboard/swing/gui/model.mjs';
 
@@ -1156,9 +1156,14 @@ test('on a day that opens late nothing is missing before its time, and the days 
 });
 
 test('a day chosen long before as one without new buys is named in time and never promised an order',async t=>{
-  const {put,secret,health,see}=await moments(t,'2026-12-28');
-  const dividend='12월 결산 배당락일입니다. 장은 열리지만 새로 사지 않습니다.';
+  const {put,secret,health,see}=await moments(t,'2026-12-28'), keep={...events};
+  t.after(()=>Object.assign(events,keep));
+  // As the list stands, the last two sessions of 2026 are usual days.
   health('2026-12-28',true,'2026-12-24','2026-12-29',{open:'09:00',close:'15:30',nextOpen:'09:00'});
+  assert.deepEqual(events.noBuyDates,{});
+  assert.doesNotMatch((await see('2026-12-28','16:05')).next.text,/새로 사지 않습니다/);
+  events.noBuyDates={'2026-12-29':'12월 결산 배당락일입니다. 더 긴 설명.','2026-12-30':'연말 마지막 거래일입니다. 더 긴 설명.'};
+  const dividend='12월 결산 배당락일입니다. 장은 열리지만 새로 사지 않습니다.';
   assert.deepEqual((await see('2026-12-28','16:05')).next,{when:'12/29(화)',text:dividend});
   assert.deepEqual((await see('2026-12-28','16:05',false)).next.text,dividend);
   health('2026-12-29',true,'2026-12-28','2026-12-30',{open:'09:00',close:'15:30',nextOpen:'09:00'});
