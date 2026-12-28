@@ -162,7 +162,7 @@ test('both tables show the chance as a trial, and the live one hides it on anoth
   assert.match(entry,/시험 중이라 주문에는 쓰지 않고, 닿아도 체결되지 않을 수 있습니다\. 기록은 1월 4일 거래부터 셉니다\./);
   assert.ok(!entry.includes(wideText) && !entry.includes(yearEndText));
   const now=await page(t,'live');
-  assert.match(now,/비중 오늘 닿을 확률 장 전 기준 · 시험 중 1차 980원 -1% 10% 41%/);
+  assert.match(now,/오늘 닿을 확률: 장 전 기준 · 시험 중 단계 가격 기준가 대비 비중 닿을 확률 1차 980원 -1% 10% 41%/);
   assert.match(now,/940원에 닿으면 모두 팝니다\(오늘 닿을 확률 21%\)/);
   assert.doesNotMatch(await page(t,'live',{live:live({restricted:true,plan:{...plan,anchor:985}})}),/닿을 확률/);
 });

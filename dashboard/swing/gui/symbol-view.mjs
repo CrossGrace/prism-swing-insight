@@ -668,7 +668,9 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
       const known=plan.stages.some(s=>'state' in s);
       if(plan.status==='WAIT') add(panel,'p','AI가 오늘은 새로 사지 않기로 했습니다.','sym-warning');
       const view=touchView(body), touch=view?.fits(plan)?view:null, all=touch?.chance(plan.sellAll)??null;
-      table(panel,'매수 예정 가격',['단계','가격','기준가 대비','비중',...(known?['상태']:[]),...(touch?[chanceHead(touch)]:[])],plan.stages.map(s=>
+      // Six columns leave a phone no room for the whole heading.
+      if(touch) add(panel,'small',chanceHead(touch).replace('\n',': '));
+      table(panel,'매수 예정 가격',['단계','가격','기준가 대비','비중',...(known?['상태']:[]),...(touch?['닿을\n확률']:[])],plan.stages.map(s=>
         [s.stage+'차',won(s.price),'-'+text(s.level,'%'),s.weight+'%',...(known?[states[s.state]??missing]:[]),...(touch?[touch.text(s.price)]:[])]),touch?'sym-chance':'');
       add(panel,'small','기준가 '+won(plan.anchor)+' · '+(plan.sellAll?won(plan.sellAll)+'에 닿으면 모두 팝니다'+(all===null?'':'('+touch.head+' '+touchText(all)+')'):'손절은 평균가보다 '+text(plan.stop,'%')+' 아래')+(plan.stopFrom===6?'(6차 매수 뒤부터)':'')+' · 산 날을 포함해 '+plan.hold+'거래일까지 보유'+(plan.winnersUntil?', 그때 이익이면 최대 '+plan.winnersUntil+'거래일':''));
       if(touch) chanceNotes(panel,touch);
