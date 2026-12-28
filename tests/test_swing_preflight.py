@@ -165,7 +165,7 @@ def test_limit_and_kill(case):
 
 
 def test_calendar_and_event_dates(case, monkeypatch):
-    monkeypatch.setattr(p, 'EVENTS', {'2026-12-29': '배당락일입니다.', '2026-12-30': '연말입니다.'})
+    monkeypatch.setitem(p.CALENDAR, 'noBuyDates', {'2026-12-29': '배당락일입니다.', '2026-12-30': '연말입니다.'})
     monkeypatch.setattr(h, 'calendar_info', lambda at: ('2026-12-22', None, None))
     assert row(case.run(), 'session')['ok'] is False
     for date, reason in {'2026-12-29': '배당락일', '2026-12-30': '연말'}.items():

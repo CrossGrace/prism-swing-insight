@@ -275,7 +275,7 @@ def test_five_buys_and_no_sixth(account):
 
 def rest(account, monkeypatch, *days):
     """An example calendar with days on which nothing new is bought. The real one has none now."""
-    monkeypatch.setattr(swing_preflight, 'EVENTS', dict.fromkeys(days, '쉬는 날의 예입니다.'))
+    monkeypatch.setitem(swing_preflight.CALENDAR, 'noBuyDates', dict.fromkeys(days, '쉬는 날의 예입니다.'))
     monkeypatch.setattr(live.Config, 'no_buy_dates', days)
     account.market.cfg = live.replace(account.market.cfg, no_buy_dates=days)
 

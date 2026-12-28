@@ -175,7 +175,7 @@ def test_without_shares_the_closed_days_send_nothing(days, monkeypatch, policy):
 
 
 def test_the_last_two_sessions_of_the_year_buy_like_any_other_day(days):
-    assert not CALENDAR['noBuyDates'] and not live.Config.no_buy_dates and not p.EVENTS
+    assert not CALENDAR['noBuyDates'] and not live.Config.no_buy_dates and not p.no_buy_days(p.OCI)
     used, checked, ex = morning(days, MONDAY, 182600, approve='r7')
     trade(days, ex, 182600)
     days.close(ex, 181000)
