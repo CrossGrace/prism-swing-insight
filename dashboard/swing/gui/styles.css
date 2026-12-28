@@ -611,6 +611,8 @@ button.header-status { display:flex; align-items:center; gap:9px; min-width:0; m
 .sym :is(th,td):first-child { padding-left:0; text-align:left; }
 .sym thead th { color:#506459; font-size:12px; font-weight:600; }
 .sym tbody th { font-weight:600; }
+.sym-chance thead th { vertical-align:bottom; }
+.sym-chance thead th:last-child { white-space:pre-line; }
 @media(min-width:900px) { .sym-entry { display:grid; grid-template-columns:1fr 1fr; gap:0 32px; } }
 .sym-entry h3 { margin-top:10px; }
 .sym-trades { border-top:1px solid var(--line); }

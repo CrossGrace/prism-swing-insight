@@ -2,6 +2,7 @@
 import {drawDays} from './live-days.mjs';
 import {chartView, lineChart, mountChart} from './chart.mjs';
 import {dailyRange, linesBelow} from './indicators.mjs';
+import {recordText, touchFrom, touchRecord, touchText, touchView, wideText, yearEndText} from './touch-chance.mjs';
 import {R5_MODELS, holdReturn, holdText, journalGroups, lineName, monthsBefore, paperLine, paperRuns, policyModelLabel, policyNotice, roundTrips, ruleLabel, tripStats} from './model.mjs';
 
 const modes={price:'시세',paper:'모의투자',live:'실전투자'};
@@ -156,13 +157,16 @@ export function entryView({daily,last,live,paper}) {
   }
   const far=rows=>rows.map(row=>({...row,distance:100*(row.price/price-1)}));
   const plan=live?.plan, held=live?.position?.held, notes=[];
-  let title, steps=[], pause='';
+  // The chance of each step in the first session after the last bar. A plan of the morning must stand on the same close.
+  const touch=touchView({daily,last,live,paper});
+  let title, steps=[], pause='', ours=touch!==null;
   if(held===true && !plan?.held) {
     title='남은 매수 단계';
     notes.push('보유 중이지만 산 날의 계획을 읽지 못해 남은 단계는 '+missing+'입니다.');
     pause='남은 단계 '+missing;
   } else if(plan && (plan.held || plan.date===live.today && plan.date>bar.date)) {
     title=plan.held?'보유분의 남은 매수 단계':short(plan.date)+' 계획의 매수 단계';
+    if(ours && !plan.held) ours=touch.fits(plan);
     const done=held===true?live.position.stage:0;
     steps=plan.stages.filter(s=>s.price>0 && s.state!=='FILLED' && !(s.stage<=done)).map(s=>({name:s.stage+'차',price:s.price}));
     if(!steps.length) { notes.push('남은 매수 단계가 없습니다.'); pause='남은 매수 단계 없음'; }
@@ -186,8 +190,9 @@ export function entryView({daily,last,live,paper}) {
   }
   if(live?.mode==='HALTED') { notes.push('실전이 정지되어 있어 이 가격에 닿아도 사지 않습니다.'); pause='실전 정지 중'; }
   steps=far(steps);
+  steps=steps.map(s=>({...s,chance:ours?touch.text(s.price):missing}));
   const reached=steps.findLast(s=>s.distance>=0), recent=daily.filter(b=>b.date>=monthsBefore(bar.date,6)), lines=linesBelow(daily,recent,price);
-  return {price,when,title,steps,notes,lines:far(lines.rows),none:lines.none,
+  return {price,when,title,steps,notes,touch,lines:far(lines.rows),none:lines.none,
     head:pause || (reached?reached.name+' 이미 닿음':steps[0].name+' '+pct(steps[0].distance))};
 }
 const waited='지난 기록에서 공식 간격으로는 주식이 없는 날 100일 중 8~9일에 첫 매수가 나왔습니다. 보통 7~8거래일, 열 번 중 아홉 번은 26거래일 안이었습니다(코스피 398종목, 2021년~2026-07-10).';
@@ -322,6 +327,20 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
         [name,value===missing?'없음':value,note]),'sym-facts sym-results');
   }
 
+  // ---- the chance that a step is reached (touch-chance.mjs) ----
+  const chanceHead=touch=>(touch?.head??'닿을 확률')+'\n'+(touch?.date?'장 전 기준 · ':'')+'시험 중';
+  function chanceNotes(parent,touch) {
+    if(touch?.rest) add(parent,'small',yearEndText);
+    add(parent,'small','닿을 확률은 정규장 종가에서 이만큼 내린 가격에 다음 거래일 저가가 닿은 비율이며, 코스피 큰 종목의 지난 기록에서 셌습니다. '+
+      '시험 중이라 주문에는 쓰지 않고, 닿아도 체결되지 않을 수 있습니다.');
+    if(touch?.wide) add(parent,'small',wideText);
+  }
+  function record() {
+    if(summary===null && body.daily.at(-1).date>=touchFrom) return '말한 확률과 실제를 견준 기록은 '+missing+'입니다. 하루 요약을 읽지 못했습니다.';
+    const closes=new Map((summary?.days??[]).map(d=>[d.date,d.price?.close]));
+    return recordText(touchRecord(body.daily,FORMULA,closes));
+  }
+
   // ---- 시세 ----
   function entry() {
     const v=entryView(body);
@@ -333,7 +352,11 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
     const columns=add(box,'div',null,'sym-entry'), steps=add(columns,'div'), lines=add(columns,'div');
     const rows=list=>list.map(r=>[r.name,won(r.price),r.distance>=0?'이미 닿음':pct(r.distance)]);
     add(steps,'h3',v.title);
-    if(v.steps.length) table(steps,v.title,['단계','가격','남은 거리'],rows(v.steps));
+    if(v.steps.length) {
+      table(steps,v.title,['단계','가격','남은 거리',chanceHead(v.touch)],rows(v.steps).map((row,i)=>[...row,v.steps[i].chance]),'sym-chance');
+      chanceNotes(steps,v.touch);
+      add(steps,'small',record());
+    }
     for(const note of v.notes) add(steps,'small',note);
     add(lines,'h3','바로 아래의 차트 선');
     if(v.lines.length) table(lines,'바로 아래의 차트 선',['선','가격','남은 거리'],rows(v.lines));
@@ -644,9 +667,11 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
     else {
       const known=plan.stages.some(s=>'state' in s);
       if(plan.status==='WAIT') add(panel,'p','AI가 오늘은 새로 사지 않기로 했습니다.','sym-warning');
-      table(panel,'매수 예정 가격',['단계','가격','기준가 대비','비중',...(known?['상태']:[])],plan.stages.map(s=>
-        [s.stage+'차',won(s.price),'-'+text(s.level,'%'),s.weight+'%',...(known?[states[s.state]??missing]:[])]));
-      add(panel,'small','기준가 '+won(plan.anchor)+' · '+(plan.sellAll?won(plan.sellAll)+'에 닿으면 모두 팝니다':'손절은 평균가보다 '+text(plan.stop,'%')+' 아래')+(plan.stopFrom===6?'(6차 매수 뒤부터)':'')+' · 산 날을 포함해 '+plan.hold+'거래일까지 보유'+(plan.winnersUntil?', 그때 이익이면 최대 '+plan.winnersUntil+'거래일':''));
+      const view=touchView(body), touch=view?.fits(plan)?view:null, all=touch?.chance(plan.sellAll)??null;
+      table(panel,'매수 예정 가격',['단계','가격','기준가 대비','비중',...(known?['상태']:[]),...(touch?[chanceHead(touch)]:[])],plan.stages.map(s=>
+        [s.stage+'차',won(s.price),'-'+text(s.level,'%'),s.weight+'%',...(known?[states[s.state]??missing]:[]),...(touch?[touch.text(s.price)]:[])]),touch?'sym-chance':'');
+      add(panel,'small','기준가 '+won(plan.anchor)+' · '+(plan.sellAll?won(plan.sellAll)+'에 닿으면 모두 팝니다'+(all===null?'':'('+touch.head+' '+touchText(all)+')'):'손절은 평균가보다 '+text(plan.stop,'%')+' 아래')+(plan.stopFrom===6?'(6차 매수 뒤부터)':'')+' · 산 날을 포함해 '+plan.hold+'거래일까지 보유'+(plan.winnersUntil?', 그때 이익이면 최대 '+plan.winnersUntil+'거래일':''));
+      if(touch) chanceNotes(panel,touch);
     }
     if(l.restricted) return;
     if('days' in l) drawDays({add,button},panel,l.days,my);
