@@ -4,6 +4,7 @@ import {dirname,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {roundTrips} from '../../dashboard/swing/gui/model.mjs';
 import {tally} from '../../tools/swing_policy/lab.mjs';
+import {pointBPolicy} from '../../tools/point_b_agentic.mjs';
 import {todayPlan} from './r5-plan.mjs';
 import {paperState} from './selected-paper.mjs';
 import {registry} from './watch-summary.mjs';
@@ -11,12 +12,25 @@ import {registry} from './watch-summary.mjs';
 const REFERENCE='R5', FIXED='R5F';      // the live policy and the fixed distances it has to beat
 // `idle` counts the days without a morning plan or without the prices a formula needs. They never buy.
 const NOTHING=['NO_PLAN','NO_RANGE','NO_MEAN'];
-const LADDERS=['swing-policy-v2','swing-policy-v3'];     // the same names as in tools/swing_policy/contract.py
+const LADDERS=['swing-policy-v2','swing-policy-v3','swing-policy-v4'];       // the same names as in tools/swing_policy/contract.py
 // The live policy and the formula it has to beat always stand first.
 const place=({id})=>[REFERENCE,FIXED].includes(id)?[REFERENCE,FIXED].indexOf(id):2;
 const over=(a,b)=>a===null || !b?null:a/b;
 const period=(from,to,{days,net,drawdown,count,winRate,avgWin,avgLoss,payoff,open,stopped},idle)=>
   ({from,to,days,idle,net,drawdown,count,winRate,avgWin,avgLoss,payoff,open,stopped});
+
+// The trade that is still open at the end of these days, valued after the cost of selling. Swing-policy-v4 never sells at
+// a loss, so its finished trades alone would look far too good. Null: nothing is held. A field nobody knows is null.
+function openTrade(rows,{buys}) {
+  const {total,mark}=rows.at(-1), {fee,tax,slip}=pointBPolicy();
+  if(total.open===false) return null;
+  const trip=roundTrips(rows.flatMap(({date,fills})=>fills.map(fill=>({date,...fill}))))?.[0];       // the newest first
+  if(!trip || trip.closed) return {net:null,days:null,bought:null,places:buys.length,weight:null};
+  const net=100*((trip.received+trip.balances.at(-1)*mark*(1-(fee+tax+slip)/10000))/trip.paid-1);
+  const bought=trip.rows.filter(fill=>fill.side==='buy').length;        // the places are bought in their order, one fill each
+  return {net:Number.isFinite(net)?net:null,days:rows.filter(row=>row.date>=trip.rows[0].date).length,bought,places:buys.length,
+    weight:buys.slice(0,bought).reduce((sum,step)=>sum+step.weight,0)};
+}
 
 function read(file,ticker) {
   const db=new DatabaseSync(file,{readOnly:true,timeout:1000});
@@ -62,9 +76,10 @@ function difference(fixed,ai) {
 
 // Every stock with the same share of the money: the average of the accounts, which all start at 100 on the same day.
 // A number that one account does not know is unknown for all of them together.
+// Swing-policy-v4 is left out: this table has no room for the open trades, and without them its win rate misleads.
 function thirds(names,policies,after) {
   const tickers=[...new Set(policies.flatMap(p=>p.tickers))].filter(ticker=>names.has(ticker));
-  const rows=tickers.length<2?[]:policies.filter(p=>p.rules.distances!=='ai' && tickers.every(ticker=>p.tickers.includes(ticker))).map(({id})=>{
+  const rows=tickers.length<2?[]:policies.filter(p=>p.rules.distances!=='ai' && !p.rules.buys && tickers.every(ticker=>p.tickers.includes(ticker))).map(({id})=>{
     const own=after.filter(row=>row.id===id), books=tickers.map(ticker=>new Map(own.filter(row=>row.ticker===ticker).map(row=>[row.day,row.total])));
     const days=[...new Set(own.map(row=>row.day))], shared=day=>books.every(book=>book.has(day)), first=days.findIndex(shared);
     if(first<0) return {id,from:null,through:null,days:0};
@@ -89,9 +104,9 @@ async function store(root,ticker) {
   return stat && read(file,ticker);
 }
 
-// The R6 and R7 accounts for the paper filter of the symbol page. The look back before the registration and the days
+// The R8, R7 and R6 accounts for the paper filter of the symbol page. The look back before the registration and the days
 // after it are two accounts. Without a morning plan the look back says nothing about the AI distances and is left out.
-const SHOWN=['R7F','R7A','R6F','R6A'];
+const SHOWN=['R8F','R8F-3X','R7F','R7A','R6F','R6A'];
 export async function labBooks(root,ticker) {
   const saved=await store(root,ticker);
   return SHOWN.flatMap(id=>{
@@ -99,11 +114,11 @@ export async function labBooks(root,ticker) {
     if(!policy) return [];
     const {rules}=policy, book=phase=>{
       const rows=saved.days.filter(day=>day.id===id && day.phase===phase);
-      return rows.length?{total:rows.at(-1).total,shares:rows.at(-1).shares,
+      return rows.length?{...(rules.buys && {held:openTrade(rows,rules)}),total:rows.at(-1).total,shares:rows.at(-1).shares,
         idle:rows.filter(row=>NOTHING.includes(row.plan.reason)).length,fills:rows.flatMap(({date,fills})=>fills.map(fill=>({date,...fill}))),
         days:rows.map(({date,mark,total})=>({date,close:mark,net:total.net}))}:null;
     };
-    return [{id,distances:rules.distances,weights:rules.weights??null,ma200:rules.ma200===true,
+    return [{id,...(rules.buys?{hold:rules}:{distances:rules.distances}),weights:rules.weights??null,ma200:rules.ma200===true,
       lookback:rules.distances==='ai'?null:book('lookback'),forward:book('forward')}];
   });
 }
@@ -119,13 +134,14 @@ export async function policyLab(root,query,now=Date.now()) {
   const live=saved.policies.some(p=>p.id===REFERENCE)?await reference(root,ticker,today,now):null;
   const policies=saved.policies.map(({id,note,registered,rules})=>{
     const base={id,note,registered,distances:rules.distances,reference:id===REFERENCE,
-      winners:rules.holdWinnersUntil?{from:rules.holdDays,until:rules.holdWinnersUntil}:null};
+      ...(rules.buys && {hold:rules}),winners:rules.holdWinnersUntil?{from:rules.holdDays,until:rules.holdWinnersUntil}:null};
     if(base.reference) return {...base,lookback:null,forward:live.forward,next:live.next,revised:0};
     const days=saved.days.filter(day=>day.id===id);
     books.set(id,days.filter(day=>day.phase==='forward'));
     const part=name=>{
       const rows=days.filter(day=>day.phase===name);
-      return rows.length?period(rows[0].date,rows.at(-1).date,rows.at(-1).total,rows.filter(row=>NOTHING.includes(row.plan.reason)).length):null;
+      return rows.length?{...period(rows[0].date,rows.at(-1).date,rows.at(-1).total,rows.filter(row=>NOTHING.includes(row.plan.reason)).length),
+        ...(rules.buys && {held:openTrade(rows,rules)})}:null;
     };
     const next=days.at(-1)?.next;
     // Without a run for the newest close the plan on file belongs to a day that is over.

@@ -15,7 +15,8 @@ REFERENCE = 'R5'
 LIVE = dict(distances='ai', multiples=None, weights=None, stopMultiple=None, stopFrom=None, holdDays=None,
             ma200=False, sixthIsStop=False)
 WINNERS = 'swing-policy-v3'
-LADDERS = ('swing-policy-v2', WINNERS)      # what the lab runs side by side
+HOLD = 'swing-policy-v4'
+LADDERS = ('swing-policy-v2', WINNERS, HOLD)        # what the lab runs side by side
 ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,47}')
 
 
@@ -53,6 +54,11 @@ def identity(p):
             and not re.search(r'(?i)\b(?:sh|bash|cmd|powershell|curl|wget|sudo|rm|exec|import|python|node)\b|[a-z0-9]\.[a-z]', p['note']))
 
 
+def own_tickers(p):
+    require(p['id'] != 'R4' and type(p['tickers']) is list and p['tickers']
+            and p['tickers'] == [t for t in STARTS if t in p['tickers']])
+
+
 def validate_ladder(p):
     """swing-policy-v2: the R5 ladder. Distances come from the morning AI plan or from the recent daily range.
 
@@ -62,8 +68,7 @@ def validate_ladder(p):
     """
     fields(p, 'contract id parent tickers createdAt rules note')
     identity(p)
-    require(p['id'] != 'R4' and type(p['tickers']) is list and p['tickers']
-            and p['tickers'] == [t for t in STARTS if t in p['tickers']])
+    own_tickers(p)
     r = p['rules']
     winners = p['contract'] == WINNERS
     fields(r, 'distances multiples weights stopMultiple stopFrom holdDays ma200 sixthIsStop'+' holdWinnersUntil'*winners)
@@ -98,7 +103,46 @@ def validate_ladder(p):
     return p
 
 
+def validate_hold(p):
+    """swing-policy-v4: fixed buying places, sales only above the average price. It has no price stop and no last day."""
+    fields(p, 'contract id parent tickers createdAt rules note')
+    identity(p)
+    own_tickers(p)
+    require(p['id'] != REFERENCE)
+    r = p['rules']
+    fields(r, 'first buys ladder sells trail')
+    number(r['first'], .1, 20)
+    require(r['ladder'] in ('below', 'range', 'days') and type(r['buys']) is list and 2 <= len(r['buys']) <= 9)
+    for i, step in enumerate(r['buys']):
+        fields(step, 'at weight')
+        number(step['weight'], 1, 100, integer=True)
+        if i == 0:
+            number(step['at'], 0, 0)
+        elif r['ladder'] == 'days':
+            number(step['at'], 1, 250, integer=True)
+        else:
+            number(step['at'], .1, 90 if r['ladder'] == 'below' else 20)
+    places = [step['at'] for step in r['buys']]
+    require(all(a < b for a, b in zip(places, places[1:])) and sum(step['weight'] for step in r['buys']) <= 100)
+    # Both are multiples of the daily range below the same close, so the second place lies below the first buy.
+    require(r['ladder'] != 'range' or places[1] > r['first'])
+    require(type(r['sells']) is list and len(r['sells']) <= 4 and (r['sells'] or r['trail'] is not None))
+    for i, step in enumerate(r['sells'], 1):
+        fields(step, 'gain part')
+        number(step['gain'], 1, 1000)       # above every cost of a sale, so a sale is never a loss
+        number(step['part'], *((1, 1) if i == len(r['sells']) else (2, 10)), integer=True)
+    gains = [step['gain'] for step in r['sells']]
+    require(all(a < b for a, b in zip(gains, gains[1:])))
+    if r['trail'] is not None:
+        fields(r['trail'], 'arm drop')
+        number(r['trail']['arm'], 1, 1000)
+        number(r['trail']['drop'], 1, 90)
+    return p
+
+
 def validate(p):
+    if type(p) is dict and p.get('contract') == HOLD:
+        return validate_hold(p)
     if type(p) is dict and p.get('contract') in LADDERS:
         return validate_ladder(p)
     fields(p, 'contract id parent ticker createdAt tool rules evidence note')

@@ -7,7 +7,7 @@ import {R5_MODELS, holdReturn, holdText, journalGroups, lineName, monthsBefore, 
 const modes={price:'시세',paper:'모의투자',live:'실전투자'};
 const directions={buy:'매수',sell:'매도'};
 const reasons={MANUAL:'직접 매매',STOP_GAP:'시가 하락 손절',TAKE_GAP_CAPPED:'시가 상승 목표가',STOP_FIRST_OR_COLLISION:'손절 우선',TAKE:'목표가 도달',TARGET:'목표가 도달',
-  STOP:'손절',TIME:'보유 기한 종료',TIME_EXIT:'보유 기한 종료',POLICY_SIGNAL:'매수 신호',PYRAMID_ADD:'추가 매수',TEST:'1주 시험'};
+  STOP:'손절',TIME:'보유 기한 종료',TRAIL:'최고 종가에서 내려 매도',TIME_EXIT:'보유 기한 종료',POLICY_SIGNAL:'매수 신호',PYRAMID_ADD:'추가 매수',TEST:'1주 시험'};
 const missing='미확인';
 const text=(n,unit='')=>Number.isFinite(n)?n.toLocaleString('ko-KR',{maximumFractionDigits:2})+unit:missing;
 const won=n=>Number.isFinite(n)?Math.round(n).toLocaleString('ko-KR')+'원':missing;
@@ -79,20 +79,31 @@ function runAccount(run,ticker) {
     lead:run.source,warning:policyNotice(run.policy,ticker)};
 }
 
-// R6 and R7 of the policy lab. A program calculates them once a day after the close, each with an account of its own.
-const labName=({id,distances})=>id.slice(0,2)+' · '+(distances==='ai'?'AI 간격':'계산식 간격');
+// What a policy without a stop does (swing-policy-v4 in docs/SWING_POLICY_CLI_ko.md).
+function holdRule({first,buys,ladder,sells,trail}) {
+  const list=values=>values.join('·'), at=list(buys.slice(1).map(step=>step.at));
+  return '전날 종가에서 최근 하루 변동폭의 '+first+'배 내린 가격에 처음 삽니다. 그다음 자리는 '+
+    {below:'처음 산 가격에서 '+at+'% 내린 가격',range:'첫 매수 전날 종가에서 그날 변동폭의 '+at+'배 내린 가격',days:'처음 산 뒤 '+at+'번째 거래일의 시가'}[ladder]+
+    '이며, 모두 팔 때까지 바꾸지 않습니다. '+buys.length+'번까지 나누어 삽니다(계좌의 '+list(buys.map(step=>step.weight))+'%).'+
+    (sells.length?' 평균 단가보다 '+list(sells.map(step=>step.gain))+'% 오르면 '+(sells.length>1?'나누어 ':'모두 ')+'팝니다.':'')+
+    (trail?' 가장 높은 종가가 평균 단가보다 '+trail.arm+'% 넘게 오른 뒤 거기서 '+trail.drop+'% 넘게 내리면, 이익일 때만 다음 거래일 시가에 모두 팝니다.':'')+
+    ' 손절과 보유 기한이 없어 손실 중인 거래는 팔지 않고 남습니다.';
+}
+
+// R8, R7 and R6 of the policy lab. A program calculates them once a day after the close, each with an account of its own.
+const labName=({id,distances,hold})=>hold?{R8F:'R8','R8F-3X':'R8 길게'}[id]??id:id.slice(0,2)+' · '+(distances==='ai'?'AI 간격':'계산식 간격');
 function labAccount(item,period) {
-  const {distances,weights,ma200}=item, past=period==='lookback', b=item[period], name=labName(item);
-  const how=(distances==='ai'?'매수 간격은 아침마다 AI가 정한 값':'매수 간격은 AI가 정한 값이 아니라 최근 하루 변동폭으로 계산한 값')+'입니다.'+
+  const {distances,weights,ma200,hold}=item, past=period==='lookback', b=item[period], name=labName(item);
+  const how=(hold?holdRule(hold):(distances==='ai'?'매수 간격은 아침마다 AI가 정한 값':'매수 간격은 AI가 정한 값이 아니라 최근 하루 변동폭으로 계산한 값')+'입니다.'+
     ' 다섯 번까지 나누어 사고'+(weights?'(계좌의 '+weights.join('·')+'%)':'')+', 여섯 번째 가격에 닿으면 모두 팝니다.'+
-    (ma200?' 전날 종가가 200일 평균 아래면 새로 사지 않습니다.':'')+
+    (ma200?' 전날 종가가 200일 평균 아래면 새로 사지 않습니다.':''))+
     ' 하루 한 번 장 마감 뒤에 계산하므로 장중에는 바뀌지 않습니다.';
   if(!b) return {name,how};
   const fills=b.fills.map(f=>({...f,time:clock(f.minute)})), trips=roundTrips(fills), {days,total}=b;
-  return {name:name+(past?' | 지난 기간 모의':' | 이어 가는 모의'),how,past,start:days[0].date,end:days.at(-1).date,fills,trips,
+  return {name:name+(past?' | 지난 기간 모의':' | 이어 가는 모의'),how,past,...(hold && {held:b.held}),start:days[0].date,end:days.at(-1).date,fills,trips,
     stats:Number.isSafeInteger(total.count)?total:null,days:[],net:total.net,run:{net:total.net,drawdown:total.drawdown,fills,held:b.shares},
     curve:days.map(d=>({date:d.date,value:d.net})),hold:holdReturn(days),notes:b.idle?['아침 계획이나 변동폭 자료가 없어 새로 사지 않은 날이 '+b.idle+'일 있습니다.']:[],
-    average:trips?.[0]?.average??null,splits:[{date:days[0].date,text:item.id.slice(0,2)+(past?' 지난 기간 모의':' 모의 시작')}],
+    average:trips?.[0]?.average??null,splits:[{date:days[0].date,text:(hold?name:item.id.slice(0,2))+(past?' 지난 기간 모의':' 모의 시작')}],
     lead:'가상 자금 1,000만 원으로 계산합니다. '+how};
 }
 
@@ -303,10 +314,10 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
         reasons[f.reason]??f.reason??(f.side==='buy' && balances?(f.stage??step)+'차 매수':'기록 없음')];
     }));
   }
-  function results(parent,stats) {
+  function results(parent,stats,label='승률') {
     if(!stats) return add(parent,'p','거래별 손익을 확인할 수 없어 승률을 계산하지 않았습니다.');
-    if(!stats.count) return add(parent,'p','끝난 거래가 없어 승률을 계산하지 않았습니다.');
-    facts(parent,[['승률',pct(stats.winRate),stats.count+'건 중 '+stats.wins+'건 이익'],['평균 이익',signed(stats.wins?stats.avgWin:NaN)],
+    if(!stats.count) return add(parent,'p',label==='승률'?'끝난 거래가 없어 승률을 계산하지 않았습니다.':'끝난 거래 없음 · 승률을 계산하지 않았습니다.');
+    facts(parent,[[label,pct(stats.winRate),stats.count+'건 중 '+stats.wins+'건 이익'],['평균 이익',signed(stats.wins?stats.avgWin:NaN)],
       ['평균 손실',pct(stats.losses?stats.avgLoss:NaN)],['손익비',stats.payoff?stats.payoff.toFixed(2):missing]].map(([name,value,note])=>
         [name,value===missing?'없음':value,note]),'sym-facts sym-results');
   }
@@ -495,7 +506,12 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
     const {run:saved,book:b,days}=account;
     if(saved) facts(tiles,[['수익률',signed(saved.net),short(account.start)+' ~ '+short(account.end),tone(saved.net)],['최대 낙폭',pct(saved.drawdown)],
       ['체결',saved.fills?saved.fills.length+'건':missing],['마지막 날 보유',saved.held===undefined?missing:text(saved.held,'주')]]);
-    results(panel,account.stats);
+    results(panel,account.stats,account.held===undefined?'승률':'승률(끝난 거래만)');
+    if(account.held===null) add(panel,'p','들고 있는 거래가 없습니다.');
+    else if(account.held) {
+      const {net,days:age,bought,places,weight}=account.held;
+      facts(panel,[['들고 있는 거래',signed(net),'평가 손익, 비용 반영',tone(net)],['들고 있는 기간',text(age,'거래일째')],['산 비율',text(weight,'%'),text(places,'번')+' 중 '+text(bought,'번')]],'sym-facts sym-results');
+    }
     if(Number.isFinite(account.net) && Number.isFinite(account.hold)) add(panel,'p',holdText(account.net,account.hold));
     add(panel,'small',account.lead+(account.warning?' '+account.warning:''));
     // The return line and the day picker move together. The tiles show the account at the end of that day.

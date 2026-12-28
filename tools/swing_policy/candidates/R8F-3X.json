@@ -1,0 +1,15 @@
+{
+ "contract": "swing-policy-v4",
+ "id": "R8F-3X",
+ "parent": null,
+ "tickers": ["010060", "005850", "005930"],
+ "createdAt": "2026-12-28T02:00:00+09:00",
+ "rules": {
+  "first": 1.127,
+  "buys": [{"at": 0, "weight": 50}, {"at": 7, "weight": 10}, {"at": 14, "weight": 10}, {"at": 21, "weight": 10}, {"at": 28, "weight": 10}, {"at": 35, "weight": 10}],
+  "ladder": "below",
+  "sells": [{"gain": 205, "part": 1}],
+  "trail": null
+ },
+ "note": "손절 없이 첫 자리에서 절반을 사고 35% 아래까지 다섯 번 더 나눠 산 뒤, 평균 단가보다 205% 오르면 모두 팝니다."
+}
