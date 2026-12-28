@@ -619,3 +619,21 @@ def test_shadow_cli_reports_pending_and_returns_six(tmp_path, monkeypatch, capsy
     assert before == []
     assert cli.main() == 6
     assert records() == before
+
+
+def test_a_close_input_completed_the_next_day_is_valid_only_with_its_mark(tmp_path, monkeypatch):
+    """The PC was off that evening. tools/selected_paper.py then stores a later time and says so."""
+    monkeypatch.setattr(cli, 'STATE', tmp_path/'state')
+    day = '2026-12-28'
+    source, *_ = synthetic_shadow_day(cli.STATE, day)
+    item = json.loads(source.read_text())
+    at = datetime.fromisoformat('2026-12-29T16:00:00+09:00')
+
+    def read(as_of, **more):
+        source.write_text(json.dumps(dict(item, asOf=as_of, **more)))
+        return cli.saved_day(day, at)['date']
+    assert read('2026-12-29T07:35:00+09:00', late=True) == day
+    for as_of, more in (('2026-12-29T07:35:00+09:00', {}), ('2026-12-29T07:35:00+09:00', dict(late=1)),
+                        ('2026-12-30T07:35:00+09:00', dict(late=True)), ('2026-12-27T07:35:00+09:00', dict(late=True))):
+        with pytest.raises(Failure):
+            read(as_of, **more)

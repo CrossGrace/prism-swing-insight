@@ -510,7 +510,7 @@ def main():
         if not args.offline:
             try:
                 client = minute_client()
-                store = watch_calendar.maintain(store, client, token)
+                store = watch_calendar.maintain(store, client, token, HOME/'calendar-check.json')
             except Exception as exc:
                 # Still collect inside certified coverage. Surface the failed extension separately.
                 errors.append('calendar')

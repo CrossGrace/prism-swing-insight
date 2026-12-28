@@ -89,8 +89,9 @@ def saved_day(day, at):
     item = read_local(folder/(day+'.json'), 'CLOSE_INPUT_MISSING')
     row = item['row']
     as_of = datetime.fromisoformat(item['asOf'])
+    received = local_day(item['asOf'])      # a later day only when the PC was off that evening
     require(item['ticker'] == '010060' and type(item['closed']) is bool and as_of.tzinfo is not None
-            and day == row['date'] == local_day(item['asOf']) and as_of <= at and digest(row) == item['digest'],
+            and day == row['date'] and (received > day if item.get('late') is True else received == day) and as_of <= at and digest(row) == item['digest'],
             6, '마감 자료를 검증할 수 없습니다.')
     first, last, bars = row['sessionStartMinute'], row['continuousLast'], row['bars']
     require(type(first) is int and type(last) is int and 0 <= first <= last < 1440 and type(bars) is list,
