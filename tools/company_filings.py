@@ -51,7 +51,7 @@ KINDS = [(kind, re.compile(pattern), sentence) for kind, pattern, sentence in (
      '영업정지|횡령|배임|불성실공시|감사의견|채권은행', '거래가 멈추거나 어려워질 수 있습니다.'),
     ('merger', '회사합병결정|주식교환|주식이전', '주식 수나 거래 일정이 바뀔 수 있습니다.'),
     ('record', r'배당을위한주주명부폐쇄\(기준일\)결정',
-     '배당 기준일이 정해졌습니다. 배당락일은 신규 매수를 쉬는 날에 넣어야 합니다.'))]
+     '배당 기준일이 정해졌습니다. 배당락일에 새로 살지 정해 주십시오.'))]
 SCHEMA = f"""
 BEGIN IMMEDIATE;
 CREATE TABLE companies(symbol TEXT PRIMARY KEY, corp TEXT NOT NULL, name TEXT NOT NULL, seen TEXT NOT NULL);

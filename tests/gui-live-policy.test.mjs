@@ -1312,6 +1312,35 @@ test('without an approval no line promises an order, and a known reason is not t
   assert.match(day.mode.text,/확인하지 못했습니다/);
 });
 
+test('an approval with other days without buying than this version has ended on every page',async t=>{
+  const {approval,seen,secret,at}=await morning(t), days=events.noBuyDates;
+  t.after(()=>{events.noBuyDates=days;});
+  const approved=(dates,event='STANDING')=>{
+    secret('live/standing-r7.json',{version:1,at:kst('08:12:00'),binding:'NEVER-EXPOSE',rules:{noBuyDates:dates,funding:'NEVER-EXPOSE'}});
+    approval({policy:'r7',share:50,event,...(event==='PREPARED'?{at:kst('08:21:00'),dailyAt:kst('08:21:00')}:{})});
+  };
+  events.noBuyDates={};
+  approved([]);
+  assert.match((await seen()).text,/R7 · 계좌의 50% 상시 승인 기록/);
+  at('18:00:00');
+  for(const event of ['STANDING','PREPARED']) {
+    approved(['2026-12-29','2026-12-30'],event);
+    const {run,view,text}=await seen();
+    assert.deepEqual([run.evidence.consent.event,run.evidence.consent.reason,run.next],['INVALIDATED','DAYS',undefined]);
+    assert.equal(view.next.text,'장이 열리는 날입니다. 다시 승인하시기 전에는 새로 사지 않습니다.');
+    assert.equal(view.todo.text,'새로 사지 않는 날이 바뀌어 승인이 끝났습니다. 다시 승인하시기 전에는 새로 사지 않습니다.');
+    assert.match(text,/승인 무효 · 새로 사지 않는 날이 바뀜/);
+    assert.doesNotMatch(JSON.stringify(run)+text,/NEVER-EXPOSE|2026-12-30/);
+  }
+  // A day that this version adds ends it as well. The same days, or an approval that cannot be read, change nothing.
+  events.noBuyDates={'2026-12-30':'쉬는 날의 예입니다.','2026-12-29':'쉬는 날의 예입니다.'};
+  assert.equal((await seen()).run.evidence.consent.event,'PREPARED');
+  approved(['2026-12-29']);
+  assert.equal((await seen()).run.evidence.consent.reason,'DAYS');
+  secret('live/standing-r7.json','broken');
+  assert.equal((await seen()).run.evidence.consent.event,'STANDING');
+});
+
 test('an order that stands on the plan is listed once, any other order keeps its own line',async t=>{
   const {renderStatus}=await import('../dashboard/swing/gui/watch-view.mjs');
   const {save,load,plan}=await planFiles(t);

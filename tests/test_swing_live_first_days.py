@@ -195,7 +195,7 @@ def test_the_last_two_sessions_of_the_year_buy_like_any_other_day(days):
 
 
 def test_an_approval_with_days_of_rest_ends_when_the_calendar_drops_them(days, monkeypatch):
-    """The user has agreed to the days. Without a new approval nothing is bought; the old one is never read as the new one."""
+    """The user has agreed to the days, so the old approval is never read as one without them. A whole day: test_swing_live_rest_days.py."""
     with monkeypatch.context() as old:
         real = days.market.cfg
         rest(days, old, *CLOSED)

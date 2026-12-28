@@ -525,6 +525,19 @@ def test_the_own_days_of_a_stock(morning, monkeypatch):
     assert live.part_of(world.cfg(OCI), world.now, world.clock) == 35 and live.approval(box.file(OCI).parent, world.now, OCI)
 
 
+def test_a_common_no_buy_day_holds_for_another_stock(morning, monkeypatch):
+    """The real calendar has no common day now, so the tests above would not notice when it no longer counted."""
+    box, world = morning, morning.world  # noqa: F811
+    later = '2027-01-05'
+    box.ready()
+    assert live.part_of(world.cfg(SL), world.now, world.clock) == 35 and live.approval(box.file(SL).parent, world.now, SL)
+    monkeypatch.setattr(Config, 'no_buy_dates', (later,))
+    assert symbols.config(SL).no_buy_dates == (later,)
+    assert live.part_of(world.cfg(SL), world.now, world.clock) == 0 and not live.approval(box.file(SL).parent, world.now, SL)
+    box.reviewed[SL]['noBuyDates'] = {DAY: '배당락일입니다.'}
+    assert symbols.config(SL).no_buy_dates == (DAY, later)
+
+
 def test_a_no_buy_day_of_one_stock_stops_only_its_buys(morning):
     box, world = morning, morning.world  # noqa: F811
     box.reviewed[SL]['noBuyDates'] = {DAY: '배당락일입니다.'}
