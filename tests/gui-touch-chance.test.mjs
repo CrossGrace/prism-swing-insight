@@ -82,19 +82,19 @@ test('a plan of another day, on another base or of an open position does not fit
 });
 
 // ---- said against actual ----
-const past=daysTo('2027-01-03',20).map(flat);
-const later=count=>[...past,...Array.from({length:count},(_,i)=>flat(new Date(Date.parse('2027-01-04')+i*86400000).toISOString().slice(0,10)))];
+const past=daysTo('2027-01-04',20).map(flat);
+const later=count=>[...past,...Array.from({length:count},(_,i)=>flat(new Date(Date.parse('2027-01-05')+i*86400000).toISOString().slice(0,10)))];
 const closes=daily=>new Map(daily.map(b=>[b.date,b.close]));
 const record=(daily,...rest)=>touchRecord(daily,FORMULA,closes(daily),...rest);
 
 test('the record counts no session before its first day and none without trading',()=>{
   assert.equal(record(past).sessions.length,0);
   const daily=later(3);
-  assert.deepEqual(record(daily).sessions.map(s=>s.date),['2027-01-04','2027-01-05','2027-01-06']);
-  assert.deepEqual(record(daily,'2027-01-06').sessions.map(s=>s.date),['2027-01-06']);
+  assert.deepEqual(record(daily).sessions.map(s=>s.date),['2027-01-05','2027-01-06','2027-01-07']);
+  assert.deepEqual(record(daily,'2027-01-07').sessions.map(s=>s.date),['2027-01-07']);
   daily[21]={...daily[21],volume:0,low:1};
   const {sessions,first}=record(daily);
-  assert.deepEqual([sessions.map(s=>s.date),first.touched],[['2027-01-04','2027-01-06'],0]);
+  assert.deepEqual([sessions.map(s=>s.date),first.touched],[['2027-01-05','2027-01-07'],0]);
 });
 
 test('the record reads the bars before a session, its regular close and its low',()=>{
@@ -106,23 +106,23 @@ test('the record reads the bars before a session, its regular close and its low'
   near(first.said,(sessions[0].rows[0].said+sessions[1].rows[0].said)/2);
   // A daily bar can end with a later trade. Without the regular close of the evening nothing was said.
   const known=closes(daily);
-  known.set('2027-01-03',990);
+  known.set('2027-01-04',990);
   assert.equal(touchRecord(daily,FORMULA,known).sessions[0].rows[1].touched,false);
-  known.delete('2027-01-03');
-  assert.deepEqual(touchRecord(daily,FORMULA,known).sessions.map(s=>s.date),['2027-01-05']);
+  known.delete('2027-01-04');
+  assert.deepEqual(touchRecord(daily,FORMULA,known).sessions.map(s=>s.date),['2027-01-06']);
 });
 
 test('the first session after the year-end evening has no said number and does not count',()=>{
   const daily=[...daysTo('2026-12-30',20),'2027-01-04','2027-01-05'].map(flat);
-  assert.deepEqual(record(daily).sessions.map(s=>s.date),['2027-01-05']);
+  assert.deepEqual(record(daily,'2027-01-04').sessions.map(s=>s.date),['2027-01-05']);
 });
 
 test('the record speaks from the fifth session on',()=>{
-  const wait='기록은 1월 4일 거래부터 셉니다.';
+  const wait='기록은 1월 5일 거래부터 셉니다.';
   assert.equal(recordText(record(past)),wait);
   assert.equal(recordText(record(later(4))),wait);
   const daily=later(5);
-  assert.equal(recordText(record(daily)),'1월 4일부터 5거래일: 1차 가격에 닿는다고 평균 40%라고 했고, 실제로 0번(0%) 닿았습니다.');
+  assert.equal(recordText(record(daily)),'1월 5일부터 5거래일: 1차 가격에 닿는다고 평균 40%라고 했고, 실제로 0번(0%) 닿았습니다.');
   daily[22]={...daily[22],low:900};
   assert.match(recordText(record(daily)),/실제로 1번\(20%\) 닿았습니다\.$/);
 });
@@ -159,7 +159,7 @@ async function page(t,mode,over={},days=null) {
 test('both tables show the chance as a trial, and the live one hides it on another base',async t=>{
   const entry=await page(t,'price',{live:null});
   assert.match(entry,/남은 거리 다음 거래일에 닿을 확률 시험 중 1차 977원 -2\.25% 40%/);
-  assert.match(entry,/시험 중이라 주문에는 쓰지 않고, 닿아도 체결되지 않을 수 있습니다\. 기록은 1월 4일 거래부터 셉니다\./);
+  assert.match(entry,/시험 중이라 주문에는 쓰지 않고, 닿아도 체결되지 않을 수 있습니다\. 기록은 1월 5일 거래부터 셉니다\./);
   assert.ok(!entry.includes(wideText) && !entry.includes(yearEndText));
   const now=await page(t,'live');
   assert.match(now,/오늘 닿을 확률: 장 전 기준 · 시험 중 단계 가격 기준가 대비 비중 닿을 확률 1차 980원 -1% 10% 41%/);
@@ -178,6 +178,6 @@ test('a wide daily range and the year-end say so under the table',async t=>{
 
 test('the record on the page needs the regular closes of the daily summary',async t=>{
   const bars=later(5), days={ticker:'005930',days:bars.map(b=>({date:b.date,price:{close:b.close}})),missing:[],sealed:[]};
-  assert.match(await page(t,'price',{live:null,bars},days),/1월 4일부터 5거래일: 1차 가격에 닿는다고 평균 40%라고 했고/);
+  assert.match(await page(t,'price',{live:null,bars},days),/1월 5일부터 5거래일: 1차 가격에 닿는다고 평균 40%라고 했고/);
   assert.match(await page(t,'price',{live:null,bars}),/견준 기록은 미확인입니다/);
 });

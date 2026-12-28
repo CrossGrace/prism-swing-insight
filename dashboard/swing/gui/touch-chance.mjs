@@ -6,7 +6,7 @@ import {dailyRange} from './indicators.mjs';
 export const shares=[.7958,.7086,.6092,.5099,.4171,.3363,.2684,.2121,.1674,.1312,.1032,.0812,.0642,.0506,.0402,.032,.0257,
   .0207,.0169,.0138,.0114,.0095,.0079,.0068,.0057,.0049,.0042,.0037,.0032,.0028,.0025,.0022,.002,.0018,
   .0016,.0014,.0013,.0012,.0011,.001,.0009,.0008,.0007,.0007,.0006,.0006,.0005,.0004,.0004,.0004];
-export const touchFrom='2027-01-04';      // the first session that the record counts
+export const touchFrom='2027-01-05';      // the first session that the record counts: nothing is said on the evening before 01-04
 
 // The study said far too little on these evenings (ex-dividend day and holidays).
 export const yearEnd=date=>/-12-(2[6-9]|3[01])$/.test(date??'');
