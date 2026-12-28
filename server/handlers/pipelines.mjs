@@ -136,9 +136,9 @@ export function parseJournal(entries) {
     else if (!e.USER_UNIT) {
       const row = priceRow(text);
       if (row) { (run.prices ??= {})[row.symbol] = row; continue; }
-      // The collection names the parts it could not get behind its result.
-      const lost = text.match(/^\d{4}-\d\d-\d\d collect PARTIAL((?: +[A-Z]+\/[a-z]+)+)$/);
-      if (lost) run.missing = lost[1].trim().split(/ +/);
+      // Both morning steps name the absent parts behind the result. The check can also miss parts that trading needs: no names then.
+      const lost = text.match(/^\d{4}-\d\d-\d\d (collect|verify) PARTIAL((?: +[A-Z][A-Z0-9.]*(?:\/[a-z]+)?)+)$/);
+      if (lost?.[1]==='collect') run.missing = lost[2].trim().split(/ +/);
       const found = lost ? 'PARTIAL' : word(text);
       if (!Object.hasOwn(words,found??'')) continue;
       // The preflight repeats until the open. Its last answer counts.

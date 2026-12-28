@@ -130,6 +130,16 @@ test('a collection without optional parts is a warning that names them',()=>{
   assert.deepEqual(told('2026-12-28 collect COLLECTED '),['ok',null]);
 });
 
+test('a check that names absent parts is a warning, not a success',()=>{
+  const job='agent-reference-verify', run=text=>table({lines:[line(job,'2026-12-28T08:35:00','start'),
+    line(job,'2026-12-28T08:35:05',text),line(job,'2026-12-28T08:35:05','done')]}).job.verify;
+  for (const missing of ['GLOBAL/domestic','GLOBAL/domestic FRED','KR.010060/company']) {
+    const got=run('2026-12-28 verify PARTIAL  '+missing);
+    assert.deepEqual([got.state,got.reason],['warn','자료 일부가 빠졌습니다.']);
+  }
+  assert.equal(run('2026-12-28 verify VERIFIED ').state,'ok');
+});
+
 test('a closed day rests: no warning, the last real result and the next trading day',()=>{
   const lines=[line('oci-r5','2026-12-24T08:20:00','start'),line('oci-r5','2026-12-24T08:23:00','2026-12-24 ALLOW'),
     line('oci-r5','2026-12-24T08:23:00','done'),line('oci-r5','2026-12-25T08:20:00','start'),line('oci-r5','2026-12-25T08:20:00','done')];
