@@ -19,6 +19,7 @@ from tests.test_swing_live_many import DAY as FIRST_DAY, DAYS, NEXT, THIRD
 from tests.test_swing_live_r5 import DAY, r5_market, write_plan  # noqa: F401
 from tests.test_swing_live_r6 import PLAN, SIXTH, account, resting, sales  # noqa: F401
 from tests.test_swing_live_r7 import remembered  # noqa: F401
+from tests.test_swing_live_share import approve as approve_share
 from tools import swing_alert, swing_live_approval as approval, swing_live_executor as live
 from tools import swing_live_many as many, swing_live_r5 as r5, swing_live_a1 as a1, swing_preflight, watch_prices
 from tools.swing_health import tick
@@ -352,7 +353,7 @@ def test_days_of_another_way_do_not_count_and_its_shares_start_anew(account):
     assert not ex.s.late and 'firstBuy' not in control(ex.folder/'status.json')
     account.close(ex, RISE)
     ex = morning(account, session(4), 182600, approve='a1')
-    assert ex.waited() == 1
+    assert ex.waited() == 0
     account.close(ex, RISE)
     ex = morning(account, session(5), 182600, approve='r7')
     account.market.tick(ex, TOUCH)
@@ -361,6 +362,54 @@ def test_days_of_another_way_do_not_count_and_its_shares_start_anew(account):
     assert ex.s.exited
     account.close(ex, SIXTH)
     assert morning(account, session(6), 182600, approve='a1').waited() == 0
+
+
+WAYS = ('a1',)
+
+
+@pytest.mark.parametrize('way', WAYS)
+@pytest.mark.parametrize('case', ['another way between', 'another share', 'the same share', 'in the evening'])
+def test_the_days_before_the_approval_in_force_do_not_count(account, monkeypatch, way, case):
+    m = account.market
+    for n in (1, 2):
+        ex = morning(account, session(n), 182600, approve=way if n == 1 else None)
+        account.close(ex, RISE)
+    day = 3
+    if case == 'another way between':
+        ex = morning(account, session(3), 182600, approve='r7')
+        account.close(ex, RISE)
+        day = 4
+    if case == 'in the evening':
+        m.now = datetime.fromisoformat(session(2)+'T18:00:00+09:00')
+        m.quote(RISE)
+        plain = m.calendar
+        with monkeypatch.context() as patch:
+            patch.setattr(m, 'calendar', lambda now: (*plain(now)[:2], session(3)))
+            account.confirm(way, 'approve')
+    if case == 'another share':
+        m.now = datetime.fromisoformat(session(3)+'T08:30:00+09:00')
+        m.quote(RISE)
+        approve_share(account, way, 50)
+    ex = morning(account, session(day), 182600, approve=way if case in ('another way between', 'the same share') else None)
+    assert ex.policy == way and ex.waited() == 0
+    run_to(account, ex, '15:15:00', '15:15:02', '15:15:04', '15:15:20')
+    assert not ex.s.late and not ex.s.qty and len(ex.s.orders) == 1
+    account.close(ex, RISE)
+    assert morning(account, session(day+1), 182600).waited() == 1
+
+
+@pytest.mark.parametrize('way', WAYS)
+def test_a_day_without_an_order_at_the_broker_does_not_count(account, monkeypatch, way):
+    with monkeypatch.context() as patch:
+        patch.setattr(live.Executor, 'power', lambda *_: None)
+        ex = morning(account, approve=way)
+        account.market.tick(ex, RISE)
+        assert ex.s.plan['buys'] and not ex.s.orders
+        account.close(ex, RISE)
+    ex = morning(account, session(2), 182600)
+    assert ex.waited() == 0
+    (account.market.cfg.root/f'standing-{way}.json').write_text('damaged')      # it was read when the day began
+    assert ex.waited() is None and not ex.late()
 
 
 def test_an_unreadable_record_leaves_the_order_of_the_plan(account, monkeypatch):

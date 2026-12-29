@@ -1250,10 +1250,11 @@ class Executor:
             power -= qty*unit
 
     def waited(self):
-        """A1: swing_live_a1.waited() for today, read again only when an approval ended."""
-        ended = control(self.cfg.root/'revoked.json')
-        if self.waits is None or self.waits[0] != ended:
-            self.waits = ended, swing_live_a1.waited(self.cfg.root, self.day, self.ledger.book, self.clock)
+        """A1: swing_live_a1.waited() for today, read again only when an approval was given or ended."""
+        root = self.cfg.root
+        files = [control(root/name) for name in ('revoked.json', STANDING[self.policy])]
+        if self.waits is None or self.waits[0] != files:
+            self.waits = files, swing_live_a1.waited(root, self.day, self.ledger.book, self.clock, self.policy)
         return self.waits[1]
 
     def late(self):

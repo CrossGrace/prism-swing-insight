@@ -107,15 +107,17 @@ def late_buy(prior, amount, cash, spent, ask, cost):
     return [dict(stage=1, limit=ask, qty=qty)] if qty > 0 and ask < prior*LATE_HIGHEST else []
 
 
-def waited(root, day, name, clock):
+def waited(root, day, name, clock, policy):
     """On how many sessions before `day` the first buy was ordered in vain, at most LATE_DAY-1. None if a record is unreadable.
 
-    Only sessions under A1 with a plan to buy count. Others change nothing. Shares, a fill and the end of an approval start anew.
+    Only sessions count on which the broker took an order for the first stage. Others change nothing. A session before the
+    approval of `policy` that is in force or under another policy, shares, a fill and the end of an approval start anew.
     """
-    from tools.swing_live_ledger import Ledger, books, control
+    from tools.swing_live_approval import STANDING
+    from tools.swing_live_ledger import BUY, Ledger, books, control
     count = 0
     try:
-        ended = None
+        ended, given = None, datetime.fromisoformat(control(root/STANDING[policy])['at'])
         if os.path.lexists(root/'revoked.json'):
             ended = datetime.fromisoformat(control(root/'revoked.json')['at'])
         for folder in books(root, before=day):
@@ -123,11 +125,12 @@ def waited(root, day, name, clock):
             s = ledger.state
             if not s.session:
                 continue
-            if (ended and datetime.fromisoformat(s.session['at']) <= ended or s.session['position'] or s.position
+            at = datetime.fromisoformat(s.session['at'])
+            if (at < given or ended and at <= ended or s.session['policy'] != policy or s.session['position'] or s.position
                     or any(o.filled for o in s.orders.values())):
                 break
-            count += s.session['policy'] == A1 and any(
-                e['book'] == name and e['type'] == 'plan' and any(b['stage'] == 1 for b in e['buys']) for e in ledger.events)
+            count += any(o.side == BUY and o.stage == 1 and o.state in ('accepted', 'partially_filled', 'filled', 'cancelled')
+                         for o in s.orders.values())
             if count >= LATE_DAY-1:
                 break
     except Exception:
