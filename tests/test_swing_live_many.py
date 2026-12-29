@@ -255,7 +255,7 @@ def world(tmp_path, monkeypatch):
 
     repo = tmp_path/'repo'
     for name in ('tools/swing_live_policy.py', 'tools/oci_r4.mjs', 'tools/point_b_agentic.mjs', 'server/handlers/live-policy.mjs',
-                 'tools/swing_live_r5.py', 'tools/r5_session.py', 'tools/r5_packet.py', 'tools/swing_live_r6.py', 'tools/swing_live_r7.py',
+                 'tools/swing_live_r5.py', 'tools/r5_session.py', 'tools/r5_packet.py', 'tools/swing_live_r6.py', 'tools/swing_live_r7.py', 'tools/swing_live_r8.py',
                  'tools/swing_morning.py'):
         (repo/name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO/name, repo/name)
