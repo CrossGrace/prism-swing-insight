@@ -327,6 +327,29 @@ def test_fill_notice_only_asks_for_reconciliation(tmp_path, caplog):
     assert not any(secret in written+caplog.text for secret in SECRETS)
 
 
+def test_only_the_text_of_an_unread_status_is_logged(tmp_path, caplog):
+    private = '^'.join(['FAKEUSER', '9999999901', '8888888888'])
+
+    async def script(ws, n):
+        for tr in p.LAYOUT:
+            if tr != p.STATUS:
+                await ws.send(f'0|{tr}|001|{private}')                      # refused, each of them
+                await ws.send(f'1|{tr}|001|{private}')
+        await ws.send(f'0|OTHER|001|H0STMKO0|{private}')
+        await ws.send(f'{p.STATUS}|{private}')
+        await ws.send('{"header":{"tr_id":"H0STMKO0","tr_key":"FAKEUSER"}, "approval-x"')
+        await ws.send(encrypted(p.NOTICE, 'x'*32, IV))
+        await ws.send(f'0|{p.STATUS}|001|{OCI}^N^first\n'+'z'*300)
+        await ws.send(frame(p.STATUS, dict(VI_CLS_CODE='7', TR_SUSP_REAS_CNTT='second')))
+        await ws.send(frame(p.STATUS, dict(TR_SUSP_REAS_CNTT='third')))     # read well
+        await ws.send(frame(p.PRICE))
+    asyncio.run(play(tmp_path, Broker(script), current))
+    lines = [line for line in caplog.messages if line.startswith('unread')]
+    assert len(lines) == 2 and lines[0].startswith("unread H0STMKO0: 3 fields, 330 characters, '0|H0STMKO0|001|010060^N^first\\nzz")
+    assert lines[0].count('z') == 200-len('0|H0STMKO0|001|010060^N^first\n') and 'second' in lines[1] and '11 fields' in lines[1]
+    assert not any(secret in caplog.text for secret in SECRETS)
+
+
 def test_silence_is_an_outage(tmp_path, monkeypatch):
     monkeypatch.setattr(sf, 'SILENCE', .2)
 

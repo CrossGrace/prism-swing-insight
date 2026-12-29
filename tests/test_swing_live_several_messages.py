@@ -214,6 +214,72 @@ def test_one_lost_connection_is_one_message_without_a_name(desk):
     assert '[복구] 해결됨: 실시간 시세가 끊겼습니다.' in text
 
 
+UNSURE = '거래 정지·변동성완화장치 상태를 확인하지 못해 새 주문과 손절이 멈춰 있습니다. 증권사 앱에서 직접 확인하십시오.'
+LONG = '거래 정지나 변동성완화장치가 길어져 새 주문과 손절이 멈춰 있습니다. 증권사 앱에서 직접 확인하십시오.'
+
+
+def state(desk, now, ticker=SL, connected=True, vi=None, halted=None, mode='LIVE', **since):
+    """One round with a stock that is not clear since the given times."""
+    fine(desk, now)
+    desk.status(ticker, now, mode=mode)
+    row = {'oci' if ticker == OCI else 'sl': dict(vi=vi, halted=halted)}
+    desk.feed(now, connected=connected, **row)
+    data = alert.read(alert.FEED)
+    alert.save(alert.FEED, dict(data, unclear={ticker: {k: at(v).isoformat() for k, v in since.items()}}) if since else data)
+    return [body(text) for text in desk.look(now) if '장전' not in text]
+
+
+@pytest.mark.parametrize('held', [False, True])
+def test_a_state_nobody_knows_is_told_once_after_three_minutes_and_once_when_it_is_over(desk, held):
+    desk.join(SL)
+    if held:
+        desk.hold(SL)
+    since = dict(unknown='11:54:17', blocked='11:54:17')
+    assert state(desk, at('11:57:16'), **since) == []
+    assert state(desk, at('11:57:17'), **since) == ['[장애] [에스엘] '+UNSURE]
+    assert alert.load()['deliveries'][-1]['kind'] == ('critical' if held else 'fault')
+    assert state(desk, at('12:30:00'), **since) == []
+    # A new connection starts the clock again. That is no recovery.
+    assert state(desk, at('12:31:00'), unknown='12:30:50', blocked='12:30:50') == []
+    assert state(desk, at('12:32:00'), vi=True, halted=False, blocked='12:30:50') == []
+    assert state(desk, at('12:33:00'), vi=False, halted=False) == ['[복구] 해결됨: [에스엘] '+UNSURE]
+    assert state(desk, at('12:34:00'), vi=False, halted=False) == []
+
+
+def test_a_lost_connection_does_not_end_the_unknown_state(desk):
+    desk.join(SL)
+    since = dict(unknown='11:54:17', blocked='11:54:17')
+    state(desk, at('11:58:00'), **since)
+    text, = state(desk, at('11:59:00'), connected=False, vi=False, halted=False)
+    assert text.startswith('[장애] 실시간 시세가 끊겼습니다.') and '복구' not in text
+    assert 'live.status@005850' in alert.load()['active']
+
+
+def test_an_interruption_that_was_read_well_is_no_fault_for_its_few_minutes(desk):
+    desk.join(SL)
+    # The book alternates between C and B, so a single look can see either.
+    assert state(desk, at('10:04:00'), vi=True, halted=False, blocked='10:00:00') == []
+    assert state(desk, at('10:05:00'), vi=None, halted=False, blocked='10:00:00', unknown='10:04:59') == []
+    assert state(desk, at('10:10:00'), vi=True, halted=False, blocked='10:00:00') == ['[장애] [에스엘] '+LONG]
+    assert state(desk, at('10:11:00'), vi=False, halted=False) == ['[복구] 해결됨: [에스엘] '+LONG]
+    assert state(desk, at('10:23:00'), vi=False, halted=True, blocked='10:20:00') == ['[장애] [에스엘] '+LONG]
+
+
+def test_the_unknown_state_counts_from_the_open_and_until_the_closing_auction(desk):
+    assert symbols.taking_part(desk.root, lambda: at('09:00:00')) is not None
+    early = dict(ticker=OCI, unknown='08:45:00', blocked='08:45:00')
+    assert state(desk, at('08:59:00'), **early) == state(desk, at('09:02:59'), **early) == []
+    assert state(desk, at('09:03:00'), **early) == ['[장애] '+UNSURE]        # OCI alone has no name
+    assert not any(UNSURE in text for clock in ('15:20:00', '15:29:00') for text in state(desk, at(clock), **early))
+    text, = state(desk, at('15:31:00'), **early)
+    assert '[종료] 장이 끝나 더 확인하지 않습니다: '+UNSURE in text
+
+
+def test_an_executor_that_does_not_trade_real_money_has_no_blocked_orders(desk):
+    since = dict(unknown='11:54:17', blocked='11:54:17')
+    assert UNSURE not in str(state(desk, at('12:00:00'), ticker=OCI, mode='DRY_RUN', **since))
+
+
 def test_a_lost_connection_is_urgent_when_any_stock_holds_shares(desk):
     now = at('10:00:00')
     desk.join(SL)

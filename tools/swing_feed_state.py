@@ -6,6 +6,8 @@ How a reader tells "current" from "old", using only the fixed contract:
   the last known trade so that it can be shown with its own time.
 - Everything without its own arrival time (quotes, program, index, VI, halt) is null until renewed.
 - `at` is the time of writing. If it stops moving, the collector is dead.
+- `unclear` names the stocks for which VI and halt are not both known to be off now, with the start of it: `unknown`
+  since one of the two has been null, `blocked` since they have not both been false. It starts again with a connection.
 """
 from collections import Counter
 from datetime import datetime, timedelta
@@ -16,6 +18,8 @@ import re
 from tools import swing_feed_protocol as p
 
 LAG = timedelta(seconds=15)
+PROOF = timedelta(seconds=60)       # Normal trading for this long outweighs a status frame that could not be read.
+OVER = timedelta(seconds=180)       # And this long one that said yes, because the frame that ends it may be the unread one.
 INDEXES = {'0001': 'KOSPI'}
 QUOTE = ('bid1', 'ask1', 'bidQty1', 'askQty1')
 YES_NO = {'Y': True, 'N': False}
@@ -90,6 +94,8 @@ class Feed:
     def _forget(self):
         self.vi = {code: {} for code in self.symbols}
         self.halted = {code: {} for code in self.symbols}
+        self.doubt = {}     # code: (since, last normal book and trade) while its status is not a clear no
+        self.unclear = {code: {} for code in self.symbols}
         for row in self.symbols.values():
             row.update(receivedAt=None, bookAt=None, program=None, auction=None, **dict.fromkeys(QUOTE))
         self.index = dict.fromkeys(self.index)
@@ -112,22 +118,60 @@ class Feed:
 
     # --------------------------------------------------------------- records
 
-    def malformed(self, tr):
+    def malformed(self, tr, at):
         self.dropped[tr or 'control', 'malformed'] += 1
         if tr == p.STATUS:
-            # Some status changed and we cannot tell which, so no symbol may claim to be clear.
-            for code in self.symbols:
-                self.vi[code][tr] = self.halted[code][tr] = UNREADABLE
+            self._unread(at)
+
+    def _unread(self, at):
+        """Some status changed and we cannot tell which, so no symbol may claim to be clear."""
+        for code in self.symbols:
+            self._report(code, UNREADABLE, UNREADABLE, at)
+
+    def _report(self, code, vi, halted, at):
+        """Keep what the status source says. An unreadable value does not take back a yes that was read well."""
+        for state, value in ((self.vi[code], vi), (self.halted[code], halted)):
+            if value != UNREADABLE or state.get(p.STATUS) is not True:
+                state[p.STATUS] = value
+        self.doubt.pop(code, None)
+        if not self.vi[code][p.STATUS] is self.halted[code][p.STATUS] is False:
+            self.doubt[code] = at, {}
+
+    def _witness(self, code, source, normal, stamp, at):
+        """Drop a status that is not a clear no once the book and a trade both show normal trading long enough after it.
+
+        Neither an interruption nor a halt lets a stock trade continuously. Anything else than normal starts the waiting
+        again. Without a book or without a trade the status stays.
+        """
+        if code not in self.doubt:
+            return
+        if not normal:
+            self.doubt[code] = at, {}
+            return
+        since, last = self.doubt[code]
+        last[source] = stamp
+        proven = min(last.values())-since if len(last) == 2 else timedelta()
+        states = self.vi[code], self.halted[code]
+        for state in states:
+            said = state.get(p.STATUS, False)
+            if said is not False and proven >= (OVER if said is True else PROOF):
+                del state[p.STATUS]
+        if all(state.get(p.STATUS, False) is False for state in states):
+            del self.doubt[code]
 
     def apply(self, tr, row, at):
+        """Take one record. Returns why it was ignored or not understood, or None."""
         known = INDEXES if tr == p.INDEX else self.symbols
         if row['key'] not in known:
             reason = 'unknown key'
+            if tr == p.STATUS:      # Only our own symbols are subscribed, so the columns are not where we look.
+                self._unread(at)
         else:
             reason = {p.PRICE: self._trade, p.BOOK: self._book, p.PROGRAM: self._program,
                       p.STATUS: self._status, p.INDEX: self._index}[tr](row['key'], row, at)
         if reason:
             self.dropped[tr, reason] += 1
+        return reason
 
     def _advance(self, stream, stamp, at, total=None, strict=False):
         """Why a record must be ignored, or None after moving the stream forward."""
@@ -155,6 +199,7 @@ class Feed:
                                   tradeAt=stamp.isoformat(), receivedAt=iso(at) if live else None)
         if live:
             self.halted[code][p.PRICE] = YES_NO.get(row['halted'], UNREADABLE)
+            self._witness(code, p.PRICE, row['halted'] == 'N', stamp, at)
         self._quote(code, row, stamp, at)
         return None if live else 'delayed'
 
@@ -177,7 +222,10 @@ class Feed:
     def _book(self, code, row, at):
         stamp = p.moment(at.strftime('%Y%m%d'), row['time'])
         reason = self._quote(code, row, stamp, at)
-        if not reason and at-stamp <= LAG:
+        current = not reason and at-stamp <= LAG
+        if current or row['phase'] != '0':      # Another phase counts even when it is late.
+            self._witness(code, p.BOOK, row['phase'] == '0', stamp, at)
+        if current:
             self.symbols[code]["bookAt"] = iso(at)
             self.vi[code][p.BOOK] = PHASE.get(row['phase'], UNREADABLE)
             # As received at `bookAt`, also outside an auction. A price of 0 means that there is none.
@@ -206,10 +254,10 @@ class Feed:
         return None
 
     def _status(self, code, row, at):
-        self.vi[code][p.STATUS] = YES_NO.get(row['vi'], UNREADABLE)
-        self.halted[code][p.STATUS] = (True if row['operation'] in SUSPENDED
-                                       else YES_NO.get(row['halted'], UNREADABLE))
-        return 'unread value' if UNREADABLE in (self.vi[code][p.STATUS], self.halted[code][p.STATUS]) else None
+        vi = YES_NO.get(row['vi'], UNREADABLE)
+        halted = True if row['operation'] in SUSPENDED else YES_NO.get(row['halted'], UNREADABLE)
+        self._report(code, vi, halted, at)
+        return 'unread value' if UNREADABLE in (vi, halted) else None
 
     def _index(self, key, row, at):
         value = p.decimal(row['value'])
@@ -227,6 +275,15 @@ class Feed:
     def snapshot(self, at):
         symbols = {code: dict(row, vi=settle(self.vi[code]), halted=settle(self.halted[code]))
                    for code, row in self.symbols.items()}
+        for code, row in symbols.items():
+            for name, over in (('unknown', None not in (row['vi'], row['halted'])),
+                               ('blocked', row['vi'] is row['halted'] is False)):
+                if over or not self.connected:
+                    self.unclear[code].pop(name, None)
+                else:
+                    self.unclear[code].setdefault(name, iso(at))
+        unclear = {code: dict(since) for code, since in self.unclear.items() if since}
         return dict(version=1, at=iso(at), connected=self.connected, symbols=symbols,
                     **({"session": self.session} if self.session else {}),
+                    **({"unclear": unclear} if unclear else {}),
                     index=dict(self.index), gaps=[dict(gap) for gap in self.gaps])
