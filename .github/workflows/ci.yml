@@ -14,9 +14,9 @@ jobs:
   db-contract:
     name: Independent DB and legacy read compatibility
     runs-on: ubuntu-latest
-    # 7 to 12 minutes, most of it the live executor tests (1,058 of them took 10:19 on a slow runner).
-    # Runs in which every test had passed were cut off at six minutes and again at twelve on 25 December.
-    timeout-minutes: 25
+    # 17 to 26 minutes, most of it the live executor tests: the same 2,243 took 15:46 on one runner and 23:15 on another.
+    # Runs in which every test had passed were cut off at 6 and 12 minutes on 25 December and at 25 on 30 December.
+    timeout-minutes: 45
     env:
       PRISM_DISABLE_SIGNAL_PUBLISH: "1"
       PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
