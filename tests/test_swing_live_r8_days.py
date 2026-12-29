@@ -1,13 +1,16 @@
 """R8 through the real program: approval, amount, orders, limits and alerts, on the pretend accounts of the R6, R7 and
 several-stocks tests. Made-up prices, no network, model or approval file.
 """
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import date, datetime, timedelta
+import sqlite3
 import sys
 from types import SimpleNamespace
 
 import pytest
 
+from mi_service.store import encode
 from tests import test_swing_live_first_days as first_days
 from tests.test_swing_live_executor import market  # noqa: F401
 from tests.test_swing_live_first_days import days, missed, morning as whole_morning, trade  # noqa: F401
@@ -17,7 +20,7 @@ from tests.test_swing_live_r5 import DAY, r5_market, write_plan  # noqa: F401
 from tests.test_swing_live_r6 import PLAN, SIXTH, account, resting, sales  # noqa: F401
 from tests.test_swing_live_r7 import remembered  # noqa: F401
 from tools import swing_alert, swing_live_approval as approval, swing_live_executor as live
-from tools import swing_live_many as many, swing_live_r5 as r5, swing_live_r8 as r8
+from tools import swing_live_many as many, swing_live_r5 as r5, swing_live_r8 as r8, swing_preflight, watch_prices
 from tools.swing_health import tick
 from tools.swing_live_ledger import BUY, control
 from tools.swing_live_symbols import config
@@ -421,14 +424,11 @@ def test_a_split_on_a_day_without_a_stored_close_shows_the_next_day(account, mon
     assert ex.s.hits == ['REBASED'] and ex.s.frozen == 178800 and not ex.s.orders
 
 
-def test_the_official_close_is_the_one_stored_before_the_day_began(account, monkeypatch, tmp_path):
-    from mi_service.store import encode
-    from tools import watch_prices
-    monkeypatch.undo()
-    db = __import__('sqlite3').connect(':memory:')
+def test_the_official_close_is_the_one_stored_before_the_day_began(account, monkeypatch):
+    monkeypatch.undo()      # the real method
+    db = sqlite3.connect(':memory:')
     db.execute('CREATE TABLE watch_closes(symbol TEXT,day TEXT,received TEXT,raw TEXT)')
     ex = SimpleNamespace(cfg=SimpleNamespace(ticker='010060'), calendar=lambda _: ('2026-12-23', None, None))
-    from contextlib import nullcontext
     monkeypatch.setattr(watch_prices, 'Store', lambda _: SimpleNamespace(read=lambda: nullcontext(db)))
     assert live.Executor.official(ex, '2026-12-24') is None
     for at, price in (('2026-12-24T07:30:00+09:00', '30000'), ('2026-12-23T20:10:00+09:00', '150000')):
@@ -575,6 +575,13 @@ def test_the_new_limit_counts_the_kept_shares_of_the_other_stock(world, pair):  
         lost = 1-(world.cash+sum(n*world.prices[t] for t, n in world.held.items()))/whole
         assert ('TOTAL' in world.book(SL).state.hits) == (lost >= .1), lost
     assert lost > .1 and world.book(SL).state.session['beside'] == world.arm(SL, NEXT)['beside']
+
+
+def test_a_new_approval_does_not_make_the_result_after_a_split_known():
+    record = dict(date=FIRST_DAY, limits=dict(hit='TOTAL'), position=dict(r8=dict(rebased='BEFORE')))
+    assert swing_preflight.loss_limit(record, NEXT, dict(reapproved=True))[0] is False
+    record['position']['r8']['rebased'] = None
+    assert swing_preflight.loss_limit(record, NEXT, dict(reapproved=True))[0] is True
 
 
 def test_after_a_split_and_a_new_approval_the_shares_count_as_frozen(world, pair):  # noqa: F811
