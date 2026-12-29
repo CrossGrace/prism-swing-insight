@@ -1,0 +1,118 @@
+"""R8: half of the money at the first price of the morning plan, the rest on fixed places below it, and no stop.
+
+1. The first buy is first_buy(): FIRST percent of the amount of the day at the first price of the morning plan.
+2. P1 is the average price of the first stage. That stage ends with its day, and P1 stays until everything is sold.
+3. From the next session on the cash of that morning is split evenly over the places of PLACES that are left, counted
+   from P1. Once all of them are bought, cash that came in later goes to the places of DEPOSIT in the same way.
+4. Everything is sold at GAIN percent above the average price with its costs. No stop and no last day exist.
+5. ON_TOTAL says what the total loss limit does to these shares. It is part of the approval.
+
+R8 goes on with the ledger book of R5. As with R7 the plan of the entry day says whose rules a position follows. That plan
+has no weights, so a version that does not know R8 refuses it and neither buys nor sells by the days or stops of R5.
+"""
+from tools import swing_live_r5 as r5, swing_live_r6 as r6, swing_live_r7 as r7
+from tools.swing_live_r5 import limit
+
+R5, R8 = r5.R5, 'r8'
+MORNING = (*r6.MORNING, R8)     # trade the saved plan of the morning session, in one book
+FIRST = 50                      # percent of the amount of the day
+PLACES = (7, 14, 21, 28, 35)    # percent below P1, stages 2 to 6
+DEPOSIT = (42, 49, 56)          # stages 7 to 9
+GAIN = 205
+LOWEST, HIGHEST = .7, 1.2       # of the last close. The exchange refuses less, and more than about 1.3 of it.
+HOLD, SELL = 'HOLD', 'SELL'     # keep the shares and only end the buys, or sell everything like R4 to R7
+ON_TOTAL = HOLD
+
+
+def book(mode, policy):
+    return r6.book(mode, R5 if policy == R8 else policy)
+
+
+def holds(position):
+    """Whether these shares were bought under R8, whichever policy is approved now."""
+    return bool(position) and position.get('r5', {}).get('policy') == R8
+
+
+def keeps(position):
+    """Whether the total loss limit leaves these shares alone."""
+    return holds(position) and ON_TOTAL == HOLD
+
+
+def rebased(state):
+    """A split or an issue of rights after the first buy: P1 and the average price are in old money until all is sold."""
+    p = state.position
+    return holds(p) and 'REBASED' in state.hits and p['entry'] != state.session['date']
+
+
+def holding(root, clock):
+    """Whether the last session of this stock left shares of R8."""
+    from tools.swing_live_symbols import history
+    state = history(root, clock)[0]
+    return bool(state) and holds(state.position)
+
+
+def decision(cfg, at, session):
+    row = r5.decision(cfg, at, session)
+    return row and dict(row, plan=dict(policy=R8, levels=row['plan']['levels'][:1]))
+
+
+def first_buy(plan, prior, amount, cash, cost):
+    """How R8 gets in. `cost` is what one won of shares costs with the fee."""
+    price = limit(prior*(1-plan['levels'][0]/100))
+    qty = int(min(cash, amount*FIRST/100)//(price*cost))
+    return [dict(stage=1, limit=price, qty=qty)] if qty and price >= prior*LOWEST else []
+
+
+def p1(position):
+    """None when no share of the first stage is known, for example after a buy by hand."""
+    qty, paid = position.get('first') or (0, 0)
+    return paid/qty if qty else None
+
+
+def places(position):
+    """Every place below P1 as {stage: price}, bought or not."""
+    base = p1(position)
+    return {n: limit(base*(1-down/100)) for n, down in enumerate(PLACES+DEPOSIT, 2)} if base else {}
+
+
+def each(position, cash):
+    """The stages that are open now, and the money for each. DEPOSIT opens when all places before it are bought."""
+    done, last = position['stage'], 1+len(PLACES)
+    last += len(DEPOSIT)*(done >= last)
+    return range(done+1, last+1), cash/(last-done) if last > done else 0
+
+
+def later_buys(position, prior, cash, cost):
+    """The price may already be below a place. Its order then fills at the lower price."""
+    stages, money = each(position, cash)
+    at, buys = places(position), []
+    for stage in stages if at else ():
+        price = min(at[stage], limit(prior*HIGHEST))
+        qty = int(money//(price*cost))
+        if price < prior*LOWEST or not qty:
+            break
+        buys.append(dict(stage=stage, limit=price, qty=qty))
+    return buys
+
+
+def ladder(row, held, prior, amount, cash, age, fee, slip):
+    """The buys of today. `row` is None on a day without a morning plan, which only the first buy needs."""
+    plan, cost = held['r5'] if held else row['plan'], 1+fee+slip
+    buys = (first_buy(plan, prior, amount, cash, cost) if not held else
+            later_buys(held, prior, cash, cost) if age and not held['sold'] else [])
+    return dict(signal=1, anchor=held['anchor'] if held else prior, buys=buys, r5=plan)
+
+
+def exits(plan, *, cost, anchor=None, **have):
+    if plan.get('policy') != R8:
+        return r7.exits(plan, anchor=anchor, **have)
+    return dict(stop=None, lastDay=False, atOpen=False, target=dict(
+        stage=1, price=limit(have['avg']*cost*(1+GAIN/100), True), qty=have['qty']))
+
+
+def view(state, cash):
+    """What the pages show of these shares. Prices and money, no decision."""
+    p, moved = state.position, rebased(state)
+    stages, money = each(p, cash)
+    return dict(p1=p1(p), rebased=moved, places=[
+        dict(stage=n, price=price, **(dict(money=money) if n in stages and not moved else {})) for n, price in places(p).items()])
