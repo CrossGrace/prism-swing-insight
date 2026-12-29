@@ -14,6 +14,7 @@ from tools.swing_live_approval import invalidate, killed
 from tools.swing_live_kis import KisBroker, daily_rows, own_orders
 from tools.swing_live_ledger import LIVE, Stopped, control, exposed
 from tools.swing_live_policy import Config, minutes
+from tools.swing_live_r8 import rebased
 from tools.swing_live_symbols import NAMES, base_of, config, given, history
 
 # Whether one inquiry without a symbol lists the orders of all stocks. The real account has not confirmed it yet. A list
@@ -140,10 +141,11 @@ class Group:
         if base in self.reached or any('TOTAL' in s.hits for s in states.values()):
             return True
         feed = control(cfg.feed)
-        prices = {ticker: self.price(ticker, s.session, feed) for ticker, s in states.items() if s.position}
+        # After a split nobody knows what the shares of R8 are worth. The limit then counts what is known: all the others.
+        prices = {ticker: self.price(ticker, s.session, feed) for ticker, s in states.items() if s.position and not rebased(s)}
         if None in prices.values():
             return None
-        total = sum(s.realized+s.worth(prices.get(ticker))-s.session['totalFrom'] for ticker, s in states.items())
+        total = sum(s.realized+(0 if rebased(s) else s.worth(prices.get(ticker)))-s.session['totalFrom'] for ticker, s in states.items())
         return total <= -base*cfg.total_loss_pct/100
 
 

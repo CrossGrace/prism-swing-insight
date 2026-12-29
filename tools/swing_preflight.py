@@ -287,7 +287,7 @@ def last_live(root, day, *, warnings=None):
             raise ValueError('status')
         from tools.swing_live_ledger import LIVE, PRACTICE, Ledger, Stopped, closed, finished_trial
         from tools.swing_live_policy import ONE_SHARE, R4
-        from tools.swing_live_r6 import MORNING, book as book_of
+        from tools.swing_live_r8 import MORNING, book as book_of
         # Both executors publish to the same file. A stale status must never
         # conceal a real halt, even after the approval expired.
         policy = data.get('policy')
@@ -373,6 +373,8 @@ def loss_limit(record, day, arm):
         raise ValueError('unknown limit')
     if record['date'] < day and hit == 'TOTAL' and arm and arm['reapproved'] is True:
         return True, '이전 누적 손실 한도 도달 후 오늘 다시 승인했습니다.'
+    if ((record['position'] or {}).get('r8') or {}).get('rebased'):
+        return False, '분할이나 증자 뒤라 R8로 산 주식의 손익을 모릅니다. 새로 사지 않습니다.'
     limit = need(record['limits']['totalLoss'], (int, float))
     if limit <= 0:
         raise ValueError('limit')
@@ -478,10 +480,10 @@ def packet_data(ticker, day, at):
 
 
 def ai_decision(day, at, price, policy=None, ticker=OCI):
-    if policy in ('r5', 'r6', 'r7'):
+    if policy in ('r5', 'r6', 'r7', 'r8'):
         return r5_decision(day, at, price, policy.upper(), ticker)
     if ticker != OCI:
-        return False, f'{label(ticker)} 종목은 R5, R6, R7로만 매매합니다.'
+        return False, f'{label(ticker)} 종목은 R5, R6, R7, R8로만 매매합니다.'
     state = observation.plan(h.watch.HOME, h.PAPER, OCI, day, at, set())['state']
     if state in ('WAIT', 'UNKNOWN'):
         return None, '오늘 AI 판단 기록이 없습니다.'
@@ -581,7 +583,7 @@ def evaluate(at, connect, root, ticker=OCI, shared=()):
         if day in dates:
             arm = known.get('arm')
             # The executor of this version adds the later days to those of the approval by itself.
-            if (arm and arm['qty'] > 0 and arm['policy'] in ('r4', 'r5', 'r6', 'r7')
+            if (arm and arm['qty'] > 0 and arm['policy'] in ('r4', 'r5', 'r6', 'r7', 'r8')
                     and (day in arm['noBuyDates'] or day in later_days(ticker))):
                 return True, dates[day]+' 보유분 관리만 허용합니다.'
             return False, dates[day]+' 신규 매수를 중지합니다.'
@@ -603,9 +605,24 @@ def evaluate(at, connect, root, ticker=OCI, shared=()):
     check('session', session)
     check('events', events)
     check('daily_bar', daily_bar)
-    check('preopen_data', lambda: preopen_data(day) if ticker == OCI else packet_data(ticker, day, at))
-    check('ai_decision', lambda: ai_decision(day, at, known.get('anchor'),
-                                              (known.get('arm') or {}).get('policy'), ticker))
+
+    def fixed_places():
+        """Shares of R8 buy on places that were fixed on their entry day, without anything of this morning."""
+        from tools.swing_live_r8 import holding
+        return bool((known.get('arm') or {}).get('qty')) and holding(root, lambda: at)
+
+    def preopen():
+        ok, reason = preopen_data(day) if ticker == OCI else packet_data(ticker, day, at)
+        return (ok, reason) if ok or not fixed_places() else (True, reason+' R8로 산 주식의 추가 매수에는 쓰지 않는 자료입니다.')
+
+    def plan():
+        ok, reason = ai_decision(day, at, known.get('anchor'), (known.get('arm') or {}).get('policy'), ticker)
+        if ok is None and known.get('anchor') is not None and fixed_places():       # there is none. A doubtful one is False.
+            return True, reason+' R8로 산 주식의 추가 매수는 정해 둔 자리에서 계속합니다.'
+        return ok, reason
+
+    check('preopen_data', preopen)
+    check('ai_decision', plan)
 
     def login():
         if 'session' not in known:

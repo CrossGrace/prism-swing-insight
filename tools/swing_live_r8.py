@@ -111,8 +111,12 @@ def exits(plan, *, cost, anchor=None, **have):
 
 
 def view(state, cash):
-    """What the pages show of these shares. Prices and money, no decision."""
-    p, moved = state.position, rebased(state)
+    """What the pages and alerts say about these shares. Prices and money, no decision.
+
+    `rebased` and `totalLoss` are None, TODAY or BEFORE. The user is told on the first day only.
+    """
+    p, moved, since = state.position, rebased(state), lambda key: 'BEFORE' if state.session.get(key) else 'TODAY'
     stages, money = each(p, cash)
-    return dict(p1=p1(p), rebased=moved, places=[
-        dict(stage=n, price=price, **(dict(money=money) if n in stages and not moved else {})) for n, price in places(p).items()])
+    return dict(p1=p1(p), gain=GAIN, keeps=keeps(p), rebased=since('carryRebased') if moved else None,
+                totalLoss=since('carryTotal') if keeps(p) and 'TOTAL' in state.hits else None, places=[
+        dict(stage=n, down=(PLACES+DEPOSIT)[n-2], price=price, **(dict(money=money) if n in stages and not moved else {})) for n, price in places(p).items()])

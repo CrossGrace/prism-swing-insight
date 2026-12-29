@@ -1204,7 +1204,9 @@ def test_the_files_of_every_approval():
     seven = (*five, SIXTH_FILE, SEVENTH_FILE)
     assert [sources(OCI, p) for p in ('r4', 'r5', 'r6', 'r7')] == [guard.PROTECTED, five, seven[:-1], seven]
     assert [sources(SL, p) for p in ('r5', 'r6', 'r7')] == [(*names, MORNING_FILE) for names in (five, seven[:-1], seven)]
-    assert set(guard.bound_files()) == {*seven, MORNING_FILE} and len(guard.bound_files()) == 10
+    eight = (*five, 'tools/swing_live_r8.py')
+    assert sources(OCI, 'r8') == eight and sources(SL, 'r8') == (*eight, MORNING_FILE)
+    assert set(guard.bound_files()) == {*seven, eight[-1], MORNING_FILE} and len(guard.bound_files()) == 11
 
 
 def test_a_release_that_changes_no_rule_needs_no_names(release):

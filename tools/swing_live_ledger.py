@@ -11,7 +11,7 @@ import re
 from mi_service.store import decode, encode, require
 
 PRACTICE, LIVE = 'DRY_RUN', 'LIVE'
-ONE_BOOK = ('r5', 'r6', 'r7')     # these policies go on in the book of R5 (tools/swing_live_r6.py)
+ONE_BOOK = ('r5', 'r6', 'r7', 'r8')       # these policies go on in the book of R5 (tools/swing_live_r6.py)
 BUY, SELL = 'buy', 'sell'
 # Why nothing can start, and what the user has to restore. Alerts repeat these texts, so they hold no number.
 CAUSES = dict(
@@ -117,6 +117,9 @@ def _fill(s, o, filled, amount):
         # A stage counts from its first share, which arms the sixth-buy stop as early as possible.
         if (o.stage or 0) > p['stage']:
             p.update(stage=o.stage, lastLimit=o.limit)
+        if o.stage == 1 and p.get('r5', {}).get('policy') == 'r8':
+            have = p.get('first') or (0, 0)
+            p['first'] = [have[0]+qty, have[1]+paid]        # shares and money of the first stage: P1 in swing_live_r8.py
         s.cash -= paid*(1+fee)
         return
     p = s.position
@@ -140,6 +143,8 @@ def apply(s, e):
         # Keep overnight risk state in the same durable record as the position.
         if e.get('carryTotal'):
             s.hits.append('TOTAL')
+        if e.get('carryRebased'):       # R8 only: its places and its sale price stay wrong until the shares are gone
+            s.hits.append('REBASED')
         s.exit = e.get('carryExit')
         if e.get('carryHalt'):
             s.halt = dict(reason=e['carryHalt'], at=e['at'])

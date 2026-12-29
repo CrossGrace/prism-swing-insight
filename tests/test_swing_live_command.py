@@ -148,7 +148,7 @@ def test_wrong_usage(owner, capsys, line):
     shown = capsys.readouterr().err
     assert error.value.code == 2 and files(owner.root) == before and not owner.logins
     if line.startswith('approve') and line != 'approve r5 50 r7':
-        assert ('비중은 10부터 100까지 5 단위로' if ' r5 ' in line else '방식은 r5, r6, r7 가운데 하나를') in shown
+        assert ('비중은 10부터 100까지 5 단위로' if ' r5 ' in line else '방식은 r5, r6, r7, r8 가운데 하나를') in shown
 
 
 @pytest.mark.parametrize('line', ['approve r5', 'revoke', 'manual', 'acknowledge'])
