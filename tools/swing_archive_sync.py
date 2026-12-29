@@ -1,4 +1,4 @@
-"""Append complete OCI continuous sessions to the retrospective MI chart."""
+"""Append finished OCI continuous sessions to the retrospective MI chart."""
 import argparse
 from contextlib import closing
 import hashlib
@@ -32,9 +32,17 @@ def recent(store, after, at):
             stamp = watch.local_time(row['start']).strftime('%H%M%S')
             bar = decode(row['ohlcv'])
             batches[day].append([stamp, *(float(bar[key]) for key in watch.FIELDS)])
-    for day, rows in batches.items():
-        require(pending[day] and [row[0] for row in rows] == pending[day])
-    return [[day, rows] for day, rows in batches.items()]
+    result = []
+    for day, rows in sorted(batches.items()):
+        expected, times = pending[day], [row[0] for row in rows]
+        require(expected and times and times == sorted(set(times)) and set(times) <= set(expected)
+                and [times[0], times[-1]] == [expected[0], expected[-1]])
+        # A volatility interruption leaves minutes without a trade. They are never filled in.
+        # The evening and morning collections may still bring a late one, so such a day waits for the next date.
+        if times != expected and day >= local_day(at):
+            break
+        result.append([day, rows])
+    return result
 
 
 def fingerprint(db):

@@ -19,7 +19,7 @@ import subprocess
 import time
 
 from mi_service.dbv1.core import Store
-from mi_service.store import instant
+from mi_service.store import digest, instant
 from tools import selected_paper as paper
 from tools.swing_events import CALENDAR, later_days, no_buy_days, reviewed
 from tools import swing_alert as alert
@@ -404,12 +404,17 @@ def kill_switch(root, day):
 
 
 def anchor(previous, at, ticker=OCI):
-    """R4 and R5 price the ladder from the last continuous minute (15:19) of the watchlist store, not the daily close."""
+    """R4 and R5 price the ladder from the last continuous minute (15:19) of the watchlist store, not the daily close.
+
+    Nobody trades in some minutes of a wild day. They are no gap once a collection of the finished day found them empty.
+    """
     store, cutoff = Store(h.watch.HOME/'market'), instant(at.isoformat())
     session = store.cal.session(previous)
-    bars = paper.history(store, ticker, [session], cutoff)[previous]
-    if paper.validate_span(bars, labels(session, cutoff)):
-        raise ValueError('minute gaps')
+    bars, expected = paper.history(store, ticker, [session], cutoff)[previous], labels(session, cutoff)
+    if paper.validate_span(bars, expected):
+        proof = paper.collected(h.watch.HOME, ticker, previous)
+        if not proof or proof[1:] != [expected[-1], digest(sorted(set(expected)-{b[0] for b in bars}))]:
+            raise ValueError('minute gaps')
     return bars[-1][4]
 
 

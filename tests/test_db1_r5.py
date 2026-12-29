@@ -6,6 +6,7 @@ import os
 import pytest
 
 from mi_service.locate import locate
+from mi_service.store import digest
 from tests.test_db1 import OCI, SL, CHART, bar, quiet
 from tests.test_swing_live_executor import market  # noqa: F401
 from tests.test_swing_live_r5 import ANSWER, r5_market, quotes_until, rows, write_plan  # noqa: F401
@@ -90,6 +91,39 @@ def test_a_later_receipt_is_not_visible_before_its_time(state):
     w.append(store, OCI, '1m', [(ENTRY, ['151900', 1, 9999, 1, 9999, 1])], later)
     assert swing_preflight.anchor(ENTRY, MORNING) == 1006
     assert swing_preflight.anchor(ENTRY, MORNING+timedelta(hours=3)) == 9999
+
+
+def test_a_minute_without_a_trade_does_not_cost_the_next_day(state):
+    """On 2026-12-29 one minute of OCI had no trade. Without the proof of the collection it stays a gap."""
+    store = w.Store(w.HOME/'market')
+    store.clock = lambda: SEEN
+    labels = w.labels(store.cal.session(ENTRY), SEEN)
+    w.append(store, SL, '1m', [(ENTRY, [t, 500, 510, 490, 505, 10]) for t in labels if t != '115500'], SEEN)
+    folder = w.HOME/SL
+    folder.mkdir(mode=0o700, exist_ok=True)
+
+    def attempts(**days):
+        w.save(folder/'minute-attempts.json', days)
+    refused = [{}, {ENTRY: [ENTRY, '115900', digest(['115500'])]}, {ENTRY: [ENTRY, '151900', digest(['115400', '115500'])]}]
+    for days in (None, *refused):
+        if days is not None:
+            attempts(**days)
+        with pytest.raises(ValueError, match='minute gaps'):
+            swing_preflight.anchor(ENTRY, MORNING, SL)
+    attempts(**{ENTRY: [ENTRY, '151900', digest(['115500'])]})
+    assert swing_preflight.anchor(ENTRY, MORNING, SL) == 505
+    assert swing_preflight.anchor(ENTRY, MORNING) == 1006
+
+
+def test_the_last_minute_is_needed_even_with_a_proof(state):
+    store = w.Store(w.HOME/'market')
+    store.clock = lambda: SEEN
+    labels = w.labels(store.cal.session(ENTRY), SEEN)
+    w.append(store, SL, '1m', [(ENTRY, [t, 500, 510, 490, 505, 10]) for t in labels[:-1]], SEEN)
+    (w.HOME/SL).mkdir(mode=0o700, exist_ok=True)
+    w.save(w.HOME/SL/'minute-attempts.json', {ENTRY: [ENTRY, '151900', digest(['151900'])]})
+    with pytest.raises(ValueError):
+        swing_preflight.anchor(ENTRY, MORNING, SL)
 
 
 def test_the_morning_session_writes_the_same_plan(state, monkeypatch, tmp_path):

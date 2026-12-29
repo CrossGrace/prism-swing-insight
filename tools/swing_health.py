@@ -472,7 +472,7 @@ def quality(code, day, at, session):
     p = read(watch.HOME/code/'prices.json')
     daily, minute = p['daily'], p['minute']
     if (p['symbol'] != code or daily['through'] != day or p['lastAttempt']['status'] != 'OK'
-            or not daily.get('sma121') or daily.get('gaps') or minute['gapDays'].get(day)
+            or not daily.get('sma121') or daily.get('gaps') or watch.unasked(code, day, minute)
             or (minute.get('through') or '') < day):
         return result('warn', 'incomplete')
     stamp = datetime.fromisoformat(p['as_of']).astimezone(KST)
