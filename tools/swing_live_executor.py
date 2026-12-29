@@ -23,7 +23,7 @@ if __name__ == '__main__' and __spec__ and os.path.lexists(__spec__.cached):
     os.unlink(__spec__.cached)
 
 from mi_service.dbv1.core import Fault
-from mi_service.store import KST, digest, encode, require
+from mi_service.store import KST, digest, encode, instant, require
 from tools import swing_health as h
 from tools import pointb_local, swing_live_r5, swing_live_r6, swing_live_r7, swing_live_r8
 from tools.pointb_local import save
@@ -94,6 +94,11 @@ def base_price(price, rate):
     return base if base and abs(100*(price/base-1)-rate) < .011 else None
 
 
+def far(base, close):
+    """Whether the base price of a day is too far from the close before it for an ordinary day."""
+    return not (100-REBASED_BELOW)*close <= 100*base <= (100+REBASED_ABOVE)*close
+
+
 def lower_limit(base):
     """KRX daily limit. The width is 30% of the base price, cut to the tick of the base price."""
     step = h.tick(base)
@@ -117,6 +122,8 @@ def approval(folder, now, ticker):
                 and type(a['reapproved']) is bool and re.fullmatch('[a-f0-9]{64}', a['binding'])
                 and isinstance(a['noBuyDates'], list)
                 and ('accountBase' not in a or type(a['accountBase']) is int and a['accountBase'] > 0)
+                and ('placesCash' not in a or type(a['placesCash']) is int and 0 <= a['placesCash'] <= a['cash'])
+                and isinstance(a.get('beside', {}), dict)
                 and set(Config.no_buy_dates) | own_days(ticker) <= set(a['noBuyDates']))
         pct = a['emergencyStopPct']
         require(pct is None or type(pct) in (float, int) and 0 < pct < 30)
@@ -654,11 +661,11 @@ class Executor:
         Only a plan that does not exist counts as none. One that says no, does not fit or cannot be read holds the buys back.
         """
         if self.row is None and self.no_plan and swing_live_r8.holds(self.s.position):
-            return self.s.session.get('key') is not None or self.s.session.get('guessedClose', False)
+            return swing_live_r8.warned(self.cfg, self.clock()) or self.s.session.get('key') is not None or self.s.session.get('guessedClose', False)
         return not self.valid_decision() or self.policy in MORNING and not self.row['allow']
 
     def buy_blocks(self, minute):
-        s = self.s
+        s, r8 = self.s, swing_live_r8.holds(self.s.position)       # the 200-day average is a rule of R6 for its own buys
         lv = self.levels(s) if s.position and s.position.get('r5', {}).get('policy') == R7 else {}
         return [key for key, on in dict(
             UNTRACKED_FILES=os.environ.get('PRISM_SWING_UNTRACKED') == '1',
@@ -667,8 +674,8 @@ class Executor:
             DAY_LOSS='DAY' in s.hits, TOTAL_LOSS='TOTAL' in s.hits,
             EXECUTOR_ERROR='ERROR' in s.hits, REVIEWED='REVIEWED' in s.hits, REBASED='REBASED' in s.hits,
             DATE=self.day in s.session['noBuyDates'], EXITED=s.exited, BUY_REJECTED=self.rejected(BUY),
-            FOREIGN_ORDER=self.foreign, MA200=s.session.get('aboveAverage') is False,
-            MA200_UNKNOWN=s.session.get('aboveAverage', True) is None,
+            FOREIGN_ORDER=self.foreign, MA200=not r8 and s.session.get('aboveAverage') is False,
+            MA200_UNKNOWN=not r8 and s.session.get('aboveAverage', True) is None,
             HOLD_ONLY=lv.get('full') or lv.get('look') and minute >= self.close-20,
             HOURS=not self.opened <= minute <= self.last, PNL_UNKNOWN=s.session['openingTotal'] is None,
             SELLING=bool(s.exit or s.open(SELL) or s.position and s.position['sold'])).items() if on]
@@ -782,6 +789,41 @@ class Executor:
         require(bars[-1][0] == continuous_session_last_minute(closing.replace(':','')+'00'))
         return bars[-1][4]
 
+    def official(self, day):
+        """The official close of the session before `day`, after its closing auction. None if it was not stored in time.
+
+        Only what was stored before `day` began counts: a price read later can already be divided by a split of that day.
+        """
+        try:
+            from tools.watch_prices import Store, close_info
+            begun = datetime.fromisoformat(day).replace(tzinfo=KST)
+            return close_info(Store(h.watch.HOME/'market'), self.cfg.ticker, self.calendar(begun)[0],
+                              instant(begun.isoformat()), None)['regularClose']
+        except Exception:
+            return None
+
+    def moved(self, day, base):
+        """Whether the base price of `day` proves a split or an issue of rights. None without the official close."""
+        close = self.official(day)
+        return None if close is None else far(base, close)
+
+    def rebase(self, old):
+        """What the session of today takes over about a split of R8 shares. Missing data never clears it."""
+        s, sure, frozen, left = old.session, old.split == 'YES', old.frozen, []
+        if not swing_live_r8.holds(old.position):
+            return {}
+        # On a day without a stored close its base price stood in for it, so a split did not show.
+        for doubt in old.doubts+[dict(date=s['date'], base=s['priorClose'], careful=False)]*bool(s.get('guessedClose')):
+            answer = self.moved(doubt['date'], doubt['base'])
+            if answer is None:
+                left.append(doubt)
+            elif answer:
+                sure, frozen = True, frozen or self.official(doubt['date'])
+        if sure:
+            return dict(carryRebased=True, frozenPrice=frozen)
+        return dict(**(dict(doubts=left) if left else {}),
+                    **(dict(carryRebased=True, frozenPrice=frozen) if any(d['careful'] for d in left) else {}))
+
     def begin(self, now, minute):
         if self.s.session:
             return True
@@ -847,12 +889,15 @@ class Executor:
         cap = arm['capitalCap'] if arm else old.session['capitalCap'] if managing else self.practice
         cash = arm['cash'] if arm else old.cash if managing else max(0, cap-(p['qty']*prior if p else 0))
         probe = State(session=costs, position=p)
-        opening = old.realized+probe.worth(prior)
+        rebase = self.rebase(old)
+        opening = old.realized+probe.worth(rebase.get('frozenPrice') or prior)
         # The total limit can have been reached by all stocks together while this one had no session.
         # Shares that this limit does not sell stay, and the new limit counts from their value of today.
         fresh = ((not old.qty or keeps(p)) and arm is not None and arm['reapproved'] and ('TOTAL' in old.hits or 'accountBase' in arm))
         first = old.session is None or fresh
         shared = arm and arm.get('accountBase') or (None if first else old.session.get('accountBase'))
+        beside = arm and arm.get('beside') if first else old.session.get('beside')
+        places = arm.get('placesCash') if arm else swing_live_r8.money(old) if managing else None
         if self.mode == PRACTICE:
             self.broker.begin(cash)
         stop = old.halt['reason'] if old.halt and self.mode == LIVE else None
@@ -870,7 +915,8 @@ class Executor:
                                           arm['emergencyStopPct'] if arm else self.cfg.emergency_stop_pct),
                         noBuyDates=sorted({*(arm['noBuyDates'] if arm else self.cfg.no_buy_dates), *later_days(self.cfg.ticker)}),
                         **(dict(accountBase=shared) if shared else {}),
-                        **(dict(carryRebased=True) if rebased(old) else {}),
+                        **(dict(beside=beside) if beside else {}), **rebase,
+                        **(dict(placesCash=places) if places is not None and swing_live_r8.holds(p) else {}),
                         **(dict(guessedClose=True) if guessed and swing_live_r8.holds(p) else {}),
                         **(dict(aboveAverage=self.above_average(now)) if self.policy == R6 else {}),
                         **(dict(key=self.row['key'] if self.row else None) if self.policy in MORNING else {}), **costs)
@@ -1054,11 +1100,13 @@ class Executor:
         if killed(cfg.root):
             self.halt('KILL_SWITCH')
         base, prior = q and q['base'], s.session['priorClose']
-        if base and 'REBASED' not in s.hits and not (       # before the loss limits: it makes the result of R8 shares unknown
-                (100-REBASED_BELOW)*prior <= 100*base <= (100+REBASED_ABOVE)*prior):
-            self.ledger.log('limit', hit='REBASED')
+        older = swing_live_r8.holds(s.position) and s.position['entry'] != self.day
+        if base and 'REBASED' not in s.hits and far(base, prior):       # before the loss limits: it makes the result of R8 shares unknown
+            # The 15:19 price is not the close: an auction far from it looks like a split. R8 would never forget one.
+            self.ledger.log('limit', hit='REBASED', **(dict(base=base, split=self.moved(self.day, base)) if older else {}))
         money = self.pnl(self.mark(q, self.clock()))
-        if 'TOTAL' not in s.hits and self.lost(money['total']):
+        unclear = older and (not base or s.session.get('guessedClose'))      # a split of today would not show
+        if 'TOTAL' not in s.hits and self.lost(None if unclear else money['total']):
             self.ledger.log('limit', hit='TOTAL')
         # On a later day of kept shares the approval ended long ago. A newer one must not end with them.
         if self.mode == LIVE and 'TOTAL' in s.hits and not s.halt and not (s.session['carryTotal'] and keeps(s.position)):
@@ -1121,7 +1169,10 @@ class Executor:
                 self.send(SELL, None, self.down(touch, q['base']), s.qty, s.exit)
         elif lv['target'] and not selling and price >= lv['target']['price']:
             t = lv['target']
-            self.send(SELL, t['stage'], t['price'], t['qty'], 'TARGET')
+            limit = t['price']
+            if swing_live_r8.holds(s.position):     # it can be below what the exchange accepts today
+                limit = max(limit, swing_live_r5.limit(min(self.lowest(q['base']), price), True))
+            self.send(SELL, t['stage'], limit, t['qty'], 'TARGET')
 
     def finish(self, now):
         """Closing auction: put out the rest of a due exit that has no order. A resting sale keeps its place."""
@@ -1135,6 +1186,10 @@ class Executor:
         if not s.open(SELL):
             self.send(SELL, None, q.get('limit') or self.down(q['price'], q['base']), s.qty, s.exit)
 
+    def lowest(self, base):
+        """The lowest price the exchange accepts today, or 3% above the estimate from the 15:19 price."""
+        return self.lower or (lower_limit(base) if base else lower_limit(self.s.session['priorClose'])*1.03)
+
     def down(self, touch, base):
         """One percent through the bid fills at the bids above it but still caps the slippage.
 
@@ -1142,8 +1197,7 @@ class Executor:
         the 15:19 price only estimates it. The bid is then offered as it is from 3% above the estimate, because
         a price that is being traded is never below the limit.
         """
-        low = self.lower or (lower_limit(base) if base else lower_limit(self.s.session['priorClose'])*1.03)
-        price = int(max(touch*.99, min(low, touch)))
+        price = int(max(touch*.99, min(self.lowest(base), touch)))
         return price-price % h.tick(price)
 
     def buys(self, q, now):
@@ -1198,7 +1252,7 @@ class Executor:
         p = s.position
         if swing_live_r8.holds(p) or not p and self.policy == R8:
             day = s.session
-            self.ledger.log('plan', **swing_live_r8.ladder(self.row, p, day['priorClose'], day['capitalCap'], max(0, s.cash),
+            self.ledger.log('plan', **swing_live_r8.ladder(self.row, p, day['priorClose'], day['capitalCap'], swing_live_r8.money(s),
                                                            p and self.levels(s)['age'], day['fee'], day['slip']))
             return
         seed = dict(cash=max(0, s.cash), shares=s.qty, position=p and dict(
@@ -1406,7 +1460,7 @@ class Executor:
             buyBlocks=self.notes.get('blocked', {}).get('buys', []),
             capitalCap=cap, position=p and dict(qty=p['qty'], avg=p['avg'], stage=p['stage'],
                                                 stopPrice=max(stops, default=None), day=lv['age']+1,
-                                                **(dict(r8=dict(swing_live_r8.view(s, s.cash), target=(lv['target'] or {}).get('price')))
+                                                **(dict(r8=dict(swing_live_r8.view(s, self.day), target=(lv['target'] or {}).get('price')))
                                                    if swing_live_r8.holds(p) else {})),
             openOrders=[dict(id=o.id, side=o.side, stage=o.stage, limit=o.limit, qty=o.qty, filled=o.filled,
                              state='cancelling' if o.cancel else o.state) for o in s.open()],
@@ -1563,6 +1617,30 @@ def group_base(cfg, state, whole, day, now, clock):
     return base, ended
 
 
+def kept_beside(cfg, state, base, values, day, now, clock):
+    """The R8 shares that a new common base has to count although their own approval ended: {ticker: result at this moment}.
+
+    Empty when another stock has the base already. None as a result: unknown, and the common limit is undecided.
+    """
+    others = [config(ticker, main_root(cfg.root)) for ticker in NAMES if ticker != cfg.ticker]
+    lasts = {other.ticker: history(other.root, clock)[0] for other in others}
+    if (any(s and s.session and base_of(s.session) == base for s in (state, *lasts.values()))
+            or any((approval(other.root/day, now, other.ticker) or {}).get('accountBase') == base for other in others)):
+        return {}
+    return {ticker: s.realized+s.worth(s.frozen or values[ticker]/s.qty) if s.frozen or values.get(ticker) else None
+            for ticker, s in lasts.items() if s and keeps(s.position)}
+
+
+def places_cash(cfg, state, others, cash, usable, share, clock):
+    """budget() of R8 for this morning."""
+    def last(other):
+        try:
+            return history(other.root, clock)[0]
+        except Exception:
+            return None
+    return swing_live_r8.budget(state, [last(other) for other in others], cash, usable, share)
+
+
 def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, action='arm', share=100, others=()):
     """Interactive approval, or a daily cash snapshot under an existing standing approval.
 
@@ -1687,7 +1765,10 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
         # Do not let a pre-open inquiry cross the opening auction.
         if stamp.date() != now.date() or now.hour*60+now.minute < minutes(session)[0] <= stamp.hour*60+stamp.minute:
             raise SystemExit('장전 준비 시간이 지났습니다.')
-        return freeze(cfg, path, stamp, account, policy, cash, held, funds['price'], again, consent, base)
+        beside = base and kept_beside(cfg, state, base, values, day, now, clock)
+        return freeze(cfg, path, stamp, account, policy, cash, held, funds['price'], again, consent, base, **(
+            dict(placesCash=places_cash(cfg, state, others, cash, capital['limit'], share, clock))
+            if swing_live_r8.holds(state.position) else {}), **(dict(beside=beside) if beside else {}))
     limit = base if others else base_of(state.session) if state.session and not again else cap
     print(f'적용 {day}(다음 거래일)부터 · 종목 {cfg.name}({cfg.ticker})' if ahead else f'날짜 {day} · 종목 {cfg.name}({cfg.ticker})')
     print('방식 '+({R4: 'R4 분할 매수', R5: 'R5 매일 아침 AI가 정하는 분할 매수',
@@ -1753,12 +1834,12 @@ def standing_policy(root, clock):
         raise ValueError('STANDING') from None      # which one was given last is unknown, so neither is used
 
 
-def freeze(cfg, path, now, account, policy, cash, held, price, again, consent=None, base=None):
+def freeze(cfg, path, now, account, policy, cash, held, price, again, consent=None, base=None, **more):
     require(path.parent.name == now.date().isoformat() and not killed(cfg.root))
     snapshot = dict(version=1, date=path.parent.name, at=now.isoformat(), ticker=cfg.ticker, policy=policy,
                     capitalCap=cash+held*price, cash=cash, qty=held, price=price, binding=account,
                     reapproved=again, noBuyDates=list(cfg.no_buy_dates), emergencyStopPct=cfg.emergency_stop_pct,
-                    **(dict(accountBase=base) if base else {}))
+                    **(dict(accountBase=base) if base else {}), **more)
     share = share_of(consent) if consent else 100
     if consent:
         snapshot.update(version=2, standing=digest(consent), **({} if share == 100 else dict(share=share)))

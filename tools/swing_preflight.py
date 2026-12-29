@@ -17,6 +17,7 @@ import math
 import stat
 import subprocess
 import time
+from types import SimpleNamespace
 
 from mi_service.dbv1.core import Store
 from mi_service.store import digest, instant
@@ -371,10 +372,10 @@ def loss_limit(record, day, arm):
     hit = record['limits']['hit']
     if hit not in (None, 'TOTAL', 'DAY'):
         raise ValueError('unknown limit')
-    if record['date'] < day and hit == 'TOTAL' and arm and arm['reapproved'] is True:
-        return True, '이전 누적 손실 한도 도달 후 오늘 다시 승인했습니다.'
     if ((record['position'] or {}).get('r8') or {}).get('rebased'):
         return False, '분할이나 증자 뒤라 R8로 산 주식의 손익을 모릅니다. 새로 사지 않습니다.'
+    if record['date'] < day and hit == 'TOTAL' and arm and arm['reapproved'] is True:
+        return True, '이전 누적 손실 한도 도달 후 오늘 다시 승인했습니다.'
     limit = need(record['limits']['totalLoss'], (int, float))
     if limit <= 0:
         raise ValueError('limit')
@@ -618,7 +619,9 @@ def evaluate(at, connect, root, ticker=OCI, shared=()):
     def plan():
         ok, reason = ai_decision(day, at, known.get('anchor'), (known.get('arm') or {}).get('policy'), ticker)
         if ok is None and known.get('anchor') is not None and fixed_places():       # there is none. A doubtful one is False.
-            return True, reason+' R8로 산 주식의 추가 매수는 정해 둔 자리에서 계속합니다.'
+            from tools.swing_live_r8 import warned
+            return True, reason+(' 웹 검색 AI의 답이 사지 말라는 것이거나 읽을 수 없어 R8로 산 주식의 추가 매수도 쉽니다.' if warned(
+                SimpleNamespace(ticker=ticker), at) else ' R8로 산 주식의 추가 매수는 정해 둔 자리에서 계속합니다.')
         return ok, reason
 
     check('preopen_data', preopen)

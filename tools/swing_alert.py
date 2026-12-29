@@ -994,7 +994,7 @@ def executor(at, trading, cfg=None):
         if kept.get('rebased'):
             if kept['rebased'] == 'TODAY':
                 found['live.rebased'] = ('분할이나 증자 등으로 거래소 기준가가 어제 종가와 크게 다릅니다. '+name+'가 이 주식을 더 사지도, 스스로 팔지도 않습니다. '
-                                         '다 팔 때까지 이 상태가 이어집니다. 수량과 평균은 증권사 앱에서 확인하시고, 파실 때는 직접 파십시오.')
+                                         '분할이나 증자가 맞으면 다 팔 때까지 이 상태가 이어집니다. 수량과 평균은 증권사 앱에서 확인하시고, 파실 때는 직접 파십시오.')
         elif 'REBASED' in data.get('buyBlocks', []):
             found['live.rebased'] = '오늘 거래소 기준가가 어제 종가와 크게 다릅니다(증자·분할 가능). '+name+'가 새로 사지 않습니다.'+(
                 ' 보유 주식의 손익은 실제와 다르게 계산될 수 있으니 증권사 앱에서 확인하십시오.' if (data['position'] or {}).get('qty') else '')

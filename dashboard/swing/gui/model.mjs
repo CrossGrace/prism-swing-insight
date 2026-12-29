@@ -850,7 +850,7 @@ export function planView(run,now) {
   const sellsAtOnce=using.stopFrom===6 && last.stage===6 && stop>=last.price && !(mine?.position.held && mine.position.stage>=6);
   view.facts=using.r8?[['손절','없습니다. 많이 떨어져도 팔지 않습니다.'],
     ['익절','비용을 넣은 평균보다 +'+num(using.r8.gain)+'%'+(using.r8.target?'('+money(using.r8.target)+')':'')+' 오르면 모두 팝니다.'],['보유 기한','없음'],
-    ['추가 매수','1차를 산 다음 거래일부터 합니다. 아침마다 남은 돈을 남은 자리 수로 똑같이 나눕니다. 어제 종가보다 30% 넘게 낮은 자리는 그날 주문하지 않습니다.']]:
+    ['추가 매수','1차를 산 다음 거래일부터 합니다. 아침마다 남은 돈을 남은 자리 수로 똑같이 나눕니다. 여섯 자리를 다 산 뒤에도 이 종목의 현금이 남아 있으면(예: 입금하신 뒤) 더 아래 세 자리에서 삽니다. 어제 종가보다 30% 넘게 낮은 자리는 그날 주문하지 않습니다.']]:
     [['손절',using.sellAll?'여섯 번째 가격 '+money(using.sellAll)+'에 닿으면 사지 않고 모두 팝니다 · 1차 매수부터':'평균 매수가보다 '+num(using.stop,'%')+' 낮은 가격'+(using.stopFrom===6?' · 6차 매수가 체결된 뒤부터':' · 1차 매수부터')+
       (sellsAtOnce?'. 6차가 체결되면 바로 모두 팝니다. 그때 손절선(약 '+money(Math.round(stop))+')이 6차 매수가보다 높기 때문입니다.':'')],
     ['익절',using.targets.length?using.targets.map(t=>'+'+num(t,'%')).join(' · '):'목표가 없음'],

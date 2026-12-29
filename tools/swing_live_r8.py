@@ -3,7 +3,8 @@
 1. The first buy is first_buy(): FIRST percent of the amount of the day at the first price of the morning plan.
 2. P1 is the average price of the first stage. That stage ends with its day, and P1 stays until everything is sold.
 3. From the next session on the cash of that morning is split evenly over the places of PLACES that are left, counted
-   from P1. Once all of them are bought, cash that came in later goes to the places of DEPOSIT in the same way.
+   from P1. Once all of them are bought, cash that is still there, for example after a deposit, goes to the places of
+   DEPOSIT in the same way. budget() says how much cash that is.
 4. Everything is sold at GAIN percent above the average price with its costs. No stop and no last day exist.
 5. ON_TOTAL says what the total loss limit does to these shares. It is part of the approval.
 
@@ -39,9 +40,11 @@ def keeps(position):
 
 
 def rebased(state):
-    """A split or an issue of rights after the first buy: P1 and the average price are in old money until all is sold."""
-    p = state.position
-    return holds(p) and 'REBASED' in state.hits and p['entry'] != state.session['date']
+    """A split or an issue of rights after the first buy: P1 and the average price are in old money until all is sold.
+
+    Also while the official close that could disprove it is missing.
+    """
+    return holds(state.position) and bool(state.split)
 
 
 def holding(root, clock):
@@ -49,6 +52,35 @@ def holding(root, clock):
     from tools.swing_live_symbols import history
     state = history(root, clock)[0]
     return bool(state) and holds(state.position)
+
+
+def warned(cfg, at):
+    """On a day without a plan: whether the web session says not to buy. No answer is no warning, an unreadable one is."""
+    try:
+        other = r5.selected_paper.opinion(r5.selected_paper.HOME, cfg.ticker, at.date().isoformat(), at)
+        return bool(other) and (other['answer']['action'] == 'AVOID' or other['answer']['risk'] == 'HIGH')
+    except Exception:
+        return True
+
+
+def spent(state):
+    """What the held shares cost, with the fee."""
+    return state.qty*state.position['avg']*(1+state.session['fee']) if state and state.position else 0
+
+
+def budget(state, others, cash, usable, share):
+    """The money for the places today. Shares count by cost, so a falling price moves no money between the stocks.
+
+    `cash` is what this stock may use at most, `usable` that of the whole account. A stock in `others` that cannot be
+    read is None. Leaving it out makes the amount smaller.
+    """
+    return max(0, min(cash, int(share*(usable+spent(state)+sum(map(spent, others)))/100-spent(state))))
+
+
+def money(state):
+    """What is left of it now."""
+    s = state.session
+    return max(0, min(state.cash, s.get('placesCash', s['cash'])-s['cash']+state.cash))
 
 
 def decision(cfg, at, session):
@@ -110,13 +142,17 @@ def exits(plan, *, cost, anchor=None, **have):
         stage=1, price=limit(have['avg']*cost*(1+GAIN/100), True), qty=have['qty']))
 
 
-def view(state, cash):
+def view(state, day):
     """What the pages and alerts say about these shares. Prices and money, no decision.
 
-    `rebased` and `totalLoss` are None, TODAY or BEFORE. The user is told on the first day only.
+    `rebased` and `totalLoss` are None, TODAY or BEFORE. The user is told on the first day only. Before the session of
+    `day` begins, `state` is that of an earlier day.
     """
-    p, moved, since = state.position, rebased(state), lambda key: 'BEFORE' if state.session.get(key) else 'TODAY'
-    stages, money = each(p, cash)
+    p, moved = state.position, rebased(state)
+
+    def since(key):
+        return 'BEFORE' if state.session.get(key) or state.session['date'] != day else 'TODAY'
+    stages, part = each(p, money(state))
     return dict(p1=p1(p), gain=GAIN, keeps=keeps(p), rebased=since('carryRebased') if moved else None,
                 totalLoss=since('carryTotal') if keeps(p) and 'TOTAL' in state.hits else None, places=[
-        dict(stage=n, down=(PLACES+DEPOSIT)[n-2], price=price, **(dict(money=money) if n in stages and not moved else {})) for n, price in places(p).items()])
+        dict(stage=n, down=(PLACES+DEPOSIT)[n-2], price=price, **(dict(money=part) if n in stages and not moved else {})) for n, price in places(p).items()])

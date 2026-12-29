@@ -74,6 +74,9 @@ class State:
     exit: str | None = None
     exited: bool = False
     hits: list = field(default_factory=list)
+    split: str | None = None        # R8 shares after a new base price of the exchange: YES, or MAYBE until it is proved
+    frozen: float | None = None     # the last price in the old money of these shares
+    doubts: list = field(default_factory=list)      # base prices not yet compared with the official close before them
     halt: dict | None = None
     ended: bool = False
 
@@ -145,6 +148,8 @@ def apply(s, e):
             s.hits.append('TOTAL')
         if e.get('carryRebased'):       # R8 only: its places and its sale price stay wrong until the shares are gone
             s.hits.append('REBASED')
+            s.split = 'MAYBE' if e.get('doubts') else 'YES'
+        s.frozen, s.doubts = e.get('frozenPrice'), list(e.get('doubts', ()))
         s.exit = e.get('carryExit')
         if e.get('carryHalt'):
             s.halt = dict(reason=e['carryHalt'], at=e['at'])
@@ -173,6 +178,10 @@ def apply(s, e):
         s.exit = e['reason']
     elif kind == 'limit':
         s.hits.append(e['hit'])
+        if e.get('split', False) is not False:
+            s.split, s.frozen = 'YES' if e['split'] else 'MAYBE', s.session['priorClose']
+            if not e['split']:
+                s.doubts.append(dict(date=s.session['date'], base=e['base'], careful=True))
     elif kind == 'halt':
         s.halt = s.halt or dict(reason=e['reason'], at=e['at'])
     elif kind == 'manual':      # finished orders that this program did not send, confirmed by the user
