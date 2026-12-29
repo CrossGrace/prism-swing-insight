@@ -247,6 +247,28 @@ def test_the_price_of_a_symbol_waits_for_the_close_until_17_unless_minutes_are_m
     assert state('15:45', closeVerified=True) == 'OK'
 
 
+def test_a_minute_nobody_traded_in_is_no_gap_of_the_close(tmp_path, monkeypatch):
+    monkeypatch.setattr(h.watch, 'HOME', tmp_path)
+    (tmp_path/h.OCI).mkdir()
+    day, session = '2026-12-29', dict(open='09:00', close='15:30')
+
+    def state(asked=None, holes=1, through=day, last='151900', time='08:46'):
+        h.save(tmp_path/h.OCI/'minute-attempts.json', {day: asked} if asked else {})
+        h.save(tmp_path/h.OCI/'prices.json', dict(symbol=h.OCI, as_of='2026-12-30T07:30:20+09:00',
+            lastAttempt=dict(status='OK'), daily=dict(through=day, sma121=100, gaps=[], closeStatus='AFTER_MATCH',
+                closeVerified=True, afterMinute='195900', afterClose=100, close=100, regularClose=99),
+            minute=dict(through=through, last=last, lastPrice=100, gapDays={day: holes} if holes else {})))
+        return h.quality(h.OCI, day, sample('2026-12-30', time), session)['state']
+    assert state(holes=0) == 'ok'
+    # The collection of the evening or of the next morning asked up to the end and got nothing for that minute.
+    assert state([day, '151900', 'x']) == state(['2026-12-30', '151900', 'x']) == 'ok'
+    # Never asked, asked only until the afternoon, or the last minute itself is absent.
+    assert {state(), state([day, '150300', 'x']), state([day, '151900', 'x'], last='151800')} == {'warn'}
+    # In the next session the store has gone on.
+    assert state(['2026-12-30', '151900', 'x'], through='2026-12-30', last='100300', time='10:05') == 'ok'
+    assert state([day, '150300', 'x'], through='2026-12-30', last='100300', time='10:05') == 'warn'
+
+
 def test_before_decision_guard_is_advisory():
     rows = {k: h.result() for k in h.EARLY}
     assert h.early(rows)['state'] == 'ok'

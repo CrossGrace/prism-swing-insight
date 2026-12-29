@@ -42,6 +42,14 @@ def read(path):
     return json.loads(path.read_bytes()) if path.is_file() else {}
 
 
+def unasked(ticker, day, minute):
+    """Minutes a finished day still lacks. One nobody traded in is no gap: a collection asked up to the last minute,
+    did not get it, and that last minute itself is stored."""
+    asked = read(HOME/ticker/'minute-attempts.json').get(day)
+    empty = asked and (asked[1] == minute['last'] if minute['through'] == day else asked[0] > day)
+    return 0 if empty else minute['gapDays'].get(day, 0)
+
+
 def active():
     items = symbols(REGISTRY)
     if not items or not all(re.fullmatch('[0-9]{6}', k) and isinstance(v, str) and v.strip()
@@ -459,7 +467,7 @@ def preopen(at):
         'integrity':ok,
         'daily':prices.get('daily',{}).get('through')==prev and prices['daily'].get('sma121') is not None,
         'regular_close':prices.get('daily',{}).get('closeVerified') is True,
-        'minute':prices.get('minute',{}).get('through')==prev and not prices['minute'].get('gapDays',{}).get(prev),
+        'minute':prices.get('minute',{}).get('through')==prev and not unasked('010060',prev,prices['minute']),
         'fresh':prices.get('symbol')=='010060' and prices.get('status') in ('READY','PARTIAL')
                 and prices.get('lastAttempt',{}).get('status')=='OK'
                 and at.replace(hour=7,minute=30,second=0,microsecond=0)<=timestamp(prices.get('as_of'))<=at,
