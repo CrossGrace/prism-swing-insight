@@ -36,7 +36,16 @@ export function terms(p,anchor) {
 // folder without them shows no plan instead of the weights of the AI.
 const r6=p=>({...p,stages:p.stages.slice(0,5),total:p.total-p.stages[5].weight,stopFrom:1,sellAll:p.stages[5].price});
 const r7=p=>({...r6(p),targets:[],hold:10,exitAt:'close',winnersUntil:40});
-const adapt={r6,r7};
+// R8 takes only its first price from the morning. Its places count from the average price of the first buy, so before that buy
+// they are a preview from the price of the plan. The numbers are those of tools/swing_live_r8.py.
+function r8(p) {
+  const rules=readFileSync(new URL('../../tools/swing_live_r8.py',import.meta.url),'utf8');
+  const numbers=name=>new RegExp('^'+name+' = \\(?([\\d, ]+)','m').exec(rules)[1].split(',').map(Number);
+  const [first]=numbers('FIRST'), [gain]=numbers('GAIN'), places=numbers('PLACES'), base=p.stages[0].price;
+  return {...p,anchor:base,total:100,targets:[],stop:null,stopFrom:null,hold:null,exitAt:null,r8:{gain},stages:[{stage:1,level:0,weight:first,price:base},
+    ...places.map((down,i)=>({stage:i+2,level:down,weight:(100-first)/places.length,price:researchLimit(base*(1-down/100))}))]};
+}
+const adapt={r6,r7,r8};
 function money(plan) {
   try {
     const rules=readFileSync(new URL('../../tools/swing_live_r7.py',import.meta.url),'utf8');
@@ -47,8 +56,17 @@ function money(plan) {
 export const bookOf=policy=>policy in adapt?'r5':policy;
 export function planOf(policy,plan) {
   if(!(policy in adapt) || plan.state!=='ok') return plan;
-  const own=policy==='r7'?money(plan):plan;
-  return own?adapt[policy](own):{state:'invalid'};
+  try {
+    const own=policy==='r7'?money(plan):plan;
+    return own?adapt[policy](own):{state:'invalid'};
+  } catch { return {state:'invalid'}; }
+}
+
+// The places of shares bought under R8, as the executor counts them. The deeper ones appear once they are open.
+export function fixedPlan({r8:v,stage}) {
+  if(!v.p1 || !v.places.length || v.places.some(x=>!x.stage || !x.price || x.down===null)) return {state:'invalid'};
+  return {state:'ok',anchor:v.p1,total:100,targets:[],stop:null,stopFrom:null,hold:null,exitAt:null,r8:v,stages:[{stage:1,level:0,weight:null,price:v.p1},
+    ...v.places.filter(x=>x.stage<=6 || x.stage<=stage || x.money!==null).map(x=>({stage:x.stage,level:x.down,weight:null,price:x.price,money:x.money}))]};
 }
 
 function opinion(v,text) {

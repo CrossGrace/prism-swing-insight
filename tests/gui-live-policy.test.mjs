@@ -349,8 +349,8 @@ test('same-day live session evidence is required for funding and a clean close',
     put('live/'+today+'/status.json',{...final,...change});
     assert.equal((await load()).endedAt,undefined);
   }
-  // R6 and R7 write into the ledger book of R5 under their own names.
-  for(const policy of ['r5','r6','r7']) {
+  // R6, R7 and R8 write into the ledger book of R5 under their own names.
+  for(const policy of ['r5','r6','r7','r8']) {
     put('live/'+today+'/status.json',{...final,policy});
     put('live/'+today+'/events.jsonl',[{seq:1,book:'LIVE/r5',date:today,policy,type:'session',at:kst('08:51:00'),capitalCap:final.capitalCap,
       capitalSource:'USER_CONFIRMED'},{seq:2,book:'LIVE/r5',type:'session_end',at:kst('15:32:01')}].map(x=>JSON.stringify(x)).join('\n')+'\n');
@@ -967,6 +967,81 @@ test('R7 shows its own money, the looks from the tenth day on, and shares held f
   assert.match(view.mode.text,/더 사지 않고/);
   assert.deepEqual(view.plan.rows.map(r=>r.state),['체결','체결','더 사지 않음','더 사지 않음','더 사지 않음']);
   assert.equal((await load(false)).run.status.policy,'r7');
+});
+
+// What the executor writes for shares bought under R8, with a first buy at 200,000 won: view() of tools/swing_live_r8.py.
+const kept=(change={},from=3,money=700000)=>({p1:200000,gain:205,keeps:true,rebased:null,totalLoss:null,target:620000,
+  places:[7,14,21,28,35,42,49,56].map((down,i)=>({stage:i+2,down,price:200000*(100-down)/100,...(i+2>=from && (i<5 || from>6)?{money}:{})})),...change});
+
+test('R8 shows half at the first price and the fixed places below it',async t=>{
+  const {save,load,plan}=await planFiles(t);
+  plan();
+  await save(live({policy:'r8'}));
+  for(const local of [true,false]) {
+    const {view}=await load(local), {rows,facts,heads}=view.plan;
+    assert.match(view.mode.tag,/R8/);
+    if(local) assert.deepEqual(view.warnings,[]);
+    assert.deepEqual(rows.map(r=>[r.stage,r.drop,r.weight]),[[1,'기준','50%'],[2,'-7%','10%'],[3,'-14%','10%'],[4,'-21%','10%'],[5,'-28%','10%'],[6,'-35%','10%']]);
+    assert.deepEqual(heads,['1차 대비','비중']);
+    assert.match(facts[0].join(),/손절,없습니다/);
+    assert.match(facts[1].join(),/\+205%/);
+    assert.match(facts[2].join(),/보유 기한,없음/);
+    assert.doesNotMatch(JSON.stringify(view),/여섯 번째 가격|undefined|NaN|null%/);
+  }
+  assert.match((await load()).view.limits[1].result,/^여기에 닿으면 새로 사지 않습니다\.$/);
+  plan({status:'WAIT'});
+  assert.match((await load()).view.plan.notes.join(),/새로 사지 않기로 했습니다/);
+});
+
+test('shares of R8 show their places and money, no stop, and no unexplained warning',async t=>{
+  const {save,load,plan}=await planFiles(t), held=(r8,change={},more={})=>save(live({policy:'r8',position:{...position,avg:195000,r8,...change},
+    openOrders:[{id:'x',side:'buy',stage:3,limit:172000,qty:4,filled:0,state:'open'}],...more}));
+  plan();
+  await held(kept());
+  let {view}=await load();
+  assert.deepEqual(view.warnings,[]);
+  assert.equal(view.tiles.some(x=>x.tone==='warn'),false);
+  assert.match(view.tiles[0].note,/6회 중 2회/);
+  assert.deepEqual([view.tiles[1].value,view.tiles[1].note,view.tiles[1].tone],['최대 3,900,000원','손절 없음. 산 금액 전체입니다.','']);
+  assert.deepEqual(view.plan.rows.map(r=>[r.stage,r.price,r.weight,r.state]),[[1,'200,000원','','체결'],[2,'186,000원','','체결'],[3,'172,000원','700,000원','주문 중'],
+    [4,'158,000원','700,000원','주문 없음'],[5,'144,000원','700,000원','주문 없음'],[6,'130,000원','700,000원','주문 없음']]);
+  assert.match(view.plan.facts[1][1],/620,000원/);
+  assert.match(view.limits[1].result,/새로 사는 것만 멈추고, 가진 주식은 팔지 않습니다/);
+  assert.match(view.reach.join(),/^3차 매수까지/);
+  // The way approved now does not matter, and a reader without amounts sees none of it.
+  await held(kept(),{},{policy:'r7'});
+  assert.equal((await load()).view.plan.rows[2].weight,'700,000원');
+  const remote=JSON.stringify(await load(false));
+  assert.doesNotMatch(remote,/700000|700,000|620000|620,000/);
+  // The first day, a morning without a plan, and the deeper places once the six are bought.
+  await held(kept({},2),{stage:1,day:1},{openOrders:[]});
+  ({view}=await load());
+  assert.deepEqual(view.plan.rows.map(r=>r.state),['체결',...Array(5).fill('다음 거래일부터')]);
+  assert.deepEqual(view.reach,[]);
+  await held(kept({},7),{stage:6},{openOrders:[]});
+  assert.deepEqual((await load()).view.plan.rows.map(r=>r.stage),[1,2,3,4,5,6,7,8,9]);
+});
+
+test('a morning without a plan, the total limit and a split of R8 shares are told in words',async t=>{
+  const {save,load}=await planFiles(t), held=(r8,more={})=>save(live({policy:'r8',position:{...position,avg:195000,r8},...more}));
+  await held(kept());
+  let {view}=await load();
+  assert.match(view.plan.notes.join(),/오늘은 AI 계획이 없습니다\. 이미 산 주식은 그래도 아래 가격에 더 삽니다/);
+  assert.equal(view.plan.tone,'');
+  await held(kept({totalLoss:'TODAY'}),{buyBlocks:['TOTAL_LOSS'],limits:{dayLoss:350000,totalLoss:700000,hit:'TOTAL'},pnl:{realized:0,unrealized:-710000,day:-10000,total:-710000}});
+  ({view}=await load());
+  assert.match(view.mode.text,/더는 새로 사지 않습니다\. 가진 주식은 팔지 않고 그대로 들고 있습니다/);
+  assert.doesNotMatch(JSON.stringify(view),/모두 파는 주문/);
+  assert.match(liveView((await load()).run,Date.now(),{tickers:['010060','005850'],left:[],complete:true,sum:-1,limit:700000,hit:false,keeps:true}).limits[1].result,
+    /R8로 산 주식은 그대로 두고, 나머지 주식은 모두 파는/);
+  await held(kept({rebased:'BEFORE'}),{buyBlocks:['REBASED'],pnl:{realized:0,unrealized:null,day:null,total:null}});
+  ({view}=await load());
+  assert.match(view.warnings.join(),/더 사지도, 목표 가격에 팔지도 않습니다/);
+  assert.match(view.mode.text,/증자나 분할이 있었던 주식을 다 팔 때까지 새로 사지 않습니다/);
+  assert.match(view.plan.notes.join(),/아래 가격은 쓰지 않습니다/);
+  // A damaged record is unknown and invents no place.
+  await held(kept({places:'x'}));
+  assert.match((await load()).view.plan.notes.join(),/확인하지 못했습니다/);
 });
 
 test('a plan that is absent, damaged, blocked or not in use is never shown as today\'s orders',async t=>{
