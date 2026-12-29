@@ -856,6 +856,11 @@ export function planView(run,now) {
     ['익절',using.targets.length?using.targets.map(t=>'+'+num(t,'%')).join(' · '):'목표가 없음'],
     ['보유 기한',using.winnersUntil?'산 날을 포함해 '+using.hold+'거래일째부터 날마다 마감 직전 가격을 봅니다. 비용을 빼고 이익이면 더 들고 가고, 아니면 마감 동시호가에 모두 팝니다 · '+
       using.winnersUntil+'거래일째에는 모두 팝니다':'산 날을 포함해 '+using.hold+'거래일 · 마지막 날 '+(using.exitAt==='open'?'장 시작':using.sellAll?'마감 동시호가(15:20~15:30)':'마감 무렵')+' 매도']];
+  if(using.a1 && using!==held) {
+    const n=mine?.firstBuy?.day, end=earlier(hoursOf(run,run.today).auction,5);
+    view.facts.push(['첫 매수',(n?n+'일째입니다. ':'')+(n>=3?'오늘 '+end+'까지 첫 가격에 하나도 사지 못하면 그때부터 가장 싼 매도 가격에 삽니다. 가격이 올라 있어도 삽니다.':
+      '첫 가격에 이틀 동안 사지 못하면 3일째 마감 무렵('+end+'부터)에 그때 가격으로 삽니다. 가격이 올라 있어도 삽니다.')+' AI가 쉬라고 한 날은 세지 않습니다.']);
+  }
   // The executor alone knows whether the later web-search check blocks new buys.
   if(morningPlan && day.state==='ok' && day.status==='ALLOW')
     view.facts.push(['추가 확인',(extra?check.split(' ')[0]+' 의견 '+said(extra)+' → ':'')+(p.blocked===null?'반영 여부 '+unknown:p.blocked?'새 매수를 막음':

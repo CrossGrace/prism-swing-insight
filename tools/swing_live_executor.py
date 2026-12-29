@@ -378,7 +378,7 @@ class Executor:
         self.opened, self.close = minutes(self.session)
         self.last = self.close-11       # final minute of continuous trading
         self.folder = cfg.root/self.day
-        self.carried = None
+        self.carried = self.waits = None
         self.feed_at = now
         self.row = self.looked = self.row_key = None
         self.feed_seq = self.observed = None
@@ -1212,6 +1212,12 @@ class Executor:
             return      # one attempt, one share
         if self.policy in MORNING and s.signal == 0:
             return
+        if self.late():
+            if q['ask1'] >= s.session['priorClose']*swing_live_a1.LATE_HIGHEST:
+                self.ledger.log('signal', signal=0)     # at the upper limit. The next session tries again.
+                return
+            if s.plan is not None and (not s.late or self.behind(q, now)):
+                self.ledger.log('signal', signal=1)     # withdraws the order. The new plan waits until that is confirmed.
         if s.plan is None:
             if s.open(BUY):
                 return  # the old ladder must be confirmed gone before sizing a new one
@@ -1243,6 +1249,27 @@ class Executor:
                 break
             power -= qty*unit
 
+    def waited(self):
+        """A1: swing_live_a1.waited() for today, read again only when an approval ended."""
+        ended = control(self.cfg.root/'revoked.json')
+        if self.waits is None or self.waits[0] != ended:
+            self.waits = ended, swing_live_a1.waited(self.cfg.root, self.day, self.ledger.book, self.clock)
+        return self.waits[1]
+
+    def late(self):
+        """A1: whether the first stage is bought at the best ask now. Not when a part was bought at the price of the plan."""
+        s, now = self.s, self.clock()
+        if self.policy != A1 or not self.last+1-swing_live_a1.LATE_MINUTES <= now.hour*60+now.minute <= self.last:
+            return False
+        return s.late or not s.position and not any(o.filled for o in s.orders.values()) and (
+            self.waited() or 0) >= swing_live_a1.LATE_DAY-1
+
+    def behind(self, q, now):
+        """The best ask went above the late order. Like an all-out exit it follows after a few seconds."""
+        s = self.s
+        return any(b['limit'] < q['ask1'] and b['qty'] > sum(o.filled for o in s.orders.values() if o.side == BUY and o.plan == s.plans)
+                   for b in s.plan['buys']) and all(seconds(now, o.at) >= self.cfg.chase for o in s.open(BUY))
+
     def touched(self, q, minute):
         """R6 and R7 without shares: the price is already at the one that sells everything, so nothing is bought."""
         stop = swing_live_r6.sixth(self.row['plan'], self.s.session['priorClose'])
@@ -1258,6 +1285,10 @@ class Executor:
         p = s.position
         if swing_live_a1.holds(p) or not p and self.policy == A1:
             day = s.session
+            if self.late():
+                self.ledger.log('plan', signal=1, late=True, anchor=day['priorClose'], r5=self.row['plan'], buys=swing_live_a1.late_buy(
+                    day['priorClose'], day['capitalCap'], s.cash, day['cash']-s.cash, q['ask1'], 1+day['fee']+day['slip']))
+                return
             self.ledger.log('plan', **swing_live_a1.ladder(self.row, p, day['priorClose'], day['capitalCap'], swing_live_a1.money(s),
                                                            p and self.levels(s)['age'], day['fee'], day['slip']))
             return
@@ -1468,6 +1499,7 @@ class Executor:
                                                 stopPrice=max(stops, default=None), day=lv['age']+1,
                                                 **(dict(a1=dict(swing_live_a1.view(s, self.day), target=(lv['target'] or {}).get('price')))
                                                    if swing_live_a1.holds(p) else {})),
+            **(dict(firstBuy=dict(day=None if self.waited() is None else self.waited()+1)) if self.policy == A1 and not p else {}),
             openOrders=[dict(id=o.id, side=o.side, stage=o.stage, limit=o.limit, qty=o.qty, filled=o.filled,
                              state='cancelling' if o.cancel else o.state) for o in s.open()],
             pnl=self.pnl(self.mark(q, now)) if self.s.session else dict.fromkeys(('realized', 'unrealized', 'day', 'total')),

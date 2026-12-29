@@ -1,6 +1,7 @@
 """A1: half of the money at the first price of the morning plan, the rest on fixed places below it, and no stop.
 
-1. The first buy is first_buy(): FIRST percent of the amount of the day at the first price of the morning plan.
+1. The first buy is first_buy(): FIRST percent of the amount of the day at the first price of the morning plan. When that
+   price was not reached on LATE_DAY sessions in a row, late_buy() pays the best ask near the end of the last of them.
 2. P1 is the average price of the first stage. That stage ends with its day, and P1 stays until everything is sold.
 3. From the next session on the cash of that morning is split evenly over the places of PLACES that are left, counted
    from P1. Once all of them are bought, cash that is still there, for example after a deposit, goes to the places of
@@ -11,6 +12,9 @@
 A1 goes on with the ledger book of R5. As with R7 the plan of the entry day says whose rules a position follows. That plan
 has no weights, so a version that does not know A1 refuses it and neither buys nor sells by the days or stops of R5.
 """
+from datetime import datetime
+import os
+
 from tools import swing_live_r5 as r5, swing_live_r6 as r6, swing_live_r7 as r7
 from tools.swing_live_r5 import limit
 
@@ -20,6 +24,8 @@ FIRST = 50                      # percent of the amount of the day
 PLACES = (7, 14, 21, 28, 35)    # percent below P1, stages 2 to 6
 DEPOSIT = (42, 49, 56)          # stages 7 to 9
 GAIN = 205
+LATE_DAY, LATE_MINUTES = 3, 5   # the session of the late first buy, and how long before the end of continuous trading
+LATE_HIGHEST = 1.295            # of the last close. At the upper limit nobody sells, and the next session tries again.
 LOWEST, HIGHEST = .7, 1.2       # of the last close. The exchange refuses less, and more than about 1.3 of it.
 HOLD, SELL = 'HOLD', 'SELL'     # keep the shares and only end the buys, or sell everything like R4 to R7
 ON_TOTAL = HOLD
@@ -93,6 +99,40 @@ def first_buy(plan, prior, amount, cash, cost):
     price = limit(prior*(1-plan['levels'][0]/100))
     qty = int(min(cash, amount*FIRST/100)//(price*cost))
     return [dict(stage=1, limit=price, qty=qty)] if qty and price >= prior*LOWEST else []
+
+
+def late_buy(prior, amount, cash, spent, ask, cost):
+    """What the first stage still lacks, at the best ask. `spent` is what it cost so far today."""
+    qty = int(min(cash, amount*FIRST/100-spent)//(ask*cost))
+    return [dict(stage=1, limit=ask, qty=qty)] if qty > 0 and ask < prior*LATE_HIGHEST else []
+
+
+def waited(root, day, name, clock):
+    """On how many sessions before `day` the first buy was ordered in vain, at most LATE_DAY-1. None if a record is unreadable.
+
+    Only sessions under A1 with a plan to buy count. Others change nothing. Shares, a fill and the end of an approval start anew.
+    """
+    from tools.swing_live_ledger import Ledger, books, control
+    count = 0
+    try:
+        ended = None
+        if os.path.lexists(root/'revoked.json'):
+            ended = datetime.fromisoformat(control(root/'revoked.json')['at'])
+        for folder in books(root, before=day):
+            ledger = Ledger(folder, name, clock)
+            s = ledger.state
+            if not s.session:
+                continue
+            if (ended and datetime.fromisoformat(s.session['at']) <= ended or s.session['position'] or s.position
+                    or any(o.filled for o in s.orders.values())):
+                break
+            count += s.session['policy'] == A1 and any(
+                e['book'] == name and e['type'] == 'plan' and any(b['stage'] == 1 for b in e['buys']) for e in ledger.events)
+            if count >= LATE_DAY-1:
+                break
+    except Exception:
+        return None
+    return count
 
 
 def p1(position):

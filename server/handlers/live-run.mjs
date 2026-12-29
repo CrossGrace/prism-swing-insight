@@ -96,7 +96,7 @@ export function projectStatus(v,date,now,ticker=TICKER) {
   return {date,at,...(v.synthetic===true?{synthetic:true}:{}),mode:v.mode,armed:bool(v.armed),policy:text(v.policy,16),capitalCap:positive(v.capitalCap),
     buyBlocks:Array.isArray(v.buyBlocks) && v.buyBlocks.length<=50?
       [...new Set(v.buyBlocks.map(k=>buyBlocks.has(k)?k:'UNKNOWN'))]:null,
-    position:position(v.position),
+    position:position(v.position),...(isObject(v.firstBuy)?{firstBuy:{day:count(v.firstBuy.day)}}:{}),
     openOrders:Array.isArray(v.openOrders) && v.openOrders.length<=50?v.openOrders.map(order):null,
     pnl:Object.fromEntries(['realized','unrealized','day','total'].map(k=>[k,num(pnl[k])])),
     // Limits may be stored with either sign. 0 means that no limit was set.

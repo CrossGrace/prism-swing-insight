@@ -883,6 +883,9 @@ test('a trusted page sees shares, orders and the confirmed funding, and any othe
   assert.equal(other.run.funding,undefined);
   assert.equal(other.run.restricted,true);
   assert.equal(other.view.tiles.length,0);
+  await save(live({policy:'a1',position:null,firstBuy:{day:2}}));
+  assert.equal((await load()).run.status.firstBuy.day,2);
+  assert.doesNotMatch(JSON.stringify((await load(false)).run),/firstBuy/);
 });
 
 test('a held position shows the plan of its entry day, and a remote view never learns about it',async t=>{
@@ -986,9 +989,14 @@ test('A1 shows half at the first price and the fixed places below it',async t=>{
     assert.match(facts[0].join(),/손절,없습니다/);
     assert.match(facts[1].join(),/\+205%/);
     assert.match(facts[2].join(),/보유 기한,없음/);
+    assert.match(facts.find(f=>f[0]==='첫 매수')[1],/^첫 가격에 이틀 동안 사지 못하면 3일째 마감 무렵\(15:15부터\)/);
     assert.doesNotMatch(JSON.stringify(view),/여섯 번째 가격|undefined|NaN|null%/);
   }
   assert.match((await load()).view.limits[1].result,/^여기에 닿으면 새로 사지 않습니다\.$/);
+  for(const [day,text] of [[2,/^2일째입니다\. 첫 가격에/],[3,/^3일째입니다\. 오늘 15:15까지 .*올라 있어도 삽니다/],[null,/^첫 가격에/]]) {
+    await save(live({policy:'a1',position:null,firstBuy:{day}}));
+    assert.match((await load()).view.plan.facts.find(f=>f[0]==='첫 매수')[1],text);
+  }
   plan({status:'WAIT'});
   assert.match((await load()).view.plan.notes.join(),/새로 사지 않기로 했습니다/);
 });

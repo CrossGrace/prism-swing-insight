@@ -141,6 +141,266 @@ def test_no_first_buy_without_a_yes_of_the_morning(account, plan):
     assert not ex.s.orders and not ex.s.qty
 
 
+# The first buy on the third day
+
+RISE = 190000       # far above the first price of the plan
+UNTIL = '15:14:58'
+
+
+def in_vain(account, *days, plan='ALLOW', approve='a1'):
+    """Sessions on which the first price was not reached."""
+    for n in days:
+        ex = morning(account, session(n), 182600, plan=plan, approve=approve if n == 1 else None)
+        account.at(ex, '15:15:30', RISE)
+        account.at(ex, '15:16:00', RISE)
+        assert not ex.s.qty and not ex.s.late and len(ex.s.orders) == (plan == 'ALLOW')
+        account.close(ex, RISE)
+
+
+def run_to(account, ex, *clocks, price=RISE, **changes):
+    for clock in clocks:
+        account.at(ex, clock, price, **changes)
+        assert sum(o.stage == 1 for o in ex.s.open(BUY)) <= 1
+
+
+def bought(ex):
+    return [(o.limit, o.filled) for o in ex.s.orders.values() if o.side == BUY and o.filled]
+
+
+def test_the_third_day_buys_near_the_close_after_a_rise(account):
+    in_vain(account, 1, 2)
+    ex = morning(account, session(3), 182600)
+    assert control(ex.folder/'status.json')['firstBuy'] == dict(day=3)
+    run_to(account, ex, UNTIL)
+    assert buys(ex)[0][1] == FIRST and not ex.s.late
+    run_to(account, ex, '15:15:00', '15:15:02', '15:15:04', '15:15:06', '15:15:20')
+    ask, unit = RISE+tick(RISE), 1+ex.s.session['fee']+ex.s.session['slip']
+    assert bought(ex) == [(ask, int(5_000_000//(ask*unit)))] and a1.p1(ex.s.position) == ask
+    assert 'firstBuy' not in control(ex.folder/'status.json')
+    run_to(account, ex, '15:18:00', '15:19:30', price=RISE-3000)
+    assert len(bought(ex)) == 1
+    account.close(ex, RISE)
+    assert [n for n, *_ in buys(morning(account, session(4), RISE))][:2] == [2, 3]
+
+
+def test_a_price_that_runs_away_is_followed_until_the_auction(account):
+    in_vain(account, 1, 2)
+    ex = morning(account, session(3), 182600)
+    for n in range(150):        # 15:15:00 to 15:19:58. One share is offered at a time, and the price rises every 16 seconds.
+        run_to(account, ex, f'15:{15+n//30}:{n%30*2:02}', price=RISE+n//8*1000, askQty1=1)
+    account.at(ex, '15:20:01', 195000)
+    account.at(ex, '15:20:05', 195000)
+    late = [o for o in ex.s.orders.values() if o.limit != FIRST]
+    assert not ex.s.open(BUY) and len({o.limit for o in late}) >= 4 and [o.limit for o in late] == sorted(o.limit for o in late)
+    spent = sum(o.amount for o in late)
+    assert 0 < spent <= 5_000_000 and a1.p1(ex.s.position) == pytest.approx(spent/ex.s.qty)
+    assert sum(o.limit*(o.qty if o is late[-1] else o.filled) for o in late) <= 5_000_000
+
+
+def test_a_fill_of_the_second_day_needs_no_third(account):
+    in_vain(account, 1)
+    ex = morning(account, session(2), 182600)
+    account.market.tick(ex, TOUCH)
+    assert ex.s.position['stage'] == 1
+    account.close(ex, TOUCH)
+    ex = morning(account, session(3), 182600)
+    run_to(account, ex, '15:15:30', '15:16:00')
+    assert not ex.s.late and all(o.stage > 1 for o in ex.s.orders.values())
+
+
+@pytest.mark.parametrize('plan', ['WAIT', None])
+def test_a_day_without_a_yes_neither_counts_nor_starts_anew(account, plan):
+    in_vain(account, 1)
+    ex = morning(account, session(2), 182600, plan=plan)
+    run_to(account, ex, '15:15:30', '15:16:00')
+    assert not ex.s.orders
+    if ex.s.session:
+        account.close(ex, RISE)
+    in_vain(account, 3)
+    ex = morning(account, session(4), 182600, plan=plan)       # the third one, but the answer is no
+    run_to(account, ex, '15:15:30', '15:16:00')
+    assert not ex.s.orders
+    if ex.s.session:
+        account.close(ex, RISE)
+    ex = morning(account, session(5), 182600)
+    run_to(account, ex, '15:15:00', '15:15:02', '15:15:04', '15:15:20')
+    assert ex.s.late and ex.s.qty
+
+
+def test_a_part_at_the_price_of_the_plan_is_not_followed(account):
+    in_vain(account, 1, 2)
+    ex = morning(account, session(3), 182600)
+    account.market.tick(ex, TOUCH, askQty1=3)
+    assert ex.s.qty == 3
+    run_to(account, ex, '15:15:00', '15:15:02', '15:15:04', '15:15:20')
+    assert not ex.s.late and ex.s.qty == 3 and [o.limit for o in ex.s.orders.values()] == [FIRST]
+
+
+def test_a_part_that_comes_while_the_order_is_withdrawn_is_not_followed(account, monkeypatch):
+    in_vain(account, 1, 2)
+    ex = morning(account, session(3), 182600)
+    plain = ex.broker.cancel
+
+    def cancel(ref, side, qty):
+        book = ex.broker._load()
+        o = next(o for o in book['orders'] if o['remaining'])
+        o.update(remaining=o['remaining']-2, filled=2, amount=2*FIRST)
+        book.update(qty=2, cash=book['cash']-2*FIRST)
+        live.save(ex.broker.path, book)
+        return plain(ref, side, qty-2)
+    monkeypatch.setattr(ex.broker, 'cancel', cancel)
+    run_to(account, ex, '15:15:00', '15:15:02', '15:15:04', '15:15:20', '15:16:00')
+    assert ex.s.qty == 2 and not ex.s.late and len(ex.s.orders) == 1 and not ex.s.open(BUY)
+
+
+def test_at_the_upper_limit_the_next_day_tries_again(account):
+    in_vain(account, 1, 2)
+    ex = morning(account, session(3), 182600)
+    run_to(account, ex, '15:15:00', '15:15:02', '15:16:00', price=236500)
+    assert not ex.s.qty and not ex.s.open(BUY) and ex.s.signal == 0
+    account.close(ex, 236500)
+    ex = morning(account, session(4), 182600)
+    run_to(account, ex, UNTIL, '15:15:00', '15:15:02', '15:15:04', '15:15:20')
+    assert ex.s.late and bought(ex)
+
+
+def test_nobody_sells_at_all(account):
+    in_vain(account, 1, 2)
+    ex = morning(account, session(3), 182600)
+    run_to(account, ex, '15:15:00', '15:16:00', '15:19:00', price=237000, ask1=None, askQty1=None)
+    assert not ex.s.qty and len(ex.s.orders) == 1
+
+
+def test_a_volatility_halt_is_waited_for(account):
+    in_vain(account, 1, 2)
+    ex = morning(account, session(3), 182600)
+    run_to(account, ex, '15:15:00', '15:15:30', '15:16:59', vi=True)
+    assert len(ex.s.orders) == 1 and not ex.s.late
+    run_to(account, ex, '15:17:05', '15:17:07', '15:17:09', '15:17:30')
+    assert ex.s.late and ex.s.qty
+
+
+def test_no_new_order_before_the_cancel_is_confirmed(account, monkeypatch):
+    in_vain(account, 1, 2)
+    ex = morning(account, session(3), 182600)
+    plain = ex.broker.cancel
+
+    def lost(*_):
+        raise TimeoutError()
+    monkeypatch.setattr(ex.broker, 'cancel', lost)
+    run_to(account, ex, '15:15:00', '15:15:02', '15:15:04', '15:15:10', '15:15:40')
+    assert len(ex.s.orders) == 1 and ex.s.open(BUY) and not ex.s.late
+    monkeypatch.setattr(ex.broker, 'cancel', plain)
+    ex = account.start()        # also after a restart
+    run_to(account, ex, '15:16:20', '15:16:30', '15:16:40', '15:16:50', '15:17:00', '15:17:20')
+    assert ex.s.late and ex.s.qty and len(bought(ex)) == 1
+
+
+def test_a_restart_at_any_time_goes_on(account):
+    in_vain(account, 1, 2)
+    ex = morning(account, session(3), 182600)
+    for n in range(12):
+        ex = account.start()
+        run_to(account, ex, f'15:16:{4*n:02}')
+    unit = 1+ex.s.session['fee']+ex.s.session['slip']
+    assert ex.s.qty == int(5_000_000//((RISE+tick(RISE))*unit)) and len(bought(ex)) == 1
+
+
+def test_the_late_buy_keeps_to_the_limits_and_the_kill_switch(account):
+    in_vain(account, 1, 2)
+    ex = morning(account, session(3), 182600)
+    ex.ledger.log('limit', hit='DAY')
+    run_to(account, ex, '15:15:00', '15:15:02', '15:15:04', '15:15:20')
+    assert not ex.s.qty and not ex.s.open(BUY)
+    account.close(ex, RISE)
+    ex = morning(account, session(4), 182600)
+    (account.market.cfg.root/'KILL').touch()
+    run_to(account, ex, '15:15:00', '15:15:02', '15:15:04', '15:15:20')
+    assert not ex.s.qty and len(ex.s.orders) == 1
+
+
+def test_the_count_starts_anew(account):
+    in_vain(account, 1, 2)
+    m = account.market
+    live.invalidate(m.cfg.root, m.now+timedelta(minutes=1), 'REVOKED')
+    ex = morning(account, session(3), 182600, approve='a1')
+    assert ex.waited() == 0
+    run_to(account, ex, '15:15:30', '15:16:00')
+    assert not ex.s.late and not ex.s.qty
+    account.close(ex, RISE)
+    # Bought and sold again: the days before the sale do not count either.
+    ex = morning(account, session(4), 182600)
+    assert ex.waited() == 1
+    account.market.tick(ex, TOUCH)
+    account.close(ex, TOUCH)
+    ex = morning(account, session(5), 550000)
+    for _ in range(4):
+        account.market.tick(ex, 560000)
+    assert ex.s.exited
+    account.close(ex, 560000)
+    assert morning(account, session(6), 182600).waited() == 0
+
+
+def test_days_of_another_way_do_not_count_and_its_shares_start_anew(account):
+    ex = morning(account, approve='r7')
+    account.close(ex, RISE)
+    ex = morning(account, session(2), 182600, approve='a1')
+    assert ex.waited() == 0
+    account.close(ex, RISE)
+    ex = morning(account, session(3), 182600, approve='r7')
+    run_to(account, ex, '15:15:30', '15:16:00')
+    assert not ex.s.late and 'firstBuy' not in control(ex.folder/'status.json')
+    account.close(ex, RISE)
+    ex = morning(account, session(4), 182600, approve='a1')
+    assert ex.waited() == 1
+    account.close(ex, RISE)
+    ex = morning(account, session(5), 182600, approve='r7')
+    account.market.tick(ex, TOUCH)
+    for _ in range(3):
+        account.market.tick(ex, SIXTH-1000)
+    assert ex.s.exited
+    account.close(ex, SIXTH)
+    assert morning(account, session(6), 182600, approve='a1').waited() == 0
+
+
+def test_an_unreadable_record_leaves_the_order_of_the_plan(account, monkeypatch):
+    in_vain(account, 1, 2)
+    ex = morning(account, session(3), 182600)
+    (account.market.cfg.root/session(1)/'events.jsonl').write_text('damaged\n')
+    ex = account.start()
+    run_to(account, ex, '15:15:00', '15:15:02', '15:15:04', '15:15:20')
+    assert ex.waited() is None and not ex.s.late and [o.limit for o in ex.s.open(BUY)] == [FIRST]
+    assert control(ex.folder/'status.json')['firstBuy'] == dict(day=None)
+
+
+@pytest.mark.parametrize('opening', ['09:00', '10:00'])
+def test_two_stocks_on_the_same_day_also_after_a_late_opening(world, monkeypatch, opening):  # noqa: F811
+    with_base(world)
+    plain, late, world.auction = world.calendar, opening == '10:00', '16:20' if opening == '10:00' else '15:20'
+
+    def calendar(now):
+        before, day, after = plain(now)
+        return before, day and (dict(day, open='10:00', continuousEnd='16:20', close='16:30') if late else day), after
+    monkeypatch.setattr(world, 'calendar', calendar)
+    monkeypatch.setattr(live.h, 'calendar_info', calendar)
+    hour = 15+late
+    for day in (FIRST_DAY, NEXT, THIRD):
+        world.morning(day)
+        if day == FIRST_DAY:
+            world.approve(OCI, 50, 'a1')
+            world.approve(SL, 50, 'a1')
+            many.prepare(world.stocks(), world.clock)
+        for clock in (f'{9+late:02}:01:00', f'{hour}:14:50', f'{hour}:15:30', f'{hour}:16:30', f'{hour}:20:05', f'{hour}:31:00', f'{hour}:32:05'):
+            world.at(clock)
+        world.run()
+        assert bool(world.held[OCI] and world.held[SL]) == (day == THIRD), day
+    for ticker in (OCI, SL):
+        s = world.book(ticker).state
+        assert s.late and s.qty*s.position['avg'] <= 2_500_000 < (s.qty+1)*s.position['avg']*1.01
+        first = next(o for o in s.orders.values() if o.filled)
+        assert first.at.strftime('%H:%M') >= f'{hour}:15'
+
+
 # The places
 
 def test_the_places_from_the_next_day_on(account):
@@ -716,6 +976,7 @@ def test_the_choice_at_the_total_limit_is_part_of_the_approval(account, monkeypa
     morning(account, approve='a1')
     shown = capsys.readouterr().out
     assert '손절이 없습니다. 계좌가 -30%, 반 토막이 될 수 있습니다.' in shown and '보유분 청산을 시도합니다' not in shown
+    assert '2일 동안 하나도 사지 못하면, 3일째에는 가격이 올라 있어도 장이 끝나기 직전(보통 15:15부터)의 가격에 삽니다.' in shown
     consent = control(account.market.cfg.root/'standing-a1.json')
     monkeypatch.setattr(approval, 'ON_TOTAL', 'SELL')
     assert approval.rules(cfg) != consent['rules']

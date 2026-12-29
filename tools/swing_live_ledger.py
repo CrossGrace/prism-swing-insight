@@ -69,6 +69,7 @@ class State:
     plan: dict | None = None
     plans: int = 0
     signal: int | None = None
+    late: bool = False              # A1: today's first buy pays the best ask
     seen: int | None = None         # R7: the last normal price just before the closing auction
     orders: dict = field(default_factory=dict)
     exit: str | None = None
@@ -156,6 +157,7 @@ def apply(s, e):
     elif kind == 'plan':
         s.plan, s.plans, s.signal = e, s.plans+1, e['signal']
         s.basis = {k: e[k] for k in ('anchor', 'weights', 'r5') if k in e}
+        s.late = s.late or e.get('late', False)
     elif kind == 'signal':
         s.plan, s.signal = None, e['signal']
     elif kind == 'seen':

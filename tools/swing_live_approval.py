@@ -210,10 +210,11 @@ def approve(cfg, account, clock, again, ask=input, share=100, *, frozen, starts,
             print('누적 손실 한도는 새로 시작하지 않습니다. R5 때의 기준 금액과 손익을 이어서 셉니다.')
         print('수익이 입증되지 않은 방식이며, 네 가지 모두 실전에서 처음 시험합니다. 나중에 승인한 방식만 신규 매수합니다. 지금 승인하면 R7이 매매합니다.')
     if cfg.policy == A1:
-        from tools.swing_live_a1 import DEPOSIT, FIRST, GAIN, PLACES
+        from tools.swing_live_a1 import DEPOSIT, FIRST, GAIN, LATE_DAY, PLACES
         print('손절이 없습니다. 계좌가 -30%, 반 토막이 될 수 있습니다. 가격이 돌아오지 않으면 몇 달이나 몇 년을 들고 있을 수 있습니다.')
         print(SUMMARY[0].partition(' 답이 하나라도')[0], '그 평균으로 첫 매수 가격을 정합니다.')
-        print(f'1. 첫 매수는 그날 아침 AI가 정한 첫 가격에 이 종목 기준 금액의 {FIRST}%를 씁니다. 답이 하나라도 없거나 AI가 사지 말라고 하면 그날은 첫 매수를 하지 않습니다.')
+        print(f'1. 첫 매수는 그날 아침 AI가 정한 첫 가격에 이 종목 기준 금액의 {FIRST}%를 씁니다. 답이 하나라도 없거나 AI가 사지 말라고 하면 그날은 첫 매수를 하지 않습니다. '
+              f'그 가격에 {LATE_DAY-1}일 동안 하나도 사지 못하면, {LATE_DAY}일째에는 가격이 올라 있어도 장이 끝나기 직전(보통 15:15부터)의 가격에 삽니다. AI가 쉬라고 한 날은 세지 않습니다.')
         print(f'2. 첫 매수의 평균 가격이 기준입니다. 다음 거래일부터 그 가격의 {", ".join(f"-{n}" for n in PLACES)}%에서 더 삽니다. 자리마다 그날 아침 이 종목에 남은 현금을 남은 자리 수로 나눈 돈을 씁니다. '
               '입금하시면 다음 거래일부터 남은 자리에 고르게 더해집니다.'
               +(' 종목별 몫은 산 금액으로 셉니다. 가격이 내려도 다른 종목의 돈을 가져오지 않습니다.' if several or share != 100 else ''))
