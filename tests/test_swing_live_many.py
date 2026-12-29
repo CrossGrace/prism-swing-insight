@@ -41,6 +41,7 @@ class World:
         self.prices, self.held, self.orders = dict(PRIOR), Counter(), []
         self.rows, self.silent, self.go, self.asked, self.sent = {}, set(), {OCI, SL, SAM}, [], []
         self.answers, self.logins, self.script = {}, 0, []
+        self.auction = '15:20'  # from then on the feed does not say whether trading is halted
         self.thin = {}          # how many shares of a stock trade at most at its price
         self.quote()
 
@@ -158,7 +159,7 @@ class World:
                 continue        # its last trade gets older
             step = h.tick(price)
             rows[t] = dict(price=price, bid1=price-step, ask1=price+step, bidQty1=100, askQty1=100, halted=False,
-                           vi=None if self.now.strftime('%H:%M') >= '15:20' else False, receivedAt=at, tradeAt=at, bookAt=at)
+                           vi=None if self.now.strftime('%H:%M') >= self.auction else False, receivedAt=at, tradeAt=at, bookAt=at)
         live.save(self.feed, dict(version=1, connected=True, at=at, symbols=rows))
 
     def sleep(self, _):
@@ -255,8 +256,8 @@ def world(tmp_path, monkeypatch):
 
     repo = tmp_path/'repo'
     for name in ('tools/swing_live_policy.py', 'tools/oci_r4.mjs', 'tools/point_b_agentic.mjs', 'server/handlers/live-policy.mjs',
-                 'tools/swing_live_r5.py', 'tools/r5_session.py', 'tools/r5_packet.py', 'tools/swing_live_r6.py', 'tools/swing_live_r7.py',
-                 'tools/swing_morning.py'):
+                 'tools/swing_live_r5.py', 'tools/r5_session.py', 'tools/r5_packet.py', 'tools/swing_live_r6.py', 'tools/swing_live_r7.py', 'tools/swing_live_a1.py',
+                 'tools/swing_live_r10.py', 'tools/swing_morning.py'):
         (repo/name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO/name, repo/name)
     costs = engine('costs')

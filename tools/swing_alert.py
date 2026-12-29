@@ -990,7 +990,12 @@ def executor(at, trading, cfg=None):
             found['live.rejected'] = name+'의 매수 주문이 여러 번 거절되거나 증권사에 접수되지 않아 오늘 신규 매수를 멈췄습니다. 매도는 계속합니다.'
         if 'MA200_UNKNOWN' in data.get('buyBlocks', []):
             found['live.average'] = name+'가 200일 평균을 계산할 자료가 모자라거나 오래돼 오늘은 새로 사지 않습니다. 매도는 계속합니다.'
-        if 'REBASED' in data.get('buyBlocks', []):
+        kept = (data.get('position') or {}).get('a1') or {}     # shares of A1 or R10, see view() in tools/swing_live_a1.py
+        if kept.get('rebased'):
+            if kept['rebased'] == 'TODAY':
+                found['live.rebased'] = ('분할이나 증자 등으로 거래소 기준가가 어제 종가와 크게 다릅니다. '+name+'가 이 주식을 더 사지도, 스스로 팔지도 않습니다. '
+                                         '분할이나 증자가 맞으면 다 팔 때까지 이 상태가 이어집니다. 수량과 평균은 증권사 앱에서 확인하시고, 파실 때는 직접 파십시오.')
+        elif 'REBASED' in data.get('buyBlocks', []):
             found['live.rebased'] = '오늘 거래소 기준가가 어제 종가와 크게 다릅니다(증자·분할 가능). '+name+'가 새로 사지 않습니다.'+(
                 ' 보유 주식의 손익은 실제와 다르게 계산될 수 있으니 증권사 앱에서 확인하십시오.' if (data['position'] or {}).get('qty') else '')
         if trading and 'FOREIGN_ORDER' in data.get('buyBlocks', []):
@@ -998,7 +1003,12 @@ def executor(at, trading, cfg=None):
                                      '직접 내신 주문이면 취소하십시오. 체결되면 보유 수량이 달라져 매도까지 멈춥니다.')
         if trading and 'OTHER_RECORD' in data.get('buyBlocks', []):
             found['live.other'] = '다른 종목의 거래 기록을 읽지 못해 새로 사지 않습니다. 가진 주식의 매도는 계속합니다. PC에서 기록을 확인하십시오.'
-        if data['limits']['hit'] is not None:
+        from tools.swing_preflight import kept_name
+        if kept.get('totalLoss'):       # told on the day it was reached. The shares can stay for months after it.
+            if kept['totalLoss'] == 'TODAY':
+                found['live.limit'] = (name+'가 누적 손실 한도에 닿아 새 매수를 멈췄습니다. '+kept_name(kept)+'으로 산 주식은 팔지 않고 들고 있습니다. '
+                                       '다시 사시려면 PC에서 새로 승인하십시오. 그날의 계좌 금액이 새 기준이 됩니다.')
+        elif data['limits']['hit'] is not None:
             found['live.limit'] = name+'가 손실 한도에 걸렸습니다.'
         if data.get('unsold') is True:      # Absent in records written by the old version.
             found['live.unsold'] = name+'가 팔기로 한 주식이 마감까지 다 팔리지 않았습니다. 다음 거래일에 이어서 팝니다.'
@@ -1138,14 +1148,17 @@ def declined(at, cfg=None):
     """Whether a morning answer says not to buy today: the plan itself or the warning of the other session. The executor
     asks the same question to the same saved answers. None when they cannot be read, and then it does not buy either."""
     from tools import swing_live_r5
-    from tools.swing_live_r6 import MORNING
+    from tools.swing_live_a1 import MORNING, holding
     try:
         if read(folder_of(cfg)/at.date().isoformat()/'arm.json')['policy'] not in MORNING:
             return False
     except (OSError, ValueError, KeyError, TypeError):
         return False        # executor() reports a record that cannot be read
     try:
-        return not swing_live_r5.decision(cfg or SimpleNamespace(ticker=h.OCI), at, None)['allow']
+        plan = swing_live_r5.decision(cfg or SimpleNamespace(ticker=h.OCI), at, None)
+        if plan is None and holding(folder_of(cfg), lambda: at):
+            return False        # shares of A1 and R10 need no plan of today
+        return not plan['allow']
     except Exception:
         return None
 
@@ -1190,6 +1203,7 @@ def left_open(at, since, cfg=None):
 
 def decision(at, opened, cfg=None):
     """Report the saved decision. An unfinished one is only reported once the market is open."""
+    from tools.swing_live_a1 import holding
     root = folder_of(cfg)
     path = root/at.date().isoformat()/'preflight.json'
     try:
@@ -1217,8 +1231,9 @@ def decision(at, opened, cfg=None):
                                          '오늘은 새로 사지 않고 가진 주식만 관리합니다.'}
                 return {'preflight': '[장전 판정] 실행 가능. 모든 점검을 통과했습니다.'}
             change = approval_change(root, data['at'])
-            if change in ('STANDING', 'REVOKED'):
+            if change in ('STANDING', 'REVOKED') or change == 'TOTAL_LOSS' and holding(root, lambda: at):
                 return {}       # Typed by the user after the check and confirmed on the phone at once. No check has failed.
+                                # The limit that keeps the shares of A1 or R10 is told in full by executor().
             if change:
                 return {'preflight': '[승인] 오늘 점검을 통과한 뒤에 승인이 끝나 더 사지 않습니다. '
                                      '까닭을 확인하고 PC에서 새로 승인하셔야 다시 삽니다.'}
@@ -1236,11 +1251,12 @@ def decision(at, opened, cfg=None):
                 why = approval_end(root, cfg.ticker if cfg else h.OCI)
                 more = [CHECK_NAMES.get(key, '기타 점검') for key in failed if key not in FOR_BUYS]
                 # With shares the executor says itself, minutes later, that the limit is reached. Not twice.
-                if why == 'TOTAL_LOSS' and not more and (
+                kept = why == 'TOTAL_LOSS' and holding(root, lambda: at)        # and then only on the first day
+                if why == 'TOTAL_LOSS' and not kept and not more and (
                         'live.limit' in executor(at, False, cfg) or not opened and exposed(at, cfg)):
                     return {}
                 if why in ENDED:
-                    return {'preflight': '[장전 판정] '+ENDED[why]+(f"\n그 밖에 확인할 항목: {', '.join(more)}" if more else '')}
+                    return {'preflight': '[장전 판정] '+ENDED[why]+' 가진 주식은 그대로 들고 있습니다.'*kept+(f"\n그 밖에 확인할 항목: {', '.join(more)}" if more else '')}
             if resting and blocked == [CHECK_NAMES['events']]:
                 return {'preflight': '[장전 판정] 오늘은 새로 사지 않는 날입니다. 따로 하실 일은 없습니다.'+reason}
             if not opened and blocked == [CHECK_NAMES['reconcile']] and left_open(at, data.get('at'), cfg):

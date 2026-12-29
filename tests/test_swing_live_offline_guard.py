@@ -105,6 +105,10 @@ def test_snapshot_covers_names_bytes_and_new_dates(state):
     assert guard.snapshot(root) != old
     private_file(root / '2026-12-24' / 'events.jsonl', 'synthetic event')
     assert guard.snapshot(root) == old
+    for name in ('standing-a1.json', 'standing-r10.json'):
+        private_file(root / name, '{}')
+        assert guard.snapshot(root) != old
+        (root / name).unlink()
     (root / '2027-01-04').mkdir(mode=0o700)
     assert guard.snapshot(root) != old
 
@@ -1204,7 +1208,11 @@ def test_the_files_of_every_approval():
     seven = (*five, SIXTH_FILE, SEVENTH_FILE)
     assert [sources(OCI, p) for p in ('r4', 'r5', 'r6', 'r7')] == [guard.PROTECTED, five, seven[:-1], seven]
     assert [sources(SL, p) for p in ('r5', 'r6', 'r7')] == [(*names, MORNING_FILE) for names in (five, seven[:-1], seven)]
-    assert set(guard.bound_files()) == {*seven, MORNING_FILE} and len(guard.bound_files()) == 10
+    eight = (*five, 'tools/swing_live_a1.py')
+    assert sources(OCI, 'a1') == eight and sources(SL, 'a1') == (*eight, MORNING_FILE)
+    nine = (*eight, 'tools/swing_live_r10.py')
+    assert sources(OCI, 'r10') == nine and sources(SL, 'r10') == (*nine, MORNING_FILE)
+    assert set(guard.bound_files()) == {*seven, *nine[-2:], MORNING_FILE} and len(guard.bound_files()) == 12
 
 
 def test_a_release_that_changes_no_rule_needs_no_names(release):

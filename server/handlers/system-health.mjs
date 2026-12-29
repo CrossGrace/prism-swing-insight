@@ -1,6 +1,6 @@
 // The dashboard, incident skill and MCP all read this public projection.
 // Never forward broker text, order references, positions, prices or approval files.
-import {closingCall,missingReference,waitingForClose} from '../../dashboard/swing/gui/model.mjs';
+import {closingCall,livePolicies,missingReference,waitingForClose} from '../../dashboard/swing/gui/model.mjs';
 import {createHash} from 'node:crypto';
 import {lstat, readFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -49,7 +49,7 @@ function runtime(run,day,now,trading,log,alert,cal){
   const unsafe=mode==='HALTED'||reconciled===false||log.unresolved===true
     ||(mode==='LIVE'&&(armed!==true||!s.openOrders||s.openOrders.some(o=>['intent','unknown'].includes(o.state))));
   const executor={mode,at:valid||null,armed,reconciled,
-    policy:valid&&['one-share-test','r4','r5','r6','r7'].includes(s.policy)?s.policy:null,
+    policy:valid&&['one-share-test',...livePolicies].includes(s.policy)?s.policy:null,
     state:unsafe?'error':!trading?'wait':!valid?'unknown':!recent(s.at,now,180)||reconciled!==true
       ||!recent(s.lastReconcile?.at,now,180)?'warn':log.unresolved===null?'unknown':'ok'};
   const checked=p.state==='ok'&&today(p.at,day,now);

@@ -11,7 +11,7 @@ import re
 from mi_service.store import decode, encode, require
 
 PRACTICE, LIVE = 'DRY_RUN', 'LIVE'
-ONE_BOOK = ('r5', 'r6', 'r7')     # these policies go on in the book of R5 (tools/swing_live_r6.py)
+ONE_BOOK = ('r5', 'r6', 'r7', 'a1', 'r10')       # these policies go on in the book of R5 (tools/swing_live_r6.py)
 BUY, SELL = 'buy', 'sell'
 # Why nothing can start, and what the user has to restore. Alerts repeat these texts, so they hold no number.
 CAUSES = dict(
@@ -69,11 +69,15 @@ class State:
     plan: dict | None = None
     plans: int = 0
     signal: int | None = None
+    late: bool = False              # A1 and R10: today's first buy pays the best ask
     seen: int | None = None         # R7: the last normal price just before the closing auction
     orders: dict = field(default_factory=dict)
     exit: str | None = None
     exited: bool = False
     hits: list = field(default_factory=list)
+    split: str | None = None        # shares of A1 or R10 after a new base price of the exchange: YES, or MAYBE until it is proved
+    frozen: float | None = None     # the last price in the old money of these shares
+    doubts: list = field(default_factory=list)      # base prices not yet compared with the official close before them
     halt: dict | None = None
     ended: bool = False
 
@@ -117,6 +121,15 @@ def _fill(s, o, filled, amount):
         # A stage counts from its first share, which arms the sixth-buy stop as early as possible.
         if (o.stage or 0) > p['stage']:
             p.update(stage=o.stage, lastLimit=o.limit)
+        policy = p.get('r5', {}).get('policy')
+        if policy == 'r10':     # shares and money of every stage, 0 for a buy by hand. The next sale is the first one again.
+            stage, steps = o.stage or 0, {n: (have, cost) for n, have, cost in p.get('steps', ())}
+            have, cost = steps.get(stage, (0, 0))
+            steps[stage] = have+qty, cost+paid
+            p.update(sold=0, steps=[[n, *steps[n]] for n in sorted(steps)])
+        if o.stage == 1 and policy == 'a1':
+            have = p.get('first') or (0, 0)
+            p['first'] = [have[0]+qty, have[1]+paid]        # shares and money of the first stage: P1 in swing_live_a1.py
         s.cash -= paid*(1+fee)
         return
     p = s.position
@@ -140,12 +153,17 @@ def apply(s, e):
         # Keep overnight risk state in the same durable record as the position.
         if e.get('carryTotal'):
             s.hits.append('TOTAL')
+        if e.get('carryRebased'):       # A1 and R10 only: their places and sale prices stay wrong until the shares are gone
+            s.hits.append('REBASED')
+            s.split = 'MAYBE' if e.get('doubts') else 'YES'
+        s.frozen, s.doubts = e.get('frozenPrice'), list(e.get('doubts', ()))
         s.exit = e.get('carryExit')
         if e.get('carryHalt'):
             s.halt = dict(reason=e['carryHalt'], at=e['at'])
     elif kind == 'plan':
         s.plan, s.plans, s.signal = e, s.plans+1, e['signal']
         s.basis = {k: e[k] for k in ('anchor', 'weights', 'r5') if k in e}
+        s.late = s.late or e.get('late', False)
     elif kind == 'signal':
         s.plan, s.signal = None, e['signal']
     elif kind == 'seen':
@@ -168,6 +186,10 @@ def apply(s, e):
         s.exit = e['reason']
     elif kind == 'limit':
         s.hits.append(e['hit'])
+        if e.get('split', False) is not False:
+            s.split, s.frozen = 'YES' if e['split'] else 'MAYBE', s.session['priorClose']
+            if not e['split']:
+                s.doubts.append(dict(date=s.session['date'], base=e['base'], careful=True))
     elif kind == 'halt':
         s.halt = s.halt or dict(reason=e['reason'], at=e['at'])
     elif kind == 'manual':      # finished orders that this program did not send, confirmed by the user

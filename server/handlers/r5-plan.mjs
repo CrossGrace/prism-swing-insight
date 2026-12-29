@@ -36,7 +36,27 @@ export function terms(p,anchor) {
 // folder without them shows no plan instead of the weights of the AI.
 const r6=p=>({...p,stages:p.stages.slice(0,5),total:p.total-p.stages[5].weight,stopFrom:1,sellAll:p.stages[5].price});
 const r7=p=>({...r6(p),targets:[],hold:10,exitAt:'close',winnersUntil:40});
-const adapt={r6,r7};
+// A1 takes only its first price from the morning. Its places count from the average price of the first buy, so before that buy
+// they are a preview from the price of the plan. The numbers are those of tools/swing_live_a1.py.
+function a1(p) {
+  const rules=readFileSync(new URL('../../tools/swing_live_a1.py',import.meta.url),'utf8');
+  const numbers=name=>new RegExp('^'+name+' = \\(?([\\d, ]+)','m').exec(rules)[1].split(',').map(Number);
+  const [first]=numbers('FIRST'), [gain]=numbers('GAIN'), places=numbers('PLACES'), base=p.stages[0].price;
+  return {...p,anchor:base,total:100,targets:[],stop:null,stopFrom:null,hold:null,exitAt:null,a1:{gain},stages:[{stage:1,level:0,weight:first,price:base},
+    ...places.map((down,i)=>({stage:i+2,level:down,weight:(100-first)/places.length,price:researchLimit(base*(1-down/100))}))]};
+}
+// R10 finds its first price on the lines of the chart when the session begins, so before that there is no price to show. The later
+// places are a preview without lines. The numbers are those of tools/swing_live_r10.py.
+function r10(p,first) {
+  const rules=readFileSync(new URL('../../tools/swing_live_r10.py',import.meta.url),'utf8');
+  const line=name=>new RegExp('^'+name+' = (.+?) *(#|$)','m').exec(rules)[1], numbers=text=>text.match(/\d+/g).map(Number);
+  const parts=numbers(line('PARTS')), flat=numbers(line('SALES')), step=numbers(/^NEAR, FAR, STEP = ([\d, ]+)/m.exec(rules)[1])[2];
+  const sales=flat.filter((_,i)=>i%2===0).map((gain,i)=>[gain,flat[2*i+1]]), prices=[];
+  if(first?.price) for(const _ of parts) prices.push(prices.length?researchLimit(prices.at(-1)*(1-step/100)):first.price);
+  return {...p,anchor:first?.price??null,total:100,targets:[],stop:null,stopFrom:null,hold:null,exitAt:null,a1:{policy:'r10',gain:sales[0][0],sales,by:first?.by??null,...(first?.held?{held:true}:{})},
+    stages:prices.map((price,i)=>({stage:i+1,level:Math.round(1000*(1-price/prices[0]))/10,weight:parts[i],price}))};
+}
+const adapt={r6,r7,a1,r10};
 function money(plan) {
   try {
     const rules=readFileSync(new URL('../../tools/swing_live_r7.py',import.meta.url),'utf8');
@@ -45,10 +65,23 @@ function money(plan) {
   } catch { return null; }
 }
 export const bookOf=policy=>policy in adapt?'r5':policy;
-export function planOf(policy,plan) {
+// `first` is what the executor says about the first buy of today. Only R10 needs it.
+export function planOf(policy,plan,first=null) {
   if(!(policy in adapt) || plan.state!=='ok') return plan;
-  const own=policy==='r7'?money(plan):plan;
-  return own?adapt[policy](own):{state:'invalid'};
+  try {
+    const own=policy==='r7'?money(plan):plan;
+    return own?adapt[policy](own,first):{state:'invalid'};
+  } catch { return {state:'invalid'}; }
+}
+
+// The places of shares bought under A1 or R10, as the executor counts them. The deeper ones appear once they are open.
+export function fixedPlan({a1:v,stage}) {
+  if(v.policy==='r10') return !v.p1 || !v.places.length || !v.sales.length || v.places.some(x=>!x.stage || !x.price)?{state:'invalid'}:
+    {state:'ok',anchor:v.p1,total:100,targets:[],stop:null,stopFrom:null,hold:null,exitAt:null,a1:v,
+      stages:v.places.map(x=>({stage:x.stage,level:x.down,weight:null,price:x.price,money:x.money}))};
+  if(!v.p1 || !v.places.length || v.places.some(x=>!x.stage || !x.price || x.down===null)) return {state:'invalid'};
+  return {state:'ok',anchor:v.p1,total:100,targets:[],stop:null,stopFrom:null,hold:null,exitAt:null,a1:v,stages:[{stage:1,level:0,weight:null,price:v.p1},
+    ...v.places.filter(x=>x.stage<=6 || x.stage<=stage || x.money!==null).map(x=>({stage:x.stage,level:x.down,weight:null,price:x.price,money:x.money}))]};
 }
 
 function opinion(v,text) {
