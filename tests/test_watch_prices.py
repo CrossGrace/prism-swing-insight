@@ -264,6 +264,27 @@ def test_chart_import_rejects_gaps_and_skips_current(store, monkeypatch):
     assert not sync.recent(source, D, store.clock())
 
 
+def test_chart_import_takes_a_day_with_a_quiet_minute_on_the_next_date(store, monkeypatch):
+    """An interruption stops trading for two minutes, so one minute never comes."""
+    from tools import swing_archive_sync as sync
+    values = [(D, [t]+[100]*5) for t in w.labels(store.cal.session(D), T)]
+    quiet = [v for v in values if v[1][0] != '115500']
+    assert len(quiet) == len(values)-1
+    w.append(store, OCI, '1m', quiet, T)
+    source = type('Source', (), dict(config=store.config, lane='archive', cal=store.cal))
+    prices = w.prices
+    monkeypatch.setattr(w, 'prices', lambda _, *args: prices(store, *args))
+    at = store.clock()
+    assert sync.recent(source, '2026-12-17', at) == []
+    later = '2026-12-19T00:00:00.000000+00:00'
+    monkeypatch.setattr(w, 'prices', lambda _, ticker, interval, later: prices(store, ticker, interval, at))
+    assert sync.recent(source, '2026-12-17', later) == [[D, [v for _, v in quiet]]]
+    # Without the last minute the day has not ended, whatever the date is.
+    monkeypatch.setattr(w, 'prices', lambda _, ticker, interval, later: prices(store, ticker, interval, at)[:-1])
+    with pytest.raises(ValueError):
+        sync.recent(source, '2026-12-17', later)
+
+
 def test_new_issuer_registered_once_replayed_and_refreshed_without_paid_data(tmp_path,monkeypatch):
     from datetime import date,timedelta
     import sys
