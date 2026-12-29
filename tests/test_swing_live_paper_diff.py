@@ -343,7 +343,10 @@ def test_a_day_without_orders_is_neither_all_nor_nothing(root):
     assert share(root)['otherOrders'] is None
 
 
-def test_a_day_of_a1_is_not_compared(root):
+@pytest.mark.parametrize('policy', ['a1', 'r10'])
+def test_a_day_of_a1_or_r10_is_not_compared(root, policy):
     book(root)
-    result = paper_diff(root/'live'/DAY, ledger(root, [dict(session(), policy='a1'), *END]), root/'paper')
-    assert result['state'] == 'OTHER_POLICY' and 'A1' in result['summary']
+    result = paper_diff(root/'live'/DAY, ledger(root, [dict(session(), policy=policy), *END]), root/'paper')
+    assert result['state'] == 'OTHER_POLICY' and policy.upper() in result['summary']
+    held = dict(session(), position=dict(r5=dict(policy=policy)))        # its shares under another approval
+    assert policy.upper() in paper_diff(root/'live'/DAY, ledger(root, [held, *END]), root/'paper')['summary']

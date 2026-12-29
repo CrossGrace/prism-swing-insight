@@ -9,16 +9,16 @@ from tools.pointb_local import save
 from tools.swing_live_ledger import control
 from tools.swing_live_policy import R4, REPO, Config
 from tools.swing_live_r6 import R5, R6, R7, SIXTH
-from tools.swing_live_a1 import HOLD, MORNING, ON_TOTAL, A1
+from tools.swing_live_a1 import HOLD, KEEP, MORNING, ON_TOTAL, A1, R10
 from tools.swing_live_symbols import NAMES, config, main_root, ticker_of
 
 OCI = Config.ticker
 # One approval file per policy. Approving one leaves the others as they are.
 STANDING = {R4: 'standing.json', R5: 'standing-r5.json', R6: 'standing-r6.json', R7: 'standing-r7.json',
-            A1: 'standing-a1.json'}
+            A1: 'standing-a1.json', R10: 'standing-r10.json'}
 FUNDING = 'min(cash,available,noMargin,nextCash,settlement)+OCI_mark;daily_freeze;shrink_only_v1'
 FUNDING_OTHER = 'min(cash,available,noMargin,nextCash,settlement)+live_marks;daily_freeze;shrink_only_v1'
-SHARES = range(10, 101, 5)       # percent of the account that an approval of R5 to R7 and A1 may use
+SHARES = range(10, 101, 5)       # percent of the account that an approval of R5 to R7, A1 and R10 may use
 
 
 def killed(root):
@@ -41,8 +41,10 @@ def sources(ticker, policy):
         files += ('tools/swing_live_r6.py',)
     if policy == R7:
         files += ('tools/swing_live_r7.py',)
-    if policy == A1:
+    if policy in KEEP:
         files += ('tools/swing_live_a1.py',)
+    if policy == R10:
+        files += ('tools/swing_live_r10.py',)
     if ticker != OCI:
         files += ('tools/swing_morning.py',)      # without its morning session no other stock can be approved
     return files
@@ -57,7 +59,7 @@ def rules(cfg, share=100):
     return dict(ticker=cfg.ticker, policy=cfg.policy, funding=FUNDING if cfg.ticker == OCI else FUNDING_OTHER, dayLoss=cfg.day_loss_pct,
                 totalLoss=cfg.total_loss_pct, noBuyDates=list(cfg.no_buy_dates), emergency=cfg.emergency_stop_pct,
                 revision=digest([digest((REPO/name).read_text()) for name in sources(cfg.ticker, cfg.policy)]),
-                **(dict(onTotal=ON_TOTAL) if cfg.policy == A1 else {}), **({} if share == 100 else dict(share=share)))
+                **(dict(onTotal=ON_TOTAL) if cfg.policy in KEEP else {}), **({} if share == 100 else dict(share=share)))
 
 
 def share_of(record):
@@ -136,11 +138,12 @@ def standing(cfg, now):
 
 
 def sold_by_limit(cfg):
-    """What the total loss limit does to the shares once A1 takes part, for the user. None without A1: all are sold."""
+    """What the total loss limit does to the shares once A1 or R10 takes part, for the user. None without them: all are sold."""
     root = main_root(cfg.root)
-    if ON_TOTAL != HOLD or cfg.policy != A1 and not any(os.path.lexists(config(t, root).root/STANDING[A1]) for t in NAMES):
+    kept = [p.upper() for p in KEEP if cfg.policy == p or any(os.path.lexists(config(t, root).root/STANDING[p]) for t in NAMES)]
+    if ON_TOTAL != HOLD or not kept:
         return None
-    return 'R4~R7로 산 주식은 모두 팝니다. A1으로 산 주식은 팔지 않고 그대로 들고 있습니다.'
+    return f"R4~R7로 산 주식은 모두 팝니다. {'과 '.join(kept)}으로 산 주식은 팔지 않고 그대로 들고 있습니다."
 
 
 def interactive():
@@ -228,6 +231,30 @@ def approve(cfg, account, clock, again, ask=input, share=100, *, frozen, starts,
         print('다른 방식으로 산 주식은 팔지 않고 이어받아 그 방식의 규칙으로 끝냅니다. 새로 사는 것부터 A1 규칙을 씁니다.')
         print('A1으로 산 주식은 나중에 다른 방식을 승인하셔도 A1 규칙으로 들고 갑니다.')
         print('수익이 입증되지 않은 방식이며 실전에서 처음 시험합니다. 나중에 승인한 방식만 신규 매수합니다. 지금 승인하면 A1이 매매합니다.')
+    if cfg.policy == R10:
+        from tools.swing_live_a1 import LATE_DAY
+        from tools.swing_live_r10 import DEPOSIT, PARTS, SALES, STEP
+        print('손절이 없습니다. 계좌가 -30%, 반 토막이 날 수 있습니다. 가격이 돌아오지 않으면 몇 달이나 몇 년을 들고 있을 수 있습니다.')
+        print('전쟁 같은 일이 나도 프로그램이 스스로 팔지 않습니다. 휴대폰 알림만 갑니다. 파는 것은 직접 하셔야 합니다.')
+        print(SUMMARY[0].partition(' 답이 하나라도')[0], '답이 하나라도 없거나 AI가 사지 말라고 하면 그날은 첫 매수를 하지 않습니다.')
+        print(f'1. 첫 매수는 이 종목 기준 금액의 {PARTS[0]}%입니다. 가격은 장 시작 전에 차트의 선 아홉 개(이동평균 셋, 가격 분포로 그은 선 셋, 일목균형표 셋)로 정합니다. '
+              '세 갈래가 겹치는 가장 높은 자리, 없으면 두 갈래가 겹치는 자리, 그것도 없으면 AI가 정한 첫 가격입니다. '
+              f'그 가격에 주문을 냈지만 {LATE_DAY-1}일 동안 하나도 사지 못하면, {LATE_DAY}일째에는 가격이 올라 있어도 장이 끝나기 직전(보통 15:15부터)의 가격에 삽니다. AI가 쉬라고 한 날과 주문이 나가지 않은 날은 세지 않습니다.')
+        print(f'2. 다음 거래일부터 내려갈수록 더 많이 삽니다. 1차부터 {len(PARTS)}차까지 첫 매수를 정한 날의 기준 금액의 {", ".join(map(str, PARTS))}%이고, {len(PARTS)}차까지 사면 {sum(PARTS)}%입니다. '
+              '한 주 단위로 못 쓴 돈은 다음 자리로 넘어갑니다. '
+              f'가격은 마지막으로 산 가격보다 4~10% 낮은 곳의 선이고, 선이 없으면 {STEP}% 낮은 가격입니다. 아침마다 다시 정합니다.')
+        print(f'3. {len(PARTS)}차까지 산 뒤에도 이 종목의 현금이 남아 있으면(예: 입금하신 뒤) 같은 방법으로 {DEPOSIT}번 더 삽니다. 그 아래로는 사지 않고 들고 있습니다.'
+              +(' 종목별 몫은 산 금액으로 셉니다. 가격이 내려도 다른 종목의 돈을 가져오지 않습니다.' if several or share != 100 else ''))
+        print('4. 추가 매수는 AI 답이 없는 날에도 합니다. AI가 그날 사지 말라고 하면 쉽니다. 전 거래일 가격의 70%보다 낮은 자리는 그날 주문하지 않습니다.')
+        print('5. 비용을 넣은 평균 단가보다 '+', '.join(f'{gain}% 오르면 '+('남은 것을 모두' if parts == 1 else f'가진 것의 1/{parts}을') for gain, parts in SALES)
+              +' 팝니다. 산 날에도 팝니다. 일부를 판 뒤에도 가격이 내리면 남은 자리에서 다시 사고, 다시 사면 첫 가격부터 새로 셉니다. 그 밖에는 스스로 팔지 않습니다. 손절, 비상 손절, 보유 기한을 쓰지 않습니다.')
+        print(f'6. 계좌의 누적 손실이 {cfg.total_loss_pct}%에 닿으면 '+(
+              'R10으로 산 주식은 팔지 않고 새 매수만 멈춘 뒤 휴대폰으로 알립니다. 다시 승인하시면 그날의 계좌 금액이 새 기준이 되고 남은 자리를 이어서 삽니다.'
+              if ON_TOTAL == HOLD else '모두 팝니다.')+f' 하루 {cfg.day_loss_pct}%를 잃으면 그날은 더 사지 않습니다.')
+        print('7. 액면분할이나 권리락으로 가격 기준이 크게 바뀌거나 그런지 확인할 자료가 없으면 그 주식은 더 사지도, 스스로 팔지도 않고 알립니다. 그 뒤는 증권사 앱에서 직접 하셔야 합니다.')
+        print('다른 방식으로 산 주식은 팔지 않고 이어받아 그 방식의 규칙으로 끝냅니다. 새로 사는 것부터 R10 규칙을 씁니다.')
+        print('R10으로 산 주식은 나중에 다른 방식을 승인하셔도 R10 규칙으로 들고 갑니다.')
+        print('수익이 입증되지 않은 방식이며 실전에서 처음 시험합니다. 나중에 승인한 방식만 신규 매수합니다. 지금 승인하면 R10이 매매합니다.')
     if several:
         limited = sold_by_limit(cfg)
         print('누적 손실 한도는 모든 실전 종목의 손익을 합쳐서 셉니다. 닿으면 '+(

@@ -364,7 +364,7 @@ def test_days_of_another_way_do_not_count_and_its_shares_start_anew(account):
     assert morning(account, session(6), 182600, approve='a1').waited() == 0
 
 
-WAYS = ('a1',)
+WAYS = ('a1', 'r10')
 
 
 @pytest.mark.parametrize('way', WAYS)

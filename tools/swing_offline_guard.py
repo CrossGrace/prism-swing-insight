@@ -192,7 +192,7 @@ def snapshot(root, main=True):
         require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
                 and not info.st_mode & 0o077, 'STANDING_PERMISSIONS')
         approval = file_digest(standing)
-    rows = [(name, file_digest(root / f'{name}.json')) for name in ('standing-r5', 'standing-r6', 'standing-r7', 'standing-a1')
+    rows = [(name, file_digest(root / f'{name}.json')) for name in ('standing-r5', 'standing-r6', 'standing-r7', 'standing-a1', 'standing-r10')
             if os.path.lexists(root / f'{name}.json')]
     for child in sorted(root.iterdir()):
         if DAY.fullmatch(child.name):
@@ -432,7 +432,7 @@ def carried_position(root, record, exposure, policy, clock):
     from tools.swing_live_ledger import LIVE, Ledger
     from tools.swing_live_a1 import book as book_of
 
-    book = book_of(LIVE, policy)       # R6, R7 and A1 continue a position of R5
+    book = book_of(LIVE, policy)       # R6, R7, A1 and R10 continue a position of R5
     require(record['mode'] == LIVE and book_of(LIVE, record['policy']) == book and exposure == [book], 'UNMATCHED_HOLDING')
     ledger = Ledger(root / record['date'], book, clock)
     state = ledger.state

@@ -136,7 +136,7 @@ class Group:
         return prior if session['date'] == self.clock().date().isoformat() else None
 
     def doubtful(self, ticker, s, feed):
-        """Whether a split of today may hide in the price of A1 shares: no base price yet, or one its executor has not judged."""
+        """Whether a split of today may hide in the price of shares of A1 or R10: no base price yet, or one its executor has not judged."""
         today, close = self.clock().date().isoformat(), s.session['priorClose']
         if not holds(s.position) or rebased(s) or s.position['entry'] == today:
             return False
@@ -156,12 +156,12 @@ class Group:
         if base in self.reached or any('TOTAL' in s.hits for s in states.values()):
             return True
         feed = control(cfg.feed)
-        # Shares of A1 that were kept when this base was made count from their value of that moment, whatever base they have.
+        # Shares of A1 or R10 that were kept when this base was made count from their value of that moment, whatever base they have.
         beside = {ticker: since for s in states.values() for ticker, since in s.session.get('beside', {}).items()}
         states.update({ticker: known.get(ticker) for ticker in beside})
         if None in (*beside.values(), *states.values()) or any(self.doubtful(ticker, s, feed) for ticker, s in states.items()):
             return None
-        # After a split nobody knows what the shares of A1 are worth. They count with the last price before it.
+        # After a split nobody knows what the shares of A1 or R10 are worth. They count with the last price before it.
         prices = {ticker: s.frozen if rebased(s) else self.price(ticker, s.session, feed) for ticker, s in states.items() if s.position}
         if None in prices.values():
             return None

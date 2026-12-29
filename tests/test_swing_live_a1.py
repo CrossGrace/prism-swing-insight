@@ -17,12 +17,11 @@ def position(stage=1, qty=50, amount=5_000_000, **more):
 # The pure rules
 
 def test_the_first_buy_is_half_of_the_amount_at_the_first_price():
-    plan = dict(policy='a1', levels=[2])
-    assert a1.first_buy(plan, 100000, 10_000_000, 10_000_000, 1) == [dict(stage=1, limit=98000, qty=51)]
-    assert a1.first_buy(plan, 100000, 10_000_000, 1_000_000, 1)[0]['qty'] == 10        # never more than the cash
-    assert a1.first_buy(plan, 100000, 10_000_000, 10_000_000, 1.03)[0]['qty'] == 49    # the costs are in it
-    assert a1.first_buy(plan, 100000, 190_000, 190_000, 1) == []
-    assert a1.first_buy(dict(plan, levels=[31]), 100000, 10_000_000, 10_000_000, 1) == []
+    assert a1.first_buy(98000, 100000, 10_000_000, 10_000_000, 1) == [dict(stage=1, limit=98000, qty=51)]
+    assert a1.first_buy(98000, 100000, 10_000_000, 1_000_000, 1)[0]['qty'] == 10        # never more than the cash
+    assert a1.first_buy(98000, 100000, 10_000_000, 10_000_000, 1.03)[0]['qty'] == 49    # the costs are in it
+    assert a1.first_buy(98000, 100000, 190_000, 190_000, 1) == []
+    assert a1.first_buy(69000, 100000, 10_000_000, 10_000_000, 1) == []
 
 
 def test_five_places_below_p1_with_ten_percent_each():
