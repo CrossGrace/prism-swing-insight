@@ -95,12 +95,15 @@ def test_a_short_history():
     # A is 10,000, so lines within 5,000 are one place
     (dict(ma20=95000, fan=93000, base=90000), 95000, 'THREE'),
     (dict(ma20=95000, fan=93000, base=89900), 95000, 'TWO'),                    # the third is too far below
-    (dict(ma20=98000, ma60=97000, base=89900, fan=88000), 89900, 'TWO'),        # two averages are one kind
-    (dict(ma20=99000, fan=98000, base=80000, ma60=79000, channel60=78000), 80000, 'THREE'),      # three goes before two
+    (dict(ma20=98000, ma60=97000, base=91000, fan=90500), 91000, 'TWO'),        # two averages are one kind
+    (dict(ma20=99000, fan=98000, base=92000, ma60=91500, channel60=91000), 92000, 'THREE'),      # three goes before two
     (dict(ma20=100000, fan=99000, base=98000), 99000, 'TWO'),                   # not below the last close
     (dict(ma20=95000), 98000, 'AI'), ({}, 98000, 'AI'),
-    (dict(ma20=69900, fan=69800, base=69000), 98000, 'AI'),                     # below 0.7
-    (dict(ma20=69900, fan=69800, base=69000, ma60=80000, channel60=79000), 80000, 'TWO'),
+    # A place more than 10% down is no price for today
+    (dict(ma20=94000, fan=93000, base=82000, ma60=81000, channel60=80000), 94000, 'TWO'),
+    (dict(ma20=88000, fan=87000, base=82000, ma60=81000, channel60=80000), 98000, 'AI'),
+    (dict(ma20=90000, fan=89000, base=88000), 90000, 'THREE'), (dict(ma20=90000, fan=89000), 90000, 'TWO'),
+    (dict(ma20=89999, fan=89000, base=88000), 98000, 'AI'),
     (dict(ma20=94987, fan=93000, base=91000), 94900, 'THREE')])
 def test_where_the_first_buy_goes(values, price, by):
     assert r10.first(2, 100000, lines(**values)) == (price, by)

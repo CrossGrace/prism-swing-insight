@@ -233,12 +233,13 @@ def approve(cfg, account, clock, again, ask=input, share=100, *, frozen, starts,
         print('수익이 입증되지 않은 방식이며 실전에서 처음 시험합니다. 나중에 승인한 방식만 신규 매수합니다. 지금 승인하면 A1이 매매합니다.')
     if cfg.policy == R10:
         from tools.swing_live_a1 import LATE_DAY
-        from tools.swing_live_r10 import DEPOSIT, PARTS, SALES, STEP
+        from tools.swing_live_r10 import DEPOSIT, PARTS, REACH, SALES, STEP
         print('손절이 없습니다. 계좌가 -30%, 반 토막이 날 수 있습니다. 가격이 돌아오지 않으면 몇 달이나 몇 년을 들고 있을 수 있습니다.')
         print('전쟁 같은 일이 나도 프로그램이 스스로 팔지 않습니다. 휴대폰 알림만 갑니다. 파는 것은 직접 하셔야 합니다.')
         print(SUMMARY[0].partition(' 답이 하나라도')[0], '답이 하나라도 없거나 AI가 사지 말라고 하면 그날은 첫 매수를 하지 않습니다.')
         print(f'1. 첫 매수는 이 종목 기준 금액의 {PARTS[0]}%입니다. 가격은 장 시작 전에 차트의 선 아홉 개(이동평균 셋, 가격 분포로 그은 선 셋, 일목균형표 셋)로 정합니다. '
               '세 갈래가 겹치는 가장 높은 자리, 없으면 두 갈래가 겹치는 자리, 그것도 없으면 AI가 정한 첫 가격입니다. '
+              f'전 거래일 가격보다 {REACH}% 넘게 아래인 자리는 그날 닿기 어려워 쓰지 않습니다. '
               f'그 가격에 주문을 냈지만 {LATE_DAY-1}일 동안 하나도 사지 못하면, {LATE_DAY}일째에는 가격이 올라 있어도 장이 끝나기 직전(보통 15:15부터)의 가격에 삽니다. AI가 쉬라고 한 날과 주문이 나가지 않은 날은 세지 않습니다.')
         print(f'2. 다음 거래일부터 내려갈수록 더 많이 삽니다. 1차부터 {len(PARTS)}차까지 첫 매수를 정한 날의 기준 금액의 {", ".join(map(str, PARTS))}%이고, {len(PARTS)}차까지 사면 {sum(PARTS)}%입니다. '
               '한 주 단위로 못 쓴 돈은 다음 자리로 넘어갑니다. '

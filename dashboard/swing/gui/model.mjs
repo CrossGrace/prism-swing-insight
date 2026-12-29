@@ -628,7 +628,7 @@ export function liveView(run,now,total=null) {
 
 // When R10 sells which part, and where its first price comes from.
 export const saleText=sales=>sales.map(([gain,parts])=>'+'+gain+'%에 '+(parts===1?'나머지 모두':'가진 것의 1/'+parts)).join(', ');
-export const firstPrice={THREE:'평균·분포·일목 세 갈래가 겹치는 자리입니다.',TWO:'평균·분포·일목 가운데 두 갈래가 겹치는 자리입니다.',AI:'겹치는 자리가 없어 AI의 첫 가격을 씁니다.'};
+export const firstPrice={THREE:'평균·분포·일목 세 갈래가 겹치는 자리입니다.',TWO:'평균·분포·일목 가운데 두 갈래가 겹치는 자리입니다.',AI:'가까운 곳에 겹치는 자리가 없어 AI의 첫 가격을 씁니다.'};
 export const beforeFirst='첫 가격은 08:51에 정해집니다.';
 const several=total=>({2:'두',3:'세'})[total.tickers.length]+' 종목';
 function sharedLimit({complete,sum,limit,...total},label) {

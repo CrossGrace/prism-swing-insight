@@ -70,7 +70,8 @@ def test_the_first_buy_is_a_tenth_at_the_place_of_three_kinds_of_lines(account, 
     assert not ex.s.open() and not sales(ex) and ex.levels(ex.s)['stop'] is None
 
 
-@pytest.mark.parametrize('lines,price,by', [(dict(ma20=175000, fan=174000), 175000, 'TWO'), (dict(ma20=175000), FIRST, 'AI'), ({}, FIRST, 'AI')])
+@pytest.mark.parametrize('lines,price,by', [(dict(ma20=175000, fan=174000), 175000, 'TWO'), (dict(ma20=175000), FIRST, 'AI'), ({}, FIRST, 'AI'),
+                                            (dict(ma20=150000, fan=149500, base=149000), FIRST, 'AI')])      # too deep for a day
 def test_fewer_lines(account, chart, lines, price, by):
     chart.update(lines)
     ex = morning(account, approve='r10')
@@ -310,7 +311,7 @@ def test_the_approval(account, capsys, monkeypatch):
     monkeypatch.setattr(sys.stdout, 'isatty', lambda: True)
     morning(account, approve='r10')
     shown = capsys.readouterr().out
-    for said in ('손절이 없습니다.', '반 토막이 날 수 있습니다', '몇 년을 들고', '3일째에는 가격이 올라 있어도', '기준 금액의 10%입니다', '7차까지 사면 100%입니다',
+    for said in ('손절이 없습니다.', '반 토막이 날 수 있습니다', '몇 년을 들고', '3일째에는 가격이 올라 있어도', '기준 금액의 10%입니다', '10% 넘게 아래인 자리는 그날 닿기 어려워 쓰지 않습니다', '7차까지 사면 100%입니다',
                  '10% 오르면 가진 것의 1/3을, 20% 오르면 가진 것의 1/2을, 30% 오르면 남은 것을 모두 팝니다', '전쟁 같은 일이 나도', '휴대폰 알림만',
                  'R10으로 산 주식은 팔지 않고 새 매수만 멈춘 뒤', '수익이 입증되지 않은 방식'):
         assert said in shown, said

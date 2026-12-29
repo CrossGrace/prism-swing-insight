@@ -4,7 +4,7 @@
    and three of the Ichimoku chart. The session record keeps them. A line whose window holds a sealed or an unknown day
    does not exist.
 2. The first buy is at the highest price below the last close where all three kinds of lines meet, else where two meet,
-   else at the first price of the morning plan. The third day in vain buys near the close, as in A1.
+   else at the first price of the morning plan. A place more than REACH percent down does not count. The third day in vain buys near the close, as in A1.
 3. The money grows by PARTS percent of the amount of the day of the first buy. What a place could not spend, because
    shares are whole, goes to the next one. Every place is a line 4 to 10% below the last buy, else 7% below it.
 4. After the seventh place cash that is still there goes evenly to the DEPOSIT places below, found in the same way.
@@ -26,6 +26,7 @@ PARTS = (10, 11, 12, 14, 16, 18, 19)    # percent of the amount, stages 1 to 7
 DEPOSIT = 3                             # stages 8 to 10
 SALES = ((10, 3), (20, 2), (30, 1))     # percent above the average with costs: one third, half of the rest, the rest
 APART = 3                               # percent between the official last close and the price at 15:19 before it
+REACH = 10                              # percent below the last close. A deeper place is no price for today
 CLOSER = .5                             # lines this many average daily ranges apart are one place
 NEAR, FAR, STEP = 96, 90, 7             # the next place in percent of the last buy, and the fall to it without a line
 # name: (kind, first and last session of its window, counted back from today)
@@ -127,16 +128,24 @@ def lines(ticker, day, at, prior):
 
 # The buys
 
+def meetings(prior, lines):
+    """The highest price below the last close where three kinds of lines meet, then where two do, at any depth."""
+    if not lines or not lines['width']:
+        return []
+    near = CLOSER*lines['width']*prior/100
+    have = [(v, LINES[name][0]) for name, v in lines['values'].items() if v]
+    out = [(max((x for x, _ in have if x < prior and len({kind for v, kind in have if x-near <= v <= x}) >= kinds), default=0), by)
+           for kinds, by in ((3, 'THREE'), (2, 'TWO'))]
+    return [(limit(x), by) for x, by in out if x]
+
+
+def reached(price, prior):
+    return 100*price >= (100-REACH)*prior
+
+
 def first(level, prior, lines):
     """The price of the first buy and why. `level` is the first dip of the morning plan in percent."""
-    if lines and lines['width']:
-        near = CLOSER*lines['width']*prior/100
-        have = [(v, LINES[name][0]) for name, v in lines['values'].items() if v]
-        for kinds, by in ((3, 'THREE'), (2, 'TWO')):
-            x = max((x for x, _ in have if x < prior and len({kind for v, kind in have if x-near <= v <= x}) >= kinds), default=0)
-            if limit(x) >= prior*LOWEST:
-                return limit(x), by
-    return limit(prior*(1-level/100)), 'AI'
+    return next((m for m in meetings(prior, lines) if reached(m[0], prior)), (limit(prior*(1-level/100)), 'AI'))
 
 
 def decision(cfg, at, session):
@@ -246,6 +255,9 @@ def main(argv=None):
         v = have['values'][name]
         print(f'  {KOREAN[name]}: '+(f'{v:,.1f}원' if v else '없음 ('+KOREAN[have['why'][name]]+')'))
     print('  하루 폭 A: '+(f"{have['width']*prior/100:,.1f}원 ({have['width']:.2f}%)" if have['width'] else '모름'))
+    for price, by in meetings(prior, have):
+        if not reached(price, prior):
+            print(f'너무 먼 자리: {price:,}원 ({KOREAN[by]}). 전 거래일보다 {100*(1-price/prior):.1f}% 아래라 쓰지 않습니다. {REACH}%까지만 씁니다.')
     price, by = first(plan['levels'][0] if plan else 0, prior, have)
     print('첫 가격: '+('AI의 첫 가격을 씁니다. '+trouble if by == 'AI' and not plan else f'{price:,}원 ({KOREAN[by]})'))
     if plan and plan['status'] != 'ALLOW':
