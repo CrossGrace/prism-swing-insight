@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import os
 import signal
@@ -30,7 +30,7 @@ def send(target, raw, now=None):
     try:
         tr, rows = p.records(raw)
     except p.Malformed as exc:
-        return target.malformed(exc.tr)
+        return target.malformed(exc.tr, now)
     for row in rows:
         target.apply(tr, row, now)
 
@@ -329,3 +329,200 @@ def test_the_auction_fields_are_kept_as_sent_or_unknown(sent, kept):
     assert oci(target)['vi'] is None        # An unread phase is still not "no VI".
     target.disconnect()
     assert oci(target)['auction'] is None
+
+
+# A status frame that could not be read
+
+BAD = '0|H0STMKO0|001|010060^Y'
+SHORT = ['010060', 'N', '', '', '', '', '', '00', 'N', 'N']       # the 10 columns of the older official sample
+
+
+def clock(second, start='11:54:17'):
+    return at(start)+timedelta(seconds=second)
+
+
+class Tape:
+    """Two symbols on one connection. Every frame has the exchange time of its second."""
+    def __init__(self):
+        self.feed, self.total = feed(OCI, SAMSUNG, now=clock(-60)), 1000
+
+    def book(self, second, code=OCI, phase='0', late=0):
+        send(self.feed, frame('H0STASP0', dict(MKSC_SHRN_ISCD=code, HOUR_CLS_CODE=phase,
+                                               BSOP_HOUR=clock(second-late).strftime('%H%M%S'))), clock(second))
+
+    def trade(self, second, code=OCI, halted='N', late=0):
+        self.total += 1
+        send(self.feed, frame('H0STCNT0', dict(MKSC_SHRN_ISCD=code, TRHT_YN=halted, ACML_VOL=str(self.total),
+                                               STCK_CNTG_HOUR=clock(second-late).strftime('%H%M%S'))), clock(second))
+
+    def status(self, second, raw=BAD, **values):
+        send(self.feed, frame('H0STMKO0', values) if values else raw, clock(second))
+
+    def both(self, second, code=OCI):
+        self.book(second, code)
+        self.trade(second, code)
+
+    def state(self, second, code=OCI):
+        row = self.feed.snapshot(clock(second))['symbols'][code]
+        return row['vi'], row['halted']
+
+
+UNKNOWN, CLEAR = (None, None), (False, False)
+
+
+def test_the_interruption_of_20261229_clears_each_symbol_by_itself():
+    tape, clear, unclear = Tape(), {}, {}
+    for second in range(-5, 260):
+        interrupted = 0 <= second < 132
+        tape.both(second, SAMSUNG)
+        if interrupted:
+            tape.book(second, phase='CB'[second % 2])
+        else:
+            tape.both(second)
+        if second == 0:
+            tape.status(second)
+        for code in (OCI, SAMSUNG):
+            if tape.state(second, code) == CLEAR:
+                clear.setdefault(code, []).append(second)
+        unclear[second] = tape.feed.snapshot(clock(second)).get('unclear')
+        if interrupted:
+            assert tape.state(second)[0] is not False and tape.state(second)[1] is None
+    assert clear[SAMSUNG] == [*range(-5, 0), *range(60, 260)]
+    assert clear[OCI] == [*range(-5, 0), *range(191, 260)]      # 60 s after the last frame of the interruption, at +131 s
+    assert unclear[59][SAMSUNG] == dict.fromkeys(('unknown', 'blocked'), s.iso(clock(0)))
+    assert unclear[190] == {OCI: dict.fromkeys(('unknown', 'blocked'), s.iso(clock(0)))} and unclear[191] is None
+
+
+def test_both_witnesses_are_needed_and_none_may_be_early_or_late():
+    tape = Tape()
+    tape.both(-1)
+    tape.status(0)
+    tape.both(59)
+    assert tape.state(59) == UNKNOWN
+    tape.book(70)
+    assert tape.state(70) == UNKNOWN            # no trade: a halt of trading looks the same
+    tape.trade(71, late=12)                     # arrives now, but was made before
+    assert tape.state(71) == UNKNOWN
+    tape.trade(90, late=16)                     # too old to count as current
+    assert tape.state(90) == UNKNOWN
+    tape.trade(91)
+    assert tape.state(91) == CLEAR
+    other = Tape()
+    other.status(0)
+    other.trade(61)
+    assert other.state(500) == UNKNOWN          # no book
+    other.book(501)
+    assert other.state(501) == CLEAR
+
+
+@pytest.mark.parametrize('disturb', [
+    lambda t: t.status(50), lambda t: t.book(50, phase='C'), lambda t: t.book(50, phase='B'), lambda t: t.book(50, phase=''),
+    lambda t: t.book(50, phase='C', late=30), lambda t: t.trade(50, halted='Y'), lambda t: t.trade(50, halted='')])
+def test_anything_abnormal_starts_the_waiting_again(disturb):
+    tape = Tape()
+    tape.status(0)
+    disturb(tape)
+    tape.both(109)
+    assert tape.state(109) != CLEAR
+    tape.both(110)
+    assert tape.state(110) == CLEAR
+
+
+def test_a_new_phase_takes_back_the_proof_of_the_other_source():
+    tape = Tape()
+    tape.status(0)
+    tape.trade(65)
+    tape.book(66, phase='C')
+    tape.book(70)
+    tape.book(130)
+    assert tape.state(130) == UNKNOWN
+    tape.trade(131)
+    assert tape.state(131) == CLEAR
+
+
+@pytest.mark.parametrize('said,left', [
+    (dict(VI_CLS_CODE='Y'), (True, False)), (dict(TRHT_YN='Y'), (False, True)), (dict(MKOP_CLS_CODE='174'), (False, True)),
+    (dict(MKOP_CLS_CODE='164'), (False, True))])
+def test_a_status_that_was_read_well_needs_three_minutes_of_normal_trading(said, left):
+    tape = Tape()
+    tape.status(0, **said)
+    tape.both(179)
+    assert tape.state(179) == left
+    tape.status(180)                            # a bad frame does not weaken it, and the waiting starts again
+    assert None in tape.state(180)
+    tape.both(240)                              # what was not read is over after one minute, the yes is not
+    assert tape.state(240) == left
+    tape.both(359)
+    assert tape.state(359) == left
+    tape.book(360)
+    assert tape.state(360) == left              # still no trade
+    tape.trade(361)
+    assert tape.state(361) == CLEAR
+    tape.status(362, **said)
+    tape.status(363, VI_CLS_CODE='N')
+    assert tape.state(363) == CLEAR and OCI not in tape.feed.doubt
+
+
+def test_an_interruption_whose_end_was_not_read_does_not_last_all_day():
+    tape = Tape()
+    tape.status(0, VI_CLS_CODE='Y')
+    for second in range(130):
+        tape.book(second, phase='CB'[second % 2])
+    tape.status(130)
+    for second in range(130, 310):
+        tape.both(second)
+        assert tape.state(second)[0] is True
+    tape.both(310)
+    assert tape.state(310) == CLEAR
+
+
+def test_an_unread_value_clears_like_a_bad_frame_and_a_good_status_at_once():
+    tape = Tape()
+    tape.both(0)
+    tape.status(0, VI_CLS_CODE='7', TRHT_YN='N')
+    assert tape.state(0) == (None, False)
+    tape.both(60)
+    assert tape.state(60) == CLEAR
+    tape.status(61)
+    tape.status(62, VI_CLS_CODE='N')
+    assert tape.state(62) == CLEAR and OCI not in tape.feed.doubt
+
+
+def test_a_new_connection_forgets_the_bad_frame_and_starts_the_clock_again():
+    tape = Tape()
+    tape.status(0)
+    tape.state(0)
+    tape.feed.disconnect()
+    assert 'unclear' not in tape.feed.snapshot(clock(5))
+    tape.feed.connect(clock(10))
+    assert tape.feed.snapshot(clock(10))['unclear'][OCI] == dict.fromkeys(('unknown', 'blocked'), s.iso(clock(10)))
+    assert tape.state(11) == UNKNOWN
+    tape.both(12)
+    assert tape.state(12) == CLEAR
+
+
+def test_an_interruption_that_was_read_is_blocked_but_not_unknown():
+    tape = Tape()
+    tape.both(0)
+    tape.status(1, VI_CLS_CODE='Y')
+    assert tape.feed.snapshot(clock(1))['unclear'][OCI] == dict(blocked=s.iso(clock(1)))
+
+
+def test_both_official_widths_are_read_and_a_shifted_column_never_looks_clear():
+    def after(*fields):
+        tape = Tape()
+        tape.both(0)
+        tape.status(1, '0|H0STMKO0|001|'+'^'.join(fields))
+        return tape.state(1)
+    long = [*SHORT, 'KRX']
+    assert after(*SHORT) == after(*long) == CLEAR
+    for row in (SHORT, long):
+        assert after(*row[:8], 'Y', *row[9:]) == (True, False)
+        assert after('010060', 'Y', *row[2:]) == (False, True)
+        interrupted = [*row[:8], 'Y', *row[9:]]
+        for missing in range(8):                # one column less before the VI flag
+            assert after(*interrupted[:missing], *interrupted[missing+1:]) != CLEAR
+        for extra in range(1, 9):               # one more, as from a "^" inside the reason text
+            assert after(*interrupted[:extra], 'x', *interrupted[extra:]) != CLEAR
+    assert after(*SHORT[:-1]) == UNKNOWN
+    assert after('N', *SHORT[1:]) == UNKNOWN    # not our symbol, so nobody knows whose status it is
