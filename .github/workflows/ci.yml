@@ -272,7 +272,7 @@ jobs:
         run: node --max-old-space-size=512 --test --test-concurrency=1 tests/local-service-fixture.test.mjs tests/local_service_persistence_recovery.test.mjs
 
       - name: Verify isolated read-only GUI
-        run: node --max-old-space-size=128 --test --test-concurrency=1 tests/gui-snapshot.test.mjs tests/gui-pages.test.mjs tests/gui-health.test.mjs tests/system-health.test.mjs tests/gui-display-fred.test.mjs tests/gui-mi-chart.test.mjs tests/gui-mi-reader.test.mjs tests/gui-chart-indicators.test.mjs tests/gui-company-filings.test.mjs tests/gui-symbol-days.test.mjs tests/gui-symbol-chart.test.mjs tests/gui-policy-lab.test.mjs tests/gui-policy-report.test.mjs tests/gui-policy-exams.test.mjs tests/gui-report-charts.test.mjs tests/gui-research-record.test.mjs tests/gui-pipelines.test.mjs tests/gui-selected-paper.test.mjs tests/gui-selected-history.test.mjs tests/gui-watch.test.mjs tests/gui-live-policy.test.mjs tests/gui-several-stocks.test.mjs tests/swing-stage-fixtures.test.mjs tests/pointb_session.test.mjs tests/point_b_precision.test.mjs tests/point_b_execution.test.mjs
+        run: node --max-old-space-size=128 --test --test-concurrency=1 tests/gui-snapshot.test.mjs tests/gui-pages.test.mjs tests/gui-health.test.mjs tests/system-health.test.mjs tests/gui-display-fred.test.mjs tests/gui-mi-chart.test.mjs tests/gui-mi-reader.test.mjs tests/gui-chart-indicators.test.mjs tests/gui-company-filings.test.mjs tests/gui-symbol-days.test.mjs tests/gui-symbol-chart.test.mjs tests/gui-policy-lab.test.mjs tests/gui-policy-report.test.mjs tests/gui-policy-exams.test.mjs tests/gui-report-charts.test.mjs tests/gui-research-record.test.mjs tests/gui-pipelines.test.mjs tests/gui-selected-paper.test.mjs tests/gui-selected-history.test.mjs tests/gui-watch.test.mjs tests/gui-live-policy.test.mjs tests/gui-several-stocks.test.mjs tests/gui-touch-chance.test.mjs tests/swing-stage-fixtures.test.mjs tests/pointb_session.test.mjs tests/point_b_precision.test.mjs tests/point_b_execution.test.mjs
 
       - name: Verify offline local market intake and release supervision
         run: node --max-old-space-size=256 --test --test-concurrency=1 tests/local-release-manager.test.mjs tests/local-market-intelligence-service.test.mjs tests/local-market-intelligence-worker.test.mjs tests/mi_snapshot.test.mjs
@@ -282,6 +282,13 @@ jobs:
 
       - name: Verify browser minute policy replay
         run: node --test tests/fast_trade_policy_lab.test.mjs tests/swing_v2_execution_stress.test.mjs tests/swing_forward_paper.test.mjs tests/swing_v3.test.mjs tests/swing_v3_providers.test.mjs tests/swing_v4.test.mjs tests/market_intelligence.test.mjs tests/agentic_decisions.test.mjs tests/agent_order_plans.test.mjs tests/agent_policy_reviews.test.mjs
+
+      - name: Verify saved decisions, monitoring and history pages
+        run: node --max-old-space-size=256 --test --test-concurrency=1 tests/agentic_contract.test.mjs tests/agentic_ui.test.mjs tests/kis-account.test.mjs tests/linked-paper.test.mjs tests/local-mi-schedule.test.mjs tests/local-midnight.test.mjs tests/local_agent_journal.test.mjs tests/paper-history.test.mjs tests/swing-monitor.test.mjs tests/watch_company.test.mjs
+
+      - name: Verify that a workflow runs every page test
+        run: |
+          for f in tests/*.test.mjs; do grep -qF "$f" .github/workflows/*.yml || { echo "No workflow runs $f"; exit 1; }; done
 
       - name: Verify PointA replay in mobile and desktop Chromium
         run: |

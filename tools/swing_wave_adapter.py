@@ -200,9 +200,11 @@ swing_new_timer={shlex.quote(new_timer or "")}
 swing_guard() {{
  (
   cd "$swing_guard_repo" || exit 1
+  changes=
+  if [[ -s "$R/rule-changes" ]];then changes=$(cat "$R/rule-changes") || exit 1; fi
   PRISM_DISABLE_SIGNAL_PUBLISH=1 PYTHONDONTWRITEBYTECODE=1 "$runner" -B -m tools.swing_offline_guard "$1" \\
     --root "$st/prism-live-oci" --proof "$proof/offline-live.json" \\
-    --old "$old" --new "$sha" --production "$prod"
+    --old "$old" --new "$sha" --production "$prod" ${{changes:+--changes "$changes"}}
  )
 }}
 swing_ops_integrity() {{

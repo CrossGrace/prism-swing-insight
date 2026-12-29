@@ -24,7 +24,7 @@ from mi_service.store import encode, instant, local_day, now, require
 from tools import db1, paper_supplement, selected_paper as paper, swing_live_r5
 from tools.db1_gather import Files, Stopped, store
 from tools.pointb_quotes import OCI_INPUTS, morning
-from tools.swing_events import CALENDAR
+from tools.swing_events import no_buy_days
 
 STATE = Path.home()/'.local/state'
 FILE = DB1+'/'+db1.SUMMARY
@@ -214,7 +214,7 @@ def plan(state, symbol, day, at, files):
         found = files('confirmation '+day+' '+symbol, answer, state, symbol, day, at)
         confirm = dict(stance=found[0]['action'], risk=found[0]['risk'], blocked=blocks(found[0])) if found else None
         allow = saved['status'] == 'ALLOW' and not (confirm and saved['veto'] and confirm['blocked']) \
-            and day not in CALENDAR['noBuyDates']
+            and day not in no_buy_days(symbol)
         levels, weights = saved['levels'], saved['weights']
         body = dict(policy=name, stance=saved['status'], risk=None, allow=allow, confirm=confirm)
     else:

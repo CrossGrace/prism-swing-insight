@@ -1,4 +1,5 @@
 import {systemReport,jobNames} from './system-health.mjs';
+import {referenceParts} from '../../dashboard/swing/gui/model.mjs';
 import {observation} from './swing-observation.mjs';
 import {readFile, lstat} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -60,6 +61,7 @@ function checkRows(data,now,stale,checks,required) {
         if(failed.includes('swing-evening'))safe.eveningFailed=true;
       }
       if(id==='services' && Array.isArray(values.waitingJobs) && values.waitingJobs.includes('policy-lab'))safe.labWaiting=true;
+      if(id==='collect' && reason==='partial')safe.missing=referenceParts(values.missing);
       const nxt = id === 'nxt' || id === 'firstNxt';
       if (id in firstChecks && state !== 'wait' && reason !== 'missing')
         valid(data.session && at.slice(11,16)==='08:05' && Date.parse(at)<=Date.parse(data.at));

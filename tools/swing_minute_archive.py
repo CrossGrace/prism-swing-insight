@@ -40,7 +40,7 @@ def open_archive(root, source, *, research=False):
 
 
 def roll_calendar(store, source):
-    """Replay only the watch calendar pages extending this exact research prefix."""
+    """Replay only the watch calendar pages extending or correcting this exact research prefix."""
     w.check(store.config.get('minute_research') == 1 and source.config.get('watch_prices') == 1
             and not source.config.get('minute_research') and set(TICKERS) <= set(source.config['symbols'])
             and store.lane == source.lane, 'CALENDAR_SOURCE')
@@ -56,13 +56,14 @@ def roll_calendar(store, source):
                 and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='watch_calendar'").fetchone(),
                 'CALENDAR_SOURCE')
         for received, page in db.execute('SELECT received,page FROM watch_calendar ORDER BY received'):
-            rows = w.decode(page)
+            page = w.decode(page)
             start = date.fromisoformat(cfg['coverage']['to']) - timedelta(days=3)
-            if rows[0]['bass_dt'] < start.strftime('%Y%m%d'):
+            if (page['after'] != cfg['revision'] if isinstance(page, dict)
+                    else page[0]['bass_dt'] < start.strftime('%Y%m%d')):
                 continue
             w.check(w.stamp(received) == received <= store.clock(), 'CALENDAR_TIME')
-            cfg = w.watch_calendar.extend(cfg, rows)
-            pages.append([received, rows])
+            cfg = w.watch_calendar.step(cfg, page)
+            pages.append([received, page])
     w.check(pages and cfg == target, 'CALENDAR_PREFIX')
     with store.write() as db:
         w.check(store.rev == db.execute('SELECT revision FROM db1_config').fetchone()[0], 'CALENDAR_CHANGED')

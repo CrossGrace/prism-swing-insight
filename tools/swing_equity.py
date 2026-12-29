@@ -1,6 +1,8 @@
 """Private, read-only KIS sizing input. Never emit the account or raw responses."""
 from decimal import Decimal
+from itertools import product
 import json
+from math import ceil, floor
 import re
 import sys
 
@@ -32,6 +34,36 @@ def domestic_total(total, cash, stock, overseas):
     return total - gap if Decimal(overseas) and gap > 0 and abs(gap - Decimal(overseas)) < 1 else total
 
 
+def moved_prices(price):
+    """Every price on the tick grid within 1% of this one."""
+    low, high = price-price//100, price+price//100
+    step = health.tick(low)     # each larger tick is a multiple of the smaller ones
+    return [p for p in range(-(-low//step)*step, high+1, step) if p % health.tick(p) == 0]
+
+
+def price_moved(gap, rows, overseas):
+    """Whether new prices of the held stocks alone explain the gap to the won.
+
+    The balance and the total are two inquiries, and a price can change between them. The total may contain the overseas
+    stock as well. Every row must be quantity times a price on its tick. Anything else is not explained.
+    """
+    number = health.number
+    try:
+        held = [(number(r['hldg_qty']), number(r['prpr']), number(r['evlu_amt'])) for r in rows if number(r['hldg_qty'])]
+    except (KeyError, TypeError, ValueError):
+        return False
+    # No domestic stock trades near 10,000,000 won. The bound keeps the search small whatever the broker answers.
+    if not 1 <= len(held) <= 3 or any(value != qty*price or price % health.tick(price) or price > 10**7
+                                      for qty, price, value in held):
+        return False
+    rest = gap-Decimal(overseas)
+    targets = {gap, floor(rest), ceil(rest)}
+    *others, (last, price, _) = held
+    ends = {last*(p-price) for p in moved_prices(price)}        # solved for, not tried
+    steps = [[qty*(p-now) for p in moved_prices(now)] for qty, now, _ in others]
+    return any(target-sum(moves) in ends for moves in product(*steps) for target in targets)
+
+
 def inspect_equity(client, ticker, limit=None):
     # Keep the mark for valuation. Only the buying-power inquiry uses the bid limit.
     if limit is not None and (type(limit) is not int or limit <= 0 or limit % health.tick(limit)):
@@ -50,12 +82,15 @@ def inspect_equity(client, ticker, limit=None):
                   stock=number(totals['scts_evlu_amt']))
     assets = health.kis(client, 'trading/inquire-account-balance', 'CTRP6548R', dict(
         **ids, INQR_DVSN_1='', BSPR_BF_DT_APLY_YN=''))['output2']
+    overseas = assets.get('ovrs_stck_evlu_amt1', '0')
     result.update(net=number(totals['nass_amt']), nextCash=number(totals['nxdy_excc_amt']),
                   settlement=number(totals['prvs_rcdl_excc_amt']), loans=number(totals['tot_loan_amt']),
-                  total=domestic_total(number(assets['tot_asst_amt']), result['cash'], result['stock'],
-                                       assets.get('ovrs_stck_evlu_amt1', '0')),
+                  total=domestic_total(number(assets['tot_asst_amt']), result['cash'], result['stock'], overseas),
                   credit=number(assets['crdt_fncg_amt']),
                   unpaid=number(assets['thdt_rcvb_amt']), cmaLoan=number(assets['cma_auto_loan_amt']))
+    known = result['cash']+result['stock']
+    if result['total'] != known and price_moved(result['total']-known, balance['output1'], overseas):
+        result['total'] = known
     # Cross-check the second inquiry against each settlement day and the individual positions.
     # Keep the underlying transactions and costs private to this process.
     def after_trades(before, prefix):

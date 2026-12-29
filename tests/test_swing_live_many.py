@@ -108,7 +108,7 @@ class World:
             rows = [self.row(o) for o in self.orders if o['day'] == q['INQR_STRT_DT'] and q['PDNO'] in ('', o['ticker'])]
             return dict(rt_cd='0', output1=rows[::-1])
         if api == 'inquire-balance':
-            rows = [dict(pdno=t, hldg_qty=str(n), loan_amt='0', evlu_amt=str(n*self.prices[t]), ord_psbl_qty=str(
+            rows = [dict(pdno=t, hldg_qty=str(n), loan_amt='0', prpr=str(self.prices[t]), evlu_amt=str(n*self.prices[t]), ord_psbl_qty=str(
                 n-sum(o['rest'] for o in self.orders if o['ticker'] == t and o['side'] == '01'))) for t, n in self.held.items() if n]
             zero = {f'{day}_{kind}_amt': '0' for day in ('bfdy', 'thdt') for kind in ('sll', 'buy', 'tlex')}
             both = str(self.cash+stock)
@@ -425,7 +425,7 @@ def test_the_commands_take_a_stock(world, monkeypatch, capsys):
     live.main(['revoke'])
     assert seen == [(SL, 'prism-live-005850', SL), f'에스엘 · R5 · 계좌의 35% 상시 승인을 기록했습니다. {DAY}부터 적용됩니다.',
                     'prism-live-005850', '에스엘 · 신규 매수 승인을 해제했습니다. 보유한 주식의 매도는 계속합니다.',
-                    'prism-live-oci', '신규 매수 승인을 해제했습니다. 보유한 주식의 매도는 계속합니다.']
+                    'prism-live-oci', 'OCI홀딩스 · 신규 매수 승인을 해제했습니다. 보유한 주식의 매도는 계속합니다.']
     for wrong in (['approve', '--symbol', SL], ['approve', '--policy', 'r5', '--symbol', '000000'], ['arm', '--symbol', SL],
                   ['revoke', '--symbol', 'SL']):
         with pytest.raises(SystemExit) as error:

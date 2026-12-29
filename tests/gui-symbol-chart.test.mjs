@@ -712,7 +712,7 @@ test('missing bars leave the steps unknown and never 0',()=>{
 test('the plan of today comes before the formula and ends when the bar of that day is stored',()=>{
   const v=entryView({daily:even,last:null,live:liveOf(),paper:null});
   assert.equal(v.steps.length,6);
-  assert.deepEqual(v.steps[0],{name:'1차',price:990,distance:100*(990/1000-1)});
+  assert.deepEqual(v.steps[0],{name:'1차',price:990,distance:100*(990/1000-1),chance:'미확인'});
   assert.doesNotMatch(v.notes.join(' '),/공식 간격|확인하지 못/);
   const later=entryView({daily:[...even,{...even[0],date:dayOf(200)}],last:null,live:liveOf(),paper:null});
   assert.equal(later.steps.length,5);

@@ -9,7 +9,7 @@ from tools import swing_alert as a
 
 AT = datetime.fromisoformat('2026-12-23T19:20:00+09:00')
 JOB = {'job.swing-evening': '야간 연구 작업이 실패했습니다.'}
-FEED = {'job.oci-feed': 'OCI 시세 작업이 실패했습니다.'}
+FEED = {'job.oci-feed': '실시간 시세 작업이 실패했습니다.'}
 EVENTS = {'events': '신규 매수 제한 일정을 갱신하십시오. 검토 기한 2026-12-31'}
 OLD_TEXT = '서비스·예약: 중지된 항목이 있습니다.'
 
@@ -101,7 +101,7 @@ def test_long_running_feed_recovers_when_active(world):
     assert len(world.sent) == 1
     world.unit = unit('active', sub='running', exited='0')
     update(world, {}, minutes(2))
-    assert world.sent[-1].endswith('\n[복구] OCI 시세 작업이 다시 실행 중입니다.')
+    assert world.sent[-1].endswith('\n[복구] 실시간 시세 작업이 다시 실행 중입니다.')
 
 
 @pytest.mark.parametrize('key', ['live.feed', 'live.stale', 'live.executor', 'live.reconcile_pending'])
@@ -130,6 +130,24 @@ def test_unreadable_source_does_not_clear_its_faults(world, key, source):
     update(world, {key: '원래 문구입니다.'}, AT)
     update(world, {source: '읽지 못했습니다.'}, minutes(1))
     assert '[복구]' not in world.sent[-1] and key in a.load()['active']
+
+
+@pytest.mark.parametrize('state, reason, over', [
+    ('wait', 'waiting', False), ('wait', 'closed', False), ('unknown', 'auth', False), ('unknown', 'missing', False),
+    ('wait', 'closeWait', True), ('wait', 'settling', True), ('warn', 'hold', True), ('ok', 'checked', True)])
+def test_a_check_that_is_still_to_come_does_not_clear_its_fault(world, state, reason, over):
+    """The next morning the row waits for its check. Nobody has looked at the login again."""
+    def found(at, *row):
+        a.save(a.h.HOME/'latest.json', dict(at=at.isoformat(), rows=dict(auth=a.h.result(*row))))
+        return a.health(at)
+    assert update(world, found(AT, 'error', 'offline'), AT)
+    morning = AT+timedelta(hours=13)
+    assert update(world, found(morning, state, reason), morning)
+    assert len(world.sent) == 1+over and ('health.auth' in a.load()['active']) != over
+    checked = morning+timedelta(minutes=10)
+    assert update(world, found(checked), checked)
+    assert len(world.sent) == 2 and world.sent[1].endswith('[복구] 해결됨: 한투 인증: 연결하지 못했습니다.')
+    assert not a.load()['active']
 
 
 def test_calendar_reminder_is_a_daily_notice(world):
@@ -183,6 +201,26 @@ def snapshot(**values):
     a.save(a.h.HOME/'latest.json', dict(at=AT.isoformat(), rows=dict(
         services=a.h.result('error', 'service', count=1, total=2, **values))))
     return a.health(AT)
+
+
+def test_little_room_is_told_once_a_day_and_too_little_is_a_fault(world):
+    def found(at, state, free):
+        a.save(a.h.HOME/'latest.json', dict(at=at.isoformat(), rows=dict(
+            disk=a.h.result(state, *['space']*(state != 'ok'), free=free))))
+        return a.health(at)
+    assert found(AT, 'ok', 23) == {}
+    for i, free in enumerate((14, 13, 9)):
+        assert update(world, found(minutes(60*i), 'warn', free), minutes(60*i))
+    assert len(world.sent) == 1 and '[안내] PC 디스크에 남은 공간이 15GB보다 적습니다.' in world.sent[0]
+    low = found(minutes(200), 'error', 4)
+    assert list(low) == ['health.disk'] and update(world, low, minutes(200))
+    assert '[장애] 디스크 여유: 남은 공간이 5GB보다 적습니다.' in world.sent[1]
+    assert update(world, found(minutes(260), 'warn', 6), minutes(260))
+    assert '[복구]' in world.sent[2] and '[안내]' not in world.sent[2]
+    # The next day tells it again while it lasts. More room is no news.
+    later = AT+timedelta(days=1)
+    assert update(world, found(later, 'warn', 6), later) and '[안내]' in world.sent[3]
+    assert update(world, found(later, 'ok', 90), later) and len(world.sent) == 4
 
 
 def services(monkeypatch, bad, drop=0):
@@ -296,7 +334,7 @@ def test_waiting_db1_close_hides_neither_a_line_nor_another_fault(world):
     assert update(world, snapshot(failedJobs=['db1-close'], stopped=[]), AT) and not world.sent
     found = snapshot(failedJobs=['db1-close', 'oci-flows'], stopped=['quick-access'])
     assert update(world, found, AT)
-    assert 'OCI 수급' in world.sent[0] and '(quick-access)' in world.sent[0] and 'DB1' not in world.sent[0]
+    assert '수급 저장' in world.sent[0] and '(quick-access)' in world.sent[0] and 'DB1' not in world.sent[0]
 
 
 @pytest.mark.parametrize('key', ['daily.review', 'daily.read'])

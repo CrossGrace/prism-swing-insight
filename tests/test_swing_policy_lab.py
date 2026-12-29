@@ -13,7 +13,7 @@ import pytest
 
 from mi_service.store import digest, encode
 from tests.test_db1 import CHART, HYNIX, OCI, bar, quiet
-from tools import db1, swing_feed_flow, watch_prices as w
+from tools import db1, swing_events, swing_feed_flow, watch_prices as w
 from tools.swing_policy import __main__ as cli, lab, store as saved
 from tools.swing_policy.contract import HOLD, LIVE, WINNERS, REFERENCE, STARTS, Failure, read_submission, validate
 from tools.swing_policy.store import choose, lookup, register, transaction
@@ -738,13 +738,28 @@ def test_a_day_without_a_confirmed_daily_bar_uses_its_minutes(state, root):
     assert rows(root)[0][1]['plan']['width'] == pytest.approx(4*13/14)
 
 
-def test_no_buys_on_the_dates_the_live_program_skips(state, root, monkeypatch):
-    monkeypatch.setitem(lab.CALENDAR, 'ticker', SAMSUNG)
-    monkeypatch.setitem(lab.CALENDAR, 'noBuyDates', {'2026-07-10': 'x'})
+@pytest.mark.parametrize('name', ['noBuyDates', 'laterNoBuyDates'])
+def test_no_buys_on_the_dates_the_live_program_skips(state, root, monkeypatch, name):
+    monkeypatch.setitem(swing_events.CALENDAR, name, {'2026-07-10': 'x'})       # these days hold for every stock
     crash(state, '2026-07-10', 95000)
     lab.run(root, AT, state)
     day, = rows(root, day='2026-07-10')
     assert day[1]['plan']['reason'] == 'NO_BUY_DATE' and day[1]['fills'] == []
+
+
+def test_a_stock_with_its_own_days_without_buys_rests_the_policy_without_a_stop_as_well(state, root, monkeypatch):
+    monkeypatch.setattr(lab, 'STARTS', {SAMSUNG: STARTS[SAMSUNG]})
+    own = {'from': '2026-06-01', 'through': '2026-12-31', 'noBuyDates': {'2026-07-10': 'x'}}
+    monkeypatch.setitem(swing_events.CALENDAR, 'stocks', {SAMSUNG: own})        # not a common day: only this stock has it
+    assert '2026-07-10' in swing_events.no_buy_days(SAMSUNG) and '2026-07-10' not in swing_events.no_buy_days('010060')
+    crash(state, '2026-07-10', 95000)
+    lab.run(root, AT, state)
+    with transaction(root) as db:
+        register(db, EIGHT, None, False)
+    lab.run(root, AT, state)
+    for key in ('R5F', 'R8F'):
+        day = {body['date']: body for _, body in rows(root, key)}['2026-07-10']
+        assert (day['plan']['reason'], day['plan']['allow'], day['fills']) == ('NO_BUY_DATE', False, [])
 
 
 def test_the_reference_is_not_calculated_and_market_hours_are_left_alone(tmp_path, state, monkeypatch, capsys):

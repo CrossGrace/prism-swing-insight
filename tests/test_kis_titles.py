@@ -231,6 +231,57 @@ def test_one_extra_failure_keeps_the_others_and_unknown_flow(tmp_path):
     assert row['flows'] == [dict(day=PREV, foreign=None, institution=None)] and row['quality']['tagged'] == 1
 
 
+def broken_extra(log, error, times, code='009830'):
+    base = provider([])
+    def kis(client, api, tr, params):
+        log.append((params['FID_INPUT_ISCD'], tr))
+        if log[-1] == (code, k.PROVIDER) and log.count(log[-1]) <= times:
+            raise error
+        return base(client, api, tr, params)
+    return kis
+
+
+@pytest.mark.parametrize('times,saved', [(1, True), (9, False)])
+def test_an_extra_symbol_lost_on_the_network_is_asked_once_more_at_the_end(tmp_path, times, saved):
+    log, waits, lost = [], [], ('009830', k.PROVIDER)
+    kis = broken_extra(log, ValueError('KIS_TRANSPORT_FAILED'), times)
+    assert k.daily(tmp_path, PREV, Client(), kis, lambda: NOW, waits.append) == 0
+    assert log.count(lost) == 2 and waits == []
+    assert log.index(('012330', 'FHPTJ04160001')) < len(log)-1-log[::-1].index(lost)     # after the normal pass
+    assert (tmp_path/DAY/'009830.json').exists() is saved and ('009830' in answered(tmp_path)) is saved
+
+
+def refusals():
+    from swing_insight.kis_minutes import KISHTTPError
+    from tools.swing_health import BrokerRejected
+    return [KISHTTPError(403, 'EGW00123'), KISHTTPError(429, 'UNKNOWN'), KISHTTPError(500, 'EGW00201'),
+            BrokerRejected('EGW00201'), ValueError('KIS_INVALID_JSON_RESPONSE'), TimeoutError()]
+
+
+@pytest.mark.parametrize('number', range(6))
+def test_a_refusal_a_rate_limit_and_an_invalid_answer_are_not_asked_again(tmp_path, number):
+    log = []
+    assert k.daily(tmp_path, PREV, Client(), broken_extra(log, refusals()[number], 1), lambda: NOW, lambda _: None) == 0
+    assert log.count(('009830', k.PROVIDER)) == 1 and not (tmp_path/DAY/'009830.json').exists()
+
+
+@pytest.mark.parametrize('case,asked', [('room', 2), ('full', 1), ('late', 1)])
+def test_the_repeated_request_counts_and_stays_within_the_limits(tmp_path, monkeypatch, case, asked):
+    from datetime import timedelta
+    log, clock, client = [], [NOW], Client()
+    base = broken_extra(log, ValueError('KIS_TRANSPORT_FAILED'), 9)
+    def kis(*args):
+        if case == 'late' and args[3]['FID_INPUT_ISCD'] == '012330' and args[2] != k.PROVIDER:
+            clock[0] = NOW+timedelta(seconds=104)
+        return base(*args)
+    # The normal pass takes 13 calls: the token, seven for the primary symbols, five for the extra ones.
+    monkeypatch.setattr(k, 'CALLS', 8)
+    monkeypatch.setattr(k, 'EXTRA_CALLS', 5+(case != 'full'))
+    k.daily(tmp_path, PREV, client, kis, lambda: clock[0], lambda _: None)
+    assert log.count(('009830', k.PROVIDER)) == asked
+    assert len(log)+client.calls == 13+(case == 'room') <= k.CALLS+k.EXTRA_CALLS
+
+
 def test_sealed_before_fetch():
     with pytest.raises(ValueError, match='SEALED'):
         k.headlines(lambda *_: pytest.fail(), '005850', '2026-09-10', '2026-09-09')

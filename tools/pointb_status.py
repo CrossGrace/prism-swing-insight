@@ -17,6 +17,13 @@ TASKS=[('collect','08:10','거시·기업 수집',30),('verify','08:35','조회 
 LABEL={'MISSING':'미실행','CLOSED':'휴장','RUNNING':'진행 중','COLLECTED':'수집 완료',
        'VERIFIED':'7개 항목 확인','PARTIAL':'요약 일부 확인','PRICE_ONLY':'가격·거래량 판단 예정','FAILED':'실패','PAPER_READY':'호가 저장','ALREADY_SAVED':'저장됨',
        'OVERDUE':'시한 경과','PENDING':'실행 전','UNKNOWN':'확인 불가'}
+
+
+def word(task,status):
+    # A partial collection has lost a part. A partial check has confirmed the rest.
+    return '자료 일부 누락' if (task,status)==('collect','PARTIAL') else LABEL.get(status,'확인 불가')
+
+
 def load(path):
     try:
         return json.loads(path.read_bytes())
@@ -108,6 +115,8 @@ def summary(root,at,query=enabled):
             state='OVERDUE'
         rows.append(dict(task=name,name=label,time=scheduled,enabled=on,status=state,
             started=local(rec.get('start')),ended=local(rec.get('end')),error=rec.get('error')))
+        if name=='collect' and state=='PARTIAL':
+            rows[-1]['missing']=rec.get('missing')
     plan=load(root/'sessions'/today/'plan.json')
     details={}
     if plan.get('mode')=='PAPER_ONLY' and plan.get('date')==today:
@@ -133,9 +142,9 @@ def page(d):
     boxes=''
     for row in d['rows']:
         s=row['status']
-        cls='bad' if s in ('FAILED','OVERDUE','UNKNOWN','MISSING') else 'ok' if s in ('VERIFIED','COLLECTED','PAPER_READY') else ''
+        cls='bad' if s in ('FAILED','OVERDUE','UNKNOWN','MISSING') or (row['task'],s)==('collect','PARTIAL') else 'ok' if s in ('VERIFIED','COLLECTED','PAPER_READY') else ''
         boxes+=f"""<article><small>{row['time']} · 예약 {row['enabled']}</small>
-        <h2>{row['name']}</h2><b class="{cls}">{LABEL.get(s,'확인 불가')}</b>
+        <h2>{row['name']}</h2><b class="{cls}">{word(row['task'],s)}</b>
         <p>{row['started']} → {row['ended']}</p></article>"""
     plan=d['plan']
     detail='오늘 저장된 모의 호가가 없습니다.'
@@ -146,7 +155,7 @@ def page(d):
         detail=f"""<b>{escape(plan['action'])} · 위험 {escape(plan['risk'])}</b>
         <p>매수　{buy}</p><p>익절　{sell} ({basis})</p>
         <p>{escape(plan['rationale'])}</p><p>주의　{escape(plan['warning'])}</p>"""
-    table=''.join('<tr><td>'+escape(day)+'</td>'+''.join('<td>'+LABEL.get(s,'확인 불가')+'</td>' for s in states)+'</tr>'
+    table=''.join('<tr><td>'+escape(day)+'</td>'+''.join('<td>'+word(task,s)+'</td>' for (task,*_),s in zip(TASKS,states))+'</tr>'
                   for day,*states in d['recent'])
     return f"""<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <meta http-equiv="refresh" content="60"><title>PRISM · 장전 현황</title>

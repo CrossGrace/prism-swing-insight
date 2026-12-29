@@ -1,6 +1,7 @@
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {join} from 'node:path';
+import {missingReference} from '../../dashboard/swing/gui/model.mjs';
 import {swingHealth} from './swing-health.mjs';
 
 const execute = promisify(execFile);
@@ -17,27 +18,29 @@ export const jobs = [
   ['pre','indices','swing-indices','미국 지수 종가','S&P 500·나스닥·변동성 지수를 받아 아침 판단에 넣습니다.',
     '주문은 그대로 됩니다. 아침 판단이 하루 늦은 미국 지수를 볼 수 있습니다.'],
   ['pre','collect','agent-reference-refresh','장전 자료 수집','밤사이 해외 시장, 일정, OCI 기업 자료를 모읍니다.',
-    'OCI 기업 자료까지 빠지면 사전점검에서 걸려 그날은 새로 사지 않습니다. 이미 산 주식은 계속 관리합니다.',{windows:'08:10',session:true}],
-  ['pre','r5','oci-r5','R5 아침 판단','AI가 오늘 OCI를 살 가격 여섯 단계를 정합니다.',
-    '계획이 없으면 그날은 새로 사지 않습니다. 이미 산 주식은 계속 관리합니다.',{session:true}],
+    'OCI 기업 자료까지 빠지면 사전점검에서 걸려 그날은 OCI홀딩스를 새로 사지 않습니다. 이미 산 주식은 계속 관리합니다.',{windows:'08:10',session:true}],
+  ['pre','r5','oci-r5','아침 AI 판단','AI가 오늘 실전 종목을 살 가격을 정합니다.',
+    '계획이 없는 종목은 그날 새로 사지 않습니다. 이미 산 주식은 계속 관리합니다.',{session:true}],
   ['pre','verify','agent-reference-verify','장전 자료 검증','모은 자료가 오늘 것인지, 빠진 것이 없는지 확인합니다.',
-    'OCI 기업 자료를 확인하지 못하면 그날은 새로 사지 않습니다. 이미 산 주식은 계속 관리합니다.',{windows:'08:35',session:true}],
+    'OCI 기업 자료를 확인하지 못하면 그날은 OCI홀딩스를 새로 사지 않습니다. 이미 산 주식은 계속 관리합니다.',{windows:'08:35',session:true}],
   ['pre','preflight','oci-preflight','주문 전 사전점검','잔고, 승인, 시세, 오늘 계획을 확인하고 매수를 허락합니다.',
-    '통과하지 못하면 그날은 새로 사지 않습니다. 이미 산 주식은 계속 관리합니다.',{session:true}],
-  ['pre','slPlan','paper-morning@005850','에스엘 모의 판단','모의투자에 쓸 오늘 계획을 만듭니다.',noOrder+'모의투자만 하루 쉽니다.',{side:true,session:true}],
+    '통과하지 못한 종목은 그날 새로 사지 않습니다. 이미 산 주식은 계속 관리합니다.',{session:true}],
+  ['pre','slPlan','paper-morning@005850','에스엘 모의 판단','모의투자에 쓸 오늘 계획을 만듭니다. 위험하다고 답하면 실전도 에스엘을 새로 사지 않습니다.',
+    '주문은 그대로 됩니다. 모의투자가 하루 쉬고, 이 답으로 새 매수를 막는 확인도 그날은 빠집니다.',{side:true,session:true}],
   ['pre','samsungPlan','paper-morning@005930','삼성전자 모의 판단','모의투자에 쓸 오늘 계획을 만듭니다.',noOrder+'모의투자만 하루 쉽니다.',{side:true,session:true}],
   ['pre','company','watch-company','에스엘 기업 자료','에스엘의 기업 소식과 재무 자료를 받습니다.',noOrder+'에스엘 참고 자료가 하루 늦어집니다.',{side:true,session:true}],
   ['pre','slCover','paper-cover@005850','에스엘 모의 판단 재확인','모의 판단이 빠졌으면 한 번 더 만듭니다.',noOrder,{side:true,session:true}],
   ['pre','samsungCover','paper-cover@005930','삼성전자 모의 판단 재확인','모의 판단이 빠졌으면 한 번 더 만듭니다.',noOrder,{side:true,session:true}],
   ['pre','ociCover','paper-cover@010060','OCI 모의 판단 재확인','모의 판단이 빠졌으면 한 번 더 만듭니다.',noOrder,{side:true,session:true}],
   ['pre','titles','kis-titles','뉴스 제목 수집','한국투자증권에서 종목 뉴스 제목을 받습니다. 참고용입니다.',noOrder+'그날 뉴스 제목이 비게 됩니다.',{side:true,session:true}],
-  ['pre','decision','agent-reference-decision','OCI 모의 판단','OCI 모의투자에 쓸 오늘 계획을 만듭니다.',noOrder+'모의투자만 하루 쉽니다.',{side:true,windows:'08:40',session:true}],
+  ['pre','decision','agent-reference-decision','OCI 모의 판단','모의투자에 쓸 오늘 계획을 웹 검색까지 해서 만듭니다. 위험하다고 답하면 실전도 OCI홀딩스를 새로 사지 않습니다.',
+    '주문은 그대로 됩니다. 모의투자가 하루 쉬고, 이 답으로 새 매수를 막는 확인도 그날은 빠집니다.',{side:true,windows:'08:40',session:true}],
   ['pre','compare','kis-compare','뉴스를 넣은 모의 비교','뉴스 제목이 판단을 바꾸는지 따로 견줍니다.',noOrder+'비교 기록이 하루 빠집니다.',{side:true,session:true}],
   ['pre','final','watch@preopen','모의투자 최종 대조','시세와 모의 계획이 갖춰졌는지 확인합니다.',noOrder+'모의투자 결과를 믿기 전에 빠진 항목을 확인하십시오.',{side:true,session:true}],
-  ['day','feed','oci-feed','실시간 시세 수신','OCI의 체결가와 호가를 장 마감까지 받습니다.',
+  ['day','feed','oci-feed','실시간 시세 수신','실전 종목의 체결가와 호가를 장 마감까지 받습니다.',
     '시세가 끊긴 동안에는 사고파는 주문이 나가지 않습니다. 손절도 늦어질 수 있습니다.',{session:true}],
   ['day','dbfeed','db1-feed','시세를 DB1에 기록','실시간 시세와 수급을 연구용 기록으로 남깁니다.',noOrder+'멈춘 동안의 체결 기록이 DB1에서 빠집니다.',{weekday:true}],
-  ['day','live','oci-live','OCI 주문 실행기','정한 가격에 실제 돈으로 사고, 기한과 손절에 맞춰 팝니다.',
+  ['day','live','oci-live','실전 주문 실행기','정한 가격에 실제 돈으로 사고, 기한과 손절에 맞춰 팝니다.',
     '멈춰 있으면 사고파는 주문이 모두 나가지 않습니다. 증권사 앱에서 잔고와 미체결 주문을 확인하십시오.',{order:true,session:true}],
   ['day','sync','watch@sync','관심종목 시세 저장','OCI, 에스엘, 삼성전자의 일봉과 분봉을 채웁니다.',
     '다음 거래일 아침까지 전일 시세가 비어 있으면 그날은 새로 사지 않습니다.'],
@@ -133,7 +136,10 @@ export function parseJournal(entries) {
     else if (!e.USER_UNIT) {
       const row = priceRow(text);
       if (row) { (run.prices ??= {})[row.symbol] = row; continue; }
-      const found = word(text);
+      // Both morning steps name the absent parts behind the result. The check can also miss parts that trading needs: no names then.
+      const lost = text.match(/^\d{4}-\d\d-\d\d (collect|verify) PARTIAL((?: +[A-Z][A-Z0-9.]*(?:\/[a-z]+)?)+)$/);
+      if (lost?.[1]==='collect') run.missing = lost[2].trim().split(/ +/);
+      const found = lost ? 'PARTIAL' : word(text);
       if (!Object.hasOwn(words,found??'')) continue;
       // The preflight repeats until the open. Its last answer counts.
       run.words = run.words.filter(w=>w!==found && !(['GO','NO_GO'].includes(w) && ['GO','NO_GO'].includes(found)));
@@ -257,6 +263,7 @@ export function dayTable({timers,services,runs,cal,since,now}) {
       const said = run.words.map(w=>words[w]);
       const bad = said.find(w=>w[0]==='fail') ?? said.find(w=>w[0]==='warn');
       if (run.skipped) return out('warn','설치된 프로그램이 승인한 것과 달라 실행하지 않았습니다.');
+      if (bad===words.PARTIAL && run.missing) return out('warn',missingReference(run.missing));
       if (bad) return out(...bad);
       if (job.id==='lab' && run.code===6 && run.words.includes('LAB_WAITING')) return out(...words.LAB_WAITING);
       if (run.failed) return out('fail',['timeout','watchdog'].includes(run.result) ? '정해진 시간 안에 끝나지 않아 멈췄습니다.'

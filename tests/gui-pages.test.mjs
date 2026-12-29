@@ -161,6 +161,7 @@ test('operating records open by themselves when something is wrong, and alerts n
   assert.match(calm.shown,/운영 기록과 승인.*상시 승인 기록 · 당일 금액 확정/s);
   assert.doesNotMatch(calm.shown,/prism-swing live revoke/);
   assert.match(calm.textContent,/prism-swing live revoke/);
+  assert.match(calm.textContent,/당일 확정 운용금 .*주식을 판 돈은 두 거래일 뒤에 들어옵니다\./s);
   const consent=change=>evidence({consent:{...evidence().consent,...change}});
   for(const [change,text] of [[{evidence:consent({event:'INVALIDATED',reason:'REVOKED'})},/승인 무효 · 사용자 해제/],
     [{evidence:consent({event:'INVALIDATED',reason:'TOTAL_LOSS'})},/승인 무효 · 누적 손실 도달/],[{evidence:evidence({consent:missing})},/승인 기록 미확인/],
@@ -168,6 +169,7 @@ test('operating records open by themselves when something is wrong, and alerts n
     const box=draw(run(change));
     assert.equal(fold(box).open,true,String(text));
     assert.match(box.shown,text);
+    assert.equal(/두 거래일 뒤/.test(box.shown),!('funding' in change),String(text));
   }
   // The red lines stand outside every fold.
   const status=run().status, bad=draw(run({evidence:evidence({delivered:false}),
@@ -234,6 +236,9 @@ test('a missing, damaged or waiting plan never shows prices as orders',t=>{
   assert.match(decide(t,{days:[{date:today,plan:plan({status:'WAIT'}),extra:missing}]}).children[0].shown,/매수 보류.*새로 사지 않기로/s);
   assert.match(decide(t,{days:[{date:today,plan:plan({opinions:[answer(),missing,{state:'invalid'}]}),extra:missing}]}).children[0].shown,/답변 없음.*쓸 수 없는 답변/s);
   assert.match(decide(t,{oci:{schedule:{rows:[{time:'08:40',name:'AI 모의 판단',status:'FAILED'}],history:[]}}}).children[0].shown,/08:40 AI 모의 판단 실패/);
+  const partial=decide(t,{oci:{schedule:{rows:[{time:'08:10',name:'거시·기업 수집',status:'PARTIAL',missing:['GLOBAL/domestic']},
+    {time:'08:35',name:'조회 확인',status:'PARTIAL'}],history:[]}}}).children[0].shown;
+  assert.match(partial,/08:10 거시·기업 수집 · 자료 한 가지\(국내 경제 요약\)가 빠졌습니다\. 매매에는 영향이 없습니다\..*08:40 확인 준비 · 08:35 조회 확인 요약 일부 확인/s);
 });
 
 test('a closed day names the next decision instead of a missing answer',t=>{

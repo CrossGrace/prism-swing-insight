@@ -253,6 +253,17 @@ def test_the_r5_plan_with_and_without_its_confirmation(state):
     assert 'plan.confirm' not in row['missing']
 
 
+@pytest.mark.parametrize('name', ['noBuyDates', 'laterNoBuyDates'])
+def test_the_r5_plan_of_a_day_without_new_buys(state, monkeypatch, name):
+    from tools.swing_events import CALENDAR
+    r5(state, DAY)
+    d.sync(state, EVENING)
+    assert read(state, OCI, DAY)['plan']['allow'] is True
+    monkeypatch.setitem(CALENDAR[name], DAY, 'example')
+    d.sync(state, EVENING)
+    assert read(state, OCI, DAY)['plan']['allow'] is False
+
+
 def test_a_damaged_or_removed_file_is_reported_and_known_values_stay(state, capsys):
     opinion(state, DAY)
     d.sync(state, EVENING)

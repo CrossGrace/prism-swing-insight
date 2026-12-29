@@ -284,6 +284,8 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
 
     # Finish and persist all primary packets before spending the extra budget.
     # A failed extra headline query must never create a live packet.
+    unsent = []     # Extra symbols whose headline request got no answer from the network.
+
     def save_extra(code):
         nonlocal raw_count
         kind, raw_count, flow = 'titles', 0, (None, None)
@@ -304,6 +306,8 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
             keep(code, packet(code, day, previous, titles, values.get(('daily', None)), flow, live=True, received=seen))
         except Exception as exc:
             diagnostic(kind, code, failure(exc))
+            if kind == 'titles' and failure(exc) == 'TRANSPORT':
+                unsent.append(code)
 
     for code in (*DAILY, *EXTRA):
         if code in EXTRA:
@@ -316,6 +320,12 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
                       values.get(('daily', None)), values.get(('daily', code), (None, None)),
                       live=True, received=latest)
         keep(code, body)
+    # The window of the next day begins at this cutoff, so nothing else fills this gap. Ask once more, within the same
+    # limits. A refusal, a rate limit or an invalid answer is not asked again. Primary symbols had their second attempt.
+    attempt = 1
+    for code in tuple(unsent):
+        if calls < limit and clock() < deadline:
+            save_extra(code)
     # An empty packet alone can also mean a failed query. This record beside the day folders tells the two apart.
     # It comes after all packets, and an error here changes neither them nor the exit code.
     try:

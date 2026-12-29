@@ -739,9 +739,11 @@ function reachView({quote,plan,fresh,mode},p) {
 function todoView(run,v) {
   const c=run?.evidence?.consent, approval=c?.state==='ok' && c.event!=='INVALIDATED';
   if(v.halt) return {text:'정지 사유를 읽고 PC에서 상태를 확인하십시오.',tone:'bad'};
-  if(withdrawn(run)) return c.reason==='REVOKED'?{text:'승인을 해제하셨습니다. '+againFirst,tone:'warn'}:
+  // During the session the status box already says that the shares are looked after.
+  const kept=run?.status?.position?.held && !v.mode.text?.includes('가진 주식')?' 가진 주식은 계속 관리하고 규칙대로 팝니다.':'';
+  if(withdrawn(run)) return c.reason==='REVOKED'?{text:'승인을 해제하셨습니다. '+againFirst+kept,tone:'warn'}:
     {text:c.reason==='TOTAL_LOSS'?'누적 손실 한도에 닿아 승인이 풀렸습니다. '+againFirst:
-      c.reason==='DAYS'?'새로 사지 않는 날이 바뀌어 승인이 끝났습니다. '+againFirst:'승인이 풀렸습니다. PC에서 확인하십시오.',tone:'bad'};
+      c.reason==='DAYS'?'새로 사지 않는 날이 바뀌어 승인이 끝났습니다. '+againFirst+kept:'승인이 풀렸습니다. PC에서 확인하십시오.',tone:'bad'};
   if(v.mode.key==='UNKNOWN') return {text:'PC에서 주문 프로그램의 상태를 확인하십시오.',tone:'warn'};
   if(v.stop) return {text:v.stop,tone:'warn'};
   if(v.hit) return {text:'따로 누르실 것은 없습니다. 아래 손익을 확인하십시오.',tone:'warn'};
@@ -843,6 +845,14 @@ export function planView(run,now) {
   if(using===day && day.scale!==null && day.opinions.length) view.rule='첫 매수 폭과 간격은 세 AI 의견 평균의 '+day.scale+'배로 정합니다. '+check+'은 계산에 넣지 않습니다.';
   return view;
 }
+
+// Parts of the morning reference that trading does not need: OPTIONAL in tools/pointb_local.py. The collection saves no FRED part.
+const referenceNames={'GLOBAL/overnight':'해외 시장 요약','GLOBAL/events':'주요 일정','GLOBAL/domestic':'국내 경제 요약'};
+export const referenceParts=ids=>Object.keys(referenceNames).filter(id=>Array.isArray(ids)&&ids.includes(id));
+export const missingReference=ids=>{
+  const names=referenceParts(ids).map(id=>referenceNames[id]);
+  return names.length?'자료 '+['한','두','세'][names.length-1]+' 가지('+names.join(', ')+')가 빠졌습니다. 매매에는 영향이 없습니다.':'자료 일부가 빠졌습니다.';
+};
 
 const preflightNames=new Map(Object.entries({session:'개장 일정',events:'배당락·연말 일정',stock:'종목 거래 상태',daily_bar:'전일 일봉',
     preopen_data:'장전 자료',broker_login:'증권사 로그인',broker_balance:'잔고',broker_cash:'주문 가능 금액',

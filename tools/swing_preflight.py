@@ -21,11 +21,11 @@ import time
 from mi_service.dbv1.core import Store
 from mi_service.store import instant
 from tools import selected_paper as paper
-from tools.swing_events import CALENDAR, reviewed
+from tools.swing_events import CALENDAR, later_days, no_buy_days, reviewed
 from tools import swing_alert as alert
 from tools import swing_health as h
 from tools import swing_observation as observation
-from tools.pointb_local import save
+from tools.pointb_local import OPTIONAL, save
 from tools.swing_equity import inspect_equity, settlement_matches
 from tools.watch_prices import labels, token
 
@@ -33,7 +33,6 @@ OCI = h.OCI
 IDS = ('session', 'events', 'stock', 'daily_bar', 'preopen_data', 'broker_login', 'broker_balance', 'broker_cash',
        'broker_debt', 'broker_orders', 'reconcile', 'ai_decision', 'loss_limit', 'kill_switch', 'alert', 'sleep',
        'disk', 'clock', 'approval', 'system_ready')
-EVENTS = CALENDAR['noBuyDates']
 EVENTS_REVIEWED = (CALENDAR['from'], CALENDAR['through'])
 # About the PC and the day, not about a stock. Asked once, for OCI, and copied to every other stock.
 COMMON = ('alert', 'sleep', 'disk', 'clock')
@@ -417,7 +416,6 @@ def anchor(previous, at, ticker=OCI):
 def preopen_data(day):
     states = []
     records = {}
-    optional = {'GLOBAL/overnight', 'GLOBAL/events', 'GLOBAL/domestic', 'FRED'}
     for name, ready, title in (('collect', 'COLLECTED', '수집'), ('verify', 'VERIFIED', '검증')):
         try:
             row = alert.read(h.PAPER/'status'/day/(name+'.json'))
@@ -431,11 +429,11 @@ def preopen_data(day):
     gaps = verified.get('missing')
     # Only a validated, complete issuer block can survive a missing macro section.
     if (verified['status'] == 'PARTIAL' and isinstance(gaps, list) and gaps
-            and set(gaps) <= optional and verified.get('records', {}).get('KR.010060')
+            and set(gaps) <= OPTIONAL and verified.get('records', {}).get('KR.010060')
             and verified.get('inputs', {}).get('today') == 7-len(set(gaps)-{'FRED'})
             and not verified['inputs'].get('issue')
             and (collected['status'] == 'COLLECTED' or
-                 (collected['status'] == 'FAILED' and collected.get('missing')
+                 (collected['status'] in ('FAILED', 'PARTIAL') and collected.get('missing')
                   and set(collected['missing']) <= set(gaps)))):
         return True, '자료 부족 · 거시·해외 참고 자료 일부가 없습니다. 기업 자료 네 항목을 확인했습니다.'
     for ready, title, missing in states:
@@ -494,6 +492,16 @@ def ai_decision(day, at, price, policy=None, ticker=OCI):
     return True, 'AI 판단이 오늘 것이고 유효합니다.'
 
 
+def closed_today(at):
+    """Whether today's look at the broker's register calls the exchange closed today. Written by tools/watch_calendar.py."""
+    try:
+        look = alert.read(h.watch.HOME/'calendar-check.json')
+        return (datetime.fromisoformat(look['at']).astimezone(at.tzinfo).date() == at.date()
+                and any(r['date'] == at.date().isoformat() and r['now'] is False for r in look['changed']))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def evaluate(at, connect, root, ticker=OCI, shared=()):
     """Run every check. One failure never hides another, and an error is unknown, not a pass.
 
@@ -547,6 +555,8 @@ def evaluate(at, connect, root, ticker=OCI, shared=()):
         if today['date'] != day or not previous < day:
             raise ValueError('session dates')
         known['session'] = today
+        if closed_today(at):
+            return False, '증권사의 개장일 안내에 따르면 오늘은 거래소가 쉬는 날입니다.'
         opened, closed = (datetime.strptime(today[k], '%H:%M') for k in ('open','close'))
         end = today.get('continuousEnd')
         if closed-opened != timedelta(minutes=390) and not end:
@@ -558,15 +568,16 @@ def evaluate(at, connect, root, ticker=OCI, shared=()):
         return True, f"오늘 거래 시간은 {today['open']}~{today['close']}입니다."
 
     def events():
-        dates = EVENTS
+        dates = no_buy_days(ticker)
         if ticker != OCI:
             own = reviewed(ticker)
             if not own or not max(own['from'], EVENTS_REVIEWED[0]) <= day <= min(own['through'], EVENTS_REVIEWED[1]):
                 return None, '이 종목의 배당락일과 행사 일정을 아직 확인하지 않았습니다.'
-            dates = {**own['noBuyDates'], **EVENTS}
         if day in dates:
             arm = known.get('arm')
-            if arm and arm['qty'] > 0 and arm['policy'] in ('r4', 'r5', 'r6', 'r7') and day in arm['noBuyDates']:
+            # The executor of this version adds the later days to those of the approval by itself.
+            if (arm and arm['qty'] > 0 and arm['policy'] in ('r4', 'r5', 'r6', 'r7')
+                    and (day in arm['noBuyDates'] or day in later_days(ticker))):
                 return True, dates[day]+' 보유분 관리만 허용합니다.'
             return False, dates[day]+' 신규 매수를 중지합니다.'
         if not EVENTS_REVIEWED[0] <= day <= EVENTS_REVIEWED[1]:
@@ -664,6 +675,15 @@ def evaluate(at, connect, root, ticker=OCI, shared=()):
         ok, reason = reconcile(known['holding'], known['orders'], record, day, ticker)
         return ok, ' '.join([reason, *warnings])
 
+    def losses():
+        record = last_live(root, day)
+        # A day that the exchange closed after all saw no price, so its result is unknown. The corrected calendar no
+        # longer has it, and the record before it stands.
+        if (record and record['pnl']['total'] is None and record['limits']['hit'] is None
+                and known.get('previous', day) < record['date'] < day):
+            record = last_live(root, known['previous'])
+        return loss_limit(record, day, known.get('arm'))
+
     def alerts():
         problem = alert.channel()
         if problem:
@@ -679,7 +699,7 @@ def evaluate(at, connect, root, ticker=OCI, shared=()):
     check('broker_debt', debt)
     check('broker_orders', asked(orders))
     check('reconcile', compare)
-    check('loss_limit', lambda: loss_limit(last_live(root, day), day, known.get('arm')))
+    check('loss_limit', losses)
     check('kill_switch', lambda: kill_switch(root, day))
     check('alert', alerts)
     check('sleep', pc_sleep)

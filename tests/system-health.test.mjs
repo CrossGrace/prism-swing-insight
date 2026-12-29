@@ -29,9 +29,17 @@ test('one failed source groups only known downstream failures, with historical e
   assert.equal(groups().filter(g=>g.state==='error').length,2);
 });
 
+test('a collection without an optional part is a warning that names it, with its followers in the same group',()=>{
+  const rows={collect:row('partial','warn',{missing:['GLOBAL/domestic']}),verify:row('missing'),final:row('hold')};
+  const oci={collect:'PARTIAL',verify:'PARTIAL',failed:['collect','verified']};
+  const groups=grouped({...base,rows,oci},off,false);
+  assert.deepEqual(groups.map(g=>[g.state,g.label,g.rows]),[['warn',
+    'OCI 장전 자료 수집 · 자료 한 가지(국내 경제 요약)가 빠졌습니다. 매매에는 영향이 없습니다.',['collect','verify','final']]]);
+});
+
 test('a failed job is named and stays apart from a stopped service',async()=>{
   const services=values=>grouped({...base,rows:{services:row('service','error',values)}},off,false)[0].label;
-  assert.equal(services({count:20,total:20,failedJobs:['db1-close','oci-flows']}),'예약 작업 실패 · DB1 마감, OCI 수급');
+  assert.equal(services({count:20,total:20,failedJobs:['db1-close','oci-flows']}),'예약 작업 실패 · DB1 마감, 수급 저장');
   assert.equal(services({count:19,total:20,failedJobs:['db1-close']}),'운영 서비스 중지 · 예약 작업 실패 · DB1 마감');
   assert.equal(services({count:19,total:20}),'운영 서비스');
   const source=await readFile(new URL('../tools/swing_health.py',import.meta.url),'utf8');

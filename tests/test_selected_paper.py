@@ -815,10 +815,12 @@ def test_r5_paper_uses_the_same_morning_veto(tmp_path,r5_book,store,monkeypatch,
     assert p.r5_decision(tmp_path,p.OCI,R5_DAY,at(R5_DAY))['allow'] is allow
 
 
-def test_r5_paper_holds_new_buys_on_the_live_no_buy_dates(tmp_path,r5_book,store,monkeypatch):
+@pytest.mark.parametrize('name',['noBuyDates','laterNoBuyDates'])
+def test_r5_paper_holds_new_buys_on_the_live_no_buy_dates(tmp_path,r5_book,store,monkeypatch,name):
+    from tools.swing_events import CALENDAR
     from tools.swing_live_policy import Config
-    assert set(p.CALENDAR['noBuyDates'])==set(Config.no_buy_dates)
-    monkeypatch.setitem(p.CALENDAR['noBuyDates'],R5_DAY,'example')
+    assert set(p.no_buy_days(p.OCI))==set(Config.no_buy_dates)
+    monkeypatch.setitem(CALENDAR[name],R5_DAY,'example')
     assert p.r5_decision(tmp_path,p.OCI,R5_DAY,at(R5_DAY))['allow'] is False
 
 
@@ -981,6 +983,38 @@ def test_whole_days_without_the_pc_end_with_the_books_of_today(cut,store,monkeyp
         *((day,'MARKED','MISSING') for day in lost),(after,'PREOPEN',None)]
     assert book['missingDecisions']==lost and all(cut.input(day)['late'] is True for day in lost)
     assert cut.refresh(after,'15:46')=='MARKED' and cut.book()['days'][:-1]==book['days'][:-1]
+
+
+@pytest.mark.parametrize('days_off',[1,2])
+def test_a_day_off_that_nobody_announced_leaves_the_book(cut,store,days_off):
+    """The morning saves the day as one before the open. The corrected calendar does not have it any more."""
+    first,*off,after=['2026-12-21','2026-12-22','2026-12-23','2026-12-24'][:2+days_off]
+    store.cal.sessions.append(Session('2026-12-24',4,'09:00','15:30'))
+    for day in (first,*off,after):
+        ready(day)
+    assert cut.refresh(first,'15:46')=='MARKED'
+    book=cut.book()
+    for day in off:
+        cut.gone.update((day,t) for t in p.labels(Session(day,1,'09:00','15:30'),p.instant(day+'T20:30:00+09:00')))
+        assert cut.refresh(day,'08:52')=='PREOPEN' and cut.book()['date']==day
+        assert cut.refresh(day,'15:46')=='MISSING' and cut.book()['date']==day
+        store.cal.sessions[:]=[s for s in store.cal.sessions if s.date!=day]
+    assert cut.refresh(after,'08:52')=='PREOPEN'
+    now=cut.book()
+    assert [d['date'] for d in now['days']]==[first,after] and now['date']==after and now['days'][:1]==book['days']
+    assert now['sources'][:1]==book['sources'] and now['fills'][:len(book['fills'])]==book['fills']
+    assert cut.refresh(after,'15:46')=='MARKED' and cut.book()['days'][:1]==book['days']
+
+
+def test_only_a_day_without_any_price_can_leave_the_book(cut,store):
+    first,day,after='2026-12-21','2026-12-22','2026-12-23'
+    for one in (first,day,after):
+        ready(one)
+    assert cut.refresh(first,'15:46')=='MARKED'
+    assert cut.refresh(day,'11:04')=='INTRADAY'
+    saved=(cut.dest/'r4.json').read_bytes()
+    store.cal.sessions[:]=[s for s in store.cal.sessions if s.date!=day]
+    assert cut.refresh(after,'08:52')=='MISSING' and (cut.dest/'r4.json').read_bytes()==saved
 
 
 def test_an_r5_day_without_the_pc_holds_no_new_buys(tmp_path,r5_book,store,monkeypatch):

@@ -1,5 +1,6 @@
 import {displayIndicators} from './db1-indicators.mjs';
 import {modelLabel} from '../../dashboard/swing/policy-lab/runtime/agentic-decisions.mjs';
+import {referenceParts} from '../../dashboard/swing/gui/model.mjs';
 import {changes} from '../../tools/pointb_compare.mjs';
 import {prepared, stats} from '../../tools/pointb_session.mjs';
 import {createHash} from 'node:crypto';
@@ -88,7 +89,8 @@ async function readStudy(directory) {
 
 export function boardStatus(data, today) {
   requireValue(data.date === today && day(data.updated) === today);
-  const rows = list(data.rows, 3).map(row => pick(row, 'task name time enabled status started ended'));
+  const rows = list(data.rows, 3).map(row => ({...pick(row, 'task name time enabled status started ended'),
+    ...(row.task==='collect' && row.status==='PARTIAL' ? {missing:referenceParts(row.missing)} : {})}));
   requireValue(rows.map(row => row.task).join() === 'collect,verify,decision');
   const p = data.plan;
   const ready = ['PAPER_READY','ALREADY_SAVED'].includes(rows[2].status);

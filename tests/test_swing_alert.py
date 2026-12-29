@@ -66,6 +66,9 @@ def test_executor_health_feed_and_private_text(sent):
     a.save(a.h.HOME/'latest.json', dict(at=AT.isoformat(), rows={
         'collect':dict(state='error', reason='missing'), a.h.OCI:dict(state='wait',reason='emptyBook')}))
     assert list(a.health(AT)) == ['health.collect']
+    a.save(a.h.HOME/'latest.json', dict(at=AT.isoformat(), rows={        # Shown on the page. No message says that it failed.
+        'collect':dict(state='warn', reason='partial', values=dict(missing=['GLOBAL/domestic']))}))
+    assert a.health(AT) == {}
     a.save(a.LIVE/DAY/'status.json', dict(date=DAY, ticker=a.h.OCI, mode='HALTED', at=AT.isoformat(),
         halt=dict(reason=secret), lastReconcile=dict(ok=False), openOrders=[dict(state='unknown')],
         limits=dict(hit='DAY')))
@@ -79,6 +82,47 @@ def test_executor_health_feed_and_private_text(sent):
                         symbols={a.h.OCI:dict(receivedAt=AT.isoformat(),tradeAt=AT.isoformat())}))
     assert a.feed(AT) == {}
     assert 'live.feed' in a.feed(AT+timedelta(minutes=3))
+
+
+def test_a_wrong_clock_is_told_with_the_way_to_mend_it(sent):
+    def told(at, **checks):
+        a.save(a.LIVE/DAY/'preflight.json', dict(date=DAY, at=DAY+'T08:46:10+09:00', decision='NO_GO', checks=[
+            dict(id='session', ok=True), *(dict(id=key, ok=ok, reason='비공개') for key, ok in checks.items())]))
+        a.update(a.decision(at, at.hour >= 9), at, lambda text: not sent.append(text))
+        return sent[-1].split('\n', 1)[1]
+    usual, early = '[장전 판정] 실행 금지. 다음 항목을 확인하십시오.\n', AT.replace(hour=8, minute=47)
+    text = told(early, disk=False, clock=False)
+    assert text == usual+'디스크 여유, 시계 오차'+a.SET_CLOCK and '"지금 동기화"를 한 번' in text and a.clean(text) == text
+    assert told(AT, disk=False, clock=False) == text and len(sent) == 1      # not again after the open
+    assert told(AT, disk=False) == usual+'디스크 여유'
+    # Nobody knows the difference without a recent answer of the time server. One click does not mend that.
+    assert told(AT, clock=None) == usual+'시계 오차'
+    assert told(AT, clock=False) == usual+'시계 오차'+a.SET_CLOCK
+
+
+def test_a_windows_that_does_not_answer_is_told_with_what_helps(sent):
+    def told(at, **checks):
+        a.save(a.LIVE/DAY/'preflight.json', dict(date=DAY, at=DAY+'T08:46:10+09:00', decision='NO_GO', checks=[
+            dict(id='session', ok=True), *(dict(id=key, ok=ok, reason='비공개') for key, ok in checks.items())]))
+        a.update(a.decision(at, at.hour >= 9), at, lambda text: not sent.append(text))
+        return sent[-1].split('\n', 1)[1]
+    usual, early = '[장전 판정] 실행 금지. 다음 항목을 확인하십시오.\n', AT.replace(hour=8, minute=47)
+    text = told(early, sleep=None, disk=None)
+    assert text == usual+'절전·로그인, 디스크 여유'+a.FREE_MEMORY and '닫아 주십시오' in text and a.clean(text) == text
+    assert told(AT, sleep=None, disk=None) == text and len(sent) == 1      # not again after the open
+    assert told(AT, disk=None) == usual+'디스크 여유'+a.FREE_MEMORY
+    # A real answer is something else: the PC would go to sleep, or the disk is full.
+    assert told(AT, sleep=False) == usual+'절전·로그인'
+    assert told(AT, sleep=None, clock=False) == usual+'절전·로그인, 시계 오차'+a.SET_CLOCK+a.FREE_MEMORY
+
+
+def test_the_old_paper_plan_is_not_called_the_decision_of_the_day():
+    """The page 작업 일정 has the names. The live plan is the job 아침 AI 판단."""
+    from pathlib import Path
+    page = (Path(__file__).parents[1]/'server/handlers/pipelines.mjs').read_text()
+    for key, unit in (('collect', 'agent-reference-refresh'), ('verify', 'agent-reference-verify'),
+                      ('decision', 'agent-reference-decision'), ('final', 'watch@preopen')):
+        assert f"'{key}','{unit}','{a.LABELS[key]}'," in page
 
 
 def test_missing_decision_cannot_announce_go(sent):
@@ -305,3 +349,13 @@ def test_orders_left_by_a_cut_day_are_no_fault_before_the_open(monkeypatch):
     assert told('08:47:00', 'reconcile', cfg=cfg) == softer
     found = a.about(datetime.fromisoformat(DAY+'T08:47:00+09:00'), dict(date=DAY, open='09:00', close='15:30'), cfg)
     assert found['preflight@005850'] == '[에스엘] '+softer
+
+
+def test_only_a_day_cut_short_is_shared_and_keeps_its_own_label():
+    assert a.worded({'live.lastday': '[OCI홀딩스] 같은 글', 'live.halt': '[OCI홀딩스] 정지', 'live.halt@005850': '[에스엘] 정지',
+                     'live.lastday@005850': '[에스엘] 같은 글', 'preflight': '[장전 판정] 가능'}) == [
+        '[안내] [OCI홀딩스, 에스엘] 같은 글', '[장애] [OCI홀딩스] 정지', '[장애] [에스엘] 정지', '[장전 판정] 가능']
+    assert a.worded({'live.lastday': '[OCI홀딩스] 가', 'live.lastday@005850': '[에스엘] 나'}) == [
+        '[안내] [OCI홀딩스] 가', '[안내] [에스엘] 나']
+    assert a.worded({'live.cut': '이름 없는 글', 'health.a': '같음', 'health.b': '같음'}) == [
+        '[장애] 이름 없는 글', '[장애] 같음', '[장애] 같음']

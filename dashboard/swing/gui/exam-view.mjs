@@ -204,7 +204,7 @@ export function renderExams(ui,ticker) {
   function drawPaper(answers) {
     books.replaceChildren();
     if(!answers.some(Boolean)) return add(books,'p','모의투자 성적을 읽지 못했습니다. 잠시 후 다시 여십시오.','mi-warning');
-    lead(books,'정책 아홉 개를 거래일마다 저녁에 같은 가격으로 돌립니다. 아직 아무도 보지 못한 가격으로 치르는 시험이라 과거 시험보다 믿을 만합니다. 거래가 30건 쌓이기 전에는 판단하지 않습니다.');
+    lead(books,'아래 정책을 모두 거래일마다 저녁에 같은 가격으로 돌립니다. 아직 아무도 보지 못한 가격으로 치르는 시험이라 과거 시험보다 믿을 만합니다. 거래가 30건 쌓이기 전에는 판단하지 않습니다.');
     const all=answers.flatMap(data=>data?.policies??[]), list=all.filter((policy,i)=>all.findIndex(other=>other.id===policy.id)===i), waiting='아직 없음';
     const cell=(data,id)=>{
       if(!data) return ['미확인'];

@@ -403,8 +403,13 @@ def main(job):
         faults = swing_alert.faults(now)
         stocks = swing_alert.stocks(now)       # [None] for OCI alone
         through = swing_events.review_due(store.cal.sessions, session['date'], [cfg.ticker for cfg in stocks if cfg])
-        if through:
-            faults['events'] = '신규 매수 제한 일정을 갱신하십시오. 검토 기한 '+through
+        notes = ['신규 매수 제한 일정을 갱신하십시오. 검토 기한 '+through] if through else []
+        # From 08:00 of the trading day before: a later correction can have missed the reminder of that day.
+        before = max((s.date for s in store.cal.sessions if s.date < session['date']), default=session['date'])
+        since = datetime.fromisoformat(before+'T08:00:00+09:00')
+        notes += filter(None, [swing_alert.service_year(now), *swing_alert.corrected_days(now, since)])
+        if notes:
+            faults['events'] = '\n[안내] '.join(notes)
         intraday = now < window('feed', now, session)[1]
         if intraday and now >= start+timedelta(minutes=1) and not active('feed'):
             faults['live.feed'] = swing_alert.FEED_DOWN if stocks[0] else swing_alert.FEED_LOST
@@ -423,6 +428,11 @@ def main(job):
                 # A damaged ledger has its own alerts. It must not stop the checks below.
                 print('Fill alert failed', type(exc).__name__, file=sys.stderr)
                 ok = False
+        try:
+            ok = swing_alert.daily(now, session, stocks) and ok
+        except Exception as exc:
+            print('Day message failed', type(exc).__name__, file=sys.stderr)
+            ok = False
         if swing_alert.tested(swing_alert.load(), now) is False:
             ok = swing_alert.test(now) and ok
         return int(not ok)

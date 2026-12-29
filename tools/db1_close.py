@@ -1,5 +1,6 @@
 """Local-only append of one missing OCI daily receipt after the KRX auction."""
 import argparse
+from datetime import date
 from functools import cache
 from hashlib import sha256
 from io import BytesIO
@@ -202,36 +203,9 @@ def _rehearse(store, directory, label, change, apply, status):
     return status
 
 
-def extend_calendar(store, watch, directory, apply):
-    """Replay only validated CTCA0903R pages. No provider calls or pin changes."""
-    check(store.config.get('kis_receipts') and not store.config.get('watch_prices')
-          and watch.config.get('watch_prices') == 1 and store.lane == watch.lane, 'SCOPE')
-    check(store.cal.first == watch.cal.first and store.cal.last <= watch.cal.last
-          and store.cal.sessions == tuple(watch.cal.between(store.cal.first, store.cal.last)), 'CALENDAR_BASE')
-    if store.cal.last == watch.cal.last:
-        return 'PRESENT'
-    cfg = dict(store.config, watch_prices=1)
-    proof = []
-    with watch.read() as db:
-        check(db.execute('SELECT revision FROM db1_config').fetchone()[0] == watch.rev, 'DRIFT')
-        versions = {rev: decode(value) for rev, value in db.execute('SELECT * FROM watch_versions')}
-        versions[watch.rev] = watch.config
-        for rev, received, page in db.execute('SELECT * FROM watch_calendar ORDER BY received'):
-            target = versions[rev]
-            if target['coverage']['to'] <= store.cal.last:
-                continue
-            rows = decode(page)
-            check(stamp(received) == received <= store.clock() and digest(target) == rev, 'CALENDAR_PAGE')
-            # Symbol additions can create extra revisions between two consecutive pages.
-            parents = [v for key, v in versions.items() if v['coverage'] == cfg['coverage']
-                       and v['symbols'] == target['symbols'] and digest(v) == key]
-            check(any(watch_calendar.extend(p, rows) == target for p in parents), 'CALENDAR_CHAIN')
-            cfg = watch_calendar.extend(cfg, rows)
-            proof.append(dict(revision=rev, received=received, rows=rows))
-    del cfg['watch_prices']
-    check(proof and cfg['coverage'] == watch.config['coverage']
-          and SessionCalendar(cfg).sessions == watch.cal.sessions
-          and cfg.get('continuous', {}) == watch.config.get('continuous', {}), 'CALENDAR_INCOMPLETE')
+def _switch(store, cfg, proof):
+    """The change to another calendar, with the replaced one and the proof in the history."""
+    cfg = {k: v for k, v in cfg.items() if k != 'watch_prices'}
     cfg['revision'] = 'krx.' + digest([store.rev, proof])
 
     def change(target, expected):
@@ -247,8 +221,85 @@ def extend_calendar(store, watch, directory, apply):
                        (store.rev, encode(store.config), encode(proof), target.clock()))
             db.execute('UPDATE db1_config SET calendar=?, revision=?', (encode(cfg), digest(cfg)))
             return True
+    return change
 
-    return _rehearse(store, directory, 'calendar', change, apply, 'EXTENDED')
+
+def _calendar_scope(store, watch):
+    check(store.config.get('kis_receipts') and not store.config.get('watch_prices')
+          and watch.config.get('watch_prices') == 1 and store.lane == watch.lane, 'SCOPE')
+
+
+def extend_calendar(store, watch, directory, apply):
+    """Replay only validated CTCA0903R pages. No provider calls or pin changes."""
+    _calendar_scope(store, watch)
+    check(store.cal.first == watch.cal.first and store.cal.last <= watch.cal.last
+          and store.cal.sessions == tuple(watch.cal.between(store.cal.first, store.cal.last)), 'CALENDAR_BASE')
+    if store.cal.last == watch.cal.last:
+        return 'PRESENT'
+    cfg = dict(store.config, watch_prices=1)
+    proof = []
+    with watch.read() as db:
+        check(db.execute('SELECT revision FROM db1_config').fetchone()[0] == watch.rev, 'DRIFT')
+        versions = {rev: decode(value) for rev, value in db.execute('SELECT * FROM watch_versions')}
+        versions[watch.rev] = watch.config
+        pages = [(rev, received, decode(page))
+                 for rev, received, page in db.execute('SELECT * FROM watch_calendar ORDER BY received')
+                 if versions[rev]['coverage']['to'] > store.cal.last]
+    # The archive has the later corrections of its own days already. Start from the days before them.
+    for _, _, page in reversed(pages):
+        if isinstance(page, dict) and page['date'] <= store.cal.last:
+            cfg = watch_calendar.correct(cfg, dict(page, opened=not page['opened']))
+    for rev, received, page in pages:
+        target = versions[rev]
+        check(stamp(received) == received <= store.clock() and digest(target) == rev, 'CALENDAR_PAGE')
+        # Symbol additions can create extra revisions between two consecutive pages.
+        parents = [v for key, v in versions.items() if v['coverage'] == cfg['coverage']
+                   and v['symbols'] == target['symbols'] and digest(v) == key]
+        check(any(_leads(p, page, target) for p in parents), 'CALENDAR_CHAIN')
+        cfg = watch_calendar.step(cfg, page)
+        proof.append(dict(revision=rev, received=received, rows=page))
+    check(proof and cfg['coverage'] == watch.config['coverage']
+          and SessionCalendar(cfg).sessions == watch.cal.sessions
+          and cfg.get('continuous', {}) == watch.config.get('continuous', {}), 'CALENDAR_INCOMPLETE')
+    return _rehearse(store, directory, 'calendar', _switch(store, cfg, proof), apply, 'EXTENDED')
+
+
+def _leads(parent, page, target):
+    """Several versions share one coverage since days can be corrected. The page fits only one of them."""
+    try:
+        return watch_calendar.step(parent, page) == target
+    except Fault:
+        return False
+
+
+def correct_calendar(store, watch, directory, apply):
+    """Take over the days that the watch calendar has otherwise. The archive's own calendar reaches further."""
+    _calendar_scope(store, watch)
+    with watch.read() as db:
+        check(db.execute('SELECT revision FROM db1_config').fetchone()[0] == watch.rev, 'DRIFT')
+        pages = [(rev, received, decode(page)) for rev, received, page in db.execute(
+            'SELECT * FROM watch_calendar ORDER BY received')] if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='watch_calendar'").fetchone() else []
+    last = {}
+    for rev, received, page in pages:
+        # A day that was closed long before is no correction. It comes with the page that extended the watch calendar.
+        for row in [page] if isinstance(page, dict) else [
+                dict(date=date.fromisoformat(r['bass_dt']).isoformat(), opened=r['opnd_yn'] == 'Y',
+                     first=received, after=rev) for r in page]:
+            last[row['date']] = rev, received, row
+    cfg = dict(store.config, watch_prices=1)
+    proof = []
+    for day, (rev, received, page) in last.items():
+        if not (store.cal.covers(day) and watch.cal.covers(day)) or bool(store.cal.session(day)) == page['opened']:
+            continue
+        check(stamp(received) == received <= store.clock()
+              and bool(watch.cal.session(day)) == page['opened'], 'CALENDAR_PAGE')
+        check(page['opened'] or not watch_calendar.traded(store, day, day), 'CALENDAR_BARS')
+        cfg = watch_calendar.correct(cfg, page)
+        proof.append(dict(revision=rev, received=received, rows=page))
+    if not proof:
+        return 'PRESENT'
+    return _rehearse(store, directory, 'calendar', _switch(store, cfg, proof), apply, 'CORRECTED')
 
 
 def main():
@@ -270,13 +321,22 @@ def main():
             watch = Store(HOME/'market')
             print(watch.cal.last, extend_calendar(store, watch, folder, args.apply))
             return 0
+        code = 0
+        try:
+            status = correct_calendar(store, Store(HOME/'market'), folder, args.apply)
+            if status != 'PRESENT':
+                print('calendar', status)
+        except Exception as exc:        # the days do not wait for it
+            print('DB1_CLOSE_FAILED', exc.code if isinstance(exc, Fault) else type(exc).__name__)
+            code = 1
+        store = Store(ROOT/'archive')
         get_client = cache(minute_client)
         for day in [args.day] if args.day else due(store):
             print(day, attempt(store, day, folder, args.apply, get_client=get_client))
     except Exception as exc:
         print('DB1_CLOSE_FAILED', exc.code if isinstance(exc, Fault) else type(exc).__name__)
         return 1
-    return 0
+    return code
 
 
 if __name__ == '__main__':

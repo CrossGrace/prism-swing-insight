@@ -194,7 +194,7 @@ test('paper trading: a result, no trade, not yet, not registered and not read ar
   let p=await draw(t,{books});
   assert.deepEqual(table(p),{[title('R5')+'첫 실전일부터']:['+0.00% · 거래 없음','해당 없음','해당 없음'],[title('R5F')]:['-0.42% · 3건','+1.24% · 1,200건','미확인 · 거래 없음'],
     [title('R6F')]:['아직 없음','+0.00% · 건수 미확인','아직 없음']});
-  assert.match(p.section(name).textContent,/정책 아홉 개를 .*30건 쌓이기 전에는 판단하지 않습니다\..*12월 29일까지 계산한 값입니다\. ‘아직 없음’은 12월 30일 저녁부터 쌓입니다\. 승률과 손익비는/s);
+  assert.match(p.section(name).textContent,/아래 정책을 모두 .*30건 쌓이기 전에는 판단하지 않습니다\..*12월 29일까지 계산한 값입니다\. ‘아직 없음’은 12월 30일 저녁부터 쌓입니다\. 승률과 손익비는/s);
   assert.deepEqual(p.asked.map(([url,method])=>method+' '+url).sort(),['GET /api/gui/v1/policy-lab?ticker=005850','GET /api/gui/v1/policy-lab?ticker=005930','GET /api/gui/v1/policy-lab?ticker=010060','GET /api/gui/v1/snapshot?view=live-status']);
 
   // One symbol cannot be read, or answers for another one: only its own column is unknown.

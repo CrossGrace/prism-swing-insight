@@ -10,11 +10,13 @@ const blocked={NO_RANGE:'최근 변동폭을 계산할 자료가 모자라 사�
   BELOW_MEAN:'전날 종가가 200일 평균 아래라 새로 사지 않습니다',NO_BUY_DATE:'매수 금지일이라 새로 사지 않습니다',
   NO_PLAN:'아침 계획이 없어 사지 않습니다',AI_WAIT:'AI가 새 매수를 막았습니다'};
 
-// R6 and R7 are not decided, so their candidates are never called R6 or R7 alone.
-const names={R5:'지금 실전 정책',R5F:'계산식 간격','R5F-MA200':'계산식 간격 · 200일 평균 위에서만','R5F-5':'계산식 간격 · 다섯 번만',
-  R6F:'R6 후보 · 계산식',R6A:'R6 후보 · AI 간격',
-  R8F:'R8 후보 · 손절 없이 나눠 사고팔기','R8F-3X':'R8 길게 후보 · 손절 없이 크게 오를 때까지',
-  R7F:'R7 후보 · 계산식','R7F-MA200':'R7 후보 · 계산식 · 200일 평균 위에서만',R7A:'R7 후보 · AI 간격'};
+// What a policy does, never which one trades. Every approval changes that, and the first page shows it.
+const names={R5:'AI 간격',R5F:'계산식 간격','R5F-MA200':'계산식 간격 · 200일 평균 위에서만','R5F-5':'계산식 간격 · 다섯 번만',
+  R6F:'R6 · 계산식 간격',R6A:'R6 · AI 간격',
+  R7F:'R7 · 계산식 간격','R7F-MA200':'R7 · 계산식 간격 · 200일 평균 위에서만',R7A:'R7 · AI 간격',
+  R8F:'R8 · 손절 없이 나눠 사고팔기','R8F-3X':'R8 길게 · 손절 없이 크게 오를 때까지'};
+// A registered note never changes. These opened with who traded and what was undecided on 25 December.
+const DATED=/^(?:지금 실전에 쓰는 정책입니다|(?:R6|강화한 분할매수) 후보이며 아직 정하지 않았습니다)\. /;
 
 export const title=id=>names[id]?names[id]+' ('+id+')':id;
 
@@ -114,12 +116,12 @@ function results(add,box,rows,hold) {
 // 받침 decides between 이 and 가. A name that does not end in Hangul gets both.
 const subject=name=>{ const c=name.charCodeAt(name.length-1)-0xac00; return name+(c>=0 && c<11172?c%28?'이':'가':'이(가)'); };
 
-// The same formula on every stock, each with its own equal share of the money. Three stocks are not traded live.
+// The same formula on every stock, each with its own equal share of the money.
 function shares(add,box,data) {
   if(!data) return;
   const {tickers,rows}=data, n=tickers.length, many=({2:'두',3:'세'}[n]??n+'개')+' 종목', done=rows.filter(r=>r.days), wait=rows.filter(r=>!r.days);
   add(box,'h3',many+'에 1/'+n+'씩 나누면');
-  add(box,'p',subject(tickers.map(row=>row.name).join(', '))+' 각자 돈의 1/'+n+'만 쓴다고 보고 더한 모의 성적입니다. 실전은 지금 한 종목만 매매합니다.');
+  add(box,'p',subject(tickers.map(row=>row.name).join(', '))+' 각자 돈의 1/'+n+'만 쓴다고 보고 더한 모의 성적입니다. 실전의 종목과 비중은 현황에 있습니다.');
   if(!done.length) return add(box,'p','등록한 다음 거래일부터 셉니다. 첫 결과는 그날 저녁 계산 뒤에 나옵니다.');
   const now=r=>[r.held===null?'보유 '+unknown:r.held?many+' 가운데 '+r.held+'개 보유 중':'보유 없음',
     ...(r.stopped===null?['멈춤 '+unknown]:r.stopped?[r.stopped+'개 종목은 누적 -10%로 멈춤']:[])];
@@ -153,7 +155,7 @@ export function drawLab({add},box,data) {
     card.open=['R5','R5F'].includes(policy.id);
     add(top,'b',title(policy.id));
     add(top,'small',policy.hold?holdBrief(policy):brief(policy));
-    add(card,'p',policy.note);
+    add(card,'p',policy.note.replace(DATED,''));
     if(policy.winners) add(card,'p',winnersLine(policy.winners));
     if(policy.hold) {
       add(card,'p','손절이 없어 손실 중인 거래는 팔지 않고 남습니다. 승률은 끝난 거래만 센 값이므로 들고 있는 거래를 꼭 함께 보십시오.');
@@ -162,7 +164,7 @@ export function drawLab({add},box,data) {
     const rows=[['되돌려 본 기간','참고',policy.lookback],[policy.reference?'첫 실전일부터':'등록 뒤','근거',policy.forward]].filter(row=>row[2]);
     if(rows.length) results(add,card,rows,policy.hold);
     if(!policy.forward) add(card,'p',policy.reference?'모의 장부를 확인하지 못했습니다.':'등록 뒤 · 아직 계산한 거래일이 없습니다.');
-    if(policy.revised) add(card,'small','시세가 바로잡혀 다시 계산한 날 '+policy.revised+'일. 처음 결과도 남아 있습니다.');
+    if(policy.revised) add(card,'small','자료나 계산이 바로잡혀 다시 계산한 날 '+policy.revised+'일. 처음 결과도 남아 있습니다.');
   }
   add(box,'small','수수료·세금과 밀리는 값을 뺀 결과입니다. 최대 낙폭은 하루 끝 평가액으로 잽니다.'+
     (checked?' 마지막 계산 '+new Date(checked.at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):''));

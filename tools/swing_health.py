@@ -24,6 +24,8 @@ from tools.pointb_local import minute_client, save
 from tools.watch_prices import BASE_URL, KISHTTPError, daily_page
 
 HOME = watch.HOME.parent / 'prism-swing-health'
+WINDOWS_DRIVE = '/mnt/c'
+LOW_DISK = 15       # GB
 ACCOUNT = Path.home()/'.config/prism-kis/health-account.json'
 PAPER = watch.ROOT / 'paper'
 PENNY = {'034830': '한국토지신탁', '012800': '대창', '009270': '신원'}
@@ -364,8 +366,8 @@ def local(port, path, **params):
         return json.loads(reply.read(4_000_000))
 
 
-CLOSE_JOBS = {'swing-evening': '야간 연구', 'oci-feed': 'OCI 시세', 'oci-report': 'OCI 마감 보고',
-              'oci-flows': 'OCI 수급', 'db1-close': 'DB1 마감', 'db1-feed': 'DB1 시세 기록',
+CLOSE_JOBS = {'swing-evening': '야간 연구', 'oci-feed': '실시간 시세', 'oci-report': '마감 보고',
+              'oci-flows': '수급 저장', 'db1-close': 'DB1 마감', 'db1-feed': 'DB1 시세 기록',
               'company-filings': '공시·실적', 'db1-gather': 'DB1 지표·뉴스·AI 결정',
               'symbol-days': '하루 요약', 'policy-lab': '나란히 모의', 'offsite-backup': 'D드라이브 사본'}
 
@@ -392,6 +394,17 @@ def lab_waits():
         return any(waiting for waiting, _ in rows) and not any(reason for _, reason in rows)
     except (OSError, ValueError, KeyError, sqlite3.Error, subprocess.SubprocessError):
         return False
+
+
+def disk():
+    """Free space in GB of this disk or, when that is less, of the Windows drive on which WSL keeps it.
+    Below 5 GB tools/swing_preflight.py stops new buys on the next morning."""
+    free = shutil.disk_usage(HOME).free
+    if os.path.ismount(WINDOWS_DRIVE):
+        with suppress(OSError):
+            free = min(free, shutil.disk_usage(WINDOWS_DRIVE).free)
+    free //= 2**30
+    return result(free=free) if free >= LOW_DISK else result('warn' if free >= 5 else 'error', 'space', free=free)
 
 
 def services():
@@ -581,6 +594,8 @@ def automation(at, session, add):
 
     def step(name, ready):
         d = read(PAPER/'status'/day/(name+'.json'))
+        if name == 'collect' and d.get('date') == day and d.get('status') == 'PARTIAL':
+            return result('warn', 'partial', missing=d['missing'])     # Only parts that trading does not need.
         if d.get('date') != day or d.get('status') not in ready:
             # A recorded failure is a fault. An absent or partial result is not proven to be one.
             failed = d.get('date') == day and d.get('status') == 'FAILED'
@@ -700,8 +715,7 @@ def collect(at, old, manual=False):
             add(key, lambda: result('unknown', 'missing'))
     due_day = day if session and hm >= '15:45' else previous
     add('services', services)
-    free = shutil.disk_usage(HOME).free // 2**30
-    add('disk', lambda: result(free=free) if free >= 5 else result('warn', 'space', free=free))
+    add('disk', disk)
     previous_storage = prior.get('storage', {})
     legacy_gap = (previous_storage.get('reason') == 'incomplete'
                   and not previous_storage.get('values'))

@@ -1,4 +1,4 @@
-import {modes,preflightName} from './model.mjs';
+import {missingReference,modes,preflightName} from './model.mjs';
 
 const states = {ok:'정상',warn:'주의',error:'장애',unknown:'미확인',wait:'대기',info:'참고'};
 const titles = {
@@ -41,7 +41,7 @@ const help = {
   schedule:'예약과 오늘 날짜를 확인하십시오.', missing:'당일 결과를 확인할 수 없습니다. 실행 기록을 확인하십시오.',
   hold:'장전 대조를 통과하지 못했습니다. 종가와 모의 원장을 확인하십시오.',
   waiting:'오늘 검사 시각까지 대기합니다.', closed:'휴장일입니다. 다음 거래일에 확인합니다.',
-  space:'디스크 여유가 5GB 미만입니다. 저장 공간을 확인하십시오.',
+  space:'남은 공간이 적습니다. 5GB 아래로 내려가면 새로 사지 않습니다. C 드라이브에서 쓰지 않는 파일을 지우십시오.',
 };
 // A job that failed while every service and timer still runs needs no look at WSL.
 const explain=r=>r.reason==='service'&&r.values?.failedJobs?.length&&r.values.count===r.values.total
@@ -231,7 +231,7 @@ function showEvidence(add,body,data,panel,opened){
   }
   if(data.system)showSystem(add,body,data.system,opened,resting(data));
   if(data.system?.kisTitles){
-    const [heading,...rows]=titleSummary(data.system.kisTitles,!data.stale&&oci?.collect==='FAILED');
+    const [heading,...rows]=titleSummary(data.system.kisTitles,!data.stale&&['FAILED','PARTIAL'].includes(oci?.collect));
     add(body,'h3',heading);
     const none=resting(data)&&!Object.values(data.system.kisTitles).some(Boolean);
     for(const row of none?['휴장일에는 받지 않습니다.']:rows)add(body,'p',row,'health-note');
@@ -361,6 +361,7 @@ export function mountHealth(add) {
         const actual=data.oci?.[id];
         const lines = [actual && actual!=='UNKNOWN' ? labels[actual]+' · 저장된 작업 결과입니다.' : states[r.state]+' · '+explain(r)];
         if(actual && actual!=='UNKNOWN')head.lastElementChild.textContent=labels[actual];
+        if (id === 'collect' && r.reason === 'partial') lines.push(missingReference(v.missing));
         if (r.recoveredAt) lines.push(r.recoveredAt.slice(11,16)+' 재검사에서 정상으로 확인했습니다.');
         if (id === 'mcp') lines.push('로컬 HTTPS 인증과 조회 전용 도구 4개, 관심종목 응답을 점검합니다. 외부 연결과 증권사 조회는 검사하지 않습니다.');
         if ((id === 'nxt' || id === 'firstNxt') && r.state === 'ok') lines.push('매수 1호가 '+won(v.bid)+' · 매도 1호가 '+won(v.ask));

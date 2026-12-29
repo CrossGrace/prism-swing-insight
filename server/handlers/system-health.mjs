@@ -1,6 +1,6 @@
 // The dashboard, incident skill and MCP all read this public projection.
 // Never forward broker text, order references, positions, prices or approval files.
-import {closingCall,waitingForClose} from '../../dashboard/swing/gui/model.mjs';
+import {closingCall,missingReference,waitingForClose} from '../../dashboard/swing/gui/model.mjs';
 import {createHash} from 'node:crypto';
 import {lstat, readFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -75,7 +75,7 @@ const names={auth:'한투 인증',account:'주문 가능 조회',firstAuth:'첫 
 const penny=['034830','012800','009270'];
 
 // Same ids and names as CLOSE_JOBS in tools/swing_health.py.
-export const jobNames={'swing-evening':'야간 연구','oci-feed':'OCI 시세','oci-report':'OCI 마감 보고','oci-flows':'OCI 수급',
+export const jobNames={'swing-evening':'야간 연구','oci-feed':'실시간 시세','oci-report':'마감 보고','oci-flows':'수급 저장',
   'db1-close':'DB1 마감','db1-feed':'DB1 시세 기록','company-filings':'공시·실적','db1-gather':'DB1 지표·뉴스·AI 결정',
   'symbol-days':'하루 요약','policy-lab':'나란히 모의','offsite-backup':'D드라이브 사본'};
 export function grouped(body,oci,trading){
@@ -92,7 +92,7 @@ export function grouped(body,oci,trading){
       &&['wait','warn'].includes(rows[id]?.state)
       &&!!calendar?.open&&rows[id].at?.slice(11,16)<calendar.open;
   const gap=rows.storage?.values?.minuteGapSymbol;
-  const source=active('collect')&&body.oci?.collect==='FAILED';
+  const source=active('collect')&&['FAILED','PARTIAL'].includes(body.oci?.collect);
   const dependent=body.oci?.failed?.length&&body.oci.failed.every(x=>['collect','verified'].includes(x));
   for(const [key,r] of Object.entries(rows)){
     if(r.recoveredAt||(!empty(key)&&!['warn','error','unknown'].includes(r.state)))continue;
@@ -111,7 +111,7 @@ export function grouped(body,oci,trading){
     }
     if(key==='collect'||(key==='verify'&&source&&r.state==='warn'&&body.oci.verify==='PARTIAL')||
        (key==='final'&&r.state==='warn'&&dependent&&source)){
-      put('collect','OCI 장전 자료 수집');continue;
+      put('collect','OCI 장전 자료 수집'+(rows.collect?.reason==='partial'?' · '+missingReference(rows.collect.values?.missing):''));continue;
     }
     if(key==='storage'&&gap&&r.state==='warn'&&r.reason==='incomplete'&&calendar?.previous===r.values.day
         &&body.symbols?.[gap]?.price?.daily===r.values.day&&body.symbols[gap].price.dueGaps>0){
@@ -133,8 +133,8 @@ export function grouped(body,oci,trading){
   }
   const {feed,executor,preflight,ledger}=oci;
   if(executor.state==='error'||executor.state==='warn'||(trading&&executor.state==='unknown'))
-    add('executor',executor.state,'OCI 실행기 상태 확인',null,executor.at);
-  if(trading&&!['ok','wait'].includes(feed.state))add('feed',feed.state,'OCI 실시간 시세 확인',null,feed.tradeAt);
+    add('executor',executor.state,'주문 실행기 상태 확인',null,executor.at);
+  if(trading&&!['ok','wait'].includes(feed.state))add('feed',feed.state,'실시간 시세 확인',null,feed.tradeAt);
   if(ledger.errors>0)add('history','info','당일 실행 오류 기록',null,ledger.lastErrorAt);
   if(executor.mode==='LIVE'&&preflight.decision!=='GO')
     add('live-block','error','실전 실행 중 사전점검 미통과',null,preflight.at);

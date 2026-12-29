@@ -266,7 +266,7 @@ def test_unenrolled_symbol_is_reported_not_collected(env):
     assert {r[0] for r in env.rows()} == set(CODES[:2])
 
 
-def test_research_calendar_follows_the_watch_calendar(env):
+def test_research_calendar_follows_the_watch_calendar(env, monkeypatch):
     env.run('2026-12-23')
     source = w.Store(env.watch/'market')
     page = [dict(bass_dt=d.replace('-', ''), opnd_yn=o) for d, o in [
@@ -281,6 +281,14 @@ def test_research_calendar_follows_the_watch_calendar(env):
     config = w.Store(env.root/'market').config
     assert config['coverage']['to'] == '2027-02-01'
     assert config['symbols'] == sorted(CODES) and config['research_only'] == 1
+    source = w.Store(source.root)
+    change = dict(date='2027-02-01', opened=False, first=w.instant('2026-12-23T18:00:00+09:00'), after=source.config['revision'])
+    monkeypatch.setattr(w.watch_calendar, 'now', w.now)
+    w.watch_calendar.write(source, change)
+    env.run('2026-12-24')
+    config = w.Store(env.root/'market').config
+    assert config['revision'] == w.Store(source.root).config['revision'] != source.config['revision']
+    assert config['coverage']['to'] == '2027-02-01' and config['sessions'][-1]['date'] < '2027-02-01'
 
 
 def test_health_warns_when_collection_stops(env, monkeypatch):

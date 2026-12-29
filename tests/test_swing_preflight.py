@@ -57,7 +57,7 @@ def case(tmp_path, monkeypatch):
     state = SimpleNamespace(broker=Broker(), ready=True, sent=[],
                             arm=dict(version=1, date=DAY, at=(AT-timedelta(minutes=1)).isoformat(),
                                      policy='r4', qty=0, price=100, capitalCap=10000, cash=10000,
-                                     ticker=h.OCI, reapproved=False, noBuyDates=list(p.EVENTS)))
+                                     ticker=h.OCI, reapproved=False, noBuyDates=list(p.CALENDAR['noBuyDates'])))
     monkeypatch.setattr(p, 'read_approval', lambda *args: state.arm)
     monkeypatch.setattr(p, 'system_ready', lambda *args: state.ready)
     state.run = lambda: p.run(AT, lambda: state.broker, lambda msg: not state.sent.append(msg))
@@ -165,7 +165,7 @@ def test_limit_and_kill(case):
 
 
 def test_calendar_and_event_dates(case, monkeypatch):
-    monkeypatch.setattr(p, 'EVENTS', {'2026-12-29': '배당락일입니다.', '2026-12-30': '연말입니다.'})
+    monkeypatch.setitem(p.CALENDAR, 'noBuyDates', {'2026-12-29': '배당락일입니다.', '2026-12-30': '연말입니다.'})
     monkeypatch.setattr(h, 'calendar_info', lambda at: ('2026-12-22', None, None))
     assert row(case.run(), 'session')['ok'] is False
     for date, reason in {'2026-12-29': '배당락일', '2026-12-30': '연말'}.items():
@@ -322,6 +322,19 @@ def test_partial_macro_requires_verified_company_and_named_gaps(case):
                    dict(inputs=dict(today=6, issue='invalid')),dict(missing=None)]:
         save(path, dict(data, **change))
         assert p.preopen_data(DAY)[0] is False
+
+
+@pytest.mark.parametrize('verify,lost,allowed', [('PARTIAL', ['GLOBAL/domestic'], True), ('PARTIAL', ['GLOBAL/events'], False),
+                                                 ('VERIFIED', ['GLOBAL/domestic'], False)])
+def test_a_partial_collection_is_decided_like_the_failed_one_before(case, verify, lost, allowed):
+    folder = h.PAPER/'status'/DAY
+    save(folder/'verify.json', dict(date=DAY, status=verify, records={'KR.010060':'id'}, inputs=dict(today=6),
+                                    missing=['GLOBAL/domestic']))
+    answers = []
+    for status in ('FAILED', 'PARTIAL'):
+        save(folder/'collect.json', dict(date=DAY, status=status, missing=lost))
+        answers.append(p.preopen_data(DAY))
+    assert answers[0] == answers[1] and answers[0][0] is allowed
 
 
 @pytest.mark.parametrize('book', ['DRY_RUN', 'LIVE', 'mixed', 'missing'])

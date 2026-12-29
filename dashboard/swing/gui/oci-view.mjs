@@ -1,4 +1,4 @@
-import {actionNames,checkName,dayText,planView,policyModelLabel,riskNames,tradingDay} from './model.mjs';
+import {actionNames,checkName,dayText,missingReference,planView,policyModelLabel,riskNames,tradingDay} from './model.mjs';
 
 const unknown='미확인';
 const signed=n=>Number.isFinite(n)?(n>0?'+':'')+n.toLocaleString('ko-KR',{maximumFractionDigits:2,minimumFractionDigits:2})+'%':unknown;
@@ -102,7 +102,9 @@ function jobLine(add,box,schedule) {
   const bad=schedule.rows.filter(row=>failed.includes(row.status));
   const text=row=>row.time+' '+row.name+' '+(jobs[row.status]??unknown);
   if(bad.length) return add(box,'p',bad.map(text).join(' · '),'run-alert');
-  add(box,'small','08:40 확인 준비 · '+schedule.rows.map(text).join(' · '));
+  const partial=schedule.rows.find(row=>row.missing);
+  if(partial) add(box,'p',partial.time+' '+partial.name+' · '+missingReference(partial.missing),'mi-warning');
+  add(box,'small','08:40 확인 준비 · '+schedule.rows.filter(row=>row!==partial).map(text).join(' · '));
 }
 
 // A confirmed closed day, with the next morning that decides. A saved answer of today is still shown.
