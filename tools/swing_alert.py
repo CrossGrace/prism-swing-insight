@@ -990,7 +990,7 @@ def executor(at, trading, cfg=None):
             found['live.rejected'] = name+'의 매수 주문이 여러 번 거절되거나 증권사에 접수되지 않아 오늘 신규 매수를 멈췄습니다. 매도는 계속합니다.'
         if 'MA200_UNKNOWN' in data.get('buyBlocks', []):
             found['live.average'] = name+'가 200일 평균을 계산할 자료가 모자라거나 오래돼 오늘은 새로 사지 않습니다. 매도는 계속합니다.'
-        kept = (data.get('position') or {}).get('r8') or {}     # shares of R8, see view() in tools/swing_live_r8.py
+        kept = (data.get('position') or {}).get('a1') or {}     # shares of A1, see view() in tools/swing_live_a1.py
         if kept.get('rebased'):
             if kept['rebased'] == 'TODAY':
                 found['live.rebased'] = ('분할이나 증자 등으로 거래소 기준가가 어제 종가와 크게 다릅니다. '+name+'가 이 주식을 더 사지도, 스스로 팔지도 않습니다. '
@@ -1005,7 +1005,7 @@ def executor(at, trading, cfg=None):
             found['live.other'] = '다른 종목의 거래 기록을 읽지 못해 새로 사지 않습니다. 가진 주식의 매도는 계속합니다. PC에서 기록을 확인하십시오.'
         if kept.get('totalLoss'):       # told on the day it was reached. The shares can stay for months after it.
             if kept['totalLoss'] == 'TODAY':
-                found['live.limit'] = (name+'가 누적 손실 한도에 닿아 새 매수를 멈췄습니다. R8로 산 주식은 팔지 않고 들고 있습니다. '
+                found['live.limit'] = (name+'가 누적 손실 한도에 닿아 새 매수를 멈췄습니다. A1 공격형으로 산 주식은 팔지 않고 들고 있습니다. '
                                        '다시 사시려면 PC에서 새로 승인하십시오. 그날의 계좌 금액이 새 기준이 됩니다.')
         elif data['limits']['hit'] is not None:
             found['live.limit'] = name+'가 손실 한도에 걸렸습니다.'
@@ -1147,7 +1147,7 @@ def declined(at, cfg=None):
     """Whether a morning answer says not to buy today: the plan itself or the warning of the other session. The executor
     asks the same question to the same saved answers. None when they cannot be read, and then it does not buy either."""
     from tools import swing_live_r5
-    from tools.swing_live_r8 import MORNING, holding
+    from tools.swing_live_a1 import MORNING, holding
     try:
         if read(folder_of(cfg)/at.date().isoformat()/'arm.json')['policy'] not in MORNING:
             return False
@@ -1156,7 +1156,7 @@ def declined(at, cfg=None):
     try:
         plan = swing_live_r5.decision(cfg or SimpleNamespace(ticker=h.OCI), at, None)
         if plan is None and holding(folder_of(cfg), lambda: at):
-            return False        # shares of R8 need no plan of today
+            return False        # shares of A1 need no plan of today
         return not plan['allow']
     except Exception:
         return None
@@ -1202,7 +1202,7 @@ def left_open(at, since, cfg=None):
 
 def decision(at, opened, cfg=None):
     """Report the saved decision. An unfinished one is only reported once the market is open."""
-    from tools.swing_live_r8 import holding
+    from tools.swing_live_a1 import holding
     root = folder_of(cfg)
     path = root/at.date().isoformat()/'preflight.json'
     try:
@@ -1232,7 +1232,7 @@ def decision(at, opened, cfg=None):
             change = approval_change(root, data['at'])
             if change in ('STANDING', 'REVOKED') or change == 'TOTAL_LOSS' and holding(root, lambda: at):
                 return {}       # Typed by the user after the check and confirmed on the phone at once. No check has failed.
-                                # The limit that keeps the shares of R8 is told in full by executor().
+                                # The limit that keeps the shares of A1 is told in full by executor().
             if change:
                 return {'preflight': '[승인] 오늘 점검을 통과한 뒤에 승인이 끝나 더 사지 않습니다. '
                                      '까닭을 확인하고 PC에서 새로 승인하셔야 다시 삽니다.'}

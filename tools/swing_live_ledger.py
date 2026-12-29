@@ -11,7 +11,7 @@ import re
 from mi_service.store import decode, encode, require
 
 PRACTICE, LIVE = 'DRY_RUN', 'LIVE'
-ONE_BOOK = ('r5', 'r6', 'r7', 'r8')       # these policies go on in the book of R5 (tools/swing_live_r6.py)
+ONE_BOOK = ('r5', 'r6', 'r7', 'a1')       # these policies go on in the book of R5 (tools/swing_live_r6.py)
 BUY, SELL = 'buy', 'sell'
 # Why nothing can start, and what the user has to restore. Alerts repeat these texts, so they hold no number.
 CAUSES = dict(
@@ -74,7 +74,7 @@ class State:
     exit: str | None = None
     exited: bool = False
     hits: list = field(default_factory=list)
-    split: str | None = None        # R8 shares after a new base price of the exchange: YES, or MAYBE until it is proved
+    split: str | None = None        # A1 shares after a new base price of the exchange: YES, or MAYBE until it is proved
     frozen: float | None = None     # the last price in the old money of these shares
     doubts: list = field(default_factory=list)      # base prices not yet compared with the official close before them
     halt: dict | None = None
@@ -120,9 +120,9 @@ def _fill(s, o, filled, amount):
         # A stage counts from its first share, which arms the sixth-buy stop as early as possible.
         if (o.stage or 0) > p['stage']:
             p.update(stage=o.stage, lastLimit=o.limit)
-        if o.stage == 1 and p.get('r5', {}).get('policy') == 'r8':
+        if o.stage == 1 and p.get('r5', {}).get('policy') == 'a1':
             have = p.get('first') or (0, 0)
-            p['first'] = [have[0]+qty, have[1]+paid]        # shares and money of the first stage: P1 in swing_live_r8.py
+            p['first'] = [have[0]+qty, have[1]+paid]        # shares and money of the first stage: P1 in swing_live_a1.py
         s.cash -= paid*(1+fee)
         return
     p = s.position
@@ -146,7 +146,7 @@ def apply(s, e):
         # Keep overnight risk state in the same durable record as the position.
         if e.get('carryTotal'):
             s.hits.append('TOTAL')
-        if e.get('carryRebased'):       # R8 only: its places and its sale price stay wrong until the shares are gone
+        if e.get('carryRebased'):       # A1 only: its places and its sale price stay wrong until the shares are gone
             s.hits.append('REBASED')
             s.split = 'MAYBE' if e.get('doubts') else 'YES'
         s.frozen, s.doubts = e.get('frozenPrice'), list(e.get('doubts', ()))

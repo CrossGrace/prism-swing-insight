@@ -1,4 +1,4 @@
-"""R8: half of the money at the first price of the morning plan, the rest on fixed places below it, and no stop.
+"""A1: half of the money at the first price of the morning plan, the rest on fixed places below it, and no stop.
 
 1. The first buy is first_buy(): FIRST percent of the amount of the day at the first price of the morning plan.
 2. P1 is the average price of the first stage. That stage ends with its day, and P1 stays until everything is sold.
@@ -8,14 +8,14 @@
 4. Everything is sold at GAIN percent above the average price with its costs. No stop and no last day exist.
 5. ON_TOTAL says what the total loss limit does to these shares. It is part of the approval.
 
-R8 goes on with the ledger book of R5. As with R7 the plan of the entry day says whose rules a position follows. That plan
-has no weights, so a version that does not know R8 refuses it and neither buys nor sells by the days or stops of R5.
+A1 goes on with the ledger book of R5. As with R7 the plan of the entry day says whose rules a position follows. That plan
+has no weights, so a version that does not know A1 refuses it and neither buys nor sells by the days or stops of R5.
 """
 from tools import swing_live_r5 as r5, swing_live_r6 as r6, swing_live_r7 as r7
 from tools.swing_live_r5 import limit
 
-R5, R8 = r5.R5, 'r8'
-MORNING = (*r6.MORNING, R8)     # trade the saved plan of the morning session, in one book
+R5, A1 = r5.R5, 'a1'
+MORNING = (*r6.MORNING, A1)     # trade the saved plan of the morning session, in one book
 FIRST = 50                      # percent of the amount of the day
 PLACES = (7, 14, 21, 28, 35)    # percent below P1, stages 2 to 6
 DEPOSIT = (42, 49, 56)          # stages 7 to 9
@@ -26,12 +26,12 @@ ON_TOTAL = HOLD
 
 
 def book(mode, policy):
-    return r6.book(mode, R5 if policy == R8 else policy)
+    return r6.book(mode, R5 if policy == A1 else policy)
 
 
 def holds(position):
-    """Whether these shares were bought under R8, whichever policy is approved now."""
-    return bool(position) and position.get('r5', {}).get('policy') == R8
+    """Whether these shares were bought under A1, whichever policy is approved now."""
+    return bool(position) and position.get('r5', {}).get('policy') == A1
 
 
 def keeps(position):
@@ -48,7 +48,7 @@ def rebased(state):
 
 
 def holding(root, clock):
-    """Whether the last session of this stock left shares of R8."""
+    """Whether the last session of this stock left shares of A1."""
     from tools.swing_live_symbols import history
     state = history(root, clock)[0]
     return bool(state) and holds(state.position)
@@ -85,11 +85,11 @@ def money(state):
 
 def decision(cfg, at, session):
     row = r5.decision(cfg, at, session)
-    return row and dict(row, plan=dict(policy=R8, levels=row['plan']['levels'][:1]))
+    return row and dict(row, plan=dict(policy=A1, levels=row['plan']['levels'][:1]))
 
 
 def first_buy(plan, prior, amount, cash, cost):
-    """How R8 gets in. `cost` is what one won of shares costs with the fee."""
+    """How A1 gets in. `cost` is what one won of shares costs with the fee."""
     price = limit(prior*(1-plan['levels'][0]/100))
     qty = int(min(cash, amount*FIRST/100)//(price*cost))
     return [dict(stage=1, limit=price, qty=qty)] if qty and price >= prior*LOWEST else []
@@ -136,7 +136,7 @@ def ladder(row, held, prior, amount, cash, age, fee, slip):
 
 
 def exits(plan, *, cost, anchor=None, **have):
-    if plan.get('policy') != R8:
+    if plan.get('policy') != A1:
         return r7.exits(plan, anchor=anchor, **have)
     return dict(stop=None, lastDay=False, atOpen=False, target=dict(
         stage=1, price=limit(have['avg']*cost*(1+GAIN/100), True), qty=have['qty']))

@@ -627,12 +627,12 @@ test('a buying step that will not come today does not say that it waits',async t
   const p=await open(t,'live',{'symbol-chart':{...answer,ticker:'010060',live:await ask(['HOLD_ONLY'])}},'010060');
   assert.match(p.text(),/3차 .*더 사지 않음/s);
   assert.doesNotMatch(p.text(),/대기/);
-  // Shares of R8 have fixed places with their money instead of the plan of a morning, and no stop.
-  const r8={p1:100000,gain:205,keeps:true,rebased:null,totalLoss:null,target:310000,places:[7,14,21,28,35,42].map((down,i)=>({stage:i+2,down,price:1000*(100-down),...(i && i<5?{money:150000}:{})}))};
-  const fixed=await ask([],{policy:'r8',position:{qty:2,avg:97500,stage:2,stopPrice:null,day:11,r8}});
+  // Shares of A1 have fixed places with their money instead of the plan of a morning, and no stop.
+  const a1={p1:100000,gain:205,keeps:true,rebased:null,totalLoss:null,target:310000,places:[7,14,21,28,35,42].map((down,i)=>({stage:i+2,down,price:1000*(100-down),...(i && i<5?{money:150000}:{})}))};
+  const fixed=await ask([],{policy:'a1',position:{qty:2,avg:97500,stage:2,stopPrice:null,day:11,a1}});
   assert.deepEqual(fixed.plan.stages.map(s=>[s.price,s.state]),[[100000,'FILLED'],[93000,'FILLED'],[86000,'WAIT'],[79000,'WAIT'],[72000,'WAIT'],[65000,'WAIT']]);
   const page8=await open(t,'live',{'symbol-chart':{...answer,ticker:'010060',live:fixed}},'010060');
-  assert.match(page8.text(),/R8 · 실전.*손절하지 않는 방식.*150,000원.*205% 오르면\(310,000원\) 모두 팝니다 · 손절과 보유 기한은 없습니다/s);
+  assert.match(page8.text(),/A1 · 실전.*손절하지 않는 방식.*150,000원.*205% 오르면\(310,000원\) 모두 팝니다 · 손절과 보유 기한은 없습니다/s);
   assert.doesNotMatch(page8.text(),/undefined|NaN/);
   const card=entryView({daily:even,last:null,live:await ask(['HOLD_ONLY']),paper:null});
   assert.equal(card.head,'오늘은 더 사지 않음');

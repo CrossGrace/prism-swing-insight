@@ -341,3 +341,9 @@ def test_a_day_without_orders_is_neither_all_nor_nothing(root):
     result = share(root, session(), *END)
     assert result['summary'] == '주문 없음' and result['percent'] is None and result['otherOrders'] == 0
     assert share(root)['otherOrders'] is None
+
+
+def test_a_day_of_a1_is_not_compared(root):
+    book(root)
+    result = paper_diff(root/'live'/DAY, ledger(root, [dict(session(), policy='a1'), *END]), root/'paper')
+    assert result['state'] == 'OTHER_POLICY' and 'A1' in result['summary']

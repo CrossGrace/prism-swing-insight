@@ -192,7 +192,7 @@ def snapshot(root, main=True):
         require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
                 and not info.st_mode & 0o077, 'STANDING_PERMISSIONS')
         approval = file_digest(standing)
-    rows = [(name, file_digest(root / f'{name}.json')) for name in ('standing-r5', 'standing-r6', 'standing-r7', 'standing-r8')
+    rows = [(name, file_digest(root / f'{name}.json')) for name in ('standing-r5', 'standing-r6', 'standing-r7', 'standing-a1')
             if os.path.lexists(root / f'{name}.json')]
     for child in sorted(root.iterdir()):
         if DAY.fullmatch(child.name):
@@ -383,7 +383,7 @@ def snapshots(others):
 def session_binding(root, record, clock):
     """The account in which the shares were bought."""
     from tools.swing_live_ledger import LIVE, Ledger
-    from tools.swing_live_r8 import book as book_of
+    from tools.swing_live_a1 import book as book_of
     require(record is not None, 'UNMATCHED_HOLDING')
     return Ledger(root / record['date'], book_of(LIVE, record['policy']), clock).state.session['binding']
 
@@ -430,9 +430,9 @@ def carried_position(root, record, exposure, policy, clock):
         require(not exposure, 'UNMATCHED_HOLDING')
         return None
     from tools.swing_live_ledger import LIVE, Ledger
-    from tools.swing_live_r8 import book as book_of
+    from tools.swing_live_a1 import book as book_of
 
-    book = book_of(LIVE, policy)       # R6 to R8 continue a position of R5
+    book = book_of(LIVE, policy)       # R6, R7 and A1 continue a position of R5
     require(record['mode'] == LIVE and book_of(LIVE, record['policy']) == book and exposure == [book], 'UNMATCHED_HOLDING')
     ledger = Ledger(root / record['date'], book, clock)
     state = ledger.state

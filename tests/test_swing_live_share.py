@@ -27,7 +27,7 @@ BASE = ('tools/swing_live_policy.py', 'tools/oci_r4.mjs', 'tools/point_b_agentic
 R5_FILES = (*BASE, 'tools/swing_live_r5.py', 'tools/r5_session.py', 'tools/r5_packet.py')
 PINNED = dict(r4=BASE, r5=R5_FILES, r6=(*R5_FILES, 'tools/swing_live_r6.py'),
               r7=(*R5_FILES, 'tools/swing_live_r6.py', 'tools/swing_live_r7.py'))
-FILES = dict(r4='standing.json', r5='standing-r5.json', r6='standing-r6.json', r7='standing-r7.json')
+FILES = dict(r4='standing.json', r5='standing-r5.json', r6='standing-r6.json', r7='standing-r7.json', a1='standing-a1.json')
 
 
 def approve(account, policy, share=100, answer=None):

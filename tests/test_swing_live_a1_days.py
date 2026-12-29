@@ -1,4 +1,4 @@
-"""R8 through the real program: approval, amount, orders, limits and alerts, on the pretend accounts of the R6, R7 and
+"""A1 through the real program: approval, amount, orders, limits and alerts, on the pretend accounts of the R6, R7 and
 several-stocks tests. Made-up prices, no network, model or approval file.
 """
 from contextlib import nullcontext
@@ -20,7 +20,7 @@ from tests.test_swing_live_r5 import DAY, r5_market, write_plan  # noqa: F401
 from tests.test_swing_live_r6 import PLAN, SIXTH, account, resting, sales  # noqa: F401
 from tests.test_swing_live_r7 import remembered  # noqa: F401
 from tools import swing_alert, swing_live_approval as approval, swing_live_executor as live
-from tools import swing_live_many as many, swing_live_r5 as r5, swing_live_r8 as r8, swing_preflight, watch_prices
+from tools import swing_live_many as many, swing_live_r5 as r5, swing_live_a1 as a1, swing_preflight, watch_prices
 from tools.swing_health import tick
 from tools.swing_live_ledger import BUY, control
 from tools.swing_live_symbols import config
@@ -68,7 +68,7 @@ def morning(account, day=DAY, price=182600, approve=None, plan='ALLOW', prepare=
 
 def held(account, price=TOUCH):
     """The first day: half of the money at the first price."""
-    ex = morning(account, approve='r8')
+    ex = morning(account, approve='a1')
     account.market.tick(ex, price)
     assert ex.s.position['stage'] == 1 and not resting(ex)
     account.close(ex, price)
@@ -92,7 +92,7 @@ def split(ex, places):
     stage = s['position']['stage']
     unit, last = 1+s['fee']+s['slip'], 9 if stage >= 6 else 6
     money = s['placesCash']/(last-stage)
-    at = r8.places(ex.s.position)
+    at = a1.places(ex.s.position)
     return [(n, at[n], int(money//(at[n]*unit))) for n in places]
 
 
@@ -105,38 +105,38 @@ def unlimited(monkeypatch):
 # The first buy and P1
 
 def test_half_of_the_amount_at_the_first_price_and_nothing_below_it_that_day(account):
-    ex = morning(account, approve='r8')
+    ex = morning(account, approve='a1')
     unit = 1+ex.s.session['fee']+ex.s.session['slip']
     assert buys(ex) == [(1, FIRST, int(5_000_000//(FIRST*unit)))] and ex.ledger.book == 'LIVE/r5'
     account.market.tick(ex, TOUCH)
-    assert r8.p1(ex.s.position) == FIRST == ex.s.position['avg']
+    assert a1.p1(ex.s.position) == FIRST == ex.s.position['avg']
     for price in (SIXTH, 164600):
         account.market.tick(ex, price)
     assert not ex.s.open() and not sales(ex) and ex.levels(ex.s)['stop'] is None
 
 
 def test_p1_is_the_average_of_the_first_stage_and_never_moves(account):
-    ex = morning(account, approve='r8')
+    ex = morning(account, approve='a1')
     account.market.tick(ex, TOUCH, askQty1=10)
     account.market.tick(ex, 177900, askQty1=8)
-    assert ex.s.qty == 18 and r8.p1(ex.s.position) == pytest.approx((10*178900+8*178000)/18)
-    first = r8.p1(ex.s.position)
+    assert ex.s.qty == 18 and a1.p1(ex.s.position) == pytest.approx((10*178900+8*178000)/18)
+    first = a1.p1(ex.s.position)
     account.close(ex, 177900)
     ex = morning(account, session(2), 177900)
-    assert r8.p1(ex.s.position) == first
+    assert a1.p1(ex.s.position) == first
     account.market.tick(ex, 164000)
-    assert ex.s.position['stage'] == 2 and ex.s.position['avg'] < first == r8.p1(ex.s.position)
+    assert ex.s.position['stage'] == 2 and ex.s.position['avg'] < first == a1.p1(ex.s.position)
 
 
 def test_a_lower_opening_fills_below_the_first_price(account):
-    ex = morning(account, approve='r8')
+    ex = morning(account, approve='a1')
     account.market.tick(ex, 174900)
-    assert r8.p1(ex.s.position) == 175000
+    assert a1.p1(ex.s.position) == 175000
 
 
 @pytest.mark.parametrize('plan', ['WAIT', None])
 def test_no_first_buy_without_a_yes_of_the_morning(account, plan):
-    ex = morning(account, approve='r8', plan=plan)
+    ex = morning(account, approve='a1', plan=plan)
     account.market.tick(ex, TOUCH)
     assert not ex.s.orders and not ex.s.qty
 
@@ -229,7 +229,7 @@ def test_nothing_ends_the_shares_for_more_than_a_hundred_days(account, unlimited
 @pytest.mark.parametrize('day', [1, 2])
 def test_everything_is_sold_at_205_percent(account, day):
     if day == 1:
-        ex = morning(account, approve='r8')
+        ex = morning(account, approve='a1')
         account.market.tick(ex, TOUCH)
         ex.s.session['priorClose'] = 500000     # no real first day gets there, but nothing else may stand in the way
     else:
@@ -257,8 +257,8 @@ def test_the_total_limit_keeps_the_shares_and_a_new_approval_goes_on_with_them(a
         account.market.tick(ex, price)
     status = control(ex.folder/'status.json')
     assert 'TOTAL' in ex.s.hits and not ex.s.open() and not sales(ex) and not ex.s.exit and not ex.s.halt
-    assert status['position']['r8']['totalLoss'] == 'TODAY' and status['limits']['hit'] == 'TOTAL'
-    assert 'R8로 산 주식은 팔지 않고' in alerts(account)['live.limit']
+    assert status['position']['a1']['totalLoss'] == 'TODAY' and status['limits']['hit'] == 'TOTAL'
+    assert 'A1 공격형으로 산 주식은 팔지 않고' in alerts(account)['live.limit']
     assert control(account.market.cfg.root/'revoked.json')['reason'] == 'TOTAL_LOSS'
     qty, stage = ex.s.qty, ex.s.position['stage']
     account.close(ex, 130000)
@@ -268,7 +268,7 @@ def test_the_total_limit_keeps_the_shares_and_a_new_approval_goes_on_with_them(a
         morning(account, session(3), 130000)
     ex = morning(account, session(3), 130000, plan=None, prepare=False)
     account.market.tick(ex, 100000)
-    assert ex.s.qty == qty and not ex.s.orders and control(ex.folder/'status.json')['position']['r8']['totalLoss'] == 'BEFORE'
+    assert ex.s.qty == qty and not ex.s.orders and control(ex.folder/'status.json')['position']['a1']['totalLoss'] == 'BEFORE'
     assert 'live.limit' not in alerts(account)
     account.close(ex, 130000)
 
@@ -276,8 +276,8 @@ def test_the_total_limit_keeps_the_shares_and_a_new_approval_goes_on_with_them(a
     account.market.now = datetime.fromisoformat(session(4)+'T08:20:00+09:00')
     account.market.quote(130000)
     with pytest.raises(SystemExit):
-        account.confirm('r8', 'approve')                # says 재승인 now
-    account.confirm('r8', 'approve', '010060 R8 상시 재승인')
+        account.confirm('a1', 'approve')                # says 재승인 now
+    account.confirm('a1', 'approve', '010060 A1 상시 재승인')
     ex = morning(account, session(4), 130000)
     s = ex.s.session
     assert not ex.s.hits and s['baseCap'] == s['capitalCap'] < 10_000_000 and s['totalFrom'] == s['openingTotal'] < 0
@@ -302,12 +302,12 @@ def with_base(world):
     return base
 
 
-def test_two_stocks_share_the_limit_and_only_r8_keeps_its_shares(world, monkeypatch):  # noqa: F811
+def test_two_stocks_share_the_limit_and_only_a1_keeps_its_shares(world, monkeypatch):  # noqa: F811
     monkeypatch.setattr(swing_alert, 'LIVE', world.root)
     base = with_base(world)
     assert world.morning(FIRST_DAY) == 0
     world.approve(OCI, 20, 'r7')
-    world.approve(SL, 80, 'r8')
+    world.approve(SL, 80, 'a1')
     assert many.prepare(world.stocks(), world.clock) == 0
     world.at('09:01:00', world.move, SL, below(SL, 2))
     world.at('09:01:10', world.move, OCI, below(OCI, 2))
@@ -322,12 +322,12 @@ def test_two_stocks_share_the_limit_and_only_r8_keeps_its_shares(world, monkeypa
     said = [swing_alert.executor(world.now, True, cfg).get('live.limit', '') for cfg in (world.cfg(OCI), world.cfg(SL))]
     assert '팔지 않고' in said[1] and '팔지 않고' not in said[0]
 
-    # The next morning nothing is approved. A new approval starts a new base with the shares of R8 in it.
+    # The next morning nothing is approved. A new approval starts a new base with the shares of A1 in it.
     world.morning(NEXT)
     base.update(world.prices)
     assert not world.arm(OCI) and not world.arm(SL)
     whole = world.cash+keep*world.prices[SL]
-    world.approve(SL, 80, 'r8', again=True)
+    world.approve(SL, 80, 'a1', again=True)
     many.prepare(world.stocks(), world.clock)
     assert world.arm(SL)['accountBase'] == whole and world.arm(SL)['reapproved'] and not world.arm(OCI)
     world.at('09:01:00')
@@ -363,14 +363,14 @@ def test_after_a_split_the_shares_are_neither_added_to_nor_sold(account):
     account.market.tick(ex, 35800, changePct=0)
     status = control(ex.folder/'status.json')
     assert ex.s.hits == ['REBASED'] and not ex.s.open() and ex.levels(ex.s)['target'] is None
-    assert status['position']['r8']['rebased'] == 'TODAY' and status['pnl']['total'] is None
+    assert status['position']['a1']['rebased'] == 'TODAY' and status['pnl']['total'] is None
     assert '스스로 팔지도 않습니다' in alerts(account)['live.rebased']
     account.close(ex, 35800)
     ex = morning(account, session(3), 35800)
     for price in (30000, 700000):
         account.market.tick(ex, price)
     assert ex.s.hits == ['REBASED'] and not ex.s.orders and ex.s.qty
-    assert control(ex.folder/'status.json')['position']['r8']['rebased'] == 'BEFORE' and 'live.rebased' not in alerts(account)
+    assert control(ex.folder/'status.json')['position']['a1']['rebased'] == 'BEFORE' and 'live.rebased' not in alerts(account)
 
 
 def test_an_ex_dividend_day_changes_nothing(account):
@@ -387,7 +387,7 @@ def test_a_jump_of_the_closing_auction_is_no_split(account, monkeypatch):
     account.market.tick(ex, 161000, changePct=0)
     account.market.tick(ex, 161000, changePct=0)
     assert ex.s.hits == ['REBASED'] and not ex.s.open(BUY) and ex.levels(ex.s)['target']
-    assert control(ex.folder/'status.json')['position']['r8']['rebased'] is None and ex.pnl(161000)['total'] is not None
+    assert control(ex.folder/'status.json')['position']['a1']['rebased'] is None and ex.pnl(161000)['total'] is not None
     account.close(ex, 161000)
     ex = morning(account, session(3), 161000)
     assert not ex.s.hits and buys(ex)
@@ -470,11 +470,11 @@ def test_the_limit_of_yesterday_is_not_told_again_after_a_new_approval(account, 
     m = account.market
     m.now, m.prior = datetime.fromisoformat(session(3)+'T08:20:00+09:00'), 130000
     m.quote(130000)
-    account.confirm('r8', 'approve', '010060 R8 상시 재승인')
+    account.confirm('a1', 'approve', '010060 A1 상시 재승인')
     m.now = datetime.fromisoformat(session(3)+'T08:51:00+09:00')
     m.quote(130000)
     write_plan(day=session(3), prior=130000, **PLAN)
-    account.confirm('r8', 'prepare')
+    account.confirm('a1', 'prepare')
     monkeypatch.setattr(live, 'preflight', lambda *_: False)        # still waiting for the last check
     ex = account.start()
     ex.tick()
@@ -511,8 +511,8 @@ def pair(world, monkeypatch):  # noqa: F811
     return SimpleNamespace(start=start, following=following, base=base)
 
 
-def test_a_split_of_r8_shares_does_not_sell_the_other_stock(world, pair):  # noqa: F811
-    pair.start((20, 'r7'), (80, 'r8'))
+def test_a_split_of_a1_shares_does_not_sell_the_other_stock(world, pair):  # noqa: F811
+    pair.start((20, 'r7'), (80, 'a1'))
     end(world)
     pair.following(NEXT)
     last = world.prices[SL]
@@ -537,7 +537,7 @@ def test_a_split_of_r8_shares_does_not_sell_the_other_stock(world, pair):  # noq
 
 
 def test_an_unknown_base_price_leaves_the_common_result_open(world, pair):  # noqa: F811
-    pair.start((20, 'r7'), (80, 'r8'))
+    pair.start((20, 'r7'), (80, 'a1'))
     end(world)
     pair.following(NEXT)
     world.at('09:01:00')
@@ -552,7 +552,7 @@ def test_an_unknown_base_price_leaves_the_common_result_open(world, pair):  # no
 
 
 def limit_reached(world, pair):
-    pair.start((50, 'r8'), (50, 'r8'))
+    pair.start((50, 'a1'), (50, 'a1'))
     world.at('09:02:00', world.move, SL, below(SL, 27))
     world.at('09:02:10', world.move, OCI, below(OCI, 27))
     end(world, '09:04:00')
@@ -562,7 +562,7 @@ def limit_reached(world, pair):
 def test_the_new_limit_counts_the_kept_shares_of_the_other_stock(world, pair):  # noqa: F811
     limit_reached(world, pair)
     pair.following(NEXT)
-    world.approve(SL, 50, 'r8', again=True)
+    world.approve(SL, 50, 'a1', again=True)
     many.prepare(world.stocks(), world.clock)
     s = world.book(OCI, FIRST_DAY).state
     assert world.arm(SL)['beside'] == {OCI: pytest.approx(s.realized+s.worth(world.prices[OCI]))} and not world.arm(OCI)
@@ -578,14 +578,14 @@ def test_the_new_limit_counts_the_kept_shares_of_the_other_stock(world, pair):  
 
 
 def test_a_new_approval_does_not_make_the_result_after_a_split_known():
-    record = dict(date=FIRST_DAY, limits=dict(hit='TOTAL'), position=dict(r8=dict(rebased='BEFORE')))
+    record = dict(date=FIRST_DAY, limits=dict(hit='TOTAL'), position=dict(a1=dict(rebased='BEFORE')))
     assert swing_preflight.loss_limit(record, NEXT, dict(reapproved=True))[0] is False
-    record['position']['r8']['rebased'] = None
+    record['position']['a1']['rebased'] = None
     assert swing_preflight.loss_limit(record, NEXT, dict(reapproved=True))[0] is True
 
 
 def test_after_a_split_and_a_new_approval_the_shares_count_as_frozen(world, pair):  # noqa: F811
-    pair.start((50, 'r7'), (50, 'r8'))
+    pair.start((50, 'r7'), (50, 'a1'))
     end(world)
     pair.following(NEXT)
     pair.base[SL] = r5.limit(world.prices[SL]*.8)
@@ -595,7 +595,7 @@ def test_after_a_split_and_a_new_approval_the_shares_count_as_frozen(world, pair
         world.book(ticker).log('limit', hit='TOTAL')
         live.invalidate(world.cfg(ticker).root, world.now, 'TOTAL_LOSS')
     pair.following(THIRD)
-    world.approve(SL, 50, 'r8', again=True)
+    world.approve(SL, 50, 'a1', again=True)
     many.prepare(world.stocks(), world.clock)
     world.at('09:01:00')
     world.run()
@@ -604,7 +604,7 @@ def test_after_a_split_and_a_new_approval_the_shares_count_as_frozen(world, pair
 
 
 def test_the_places_do_not_take_the_money_of_the_other_stock(world, pair, unlimited):  # noqa: F811
-    pair.start((50, 'r8'), (50, 'r8'))
+    pair.start((50, 'a1'), (50, 'a1'))
     world.prices[OCI] = PRIOR[OCI]
     end(world, '09:04:00')
     for day, drop in ((NEXT, .72), (THIRD, .88)):
@@ -621,7 +621,7 @@ def test_the_places_do_not_take_the_money_of_the_other_stock(world, pair, unlimi
 
 
 def test_a_deposit_is_shared_by_the_percentages_at_once(world, pair, unlimited):  # noqa: F811
-    pair.start((50, 'r8'), (50, 'r8'))
+    pair.start((50, 'a1'), (50, 'a1'))
     end(world)
     pair.following(NEXT)
     before = {t: world.arm(t)['placesCash'] for t in (OCI, SL)}
@@ -633,26 +633,26 @@ def test_a_deposit_is_shared_by_the_percentages_at_once(world, pair, unlimited):
 
 # Other ways and versions
 
-def test_shares_of_r7_end_by_r7_after_r8_is_approved(account):
+def test_shares_of_r7_end_by_r7_after_a1_is_approved(account):
     ex = morning(account, approve='r7')
     account.market.tick(ex, TOUCH)
     account.close(ex, TOUCH)
-    ex = morning(account, session(2), TOUCH, approve='r8')
-    assert ex.policy == 'r8' and ex.s.position['r5']['policy'] == 'r7' and ex.levels(ex.s)['stop'] == SIXTH
-    assert 'r8' not in control(ex.folder/'status.json')['position']
+    ex = morning(account, session(2), TOUCH, approve='a1')
+    assert ex.policy == 'a1' and ex.s.position['r5']['policy'] == 'r7' and ex.levels(ex.s)['stop'] == SIXTH
+    assert 'a1' not in control(ex.folder/'status.json')['position']
     for _ in range(3):
         account.market.tick(ex, SIXTH-1000)
     assert not ex.s.qty and {o.reason for o in sales(ex)} == {'STOP'}
     account.close(ex, SIXTH)
     ex = morning(account, session(3), 182600)
-    assert [n for n, *_ in buys(ex)] == [1] and buys(ex)[0][2] > 20        # half of the money: R8
+    assert [n for n, *_ in buys(ex)] == [1] and buys(ex)[0][2] > 20        # half of the money: A1
 
 
-def test_shares_of_r8_stay_under_r8_after_r7_is_approved(account):
+def test_shares_of_a1_stay_under_a1_after_r7_is_approved(account):
     held(account)
     ex = morning(account, session(2), 170000, approve='r7')
     assert ex.policy == 'r7' and buys(ex) == split(ex, (2, 3, 4, 5)) and ex.levels(ex.s)['stop'] is None
-    assert control(ex.folder/'status.json')['position']['r8']['keeps'] is True
+    assert control(ex.folder/'status.json')['position']['a1']['keeps'] is True
     account.market.tick(ex, 165000)
     assert ex.s.position['stage'] == 2 and not sales(ex)
 
@@ -665,21 +665,21 @@ def test_the_shares_go_on_after_a_new_version_ended_the_approval(account, monkey
         morning(account, session(2), 170000)
     ex = morning(account, session(2), 170000, prepare=False)
     account.market.tick(ex, 165000)
-    assert ex.policy == 'r8' and ex.s.qty and not ex.s.orders and not ex.s.halt
+    assert ex.policy == 'a1' and ex.s.qty and not ex.s.orders and not ex.s.halt
     account.close(ex, 170000)
-    ex = morning(account, session(3), 170000, approve='r8')
+    ex = morning(account, session(3), 170000, approve='a1')
     assert buys(ex) == split(ex, (2, 3, 4, 5))
 
 
 def test_the_morning_check_lets_the_places_work_without_a_plan(days):  # noqa: F811
-    used, checked, ex = whole_morning(days, '2026-12-24', 182600, approve='r8')
-    assert (used, checked['decision'], missed(checked)) == ('r8', 'GO', {})
+    used, checked, ex = whole_morning(days, '2026-12-24', 182600, approve='a1')
+    assert (used, checked['decision'], missed(checked)) == ('a1', 'GO', {})
     trade(days, ex, 182600, TOUCH)
     days.close(ex, TOUCH)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(first_days, 'write_plan', lambda **_: None)
         used, checked, ex = whole_morning(days, '2026-12-28', 170000)
-    assert (used, checked['decision'], missed(checked)) == ('r8', 'GO', {})
+    assert (used, checked['decision'], missed(checked)) == ('a1', 'GO', {})
     trade(days, ex, 170000)
     assert [n for n, _ in resting(ex)] == [2, 3, 4, 5]
 
@@ -710,19 +710,19 @@ def test_the_approvals_of_the_other_ways_are_untouched(tmp_path, ticker, policy)
 
 
 def test_the_choice_at_the_total_limit_is_part_of_the_approval(account, monkeypatch, capsys):
-    cfg = replace(account.market.cfg, policy='r8')
+    cfg = replace(account.market.cfg, policy='a1')
     assert approval.rules(cfg)['onTotal'] == 'HOLD'
     monkeypatch.setattr(sys.stdout, 'isatty', lambda: True)
-    morning(account, approve='r8')
+    morning(account, approve='a1')
     shown = capsys.readouterr().out
     assert '손절이 없습니다. 계좌가 -30%, 반 토막이 될 수 있습니다.' in shown and '보유분 청산을 시도합니다' not in shown
-    consent = control(account.market.cfg.root/'standing-r8.json')
+    consent = control(account.market.cfg.root/'standing-a1.json')
     monkeypatch.setattr(approval, 'ON_TOTAL', 'SELL')
     assert approval.rules(cfg) != consent['rules']
 
 
 def test_selling_everything_at_the_total_limit_is_one_word_away(account, monkeypatch):
-    monkeypatch.setattr(r8, 'ON_TOTAL', r8.SELL)
+    monkeypatch.setattr(a1, 'ON_TOTAL', a1.SELL)
     held(account)
     ex = morning(account, session(2), 170000)
     for price in (150000, 130000, 130000, 130000):

@@ -105,6 +105,9 @@ def test_snapshot_covers_names_bytes_and_new_dates(state):
     assert guard.snapshot(root) != old
     private_file(root / '2026-12-24' / 'events.jsonl', 'synthetic event')
     assert guard.snapshot(root) == old
+    private_file(root / 'standing-a1.json', '{}')
+    assert guard.snapshot(root) != old
+    (root / 'standing-a1.json').unlink()
     (root / '2027-01-04').mkdir(mode=0o700)
     assert guard.snapshot(root) != old
 
@@ -1204,8 +1207,8 @@ def test_the_files_of_every_approval():
     seven = (*five, SIXTH_FILE, SEVENTH_FILE)
     assert [sources(OCI, p) for p in ('r4', 'r5', 'r6', 'r7')] == [guard.PROTECTED, five, seven[:-1], seven]
     assert [sources(SL, p) for p in ('r5', 'r6', 'r7')] == [(*names, MORNING_FILE) for names in (five, seven[:-1], seven)]
-    eight = (*five, 'tools/swing_live_r8.py')
-    assert sources(OCI, 'r8') == eight and sources(SL, 'r8') == (*eight, MORNING_FILE)
+    eight = (*five, 'tools/swing_live_a1.py')
+    assert sources(OCI, 'a1') == eight and sources(SL, 'a1') == (*eight, MORNING_FILE)
     assert set(guard.bound_files()) == {*seven, eight[-1], MORNING_FILE} and len(guard.bound_files()) == 11
 
 

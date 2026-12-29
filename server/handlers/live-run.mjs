@@ -54,7 +54,7 @@ async function json(file,strict,max=1_000_000) {
   return JSON.parse(await readFile(file,'utf8'));
 }
 
-// Written only for shares bought under R8, whichever policy is approved now: tools/swing_live_r8.py view().
+// Written only for shares bought under A1, whichever policy is approved now: tools/swing_live_a1.py view().
 function fixedPlaces(v) {
   const since=x=>['TODAY','BEFORE'].includes(x)?x:null;
   return {p1:positive(v.p1),target:positive(v.target),gain:positive(v.gain),keeps:bool(v.keeps),rebased:since(v.rebased),totalLoss:since(v.totalLoss),
@@ -68,9 +68,9 @@ function position(v) {
   if(v.qty===0) return {held:false};
   const qty=count(v.qty), avg=positive(v.avg);
   if(!qty) return {held:null};
-  const stage=Number.isInteger(v.stage) && v.stage>=1 && v.stage<=(isObject(v.r8)?9:6)?v.stage:null;
+  const stage=Number.isInteger(v.stage) && v.stage>=1 && v.stage<=(isObject(v.a1)?9:6)?v.stage:null;
   return {held:true,qty,avg,stage,stopPrice:positive(v.stopPrice),day:count(v.day),
-    ...(isObject(v.r8)?{r8:fixedPlaces(v.r8)}:{})};
+    ...(isObject(v.a1)?{a1:fixedPlaces(v.a1)}:{})};
 }
 
 function order(v) {
@@ -235,7 +235,7 @@ function consentStatus(v,now,ticker) {
 }
 
 // The files of STANDING in tools/swing_live_approval.py.
-const STANDING={r4:'standing.json',r5:'standing-r5.json',r6:'standing-r6.json',r7:'standing-r7.json',r8:'standing-r8.json'};
+const STANDING={r4:'standing.json',r5:'standing-r5.json',r6:'standing-r6.json',r7:'standing-r7.json',a1:'standing-a1.json'};
 // The display copy does not notice that a new version has other days without buying, which ends the approval.
 // Only this list of the approval is read, and only whether it is still that of this version is kept.
 async function otherDays(file,ticker) {
@@ -373,7 +373,7 @@ async function plans(env,run,now,ticker) {
     // DECISION also covers a missing plan. Null means that the executor has not said anything today.
     blocked:current && s.buyBlocks?s.buyBlocks.includes('DECISION'):null};
   if(s.state==='ok' && morningPolicies.includes(s.policy) && s.position.held)
-    run.plan.held=s.position.r8?fixedPlan(s.position):await heldPlan(root,run.today);
+    run.plan.held=s.position.a1?fixedPlan(s.position):await heldPlan(root,run.today);
 }
 
 // The days without new buys that the executor obeys, too. The first sentence says why.
@@ -474,7 +474,7 @@ function together(rows,now) {
   const values=group.map(row=>limitOf(row) && knownTotal(row,now)), complete=!values.includes(null);
   return {tickers:group.map(row=>row.ticker),left:group.filter(row=>!row.part).map(row=>row.name),complete,
     sum:complete?values.reduce((a,b)=>a+b):null,limit:limitOf(group.find(limitOf)),
-    ...(group.some(row=>row.run.status.position?.r8?.keeps)?{keeps:true}:{}),hit:group.some(row=>row.run.status.limits?.hit==='TOTAL')};
+    ...(group.some(row=>row.run.status.position?.a1?.keeps)?{keeps:true}:{}),hit:group.some(row=>row.run.status.limits?.hit==='TOTAL')};
 }
 
 // The ways and shares that went through the finished tests (range-data.mjs).
