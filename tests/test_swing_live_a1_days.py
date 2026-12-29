@@ -34,6 +34,7 @@ FIRST, TOUCH = 178900, 178800       # the first price of PLAN, and the last trad
 def close_of_yesterday(request, monkeypatch):
     """The local store knows the last close, also on a morning without a plan. The auction did not move the price."""
     monkeypatch.setattr(r5.selected_paper, 'opinion', lambda *_: None)
+    monkeypatch.setattr(live.swing_live_r10, 'lines', lambda *_: None)      # R10: the store of this computer is not read
     if 'account' in request.fixturenames:       # also under `days`
         m = request.getfixturevalue('account').market
         plain = m.quote

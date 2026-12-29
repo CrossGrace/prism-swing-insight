@@ -20,7 +20,7 @@ from tools.swing_live_ledger import BUY, control
 
 
 @pytest.fixture(autouse=True)
-def chart(monkeypatch):
+def chart(close_of_yesterday, monkeypatch):
     """The lines of today, set by a test. None: the store cannot be read."""
     class Chart(dict):
         asked = 0

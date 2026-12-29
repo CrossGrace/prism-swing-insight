@@ -241,3 +241,30 @@ def test_the_way_of_the_shares_goes_before_the_approval():
     assert r10.way(mine, 'r7') is r10 and r10.way(dict(r5=dict(policy='a1')), 'r10') is a1
     assert r10.way(None, 'r10') is r10 and r10.way(None, 'a1') is a1 and r10.way(other) is a1
     assert a1.holds(mine) and a1.keeps(mine) and not a1.holds(other)
+
+
+# Reading the store
+
+def test_the_minutes_are_read_only_for_a_missing_day_and_another_close_ends_the_lines(monkeypatch):
+    from contextlib import nullcontext
+    from datetime import datetime
+    from tools import db1
+    from tools.swing_policy import lab
+    prices, asked = bars([1000+n for n in range(130)], 10), []
+    gap = dict(prices)
+    del gap[DAYS[-5]]
+    monkeypatch.setattr(db1, 'connect', lambda: nullcontext('db'))
+    monkeypatch.setattr(lab, 'sessions', lambda *_: ([dict(date=d) for d in [*DAYS, '2026-12-30', '2026-12-31']], set(), len(DAYS)))
+    monkeypatch.setattr(lab, 'minutes', lambda *_: asked.append(1) or {'some': 1})
+    at = datetime.fromisoformat('2026-12-30T08:50:00+09:00')
+    monkeypatch.setattr(lab, 'daily', lambda *_: prices)
+    whole = r10.lines('010060', '2026-12-30', at, 1129)
+    assert not whole['why'] and not asked
+    monkeypatch.setattr(lab, 'daily', lambda db, ticker, seen, tape: prices if tape else gap)
+    assert r10.lines('010060', '2026-12-30', at, 1129) == whole and asked == [1]
+    assert r10.lines('010060', '2026-12-30', at, 1129*1.029) == whole
+    for prior in (1129*1.04, 1129*.96):
+        out = r10.lines('010060', '2026-12-30', at, prior)
+        assert set(out['values'].values()) == {None} and out['width'] is None and set(out['why'].values()) == {'CLOSE'}
+    # A session that the store does not have yet is not skipped.
+    assert set(r10.lines('010060', '2026-12-31', at, 1129)['values'].values()) == {None}

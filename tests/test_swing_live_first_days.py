@@ -68,6 +68,7 @@ def days(account, monkeypatch, tmp_path):  # noqa: F811
     for name in ('disk', 'clock', 'pc_sleep'):
         monkeypatch.setattr(p, name, lambda *_: (True, '정상입니다.'))
     monkeypatch.setattr(live, 'preflight', decided)
+    monkeypatch.setattr(live.swing_live_r10, 'lines', lambda *_: None)      # no store
     return account
 
 
@@ -152,7 +153,7 @@ def test_the_first_days_of_a_new_approval(days, monkeypatch, policy, money):
     assert not ex.s.halt
 
 
-@pytest.mark.parametrize('policy', ['r7', 'r5'])
+@pytest.mark.parametrize('policy', ['r7', 'r5', 'r10'])
 def test_without_shares_the_closed_days_send_nothing(days, monkeypatch, policy):
     rest(days, monkeypatch, *CLOSED)
     _, _, ex = morning(days, '2026-12-24', 182600, approve='r5')
@@ -171,7 +172,7 @@ def test_without_shares_the_closed_days_send_nothing(days, monkeypatch, policy):
     used, checked, ex = morning(days, LATE, 181000)
     assert (used, checked['decision'], missed(checked)) == (policy, 'GO', {})
     trade(days, ex, 181000)
-    assert len(resting(ex)) == (5 if policy == 'r7' else 6)
+    assert len(resting(ex)) == dict(r7=5, r5=6, r10=1)[policy]
 
 
 def test_the_last_two_sessions_of_the_year_buy_like_any_other_day(days):
