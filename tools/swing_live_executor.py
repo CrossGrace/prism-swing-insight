@@ -1101,9 +1101,13 @@ class Executor:
             self.halt('KILL_SWITCH')
         base, prior = q and q['base'], s.session['priorClose']
         older = swing_live_r8.holds(s.position) and s.position['entry'] != self.day
-        if base and 'REBASED' not in s.hits and far(base, prior):       # before the loss limits: it makes the result of R8 shares unknown
-            # The 15:19 price is not the close: an auction far from it looks like a split. R8 would never forget one.
-            self.ledger.log('limit', hit='REBASED', **(dict(base=base, split=self.moved(self.day, base)) if older else {}))
+
+        def compare():
+            if base and 'REBASED' not in s.hits and far(base, prior):
+                # The 15:19 price is not the close: an auction far from it looks like a split. R8 would never forget one.
+                self.ledger.log('limit', hit='REBASED', **(dict(base=base, split=self.moved(self.day, base)) if older else {}))
+        if older:
+            compare()       # before the loss limits: it makes the result of these shares unknown
         money = self.pnl(self.mark(q, self.clock()))
         unclear = older and (not base or s.session.get('guessedClose'))      # a split of today would not show
         if 'TOTAL' not in s.hits and self.lost(None if unclear else money['total']):
@@ -1119,6 +1123,8 @@ class Executor:
         if money['day'] is not None and 'DAY' not in s.hits and (
                 money['day'] <= -s.session['capitalCap']*cfg.day_loss_pct/100):
             self.ledger.log('limit', hit='DAY')
+        if not older:
+            compare()
 
     # Decisions
 
