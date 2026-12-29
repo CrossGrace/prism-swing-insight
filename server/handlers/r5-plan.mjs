@@ -53,7 +53,7 @@ function r10(p,first) {
   const parts=numbers(line('PARTS')), flat=numbers(line('SALES')), step=numbers(/^NEAR, FAR, STEP = ([\d, ]+)/m.exec(rules)[1])[2];
   const sales=flat.filter((_,i)=>i%2===0).map((gain,i)=>[gain,flat[2*i+1]]), prices=[];
   if(first?.price) for(const _ of parts) prices.push(prices.length?researchLimit(prices.at(-1)*(1-step/100)):first.price);
-  return {...p,anchor:first?.price??null,total:100,targets:[],stop:null,stopFrom:null,hold:null,exitAt:null,a1:{policy:'r10',gain:sales[0][0],sales,by:first?.by??null},
+  return {...p,anchor:first?.price??null,total:100,targets:[],stop:null,stopFrom:null,hold:null,exitAt:null,a1:{policy:'r10',gain:sales[0][0],sales,by:first?.by??null,...(first?.held?{held:true}:{})},
     stages:prices.map((price,i)=>({stage:i+1,level:Math.round(1000*(1-price/prices[0]))/10,weight:parts[i],price}))};
 }
 const adapt={r6,r7,a1,r10};

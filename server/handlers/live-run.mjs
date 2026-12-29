@@ -399,15 +399,17 @@ export async function calendarToday(env=process.env,now=Date.now(),ticker=TICKER
 }
 
 // Every morning with a saved plan or an 08:40 answer, newest first. Today is always listed, even when both are missing.
-export async function decisionDays(env=process.env,now=Date.now(),ticker=TICKER) {
+// Only the owner is told that shares are held.
+export async function decisionDays(env=process.env,now=Date.now(),ticker=TICKER,trusted=false) {
   const live=liveRoot(env,ticker), extra=extraFolder(env,ticker), today=kstDay(now), none={state:'missing'};
   const root=live && join(dirname(live),'prism-r5');
   const folders=await Promise.all([root && join(root,ticker),extra]
     .map(dir=>dir?readdir(dir).catch(()=>[]):[]));
   const dates=[...new Set([today,...folders.flat()])].filter(d=>day(d) && d<=today).sort().reverse().slice(0,30);
   const run=await liveRun(env,now,ticker!==TICKER,null,ticker), policy=run.status.date===today?run.status.policy:run.next;
+  const first=trusted && run.status.position?.held?{held:true}:run.status.date===today?run.status.firstBuy:null;
   return Promise.all(dates.map(async date=>({date,
-    plan:root?planOf(date===today?policy:null,await todayPlan(root,ticker,date,now,text),run.status.date===today?run.status.firstBuy:null):none,
+    plan:root?planOf(date===today?policy:null,await todayPlan(root,ticker,date,now,text),first):none,
     extra:extra?await extraOpinion(extra,ticker,date,now,text):none})));
 }
 
@@ -478,7 +480,7 @@ function together(rows,now) {
   const values=group.map(row=>limitOf(row) && knownTotal(row,now)), complete=!values.includes(null);
   return {tickers:group.map(row=>row.ticker),left:group.filter(row=>!row.part).map(row=>row.name),complete,
     sum:complete?values.reduce((a,b)=>a+b):null,limit:limitOf(group.find(limitOf)),
-    ...(group.some(row=>row.run.status.position?.a1?.keeps)?{keeps:true}:{}),hit:group.some(row=>row.run.status.limits?.hit==='TOTAL')};
+    ...(group.some(({run})=>run.status.position?.a1?.keeps || ['a1','r10'].includes(run.status.date===run.today?run.status.policy:run.next))?{keeps:true}:{}),hit:group.some(row=>row.run.status.limits?.hit==='TOTAL')};
 }
 
 // The ways and shares that went through the finished tests (range-data.mjs).

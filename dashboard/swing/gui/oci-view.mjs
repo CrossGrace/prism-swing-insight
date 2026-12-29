@@ -1,4 +1,4 @@
-import {actionNames,beforeFirst,checkName,dayText,firstPrice,missingReference,planView,policyModelLabel,riskNames,tradingDay} from './model.mjs';
+import {actionNames,checkName,dayText,missingReference,planView,policyModelLabel,riskNames,tradingDay} from './model.mjs';
 
 const unknown='미확인';
 const signed=n=>Number.isFinite(n)?(n>0?'+':'')+n.toLocaleString('ko-KR',{maximumFractionDigits:2,minimumFractionDigits:2})+'%':unknown;
@@ -128,8 +128,8 @@ function today({add,panel},data,day) {
     add(line,'span',plan.status==='WAIT'?'세 AI의 의견을 모아 오늘은 새로 사지 않기로 했습니다.':
       blocks(extra)?check+'이 '+(extra.action==='AVOID'?'매수 금지':'고위험')+'라서 오늘은 새로 사지 않습니다.':
       (plan.a1?.policy==='r10'?'차트의 선에서 정한 돈의 10%로 시작해 내려갈수록 더 많이 사는 계획입니다.':plan.a1?'첫 가격에 정한 돈의 절반을 사고, 나머지는 그 아래 정해진 가격에 나누어 사는 계획입니다.':plan.sellAll?'아래 다섯 가격에 나누어 사고, 여섯 번째 가격에 닿으면 모두 파는 계획입니다.':'아래 여섯 가격에 나누어 사는 계획입니다.')+' 실제 주문과 정지 여부는 현황에서 확인하십시오.');
-    drawPlan(add,box,{...view,title:plan.a1?.policy==='r10'?'첫 매수와 그 아래 자리(미리 보기)':plan.a1?'첫 매수와 그 아래 정해진 가격':plan.sellAll?'다섯 번 매수 계획':'여섯 단계 매수 계획',
-      notes:plan.a1?.policy==='r10'?[plan.anchor?firstPrice[plan.a1.by]??'':beforeFirst]:plan.a1?['첫 가격만 AI가 정하고, 나머지는 A1 공격형 규칙이 정합니다.']:plan.winnersUntil?['비중은 AI가 아니라 R7 규칙이 정합니다.']:[]});
+    drawPlan(add,box,{...view,title:plan.a1?.held?'R10 매수':plan.a1?.policy==='r10'?'첫 매수와 그 아래 자리(미리 보기)':plan.a1?'첫 매수와 그 아래 정해진 가격':plan.sellAll?'다섯 번 매수 계획':'여섯 단계 매수 계획',
+      notes:plan.a1?.policy==='r10'?[]:plan.a1?['첫 가격만 AI가 정하고, 나머지는 A1 공격형 규칙이 정합니다.']:plan.winnersUntil?['비중은 AI가 아니라 R7 규칙이 정합니다.']:[]});
     add(box,'h3','AI 의견 '+plan.opinions.length+'개');
     opinionCards(add,box,plan.opinions);
     if(view.rule) add(box,'small',view.rule);

@@ -632,13 +632,13 @@ test('a buying step that will not come today does not say that it waits',async t
   const fixed=await ask([],{policy:'a1',position:{qty:2,avg:97500,stage:2,stopPrice:null,day:11,a1}});
   assert.deepEqual(fixed.plan.stages.map(s=>[s.price,s.state]),[[100000,'FILLED'],[93000,'FILLED'],[86000,'WAIT'],[79000,'WAIT'],[72000,'WAIT'],[65000,'WAIT']]);
   const page8=await open(t,'live',{'symbol-chart':{...answer,ticker:'010060',live:fixed}},'010060');
-  assert.match(page8.text(),/A1 · 실전.*손절하지 않는 방식.*150,000원.*205% 오르면\(310,000원\) 모두 팝니다 · 손절과 보유 기한은 없습니다/s);
+  assert.match(page8.text(),/A1 · 실전.*손절하지 않는 방식.*15만원.*205% 오르면\(310,000원\) 모두 팝니다 · 손절과 보유 기한은 없습니다/s);
   assert.doesNotMatch(page8.text(),/undefined|NaN/);
   const ways=await ask([],{policy:'r10',position:{qty:2,avg:97500,stage:1,stopPrice:null,day:2,a1:{policy:'r10',p1:97500,gain:10,sales:[[10,3],[20,2],[30,1]],
     keeps:true,rebased:null,totalLoss:null,target:107600,places:[{stage:1,price:97500},{stage:2,price:90600,down:7.1,money:150000}]}}});
   assert.deepEqual(ways.plan.stages.map(s=>[s.price,s.state]),[[97500,'FILLED'],[90600,'WAIT']]);
   const page9=await open(t,'live',{'symbol-chart':{...answer,ticker:'010060',live:ways}},'010060');
-  assert.match(page9.text(),/R10 · 실전.*손절하지 않는 방식.*마지막 매수 대비.*150,000원.*다음에 팔 가격 107,600원/s);
+  assert.match(page9.text(),/R10 · 실전.*손절하지 않는 방식.*마지막 매수 대비.*15만원.*다음에 팔 가격 107,600원/s);
   const before=await ask([],{policy:'r10',position:null});
   before.plan={...ways.plan,held:false,status:'ALLOW',anchor:null,stages:[],a1:{...ways.plan.a1,target:null}};
   const page10=await open(t,'live',{'symbol-chart':{...answer,ticker:'010060',live:before}},'010060');

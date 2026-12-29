@@ -206,7 +206,7 @@ export function createLocalDashboardServer() {
           // Another stock that trades real money shows its own plans in place of the paper answer.
           if (Object.hasOwn(NAMES,ticker) && (await otherRuns(process.env,Date.now(),trusted)).some(row=>row.ticker===ticker && row.part))
             result.body.traded=true;
-          if (ticker==='010060' || result.body.traded) result.body.days=await decisionDays(process.env,Date.now(),ticker);
+          if (ticker==='010060' || result.body.traded) result.body.days=await decisionDays(process.env,Date.now(),ticker,trusted);
         }
         if (result.status===200 && result.body.view==='paper-policy' && !url.searchParams.has('date')) {
           const paper=await paperState(process.env.PRISM_WATCH_ROOT,result.body.ticker);

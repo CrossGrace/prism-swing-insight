@@ -167,23 +167,27 @@ def last_buy(position):
     return paid/qty if stage else None
 
 
-def places(held, prior, cash, fee, slip, lines):
-    """The places that are open today: what each may cost and how many shares that pays, possibly none."""
+def places(held, prior, cash, fee, slip, lines, ordered=()):
+    """The places that are open today: what each may cost and how many shares that pays, possibly none.
+
+    `ordered` are the buys of today's plan, for the pages. Their prices stay, and the places below count from them.
+    """
     start, done, cost, out, taken = last_buy(held), held['stage'], 1+fee+slip, [], 0
     if not start:
         return out
     have = [v for v in ((lines or {}).get('values') or {}).values() if v]
     amount, spent = held['r5']['amount'], sum(paid for *_, paid in held['steps'])*(1+fee)
     deep, base = done >= len(PARTS), start
-    last = len(PARTS)+DEPOSIT*deep
+    last, today = len(PARTS)+DEPOSIT*deep, {b['stage']: b for b in ordered}
     for stage in range(done+1, last+1):
         line = max((v for v in have if FAR*base <= 100*v <= NEAR*base), default=base*(100-STEP)/100)
-        price = min(limit(line), limit(prior*HIGHEST))
-        if price < prior*LOWEST:
+        mine = today.get(stage)
+        price = mine['limit'] if mine else min(limit(line), limit(prior*HIGHEST))
+        if price < prior*LOWEST and not mine:
             break
         money = cash/(last-done) if deep else sum(PARTS[:stage])*amount/100-spent-taken
-        money = max(0, min(money, cash-taken))
-        qty = int(money//(price*cost))
+        money = mine['qty']*price*cost if mine else max(0, min(money, cash-taken))
+        qty = mine['qty'] if mine else int(money//(price*cost))
         taken += qty*price*cost
         out.append(dict(stage=stage, limit=price, qty=qty, money=money, down=round(100*(1-price/start), 1)))
         base = price
@@ -218,7 +222,8 @@ def exits(plan, *, cost, avg, qty, sold, **_):
 
 def view(state, day):
     p, s = state.position, state.session
-    ahead = [] if a1.rebased(state) or ending(p) else places(p, s['priorClose'], a1.money(state), s['fee'], s['slip'], s.get('lines'))
+    ordered = state.plan['buys'] if state.plan and s['date'] == day else ()
+    ahead = [] if a1.rebased(state) or ending(p) else places(p, s['priorClose'], a1.money(state), s['fee'], s['slip'], s.get('lines'), ordered)
     return dict(policy=R10, p1=last_buy(p), gain=SALES[min(p['sold'], len(SALES)-1)][0], sales=[list(x) for x in SALES],
                 **a1.told(state, day), places=[dict(stage=n, price=paid/qty) for n, qty, paid in p.get('steps', ()) if n]
                 +[dict(stage=b['stage'], price=b['limit'], money=b['money'], down=b['down']) for b in ahead])

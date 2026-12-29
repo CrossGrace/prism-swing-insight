@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {estimate,liveControl} from '../server/handlers/live-policy.mjs';
 import {attachLive,decisionDays,events,liveRun} from '../server/handlers/live-run.mjs';
 import {Element,add,documentStub,globals,page} from './fixtures/fake-dom.mjs';
+import {renderDecision} from '../dashboard/swing/gui/oci-view.mjs';
 import {ageText,holdReturn,holdText,isArchived,liveView,policyNotice} from '../dashboard/swing/gui/model.mjs';
 
 const sl='005850';
@@ -1011,16 +1012,16 @@ test('shares of A1 show their places and money, no stop, and no unexplained warn
   assert.equal(view.tiles.some(x=>x.tone==='warn'),false);
   assert.match(view.tiles[0].note,/6회 중 2회/);
   assert.deepEqual([view.tiles[1].value,view.tiles[1].note,view.tiles[1].tone],['최대 3,900,000원','손절 없음. 산 금액 전체입니다.','']);
-  assert.deepEqual(view.plan.rows.map(r=>[r.stage,r.price,r.weight,r.state]),[[1,'200,000원','','체결'],[2,'186,000원','','체결'],[3,'172,000원','700,000원','주문 중'],
-    [4,'158,000원','700,000원','주문 없음'],[5,'144,000원','700,000원','주문 없음'],[6,'130,000원','700,000원','주문 없음']]);
+  assert.deepEqual(view.plan.rows.map(r=>[r.stage,r.price,r.weight,r.state]),[[1,'200,000원','','체결'],[2,'186,000원','','체결'],[3,'172,000원','70만원','주문 중'],
+    [4,'158,000원','70만원','주문 없음'],[5,'144,000원','70만원','주문 없음'],[6,'130,000원','70만원','주문 없음']]);
   assert.match(view.plan.facts[1][1],/620,000원/);
   assert.match(view.limits[1].result,/새로 사는 것만 멈추고, 가진 주식은 팔지 않습니다/);
   assert.match(view.reach.join(),/^3차 매수까지/);
   // The way approved now does not matter, and a reader without amounts sees none of it.
   await held(kept(),{},{policy:'r7'});
-  assert.equal((await load()).view.plan.rows[2].weight,'700,000원');
+  assert.equal((await load()).view.plan.rows[2].weight,'70만원');
   const remote=JSON.stringify(await load(false));
-  assert.doesNotMatch(remote,/700000|700,000|620000|620,000/);
+  assert.doesNotMatch(remote,/700000|700,000|70만원|620000|620,000/);
   // The first day, a morning without a plan, and the deeper places once the six are bought.
   await held(kept({},2),{stage:1,day:1},{openOrders:[]});
   ({view}=await load());
@@ -1055,6 +1056,27 @@ test('R10 tells its first price when the session has found it, and why it is the
   assert.match(view.plan.facts[1][1],/\+10%에 가진 것의 1\/3, \+20%에 가진 것의 1\/2, \+30%에 나머지 모두/);
 });
 
+test('the AI page tells the first price of R10 once, and the owner that the first buy is done',async t=>{
+  const {save,plan,env}=await planFiles(t);
+  globals(t,{document:documentStub(),location:{hostname:'127.0.0.1',hash:''}});
+  plan();
+  const show=async(trusted=true)=>{
+    const [day]=await decisionDays(env,now,'010060',trusted), ui=page();
+    renderDecision({view:'agentic-decision',ticker:'010060',today,days:[day],paperDecision:{policy:'r5',results:{}}},ui);
+    return ui.content.textContent;
+  };
+  const once=(text,part)=>assert.equal(text.split(part).length,2,part+' in '+text);
+  await save(live({policy:'r10',position:null,firstBuy:{day:1}}));
+  once(await show(),'첫 가격은 08:51에 정해집니다.');
+  await save(live({policy:'r10',position:null,firstBuy:{day:1,price:175000,by:'TWO'}}));
+  once(await show(),'두 갈래가 겹치는 자리입니다.');
+  await save(live({policy:'r10',position:{...position,avg:195000,a1:grown()}}));
+  const text=await show();
+  once(text,'첫 매수는 끝났습니다. 다음에 살 자리는 현황에 있습니다.');
+  assert.doesNotMatch(text,/08:51에/);
+  assert.doesNotMatch(await show(false),/첫 매수는 끝났습니다/);
+});
+
 test('shares of R10 show what was bought and the places of today',async t=>{
   const {save,load,plan}=await planFiles(t), held=(a1,more={})=>save(live({policy:'r10',position:{...position,avg:195000,a1},...more}));
   plan();
@@ -1063,11 +1085,11 @@ test('shares of R10 show what was bought and the places of today',async t=>{
   assert.deepEqual(view.warnings,[]);
   assert.match(view.tiles[0].note,/7회 중 2회/);
   assert.deepEqual(view.plan.rows.slice(0,4).map(r=>[r.stage,r.price,r.drop,r.weight,r.state]),[[1,'200,000원','','','체결'],[2,'186,000원','','','체결'],
-    [3,'173,000원','-7%','800,000원','주문 중'],[4,'161,000원','-8%','800,000원','주문 없음']]);
+    [3,'173,000원','-7%','80만원','주문 중'],[4,'161,000원','-8%','80만원','주문 없음']]);
   assert.match(view.plan.facts[1][1],/다음에 팔 가격은 213,000원/);
   assert.match(view.limits[1].result,/가진 주식은 팔지 않습니다/);
   assert.doesNotMatch(JSON.stringify(view),/undefined|NaN|A1/);
-  assert.doesNotMatch(JSON.stringify(await load(false)),/800000|800,000|213000|213,000/);
+  assert.doesNotMatch(JSON.stringify(await load(false)),/800000|800,000|80만원|213000|213,000/);
   await held(grown({sales:'x'}));
   assert.match((await load()).view.plan.notes.join(),/확인하지 못했습니다/);
 });

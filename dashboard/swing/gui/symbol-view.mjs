@@ -3,7 +3,7 @@ import {drawDays} from './live-days.mjs';
 import {chartView, lineChart, mountChart} from './chart.mjs';
 import {dailyRange, linesBelow} from './indicators.mjs';
 import {recordText, touchFrom, touchRecord, touchText, touchView, wideText, yearEndText} from './touch-chance.mjs';
-import {R5_MODELS, beforeFirst, firstPrice, holdReturn, holdText, journalGroups, lineName, monthsBefore, paperLine, paperRuns, policyModelLabel, policyNotice, roundTrips, ruleLabel, saleText, tripStats} from './model.mjs';
+import {R5_MODELS, beforeFirst, firstPrice, holdReturn, holdText, journalGroups, lineName, monthsBefore, paperLine, paperRuns, policyModelLabel, policyNotice, roundTrips, ruleLabel, saleText, shortMoney, tripStats} from './model.mjs';
 
 const modes={price:'시세',paper:'모의투자',live:'실전투자'};
 const directions={buy:'매수',sell:'매도'};
@@ -671,7 +671,7 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
       // Six columns leave a phone no room for the whole heading.
       if(touch) add(panel,'small',chanceHead(touch).replace('\n',': '));
       table(panel,'매수 예정 가격',['단계','가격',...(plan.a1?[plan.held && plan.a1.policy==='r10'?'마지막 매수 대비':'1차 대비',plan.held?'쓸 돈':'비중']:['기준가 대비','비중']),...(known?['상태']:[]),...(touch?['닿을\n확률']:[])],plan.stages.map(s=>
-        [s.stage+'차',won(s.price),s.level?'-'+text(s.level,'%'):s.level===null?'':'기준',s.weight===null?s.money==null?'':won(s.money):s.weight+'%',...(known?[states[s.state]??missing]:[]),...(touch?[touch.text(s.price)]:[])]),touch?'sym-chance':'');
+        [s.stage+'차',won(s.price),s.level?'-'+text(s.level,'%'):s.level===null?'':'기준',s.weight===null?s.money==null?'':shortMoney(s.money):s.weight+'%',...(known?[states[s.state]??missing]:[]),...(touch?[touch.text(s.price)]:[])]),touch?'sym-chance':'');
       if(plan.a1?.policy==='r10') add(panel,'small',(plan.held?'마지막으로 산 평균 '+won(plan.anchor)+' 기준':plan.anchor?firstPrice[plan.a1.by]??'':beforeFirst)+
         ' · 평균보다 '+saleText(plan.a1.sales)+'를 팝니다'+(plan.a1.target?' · 다음에 팔 가격 '+won(plan.a1.target):'')+' · 손절과 보유 기한은 없습니다.');
       else if(plan.a1) add(panel,'small',(plan.held?'1차에 산 평균 ':'1차 가격 ')+won(plan.anchor)+' 기준 · 평균보다 '+text(plan.a1.gain,'%')+' 오르면'+(plan.a1.target?'('+won(plan.a1.target)+')':'')+' 모두 팝니다 · 손절과 보유 기한은 없습니다.');

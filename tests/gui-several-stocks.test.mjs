@@ -106,6 +106,17 @@ test('each stock shows its own numbers and its own reason, and the choice surviv
   assert.match(p.list().textContent,/^관심종목 OCI홀딩스 실전 R6 · 운용 중.*에스엘 실전 R6 · 운용 중.*삼성전자 모의투자만/s);
 });
 
+test('under an approved R10 the common limit names the shares that stay, also before the first buy',async t=>{
+  const {load,holding,waiting}=setup(t);
+  holding(OCI);
+  waiting(SL,{policy:'r10'});
+  const live=await load(), p=open(live);
+  assert.equal(live.total.keeps,true);
+  assert.match(p.card().textContent,/A1 공격형이나 R10으로 산 주식은 그대로 두고/);
+  waiting(SL);
+  assert.equal((await load()).total.keeps,undefined);
+});
+
 test('the common limit is the sum of all, the own result stays a number',async t=>{
   const {load,holding,waiting}=setup(t);
   holding(OCI);

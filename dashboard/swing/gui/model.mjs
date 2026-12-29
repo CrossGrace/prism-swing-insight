@@ -629,6 +629,8 @@ export function liveView(run,now,total=null) {
 // When R10 sells which part, and where its first price comes from.
 export const saleText=sales=>sales.map(([gain,parts])=>'+'+gain+'%에 '+(parts===1?'나머지 모두':'가진 것의 1/'+parts)).join(', ');
 export const firstPrice={THREE:'평균·분포·일목 세 갈래가 겹치는 자리입니다.',TWO:'평균·분포·일목 가운데 두 갈래가 겹치는 자리입니다.',AI:'가까운 곳에 겹치는 자리가 없어 AI의 첫 가격을 씁니다.'};
+// The money of a place, short enough for a phone.
+export const shortMoney=n=>n>=10000?Math.floor(n/10000).toLocaleString('ko-KR')+'만원':money(n);
 export const beforeFirst='첫 가격은 08:51에 정해집니다.';
 const several=total=>({2:'두',3:'세'})[total.tickers.length]+' 종목';
 function sharedLimit({complete,sum,limit,...total},label) {
@@ -823,7 +825,7 @@ export function planView(run,now) {
   if(refused) view.notes.push((rests?'오늘은 새로 사지 않기로 정한 날입니다.':'장전 점검을 통과하지 못했습니다.')+' 아래 가격에 새로 사지 않습니다.');
   const minus=v=>v===null?'':v?'-'+num(v,'%'):'기준';
   const consent=run.evidence?.consent, share=consent?.state==='ok'?consent.share:null;
-  view.stamp=r10?using===held?'마지막으로 산 평균 '+money(using.anchor)+' 기준':using.anchor?(firstPrice[using.a1.by]??'')+' 2차부터는 산 뒤 아침마다 다시 정합니다':beforeFirst:using.a1?using===held?'1차에 산 평균 '+money(using.anchor)+' 기준':
+  view.stamp=r10?using===held?'마지막으로 산 평균 '+money(using.anchor)+' 기준':using.a1.held?'첫 매수는 끝났습니다. 다음에 살 자리는 현황에 있습니다.':using.anchor?(firstPrice[using.a1.by]??'')+' 2차부터는 산 뒤 아침마다 다시 정합니다':beforeFirst:using.a1?using===held?'1차에 산 평균 '+money(using.anchor)+' 기준':
     'AI가 '+stampText(day.at,now).split(' · ')[0]+'에 1차 가격만 정함 · 2차부터는 실제로 산 평균 가격에서 다시 셉니다':(using===day?'AI가 '+stampText(day.at,now).split(' · ')[0]+'에 정함 · ':'')+'기준가 '+money(using.anchor)+
     (using===day?'(전 거래일 15:19 가격)':'(처음 산 날 기준)')+' · 모두 사면 '+(share?'쓰기로 정한 돈(계좌의 '+share+'%)의 ':'평가금의 ')+using.total+'%';
   // Stages and orders belong to the account. A restricted or old record leaves them out.
@@ -844,7 +846,7 @@ export function planView(run,now) {
     const done=mine?.position.held && mine.position.stage>=x.stage;
     const state=!mine?'':o?(o.filled>0?'일부 체결':'주문 중'):done?'체결':mine.openOrders===null || mine.position.held===null?unknown:
       x.stage>=small?'사지 않음':idle;
-    return {stage:x.stage,limit:x.price,price:money(x.price),drop:minus(x.level),weight:x.weight===null?x.money==null?'':money(x.money):x.weight+'%',state,skipped:!done && x.stage>=small,
+    return {stage:x.stage,limit:x.price,price:money(x.price),drop:minus(x.level),weight:x.weight===null?x.money==null?'':shortMoney(x.money):x.weight+'%',state,skipped:!done && x.stage>=small,
       shares:o && o.filled!==null?(o.filled>0?o.filled+'/':'')+o.qty+'주':'',tone:o?.filled>0?'part':o?'open':done?'done':''};
   });
   if(s?.mode==='HALTED') view.notes.push('지금은 멈춰 있어 아래 가격에 새로 사지 않습니다.');
@@ -866,7 +868,7 @@ export function planView(run,now) {
       using.winnersUntil+'거래일째에는 모두 팝니다':'산 날을 포함해 '+using.hold+'거래일 · 마지막 날 '+(using.exitAt==='open'?'장 시작':using.sellAll?'마감 동시호가(15:20~15:30)':'마감 무렵')+' 매도']];
   if(using.a1 && using!==held) {
     const n=mine?.firstBuy?.day, end=earlier(hoursOf(run,run.today).auction,5);
-    view.facts.push(['첫 매수',(n?n+'일째입니다. ':'')+(r10?(using.anchor?'첫 가격은 '+money(using.anchor)+'. '+(firstPrice[using.a1.by]??''):beforeFirst)+' ':'')+(n>=3?'오늘 '+end+'까지 첫 가격에 하나도 사지 못하면 그때부터 가장 싼 매도 가격에 삽니다. 가격이 올라 있어도 삽니다.':
+    view.facts.push(['첫 매수',(n?n+'일째입니다. ':'')+(r10?'첫 가격은 '+money(using.anchor)+'입니다. ':'')+(n>=3?'오늘 '+end+'까지 첫 가격에 하나도 사지 못하면 그때부터 가장 싼 매도 가격에 삽니다. 가격이 올라 있어도 삽니다.':
       '첫 가격에 이틀 동안 사지 못하면 3일째 마감 무렵('+end+'부터)에 그때 가격으로 삽니다. 가격이 올라 있어도 삽니다.')+' AI가 쉬라고 한 날과 주문이 나가지 않은 날은 세지 않습니다.']);
   }
   // The executor alone knows whether the later web-search check blocks new buys.

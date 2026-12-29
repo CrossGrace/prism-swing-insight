@@ -126,6 +126,25 @@ def test_the_places_with_and_without_lines(account, chart):
     assert buys(ex) == due(ex) and buys(ex)[0][:2] == (3, r5.limit(last*.93))
 
 
+def test_the_page_shows_the_places_that_are_ordered_today(account):
+    held(account)
+    ex = morning(account, session(2), 176000)
+    placed(account, ex, 160000)
+    p, ahead = ex.s.position, ex.s.plan['buys'][1:]
+    assert p['stage'] == 2 and r10.last_buy(p) < ex.s.plan['buys'][0]['limit']         # filled below its limit
+    shown = {x['stage']: x for x in control(ex.folder/'status.json')['position']['a1']['places']}
+    assert [(o.stage, o.limit) for o in ex.s.open('buy')] == [(b['stage'], b['limit']) for b in ahead]
+    assert ahead and all(shown[b['stage']]['price'] == b['limit'] and b['limit']*b['qty'] <= shown[b['stage']]['money'] < b['limit']*(b['qty']+1) for b in ahead)
+    # A place without an order counts from the one above it. Without a plan of today all of them are worked out.
+    state = replace(ex.s, plan=dict(ex.s.plan, buys=ahead[:1]))
+    first, below = [x for x in r10.view(state, ex.day)['places'] if x['stage'] > 2][:2]
+    assert first['price'] == ahead[0]['limit'] and below['price'] == r5.limit(first['price']*.93)
+    fresh = r5.limit(r10.last_buy(p)*.93)
+    assert fresh != ahead[0]['limit']
+    for old in (r10.view(state, '2099-01-01'), r10.view(replace(state, plan=None), ex.day)):
+        assert next(x for x in old['places'] if x['stage'] == 3)['price'] == fresh
+
+
 def test_a_crash_fills_several_places_and_the_money_never_goes_over_its_part(account, unlimited):
     held(account)
     for n, price in enumerate((150000, 120000, 100000, 80000, 70000), 2):
