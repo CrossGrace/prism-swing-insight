@@ -33,6 +33,8 @@ HOURLY_LIMIT = 6
 HOURLY_MORE = 3         # for every other live stock
 OPENING = timedelta(minutes=2)      # The first trade of the day may take this long.
 STALE = timedelta(minutes=5)
+UNCLEAR = timedelta(minutes=3)      # Nobody can say whether the stock trades normally, or it is halted.
+LONG_VI = timedelta(minutes=10)     # A volatility interruption that was read well ends by itself after a few minutes.
 DECIDES = timedelta(minutes=8)      # From the check before the open until the executor knows whether R6 may buy.
 RECONCILE_DELAY = timedelta(minutes=2)
 ORDERED = timedelta(minutes=2)      # After the open the first buys are surely sent, also after a hold of ten seconds.
@@ -44,14 +46,14 @@ CRITICAL = frozenset(('live', 'live.halt', 'live.limit', 'live.order', 'live.rec
                       'live.stale', 'live.error', 'live.failing', 'live.cause', 'live.unmanaged', 'live.foreign'))
 # Evaluated only during the session, so they disappear at the close without being fixed.
 SESSION_ONLY = frozenset(('live.feed', 'live.stale', 'live.executor', 'live.reconcile_pending', 'live.unmanaged',
-                          'live.foreign', 'live.other'))
+                          'live.foreign', 'live.other', 'live.status'))
 # One day's record. It is sent once that day, and its absence is not a recovery.
 ONCE = frozenset(('preflight', 'daily.review', 'daily.read', 'live.unsold', 'live.unseen', 'live.rebased',
                   'live.lastday', 'live.cut', 'pc.disk'))
 DAILY = frozenset(('day.orders', 'day.close'))      # never use up the hourly budget of the faults
 CUT = ('live.lastday', 'live.cut')     # A day that ended before its close, told the next morning and the same evening.
 # Critical while real shares or orders are open, because nothing can sell them. Without any it can wait its turn.
-WHILE_HELD = frozenset(('live.feed', 'live.executor', 'health.calendar'))
+WHILE_HELD = frozenset(('live.feed', 'live.status', 'live.executor', 'health.calendar'))
 FEED_LOST = 'OCI 실시간 시세가 끊겼습니다. 시세가 돌아올 때까지 자동 매수와 매도를 하지 못합니다.'
 # With several live stocks a lost connection is one fault that names none of them.
 FEED_DOWN = '실시간 시세가 끊겼습니다. 시세가 돌아올 때까지 자동 매수와 매도를 하지 못합니다.'
@@ -447,6 +449,9 @@ def recovery(key, text, faults, at):
         return None
     # A process that was started again may end again at once. Only its record shows that it works.
     if name == 'live.executor' and not publishing(at, owner(key)):
+        return None
+    # A new connection starts the clock of this fault again, and without a connection nobody looks.
+    if name == 'live.status' and not normal(at, key.partition('@')[2] or h.OCI):
         return None
     # These faults mean the source of the others could not be read, or that its record measured nothing.
     # The connection of all stocks has its own source.
@@ -1018,9 +1023,49 @@ def executor(at, trading, cfg=None):
             found['live.stale'] = name+' 기록이 멈췄습니다.'
         if trading:
             found.update(feed(at, cfg, bool((data['position'] or {}).get('qty'))) if cfg else feed(at))
+        if trading and data['mode'] == 'LIVE' and 'live.feed' not in found:      # without prices that is the message
+            found.update(blocked(at, cfg.ticker if cfg else h.OCI))
         return found
     except (ValueError, KeyError, TypeError, AttributeError):
         return {'live': '실행기 상태를 읽지 못했습니다.'}
+
+
+def normal(at, ticker):
+    """Whether the feed says now that the stock is neither halted nor in a volatility interruption."""
+    try:
+        data = read(FEED)
+        row = data['symbols'][ticker]
+        return (data['connected'] is True and recent(data['at'], at, timedelta(seconds=15))
+                and row['vi'] is row['halted'] is False)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def blocked(at, ticker):
+    """The executor neither buys nor sells until it knows that there is no halt and no volatility interruption.
+
+    Its other blocks have their own alerts. A connection that is down has its own as well.
+    """
+    try:
+        data = read(FEED)
+        session, day = data['session'], at.date().isoformat()
+        opened, end = (datetime.fromisoformat(f'{day}T{clock}:00+09:00')
+                       for clock in (session['open'], session.get('continuousEnd') or '15:20'))
+        if (data['connected'] is not True or not recent(data['at'], at, timedelta(seconds=15)) or session['date'] != day
+                or not opened+timedelta(minutes=1) <= at < end):
+            return {}
+        since = data['unclear'][ticker]
+        unknown, stopped = (at-max(opened, datetime.fromisoformat(since[name])) if name in since else timedelta()
+                            for name in ('unknown', 'blocked'))
+        if unknown >= UNCLEAR:
+            return {'live.status': '거래 정지·변동성완화장치 상태를 확인하지 못해 새 주문과 손절이 멈춰 있습니다. '
+                                   '증권사 앱에서 직접 확인하십시오.'}
+        if stopped >= (UNCLEAR if data['symbols'][ticker]['halted'] is True else LONG_VI):
+            return {'live.status': '거래 정지나 변동성완화장치가 길어져 새 주문과 손절이 멈춰 있습니다. '
+                                   '증권사 앱에서 직접 확인하십시오.'}
+    except (OSError, ValueError, KeyError, TypeError):
+        pass        # feed() reports a file that cannot be read
+    return {}
 
 
 def feed(at, cfg=None, held=False):

@@ -121,6 +121,13 @@ def auction(feed, code):
     return seen and (seen['phase'], seen['price'] is None)
 
 
+def unread(raw):
+    """Keep the text of a status frame that was not understood. It is public market data. No other TR may come here."""
+    parts = raw.split('|', 3)
+    if len(parts) > 1 and parts[1] == p.STATUS:
+        log.warning('unread %s: %d fields, %d characters, %r', p.STATUS, parts[-1].count('^')+1, len(raw), raw[:200])
+
+
 async def listen(ws, feed, key, wanted, notify):
     """Subscribe one by one, then read until the connection fails. `feed.connected` needs the needed ones.
 
@@ -160,19 +167,24 @@ async def listen(ws, feed, key, wanted, notify):
                     for row in rows:
                         notify('fill' if row['filled'] == '2' else 'order', row['key'], at)
                 else:
+                    ignored = False
                     for row in rows:
                         before = auction(feed, row['key'])
-                        feed.apply(tr, row, at)
+                        ignored = feed.apply(tr, row, at) or ignored
                         if tr == p.BOOK and auction(feed, row['key']) != before:
                             log.info('book %s phase=%.4r expected=%.12r quantity=%.12r',
                                      *(row[name] for name in ('key', 'phase', 'expected', 'expectedQty')))
                         if tr == p.STATUS and row["key"] in feed.symbols:
                             log.info('status %s vi=%.4r halted=%.4r operation=%.6r',
                                      *(row[name] for name in ('key', 'vi', 'halted', 'operation')))
+                    if tr == p.STATUS and ignored:
+                        unread(raw)
                 continue
             answer = p.control(raw, waiting[0] if waiting else None)
         except p.Malformed as exc:
-            feed.malformed(exc.tr)
+            feed.malformed(exc.tr, at)
+            if exc.tr == p.STATUS:
+                unread(raw)
             if exc.tr == p.NOTICE:
                 notify('unreadable', None, at)      # Something happened to an order. Go and look.
             continue
