@@ -54,10 +54,13 @@ async function json(file,strict,max=1_000_000) {
   return JSON.parse(await readFile(file,'utf8'));
 }
 
-// Written only for shares bought under A1, whichever policy is approved now: tools/swing_live_a1.py view().
+// Written only for shares bought under A1 or R10, whichever policy is approved now: view() of tools/swing_live_a1.py and
+// tools/swing_live_r10.py. A place that R10 has bought has no `down`.
+const saleList=v=>Array.isArray(v) && v.length<=9 && v.every(x=>Array.isArray(x) && x.length===2 && x.every(n=>positive(n)))?v.map(x=>[...x]):[];
 function fixedPlaces(v) {
   const since=x=>['TODAY','BEFORE'].includes(x)?x:null;
-  return {p1:positive(v.p1),target:positive(v.target),gain:positive(v.gain),keeps:bool(v.keeps),rebased:since(v.rebased),totalLoss:since(v.totalLoss),
+  const r10=v.policy==='r10'?{policy:'r10',sales:saleList(v.sales)}:{};
+  return {...r10,p1:positive(v.p1),target:positive(v.target),gain:positive(v.gain),keeps:bool(v.keeps),rebased:since(v.rebased),totalLoss:since(v.totalLoss),
     places:Array.isArray(v.places) && v.places.length<=20?v.places.map(x=>({stage:count(x?.stage),down:positive(x?.down),price:positive(x?.price),
       money:Number.isFinite(x?.money)?Math.max(0,x.money):null})):[]};
 }
@@ -68,7 +71,7 @@ function position(v) {
   if(v.qty===0) return {held:false};
   const qty=count(v.qty), avg=positive(v.avg);
   if(!qty) return {held:null};
-  const stage=Number.isInteger(v.stage) && v.stage>=1 && v.stage<=(isObject(v.a1)?9:6)?v.stage:null;
+  const stage=Number.isInteger(v.stage) && v.stage>=1 && v.stage<=(isObject(v.a1)?v.a1.policy==='r10'?10:9:6)?v.stage:null;
   return {held:true,qty,avg,stage,stopPrice:positive(v.stopPrice),day:count(v.day),
     ...(isObject(v.a1)?{a1:fixedPlaces(v.a1)}:{})};
 }
@@ -96,7 +99,8 @@ export function projectStatus(v,date,now,ticker=TICKER) {
   return {date,at,...(v.synthetic===true?{synthetic:true}:{}),mode:v.mode,armed:bool(v.armed),policy:text(v.policy,16),capitalCap:positive(v.capitalCap),
     buyBlocks:Array.isArray(v.buyBlocks) && v.buyBlocks.length<=50?
       [...new Set(v.buyBlocks.map(k=>buyBlocks.has(k)?k:'UNKNOWN'))]:null,
-    position:position(v.position),...(isObject(v.firstBuy)?{firstBuy:{day:count(v.firstBuy.day)}}:{}),
+    position:position(v.position),...(isObject(v.firstBuy)?{firstBuy:{day:count(v.firstBuy.day),
+      ...(positive(v.firstBuy.price) && ['THREE','TWO','AI'].includes(v.firstBuy.by)?{price:v.firstBuy.price,by:v.firstBuy.by}:{})}}:{}),
     openOrders:Array.isArray(v.openOrders) && v.openOrders.length<=50?v.openOrders.map(order):null,
     pnl:Object.fromEntries(['realized','unrealized','day','total'].map(k=>[k,num(pnl[k])])),
     // Limits may be stored with either sign. 0 means that no limit was set.
@@ -235,7 +239,7 @@ function consentStatus(v,now,ticker) {
 }
 
 // The files of STANDING in tools/swing_live_approval.py.
-const STANDING={r4:'standing.json',r5:'standing-r5.json',r6:'standing-r6.json',r7:'standing-r7.json',a1:'standing-a1.json'};
+const STANDING={r4:'standing.json',r5:'standing-r5.json',r6:'standing-r6.json',r7:'standing-r7.json',a1:'standing-a1.json',r10:'standing-r10.json'};
 // The display copy does not notice that a new version has other days without buying, which ends the approval.
 // Only this list of the approval is read, and only whether it is still that of this version is kept.
 async function otherDays(file,ticker) {
@@ -367,7 +371,7 @@ async function plans(env,run,now,ticker) {
   if(!root)return;
   const current=s.state==='ok' && s.date===run.today;
   const policy=current && POLICIES.includes(s.policy)?s.policy:null;
-  run.plan={today:planOf(policy??run.next,await todayPlan(join(dirname(root),'prism-r5'),ticker,run.today,now,text)),policy,
+  run.plan={today:planOf(policy??run.next,await todayPlan(join(dirname(root),'prism-r5'),ticker,run.today,now,text),current?s.firstBuy:null),policy,
     extra:extra?await extraOpinion(extra,ticker,run.today,now,text):null,
     ...(ticker===TICKER?{}:{paperCheck:true}),
     // DECISION also covers a missing plan. Null means that the executor has not said anything today.
@@ -403,7 +407,7 @@ export async function decisionDays(env=process.env,now=Date.now(),ticker=TICKER)
   const dates=[...new Set([today,...folders.flat()])].filter(d=>day(d) && d<=today).sort().reverse().slice(0,30);
   const run=await liveRun(env,now,ticker!==TICKER,null,ticker), policy=run.status.date===today?run.status.policy:run.next;
   return Promise.all(dates.map(async date=>({date,
-    plan:root?planOf(date===today?policy:null,await todayPlan(root,ticker,date,now,text)):none,
+    plan:root?planOf(date===today?policy:null,await todayPlan(root,ticker,date,now,text),run.status.date===today?run.status.firstBuy:null):none,
     extra:extra?await extraOpinion(extra,ticker,date,now,text):none})));
 }
 

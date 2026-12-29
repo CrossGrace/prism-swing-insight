@@ -172,14 +172,14 @@ async function live(env,trusted,now,ticker) {
   }
   if(!root) return {state:'unconfigured'};
   const run=await liveRun(env,now,ticker!==LIVE_TICKER,null,ticker), s=run.status.state==='ok'?run.status:null, held=s?.position.held===true;
-  const none=()=>null, plan=planOf(s?.date===run.today?s.policy:run.next??null,await todayPlan(join(dirname(root),'prism-r5'),ticker,run.today,now,none));
+  const none=()=>null, plan=planOf(s?.date===run.today?s.policy:run.next??null,await todayPlan(join(dirname(root),'prism-r5'),ticker,run.today,now,none),s?.date===run.today?s.firstBuy:null);
   // A position keeps the plan of the day it was opened.
   const kept=trusted && held && morningPolicies.includes(s.policy)?s.position.a1?fixedPlan(s.position):await heldPlan(root,run.today):null;
   const using=kept?.state==='ok'?{...kept,held:true}:plan.state==='ok'?plan:null;
   const view={state:run.status.state,today:run.today,date:s?.date??null,at:s?.at??null,mode:s?.mode??null,
     policy:[...livePolicies,'one-share-test'].includes(s?.policy)?s.policy:null,...(run.next?{next:run.next}:{}),...(s?.synthetic?{synthetic:true}:{}),
     plan:using && {date:using.date??run.today,held:!!using.held,status:using.held?null:using.status,anchor:using.anchor,
-      stop:using.stop,stopFrom:using.stopFrom,hold:using.hold,targets:using.targets,stages:using.stages,...(using.sellAll?{sellAll:using.sellAll}:{}),...(using.a1?{a1:{gain:using.a1.gain??null,target:using.a1.target??null}}:{}),...(using.winnersUntil?{winnersUntil:using.winnersUntil}:{})}};
+      stop:using.stop,stopFrom:using.stopFrom,hold:using.hold,targets:using.targets,stages:using.stages,...(using.sellAll?{sellAll:using.sellAll}:{}),...(using.a1?{a1:{gain:using.a1.gain??null,target:using.a1.target??null,...(using.a1.policy?{policy:using.a1.policy,sales:using.a1.sales,by:using.a1.by??null}:{})}}:{}),...(using.winnersUntil?{winnersUntil:using.winnersUntil}:{})}};
   if(!trusted) return {...view,restricted:true};
   const book=await liveBook(root,run.today).catch(()=>null);
   if(view.plan && morningPolicies.includes(s?.policy) && s.mode==='LIVE' && s.date===run.today)
