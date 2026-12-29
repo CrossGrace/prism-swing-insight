@@ -70,7 +70,7 @@ def test_the_first_buy_is_a_tenth_at_the_place_of_three_kinds_of_lines(account, 
     assert not ex.s.open() and not sales(ex) and ex.levels(ex.s)['stop'] is None
 
 
-@pytest.mark.parametrize('lines,price,by', [(dict(ma20=175000, fan=174000), 175000, 'TWO'), (dict(ma20=175000), FIRST, 'AI'), ({}, FIRST, 'AI'),
+@pytest.mark.parametrize('lines,price,by', [(dict(ma20=175000, fan=174000), 175000, 'TWO'), (dict(ma20=175000), FIRST, 'AI'), ({}, FIRST, 'NONE'),
                                             (dict(ma20=150000, fan=149500, base=149000), FIRST, 'AI')])      # too deep for a day
 def test_fewer_lines(account, chart, lines, price, by):
     chart.update(lines)
@@ -99,7 +99,7 @@ def test_a_restart_keeps_the_lines_of_the_morning(account, chart):
 def test_the_third_day_buys_a_tenth_near_the_close(account):
     in_vain(account, 1, 2, approve='r10')
     ex = morning(account, session(3), 182600)
-    assert control(ex.folder/'status.json')['firstBuy'] == dict(day=3, price=FIRST, by='AI')
+    assert control(ex.folder/'status.json')['firstBuy'] == dict(day=3, price=FIRST, by='NONE')
     run_to(account, ex, UNTIL, '15:15:00', '15:15:02', '15:15:04', '15:15:20')
     (price, qty), = bought(ex)
     assert ex.s.late and price > RISE and 800_000 < price*qty <= 1_000_000 and ex.s.position['r5']['amount'] == 10_000_000

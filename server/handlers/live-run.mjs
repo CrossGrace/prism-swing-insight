@@ -100,7 +100,7 @@ export function projectStatus(v,date,now,ticker=TICKER) {
     buyBlocks:Array.isArray(v.buyBlocks) && v.buyBlocks.length<=50?
       [...new Set(v.buyBlocks.map(k=>buyBlocks.has(k)?k:'UNKNOWN'))]:null,
     position:position(v.position),...(isObject(v.firstBuy)?{firstBuy:{day:count(v.firstBuy.day),
-      ...(positive(v.firstBuy.price) && ['THREE','TWO','AI'].includes(v.firstBuy.by)?{price:v.firstBuy.price,by:v.firstBuy.by}:{})}}:{}),
+      ...(positive(v.firstBuy.price) && ['THREE','TWO','AI','NONE'].includes(v.firstBuy.by)?{price:v.firstBuy.price,by:v.firstBuy.by}:{})}}:{}),
     openOrders:Array.isArray(v.openOrders) && v.openOrders.length<=50?v.openOrders.map(order):null,
     pnl:Object.fromEntries(['realized','unrealized','day','total'].map(k=>[k,num(pnl[k])])),
     // Limits may be stored with either sign. 0 means that no limit was set.

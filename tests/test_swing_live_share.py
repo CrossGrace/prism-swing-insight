@@ -110,6 +110,16 @@ def test_a_record_without_rules_is_no_approval(account):
 
 # The approval
 
+@pytest.mark.parametrize('share,part,dear', [(50, '3.7', False), (10, '18.3', True)])
+def test_r10_says_what_happens_when_a_share_is_dear(account, capsys, monkeypatch, share, part, dear):
+    terminal(monkeypatch)
+    approve(account, 'r10', share)
+    shown = capsys.readouterr().out
+    assert f'건너뛰고 그 돈을 다음 자리에 더합니다. 지금 한 주는 기준 금액의 {part}%입니다.' in shown and '그 아래 단계는' not in shown
+    assert ('첫 매수를 하지 못하고, 셋째 날에도 사지 않습니다' in shown) is dear
+    assert '다시 승인하시면 첫날부터 새로 셉니다' in shown
+
+
 @pytest.mark.parametrize('policy', ['r5', 'r6', 'r7'])
 def test_the_approval_shows_and_asks_the_share(account, capsys, monkeypatch, policy):
     terminal(monkeypatch)

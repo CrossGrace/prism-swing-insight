@@ -157,8 +157,9 @@ def shown(row, session):
     """The first price of today for the pages. Before the session has begun it is not known."""
     if not row or not session:
         return {}
-    price, by = first(row['plan']['levels'][0], session['priorClose'], session.get('lines'))
-    return dict(price=price, by=by)
+    lines = session.get('lines')
+    price, by = first(row['plan']['levels'][0], session['priorClose'], lines)
+    return dict(price=price, by=by if by != 'AI' or lines and any(lines['values'].values()) else 'NONE')
 
 
 def last_buy(position):

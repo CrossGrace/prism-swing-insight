@@ -628,7 +628,7 @@ export function liveView(run,now,total=null) {
 
 // When R10 sells which part, and where its first price comes from.
 export const saleText=sales=>sales.map(([gain,parts])=>'+'+gain+'%에 '+(parts===1?'나머지 모두':'가진 것의 1/'+parts)).join(', ');
-export const firstPrice={THREE:'평균·분포·일목 세 갈래가 겹치는 자리입니다.',TWO:'평균·분포·일목 가운데 두 갈래가 겹치는 자리입니다.',AI:'가까운 곳에 겹치는 자리가 없어 AI의 첫 가격을 씁니다.'};
+export const firstPrice={THREE:'평균·분포·일목 세 갈래가 겹치는 자리입니다.',TWO:'평균·분포·일목 가운데 두 갈래가 겹치는 자리입니다.',AI:'가까운 곳에 겹치는 자리가 없어 AI의 첫 가격을 씁니다.',NONE:'오늘은 차트의 선을 계산하지 못해 AI의 첫 가격을 씁니다.'};
 // The money of a place, short enough for a phone.
 export const shortMoney=n=>n>=10000?Math.floor(n/10000).toLocaleString('ko-KR')+'만원':money(n);
 export const beforeFirst='첫 가격은 08:51에 정해집니다.';
@@ -868,7 +868,7 @@ export function planView(run,now) {
       using.winnersUntil+'거래일째에는 모두 팝니다':'산 날을 포함해 '+using.hold+'거래일 · 마지막 날 '+(using.exitAt==='open'?'장 시작':using.sellAll?'마감 동시호가(15:20~15:30)':'마감 무렵')+' 매도']];
   if(using.a1 && using!==held) {
     const n=mine?.firstBuy?.day, end=earlier(hoursOf(run,run.today).auction,5);
-    view.facts.push(['첫 매수',(n?n+'일째입니다. ':'')+(r10?'첫 가격은 '+money(using.anchor)+'입니다. ':'')+(n>=3?'오늘 '+end+'까지 첫 가격에 하나도 사지 못하면 그때부터 가장 싼 매도 가격에 삽니다. 가격이 올라 있어도 삽니다.':
+    view.facts.push(['첫 매수',(n?n+'일째입니다. ':'')+(r10 && using.anchor?'첫 가격은 '+money(using.anchor)+'입니다. ':'')+(n>=3?'오늘 '+end+'까지 첫 가격에 하나도 사지 못하면 그때부터 가장 싼 매도 가격에 삽니다. 가격이 올라 있어도 삽니다.':
       '첫 가격에 이틀 동안 사지 못하면 3일째 마감 무렵('+end+'부터)에 그때 가격으로 삽니다. 가격이 올라 있어도 삽니다.')+' AI가 쉬라고 한 날과 주문이 나가지 않은 날은 세지 않습니다.']);
   }
   // The executor alone knows whether the later web-search check blocks new buys.

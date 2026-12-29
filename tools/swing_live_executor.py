@@ -1843,8 +1843,11 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
         print(f'나눔: 쓸 현금 {cash:,}원 + 보유 {held}주 평가 {value:,}원')
         if state.session and not again and not others:
             print('누적 손실 한도의 기준은 처음 시작한 날의 금액이고, 비중을 줄여도 바뀌지 않습니다.')
-        print('한 단계의 돈이 한 주 값보다 적으면 그 단계와 그 아래 단계는 그날 사지 않습니다. '
-              f"지금 한 주는 기준 금액의 {funds['price']*100/cap:.1f}%입니다.")
+        print(('한 자리의 돈이 한 주 값보다 적으면 건너뛰고 그 돈을 다음 자리에 더합니다. ' if policy == R10 else
+               '한 단계의 돈이 한 주 값보다 적으면 그 단계와 그 아래 단계는 그날 사지 않습니다. ')
+              + f"지금 한 주는 기준 금액의 {funds['price']*100/cap:.1f}%입니다.")
+    if policy == R10 and funds['price']*100 > swing_live_r10.PARTS[0]*cap:
+        print(f'지금 한 주가 첫 매수의 몫(기준 금액의 {swing_live_r10.PARTS[0]}%)보다 비쌉니다. 이대로는 첫 매수를 하지 못하고, 셋째 날에도 사지 않습니다.')
     print(f'하루 손실 한도 {cap*cfg.day_loss_pct//100:,}원 (−{cfg.day_loss_pct}%): 신규 매수를 멈춥니다.')
     print(f'누적 손실 한도 {limit*cfg.total_loss_pct//100:,}원 (−{cfg.total_loss_pct}%): '
           + ('모든 실전 종목의 손익을 합쳐 셉니다. 닿으면 모든 종목의 ' if others else '')+'신규 매수를 중단하고 '

@@ -1042,7 +1042,8 @@ test('R10 tells its first price when the session has found it, and why it is the
   let {view}=await load();
   assert.match(view.mode.tag,/R10/);
   assert.deepEqual([view.plan.rows,view.plan.stamp,view.warnings],[[],'첫 가격은 08:51에 정해집니다.',[]]);
-  for(const [by,text] of [['THREE',/세 갈래가 겹치는/],['TWO',/두 갈래가 겹치는/],['AI',/AI의 첫 가격/]]) {
+  assert.match(view.plan.facts.find(f=>f[0]==='첫 매수')[1],/^1일째입니다\. 첫 가격에 이틀 동안/);
+  for(const [by,text] of [['THREE',/세 갈래가 겹치는/],['TWO',/두 갈래가 겹치는/],['AI',/겹치는 자리가 없어 AI의 첫 가격/],['NONE',/선을 계산하지 못해 AI의 첫 가격/]]) {
     await save(live({policy:'r10',position:null,firstBuy:{day:2,price:175000,by}}));
     for(const local of [true,false]) {
       ({view}=await load(local));
