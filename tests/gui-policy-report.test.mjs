@@ -525,6 +525,7 @@ test('a policy whose past cannot be read is neither new nor used, and a practice
   assert.equal(livePolicy(live({next:'?',last:'r7'})),null);
   assert.equal(livePolicy(live({next:'a1',last:'r7'})).next,'A1');
   assert.equal(livePolicy(live({next:'r10',last:'r7'})).next,'R10');
+  assert.equal(livePolicy({...live({next:'r10',last:'r7'}),ticker:'010060'}).next,'R10O1');
   // The approval of 12/24 was saved without a name. The run after it tells, a run before it does not.
   const unnamed=at=>{ const run=live({next:null}); run.evidence.consent.at=at; run.status.at='2026-12-24T06:30:00.000Z'; return livePolicy(run)?.next; };
   assert.deepEqual([unnamed('2026-12-23T23:46:02.000Z'),unnamed('2026-12-27T23:12:00.000Z')],['R5',undefined]);

@@ -137,10 +137,17 @@ def standing(cfg, now):
     return record
 
 
+def way_name(policy, ticker):
+    """What the user reads. Commands, phrases and files keep the name of the policy."""
+    from tools import swing_live_r10
+    return swing_live_r10.name(ticker) if policy == R10 else policy.upper()
+
+
 def sold_by_limit(cfg):
     """What the total loss limit does to the shares once A1 or R10 takes part, for the user. None without them: all are sold."""
     root = main_root(cfg.root)
-    kept = [p.upper() for p in KEEP if cfg.policy == p or any(os.path.lexists(config(t, root).root/STANDING[p]) for t in NAMES)]
+    kept = list(dict.fromkeys(way_name(p, t) for p in KEEP for t in NAMES
+                              if (cfg.policy, cfg.ticker) == (p, t) or os.path.lexists(config(t, root).root/STANDING[p])))
     if ON_TOTAL != HOLD or not kept:
         return None
     return f"R4~R7로 산 주식은 모두 팝니다. {'과 '.join(kept)}으로 산 주식은 팔지 않고 그대로 들고 있습니다."

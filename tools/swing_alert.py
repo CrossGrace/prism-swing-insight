@@ -1006,7 +1006,7 @@ def executor(at, trading, cfg=None):
         from tools.swing_preflight import kept_name
         if kept.get('totalLoss'):       # told on the day it was reached. The shares can stay for months after it.
             if kept['totalLoss'] == 'TODAY':
-                found['live.limit'] = (name+'가 누적 손실 한도에 닿아 새 매수를 멈췄습니다. '+kept_name(kept)+'으로 산 주식은 팔지 않고 들고 있습니다. '
+                found['live.limit'] = (name+'가 누적 손실 한도에 닿아 새 매수를 멈췄습니다. '+kept_name(kept, data.get('ticker'))+'으로 산 주식은 팔지 않고 들고 있습니다. '
                                        '다시 사시려면 PC에서 새로 승인하십시오. 그날의 계좌 금액이 새 기준이 됩니다.')
         elif data['limits']['hit'] is not None:
             found['live.limit'] = name+'가 손실 한도에 걸렸습니다.'

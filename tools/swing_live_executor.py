@@ -29,7 +29,7 @@ from tools import pointb_local, swing_live_r5, swing_live_r6, swing_live_r7, swi
 from tools.pointb_local import save
 from tools.swing_events import later_days
 from tools.swing_live_approval import (SHARES, STANDING, active_since, approve, interactive, invalidate, killed, private, publish_authority,
-                                       revoke, rules, share_of, sold_by_limit, standing)
+                                       revoke, rules, share_of, sold_by_limit, standing, way_name)
 from tools.swing_live_broker import VALUE_REASONS, NotSubmitted, PracticeBroker, held_back
 from tools.swing_live_ledger import (BUY, LIVE, PRACTICE, SELL, Ledger, State, Stopped, apply, books, control, exposed,
                                      finished_trial, previous, read_lines)
@@ -1873,11 +1873,6 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
     if clock().date() != now.date() or clock().hour*60+clock().minute >= minutes(session)[1]:
         raise SystemExit('승인 시간이 지났습니다.')
     freeze(cfg, path, clock(), account, policy, cash, held, funds['price'], again, base=base)
-
-
-def way_name(policy, ticker):
-    """What the user reads. Commands, phrases and files keep the name of the policy."""
-    return swing_live_r10.name(ticker) if policy == R10 else policy.upper()
 
 
 def standing_policy(root, clock):

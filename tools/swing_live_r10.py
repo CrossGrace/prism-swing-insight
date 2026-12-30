@@ -201,12 +201,14 @@ def told(ticker, day, at):
         have = None
     if not have:
         return ['지금은 차트의 선을 읽지 못했습니다. 그날 아침에도 읽지 못하면 첫 매수는 AI가 정한 첫 가격에 하고, 그 뒤의 자리는 '+f'{STEP}% 아래입니다.']
+    if not have['close']:
+        return ['마지막 거래일의 가격이 아직 저장되지 않아 지금은 선을 계산하지 못했습니다. 첫 매수를 하는 날 아침에 다시 계산합니다.']
     used, reasons = [KOREAN[n] for n, v in have['values'].items() if v], {}
     for n, why in have['why'].items():
         reasons.setdefault(why, []).append(KOREAN[n])
     return (['지금 자료로 쓰는 선: '+(', '.join(used) or '없음')+'.']
             +['아직 없는 선: '+' / '.join(f"{', '.join(names)} ({KOREAN[why]})" for why, names in reasons.items())+'.']*bool(reasons)
-            +['최근 하루 폭을 몰라 첫 매수는 AI가 정한 첫 가격에 합니다.']*(not have['width'])
+            +['지금은 최근 하루 폭을 모릅니다. 그날 아침에도 모르면 첫 매수는 AI가 정한 첫 가격에 합니다.']*(not have['width'])
             +['선은 그날 장 시작 전에 다시 계산합니다.'])
 
 

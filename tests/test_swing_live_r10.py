@@ -336,18 +336,31 @@ def test_the_last_close_and_the_width_never_come_from_a_sealed_day():
     assert out['width'] is None and out['values']['ma20']
 
 
-def test_nothing_else_reads_sealed_days():
-    """`bars` of DB1 leaves them out. Who reads the tables behind it, or asks opened(), is listed here."""
+# Every file that names the tables behind `bars` of DB1, which leaves the sealed days out. The pages, the collectors and the old
+# research read the tables from before R10. A new name here can see sealed days: look at it before you add it.
+DIRECT = {
+    'mi_service/dbv1/compact.sql', 'mi_service/dbv1/intake.py', 'mi_service/dbv1/kis_receipt.py',
+    'mi_service/dbv1/market.py', 'mi_service/dbv1/pattern_source.py', 'mi_service/dbv1/read.py',
+    'mi_service/dbv1/schema.sql', 'mi_service/locate.py', 'research/swing/archive.mjs', 'research/swing/onboard.py',
+    'research/swing/validation.mjs', 'research/swing_news/history.py', 'server/handlers/symbol-chart.mjs',
+    'server/handlers/watch-summary.mjs', 'tools/db1.py', 'tools/db1_close.py', 'tools/db1_compact.py',
+    'tools/db1_locate.mjs', 'tools/swing_live_r10.py', 'tools/swing_minute_archive.py', 'tools/swing_research_bars.py',
+    'tools/verify_watch_dashboard.py', 'tools/watch_calendar.py', 'tools/watch_prices.py', 'tools/watchlist.py',
+}
+
+
+def test_nothing_new_reads_sealed_days():
     root, direct, asks = Path(r10.__file__).resolve().parents[1], set(), set()
-    for folder in ('tools', 'mi_service', 'server', 'dashboard/swing'):
+    for folder in ('dashboard/swing', 'mi_service', 'research', 'server', 'tools'):
         for file in (root/folder).rglob('*'):
-            if file.suffix in ('.py', '.mjs', '.sql') and 'node_modules' not in file.parts:
-                text, name = file.read_text(), str(file.relative_to(root))
-                if re.search(r'watch\.(db1_received|db1_bars|\{table\})', text):
+            inside = file.relative_to(root).parts
+            if file.suffix in ('.py', '.mjs', '.sql') and not {'node_modules', 'tests'} & {*inside} and '.test.' not in file.name:
+                text, name = file.read_text(), '/'.join(inside)
+                if re.search('db1_received|db1_bars', text):
                     direct.add(name)
                 if re.search(r'\bopened\(|OPENED', text) and 'swing_live_r10' in text+name:
                     asks.add(name)
-    assert direct == asks == {'tools/swing_live_r10.py'}
+    assert direct == DIRECT and asks == {'tools/swing_live_r10.py'}
     source = Path(r10.__file__).read_text()
     assert source.count('opened(db') == 2       # its definition and read()
 
@@ -383,6 +396,12 @@ def test_the_approval_names_the_lines_and_never_a_price(monkeypatch):
         '지금 자료로 쓰는 선: 20일 평균, 부채꼴 아래쪽.',
         '아직 없는 선: 구름 위쪽, 구름 아래쪽 (봉인한 날이 창 안에 있음) / 120일 평균 (모르는 날이 창 안에 있음).',
         '선은 그날 장 시작 전에 다시 계산합니다.']
+    # After the close the bar of the day is stored later. That is no answer about the lines of the next morning.
+    monkeypatch.setattr(r10, 'lines', lambda *_: r10.found(DAYS, set(), {d: b for d, b in bars([1000]*130, 10).items() if d != DAYS[-1]}))
+    said, = r10.told('010060', '2027-01-04', None)
+    assert '아직 저장되지 않아' in said and '다시 계산합니다' in said and 'AI' not in said
+    monkeypatch.setattr(r10, 'lines', lambda *_: lines(None, ma120=95123))
+    assert '그날 아침에도 모르면 첫 매수는 AI' in ' '.join(r10.told('010060', '2027-01-04', None))
     for broken in (lambda *_: None, lambda *_: 1/0):
         monkeypatch.setattr(r10, 'lines', broken)
         said, = r10.told('010060', '2027-01-04', None)

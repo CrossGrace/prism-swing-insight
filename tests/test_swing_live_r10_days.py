@@ -283,7 +283,7 @@ def test_the_total_limit_keeps_the_shares_and_a_new_approval_goes_on(account):
         account.market.tick(ex, 90000)
     status = control(ex.folder/'status.json')
     assert 'TOTAL' in ex.s.hits and not ex.s.open() and not sales(ex) and status['position']['a1']['totalLoss'] == 'TODAY'
-    assert 'R10으로 산 주식은 팔지 않고' in alerts(account)['live.limit']
+    assert 'R10O1으로 산 주식은 팔지 않고' in alerts(account)['live.limit']
     account.close(ex, 90000)
     stage, amount = ex.s.position['stage'], ex.s.position['r5']['amount']
     account.market.now = account.market.now.replace(hour=8, minute=20)+(live.datetime.fromisoformat(session(4))-live.datetime.fromisoformat(session(3)))
@@ -369,6 +369,18 @@ def test_the_whole_morning(days, chart):  # noqa: F811
     assert (used, checked['decision'], missed(checked)) == ('r10', 'GO', {})
     trade(days, ex, 170000)
     assert [n for n, _ in resting(ex)][:2] == [2, 3]
+
+
+def test_every_text_about_kept_shares_names_the_way_of_its_stock(tmp_path):
+    from tools.swing_live_symbols import config
+    from tools.swing_preflight import kept_name
+    oci = replace(config(OCI, tmp_path/'prism-live-oci'), policy='r10')
+    sl = replace(config(SL, oci.root), policy='r10')
+    assert [approval.sold_by_limit(c).split('팝니다. ')[1].split('으로')[0] for c in (oci, sl)] == ['R10O1', 'R10']
+    sl.root.mkdir(parents=True)
+    (sl.root/approval.STANDING['r10']).touch()
+    assert 'R10O1과 R10으로 산 주식은' in approval.sold_by_limit(oci)
+    assert [kept_name(dict(policy='r10'), t) for t in (OCI, SL)] == ['R10O1', 'R10'] and kept_name({}, OCI) == 'A1 공격형'
 
 
 def test_the_approval(account, capsys, monkeypatch):
