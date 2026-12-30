@@ -2,6 +2,15 @@
 // numbers는 표의 대표 줄 하나이며, 결과 파일에 없는 값은 null입니다. avgLossPct는 음수, mddPct는 양수, cagrPct는 연 수익률만 적습니다.
 export const studies = [
   {
+    id: "N1230-9",
+    date: "2026-12-30",
+    topic: "매수 기준",
+    verdict: "탈락",
+    question: "120일선을 강하게 뚫고 내려왔다가 다시 안착하면, 그때 크게 사는 것이 나을까요?",
+    conclusion: "뚫은 뒤 다시 선으로 내려오는 일은 흔하지만 강한 돌파만의 특징은 아니었습니다. 안착한 날에 50%나 70%까지 채우고 오래 들고 가면 이익이 커졌지만, 같은 달의 다른 날에 똑같이 해도 거의 같았습니다. 좋아 보이는 값은 시장이 크게 오른 2024~2025년에 시작한 계좌에서 나왔습니다.",
+    numbers: {"trades":5702,"winPct":54.5,"avgWinPct":22.6,"avgLossPct":-14.4,"payoff":1.57,"cagrPct":5.8,"mddPct":null,"unit":"yearMean"},
+  },
+  {
     id: "N1230-8",
     date: "2026-12-30",
     topic: "매수 기준",
