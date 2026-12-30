@@ -10,7 +10,7 @@ import {companyFilings} from './company-filings.mjs';
 import {prepared,stats} from '../../tools/pointb_session.mjs';
 import {replayR4} from '../../tools/oci_r4.mjs';
 import {DatabaseSync} from 'node:sqlite';
-import {locate,newest,symbols} from '../../tools/db1_locate.mjs';
+import {leftSymbols,locate,newest,symbols} from '../../tools/db1_locate.mjs';
 
 const views = new Set(['live-status','live-policy','paper-policy','market-intelligence','agentic-decision']);
 const symbol = value => typeof value==='string' && /^[0-9]{6}$/.test(value);
@@ -37,6 +37,12 @@ export async function registry(root) {
       throw Error('INVALID_IDENTITY');
     return {ticker,name};
   });
+}
+
+// A stock that left the watchlist is no item of it, but its saved records open. `left` is the day it left.
+export const leftRows=root=>root?leftSymbols(join(root,'symbols.json')):[];
+export async function lookup(root,ticker) {
+  return [...await registry(root),...leftRows(root)].find(row=>row.ticker===ticker);
 }
 
 function prices(row) {
@@ -369,7 +375,7 @@ export async function watchSnapshot(root,query) {
   const ticker=query.get('ticker'), view=query.get('view');
   const requested=view==='paper-policy' && query.has('date');
   if(!symbol(ticker) || !views.has(view) || query.size!==(requested?3:2) || requested && !day(query.get('date'))) return {status:400,body:{state:'invalid'}};
-  const item=(await registry(root)).find(entry=>entry.ticker===ticker);
+  const item=await lookup(root,ticker);
   if(!item) return {status:404,body:{state:'unregistered'}};
   const dir=join(root,ticker);
   async function load(file,extract) {

@@ -63,6 +63,30 @@ def symbols(path):
     return {code: row['name'] for code, row in rows.items() if row['role'] == 'watch'}
 
 
+def left(path):
+    """{code: {name, left}} of the stocks taken off the watchlist, with the day. Their records stay and stay readable."""
+    found = setting(path)
+    if not found:
+        return {}
+    rows = json.loads((found[0]/REGISTRY).read_bytes())['symbols']
+    return {code: dict(name=row['name'], left=row['left']) for code, row in rows.items() if row['role'] == 'left'}
+
+
+def move(path, code, day=None):
+    """Take a stock off the watchlist on `day`, or bring it back without one. The row and its sealed periods stay."""
+    found = setting(path)
+    if not found:
+        raise ValueError('DB1_NOT_IN_USE')
+    file = found[0]/REGISTRY
+    value = json.loads(file.read_bytes())
+    row = value['symbols'].get(code, {})
+    if row.get('role') != ('watch' if day else 'left'):
+        raise ValueError('UNKNOWN_SYMBOL')
+    row.pop('left', None)
+    row.update(dict(role='left', left=day) if day else dict(role='watch'))
+    replace(file, value)
+
+
 def register(path, names):
     """Add dashboard symbols to the DB1 registry. Nothing to do while the old places are in use."""
     found = setting(path)

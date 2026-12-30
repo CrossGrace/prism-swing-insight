@@ -395,6 +395,8 @@ button.header-status { display:flex; align-items:center; gap:9px; min-width:0; m
 }
 
 /* Symbols on the status page */
+.left-note { margin:12px 0; color:var(--sub); font-size:13px; }
+.left-note a { margin-right:12px; color:inherit; }
 .symbol-row { display:grid; grid-template-columns:minmax(120px,1.2fr) minmax(110px,1fr) 150px minmax(180px,1.6fr); align-items:center; gap:4px 20px; padding:12px 0; border-top:1px solid var(--line); text-decoration:none; }
 .symbol-row:hover { background:var(--canvas); }
 .symbol-row > span { min-width:0; }

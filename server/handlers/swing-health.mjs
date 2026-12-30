@@ -1,6 +1,6 @@
 import {systemReport,jobNames} from './system-health.mjs';
 import {referenceParts} from '../../dashboard/swing/gui/model.mjs';
-import {observation} from './swing-observation.mjs';
+import {observation,papers} from './swing-observation.mjs';
 import {readFile, lstat} from 'node:fs/promises';
 import {join} from 'node:path';
 
@@ -23,12 +23,11 @@ export function projectHealth(data, now = Date.now()) {
   valid(data.version === 1 && stamp(data.at) && data.date === data.at.slice(0,10)
     && typeof data.session === 'boolean' && Date.parse(data.at) <= now);
   const stale = data.date !== kstDay(now) || now - Date.parse(data.at) > 7 * 60000;
-  const selected = ['paper010060','paper005850','paper005930'].some(k=>k in data.rows);
-  const active = ids => selected ? [...ids.filter(id=>id!=='r3' && id!=='r4'),
-    'paper010060','paper005850','paper005930'] : ids;
+  const books = papers(data).map(code=>'paper'+code), selected = books.some(k=>k in data.rows);
+  const active = ids => selected ? [...ids.filter(id=>id!=='r3' && id!=='r4'),...books] : ids;
   const extraChecks = ['nxt','research'].filter(id => id in data.rows);
   if (Object.keys(firstChecks).some(id => id in data.rows)) extraChecks.push(...Object.keys(firstChecks));
-  const base=checkRows(data,now,stale,active([...checks,...extraChecks]),active(required).filter(id=>!['paper005850','paper005930'].includes(id)));
+  const base=checkRows(data,now,stale,active([...checks,...extraChecks]),active(required).filter(id=>id==='paper010060' || !id.startsWith('paper')));
   const extra=observation(data,now,stale);
   if(extra.calendar && !stale && data.session){
     const alerts=Object.entries(extra.symbols).filter(([code,r])=>

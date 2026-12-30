@@ -384,8 +384,9 @@ def main(job):
                 damaged |= other_report(cfg, session, now)
         return (missing if enabled('practice') or swing_alert.awaited(now) else 0) or damaged
     if job == 'flows':
-        from tools import swing_feed
-        return swing_feed.main(['flows','--symbols','010060','005850','005930'])
+        from tools import swing_feed, watchlist
+        codes = sorted(watchlist.active(), key=lambda code: (code != '010060', code))
+        return swing_feed.main(['flows','--symbols',*codes])
     if job == 'preflight':
         return preflight_window(stop)
     if job == 'monitor':

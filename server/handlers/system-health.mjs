@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {displayHistory} from './db1-indicators.mjs';
 import {NAMES as tickers, liveRun, requiredChecks} from './live-run.mjs';
 import {ledger} from './live-session-log.mjs';
+import {leftRows} from './watch-summary.mjs';
 
 const kst=ms=>new Date(ms+32400000).toISOString();
 const today=(value,day,now)=>{
@@ -161,7 +162,7 @@ function titlePacket(raw){
 
 // R1 display only. Reject reconstructed packets, future data and inconsistent counts.
 // A missing title source must never block the rest of the preopen checks.
-async function titleSummary(root,day,previous,now){
+async function titleSummary(root,day,previous,now,codes){
   if(!root)return null;
   const cutoff=day+'T08:33:00+09:00';
   async function read(code){
@@ -198,7 +199,7 @@ async function titleSummary(root,day,previous,now){
       return {count:q.titles,quality:q.status,receivedAt:at};
     }catch{return null;}
   }
-  return Object.fromEntries(await Promise.all(Object.keys(tickers).map(async code=>[code,await read(code)])));
+  return Object.fromEntries(await Promise.all(codes.map(async code=>[code,await read(code)])));
 }
 
 // The writer publishes immutable files by atomic replacement. Cache only the
@@ -245,6 +246,8 @@ export async function systemReport(body,env,now=Date.now()){
   const state=counts.error?'error':body.stale||body.calendarUnknown?'unknown':counts.warn?'warn':counts.unknown?'unknown':'ok';
   const eveningDay=body.session&&cal?.close&&hm>=cal.close?day:cal?.previous??null;
   const evening=await eveningReport(env.PRISM_SWING_RESEARCH_ROOT,eveningDay,now,body.rows.services?.values?.eveningFailed);
-  const kisTitles=await titleSummary(env.PRISM_KIS_TITLES_ROOT,day,cal?.previous,now);
+  let gone=[];
+  try{gone=leftRows(env.PRISM_WATCH_ROOT).map(row=>row.ticker);}catch{ /* an unreadable registry hides no stock */ }
+  const kisTitles=await titleSummary(env.PRISM_KIS_TITLES_ROOT,day,cal?.previous,now,Object.keys(tickers).filter(code=>!gone.includes(code)));
   return {version:1,at:body.at,state,counts,groups,oci,indicators,kisTitles,evening};
 }

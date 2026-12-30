@@ -33,14 +33,23 @@ const files={symbol:()=>Promise.all([import('./symbol-view.mjs'),import('./chart
   'policy-report':()=>import('./report-view.mjs'),'policy-exams':()=>import('./exam-view.mjs')};
 // Not operated any more. Its saved results open from an old bookmark, on the research page only.
 const retired=[{ticker:'010120',name:'LS ELECTRIC'}];
+// Taken off the watchlist: on no list, but every page of it opens with the day it left.
+let left=[];
 let symbols=[{ticker:'010060',name:'OCI홀딩스'}], listed=false, reads=0, ticker='010060', turn=0, observer;
 
 const load=selectionLoader(data=>{
   content.replaceChildren();
-  observer=views[data.view](data,{...ui,refresh:open});
+  const gone=leftNote(data.ticker);
+  observer=views[data.view](gone?{...data,left:gone.left}:data,{...ui,refresh:open});
 },reason=>{
   content.textContent=reason==='auth'?'접근 권한과 로그인을 확인하십시오.':'자료를 읽지 못했습니다. 저장 자료와 연결 상태를 확인하십시오.';
 });
+
+function leftNote(code) {
+  const gone=left.find(row=>row.ticker===code);
+  if(gone) add(content,'p',gone.name+' · '+gone.left+'에 관심종목에서 뺐습니다. 기록은 그날까지입니다.','left-note');
+  return gone;
+}
 
 async function readSymbols() {
   // A slow older answer must not replace what a newer one said.
@@ -48,12 +57,13 @@ async function readSymbols() {
   try {
     const response=await fetch('/api/gui/v1/watchlist',{method:'GET',credentials:'same-origin',cache:'no-store',redirect:'error'});
     if(!response.ok) throw Error('watchlist');
-    const {items}=await response.json();
+    const {items,left:gone}=await response.json();
     if(mine!==reads) return;
     const rows=items.filter(row=>/^[0-9]{6}$/.test(row.ticker) && typeof row.name==='string');
     // The account symbol stays first in every row of buttons.
     const next=[...symbols.filter(row=>row.ticker==='010060'),...rows.filter(row=>row.ticker!=='010060')];
     if(JSON.stringify(next)!==JSON.stringify(symbols)) symbols=next;
+    left=gone??[];
     listed=true;
     state.textContent='';
   } catch { if(mine===reads) state.textContent='관심종목 목록을 읽지 못했습니다. 잠시 후 다시 여십시오.'; }
@@ -117,9 +127,9 @@ async function open() {
   }
   // The list rarely changes. After the first answer a page opens at once and the list is refreshed behind it.
   const chosen=row=>row.ticker===code, before=symbols, reading=readSymbols();
-  const old=page==='research'?retired.find(chosen):null;
+  const old=page==='research'?retired.find(chosen):null, known=()=>[...symbols,...left].find(chosen);
   const lost=()=>{
-    if(!code || old || symbols.some(chosen)) return false;
+    if(!code || old || known()) return false;
     observer?.disconnect();
     observer=null;
     load.cancel();
@@ -127,16 +137,19 @@ async function open() {
     content.textContent='선택한 종목을 찾을 수 없습니다. 관심종목 등록 상태를 확인하십시오.';
     return true;
   };
-  if(!listed || code && !old && !symbols.some(chosen)) await reading;
+  if(!listed || code && !old && !known()) await reading;
   else reading.then(()=>{ if(current===turn && !lost() && symbols!==before && page!=='symbol') symbolTabs(page); });
   if(current!==turn || lost()) return;
-  if(code && !old) ticker=code;
+  const gone=known()?.left?known():null;
+  // The menu goes on with a stock of the list.
+  if(code && !old && !gone) ticker=code;
   links();
   if(page!=='symbol') symbolTabs(page);
-  if(page==='agentic-decision') return load({view:page,ticker});
+  if(page==='agentic-decision') return load({view:page,ticker:gone?.ticker??ticker});
   const file=await screen();
   if(!file) return;
   content.replaceChildren();
+  if(gone) leftNote(code);
   if(page==='research' && !old) {
     for(const [id,text] of [['policy-exams','방식마다 과거 시험의 성적과 지금 모의투자의 성적을 한 화면에서 봅니다.'],
       ['policy-report','네 방식의 장단점, 그래프, 연구가 어디까지 왔는지 한 화면에서 봅니다.']]) {
@@ -146,8 +159,8 @@ async function open() {
       add(link,'span',text);
     }
   }
-  observer=page==='research'?file.renderResearch(ui,old??symbols.find(row=>row.ticker===ticker)):
-    file.renderSymbol({add,button},content,{ticker,mode,symbols,navigate:(next,kind)=>{
+  observer=page==='research'?file.renderResearch(ui,old??gone??symbols.find(row=>row.ticker===ticker)):
+    file.renderSymbol({add,button},content,{ticker:gone?.ticker??ticker,mode,symbols,navigate:(next,kind)=>{
       location.hash='#/symbol/'+next+(kind==='price'?'':'/'+kind);
     }});
 }

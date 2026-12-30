@@ -793,3 +793,13 @@ def test_the_calculation_cannot_start_a_program_or_write_a_file(tmp_path, monkey
     (args, kw), = seen
     assert '--permission' in args and not any(a.startswith(('--allow-fs-write', '--allow-child', '--allow-worker')) for a in args)
     assert set(kw['env']) == {'PATH'} and kw['timeout'] == 120
+
+
+def test_a_stock_that_left_keeps_its_days_and_is_no_longer_waited_for(state, root):
+    lab.run(root, AT, state)
+    before = rows(root)
+    registry = json.loads((state/db1.REGISTRY).read_bytes())
+    registry['symbols'][SAMSUNG].update(role='left', left='2026-07-24')
+    (state/db1.REGISTRY).write_text(json.dumps(registry))
+    assert SAMSUNG not in [result['ticker'] for result in lab.run(root, AT+timedelta(days=30), state)]
+    assert before and rows(root) == before

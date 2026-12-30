@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from mi_service.locate import locate, register, symbols
+from mi_service.locate import left, locate, move, register, symbols
 from mi_service.store import KST, now
 from tools.db1 import BORN
 from tools.pointb_local import ROOT, save
@@ -74,6 +74,8 @@ def add(ticker, name):
     with (HOME/'registry.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         reg = active() if REGISTRY.exists() else {}
+        if ticker in left(REGISTRY):
+            raise ValueError('LEFT_SYMBOL')       # its records exist: `return` brings it back
         if reg.get(ticker,name)!=name or name in set(reg.values()) and ticker not in reg:
             raise ValueError('IDENTITY_CONFLICT')
         if ticker not in reg:
@@ -84,6 +86,18 @@ def add(ticker, name):
         save(REGISTRY,reg)
         register(REGISTRY,reg)
         diagnose(ticker)
+
+
+def leave(ticker, back=False):
+    """Stop watching a stock from today, or watch it again. Nothing is deleted and no job is started or stopped here."""
+    with (HOME/'registry.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        # A stock with a live folder may hold shares, and its orders need the prices of the watchlist.
+        if not back and (ticker == '010060' or (HOME.parent/('prism-live-'+ticker)).exists()):
+            raise ValueError('LIVE_SYMBOL')
+        move(REGISTRY, ticker, None if back else datetime.now(KST).date().isoformat())
+        save(REGISTRY, active())
+    print(ticker, 'WATCH' if back else 'LEFT')
 
 
 def diagnose(ticker):
@@ -312,7 +326,7 @@ def backup(root=None):
         ledgers, broken = _copy_ledgers(d)
         for name, src in databases.items():
             verify_copy(src, d/(name+'.sqlite'), kind=name)
-        paths = [(HOME, 'watch', ['symbols.json',*active()]),(ROOT,'db1',['paper','registry.json','unified.json']),
+        paths = [(HOME, 'watch', ['symbols.json',*active(),*left(REGISTRY)]),(ROOT,'db1',['paper','registry.json','unified.json']),
                  (REPLAY,'r3',['active.json','audit.json','latest.json'])]
         with tarfile.open(d/'records.tar.gz','w:gz',compresslevel=2) as archive:
             for base,label,names in paths:
@@ -659,7 +673,8 @@ def main():
     a=sub.add_parser('add')
     a.add_argument('ticker')
     a.add_argument('name')
-    sub.add_parser('replay').add_argument('ticker')
+    for action in ('leave','return','replay'):
+        sub.add_parser(action).add_argument('ticker')
     sub.add_parser('verify').add_argument('ticker')
     sub.add_parser('diagnose').add_argument('ticker')
     for action in ['sync','repair','backup','status','audit','preopen']:
@@ -680,6 +695,8 @@ def main():
     if args.cmd=='add':
         add(args.ticker,args.name)
         return verify_dashboard(args.ticker)
+    elif args.cmd in ('leave','return'):
+        leave(args.ticker,args.cmd=='return')
     elif args.cmd=='replay':
         from tools.watch_prices import Store
         from tools.watch_paper import publish

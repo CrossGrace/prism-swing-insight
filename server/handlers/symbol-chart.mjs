@@ -4,7 +4,7 @@ import {dirname,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {locate,newest} from '../../tools/db1_locate.mjs';
 import {liveDays} from './live-days.mjs';
-import {lastChange,registry,savedPrices} from './watch-summary.mjs';
+import {lastChange,lookup,savedPrices} from './watch-summary.mjs';
 import {paperState} from './selected-paper.mjs';
 import {labBooks} from './policy-lab.mjs';
 import {TICKER as LIVE_TICKER,liveRoot,liveRun,ownFolder} from './live-run.mjs';
@@ -195,7 +195,7 @@ export async function symbolChart(root,query,{env=process.env,trusted=false,now=
   const ticker=query.get('ticker'), day=query.get('day');
   if(!/^\d{6}$/.test(ticker??'') || query.size!==(day===null?1:2) || day!==null && !isDay(day))
     return {status:400,body:{state:'invalid'}};
-  const item=(await registry(root)).find(row=>row.ticker===ticker);
+  const item=await lookup(root,ticker);
   if(!item) return {status:404,body:{state:'unregistered'}};
   if(day) {
     const noon=Date.parse(day+'T00:00:00+09:00'), utc=ms=>new Date(ms).toISOString().replace('Z','000+00:00');

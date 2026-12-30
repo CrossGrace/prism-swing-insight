@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 from mi_service.dbv1 import market
 from mi_service.dbv1.core import Store
-from mi_service.locate import symbols
+from mi_service.locate import left, symbols
 from mi_service.store import KST, decode, digest, encode, instant, local_day, require
 from tools.decision_model import checked, selection as decision_model
 from tools.local_luna import POLICY, decide, sha
@@ -35,6 +35,15 @@ REPRESENTATIVES = {OCI:'r4', '005850':'r4', SAMSUNG:'s1'}
 # KIS may publish the newest closed minutes of a thin stock after the hourly collection.
 LATE_MINUTES = 3
 REVISED_MINUTES = 3
+
+
+def books(home):
+    """The paper books that still go on. The book of a stock that left the watchlist stays as it is."""
+    try:
+        gone = left(home/'symbols.json')
+    except (OSError, ValueError, KeyError, TypeError):
+        gone = ()       # An unreadable registry hides no book. locked() then stops each of them.
+    return tuple(code for code in SYMBOLS if code not in gone)
 
 
 def policies(ticker):
@@ -574,7 +583,7 @@ def main():
     args = parser.parse_args()
     require(os.environ.get('PRISM_PAPER_EXPECT_ROOT',str(HOME))==str(HOME))
     failed = False
-    for ticker in [args.ticker] if hasattr(args,'ticker') else SYMBOLS:
+    for ticker in [args.ticker] if hasattr(args,'ticker') else books(HOME):
         try:
             at = datetime.now(KST)
             if args.action=='init' and not (folder(HOME,ticker)/'selection.json').exists():

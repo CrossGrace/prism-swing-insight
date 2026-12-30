@@ -3,6 +3,7 @@ import {promisify} from 'node:util';
 import {join} from 'node:path';
 import {missingReference} from '../../dashboard/swing/gui/model.mjs';
 import {swingHealth} from './swing-health.mjs';
+import {registry} from './watch-summary.mjs';
 
 const execute = promisify(execFile);
 
@@ -42,7 +43,7 @@ export const jobs = [
   ['day','dbfeed','db1-feed','시세를 DB1에 기록','실시간 시세와 수급을 연구용 기록으로 남깁니다.',noOrder+'멈춘 동안의 체결 기록이 DB1에서 빠집니다.',{weekday:true}],
   ['day','live','oci-live','실전 주문 실행기','정한 가격에 실제 돈으로 사고, 기한과 손절에 맞춰 팝니다.',
     '멈춰 있으면 사고파는 주문이 모두 나가지 않습니다. 증권사 앱에서 잔고와 미체결 주문을 확인하십시오.',{order:true,session:true}],
-  ['day','sync','watch@sync','관심종목 시세 저장','OCI, 에스엘, 삼성전자의 일봉과 분봉을 채웁니다.',
+  ['day','sync','watch@sync','관심종목 시세 저장','관심종목의 일봉과 분봉을 채웁니다.',
     '다음 거래일 아침까지 전일 시세가 비어 있으면 그날은 새로 사지 않습니다.'],
   ['day','selected','selected-paper','모의투자 장부','종목마다 정한 방법으로 모의 매매를 계산합니다.',noOrder+'모의투자 결과가 늦게 바뀝니다.',{side:true,session:true}],
   ['close','report','oci-report','마감 보고','그날의 실제 주문 기록을 정리하고 맞는지 확인합니다.',
@@ -151,9 +152,9 @@ export function parseJournal(entries) {
 
 // The sync asks KIS again on every later day, and between 12/20 and 12/25 none of 46 days with holes was filled that way. So a
 // hole of the last three weekdays is news, and an older one stays and is only named. Today's come and go until the close.
-function priceVerdict(run,latest,now) {
-  const rows = Object.values(run.prices ?? {}), day = kst(run.at).slice(0,10), short = d => d.slice(5).replace('-','/');
-  if (rows.length<Object.keys(symbols).length) return ['ok','분봉의 빈칸이 몇 개인지 확인하지 못했습니다.'];
+function priceVerdict(run,latest,now,watched) {
+  const rows = Object.values(run.prices ?? {}).filter(r=>watched.includes(r.symbol)), day = kst(run.at).slice(0,10), short = d => d.slice(5).replace('-','/');
+  if (rows.length<watched.length) return ['ok','분봉의 빈칸이 몇 개인지 확인하지 못했습니다.'];
   const since = expected => { let from = expected; for (let n=2; n;) if (weekday(from = addDays(from,-1))<5) n--; return from; };
   const of = pick => rows.map(r=>[symbols[r.symbol],r.holes.filter(([d])=>pick(d,r))]).filter(([,holes])=>holes.length);
   const fresh = of((d,r)=>d<=r.expected && d>=since(r.expected)), old = of((d,r)=>d<since(r.expected));
@@ -219,7 +220,7 @@ export function schedule(timer) {
 }
 
 // A pure summary of what systemd and the journal said. `cal` is null when the trading day is not known.
-export function dayTable({timers,services,runs,cal,since,now}) {
+export function dayTable({timers,services,runs,cal,since,now,watched=Object.keys(symbols)}) {
   const today = kst(now).slice(0,10), minute = kst(now).slice(11,16);
   const observed = new Set(Object.values(runs).flat().filter(r=>r.words.includes('CLOSED')).map(r=>kst(r.at).slice(0,10)));
   // true: no trading that day, false: trading day, null: not known.
@@ -273,7 +274,7 @@ export function dayTable({timers,services,runs,cal,since,now}) {
       if (run.words.includes('CLOSED') || job.session && closed(at.slice(0,10))) return out('skip');
       // Without an end record the manager must have watched the whole run, or the PC may have stopped in between.
       if (!run.end && !(latest ? live : since && since<=run.at)) return out('warn','끝난 기록이 없습니다. 실행 중에 PC가 꺼졌을 수 있습니다.');
-      return job.id==='sync' ? out(...priceVerdict(run,latest,now)) : out('ok',said.find(w=>w[1])?.[1]);
+      return job.id==='sync' ? out(...priceVerdict(run,latest,now,watched)) : out('ok',said.find(w=>w[1])?.[1]);
     };
     const all = list.map((run,i)=>verdict(run,i===list.length-1));
     const real = all.filter(r=>r.state!=='skip'), result = real.at(-1);
@@ -315,7 +316,8 @@ export function dayTable({timers,services,runs,cal,since,now}) {
       // Started on every weekday. On a closed one it only waits, because no price arrives.
       idle:!!job.weekday && closed(today)===true && state==='running',runs:real.slice(-5).reverse()};
   }
-  const rows = [...jobs,...extra].map(view);
+  // The morning jobs of a stock that left the watchlist go once their timers are off. One that is still on stays in view.
+  const rows = [...jobs,...extra].map(view).filter(r=>!['off','absent'].includes(r.state) || !/@\d{6}$/.test(r.unit) || watched.includes(r.unit.slice(-6)));
   const order = r => (r.side?1:0)+(r.time??'99');
   return {at:kst(now),day:today,open:closed(today)===null ? null : !closed(today),nextDay:cal?.next ?? null,
     groups:[...groups,[null,'이름 없는 작업']].map(([id,name])=>({name,jobs:rows.filter(r=>r.group===id).sort((a,b)=>order(a).localeCompare(order(b)))}))
@@ -333,11 +335,12 @@ const show = (units,properties) => command('systemctl',['show',...units,'--times
 export async function inspectPipelines(root) {
   const now = Date.now(), day = kst(now).slice(0,10), issues = [];
   const attempt = (id,promise,empty) => promise.catch(()=>{issues.push(id);return empty;});
-  const [timers,manager,health] = await Promise.all([
+  const [timers,manager,health,watched] = await Promise.all([
     show([...new Set(['prism-*.timer',...jobs.filter(j=>!j.windows).map(j=>timerOf(j.unit))])],
       ['Unit','LoadState','ActiveState','UnitFileState','ActiveEnterTimestamp','TimersCalendar','TimersMonotonic']),
     attempt('manager',command('systemctl',['show','--timestamp=unix','-p','UserspaceTimestamp']),''),
     swingHealth(join(root,'prism-swing-health')).catch(()=>({})),
+    registry(join(root,'prism-watchlist')).then(rows=>rows.map(row=>row.ticker)).catch(()=>undefined),
   ]);
   const units = [...new Set([...jobs.map(j=>j.unit),...Object.values(timers).map(t=>t.Unit).filter(Boolean)])];
   // A job that repeats every few minutes would flood the journal query. Its service state is enough.
@@ -354,7 +357,7 @@ export async function inspectPipelines(root) {
   const body = health.status===200 ? health.body : null;
   // The calendar of an old check still holds for its own day.
   const cal = body?.calendar?.day===day ? {...body.calendar,open:body.session} : null;
-  return {...dayTable({timers,services,runs,cal,since:unix(manager.trim().split('=')[1]),now}),issues};
+  return {...dayTable({timers,services,runs,cal,since:unix(manager.trim().split('=')[1]),now,watched}),issues};
 }
 
 let cache;

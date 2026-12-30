@@ -195,6 +195,8 @@ export function renderDecision(data,ui) {
     return {...row,completed:job?.completed,inputs:job?.inputs,reason:job?.reason==='VERIFY_FAILED'?'자료 검증에 실패해 판단하지 않았습니다.':
       job && failed.includes(job.status)?'장전 판단 '+jobs[job.status]:null};
   }):single;
+  // Nothing decides for a stock that left the watchlist. Only its record is shown.
+  if(data.left) { pastDays(add,panel('지난 결정'),days,paper?.results,checkName(data.ticker==='010060')); return; }
   const now=days.find(row=>row.date===data.today);
   if(live) today(ui,data,now??{plan:{state:'missing'},extra:{state:'missing'}});
   else {

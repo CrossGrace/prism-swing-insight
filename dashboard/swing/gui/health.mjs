@@ -210,7 +210,7 @@ function showSystem(add,body,{groups,oci,indicators},opened,closed){
 
 export function titleSummary(rows,alternate){
   const label=alternate?'대체 참고 자료':'참고 자료';
-  return ['08:33 한투(KIS) 뉴스 제목 · '+label,...Object.entries(names).map(([code,name])=>{
+  return ['08:33 한투(KIS) 뉴스 제목 · '+label,...Object.entries(names).filter(([code])=>code in rows).map(([code,name])=>{
     const row=rows[code];
     if(!row)return name+' · 수집 미확인';
     const n=row.count+'건';
@@ -240,7 +240,7 @@ function showEvidence(add,body,data,panel,opened){
   if(!s)return;
   add(body,'h3',resting(data)?'종목별 자료 · 휴장':summaryText(s)+' · OCI '+readiness(data));
   const table=add(body,'section',null,'evidence');
-  const keys=Object.keys(names);
+  const keys=Object.keys(names).filter(code=>data.symbols[code]);
   const header=add(table,'div',null,'evidence-row');
   for(const t of ['종목','시세','계획','원장'])add(header,'small',t);
   for(const code of keys){

@@ -7,7 +7,7 @@ import {tally} from '../../tools/swing_policy/lab.mjs';
 import {pointBPolicy} from '../../tools/point_b_agentic.mjs';
 import {todayPlan} from './r5-plan.mjs';
 import {paperState} from './selected-paper.mjs';
-import {registry} from './watch-summary.mjs';
+import {lookup,registry} from './watch-summary.mjs';
 
 const REFERENCE='R5', FIXED='R5F';      // the live policy and the fixed distances it has to beat
 // `idle` counts the days without a morning plan or without the prices a formula needs. They never buy.
@@ -126,7 +126,7 @@ export async function labBooks(root,ticker) {
 export async function policyLab(root,query,now=Date.now()) {
   const ticker=query.get('ticker');
   if(!/^\d{6}$/.test(ticker??'') || query.size!==1) return {status:400,body:{state:'invalid'}};
-  const watched=await registry(root), item=watched.find(row=>row.ticker===ticker);
+  const item=await lookup(root,ticker);
   if(!item) return {status:404,body:{state:'unregistered'}};
   const saved=await store(root,ticker);
   if(!saved?.policies.length) return {status:200,body:{...item,state:'missing',policies:[]}};
@@ -150,6 +150,6 @@ export async function policyLab(root,query,now=Date.now()) {
   });
   policies.sort((a,b)=>place(a)-place(b));
   return {status:200,body:{...item,state:'ok',today,checked:saved.checked,policies,
-    thirds:thirds(new Map(watched.map(row=>[row.ticker,row.name])),saved.all,saved.after),
+    thirds:item.left?null:thirds(new Map((await registry(root)).map(row=>[row.ticker,row.name])),saved.all,saved.after),
     compared:live && books.has(FIXED)?[REFERENCE,FIXED]:null,gap:live && books.has(FIXED)?difference(books.get(FIXED),live):null}};
 }

@@ -159,8 +159,8 @@ export function drawLab({add},box,data) {
     if(policy.winners) add(card,'p',winnersLine(policy.winners));
     if(policy.hold) {
       add(card,'p','손절이 없어 손실 중인 거래는 팔지 않고 남습니다. 승률은 끝난 거래만 센 값이므로 들고 있는 거래를 꼭 함께 보십시오.');
-      for(const text of holdPlanLines(policy.next,data.today)) add(card,'p',text);
-    } else add(card,'p',planLine(policy.next,data.today));
+      if(!data.left) for(const text of holdPlanLines(policy.next,data.today)) add(card,'p',text);
+    } else if(!data.left) add(card,'p',planLine(policy.next,data.today));
     const rows=[['되돌려 본 기간','참고',policy.lookback],[policy.reference?'첫 실전일부터':'등록 뒤','근거',policy.forward]].filter(row=>row[2]);
     if(rows.length) results(add,card,rows,policy.hold);
     if(!policy.forward) add(card,'p',policy.reference?'모의 장부를 확인하지 못했습니다.':'등록 뒤 · 아직 계산한 거래일이 없습니다.');

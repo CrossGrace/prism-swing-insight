@@ -5,7 +5,7 @@ import {lstat} from 'node:fs/promises';
 import {dirname,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {setting} from '../../tools/db1_locate.mjs';
-import {registry} from './watch-summary.mjs';
+import {lookup} from './watch-summary.mjs';
 
 const APP=0x50534459, MOST=250;
 const parts=['price','flow','kospi','us','filings','news','plan','paper'];
@@ -23,7 +23,7 @@ export async function symbolDays(watchRoot,query,now=Date.now()) {
   const ticker=query.get('ticker'), limit=query.get('limit')??'60';
   if(!/^\d{6}$/.test(ticker??'') || !/^[1-9]\d{0,2}$/.test(limit) || +limit>MOST ||
       query.size!==(query.has('limit')?2:1)) return {status:400,body:{state:'invalid'}};
-  const item=(await registry(watchRoot)).find(entry=>entry.ticker===ticker);
+  const item=await lookup(watchRoot,ticker);
   if(!item) return {status:404,body:{state:'unregistered'}};
   const found=setting(join(watchRoot,'symbols.json'));
   const sealed=found?JSON.parse(readFileSync(join(found.base,'prism-agent-db1/registry.json'),'utf8')).symbols[ticker].sealed:[];

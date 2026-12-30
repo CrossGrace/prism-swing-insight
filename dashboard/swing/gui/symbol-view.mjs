@@ -343,7 +343,7 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
 
   // ---- 시세 ----
   function entry() {
-    const v=entryView(body);
+    const v=body.left?null:entryView(body);       // No next step for a stock that left the watchlist.
     if(!v) return;
     // Folded on a phone, where the first line already answers. What the reader chose stays.
     const box=fold(panel,'진입까지 얼마나 남았나 · '+v.head,my.entry??globalThis.matchMedia?.('(min-width:701px)').matches??false);

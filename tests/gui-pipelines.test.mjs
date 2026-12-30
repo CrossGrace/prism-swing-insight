@@ -25,9 +25,9 @@ const timer = (job,calendars,more={}) => {
 const monday = {day:'2026-12-28',previous:'2026-12-24',next:'2026-12-29',open:true};
 const holiday = {day:'2026-12-25',previous:'2026-12-24',next:'2026-12-28',open:false};
 const weekdays = time => 'Mon..Fri *-*-* '+time+':00';
-function table({timers=[],lines=[],services='',cal=monday,now='2026-12-28T10:00:00'}) {
+function table({timers=[],lines=[],services='',cal=monday,now='2026-12-28T10:00:00',watched}) {
   const body=dayTable({timers:parseShow(timers.join('\n\n')),services:parseShow(services),runs:parseJournal(lines),
-    cal,since:at('2026-12-20T00:00:00'),now:at(now)});
+    cal,since:at('2026-12-20T00:00:00'),now:at(now),watched});
   return {body,job:Object.fromEntries(body.groups.flatMap(g=>g.jobs).map(j=>[j.id,j]))};
 }
 
@@ -59,6 +59,27 @@ test('schedules come from the timers and unreadable ones stay unknown',()=>{
   assert.equal(read(['Mon..Fri *-*-* 08..23:*:00']).every,'1분마다');
   assert.equal(read(['*-01-01 00:00:00']),null);
   assert.equal(schedule({TimersMonotonic:['{ OnUnitActiveUSec=30s ; next_elapse=0 }']}).every,'30초마다');
+});
+
+test('the morning jobs of a stock that left go once they are off, and its price row is no longer expected',()=>{
+  const plans=(state,watched)=>table({watched,timers:['005850','005930'].map(code=>
+    timer('paper-morning@'+code,[weekdays('08:12')],code==='005930'?{ActiveState:state,UnitFileState:state==='active'?'enabled':'disabled'}:{}))}).job;
+  const two=['005850','010060'];
+  assert.equal(plans('inactive').samsungPlan.state,'off');
+  assert.ok(plans('active',two).samsungPlan);
+  assert.equal(plans('inactive',two).samsungPlan,undefined);
+  assert.equal(plans('inactive',two).samsungCover,undefined);
+  assert.ok(plans('inactive',two).slPlan);
+  const row=(symbol,gapDays={})=>JSON.stringify({symbol,status:'PARTIAL',daily:{expected:'2026-12-24',through:'2026-12-24',gaps:[],sma121:100,closeVerified:true},
+    minute:{through:'2026-12-24',gapDays}});
+  const sync=(rows,watched)=>{ const {job}=table({watched,now:'2026-12-28T10:30:00',timers:[timer('watch@sync',[weekdays('09..16:04')])],
+    lines:['start',...rows,'done'].map(text=>line('watch@sync','2026-12-28T10:04:00',text))}); return [job.sync.state,job.sync.reason]; };
+  const rows=[row('005850'),row('010060')];
+  assert.deepEqual(sync(rows,two),['ok',null]);
+  assert.match(sync(rows)[1],/확인하지 못했습니다/);
+  // A run from before that day still names it, and a hole of the others is still told.
+  assert.deepEqual(sync([...rows,row('005930',{'2026-12-24':5})],two),['ok',null]);
+  assert.equal(sync([row('005850',{'2026-12-24':5}),row('010060')],two)[0],'warn');
 });
 
 test('only a new hole in the minute bars is a warning; old ones are named and today is still open',()=>{
