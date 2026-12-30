@@ -18,6 +18,7 @@ WORDS = {
     '010060': ('oci', '폴리실리콘'), '005850': ('에스엘', '자동차부품', '헤드램프'),
     '005930': ('삼성전자', '반도체'), '000660': ('하이닉스', '반도체', 'hbm'),
     '009830': ('한화솔루션', '태양광'), '012330': ('현대모비스', '자동차부품'),
+    '010120': ('lselectric', 'ls일렉트릭', '전력기기', '변압기'),
 }
 
 
@@ -169,7 +170,7 @@ def previous_value(fetch, previous, code):
     return value if value and value > 0 else None
 
 
-def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
+def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None, codes=DAILY):
     from tools.pointb_local import save
 
     start = clock().astimezone(KST)
@@ -228,7 +229,7 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
             return 'REJECTED'
         return 'INVALID_RESPONSE'
 
-    jobs = [('titles', c) for c in DAILY] + [('daily', c) for c in (*DAILY, None)]
+    jobs = [('titles', c) for c in codes] + [('daily', c) for c in (*codes, None)]
     values, received, empty = {}, {}, set()
     whole, read, answered = False, set(), {}  # Symbols whose title window was read to its end, and their packets.
     for attempt in range(2):
@@ -309,7 +310,7 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
             if kind == 'titles' and failure(exc) == 'TRANSPORT':
                 unsent.append(code)
 
-    for code in (*DAILY, *EXTRA):
+    for code in (*codes, *EXTRA):
         if code in EXTRA:
             if client.token and clock() < cutoff(day).replace(minute=34, second=45):
                 limit, deadline = CALLS+EXTRA_CALLS, cutoff(day).replace(minute=34, second=45)
@@ -339,6 +340,8 @@ def daily(root, previous, client, kis, clock, wait=sleep, *, timeout=None):
 
 def main():
     from tools import swing_health as health
+    from tools.selected_paper import watched
+    from tools.watch_prices import HOME
 
     os.umask(0o077)
     root = Path(os.environ.get('PRISM_KIS_TITLES_ROOT', Path.home()/'.local/state/prism-kis-titles'))
@@ -362,7 +365,9 @@ def main():
     # A first pass has at most 20 calls including token issuance. At 2.5s
     # including the client's 1.1s throttle, a punctual run leaves room to retry.
     # Extra symbols only start after the primary packets are saved.
-    return daily(root, previous, health.minute_client(), health.kis, clock, timeout=2.5)
+    # A later stock of the watchlist takes the place of one that left. The number of calls stays the same.
+    return daily(root, previous, health.minute_client(), health.kis, clock, timeout=2.5,
+                 codes=tuple(code for code in watched(HOME) if code in WORDS)[:len(DAILY)])
 
 
 if __name__ == '__main__':

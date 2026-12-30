@@ -13,6 +13,7 @@ import {micros} from '../../tools/point_b_cutoff.mjs';
 import {promisify} from 'node:util';
 
 const tickers=['010060','005850','005930'];
+export const hasPaper=ticker=>tickers.includes(ticker);
 const common=['r4','r3','base','trial','drop','pattern','rebound','flow'];
 const policies=ticker=>ticker==='005930'?[...common,'s1']:ticker==='010060'?[...common,'r5']:common;
 // R5 averages three morning answers of tools/swing_live_r5.py. A day without a plan never buys.

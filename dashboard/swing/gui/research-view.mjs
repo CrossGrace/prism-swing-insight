@@ -127,8 +127,8 @@ function savedRuns({add},box,runs) {
   for(const run of runs) add(box,'p',(run.name??'이름 '+unknown)+' · '+short(run.start)+' ~ '+short(run.end)+' · '+signed(run.net)+' · 완료 '+num(run.count,'건'));
 }
 
-export function renderResearch(ui,{ticker,name}) {
-  const {add,panel}=ui, loaders=[], retired=ticker==='010120';
+export function renderResearch(ui,{ticker,name,retired}) {
+  const {add,panel}=ui, loaders=[];
   function read(box,params,draw) {
     const wait=add(box,'p','읽고 있습니다.');
     const load=selectionLoader(data=>{ wait.remove(); draw(data); },()=>{

@@ -94,7 +94,7 @@ const labels={OK:'정상',UNKNOWN:'미확인',FAILED:'실패',WAIT:'예정',RUNN
   NO_PLAN:'계획 없음',UNVERIFIED:'검증 보류',PREOPEN:'장전',INTRADAY:'장중',MARKED:'마감',CLOSED:'휴장',
   STALE:'지연',CLOSE:'종가 미확인',PARTIAL:'일부 누락',WARN:'주의',HOLD:'보류',ERROR:'오류',PRICE_ONLY:'가격만 사용',
   COLLECTED:'수집 완료',VERIFIED:'검증 완료',PAPER_READY:'계획 작성',ALREADY_SAVED:'저장됨',PAPER_CHECKED:'통과'};
-const names={'010060':'OCI홀딩스','005850':'에스엘','005930':'삼성전자'};
+const names={'010060':'OCI홀딩스','005850':'에스엘','005930':'삼성전자','010120':'LS ELECTRIC'};
 const firstStep={price:'시세',collect:'수집',verify:'검증',plan:'장전 판단',book:'정기 원장'};
 const pipeline=(code,step)=>'/gui/pipelines.html#'+({price:'sync',collect:'collect',verify:'verify',book:'selected',
   plan:({'010060':'decision','005850':'slPlan','005930':'samsungPlan'})[code]}[step]||'health');
@@ -210,7 +210,7 @@ function showSystem(add,body,{groups,oci,indicators},opened,closed){
 
 export function titleSummary(rows,alternate){
   const label=alternate?'대체 참고 자료':'참고 자료';
-  return ['08:33 한투(KIS) 뉴스 제목 · '+label,...Object.entries(names).map(([code,name])=>{
+  return ['08:33 한투(KIS) 뉴스 제목 · '+label,...Object.entries(names).filter(([code])=>code in rows).map(([code,name])=>{
     const row=rows[code];
     if(!row)return name+' · 수집 미확인';
     const n=row.count+'건';
@@ -240,7 +240,7 @@ function showEvidence(add,body,data,panel,opened){
   if(!s)return;
   add(body,'h3',resting(data)?'종목별 자료 · 휴장':summaryText(s)+' · OCI '+readiness(data));
   const table=add(body,'section',null,'evidence');
-  const keys=Object.keys(names);
+  const keys=Object.keys(names).filter(code=>data.symbols[code]);
   const header=add(table,'div',null,'evidence-row');
   for(const t of ['종목','시세','계획','원장'])add(header,'small',t);
   for(const code of keys){

@@ -4,8 +4,8 @@ import {dirname,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {locate,newest} from '../../tools/db1_locate.mjs';
 import {liveDays} from './live-days.mjs';
-import {lastChange,registry,savedPrices} from './watch-summary.mjs';
-import {paperState} from './selected-paper.mjs';
+import {lastChange,lookup,savedPrices} from './watch-summary.mjs';
+import {hasPaper,paperState} from './selected-paper.mjs';
 import {labBooks} from './policy-lab.mjs';
 import {TICKER as LIVE_TICKER,liveRoot,liveRun,ownFolder} from './live-run.mjs';
 import {fixedPlan,heldPlan,hideFirst,planOf,todayPlan} from './r5-plan.mjs';
@@ -195,7 +195,7 @@ export async function symbolChart(root,query,{env=process.env,trusted=false,now=
   const ticker=query.get('ticker'), day=query.get('day');
   if(!/^\d{6}$/.test(ticker??'') || query.size!==(day===null?1:2) || day!==null && !isDay(day))
     return {status:400,body:{state:'invalid'}};
-  const item=(await registry(root)).find(row=>row.ticker===ticker);
+  const item=await lookup(root,ticker);
   if(!item) return {status:404,body:{state:'unregistered'}};
   if(day) {
     const noon=Date.parse(day+'T00:00:00+09:00'), utc=ms=>new Date(ms).toISOString().replace('Z','000+00:00');
@@ -214,7 +214,7 @@ export async function symbolChart(root,query,{env=process.env,trusted=false,now=
   const minutesFrom=await minuteStart(root,ticker).catch(()=>null);
   if(!minutesFrom) missing.push({part:'minutes',reason:'EMPTY'});
   const paper=await paperState(root,ticker).catch(()=>null);
-  if(!paper) missing.push({part:'paper',reason:'EMPTY'});
+  if(!paper) missing.push({part:'paper',reason:hasPaper(ticker)?'EMPTY':'NONE'});
   const lab=await labBooks(root,ticker).catch(()=>null);
   if(!lab) missing.push({part:'lab',reason:'UNREADABLE'});
   const bars=(daily?.rows??[]).slice(-2).reverse().map(row=>({day:row[0],close:row[4]}));

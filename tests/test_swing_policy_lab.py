@@ -27,6 +27,7 @@ REGISTERED = {
     'R5F-5': '28303b712c4c89e9a51587167cca68733615efa1f6190aac39ac8fd35f9a804b',
     'R6F': '1ba6608bfe2d369447c807995b702ffc33a8fbe61f4d2b256b16222a0a66cad4',
     'R6A': 'd2e0a75ba1da8551f4345464d3a0b5f76fa54bfd96b18564ec257bf1ed35e33a'}
+LS = '010120'
 CANDIDATES = {p.stem: p for p in Path(lab.__file__).with_name('candidates').glob('*.json')}
 # 20 sessions before the first paper day of 005930, then 10 more. The market was closed on 17 July.
 DAYS = [d.isoformat() for n in range(43) if (d := date(2026, 6, 11)+timedelta(n)).weekday() < 5 and d != date(2026, 7, 17)]
@@ -109,7 +110,7 @@ def seal(state, code, *period):
 
 
 def test_candidates_in_the_repository_are_valid_and_only_the_live_policy_is_the_reference():
-    assert sorted(CANDIDATES) == sorted([*REGISTERED, 'R7A', 'R7F', 'R7F-MA200', 'R8F', 'R8F-3X']) and len(CANDIDATES) <= saved.MOST
+    assert sorted(CANDIDATES) == sorted([*REGISTERED, 'R7A', 'R7F', 'R7F-MA200', 'R8F', 'R8F-3X', 'R8F-LS']) and len(CANDIDATES) <= saved.MOST
     items = {key: read_submission(path) for key, path in CANDIDATES.items()}
     assert all(key == item['id'] for key, item in items.items())
     assert items[REFERENCE]['rules'] == LIVE and items[REFERENCE]['tickers'] == [OCI]
@@ -120,8 +121,9 @@ def test_candidates_in_the_repository_are_valid_and_only_the_live_policy_is_the_
     assert (fixed['weights'], fixed['stopMultiple'], fixed['stopFrom'], fixed['holdDays']) == ([10]*6, 1.032, 6, 10)
     assert items['R5F-MA200']['rules'] == dict(fixed, ma200=True)
     assert items['R5F-5']['rules'] == dict(fixed, weights=[10]*5, stopMultiple=None, stopFrom=None, sixthIsStop=True)
+    assert items['R8F-LS']['rules'] == items['R8F']['rules'] and items['R8F-LS']['tickers'] == [LS] and list(STARTS)[-1] == LS
     # Two candidates for R6, which is not decided: the filter and the five buys on the formula and on the AI plan.
-    assert items['R6F']['rules'] == dict(items['R5F-5']['rules'], ma200=True) and items['R6F']['tickers'] == list(STARTS)
+    assert items['R6F']['rules'] == dict(items['R5F-5']['rules'], ma200=True) and items['R6F']['tickers'] == [OCI, '005850', SAMSUNG]
     assert items['R6A']['rules'] == dict(LIVE, ma200=True, sixthIsStop=True) and items['R6A']['tickers'] == [OCI]
     assert all('후보' in items[key]['note'] and '아직 정하지 않았습니다' in items[key]['note'] for key in ('R6F', 'R6A'))
     # R7: 14% first, then four times 3% (on average the money of R5), and winners stay until day 40. Not decided either.
@@ -129,7 +131,7 @@ def test_candidates_in_the_repository_are_valid_and_only_the_live_policy_is_the_
     assert items['R7F']['rules'] == seven and items['R7F-MA200']['rules'] == dict(seven, ma200=True)
     assert items['R7A']['rules'] == dict(seven, distances='ai', multiples=None)
     assert [(items[key]['parent'], items[key]['tickers']) for key in ('R7F', 'R7F-MA200', 'R7A')] == [
-        ('R5F', list(STARTS)), ('R7F', list(STARTS)), ('R5', [OCI])]
+        ('R5F', [OCI, '005850', SAMSUNG]), ('R7F', [OCI, '005850', SAMSUNG]), ('R5', [OCI])]
     assert all(items[key]['note'].startswith('강화한 분할매수 후보이며 아직 정하지 않았습니다. ') for key in ('R7F', 'R7F-MA200', 'R7A'))
 
 
@@ -184,16 +186,16 @@ def test_the_winners_rule_is_a_whole_number_of_days_after_the_last_possible_hold
             engine(dict(WINNER, **change), [[[540, *[200000]*4]]])
 
 
-def test_registration_is_for_paper_only_and_has_room_for_twelve(tmp_path):
+def test_registration_is_for_paper_only_and_has_a_limit(tmp_path):
     with transaction(tmp_path/'policy') as db:
         for n in range(saved.MOST):
             assert register(db, policy(f'P{n}'), None, True)['grade'] == '모의 전용'
         assert register(db, policy('P0'), None, True)['duplicate'] is True
-        with pytest.raises(Failure, match='12개') as full:
-            register(db, policy('P12'), None, True)
+        with pytest.raises(Failure, match='16개') as full:
+            register(db, policy('ONE-MORE'), None, True)
         with pytest.raises(Failure) as chosen:
             choose(db, 'P0', None)
-        assert full.value.code == chosen.value.code == 4 and lookup(db, 'P12') is None
+        assert full.value.code == chosen.value.code == 4 and lookup(db, 'ONE-MORE') is None
 
 
 def test_distances_follow_the_definition_of_the_study():
@@ -793,3 +795,27 @@ def test_the_calculation_cannot_start_a_program_or_write_a_file(tmp_path, monkey
     (args, kw), = seen
     assert '--permission' in args and not any(a.startswith(('--allow-fs-write', '--allow-child', '--allow-worker')) for a in args)
     assert set(kw['env']) == {'PATH'} and kw['timeout'] == 120
+
+
+def test_a_stock_that_left_keeps_its_days_and_is_no_longer_waited_for(state, root):
+    lab.run(root, AT, state)
+    before = rows(root)
+    registry = json.loads((state/db1.REGISTRY).read_bytes())
+    registry['symbols'][SAMSUNG].update(role='left', left='2026-07-24')
+    (state/db1.REGISTRY).write_text(json.dumps(registry))
+    assert SAMSUNG not in [result['ticker'] for result in lab.run(root, AT+timedelta(days=30), state)]
+    assert before and rows(root) == before
+    (state/db1.REGISTRY).write_text('{')        # An unreadable registry takes no stock away.
+    assert SAMSUNG in [result['ticker'] for result in lab.run(root, AT+timedelta(days=30), state)]
+
+
+def test_a_later_stock_waits_for_its_first_day_and_changes_nothing_for_the_others(state, root, monkeypatch):
+    before = lab.run(root, AT, state)
+    assert [result['ticker'] for result in before] == [SAMSUNG]        # LS ELECTRIC is unknown until its policy is registered
+    kept = rows(root)
+    with transaction(root) as db:
+        register(db, json.loads(CANDIDATES['R8F-LS'].read_text()), None, False)
+    monkeypatch.setattr(lab, 'STARTS', {**STARTS, LS: '2026-07-24'})     # the next session
+    other, own = lab.run(root, AT, state)
+    assert (other['ticker'], other['status'], other['added'], other['revised']) == (SAMSUNG, 'OK', 0, 0) and rows(root) == kept
+    assert own == dict(ticker=LS, status='OK', through=None, waiting=None, reason=None, added=0, revised=0)

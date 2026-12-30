@@ -265,7 +265,7 @@ def verify(root):
                 # The chosen symbol stays chosen on the other pages and after a reload.
                 page.click('[data-tab-id="agentic-decision"]')
                 expect(page).to_have_url(url+'#/agentic-decision/'+ticker)
-                expect(page.locator('#content')).to_contain_text('정기 모의 판단을 확인할 수 없습니다')
+                expect(page.locator('#content')).to_contain_text('이 종목은 아침 AI 판단을 하지 않습니다')
                 page.reload()
                 expect(symbols.last).to_have_attribute('aria-current','true')
                 page.click('[data-tab-id="live-status"]')

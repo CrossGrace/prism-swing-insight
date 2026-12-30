@@ -21,6 +21,7 @@ from mi_service.locate import DB1, locate, setting
 from tools import watchlist as watch
 from tools.oci_preopen import tick
 from tools.pointb_local import minute_client, save
+from tools.selected_paper import books
 from tools.watch_prices import BASE_URL, KISHTTPError, daily_page
 
 HOME = watch.HOME.parent / 'prism-swing-health'
@@ -415,7 +416,7 @@ def services():
         'oci-r3-report.timer', 'oci-r4-report.timer', 'pointb-hourly.timer')]
     if (watch.HOME/OCI/'forward/selection.json').exists():
         units=[u for u in units if u not in ('prism-oci-r3-report.timer','prism-oci-r4-report.timer','prism-pointb-hourly.timer')]
-        units.extend(['prism-selected-paper.timer','prism-paper-morning@005850.timer','prism-paper-morning@005930.timer'])
+        units.extend(['prism-selected-paper.timer',*('prism-paper-morning@'+code+'.timer' for code in books(watch.HOME) if code != OCI)])
     # The feed recorder exists only while DB1 is in use, the jobs with their own store in DB1 once they have run,
     # the second backup copy where another disk has been set up for it.
     # The paper policies side by side count once their timer is installed.
@@ -650,7 +651,7 @@ def automation(at, session, add):
     due('verify', '08:35', lambda: step('verify', ('VERIFIED',)), '08:40')
     due('decision', '08:40', lambda: step('decision', ('PAPER_READY', 'ALREADY_SAVED')), '08:50')
     if (watch.HOME/OCI/'forward/selection.json').exists():
-        for code in (OCI,'005850','005930'):
+        for code in books(watch.HOME):
             due('paper'+code, '08:52', lambda c=code: result() if watch.selected_report(watch.HOME,c,day,at)
                 else result('warn','missing'), '08:55')
     else:
@@ -759,7 +760,7 @@ def collect(at, old, manual=False):
         add('early', lambda: result('wait', 'waiting' if session else 'closed'))
     report = dict(version=1, date=day, at=at.isoformat(timespec='seconds'), session=bool(session),
                 probed=bool(session and hm == test_at or today and old.get('probed')), rows=rows,
-                nextOpen=opening(following))
+                nextOpen=opening(following), papers=list(books(watch.HOME)))
     if today and 'firstRetry' in old:
         report['firstRetry'] = old['firstRetry']
     if previous:

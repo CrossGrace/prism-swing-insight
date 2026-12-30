@@ -14,7 +14,7 @@ import marketIntelligence from './handlers/market-intelligence.mjs';
 import pointBReplay from './handlers/point-b-replay.mjs';
 import minuteDataset from './handlers/minute-dataset.mjs';
 import simulationRuns from './handlers/simulation-runs.mjs';
-import {registry,regularResults,watchRows,watchSnapshot} from './handlers/watch-summary.mjs';
+import {leftRows,registry,regularResults,watchRows,watchSnapshot} from './handlers/watch-summary.mjs';
 import {guiSnapshot} from './handlers/gui-snapshot.mjs';
 import {liveControl,canChange} from './handlers/live-policy.mjs';
 import {NAMES,attachLive,calendarToday,decisionDays,liveRoot,otherRuns} from './handlers/live-run.mjs';
@@ -125,7 +125,7 @@ export function createLocalDashboardServer() {
       if (incoming.url !== url.pathname) return json(outgoing,400,{state:'invalid'});
       try {
         const items=await registry(process.env.PRISM_WATCH_ROOT);
-        return json(outgoing,200,{items});
+        return json(outgoing,200,{items,left:leftRows(process.env.PRISM_WATCH_ROOT)});
       } catch { return json(outgoing,503,{state:'unavailable'}); }
     }
     if (url.pathname === '/api/gui/v1/pipelines') {
@@ -168,7 +168,7 @@ export function createLocalDashboardServer() {
         const board=['live-status','live-policy'].includes(view) && url.searchParams.size===1;
         const watch=process.env.PRISM_WATCH_ROOT;
         if (view==='watchlist' && url.searchParams.size===1)
-          return json(outgoing,200,{view,items:await Promise.all((await watchRows(watch)).map(async row=>
+          return json(outgoing,200,{view,left:leftRows(watch),items:await Promise.all((await watchRows(watch)).map(async row=>
             ({...row,paper:await paperSummary(watch,row.ticker)})))});
         // The status page is read every five seconds and shows the run only. The policy board stays in its own view.
         const status=board && view==='live-status';

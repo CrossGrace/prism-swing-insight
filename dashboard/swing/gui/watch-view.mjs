@@ -348,7 +348,7 @@ function renderSymbols({add,panel},first) {
   let live=first, labels=[];
   const label=ticker=>executionLabel(ticker,live.run,live.others);
   const update=next=>{ live=next; for(const [el,ticker] of labels) el.textContent=label(ticker); };
-  function draw({items}) {
+  function draw({items,left=[]}) {
     body.replaceChildren();
     labels=[];
     if(!items.length) add(body,'p','등록된 관심종목을 확인할 수 없습니다.');
@@ -378,6 +378,10 @@ function renderSymbols({add,panel},first) {
       const issues=[{collect:'최근 시세 수집에 실패했습니다. 이전 저장값입니다.',missing:'저장된 시세를 읽지 못했습니다.'}[row.error],
         p?.noPlan?'모의: 장전 판단 누락':p && paperStates[p.status] && '모의: '+paperStates[p.status]].filter(Boolean);
       if(issues.length) add(link,'small',issues.join(' · '),'mi-warning');
+    }
+    if(left.length) {
+      const gone=add(body,'p','뺀 종목: ','left-note');
+      for(const row of left) add(gone,'a',row.name).href='#/symbol/'+row.ticker;
     }
   }
   body.textContent='관심종목을 읽고 있습니다.';

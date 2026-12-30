@@ -202,6 +202,9 @@ test('paper trading: a result, no trade, not yet, not registered and not read ar
     p=await draw(t,{books:{...books,'005850':broken}});
     assert.deepEqual(Object.values(table(p)),[['+0.00% · 거래 없음','미확인','해당 없음'],['-0.42% · 3건','미확인','미확인 · 거래 없음'],['아직 없음','미확인','아직 없음']]);
   }
+  // A stock that left the watchlist takes no part any more.
+  p=await draw(t,{books:{...books,'005930':{...books['005930'],left:'2026-12-31'}}});
+  assert.deepEqual(Object.values(table(p))[0],['+0.00% · 거래 없음','해당 없음']);
   p=await draw(t,{books:{}});
   assert.match(p.section(name).textContent,/모의투자 성적을 읽지 못했습니다\. 잠시 후 다시 여십시오\.$/);
   assert.equal(p.section(name).querySelector('table'),undefined);

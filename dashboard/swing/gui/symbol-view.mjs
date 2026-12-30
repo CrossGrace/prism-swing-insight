@@ -92,7 +92,7 @@ function holdRule({first,buys,ladder,sells,trail}) {
 }
 
 // R8, R7 and R6 of the policy lab. A program calculates them once a day after the close, each with an account of its own.
-const labName=({id,distances,hold})=>hold?{R8F:'R8','R8F-3X':'R8 길게'}[id]??id:id.slice(0,2)+' · '+(distances==='ai'?'AI 간격':'계산식 간격');
+const labName=({id,distances,hold})=>hold?{R8F:'R8','R8F-LS':'R8','R8F-3X':'R8 길게'}[id]??id:id.slice(0,2)+' · '+(distances==='ai'?'AI 간격':'계산식 간격');
 function labAccount(item,period) {
   const {distances,weights,ma200,hold}=item, past=period==='lookback', b=item[period], name=labName(item);
   const how=(hold?holdRule(hold):(distances==='ai'?'매수 간격은 아침마다 AI가 정한 값':'매수 간격은 AI가 정한 값이 아니라 최근 하루 변동폭으로 계산한 값')+'입니다.'+
@@ -343,7 +343,7 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
 
   // ---- 시세 ----
   function entry() {
-    const v=entryView(body);
+    const v=body.left?null:entryView(body);       // No next step for a stock that left the watchlist.
     if(!v) return;
     // Folded on a phone, where the first line already answers. What the reader chose stays.
     const box=fold(panel,'진입까지 얼마나 남았나 · '+v.head,my.entry??globalThis.matchMedia?.('(min-width:701px)').matches??false);
@@ -477,7 +477,9 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
     const run=my.run && pastData?.runs.find(r=>r.id===my.run);
     // The representative policy follows on from the earlier ones unless the reader picks one policy alone.
     const line=paperLine(body.paper), joined=line?.runs.length>1, alone=items.find(r=>r.policy===my.policy);
-    const tested=run?null:body.lab?.find(r=>r.id===my.policy);
+    // A stock that never had a paper book opens with the first policy of the lab.
+    const none=body.missing?.some(row=>row.part==='paper' && row.reason==='NONE');
+    const tested=run?null:body.lab?.find(r=>r.id===my.policy)??(none?body.lab?.[0]:null);
     // The days after the registration come first as soon as there are any. The look back stays one press away.
     const period=tested && (tested[my.period]?my.period:tested.forward || !tested.lookback?'forward':'lookback');
     const row=run || tested?null:alone??items.find(r=>r.policy===main)??items[0], whole=joined && !run && !tested && !alone;

@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {displayHistory} from './db1-indicators.mjs';
 import {NAMES as tickers, liveRun, requiredChecks} from './live-run.mjs';
 import {ledger} from './live-session-log.mjs';
+import {leftRows,registry} from './watch-summary.mjs';
 
 const kst=ms=>new Date(ms+32400000).toISOString();
 const today=(value,day,now)=>{
@@ -142,8 +143,9 @@ export function grouped(body,oci,trading){
   return [...groups.values()].sort((a,b)=>priority.indexOf(a.state)-priority.indexOf(b.state));
 }
 
-// Match tools/kis_titles.py for the three daily symbols only.
-const titleWords={'010060':['oci','폴리실리콘'],'005850':['에스엘','자동차부품','헤드램프'],'005930':['삼성전자','반도체']};
+// Match tools/kis_titles.py: the stocks that trade, without one that left, and a later stock of the watchlist in its place.
+const titleWords={'010060':['oci','폴리실리콘'],'005850':['에스엘','자동차부품','헤드램프'],'005930':['삼성전자','반도체'],
+  '010120':['lselectric','ls일렉트릭','전력기기','변압기']};
 function titlePacket(raw){
   // The Python writer sorts keys and preserves floats (100.0) and long integer flows.
   // Retain those exact source tokens and reject duplicate keys before hashing.
@@ -161,7 +163,7 @@ function titlePacket(raw){
 
 // R1 display only. Reject reconstructed packets, future data and inconsistent counts.
 // A missing title source must never block the rest of the preopen checks.
-async function titleSummary(root,day,previous,now){
+async function titleSummary(root,day,previous,now,codes){
   if(!root)return null;
   const cutoff=day+'T08:33:00+09:00';
   async function read(code){
@@ -198,7 +200,7 @@ async function titleSummary(root,day,previous,now){
       return {count:q.titles,quality:q.status,receivedAt:at};
     }catch{return null;}
   }
-  return Object.fromEntries(await Promise.all(Object.keys(tickers).map(async code=>[code,await read(code)])));
+  return Object.fromEntries(await Promise.all(codes.map(async code=>[code,await read(code)])));
 }
 
 // The writer publishes immutable files by atomic replacement. Cache only the
@@ -245,6 +247,12 @@ export async function systemReport(body,env,now=Date.now()){
   const state=counts.error?'error':body.stale||body.calendarUnknown?'unknown':counts.warn?'warn':counts.unknown?'unknown':'ok';
   const eveningDay=body.session&&cal?.close&&hm>=cal.close?day:cal?.previous??null;
   const evening=await eveningReport(env.PRISM_SWING_RESEARCH_ROOT,eveningDay,now,body.rows.services?.values?.eveningFailed);
-  const kisTitles=await titleSummary(env.PRISM_KIS_TITLES_ROOT,day,cal?.previous,now);
+  let gone=[],later=[];
+  try{
+    gone=leftRows(env.PRISM_WATCH_ROOT).map(row=>row.ticker);
+    if(env.PRISM_WATCH_ROOT)later=(await registry(env.PRISM_WATCH_ROOT)).map(row=>row.ticker).filter(code=>titleWords[code]&&!tickers[code]);
+  }catch{ /* an unreadable registry hides no stock */ }
+  const kisTitles=await titleSummary(env.PRISM_KIS_TITLES_ROOT,day,cal?.previous,now,
+    [...Object.keys(tickers).filter(code=>!gone.includes(code)),...later].slice(0,3));
   return {version:1,at:body.at,state,counts,groups,oci,indicators,kisTitles,evening};
 }
