@@ -186,16 +186,16 @@ def test_the_winners_rule_is_a_whole_number_of_days_after_the_last_possible_hold
             engine(dict(WINNER, **change), [[[540, *[200000]*4]]])
 
 
-def test_registration_is_for_paper_only_and_has_room_for_twelve(tmp_path):
+def test_registration_is_for_paper_only_and_has_a_limit(tmp_path):
     with transaction(tmp_path/'policy') as db:
         for n in range(saved.MOST):
             assert register(db, policy(f'P{n}'), None, True)['grade'] == '모의 전용'
         assert register(db, policy('P0'), None, True)['duplicate'] is True
         with pytest.raises(Failure, match='16개') as full:
-            register(db, policy('P12'), None, True)
+            register(db, policy('ONE-MORE'), None, True)
         with pytest.raises(Failure) as chosen:
             choose(db, 'P0', None)
-        assert full.value.code == chosen.value.code == 4 and lookup(db, 'P12') is None
+        assert full.value.code == chosen.value.code == 4 and lookup(db, 'ONE-MORE') is None
 
 
 def test_distances_follow_the_definition_of_the_study():
