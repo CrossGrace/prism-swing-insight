@@ -98,6 +98,10 @@ def leave(ticker, back=False):
         move(REGISTRY, ticker, None if back else datetime.now(KST).date().isoformat())
         save(REGISTRY, active())
     print(ticker, 'WATCH' if back else 'LEFT')
+    from tools.selected_paper import SYMBOLS
+    if ticker in SYMBOLS:
+        print('이제 다음 타이머를 직접', '켜' if back else '꺼', '주십시오:',
+              *(f'prism-paper-{job}@{ticker}.timer' for job in ('morning', 'cover')))
 
 
 def diagnose(ticker):

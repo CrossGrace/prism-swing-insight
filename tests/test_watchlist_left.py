@@ -153,3 +153,17 @@ def test_a_stock_that_left_cannot_be_approved(home, monkeypatch):
     w.leave(SAMSUNG)
     at = datetime(2026, 12, 30, 17, tzinfo=w.KST)
     assert '관심종목에 등록되어 있지 않습니다.' in swing_live_symbols.missing(SAMSUNG, at)
+
+
+def test_leave_and_return_name_the_timers_and_touch_none(home, monkeypatch, capsys):
+    monkeypatch.setattr(w.subprocess, 'run', lambda *_, **__: pytest.fail('no timer is started or stopped'))
+    names = 'prism-paper-morning@005930.timer prism-paper-cover@005930.timer'
+    w.leave(SAMSUNG)
+    assert capsys.readouterr().out.splitlines() == ['005930 LEFT', '이제 다음 타이머를 직접 꺼 주십시오: '+names]
+    w.leave(SAMSUNG, back=True)
+    assert capsys.readouterr().out.splitlines() == ['005930 WATCH', '이제 다음 타이머를 직접 켜 주십시오: '+names]
+    monkeypatch.setattr(w, 'sync', lambda *_, **__: None)
+    monkeypatch.setattr(w, 'diagnose', lambda _: None)
+    w.add('010120', 'LS ELECTRIC')
+    w.leave('010120')       # it has no paper book and no such timers
+    assert capsys.readouterr().out.splitlines() == ['010120 LEFT']
