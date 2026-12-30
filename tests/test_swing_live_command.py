@@ -117,7 +117,7 @@ def refused(owner, capsys, line, at, *shown, logins=0):
     ('approve r5', ['--policy', 'r5'], FILES['r5'], 'R5 상시 승인 기록'),
     ('approve r5 50', ['--policy', 'r5', '--share', '50'], FILES['r5'], 'R5 · 계좌의 50% 상시 승인 기록'),
     ('approve R7 75%', ['--policy', 'r7', '--share', '75'], FILES['r7'], 'R7 · 계좌의 75% 상시 승인 기록'),
-    ('approve r10 50', ['--policy', 'r10', '--share', '50'], FILES['r10'], 'R10 · 계좌의 50% 상시 승인 기록'),
+    ('approve r10 50', ['--policy', 'r10', '--share', '50'], FILES['r10'], 'R10O1 · 계좌의 50% 상시 승인 기록'),
     ('approve a1 50', ['--policy', 'a1', '--share', '50'], FILES['a1'], 'A1 · 계좌의 50% 상시 승인 기록')])
 def test_the_record_is_the_one_of_the_executor(owner, capsys, line, same, file, row):
     move(owner.account, SATURDAY)

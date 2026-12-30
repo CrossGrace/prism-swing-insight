@@ -29,7 +29,7 @@ from tools import pointb_local, swing_live_r5, swing_live_r6, swing_live_r7, swi
 from tools.pointb_local import save
 from tools.swing_events import later_days
 from tools.swing_live_approval import (SHARES, STANDING, active_since, approve, interactive, invalidate, killed, private, publish_authority,
-                                       revoke, rules, share_of, sold_by_limit, standing)
+                                       revoke, rules, share_of, sold_by_limit, standing, way_name)
 from tools.swing_live_broker import VALUE_REASONS, NotSubmitted, PracticeBroker, held_back
 from tools.swing_live_ledger import (BUY, LIVE, PRACTICE, SELL, Ledger, State, Stopped, apply, books, control, exposed,
                                      finished_trial, previous, read_lines)
@@ -1819,11 +1819,13 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
             if swing_live_a1.holds(state.position) else {}), **(dict(beside=beside) if beside else {}))
     limit = base if others else base_of(state.session) if state.session and not again else cap
     print(f'적용 {day}(다음 거래일)부터 · 종목 {cfg.name}({cfg.ticker})' if ahead else f'날짜 {day} · 종목 {cfg.name}({cfg.ticker})')
+    first = swing_live_r10.parts_of(cfg.ticker)[0]
     print('방식 '+({R4: 'R4 분할 매수', R5: 'R5 매일 아침 AI가 정하는 분할 매수',
                     R6: 'R6 매일 아침 AI가 정하는 다섯 번 분할 매수',
                     R7: 'R7 매일 아침 AI가 정하는 다섯 번 분할 매수(처음에 많이)',
                     A1: 'A1 공격형 (첫 매수 절반, 나머지는 아래 정한 자리에서. 손절 없음)',
-                    R10: 'R10 (차트의 선에서 조금씩 시작해 아래로 갈수록 더 많이. 손절 없음)'}[policy] if policy in LADDERS else '1주 실주문 시험 (매도 1호가에 1주를 사고 확인 후 바로 팝니다)'))
+                    R10: f'{swing_live_r10.name(cfg.ticker)} ('+(f'R10과 같고 첫 매수만 {first}%' if cfg.ticker in swing_live_r10.OWN else
+                                                                  '차트의 선에서 조금씩 시작해 아래로 갈수록 더 많이')+'. 손절 없음)'}[policy] if policy in LADDERS else '1주 실주문 시험 (매도 1호가에 1주를 사고 확인 후 바로 팝니다)'))
     amount = f'{"지금 계좌로 계산한" if ahead else "오늘"} 기준 금액 {cap:,}원'
     if share == 100:
         print(f'{amount} = 미수 없는 현금 {cash:,}원 + 보유 {held}주 평가 {value:,}원')
@@ -1846,13 +1848,13 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
         print(('한 자리의 돈이 한 주 값보다 적으면 건너뛰고 그 돈을 다음 자리에 더합니다. ' if policy == R10 else
                '한 단계의 돈이 한 주 값보다 적으면 그 단계와 그 아래 단계는 그날 사지 않습니다. ')
               + f"지금 한 주는 기준 금액의 {funds['price']*100/cap:.1f}%입니다.")
-    if policy == R10 and funds['price']*100 > swing_live_r10.PARTS[0]*cap:
-        print(f'지금 한 주가 첫 매수의 몫(기준 금액의 {swing_live_r10.PARTS[0]}%)보다 비쌉니다. 이대로는 첫 매수를 하지 못하고, 셋째 날에도 사지 않습니다.')
+    if policy == R10 and funds['price']*100 > first*cap:
+        print(f'지금 한 주가 첫 매수의 몫(기준 금액의 {first}%)보다 비쌉니다. 이대로는 첫 매수를 하지 못하고, 셋째 날에도 사지 않습니다.')
     print(f'하루 손실 한도 {cap*cfg.day_loss_pct//100:,}원 (−{cfg.day_loss_pct}%): 신규 매수를 멈춥니다.')
     print(f'누적 손실 한도 {limit*cfg.total_loss_pct//100:,}원 (−{cfg.total_loss_pct}%): '
           + ('모든 실전 종목의 손익을 합쳐 셉니다. 닿으면 모든 종목의 ' if others else '')+'신규 매수를 중단하고 '
           + (sold_by_limit(cfg) or '보유분 청산을 시도합니다.'))
-    print('비상 손절 '+(f'사용 안 함 ({policy.upper()}에는 손절이 없습니다)' if policy in KEEP else f'평균 매수가 −{cfg.emergency_stop_pct}%' if cfg.emergency_stop_pct else
+    print('비상 손절 '+(f'사용 안 함 ({way_name(policy, cfg.ticker)}에는 손절이 없습니다)' if policy in KEEP else f'평균 매수가 −{cfg.emergency_stop_pct}%' if cfg.emergency_stop_pct else
                     '사용 안 함 (여섯 번째 가격에 닿으면 모두 파는 규칙은 따로 있습니다)' if policy in SIXTH else '사용 안 함 (6회 매수 전에는 손절이 없습니다)'))
     if day in cfg.no_buy_dates or day in later_days(cfg.ticker):
         print(f'{day}에는 신규 매수를 막았습니다. 보유분만 관리합니다.' if ahead else '오늘은 신규 매수를 막은 날입니다. 보유분만 관리합니다.')
@@ -2191,7 +2193,7 @@ def main(argv=None):
                        others=[other for other in stocks if other.ticker != cfg.ticker])
         if args.action != 'approve':
             return done
-        return announce(f'{which}{policy.upper()} · {"계좌 전체" if share == 100 else f"계좌의 {share}%"} 상시 승인을 기록했습니다. {done}부터 적용됩니다.')
+        return announce(f'{which}{way_name(policy, cfg.ticker)} · {"계좌 전체" if share == 100 else f"계좌의 {share}%"} 상시 승인을 기록했습니다. {done}부터 적용됩니다.')
     if args.live == (args.practice_amount is not None) or args.practice_amount is not None and args.practice_amount <= 0:
         parser.error('연습은 --practice-amount 금액, 실전은 --live 중 하나만 지정해 주십시오.')
     now = clock()

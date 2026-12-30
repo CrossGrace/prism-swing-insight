@@ -8,7 +8,7 @@ import fcntl
 import os
 from pathlib import Path
 
-from mi_service.locate import locate, small
+from mi_service.locate import gone, locate, small
 from tools import watch_prices as w
 from research.swing.universe import PRIMARY as TICKERS, TARGETS, REGISTRY_HASH
 
@@ -76,7 +76,7 @@ def roll_calendar(store, source):
 def collect(store, client, sessions, at, *, source=None, limit=None, codes=TICKERS, observe=None):
     present = {code: w.inventory(store, code, at) for code in codes}
     # An old minute gap or repeated provider failure must not starve the forward anchor.
-    failures = collect_daily(store, source, client, sessions, at) if limit is None else 0
+    failures = collect_daily(store, source, client, sessions, at, codes) if limit is None else 0
     streak = count = 0
     first = max(START, (date.fromisoformat(w.local_day(at))-timedelta(days=365)).isoformat())
     for session in sessions:
@@ -194,7 +194,7 @@ def _daily_dates(store, code, at):
     return present, excluded
 
 
-def collect_daily(store, source, client, sessions, at):
+def collect_daily(store, source, client, sessions, at, codes=TICKERS):
     w.check(store.config.get('minute_research') == 1, 'ARCHIVE_ID')
     with store.write() as db:
         link = '' if small(db) else 'REFERENCES db1_bars(id)'          # A view cannot be the target.
@@ -202,7 +202,7 @@ def collect_daily(store, source, client, sessions, at):
             bar_id TEXT PRIMARY KEY {link}, symbol TEXT, day TEXT, price INTEGER,
             source_id TEXT, received TEXT, auction_received TEXT, verified TEXT)""")
     failures = 0
-    for code in TICKERS:
+    for code in codes:
         have, excluded = _daily_dates(store, code, at)
         dates = [s.date for s in sessions if '2024-02-01' <= s.date < FORWARD_BASE]
         for i in range(0, len(dates), 90):
@@ -440,7 +440,10 @@ def main():
         sessions = w.daily_due(store, at)
         failures = 0
         if args.action == 'collect':
-            failures = collect(store, w.minute_client(), sessions, at, source=source, limit=args.limit)
+            # The store keeps its three symbols. One that left the watchlist gets no new bars, so none is asked for.
+            away = gone(w.HOME/'symbols.json')
+            failures = collect(store, w.minute_client(), sessions, at, source=source, limit=args.limit,
+                               codes=[code for code in TICKERS if code not in away])
         report = audit(store, source, sessions, w.now())
         status = audit_code(report, failures)
         w.save(ROOT/'coverage.json', report)

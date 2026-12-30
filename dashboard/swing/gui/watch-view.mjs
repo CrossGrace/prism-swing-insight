@@ -1,5 +1,5 @@
 import {drawPlan} from './oci-view.mjs';
-import {ageText,lineName,livePolicies,liveView,selectionLoader,stockBadge,totalText} from './model.mjs';
+import {ageText,lineName,livePolicies,liveView,selectionLoader,stockBadge,totalText,wayName} from './model.mjs';
 
 const value=(n,suffix='')=>Number.isFinite(n)?n.toLocaleString('ko-KR',{maximumFractionDigits:2})+suffix:'미확인';
 const won=n=>value(n,'원'), signed=n=>Number.isFinite(n)?(n>0?'+':'')+n.toFixed(2)+'%':'미확인';
@@ -251,7 +251,7 @@ function records(parent,run,view,saved,add,command) {
   const {success={},consent:c,delivered}=run?.evidence??{};
   const labels={REVOKED:'사용자 해제',TOTAL_LOSS:'누적 손실 도달',KILL_SWITCH:'비상 정지',MISMATCH:'수량 불일치',
     ACCOUNT:'계좌 변경',CONFIG:'설정 변경',DAYS:'새로 사지 않는 날이 바뀜',REVIEWED:'정지 확인 후 재승인 대기'};
-  const name=(c?.policy?c.policy.toUpperCase()+' ':'')+(c?.share?(c.policy?'· ':'')+'계좌의 '+c.share+'% ':'');
+  const name=(c?.policy?wayName(c.policy,run.ticker)+' ':'')+(c?.share?(c.policy?'· ':'')+'계좌의 '+c.share+'% ':'');
   const state=c?.state!=='ok'?'승인 기록 미확인':c.event==='INVALIDATED'?'승인 무효 · '+(labels[c.reason]??'재승인 필요'):
     c.event==='STANDING'?name+'상시 승인 기록 · 당일 금액 미확정':
     c.event==='PREPARED'?name+'상시 승인 기록 · 당일 금액 확정':name+'당일 승인 기록';
@@ -305,7 +305,7 @@ export function executionLabel(ticker,run,others=[]) {
   if(s?.synthetic) return '합성 화면 시험';
   if(run?.restricted) return '로컬 화면에서 확인';
   const at=Date.parse(run?.now), view=Number.isFinite(at)?liveView(run,at):null, policy=run?.next??s?.policy;
-  if(['CLOSED','WAITING'].includes(view?.mode.key) && livePolicies.includes(policy)) return '실전 '+policy.toUpperCase()+' · '+view.mode.label;
+  if(['CLOSED','WAITING'].includes(view?.mode.key) && livePolicies.includes(policy)) return '실전 '+wayName(policy,ticker)+' · '+view.mode.label;
   if(s?.state!=='ok' || !run.today || s.date!==run.today) return '오늘 운용 기록 미확인';
   if(s.mode==='HALTED') return '실행기 정지';
   // Use the same freshness as the panel above. A crashed executor leaves its last LIVE status behind.
@@ -314,7 +314,7 @@ export function executionLabel(ticker,run,others=[]) {
   if(s.mode!=='LIVE') return '운용 방식 미확인';
   if(s.policy==='one-share-test') return '실전 1주 시험';
   if(!livePolicies.includes(s.policy)) return '실전 정책 미확인';
-  const live='실전 '+s.policy.toUpperCase();
+  const live='실전 '+wayName(s.policy,ticker);
   if(s.armed!==true) return live+' · 승인 미확인';
   const close=Date.parse(run.today+'T'+(run.feed?.session?.close??'15:30')+':00+09:00');
   return run.endedAt?live+' · 오늘 종료':at<close?live+' · 운용 중':'실행기 종료 미확인';
@@ -348,7 +348,7 @@ function renderSymbols({add,panel},first) {
   let live=first, labels=[];
   const label=ticker=>executionLabel(ticker,live.run,live.others);
   const update=next=>{ live=next; for(const [el,ticker] of labels) el.textContent=label(ticker); };
-  function draw({items}) {
+  function draw({items,left=[]}) {
     body.replaceChildren();
     labels=[];
     if(!items.length) add(body,'p','등록된 관심종목을 확인할 수 없습니다.');
@@ -378,6 +378,10 @@ function renderSymbols({add,panel},first) {
       const issues=[{collect:'최근 시세 수집에 실패했습니다. 이전 저장값입니다.',missing:'저장된 시세를 읽지 못했습니다.'}[row.error],
         p?.noPlan?'모의: 장전 판단 누락':p && paperStates[p.status] && '모의: '+paperStates[p.status]].filter(Boolean);
       if(issues.length) add(link,'small',issues.join(' · '),'mi-warning');
+    }
+    if(left.length) {
+      const gone=add(body,'p','뺀 종목: ','left-note');
+      for(const row of left) add(gone,'a',row.name).href='#/symbol/'+row.ticker;
     }
   }
   body.textContent='관심종목을 읽고 있습니다.';

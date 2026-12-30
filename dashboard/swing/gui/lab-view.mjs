@@ -14,7 +14,7 @@ const blocked={NO_RANGE:'최근 변동폭을 계산할 자료가 모자라 사�
 const names={R5:'AI 간격',R5F:'계산식 간격','R5F-MA200':'계산식 간격 · 200일 평균 위에서만','R5F-5':'계산식 간격 · 다섯 번만',
   R6F:'R6 · 계산식 간격',R6A:'R6 · AI 간격',
   R7F:'R7 · 계산식 간격','R7F-MA200':'R7 · 계산식 간격 · 200일 평균 위에서만',R7A:'R7 · AI 간격',
-  R8F:'R8 · 손절 없이 나눠 사고팔기','R8F-3X':'R8 길게 · 손절 없이 크게 오를 때까지'};
+  R8F:'R8 · 손절 없이 나눠 사고팔기','R8F-LS':'R8 · 손절 없이 나눠 사고팔기','R8F-3X':'R8 길게 · 손절 없이 크게 오를 때까지'};
 // A registered note never changes. These opened with who traded and what was undecided on 25 December.
 const DATED=/^(?:지금 실전에 쓰는 정책입니다|(?:R6|강화한 분할매수) 후보이며 아직 정하지 않았습니다)\. /;
 
@@ -159,8 +159,8 @@ export function drawLab({add},box,data) {
     if(policy.winners) add(card,'p',winnersLine(policy.winners));
     if(policy.hold) {
       add(card,'p','손절이 없어 손실 중인 거래는 팔지 않고 남습니다. 승률은 끝난 거래만 센 값이므로 들고 있는 거래를 꼭 함께 보십시오.');
-      for(const text of holdPlanLines(policy.next,data.today)) add(card,'p',text);
-    } else add(card,'p',planLine(policy.next,data.today));
+      if(!data.left) for(const text of holdPlanLines(policy.next,data.today)) add(card,'p',text);
+    } else if(!data.left) add(card,'p',planLine(policy.next,data.today));
     const rows=[['되돌려 본 기간','참고',policy.lookback],[policy.reference?'첫 실전일부터':'등록 뒤','근거',policy.forward]].filter(row=>row[2]);
     if(rows.length) results(add,card,rows,policy.hold);
     if(!policy.forward) add(card,'p',policy.reference?'모의 장부를 확인하지 못했습니다.':'등록 뒤 · 아직 계산한 거래일이 없습니다.');

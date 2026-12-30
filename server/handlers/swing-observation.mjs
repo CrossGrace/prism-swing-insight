@@ -1,5 +1,7 @@
 // The public projection is shared by the local browser, private proxy, MCP and incident skill.
 const codes=['010060','005850','005930'];
+// The books that go on. A report without the list is from an older version, which ran all of them.
+export const papers=data=>Array.isArray(data.papers)?codes.filter(code=>data.papers.includes(code)):codes;
 const states=new Set(('OK UNKNOWN FAILED WAIT RUNNING INCOMPLETE NO_PLAN UNVERIFIED PREOPEN INTRADAY MARKED '+
   'CLOSED STALE CLOSE PARTIAL WARN HOLD ERROR').split(' '));
 const status=value=>states.has(value)?value:'UNKNOWN';
@@ -43,7 +45,7 @@ export function observation(data,now,stale) {
   const observed=v=>stamp(v)&&v.slice(0,10)===data.date&&Date.parse(v)<=now?v:null;
   const calendar=current?{day:cal.day,previous:day(cal.previous),next:day(cal.next),open:time(cal.open),close:time(cal.close)}:null;
   const symbols={};
-  for(const code of codes){
+  for(const code of papers(data)){
     const r=o?.symbols?.[code], b=r?.book, p=r?.plan, q=r?.price;
     const policy=one(b?.policy,['r4','r3','base','trial','drop','pattern','rebound','flow',...(code==='005930'?['s1']:code==='010060'?['r5']:[])]);
     const book={state:status(b?.state),policy,revision:number(b?.revision),attemptAt:observed(b?.attemptAt),asOf:observed(b?.asOf)};
@@ -57,9 +59,9 @@ export function observation(data,now,stale) {
       book.state===phase&&policy&&book.revision&&book.asOf&&book.attemptAt&&book.asOf<=book.attemptAt))state='UNKNOWN';
     symbols[code]={state,book,plan,price,first:one(r?.first,['price','plan','book','collect','verify']),lastOk:observed(r?.lastOk)};
   }
-  const tally=s=>Object.values(symbols).filter(r=>r.state===s).length;
-  const ready=['UNKNOWN','CLOSED'].includes(phase)||tally('UNKNOWN')+tally('WAIT')===3?null:tally('OK');
-  const paperSummary={phase,slot:time(o?.slot),ready,total:3,unknown:tally('UNKNOWN'),running:tally('RUNNING'),waiting:tally('WAIT')};
+  const total=Object.keys(symbols).length, tally=s=>Object.values(symbols).filter(r=>r.state===s).length;
+  const ready=['UNKNOWN','CLOSED'].includes(phase)||tally('UNKNOWN')+tally('WAIT')===total?null:tally('OK');
+  const paperSummary={phase,slot:time(o?.slot),ready,total,unknown:tally('UNKNOWN'),running:tally('RUNNING'),waiting:tally('WAIT')};
   const checkpoints={};
   for(const k of ['prices','plans','account','early','preopen','final','intraday','close']){
     const r=o?.checkpoints?.[k];

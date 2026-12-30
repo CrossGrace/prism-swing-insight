@@ -9,6 +9,7 @@ description: PRISM Swing의 “종목 추가해줘”, “연구 종목 추가�
 
 - 실투·실거래(`live`) 추가 요청은 명령 실행 전에 거부합니다. 다른 역할로 대신 등록하지 않습니다. 실투 목록, 승인 파일, SHADOW, 주문, 예약 설정을 건드리지 않습니다. 유료 조회, Perplexity 검색과 봉인 열람은 금지합니다.
 - [사전등록](../../docs/entry-quality-experiments/swing-blind-v2.md)과 `research/swing/universe.json`에서 6자리 코드·정식 회사명·역할을 확인합니다. 동명·약칭이 모호하면 먼저 확인받습니다. 미지원 종목·기간·정책이면 지원 범위와 중단 이유를 알립니다. 목록을 고치거나 다른 CLI로 우회하지 않습니다.
+- LS ELECTRIC(010120)은 예외입니다. 이 CLI와 `universe.json`을 거치지 않고, 사용자가 요청하면 `prism-watch add 010120 'LS ELECTRIC'`으로 관심종목에 직접 넣습니다. 실투는 똑같이 거부합니다.
 - 역할 생략 시 `research`입니다. SK하이닉스(000660), 한화솔루션(009830), 현대모비스(012330)는 연구만 허용합니다. `paper`는 일일 모의 등록을 명시한 경우에만 아래 절차를 따릅니다. 상태나 재생만 요청받으면 `add`를 실행하지 않습니다.
 - [CODEX.MD](../../CODEX.MD)와 [안전 경계](../../docs/SWING_SAFETY_ko.md)를 확인합니다. WSL Ubuntu-24.04의 검증된 배포 경로에서 서비스 Python, Node 22, `PRISM_CHART_ARCHIVE`와 `PRISM_DISPLAY_FRED_ROOT` 경로를 확인합니다. CLI가 없거나 계약이 다르면 멈춥니다.
 
@@ -42,6 +43,6 @@ python -B -m research.swing.onboard add 000660 SK하이닉스 --role research --
 
 `paper`는 기존 `PRIMARY` 중 `tools/kis_titles.py`의 `DAILY`에도 있는 종목만 지원합니다. 기존 등록 여부를 [prism-watchlist](../prism-watchlist/SKILL.md)의 `status`와 `audit`로 확인합니다. 이미 등록됐다면 다시 추가하지 말고 표시를 검증합니다.
 
-미등록이면 위 계획에서 코드·이름을 바꾸고 `--role paper`를 사용합니다. 계획 수치는 종목 대조 예상량입니다. 별도 `prism-watch add` 수집량과 이후 일일 시세 갱신·08:33 무료 KIS 제목 조회가 있음을 먼저 알립니다. 신규 유료 수집은 없습니다. 허용된 경우에만 `--plan`을 빼면 CLI가 종목 확인 후 등록을 위임합니다. 일일 제목 대상은 기존 목록으로 제한됩니다. 08:33 수집 대상 여부와 실제 수집 결과를 따로 확인하고 새 예약을 만들지 않습니다.
+미등록이면 위 계획에서 코드·이름을 바꾸고 `--role paper`를 사용합니다. 계획 수치는 종목 대조 예상량입니다. 별도 `prism-watch add` 수집량과 이후 일일 시세 갱신·08:33 무료 KIS 제목 조회가 있음을 먼저 알립니다. 신규 유료 수집은 없습니다. 허용된 경우에만 `--plan`을 빼면 CLI가 종목 확인 후 등록을 위임합니다. 일일 제목은 관심종목에서 세 종목까지만 받습니다. 08:33 수집 대상 여부와 실제 수집 결과를 따로 확인하고 새 예약을 만들지 않습니다.
 
-`VERIFY_REQUIRED`는 종료 코드 1이어도 재등록하지 않습니다. [prism-watchlist](../prism-watchlist/SKILL.md)에서 `prism-watch verify <ticker>`로 local·private 양쪽 `VISIBLE`, `render=OK`, 비용 차감 일봉 재생, 가격·수익률 차트와 체결 표시를 확인합니다. 외부 로그인 화면과 첫 정기 실행은 별도로 확인합니다.
+`VERIFY_REQUIRED`는 종료 코드 1이어도 재등록하지 않습니다. [prism-watchlist](../prism-watchlist/SKILL.md)에서 `prism-watch verify <ticker>`로 local·private 양쪽 `VISIBLE`, `render=OK`, 비용 차감 일봉 재생, 가격·수익률 차트와 체결 표시를 확인합니다. 외부 로그인 화면과 첫 정기 실행은 별도로 확인합니다. 추가한 뒤에는 그 종목의 뉴스 지도와 첫 30일 뉴스 조사가 생겼는지도 확인합니다.

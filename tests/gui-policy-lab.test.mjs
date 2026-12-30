@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {documentStub,globals,page,settle} from './fixtures/fake-dom.mjs';
 import {createLocalDashboardServer} from '../server/local-dashboard.mjs';
-import {policyLab} from '../server/handlers/policy-lab.mjs';
+import {labBooks,policyLab} from '../server/handlers/policy-lab.mjs';
 import {headline,holdPlanLines,renderLab,winnersLine} from '../dashboard/swing/gui/lab-view.mjs';
 import {calculate} from '../tools/selected_paper.mjs';
 
@@ -125,9 +125,9 @@ test('a plan for a day that is over is not shown, and a missing live book stays 
   assert.deepEqual(body.gap,{from:'2026-12-28',through:null});
 });
 
-async function draw(t,answer) {
-  globals(t,{document:documentStub(),fetch:async url=>{ assert.match(url,/policy-lab\?ticker=010060$/); return answer?Response.json(answer):new Response('{}',{status:503}); }});
-  const ui=page(), view=renderLab(ui,{ticker:'010060',name:'OCI홀딩스'});
+async function draw(t,answer,{ticker,name}={ticker:'010060',name:'OCI홀딩스'}) {
+  globals(t,{document:documentStub(),fetch:async url=>{ assert.ok(url.endsWith('policy-lab?ticker='+ticker)); return answer?Response.json(answer):new Response('{}',{status:503}); }});
+  const ui=page(), view=renderLab(ui,{ticker,name});
   await settle();
   view.cancel();
   return ui.content;
@@ -255,7 +255,7 @@ test('thirds stop before a hole, use the newest revision and need every stock',a
 test('no line of the lab says which policy trades or what is undecided',async t=>{
   // The registered notes keep the words of 25 December for ever. Only the rules after them are shown.
   const folder=new URL('../tools/swing_policy/candidates/',import.meta.url), bodies=[];
-  for(const file of await readdir(folder)) bodies.push(await readFile(new URL(file,folder),'utf8'));
+  for(const file of await readdir(folder)) if(file!=='R8F-LS.json') bodies.push(await readFile(new URL(file,folder),'utf8'));     // of another stock
   const root=await store(t,[],[]), db=new DatabaseSync(join(root,'../prism-swing-policy/policy.sqlite3'));
   for(const body of bodies) {
     db.prepare('INSERT INTO policies VALUES(?,?)').run(JSON.parse(body).id,body);
@@ -359,4 +359,22 @@ test('the lines about the next day name the place, the price or the reason',()=>
   assert.match(holdPlanLines({...base,allow:false,reason:'NO_BUY_DATE',steps:steps(1)},day)[0],/^다음 매수 자리 · 2번째 88,700원 · 매수 금지일이라 새로 사지 않습니다 · /);
   assert.deepEqual(holdPlanLines({...base,sell:null,steps:steps(1,[95400,null,null,null,null,null])},day),['다음 매수 자리 · 2번째 처음 산 뒤 7번째 거래일 시가 · 정해 둔 매도 가격 없음']);
   assert.deepEqual(holdPlanLines({...base,exit:true,sell:null,steps:steps(1)},day),['오늘 시가에 모두 팝니다. 가장 높은 종가에서 정한 만큼 내렸습니다.']);
+});
+
+test('a policy of one later stock changes nothing for the others and has a page of its own',async t=>{
+  const root=await store(t,policies,trio()), before=(await ask(root,'010060')).body;
+  await writeFile(join(root,'symbols.json'),JSON.stringify({'010060':'OCI홀딩스','005850':'에스엘','005930':'삼성전자','010120':'LS ELECTRIC'}));
+  const db=new DatabaseSync(join(root,'../prism-swing-policy/policy.sqlite3'));
+  db.prepare('INSERT INTO policies VALUES(?,?)').run('R8F-LS',await readFile(new URL('../tools/swing_policy/candidates/R8F-LS.json',import.meta.url),'utf8'));
+  db.prepare('INSERT INTO runs VALUES(?,?)').run('R8F-LS',at);
+  db.close();
+  assert.ok(before.thirds.rows.length);
+  assert.deepEqual((await ask(root,'010060')).body,before);
+  const {status,body}=await ask(root,'010120');
+  assert.deepEqual([status,body.name,body.policies.map(p=>p.id),body.compared??null],[200,'LS ELECTRIC',['R8F-LS'],null]);
+  const {shown}=await draw(t,body,body);
+  assert.match(shown,/R8 · 손절 없이 나눠 사고팔기 \(R8F-LS\)/);
+  assert.match(shown,/등록만 했고 아직 계산하지 않았습니다/);
+  assert.doesNotMatch(shown,/나누면|에스엘/);       // the table of the others stays on their pages
+  assert.deepEqual((await labBooks(root,'010120')).map(({id,forward})=>[id,forward]),[['R8F-LS',null]]);
 });

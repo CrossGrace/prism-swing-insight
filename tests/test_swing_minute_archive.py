@@ -261,3 +261,16 @@ def test_collection_continues_after_one_issuer_error(archives, monkeypatch):
     assert a.collect(store, client, store.cal.sessions, NOW, source=source) == 1
     assert [a._daily_dates(store, code, NOW)[0] for code in a.TICKERS] == [{DAY}, {PRIOR, DAY}, {PRIOR, DAY}]
     assert not a._daily_dates(store, a.TICKERS[0], w.shift(NOW, -1))[0]
+
+
+def test_a_stock_that_left_is_not_asked_for_and_is_no_failure(archives, monkeypatch):
+    store, source = archives
+    asked, codes = [], a.TICKERS[:2]
+    monkeypatch.setattr(w, 'daily_page', lambda client, code, dates: asked.append(code) or {PRIOR: daily(PRIOR)})
+    for code in codes:          # no new bars of the third one
+        close(source, code)
+        w.append(source, code, '1d', [(DAY, daily(DAY))], w.instant(DAY+'T15:40:00+09:00'))
+    client = SimpleNamespace(ensure_token=lambda: 'fake',
+                             fetch_session_minute_bars=lambda code, *_, **kw: asked.append(code) or [])
+    assert a.collect(store, client, store.cal.sessions, NOW, source=source, codes=codes) == 0
+    assert set(asked) == set(codes) and set(a.audit(store, source, store.cal.sessions, NOW)['symbols']) == set(a.TICKERS)

@@ -264,7 +264,7 @@ def observe(home,root,at,previous,session,following,rows,old,manual=False):
     except ERRORS:
         obs['oci']={}
     due=day if closing and hm>=(stamp(day+'T'+closing+':00+09:00')+timedelta(minutes=15)).strftime('%H:%M') else previous
-    for code in paper.SYMBOLS:
+    for code in paper.books(home):
         def safe(fn):
             try:
                 return fn()

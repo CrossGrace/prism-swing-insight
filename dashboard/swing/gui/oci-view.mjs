@@ -1,4 +1,4 @@
-import {actionNames,checkName,dayText,missingReference,planView,policyModelLabel,riskNames,tradingDay} from './model.mjs';
+import {actionNames,checkName,dayText,missingReference,noPlan,planView,policyModelLabel,riskNames,tradingDay} from './model.mjs';
 
 const unknown='미확인';
 const signed=n=>Number.isFinite(n)?(n>0?'+':'')+n.toLocaleString('ko-KR',{maximumFractionDigits:2,minimumFractionDigits:2})+'%':unknown;
@@ -127,15 +127,15 @@ function today({add,panel},data,day) {
     add(line,'b',verdict(day)).setAttribute('data-action',verdict(day)==='매수 허용'?'ALLOW':'AVOID');
     add(line,'span',plan.status==='WAIT'?'세 AI의 의견을 모아 오늘은 새로 사지 않기로 했습니다.':
       blocks(extra)?check+'이 '+(extra.action==='AVOID'?'매수 금지':'고위험')+'라서 오늘은 새로 사지 않습니다.':
-      (plan.a1?.policy==='r10'?'차트의 선에서 정한 돈의 10%로 시작해 내려갈수록 더 많이 사는 계획입니다.':plan.a1?'첫 가격에 정한 돈의 절반을 사고, 나머지는 그 아래 정해진 가격에 나누어 사는 계획입니다.':plan.sellAll?'아래 다섯 가격에 나누어 사고, 여섯 번째 가격에 닿으면 모두 파는 계획입니다.':'아래 여섯 가격에 나누어 사는 계획입니다.')+' 실제 주문과 정지 여부는 현황에서 확인하십시오.');
-    drawPlan(add,box,{...view,title:plan.a1?.held?'R10 매수':plan.a1?.policy==='r10'?'첫 매수와 그 아래 자리(미리 보기)':plan.a1?'첫 매수와 그 아래 정해진 가격':plan.sellAll?'다섯 번 매수 계획':'여섯 단계 매수 계획',
+      (plan.a1?.policy==='r10'?'차트의 선에서 정한 돈의 '+plan.a1.part+'%로 시작해 그 아래 여섯 자리에 나누어 사는 계획입니다.':plan.a1?'첫 가격에 정한 돈의 절반을 사고, 나머지는 그 아래 정해진 가격에 나누어 사는 계획입니다.':plan.sellAll?'아래 다섯 가격에 나누어 사고, 여섯 번째 가격에 닿으면 모두 파는 계획입니다.':'아래 여섯 가격에 나누어 사는 계획입니다.')+' 실제 주문과 정지 여부는 현황에서 확인하십시오.');
+    drawPlan(add,box,{...view,title:plan.a1?.held?plan.a1.name+' 매수':plan.a1?.policy==='r10'?'첫 매수와 그 아래 자리(미리 보기)':plan.a1?'첫 매수와 그 아래 정해진 가격':plan.sellAll?'다섯 번 매수 계획':'여섯 단계 매수 계획',
       notes:plan.a1?.policy==='r10'?[]:plan.a1?['첫 가격만 AI가 정하고, 나머지는 A1 공격형 규칙이 정합니다.']:plan.winnersUntil?['비중은 AI가 아니라 R7 규칙이 정합니다.']:[]});
     add(box,'h3','AI 의견 '+plan.opinions.length+'개');
     opinionCards(add,box,plan.opinions);
     if(view.rule) add(box,'small',view.rule);
   } else {
-    add(box,'p',plan.state==='invalid'?'오늘의 계획을 읽을 수 없습니다. 계획이 없으면 새로 사지 않습니다.':
-      '오늘의 계획이 아직 없습니다. 거래일에는 08:20부터 08:50 사이에 정하며, 계획이 없으면 새로 사지 않습니다.',
+    add(box,'p',plan.state==='invalid'?'오늘의 계획을 읽을 수 없습니다. 오늘은 새로 사지 않습니다.':
+      '오늘의 계획이 아직 없습니다. 거래일에는 08:20부터 08:50 사이에 정합니다. '+noPlan,
       plan.state==='invalid'?'run-alert':'run-info');
     const buys=data.oci?.schedule?.plan?.buys;
     if(buys?.length && data.paperDecision?.policy==='r4')
@@ -195,16 +195,19 @@ export function renderDecision(data,ui) {
     return {...row,completed:job?.completed,inputs:job?.inputs,reason:job?.reason==='VERIFY_FAILED'?'자료 검증에 실패해 판단하지 않았습니다.':
       job && failed.includes(job.status)?'장전 판단 '+jobs[job.status]:null};
   }):single;
+  // Nothing decides for a stock that left the watchlist. Only its record is shown.
+  if(data.left) { pastDays(add,panel('지난 결정'),days,paper?.results,checkName(data.ticker==='010060')); return; }
   const now=days.find(row=>row.date===data.today);
   if(live) today(ui,data,now??{plan:{state:'missing'},extra:{state:'missing'}});
   else {
-    const box=panel('오늘의 결정 · '+(data.today??unknown).slice(5).replace('-','/'));
+    // The server has no model setting for a stock without a morning answer. An unreadable setting is no null.
+    const never=!paper && data.decisionModel===null, box=panel('오늘의 결정 · '+(data.today??unknown).slice(5).replace('-','/'));
     box.className='decision-today';
     if(answered(now?.extra)) {
       opinionCards(add,box,[{...now.extra,name:now.extra.name+' · '+kst(now.completed)+' 완료'}]);
       if(rules[paper.policy]) add(box,'small',rules[paper.policy]);
-    } else add(box,'p',!paper?'정기 모의 판단을 확인할 수 없습니다.':now?.reason??(shutDay(data)?shutText(data,'아침'):'오늘 저장된 장전 판단이 없습니다.'),'run-info');
-    add(box,'small','모의투자에만 쓰는 판단입니다. 이 종목은 실전 주문을 하지 않습니다.');
+    } else add(box,'p',never?'이 종목은 아침 AI 판단을 하지 않습니다.':!paper?'정기 모의 판단을 확인할 수 없습니다.':now?.reason??(shutDay(data)?shutText(data,'아침'):'오늘 저장된 장전 판단이 없습니다.'),'run-info');
+    add(box,'small',(never?'':'모의투자에만 쓰는 판단입니다. ')+'이 종목은 실전 주문을 하지 않습니다.');
   }
   if(paper?.scheduled?.noPlan) add(panel('모의투자'),'p','장전 판단이 없어 오늘 모의 매수를 하지 않았습니다.','mi-warning');
   recentFilings(ui,data);

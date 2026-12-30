@@ -9,8 +9,9 @@ from mi_service.store import decode
 R4 = dict(firstDip=10, dips=None, gap=.75, weights=[10,10,10,20,20,30], targets=[7,9,11],
           pattern=True, aiFactor=True, stopAfterSix=5, emergencyStop=None, maxInvested=100, maxHoldDays=3)
 COSTS = dict(feePct=.1, slipPct=.2, taxPct=.2)
-# The first day of each symbol is the first day of its existing paper book, after every sealed period.
-STARTS = {'010060': '2026-09-14', '005850': '2026-09-14', '005930': '2026-07-09'}
+# The first day of each symbol is the first day of its existing paper book, after every sealed period. 010120 has no book.
+# A new symbol goes last: the order of the tickers is part of every registered policy.
+STARTS = {'010060': '2026-09-14', '005850': '2026-09-14', '005930': '2026-07-09', '010120': '2027-01-04'}
 REFERENCE = 'R5'
 LIVE = dict(distances='ai', multiples=None, weights=None, stopMultiple=None, stopFrom=None, holdDays=None,
             ma200=False, sixthIsStop=False)

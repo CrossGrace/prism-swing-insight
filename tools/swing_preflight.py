@@ -366,9 +366,10 @@ def reconcile(holding, orders, record, day, ticker=OCI):
     return True, '증권사 보유분과 미체결 주문이 실행기 기록과 같습니다.'
 
 
-def kept_name(kept):
+def kept_name(kept, ticker):
     """The way of shares without a stop, from the status record."""
-    return 'R10' if kept.get('policy') == 'r10' else 'A1 공격형'
+    from tools.swing_live_approval import way_name
+    return way_name('r10', ticker) if kept.get('policy') == 'r10' else 'A1 공격형'
 
 
 def loss_limit(record, day, arm):
@@ -379,7 +380,7 @@ def loss_limit(record, day, arm):
         raise ValueError('unknown limit')
     kept = (record['position'] or {}).get('a1') or {}
     if kept.get('rebased'):
-        return False, f"분할이나 증자 뒤라 {kept_name(kept)}으로 산 주식의 손익을 모릅니다. 새로 사지 않습니다."
+        return False, f"분할이나 증자 뒤라 {kept_name(kept, record.get('ticker'))}으로 산 주식의 손익을 모릅니다. 새로 사지 않습니다."
     if record['date'] < day and hit == 'TOTAL' and arm and arm['reapproved'] is True:
         return True, '이전 누적 손실 한도 도달 후 오늘 다시 승인했습니다.'
     limit = need(record['limits']['totalLoss'], (int, float))

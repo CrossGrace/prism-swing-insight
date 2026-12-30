@@ -7,7 +7,7 @@ import {tally} from '../../tools/swing_policy/lab.mjs';
 import {pointBPolicy} from '../../tools/point_b_agentic.mjs';
 import {todayPlan} from './r5-plan.mjs';
 import {paperState} from './selected-paper.mjs';
-import {registry} from './watch-summary.mjs';
+import {lookup,registry} from './watch-summary.mjs';
 
 const REFERENCE='R5', FIXED='R5F';      // the live policy and the fixed distances it has to beat
 // `idle` counts the days without a morning plan or without the prices a formula needs. They never buy.
@@ -77,8 +77,9 @@ function difference(fixed,ai) {
 // Every stock with the same share of the money: the average of the accounts, which all start at 100 on the same day.
 // A number that one account does not know is unknown for all of them together.
 // Swing-policy-v4 is left out: this table has no room for the open trades, and without them its win rate misleads.
+// A stock that only such a policy has does not count as one of the stocks, and its page has no such table.
 function thirds(names,policies,after) {
-  const tickers=[...new Set(policies.flatMap(p=>p.tickers))].filter(ticker=>names.has(ticker));
+  const tickers=[...new Set(policies.filter(p=>!p.rules.buys).flatMap(p=>p.tickers))].filter(ticker=>names.has(ticker));
   const rows=tickers.length<2?[]:policies.filter(p=>p.rules.distances!=='ai' && !p.rules.buys && tickers.every(ticker=>p.tickers.includes(ticker))).map(({id})=>{
     const own=after.filter(row=>row.id===id), books=tickers.map(ticker=>new Map(own.filter(row=>row.ticker===ticker).map(row=>[row.day,row.total])));
     const days=[...new Set(own.map(row=>row.day))], shared=day=>books.every(book=>book.has(day)), first=days.findIndex(shared);
@@ -106,7 +107,7 @@ async function store(root,ticker) {
 
 // The R8, R7 and R6 accounts for the paper filter of the symbol page. The look back before the registration and the days
 // after it are two accounts. Without a morning plan the look back says nothing about the AI distances and is left out.
-const SHOWN=['R8F','R8F-3X','R7F','R7A','R6F','R6A'];
+const SHOWN=['R8F','R8F-LS','R8F-3X','R7F','R7A','R6F','R6A'];
 export async function labBooks(root,ticker) {
   const saved=await store(root,ticker);
   return SHOWN.flatMap(id=>{
@@ -126,7 +127,7 @@ export async function labBooks(root,ticker) {
 export async function policyLab(root,query,now=Date.now()) {
   const ticker=query.get('ticker');
   if(!/^\d{6}$/.test(ticker??'') || query.size!==1) return {status:400,body:{state:'invalid'}};
-  const watched=await registry(root), item=watched.find(row=>row.ticker===ticker);
+  const item=await lookup(root,ticker);
   if(!item) return {status:404,body:{state:'unregistered'}};
   const saved=await store(root,ticker);
   if(!saved?.policies.length) return {status:200,body:{...item,state:'missing',policies:[]}};
@@ -150,6 +151,6 @@ export async function policyLab(root,query,now=Date.now()) {
   });
   policies.sort((a,b)=>place(a)-place(b));
   return {status:200,body:{...item,state:'ok',today,checked:saved.checked,policies,
-    thirds:thirds(new Map(watched.map(row=>[row.ticker,row.name])),saved.all,saved.after),
+    thirds:item.left || saved.policies.every(p=>p.rules.buys)?null:thirds(new Map((await registry(root)).map(row=>[row.ticker,row.name])),saved.all,saved.after),
     compared:live && books.has(FIXED)?[REFERENCE,FIXED]:null,gap:live && books.has(FIXED)?difference(books.get(FIXED),live):null}};
 }

@@ -3,7 +3,11 @@
 Made-up prices. No network, model, store or approval file.
 """
 from datetime import date, timedelta
+import json
 import math
+from pathlib import Path
+import re
+import sqlite3
 
 import pytest
 
@@ -246,7 +250,163 @@ def test_the_way_of_the_shares_goes_before_the_approval():
     assert a1.holds(mine) and a1.keeps(mine) and not a1.holds(other)
 
 
+# The parts of a stock
+
+def test_the_parts_of_every_stock_are_the_whole_amount():
+    for parts in (r10.PARTS, *(parts for _, parts in r10.OWN.values())):
+        assert sum(parts) == 100 and len(parts) == len(r10.PARTS)
+    assert (r10.name('010060'), r10.parts_of('010060')) == ('R10O1', (30, 9, 10, 11, 12, 14, 14))
+    assert (r10.name('005850'), r10.parts_of('005850')) == ('R10', r10.PARTS)
+
+
+def test_the_plan_says_which_parts_count():
+    position = held((1, 30, 100000))
+    position['r5']['parts'] = [30, 9, 10, 11, 12, 14, 14]
+    buys = r10.places(position, 100000, 7_000_000, 0, 0, None)
+    assert buys[0]['money'] == pytest.approx(900_000) and buys[1]['money'] == pytest.approx(900_000-buys[0]['qty']*93000+1_000_000)
+    row, day = dict(plan=dict(policy='r10', levels=[2], parts=[30, 9])), dict(priorClose=100000, capitalCap=10_000_000, cash=10_000_000, fee=0, slip=0)
+    assert r10.ladder(row, None, 100000, 10_000_000, 10_000_000, None, 0, 0)['buys'][0]['qty'] == int(3_000_000//98000)
+    late = r10.late(row, day, 10_000_000, 101000)
+    assert late['buys'][0]['qty'] == int(3_000_000//101000) and late['r5']['parts'] == [30, 9] and late['r5']['by'] == 'LATE'
+    del row['plan']['parts']
+    assert r10.late(row, day, 10_000_000, 101000)['buys'][0]['qty'] == int(1_000_000//101000)
+
+
+# Sealed days that the user opened for the lines
+
+OPEN_DAYS = [f'2026-08-{n:02}' for n in range(3, 8)]
+SEAL = {*OPEN_DAYS, '2026-07-10', '2026-09-11'}      # the two at the ends lie outside the opened period
+
+
+def store(rows, table='db1_received'):
+    """The daily bars of the store `watch` with made-up prices: (day, high, low, close, confirmed, available)."""
+    db = sqlite3.connect(':memory:')
+    db.execute("ATTACH ':memory:' AS watch")
+    db.execute(f'CREATE TABLE watch.{table}(seq INTEGER PRIMARY KEY,symbol,interval,start,end,ohlcv,confirmed,available,origin,written)')
+    for symbol in ('010060', '005850', '000660'):
+        for day, high, low, close, confirmed, available in rows:
+            db.execute(f'INSERT INTO watch.{table}(symbol,interval,start,end,ohlcv,confirmed,available,origin,written) VALUES(?,?,?,?,?,?,?,?,?)', (
+                symbol, '1d', day+'T00:00:00.000000+00:00', day+'T06:30:00.000000+00:00',
+                json.dumps(dict(high=high, low=low, close=close)), confirmed, available, 'receipt', available))
+    return db
+
+
+EARLY, LATER, SEEN = '2026-10-01', '2026-10-02', '2026-10-03'
+
+
+@pytest.mark.parametrize('table', ['db1_received', 'db1_bars'])
+def test_only_the_opened_days_of_two_stocks_are_read(table):
+    db = store([(d, 12, 8, 10, 1, EARLY) for d in (*sorted(SEAL), '2026-08-10')], table)       # 08-10 is not sealed
+    for ticker in ('010060', '005850'):
+        assert r10.opened(db, ticker, SEEN, SEAL) == dict.fromkeys(OPEN_DAYS, (12, 8, 10))
+    assert r10.opened(db, '000660', SEEN, SEAL) == {} == r10.opened(db, '010060', SEEN, set())
+    assert r10.opened(db, '010060', '2026-09-30', SEAL) == {}      # not received by then
+
+
+@pytest.mark.parametrize('bar', [(8, 12, 10), (12, 0, 10), (12, -1, 10), (12, 8, 13), (12, 8, 'x'), (12, 8, None), (float('inf'), 8, 10), (float('nan'), 8, 10)])
+def test_an_impossible_opened_day_stays_sealed(bar):
+    db = store([(OPEN_DAYS[0], *bar, 1, EARLY), (OPEN_DAYS[1], 12, 8, 10, 1, EARLY)])
+    assert list(r10.opened(db, '010060', SEEN, SEAL)) == [OPEN_DAYS[1]]
+
+
+def test_the_newest_version_of_an_opened_day_counts_and_an_excluded_one_is_not_brought_back():
+    first, second = OPEN_DAYS[:2]
+    db = store([(first, 12, 8, 10, 1, EARLY), (first, 22, 18, 20, 1, LATER), (second, 12, 8, 10, 1, EARLY), (second, 12, 8, 10, 0, LATER)])
+    assert r10.opened(db, '010060', SEEN, SEAL) == {first: (22, 18, 20)}
+
+
+def test_the_lines_use_opened_days_and_one_that_lacks_takes_its_lines_away():
+    prices, seal = bars([1000+n for n in range(130)], 10), set(DAYS[-100:-50])
+    whole = r10.found(DAYS, set(), prices)
+    free, extra = {d: b for d, b in prices.items() if d not in seal}, {d: prices[d] for d in seal}
+    assert r10.found(DAYS, seal, free, extra) == whole and not whole['why']
+    shut = r10.found(DAYS, seal, free)
+    assert set(shut['why'].values()) == {'SEALED'} and shut['values']['ma20'] == whole['values']['ma20']
+    del extra[DAYS[-100]]
+    out = r10.found(DAYS, seal, free, extra)
+    assert out['why'] == dict.fromkeys(('ma120', 'channel120'), 'SEALED') and out['values']['cloudTop'] == whole['values']['cloudTop']
+
+
+def test_the_last_close_and_the_width_never_come_from_a_sealed_day():
+    prices, seal = bars([1000+n for n in range(130)], 10), set(DAYS[-3:])
+    out = r10.found(DAYS, seal, {d: b for d, b in prices.items() if d not in seal}, {d: prices[d] for d in seal})
+    assert out['close'] is None and out['width'] is None and not any(out['values'].values())
+    seal = {DAYS[-5]}
+    out = r10.found(DAYS, seal, {d: b for d, b in prices.items() if d not in seal}, {d: prices[d] for d in seal})
+    assert out['width'] is None and out['values']['ma20']
+
+
+# Every file that names the tables behind `bars` of DB1, which leaves the sealed days out. The pages, the collectors and the old
+# research read the tables from before R10. A new name here can see sealed days: look at it before you add it.
+DIRECT = {
+    'mi_service/dbv1/compact.sql', 'mi_service/dbv1/intake.py', 'mi_service/dbv1/kis_receipt.py',
+    'mi_service/dbv1/market.py', 'mi_service/dbv1/pattern_source.py', 'mi_service/dbv1/read.py',
+    'mi_service/dbv1/schema.sql', 'mi_service/locate.py', 'research/swing/archive.mjs', 'research/swing/onboard.py',
+    'research/swing/validation.mjs', 'research/swing_news/history.py', 'server/handlers/symbol-chart.mjs',
+    'server/handlers/watch-summary.mjs', 'tools/db1.py', 'tools/db1_close.py', 'tools/db1_compact.py',
+    'tools/db1_locate.mjs', 'tools/swing_live_r10.py', 'tools/swing_minute_archive.py', 'tools/swing_research_bars.py',
+    'tools/verify_watch_dashboard.py', 'tools/watch_calendar.py', 'tools/watch_prices.py', 'tools/watchlist.py',
+}
+
+
+def test_nothing_new_reads_sealed_days():
+    root, direct, asks = Path(r10.__file__).resolve().parents[1], set(), set()
+    for folder in ('dashboard/swing', 'mi_service', 'research', 'server', 'tools'):
+        for file in (root/folder).rglob('*'):
+            inside = file.relative_to(root).parts
+            if file.suffix in ('.py', '.mjs', '.sql') and not {'node_modules', 'tests'} & {*inside} and '.test.' not in file.name:
+                text, name = file.read_text(), '/'.join(inside)
+                if re.search('db1_received|db1_bars', text):
+                    direct.add(name)
+                if re.search(r'\bopened\(|OPENED', text) and 'swing_live_r10' in text+name:
+                    asks.add(name)
+    assert direct == DIRECT and asks == {'tools/swing_live_r10.py'}
+    source = Path(r10.__file__).read_text()
+    assert source.count('opened(db') == 2       # its definition and read()
+
+
 # Reading the store
+
+def test_a_busy_store_is_read_again_a_few_times(monkeypatch):
+    asked, slept = [], []
+    monkeypatch.setattr(r10.time, 'sleep', slept.append)
+
+    def busy(times):
+        asked.clear(), slept.clear()
+
+        def read(*_):
+            asked.append(1)
+            if len(asked) <= times:
+                raise sqlite3.OperationalError('database is locked')
+            return lines()
+        monkeypatch.setattr(r10, 'read', read)
+    busy(r10.TRIES-1)
+    assert r10.lines('010060', '2026-12-30', None, None) == lines() and slept == [r10.PAUSE]*(r10.TRIES-1)
+    busy(r10.TRIES)
+    with pytest.raises(sqlite3.OperationalError):
+        r10.lines('010060', '2026-12-30', None, None)
+    assert len(asked) == r10.TRIES and len(slept) == r10.TRIES-1
+
+
+def test_the_approval_names_the_lines_and_never_a_price(monkeypatch):
+    have = lines(ma20=95123, fan=93123)
+    have.update(why={**dict.fromkeys(('cloudTop', 'cloudBottom'), 'SEALED'), 'ma120': 'MISSING'})
+    monkeypatch.setattr(r10, 'lines', lambda *_: have)
+    assert r10.told('010060', '2027-01-04', None) == [
+        '지금 자료로 쓰는 선: 20일 평균, 부채꼴 아래쪽.',
+        '아직 없는 선: 구름 위쪽, 구름 아래쪽 (봉인한 날이 창 안에 있음) / 120일 평균 (모르는 날이 창 안에 있음).',
+        '선은 그날 장 시작 전에 다시 계산합니다.']
+    # After the close the bar of the day is stored later. That is no answer about the lines of the next morning.
+    monkeypatch.setattr(r10, 'lines', lambda *_: r10.found(DAYS, set(), {d: b for d, b in bars([1000]*130, 10).items() if d != DAYS[-1]}))
+    said, = r10.told('010060', '2027-01-04', None)
+    assert '아직 저장되지 않아' in said and '다시 계산합니다' in said and 'AI' not in said
+    monkeypatch.setattr(r10, 'lines', lambda *_: lines(None, ma120=95123))
+    assert '그날 아침에도 모르면 첫 매수는 AI' in ' '.join(r10.told('010060', '2027-01-04', None))
+    for broken in (lambda *_: None, lambda *_: 1/0):
+        monkeypatch.setattr(r10, 'lines', broken)
+        said, = r10.told('010060', '2027-01-04', None)
+        assert '읽지 못했습니다' in said
+
 
 def test_the_minutes_are_read_only_for_a_missing_day_and_another_close_ends_the_lines(monkeypatch):
     from contextlib import nullcontext
@@ -258,6 +418,7 @@ def test_the_minutes_are_read_only_for_a_missing_day_and_another_close_ends_the_
     del gap[DAYS[-5]]
     monkeypatch.setattr(db1, 'connect', lambda: nullcontext('db'))
     monkeypatch.setattr(lab, 'sessions', lambda *_: ([dict(date=d) for d in [*DAYS, '2026-12-30', '2026-12-31']], set(), len(DAYS)))
+    monkeypatch.setattr(r10, 'opened', lambda *_: {})
     monkeypatch.setattr(lab, 'minutes', lambda *_: asked.append(1) or {'some': 1})
     at = datetime.fromisoformat('2026-12-30T08:50:00+09:00')
     monkeypatch.setattr(lab, 'daily', lambda *_: prices)

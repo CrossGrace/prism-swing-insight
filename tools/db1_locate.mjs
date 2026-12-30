@@ -44,3 +44,11 @@ export async function symbols(path,read) {
   const {symbols:rows}=JSON.parse(readFileSync(join(found.base,'prism-agent-db1/registry.json'),'utf8'));
   return Object.fromEntries(Object.entries(rows).filter(([,row])=>row.role==='watch').map(([code,row])=>[code,row.name]));
 }
+
+// [{ticker,name,left}] of the stocks taken off the watchlist, with the day. Their records stay readable.
+export function leftSymbols(path) {
+  const found=setting(path);
+  if(!found) return [];
+  const {symbols:rows}=JSON.parse(readFileSync(join(found.base,'prism-agent-db1/registry.json'),'utf8'));
+  return Object.entries(rows).filter(([,row])=>row.role==='left').map(([ticker,{name,left}])=>({ticker,name,left}));
+}

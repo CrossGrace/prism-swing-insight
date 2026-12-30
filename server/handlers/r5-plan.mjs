@@ -46,14 +46,15 @@ function a1(p) {
     ...places.map((down,i)=>({stage:i+2,level:down,weight:(100-first)/places.length,price:researchLimit(base*(1-down/100))}))]};
 }
 // R10 finds its first price on the lines of the chart when the session begins, so before that there is no price to show. The later
-// places are a preview without lines. The numbers are those of tools/swing_live_r10.py.
-function r10(p,first) {
+// places are a preview without lines. The numbers are those of tools/swing_live_r10.py. OWN holds the name and the parts of one stock.
+function r10(p,first,ticker) {
   const rules=readFileSync(new URL('../../tools/swing_live_r10.py',import.meta.url),'utf8');
   const line=name=>new RegExp('^'+name+' = (.+?) *(#|$)','m').exec(rules)[1], numbers=text=>text.match(/\d+/g).map(Number);
-  const parts=numbers(line('PARTS')), flat=numbers(line('SALES')), step=numbers(/^NEAR, FAR, STEP = ([\d, ]+)/m.exec(rules)[1])[2];
+  const own=new RegExp("'"+ticker+"': \\('(\\w+)', \\(([\\d, ]+)\\)\\)").exec(line('OWN'));
+  const parts=numbers(own?own[2]:line('PARTS')), flat=numbers(line('SALES')), step=numbers(/^NEAR, FAR, STEP = ([\d, ]+)/m.exec(rules)[1])[2];
   const sales=flat.filter((_,i)=>i%2===0).map((gain,i)=>[gain,flat[2*i+1]]), prices=[];
   if(first?.price) for(const _ of parts) prices.push(prices.length?researchLimit(prices.at(-1)*(1-step/100)):first.price);
-  return {...p,anchor:first?.price??null,total:100,targets:[],stop:null,stopFrom:null,hold:null,exitAt:null,a1:{policy:'r10',gain:sales[0][0],sales,by:first?.by??null,...(first?.held?{held:true}:{})},
+  return {...p,anchor:first?.price??null,total:100,targets:[],stop:null,stopFrom:null,hold:null,exitAt:null,a1:{policy:'r10',name:own?own[1]:'R10',part:parts[0],gain:sales[0][0],sales,by:first?.by??null,...(first?.held?{held:true}:{})},
     stages:prices.map((price,i)=>({stage:i+1,level:Math.round(1000*(1-price/prices[0]))/10,weight:parts[i],price}))};
 }
 const adapt={r6,r7,a1,r10};
@@ -65,14 +66,18 @@ function money(plan) {
   } catch { return null; }
 }
 export const bookOf=policy=>policy in adapt?'r5':policy;
-// `first` is what the executor says about the first buy of today. Only R10 needs it.
-export function planOf(policy,plan,first=null) {
+// `first` is what the executor says about the first buy of today. Only R10 needs it, and the stock.
+export function planOf(policy,plan,first=null,ticker=null) {
   if(!(policy in adapt) || plan.state!=='ok') return plan;
   try {
     const own=policy==='r7'?money(plan):plan;
-    return own?adapt[policy](own,first):{state:'invalid'};
+    return own?adapt[policy](own,first,ticker):{state:'invalid'};
   } catch { return {state:'invalid'}; }
 }
+
+// A reader without amounts gets the same answer with and without shares. The executor tells the first price of R10 only without shares,
+// so its absence would tell of them.
+export const hideFirst=plan=>plan.a1?.policy==='r10'?{...plan,anchor:null,stages:[],a1:{...plan.a1,by:'PRIVATE'}}:plan;
 
 // The places of shares bought under A1 or R10, as the executor counts them. The deeper ones appear once they are open.
 export function fixedPlan({a1:v,stage}) {

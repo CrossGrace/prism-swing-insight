@@ -197,6 +197,26 @@ test('the three books, OCI and quote counts are independent, bounded and time li
   assert.ok(JSON.stringify(check()).length<12000);
 });
 
+test('a book that left is not counted, and a missing one of the others still is',()=>{
+  const d=sample(), book={state:'PREOPEN',revision:1,policy:'r4',asOf:at,attemptAt:at}, codes=['010060','005850','005930'];
+  const check=papers=>projectHealth({...d,...(papers && {papers})},now), some=codes.slice(0,2);
+  delete d.rows.r3; delete d.rows.r4;
+  d.rows.mcp=d.rows.gui;
+  for(const code of codes) d.rows['paper'+code]=d.rows.gui;
+  d.observation={calendar:{day:d.date,open:'09:00',close:'15:30'},phase:'PREOPEN',oci:{},symbols:Object.fromEntries(codes.map(code=>[code,{state:'OK',book}]))};
+  // A report of an older version has no list and counts all three.
+  assert.deepEqual(check(codes),check());
+  assert.deepEqual([check().paperSummary.ready,check().paperSummary.total,check().state],[3,3,'ok']);
+  delete d.rows.paper005930; delete d.observation.symbols['005930'];
+  assert.deepEqual([check(some).paperSummary.ready,check(some).paperSummary.total,check(some).state],[2,2,'ok']);
+  assert.deepEqual([Object.keys(check(some).symbols).sort(),'paper005930' in check(some).rows],[[...some].sort(),false]);
+  assert.equal(check(codes).rows.paper005930.state,'unknown');
+  assert.equal(check(codes).state,'unknown');
+  delete d.rows.paper005850;
+  assert.equal(check(some).rows.paper005850.state,'unknown');
+  assert.equal(check(some).state,'unknown');
+});
+
 test('NXT book stays separate from KRX penny count and paper eligibility', () => {
   const d=sample(), check=()=>projectHealth(d,now);
   d.rows.nxt={...d.rows.auth,reason:'nxtQuote',at:'2026-12-21T08:30:15+09:00',
