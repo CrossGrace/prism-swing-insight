@@ -44,6 +44,20 @@ export const details = {
       {"name":"하루 흔들림 그대로, 평평하고 에너지가 풀린 날","trades":1513,"winPct":52.7,"avgWinPct":3.68,"avgLossPct":-4.01,"payoff":0.92,"cagrPct":null,"mddPct":null},
     ],
   },
+  "N1230-4": {
+    tried: "지금의 실전 방식(R10)에 가까운 매매에서 한 번에 하나씩만 바꾸어 견주었습니다. 고정한 거리 대신 앞으로 며칠 안에 닿을 확률이 같은 거리를 썼습니다.",
+    data: "코스피 종목 둘을 반씩 담은 계좌입니다. 표의 숫자는 두 종목 모두 하루에 많이 움직이는 경우의 1년입니다.",
+    period: "2021년부터 2026년 7월까지이고, 2008~2019년도 따로 보았습니다.",
+    why: "확률은 그 가격에 닿을지는 말해 주지만, 닿은 뒤에 오를지는 말해 주지 않습니다.",
+    meaning: "매매 방식은 바꾸지 않습니다. 닿을 확률은 화면의 참고 정보로만 씁니다. 간격과 파는 자리는 1년에 2~4%포인트 넘게 나아야 이 자료로 찾을 수 있어, 나쁘다고 확인된 것은 아닙니다.",
+    rows: [
+      {"name":"지금의 R10에 가까운 방식(비교)","trades":5702,"winPct":56.8,"avgWinPct":16.7,"avgLossPct":-13.4,"payoff":1.24,"cagrPct":3.7,"mddPct":null,"unit":"yearMean"},
+      {"name":"첫 매수를 확률로","trades":5702,"winPct":56.8,"avgWinPct":16.7,"avgLossPct":-13.4,"payoff":1.25,"cagrPct":3.7,"mddPct":null,"unit":"yearMean"},
+      {"name":"다음 매수 간격을 확률로","trades":5702,"winPct":61.3,"avgWinPct":12.8,"avgLossPct":-11.7,"payoff":1.09,"cagrPct":3.3,"mddPct":null,"unit":"yearMean"},
+      {"name":"파는 자리를 확률로","trades":5702,"winPct":56.3,"avgWinPct":17.7,"avgLossPct":-14.1,"payoff":1.25,"cagrPct":3.8,"mddPct":null,"unit":"yearMean"},
+      {"name":"첫 매수의 크기를 흔들림에 맞춤","trades":5702,"winPct":57.8,"avgWinPct":16,"avgLossPct":-13,"payoff":1.23,"cagrPct":3.8,"mddPct":null,"unit":"yearMean"},
+    ],
+  },
   "N1230-3": {
     tried: "날마다 닿을 위험을 배우는 식, 실제로 있었던 하루를 이어 붙여 12일을 굴리는 방법, 둘의 평균을 견주었습니다. 고르는 기간에 가장 덜 틀린 평균을 골랐습니다.",
     data: "하루 거래대금이 30억 원을 넘는 코스피 종목(약 650개)의 일봉입니다. 상장폐지된 회사도 넣었습니다. 확인에 쓴 줄은 130,270개입니다.",

@@ -29,6 +29,15 @@ export const studies = [
     numbers: {"trades":7941,"winPct":45.7,"avgWinPct":1.86,"avgLossPct":-2.38,"payoff":0.78,"cagrPct":null,"mddPct":null},
   },
   {
+    id: "N1230-4",
+    date: "2026-12-30",
+    topic: "매수 간격",
+    verdict: "탈락",
+    question: "가격에 닿을 확률로 사고파는 자리를 정하면 더 법니까?",
+    conclusion: "확률표는 맞지만 자리를 정하는 데 써서 더 벌지는 못합니다. 첫 매수, 다음 매수 간격, 파는 자리, 첫 매수의 크기를 확률이나 흔들림으로 바꾼 아홉 가지 가운데 통과한 것이 없습니다. 간격을 확률로 정하면 더 자주 이기지만 이익과 손실이 함께 작아졌습니다. 돈이 덜 들어간 몫이 컸습니다.",
+    numbers: {"trades":5702,"winPct":61.3,"avgWinPct":12.8,"avgLossPct":-11.7,"payoff":1.09,"cagrPct":3.3,"mddPct":null,"unit":"yearMean"},
+  },
+  {
     id: "N1230-3",
     date: "2026-12-30",
     topic: "가격 범위",
