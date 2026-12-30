@@ -32,7 +32,8 @@ const files={symbol:()=>Promise.all([import('./symbol-view.mjs'),import('./chart
   'market-intelligence':()=>import('./mi-view.mjs'),research:()=>import('./research-view.mjs'),
   'policy-report':()=>import('./report-view.mjs'),'policy-exams':()=>import('./exam-view.mjs')};
 // Not operated any more. Its saved results open from an old bookmark, on the research page only.
-const retired=[{ticker:'010120',name:'LS ELECTRIC'}];
+// Once it is on the watchlist again, or has left it, it is a stock like the others.
+const retired=[{ticker:'010120',name:'LS ELECTRIC',retired:true}];
 // Taken off the watchlist: on no list, but every page of it opens with the day it left.
 let left=[];
 let symbols=[{ticker:'010060',name:'OCI홀딩스'}], listed=false, reads=0, ticker='010060', turn=0, observer;
@@ -127,9 +128,9 @@ async function open() {
   }
   // The list rarely changes. After the first answer a page opens at once and the list is refreshed behind it.
   const chosen=row=>row.ticker===code, before=symbols, reading=readSymbols();
-  const old=page==='research'?retired.find(chosen):null, known=()=>[...symbols,...left].find(chosen);
+  const known=()=>[...symbols,...left].find(chosen), old=()=>page==='research' && !known()?retired.find(chosen):null;
   const lost=()=>{
-    if(!code || old || known()) return false;
+    if(!code || old() || known()) return false;
     observer?.disconnect();
     observer=null;
     load.cancel();
@@ -137,12 +138,12 @@ async function open() {
     content.textContent='선택한 종목을 찾을 수 없습니다. 관심종목 등록 상태를 확인하십시오.';
     return true;
   };
-  if(!listed || code && !old && !known()) await reading;
+  if(!listed || code && !old() && !known()) await reading;
   else reading.then(()=>{ if(current===turn && !lost() && symbols!==before && page!=='symbol') symbolTabs(page); });
   if(current!==turn || lost()) return;
-  const gone=known()?.left?known():null;
+  const gone=known()?.left?known():null, past=old();
   // The menu goes on with a stock of the list.
-  if(code && !old && !gone) ticker=code;
+  if(code && !past && !gone) ticker=code;
   links();
   if(page!=='symbol') symbolTabs(page);
   if(page==='agentic-decision') return load({view:page,ticker:gone?.ticker??ticker});
@@ -150,7 +151,7 @@ async function open() {
   if(!file) return;
   content.replaceChildren();
   if(gone) leftNote(code);
-  if(page==='research' && !old) {
+  if(page==='research' && !past) {
     for(const [id,text] of [['policy-exams','방식마다 과거 시험의 성적과 지금 모의투자의 성적을 한 화면에서 봅니다.'],
       ['policy-report','네 방식의 장단점, 그래프, 연구가 어디까지 왔는지 한 화면에서 봅니다.']]) {
       const link=add(content,'a',null,'report-link');
@@ -159,7 +160,7 @@ async function open() {
       add(link,'span',text);
     }
   }
-  observer=page==='research'?file.renderResearch(ui,old??gone??symbols.find(row=>row.ticker===ticker)):
+  observer=page==='research'?file.renderResearch(ui,past??gone??symbols.find(row=>row.ticker===ticker)):
     file.renderSymbol({add,button},content,{ticker:gone?.ticker??ticker,mode,symbols,navigate:(next,kind)=>{
       location.hash='#/symbol/'+next+(kind==='price'?'':'/'+kind);
     }});

@@ -2,7 +2,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -59,10 +59,17 @@ for(const role of ['watch','left']) test('the server with a stock that is '+role
   assert.deepEqual((await get('policy-lab?ticker=010060'))[1].thirds.tickers.map(row=>row.ticker).sort(),codes);
 
   const day='2026-12-31', at=day+'T09:30:00+09:00';
-  const report=await systemReport({at,session:true,calendar:{day,previous:'2026-12-30',open:'09:00',close:'15:30'},stale:false,rows:{},symbols:{},
-    oci:{}},{PRISM_LIVE_OCI_ROOT:root,PRISM_KIS_TITLES_ROOT:root,PRISM_WATCH_ROOT:root},Date.parse(at));
+  const body={at,session:true,calendar:{day,previous:'2026-12-30',open:'09:00',close:'15:30'},stale:false,rows:{},symbols:{},oci:{}};
+  const env={PRISM_LIVE_OCI_ROOT:root,PRISM_KIS_TITLES_ROOT:root,PRISM_WATCH_ROOT:root}, report=await systemReport(body,env,Date.parse(at));
   assert.deepEqual(Object.keys(report.kisTitles).sort(),codes);
   assert.equal(titleSummary(report.kisTitles).some(line=>line.startsWith('삼성전자')),!gone);
+  // LS ELECTRIC takes the place of the stock that left. Beside three others it gets no titles.
+  const file=join(root,'../prism-agent-db1/registry.json'), written=JSON.parse(await readFile(file,'utf8'));
+  written.symbols['010120']={name:'LS ELECTRIC',role:'watch',sealed:[]};
+  await writeFile(file,JSON.stringify(written));
+  const {kisTitles}=await systemReport(body,env,Date.parse(at));
+  assert.deepEqual(Object.keys(kisTitles).sort(),gone?['005850','010060','010120']:codes);
+  assert.equal(titleSummary(kisTitles).some(line=>line.startsWith('LS ELECTRIC')),gone);
 });
 
 test('the pages of a stock that left say so once and ask for nothing new',async t=>{
@@ -101,6 +108,16 @@ test('the pages of a stock that left say so once and ask for nothing new',async 
   change();
   await settle();
   assert.match(shown(),/선택한 종목을 찾을 수 없습니다/);
+  // LS ELECTRIC is a retired stock until it is on the watchlist.
+  const go=async hash=>{ location.hash=hash; change(); await settle(); };
+  await go('#/research/010120');
+  assert.match(shown(),/LS ELECTRIC · 과거 기록.*더 이상 운용하지 않는 종목/s);
+  items.push({ticker:'010120',name:'LS ELECTRIC'});
+  await go('#/symbol/010120');
+  assert.doesNotMatch(shown(),/찾을 수 없습니다/);
+  await go('#/research/010120');
+  assert.match(shown(),/정책 비교 · LS ELECTRIC/);
+  assert.doesNotMatch(shown(),/더 이상 운용하지 않는/);
 });
 
 test('the first page has one small link to it, and only when there is one',async t=>{

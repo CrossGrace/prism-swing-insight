@@ -92,7 +92,7 @@ function holdRule({first,buys,ladder,sells,trail}) {
 }
 
 // R8, R7 and R6 of the policy lab. A program calculates them once a day after the close, each with an account of its own.
-const labName=({id,distances,hold})=>hold?{R8F:'R8','R8F-3X':'R8 길게'}[id]??id:id.slice(0,2)+' · '+(distances==='ai'?'AI 간격':'계산식 간격');
+const labName=({id,distances,hold})=>hold?{R8F:'R8','R8F-LS':'R8','R8F-3X':'R8 길게'}[id]??id:id.slice(0,2)+' · '+(distances==='ai'?'AI 간격':'계산식 간격');
 function labAccount(item,period) {
   const {distances,weights,ma200,hold}=item, past=period==='lookback', b=item[period], name=labName(item);
   const how=(hold?holdRule(hold):(distances==='ai'?'매수 간격은 아침마다 AI가 정한 값':'매수 간격은 AI가 정한 값이 아니라 최근 하루 변동폭으로 계산한 값')+'입니다.'+

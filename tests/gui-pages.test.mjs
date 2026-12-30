@@ -309,7 +309,7 @@ async function research(t,ticker,answers) {
     asked.push(query.view);
     return answers[query.view]?Response.json({...query,...answers[query.view]}):new Response('{}',{status:503});
   }});
-  const ui=page(), view=renderResearch(ui,{ticker,name:'시험 종목'});
+  const ui=page(), view=renderResearch(ui,{ticker,name:'시험 종목',retired:ticker==='010120'});
   await settle();
   return {ui,view,asked,content:ui.content};
 }

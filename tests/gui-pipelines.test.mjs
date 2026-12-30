@@ -80,6 +80,10 @@ test('the morning jobs of a stock that left go once they are off, and its price 
   // A run from before that day still names it, and a hole of the others is still told.
   assert.deepEqual(sync([...rows,row('005930',{'2026-12-24':5})],two),['ok',null]);
   assert.equal(sync([row('005850',{'2026-12-24':5}),row('010060')],two)[0],'warn');
+  // A later stock counts from the day it is on the watchlist.
+  assert.deepEqual(sync([...rows,row('010120')],[...two,'010120']),['ok',null]);
+  assert.match(sync([...rows,row('010120',{'2026-12-24':5})],[...two,'010120'])[1],/LS ELECTRIC 12\/24 5분/);
+  assert.match(sync(rows,[...two,'010120'])[1],/확인하지 못했습니다/);
 });
 
 test('only a new hole in the minute bars is a warning; old ones are named and today is still open',()=>{

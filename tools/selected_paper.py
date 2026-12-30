@@ -43,6 +43,16 @@ def books(home):
     return tuple(code for code in SYMBOLS if code not in away)
 
 
+
+def watched(home):
+    """The paper books and after them every other stock of the watchlist, for jobs that only store data about each stock."""
+    try:
+        others = sorted(set(symbols(home/'symbols.json')).difference(SYMBOLS))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        others = []
+    return *books(home), *others
+
+
 def policies(ticker):
     return POLICIES + {SAMSUNG:('s1',), OCI:('r5',)}.get(ticker,())
 

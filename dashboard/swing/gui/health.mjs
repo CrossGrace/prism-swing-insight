@@ -94,7 +94,7 @@ const labels={OK:'정상',UNKNOWN:'미확인',FAILED:'실패',WAIT:'예정',RUNN
   NO_PLAN:'계획 없음',UNVERIFIED:'검증 보류',PREOPEN:'장전',INTRADAY:'장중',MARKED:'마감',CLOSED:'휴장',
   STALE:'지연',CLOSE:'종가 미확인',PARTIAL:'일부 누락',WARN:'주의',HOLD:'보류',ERROR:'오류',PRICE_ONLY:'가격만 사용',
   COLLECTED:'수집 완료',VERIFIED:'검증 완료',PAPER_READY:'계획 작성',ALREADY_SAVED:'저장됨',PAPER_CHECKED:'통과'};
-const names={'010060':'OCI홀딩스','005850':'에스엘','005930':'삼성전자'};
+const names={'010060':'OCI홀딩스','005850':'에스엘','005930':'삼성전자','010120':'LS ELECTRIC'};
 const firstStep={price:'시세',collect:'수집',verify:'검증',plan:'장전 판단',book:'정기 원장'};
 const pipeline=(code,step)=>'/gui/pipelines.html#'+({price:'sync',collect:'collect',verify:'verify',book:'selected',
   plan:({'010060':'decision','005850':'slPlan','005930':'samsungPlan'})[code]}[step]||'health');

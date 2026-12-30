@@ -385,9 +385,9 @@ def main(job):
         return (missing if enabled('practice') or swing_alert.awaited(now) else 0) or damaged
     if job == 'flows':
         from tools import swing_feed
-        from tools.selected_paper import books
+        from tools.selected_paper import watched
         from tools.watch_prices import HOME
-        return swing_feed.main(['flows','--symbols',*books(HOME)])
+        return swing_feed.main(['flows','--symbols',*watched(HOME)])
     if job == 'preflight':
         return preflight_window(stop)
     if job == 'monitor':

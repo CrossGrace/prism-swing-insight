@@ -44,4 +44,4 @@ python -B -m research.swing.onboard add 000660 SK하이닉스 --role research --
 
 미등록이면 위 계획에서 코드·이름을 바꾸고 `--role paper`를 사용합니다. 계획 수치는 종목 대조 예상량입니다. 별도 `prism-watch add` 수집량과 이후 일일 시세 갱신·08:33 무료 KIS 제목 조회가 있음을 먼저 알립니다. 신규 유료 수집은 없습니다. 허용된 경우에만 `--plan`을 빼면 CLI가 종목 확인 후 등록을 위임합니다. 일일 제목 대상은 기존 목록으로 제한됩니다. 08:33 수집 대상 여부와 실제 수집 결과를 따로 확인하고 새 예약을 만들지 않습니다.
 
-`VERIFY_REQUIRED`는 종료 코드 1이어도 재등록하지 않습니다. [prism-watchlist](../prism-watchlist/SKILL.md)에서 `prism-watch verify <ticker>`로 local·private 양쪽 `VISIBLE`, `render=OK`, 비용 차감 일봉 재생, 가격·수익률 차트와 체결 표시를 확인합니다. 외부 로그인 화면과 첫 정기 실행은 별도로 확인합니다.
+`VERIFY_REQUIRED`는 종료 코드 1이어도 재등록하지 않습니다. [prism-watchlist](../prism-watchlist/SKILL.md)에서 `prism-watch verify <ticker>`로 local·private 양쪽 `VISIBLE`, `render=OK`, 비용 차감 일봉 재생, 가격·수익률 차트와 체결 표시를 확인합니다. 외부 로그인 화면과 첫 정기 실행은 별도로 확인합니다. 추가한 뒤에는 그 종목의 뉴스 지도와 첫 30일 뉴스 조사가 생겼는지도 확인합니다.

@@ -82,7 +82,7 @@ const words = {
   BACKUP_VERIFIED:['ok','되살리는 시험까지 통과했습니다.'], COPY_VERIFIED:['ok','사본이 원본과 같은지 확인했습니다.'],
 };
 // One line of the price sync: which finished minutes KIS did not return for a symbol, and whether the rest is complete.
-const symbols = {'010060':'OCI홀딩스','005850':'에스엘','005930':'삼성전자'};
+const symbols = {'010060':'OCI홀딩스','005850':'에스엘','005930':'삼성전자','010120':'LS ELECTRIC'};
 function priceRow(text) {
   try {
     const {symbol,status,daily,minute} = JSON.parse(text), holes = Object.entries(minute.gapDays);
@@ -220,7 +220,7 @@ export function schedule(timer) {
 }
 
 // A pure summary of what systemd and the journal said. `cal` is null when the trading day is not known.
-export function dayTable({timers,services,runs,cal,since,now,watched=Object.keys(symbols)}) {
+export function dayTable({timers,services,runs,cal,since,now,watched=['010060','005850','005930']}) {
   const today = kst(now).slice(0,10), minute = kst(now).slice(11,16);
   const observed = new Set(Object.values(runs).flat().filter(r=>r.words.includes('CLOSED')).map(r=>kst(r.at).slice(0,10)));
   // true: no trading that day, false: trading day, null: not known.
