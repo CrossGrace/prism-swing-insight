@@ -12,7 +12,7 @@ import time
 from tools.swing_health import calendar_info
 from tools.swing_live_approval import SHARES, STANDING, interactive, killed, private, rules, share_of, standing
 from tools.swing_live_executor import (HALTS, KST, LADDERS, MORNING, SETTLE, Config, main as executor, minutes, require,
-                                       standing_policy, symbol)
+                                       standing_policy, symbol, way_name)
 from tools.swing_live_ledger import control
 from tools.swing_live_policy import REPO
 from tools.swing_live_symbols import NAMES, config, given, history, taking_part
@@ -105,7 +105,7 @@ def sorted_out(several, now):
     again, told = [], []
     for cfg in several:
         if valid := present(cfg, now):
-            told.append(f'{cfg.name}: {name(*valid[:2])}로 이미 승인되어 있습니다.')
+            told.append(f'{cfg.name}: {name(*valid[:2], cfg.ticker)}로 이미 승인되어 있습니다.')
             continue
         try:
             last = latest(cfg, now)
@@ -126,8 +126,8 @@ def sorted_out(several, now):
     return again, told
 
 
-def name(policy, share):
-    return f'{policy.upper()}({"계좌 전체" if share == 100 else f"계좌의 {share}%"})'
+def name(policy, share, ticker=OCI):
+    return f'{way_name(policy, ticker)}({"계좌 전체" if share == 100 else f"계좌의 {share}%"})'
 
 
 def minute(now):
@@ -167,7 +167,7 @@ def listed(several, now):
     for cfg in several:
         valid = present(cfg, now)
         shares += valid[1] if valid else 0
-        print(f'{cfg.name}: {name(*valid[:2])} · 승인한 때 {valid[2]:%Y-%m-%d %H:%M}' if valid else
+        print(f'{cfg.name}: {name(*valid[:2], cfg.ticker)} · 승인한 때 {valid[2]:%Y-%m-%d %H:%M}' if valid else
               f'{cfg.name}: 유효한 승인 없음 · 새로 사지 않습니다. 보유한 주식은 계속 관리합니다.')
     print(f'비중 합계 {shares}%'+(f' · 나머지 {100-shares}%는 새로 쓰지 않습니다.' if shares < 100 else ''))
     for cfg in several:
@@ -210,13 +210,13 @@ def approve(policy, share, ticker=OCI, left=None):
     now = clock()
     valid = present(cfg, now)
     if valid and valid[:2] == (policy, share):
-        print(f'이미 {name(policy, share)}로 승인되어 있습니다. 더 할 일이 없습니다.')
+        print(f'이미 {name(policy, share, ticker)}로 승인되어 있습니다. 더 할 일이 없습니다.')
         return 0
     if ready := shut(now):
-        print('지금은 승인을 받지 않습니다.', f'오늘은 {name(*valid[:2])}로 진행됩니다.' if valid else '오늘은 새로 사지 않습니다.',
+        print('지금은 승인을 받지 않습니다.', f'오늘은 {name(*valid[:2], ticker)}로 진행됩니다.' if valid else '오늘은 새로 사지 않습니다.',
               f'{ready}부터 다시 하시면 다음 거래일부터 적용됩니다.')
         return 1
-    print(f'지금 방식: {name(*valid[:2]) if valid else "유효한 승인 없음"}. 승인하시면 {name(policy, share)}로 바뀝니다.', flush=True)
+    print(f'지금 방식: {name(*valid[:2], ticker) if valid else "유효한 승인 없음"}. 승인하시면 {name(policy, share, ticker)}로 바뀝니다.', flush=True)
     wait()
     try:
         executor(['approve', '--policy', policy]+(['--share', str(share)] if share != 100 else [])+chosen(ticker))
@@ -227,14 +227,14 @@ def approve(policy, share, ticker=OCI, left=None):
         now = clock()
         valid = present(cfg, now)
         if valid and valid[:2] == (policy, share):      # stopped after the record was written
-            print(f'{name(policy, share)} 승인은 이미 기록됐습니다.')
+            print(f'{name(policy, share, ticker)} 승인은 이미 기록됐습니다.')
             return 0
-        print(f'승인되지 않았습니다. 앞의 상태 그대로입니다: {name(*valid[:2]) if valid else "유효한 승인 없음"}.')
+        print(f'승인되지 않았습니다. 앞의 상태 그대로입니다: {name(*valid[:2], ticker) if valid else "유효한 승인 없음"}.')
         closed = hours(now)
         if closed and minute(now) < closed[0]:
             print(f'{text(closed[0])}까지 승인되지 않으면 오늘은 앞의 상태로 진행됩니다.')
         return 1
-    print(f'휴대폰 현황의 “운영 기록과 승인”에 “{policy.upper()} {"" if share == 100 else f"· 계좌의 {share}% "}상시 승인 기록”이 보이면 됩니다.')
+    print(f'휴대폰 현황의 “운영 기록과 승인”에 “{way_name(policy, ticker)} {"" if share == 100 else f"· 계좌의 {share}% "}상시 승인 기록”이 보이면 됩니다.')
     return 0
 
 
@@ -259,7 +259,7 @@ def renew():
         return int(not any(present(cfg, now) for cfg in several))
     print('프로그램이 바뀌어 승인이 끝난 종목을 다시 승인합니다. 방식과 비중은 전과 같습니다.')
     for cfg, policy, share in again:
-        print(f'{cfg.name}: {name(policy, share)}')
+        print(f'{cfg.name}: {name(policy, share, cfg.ticker)}')
     print('종목마다 문구를 한 번씩 직접 입력하셔야 합니다. 그만두려면 Ctrl+C를 누르십시오.')
     left = []
     for cfg, policy, share in again:

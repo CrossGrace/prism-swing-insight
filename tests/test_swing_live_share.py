@@ -110,9 +110,12 @@ def test_a_record_without_rules_is_no_approval(account):
 
 # The approval
 
-@pytest.mark.parametrize('share,part,dear', [(50, '3.7', False), (10, '18.3', True)])
-def test_r10_says_what_happens_when_a_share_is_dear(account, capsys, monkeypatch, share, part, dear):
+@pytest.mark.parametrize('share,part,own,dear', [(50, '3.7', True, False), (10, '18.3', True, False), (50, '3.7', False, False), (10, '18.3', False, True)])
+def test_r10_says_what_happens_when_a_share_is_dear(account, capsys, monkeypatch, share, part, own, dear):
+    """18.3% is more than the first buy of R10 (10%) and less than that of R10O1 (30%)."""
     terminal(monkeypatch)
+    if not own:
+        monkeypatch.setattr(live.swing_live_r10, 'OWN', {})
     approve(account, 'r10', share)
     shown = capsys.readouterr().out
     assert f'건너뛰고 그 돈을 다음 자리에 더합니다. 지금 한 주는 기준 금액의 {part}%입니다.' in shown and '그 아래 단계는' not in shown

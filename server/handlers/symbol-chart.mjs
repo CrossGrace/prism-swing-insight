@@ -8,7 +8,7 @@ import {lastChange,registry,savedPrices} from './watch-summary.mjs';
 import {paperState} from './selected-paper.mjs';
 import {labBooks} from './policy-lab.mjs';
 import {TICKER as LIVE_TICKER,liveRoot,liveRun,ownFolder} from './live-run.mjs';
-import {fixedPlan,heldPlan,planOf,todayPlan} from './r5-plan.mjs';
+import {fixedPlan,heldPlan,hideFirst,planOf,todayPlan} from './r5-plan.mjs';
 import {doneBuying,livePolicies,morningPolicies,roundTrips,tripStats} from '../../dashboard/swing/gui/model.mjs';
 
 const BARS=750, MINUTES=800, LIVE_DAYS=120;
@@ -172,7 +172,7 @@ async function live(env,trusted,now,ticker) {
   }
   if(!root) return {state:'unconfigured'};
   const run=await liveRun(env,now,ticker!==LIVE_TICKER,null,ticker), s=run.status.state==='ok'?run.status:null, held=s?.position.held===true;
-  const none=()=>null, plan=planOf(s?.date===run.today?s.policy:run.next??null,await todayPlan(join(dirname(root),'prism-r5'),ticker,run.today,now,none),s?.date===run.today?s.firstBuy:null);
+  const none=()=>null, seen=trusted?plan=>plan:hideFirst, plan=seen(planOf(s?.date===run.today?s.policy:run.next??null,await todayPlan(join(dirname(root),'prism-r5'),ticker,run.today,now,none),s?.date===run.today?s.firstBuy:null,ticker));
   // A position keeps the plan of the day it was opened.
   const kept=trusted && held && morningPolicies.includes(s.policy)?s.position.a1?fixedPlan(s.position):await heldPlan(root,run.today):null;
   const using=kept?.state==='ok'?{...kept,held:true}:plan.state==='ok'?plan:null;

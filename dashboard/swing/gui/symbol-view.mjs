@@ -3,7 +3,7 @@ import {drawDays} from './live-days.mjs';
 import {chartView, lineChart, mountChart} from './chart.mjs';
 import {dailyRange, linesBelow} from './indicators.mjs';
 import {recordText, touchFrom, touchRecord, touchText, touchView, wideText, yearEndText} from './touch-chance.mjs';
-import {R5_MODELS, beforeFirst, firstPrice, holdReturn, holdText, journalGroups, lineName, monthsBefore, paperLine, paperRuns, policyModelLabel, policyNotice, roundTrips, ruleLabel, saleText, shortMoney, tripStats} from './model.mjs';
+import {R5_MODELS, beforeFirst, firstPrice, holdReturn, holdText, journalGroups, lineName, monthsBefore, noPlan, paperLine, paperRuns, policyModelLabel, policyNotice, roundTrips, ruleLabel, saleText, shortMoney, tripStats, wayName} from './model.mjs';
 
 const modes={price:'시세',paper:'모의투자',live:'실전투자'};
 const directions={buy:'매수',sell:'매도'};
@@ -653,9 +653,9 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
     if(l.synthetic) add(panel,'p','합성 화면 시험입니다. 실제 거래가 아닙니다.','sym-warning');
     if(l.state==='ok') {
       const now={LIVE:'실전',HALTED:'정지',DRY_RUN:'연습(가짜 주문)'}[l.mode]??missing;
-      const policy={r4:'R4',r5:'R5',r6:'R6',r7:'R7',a1:'A1',r10:'R10','one-share-test':'1주 시험'}[l.policy]??'정책 '+missing;
+      const policy={r4:'R4',r5:'R5',r6:'R6',r7:'R7',a1:'A1',r10:wayName('r10',body.ticker),'one-share-test':'1주 시험'}[l.policy]??'정책 '+missing;
       add(panel,'p',policy+' · '+now+' · 마지막 기록 '+stamp(l.at)+(l.date===l.today?'':' · 오늘 기록은 없습니다.')+
-        (l.next && l.next!==l.policy?' 승인된 방식은 '+l.next.toUpperCase()+'입니다.':''),l.mode==='HALTED'?'sym-warning':'sym-state');
+        (l.next && l.next!==l.policy?' 승인된 방식은 '+wayName(l.next,body.ticker)+'입니다.':''),l.mode==='HALTED'?'sym-warning':'sym-state');
     }
     if(l.restricted) add(panel,'p','이 연결에서는 보유, 손익, 체결을 표시하지 않습니다. PC나 로그인한 휴대폰에서 확인하십시오.','sym-warning');
     else if(l.state==='ok') facts(panel,[['보유',held?text(p.qty,'주'):p?.held===false?'없음':missing,held?'평균 '+won(p.avg):''],
@@ -663,7 +663,7 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
       ['누적 손익',gain(l.pnl?.total),'실현 '+gain(l.pnl?.realized),tone(l.pnl?.total)],
       ['손절',held && !p.a1?p.stopPrice?won(p.stopPrice):plan?.stopFrom===6?'아직 없음':missing:'없음',held && p.a1?'손절하지 않는 방식':held && !p.stopPrice && plan?.stopFrom===6?'6차 매수 뒤부터 적용':'']]);
     add(panel,'h3',plan?.held?'보유분의 매수 예정 가격':'오늘 매수 예정 가격');
-    if(!plan) add(panel,'p','오늘 계획이 없습니다. 거래일에는 08:20부터 08:50 사이에 정하고, 계획이 없으면 새로 사지 않습니다.');
+    if(!plan) add(panel,'p','오늘 계획이 없습니다. 거래일에는 08:20부터 08:50 사이에 정합니다. '+noPlan);
     else {
       const known=plan.stages.some(s=>'state' in s);
       if(plan.status==='WAIT') add(panel,'p','AI가 오늘은 새로 사지 않기로 했습니다.','sym-warning');
@@ -672,7 +672,7 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
       if(touch) add(panel,'small',chanceHead(touch).replace('\n',': '));
       table(panel,'매수 예정 가격',['단계','가격',...(plan.a1?[plan.held && plan.a1.policy==='r10'?'마지막 매수 대비':'1차 대비',plan.held?'쓸 돈':'비중']:['기준가 대비','비중']),...(known?['상태']:[]),...(touch?['닿을\n확률']:[])],plan.stages.map(s=>
         [s.stage+'차',won(s.price),s.level?'-'+text(s.level,'%'):s.level===null?'':'기준',s.weight===null?s.money==null?'':shortMoney(s.money):s.weight+'%',...(known?[states[s.state]??missing]:[]),...(touch?[touch.text(s.price)]:[])]),touch?'sym-chance':'');
-      if(plan.a1?.policy==='r10') add(panel,'small',(plan.held?'마지막으로 산 평균 '+won(plan.anchor)+' 기준':plan.anchor?firstPrice[plan.a1.by]??'':beforeFirst)+
+      if(plan.a1?.policy==='r10') add(panel,'small',(plan.held?'마지막으로 산 평균 '+won(plan.anchor)+' 기준':plan.anchor?firstPrice[plan.a1.by]??'':firstPrice[plan.a1.by]??beforeFirst)+
         ' · 평균보다 '+saleText(plan.a1.sales)+'를 팝니다'+(plan.a1.target?' · 다음에 팔 가격 '+won(plan.a1.target):'')+' · 손절과 보유 기한은 없습니다.');
       else if(plan.a1) add(panel,'small',(plan.held?'1차에 산 평균 ':'1차 가격 ')+won(plan.anchor)+' 기준 · 평균보다 '+text(plan.a1.gain,'%')+' 오르면'+(plan.a1.target?'('+won(plan.a1.target)+')':'')+' 모두 팝니다 · 손절과 보유 기한은 없습니다.');
       else add(panel,'small','기준가 '+won(plan.anchor)+' · '+(plan.sellAll?won(plan.sellAll)+'에 닿으면 모두 팝니다'+(all===null?'':'('+touch.head+' '+touchText(all)+')'):'손절은 평균가보다 '+text(plan.stop,'%')+' 아래')+(plan.stopFrom===6?'(6차 매수 뒤부터)':'')+' · 산 날을 포함해 '+plan.hold+'거래일까지 보유'+(plan.winnersUntil?', 그때 이익이면 최대 '+plan.winnersUntil+'거래일':''));

@@ -6,7 +6,7 @@ import {dirname,join} from 'node:path';
 import {attachBoard} from './oci-board.mjs';
 import {watchSnapshot} from './watch-summary.mjs';
 import {ledger} from './live-session-log.mjs';
-import {bookOf,extraOpinion,fixedPlan,heldPlan,planOf,todayPlan} from './r5-plan.mjs';
+import {bookOf,extraOpinion,fixedPlan,heldPlan,hideFirst,planOf,todayPlan} from './r5-plan.mjs';
 import {closingTrade,holdReturn,hoursOf,livePolicies as POLICIES,morningPolicies,paperRuns,roundTrips,tradingDay} from '../../dashboard/swing/gui/model.mjs';
 
 export const TICKER='010060';
@@ -174,7 +174,7 @@ async function latestDay(root,today) {
 const feedOf=(env,now,ticker)=>read(join(env.PRISM_FEED_ROOT,'latest.json'),v=>projectFeed(v,now,ticker));
 export async function liveRun(env=process.env,now=Date.now(),strict=false,saved=null,ticker=TICKER) {
   const root=liveRoot(env,ticker), today=kstDay(now);
-  const run={now:new Date(now).toISOString(),today,status:{state:'unconfigured'},
+  const run={now:new Date(now).toISOString(),today,ticker,status:{state:'unconfigured'},
     preflight:{state:'unconfigured'},feed:{state:'unconfigured'}};
   if(root) {
     try {
@@ -371,7 +371,7 @@ async function plans(env,run,now,ticker) {
   if(!root)return;
   const current=s.state==='ok' && s.date===run.today;
   const policy=current && POLICIES.includes(s.policy)?s.policy:null;
-  run.plan={today:planOf(policy??run.next,await todayPlan(join(dirname(root),'prism-r5'),ticker,run.today,now,text),current?s.firstBuy:null),policy,
+  run.plan={today:planOf(policy??run.next,await todayPlan(join(dirname(root),'prism-r5'),ticker,run.today,now,text),current?s.firstBuy:null,ticker),policy,
     extra:extra?await extraOpinion(extra,ticker,run.today,now,text):null,
     ...(ticker===TICKER?{}:{paperCheck:true}),
     // DECISION also covers a missing plan. Null means that the executor has not said anything today.
@@ -407,16 +407,19 @@ export async function decisionDays(env=process.env,now=Date.now(),ticker=TICKER,
     .map(dir=>dir?readdir(dir).catch(()=>[]):[]));
   const dates=[...new Set([today,...folders.flat()])].filter(d=>day(d) && d<=today).sort().reverse().slice(0,30);
   const run=await liveRun(env,now,ticker!==TICKER,null,ticker), policy=run.status.date===today?run.status.policy:run.next;
-  const first=trusted && run.status.position?.held?{held:true}:run.status.date===today?run.status.firstBuy:null;
+  const first=trusted && run.status.position?.held?{held:true}:run.status.date===today?run.status.firstBuy:null, seen=trusted?plan=>plan:hideFirst;
   return Promise.all(dates.map(async date=>({date,
-    plan:root?planOf(date===today?policy:null,await todayPlan(root,ticker,date,now,text),first):none,
+    plan:root?seen(planOf(date===today?policy:null,await todayPlan(root,ticker,date,now,text),first,ticker)):none,
     extra:extra?await extraOpinion(extra,ticker,date,now,text):none})));
 }
 
 // Everything about one stock that a reader without amounts may see.
 function restrict(run) {
   run.restricted=true;
-  if(run.plan)delete run.plan.held;
+  if(run.plan) {
+    delete run.plan.held;
+    run.plan.today=hideFirst(run.plan.today);
+  }
   const {state,date,at,mode,armed,policy,halt}=run.status;
   // Why buying stopped, as fixed words only. Those that tell of held shares become one word that does not.
   const buyBlocks=run.status.buyBlocks && [...new Set(run.status.buyBlocks.map(k=>['SELLING','EXITED','HOLD_ONLY'].includes(k)?'PRIVATE':k))];
