@@ -253,7 +253,7 @@ def test_the_exact_message_survives_the_guard_before_sending():
     assert swing_alert.clean(text) == """중요 공시가 나왔습니다.
 OCI홀딩스 · 유상증자결정 (12/28)
 과거 자료에서는 이런 공시 뒤 60거래일 동안 비슷한 종목보다 평균 6.2%p 더 내렸습니다.
-자동 매매는 공시를 판단에 쓰지 않습니다. OCI홀딩스를 새로 사는 것을 멈추시려면 PC에서 prism-swing live revoke 를 실행해 주십시오. \
+자동 매매는 공시를 판단에 쓰지 않습니다. OCI홀딩스를 새로 사는 것을 멈추시려면 클로드에게 “새 매수 멈춰”라고 말씀하시거나 PC에서 prism-swing live revoke 를 실행해 주십시오. \
 보유한 주식의 매도는 계속합니다."""
 
 

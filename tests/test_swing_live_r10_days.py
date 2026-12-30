@@ -35,12 +35,15 @@ def chart(close_of_yesterday, monkeypatch):
     return out
 
 
+PARTS = r10.parts_of(OCI)
+
+
 def three(price):
     return dict(ma20=price, fan=price-100, base=price-200)
 
 
 def held(account, price=TOUCH, **more):
-    """The first day: a tenth of the money at the first price of the plan."""
+    """The first day: the first part of the money at the first price of the plan."""
     ex = morning(account, approve='r10', **more)
     account.market.tick(ex, price)
     assert ex.s.position['stage'] == 1 and not resting(ex)
@@ -57,15 +60,15 @@ def due(ex):
 
 # The first buy
 
-def test_the_first_buy_is_a_tenth_at_the_place_of_three_kinds_of_lines(account, chart):
+def test_the_first_buy_is_its_part_at_the_place_of_three_kinds_of_lines(account, chart):
     chart.update(three(175000))
     ex = morning(account, approve='r10')
     unit = 1+ex.s.session['fee']+ex.s.session['slip']
-    assert buys(ex) == [(1, 175000, int(1_000_000//(175000*unit)))] and ex.ledger.book == 'LIVE/r5'
+    assert buys(ex) == [(1, 175000, int(3_000_000//(175000*unit)))] and ex.ledger.book == 'LIVE/r5'
     assert control(ex.folder/'status.json')['firstBuy'] == dict(day=1, price=175000, by='THREE')
     account.market.tick(ex, 174900)
     p = ex.s.position
-    assert p['steps'] == [[1, 5, 875000]] and p['r5'] == dict(policy='r10', levels=[2.0], amount=10_000_000, by='THREE')
+    assert p['steps'] == [[1, 17, 2975000]] and p['r5'] == dict(policy='r10', levels=[2.0], parts=[30, 9, 10, 11, 12, 14, 14], amount=10_000_000, by='THREE')
     account.market.tick(ex, 164600)
     assert not ex.s.open() and not sales(ex) and ex.levels(ex.s)['stop'] is None
 
@@ -96,13 +99,13 @@ def test_a_restart_keeps_the_lines_of_the_morning(account, chart):
     assert buys(ex) == order and chart.asked == asked and ex.s.session['lines']['values']['ma20'] == 175000
 
 
-def test_the_third_day_buys_a_tenth_near_the_close(account):
+def test_the_third_day_buys_its_part_near_the_close(account):
     in_vain(account, 1, 2, approve='r10')
     ex = morning(account, session(3), 182600)
     assert control(ex.folder/'status.json')['firstBuy'] == dict(day=3, price=FIRST, by='NONE')
     run_to(account, ex, UNTIL, '15:15:00', '15:15:02', '15:15:04', '15:15:20')
     (price, qty), = bought(ex)
-    assert ex.s.late and price > RISE and 800_000 < price*qty <= 1_000_000 and ex.s.position['r5']['amount'] == 10_000_000
+    assert ex.s.late and price > RISE and 2_800_000 < price*qty <= 3_000_000 and ex.s.position['r5']['amount'] == 10_000_000
     account.close(ex, RISE)
     assert [n for n, *_ in buys(morning(account, session(4), RISE))][:2] == [2, 3]
 
@@ -151,7 +154,7 @@ def test_a_crash_fills_several_places_and_the_money_never_goes_over_its_part(acc
         ex = morning(account, session(n), price)
         assert placed(account, ex, price)[:1] == due(ex)[:1] or not due(ex)
         p = ex.s.position
-        assert sum(paid for *_, paid in p['steps'])*(1+ex.s.session['fee']) <= sum(r10.PARTS[:p['stage']])*100_000
+        assert sum(paid for *_, paid in p['steps'])*(1+ex.s.session['fee']) <= sum(PARTS[:p['stage']])*100_000
         account.close(ex, price)
         if p['stage'] == 7:
             break
@@ -177,6 +180,49 @@ def test_a_withdrawal_makes_the_orders_smaller(account):
     ex = morning(account, session(2), 176000)
     s = ex.s.session
     assert buys(ex) == due(ex) and sum(q*p for _, p, q in buys(ex))*(1+s['fee']) <= 1_500_000
+
+
+# The parts
+
+def test_shares_from_before_the_parts_were_written_keep_the_old_ones(account, monkeypatch):
+    """The version before OWN wrote a plan without parts and bought a tenth. The next morning runs this version."""
+    def before(cfg, at, session):
+        row = a1.decision(cfg, at, session)
+        return row and dict(row, plan=dict(row['plan'], policy='r10'))
+    with monkeypatch.context() as old:
+        old.setattr(r10, 'decision', before)
+        held(account)
+    ex = morning(account, session(2), 176000)
+    s, p = ex.s.session, ex.s.position
+    assert 'parts' not in p['r5'] and 800_000 < p['steps'][0][2] <= 1_000_000
+    place = r10.places(p, 176000, s['placesCash'], s['fee'], s['slip'], None)[0]
+    assert place['money'] == pytest.approx(2_100_000-p['steps'][0][2]*(1+s['fee'])) and buys(ex) == due(ex)
+
+
+def test_the_version_before_reads_a_plan_with_parts_and_neither_stops_nor_sells(account, monkeypatch, unlimited):
+    held(account)
+    monkeypatch.setattr(r10, 'parts', lambda plan: r10.PARTS)       # it counted every plan by these
+    monkeypatch.setattr(r10, 'OWN', {})
+    for n, price in ((2, 176000), (3, 150000), (4, 130000), (5, 110000)):
+        ex = morning(account, session(n), price)
+        placed(account, ex, price)
+        s = ex.s
+        assert not s.halt and not s.hits and not sales(ex) and not s.exit and ex.levels(s)['stop'] is None
+        assert control(ex.folder/'status.json')['position']['a1']['policy'] == 'r10'
+        account.close(ex, price)
+    assert ex.s.position['stage'] > 1 and ex.s.position['r5']['parts'] == list(PARTS)
+    assert sum(paid for *_, paid in ex.s.position['steps']) <= 10_000_000
+
+
+def test_only_oci_has_its_own_parts(world, pair):  # noqa: F811
+    pair.start((50, 'r10'), (50, 'r10'))
+    end(world)
+    for ticker, first in ((OCI, 30), (SL, 10)):
+        s = world.book(ticker).state
+        terms = s.position['r5']
+        assert terms['parts'] == list(r10.parts_of(ticker)) and terms['parts'][0] == first
+        most = terms['amount']*first/100
+        assert most-world.prices[ticker]*1.1 < s.position['steps'][0][2] <= most
 
 
 # The sales
@@ -244,7 +290,9 @@ def test_the_total_limit_keeps_the_shares_and_a_new_approval_goes_on(account):
     account.market.quote(90000)
     account.confirm('r10', 'approve', '010060 R10 상시 재승인')
     ex = morning(account, session(4), 90000)
-    assert not ex.s.hits and buys(ex) == due(ex) and buys(ex)[0][0] == stage+1 and ex.s.position['r5']['amount'] == amount
+    # Every place is above the price of today, so an order fills at once: see placed().
+    orders = placed(account, ex, 90000)
+    assert not ex.s.hits and orders == due(ex) and orders[0][0] == stage+1 and ex.s.position['r5']['amount'] == amount
 
 
 def test_after_a_split_the_shares_are_neither_added_to_nor_sold(account):
@@ -330,8 +378,8 @@ def test_the_approval(account, capsys, monkeypatch):
     monkeypatch.setattr(sys.stdout, 'isatty', lambda: True)
     morning(account, approve='r10')
     shown = capsys.readouterr().out
-    for said in ('손절이 없습니다.', '반 토막이 날 수 있습니다', '몇 년을 들고', '3일째에는 가격이 올라 있어도', '기준 금액의 10%입니다', '10% 넘게 아래인 자리는 그날 닿기 어려워 쓰지 않습니다', '7차까지 사면 100%입니다',
+    for said in ('손절이 없습니다.', '반 토막이 날 수 있습니다', '몇 년을 들고', '3일째에는 가격이 올라 있어도', 'R10O1은 R10과 같고 첫 매수만 30%입니다', '방식 R10O1 (R10과 같고 첫 매수만 30%. 손절 없음)', '기준 금액의 30%입니다', '30, 9, 10, 11, 12, 14, 14%이고', '10% 넘게 아래인 자리는 그날 닿기 어려워 쓰지 않습니다', '7차까지 사면 100%입니다',
                  '10% 오르면 가진 것의 1/3을, 20% 오르면 가진 것의 1/2을, 30% 오르면 남은 것을 모두 팝니다', '전쟁 같은 일이 나도', '휴대폰 알림만',
-                 'R10으로 산 주식은 팔지 않고 새 매수만 멈춘 뒤', '수익이 입증되지 않은 방식'):
+                 'R10O1으로 산 주식은 팔지 않고 새 매수만 멈춘 뒤', '지금은 차트의 선을 읽지 못했습니다', '수익이 입증되지 않은 방식'):
         assert said in shown, said
     assert '보유분 청산을 시도합니다' not in shown and (account.market.cfg.root/'standing-r10.json').exists()

@@ -5,9 +5,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {estimate,liveControl} from '../server/handlers/live-policy.mjs';
 import {attachLive,decisionDays,events,liveRun} from '../server/handlers/live-run.mjs';
+import {planOf} from '../server/handlers/r5-plan.mjs';
 import {Element,add,documentStub,globals,page} from './fixtures/fake-dom.mjs';
 import {renderDecision} from '../dashboard/swing/gui/oci-view.mjs';
-import {ageText,holdReturn,holdText,isArchived,liveView,policyNotice} from '../dashboard/swing/gui/model.mjs';
+import {ageText,holdReturn,holdText,isArchived,liveView,policyNotice,wayName} from '../dashboard/swing/gui/model.mjs';
 
 const sl='005850';
 const sizing={basis:'equity',percent:100,fixed:null,rounding:'floor'};
@@ -1040,21 +1041,45 @@ test('R10 tells its first price when the session has found it, and why it is the
   plan();
   await save(live({policy:'r10',position:null,firstBuy:{day:1}}));
   let {view}=await load();
-  assert.match(view.mode.tag,/R10/);
+  assert.match(view.mode.tag,/ · R10O1( |$)/);
   assert.deepEqual([view.plan.rows,view.plan.stamp,view.warnings],[[],'첫 가격은 08:51에 정해집니다.',[]]);
   assert.match(view.plan.facts.find(f=>f[0]==='첫 매수')[1],/^1일째입니다\. 첫 가격에 이틀 동안/);
   for(const [by,text] of [['THREE',/세 갈래가 겹치는/],['TWO',/두 갈래가 겹치는/],['AI',/겹치는 자리가 없어 AI의 첫 가격/],['NONE',/선을 계산하지 못해 AI의 첫 가격/]]) {
     await save(live({policy:'r10',position:null,firstBuy:{day:2,price:175000,by}}));
-    for(const local of [true,false]) {
-      ({view}=await load(local));
-      assert.deepEqual(view.plan.rows.slice(0,3).map(r=>[r.stage,r.price,r.drop,r.weight]),[[1,'175,000원','기준','10%'],[2,'162,700원','-7%','11%'],[3,'151,300원','-13.5%','12%']]);
-      assert.equal(view.plan.rows.length,7);
-      assert.match(view.plan.stamp,text);
-      assert.doesNotMatch(JSON.stringify(view),/여섯 번째 가격|undefined|NaN|null%/);
-    }
+    ({view}=await load());
+    assert.deepEqual(view.plan.rows.slice(0,3).map(r=>[r.stage,r.price,r.drop,r.weight]),[[1,'175,000원','기준','30%'],[2,'162,700원','-7%','9%'],[3,'151,300원','-13.5%','10%']]);
+    assert.equal(view.plan.rows.length,7);
+    assert.match(view.plan.stamp,text);
+    assert.match(view.plan.facts.find(f=>f[0]==='R10O1')[1],/R10과 같고 첫 매수만 30%/);
+    assert.doesNotMatch(JSON.stringify(view),/여섯 번째 가격|undefined|NaN|null%/);
   }
   assert.match((await load()).view.plan.facts.find(f=>f[0]==='첫 매수')[1],/^2일째입니다\. 첫 가격은 175,000원/);
   assert.match(view.plan.facts[1][1],/\+10%에 가진 것의 1\/3, \+20%에 가진 것의 1\/2, \+30%에 나머지 모두/);
+});
+
+test('a reader without amounts sees the same plan of R10 with and without shares',async t=>{
+  const {save,load,plan,env}=await planFiles(t);
+  plan();
+  const seen=async()=>{
+    const {view,run}=await load(false), [day]=await decisionDays(env,now,'010060',false);
+    assert.doesNotMatch(JSON.stringify([view.plan,run.plan,day.plan]),/175000|175,000|undefined|NaN/);
+    return JSON.stringify([view.plan,run.plan.today,day.plan]);
+  };
+  await save(live({policy:'r10',position:null,firstBuy:{day:2,price:175000,by:'TWO'}}));
+  const without=await seen();
+  assert.match(without,/첫 가격은 PC나 로그인한 휴대폰에서 확인하십시오/);
+  await save(live({policy:'r10',position:{...position,avg:195000,a1:grown()}}));
+  assert.equal(await seen(),without);
+  await save(live({policy:'r10',position:null,firstBuy:{day:1}}));
+  assert.equal(await seen(),without);
+});
+
+test('the name and the parts of R10 follow the stock and the rules of tools/swing_live_r10.py',()=>{
+  const plan={state:'ok',stages:[]}, of=ticker=>planOf('r10',plan,{price:100000,by:'TWO'},ticker);
+  assert.deepEqual([of('010060').a1.name,of('010060').stages.map(x=>x.weight)],['R10O1',[30,9,10,11,12,14,14]]);
+  for(const ticker of ['005850',null]) assert.deepEqual([of(ticker).a1.name,of(ticker).stages.map(x=>x.weight)],['R10',[10,11,12,14,16,18,19]]);
+  for(const ticker of ['010060','005850']) assert.equal(wayName('r10',ticker),of(ticker).a1.name);
+  assert.equal(wayName('r7','010060'),'R7');
 });
 
 test('the AI page tells the first price of R10 once, and the owner that the first buy is done',async t=>{

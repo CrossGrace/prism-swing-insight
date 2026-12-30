@@ -638,7 +638,7 @@ test('a buying step that will not come today does not say that it waits',async t
     keeps:true,rebased:null,totalLoss:null,target:107600,places:[{stage:1,price:97500},{stage:2,price:90600,down:7.1,money:150000}]}}});
   assert.deepEqual(ways.plan.stages.map(s=>[s.price,s.state]),[[97500,'FILLED'],[90600,'WAIT']]);
   const page9=await open(t,'live',{'symbol-chart':{...answer,ticker:'010060',live:ways}},'010060');
-  assert.match(page9.text(),/R10 · 실전.*손절하지 않는 방식.*마지막 매수 대비.*15만원.*다음에 팔 가격 107,600원/s);
+  assert.match(page9.text(),/R10O1 · 실전.*손절하지 않는 방식.*마지막 매수 대비.*15만원.*다음에 팔 가격 107,600원/s);
   const before=await ask([],{policy:'r10',position:null});
   before.plan={...ways.plan,held:false,status:'ALLOW',anchor:null,stages:[],a1:{...ways.plan.a1,target:null}};
   const page10=await open(t,'live',{'symbol-chart':{...answer,ticker:'010060',live:before}},'010060');

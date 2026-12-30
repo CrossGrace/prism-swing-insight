@@ -243,7 +243,7 @@ def note(new, today):
         lines.append(f'외 {len(found)-SHOWN}건은 대시보드에서 확인해 주십시오.')
     # Only this stock trades real money. The record date needs a calendar entry, not a stop.
     if name := next((name for symbol, name, _, _, kind, _ in found if symbol == OCI and kind != 'record'), None):
-        lines.append(f'자동 매매는 공시를 판단에 쓰지 않습니다. {name}를 새로 사는 것을 멈추시려면 PC에서 '
+        lines.append(f'자동 매매는 공시를 판단에 쓰지 않습니다. {name}를 새로 사는 것을 멈추시려면 클로드에게 “새 매수 멈춰”라고 말씀하시거나 PC에서 '
                      'prism-swing live revoke 를 실행해 주십시오. 보유한 주식의 매도는 계속합니다.')
     return '\n'.join(lines)
 

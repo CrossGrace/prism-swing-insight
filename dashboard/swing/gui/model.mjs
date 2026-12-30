@@ -425,6 +425,8 @@ const orderStates={INTENT:'전송 결과 확인 중',CANCELLING:'취소 확인 �
 
 // The ways that may trade real money, and those that trade the plan of the morning session: MORNING in tools/swing_live_a1.py.
 export const livePolicies=['r4','r5','r6','r7','a1','r10'], morningPolicies=livePolicies.slice(1);
+// OCI trades R10 with a larger first buy: OWN in tools/swing_live_r10.py. Commands and records keep the name of the policy.
+export const wayName=(policy,ticker)=>policy==='r10' && ticker==='010060'?'R10O1':policy.toUpperCase();
 
 // Everything the phone needs to answer: is real trading on, what is held, what could be lost,
 // and is it current. An unknown, old or contradictory record never becomes 0 or a normal state.
@@ -450,7 +452,7 @@ export function liveView(run,now,total=null) {
   // The part of the account that the approval allows. One given after the close counts from the next session, not for the one shown.
   const consent=run?.evidence?.consent, part=consent?.state==='ok' && consent.policy===policy && (older || consent.event!=='STANDING')?consent.share:null;
   const mode={key:fresh?s.mode:'UNKNOWN',label:fresh?modes[s.mode]:unknown,kind,
-    tag:{practice:'가짜 주문 · 실제 돈 아님',real:'실제 돈'+(livePolicies.includes(policy)?' · '+policy.toUpperCase()+(part?' '+part+'%':''):''),unknown:'실제 돈인지 '+unknown}[kind]};
+    tag:{practice:'가짜 주문 · 실제 돈 아님',real:'실제 돈'+(livePolicies.includes(policy)?' · '+wayName(policy,run.ticker)+(part?' '+part+'%':''):''),unknown:'실제 돈인지 '+unknown}[kind]};
   if(!s) {
     mode.text=(noStatus[run?.status?.state]??'실행기 기록을 받지 못했습니다.')+' 실전 매매가 켜져 있는지 이 화면으로는 알 수 없습니다.';
     mode.stamp='';
@@ -482,7 +484,7 @@ export function liveView(run,now,total=null) {
     } else if(older && !s.halt && beforeStart('executor',now,hours.open)) {
       mode.key='WAITING';
       mode.label='시작 전';
-      mode.text=(run.next?'승인된 방식은 '+run.next.toUpperCase()+(part?'(계좌의 '+part+'%)':'')+'입니다. ':'')+(tradingDay(run,today)?'오늘 ':'거래일에는 ')+startOf('executor',hours.open)+'에 주문 프로그램이 시작합니다.';
+      mode.text=(run.next?'승인된 방식은 '+wayName(run.next,run.ticker)+(part?'(계좌의 '+part+'%)':'')+'입니다. ':'')+(tradingDay(run,today)?'오늘 ':'거래일에는 ')+startOf('executor',hours.open)+'에 주문 프로그램이 시작합니다.';
       mode.stamp='아래 숫자는 '+rest;
     }
   }
@@ -628,9 +630,12 @@ export function liveView(run,now,total=null) {
 
 // When R10 sells which part, and where its first price comes from.
 export const saleText=sales=>sales.map(([gain,parts])=>'+'+gain+'%에 '+(parts===1?'나머지 모두':'가진 것의 1/'+parts)).join(', ');
-export const firstPrice={THREE:'평균·분포·일목 세 갈래가 겹치는 자리입니다.',TWO:'평균·분포·일목 가운데 두 갈래가 겹치는 자리입니다.',AI:'가까운 곳에 겹치는 자리가 없어 AI의 첫 가격을 씁니다.',NONE:'오늘은 차트의 선을 계산하지 못해 AI의 첫 가격을 씁니다.'};
+export const firstPrice={THREE:'평균·분포·일목 세 갈래가 겹치는 자리입니다.',TWO:'평균·분포·일목 가운데 두 갈래가 겹치는 자리입니다.',AI:'가까운 곳에 겹치는 자리가 없어 AI의 첫 가격을 씁니다.',NONE:'오늘은 차트의 선을 계산하지 못해 AI의 첫 가격을 씁니다.',
+  PRIVATE:'첫 가격은 PC나 로그인한 휴대폰에서 확인하십시오.'};
 // The money of a place, short enough for a phone.
 export const shortMoney=n=>n>=10000?Math.floor(n/10000).toLocaleString('ko-KR')+'만원':money(n);
+// What a day without a plan means. The shares of A1 and R10 are added to by their own rules.
+export const noPlan='계획이 없으면 새로 사지 않습니다. A1이나 R10으로 이미 산 주식만 계획이 없어도 더 삽니다.';
 export const beforeFirst='첫 가격은 08:51에 정해집니다.';
 const several=total=>({2:'두',3:'세'})[total.tickers.length]+' 종목';
 function sharedLimit({complete,sum,limit,...total},label) {
@@ -793,7 +798,7 @@ export function planView(run,now) {
       view.notes.push('거래일에는 08:20부터 08:50 사이에 AI가 오늘의 계획을 정합니다. 아직 계획이 없습니다.');
     } else {
       view.tone='warn';
-      view.notes.push((day.state==='missing'?'오늘의 AI 계획이 없습니다.':'오늘의 AI 계획을 읽을 수 없습니다.')+' 계획이 없으면 새로 사지 않습니다.');
+      view.notes.push(day.state==='missing'?'오늘의 AI 계획이 없습니다. '+noPlan:'오늘의 AI 계획을 읽을 수 없습니다. 오늘은 새로 사지 않습니다.');
     }
     if(held) view.notes.push('보유분에 적용 중인 계획도 확인하지 못했습니다.');
     return view;
@@ -804,7 +809,7 @@ export function planView(run,now) {
   if(held?.a1) {
     view.title='보유분을 더 살 가격';
     view.notes.push(held.a1.rebased?'증자나 분할 뒤라 아래 가격은 쓰지 않습니다.':r10?'이미 산 자리는 산 평균 가격이고, 나머지는 오늘의 가격입니다. 아침마다 차트의 선으로 다시 정합니다.':'1차에 산 평균 가격에서 센 자리입니다. 다 팔 때까지 바뀌지 않습니다.');
-    if(day.state==='missing' && kstTime(now).clock>='08:50') view.notes.push('오늘은 AI 계획이 없습니다. 이미 산 주식은 그래도 아래 가격에 더 삽니다.');
+    if(day.state==='missing' && p.blocked!==true && kstTime(now).clock>='08:50') view.notes.push('오늘은 AI 계획이 없습니다. 이미 산 주식은 그래도 아래 가격에 더 삽니다.');
   } else if(held?.state==='ok') {
     view.title='보유분에 적용 중인 분할매수 계획';
     if(held.date!==run.today || day.state==='ok' && held.anchor!==day.anchor)
@@ -818,14 +823,15 @@ export function planView(run,now) {
     view.notes.push('AI가 오늘은 새로 사지 않기로 했습니다.');
   } else if(p.blocked===true && morningPlan) {
     view.tone='warn';
-    view.notes.push(day.state==='ok'?check+' 결과에 따라 오늘은 새로 사지 않습니다.':'오늘 계획이 없어 새로 사지 않습니다.');
+    view.notes.push(day.state==='ok'?check+' 결과에 따라 오늘은 새로 사지 않습니다.':day.state!=='missing'?'오늘의 AI 계획을 읽을 수 없어 새로 사지 않습니다.':
+      held?.a1?'오늘은 AI 계획이 없고, '+check+'이나 어제 가격을 확인한 결과에 따라 더 사지 않습니다.':'오늘 계획이 없어 새로 사지 않습니다.');
   }
   const failed=run.preflight?.state==='ok' && run.preflight.decision==='NO_GO' && kstTime(Date.parse(run.preflight.at)).day===run.today;
   const rests=failed && plannedRest(run.preflight) || !!noBuy(run,run.today,run.today), refused=failed || rests;
   if(refused) view.notes.push((rests?'오늘은 새로 사지 않기로 정한 날입니다.':'장전 점검을 통과하지 못했습니다.')+' 아래 가격에 새로 사지 않습니다.');
   const minus=v=>v===null?'':v?'-'+num(v,'%'):'기준';
   const consent=run.evidence?.consent, share=consent?.state==='ok'?consent.share:null;
-  view.stamp=r10?using===held?'마지막으로 산 평균 '+money(using.anchor)+' 기준':using.a1.held?'첫 매수는 끝났습니다. 다음에 살 자리는 현황에 있습니다.':using.anchor?(firstPrice[using.a1.by]??'')+' 2차부터는 산 뒤 아침마다 다시 정합니다':beforeFirst:using.a1?using===held?'1차에 산 평균 '+money(using.anchor)+' 기준':
+  view.stamp=r10?using===held?'마지막으로 산 평균 '+money(using.anchor)+' 기준':using.a1.held?'첫 매수는 끝났습니다. 다음에 살 자리는 현황에 있습니다.':using.anchor?(firstPrice[using.a1.by]??'')+' 2차부터는 산 뒤 아침마다 다시 정합니다':firstPrice[using.a1.by]??beforeFirst:using.a1?using===held?'1차에 산 평균 '+money(using.anchor)+' 기준':
     'AI가 '+stampText(day.at,now).split(' · ')[0]+'에 1차 가격만 정함 · 2차부터는 실제로 산 평균 가격에서 다시 셉니다':(using===day?'AI가 '+stampText(day.at,now).split(' · ')[0]+'에 정함 · ':'')+'기준가 '+money(using.anchor)+
     (using===day?'(전 거래일 15:19 가격)':'(처음 산 날 기준)')+' · 모두 사면 '+(share?'쓰기로 정한 돈(계좌의 '+share+'%)의 ':'평가금의 ')+using.total+'%';
   // Stages and orders belong to the account. A restricted or old record leaves them out.
@@ -857,7 +863,7 @@ export function planView(run,now) {
   const sellsAtOnce=using.stopFrom===6 && last.stage===6 && stop>=last.price && !(mine?.position.held && mine.position.stage>=6);
   view.facts=r10?[['손절','없습니다. 많이 떨어져도 팔지 않습니다.'],
     ['익절','비용을 넣은 평균보다 '+saleText(using.a1.sales)+'를 팝니다.'+(using.a1.target?' 다음에 팔 가격은 '+money(using.a1.target)+'입니다.':'')+' 다시 사면 처음부터 다시 셉니다.'],['보유 기한','없음'],
-    ['추가 매수','1차를 산 다음 거래일부터 합니다. 마지막으로 산 가격보다 4~10% 낮은 곳의 선에서, 선이 없으면 7% 아래에서 삽니다. 내려갈수록 더 많이 삽니다. 일곱 자리를 다 산 뒤에도 이 종목의 현금이 남아 있으면(예: 입금하신 뒤) 세 번 더 삽니다.']]:
+    ['추가 매수','1차를 산 다음 거래일부터 합니다. 마지막으로 산 가격보다 4~10% 낮은 곳의 선에서, 선이 없으면 7% 아래에서 삽니다. 2차부터는 내려갈수록 조금씩 더 삽니다. 일곱 자리를 다 산 뒤에도 이 종목의 현금이 남아 있으면(예: 입금하신 뒤) 세 번 더 삽니다.']]:
     using.a1?[['손절','없습니다. 많이 떨어져도 팔지 않습니다.'],
     ['익절','비용을 넣은 평균보다 +'+num(using.a1.gain)+'%'+(using.a1.target?'('+money(using.a1.target)+')':'')+' 오르면 모두 팝니다.'],['보유 기한','없음'],
     ['추가 매수','1차를 산 다음 거래일부터 합니다. 아침마다 남은 돈을 남은 자리 수로 똑같이 나눕니다. 여섯 자리를 다 산 뒤에도 이 종목의 현금이 남아 있으면(예: 입금하신 뒤) 더 아래 세 자리에서 삽니다. 어제 종가보다 30% 넘게 낮은 자리는 그날 주문하지 않습니다.']]:
@@ -871,6 +877,7 @@ export function planView(run,now) {
     view.facts.push(['첫 매수',(n?n+'일째입니다. ':'')+(r10 && using.anchor?'첫 가격은 '+money(using.anchor)+'입니다. ':'')+(n>=3?'오늘 '+end+'까지 첫 가격에 하나도 사지 못하면 그때부터 가장 싼 매도 가격에 삽니다. 가격이 올라 있어도 삽니다.':
       '첫 가격에 이틀 동안 사지 못하면 3일째 마감 무렵('+end+'부터)에 그때 가격으로 삽니다. 가격이 올라 있어도 삽니다.')+' AI가 쉬라고 한 날과 주문이 나가지 않은 날은 세지 않습니다.']);
   }
+  if(using.a1?.name==='R10O1') view.facts.push(['R10O1','R10과 같고 첫 매수만 '+using.a1.part+'%입니다.']);
   // The executor alone knows whether the later web-search check blocks new buys.
   if(morningPlan && day.state==='ok' && day.status==='ALLOW')
     view.facts.push(['추가 확인',(extra?check.split(' ')[0]+' 의견 '+said(extra)+' → ':'')+(p.blocked===null?'반영 여부 '+unknown:p.blocked?'새 매수를 막음':
