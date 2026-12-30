@@ -72,6 +72,14 @@ def left(path):
     return {code: dict(name=row['name'], left=row['left']) for code, row in rows.items() if row['role'] == 'left'}
 
 
+def gone(path):
+    """The codes of `left` for a scheduled job. An unreadable registry takes no stock away, so the job runs as before."""
+    try:
+        return tuple(left(path))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return ()
+
+
 def move(path, code, day=None):
     """Take a stock off the watchlist on `day`, or bring it back without one. The row and its sealed periods stay."""
     found = setting(path)

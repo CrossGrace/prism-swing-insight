@@ -803,3 +803,5 @@ def test_a_stock_that_left_keeps_its_days_and_is_no_longer_waited_for(state, roo
     (state/db1.REGISTRY).write_text(json.dumps(registry))
     assert SAMSUNG not in [result['ticker'] for result in lab.run(root, AT+timedelta(days=30), state)]
     assert before and rows(root) == before
+    (state/db1.REGISTRY).write_text('{')        # An unreadable registry takes no stock away.
+    assert SAMSUNG in [result['ticker'] for result in lab.run(root, AT+timedelta(days=30), state)]

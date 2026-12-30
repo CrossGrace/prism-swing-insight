@@ -144,6 +144,10 @@ def test_titles_flows_and_archive_ask_only_for_the_watchlist(home, tmp_path, mon
     assert swing_session.main('flows') == 0
     assert seen['flows'] == ['flows', '--symbols', *codes]
 
+    (home.parent/locate.REGISTRY).write_text('{')       # An unreadable registry takes no stock away.
+    assert a.main() == 0 and seen['archive'] == [OCI, SL, SAMSUNG]
+    assert swing_session.main('flows') == 0 and seen['flows'][2:] == [OCI, SL, SAMSUNG]
+
 
 def test_a_stock_that_left_cannot_be_approved(home, monkeypatch):
     w.leave(SAMSUNG)

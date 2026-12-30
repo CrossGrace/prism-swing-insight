@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 from mi_service.dbv1 import market
 from mi_service.dbv1.core import Store
-from mi_service.locate import left, symbols
+from mi_service.locate import gone, symbols
 from mi_service.store import KST, decode, digest, encode, instant, local_day, require
 from tools.decision_model import checked, selection as decision_model
 from tools.local_luna import POLICY, decide, sha
@@ -39,11 +39,8 @@ REVISED_MINUTES = 3
 
 def books(home):
     """The paper books that still go on. The book of a stock that left the watchlist stays as it is."""
-    try:
-        gone = left(home/'symbols.json')
-    except (OSError, ValueError, KeyError, TypeError):
-        gone = ()       # An unreadable registry hides no book. locked() then stops each of them.
-    return tuple(code for code in SYMBOLS if code not in gone)
+    away = gone(home/'symbols.json')        # With an unreadable registry locked() stops each book.
+    return tuple(code for code in SYMBOLS if code not in away)
 
 
 def policies(ticker):

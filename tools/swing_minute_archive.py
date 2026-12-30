@@ -8,7 +8,7 @@ import fcntl
 import os
 from pathlib import Path
 
-from mi_service.locate import left, locate, small
+from mi_service.locate import gone, locate, small
 from tools import watch_prices as w
 from research.swing.universe import PRIMARY as TICKERS, TARGETS, REGISTRY_HASH
 
@@ -441,9 +441,9 @@ def main():
         failures = 0
         if args.action == 'collect':
             # The store keeps its three symbols. One that left the watchlist gets no new bars, so none is asked for.
-            gone = left(w.HOME/'symbols.json')
+            away = gone(w.HOME/'symbols.json')
             failures = collect(store, w.minute_client(), sessions, at, source=source, limit=args.limit,
-                               codes=[code for code in TICKERS if code not in gone])
+                               codes=[code for code in TICKERS if code not in away])
         report = audit(store, source, sessions, w.now())
         status = audit_code(report, failures)
         w.save(ROOT/'coverage.json', report)

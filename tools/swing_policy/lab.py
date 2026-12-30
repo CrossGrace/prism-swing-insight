@@ -12,7 +12,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from mi_service.locate import left
+from mi_service.locate import gone
 from mi_service.store import KST, decode, digest, encode, instant, now
 from tools import db1
 from tools.swing_events import no_buy_days
@@ -280,10 +280,10 @@ def run(root, at, state=None):
     with transaction(root) as db:
         policies = [(p, registered) for p, registered in lab_policies(db) if p['id'] != REFERENCE]
     require(policies, 6, '등록된 정책이 없습니다.')
-    results, gone = [], left(state/'prism-watchlist/symbols.json')
+    results, away = [], gone(state/'prism-watchlist/symbols.json')
     for ticker in STARTS:
         own = [(p, registered) for p, registered in policies if ticker in p['tickers']]
-        if not own or ticker in gone:       # No new bars come for a stock that left. Its days stay as they are.
+        if not own or ticker in away:       # No new bars come for a stock that left. Its days stay as they are.
             continue
         result = dict(ticker=ticker, status='FAILED', through=None, waiting=None, reason=None, added=0, revised=0)
         try:
