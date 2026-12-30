@@ -191,7 +191,7 @@ def test_registration_is_for_paper_only_and_has_room_for_twelve(tmp_path):
         for n in range(saved.MOST):
             assert register(db, policy(f'P{n}'), None, True)['grade'] == '모의 전용'
         assert register(db, policy('P0'), None, True)['duplicate'] is True
-        with pytest.raises(Failure, match='12개') as full:
+        with pytest.raises(Failure, match='16개') as full:
             register(db, policy('P12'), None, True)
         with pytest.raises(Failure) as chosen:
             choose(db, 'P0', None)

@@ -44,7 +44,7 @@ prism-swing live acknowledge 에스엘     # 에스엘의 정지를 확인하기
 
 ### 첫 후보
 
-파일은 `tools/swing_policy/candidates/`에 있습니다. 최대 열두 개까지 등록할 수 있습니다.
+파일은 `tools/swing_policy/candidates/`에 있습니다. 최대 열여섯 개까지 등록할 수 있습니다.
 
 | 이름 | 내용 | 종목 |
 |---|---|---|
