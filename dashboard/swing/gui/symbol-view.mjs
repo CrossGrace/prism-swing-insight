@@ -477,7 +477,9 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
     const run=my.run && pastData?.runs.find(r=>r.id===my.run);
     // The representative policy follows on from the earlier ones unless the reader picks one policy alone.
     const line=paperLine(body.paper), joined=line?.runs.length>1, alone=items.find(r=>r.policy===my.policy);
-    const tested=run?null:body.lab?.find(r=>r.id===my.policy);
+    // A stock that never had a paper book opens with the first policy of the lab.
+    const none=body.missing?.some(row=>row.part==='paper' && row.reason==='NONE');
+    const tested=run?null:body.lab?.find(r=>r.id===my.policy)??(none?body.lab?.[0]:null);
     // The days after the registration come first as soon as there are any. The look back stays one press away.
     const period=tested && (tested[my.period]?my.period:tested.forward || !tested.lookback?'forward':'lookback');
     const row=run || tested?null:alone??items.find(r=>r.policy===main)??items[0], whole=joined && !run && !tested && !alone;

@@ -888,3 +888,18 @@ test('R8 stands first in the paper filter and shows the trade it still holds',as
   const r=await open(t,'paper',{'symbol-chart':{...answer,lab:[trail]}});
   assert.match(r.text(),/7·14·21·28·35번째 거래일의 시가.*가장 높은 종가가 평균 단가보다 50% 넘게 오른 뒤 거기서 25% 넘게 내리면, 이익일 때만/s);
 });
+
+test('a stock without a paper book opens with its policy of the lab',async t=>{
+  const {rules:hold}=JSON.parse(await readFile(new URL('../tools/swing_policy/candidates/R8F-LS.json',import.meta.url),'utf8'));
+  const item=forward=>({id:'R8F-LS',hold,weights:null,ma200:false,lookback:null,forward}), none='날마다 이어 가는 모의투자가 없는 종목입니다';
+  const show=async(lab,reason)=>(await open(t,'paper',{'symbol-chart':{...answer,paper:null,lab,missing:[{part:'paper',reason}]}})).text();
+  const first=await show([item(null)],'NONE');
+  assert.match(first,/R8.*아직 기록이 없습니다\. 등록한 뒤 첫 거래일의 저녁/s);
+  assert.ok(!first.includes(none));
+  const later=await show([item({...labBook(1.5,295),held:null})],'NONE');
+  assert.match(later,/R8 \| 이어 가는 모의.*수익률 +\+1\.50%/s);
+  assert.ok(!later.includes(none));
+  // Without such a policy, and for a stock whose own book cannot be read, the page is as before.
+  assert.ok((await show([],'NONE')).includes(none));
+  assert.ok((await show([item(null)],'EMPTY')).includes(none));
+});

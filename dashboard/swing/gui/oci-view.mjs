@@ -200,13 +200,14 @@ export function renderDecision(data,ui) {
   const now=days.find(row=>row.date===data.today);
   if(live) today(ui,data,now??{plan:{state:'missing'},extra:{state:'missing'}});
   else {
-    const box=panel('오늘의 결정 · '+(data.today??unknown).slice(5).replace('-','/'));
+    // The server has no model setting for a stock without a morning answer. An unreadable setting is no null.
+    const never=!paper && data.decisionModel===null, box=panel('오늘의 결정 · '+(data.today??unknown).slice(5).replace('-','/'));
     box.className='decision-today';
     if(answered(now?.extra)) {
       opinionCards(add,box,[{...now.extra,name:now.extra.name+' · '+kst(now.completed)+' 완료'}]);
       if(rules[paper.policy]) add(box,'small',rules[paper.policy]);
-    } else add(box,'p',!paper?'정기 모의 판단을 확인할 수 없습니다.':now?.reason??(shutDay(data)?shutText(data,'아침'):'오늘 저장된 장전 판단이 없습니다.'),'run-info');
-    add(box,'small','모의투자에만 쓰는 판단입니다. 이 종목은 실전 주문을 하지 않습니다.');
+    } else add(box,'p',never?'이 종목은 아침 AI 판단을 하지 않습니다.':!paper?'정기 모의 판단을 확인할 수 없습니다.':now?.reason??(shutDay(data)?shutText(data,'아침'):'오늘 저장된 장전 판단이 없습니다.'),'run-info');
+    add(box,'small',(never?'':'모의투자에만 쓰는 판단입니다. ')+'이 종목은 실전 주문을 하지 않습니다.');
   }
   if(paper?.scheduled?.noPlan) add(panel('모의투자'),'p','장전 판단이 없어 오늘 모의 매수를 하지 않았습니다.','mi-warning');
   recentFilings(ui,data);

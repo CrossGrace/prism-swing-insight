@@ -4,6 +4,7 @@ import {readFileSync,readdirSync} from 'node:fs';
 import {Element,documentStub,globals,page,settle} from './fixtures/fake-dom.mjs';
 import {movedTo} from '../dashboard/swing/gui/model.mjs';
 import {renderStatus,spark} from '../dashboard/swing/gui/watch-view.mjs';
+import {modelSnapshot} from '../tools/decision_model.mjs';
 import {renderDecision} from '../dashboard/swing/gui/oci-view.mjs';
 import {renderResearch} from '../dashboard/swing/gui/research-view.mjs';
 
@@ -299,6 +300,19 @@ test('a paper symbol shows its one answer and never reads as a live decision',t=
   assert.match(seen.shown,/Astra 6\.3 · low · 08:43 완료.*매수 보류.*위험 낮음.*S1은 매수 보류 의견에도.*모의투자에만 쓰는 판단/s);
   assert.match(draw({policy:'s1',results:{},scheduled:{noPlan:true},history:[]}).shown,/오늘 저장된 장전 판단이 없습니다.*오늘 모의 매수를 하지 않았습니다/s);
   assert.match(draw(undefined).shown,/정기 모의 판단을 확인할 수 없습니다/);
+});
+
+test('a stock without a morning answer says so, and an unreadable one keeps its own sentence',t=>{
+  globals(t,local);
+  const draw=(ticker,decisionModel)=>{ const ui=page(); renderDecision({view:'agentic-decision',ticker,today,decisionModel},ui); return ui.content.shown; };
+  const seen=draw('010120',modelSnapshot('/none',false,'010120'));
+  assert.match(seen,/이 종목은 아침 AI 판단을 하지 않습니다\. .*이 종목은 실전 주문을 하지 않습니다/s);
+  assert.doesNotMatch(seen,/정기 모의 판단|모의투자에만 쓰는|판단 모델/);
+  for(const ticker of ['005850','005930']) {
+    const lost=draw(ticker,modelSnapshot('/none',false,ticker));
+    assert.match(lost,/정기 모의 판단을 확인할 수 없습니다/);
+    assert.doesNotMatch(lost,/판단을 하지 않습니다/);
+  }
 });
 
 async function research(t,ticker,answers) {
