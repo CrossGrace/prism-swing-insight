@@ -64,7 +64,7 @@ test('a study or a row that is gone leaves its own line and nothing else breaks'
   const gone='기록을 찾지 못했습니다.', {'N1230-7':_,...rest}=details;
   const changed={...rest,'N1230-6':{...details['N1230-6'],rows:details['N1230-6'].rows.slice(2)}};
   let p=await draw(t,{rows:studies.filter(study=>study.id!=='N1230-4'),read:async()=>changed});
-  assert.deepEqual(p.lines().map(rows=>rows.map(cells=>cells[1]===gone)),[[true,false,false,false,false,false],[false,false,false],[true,true],[true,true,false,false,false],[false,false,false,false,false,false]]);
+  assert.deepEqual(p.lines().map(rows=>rows.map(cells=>cells[1]===gone)),[[true,false,false,false,false,false],[false,false,false,false,false],[true,true],[true,true,false,false,false],[false,false,false,false,false,false]]);
   assert.ok(p.content.textContent.includes('N1230-4 · '+gone));
   p=await draw(t,{rows:[],read:async()=>({})});
   assert.ok(p.lines().flat().every(cells=>cells.length===2 && cells[1]===gone));
@@ -76,7 +76,7 @@ test('a study or a row that is gone leaves its own line and nothing else breaks'
 
 test('the evidence uses the cards of the research page and opens the full record',async t=>{
   const {all}=await draw(t), cards=all().find(el=>el.className==='note-list').children;
-  assert.deepEqual(cards.map(card=>card.textContent.match(/N123[01]-\d+/)[0]),['N1230-1','N1230-2','N1230-3','N1230-4','N1230-6','N1230-7','N1230-8','N1230-9','N1231-1','N1231-2','N1231-3','N1231-4','N1231-5']);
+  assert.deepEqual(cards.map(card=>card.textContent.match(/N123[01]-\d+/)[0]),['N1230-1','N1230-2','N1230-3','N1230-4','N1230-6','N1230-7','N1230-8','N1230-9','N1231-1','N1231-2','N1231-3','N1231-4','N1231-5','N1231-6']);
   cards.forEach((card,i)=>{ const study=studies.find(row=>row.id===text.evidence[i]); assert.ok(card.textContent.includes(study.question) && card.textContent.includes(study.conclusion)); });
   const more=cards[4].querySelector('details');
   more.ontoggle();
