@@ -40,7 +40,7 @@ export function noteNumbers(n) {
 }
 
 // When every row counts yearly accounts, the heads say so. In a mixed table each cell names what it counts.
-function columns(rows) {
+export function columns(rows) {
   const yearly=rows.every(row=>row.unit===rows[0].unit) && units[rows[0].unit]?.result, [win,gain,loss]=sides(yearly && years);
   const count=row=>yearly || !row.unit?num(row.trades,yearly?'개':'건'):units[row.unit].count(row.trades);
   return [[win+(yearly?' · 계좌':' · 건수'),['winPct','trades'],row=>[row.winPct===null?null:num(row.winPct,'%'),row.trades===null?null:count(row)].filter(Boolean).join(' · ')],
@@ -66,6 +66,36 @@ export function studyDetail(add,box,study,detail) {
   if(rechecks[study.id]) add(box,'p','별도의 계산으로 다시 센 결과: '+rechecks[study.id]);
   part(study.verdict==='탈락'?'탈락한 까닭':'이렇게 판단한 까닭',detail.why);
   part('지금 운용에 주는 뜻',detail.meaning);
+}
+
+// Read only when somebody opens a study.
+async function fill(add,item,study) {
+  const wait=add(item,'p','읽고 있습니다.');
+  try {
+    const {details}=await import('./research-details.mjs');
+    wait.remove();
+    if(details[study.id]) studyDetail(add,item,study,details[study.id]);
+    else add(item,'p','자세한 기록이 없습니다.');
+  } catch {
+    wait.className='mi-warning';
+    wait.textContent='자세한 내용을 읽지 못했습니다. 화면을 새로 고쳐 주십시오.';
+  }
+}
+// The same card on every page that shows a study.
+export function studyCard(add,list,study) {
+  const el=add(list,'article'), head=add(el,'div',null,'note-head');
+  el.setAttribute('data-verdict',study.verdict);
+  add(head,'b',verdictName(study.verdict),'note-badge');
+  add(head,'small',study.topic+' · '+short(study.date)+' · '+study.id);
+  add(el,'h3',study.question);
+  add(el,'p',study.conclusion);
+  if(study.verdict==='방법 확정') add(el,'small','실행 방법, 위험, 시험 방법 가운데 하나를 잰 연구입니다. 이익을 내는 방법이 아닙니다.');
+  const numbers=noteNumbers(study.numbers);
+  if(numbers) add(el,'small',numbers);
+  const more=add(el,'details');
+  add(more,'summary','자세히 보기');
+  more.ontoggle=()=>{ more.ontoggle=null; fill(add,more,study); };
+  return {el,more};
 }
 
 // Studies with both a yearly return and a deepest fall. `to` is what was left after a harder check.
@@ -191,7 +221,7 @@ export function renderRecord(ui,box,studies) {
       const item=add(now,'details');
       add(item,'summary',study.question);
       add(item,'small',study.topic+' · '+short(study.date)+' 시작 · '+study.id+' · 아직 결론이 없습니다.');
-      item.ontoggle=()=>{ item.ontoggle=null; fill(item,study); };
+      item.ontoggle=()=>{ item.ontoggle=null; fill(add,item,study); };
     }
   }
 
@@ -221,34 +251,6 @@ export function renderRecord(ui,box,studies) {
   const matches=({topic,verdict,words})=>done.filter(study=>(!topic || study.topic===topic) && (!verdict || study.verdict===verdict) &&
     words.toLowerCase().split(/\s+/).every(word=>[study.id,study.topic,verdictName(study.verdict),study.question,study.conclusion].join(' ').toLowerCase().includes(word)));
 
-  // Read only when somebody opens a study.
-  async function fill(item,study) {
-    const wait=add(item,'p','읽고 있습니다.');
-    try {
-      const {details}=await import('./research-details.mjs');
-      wait.remove();
-      if(details[study.id]) studyDetail(add,item,study,details[study.id]);
-      else add(item,'p','자세한 기록이 없습니다.');
-    } catch {
-      wait.className='mi-warning';
-      wait.textContent='자세한 내용을 읽지 못했습니다. 화면을 새로 고쳐 주십시오.';
-    }
-  }
-  function card(study) {
-    const el=add(list,'article'), head=add(el,'div',null,'note-head');
-    el.setAttribute('data-verdict',study.verdict);
-    add(head,'b',verdictName(study.verdict),'note-badge');
-    add(head,'small',study.topic+' · '+short(study.date)+' · '+study.id);
-    add(el,'h3',study.question);
-    add(el,'p',study.conclusion);
-    if(study.verdict==='방법 확정') add(el,'small','실행 방법, 위험, 시험 방법 가운데 하나를 잰 연구입니다. 이익을 내는 방법이 아닙니다.');
-    const numbers=noteNumbers(study.numbers);
-    if(numbers) add(el,'small',numbers);
-    const more=add(el,'details');
-    add(more,'summary','자세히 보기');
-    more.ontoggle=()=>{ more.ontoggle=null; fill(more,study); };
-    return {el,more};
-  }
   function refresh() {
     const rows=matches(pick);
     for(const [name,el] of topicButtons) el.setAttribute('aria-pressed',String(name===pick.topic));
@@ -260,7 +262,7 @@ export function renderRecord(ui,box,studies) {
     }
     found.textContent=rows.length?rows.length+'건을 찾았습니다.':'맞는 연구가 없습니다. 낱말이나 주제를 바꿔 보십시오.';
     list.replaceChildren();
-    const cards=new Map(rows.slice(0,pick.limit).map(study=>[study.id,card(study)]));
+    const cards=new Map(rows.slice(0,pick.limit).map(study=>[study.id,studyCard(add,list,study)]));
     if(rows.length>pick.limit) button(list,'나머지 '+(rows.length-pick.limit)+'건 보기',()=>{ pick.limit=Infinity; refresh(); });
     return cards;
   }
