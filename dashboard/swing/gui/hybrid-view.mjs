@@ -70,6 +70,9 @@ export function renderHybrid(ui,ticker,{rows=studies,read=readDetails}={}) {
   add(said,'small',text.design.state,'rp-chip').setAttribute('data-state',text.design.state);
   const lines=add(said,'ol',null,'hy-list');
   for(const line of text.design.lines) add(lines,'li',line);
+  add(said,'h4',text.labels.result);
+  const results=add(said,'ul',null,'hy-list');
+  for(const line of text.design.result) add(results,'li',line);
   picture(add,add(plan,'div',null,'hy-picture'));
 
   const scores=panel(text.titles.scores), waiting=add(scores,'p',text.messages.reading);
