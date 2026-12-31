@@ -60,6 +60,13 @@
 - 사설 프록시의 허용 주소에 `/gui/exam-view.mjs`와 `/gui/exam-data.mjs`가 있어야 합니다. 빠지면 이 화면만 열리지 않습니다.
 - 화면 검사는 `node --test tests/gui-policy-exams.test.mjs`입니다.
 
+### H1 하이브리드 전략 · 2026-12-31
+
+- 주소는 `/#/hybrid`이고 연구 화면 맨 위의 'H1 하이브리드 전략'에서 들어갑니다. 메뉴에서는 연구가 켜집니다. 저장된 글과 숫자만 보여 주며 조회 API를 읽지 않습니다.
+- 화면은 `/gui/hybrid-view.mjs`, 글은 `/gui/hybrid-text.mjs`, 모양은 `/gui/report.css`의 `hy-` 부분입니다. 시험 숫자는 적지 않고 `/gui/research-notes.mjs`와 `/gui/research-details.mjs`에서 연구 번호와 줄 이름으로 찾습니다. 연구 기록의 줄 이름을 바꾸면 `hybrid-text.mjs`의 이름도 바꿉니다.
+- 사설 프록시의 허용 주소에 `/gui/hybrid-view.mjs`와 `/gui/hybrid-text.mjs`가 있어야 합니다. 빠지면 이 화면만 열리지 않습니다.
+- 글을 고칠 때는 `hybrid-text.mjs`의 기준일(`asOf`)을 함께 고칩니다. 화면 검사는 `node --test tests/gui-hybrid.test.mjs`입니다.
+
 ## 화면 회귀 검사
 
 - `python3 tools/verify_gui_bookmarks.py`는 격리된 SQLite와 임시 포트에서 모바일 터치·PC 클릭, 과거 주소·저장 실행·V3 보고서, 예전 탭 주소의 이동과 GET 전용 통신을 확인합니다. 공유 Stage 검증과 분리합니다.

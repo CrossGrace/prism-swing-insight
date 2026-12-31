@@ -242,3 +242,33 @@
   .result-table.ex-facts td::before { content:none; }
 }
 /* === Page of the exam scores: end === */
+
+/* === Page of the H1 hybrid strategy (hybrid-view.mjs): start === */
+.hy-parts { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr)); gap:12px; }
+.hy-parts article { padding:14px 16px; border:1px solid var(--line); border-radius:14px; }
+.hy-parts h3 { margin:0; font-size:17px; }
+.hy-parts h4 { margin:10px 0 2px; font-size:13px; color:var(--sub); }
+.hy-parts p { margin:4px 0; }
+.rp-chip[data-state='실전용'] { background:var(--green-soft); color:var(--green); }
+.rp-chip:is([data-state='다시 연구 중'],[data-state='기록 중'],[data-state^='시험 중']) { background:var(--blue-soft); color:var(--blue); }
+.rp-chip[data-state='알림만'] { background:var(--amber-soft); color:var(--amber); }
+.hy-plan { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px 32px; align-items:center; }
+.hy-plan h3 { margin:0 0 8px; font-size:17px; }
+.hy-plan .rp-chip { display:inline-block; }
+.hy-list { margin:10px 0; padding-left:20px; }
+.hy-list li { padding:3px 0; line-height:1.6; }
+.hy-picture { max-width:420px; }
+.hy-picture svg text { font-size:13.5px; fill:var(--sub); }
+.hy-picture svg .hy-strong { fill:var(--ink); font-weight:650; }
+.hy-band { fill:var(--green-soft); }
+.hy-first { stroke:var(--ink); stroke-width:2; }
+.hy-fine { stroke:var(--green); stroke-width:1; }
+.hy-big { stroke:var(--ink); stroke-width:4; }
+:is(.hy-buy,.hy-sell,.hy-handover) { fill:none; stroke-width:1.6; }
+.hy-buy { stroke:var(--green); }
+.hy-sell { stroke:var(--amber); }
+.hy-handover { stroke:var(--ink); stroke-width:2.5; }
+.result-table .hy-missing { grid-column:1 / -1; color:var(--quiet); font-weight:450; }
+.result-table .hy-missing::before { content:none; }
+@media(max-width:760px) { .hy-plan { grid-template-columns:minmax(0,1fr); } }
+/* === Page of the H1 hybrid strategy: end === */

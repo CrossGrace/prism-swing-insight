@@ -282,7 +282,7 @@ test('the address opens the page under 연구, and the 연구 page leads to it',
   const go=async hash=>{ location.hash=hash; change(); await settle(); };
   await go(nodes['#content'].querySelector('a').href);
   assert.equal(nodes.h1.textContent,'연구');
-  const link=nodes['#content'].all().find(el=>el.className==='report-link');
+  const link=nodes['#content'].all().find(el=>el.className==='report-link' && el.href==='#/policy-exams');
   assert.match(link.textContent,/^모의고사 성적표\s+방식마다 과거 시험의 성적과 지금 모의투자의 성적을 한 화면에서 봅니다\.$/);
   await go(link.href);
   opened();

@@ -61,7 +61,7 @@ test('the address opens the report under 연구, and the 연구 page leads to it
   const go=async hash=>{ location.hash=hash; change(); await settle(); };
   await go(nodes['#content'].all().find(el=>el.tag==='a').href);
   assert.equal(nodes.h1.textContent,'연구');
-  assert.deepEqual(links().map(el=>el.href),['#/policy-exams','#/policy-report']);
+  assert.deepEqual(links().map(el=>el.href),['#/hybrid','#/policy-exams','#/policy-report']);
   await go(link().href);
   assert.equal(nodes.h1.textContent,'정책 비교 리포트');
   assert.equal(styles.length,1);
