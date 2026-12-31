@@ -250,10 +250,11 @@
 .hy-parts h4 { margin:10px 0 2px; font-size:13px; color:var(--sub); }
 .hy-parts p { margin:4px 0; }
 .rp-chip[data-state='실전용'] { background:var(--green-soft); color:var(--green); }
-.rp-chip:is([data-state='다시 연구 중'],[data-state='기록 중'],[data-state^='시험 중']) { background:var(--blue-soft); color:var(--blue); }
+.rp-chip[data-state='기록 중'] { background:var(--blue-soft); color:var(--blue); }
 .rp-chip[data-state='알림만'] { background:var(--amber-soft); color:var(--amber); }
 .hy-plan { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px 32px; align-items:center; }
 .hy-plan h3 { margin:0 0 8px; font-size:17px; }
+.hy-plan h4 { margin:14px 0 0; font-size:13px; color:var(--sub); }
 .hy-plan .rp-chip { display:inline-block; }
 .hy-list { margin:10px 0; padding-left:20px; }
 .hy-list li { padding:3px 0; line-height:1.6; }

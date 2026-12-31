@@ -6,6 +6,7 @@ import * as text from '../dashboard/swing/gui/hybrid-text.mjs';
 import {renderHybrid} from '../dashboard/swing/gui/hybrid-view.mjs';
 import {studies} from '../dashboard/swing/gui/research-notes.mjs';
 import {details} from '../dashboard/swing/gui/research-details.mjs';
+import {verdictName} from '../dashboard/swing/gui/research-record.mjs';
 
 const read=name=>readFileSync(new URL('../dashboard/swing/gui/'+name,import.meta.url),'utf8');
 async function draw(t,options) {
@@ -24,9 +25,9 @@ test('the conclusion comes first, then the four parts with state, answer and nex
   assert.deepEqual(all().filter(el=>el.tag==='h2').slice(1).map(el=>el.textContent),Object.values(text.titles));
   const cards=all().find(el=>el.className==='hy-parts').children;
   assert.deepEqual(cards.map(card=>card.querySelector('h3').textContent),['매크로 스윙','마이크로 스윙','모멘텀 진입','블랙스완 스위치']);
-  assert.deepEqual(cards.map(card=>card.querySelector('small').textContent),['실전용','다시 연구 중','기록 중','알림만']);
+  assert.deepEqual(cards.map(card=>card.querySelector('small').textContent),['실전용','쓰지 않음','기록 중','알림만']);
   text.parts.forEach((part,i)=>{ for(const words of [part.what,part.answer,part.next]) assert.ok(cards[i].textContent.includes(words)); });
-  for(const words of [...text.design.lines,...text.useful,...text.steps,...text.decisions,text.design.state]) assert.ok(shown.includes(words),words);
+  for(const words of [...text.design.lines,...text.design.result,...text.useful,...text.steps,...text.decisions,text.design.state]) assert.ok(shown.includes(words),words);
   assert.deepEqual(asked,[]);
   view.disconnect();
 });
@@ -42,28 +43,28 @@ test('the picture has a name in Korean and no price',async t=>{
 test('every number of the tables is the value of the research record',async t=>{
   const {lines,tables}=await draw(t), number=n=>n.toLocaleString('ko-KR',{maximumFractionDigits:2}), signed=n=>(n>0?'+':'')+number(n)+'%';
   const drawn=lines();
-  assert.equal(drawn.length,3);
+  assert.equal(drawn.length,5);
   text.groups.forEach((group,at)=>{
     assert.equal(drawn[at].length,group.rows.length);
     group.rows.forEach(([id,name,baseline],i)=>{
       const row=details[id].rows.find(each=>each.name===name), study=studies.find(each=>each.id===id), [head,...cells]=drawn[at][i];
       assert.ok(row,id+' '+name);
       assert.ok(head.includes(name) && head.includes(id));
-      assert.deepEqual(cells,[number(row.winPct)+'% · '+number(row.trades)+(row.unit?'개':'건'),signed(row.avgWinPct),signed(row.avgLossPct),number(row.payoff),baseline?'비교 기준':study.verdict]);
+      assert.deepEqual(cells,[number(row.winPct)+'% · '+number(row.trades)+(row.unit?'개':'건'),signed(row.avgWinPct),signed(row.avgLossPct),number(row.payoff),baseline?'비교 기준':verdictName(study.verdict)]);
       // The page and its text never repeat a result by hand.
       for(const value of [row.winPct,row.avgWinPct,row.avgLossPct,row.payoff]) if(!Number.isInteger(value))
         for(const file of ['hybrid-view.mjs','hybrid-text.mjs']) assert.ok(!read(file).includes(String(Math.abs(value))),file+' '+value);
     });
   });
   // Yearly accounts are not called trades.
-  assert.deepEqual(tables().map(table=>table.all().filter(el=>el.tag==='th')[1].textContent),['승률 · 건수','승률 · 건수','이익 난 해 · 계좌']);
+  assert.deepEqual(tables().map(table=>table.all().filter(el=>el.tag==='th')[1].textContent),['승률 · 건수','이익 난 해 · 계좌','승률 · 건수','이익 난 해 · 계좌','이익 난 해 · 계좌']);
 });
 
 test('a study or a row that is gone leaves its own line and nothing else breaks',async t=>{
   const gone='기록을 찾지 못했습니다.', {'N1230-7':_,...rest}=details;
   const changed={...rest,'N1230-6':{...details['N1230-6'],rows:details['N1230-6'].rows.slice(2)}};
   let p=await draw(t,{rows:studies.filter(study=>study.id!=='N1230-4'),read:async()=>changed});
-  assert.deepEqual(p.lines().map(rows=>rows.map(cells=>cells[1]===gone)),[[true,false,false,false,false],[true,true],[true,true,false,false,false]]);
+  assert.deepEqual(p.lines().map(rows=>rows.map(cells=>cells[1]===gone)),[[true,false,false,false,false,false],[false,false,false],[true,true],[true,true,false,false,false],[false,false,false,false,false,false]]);
   assert.ok(p.content.textContent.includes('N1230-4 · '+gone));
   p=await draw(t,{rows:[],read:async()=>({})});
   assert.ok(p.lines().flat().every(cells=>cells.length===2 && cells[1]===gone));
@@ -75,7 +76,7 @@ test('a study or a row that is gone leaves its own line and nothing else breaks'
 
 test('the evidence uses the cards of the research page and opens the full record',async t=>{
   const {all}=await draw(t), cards=all().find(el=>el.className==='note-list').children;
-  assert.deepEqual(cards.map(card=>card.textContent.match(/N1230-\d+/)[0]),['N1230-1','N1230-2','N1230-3','N1230-4','N1230-6','N1230-7','N1230-8','N1230-9']);
+  assert.deepEqual(cards.map(card=>card.textContent.match(/N123[01]-\d+/)[0]),['N1230-1','N1230-2','N1230-3','N1230-4','N1230-6','N1230-7','N1230-8','N1230-9','N1231-1','N1231-2','N1231-3','N1231-4','N1231-5']);
   cards.forEach((card,i)=>{ const study=studies.find(row=>row.id===text.evidence[i]); assert.ok(card.textContent.includes(study.question) && card.textContent.includes(study.conclusion)); });
   const more=cards[4].querySelector('details');
   more.ontoggle();
