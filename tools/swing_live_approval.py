@@ -154,7 +154,7 @@ def standing(cfg, now):
 def way_name(policy, ticker, core=0):
     """What the user reads. Commands, phrases and files keep the name of the policy. H1 has its own in commands and phrases."""
     if core:
-        return 'H1'
+        return 'H1K20'
     from tools import swing_live_r10
     return swing_live_r10.name(ticker) if policy == R10 else policy.upper()
 
@@ -203,7 +203,7 @@ def approve(cfg, account, clock, again, ask=input, share=100, *, frozen, starts,
     """
     interactive()
     require(cfg.policy in STANDING)
-    phrase = f'{cfg.ticker} {"H1" if core else cfg.policy.upper()} ' + ('' if share == 100 else f'{share}% ') + '상시 ' + ('재승인' if again else '승인')
+    phrase = f'{cfg.ticker} {"H1K20" if core else cfg.policy.upper()} ' + ('' if share == 100 else f'{share}% ') + '상시 ' + ('재승인' if again else '승인')
     print('상시 승인은 해제할 때까지 매 거래일 적용됩니다. 계좌·정책·운용금 규칙 변경 시 다시 승인해야 합니다.')
     print(f'매일 미수 없는 주문 가능 현금과 모든 실전 종목의 보유분 평가액을 더한 돈의 {share}%로 이 종목의 기준 금액을 새로 정합니다. '
           '현금이 모자라면 그만큼 줄어듭니다.' if several else

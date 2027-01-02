@@ -902,7 +902,7 @@ test('R10F and H1K20 stand before R8, and the kept part is in the chart but in n
   assert.deepEqual(lab.map(r=>r.id),['R10F','H1K20','R8F']);
   assert.deepEqual([lab[1].hold.buys,lab[1].lookback.held.weight,lab[1].lookback.kept.price,lab[1].forward.held,'kept' in lab[0].lookback],[h1.rules.buys['005850'],10,1000,null,false]);
   const p=await open(t,'paper',{'symbol-chart':{...answer,lab}});
-  p.button('H1 20% 늘 보유 -2.00%').onclick();
+  p.button('H1K20 -2.00%').onclick();
   assert.match(p.text(),/끝난 거래 없음.*나눠 사고파는 몫은 지금 들고 있지 않습니다\..*처음 돈의 20%는 늘 들고 있습니다 · 산 가격 1,000원 · 지금 손익 -10\.72% · 1거래일째.*나눠 사고판 거래는 아직 없습니다/s);
   p.button('지난 기간 모의').onclick();
   assert.match(p.text(),/처음 돈의 20%는 첫날 사서 늘 들고 있고, 나머지로 나눠 사고팝니다\..*나머지 돈의 10·11·12·14·16·18·19%\).*마감 직전\(보통 15:15부터\)/s);

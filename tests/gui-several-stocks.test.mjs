@@ -112,7 +112,7 @@ test('under an approved R10 the common limit names the shares that stay, also be
   waiting(SL,{policy:'r10'});
   const live=await load(), p=open(live);
   assert.equal(live.total.keeps,true);
-  assert.match(p.card().textContent,/A1 공격형, R10, H1으로 산 주식은 그대로 두고/);
+  assert.match(p.card().textContent,/A1 공격형, R10, H1K20으로 산 주식은 그대로 두고/);
   waiting(SL);
   assert.equal((await load()).total.keeps,undefined);
 });

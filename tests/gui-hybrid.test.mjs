@@ -21,7 +21,7 @@ async function draw(t,options) {
 
 test('the conclusion comes first, then the four parts with state, answer and next step',async t=>{
   const {content,all,asked,view}=await draw(t), shown=content.textContent;
-  assert.match(content.children[0].textContent,/2027년 1월 2일 기준\s+실전에서 쓸 수 있는 것은 매크로 스윙\(R10\)과, 거기에 돈의 20%를 늘 드는 몫을 더한 H1입니다\. 지금 어느 쪽으로 승인하셨는지는 현황에 나옵니다\..*어느 것도 주문에 연결하지 않았습니다\./s);
+  assert.match(content.children[0].textContent,/2027년 1월 2일 기준\s+실전에서 쓸 수 있는 것은 매크로 스윙\(R10\)과, 거기에 돈의 20%를 늘 드는 몫을 더한 H1K20입니다\. 지금 어느 쪽으로 승인하셨는지는 현황에 나옵니다\..*어느 것도 주문에 연결하지 않았습니다\./s);
   assert.deepEqual(all().filter(el=>el.tag==='h2').slice(1).map(el=>el.textContent),Object.values(text.titles));
   const cards=all().find(el=>el.className==='hy-parts').children;
   assert.deepEqual(cards.map(card=>card.querySelector('h3').textContent),['매크로 스윙','마이크로 스윙','모멘텀 진입','블랙스완 스위치']);
@@ -29,7 +29,7 @@ test('the conclusion comes first, then the four parts with state, answer and nex
   text.parts.forEach((part,i)=>{ for(const words of [part.what,part.answer,part.next]) assert.ok(cards[i].textContent.includes(words)); });
   for(const words of [...text.design.lines,...text.design.result,...text.useful,...text.steps,...text.decisions,text.design.state]) assert.ok(shown.includes(words),words);
   // Nothing changes before the user's own approval, and nobody calls the kept part the better way.
-  assert.match(shown,/승인을 직접 입력하셔야 실전에 씁니다\. 그 전에는 R10 그대로입니다\.\s*같은 방식의 모의투자\(H1K20\)를 늘 드는 몫만 없는 모의투자\(R10F\)와 견줍니다\. 더 낫다고 확인된 방법이 아닙니다\./);
+  assert.match(shown,/승인을 직접 입력하셔야 실전에 씁니다\. 그 전에는 R10 그대로입니다\.\s*같은 이름의 모의투자를 늘 드는 몫만 없는 모의투자\(R10F\)와 견줍니다\. 더 낫다고 확인된 방법이 아닙니다\./);
   assert.deepEqual(asked,[]);
   view.disconnect();
 });

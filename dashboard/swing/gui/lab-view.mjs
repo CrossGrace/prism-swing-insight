@@ -14,7 +14,7 @@ const blocked={NO_RANGE:'최근 변동폭을 계산할 자료가 모자라 첫 �
 const names={R5:'AI 간격',R5F:'계산식 간격','R5F-MA200':'계산식 간격 · 200일 평균 위에서만','R5F-5':'계산식 간격 · 다섯 번만',
   R6F:'R6 · 계산식 간격',R6A:'R6 · AI 간격',
   R7F:'R7 · 계산식 간격','R7F-MA200':'R7 · 계산식 간격 · 200일 평균 위에서만',R7A:'R7 · AI 간격',
-  R10F:'R10에 가까운 모의 · 손절 없이 나눠 사고팔기',H1K20:'H1 · 20%는 늘 들고 나머지로 나눠 사고팔기',
+  R10F:'R10에 가까운 모의 · 손절 없이 나눠 사고팔기',H1K20:'R10F와 같고, 20%는 늘 들고 나머지로 나눠 사고팔기',
   R8F:'R8 · 손절 없이 나눠 사고팔기','R8F-LS':'R8 · 손절 없이 나눠 사고팔기','R8F-3X':'R8 길게 · 손절 없이 크게 오를 때까지'};
 // A registered note never changes. These opened with who traded and what was undecided on 25 December.
 const DATED=/^(?:지금 실전에 쓰는 정책입니다|(?:R6|강화한 분할매수) 후보이며 아직 정하지 않았습니다)\. /;

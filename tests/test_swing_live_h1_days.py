@@ -88,7 +88,7 @@ def test_the_first_day(account):
     assert p['core'] == dict(qty=CORE, paid=CORE*ASK, entry=ex.day) and p['stage'] == 0 and h1.traded(p) is None
     assert len(core(ex)) == 1 and resting(ex) == [(1, FIRST)] and ex.levels(ex.s)['target'] is None
     status = control(ex.folder/'status.json')
-    assert status['core'] == dict(qty=CORE, price=ASK, entry=ex.day, rest=8_000_000) and status['way'] == 'H1' and 'turn' not in status and status['firstBuy']
+    assert status['core'] == dict(qty=CORE, price=ASK, entry=ex.day, rest=8_000_000) and status['way'] == 'H1K20' and 'turn' not in status and status['firstBuy']
     assert status['position']['stage'] == 0 and status['position']['a1']['places'] == []
     account.market.tick(ex, TOUCH)
     p, mine = sound(account, ex), h1.traded(ex.s.position)
@@ -380,7 +380,7 @@ def stocks(world, pair):  # noqa: F811
     def approve(ticker, share):
         cfg = world.cfg(ticker, policy='r10')
         live.confirm(cfg, live_broker(ticker), 'r10', clock=world.clock, calendar=world.calendar, action='approve', share=share, core=20,
-                     others=[c for c in world.stocks() if c.ticker != ticker], ask=lambda _: f'{ticker} H1 {share}% 상시 승인')
+                     others=[c for c in world.stocks() if c.ticker != ticker], ask=lambda _: f'{ticker} H1K20 {share}% 상시 승인')
     live_broker = kis.KisBroker
     world.h1 = approve
     return world
@@ -429,7 +429,7 @@ def test_the_total_limit_sells_nothing_and_a_new_approval_goes_on(account):
     kept, stage = ex.s.position['core'], ex.s.position['stage']
     account.market.now = datetime.fromisoformat(session(4)+'T08:20:00+09:00')
     account.market.quote(100000)
-    account.confirm('h1', 'approve', '010060 H1 상시 재승인')
+    account.confirm('h1', 'approve', '010060 H1K20 상시 재승인')
     ex = morning(account, session(4), 100000)
     orders = placed(account, ex, 100000)
     assert not ex.s.hits and orders == due(ex) and orders[0][0] == stage+1 and sound(account, ex)['core'] == kept and not core(ex)
@@ -531,7 +531,7 @@ def test_the_name_stays_after_the_approval_ended(account):
     for n in (2, 3):
         ex = morning(account, session(n), prepare=False)
         status = control(ex.folder/'status.json')
-        assert status['way'] == 'H1' and status['core']['qty'] == CORE and not buys(ex)
+        assert status['way'] == 'H1K20' and status['core']['qty'] == CORE and not buys(ex)
         account.close(ex, 182600)
     ex = morning(account, session(4), approve='r10')
     assert 'way' not in control(ex.folder/'status.json')
@@ -661,7 +661,7 @@ def test_h1_on_shares_of_r10_and_back(account, monkeypatch, capsys):
     ex = morning(account, session(5), 182600, approve='h1')
     assert '기본 보유 11주가 이미 있습니다. 그대로 들고 가고 새로 더 사지 않습니다.' in capsys.readouterr().out
     run_to(account, ex, '09:10:00', '09:20:00', price=182600)
-    assert ex.s.session['way'] == 'H1' and 'coreCash' not in ex.s.session and not core(ex) and resting(ex) == [(1, FIRST)]
+    assert ex.s.session['way'] == 'H1K20' and 'coreCash' not in ex.s.session and not core(ex) and resting(ex) == [(1, FIRST)]
     assert sound(account, ex)['core'] == kept
 
 

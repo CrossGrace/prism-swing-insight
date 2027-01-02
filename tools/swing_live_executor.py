@@ -925,7 +925,7 @@ class Executor:
                         **(dict(placesCash=places) if places is not None and swing_live_a1.holds(p) else {}),
                         **(dict(coreCash=core) if core else {}),
                         # Once the approval has ended, the shares of H1 keep its name. An approval of R10 takes it away.
-                        **(dict(way='H1') if (arm.get('core') if arm else old.session and old.session.get('way') and p and p.get('core')) else {}),
+                        **(dict(way='H1K20') if (arm.get('core') if arm else old.session and old.session.get('way') and p and p.get('core')) else {}),
                         **(dict(guessedClose=True) if guessed and swing_live_a1.holds(p) else {}),
                         **(dict(lines=self.lines(now, prior)) if swing_live_r10.way(p, self.policy) is swing_live_r10 else {}),
                         **(dict(aboveAverage=self.above_average(now)) if self.policy == R6 else {}),
@@ -1779,7 +1779,7 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
     book = book_of(LIVE, policy)
     last = policy != R10 and previous(cfg.root, day, book_of(LIVE, R10), clock)
     if last and (last.state.position or {}).get('core'):
-        raise SystemExit('프로그램이 팔지 않는 기본 보유 주식이 있어 R10과 H1만 승인할 수 있습니다. 다른 방식은 기본 보유를 지키지 못합니다. '
+        raise SystemExit('프로그램이 팔지 않는 기본 보유 주식이 있어 R10과 H1K20만 승인할 수 있습니다. 다른 방식은 기본 보유를 지키지 못합니다. '
                          '다른 방식을 쓰시려면 기본 보유를 증권사 앱에서 직접 파신 뒤 기록을 맞추고(manual, acknowledge) 다시 승인해 주십시오.')
     tested = policy == R4 and action != 'prepare' and finished_trial(cfg.root/day, clock)
     path = cfg.root/day/(AFTER_TRIAL if tested else 'arm.json')
@@ -1891,7 +1891,7 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
     # For H1: the money of the core, and the amount whose parts R10 buys.
     own = swing_live_h1.core_cash(dict(capitalCap=cap, core=core), cash) if core and not there else 0
     rest = cash-own if core or there else cap
-    print('방식 '+('H1 (기본 보유 20%를 사서 들고 있고, 나머지는 '+swing_live_r10.name(cfg.ticker)+'과 같음. 손절 없음)' if core else {R4: 'R4 분할 매수', R5: 'R5 매일 아침 AI가 정하는 분할 매수',
+    print('방식 '+('H1K20 (기본 보유 20%를 사서 들고 있고, 나머지는 '+swing_live_r10.name(cfg.ticker)+'과 같음. 손절 없음)' if core else {R4: 'R4 분할 매수', R5: 'R5 매일 아침 AI가 정하는 분할 매수',
                     R6: 'R6 매일 아침 AI가 정하는 다섯 번 분할 매수',
                     R7: 'R7 매일 아침 AI가 정하는 다섯 번 분할 매수(처음에 많이)',
                     A1: 'A1 공격형 (첫 매수 절반, 나머지는 아래 정한 자리에서. 손절 없음)',
@@ -2186,7 +2186,7 @@ def main(argv=None):
         p.add_argument('--symbol', type=symbol, default=h.OCI, help='종목 번호나 이름입니다. 기본은 OCI홀딩스입니다.')
     allow.add_argument('--policy', choices=LADDERS, default=R4)
     allow.add_argument('--share', type=int, default=100, metavar='N', help='계좌의 몇 %%만 쓸지 정합니다. 10~100, 5 단위입니다.')
-    allow.add_argument('--core', type=int, default=0, metavar='N', help='H1: 이 종목 몫의 몇 %%를 사서 늘 들고 있을지입니다. r10에서만 쓰며 20만 됩니다.')
+    allow.add_argument('--core', type=int, default=0, metavar='N', help='H1K20: 이 종목 몫의 몇 %%를 사서 늘 들고 있을지입니다. r10에서만 쓰며 20만 됩니다.')
     for p in (run, arm, allow, sub.add_parser('prepare')):
         p.add_argument('--emergency-stop-pct', type=float)
         p.add_argument('--no-buy-dates', default=','.join(Config.no_buy_dates))

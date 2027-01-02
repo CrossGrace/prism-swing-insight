@@ -435,7 +435,7 @@ function beforeStart(job,now,opens) {
 // next: null when nothing is approved. An approval without a name is an old one, and the run that followed it names it. sure: every past day could be read, so a policy that is not in ran never ran. The whole answer is null when nobody can tell.
 export function livePolicy(run) {
   const now=Date.parse(run?.now), c=run?.evidence?.consent, s=run?.status, name=(id,h1)=>livePolicies.includes(id)?wayName(id,run.ticker,h1):null;
-  const real=s?.state==='ok' && !s.synthetic && (s.mode==='LIVE' || s.mode==='HALTED' && !s.practiceHalt && !s.halt?.reason?.startsWith('[연습]'))?name(s.policy,s.way==='H1'):null;
+  const real=s?.state==='ok' && !s.synthetic && (s.mode==='LIVE' || s.mode==='HALTED' && !s.practiceHalt && !s.halt?.reason?.startsWith('[연습]'))?name(s.policy,s.way==='H1K20'):null;
   const revoked=c?.state==='ok' && c.event==='INVALIDATED', next=revoked?null:(c?.state==='ok' && name(c.policy,c.core))||name(run?.next,run?.nextWay)||(s?.date===run?.today || c?.state==='ok' && Date.parse(c.at)<=Date.parse(s?.at)?real:null);
   if(!Number.isFinite(now) || !revoked && !next) return null;
   return {next,sure:Array.isArray(run.ran),ran:[...new Set([...(run.ran??[]).map(id=>name(id)),real])].filter(Boolean),startsToday:beforeStart('executor',now,hoursOf(run,run.today).open) && tradingDay(run,kstTime(now).day)};
@@ -453,8 +453,8 @@ const orderStates={INTENT:'전송 결과 확인 중',CANCELLING:'취소 확인 �
 // The ways that may trade real money, and those that trade the plan of the morning session: MORNING in tools/swing_live_a1.py.
 export const livePolicies=['r4','r5','r6','r7','a1','r10'], morningPolicies=livePolicies.slice(1);
 // OCI trades R10 with a larger first buy: OWN in tools/swing_live_r10.py. Commands and records keep the name of the policy.
-// `h1`: an approval of R10 with shares that are never sold is called H1.
-export const wayName=(policy,ticker,h1=false)=>policy==='r10' && h1?'H1':policy==='r10' && ticker==='010060'?'R10O1':policy.toUpperCase();
+// `h1`: an approval of R10 with shares that are never sold is called H1K20.
+export const wayName=(policy,ticker,h1=false)=>policy==='r10' && h1?'H1K20':policy==='r10' && ticker==='010060'?'R10O1':policy.toUpperCase();
 
 // What the rules of R10 look at under H1: the record without the shares that are never sold and without their money. Any other record as it is.
 export function tradedSide(s) {
@@ -465,7 +465,7 @@ export function tradedSide(s) {
 const coreWhen='첫 거래일, 장 시작 10분 뒤에 이 종목 몫의 20%만큼 삽니다';
 // The line about the shares that H1 never sells. Null when neither the approval nor the record knows any.
 function coreText(run,s) {
-  const c=s?.core, h1=s?.way==='H1' || run?.nextWay==='H1' || run?.evidence?.consent?.core;
+  const c=s?.core, h1=s?.way==='H1K20' || run?.nextWay==='H1K20' || run?.evidence?.consent?.core;
   if(c?.qty) return {value:c.qty.toLocaleString('ko-KR')+'주',note:'산 가격 '+money(c.price)+' · 프로그램이 팔지 않습니다.'};
   if(c && c.qty===null) return {value:unknown,note:'기본 보유 기록을 읽을 수 없습니다.',tone:'warn'};
   return !h1?null:{value:'아직 없음',note:c?.off?'오늘은 가격이 상한가에 가까워 사지 않습니다. 다음 거래일에 다시 합니다.':coreWhen+'. 그 뒤로는 프로그램이 팔지 않습니다.'};
@@ -494,7 +494,7 @@ export function liveView(run,now,total=null) {
   const warnings=[], policy=older?run.next??s.policy:s?.policy;
   // The part of the account that the approval allows. One given after the close counts from the next session, not for the one shown.
   const consent=run?.evidence?.consent, part=consent?.state==='ok' && consent.policy===policy && (older || consent.event!=='STANDING')?consent.share:null;
-  const h1=older && run.next?run.nextWay==='H1':s?.way==='H1';
+  const h1=older && run.next?run.nextWay==='H1K20':s?.way==='H1K20';
   const mode={key:fresh?s.mode:'UNKNOWN',label:fresh?modes[s.mode]:unknown,kind,
     tag:{practice:'가짜 주문 · 실제 돈 아님',real:'실제 돈'+(livePolicies.includes(policy)?' · '+wayName(policy,run.ticker,h1)+(part?' '+part+'%':''):''),unknown:'실제 돈인지 '+unknown}[kind]};
   if(!s) {
@@ -687,7 +687,7 @@ export const noPlan='계획이 없으면 새로 사지 않습니다. A1이나 R1
 export const beforeFirst='첫 가격은 08:51에 정해집니다.';
 const several=total=>({2:'두',3:'세'})[total.tickers.length]+' 종목';
 function sharedLimit({complete,sum,limit,...total},label) {
-  const all=several(total), result=total.keeps?'여기에 닿으면 모든 종목을 새로 사지 않습니다. A1 공격형, R10, H1으로 산 주식은 그대로 두고, 나머지 주식은 모두 파는 주문을 냅니다.':
+  const all=several(total), result=total.keeps?'여기에 닿으면 모든 종목을 새로 사지 않습니다. A1 공격형, R10, H1K20으로 산 주식은 그대로 두고, 나머지 주식은 모두 파는 주문을 냅니다.':
     '여기에 닿으면 모든 종목의 주식을 파는 주문을 내고 멈춥니다.';
   if(!complete) return {label,ratio:null,tone:'wait',value:'확인 중',text:'한도 '+money(limit)+' · '+all+'의 합계를 확인하는 중입니다.',result};
   const used=Math.max(0,-sum), ratio=Math.min(1,used/limit);

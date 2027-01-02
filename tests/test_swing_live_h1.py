@@ -185,8 +185,8 @@ def test_the_screen(account, capsys, monkeypatch):
     monkeypatch.setattr(sys.stdout, 'isatty', lambda: True)
     morning(account, approve='h1')
     shown = capsys.readouterr().out
-    for said in ('방식 H1 (기본 보유 20%를 사서 들고 있고, 나머지는 R10O1과 같음. 손절 없음)', '장 시작 10분 뒤에', '20%만큼을 그때의 시장 가격', '절대 팔지 않습니다',
-                 '증권사 앱에서 직접', '더 깊이 잃습니다', '누적 손실 한도에 더 빨리 닿을 수', '나머지 80%는 아래의 R10 규칙대로', 'R10과 H1만 승인할 수 있습니다', '입증된 방식이 아닙니다',
+    for said in ('방식 H1K20 (기본 보유 20%를 사서 들고 있고, 나머지는 R10O1과 같음. 손절 없음)', '장 시작 10분 뒤에', '20%만큼을 그때의 시장 가격', '절대 팔지 않습니다',
+                 '증권사 앱에서 직접', '더 깊이 잃습니다', '누적 손실 한도에 더 빨리 닿을 수', '나머지 80%는 아래의 R10 규칙대로', 'R10과 H1K20만 승인할 수 있습니다', '입증된 방식이 아닙니다',
                  '30, 9, 10, 11, 12, 14, 14%이고', '손절이 없습니다.'):
         assert said in shown, said
     assert shown.index('기본 보유') < shown.index('나누어 사고파는 80%의 규칙입니다') < shown.index('손절이 없습니다. 계좌가')
@@ -199,7 +199,7 @@ def test_the_screen_names_the_money_and_the_upper_limit(account, capsys, monkeyp
     shown = capsys.readouterr().out
     assert '지금 계좌로 셈하면 약 2,000,000원이고, 실제 금액은 그날 아침에 다시 정합니다.' in shown
     assert '상한가에 가까우면(전 거래일 종가보다 29.5% 이상 오르면) 그날은 사지 않고 다음 거래일에 삽니다.' in shown
-    assert 'R4~R7로 산 주식은 모두 팝니다. H1으로 산 주식은 팔지 않고 그대로 들고 있습니다.' in shown and '기본 보유는 팔지 않고 그대로 둡니다.' not in shown
+    assert 'R4~R7로 산 주식은 모두 팝니다. H1K20으로 산 주식은 팔지 않고 그대로 들고 있습니다.' in shown and '기본 보유는 팔지 않고 그대로 둡니다.' not in shown
 
 
 def test_the_screen_of_r10_while_a_core_is_held(account, capsys, monkeypatch):
@@ -213,7 +213,7 @@ def test_the_screen_of_r10_while_a_core_is_held(account, capsys, monkeypatch):
     morning(account, session(2), approve='r10')
     shown = capsys.readouterr().out
     assert shown.index('기본 보유는 팔지 않고 그대로 둡니다. 아래는 나누어 산 주식의 규칙입니다.') < shown.index('손절이 없습니다. 계좌가')
-    assert '기본 보유가 있는 동안에는 R10과 H1만 승인하실 수 있습니다.' in shown and '나중에 다른 방식을 승인하셔도' not in shown
+    assert '기본 보유가 있는 동안에는 R10과 H1K20만 승인하실 수 있습니다.' in shown and '나중에 다른 방식을 승인하셔도' not in shown
 
 
 def test_the_names_where_the_shares_are_kept(tmp_path):
@@ -225,14 +225,14 @@ def test_the_names_where_the_shares_are_kept(tmp_path):
     def names(cfg, core):
         return approval.sold_by_limit(cfg, core).split('팝니다. ')[1].split('으로')[0]
     path.write_text(json.dumps(dict(rules=dict(policy='r10'))))
-    assert [names(oci, c) for c in (20, 0)] == ['H1과 R10', 'R10O1과 R10']
+    assert [names(oci, c) for c in (20, 0)] == ['H1K20과 R10', 'R10O1과 R10']
     path.write_text(json.dumps(dict(rules=dict(policy='r10', core=20))))
-    assert [names(oci, c) for c in (20, 0)] == ['H1', 'R10O1과 H1']
+    assert [names(oci, c) for c in (20, 0)] == ['H1K20', 'R10O1과 H1K20']
     for damaged in ('', '{', '[]', '{"rules": null}', '{"rules": {"core": "20"}}'):       # the screen still opens
         path.write_text(damaged)
-        assert names(oci, 20) == 'H1과 R10'
+        assert names(oci, 20) == 'H1K20과 R10'
     kept = dict(policy='r10')
-    assert [kept_name(kept, OCI, c) for c in (None, dict(qty=0), dict(qty=5))] == ['R10O1', 'R10O1', 'H1']
+    assert [kept_name(kept, OCI, c) for c in (None, dict(qty=0), dict(qty=5))] == ['R10O1', 'R10O1', 'H1K20']
 
 
 HELD = dict(shares(30, 90, terms=dict(policy='r10')), core=dict(qty=10, paid=900, entry='2026-12-24'), turn=dict(avg=90, entry='2026-12-24'))
@@ -269,21 +269,21 @@ def test_the_core_belongs_to_r10(args, capsys):
 # The commands
 
 def test_h1_is_approved_by_name_and_asked_again_as_h1(desk, capsys):  # noqa: F811
-    assert desk.run('approve h1 50') == 0 and desk.run('approve H1 50% 에스엘') == 0
+    assert desk.run('approve h1k20 50') == 0 and desk.run('approve H1K20 50% 에스엘') == 0
     out = capsys.readouterr().out
-    assert phrases(desk) == ['010060 H1 50% 상시 승인', '005850 H1 50% 상시 승인'] and '승인하시면 H1(계좌의 50%)로 바뀝니다.' in out
-    assert out.splitlines()[-1] == '휴대폰 현황의 “운영 기록과 승인”에 “H1 · 계좌의 50% 상시 승인 기록”이 보이면 됩니다.'
+    assert phrases(desk) == ['010060 H1K20 50% 상시 승인', '005850 H1K20 50% 상시 승인'] and '승인하시면 H1K20(계좌의 50%)로 바뀝니다.' in out
+    assert out.splitlines()[-1] == '휴대폰 현황의 “운영 기록과 승인”에 “H1K20 · 계좌의 50% 상시 승인 기록”이 보이면 됩니다.'
     for ticker in (OCI, SL):
         cfg = desk.world.cfg(ticker)
-        assert command.present(cfg, desk.world.now)[:2] == ('h1', 50) and control(cfg.root/'standing-r10.json')['rules']['core'] == 20
+        assert command.present(cfg, desk.world.now)[:2] == ('h1k20', 50) and control(cfg.root/'standing-r10.json')['rules']['core'] == 20
         assert control(cfg.root/'approval-status.json')['core'] == 20
-    assert desk.run('approve h1 50') == 0 and '이미 H1(계좌의 50%)로 승인되어 있습니다.' in capsys.readouterr().out and len(desk.asked) == 2
-    assert desk.run('status') == 0 and capsys.readouterr().out.count('H1(계좌의 50%)') == 2
+    assert desk.run('approve h1 50') == 0 and '이미 H1K20(계좌의 50%)로 승인되어 있습니다.' in capsys.readouterr().out and len(desk.asked) == 2
+    assert desk.run('status') == 0 and capsys.readouterr().out.count('H1K20(계좌의 50%)') == 2
     later(desk)
     desk.asked.clear()
     change(desk)
     code, out = renewed(desk, capsys)
-    assert code == 0 and phrases(desk) == ['010060 H1 50% 상시 승인', '005850 H1 50% 상시 승인'] and 'OCI홀딩스: H1(계좌의 50%)' in out
+    assert code == 0 and phrases(desk) == ['010060 H1K20 50% 상시 승인', '005850 H1K20 50% 상시 승인'] and 'OCI홀딩스: H1K20(계좌의 50%)' in out
     later(desk)
     assert desk.run('approve r10 50') == 0 and command.present(desk.world.cfg(OCI), desk.world.now)[:2] == ('r10', 50)
     assert 'core' not in control(desk.world.cfg(OCI).root/'standing-r10.json')['rules']
@@ -298,7 +298,7 @@ def test_another_h1_file_ends_only_h1(desk, capsys):
     assert desk.approved(OCI, SL) == [SL]
 
 
-@pytest.mark.parametrize('answer', ['010060 R10 50% 상시 승인', '010060 H1 상시 승인', '010060 h1 50% 상시 승인', '010060 H1 50% 상시 재승인', ''])
+@pytest.mark.parametrize('answer', ['010060 R10 50% 상시 승인', '010060 H1 50% 상시 승인', '010060 H1K20 상시 승인', '010060 h1k20 50% 상시 승인', '010060 H1K20 50% 상시 재승인', ''])
 def test_a_wrong_phrase_approves_nothing(desk, answer):
     desk.answers.append(answer)
     assert desk.run('approve h1 50') == 1 and not (desk.root/'standing-r10.json').exists()
@@ -326,7 +326,7 @@ def approved(world, ticker, share):
     cfg = world.cfg(ticker, policy='r10')
     world.now = moment('2026-12-23T18:01:00')
     live.confirm(cfg, kis.KisBroker(ticker), 'r10', clock=world.clock, calendar=world.calendar, action='approve', share=share, core=20,
-                 others=[c for c in world.stocks() if c.ticker != ticker], ask=lambda _: f'{ticker} H1 {share}% 상시 승인')
+                 others=[c for c in world.stocks() if c.ticker != ticker], ask=lambda _: f'{ticker} H1K20 {share}% 상시 승인')
 
 
 @pytest.mark.parametrize('name,ends', [('tools/swing_live_h1.py', f'{SL}:r10'), (MORNING_FILE, f'{SL}:r10'), (SESSION, f'{OCI}:r5 {SL}:r10')])

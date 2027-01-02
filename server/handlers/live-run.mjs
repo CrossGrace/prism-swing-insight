@@ -80,7 +80,7 @@ function position(v) {
 // tools/swing_live_h1_view.py. Before the first buy the record has the money of the day instead, and a quantity of 0.
 function sides(v) {
   const {core:c,turn:t}=v, entry=x=>day(x?.entry)?x.entry:null;
-  return {...(v.way==='H1'?{way:'H1'}:{}),...(isObject(c)?{core:{qty:count(c.qty),price:positive(c.price),entry:entry(c),money:positive(c.money),off:c.off===true,rest:positive(c.rest)}}:{}),
+  return {...(v.way==='H1K20'?{way:'H1K20'}:{}),...(isObject(c)?{core:{qty:count(c.qty),price:positive(c.price),entry:entry(c),money:positive(c.money),off:c.off===true,rest:positive(c.rest)}}:{}),
     ...(isObject(c) && isObject(t)?{turn:{qty:count(t.qty),avg:positive(t.avg),entry:entry(t)}}:{})};
 }
 
@@ -193,7 +193,7 @@ export async function liveRun(env=process.env,now=Date.now(),strict=false,saved=
     // Until the executor writes today, the display copy of the approval names the policy that it will start with.
     if(run.status.date?run.status.date!==today:run.status.state==='missing') {
       const c=saved??await consentOf(env,now,ticker);
-      if(c.state==='ok' && c.event!=='INVALIDATED' && c.policy){run.next=c.policy;if(c.core)run.nextWay='H1';}
+      if(c.state==='ok' && c.event!=='INVALIDATED' && c.policy){run.next=c.policy;if(c.core)run.nextWay='H1K20';}
     }
   }
   if(env.PRISM_FEED_ROOT) run.feed=await feedOf(env,now,ticker);
