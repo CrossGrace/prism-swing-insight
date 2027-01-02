@@ -729,12 +729,14 @@ def closing(at, closed, cfg):
     """What happened today in one stock. False while its real book may still end, None when it did not end properly."""
     from tools.swing_live_h1_view import bought as kept
     from tools.swing_live_ledger import State, apply
-    state, reason, manual, ended, cost = State(), None, False, None, 0
+    state, reason, manual, ended, cost, had, shared = State(), None, False, None, 0, 0, False
     for e in day_events(at, cfg):
         if e['type'] == 'fill' and state.orders[e['id']].side == 'sell':
             # Of H1 only the shares of R10 are sold, so their own average price tells what the sale brought.
             cost += (e['filled']-state.orders[e['id']].filled)*(traded(state.position) or state.position)['avg']
         apply(state, e)
+        had = max(had, ((state.position or {}).get('core') or {}).get('qty', 0))       # the most of today. Only a sale by hand takes from it.
+        shared = shared or bool(traded(state.position))
         if e['type'] == 'fill' and state.orders[e['id']].side == 'sell':
             reason = SOLD.get(state.orders[e['id']].reason, '기타')
         elif e['type'] == 'manual':
@@ -754,9 +756,12 @@ def closing(at, closed, cfg):
             proceeds = sum(o.amount for o in state.orders.values() if o.side == 'sell')*(1-s['fee']-s['tax'])
             gain = proceeds-cost*(1+s['fee']) if any((p or {}).get('core') for p in (s['position'], state.position)) else state.realized-s['realized']
             reason += f', {percent(gain/(proceeds-gain))}'
-        core = (state.position or {}).get('core')
-        parts.append(('나누어 산 주식을 ' if core else '')+f"{'일부' if traded(state.position) else '모두'} 팔았습니다({reason}).")
-        if core and not traded(state.position):
+        core = ((state.position or {}).get('core') or {}).get('qty', 0)
+        if shared or not had:
+            parts.append(('나누어 산 주식을 ' if had else '')+f"{'일부' if traded(state.position) else '모두'} 팔았습니다({reason}).")
+        if core < had:
+            parts.append(f"기본 보유{'도' if shared else '를'} {'일부' if core else '모두'} 파셨습니다.")
+        elif core and not traded(state.position):
             parts.append('기본 보유는 그대로 있습니다.')
     if state.qty:
         parts.append(holding(state, at, closed, cfg))
@@ -1026,7 +1031,7 @@ def executor(at, trading, cfg=None):
         from tools.swing_preflight import kept_name
         if kept.get('totalLoss'):       # told on the day it was reached. The shares can stay for months after it.
             if kept['totalLoss'] == 'TODAY':
-                found['live.limit'] = (name+'가 누적 손실 한도에 닿아 새 매수를 멈췄습니다. '+kept_name(kept, data.get('ticker'))+'으로 산 주식은 팔지 않고 들고 있습니다. '
+                found['live.limit'] = (name+'가 누적 손실 한도에 닿아 새 매수를 멈췄습니다. '+kept_name(kept, data.get('ticker'), data.get('core'))+'으로 산 주식은 팔지 않고 들고 있습니다. '
                                        '다시 사시려면 PC에서 새로 승인하십시오. 그날의 계좌 금액이 새 기준이 됩니다.')
         elif data['limits']['hit'] is not None:
             found['live.limit'] = name+'가 손실 한도에 걸렸습니다.'

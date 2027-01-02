@@ -490,6 +490,53 @@ def test_a_core_order_without_an_answer_is_not_sent_again(stocks, lost):
         assert len(mine) == 1 or mine[1].at > mine[0].at
 
 
+def test_three_refusals_of_the_core_leave_the_first_buy_alone(account, monkeypatch):
+    ex = morning(account, approve='h1')
+    submit, asked = account.broker.submit, []
+
+    def refuse(side, limit, qty):
+        asked.append(limit)
+        raise live.h.BrokerRejected('APBK0001')
+    monkeypatch.setattr(account.broker, 'submit', refuse)
+    for clock in ('09:10:00', '09:11:30', '09:13:00'):
+        account.at(ex, clock, 182600)
+    assert [o.state for o in core(ex)] == ['rejected']*3 and resting(ex) == [(1, FIRST)] and not ex.s.halt
+    ex = account.start()        # the same after a restart: no fourth one, and no block of the buys
+    for clock in ('09:14:30', '09:20:00', '10:00:00'):
+        account.at(ex, clock, 182600)
+    assert len(asked) == 3 == len(core(ex)) and resting(ex) == [(1, FIRST)]
+    assert 'BUY_REJECTED' not in control(ex.folder/'status.json')['buyBlocks']
+    account.market.tick(ex, TOUCH)
+    assert ex.s.qty == FIRST_BUY == h1.traded(ex.s.position)['qty'] and 'core' not in ex.s.position
+    account.close(ex, TOUCH)
+    monkeypatch.setattr(account.broker, 'submit', submit)
+    ex = morning(account, session(2), 182600)
+    run_to(account, ex, '09:10:00', '09:10:02', price=182600)
+    assert sound(account, ex)['core']['qty'] > 0 and h1.traded(ex.s.position)['qty'] == FIRST_BUY
+
+
+def test_three_refusals_of_the_places_rest_the_core_too(account):
+    ex = morning(account, approve='h1')
+    for n in range(3):      # of earlier ladders of this day
+        ex.ledger.log('intent', id=f'old-{n}', side=BUY, stage=1, limit=FIRST, qty=1, reason=None, plan=-1)
+        ex.ledger.log('closed', id=f'old-{n}', state='rejected', brokerCode='APBK0001')
+    run_to(account, ex, '09:10:00', '09:20:00', price=182600)
+    assert not core(ex) and 'BUY_REJECTED' in control(ex.folder/'status.json')['buyBlocks']
+
+
+def test_the_name_stays_after_the_approval_ended(account):
+    first(account)
+    account.market.now = account.market.now.replace(hour=18)
+    approval.invalidate(account.market.cfg.root, account.market.now, 'REVOKED')
+    for n in (2, 3):
+        ex = morning(account, session(n), prepare=False)
+        status = control(ex.folder/'status.json')
+        assert status['way'] == 'H1' and status['core']['qty'] == CORE and not buys(ex)
+        account.close(ex, 182600)
+    ex = morning(account, session(4), approve='r10')
+    assert 'way' not in control(ex.folder/'status.json')
+
+
 def test_an_order_left_overnight_ends_as_a_part(account):
     ex = morning(account, approve='h1')
     run_to(account, ex, '09:10:00', price=182600, askQty1=1)

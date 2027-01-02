@@ -682,13 +682,16 @@ class Executor:
             HOURS=not self.opened <= minute <= self.last, PNL_UNKNOWN=s.session['openingTotal'] is None,
             SELLING=bool(s.exit or s.open(SELL) or s.position and swing_live_r10.way(s.position).ending(s.position))).items() if on]
 
-    def rejected(self, side):
+    def rejected(self, side, core=False):
         """Whether today's rejections of this side reached the limit. Read from the ledger, so a restart keeps it.
 
         One buy that got lost on the way also ends the buys: it could still turn up. A lost sale does not count, because
         the broker did not refuse it and the holdings limit what can be sold.
+
+        Refusals of the core of H1 count apart: they end only the core of that day (`core`), not the buys of R10.
         """
-        return (sum(o.side == side and o.state == 'rejected' for o in self.s.orders.values()) >= MAX_REJECTED
+        return (sum(o.side == side and o.state == 'rejected' and (o.reason == swing_live_h1.REASON) == core
+                    for o in self.s.orders.values()) >= MAX_REJECTED
                 or side == BUY and 'NOT_LISTED' in self.s.hits)
 
     def authorized(self, side=None):
@@ -920,7 +923,9 @@ class Executor:
                         **(dict(accountBase=shared) if shared else {}),
                         **(dict(beside=beside) if beside else {}), **rebase,
                         **(dict(placesCash=places) if places is not None and swing_live_a1.holds(p) else {}),
-                        **(dict(coreCash=core) if core else {}), **(dict(way='H1') if arm and arm.get('core') else {}),
+                        **(dict(coreCash=core) if core else {}),
+                        # Once the approval has ended, the shares of H1 keep its name. An approval of R10 takes it away.
+                        **(dict(way='H1') if (arm.get('core') if arm else old.session and old.session.get('way') and p and p.get('core')) else {}),
                         **(dict(guessedClose=True) if guessed and swing_live_a1.holds(p) else {}),
                         **(dict(lines=self.lines(now, prior)) if swing_live_r10.way(p, self.policy) is swing_live_r10 else {}),
                         **(dict(aboveAverage=self.above_average(now)) if self.policy == R6 else {}),
@@ -1249,7 +1254,7 @@ class Executor:
                     self.cancel(o, now)         # the rest follows the price once the cancel is confirmed
                 return False
         need = swing_live_h1.need(s, q['ask1'])
-        if not need or now < max(self.after[BUY], self.core_after):
+        if not need or self.rejected(BUY, core=True) or now < max(self.after[BUY], self.core_after):
             return False
         power = self.power()
         self.note('funds', known=power is not None)
@@ -1919,7 +1924,7 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
     print(f'하루 손실 한도 {cap*cfg.day_loss_pct//100:,}원 (−{cfg.day_loss_pct}%): 신규 매수를 멈춥니다.')
     print(f'누적 손실 한도 {limit*cfg.total_loss_pct//100:,}원 (−{cfg.total_loss_pct}%): '
           + ('모든 실전 종목의 손익을 합쳐 셉니다. 닿으면 모든 종목의 ' if others else '')+'신규 매수를 중단하고 '
-          + (sold_by_limit(cfg) or '보유분 청산을 시도합니다.'))
+          + (sold_by_limit(cfg, core) or '보유분 청산을 시도합니다.'))
     print('비상 손절 '+(f'사용 안 함 ({way_name(policy, cfg.ticker, core)}에는 손절이 없습니다)' if policy in KEEP else f'평균 매수가 −{cfg.emergency_stop_pct}%' if cfg.emergency_stop_pct else
                     '사용 안 함 (여섯 번째 가격에 닿으면 모두 파는 규칙은 따로 있습니다)' if policy in SIXTH else '사용 안 함 (6회 매수 전에는 손절이 없습니다)'))
     if day in cfg.no_buy_dates or day in later_days(cfg.ticker):
@@ -1929,9 +1934,9 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
     if action == 'approve':
         if cfg.ticker != h.OCI and not ahead and f'{now:%H:%M}' >= SLOTS['r5'] and not has_plan(cfg.ticker, day):
             print('오늘 아침 AI 판단이 없어 다음 거래일부터 삽니다.')
-        return approve(cfg, account, clock, again, ask, share, frozen=frozen, starts=day if ahead else None,
-                       several=bool(others), **(dict(core=core, first=swing_live_h1_view.told(
-                           own, funds['price'], there and there['qty'], bool(held) and (state.position.get('r5') or {}).get('policy') != R10)) if core else {}))
+        about = swing_live_h1_view.told(own, funds['price'], there and there['qty'], bool(held) and (
+            state.position.get('r5') or {}).get('policy') != R10) if core else swing_live_h1_view.STAYS if there else ()
+        return approve(cfg, account, clock, again, ask, share, frozen=frozen, starts=day if ahead else None, several=bool(others), core=core, first=about)
     if policy == R4:
         print('현금 기준 배분의 수익성 검증 근거는 부족합니다.')
     phrase = f'{day} {cfg.ticker} {cap}'+(' 재승인' if again else '')

@@ -1168,6 +1168,14 @@ test('H1 has its own name and keeps the shares that are never sold apart from th
   const other=await load(false);
   assert.match(other.view.mode.tag,/H1/);
   assert.doesNotMatch(JSON.stringify([other.run,other.view]),/210000|210,000|195000|195,000|198,000|"core":\{|"turn"|5주|20주/);
+  // After the approval was taken back: what is still sold and what is not.
+  const both={core,turn:{qty:20,avg:195000,entry:'2026-12-20'},position:{qty:25,avg:198000,stage:2,stopPrice:null,day:4,a1:grown()},firstBuy:undefined};
+  const {run:held}=(await h1(both),await load()), todo=change=>
+    // After the close: in the session the status box already says that the shares are looked after.
+    liveView({...held,status:{...held.status,...change},evidence:{...held.evidence,consent:{...held.evidence.consent,state:'ok',event:'INVALIDATED',reason:'REVOKED'}}},Date.parse(kst('16:00:00'))).todo.text;
+  assert.match(todo({}),/나눠 산 주식은 규칙대로 팔고, 기본 보유는 그대로 들고 있습니다\.$/);
+  assert.match(todo({turn:undefined}),/ 기본 보유는 팔지 않고 그대로 들고 있습니다\.$/);
+  assert.match(todo({core:undefined,turn:undefined}),/가진 주식은 계속 관리하고 규칙대로 팝니다\.$/);
   // R10 approved again: the shares stay, the name changes.
   await save(live({policy:'r10',core,position:{qty:5,avg:210000,stage:0,stopPrice:null,day:9,a1}}));
   assert.match((await load()).view.mode.tag,/R10O1/);

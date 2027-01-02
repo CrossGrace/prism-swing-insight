@@ -9,6 +9,7 @@ from mi_service.store import digest
 from tests.test_swing_live_a1_days import close_of_yesterday, morning, session  # noqa: F401
 from tests.test_swing_live_ahead import ahead, move  # noqa: F401
 from tests.test_swing_live_command import SATURDAY, change, desk, later, owner, phrases, renewed  # noqa: F401
+from tests.test_swing_live_day_lines import END, desk as ledger_desk, session as ledger_session, shares  # noqa: F401
 from tests.test_swing_live_executor import market  # noqa: F401
 from tests.test_swing_live_first_days import days  # noqa: F401
 from tests.test_swing_live_many import OCI, SL, world  # noqa: F401
@@ -18,6 +19,8 @@ from tests.test_swing_live_r7 import remembered  # noqa: F401
 from tests.test_swing_live_offline_guard import MORNING_FILE, SESSION, holding, moment, release, synthetic_guard_source  # noqa: F401
 from tools import swing_live_kis as kis, swing_live_approval as approval, swing_live_command as command, swing_live_executor as live, swing_live_h1 as h1
 from tools.swing_live_ledger import BUY, SELL, State, apply, control
+from tools.swing_live_symbols import config
+from tools.swing_preflight import kept_name
 
 COSTS = dict(fee=.001, tax=.002, slip=.002)
 PLAN = dict(anchor=100000, r5=dict(policy='r10', levels=[2.0], parts=[30, 9, 10, 11, 12, 14, 14], amount=8_000_000))
@@ -188,6 +191,61 @@ def test_the_screen(account, capsys, monkeypatch):
         assert said in shown, said
     assert shown.index('기본 보유') < shown.index('나누어 사고파는 80%의 규칙입니다') < shown.index('손절이 없습니다. 계좌가')
     assert '기본 보유를 사지 못하고' not in shown and '한 주가 첫 매수의 몫' not in shown
+
+
+def test_the_screen_names_the_money_and_the_upper_limit(account, capsys, monkeypatch):
+    monkeypatch.setattr(sys.stdout, 'isatty', lambda: True)
+    morning(account, approve='h1')
+    shown = capsys.readouterr().out
+    assert '지금 계좌로 셈하면 약 2,000,000원이고, 실제 금액은 그날 아침에 다시 정합니다.' in shown
+    assert '상한가에 가까우면(전 거래일 종가보다 29.5% 이상 오르면) 그날은 사지 않고 다음 거래일에 삽니다.' in shown
+    assert 'R4~R7로 산 주식은 모두 팝니다. H1으로 산 주식은 팔지 않고 그대로 들고 있습니다.' in shown and '기본 보유는 팔지 않고 그대로 둡니다.' not in shown
+
+
+def test_the_screen_of_r10_while_a_core_is_held(account, capsys, monkeypatch):
+    monkeypatch.setattr(sys.stdout, 'isatty', lambda: True)
+    ex = morning(account, approve='h1')
+    for clock in ('09:10:00', '09:10:02'):
+        account.at(ex, clock, 182600)
+    assert ex.s.position['core']
+    account.close(ex, 182600)
+    capsys.readouterr()
+    morning(account, session(2), approve='r10')
+    shown = capsys.readouterr().out
+    assert shown.index('기본 보유는 팔지 않고 그대로 둡니다. 아래는 나누어 산 주식의 규칙입니다.') < shown.index('손절이 없습니다. 계좌가')
+    assert '기본 보유가 있는 동안에는 R10과 H1만 승인하실 수 있습니다.' in shown and '나중에 다른 방식을 승인하셔도' not in shown
+
+
+def test_the_names_where_the_shares_are_kept(tmp_path):
+    oci = replace(config(OCI, tmp_path/'prism-live-oci'), policy='r10')
+    sl = replace(config(SL, oci.root), policy='r10')
+    sl.root.mkdir(parents=True)
+    path = sl.root/approval.STANDING['r10']
+
+    def names(cfg, core):
+        return approval.sold_by_limit(cfg, core).split('팝니다. ')[1].split('으로')[0]
+    path.write_text(json.dumps(dict(rules=dict(policy='r10'))))
+    assert [names(oci, c) for c in (20, 0)] == ['H1과 R10', 'R10O1과 R10']
+    path.write_text(json.dumps(dict(rules=dict(policy='r10', core=20))))
+    assert [names(oci, c) for c in (20, 0)] == ['H1', 'R10O1과 H1']
+    kept = dict(policy='r10')
+    assert [kept_name(kept, OCI, c) for c in (None, dict(qty=0), dict(qty=5))] == ['R10O1', 'R10O1', 'H1']
+
+
+HELD = dict(shares(30, 90, terms=dict(policy='r10')), core=dict(qty=10, paid=900, entry='2026-12-24'), turn=dict(avg=90, entry='2026-12-24'))
+ALONE = dict(shares(10, 90, 0, terms=dict(policy='r10')), core=dict(qty=10, paid=900, entry='2026-12-24'))
+
+
+@pytest.mark.parametrize('held,left,said', [
+    (HELD, 25, '나누어 산 주식을 일부 팔았습니다(직접 매도). 보유 중입니다.'),
+    (HELD, 10, '나누어 산 주식을 모두 팔았습니다(직접 매도). 기본 보유는 그대로 있습니다. 보유 중입니다.'),
+    (HELD, 4, '나누어 산 주식을 모두 팔았습니다(직접 매도). 기본 보유도 일부 파셨습니다. 보유 중입니다.'),
+    (HELD, 0, '나누어 산 주식을 모두 팔았습니다(직접 매도). 기본 보유도 모두 파셨습니다.'),
+    (ALONE, 4, '기본 보유를 일부 파셨습니다. 보유 중입니다.'), (ALONE, 0, '기본 보유를 모두 파셨습니다.')])
+def test_the_closing_message_after_a_sale_by_hand(ledger_desk, held, left, said):
+    sold = held['qty']-left
+    ledger_desk.write(ledger_session(held), dict(type='manual', qty=left, fills=[dict(side='sell', filled=sold, amount=sold*100)]), END)
+    assert ledger_desk.look('15:45:00')[0][0] == '[마감] OCI홀딩스: '+said
 
 
 def test_the_screen_warns_of_a_dear_share(account, capsys, monkeypatch):

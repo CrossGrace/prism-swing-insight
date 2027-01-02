@@ -159,10 +159,20 @@ def way_name(policy, ticker, core=0):
     return swing_live_r10.name(ticker) if policy == R10 else policy.upper()
 
 
-def sold_by_limit(cfg):
-    """What the total loss limit does to the shares once A1 or R10 takes part, for the user. None without them: all are sold."""
+def sold_by_limit(cfg, core=0):
+    """What the total loss limit does to the shares once A1 or R10 takes part, for the user. None without them: all are sold.
+
+    `core` is that of the approval on the screen. Another stock has it in its own approval.
+    """
     root = main_root(cfg.root)
-    kept = list(dict.fromkeys(way_name(p, t) for p in KEEP for t in NAMES
+
+    def name(policy, ticker):
+        try:
+            own = core if (cfg.policy, cfg.ticker) == (policy, ticker) else core_of(control(config(ticker, root).root/STANDING[policy]))
+        except (OSError, TypeError, ValueError, KeyError):
+            own = 0         # only a name depends on it
+        return way_name(policy, ticker, own)
+    kept = list(dict.fromkeys(name(p, t) for p in KEEP for t in NAMES
                               if (cfg.policy, cfg.ticker) == (p, t) or os.path.lexists(config(t, root).root/STANDING[p])))
     if ON_TOTAL != HOLD or not kept:
         return None
@@ -185,7 +195,8 @@ def revoke(cfg, clock, ask=input):
 
 def approve(cfg, account, clock, again, ask=input, share=100, *, frozen, starts, several=False, core=0, first=()):
     """`frozen` are the daily files from when the screen was opened. `starts` is the first day of an approval given ahead.
-    `several`: other stocks trade real money too. `first` are the lines about H1, before those of R10.
+    `several`: other stocks trade real money too. `first` are the lines about H1, before those of R10,
+    or for R10 itself the two about the core that is still held.
 
     Returns the first day it counts for.
     """
@@ -261,6 +272,8 @@ def approve(cfg, account, clock, again, ask=input, share=100, *, frozen, starts,
         if core:
             print(*first, sep='\n')
             print(f'여기부터는 나누어 사고파는 {100-core}%의 규칙입니다. {way}의 글을 그대로 옮깁니다.')
+        elif first:
+            print(first[0])
         if cfg.ticker in OWN:
             print(f'{way}은 R10과 같고 첫 매수만 {parts[0]}%입니다. '+('' if core else '명령과 입력하시는 문구에는 R10이라고 적습니다.'))
         print('손절이 없습니다. 계좌가 -30%, 반 토막이 날 수 있습니다. 가격이 돌아오지 않으면 몇 달이나 몇 년을 들고 있을 수 있습니다.')
@@ -287,11 +300,13 @@ def approve(cfg, account, clock, again, ask=input, share=100, *, frozen, starts,
         print('7. 액면분할이나 권리락으로 가격 기준이 크게 바뀌거나 그런지 확인할 자료가 없으면 그 주식은 더 사지도, 스스로 팔지도 않고 알립니다. 그 뒤는 증권사 앱에서 직접 하셔야 합니다.')
         way = way_name(R10, cfg.ticker, core)
         print('다른 방식으로 산 주식은 팔지 않고 이어받아 그 방식의 규칙으로 끝냅니다. 새로 사는 것부터 '+way+' 규칙을 씁니다.')
-        if not core:
+        if first and not core:
+            print(first[1])
+        elif not core:
             print(f'{way}으로 산 주식은 나중에 다른 방식을 승인하셔도 {way} 규칙으로 들고 갑니다.')
         print('수익이 입증되지 않은 방식이며 실전에서 처음 시험합니다. 나중에 승인한 방식만 신규 매수합니다. 지금 승인하면 '+way+'이 매매합니다.')
     if several:
-        limited = sold_by_limit(cfg)
+        limited = sold_by_limit(cfg, core)
         print('누적 손실 한도는 모든 실전 종목의 손익을 합쳐서 셉니다. 닿으면 '+(
               limited+' 승인은 모두 끝납니다.' if limited else '모든 종목의 보유분을 팔고 승인이 모두 끝납니다.'))
     print('누적 한도와 비상 정지로 상시 승인이 무효가 됩니다. 해제 후에도 보유분 매도는 계속합니다.')

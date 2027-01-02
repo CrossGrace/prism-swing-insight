@@ -808,7 +808,8 @@ function todoView(run,v) {
   const c=run?.evidence?.consent, approval=c?.state==='ok' && c.event!=='INVALIDATED';
   if(v.halt) return {text:'정지 사유를 읽고 PC에서 상태를 확인하십시오.',tone:'bad'};
   // During the session the status box already says that the shares are looked after.
-  const kept=run?.status?.position?.held && !v.mode.text?.includes('가진 주식')?' 가진 주식은 계속 관리하고 규칙대로 팝니다.':'';
+  const s=run?.status, kept=!s?.position?.held || v.mode.text?.includes('가진 주식')?'':!s.core?.qty?' 가진 주식은 계속 관리하고 규칙대로 팝니다.':
+    s.turn?' 나눠 산 주식은 규칙대로 팔고, 기본 보유는 그대로 들고 있습니다.':' 기본 보유는 팔지 않고 그대로 들고 있습니다.';
   if(withdrawn(run)) return c.reason==='REVOKED'?{text:'승인을 해제하셨습니다. '+againFirst+kept,tone:'warn'}:
     {text:c.reason==='TOTAL_LOSS'?'누적 손실 한도에 닿아 승인이 풀렸습니다. '+againFirst+(run.status.position?.a1?.keeps?' 가진 주식은 팔지 않고 그대로 들고 있습니다.':''):
       c.reason==='DAYS'?'새로 사지 않는 날이 바뀌어 승인이 끝났습니다. '+againFirst+kept:'승인이 풀렸습니다. PC에서 확인하십시오.',tone:'bad'};
