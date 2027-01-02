@@ -25,10 +25,10 @@ if __name__ == '__main__' and __spec__ and os.path.lexists(__spec__.cached):
 from mi_service.dbv1.core import Fault
 from mi_service.store import KST, digest, encode, instant, require
 from tools import swing_health as h
-from tools import pointb_local, swing_live_r5, swing_live_r6, swing_live_r7, swing_live_a1, swing_live_r10
+from tools import pointb_local, swing_live_r5, swing_live_r6, swing_live_r7, swing_live_a1, swing_live_r10, swing_live_h1, swing_live_h1_view
 from tools.pointb_local import save
 from tools.swing_events import later_days
-from tools.swing_live_approval import (SHARES, STANDING, active_since, approve, interactive, invalidate, killed, private, publish_authority,
+from tools.swing_live_approval import (SHARES, STANDING, active_since, approve, core_of, interactive, invalidate, killed, private, publish_authority,
                                        revoke, rules, share_of, sold_by_limit, standing, way_name)
 from tools.swing_live_broker import VALUE_REASONS, NotSubmitted, PracticeBroker, held_back
 from tools.swing_live_ledger import (BUY, LIVE, PRACTICE, SELL, Ledger, State, Stopped, apply, books, control, exposed,
@@ -36,6 +36,7 @@ from tools.swing_live_ledger import (BUY, LIVE, PRACTICE, SELL, Ledger, State, S
 from tools.swing_live_policy import ONE_SHARE, R4, Config, engine, minutes, stored_decision
 from tools.swing_live_r6 import R5, R6, R7, SIXTH
 from tools.swing_live_a1 import KEEP, MORNING, A1, R10, book as book_of, keeps, rebased
+from tools.swing_live_h1 import CORE, traded
 from tools.swing_live_symbols import (NAMES, allotted, base_of, config, history, main_root, missing, own_days,
                                       taking_part)
 from tools.swing_services.units import SLOTS
@@ -133,7 +134,7 @@ def approval(folder, now, ticker):
             cfg = Config(root=folder.parent, ticker=ticker, policy=a['policy'], no_buy_dates=tuple(a['noBuyDates']),
                          emergency_stop_pct=pct)
             consent = standing(cfg, now)
-            require(a.get('share', 100) == share_of(consent))
+            require(a.get('share', 100) == share_of(consent) and a.get('core', 0) == core_of(consent))
             require(a['standing'] == digest(consent) and a['binding'] == consent['binding']
                     and datetime.fromisoformat(consent['at']) <= datetime.fromisoformat(a['at']))
         return a
@@ -386,6 +387,7 @@ class Executor:
         self.sellable = 0
         self.lower = None               # today's lower price limit from the broker, once a buy has asked for funds
         self.after = {BUY: now, SELL: now}
+        self.core_after = now           # H1: when the core may be tried again
         self.level_key, self.level = None, None
         self.notes = {}
         self.alert, self.notify = alert, False
@@ -660,7 +662,7 @@ class Executor:
 
         Only a plan that does not exist counts as none. One that says no, does not fit or cannot be read holds the buys back.
         """
-        if self.row is None and self.no_plan and swing_live_a1.holds(self.s.position):
+        if self.row is None and self.no_plan and swing_live_a1.holds(traded(self.s.position)):
             return swing_live_a1.warned(self.cfg, self.clock()) or self.s.session.get('key') is not None or self.s.session.get('guessedClose', False)
         return not self.valid_decision() or self.policy in MORNING and not self.row['allow']
 
@@ -680,13 +682,16 @@ class Executor:
             HOURS=not self.opened <= minute <= self.last, PNL_UNKNOWN=s.session['openingTotal'] is None,
             SELLING=bool(s.exit or s.open(SELL) or s.position and swing_live_r10.way(s.position).ending(s.position))).items() if on]
 
-    def rejected(self, side):
+    def rejected(self, side, core=False):
         """Whether today's rejections of this side reached the limit. Read from the ledger, so a restart keeps it.
 
         One buy that got lost on the way also ends the buys: it could still turn up. A lost sale does not count, because
         the broker did not refuse it and the holdings limit what can be sold.
+
+        Refusals of the core of H1 count apart: they end only the core of that day (`core`), not the buys of R10.
         """
-        return (sum(o.side == side and o.state == 'rejected' for o in self.s.orders.values()) >= MAX_REJECTED
+        return (sum(o.side == side and o.state == 'rejected' and (o.reason == swing_live_h1.REASON) == core
+                    for o in self.s.orders.values()) >= MAX_REJECTED
                 or side == BUY and 'NOT_LISTED' in self.s.hits)
 
     def authorized(self, side=None):
@@ -898,6 +903,7 @@ class Executor:
         shared = arm and arm.get('accountBase') or (None if first else old.session.get('accountBase'))
         beside = arm and arm.get('beside') if first else old.session.get('beside')
         places = arm.get('placesCash') if arm else swing_live_a1.money(old) if managing else None
+        core = swing_live_h1.core_cash(arm, cash, places) if swing_live_h1.wanted(arm, p) else 0
         if self.mode == PRACTICE:
             self.broker.begin(cash)
         stop = old.halt['reason'] if old.halt and self.mode == LIVE else None
@@ -917,6 +923,9 @@ class Executor:
                         **(dict(accountBase=shared) if shared else {}),
                         **(dict(beside=beside) if beside else {}), **rebase,
                         **(dict(placesCash=places) if places is not None and swing_live_a1.holds(p) else {}),
+                        **(dict(coreCash=core) if core else {}),
+                        # Once the approval has ended, the shares of H1 keep its name. An approval of R10 takes it away.
+                        **(dict(way='H1') if (arm.get('core') if arm else old.session and old.session.get('way') and p and p.get('core')) else {}),
                         **(dict(guessedClose=True) if guessed and swing_live_a1.holds(p) else {}),
                         **(dict(lines=self.lines(now, prior)) if swing_live_r10.way(p, self.policy) is swing_live_r10 else {}),
                         **(dict(aboveAverage=self.above_average(now)) if self.policy == R6 else {}),
@@ -1138,9 +1147,12 @@ class Executor:
     # Decisions
 
     def levels(self, s):
-        p = s.position
-        if not p:
+        p = traded(s.position)
+        if not s.position:
             return None
+        if not p:       # the core of H1 alone: nothing of it is ever sold, and R10 begins with its first buy
+            return dict(stop=None, target=None, lastDay=False, emergency=None,
+                        age=s.session['age'] if s.position['entry'] != self.day else 0)
         age = s.session['age'] if p['entry'] != self.day else 0
         key = p['qty'], p['avg'], p['stage'], p['sold'], age, rebased(s)
         if key != self.level_key:
@@ -1180,8 +1192,8 @@ class Executor:
             for o in selling:
                 if o.reason == 'TARGET' or seconds(now, o.at) >= self.cfg.chase and o.limit > touch:
                     self.cancel(o, now)
-            if not s.open(SELL):
-                self.send(SELL, None, self.down(touch, q['base']), s.qty, s.exit)
+            if not s.open(SELL) and self.spare():
+                self.send(SELL, None, self.down(touch, q['base']), self.spare(), s.exit)
         elif lv['target'] and not selling and price >= lv['target']['price']:
             t = lv['target']
             limit = t['price']
@@ -1198,8 +1210,12 @@ class Executor:
             self.ledger.log('exit', reason=self.due())
         for o in s.open(BUY):
             self.cancel(o, now)
-        if not s.open(SELL):
-            self.send(SELL, None, q.get('limit') or self.down(q['price'], q['base']), s.qty, s.exit)
+        if not s.open(SELL) and self.spare():
+            self.send(SELL, None, q.get('limit') or self.down(q['price'], q['base']), self.spare(), s.exit)
+
+    def spare(self):
+        """The shares that may be sold and are not in a resting sale. The core of H1 never belongs to them."""
+        return (traded(self.s.position) or {}).get('qty', 0)-sum(o.rest for o in self.s.open(SELL))
 
     def lowest(self, base):
         """The lowest price the exchange accepts today, or 3% above the estimate from the 15:19 price."""
@@ -1215,6 +1231,39 @@ class Executor:
         price = int(max(touch*.99, min(self.lowest(base), touch)))
         return price-price % h.tick(price)
 
+    def allowed(self):
+        """A plan of today that says yes. Shares of R10 are added to without one, the core of H1 is not bought."""
+        return bool(self.valid_decision() and self.row['allow'])
+
+    def core(self, q, now, minute):
+        """H1: buy the core at the best ask, until the first day with a share of it is over. True if an order was sent.
+
+        It has its own order, its own money and its own pause after a failure, so it and the places never wait for each other.
+        """
+        s = self.s
+        if not s.session.get('coreCash') or s.core_off or minute < self.opened+swing_live_h1.AFTER_OPEN:
+            return False
+        if not self.allowed() or not s.position and s.basis.get('r5', {}).get('policy') != R10:     # the places come first
+            return False
+        if q['ask1'] >= s.session['priorClose']*swing_live_a1.LATE_HIGHEST:
+            self.ledger.log('core_off')         # for the whole day, as with the late first buy. A resting order is withdrawn.
+            return False
+        for o in s.open(BUY):
+            if o.reason == swing_live_h1.REASON:
+                if o.limit < q['ask1'] and seconds(now, o.at) >= self.cfg.chase:
+                    self.cancel(o, now)         # the rest follows the price once the cancel is confirmed
+                return False
+        need = swing_live_h1.need(s, q['ask1'])
+        if not need or self.rejected(BUY, core=True) or now < max(self.after[BUY], self.core_after):
+            return False
+        power = self.power()
+        self.note('funds', known=power is not None)
+        qty = min(need, int(max(0, min(power or 0, s.cash-s.reserved()))//(q['ask1']*(1+s.session['fee']))))
+        sent = bool(qty) and self.send(BUY, swing_live_h1.STAGE, q['ask1'], qty, swing_live_h1.REASON)
+        if not sent or qty < need:
+            self.core_after = now+timedelta(seconds=60)
+        return sent
+
     def buys(self, q, now):
         s = self.s
         if self.policy == ONE_SHARE and (s.qty or any(o.side == BUY for o in s.orders.values())):
@@ -1228,7 +1277,7 @@ class Executor:
             if s.plan is not None and (not s.late or self.behind(q, now)):
                 self.ledger.log('signal', signal=1)     # withdraws the order. The new plan waits until that is confirmed.
         if s.plan is None:
-            if s.open(BUY):
+            if swing_live_h1.side(s).open(BUY):
                 return  # the old ladder must be confirmed gone before sizing a new one
             self.replan(q)
         todo = []
@@ -1261,14 +1310,15 @@ class Executor:
     def waited(self):
         """A1 and R10: swing_live_a1.waited() for today, read again only when an approval was given or ended."""
         root = self.cfg.root
-        files = [control(root/name) for name in ('revoked.json', STANDING[self.policy])]
+        way = swing_live_h1 if swing_live_h1.mixed(self.s if self.s.session else self.carried or State()) else swing_live_a1
+        files = [way, *(control(root/name) for name in ('revoked.json', STANDING[self.policy]))]
         if self.waits is None or self.waits[0] != files:
-            self.waits = files, swing_live_a1.waited(root, self.day, self.ledger.book, self.clock, self.policy)
+            self.waits = files, way.waited(root, self.day, self.ledger.book, self.clock, self.policy)
         return self.waits[1]
 
     def late(self):
         """A1 and R10: whether the first stage is bought at the best ask now. Not when a part was bought at the price of the plan."""
-        s, now = self.s, self.clock()
+        s, now = swing_live_h1.side(self.s), self.clock()
         if self.policy not in KEEP or not self.last+1-swing_live_a1.LATE_MINUTES <= now.hour*60+now.minute <= self.last:
             return False
         return s.late or not s.position and not any(o.filled for o in s.orders.values()) and (
@@ -1276,7 +1326,7 @@ class Executor:
 
     def behind(self, q, now):
         """The best ask went above the late order. Like an all-out exit it follows after a few seconds."""
-        s = self.s
+        s = swing_live_h1.side(self.s)
         return any(b['limit'] < q['ask1'] and b['qty'] > sum(o.filled for o in s.orders.values() if o.side == BUY and o.plan == s.plans)
                    for b in s.plan['buys']) and all(seconds(now, o.at) >= self.cfg.chase for o in s.open(BUY))
 
@@ -1292,6 +1342,7 @@ class Executor:
                 self.ledger.log('plan', signal=None, anchor=s.session['priorClose'], weights=[],
                                 buys=[dict(stage=1, limit=int(q['ask1']), qty=1)])
             return
+        s = swing_live_h1.side(s)       # its amount and cash are those without the core
         p = s.position
         if swing_live_a1.holds(p) or not p and self.policy in KEEP:
             day, way = s.session, swing_live_r10.way(p, self.policy)
@@ -1373,10 +1424,11 @@ class Executor:
                 self.ledger.log('signal', signal=change)
         for o in s.open(BUY):
             stale = self.policy == ONE_SHARE and seconds(now, o.at) >= cfg.chase
-            if hard or stop or s.plan is None or o.plan != s.plans or stale:
+            if hard or stop or (s.core_off or not self.allowed() if o.reason == swing_live_h1.REASON else s.plan is None or o.plan != s.plans or stale):
                 self.cancel(o, now)
         if not hard and not stop and not wait and not s.unresolved and self.order_quote_fresh(q, self.clock()):
-            self.buys(q, now)
+            if not self.core(q, now, minute) or self.batch is None:
+                self.buys(q, now)
 
     # Writes
 
@@ -1390,6 +1442,9 @@ class Executor:
             self.note('price_band', side=side, limit=limit)
             return False
         if side == SELL:
+            if s.position and s.position.get('core') and qty > self.spare():
+                self.note('core_kept', qty=qty, spare=self.spare())     # the last guard: no way of this program sells the core
+                return False
             require(qty <= s.qty-sum(o.rest for o in s.open(SELL)))
             if self.checked != now and self.mode == LIVE:
                 self.checked = None
@@ -1408,7 +1463,7 @@ class Executor:
             require(s.reserved()+qty*limit*(1+s.session['fee']) <= s.cash+.01)
             if self.policy == ONE_SHARE:
                 require(qty+sum(o.filled+o.rest for o in s.orders.values() if o.side == BUY) <= 1)
-        elif qty > self.sellable or qty > s.qty-sum(o.rest for o in s.open(SELL)):
+        elif qty > self.sellable or qty > self.spare():     # the check above can have recorded a fill
             return False
         order = f'{side}-{len(s.orders)+1}'
         checked = self.clock()
@@ -1489,6 +1544,12 @@ class Executor:
         except (TypeError, KeyError, ValueError):
             return None
 
+    def view(self, state):
+        """What the pages and alerts say about shares of A1 and R10. The core of H1 alone has no places."""
+        s, way = swing_live_h1.side(state), swing_live_r10.way(state.position)
+        return way.view(s, self.day) if s.position else dict(
+            policy=R10, p1=None, gain=None, sales=[], **swing_live_a1.told(state, self.day), places=[])
+
     def publish(self, q, now):
         # A pre-send guard can also invalidate reconciliation between checks.
         self.mark_reconcile(self.ok)
@@ -1506,12 +1567,14 @@ class Executor:
             buyBlocks=self.notes.get('blocked', {}).get('buys', []),
             capitalCap=cap, position=p and dict(qty=p['qty'], avg=p['avg'], stage=p['stage'],
                                                 stopPrice=max(stops, default=None), day=lv['age']+1,
-                                                **(dict(a1=dict(swing_live_r10.way(p).view(s, self.day), target=(lv['target'] or {}).get('price')))
+                                                **(dict(a1=dict(self.view(s), target=(lv['target'] or {}).get('price')))
                                                    if swing_live_a1.holds(p) else {})),
+            **swing_live_h1_view.view(s, self.day),
             **(dict(firstBuy=dict(day=None if self.waited() is None else self.waited()+1, **swing_live_r10.way(None, self.policy).shown(
-                self.row, self.s.session))) if self.policy in KEEP and not p else {}),
+                self.row, self.s.session))) if self.policy in KEEP and not traded(p) else {}),
             openOrders=[dict(id=o.id, side=o.side, stage=o.stage, limit=o.limit, qty=o.qty, filled=o.filled,
-                             state='cancelling' if o.cancel else o.state) for o in s.open()],
+                             state='cancelling' if o.cancel else o.state, **(dict(core=True) if o.reason == swing_live_h1.REASON else {}))
+                        for o in s.open()],
             pnl=self.pnl(self.mark(q, now)) if self.s.session else dict.fromkeys(('realized', 'unrealized', 'day', 'total')),
             limits=dict(dayLoss=cap and cap*self.cfg.day_loss_pct/100, totalLoss=base and base*self.cfg.total_loss_pct/100,
                         # The day limit of the last session is over. Only the total one still holds before today's session.
@@ -1689,7 +1752,7 @@ def places_cash(cfg, state, others, cash, usable, share, clock):
     return swing_live_a1.budget(state, [last(other) for other in others], cash, usable, share)
 
 
-def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, action='arm', share=100, others=()):
+def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, action='arm', share=100, others=(), core=0):
     """Interactive approval, or a daily cash snapshot under an existing standing approval.
 
     `others` are the other stocks that take part in live trading.
@@ -1697,7 +1760,7 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
     While the market is closed, `approve` is checked and given for the next session. The others are refused.
     """
     require(action in ('arm', 'approve', 'prepare') and (action == 'arm' or policy in LADDERS))
-    require(share == 100 or action == 'approve')        # the daily preparation reads it from the approval
+    require(share == 100 and not core or action == 'approve')       # the daily preparation reads both from the approval
     require(cfg.ticker == h.OCI or policy in MORNING)
     if action != 'prepare':
         interactive()
@@ -1714,6 +1777,10 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
             raise SystemExit('다음 거래일을 확인하지 못했습니다. 승인하지 않았습니다.')
         day, session = coming, calendar(datetime.fromisoformat(coming+'T00:00:00+09:00'))[1]
     book = book_of(LIVE, policy)
+    last = policy != R10 and previous(cfg.root, day, book_of(LIVE, R10), clock)
+    if last and (last.state.position or {}).get('core'):
+        raise SystemExit('프로그램이 팔지 않는 기본 보유 주식이 있어 R10과 H1만 승인할 수 있습니다. 다른 방식은 기본 보유를 지키지 못합니다. '
+                         '다른 방식을 쓰시려면 기본 보유를 증권사 앱에서 직접 파신 뒤 기록을 맞추고(manual, acknowledge) 다시 승인해 주십시오.')
     tested = policy == R4 and action != 'prepare' and finished_trial(cfg.root/day, clock)
     path = cfg.root/day/(AFTER_TRIAL if tested else 'arm.json')
     if killed(cfg.root):
@@ -1732,7 +1799,7 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
                              f'먼저 {NAMES[most]}의 비중을 줄여 다시 승인해 주십시오.')
         if cfg.ticker != h.OCI:
             try:
-                rules(cfg, share)
+                rules(cfg, share, core)
             except FileNotFoundError:
                 raise SystemExit('이 종목의 아침 준비 프로그램이 아직 없어 승인할 수 없습니다.') from None
             if needed := missing(cfg.ticker, now, day):
@@ -1779,7 +1846,7 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
     value = held*funds['price']
     cash = capital['limit']
     whole = cash+value+sum(values.get(other.ticker, 0) for other in others)
-    share = share_of(consent) if consent else share
+    share, core = (share_of(consent), core_of(consent)) if consent else (share, core)
     # Shares count first and are never sold for the share. More of them than the share: no cash to buy with.
     cash = allotted(cash, value, share, [
         (parts[other.ticker] or 0, values.get(other.ticker, 0), (approval(other.root/day, now, other.ticker) or {}).get('cash'))
@@ -1820,7 +1887,11 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
     limit = base if others else base_of(state.session) if state.session and not again else cap
     print(f'적용 {day}(다음 거래일)부터 · 종목 {cfg.name}({cfg.ticker})' if ahead else f'날짜 {day} · 종목 {cfg.name}({cfg.ticker})')
     first = swing_live_r10.parts_of(cfg.ticker)[0]
-    print('방식 '+({R4: 'R4 분할 매수', R5: 'R5 매일 아침 AI가 정하는 분할 매수',
+    there = (state.position or {}).get('core')
+    # For H1: the money of the core, and the amount whose parts R10 buys.
+    own = swing_live_h1.core_cash(dict(capitalCap=cap, core=core), cash) if core and not there else 0
+    rest = cash-own if core or there else cap
+    print('방식 '+('H1 (기본 보유 20%를 사서 들고 있고, 나머지는 '+swing_live_r10.name(cfg.ticker)+'과 같음. 손절 없음)' if core else {R4: 'R4 분할 매수', R5: 'R5 매일 아침 AI가 정하는 분할 매수',
                     R6: 'R6 매일 아침 AI가 정하는 다섯 번 분할 매수',
                     R7: 'R7 매일 아침 AI가 정하는 다섯 번 분할 매수(처음에 많이)',
                     A1: 'A1 공격형 (첫 매수 절반, 나머지는 아래 정한 자리에서. 손절 없음)',
@@ -1848,13 +1919,13 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
         print(('한 자리의 돈이 한 주 값보다 적으면 건너뛰고 그 돈을 다음 자리에 더합니다. ' if policy == R10 else
                '한 단계의 돈이 한 주 값보다 적으면 그 단계와 그 아래 단계는 그날 사지 않습니다. ')
               + f"지금 한 주는 기준 금액의 {funds['price']*100/cap:.1f}%입니다.")
-    if policy == R10 and funds['price']*100 > first*cap:
-        print(f'지금 한 주가 첫 매수의 몫(기준 금액의 {first}%)보다 비쌉니다. 이대로는 첫 매수를 하지 못하고, 셋째 날에도 사지 않습니다.')
+    if policy == R10 and funds['price']*100 > first*rest and not ((core or there) and traded(state.position)):
+        print(f'지금 한 주가 첫 매수의 몫({"기본 보유를 뺀 금액" if core or there else "기준 금액"}의 {first}%)보다 비쌉니다. 이대로는 첫 매수를 하지 못하고, 셋째 날에도 사지 않습니다.')
     print(f'하루 손실 한도 {cap*cfg.day_loss_pct//100:,}원 (−{cfg.day_loss_pct}%): 신규 매수를 멈춥니다.')
     print(f'누적 손실 한도 {limit*cfg.total_loss_pct//100:,}원 (−{cfg.total_loss_pct}%): '
           + ('모든 실전 종목의 손익을 합쳐 셉니다. 닿으면 모든 종목의 ' if others else '')+'신규 매수를 중단하고 '
-          + (sold_by_limit(cfg) or '보유분 청산을 시도합니다.'))
-    print('비상 손절 '+(f'사용 안 함 ({way_name(policy, cfg.ticker)}에는 손절이 없습니다)' if policy in KEEP else f'평균 매수가 −{cfg.emergency_stop_pct}%' if cfg.emergency_stop_pct else
+          + (sold_by_limit(cfg, core) or '보유분 청산을 시도합니다.'))
+    print('비상 손절 '+(f'사용 안 함 ({way_name(policy, cfg.ticker, core)}에는 손절이 없습니다)' if policy in KEEP else f'평균 매수가 −{cfg.emergency_stop_pct}%' if cfg.emergency_stop_pct else
                     '사용 안 함 (여섯 번째 가격에 닿으면 모두 파는 규칙은 따로 있습니다)' if policy in SIXTH else '사용 안 함 (6회 매수 전에는 손절이 없습니다)'))
     if day in cfg.no_buy_dates or day in later_days(cfg.ticker):
         print(f'{day}에는 신규 매수를 막았습니다. 보유분만 관리합니다.' if ahead else '오늘은 신규 매수를 막은 날입니다. 보유분만 관리합니다.')
@@ -1863,8 +1934,9 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
     if action == 'approve':
         if cfg.ticker != h.OCI and not ahead and f'{now:%H:%M}' >= SLOTS['r5'] and not has_plan(cfg.ticker, day):
             print('오늘 아침 AI 판단이 없어 다음 거래일부터 삽니다.')
-        return approve(cfg, account, clock, again, ask, share, frozen=frozen, starts=day if ahead else None,
-                       several=bool(others))
+        about = swing_live_h1_view.told(own, funds['price'], there and there['qty'], bool(held) and (
+            state.position.get('r5') or {}).get('policy') != R10) if core else swing_live_h1_view.STAYS if there else ()
+        return approve(cfg, account, clock, again, ask, share, frozen=frozen, starts=day if ahead else None, several=bool(others), core=core, first=about)
     if policy == R4:
         print('현금 기준 배분의 수익성 검증 근거는 부족합니다.')
     phrase = f'{day} {cfg.ticker} {cap}'+(' 재승인' if again else '')
@@ -1894,15 +1966,16 @@ def freeze(cfg, path, now, account, policy, cash, held, price, again, consent=No
                     capitalCap=cash+held*price, cash=cash, qty=held, price=price, binding=account,
                     reapproved=again, noBuyDates=list(cfg.no_buy_dates), emergencyStopPct=cfg.emergency_stop_pct,
                     **(dict(accountBase=base) if base else {}), **more)
-    share = share_of(consent) if consent else 100
+    share, core = (share_of(consent), core_of(consent)) if consent else (100, 0)
     if consent:
-        snapshot.update(version=2, standing=digest(consent), **({} if share == 100 else dict(share=share)))
+        snapshot.update(version=2, standing=digest(consent), **({} if share == 100 else dict(share=share)),
+                        **(dict(core=core) if core else {}))
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as f:
         f.write(encode(snapshot))
         f.flush()
         os.fsync(f.fileno())
-    publish_authority(cfg.root, now, 'PREPARED' if consent else 'DAILY', policy=policy, share=share)
+    publish_authority(cfg.root, now, 'PREPARED' if consent else 'DAILY', policy=policy, share=share, core=core)
     print('오늘 승인을 기록했습니다. 장전 판정이 GO여야 주문이 나갑니다.')
 
 
@@ -2113,6 +2186,7 @@ def main(argv=None):
         p.add_argument('--symbol', type=symbol, default=h.OCI, help='종목 번호나 이름입니다. 기본은 OCI홀딩스입니다.')
     allow.add_argument('--policy', choices=LADDERS, default=R4)
     allow.add_argument('--share', type=int, default=100, metavar='N', help='계좌의 몇 %%만 쓸지 정합니다. 10~100, 5 단위입니다.')
+    allow.add_argument('--core', type=int, default=0, metavar='N', help='H1: 이 종목 몫의 몇 %%를 사서 늘 들고 있을지입니다. r10에서만 쓰며 20만 됩니다.')
     for p in (run, arm, allow, sub.add_parser('prepare')):
         p.add_argument('--emergency-stop-pct', type=float)
         p.add_argument('--no-buy-dates', default=','.join(Config.no_buy_dates))
@@ -2120,6 +2194,9 @@ def main(argv=None):
     share = getattr(args, 'share', 100)
     if share not in SHARES or share != 100 and args.policy not in MORNING:
         parser.error('--share 는 r5, r6, r7, a1, r10에서만 쓰며 10부터 100까지 5 단위입니다.')
+    core = getattr(args, 'core', 0)
+    if core and (core != CORE or args.policy != R10):
+        parser.error('--core 는 r10에서만 쓰며 20만 됩니다.')
     ticker = getattr(args, 'symbol', h.OCI)
     if ticker != h.OCI and getattr(args, 'policy', R5) not in MORNING:
         parser.error(f'{NAMES[ticker]}의 방식은 r5, r6, r7, a1, r10 중에서 고릅니다.')
@@ -2189,11 +2266,11 @@ def main(argv=None):
             if args.action == 'prepare':
                 return os.EX_TEMPFAIL
             raise SystemExit(NO_LOGIN) from None
-        done = confirm(cfg, broker, policy, clock=clock, action=args.action, share=share,
+        done = confirm(cfg, broker, policy, clock=clock, action=args.action, share=share, **(dict(core=core) if core else {}),
                        others=[other for other in stocks if other.ticker != cfg.ticker])
         if args.action != 'approve':
             return done
-        return announce(f'{which}{way_name(policy, cfg.ticker)} · {"계좌 전체" if share == 100 else f"계좌의 {share}%"} 상시 승인을 기록했습니다. {done}부터 적용됩니다.')
+        return announce(f'{which}{way_name(policy, cfg.ticker, core)} · {"계좌 전체" if share == 100 else f"계좌의 {share}%"} 상시 승인을 기록했습니다. {done}부터 적용됩니다.')
     if args.live == (args.practice_amount is not None) or args.practice_amount is not None and args.practice_amount <= 0:
         parser.error('연습은 --practice-amount 금액, 실전은 --live 중 하나만 지정해 주십시오.')
     now = clock()

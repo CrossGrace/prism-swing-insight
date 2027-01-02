@@ -21,6 +21,7 @@ from prism_core.log_redaction import redact
 from tools import swing_health as h
 from tools.pointb_local import save
 from tools.swing_events import CALENDAR, no_buy_days, reviewed  # noqa: F401  The phone notifier reads all three here.
+from tools.swing_live_h1 import AFTER_OPEN, REASON as CORE, traded
 from tools.swing_live_ledger import CAUSES
 
 HOME = h.HOME.parent/'prism-swing-alert'
@@ -563,7 +564,8 @@ SOLD = dict(TARGET='목표가 익절', STOP='손절', EMERGENCY_STOP='비상 손
 
 def filled(at, seen, cfg=None):
     """Lines for real fills recorded after `seen`, and the last event read. Prices and quantities stay out."""
-    from tools.swing_live_ledger import read_lines
+    from tools.swing_live_h1_view import bought as kept
+    from tools.swing_live_ledger import State, apply, read_lines
     events, _ = read_lines(folder_of(cfg)/at.date().isoformat()/'events.jsonl')
     orders, prior, last, news = {}, {}, seen, {}
     for e in events:
@@ -580,7 +582,13 @@ def filled(at, seen, cfg=None):
         o = orders[key]
         done = '모두' if e['filled'] == o['qty'] else '일부'
         clock = datetime.fromisoformat(e['at']).astimezone(h.KST).strftime('%H:%M')
-        if o['side'] == 'buy':
+        if o.get('reason') == CORE:
+            state = State()     # all of today, also from several orders
+            for event in events:
+                if event['book'] == e['book']:
+                    apply(state, event)
+            lines += [line for line in (f'[체결] {clock} {text}' for text in kept(state)) if line not in lines]
+        elif o['side'] == 'buy':
             level = f" (전 거래일 종가 대비 {percent(o['limit']/o['prior']-1)})" if o['prior'] else ''
             lines.append(f"[체결] {clock} {o['stage']}차 매수가 {done} 체결됐습니다.{level}")
         else:
@@ -617,7 +625,7 @@ def percent(value):
     return f'{round(value*100, 1)+0:+.1f}%'      # +0 turns -0.0 into 0.0
 
 
-def traded(at, cfg):
+def day_events(at, cfg):
     """Today's events of the real book. The one-share test is no trading day, and two books at once are not explained."""
     from tools.swing_live_ledger import LIVE as REAL, read_lines
     from tools.swing_live_policy import ONE_SHARE
@@ -632,11 +640,13 @@ def ordered(at, cfg):
     """
     from tools.swing_live_ledger import State, apply
     from tools.swing_live_r6 import SIXTH, sixth
-    state, plan, sent, buys = State(), None, {}, {}
-    for e in traded(at, cfg):
+    state, plan, sent, buys, core = State(), None, {}, {}, False
+    for e in day_events(at, cfg):
         apply(state, e)
         if e['type'] == 'plan':
             plan = e
+        elif e['type'] == 'intent' and e.get('reason') == CORE:
+            core = True
         elif e['type'] == 'intent' and e['side'] == 'buy':
             sent[e['id']] = e, state.session['priorClose']
         elif e['type'] == 'accepted' and e['id'] in sent:
@@ -645,12 +655,15 @@ def ordered(at, cfg):
             buys.pop(sent[e['id']][0]['stage'], None)
     # A halt, the end of the day and a changed base price have their own messages.
     held = state.qty and (state.position.get('r5') or {}).get('policy') in SIXTH
-    if state.halt or state.ended or 'REBASED' in state.hits or not (buys or held):
+    if state.halt or state.ended or 'REBASED' in state.hits or not (buys or held or core):
         return None
-    text = '매수 '+', '.join(f"{stage}차 {percent(o['limit']/prior-1)}" for stage, (o, prior) in sorted(buys.items()))
+    text = '기본 보유 매수 주문'+' · '*bool(buys) if core else ''
+    text += buys and '매수 '+', '.join(f"{stage}차 {percent(o['limit']/prior-1)}" for stage, (o, prior) in sorted(buys.items())) or ''
     terms = state.position if held else plan        # shares keep the stop of the day on which they were first bought
     stop = sixth(terms.get('r5') or {}, terms['anchor'])
-    return (text if buys else '보유 중')+(f" · 손절 {percent(stop/state.session['priorClose']-1)}" if stop else '')
+    if text and not core and state.session.get('coreCash') and not state.core_off:
+        text += f' · 기본 보유는 장 시작 {AFTER_OPEN}분 뒤에 삽니다'
+    return (text or '보유 중')+(f" · 손절 {percent(stop/state.session['priorClose']-1)}" if stop else '')
 
 
 def unordered(at, opened, cfg):
@@ -659,14 +672,14 @@ def unordered(at, opened, cfg):
     from tools.swing_live_r6 import SIXTH
     from tools.swing_preflight import decision as verified
     root, state = folder_of(cfg), State()
-    for e in traded(at, cfg):
+    for e in day_events(at, cfg):
         apply(state, e)
     # Shares, a sale, a halt, a reached limit and a day on which nothing is bought anyway have their own messages.
-    if (state.qty or state.exited or state.halt or state.ended or state.hits
+    if (traded(state.position) or state.exited or state.halt or state.ended or state.hits
             or at.date().isoformat() in no_buy_days(cfg.ticker if cfg else h.OCI)
             or verified(at, root) != 'GO' or declined(at, cfg) is not False or below_average(root, at)):
         return None
-    if state.plan and not state.plan['buys']:
+    if state.plan and not state.plan['buys'] and not (state.session.get('coreCash') and not state.core_off):
         return '정한 돈이 한 주 값보다 적어 오늘은 사지 않습니다.'
     if state.signal == 0 and state.session['policy'] in SIXTH:
         return '가격이 이미 모두 파는 가격에 닿아 오늘은 사지 않습니다.'
@@ -682,7 +695,7 @@ def bought(orders):
     """The stages of which shares were bought today. The last order of a stage tells whether it is complete."""
     stages = {}
     for o in orders:
-        if o.side == 'buy':
+        if o.side == 'buy' and o.reason != CORE:
             some, _ = stages.get(o.stage, (False, None))
             stages[o.stage] = some or o.filled > 0, o.state == 'filled'
     stages = {n: full for n, (some, full) in sorted(stages.items()) if some}
@@ -714,10 +727,16 @@ def holding(state, at, closed, cfg):
 
 def closing(at, closed, cfg):
     """What happened today in one stock. False while its real book may still end, None when it did not end properly."""
+    from tools.swing_live_h1_view import bought as kept
     from tools.swing_live_ledger import State, apply
-    state, reason, manual, ended = State(), None, False, None
-    for e in traded(at, cfg):
+    state, reason, manual, ended, cost, had, shared = State(), None, False, None, 0, 0, False
+    for e in day_events(at, cfg):
+        if e['type'] == 'fill' and state.orders[e['id']].side == 'sell':
+            # Of H1 only the shares of R10 are sold, so their own average price tells what the sale brought.
+            cost += (e['filled']-state.orders[e['id']].filled)*(traded(state.position) or state.position)['avg']
         apply(state, e)
+        had = max(had, ((state.position or {}).get('core') or {}).get('qty', 0))       # the most of today. Only a sale by hand takes from it.
+        shared = shared or bool(traded(state.position))
         if e['type'] == 'fill' and state.orders[e['id']].side == 'sell':
             reason = SOLD.get(state.orders[e['id']].reason, '기타')
         elif e['type'] == 'manual':
@@ -731,13 +750,19 @@ def closing(at, closed, cfg):
     if not state.ended or state.halt or ended >= closed+LATEST:     # an end written later says nothing about the day
         return None
     s = state.session
-    parts = bought(state.orders.values())
+    parts = bought(state.orders.values())+kept(state)
     if reason:
         if not manual:      # shares sold by hand are in the result, but not in the orders
             proceeds = sum(o.amount for o in state.orders.values() if o.side == 'sell')*(1-s['fee']-s['tax'])
-            gain = state.realized-s['realized']
+            gain = proceeds-cost*(1+s['fee']) if any((p or {}).get('core') for p in (s['position'], state.position)) else state.realized-s['realized']
             reason += f', {percent(gain/(proceeds-gain))}'
-        parts.append(f"{'일부' if state.qty else '모두'} 팔았습니다({reason}).")
+        core = ((state.position or {}).get('core') or {}).get('qty', 0)
+        if shared or not had:
+            parts.append(('나누어 산 주식을 ' if had else '')+f"{'일부' if traded(state.position) else '모두'} 팔았습니다({reason}).")
+        if core < had:
+            parts.append(f"기본 보유{'도' if shared else '를'} {'일부' if core else '모두'} 파셨습니다.")
+        elif core and not traded(state.position):
+            parts.append('기본 보유는 그대로 있습니다.')
     if state.qty:
         parts.append(holding(state, at, closed, cfg))
     return ' '.join(parts) or '사고판 것이 없습니다.'
@@ -805,7 +830,7 @@ def daily(at, session, cfgs, sender=None):
     if word == '주문':
         measured = [line for line in lines if '%' in line]
         if measured:
-            lines.append('전 거래일 종가에서 잰 값입니다.'+(' 닿지 않으면 사지 않습니다.' if any(': 매수 ' in line for line in measured) else ''))
+            lines.append('전 거래일 종가에서 잰 값입니다.'+(' 닿지 않으면 사지 않습니다.' if any(': 매수 ' in line or ' · 매수 ' in line for line in measured) else ''))
     else:
         lines += next_day(at, told)
     with record() as state:
@@ -1006,7 +1031,7 @@ def executor(at, trading, cfg=None):
         from tools.swing_preflight import kept_name
         if kept.get('totalLoss'):       # told on the day it was reached. The shares can stay for months after it.
             if kept['totalLoss'] == 'TODAY':
-                found['live.limit'] = (name+'가 누적 손실 한도에 닿아 새 매수를 멈췄습니다. '+kept_name(kept, data.get('ticker'))+'으로 산 주식은 팔지 않고 들고 있습니다. '
+                found['live.limit'] = (name+'가 누적 손실 한도에 닿아 새 매수를 멈췄습니다. '+kept_name(kept, data.get('ticker'), data.get('core'))+'으로 산 주식은 팔지 않고 들고 있습니다. '
                                        '다시 사시려면 PC에서 새로 승인하십시오. 그날의 계좌 금액이 새 기준이 됩니다.')
         elif data['limits']['hit'] is not None:
             found['live.limit'] = name+'가 손실 한도에 걸렸습니다.'
@@ -1148,7 +1173,8 @@ def declined(at, cfg=None):
     """Whether a morning answer says not to buy today: the plan itself or the warning of the other session. The executor
     asks the same question to the same saved answers. None when they cannot be read, and then it does not buy either."""
     from tools import swing_live_r5
-    from tools.swing_live_a1 import MORNING, holding
+    from tools.swing_live_a1 import MORNING
+    from tools.swing_live_h1 import holding
     try:
         if read(folder_of(cfg)/at.date().isoformat()/'arm.json')['policy'] not in MORNING:
             return False

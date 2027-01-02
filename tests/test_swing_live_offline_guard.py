@@ -1212,7 +1212,9 @@ def test_the_files_of_every_approval():
     assert sources(OCI, 'a1') == eight and sources(SL, 'a1') == (*eight, MORNING_FILE)
     nine = (*eight, 'tools/swing_live_r10.py')
     assert sources(OCI, 'r10') == nine and sources(SL, 'r10') == (*nine, MORNING_FILE)
-    assert set(guard.bound_files()) == {*seven, *nine[-2:], MORNING_FILE} and len(guard.bound_files()) == 12
+    core = 'tools/swing_live_h1.py'         # H1 alone, so an approval of R10 knows nothing of it
+    assert sources(OCI, 'r10', 20) == (*nine, core) and sources(SL, 'r10', 20) == (*nine, MORNING_FILE, core)
+    assert set(guard.bound_files()) == {*seven, *nine[-2:], MORNING_FILE, core} and len(guard.bound_files()) == 13
 
 
 def test_a_release_that_changes_no_rule_needs_no_names(release):

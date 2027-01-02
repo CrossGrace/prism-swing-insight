@@ -41,9 +41,10 @@ class Account:
         monkeypatch.setattr(live, 'preflight', lambda *_: True)
 
     def confirm(self, policy, action, answer=None):
+        name, policy, more = policy.upper(), *(('r10', dict(core=20)) if policy == 'h1' else (policy, {}))
         cfg = replace(self.market.cfg, policy=policy)
         live.confirm(cfg, self.broker, policy, clock=self.market.clock, calendar=self.market.calendar, action=action,
-                     ask=lambda _: answer or f'010060 {policy.upper()} 상시 승인')
+                     ask=lambda _: answer or f'010060 {name} 상시 승인', **more)
 
     def start(self):
         return live.Executor(self.market.cfg, live.LIVE, self.broker, clock=self.market.clock, calendar=self.market.calendar)

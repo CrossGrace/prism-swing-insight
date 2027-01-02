@@ -8,7 +8,7 @@ import {attachLive,decisionDays,events,liveRun} from '../server/handlers/live-ru
 import {planOf} from '../server/handlers/r5-plan.mjs';
 import {Element,add,documentStub,globals,page} from './fixtures/fake-dom.mjs';
 import {renderDecision} from '../dashboard/swing/gui/oci-view.mjs';
-import {ageText,holdReturn,holdText,isArchived,liveView,policyNotice,wayName} from '../dashboard/swing/gui/model.mjs';
+import {ageText,holdReturn,holdText,isArchived,liveView,policyNotice,roundTrips,tripStats,wayName} from '../dashboard/swing/gui/model.mjs';
 
 const sl='005850';
 const sizing={basis:'equity',percent:100,fixed:null,rounding:'floor'};
@@ -1101,6 +1101,14 @@ test('the AI page tells the first price of R10 once, and the owner that the firs
   once(text,'첫 매수는 끝났습니다. 다음에 살 자리는 현황에 있습니다.');
   assert.doesNotMatch(text,/08:51에/);
   assert.doesNotMatch(await show(false),/첫 매수는 끝났습니다/);
+  // The shares that H1 never sells are not the first buy.
+  const core={qty:5,price:210000,entry:today,rest:5600000}, a1={policy:'r10',first:null,p1:null,rebased:false,places:[]};
+  await save(live({policy:'r10',way:'H1',core,position:{qty:5,avg:210000,stage:0,stopPrice:null,day:1,a1},firstBuy:{day:1,price:175000,by:'TWO'}}));
+  const kept=await show();
+  once(kept,'두 갈래가 겹치는 자리입니다.');
+  assert.doesNotMatch(kept,/첫 매수는 끝났습니다/);
+  await save(live({policy:'r10',way:'H1',core,turn:{qty:20,avg:195000,entry:'2026-12-20'},position:{qty:25,avg:198000,stage:2,stopPrice:null,day:4,a1:grown()}}));
+  once(await show(),'첫 매수는 끝났습니다. 다음에 살 자리는 현황에 있습니다.');
 });
 
 test('shares of R10 show what was bought and the places of today',async t=>{
@@ -1120,6 +1128,78 @@ test('shares of R10 show what was bought and the places of today',async t=>{
   assert.match((await load()).view.plan.notes.join(),/확인하지 못했습니다/);
 });
 
+test('H1 has its own name and keeps the shares that are never sold apart from those of R10',async t=>{
+  const {save,load,plan,put,secret,env,root}=await planFiles(t), core={qty:5,price:210000,entry:today,rest:5600000};
+  plan();
+  const h1=(change={})=>save(live({policy:'r10',way:'H1',position:null,firstBuy:{day:1,price:175000,by:'TWO'},...change}));
+  const fact=view=>view.plan.facts.find(f=>f[0]==='기본 보유')?.[1], tile=(view,name)=>view.tiles.find(x=>x.label===name);
+  // Approved, and nothing is bought yet.
+  await h1({core:{qty:0,money:1400000,off:false,rest:5600000},openOrders:[{id:'x',side:'buy',stage:0,limit:190000,qty:7,filled:0,state:'accepted',core:true}]});
+  let {view,run}=await load();
+  assert.match(view.mode.tag,/ · H1( |$)/);
+  assert.match(tile(view,'기본 보유').value+tile(view,'기본 보유').note,/아직 없음첫 거래일, 장 시작 10분 뒤에/);
+  assert.match(fact(view),/장 시작 10분 뒤에.*아래의 비중과 돈, 익절은 기본 보유를 빼고 셉니다/);
+  assert.match(view.orders[0].title,/^매수 기본 보유 · 190,000원/);
+  assert.equal(view.plan.rows.length,7);
+  await h1({core:{qty:0,money:1400000,off:true,rest:5600000}});
+  assert.match(tile((await load()).view,'기본 보유').note,/상한가에 가까워/);
+  // A place is skipped by its part of the money without the core: 30% of 560,000 is less than a share.
+  await h1({capitalCap:700000,core:{qty:0,money:140000,off:false,rest:560000}});
+  assert.match((await load()).view.plan.notes.join(),/한 주 값보다 적어 오늘은 사지 않습니다/);
+  // Only the core is held: R10 still waits for its first buy.
+  const a1={policy:'r10',p1:null,gain:null,sales:[],keeps:true,rebased:null,totalLoss:null,target:null,places:[]};
+  await h1({core,position:{qty:5,avg:210000,stage:0,stopPrice:null,day:1,a1}});
+  ({view,run}=await load());
+  assert.deepEqual(view.warnings,[]);
+  assert.equal(run.plan.held,undefined);
+  assert.deepEqual([tile(view,'보유').value,tile(view,'기본 보유').value,tile(view,'나눠 산 주식').value],['5주','5주','없음']);
+  assert.match(tile(view,'기본 보유').note,/산 가격 210,000원 · 프로그램이 팔지 않습니다/);
+  assert.deepEqual(view.plan.rows.slice(0,2).map(r=>[r.price,r.state]),[['175,000원','주문 없음'],['162,700원','주문 없음']]);
+  assert.match(view.limits[1].result,/가진 주식은 팔지 않습니다/);
+  // Both sides.
+  await h1({firstBuy:undefined,core,turn:{qty:20,avg:195000,entry:'2026-12-20'},position:{qty:25,avg:198000,stage:2,stopPrice:null,day:4,a1:grown()}});
+  ({view,run}=await load());
+  assert.deepEqual(view.warnings,[]);
+  assert.deepEqual([tile(view,'보유').value,tile(view,'나눠 산 주식').value],['25주','20주']);
+  assert.match(tile(view,'나눠 산 주식').note,/평균 195,000원 · 7회 중 2회 매수 · 다음에 팔 가격 213,000원/);
+  assert.deepEqual(view.plan.rows.slice(1,3).map(r=>[r.stage,r.state]),[[2,'체결'],[3,'주문 없음']]);
+  assert.doesNotMatch(JSON.stringify(view),/undefined|NaN|R10O1/);
+  // A reader without amounts hears the name and the rule, but neither shares nor prices.
+  const other=await load(false);
+  assert.match(other.view.mode.tag,/H1/);
+  assert.doesNotMatch(JSON.stringify([other.run,other.view]),/210000|210,000|195000|195,000|198,000|"core":\{|"turn"|5주|20주/);
+  // After the approval was taken back: what is still sold and what is not.
+  const both={core,turn:{qty:20,avg:195000,entry:'2026-12-20'},position:{qty:25,avg:198000,stage:2,stopPrice:null,day:4,a1:grown()},firstBuy:undefined};
+  const {run:held}=(await h1(both),await load()), todo=change=>
+    // After the close: in the session the status box already says that the shares are looked after.
+    liveView({...held,status:{...held.status,...change},evidence:{...held.evidence,consent:{...held.evidence.consent,state:'ok',event:'INVALIDATED',reason:'REVOKED'}}},Date.parse(kst('16:00:00'))).todo.text;
+  assert.match(todo({}),/나눠 산 주식은 규칙대로 팔고, 기본 보유는 그대로 들고 있습니다\.$/);
+  assert.match(todo({turn:undefined}),/ 기본 보유는 팔지 않고 그대로 들고 있습니다\.$/);
+  assert.match(todo({core:undefined,turn:undefined}),/가진 주식은 계속 관리하고 규칙대로 팝니다\.$/);
+  // R10 approved again: the shares stay, the name changes.
+  await save(live({policy:'r10',core,position:{qty:5,avg:210000,stage:0,stopPrice:null,day:9,a1}}));
+  assert.match((await load()).view.mode.tag,/R10O1/);
+  // A damaged record of the shares is unknown, never 0.
+  await h1({core:{qty:'x'}});
+  assert.equal(tile((await load()).view,'기본 보유').tone,'warn');
+  // Before the first start only the approval knows the name.
+  await save(live({policy:'r10',date:'2026-12-22',at:'2026-12-22T15:30:00+09:00'}));
+  secret('live/approval-status.json',{version:1,ticker:'010060',event:'STANDING',at:kst('07:00:00'),standingAt:kst('07:00:00'),dailyAt:null,revokedAt:null,
+    verifiedAt:kst('07:00:00'),policy:'r10',share:50,core:20});
+});
+
+test('a trade of R10 ends beside the shares that H1 never sells',()=>{
+  const row=(date,side,qty,price,reason=null)=>({date,time:'09:10',side,stage:null,price,qty,cost:0,policy:'r10',reason});
+  const fills=[row('2027-01-04','buy',5,200,'CORE'),row('2027-01-05','buy',10,100),row('2027-01-06','sell',10,120,'TARGET')];
+  let [own,kept]=roundTrips(fills);
+  assert.deepEqual([own.closed,own.net,own.average,kept.kept,kept.closed,kept.average],[true,19.999999999999996,null,true,false,200]);
+  assert.equal(tripStats([own,kept]).count,1);
+  // A sale by hand takes the shares of R10 first.
+  [own,kept]=roundTrips([...fills.slice(0,2),row('2027-01-06','sell',12,120,'MANUAL')]);
+  assert.deepEqual([own.rows.at(-1).qty,own.closed,kept.rows.at(-1).qty,kept.balances.at(-1)],[10,true,2,3]);
+  assert.equal(roundTrips([...fills.slice(0,2),row('2027-01-06','sell',16,120,'MANUAL')]),null);
+});
+
 test('a morning without a plan, the total limit and a split of A1 shares are told in words',async t=>{
   const {save,load}=await planFiles(t), held=(a1,more={})=>save(live({policy:'a1',position:{...position,avg:195000,a1},...more}));
   await held(kept());
@@ -1131,7 +1211,7 @@ test('a morning without a plan, the total limit and a split of A1 shares are tol
   assert.match(view.mode.text,/더는 새로 사지 않습니다\. 가진 주식은 팔지 않고 그대로 들고 있습니다/);
   assert.doesNotMatch(JSON.stringify(view),/모두 파는 주문/);
   assert.match(liveView((await load()).run,Date.now(),{tickers:['010060','005850'],left:[],complete:true,sum:-1,limit:700000,hit:false,keeps:true}).limits[1].result,
-    /A1 공격형이나 R10으로 산 주식은 그대로 두고, 나머지 주식은 모두 파는/);
+    /A1 공격형, R10, H1으로 산 주식은 그대로 두고, 나머지 주식은 모두 파는/);
   await held(kept({rebased:'BEFORE'}),{buyBlocks:['REBASED'],pnl:{realized:0,unrealized:null,day:null,total:null}});
   ({view}=await load());
   assert.match(view.warnings.join(),/더 사지도, 목표 가격에 팔지도 않습니다/);

@@ -10,6 +10,7 @@ from tools.swing_live_ledger import control
 from tools.swing_live_policy import R4, REPO, Config
 from tools.swing_live_r6 import R5, R6, R7, SIXTH
 from tools.swing_live_a1 import HOLD, KEEP, MORNING, ON_TOTAL, A1, R10
+from tools.swing_live_h1 import CORE
 from tools.swing_live_symbols import NAMES, config, main_root, ticker_of
 
 OCI = Config.ticker
@@ -31,8 +32,8 @@ def private(path):
     require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077)
 
 
-def sources(ticker, policy):
-    """The files with the trading rules that an approval of this stock and policy is bound to."""
+def sources(ticker, policy, core=0):
+    """The files with the trading rules that an approval of this stock and policy is bound to. `core` is that of H1."""
     files = ('tools/swing_live_policy.py', 'tools/oci_r4.mjs', 'tools/point_b_agentic.mjs',
              'server/handlers/live-policy.mjs')
     if policy in MORNING:
@@ -47,19 +48,23 @@ def sources(ticker, policy):
         files += ('tools/swing_live_r10.py',)
     if ticker != OCI:
         files += ('tools/swing_morning.py',)      # without its morning session no other stock can be approved
+    if core:
+        files += ('tools/swing_live_h1.py',)
     return files
 
 
-def rules(cfg, share=100):
+def rules(cfg, share=100, core=0):
     """Pin executable policy and funding calculations as well as the configured risk limits.
 
-    `share` is written only when it is not the whole account, so every approval from before it existed stays as it is.
+    `share` is written only when it is not the whole account, and `core` only for H1, so every approval from before they
+    existed stays as it is.
     """
+    require(core == 0 or type(core) is int and core == CORE and cfg.policy == R10)
     require(share == 100 or type(share) is int and share in SHARES and cfg.policy in MORNING)
     return dict(ticker=cfg.ticker, policy=cfg.policy, funding=FUNDING if cfg.ticker == OCI else FUNDING_OTHER, dayLoss=cfg.day_loss_pct,
                 totalLoss=cfg.total_loss_pct, noBuyDates=list(cfg.no_buy_dates), emergency=cfg.emergency_stop_pct,
-                revision=digest([digest((REPO/name).read_text()) for name in sources(cfg.ticker, cfg.policy)]),
-                **(dict(onTotal=ON_TOTAL) if cfg.policy in KEEP else {}), **({} if share == 100 else dict(share=share)))
+                revision=digest([digest((REPO/name).read_text()) for name in sources(cfg.ticker, cfg.policy, core)]),
+                **(dict(onTotal=ON_TOTAL) if cfg.policy in KEEP else {}), **({} if share == 100 else dict(share=share)), **(dict(core=core) if core else {}))
 
 
 def share_of(record):
@@ -75,7 +80,16 @@ def share_of(record):
     return share
 
 
-def publish_authority(root, now, event, *, reason=None, policy=None, share=100):
+def core_of(record):
+    """The percent that H1 keeps, 0 for every other approval. None is written for R10, so 0 in the record is damage."""
+    pinned = record.get('rules', {})
+    if 'core' not in pinned:
+        return 0
+    require(type(pinned['core']) is int and pinned['core'] == CORE)
+    return CORE
+
+
+def publish_authority(root, now, event, *, reason=None, policy=None, share=100, core=0):
     """Display evidence only, with the name of the approved policy. No account, rule, token or amount. Never a trading input."""
     path = root/'approval-status.json'
     old = control(path) or {}
@@ -93,7 +107,7 @@ def publish_authority(root, now, event, *, reason=None, policy=None, share=100):
                   standingAt=prior('standingAt'), dailyAt=prior('dailyAt'), revokedAt=prior('revokedAt'),
                   verifiedAt=prior('verifiedAt'))
     if event in ('STANDING', 'PREPARED', 'DAILY'):
-        record.update(verifiedAt=now.isoformat(), policy=policy, **({} if share == 100 else dict(share=share)))
+        record.update(verifiedAt=now.isoformat(), policy=policy, **({} if share == 100 else dict(share=share)), **(dict(core=core) if core else {}))
         record['standingAt' if event == 'STANDING' else 'dailyAt'] = now.isoformat()
     else:
         require(event == 'INVALIDATED')
@@ -132,21 +146,34 @@ def standing(cfg, now):
     path = cfg.root/STANDING[cfg.policy]
     private(path)
     record = control(path)
-    require(record and record['version'] == 1 and record['rules'] == rules(cfg, share_of(record)))
+    require(record and record['version'] == 1 and record['rules'] == rules(cfg, share_of(record), core_of(record)))
     active_since(cfg.root, now, record['at'])
     return record
 
 
-def way_name(policy, ticker):
-    """What the user reads. Commands, phrases and files keep the name of the policy."""
+def way_name(policy, ticker, core=0):
+    """What the user reads. Commands, phrases and files keep the name of the policy. H1 has its own in commands and phrases."""
+    if core:
+        return 'H1'
     from tools import swing_live_r10
     return swing_live_r10.name(ticker) if policy == R10 else policy.upper()
 
 
-def sold_by_limit(cfg):
-    """What the total loss limit does to the shares once A1 or R10 takes part, for the user. None without them: all are sold."""
+def sold_by_limit(cfg, core=0):
+    """What the total loss limit does to the shares once A1 or R10 takes part, for the user. None without them: all are sold.
+
+    `core` is that of the approval on the screen. Another stock has it in its own approval.
+    """
     root = main_root(cfg.root)
-    kept = list(dict.fromkeys(way_name(p, t) for p in KEEP for t in NAMES
+
+    def name(policy, ticker):
+        try:
+            own = core if (cfg.policy, cfg.ticker) == (policy, ticker) else core_of(
+                control(config(ticker, root).root/STANDING[policy]) or {})
+        except (TypeError, ValueError):
+            own = 0         # only a name depends on it
+        return way_name(policy, ticker, own)
+    kept = list(dict.fromkeys(name(p, t) for p in KEEP for t in NAMES
                               if (cfg.policy, cfg.ticker) == (p, t) or os.path.lexists(config(t, root).root/STANDING[p])))
     if ON_TOTAL != HOLD or not kept:
         return None
@@ -167,15 +194,16 @@ def revoke(cfg, clock, ask=input):
     print('신규 매수 승인을 해제했습니다.')
 
 
-def approve(cfg, account, clock, again, ask=input, share=100, *, frozen, starts, several=False):
+def approve(cfg, account, clock, again, ask=input, share=100, *, frozen, starts, several=False, core=0, first=()):
     """`frozen` are the daily files from when the screen was opened. `starts` is the first day of an approval given ahead.
-    `several`: other stocks trade real money too.
+    `several`: other stocks trade real money too. `first` are the lines about H1, before those of R10,
+    or for R10 itself the two about the core that is still held.
 
     Returns the first day it counts for.
     """
     interactive()
     require(cfg.policy in STANDING)
-    phrase = f'{cfg.ticker} {cfg.policy.upper()} ' + ('' if share == 100 else f'{share}% ') + '상시 ' + ('재승인' if again else '승인')
+    phrase = f'{cfg.ticker} {"H1" if core else cfg.policy.upper()} ' + ('' if share == 100 else f'{share}% ') + '상시 ' + ('재승인' if again else '승인')
     print('상시 승인은 해제할 때까지 매 거래일 적용됩니다. 계좌·정책·운용금 규칙 변경 시 다시 승인해야 합니다.')
     print(f'매일 미수 없는 주문 가능 현금과 모든 실전 종목의 보유분 평가액을 더한 돈의 {share}%로 이 종목의 기준 금액을 새로 정합니다. '
           '현금이 모자라면 그만큼 줄어듭니다.' if several else
@@ -242,8 +270,13 @@ def approve(cfg, account, clock, again, ask=input, share=100, *, frozen, starts,
         from tools.swing_live_a1 import LATE_DAY
         from tools.swing_live_r10 import DEPOSIT, OWN, REACH, SALES, STEP, name, parts_of, told
         way, parts = name(cfg.ticker), parts_of(cfg.ticker)
+        if core:
+            print(*first, sep='\n')
+            print(f'여기부터는 나누어 사고파는 {100-core}%의 규칙입니다. {way}의 글을 그대로 옮깁니다.')
+        elif first:
+            print(first[0])
         if cfg.ticker in OWN:
-            print(f'{way}은 R10과 같고 첫 매수만 {parts[0]}%입니다. 명령과 입력하시는 문구에는 R10이라고 적습니다.')
+            print(f'{way}은 R10과 같고 첫 매수만 {parts[0]}%입니다. '+('' if core else '명령과 입력하시는 문구에는 R10이라고 적습니다.'))
         print('손절이 없습니다. 계좌가 -30%, 반 토막이 날 수 있습니다. 가격이 돌아오지 않으면 몇 달이나 몇 년을 들고 있을 수 있습니다.')
         print('전쟁 같은 일이 나도 프로그램이 스스로 팔지 않습니다. 휴대폰 알림만 갑니다. 파는 것은 직접 하셔야 합니다.')
         print(SUMMARY[0].partition(' 답이 하나라도')[0], '답이 하나라도 없거나 AI가 사지 말라고 하면 그날은 첫 매수를 하지 않습니다.')
@@ -266,26 +299,30 @@ def approve(cfg, account, clock, again, ask=input, share=100, *, frozen, starts,
               f'{way}으로 산 주식은 팔지 않고 새 매수만 멈춘 뒤 휴대폰으로 알립니다. 다시 승인하시면 그날의 계좌 금액이 새 기준이 되고 남은 자리를 이어서 삽니다.'
               if ON_TOTAL == HOLD else '모두 팝니다.')+f' 하루 {cfg.day_loss_pct}%를 잃으면 그날은 더 사지 않습니다.')
         print('7. 액면분할이나 권리락으로 가격 기준이 크게 바뀌거나 그런지 확인할 자료가 없으면 그 주식은 더 사지도, 스스로 팔지도 않고 알립니다. 그 뒤는 증권사 앱에서 직접 하셔야 합니다.')
+        way = way_name(R10, cfg.ticker, core)
         print('다른 방식으로 산 주식은 팔지 않고 이어받아 그 방식의 규칙으로 끝냅니다. 새로 사는 것부터 '+way+' 규칙을 씁니다.')
-        print(f'{way}으로 산 주식은 나중에 다른 방식을 승인하셔도 {way} 규칙으로 들고 갑니다.')
+        if first and not core:
+            print(first[1])
+        elif not core:
+            print(f'{way}으로 산 주식은 나중에 다른 방식을 승인하셔도 {way} 규칙으로 들고 갑니다.')
         print('수익이 입증되지 않은 방식이며 실전에서 처음 시험합니다. 나중에 승인한 방식만 신규 매수합니다. 지금 승인하면 '+way+'이 매매합니다.')
     if several:
-        limited = sold_by_limit(cfg)
+        limited = sold_by_limit(cfg, core)
         print('누적 손실 한도는 모든 실전 종목의 손익을 합쳐서 셉니다. 닿으면 '+(
               limited+' 승인은 모두 끝납니다.' if limited else '모든 종목의 보유분을 팔고 승인이 모두 끝납니다.'))
     print('누적 한도와 비상 정지로 상시 승인이 무효가 됩니다. 해제 후에도 보유분 매도는 계속합니다.')
-    snapshot = rules(cfg, share)
+    snapshot = rules(cfg, share, core)
     if ask(f'동의하시면 “{phrase}”을 입력해 주십시오. ').strip() != phrase:
         raise SystemExit('승인하지 않았습니다.')
     now = clock()
     today = cfg.root/now.date().isoformat()/'arm.json'
     if os.path.lexists(today) and today not in frozen:      # a new approval would make the amount of today invalid
         raise SystemExit('입력하시는 사이에 오늘 금액이 정해졌습니다. 승인하지 않았습니다. 장이 끝난 뒤에 다시 해 주십시오.')
-    require(snapshot == rules(cfg, share))
+    require(snapshot == rules(cfg, share, core))
     active_since(cfg.root, now, now.isoformat())
     save(cfg.root/STANDING[cfg.policy], dict(version=1, at=now.isoformat(), rules=snapshot,
                                         binding=account, reapproved=again))
-    publish_authority(cfg.root, now, 'STANDING', policy=cfg.policy, share=share)
+    publish_authority(cfg.root, now, 'STANDING', policy=cfg.policy, share=share, core=core)
     if starts:
         print(f'{starts}부터 적용됩니다.')
     print('상시 승인을 기록했습니다. 당일 금액 확정과 모든 장전 점검 통과가 필요합니다.')

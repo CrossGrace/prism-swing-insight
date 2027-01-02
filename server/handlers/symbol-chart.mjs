@@ -9,7 +9,7 @@ import {hasPaper,paperState} from './selected-paper.mjs';
 import {labBooks} from './policy-lab.mjs';
 import {TICKER as LIVE_TICKER,liveRoot,liveRun,ownFolder} from './live-run.mjs';
 import {fixedPlan,heldPlan,hideFirst,planOf,todayPlan} from './r5-plan.mjs';
-import {doneBuying,livePolicies,morningPolicies,roundTrips,tripStats} from '../../dashboard/swing/gui/model.mjs';
+import {doneBuying,livePolicies,morningPolicies,roundTrips,tradedSide,tripStats} from '../../dashboard/swing/gui/model.mjs';
 
 const BARS=750, MINUTES=800, LIVE_DAYS=120;
 const isDay=v=>/^\d{4}-\d\d-\d\d$/.test(v) && new Date(v).toJSON()?.startsWith(v);
@@ -171,13 +171,13 @@ async function live(env,trusted,now,ticker) {
     if(!own) return own===null?null:{state:'invalid'};
   }
   if(!root) return {state:'unconfigured'};
-  const run=await liveRun(env,now,ticker!==LIVE_TICKER,null,ticker), s=run.status.state==='ok'?run.status:null, held=s?.position.held===true;
+  const run=await liveRun(env,now,ticker!==LIVE_TICKER,null,ticker), s=run.status.state==='ok'?run.status:null, own=tradedSide(s), held=own?.position.held===true;
   const none=()=>null, seen=trusted?plan=>plan:hideFirst, plan=seen(planOf(s?.date===run.today?s.policy:run.next??null,await todayPlan(join(dirname(root),'prism-r5'),ticker,run.today,now,none),s?.date===run.today?s.firstBuy:null,ticker));
   // A position keeps the plan of the day it was opened.
   const kept=trusted && held && morningPolicies.includes(s.policy)?s.position.a1?fixedPlan(s.position):await heldPlan(root,run.today):null;
   const using=kept?.state==='ok'?{...kept,held:true}:plan.state==='ok'?plan:null;
   const view={state:run.status.state,today:run.today,date:s?.date??null,at:s?.at??null,mode:s?.mode??null,
-    policy:[...livePolicies,'one-share-test'].includes(s?.policy)?s.policy:null,...(run.next?{next:run.next}:{}),...(s?.synthetic?{synthetic:true}:{}),
+    policy:[...livePolicies,'one-share-test'].includes(s?.policy)?s.policy:null,...(s?.way?{way:s.way}:{}),...(run.next?{next:run.next}:{}),...(run.nextWay?{nextWay:run.nextWay}:{}),...(s?.synthetic?{synthetic:true}:{}),
     plan:using && {date:using.date??run.today,held:!!using.held,status:using.held?null:using.status,anchor:using.anchor,
       stop:using.stop,stopFrom:using.stopFrom,hold:using.hold,targets:using.targets,stages:using.stages,...(using.sellAll?{sellAll:using.sellAll}:{}),...(using.a1?{a1:{gain:using.a1.gain??null,target:using.a1.target??null,...(using.a1.policy?{policy:using.a1.policy,sales:using.a1.sales,by:using.a1.by??null}:{})}}:{}),...(using.winnersUntil?{winnersUntil:using.winnersUntil}:{})}};
   if(!trusted) return {...view,restricted:true};
@@ -185,10 +185,10 @@ async function live(env,trusted,now,ticker) {
   if(view.plan && morningPolicies.includes(s?.policy) && s.mode==='LIVE' && s.date===run.today)
     view.plan.stages=using.stages.map(stage=>{
       const order=s.openOrders?.find(o=>o.side==='buy' && o.stage===stage.stage);
-      return {...stage,state:order?'OPEN':held && s.position.stage>=stage.stage?'FILLED':
+      return {...stage,state:order?'OPEN':held && own.position.stage>=stage.stage?'FILLED':
         s.openOrders===null || s.position.held===null?null:doneBuying(s)?'DONE':'WAIT'};
     });
-  return {...view,position:s?.position??{held:null},pnl:s?.pnl??null,book,days:await liveDays(root,run.today).catch(()=>null)};
+  return {...view,position:s?.position??{held:null},...(s?.core?{core:s.core}:{}),...(s?.turn?{turn:s.turn}:{}),pnl:s?.pnl??null,book,days:await liveDays(root,run.today).catch(()=>null)};
 }
 
 export async function symbolChart(root,query,{env=process.env,trusted=false,now=Date.now()}={}) {

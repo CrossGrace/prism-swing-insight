@@ -295,6 +295,9 @@ def last_live(root, day, *, warnings=None):
         live_book = book_of(LIVE, policy)
         book = live_book if data['mode'] == LIVE else book_of(PRACTICE, policy)
 
+        def core(held):
+            return dict(core=dict(qty=held['core']['qty'])) if held and held.get('core') else {}
+
         def record(state):
             # The next morning or a review can finish the orders of a day after its last status. Then the ledger answers,
             # unless the status shows an order that it does not have.
@@ -304,7 +307,7 @@ def last_live(root, day, *, warnings=None):
             if not finished or not isinstance(listed, list) or any(o.get('id') not in state.orders for o in listed):
                 return check_prior_halts(root, data, state)
             return check_prior_halts(root, dict(
-                data, position=held and {k: held[k] for k in ('qty', 'avg', 'stage')},
+                data, position=held and {k: held[k] for k in ('qty', 'avg', 'stage')}, **core(held),
                 openOrders=[dict(id=o.id, state=o.state) for o in state.open()]), state)
         try:
             ledger = Ledger(folder, book, lambda: None)
@@ -366,10 +369,10 @@ def reconcile(holding, orders, record, day, ticker=OCI):
     return True, '증권사 보유분과 미체결 주문이 실행기 기록과 같습니다.'
 
 
-def kept_name(kept, ticker):
-    """The way of shares without a stop, from the status record."""
+def kept_name(kept, ticker, core=None):
+    """The way of shares without a stop, from the status record. `core` is its entry about the shares that H1 never sells."""
     from tools.swing_live_approval import way_name
-    return way_name('r10', ticker) if kept.get('policy') == 'r10' else 'A1 공격형'
+    return way_name('r10', ticker, (core or {}).get('qty', 0)) if kept.get('policy') == 'r10' else 'A1 공격형'
 
 
 def loss_limit(record, day, arm):
@@ -380,7 +383,7 @@ def loss_limit(record, day, arm):
         raise ValueError('unknown limit')
     kept = (record['position'] or {}).get('a1') or {}
     if kept.get('rebased'):
-        return False, f"분할이나 증자 뒤라 {kept_name(kept, record.get('ticker'))}으로 산 주식의 손익을 모릅니다. 새로 사지 않습니다."
+        return False, f"분할이나 증자 뒤라 {kept_name(kept, record.get('ticker'), record.get('core'))}으로 산 주식의 손익을 모릅니다. 새로 사지 않습니다."
     if record['date'] < day and hit == 'TOTAL' and arm and arm['reapproved'] is True:
         return True, '이전 누적 손실 한도 도달 후 오늘 다시 승인했습니다.'
     limit = need(record['limits']['totalLoss'], (int, float))
@@ -616,7 +619,7 @@ def evaluate(at, connect, root, ticker=OCI, shared=()):
 
     def fixed_places():
         """Shares of A1 and R10 are added to by their own rules, without anything of this morning."""
-        from tools.swing_live_a1 import holding
+        from tools.swing_live_h1 import holding     # the core of H1 alone is added to by the first buy, which needs them
         return bool((known.get('arm') or {}).get('qty')) and holding(root, lambda: at)
 
     def preopen():

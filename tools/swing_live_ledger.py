@@ -9,6 +9,7 @@ import os
 import re
 
 from mi_service.store import decode, encode, require
+from tools.swing_live_h1 import REASON as CORE, traded
 
 PRACTICE, LIVE = 'DRY_RUN', 'LIVE'
 ONE_BOOK = ('r5', 'r6', 'r7', 'a1', 'r10')       # these policies go on in the book of R5 (tools/swing_live_r6.py)
@@ -78,6 +79,7 @@ class State:
     split: str | None = None        # shares of A1 or R10 after a new base price of the exchange: YES, or MAYBE until it is proved
     frozen: float | None = None     # the last price in the old money of these shares
     doubts: list = field(default_factory=list)      # base prices not yet compared with the official close before them
+    core_off: bool = False          # H1: the price is at the upper limit, so the core is not bought today
     halt: dict | None = None
     ended: bool = False
 
@@ -103,6 +105,15 @@ class State:
         return p['qty']*(price*(1-s['fee']-s['tax'])-p['avg']*(1+s['fee']))
 
 
+def _sides(p):
+    """After the shares of H1 changed: the day of the oldest share, and a side without shares begins anew."""
+    if not traded(p):
+        p.update(stage=0, sold=0, lastLimit=None)
+        for key in ('turn', 'steps'):
+            p.pop(key, None)
+    p['entry'] = min(p['core']['entry'], p.get('turn', p['core'])['entry'])
+
+
 def _fill(s, o, filled, amount):
     """Fills are cumulative per order, so a repeated notice changes nothing."""
     qty, paid = filled-o.filled, amount-o.amount
@@ -116,8 +127,23 @@ def _fill(s, o, filled, amount):
     fee, tax = s.session['fee'], s.session['tax']
     if o.side == BUY:
         p = s.position = s.position or dict(qty=0, avg=0, stage=0, sold=0, lastLimit=None, entry=s.session['date'], **s.basis)
+        mine, core = traded(p), p.get('core')
+        if o.reason == CORE:
+            if not core and p['qty']:
+                p['turn'] = dict(avg=p['avg'], entry=p['entry'])
+            core = core or dict(qty=0, paid=0, entry=s.session['date'])
+            p['core'] = dict(core, qty=core['qty']+qty, paid=core['paid']+paid)
+        elif core:
+            have, avg = (mine['qty'], mine['avg']) if mine else (0, 0)
+            if not mine:
+                p.update(s.basis)
+            p['turn'] = dict(avg=(avg*have+paid)/(have+qty), entry=mine['entry'] if mine else s.session['date'])
         p['avg'] = (p['avg']*p['qty']+paid)/(p['qty']+qty)
         p['qty'] += qty
+        if o.reason == CORE:
+            _sides(p)
+            s.cash -= paid*(1+fee)
+            return
         # A stage counts from its first share, which arms the sixth-buy stop as early as possible.
         if (o.stage or 0) > p['stage']:
             p.update(stage=o.stage, lastLimit=o.limit)
@@ -138,6 +164,13 @@ def _fill(s, o, filled, amount):
     p['qty'] -= qty
     if o.reason == 'TARGET':
         p['sold'] = max(p['sold'], o.stage)
+    if p.get('core') and p['qty']:
+        core = p['core']
+        if p['qty'] < core['qty']:      # only a sale by hand gets here. It takes the other shares first.
+            p['core'] = dict(core, qty=p['qty'], paid=core['paid']*p['qty']/core['qty'])
+        if not traded(p):
+            s.exited = True             # nothing is bought until the next session, as after a sale of everything
+        _sides(p)
     if not p['qty']:
         # R5 can sell out while a buy below is still being withdrawn. Shares from that buy are sold for the same reason.
         s.position, s.exited, s.exit = None, True, s.exit if s.session.get('policy') in ONE_BOOK else None
@@ -166,6 +199,8 @@ def apply(s, e):
         s.late = s.late or e.get('late', False)
     elif kind == 'signal':
         s.plan, s.signal = None, e['signal']
+    elif kind == 'core_off':
+        s.core_off = True
     elif kind == 'seen':
         s.seen = e['price']
     elif kind == 'intent':
