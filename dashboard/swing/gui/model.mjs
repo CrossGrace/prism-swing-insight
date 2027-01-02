@@ -218,6 +218,9 @@ export function roundTrips(fills) {
   return trips.reverse();
 }
 
+// Without the shares that a policy buys once and never sells (`keep` of swing-policy-v5). They are no trade of its ladder.
+export const ladderFills=fills=>fills.filter(f=>f.reason!=='KEEP');
+
 export function tripStats(trips) {
   const nets=trips.filter(t=>t.closed).map(t=>t.net);
   if (!nets.every(Number.isFinite)) return null;
@@ -232,8 +235,18 @@ export function heldText(held) {
   if(held===null) return '들고 있는 거래 없음';
   const known=(n,text)=>Number.isFinite(n)?text:'미확인';
   return '들고 있는 거래 · 평가 손익 '+known(held?.net,num(held?.net,'%',true))+' · '+known(held?.days,held?.days+'거래일째')+' · 산 비율 '+
-    known(held?.weight,'계좌의 '+held?.weight+'%('+held?.places+'번 중 '+held?.bought+'번)');
+    known(held?.weight,(held?.keep?'늘 드는 몫을 뺀 돈의 ':'계좌의 ')+held?.weight+'%('+held?.places+'번 중 '+held?.bought+'번)');
 }
+
+// The two rules that swing-policy-v5 adds. `kept` comes from the server, and null means that no day has been calculated.
+export function keptText(keep,kept) {
+  const lead='처음 돈의 '+keep+'%는 늘 들고 있습니다', known=(n,text)=>Number.isFinite(n)?text:'미확인';
+  if(!kept) return lead+'. 첫 거래일에 사서 끝까지 팔지 않습니다.';
+  if(kept.state==='small') return '처음 돈의 '+keep+'%를 늘 들고 있으려 했지만, 한 주 값이 그보다 비싸 사지 않았습니다.';
+  if(kept.state==='waiting') return '처음 돈의 '+keep+'%를 늘 들고 있을 주식을 아직 사지 않았습니다. 새로 살 수 있는 날에 삽니다.';
+  return lead+' · 산 가격 '+known(kept.price,money(kept.price))+' · 지금 손익 '+known(kept.net,num(kept.net,'%',true))+' · '+known(kept.days,kept.days+'거래일째');
+}
+export const waitText=wait=>'첫 자리에 주문을 낸 거래일이 '+(wait-1)+'일 지나도록 사지 못하면, 그다음 살 수 있는 날에는 마감 직전(보통 15:15부터)의 가격에 첫 몫을 삽니다.';
 
 // One line across policy changes: each earlier paper book until the next policy started, then the representative book.
 // Returns are chained, and money is on the scale of the first book. The books themselves stay as they are.

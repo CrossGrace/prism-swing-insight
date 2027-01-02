@@ -1,0 +1,20 @@
+{
+ "contract": "swing-policy-v5",
+ "id": "H1K20",
+ "parent": "R10F",
+ "tickers": ["010060", "005850"],
+ "createdAt": "2027-01-02T11:28:43+09:00",
+ "rules": {
+  "first": 1.127,
+  "buys": {
+   "010060": [{"at": 0, "weight": 30}, {"at": 7, "weight": 9}, {"at": 13.5, "weight": 10}, {"at": 19.6, "weight": 11}, {"at": 25.2, "weight": 12}, {"at": 30.4, "weight": 14}, {"at": 35.3, "weight": 14}],
+   "005850": [{"at": 0, "weight": 10}, {"at": 7, "weight": 11}, {"at": 13.5, "weight": 12}, {"at": 19.6, "weight": 14}, {"at": 25.2, "weight": 16}, {"at": 30.4, "weight": 18}, {"at": 35.3, "weight": 19}]
+  },
+  "ladder": "below",
+  "sells": [{"gain": 10, "part": 3}, {"gain": 20, "part": 2}, {"gain": 30, "part": 1}],
+  "trail": null,
+  "keep": 20,
+  "wait": 3
+ },
+ "note": "처음 돈의 20%는 첫날 사서 늘 들고, 나머지로 R10F처럼 나눠 사고팝니다. 늘 드는 몫은 오르거나 내려도 팔지 않고 더 사지도 않습니다. R10F와 견주어 늘 드는 몫이 도움이 되는지 봅니다. 아직 더 낫다고 확인된 방법이 아닙니다."
+}

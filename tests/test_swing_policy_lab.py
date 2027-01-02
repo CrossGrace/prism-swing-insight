@@ -14,8 +14,10 @@ import pytest
 from mi_service.store import digest, encode
 from tests.test_db1 import CHART, HYNIX, OCI, bar, quiet
 from tools import db1, swing_events, swing_feed_flow, watch_prices as w
+from tools.swing_live_a1 import LATE_DAY
+from tools.swing_live_r10 import SALES, parts_of
 from tools.swing_policy import __main__ as cli, lab, store as saved
-from tools.swing_policy.contract import HOLD, LIVE, WINNERS, REFERENCE, STARTS, Failure, read_submission, validate
+from tools.swing_policy.contract import HOLD, KEEP, LIVE, WINNERS, REFERENCE, STARTS, Failure, read_submission, rules_of, validate
 from tools.swing_policy.store import choose, lookup, register, transaction
 
 SAMSUNG = '005930'
@@ -110,7 +112,7 @@ def seal(state, code, *period):
 
 
 def test_candidates_in_the_repository_are_valid_and_only_the_live_policy_is_the_reference():
-    assert sorted(CANDIDATES) == sorted([*REGISTERED, 'R7A', 'R7F', 'R7F-MA200', 'R8F', 'R8F-3X', 'R8F-LS']) and len(CANDIDATES) <= saved.MOST
+    assert sorted(CANDIDATES) == sorted([*REGISTERED, 'H1K20', 'R10F', 'R7A', 'R7F', 'R7F-MA200', 'R8F', 'R8F-3X', 'R8F-LS']) and len(CANDIDATES) <= saved.MOST
     items = {key: read_submission(path) for key, path in CANDIDATES.items()}
     assert all(key == item['id'] for key, item in items.items())
     assert items[REFERENCE]['rules'] == LIVE and items[REFERENCE]['tickers'] == [OCI]
@@ -122,6 +124,14 @@ def test_candidates_in_the_repository_are_valid_and_only_the_live_policy_is_the_
     assert items['R5F-MA200']['rules'] == dict(fixed, ma200=True)
     assert items['R5F-5']['rules'] == dict(fixed, weights=[10]*5, stopMultiple=None, stopFrom=None, sixthIsStop=True)
     assert items['R8F-LS']['rules'] == items['R8F']['rules'] and items['R8F-LS']['tickers'] == [LS] and list(STARTS)[-1] == LS
+    # R10F and H1K20: the parts of the live R10 for each stock, 7% below every place, and they differ in the kept part alone.
+    ten, h1 = items['R10F'], items['H1K20']
+    assert dict(ten['rules'], keep=20) == h1['rules'] and (ten['rules']['keep'], ten['parent'], h1['parent']) == (0, None, 'R10F')
+    assert ten['tickers'] == h1['tickers'] == [OCI, '005850'] and ten['rules']['wait'] == LATE_DAY
+    for ticker in ten['tickers']:
+        buys = ten['rules']['buys'][ticker]
+        assert tuple(step['weight'] for step in buys) == parts_of(ticker) and [step['at'] for step in buys] == [round(100*(1-.93**n), 1) for n in range(7)]
+    assert [(step['gain'], step['part']) for step in ten['rules']['sells']] == list(SALES)
     # Two candidates for R6, which is not decided: the filter and the five buys on the formula and on the AI plan.
     assert items['R6F']['rules'] == dict(items['R5F-5']['rules'], ma200=True) and items['R6F']['tickers'] == [OCI, '005850', SAMSUNG]
     assert items['R6A']['rules'] == dict(LIVE, ma200=True, sixthIsStop=True) and items['R6A']['tickers'] == [OCI]
@@ -522,7 +532,7 @@ def test_the_form_without_a_stop_takes_every_ladder_and_way_of_selling(tmp_path)
                    dict(trail=dict(arm=50, drop=25))):
         path.write_text(json.dumps(dict(EIGHT, rules=eight(**change))))
         assert read_submission(path)['contract'] == HOLD
-    for head in (dict(id='R4'), dict(id=REFERENCE), dict(tickers=[]), dict(tickers=[HYNIX]), dict(contract=WINNERS), dict(contract='swing-policy-v5'), dict(evidence={})):
+    for head in (dict(id='R4'), dict(id=REFERENCE), dict(tickers=[]), dict(tickers=[HYNIX]), dict(contract=WINNERS), dict(contract='swing-policy-v6'), dict(evidence={})):
         path.write_text(json.dumps(dict(EIGHT, **head)))
         with pytest.raises(Failure):
             read_submission(path)
@@ -558,6 +568,222 @@ def test_the_policy_without_a_stop_runs_next_to_the_others_and_shows_its_places(
     assert (first['plan']['reason'], first['plan']['first'], first['plan']['allow']) == ('NO_RANGE', None, False)
     view = dict(reason='NO_RANGE', allow=False, first=None, last=None, width=None)
     assert lab.held(view, dict(steps=[], sell=None, exit=False))['reason'] is None and lab.held(view, None) is view
+
+
+# ---- swing-policy-v5: a part that is kept for good, and a first buy that stops waiting ----
+H1 = json.loads(CANDIDATES['H1K20'].read_text())
+
+
+def five(**change):
+    """The rules of one symbol: the places of R8F unless said."""
+    return dict(EIGHT['rules'], **{'keep': 0, 'wait': None, **change})
+
+
+def hold_plans(seed, rules, sessions=260):
+    rnd = random.Random(2000+seed)
+    return [dict(allow=True, plan=dict(rules, width=None if rnd.random() < .05 else rnd.uniform(1, 6), rest=rnd.random() < .05)) for _ in range(sessions)]
+
+
+def test_the_form_without_its_two_rules_gives_every_value_of_the_older_one():
+    old = [json.loads(CANDIDATES[key].read_text())['rules'] for key in ('R8F', 'R8F-3X')]
+    results, same = [], 0
+    for seed in range(1, 7):
+        rnd = random.Random(2000+seed)          # one row of days for both, as when the digest was made
+        books = {key: dict(forward=130, plans=[dict(allow=True, plan=dict(rules, width=None if rnd.random() < .05 else rnd.uniform(1, 6),
+                 rest=rnd.random() < .05)) for _ in range(260)]) for key, rules in zip(('R8F', 'R8F-3X'), old)}
+        for key in ('R8F', 'R8F-3X'):
+            policy = dict(EIGHT, contract=KEEP, tickers=[OCI, '005850'], rules=dict(books[key]['plans'][0]['plan'], keep=0, wait=None))
+            policy['rules'] = {k: v for k, v in policy['rules'].items() if k not in ('width', 'rest')}
+            policy['rules']['buys'] = {ticker: policy['rules']['buys'] for ticker in policy['tickers']}
+            validate(policy)
+            for ticker in policy['tickers']:
+                books[key+ticker] = dict(forward=130, plans=[dict(d, plan=dict(rules_of(policy, ticker), width=d['plan']['width'], rest=d['plan']['rest']))
+                                                             for d in books[key]['plans']])
+        found = lab.replay(random_market(seed), books)
+        for key in ('R8F', 'R8F-3X'):
+            assert found[key+OCI] == found[key+'005850'] == found[key]
+            same += sum(len(day['fills']) for day in found[key])
+        results.append({key: found[key] for key in ('R8F', 'R8F-3X')})
+    assert same > 400
+    # Calculated with the release before swing-policy-v5 (5a9e085b).
+    assert digest(results) == '64022f1fbb19406ae575e3e545710ce1e1d3c388784602b7107395d1887432d0'
+
+
+def test_kept_shares_and_the_ladder_by_hand():
+    rules = five(keep=20, **places('below', 7, weight=50))
+    found = hold([[[540, *[100000]*4], touch(600, 95400)], [touch(600, 88700)], [[600, 100000, 110000, 100000, 100000]], [[600, *[90000]*4]]], rules)
+    # 2,000,000 / 100,300 = 19 shares for 1,905,700. Of the 8,094,300 left each place takes half: 42 x 95,686.2 and 45 x 88,966.1.
+    left = 10_000_000-19*100_300
+    assert deals(found)[:3] == [(1, 540, 'buy', 100000, 19), (1, 600, 'buy', 95400, 42), (2, 600, 'buy', 88700, 45)]
+    assert [f.get('reason') for d in found[:2] for f in d['fills']] == ['KEEP', None, None]
+    assert found[0]['cash'] == pytest.approx(left-42*95_686.2) and found[1]['cash'] == pytest.approx(left-42*95_686.2-45*88_966.1)
+    assert [d['shares'] for d in found] == [61, 106, 77, 77]
+    # The average of the 87 shares of the ladder, with its costs and 10% more: 101,431.3, up to the next 100 won.
+    average = (42*95400+45*88700)/87
+    assert found[1]['state']['next']['sell'] == dict(gain=10, part=3, price=-(-average*1.003*1.1//100)*100)
+    assert deals(found)[3][:4] == (3, 600, 'sell', 101500) and deals(found)[3][4] == 29 and len(deals(found)) == 4
+    cash = left-42*95_686.2-45*88_966.1+29*101500*.995
+    assert found[2]['cash'] == pytest.approx(cash) and found[3]['total']['net'] == pytest.approx(100*((cash+77*90000*.995)/1e7-1))
+    nets = [d['total']['net'] for d in found]
+    assert found[3]['total']['drawdown'] == pytest.approx(max(100*(1-(100+n)/max(100, *(100+m for m in nets[:i+1]))) for i, n in enumerate(nets)))
+
+
+def test_kept_shares_are_never_sold_and_are_no_trade():
+    up, rules = [[600, *[200000]*4]], five(keep=20)
+    found = hold([[[540, *[100000]*4], touch(600, 95400)], up, up, [[540, *[130000]*4], touch(600, 120000)], up], rules)
+    sold = [d for d in deals(found) if d[2] == 'sell']
+    kept = found[0]['fills'][0]['qty']
+    assert found[1]['shares'] == kept == 19 and found[1]['total']['open'] is False and sum(d[4] for d in sold if d[0] == 2) == found[0]['shares']-kept
+    # Only the trade of the ladder is counted, and the next ladder leaves the kept shares alone as well.
+    total, (buy, *sales) = found[1]['total'], [f for d in found[:2] for f in d['fills'] if f.get('reason') != 'KEEP']
+    won = sum(f['price']*f['qty']-f['cost'] for f in sales)/(buy['price']*buy['qty']+buy['cost'])
+    assert (total['count'], total['wins'], total['losses'], total['winRate']) == (1, 1, 0, 100) and total['avgWin'] == pytest.approx(100*(won-1))
+    assert [d[:3] for d in deals(found) if d[0] > 2] == [(4, 540, 'buy'), (5, 600, 'sell'), (5, 600, 'sell'), (5, 600, 'sell')]
+    assert found[3]['total']['open'] is True and found[4]['shares'] == kept and (found[4]['total']['count'], found[4]['total']['open']) == (2, False)
+    assert sum(f.get('reason') == 'KEEP' for d in found for f in d['fills']) == 1
+    # A sale of everything by the trail is one of the ladder too.
+    trail = five(keep=20, sells=[], trail=dict(arm=50, drop=25))
+    found = hold([[[540, *[100000]*4], touch(600, 95400)], up, [[600, *[149000]*4]], [[600, *[149000]*4]]], trail)
+    assert found[3]['fills'][0]['reason'] == 'TRAIL' and found[3]['shares'] == kept
+
+
+def test_neither_side_spends_the_money_of_the_other():
+    for seed in range(1, 7):
+        rows, widths = random_market(seed), random.Random(seed)
+        plans = {key: [dict(allow=True, plan=dict(rules_of(dict(H1, rules=dict(H1['rules'], keep=keep)), ticker), width=widths.uniform(1, 6), rest=False))
+                       for _ in rows] for key, keep, ticker in (('a', 20, OCI), ('b', 50, '005850'), ('c', 0, OCI))}
+        found = lab.replay(rows, {key: dict(plans=p, forward=0) for key, p in plans.items()})
+        for key, keep in (('a', .2), ('b', .5), ('c', 0)):
+            cash, shares, own, start, spent, kept = 1e7, 0, 0, None, 0, 0
+            for day in found[key]:
+                for f in day['fills']:
+                    amount = f['price']*f['qty']
+                    if f['side'] == 'sell':
+                        cash, own = cash+amount-f['cost'], own-f['qty']
+                        assert own >= 0
+                        start = start if own else None
+                        continue
+                    if f.get('reason') == 'KEEP':
+                        kept += amount+f['cost']
+                    else:
+                        start, spent = (start, spent) if start else (cash, 0)
+                        spent, own = spent+amount+f['cost'], own+f['qty']
+                        assert spent <= start+1e-6
+                    cash -= amount+f['cost']
+                assert cash >= -1e-6 and day['cash'] == pytest.approx(cash) and day['total']['open'] is (own > 0)
+            assert kept <= 1e7*keep and (kept > 0) is (keep > 0)
+
+
+QUIET = [[540, *[100000]*4], [914, *[100100]*4], [916, *[100200]*4], [919, *[100000]*4]]
+
+
+def test_the_third_day_in_vain_buys_at_the_first_trade_of_the_last_five_minutes():
+    rules = five(wait=3)
+    found = hold([QUIET]*4, rules)
+    # 17% of ten million at 100,200 with costs. 14 minutes past three is still too early.
+    assert deals(found) == [(3, 916, 'buy', 100200, int(1.7e6//(100200*1.003)))]
+    assert [s['price'] for s in found[2]['state']['next']['steps']] == [100200, 93100, 86100, 79100, 72100, 65100]
+    assert deals(hold([QUIET]*4, five())) == [] and [d[0] for d in deals(hold([QUIET]*4, five(wait=2)))] == [2]
+    # The price of the plan comes first as long as it is reached before.
+    assert deals(hold([QUIET, QUIET, [[540, *[100000]*4], touch(600, 95400), *QUIET[1:]]], rules))[0][:4] == (3, 600, 'buy', 95400)
+    assert [d[:4] for d in deals(hold([QUIET, [touch(600, 95400)], QUIET, QUIET], rules))] == [(2, 600, 'buy', 95400)]
+    # 15:15 itself counts. Without a trade in those minutes the next day tries again.
+    assert deals(hold([QUIET, QUIET, [[914, *[100000]*4], [915, *[100300]*4]]], rules))[0][:4] == (3, 915, 'buy', 100300)
+    silent = [[540, *[100000]*4], [919, *[100000]*4, 0]]
+    assert [d[:4] for d in deals(hold([QUIET, QUIET, silent, QUIET], rules))] == [(4, 916, 'buy', 100200)]
+    # Nobody sells at the upper limit.
+    limit = [[540, *[100000]*4], [915, *[129500]*4], [919, *[100000]*4]]
+    assert [d[:2] for d in deals(hold([QUIET, QUIET, limit, QUIET], rules))] == [(4, 916)]
+    assert deals(hold([QUIET, QUIET, [limit[0], [915, *[129400]*4], limit[2]]], rules))[0][:4] == (3, 915, 'buy', 129400)
+
+
+def test_which_days_count_for_the_late_buy():
+    rules = five(wait=3)
+    # A day without buys neither counts nor starts anew, and the late buy does not fall on one.
+    assert [d[0] for d in deals(hold([QUIET]*5, rules, rest=(2,)))] == [4]
+    assert [d[0] for d in deals(hold([QUIET]*5, rules, rest=(3, 4)))] == [5]
+    # An unknown range gives no first price and so no order: not counted. The late buy itself needs no range.
+    assert [d[0] for d in deals(hold([QUIET]*5, rules, widths={1: None}))] == [4]
+    assert [d[:4] for d in deals(hold([QUIET]*4, rules, widths={3: None}))] == [(3, 916, 'buy', 100200)]
+    # After everything was sold the count begins with the next day: bought on day 1, sold on day 2, 3 and 4 in vain.
+    up = [[600, *[200000]*4], [919, *[100000]*4]]
+    assert [d[:3] for d in deals(hold([[touch(600, 95400)], up, *[QUIET]*4], rules)) if d[2] == 'buy'] == [(1, 600, 'buy'), (5, 916, 'buy')]
+
+
+def test_the_late_minutes_follow_the_hours_of_the_day():
+    def book(start, last, minutes):
+        rows = [dict(date=f'2027-01-{day:02}', priorCompleteClose=100000, sessionStartMinute=start, continuousLast=last, gaps=0,
+                     bars=[[m, *[100000]*4, 10] for m in minutes]) for day in (4, 5, 6)]
+        plans = [dict(allow=True, plan=dict(five(keep=20, wait=3), width=4, rest=False))]*3
+        return [(n, f['minute']) for n, d in enumerate(lab.replay(rows, {'X': dict(plans=plans, forward=0)})['X'], 1) for f in d['fills']]
+    # Open from ten: until 16:30 or, on another day, until the usual end.
+    assert book(600, 979, [600, 915, 974, 975, 979]) == [(1, 600), (3, 975)]
+    assert book(600, 919, [600, 914, 915, 919]) == [(1, 600), (3, 915)]
+
+
+def test_the_first_day_of_the_kept_part():
+    rules, cheap = five(keep=20), [[540, *[100000]*4, 0], [543, *[101000]*4], [919, *[100000]*4]]
+    # The first minute with a trade, also on a day without a range.
+    assert deals(hold([cheap, FLAT], rules, widths={1: None})) == [(1, 543, 'buy', 101000, 19)]
+    # A day without buys moves it on.
+    assert deals(hold([FLAT, cheap, FLAT], rules, rest=(1,))) == [(2, 543, 'buy', 101000, 19)]
+    # One share costs more than the part: nothing, not on a cheaper day either, and the record says so.
+    dear = [[540, *[2_000_000]*4], [919, *[2_000_000]*4]]
+    found = hold([dear, FLAT, FLAT], rules, widths={n: None for n in (1, 2, 3)})
+    assert deals(found) == [] and [d.get('unkept') for d in found] == [True, None, None] and found[-1]['total']['net'] == 0
+    assert not any('unkept' in d for d in hold([FLAT, FLAT], rules))
+
+
+def test_later_prices_change_nothing_before_them():
+    for ticker in (OCI, '005850'):
+        rows, plans = random_market(3), hold_plans(3, rules_of(H1, ticker))
+        other = rows[:150]+random_market(4)[150:]
+        one, two = (lab.replay(r, {'X': dict(plans=plans, forward=0)})['X'] for r in (rows, other))
+        assert one[:150] == two[:150] and one[150:] != two[150:] and any(d['fills'] for d in one[:150])
+
+
+@pytest.mark.parametrize('change', [dict(keep=-1), dict(keep=51), dict(keep=20.0), dict(keep=True), dict(keep=None), dict(wait=1), dict(wait=11), dict(wait=3.0),
+    dict(wait=True), dict(buys=H1['rules']['buys'][OCI]), dict(buys={OCI: H1['rules']['buys'][OCI]}), dict(buys={**H1['rules']['buys'], SAMSUNG: H1['rules']['buys'][OCI]}),
+    dict(buys={**H1['rules']['buys'], '005850': []}), dict(buys={**H1['rules']['buys'], '005850': [dict(at=0, weight=60), dict(at=7, weight=60)]}), dict(stop=1)])
+def test_rules_outside_the_form_with_a_kept_part_are_refused(tmp_path, change):
+    path = tmp_path/'test.json'
+    path.write_text(json.dumps(dict(H1, rules=dict(H1['rules'], **change))))
+    with pytest.raises(Failure):
+        read_submission(path)
+
+
+def test_the_two_forms_do_not_take_the_rules_of_each_other(tmp_path):
+    path = tmp_path/'test.json'
+    for item in (dict(EIGHT, rules=five()), dict(EIGHT, rules=eight(keep=20)), dict(EIGHT, rules=eight(wait=3)), dict(EIGHT, contract=KEEP), dict(H1, contract=HOLD)):
+        path.write_text(json.dumps(item))
+        with pytest.raises(Failure):
+            read_submission(path)
+    for change in (dict(keep=0), dict(keep=50), dict(wait=None), dict(wait=2), dict(wait=10)):
+        path.write_text(json.dumps(dict(H1, rules=dict(H1['rules'], **change))))
+        assert read_submission(path)['contract'] == KEEP
+
+
+def test_both_periods_buy_the_kept_part_on_their_own_first_day(state, root, monkeypatch):
+    monkeypatch.setattr(lab, 'STARTS', {SAMSUNG: STARTS[SAMSUNG]})
+    lab.run(root, AT, state)
+    kept = rows(root)
+    buys = H1['rules']['buys']['005850']
+    with transaction(root) as db:
+        for key, keep, parent in (('R10F', 0, None), ('H1K20', 20, 'R10F')):
+            item = dict(H1, id=key, parent=parent, tickers=[SAMSUNG], rules=dict(H1['rules'], keep=keep, buys={SAMSUNG: buys}))
+            assert register(db, validate(item), None, False)['grade'] == '모의 전용'
+    result, = lab.run(root, AT, state)
+    assert (result['status'], result['added'], result['revised']) == ('OK', 20, 0) and rows(root) == kept
+    bodies = [body for _, body in rows(root, 'H1K20')]
+    forward = next(i for i, body in enumerate(bodies) if body['phase'] == 'forward')
+    fills = [(i, f['minute'], f['price'], f['qty'], f.get('reason')) for i, body in enumerate(bodies) for f in body['fills']]
+    # Every price is 100,000: the kept part at each open, and on the third day in vain a tenth of what is left.
+    tenth = int((1e7-19*100300)*.1//100300)
+    assert fills == [(0, 540, 100000, 19, 'KEEP'), (2, 919, 100000, tenth, None), (forward, 540, 100000, 19, 'KEEP'), (forward+2, 919, 100000, tenth, None)]
+    assert [f['minute'] for _, body in rows(root, 'R10F') for f in body['fills']] == [919, 919]
+    assert bodies[forward]['total']['days'] == 1 and bodies[forward]['shares'] == 19 and bodies[forward]['total']['open'] is False
+    again, = lab.run(root, AT, state)
+    assert (again['added'], again['revised']) == (0, 0)
 
 
 def crash(state, day, low, seen=None):
