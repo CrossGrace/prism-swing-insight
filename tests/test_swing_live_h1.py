@@ -87,6 +87,31 @@ def test_the_core_on_shares_of_r10_and_what_a_sale_by_hand_takes():
     assert s.position is None
 
 
+def test_a_buy_that_fills_after_everything_of_r10_was_sold():
+    """Its withdrawal came too late. The shares belong to R10 exactly as without a core, and the core is not touched."""
+    seen = []
+    for core in (False, True):
+        s = day(State(), '2027-01-04', **(dict(coreCash=2_000_000) if core else {}))
+        if core:
+            trade(s, BUY, 20, 99000, 0, 'CORE')
+        trade(s, BUY, 10, 90000, 1)
+        s = day(s, '2027-01-05')
+        put(s, type='intent', id='late', side=BUY, stage=2, limit=80000, qty=9, reason=None, plan=1)
+        put(s, type='accepted', id='late', ref=['1', '1'])
+        trade(s, SELL, 10, 120000, 3, 'TARGET')
+        assert s.exited and h1.traded(s.position) is None
+        for filled in (4, 9):
+            put(s, type='fill', id='late', filled=filled, amount=filled*80000)
+        assert s.exited         # nothing more is bought today
+        seen.append(h1.traded(s.position))
+        if core:
+            assert s.position['core'] == dict(qty=20, paid=1_980_000, entry='2027-01-04') and s.position['qty'] == 29
+            s = day(s, '2027-01-06')
+            trade(s, SELL, 9, 110000, 1, 'TARGET')
+            assert s.position['qty'] == s.position['core']['qty'] == 20
+    assert seen[0] == seen[1] and (seen[1]['qty'], seen[1]['avg'], seen[1]['stage'], seen[1]['entry']) == (9, 80000, 2, '2027-01-05')
+
+
 def test_the_shares_missing_at_a_price():
     s = day(State(), '2027-01-04', coreCash=2_000_000)
     assert [h1.need(s, ask) for ask in (99000, 110000, 1_994_017, 1_994_018)] == [20, 18, 1, 0]

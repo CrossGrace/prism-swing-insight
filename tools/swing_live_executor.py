@@ -25,7 +25,7 @@ if __name__ == '__main__' and __spec__ and os.path.lexists(__spec__.cached):
 from mi_service.dbv1.core import Fault
 from mi_service.store import KST, digest, encode, instant, require
 from tools import swing_health as h
-from tools import pointb_local, swing_live_r5, swing_live_r6, swing_live_r7, swing_live_a1, swing_live_r10, swing_live_h1
+from tools import pointb_local, swing_live_r5, swing_live_r6, swing_live_r7, swing_live_a1, swing_live_r10, swing_live_h1, swing_live_h1_view
 from tools.pointb_local import save
 from tools.swing_events import later_days
 from tools.swing_live_approval import (SHARES, STANDING, active_since, approve, core_of, interactive, invalidate, killed, private, publish_authority,
@@ -1564,7 +1564,7 @@ class Executor:
                                                 stopPrice=max(stops, default=None), day=lv['age']+1,
                                                 **(dict(a1=dict(self.view(s), target=(lv['target'] or {}).get('price')))
                                                    if swing_live_a1.holds(p) else {})),
-            **swing_live_h1.view(s, self.day),
+            **swing_live_h1_view.view(s, self.day),
             **(dict(firstBuy=dict(day=None if self.waited() is None else self.waited()+1, **swing_live_r10.way(None, self.policy).shown(
                 self.row, self.s.session))) if self.policy in KEEP and not traded(p) else {}),
             openOrders=[dict(id=o.id, side=o.side, stage=o.stage, limit=o.limit, qty=o.qty, filled=o.filled,
@@ -1930,7 +1930,7 @@ def confirm(cfg, broker, policy, *, clock, calendar=h.calendar_info, ask=input, 
         if cfg.ticker != h.OCI and not ahead and f'{now:%H:%M}' >= SLOTS['r5'] and not has_plan(cfg.ticker, day):
             print('오늘 아침 AI 판단이 없어 다음 거래일부터 삽니다.')
         return approve(cfg, account, clock, again, ask, share, frozen=frozen, starts=day if ahead else None,
-                       several=bool(others), **(dict(core=core, first=swing_live_h1.told(
+                       several=bool(others), **(dict(core=core, first=swing_live_h1_view.told(
                            own, funds['price'], there and there['qty'], bool(held) and (state.position.get('r5') or {}).get('policy') != R10)) if core else {}))
     if policy == R4:
         print('현금 기준 배분의 수익성 검증 근거는 부족합니다.')

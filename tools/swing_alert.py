@@ -562,27 +562,20 @@ def update(faults, at, sender=None, *, outcome=None):
 SOLD = dict(TARGET='목표가 익절', STOP='손절', EMERGENCY_STOP='비상 손절', TIME='보유 기한 종료', TOTAL_LOSS='누적 손실 한도')
 
 
-def kept_shares(qty):
-    """The one quantity in these messages: the user has to know which shares the program never sells."""
-    return f'기본 보유 {qty}주를 샀습니다. 프로그램이 팔지 않습니다.'
-
-
 def filled(at, seen, cfg=None):
     """Lines for real fills recorded after `seen`, and the last event read. Prices and quantities stay out."""
-    from tools.swing_live_ledger import read_lines
+    from tools.swing_live_h1_view import bought as kept
+    from tools.swing_live_ledger import State, apply, read_lines
     events, _ = read_lines(folder_of(cfg)/at.date().isoformat()/'events.jsonl')
-    orders, prior, last, news, core = {}, {}, seen, {}, {}
+    orders, prior, last, news = {}, {}, seen, {}
     for e in events:
         key = e['book'], e.get('id')
         if e['type'] == 'session':
             prior[e['book']] = e.get('priorClose')
         elif e['type'] == 'intent':
             orders[key] = dict(e, prior=prior.get(e['book']))
-        elif e['type'] == 'fill' and e['book'].startswith('LIVE/'):
-            if e['seq'] > seen:
-                news[key] = e       # fills are cumulative, so the newest one tells the whole story
-            if orders[key].get('reason') == CORE:
-                core[key] = e['filled']
+        elif e['type'] == 'fill' and e['seq'] > seen and e['book'].startswith('LIVE/'):
+            news[key] = e       # fills are cumulative, so the newest one tells the whole story
         last = max(last, e['seq'])
     lines = []
     for key, e in news.items():
@@ -590,8 +583,11 @@ def filled(at, seen, cfg=None):
         done = '모두' if e['filled'] == o['qty'] else '일부'
         clock = datetime.fromisoformat(e['at']).astimezone(h.KST).strftime('%H:%M')
         if o.get('reason') == CORE:
-            line = f'[체결] {clock} '+kept_shares(sum(core.values()))      # all of today, also from several orders
-            lines += [line]*(line not in lines)
+            state = State()     # all of today, also from several orders
+            for event in events:
+                if event['book'] == e['book']:
+                    apply(state, event)
+            lines += [line for line in (f'[체결] {clock} {text}' for text in kept(state)) if line not in lines]
         elif o['side'] == 'buy':
             level = f" (전 거래일 종가 대비 {percent(o['limit']/o['prior']-1)})" if o['prior'] else ''
             lines.append(f"[체결] {clock} {o['stage']}차 매수가 {done} 체결됐습니다.{level}")
@@ -703,17 +699,15 @@ def bought(orders):
             some, _ = stages.get(o.stage, (False, None))
             stages[o.stage] = some or o.filled > 0, o.state == 'filled'
     stages = {n: full for n, (some, full) in sorted(stages.items()) if some}
-    core = sum(o.filled for o in orders if o.reason == CORE)
-    core = [kept_shares(core)]*bool(core)
     if not stages:
-        return core
+        return []
     numbers = [*stages]
     first, last = numbers[0], numbers[-1]
     name = f'{first}~{last}차' if first < last and last-first == len(numbers)-1 else ', '.join(f'{n}차' for n in numbers)
     part = ', '.join(f'{n}차' for n in numbers if not stages[n])
     if part and len(numbers) == 1:
-        return [f'{name} 매수가 일부 체결됐습니다.']+core
-    return [f'{name} 매수가 체결됐습니다'+(f' ({part}는 일부)' if part else '')+'.']+core
+        return [f'{name} 매수가 일부 체결됐습니다.']
+    return [f'{name} 매수가 체결됐습니다'+(f' ({part}는 일부)' if part else '')+'.']
 
 
 def holding(state, at, closed, cfg):
@@ -733,6 +727,7 @@ def holding(state, at, closed, cfg):
 
 def closing(at, closed, cfg):
     """What happened today in one stock. False while its real book may still end, None when it did not end properly."""
+    from tools.swing_live_h1_view import bought as kept
     from tools.swing_live_ledger import State, apply
     state, reason, manual, ended, cost = State(), None, False, None, 0
     for e in day_events(at, cfg):
@@ -753,7 +748,7 @@ def closing(at, closed, cfg):
     if not state.ended or state.halt or ended >= closed+LATEST:     # an end written later says nothing about the day
         return None
     s = state.session
-    parts = bought(state.orders.values())
+    parts = bought(state.orders.values())+kept(state)
     if reason:
         if not manual:      # shares sold by hand are in the result, but not in the orders
             proceeds = sum(o.amount for o in state.orders.values() if o.side == 'sell')*(1-s['fee']-s['tax'])

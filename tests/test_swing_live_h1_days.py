@@ -5,6 +5,7 @@ Made-up prices, no network, model or approval file.
 from dataclasses import asdict, replace
 from datetime import datetime
 import random
+import sys
 
 import pytest
 
@@ -98,11 +99,11 @@ def test_the_first_day(account):
     assert status['position']['a1']['target'] == ex.levels(ex.s)['target']['price'] == TARGETS[0]
     assert ex.levels(ex.s)['target']['qty'] == 5        # a third of 13, not of 23
     now = account.market.now
-    assert sum('기본 보유 10주를 샀습니다. 프로그램이 팔지 않습니다.' in line for line in swing_alert.filled(now, 0)[0]) == 1
+    assert [line[11:] for line in swing_alert.filled(now, 0)[0] if '기본' in line] == ['기본 보유를 샀습니다. 프로그램이 팔지 않습니다.']
     assert swing_alert.ordered(now, None) == '기본 보유 매수 주문 · 매수 1차 -2.0%'
     account.close(ex, TOUCH)
     said = swing_alert.closing(account.market.now, datetime.fromisoformat(ex.day+'T15:30:00+09:00'), None)
-    assert said.startswith('1차 매수가 체결됐습니다. 기본 보유 10주를 샀습니다. 프로그램이 팔지 않습니다. 보유 1일째'), said
+    assert said.startswith('1차 매수가 체결됐습니다. 기본 보유를 샀습니다. 프로그램이 팔지 않습니다. 보유 1일째'), said
 
 
 @pytest.mark.parametrize('day,opened', [('2026-12-24', '09:10'), ('2027-01-04', '10:10')])
@@ -207,6 +208,25 @@ def test_near_the_upper_limit_there_is_no_core_that_day(account):
     assert ex.s.position['core']['qty'] == CORE
 
 
+@pytest.mark.parametrize('resting_order', [False, True])
+def test_without_any_seller_at_the_upper_limit_nothing_breaks(account, resting_order):
+    ex = morning(account, approve='h1')
+    high, nobody = 237000, dict(ask1=None, askQty1=None)
+    if resting_order:
+        run_to(account, ex, '09:10:00', price=182600, askQty1=1)
+        assert len(core(ex)) == 1
+    had = sum(o.filled for o in core(ex))
+    for clock in ('09:10:02', '09:10:20', '09:15:00'):
+        account.at(ex, clock, high, **nobody)
+    assert not ex.s.halt and not any(o.limit >= high for o in core(ex)) and len(core(ex)) == resting_order
+    assert sum(o.filled for o in core(ex)) <= CORE and 'error' not in str(ex.notes).lower()
+    status = control(ex.folder/'status.json')
+    assert status['mode'] == 'LIVE' and status['core']['qty'] >= had
+    account.at(ex, '09:30:00', 182600)
+    account.at(ex, '09:30:02', 182600)
+    assert sound(account, ex)['core']['qty'] == CORE
+
+
 def test_a_share_dearer_than_the_core_is_not_bought_and_its_money_stays(account):
     account.broker.begin(900_000)       # 20% is 180,000, and a share costs 182,700
     ex = morning(account, approve='h1')
@@ -230,8 +250,10 @@ def test_a_part_ends_with_the_day(account):
         account.at(ex, clock, 182600, askQty1=n)
     some = ex.s.position['core']['qty']
     assert 0 < some < CORE and len(core(ex)) == 1
+    said = '기본 보유를 일부 샀습니다. 프로그램이 팔지 않습니다.'
+    assert [line[11:] for line in swing_alert.filled(account.market.now, 0)[0]] == [said]
     account.close(ex, 182600)
-    assert not ex.s.open()
+    assert not ex.s.open() and swing_alert.closing(account.market.now, datetime.fromisoformat(ex.day+'T15:30:00+09:00'), None).startswith(said)
     ex = morning(account, session(2))
     run_to(account, ex, '09:10:00', '09:30:00', price=182600)
     assert 'coreCash' not in ex.s.session and not core(ex) and sound(account, ex)['core']['qty'] == some
@@ -503,7 +525,8 @@ def test_after_a_split_nothing_is_bought_or_sold(account, both):
 # By hand, and other approvals
 
 @pytest.mark.parametrize('qty', [4, FIRST_BUY, FIRST_BUY+3, FIRST_BUY+CORE])
-def test_a_sale_by_hand_takes_the_shares_of_r10_first(account, monkeypatch, qty):
+def test_a_sale_by_hand_takes_the_shares_of_r10_first(account, monkeypatch, capsys, qty):
+    monkeypatch.setattr(sys.stdout, 'isatty', lambda: True)
     first(account)
     ex = morning(account, session(2), 182000)
     trade = app(ex, monkeypatch)
@@ -516,8 +539,20 @@ def test_a_sale_by_hand_takes_the_shares_of_r10_first(account, monkeypatch, qty)
     settle(account, FIRST_BUY+CORE-qty)
     ex = account.start()
     p = ex.s.position
-    if qty == FIRST_BUY+CORE:
+    if qty == FIRST_BUY+CORE:       # nothing is left, so the next approval buys a core again, as its screen says
         assert p is None
+        account.market.now = datetime.fromisoformat(session(3)+'T08:20:00+09:00')
+        account.market.quote(182600)
+        capsys.readouterr()
+        account.confirm('h1', 'approve')
+        shown = capsys.readouterr().out
+        assert '승인 뒤 첫 거래일, 장 시작 10분 뒤에 이 종목 기준 금액의 20%만큼을' in shown and '이미 있습니다' not in shown
+        ex = morning(account, session(3), 182600)
+        money = ex.s.session['coreCash']
+        assert money == int(ex.s.session['capitalCap']*.2)
+        run_to(account, ex, '09:10:00', '09:10:02', price=182600)
+        n = int(money//(ASK*1.003))
+        assert n and ex.s.position['core'] == dict(qty=n, paid=n*ASK, entry=session(3))
         return
     left = h1.traded(p)
     assert p['qty'] == FIRST_BUY+CORE-qty and p['core']['qty'] == min(CORE, p['qty']) and (left['qty'] if left else 0) == max(0, FIRST_BUY-qty)
@@ -546,8 +581,9 @@ def test_shares_bought_by_hand_belong_to_r10(account, monkeypatch):
     assert h1.traded(p)['avg'] == pytest.approx((FIRST_BUY*FIRST+2*182000)/(FIRST_BUY+2))
 
 
-def test_h1_on_shares_of_r10_and_back(account):
-    """R10 shares go on as they are. Then an approval of R10 alone keeps the core and buys no new one."""
+def test_h1_on_shares_of_r10_and_back(account, monkeypatch, capsys):
+    """R10 shares go on as they are. Then an approval of R10 alone keeps the core and buys no new one, and neither does H1 again."""
+    monkeypatch.setattr(sys.stdout, 'isatty', lambda: True)
     ex = morning(account, approve='r10')
     account.market.tick(ex, TOUCH)
     assert ex.s.qty == 16 and 'core' not in ex.s.position       # 30% of the whole amount
@@ -572,6 +608,14 @@ def test_h1_on_shares_of_r10_and_back(account):
         account.market.tick(ex, 236000)
     assert ex.s.qty == 11 == ex.s.position['core']['qty'] and ex.s.exited and sum(o.filled for o in sales(ex)) == 5
     assert approval.way_name('r10', OCI) == 'R10O1'
+    account.close(ex, 236000)
+    kept = dict(ex.s.position['core'])
+    capsys.readouterr()
+    ex = morning(account, session(5), 182600, approve='h1')
+    assert '기본 보유 11주가 이미 있습니다. 그대로 들고 가고 새로 더 사지 않습니다.' in capsys.readouterr().out
+    run_to(account, ex, '09:10:00', '09:20:00', price=182600)
+    assert ex.s.session['way'] == 'H1' and 'coreCash' not in ex.s.session and not core(ex) and resting(ex) == [(1, FIRST)]
+    assert sound(account, ex)['core'] == kept
 
 
 def test_the_core_alone_is_kept_by_an_approval_of_r10(account):
