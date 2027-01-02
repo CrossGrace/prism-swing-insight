@@ -415,7 +415,7 @@ export async function decisionDays(env=process.env,now=Date.now(),ticker=TICKER,
     .map(dir=>dir?readdir(dir).catch(()=>[]):[]));
   const dates=[...new Set([today,...folders.flat()])].filter(d=>day(d) && d<=today).sort().reverse().slice(0,30);
   const run=await liveRun(env,now,ticker!==TICKER,null,ticker), policy=run.status.date===today?run.status.policy:run.next;
-  const first=trusted && run.status.position?.held?{held:true}:run.status.date===today?run.status.firstBuy:null, seen=trusted?plan=>plan:hideFirst;
+  const first=trusted && tradedSide(run.status).position?.held?{held:true}:run.status.date===today?run.status.firstBuy:null, seen=trusted?plan=>plan:hideFirst;
   return Promise.all(dates.map(async date=>({date,
     plan:root?seen(planOf(date===today?policy:null,await todayPlan(root,ticker,date,now,text),first,ticker)):none,
     extra:extra?await extraOpinion(extra,ticker,date,now,text):none})));

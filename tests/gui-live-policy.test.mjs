@@ -1101,6 +1101,14 @@ test('the AI page tells the first price of R10 once, and the owner that the firs
   once(text,'첫 매수는 끝났습니다. 다음에 살 자리는 현황에 있습니다.');
   assert.doesNotMatch(text,/08:51에/);
   assert.doesNotMatch(await show(false),/첫 매수는 끝났습니다/);
+  // The shares that H1 never sells are not the first buy.
+  const core={qty:5,price:210000,entry:today,rest:5600000}, a1={policy:'r10',first:null,p1:null,rebased:false,places:[]};
+  await save(live({policy:'r10',way:'H1',core,position:{qty:5,avg:210000,stage:0,stopPrice:null,day:1,a1},firstBuy:{day:1,price:175000,by:'TWO'}}));
+  const kept=await show();
+  once(kept,'두 갈래가 겹치는 자리입니다.');
+  assert.doesNotMatch(kept,/첫 매수는 끝났습니다/);
+  await save(live({policy:'r10',way:'H1',core,turn:{qty:20,avg:195000,entry:'2026-12-20'},position:{qty:25,avg:198000,stage:2,stopPrice:null,day:4,a1:grown()}}));
+  once(await show(),'첫 매수는 끝났습니다. 다음에 살 자리는 현황에 있습니다.');
 });
 
 test('shares of R10 show what was bought and the places of today',async t=>{
@@ -1130,7 +1138,7 @@ test('H1 has its own name and keeps the shares that are never sold apart from th
   let {view,run}=await load();
   assert.match(view.mode.tag,/ · H1( |$)/);
   assert.match(tile(view,'기본 보유').value+tile(view,'기본 보유').note,/아직 없음첫 거래일, 장 시작 10분 뒤에/);
-  assert.match(fact(view),/장 시작 10분 뒤에.*아래 비중과 돈은 기본 보유의 몫을 뺀 금액/);
+  assert.match(fact(view),/장 시작 10분 뒤에.*아래의 비중과 돈, 익절은 기본 보유를 빼고 셉니다/);
   assert.match(view.orders[0].title,/^매수 기본 보유 · 190,000원/);
   assert.equal(view.plan.rows.length,7);
   await h1({core:{qty:0,money:1400000,off:true,rest:5600000}});
@@ -1195,7 +1203,7 @@ test('a morning without a plan, the total limit and a split of A1 shares are tol
   assert.match(view.mode.text,/더는 새로 사지 않습니다\. 가진 주식은 팔지 않고 그대로 들고 있습니다/);
   assert.doesNotMatch(JSON.stringify(view),/모두 파는 주문/);
   assert.match(liveView((await load()).run,Date.now(),{tickers:['010060','005850'],left:[],complete:true,sum:-1,limit:700000,hit:false,keeps:true}).limits[1].result,
-    /A1 공격형이나 R10으로 산 주식은 그대로 두고, 나머지 주식은 모두 파는/);
+    /A1 공격형, R10, H1으로 산 주식은 그대로 두고, 나머지 주식은 모두 파는/);
   await held(kept({rebased:'BEFORE'}),{buyBlocks:['REBASED'],pnl:{realized:0,unrealized:null,day:null,total:null}});
   ({view}=await load());
   assert.match(view.warnings.join(),/더 사지도, 목표 가격에 팔지도 않습니다/);

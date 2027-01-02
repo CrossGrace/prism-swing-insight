@@ -687,7 +687,7 @@ export const noPlan='계획이 없으면 새로 사지 않습니다. A1이나 R1
 export const beforeFirst='첫 가격은 08:51에 정해집니다.';
 const several=total=>({2:'두',3:'세'})[total.tickers.length]+' 종목';
 function sharedLimit({complete,sum,limit,...total},label) {
-  const all=several(total), result=total.keeps?'여기에 닿으면 모든 종목을 새로 사지 않습니다. A1 공격형이나 R10으로 산 주식은 그대로 두고, 나머지 주식은 모두 파는 주문을 냅니다.':
+  const all=several(total), result=total.keeps?'여기에 닿으면 모든 종목을 새로 사지 않습니다. A1 공격형, R10, H1으로 산 주식은 그대로 두고, 나머지 주식은 모두 파는 주문을 냅니다.':
     '여기에 닿으면 모든 종목의 주식을 파는 주문을 내고 멈춥니다.';
   if(!complete) return {label,ratio:null,tone:'wait',value:'확인 중',text:'한도 '+money(limit)+' · '+all+'의 합계를 확인하는 중입니다.',result};
   const used=Math.max(0,-sum), ratio=Math.min(1,used/limit);
@@ -926,7 +926,7 @@ export function planView(run,now) {
       '첫 가격에 이틀 동안 사지 못하면 3일째 마감 무렵('+end+'부터)에 그때 가격으로 삽니다. 가격이 올라 있어도 삽니다.')+' AI가 쉬라고 한 날과 주문이 나가지 않은 날은 세지 않습니다.']);
   }
   const core=r10 && coreText(run,s);
-  if(core) view.facts.unshift(['기본 보유',core.value+' · '+core.note+' 아래 비중과 돈은 기본 보유의 몫을 뺀 금액에서 셉니다.']);
+  if(core) view.facts.unshift(['기본 보유',core.value+' · '+core.note+' 아래의 비중과 돈, 익절은 기본 보유를 빼고 셉니다.']);
   if(using.a1?.name==='R10O1') view.facts.push(['R10O1','R10과 같고 첫 매수만 '+using.a1.part+'%입니다.']);
   // The executor alone knows whether the later web-search check blocks new buys.
   if(morningPlan && day.state==='ok' && day.status==='ALLOW')
