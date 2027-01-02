@@ -730,7 +730,7 @@ def test_no_way_sells_the_core(account, seed):
             try:
                 account.confirm(way, 'approve')
             except SystemExit:
-                account.confirm(way, 'approve', f'010060 {way.upper()} 상시 재승인')
+                account.confirm(way, 'approve', f'010060 {dict(h1="H1K20", r10="R10")[way]} 상시 재승인')
         try:
             policy = live.standing_policy(root, m.clock)
         except Exception:
