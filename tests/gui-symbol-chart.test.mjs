@@ -889,6 +889,31 @@ test('R8 stands first in the paper filter and shows the trade it still holds',as
   assert.match(r.text(),/7·14·21·28·35번째 거래일의 시가.*가장 높은 종가가 평균 단가보다 50% 넘게 오른 뒤 거기서 25% 넘게 내리면, 이익일 때만/s);
 });
 
+test('R10F and H1K20 stand before R8, and the kept part is in the chart but in no trade',async t=>{
+  const [ten,h1]=await Promise.all(['R10F','H1K20'].map(async id=>JSON.parse(await readFile(new URL('../tools/swing_policy/candidates/'+id+'.json',import.meta.url),'utf8'))));
+  const {state,ask}=await setup(t), buy=(minute,price,qty,more)=>({minute,side:'buy',price,qty,cost:price*qty*.003,...more}), kept=buy(540,1000,20,{reason:'KEEP'});
+  const {rules:eight}=JSON.parse(await readFile(new URL('../tools/swing_policy/candidates/R8F.json',import.meta.url),'utf8'));
+  await labStore(state,[['R8F',eight]],[['H1K20',dayOf(290),1,'lookback',[kept,buy(600,950,10)],-1,{shares:30,mark:900,total:{open:true}}],
+    ['H1K20',dayOf(291),1,'forward',[kept],-2,{shares:20,mark:900,total:{open:false}}],['R10F',dayOf(290),1,'lookback',[],0]]);
+  const db=new DatabaseSync(join(state,'prism-swing-policy/policy.sqlite3'));
+  for(const policy of [ten,h1]) db.prepare('INSERT INTO policies VALUES(?,?)').run(policy.id,JSON.stringify({...policy,tickers:['005930'],rules:{...policy.rules,buys:{'005930':policy.rules.buys['005850']}}}));
+  db.close();
+  const {lab}=(await ask({ticker:'005930'})).body;
+  assert.deepEqual(lab.map(r=>r.id),['R10F','H1K20','R8F']);
+  assert.deepEqual([lab[1].hold.buys,lab[1].lookback.held.weight,lab[1].lookback.kept.price,lab[1].forward.held,'kept' in lab[0].lookback],[h1.rules.buys['005850'],10,1000,null,false]);
+  const p=await open(t,'paper',{'symbol-chart':{...answer,lab}});
+  p.button('H1 20% 늘 보유 -2.00%').onclick();
+  assert.match(p.text(),/끝난 거래 없음.*나눠 사고파는 몫은 지금 들고 있지 않습니다\..*처음 돈의 20%는 늘 들고 있습니다 · 산 가격 1,000원 · 지금 손익 -10\.72% · 1거래일째.*나눠 사고판 거래는 아직 없습니다/s);
+  p.button('지난 기간 모의').onclick();
+  assert.match(p.text(),/처음 돈의 20%는 첫날 사서 늘 들고 있고, 나머지로 나눠 사고팝니다\..*나머지 돈의 10·11·12·14·16·18·19%\).*마감 직전\(보통 15:15부터\)/s);
+  assert.match(p.text(),/산 비율\(늘 드는 몫 빼고\) +10% +7번 중 1번/);
+  assert.match(p.text(),/거래 목록 · 1건/);
+  const fresh=await open(t,'paper',{'symbol-chart':{...answer,lab}});
+  fresh.button('R10형 지난 기간 0.00%').onclick();
+  assert.match(fresh.text(),/들고 있는 거래가 없습니다.*계좌의 10·11·12·14·16·18·19%/s);
+  assert.doesNotMatch(fresh.text(),/늘 들고/);
+});
+
 test('a stock without a paper book opens with its policy of the lab',async t=>{
   const {rules:hold}=JSON.parse(await readFile(new URL('../tools/swing_policy/candidates/R8F-LS.json',import.meta.url),'utf8'));
   const item=forward=>({id:'R8F-LS',hold,weights:null,ma200:false,lookback:null,forward}), none='날마다 이어 가는 모의투자가 없는 종목입니다';

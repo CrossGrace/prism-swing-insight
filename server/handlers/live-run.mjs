@@ -77,7 +77,7 @@ function position(v) {
 }
 
 // H1: the shares that the program never sells, and the average of the others. `position` stays the whole stock. See view() of
-// tools/swing_live_h1.py. Before the first buy the record has the money of the day instead, and a quantity of 0.
+// tools/swing_live_h1_view.py. Before the first buy the record has the money of the day instead, and a quantity of 0.
 function sides(v) {
   const {core:c,turn:t}=v, entry=x=>day(x?.entry)?x.entry:null;
   return {...(v.way==='H1'?{way:'H1'}:{}),...(isObject(c)?{core:{qty:count(c.qty),price:positive(c.price),entry:entry(c),money:positive(c.money),off:c.off===true,rest:positive(c.rest)}}:{}),

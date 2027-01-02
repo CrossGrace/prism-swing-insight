@@ -17,7 +17,8 @@ LIVE = dict(distances='ai', multiples=None, weights=None, stopMultiple=None, sto
             ma200=False, sixthIsStop=False)
 WINNERS = 'swing-policy-v3'
 HOLD = 'swing-policy-v4'
-LADDERS = ('swing-policy-v2', WINNERS, HOLD)        # what the lab runs side by side
+KEEP = 'swing-policy-v5'
+LADDERS = ('swing-policy-v2', WINNERS, HOLD, KEEP)      # what the lab runs side by side
 ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,47}')
 
 
@@ -104,16 +105,13 @@ def validate_ladder(p):
     return p
 
 
-def validate_hold(p):
-    """swing-policy-v4: fixed buying places, sales only above the average price. It has no price stop and no last day."""
-    fields(p, 'contract id parent tickers createdAt rules note')
-    identity(p)
-    own_tickers(p)
-    require(p['id'] != REFERENCE)
-    r = p['rules']
-    fields(r, 'first buys ladder sells trail')
-    number(r['first'], .1, 20)
-    require(r['ladder'] in ('below', 'range', 'days') and type(r['buys']) is list and 2 <= len(r['buys']) <= 9)
+def rules_of(p, ticker):
+    """The rules of one symbol. Only swing-policy-v5 has buys for each of them, and nothing behind this sees more than one list."""
+    return dict(p['rules'], buys=p['rules']['buys'][ticker]) if p['contract'] == KEEP else p['rules']
+
+
+def validate_buys(r):
+    require(type(r['buys']) is list and 2 <= len(r['buys']) <= 9)
     for i, step in enumerate(r['buys']):
         fields(step, 'at weight')
         number(step['weight'], 1, 100, integer=True)
@@ -127,6 +125,30 @@ def validate_hold(p):
     require(all(a < b for a, b in zip(places, places[1:])) and sum(step['weight'] for step in r['buys']) <= 100)
     # Both are multiples of the daily range below the same close, so the second place lies below the first buy.
     require(r['ladder'] != 'range' or places[1] > r['first'])
+
+
+def validate_hold(p):
+    """swing-policy-v4: fixed buying places, sales only above the average price. It has no price stop and no last day.
+
+    swing-policy-v5 is the same with a part that is bought once and never sold, a first buy that no longer waits after some
+    days, and places of its own for each symbol.
+    """
+    fields(p, 'contract id parent tickers createdAt rules note')
+    identity(p)
+    own_tickers(p)
+    require(p['id'] != REFERENCE)
+    r = p['rules']
+    keep = p['contract'] == KEEP
+    fields(r, 'first buys ladder sells trail'+' keep wait'*keep)
+    number(r['first'], .1, 20)
+    require(r['ladder'] in ('below', 'range', 'days'))
+    if keep:
+        number(r['keep'], 0, 50, integer=True)
+        if r['wait'] is not None:
+            number(r['wait'], 2, 10, integer=True)
+        fields(r['buys'], ' '.join(p['tickers']))
+    for ticker in p['tickers']:
+        validate_buys(rules_of(p, ticker))
     require(type(r['sells']) is list and len(r['sells']) <= 4 and (r['sells'] or r['trail'] is not None))
     for i, step in enumerate(r['sells'], 1):
         fields(step, 'gain part')
@@ -142,7 +164,7 @@ def validate_hold(p):
 
 
 def validate(p):
-    if type(p) is dict and p.get('contract') == HOLD:
+    if type(p) is dict and p.get('contract') in (HOLD, KEEP):
         return validate_hold(p)
     if type(p) is dict and p.get('contract') in LADDERS:
         return validate_ladder(p)
