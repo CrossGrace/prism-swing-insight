@@ -401,7 +401,7 @@ test('without shares the policy says so, and what nobody knows is not a zero',as
 test('the lines about the next day name the place, the price or the reason',()=>{
   const day='2026-12-30', base={date:day,allow:true,reason:null,first:null,exit:false,sell:{gain:30,part:1,price:120000}};
   assert.deepEqual(holdPlanLines(null,day),['다음 매수 자리 · 미확인.']);
-  assert.deepEqual(holdPlanLines({...plan,date:day,first:null,allow:false,reason:'NO_RANGE'},day),['다음 매수 자리 · 최근 변동폭을 계산할 자료가 모자라 사지 않습니다.']);
+  assert.deepEqual(holdPlanLines({...plan,date:day,first:null,allow:false,reason:'NO_RANGE'},day),['다음 매수 자리 · 최근 변동폭을 계산할 자료가 모자라 첫 매수 가격을 정하지 못했습니다.']);
   assert.match(holdPlanLines({...base,steps:steps(6)},day)[0],/^정한 자리를 모두 샀습니다 · 다음 매도 가격 120,000원\(평균 단가 \+30%, 모두\)$/);
   assert.match(holdPlanLines({...base,allow:false,reason:'NO_BUY_DATE',steps:steps(1)},day)[0],/^다음 매수 자리 · 2번째 88,700원 · 매수 금지일이라 새로 사지 않습니다 · /);
   assert.deepEqual(holdPlanLines({...base,sell:null,steps:steps(1,[95400,null,null,null,null,null])},day),['다음 매수 자리 · 2번째 처음 산 뒤 7번째 거래일 시가 · 정해 둔 매도 가격 없음']);

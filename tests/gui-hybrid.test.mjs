@@ -28,8 +28,8 @@ test('the conclusion comes first, then the four parts with state, answer and nex
   assert.deepEqual(cards.map(card=>card.querySelector('small').textContent),['실전용','쓰지 않음','기록 중','알림만']);
   text.parts.forEach((part,i)=>{ for(const words of [part.what,part.answer,part.next]) assert.ok(cards[i].textContent.includes(words)); });
   for(const words of [...text.design.lines,...text.design.result,...text.useful,...text.steps,...text.decisions,text.design.state]) assert.ok(shown.includes(words),words);
-  // The paper account with a kept part has not begun, and nobody calls it the better one.
-  assert.match(shown,/모의투자를 곧 시작합니다\(H1K20\)\. 같은 규칙에 늘 드는 몫만 없는 R10F와 견줍니다\. 아직 결과가 없고, 더 낫다고 확인된 방법이 아닙니다\./);
+  // Nothing changes before the user's own approval, and nobody calls the kept part the better way.
+  assert.match(shown,/승인을 직접 입력하시기 전에는 R10 그대로입니다\.\s*같은 방식의 모의투자\(H1K20\)를 늘 드는 몫만 없는 모의투자\(R10F\)와 견줍니다\. 더 낫다고 확인된 방법이 아닙니다\./);
   assert.deepEqual(asked,[]);
   view.disconnect();
 });

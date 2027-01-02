@@ -6,7 +6,7 @@ const pct=n=>Number.isFinite(n)?n.toFixed(2)+'%':unknown, signed=n=>(n>0?'+':'')
 const count=n=>Number.isFinite(n)?n.toLocaleString('ko-KR')+'건':unknown;
 const short=day=>day?day.slice(2).replaceAll('-','.'):unknown;
 const tone=n=>n>0?'is-up':n<0?'is-down':'';
-const blocked={NO_RANGE:'최근 변동폭을 계산할 자료가 모자라 사지 않습니다',NO_MEAN:'200일 평균을 확인하지 못해 새로 사지 않습니다',
+const blocked={NO_RANGE:'최근 변동폭을 계산할 자료가 모자라 첫 매수 가격을 정하지 못했습니다',NO_MEAN:'200일 평균을 확인하지 못해 새로 사지 않습니다',
   BELOW_MEAN:'전날 종가가 200일 평균 아래라 새로 사지 않습니다',NO_BUY_DATE:'매수 금지일이라 새로 사지 않습니다',
   NO_PLAN:'아침 계획이 없어 사지 않습니다',AI_WAIT:'AI가 새 매수를 막았습니다'};
 
