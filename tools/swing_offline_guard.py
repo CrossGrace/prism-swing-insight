@@ -63,10 +63,10 @@ def blobs(repo, commit, names):
 
 def bound_files():
     """Every file that an approval of any stock and policy is bound to."""
-    from tools.swing_live_approval import STANDING, sources
+    from tools.swing_live_approval import CORE, STANDING, sources
     from tools.swing_live_symbols import NAMES
     return list(dict.fromkeys([*PROTECTED, *(name for policy in STANDING for ticker in NAMES
-                                             for name in sources(ticker, policy))]))
+                                             for name in sources(ticker, policy)), *sources(next(iter(NAMES)), 'r10', CORE)]))
 
 
 def revision(old, new, repo=REPO, changes=()):
@@ -312,14 +312,15 @@ def ending(cfg, record, now, old, changes):
     Its files must be those of the old version. Otherwise it did not count in the running version either.
     """
     from mi_service.store import digest
-    from tools.swing_live_approval import active_since, rules, share_of, sources
+    from tools.swing_live_approval import active_since, core_of, rules, share_of, sources
 
-    its, new = record['rules'], rules(cfg, share_of(record))
+    core = core_of(record)
+    its, new = record['rules'], rules(cfg, share_of(record), core)
     differs = sorted('rule:' + key for key in new if its.get(key) != new[key])
     if record['version'] != 1 or set(its) != set(new) or not differs or not set(differs) <= {'rule:revision', *RULES}:
         return None
     active_since(cfg.root, now, record['at'])
-    files = sources(cfg.ticker, cfg.policy)
+    files = sources(cfg.ticker, cfg.policy, core)
     kept = blobs(REPO, old, files)
     require(its['revision'] == digest([digest(git_text(REPO, 'cat-file', 'blob', kept[name])) for name in files if name in kept]),
             'STANDING_OLD')
@@ -441,6 +442,7 @@ def carried_position(root, record, exposure, policy, clock):
     kept = state.position
     require(type(kept['qty']) is int and kept['qty'] > 0 and
             all(kept[name] == position[name] for name in ('qty', 'stage')) and
+            (kept.get('core') or {}).get('qty', 0) == (record.get('core') or {}).get('qty', 0) and      # H1: what is never sold
             abs(kept['avg'] - position['avg']) <= 1e-6 * kept['avg'], 'HOLDING_REPLAY')
     return kept
 

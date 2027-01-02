@@ -24,6 +24,7 @@ SAID = dict(PENDING='그날의 모의 기록을 기다립니다', NO_PAPER='그�
             R4='그날의 실전은 R4여서 R5 모의와 비교하지 않습니다',
             R6='그날의 실전은 R6여서 R5 모의와 비교하지 않습니다', R7='그날의 실전은 R7이어서 R5 모의와 비교하지 않습니다', A1='그날의 실전은 A1이어서 R5 모의와 비교하지 않습니다',
             R10='그날의 실전은 R10이어서 R5 모의와 비교하지 않습니다',
+            H1='그날의 실전은 H1이어서 R5 모의와 비교하지 않습니다',
             TEST='그날의 실전은 1주 시험이어서 비교하지 않습니다')
 
 
@@ -228,6 +229,8 @@ def paper_diff(folder, rows, paper):
     if real and BOOK not in real:
         return without('OTHER_POLICY', 'R4' if 'LIVE/r4' in real else 'TEST')
     named = {(control(folder/'arm.json') or {}).get('policy'), *(e.get('policy') for e in rows if e['type'] == 'session' and e['book'] == BOOK)}
+    if any(e.get('coreCash') or (e.get('position') or {}).get('core') for e in rows if e['type'] == 'session'):
+        return without('OTHER_POLICY', 'H1')
     kept = [e['position']['r5']['policy'].upper() for e in rows if e['type'] == 'session' and swing_live_a1.holds(e.get('position'))]
     if kept:
         return without('OTHER_POLICY', kept[0])     # its shares keep their rules under any approval
