@@ -21,7 +21,7 @@ async function draw(t,options) {
 
 test('the conclusion comes first, then the four parts with state, answer and next step',async t=>{
   const {content,all,asked,view}=await draw(t), shown=content.textContent;
-  assert.match(content.children[0].textContent,/2027년 1월 2일 기준\s+실전에 쓸 수 있는 것은 매크로 스윙\(R10\)과, 거기에 기본 보유 20%를 더한 H1입니다\..*아직 없어 주문에 연결하지 않았습니다\..*입증되지는 않았습니다\./s);
+  assert.match(content.children[0].textContent,/2026년 12월 31일 기준\s+지금 실전에서 쓸 것은 매크로 스윙\(R10\)뿐입니다\..*어느 것도 주문에 연결하지 않았습니다\./s);
   assert.deepEqual(all().filter(el=>el.tag==='h2').slice(1).map(el=>el.textContent),Object.values(text.titles));
   const cards=all().find(el=>el.className==='hy-parts').children;
   assert.deepEqual(cards.map(card=>card.querySelector('h3').textContent),['매크로 스윙','마이크로 스윙','모멘텀 진입','블랙스완 스위치']);
