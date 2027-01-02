@@ -1,4 +1,4 @@
-"""Every ladder policy (swing-policy-v2, v3 and v4) on the same minute bars, once a day after the close.
+"""Every ladder policy (swing-policy-v2 to v5) on the same minute bars, once a day after the close.
 
 Reads DB1 and the saved morning plans, writes only the policy store. No network, broker, model or order module.
 One row per policy, symbol and day. A row is never changed: a revised price adds a revision and the old one stays.
@@ -16,7 +16,7 @@ from mi_service.locate import gone
 from mi_service.store import KST, decode, digest, encode, instant, now
 from tools import db1
 from tools.swing_events import no_buy_days
-from .contract import REFERENCE, STARTS, Failure, require
+from .contract import REFERENCE, STARTS, Failure, require, rules_of
 from .store import lab_policies, transaction
 
 WIDTH, MEAN = 14, 200       # sessions of the average daily range and of the long average
@@ -177,14 +177,14 @@ def decide(rules, ticker, market, state, i, prior):
 
 
 def hold_plan(rules, average, rest):
-    """The same two answers for swing-policy-v4. Without an average range only the first buy is impossible."""
+    """The same two answers for swing-policy-v4 and v5. Without an average range only the first place is unknown."""
     reason = 'NO_BUY_DATE' if rest else 'NO_RANGE' if average is None else None
     return dict(rules, width=average, rest=rest), dict(
         reason=reason, allow=reason is None, first=None if average is None else rules['first']*average, last=None, width=average)
 
 
 def held(view, state):
-    """What the page says about a day of swing-policy-v4: with shares the fixed places count, not the next first buy."""
+    """What the page says about a day of swing-policy-v4 and v5: with shares the fixed places count, not the next first buy."""
     if state is None:
         return view
     known = dict(reason=None, allow=True) if view['reason'] == 'NO_RANGE' else {}
@@ -220,7 +220,7 @@ def calculate(source, state, ticker, policies, at):
     opened = lambda i: instant(f"{days[i]['date']}T{days[i]['open']}:00+09:00")
     books, shown = {}, {}
     for policy, registered in policies:
-        rules, key, plans = policy['rules'], policy['id'], []
+        rules, key, plans = rules_of(policy, ticker), policy['id'], []
         shown[key] = []
         for n, row in enumerate(rows):
             plan, view = decide(rules, ticker, (days, sealed, prices), state, first+n, row['priorCompleteClose'])

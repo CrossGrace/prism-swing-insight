@@ -21,13 +21,15 @@ async function draw(t,options) {
 
 test('the conclusion comes first, then the four parts with state, answer and next step',async t=>{
   const {content,all,asked,view}=await draw(t), shown=content.textContent;
-  assert.match(content.children[0].textContent,/2026년 12월 31일 기준\s+지금 실전에서 쓸 것은 매크로 스윙\(R10\)뿐입니다\..*어느 것도 주문에 연결하지 않았습니다\./s);
+  assert.match(content.children[0].textContent,/2027년 1월 2일 기준\s+지금 실전에서 쓸 것은 매크로 스윙\(R10\)뿐입니다\..*어느 것도 주문에 연결하지 않았습니다\./s);
   assert.deepEqual(all().filter(el=>el.tag==='h2').slice(1).map(el=>el.textContent),Object.values(text.titles));
   const cards=all().find(el=>el.className==='hy-parts').children;
   assert.deepEqual(cards.map(card=>card.querySelector('h3').textContent),['매크로 스윙','마이크로 스윙','모멘텀 진입','블랙스완 스위치']);
   assert.deepEqual(cards.map(card=>card.querySelector('small').textContent),['실전용','쓰지 않음','기록 중','알림만']);
   text.parts.forEach((part,i)=>{ for(const words of [part.what,part.answer,part.next]) assert.ok(cards[i].textContent.includes(words)); });
   for(const words of [...text.design.lines,...text.design.result,...text.useful,...text.steps,...text.decisions,text.design.state]) assert.ok(shown.includes(words),words);
+  // The paper account with a kept part has not begun, and nobody calls it the better one.
+  assert.match(shown,/모의투자를 곧 시작합니다\(H1K20\)\. 같은 규칙에 늘 드는 몫만 없는 R10F와 견줍니다\. 아직 결과가 없고, 더 낫다고 확인된 방법이 아닙니다\./);
   assert.deepEqual(asked,[]);
   view.disconnect();
 });
