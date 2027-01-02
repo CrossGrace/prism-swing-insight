@@ -10,9 +10,10 @@ import sys
 import time
 
 from tools.swing_health import calendar_info
-from tools.swing_live_approval import SHARES, STANDING, interactive, killed, private, rules, share_of, standing
+from tools.swing_live_approval import SHARES, STANDING, core_of, interactive, killed, private, rules, share_of, standing
 from tools.swing_live_executor import (HALTS, KST, LADDERS, MORNING, SETTLE, Config, main as executor, minutes, require,
                                        standing_policy, symbol, way_name)
+from tools.swing_live_h1 import CORE
 from tools.swing_live_ledger import control
 from tools.swing_live_policy import REPO
 from tools.swing_live_symbols import NAMES, config, given, history, taking_part
@@ -21,6 +22,8 @@ from tools.swing_live_symbols import NAMES, config, given, history, taking_part
 LOGINS = {'07:18': 'prism-db1-close', '07:30': 'prism-watch-sync', '07:54': 'prism-swing-indices',
           '08:28': 'prism-swing-indices', '08:33': 'prism-kis-titles'}
 OCI = next(iter(NAMES))
+H1 = 'h1'               # what the owner types. Everywhere else it is r10 with a core.
+WAYS = (*MORNING, H1)
 OTHER = '매매하는 버전의 명령이 아닙니다.'
 CHANGED = 'CHANGED'     # an approval ended only because the rules it is bound to are not those of the program any more
 WHY = dict(CHANGED='프로그램이 바뀌어 승인이 끝났습니다.', KILL='비상 정지가 켜져 있습니다. 먼저 비상 정지를 끝내셔야 합니다.',
@@ -53,12 +56,21 @@ def stocks():
         return [Config()]
 
 
+def way(policy, record):
+    return H1 if core_of(record) else policy
+
+
+def pinned(way):
+    """The policy and the core of a way."""
+    return ('r10', CORE) if way == H1 else (way, 0)
+
+
 def present(cfg, now):
     """The approval that would trade: policy, share and time. None without a valid one."""
     try:
         policy = standing_policy(cfg.root, lambda: now)
         record = standing(replace(cfg, policy=policy), now)
-        return policy, share_of(record), datetime.fromisoformat(record['at'])
+        return way(policy, record), share_of(record), datetime.fromisoformat(record['at'])
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -72,7 +84,7 @@ def latest(cfg, now):
             private(path)
             record = control(path)
             require(record and record['version'] == 1 and (record['rules']['ticker'], record['rules']['policy']) == (cfg.ticker, policy))
-            found.append((datetime.fromisoformat(record['at']), LADDERS.index(policy), policy, share_of(record), record['rules']))
+            found.append((datetime.fromisoformat(record['at']), LADDERS.index(policy), way(policy, record), share_of(record), record['rules']))
     if not found:
         return None
     at, _, *approved = max(found, key=lambda one: one[:2])
@@ -92,7 +104,8 @@ def cause(cfg, now, at, policy, share, bound):
         if datetime.fromisoformat(last['at']) >= at:
             reason = last['reason']
     # The executor writes these two for whatever makes an approval invalid, so the rules themselves have to differ as well.
-    if reason not in (None, 'CONFIG', 'CONFIG_OR_REVOKED') or bound == rules(replace(cfg, policy=policy), share):
+    policy, core = pinned(policy)
+    if reason not in (None, 'CONFIG', 'CONFIG_OR_REVOKED') or bound == rules(replace(cfg, policy=policy), share, core):
         return reason
     # The limit counts all stocks together, but one that did not run that day has no record of it in its own folder.
     if any(datetime.fromisoformat(hit) >= at for ticker in NAMES for hit in history(config(ticker, Config().root).root, clock)[1].values()):
@@ -116,12 +129,12 @@ def sorted_out(several, now):
         if not last:
             continue
         policy, share = last[1:3]
-        if why == CHANGED and policy in MORNING:
+        if why == CHANGED and policy in WAYS:
             again.append((cfg, policy, share))
             continue
-        line = f'prism-swing live approve {policy if policy in MORNING else "r6"} {share}'+('' if cfg.ticker == OCI else f' {cfg.name}')
+        line = f'prism-swing live approve {policy if policy in WAYS else "r6"} {share}'+('' if cfg.ticker == OCI else f' {cfg.name}')
         told.append(f'{cfg.name}: '+(WHY.get(why) or '승인이 풀렸습니다. '+HALTS.get(why, '이유는 확인되지 않았습니다.'))+' '+(
-            f'다시 사시려면 {line} 을 입력해 주십시오.' if policy in MORNING else
+            f'다시 사시려면 {line} 을 입력해 주십시오.' if policy in WAYS else
             f'마지막에 승인하신 방식은 {policy.upper()}이고 이 명령으로는 승인할 수 없습니다. 방식을 골라 적어 주십시오. 예: {line}'))
     return again, told
 
@@ -219,7 +232,8 @@ def approve(policy, share, ticker=OCI, left=None):
     print(f'지금 방식: {name(*valid[:2], ticker) if valid else "유효한 승인 없음"}. 승인하시면 {name(policy, share, ticker)}로 바뀝니다.', flush=True)
     wait()
     try:
-        executor(['approve', '--policy', policy]+(['--share', str(share)] if share != 100 else [])+chosen(ticker))
+        rule, core = pinned(policy)
+        executor(['approve', '--policy', rule]+(['--share', str(share)] if share != 100 else [])+(['--core', str(core)] if core else [])+chosen(ticker))
     except (SystemExit, KeyboardInterrupt, EOFError) as stopped:
         if left is not None and not isinstance(stopped, SystemExit):
             left.append(stopped)
@@ -313,7 +327,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest='action')
     sub.add_parser('status', help='지금 상태만 봅니다.')
     allow = sub.add_parser('approve', help='새로 사는 방식을 승인합니다.')
-    allow.add_argument('policy', nargs='?', help='r5, r6, r7, a1, r10. 적지 않으면 프로그램이 바뀌어 끝난 승인을 전과 같은 방식과 비중으로 다시 묻습니다.')
+    allow.add_argument('policy', nargs='?', help='r5, r6, r7, a1, r10, h1. 적지 않으면 프로그램이 바뀌어 끝난 승인을 전과 같은 방식과 비중으로 다시 묻습니다.')
     allow.add_argument('share', nargs='?', default='100', help='계좌의 몇 %%만 쓸지 정합니다. 10~100, 5 단위입니다.')
     end = sub.add_parser('revoke', help='새로 사는 것만 멈춥니다.')
     for command, default in ((allow, OCI), (end, None), (sub.add_parser('manual', help='직접 사고판 것을 기록에 맞춥니다.'), OCI),
@@ -323,12 +337,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.action == 'approve' and args.policy is None:
         if (code := renew()) is None:
-            allow.error('처음 승인하실 때는 방식과 비중을 적어 주십시오. 예: prism-swing live approve r6 50\n방식은 r5, r6, r7, a1, r10 가운데 하나를 적어 주십시오.')
+            allow.error('처음 승인하실 때는 방식과 비중을 적어 주십시오. 예: prism-swing live approve r6 50\n방식은 r5, r6, r7, a1, r10, h1 가운데 하나를 적어 주십시오.')
         return code
     if args.action == 'approve':
         policy = (args.policy or '').lower()
-        if policy not in MORNING:
-            allow.error('방식은 r5, r6, r7, a1, r10 가운데 하나를 적어 주십시오.')
+        if policy not in WAYS:
+            allow.error('방식은 r5, r6, r7, a1, r10, h1 가운데 하나를 적어 주십시오.')
         if not re.fullmatch('[1-9][0-9]{1,2}%?', args.share) or (share := int(args.share.rstrip('%'))) not in SHARES:
             allow.error('비중은 10부터 100까지 5 단위로 적어 주십시오. 예: prism-swing live approve r5 50')
         return approve(policy, share, args.stock)
