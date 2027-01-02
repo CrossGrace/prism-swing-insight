@@ -168,8 +168,9 @@ def sold_by_limit(cfg, core=0):
 
     def name(policy, ticker):
         try:
-            own = core if (cfg.policy, cfg.ticker) == (policy, ticker) else core_of(control(config(ticker, root).root/STANDING[policy]))
-        except (OSError, TypeError, ValueError, KeyError):
+            own = core if (cfg.policy, cfg.ticker) == (policy, ticker) else core_of(
+                control(config(ticker, root).root/STANDING[policy]) or {})
+        except (TypeError, ValueError):
             own = 0         # only a name depends on it
         return way_name(policy, ticker, own)
     kept = list(dict.fromkeys(name(p, t) for p in KEEP for t in NAMES

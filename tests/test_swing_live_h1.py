@@ -228,6 +228,9 @@ def test_the_names_where_the_shares_are_kept(tmp_path):
     assert [names(oci, c) for c in (20, 0)] == ['H1과 R10', 'R10O1과 R10']
     path.write_text(json.dumps(dict(rules=dict(policy='r10', core=20))))
     assert [names(oci, c) for c in (20, 0)] == ['H1', 'R10O1과 H1']
+    for damaged in ('', '{', '[]', '{"rules": null}', '{"rules": {"core": "20"}}'):       # the screen still opens
+        path.write_text(damaged)
+        assert names(oci, 20) == 'H1과 R10'
     kept = dict(policy='r10')
     assert [kept_name(kept, OCI, c) for c in (None, dict(qty=0), dict(qty=5))] == ['R10O1', 'R10O1', 'H1']
 
