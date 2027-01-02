@@ -92,7 +92,7 @@ function holdRule({first,buys,ladder,sells,trail,keep,wait}) {
 }
 
 // R10F, H1K20, R8, R7 and R6 of the policy lab. A program calculates them once a day after the close, each with an account of its own.
-const labName=({id,distances,hold})=>hold?{R10F:'R10형',H1K20:'H1 20% 늘 보유',R8F:'R8','R8F-LS':'R8','R8F-3X':'R8 길게'}[id]??id:id.slice(0,2)+' · '+(distances==='ai'?'AI 간격':'계산식 간격');
+const labName=({id,distances,hold})=>hold?{R10F:'R10형',H1K20:'H1K20',R8F:'R8','R8F-LS':'R8','R8F-3X':'R8 길게'}[id]??id:id.slice(0,2)+' · '+(distances==='ai'?'AI 간격':'계산식 간격');
 function labAccount(item,period) {
   const {distances,weights,ma200,hold}=item, past=period==='lookback', b=item[period], name=labName(item);
   const how=(hold?holdRule(hold):(distances==='ai'?'매수 간격은 아침마다 AI가 정한 값':'매수 간격은 AI가 정한 값이 아니라 최근 하루 변동폭으로 계산한 값')+'입니다.'+
@@ -656,9 +656,9 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
     if(l.synthetic) add(panel,'p','합성 화면 시험입니다. 실제 거래가 아닙니다.','sym-warning');
     if(l.state==='ok') {
       const now={LIVE:'실전',HALTED:'정지',DRY_RUN:'연습(가짜 주문)'}[l.mode]??missing;
-      const policy={r4:'R4',r5:'R5',r6:'R6',r7:'R7',a1:'A1',r10:wayName('r10',body.ticker,l.way==='H1'),'one-share-test':'1주 시험'}[l.policy]??'정책 '+missing;
+      const policy={r4:'R4',r5:'R5',r6:'R6',r7:'R7',a1:'A1',r10:wayName('r10',body.ticker,l.way==='H1K20'),'one-share-test':'1주 시험'}[l.policy]??'정책 '+missing;
       add(panel,'p',policy+' · '+now+' · 마지막 기록 '+stamp(l.at)+(l.date===l.today?'':' · 오늘 기록은 없습니다.')+
-        (l.next && (l.next!==l.policy || l.nextWay!==l.way)?' 승인된 방식은 '+wayName(l.next,body.ticker,l.nextWay==='H1')+'입니다.':''),l.mode==='HALTED'?'sym-warning':'sym-state');
+        (l.next && (l.next!==l.policy || l.nextWay!==l.way)?' 승인된 방식은 '+wayName(l.next,body.ticker,l.nextWay==='H1K20')+'입니다.':''),l.mode==='HALTED'?'sym-warning':'sym-state');
     }
     if(l.restricted) add(panel,'p','이 연결에서는 보유, 손익, 체결을 표시하지 않습니다. PC나 로그인한 휴대폰에서 확인하십시오.','sym-warning');
     else if(l.state==='ok') facts(panel,[['보유',held?text(p.qty,'주'):p?.held===false?'없음':missing,held?'평균 '+won(p.avg):''],

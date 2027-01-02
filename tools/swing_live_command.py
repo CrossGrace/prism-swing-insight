@@ -22,7 +22,7 @@ from tools.swing_live_symbols import NAMES, config, given, history, taking_part
 LOGINS = {'07:18': 'prism-db1-close', '07:30': 'prism-watch-sync', '07:54': 'prism-swing-indices',
           '08:28': 'prism-swing-indices', '08:33': 'prism-kis-titles'}
 OCI = next(iter(NAMES))
-H1 = 'h1'               # what the owner types. Everywhere else it is r10 with a core.
+H1 = 'h1k20'            # what the owner types, or h1 for short. Everywhere else it is r10 with a core.
 WAYS = (*MORNING, H1)
 OTHER = '매매하는 버전의 명령이 아닙니다.'
 CHANGED = 'CHANGED'     # an approval ended only because the rules it is bound to are not those of the program any more
@@ -327,7 +327,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest='action')
     sub.add_parser('status', help='지금 상태만 봅니다.')
     allow = sub.add_parser('approve', help='새로 사는 방식을 승인합니다.')
-    allow.add_argument('policy', nargs='?', help='r5, r6, r7, a1, r10, h1. 적지 않으면 프로그램이 바뀌어 끝난 승인을 전과 같은 방식과 비중으로 다시 묻습니다.')
+    allow.add_argument('policy', nargs='?', help='r5, r6, r7, a1, r10, h1k20. 적지 않으면 프로그램이 바뀌어 끝난 승인을 전과 같은 방식과 비중으로 다시 묻습니다.')
     allow.add_argument('share', nargs='?', default='100', help='계좌의 몇 %%만 쓸지 정합니다. 10~100, 5 단위입니다.')
     end = sub.add_parser('revoke', help='새로 사는 것만 멈춥니다.')
     for command, default in ((allow, OCI), (end, None), (sub.add_parser('manual', help='직접 사고판 것을 기록에 맞춥니다.'), OCI),
@@ -337,12 +337,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.action == 'approve' and args.policy is None:
         if (code := renew()) is None:
-            allow.error('처음 승인하실 때는 방식과 비중을 적어 주십시오. 예: prism-swing live approve r6 50\n방식은 r5, r6, r7, a1, r10, h1 가운데 하나를 적어 주십시오.')
+            allow.error('처음 승인하실 때는 방식과 비중을 적어 주십시오. 예: prism-swing live approve r6 50\n방식은 r5, r6, r7, a1, r10, h1k20 가운데 하나를 적어 주십시오.')
         return code
     if args.action == 'approve':
         policy = (args.policy or '').lower()
+        policy = H1 if policy == 'h1' else policy
         if policy not in WAYS:
-            allow.error('방식은 r5, r6, r7, a1, r10, h1 가운데 하나를 적어 주십시오.')
+            allow.error('방식은 r5, r6, r7, a1, r10, h1k20 가운데 하나를 적어 주십시오.')
         if not re.fullmatch('[1-9][0-9]{1,2}%?', args.share) or (share := int(args.share.rstrip('%'))) not in SHARES:
             allow.error('비중은 10부터 100까지 5 단위로 적어 주십시오. 예: prism-swing live approve r5 50')
         return approve(policy, share, args.stock)

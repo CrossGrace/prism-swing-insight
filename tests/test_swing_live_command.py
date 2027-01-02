@@ -118,7 +118,8 @@ def refused(owner, capsys, line, at, *shown, logins=0):
     ('approve r5 50', ['--policy', 'r5', '--share', '50'], FILES['r5'], 'R5 · 계좌의 50% 상시 승인 기록'),
     ('approve R7 75%', ['--policy', 'r7', '--share', '75'], FILES['r7'], 'R7 · 계좌의 75% 상시 승인 기록'),
     ('approve r10 50', ['--policy', 'r10', '--share', '50'], FILES['r10'], 'R10O1 · 계좌의 50% 상시 승인 기록'),
-    ('approve h1 50', ['--policy', 'r10', '--core', '20', '--share', '50'], FILES['r10'], 'H1 · 계좌의 50% 상시 승인 기록'),
+    ('approve h1k20 50', ['--policy', 'r10', '--core', '20', '--share', '50'], FILES['r10'], 'H1K20 · 계좌의 50% 상시 승인 기록'),
+    ('approve h1 50', ['--policy', 'r10', '--core', '20', '--share', '50'], FILES['r10'], 'H1K20 · 계좌의 50% 상시 승인 기록'),
     ('approve a1 50', ['--policy', 'a1', '--share', '50'], FILES['a1'], 'A1 · 계좌의 50% 상시 승인 기록')])
 def test_the_record_is_the_one_of_the_executor(owner, capsys, line, same, file, row):
     move(owner.account, SATURDAY)
@@ -151,7 +152,7 @@ def test_wrong_usage(owner, capsys, line):
     shown = capsys.readouterr().err
     assert error.value.code == 2 and files(owner.root) == before and not owner.logins
     if line.startswith('approve') and line != 'approve r5 50 r7':
-        assert ('비중은 10부터 100까지 5 단위로' if ' r5 ' in line else '방식은 r5, r6, r7, a1, r10, h1 가운데 하나를') in shown
+        assert ('비중은 10부터 100까지 5 단위로' if ' r5 ' in line else '방식은 r5, r6, r7, a1, r10, h1k20 가운데 하나를') in shown
 
 
 @pytest.mark.parametrize('line', ['approve r5', 'revoke', 'manual', 'acknowledge'])
