@@ -7,7 +7,7 @@ import {attachBoard} from './oci-board.mjs';
 import {watchSnapshot} from './watch-summary.mjs';
 import {ledger} from './live-session-log.mjs';
 import {bookOf,extraOpinion,fixedPlan,heldPlan,hideFirst,planOf,todayPlan} from './r5-plan.mjs';
-import {closingTrade,holdReturn,hoursOf,livePolicies as POLICIES,morningPolicies,paperRuns,roundTrips,tradingDay} from '../../dashboard/swing/gui/model.mjs';
+import {closingTrade,tradedSide,holdReturn,hoursOf,livePolicies as POLICIES,morningPolicies,paperRuns,roundTrips,tradingDay} from '../../dashboard/swing/gui/model.mjs';
 
 export const TICKER='010060';
 // The stocks that may trade real money, as NAMES in tools/swing_live_symbols.py. Each has its own folder beside OCI's.
@@ -76,12 +76,20 @@ function position(v) {
     ...(isObject(v.a1)?{a1:fixedPlaces(v.a1)}:{})};
 }
 
+// H1: the shares that the program never sells, and the average of the others. `position` stays the whole stock. See view() of
+// tools/swing_live_h1.py. Before the first buy the record has the money of the day instead, and a quantity of 0.
+function sides(v) {
+  const {core:c,turn:t}=v, entry=x=>day(x?.entry)?x.entry:null;
+  return {...(v.way==='H1'?{way:'H1'}:{}),...(isObject(c)?{core:{qty:count(c.qty),price:positive(c.price),entry:entry(c),money:positive(c.money),off:c.off===true,rest:positive(c.rest)}}:{}),
+    ...(isObject(c) && isObject(t)?{turn:{qty:count(t.qty),avg:positive(t.avg),entry:entry(t)}}:{})};
+}
+
 function order(v) {
   const qty=isObject(v)?count(v.qty):null;
   if(!qty || !['buy','sell'].includes(v.side)) return {side:null};
   const filled=count(v.filled);
   return {side:v.side,stage:count(v.stage),limit:positive(v.limit),qty,
-    filled:filled!==null && filled<=qty?filled:null,state:text(v.state,32)};
+    filled:filled!==null && filled<=qty?filled:null,state:text(v.state,32),...(v.core===true?{core:true}:{})};
 }
 
 // Only executor-defined block codes may leave the status file. A code this page does not know yet reads UNKNOWN,
@@ -99,7 +107,7 @@ export function projectStatus(v,date,now,ticker=TICKER) {
   return {date,at,...(v.synthetic===true?{synthetic:true}:{}),mode:v.mode,armed:bool(v.armed),policy:text(v.policy,16),capitalCap:positive(v.capitalCap),
     buyBlocks:Array.isArray(v.buyBlocks) && v.buyBlocks.length<=50?
       [...new Set(v.buyBlocks.map(k=>buyBlocks.has(k)?k:'UNKNOWN'))]:null,
-    position:position(v.position),...(isObject(v.firstBuy)?{firstBuy:{day:count(v.firstBuy.day),
+    position:position(v.position),...sides(v),...(isObject(v.firstBuy)?{firstBuy:{day:count(v.firstBuy.day),
       ...(positive(v.firstBuy.price) && ['THREE','TWO','AI','NONE'].includes(v.firstBuy.by)?{price:v.firstBuy.price,by:v.firstBuy.by}:{})}}:{}),
     openOrders:Array.isArray(v.openOrders) && v.openOrders.length<=50?v.openOrders.map(order):null,
     pnl:Object.fromEntries(['realized','unrealized','day','total'].map(k=>[k,num(pnl[k])])),
@@ -185,7 +193,7 @@ export async function liveRun(env=process.env,now=Date.now(),strict=false,saved=
     // Until the executor writes today, the display copy of the approval names the policy that it will start with.
     if(run.status.date?run.status.date!==today:run.status.state==='missing') {
       const c=saved??await consentOf(env,now,ticker);
-      if(c.state==='ok' && c.event!=='INVALIDATED' && c.policy)run.next=c.policy;
+      if(c.state==='ok' && c.event!=='INVALIDATED' && c.policy){run.next=c.policy;if(c.core)run.nextWay='H1';}
     }
   }
   if(env.PRISM_FEED_ROOT) run.feed=await feedOf(env,now,ticker);
@@ -234,7 +242,7 @@ function consentStatus(v,now,ticker) {
   if(event==='PREPARED') requireValue(standingAt && (!revokedAt || standingAt>revokedAt));
   // Records from before the policy was written stay valid. Their policy is unknown.
   return {event,at,policy:POLICIES.includes(v.policy)?v.policy:null,
-    share:event!=='INVALIDATED' && Number.isInteger(v.share) && v.share>=10 && v.share<=95?v.share:null,standingAt,dailyAt,revokedAt,verifiedAt,
+    share:event!=='INVALIDATED' && Number.isInteger(v.share) && v.share>=10 && v.share<=95?v.share:null,...(event!=='INVALIDATED' && v.policy==='r10' && v.core===20?{core:20}:{}),standingAt,dailyAt,revokedAt,verifiedAt,
     reason:['REVOKED','TOTAL_LOSS','KILL_SWITCH','MISMATCH','ACCOUNT','CONFIG','REVIEWED'].includes(v.reason)?v.reason:null};
 }
 
@@ -376,7 +384,7 @@ async function plans(env,run,now,ticker) {
     ...(ticker===TICKER?{}:{paperCheck:true}),
     // DECISION also covers a missing plan. Null means that the executor has not said anything today.
     blocked:current && s.buyBlocks?s.buyBlocks.includes('DECISION'):null};
-  if(s.state==='ok' && morningPolicies.includes(s.policy) && s.position.held)
+  if(s.state==='ok' && morningPolicies.includes(s.policy) && tradedSide(s).position.held)
     run.plan.held=s.position.a1?fixedPlan(s.position):await heldPlan(root,run.today);
 }
 
@@ -420,11 +428,11 @@ function restrict(run) {
     delete run.plan.held;
     run.plan.today=hideFirst(run.plan.today);
   }
-  const {state,date,at,mode,armed,policy,halt}=run.status;
+  const {state,date,at,mode,armed,policy,halt,way}=run.status;
   // Why buying stopped, as fixed words only. Those that tell of held shares become one word that does not.
   const buyBlocks=run.status.buyBlocks && [...new Set(run.status.buyBlocks.map(k=>['SELLING','EXITED','HOLD_ONLY'].includes(k)?'PRIVATE':k))];
   if(state==='ok') run.status={state,date,at,mode,armed,buyBlocks,...(run.status.synthetic?{synthetic:true}:{}),
-    policy:[...POLICIES,'one-share-test'].includes(policy)?policy:null,
+    policy:[...POLICIES,'one-share-test'].includes(policy)?policy:null,...(way?{way}:{}),
     practiceHalt:mode==='HALTED' && !armed && !!halt?.reason?.startsWith('[연습]'),
     halt:halt?{at:halt.at,reason:null}:null};
   if(run.preflight.failed) run.preflight.failed=run.preflight.failed.map(({id,ok})=>({

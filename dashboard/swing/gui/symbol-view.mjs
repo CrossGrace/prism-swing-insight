@@ -7,7 +7,7 @@ import {R5_MODELS, beforeFirst, firstPrice, holdReturn, holdText, journalGroups,
 
 const modes={price:'시세',paper:'모의투자',live:'실전투자'};
 const directions={buy:'매수',sell:'매도'};
-const reasons={MANUAL:'직접 매매',STOP_GAP:'시가 하락 손절',TAKE_GAP_CAPPED:'시가 상승 목표가',STOP_FIRST_OR_COLLISION:'손절 우선',TAKE:'목표가 도달',TARGET:'목표가 도달',
+const reasons={MANUAL:'직접 매매',CORE:'기본 보유',STOP_GAP:'시가 하락 손절',TAKE_GAP_CAPPED:'시가 상승 목표가',STOP_FIRST_OR_COLLISION:'손절 우선',TAKE:'목표가 도달',TARGET:'목표가 도달',
   STOP:'손절',TIME:'보유 기한 종료',TRAIL:'최고 종가에서 내려 매도',TIME_EXIT:'보유 기한 종료',POLICY_SIGNAL:'매수 신호',PYRAMID_ADD:'추가 매수',TEST:'1주 시험'};
 const missing='미확인';
 const text=(n,unit='')=>Number.isFinite(n)?n.toLocaleString('ko-KR',{maximumFractionDigits:2})+unit:missing;
@@ -253,7 +253,7 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
   }
 
   // ---- trades ----
-  const tripKey=trip=>account.name+'/'+trip.rows[0].date+(trip.rows[0].time??'')+'/'+trip.rows.length;
+  const tripKey=trip=>account.name+'/'+trip.rows[0].date+(trip.rows[0].time??'')+'/'+trip.rows.length+(trip.kept?'/kept':'');
   const average=rows=>{ const qty=rows.reduce((s,f)=>s+f.qty,0); return qty?rows.reduce((s,f)=>s+f.price*f.qty,0)/qty:null; };
   let tripRows=new Map();
   function tradeOf(trip) {
@@ -293,7 +293,7 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
         const row=button(list,'',()=>openTrip(trip));
         row.className='sym-trade';
         add(row,'span',short(from)+(to===from?'':' ~ '+short(to))+(account.joined?' · '+trip.rows[0].policy.toUpperCase():''));
-        add(row,'b',trip.closed?signed(trip.net):trip.dayOnly?'하루 체결':'보유 중',tone(trip.net));
+        add(row,'b',trip.closed?signed(trip.net):trip.dayOnly?'하루 체결':trip.kept?'기본 보유':'보유 중',tone(trip.net));
         add(row,'small',[buys.length?'▲ '+buys.length+'회 '+won(average(buys)):'',sells.length?'▼ '+sells.length+'회 '+won(average(sells)):''].filter(Boolean).join('   '));
         add(row,'small',trip.closed?gain(trip.pnl):'',tone(trip.pnl));
         const detail=add(list,'div',null,'sym-detail');
@@ -655,12 +655,14 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
     if(l.synthetic) add(panel,'p','합성 화면 시험입니다. 실제 거래가 아닙니다.','sym-warning');
     if(l.state==='ok') {
       const now={LIVE:'실전',HALTED:'정지',DRY_RUN:'연습(가짜 주문)'}[l.mode]??missing;
-      const policy={r4:'R4',r5:'R5',r6:'R6',r7:'R7',a1:'A1',r10:wayName('r10',body.ticker),'one-share-test':'1주 시험'}[l.policy]??'정책 '+missing;
+      const policy={r4:'R4',r5:'R5',r6:'R6',r7:'R7',a1:'A1',r10:wayName('r10',body.ticker,l.way==='H1'),'one-share-test':'1주 시험'}[l.policy]??'정책 '+missing;
       add(panel,'p',policy+' · '+now+' · 마지막 기록 '+stamp(l.at)+(l.date===l.today?'':' · 오늘 기록은 없습니다.')+
-        (l.next && l.next!==l.policy?' 승인된 방식은 '+wayName(l.next,body.ticker)+'입니다.':''),l.mode==='HALTED'?'sym-warning':'sym-state');
+        (l.next && (l.next!==l.policy || l.nextWay!==l.way)?' 승인된 방식은 '+wayName(l.next,body.ticker,l.nextWay==='H1')+'입니다.':''),l.mode==='HALTED'?'sym-warning':'sym-state');
     }
     if(l.restricted) add(panel,'p','이 연결에서는 보유, 손익, 체결을 표시하지 않습니다. PC나 로그인한 휴대폰에서 확인하십시오.','sym-warning');
     else if(l.state==='ok') facts(panel,[['보유',held?text(p.qty,'주'):p?.held===false?'없음':missing,held?'평균 '+won(p.avg):''],
+      ...(l.core?[['기본 보유',l.core.qty?text(l.core.qty,'주'):l.core.qty===0?'없음':missing,l.core.qty?'산 가격 '+won(l.core.price)+' · 프로그램이 팔지 않습니다':'']]:[]),
+      ...(l.core?.qty?[['나눠 산 주식',l.turn?text(l.turn.qty,'주'):'없음',l.turn?'평균 '+won(l.turn.avg):'']]:[]),
       ['평가 손익',held?gain(l.pnl?.unrealized):p?.held===false?'없음':missing,'',tone(held?l.pnl?.unrealized:0)],
       ['누적 손익',gain(l.pnl?.total),'실현 '+gain(l.pnl?.realized),tone(l.pnl?.total)],
       ['손절',held && !p.a1?p.stopPrice?won(p.stopPrice):plan?.stopFrom===6?'아직 없음':missing:'없음',held && p.a1?'손절하지 않는 방식':held && !p.stopPrice && plan?.stopFrom===6?'6차 매수 뒤부터 적용':'']]);
@@ -691,7 +693,7 @@ export function renderSymbol({add,button},root,{ticker,mode,symbols,navigate}) {
     if(!orders.length) return;
     const said={SENDING:'전송 확인 중',OPEN:'주문됨',PARTIAL:'일부 체결',FILLED:'체결',CANCELLED:'취소',REJECTED:'거부'};
     table(fold(panel,'주문 기록 '+orders.length+'건'),'주문 기록',['일시','구분','가격','수량','체결','상태'],orders.map(o=>
-      [short(o.date)+' '+o.time,[(o.stage?o.stage+'차 ':'')+(directions[o.side]??missing),o.side],won(o.price),text(o.qty,'주'),text(o.filled,'주'),said[o.state]??missing]));
+      [short(o.date)+' '+o.time,[(o.reason==='CORE'?'기본 보유 ':o.stage?o.stage+'차 ':'')+(directions[o.side]??missing),o.side],won(o.price),text(o.qty,'주'),text(o.filled,'주'),said[o.state]??missing]));
   }
 
   // ---- the page ----
